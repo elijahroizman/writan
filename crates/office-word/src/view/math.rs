@@ -88,6 +88,16 @@ fn push_children(el: &Element, out: &mut String) {
     }
 }
 
+/// Each element's children as text.
+fn texts<'a>(els: impl Iterator<Item = &'a Element>) -> Vec<String> {
+    els.map(|e| {
+        let mut s = String::new();
+        push_children(e, &mut s);
+        s
+    })
+    .collect()
+}
+
 fn arg(el: &Element, name: &str) -> String {
     let mut s = String::new();
     if let Some(c) = el.child(ns::M, name) {
@@ -140,7 +150,7 @@ fn push(el: &Element, out: &mut String) {
             } else {
                 out.push_str(&base);
             }
-            out.push(combining(chr));
+            out.push(office_math::omml::combining(chr));
         }
         "bar" => {
             let mark = if prop(el, "barPr", "pos") == Some("top") { '\u{0305}' } else { '\u{0332}' };
@@ -195,14 +205,7 @@ fn push(el: &Element, out: &mut String) {
             let end = prop(el, "dPr", "endChr").unwrap_or(")");
             let sep = prop(el, "dPr", "sepChr").unwrap_or("|");
             out.push_str(beg);
-            let parts: Vec<String> = el
-                .children_named(ns::M, "e")
-                .map(|e| {
-                    let mut s = String::new();
-                    push_children(e, &mut s);
-                    s
-                })
-                .collect();
+            let parts = texts(el.children_named(ns::M, "e"));
             out.push_str(&parts.join(sep));
             out.push_str(end);
         }
@@ -239,30 +242,11 @@ fn push(el: &Element, out: &mut String) {
             }
         }
         "eqArr" => {
-            let rows: Vec<String> = el
-                .children_named(ns::M, "e")
-                .map(|e| {
-                    let mut s = String::new();
-                    push_children(e, &mut s);
-                    s
-                })
-                .collect();
+            let rows = texts(el.children_named(ns::M, "e"));
             out.push_str(&rows.join("    "));
         }
         "m" => {
-            let rows: Vec<String> = el
-                .children_named(ns::M, "mr")
-                .map(|r| {
-                    r.children_named(ns::M, "e")
-                        .map(|e| {
-                            let mut s = String::new();
-                            push_children(e, &mut s);
-                            s
-                        })
-                        .collect::<Vec<_>>()
-                        .join("  ")
-                })
-                .collect();
+            let rows: Vec<String> = el.children_named(ns::M, "mr").map(|r| texts(r.children_named(ns::M, "e")).join("  ")).collect();
             out.push_str(&rows.join("; "));
         }
         "oMath" => push_children(el, out),
@@ -353,25 +337,4 @@ fn subscript(c: char) -> Option<char> {
         'v' => 'ᵥ',
         _ => return None,
     })
-}
-
-/// The combining mark for an accent character: Word files name accents either way.
-fn combining(c: char) -> char {
-    match c {
-        '`' => '\u{0300}',
-        '´' => '\u{0301}',
-        '^' | 'ˆ' => '\u{0302}',
-        '~' | '˜' => '\u{0303}',
-        '¯' | 'ˉ' => '\u{0304}',
-        '‾' => '\u{0305}',
-        '˘' => '\u{0306}',
-        '˙' => '\u{0307}',
-        '¨' => '\u{0308}',
-        '˚' => '\u{030A}',
-        'ˇ' => '\u{030C}',
-        '→' => '\u{20D7}',
-        '←' => '\u{20D6}',
-        '↔' => '\u{20E1}',
-        c => c,
-    }
 }

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { launch, start, open, done, TMP } from './harness.mjs'
+import { classic } from '../../repo/pdf-build.mjs'
 
 /** A picture of 640 by 640, red over blue, that only holds itself at full size. */
 const JPX = [
@@ -47,13 +48,7 @@ const pdf = (size) => {
     `<< /Type /XObject /Subtype /Image /Width 640 /Height 640 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode /Length ${picture.length} >>\nstream\n${picture}\nendstream`,
     `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
   ]
-  let out = '%PDF-1.7\n'
-  const at = objects.map((o, i) => {
-    const from = out.length
-    out += `${i + 1} 0 obj\n${o}\nendobj\n`
-    return from
-  })
-  return `${out}xref\n0 6\n0000000000 65535 f \n${at.map((n) => `${String(n).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${out.length}\n%%EOF\n`
+  return classic(objects)
 }
 mkdirSync(TMP, { recursive: true })
 const [scan, logo] = [join(TMP, 'jpx-scan.pdf'), join(TMP, 'jpx-logo.pdf')]

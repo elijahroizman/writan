@@ -1530,19 +1530,17 @@ fn find_ruled_tables(
                 // Separate upright lines, join fragments sitting on the same baseline inside the cell.
                 let cell_lines = lines(std::mem::take(&mut cell.pieces));
                 cell.pieces = cell_lines.into_iter().flatten().collect();
-                if !cell.pieces.is_empty() {
-                    let min_l = cell.pieces.iter().map(|p| p.b.x - cb.x).fold(f64::MAX, f64::min);
-                    let min_r = cell.pieces.iter().map(|p| cb.right() - p.b.right()).fold(f64::MAX, f64::min);
-                    let min_t = cell.pieces.iter().map(|p| p.b.y - cb.y).fold(f64::MAX, f64::min);
-                    let pad_y = min_t.clamp(1.0, 5.0);
-                    let pad_x = min_l.min(min_r).clamp(2.5, 6.0);
-                    cell.margins = Some([pad_y, pad_x, pad_y, pad_x]);
-                    let s = cell.pieces.iter().map(|p| p.size).fold(0.0, f64::max);
-                    if min_l > s * 0.8 && min_r <= s * 1.2 && min_l > min_r * 1.8 {
-                        cell.align = Some(Align::Right);
-                    } else if min_l > s * 0.8 && min_r > s * 0.8 && (min_l - min_r).abs() <= s * 1.0 && cell.pieces.len() <= 2 {
-                        cell.align = Some(Align::Center);
-                    }
+                let min_l = cell.pieces.iter().map(|p| p.b.x - cb.x).fold(f64::MAX, f64::min);
+                let min_r = cell.pieces.iter().map(|p| cb.right() - p.b.right()).fold(f64::MAX, f64::min);
+                let min_t = cell.pieces.iter().map(|p| p.b.y - cb.y).fold(f64::MAX, f64::min);
+                let pad_y = min_t.clamp(1.0, 5.0);
+                let pad_x = min_l.min(min_r).clamp(2.5, 6.0);
+                cell.margins = Some([pad_y, pad_x, pad_y, pad_x]);
+                let s = cell.pieces.iter().map(|p| p.size).fold(0.0, f64::max);
+                if min_l > s * 0.8 && min_r <= s * 1.2 && min_l > min_r * 1.8 {
+                    cell.align = Some(Align::Right);
+                } else if min_l > s * 0.8 && min_r > s * 0.8 && (min_l - min_r).abs() <= s * 1.0 && cell.pieces.len() <= 2 {
+                    cell.align = Some(Align::Center);
                 }
             }
         }
@@ -2237,20 +2235,8 @@ fn run_props(span: &Span, line: &Piece, heading: bool) -> RunProps {
     let mut props = RunProps {
         font: span.font.clone(),
         size: Some(FontSize::from_points(size)),
-        bold: if span.bold {
-            Some(true)
-        } else if heading {
-            Some(false)
-        } else {
-            None
-        },
-        italic: if span.italic {
-            Some(true)
-        } else if heading {
-            Some(false)
-        } else {
-            None
-        },
+        bold: (span.bold || heading).then_some(span.bold),
+        italic: (span.italic || heading).then_some(span.italic),
         color: if !black {
             span.color.map(Color::rgb)
         } else if heading {
@@ -2350,10 +2336,7 @@ fn build_paragraph(
         let mut cut = text.len() - rest.len();
         for inline in content.iter_mut() {
             let Inline::Text(run) = inline else { continue };
-            let mut take = cut.min(run.text.len());
-            while take > 0 && !run.text.is_char_boundary(take) {
-                take -= 1;
-            }
+            let take = cut.min(run.text.len());
             run.text.replace_range(..take, "");
             cut -= take;
             if cut == 0 {
@@ -2414,16 +2397,9 @@ fn build_paragraph(
     let centers_aligned = lines.iter().all(|l| ((l.b.x + l.b.w / 2.0) - (left + width / 2.0)).abs() <= s * 1.2);
     let lefts_aligned = lines.iter().skip(1).all(|l| (l.b.x - lines[1.min(lines.len() - 1)].b.x).abs() <= s * 0.5);
     let rights_aligned = |set: &[Piece]| set.iter().all(|l| (l.b.right() - set[0].b.right()).abs() <= s * 0.5);
-    let start_gap = if rtl {
-        right - lines.iter().map(|l| l.b.right()).fold(f64::MIN, f64::max)
-    } else {
-        lines.iter().map(|l| l.b.x).fold(f64::MAX, f64::min) - left
-    };
-    let end_gap = if rtl {
-        lines.iter().map(|l| l.b.x).fold(f64::MAX, f64::min) - left
-    } else {
-        right - lines.iter().map(|l| l.b.right()).fold(f64::MIN, f64::max)
-    };
+    let left_slack = lines.iter().map(|l| l.b.x).fold(f64::MAX, f64::min) - left;
+    let right_slack = right - lines.iter().map(|l| l.b.right()).fold(f64::MIN, f64::max);
+    let (start_gap, end_gap) = if rtl { (right_slack, left_slack) } else { (left_slack, right_slack) };
     let align = if lines.len() >= 3 && rights_aligned(&lines[..lines.len() - 1]) && (lefts_aligned || rtl) && end_gap < s * 2.0 {
         Some(Align::Justify)
     } else if centers_aligned && start_gap > s * 1.5 && end_gap > s * 1.5 && (start_gap - end_gap).abs() <= s * 2.4 {
@@ -2655,11 +2631,7 @@ fn build_table(table: &TableBuild, words: &Vocabulary, geometry: &Geometry) -> T
                     let span = cell.col_span.max(1) as usize;
                     let width_twips: i64 = columns.iter().skip(c).take(span).map(|w| w.twips()).sum();
                     let align = cell.align.or(if span == 1 { aligns[c] } else { None });
-                    let blocks = if cell.pieces.is_empty() {
-                        vec![Block::Paragraph(cell_paragraph(&[], align, words))]
-                    } else {
-                        vec![Block::Paragraph(cell_paragraph(&cell.pieces, align, words))]
-                    };
+                    let blocks = vec![Block::Paragraph(cell_paragraph(&cell.pieces, align, words))];
                     Cell {
                         blocks,
                         col_span: cell.col_span.max(1),
@@ -2746,12 +2718,8 @@ fn build_callout(
                 *picture_count += 1;
                 blocks.push(Block::Paragraph(build_picture(child, id, *picture_count, geometry)));
             }
-            ItemKind::Table(t) => blocks.push(Block::Table(build_table(t, words, geometry))),
-            ItemKind::Callout(_) => {}
+            _ => {}
         }
-    }
-    if blocks.is_empty() {
-        blocks.push(Block::Paragraph(Paragraph::default()));
     }
 
     let cell = Cell {

@@ -20,7 +20,7 @@ import { GIVEN_NAME, Priority, WESTERN } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
 import { COPY_KEYS, LayerCopies, layersOn, LiveObjects, newLayers, type NewLayer, type Objects } from './layerCopies'
 import { attachedFile, hasLayers, HIDDEN_KEY, hideLayers, keepLayers, LAYER_KEYS, LayeredFile, openReader, readLayers, States, type Source } from './layers'
-import { adoptFields, ALIAS, dropXfa, find, JOIN, joinFields, ownResources, parse, prepareImport } from './relink'
+import { adoptFields, ALIAS, concat, dropXfa, find, JOIN, joinFields, ownResources, parse, prepareImport } from './relink'
 import { searchFold } from './searchText'
 import { readPdfDate } from '../notes'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
@@ -216,13 +216,7 @@ async function readAll(stream: ReadableStream<Uint8Array>, limit: number): Promi
     // A stream cut short: what came out of it.
     if (!total) return null
   }
-  const out = new Uint8Array(total)
-  let at = 0
-  for (const part of parts) {
-    out.set(part, at)
-    at += part.length
-  }
-  return out
+  return concat(parts)
 }
 
 /** The files that was started for, also once `open` has used it. */

@@ -3,7 +3,7 @@
 // takes both out of a file PDFium just wrote (whole objects and one classic cross-reference
 // table). It moves the objects down within the same buffer, so it doesn't need a second copy.
 
-import { entries, get, scanDict, tableRows } from './relink.ts'
+import { ascii, entries, get, scanDict, startsWith, tableRows } from './relink.ts'
 
 interface File {
   /** Where each object starts, by number; 0 for one that isn't in the file. */
@@ -28,19 +28,10 @@ const latin1 = (b: Uint8Array) => {
   for (const c of b) s += String.fromCharCode(c)
   return s
 }
-const ascii = (s: string) => {
-  const out = new Uint8Array(s.length)
-  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i)
-  return out
-}
 const isDigit = (c: number) => c >= 0x30 && c <= 0x39
 /** 1 for white space and delimiters, which end a name, number or keyword. */
 const BREAK = new Uint8Array(256)
 for (const c of '\0\t\n\f\r ()<>[]{}/%') BREAK[c.charCodeAt(0)] = 1
-const startsWith = (b: Uint8Array, at: number, s: string) => {
-  for (let i = 0; i < s.length; i++) if (b[at + i] !== s.charCodeAt(i)) return false
-  return true
-}
 
 /**
  * Read an object's value from `i` up to its stream's data or `to`, calling `onRef` with each

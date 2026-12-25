@@ -122,9 +122,6 @@ pub(crate) struct PaginationCache {
     /// Sparse sorted `(top_level_block_idx, endnote_indices)` for incremental endnote-reference updates.
     pub(crate) block_endnote_refs: Vec<(u32, Vec<usize>)>,
     pub(crate) endnote_refs_valid: bool,
-    /// How many columns were filled, some of them more than once.
-    #[cfg(test)]
-    pub(crate) filled: usize,
     #[cfg(test)]
     pub(crate) endnote_slice_reuses: usize,
     #[cfg(test)]
@@ -534,9 +531,6 @@ struct Frame {
     under: bool,
 }
 
-#[cfg(test)]
-thread_local!(static FILLED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
-
 const NO_PART: PagePart = PagePart {
     section: 0,
     top: 0.0,
@@ -737,8 +731,6 @@ impl Cutter<'_> {
 
     /// Fills the column at `next`.
     fn fill(&mut self) -> Filled {
-        #[cfg(test)]
-        FILLED.with(|n| n.set(n.get() + 1));
         let start = self.next.clone();
         let (slot, ncols) = (start.slot, self.columns.len());
         if self.page.as_ref().is_none_or(|p| p.0 != slot.1) {
@@ -1660,8 +1652,6 @@ pub(super) fn paginate_incremental(
             view.pages = split;
         }
     }
-    #[cfg(test)]
-    FILLED.with(|n| n.set(0));
     // (When the edit can change which drawings are in the way of the section before theirs, that's found out afresh.)
     let was = &view.pagination_cache;
     let mut steps = if dirty_hint.is_some() { was.steps } else { 0 };
@@ -1685,8 +1675,6 @@ pub(super) fn paginate_incremental(
         hints = (None, None);
     };
     (cache.later, cache.steps) = (later, steps);
-    #[cfg(test)]
-    (cache.filled = FILLED.with(|n| n.get()));
     if !pages.iter().any(|p| p.joins) && !view.sections.iter().any(|s| starts_on(&s.section).is_some()) {
         return (pages, cache);
     }
@@ -2226,8 +2214,6 @@ fn paginate_sections(
         endnotes: next_cached_endnotes,
         block_endnote_refs,
         endnote_refs_valid: true,
-        #[cfg(test)]
-        filled: 0,
         #[cfg(test)]
         endnote_slice_reuses,
         #[cfg(test)]

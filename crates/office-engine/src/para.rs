@@ -2379,16 +2379,6 @@ fn in_word(c: char) -> bool {
         || matches!(c as u32, 0x0300..=0x036F | 0x0591..=0x05C7 | 0x0610..=0x061A | 0x064B..=0x065F | 0x0670 | 0x06D6..=0x06ED)
 }
 
-impl Item {
-    pub fn style(&self) -> Option<StyleId> {
-        match &self.kind {
-            ItemKind::Text(s) | ItemKind::Tab(s) | ItemKind::Break(s) => Some(*s),
-            ItemKind::Atomic { style, .. } => Some(*style),
-            _ => None,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

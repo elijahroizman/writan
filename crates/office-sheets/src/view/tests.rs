@@ -1,22 +1,10 @@
 use office_core::model::{CellRef, Origin, Range, Value};
 use office_core::opc::Package;
 use office_core::xml::{ns, Element};
-use office_engine::display::Item;
+use office_engine::display::{texts, Item};
 use office_engine::measure::FixedMeasurer;
 
 use super::*;
-
-fn texts(items: &[Item]) -> Vec<String> {
-    let mut out = Vec::new();
-    for i in items {
-        match i {
-            Item::Text { text, .. } => out.push(text.clone()),
-            Item::Group { items, .. } => out.extend(texts(items)),
-            _ => {}
-        }
-    }
-    out
-}
 
 #[test]
 fn csv_opens_draws_edits_and_saves() {

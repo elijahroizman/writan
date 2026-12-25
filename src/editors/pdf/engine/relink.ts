@@ -23,7 +23,7 @@ const PAGES_NODE = /\/Type\s*\/Pages(?![^\s/<>[\](){}%])/
 const WIDGET = /\/Subtype\s*\/Widget(?![^\s/<>[\](){}%])/
 const PARENT_REF = /\/Parent(\s*)(\d+)(\s+\d+\s+R)/g
 const REF = /(\d+)\s+(\d+)\s+R/g
-const isSpace = (c: number) => c === 0x20 || c === 0x0a || c === 0x0d || c === 0x09 || c === 0x0c || c === 0x00
+export const isSpace = (c: number) => c === 0x20 || c === 0x0a || c === 0x0d || c === 0x09 || c === 0x0c || c === 0x00
 const DELIMITER = /[\s/<>[\](){}%]/
 
 const latin1 = (bytes: Uint8Array) => {
@@ -31,12 +31,12 @@ const latin1 = (bytes: Uint8Array) => {
   for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192))
   return s
 }
-const ascii = (s: string) => {
+export const ascii = (s: string) => {
   const out = new Uint8Array(s.length)
   for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i)
   return out
 }
-const startsWith = (bytes: Uint8Array, at: number, word: string) => {
+export const startsWith = (bytes: Uint8Array, at: number, word: string) => {
   for (let i = 0; i < word.length; i++) if (bytes[at + i] !== word.charCodeAt(i)) return false
   return true
 }
@@ -257,10 +257,8 @@ const HEX = '0123456789ABCDEF'
 export function mapStrings(body: Uint8Array, change: (data: Uint8Array) => Uint8Array | null): Uint8Array | null {
   const parts: Uint8Array[] = []
   let last = 0
-  let length = 0
   const emit = (to: number, decrypted?: Uint8Array) => {
     parts.push(body.subarray(last, to))
-    length += to - last
     if (decrypted) {
       const hex = new Uint8Array(decrypted.length * 2 + 2)
       hex[0] = 0x3c
@@ -270,7 +268,6 @@ export function mapStrings(body: Uint8Array, change: (data: Uint8Array) => Uint8
       })
       hex[hex.length - 1] = 0x3e
       parts.push(hex)
-      length += hex.length
     }
   }
   for (let i = 0; i < body.length; ) {
@@ -299,13 +296,7 @@ export function mapStrings(body: Uint8Array, change: (data: Uint8Array) => Uint8
   }
   if (!last) return body
   emit(body.length)
-  const out = new Uint8Array(length)
-  let at = 0
-  for (const part of parts) {
-    out.set(part, at)
-    at += part.length
-  }
-  return out
+  return concat(parts)
 }
 
 /** PDFDocEncoding, where it differs from Latin-1. */
@@ -818,7 +809,7 @@ export function rewrite(bytes: Uint8Array, p: ReturnType<typeof parse>, textOf: 
   return concat(parts)
 }
 
-function concat(parts: Uint8Array[]) {
+export function concat(parts: ArrayLike<number>[]) {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0))
   let at = 0
   for (const p of parts) {

@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use office_core::model::{format_number, Value};
+use office_core::model::Value;
 
 use crate::dates::{self, DateSystem};
 use crate::formula::{Expr, Op, RefPart, Reference, TableReference};
@@ -3618,15 +3618,6 @@ impl Book for Values {
     }
     fn now(&self) -> Option<f64> {
         None
-    }
-}
-
-/// The text a value shows as in a formula's result, with no number format.
-pub fn plain(v: &V) -> String {
-    match v {
-        V::Num(n) => format_number(*n),
-        V::Err(e) => e.to_string(),
-        other => text(other).unwrap_or_default(),
     }
 }
 

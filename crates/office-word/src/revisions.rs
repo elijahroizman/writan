@@ -118,11 +118,6 @@ pub(crate) fn placed_in(blocks: &[Block]) -> Vec<(Revision, Option<Place>)> {
     collect_in(blocks).into_iter().map(|f| (f.revision, f.place)).collect()
 }
 
-/// Every revision in the document's body with where it is, in [`list`]'s order.
-pub fn list_placed(doc: &Document) -> Vec<(Revision, Option<Place>)> {
-    collect(doc).into_iter().map(|f| (f.revision, f.place)).collect()
-}
-
 fn collect(doc: &Document) -> Vec<Found> {
     let office_core::model::Body::Flow { blocks } = &doc.body else { return Vec::new() };
     collect_in(blocks)
@@ -385,18 +380,13 @@ fn find_marks(el: &Element, out: &mut Vec<Revision>, top: bool) {
 
 const HIDDEN: &str = "writanHidden";
 
-/// Accepts (`true`) or rejects (`false`) the tracked change at `index` in [`list`]'s order.
+/// Resolve a story in its own part, so restored links and pictures use that part's relationships.
 ///
 /// Word gives every revision a document-wide id. The selective resolver hides every other
 /// revision element under a temporary name, runs the whole-document resolver (so accepting a
 /// paragraph mark or table row keeps exactly the same structural rules), then restores the
 /// names it hid. Valid Word files have unique ids; a duplicate id resolves together, as one
 /// change split across several places.
-pub fn resolve_one(doc: &mut Document, index: usize, accept: bool) -> Result<usize> {
-    resolve_body(doc, Some(index), accept)
-}
-
-/// Resolve a story in its own part, so restored links and pictures use that part's relationships.
 pub(crate) fn resolve_in(doc: &mut Document, story: StoryId, blocks: &mut Vec<Block>, index: Option<usize>, accept: bool) -> Result<usize> {
     let mut count = 0;
     let mut saved = Saved::new();
@@ -727,13 +717,9 @@ fn restore_blocks(blocks: &mut [Block], saved: &mut Saved) {
 
 /// Accepts (`true`) or rejects (`false`) every tracked change in the body.
 pub fn resolve_all(doc: &mut Document, accept: bool) -> Result<usize> {
-    resolve_body(doc, None, accept)
-}
-
-fn resolve_body(doc: &mut Document, index: Option<usize>, accept: bool) -> Result<usize> {
     let office_core::model::Body::Flow { blocks } = &mut doc.body else { return Ok(0) };
     let mut taken = std::mem::take(blocks);
-    let result = resolve_in(doc, StoryId::Body, &mut taken, index, accept);
+    let result = resolve_in(doc, StoryId::Body, &mut taken, None, accept);
     doc.body = office_core::model::Body::Flow { blocks: taken };
     result
 }

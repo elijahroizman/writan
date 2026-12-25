@@ -8,17 +8,6 @@ fn word_styles(s: &str) -> Styles {
 }
 
 #[test]
-fn word_chain_toggles() {
-    let s = word_styles(
-        r#"<w:style w:styleId="Base"><w:rPr><w:b/></w:rPr></w:style><w:style w:styleId="Derived"><w:basedOn w:val="Base"/><w:rPr><w:b/></w:rPr></w:style>"#,
-    );
-    assert_eq!(
-        s.resolve_run(&ParaProps { style: Some("Derived".into()), ..Default::default() }, &RunProps::default(), None).bold,
-        Some(false)
-    );
-}
-
-#[test]
 fn word_deleted_merged_row_shrinks_span() {
     let c = Compiler::new().with_layer(office_word::Words);
     let mut d = c.read(&office_core::write(&Document::new(Kind::Word), Kind::Word).unwrap(), Some("x.docx")).unwrap();

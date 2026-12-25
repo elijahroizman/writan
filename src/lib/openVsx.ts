@@ -7,6 +7,7 @@
 // reach Writan).
 
 import type JSZip from 'jszip'
+import { digest } from './digest'
 import { fetchBytes } from './platform'
 import type { ThemeDef } from './themes'
 import { otherTone, parseThemeFile, stripJsonComments } from './themes'
@@ -161,11 +162,6 @@ export async function iconUrl(theme: OpenVsxTheme): Promise<string | null> {
   }
 }
 
-async function sha256(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', bytes as BufferSource)
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
-}
-
 /** Checks a ZIP's directory before JSZip reads it: entry count, total size and compression ratio. */
 function checkZip(bytes: Uint8Array): Uint8Array {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
@@ -273,7 +269,7 @@ async function themeColors(zip: JSZip, path: string, depth = 0, seen = new Set<s
   return { ...(await themeColors(zip, packagePath(file.include, path), depth + 1, seen)), ...own }
 }
 
-const hashId = async (text: string) => `ovx-${(await sha256(new TextEncoder().encode(text))).slice(0, 10)}`
+const hashId = async (text: string) => `ovx-${(await digest(new TextEncoder().encode(text))).slice(0, 10)}`
 
 /**
  * Downloads a theme extension and makes Writan themes of its color themes. An extension with one
@@ -282,7 +278,7 @@ const hashId = async (text: string) => `ovx-${(await sha256(new TextEncoder().en
 export async function importExtension(ext: OpenVsxTheme): Promise<ThemeDef[]> {
   const pkg = await getBytes(ext.vsixUrl, 10 * 1024 * 1024, 'That theme')
   const expected = new TextDecoder().decode(await getBytes(ext.sha256Url, 256, 'The checksum')).trim().split(/\s+/)[0]
-  if (!/^[a-f\d]{64}$/i.test(expected ?? '') || (await sha256(pkg)) !== expected.toLowerCase()) throw new Error('That theme’s download didn’t match its checksum, so it wasn’t added.')
+  if (!/^[a-f\d]{64}$/i.test(expected ?? '') || (await digest(pkg)) !== expected.toLowerCase()) throw new Error('That theme’s download didn’t match its checksum, so it wasn’t added.')
   const { default: JSZip } = await import('jszip')
   const zip = await JSZip.loadAsync(checkZip(pkg))
   const manifest = jsonc(await zipText(zip, 'extension/package.json'))

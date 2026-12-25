@@ -819,22 +819,10 @@ pub async fn frontend_source<R: Runtime>(app: AppHandle<R>, folder: String) -> R
 mod tests {
     use super::*;
 
-    fn temp() -> PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "writan-frontend-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&d).unwrap();
-        d
-    }
-
     #[test]
     fn serves_only_files_in_the_folder() {
-        let d = temp();
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
         let folder = d.join("dist");
         fs::create_dir_all(folder.join("assets")).unwrap();
         let folder = fs::canonicalize(folder).unwrap();
@@ -850,6 +838,5 @@ mod tests {
             std::os::unix::fs::symlink(d.join("secret.txt"), folder.join("link.txt")).unwrap();
             assert!(read_in(&folder, "/link.txt").is_none());
         }
-        let _ = fs::remove_dir_all(&d);
     }
 }

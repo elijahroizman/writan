@@ -8,7 +8,7 @@
 import { isDict, isRef, valueAt, type Dict, type Pdf, type Value } from './fontScan.ts'
 import { REMOVED } from './marks.ts'
 import type { Layer } from './protocol'
-import { get, objectsOf, parse, put, readDict, refOf, rewrite, scanDict, type Text } from './relink.ts'
+import { find as indexOf, get, objectsOf, parse, put, readDict, refOf, rewrite, scanDict, type Text } from './relink.ts'
 
 /** The dictionary entries that lead to a page's layers. */
 export const COPY_KEYS = `Parent Properties Pattern ExtGState SMask G D R OC OCGs VE ${REMOVED}`.split(' ')
@@ -68,16 +68,6 @@ export class LiveObjects {
   }
 
   string: Pdf['string'] = (v, num) => this.pdf.string(v, num)
-}
-
-function indexOf(b: Uint8Array, word: string, from: number): number {
-  const first = word.charCodeAt(0)
-  for (let i = b.indexOf(first, from); i >= 0; i = b.indexOf(first, i + 1)) {
-    let k = 1
-    while (k < word.length && b[i + k] === word.charCodeAt(k)) k++
-    if (k === word.length) return i
-  }
-  return -1
 }
 
 /** Reads one PDF's objects: Pdf, or LiveObjects. */

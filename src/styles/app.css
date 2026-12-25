@@ -1010,12 +1010,6 @@ select optgroup {
   gap: 8px;
 }
 
-.grid-3 {
-  display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
-  gap: 8px;
-}
-
 .row {
   display: flex;
   align-items: center;
@@ -1083,20 +1077,6 @@ select optgroup {
 .logo {
   flex: none;
   display: block;
-}
-
-.wordmark {
-  display: inline-flex;
-  align-items: center;
-  gap: calc(var(--wordmark-size) * 0.32);
-}
-
-.wordmark-name {
-  font-size: calc(var(--wordmark-size) * 0.84);
-  line-height: 1;
-  font-weight: 700;
-  letter-spacing: -0.03em;
-  color: var(--fg);
 }
 
 .doc-icon {
@@ -1739,65 +1719,6 @@ button.section-title:hover {
   padding: 10px 12px 6px;
 }
 
-/* Insert and tool grids: rows of an icon and a short name, two to a row. */
-.tool-grid,
-.insert-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 2px;
-}
-
-.tool-btn {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-width: 0;
-  height: 30px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--fg-muted);
-  text-align: left;
-  transition: background 0.12s, color 0.12s;
-}
-
-.tool-btn > svg {
-  flex: none;
-  color: var(--fg-faint);
-}
-
-.tool-btn > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tool-btn:not(.on):hover:not(:disabled) {
-  color: var(--fg);
-  background: var(--hover);
-}
-
-.tool-btn:not(.on):active:not(:disabled) {
-  background: var(--press);
-}
-
-/* The selected tool. */
-.tool-btn.on,
-.tool-btn.on > svg {
-  background: var(--accent-soft);
-  color: var(--accent-ink);
-}
-
-.tool-btn.on > svg {
-  background: none;
-}
-
-.tool-btn:disabled {
-  opacity: 0.4;
-}
-
 /* Insert-table size picker */
 .table-picker {
   display: flex;
@@ -1832,24 +1753,6 @@ button.section-title:hover {
   font-size: 12px;
   color: var(--fg-muted);
   font-variant-numeric: tabular-nums;
-}
-
-/* Inspector rows shared by the Word and PowerPoint inspectors */
-.docx-font-row {
-  display: grid;
-  grid-template-columns: 1fr 84px;
-  gap: 8px;
-}
-
-.toggle-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px;
-}
-
-.toggle-row .icon-btn {
-  flex: 1;
-  min-width: 0;
 }
 
 .field-caption {

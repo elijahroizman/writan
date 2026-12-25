@@ -462,10 +462,6 @@ proptest! {
         prop_assert_eq!(reopened.sheets()[1].value(CellRef::new(0, 0)), &expected);
     }
 
-    // ---- Commits d3b50bbe, 5138b18f: Uncached & empty-cached string formulas calculate on open ----
-
-    // ---- Commit 646bdb83: Long flat formula chains parse, evaluate, and drop without stack overflow ----
-
     // ---- Commit 2ddbd4eb: SheetsView clamps huge rows ----
 
     #[test]
@@ -668,11 +664,6 @@ proptest! {
         let undone_col = undone_table.child(ns::X, "tableColumns").unwrap().children_named(ns::X, "tableColumn").nth(1).unwrap();
         prop_assert_eq!(undone_col.child(ns::X, "calculatedColumnFormula").unwrap().text(), first);
     }
-
-    // ---- Commit f6344be0: Writan.SheetSize never shrinks below cells in use and round-trips ----
-
-    // ---- Audit fixes: move_chart / locate extreme floats never panic ----
-
 }
 
 #[test]

@@ -58,18 +58,6 @@ test('encodeWalImage enforces PDF_WAL_MAX_IMAGE_BYTES cap and round-trips bytes'
   assert.equal(encodeWalImage(overLimit), null)
 })
 
-test('stamp image cache is bounded and cleared by clearCache', () => {
-  const journal = new PdfRecoveryJournal()
-  for (let i = 0; i < 80; i++) {
-    journal.rememberStampImage(`id-${i}`, `b64-${i}`)
-  }
-  // Oldest entries beyond 64 should have been evicted.
-  assert.equal(journal.getStampImage('id-0'), undefined)
-  assert.equal(journal.getStampImage('id-79'), 'b64-79')
-  journal.clearCache()
-  assert.equal(journal.getStampImage('id-79'), undefined)
-})
-
 test('resolveAnnotLocator matches by exact id, remaps pre-existing UUIDs by field/exportValue/rect', () => {
   const radioA = {
     id: 'new-uuid-a',

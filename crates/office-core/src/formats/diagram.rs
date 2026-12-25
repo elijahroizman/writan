@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use crate::opc::Package;
 use crate::units::Emu;
+use crate::xml::write::escape_text;
 use crate::xml::{ns, parse_element, Element, Node};
 
 /// Whether `graphic_data` (`a:graphicData`) holds a SmartArt diagram.
@@ -173,10 +174,6 @@ fn outline(data: &Element) -> Vec<(Vec<String>, Vec<String>)> {
         .collect()
 }
 
-fn escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
-
 /// Boxes in a row for the top-level points, the text below each one under its own, joined by
 /// arrows when the diagram is a process.
 fn fallback(data: &Element, process: bool, (w, h): (Emu, Emu)) -> Vec<Element> {
@@ -197,11 +194,13 @@ fn fallback(data: &Element, process: bool, (w, h): (Emu, Emu)) -> Vec<Element> {
     // Points (EMU / 12700), shrunk until the tallest box's lines and the longest word fit.
     let pt = ((bh / 12700.0) / (lines * 1.8)).min((bw / 12700.0) * 0.85 / (longest.min(14.0) * 0.55)).clamp(8.0, 28.0);
     let para = |text: &str, size: f64, bold: bool| {
+        let mut escaped = String::new();
+        escape_text(text, &mut escaped);
         format!(
             r#"<a:p><a:pPr algn="ctr"/><a:r><a:rPr lang="en-US" sz="{}"{}><a:solidFill><a:schemeClr val="lt1"/></a:solidFill></a:rPr><a:t>{}</a:t></a:r></a:p>"#,
             (size * 100.0).round() as i64,
             if bold { r#" b="1""# } else { "" },
-            escape(text)
+            escaped
         )
     };
     let mut out = Vec::new();

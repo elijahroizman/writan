@@ -46,19 +46,6 @@ export const MAX_KNOWN_WORDS = 50_000
 /** Bounded LRU cache mapping checked words to `true` (spelled right) or `false` (misspelled). */
 export class WordCache {
   private readonly map = new Map<string, boolean>()
-  private readonly capacity: number
-
-  constructor(capacity = MAX_KNOWN_WORDS) {
-    this.capacity = Math.max(1, capacity)
-  }
-
-  get size(): number {
-    return this.map.size
-  }
-
-  has(word: string): boolean {
-    return this.map.has(word)
-  }
 
   get(word: string): boolean | undefined {
     const v = this.map.get(word)
@@ -72,20 +59,14 @@ export class WordCache {
   set(word: string, ok: boolean): void {
     if (this.map.has(word)) this.map.delete(word)
     this.map.set(word, ok)
-    while (this.map.size > this.capacity) {
-      const oldest = this.map.keys().next().value
-      if (oldest === undefined) break
-      this.map.delete(oldest)
+    while (this.map.size > MAX_KNOWN_WORDS) {
+      this.map.delete(this.map.keys().next().value!)
     }
-  }
-
-  clear(): void {
-    this.map.clear()
   }
 }
 
 /** Words already asked about: true when spelled right. */
-const known = new WordCache(MAX_KNOWN_WORDS)
+const known = new WordCache()
 /** Words the user chose to ignore, until Writan quits. */
 const ignored = new Set<string>()
 /** Words the user learned in this session, protected from stale in-flight check responses. */

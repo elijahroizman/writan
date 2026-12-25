@@ -156,28 +156,6 @@ pub fn for_each_element(content: &str, mut f: impl FnMut(&str) -> Result<(), Str
     }
 }
 
-/// Like [`for_each_element`], but hands `f` runs of whole elements about `size` bytes long, to
-/// parse together: much faster than one at a time, and memory still stays at one run's tree.
-pub fn for_each_batch(content: &str, size: usize, mut f: impl FnMut(&str) -> Result<(), String>) -> Result<(), String> {
-    let base = content.as_ptr() as usize;
-    let mut run: Option<(usize, usize)> = None;
-    for_each_element(content, |el| {
-        let start = el.as_ptr() as usize - base;
-        let end = start + el.len();
-        let (from, _) = *run.get_or_insert((start, end));
-        run = Some((from, end));
-        if end - from >= size {
-            run = None;
-            return f(&content[from..end]);
-        }
-        Ok(())
-    })?;
-    match run {
-        Some((from, end)) => f(&content[from..end]),
-        None => Ok(()),
-    }
-}
-
 /// Parses a run of elements' source text, as [`parse_in`] does one.
 pub fn parse_all_in(source: &str, scope: &[Attr]) -> Result<Vec<Element>, String> {
     let wrapped = wrap(source, scope);

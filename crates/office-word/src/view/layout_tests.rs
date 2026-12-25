@@ -1182,10 +1182,7 @@ fn covered(v: &mut WordView, host: &mut FixedMeasurer) -> Vec<String> {
         }
     }
     use text as text_in;
-    let xml = {
-        let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
-        String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap()
-    };
+    let xml = saved_document(v);
     let mut found = Vec::new();
     for page in 0..v.page_count() {
         let items = v.paint(host, page).items;
@@ -1286,10 +1283,7 @@ fn under_boxes(v: &mut WordView, host: &mut FixedMeasurer) -> Vec<(&'static str,
             }
         }
     }
-    let xml = {
-        let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
-        String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap()
-    };
+    let xml = saved_document(v);
     let mut found = Vec::new();
     for page in 0..v.page_count() {
         let (mut texts, mut boxes) = (Vec::new(), Vec::new());
@@ -1362,11 +1356,11 @@ fn boxes_on_the_page(seeds: Vec<(u64, bool)>, letters: bool) {
         let bytes = with_boxes_on_the_page(&bytes, &mut next);
         let (mut v, mut host) = laid_out(&bytes);
         let text = all_text(&mut v, &mut host).concat();
-        let boxes = |v: &mut WordView| {
-            let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
-            String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap().matches("<wp:anchor").count()
-        };
-        assert_eq!((1..=paras).filter(|i| text.contains(&format!("b{i}z"))).count(), boxes(&mut v), "seed {seed}, {more}");
+        assert_eq!(
+            (1..=paras).filter(|i| text.contains(&format!("b{i}z"))).count(),
+            saved_document(&mut v).matches("<wp:anchor").count(),
+            "seed {seed}, {more}"
+        );
         let mut spot = 0;
         for step in 0..if letters { 40usize } else { 5 } {
             let tag = format!("seed {seed}, {more}, step {step}");

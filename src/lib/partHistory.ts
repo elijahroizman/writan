@@ -84,17 +84,6 @@ useWorkspace.subscribe((s, prev) => {
   for (const path of caches.keys()) if (!open.has(path)) caches.delete(path)
 })
 
-/** How many entries the caches hold, for tests and measuring. */
-export function cacheSize() {
-  let paragraphs = 0
-  let parts = 0
-  for (const c of caches.values()) {
-    paragraphs += c.hashes
-    parts += c.parts.size
-  }
-  return { documents: caches.size, paragraphs, parts }
-}
-
 // ── Reading versions
 
 /** The part's hash in a version's bytes, or null if it hasn't got it. */

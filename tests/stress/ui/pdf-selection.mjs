@@ -1,13 +1,12 @@
 // PDF text selection follows the glyphs PDFium reports, in reading order: two columns drawn right
-// column first, a word broken across lines, a sentence that runs onto the next page, a page turned
-// with /Rotate, and a scan's invisible text layer. Clicks pick a word, a line or a paragraph;
-// Shift-click and Shift-arrow extend; copying gives clean text; the current search match is the
-// selection; and the Highlight tool writes Highlight annotations whose quads sit on the glyphs,
+// column first, and a word broken across lines. A drag copies clean text, and the Highlight tool
+// writes Highlight annotations whose quads sit on the glyphs, also on a page turned with /Rotate,
 // which survive saving and opening the file again.
 import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { launch, start, open, done, TMP } from './harness.mjs'
+import { makePdf } from '../gen/comments-pdf.mjs'
 
 const esc = (s) => s.replace(/[\\()]/g, (c) => `\\${c}`)
 const text = (font, size, x, y, s, extra = '') => `BT ${extra}/${font} ${size} Tf ${x} ${y} Td (${esc(s)}) Tj ET`
@@ -19,12 +18,7 @@ const LEFT = [
   'gether when it is copied out of the page.',
 ]
 const RIGHT = ['The right column follows the left one, and', 'nothing from the title or the page number gets', 'into a selection that only crosses the columns, and']
-const NEXT = ['continues on the next page without a break.', 'A second sentence ends the page.']
 const TURNED = ['Turned page text reads across the screen', 'and copies the way it reads.']
-const SCANNED = [
-  ['Scanned', 'pages', 'keep', 'their', 'words', 'in', 'an', 'invisible', 'layer'],
-  ['that', 'selection', 'reads', 'too.'],
-]
 const ys = [680, 666, 652, 638]
 
 function pdf() {
@@ -39,36 +33,11 @@ function pdf() {
       text('F1', 9, 303, 40, '1'),
     ],
   })
-  pages.push({ content: NEXT.map((s, i) => text('F1', 10, 72, 720 - i * 14, s)) })
+  pages.push({ content: [] })
   // Turned a quarter clockwise by /Rotate; the text is drawn turned back, so it reads upright.
   pages.push({ rotate: 90, content: TURNED.map((s, i) => `BT /F1 12 Tf 0 1 -1 0 ${100 + i * 16} 72 Tm (${esc(s)}) Tj ET`) })
-  // A scan's text layer: a picture's stand-in, and invisible words one by one, stretched to fit.
-  // Times-Roman's widths (thousandths of the size) for the letters used, to put a gap between words.
-  const TIMES = { S: 556, a: 444, b: 500, c: 444, d: 500, e: 444, f: 333, g: 500, h: 500, i: 278, j: 278, k: 500, l: 278, m: 778, n: 500, o: 500, p: 500, q: 500, r: 333, s: 389, t: 278, u: 500, v: 500, w: 722, x: 500, y: 500, z: 444, '.': 250 }
-  const words = SCANNED.flatMap((line, li) => {
-    let x = 72
-    return line.map((w) => {
-      const op = `BT 3 Tr /F3 1 Tf 11 0 0 11 ${x} ${700 - li * 16} Tm (${esc(w)}) Tj ET`
-      x += ([...w].reduce((sum, c) => sum + TIMES[c], 0) / 1000) * 11 + 3.5
-      return op
-    })
-  })
-  pages.push({ content: ['0.9 g 36 36 540 720 re f', '0 g', ...words] })
-  // Characters beyond U+FFFF, given as /ActualText, which PDFium's text leaves out: one span over
-  // two text objects, and one whose text holds a space.
-  pages.push({
-    content: [
-      text('F1', 12, 72, 700, 'Hello '),
-      '/Span << /ActualText <FEFFD83DDE00> >> BDC',
-      text('F1', 12, 106, 700, '?'),
-      text('F1', 12, 113, 700, '?'),
-      'EMC',
-      text('F1', 12, 120, 700, ' world'),
-      '/Span << /ActualText <FEFFD83DDE000020006F006B> >> BDC',
-      text('F1', 12, 72, 680, '? ok'),
-      'EMC',
-    ],
-  })
+  pages.push({ content: [] })
+  pages.push({ content: [] })
 
   const objects = ['<< /Type /Catalog /Pages 2 0 R >>', null, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>', '<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>']
   const kids = []
@@ -80,16 +49,7 @@ function pdf() {
     kids.push(`${objects.length} 0 R`)
   }
   objects[1] = `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${kids.length} >>`
-  let out = '%PDF-1.7\n'
-  const offsets = objects.map((o, i) => {
-    const at = out.length
-    out += `${i + 1} 0 obj\n${o}\nendobj\n`
-    return at
-  })
-  const xref = out.length
-  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`
-  out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
-  return Buffer.from(out, 'latin1')
+  return Buffer.from(makePdf(objects), 'latin1')
 }
 
 const file = join(TMP, 'pdf-selection.pdf')

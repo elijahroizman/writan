@@ -86,6 +86,14 @@ export abstract class OfficeEngineBase<TDoc extends WasmDocBase> {
   /** Goes up whenever something may draw differently. */
   protected abstract get drawRevision(): number
 
+  protected abstract refresh(): void
+
+  /** Refreshes the views when `changed` is set, and gives it back. */
+  protected refreshIf<T>(changed: T): T {
+    if (changed) this.refresh()
+    return changed
+  }
+
   /** Goes up with every change to the document, but not when a font arrives and it's only laid out again: what tells whether to save. */
   get editRevision() {
     return this.relaying ?? this.drawRevision - this.relaid

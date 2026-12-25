@@ -14,11 +14,9 @@ import {
 } from '../lib/convert'
 import type { ConvertFormat } from '../lib/convert'
 import * as platform from '../lib/platform'
-import { useConvertDialog, type ConvertModalMode } from '../state/modals'
+import { useConvertDialog } from '../state/modals'
 import { getEditor, saveNear, useWorkspace } from '../state/workspace'
 import { DocBadge, Kbd, Modal } from './ui'
-
-export { useConvertDialog, type ConvertModalMode }
 
 export function ConvertModal() {
   const mode = useConvertDialog((s) => s.mode)

@@ -4,6 +4,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { launch, start, open, check, done, TMP } from './harness.mjs'
+import { makePdf } from '../gen/comments-pdf.mjs'
 
 function buildPdf(rendering) {
   const stream = (dict, s) => `<< ${dict} /Length ${s.length} >>\nstream\n${s}\nendstream`
@@ -20,15 +21,7 @@ function buildPdf(rendering) {
     stream('/Type /XObject /Subtype /Form /BBox [0 0 20 20]', '5 5 10 10 re S'),
     stream('/OldAnswers true', '<xfa>old answer</xfa>'),
   ]
-  let out = '%PDF-1.7\n'
-  const offsets = objects.map((o, i) => {
-    const at = out.length
-    out += `${i + 1} 0 obj\n${o}\nendobj\n`
-    return at
-  })
-  const xref = out.length
-  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((v) => `${String(v).padStart(10, '0')} 00000 n \n`).join('')}`
-  return `${out}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+  return makePdf(objects)
 }
 
 mkdirSync(TMP, { recursive: true })

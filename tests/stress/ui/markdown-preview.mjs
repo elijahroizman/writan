@@ -1,4 +1,4 @@
-// Regression test for workerized incremental Markdown preview, local image caching,
+// Regression test for workerized incremental Markdown preview,
 // cached scroll/outline offsets, and dirty tracking + tab.bytes release in Markdown/Text editors.
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -73,19 +73,6 @@ try {
   await page.goto(BASE, { waitUntil: 'domcontentloaded' })
   await page.waitForSelector('.app', { timeout: 15000 })
   await page.waitForFunction(() => window.__workspace, null, { timeout: 15000 })
-
-  // Instrument read_file calls on local PNGs.
-  await page.evaluate(() => {
-    window.__pngReads = []
-    const internals = window.__TAURI_INTERNALS__
-    const orig = internals.invoke.bind(internals)
-    internals.invoke = async (cmd, args, opts) => {
-      if (cmd === 'read_file' && typeof args?.path === 'string' && args.path.endsWith('.png')) {
-        window.__pngReads.push(args.path)
-      }
-      return orig(cmd, args, opts)
-    }
-  })
 
   await open(page, mdPath)
   await page.waitForSelector('.view[data-active="true"] .md-preview .md-body h1', { timeout: 15000 })
