@@ -23,7 +23,7 @@ Shortcuts follow the characters your keyboard layout types. On a layout without 
 | Split view | ⇧⌘\ |
 | Zoom in / out / reset | ⌘+ / ⌘− / ⌘0 |
 | Print, or save as PDF from the print panel | ⌘P |
-| Recognize text in a PDF or picture (OCR) | ⌥⌘O |
+| Recognize text in a picture, or save a searchable copy of a scanned PDF (OCR) | ⌥⌘O |
 | Duplicate tab | ⇧⌘D |
 | Markdown, LaTeX: next view / read / edit with preview / edit source | ⌘E / ⌥⌘1 / ⌥⌘2 / ⌥⌘3 |
 | Zoom (Word, PowerPoint, PDF) | Pinch on the trackpad, or ⌘ + scroll |

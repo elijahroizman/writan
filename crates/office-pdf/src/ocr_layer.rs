@@ -1,7 +1,7 @@
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use lopdf::{decode_text_string, Dictionary, Document, IncrementalDocument, Object, ObjectId, Stream};
+use lopdf::{decode_text_string, Dictionary, Document, IncrementalDocument, LoadOptions, Object, ObjectId, Stream};
 use pdf_writer::{types::TextRenderingMode, Content, Name, Pdf, Ref};
 
 use crate::flate;
@@ -9,16 +9,18 @@ use crate::fonts::{FontId, FontSpec, FontStore, Fonts};
 use crate::model::{OcrPageLayer, PdfInspection};
 use crate::svg_path::Matrix;
 
-fn load_pdf(pdf_bytes: &[u8]) -> Result<Document, String> {
-    let doc = Document::load_mem(pdf_bytes).map_err(|e| format!("Could not read PDF: {e}"))?;
-    if doc.is_encrypted() || doc.encryption_state.is_some() {
-        return Err("Encrypted PDFs are unsupported".into());
+fn load_pdf(pdf_bytes: &[u8], password: &str) -> Result<Document, String> {
+    let doc =
+        Document::load_mem_with_options(pdf_bytes, LoadOptions::with_password(password)).map_err(|e| format!("Could not read PDF: {e}"))?;
+    if doc.is_encrypted() {
+        return Err("Could not decrypt PDF".into());
     }
     Ok(doc)
 }
 
-pub fn inspect_pdf(pdf_bytes: &[u8]) -> Result<PdfInspection, String> {
-    let doc = load_pdf(pdf_bytes)?;
+/// `password` is the one an encrypted PDF was opened with, or empty.
+pub fn inspect_pdf(pdf_bytes: &[u8], password: &str) -> Result<PdfInspection, String> {
+    let doc = load_pdf(pdf_bytes, password)?;
     let catalog = doc.catalog().map_err(|e| format!("Invalid PDF catalog: {e}"))?;
     let pages = page_ids(&doc)?;
     let mut annotation_count = 0;
@@ -32,7 +34,7 @@ pub fn inspect_pdf(pdf_bytes: &[u8]) -> Result<PdfInspection, String> {
     let (has_digital_signature, signature_fields) = signatures(&doc);
     Ok(PdfInspection {
         page_count: pages.len(),
-        encrypted: false,
+        encrypted: doc.encryption_state.is_some(),
         has_digital_signature,
         signature_fields,
         has_forms: catalog.has(b"AcroForm"),
@@ -467,16 +469,23 @@ fn strip_signatures(doc: &mut Document) -> Result<(), String> {
     Ok(())
 }
 
+/// `pdf_bytes` with each layer's words as invisible text on its page. It's added after the end of
+/// the file, encrypted as the rest of it is. A signed PDF is written anew without its signatures.
 pub fn inject_ocr_text_layer<K: Borrow<str> + Ord, V: AsRef<[u8]>>(
     pdf_bytes: &[u8],
     layers: &[OcrPageLayer],
     blobs: &HashMap<K, V>,
     allow_signed: bool,
+    password: &str,
 ) -> Result<Vec<u8>, String> {
-    let doc = load_pdf(pdf_bytes)?;
+    let doc = load_pdf(pdf_bytes, password)?;
     let was_signed = signatures(&doc).0;
     if !allow_signed && was_signed {
         return Err("OCR cannot modify a digitally signed PDF".into());
+    }
+    // Written anew, it would lose its encryption.
+    if was_signed && doc.encryption_state.is_some() {
+        return Err("OCR cannot modify a PDF that is both signed and encrypted".into());
     }
     let pages = page_ids(&doc)?;
     let mut by_page = BTreeMap::<ObjectId, Vec<&OcrPageLayer>>::new();
@@ -522,7 +531,7 @@ pub fn inject_ocr_text_layer<K: Borrow<str> + Ord, V: AsRef<[u8]>>(
     if !has_text && !was_signed {
         return Ok(pdf_bytes.to_vec());
     }
-    let font_objects = fonts.used().map(|(_, aliases)| 3 + 2 * aliases as u64).sum::<u64>();
+    let font_objects = fonts.used().map(|(_, aliases)| 4 + 2 * aliases as u64).sum::<u64>();
     if u64::from(doc.max_id) + font_objects + updates.len() as u64 + 6 >= u64::from(u32::MAX) {
         return Err("PDF object numbering is exhausted".into());
     }

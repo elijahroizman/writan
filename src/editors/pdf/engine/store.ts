@@ -92,7 +92,8 @@ function estimateOcrBytes(page: PageOcrText): number {
     (page.text.length + page.foldedText.length) * 2 +
     page.word.byteLength +
     page.offset.byteLength +
-    page.line.byteLength
+    page.line.byteLength +
+    page.baselines.byteLength
   for (const w of page.words) bytes += 96 + w.text.length * 2
   return bytes
 }
