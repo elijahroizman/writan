@@ -412,7 +412,7 @@ let passed = 0
 let failed = 0
 try {
   if (!existsSync(new URL('../dist/index.html', import.meta.url))) {
-    throw new Error('Missing build. Run VITE_TEST_HOOKS=1 npm run build first.')
+    throw new Error('Missing build. Run npm run build:test first.')
   }
   for (const script of reused) console.log(`SAME ${script} (passed on main with everything it uses the same)`)
   if (recheck) console.log(`Running ${recheck} although its pass could be reused, to check that`)
