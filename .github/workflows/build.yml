@@ -103,7 +103,9 @@ jobs:
         env:
           WRITAN_REQUIRE_WASM_OPT: "1"
         run: node scripts/engine.mjs
-      - run: node scripts/helper.mjs
+      - uses: ./.github/actions/server-helper
+        with:
+          rust: ${{ steps.toolchain.outputs.cachekey }}
       - uses: actions/upload-artifact@v4
         with:
           name: shared-files
