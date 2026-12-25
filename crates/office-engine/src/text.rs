@@ -351,21 +351,27 @@ fn lower_with_map(text: &str) -> (String, Vec<Option<usize>>) {
 /// Whether `text` contains a case-insensitive occurrence of `query` on whole character boundaries,
 /// using the same matcher as [`replace_ci`] (including folding Greek final sigma `ς` with `σ`).
 pub fn contains_ci(text: &str, query: &str) -> bool {
+    !find_ci(text, query).is_empty()
+}
+
+/// Every case-insensitive occurrence of `query` in `text`, overlapping ones too, as byte ranges
+/// of whole characters.
+pub fn find_ci(text: &str, query: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
     if query.is_empty() {
-        return false;
+        return out;
     }
     let q: String = query.chars().flat_map(fold_char).collect();
     let (lower, source) = lower_with_map(text);
     let mut search = 0;
     while let Some(found) = lower[search..].find(&q) {
         let a = search + found;
-        let b = a + q.len();
-        if source[a].is_some() && source[b].is_some() {
-            return true;
+        if let (Some(from), Some(to)) = (source[a], source[a + q.len()]) {
+            out.push((from, to));
         }
         search = a + lower[a..].chars().next().map_or(1, char::len_utf8);
     }
-    false
+    out
 }
 
 /// Replaces every case-insensitive occurrence of `query` in `text` with `by`, returning

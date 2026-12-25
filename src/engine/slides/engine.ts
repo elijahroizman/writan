@@ -322,6 +322,13 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     }
   }
 
+  /** Pastes shapes from `copyFrames`, or says why they can't be. */
+  async pasteFrames(json: string) {
+    if (this.run<boolean>({ cmd: 'pasteFrames', json })) return
+    const { showError } = await import('../../lib/platform')
+    await showError('A chart from another presentation can’t be pasted while you’re sharing this one.', 'Couldn’t paste')
+  }
+
   /** Runs a command; returns its result. */
   run<T = unknown>(cmd: Record<string, unknown> & { cmd: string }): T {
     const out = JSON.parse(this.doc.command(JSON.stringify(cmd))) as T

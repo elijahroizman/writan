@@ -441,6 +441,70 @@ fn find_and_replace() {
 }
 
 #[test]
+fn find_ignores_case_in_every_alphabet() {
+    let v = WordView::open(&doc_bytes(&["Le CAFÉ, un café", "ОТЧЁТ отчёт", "ΟΔΟΣ οδός οδος", "İzmir CAFÉS"])).unwrap();
+    let found = |q: &str, case: bool, word: bool| v.find(q, case, word).into_iter().map(|(p, a, b)| (p.0[0], a, b)).collect::<Vec<_>>();
+    assert_eq!(found("café", false, false), [(0, 3, 8), (0, 13, 18), (3, 7, 12)]);
+    assert_eq!(found("café", false, true), [(0, 3, 8), (0, 13, 18)]);
+    assert_eq!(found("café", true, false), [(0, 13, 18)]);
+    assert_eq!(found("Отчёт", false, false), [(1, 0, 10), (1, 11, 21)]);
+    assert_eq!(found("οδος", false, false).len(), 2);
+    assert_eq!(found("cafés", false, false), [(3, 7, 13)]);
+}
+
+#[test]
+fn enter_before_a_section_break_stays_in_the_section() {
+    let body = r#"<w:p><w:pPr><w:sectPr><w:pgSz w:w="8000" w:h="9000"/></w:sectPr></w:pPr><w:r><w:t>One two</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Next section</w:t></w:r></w:p>"#;
+    let breaks = |v: &WordView| {
+        let ends = |b: &Block| matches!(b, Block::Paragraph(p) if p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "sectPr"])).is_some());
+        v.blocks(StoryId::Body).iter().map(ends).collect::<Vec<_>>()
+    };
+    for (at, now) in [(7, ["One two", ""]), (3, ["One", " two"])] {
+        let mut v = WordView::open(&markup_bytes(body)).unwrap();
+        v.set_selection(Selection::caret(Pos::new(Path(vec![0]), at)));
+        v.enter();
+        assert_eq!((texts(&v)[..2].to_vec(), breaks(&v)), (now.map(String::from).to_vec(), vec![false, true, false]));
+        v.insert_text("x");
+        let saved = v.save().unwrap();
+        assert_eq!(breaks(&WordView::open(&saved).unwrap()), [false, true, false]);
+        v.backspace(false);
+        v.backspace(false);
+        assert_eq!((texts(&v)[0].as_str(), breaks(&v)), ("One two", vec![true, false]), "joining them keeps the break");
+        while v.undo() {}
+        assert_eq!((texts(&v)[0].as_str(), breaks(&v)), ("One two", vec![true, false]));
+    }
+}
+
+#[test]
+fn the_more_specific_part_of_a_table_style_sets_the_text() {
+    let cell = |t: &str| format!("<w:tc><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc>");
+    let row = |a: &str, b: &str| format!("<w:tr>{}{}</w:tr>", cell(a), cell(b));
+    let table = format!(
+        r#"<w:tbl><w:tblPr><w:tblStyle w:val="Parts"/><w:tblLook w:firstRow="1" w:firstColumn="1" w:noHBand="0" w:noVBand="0"/></w:tblPr>
+        <w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid>{}{}</w:tbl><w:p/>"#,
+        row("a", "header"),
+        row("b", "body")
+    );
+    let mut pkg = office_core::opc::Package::read(&markup_bytes(&table)).unwrap();
+    let part =
+        |kind: &str, color: &str| format!(r#"<w:tblStylePr w:type="{kind}"><w:rPr><w:color w:val="{color}"/></w:rPr></w:tblStylePr>"#);
+    let style = format!(
+        r#"<w:style w:type="table" w:styleId="Parts"><w:name w:val="Parts"/>{}{}</w:style></w:styles>"#,
+        part("firstRow", "FF0000"),
+        part("band1Vert", "0000FF")
+    );
+    let styles = String::from_utf8(pkg.part("word/styles.xml").unwrap().to_vec()).unwrap();
+    pkg.replace("word/styles.xml", styles.replacen("</w:styles>", &style, 1).into_bytes()).unwrap();
+    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+    let mut host = FixedMeasurer::default();
+    v.layout(&mut host);
+    let drawn = painted_text(&mut v, &mut host);
+    let color = |t: &str| v.styles.get(office_engine::para::StyleId(drawn.iter().find(|d| d.0 == t).unwrap().1)).color.rgb.hex();
+    assert_eq!((color("header").as_str(), color("body").as_str()), ("FF0000", "0000FF"));
+}
+
+#[test]
 fn copy_and_paste_keep_formatting() {
     let mut doc = Document::new(Kind::Word);
     let mut p = Paragraph::text("plain ");

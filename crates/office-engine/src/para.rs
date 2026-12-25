@@ -635,7 +635,20 @@ impl Ctx<'_> {
         let scale = s.scale;
         spacing
             + scale
-                * if s.caps || s.small_caps || s.symbols.is_some() {
+                * if s.small_caps && !s.caps && s.symbols.is_none() {
+                    let mut width = 0.0;
+                    let mut rest = text;
+                    while let Some(small) = rest.chars().next().map(char::is_lowercase) {
+                        let (part, after) = rest.split_at(rest.find(|c: char| c.is_lowercase() != small).unwrap_or(rest.len()));
+                        width += if small {
+                            crate::style::SMALL_CAPS_SCALE * self.measure.width(self.host, font, &part.to_uppercase())
+                        } else {
+                            self.measure.width(self.host, font, part)
+                        };
+                        rest = after;
+                    }
+                    width
+                } else if s.caps || s.symbols.is_some() {
                     let upper = s.transform(text).into_owned();
                     self.measure.width(self.host, font, &upper)
                 } else {
@@ -2404,6 +2417,17 @@ mod tests {
         let props = RunProps { size: Some(FontSize::from_points(7.5)), ..Default::default() };
         let s = styles.add(&mut measure, TextStyle::from_props(&props, 10.0, &|_| Rgba { rgb: Rgb::BLACK, alpha: 1.0 }));
         (FixedMeasurer::default(), measure, styles, s)
+    }
+
+    #[test]
+    fn small_capitals_are_measured_smaller() {
+        let (mut host, mut measure, mut styles, plain) = setup();
+        let props = RunProps { size: Some(FontSize::from_points(7.5)), small_caps: Some(true), ..Default::default() };
+        let small = styles.add(&mut measure, TextStyle::from_props(&props, 10.0, &|_| Rgba { rgb: Rgb::BLACK, alpha: 1.0 }));
+        assert_eq!(styles.get(small).transform("Ab"), "Ab", "the host needs to know which letters are small");
+        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+        let (a, b) = (ctx.width(plain, "A"), ctx.width(plain, "B"));
+        assert!((ctx.width(small, "Ab") - (a + 0.7 * b)).abs() < 1e-9);
     }
 
     fn lines_text(spec: &ParaSpec, l: &ParaLayout) -> Vec<String> {

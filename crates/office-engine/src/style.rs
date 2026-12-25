@@ -70,6 +70,9 @@ pub struct Shadow {
 /// The size superscript and subscript text is drawn at, relative to the text around it (Word's).
 pub const SCRIPT_SCALE: f64 = 0.65;
 
+/// The size of small capitals, relative to the text around them: what browsers make them.
+pub const SMALL_CAPS_SCALE: f64 = 0.7;
+
 impl TextStyle {
     /// A style from resolved run properties. `color` turns a model color into paint (theme colors
     /// need the layer's theme and color map); `default_px` is the size when none is set.
@@ -127,12 +130,12 @@ impl TextStyle {
             }
     }
 
-    /// Text as it's drawn: a symbol font's letters as what they draw, and all capitals for caps. Small capitals are drawn by the host
-    /// (`font-variant`), and measured as capitals, which is close.
+    /// Text as it's drawn: a symbol font's letters as what they draw, and all capitals for caps. The host makes
+    /// small capitals (`font-variant`), so it needs to know which letters are lowercase.
     pub fn transform<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
         if let Some(font) = &self.symbols {
             symbols::to_unicode(font, text)
-        } else if self.caps || self.small_caps {
+        } else if self.caps {
             std::borrow::Cow::Owned(text.to_uppercase())
         } else {
             std::borrow::Cow::Borrowed(text)

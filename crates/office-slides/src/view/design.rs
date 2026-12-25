@@ -30,7 +30,41 @@ impl Design {
     }
 }
 
+impl Design {
+    pub(super) fn package(&self) -> Option<&Package> {
+        self.package.as_ref()
+    }
+}
+
+/// `parts` and everything they point at, as a package of their own.
+pub(super) fn carry_parts(package: &Package, parts: &[String]) -> Option<Vec<u8>> {
+    let (mut carried, mut copied) = (Package::new(), HashMap::new());
+    for part in parts {
+        copy_part(package, part, &mut carried, CARRIED, (1.0, 1.0), &mut copied).ok()?;
+    }
+    carried.to_bytes().ok()
+}
+
+const CARRIED: &str = "carried";
+
 impl SlidesView {
+    /// The design with the parts [`carry_parts`] packed added to it, and their names here. `None`
+    /// while sharing, when parts can't be sent to the others.
+    pub(super) fn bring_parts(&self, parts: &[String], carried: &[u8]) -> Option<((Design, Design), Vec<String>)> {
+        if self.replica.is_some() {
+            return None;
+        }
+        let donor = Package::read(carried).ok()?;
+        let before = self.design();
+        let mut after = before.clone();
+        let package = after.package.as_mut()?;
+        let parts: Vec<String> = parts.iter().map(|p| format!("{CARRIED}/{p}")).collect();
+        let folder = (1..).map(|n| format!("ppt/pasted{n}")).find(|f| parts.iter().all(|p| !package.has(&format!("{f}/{p}"))))?;
+        let mut copied = HashMap::new();
+        let parts = parts.iter().map(|p| copy_part(&donor, p, package, &folder, (1.0, 1.0), &mut copied).ok()).collect::<Option<_>>()?;
+        Some(((before, after), parts))
+    }
+
     pub fn theme_names() -> Vec<&'static str> {
         std::iter::once("Default").chain(THEME_NAMES.iter().copied()).collect()
     }

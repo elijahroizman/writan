@@ -417,6 +417,17 @@ pub fn set_list(doc: &mut Document, index: usize, list: Option<(&str, u8)>) {
     set_paragraph_list(p, base_style, list);
 }
 
+/// [`set_list`] on a paragraph in the one cell of the table at `index`.
+pub fn set_list_in_box(doc: &mut Document, index: usize, inside: usize, list: Option<(&str, u8)>) {
+    let base_style = list_paragraph_base(doc);
+    let Body::Flow { blocks } = &mut doc.body else { return };
+    let Some(Block::Table(t)) = blocks.get_mut(index) else { return };
+    let Some(Block::Paragraph(p)) = t.rows.first_mut().and_then(|r| r.cells.first_mut()).and_then(|c| c.blocks.get_mut(inside)) else {
+        return;
+    };
+    set_paragraph_list(p, base_style, list);
+}
+
 /// The style a paragraph taken out of a list goes back to: what `ListParagraph` is based on.
 pub(crate) fn list_paragraph_base(doc: &Document) -> Option<String> {
     word(doc).and_then(|w| w.styles.get("ListParagraph")).and_then(|s| s.based_on.clone())

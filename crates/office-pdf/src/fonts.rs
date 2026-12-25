@@ -804,7 +804,8 @@ impl<'a> Fonts<'a> {
         let FontSlot::Loaded(font) = &mut self.slots[run.style.font] else {
             unreachable!("shape_run called for unloaded font slot");
         };
-        let size = if run.style.caps == Caps::Synthetic { size * 0.78 } else { size };
+        // The size browsers make them, which the text was laid out at.
+        let size = if run.style.caps == Caps::Synthetic { size * 0.7 } else { size };
         let unit = size / f64::from(font.face.units_per_em());
         let input = &text[run.range.clone()];
         let mut buffer = UnicodeBuffer::new();

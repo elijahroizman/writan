@@ -169,6 +169,20 @@ fn speaker_notes_are_made_read_and_changed() {
 }
 
 #[test]
+fn changing_a_transition_keeps_its_sound() {
+    let mut s = slide(vec![]);
+    let sound = Element::new(ns::P, "sndAc").with_child(Element::new(ns::P, "stSnd"));
+    s.origin = Origin::new(Element::new(ns::P, "sld").with_child(Element::new(ns::P, "transition").with_child(sound)));
+    for (kind, duration_ms) in [("push", None), ("fade", Some(900)), ("vortex", Some(900)), ("", None)] {
+        set_transition(&mut s, Some(&Transition { kind: kind.into(), direction: None, duration_ms, on_click: true, after_ms: None }));
+        assert_eq!(transition(&s).unwrap().kind, kind);
+        let root = s.origin.get().unwrap();
+        let t = root.descendant(ns::P, "transition").unwrap();
+        assert!(t.elements().last().unwrap().is(ns::P, "sndAc"), "{kind}");
+    }
+}
+
+#[test]
 fn transitions_round_trip() {
     let mut doc = deck(vec![slide(vec![]), slide(vec![])]);
     let t = Transition { kind: "push".into(), direction: Some("u".into()), duration_ms: Some(1000), on_click: false, after_ms: Some(3000) };

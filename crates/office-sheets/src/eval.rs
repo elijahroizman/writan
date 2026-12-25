@@ -2395,7 +2395,10 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
         }
         "ABS" => V::Num(n_arg(0, book)?.abs()),
         "INT" => V::Num(n_arg(0, book)?.floor()),
-        "SIGN" => V::Num(n_arg(0, book)?.signum()),
+        "SIGN" => {
+            let n = n_arg(0, book)?;
+            V::Num(if n == 0.0 { 0.0 } else { n.signum() })
+        }
         "SQRT" => {
             let n = n_arg(0, book)?;
             if n < 0.0 {
@@ -3953,6 +3956,11 @@ mod tests {
         assert_eq!(ev("INDEX(B1:B5,MATCH(4,A1:A5,0))"), V::Text("apple".into()));
         assert_eq!(ev("CHOOSE(2,\"a\",\"b\")"), V::Text("b".into()));
         assert_eq!(ev("NOSUCHFUNCTION(1)"), V::Err("#NAME?"));
+    }
+
+    #[test]
+    fn sign_of_zero_is_zero() {
+        assert_eq!(["SIGN(0)", "SIGN(-0)", "SIGN(3)", "SIGN(-3)"].map(ev), [0.0, 0.0, 1.0, -1.0].map(V::Num));
     }
 
     #[test]
