@@ -44,7 +44,7 @@ export function resultsFor(file, { root = ROOT, dist = join(root, 'dist') } = {}
   }
   const holds = ({ files, served }) =>
     Object.entries(files).every(([path, was]) => digest(root, path) === was) &&
-    Object.entries(served).every(([name, was]) => code.named.get(name) === was)
+    Object.entries(served).every(([name, digest]) => code.has({ name, digest }))
   return {
     /** The tests whose last pass on main still holds. */
     reusable: (scripts) => scripts.filter((script) => before[script] && holds(before[script])),
@@ -63,8 +63,8 @@ export function resultsFor(file, { root = ROOT, dist = join(root, 'dist') } = {}
       // Plugins are served from their own folders, outside the build.
       const urls = [...asked]
       if (trace.unsafe.length || !urls.length || !trace.files.includes(script) || urls.some((url) => url.startsWith('/plugins/'))) return
-      const served = urls.map((url) => code.at(url))
-      if (served.some((f) => !f || code.named.get(f.name) !== f.digest)) return
+      const served = urls.flatMap((url) => code.at(url) ?? [null])
+      if (served.some((f) => !f || !code.has(f))) return
       passes[script] = {
         files: Object.fromEntries(trace.files.map((path) => [path, digest(root, path)])),
         served: Object.fromEntries(served.map((f) => [f.name, f.digest])),

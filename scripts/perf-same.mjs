@@ -45,25 +45,37 @@ function digests(dir) {
   return new Map(files.map((f) => [f.path, { name: f.name, digest: f.digest }]))
 }
 
-/** A build's code: `at` gives the file it serves at a URL path, and `named` a digest by name. */
+/** A build's code: the files behind a URL path, and whether it has a file that is the same code. */
 export function codeOf(dir) {
   const files = digests(dir)
   const named = new Map()
   for (const { name, digest } of files.values()) {
     // Two of one name that still aren't the same can't be told apart, so neither matches.
-    named.set(name, named.has(name) && named.get(name) !== digest ? null : digest)
+    named.set(name, named.has(name) && named.get(name) !== digest ? 'unclear' : digest)
   }
-  // Vite's preview answers a path that isn't a file with the app's page.
-  const at = (url) => files.get(decodeURIComponent(url.replace(/[?#].*$/, ''))) ?? files.get('/index.html')
-  return { at, named }
+  return {
+    /** What the build answers a URL path with, or null when the path can't be read. */
+    at(url) {
+      let path
+      try {
+        path = decodeURIComponent(url.replace(/[?#].*$/, ''))
+      } catch {
+        return null
+      }
+      const file = files.get(path)
+      if (file) return [file]
+      // Vite's preview answers a path that isn't a file with the app's page. That there's no such
+      // file counts too, since the other build may have it.
+      const page = files.get('/index.html')
+      return page ? (path === '/' ? [page] : [page, { name: unhashed(path), digest: 'missing' }]) : null
+    },
+    has: ({ name, digest }) => digest !== 'unclear' && (named.get(name) ?? 'missing') === digest,
+  }
 }
 
-/** Returns whether the file this build serves at a URL path is the same code in main's build. */
+/** Returns whether what this build answers a URL path with is the same code in main's build. */
 export function sameCode(mainDir, thisDir) {
-  const { named } = codeOf(mainDir)
-  const { at } = codeOf(thisDir)
-  return (url) => {
-    const file = at(url)
-    return !!file && named.get(file.name) === file.digest
-  }
+  const main = codeOf(mainDir)
+  const here = codeOf(thisDir)
+  return (url) => here.at(url)?.every((file) => main.has(file)) ?? false
 }
