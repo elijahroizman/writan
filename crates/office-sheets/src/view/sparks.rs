@@ -440,7 +440,7 @@ mod tests {
 
     use super::super::SheetsView;
     use super::*;
-    use crate::conditional::tests::{book, n, row, s};
+    use crate::conditional::tests::{book, n, row};
 
     /// A sheet with `cells`, and a group for each of `groups`: its attributes and what's in it.
     fn view(cells: &str, groups: &[(&str, &str)]) -> SheetsView {
@@ -481,20 +481,6 @@ mod tests {
                 _ => None,
             })
             .collect()
-    }
-
-    /// The runs of a line, each as how many points it joins.
-    fn runs(d: &str) -> Vec<usize> {
-        d.split('M').skip(1).map(|run| run.split('L').count()).collect()
-    }
-
-    /// Each column's top and bottom.
-    fn bars(d: &str) -> Vec<(f64, f64)> {
-        let bar = |b: &str| {
-            let (top, rest) = b.split_once(' ')?.1.split_once('H')?;
-            Some((top.parse().ok()?, rest.split_once('V')?.1.split_once('H')?.0.parse().ok()?))
-        };
-        d.split('M').skip(1).filter_map(bar).collect()
     }
 
     /// Excel says a file with an empty group is damaged.

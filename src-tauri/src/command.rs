@@ -584,9 +584,3 @@ fn is_writan(pid: u32) -> bool {
         false
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}

@@ -552,11 +552,6 @@ mod tests {
         }
     }
 
-    fn test_theme_bytes(name: &str) -> Vec<u8> {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/themes").join(format!("{name}.pptx"));
-        std::fs::read(&path).unwrap()
-    }
-
     #[test]
     fn themes_switch_the_master_and_round_trip_without_importing_sample_slides() {
         let mut view = SlidesView::blank();
@@ -588,5 +583,4 @@ mod tests {
         assert!(view.redo());
         assert_eq!(crate::layouts(&view.doc).len(), 1);
     }
-
 }

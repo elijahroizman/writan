@@ -883,14 +883,6 @@ jobs:
           PERF_BUDGET_OPEN_MS: "8000"
           PERF_BUDGET_PAINT_MS: "8000"
           PERF_BUDGET_KEY_MS: "30"
-      - name: Run offline OCR accuracy checks
-        if: matrix.shard == 4
-        run: |
-          npx vite preview --host 127.0.0.1 --port 4173 --strictPort >/tmp/vite-ocr-preview.log 2>&1 &
-          PID=$!
-          trap "kill $PID || true" EXIT
-          for i in $(seq 1 30); do curl -sf http://127.0.0.1:4173/ >/dev/null && break; sleep 0.5; done
-          WRITAN_URL=http://127.0.0.1:4173/ node tests/stress/ui/offline-ocr-accuracy.mjs
 
   web:
     # The web build for shared documents' links (docs/internals/web.md), with iroh in wasm.

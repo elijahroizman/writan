@@ -4,13 +4,12 @@
 
 use std::collections::HashSet;
 
-use office_core::model::{Body, Document, Frame, FrameContent, Kind, Origin, Slide};
+use office_core::model::{Body, Frame, FrameContent, Origin, Slide};
 use office_core::opc::content_types::types;
 use office_core::opc::{rels, Package};
 use office_core::xml::{ns, Element};
-use office_core::Compiler;
 use office_engine::measure::FixedMeasurer;
-use office_slides::view::{Boxed, LinkedCell, SlidesView, TextPatch};
+use office_slides::view::{LinkedCell, SlidesView, TextPatch};
 use proptest::prelude::*;
 
 fn collect_frame_ids(frames: &[Frame], out: &mut Vec<u32>) {

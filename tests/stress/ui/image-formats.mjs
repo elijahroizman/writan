@@ -5,9 +5,9 @@
 // Two odd-width TIFF scans check that Word saves grayscale PNGs at their original bit depth.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { crc32, deflateSync, inflateSync } from 'node:zlib'
+import { crc32, deflateSync } from 'node:zlib'
 import JSZip from 'jszip'
-import { launch, start, check, done, shot, open, TMP } from './harness.mjs'
+import { launch, start, check, done, open, TMP } from './harness.mjs'
 
 const dir = join(TMP, 'image-formats')
 mkdirSync(dir, { recursive: true })

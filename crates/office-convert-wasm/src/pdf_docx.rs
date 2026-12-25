@@ -3174,5 +3174,4 @@ mod tests {
         let Block::Table(callout) = &blocks[0] else { panic!("expected callout table") };
         assert!(callout.rows[0].cells[0].origin.get().and_then(|el| el.path(ns::W, &["tcPr", "textDirection"])).is_none());
     }
-
 }

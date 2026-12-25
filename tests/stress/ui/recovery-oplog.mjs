@@ -2,9 +2,8 @@
 // verifies 0 editor.getBytes() calls on disk-backed edits, WAL delta persistence across crash
 // reloads (including undo and crash-after-crash), and clean WAL deletion on save/discard.
 import assert from 'node:assert/strict'
-import { copyFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import JSZip from 'jszip'
 import { launch, start, open, done, giveName, TMP } from './harness.mjs'
 
 const DOCX = resolve(import.meta.dirname, '../../../scripts/tour/Library Update.docx')

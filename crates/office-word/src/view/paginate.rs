@@ -2238,27 +2238,9 @@ fn paginate_sections(
 
 #[cfg(test)]
 mod tests {
-    use office_engine::flow::Keep;
 
     use super::super::PagePart;
     use super::*;
-
-    fn unit(block: usize, line: usize, lines: usize, keep: Keep) -> Unit {
-        let top = (block * 10 + line) as f64 * 10.0;
-        Unit {
-            block,
-            sub: line,
-            top,
-            bottom: top + 10.0,
-            line,
-            text: (line, lines),
-            keep,
-            break_after: false,
-            col_break: false,
-            notes: Vec::new(),
-            row: None,
-        }
-    }
 
     fn assert_pages_equal(inc: &[Page], full: &[Page], ctx: &str) {
         assert_eq!(inc.len(), full.len(), "{ctx}: page count mismatch");
@@ -2929,5 +2911,4 @@ mod tests {
             assert!((drawn - laid_out).abs() < 0.01, "{n}: {drawn} of {laid_out} drawn");
         }
     }
-
 }

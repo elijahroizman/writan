@@ -192,19 +192,6 @@ mod tests {
         (at_host, g.open(&value))
     }
 
-    fn distance(a: &str, b: &str) -> usize {
-        let mut row: Vec<usize> = (0..=b.len()).collect();
-        for (i, x) in a.bytes().enumerate() {
-            let mut last = row[0];
-            row[0] = i + 1;
-            for (j, y) in b.bytes().enumerate() {
-                let next = (row[j + 1] + 1).min(row[j] + 1).min(last + usize::from(x != y));
-                last = std::mem::replace(&mut row[j + 1], next);
-            }
-        }
-        row[b.len()]
-    }
-
     #[test]
     fn join_words_match_on_both_sides() {
         for _ in 0..100 {

@@ -6,7 +6,7 @@ use office_engine::measure::FixedMeasurer;
 use office_engine::pos::{Path, Pos, Selection};
 
 use super::*;
-use crate::{NoteKind, RevisionKind, Words};
+use crate::{RevisionKind, Words};
 
 fn doc_bytes(paras: &[&str]) -> Vec<u8> {
     let mut doc = Document::new(Kind::Word);

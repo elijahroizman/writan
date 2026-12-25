@@ -492,20 +492,6 @@ fn standalone_face(data: Vec<u8>, index: u32, cff: bool) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
 
-    fn face(families: &[&str], legacy: &[&str], weight: u16, bold: bool, italic: bool) -> FaceInfo {
-        let owned = |n: &[&str]| n.iter().map(|s| s.to_string()).collect();
-        FaceInfo {
-            path: PathBuf::from(format!("{}-{weight}-{italic}", legacy[0])),
-            index: 0,
-            families: owned(families),
-            legacy: owned(legacy),
-            weight,
-            bold,
-            italic,
-            variable: false,
-        }
-    }
-
     #[cfg(target_os = "linux")]
     #[test]
     fn all_styles_share_one_scan_and_match_uncached_fontconfig_faces() {

@@ -432,5 +432,4 @@ mod tests {
         fs::write(&path, b"ab").unwrap();
         assert!(verified_bytes(&path, &FIXTURE).is_err());
     }
-
 }

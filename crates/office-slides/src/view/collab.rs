@@ -1120,10 +1120,6 @@ mod tests {
         assert_eq!(room.views[1].collab_lost(), json!([]));
     }
 
-    fn notes_of(v: &SlidesView) -> Vec<String> {
-        (0..v.slides().len()).map(|i| crate::notes(&v.doc, i).iter().map(|p| p.plain_text()).collect::<Vec<_>>().join("\n")).collect()
-    }
-
     #[test]
     fn two_people_adding_slides_at_once_both_keep_them() {
         let mut room = Room::new(&[&["One"], &["Two"]], 2);
@@ -1379,6 +1375,65 @@ mod tests {
         v.select_text(id, Selection::caret(Pos::new(Path::top(0), 0)));
         v.insert_text(text);
         v.history.seal();
+    }
+
+    /// Someone copies a slide and goes on in the original: the copy is what's just as it was.
+    #[test]
+    fn undo_leaves_a_copy_of_the_slide_alone() {
+        for new in [true, false] {
+            // On a duplicated slide, which isn't saved yet, and on one from the file.
+            let mut room = Room::new(&[&["One"], &["Two"]], 2);
+            if new {
+                room.views[1].duplicate_slides(&[0]);
+                room.sync();
+            }
+            let at = 1;
+            room.views[1].set_active(at);
+            text_box(&mut room.views[1], "Mine");
+            room.sync();
+            room.views[0].duplicate_slides(&[at]);
+            room.views[0].set_active(at);
+            text_box(&mut room.views[0], "Theirs");
+            room.sync();
+            // Its text, and then the box.
+            assert!(room.views[1].undo());
+            assert_eq!(room.views[1].undo_stays(), Stays::Nothing);
+            room.sync();
+            let now = room.agree();
+            assert!(now[at + 1].contains("Mine") && !now[at + 1].contains("Theirs"), "{now:?}");
+            assert!(!now[at].contains("Mine") && now[at].contains("Theirs"), "{now:?}");
+        }
+        // The same for adding the slide, which they went on in or deleted.
+        for deleted in [false, true] {
+            let mut room = Room::new(&[&["One"], &["Two"]], 2);
+            room.views[1].duplicate_slides(&[0]);
+            room.sync();
+            room.views[0].duplicate_slides(&[1]);
+            if deleted {
+                room.views[0].delete_slides(&[1]);
+            } else {
+                type_in(&mut room.views[0], 1, 2, 3, " theirs");
+            }
+            room.sync();
+            let before = room.agree();
+            assert_eq!(before.len(), if deleted { 3 } else { 4 });
+            assert!(!room.views[1].undo());
+            assert_eq!(room.views[1].undo_stays(), Stays::All);
+            room.sync();
+            assert_eq!(room.agree(), before);
+        }
+    }
+
+    #[test]
+    fn two_people_duplicating_a_new_slide_at_once_both_keep_theirs() {
+        let mut room = Room::new(&[&["One"], &["Two"]], 2);
+        room.views[0].duplicate_slides(&[0]);
+        room.sync();
+        room.views[0].duplicate_slides(&[1]);
+        room.views[1].duplicate_slides(&[1]);
+        room.sync();
+        assert_eq!(room.agree(), ["One", "One", "One", "One", "Two"]);
+        assert!(room.views.iter().all(|v| v.collab_lost() == json!([])));
     }
 
     /// Two people type words in shapes and notes, copy, move and delete slides: undoing all that one

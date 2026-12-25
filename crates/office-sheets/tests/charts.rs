@@ -2,7 +2,7 @@
 
 use office_core::model::{CellRef, ChartKind, LegendPosition, Range, Value};
 use office_core::opc::Package;
-use office_core::xml::{ns, Element, Node};
+use office_core::xml::ns;
 use office_core::Kind;
 use office_sheets::view::{ChartPatch, SheetsView};
 

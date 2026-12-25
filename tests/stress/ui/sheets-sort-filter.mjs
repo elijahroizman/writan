@@ -1,7 +1,6 @@
 // Sorting and filtering a list from the inspector, the header buttons and the keyboard, with the
 // header row frozen, and what the rows a filter hides do to scrolling, moving and deleting.
-import { join } from 'node:path'
-import { launch, start, check, done, TMP } from './harness.mjs'
+import { launch, start, check, done } from './harness.mjs'
 
 const { browser, page, logs } = await launch()
 try {

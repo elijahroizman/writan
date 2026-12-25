@@ -7,7 +7,6 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { launch, start, check, done, giveName } from './harness.mjs'
 
-const shots = process.env.SHOTS
 const docx = readFileSync(fileURLToPath(new URL('../samples/L1-layout-check.docx', import.meta.url))).toString('base64')
 const init = () => {
   const documents = [
@@ -59,21 +58,6 @@ const init = () => {
 const { browser, page, logs } = await launch({ viewport: { width: 1100, height: 800 } })
 await page.addInitScript(init)
 
-async function shoot(name, target) {
-  if (!shots) return
-  for (const theme of ['light', 'dark']) {
-    await page.emulateMedia({ colorScheme: theme })
-    await page.waitForTimeout(300)
-    const path = `${shots}/${name}-${theme}.png`
-    if (!target) await page.screenshot({ path })
-    else {
-      const box = await target.boundingBox()
-      await page.screenshot({ path, clip: { x: box.x - 24, y: box.y - 24, width: box.width + 48, height: box.height + 48 } })
-    }
-  }
-  await page.emulateMedia({ colorScheme: 'light' })
-}
-
 const row = (title) => page.locator('.shared-row', { hasText: title })
 const dialog = page.locator('.shared-opening')
 const titles = () => page.locator('.shared-title').allInnerTexts()
@@ -107,7 +91,6 @@ try {
     await page.evaluate((code) => window.__shared.host.refuse(code), code)
     await page.locator('#shared-opening-why').waitFor()
     const text = await dialog.innerText()
-    const has = async (name) => (await dialog.getByRole('button', { name, exact: true }).count()) === 1
     const focused = await dialog.evaluate((d) => document.activeElement === d)
     if (again) await dialog.getByRole('button', { name: 'Try again' }).click()
     else {

@@ -166,36 +166,3 @@ impl Head {
 pub fn left(run: &Run) -> bool {
     !run.segs.is_empty() && run.segs.iter().any(|s| matches!(s, Seg::Cubic(..)) || dist(run.start, s.end()) > 0.01)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::view::outline::{bounds, parse};
-
-    fn heads(heads: Heads, run: &mut Run, w: f64) -> Vec<(String, Pt, f64)> {
-        let mut out = Vec::new();
-        heads.put(run, w, &mut out);
-        out
-    }
-
-    fn head(kind: Kind) -> Head {
-        Head { kind, width: 1, length: 1 }
-    }
-
-    /// The corners of a head on the end of a line across to (200, 100), `w` points wide, in points
-    /// from that end, as PowerPoint's PDFs have them.
-    fn put(kind: Kind, points: f64) -> (Run, [f64; 4]) {
-        let w = points * 4.0 / 3.0;
-        let mut run = parse("M0 100L200 100").remove(0);
-        let shapes = heads(Heads { start: None, end: Some(head(kind)) }, &mut run, w);
-        let b = bounds(&parse(&shapes[0].0)).unwrap();
-        (run, [200.0 - b[0], 100.0 - b[1], b[2] - 200.0, b[3] - 100.0].map(|v| v * 0.75))
-    }
-
-    fn near(got: impl IntoIterator<Item = f64>, want: impl IntoIterator<Item = f64>) {
-        for (g, w) in got.into_iter().zip(want) {
-            assert!((g - w).abs() < 0.06, "{g} for {w}");
-        }
-    }
-
-}

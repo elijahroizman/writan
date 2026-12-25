@@ -707,12 +707,3 @@ impl Extras {
         e
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use office_core::xml::parse_element;
-
-    const W: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
-
-}

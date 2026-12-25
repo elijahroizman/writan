@@ -6,7 +6,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { launch, start, open, check, done, shot, lowContrast, TMP } from './harness.mjs'
+import { launch, start, open, check, done, TMP } from './harness.mjs'
 
 const ROOT = resolve(import.meta.dirname, '../../..')
 const SAMPLES = resolve(import.meta.dirname, '../samples')
@@ -43,36 +43,6 @@ const { browser, page, logs } = await launch({
     localStorage.setItem('workspace.plugins', JSON.stringify({ latex: true }))
   },
 })
-
-const stored = () =>
-  page.evaluate(
-    () =>
-      new Promise((res, rej) => {
-        const q = indexedDB.open('writan-previews', 1)
-        q.onupgradeneeded = () => q.result.createObjectStore('previews', { keyPath: 'path' })
-        q.onerror = () => rej(q.error)
-        q.onsuccess = () => {
-          const r = q.result.transaction('previews').objectStore('previews').getAll()
-          r.onsuccess = () => {
-            q.result.close()
-            res(Object.fromEntries(r.result.map((p) => [p.path, { type: p.type, size: p.bytes.byteLength, width: p.width, height: p.height, at: p.at, stamp: p.stamp }])))
-          }
-        }
-      }),
-  )
-async function until(test, what, timeout = 20000) {
-  const end = Date.now() + timeout
-  for (;;) {
-    const s = await stored()
-    if (test(s)) return s
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}: ${JSON.stringify(s)}`)
-    await page.waitForTimeout(250)
-  }
-}
-const home = async () => {
-  await page.locator('.tab-home').click()
-  await page.locator('.home').waitFor()
-}
 
 // A fake TeX: each compile returns the PDF `__texPdf` names, or none for a document with \oops.
 await page.addInitScript((pdfs) => {

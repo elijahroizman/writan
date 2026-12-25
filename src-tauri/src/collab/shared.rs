@@ -372,5 +372,4 @@ mod tests {
             assert!(shared.keep(bad).is_err());
         }
     }
-
 }

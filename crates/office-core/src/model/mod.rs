@@ -402,9 +402,6 @@ pub fn blocks_text(blocks: &[Block]) -> String {
 mod tests {
     use super::*;
 
-    #[derive(Clone, Debug, PartialEq)]
-    struct Styles(Vec<String>);
-
     #[test]
     fn model_json_round_trips() {
         let mut doc = Document::new(Kind::Word);
@@ -429,5 +426,4 @@ mod tests {
             "Hello world\na\tb"
         );
     }
-
 }

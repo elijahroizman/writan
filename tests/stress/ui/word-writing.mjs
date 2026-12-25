@@ -12,7 +12,6 @@ const check = (name, ok, detail) => report(name, ok, ok ? '' : detail)
 
 let browser, page, logs
 const run = (cmd) => page.evaluate((c) => window.__docxEditor.run(c), cmd)
-const section = (name) => page.locator('section.section', { has: page.getByText(name, { exact: true }) }).first()
 const act = (label) => page.locator('.act', { hasText: label }).first()
 const state = () => page.evaluate(() => window.__docxEditor.state)
 

@@ -4,7 +4,6 @@
 
 use std::path::PathBuf;
 
-use office_core::drawing::Theme;
 use office_core::opc::Package;
 use office_core::xml;
 

@@ -56,7 +56,6 @@ const word = async (page) => {
 const text = (page) => page.evaluate(() => document.querySelector('.docx-pages').innerText)
 /** Typed a letter at a time: what's typed while one change is out with the relay goes as the next. */
 const type = (page, words) => page.evaluate((words) => { for (const c of words) window.__docxEditor.run({ cmd: 'insertText', text: c }) }, words)
-const status = (page) => page.evaluate(() => window.__collab.useCollab.getState()[window.__workspace.useWorkspace.getState().activeId]?.status ?? null)
 const stopped = (page) => page.waitForFunction(() => { const s = window.__collab.useCollab.getState()[window.__workspace.useWorkspace.getState().activeId]?.status; return s !== 'live' }, null, { timeout: 25_000 })
 
 try {

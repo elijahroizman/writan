@@ -860,13 +860,6 @@ mod tests {
         vec![emf_record(59, &[]), emf_record(42, &[0, 0, right, 40]), emf_record(60, &[]), emf_record(67, &[1])]
     }
 
-    /// `EMR_EXTTEXTOUTW` of "ab" at (5, 10), which is the top of its letters, 8 apart.
-    fn text() -> Vec<u8> {
-        let mut ints = vec![0, 0, 59, 39, 1, 0, 0, 5, 10, 2, 76, 0, 0, 0, 0, 0, 80];
-        ints.extend([i32::from(b'a') | i32::from(b'b') << 16, 8, 8]);
-        emf_record(*EMR_EXTTEXTOUT.end(), &ints)
-    }
-
     /// A 2×2 picture drawn at (`x`, 6) as two bitmaps, the first of which turns its left column black.
     fn cutout(x: i32) -> [Vec<u8>; 2] {
         let mut mask = vec![1, 6, 2, 7, x, 6, 2, 2, 0x0088_00c6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100, 48, 148, 8];

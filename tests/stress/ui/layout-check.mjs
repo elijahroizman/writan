@@ -1,23 +1,14 @@
 // The layout check's sidebar block: it lists each problem in the samples built by
 // tests/stress/gen/layout-check-samples.py, selects one when it's clicked, and its button fixes
 // it. SHOTS=dir saves screenshots of the block.
-import { writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { check, done, launch, open, start } from './harness.mjs'
 
 const samples = resolve(import.meta.dirname, '../samples')
-const shots = process.env.SHOTS
 const { browser, page, logs } = await launch({ viewport: { width: 1400, height: 1000 } })
 
 const block = () => page.locator('.view[data-active=true] section').filter({ has: page.locator('.section-title', { hasText: /^Check$/ }) })
 const items = () => block().locator('.check-item')
-const texts = () => items().allInnerTexts()
-
-/** Whether `found` has a problem matching `re` (or hasn't, with `expected` false). */
-function lists(name, found, re, expected = true) {
-  const ok = found.some((t) => re.test(t)) === expected
-  check(name, ok, ok ? '' : found.join('\n'))
-}
 
 async function checkLayout() {
   const b = block()

@@ -613,11 +613,3 @@ pub fn look(paint: &Paint, t: &Table, style: &TableStyle, width: f64, part: &str
     let heights = t.rows.iter().map(|row| row.height.map(|h| (emu_px(h), false))).collect();
     TableLook { columns, indent: 0.0, cells, heights, whole: Vec::new(), rtl: false, float: None }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::view::SlidesView;
-
-    use office_core::model::FrameContent;
-}

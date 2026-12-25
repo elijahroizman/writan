@@ -309,5 +309,4 @@ mod tests {
         }
         assert_eq!(shapes[0].text(), "PlanScope");
     }
-
 }

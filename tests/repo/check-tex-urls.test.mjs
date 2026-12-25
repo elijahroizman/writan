@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { extractTexInstallerUrls, readTexInstallerUrls } from '../../scripts/check-tex-urls.mjs'
+import { readTexInstallerUrls } from '../../scripts/check-tex-urls.mjs'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
 

@@ -2329,5 +2329,4 @@ mod tests {
         std::os::unix::fs::symlink(shared.path(), doc.path().join("pkgs")).unwrap();
         assert!(local_tex_files(doc.path()).is_none());
     }
-
 }

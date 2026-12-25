@@ -1554,7 +1554,7 @@ fn parse_inline_markdown(input: &str, pics: &HashMap<&str, Image>) -> Paragraph 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use office_core::model::{CellRef, Sheet, Value};
+    use office_core::model::{Sheet, Value};
 
     fn formula_sheet(name: &str, rows: u32) -> Sheet {
         use office_core::model::{SheetCell, SheetRow};
@@ -1705,5 +1705,4 @@ mod tests {
         let Body::Flow { blocks } = &doc.body else { panic!() };
         assert_eq!(blocks.len(), 3);
     }
-
 }

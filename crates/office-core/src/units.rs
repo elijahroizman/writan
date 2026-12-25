@@ -178,5 +178,4 @@ mod tests {
             assert_eq!(FontSize::from_half_points(hp).half_points(), hp);
         }
     }
-
 }

@@ -2,51 +2,8 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use office_core::model::{Block, Body, CellRef, Paragraph, Value};
-use office_core::{Compiler, Document, Error, Kind, Layer, Result};
-
-#[derive(Clone, Debug, PartialEq)]
-struct RowCount(usize);
-
-#[derive(Default)]
-struct Counting {
-    writes: AtomicUsize,
-}
-
-impl Layer for Counting {
-    fn name(&self) -> &'static str {
-        "Counting"
-    }
-    fn kinds(&self) -> &[Kind] {
-        &[Kind::Csv]
-    }
-    fn after_read(&self, doc: &mut Document) -> Result<()> {
-        let Body::Workbook { sheets } = &doc.body else { return Err(Error::Invalid("not a workbook".into())) };
-        doc.extensions.insert(RowCount(sheets[0].rows.len()));
-        Ok(())
-    }
-    fn before_write(&self, doc: &mut Document, _to: Kind) -> Result<()> {
-        self.writes.fetch_add(1, Ordering::Relaxed);
-        let n = doc.extensions.get::<RowCount>().map(|r| r.0).unwrap_or(0);
-        let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
-        sheets[0].set(CellRef::new(n as u32, 0), Value::Text(format!("{n} rows").into()));
-        Ok(())
-    }
-}
-
-struct Failing;
-
-impl Layer for Failing {
-    fn name(&self) -> &'static str {
-        "Failing"
-    }
-    fn kinds(&self) -> &[Kind] {
-        &[Kind::Csv]
-    }
-    fn after_read(&self, _doc: &mut Document) -> Result<()> {
-        Err(Error::Invalid("no".into()))
-    }
-}
+use office_core::model::{Block, Body, Paragraph};
+use office_core::{Compiler, Document, Kind, Layer, Result};
 
 /// Adds a part of its own, and notes the address of the document it was handed to write.
 struct PartsOnly(std::sync::Arc<AtomicUsize>);

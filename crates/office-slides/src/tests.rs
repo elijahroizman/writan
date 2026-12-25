@@ -1,4 +1,4 @@
-use office_core::drawing::{Color, Rgb, Xfrm};
+use office_core::drawing::{Color, Rgb};
 use office_core::model::{Body, Frame, FrameContent, Origin, Paragraph, Placeholder as Ph, Slide, TextBody};
 use office_core::opc::Package;
 use office_core::units::{Emu, FontSize};

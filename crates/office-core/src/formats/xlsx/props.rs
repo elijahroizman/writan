@@ -138,7 +138,6 @@ fn looks_escaped(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::xml::parse_element;
 
     #[test]
     fn escapes() {
@@ -150,5 +149,4 @@ mod tests {
         }
         assert_eq!(escape("\u{1}"), "_x0001_");
     }
-
 }

@@ -2484,5 +2484,4 @@ mod tests {
             assert_ne!(again.unwrap().2, seat);
         });
     }
-
 }

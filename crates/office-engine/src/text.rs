@@ -448,8 +448,6 @@ pub fn linked_cell_to_cell(c: Option<&LinkedCell>) -> office_core::model::Cell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use office_core::model::Image;
-    use office_core::units::Emu;
 
     fn bold() -> RunProps {
         RunProps { bold: Some(true), ..Default::default() }
@@ -491,5 +489,4 @@ mod tests {
         format(&mut empty, 0, 0, &|r| r.italic = Some(true));
         assert_eq!(empty.mark.unwrap().italic, Some(true));
     }
-
 }

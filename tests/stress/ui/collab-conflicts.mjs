@@ -8,7 +8,6 @@
 // SHOTS=dir saves screenshots.
 import { launch, start, check, done, giveName, startRelay } from './harness.mjs'
 
-const shots = process.env.SHOTS
 const a = await launch({ tauri: false })
 const b = await launch({ tauri: false })
 const relay = await startRelay()

@@ -2,7 +2,7 @@
 // ENGINE=webkit node tests/stress/ui/datasafety.mjs
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { launch, start, open, tabs, check, done, settled, TMP } from './harness.mjs'
+import { launch, start, open, tabs, check, done, TMP } from './harness.mjs'
 
 const S = resolve(import.meta.dirname, '../samples')
 const { browser, page, logs } = await launch({ init: () => {

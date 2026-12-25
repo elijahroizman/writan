@@ -528,5 +528,4 @@ mod tests {
         let sys = parse_element(&format!(r#"<a:sysClr xmlns:a="{}" val="windowText" lastClr="111111"/>"#, ns::A)).unwrap();
         assert_eq!(resolve(&Color::from_drawingml(&sys).unwrap()), Rgb(0x11, 0x11, 0x11));
     }
-
 }

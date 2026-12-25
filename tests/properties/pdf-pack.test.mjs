@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { inflateSync } from 'node:zlib'
 import { init } from '@embedpdf/pdfium'
-import { packObjects, usesObjectStreams } from '../../src/editors/pdf/engine/pack.ts'
+import { packObjects } from '../../src/editors/pdf/engine/pack.ts'
 import { mapStrings } from '../../src/editors/pdf/engine/relink.ts'
 import { encryptedPdf } from './pdf-encrypt.mjs'
 

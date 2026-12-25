@@ -797,7 +797,6 @@ fn build(atoms: &[(Atom, Source)], ours: &Paragraph, theirs: &Paragraph) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use office_core::model::RunProps;
 
     fn para(text: &str) -> Paragraph {
         Paragraph::text(text)

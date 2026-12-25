@@ -603,9 +603,3 @@ pub fn rename_in_ref(f: &str, old: &str, new: &str) -> String {
         _ => f.to_string(),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}

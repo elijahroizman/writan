@@ -2,7 +2,7 @@ use office_core::model::{CellRef, Origin, Range, Value};
 use office_core::opc::Package;
 use office_core::xml::{ns, Element};
 use office_engine::display::Item;
-use office_engine::measure::{FixedMeasurer, Font, Measurer, Metrics};
+use office_engine::measure::{FixedMeasurer, Measurer};
 
 use super::*;
 
@@ -1842,13 +1842,6 @@ fn sparse_axis_matches_dense_oracle_across_hidden_custom_and_boundaries() {
     }
 }
 
-/// A style sheet with its first font replaced.
-fn with_first_font(styles: &str, font: &str) -> String {
-    let start = styles.find("<font>").unwrap();
-    let end = styles.find("</font>").unwrap() + "</font>".len();
-    format!("{}{font}{}", &styles[..start], &styles[end..])
-}
-
 #[test]
 fn targeted_cf_invalidation_keeps_parsed_rules_and_updates_affected_ranges_and_formulas() {
     use crate::conditional::tests::{book, n, row};
@@ -1916,44 +1909,3 @@ fn targeted_cf_invalidation_keeps_parsed_rules_and_updates_affected_ranges_and_f
     assert!(v.undo());
     assert_eq!(cell_fill(&mut v, &mut host, 0, 2).as_deref(), Some("#808080"));
 }
-
-/// Saves `v`, puts `rules` after the `<sheetData>` of `part`, and opens the result.
-fn reopen_with_cf(mut v: SheetsView, part: &str, rules: &str) -> SheetsView {
-    let mut pkg = Package::read(&v.save().unwrap()).unwrap();
-    let text = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
-    let text = text.replace("<sheetData/>", "<sheetData></sheetData>");
-    let at = text.find("</sheetData>").unwrap() + "</sheetData>".len();
-    let text = format!("{}{rules}{}", &text[..at], &text[at..]);
-    pkg.replace(part, text.into_bytes()).unwrap();
-    SheetsView::open(&pkg.to_bytes().unwrap(), "cf_table.xlsx").unwrap()
-}
-
-fn cf_fill(v: &mut SheetsView, host: &mut FixedMeasurer, sheet: usize, at: &str) -> Option<String> {
-    let at = CellRef::parse(at).unwrap();
-    let p = v.paint(host, sheet, 0, 6, 0, 6);
-    let g = v.grid(sheet);
-    let (tx, ty) = (g.x(at.col), g.y(at.row));
-    p.items.iter().find_map(|i| match i {
-        Item::Rect { x, y, fill: Some(f), .. } if (*x - tx).abs() < 0.5 && (*y - ty).abs() < 0.5 => Some(f.clone()),
-        _ => None,
-    })
-}
-
-const GRAY_SCALE: &str = r#"<color rgb="FF000000"/><color rgb="FFFFFFFF"/></colorScale></cfRule></conditionalFormatting>"#;
-
-/// A sheet whose cells have these fills and borders, in turn along the first row, with `cells` in it.
-fn looks(fills: &str, borders: &str, xfs: &str, cells: &str) -> SheetsView {
-    let mut pkg = Package::read(&SheetsView::blank(Kind::Sheets).save().unwrap()).unwrap();
-    let styles = format!(
-        r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts><font><sz val="11"/><name val="Calibri"/></font></fonts><fills><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>{fills}</fills><borders><border/>{borders}</borders><cellXfs><xf/>{xfs}</cellXfs></styleSheet>"#
-    );
-    pkg.replace("xl/styles.xml", styles.into_bytes()).unwrap();
-    let sheet = sheet_xml(&pkg.to_bytes().unwrap(), "xl/worksheets/sheet1.xml");
-    let start = sheet.find("<sheetData").unwrap();
-    let end = sheet[start..].find("</sheetData>").map_or_else(|| start + sheet[start..].find("/>").unwrap() + 2, |i| start + i + 12);
-    let sheet = format!("{}<sheetData><row r=\"1\">{cells}</row></sheetData>{}", &sheet[..start], &sheet[end..]);
-    pkg.replace("xl/worksheets/sheet1.xml", sheet.into_bytes()).unwrap();
-    SheetsView::open(&pkg.to_bytes().unwrap(), "looks.xlsx").unwrap()
-}
-
-const GRADIENT: &str = r#"<fill><gradientFill degree="90"><stop position="0"><color rgb="FFFF0000"/></stop><stop position="1"><color rgb="FF0000FF"/></stop></gradientFill></fill>"#;

@@ -74,5 +74,4 @@ mod tests {
             assert_eq!(serde_json::to_value(serde_json::from_value::<ColorBase>(color.clone()).unwrap()).unwrap(), color);
         }
     }
-
 }

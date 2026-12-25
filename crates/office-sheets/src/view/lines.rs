@@ -575,5 +575,4 @@ mod tests {
         v.set_filter(0, at("A1"), &["a".into()], None).unwrap();
         assert_eq!(v.stats(0, range("B2:B4")).sum.as_deref(), Some("$20.50"));
     }
-
 }

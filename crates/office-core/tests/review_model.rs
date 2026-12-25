@@ -1,8 +1,7 @@
-use office_core::drawing::{Color, Rgb};
 use office_core::{
     model::*,
     opc::{content_types::types, rels::kind, Package},
-    xml::{ns, Element},
+    xml::ns,
 };
 
 fn word(xml: &str) -> Document {

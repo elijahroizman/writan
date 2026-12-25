@@ -95,9 +95,3 @@ pub async fn tex_sync<R: Runtime>(
         .join(format!("{}.tex", safe_name(&job, "document")));
     lookup(&tex, dir.as_deref(), query).await
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}

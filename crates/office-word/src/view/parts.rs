@@ -153,15 +153,3 @@ fn split(runs: Vec<Part>) -> Vec<Part> {
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn shown(inside: &str, hide_deleted: bool) -> Vec<String> {
-        let xml =
-            format!(r#"<w:sdt xmlns:w="{}"><w:sdtPr><w:rPr><w:b/></w:rPr></w:sdtPr><w:sdtContent>{inside}</w:sdtContent></w:sdt>"#, ns::W);
-        parts(&office_core::xml::parse_element(&xml).unwrap(), hide_deleted).into_iter().map(|p| p.text).collect()
-    }
-
-}

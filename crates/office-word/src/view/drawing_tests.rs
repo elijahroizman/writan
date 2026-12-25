@@ -270,6 +270,28 @@ pub(super) fn square(drawing: String) -> String {
 }
 
 #[test]
+fn undoing_a_float_puts_back_the_table_it_moved() {
+    let mut host = FixedMeasurer::default();
+    let float = square(anchored(OVER, &at(("column", 0), ("paragraph", 0)), (300, 200), &shape(BOX, "", "")));
+    let table =
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+    let mut from = WordView::open(&doc(&float, "<w:p/>")).unwrap();
+    from.select_all();
+    let (text, json) = from.copy();
+    let mut v = WordView::open(&doc(&format!("<w:p/>{table}<w:p/>"), "<w:p/>")).unwrap();
+    let mut cell = |v: &mut WordView| {
+        let text = drawn_text(&v.paint(&mut host, 0).items, (0.0, 0.0));
+        text.into_iter().find(|t| t.2 == "cell").unwrap().1
+    };
+    let before = cell(&mut v);
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
+    v.paste(&text, Some(&json));
+    assert!(cell(&mut v) > before + 100.0, "the table goes below the float");
+    v.undo();
+    assert_eq!(cell(&mut v), before);
+}
+
+#[test]
 fn damaged_positions_dont_hang_or_move_text() {
     let mut host = FixedMeasurer::default();
     for offset in ["NaN", "inf", "1e300", "-1e300", "9007199254740993000"] {
@@ -283,15 +305,30 @@ fn damaged_positions_dont_hang_or_move_text() {
     }
 }
 
-/// A table placed at the left of the text, 100 by about 60 pixels.
-const FLOATING_TABLE: &str = r#"<w:tbl><w:tblPr><w:tblpPr w:horzAnchor="text" w:vertAnchor="text" w:tblpX="1" w:tblpY="1"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0"/><w:right w:w="0"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="1500"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="900"/></w:trPr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
-
 /// Every line of `text` on a page: its left and right.
 fn spans(items: &[Item], word: &str) -> Vec<(f64, f64, f64)> {
     items
         .iter()
         .filter_map(|i| if let Item::Text { x, y, w, text, .. } = i { text.contains(word).then_some((*y, *x, x + w)) } else { None })
         .collect()
+}
+
+#[test]
+fn boxes_in_columns_are_placed_from_their_own_column() {
+    let mut host = FixedMeasurer::default();
+    let float = square(anchored(OVER, &at(("column", 0), ("paragraph", 0)), (80, 60), &shape(BOX, "", "")));
+    let words = "word ".repeat(30);
+    let two = r#"<w:p><w:pPr><w:sectPr><w:pgSz w:w="9000" w:h="12000"/><w:pgMar w:top="1500" w:right="1500" w:bottom="1500" w:left="1500" w:header="600" w:footer="600"/><w:cols w:num="2" w:space="300"/></w:sectPr></w:pPr></w:p>"#;
+    let second = float.replacen("<w:p>", &format!(r#"<w:p><w:r><w:br w:type="column"/></w:r><w:r><w:t>{words}</w:t></w:r>"#), 1);
+    let mut v = WordView::open(&doc(&(para(&words) + &second + two), "<w:p/>")).unwrap();
+    let items = v.paint(&mut host, 0).items;
+    // Columns 190 pixels wide, the second at 310.
+    let boxes: Vec<f64> =
+        items.iter().filter_map(|i| if let Item::Group { x, w, .. } = i { (*w == 80.0).then_some(*x) } else { None }).collect();
+    assert_eq!(boxes, [310.0], "drawn once, in its own column");
+    let right: Vec<_> = spans(&items, "word").into_iter().filter(|l| l.1 >= 300.0).collect();
+    assert!(right.iter().filter(|l| l.0 < 155.0).all(|l| l.1 >= 390.0), "beside the box: {right:?}");
+    assert!(right.iter().any(|l| l.1 == 310.0), "and under it: {right:?}");
 }
 
 /// The code that draws these loads on demand (`on_demand`). The app loads it before the first
@@ -368,11 +405,4 @@ fn replacing_an_equation_does_not_wait_for_its_code() {
         v.save().unwrap()
     };
     assert_eq!(replaced(false), replaced(true));
-}
-
-/// The end of a section with these columns, whose next one starts as `next` says.
-fn section_end(cols: &str, start: &str) -> String {
-    format!(
-        r#"<w:p><w:pPr><w:sectPr><w:type w:val="{start}"/><w:pgSz w:w="9000" w:h="12000"/><w:pgMar w:top="1500" w:right="1500" w:bottom="1500" w:left="1500" w:header="600" w:footer="600"/>{cols}</w:sectPr></w:pPr></w:p>"#
-    )
 }

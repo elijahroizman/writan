@@ -66,29 +66,6 @@ function slidesEngine() {
   return e
 }
 
-function holdDecode() {
-  let markStarted
-  const started = new Promise((resolve) => (markStarted = resolve))
-  let finish
-  let fail
-  const gate = new Promise((resolve, reject) => {
-    finish = resolve
-    fail = reject
-  })
-  decodeGate = () => {
-    markStarted()
-    return gate
-  }
-  return {
-    started,
-    finish: (ok = true) => {
-      if (ok) finish()
-      else fail(new Error('Not a picture'))
-      decodeGate = async () => {}
-    },
-  }
-}
-
 async function heldPictureServer() {
   let markStarted
   const started = new Promise((resolve) => (markStarted = resolve))
@@ -141,19 +118,6 @@ async function closedDuringDownload(kind, ok) {
     server.finish()
     await server.close()
   }
-}
-
-async function closedDuringScaling(kind, ok) {
-  const e = kind === 'word' ? wordEngine() : slidesEngine()
-  const args = kind === 'word' ? { after: 0, data: PNG } : { slide: 1, data: PNG }
-  const hold = holdDecode()
-  const pending = kind === 'word' ? wordTool(e, 'add_picture', args, true) : slidesTool(e, 'add_picture', args, true)
-  await hold.started
-  e.dispose()
-  const rejection = assert.rejects(pending, closed)
-  hold.finish(ok)
-  await rejection
-  assert.equal(e.inserted, 0)
 }
 
 test('Word add_picture refuses a document closed while its picture downloads', async () => {

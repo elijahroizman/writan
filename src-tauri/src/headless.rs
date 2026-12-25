@@ -201,9 +201,3 @@ pub fn headless_done<R: Runtime>(app: AppHandle<R>, code: i32) {
     }
     app.exit(code);
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}

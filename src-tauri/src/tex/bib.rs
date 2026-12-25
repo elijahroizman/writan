@@ -262,9 +262,3 @@ fn biber_errors(log: &str) -> String {
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}

@@ -1310,8 +1310,6 @@ fn extract_deps(expr: &Expr, key: CellKey, sheet_names: &FxHashMap<String, usize
 #[cfg(test)]
 mod tests {
     use office_core::model::Kind;
-    use office_core::opc::Package;
-    use office_core::Compiler;
 
     use super::*;
 
@@ -1336,5 +1334,4 @@ mod tests {
         v.set_input(0, at("A2"), "=SUM(Table1[Qty])");
         assert!(CalcEngine::build(v.doc()).0.cycle_keys().unwrap().contains(&(0, 1, 0)));
     }
-
 }

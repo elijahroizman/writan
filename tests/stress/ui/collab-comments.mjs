@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import JSZip from 'jszip'
-import { launch, start, check, done, giveName, shot, startRelay, TMP } from './harness.mjs'
+import { launch, start, check, done, giveName, startRelay, TMP } from './harness.mjs'
 
 const shots = process.env.SHOTS
 const [a, b, relay] = await Promise.all([launch({ tauri: false }), launch({ tauri: false }), startRelay()])
@@ -70,7 +70,6 @@ const threads = (page) =>
       by: [...c.querySelectorAll('.comment-author')].map((t) => t.textContent),
     })),
   )
-const marks = (page) => page.evaluate(() => (window.__docxEditor.overlay.marks ?? []).filter((m) => m[5] === 'comments').length)
 const card = (page, text) => page.locator('.view[data-active="true"] .comment').filter({ has: page.locator('.comment-text', { hasText: text }) })
 /** Waits until a page's comments satisfy `ok`, and returns them. */
 async function until(page, ok) {

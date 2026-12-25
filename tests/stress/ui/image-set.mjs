@@ -3,7 +3,7 @@
 // reopened as one tab next launch. One picture on its own still opens as a plain tab.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { launch, start, check, done, shot, TMP } from './harness.mjs'
+import { launch, start, check, done, TMP } from './harness.mjs'
 
 const dir = join(TMP, 'image-set')
 mkdirSync(dir, { recursive: true })

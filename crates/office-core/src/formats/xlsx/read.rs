@@ -1780,5 +1780,4 @@ mod tests {
         let rows = read_rows(h.inner.as_deref().unwrap(), &h.scope, &[], &[], &mut budget).unwrap();
         assert_eq!(rows[0].cells[0].value, Value::Number(1.0));
     }
-
 }

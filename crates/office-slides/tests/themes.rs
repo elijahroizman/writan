@@ -1,4 +1,4 @@
-use office_core::opc::{content_types::types, rels::kind, Package};
+use office_core::opc::{rels::kind, Package};
 use office_slides::view::SlidesView;
 
 #[test]

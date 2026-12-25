@@ -1,6 +1,5 @@
 //! Tables of contents: what updating, putting in and taking out one does to it and to the rest.
 
-use office_core::model::Block;
 use office_engine::collab;
 use office_engine::measure::FixedMeasurer;
 use office_engine::pos::{self, Path, Pos, Selection};

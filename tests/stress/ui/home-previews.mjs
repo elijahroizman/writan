@@ -39,10 +39,6 @@ async function until(test, what, timeout = 15000) {
     await page.waitForTimeout(250)
   }
 }
-const home = async () => {
-  await page.locator('.tab-home').click()
-  await page.locator('.home').waitFor()
-}
 
 try {
   await start(page)

@@ -578,5 +578,4 @@ mod tests {
         }
         assert!(codes.lookup(&real, guest, now).is_some());
     }
-
 }

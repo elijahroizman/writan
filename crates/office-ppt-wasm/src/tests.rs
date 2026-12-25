@@ -6,7 +6,6 @@ use std::io::{Cursor, Read};
 use super::*;
 
 const LEGACY: &[u8] = include_bytes!("../../../tests/stress/samples/legacy.ppt");
-const NO_SLIDES: &[u8] = include_bytes!("../../../tests/stress/samples/legacy-no-slides.ppt");
 const DESIGN: &[u8] = include_bytes!("../../../tests/stress/samples/legacy-design.ppt");
 
 /// The parts of a converted file.

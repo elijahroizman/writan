@@ -6,7 +6,6 @@ import { join } from 'node:path'
 import JSZip from 'jszip'
 import { launch, start, open, check, done, TMP } from './harness.mjs'
 
-const NS = 'xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
 const corner = (tag, col, row) => `<xdr:${tag}><xdr:col>${col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:${tag}>`
 const box = (id, text, fill, row) => `<xdr:twoCellAnchor>${corner('from', 3, row)}${corner('to', 6, row + 3)}<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="${id}" name="${text}"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="${fill}"/></a:solidFill></xdr:spPr><xdr:txBody><a:bodyPr/><a:p><a:r><a:rPr lang="en-US" sz="1100"/><a:t>${text}</a:t></a:r></a:p></xdr:txBody></xdr:sp><xdr:clientData/></xdr:twoCellAnchor>`
 const VML = `<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape id="c" o:spid="_x0000_s1025" type="#_x0000_t201" style="position:absolute" filled="f"><v:textbox><div style="text-align:left"><font face="Tahoma" size="160" color="auto">Agree</font></div></v:textbox><x:ClientData ObjectType="Checkbox"><x:Anchor>7, 0, 1, 0, 9, 0, 2, 0</x:Anchor><x:Checked>1</x:Checked></x:ClientData></v:shape></xml>`

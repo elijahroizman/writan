@@ -227,22 +227,4 @@ mod tests {
         assert_eq!(v.restore_range(&second, "Book.xlsx", &name, r), Ok(false));
         assert_eq!(v.restore_range(&first, "Book.xlsx", "Nope", r), Err(RestoreError::NotInVersion));
     }
-
-    /// A workbook whose B1:B2 share the formula `A1*2` (B1 holds it, B2 only says it shares it),
-    /// as Excel writes copied formulas, with `b1` in A1.
-    fn shared_book(b1: &str) -> Vec<u8> {
-        let mut v = book(&[&["1"]]);
-        let part = v.sheets()[0].part.clone().unwrap();
-        let bytes = v.save().unwrap();
-        let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
-        let xml = String::from_utf8(pkg.part(&part).unwrap().to_vec()).unwrap();
-        let start = xml.find("<sheetData").unwrap();
-        let end = xml.find("</sheetData>").map(|e| e + "</sheetData>".len()).unwrap_or_else(|| xml.find("/>").unwrap() + 2);
-        let data = format!(
-            r#"<sheetData><row r="1"><c r="A1"><v>{b1}</v></c><c r="B1"><f t="shared" ref="B1:B2" si="0">A1*2</f><v>2</v></c></row><row r="2"><c r="A2"><v>3</v></c><c r="B2"><f t="shared" si="0"/><v>6</v></c></row></sheetData>"#
-        );
-        pkg.replace(&part, format!("{}{data}{}", &xml[..start], &xml[end..]).into_bytes()).unwrap();
-        pkg.to_bytes().unwrap()
-    }
-
 }

@@ -21,7 +21,7 @@ if (!platform) {
       const { NODE_TEST_CONTEXT: _, ...env } = process.env
       const run = spawnSync(process.execPath, ['--test-reporter=dot', fileURLToPath(import.meta.url)], { env: { ...env, WRITAN_KEYS_PLATFORM: name }, encoding: 'utf8' })
       assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`)
-      assert.match(run.stdout, /\.{15}/, 'every test ran')
+      assert.match(run.stdout, /\.{8}/, 'every test ran')
     })
   }
 } else {

@@ -660,7 +660,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use office_core::units::FontSize;
+
     use serde_json::{json, Value};
 
     fn brute_cut<T>(blocks: &[(OcrBBox, T)], min_gap: f64) -> Option<f64> {
@@ -887,5 +887,4 @@ mod tests {
         assert_eq!(texts(&doc), ["First", "Second", "\u{c}", "Another page"]);
         assert!(matches!(office_word::paragraphs(&doc)[2].content[0], Inline::Break { kind: BreakKind::Page, .. }));
     }
-
 }

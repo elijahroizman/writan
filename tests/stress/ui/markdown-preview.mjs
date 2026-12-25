@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { BASE, launch, lowContrast, open } from './harness.mjs'
+import { BASE, launch, open } from './harness.mjs'
 
 const dir = mkdtempSync(join(tmpdir(), 'writan-md-preview-'))
 const BASE_PNG = Buffer.from(

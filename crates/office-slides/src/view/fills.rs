@@ -532,21 +532,3 @@ fn lean(k: usize, lighter: bool) -> f64 {
         CURVE[k]
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    use office_core::drawing::Rgb;
-
-    fn solid(r: u8, g: u8, b: u8) -> Rgba {
-        Rgba { rgb: Rgb(r, g, b), alpha: 1.0 }
-    }
-
-    fn gradient(stops: Vec<Stop>, shape: Shape) -> Gradient {
-        Gradient { stops, shape, turns: true, tile: [0.0; 4] }
-    }
-
-    const BOX: Area = Area { x: 0.0, y: 0.0, w: 200.0, h: 100.0, rot: 0.0, flip_h: false, flip_v: false };
-
-}

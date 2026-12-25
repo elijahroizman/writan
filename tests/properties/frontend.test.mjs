@@ -4,7 +4,6 @@
 //
 // PROP_CASES and PROP_SEED tune the runs (see prop.mjs).
 
-import { crc32, inflateSync } from 'node:zlib'
 import './ts-loader.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -1063,7 +1062,6 @@ test('Markdown reads TeX between dollars and leaves prices alone', () => {
 // ── plugins/latex/prose.ts
 
 const { latexProse } = await import(new URL('../../plugins/latex/prose.ts', import.meta.url).href)
-const proseWords = (src) => latexProse(src).split(/\s+/).filter(Boolean).join(' ')
 
 property('LaTeX spelling keeps every offset and reads from where it is asked', string('ab \\${}[]%\n()*@verbgin', 80), (src) => {
   const out = latexProse(src)

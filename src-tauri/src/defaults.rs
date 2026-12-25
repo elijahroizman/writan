@@ -23,58 +23,6 @@ pub struct SetDefaults {
     opened_settings: bool,
 }
 
-/// Windows file classes (ProgIDs) for each extension. Tauri's `generate_context!` strips
-/// `bundle.file_associations` to `None` at runtime (`tauri-utils` `ToTokens for BundleConfig`),
-/// so runtime lookups and registration cannot rely on `app.config().bundle.file_associations`.
-/// Keep in sync with `src-tauri/tauri.conf.json` (verified by unit test below).
-#[cfg(any(windows, test))]
-const WINDOWS_FILE_ASSOCIATIONS: &[(&str, &str)] = &[
-    ("docx", "Word Document"),
-    ("docm", "Word Macro-Enabled Document"),
-    ("dotx", "Word Template"),
-    ("dotm", "Word Macro-Enabled Template"),
-    ("pptx", "PowerPoint Presentation"),
-    ("ppt", "PowerPoint Presentation"),
-    ("pptm", "PowerPoint Macro-Enabled Presentation"),
-    ("ppsx", "PowerPoint Slide Show"),
-    ("ppsm", "PowerPoint Macro-Enabled Slide Show"),
-    ("potx", "PowerPoint Template"),
-    ("potm", "PowerPoint Macro-Enabled Template"),
-    ("xlsx", "Excel Workbook"),
-    ("xlsm", "Excel Macro-Enabled Workbook"),
-    ("xltx", "Excel Template"),
-    ("xltm", "Excel Macro-Enabled Template"),
-    ("csv", "CSV File"),
-    ("pdf", "PDF Document"),
-    ("md", "Markdown Document"),
-    ("markdown", "Markdown Document"),
-    ("txt", "Plain Text Document"),
-    ("tex", "LaTeX Document"),
-    ("png", "PNG Image"),
-    ("jpg", "JPEG Image"),
-    ("jpeg", "JPEG Image"),
-    ("heic", "HEIC Image"),
-    ("heif", "HEIF Image"),
-    ("webp", "WebP Image"),
-    ("avif", "AVIF Image"),
-    ("gif", "GIF Image"),
-    ("bmp", "BMP Image"),
-    ("tif", "TIFF Image"),
-    ("tiff", "TIFF Image"),
-    ("ico", "Icon"),
-    ("svg", "SVG Image"),
-    ("emf", "EMF Drawing"),
-    ("wmf", "WMF Drawing"),
-];
-
-/// The installer's Windows file class (ProgID) for `ext`.
-#[cfg(any(windows, test))]
-fn file_class(ext: &str) -> Option<&'static str> {
-    WINDOWS_FILE_ASSOCIATIONS
-        .iter()
-        .find_map(|&(e, class)| e.eq_ignore_ascii_case(ext).then_some(class))
-}
-
 #[tauri::command]
 pub async fn default_apps<R: Runtime>(app: AppHandle<R>, exts: Vec<String>) -> Vec<DefaultStatus> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -453,10 +401,4 @@ fn is_default<R: Runtime>(_app: &AppHandle<R>, _ext: &str) -> Option<bool> {
 #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 fn set_defaults<R: Runtime>(_app: &AppHandle<R>, _exts: &[String]) -> Result<SetDefaults, String> {
     Err("Setting default apps isn't supported on this system.".into())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
 }

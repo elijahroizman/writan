@@ -24,7 +24,7 @@ A code typed there can be from any version, so the page checks the sharer's engi
 
 ## Building and testing
 
-`npm run build:web` also builds `crates/collab-wasm`, which needs a C compiler that targets WebAssembly (`scripts/engine.mjs` says which). The rest of the app builds without it. `tests/stress/ui/web-guest.mjs` and `web-p2p.mjs` test the web build, including a drop and reconnect with edits meanwhile; they need the relay running, so CI doesn't run them, and each says at the top how to run it.
+`npm run build:web` also builds `crates/collab-wasm`, which needs a C compiler that targets WebAssembly (`scripts/engine.mjs` says which). The rest of the app builds without it. `tests/stress/ui/web-p2p.mjs` tests the web build over the internet. It needs the relay running, so CI doesn't run it, and it says at the top how to run it.
 
 ## Known gaps
 

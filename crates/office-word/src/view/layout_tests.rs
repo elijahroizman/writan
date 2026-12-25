@@ -41,9 +41,6 @@ pub(super) fn table(tbl_pr: &str, widths: &[u32], cell: &str) -> String {
     format!(r#"<w:tbl><w:tblPr>{tbl_pr}</w:tblPr><w:tblGrid>{grid}</w:tblGrid><w:tr>{cells}</w:tr></w:tbl>"#)
 }
 
-/// A paragraph's start, without space around it.
-const TIGHT: &str = r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr>"#;
-
 /// Letter paper with one-inch margins: 624 px of text across.
 pub(super) const LETTER: &str = r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#;
 
@@ -120,41 +117,6 @@ pub(super) fn off_paper(v: &mut WordView, host: &mut FixedMeasurer) -> Vec<Strin
         }
     }
     out
-}
-
-/// A table row `twips` high exactly, with `cell` in its one cell, repeated on each page as a
-/// header row with `header`.
-fn row(twips: u32, header: bool, cell: &str) -> String {
-    let header = if header { "<w:tblHeader/>" } else { "" };
-    format!(
-        r#"<w:tr><w:trPr>{header}<w:trHeight w:val="{twips}" w:hRule="exact"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="9000" w:type="dxa"/></w:tcPr>{cell}</w:tc></w:tr>"#
-    )
-}
-
-/// The paths drawn around the first page, each with its color and how far it goes: left, top, right, bottom.
-fn art_around(v: &mut WordView, host: &mut FixedMeasurer) -> Vec<(String, [f64; 4])> {
-    let far = |d: &str| {
-        let n: Vec<f64> = d.split(|c: char| c.is_alphabetic() || c == ' ').filter_map(|n| n.parse().ok()).collect();
-        let (x, y): (Vec<f64>, Vec<f64>) = n.as_chunks::<2>().0.iter().map(|p| (p[0], p[1])).unzip();
-        let (least, most) =
-            (|v: &[f64]| v.iter().copied().fold(f64::MAX, f64::min), |v: &[f64]| v.iter().copied().fold(f64::MIN, f64::max));
-        [least(&x), least(&y), most(&x), most(&y)]
-    };
-    let paths = v.paint(host, 0).items.into_iter();
-    let path = |i| if let Item::Path { d, fill, stroke, .. } = i { Some((fill.or(stroke)?, far(&d))) } else { None };
-    paths.filter_map(path).collect()
-}
-
-fn bordered(sides: &str) -> Vec<u8> {
-    markup(
-        &para("Body"),
-        Some(&LETTER.replace("</w:sectPr>", &format!(r#"<w:pgBorders w:offsetFrom="page">{sides}</w:pgBorders></w:sectPr>"#))),
-    )
-}
-
-/// A PNG's start, which says how big it is.
-fn png(w: u32, h: u32) -> Vec<u8> {
-    [&b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..], &w.to_be_bytes(), &h.to_be_bytes(), &[8, 6, 0, 0, 0]].concat()
 }
 
 /// The x and baseline of each piece of text drawn on the first page that starts with `prefix`.
@@ -341,6 +303,115 @@ fn placed(name: &str, from: &str, y: i32, rows: usize) -> String {
 }
 
 #[test]
+fn a_table_placed_past_the_papers_edge_moves_up_onto_the_page() {
+    // Where each table is, from the top of its page and in pages, and how many of its rows are drawn on paper.
+    let tables = |body: &str, sect: &str| {
+        let (mut v, mut host) = laid_out(&markup(body, Some(sect)));
+        assert_eq!(off_paper(&mut v, &mut host), [""; 0]);
+        let mut out = Vec::new();
+        for b in &v.sections[0].flow.blocks {
+            let BlockBox::Table(t) = b else { continue };
+            let (page, part) = v.part_at(0, t.anchor.unwrap_or(t.y));
+            out.push((t.floating().is_some(), page, part.body_y + t.y - part.top, t.height));
+        }
+        let text = all_text(&mut v, &mut host).concat();
+        let rows = |name: &str| (1..=60).filter(|i| text.matches(&format!("{name}{i}.")).count() == 1).count();
+        (out, rows("a"), rows("b"))
+    };
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 0.1, "{a} isn't {b}");
+    let one = |from: &str, y: i32, rows: usize| {
+        let (t, a, _) = tables(&(placed("a", from, y, rows) + &para("After")), LETTER);
+        assert_eq!(a, rows, "{from} {y}");
+        t[0]
+    };
+    // 600 px down, it would go past the paper's edge (1056): it goes on on the next page.
+    let (floats, page, y, height) = one("page", 9000, 24);
+    assert!(floats && page == 0 && 600.0 + height > 1056.0);
+    near(y, 600.0);
+    // It fits on the paper: it stays where the file says, even in the bottom margin.
+    let (_, _, y, height) = one("page", 9000, 16);
+    assert!(600.0 + height > 960.0 && 600.0 + height < 1056.0, "{height}");
+    near(y, 600.0);
+    let (_, _, y, _) = one("margin", 6000, 12);
+    near(y, 496.0);
+    // Past the paper's edge from the bottom margin on, it ends at the text's bottom.
+    let (_, _, y, height) = one("page", 14500, 6);
+    near(y + height, 960.0);
+    // Above the paper's top: down to the top margin. In the top margin, it stays.
+    near(one("page", -600, 5).2, 96.0);
+    near(one("margin", -3000, 5).2, 96.0);
+    near(one("page", 300, 5).2, 20.0);
+    // Taller than the page, it goes on over several.
+    assert!(one("page", 9000, 60).0);
+    // Two on one page don't cover each other: the second goes on where there's room for it.
+    for (a, b, rows) in [(10000, 11500, (16, 12)), (9000, 11000, (20, 12)), (9000, 11000, (24, 14))] {
+        let body = placed("a", "page", a, rows.0) + &placed("b", "page", b, rows.1) + &para("After");
+        let (t, a, b) = tables(&body, LETTER);
+        assert_eq!((a, b), rows);
+        assert!(t.iter().all(|t| t.0), "{t:?}");
+        let (mut v, mut host) = laid_out(&markup(&body, Some(LETTER)));
+        assert_eq!(misplaced(&mut v, &mut host, 0), None);
+        let mut lines: Vec<(usize, f64)> = ["a", "b"].iter().flat_map(|w| body_lines(&mut v, &mut host, w)).map(|l| (l.0, l.3)).collect();
+        lines.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert!(lines.windows(2).all(|w| w[0].0 < w[1].0 || w[1].1 - w[0].1 > 10.0), "{lines:?}");
+    }
+}
+
+#[test]
+fn a_table_that_moves_onto_the_page_is_clear_of_its_notes() {
+    // Where it is, with this many words in the page's note, when it floats. (It's 636 px high, at the left.)
+    let place = |kind: &str, words: usize, sect: &str| {
+        let body = placed("a", "page", 9000, 24) + &noted_para("After", "1").replace("footnote", kind);
+        let bytes = super::tests::noted_doc(&(body + sect), kind, &[("1", &"note words ".repeat(words))]);
+        let (mut v, mut host) = laid_out(&bytes);
+        assert_eq!(misplaced(&mut v, &mut host, 0), None, "{kind}, {words}");
+        let (t, part) = (body_table(&v, 0), v.pages[0].part());
+        let ((from, to), x) = (t.piece_in((part.top, part.bottom))?, part.body_x + t.x);
+        let (top, height) = (part.body_y + from - part.top, to - from);
+        for n in super::note_places(&v.pages[0]) {
+            let beside = n.x + n.width <= x || n.x >= x + t.width;
+            assert!(
+                beside || n.y + n.slice.bottom <= top || n.y + n.slice.top - super::NOTE_SEPARATOR >= top + height - 0.01 || height < 0.01,
+                "{kind}, {words}: {n:?} at {top}"
+            );
+        }
+        Some((top + height).round())
+    };
+    // Its part on the page ends above the footnotes, however long.
+    assert!(place("footnote", 60, LETTER).is_some_and(|bottom| bottom < 960.0));
+    place("footnote", 900, LETTER);
+}
+
+#[test]
+fn a_table_beside_a_row_leaves_it_whole_and_loses_nothing() {
+    let row = |lines: usize| table("", &[4000], &para("in the row").repeat(lines));
+    let float = |from: &str, y: u32, lines: usize| {
+        table(&format!(r#"<w:tblpPr w:vertAnchor="{from}" w:horzAnchor="margin" w:tblpY="{y}"/>"#), &[4000], &para("floats").repeat(lines))
+    };
+    for (from, y, floats, lines) in [("text", 1500, 28, 6), ("text", 9000, 28, 3), ("page", 3000, 20, 16), ("margin", 9000, 20, 20)] {
+        let (mut v, mut host) = laid_out(&markup(&(float(from, y, floats) + &row(lines) + &para("After")), Some(LETTER)));
+        assert_eq!(misplaced(&mut v, &mut host, 0), None, "{from} {y}");
+        let texts = all_text(&mut v, &mut host).concat();
+        assert_eq!((texts.matches("floats").count(), texts.matches("in the row").count()), (floats, lines));
+        assert_eq!(v.sections[0].flow.floats, [0], "{from} {y}");
+    }
+}
+
+#[test]
+fn a_floating_table_with_no_room_beside_it_goes_on_over_pages() {
+    let tblp = r#"w:vertAnchor="text" w:horzAnchor="margin" w:tblpXSpec="center" w:tblpY="1""#;
+    let body = floating(tblp, 9000, 90, "Inside") + &para("After");
+    let (mut v, mut host) = laid_out(&markup(&body, Some(LETTER)));
+    let inside = body_lines(&mut v, &mut host, "Inside");
+    assert_eq!(inside.len(), 90);
+    assert!(inside[89].0 > 0 && inside.iter().all(|l| l.3 < 962.0), "{inside:?}");
+    // So does one that's taller than the page it's placed on.
+    let narrow = r#"w:vertAnchor="page" w:horzAnchor="margin" w:tblpY="1000""#;
+    let (mut v, mut host) = laid_out(&markup(&(floating(narrow, 3000, 90, "Inside") + &para("After")), Some(LETTER)));
+    assert!(body_lines(&mut v, &mut host, "Inside").iter().all(|l| l.3 < 962.0));
+}
+
+#[test]
 fn tables_float_in_headers_notes_and_cells() {
     let at = |x: &str| format!(r#"w:vertAnchor="text" w:horzAnchor="{x}" w:tblpX="2400" w:tblpY="1""#);
     let float = |x: &str| floating(&at(x), 1500, 2, "Inside");
@@ -400,6 +471,50 @@ fn a_footnote_in_or_beside_a_floating_table_stays_below_it() {
                 assert!(inside.iter().all(|l| l.0 != i || l.3 < y), "{before}: over the table: {inside:?} {y}");
             }
             assert!(all_text(&mut v, &mut host).concat().contains("END"), "{before}");
+        }
+    }
+}
+
+#[test]
+fn a_footnote_in_turned_or_cut_off_text_is_on_the_page_of_its_cell() {
+    let float = r#"<w:tblpPr w:vertAnchor="text" w:horzAnchor="text" w:tblpX="0" w:tblpY="0"/>"#;
+    let turned = |to: &str| format!(r#"<w:textDirection w:val="{to}"/>"#);
+    let exact = r#"<w:trPr><w:trHeight w:val="500" w:hRule="exact"/></w:trPr>"#;
+    let turns = [(float, "", "btLr", 1), (float, "", "tbRl", 1), ("", "", "btLr", 1), (float, exact, "", 12)];
+    // (Turned text in a cell that goes on down the rows after it too, and under another such cell.)
+    let merged = turns.into_iter().filter(|t| t.1.is_empty()).map(|t| (t, true));
+    for ((tblp, height, turn, words), merged) in turns.into_iter().map(|t| (t, false)).chain(merged) {
+        for before in 24..42 {
+            let turn = if turn.is_empty() { String::new() } else { turned(turn) };
+            let row = |i: usize| {
+                let text = format!("inside{i} {}", "words of text ".repeat(words));
+                let text = match i {
+                    2 => noted_para(&text, "1"),
+                    3.. if merged => para(""),
+                    _ => para(&text),
+                };
+                let merge = match i {
+                    2 if merged => r#"<w:vMerge w:val="restart"/>"#,
+                    3.. if merged => "<w:vMerge/>",
+                    _ => "",
+                };
+                let cell = |pr: &str, text: &str| format!(r#"<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/>{pr}</w:tcPr>{text}</w:tc>"#);
+                format!("<w:tr>{height}{}{}</w:tr>", cell(&format!("{merge}{turn}"), &text), cell("", &para("Beside")))
+            };
+            let above = if merged {
+                row(2).replace("inside2", "stretchesitsrows").replace(r#"<w:footnoteReference w:id="1"/>"#, "") + &row(3)
+            } else {
+                String::new()
+            };
+            let rows: String = (1..=5).map(row).collect();
+            let table = format!(
+                r#"<w:tbl><w:tblPr>{tblp}</w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>{above}{rows}</w:tbl>"#
+            );
+            let filler: String = (0..before).map(|i| para(&format!("Filler {i}"))).collect();
+            let (mut v, mut host) = laid_out(&with_notes(&(filler + &table + &para("After")), &[("1", "noted")], LETTER));
+            let pages: Vec<_> = (0..v.page_count()).map(|p| format!("{:?}", v.paint(&mut host, p).items)).collect();
+            let on = |s: &str| (0..pages.len()).filter(|&p| pages[p].contains(s)).collect::<Vec<_>>();
+            assert_eq!((on("inside2").len(), on("noted")), (1, on("inside2")), "{tblp} {height} {turn} {merged} {before}");
         }
     }
 }
@@ -587,6 +702,20 @@ fn headers_find_headings_and_count_pages_in_columns() {
     assert_eq!(header(1), ["Second column", "Second column", "6", "4"], "none on the page: the last before it");
     assert_eq!(header(2), ["Tabled", "Turned", "7", "4"]);
     assert_eq!(header(3), ["Above", "Under", "8", "4"]);
+}
+
+#[test]
+fn a_line_kept_short_by_a_table_under_it_leaves_the_rest_and_its_footnote_to_the_next_page() {
+    // With the rest of the paragraph its last line on the page is a bit taller, and would reach down into the table.
+    let text = r#"<w:p><w:pPr><w:widowControl w:val="0"/></w:pPr>"#;
+    let text = noted_para(&"word ".repeat(33), "1").replacen("<w:p>", text, 1);
+    for gap in [156, 159, 162] {
+        let tblp = format!(r#"w:topFromText="{gap}" w:vertAnchor="margin" w:horzAnchor="margin" w:tblpXSpec="right" w:tblpYSpec="bottom""#);
+        let body = floating(&tblp, 4000, 1, "Table") + &para("Line").repeat(30) + &text + &para("After");
+        let (mut v, mut host) = laid_out(&with_notes(&body, &[("1", "The note")], LETTER));
+        assert!(all_text(&mut v, &mut host).concat().contains("The note"), "{gap}");
+        assert!(body_lines(&mut v, &mut host, "word").iter().any(|l| l.0 == 1), "{gap}");
+    }
 }
 
 /// A small random document with every layout here in it, and how many paragraphs it numbers. Each

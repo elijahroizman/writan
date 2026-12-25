@@ -316,7 +316,6 @@ mod tests {
     use office_engine::measure::FixedMeasurer;
 
     use super::super::SheetsView;
-    use super::PrintRange;
 
     fn book() -> SheetsView {
         let mut view = SheetsView::blank(Kind::Sheets);

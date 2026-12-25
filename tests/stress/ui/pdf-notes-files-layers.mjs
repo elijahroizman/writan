@@ -43,12 +43,6 @@ writeFileSync(file, pdf, 'latin1')
 
 const { browser, page, logs } = await launch({ scale: 1 })
 const view = page.locator('.view[data-active="true"]')
-/** Click a place on page 1, in points from its top left. */
-const clickAt = async (x, y) => {
-  const paper = view.locator('.page[data-page-number="1"]')
-  const box = await paper.boundingBox()
-  await page.mouse.click(box.x + (x * box.width) / 612, box.y + (y * box.width) / 612)
-}
 const popup = view.locator('.annot-note')
 
 try {

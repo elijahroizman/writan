@@ -19,14 +19,6 @@ fn seg_strategy() -> impl Strategy<Value = String> {
     prop_oneof![Just(String::new()), Just(".".to_string()), Just("..".to_string()), "[a-zA-Z0-9._-]{1,12}", "[a-z]{1,4}%20[a-z]{1,4}",]
 }
 
-fn clean_part_strategy() -> impl Strategy<Value = String> {
-    prop::collection::vec("[a-zA-Z0-9_-]{1,8}", 1..=4).prop_map(|mut segs| {
-        let last = segs.last_mut().unwrap();
-        last.push_str(".xml");
-        segs.join("/")
-    })
-}
-
 fn build_xlsx_bytes(sheet_xml: &str, sst_xml: Option<&str>) -> Vec<u8> {
     let mut pkg = Package::new();
     let mut wb = Element::new(ns::X, "workbook");

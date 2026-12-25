@@ -12,7 +12,6 @@ try {
   const input = (row, col, text) => run({ cmd: 'input', row, col, text })
   const select = (r0, c0, r1 = r0, c1 = c0) => run({ cmd: 'select', anchor: [r0, c0], focus: [r1, c1] })
   const cell = (row, col) => page.evaluate(([r, c]) => JSON.parse(window.__sheets.doc.cell(0, r, c)), [row, col])
-  const range = () => page.evaluate(() => window.__sheets.range)
   const handle = page.locator('[data-fill-handle]')
 
   const cellCenter = (row, col) =>

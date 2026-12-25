@@ -336,5 +336,4 @@ mod tests {
         assert!(other.is_err(), "Tailscale passed on more than /mcp");
         assert!(!off.on && off.url.is_none(), "{off:?}");
     }
-
 }

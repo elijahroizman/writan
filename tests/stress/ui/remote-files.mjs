@@ -3,8 +3,7 @@
 // autosaves back to that computer, Settings shows a pairing code, and an agent on that computer
 // sees only the documents opened from it. The app's remote_* commands are faked here.
 import { fileURLToPath } from 'node:url'
-import { join } from 'node:path'
-import { launch, start, check, done, tabs, shot } from './harness.mjs'
+import { launch, start, check, done, tabs } from './harness.mjs'
 
 const DOCX = fileURLToPath(new URL('../samples/table-content-controls.docx', import.meta.url))
 const ID = 'k3f9x2ab'

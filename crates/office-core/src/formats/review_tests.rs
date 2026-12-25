@@ -1,6 +1,5 @@
 use crate::model::*;
 use crate::opc::{rels::kind, Package};
-use crate::units::Emu;
 use crate::xml::ns;
 use crate::{Document, Kind};
 fn read(pkg: &Package, kind: Kind) -> Document {

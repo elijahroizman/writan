@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { commentsPdf, marksIn, untouched } from '../gen/comments-pdf.mjs'
-import { launch, start, open, done, signedPdf, TMP } from './harness.mjs'
+import { launch, start, open, done, TMP } from './harness.mjs'
 
 mkdirSync(TMP, { recursive: true })
 const file = join(TMP, 'comments-kept.pdf')

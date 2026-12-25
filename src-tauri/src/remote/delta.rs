@@ -1149,12 +1149,6 @@ mod tests {
         out
     }
 
-    fn holds(haystack: &[u8], needle: &str) -> bool {
-        haystack
-            .windows(needle.len())
-            .any(|w| w == needle.as_bytes())
-    }
-
     /// Text in which no two lines are alike.
     fn prose(lines: usize) -> String {
         (0..lines)
@@ -1323,5 +1317,4 @@ mod tests {
         store.forget("remote:s1:/199.md");
         assert!(store.get("remote:s1:/199.md", &[9; 32]).is_none());
     }
-
 }

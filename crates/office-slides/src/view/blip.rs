@@ -320,19 +320,6 @@ pub fn theme_part(pkg: &Package, master: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use office_core::xml::parse_element;
-
-    fn picture(inner: &str) -> Picture {
-        let xml = format!(r#"<a:blipFill xmlns:a="{}" xmlns:r="{}"><a:blip r:embed="rId1"/>{inner}</a:blipFill>"#, ns::A, ns::R);
-        let (doc, slide) = (office_core::Document::new(office_core::Kind::Slides), Default::default());
-        Picture::parse(&Paint::new(&doc, &slide), &parse_element(&xml).unwrap(), None, Owner::Shape).unwrap()
-    }
-
-    fn found() -> Found {
-        Found { media: "m".into(), size: Some((40.0, 20.0)) }
-    }
-
-    const BOX: Area = Area { x: 0.0, y: 0.0, w: 200.0, h: 100.0, rot: 0.0, flip_h: false, flip_v: false };
 
     #[test]
     fn reads_how_big_a_picture_is() {

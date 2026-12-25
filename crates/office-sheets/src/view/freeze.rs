@@ -113,13 +113,6 @@ mod tests {
         String::from_utf8(Package::read(&v.save().unwrap()).unwrap().part(SHEET).unwrap().to_vec()).unwrap()
     }
 
-    fn with_views(views: &str) -> SheetsView {
-        let mut pkg = Package::read(&SheetsView::blank(Kind::Sheets).save().unwrap()).unwrap();
-        let xml = format!(r#"<worksheet xmlns="{}">{views}<sheetData/></worksheet>"#, ns::X);
-        pkg.replace(SHEET, xml.into_bytes()).unwrap();
-        SheetsView::open(&pkg.to_bytes().unwrap(), "views.xlsx").unwrap()
-    }
-
     #[test]
     fn freezing_saves_the_pane_excel_writes_and_undoes() {
         let mut v = SheetsView::blank(Kind::Sheets);
@@ -140,5 +133,4 @@ mod tests {
         v.undo();
         assert_eq!((v.grid(0).frozen, saved(&mut v)), ((0, 0), before));
     }
-
 }

@@ -1,6 +1,5 @@
 use office_engine::display::Item;
 use office_engine::measure::FixedMeasurer;
-use office_word::numbering::{format_number, Numbering};
 use office_word::view::WordView;
 
 const SAMPLE: &[u8] = include_bytes!("../../../tests/stress/samples/cjk-list-markers.docx");

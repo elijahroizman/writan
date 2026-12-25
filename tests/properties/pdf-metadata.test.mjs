@@ -114,7 +114,6 @@ test('what can’t be repaired for sure is saved as PDFium writes it', async () 
 // ── Pages, pictures and encryption
 
 const xmp = (tag) => `<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><tag>${tag}</tag>${'<rdf:li>PDF/A</rdf:li>'.repeat(20)}</x:xmpmeta><?xpacket end="w"?>`
-const TAGS = ['document', 'page', 'picture']
 
 /**
  * A PDF whose document, page and picture each have metadata (compressed with `flate`), encrypted
@@ -219,9 +218,6 @@ async function readMetadata(bytes, password = '') {
   }
   return out
 }
-
-/** Whether a saved file says its streams are compressed: the ones it marks with /FlateDecode, by object. */
-const flateMarked = (bytes) => latin1(bytes).split(/\d+ 0 obj\r?\n/).filter((o) => o.includes('/Type/Metadata') && o.includes('/FlateDecode')).length
 
 test('an encrypted file’s metadata is encrypted again, in every kind of encryption', async () => {
   const kinds = [

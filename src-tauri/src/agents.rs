@@ -742,8 +742,6 @@ mod tests {
     use super::*;
 
     const URL: &str = "http://127.0.0.1:47815/mcp?agent=codex";
-    const AG: &str = ".gemini/config/mcp_config.json";
-    const PI: &str = ".pi/agent/mcp.json";
 
     #[test]
     fn sync_rewrites_an_address_that_had_a_token() {

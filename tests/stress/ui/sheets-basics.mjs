@@ -1,8 +1,7 @@
 // What people expect of any spreadsheet: pasting with formats, from the keyboard and the menu,
 // moving to the edge of the data, whole columns and rows, the selection's sum, hidden sheets and
 // fitting a column to its contents.
-import { join } from 'node:path'
-import { launch, start, check, done, TMP } from './harness.mjs'
+import { launch, start, check, done } from './harness.mjs'
 
 const { browser, page, logs } = await launch()
 try {
@@ -18,14 +17,6 @@ try {
   const select = async (a, f = a) => {
     await run({ cmd: 'select', anchor: a, focus: f })
     await input.focus()
-  }
-  const range = () => page.evaluate(() => { const r = window.__sheets.range; return [r.r0, r.c0, r.r1, r.c1].join() })
-  const scrolled = () => view.locator('.sg-scroller').evaluate((el) => [el.scrollLeft, el.scrollTop].join())
-  const menu = (name) => page.getByRole('menuitem', { name, exact: false })
-  const at = async (r, c) => {
-    const box = await view.locator('.sg-scroller').boundingBox()
-    const [x, y] = await page.evaluate(([r, c]) => { const g = window.__sheets.geometryOf(window.__sheets.state.sheet); return [g.x(c), g.y(r)] }, [r, c])
-    return [box.x + 46 + x + 8, box.y + 22 + y + 8]
   }
 
   const rows = Array.from({ length: 60 }, (_, i) => `Item ${i + 1}\t${(i + 1) * 1000.5}\t=B${i + 2}*2`)

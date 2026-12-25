@@ -92,9 +92,3 @@ fn percent_encode(s: &str) -> String {
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}

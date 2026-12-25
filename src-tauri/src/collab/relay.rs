@@ -1648,14 +1648,6 @@ mod tests {
         assert_eq!(to(&out, 2), vec![end]);
     }
 
-    fn agent_hello(client: &str, owner: &str) -> String {
-        json!({
-            "t": "hello", "v": 1, "token": "tok", "client": client, "name": "Claude", "color": "#D97757",
-            "agent": "claude", "owner": owner,
-        })
-        .to_string()
-    }
-
     #[test]
     fn a_host_that_stops_hears_when_everyone_is_done() {
         let mut r = registered();
@@ -2031,5 +2023,4 @@ mod tests {
         assert_eq!(taken.len(), 1);
         assert_eq!(taken[0]["client"], "other");
     }
-
 }

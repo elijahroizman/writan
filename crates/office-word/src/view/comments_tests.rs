@@ -271,6 +271,23 @@ fn a_comment_whose_text_goes_stays_and_undo_puts_it_back() {
     assert_eq!(on(&room.agree(), &id), ("quick", false, "[[[1],4,9]]".into()));
 }
 
+/// The words come back with others around them, at the point where they were.
+#[test]
+fn undoing_a_deletion_that_took_more_than_the_text_puts_the_comment_back() {
+    for (from, to) in [(0, 10), (0, 19), (2, 12), (4, 9)] {
+        let mut room = Room::new(&["The quick brown fox"], 2);
+        let id = post(room.v(0), 0, "quick", "Ada", "Hm");
+        room.sync();
+        select(room.v(1), (0, from), (0, to));
+        room.v(1).backspace(false);
+        room.sync();
+        assert!(on(&room.agree(), &id).1);
+        assert!(room.v(1).undo());
+        room.sync();
+        assert_eq!(on(&room.agree(), &id), ("quick", false, "[[[0],4,9]]".into()), "{from} to {to}");
+    }
+}
+
 /// Undo merges with what others typed since: the comments go where the text does.
 #[test]
 fn undo_around_what_others_typed_keeps_comments_on_their_text() {
@@ -306,6 +323,30 @@ fn undo_around_what_others_typed_keeps_comments_on_their_text() {
     assert!(room.v(1).redo());
     room.sync();
     assert_eq!(on(&room.agree(), &over), ("over the", false, "[[[1],30,38]]".into()));
+}
+
+#[test]
+fn a_comment_follows_text_thats_moved() {
+    // Cut and pasted, in two changes.
+    let mut room = Room::new(&["One", "A sentence worth a remark.", "Three"], 2);
+    let id = post(room.v(0), 1, "worth a remark", "Ada", "Hm");
+    room.sync();
+    select(room.v(1), (1, 0), (1, 26));
+    let (text, rich) = room.v(1).cut();
+    room.sync();
+    caret(room.v(1), 2, 5);
+    room.v(1).paste(&text, Some(&rich));
+    room.sync();
+    assert_eq!(on(&room.agree(), &id), ("worth a remark", false, "[[[2],16,30]]".into()));
+
+    // Put in at the new place first, in one change.
+    let mut room = Room::new(&["One", "A sentence worth a remark.", "Three"], 2);
+    let id = post(room.v(0), 1, "worth a remark", "Ada", "Hm");
+    room.sync();
+    room.v(1).insert_paragraphs(&[], 3, &[1], &[("A sentence worth a remark.".to_string(), None)]).unwrap();
+    room.v(1).delete_blocks(&[], 1, 1).unwrap();
+    room.sync();
+    assert_eq!(on(&room.agree(), &id), ("worth a remark", false, "[[[2],11,25]]".into()));
 }
 
 #[test]
@@ -606,34 +647,21 @@ fn a_new_comment_never_has_an_old_ones_id() {
     assert_eq!(said(&again.all_comments().unwrap()), ["Hm", "Hm?", "New"]);
 }
 
-/// `RANGE` with an answer to it, comment 1.
-fn answered(range: &str) -> String {
-    ["Start", "End"].iter().fold(range.to_string(), |s, end| {
-        s.replace(
-            &format!(r#"<w:commentRange{end} w:id="0"/>"#),
-            &format!(r#"<w:commentRange{end} w:id="0"/><w:commentRange{end} w:id="1"/>"#),
-        )
-    })
-}
-
-/// A document with a comment on a footnote's text.
-fn commented_note() -> Vec<u8> {
-    let mut host = office_engine::measure::FixedMeasurer::default();
-    let mut v = WordView::open(&commented()).unwrap();
-    caret(&mut v, 0, 0);
-    assert!(v.insert_note(&mut host, crate::NoteKind::Footnote));
-    v.insert_text("noted");
-    let mut pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
-    // The comment is on the note's text instead.
-    let body = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
-    let mut body = office_core::xml::parse_element(&body).unwrap();
-    unmark(&mut body, &|id| id == "0");
-    pkg.replace("word/document.xml", body.to_xml_string().into_bytes()).unwrap();
-    let notes = String::from_utf8(pkg.part("word/footnotes.xml").unwrap().to_vec()).unwrap();
-    let end = notes.rfind("</w:p>").unwrap();
-    let marks = format!(r#"{RANGE}<w:r><w:commentReference w:id="0"/></w:r>"#);
-    pkg.replace("word/footnotes.xml", format!("{}{marks}{}", &notes[..end], &notes[end..]).into_bytes()).unwrap();
-    pkg.to_bytes().unwrap()
+#[test]
+fn a_comment_on_a_deleted_paragraph_doesnt_go_to_one_split_off_it_before() {
+    for first in [0, 1] {
+        let mut room = Room::new(&["Intro", "One plan and another", "End"], 2);
+        caret(room.v(0), 1, 9);
+        room.v(0).enter();
+        room.sync();
+        let id = post(room.v(0), 1, "One plan", "Ada", "Hm");
+        room.v(1).delete_blocks(&[], 1, 1).unwrap();
+        room.send(first);
+        room.send(1 - first);
+        room.sync();
+        let all = room.agree();
+        assert_eq!((on(&all, &id).0, on(&all, &id).1), ("One plan", true), "relay order {first}");
+    }
 }
 
 /// Three copies typing, splitting, joining, deleting, pasting, undoing and commenting at random,

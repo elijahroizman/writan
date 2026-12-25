@@ -6,7 +6,6 @@
 // SHOTS=dir saves screenshots.
 import { launch, start, check, done, giveName, settled, startRelay } from './harness.mjs'
 
-const shots = process.env.SHOTS
 const a = await launch({ tauri: false })
 const b = await launch({ tauri: false })
 const relay = await startRelay()
@@ -43,12 +42,6 @@ async function joinFrom(page, invite, name) {
 
 const closePanel = (page) => page.keyboard.press('Escape')
 
-/** The name tags of everyone else's carets and boxes a page shows. */
-const peerTags = (page, scope) => page.locator(`${scope} .peer-tag`).allInnerTexts()
-const share = (page) => page.evaluate(() => {
-  const s = window.__collab.useCollab.getState()
-  return s[window.__workspace.useWorkspace.getState().activeId]
-})
 
 try {
   await start(a.page)

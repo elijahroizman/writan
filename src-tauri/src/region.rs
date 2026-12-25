@@ -43,9 +43,3 @@ fn locale() -> Option<String> {
 pub fn system_region() -> Option<String> {
     locale().as_deref().and_then(region_of)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::region_of;
-
-}

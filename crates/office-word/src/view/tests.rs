@@ -76,21 +76,6 @@ fn block_content_control_shows_cached_toc_without_rewriting_xml() {
     assert_eq!(original_xml.root.path(ns::W, &["body", "sdt"]), saved_xml.root.path(ns::W, &["body", "sdt"]));
 }
 
-/// A document with `body` as its text.
-fn doc_with(body: &str) -> Vec<u8> {
-    let mut pkg = office_core::opc::Package::read(&doc_bytes(&["Before"])).unwrap();
-    let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
-    let (from, to) = (xml.find("<w:p>").unwrap(), xml.find("</w:p>").unwrap() + "</w:p>".len());
-    pkg.replace("word/document.xml", format!("{}{body}{}", &xml[..from], &xml[to..]).into_bytes()).unwrap();
-    pkg.to_bytes().unwrap()
-}
-
-/// The text drawn on the first page, joined.
-fn drawn(v: &mut WordView) -> String {
-    let items = v.paint(&mut FixedMeasurer::default(), 0).items;
-    items.into_iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text) } else { None }).collect()
-}
-
 #[test]
 fn text_in_a_control_or_a_tracked_change_wraps_with_its_own_formatting() {
     let long = "words in a control that wrap ".repeat(12);
@@ -1093,25 +1078,6 @@ fn selecting_all_in_a_footnote_and_typing_keeps_its_mark() {
     assert!(texts.iter().any(|(t, _)| t.trim() == "baz"), "{texts:?}");
 }
 
-fn smartart_paint(bytes: &[u8]) -> (Vec<String>, Vec<String>) {
-    fn walk(items: &[Item], texts: &mut Vec<String>, fills: &mut Vec<String>) {
-        for i in items {
-            match i {
-                Item::Text { text, .. } => texts.push(text.clone()),
-                Item::Path { fill: Some(fill), .. } | Item::Rect { fill: Some(fill), .. } => fills.push(fill.clone()),
-                Item::Group { items, .. } => walk(items, texts, fills),
-                Item::Layer(l) => walk(&l.items, texts, fills),
-                _ => {}
-            }
-        }
-    }
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(bytes).unwrap();
-    let (mut texts, mut fills) = (Vec::new(), Vec::new());
-    walk(&v.paint(&mut host, 0).items, &mut texts, &mut fills);
-    (texts, fills)
-}
-
 #[test]
 fn a_new_list_hangs_its_label_at_its_levels_indent() {
     let mut host = FixedMeasurer::default();
@@ -1634,6 +1600,39 @@ fn top_of_page(v: &WordView) -> f64 {
 }
 
 #[test]
+fn a_page_break_starts_a_new_paragraph_as_one_step() {
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&doc_bytes(&["Title page", "Chapter"])).unwrap();
+    v.sel = Selection::caret(Pos::new(Path::top(0), 10));
+    v.page_break();
+    v.insert_text("Intro");
+    v.set_style("Heading1");
+    assert_eq!(body_texts(&v), ["Title page\u{c}", "Intro", "Chapter"]);
+    assert_eq!(para_at(&v, 0).props.style, None);
+    assert_eq!(para_at(&v, 1).props.style.as_deref(), Some("Heading1"));
+    // The new paragraph starts at the top of the second page.
+    v.layout(&mut host);
+    let caret = v.overlay(&mut host).caret.unwrap();
+    assert_eq!(caret.0, 1);
+    assert!((caret.2 - top_of_page(&v)).abs() < 0.1, "{caret:?}");
+
+    // Before a heading's text, the break doesn't take the heading's style with it.
+    v.sel = Selection::caret(Pos::new(Path::top(1), 0));
+    v.page_break();
+    assert_eq!(body_texts(&v), ["Title page\u{c}", "\u{c}", "Intro", "Chapter"]);
+    assert_eq!(para_at(&v, 1).props.style, None);
+    assert_eq!(para_at(&v, 2).props.style.as_deref(), Some("Heading1"));
+    v.undo();
+    assert_eq!(body_texts(&v), ["Title page\u{c}", "Intro", "Chapter"]);
+    v.redo();
+    assert_eq!(body_texts(&v), ["Title page\u{c}", "\u{c}", "Intro", "Chapter"]);
+
+    // Saved and opened again, it's the same.
+    let again = WordView::open(&v.save().unwrap()).unwrap();
+    assert_eq!(body_texts(&again), body_texts(&v));
+}
+
+#[test]
 fn indents_and_spacing_are_set_as_words_dialog_shows_them() {
     let at = |v: &WordView| v.state_now().indents;
     let set = |left, first_line, before, after| ParaIndents { left, first_line, before, after, right: None };
@@ -2049,9 +2048,37 @@ fn endnotes_are_numbered_apart_from_footnotes_and_come_at_the_end() {
     assert!(part("word/settings.xml").contains("<w:endnotePr>") && part("word/styles.xml").contains(r#"w:styleId="EndnoteText""#));
 }
 
-/// Where each of the body's top-level paragraphs starts in its section's flow.
-fn paragraph_tops(v: &WordView) -> Vec<f64> {
-    v.sections.iter().flat_map(|s| &s.flow.blocks).map(BlockBox::top_y).collect()
+#[test]
+fn lines_sit_on_the_sections_grid() {
+    // 480 twips a line: 32 px.
+    let para = |ppr: &str| format!("<w:p><w:pPr>{ppr}</w:pPr><w:r><w:t>Text</w:t></w:r></w:p>");
+    let paras = [
+        r#"<w:spacing w:line="240" w:lineRule="auto"/>"#,
+        r#"<w:spacing w:line="360" w:lineRule="auto"/>"#,
+        r#"<w:spacing w:line="300" w:lineRule="exact"/>"#,
+    ];
+    let body: String = paras.iter().map(|p| para(p)).collect::<String>()
+        + &para(r#"<w:snapToGrid w:val="0"/><w:spacing w:line="240" w:lineRule="auto"/>"#);
+    let table =
+        format!("<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"3000\"/></w:tblGrid><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>", para(paras[0]));
+    let mut pkg = office_core::opc::Package::read(&markup_bytes(&(body + &table))).unwrap();
+    let text = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+    let at = text.rfind("</w:sectPr>").unwrap();
+    let grid = |kind: &str| format!(r#"{}<w:docGrid {kind} w:linePitch="480"/>{}"#, &text[..at], &text[at..]);
+    let mut heights = |kind: &str, in_tables: bool| -> Vec<f64> {
+        pkg.replace("word/document.xml", grid(kind).into_bytes()).unwrap();
+        let mut host = FixedMeasurer::default();
+        let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+        v.extras.grid_in_tables = in_tables;
+        v.layout(&mut host);
+        let paths = (0..4).map(Path::top).chain([Path(vec![4, 0, 0, 0])]);
+        paths.map(|p| v.sections[0].flow.find(&p).unwrap().0.layout.height).collect()
+    };
+    // A pitch with no kind of grid named isn't a grid.
+    let plain = heights("", true)[0];
+    assert!(plain < 32.0);
+    assert_eq!(heights(r#"w:type="lines""#, true), [32.0, 48.0, 20.0, plain, 32.0]);
+    assert_eq!(heights(r#"w:type="lines""#, false)[4], plain);
 }
 
 #[test]

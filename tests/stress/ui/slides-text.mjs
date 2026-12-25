@@ -31,20 +31,7 @@ try {
   await start(page)
   await open(page, file)
   await page.locator('.sc-slide .gr[data-id="52"]').waitFor()
-  const middle = async (id, word) =>
-    page.evaluate(
-      ([id, word]) => {
-        const text = [...document.querySelectorAll(`.sc-slide .gr[data-id="${id}"] span`)].map((s) => s.firstChild).find((t) => t.data.includes(word))
-        const range = document.createRange()
-        range.setStart(text, text.data.indexOf(word))
-        range.setEnd(text, text.data.indexOf(word) + word.length)
-        const r = range.getBoundingClientRect()
-        return [r.x + r.width / 2, r.y + r.height / 2]
-      },
-      [id, word],
-    )
   const element = (id) => page.evaluate((id) => window.__slides.elements.find((e) => e.id === id), id)
-  const shapes = (root) => page.locator(`${root} .gr[data-id="52"] path.ik`).count()
 
 
   // Exported before the slide with the new letters is drawn again.
@@ -82,7 +69,7 @@ try {
     e.refresh()
   })
   if (ENGINE === 'webkit') {
-    check('and the slide the picture', (await page.locator('.sc-slide img').last().evaluate(width)) === 3000)
+    check('and the slide the picture', (await page.locator('.sc-slide img').last().evaluate((img) => img.naturalWidth)) === 3000)
   } else {
     // Closing the deck lets go of everything.
     const left = await page.evaluate(async () => {

@@ -633,5 +633,4 @@ mod tests {
         assert_eq!(back.create_table(0, range("G1:G2")).unwrap(), "Table2");
         assert!(part(&back.save().unwrap(), "xl/tables/table2.xml").contains(r#"id="2" name="Table2""#));
     }
-
 }

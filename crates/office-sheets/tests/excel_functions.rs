@@ -29,13 +29,6 @@ fn number(v: &mut SheetsView, formula: &str) -> f64 {
     }
 }
 
-/// `formula` comes to `expected` to `places` decimal places, as the documentation shows it.
-fn shows(v: &mut SheetsView, formula: &str, expected: f64, places: i32) {
-    let n = number(v, formula);
-    let f = 10f64.powi(places);
-    assert_eq!((n * f).round() / f, expected, "{formula} gave {n}");
-}
-
 fn error(v: &mut SheetsView, formula: &str) -> String {
     match value(v, formula) {
         Value::Error(e) => e.to_string(),

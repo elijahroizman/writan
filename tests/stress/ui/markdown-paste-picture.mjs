@@ -5,7 +5,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { launch, start, open, check, done, shot, dialogText } from './harness.mjs'
+import { launch, start, open, check, done, shot } from './harness.mjs'
 
 const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
 const dir = mkdtempSync(join(tmpdir(), 'writan-md-paste-'))

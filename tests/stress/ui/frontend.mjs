@@ -27,14 +27,6 @@ const init = (build) => {
 const { browser, page, logs } = await launch({ viewport: { width: 1200, height: 860 } })
 await page.addInitScript(init, BUILD)
 const state = () => page.evaluate(() => window.__frontendTest)
-const openInterface = async () => {
-  await page.keyboard.press('Control+Comma')
-  await page.getByRole('button', { name: /Appearance/ }).first().click()
-  const section = page.locator('.settings-section', { has: page.locator('h3', { hasText: 'Interface' }) })
-  await section.waitFor()
-  await section.scrollIntoViewIfNeeded()
-  return section
-}
 const reloaded = async (loads) => {
   await page.waitForFunction((n) => window.__frontendTest?.loads > n, loads, { timeout: 10000 })
   await page.waitForFunction(() => window.__workspace, null, { timeout: 15000 })

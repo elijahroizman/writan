@@ -109,9 +109,3 @@ pub(super) fn draw(icon: &Icon, x: f64, y: f64, size: f64, items: &mut Vec<Item>
         _ => put(DISC, ends, 0.0),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}

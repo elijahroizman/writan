@@ -78,5 +78,3 @@ const jsAssets = (urls) => [...new Set(urls.filter((u) => /\/assets\/[^/]+\.js$/
     await done(browser, unexpected)
   }
 }
-
-}

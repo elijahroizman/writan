@@ -3,7 +3,7 @@
 // while Settings is open, split view, Excel chart selection, locked-PDF passwords, or non-modal panels.
 // node tests/stress/ui/editor-focus.mjs   (ENGINE=webkit for WebKit)
 import { join, resolve } from 'node:path'
-import { launch, start, open, tabs, active, check, done } from './harness.mjs'
+import { launch, start, check, done } from './harness.mjs'
 
 const S = resolve(import.meta.dirname, '../samples')
 const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
