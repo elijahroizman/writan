@@ -52,10 +52,12 @@ In browser mode, `http://localhost:1420/?open=/dev-samples/File.pdf` opens a git
 Build with test hooks (`window.__workspace`, `__texFake`, `__fsFake`; see `src/main.tsx`, `src/state/tex.ts`, `src/lib/platform.ts`) for Playwright:
 
 ```sh
-VITE_TEST_HOOKS=1 npm run build
+npm run build:test
 ln -s ../dev-samples dist/dev-samples
 npx vite preview --port 1420
 ```
+
+`build:test` builds the engine with less optimization, so it's ready sooner after a change to Rust, and keeps its overflow checks. Never measure performance or download size with it. For that, and to test exactly what CI tests, use `VITE_TEST_HOOKS=1 npm run build`.
 
 Fake `window.__TAURI_INTERNALS__` in `addInitScript` to exercise native-only paths (saving, autosave).
 
@@ -73,7 +75,7 @@ To run the browser regression suite locally (requires the Setup toolchain above;
 ```sh
 npm ci
 npx playwright install --with-deps chromium
-VITE_TEST_HOOKS=1 npm run build
+npm run build:test
 npm run test:browser
 ```
 

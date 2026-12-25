@@ -8,6 +8,7 @@
     "dev": "vite",
     "build": "node scripts/engine.mjs && node scripts/licenses.mjs && node scripts/typecheck.mjs && vite build",
     "build:web": "node scripts/engine.mjs --web && node scripts/licenses.mjs && tsc-rs --noEmit -p . && VITE_WEB=1 vite build --outDir dist-web",
+    "build:test": "node scripts/engine.mjs --fast && node scripts/licenses.mjs && node scripts/typecheck.mjs && VITE_TEST_HOOKS=1 vite build",
     "preview": "vite preview",
     "engine": "node scripts/engine.mjs --force",
     "helper": "node scripts/helper.mjs",
