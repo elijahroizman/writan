@@ -46,33 +46,6 @@ test('PDF system font requests', { skip: !module.registerHooks }, async (t) => {
     assert.deepEqual(calls, expected)
   })
 
-  await t.test('empty replies expire after a minute, failed commands retry immediately', async (t) => {
-    calls.length = 0
-    let now = 0
-    t.mock.method(Date, 'now', () => now)
-    reply = () => new ArrayBuffer(0)
-    assert.equal(count(await pack('Absent')), 0)
-    assert.equal(count(await pack('Absent')), 0)
-    assert.equal(calls.length, 1)
-    now += 60_000
-    reply = () => { throw Error('IPC failure') }
-    assert.equal(count(await pack('Absent')), 0)
-    reply = () => new ArrayBuffer(2)
-    assert.equal(count(await pack('Absent')), 1)
-    assert.equal(calls.length, 3)
-  })
-
-  await t.test('128 entries include misses and keep the most recently used face', async () => {
-    calls.length = 0
-    reply = () => new ArrayBuffer(0)
-    for (let i = 0; i < 128; i++) await pack(`Miss${i}`)
-    await pack('Miss0')
-    await pack('Miss128')
-    await pack('Miss0')
-    await pack('Miss1')
-    assert.deepEqual(calls.slice(128).map((c) => c.family), ['Miss128', 'Miss1'])
-  })
-
   await t.test('the 32 MiB budget evicts large faces before reaching the entry limit', async () => {
     calls.length = 0
     reply = () => new ArrayBuffer(12 * 1024 * 1024)

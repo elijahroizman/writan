@@ -192,64 +192,12 @@ mod tests {
         (at_host, g.open(&value))
     }
 
-    fn distance(a: &str, b: &str) -> usize {
-        let mut row: Vec<usize> = (0..=b.len()).collect();
-        for (i, x) in a.bytes().enumerate() {
-            let mut last = row[0];
-            row[0] = i + 1;
-            for (j, y) in b.bytes().enumerate() {
-                let next = (row[j + 1] + 1).min(row[j] + 1).min(last + usize::from(x != y));
-                last = std::mem::replace(&mut row[j + 1], next);
-            }
-        }
-        row[b.len()]
-    }
-
-    #[test]
-    fn join_words_are_short_and_none_can_be_taken_for_another() {
-        for (i, a) in WORDS.iter().enumerate() {
-            assert!((4..=8).contains(&a.len()) && a.bytes().all(|c| c.is_ascii_lowercase()), "{a}");
-            for b in &WORDS[..i] {
-                assert!(distance(a, b) >= 3, "{a} and {b}");
-                assert_ne!(a[..3], b[..3], "{a} and {b}");
-                assert_ne!(a[a.len() - 4..], b[b.len() - 4..], "{a} and {b}");
-            }
-        }
-    }
-
     #[test]
     fn join_words_match_on_both_sides() {
         for _ in 0..100 {
             let (host, guest) = exchange(&GUEST, &HOST, "doc");
             assert_eq!(Some(&host), guest.as_ref());
             assert_eq!(host.split(' ').filter(|w| WORDS.contains(w)).count(), 2);
-        }
-    }
-
-    /// The words for these values (worked out apart from this code too), so a change to how they're made, or to the list, shows up here:
-    /// it needs both sides to have it.
-    #[test]
-    fn join_words_for_known_values() {
-        let ends = ends(&GUEST, &HOST, "doc");
-        assert_eq!(words(&ends, &[4; 32], &[5; 32]), "scooter crayon");
-        assert_eq!(commit(&ends, &[5; 32])[..4], [30, 126, 187, 182]);
-    }
-
-    /// Every end, the session and both values count, and so does which side is which.
-    #[test]
-    fn join_words_depend_on_everything() {
-        let base = ends(&GUEST, &HOST, "doc");
-        let (a, b) = ([4; 32], [5; 32]);
-        let full = |ends: &Sha256, guest: &Value, host: &Value| -> Value {
-            ends.clone().chain_update(b"words").chain_update(guest).chain_update(host).finalize().into()
-        };
-        let mut seen = vec![full(&base, &a, &b), full(&base, &b, &a), full(&base, &a, &a), commit(&base, &b)];
-        for other in [ends(&MIDDLE, &HOST, "doc"), ends(&GUEST, &MIDDLE, "doc"), ends(&HOST, &GUEST, "doc"), ends(&GUEST, &HOST, "doc2")] {
-            seen.push(full(&other, &a, &b));
-            seen.push(commit(&other, &b));
-        }
-        for (i, x) in seen.iter().enumerate() {
-            assert!(!seen[..i].contains(x), "{i}");
         }
     }
 

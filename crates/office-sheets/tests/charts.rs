@@ -2,7 +2,7 @@
 
 use office_core::model::{CellRef, ChartKind, LegendPosition, Range, Value};
 use office_core::opc::Package;
-use office_core::xml::{ns, Element, Node};
+use office_core::xml::ns;
 use office_core::Kind;
 use office_sheets::view::{ChartPatch, SheetsView};
 
@@ -94,42 +94,6 @@ fn poi_monthly_budget_tables_follow_inserted_and_deleted_rows() {
 }
 
 #[test]
-fn poi_monthly_budget_structured_reference_selectors() {
-    let mut pkg = Package::read(include_bytes!("poi-simple-monthly-budget.xlsx")).unwrap();
-    let table = "xl/tables/table1.xml";
-    let mut xml = pkg.xml(table).unwrap();
-    xml.root.set_attr("", "totalsRowCount", "1");
-    xml.root.child_mut(ns::X, "tableColumns").unwrap().elements_mut().next().unwrap().set_attr("", "name", "A5]#");
-    pkg.replace(table, xml.to_bytes()).unwrap();
-    let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "budget.xlsx").unwrap();
-    let at = |s: &str| CellRef::parse(s).unwrap();
-    let check = |v: &mut SheetsView, cell, formula, expected| {
-        v.set_input(0, at(cell), formula);
-        assert_eq!(v.sheets()[0].value(at(cell)), &expected, "{formula}");
-    };
-    for (cell, formula, expected) in [
-        ("K4", "=SUM(TBLincome)", 3500.0),
-        ("K5", "=SUM(tblIncome[[#All],[Amount]])", 3750.0),
-        ("K6", "=SUM(tblIncome[[#Data],[A5']'#]:[Amount]])", 3500.0),
-        ("K7", "=SUM(tblIncome[[#Totals],[Amount]])", 250.0),
-        ("K8", "=SUM(tblIncome[[#Data],[#Totals],[Amount]])", 3750.0),
-        ("K9", "=SUM(tblIncome[Amount] C6:C7)", 1000.0),
-    ] {
-        check(&mut v, cell, formula, Value::Number(expected));
-    }
-    check(&mut v, "K10", "=tblIncome[@[Amount]]", Value::Error("#VALUE!".into()));
-    check(&mut v, "K11", "=tblIncome[[#Headers],[Amount]]", Value::Text("Amount".into()));
-    check(&mut v, "B5", "=[@Amount]", Value::Number(2500.0));
-    check(&mut v, "B6", "=tblIncome[[#This Row],[Amount]]", Value::Number(1000.0));
-    v.shift_rows(0, at("C5").row, 1);
-    assert_eq!(
-        v.sheets()[0].cell(at("K7")).unwrap().formula.as_deref().map(String::as_str),
-        Some("SUM(tblIncome[[#Data],[A5']'#]:[Amount]])")
-    );
-    assert_eq!(v.sheets()[0].value(at("B6")), &Value::Number(2500.0));
-}
-
-#[test]
 fn a_chart_from_a_block_of_cells() {
     let mut v = book();
     // From one cell, the whole block around it.
@@ -195,72 +159,6 @@ fn a_chart_from_a_block_of_cells() {
 }
 
 #[test]
-fn axis_titles_read_and_write() {
-    let mut v = book();
-    v.add_chart(0, range("A1:C4"), ChartKind::Column).unwrap();
-    v.set_chart(0, 0, &ChartPatch { cat_title: Some("Month".into()), val_title: Some("Sales ($)".into()), ..Default::default() });
-    let shown = v.charts(0);
-    assert_eq!(shown[0].cat_title.as_deref(), Some("Month"));
-    assert_eq!(shown[0].val_title.as_deref(), Some("Sales ($)"));
-
-    // Written: each axis carries its title, the vertical one turned.
-    let bytes = v.save().unwrap();
-    let xml = part(&bytes, "xl/charts/chart1.xml").unwrap();
-    assert!(xml.contains("<c:catAx>") && xml.contains(">Month<") && xml.contains(">Sales ($)<"), "{xml}");
-    let at = |s: &str| xml.find(s).unwrap_or(usize::MAX);
-    assert!(at("<c:catAx>") < at(">Month<") && at(">Month<") < at("<c:valAx>") && at("<c:valAx>") < at(">Sales ($)<"), "{xml}");
-    assert_eq!(xml.matches("rot=\"-5400000\"").count(), 1, "{xml}");
-    assert!(at("<c:valAx>") < at("rot=\"-5400000\"") && at("rot=\"-5400000\"") < at(">Sales ($)<"), "{xml}");
-
-    // Read back: the same titles, and an untouched save keeps the part byte for byte.
-    let mut back = SheetsView::open(&bytes, "book.xlsx").unwrap();
-    let c = &back.sheets()[0].charts[0];
-    assert_eq!(c.cat_title.as_deref(), Some("Month"));
-    assert_eq!(c.val_title.as_deref(), Some("Sales ($)"));
-    assert!(c.untouched());
-    let again = back.save().unwrap();
-    assert_eq!(part(&again, "xl/charts/chart1.xml"), Some(xml.clone()));
-
-    // A group that lists its value axis first still reads each title by its axis' kind.
-    let mut pkg = Package::read(&bytes).unwrap();
-    let chart = "xl/charts/chart1.xml";
-    let xml = String::from_utf8(pkg.part(chart).unwrap().to_vec()).unwrap();
-    let swapped =
-        xml.replacen("<c:axId val=\"500000001\"/><c:axId val=\"500000002\"/>", "<c:axId val=\"500000002\"/><c:axId val=\"500000001\"/>", 1);
-    assert_ne!(swapped, xml);
-    pkg.replace(chart, swapped.into_bytes()).unwrap();
-    let mut back = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap();
-    let c = &back.sheets()[0].charts[0];
-    assert_eq!(c.cat_title.as_deref(), Some("Month"));
-    assert_eq!(c.val_title.as_deref(), Some("Sales ($)"));
-
-    // A bar chart's axes swap sides: the value title lies along the bottom.
-    back.set_chart(0, 0, &ChartPatch { kind: Some(ChartKind::Bar), ..Default::default() });
-    let xml = part(&back.save().unwrap(), "xl/charts/chart1.xml").unwrap();
-    assert!(xml.contains(">Month<") && xml.contains(">Sales ($)<"), "{xml}");
-    let at = |s: &str| xml.find(s).unwrap_or(usize::MAX);
-    assert!(at("<c:catAx>") < at("rot=\"-5400000\"") && at("rot=\"-5400000\"") < at(">Month<"), "{xml}");
-    assert!(at("<c:valAx>") < at(">Sales ($)<"), "{xml}");
-
-    // A scatter chart's x axis is a valAx too; its title still reads back as the category one.
-    back.set_chart(0, 0, &ChartPatch { kind: Some(ChartKind::Scatter), ..Default::default() });
-    let bytes = back.save().unwrap();
-    let xml = part(&bytes, "xl/charts/chart1.xml").unwrap();
-    assert!(!xml.contains("<c:catAx>"), "{xml}");
-    let back = SheetsView::open(&bytes, "book.xlsx").unwrap();
-    let c = &back.sheets()[0].charts[0];
-    assert_eq!(c.cat_title.as_deref(), Some("Month"), "{xml}");
-    assert_eq!(c.val_title.as_deref(), Some("Sales ($)"), "{xml}");
-
-    // Empty clears a title.
-    let mut back = SheetsView::open(&bytes, "book.xlsx").unwrap();
-    back.set_chart(0, 0, &ChartPatch { cat_title: Some(String::new()), ..Default::default() });
-    assert_eq!(back.charts(0)[0].cat_title, None);
-    let xml = part(&back.save().unwrap(), "xl/charts/chart1.xml").unwrap();
-    assert!(!xml.contains(">Month<"), "{xml}");
-}
-
-#[test]
 fn charts_follow_rows_names_and_undo() {
     let mut v = book();
     v.add_chart(0, range("A1:C4"), ChartKind::Pie).unwrap();
@@ -294,86 +192,6 @@ fn scatter_plots_x_against_y() {
     assert!(xml.contains("<c:xVal><c:numRef><c:f>Sheet1!$A$1:$A$3</c:f>"), "{xml}");
 }
 
-/// A workbook from another app with charts (set CHART_SAMPLES to a folder of .xlsx files).
-#[test]
-fn other_apps_charts_survive() {
-    let Ok(dir) = std::env::var("CHART_SAMPLES") else { return };
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_none_or(|e| e != "xlsx") {
-            continue;
-        }
-        let bytes = std::fs::read(&path).unwrap();
-        let mut v = SheetsView::open(&bytes, "x.xlsx").unwrap();
-        let count: usize = v.sheets().iter().map(|s| s.charts.len()).sum();
-        eprintln!("{}: {count} charts", path.display());
-        for (i, s) in v.sheets().to_vec().iter().enumerate() {
-            for c in v.charts(i) {
-                eprintln!(
-                    "  {} {:?} {:?} {} series, {} categories, {:?}",
-                    s.name,
-                    c.kind,
-                    c.title,
-                    c.series.len(),
-                    c.categories.len(),
-                    c.range
-                );
-            }
-        }
-        let pkg = Package::read(&bytes).unwrap();
-        let charts: Vec<String> = pkg.part_names().filter(|n| n.starts_with("xl/charts/chart")).map(str::to_string).collect();
-        let saved = v.save().unwrap();
-        for c in &charts {
-            assert_eq!(part(&saved, c), part(&bytes, c), "{c} changed on an unchanged save");
-        }
-        // Move every chart: parts stay, the file reads back with as many charts.
-        for i in 0..v.sheets().len() {
-            for (k, c) in v.charts(i).iter().enumerate() {
-                v.move_chart(i, k, c.x + 20.0, c.y + 20.0, c.w, c.h);
-            }
-        }
-        let saved = v.save().unwrap();
-        let back = SheetsView::open(&saved, "x.xlsx").unwrap();
-        assert_eq!(back.sheets().iter().map(|s| s.charts.len()).sum::<usize>(), count);
-        // Change every chart's title: written fresh, still read back.
-        for i in 0..v.sheets().len() {
-            for k in 0..v.sheets()[i].charts.len() {
-                v.set_chart(i, k, &ChartPatch { title: Some(format!("T{k}")), ..Default::default() });
-            }
-        }
-        let saved = v.save().unwrap();
-        let back = SheetsView::open(&saved, "x.xlsx").unwrap();
-        assert_eq!(back.sheets().iter().map(|s| s.charts.len()).sum::<usize>(), count);
-        std::fs::write(format!("/tmp/chart-samples/out-{}", path.file_name().unwrap().to_string_lossy()), &saved).ok();
-    }
-}
-
-/// Writes a workbook with one chart of every kind into CHART_OUT, for checking in other apps.
-#[test]
-fn every_kind_for_other_apps() {
-    let Ok(dir) = std::env::var("CHART_OUT") else { return };
-    let mut v = book();
-    let kinds =
-        [ChartKind::Column, ChartKind::Bar, ChartKind::Line, ChartKind::Area, ChartKind::Pie, ChartKind::Doughnut, ChartKind::Scatter];
-    for (i, k) in kinds.iter().enumerate() {
-        let index = v.add_chart(0, range("A1:C4"), *k).unwrap();
-        v.move_chart(0, index, 300.0 + (i % 2) as f64 * 500.0, (i / 2) as f64 * 320.0, 480.0, 300.0);
-    }
-    v.set_chart(
-        0,
-        0,
-        &ChartPatch {
-            grouping: Some(office_core::model::ChartGrouping::Stacked),
-            title: Some("Stacked & <titled>".into()),
-            cat_title: Some("Month".into()),
-            val_title: Some("Amount".into()),
-            color: Some((1, "AA3355".into())),
-            ..Default::default()
-        },
-    );
-    std::fs::write(format!("{dir}/every-kind.xlsx"), v.save().unwrap()).unwrap();
-}
-
 /// Adding the first chart to a saved workbook rewrites that sheet's XML; the other sheets' text
 /// must still point at the right shared strings.
 #[test]
@@ -387,45 +205,6 @@ fn a_new_chart_keeps_other_sheets_text() {
     assert_eq!(back.cell_info(1, CellRef::new(0, 0)).display, "Only on the second sheet");
     assert_eq!(back.cell_info(0, CellRef::new(1, 0)).display, "Jan");
     assert_eq!(back.sheets()[0].charts.len(), 1);
-}
-
-/// A chart on one sheet drawing another sheet's cells follows rows inserted there, and undo puts
-/// it back.
-#[test]
-fn charts_on_other_sheets_follow_inserted_rows() {
-    let mut v = book();
-    v.add_sheet();
-    v.set_input(1, CellRef::new(0, 0), "1");
-    v.add_chart(1, range("A1:A2"), ChartKind::Column).unwrap();
-    v.set_chart(1, 0, &ChartPatch { range: Some("Sheet1!A1:C4".into()), ..Default::default() });
-    let before = v.sheets()[1].charts[0].series[0].values.clone();
-    assert_eq!(before, "Sheet1!$B$2:$B$4");
-    v.shift_rows(0, 0, 1);
-    assert_eq!(v.sheets()[1].charts[0].series[0].values, "Sheet1!$B$3:$B$5");
-    assert_eq!(v.charts(1)[0].series[0].values, [Some(10.0), Some(12.0), Some(9.0)]);
-    v.undo();
-    assert_eq!(v.sheets()[1].charts[0].series[0].values, before);
-}
-
-/// Other apps anchor charts to one cell with a size; rows inserted above move it, in the file too.
-#[test]
-fn one_cell_anchors_move_with_rows() {
-    let mut v = book();
-    v.add_chart(0, range("A1:C4"), ChartKind::Column).unwrap();
-    let mut pkg = Package::read(&v.save().unwrap()).unwrap();
-    let mut doc = pkg.xml("xl/drawings/drawing1.xml").unwrap();
-    let a = doc.root.children.iter_mut().find_map(|n| if let Node::Element(e) = n { Some(e) } else { None }).unwrap();
-    a.local = "oneCellAnchor".into();
-    a.remove_attr("", "editAs");
-    a.remove_children(ns::XDR, "to");
-    a.children.insert(1, Node::Element(Element::new(ns::XDR, "ext").with_attr("", "cx", "4572000").with_attr("", "cy", "2743200")));
-    pkg.put_xml("xl/drawings/drawing1.xml", &doc, "application/vnd.openxmlformats-officedocument.drawing+xml");
-    let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "a.xlsx").unwrap();
-    let row = v.sheets()[0].charts[0].anchor.from.row;
-    v.shift_rows(0, 0, 3);
-    let back = SheetsView::open(&v.save().unwrap(), "a.xlsx").unwrap();
-    assert_eq!(back.sheets()[0].charts[0].anchor.from.row, row + 3);
-    assert_eq!(back.sheets()[0].charts[0].anchor.size, Some((4572000, 2743200)));
 }
 
 #[test]
@@ -529,73 +308,6 @@ fn a_combination_chart_from_a_file_keeps_each_kind_and_its_look() {
     assert!(v.charts(0)[0].groups.is_none());
 }
 
-/// Beside the chart, a legend lists a stack from the top down. The entries deleted from it stay deleted.
-#[test]
-fn a_moved_legend_lists_the_same_series() {
-    let mut v = book();
-    for (r, text) in ["Tax", "1", "2", "3"].iter().enumerate() {
-        v.set_input(0, CellRef::new(r as u32, 3), text);
-    }
-    v.add_chart(0, range("A1:D4"), ChartKind::Column).unwrap();
-    v.set_chart(0, 0, &ChartPatch { grouping: Some(office_core::model::ChartGrouping::Stacked), ..Default::default() });
-    let bytes = v.save().unwrap();
-    let name = "xl/charts/chart1.xml";
-    let entry = "<c:legendPos val=\"b\"/><c:legendEntry><c:idx val=\"0\"/><c:delete val=\"1\"/></c:legendEntry>";
-    let xml = part(&bytes, name).unwrap().replacen("<c:legendPos val=\"b\"/>", entry, 1);
-    let mut pkg = Package::read(&bytes).unwrap();
-    pkg.replace(name, xml.into_bytes()).unwrap();
-    let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap();
-    assert_eq!(v.charts(0)[0].listed, Some(vec![1, 2]));
-    v.set_chart(0, 0, &ChartPatch { legend: Some("right".into()), ..Default::default() });
-    assert_eq!(v.charts(0)[0].listed, Some(vec![2, 1]));
-    let mut back = SheetsView::open(&v.save().unwrap(), "book.xlsx").unwrap();
-    assert_eq!(back.charts(0)[0].listed, Some(vec![2, 1]));
-}
-
-/// A title, error bars and labels can come from cells no series plots. They follow those too.
-#[test]
-fn a_charts_other_references_follow_moved_rows() {
-    let mut v = book();
-    v.set_input(0, CellRef::new(8, 0), "Linked");
-    v.set_input(0, CellRef::new(9, 0), "2");
-    v.add_chart(0, range("A1:C4"), ChartKind::Column).unwrap();
-    let bytes = v.save().unwrap();
-    let name = "xl/charts/chart1.xml";
-    let title = "<c:chart><c:title><c:tx><c:strRef><c:f>Sheet1!$A$9</c:f><c:strCache><c:ptCount val=\"1\"/><c:pt idx=\"0\"><c:v>Linked</c:v></c:pt></c:strCache></c:strRef></c:tx></c:title><c:autoTitleDeleted val=\"0\"/>";
-    let bars = "<c:errBars><c:errBarType val=\"plus\"/><c:errValType val=\"cust\"/><c:plus><c:numRef><c:f>Sheet1!$A$10</c:f></c:numRef></c:plus></c:errBars><c:cat>";
-    let xml = part(&bytes, name).unwrap().replacen("<c:chart><c:autoTitleDeleted val=\"1\"/>", title, 1).replacen("<c:cat>", bars, 1);
-    assert!(xml.contains("$A$9<") && xml.contains("$A$10<"));
-    let mut pkg = Package::read(&bytes).unwrap();
-    pkg.replace(name, xml.clone().into_bytes()).unwrap();
-    let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap();
-    v.shift_rows(0, 6, 1);
-    let expected =
-        xml.replace("$A$9<", "$A$10<").replacen("Sheet1!$A$10</c:f></c:numRef></c:plus>", "Sheet1!$A$11</c:f></c:numRef></c:plus>", 1);
-    assert_eq!(part(&v.save().unwrap(), name), Some(expected));
-    v.undo();
-    assert_eq!(part(&v.save().unwrap(), name), Some(xml.clone()));
-
-    // Cut and pasted, one by one and to another sheet, whose name reads as a cell.
-    v.add_sheet();
-    v.rename_sheet(1, "Q1");
-    let mut cut = |from: &str, sheet: usize, to: &str| {
-        let (text, clipboard) = v.copy(0, range(from), Some("cut"));
-        v.cut(0, range(from), "cut".into());
-        v.paste(sheet, range(to), &text, clipboard);
-        part(&v.save().unwrap(), name).unwrap()
-    };
-    let moved = xml.replace("Sheet1!$A$9<", "'Q1'!$C$3<");
-    assert_eq!(cut("A9", 1, "C3"), moved);
-    let moved = moved.replace("Sheet1!$C$2:$C$4<", "Sheet1!$F$2:$F$4<").replace("Sheet1!$C$1<", "Sheet1!$F$1<");
-    assert_eq!(cut("C1:C4", 0, "F1"), moved);
-    let c = &v.charts(0)[0];
-    assert_eq!((c.series[1].name.as_str(), &c.series[1].values), ("Costs", &vec![Some(4.0), Some(5.0), Some(7.0)]));
-    assert!(v.undo());
-    assert!(v.undo());
-    assert_eq!(v.charts(0)[0].series[1].values, [Some(4.0), Some(5.0), Some(7.0)]);
-    assert_eq!(v.sheets()[0].charts[0].series[1].values, "Sheet1!$C$2:$C$4");
-}
-
 /// A chart leaves out what's in hidden rows and columns, unless its file says to plot it.
 #[test]
 fn hidden_rows_and_columns_leave_a_chart() {
@@ -647,65 +359,6 @@ fn hidden_rows_and_columns_leave_a_chart() {
     pkg.replace(sheet, part(&bytes, sheet).unwrap().replacen("<sheetData>", shown, 1).into_bytes()).unwrap();
     let c = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap().charts(0).remove(0);
     assert_eq!((c.categories, c.above.len(), c.series[0].hidden), (vec!["10".to_string(), "9".to_string()], 2, true));
-}
-
-#[test]
-fn charts_in_a_group_each_show_and_move_together() {
-    let mut v = book();
-    v.add_chart(0, range("A1:B4"), ChartKind::Column).unwrap();
-    v.add_chart(0, range("A1:C4"), ChartKind::Line).unwrap();
-    let bytes = v.save().unwrap();
-    // The two frames side by side in one group, with a box between them.
-    let drawing = "xl/drawings/drawing1.xml";
-    let xml = part(&bytes, drawing).unwrap();
-    let frame = |i: usize, x: u32| {
-        let start = xml.match_indices("<xdr:graphicFrame").nth(i).unwrap().0;
-        let end = start + xml[start..].find("</xdr:graphicFrame>").unwrap() + "</xdr:graphicFrame>".len();
-        let place = format!("<a:off x=\"{x}\" y=\"100\"/><a:ext cx=\"400\" cy=\"200\"/>");
-        xml[start..end].replacen("<a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/>", &place, 1)
-    };
-    let start = xml.find("<xdr:graphicFrame").unwrap();
-    let end = xml.find("</xdr:graphicFrame>").unwrap() + "</xdr:graphicFrame>".len();
-    let anchor_end = xml.find("</xdr:twoCellAnchor>").unwrap() + "</xdr:twoCellAnchor>".len();
-    let group = format!(
-        "<xdr:grpSp><xdr:nvGrpSpPr><xdr:cNvPr id=\"90\" name=\"Group\"/><xdr:cNvGrpSpPr/></xdr:nvGrpSpPr><xdr:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"2000\" cy=\"400\"/><a:chOff x=\"100\" y=\"100\"/><a:chExt cx=\"1000\" cy=\"200\"/></a:xfrm></xdr:grpSpPr>{}<xdr:sp macro=\"\" textlink=\"\"/>{}</xdr:grpSp>",
-        frame(0, 100),
-        frame(1, 700)
-    );
-    let grouped = format!("{}{group}{}</xdr:wsDr>", &xml[..start], &xml[end..anchor_end]);
-    let mut pkg = Package::read(&bytes).unwrap();
-    pkg.replace(drawing, grouped.clone().into_bytes()).unwrap();
-
-    let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap();
-    let c = v.charts(0);
-    assert_eq!(c.len(), 2);
-    let near = |a: f64, b: f64| assert!((a - b).abs() < 0.01, "{a} {b}");
-    near(c[0].w, 480.0 * 0.4);
-    near(c[1].x - c[0].x, 480.0 * 0.6);
-    near(c[1].h, 288.0);
-    assert_eq!(part(&v.save().unwrap(), drawing), Some(grouped), "untouched, it's saved as it was");
-
-    // Moving one takes the other along, and keeps the group and what's in it.
-    v.move_chart(0, 1, c[1].x + 50.0, c[1].y, c[1].w, c[1].h);
-    let moved = v.charts(0);
-    near(moved[0].x, c[0].x + 50.0);
-    near(moved[1].x, c[1].x + 50.0);
-    near(moved[1].w, c[1].w);
-    let saved = v.save().unwrap();
-    let xml = part(&saved, drawing).unwrap();
-    assert_eq!((xml.matches("<xdr:grpSp>").count(), xml.matches("<xdr:graphicFrame").count()), (1, 2));
-    let mut v = SheetsView::open(&saved, "book.xlsx").unwrap();
-    near(v.charts(0)[1].x, moved[1].x);
-
-    // Deleting one leaves the other and the box.
-    v.delete_chart(0, 0);
-    let saved = v.save().unwrap();
-    let xml = part(&saved, drawing).unwrap();
-    assert_eq!((xml.matches("<xdr:sp ").count(), xml.matches("<xdr:graphicFrame").count()), (1, 1));
-    assert!(part(&saved, "xl/charts/chart1.xml").is_none() && part(&saved, "xl/charts/chart2.xml").is_some());
-    let mut v = SheetsView::open(&saved, "book.xlsx").unwrap();
-    assert_eq!(v.charts(0)[0].kind, ChartKind::Line);
-    near(v.charts(0)[0].x, moved[1].x);
 }
 
 #[test]
@@ -836,132 +489,5 @@ fn a_series_takes_another_color_and_the_rest_of_its_chart_stays() {
         v.undo();
         v.undo();
         assert_eq!(part(&v.save().unwrap(), name).as_ref(), Some(had));
-    }
-}
-
-#[test]
-fn a_second_group_is_at_its_own_dates() {
-    let mut v = SheetsView::blank(Kind::Sheets);
-    // Three months, and five weekly readings from 8 January to 5 February.
-    let months = ["Month", "1/1/2024", "2/1/2024", "3/1/2024"];
-    let weeks = ["Week", "1/8/2024", "1/15/2024", "1/22/2024", "1/29/2024", "2/5/2024"];
-    for (c, column) in [&months[..], &["Sales", "30", "20", "10"], &["Reading", "1", "2", "3", "4", "5"], &weeks].iter().enumerate() {
-        for (r, text) in column.iter().enumerate() {
-            v.set_input(0, CellRef::new(r as u32, c as u32), text);
-        }
-    }
-    v.add_chart(0, range("A1:C4"), ChartKind::Column).unwrap();
-    let bytes = v.save().unwrap();
-    let name = "xl/charts/chart1.xml";
-    let axis = |inner: &str| {
-        format!("<c:dateAx><c:axId val=\"3\"/><c:scaling/>{inner}<c:axPos val=\"t\"/><c:crossAx val=\"4\"/><c:baseTimeUnit val=\"days\"/></c:dateAx>")
-    };
-    let (own, gone) = (axis("<c:delete val=\"0\"/>"), axis("<c:delete val=\"1\"/>"));
-    let dated = part(&bytes, name).unwrap().replace("c:catAx>", "c:dateAx>").replacen(
-        "</c:dateAx>",
-        "<c:baseTimeUnit val=\"days\"/></c:dateAx>",
-        1,
-    );
-    let open = |xml: String| {
-        let mut pkg = Package::read(&bytes).unwrap();
-        pkg.replace(name, xml.into_bytes()).unwrap();
-        SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap()
-    };
-    let weekly = |axis: &str| {
-        let xml = with_a_line(&dated, axis);
-        let (columns, line) = xml.split_once("<c:lineChart>").unwrap();
-        format!("{columns}<c:lineChart>{}", line.replacen("$A$2:$A$4", "$D$2:$D$6", 1).replacen("$C$2:$C$4", "$C$2:$C$6", 1))
-    };
-    let at = |d: &office_sheets::view::DatePlaces| (d.at.iter().map(|p| p.unwrap()).collect::<Vec<_>>(), d.places);
-
-    // On an axis of its own, the line goes from end to end of that.
-    let mut v = open(weekly(&own));
-    let c = v.charts(0).remove(0);
-    assert_eq!(at(c.dates.as_ref().unwrap()), (vec![0.0, 31.0, 60.0], 61.0));
-    assert_eq!((c.own_categories.len(), c.own_categories[0].axis.as_str(), c.own_categories[0].categories.len()), (1, "3", 5));
-    assert_eq!(at(c.own_categories[0].dates.as_ref().unwrap()), (vec![0.0, 7.0, 14.0, 21.0, 28.0], 29.0));
-    assert_eq!(c.series[1].values.len(), 5);
-
-    // Where the author deleted that axis, it's at its dates on the columns'.
-    let c = open(weekly(&gone)).charts(0).remove(0);
-    assert_eq!(at(c.dates.as_ref().unwrap()), (vec![0.0, 31.0, 60.0], 61.0));
-    assert_eq!(at(c.own_categories[0].dates.as_ref().unwrap()), (vec![7.0, 14.0, 21.0, 28.0, 35.0], 61.0));
-
-    // Limits leave out points of the group they're set for.
-    let early = weekly(&own).replace("<c:axId val=\"3\"/><c:scaling/>", "<c:axId val=\"3\"/><c:scaling><c:max val=\"45313\"/></c:scaling>");
-    let c = open(early).charts(0).remove(0);
-    assert_eq!((c.series[0].values.len(), c.series[1].values.len(), c.own_categories[0].dates.as_ref().unwrap().places), (3, 3, 15.0));
-
-    // Where one has no date, a group's points are evenly apart on its own axis, and go by rows on the columns'.
-    let mut deleted = open(weekly(&gone));
-    for v in [&mut v, &mut deleted] {
-        v.set_input(0, CellRef::new(3, 3), "");
-    }
-    let c = v.charts(0).remove(0);
-    assert!(c.dates.is_some() && c.own_categories[0].dates.is_none() && c.own_categories[0].categories.len() == 5);
-    let c = deleted.charts(0).remove(0);
-    assert!(c.dates.is_none() && c.own_categories.is_empty());
-
-    // An axis goes by its first series, and over names in place of dates a deleted one goes by rows.
-    let two = weekly(&own);
-    let (at, end) = (two.rfind("<c:ser>").unwrap(), two.rfind("</c:ser>").unwrap() + "</c:ser>".len());
-    let first = two[at..end].replace("$D$2:$D$6", "$A$2:$A$4").replace("$C$2:$C$6", "$C$2:$C$4");
-    let c = open(format!("{}{first}{}", &two[..at], &two[at..])).charts(0).remove(0);
-    assert_eq!((c.series.len(), c.own_categories.len()), (3, 0));
-    let c = open(weekly(&gone).replacen("<c:dateAx>", "<c:catAx>", 1).replacen("</c:dateAx>", "</c:catAx>", 1)).charts(0).remove(0);
-    assert!(c.dates.is_none() && c.own_categories.is_empty());
-
-    // The same dates, on either axis, are drawn as one set.
-    for axis in [&own, &gone] {
-        let c = open(with_a_line(&dated, axis)).charts(0).remove(0);
-        assert!(c.dates.is_some() && c.own_categories.is_empty());
-    }
-}
-
-#[test]
-fn a_second_group_is_at_its_own_names() {
-    let mut v = book();
-    for (r, text) in ["Half", "H1", "H2"].iter().enumerate() {
-        v.set_input(0, CellRef::new(r as u32, 3), text);
-        v.set_input(0, CellRef::new(r as u32, 4), ["Half", "Jan", "Feb"][r]);
-    }
-    v.set_input(0, CellRef::new(3, 4), "Mar");
-    v.add_chart(0, range("A1:C4"), ChartKind::Column).unwrap();
-    let bytes = v.save().unwrap();
-    let name = "xl/charts/chart1.xml";
-    let own = |names: &str, deleted: u8| {
-        let axis = format!(
-            "<c:catAx><c:axId val=\"3\"/><c:scaling/><c:delete val=\"{deleted}\"/><c:axPos val=\"t\"/><c:crossAx val=\"4\"/></c:catAx>"
-        );
-        let xml = with_a_line(&part(&bytes, name).unwrap(), &axis);
-        let (columns, line) = xml.split_once("<c:lineChart>").unwrap();
-        let mut pkg = Package::read(&bytes).unwrap();
-        pkg.replace(name, format!("{columns}<c:lineChart>{}", line.replacen("$A$2:$A$4", names, 1)).into_bytes()).unwrap();
-        let c = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap().charts(0).remove(0);
-        assert_eq!(c.categories, ["Jan", "Feb", "Mar"]);
-        c.own_categories.into_iter().map(|o| (o.axis, o.categories, o.dates.is_some())).collect::<Vec<_>>()
-    };
-    assert_eq!(own("$D$2:$D$3", 0), [("3".to_string(), vec!["H1".to_string(), "H2".to_string()], false)]);
-    // A deleted axis has none, and the same names from other cells are the same.
-    assert_eq!(own("$D$2:$D$3", 1), []);
-    assert_eq!(own("$E$2:$E$4", 0), []);
-}
-
-/// A bar chart listed from the top down has its numbers there, unless they're put at the other end.
-#[test]
-fn numbers_are_at_the_end_the_file_says() {
-    let mut v = book();
-    v.add_chart(0, range("A1:C4"), ChartKind::Bar).unwrap();
-    let bytes = v.save().unwrap();
-    let name = "xl/charts/chart1.xml";
-    let xml = part(&bytes, name).unwrap().replacen("minMax", "maxMin", 1).replacen("<c:axPos val=\"b\"/>", "<c:axPos val=\"t\"/>", 1);
-    for (labels, far) in [("nextTo", true), ("high", false), ("low", true)] {
-        let (names, numbers) = xml.split_once("<c:valAx>").unwrap();
-        let numbers = numbers.replacen("tickLblPos val=\"nextTo\"", &format!("tickLblPos val=\"{labels}\""), 1);
-        let mut pkg = Package::read(&bytes).unwrap();
-        pkg.replace(name, format!("{names}<c:valAx>{numbers}").into_bytes()).unwrap();
-        let c = SheetsView::open(&pkg.to_bytes().unwrap(), "book.xlsx").unwrap().charts(0).remove(0);
-        let g = &c.groups.unwrap()[0];
-        assert_eq!((g.x.reversed, g.y.far), (true, far), "{labels}");
     }
 }

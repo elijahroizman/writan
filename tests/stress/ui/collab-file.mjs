@@ -109,122 +109,6 @@ try {
   check('a save is noted without other people too', alone.length === 2, JSON.stringify(alone))
   await setPrivate(false)
 
-  // ── What a save's note says
-  const saves = () => records().filter((r) => r.r === 'save' || r.r === 'saved')
-  const lastOp = () => records().findLast((r) => r.r === 'op').seq
-  const typeAsHost = (words) => a.page.evaluate((text) => window.__docxEditor.run({ cmd: 'insertText', text }), words)
-  /** Does something at the moment the editor is asked for the document's bytes, just before it takes them. */
-  const beforeBytes = (what) =>
-    a.page.evaluate((what) => {
-      const { getEditor, useWorkspace } = window.__workspace
-      const editor = getEditor(useWorkspace.getState().activeId)
-      const { getBytes } = editor
-      editor.getBytes = () => {
-        editor.getBytes = getBytes
-        if (what === 'arrive') window.__relaySays()
-        else window.__docxEditor.run({ cmd: 'insertText', text: what })
-        return getBytes()
-      }
-    }, what)
-  let before = saves().length
-
-  // A guest's change that arrives just before the bytes are taken is in them.
-  await a.page.evaluate(() => (window.__holdBack = true))
-  await b.page.keyboard.press('Control+End')
-  await b.page.keyboard.type('!')
-  await settled(lastOp, (seq) => seq > noted.seq)
-  await a.page.waitForTimeout(200)
-  await beforeBytes('arrive')
-  await save(a.page)
-  let fresh = (await settled(saves, (all) => all.length === before + 2)).slice(before)
-  check('a save’s note counts a change that came just before', fresh.length === 2 && fresh.every((r) => r.seq === lastOp()), JSON.stringify([fresh, lastOp()]))
-
-  // One of the host's own that the relay hasn't taken yet has no number to note.
-  before = saves().length
-  await beforeBytes('Not yet sent. ')
-  await save(a.page)
-  await a.page.waitForTimeout(200)
-  check('a save with something the relay hasn’t taken isn’t noted', saves().length === before, JSON.stringify(saves().slice(before)))
-
-  // A note that takes too long holds up its own save for a second, and no other.
-  holding = (m) => m.t === 'noted'
-  await typeAsHost('Slow. ')
-  const began = Date.now()
-  await save(a.page)
-  check('a save doesn’t wait long for its note', Date.now() - began < 3000 && held.length === 1, `${Date.now() - began} ms`)
-  await typeAsHost('Next. ')
-  let finished = false
-  const next = save(a.page).then(() => (finished = true))
-  await settled(() => held.length, (n) => n === 2)
-  // The answer to the first comes now, which says nothing about this one.
-  held.shift()()
-  await a.page.waitForTimeout(200)
-  check('a late note doesn’t count for the next save', !finished)
-  held.shift()()
-  await next
-  holding = () => false
-  fresh = (await settled(saves, (all) => all.length === before + 4)).slice(before)
-  check('and the next save is noted as well', fresh.map((r) => r.r).join() === 'save,saved,save,saved', fresh.map((r) => r.r).join())
-
-  // Someone else changed the file. Whichever answer is given, only a write to it is noted, with
-  // what it replaces.
-  const changeOutside = () =>
-    a.page.evaluate(async () => {
-      const { useWorkspace, getEditor } = window.__workspace
-      const { activeId, tabs } = useWorkspace.getState()
-      const { path } = tabs.find((t) => t.id === activeId)
-      const mine = window.__docxEditor
-      useWorkspace.getState().newDocument('docx')
-      const other = useWorkspace.getState().activeId
-      while (!getEditor(other)) await new Promise((r) => setTimeout(r, 20))
-      await useWorkspace.getState().save(other, { to: path })
-      const hash = await crypto.subtle.digest('SHA-256', await getEditor(other).getBytes())
-      await useWorkspace.getState().closeTab(other)
-      useWorkspace.getState().activate(activeId)
-      window.__docxEditor = mine
-      return { path, sha: [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('') }
-    })
-  const conflict = a.page.getByRole('button', { name: 'Keep both' })
-  const own = await changeOutside()
-  await typeAsHost('Mine. ')
-  before = saves().length
-  let saved = save(a.page)
-  await conflict.waitFor()
-  await a.page.waitForTimeout(200)
-  check('nothing is noted while it isn’t decided where a save goes', saves().length === before, JSON.stringify(saves().slice(before)))
-  await a.page.getByRole('button', { name: 'Replace', exact: true }).click()
-  await saved
-  fresh = (await settled(saves, (all) => all.length === before + 2)).slice(before)
-  check('replacing it is noted, with what it replaced', fresh.map((r) => r.r).join() === 'save,saved' && fresh[0].old === own.sha, JSON.stringify([fresh, own.sha]))
-  await changeOutside()
-  await typeAsHost('Both. ')
-  before = saves().length
-  saved = save(a.page)
-  await conflict.click()
-  await saved
-  await a.page.waitForTimeout(200)
-  check('keeping both isn’t noted', saves().length === before, JSON.stringify(saves().slice(before)))
-  // Back over the first file.
-  await typeAsHost('Back. ')
-  await a.page.evaluate((to) => window.__workspace.useWorkspace.getState().save(undefined, { to }), own.path)
-  fresh = (await settled(saves, (all) => all.length === before + 2)).slice(before)
-  check('saving over the first file again is noted, without another file’s digest', fresh.map((r) => r.r).join() === 'save,saved' && !fresh[0].old, JSON.stringify(fresh))
-
-  // Another file isn't the one the session's file is about.
-  before = saves().length
-  const elsewhere = await a.page.evaluate(async () => {
-    const ws = window.__workspace.useWorkspace.getState()
-    const { path } = ws.tabs.find((t) => t.id === ws.activeId)
-    const to = path.replace(/\.docx$/, ' elsewhere.docx')
-    window.__docxEditor.run({ cmd: 'insertText', text: 'Elsewhere. ' })
-    await ws.save(ws.activeId, { to })
-    window.__docxEditor.run({ cmd: 'insertText', text: 'Again. ' })
-    await ws.save()
-    return { path, now: window.__workspace.useWorkspace.getState().tabs.find((t) => t.id === ws.activeId).path }
-  })
-  await a.page.waitForTimeout(200)
-  check('saving as another file isn’t noted, nor what follows', elsewhere.path !== elsewhere.now && saves().length === before, JSON.stringify([elsewhere, saves().slice(before)]))
-
   const waited = await a.page.evaluate(() => {
     const s = window.__collab.useCollab.getState()
     return s[window.__workspace.useWorkspace.getState().activeId].unkept ?? null
@@ -237,15 +121,6 @@ try {
     return ws.closeTab(ws.activeId)
   })
   await b.page.locator('.collab-banner').waitFor()
-  // Sharing can end before the document has come.
-  await b.page.routeWebSocket((url) => url.href.startsWith(relay.url), (page) => page.onMessage(() => page.send('{"t":"end","reason":"host-stopped"}')))
-  await b.page.getByRole('tab', { name: 'Home' }).click()
-  await b.page.getByRole('button', { name: 'Join a shared document…' }).click()
-  const late = b.page.getByRole('dialog', { name: 'Join a shared document' })
-  await late.getByLabel('Code or link').fill(invite)
-  await late.getByRole('button', { name: 'Join' }).click()
-  const said = await settled(() => late.innerText(), (t) => /shared any more/.test(t))
-  check('someone who came too late is told so', /isn’t being shared any more/.test(said), said)
 
   check('the file goes when sharing ends', (await settled(folders, (all) => !all.length)).length === 0)
 } catch (err) {

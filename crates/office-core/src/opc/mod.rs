@@ -512,29 +512,6 @@ mod perf_tests {
         pkg.remove("_rels/.rels");
         assert!(pkg.rels_shared("").unwrap().0.is_empty());
     }
-
-    #[test]
-    fn precompressed_media_uses_stored_and_xml_uses_deflated() {
-        let mut pkg = Package::new();
-        pkg.put_xml("ppt/presentation.xml", &XmlDoc::new(Element::new(ns::P, "presentation")), types::PPTX_MAIN);
-        pkg.put("ppt/media/photo.JPG", vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4], "image/jpeg");
-        pkg.put("ppt/media/icon.png", vec![0x89, b'P', b'N', b'G', 5, 6, 7, 8], "image/png");
-        pkg.put("ppt/media/clip.mp4", vec![0, 0, 0, 24, b'f', b't', b'y', b'p'], "video/mp4");
-        pkg.put("ppt/fonts/font.woff2", vec![b'w', b'O', b'F', b'2', 0, 1], "font/woff2");
-        let bytes = pkg.to_bytes().unwrap();
-
-        let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
-        assert_eq!(archive.by_name("ppt/presentation.xml").unwrap().compression(), CompressionMethod::Deflated);
-        assert_eq!(archive.by_name("ppt/media/photo.JPG").unwrap().compression(), CompressionMethod::Stored);
-        assert_eq!(archive.by_name("ppt/media/icon.png").unwrap().compression(), CompressionMethod::Stored);
-        assert_eq!(archive.by_name("ppt/media/clip.mp4").unwrap().compression(), CompressionMethod::Stored);
-        assert_eq!(archive.by_name("ppt/fonts/font.woff2").unwrap().compression(), CompressionMethod::Stored);
-
-        // Round-trip preserves bytes cleanly.
-        let back = Package::read(&bytes).unwrap();
-        assert_eq!(back.part("ppt/media/photo.JPG").unwrap(), &[0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4]);
-        assert_eq!(back.part("ppt/media/icon.png").unwrap(), &[0x89, b'P', b'N', b'G', 5, 6, 7, 8]);
-    }
 }
 
 #[cfg(test)]

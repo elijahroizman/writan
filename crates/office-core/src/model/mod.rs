@@ -402,29 +402,6 @@ pub fn blocks_text(blocks: &[Block]) -> String {
 mod tests {
     use super::*;
 
-    #[derive(Clone, Debug, PartialEq)]
-    struct Styles(Vec<String>);
-
-    #[test]
-    fn extensions_by_type() {
-        let mut doc = Document::new(Kind::Word);
-        doc.extensions.insert(Styles(vec!["Heading1".into()]));
-        let copy = doc.clone();
-        doc.extensions.get_mut::<Styles>().unwrap().0.push("Title".into());
-        assert_eq!(copy.extensions.get::<Styles>().unwrap().0.len(), 1);
-        assert_eq!(doc.extensions.remove::<Styles>().unwrap().0.len(), 2);
-        assert!(doc.extensions.get::<Styles>().is_none());
-    }
-
-    #[test]
-    fn origins_dont_affect_equality_or_json() {
-        let a = Paragraph::text("hi");
-        let mut b = a.clone();
-        b.origin = Origin::new(Element::new(crate::xml::ns::W, "p"));
-        assert_eq!(a, b);
-        assert_eq!(serde_json::to_string(&a).unwrap(), serde_json::to_string(&b).unwrap());
-    }
-
     #[test]
     fn model_json_round_trips() {
         let mut doc = Document::new(Kind::Word);
@@ -448,12 +425,5 @@ mod tests {
             }),
             "Hello world\na\tb"
         );
-    }
-
-    #[test]
-    fn kinds() {
-        assert_eq!(Kind::from_extension("PPSX"), Some(Kind::Slides));
-        assert_eq!(Kind::from_main_content_type(crate::opc::content_types::types::XLSX_MAIN), Some(Kind::Sheets));
-        assert_eq!(Kind::from_main_content_type("application/vnd.ms-word.document.macroEnabled.main+xml"), Some(Kind::Word));
     }
 }

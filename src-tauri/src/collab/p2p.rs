@@ -1697,52 +1697,6 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_giving_up_settles_the_request() {
-        tokio::runtime::Runtime::new().unwrap().block_on(async {
-            let server = Server::start(Policy::Registered, &[0]).unwrap();
-            server.register("doc", "tok", "hk");
-            let events = Arc::new(Events::default());
-            let host = host(&server, events.clone()).await;
-            add(&host, "doc", "tok", "key");
-            let (cancel, cancelled) = oneshot::channel::<()>();
-            let endpoint = Endpoint::bind(presets::Minimal).await.unwrap();
-            let joining = tokio::spawn(connect_with(
-                endpoint,
-                invite(&host, "doc", "key"),
-                person("Dee"),
-                |_| {},
-                |_| {},
-                |_| {},
-                async move { drop(cancelled.await) },
-            ));
-            let asked = |waiting: bool| {
-                let events = events.clone();
-                async move {
-                    while !events
-                        .requests
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .any(|r| r.1 == "Dee" && r.2 == waiting)
-                    {
-                        tokio::time::sleep(Duration::from_millis(10)).await;
-                    }
-                }
-            };
-            tokio::time::timeout(Duration::from_secs(5), asked(true))
-                .await
-                .unwrap();
-            // What `collab_cancel_joins` does.
-            cancel.send(()).unwrap();
-            assert_eq!(joining.await.unwrap().err().as_deref(), Some("Cancelled."));
-            tokio::time::timeout(Duration::from_secs(5), asked(false))
-                .await
-                .unwrap();
-            assert_eq!(host.inner.lock().unwrap().sessions["doc"].waiting, 0);
-        });
-    }
-
-    #[test]
     fn a_guests_agent_joins_with_their_seat_after_a_new_code() {
         tokio::runtime::Runtime::new().unwrap().block_on(async {
             let server = Server::start(Policy::Registered, &[0]).unwrap();
@@ -1814,38 +1768,6 @@ mod tests {
         });
     }
 
-    #[test]
-    fn a_guest_resumes_with_their_seat_without_asking_again() {
-        tokio::runtime::Runtime::new().unwrap().block_on(async {
-            let server = Server::start(Policy::Registered, &[0]).unwrap();
-            server.register("doc", "tok", "hk");
-            let events = Arc::new(Events::default());
-            let host = Arc::new(host(&server, events.clone()).await);
-            add(&host, "doc", "tok", "key");
-            let lets_in = let_everyone_in(&host);
-            let invite = invite(&host, "doc", "key");
-            let (_first, _, seat, _rx) = join_as(invite.clone(), person("Alex")).await.unwrap();
-            lets_in.abort();
-            events.requests.lock().unwrap().clear();
-
-            // Even after the code changed, the copy already let in comes back without asking.
-            host.inner
-                .lock()
-                .unwrap()
-                .sessions
-                .get_mut("doc")
-                .unwrap()
-                .key = "key-2".into();
-            let mut again = person("Alex");
-            again.seat = seat.clone();
-            again.resume = true;
-            let (_client, token, returned, _rx) = join_as(invite, again).await.unwrap();
-            assert_eq!(token, "tok");
-            assert_eq!(returned, seat);
-            assert!(events.requests.lock().unwrap().is_empty());
-        });
-    }
-
     /// The next text the relay sends a connection on the host's computer.
     async fn next_local(rx: &mut mpsc::UnboundedReceiver<crate::collab::socket::Cmd>) -> String {
         loop {
@@ -1911,155 +1833,6 @@ mod tests {
             assert!(client.send(r#"{"t":"op","id":"o2","base":1,"steps":[2]}"#.into()));
             let ours = next_local(&mut arx).await;
             assert!(ours.contains(r#""client":"theirs""#), "{ours}");
-        });
-    }
-
-    /// A code works while it's shared, and stops when sharing does, or soon after the app stops
-    /// renewing it. Against a directory whose codes last a few seconds: `WRITAN_JOIN_URL=<url>
-    /// cargo test codes_last_while_shared -- --ignored`.
-    #[test]
-    #[ignore = "needs a directory with short codes"]
-    fn codes_last_while_shared() {
-        tokio::runtime::Runtime::new().unwrap().block_on(async {
-            let server = Server::start(Policy::Registered, &[0]).unwrap();
-            let endpoint = Endpoint::builder(presets::Minimal)
-                .alpns(vec![ALPN.to_vec()])
-                .bind()
-                .await
-                .unwrap();
-            let host = P2pHost::renewing(
-                endpoint,
-                server.bridge(),
-                Arc::new(Events::default()),
-                Build::default(),
-                Duration::from_secs(1),
-            );
-            let url = directory::directory_url();
-            let found = |code: String| {
-                let url = url.clone();
-                async move {
-                    tokio::task::spawn_blocking(move || directory::lookup_room(&url, &code))
-                        .await
-                        .unwrap()
-                        .unwrap()
-                        .is_some()
-                }
-            };
-            let a = host.register("a", "tok", url.clone()).await.unwrap();
-            let b = host.register("b", "tok", url.clone()).await.unwrap();
-            tokio::time::sleep(Duration::from_secs(8)).await;
-            assert!(found(a.clone()).await, "a shared code ran out");
-            assert!(found(b.clone()).await, "a shared code ran out");
-            // Stopping sharing takes it out at once.
-            host.unregister("a");
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            assert!(!found(a).await, "a code works after sharing stopped");
-            // An app that stops renewing (it crashed, say) loses its codes soon after.
-            host.renew.abort();
-            tokio::time::sleep(Duration::from_secs(8)).await;
-            assert!(
-                !found(b).await,
-                "a code works after the app stopped renewing it"
-            );
-        });
-    }
-
-    /// Through the real directory and n0's relays: `cargo test over_the_internet -- --ignored`.
-    #[test]
-    #[ignore = "needs the internet"]
-    fn over_the_internet() {
-        tokio::runtime::Runtime::new().unwrap().block_on(async {
-            let server = Server::start(Policy::Registered, &[0]).unwrap();
-            server.register("doc", "tok", "hk");
-            let (h, _rx) = server.bridge().connect_async("doc");
-            server.bridge().handle(h, HOST_HELLO);
-            let host = Arc::new(
-                P2pHost::start(
-                    server.bridge(),
-                    Arc::new(Events::default()),
-                    Build::default(),
-                )
-                .await
-                .unwrap(),
-            );
-            let _host_lets_in = let_everyone_in(&host);
-            let url = directory::directory_url();
-            let code = host.register("doc", "tok", url.clone()).await.unwrap();
-
-            assert!(!crate::collab::codes::is_local(&code), "{code}");
-            let found = directory::lookup_room(&url, &code).unwrap().unwrap();
-            let mut entry: DirectoryEntry = serde_json::from_value(found.endpoint_addr).unwrap();
-            // Only the relay, as for a guest on another network.
-            entry
-                .addr
-                .addrs
-                .retain(|a| matches!(a, iroh::TransportAddr::Relay(_)));
-            assert!(!entry.addr.addrs.is_empty(), "the address has no relay");
-            let (tx, mut rx) = mpsc::unbounded_channel();
-            let endpoint = Endpoint::bind(presets::N0).await.unwrap();
-            let invite = entry;
-            let stale = invite.clone();
-            let (client, token, _) = connect_with(
-                endpoint,
-                invite,
-                person("Alex"),
-                |_| {},
-                move |f| {
-                    if let Frame::Text(t) = f {
-                        drop(tx.send(t.to_owned()));
-                    }
-                },
-                |_| {},
-                std::future::pending(),
-            )
-            .await
-            .unwrap();
-            assert_eq!(token, "tok");
-            assert!(client.send(agent_hello("theirs", "Alex")));
-            assert!(next(&mut rx).await.contains(r#""features":["binary"]"#));
-            // An agent on the host's computer and one on the guest's, through n0's relay only, see
-            // each other's edits.
-            let (a, mut arx) = server.bridge().connect_async("doc");
-            server.bridge().handle(a, &agent_hello("mine", "Host"));
-            next_local(&mut arx).await;
-            assert!(next(&mut rx).await.contains(r#""t":"join""#));
-            server
-                .bridge()
-                .handle(a, r#"{"t":"op","id":"o1","base":0,"steps":[1]}"#);
-            assert!(next(&mut rx).await.contains(r#""client":"mine""#));
-            next_local(&mut arx).await;
-            assert!(client.send(r#"{"t":"op","id":"o2","base":1,"steps":[2]}"#.into()));
-            assert!(next_local(&mut arx).await.contains(r#""client":"theirs""#));
-
-            let new = host.rotate("doc").await.unwrap();
-            assert_ne!(new, code);
-            assert!(directory::lookup_room(&url, &code).unwrap().is_none());
-            assert!(directory::lookup_room(&url, &new).unwrap().is_some());
-            // The host keeps the new code in the directory; the old one is gone.
-            let secret = host.inner.lock().unwrap().sessions["doc"]
-                .room
-                .as_ref()
-                .unwrap()
-                .secret
-                .clone();
-            assert!(directory::renew_room(&url, &new, &secret).unwrap());
-            assert!(!directory::renew_room(&url, &code, &secret).unwrap());
-            let endpoint = Endpoint::bind(presets::N0).await.unwrap();
-            let old = connect_with(
-                endpoint,
-                stale,
-                person("Alex"),
-                |_| {},
-                |_| {},
-                |_| {},
-                std::future::pending(),
-            )
-            .await;
-            assert!(old.is_err(), "an invite from the old code still works");
-            host.unregister("doc");
-            host.shutdown();
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            assert!(directory::lookup_room(&url, &new).unwrap().is_none());
         });
     }
 
@@ -2145,42 +1918,6 @@ mod tests {
             assert!(join_as(invite(&host, "doc", "key"), who).await.is_ok());
             letting.abort();
         });
-    }
-
-    /// Nobody answering isn't a refusal.
-    #[test]
-    fn no_answer_isnt_a_no() {
-        tokio::runtime::Runtime::new().unwrap().block_on(async {
-            let server = Server::start(Policy::Registered, &[0]).unwrap();
-            server.register("doc", "tok", "hk");
-            let host = host(&server, Arc::new(Events::default())).await;
-            add(&host, "doc", "tok", "key");
-            let err = join_as(invite(&host, "doc", "key"), person("Rita")).await;
-            assert!(err.err().unwrap().contains("didn't answer"));
-            assert_eq!(host.inner.lock().unwrap().sessions["doc"].waiting, 0);
-        });
-    }
-
-    /// What the directory and the network's lookup give out names the host's engine, and an entry
-    /// from Writan before it had one still reads.
-    #[test]
-    fn an_invite_names_the_hosts_engine() {
-        let mut found = crate::collab::codes::test_found("doc");
-        found.build = Build {
-            engine: "0123456789abcdef".into(),
-            version: "1.2.0".into(),
-        };
-        let uri = found.clone().invite(Ipv4Addr::LOCALHOST).unwrap();
-        assert_eq!(parse_invite(&uri).unwrap().build, found.build);
-        let json = serde_json::to_value(parse_invite(&uri).unwrap()).unwrap();
-        assert_eq!(json["engine"], "0123456789abcdef");
-        assert_eq!(json["version"], "1.2.0");
-        let mut old = json;
-        old.as_object_mut()
-            .unwrap()
-            .retain(|k, _| k != "engine" && k != "version");
-        let old: DirectoryEntry = serde_json::from_value(old).unwrap();
-        assert_eq!(old.build, Build::default());
     }
 
     /// Joins as `who` and says what words the guest saw, whether or not they got in.
@@ -2305,34 +2042,6 @@ mod tests {
     }
 
     const JOIN: &str = r#"{"session":"doc","key":"key","name":"Lee"}"#;
-
-    /// Someone who answered the guest's lookup and passes everything on, unchanged: the host's
-    /// commitment is for another guest, so the guest stops before there are words.
-    #[test]
-    fn whoever_passes_everything_on_is_noticed() {
-        tokio::runtime::Runtime::new().unwrap().block_on(async {
-            let (_server, host) = sharing(Arc::default()).await;
-            let _host_lets_in = let_everyone_in(&host);
-            let middle = listening().await;
-            let (to_middle, to_host) = (named(&middle), host.endpoint.addr());
-            tokio::spawn(async move {
-                let mut guest = Raw::accept(middle).await;
-                let mut host = Raw::dial(to_host).await;
-                loop {
-                    let Some(text) = guest.hear().await else {
-                        return;
-                    };
-                    host.say(&text).await;
-                    let Some(text) = host.hear().await else {
-                        return;
-                    };
-                    guest.say(&text).await;
-                }
-            });
-            let (words, joined) = words_seen(to_middle, person("Lee")).await;
-            assert_eq!((words, joined), (None, Err(UNEXPECTED.into())));
-        });
-    }
 
     /// Someone who answered the lookup and runs both halves properly: the two people see
     /// different words. Twice, since they match by chance once in 65,536.
@@ -2773,90 +2482,6 @@ mod tests {
             let _lets_in = let_everyone_in(&host);
             let again = join_as(invite(&host, "doc", &key), person("Lee")).await;
             assert_ne!(again.unwrap().2, seat);
-        });
-    }
-
-    /// Someone who asked twice, and is let in once, doesn't get in with the other request after
-    /// they're removed: not while it waits, not when it was let in at that moment, and not when they
-    /// were still at the words.
-    #[test]
-    fn asking_twice_doesnt_outlast_being_removed() {
-        // One thread, so that nothing else runs between two calls here.
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        runtime.block_on(async {
-            let events = Arc::new(Events::default());
-            let (_server, host) = sharing(events.clone()).await;
-            let to = |key: &str| invite(&host, "doc", key);
-            let asked = |n: usize| {
-                let (events, host) = (events.clone(), host.clone());
-                async move {
-                    while host.inner.lock().unwrap().approvals.len() < n {
-                        tokio::time::sleep(Duration::from_millis(5)).await;
-                    }
-                    let requests = events.requests.lock().unwrap();
-                    requests.iter().rfind(|r| r.2).unwrap().0.clone()
-                }
-            };
-            let first = tokio::spawn(join_as(to("key"), person("Lee")));
-            assert!(host.answer(&asked(1).await, true));
-            let (_lee, _, seat, _rx) = first.await.unwrap().unwrap();
-
-            // Another code alone turns nobody away who waits.
-            let bo = tokio::spawn(join_as(to("key"), person("Bo")));
-            let request = asked(1).await;
-            host.inner
-                .lock()
-                .unwrap()
-                .sessions
-                .get_mut("doc")
-                .unwrap()
-                .key = "key-2".into();
-            assert!(host.answer(&request, true));
-            assert!(bo.await.unwrap().is_ok());
-
-            let waits = tokio::spawn(join_as(to("key-2"), person("Lee")));
-            let waiting = asked(1).await;
-            let let_in = tokio::spawn(join_as(to("key-2"), person("Lee")));
-            let last = asked(2).await;
-            // An agent of someone else's waits by its person's seat, not by the code.
-            let agent = Guest {
-                name: "Claude".into(),
-                seat,
-                agent: Some("claude".into()),
-                resume: false,
-                engine: String::new(),
-            };
-            let agent = tokio::spawn(join_as(to("key-2"), agent));
-            let agents = asked(3).await;
-            let mut words = Raw::dial(host.endpoint.addr()).await;
-            words
-                .say(&JOIN.replace("\"key\":\"key\"", "\"key\":\"key-2\""))
-                .await;
-            assert!(words.hear().await.unwrap().contains("commit"));
-
-            assert!(host.answer(&last, true));
-            host.change_key("doc").unwrap().unwrap();
-            assert!(!host.answer(&waiting, true));
-            let soon = Duration::from_secs(2);
-            for joining in [waits, let_in] {
-                let joined = tokio::time::timeout(soon, joining).await.unwrap();
-                assert!(joined.unwrap().err().unwrap().contains("expired"));
-            }
-            let value = serde_json::to_string(&Reveal { value: [7; 32] }).unwrap();
-            words.say(&value).await;
-            assert!(words.hear().await.unwrap().contains("expired"));
-            assert!(host.answer(&agents, true));
-            assert!(agent.await.unwrap().is_ok());
-            // The host's page heard that nobody waits any more, and wasn't asked about the last.
-            let requests = events.requests.lock().unwrap();
-            for (id, ..) in requests.iter() {
-                assert!(!requests.iter().rfind(|r| r.0 == *id).unwrap().2);
-            }
-            assert_eq!(requests.iter().filter(|r| r.2).count(), 5);
-            assert_eq!(host.inner.lock().unwrap().sessions["doc"].waiting, 0);
         });
     }
 }

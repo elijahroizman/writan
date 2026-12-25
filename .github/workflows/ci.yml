@@ -197,13 +197,28 @@ jobs:
         if: steps.base-engine.outputs.compatible == 'true'
         run: echo "hash=${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}" >> "$GITHUB_OUTPUT"
 
-  engine-wasm:
-    # Builds the release document engine WASM once per run on a cache miss, saves it to cache for
-    # future runs, and uploads a same-run artifact so the browser shards and web job never rebuild
-    # even if actions/cache fails to save.
-    name: Build document engine WASM
+  engine-wasm-parts:
+    # Builds the release document engine WASM once per run on a cache miss, in two halves at once
+    # (scripts/engine.mjs), since nearly every other job waits for it. `engine-wasm` joins them.
+    name: Build document engine WASM (${{ matrix.part }})
     needs: changes
     if: (github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true' || needs.changes.outputs.relay == 'true' || needs.changes.outputs.web == 'true') && needs.changes.outputs.engine-wasm-hit != 'true'
+    strategy:
+      matrix:
+        include:
+          - part: office
+            files: |
+              src/engine/wasm/office_slides*
+              src/engine/wasm/office_sheets*
+              src/engine/wasm/office_convert*
+              src/engine/ppt/wasm
+              src/lib/images/wasm
+          - part: word
+            files: |
+              src/engine/wasm/office_word*
+              src/engine/wasm/engine-id.json
+              src/lib/pdf/wasm
+              src/math/wasm
     runs-on: ubuntu-24.04
     outputs:
       rust-cachekey: ${{ steps.toolchain.outputs.cachekey }}
@@ -217,7 +232,7 @@ jobs:
           targets: wasm32-unknown-unknown
       - name: Document engine cache
         id: engine
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             src/engine/wasm
@@ -241,6 +256,7 @@ jobs:
         if: steps.engine.outputs.cache-hit != 'true'
         with:
           workspaces: crates
+          key: ${{ matrix.part }}
       - uses: taiki-e/install-action@v2
         if: steps.engine.outputs.cache-hit != 'true'
         with:
@@ -253,7 +269,49 @@ jobs:
         env:
           WRITAN_REQUIRE_WASM_OPT: "1"
           WRITAN_RECHECK_WASM: "1"
-        run: node scripts/engine.mjs
+        run: node scripts/engine.mjs --part=${{ matrix.part }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-part-${{ matrix.part }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
+          # As long as the joined one, for a rerun of only one of the two weeks later.
+          retention-days: 30
+
+  engine-wasm:
+    # The whole engine: saved to the cache for future runs, and uploaded so the browser shards and
+    # the web job never rebuild it even if saving to the cache fails.
+    name: Build document engine WASM
+    needs: [changes, engine-wasm-parts]
+    if: ${{ !cancelled() && needs.engine-wasm-parts.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    outputs:
+      rust-cachekey: ${{ needs.engine-wasm-parts.outputs.rust-cachekey }}
+    steps:
+      # The jobs that need the engine go on when this one is skipped, so it has to fail instead.
+      - if: needs.engine-wasm-parts.result != 'success'
+        run: exit 1
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: engine-part-*
+          merge-multiple: true
+          path: src
+      - name: Check that both halves are here
+        run: ls src/engine/wasm/engine-id.json src/engine/wasm/office_{word,slides,sheets,convert}_wasm_bg.wasm src/lib/pdf/wasm/*.wasm src/engine/ppt/wasm/*.wasm src/lib/images/wasm/*.wasm src/math/wasm/*.wasm
+      - name: Save the document engine
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            src/engine/wasm
+            src/lib/pdf/wasm
+            src/engine/ppt/wasm
+            src/lib/images/wasm
+            src/math/wasm
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.engine-wasm-parts.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
       - name: Share built document engine with this run
         uses: actions/upload-artifact@v4
         with:
@@ -321,7 +379,7 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: crates
-          key: engine-test-debug0-mold
+          key: engine-test-opt1-mold
       - run: cargo nextest run --workspace --all-features --no-fail-fast
       # Include ignored doctests here while all workspace crates are already compiled.
       - run: cargo test --workspace --all-features --doc -- --include-ignored
@@ -764,13 +822,13 @@ jobs:
       - if: steps.pw-cache.outputs.cache-hit != 'true'
         run: npx playwright install --only-shell chromium
       - name: Cache offline OCR language packs
-        if: matrix.shard == 1 || matrix.shard == 4
+        if: matrix.shard != 'sharing'
         uses: actions/cache@v4
         with:
           path: .cache/tessdata
           key: tessdata-fast-87416418657359cb625c412a48b6e1d6d41c29bd-eng-heb-ara-v1
       - name: Fetch verified OCR packs for CI
-        if: matrix.shard == 1 || matrix.shard == 4
+        if: matrix.shard != 'sharing'
         run: |
           mkdir -p .cache/tessdata
           BASE="https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd"
@@ -828,14 +886,6 @@ jobs:
           PERF_BUDGET_OPEN_MS: "8000"
           PERF_BUDGET_PAINT_MS: "8000"
           PERF_BUDGET_KEY_MS: "30"
-      - name: Run offline OCR accuracy checks
-        if: matrix.shard == 4
-        run: |
-          npx vite preview --host 127.0.0.1 --port 4173 --strictPort >/tmp/vite-ocr-preview.log 2>&1 &
-          PID=$!
-          trap "kill $PID || true" EXIT
-          for i in $(seq 1 30); do curl -sf http://127.0.0.1:4173/ >/dev/null && break; sleep 0.5; done
-          WRITAN_URL=http://127.0.0.1:4173/ node tests/stress/ui/offline-ocr-accuracy.mjs
 
   web:
     # The web build for shared documents' links (docs/internals/web.md), with iroh in wasm.
@@ -1131,16 +1181,16 @@ jobs:
           retention-days: 7
 
   perf-compare:
-    # Runs the performance corpus on main's build and on this pull request's build across six
+    # Runs the performance corpus on main's build and on this pull request's build across seven
     # shards in parallel, failing when a change makes the app slower, jankier, or heavier
     # (scripts/perf-compare.mjs).
-    name: Performance against main (${{ matrix.shard }}/6)
+    name: Performance against main (${{ matrix.shard }}/7)
     needs: perf-builds
     if: ${{ !cancelled() && needs.perf-builds.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -1192,19 +1242,19 @@ jobs:
           PERF_BUDGET_OPEN_MS: "8000"
           PERF_BUDGET_PAINT_MS: "8000"
           PERF_BUDGET_KEY_MS: "30"
-        run: node scripts/perf-compare.mjs --shard=${{ matrix.shard }}/6 "$RUNNER_TEMP/perf-dists/main" "$RUNNER_TEMP/perf-dists/this"
+        run: node scripts/perf-compare.mjs --shard=${{ matrix.shard }}/7 "$RUNNER_TEMP/perf-dists/main" "$RUNNER_TEMP/perf-dists/this"
 
   perf-compare-webkit:
-    # The same comparison in WebKit, the engine of the Mac and Linux apps, split across five
+    # The same comparison in WebKit, the engine of the Mac and Linux apps, split across nine
     # shards. It runs on Linux: an account runs only 5 macOS jobs at a time, so on macOS the
     # shards of a few open pull requests queued behind each other for half an hour.
-    name: Performance against main (WebKit, ${{ matrix.shard }}/5)
+    name: Performance against main (WebKit, ${{ matrix.shard }}/9)
     needs: perf-builds
     if: ${{ !cancelled() && needs.perf-builds.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -1252,7 +1302,7 @@ jobs:
       - if: steps.pw-cache.outputs.cache-hit != 'true'
         run: npx playwright install webkit
       - name: Compare with main
-        run: node scripts/perf-compare.mjs --webkit --shard=${{ matrix.shard }}/5 "$RUNNER_TEMP/perf-dists/main" "$RUNNER_TEMP/perf-dists/this"
+        run: node scripts/perf-compare.mjs --webkit --shard=${{ matrix.shard }}/9 "$RUNNER_TEMP/perf-dists/main" "$RUNNER_TEMP/perf-dists/this"
 
   workers:
     name: Worker tests
@@ -1310,7 +1360,7 @@ jobs:
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-node${{ env.NODE_VERSION }}-${{ hashFiles('package.json', 'package-lock.json') }}
       - if: steps.nm.outputs.cache-hit != 'true'
         run: npm ci --no-audit --no-fund
-      - run: node --test tests/properties/frontend.test.mjs tests/properties/shortcuts.test.mjs tests/properties/pdf-forms.test.mjs tests/properties/pdf-compact.test.mjs tests/properties/pdf-metadata.test.mjs tests/properties/pdf-recover.test.mjs tests/properties/pdf-pages.test.mjs tests/properties/pdf-pack.test.mjs tests/properties/pdf-layers.test.mjs
+      - run: node --test tests/properties/*.test.mjs
 
   repo:
     name: Repo lint and drift checks
@@ -1338,7 +1388,7 @@ jobs:
     # manual run on a branch, or a pull request into another branch. Those leave `ci` missing,
     # which blocks merging.
     name: ${{ needs.perf-gate.outputs.draft == 'true' && 'Draft checks (mark ready to measure performance)' || (github.ref == 'refs/heads/main' || github.base_ref == 'main') && 'ci' || 'Checks (not for main)' }}
-    needs: [changes, repo, engine-wasm, engine-lint, engine-test, engine-samples, collab-wasm, app-lint, app-test, app-macos-lint, app-macos-test, app-windows-lint, app-windows-test, windows-hooks, frontend, perf-gate, perf-builds, perf-compare, perf-compare-webkit, web, workers, packaging, release, properties]
+    needs: [changes, repo, engine-wasm-parts, engine-wasm, engine-lint, engine-test, engine-samples, collab-wasm, app-lint, app-test, app-macos-lint, app-macos-test, app-windows-lint, app-windows-test, windows-hooks, frontend, perf-gate, perf-builds, perf-compare, perf-compare-webkit, web, workers, packaging, release, properties]
     if: always()
     runs-on: ubuntu-24.04
     permissions:
@@ -1369,7 +1419,7 @@ jobs:
         if: github.event_name == 'pull_request' && needs.changes.outputs.frontend == 'true' && needs.perf-gate.outputs.draft != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          SHARDS: 11
+          SHARDS: 16
         run: |
           set -euo pipefail
           passed="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \

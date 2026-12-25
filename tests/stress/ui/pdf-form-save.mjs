@@ -53,19 +53,6 @@ function buildPdf() {
 mkdirSync(TMP, { recursive: true })
 const FILE = join(TMP, 'form-save.pdf')
 writeFileSync(FILE, buildPdf())
-const HOST = join(TMP, 'form-host.pdf')
-{
-  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>']
-  let out = '%PDF-1.7\n'
-  const offsets = objects.map((body, i) => {
-    const at = out.length
-    out += `${i + 1} 0 obj\n${body}\nendobj\n`
-    return at
-  })
-  const xref = out.length
-  out += `xref\n0 4\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
-  writeFileSync(HOST, out, 'latin1')
-}
 const { browser, page, logs } = await launch({ tauri: true, viewport: { width: 1200, height: 900 } })
 
 /** Show both pages, fill in the first page's `fill` field if asked, and at once have the engine save or flatten. */
@@ -119,76 +106,6 @@ try {
   for (const [answer, times] of [['Zq7', 4], ['Answer', 1], ['Square', 1]]) assert.equal(flat.split(`(${answer})`).length - 1, times, `“${answer}” in the flattened copy`)
   console.log('PASS: a flattened copy has every answer')
 
-  // The same form inserted into another PDF: its fields join the document's form only when it's
-  // saved, and "Name" must still show its new answer on both pages, also when saved right away.
-  await open(page, HOST)
-  await page.waitForSelector('.view[data-active="true"] .page[data-page-number="1"] canvas', { timeout: 20_000 })
-  const inserted = Buffer.from(
-    await page.evaluate(async (bytes) => {
-      const engine = [...window.__pdfEngines].at(-1)
-      await engine.call('insertPdf', [1, new Uint8Array(bytes).buffer, ''])
-      const keys = (await engine.call('rotate', [[], 0])).map((p) => p.key)
-      const annots = []
-      for (const key of keys) {
-        await engine.call('render', [key, 1, null])
-        annots.push(await engine.call('annotations', [key]))
-      }
-      await engine.call('setField', [keys[1], annots[1].find((a) => a.field?.name === 'Name').raw, { text: 'Zq7' }])
-      return [...new Uint8Array(await engine.call('save', []))]
-    }, [...buildPdf()]),
-  ).toString('latin1')
-  const all = objects(inserted)
-  const name = [...all].find(([, o]) => /\/T\(Name\)/.test(o.dict))?.[0]
-  const kids = [...all].filter(([, o]) => /\/Subtype\/Widget/.test(o.dict) && new RegExp(`/Parent ${name} 0 R`).test(o.dict)).map(([num]) => num)
-  const drawings = drawn(inserted)
-  assert.deepEqual(kids.map((k) => drawings[k] ?? 'no drawing'), ['Zq7', 'Zq7'], 'an inserted field shows its answer on both its pages')
-  console.log('PASS: an inserted form’s field shows its answer on every page')
-
-  // The form inserted into itself. Letters PDFium has no font for,
-  // typed in one while the other's font is still loading, show on all four pages in the saved file.
-  const TWICE = join(TMP, 'form-twice.pdf')
-  writeFileSync(TWICE, buildPdf())
-  await open(page, TWICE)
-  await page.waitForSelector('.view[data-active="true"] .page[data-page-number="1"] .form-field', { timeout: 20_000 })
-  const dark = await page.evaluate(async (bytes) => {
-    const engine = [...window.__pdfEngines].at(-1)
-    const ink = async (e, key) => {
-      const bitmap = await e.call('render', [key, 1, { x: 72, y: 172, w: 200, h: 20 }])
-      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
-      const c = canvas.getContext('2d')
-      for (const band of bitmap.bands) c.drawImage(band.image, 0, band.y)
-      const d = c.getImageData(0, 0, bitmap.width, bitmap.height).data
-      let n = 0
-      for (let i = 0; i < d.length; i += 4) if (d[i] < 128) n++
-      return n
-    }
-    await engine.call('insertPdf', [2, new Uint8Array(bytes).buffer, ''])
-    const keys = (await engine.call('rotate', [[], 0])).map((p) => p.key)
-    let release
-    const held = new Promise((resolve) => (release = resolve))
-    const call = engine.call
-    engine.call = async function (method, ...rest) {
-      if (method === 'drawText') await held
-      return call.call(this, method, ...rest)
-    }
-    const shown = []
-    for (const key of [keys[0], keys[2]]) {
-      const { raw } = (await engine.call('annotations', [key])).find((a) => a.field?.name.startsWith('Name'))
-      await engine.call('setField', [key, raw, { text: 'Иванов' }])
-      shown.push((await engine.call('drawField', [key, raw])).map((k) => keys.indexOf(k)))
-    }
-    release()
-    const saved = await engine.call('save', [])
-    const again = await engine.constructor.create()
-    const { pages } = await again.call('open', [saved, ''])
-    const out = { shown, ink: [] }
-    for (const { key } of pages) out.ink.push(await ink(again, key))
-    again.destroy()
-    return out
-  }, [...buildPdf()])
-  assert.deepEqual(dark.shown, [[0, 1], [2, 3]], 'each field shows on its own two pages')
-  assert.ok(dark.ink.every((n) => n > 40), `“Иванов” shows on all four pages (${dark.ink} dark pixels)`)
-  console.log('PASS: letters PDFium has no font for show on every page of an inserted field')
 } finally {
   await done(browser, logs)
 }

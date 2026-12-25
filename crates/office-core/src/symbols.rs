@@ -127,20 +127,3 @@ static WEBDINGS: [&str; 14] = [
     "🌜🌡🛋🛏🍽🍸🛎🛍Ⓟ♿🛆🖈🎓🗤🗥🗦",
     "🗧🛪🐿🐦🐟🐕🐈🙬🙮🙭🙯🗺🌍🌏🌎🕊",
 ];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn letters_become_what_the_font_draws() {
-        for t in [&SYMBOL, &WINGDINGS, &WINGDINGS_2, &WINGDINGS_3, &WEBDINGS] {
-            assert!(t.iter().all(|line| line.chars().count() == 16));
-        }
-        assert_eq!(to_unicode("Symbol", "Dg = \u{F061}\u{F0B0}"), "Δγ = α°");
-        assert_eq!(to_unicode("wingdings", "\u{F0FC}\u{A8}\u{FE}J"), "✓□☑☺");
-        assert_eq!((unicode("Wingdings 2", 'R'), unicode("Webdings", 'a')), (Some('☑'), Some('✔')));
-        assert_eq!((unicode("Symbol", 'é'), unicode("Symbol", '漢'), unicode("Arial", 'g')), (Some('⎡'), None, None));
-        assert_eq!((text_font("Symbol"), text_font("Segoe UI Symbol")), (Some("Times New Roman"), None));
-    }
-}

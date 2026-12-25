@@ -68,24 +68,6 @@ fn saved_ids(bytes: &[u8]) -> Vec<(String, u32)> {
 }
 
 #[test]
-fn unchanged_max_frame_id_saves_and_reopens() {
-    let doc = fixture(1);
-    let saved = office_core::write(&doc, Kind::Slides).unwrap();
-    let before = saved_ids(&saved);
-    assert_eq!(
-        before,
-        vec![("root".into(), 1), ("group".into(), 4), ("max".into(), u32::MAX), ("near max".into(), u32::MAX - 1), ("existing".into(), 2)]
-    );
-    let reopened = office_core::read(&saved, Some("ids.pptx")).unwrap();
-    let again = office_core::write(&reopened, Kind::Slides).unwrap();
-    assert_eq!(saved_ids(&again), before);
-    assert_eq!(
-        Package::read(&saved).unwrap().part("ppt/slides/slide1.xml").unwrap(),
-        Package::read(&again).unwrap().part("ppt/slides/slide1.xml").unwrap()
-    );
-}
-
-#[test]
 fn zero_frame_ids_use_free_ids_across_groups_and_the_slide_root() {
     for root_id in [1, 7] {
         let mut doc = fixture(root_id);

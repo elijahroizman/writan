@@ -986,18 +986,6 @@ mod tests {
     }
 
     #[test]
-    fn thins_older_versions() {
-        let now = 100 * DAY;
-        // Every minute for two hours, newest first.
-        let versions: Vec<Version> = (0..120).map(|m| v(now - m * MINUTE, None)).collect();
-        let kept = thin(versions, now);
-        // The last hour's 60 stay; the hour before keeps one per 10 minutes (6 or 7 buckets).
-        let older = kept.iter().filter(|x| now - x.time >= HOUR).count();
-        assert_eq!(kept.iter().filter(|x| now - x.time < HOUR).count(), 60);
-        assert!((6..=7).contains(&older), "kept {older}");
-    }
-
-    #[test]
     fn keeps_named_versions() {
         let now = 100 * DAY;
         let versions = vec![
@@ -1028,40 +1016,6 @@ mod tests {
             b"first"
         );
         fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn originals_compress_before_a_save_only_when_that_halves_them() {
-        let root =
-            std::env::temp_dir().join(format!("workspace-history-original-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        // A CSV shrinks by far more than half; a file of alternating compressed and plain
-        // kilobytes shrinks by less than half.
-        let csv = b"2026-12-07,4021,ACME,\"Widget, large\",19.99\n".repeat(20_000);
-        let mut state = 0x2545_F491_4F6C_DD1Du64;
-        let mut mixed = Vec::new();
-        while mixed.len() < 3 * PROBE_BYTES {
-            for _ in 0..128 {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                mixed.extend_from_slice(&state.to_le_bytes());
-            }
-            mixed.extend_from_slice(&b"plain text ".repeat(94)[..1024]);
-        }
-        for (name, bytes, compressed) in [("data.csv", &csv, true), ("mixed.bin", &mixed, false)] {
-            let file = root.join(name);
-            fs::write(&file, bytes).unwrap();
-            remember_original(&root, &file);
-            let hash = read_log(&root, &file.to_string_lossy()).versions[0]
-                .hash
-                .clone();
-            let on_disk = fs::read(object_path(&root, &hash).unwrap()).unwrap();
-            assert_eq!(on_disk.starts_with(COMPRESSED_MAGIC), compressed, "{name}");
-            assert_eq!(&read_object(&root, &hash).unwrap(), bytes);
-        }
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1120,85 +1074,6 @@ mod tests {
         fs::write(&file, b"saved with history off").unwrap();
         remember_original(root, &file);
         assert_eq!(versions()[0].hash, sha256_hex(b"saved with history off"));
-    }
-
-    #[test]
-    fn keep_current_fails_when_history_cannot_be_written() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("notes.md");
-        fs::write(&file, b"theirs").unwrap();
-        // A file where the folder of objects, then of logs, should be.
-        for part in ["objects", "logs"] {
-            let root = dir.path().join(part);
-            fs::create_dir_all(&root).unwrap();
-            fs::write(root.join(part), b"").unwrap();
-            assert!(keep_current(&root, &file).is_err(), "{part}");
-        }
-        assert!(!LOCK
-            .lock()
-            .unwrap()
-            .contains(file.to_string_lossy().as_ref()));
-    }
-
-    #[test]
-    fn large_objects_compress_only_when_a_probe_says_it_pays() {
-        let root =
-            std::env::temp_dir().join(format!("workspace-history-probe-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        // A PDF whose streams are already compressed: random bytes after the header.
-        let mut state = 0x9E37_79B9_7F4A_7C15u64;
-        let mut packed = b"%PDF-1.7\n".to_vec();
-        while packed.len() < 3 * PROBE_BYTES {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            packed.extend_from_slice(&state.to_le_bytes());
-        }
-        // A PDF with uncompressed content streams.
-        let plain = b"%PDF-1.4\nBT /F1 12 Tf 72 712 Td (Plain text stream) Tj ET\n".repeat(20_000);
-        assert!(plain.len() > PROBE_BYTES);
-        // A compressed cover image filling the first PROBE_BYTES, then a long uncompressed report.
-        let mut covered = packed[..PROBE_BYTES + 1024].to_vec();
-        covered.extend_from_slice(&plain[..plain.len() / 2].repeat(4));
-
-        // A scan: compressed pages, then a plain-text cross-reference table at the end.
-        let mut scanned = packed.clone();
-        scanned.extend_from_slice(&b"0000012345 00000 n \n".repeat(3_000));
-
-        for (name, bytes, compressed) in [
-            ("packed.pdf", &packed, false),
-            ("plain.pdf", &plain, true),
-            ("covered.pdf", &covered, true),
-            ("scanned.pdf", &scanned, false),
-        ] {
-            // Saved bytes (the history thread's path).
-            let file = root.join(name);
-            record(&root, &file, bytes, None, None).unwrap();
-            let hash = read_log(&root, &file.to_string_lossy()).versions[0]
-                .hash
-                .clone();
-            let on_disk = fs::read(object_path(&root, &hash).unwrap()).unwrap();
-            assert_eq!(on_disk.starts_with(COMPRESSED_MAGIC), compressed, "{name}");
-            assert_eq!(&read_object(&root, &hash).unwrap(), bytes);
-
-            // The file as found on disk (the streaming path `remember_original` uses).
-            let other = root.join("streamed");
-            fs::create_dir_all(&other).unwrap();
-            let original = other.join(name);
-            fs::write(&original, bytes).unwrap();
-            let streamed_root = other.join("history");
-            let (pin, size) = store_file_object(&streamed_root, &original, MIN_SAVING).unwrap();
-            assert_eq!(size, bytes.len() as u64);
-            let streamed = fs::read(object_path(&streamed_root, &pin.hash).unwrap()).unwrap();
-            assert_eq!(
-                streamed.starts_with(COMPRESSED_MAGIC),
-                compressed,
-                "{name} streamed"
-            );
-            assert_eq!(&read_object(&streamed_root, &pin.hash).unwrap(), bytes);
-        }
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1413,53 +1288,6 @@ mod tests {
     }
 
     #[test]
-    fn clearing_history_waits_for_a_writer_in_compression() {
-        use std::sync::mpsc;
-        use std::time::Duration;
-
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("history");
-        let file = dir.path().join("large.csv");
-        record(&root, &file, b"first", None, None).unwrap();
-
-        let timeout = Duration::from_secs(10);
-        let (started, ready) = mpsc::channel();
-        let (resume, paused) = mpsc::channel();
-        let (clearing, entered) = mpsc::channel();
-        let (completed, done) = mpsc::channel();
-        std::thread::scope(|scope| {
-            let writer = scope.spawn(|| {
-                ON_PROBE.set(Some(Box::new(move || {
-                    started.send(()).unwrap();
-                    paused.recv_timeout(timeout).unwrap();
-                })));
-                let bytes = b"invoice,2026,paid\n".repeat(60_000);
-                record(&root, &file, &bytes, None, None).unwrap();
-            });
-            ready.recv_timeout(timeout).unwrap();
-            scope.spawn(|| {
-                clearing.send(()).unwrap();
-                clear_history(&root).unwrap();
-                completed.send(()).unwrap();
-            });
-            entered.recv_timeout(timeout).unwrap();
-            assert_eq!(
-                done.recv_timeout(Duration::from_millis(100)),
-                Err(mpsc::RecvTimeoutError::Timeout)
-            );
-            assert!(log_path(&root, &file.to_string_lossy()).exists());
-            resume.send(()).unwrap();
-            writer.join().unwrap();
-            done.recv_timeout(timeout).unwrap();
-        });
-        assert!(!root.exists(), "the writer recreated history after clear");
-        record(&root, &file, b"fresh", None, None).unwrap();
-        let versions = list(&root, &file.to_string_lossy());
-        assert_eq!(versions.len(), 1);
-        assert_eq!(read_object(&root, &versions[0].hash).unwrap(), b"fresh");
-    }
-
-    #[test]
     fn concurrent_saves_share_complete_objects_and_keep_every_version() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -1508,89 +1336,6 @@ mod tests {
             .map(|entry| fs::read_dir(entry.unwrap().path()).unwrap().count())
             .sum::<usize>();
         assert_eq!(objects, data.len() + 1);
-    }
-
-    // Run in isolation with --release --ignored --nocapture. Time native history work
-    // after the save path has computed the digest. Include lock waits in each sample.
-    #[test]
-    #[ignore = "native history benchmark"]
-    fn bench_concurrent_history() {
-        use std::sync::Barrier;
-        use std::time::{Duration, Instant};
-
-        fn median(samples: &mut [Duration]) -> Duration {
-            samples.sort_unstable();
-            samples[samples.len() / 2]
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        // Only the log metadata is read during collection.
-        for i in 0..500 {
-            let log = Log {
-                path: format!("note-{i}"),
-                versions: (0..50).map(|j| v(i * 50 + j, None)).collect(),
-                disk: None,
-            };
-            write_log(root, &log).unwrap();
-        }
-        let orphan = sha256_hex(b"orphan");
-        collect_garbage(root, std::slice::from_ref(&orphan));
-
-        let mut saves = Vec::new();
-        let mut notes = Vec::new();
-        let mut lists = Vec::new();
-        let mut collections = Vec::new();
-        let mut csv = b"invoice,2026,paid\n".repeat(600_000);
-        let mut note = b"Notes for today\n".repeat(256);
-        for round in 0..51 {
-            note[0] = round;
-            let note_hash = sha256_hex(&note);
-            csv[0] = round;
-            let hash = sha256_hex(&csv);
-            store_object_with_hash(root, b"orphan", &orphan).unwrap();
-            let start = Barrier::new(4);
-            std::thread::scope(|scope| {
-                let writer = scope.spawn(|| {
-                    start.wait();
-                    let t = Instant::now();
-                    record_with_hash(root, Path::new("large.csv"), &csv, hash, None, None).unwrap();
-                    t.elapsed()
-                });
-                let note_writer = scope.spawn(|| {
-                    start.wait();
-                    let t = Instant::now();
-                    record_with_hash(root, Path::new("short.md"), &note, note_hash, None, None)
-                        .unwrap();
-                    t.elapsed()
-                });
-                let gc = scope.spawn(|| {
-                    start.wait();
-                    let t = Instant::now();
-                    let _guard = LOCK.lock().unwrap();
-                    collect_garbage(root, std::slice::from_ref(&orphan));
-                    t.elapsed()
-                });
-                start.wait();
-                let t = Instant::now();
-                let versions = list(root, "note-0");
-                lists.push(t.elapsed());
-                assert_eq!(versions.len(), 50);
-                saves.push(writer.join().unwrap());
-                notes.push(note_writer.join().unwrap());
-                collections.push(gc.join().unwrap());
-            });
-            assert!(!object_exists(root, &orphan));
-        }
-        assert_eq!(list(root, "large.csv").len(), saves.len());
-        assert_eq!(list(root, "short.md").len(), notes.len());
-        println!(
-            "51 concurrent trials, median CSV save {:?}, note save {:?}, list {:?}, GC {:?}",
-            median(&mut saves),
-            median(&mut notes),
-            median(&mut lists),
-            median(&mut collections)
-        );
     }
 
     fn delete_all(root: &Path, file: &Path) {

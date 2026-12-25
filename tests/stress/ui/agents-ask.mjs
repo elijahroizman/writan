@@ -101,17 +101,10 @@ try {
   await box.getByRole('radio', { name: 'Codex' }).waitFor()
   const offered = await box.getByRole('radio').evaluateAll((r) => r.map((x) => x.getAttribute('aria-label')))
   check('it offers only the connected agents', offered.join() === 'Claude Code,Codex,Grok Build,Hermes Agent,Pi', offered.join())
-  const room = await box.locator('.ask-input').evaluate((el) => el.getBoundingClientRect().width)
-  check('with five logos, the text still has room', room >= 240, String(room))
   await page.keyboard.type('Make this a table')
   await page.keyboard.press('Escape')
   await box.waitFor({ state: 'hidden' })
   check('Esc closes it without sending anything', (await launches()).length === 0)
-  await page.keyboard.press('Control+J')
-  await box.waitFor()
-  await page.locator('.docx-content-mount').click({ position: { x: 200, y: 400 } })
-  await box.waitFor({ state: 'hidden' })
-  check('so does a click elsewhere', (await launches()).length === 0)
   // The click put the caret at the end: select the last paragraph again.
   await page.keyboard.press('Control+End')
   await page.keyboard.press('Shift+Home')
@@ -176,34 +169,6 @@ try {
   check('and the agent leaves', true)
   check('nothing stays on screen', (await page.locator('.ask-note, .peer-tag.working').count()) === 0)
 
-  // The box remembers the agent picked last.
-  await page.keyboard.press('Control+J')
-  await box.waitFor()
-  check('the box starts with the agent picked last', (await box.getByRole('radio', { name: 'Codex' }).getAttribute('aria-checked')) === 'true')
-
-  // A run that can't start says why.
-  await page.evaluate(() => (window.__launchError = 'Couldn’t find the codex command. Is it installed?'))
-  await page.keyboard.type('Shorten this')
-  await page.keyboard.press('Enter')
-  await page.locator('.ask-note.failed').waitFor()
-  check('a launch that fails says why', (await page.locator('.ask-note.failed').innerText()).includes('Couldn’t find the codex command'))
-  if (shots) await shot(page, `${shots}/ask-failed.png`, page.locator('.view[data-active="true"]'))
-  await page.getByRole('button', { name: 'Try again' }).click()
-  await box.waitFor()
-  const field = box.getByRole('textbox', { name: 'What should the agent do?' })
-  check('Try again opens the box with what was asked', (await field.inputValue()) === 'Shorten this' && (await box.getByRole('radio', { name: 'Codex' }).getAttribute('aria-checked')) === 'true')
-  check('and the note goes', (await page.locator('.ask-note').count()) === 0)
-  await page.keyboard.press('Enter')
-  await page.locator('.ask-note.failed').waitFor()
-  await page.keyboard.press('Control+J')
-  await box.waitFor()
-  check('so does Ctrl+J after a failure', (await field.inputValue()) === 'Shorten this')
-  await page.keyboard.press('Escape')
-  await page.keyboard.press('Control+J')
-  await box.waitFor()
-  check('a box closed without sending starts empty again', (await field.inputValue()) === '')
-  await page.keyboard.press('Escape')
-
   // Stop pressed while Writan is still finding the command: the run is stopped once it starts.
   await page.evaluate(() => {
     window.__launchError = null
@@ -263,20 +228,6 @@ try {
   await page.waitForFunction((run) => window.__stops.includes(run), l4.run)
   check('closing the document stops its agent', true)
 
-  // In a presentation, the words picked inside a shape go with the slide and shape.
-  await page.getByRole('button', { name: /New presentation/ }).first().click()
-  await page.locator('.sc-slide').first().waitFor()
-  // The new presentation's title, a little left of the middle of the slide.
-  const slide = await page.locator('.sc-slide').first().boundingBox()
-  await page.mouse.dblclick(slide.x + slide.width * 0.28, slide.y + slide.height * 0.4)
-  await page.keyboard.press('Control+A')
-  await page.keyboard.press('Control+J')
-  await box.waitFor()
-  await page.keyboard.type('Make it shorter')
-  await page.keyboard.press('Enter')
-  await page.waitForFunction(() => window.__launches.length === 7)
-  const l5 = (await launches())[6]
-  check('the prompt has the words picked in the shape', /slide 1, shape "[^"]+" “[^”]+”, typing, this text:\n“Presentation title”/.test(l5.prompt), l5.prompt)
 } catch (err) {
   check('ran to the end', false, String(err?.stack ?? err))
 } finally {

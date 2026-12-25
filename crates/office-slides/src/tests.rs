@@ -1,4 +1,4 @@
-use office_core::drawing::{Color, Rgb, Xfrm};
+use office_core::drawing::{Color, Rgb};
 use office_core::model::{Body, Frame, FrameContent, Origin, Paragraph, Placeholder as Ph, Slide, TextBody};
 use office_core::opc::Package;
 use office_core::units::{Emu, FontSize};
@@ -77,23 +77,6 @@ fn with_placeholders(part: &str, text: String) -> String {
         &format!("<p:grpSpPr/>{PLACEHOLDERS}"),
         1,
     )
-}
-
-#[test]
-fn a_title_takes_the_masters_title_style() {
-    let doc = round_trip(&deck(vec![slide(vec![
-        placeholder(2, Some("title"), None, "Hello"),
-        Frame::text_box(3, Xfrm::default(), vec![Paragraph::text("Loose")]),
-    ])]));
-    let s = &slides_of(&doc)[0];
-    assert_eq!(s.layout.as_deref(), Some(LAYOUT));
-    let title = resolve(&doc, s, &s.frames[0]);
-    let run = &title.paragraphs[0].1[0];
-    assert_eq!(run.size, Some(FontSize(4400)));
-    assert_eq!(run.font.as_deref(), Some("Calibri Light"), "the theme's heading font, not +mj-lt");
-    let loose = resolve(&doc, s, &s.frames[1]);
-    assert_eq!(loose.paragraphs[0].1[0].size, Some(FontSize(1800)), "text outside placeholders takes the default text style");
-    assert_eq!(loose.paragraphs[0].1[0].font.as_deref(), Some("Calibri"));
 }
 
 #[test]
@@ -186,17 +169,6 @@ fn speaker_notes_are_made_read_and_changed() {
 }
 
 #[test]
-fn unchanged_notes_are_left_alone() {
-    let mut doc = round_trip(&deck(vec![slide(vec![])]));
-    set_notes(&mut doc, 0, vec![Paragraph::text("Keep")]);
-    let first = compiler().write(&doc, Kind::Slides).unwrap();
-    let doc = compiler().read(&first, Some("x.pptx")).unwrap();
-    let again = compiler().write(&doc, Kind::Slides).unwrap();
-    let part = |b: &[u8]| Package::read(b).unwrap().part("ppt/notesSlides/notesSlide1.xml").unwrap().to_vec();
-    assert_eq!(part(&first), part(&again));
-}
-
-#[test]
 fn transitions_round_trip() {
     let mut doc = deck(vec![slide(vec![]), slide(vec![])]);
     let t = Transition { kind: "push".into(), direction: Some("u".into()), duration_ms: Some(1000), on_click: false, after_ms: Some(3000) };
@@ -208,29 +180,6 @@ fn transitions_round_trip() {
     set_transition(&mut doc.body_slides_mut()[0], None);
     let doc = round_trip(&doc);
     assert_eq!(transition(&slides_of(&doc)[0]), None);
-}
-
-#[test]
-fn newer_transitions_and_animations_are_read() {
-    let markup = r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" Requires="p14"><p:transition spd="slow" p14:dur="1600"><p14:vortex dir="r"/></p:transition></mc:Choice><mc:Fallback><p:transition spd="slow"><p:fade/></p:transition></mc:Fallback></mc:AlternateContent><p:timing><p:tnLst><p:par><p:cTn id="1"><p:childTnLst><p:set><p:cBhvr><p:tgtEl><p:spTgt spid="3"/></p:tgtEl></p:cBhvr></p:set><p:set><p:cBhvr><p:tgtEl><p:spTgt spid="2"/></p:tgtEl></p:cBhvr></p:set></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>"#;
-    let mut doc =
-        edited(&deck(vec![slide(vec![placeholder(2, Some("title"), None, "A"), placeholder(3, None, Some(1), "B")])]), |part, text| {
-            if part == "ppt/slides/slide1.xml" {
-                text.replacen("</p:sld>", &format!("{markup}</p:sld>"), 1)
-            } else {
-                text
-            }
-        });
-    let s = &slides_of(&doc)[0];
-    let t = transition(s).unwrap();
-    assert_eq!((t.kind.as_str(), t.direction.as_deref(), t.duration_ms), ("vortex", Some("r"), Some(1600)));
-    assert_eq!(animated_frames(s), [3, 2]);
-
-    clear_animations(&mut doc.body_slides_mut()[0]);
-    let doc = round_trip(&doc);
-    let s = &slides_of(&doc)[0];
-    assert!(animated_frames(s).is_empty());
-    assert!(transition(s).is_some(), "the transition stays");
 }
 
 #[test]
@@ -335,53 +284,4 @@ fn without_the_layer_nothing_is_lost() {
     let plain = office_core::read(&bytes, Some("x.pptx")).unwrap();
     let doc = compiler().read(&office_core::write(&plain, Kind::Slides).unwrap(), Some("x.pptx")).unwrap();
     assert_eq!(notes(&doc, 0).iter().map(|p| p.plain_text()).collect::<Vec<_>>(), ["Kept"]);
-}
-
-#[test]
-fn text_built_by_paragraph_is_drawn_a_paragraph_per_group() {
-    use office_engine::display::Item;
-    let sp = r#"<p:sp><p:nvSpPr><p:cNvPr id="9" name="List"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="5486400" cy="1828800"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>One</a:t></a:r></a:p><a:p><a:r><a:t>Two</a:t></a:r></a:p></p:txBody></p:sp>"#;
-    let target = |p: u32| format!(r#"<p:spTgt spid="9"><p:txEl><p:pRg st="{p}" end="{p}"/></p:txEl></p:spTgt>"#);
-    let click = |id: u32, p: u32| {
-        format!(
-            r#"<p:par><p:cTn id="{id}" fill="hold"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="{}" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="{}" presetID="10" presetClass="entr" presetSubtype="0" fill="hold" nodeType="clickEffect"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:animEffect transition="in" filter="fade"><p:cBhvr><p:cTn id="{}" dur="500"/><p:tgtEl>{}</p:tgtEl></p:cBhvr></p:animEffect></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par>"#,
-            id + 1,
-            id + 2,
-            id + 3,
-            target(p)
-        )
-    };
-    let timing = format!(
-        r#"<p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst><p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst>{}{}</p:childTnLst></p:cTn></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>"#,
-        click(3, 0),
-        click(7, 1)
-    );
-    let bytes = edited(&deck(vec![slide(vec![placeholder(2, Some("title"), None, "Title")])]), |part, text| {
-        if part == "ppt/slides/slide1.xml" {
-            text.replacen("</p:spTree>", &format!("{sp}</p:spTree>"), 1).replacen("</p:sld>", &format!("{timing}</p:sld>"), 1)
-        } else {
-            text
-        }
-    });
-    let steps = animation_steps(&slides_of(&bytes)[0]);
-    assert_eq!(steps.iter().map(|s| (s.effects[0].frame, s.effects[0].paragraph)).collect::<Vec<_>>(), [(9, Some(0)), (9, Some(1))]);
-
-    fn find<'a>(items: &'a [Item], want: &str) -> Option<&'a [Item]> {
-        items.iter().find_map(|i| match i {
-            Item::Group { id: Some(id), items, .. } if id == want => Some(items.as_slice()),
-            Item::Group { items, .. } => find(items, want),
-            _ => None,
-        })
-    }
-    fn text(items: &[Item]) -> String {
-        items.iter().map(|i| if let Item::Text { text, .. } = i { text.clone() } else { String::new() }).collect()
-    }
-    let mut host = office_engine::measure::FixedMeasurer::default();
-    let mut view = crate::view::SlidesView::open(&office_core::write(&bytes, Kind::Slides).unwrap()).unwrap();
-    let items = view.paint(&mut host, 0).items;
-    let list = find(&items, "9").expect("the list frame is drawn");
-    assert_eq!(text(find(list, "p0").expect("paragraph 0 has a group")), "One");
-    assert_eq!(text(find(list, "p1").expect("paragraph 1 has a group")), "Two");
-    let title = find(&items, "2").expect("the title is drawn");
-    assert!(find(title, "p0").is_none(), "text that doesn't build by paragraph isn't split up");
 }

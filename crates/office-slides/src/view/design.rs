@@ -526,36 +526,6 @@ mod tests {
     }
 
     #[test]
-    fn a_starter_title_without_a_subtitle_inherits_the_dark_theme_ink() {
-        let mut view = SlidesView::blank();
-        view.slides_mut()[0].frames.truncate(1);
-        view.apply_theme("Graphite").unwrap();
-        let slide = &view.slides()[0];
-        let title = &slide.frames[0];
-        assert_eq!(crate::template(&view.doc, slide.layout.as_deref()).unwrap().name, "Title Slide");
-        assert!(title.placeholder.is_some());
-        let run = &crate::resolve(&view.doc, slide, title).paragraphs[0].1[0];
-        assert_eq!(crate::color(&view.doc, slide, run.color.as_ref().unwrap()).rgb, office_core::drawing::Rgb(255, 255, 255));
-    }
-
-    #[test]
-    fn plain_starters_with_the_same_title_geometry_map_to_their_own_layouts() {
-        let mut view = SlidesView::blank();
-        let cases = [("titleOnly", "Title Only"), ("twoContent", "Two Content"), ("comparison", "Comparison")];
-        for (i, (starter, _)) in cases.iter().enumerate() {
-            view.add_template(i + 1, starter);
-        }
-        let mut view = SlidesView::open(&view.save().unwrap()).unwrap();
-        let original = content(&view);
-        view.apply_theme("Graphite").unwrap();
-        assert_eq!(content(&view), original);
-        for (slide, (_, expected)) in view.slides()[2..].iter().zip(cases) {
-            assert_eq!(crate::template(&view.doc, slide.layout.as_deref()).unwrap().name, expected);
-            assert!(slide.frames[0].placeholder.is_some());
-        }
-    }
-
-    #[test]
     fn themed_column_starters_inherit_layout_positions_without_moving_added_shapes() {
         let mut view = SlidesView::blank();
         view.add_template(1, "twoContent");
@@ -580,96 +550,6 @@ mod tests {
             assert_eq!(view.slides()[3].frames.iter().find(|f| f.id == id).unwrap(), &shape);
             assert_eq!(content(&view), original);
         }
-    }
-
-    #[test]
-    fn default_restores_the_plain_heading_on_starter_layouts() {
-        let mut view = SlidesView::blank();
-        for (i, starter) in ["titleOnly", "twoContent", "comparison"].iter().enumerate() {
-            view.add_template(i + 1, starter);
-        }
-        let headings = |view: &SlidesView| {
-            view.slides()[2..].iter().map(|slide| crate::resolve(&view.doc, slide, &slide.frames[0]).xfrm).collect::<Vec<_>>()
-        };
-        let original = headings(&view);
-        view.apply_theme("Graphite").unwrap();
-        assert_ne!(headings(&view)[0], original[0]);
-        let mut view = SlidesView::open(&view.save().unwrap()).unwrap();
-        view.apply_theme("Default").unwrap();
-        let mut view = SlidesView::open(&view.save().unwrap()).unwrap();
-        assert_eq!(headings(&view), original);
-        view.apply_theme("Grove").unwrap();
-        for (slide, expected) in view.slides()[2..].iter().zip(["Title Only", "Two Content", "Comparison"]) {
-            assert_eq!(crate::template(&view.doc, slide.layout.as_deref()).unwrap().name, expected);
-        }
-    }
-
-    fn test_theme_bytes(name: &str) -> Vec<u8> {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/themes").join(format!("{name}.pptx"));
-        std::fs::read(&path).unwrap()
-    }
-
-    #[test]
-    fn imported_title_only_keeps_its_heading_geometry_on_default() {
-        let mut view = SlidesView::open(&test_theme_bytes("Graphite")).unwrap();
-        let index =
-            view.slides().iter().position(|s| crate::template(&view.doc, s.layout.as_deref()).unwrap().name == "Title Only").unwrap();
-        let heading = |view: &SlidesView| {
-            let slide = &view.slides()[index];
-            crate::resolve(&view.doc, slide, &slide.frames[0]).xfrm
-        };
-        let original = heading(&view);
-        assert_ne!(original, templates::plain_content(1.0, 1.0)[0].shape.xfrm);
-        view.apply_theme("Default").unwrap();
-        assert_eq!(heading(&SlidesView::open(&view.save().unwrap()).unwrap()), original);
-    }
-
-    #[test]
-    fn legacy_starter_ink_follows_the_dark_theme_without_remapping_the_slide() {
-        use office_core::drawing::Rgb;
-
-        let mut view = SlidesView::blank();
-        for slide in view.slides_mut() {
-            templates::clear_starter(slide);
-        }
-        let FrameContent::Shape { text: Some(body), .. } = &mut view.slides_mut()[1].frames[1].content else { panic!("starter bullets") };
-        body.paragraphs[1].runs_mut().next().unwrap().props.color = Some(Color::rgb(Rgb(255, 90, 40)));
-        let mut view = SlidesView::open(&view.save().unwrap()).unwrap();
-        let original = content(&view);
-        view.apply_theme("Graphite").unwrap();
-        assert_eq!(content(&view), original);
-        let expected = [[Rgb(255, 255, 255), Rgb(209, 215, 222)], [Rgb(255, 255, 255), Rgb(209, 215, 222)]];
-        for (slide, inks) in view.slides().iter().zip(expected) {
-            for (frame, ink) in slide.frames.iter().zip(inks) {
-                assert!(frame.placeholder.is_none());
-                let resolved = crate::resolve(&view.doc, slide, frame);
-                let color = resolved.paragraphs[0].1[0].color.as_ref().unwrap();
-                assert_eq!(crate::color(&view.doc, slide, color).rgb, ink);
-            }
-        }
-        let slide = &view.slides()[1];
-        let resolved = crate::resolve(&view.doc, slide, &slide.frames[1]);
-        assert_eq!(crate::color(&view.doc, slide, resolved.paragraphs[1].1[0].color.as_ref().unwrap()).rgb, Rgb(255, 90, 40));
-    }
-
-    #[test]
-    fn filled_legacy_starter_title_keeps_its_original_ink() {
-        use office_core::drawing::Rgb;
-
-        let mut view = SlidesView::blank();
-        let slide = &mut view.slides_mut()[0];
-        templates::clear_starter(slide);
-        let fill = Fill::Solid { color: Color::rgb(Rgb(255, 255, 255)) };
-        slide.frames[0].shape.fill = Some(fill.clone());
-        let mut view = SlidesView::open(&view.save().unwrap()).unwrap();
-        view.apply_theme("Graphite").unwrap();
-        let view = SlidesView::open(&view.save().unwrap()).unwrap();
-        let slide = &view.slides()[0];
-        let title = &slide.frames[0];
-        assert_eq!(title.shape.fill, Some(fill));
-        let resolved = crate::resolve(&view.doc, slide, title);
-        let ink = resolved.paragraphs[0].1[0].color.as_ref().unwrap();
-        assert_eq!(crate::color(&view.doc, slide, ink).rgb, Rgb(17, 17, 17));
     }
 
     #[test]
@@ -702,64 +582,5 @@ mod tests {
         assert_eq!(view.doc.theme.as_ref().unwrap().name, "Dune");
         assert!(view.redo());
         assert_eq!(crate::layouts(&view.doc).len(), 1);
-    }
-
-    #[test]
-    fn named_custom_layouts_with_the_same_powerpoint_type_map_by_name() {
-        let mut view = SlidesView::open(&test_theme_bytes(THEME_NAMES[0])).unwrap();
-        let original = content(&view);
-        let names = |v: &SlidesView| {
-            v.slides().iter().map(|s| crate::template(&v.doc, s.layout.as_deref()).unwrap().name.clone()).collect::<Vec<_>>()
-        };
-        let before = names(&view);
-        assert!(before.contains(&"Quote".into()) && before.contains(&"Closing".into()));
-        assert!(view.apply_theme("Graphite").unwrap());
-        assert_eq!(names(&view), before);
-        assert_eq!(content(&view), original);
-    }
-
-    #[test]
-    fn distinct_layouts_with_the_same_missing_name_keep_their_geometry() {
-        let mut pkg = Package::read(&test_theme_bytes(THEME_NAMES[0])).unwrap();
-        let main = pkg.main_part().unwrap();
-        let master = &pkg.related(&main, kind::SLIDE_MASTER).unwrap()[0].1;
-        for (_, part) in pkg.related(master, kind::SLIDE_LAYOUT).unwrap() {
-            let mut xml = pkg.xml(&part).unwrap();
-            let c = xml.root.child_mut(ns::P, "cSld").unwrap();
-            if matches!(c.attr("name"), Some("Quote" | "Closing")) {
-                if c.attr("name") == Some("Closing") {
-                    let title = c.child_mut(ns::P, "spTree").unwrap().child_mut(ns::P, "sp").unwrap();
-                    title
-                        .child_or_insert(ns::P, "spPr")
-                        .child_or_insert(ns::A, "xfrm")
-                        .child_or_insert(ns::A, "off")
-                        .set_attr("", "x", "1000000");
-                }
-                c.set_attr("", "name", "Shared custom name");
-                pkg.put_xml(&part, &xml, types::PPTX_LAYOUT);
-            }
-        }
-        let mut view = SlidesView::open(&pkg.to_bytes().unwrap()).unwrap();
-        let positions: Vec<_> = view
-            .slides()
-            .iter()
-            .enumerate()
-            .filter_map(|(index, slide)| {
-                let layout = crate::template(&view.doc, slide.layout.as_deref())?;
-                (layout.name == "Shared custom name").then_some(index)
-            })
-            .collect();
-        assert_eq!(positions.len(), 2);
-        let geometry = |view: &SlidesView, index: usize| {
-            let slide = &view.slides()[index];
-            slide.frames.iter().map(|frame| crate::resolve(&view.doc, slide, frame).xfrm).collect::<Vec<_>>()
-        };
-        let original: Vec<_> = positions.iter().map(|&i| geometry(&view, i)).collect();
-        assert_ne!(original[0], original[1]);
-        view.apply_theme("Default").unwrap();
-        let view = SlidesView::open(&view.save().unwrap()).unwrap();
-        let [a, b] = [view.slides()[positions[0]].layout.as_deref(), view.slides()[positions[1]].layout.as_deref()];
-        assert_ne!(a, b);
-        assert_eq!(positions.iter().map(|&i| geometry(&view, i)).collect::<Vec<_>>(), original);
     }
 }

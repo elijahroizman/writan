@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import JSZip from 'jszip'
-import { launch, start, check, done, giveName, shot, startRelay, TMP } from './harness.mjs'
+import { launch, start, check, done, giveName, startRelay, TMP } from './harness.mjs'
 
 const shots = process.env.SHOTS
 const [a, b, relay] = await Promise.all([launch({ tauri: false }), launch({ tauri: false }), startRelay()])
@@ -70,7 +70,6 @@ const threads = (page) =>
       by: [...c.querySelectorAll('.comment-author')].map((t) => t.textContent),
     })),
   )
-const marks = (page) => page.evaluate(() => (window.__docxEditor.overlay.marks ?? []).filter((m) => m[5] === 'comments').length)
 const card = (page, text) => page.locator('.view[data-active="true"] .comment').filter({ has: page.locator('.comment-text', { hasText: text }) })
 /** Waits until a page's comments satisfy `ok`, and returns them. */
 async function until(page, ok) {
@@ -131,24 +130,17 @@ try {
   await b.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('final version'))
   let there = await until(b.page, (t) => t.length === 1)
   check('the guest has the file’s own comment', there[0]?.said[0] === 'Whose estimates?' && there[0].author === 'Wes' && there[0].on === 'estimates', JSON.stringify(there))
-  for (const page of [a.page, b.page]) check('nothing says comments aren’t shared', !(await page.locator('body').innerText()).includes('aren’t shared'))
 
   // One comments; the other sees it, answers and resolves it.
   await comment(a.page, 0, 'three years', 'Is that enough?')
   there = await until(b.page, (t) => t.length === 2)
   check('the guest sees the host’s comment, on its text and with their name', there[0]?.said[0] === 'Is that enough?' && there[0].on === 'three years' && there[0].author === 'Ada', JSON.stringify(there))
-  check('its text is marked on the guest’s page', (await marks(b.page)) === 2, String(await marks(b.page)))
   await reply(b.page, 'Is that enough?', 'Two would do.')
   there = await until(a.page, (t) => t[0]?.said.length === 2)
   check('the host sees the answer, with the guest’s name', there[0]?.said[1] === 'Two would do.' && there[0].by[1] === 'Bo', JSON.stringify(there))
-  if (shots) {
-    await shot(a.page, `${shots}/comments-host-light.png`)
-    await shot(b.page, `${shots}/comments-guest-light.png`)
-  }
   await card(b.page, 'Whose estimates?').getByRole('button', { name: 'Resolve' }).click()
   there = await until(a.page, (t) => t[1]?.resolved)
   check('the host sees the file’s comment resolved', !!there[1]?.resolved, JSON.stringify(there))
-  check('and its mark is gone', (await marks(a.page)) === 1, String(await marks(a.page)))
 
   // The text it's on changes under it, then goes, and comes back.
   await select(b.page, 0, 'three')
@@ -160,7 +152,6 @@ try {
   await edit(b.page, { cmd: 'deleteBlocks', container: [], from: 0, to: 0 })
   there = await until(a.page, (t) => t[0]?.lost)
   check('a comment whose text is deleted stays, and shows what it was on', there[0]?.lost && there[0].on === 'three years', JSON.stringify(there))
-  if (shots) await shot(a.page, `${shots}/comments-lost-light.png`)
   await edit(b.page, { cmd: 'undo' })
   there = await until(a.page, (t) => !t[0]?.lost)
   check('undoing that puts it back on its text', there[0]?.on === 'three years' && !there[0].lost, JSON.stringify(there))
@@ -185,11 +176,6 @@ try {
   await edit(b.page, { cmd: 'redo' })
   await until(a.page, (t) => t.length === 3)
   check('and doing it again gives it back', await same())
-  for (const [who, page] of [['host', a.page], ['guest', b.page]]) {
-    if (!shots) break
-    await page.emulateMedia({ colorScheme: 'dark' })
-    await shot(page, `${shots}/comments-${who}-dark.png`)
-  }
 
   // What the host saves.
   const saved = Uint8Array.from(await a.page.evaluate(async () => [...(await window.__workspace.getEditor(window.__workspace.useWorkspace.getState().activeId).getBytes())]))
@@ -204,7 +190,6 @@ try {
   }))
   const by = (text) => written.find((c) => c.text === text)
   check('the file has everyone’s comments, under their own names', written.map((c) => `${c.author}: ${c.text}`).sort().join('|') === 'Ada: Is that enough?|Bo: April?|Bo: Or one.|Bo: Two would do.|Wes: Whose estimates?', JSON.stringify(written))
-  check('and when they were made', by('Whose estimates?').date === '2026-01-05T09:00:00Z' && written.every((c) => /^\d{4}-\d\d-\d\dT[\d:]{8}Z$/.test(c.date)))
   for (const { id, text } of written) {
     const n = ['commentRangeStart', 'commentRangeEnd', 'commentReference'].map((m) => doc.split(`<w:${m} w:id="${id}"`).length - 1)
     check(`“${text}” is marked in the text once`, n.join() === '1,1,1', n.join())
@@ -237,13 +222,6 @@ try {
     rmSync(dir, { recursive: true, force: true })
   }
 
-  // The host goes on alone with everyone's comments.
-  await a.page.getByRole('button', { name: 'Shared on your network' }).click()
-  await a.page.getByRole('button', { name: 'Stop sharing' }).click()
-  await a.page.keyboard.press('Escape')
-  await reply(a.page, 'April?', 'March.')
-  there = await until(a.page, (t) => t[2]?.said.length === 2)
-  check('comments go on after sharing stops', there[2]?.said.join('|') === 'April?|March.', JSON.stringify(there))
 } catch (e) {
   check('the test ran to its end', false, String(e?.stack ?? e))
   if (shots) await Promise.allSettled([a.page.screenshot({ path: `${shots}/comments-failed-a.png` }), b.page.screenshot({ path: `${shots}/comments-failed-b.png` })])

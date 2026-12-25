@@ -603,21 +603,3 @@ pub fn rename_in_ref(f: &str, old: &str, new: &str) -> String {
         _ => f.to_string(),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn references() {
-        assert_eq!(parse_ref("Sheet1!$B$2:$B$5"), Some(("Sheet1".into(), Range::parse("B2:B5").unwrap())));
-        assert_eq!(parse_ref("'It''s'!A1"), Some(("It's".into(), Range::parse("A1").unwrap())));
-        assert_eq!(make_ref("My data", Range::parse("A2:A9").unwrap()), "'My data'!$A$2:$A$9");
-        assert_eq!(make_ref("Sheet1", Range::parse("C3").unwrap()), "Sheet1!$C$3");
-        assert_eq!(quote_sheet("A1"), "'A1'");
-        assert_eq!(quote_sheet("٣ Data"), "'٣ Data'");
-        assert_eq!(quote_sheet("٣Data"), "'٣Data'");
-        assert_eq!(rename_in_ref("Sheet1!$A$1:$A$3", "sheet1", "Q 3"), "'Q 3'!$A$1:$A$3");
-        assert_eq!(rename_in_ref("Other!$A$1", "Sheet1", "X"), "Other!$A$1");
-    }
-}

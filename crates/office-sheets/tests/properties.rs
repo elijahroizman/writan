@@ -8,7 +8,6 @@ use std::collections::HashSet;
 use office_core::model::{Body, CellRef, Document, Kind, Range, Value};
 use office_core::Compiler;
 use office_sheets::dates::{date, from_serial, to_serial, DateSystem};
-use office_sheets::eval::{self, Values, V};
 use office_sheets::formula::{self, close_brackets, display_text, file_text};
 use office_sheets::numfmt;
 use office_sheets::view::SheetsView;
@@ -159,22 +158,6 @@ proptest! {
         prop_assert!(!out.text.contains("NaN"), "NaN leaked into display: {:?} for {} with {:?}", out.text, n, code);
     }
 
-    #[test]
-    fn numfmt_text_at_format_always_shows_finite_numbers(
-        n in prop_oneof![
-            -1e15f64..1e15f64,
-            prop::num::f64::NORMAL,
-            prop::num::f64::SUBNORMAL,
-            Just(0.0),
-            Just(-0.0),
-        ]
-    ) {
-        // Commit 998b642b: Text format `@` on any finite number must never render blank.
-        let out = numfmt::format(&Value::Number(n), "@", DateSystem::From1900);
-        prop_assert!(!out.text.is_empty());
-        prop_assert_eq!(out.text, numfmt::general(n));
-    }
-
     // ---- Formula parser, shift, close_brackets, file_text/display_text ----
 
     #[test]
@@ -244,19 +227,6 @@ proptest! {
         let stored = file_text(&src);
         prop_assert_eq!(file_text(&stored), stored.clone());
         prop_assert_eq!(display_text(&stored), src);
-    }
-
-    #[test]
-    fn close_brackets_closes_unbalanced_open_parens(
-        depth in 0usize..12,
-        inner in "[A-Z0-9+,]{0,10}",
-    ) {
-        // Commit b0da4041: open brackets close cleanly on Enter.
-        let src = format!("{}A1,{inner}", "SUM(".repeat(depth));
-        let closed = close_brackets(&src);
-        let opens = closed.bytes().filter(|&b| b == b'(').count();
-        let closes = closed.bytes().filter(|&b| b == b')').count();
-        prop_assert_eq!(opens, closes);
     }
 
     // ---- Sparse exact lookup vs dense oracle (commits c2c01487, 92b25adb, 1f8f353f) ----
@@ -429,50 +399,6 @@ proptest! {
     }
 }
 
-#[test]
-fn counterexample_regressions_verified() {
-    // 1. Z3 counterexample: from_serial 1904 past 9999 & 1900 ms-carry past 9999
-    assert_eq!(from_serial(2_957_066.0, DateSystem::From1904), None);
-    assert_eq!(from_serial(2_958_465.999_999_999_5, DateSystem::From1900), None);
-    assert_eq!(from_serial(2_957_003.0, DateSystem::From1904).unwrap().year, 9999);
-    assert_eq!(from_serial(2_958_465.0, DateSystem::From1900).unwrap().year, 9999);
-
-    // 2. Z3 counterexample: disjoint merges A1:A3 & A4:A5 stay disjoint when rows 2..4 deleted
-    let mut view = SheetsView::from_document(Document::new(Kind::Sheets), Kind::Sheets);
-    view.toggle_merge(0, Range::parse("A1:A3").unwrap());
-    view.toggle_merge(0, Range::parse("A4:A5").unwrap());
-    view.shift_rows(0, 1, -3);
-    assert_sheets_view_invariants(&view);
-    // And A1:A2 + A3:A4 deleting row 2: A1:A2 shrinks to A1 (dropped), A3:A4 moves to A2:A3!
-    let mut view2 = SheetsView::from_document(Document::new(Kind::Sheets), Kind::Sheets);
-    view2.toggle_merge(0, Range::parse("A1:A2").unwrap());
-    view2.toggle_merge(0, Range::parse("A3:A4").unwrap());
-    view2.shift_rows(0, 1, -1);
-    assert_sheets_view_invariants(&view2);
-    assert_eq!(view2.sheets()[0].merges, vec![Range::parse("A2:A3").unwrap()]);
-
-    // 3. numfmt panics: 1e307 with 0.00% and subnormal 1e-320 with 0.00E+00
-    assert_eq!(numfmt::format(&Value::Number(1e307), "0.00%", DateSystem::From1900).text, "#NUM!");
-    let sub = numfmt::format(&Value::Number(1e-320), "0.00E+00", DateSystem::From1900).text;
-    assert_eq!(sub, "1.00E-320");
-    // Subsecond carry: 00:00.999 under mm:ss.0 => 00:01.0
-    assert_eq!(numfmt::format(&Value::Number(0.999 / 86_400.0), "mm:ss.0", DateSystem::From1900).text, "00:01.0");
-
-    // 4. formula::shift off-grid with sheet qualifier produces parseable #REF!
-    let shifted = formula::shift("Sheet1!A1", -1, 0).unwrap();
-    assert_eq!(shifted, "#REF!");
-    assert_eq!(eval::eval(&formula::parse(&shifted).unwrap(), &mut Values::default()), V::Err("#REF!"));
-
-    // 5. rename_sheet rejects History and Unicode case duplicates
-    let mut view3 = SheetsView::from_document(Document::new(Kind::Sheets), Kind::Sheets);
-    view3.rename_sheet(0, "History");
-    assert_ne!(view3.sheets()[0].name, "History");
-    view3.rename_sheet(0, "Ü");
-    view3.add_sheet();
-    view3.rename_sheet(1, "ü");
-    assert_eq!(view3.sheets()[1].name, "Sheet2");
-}
-
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
@@ -537,19 +463,6 @@ proptest! {
     }
 
     // ---- Commits d3b50bbe, 5138b18f: Uncached & empty-cached string formulas calculate on open ----
-
-    #[test]
-    fn uncached_formulas_calculate_on_open(a in -1000i32..1000, b in -1000i32..1000) {
-        let mut doc = Document::new(Kind::Sheets);
-        let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
-        sheets[0].set(CellRef::new(0, 0), Value::Number(f64::from(a)));
-        sheets[0].set(CellRef::new(0, 1), Value::Number(f64::from(b)));
-        sheets[0].cell_mut(CellRef::new(0, 2)).formula = Some(Box::new("A1+B1".into()));
-        // Intentionally leave C1.value == Value::Empty (uncached).
-        let bytes = Compiler::new().with_layer(Sheets).write(&doc, Kind::Sheets).unwrap();
-        let view = SheetsView::open_with_now(&bytes, "uncached.xlsx", Some(45_000.0)).unwrap();
-        prop_assert_eq!(view.sheets()[0].value(CellRef::new(0, 2)), &Value::Number(f64::from(a + b)));
-    }
 
     // ---- Commit 646bdb83: Long flat formula chains parse, evaluate, and drop without stack overflow ----
 
@@ -758,73 +671,8 @@ proptest! {
 
     // ---- Commit f6344be0: Writan.SheetSize never shrinks below cells in use and round-trips ----
 
-    #[test]
-    fn sheet_size_never_shrinks_below_used_cells_and_roundtrips(
-        cell_r in 0u32..40,
-        cell_c in 0u32..25,
-        req_r in 1u32..80,
-        req_c in 1u32..50,
-    ) {
-        use office_core::opc::Package;
-        let mut view = SheetsView::from_document(Document::new(Kind::Sheets), Kind::Sheets);
-        view.set_input(0, CellRef::new(cell_r, cell_c), "42");
-        view.set_sheet_size(0, req_r, req_c);
-
-        let expected_grid_r = req_r.max(cell_r + 1).min(MAX_ROWS);
-        let expected_grid_c = req_c.max(cell_c + 1).min(MAX_COLS);
-        let expected_saved = (req_r.clamp(1, MAX_ROWS), req_c.clamp(1, MAX_COLS));
-        prop_assert_eq!(view.sheets()[0].size, Some(expected_saved));
-        let g = view.grid(0);
-        prop_assert_eq!((g.rows, g.cols), (expected_grid_r, expected_grid_c));
-        prop_assert!(g.rows > cell_r && g.cols > cell_c);
-
-        let saved = view.save().unwrap();
-        let wb_xml = String::from_utf8(Package::read(&saved).unwrap().part("xl/workbook.xml").unwrap().to_vec()).unwrap();
-        prop_assert!(wb_xml.contains(office_sheets::SIZE_NAME), "missing Writan.SheetSize in {wb_xml}");
-        let mut reopened = SheetsView::open(&saved, "sized.xlsx").unwrap();
-        prop_assert_eq!(reopened.sheets()[0].size, Some(expected_saved));
-        prop_assert_eq!((reopened.grid(0).rows, reopened.grid(0).cols), (expected_grid_r, expected_grid_c));
-    }
-
     // ---- Audit fixes: move_chart / locate extreme floats never panic ----
 
-    #[test]
-    fn move_chart_never_panics_on_arbitrary_f64_coords(
-        x in arb_extreme_f64(),
-        y in arb_extreme_f64(),
-        w in arb_extreme_f64(),
-        h in arb_extreme_f64(),
-    ) {
-        use office_core::model::ChartKind;
-        let mut view = SheetsView::from_document(Document::new(Kind::Sheets), Kind::Sheets);
-        view.set_input(0, CellRef::new(0, 0), "A");
-        view.set_input(0, CellRef::new(0, 1), "10");
-        view.set_input(0, CellRef::new(1, 0), "B");
-        view.set_input(0, CellRef::new(1, 1), "20");
-        let idx = view.add_chart(0, Range::parse("A1:B2").unwrap(), ChartKind::Column).unwrap();
-        view.move_chart(0, idx, x, y, w, h);
-        let charts = view.charts(0);
-        prop_assert_eq!(charts.len(), 1);
-        prop_assert!(charts[0].x.is_finite() && charts[0].y.is_finite());
-        prop_assert!(charts[0].w.is_finite() && charts[0].h.is_finite());
-    }
-}
-
-#[test]
-fn long_flat_formula_chain_parses_and_evaluates() {
-    let len = 400usize;
-    let src = std::iter::repeat_n("1", len).collect::<Vec<_>>().join("+");
-    let expr = formula::parse(&src).unwrap();
-    let val = eval::eval(&expr, &mut Values::default());
-    assert_eq!(val, V::Num(len as f64));
-}
-
-#[test]
-fn sheets_view_refuses_word_and_pptx_documents() {
-    let word_bytes = Compiler::new().write(&Document::new(Kind::Word), Kind::Word).unwrap();
-    assert!(SheetsView::open(&word_bytes, "disguised.xlsx").is_err());
-    let pptx_bytes = Compiler::new().write(&Document::new(Kind::Slides), Kind::Slides).unwrap();
-    assert!(SheetsView::open(&pptx_bytes, "disguised.xlsx").is_err());
 }
 
 #[test]

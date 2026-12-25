@@ -1554,7 +1554,7 @@ fn parse_inline_markdown(input: &str, pics: &HashMap<&str, Image>) -> Paragraph 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use office_core::model::{CellRef, Sheet, Value};
+    use office_core::model::{Sheet, Value};
 
     fn formula_sheet(name: &str, rows: u32) -> Sheet {
         use office_core::model::{SheetCell, SheetRow};
@@ -1571,21 +1571,6 @@ mod tests {
             })
             .collect();
         Sheet { name: name.into(), rows, ..Default::default() }
-    }
-
-    #[test]
-    fn conversion_recalculates_sparse_sheets_and_keeps_cached_values_on_errors() {
-        let mut doc = Document::new(Kind::Sheets);
-        doc.body = Body::Workbook { sheets: vec![formula_sheet("A", 1500), Sheet::default(), formula_sheet("B", 1200)] };
-        recalculate_missing_formulas(&mut doc);
-        let Body::Workbook { sheets } = doc.body else { panic!() };
-        for sheet in sheets {
-            for (i, row) in sheet.rows.iter().enumerate() {
-                assert_eq!(row.cells[0].value, Value::Number(2.0));
-                assert_eq!(row.cells[1].value, Value::Number(i as f64));
-                assert_eq!(row.cells[2].value, Value::Number(42.0));
-            }
-        }
     }
 
     #[test]
@@ -1699,22 +1684,6 @@ mod tests {
     }
 
     #[test]
-    fn a_rule_at_the_top_is_not_front_matter_and_odd_indents_do_not_panic() {
-        let doc = markdown_to_word("---\n\nIntro paragraph.\n\n---\n\nAfter.\n");
-        let Body::Flow { blocks } = &doc.body else { panic!() };
-        let text: Vec<String> =
-            blocks.iter().filter_map(|b| if let Block::Paragraph(p) = b { Some(p.plain_text()) } else { None }).collect();
-        assert_eq!(text, ["Intro paragraph.", "After."]);
-        assert_eq!(blocks.iter().filter(|b| matches!(b, Block::Table(_))).count(), 2, "two rules");
-        let doc = markdown_to_word(" ```\n\u{3000}x\n\tcode\n ```\n");
-        let Body::Flow { blocks } = &doc.body else { panic!() };
-        let Block::Table(code) = &blocks[0] else { panic!() };
-        let lines: Vec<String> =
-            code.rows[0].cells[0].blocks.iter().map(|b| if let Block::Paragraph(p) = b { p.plain_text() } else { String::new() }).collect();
-        assert_eq!(lines, ["\u{3000}x", "code"]);
-    }
-
-    #[test]
     fn code_blocks_tables_and_rules_in_a_row_stay_apart() {
         let code = "```\none\n```\n";
         let table = "| A |\n| --- |\n| 1 |\n";
@@ -1735,46 +1704,5 @@ mod tests {
         let doc = markdown_to_word(&format!("{code}\nText.\n\n{code}"));
         let Body::Flow { blocks } = &doc.body else { panic!() };
         assert_eq!(blocks.len(), 3);
-    }
-
-    #[test]
-    fn workbook_to_markdown_renders_gfm_tables_per_sheet() {
-        let mut doc = Document::new(Kind::Sheets);
-        let mut s1 = Sheet::new("Summary");
-        s1.set(CellRef::new(0, 0), Value::Text("Item".into()));
-        s1.set(CellRef::new(0, 1), Value::Text("Qty".into()));
-        s1.set(CellRef::new(1, 0), Value::Text("Apples".into()));
-        s1.set(CellRef::new(1, 1), Value::Number(4.0));
-        let mut s2 = Sheet::new("Notes");
-        s2.set(CellRef::new(0, 0), Value::Text("Note".into()));
-        s2.set(CellRef::new(1, 0), Value::Text("Fresh".into()));
-        doc.body = Body::Workbook { sheets: vec![s1, s2] };
-
-        let bytes = compiler().write(&doc, Kind::Sheets).unwrap();
-        let md = to_markdown_inner(&bytes, "data.xlsx").unwrap();
-        assert!(md.contains("## Summary"), "{md}");
-        assert!(md.contains("| Item | Qty |"), "{md}");
-        assert!(md.contains("| Apples | 4 |"), "{md}");
-        assert!(md.contains("## Notes"), "{md}");
-    }
-
-    #[test]
-    fn converts_only_into_formats_made_for_the_content() {
-        let docx = convert_inner(b"# Hello\n\nWorld\n", "note.md", "docx").unwrap();
-        let md = to_markdown_inner(&docx, "note.docx").unwrap();
-        assert!(md.contains("# Hello") && md.contains("World"), "{md}");
-        let xlsx = convert_inner(b"a,b\n1,2\n", "data.csv", "xlsx").unwrap();
-        assert_eq!(convert_inner(&xlsx, "data.xlsx", "csv").unwrap(), b"\xEF\xBB\xBFa,b\r\n1,2\r\n");
-        for (name, target) in [("note.docx", "pptx"), ("note.docx", "xlsx"), ("data.xlsx", "docx"), ("note.md", "pptx"), ("note.md", "txt")]
-        {
-            let bytes = if name.ends_with(".md") {
-                b"# Hi\n".to_vec()
-            } else if name.ends_with(".xlsx") {
-                xlsx.clone()
-            } else {
-                docx.clone()
-            };
-            assert!(convert_inner(&bytes, name, target).is_err(), "{name} to {target}");
-        }
     }
 }

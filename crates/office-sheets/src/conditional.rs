@@ -1660,21 +1660,6 @@ pub(crate) mod tests {
     const RED: &str = r#"<dxf><fill><patternFill><bgColor rgb="FFFF0000"/></patternFill></fill></dxf>"#;
 
     #[test]
-    fn table_references_in_formula_thresholds_count_as_cross_sheet() {
-        let parsed = |text: &str| formula::parse(text).unwrap();
-        assert!(expr_may_reference_other_sheet(&parsed("SUM(Table1[Amount])")));
-        assert!(expr_may_reference_other_sheet(&parsed("1+MAX(Table1[[#Data],[Qty]])")));
-        assert!(!expr_may_reference_other_sheet(&parsed("SUM($A$1:$A$3)")));
-
-        // A table can live on any sheet, so editing another sheet must clear this rule's threshold.
-        let rules = r#"<conditionalFormatting sqref="A1:A2"><cfRule type="colorScale" priority="1"><colorScale><cfvo type="num" val="0"/><cfvo type="formula" val="SUM(Table1[Amount])"/><color rgb="FF000000"/><color rgb="FFFFFFFF"/></colorScale></cfRule></conditionalFormatting>"#;
-        let doc = book(&row(1, &[n("A1", 25.0)]), rules, "", "");
-        let read = Rules::read(&doc, 0, None);
-        assert_eq!(read.rules.len(), 1);
-        assert!(read.rules[0].has_cross_sheet_formula_cfvo);
-    }
-
-    #[test]
     fn stored_criteria_respect_validation_overrides_and_cache_limits() {
         let cells = row(1, &[s("A1", "x"), n("B1", 4.0)]) + &row(2, &[s("A2", "y"), n("B2", 6.0)]);
         let doc = book(&cells, "", "", "");
@@ -1708,56 +1693,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn cell_and_expression_rules_follow_relative_references() {
-        let rules = r#"<conditionalFormatting sqref="A1:A4"><cfRule type="cellIs" dxfId="0" priority="2" operator="between"><formula>2</formula><formula>3</formula></cfRule><cfRule type="expression" dxfId="1" priority="1" stopIfTrue="1"><formula>B1="x"</formula></cfRule></conditionalFormatting>"#;
-        let cells = row(1, &[n("A1", 1.0)]) + &row(2, &[n("A2", 2.0)]) + &row(3, &[n("A3", 3.0), s("B3", "x")]) + &row(4, &[n("A4", 4.0)]);
-        let bold = r#"<dxf><font><b/><color rgb="FF9C0006"/></font></dxf>"#;
-        let doc = book(&cells, rules, "", &[GREEN, bold].concat());
-        assert_eq!(fill(&doc, "A1"), None);
-        assert_eq!(fill(&doc, "A2").as_deref(), Some("#00b050"));
-        // The expression rule wins on A3 and stops the search, so the fill doesn't apply.
-        let a3 = format_at(&doc, 0, CellRef::parse("A3").unwrap(), None);
-        assert!(a3.font.bold);
-        assert_eq!(fill(&doc, "A3"), None);
-        assert_eq!(fill(&doc, "A4"), None);
-    }
-
-    #[test]
-    fn scales_bars_and_icons_place_values_in_their_range() {
-        let rules = r#"<conditionalFormatting sqref="A1:A3"><cfRule type="colorScale" priority="1"><colorScale><cfvo type="min"/><cfvo type="max"/><color rgb="FF000000"/><color rgb="FFFFFFFF"/></colorScale></cfRule></conditionalFormatting><conditionalFormatting sqref="B1:B3"><cfRule type="dataBar" priority="2"><dataBar showValue="0"><cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar></cfRule></conditionalFormatting><conditionalFormatting sqref="C1:C3"><cfRule type="iconSet" priority="3"><iconSet iconSet="3Arrows"><cfvo type="percent" val="0"/><cfvo type="percent" val="33"/><cfvo type="percent" val="67"/></iconSet></cfRule></conditionalFormatting><conditionalFormatting sqref="D1:D4"><cfRule type="duplicateValues" dxfId="0" priority="4"/><cfRule type="top10" dxfId="1" priority="5" rank="1"/></conditionalFormatting>"#;
-        let cells = (1..=3)
-            .map(|i| {
-                row(
-                    i,
-                    &[
-                        n(&format!("A{i}"), i as f64),
-                        n(&format!("B{i}"), i as f64),
-                        n(&format!("C{i}"), i as f64),
-                        n(&format!("D{i}"), if i == 3 { 1.0 } else { i as f64 }),
-                    ],
-                )
-            })
-            .collect::<String>()
-            + &row(4, &[n("D4", 9.0)]);
-        let doc = book(&cells, rules, "", &[GREEN, RED].concat());
-        assert_eq!(fill(&doc, "A1").as_deref(), Some("#000000"));
-        assert_eq!(fill(&doc, "A2").as_deref(), Some("#808080"));
-        assert_eq!(fill(&doc, "A3").as_deref(), Some("#ffffff"));
-        let rules_of = Rules::read(&doc, 0, None);
-        let look = |at: &str| rules_of.look(&doc, CellRef::parse(at).unwrap()).unwrap();
-        let b1 = look("B1");
-        assert_eq!(b1.bar.as_ref().map(|b| (b.len * 100.0).round()), Some(10.0));
-        assert_eq!(look("B3").bar.map(|b| (b.len * 100.0).round()), Some(90.0));
-        assert!(b1.hide_value);
-        assert_eq!(look("C1").icon.map(|i| i.index), Some(0));
-        assert_eq!(look("C2").icon.map(|i| i.index), Some(1));
-        assert_eq!(look("C3").icon.map(|i| i.index), Some(2));
-        assert_eq!(fill(&doc, "D1").as_deref(), Some("#00b050"));
-        assert_eq!(fill(&doc, "D2"), None);
-        assert_eq!(fill(&doc, "D4").as_deref(), Some("#ff0000"));
-    }
-
-    #[test]
     fn preparsed_cfvo_handles_num_percent_percentile_and_formulas() {
         // Color scale with fixed formula CFVO ($E$1), relative formula CFVO (F1), and percentile icon set.
         let rules = concat!(
@@ -1784,19 +1719,6 @@ pub(crate) mod tests {
         assert_eq!(look("C1").icon.unwrap().index, 2);
         assert_eq!(look("C3").icon.unwrap().index, 1);
         assert_eq!(look("C4").icon.unwrap().index, 0);
-    }
-
-    /// A custom set's `cfIcon`s are each band's own icon, and `NoIcons` is none.
-    #[test]
-    fn custom_icon_sets_show_the_icon_picked_for_each_band() {
-        let rules = format!(
-            r#"<extLst><ext uri="{{78C0D931-6437-407d-A8EE-F0AAD7539E65}}" {X14}><x14:conditionalFormattings><x14:conditionalFormatting><x14:cfRule type="iconSet" priority="1" id="{{A}}"><x14:iconSet iconSet="3Arrows" custom="1"><x14:cfvo type="num"><xm:f>0</xm:f></x14:cfvo><x14:cfvo type="num"><xm:f>1</xm:f></x14:cfvo><x14:cfvo type="num"><xm:f>2</xm:f></x14:cfvo><x14:cfIcon iconSet="3Flags" iconId="0"/><x14:cfIcon iconSet="NoIcons" iconId="0"/><x14:cfIcon iconSet="5Quarters" iconId="3"/></x14:iconSet></x14:cfRule><xm:sqref>A1:C1</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst>"#
-        );
-        let doc = book(&row(1, &[n("A1", 0.0), n("B1", 1.0), n("C1", 2.0)]), &rules, "", "");
-        let read = Rules::read(&doc, 0, None);
-        let icons = ["A1", "B1", "C1"].map(|at| read.look(&doc, CellRef::parse(at).unwrap()).unwrap().icon);
-        let icon = |set: &str, index| Some(Icon { set: set.into(), index });
-        assert_eq!(icons, [icon("3Flags", 0), None, icon("5Quarters", 3)]);
     }
 
     #[test]

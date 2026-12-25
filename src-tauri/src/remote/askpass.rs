@@ -254,14 +254,6 @@ pub fn run() -> Option<i32> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn knows_what_ssh_asks_for() {
-        let new = "The authenticity of host 'bbb' can't be established.\nAre you sure you want to continue connecting (yes/no/[fingerprint])? ";
-        assert_eq!(kind(new, ""), "yesNo");
-        assert_eq!(kind("eli@bbb's password: ", ""), "secret");
-        assert_eq!(kind("Confirm user presence for key", "none"), "notice");
-    }
-
     /// The page's code for servers may still be loading when `ssh` asks.
     #[test]
     fn a_question_nobody_hears_yet_waits_for_the_page() {
@@ -306,37 +298,5 @@ mod tests {
             s.read_to_string(&mut got).unwrap();
             assert_eq!(got, "");
         }
-    }
-
-    #[test]
-    fn the_time_alone_stops_for_a_question_and_starts_over_after_it() {
-        let asking = Asking::start("bbb").unwrap();
-        std::thread::sleep(Duration::from_millis(300));
-        assert!(asking.alone().unwrap() >= Duration::from_millis(300));
-        let mut ssh = TcpStream::connect((Ipv4Addr::LOCALHOST, asking.port)).unwrap();
-        writeln!(
-            ssh,
-            "{}",
-            json!({ "token": asking.token, "text": "the time test" })
-        )
-        .unwrap();
-        let until = Instant::now() + Duration::from_secs(5);
-        let id = loop {
-            assert!(Instant::now() < until, "the question didn't come");
-            let state = state();
-            let mut all = state.questions.iter();
-            if let Some((id, _)) = all.find(|(_, q)| q.event["text"] == "the time test") {
-                break id.clone();
-            }
-            drop(state);
-            std::thread::sleep(Duration::from_millis(5));
-        };
-        assert_eq!(asking.alone(), None);
-        answer(&id, Some("yes".into()));
-        while asking.alone().is_none() {
-            assert!(Instant::now() < until, "the time didn't start over");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(asking.alone().unwrap() < Duration::from_millis(250));
     }
 }

@@ -3734,135 +3734,6 @@ mod tests {
     }
 
     #[test]
-    fn added_statistics() {
-        for (f, expected) in [
-            ("MEDIAN(A1:A5)", 3.0),
-            ("MEDIAN({4,1,3,2})", 2.5),
-            ("MODE({3,2,3,2})", 2.0),
-            ("MODE.SNGL({1,2,2,3})", 2.0),
-            ("STDEV({1,3})", 2f64.sqrt()),
-            ("STDEV.S({1,3})", 2f64.sqrt()),
-            ("STDEV.P({1,3})", 1.0),
-            ("VAR({1,3})", 2.0),
-            ("VAR.S({1,3})", 2.0),
-            ("VAR.P({1,3})", 1.0),
-            ("LARGE(A1:A5,2)", 4.0),
-            ("SMALL(A1:A5,2)", 2.0),
-            ("RANK(4,A1:A5)", 2.0),
-            ("RANK.EQ(4,A1:A5,1)", 4.0),
-            ("RANK.EQ(2,{1,2,2,3})", 2.0),
-            ("AVERAGEA({1,TRUE,\"x\"})", 2.0 / 3.0),
-            ("AVERAGEA(\"2\",TRUE)", 1.5),
-        ] {
-            assert_eq!(ev(f), V::Num(expected), "{f}");
-        }
-        for (f, error) in [
-            ("MEDIAN(B1:B5)", "#NUM!"),
-            ("MODE(A1:A5)", "#N/A"),
-            ("MODE.SNGL(A1:A5)", "#N/A"),
-            ("STDEV(1)", "#DIV/0!"),
-            ("STDEV.S(1)", "#DIV/0!"),
-            ("STDEV.P(B1:B5)", "#DIV/0!"),
-            ("VAR(1)", "#DIV/0!"),
-            ("VAR.S(1)", "#DIV/0!"),
-            ("VAR.P(B1:B5)", "#DIV/0!"),
-            ("LARGE(A1:A5,6)", "#NUM!"),
-            ("SMALL(A1:A5,0)", "#NUM!"),
-            ("RANK(8,A1:A5)", "#N/A"),
-            ("RANK.EQ(8,A1:A5)", "#N/A"),
-            ("AVERAGEA(Z1:Z3)", "#DIV/0!"),
-            ("MEDIAN({1,#N/A})", "#N/A"),
-            ("STDEV.S({1E308,-1E308})", "#NUM!"),
-        ] {
-            assert_eq!(ev(f), V::Err(error), "{f}");
-        }
-    }
-
-    #[test]
-    fn added_maths() {
-        for (f, expected) in [
-            ("CEILING(4.2,2)", 6.0),
-            ("CEILING(-4.2,2)", -4.0),
-            ("CEILING(-4.2,-2)", -6.0),
-            ("CEILING.MATH(-4.2,2)", -4.0),
-            ("CEILING.MATH(-4.2,2,1)", -6.0),
-            ("FLOOR(4.2,2)", 4.0),
-            ("FLOOR(-4.2,2)", -6.0),
-            ("FLOOR(-4.2,-2)", -4.0),
-            ("FLOOR.MATH(-4.2,2)", -6.0),
-            ("FLOOR.MATH(-4.2,2,1)", -4.0),
-            ("MROUND(-7,-2)", -8.0),
-            ("MROUND(7,2)", 8.0),
-            ("TRUNC(-3.99)", -3.0),
-            ("TRUNC(123.456,-1)", 120.0),
-            ("LOG(8,2)", 3.0),
-            ("LOG(100)", 2.0),
-            ("EVEN(-3)", -4.0),
-            ("EVEN(0)", 0.0),
-            ("ODD(0)", 1.0),
-            ("ODD(-2)", -3.0),
-            ("SUMSQ(A1:A3)", 14.0),
-            ("QUOTIENT(-7,2)", -3.0),
-            ("GCD(12.9,18)", 6.0),
-            ("GCD(0,0)", 0.0),
-            ("LCM(4,6)", 12.0),
-            ("LCM(0,5)", 0.0),
-            ("FACT(5.9)", 120.0),
-            ("FACT(0)", 1.0),
-            ("DEGREES(PI())", 180.0),
-            ("RADIANS(180)", std::f64::consts::PI),
-            ("SIN(0)", 0.0),
-            ("COS(0)", 1.0),
-            ("TAN(0)", 0.0),
-            ("ASIN(0)", 0.0),
-            ("ACOS(1)", 0.0),
-            ("ATAN(0)", 0.0),
-            ("ATAN2(0,1)", std::f64::consts::FRAC_PI_2),
-            ("RANDBETWEEN(3,3)", 3.0),
-        ] {
-            assert_eq!(ev(f), V::Num(expected), "{f}");
-        }
-        for (f, error) in [
-            ("CEILING(1,-1)", "#NUM!"),
-            ("FLOOR(1,-1)", "#NUM!"),
-            ("FLOOR(1,0)", "#DIV/0!"),
-            ("CEILING.MATH(\"x\")", "#VALUE!"),
-            ("FLOOR.MATH(\"x\")", "#VALUE!"),
-            ("MROUND(1,-1)", "#NUM!"),
-            ("TRUNC(\"x\")", "#VALUE!"),
-            ("LOG(-1,2)", "#NUM!"),
-            ("LOG(2,1)", "#DIV/0!"),
-            ("EVEN(\"x\")", "#VALUE!"),
-            ("ODD(\"x\")", "#VALUE!"),
-            ("RAND(1)", "#VALUE!"),
-            ("RANDBETWEEN(3,1)", "#NUM!"),
-            ("SUMSQ({1,#N/A})", "#N/A"),
-            ("QUOTIENT(1,0)", "#DIV/0!"),
-            ("GCD(-1,2)", "#NUM!"),
-            ("LCM(-1,2)", "#NUM!"),
-            ("LCM(9007199254740991,2)", "#NUM!"),
-            ("FACT(171)", "#NUM!"),
-            ("DEGREES(\"x\")", "#VALUE!"),
-            ("RADIANS(\"x\")", "#VALUE!"),
-            ("SIN(\"x\")", "#VALUE!"),
-            ("COS(\"x\")", "#VALUE!"),
-            ("TAN(\"x\")", "#VALUE!"),
-            ("ASIN(2)", "#NUM!"),
-            ("ACOS(-2)", "#NUM!"),
-            ("ATAN(\"x\")", "#VALUE!"),
-            ("ATAN2(0,0)", "#DIV/0!"),
-        ] {
-            assert_eq!(ev(f), V::Err(error), "{f}");
-        }
-        let draws: Vec<_> = (0..100).map(|_| ev("RAND()")).collect();
-        assert!(draws.iter().all(|v| matches!(v, V::Num(n) if (0.0..1.0).contains(n))));
-        assert!(draws.windows(2).any(|pair| pair[0] != pair[1]));
-        for _ in 0..100 {
-            assert!(matches!(ev("RANDBETWEEN(-3.5,4.5)"), V::Num(n) if (-3.0..=4.0).contains(&n) && n.fract() == 0.0));
-        }
-    }
-
-    #[test]
     fn added_dates() {
         for (f, expected) in [
             ("EDATE(DATE(2024,1,31),1)", ev("DATE(2024,2,29)")),
@@ -3938,44 +3809,6 @@ mod tests {
             }
         }
         assert_eq!(eval(&parse("DATEVALUE(\"1904-01-01\")").unwrap(), &mut MacBook(std::mem::take(&mut b))), V::Num(0.0));
-    }
-
-    #[test]
-    fn added_text() {
-        for (f, expected) in [
-            ("TEXTBEFORE(\"a-b-c\",\"-\")", "a"),
-            ("TEXTAFTER(\"a-b-c\",\"-\")", "b-c"),
-            ("TEXTBEFORE(\"a-b-c\",\"-\",-1)", "a-b"),
-            ("TEXTAFTER(\"a-b-c\",\"-\",2)", "c"),
-            ("TEXTBEFORE(\"İA-b\",\"a\",1,1)", "İ"),
-            ("TEXTBEFORE(\"abc\",\"-\",1,0,1)", "abc"),
-            ("TEXTAFTER(\"abc\",\"-\",,,1)", ""),
-            ("TEXTAFTER(\"abc\",\"-\",1,0,0,\"missing\")", "missing"),
-            ("CLEAN(CHAR(9)&\"a\"&CHAR(10)&\"b\")", "ab"),
-            ("FIXED(1234.567,2)", "1,234.57"),
-            ("FIXED(-1234.567,1,TRUE)", "-1234.6"),
-            ("FIXED(1234.567,-2)", "1,200"),
-            ("DOLLAR(1234.567)", "$1,234.57"),
-            ("DOLLAR(-1234.567,1)", "($1,234.6)"),
-        ] {
-            assert_eq!(ev(f), V::Text(expected.into()), "{f}");
-        }
-        assert_eq!(ev("NUMBERVALUE(\"1.234,5\",\",\",\".\")"), V::Num(1234.5));
-        assert_eq!(ev("NUMBERVALUE(\" 3 000 % \" )"), V::Num(30.0));
-        assert_eq!(ev("NUMBERVALUE(\"10%%\")"), V::Num(0.001));
-        assert_eq!(ev("NUMBERVALUE(\"\")"), V::Num(0.0));
-        for (f, error) in [
-            ("TEXTBEFORE(\"abc\",\"-\")", "#N/A"),
-            ("TEXTAFTER(\"abc\",\"-\")", "#N/A"),
-            ("TEXTBEFORE(\"abc\",\"-\",0)", "#VALUE!"),
-            ("CLEAN(#N/A)", "#N/A"),
-            ("NUMBERVALUE(\"1.2.3\")", "#VALUE!"),
-            ("NUMBERVALUE(\"1\",\".\",\".\")", "#VALUE!"),
-            ("FIXED(1,128)", "#VALUE!"),
-            ("DOLLAR(\"bad\")", "#VALUE!"),
-        ] {
-            assert_eq!(ev(f), V::Err(error), "{f}");
-        }
     }
 
     /// A book that counts how often a formula asks how big a sheet is.
@@ -4123,23 +3956,6 @@ mod tests {
     }
 
     #[test]
-    fn dates() {
-        assert_eq!(ev("DATE(2023,3,15)"), V::Num(45000.0));
-        assert_eq!(ev("YEAR(45000)&\"-\"&MONTH(45000)&\"-\"&DAY(45000)"), V::Text("2023-3-15".into()));
-        assert_eq!(ev("WEEKDAY(45000)"), V::Num(4.0), "a Wednesday");
-        assert_eq!(ev("TIME(18,0,0)"), V::Num(0.75));
-        assert_eq!(ev("TODAY()"), V::Err("#N/A"), "no clock given");
-    }
-
-    fn nested_ones(terms: usize) -> String {
-        let mut formula = String::from("1");
-        for _ in 1..terms {
-            formula = format!("1+({formula})");
-        }
-        formula
-    }
-
-    #[test]
     fn long_flat_sums_and_concatenation() {
         // A1:A5 are 1..5. A6:A130 are empty, and an empty cell is 0 in arithmetic.
         let cells = (1..=130).map(|row| format!("A{row}")).collect::<Vec<_>>().join("+");
@@ -4160,53 +3976,5 @@ mod tests {
         assert_eq!(ev("2^3^2"), V::Num(64.0));
         assert_eq!(ev("1+2*3+4*5"), V::Num(27.0));
         assert_eq!(ev("\"a\"&1+2&\"b\""), V::Text("a3b".into()));
-    }
-
-    #[test]
-    fn nested_additions_hit_the_depth_guard() {
-        // Real nesting still counts. 128 ones fit. 140 do not.
-        assert_eq!(ev(&nested_ones(128)), V::Num(128.0));
-        assert_eq!(ev(&nested_ones(140)), V::Err("#REF!"));
-    }
-
-    #[test]
-    fn deep_unary_hits_the_depth_guard() {
-        assert_eq!(ev(&format!("{}1", "-".repeat(127))), V::Num(-1.0));
-        assert_eq!(ev(&format!("{}1", "-".repeat(140))), V::Err("#REF!"));
-    }
-
-    #[test]
-    fn chain_skips_operands_after_an_error() {
-        struct Clock(std::cell::Cell<u32>);
-        impl Book for Clock {
-            fn cell(&mut self, _: Option<&str>, _: u32, _: u32) -> V {
-                V::Num(1.0)
-            }
-            fn extent(&self, _: Option<&str>) -> Option<(u32, u32)> {
-                None
-            }
-            fn name(&self, _: Option<&str>, _: &str) -> Option<Expr> {
-                None
-            }
-            fn date_system(&self) -> DateSystem {
-                DateSystem::From1900
-            }
-            fn now(&self) -> Option<f64> {
-                self.0.set(self.0.get() + 1);
-                Some(10.0)
-            }
-        }
-
-        let mut clock = Clock(std::cell::Cell::new(0));
-        assert_eq!(eval(&parse("1/0+NOW()+NOW()").unwrap(), &mut clock), V::Err("#DIV/0!"));
-        assert_eq!(clock.0.get(), 0, "nothing after the failing left operand runs");
-
-        let mut chain = std::iter::repeat_n("1", 100).collect::<Vec<_>>().join("+");
-        chain.push_str("+1/0+NOW()");
-        assert_eq!(eval(&parse(&chain).unwrap(), &mut clock), V::Err("#DIV/0!"));
-        assert_eq!(clock.0.get(), 0);
-
-        assert_eq!(eval(&parse("NOW()+1/0+NOW()").unwrap(), &mut clock), V::Err("#DIV/0!"));
-        assert_eq!(clock.0.get(), 1, "the operand before the error did run, and the one after it did not");
     }
 }

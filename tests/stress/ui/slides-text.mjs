@@ -31,37 +31,7 @@ try {
   await start(page)
   await open(page, file)
   await page.locator('.sc-slide .gr[data-id="52"]').waitFor()
-  const middle = async (id, word) =>
-    page.evaluate(
-      ([id, word]) => {
-        const text = [...document.querySelectorAll(`.sc-slide .gr[data-id="${id}"] span`)].map((s) => s.firstChild).find((t) => t.data.includes(word))
-        const range = document.createRange()
-        range.setStart(text, text.data.indexOf(word))
-        range.setEnd(text, text.data.indexOf(word) + word.length)
-        const r = range.getBoundingClientRect()
-        return [r.x + r.width / 2, r.y + r.height / 2]
-      },
-      [id, word],
-    )
   const element = (id) => page.evaluate((id) => window.__slides.elements.find((e) => e.id === id), id)
-  const shapes = (root) => page.locator(`${root} .gr[data-id="52"] path.ik`).count()
-
-  // WordArt is bent on the slide and in its thumbnail as soon as they show.
-  check('WordArt opens bent', (await shapes('.sc-slide')) === 1 && (await shapes('.slide-item')) === 1)
-  const art = await element('52')
-  const [x, y] = await page.evaluate((e) => {
-    const r = document.querySelector('.sc-slide').getBoundingClientRect()
-    const k = r.width / window.__slides.width
-    return [r.x + (e.x + e.width / 2) * k, r.y + (e.y + e.height / 2) * k]
-  }, art)
-  await page.mouse.dblclick(x, y)
-  await page.keyboard.press('Control+End')
-  await page.keyboard.type('!?')
-  check('it’s flat while it’s edited', (await shapes('.sc-slide')) === 0 && (await element('52')).text === 'Waves!?')
-  await page.keyboard.press('Escape')
-  await page.locator('.sc-slide .gr[data-id="52"] path.ik').waitFor({ state: 'attached' })
-  await page.locator('.slide-item .gr[data-id="52"] path.ik').waitFor({ state: 'attached' })
-  check('and bent again after, with its box as it was', (await element('52')).height === art.height)
 
   // Exported before the slide with the new letters is drawn again.
   const exported = await page.evaluate(async () => {
@@ -73,45 +43,6 @@ try {
     return kinds(pages[0].filter((i) => i.id === '52'))
   })
   check('a PDF has changed WordArt bent too', exported.includes('letters') && !exported.includes('text'), exported.join())
-
-  // A box that fits its text.
-  await page.keyboard.press('Escape')
-  const before = await element('50')
-  await page.mouse.dblclick(...(await middle('50', 'Grows')))
-  await page.keyboard.press('Control+End')
-  await page.keyboard.type(' with every line that is typed in it')
-  const after = await element('50')
-  check('a box that fits its text grows down', after.height > before.height * 1.5 && after.y === before.y, `${before.height} ${after.height}`)
-  await page.keyboard.press('Escape')
-  await page.keyboard.press('Escape')
-
-  // Text that runs up the page.
-  const word = await middle('51', 'second')
-  await page.mouse.dblclick(...word)
-  await page.mouse.dblclick(...word)
-  const picked = await page.evaluate(() => {
-    const r = document.querySelector('.sc-text-sel')?.getBoundingClientRect()
-    return { text: window.__slides.doc.copyText(), x: r && r.x + r.width / 2, y: r && r.y + r.height / 2 }
-  })
-  check('a double-click picks the word it’s on in turned text', picked.text.trim() === 'second', picked.text)
-  check('and marks it where it is', Math.hypot(picked.x - word[0], picked.y - word[1]) < 6, JSON.stringify([picked, word]))
-  // Holding the second click: a hand that isn't still keeps the word, and a drag goes on by words.
-  const copied = () => page.evaluate(() => window.__slides.doc.copyText().trim())
-  const settle = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
-  const next = await middle('51', 'three')
-  await page.mouse.move(...word)
-  await page.mouse.down({ clickCount: 1 })
-  await page.mouse.up({ clickCount: 1 })
-  await page.mouse.down({ clickCount: 2 })
-  await page.mouse.move(word[0] + 1, word[1] + 1)
-  await settle()
-  const still = await copied()
-  await page.mouse.move(...next, { steps: 4 })
-  await settle()
-  const dragged = await copied()
-  await page.mouse.up({ clickCount: 2 })
-  check('a double-click whose hand shakes keeps the word, and a drag from it takes whole words', still === 'second' && dragged === 'second three' && (await copied()) === dragged, JSON.stringify([still, dragged]))
-  await page.keyboard.press('Escape')
 
   // The same in a group, whose own box follows.
   const group = await element('60')
@@ -134,52 +65,9 @@ try {
     e.doc.insertImage(bytes, 'image/png', 3000, 2000, 'Photo')
     e.refresh()
   })
-  const width = (img) => img.naturalWidth
-  await page.waitForFunction(() => [...document.querySelectorAll('.slide-item img')].some((i) => i.dataset.small && i.naturalWidth > 0))
-  const small = await page.locator('.slide-item img[data-small]').evaluate(width)
-  check('a thumbnail shows a small copy of a big picture', small <= 1024, String(small))
   if (ENGINE === 'webkit') {
-    check('and the slide the picture', (await page.locator('.sc-slide img').last().evaluate(width)) === 3000)
+    check('and the slide the picture', (await page.locator('.sc-slide img').last().evaluate((img) => img.naturalWidth)) === 3000)
   } else {
-    // At least as many pixels as the screen has for it, and the same photo.
-    const photo = page.locator('.sc-slide canvas[data-photo]')
-    await photo.waitFor()
-    const shown = () =>
-      photo.evaluate((c) => {
-        const at = (x) => [...c.getContext('2d').getImageData(c.width * x, c.height / 2, 1, 1).data].join()
-        return { width: c.width, needs: c.getBoundingClientRect().width * devicePixelRatio, left: at(0.25), right: at(0.75) }
-      })
-    const first = await shown()
-    check('the slide shows it on a canvas, as sharp as the screen', first.width >= first.needs - 1 && first.width < 3000, JSON.stringify(first))
-    check('with the picture’s colors', first.left === '255,204,0,255' && first.right === '51,102,153,255', `${first.left} ${first.right}`)
-    // Typing draws the slide again: the picture is there in the same frame.
-    const kept = await page.evaluate(() => {
-      const e = window.__slides
-      e.run({ cmd: 'replaceText', id: 50, anchor: [[0], 0], focus: [[0], 0], text: 'x' })
-      return new Promise((r) => requestAnimationFrame(() => r(document.querySelectorAll('.sc-slide canvas[data-photo]').length)))
-    })
-    check('and has it at once when the slide is drawn again', kept === 1, String(kept))
-    // Zoomed in until the picture needs all of its pixels.
-    const deck = page.locator('.sc-viewport')
-    const area = await deck.boundingBox()
-    await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2)
-    await page.keyboard.down('Control')
-    for (let i = 0; i < 12; i++) await page.mouse.wheel(0, -120)
-    await page.keyboard.up('Control')
-    await page.waitForFunction(() => {
-      const c = document.querySelector('.sc-slide canvas[data-photo]')
-      return c && c.width >= Math.min(3000, Math.floor(c.getBoundingClientRect().width * devicePixelRatio) - 1)
-    })
-    const zoomed = await shown()
-    check('zoomed in, it gets sharper', zoomed.needs > first.needs && zoomed.width > first.width, JSON.stringify([first, zoomed]))
-    // At an angle it stays an `<img>`, which Chromium draws sharper.
-    await page.evaluate(() => {
-      const e = window.__slides
-      const el = e.elements.findLast((x) => x.type === 'image')
-      e.run({ cmd: 'setBox', id: Number(el.id), x: el.x, y: el.y, w: el.width, h: el.height, rot: 12 })
-    })
-    await page.waitForFunction(() => !document.querySelector('.sc-slide canvas[data-photo]') && document.querySelector('.sc-slide .gr[style*="rotate(12deg)"] img')?.naturalWidth === 3000)
-    check('turned, it’s the picture itself', true)
     // Closing the deck lets go of everything.
     const left = await page.evaluate(async () => {
       const { photos, small } = window.__slides

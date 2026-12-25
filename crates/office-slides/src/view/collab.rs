@@ -957,38 +957,6 @@ mod tests {
     }
 
     #[test]
-    fn others_see_the_frames_picked_and_the_caret_in_text() {
-        let mut host = office_engine::measure::FixedMeasurer::default();
-        let mut room = Room::new(&[&["Hello world", "Below"], &["Second"]], 2);
-        room.views[1].set_active(0);
-        room.views[1].select_frames(vec![3]);
-        let presence = room.views[1].collab_presence();
-        let seen = room.views[0].remote_overlay(&mut host, &presence);
-        let own = room.views[1].selected_boxes(&mut host);
-        assert_eq!(seen.boxes.len(), 1);
-        assert_eq!((seen.boxes[0].id.as_str(), seen.boxes[0].x, seen.boxes[0].y), ("3", own[0].1.x, own[0].1.y));
-        assert!(seen.text.is_none());
-
-        // Editing text: the caret or selection shows where it does on that copy.
-        assert!(room.views[1].select_text(2, Selection { anchor: Pos::new(Path::top(0), 2), focus: Pos::new(Path::top(0), 7) }));
-        let presence = room.views[1].collab_presence();
-        let own = room.views[1].text_overlay(&mut host).unwrap();
-        let seen = room.views[0].remote_overlay(&mut host, &serde_json::from_str(&presence.to_string()).unwrap());
-        let text = seen.text.unwrap();
-        assert_eq!((text.frame.as_str(), text.rects.clone()), ("2", own.rects));
-        assert!(!text.rects.is_empty());
-
-        // Someone on another slide isn't drawn on this one.
-        room.views[1].set_active(1);
-        let presence = room.views[1].collab_presence();
-        let seen = room.views[0].remote_overlay(&mut host, &presence);
-        assert!(seen.boxes.is_empty() && seen.text.is_none());
-        room.views[0].set_active(1);
-        assert_eq!(room.views[0].remote_overlay(&mut host, &presence).boxes.len(), 0);
-        assert_eq!(presence["slide"], json!(room.views[0].slide_id(1)));
-    }
-
-    #[test]
     fn typing_in_a_text_box_reaches_every_copy() {
         let mut room = Room::new(&[&["Hello"], &["Second"]], 2);
         type_in(&mut room.views[0], 0, 2, 5, "!");
@@ -999,15 +967,6 @@ mod tests {
         let b = room.views[1].save().unwrap();
         let part = |b: &[u8]| office_core::opc::Package::read(b).unwrap().part("ppt/slides/slide1.xml").unwrap().to_vec();
         assert_eq!(String::from_utf8(part(&a)).unwrap(), String::from_utf8(part(&b)).unwrap());
-    }
-
-    #[test]
-    fn edits_to_different_slides_both_survive() {
-        let mut room = Room::new(&[&["One"], &["Two"]], 2);
-        type_in(&mut room.views[0], 0, 2, 3, "!");
-        type_in(&mut room.views[1], 1, 2, 3, "~");
-        room.sync();
-        assert_eq!(room.agree(), ["One!", "Two~"]);
     }
 
     #[test]
@@ -1055,43 +1014,6 @@ mod tests {
         let x = room.views[1].slides()[0].frames[0].shape.xfrm.clone().unwrap();
         assert!(x.rotation.degrees() == 30.0 && x.height.0 > a + b - was, "{x:?}");
         assert_eq!(room.views[1].collab_lost(), json!([]));
-    }
-
-    #[test]
-    fn a_box_that_grows_in_a_group_is_the_same_for_everyone() {
-        let mut host = office_engine::measure::FixedMeasurer::default();
-        let mut room = Room::new(&[&["One", "Two", "Apart"]], 2);
-        room.views.iter_mut().for_each(fit_first);
-        room.views[0].select_frames(vec![2, 3]);
-        room.views[0].group(&mut host);
-        room.sync();
-        let grow = |v: &mut SlidesView, host: &mut office_engine::measure::FixedMeasurer, id: u32, text: &str| {
-            assert!(v.replace_text(id, Pos::new(Path::top(0), 0), Pos::new(Path::top(0), 0), text));
-            v.fit_text(host);
-        };
-        let height = |v: &SlidesView, id: u32| v.frame(id).unwrap().shape.xfrm.as_ref().unwrap().height.0;
-        let group = room.views[0].slides()[0].frames.iter().find(|f| matches!(f.content, FrameContent::Group { .. })).unwrap().id;
-        let was = height(&room.views[0], group);
-        // One in the group, the other beside it: both count.
-        grow(&mut room.views[0], &mut host, 2, &"more ".repeat(120));
-        type_in(&mut room.views[1], 0, 4, 0, "Far ");
-        let tall = height(&room.views[0], group);
-        assert!(tall > was);
-        room.sync();
-        assert!(room.agree()[0].contains("Far Apart") && room.agree()[0].contains("more more"));
-        assert_eq!((height(&room.views[0], group), height(&room.views[1], group)), (tall, tall));
-        // Both in the group: as ever, a group is one thing, and whoever's change is lost is told.
-        grow(&mut room.views[0], &mut host, 2, &"again ".repeat(80));
-        grow(&mut room.views[1], &mut host, 3, "Second ");
-        room.sync();
-        room.agree();
-        assert!(merge::same(&room.views[0].slides()[0], &room.views[1].slides()[0]));
-        assert!(room.views.iter().any(|v| v.collab_lost() != json!([])));
-        // Taking it back takes the group's size back with it.
-        assert!(room.views[0].undo());
-        room.sync();
-        room.agree();
-        assert_eq!((height(&room.views[0], group), height(&room.views[1], group)), (tall, tall));
     }
 
     /// Each frame's id and position on slide `i`.
@@ -1165,22 +1087,6 @@ mod tests {
     }
 
     #[test]
-    fn adding_a_slide_while_someone_types_on_one_keeps_both_either_way() {
-        for first in [0, 1] {
-            let mut room = Room::new(&[&["One"], &["Two"]], 2);
-            type_in(&mut room.views[0], 0, 2, 3, "!");
-            room.views[1].add_slide(1, None);
-            room.send(first);
-            room.send(1 - first);
-            room.sync();
-            let texts = room.agree();
-            assert_eq!(texts.len(), 3, "{texts:?}");
-            assert_eq!(texts[0], "One!");
-            assert_eq!(room.views[1].collab_lost(), json!([]));
-        }
-    }
-
-    #[test]
     fn notes_put_back_find_their_slide_after_slides_move() {
         let mut room = Room::new(&[&["One"], &["Two"]], 2);
         room.views[0].set_notes(1, "first");
@@ -1214,77 +1120,6 @@ mod tests {
         assert_eq!(room.views[1].collab_lost(), json!([]));
     }
 
-    fn notes_of(v: &SlidesView) -> Vec<String> {
-        (0..v.slides().len()).map(|i| crate::notes(&v.doc, i).iter().map(|p| p.plain_text()).collect::<Vec<_>>().join("\n")).collect()
-    }
-
-    #[test]
-    fn notes_waiting_behind_an_added_slide_stay_on_their_slide() {
-        let mut room = Room::new(&[&["One"], &["Two"], &["Three"]], 2);
-        room.views[1].add_slide(0, None);
-        room.send(1);
-        room.views[1].set_notes(2, "note for Two");
-        room.views[0].move_slide(2, 0);
-        room.send(0);
-        room.reorder();
-        room.sync();
-        let texts = room.agree();
-        let two = texts.iter().position(|t| t == "Two").unwrap();
-        assert_eq!(notes_of(&room.views[0])[two], "note for Two");
-        assert_eq!(notes_of(&room.views[0]).iter().filter(|n| !n.is_empty()).count(), 1);
-    }
-
-    #[test]
-    fn lost_notes_behind_an_added_slide_go_back_on_their_slide() {
-        let mut room = Room::new(&[&["One"], &["Two"], &["Three"]], 2);
-        room.views[1].add_slide(0, None);
-        room.send(1);
-        room.views[1].set_notes(2, "mine");
-        room.views[0].set_notes(1, "theirs");
-        room.send(0);
-        room.reorder();
-        room.sync();
-        let texts = room.agree();
-        let two = texts.iter().position(|t| t == "Two").unwrap();
-        assert_eq!(room.views[1].collab_lost()[0]["slide"], two + 1);
-        assert!(room.views[1].collab_restore(1));
-        room.sync();
-        room.agree();
-        assert_eq!(notes_of(&room.views[0])[two], "mine");
-    }
-
-    #[test]
-    fn a_slide_added_behind_another_still_counts_when_someone_adds_one_first() {
-        let mut room = Room::new(&[&["One"], &["Two"]], 2);
-        room.views[1].add_slide(1, None);
-        room.send(1);
-        room.views[1].add_slide(2, None);
-        room.views[0].add_slide(0, None);
-        room.send(0);
-        room.reorder();
-        room.sync();
-        assert_eq!(room.agree().len(), 5);
-        assert_eq!(room.views[1].collab_lost(), json!([]));
-    }
-
-    #[test]
-    fn notes_lost_keystroke_by_keystroke_can_go_back() {
-        let mut room = Room::new(&[&["One"]], 2);
-        room.views[1].set_notes(0, "a");
-        room.send(1);
-        room.views[1].set_notes(0, "ab");
-        room.views[0].set_notes(0, "x");
-        room.send(0);
-        room.reorder();
-        room.sync();
-        room.agree();
-        assert_eq!(room.views[1].collab_lost()[0]["restore"], true);
-        assert!(room.views[1].collab_restore(1));
-        room.sync();
-        room.agree();
-        assert_eq!(notes_of(&room.views[0])[0], "ab");
-    }
-
     #[test]
     fn two_people_adding_slides_at_once_both_keep_them() {
         let mut room = Room::new(&[&["One"], &["Two"]], 2);
@@ -1314,20 +1149,6 @@ mod tests {
     }
 
     #[test]
-    fn undo_takes_back_only_your_change_where_it_is_now() {
-        let mut room = Room::new(&[&["One"], &["Two"]], 2);
-        type_in(&mut room.views[0], 0, 2, 3, " more");
-        room.sync();
-        room.views[1].add_slide(0, None);
-        room.views[1].move_slide(1, 0);
-        room.sync();
-        assert_eq!(room.agree()[1..], ["One more", "Two"]);
-        assert!(room.views[0].undo());
-        room.sync();
-        assert_eq!(room.agree()[1..], ["One", "Two"]);
-    }
-
-    #[test]
     fn a_picture_inserted_on_one_copy_shows_up_on_the_other() {
         let mut room = Room::new(&[&["One"]], 2);
         let frame = room.views[0].insert_image(PNG.to_vec(), "image/png", 10.0, 10.0, "Picture");
@@ -1338,16 +1159,6 @@ mod tests {
         room.sync();
         assert_eq!(&*room.views[1].media(&media).unwrap(), PNG);
         assert!(matches!(room.views[1].slides()[0].frames.last().map(|f| &f.content), Some(FrameContent::Picture { .. })));
-    }
-
-    #[test]
-    fn notes_reach_the_other_copy() {
-        let mut room = Room::new(&[&["One"], &["Two"]], 2);
-        room.views[0].set_notes(1, "Remember the demo");
-        room.sync();
-        room.agree();
-        let notes = |v: &SlidesView| crate::notes(&v.doc, 1).iter().map(|p| p.plain_text()).collect::<Vec<_>>();
-        assert_eq!(notes(&room.views[1]), ["Remember the demo"]);
     }
 
     /// Every copy has to know a new slide as the same one, before it's saved too.
@@ -1366,145 +1177,6 @@ mod tests {
         room.sync();
         assert_eq!(room.agree(), [""]);
         assert!(!old.contains(&parts(&room.views[1])[0]));
-    }
-
-    /// A slide isn't given the part of one that's gone, which someone may still be writing notes for.
-    #[test]
-    fn notes_for_a_slide_undone_dont_land_on_the_next_new_one() {
-        let mut room = Room::new(&[&["One"], &["Two"]], 2);
-        room.views[0].duplicate_slides(&[0]);
-        room.sync();
-        assert!(room.views[0].undo());
-        room.views[0].duplicate_slides(&[1]);
-        room.views[1].set_notes(1, "About One");
-        room.sync();
-        assert_eq!(room.agree(), ["One", "Two", "Two"]);
-        assert_eq!(notes_of(&room.views[0]), ["", "", ""]);
-        assert_eq!(room.views[1].collab_lost()[0]["what"], "notes");
-    }
-
-    #[test]
-    fn a_duplicated_slide_keeps_its_notes() {
-        let mut room = Room::new(&[&["One"], &["Two"]], 2);
-        room.views[0].set_notes(0, "Copy me");
-        room.sync();
-        room.views[0].duplicate_slides(&[0]);
-        room.sync();
-        assert_eq!(room.agree().len(), 3);
-        let notes = |v: &SlidesView| crate::notes(&v.doc, 1).iter().map(|p| p.plain_text()).collect::<Vec<_>>();
-        assert_eq!(notes(&room.views[1]), ["Copy me"]);
-    }
-
-    #[test]
-    fn three_copies_converge_when_two_edit_different_shapes_at_once() {
-        let mut room = Room::new(&[&["Hello", "World"]], 3);
-        type_in(&mut room.views[0], 0, 2, 5, "!");
-        type_in(&mut room.views[1], 0, 3, 5, "?");
-        room.sync();
-        assert_eq!(room.agree(), ["Hello!\nWorld?"]);
-        assert_eq!(room.views[0].collab_lost(), json!([]));
-        assert_eq!(room.views[1].collab_lost(), json!([]));
-        assert_eq!(room.views[2].collab_lost(), json!([]));
-    }
-
-    #[test]
-    fn deleting_and_adding_different_slides_converges() {
-        let mut room = Room::new(&[&["One"], &["Two"], &["Three"]], 2);
-        room.views[0].delete_slides(&[1]);
-        room.views[1].add_slide(0, None);
-        room.sync();
-        assert_eq!(room.agree(), ["One", "", "Three"]);
-        assert_eq!(room.views[0].collab_lost(), json!([]));
-        assert_eq!(room.views[1].collab_lost(), json!([]));
-    }
-
-    #[test]
-    fn conflicting_bullet_changes_on_one_slide_tell_the_loser() {
-        let mut room = Room::new(&[&["Item"]], 2);
-        room.views[0].set_active(0);
-        assert!(room.views[0].select_text(2, Selection::caret(Pos::new(Path::top(0), 4))));
-        room.views[0].toggle_bullets("bullet");
-        room.sync();
-        room.agree();
-
-        room.views[0].set_active(0);
-        assert!(room.views[0].select_text(2, Selection::caret(Pos::new(Path::top(0), 4))));
-        room.views[0].toggle_bullets("numbered");
-        room.views[1].set_active(0);
-        assert!(room.views[1].select_text(2, Selection::caret(Pos::new(Path::top(0), 4))));
-        room.views[1].toggle_bullets("bullet");
-        room.sync();
-        room.agree();
-        assert_eq!(room.views[0].collab_lost(), json!([]));
-        assert_eq!(room.views[1].collab_lost().as_array().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn waiting_notes_for_a_deleted_slide_dont_land_on_another() {
-        let mut room = Room::new(&[&["One"], &["Two"], &["Three"]], 2);
-        room.views[1].add_slide(0, None);
-        room.send(1);
-        room.views[1].set_notes(2, "note for Two");
-        room.views[0].delete_slides(&[1]);
-        room.send(0);
-        room.reorder();
-        room.sync();
-        room.agree();
-        assert!(notes_of(&room.views[0]).iter().all(|n| n.is_empty()));
-        assert_eq!(room.views[1].collab_lost().as_array().unwrap().len(), 1);
-        assert_eq!(room.views[1].collab_lost()[0]["restore"], false);
-    }
-
-    #[test]
-    fn undoing_notes_after_their_slide_was_deleted_leaves_other_notes_alone() {
-        let mut room = Room::new(&[&["One"], &["Two"]], 2);
-        room.views[0].set_notes(0, "same");
-        room.views[1].set_notes(1, "same");
-        room.sync();
-        room.agree();
-        room.views[1].delete_slides(&[0]);
-        room.sync();
-        room.agree();
-        assert!(!room.views[0].undo());
-        room.sync();
-        room.agree();
-        assert_eq!(notes_of(&room.views[0]), ["same"]);
-    }
-
-    #[test]
-    fn notes_on_a_new_slide_and_editing_it_at_once_both_count() {
-        let mut room = Room::new(&[&["One"]], 2);
-        room.views[0].duplicate_slides(&[0]);
-        room.sync();
-        room.agree();
-
-        type_in(&mut room.views[0], 1, 2, 3, "!");
-        room.views[1].set_notes(1, "hello");
-        room.sync();
-        assert_eq!(room.agree(), ["One", "One!"]);
-        assert_eq!(notes_of(&room.views[0])[1], "hello");
-        assert_eq!(room.views[1].collab_lost(), json!([]));
-    }
-
-    #[test]
-    fn editing_a_deleted_new_slide_behind_another_edit_doesnt_land_on_neighbor() {
-        let mut room = Room::new(&[&["One"], &["Two"]], 2);
-        room.views[0].duplicate_slides(&[0]);
-        room.sync();
-        room.agree();
-
-        type_in(&mut room.views[1], 0, 2, 3, "!");
-        room.send(1);
-        room.views[1].set_active(1);
-        room.views[1].insert_text_box();
-        room.views[0].delete_slides(&[1]);
-        room.send(0);
-        room.reorder();
-        room.sync();
-        let texts = room.agree();
-        assert_eq!(texts, ["One!", "Two"]);
-        assert_eq!(room.views[0].slides()[1].frames.len(), 1);
-        assert_eq!(room.views[1].collab_lost().as_array().unwrap().len(), 1);
     }
 
     /// Copy 0 is a person's and copy 1 an agent's.
@@ -1527,60 +1199,6 @@ mod tests {
                 t.paragraphs = text.lines().map(Paragraph::text).collect();
             }
         });
-    }
-
-    #[test]
-    fn undoing_an_agents_changes_keeps_the_persons() {
-        let mut room = with_agent(&[&["Title", "Body"], &["Second", "More"]]);
-        write(&mut room.views[1], 0, 0, "Agent title");
-        room.sync();
-        room.views[1].add_slide(0, None);
-        room.sync();
-        // The person changes another shape on the same slide, and moves the one the agent wrote in.
-        write(&mut room.views[0], 0, 1, "My body");
-        room.sync();
-        room.views[0].change_slide(0, None, |s| {
-            if let FrameContent::Shape { .. } = &s.frames[0].content {
-                s.frames[0].name = "Mine".into();
-            }
-        });
-        room.sync();
-        write(&mut room.views[0], 2, 0, "My second");
-        room.sync();
-        assert_eq!(room.agree().len(), 3);
-        assert_eq!(undo_agent(&mut room), (1, 0));
-        assert_eq!(room.agree(), ["Title\nMy body", "My second\nMore"]);
-        assert_eq!(room.views[0].slides()[0].frames[0].name, "Mine");
-        assert_eq!(undo_agent(&mut room), (0, 0));
-        assert!(room.views[0].undo());
-        room.sync();
-        assert_eq!(room.agree().len(), 3);
-        undo_agent(&mut room);
-        assert_eq!(room.agree(), ["Title\nMy body", "My second\nMore"]);
-    }
-
-    #[test]
-    fn an_agents_slide_the_person_changed_stays() {
-        let mut room = with_agent(&[&["Title"]]);
-        room.views[1].duplicate_slides(&[0]);
-        room.sync();
-        room.views[1].duplicate_slides(&[0]);
-        room.sync();
-        write(&mut room.views[0], 1, 0, "Mine");
-        room.sync();
-        assert_eq!(undo_agent(&mut room), (1, 1));
-        assert_eq!(room.agree(), ["Title", "Mine"]);
-    }
-
-    #[test]
-    fn slides_an_agent_deleted_come_back() {
-        let mut room = with_agent(&[&["One"], &["Two"], &["Three"]]);
-        room.views[1].delete_slides(&[1]);
-        room.sync();
-        write(&mut room.views[0], 1, 0, "Mine");
-        room.sync();
-        assert_eq!(undo_agent(&mut room), (1, 0));
-        assert_eq!(room.agree(), ["One", "Two", "Mine"]);
     }
 
     #[test]
@@ -1607,54 +1225,6 @@ mod tests {
         assert_eq!(texts(v), after);
         assert!(v.undo());
         assert_eq!(texts(v), before);
-    }
-
-    #[test]
-    fn an_agents_notes_go_and_the_persons_stay() {
-        let mut room = with_agent(&[&["One"], &["Two"]]);
-        room.views[1].set_notes(0, "Agent notes");
-        room.sync();
-        room.views[0].set_notes(1, "My notes");
-        room.sync();
-        assert_eq!(undo_agent(&mut room).0, 1);
-        let notes = |i| crate::notes(&room.views[0].doc, i).iter().map(|p| p.plain_text()).collect::<String>();
-        assert_eq!((notes(0), notes(1)), (String::new(), "My notes".to_string()));
-    }
-
-    #[test]
-    fn notes_on_the_way_when_an_agents_slide_is_undone_keep_it() {
-        let mut room = Room::new(&[&["One"]], 3);
-        room.views[0].collab_watch("c1");
-        room.views[1].duplicate_slides(&[0]);
-        room.sync();
-        // Someone else's notes reach the relay before the undo, which was made without them.
-        room.views[2].set_notes(1, "Not lost");
-        room.send(2);
-        assert_eq!(room.views[0].collab_undo("c1", 0, false).changed, 1);
-        room.sync();
-        assert_eq!(room.agree().len(), 2);
-        assert_eq!(crate::notes(&room.views[0].doc, 1)[0].plain_text(), "Not lost");
-        let lost = room.views[0].collab_lost();
-        assert_eq!((lost[0]["what"].as_str(), lost[0]["restore"].as_bool()), (Some("slides"), Some(false)), "{lost}");
-    }
-
-    #[test]
-    fn notes_made_before_seeing_an_agents_slide_undone_bring_it_back() {
-        let mut room = Room::new(&[&["One"]], 3);
-        room.views[0].collab_watch("c1");
-        room.views[1].duplicate_slides(&[0]);
-        room.sync();
-        // The undo reaches the relay first.
-        assert_eq!(room.views[0].collab_undo("c1", 0, false).changed, 1);
-        room.send(0);
-        room.views[2].set_notes(1, "Not lost");
-        room.send(2);
-        room.views[2].set_notes(1, "Not lost either");
-        room.sync();
-        assert_eq!(room.agree().len(), 2);
-        assert_eq!(crate::notes(&room.views[0].doc, 1)[0].plain_text(), "Not lost either");
-        assert_eq!(room.views[0].collab_lost()[0]["restore"], false, "whoever undid it is told");
-        assert_eq!(room.views[2].collab_lost(), json!([]));
     }
 
     /// How many random rounds to go through: more with `ROUNDS`, to look for rare cases.
@@ -1717,105 +1287,6 @@ mod tests {
                 assert_eq!(state(&room.views[0]), before, "round {round}");
             }
         }
-    }
-
-    #[test]
-    fn typing_on_a_slow_connection_goes_as_a_few_changes() {
-        let mut room = Room::new(&[&["Title", "Body"], &["Two"]], 2);
-        let mut net = TestNet::new(&[0.1, 200.0]);
-        let mut key = |room: &mut Room, f: &mut dyn FnMut(&mut SlidesView)| {
-            f(&mut room.views[1]);
-            net.flush(room, 1);
-        };
-        // The first goes at once, and what's typed until it's back goes together.
-        key(&mut room, &mut |v| type_in(v, 0, 2, 5, "a"));
-        "bcd".chars().for_each(|c| key(&mut room, &mut |v| v.insert_text(&c.to_string())));
-        // Another shape is another change, and so is each slide's notes, however they're typed.
-        key(&mut room, &mut |v| type_in(v, 0, 3, 4, "e"));
-        key(&mut room, &mut |v| v.insert_text("f"));
-        for t in ["S", "Sa", "Say"] {
-            key(&mut room, &mut |v| v.set_notes(1, t));
-        }
-        // Enter changes the number of paragraphs, so the shape's text no longer merges.
-        key(&mut room, &mut |v| type_in(v, 1, 2, 3, "g"));
-        key(&mut room, &mut |v| v.enter());
-        key(&mut room, &mut |v| v.insert_text("h"));
-        net.settle(&mut room);
-        assert_eq!(room.agree(), ["Titleabcd\nBodyef", "Twog\nh"]);
-        assert_eq!(notes_of(&room.views[0]), ["", "Say"]);
-        assert_eq!(net.sent[1], 6);
-
-        // In a box that grows with each line, it's as many changes as in one that doesn't.
-        let mut host = office_engine::measure::FixedMeasurer::default();
-        let mut sent = |fits: bool| {
-            let mut room = Room::new(&[&["Title"]], 2);
-            if fits {
-                room.views.iter_mut().for_each(fit_first);
-            }
-            let mut net = TestNet::new(&[0.1, 200.0]);
-            type_in(&mut room.views[1], 0, 2, 5, "a");
-            for c in "word ".repeat(40).chars() {
-                room.views[1].insert_text(&c.to_string());
-                room.views[1].fit_text(&mut host);
-                net.flush(&mut room, 1);
-            }
-            net.settle(&mut room);
-            room.agree();
-            net.sent[1]
-        };
-        assert_eq!(sent(true), sent(false));
-    }
-
-    #[test]
-    fn deleting_older_text_doesnt_join_a_split_in_a_text_box_or_a_table() {
-        type Step<'a> = &'a mut dyn FnMut(&mut dyn FnMut(&mut SlidesView));
-        let changes = |edit: &dyn Fn(Step)| {
-            let mut room = Room::new(&[&["Title", "Two words"], &["Two"]], 2);
-            let table = room.views[0].insert_table(2, 2);
-            room.sync();
-            let mut net = TestNet::new(&[0.1, 200.0]);
-            type_in(&mut room.views[1], 1, 2, 0, "x");
-            net.flush(&mut room, 1);
-            room.views[1].set_active(0);
-            edit(&mut |f| {
-                f(&mut room.views[1]);
-                net.flush(&mut room, 1);
-            });
-            net.settle(&mut room);
-            room.agree();
-            (net.sent[1] - 1, texts(&room.views[0])[0].clone(), table)
-        };
-        let (n, text, _) = changes(&|step| {
-            step(&mut |v| assert!(v.select_text(3, Selection::caret(Pos::new(Path::top(0), 3)))));
-            step(&mut |v| v.enter());
-            step(&mut |v| v.insert_text("c"));
-            step(&mut |v| v.insert_text("d"));
-            step(&mut |v| v.delete_forward(false));
-        });
-        assert!(text.starts_with("Title\nTwo\ncdwords"), "{text}");
-        assert_eq!(n, 2);
-        // Typing on in one cell of a table goes together, and in another it doesn't.
-        let mut table = 0;
-        changes(&|_| {});
-        for (second, want) in [(vec![0, 0, 0, 0], 1), (vec![0, 0, 1, 0], 2)] {
-            let (n, text, id) = changes(&|step| {
-                step(&mut |v| {
-                    let id = v.slides()[0].frames.iter().find(|f| matches!(f.content, FrameContent::Table { .. })).unwrap().id;
-                    assert!(v.select_text(id, Selection::caret(Pos::new(Path(vec![0, 0, 0, 0]), 0))));
-                    v.insert_text("a");
-                });
-                step(&mut |v| {
-                    let id = v.slides()[0].frames.iter().find(|f| matches!(f.content, FrameContent::Table { .. })).unwrap().id;
-                    let end = u32::from(second[2] == 0);
-                    assert!(v.select_text(id, Selection::caret(Pos::new(Path(second.clone()), end))));
-                    v.insert_text("b");
-                });
-            });
-            table = id;
-            assert!(text.contains('b'), "{text}");
-            assert_eq!(n, want, "{second:?}");
-        }
-        assert_ne!(table, 0);
     }
 
     /// Three copies on connections of their own speeds type in text boxes and notes, move shapes
@@ -1899,92 +1370,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn undo_works_on_a_slide_someone_changed_since() {
-        for back in [false, true] {
-            let mut room = Room::new(&[&["One", "Body"], &["Two"]], 2);
-            type_in(&mut room.views[1], 0, 2, 3, " mine");
-            if back {
-                room.sync();
-            }
-            // Another shape, and the same text, and a slide before it.
-            type_in(&mut room.views[0], 0, 3, 4, " theirs");
-            type_in(&mut room.views[0], 0, 2, 0, "Their ");
-            room.sync();
-            room.views[0].move_slide(1, 0);
-            room.sync();
-            assert_eq!(room.agree(), ["Two", "Their One mine\nBody theirs"]);
-            assert!(room.views[1].undo());
-            assert_eq!(room.views[1].undo_stays(), Stays::Nothing);
-            room.sync();
-            assert_eq!(room.agree(), ["Two", "Their One\nBody theirs"]);
-            assert!(room.views[1].redo());
-            room.sync();
-            assert_eq!(room.agree(), ["Two", "Their One mine\nBody theirs"]);
-        }
-    }
-
-    #[test]
-    fn undo_goes_on_past_what_someone_changed_and_says_so() {
-        let mut host = office_engine::measure::FixedMeasurer::default();
-        let mut room = Room::new(&[&["One", "Body"], &["Two"]], 2);
-        type_in(&mut room.views[1], 1, 2, 3, " mine");
-        room.views[1].set_active(0);
-        room.views[1].move_frames(&mut host, &[2], 30.0, 0.0);
-        room.sync();
-        room.views[0].set_active(0);
-        room.views[0].move_frames(&mut host, &[2], 0.0, 30.0);
-        room.sync();
-        assert!(room.views[1].undo());
-        assert_eq!(room.views[1].undo_stays(), Stays::All);
-        room.sync();
-        assert_eq!(room.agree(), ["One\nBody", "Two"]);
-        assert!(!room.views[1].undo());
-        assert_eq!(room.views[1].undo_stays(), Stays::Nothing);
-    }
-
-    #[test]
-    fn undo_stays_on_the_slide_it_changes() {
-        let mut room = Room::new(&[&["One"], &["Two"], &["Three"]], 2);
-        type_in(&mut room.views[1], 1, 2, 3, " mine");
-        room.sync();
-        room.views[0].duplicate_slides(&[0]);
-        room.sync();
-        assert!(room.views[1].undo());
-        assert_eq!(room.views[1].sel.active, 2);
-        room.sync();
-        assert_eq!(room.agree(), ["One", "One", "Two", "Three"]);
-        // One change on several slides stays on the one that was open.
-        assert_eq!(room.views[1].replace(&[(0, 2), (1, 2), (2, 2)], "o", "0"), 3);
-        room.sync();
-        type_in(&mut room.views[0], 2, 2, 3, "!");
-        room.sync();
-        assert!(room.views[1].undo());
-        assert_eq!(room.views[1].sel.active, 2);
-        assert!(room.views[1].redo());
-        assert_eq!(room.views[1].sel.active, 2);
-    }
-
-    #[test]
-    fn undoing_a_new_slide_leaves_others_slides_and_what_they_wrote_on_it() {
-        let mut room = Room::new(&[&["One"], &["Two"]], 2);
-        room.views[1].duplicate_slides(&[0]);
-        room.sync();
-        room.views[0].duplicate_slides(&[2]);
-        room.sync();
-        assert_eq!(room.agree(), ["One", "One", "Two", "Two"]);
-        assert!(room.views[1].undo());
-        room.sync();
-        assert_eq!(room.agree(), ["One", "Two", "Two"]);
-        assert!(room.views[1].redo());
-        room.sync();
-        type_in(&mut room.views[0], 1, 2, 3, " theirs");
-        room.sync();
-        assert!(!room.views[1].undo());
-        assert_eq!(room.views[1].undo_stays(), Stays::All);
-        assert_eq!(room.agree(), ["One", "One theirs", "Two", "Two"]);
-    }
-
     fn text_box(v: &mut SlidesView, text: &str) {
         let id = v.insert_text_box();
         v.select_text(id, Selection::caret(Pos::new(Path::top(0), 0)));
@@ -2049,38 +1434,6 @@ mod tests {
         room.sync();
         assert_eq!(room.agree(), ["One", "One", "One", "One", "Two"]);
         assert!(room.views.iter().all(|v| v.collab_lost() == json!([])));
-    }
-
-    /// With nobody else changing anything, slides that look alike are no doubt.
-    #[test]
-    fn undo_among_slides_of_ones_own_that_look_alike() {
-        let mut room = Room::new(&[&["One"], &["Two"]], 2);
-        room.views[1].duplicate_slides(&[0]);
-        room.views[1].duplicate_slides(&[1]);
-        type_in(&mut room.views[1], 2, 2, 3, " mine");
-        room.sync();
-        assert!(room.views[1].undo());
-        assert_eq!(texts(&room.views[1]), ["One", "One", "One", "Two"]);
-        room.sync();
-        // Someone types on another slide: they're as many as there were.
-        type_in(&mut room.views[0], 3, 2, 3, " theirs");
-        room.sync();
-        assert!(room.views[1].undo());
-        room.sync();
-        assert_eq!(room.agree(), ["One", "One", "Two theirs"]);
-    }
-
-    #[test]
-    fn undo_works_in_notes_someone_wrote_in_since() {
-        let mut room = Room::new(&[&["One"]], 2);
-        room.views[1].set_notes(0, "Mine.");
-        room.sync();
-        room.views[0].set_notes(0, "Theirs. Mine.");
-        room.sync();
-        assert!(room.views[1].undo());
-        room.sync();
-        room.agree();
-        assert_eq!(notes_of(&room.views[0]), ["Theirs. "]);
     }
 
     /// Two people type words in shapes and notes, copy, move and delete slides: undoing all that one

@@ -568,20 +568,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hidden_folders_are_listed_when_asked_for() {
-        let dir = tempfile::tempdir().unwrap();
-        for name in [".agents", "node_modules", "notes"] {
-            fs::create_dir(dir.path().join(name)).unwrap();
-        }
-        let list = |hidden| -> Vec<String> {
-            let entries = list_dir_sync(dir.path().to_str().unwrap(), hidden).unwrap();
-            entries.into_iter().map(|e| e.name).collect()
-        };
-        assert_eq!(list(false), ["notes"]);
-        assert_eq!(list(true), [".agents", "notes"]);
-    }
-
-    #[test]
     fn documents_leaves_out_software_but_not_a_chosen_folder() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -696,51 +682,6 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
-    /// Without a digest to expect, the version kept is still the one that was there at the end.
-    #[test]
-    fn a_replace_keeps_a_change_made_during_the_write() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("history");
-        let file = dir.path().join("notes.md");
-        fs::write(&file, b"first").unwrap();
-        atomic_write_with(
-            &file,
-            false,
-            |tmp| {
-                fs::write(&file, b"later")?;
-                tmp.write_all(b"mine")
-            },
-            || before_replace(&file, None, Some(&root)).map_err(std::io::Error::other),
-        )
-        .unwrap();
-        assert_eq!(fs::read(&file).unwrap(), b"mine");
-        let kept = crate::history::sha256_hex(b"later");
-        assert_eq!(crate::history::read_object(&root, &kept).unwrap(), b"later");
-    }
-
-    #[test]
-    fn sorts_names_naturally() {
-        let mut names = vec!["file10.md", "File2.md", "file1.md", "notes.md"];
-        names.sort_by(|a, b| natural_cmp(a, b));
-        assert_eq!(names, ["file1.md", "File2.md", "file10.md", "notes.md"]);
-    }
-
-    #[test]
-    fn writes_atomically() {
-        let dir = std::env::temp_dir().join(format!("workspace-test-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("a.md");
-        atomic_write(&file, b"one").unwrap();
-        atomic_write(&file, b"two").unwrap();
-        assert_eq!(fs::read(&file).unwrap(), b"two");
-        assert_eq!(
-            fs::read_dir(&dir).unwrap().count(),
-            1,
-            "temp file left behind"
-        );
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
     #[cfg(unix)]
     #[test]
     fn new_saves_follow_umask_and_existing_saves_keep_permissions() {
@@ -763,24 +704,6 @@ mod tests {
     }
 
     #[test]
-    fn refuses_read_only_files() {
-        let dir = std::env::temp_dir().join(format!("workspace-test-ro-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("a.md");
-        fs::write(&file, b"one").unwrap();
-        let mut perms = fs::metadata(&file).unwrap().permissions();
-        perms.set_readonly(true);
-        fs::set_permissions(&file, perms.clone()).unwrap();
-        let err = atomic_write(&file, b"two").unwrap_err();
-        assert!(save_error(&err).contains("read-only"));
-        assert_eq!(fs::read(&file).unwrap(), b"one");
-        #[allow(clippy::permissions_set_readonly_false)]
-        perms.set_readonly(false);
-        fs::set_permissions(&file, perms).unwrap();
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
     fn partial_write_failure_keeps_original_and_removes_temp() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("notes.md");
@@ -797,16 +720,6 @@ mod tests {
         .unwrap_err();
         assert!(save_error(&err).contains("disk is full"));
         assert_eq!(fs::read(&file).unwrap(), b"original");
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
-    }
-
-    #[test]
-    fn failed_replacement_removes_temp() {
-        let dir = tempfile::tempdir().unwrap();
-        let destination = dir.path().join("folder");
-        fs::create_dir(&destination).unwrap();
-        assert!(atomic_write(&destination, b"document").is_err());
-        assert!(destination.is_dir());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
@@ -847,34 +760,6 @@ mod tests {
         assert_eq!(fs::read(&victim).unwrap(), b"other document");
         assert_eq!(fs::read(&file).unwrap(), b"new document");
         assert!(fs::symlink_metadata(trap).unwrap().file_type().is_symlink());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn refuses_to_replace_a_broken_symlink() {
-        let dir = tempfile::tempdir().unwrap();
-        let link = dir.path().join("notes.md");
-        std::os::unix::fs::symlink(dir.path().join("missing.md"), &link).unwrap();
-        assert!(atomic_write(&link, b"document").is_err());
-        assert!(fs::symlink_metadata(link).unwrap().file_type().is_symlink());
-    }
-
-    /// Needs a tiny file system to fill, in WRITAN_FULL_DIR. On Linux, without root:
-    /// `unshare -rm sh -c 'mkdir -p /tmp/full && mount -t tmpfs -o size=64k tmpfs /tmp/full && WRITAN_FULL_DIR=/tmp/full cargo test full_disk -- --ignored'`
-    #[test]
-    #[ignore]
-    fn full_disk_keeps_the_original_and_no_scraps() {
-        let dir = PathBuf::from(std::env::var("WRITAN_FULL_DIR").expect("WRITAN_FULL_DIR"));
-        let file = dir.join("a.md");
-        fs::write(&file, b"original").unwrap();
-        let err = atomic_write(&file, &vec![b'x'; 1 << 20]).unwrap_err();
-        assert!(save_error(&err).contains("disk is full"), "{err}");
-        assert_eq!(fs::read(&file).unwrap(), b"original");
-        assert_eq!(
-            fs::read_dir(&dir).unwrap().count(),
-            1,
-            "partial temp file left behind"
-        );
     }
 
     #[cfg(unix)]

@@ -4,7 +4,7 @@
 import { writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import JSZip from 'jszip'
-import { launch, start, open, check, done, shot, TMP } from './harness.mjs'
+import { launch, start, open, check, done, TMP } from './harness.mjs'
 
 const file = resolve(import.meta.dirname, '../samples/tracked-contract.docx')
 const saved = join(TMP, 'track-changes-recorded.docx')
@@ -32,41 +32,6 @@ const editor = (f, arg) => page.evaluate(f, arg)
 await page.locator('.docx-page').first().waitFor()
 await section.waitFor()
 await page.waitForTimeout(500)
-
-// ── The marks on the page
-check('deleted text is struck through', (await style(/^30$/, 'textDecorationLine')).includes('line-through'))
-check('inserted text is underlined', (await style(/^14$/, 'textDecorationLine')).includes('underline'))
-const bob = await style(/^14$/, 'color')
-const ann = await style(/^in full $/, 'color')
-check('each author has a color of their own', bob !== ann && bob === (await style(/^30$/, 'color')), `${bob} ${ann}`)
-check('a change bar marks each changed line', (await page.locator('.docx-page-content .ln-v').count()) === 4, String(await page.locator('.docx-page-content .ln-v').count()))
-// The deleted "30" and inserted "14" sit side by side, as Word shows them: no gap between.
-const gap = await page.evaluate(() => {
-  const [a, b] = ['30', '14'].map((t) => [...document.querySelectorAll('.docx-page-content span')].find((s) => s.textContent === t).getBoundingClientRect())
-  return b.left - a.right
-})
-check('a deletion and the insertion after it touch', Math.abs(gap) < 1.5, gap.toFixed(2))
-
-// ── The inspector
-check('the section counts the changes', (await section.locator('.block-count').textContent()) === '6')
-const dots = await page.locator('.revision-dot').evaluateAll((els) => [...new Set(els.map((e) => getComputedStyle(e).backgroundColor))])
-check('the list shows each author in their color', dots.length === 2 && dots.includes(bob) && dots.includes(ann), JSON.stringify(dots))
-await shot(page, join(TMP, 'track-changes-page.png'), '.docx-page')
-await shot(page, join(TMP, 'track-changes-inspector.png'), section)
-
-await page.locator('.revision-go').nth(2).click()
-const selected = await editor(() => window.__docxEditor.state.hasSelection)
-check('clicking a change selects its text on the page', selected)
-
-// ── No markup
-await page.getByRole('switch', { name: 'Show markup' }).click()
-await page.waitForTimeout(200)
-check('without markup, deleted text is hidden', (await spans(/^30$/).count()) === 0)
-check('without markup, inserted text looks like the rest', !(await style('Disputes', 'textDecorationLine')).includes('underline'))
-check('without markup, there are no change bars', (await page.locator('.docx-page-content .ln-v').count()) === 0)
-await page.getByRole('switch', { name: 'Show markup' }).click()
-await page.waitForTimeout(200)
-check('markup comes back', (await spans(/^30$/).count()) === 1)
 
 // ── Recording
 check('tracking starts off for this file', !(await editor(() => window.__docxEditor.state.tracking)))

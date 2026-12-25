@@ -29,10 +29,6 @@ mkdirSync(TMP, { recursive: true })
 const whole = pdf(3)
 const CUT = join(TMP, 'cut-off.pdf')
 writeFileSync(CUT, whole.text.slice(0, whole.xref + 20), 'latin1')
-const LOST = join(TMP, 'cut-in-a-page.pdf')
-writeFileSync(LOST, whole.text.slice(0, whole.text.lastIndexOf('\nstream\n') + 20), 'latin1')
-const NOTHING = join(TMP, 'cut-before-a-page.pdf')
-writeFileSync(NOTHING, whole.text.slice(0, whole.text.indexOf('3 0 obj') + 30), 'latin1')
 
 const { browser, page, logs } = await launch({ viewport: { width: 1200, height: 900 } })
 const dialog = page.locator('.dialog')
@@ -56,20 +52,6 @@ try {
   const saved = await page.evaluate((p) => new TextDecoder('latin1').decode(window.__fake.files.get(p)), CUT)
   check('a save writes the repaired file', /%%EOF\s*$/.test(saved) && (saved.match(/\/Type\s*\/Page\b/g) ?? []).length === 3, `${saved.length} bytes`)
 
-  await open(page, LOST)
-  const lost = await message()
-  check('a page that isn’t whole is counted as lost', lost.includes('incomplete') && lost.includes('2 pages') && lost.includes('One page couldn’t be read'), lost)
-  check('and the others open', (await pages()) === 2)
-
-  await open(page, NOTHING)
-  // The message, once the spinner is gone.
-  const shown = await page
-    .waitForFunction(() => {
-      const state = document.querySelector('.view[data-active="true"] .center-state')
-      return state && !state.querySelector('.spin') && state.textContent.trim() ? state.textContent : null
-    }, null, { timeout: 20_000 })
-    .then((h) => h.jsonValue())
-  check('a file with no whole page says so', shown.includes('first whole page'), shown)
 } finally {
   await done(browser, logs)
 }

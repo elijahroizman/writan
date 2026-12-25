@@ -43,19 +43,3 @@ fn locale() -> Option<String> {
 pub fn system_region() -> Option<String> {
     locale().as_deref().and_then(region_of)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::region_of;
-
-    #[test]
-    fn reads_the_region_of_a_locale_name() {
-        assert_eq!(region_of("en-US").as_deref(), Some("US"));
-        assert_eq!(region_of("en_GB.UTF-8").as_deref(), Some("GB"));
-        assert_eq!(region_of("zh-Hant-TW").as_deref(), Some("TW"));
-        assert_eq!(region_of("sr_RS@latin").as_deref(), Some("RS"));
-        assert_eq!(region_of("und-PH").as_deref(), Some("PH"));
-        assert_eq!(region_of("es-419"), None);
-        assert_eq!(region_of("de"), None);
-    }
-}

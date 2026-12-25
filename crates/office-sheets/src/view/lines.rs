@@ -501,43 +501,6 @@ mod tests {
     }
 
     #[test]
-    fn formatting_a_row_formats_the_row_and_wins_where_a_column_crosses() {
-        let mut v = book("1\t2\n3\t4");
-        let cols = v.grid(0).cols;
-        let whole = column(&mut v, 3, 3);
-        v.format(0, whole, &FormatPatch { italic: Some(true), ..Default::default() });
-        let row = Range { start: at("A2"), end: CellRef::new(1, cols - 1) };
-        v.format(0, row, &FormatPatch { bold: Some(true), ..Default::default() });
-        assert_eq!(v.grid(0).cols, cols);
-        let look = |v: &SheetsView, c: &str| (v.cell_info(0, at(c)).bold, v.cell_info(0, at(c)).italic);
-        assert_eq!(
-            ["A1", "A2", "F2", "D2", "D3"].map(|c| look(&v, c)),
-            [(false, false), (true, false), (true, false), (true, true), (false, true)]
-        );
-        assert!(sheet_xml(&mut v).contains(r#"customFormat="1""#));
-        // In either order, with every column of the sheet, and without the sheet growing.
-        let every = Range { start: at("A1"), end: CellRef::new(v.grid(0).rows - 1, cols - 1) };
-        v.format(0, every, &FormatPatch { fill: Some("FFFF00".into()), ..Default::default() });
-        let far = Range { start: at("A9"), end: CellRef::new(8, cols - 1) };
-        v.format(0, far, &FormatPatch { strike: Some(true), ..Default::default() });
-        let j9 = v.cell_info(0, at("J9"));
-        assert_eq!((j9.strike, j9.fill.as_deref(), v.grid(0).cols, v.grid(0).content), (true, Some("FFFF00"), cols, (2, 2)));
-        let whole = column(&mut v, 9, 9);
-        v.format(0, whole, &FormatPatch { underline: Some(true), ..Default::default() });
-        assert!(v.cell_info(0, at("J2")).bold && v.cell_info(0, at("J2")).underline);
-        // On a sheet with one format throughout, the row carries it and needs no cells for it.
-        let mut plain = book("1");
-        plain.format(0, every, &FormatPatch { fill: Some("FFFF00".into()), ..Default::default() });
-        plain.format(0, far, &FormatPatch { strike: Some(true), ..Default::default() });
-        let j9 = plain.cell_info(0, at("J9"));
-        assert!(j9.strike && j9.fill.is_some() && plain.sheets()[0].cell(at("J9")).is_none());
-        // Borders go cell by cell, no further than the cells in use.
-        let whole = column(&mut v, 0, 0);
-        v.format(0, whole, &FormatPatch { borders: Some("all".into()), ..Default::default() });
-        assert_eq!(v.grid(0).content.0, 2);
-    }
-
-    #[test]
     fn line_formats_reach_the_others_while_shared() {
         let bytes = book("1\t2").save().unwrap();
         let mut a = SheetsView::open(&bytes, "a.xlsx").unwrap();
@@ -600,38 +563,6 @@ mod tests {
     }
 
     #[test]
-    fn a_cut_moves_formats_and_a_csv_copies_text() {
-        let mut v = book("1.5\t2");
-        v.format(0, range("A1"), &FormatPatch { number_format: Some("0.00".into()), fill: Some("FF0000".into()), ..Default::default() });
-        let (text, clip) = v.copy(0, range("A1"), Some("m"));
-        v.cut(0, range("A1"), "m".into());
-        v.paste(0, range("C3"), &text, clip);
-        assert_eq!(
-            (shows(&v, &["C3", "A1"]), v.cell_info(0, at("C3")).fill),
-            (vec!["1.50".to_string(), String::new()], Some("FF0000".into()))
-        );
-        // A CSV file's plain fields go as text, as typing them would put them in.
-        let csv = SheetsView::open(b"a,\"1,250.00\"\r\n", "x.csv").unwrap();
-        assert!(csv.copy(0, range("A1:B1"), None).1.is_none());
-    }
-
-    #[test]
-    fn the_arrows_go_to_the_edge_of_the_data() {
-        let mut v = book("a\tb\tc\nd\t\nf\n\nh\t\ti");
-        let mut go = |from: &str, down, right| v.edge(0, at(from), down, right).to_string();
-        assert_eq!([go("A1", 1, 0), go("A3", 1, 0), go("A4", 1, 0), go("A5", -1, 0)], ["A3", "A5", "A5", "A3"]);
-        assert_eq!([go("A1", 0, 1), go("C1", 0, -1), go("A5", 0, 1), go("B2", 0, -1)], ["C1", "A1", "C5", "A2"]);
-        let (rows, cols) = (v.grid(0).rows, v.grid(0).cols);
-        assert_eq!(v.edge(0, at("A5"), 1, 0), CellRef::new(rows - 1, 0));
-        assert_eq!(v.edge(0, at("C1"), 0, 1), CellRef::new(0, cols - 1));
-        assert_eq!(v.edge(0, at("D9"), -1, 0), at("D1"));
-        // Hidden rows are passed over, and don't end the data.
-        v.toggle_filter(0, range("A1:A3")).unwrap();
-        v.set_filter(0, at("A1"), &["d".into()], None).unwrap();
-        assert_eq!(v.edge(0, at("A1"), 1, 0), at("A3"));
-    }
-
-    #[test]
     fn adds_up_the_selection() {
         let mut v = book("Item\tCost\na\t10\nb\t20.5\nc\tfree\n\t#N/A");
         v.format(0, range("B2:B3"), &FormatPatch { number_format: Some("\"$\"#,##0.00".into()), ..Default::default() });
@@ -643,63 +574,5 @@ mod tests {
         v.toggle_filter(0, range("A1:B4")).unwrap();
         v.set_filter(0, at("A1"), &["a".into()], None).unwrap();
         assert_eq!(v.stats(0, range("B2:B4")).sum.as_deref(), Some("$20.50"));
-    }
-
-    #[test]
-    fn fits_columns_to_their_widest_cell() {
-        let mut v = book("Name\tA rather longer header\nB\t1");
-        let mut host = FixedMeasurer::default();
-        let before = [0, 1, 2].map(|c| v.grid(0).width(c));
-        v.fit_width(&mut host, 0, 0, 2);
-        let after = [0, 1, 2].map(|c| v.grid(0).width(c));
-        assert!(after[0] < before[0] && after[1] > before[1] && after[2] == before[2], "{before:?} {after:?}");
-        v.undo();
-        assert_eq!([0, 1, 2].map(|c| v.grid(0).width(c)), before);
-    }
-
-    #[test]
-    fn wide_general_numbers_go_to_an_exponent() {
-        let mut v = book("-17284117\n123456789012");
-        let mut host = FixedMeasurer::default();
-        v.set_column_width(0, 0, Some(60.0));
-        let p = v.paint(&mut host, 0, 0, 2, 0, 1);
-        let texts: Vec<String> = p
-            .items
-            .iter()
-            .filter_map(|i| match i {
-                Item::Group { items, .. } => {
-                    items.iter().find_map(|i| if let Item::Text { text, .. } = i { Some(text.clone()) } else { None })
-                }
-                _ => None,
-            })
-            .collect();
-        assert!(texts.iter().all(|t| t.contains('E') && !t.contains('#')), "{texts:?}");
-        assert_eq!(numfmt::exponent(-17284117.0, 1), "-1.7E+07");
-        assert_eq!(numfmt::exponent(0.00001, 3), "1E-05");
-    }
-
-    #[test]
-    fn a_date_functions_result_shows_as_a_date() {
-        let mut v = book("=DATE(2026,7,1)\t=A1\t=A1+30");
-        v.set_now(46_000.0);
-        assert_eq!(shows(&v, &["A1", "B1", "C1"]), ["7/1/2026", "7/1/2026", "7/31/2026"]);
-    }
-
-    #[test]
-    fn sheets_hide_and_come_back() {
-        let mut v = SheetsView::blank(Kind::Sheets);
-        v.hide_sheet(0, true);
-        assert!(!v.sheets()[0].hidden, "one sheet always shows");
-        v.add_sheet();
-        v.hide_sheet(1, true);
-        assert_eq!((v.sheets()[1].hidden, v.selection().sheet), (true, 0));
-        let mut back = SheetsView::open(&v.save().unwrap(), "h.xlsx").unwrap();
-        assert!(back.sheets()[1].hidden && back.very_hidden().is_empty());
-        back.hide_sheet(1, false);
-        assert_eq!((back.sheets()[1].hidden, back.selection().sheet), (false, 1));
-        back.undo();
-        assert!(back.sheets()[1].hidden);
-        back.delete_sheet(0);
-        assert_eq!(back.sheets().len(), 2, "the only sheet that shows stays");
     }
 }

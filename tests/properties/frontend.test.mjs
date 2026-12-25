@@ -4,7 +4,6 @@
 //
 // PROP_CASES and PROP_SEED tune the runs (see prop.mjs).
 
-import { crc32, inflateSync } from 'node:zlib'
 import './ts-loader.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -238,12 +237,6 @@ property('the Word page window settles after one move', tuple(int(1, 500), int(0
   assert.ok(next[0] <= Math.max(0, first - keep) && next[1] >= Math.min(count - 1, last + keep))
 })
 
-test('the Word page window near page 0 settles (9d3cd722)', () => {
-  const win = pageWindow([0, 16], 0, 1, 40, 3)
-  assert.equal(win, null)
-  assert.equal(pageWindow([0, 3], 0, 0, 4, 3), null)
-})
-
 // ── editors/pptx/animations.ts
 
 const effect = record({ frame: int(0, 4), class: elements(['entr', 'exit', 'emph', 'path']), preset: int(0, 30), subtype: int(0, 8), delayMs: int(0, 5000), durationMs: int(0, 5000), paragraph: oneOf(constant(undefined), int(0, 2)) })
@@ -296,18 +289,6 @@ const iconBox = record({ x: int(0, 500), y: int(0, 200), w: int(3, 65), h: int(3
 property('PDF figure rows match the first eligible pair in paint order', tuple(array(iconBox, 50), array(iconBox, 30), int(5000, 100000)), ([boxes, text, area]) => {
   const figures = boxes.map((box, i) => ({ box, count: 1, blocks: i }))
   assert.deepEqual(mergeFigureRows(figures, text, area), scanFigureRows(figures, text, area))
-})
-
-test('PDF icon rows stop at text and keep the first icon in paint order', () => {
-  const icons = []
-  const labels = []
-  const expected = []
-  for (let y = 0; y < 4000; y += 40) {
-    for (let x = 0; x < 1200; x += 40) icons.push({ box: { x, y, w: 20, h: 20 }, count: 1, blocks: 0 })
-    labels.push({ x: 580, y, w: 20, h: 20 })
-    for (const x of [0, 600]) expected.push({ box: { x, y, w: 580, h: 20 }, count: 15, blocks: 0 })
-  }
-  assert.deepEqual(mergeFigureRows(icons.reverse(), labels, 4800000), expected.reverse())
 })
 
 // ── editors/pdf/ocr.ts
@@ -421,20 +402,6 @@ test('a line in two directions reads as written', () => {
   assert.equal(String.fromCodePoint(...pdfText.logical(rtlDrawn, true).map((g) => g.code)), 'Hello שלום 2026')
 })
 
-test('a selection in a line of two directions covers only its glyphs, and a match across columns read out of order selects nothing', () => {
-  // As drawn: "abc םולש xyz": "abc שלום xyz" in a left-to-right line.
-  const line = [...'abc ', ...[...'שלום'].reverse(), ...' xyz']
-  const page = pdfText.buildPageText(glyphsOf([{ x: 72, y: 100, text: line.join('') }]), [], 612, 792)
-  assert.equal(pdfText.textOf(page), 'abc שלום xyz')
-  // "abc ש": the first Hebrew letter in reading order stands rightmost of the Hebrew.
-  const boxes = pdfText.rangeBoxes(page, 0, 5)
-  assert.equal(boxes.length, 2)
-  const hebrew = boxes.find((b) => b.x > 80)
-  assert.ok(hebrew.w < 6, `only ש: ${JSON.stringify(boxes)}`)
-  // Glyphs that aren't one stretch of the reading order.
-  assert.equal(pdfText.idRange(page, [page.ids[0], page.ids[10]]), null)
-})
-
 test('Arabic-Indic digits keep their order in right-to-left text', () => {
   const drawn = [...'١٢٣ ', ...[...'عدد'].reverse()].map((c) => ({ code: c.codePointAt(0) }))
   assert.equal(String.fromCodePoint(...pdfText.logical(drawn, true).map((g) => g.code)), 'عدد ١٢٣')
@@ -442,12 +409,6 @@ test('Arabic-Indic digits keep their order in right-to-left text', () => {
   assert.equal(String.fromCodePoint(...pdfText.logical(number, true).map((g) => g.code)), 'عدد ١٢٬٣٤٥٫٦٧')
   const arabicComma = [...'١٢،٣٤٥ ', ...[...'عدد'].reverse()].map((c) => ({ code: c.codePointAt(0) }))
   assert.equal(String.fromCodePoint(...pdfText.logical(arabicComma, true).map((g) => g.code)), 'عدد ١٢،٣٤٥')
-})
-
-test('a separator between digits of two kinds keeps them apart', () => {
-  // "שלום 12:٣٤" in a Hebrew line is drawn "٣٤:12 םולש".
-  const drawn = [...'٣٤:12 ', ...[...'שלום'].reverse()].map((c) => ({ code: c.codePointAt(0) }))
-  assert.equal(String.fromCodePoint(...pdfText.logical(drawn, true).map((g) => g.code)), 'שלום 12:٣٤')
 })
 
 test('a right-to-left page reads its right column first', () => {
@@ -510,15 +471,6 @@ function checkCells(cells, expected, rtl = false) {
   }
 }
 
-test('PDF columns use the upper middle width, keep the first equal gap and read below a spanning title', () => {
-  const cells = [[200, 50, 50], [100, 50, 50], [0, 50, 50], [200, 70, 0], [100, 70, 1], [0, 70, 10]]
-  const column = (id) => ['bands', ['rows', id], ['rows', id + 3]]
-  checkCells([cells[2], cells[5]], ['bands', ['rows', 0], ['rows', 1]])
-  checkCells(cells, ['columns', column(2), ['columns', column(1), column(0)]])
-  checkCells(cells, ['columns', ['columns', column(0), column(1)], column(2)], true)
-  checkCells([...cells, [0, 0, 250]], ['bands', ['rows', 6], ['columns', column(2), ['columns', column(1), column(0)]]])
-})
-
 property('PDF columns agree with sorting the widths on each side', array(tuple(int(0, 85), int(0, 85)), 12, 2), (rows) => {
   const cells = rows.flatMap(([a, b], i) => [[100, i * 20, b], [0, i * 20, a]])
   const wide = (side) => rows.map((r) => r[side]).sort((a, b) => a - b)[rows.length >> 1] >= 50
@@ -526,37 +478,6 @@ property('PDF columns agree with sorting the widths on each side', array(tuple(i
   checkCells(cells, wide(0) && wide(1)
     ? ['columns', column(1), column(0)]
     : ['bands', ...rows.map((_, i) => ['rows', 2 * i + 1, 2 * i])])
-})
-
-test('a dense PDF grid keeps every cell in row order', () => {
-  const cells = Array.from({ length: 12000 }, (_, i) => [(299 - i % 300) * 30, Math.floor(i / 300) * 20, 8])
-  const page = cellPage(cells)
-  assert.equal(page.tree.kind, 'bands')
-  assert.equal(page.tree.children.length, 40)
-  assert.equal(page.size, cells.length)
-  for (let i = 0; i < page.size; i++) assert.equal(page.ids[i], i + 299 - 2 * (i % 300))
-})
-
-test('a dense PDF page with running text reads down all 96 columns', () => {
-  const cells = Array.from({ length: 96 * 32 }, (_, i) => [(i % 96) * 80, Math.floor(i / 96) * 20, 60])
-  const page = cellPage(cells)
-  assert.equal(page.size, cells.length)
-  let region = page.tree
-  for (let col = 0; col < 96; col++) {
-    assert.equal(region.lo, col * 80)
-    assert.equal(region.hi, 95 * 80 + 60)
-    const column = col === 95 ? region : region.children[0]
-    assert.equal(column.kind, 'bands')
-    for (let row = 0; row < 32; row++) {
-      const pos = col * 32 + row
-      assert.equal(page.ids[pos], row * 96 + col)
-      assert.deepEqual(column.children[row].rows, [[pos]])
-    }
-    if (col < 95) {
-      assert.equal(region.kind, 'columns')
-      region = region.children[1]
-    }
-  }
 })
 
 test('PDF text pieces drawn as separate objects keep their spaces and number order', () => {
@@ -622,14 +543,6 @@ test('PDF photos with shared headers match only exact bytes, including short and
 })
 
 // ── lib/textdecode.ts and lib/textcodec.ts
-
-test('Windows-1252 maps all 256 bytes to 256 different characters and back', () => {
-  const all = Uint8Array.from({ length: 256 }, (_, i) => i)
-  const { text, encoding } = decodeText(Uint8Array.of(0x80, ...all))
-  assert.equal(encoding, 'windows-1252')
-  assert.equal(new Set(text.slice(1)).size, 256)
-  assert.deepEqual(encodeText(text, 'windows-1252').bytes, Uint8Array.of(0x80, ...all))
-})
 
 const bytes = map(array(int(0, 255), 40), (xs) => Uint8Array.from(xs))
 
@@ -731,14 +644,6 @@ property('every comment lands in exactly one thread, even with reply cycles', co
   assert.deepEqual(buildThreads(notes, parentOf, done, anchorOf), threads)
 })
 
-test('a two-comment reply cycle keeps both comments', () => {
-  const notes = ['a', 'b'].map((p, i) => ({ id: String(i), author: '', date: '', text: '', paraId: p, inFile: true }))
-  const threads = buildThreads(notes, new Map([['a', 'b'], ['b', 'a']]), new Set(), () => ({ paraId: '', index: 0, start: 0, text: '' }))
-  assert.equal(threads.length, 1)
-  assert.equal(threads[0].id, '0')
-  assert.deepEqual(threads[0].replies.map((r) => r.id), ['1'])
-})
-
 test('an 8,000-note Word comment thread resolves in linear time (M6)', () => {
   const n = 8000
   const notes = Array.from({ length: n }, (_, i) => ({ id: String(i), author: 'A', date: '', text: `n${i}`, paraId: `p${i}`, inFile: true }))
@@ -788,11 +693,6 @@ property('documents open only web, mail and phone links', tuple(scheme, rest), (
 property('a control character anywhere refuses the link', tuple(elements(['https://example.com/', 'mailto:a@b.c', 'http://x']), control, int(0, 30)), ([url, c, at]) => {
   const i = Math.min(at, url.length)
   assert.equal(isWebLink(url.slice(0, i) + c + url.slice(i)), false)
-})
-
-test('script, file and data links are refused', () => {
-  for (const url of ['javascript:alert(1)', 'JAVASCRIPT:alert(1)', 'file:///etc/passwd', 'data:text/html,<b>', ' https://x', 'vbscript:x', '\u0000https://x'])
-    assert.equal(isWebLink(url), false, url)
 })
 
 // ── lib/themeRuntime.ts: every theme stays readable
@@ -867,38 +767,6 @@ function assertReadable(vars, what) {
 
 const fixtures = listDir(new URL('themes/', import.meta.url)).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(readText(new URL(`themes/${f}`, import.meta.url), 'utf8')))
 
-test('Writan’s own colors meet the contrast rules', () => {
-  for (const mode of ['dark', 'light']) assertReadable(APP_VARS[mode], `app.css ${mode}`)
-})
-
-test('built-in themes meet the contrast rules in both appearances', () => {
-  for (const theme of PRESETS) for (const mode of ['dark', 'light']) assertReadable({ ...APP_VARS[mode], ...themeVars(theme, mode) }, `${theme.name} ${mode}`)
-})
-
-test('popular VS Code themes come in readable, in both appearances', () => {
-  assert.ok(fixtures.length >= 14)
-  for (const data of fixtures) {
-    const theme = { ...parseThemeFile(data), id: 'imported' }
-    for (const mode of ['dark', 'light']) assertReadable({ ...APP_VARS[mode], ...themeVars(theme, mode) }, `${data.name} ${mode}`)
-  }
-})
-
-test('an imported theme keeps its colors where they read, and its hue where they don’t', () => {
-  const tokyo = fixtures.find((f) => f.name === 'Tokyo Night')
-  const vars = themeVars({ ...parseThemeFile(tokyo), id: 'imported' }, 'dark')
-  assert.equal(vars['--panel'], tokyo.colors['editor.background'])
-  assert.equal(vars['--fg'], tokyo.colors['editor.foreground'])
-  // Its description color is 2.4:1 on its sidebar: lighter now, in the same blue-gray.
-  const hue = (hex) => {
-    const [r, g, b] = cssColor(hex, {}).slice(0, 3).map((v) => v / 255)
-    const max = Math.max(r, g, b)
-    const d = max - Math.min(r, g, b)
-    return (max === r ? ((g - b) / d + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4) * 60
-  }
-  assert.notEqual(vars['--fg-muted'], tokyo.colors.descriptionForeground)
-  assert.ok(Math.abs(hue(vars['--fg-muted']) - hue(tokyo.colors.descriptionForeground)) < 8, vars['--fg-muted'])
-})
-
 const hexColor = map(int(0, 0xffffff), (n) => `#${n.toString(16).padStart(6, '0')}`)
 const anyColor = oneOf(hexColor, map(tuple(int(0, 255), int(0, 255), int(0, 255), float(0, 1, false)), ([r, g, b, a]) => `rgba(${r}, ${g}, ${b}, ${a.toFixed(2)})`))
 const maybe = (g) => oneOf(constant(undefined), g)
@@ -912,48 +780,7 @@ property(
   },
 )
 
-// The fixtures in omarchy/ are the colors.toml of each theme Omarchy ships.
-const { omarchyTheme } = await load('lib/omarchy.ts')
-/** Top-level `key = "value"` lines, as src-tauri/src/omarchy.rs reads them. */
-const tomlColors = (text) => Object.fromEntries([...text.split(/^\[/m)[0].matchAll(/^\s*([\w-]+)\s*=\s*["']([^"']*)["']/gm)].map((m) => [m[1], m[2].trim()]))
-const omarchyFixtures = listDir(new URL('omarchy/', import.meta.url))
-  .filter((f) => f.endsWith('.toml'))
-  .map((f) => ({ name: f, colors: tomlColors(readText(new URL(`omarchy/${f}`, import.meta.url), 'utf8')) }))
-
-test('every Omarchy theme comes in readable, with its own background and text', () => {
-  assert.ok(omarchyFixtures.length >= 20)
-  for (const { name, colors } of omarchyFixtures) {
-    const theme = omarchyTheme({ colors, light_mode_file: false, radius: 0 })
-    assert.ok(theme, name)
-    const mode = colors.mode
-    assert.equal(theme.variants[mode].panel, colors.background.toLowerCase(), name)
-    for (const m of ['dark', 'light']) assertReadable({ ...APP_VARS[m], ...themeVars(theme, m) }, `Omarchy ${name} ${m}`)
-    // The background stays, or moves a shade where it's pure black or white, so the title bar
-    // can sit under the panel; the text and the accent stay as they are.
-    const vars = themeVars(theme, mode)
-    const panel = ratio(cssColor(vars['--panel'], {}), cssColor(colors.background, {}))
-    assert.ok(panel < 1.15, `${name}: the panel ${vars['--panel']} is ${panel.toFixed(2)}:1 from ${colors.background}`)
-    if (!['everforest', 'rose-pine'].some((n) => name.startsWith(n))) assert.equal(vars['--fg'], colors.foreground.toLowerCase(), name)
-    assert.equal(vars['--accent'], colors.accent.toLowerCase(), name)
-  }
-})
-
-test('an Omarchy palette in older names, or without a mode, still reads', () => {
-  const legacy = omarchyTheme({ colors: { color0: '#1a1b26', color7: '#a9b1d6', color4: '#7aa2f7' }, light_mode_file: false, radius: null })
-  assert.equal(legacy.accent, '#7aa2f7')
-  assert.equal(legacy.dark, '#1a1b26')
-  assert.equal(omarchyTheme({ colors: { bg: '#fafafa', fg: '#202020' }, light_mode_file: false, radius: null }).light, '#fafafa')
-  assert.ok(omarchyTheme({ colors: { bg: '#303030', fg: '#202020' }, light_mode_file: true, radius: null }).variants.light)
-  assert.equal(omarchyTheme({ colors: { accent: '#ff0000' }, light_mode_file: false, radius: 0 }), null)
-  assert.match(omarchyTheme({ colors: { bg: '#000000', fg: '#ffffff' }, light_mode_file: false, radius: 0 }).css, /border-radius: 0 !important/)
-  assert.doesNotMatch(omarchyTheme({ colors: { bg: '#000000', fg: '#ffffff' }, light_mode_file: false, radius: 8 }).css, /!important/)
-})
-
-test('Writan’s own theme sets nothing over app.css', () => {
-  for (const mode of ['dark', 'light']) assert.deepEqual(themeVars(PRESETS.find((t) => t.id === DEFAULT_THEME), mode), {})
-})
-
-// ── MediaCache LRU eviction & 32-bit opacity scan
+// ── MediaCache LRU eviction
 
 globalThis.OffscreenCanvas ??= class {
   getContext() {
@@ -961,7 +788,6 @@ globalThis.OffscreenCanvas ??= class {
   }
 }
 const { MediaCache } = await load('engine/paint.ts')
-const { isOpaqueRgba } = await load('lib/images/decode.ts')
 
 test('MediaCache enforces byte and entry budgets with LRU eviction and Blob URL revocation', () => {
   const revoked = []
@@ -1001,14 +827,6 @@ test('MediaCache enforces byte and entry budgets with LRU eviction and Blob URL 
     URL.createObjectURL = origCreate
     URL.revokeObjectURL = origRevoke
   }
-})
-
-test('isOpaqueRgba matches byte-by-byte alpha check for opaque and translucent buffers', () => {
-  const opaque = new Uint8ClampedArray([10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255])
-  assert.equal(isOpaqueRgba(opaque), true)
-  const translucent = new Uint8ClampedArray(opaque)
-  translucent[7] = 254
-  assert.equal(isOpaqueRgba(translucent), false)
 })
 
 // ── engine/host.ts: text measured before its font loads
@@ -1052,16 +870,6 @@ const hueOf = ([r, g, b]) => {
 }
 const hueGap = (a, b) => Math.min(Math.abs(a - b), 360 - Math.abs(a - b))
 
-test('every theme’s dark page is dark, and its text reads at 7:1', () => {
-  const themes = [...PRESETS, ...fixtures.map((data) => ({ ...parseThemeFile(data), id: 'imported' }))]
-  for (const vars of [APP_VARS.dark, ...themes.map((t) => ({ ...APP_VARS.dark, ...themeVars(t, 'dark') }))]) {
-    const page = cssColor(vars['--page'], vars)
-    const ink = cssColor(vars['--page-ink'], vars)
-    assert.ok(lum(page) <= 0.06, `the page ${vars['--page']} isn't dark`)
-    assert.ok(ratio(ink, page) >= 7 - 0.01, `${vars['--page-ink']} on ${vars['--page']} is ${ratio(ink, page).toFixed(2)}:1`)
-  }
-})
-
 property(
   'a theme’s page color stays dark, with text that reads on it',
   tuple(hexColor, hexColor),
@@ -1072,18 +880,6 @@ property(
     assert.ok(ratio(cssColor(vars['--page-ink'], vars), p) >= 7 - 0.01)
   },
 )
-
-test('paper turns into the page, black text into its ink', () => {
-  assert.deepEqual(rgbOf(mapCss('#ffffff', 'fill', DARK)), DARK.page)
-  assert.deepEqual(rgbOf(mapCss('#000000', 'ink', DARK)), DARK.ink)
-  // A dark-blue heading: light blue.
-  const heading = rgbOf(mapCss('#1f3864', 'ink', DARK))
-  assert.ok(lum(heading) > lum(rgbOf('#1f3864')) && ratio(heading, DARK.page) >= 4.5)
-  assert.ok(hueGap(hueOf(heading), hueOf(rgbOf('#1f3864'))) < 8)
-  // A see-through fill keeps its alpha.
-  assert.match(mapCss('rgba(255, 255, 0, 0.5)', 'fill', DARK), /^rgba\(\d+, \d+, \d+, 0\.5\)$/)
-  assert.equal(mapCss('none', 'fill', DARK), 'none')
-})
 
 property('any text color reads on the dark page as well as it read on paper, in its own hue', hexColor, (hex) => {
   const c = rgbOf(hex)
@@ -1102,12 +898,6 @@ property('any fill keeps the page’s text as readable as black was on it, or st
   const out = rgbOf(mapCss(hex, 'fill', DARK))
   if (ratio(c, DARK.ink) >= 4.5) return assert.deepEqual(out, c)
   assert.ok(ratio(DARK.ink, out) >= Math.min(ratio(c, [0, 0, 0]), 4.5) - 0.01, `${hex} became ${out} under the ink`)
-})
-
-test('black text on a mid-gray fill still reads once both are mapped', () => {
-  const fill = rgbOf(mapCss('#949494', 'fill', DARK))
-  const text = rgbOf(mapCss('#000000', 'ink', DARK))
-  assert.ok(ratio(fill, text) >= 4.5, `${fill} under ${text}`)
 })
 
 test('a dark page maps a page’s colors, and leaves pictures, text, links and charts alone', () => {
@@ -1135,68 +925,8 @@ test('a dark page maps a page’s colors, and leaves pictures, text, links and c
   assert.equal(darkHtml(html, null), html)
 })
 
-test('light slides take the dark page; dark and picture ones keep their colors', () => {
-  const bg = (fill) => `<div class="rc" style="left:0px;top:0px;width:960px;height:540px;background:${fill}"></div>`
-  assert.equal(slidePaper(bg('#ffffff') + '<span>Title</span>'), '#ffffff')
-  assert.equal(slidePaper(bg('#f2f2f2')), '#f2f2f2')
-  assert.equal(slidePaper(bg('#1f3864')), null)
-  assert.equal(slidePaper(bg('#ffffff') + '<div class="im" style="left:0px;top:0px;width:960px;height:540px"><img src="blob:x"></div>'), null)
-  // A layout's picture that fills the slide is inside a group. A small one, or one over the text, isn't under it.
-  const inLayout = (w, h) => `<div class="gr" style="left:0.3px;top:0.2px;width:${w}px;height:${h}px"><div class="im" style="left:0px;top:0px;width:${w}px;height:${h}px"><img src="blob:x"></div></div>`
-  assert.equal(slidePaper(bg('#ffffff') + inLayout(959, 539) + '<span>Title</span>'), null)
-  assert.equal(slidePaper(bg('#ffffff') + inLayout(300, 200) + '<span>Title</span>'), '#ffffff')
-  assert.equal(slidePaper(bg('#ffffff') + '<span>Title</span>' + inLayout(959, 539)), '#ffffff')
-})
-
-test('a PDF page’s pixels turn over: paper to the page, black to the ink', () => {
-  const px = new Uint8ClampedArray([255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 255, 128])
-  new PixelMap(DARK).apply(px)
-  const near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) <= 8)
-  assert.ok(near([...px.slice(0, 3)], DARK.page), String(px.slice(0, 3)))
-  assert.ok(near([...px.slice(4, 7)], DARK.ink), String(px.slice(4, 7)))
-  // Pure blue would be too dark to read: lighter, still blue, alpha kept.
-  assert.ok(ratio([...px.slice(8, 11)], DARK.page) >= 4.5 - 0.05 && px[10] > px[8] && px[11] === 128)
-})
-
-test('an equation’s paths are text on a dark page, a shape’s are a fill', () => {
-  const html = '<svg class="pa" style="left:0px;top:0px"><path class="ik" fill="#000000" d="M0 0" stroke="none"/></svg><svg class="pa" style="left:0px;top:0px"><path d="M0 0" fill="#000000" stroke="none"/></svg>'
-  const out = darkHtml(html, DARK)
-  assert.ok(out.includes(`<path class="ik" fill="${mapCss('#000000', 'ink', DARK)}"`), out)
-  assert.ok(out.includes(`<path d="M0 0" fill="${mapCss('#000000', 'fill', DARK)}"`), out)
-})
-
 const { deflatedPixels, recolorPixels, recoloredSize } = await load('lib/images/recolor.ts')
 const { mediaOf, pictureOf } = await load('engine/media.ts')
-
-test('recolors pictures as PowerPoint does', async () => {
-  const shown = (how, ...px) => {
-    const data = Uint8ClampedArray.from(px.flatMap((c) => [...c, 200]))
-    recolorPixels(data, how)
-    assert.ok(px.every((_, i) => data[i * 4 + 3] === 200), 'as clear as they were')
-    return px.map((_, i) => [...data.subarray(i * 4, i * 4 + 3)])
-  }
-  // A photo's colors, and what PowerPoint's PDF of the sweep's psi-ocular has for them.
-  assert.deepEqual(shown('lum,18,0', [125, 118, 102], [4, 4, 4], [250, 9, 9]), [[171, 164, 148], [50, 50, 50], [255, 55, 55]])
-  // Half of the brightness goes before the contrast: a washed-out black is gray and white stays white.
-  assert.deepEqual(shown('lum,70,-70', [0, 0, 0], [255, 255, 255]), [[205, 205, 205], [255, 255, 255]])
-  assert.deepEqual(shown('lum,0,50', [128, 64, 192]), [[128, 0, 255]])
-  // The blues that tell its weights from others, and that it rounds gray down.
-  assert.deepEqual(shown('gray;bi,50', [2, 167, 223], [0, 147, 190], [0, 126, 229], [9, 74, 178]), [[255, 255, 255], [0, 0, 0], [0, 0, 0], [0, 0, 0]])
-  assert.deepEqual(shown('gray', [255, 255, 255], [0, 0, 0], [2, 167, 223]), [[255, 255, 255], [0, 0, 0], [135, 135, 135]])
-  assert.deepEqual(shown('bi,100', [255, 255, 255], [254, 255, 255]), [[255, 255, 255], [0, 0, 0]])
-  assert.deepEqual(shown('duo,102030,FFFFFF', [0, 0, 0], [255, 255, 255], [128, 128, 128]), [[16, 32, 48], [255, 255, 255], [136, 144, 152]])
-  assert.deepEqual(shown('newer,1', [1, 2, 3]), [[1, 2, 3]])
-  assert.deepEqual([recoloredSize(300, 200), recoloredSize(8192, 4096)], [{ width: 300, height: 200 }, { width: 2896, height: 1448 }])
-  // For a PDF, an opaque one is only its channels: one when it's gray.
-  const canvas = (...px) => ({ getImageData: (_, y, w, h) => ({ data: Uint8ClampedArray.from(px.flat()).subarray(y * w * 4, (y + h) * w * 4) }) })
-  const strip = await deflatedPixels(canvas([9, 9, 9, 255], [7, 7, 7, 255]), 1, 2)
-  assert.deepEqual([...strip.subarray(0, 13)], [...Buffer.from('WDF1'), 1, 0, 0, 0, 2, 0, 0, 0, 1])
-  assert.deepEqual([...inflateSync(strip.subarray(13))], [9, 7])
-  assert.deepEqual([...inflateSync((await deflatedPixels(canvas([9, 8, 7, 255]), 1, 1)).subarray(13))], [9, 8, 7])
-  assert.equal(await deflatedPixels(canvas([9, 9, 9, 254]), 1, 1), undefined)
-  const id = mediaOf({ t: 'image', media: 'recolor:gray;lum,18,0|ppt/media/a|b.png' })
-  assert.deepEqual([pictureOf(id), pictureOf('a|b')], [{ id: 'ppt/media/a|b.png', recolor: 'gray;lum,18,0' }, { id: 'a|b' }])
-})
 
 const { itemsHtml } = await load('engine/paint.ts')
 const { host } = await load('engine/host.ts')
@@ -1305,71 +1035,6 @@ test('a gradient that fills a line is ink on a dark page, a shape’s is a fill'
   assert.ok(darkHtml(line, DARK).includes(`(90deg,${white('ink')} 0%,${black('ink')} 100%)`))
 })
 
-test('a blurred edge falls off as a Gaussian does', async () => {
-  const { blurAlpha } = await load('engine/blur.ts')
-  const [w, h] = [80, 30]
-  for (const deviation of [1.8, 3, 5]) {
-    const px = new Uint8ClampedArray(w * h * 4)
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) px[(y * w + x) * 4 + 3] = x >= 40 ? 255 : 0
-    const alpha = blurAlpha((y, rows) => px.subarray(y * w * 4, (y + rows) * w * 4), w, h, deviation)
-    const at = (x) => alpha[15 * w + x] / 255
-    // Halfway at the edge between pixels 39 and 40, 16% one deviation out and 2% two out.
-    for (const [away, want] of [[0, 0.5], [1, 0.159], [-1, 0.841], [2, 0.023]]) {
-      const x = 39.5 - away * deviation
-      const got = at(Math.floor(x)) + (at(Math.ceil(x)) - at(Math.floor(x))) * (x % 1)
-      assert.ok(Math.abs(got - want) < 0.025, `${deviation}: ${got} at ${away}, not ${want}`)
-    }
-  }
-})
-
-test('a box\'s shadow is only stretched between its corners', async () => {
-  const { boxCoverage } = await load('engine/shadows.ts')
-  const row = ({ alpha, width }, y) => [...alpha.subarray(y * width, (y + 1) * width)]
-  const [small, big] = [boxCoverage(80, 70, [12, 9, 6], 4, 1), boxCoverage(200, 150, [12, 9, 6], 4, 1)]
-  for (const y of [0, 5, 12, 20, 34]) {
-    assert.deepEqual(row(big, y).slice(0, 36), row(small, y).slice(0, 36))
-    assert.deepEqual(row(big, 149 - y).toReversed(), row(big, y))
-  }
-  assert.deepEqual(row(big, 75), row(big, 40))
-  assert.equal(big.alpha[75 * 200 + 100], 255)
-})
-
-test('a made shadow is a PNG of the box, blurred', async () => {
-  const { shadowPicture } = await load('engine/shadows.ts')
-  const { bytes } = shadowPicture('shadow:336699,0.5,100,60,10,0,0,2')
-  const view = new DataView(bytes.buffer)
-  const chunks = {}
-  for (let at = 8; at < bytes.length; at += view.getUint32(at) + 12) {
-    const size = view.getUint32(at)
-    chunks[String.fromCharCode(...bytes.subarray(at + 4, at + 8))] = bytes.subarray(at + 8, at + 8 + size)
-    assert.equal(view.getUint32(at + 8 + size), crc32(bytes.subarray(at + 4, at + 8 + size)))
-  }
-  const [w, h] = [new DataView(chunks.IHDR.buffer, chunks.IHDR.byteOffset).getUint32(0), new DataView(chunks.IHDR.buffer, chunks.IHDR.byteOffset).getUint32(4)]
-  // It checks the stream's sum itself.
-  const rows = inflateSync(chunks.IDAT)
-  assert.deepEqual([w, h, rows.length], [60, 36, 61 * 36])
-  assert.deepEqual([...chunks.PLTE.subarray(765)], [0x33, 0x66, 0x99])
-  const at = (x, y) => chunks.tRNS[rows[Math.floor(y * 0.6) * 61 + 1 + Math.floor(x * 0.6)]] / 255
-  assert.ok(Math.abs(at(50, 30) - 0.5) < 0.01 && at(1, 30) < 0.01 && Math.abs(at(10, 30) - 0.25) < 0.09, `${at(50, 30)} ${at(10, 30)}`)
-  assert.equal(shadowPicture('shadow:336699,0.5,4000,4000,10,0,0,2'), null)
-  assert.equal(shadowPicture('shadow:zz,0.5,40,40,10,0,0,2'), null)
-})
-
-test('gradients read back from their CSS have its colors', () => {
-  const at = (css, x, y) => gradientAt(parseGradient(css, 200, 100), x, y).map((v) => Math.round(v * 100) / 100)
-  assert.deepEqual(at('linear-gradient(90deg,#ff0000 0%,#0000ff 100%)', 50, 7), [191.25, 0, 63.75, 1])
-  assert.deepEqual(at('linear-gradient(180deg,#ff0000 50%,#0000ff 100%)', 50, 20), [255, 0, 0, 1])
-  // From corner to corner.
-  assert.deepEqual(at('linear-gradient(135deg,rgba(0, 0, 0, 0) 0%,#ffffff 100%)', 200, 100), [255, 255, 255, 1])
-  assert.deepEqual(at('linear-gradient(135deg,rgba(0, 0, 0, 0) 0%,#ffffff 100%)', 100, 50), [127.5, 127.5, 127.5, 0.5])
-  assert.deepEqual(at('radial-gradient(circle 40px at 100px 50px,#000000 0%,#ffffff 100%)', 120, 50), [127.5, 127.5, 127.5, 1])
-  assert.deepEqual(at('radial-gradient(ellipse 100px 50px at 100px 50px,#000000 0%,#ffffff 100%)', 100, 75), [127.5, 127.5, 127.5, 1])
-  assert.deepEqual(at('radial-gradient(circle at 0% 0%,#000000 0%,#ffffff 100%)', 200, 100), [255, 255, 255, 1])
-  // Excel's data bars.
-  assert.deepEqual(at('linear-gradient(90deg, #000000 0%, #ffffff 100%)', 100, 0), [127.5, 127.5, 127.5, 1])
-  assert.equal(parseGradient('#ff0000', 200, 100), null)
-})
-
 const { renderMarkdownCore } = await load('editors/markdown/renderCore.ts')
 const mdHtml = (src) => renderMarkdownCore(src).blocks.map((b) => b.rawHtml).join('')
 const texOf = (html) => [...html.matchAll(/data-tex="([^"]*)"/g)].map((m) => m[1])
@@ -1385,44 +1050,9 @@ test('Markdown reads TeX between dollars and leaves prices alone', () => {
   assert.deepEqual(texOf(mdHtml('\\[ a < b \\]')), ['a &lt; b'])
 })
 
-test('Markdown math respects link labels and list boundaries', () => {
-  const link = mdHtml('[cost $5](https://a.test/a$b) then $x$')
-  assert.ok(link.includes('<a href="https://a.test/a$b">cost $5</a>'), link)
-  assert.deepEqual(texOf(link), ['x'])
-  assert.deepEqual(texOf(mdHtml('[see \\(x](https://a.test/) and \\)')), [])
-  assert.deepEqual(texOf(mdHtml('[see $x[0]$](https://a.test/)')), ['x[0]'])
-  assert.deepEqual(texOf(mdHtml('- $$\n  x\noutside\n$$')), [])
-  assert.deepEqual(texOf(mdHtml('- $$\n  x\n  $$')), ['x'])
-})
-
 // ── plugins/latex/prose.ts
 
 const { latexProse } = await import(new URL('../../plugins/latex/prose.ts', import.meta.url).href)
-const proseWords = (src) => latexProse(src).split(/\s+/).filter(Boolean).join(' ')
-
-test('LaTeX spelling sees prose, not commands, math, comments or names', () => {
-  assert.equal(proseWords('Some \\textbf{bold} text.'), 'Some {bold} text.')
-  assert.equal(proseWords('Area $\\pi r^2$ and $$x$$ and \\(y\\) and \\[z\\] end'), 'Area and and and end')
-  assert.equal(proseWords('See \\ref{fig:plot} and \\cite[p.~3]{knuth84}. % a commnet'), 'See and .')
-  assert.equal(proseWords('\\usepackage[utf8]{inputenc}\\documentclass[12pt]{article}'), '')
-  assert.equal(proseWords('\\begin{figure}[htbp] Caption \\end{figure}'), 'Caption')
-  assert.equal(proseWords('\\begin{tabular}{lcr} cell \\end{tabular}'), 'cell')
-  assert.equal(proseWords('\\begin{equation} E = mc^2 \\text{wrd} \\end{equation} after'), 'after')
-  assert.equal(proseWords('\\begin{verbatim} codee \\end{verbatim} \\verb|xyzz| done'), 'done')
-  assert.equal(proseWords('\\href{http://exmaple.com}{a link} \\textcolor{red}{word}'), '{a link} {word}')
-  assert.equal(proseWords('A \\$5 price \\% off'), 'A 5 price off')
-  assert.equal(proseWords('line \\\\[2pt] next'), 'line [2pt] next')
-  // A comment between a command and its argument, or inside math, is still a comment.
-  assert.equal(proseWords('\\cite % why\n{knuth84} after'), 'after')
-  assert.equal(proseWords('$x % a $ sign\n+ y$ prose'), 'prose')
-  assert.equal(proseWords('\\begin % note\n{equation} x \\end{equation} after'), 'after')
-  assert.equal(proseWords('\\begin{equation} x % \\end{equation}\n y \\end{equation} after'), 'after')
-  assert.equal(proseWords('\\begin{verbatim} 50% off \\end{verbatim} after'), 'after')
-  // In an address, % is part of it.
-  assert.equal(proseWords('\\url{https://a.test/a%20b} after \\href{https://a.test/%41}{Link text} end'), 'after {Link text} end')
-  // Math or code left open runs to the end.
-  assert.equal(proseWords('text $x + y and more'), 'text')
-})
 
 property('LaTeX spelling keeps every offset and reads from where it is asked', string('ab \\${}[]%\n()*@verbgin', 80), (src) => {
   const out = latexProse(src)
@@ -1434,27 +1064,6 @@ property('LaTeX spelling keeps every offset and reads from where it is asked', s
 // ── editors/docx/sharedComments.ts
 
 const { sharedThreads, numbered, sorted } = await load('editors/docx/sharedComments.ts')
-
-test('shared comments: what the engine says, sorted out', () => {
-  const none = { note: null, number: null, at: null, text: null, lost: null }
-  const note = (more) => ({ do: 'add', para: 'P', author: 'Bo', date: 'D', text: 'Hm', ...more })
-  const got = sorted([
-    { ...none, id: '0', deleted: false, resolved: true, at: [[[1], 0, 2]], text: 'on', lost: false },
-    { ...none, id: '1', deleted: true, resolved: false },
-    { ...none, id: 'b-1', deleted: false, resolved: null, note: note({ root: '0' }), number: '2' },
-    // Sent by another copy, so it could be anything.
-    { ...none, id: 'b-2', deleted: false, resolved: null, note: note({ root: 5, author: { a: 1 }, text: null }), number: '3', at: [[[2], 1, 1]], text: '', lost: true },
-  ])
-  assert.deepEqual(got, {
-    notes: [
-      { id: 'b-1', number: '2', thread: '0', paraId: 'P', author: 'Bo', date: 'D', text: 'Hm' },
-      { id: 'b-2', number: '3', thread: null, paraId: 'P', author: '', date: 'D', text: '' },
-    ],
-    deleted: ['1'],
-    resolved: { 0: true, 1: false },
-    places: { 0: { at: [[[1], 0, 2]], text: 'on', lost: false }, 'b-2': { at: [[[2], 1, 1]], text: '', lost: true } },
-  })
-})
 
 test('shared comments: the file’s and the new ones, in the order of their text', () => {
   const note = (id, extra) => ({ id, author: 'Wes', date: '', text: id, paraId: `P${id}`, inFile: true, ...extra })

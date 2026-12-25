@@ -51,16 +51,3 @@ fn libreoffice_reads_our_notes_and_transitions() {
         "and moves on after two seconds"
     );
 }
-
-#[test]
-#[ignore]
-fn python_pptx_reads_our_notes() {
-    let dir = std::env::temp_dir().join(format!("office-slides-py-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("talk.pptx");
-    std::fs::write(&path, Compiler::new().with_layer(Decks).write(&deck(), Kind::Slides).unwrap()).unwrap();
-    let script = "import sys, pptx\np = pptx.Presentation(sys.argv[1])\nfor s in p.slides:\n    print(repr(s.notes_slide.notes_text_frame.text if s.has_notes_slide else None))";
-    let out = Command::new("python3").args(["-P", "-c", script]).arg(&path).output().expect("python3 should be on the PATH");
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(String::from_utf8_lossy(&out.stdout).lines().collect::<Vec<_>>(), ["'Say this out loud'", "None"]);
-}

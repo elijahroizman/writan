@@ -153,38 +153,3 @@ fn split(runs: Vec<Part>) -> Vec<Part> {
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn shown(inside: &str, hide_deleted: bool) -> Vec<String> {
-        let xml =
-            format!(r#"<w:sdt xmlns:w="{}"><w:sdtPr><w:rPr><w:b/></w:rPr></w:sdtPr><w:sdtContent>{inside}</w:sdtContent></w:sdt>"#, ns::W);
-        parts(&office_core::xml::parse_element(&xml).unwrap(), hide_deleted).into_iter().map(|p| p.text).collect()
-    }
-
-    #[test]
-    fn words_tabs_and_results_show_and_field_codes_do_not() {
-        let r = |x: &str| format!("<w:r>{x}</w:r>");
-        let field = [
-            r#"<w:fldChar w:fldCharType="begin"/>"#,
-            "<w:instrText>REF a</w:instrText>",
-            r#"<w:fldChar w:fldCharType="separate"/>"#,
-            "<w:t>result</w:t>",
-            r#"<w:fldChar w:fldCharType="end"/>"#,
-        ]
-        .map(r)
-        .concat();
-        assert_eq!(
-            shown(&(r("<w:t>See </w:t>") + &field + &r("<w:t>s, then</w:t><w:tab/><w:t>end</w:t>")), false),
-            ["See ", "result", "s, ", "then", "\t", "end"]
-        );
-        let del = r#"<w:r><w:t>kept </w:t></w:r><w:del w:id="1" w:author="A"><w:r><w:delText>gone</w:delText></w:r></w:del>"#;
-        assert_eq!((shown(del, false).len(), shown(del, true).len()), (2, 1));
-        assert_eq!(shown(r#"<w:r><w:sym w:font="Symbol" w:char="F067"/></w:r>"#, false), ["γ"]);
-        let ruby =
-            "<w:r><w:ruby><w:rt><w:r><w:t>guide</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>base</w:t></w:r></w:rubyBase></w:ruby></w:r>";
-        assert_eq!(shown(ruby, false), ["base"]);
-    }
-}

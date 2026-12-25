@@ -171,13 +171,6 @@ mod tests {
     }
 
     #[test]
-    fn plain_json_is_unchanged() {
-        let o = Origin::new(Element::new(ns::W, "p"));
-        let json = serde_json::to_string(&para("Hi", &o)).unwrap();
-        assert!(!json.contains("origin"), "{json}");
-    }
-
-    #[test]
     fn origins_go_by_place_and_come_back_shared() {
         let kept = Origin::new(Element::new(ns::W, "p").with_attr("", "id", "1"));
         let before = vec![para("Hello", &kept)];

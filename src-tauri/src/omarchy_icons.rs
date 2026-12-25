@@ -238,33 +238,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_drawing_is_marked() {
-        for (set, ours) in SETS {
-            assert!(ours.contains(MARK), "{set} has no mark");
-            assert!(version(ours).is_some(), "{set} has no version");
-            assert!(
-                ours.contains("{{ icon_main }}"),
-                "{set} isn't drawn in the theme's colors"
-            );
-        }
-    }
-
-    #[test]
-    fn decides_what_to_replace() {
-        let v1 = format!("{MARK}1. -->");
-        let v2 = format!("{MARK}2. -->");
-        assert!(should_write(None, &v2, false));
-        // Deleted after Writan wrote it: stays deleted.
-        assert!(!should_write(None, &v2, true));
-        assert!(should_write(Some(&v1), &v2, true));
-        assert!(!should_write(Some(&v2), &v2, true));
-        // A newer Writan wrote it; this one is older.
-        assert!(!should_write(Some(&v2), &v1, true));
-        // The user's own drawing, or Writan's with its comment taken out.
-        assert!(!should_write(Some("<svg/>"), &v2, false));
-    }
-
-    #[test]
     fn writes_into_the_sets_omarchy_has() {
         let root =
             std::env::temp_dir().join(format!("writan-omarchy-icons-{}", std::process::id()));

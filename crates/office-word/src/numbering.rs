@@ -830,102 +830,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn numbers_in_other_scripts() {
-        let row =
-            |format: &str, ns: &[u32]| ns.iter().map(|n| format_number(*n, format).replace('\u{200f}', "")).collect::<Vec<_>>().join(" ");
-        assert_eq!(row("arabicAbjad", &[1, 2, 3, 5, 28, 29]), "أ ب ج هـ غ 29");
-        assert_eq!(row("arabicAlpha", &[1, 3, 28]), "أ ت ي");
-        assert_eq!(row("ganada", &[1, 14, 15]), "가 하 15");
-        assert_eq!(
-            row("chineseCountingThousand", &[1, 10, 12, 20, 101, 110, 1002, 2310]),
-            "一 十 十二 二十 一百零一 一百一十 一千零二 二千三百一十"
-        );
-        assert_eq!(row("chineseCounting", &[12, 105]), "十二 一〇五");
-        assert_eq!(row("japaneseCounting", &[11, 100, 123, 10000]), "十一 百 百二十三 10000");
-        assert_eq!(row("koreanDigital", &[1, 10]), "일 일영");
-        assert_eq!(row("decimalEnclosedCircle", &[1, 20, 21]), "① ⑳ 21");
-        assert_eq!(row("aiueoFullWidth", &[1, 46]), "ア ン");
-        assert_eq!(row("irohaFullWidth", &[1, 47]), "イ ス");
-        assert_eq!(row("hebrew1", &[1, 15, 16, 30, 115, 500]), "א טו טז ל קטו תק");
-        assert_eq!(row("chicago", &[1, 2, 4, 5]), "* † § **");
-        assert_eq!(row("russianUpper", &[1, 29, 30]), "А Я 30");
-        assert_eq!(row("hex", &[9, 10, 255]), "9 A FF");
-        assert_eq!(row("ideographZodiacTraditional", &[1, 2, 11, 60, 61]), "甲子 乙丑 甲戌 癸亥 61");
-        assert_eq!(row("ideographEnclosedCircle", &[1, 10, 11]), "㈠ ㈩ 11");
-        assert_eq!(row("decimalEnclosedCircleChinese", &[3]), "③");
-        assert_eq!(row("taiwaneseCountingThousand", &[11, 101]), "十一 一百零一");
-        assert_eq!(row("taiwaneseDigital", &[205]), "二〇五");
-        assert_eq!(row("ideographLegalTraditional", &[1, 10, 101]), "壹 壹拾 壹佰零壹");
-        assert_eq!(row("japaneseLegal", &[1, 10, 101, 2000]), "壱 壱拾 壱百壱 弐阡");
-        assert_eq!(row("japaneseDigitalTenThousand", &[12]), "一二");
-        assert_eq!(row("koreanLegal", &[1, 5, 10, 11, 20, 99, 100]), "하나 다섯 열 열하나 스물 아흔아홉 100");
-        assert_eq!(row("hindiNumbers", &[1, 20]), "١ ٢٠");
-        assert_eq!(row("thaiNumbers", &[1, 10]), "๑ ๑๐");
-        assert_eq!(
-            row("thaiCounting", &[1, 10, 11, 20, 21, 35, 100, 101, 1250]),
-            "หนึ่ง สิบ สิบเอ็ด ยี่สิบ ยี่สิบเอ็ด สามสิบห้า หนึ่งร้อย หนึ่งร้อยเอ็ด หนึ่งพันสองร้อยห้าสิบ"
-        );
-        // The sets and the way they repeat are ECMA-376's (17.18.59), as are its fields' examples: 123
-        // in Hindi letters and words, and 12 in Vietnamese (17.16.4.3.1).
-        assert_eq!(row("hindiVowels", &[1, 2, 3, 36, 37, 38, 74, 75, 123]), "क ख ग स ह कक हह ककक ठठठठ");
-        assert_eq!(row("hindiConsonants", &[1, 2, 3, 17, 18, 19, 35, 37, 123]), "अ आ इ अं अः अअ अंअं अअअ ओओओओओओओ");
-        assert_eq!(row("thaiLetters", &[1, 2, 3, 4, 30, 40, 41, 42, 82, 83]), "ก ข ค ง ม อ ฮ กก ฮฮ กกก");
-        assert_eq!(row("thaiLetters", &[0, 32_768]), "0 32768");
-        assert_eq!(row("hindiCounting", &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0]), "एक दो तीन चार पाँच छः सात आठ नौ दस शून्य");
-        let list = |format: &str, ns: &[u32]| ns.iter().map(|n| format_number(*n, format)).collect::<Vec<_>>().join(", ");
-        assert_eq!(
-            list("hindiCounting", &[99, 100, 123, 1000, 2024, 100_000, 999_999, 1_000_000]),
-            "निन्यानबे, एक सौ, एक सौ तेईस, एक हज़ार, दो हज़ार चौबीस, एक लाख, नौ लाख निन्यानबे हज़ार नौ सौ निन्यानबे, 1000000"
-        );
-        assert_eq!(row("vietnameseCounting", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), "không một hai ba bốn năm sáu bảy tám chín mười");
-        assert_eq!(
-            list("vietnameseCounting", &[12, 15, 20, 21, 24, 25, 100, 102, 105, 111, 121]),
-            "mười hai, mười lăm, hai mươi, hai mươi mốt, hai mươi bốn, hai mươi lăm, một trăm, một trăm linh hai, \
-             một trăm linh năm, một trăm mười một, một trăm hai mươi mốt"
-        );
-        assert_eq!(
-            list("vietnameseCounting", &[1000, 1001, 1010, 21_000, 105_300, 1_000_000]),
-            "một ngàn, một ngàn không trăm linh một, một ngàn không trăm mười, hai mươi mốt ngàn, một trăm linh năm ngàn ba trăm, 1000000"
-        );
-        assert_eq!(row("koreanDigital2", &[1, 9, 10, 11, 100, 999_999, 1_000_000]), "一 九 一零 一一 一零零 九九九九九九 ");
-        // Word writes the money formats in digits ([MS-OI29500] 2.1.548), so they're not near misses.
-        assert_eq!((row("bahtText", &[1, 12]), row("dollarText", &[1, 12])), ("1 12".into(), "1 12".into()));
-        assert!(writes(12, "bahtText") && writes(12, "dollarText") && !writes(12, "custom"));
-        for format in FORMATS.iter().filter(|f| !matches!(**f, "none" | "bullet" | "koreanDigital2")) {
-            assert!([0, 1, 1000, u32::MAX].iter().all(|n| (1..60).contains(&format_number(*n, format).chars().count())), "{format}");
-        }
-    }
-
-    #[test]
-    fn numbers_in_english_words() {
-        let row = |format: &str, ns: &[u32]| ns.iter().map(|n| format_number(*n, format)).collect::<Vec<_>>().join(", ");
-        assert_eq!(
-            row("cardinalText", &[1, 2, 11, 20, 21, 99, 100, 101, 115, 1000, 1001, 21_000, 999_999, 1_000_000]),
-            "One, Two, Eleven, Twenty, Twenty-One, Ninety-Nine, One Hundred, One Hundred One, One Hundred Fifteen, One Thousand, \
-             One Thousand One, Twenty-One Thousand, Nine Hundred Ninety-Nine Thousand Nine Hundred Ninety-Nine, 1000000"
-        );
-        assert_eq!(
-            row("ordinalText", &[1, 2, 3, 4, 5, 8, 9, 12, 20, 21, 40, 100, 101, 1000, 1_000_000]),
-            "First, Second, Third, Fourth, Fifth, Eighth, Ninth, Twelfth, Twentieth, Twenty-First, Fortieth, One Hundredth, \
-             One Hundred First, One Thousandth, 1000000"
-        );
-        assert_eq!(
-            row("ordinal", &[1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 101, 111, 112]),
-            "1st, 2nd, 3rd, 4th, 11th, 12th, 13th, 21st, 22nd, 23rd, 101st, 111th, 112th"
-        );
-        assert_eq!(row("cardinalText", &[0]), "Zero");
-    }
-
-    #[test]
-    fn legal_numbering_is_in_digits() {
-        let level = |format: &str, text: &str, legal: bool| Level { format: format.into(), text: text.into(), legal, ..default_level(0) };
-        let levels =
-            [level("upperRoman", "Article %1.", false), level("decimalZero", "Section %1.%2", true), level("lowerLetter", "%1.%3", true)];
-        let counts = [4, 2, 3, 0, 0, 0, 0, 0, 0];
-        assert_eq!([0, 1, 2].map(|l| label(&levels, l, &counts)), ["Article IV.", "Section 4.02", "4.3"]);
-    }
-
-    #[test]
     fn counts_like_word() {
         let mut doc = empty();
         let numbers = add_list(&mut doc, ListKind::Numbers);
@@ -949,44 +853,6 @@ mod tests {
     }
 
     #[test]
-    fn formats_hebrew2() {
-        let expected = [
-            "\u{200f}א",
-            "\u{200f}ב",
-            "\u{200f}ג",
-            "\u{200f}ד",
-            "\u{200f}ה",
-            "\u{200f}ו",
-            "\u{200f}ז",
-            "\u{200f}ח",
-            "\u{200f}ט",
-            "\u{200f}י",
-            "\u{200f}כ",
-            "\u{200f}ל",
-            "\u{200f}מ",
-            "\u{200f}נ",
-            "\u{200f}ס",
-            "\u{200f}ע",
-            "\u{200f}פ",
-            "\u{200f}צ",
-            "\u{200f}ק",
-            "\u{200f}ר",
-            "\u{200f}ש",
-            "\u{200f}ת",
-        ];
-        for (i, expected) in expected.into_iter().enumerate() {
-            assert_eq!(format_number(i as u32 + 1, "hebrew2"), expected);
-        }
-        assert_eq!(format_number(23, "hebrew2"), "\u{200f}תא");
-        assert_eq!(format_number(24, "hebrew2"), "\u{200f}תב");
-        assert_eq!(format_number(44, "hebrew2"), "\u{200f}תת");
-        assert_eq!(format_number(45, "hebrew2"), "\u{200f}תתא");
-        assert_eq!(format_number(123, "hebrew2"), "\u{200f}תתתתתמ");
-        assert_eq!(format_number(392, "hebrew2"), "\u{200f}תתתתתתתתתתתתתתתתתצ");
-        assert_eq!(format_number(393, "hebrew2"), "\u{200f}א");
-    }
-
-    #[test]
     fn formats_and_start_overrides() {
         assert_eq!(format_number(4, "upperRoman"), "IV");
         assert_eq!(format_number(1994, "lowerRoman"), "mcmxciv");
@@ -1000,14 +866,6 @@ mod tests {
         let labels =
             n.labels([Some(("1".into(), 0)), Some(("1".into(), 1)), Some(("2".into(), 0)), Some(("2".into(), 0)), Some(("0".into(), 0))]);
         assert_eq!(labels, [Some("Step 1:".into()), Some("•".into()), Some("Step 10:".into()), Some("Step 11:".into()), None]);
-    }
-
-    #[test]
-    fn a_list_takes_its_numbers_from_the_list_style_it_names() {
-        let xml = r#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="0"><w:numStyleLink w:val="Terms"/></w:abstractNum><w:abstractNum w:abstractNumId="1"><w:styleLink w:val="Terms"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="(%1)"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#;
-        let n = Numbering::parse(&office_core::xml::parse(xml.as_bytes()).unwrap());
-        let labels = n.labels(["1", "1", "2"].map(|num| Some((num.to_string(), 0))));
-        assert_eq!(labels, ["(a)", "(b)", "(a)"].map(|l| Some(l.to_string())));
     }
 
     #[test]

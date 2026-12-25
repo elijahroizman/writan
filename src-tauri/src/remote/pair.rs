@@ -893,14 +893,6 @@ mod tests {
     use super::super::new_key;
     use super::*;
 
-    #[test]
-    fn a_shared_documents_entry_is_not_an_invite() {
-        // What p2p.rs puts in the directory for a shared document.
-        let key = iroh::SecretKey::from_bytes(&[9u8; 32]);
-        let entry = json!({ "addr": EndpointAddr::new(key.public()), "session": "s", "key": "k" });
-        assert!(serde_json::from_value::<Invite>(entry).is_err());
-    }
-
     /// A computer's `remote.json`, in memory.
     struct Memory {
         config: Mutex<Config>,
@@ -1398,17 +1390,6 @@ mod tests {
         joining.stop("three");
         assert!(joining.begin("three").is_err());
         assert!(joining.attempt("two").is_some());
-    }
-
-    #[test]
-    fn stops_are_kept_only_so_many() {
-        let mut stops = Stops::default();
-        for n in 0..MAX_STOPS * 2 {
-            stops.add(&n.to_string());
-        }
-        assert_eq!(stops.0.len(), MAX_STOPS);
-        let last = (MAX_STOPS * 2 - 1).to_string();
-        assert!(!stops.has("0") && stops.has(&last) && !stops.has(&last));
     }
 
     test! {

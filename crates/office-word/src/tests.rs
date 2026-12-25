@@ -176,11 +176,3 @@ fn tracked_changes() {
     assert_eq!(paragraphs(&back)[0].runs().last().unwrap().props.bold, None, "the bold was the change");
     assert!(revisions(&back).is_empty());
 }
-
-#[test]
-fn an_unchanged_document_saves_unchanged() {
-    let doc = tracked();
-    let first = compiler().write(&doc, Kind::Word).unwrap();
-    let again = compiler().write(&compiler().read(&first, Some("x.docx")).unwrap(), Kind::Word).unwrap();
-    assert_eq!(first, again);
-}

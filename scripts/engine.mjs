@@ -15,6 +15,9 @@
 // with (docs/internals/web.md). Its crypto library has C code, so that needs a C compiler that
 // targets WebAssembly: clang on Linux, or Homebrew's llvm on a Mac
 // (CC_wasm32_unknown_unknown=$(brew --prefix llvm)/bin/clang).
+//
+// --part=office or --part=word builds about half of the modules, so CI can build both halves at once
+// on two machines (.github/workflows/ci.yml).
 
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -25,6 +28,8 @@ import { EDITORS, engineId } from './engine-id.mjs'
 import { findExecutable, splitModule } from './wasm-tools.mjs'
 
 const script = fileURLToPath(import.meta.url)
+const part = process.argv.find((a) => a.startsWith('--part='))?.slice(7)
+if (part !== undefined && part !== 'office' && part !== 'word') throw new Error(`Unknown --part=${part}. Expected "office" or "word".`)
 const root = join(dirname(script), '..')
 const crates = join(root, 'crates')
 const env = { ...process.env, CARGO_TARGET_DIR: resolve(crates, process.env.CARGO_TARGET_DIR ?? 'target') }
@@ -357,7 +362,8 @@ if (staleOffice.length || staleWord.length) rmSync(idFile, { force: true })
 // in parallel in its own target dir.
 await Promise.all([
   (async () => {
-    await build(staleOffice, officeJobs)
+    if (part !== 'word') await build(staleOffice, officeJobs)
+    if (part === 'office') return
     await build(staleWord, wordJobs, wordArgs)
     await build(stalePdf, pdfJobs)
     await build(staleMath, mathJobs)

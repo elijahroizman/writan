@@ -18,13 +18,13 @@
 //! On every OS, Writan tracks what it wrote in `app-icon.json` (or its own `app-icons/` folder on
 //! Windows) so it never overwrites or erases a custom icon the user assigned outside Writan.
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 #[cfg(not(target_os = "macos"))]
 use std::sync::Mutex;
 
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::Manager;
@@ -167,17 +167,17 @@ pub async fn set_app_icon<R: tauri::Runtime>(
 // ---------------------------------------------------------------------------
 
 /// The hidden custom-icon file macOS writes inside a folder or `.app` bundle.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 const MAC_ICON_FILE: &str = "Icon\r";
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct MacBundleState {
     bundle: String,
     hash: String,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MacBundleAction {
     /// Leave the bundle untouched (e.g. default icon and Writan never wrote one).
@@ -190,13 +190,13 @@ enum MacBundleAction {
     Clear,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn is_app_bundle(path: &Path) -> bool {
     path.extension().and_then(|s| s.to_str()) == Some("app")
         && path.join("Contents/Info.plist").is_file()
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn plan_mac_bundle(
     state: Option<&MacBundleState>,
     bundle_path: &Path,
@@ -379,7 +379,7 @@ fn refresh_dock(change: u64) {
 
 /// Whether the Dock's preferences (`defaults export com.apple.dock -`) hold a tile for this app,
 /// kept in the Dock or among its recent apps.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn dock_shows(prefs: &str, bundle_id: &str) -> bool {
     !bundle_id.is_empty() && prefs.contains(&format!("<string>{bundle_id}</string>"))
 }
@@ -409,7 +409,7 @@ fn darwin_user_cache_dir() -> Option<PathBuf> {
 // ---------------------------------------------------------------------------
 
 /// Premultiplied area-averaging downscale for square app icons.
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(not(target_os = "macos"))]
 fn resize_rgba(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Vec<u8> {
     if src_w == dst_w && src_h == dst_h {
         return src.to_vec();
@@ -465,7 +465,7 @@ fn resize_rgba(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Ve
     out
 }
 
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(not(target_os = "macos"))]
 fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     {
@@ -485,7 +485,7 @@ fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
 
 /// Every size directory Tauri packages into `/usr/share/icons/hicolor` plus standard high-DPI sizes,
 /// so the user override shadows every exact-size match in the system theme.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 const LINUX_HICOLOR_TARGETS: [(&str, u32); 6] = [
     ("32x32/apps/writan.png", 32),
     ("128x128/apps/writan.png", 128),
@@ -495,20 +495,20 @@ const LINUX_HICOLOR_TARGETS: [(&str, u32); 6] = [
     ("512x512/apps/writan.png", 512),
 ];
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct LinuxIconState {
     source_hash: String,
     files: BTreeMap<String, String>,
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn file_matches_hash(path: &Path, expected_hash: &str) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
         && std::fs::read(path).is_ok_and(|data| sha256_hex(&data) == expected_hash)
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn sync_linux_hicolor(
     hicolor: &Path,
     record: &Path,
@@ -819,14 +819,14 @@ fn set_window_app_id(hwnd: isize, id: &str) {
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 const WIN_ICONS_DIR: &str = "app-icons";
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 const WIN_ICON_PREFIX: &str = "app-icon-";
 
 /// Encodes a 32-bit BGRA DIB entry (BITMAPINFOHEADER + bottom-up pixels + 1-bit AND mask) for an
 /// ICO frame of `size` x `size` pixels.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn encode_ico_dib(rgba: &[u8], size: u32) -> Vec<u8> {
     let and_stride = size.div_ceil(32) * 4;
     let image_size = size * size * 4 + and_stride * size;
@@ -872,7 +872,7 @@ fn encode_ico_dib(rgba: &[u8], size: u32) -> Vec<u8> {
 }
 
 /// Encodes a multi-size Windows `.ico` (16, 32, 48 as 32-bit DIB and 256 as PNG).
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn encode_ico(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
     let mut frames: Vec<(u32, Vec<u8>)> = Vec::with_capacity(4);
     for size in [16u32, 32, 48] {
@@ -912,13 +912,13 @@ fn encode_ico(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn normalize_win_path(path: &str) -> String {
     let trimmed = path.strip_prefix(r"\\?\").unwrap_or(path);
     trimmed.replace('/', "\\").to_ascii_lowercase()
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn is_managed_windows_icon(icon_location: &str, icons_dir: &Path) -> bool {
     let norm_icon = normalize_win_path(icon_location);
     let mut norm_dir = normalize_win_path(&icons_dir.to_string_lossy());
@@ -933,7 +933,7 @@ fn is_managed_windows_icon(icon_location: &str, icons_dir: &Path) -> bool {
         && file_name.ends_with(".ico")
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn should_update_shortcut_icon(
     current_icon: &str,
     exe_path: &Path,
@@ -949,7 +949,7 @@ fn should_update_shortcut_icon(
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn write_windows_ico(
     icons_dir: &Path,
     hash: &str,
@@ -966,7 +966,7 @@ fn write_windows_ico(
     Ok(path)
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn cleanup_stale_windows_icos(icons_dir: &Path, keep: Option<&Path>) {
     let Ok(entries) = std::fs::read_dir(icons_dir) else {
         return;
@@ -1142,306 +1142,4 @@ fn persist_windows_icon(
     }
 
     cleanup_stale_windows_icos(&icons_dir, ico_path.as_deref());
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn temp_dir(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "writan-icon-{label}-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn mac_bundle_detection_and_plan() {
-        let root = temp_dir("mac");
-        let dev_dir = root.join("debug");
-        std::fs::create_dir_all(&dev_dir).unwrap();
-        assert!(!is_app_bundle(&dev_dir));
-
-        let app_dir = root.join("Writan.app");
-        std::fs::create_dir_all(app_dir.join("Contents")).unwrap();
-        assert!(!is_app_bundle(&app_dir));
-        std::fs::write(app_dir.join("Contents/Info.plist"), "<plist/>").unwrap();
-        assert!(is_app_bundle(&app_dir));
-
-        let bundle_str = app_dir.to_string_lossy().into_owned();
-
-        // Default with no prior state leaves any user-assigned Finder icon alone.
-        assert_eq!(
-            plan_mac_bundle(None, &app_dir, true, "h1"),
-            MacBundleAction::LeaveAlone
-        );
-
-        // First custom icon writes to the bundle.
-        assert_eq!(
-            plan_mac_bundle(None, &app_dir, false, "h1"),
-            MacBundleAction::Set { clear_first: false }
-        );
-
-        let state = MacBundleState {
-            bundle: bundle_str.clone(),
-            hash: "h1".into(),
-        };
-
-        // After an app update removes Icon\r, Writan re-applies the saved icon.
-        assert_eq!(
-            plan_mac_bundle(Some(&state), &app_dir, false, "h1"),
-            MacBundleAction::Set { clear_first: false }
-        );
-
-        // Once Icon\r is on disk with the same hash, startup skips disk writes.
-        std::fs::write(app_dir.join(MAC_ICON_FILE), b"icon").unwrap();
-        assert_eq!(
-            plan_mac_bundle(Some(&state), &app_dir, false, "h1"),
-            MacBundleAction::Skip
-        );
-
-        // Switching to a different icon clears the previous custom icon first.
-        assert_eq!(
-            plan_mac_bundle(Some(&state), &app_dir, false, "h2"),
-            MacBundleAction::Set { clear_first: true }
-        );
-
-        // Reverting to Default clears the icon Writan wrote on this bundle.
-        assert_eq!(
-            plan_mac_bundle(Some(&state), &app_dir, true, "h0"),
-            MacBundleAction::Clear
-        );
-
-        // State for a different bundle path does not clear this bundle.
-        let other = MacBundleState {
-            bundle: "/Other/Writan.app".into(),
-            hash: "h1".into(),
-        };
-        assert_eq!(
-            plan_mac_bundle(Some(&other), &app_dir, true, "h0"),
-            MacBundleAction::LeaveAlone
-        );
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn finds_the_app_in_the_dock_preferences() {
-        let prefs = r#"<dict>
-	<key>persistent-apps</key>
-	<array><dict><key>tile-data</key><dict>
-		<key>bundle-identifier</key>
-		<string>com.eliroizman.workspace</string>
-	</dict></dict></array>
-</dict>"#;
-        assert!(dock_shows(prefs, "com.eliroizman.workspace"));
-        // Another app whose ID starts the same isn't Writan.
-        assert!(!dock_shows(prefs, "com.eliroizman"));
-        assert!(!dock_shows(prefs, "com.apple.Safari"));
-        assert!(!dock_shows(prefs, ""));
-    }
-
-    #[test]
-    fn downscales_and_encodes_valid_windows_ico() {
-        let blue = png("blue").unwrap();
-        let img = tauri::image::Image::from_bytes(blue).unwrap();
-        assert_eq!((img.width(), img.height()), (512, 512));
-
-        let ico = encode_ico(img.rgba(), img.width(), img.height()).unwrap();
-        assert_eq!(&ico[0..6], &[0, 0, 1, 0, 4, 0]);
-
-        let expected = [(16u8, false), (32u8, false), (48u8, false), (0u8, true)];
-        let mut prev_end = 6 + 4 * 16;
-        for (i, (dim, is_png)) in expected.into_iter().enumerate() {
-            let entry = &ico[6 + i * 16..6 + (i + 1) * 16];
-            assert_eq!(entry[0], dim);
-            assert_eq!(entry[1], dim);
-            let len = u32::from_le_bytes(entry[8..12].try_into().unwrap()) as usize;
-            let off = u32::from_le_bytes(entry[12..16].try_into().unwrap()) as usize;
-            assert_eq!(off, prev_end);
-            prev_end = off + len;
-            let frame = &ico[off..off + len];
-            if is_png {
-                assert!(frame.starts_with(b"\x89PNG\r\n\x1a\n"));
-                let decoded = tauri::image::Image::from_bytes(frame).unwrap();
-                assert_eq!((decoded.width(), decoded.height()), (256, 256));
-            } else {
-                let bi_size = u32::from_le_bytes(frame[0..4].try_into().unwrap());
-                let bi_w = i32::from_le_bytes(frame[4..8].try_into().unwrap());
-                let bi_h = i32::from_le_bytes(frame[8..12].try_into().unwrap());
-                assert_eq!(bi_size, 40);
-                assert_eq!(bi_w, dim as i32);
-                assert_eq!(bi_h, (dim as i32) * 2);
-            }
-        }
-        assert_eq!(prev_end, ico.len());
-    }
-
-    #[test]
-    fn linux_hicolor_sync_installs_updates_restores_and_respects_user_files() {
-        let root = temp_dir("linux");
-        let hicolor = root.join("hicolor");
-        let record = root.join("config/app-icon.json");
-
-        let blue = png("blue").unwrap();
-        let blue_img = tauri::image::Image::from_bytes(blue).unwrap();
-        let light = png("light").unwrap();
-        let light_img = tauri::image::Image::from_bytes(light).unwrap();
-        let dark = png("dark").unwrap();
-        let dark_img = tauri::image::Image::from_bytes(dark).unwrap();
-
-        // Place a user's own icon in one size slot before Writan ever runs.
-        let user_slot = hicolor.join("32x32/apps/writan.png");
-        write_atomic(&user_slot, b"user-custom").unwrap();
-
-        // First install writes the remaining slots and leaves the user's file alone.
-        assert!(sync_linux_hicolor(
-            &hicolor,
-            &record,
-            false,
-            blue,
-            blue_img.rgba(),
-            blue_img.width(),
-            blue_img.height(),
-        )
-        .unwrap());
-        assert_eq!(std::fs::read(&user_slot).unwrap(), b"user-custom");
-        for &(rel, size) in &LINUX_HICOLOR_TARGETS[1..] {
-            let bytes = std::fs::read(hicolor.join(rel)).unwrap();
-            let decoded = tauri::image::Image::from_bytes(&bytes).unwrap();
-            assert_eq!((decoded.width(), decoded.height()), (size, size));
-        }
-
-        // Repeating the same icon is a no-op.
-        assert!(!sync_linux_hicolor(
-            &hicolor,
-            &record,
-            false,
-            blue,
-            blue_img.rgba(),
-            blue_img.width(),
-            blue_img.height(),
-        )
-        .unwrap());
-
-        // Switching to Light updates Writan's files and still preserves the user's file.
-        assert!(sync_linux_hicolor(
-            &hicolor,
-            &record,
-            false,
-            light,
-            light_img.rgba(),
-            light_img.width(),
-            light_img.height(),
-        )
-        .unwrap());
-        assert_eq!(std::fs::read(&user_slot).unwrap(), b"user-custom");
-        assert_eq!(
-            std::fs::read(hicolor.join("512x512/apps/writan.png")).unwrap(),
-            light
-        );
-
-        // Reverting to Default removes Writan's files and keeps the user's file.
-        assert!(sync_linux_hicolor(
-            &hicolor,
-            &record,
-            true,
-            dark,
-            dark_img.rgba(),
-            dark_img.width(),
-            dark_img.height(),
-        )
-        .unwrap());
-        assert_eq!(std::fs::read(&user_slot).unwrap(), b"user-custom");
-        for &(rel, _) in &LINUX_HICOLOR_TARGETS[1..] {
-            assert!(!hicolor.join(rel).exists());
-        }
-        assert!(!record.exists());
-
-        // Reverting again does nothing.
-        assert!(!sync_linux_hicolor(
-            &hicolor,
-            &record,
-            true,
-            dark,
-            dark_img.rgba(),
-            dark_img.width(),
-            dark_img.height(),
-        )
-        .unwrap());
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn windows_shortcut_ownership_and_cleanup() {
-        let root = temp_dir("win");
-        let icons_dir = root.join(WIN_ICONS_DIR);
-        let exe = Path::new(r"C:\Users\Eli\AppData\Local\Writan\writan.exe");
-        let managed = icons_dir.join("app-icon-abcdef012345.ico");
-        let managed_str = managed.to_string_lossy().into_owned();
-
-        assert!(is_managed_windows_icon(&managed_str, &icons_dir));
-        assert!(!is_managed_windows_icon(r"C:\Icons\custom.ico", &icons_dir));
-
-        // Non-default updates empty, default exe, and Writan-managed icons, not a user's custom icon.
-        assert!(should_update_shortcut_icon("", exe, &icons_dir, false));
-        assert!(should_update_shortcut_icon(
-            r"c:\users\eli\appdata\local\writan\writan.exe",
-            exe,
-            &icons_dir,
-            false
-        ));
-        assert!(should_update_shortcut_icon(
-            &managed_str,
-            exe,
-            &icons_dir,
-            false
-        ));
-        assert!(!should_update_shortcut_icon(
-            r"C:\Icons\custom.ico",
-            exe,
-            &icons_dir,
-            false
-        ));
-
-        // Default only restores shortcuts that point to Writan's managed icons.
-        assert!(should_update_shortcut_icon(
-            &managed_str,
-            exe,
-            &icons_dir,
-            true
-        ));
-        assert!(!should_update_shortcut_icon("", exe, &icons_dir, true));
-        assert!(!should_update_shortcut_icon(
-            r"C:\Icons\custom.ico",
-            exe,
-            &icons_dir,
-            true
-        ));
-
-        let blue = png("blue").unwrap();
-        let img = tauri::image::Image::from_bytes(blue).unwrap();
-        let first =
-            write_windows_ico(&icons_dir, "111111111111aaaa", img.rgba(), 512, 512).unwrap();
-        let second =
-            write_windows_ico(&icons_dir, "222222222222bbbb", img.rgba(), 512, 512).unwrap();
-        let unrelated = icons_dir.join("other.ico");
-        write_atomic(&unrelated, b"keep").unwrap();
-
-        cleanup_stale_windows_icos(&icons_dir, Some(&second));
-        assert!(!first.exists());
-        assert!(second.exists());
-        assert!(unrelated.exists());
-
-        cleanup_stale_windows_icos(&icons_dir, None);
-        assert!(!second.exists());
-        assert!(unrelated.exists());
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
 }

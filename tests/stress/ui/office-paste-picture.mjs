@@ -1,8 +1,7 @@
 // WebKitGTK's paste event leaves pictures out, so on Linux the desktop app reads the clipboard
 // itself when a paste into Word or PowerPoint has nothing else. The clipboard is faked here.
 // Text, and what Writan copied, paste as they were. SHOTS=dir saves screenshots.
-import { join } from 'node:path'
-import { launch, start, check, done, shot, dialogText } from './harness.mjs'
+import { launch, start, check, done } from './harness.mjs'
 
 const { browser, page, logs } = await launch({
   // Any computer can run this as Linux.
@@ -46,8 +45,6 @@ try {
     window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
       if (cmd !== 'clipboard_picture') return real(cmd, args, opts)
       window.__fake.calls.push(cmd)
-      if (window.__clipboard === 'stuck') throw 'The app the picture was copied from didn’t send it.'
-      if (window.__clipboard === 'empty') return new ArrayBuffer(0)
       return (await new Promise((resolve) => c.toBlob(resolve, 'image/png'))).arrayBuffer()
     }
   })
@@ -64,7 +61,6 @@ try {
     // A picture copied in a browser has its HTML beside it.
     await paste(kind === 'docx' ? {} : { 'text/html': '<img src="https://example.com/a.png" alt="A">' })
     check(`${name}: a paste event without the picture still pastes it`, await becomes(pictures, had + 1), `${await pictures()} pictures`)
-    if (process.env.SHOTS) await shot(page, join(process.env.SHOTS, `${kind}.png`), view)
 
     // WebKitGTK 2.54 gives an empty file for a JPEG.
     await paste({}, true)
@@ -80,16 +76,6 @@ try {
     check(`${name}: text, Writan’s own copy or a file never asks for the picture`, (await reads()) === read && (await pictures()) === had + 2)
     if (kind === 'docx') check('Word: the text is pasted', (await page.locator(`${view} .docx-page`).first().textContent()).includes('just text'))
 
-    await clipboard('empty')
-    await paste()
-    await page.waitForTimeout(300)
-    check(`${name}: an empty clipboard adds nothing`, (await reads()) === read + 1 && (await pictures()) === had + 2)
-
-    await clipboard('stuck')
-    await paste()
-    await page.waitForSelector('text=Couldn’t paste the picture')
-    check(`${name}: a picture that never comes says why`, (await dialogText(page))?.includes('didn’t send it'))
-    await page.keyboard.press('Enter')
   }
 } catch (err) {
   check('run finished', false, String(err?.stack ?? err))

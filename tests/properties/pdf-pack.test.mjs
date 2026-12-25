@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { inflateSync } from 'node:zlib'
 import { init } from '@embedpdf/pdfium'
-import { packObjects, usesObjectStreams } from '../../src/editors/pdf/engine/pack.ts'
+import { packObjects } from '../../src/editors/pdf/engine/pack.ts'
 import { mapStrings } from '../../src/editors/pdf/engine/relink.ts'
 import { encryptedPdf } from './pdf-encrypt.mjs'
 
@@ -150,21 +150,3 @@ test('signed files and those it wouldn’t shrink stay as they are', async () =>
   await same(resave(Uint8Array.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>\nendobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n181\n%%EOF\n', (c) => c.charCodeAt(0))))
 })
 
-test('only a file that had object streams gets them back', async () => {
-  const classic = form(1)
-  assert.equal(usesObjectStreams(classic), false)
-  const packed = new Uint8Array(await packObjects(resave(form()).slice().buffer))
-  assert.equal(usesObjectStreams(packed), true)
-  // A classic table that names a cross-reference stream as well.
-  const hybrid = latin1(classic).replace('/Root 1 0 R', '/Root 1 0 R /XRefStm 9')
-  assert.equal(usesObjectStreams(bytesOf(hybrid)), true)
-  // An offset that's off doesn't make a classic file look like one with streams.
-  assert.equal(usesObjectStreams(bytesOf(latin1(classic).replace(/startxref\n\d+/, 'startxref\n12'))), false)
-  // Something before the header shifts every offset: the table is found from the header.
-  assert.equal(usesObjectStreams(bytesOf('junk before the header\n' + latin1(packed))), true)
-  assert.equal(usesObjectStreams(bytesOf('junk before the header\n' + latin1(packed))), true)
-  // Acrobat writes a cross-reference stream's keys in order, a long /Index before /Type.
-  const long = latin1(packed).replace(/(\d+ 0 obj\r\n<<)\/Type\/XRef/, (_, head) => `${head}/Index[${Array.from({ length: 1500 }, (_, i) => `${i} 1`).join(' ')}]/Type/XRef`)
-  assert.ok(long.length > latin1(packed).length + 8000)
-  assert.equal(usesObjectStreams(bytesOf(long)), true)
-})

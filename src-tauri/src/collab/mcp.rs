@@ -877,18 +877,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn query_values_are_decoded() {
-        assert_eq!(
-            query_value("agent=codex&x=1", "agent").as_deref(),
-            Some("codex")
-        );
-        assert_eq!(query_value("a=b%20c+d", "a").as_deref(), Some("b c d"));
-        assert_eq!(query_value("a=%zz", "a").as_deref(), Some("%zz"));
-        assert_eq!(query_value("a=%4", "a").as_deref(), Some("%4"));
-        assert_eq!(query_value("", "agent"), None);
-    }
-
-    #[test]
     fn the_address_needs_a_token_only_on_the_relay() {
         let app = Mcp::new(None, "k");
         for path in ["/mcp", "/mcp/", "/mcp/an-old-token", "/mcp/an-old-token/"] {

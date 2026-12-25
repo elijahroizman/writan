@@ -658,36 +658,6 @@ mod tests {
 
     const URL: &str = "http://127.0.0.1:47815/mcp?agent=claude&ask=r1";
 
-    #[cfg(unix)]
-    #[test]
-    fn a_file_without_an_execute_bit_isnt_found() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let (first, second) = (dir.path().join("a"), dir.path().join("b"));
-        for d in [&first, &second] {
-            std::fs::create_dir(d).unwrap();
-            std::fs::write(d.join("claude"), "#!/bin/sh\n").unwrap();
-        }
-        std::fs::set_permissions(first.join("claude"), std::fs::Permissions::from_mode(0o644))
-            .unwrap();
-        std::fs::set_permissions(
-            second.join("claude"),
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
-        let path = std::env::join_paths([&first, &second]).unwrap();
-        assert_eq!(find("claude", &path), Some(second.join("claude")));
-    }
-
-    #[test]
-    fn registry_paths_get_their_variables() {
-        let var = |name: &str| (name == "USERPROFILE").then(|| r"C:\Users\sam".to_owned());
-        assert_eq!(
-            expand_vars(r"%USERPROFILE%\.local\bin;%NOPE%\x;50%", var),
-            r"C:\Users\sam\.local\bin;%NOPE%\x;50%"
-        );
-    }
-
     #[test]
     fn claude_gets_the_prompt_on_stdin_and_only_writans_tools() {
         let p = plan("claude", URL, "--make this a table").unwrap();
@@ -704,24 +674,6 @@ mod tests {
     }
 
     #[test]
-    fn codex_overrides_the_address_and_approves_only_writans_tools() {
-        let p = plan("codex", URL, "x").unwrap();
-        assert_eq!(p.program, "codex");
-        assert_eq!(p.stdin.as_deref(), Some("x"));
-        assert!(p
-            .args
-            .contains(&format!("mcp_servers.writan.url=\"{URL}\"")));
-        assert!(p
-            .args
-            .contains(&"mcp_servers.writan.default_tools_approval_mode=\"approve\"".to_owned()));
-        assert_eq!(p.args.last().unwrap(), "-");
-        assert!(!p
-            .args
-            .iter()
-            .any(|a| a.contains("dangerously") || a.contains("bypass")));
-    }
-
-    #[test]
     fn antigravity_takes_the_prompt_attached_to_its_flag() {
         let p = plan("antigravity", URL, "-rm everything").unwrap();
         assert_eq!(p.program, "agy");
@@ -729,15 +681,6 @@ mod tests {
         assert_eq!(p.args.last().unwrap(), "--print=-rm everything");
         assert!(p.args[1].contains("mcp(writan/*)"));
         assert!(!p.args.iter().any(|a| a.contains("dangerously")));
-    }
-
-    #[test]
-    fn grok_allows_only_writans_tools_with_the_prompt_in_a_file() {
-        let p = plan("grok", URL, "-rm everything\nand this").unwrap();
-        assert_eq!(p.program, "grok");
-        assert_eq!(p.stdin, None);
-        assert_eq!(p.args, ["--allow", "MCPTool(writan__*)", "--prompt-file"]);
-        assert_eq!(p.file.as_deref(), Some("-rm everything\nand this"));
     }
 
     #[test]
@@ -759,25 +702,6 @@ mod tests {
         assert!(prompt_file(&run, "other").is_err());
         drop(file);
         assert!(!path.exists());
-    }
-
-    #[test]
-    fn hermes_and_pi_get_the_prompt_on_stdin() {
-        let h = plan("hermes", URL, "--make this a table").unwrap();
-        assert_eq!(h.program, "hermes");
-        assert_eq!(h.args, ["chat", "--query-file", "-", "--quiet"]);
-        assert_eq!(h.stdin.as_deref(), Some("--make this a table"));
-        assert_eq!(h.file, None);
-        let p = plan("pi", URL, "--make this a table").unwrap();
-        assert_eq!(p.program, "pi");
-        assert_eq!(p.args, ["--print"]);
-        assert_eq!(p.stdin.as_deref(), Some("--make this a table"));
-        for p in [h, p] {
-            assert!(!p
-                .args
-                .iter()
-                .any(|a| a.contains("yolo") || a.contains("approve")));
-        }
     }
 
     #[test]

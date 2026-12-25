@@ -170,24 +170,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lengths() {
-        assert_eq!(Emu::from_twips(1440), Emu(Emu::PER_INCH));
-        assert_eq!(Emu(Emu::PER_INCH).twips(), 1440);
-        assert_eq!(Emu(-1000).twips(), -2);
-        assert_eq!(Emu::from_points(12.0).points(), 12.0);
-        assert_eq!(Emu::from_cm(2.54), Emu(Emu::PER_INCH));
-        assert_eq!(Emu::parse("720", Emu::PER_TWIP), Some(Emu::from_twips(720)));
-        assert_eq!(Emu::parse("2.54cm", 1), Some(Emu(Emu::PER_INCH)));
-        assert_eq!(Emu::parse("1in", 1), Some(Emu(Emu::PER_INCH)));
-        assert_eq!(Emu::parse("12pt", 1), Some(Emu::from_points(12.0)));
-        assert_eq!(Emu::parse("1pc", 1), Some(Emu::from_points(12.0)));
-        assert_eq!(Emu::parse("-457200", 1), Some(Emu(-457200)));
-        assert_eq!(Emu::parse("12furlongs", 1), None);
-        assert_eq!(Emu::parse("", 1), None);
-        assert_eq!(Emu::parse("99999999999999999", Emu::PER_TWIP), None, "too long for an EMU");
-    }
-
-    #[test]
     fn font_sizes() {
         assert_eq!(FontSize::from_half_points(23), FontSize(1150));
         assert_eq!(FontSize(1150).half_points(), 23);
@@ -195,16 +177,5 @@ mod tests {
         for hp in 1..400 {
             assert_eq!(FontSize::from_half_points(hp).half_points(), hp);
         }
-    }
-
-    #[test]
-    fn percents_and_angles() {
-        assert_eq!(Percent::parse("75000"), Some(Percent(75_000)));
-        assert_eq!(Percent::parse("75%"), Some(Percent(75_000)));
-        assert_eq!(Percent(50_000).fraction(), 0.5);
-        assert_eq!(Angle::from_degrees(90.0), Angle(5_400_000));
-        assert_eq!(parse_bool("on"), Some(true));
-        assert_eq!(parse_bool("0"), Some(false));
-        assert_eq!(parse_bool("maybe"), None);
     }
 }

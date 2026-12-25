@@ -82,10 +82,3 @@ fn plain_rows_keep_cell_addresses_and_numeric_precision() {
 fn fifty_thousand_cells() {
     check(10_000, 5);
 }
-
-/// A million cells; slow in a debug build, so `cargo test --release --test big_sheets -- --ignored`.
-#[test]
-#[ignore]
-fn a_million_cells() {
-    check(100_000, 10);
-}

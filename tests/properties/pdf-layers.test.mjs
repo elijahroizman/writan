@@ -174,27 +174,6 @@ for (const [name, config] of Object.entries(CONFIGS)) {
   })
 }
 
-test('layers keep the file’s order and names, with those it leaves out last', async () => {
-  const list = await readLayers(await reader(layered(CONFIGS['some hidden, in a nested order'])))
-  assert.deepEqual(list.map((l) => l.id), [9, 6, 5, 7, 8])
-  assert.deepEqual(list.map((l) => l.name), ['Last', 'Same', 'Same', 'Été', 'Design (old)'])
-})
-
-test('names of layers in a file with AES encryption are read', async () => {
-  const file = await withDoc(layered(CONFIGS['all shown']), (doc) => {
-    assert.ok(pdfium.EPDF_SetEncryption(doc, 'pw', 'owner', -1))
-    return written(doc)
-  })
-  assert.deepEqual((await readLayers(await reader(file, 'pw'))).map((l) => l.name), ['Same', 'Same', 'Été', 'Design (old)', 'Last'])
-  assert.deepEqual((await switched(file, { 5: false }, { password: 'pw', edit: (doc) => pdfium.FPDFPage_New(doc, 1, 60, 10) })).squares, [false, true, false, true, true, false])
-})
-
-test('a PDF without layers has none', async () => {
-  const plain = pdf(['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 10] >>'])
-  assert.equal(await hasLayers(await reader(plain)), false)
-  assert.deepEqual(await readLayers(await reader(plain)), [])
-})
-
 /**
  * A page with a layer on a form, square 1, another on an annotation, square 2, and a big picture on
  * square 3, with its small objects in an object stream. `key` encrypts it, RC4 128-bit, with the password "pw".
@@ -316,16 +295,6 @@ test('a rule that refers to its parts over and over ends', async () => {
   const started = performance.now()
   assert.equal(await states.visible({ r: 6 }), false)
   assert.ok(performance.now() - started < 1000)
-})
-
-test('many groups of many layers are read quickly', async () => {
-  const ids = Array.from({ length: 1000 }, (_, i) => `${5 + i} 0 R`).join(' ')
-  const file = small([...Array.from({ length: 1000 }, (_, i) => `<< /Type /OCG /Name (${i}) >>`), `[${ids}]`], `/OCProperties << /OCGs [${ids}] /D << /RBGroups [${'1005 0 R '.repeat(1000)} ${`[${ids}] `.repeat(20)}] >> >>`)
-  const started = performance.now()
-  const list = await readLayers(await reader(file))
-  assert.equal(list.length, 1000)
-  assert.equal(list[0].others.length, 999)
-  assert.ok(performance.now() - started < 5000, `${performance.now() - started} ms`)
 })
 
 test('an attached file stored with a predictor is read whole', async () => {

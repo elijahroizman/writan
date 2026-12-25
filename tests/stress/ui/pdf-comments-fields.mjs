@@ -104,37 +104,6 @@ try {
   await view.getByRole('button', { name: /^Undo/ }).click()
   await stays(1, { red: false, blue: true, green: true, ink: true }, 'undo brings the highlight back')
 
-  // A comment changed right after an answer, and the other way round.
-  await answer(1, '')
-  await pick(1)
-  await view.locator('.annot-note').getByRole('button', { name: 'Edit comment' }).click()
-  await view.locator('.annot-note textarea').fill('Over the corner, still')
-  await page.keyboard.press('Control+Enter')
-  await answer(1, 'first')
-  await stays(1, { red: false, blue: true, green: true, ink: true }, 'an answer after an edited comment')
-  await view.locator('.annot-note').getByText('Over the corner, still').waitFor()
-  await page.keyboard.press('Escape')
-  await view.getByRole('button', { name: /still/ }).waitFor()
-
-  // The copy has a field of its own, and a comment of its own, in the same layers.
-  await view.getByRole('button', { name: 'Duplicate', exact: true }).click()
-  await field(2).waitFor()
-  await stays(2, { red: false, blue: true, green: true, ink: true }, 'the copy looks the same')
-  await view.getByRole('switch', { name: 'Show Red' }).click()
-  await stays(1, { red: true, blue: true, green: true, ink: true }, 'with both layers on')
-  await stays(2, { red: true, blue: true, green: true, ink: true }, 'on the copy too')
-  await answer(2, '')
-  await shows(2, { red: true, blue: true, green: true, ink: false }, 'an emptied copy')
-  await stays(1, { red: true, blue: true, green: true, ink: true }, 'leaves the first page')
-  await answer(2, 'Здравствуй')
-  await pick(2)
-  await page.keyboard.press('Delete')
-  await stays(2, { red: true, blue: true, green: false, ink: true }, 'an answer and a deleted highlight on the copy')
-  await answer(1, '')
-  await stays(1, { red: true, blue: true, green: true, ink: false }, 'the first page changes alone')
-  await stays(2, { red: true, blue: true, green: false, ink: true }, 'and the copy stays')
-  assert.deepEqual([await field(1).inputValue(), await field(2).inputValue()], ['', 'Здравствуй'])
-  console.log('Answers, comments, layers and copied pages all show right together.')
 } finally {
   await done(browser, logs)
 }

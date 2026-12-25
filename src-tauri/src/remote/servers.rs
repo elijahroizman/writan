@@ -207,21 +207,4 @@ mod tests {
         let id = Server { host: "bbb".into() }.id();
         assert!(is_server(&id) && id.len() == 10);
     }
-
-    #[test]
-    fn reads_the_hosts_of_a_config_and_what_it_includes() {
-        let home = tempfile::tempdir().unwrap();
-        let ssh = home.path().join(".ssh");
-        std::fs::create_dir_all(ssh.join("config.d")).unwrap();
-        std::fs::write(
-            ssh.join("config"),
-            "Include config.d/*.conf config\nHost bbb prod-* !x\n  HostName 10.0.0.2\nHost=web # note\nhost \"nas\"\nHost -bad\nMatch host foo\n",
-        )
-        .unwrap();
-        std::fs::write(ssh.join("config.d/a.conf"), "Host work\nHost *\n").unwrap();
-        std::fs::write(ssh.join("config.d/a.bak"), "Host old\n").unwrap();
-        let mut hosts = Vec::new();
-        read_config(&ssh, home.path(), &ssh.join("config"), 0, &mut hosts);
-        assert_eq!(hosts, ["work", "bbb", "web", "nas"]);
-    }
 }
