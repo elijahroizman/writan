@@ -7,7 +7,10 @@ export function bytesToBase64(bytes: Uint8Array) {
 
 /** Base64 text as bytes. */
 export function base64ToBytes(text: string) {
-  return Uint8Array.from(atob(text), (c) => c.charCodeAt(0))
+  const s = atob(text)
+  const out = new Uint8Array(s.length)
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i)
+  return out
 }
 
 /** Bytes as base64url with no padding, for tokens and ids in addresses. */

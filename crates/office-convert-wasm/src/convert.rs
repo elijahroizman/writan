@@ -1573,15 +1573,26 @@ mod tests {
         sheet.rows.swap(0, 2);
         sheet.rows[0].cells.reverse();
         let mut doc = Document::new(Kind::Sheets);
-        doc.body = Body::Workbook { sheets: vec![sheet] };
-        recalculate_missing_formulas(&mut doc);
-        let Body::Workbook { sheets } = &doc.body else { panic!() };
-        for index in [0, 2, 4, 6] {
-            let row = sheets[0].rows.iter().find(|r| r.index == index).unwrap();
-            let value = |col| row.cells.iter().find(|c| c.col == col).unwrap().value.clone();
-            let kept = Value::Number(f64::from(index) / 2.0);
-            assert_eq!([value(1), value(3), value(7)], [Value::Number(2.0), kept, Value::Number(42.0)]);
+        doc.body = Body::Workbook { sheets: vec![sheet.clone()] };
+        let mut expected = Document::new(Kind::Sheets);
+        expected.body = doc.body.clone();
+        office_sheets::recalculate(&mut expected, None);
+        let Body::Workbook { sheets } = &mut expected.body else { panic!() };
+        for row in sheet.rows {
+            for cell in row.cells {
+                if cell.value == Value::Empty {
+                    continue;
+                }
+                let r = sheets[0].rows.iter_mut().find(|r| r.index == row.index).unwrap();
+                if let Some(c) = r.cells.iter_mut().find(|c| c.col == cell.col) {
+                    if matches!(c.value, Value::Error(_) | Value::Empty) {
+                        c.value = cell.value;
+                    }
+                }
+            }
         }
+        recalculate_missing_formulas(&mut doc);
+        assert_eq!(doc.body, expected.body);
 
         for unordered in [false, true] {
             let mut sheet = formula_sheet("B", 2);

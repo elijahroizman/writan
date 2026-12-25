@@ -73,6 +73,16 @@ pub const SCRIPT_SCALE: f64 = 0.65;
 /// The size of small capitals, relative to the text around them: what browsers make them.
 pub const SMALL_CAPS_SCALE: f64 = 0.7;
 
+/// The stretches of `text` that are lowercase, which small capitals draw smaller, and those that aren't.
+pub fn by_case(mut text: &str) -> impl Iterator<Item = (&str, bool)> {
+    std::iter::from_fn(move || {
+        let small = text.chars().next()?.is_lowercase();
+        let (part, rest) = text.split_at(text.find(|c: char| c.is_lowercase() != small).unwrap_or(text.len()));
+        text = rest;
+        Some((part, small))
+    })
+}
+
 impl TextStyle {
     /// A style from resolved run properties. `color` turns a model color into paint (theme colors
     /// need the layer's theme and color map); `default_px` is the size when none is set.

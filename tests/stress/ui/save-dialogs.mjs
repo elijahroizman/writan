@@ -9,7 +9,7 @@ const menu = (id) => page.evaluate((id) => window.__fake.emit('menu', id), id)
 const dialogs = () => page.evaluate(() => window.__fake.saveDialogs)
 const savePath = (path) => page.evaluate((p) => (window.__fake.savePath = p), path)
 /** Runs a menu command and waits for the save dialog it opens. */
-const suggested = async (command) => {
+const openSaveDialog = async (command) => {
   const before = (await dialogs()).length
   await menu(command)
   await page.waitForFunction((n) => window.__fake.saveDialogs.length > n, before, { timeout: 20000 }).catch(() => {})
@@ -22,8 +22,8 @@ await open(page, docx)
 await page.locator('.docx-page').first().waitFor()
 await page.waitForTimeout(500)
 
-await suggested('save-as')
-await suggested('export-pdf')
+await openSaveDialog('save-as')
+await openSaveDialog('export-pdf')
 let open_ = await tabs(page)
 check('cancelling the export leaves no tab', open_.length === 1, JSON.stringify(open_))
 
