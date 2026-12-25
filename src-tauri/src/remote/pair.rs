@@ -794,9 +794,9 @@ async fn ask(
                     return Err(UNEXPECTED.to_owned());
                 }
             }
-            write_json(&mut send, &Agreed { agree: true })
-                .await
-                .map_err(hung_up)?;
+            // If the other one said no and hung up just before, this can't be sent, but the answer
+            // is here and says why.
+            let _ = write_json(&mut send, &Agreed { agree: true }).await;
             answer.await?
         };
         if !answer.ok {
@@ -1422,6 +1422,50 @@ mod tests {
             a_moment().await;
             there.agree();
             assert_eq!(there.end().await, Err(NOT_ALLOWED.into()));
+        }
+    }
+
+    test! {
+        /// A refusal that got here just before this person's yes, from a computer that then hung up.
+        /// The yes can't be sent any more, and the person still hears why.
+        a_yes_too_late_to_send_still_hears_the_refusal, {
+            // Whether the yes or the refusal is looked at first is random, so a few times.
+            for _ in 0..8 {
+                let endpoint = listening(&[ALPN]).await;
+                let invite = Invite { addr: endpoint.addr(), key: "key".into(), pair: true };
+                let (hung_up, gone) = std::sync::mpsc::channel();
+                tokio::spawn(async move {
+                    let conn = endpoint.accept().await.unwrap().await.unwrap();
+                    let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+                    let _: Hello = read_json(&mut recv, 16 << 10).await.unwrap();
+                    let (them, me) = (conn.remote_id(), endpoint.id());
+                    let side = HostSide::new(them.as_bytes(), me.as_bytes(), PURPOSE).unwrap();
+                    let commit = Some(side.commitment());
+                    write_json(&mut send, &Answer { commit, ..Answer::default() }).await.unwrap();
+                    let theirs: Reveal = read_json(&mut recv, 1024).await.unwrap();
+                    let value = Some(side.open(&theirs.value).1);
+                    write_json(&mut send, &Answer { value, ..Answer::default() }).await.unwrap();
+                    refuse(&mut send, NOT_ALLOWED).await;
+                    conn.close(0u32.into(), b"");
+                    // Waits until the other side knows.
+                    endpoint.close().await;
+                    hung_up.send(()).unwrap();
+                });
+                let (agree, agreed) = oneshot::channel();
+                let (_cancel, cancelled) = oneshot::channel();
+                let person = Person { agree: agreed, cancel: cancelled };
+                // Keeps the attempt from looking at either before both are there.
+                let on_words = move |_| {
+                    tokio::task::block_in_place(|| gone.recv_timeout(Duration::from_secs(5)).unwrap());
+                    agree.send(()).unwrap();
+                };
+                let there = Endpoint::bind(presets::Minimal).await.unwrap();
+                let book = Memory::new("macbook");
+                let ended = exchange(&there, invite, &*book, on_words, person).await;
+                assert_eq!(ended.map(|m| m.name), Err(NOT_ALLOWED.into()));
+                assert!(book.kept().is_empty());
+                there.close().await;
+            }
         }
     }
 }
