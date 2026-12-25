@@ -20,6 +20,17 @@
   contain: layout style paint;
 }
 
+/* In WebKit the blurred shadows are a picture behind the page (pageShadow.ts, which has the same numbers). */
+.docx-page-shadow {
+  position: absolute;
+  border: 0 solid transparent;
+  pointer-events: none;
+}
+
+.docx-page-shadow + .docx-page {
+  box-shadow: none;
+}
+
 .docx-page-scale {
   position: absolute;
   left: 0;
@@ -147,19 +158,6 @@
   width: 1.5px;
   margin-left: -0.75px;
   background: var(--fg-on-page, #111);
-  animation: wp-blink 1.05s steps(1) infinite;
-}
-
-/* No blinking while the caret moves: each change remounts it. */
-@keyframes wp-blink {
-  0%,
-  55% {
-    opacity: 1;
-  }
-  56%,
-  100% {
-    opacity: 0;
-  }
 }
 
 .docx-stage:not(:focus-within) .wp-caret {
@@ -335,6 +333,10 @@
   box-shadow: 0 0 0 1px rgb(255 255 255 / 0.06), 0 4px 14px rgb(0 0 0 / 0.35);
 }
 
+[data-page-colors] .docx-page-shadow + .docx-page {
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.06);
+}
+
 /* Multiplying darkens, which a dark page can't show: the selection and highlights lie over it. */
 [data-page-colors] .wp-sel,
 [data-page-colors] .wp-mark {
@@ -370,6 +372,7 @@
   .docx-page-content .gr.dim {
     opacity: 1;
   }
+  .docx-page-shadow,
   .docx-overlay,
   .wp-input,
   .wp-image-frame,

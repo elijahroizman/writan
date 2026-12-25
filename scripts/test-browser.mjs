@@ -76,6 +76,7 @@ const all = [
   ['tests/stress/ui/pdf-comments-odd.mjs', 4],
   ['tests/stress/ui/office-file-types.mjs', 4],
   ['tests/stress/ui/slides-keyboard.mjs', 4],
+  ['tests/stress/ui/caret-blink.mjs', 10],
   ['tests/stress/ui/latex-math.mjs', 4],
   ['tests/stress/native/pdf-insert-files.mjs', 4],
   ['tests/stress/ui/pdf-layers.mjs', 4],

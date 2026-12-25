@@ -14,6 +14,7 @@ import { isMac } from '../../lib/platform'
 import { spellingMenu } from '../../lib/spelling'
 import { useEngineSelector } from '../selector'
 import { useDarkPage } from '../pageColors'
+import { useCaretBlink } from '../caretBlink'
 import { cursorFor, handlePlace, HANDLES, resized, turnedTo, type HandleName } from '../frame'
 import { usePhotos } from './photos'
 import type { Box, SlidesEngine } from './engine'
@@ -83,6 +84,10 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
     },
     null,
   )!
+  const caretRef = useRef<HTMLDivElement>(null)
+  const showCaret = useCaretBlink(caretRef, inputRef, canvasState.text)
+  // A click or key that leaves the caret where it is renders nothing.
+  useEffect(() => engine.subscribe(showCaret), [engine, showCaret])
   // Where everyone else is, while the presentation is shared.
   const places = usePlaces(engine)
   // Misspelled words get a wavy underline; right-clicking one offers corrections.
@@ -581,7 +586,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
               {text.rects.map((r, i) => (
                 <div key={i} className="sc-text-sel" style={{ left: r[0], top: r[1], width: r[2], height: r[3] }} />
               ))}
-              {caret && <div className="sc-caret" style={{ left: caret[0], top: caret[1], height: caret[2], width: 1.5 / px }} />}
+              {caret && <div ref={caretRef} className="sc-caret" style={{ left: caret[0], top: caret[1], height: caret[2], width: 1.5 / px }} />}
             </div>
           )}
           {peerBoxes.map(({ peers, moves, item: b }) => (

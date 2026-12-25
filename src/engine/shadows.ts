@@ -67,7 +67,7 @@ function blurredBox(width: number, height: number, [ix, iy, rx, ry]: number[], d
 }
 
 /** A PNG in one color, `alpha` as solid as `coverage` says. It's made here because a canvas makes them only later. */
-function png(coverage: Uint8Array, width: number, height: number, color: number, alpha: number): Uint8Array<ArrayBuffer> {
+export function png(coverage: Uint8Array, width: number, height: number, color: number, alpha: number): Uint8Array<ArrayBuffer> {
   const rows = new Uint8Array((width + 1) * height)
   for (let y = 0; y < height; y++) rows.set(coverage.subarray(y * width, (y + 1) * width), y * (width + 1) + 1)
   const header = new Uint8Array(13)
