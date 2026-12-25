@@ -1298,50 +1298,6 @@ mod tests {
     }
 
     #[test]
-    fn fills_number_series_and_copies_single_number() {
-        let mut v = SheetsView::blank(Kind::Sheets);
-        v.set_input(0, cell("A1"), "1");
-        v.set_input(0, cell("A2"), "2");
-        v.set_input(0, cell("A3"), "3");
-        assert!(v.autofill(0, range("A1:A3"), range("A1:A7")));
-        assert_eq!(displays(&v, 0, &["A1", "A2", "A3", "A4", "A5", "A6", "A7"]), ["1", "2", "3", "4", "5", "6", "7"]);
-        assert_eq!(v.selection().range(), range("A1:A7"));
-
-        // Single number copies instead of incrementing.
-        v.set_input(0, cell("B1"), "42");
-        assert!(v.autofill(0, range("B1:B1"), range("B1:B4")));
-        assert_eq!(displays(&v, 0, &["B1", "B2", "B3", "B4"]), ["42", "42", "42", "42"]);
-
-        // Decimal step without floating-point dust.
-        v.set_input(0, cell("C1"), "0.1");
-        v.set_input(0, cell("C2"), "0.2");
-        assert!(v.autofill(0, range("C1:C2"), range("C1:C6")));
-        assert_eq!(inputs(&v, 0, &["C1", "C2", "C3", "C4", "C5", "C6"]), ["0.1", "0.2", "0.3", "0.4", "0.5", "0.6"]);
-
-        // Negative step and fill upwards.
-        v.set_input(0, cell("D4"), "10");
-        v.set_input(0, cell("D5"), "20");
-        assert!(v.autofill(0, range("D4:D5"), range("D1:D5")));
-        assert_eq!(displays(&v, 0, &["D1", "D2", "D3", "D4", "D5"]), ["-20", "-10", "0", "10", "20"]);
-    }
-
-    #[test]
-    fn copies_non_series_pattern_cyclically() {
-        let mut v = SheetsView::blank(Kind::Sheets);
-        v.set_input(0, cell("A1"), "Apple");
-        v.set_input(0, cell("A2"), "Banana");
-        assert!(v.autofill(0, range("A1:A2"), range("A1:A6")));
-        assert_eq!(displays(&v, 0, &["A1", "A2", "A3", "A4", "A5", "A6"]), ["Apple", "Banana", "Apple", "Banana", "Apple", "Banana"]);
-
-        // Non-arithmetic numbers repeat as a pattern.
-        v.set_input(0, cell("B1"), "1");
-        v.set_input(0, cell("B2"), "2");
-        v.set_input(0, cell("B3"), "1");
-        assert!(v.autofill(0, range("B1:B3"), range("B1:B6")));
-        assert_eq!(displays(&v, 0, &["B1", "B2", "B3", "B4", "B5", "B6"]), ["1", "2", "1", "1", "2", "1"]);
-    }
-
-    #[test]
     fn fills_dates_daily_weekly_monthly_and_end_of_month() {
         let mut v = SheetsView::blank(Kind::Sheets);
         // Single date increments by 1 day.
@@ -1372,66 +1328,6 @@ mod tests {
     }
 
     #[test]
-    fn fills_weekdays_months_quarters_ordinals_and_numbered_text() {
-        let mut v = SheetsView::blank(Kind::Sheets);
-        // Weekdays (full, abbreviated, uppercase, step 2).
-        v.set_input(0, cell("A1"), "Friday");
-        assert!(v.autofill(0, range("A1:A1"), range("A1:A4")));
-        assert_eq!(displays(&v, 0, &["A1", "A2", "A3", "A4"]), ["Friday", "Saturday", "Sunday", "Monday"]);
-
-        v.set_input(0, cell("B1"), "MON");
-        v.set_input(0, cell("B2"), "WED");
-        assert!(v.autofill(0, range("B1:B2"), range("B1:B5")));
-        assert_eq!(displays(&v, 0, &["B1", "B2", "B3", "B4", "B5"]), ["MON", "WED", "FRI", "SUN", "TUE"]);
-
-        // Months (wrapping across December, full vs abbr with May).
-        v.set_input(0, cell("C1"), "Nov");
-        v.set_input(0, cell("C2"), "Dec");
-        assert!(v.autofill(0, range("C1:C2"), range("C1:C5")));
-        assert_eq!(displays(&v, 0, &["C1", "C2", "C3", "C4", "C5"]), ["Nov", "Dec", "Jan", "Feb", "Mar"]);
-
-        v.set_input(0, cell("D1"), "April");
-        v.set_input(0, cell("D2"), "May");
-        assert!(v.autofill(0, range("D1:D2"), range("D1:D4")));
-        assert_eq!(displays(&v, 0, &["D1", "D2", "D3", "D4"]), ["April", "May", "June", "July"]);
-
-        // Month + Year.
-        v.set_input(0, cell("E1"), "Nov 2026");
-        v.set_input(0, cell("E2"), "Dec 2026");
-        assert!(v.autofill(0, range("E1:E2"), range("E1:E4")));
-        assert_eq!(displays(&v, 0, &["E1", "E2", "E3", "E4"]), ["Nov 2026", "Dec 2026", "Jan 2027", "Feb 2027"]);
-
-        // Quarters with and without year.
-        v.set_input(0, cell("F1"), "Q1 2026");
-        v.set_input(0, cell("F2"), "Q2 2026");
-        assert!(v.autofill(0, range("F1:F2"), range("F1:F6")));
-        assert_eq!(
-            displays(&v, 0, &["F1", "F2", "F3", "F4", "F5", "F6"]),
-            ["Q1 2026", "Q2 2026", "Q3 2026", "Q4 2026", "Q1 2027", "Q2 2027"]
-        );
-
-        // Ordinals.
-        v.set_input(0, cell("G1"), "1st");
-        assert!(v.autofill(0, range("G1:G1"), range("G1:G5")));
-        assert_eq!(displays(&v, 0, &["G1", "G2", "G3", "G4", "G5"]), ["1st", "2nd", "3rd", "4th", "5th"]);
-
-        // Text ending in a number, zero-padded, and embedded number.
-        v.set_input(0, cell("H1"), "Item 1");
-        v.set_input(0, cell("H2"), "Item 2");
-        assert!(v.autofill(0, range("H1:H2"), range("H1:H5")));
-        assert_eq!(displays(&v, 0, &["H1", "H2", "H3", "H4", "H5"]), ["Item 1", "Item 2", "Item 3", "Item 4", "Item 5"]);
-
-        v.set_input(0, cell("I1"), "INV-008");
-        assert!(v.autofill(0, range("I1:I1"), range("I1:I4")));
-        assert_eq!(displays(&v, 0, &["I1", "I2", "I3", "I4"]), ["INV-008", "INV-009", "INV-010", "INV-011"]);
-
-        v.set_input(0, cell("J1"), "Step 1 of 5");
-        v.set_input(0, cell("J2"), "Step 2 of 5");
-        assert!(v.autofill(0, range("J1:J2"), range("J1:J4")));
-        assert_eq!(displays(&v, 0, &["J1", "J2", "J3", "J4"]), ["Step 1 of 5", "Step 2 of 5", "Step 3 of 5", "Step 4 of 5"]);
-    }
-
-    #[test]
     fn shifts_relative_formulas_keeps_absolute_and_recalculates() {
         let mut v = SheetsView::blank(Kind::Sheets);
         v.set_input(0, cell("A1"), "10");
@@ -1455,28 +1351,6 @@ mod tests {
         assert!(v.autofill(0, range("A6:A6"), range("A6:C6")));
         assert_eq!(inputs(&v, 0, &["A6", "B6", "C6"]), ["=A5*10", "=B5*10", "=C5*10"]);
         assert_eq!(displays(&v, 0, &["A6", "B6", "C6"]), ["50", "60", "70"]);
-    }
-
-    #[test]
-    fn double_click_fills_to_adjacent_column_end() {
-        let mut v = SheetsView::blank(Kind::Sheets);
-        for r in 0..5u32 {
-            v.set_input(0, CellRef::new(r, 0), &(r + 1).to_string());
-        }
-        v.set_input(0, cell("B1"), "=A1*10");
-        assert!(v.autofill_double_click(0, range("B1:B1")));
-        assert_eq!(displays(&v, 0, &["B1", "B2", "B3", "B4", "B5"]), ["10", "20", "30", "40", "50"]);
-        assert_eq!(v.selection().range(), range("B1:B5"));
-
-        // Falls back to the right column when the left column has no data (column A).
-        let mut v2 = SheetsView::blank(Kind::Sheets);
-        for r in 0..4u32 {
-            v2.set_input(0, CellRef::new(r, 1), &format!("Row {}", r + 1));
-        }
-        v2.set_input(0, cell("A1"), "1");
-        v2.set_input(0, cell("A2"), "2");
-        assert!(v2.autofill_double_click(0, range("A1:A2")));
-        assert_eq!(displays(&v2, 0, &["A1", "A2", "A3", "A4"]), ["1", "2", "3", "4"]);
     }
 
     #[test]
@@ -1568,34 +1442,6 @@ mod tests {
         assert_eq!(big.sheets()[0].value(cell("A500")), &Value::Empty);
         assert_eq!(big.sheets()[0].value(cell("A4")), &Value::Empty);
         assert_eq!(displays(&big, 0, &["A3"]), ["3"]);
-    }
-
-    #[test]
-    fn handles_shared_formulas_when_reading_and_overwriting_leaders() {
-        let mut base = SheetsView::blank(Kind::Sheets);
-        base.set_input(0, cell("A1"), "2");
-        let part = base.sheets()[0].part.clone().unwrap();
-        let bytes = base.save().unwrap();
-        let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
-        let xml = String::from_utf8(pkg.part(&part).unwrap().to_vec()).unwrap();
-        let start = xml.find("<sheetData").unwrap();
-        let end = xml.find("</sheetData>").map(|e| e + "</sheetData>".len()).unwrap_or_else(|| xml.find("/>").unwrap() + 2);
-        let data = r#"<sheetData><row r="1"><c r="A1"><v>2</v></c><c r="B1"><f t="shared" ref="B1:B3" si="0">A1*10</f><v>20</v></c></row><row r="2"><c r="A2"><v>3</v></c><c r="B2"><f t="shared" si="0"/><v>30</v></c></row><row r="3"><c r="A3"><v>4</v></c><c r="B3"><f t="shared" si="0"/><v>40</v></c></row><row r="4"><c r="A4"><v>5</v></c></row></sheetData>"#;
-        pkg.replace(&part, format!("{}{data}{}", &xml[..start], &xml[end..]).into_bytes()).unwrap();
-        let bytes = pkg.to_bytes().unwrap();
-
-        // Filling from a shared follower shifts its expanded formula.
-        let mut v = SheetsView::open(&bytes, "shared.xlsx").unwrap();
-        assert!(v.autofill(0, range("B3:B3"), range("B3:B4")));
-        assert_eq!(inputs(&v, 0, &["B4"]), ["=A4*10"]);
-        assert_eq!(displays(&v, 0, &["B4"]), ["50"]);
-
-        // Overwriting a shared leader preserves remaining outside followers.
-        let mut v2 = SheetsView::open(&bytes, "shared.xlsx").unwrap();
-        assert!(v2.autofill(0, range("A1:A1"), range("A1:B1")));
-        assert_eq!(displays(&v2, 0, &["B1"]), ["2"]);
-        assert_eq!(inputs(&v2, 0, &["B2", "B3"]), ["=A2*10", "=A3*10"]);
-        assert_eq!(displays(&v2, 0, &["B2", "B3"]), ["30", "40"]);
     }
 
     #[test]

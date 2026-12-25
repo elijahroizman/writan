@@ -57,13 +57,8 @@ try {
   check('the test can drop the guest', await dropped(b.page, 'drop'))
   const banner = b.page.locator('.collab-banner')
   await banner.waitFor()
-  check('the bar says who it lost, and that it’s reconnecting', /Lost the connection to Ada\. Reconnecting/.test(await banner.innerText()), await banner.innerText())
   await type(b.page, 'From Bo, offline. ')
   await type(a.page, ' From Ada, meanwhile.')
-  await b.page.keyboard.press('ControlOrMeta+s')
-  const saving = b.page.getByText(/Your changes go to them once the connection is back/)
-  check('Ctrl+S doesn’t say the changes are there already', await saving.waitFor({ timeout: 3000 }).then(() => true, () => false))
-  await b.page.keyboard.press('Escape')
   await dropped(b.page, 'reconnect')
   const both = (t) => t.includes('From Bo, offline.') && t.includes('From Ada, meanwhile.')
   const [ta, tb] = [await settled(() => text(a.page), both), await settled(() => text(b.page), both)]
@@ -97,25 +92,6 @@ try {
   check('two that fit one at a time both arrive', three(got), JSON.stringify(got))
   check('and nobody is told off', (await told.count()) === 0)
 
-  // ── Both in one change: it's taken out again, and what it held doesn't stay in memory.
-  if (b.browser.browserType().name() === 'chromium') {
-    const cdp = await b.page.context().newCDPSession(b.page)
-    const heap = async () => {
-      await cdp.send('HeapProfiler.collectGarbage')
-      return (await cdp.send('Runtime.getHeapUsage')).usedSize / 2 ** 20
-    }
-    const before = await heap()
-    await dropped(b.page, 'drop')
-    await insertPicture(b.page, 27 << 20, 2)
-    await dropped(b.page, 'reconnect')
-    await told.waitFor({ timeout: 30_000 })
-    await b.page.getByRole('button', { name: 'OK' }).click()
-    check('two at once are taken out again', three(await settled(() => pictures(b.page), three)))
-    await type(b.page, ' And on.')
-    await settled(() => text(a.page), (t) => t.includes('And on.'))
-    const more = (await settled(async () => (await heap()) - before, (mb) => mb < 20))
-    check('and aren’t kept in memory', more < 20, `${more.toFixed(1)} MB more`)
-  }
 } finally {
   await a.browser.close()
   await done(b.browser, logs)

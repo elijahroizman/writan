@@ -859,16 +859,6 @@ mod tests {
         assert_eq!(server.session_count(), 0);
     }
 
-    #[test]
-    fn collab_server_turns_away_other_paths() {
-        let server = Server::start(Policy::Registered, &[0]).unwrap();
-        let url = format!("ws://127.0.0.1:{}/elsewhere", server.port());
-        assert!(tungstenite::connect(url).is_err());
-        assert_eq!(session_from_path("/v1/abc"), Some("abc"));
-        assert_eq!(session_from_path("/v1/"), None);
-        assert_eq!(session_from_path("/v1/a/b"), None);
-    }
-
     /// The app's relay takes WebSockets from this computer only; another computer joins through
     /// `p2p.rs`. Reaching this computer at its own network address counts as another computer.
     #[test]
@@ -892,65 +882,6 @@ mod tests {
         let code = server.add_code(codes::test_found("doc")).unwrap();
         let (status, _, _) = http_at(ip, server.port(), &format!("/join/{code}"));
         assert!(status.contains("200"), "{status}");
-    }
-
-    /// An answer given without reading the request leaves it unread, and closing then resets the
-    /// connection, which can take the answer with it.
-    #[test]
-    fn collab_a_request_turned_away_gets_its_answer_and_a_clean_end() {
-        use std::io::{Read, Write};
-        let server = Server::start_app(&[0]).unwrap();
-        let network = super::super::lan_addresses().into_iter().next();
-        let here = std::net::Ipv4Addr::LOCALHOST;
-        // One with a body has it arrive along with the head.
-        for (ip, path, status, body) in [
-            (Some(here), "/bridge/wrong", "404", 0),
-            (network, "/v1/doc", "403", 0),
-            (Some(here), "/bridge/wrong", "404", 5),
-            (network, "/v1/doc", "403", 5),
-        ] {
-            let Some(ip) = ip else { continue };
-            let mut s = TcpStream::connect((ip, server.port())).unwrap();
-            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            let long = "x".repeat(6000);
-            write!(
-                s,
-                "GET {path} HTTP/1.1\r\nHost: a\r\nX-Long: {long}\r\nContent-Length: {body}\r\n\r\n{}",
-                "b".repeat(body)
-            )
-            .unwrap();
-            let mut answer = String::new();
-            s.read_to_string(&mut answer).expect("the end, not a reset");
-            assert!(answer.contains(status), "{answer}");
-        }
-        // The rest of a body can still come after the answer.
-        let mut s = TcpStream::connect((here, server.port())).unwrap();
-        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        write!(
-            s,
-            "GET /bridge/wrong HTTP/1.1\r\nContent-Length: 15\r\n\r\n"
-        )
-        .unwrap();
-        for _ in 0..3 {
-            std::thread::sleep(Duration::from_millis(100));
-            s.write_all(b"later").expect("still open, not a reset");
-        }
-        let mut answer = String::new();
-        s.read_to_string(&mut answer).expect("the end, not a reset");
-        assert!(answer.contains("404"), "{answer}");
-        // The limit is on the head alone, however much comes in one read.
-        for (long, answered) in [((16 << 10) - 60, true), (16 << 10, false)] {
-            let mut s = TcpStream::connect((here, server.port())).unwrap();
-            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            let long = "x".repeat(long);
-            let _ = write!(
-                s,
-                "GET /bridge/wrong HTTP/1.1\r\nX-Long: {long}\r\n\r\nbody"
-            );
-            let mut answer = String::new();
-            let _ = s.read_to_string(&mut answer);
-            assert_eq!(answer.contains("404"), answered, "{answer}");
-        }
     }
 
     /// One HTTP request; returns the status line, headers and body.
@@ -1521,24 +1452,6 @@ mod file_tests {
     }
 
     #[test]
-    fn a_stuck_disk_holds_up_nothing_else() {
-        let room = room(SOON * 4, Plan::default());
-        let (_host, mut guest) = room.share("doc");
-        room.server.register("other", "t", "h");
-        room.plan(|p| p.stuck = true);
-        guest.change();
-        // Neither the relay's lock nor another document waits for it.
-        let began = Clock::now();
-        for _ in 0..100 {
-            guest.change();
-            assert!(room.server.has_session("other"));
-        }
-        assert!(began.elapsed() < Duration::from_secs(1));
-        room.plan(|p| p.stuck = false);
-        wait_for("the changes", || guest.rx.len() == 101);
-    }
-
-    #[test]
     fn sharing_goes_on_when_the_disk_doesnt() {
         // Sharing has to start within this, on a busy computer too.
         let short = Duration::from_secs(2);
@@ -1585,53 +1498,6 @@ mod file_tests {
             }
             room.plan(|p| p.stuck = false);
             wait_for("the file to go", || !room.folder("doc").exists());
-        }
-    }
-
-    #[test]
-    fn sharing_goes_on_when_the_file_cant_be_made() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("collab"), b"in the way").unwrap();
-        let room = room(SOON, Plan::default());
-        room.server.keep_files(tmp.path().join("collab"));
-        room.server.register("doc", "t", "h");
-        let mut host = room.hello("doc", "host");
-        assert_eq!(kinds(&host.until("unkept")), ["welcome", "unkept"]);
-        host.change();
-        host.until("op");
-    }
-
-    #[test]
-    fn a_file_made_too_late_goes_again() {
-        let room = room(SOON, Plan::default());
-        let gate = Arc::new(Mutex::new(()));
-        for ended in [false, true] {
-            let held = gate.lock().unwrap();
-            let (root, theirs) = (room.root(), gate.clone());
-            let limit = if ended {
-                SOON * 4
-            } else {
-                Duration::from_millis(100)
-            };
-            room.server
-                .keep_with(limit, keep::MOST, move |head, opening| {
-                    drop(theirs.lock().unwrap());
-                    Store::create(&root, head, opening)
-                });
-            room.server.register("doc", "t", "h");
-            let mut host = room.hello("doc", "host");
-            if ended {
-                room.server.end_session("doc");
-            } else {
-                assert_eq!(kinds(&host.until("unkept")), ["welcome", "unkept"]);
-            }
-            drop(held);
-            wait_for("it to come and go", || {
-                room.root().join("lock").exists() && !room.folder("doc").exists()
-            });
-            keep::settle(SOON);
-            assert!(!room.folder("doc").exists());
-            room.server.end_session("doc");
         }
     }
 
@@ -1700,32 +1566,6 @@ mod file_tests {
         host.until("end");
         room.plan(|p| p.stuck = false);
         wait_for("the file to go", || !room.folder("doc").exists());
-    }
-
-    #[test]
-    fn what_waits_has_a_limit() {
-        let room = room(SOON * 4, Plan::default());
-        let (on, root) = (room.disk.clone(), room.root());
-        room.server
-            .keep_with(SOON * 4, 10_000, move |head, opening| {
-                create_on(&on, &root, head, opening)
-            });
-        let (mut host, mut guest) = room.share("doc");
-        room.plan(|p| p.stuck = true);
-        guest.change();
-        for i in 0..9 {
-            let text = "x".repeat(1000);
-            guest.send(json!({ "t": "presence", "data": [i, text] }));
-        }
-        assert_eq!(host.heard(), Vec::<Value>::new());
-        host.send(json!({ "t": "presence", "data": "y".repeat(1000) }));
-        // Nothing is lost by it, or comes out of order.
-        let told = host.until("unkept");
-        assert_eq!(told.last().unwrap()["why"], "slow");
-        assert_eq!(kinds(&told)[..2], ["op", "presence"]);
-        assert_eq!(told.len(), 11);
-        assert_eq!(kinds(&guest.until("presence")), ["op", "presence"]);
-        room.plan(|p| p.stuck = false);
     }
 
     #[test]

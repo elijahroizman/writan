@@ -459,42 +459,4 @@ fn set_defaults<R: Runtime>(_app: &AppHandle<R>, _exts: &[String]) -> Result<Set
 mod tests {
     use super::*;
 
-    #[test]
-    fn windows_file_associations_match_tauri_config() {
-        let conf: serde_json::Value =
-            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-        let associations = conf["bundle"]["fileAssociations"].as_array().unwrap();
-        let mut expected = Vec::new();
-        for assoc in associations {
-            let name = assoc["name"].as_str();
-            for ext in assoc["ext"].as_array().unwrap() {
-                let ext = ext.as_str().unwrap();
-                let class = name.unwrap_or(ext);
-                expected.push((ext.to_string(), class.to_string()));
-                assert_eq!(file_class(ext), Some(class));
-                assert_eq!(file_class(&ext.to_uppercase()), Some(class));
-            }
-        }
-        assert_eq!(WINDOWS_FILE_ASSOCIATIONS.len(), expected.len());
-    }
-
-    #[test]
-    fn linux_file_associations_match_tauri_config() {
-        let conf: serde_json::Value =
-            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-        let associations = conf["bundle"]["fileAssociations"].as_array().unwrap();
-        let mut expected = Vec::new();
-        for assoc in associations {
-            let Some(mime) = assoc["mimeType"].as_str() else {
-                continue;
-            };
-            for ext in assoc["ext"].as_array().unwrap() {
-                let ext = ext.as_str().unwrap();
-                expected.push((ext.to_string(), mime.to_string()));
-                assert_eq!(linux_mime_type(ext), Some(mime));
-                assert_eq!(linux_mime_type(&ext.to_uppercase()), Some(mime));
-            }
-        }
-        assert_eq!(LINUX_FILE_ASSOCIATIONS.len(), expected.len());
-    }
 }

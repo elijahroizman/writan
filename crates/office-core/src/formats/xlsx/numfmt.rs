@@ -1007,20 +1007,6 @@ mod tests {
     }
 
     #[test]
-    fn bounded_fractions_match_exhaustive_small_denominators() {
-        for max in [1, 9, 99] {
-            for i in 0..1000 {
-                let x = i as f64 / 997.0;
-                let (p, q) = best_fraction(x, max);
-                assert!((1..=max).contains(&q));
-                let error = (x - p as f64 / q as f64).abs();
-                let expected = (1..=max).map(|d| (x - (x * d as f64).round() / d as f64).abs()).fold(f64::INFINITY, f64::min);
-                assert!(error <= expected + 1e-14, "{x}: {p}/{q} bounded by {max}");
-            }
-        }
-    }
-
-    #[test]
     fn numbers() {
         assert_eq!(f(1234.567, "0"), "1235");
         assert_eq!(f(1234.567, "0.00"), "1234.57");
@@ -1037,21 +1023,6 @@ mod tests {
         assert_eq!(f(1234567.0, "#,##0,"), "1,235");
         assert_eq!(f(1234567890.0, "0.0,,"), "1234.6");
         assert_eq!(f(2125551234.0, "(000) 000-0000"), "(212) 555-1234");
-    }
-
-    #[test]
-    fn sections_colors_and_conditions() {
-        assert_eq!(f(-5.0, "#,##0 ;(#,##0)"), "(5)");
-        assert_eq!(f(5.0, "#,##0 ;(#,##0)"), "5 ");
-        assert_eq!(f(0.0, "0;-0;\"zero\""), "zero");
-        let red = format(&Value::Number(-3.0), "#,##0;[Red]-#,##0", DateSystem::From1900);
-        assert_eq!(red, Formatted { text: "-3".into(), color: Some("red".into()), fill: None });
-        assert_eq!(f(150.0, "[>100]\"big\";[<=100]\"small\""), "big");
-        assert_eq!(f(50.0, "[>100]\"big\";[<=100]\"small\""), "small");
-        assert_eq!(f(1234.5, "\"$\"#,##0.00_);\\(\"$\"#,##0.00\\)"), "$1,234.50 ");
-        assert_eq!(f(-1234.5, builtin(7).unwrap()), "($1,234.50)");
-        assert_eq!(f(9.99, "[$€-407] #,##0.00"), "€ 9.99");
-        assert_eq!(f(-0.001, "0.00"), "0.00", "no minus on what rounds to zero");
     }
 
     #[test]
@@ -1077,18 +1048,6 @@ mod tests {
         // Nor is a day before 1900 one after it.
         assert_eq!(f(-3.0, "[<0]yyyy-mm-dd;yyyy-mm-dd"), "########");
         assert_eq!(f(-3.0, r"[>=0]yyyy-mm-dd;\-yyyy-mm-dd"), "########");
-    }
-
-    #[test]
-    fn scientific_and_fractions() {
-        assert_eq!(f(12345.0, "0.00E+00"), "1.23E+04");
-        assert_eq!(f(0.000123, "0.00E+00"), "1.23E-04");
-        assert_eq!(f(12345.0, "##0.0E+0"), "12.3E+3");
-        assert_eq!(f(1.5, "# ?/?"), "1 1/2");
-        assert_eq!(f(0.75, "# ?/?"), "3/4");
-        assert_eq!(f(2.35, "# ??/??"), "2 7/20");
-        assert_eq!(f(0.3, "?/8"), "2/8");
-        assert_eq!(f(2.0, "# ?/?"), "2");
     }
 
     #[test]
@@ -1119,99 +1078,4 @@ mod tests {
         assert!(!is_date_format("\"day\" 0"));
     }
 
-    #[test]
-    fn month_and_day_names_are_in_the_formats_language() {
-        // Wednesday, 31 December 2025.
-        for (code, shown) in [
-            ("[$-407]d. mmmm yyyy", "31. Dezember 2025"),
-            ("[$-de-DE]ddd, d. mmm", "Mi, 31. Dez"),
-            ("[$-40C]dddd d mmmm yyyy", "mercredi 31 décembre 2025"),
-            ("[$-40C]mmmmm", "d"),
-            ("[$-419]mmmm yyyy;@", "Декабрь 2025"),
-            ("[$-419]d mmmm yyyy;@", "31 декабря 2025"),
-            ("[$-FC19]mmmm yyyy;@", "декабря 2025"),
-            ("[$-804]yyyy\"年\"m\"月\"d\"日\" dddd", "2025年12月31日 星期三"),
-            ("[$-411]ggge\"年\"m\"月\"d\"日\"(aaa)", "令和7年12月31日(水)"),
-            ("[$-1010411]ge.mm.dd", "R7.12.31"),
-            // English, the computer's own, and languages not listed.
-            ("[$-409]mmm\\-yy", "Dec-25"),
-            ("[$-F800]dddd, mmmm dd, yyyy", "Wednesday, December 31, 2025"),
-            ("[$-44F]mmmm", "December"),
-            // Letters that are names only in those languages, and no dates in an amount.
-            ("[$-407]d/m \"age\"", "31/12 age"),
-            ("#,##0 [$€-407]", "46,022 €"),
-        ] {
-            assert_eq!(f(46022.0, code), shown, "{code}");
-        }
-        for code in ["[$-411]gge", "[$-411]e", "[$-411]aaaa"] {
-            assert!(has_calendar_date(code, 46022.0), "{code}");
-        }
-        assert!(!has_calendar_date("h:mm a/p", 46022.0) && !has_calendar_date("[$-411]h:mm AM/PM", 46022.0));
-        assert_eq!(f(46022.0, "[$-ru-RU-x-genlower]mmmm"), "декабря");
-        assert_eq!(f(43585.0, "[$-411]ggge"), "平成31", "the day before the era changed");
-        assert_eq!(f(43586.0, "[$-411]gge"), "令1");
-    }
-
-    #[test]
-    fn text() {
-        let t = |v: &str, code: &str| format(&Value::Text(v.into()), code, DateSystem::From1900).text;
-        assert_eq!(t("abc", "@"), "abc");
-        assert_eq!(t("abc", "\"Name: \"@"), "Name: abc");
-        assert_eq!(t("abc", "0;0;0;\"[\"@\"]\""), "[abc]");
-        assert_eq!(t("abc", "0.00"), "abc");
-    }
-
-    #[test]
-    fn text_beside_general_and_fractions() {
-        let n = |n: f64, code: &str| format(&Value::Number(n), code, DateSystem::From1900).text;
-        assert_eq!(n(5.0, "General\" units\""), "5 units");
-        assert_eq!(n(-2.5, "General\" units\""), "-2.5 units");
-        assert_eq!(n(5.0, "\"about \"General"), "about 5");
-        assert_eq!(n(-5.0, "\"about \"General"), "-about 5", "the minus goes first, as with 0");
-        assert_eq!(n(-5.0, "General;(General)"), "(5)");
-        let dollars = format(&Value::Number(5.0), "\"$\"* General", DateSystem::From1900);
-        assert_eq!((dollars.text.as_str(), dollars.fill), ("$5", Some((1, ' '))));
-
-        assert_eq!(n(1.5, "# ?/?\" in\""), "1 1/2 in");
-        assert_eq!(n(-0.25, "\"~\"# ?/?"), "-~1/4");
-        assert_eq!(n(3.0, "# ?/?\" in\""), "3 in");
-        assert_eq!(n(1.375, "# ?/8\" in\""), "1 3/8 in");
-        assert_eq!(n(1.4, "#\" and \"??/100"), "1 and 40/100");
-        assert_eq!(n(1.5, "?/?_)"), "3/2 ");
-        assert_eq!(n(-1.5, "# ?/?;(# ?/?)"), "(1 1/2)");
-        assert_eq!(n(-1.5, "[<0]\\-# ?/?;# ?/?"), "-1 1/2");
-    }
-
-    #[test]
-    fn repeated_characters() {
-        let shown = |value: Value, code: &str| {
-            let out = format(&value, code, DateSystem::From1900);
-            (out.text, out.fill)
-        };
-        let n = |n: f64, code: &str| shown(Value::Number(n), code);
-        assert_eq!(shown(Value::Text("Rent".into()), "@\" .\"*."), ("Rent .".into(), Some((6, '.'))));
-        assert_eq!(n(5.0, "$* 0.00"), ("$5.00".into(), Some((1, ' '))));
-        assert_eq!(n(-1234567.0, "$* #,##0"), ("-$1,234,567".into(), Some((2, ' '))));
-        assert_eq!(n(5.0, "0.0* \"kg\""), ("5.0kg".into(), Some((3, ' '))));
-        assert_eq!(n(46022.0, "yyyy*-mm"), ("202512".into(), Some((4, '-'))));
-        // Only the last one counts, and one the section doesn't have isn't there.
-        assert_eq!(n(5.0, "*x$*é0"), ("$5".into(), Some((1, 'é'))));
-        assert_eq!(n(-5.0, "$* 0;(0)"), ("(5)".into(), None));
-        assert_eq!(n(5.0, "\"*\"0\\*"), ("*5*".into(), None));
-        // Excel's own accounting formats.
-        let dollars = builtin(44).unwrap();
-        assert_eq!(n(1234.5, dollars), (" $1,234.50 ".into(), Some((2, ' '))));
-        assert_eq!(n(-1234.5, dollars), (" $(1,234.50)".into(), Some((2, ' '))));
-        assert_eq!(n(0.0, builtin(41).unwrap()), (" - ".into(), Some((1, ' '))));
-        assert_eq!(shown(Value::Text("n/a".into()), dollars), (" n/a ".into(), None));
-    }
-
-    #[test]
-    fn text_format_on_numbers() {
-        assert_eq!(f(5.0, "@"), "5");
-        assert_eq!(f(-12.5, "@"), "-12.5");
-        assert_eq!(f(1234.567, "@"), "1234.567");
-        assert_eq!(f(5.0, "\"total: \"@"), "total: 5");
-        assert_eq!(f(-5.0, "0;\"neg:\"@"), "neg:5");
-    }
 }

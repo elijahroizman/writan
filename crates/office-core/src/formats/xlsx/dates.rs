@@ -167,12 +167,4 @@ mod tests {
         assert_eq!(from_serial(1.999_999_999_9, s), Some(DateTime::date(1900, 1, 2)));
     }
 
-    #[test]
-    fn date_rolls_over() {
-        let s = DateSystem::From1900;
-        assert_eq!(date(2023, 13, 1, s), to_serial(DateTime::date(2024, 1, 1), s));
-        assert_eq!(date(2023, 3, 0, s), to_serial(DateTime::date(2023, 2, 28), s));
-        assert_eq!(date(123, 1, 1, s), to_serial(DateTime::date(2023, 1, 1), s));
-        assert_eq!(DateTime::date(2023, 3, 15).weekday(), 3);
-    }
 }

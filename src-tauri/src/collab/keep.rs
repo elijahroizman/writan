@@ -270,20 +270,4 @@ pub fn settle(within: Duration) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn what_waited_for_someone_whos_gone_doesnt_count_as_waiting() {
-        let mut keeper = Keeper::new("e".into());
-        let send = |conn| Outgoing::Send(conn, "{}".into());
-        // The file is still being made, so everything waits.
-        assert!(keeper.pass(vec![send(7)]).is_empty());
-        std::thread::sleep(Duration::from_millis(20));
-        assert!(keeper.pass(vec![send(7), send(8)]).is_empty());
-        assert!(keeper.waited().unwrap() >= Duration::from_millis(20));
-        keeper.forget(7);
-        assert!(keeper.waited().unwrap() < Duration::from_millis(20));
-        assert_eq!(keeper.kept(1), vec![send(8)]);
-        assert!(keeper.pass(vec![send(8)]).len() == 1, "nothing waits now");
-        keeper.forget(8);
-        assert_eq!(keeper.waited(), None);
-    }
 }

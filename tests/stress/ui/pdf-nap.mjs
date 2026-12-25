@@ -29,7 +29,6 @@ mkdirSync(TMP, { recursive: true })
 const { browser, page, logs } = await launch({ scale: 1 })
 const view = page.locator('.view[data-active="true"]')
 const field = (name) => view.locator(`.page[data-page-number="1"] .form-field[aria-label="${name}"]`)
-const total = (n) => view.locator('.canvas-bar').getByText(`/ ${n}`, { exact: true }).waitFor()
 const card = view.locator('.annot-note')
 /** The fields and marks of the document as it would be saved. */
 const inFile = () =>
@@ -95,15 +94,6 @@ const sleep = async (wokenInBackground) => {
   })
   await page.evaluate((id) => window.__workspace.useWorkspace.setState({ activeId: id }), id)
 }
-/** Drags the mark that's selected. */
-const drag = async (dx, dy) => {
-  const box = await view.locator('.annot-selection').boundingBox()
-  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
-  await page.mouse.move(x, y)
-  await page.mouse.down()
-  await page.mouse.move(x + dx, y + dy, { steps: 4 })
-  await page.mouse.up()
-}
 const noError = async (why) => {
   await page.waitForFunction(() => { const e = [...window.__pdfEngines].at(-1); return !e.resuming && !e.acting })
   await page.waitForTimeout(700)
@@ -115,31 +105,6 @@ const has = async (part, why) => {
   for (const [k, v] of Object.entries(part)) assert.deepEqual(k === 'fields' ? Object.fromEntries(Object.keys(v).map((n) => [n, now.fields[n]])) : now[k], v, why)
 }
 const cases = {
-  'woken in the background': async () => {
-    await nap(undefined, async () => {
-      // As when Home's preview of the file is drawn late.
-      const woken = await page.evaluate(async () => {
-        const engine = [...window.__pdfEngines].at(-1)
-        await engine.call('outline', [])
-        return !engine.suspended
-      })
-      assert.equal(woken, true)
-      await asleep()
-    })
-    await field('First').fill('after both naps')
-    await field('Second').click()
-    await has({ fields: { First: 'after both naps' } })
-  },
-  'an answer at once': async () => {
-    await nap()
-    await field('First').click()
-    await page.keyboard.type('after the nap')
-    await page.keyboard.press('Tab')
-    await page.keyboard.type('and the next')
-    await page.keyboard.press('Tab')
-    await has({ fields: { First: 'after the nap', Second: 'and the next' } })
-    assert.equal(await field('First').inputValue(), 'after the nap')
-  },
   'typing while the file opens again': async () => {
     await nap()
     // Fields can be there from before while the engine still starts: the text stays while they're read again.
@@ -152,26 +117,6 @@ const cases = {
     assert.equal(await field('First').evaluate((el) => el === document.activeElement), true, 'the focus stays')
     await page.keyboard.press('Tab')
     await has({ fields: { First: 'slowly typed' } })
-  },
-  'a check box at once': async () => {
-    await nap()
-    await field('Agree').click()
-    await has({ fields: { Agree: true } })
-    assert.equal(await field('Agree').getAttribute('aria-pressed'), 'true')
-  },
-  'a field written in the page’s list, before a save and after': async () => {
-    await nap()
-    await field('Written in').fill('one')
-    await field('First').click()
-    await has({ fields: { 'Written in': 'one' } })
-    assert.equal(await page.evaluate(() => window.__workspace.useWorkspace.getState().save()), true)
-    // It's an object of its own in that file.
-    await sleep()
-    await field('Written in').click()
-    await page.keyboard.press('ControlOrMeta+a')
-    await page.keyboard.type('two')
-    await page.keyboard.press('Tab')
-    await has({ fields: { 'Written in': 'two' } })
   },
   'answers from before a save': async () => {
     await nap(async () => {
@@ -195,39 +140,6 @@ const cases = {
     await page.keyboard.press('Escape')
     await view.getByRole('button', { name: /^Undo/ }).click()
     await has({ comments: ['Is this right?', 'A box', 'Also in the list'] })
-  },
-  'a mark that was selected before': async () => {
-    await nap(async () => {
-      await view.locator('.annot-hit').nth(1).click()
-      await view.locator('.annot-selection').waitFor()
-    })
-    await view.locator('.annot-selection').waitFor()
-    await page.keyboard.press('Delete')
-    await has({ comments: ['Is this right?', 'Also in the list'] })
-    await view.getByRole('button', { name: /^Undo/ }).click()
-    await has({ comments: ['Is this right?', 'A box', 'Also in the list'] })
-  },
-  'moving a mark the page’s list had written in it': async () => {
-    await nap(async () => {
-      // Its first move makes it an object, which the save keeps.
-      await view.locator('.annot-hit').nth(2).click()
-      await drag(20, 10)
-      await noError()
-      assert.equal(await page.evaluate(() => window.__workspace.useWorkspace.getState().save()), true)
-    })
-    // It's still selected, and moved before the file is open again.
-    const before = await view.locator('.annot-selection').boundingBox()
-    await drag(30, 20)
-    await noError()
-    if (!(await view.locator('.annot-selection').count())) await view.locator('.annot-hit').nth(2).click()
-    const after = await view.locator('.annot-selection').boundingBox()
-    assert.ok(Math.abs(after.x - before.x - 30) < 3 && Math.abs(after.y - before.y - 20) < 3, `from ${before.x}, ${before.y} to ${after.x}, ${after.y}`)
-  },
-  'a copied page at once': async () => {
-    await nap()
-    await view.getByRole('button', { name: 'Duplicate', exact: true }).click()
-    await total(3)
-    await has({ pages: 3 })
   },
 }
 

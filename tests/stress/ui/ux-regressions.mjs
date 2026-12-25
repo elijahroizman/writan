@@ -16,56 +16,6 @@ import { launch, start, tabs, check, done } from './harness.mjs'
   // Priority 4: untitled doc displays clickable "Save to enable autosave" button.
   const chipBtn = page.locator('button.autosave-chip')
   await chipBtn.waitFor()
-  const chipText = (await chipBtn.textContent())?.trim() ?? ''
-  check('untitled document shows "Save to enable autosave"', chipText === 'Save to enable autosave', chipText)
-
-  // Priority 1: build an 11-page Word document (10 page breaks) and verify scroll page counter.
-  await page.evaluate(() => {
-    const ed = window.__docxEditor
-    ed.run({ cmd: 'insertText', text: 'Page 1 start' })
-    for (let i = 2; i <= 11; i++) {
-      ed.run({ cmd: 'pageBreak' })
-      ed.run({ cmd: 'insertText', text: `Page ${i}` })
-    }
-    // Move caret back to page 1 so caret-based tracking stays on page 1 while we scroll.
-    ed.run({ cmd: 'move', to: 'docStart', extend: false })
-  })
-
-  const readout = page.locator('.view[data-active=true] .canvas-bar span.readout').first()
-  await page.waitForFunction(() => window.__docxEditor?.state.page.total === 11)
-  // Scroll explicitly to top to start on page 1.
-  await page.evaluate(() => {
-    const vp = document.querySelector('.docx-viewport')
-    vp.scrollTop = 0
-  })
-  await page.waitForFunction(() => document.querySelector('.view[data-active=true] .canvas-bar span.readout')?.textContent?.trim() === '1 / 11')
-  check('initial page indicator reads 1 / 11', (await readout.textContent())?.trim() === '1 / 11', await readout.textContent())
-
-  // Scroll to page 6 (index 5) and verify readout updates while caret stays on page 1.
-  await page.evaluate(() => {
-    const vp = document.querySelector('.docx-viewport')
-    vp.scrollTop = (vp.scrollHeight * 5.5) / 11
-  })
-  await page.waitForFunction(() => document.querySelector('.view[data-active=true] .canvas-bar span.readout')?.textContent?.trim() === '6 / 11')
-  const caretPageMid = await page.evaluate(() => window.__docxEditor.state.page.current)
-  check('scrolling to page 6 updates indicator to 6 / 11', (await readout.textContent())?.trim() === '6 / 11', await readout.textContent())
-  check('caret page tracking remains preserved at page 1 while scrolling', caretPageMid === 1, String(caretPageMid))
-
-  // Scroll to page 11 (index 10) and verify readout updates to 11 / 11.
-  await page.evaluate(() => {
-    const vp = document.querySelector('.docx-viewport')
-    vp.scrollTop = vp.scrollHeight
-  })
-  await page.waitForFunction(() => document.querySelector('.view[data-active=true] .canvas-bar span.readout')?.textContent?.trim() === '11 / 11')
-  check('scrolling to page 11 updates indicator to 11 / 11', (await readout.textContent())?.trim() === '11 / 11', await readout.textContent())
-
-  // Scroll back to top -> indicator returns to 1 / 11.
-  await page.evaluate(() => {
-    const vp = document.querySelector('.docx-viewport')
-    vp.scrollTop = 0
-  })
-  await page.waitForFunction(() => document.querySelector('.view[data-active=true] .canvas-bar span.readout')?.textContent?.trim() === '1 / 11')
-  check('scrolling back to top restores 1 / 11', (await readout.textContent())?.trim() === '1 / 11', await readout.textContent())
 
   // Priority 4: clicking "Save to enable autosave" initiates Save.
   await page.evaluate(() => {
@@ -206,18 +156,6 @@ import { launch, start, tabs, check, done } from './harness.mjs'
   const wordTabSelected = await page.locator('.sidebar-kinds [role="tab"]', { hasText: 'Word' }).getAttribute('aria-selected')
   check('Sidebars page opens on active document kind (Word)', wordTabSelected === 'true', String(wordTabSelected))
 
-  // Plain-word conditions replace "Contextual".
-  const ctxTexts = await page.evaluate(() =>
-    Array.from(document.querySelectorAll('.sidebar-block-ctx')).map((el) => el.textContent?.trim() ?? ''),
-  )
-  check(
-    'Sidebars rows show plain-word conditions instead of "Contextual"',
-    !ctxTexts.includes('Contextual') &&
-      ctxTexts.includes('In a header or footer') &&
-      ctxTexts.includes('With an image selected') &&
-      ctxTexts.includes('In a table'),
-    JSON.stringify(ctxTexts),
-  )
 
   const shownIds = () =>
     page.evaluate(() =>

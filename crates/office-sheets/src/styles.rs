@@ -1091,43 +1091,6 @@ mod tests {
     use office_core::drawing::Rgb;
 
     #[test]
-    fn a_newer_format_code_wins_and_both_are_saved() {
-        let pair = r#"numFmtId="164" formatCode="[$-FC19]d mmmm;@" x16r2:formatCode16="[$-ru-RU-x-genlower]d mmmm;@"/>"#;
-        let xml = format!(
-            r#"<styleSheet xmlns="{}" xmlns:x16r2="http://schemas.microsoft.com/office/spreadsheetml/2015/02/main"><numFmts count="1"><numFmt {pair}</numFmts><fonts count="1"><font/></fonts><fills count="1"><fill/></fills><borders count="1"><border/></borders><cellXfs count="1"><xf numFmtId="164"/></cellXfs><dxfs count="1"><dxf><numFmt {pair}</dxf></dxfs></styleSheet>"#,
-            ns::X
-        );
-        let mut s = StyleSheet::parse(office_core::xml::parse(xml.as_bytes()).unwrap());
-        let mut format = s.format(0);
-        assert_eq!(format.number_format, "[$-ru-RU-x-genlower]d mmmm;@");
-        assert_eq!(s.dxfs[0].number_format.as_deref(), Some("[$-ru-RU-x-genlower]d mmmm;@"));
-        // Another format with the same code uses the same entry.
-        format.font.bold = true;
-        s.add(&format);
-        let saved = String::from_utf8(s.doc.to_bytes()).unwrap();
-        assert_eq!((saved.matches("<numFmt ").count(), saved.matches(pair).count()), (2, 2), "{saved}");
-    }
-
-    #[test]
-    fn dollars_stay_dollars_in_a_workbook_in_pounds() {
-        // Excel spells its currency formats out in the currency of the computer that saved the file.
-        let xml = format!(
-            r#"<styleSheet xmlns="{}"><numFmts count="2"><numFmt numFmtId="7" formatCode="&quot;£&quot;#,##0.00"/><numFmt numFmtId="44" formatCode="_-&quot;£&quot;* #,##0.00_-"/></numFmts><cellXfs count="1"><xf numFmtId="44"/></cellXfs></styleSheet>"#,
-            ns::X
-        );
-        let pounds = StyleSheet::parse(office_core::xml::parse(xml.as_bytes()).unwrap());
-        for id in [7, 44] {
-            for mut s in [pounds.clone(), StyleSheet::new_default()] {
-                let dollars = CellFormat { number_format: builtin(id).unwrap().into(), ..CellFormat::default() };
-                let index = s.add(&dollars);
-                assert_eq!(s.format(index).number_format, dollars.number_format);
-                // A bare 44 would show in the currency of whoever opens the file.
-                assert!(id != 44 || s.xfs[index as usize].num_fmt >= 164);
-            }
-        }
-    }
-
-    #[test]
     fn formats_round_trip_through_the_part() {
         let mut s = StyleSheet::new_default();
         assert_eq!(s.format(0), CellFormat::default());

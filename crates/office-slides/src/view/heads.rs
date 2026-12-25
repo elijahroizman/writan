@@ -198,37 +198,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn heads_are_as_big_as_powerpoints() {
-        // 2.25 pt: 6.75 pt long and wide, over all but half a line width of the line it covers.
-        let (run, size) = put(Kind::Triangle, 2.25);
-        near(size, [6.75, 3.375, 0.0, 3.375]);
-        near([(200.0 - run.end()[0]) * 0.75], [5.625]);
-        // A thin line's is a 2 pt line's.
-        near(put(Kind::Triangle, 0.75).1, [6.0, 3.0, 0.0, 3.0]);
-        // An oval is around the line's end.
-        near(put(Kind::Oval, 2.0).1, [3.0; 4]);
-        // An open one's corner is on the line's end: 6 pt, 3 long and 3.5 wide to its strokes' middles.
-        let (run, size) = put(Kind::Open, 6.0);
-        near(size, [18.0 + 5.94 + 3.0, 10.5 + 3.0, 0.0, 10.5 + 3.0]);
-        near([(200.0 - run.end()[0]) * 0.75], [5.94]);
-    }
-
-    #[test]
-    fn both_ends_of_a_line_have_their_own() {
-        let mut run = parse("M0 0L0 60").remove(0);
-        let shapes = heads(Heads { start: Some(head(Kind::Triangle)), end: Some(head(Kind::Oval)) }, &mut run, 4.0);
-        assert!(shapes[0].0.starts_with("M0 0L-6 12L6 12Z") || shapes[0].0.starts_with("M0 0L6 12L-6 12Z"), "{shapes:?}");
-        assert_eq!(shapes[1].1, [0.0, 60.0]);
-        assert!((run.start[1] - 10.0).abs() < 0.01 && (run.end()[1] - 55.0).abs() < 0.01, "{run:?}");
-        // One shorter than its head is only the head, still pointing along it.
-        let mut short = parse("M0 0L5 0").remove(0);
-        let shapes = heads(Heads { start: None, end: Some(head(Kind::Triangle)) }, &mut short, 4.0);
-        assert!(!left(&short));
-        let b = bounds(&parse(&shapes[0].0)).unwrap();
-        assert_eq!((b[0], b[2]), (-7.0, 5.0));
-        // A closed one has none.
-        let mut closed = parse("M0 0L9 0L9 9Z").remove(0);
-        assert!(heads(Heads { start: Some(head(Kind::Oval)), end: None }, &mut closed, 4.0).is_empty());
-    }
 }

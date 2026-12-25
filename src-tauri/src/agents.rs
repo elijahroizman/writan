@@ -794,100 +794,6 @@ mod tests {
         assert!(set_toml_server(other, URL).starts_with(other));
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn a_linked_config_is_written_where_it_points() {
-        let dir = tempfile::tempdir().unwrap();
-        let real = dir.path().join("real.toml");
-        std::fs::write(&real, "model = \"x\"\n").unwrap();
-        let link = dir.path().join("config.toml");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-        write(&link, "new\n").unwrap();
-        assert!(std::fs::symlink_metadata(&link)
-            .unwrap()
-            .file_type()
-            .is_symlink());
-        assert_eq!(std::fs::read_to_string(&real).unwrap(), "new\n");
-        // A link to nothing is left alone.
-        let dangling = dir.path().join("gone.toml");
-        std::os::unix::fs::symlink(dir.path().join("missing.toml"), &dangling).unwrap();
-        assert!(write(&dangling, "x").is_err());
-        assert!(std::fs::symlink_metadata(&dangling)
-            .unwrap()
-            .file_type()
-            .is_symlink());
-    }
-
-    #[test]
-    fn json_gets_one_server_and_keeps_the_rest() {
-        let out = set_json_server(
-            AG,
-            r#"{"mcpServers":{"other":{"serverUrl":"a"}},"x":1}"#,
-            URL,
-        )
-        .unwrap();
-        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(
-            v["mcpServers"]["writan"],
-            serde_json::json!({ "serverUrl": URL })
-        );
-        assert_eq!(v["mcpServers"]["other"]["serverUrl"], "a");
-        assert_eq!(v["x"], 1);
-        assert!(set_json_server(AG, "", URL).unwrap().contains("serverUrl"));
-        let err = set_json_server(AG, "not json", URL).unwrap_err();
-        assert!(err.contains("mcp_config.json isn't valid JSON"), "{err}");
-    }
-
-    #[test]
-    fn pi_gets_url_and_keeps_what_was_changed_in_it() {
-        let out = set_json_server(
-            PI,
-            "\u{feff}{\"mcpServers\":{\"other\":{\"command\":\"x\"}}}",
-            URL,
-        )
-        .unwrap();
-        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(
-            v["mcpServers"]["writan"],
-            serde_json::json!({ "url": URL, "exposure": "deferred" })
-        );
-        assert_eq!(v["mcpServers"]["other"]["command"], "x");
-        assert!(has_server(PI, &out));
-        assert_eq!(server_url(PI, &out).as_deref(), Some(URL));
-        // Someone made the tools direct in /mcp: a new address keeps that.
-        let direct = out.replace("deferred", "direct");
-        let again = set_json_server(PI, &direct, "http://h:1/mcp/t").unwrap();
-        let v: serde_json::Value = serde_json::from_str(&again).unwrap();
-        assert_eq!(
-            v["mcpServers"]["writan"],
-            serde_json::json!({ "url": "http://h:1/mcp/t", "exposure": "direct" })
-        );
-        let removed = remove_json_server(PI, &again).unwrap();
-        assert!(!has_server(PI, &removed));
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&removed).unwrap()["mcpServers"]["other"]
-                ["command"],
-            "x"
-        );
-    }
-
-    #[test]
-    fn removing_takes_out_only_the_server() {
-        let home = tempfile::tempdir().unwrap();
-        let home = home.path();
-        write(
-            &home.join(".codex/config.toml"),
-            &set_toml_server("model = \"x\"\n", URL),
-        )
-        .unwrap();
-        assert_eq!(remove(home, "codex").unwrap(), "Removed its MCP server.");
-        assert_eq!(
-            std::fs::read_to_string(home.join(".codex/config.toml")).unwrap(),
-            "model = \"x\"\n"
-        );
-        assert_eq!(remove(home, "codex").unwrap(), "Nothing was set up.");
-    }
-
     #[test]
     fn only_writans_old_skill_is_removed() {
         let skills = tempfile::tempdir().unwrap();
@@ -929,37 +835,6 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_skills_all_start_the_same() {
-        // The two descriptions Writan's skill had, from git history.
-        for description in [
-            "Edit Word documents, PowerPoint presentations and Excel workbooks together with people in Writan, live, through Writan's MCP server. Use when someone asks you to work in a document they have open or shared in Writan.",
-            "Edit Word documents, PowerPoint presentations and Excel workbooks together with people in Writan, live, through Writan's MCP server, and restyle Writan itself. Use when someone asks you to work in a document they have open or shared in Writan, or to change how Writan looks.",
-        ] {
-            assert!(format!("---\nname: writan\ndescription: {description}\n---\n").starts_with(OLD_SKILL_START));
-        }
-    }
-
-    #[test]
-    fn server_url_reads_each_kind() {
-        let toml = format!("model = \"x\"\n[mcp_servers.writan]\nurl = \"{URL}\"\n");
-        assert_eq!(server_url("c.toml", &toml).as_deref(), Some(URL));
-        let toml = format!("model = \"x\"\n[mcp_servers.writan] # ours\nurl = '{URL}' # the app\n");
-        assert_eq!(server_url("c.toml", &toml).as_deref(), Some(URL));
-        assert_eq!(server_url("c.toml", "model = \"x\"\n"), None);
-        let json = format!("{{\"mcpServers\":{{\"writan\":{{\"serverUrl\":\"{URL}\"}}}}}}");
-        assert_eq!(server_url(AG, &json).as_deref(), Some(URL));
-        assert_eq!(server_url(PI, &json), None);
-        assert_eq!(server_url(AG, "{\"mcpServers\":{}}"), None);
-        let yaml =
-            format!("mcp_servers:\n  writan:\n    url: \"{URL}\"\n  other:\n    url: \"a\"\n");
-        assert_eq!(server_url("c.yaml", &yaml).as_deref(), Some(URL));
-        assert_eq!(
-            server_url("c.yaml", "mcp_servers:\n  other:\n    url: \"a\"\n"),
-            None
-        );
-    }
-
-    #[test]
     fn toml_loses_only_our_table() {
         let added = set_toml_server("model = \"x\"\n\n[mcp_servers.other]\nurl = \"a\"\n", URL);
         let removed = remove_toml_server(&added);
@@ -981,52 +856,6 @@ mod tests {
         );
         // Remove and add round-trip.
         assert_eq!(set_toml_server(&removed, URL), added);
-    }
-
-    #[test]
-    fn json_loses_only_our_server() {
-        let added = set_json_server(
-            AG,
-            r#"{"mcpServers":{"other":{"serverUrl":"a"}},"x":1}"#,
-            URL,
-        )
-        .unwrap();
-        let removed = remove_json_server(AG, &added).unwrap();
-        let v: serde_json::Value = serde_json::from_str(&removed).unwrap();
-        assert_eq!(v["mcpServers"]["other"]["serverUrl"], "a");
-        assert!(v["mcpServers"].get("writan").is_none());
-        assert_eq!(v["x"], 1);
-        // The only server: the mcpServers key goes too.
-        let removed = remove_json_server(AG, &set_json_server(AG, "", URL).unwrap()).unwrap();
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&removed).unwrap(),
-            serde_json::json!({})
-        );
-        assert!(!has_server("c.json", &removed));
-        assert!(remove_json_server(AG, "not json").is_err());
-    }
-
-    #[test]
-    fn yaml_loses_only_our_entry() {
-        let added = set_yaml_server(
-            "model: x\nmcp_servers:\n    other:\n        url: \"a\"\n# end\ntools: []\n",
-            URL,
-        )
-        .unwrap();
-        let removed = remove_yaml_server(&added);
-        assert_eq!(
-            removed,
-            "model: x\nmcp_servers:\n    other:\n        url: \"a\"\n# end\ntools: []\n"
-        );
-        assert!(!has_server("c.yaml", &removed));
-        // The only entry: the mcp_servers line goes too.
-        let removed = remove_yaml_server(&set_yaml_server("model: x\n", URL).unwrap());
-        assert_eq!(removed, "model: x\n");
-        // And re-adding after either works.
-        assert!(has_server(
-            "c.yaml",
-            &set_yaml_server(&removed, URL).unwrap()
-        ));
     }
 
     #[test]

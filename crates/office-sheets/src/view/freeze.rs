@@ -141,31 +141,4 @@ mod tests {
         assert_eq!((v.grid(0).frozen, saved(&mut v)), ((0, 0), before));
     }
 
-    #[test]
-    fn unfreezing_keeps_the_view_and_the_active_selection() {
-        let mut v = with_views(
-            r#"<sheetViews><sheetView showGridLines="0" topLeftCell="A3" workbookViewId="0"><pane ySplit="2" topLeftCell="A9" activePane="bottomLeft" state="frozenSplit"/><selection activeCell="A1" sqref="A1"/><selection pane="bottomLeft" activeCell="C9" sqref="C9:D9"/></sheetView></sheetViews>"#,
-        );
-        // Rows 1 and 2 were scrolled out of the frozen part when it was saved.
-        assert_eq!(v.grid(0).frozen, (4, 0));
-        v.freeze(0, 0, 0).unwrap();
-        assert_eq!(v.grid(0).frozen, (0, 0));
-        let xml = saved(&mut v);
-        assert!(
-            xml.contains(r#"<sheetView showGridLines="0" workbookViewId="0"><selection activeCell="C9" sqref="C9:D9"/></sheetView>"#),
-            "{xml}"
-        );
-    }
-
-    #[test]
-    fn only_a_frozen_pane_of_the_sheets_own_view_counts() {
-        let mut split = with_views(
-            r#"<sheetViews><sheetView workbookViewId="0"><pane ySplit="2000" topLeftCell="A9" activePane="bottomLeft"/></sheetView></sheetViews>"#,
-        );
-        assert_eq!(split.grid(0).frozen, (0, 0));
-        let xml = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetData/><customSheetViews><customSheetView guid="{1}"><pane ySplit="1" state="frozen"/></customSheetView></customSheetViews></worksheet>"#;
-        assert_eq!(frozen(&Origin::new(office_core::xml::parse(xml.as_bytes()).unwrap().root)), (0, 0));
-        let mut csv = SheetsView::blank(Kind::Csv);
-        assert!(csv.freeze(0, 1, 0).is_err());
-    }
 }

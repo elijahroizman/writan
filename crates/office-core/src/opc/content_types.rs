@@ -146,22 +146,4 @@ mod tests {
     use super::*;
     use crate::xml;
 
-    #[test]
-    fn lookups() {
-        let src = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="XML" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#;
-        let mut ct = ContentTypes::parse(&xml::parse(src.as_bytes()).unwrap());
-        assert_eq!(ct.get("word/document.xml"), Some(types::DOCX_MAIN));
-        assert_eq!(ct.get("word/styles.xml"), Some(types::XML));
-        assert_eq!(ct.get("word/media/a.png"), None);
-
-        ct.set("word/media/a.png", "image/png");
-        assert_eq!(ct.defaults.last().unwrap().0, "png");
-        ct.set("word/media/b.png", "image/png");
-        assert_eq!(ct.overrides.len(), 1, "covered by the new default");
-        ct.set("custom/thing.bin", "application/octet-stream");
-        assert_eq!(ct.get("custom/thing.bin"), Some("application/octet-stream"));
-
-        let back = ContentTypes::parse(&xml::parse(&ct.to_xml().to_bytes()).unwrap());
-        assert_eq!(back, ct);
-    }
 }

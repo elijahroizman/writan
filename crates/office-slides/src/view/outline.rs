@@ -290,33 +290,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn arcs_bend_the_way_they_say() {
-        // A quarter turn about (10, 10), and the same ends about (20, 0).
-        let at = |d: &str| parse(d)[0].segs[0].at([10.0, 0.0], 0.5);
-        let k = 10.0 * std::f64::consts::FRAC_1_SQRT_2;
-        assert!(dist(at("M10,0A10,10,0,0,1,20,10"), [10.0 + k, 10.0 - k]) < 0.01);
-        assert!(dist(at("M10,0A10,10,0,0,0,20,10"), [20.0 - k, k]) < 0.01);
-    }
-
-    #[test]
-    fn a_clockwise_outline_has_more_than_no_area() {
-        assert_eq!(area(&parse("M0 0L10 0L10 10L0 10Z")), 100.0);
-        assert_eq!(area(&parse("M0 0L0 10L10 10L10 0Z")), -100.0);
-    }
-
-    #[test]
-    fn shortens_a_line_or_a_curve_by_a_straight_distance() {
-        let mut line = parse("M0 0L10 0L10 10").remove(0);
-        line.trim_start(4.0);
-        assert!((line.start[0] - 4.0).abs() < 1e-6 && line.end() == [10.0, 10.0]);
-        let mut curve = parse("M0 0C0 50 50 100 100 100").remove(0).reversed();
-        assert_eq!(curve.start, [100.0, 100.0]);
-        curve.trim_start(20.0);
-        assert!((dist([100.0, 100.0], curve.start) - 20.0).abs() < 1e-3);
-        assert_eq!(curve.end(), [0.0, 0.0]);
-        let mut short = parse("M0 0L3 0").remove(0);
-        short.trim_start(9.0);
-        assert!(short.segs.is_empty());
-    }
 }

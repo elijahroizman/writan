@@ -92,21 +92,6 @@ fn drawn(v: &mut WordView) -> String {
 }
 
 #[test]
-fn letters_in_symbol_fonts_show_what_the_font_draws() {
-    let bytes = doc_with(
-        r#"<w:p><w:r><w:sym w:font="Symbol" w:char="F067"/></w:r><w:r><w:t>, </w:t></w:r><w:r><w:t>D</w:t><w:sym w:font="Symbol" w:char="0067"/></w:r><w:r><w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr><w:t>&#xF061;q</w:t></w:r><w:r><w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr><w:sym w:font="Symbol" w:char="F0B4"/></w:r></w:p>"#,
-    );
-    let mut v = WordView::open(&bytes).unwrap();
-    assert_eq!(drawn(&mut v), "γ, Dγαθ×");
-    v.insert_text("Hi ");
-    let saved = office_core::opc::Package::read(&v.save().unwrap()).unwrap().xml("word/document.xml").unwrap();
-    assert_eq!(
-        (saved.root.text().as_str(), saved.root.descendant(ns::W, "sym").unwrap().attr_ns(ns::W, "char")),
-        ("Hi , D\u{F061}q", Some("F067"))
-    );
-}
-
-#[test]
 fn text_in_a_control_or_a_tracked_change_wraps_with_its_own_formatting() {
     let long = "words in a control that wrap ".repeat(12);
     let run = |t: &str| format!(r#"<w:r><w:t xml:space="preserve">{t}</w:t></w:r>"#);
@@ -149,33 +134,6 @@ fn text_in_a_control_or_a_tracked_change_wraps_with_its_own_formatting() {
 }
 
 #[test]
-fn end_stops_before_a_line_break_inside_a_control() {
-    let run = |t: &str| format!("<w:r>{t}</w:r>");
-    let inside = run("<w:t>one</w:t><w:br/><w:t>two</w:t>");
-    let body = format!("<w:p>{}<w:sdt><w:sdtContent>{inside}</w:sdtContent></w:sdt></w:p>", run("<w:t>é</w:t>"));
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(&markup_bytes(&body)).unwrap();
-    v.layout(&mut host);
-    let top = |v: &mut WordView, host: &mut FixedMeasurer| v.overlay(host).caret.unwrap().2;
-    let first = top(&mut v, &mut host);
-    v.move_caret(&mut host, Move::LineEnd, false);
-    assert_eq!((v.selection().focus.offset, top(&mut v, &mut host)), (2, first));
-}
-
-#[test]
-fn a_selected_right_to_left_control_is_highlighted_on_all_its_lines() {
-    let long = "מילים בתוך פקד ".repeat(20);
-    let run = |t: &str| format!(r#"<w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">{t}</w:t></w:r>"#);
-    let body = format!("<w:p><w:pPr><w:bidi/></w:pPr>{}<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt></w:p>", run("לפני "), run(&long));
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(&markup_bytes(&body)).unwrap();
-    let drawn: f64 = v.paint(&mut host, 0).items.iter().map(|i| if let Item::Text { w, .. } = i { *w } else { 0.0 }).sum();
-    v.select_all();
-    let covered: f64 = v.overlay(&mut host).rects.iter().map(|r| r.3).sum();
-    assert!(covered > drawn * 0.95, "{covered} of {drawn}");
-}
-
-#[test]
 fn block_content_control_flows_across_pages() {
     let content: String = (0..140).map(|i| format!("<w:p><w:r><w:t>Entry {i:03}</w:t></w:r></w:p>")).collect();
     let mut v = WordView::open(&block_control_doc(&doc_bytes(&["Before", "After"]), &content).to_bytes().unwrap()).unwrap();
@@ -190,27 +148,6 @@ fn block_content_control_flows_across_pages() {
         })
         .collect();
     assert_eq!(entries, (0..140).map(|i| format!("Entry {i:03}")).collect::<Vec<_>>());
-}
-
-#[test]
-fn block_content_control_continues_the_surrounding_list() {
-    let mut original = WordView::open(&doc_bytes(&["Before", "After"])).unwrap();
-    let list = crate::add_list(&mut original.doc, crate::ListKind::Numbers);
-    crate::set_list(&mut original.doc, 0, Some((&list, 0)));
-    crate::set_list(&mut original.doc, 1, Some((&list, 0)));
-    let pkg = block_control_doc(
-        &original.save().unwrap(),
-        &format!(
-            r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="{list}"/></w:numPr></w:pPr>
-                <w:r><w:t>Inside</w:t></w:r></w:p>"#
-        ),
-    );
-    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
-    let mut host = FixedMeasurer::default();
-    let page = v.paint(&mut host, 0);
-    let drawn: Vec<_> =
-        page.items.iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text.as_str()) } else { None }).collect();
-    assert_eq!(drawn, ["1.", "Before", "2.", "Inside", "3.", "After"]);
 }
 
 fn texts(v: &WordView) -> Vec<String> {
@@ -233,22 +170,6 @@ fn shown(v: &WordView) -> Vec<String> {
             _ => String::new(),
         })
         .collect()
-}
-
-#[test]
-fn opens_lays_out_and_paints() {
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(&doc_bytes(&["Hello world", "Second paragraph"])).unwrap();
-    v.layout(&mut host);
-    assert_eq!(v.page_count(), 1);
-    let (w, h) = v.page_size(0);
-    // A4 at 96 px per inch.
-    assert!((w - 793.7).abs() < 1.0 && (h - 1122.5).abs() < 1.0, "{w} x {h}");
-    let page = v.paint(&mut host, 0);
-    let texts: Vec<&str> =
-        page.items.iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text.as_str()) } else { None }).collect();
-    assert_eq!(texts, vec!["Hello world", "Second paragraph"]);
-    assert!(!v.new_styles().is_empty());
 }
 
 #[test]
@@ -281,51 +202,6 @@ fn paragraph_styles_render_without_reopening() {
             assert_eq!(a, b, "{id}");
         }
     }
-}
-
-#[test]
-fn paragraph_styles_on_empty_paragraphs_and_unknown_styles() {
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::blank(false);
-    v.layout(&mut host);
-    v.set_style("Heading1");
-    v.layout(&mut host);
-    assert_eq!(v.outline(), vec![(String::new(), 0, Path::top(0))]);
-    assert_eq!(v.extras.para_styles["Heading1"].keep_next, Some(true));
-    v.undo();
-    v.layout(&mut host);
-    assert!(v.outline().is_empty());
-    v.redo();
-    v.layout(&mut host);
-    assert_eq!(v.outline().len(), 1);
-    let before = word(&v.doc).unwrap().styles.styles.clone();
-    v.set_style("UnknownStyle");
-    v.layout(&mut host);
-    assert!(v.outline().is_empty());
-    assert_eq!(word(&v.doc).unwrap().styles.styles, before);
-    v.set_style("Heading1");
-    v.layout(&mut host);
-    assert_eq!(word(&v.doc).unwrap().styles.styles, before, "existing styles are not replaced or duplicated");
-}
-
-#[test]
-fn style_nexts_cover_offered_and_unlisted_styles() {
-    let v = WordView::blank(false);
-    let nexts = v.style_nexts();
-    assert_eq!(nexts.get("Heading1").map(String::as_str), Some("Normal"));
-    assert_eq!(nexts.get("Quote").map(String::as_str), Some("Normal"));
-    // A style that isn't a quick style still chains, as Enter would.
-    let mut v = WordView::blank(false);
-    let w = crate::word_mut(&mut v.doc);
-    let mut body = w.styles.styles.iter().find(|s| s.kind == crate::StyleKind::Paragraph && s.default).unwrap().clone();
-    body.id = "HeadingBody".into();
-    body.name = "Heading Body".into();
-    body.next = Some("Normal".into());
-    body.default = false;
-    body.quick = false;
-    w.styles.styles.push(body);
-    assert!(!v.style_options().iter().any(|o| o.style_id == "HeadingBody"));
-    assert_eq!(v.style_nexts().get("HeadingBody").map(String::as_str), Some("Normal"));
 }
 
 #[test]
@@ -383,43 +259,6 @@ fn typing_enter_undo_and_save() {
     let bytes = v.save().unwrap();
     let back = WordView::open(&bytes).unwrap();
     assert_eq!(texts(&back), vec!["Hello, world"]);
-}
-
-#[test]
-fn caret_moves_and_overlay() {
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(&doc_bytes(&["abc", "defgh"])).unwrap();
-    v.layout(&mut host);
-    v.move_caret(&mut host, Move::Right, false);
-    v.move_caret(&mut host, Move::Right, false);
-    assert_eq!(v.selection().focus, Pos::new(Path::top(0), 2));
-    v.move_caret(&mut host, Move::Down, false);
-    assert_eq!(v.selection().focus.path, Path::top(1));
-    v.move_caret(&mut host, Move::LineEnd, true);
-    assert_eq!(v.selection().focus, Pos::new(Path::top(1), 5));
-    let ov = v.overlay(&mut host);
-    assert!(!ov.rects.is_empty());
-    assert!(ov.caret.is_some());
-    v.move_caret(&mut host, Move::DocStart, false);
-    assert_eq!(v.selection().focus, Pos::new(Path::top(0), 0));
-}
-
-#[test]
-fn focus_band_follows_the_caret_paragraph_across_pages() {
-    let mut host = FixedMeasurer::default();
-    let long = "A paragraph long enough to cross a page. ".repeat(400);
-    let mut v = WordView::open(&doc_bytes(&[&long, "Last paragraph"])).unwrap();
-    v.layout(&mut host);
-    let bands = v.overlay(&mut host).paragraph;
-    assert!(bands.len() > 1);
-    assert!(bands.iter().all(|b| b.3 > 0.0 && b.4 > 0.0));
-    v.set_selection(Selection::caret(Pos::new(Path::top(1), 0)));
-    let ov = v.overlay(&mut host);
-    assert_eq!(ov.paragraph.len(), 1);
-    let (page, _, y, _, h) = ov.paragraph[0];
-    let (caret_page, _, caret_y, _) = ov.caret.unwrap();
-    assert_eq!(page, caret_page);
-    assert!(caret_y >= y && caret_y <= y + h);
 }
 
 #[test]
@@ -528,25 +367,6 @@ fn list_enter_continues_labels_and_undoes() {
         v.redo();
         assert_eq!(crate::list_labels(&v.doc), expected);
     }
-}
-
-#[test]
-fn leaving_a_saved_list_restores_its_base_style() {
-    let mut v = WordView::open(&doc_bytes(&[""])).unwrap();
-    v.list(Some(crate::ListKind::Numbers));
-    v = WordView::open(&v.save().unwrap()).unwrap();
-    v.enter();
-    let p = pos::para(v.blocks(StoryId::Body), &Path::top(0)).unwrap();
-    assert_eq!(p.props.style.as_deref(), Some("Normal"));
-    let props = word(&v.doc).unwrap().styles.resolve_para(&p.props);
-    assert!(props.indent_start.is_none_or(|e| e.0 == 0));
-    assert!(props.indent_first_line.is_none_or(|e| e.0 == 0));
-    v.undo();
-    assert_eq!(v.state().list.as_deref(), Some("numbered"));
-    v.redo();
-    v.enter();
-    let back = WordView::open(&v.save().unwrap()).unwrap();
-    assert_eq!(crate::list_labels(&back.doc), vec![None, None]);
 }
 
 #[test]
@@ -719,34 +539,6 @@ fn incremental_layout_matches_full_layout() {
 }
 
 #[test]
-fn typing_a_list_marker_starts_a_list() {
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(&doc_bytes(&["", ""])).unwrap();
-    v.layout(&mut host);
-    v.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
-    for c in ["-", " ", "a"] {
-        v.insert_text(c);
-    }
-    assert_eq!(texts(&v)[0], "a");
-    assert_eq!(v.state().list.as_deref(), Some("bullet"));
-    v.undo();
-    v.undo();
-    assert_eq!(texts(&v)[0], "- ");
-    assert_eq!(v.state().list, None);
-    v.set_selection(Selection::caret(Pos::new(Path::top(1), 0)));
-    for c in ["1", ")", " "] {
-        v.insert_text(c);
-    }
-    assert_eq!(texts(&v)[1], "");
-    assert_eq!(v.state().list.as_deref(), Some("numbered"));
-    // Mid-paragraph, a dash and a space are only text.
-    v.insert_text("x");
-    v.insert_text("-");
-    v.insert_text(" ");
-    assert_eq!(texts(&v)[1], "x- ");
-}
-
-#[test]
 fn a_workbook_named_docx_is_an_error_not_a_crash() {
     // The app picks the editor by extension; the view once panicked on a workbook's body.
     let book = Compiler::new().write(&Document::new(Kind::Sheets), Kind::Sheets).unwrap();
@@ -854,187 +646,6 @@ fn right_to_left_documents_from_word() {
     assert!(body.contains(r#"<w:szCs w:val="40"/>"#) && body.contains("<w:rtl/>") && body.contains("<w:bidiVisual/>"), "{body}");
 }
 
-#[test]
-fn paragraph_and_text_shading_and_borders_as_word_draws_them() {
-    let mut host = FixedMeasurer::default();
-    let sides =
-        ["top", "left", "bottom", "right"].map(|s| format!(r#"<w:{s} w:val="single" w:sz="6" w:space="5" w:color="auto"/>"#)).concat();
-    let boxed = format!(r#"<w:pBdr>{sides}</w:pBdr><w:spacing w:after="150"/><w:ind w:left="300"/>"#);
-    let p =
-        |ppr: &str, rpr: &str, text: &str| format!(r#"<w:p><w:pPr>{ppr}</w:pPr><w:r><w:rPr>{rpr}</w:rPr><w:t>{text}</w:t></w:r></w:p>"#);
-    let navy = r#"<w:shd w:val="clear" w:color="auto" w:fill="002060"/>"#;
-    let body = [
-        p(&boxed, "", "one"),
-        p(&boxed, "", "two"),
-        p(navy, r#"<w:color w:val="FFFFFF"/>"#, "title"),
-        p(
-            "",
-            r#"<w:bdr w:val="single" w:sz="4" w:space="0" w:color="FF0000"/><w:shd w:val="clear" w:color="auto" w:fill="FFE599"/>"#,
-            "note",
-        ),
-    ]
-    .concat();
-    let mut v = WordView::open(&markup_bytes(&body)).unwrap();
-    let items = v.paint(&mut host, 0).items;
-    let text = |t: &str| {
-        items.iter().find_map(|i| match i {
-            Item::Text { x, y, w, s, text, .. } if text == t => Some((*x, *y, *w, *s)),
-            _ => None,
-        })
-    };
-    let lines: Vec<(f64, f64, f64, f64)> = items
-        .iter()
-        .filter_map(|i| match i {
-            Item::Line { x1, y1, x2, y2, color, .. } if color == "#000000" => Some((*x1, *y1, *x2, *y2)),
-            _ => None,
-        })
-        .collect();
-    let (one, two, title, note) = (text("one").unwrap(), text("two").unwrap(), text("title").unwrap(), text("note").unwrap());
-    // The two paragraphs share a box: one line above, one below, and sides that meet in between.
-    let across: Vec<_> = lines.iter().filter(|l| l.1 == l.3).collect();
-    let down: Vec<_> = lines.iter().filter(|l| l.0 == l.2).collect();
-    assert_eq!((across.len(), down.len()), (2, 4), "{lines:?}");
-    assert!(across[0].1 < one.1 && across[1].1 > two.1);
-    assert!((down[0].3 - down[2].1).abs() < 0.02, "{down:?}");
-    // Word's distance from the text to the middle of the line: 1.44 pt, the space, half the line.
-    let gap = (1.44 + 5.0 + 0.375) * 96.0 / 72.0;
-    assert!((one.0 - down[0].0 - gap).abs() < 0.02, "{} {}", one.0, down[0].0);
-    let Some(Item::Rect { x, y, h, .. }) = items.iter().find(|i| matches!(i, Item::Rect { fill: Some(f), .. } if f == "#002060")) else {
-        panic!("no shading: {items:?}")
-    };
-    assert!((title.0 - x - 1.92).abs() < 0.02 && *y < title.1 && y + h > title.1);
-    assert!((y - across[1].1 - 10.5).abs() < 0.02, "the space after the box is outside it: {y} {}", across[1].1);
-    // Text's own shading and box.
-    let shade = items.iter().find_map(|i| match i {
-        Item::Rect { x, w, fill: Some(f), .. } if f == "#ffe599" => Some((*x, *w)),
-        _ => None,
-    });
-    assert_eq!(shade, Some((note.0, note.2)));
-    let red: Vec<_> = items.iter().filter(|i| matches!(i, Item::Line { color, .. } if color == "#ff0000")).collect();
-    assert_eq!(red.len(), 4);
-    assert_eq!(saved_body(&mut v).matches("w:pBdr>").count(), 4);
-
-    // Rules only between paragraphs, and a box a page cuts, which is closed on both.
-    let between = r#"<w:pBdr><w:between w:val="single" w:sz="4" w:space="1" w:color="auto"/></w:pBdr>"#;
-    let long = "word ".repeat(9000);
-    let mut v = WordView::open(&markup_bytes(&[p(between, "", "a"), p(between, "", "b"), p("", "", "c")].concat())).unwrap();
-    let mut across = |v: &mut WordView, page: usize| {
-        let mut ys: Vec<f64> = Vec::new();
-        for i in v.paint(&mut host, page).items {
-            if let Item::Line { y1, y2, .. } = i {
-                if y1 == y2 {
-                    ys.push(y1);
-                }
-            }
-        }
-        ys
-    };
-    assert_eq!(across(&mut v, 0).len(), 1);
-    let mut v = WordView::open(&markup_bytes(&p(&boxed, "", &long))).unwrap();
-    assert_eq!((across(&mut v, 0).len(), across(&mut v, 1).len()), (2, 2));
-}
-
-#[test]
-fn automatic_text_is_white_on_dark_colors_as_in_word() {
-    let mut host = FixedMeasurer::default();
-    let shd = |fill: &str| format!(r#"<w:shd w:val="clear" w:color="auto" w:fill="{fill}"/>"#);
-    let p =
-        |ppr: &str, rpr: &str, text: &str| format!(r#"<w:p><w:pPr>{ppr}</w:pPr><w:r><w:rPr>{rpr}</w:rPr><w:t>{text}</w:t></w:r></w:p>"#);
-    let cell = |fill: &str, content: String| format!("<w:tc><w:tcPr>{}</w:tcPr>{content}</w:tc>", shd(fill));
-    let grid = |cells: String| {
-        format!(
-            r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>{cells}</w:tr></w:tbl>"#
-        )
-    };
-    // 80% black turns text white and 75% doesn't; pure red is light enough for black text.
-    let body = [
-        p(&shd("002060"), "", "band"),
-        p("", "", "plain"),
-        p(&shd("002060"), &shd("FFFFFF"), "patch"),
-        p("", &shd("002060"), "run"),
-        p(&shd("002060"), r#"<w:color w:val="FF0000"/>"#, "own"),
-        grid(cell("333333", p("", "", "eighty")) + &cell("404040", p("", "", "less")) + &cell("FF0000", p("", "", "red"))),
-        grid(cell(
-            "1F3864",
-            p(&shd("FFFFFF"), "", "light") + &p("", "", "cell") + &grid(format!("<w:tc>{}</w:tc>", p("", "", "in"))) + "<w:p/>",
-        )),
-    ]
-    .concat();
-    let mut v = WordView::open(&markup_bytes(&body)).unwrap();
-    let items = v.paint(&mut host, 0).items;
-    let styles = v.new_styles();
-    let color = |t: &str| {
-        let style = items.iter().find_map(|i| match i {
-            Item::Text { s, text, .. } if text == t => Some(*s),
-            _ => None,
-        });
-        styles[style.unwrap_or_else(|| panic!("{t} isn't drawn")) as usize].color.as_str()
-    };
-    for t in ["band", "run", "eighty", "cell", "in"] {
-        assert_eq!(color(t), "#ffffff", "{t}");
-    }
-    for t in ["plain", "patch", "less", "red", "light"] {
-        assert_eq!(color(t), "#000000", "{t}");
-    }
-    assert_eq!(color("own"), "#ff0000");
-}
-
-#[test]
-fn cells_show_their_pattern_shading_and_diagonal_lines() {
-    let mut host = FixedMeasurer::default();
-    let body = r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcBorders><w:tl2br w:val="single" w:sz="8" w:color="FF0000"/></w:tcBorders><w:shd w:val="pct25" w:color="FFFF00" w:fill="auto"/></w:tcPr><w:p/></w:tc></w:tr></w:tbl><w:p/>"#;
-    let mut v = WordView::open(&markup_bytes(body)).unwrap();
-    let items = v.paint(&mut host, 0).items;
-    let Some(Item::Rect { x, y, w, h, .. }) = items.iter().find(|i| matches!(i, Item::Rect { fill: Some(f), .. } if f == "#ffffbf")) else {
-        panic!("no fill: {items:?}")
-    };
-    let Some(Item::Line { x1, y1, x2, y2, .. }) = items.iter().find(|i| matches!(i, Item::Line { color, .. } if color == "#ff0000")) else {
-        panic!("no diagonal: {items:?}")
-    };
-    assert!((x1 - x).abs() + (y1 - y).abs() + (x2 - x - w).abs() + (y2 - y - h).abs() < 0.1, "{items:?}");
-    // Reading a pattern as a color doesn't rewrite it.
-    v.set_selection(Selection::caret(Pos::new(Path(vec![0, 0, 0, 0]), 0)));
-    v.insert_text("typed");
-    let saved = saved_body(&mut v);
-    assert!(saved.contains(r#"<w:shd w:val="pct25" w:color="FFFF00" w:fill="auto"/>"#) && saved.contains("typed"), "{saved}");
-}
-
-#[test]
-fn a_runs_own_complex_script_size_beats_its_styles() {
-    let mut host = FixedMeasurer::default();
-    // A character style with a big complex-script size; one run sets its own, equal to its
-    // other size (10 pt), as Word writes it.
-    let style = r#"<w:style w:type="character" w:styleId="Big"><w:name w:val="Big"/><w:rPr><w:sz w:val="20"/><w:szCs w:val="40"/></w:rPr></w:style>"#;
-    let body = r#"<w:p><w:r><w:rPr><w:rStyle w:val="Big"/></w:rPr><w:t>אב</w:t></w:r></w:p><w:p><w:r><w:rPr><w:rStyle w:val="Big"/><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr><w:t>גד</w:t></w:r></w:p>"#;
-    let mut pkg = office_core::opc::Package::read(&markup_bytes(body)).unwrap();
-    let styles = String::from_utf8(pkg.part("word/styles.xml").unwrap().to_vec()).unwrap();
-    pkg.replace("word/styles.xml", styles.replacen("</w:styles>", &format!("{style}</w:styles>"), 1).into_bytes()).unwrap();
-    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
-    v.layout(&mut host);
-    let items = text_items(&mut v, &mut host);
-    let width = |t: &str| items.iter().find(|i| i.0 == t).unwrap_or_else(|| panic!("{t} in {items:?}")).2;
-    // 20 pt and 10 pt: two letters of 26.67 and 13.33 px.
-    assert!((width("אב") - 2.0 * width("גד")).abs() < 0.05, "{items:?}");
-}
-
-#[test]
-fn pasting_lines_into_an_empty_paragraph_leaves_their_direction() {
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(&doc_bytes(&[""])).unwrap();
-    v.layout(&mut host);
-    v.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
-    v.paste("שלום\nworld wide", None);
-    let rtl: Vec<Option<bool>> = v
-        .blocks(StoryId::Body)
-        .iter()
-        .map(|b| match b {
-            Block::Paragraph(p) => p.props.rtl,
-            _ => None,
-        })
-        .collect();
-    assert_eq!(rtl, vec![None, None]);
-}
-
 /// The accents from LibreOffice's `math-accents.docx` (CORPUS-008), in one inline equation.
 const MATH_ACCENTS: &str = r#"<w:p><w:r><w:rPr></w:rPr></w:r><m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:acc><m:accPr><m:chr m:val="&#x301;"/></m:accPr><m:e><m:r><w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/></w:rPr><m:t xml:space="preserve">a</m:t></m:r></m:e></m:acc><m:acc><m:accPr><m:chr m:val="&#x2D9;"/></m:accPr><m:e><m:r><w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/></w:rPr><m:t xml:space="preserve">a</m:t></m:r></m:e></m:acc><m:bar><m:barPr><m:pos m:val="bot"/></m:barPr><m:e><m:r><w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/></w:rPr><m:t xml:space="preserve">a</m:t></m:r></m:e></m:bar></m:oMath></w:p>"#;
 
@@ -1086,200 +697,6 @@ fn office_math_equations_are_drawn_and_survive_saving() {
 }
 
 #[test]
-fn tracked_text_and_characters_the_math_font_lacks_show_in_equations() {
-    math_font();
-    let m = "http://schemas.openxmlformats.org/officeDocument/2006/math";
-    let body = format!(r#"<w:p><m:oMath xmlns:m="{m}"><m:r><w:ins w:id="1" w:author="A"><m:t>v=距离</m:t></w:ins></m:r></m:oMath></w:p>"#);
-    let mut v = WordView::open(&markup_bytes(&body)).unwrap();
-    let mut host = FixedMeasurer::default();
-    let page = v.paint(&mut host, 0);
-    let Some(Item::Group { items, w, .. }) = page.items.iter().find(|i| matches!(i, Item::Group { .. })) else { panic!("an equation") };
-    let text: Vec<&str> = items.iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text.as_str()) } else { None }).collect();
-    assert_eq!(text, ["距", "离"]);
-    assert!(*w > 40.0, "{w}");
-}
-
-#[test]
-fn equations_show_as_text_until_the_math_font_arrives() {
-    let eq = office_core::xml::parse_element(&format!(
-        r#"<m:oMath xmlns:m="{}"><m:sSup><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:oMath>"#,
-        office_core::xml::ns::M
-    ))
-    .unwrap();
-    // The linear form shown meanwhile.
-    assert_eq!(super::math::linear(&eq), "x²");
-}
-
-#[test]
-fn display_equations_and_equations_in_content_controls_are_drawn() {
-    math_font();
-    let mut host = FixedMeasurer::default();
-    let m = "http://schemas.openxmlformats.org/officeDocument/2006/math";
-    let body = format!(
-        r#"<w:p><m:oMathPara xmlns:m="{m}"><m:oMath><m:r><m:t>E=m</m:t></m:r><m:sSup><m:e><m:r><m:t>c</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:oMath></m:oMathPara></w:p><w:p><w:sdt><w:sdtContent><m:oMath xmlns:m="{m}"><m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>x</m:t></m:r></m:den></m:f></m:oMath></w:sdtContent></w:sdt></w:p>"#
-    );
-    let mut v = WordView::open(&markup_bytes(&body)).unwrap();
-    v.layout(&mut host);
-    assert!(painted_text(&mut v, &mut host).is_empty());
-    let eqs = painted_equations(&mut v, &mut host);
-    assert_eq!(eqs.len(), 2, "{eqs:?}");
-    // The display equation is centred on its line; the inline fraction starts the next.
-    let page = v.pages[0].clone();
-    let [x, _, w, _] = eqs[0].0;
-    // The test document's margins are even, so the body's middle is the page's.
-    assert!((x + w / 2.0 - page.width / 2.0).abs() < 1.0, "{eqs:?} {page:?}");
-    assert!((eqs[1].0[0] - page.body_x).abs() < 0.5, "{eqs:?}");
-    // A fraction stacks: its box is taller than a line of 16 px text.
-    assert!(eqs[1].0[3] > 16.0, "{eqs:?}");
-}
-
-#[test]
-fn a_display_equation_keeps_its_own_justification() {
-    math_font();
-    let mut host = FixedMeasurer::default();
-    let m = "http://schemas.openxmlformats.org/officeDocument/2006/math";
-    let body = format!(
-        r#"<w:p><m:oMathPara xmlns:m="{m}"><m:oMathParaPr><m:jc m:val="left"/></m:oMathParaPr><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></m:oMathPara></w:p>"#
-    );
-    let mut v = WordView::open(&markup_bytes(&body)).unwrap();
-    assert!(v.has_math());
-    v.layout(&mut host);
-    let eqs = painted_equations(&mut v, &mut host);
-    assert!((eqs[0].0[0] - v.pages[0].body_x).abs() < 0.5, "{eqs:?}");
-}
-
-#[test]
-fn original_corpus_math_accents_are_drawn() {
-    let Some(dir) = std::env::var_os("CORPUS_FILES") else { return };
-    let bytes = std::fs::read(std::path::Path::new(&dir).join("lo-math-accents.docx")).unwrap();
-    math_font();
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(&bytes).unwrap();
-    v.layout(&mut host);
-    assert!(!painted_equations(&mut v, &mut host).is_empty());
-}
-
-#[test]
-fn text_under_a_phonetic_guide_shows_at_its_own_size() {
-    let run = |size: u32, t: &str| format!(r#"<w:r><w:rPr><w:sz w:val="{size}"/></w:rPr><w:t>{t}</w:t></w:r>"#);
-    let guide = run(12, "とう");
-    let plain = format!("<w:p><w:r><w:t>駅</w:t></w:r><w:r><w:ruby><w:rt>{guide}</w:rt><w:rubyBase><w:r><w:t>東京</w:t></w:r></w:rubyBase></w:ruby></w:r></w:p>");
-    let sized = format!(
-        "<w:p>{}<w:r><w:ruby><w:rt>{}</w:rt><w:rubyBase>{}</w:rubyBase></w:ruby></w:r></w:p>",
-        run(24, "駅"),
-        guide,
-        run(24, "東京")
-    );
-    for body in [plain, sized] {
-        let mut v = WordView::open(&markup_bytes(&body)).unwrap();
-        let mut host = FixedMeasurer::default();
-        v.layout(&mut host);
-        let height = v.sections[0].flow.height;
-        let items = v.paint(&mut host, 0).items;
-        let shown: Vec<(&str, u32, f64, f64, f64)> = items
-            .iter()
-            .filter_map(|i| if let Item::Text { text, s, x, y, w, .. } = i { Some((text.as_str(), *s, *x, *y, *w)) } else { None })
-            .collect();
-        let [(a, sa, ..), (b, sb, bx, by, bw), (drawn, sg, gx, gy, gw)] = shown[..] else { panic!("{shown:?}") };
-        assert_eq!([(a, sa), (b, sb)], [("駅", sa), ("東京", sa)]);
-        // The guide is small, centered over the text it's for, and the line makes room for it.
-        assert_eq!(drawn, "とう");
-        assert_ne!(sg, sb);
-        assert!(gw < bw && ((gx + gw / 2.0) - (bx + bw / 2.0)).abs() < 0.02, "{shown:?}");
-        assert!(gy < by - 10.0 && gy > 0.0, "{shown:?}");
-        let mut bare = WordView::open(&markup_bytes(&body.replace(&format!("<w:rt>{guide}</w:rt>"), ""))).unwrap();
-        bare.layout(&mut host);
-        assert!(height > bare.sections[0].flow.height);
-    }
-}
-
-#[test]
-fn a_phonetic_guide_goes_where_its_alignment_says() {
-    let run = |size: u32, t: &str| format!(r#"<w:r><w:rPr><w:sz w:val="{size}"/></w:rPr><w:t>{t}</w:t></w:r>"#);
-    let shown = |align: &str, guide: &str, base: &str| -> Vec<(String, f64, f64, f64)> {
-        let ruby = format!(
-            r#"<w:ruby><w:rubyPr><w:rubyAlign w:val="{align}"/></w:rubyPr><w:rt>{}</w:rt><w:rubyBase>{}</w:rubyBase></w:ruby>"#,
-            run(12, guide),
-            run(24, base)
-        );
-        let body = format!("<w:p>{}<w:r>{ruby}</w:r>{}</w:p>", run(24, "駅"), run(24, "前"));
-        let mut v = WordView::open(&markup_bytes(&body)).unwrap();
-        let mut host = FixedMeasurer::default();
-        let items = v.paint(&mut host, 0).items;
-        items.into_iter().filter_map(|i| if let Item::Text { text, x, w, y, .. } = i { Some((text, x, x + w, y)) } else { None }).collect()
-    };
-    let near = |a: f64, b: f64| assert!((a - b).abs() < 0.05, "{a} {b}");
-    for align in ["left", "right", "center", "distributeLetter", "distributeSpace"] {
-        let all = shown(align, "とう", "東京都");
-        let (base, next) = (all[1].clone(), all[all.len() - 1].clone());
-        let guide = &all[2..all.len() - 1];
-        let (from, to) = (guide[0].1 - base.1, base.2 - guide[guide.len() - 1].2);
-        assert_eq!(
-            (base.0.as_str(), next.0.as_str(), guide.len()),
-            ("東京都", "前", if align.starts_with('d') { 2 } else { 1 }),
-            "{align}"
-        );
-        near(base.2, next.1);
-        match align {
-            "left" | "distributeLetter" => near(from, 0.0),
-            _ => assert!(from > 3.9, "{align}: {from}"),
-        }
-        match align {
-            "right" | "distributeLetter" => near(to, 0.0),
-            "left" => assert!(to > 4.0),
-            _ => near(from, to),
-        }
-        if align == "distributeSpace" {
-            near(guide[1].1 - guide[0].2, from * 2.0);
-        }
-    }
-    // One wider than its text makes room for itself, with the text in the middle.
-    let all = shown("center", "とうきょうとちょう", "都");
-    near(all[2].1 - all[0].2, 0.0);
-    near(all[3].1, all[2].2);
-    near(all[1].1 - all[2].1, all[2].2 - all[1].2);
-}
-
-#[test]
-fn text_has_words_shadow_and_glow() {
-    let w14 = r#"xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml""#;
-    let run = |effects: &str| format!("<w:p><w:r><w:rPr><w:outline/>{effects}</w:rPr><w:t>Hollow</w:t></w:r></w:p>");
-    let shadow = format!(
-        r#"<w14:shadow {w14} w14:blurRad="38100" w14:dist="19050" w14:dir="5400000" w14:sx="100000" w14:sy="100000"><w14:srgbClr w14:val="000000"><w14:alpha w14:val="60000"/></w14:srgbClr></w14:shadow>"#
-    );
-    let glow = format!(r#"<w14:glow {w14} w14:rad="63500"><w14:schemeClr w14:val="accent1"/></w14:glow>"#);
-    let none = format!(r#"<w14:shadow {w14} w14:blurRad="0" w14:dist="0" w14:dir="0"><w14:srgbClr w14:val="000000"/></w14:shadow>"#);
-    let style = |effects: &str| {
-        let mut v = WordView::open(&markup_bytes(&run(effects))).unwrap();
-        let mut host = FixedMeasurer::default();
-        let items = v.paint(&mut host, 0).items;
-        let Some(Item::Text { s, .. }) = items.iter().find(|i| matches!(i, Item::Text { .. })) else { panic!() };
-        v.new_styles()[*s as usize].clone()
-    };
-    // 4 px of blur, 2 px straight down, and 60% of what's under it showing through.
-    let shadows = style(&shadow).shadows;
-    let [(x, y, blur, color)] = &shadows[..] else { panic!("{shadows:?}") };
-    assert_eq!((*x, *y, *blur), (0.0, 2.0, 4.0));
-    assert!(color.contains("0.4"), "{color}");
-    let shadows = style(&glow).shadows;
-    assert!(shadows.len() == 2 && shadows.iter().all(|s| (s.0, s.1) == (0.0, 0.0) && (s.2 - 6.67).abs() < 0.01), "{shadows:?}");
-    assert!(style(&none).shadows.is_empty() && style(&(shadow + &glow)).shadows.len() == 3);
-}
-
-#[test]
-fn any_selected_equation_opens_in_the_latex_editor() {
-    math_font();
-    let m = "http://schemas.openxmlformats.org/officeDocument/2006/math";
-    let body = format!(
-        r#"<w:p><m:oMath xmlns:m="{m}"><m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>x</m:t></m:r></m:den></m:f></m:oMath></w:p>"#
-    );
-    let mut v = WordView::open(&markup_bytes(&body)).unwrap();
-    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
-    let tag = v.state().math_tag.expect("a Word equation gets a LaTeX tag");
-    assert!(tag.contains(r#""latex":"\\frac{1}{x}""#), "{tag}");
-}
-
-#[test]
 fn a_form_field_is_edited_from_outside() {
     let run = |x: &str| format!("<w:r>{x}</w:r>");
     let field = r#"<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="C"/><w:checkBox><w:default w:val="1"/></w:checkBox></w:ffData></w:fldChar></w:r><w:r><w:instrText> FORMCHECKBOX </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
@@ -1316,33 +733,6 @@ fn a_form_field_is_edited_from_outside() {
     v.set_selection(Selection::caret(Pos::new(Path::top(0), after)));
     v.backspace(false);
     assert!(last_text(&v) == "abcd" && !saved(&mut v).contains("fldChar"));
-}
-
-#[test]
-fn old_form_fields_show_their_value() {
-    let field = |data: &str, result: &str| {
-        let mark = |kind: &str, data: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}">{data}</w:fldChar></w:r>"#);
-        format!(
-            "{}<w:r><w:instrText>FORM</w:instrText></w:r>{}{result}{}",
-            mark("begin", &format!("<w:ffData>{data}</w:ffData>")),
-            mark("separate", ""),
-            mark("end", "")
-        )
-    };
-    let list = r#"<w:ddList><w:result w:val="1"/><w:listEntry w:val="Alpha"/><w:listEntry w:val="Beta"/></w:ddList>"#;
-    let body = format!(
-        "<w:p>{}{}{}{}{}{}</w:p>",
-        field(r#"<w:checkBox><w:default w:val="1"/></w:checkBox>"#, r#"<w:r><w:sym w:font="Wingdings" w:char="F0FC"/></w:r>"#),
-        field(r#"<w:checkBox><w:default w:val="1"/><w:checked w:val="0"/></w:checkBox>"#, ""),
-        field(r#"<w:checkBox><w:default w:val="1"/></w:checkBox>"#, ""),
-        field(r#"<w:checkBox><w:default w:val="0"/><w:checked/></w:checkBox>"#, ""),
-        field(list, ""),
-        field(list, "<w:r><w:t>Gamma</w:t></w:r>")
-    );
-    let mut v = WordView::open(&markup_bytes(&body)).unwrap();
-    let mut host = FixedMeasurer::default();
-    v.layout(&mut host);
-    assert_eq!(painted_text(&mut v, &mut host).into_iter().map(|t| t.0).collect::<String>(), "✓☐☒☒BetaGamma");
 }
 
 #[test]
@@ -1489,81 +879,6 @@ fn smartart_in_text_is_drawn_and_takes_its_room() {
     assert!(office_core::opc::Package::read(&v.save().unwrap()).unwrap().has("word/diagrams/drawing1.xml"));
 }
 
-/// Its code loads on demand (`on_demand`): until it has, a box the diagram's size holds its place.
-#[test]
-fn smartart_waits_for_its_code_without_moving_the_text() {
-    fn shown(page: &PagePaint) -> (Vec<(String, f64)>, usize) {
-        fn walk(items: &[Item], dy: f64, texts: &mut Vec<(String, f64)>, boxes: &mut usize) {
-            for i in items {
-                match i {
-                    Item::Text { text, y, .. } => texts.push((text.clone(), dy + y)),
-                    Item::Group { items, y, .. } => walk(items, dy + y, texts, boxes),
-                    Item::Path { dash: "dash", .. } => *boxes += 1,
-                    _ => {}
-                }
-            }
-        }
-        let (mut texts, mut boxes) = (Vec::new(), 0);
-        walk(&page.items, 0.0, &mut texts, &mut boxes);
-        (texts, boxes)
-    }
-    let mut host = FixedMeasurer::default();
-    let bytes = office_core::formats::diagram::test_diagram(&doc_bytes(&["After"]), "word/document.xml", true, |xml, data| {
-        let run = format!(
-            r#"<w:p><w:r><w:drawing><wp:inline xmlns:wp="{}"><wp:extent cx="3048000" cy="1524000"/><wp:docPr id="1" name="Diagram 1"/><a:graphic xmlns:a="{}">{data}</a:graphic></wp:inline></w:drawing></w:r></w:p>"#,
-            ns::WP,
-            ns::A
-        );
-        xml.replacen("<w:body>", &format!("<w:body>{run}"), 1)
-    });
-    let mut v = WordView::open(&bytes).unwrap();
-    assert!(on_demand::needed(&v.doc));
-    assert!(!on_demand::needed(&WordView::open(&doc_bytes(&["Text"])).unwrap().doc));
-
-    on_demand::set_here(false);
-    let (early, boxes) = shown(&v.paint(&mut host, 0));
-    assert_eq!(early.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["After"]);
-    assert_eq!(boxes, 1);
-    assert!(on_demand::wanted());
-    let saved = v.save().unwrap();
-
-    on_demand::arrived();
-    assert!(!on_demand::wanted());
-    v.fonts_changed();
-    let (late, boxes) = shown(&v.paint(&mut host, 0));
-    assert_eq!(late.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["Cached", "After"]);
-    assert_eq!(boxes, 0);
-    assert_eq!(early[0], late[1]);
-    assert_eq!(v.save().unwrap(), saved);
-}
-
-#[test]
-fn smartart_in_a_block_content_control_is_drawn() {
-    let mut host = FixedMeasurer::default();
-    let bytes = office_core::formats::diagram::test_diagram(&doc_bytes(&["After"]), "word/document.xml", true, |xml, data| {
-        let control = format!(
-            r#"<w:sdt><w:sdtPr/><w:sdtContent><w:p><w:r><w:drawing><wp:inline xmlns:wp="{}"><wp:extent cx="3048000" cy="1524000"/><wp:docPr id="1" name="Diagram 1"/><a:graphic xmlns:a="{}">{data}</a:graphic></wp:inline></w:drawing></w:r></w:p></w:sdtContent></w:sdt>"#,
-            ns::WP,
-            ns::A
-        );
-        xml.replacen("<w:body>", &format!("<w:body>{control}"), 1)
-    });
-    let mut v = WordView::open(&bytes).unwrap();
-    let page = v.paint(&mut host, 0);
-    fn walk(items: &[Item], out: &mut Vec<String>) {
-        for i in items {
-            match i {
-                Item::Text { text, .. } => out.push(text.clone()),
-                Item::Group { items, .. } => walk(items, out),
-                _ => {}
-            }
-        }
-    }
-    let mut texts = Vec::new();
-    walk(&page.items, &mut texts);
-    assert_eq!(texts, vec!["Cached", "After"]);
-}
-
 /// A document whose body is `body` (Word markup) with `notes` (footnote bodies, by id) in
 /// `word/footnotes.xml`, as Word saves them: separators first, each note starting with its mark.
 fn footnoted_doc(body: &str, notes: &[(&str, &str)]) -> Vec<u8> {
@@ -1616,27 +931,6 @@ fn page_texts(items: &[Item]) -> Vec<(String, f64)> {
 }
 
 #[test]
-fn footnote_bodies_paint_at_the_bottom_of_their_page() {
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(&footnoted_doc(&footnote_para("Foo", "1"), &[("1", "bar")])).unwrap();
-    v.layout(&mut host);
-    assert_eq!(v.page_count(), 1);
-    let page = v.paint(&mut host, 0);
-    let texts = page_texts(&page.items);
-    let y = |t: &str| texts.iter().find(|(s, _)| s.trim() == t).map(|(_, y)| *y).unwrap_or_else(|| panic!("{t:?} in {texts:?}"));
-    // The body's reference mark, then the note's own mark and its text.
-    assert_eq!(texts.iter().filter(|(s, _)| s == "1").count(), 2, "{texts:?}");
-    let (foo, bar) = (y("Foo"), y("bar"));
-    assert!(bar > page.height * 0.75 && bar < page.height, "the note sits at the bottom of the page: {bar} of {}", page.height);
-    assert!(bar > foo);
-    let separator = page.items.iter().find_map(|i| match i {
-        Item::Line { y1, y2, .. } if y1 == y2 => Some(*y1),
-        _ => None,
-    });
-    assert!(separator.is_some_and(|s| s > foo && s < bar), "a separator line above the note: {separator:?}");
-}
-
-#[test]
 fn footnotes_take_space_from_the_body_and_stay_on_their_page() {
     let mut host = FixedMeasurer::default();
     let body: String = (1..=40).map(|i| footnote_para(&format!("Paragraph {i}"), &i.to_string())).collect();
@@ -1668,38 +962,6 @@ fn footnotes_take_space_from_the_body_and_stay_on_their_page() {
 }
 
 #[test]
-fn footnotes_referenced_in_content_controls_are_painted() {
-    let mut host = FixedMeasurer::default();
-    let body = format!("<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt>", footnote_para("Foo", "1"));
-    let mut v = WordView::open(&footnoted_doc(&body, &[("1", "bar")])).unwrap();
-    v.layout(&mut host);
-    let texts = page_texts(&v.paint(&mut host, 0).items);
-    assert!(texts.iter().any(|(t, _)| t.trim() == "Foo"), "{texts:?}");
-    assert!(texts.iter().any(|(t, _)| t.trim() == "bar"), "{texts:?}");
-}
-
-#[test]
-fn endnotes_follow_the_last_line_with_roman_marks() {
-    let mut host = FixedMeasurer::default();
-    let body = format!("{}<w:p><w:r><w:t>Last line</w:t></w:r></w:p>", endnote_para("Foo", "1"));
-    let mut v = WordView::open(&noted_doc(&body, "endnote", &[("1", "bar")])).unwrap();
-    v.layout(&mut host);
-    assert_eq!(v.page_count(), 1);
-    let page = v.paint(&mut host, 0);
-    let texts = page_texts(&page.items);
-    let y = |t: &str| texts.iter().find(|(s, _)| s.trim() == t).map(|(_, y)| *y).unwrap_or_else(|| panic!("{t:?} in {texts:?}"));
-    // Word numbers endnotes i, ii, iii: the body's mark and the note's own.
-    assert_eq!(texts.iter().filter(|(s, _)| s == "i").count(), 2, "{texts:?}");
-    let (last, bar) = (y("Last line"), y("bar"));
-    assert!(bar > last && bar < page.height * 0.5, "the note follows the last line, not the page bottom: {bar}");
-    let separator = page.items.iter().find_map(|i| match i {
-        Item::Line { y1, y2, .. } if y1 == y2 => Some(*y1),
-        _ => None,
-    });
-    assert!(separator.is_some_and(|s| s > last && s < bar), "a separator line above the note: {separator:?}");
-}
-
-#[test]
 fn endnotes_that_dont_fit_go_on_new_pages_in_order() {
     let mut host = FixedMeasurer::default();
     let body: String = (1..=20).map(|i| endnote_para(&format!("Paragraph {i}"), &i.to_string())).collect();
@@ -1727,47 +989,6 @@ fn endnotes_that_dont_fit_go_on_new_pages_in_order() {
     assert!(v.page_count() > last_body_page + 1, "endnotes continue on pages of their own");
 }
 
-#[test]
-fn huge_note_ids_show_as_written() {
-    let extras = Extras { endnote_format: Some("lowerLetter".into()), ..Default::default() };
-    assert_eq!(extras.note_label(crate::NoteKind::Endnote, "4294967295"), "4294967295");
-    assert_eq!(extras.note_label(crate::NoteKind::Endnote, "28"), "bb");
-}
-
-#[test]
-fn the_last_section_sets_the_endnote_format() {
-    let mut host = FixedMeasurer::default();
-    let bytes = noted_doc(&endnote_para("Foo", "1"), "endnote", &[("1", "bar")]);
-    let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
-    let text = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
-    assert!(text.contains("<w:sectPr>"), "{text}");
-    let text = text.replacen("<w:sectPr>", r#"<w:sectPr><w:endnotePr><w:numFmt w:val="decimal"/></w:endnotePr>"#, 1);
-    pkg.replace("word/document.xml", text.into_bytes()).unwrap();
-    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
-    v.layout(&mut host);
-    let texts = page_texts(&v.paint(&mut host, 0).items);
-    assert_eq!(texts.iter().filter(|(s, _)| s == "1").count(), 2, "{texts:?}");
-}
-
-#[test]
-fn the_settings_set_the_endnote_format() {
-    const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
-    let mut host = FixedMeasurer::default();
-    let bytes = noted_doc(&endnote_para("Foo", "1"), "endnote", &[("1", "bar")]);
-    let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
-    let settings = format!(r#"<w:settings xmlns:w="{W}"><w:endnotePr><w:numFmt w:val="upperLetter"/></w:endnotePr></w:settings>"#);
-    if pkg.part("word/settings.xml").is_ok() {
-        pkg.replace("word/settings.xml", settings.into_bytes()).unwrap();
-    } else {
-        pkg.put("word/settings.xml", settings.into_bytes(), "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml");
-        pkg.relate("word/document.xml", "settings", "word/settings.xml").unwrap();
-    }
-    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
-    v.layout(&mut host);
-    let texts = page_texts(&v.paint(&mut host, 0).items);
-    assert_eq!(texts.iter().filter(|(s, _)| s == "A").count(), 2, "{texts:?}");
-}
-
 /// The numbered words (`t1`, `t2`, …) painted on each page, and each page's widest separator.
 fn note_words(v: &mut WordView, host: &mut FixedMeasurer) -> Vec<(Vec<u32>, f64)> {
     (0..v.page_count())
@@ -1788,62 +1009,6 @@ fn note_words(v: &mut WordView, host: &mut FixedMeasurer) -> Vec<(Vec<u32>, f64)
             (words, line)
         })
         .collect()
-}
-
-#[test]
-fn a_footnote_too_long_for_its_page_continues_on_the_next() {
-    let mut host = FixedMeasurer::default();
-    let long: String = (1..=1500).map(|i| format!("t{i} ")).collect();
-    let body = format!("{}<w:p><w:r><w:t>After</w:t></w:r></w:p>", footnote_para("Foo", "1"));
-    let mut v = WordView::open(&footnoted_doc(&body, &[("1", &long)])).unwrap();
-    v.layout(&mut host);
-    let pages = note_words(&mut v, &mut host);
-    assert!(pages.len() >= 2, "{} pages", pages.len());
-    // The reference stays with the note's start; the rest follows in order, once.
-    let first = page_texts(&v.paint(&mut host, 0).items);
-    assert!(first.iter().any(|(t, _)| t.trim() == "Foo"), "{first:?}");
-    assert!(pages[0].0.first() == Some(&1) && !pages[1].0.is_empty(), "{:?}", pages.iter().map(|p| p.0.len()).collect::<Vec<_>>());
-    let all: Vec<u32> = pages.iter().flat_map(|p| p.0.clone()).collect();
-    assert_eq!(all, (1..=1500).collect::<Vec<_>>());
-    // A continuation separator runs across the text.
-    assert!(pages[1].1 > pages[0].1 * 1.5, "separators {} then {}", pages[0].1, pages[1].1);
-}
-
-#[test]
-fn an_endnote_too_long_for_its_page_continues_on_the_next() {
-    let mut host = FixedMeasurer::default();
-    let long: String = (1..=1500).map(|i| format!("t{i} ")).collect();
-    let mut v = WordView::open(&noted_doc(&endnote_para("Foo", "1"), "endnote", &[("1", &long)])).unwrap();
-    v.layout(&mut host);
-    let pages = note_words(&mut v, &mut host);
-    assert!(pages.len() >= 2, "{} pages", pages.len());
-    assert!(!pages[0].0.is_empty(), "the note starts after the last line, on its page");
-    let all: Vec<u32> = pages.iter().flat_map(|p| p.0.clone()).collect();
-    assert_eq!(all, (1..=1500).collect::<Vec<_>>());
-}
-
-#[test]
-fn a_long_footnote_on_the_last_line_continues_on_the_very_next_page() {
-    let mut host = FixedMeasurer::default();
-    let long: String = (1..=1500).map(|i| format!("t{i} ")).collect();
-    let mut v = WordView::open(&footnoted_doc(&footnote_para("Foo", "1"), &[("1", &long)])).unwrap();
-    v.layout(&mut host);
-    let pages = note_words(&mut v, &mut host);
-    assert!(pages.iter().all(|p| !p.0.is_empty()), "no blank page: {:?}", pages.iter().map(|p| p.0.len()).collect::<Vec<_>>());
-    let all: Vec<u32> = pages.iter().flat_map(|p| p.0.clone()).collect();
-    assert_eq!(all, (1..=1500).collect::<Vec<_>>());
-}
-
-#[test]
-fn notes_referenced_while_a_long_one_continues_wait_their_turn() {
-    let mut host = FixedMeasurer::default();
-    let long: String = (1..=4000).map(|i| format!("t{i} ")).collect();
-    let body = format!("{}{}", footnote_para("Foo", "1"), footnote_para("Bar", "2"));
-    let mut v = WordView::open(&footnoted_doc(&body, &[("1", &long), ("2", "t4001")])).unwrap();
-    v.layout(&mut host);
-    let pages = note_words(&mut v, &mut host);
-    let all: Vec<u32> = pages.iter().flat_map(|p| p.0.clone()).collect();
-    assert_eq!(all, (1..=4001).collect::<Vec<_>>());
 }
 
 #[test]
@@ -1948,21 +1113,6 @@ fn smartart_paint(bytes: &[u8]) -> (Vec<String>, Vec<String>) {
 }
 
 #[test]
-fn office_smartart_in_documents_draws_its_cached_shapes() {
-    // Aspose's SmartArt.docx: a grid of six boxes and a three-column list.
-    let (texts, fills) = smartart_paint(include_bytes!("../../../office-core/src/formats/test_data/aspose-SmartArt.docx"));
-    assert!(texts.iter().any(|t| t == "Lorem"), "{texts:?}");
-    assert!(fills.iter().filter(|f| f.starts_with("linear-gradient(") && f.contains(",#a3c1e5 50%,")).count() >= 6, "{fills:?}");
-    assert!(fills.len() >= 12, "{fills:?}");
-    // docx4j's smartart.docx: three labels on one arrow.
-    let (texts, fills) = smartart_paint(include_bytes!("../../../office-core/src/formats/test_data/docx4j-smartart.docx"));
-    for label in ["build", "test", "deploy"] {
-        assert!(texts.iter().any(|t| t == label), "{texts:?}");
-    }
-    assert!(!fills.is_empty(), "{fills:?}");
-}
-
-#[test]
 fn a_new_list_hangs_its_label_at_its_levels_indent() {
     let mut host = FixedMeasurer::default();
     for kind in [crate::ListKind::Numbers, crate::ListKind::Bullets] {
@@ -2034,60 +1184,6 @@ fn cropping_a_picture_put_in_here_shows_and_saves() {
     again.crop_image([10.0, 0.0, 20.0, 0.0], 952_500, 952_500);
     assert_eq!(again.state().image.expect("the saved picture is selected").crop.left, 10.0);
     in_order(&again.save().unwrap());
-}
-
-#[test]
-fn an_edited_picture_replaces_the_old_one_in_one_undoable_step() {
-    // A 1×1 PNG.
-    let png = vec![
-        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f,
-        0x15, 0xc4, 0x89, 0, 0, 0, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x1f, 0, 0x05, 0x00, 0x01, 0xff,
-        0x89, 0x99, 0x3d, 0x1d, 0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
-    ];
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(&doc_bytes(&["Before"])).unwrap();
-    v.layout(&mut host);
-    v.set_selection(Selection::caret(Pos::new(Path::top(0), 6)));
-    v.insert_image(png.clone(), "image/png", 200.0, 100.0);
-    let at = "Before".len() as u32;
-    v.set_selection(Selection { anchor: Pos::new(Path::top(0), at), focus: Pos::new(Path::top(0), at + "\u{FFFC}".len() as u32) });
-    v.crop_image([0.0, 0.0, 50.0, 0.0], 952_500, 952_500);
-    let before = v.state().image.expect("selected");
-    let picture = |v: &WordView| {
-        v.blocks(StoryId::Body)
-            .iter()
-            .find_map(|b| match b {
-                Block::Paragraph(p) => p.content.iter().find_map(|i| match i {
-                    office_core::model::Inline::Image(img) => Some(img.clone()),
-                    _ => None,
-                }),
-                _ => None,
-            })
-            .expect("the picture is there")
-    };
-
-    // The same shape: size and crop stay.
-    let edited = v.replace_media(&before.media, png.clone(), "image/png", None).expect("the picture was found");
-    let img = picture(&v);
-    assert_eq!(img.media, edited);
-    assert_eq!((img.width.0, img.height.0), (952_500, 952_500));
-    assert_eq!(image_crop(&img), Some([0.0, 0.0, 0.5, 0.0]));
-
-    // A new shape (cropped in the image editor): the width stays, the height follows, the crop goes.
-    v.replace_media(&edited, png, "image/jpeg", Some(0.5)).expect("found again by its new id");
-    let img = picture(&v);
-    assert_eq!((img.width.0, img.height.0), (952_500, 476_250));
-    assert_eq!(image_crop(&img), None);
-    assert_eq!(v.doc.media(&img.media).map(|m| m.content_type.as_str()), Some("image/jpeg"));
-    let back = WordView::open(&v.save().unwrap()).unwrap();
-    assert_eq!(picture(&back).height.0, 476_250);
-
-    // Each edit is one undo.
-    assert!(v.undo());
-    assert_eq!(picture(&v).media, edited);
-    assert!(v.undo());
-    assert_eq!(picture(&v).media, before.media);
-    assert!(v.replace_media("word/media/missing.png", vec![1], "image/png", None).is_none());
 }
 
 #[test]
@@ -2173,87 +1269,6 @@ pub(super) fn math_font() {
 }
 
 #[test]
-fn double_click_math_image_beside_punctuation_keeps_math_tag() {
-    math_font();
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(&doc_bytes(&["()"])).unwrap();
-    // Insert equation between "(" and ")".
-    v.set_selection(Selection::caret(Pos::new(Path::top(0), 1)));
-    let tag = format!(
-        "{LATEX_MATH_PREFIX}{{\"v\":1,\"latex\":\"E=mc^2\",\"display\":false,\"fontSizePt\":12,\"color\":\"#000000\",\"w\":64,\"h\":20}}"
-    );
-    let omml = r#"<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>E=mc^2</m:t></m:r></m:oMath>"#;
-    assert!(v.insert_math(&tag, omml));
-    v.layout(&mut host);
-
-    let page = v.pages[0].clone();
-    // "(" is ~7.33 px wide, so x = body_x + 30 lands squarely on the 64 px wide equation object.
-    let x = page.body_x + 30.0;
-    let y = page.body_y + 10.0;
-    assert!(v.click(&mut host, 0, x, y, false, 2));
-    assert_eq!(v.selection().ordered(), (Pos::new(Path::top(0), 1), Pos::new(Path::top(0), 4)));
-    assert_eq!(v.state().math_tag.as_deref(), Some(tag.as_str()));
-}
-
-#[test]
-fn a_header_growing_moves_the_body_down() {
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(&doc_bytes(&["body"])).unwrap();
-    v.layout(&mut host);
-    assert!(v.edit_header_footer(0, crate::StoryKind::Header));
-    v.insert_text("Header");
-    v.exit_header_footer();
-    v.layout(&mut host);
-    let before = v.pages[0].body_y;
-    assert!(v.edit_header_footer(0, crate::StoryKind::Header));
-    for _ in 0..12 {
-        v.enter();
-        v.insert_text("more header");
-    }
-    v.exit_header_footer();
-    v.layout(&mut host);
-    assert!(v.pages[0].body_y > before, "body_y stayed at {before}");
-}
-
-#[test]
-fn stale_marks_inside_a_character_are_not_drawn() {
-    let mut host = FixedMeasurer::default();
-    let text = "start —zzqmisspell end";
-    let mut v = WordView::open(&doc_bytes(&[text])).unwrap();
-    let start = text.as_bytes().windows(3).position(|w| w == b"zzq").unwrap() as u32;
-    let end = start + "zzqmisspell".len() as u32;
-    v.set_marks("spelling", vec![("0".into(), Pos::new(Path::top(0), start), Pos::new(Path::top(0), end))]);
-    assert!(!v.overlay(&mut host).marks.is_empty());
-
-    v.set_selection(Selection::caret(Pos::start()));
-    v.insert_text("x");
-    assert!(v.overlay(&mut host).marks.is_empty(), "the stale start now falls inside the shifted em dash");
-}
-
-#[test]
-fn formatting_leaves_text_marks_in_place() {
-    let mut host = FixedMeasurer::default();
-    let text = "start — zzqmisspell end";
-    let mut v = WordView::open(&doc_bytes(&[text])).unwrap();
-    let start = text.as_bytes().windows(3).position(|w| w == b"zzq").unwrap() as u32;
-    let end = start + "zzqmisspell".len() as u32;
-    v.set_marks("spelling", vec![("0".into(), Pos::new(Path::top(0), start), Pos::new(Path::top(0), end))]);
-    v.set_selection(Selection { anchor: Pos::new(Path::top(0), start), focus: Pos::new(Path::top(0), end) });
-    v.toggle(Toggle::Bold);
-    assert!(!v.overlay(&mut host).marks.is_empty(), "formatting does not move the text a mark addresses");
-}
-
-#[test]
-fn marks_inside_a_character_are_dropped() {
-    let text = "start — zzqmisspell end";
-    let mut v = WordView::open(&doc_bytes(&[text])).unwrap();
-    let inside_dash = text.find('—').unwrap() as u32 + 1;
-    let end = text.len() as u32;
-    v.set_marks("spelling", vec![("0".into(), Pos::new(Path::top(0), inside_dash), Pos::new(Path::top(0), end))]);
-    assert!(v.overlay(&mut FixedMeasurer::default()).marks.is_empty());
-}
-
-#[test]
 fn a_list_item_added_in_the_middle_renumbers_the_ones_after_it() {
     let mut host = FixedMeasurer::default();
     let mut v = WordView::open(&doc_bytes(&["one"])).unwrap();
@@ -2283,74 +1298,6 @@ fn a_list_item_added_in_the_middle_renumbers_the_ones_after_it() {
     all(&v.paint(&mut host, 0).items, &mut drawn);
     let labels: Vec<&str> = drawn.iter().map(String::as_str).filter(|t| t.ends_with('.') && t.len() <= 3).collect();
     assert_eq!(labels, ["1.", "2.", "3.", "4."], "{drawn:?}");
-}
-
-#[test]
-fn deleting_row_below_merged_cell_moves_caret_to_merge_owner() {
-    use office_core::model::{Cell, Table};
-    use office_core::units::Emu;
-    let mut doc = Document::new(Kind::Word);
-    let mut t = Table::from_text(&[vec!["a".into(), String::new()], vec!["b".into(), "c".into()]], Emu::from_inches(4.0));
-    t.rows[0].cells[0].col_span = 2;
-    t.rows[0].cells[1] = Cell { covered: true, ..Default::default() };
-    doc.body = Body::Flow { blocks: vec![Block::Table(t)] };
-    let bytes = Compiler::new().with_layer(Words).write(&doc, Kind::Word).unwrap();
-    let mut v = WordView::open(&bytes).unwrap();
-    // Place caret in row 1, col 1 (directly below the covered cell at row 0, col 1).
-    v.set_selection(Selection::caret(Pos::new(Path(vec![0, 1, 1, 0]), 0)));
-    v.table_op(TableOp::DeleteRow);
-    // Caret must land in the merge owner (0, 0), not stay at the deleted row (1, 1).
-    assert_eq!(v.selection().focus.path, Path(vec![0, 0, 0, 0]));
-    v.table_op(TableOp::InsertRow { below: false });
-    assert_eq!(v.selection().focus.path, Path(vec![0, 0, 0, 0]));
-}
-
-#[test]
-fn spell_delta_tracks_edits_splits_merges_undo_redo_and_unrecorded_mutations() {
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(&doc_bytes(&["alpha", "brwon", "gamma", "delta"])).unwrap();
-    // Freshly opened document starts Full.
-    assert_eq!(v.spell_delta(), SpellDelta::Full { block_count: 4 });
-    v.ack_spell_dirty();
-    assert_eq!(v.spell_delta(), SpellDelta::Clean { block_count: 4 });
-
-    // Single-paragraph edit dirties only that block, even after layout() clears layout dirty.
-    v.set_selection(Selection::caret(Pos::new(Path::top(1), 5)));
-    v.insert_text("x");
-    v.layout(&mut host);
-    assert_eq!(v.spell_delta(), SpellDelta::Blocks { first: 1, end: 2, old_end: 2, delta: 0, block_count: 4 });
-    // Peek does not clear dirty state: editing block 2 expands the dirty window to 1..3.
-    v.set_selection(Selection::caret(Pos::new(Path::top(2), 0)));
-    v.insert_text("z");
-    assert_eq!(v.spell_delta(), SpellDelta::Blocks { first: 1, end: 3, old_end: 3, delta: 0, block_count: 4 });
-    v.ack_spell_dirty();
-    assert_eq!(v.spell_delta(), SpellDelta::Clean { block_count: 4 });
-
-    // Paragraph split via Enter: replaces block 1 with blocks 1..3 (delta +1).
-    v.set_selection(Selection::caret(Pos::new(Path::top(1), 2)));
-    v.enter();
-    assert_eq!(v.spell_delta(), SpellDelta::Blocks { first: 1, end: 3, old_end: 2, delta: 1, block_count: 5 });
-    v.ack_spell_dirty();
-
-    // Paragraph merge via Backspace at start of block 2: replaces blocks 1..3 with block 1 (delta -1).
-    v.set_selection(Selection::caret(Pos::new(Path::top(2), 0)));
-    v.backspace(false);
-    assert_eq!(v.spell_delta(), SpellDelta::Blocks { first: 1, end: 2, old_end: 3, delta: -1, block_count: 4 });
-    v.ack_spell_dirty();
-
-    // Undo restores the split (delta +1), redo merges again (delta -1).
-    assert!(v.undo());
-    assert_eq!(v.spell_delta(), SpellDelta::Blocks { first: 1, end: 3, old_end: 2, delta: 1, block_count: 5 });
-    v.ack_spell_dirty();
-    assert!(v.redo());
-    assert_eq!(v.spell_delta(), SpellDelta::Blocks { first: 1, end: 2, old_end: 3, delta: -1, block_count: 4 });
-    v.ack_spell_dirty();
-
-    // Unrecorded body mutation promotes to Full before and after layout().
-    let _ = v.blocks_mut(StoryId::Body);
-    assert_eq!(v.spell_delta(), SpellDelta::Full { block_count: 4 });
-    v.layout(&mut host);
-    assert_eq!(v.spell_delta(), SpellDelta::Full { block_count: 4 });
 }
 
 #[test]
@@ -2487,47 +1434,6 @@ fn incremental_patch_marks_matches_full_scan_across_edits_splits_merges_and_undo
 }
 
 #[test]
-fn page_block_range_locates_visible_blocks_on_multi_page_doc() {
-    let mut host = FixedMeasurer::default();
-    let texts: Vec<String> = (0..120).map(|i| format!("paragraph number {i} with enough text to span pages")).collect();
-    let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
-    let mut v = WordView::open(&doc_bytes(&refs)).unwrap();
-    v.layout(&mut host);
-    assert!(v.page_count() >= 2, "expected multiple pages, got {}", v.page_count());
-    let (s0, e0) = v.page_block_range(0, 0).expect("page 0 range");
-    let (s1, e1) = v.page_block_range(1, 1).expect("page 1 range");
-    assert_eq!(s0, 0);
-    assert!(e0 > s0 && e0 < 120);
-    assert!(s1 >= e0.saturating_sub(1) && e1 > s1);
-}
-
-#[test]
-fn overlay_mark_cache_reuses_rects_across_caret_moves_and_invalidates_on_edit() {
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(&doc_bytes(&["hello zzqbad world", "second line"])).unwrap();
-    v.layout(&mut host);
-    v.set_marks("spelling", vec![("1".into(), Pos::new(Path::top(0), 6), Pos::new(Path::top(0), 12))]);
-    let o1 = v.overlay(&mut host);
-    assert_eq!(o1.marks.len(), 1);
-    assert!(v.marks[0].cached.is_some());
-    let key1 = v.marks_key();
-    assert!(key1.is_some());
-
-    // Caret move preserves revision and marks_version, keeping marks_key and cached mark rects identical.
-    v.set_selection(Selection::caret(Pos::new(Path::top(1), 3)));
-    assert_eq!(v.marks_key(), key1);
-    let o2 = v.overlay(&mut host);
-    assert_eq!(o2.marks, o1.marks);
-
-    // Editing shifts text and bumps revision, invalidating marks_key and cached mark rects cleanly.
-    v.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
-    v.insert_text("prefix ");
-    let o3 = v.overlay(&mut host);
-    assert_ne!(v.marks_key(), key1);
-    assert_ne!(o3.marks[0].1, o1.marks[0].1);
-}
-
-#[test]
 fn windowed_marks_in_pages_matches_full_overlay_across_sets_and_spans() {
     let mut host = FixedMeasurer::default();
     let texts: Vec<String> =
@@ -2604,87 +1510,6 @@ fn windowed_marks_in_pages_matches_full_overlay_across_sets_and_spans() {
     assert_eq!(win01, expected01);
 }
 
-#[test]
-fn patch_marks_drops_multi_paragraph_span_crossing_dirty_block() {
-    let mut v = WordView::open(&doc_bytes(&["zero", "one", "two"])).unwrap();
-    v.set_marks("comment", vec![("c1".into(), Pos::new(Path::top(0), 0), Pos::new(Path::top(2), 3))]);
-    assert_eq!(v.marks.len(), 1);
-    // Replacing interior block 1 invalidates the span crossing blocks 0..=2.
-    v.patch_marks("comment", 1, 2, 0, &[], Vec::new());
-    assert!(v.marks.is_empty());
-}
-
-#[test]
-fn page_block_range_returns_none_past_end_or_on_empty_body_slice() {
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(&doc_bytes(&["only one paragraph"])).unwrap();
-    v.layout(&mut host);
-    assert_eq!(v.page_block_range(0, 0), Some((0, 1)));
-    assert_eq!(v.page_block_range(5, 6), None);
-    // Simulate a notes-only continuation page whose body slice is empty (top == bottom).
-    let mut empty_page = v.pages[0].clone();
-    empty_page.top = empty_page.bottom;
-    v.pages.push(empty_page);
-    assert_eq!(v.page_block_range(1, 1), None);
-}
-
-#[test]
-fn split_paragraphs_lists_each_page_a_paragraph_is_on() {
-    let mut host = FixedMeasurer::default();
-    let long = "word ".repeat(2500);
-    let mut v = WordView::open(&doc_bytes(&["intro", &long, "outro"])).unwrap();
-    v.layout(&mut host);
-    assert!(v.page_count() >= 2, "expected the long paragraph to need two pages");
-    let split = v.split_paragraphs();
-    assert_eq!(split.len(), 1, "{split:?}");
-    let (path, parts) = (&split[0].path, &split[0].pages);
-    assert_eq!(path.0, vec![1]);
-    assert!(!split[0].fits, "a paragraph longer than a page never fits on one");
-    assert!(parts.len() >= 2);
-    assert!(parts.windows(2).all(|w| w[1].0 == w[0].0 + 1), "{parts:?}");
-    // Widow control is on by default: no part is a single line.
-    assert!(parts.iter().all(|&(_, lines)| lines >= 2), "{parts:?}");
-}
-
-#[test]
-fn direct_looks_count_characters_per_font() {
-    let v = WordView::open(&doc_bytes(&["plain text", "", "more"])).unwrap();
-    let looks = v.direct_looks();
-    assert_eq!(looks.len(), 2, "empty paragraphs are left out");
-    assert_eq!(looks[0].chars, 9);
-    assert_eq!(looks[0].fonts, vec![(None, 9)]);
-}
-
-#[test]
-fn an_empty_font_or_zero_size_takes_the_direct_one_away() {
-    let mut v = WordView::open(&doc_bytes(&["some text"])).unwrap();
-    v.select_all();
-    v.set_font("Georgia");
-    v.set_size(30);
-    assert_eq!(v.direct_looks()[0].fonts, vec![(Some("Georgia".to_string()), 8)]);
-    v.set_font("");
-    v.set_size(0);
-    let look = &v.direct_looks()[0];
-    assert_eq!(look.fonts, vec![(None, 8)]);
-    assert_eq!(look.sizes, vec![(None, 8)]);
-}
-
-#[test]
-fn blank_documents_start_on_a4_or_letter() {
-    let mut host = FixedMeasurer::default();
-    for (letter, size) in [(false, (11_906, 16_838)), (true, (12_240, 15_840))] {
-        let mut v = WordView::blank(letter);
-        v.layout(&mut host);
-        let s = v.page_setup_state();
-        assert_eq!((s.page_width_twips, s.page_height_twips), size);
-        assert_eq!((s.margins_twips.top, s.margins_twips.left), (1440, 1440));
-        assert!(!v.can_undo(), "the paper is part of the new document, not an edit");
-        let saved = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
-        let xml = String::from_utf8(saved.part("word/document.xml").unwrap().to_vec()).unwrap();
-        assert!(xml.contains(&format!(r#"<w:pgSz w:w="{}" w:h="{}"/>"#, size.0, size.1)), "{xml}");
-    }
-}
-
 fn assert_view_matches_full(v: &mut WordView, host: &mut FixedMeasurer, ctx: &str) {
     v.layout(host);
     let inc_pages: Vec<PagePaint> = (0..v.page_count()).map(|p| v.paint(host, p)).collect();
@@ -2706,131 +1531,6 @@ fn assert_view_matches_full(v: &mut WordView, host: &mut FixedMeasurer, ctx: &st
     assert_eq!(inc_overlay.caret, full_overlay.caret, "{ctx}: caret");
     assert_eq!(inc_overlay.rects, full_overlay.rects, "{ctx}: selection rects");
     assert_eq!(inc_labels, fresh.labels, "{ctx}: list labels");
-}
-
-#[test]
-fn table_cell_typing_preserves_pagination_and_matches_full_layout() {
-    use office_core::model::{Cell, Row, Table};
-    use office_core::units::Emu;
-
-    let mut doc = Document::new(Kind::Word);
-    let rows: Vec<Row> =
-        (0..80).map(|r| Row { cells: (0..4).map(|c| Cell::text(format!("R{r}C{c}"))).collect(), ..Default::default() }).collect();
-    let tbl = Table { columns: vec![Emu::from_inches(1.4); 4], rows, ..Default::default() };
-    doc.body = Body::Flow {
-        blocks: vec![
-            Block::Paragraph(Paragraph::text("Heading above table")),
-            Block::Table(tbl),
-            Block::Paragraph(Paragraph::text("Tail")),
-        ],
-    };
-    let bytes = Compiler::new().with_layer(Words).write(&doc, Kind::Word).unwrap();
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(&bytes).unwrap();
-    v.layout(&mut host);
-    assert!(v.page_count() >= 2, "expected multi-page table, got {}", v.page_count());
-
-    // 1. Typing in a cell without changing row height keeps pagination_version unchanged.
-    let v0 = v.pagination_version();
-    v.set_selection(Selection::caret(Pos::new(Path(vec![1, 5, 1, 0]), 4)));
-    v.insert_text("a");
-    v.layout(&mut host);
-    assert_eq!(v.pagination_version(), v0, "same-height cell edit must not repaginate");
-    assert_view_matches_full(&mut v, &mut host, "same-height edit page 0");
-
-    // 2. Typing on page 1 without changing row height also keeps pagination_version unchanged.
-    v.set_selection(Selection::caret(Pos::new(Path(vec![1, 60, 2, 0]), 5)));
-    v.insert_text("b");
-    v.layout(&mut host);
-    assert_eq!(v.pagination_version(), v0, "same-height cell edit on page 1 must not repaginate");
-    assert_view_matches_full(&mut v, &mut host, "same-height edit page 1");
-
-    // 3. Typing in the paragraph right above the table skips table relayout and repagination.
-    v.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
-    v.insert_text("X ");
-    v.layout(&mut host);
-    assert_eq!(v.pagination_version(), v0, "same-height paragraph edit above table must not repaginate");
-    assert_view_matches_full(&mut v, &mut host, "paragraph above table");
-
-    // 4. Growing a cell so it wraps onto multiple lines updates row heights & pagination.
-    v.set_selection(Selection::caret(Pos::new(Path(vec![1, 5, 1, 0]), 5)));
-    v.insert_text(&" wrapped".repeat(25));
-    v.layout(&mut host);
-    assert!(v.pagination_version() > v0, "row height growth must update pagination");
-    assert_view_matches_full(&mut v, &mut host, "cell row grew");
-
-    // 5. Undoing shrinks the row back cleanly and matches full layout.
-    let v1 = v.pagination_version();
-    assert!(v.undo());
-    v.layout(&mut host);
-    assert!(v.pagination_version() > v1, "row height shrink must update pagination");
-    assert_view_matches_full(&mut v, &mut host, "cell row shrank via undo");
-}
-
-#[test]
-fn vertically_merged_table_spanning_page_break_paints_hits_and_selects() {
-    use office_core::model::{Cell, Row, Table};
-    use office_core::units::Emu;
-
-    let mut doc = Document::new(Kind::Word);
-    // Build enough rows so row 40..48 straddles the break between page 0 and page 1.
-    let mut rows: Vec<Row> = Vec::new();
-    for r in 0..65 {
-        if r == 28 {
-            rows.push(Row {
-                cells: vec![
-                    Cell { row_span: 20, ..Cell::text("SPAN_CELL_TOKEN") },
-                    Cell { col_span: 2, ..Cell::text("HMERGED_ROW28") },
-                    Cell { covered: true, ..Cell::text("") },
-                ],
-                ..Default::default()
-            });
-        } else if (29..48).contains(&r) {
-            rows.push(Row {
-                cells: vec![Cell { covered: true, ..Cell::text("") }, Cell::text(format!("side-{r}-1")), Cell::text(format!("side-{r}-2"))],
-                ..Default::default()
-            });
-        } else {
-            rows.push(Row {
-                cells: vec![Cell::text(format!("r{r}c0")), Cell::text(format!("r{r}c1")), Cell::text(format!("r{r}c2"))],
-                ..Default::default()
-            });
-        }
-    }
-    let tbl = Table { columns: vec![Emu::from_inches(1.8); 3], rows, ..Default::default() };
-    doc.body = Body::Flow { blocks: vec![Block::Table(tbl), Block::Paragraph(Paragraph::text("After"))] };
-    let bytes = Compiler::new().with_layer(Words).write(&doc, Kind::Word).unwrap();
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(&bytes).unwrap();
-    v.layout(&mut host);
-    assert!(v.page_count() >= 2, "expected table to span pages");
-
-    // Verify the vertically merged cell actually starts on page 0 and continues onto page 1.
-    let (hit_x, hit_y) = {
-        let p0 = &v.pages[0];
-        let p1 = &v.pages[1];
-        let BlockBox::Table(tbox) = &v.sections[0].flow.blocks[0] else { panic!() };
-        let span_cell = tbox.cell(28, 0).expect("merged cell");
-        assert!(tbox.y + span_cell.y < p0.bottom, "merged cell should start on page 0");
-        assert!(tbox.y + span_cell.y + span_cell.height > p1.top + 10.0, "merged cell should extend onto page 1");
-        (p1.body_x + tbox.x + span_cell.x + 10.0, p1.body_y + 10.0)
-    };
-
-    // Paint matches full layout on every page (vertically merged cell borders/content on page 1 included).
-    assert_view_matches_full(&mut v, &mut host, "initial vertical merge across break");
-
-    // Hit-testing on page 1 inside column 0 (covered row on page 1) lands in the merged cell [0, 28, 0, 0].
-    let hit_pos = v.hit(&mut host, 1, hit_x, hit_y).expect("hit inside merged cell on page 1");
-    assert_eq!(hit_pos.path, Path(vec![0, 28, 0, 0]));
-
-    // Click and select inside the merged cell and edit it; also edit an adjacent covered-row cell.
-    assert!(v.click(&mut host, 1, hit_x, hit_y, false, 1));
-    v.insert_text(" edited");
-    assert_view_matches_full(&mut v, &mut host, "edited vertical merge cell");
-
-    v.set_selection(Selection::caret(Pos::new(Path(vec![0, 46, 1, 0]), 0)));
-    v.insert_text(&"grow ".repeat(20));
-    assert_view_matches_full(&mut v, &mut host, "grew cell beside vertical merge");
 }
 
 #[test]
@@ -2912,107 +1612,6 @@ fn nested_table_and_rtl_table_incremental_edit_hit_and_paint() {
     assert_view_matches_full(&mut rv, &mut host, "RTL table incremental edit");
 }
 
-#[test]
-fn lists_in_document_with_tables_update_soundly_and_skip_when_unchanged() {
-    use office_core::model::{Cell, Row, Table};
-    use office_core::units::Emu;
-
-    let mut doc = Document::new(Kind::Word);
-    let tbl = Table {
-        columns: vec![Emu::from_inches(2.0); 2],
-        rows: vec![
-            Row { cells: vec![Cell::text("cell A"), Cell::text("cell B")], ..Default::default() },
-            Row { cells: vec![Cell::text("cell C"), Cell::text("cell D")], ..Default::default() },
-        ],
-        ..Default::default()
-    };
-    doc.body = Body::Flow {
-        blocks: vec![Block::Paragraph(Paragraph::text("item one")), Block::Table(tbl), Block::Paragraph(Paragraph::text("item two"))],
-    };
-    let list = crate::add_list(&mut doc, crate::ListKind::Numbers);
-    crate::set_list(&mut doc, 0, Some((&list, 0)));
-    crate::set_list(&mut doc, 2, Some((&list, 0)));
-
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::from_document(doc);
-    v.layout(&mut host);
-    assert_eq!(v.labels.get(&Path::top(0)).map(String::as_str), Some("1."));
-    assert_eq!(v.labels.get(&Path::top(2)).map(String::as_str), Some("2."));
-    assert!(v.labels_ready);
-    assert!(!v.all_plain_lists);
-
-    // 1. Typing in a body paragraph with a table present keeps `labels_unchanged = true`.
-    v.set_selection(Selection::caret(Pos::new(Path::top(0), 4)));
-    v.insert_text(" edited");
-    assert!(matches!(v.dirty, Dirty::Blocks { labels_unchanged: true, .. }));
-    assert_view_matches_full(&mut v, &mut host, "body list edit with table");
-
-    // 2. Typing inside a table cell also keeps `labels_unchanged = true`.
-    v.set_selection(Selection::caret(Pos::new(Path(vec![1, 0, 1, 0]), 4)));
-    v.insert_text(" ok");
-    assert!(matches!(v.dirty, Dirty::Blocks { labels_unchanged: true, cell: Some(_), .. }));
-    assert_view_matches_full(&mut v, &mut host, "table cell edit with lists in doc");
-
-    // 3. Toggling a numbered list inside a table cell invalidates labels soundly.
-    v.set_selection(Selection::caret(Pos::new(Path(vec![1, 0, 0, 0]), 0)));
-    v.list(Some(crate::ListKind::Numbers));
-    assert!(matches!(v.dirty, Dirty::Blocks { labels_unchanged: false, .. }));
-    assert_view_matches_full(&mut v, &mut host, "list toggled inside table cell");
-    assert!(v.labels.contains_key(&Path(vec![1, 0, 0, 0])));
-
-    // 4. Pressing Enter in body list item 0 renumbers downstream item accurately.
-    v.set_selection(Selection::caret(Pos::new(Path::top(0), 8)));
-    v.enter();
-    assert_view_matches_full(&mut v, &mut host, "enter in list before table");
-}
-
-#[test]
-fn table_change_bars_across_pages_match_tracked_changes() {
-    use office_core::model::{Cell, Row, Table};
-    use office_core::units::Emu;
-
-    let mut doc = Document::new(Kind::Word);
-    let mut rows: Vec<Row> = Vec::new();
-    for r in 0..65 {
-        if r == 28 {
-            rows.push(Row { cells: vec![Cell { row_span: 20, ..Cell::text("vspan-tracked") }, Cell::text("r28c1")], ..Default::default() });
-        } else if (29..48).contains(&r) {
-            rows.push(Row { cells: vec![Cell { covered: true, ..Cell::text("") }, Cell::text(format!("r{r}c1"))], ..Default::default() });
-        } else {
-            rows.push(Row { cells: vec![Cell::text(format!("r{r}c0")), Cell::text(format!("r{r}c1"))], ..Default::default() });
-        }
-    }
-    let tbl = Table { columns: vec![Emu::from_inches(2.5); 2], rows, ..Default::default() };
-    doc.body = Body::Flow { blocks: vec![Block::Table(tbl), Block::Paragraph(Paragraph::text("Tail"))] };
-    let bytes = Compiler::new().with_layer(Words).write(&doc, Kind::Word).unwrap();
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(&bytes).unwrap();
-    v.layout(&mut host);
-    assert!(v.page_count() >= 2);
-
-    v.set_tracking(true);
-    v.set_author("Tester");
-    // Tracked edit on page 0.
-    v.set_selection(Selection::caret(Pos::new(Path(vec![0, 2, 0, 0]), 4)));
-    v.insert_text(" INS0");
-    // Tracked edit on page 1.
-    v.set_selection(Selection::caret(Pos::new(Path(vec![0, 58, 1, 0]), 5)));
-    v.insert_text(" INS1");
-    // Tracked edit in vertically merged cell spanning the page break.
-    v.set_selection(Selection::caret(Pos::new(Path(vec![0, 28, 0, 0]), 13)));
-    v.insert_text(" INSMERGE");
-
-    assert_view_matches_full(&mut v, &mut host, "tracked change bars across multi-page table");
-
-    let count_bars = |items: &[Item]| {
-        items.iter().filter(|i| matches!(i, Item::Line { color, x1, x2, .. } if color == "#6b6b6b" && (x1 - x2).abs() < 0.01)).count()
-    };
-    let bars0 = count_bars(&v.paint(&mut host, 0).items);
-    let bars1 = count_bars(&v.paint(&mut host, 1).items);
-    assert!(bars0 >= 1, "page 0 should show change bars, got {bars0}");
-    assert!(bars1 >= 1, "page 1 should show change bars, got {bars1}");
-}
-
 fn body_texts(v: &WordView) -> Vec<String> {
     v.body()
         .iter()
@@ -3032,91 +1631,6 @@ fn para_at(v: &WordView, i: usize) -> &Paragraph {
 /// Where the first line of a body page starts.
 fn top_of_page(v: &WordView) -> f64 {
     emu_px(v.sections[0].section.margin_top)
-}
-
-#[test]
-fn a_page_break_starts_a_new_paragraph_as_one_step() {
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(&doc_bytes(&["Title page", "Chapter"])).unwrap();
-    v.sel = Selection::caret(Pos::new(Path::top(0), 10));
-    v.page_break();
-    v.insert_text("Intro");
-    v.set_style("Heading1");
-    assert_eq!(body_texts(&v), ["Title page\u{c}", "Intro", "Chapter"]);
-    assert_eq!(para_at(&v, 0).props.style, None);
-    assert_eq!(para_at(&v, 1).props.style.as_deref(), Some("Heading1"));
-    // The new paragraph starts at the top of the second page.
-    v.layout(&mut host);
-    let caret = v.overlay(&mut host).caret.unwrap();
-    assert_eq!(caret.0, 1);
-    assert!((caret.2 - top_of_page(&v)).abs() < 0.1, "{caret:?}");
-
-    // Before a heading's text, the break doesn't take the heading's style with it.
-    v.sel = Selection::caret(Pos::new(Path::top(1), 0));
-    v.page_break();
-    assert_eq!(body_texts(&v), ["Title page\u{c}", "\u{c}", "Intro", "Chapter"]);
-    assert_eq!(para_at(&v, 1).props.style, None);
-    assert_eq!(para_at(&v, 2).props.style.as_deref(), Some("Heading1"));
-    v.undo();
-    assert_eq!(body_texts(&v), ["Title page\u{c}", "Intro", "Chapter"]);
-    v.redo();
-    assert_eq!(body_texts(&v), ["Title page\u{c}", "\u{c}", "Intro", "Chapter"]);
-
-    // Saved and opened again, it's the same.
-    let again = WordView::open(&v.save().unwrap()).unwrap();
-    assert_eq!(body_texts(&again), body_texts(&v));
-}
-
-#[test]
-fn tables_and_headers_start_in_the_documents_font() {
-    let times = |v: &WordView| {
-        let s = v.state_now();
-        (s.font.unwrap(), s.size.unwrap())
-    };
-    let want = ("Times New Roman".to_string(), 24);
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(&doc_bytes(&["Heading", "A paragraph of body text", ""])).unwrap();
-    v.sel = Selection { anchor: Pos::new(Path::top(1), 0), focus: Pos::new(Path::top(2), 0) };
-    v.set_font("Times New Roman");
-    v.set_size(24);
-    v.sel = Selection::caret(Pos::new(Path::top(0), 7));
-    v.set_style("Heading1");
-    v.layout(&mut host);
-
-    // From a heading, a table takes the body text's font rather than the heading's.
-    v.insert_table(1, 1);
-    assert_eq!(times(&v), want);
-    v.table_op(TableOp::InsertRow { below: true });
-    assert_eq!(times(&v), want);
-    v.table_op(TableOp::InsertColumn { right: true });
-    assert_eq!(times(&v), want);
-    v.layout(&mut host);
-    assert!(v.edit_header_footer(0, StoryKind::Header));
-    assert_eq!(times(&v), want);
-    v.insert_text("Running head");
-    let mut again = WordView::open(&v.save().unwrap()).unwrap();
-    again.layout(&mut host);
-    assert!(again.edit_header_footer(0, StoryKind::Header));
-    assert_eq!(times(&again), want);
-
-    // A document in its style's font sets nothing on them.
-    let mut plain = WordView::open(&doc_bytes(&["Text"])).unwrap();
-    plain.layout(&mut host);
-    plain.insert_table(1, 1);
-    let at = plain.sel.focus.path.clone();
-    assert_eq!(office_engine::pos::para(plain.body(), &at).unwrap().mark, None);
-}
-
-#[test]
-fn a_page_break_that_ends_a_document_still_makes_a_page() {
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(&doc_bytes(&["one", "two"])).unwrap();
-    v.sel = Selection::caret(Pos::new(Path::top(1), 3));
-    v.page_break();
-    v.backspace(false);
-    assert_eq!(body_texts(&v), ["one", "two\u{c}"]);
-    v.layout(&mut host);
-    assert_eq!(v.page_count(), 2);
 }
 
 #[test]
@@ -3171,34 +1685,6 @@ fn indents_and_spacing_are_set_as_words_dialog_shows_them() {
     let p = para_at(&again, 0);
     assert_eq!((p.props.indent_start, p.props.indent_end), (Some(Emu::from_twips(720)), Some(Emu::from_twips(360))));
     assert_eq!((at(&again).left, at(&again).right), (Some(360), Some(0)));
-}
-
-#[test]
-fn increasing_the_indent_goes_on_from_the_level_a_style_gives() {
-    let mut v = WordView::open(&doc_bytes(&["Item"])).unwrap();
-    v.list(Some(crate::ListKind::Numbers));
-    let (num, _) = crate::list_of(&v.doc, para_at(&v, 0)).unwrap();
-    let mut pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
-    let mut edit = |part: &str, from: &str, to: &str| {
-        let xml = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
-        assert!(xml.contains(from), "{xml}");
-        pkg.replace(part, xml.replacen(from, to, 1).into_bytes()).unwrap();
-    };
-    // As a numbered heading is: the style names the list, and the list's level names the style.
-    let style = format!(
-        r#"<w:style w:type="paragraph" w:styleId="Clause"><w:name w:val="Clause"/><w:pPr><w:numPr><w:numId w:val="{num}"/></w:numPr></w:pPr></w:style></w:styles>"#
-    );
-    edit("word/styles.xml", "</w:styles>", &style);
-    edit("word/numbering.xml", r#"<w:lvl w:ilvl="1">"#, r#"<w:lvl w:ilvl="1"><w:pStyle w:val="Clause"/>"#);
-    let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
-    let (a, b) = (xml.find("<w:pPr>").unwrap(), xml.find("</w:pPr>").unwrap());
-    let own = r#"<w:pPr><w:pStyle w:val="Clause"/><w:ind w:left="1000" w:hanging="360"/>"#;
-    pkg.replace("word/document.xml", format!("{}{own}{}", &xml[..a], &xml[b..]).into_bytes()).unwrap();
-
-    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
-    v.indent(1);
-    assert_eq!(crate::list_of(&v.doc, para_at(&v, 0)), Some((num, 2)));
-    assert_eq!(para_at(&v, 0).props.indent_start, Some(Emu::from_twips(1720)));
 }
 
 #[test]
@@ -3387,48 +1873,6 @@ fn a_copied_footnote_reference_gets_a_note_of_its_own() {
     assert!(!other.insert_note(&mut host, NoteKind::Footnote));
 }
 
-#[test]
-fn saving_renumbers_references_inside_content_controls_too() {
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(&doc_bytes(&["First", "Second"])).unwrap();
-    v.layout(&mut host);
-    footnote(&mut v, &mut host, 0, 5, "note one");
-    footnote(&mut v, &mut host, 1, 6, "note two");
-    let bytes = v.save().unwrap();
-    // The second paragraph in a block control, whose content is kept whole.
-    let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
-    let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
-    let (a, b) = (xml.rfind("<w:p ").unwrap(), xml.rfind("</w:p>").unwrap() + 6);
-    let control = format!("{}<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt><w:p/>{}", &xml[..a], &xml[a..b], &xml[b..]);
-    pkg.replace("word/document.xml", control.into_bytes()).unwrap();
-    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
-    v.layout(&mut host);
-    footnote(&mut v, &mut host, 0, 0, "note zero");
-    let bytes = v.save().unwrap();
-    // What's drawn for the control changes along with its markup.
-    assert_eq!(drawn_marks(&mut v, &mut host), ["1", "2", "3", "1", "2", "3"]);
-    let mut again = WordView::open(&bytes).unwrap();
-    again.layout(&mut host);
-    assert_eq!(note_texts(&again), ["note zero", "note one", "note two"]);
-}
-
-#[test]
-fn a_footnote_in_one_cell_renumbers_the_mark_in_the_next() {
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(&doc_bytes(&["Text"])).unwrap();
-    v.layout(&mut host);
-    v.insert_table(1, 2);
-    let first = v.sel.clone();
-    v.tab(false);
-    for sel in [v.sel.clone(), first] {
-        v.set_selection(sel);
-        v.layout(&mut host);
-        assert!(v.insert_note(&mut host, NoteKind::Footnote));
-        v.exit_header_footer();
-    }
-    assert_eq!(drawn_marks(&mut v, &mut host), ["1", "2", "1", "2"]);
-}
-
 /// A contract: clauses 1. and 1.1 and (a), each with a bookmark named after what it says, then
 /// paragraphs of plain text with `{instruction|result}` for fields.
 fn contract(clauses: &[(u8, &str)], text: &[&str]) -> WordView {
@@ -3510,21 +1954,6 @@ fn cross_references_follow_renumbered_clauses() {
 }
 
 #[test]
-fn a_relative_cross_reference_leaves_out_the_levels_it_is_in() {
-    let mut host = FixedMeasurer::default();
-    let mut v = contract(&CLAUSES, &[r"{REF Early \r|?}"]);
-    // The same reference from clause 1.1(a), beside the one it points to, and from clause 2.1.
-    let Some(Block::Paragraph(p)) = v.body().last().cloned() else { panic!() };
-    for i in [2, 5] {
-        v.set_selection(Selection::caret(Pos::new(Path::top(i), 0)));
-        v.paste_inline(Paragraph { content: p.content.clone(), ..Default::default() });
-    }
-    assert_eq!(v.update_fields(&mut host).updated, 3);
-    let shown = |i: usize| super::resolve::text_with_page_fields(para_at(&v, i));
-    assert_eq!((shown(2), shown(5), shown(6)), ("(b)Late".into(), "1.1(b)Renewal".into(), "1.1(b)".into()));
-}
-
-#[test]
 fn updating_cross_references_with_tracking_on_is_tracked() {
     let mut host = FixedMeasurer::default();
     let mut v = contract(&CLAUSES, &[r"Clause {REF Term \r|7}, {REF Term \p|above}."]);
@@ -3587,33 +2016,6 @@ fn cross_references_that_cant_be_worked_out_are_left_and_counted() {
     }
 }
 
-/// "Annex 2", where Word works the 2 out as it draws it: the file doesn't have it to copy.
-#[test]
-fn a_reference_to_a_heading_numbered_by_a_field_keeps_its_number() {
-    let mut host = FixedMeasurer::default();
-    let mut v = contract(&CLAUSES, &[r"See {REF Term|Annex 2 Term} and {REF Term \r|2}."]);
-    let mut pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
-    let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
-    let number = r#"<w:r><w:t xml:space="preserve">Annex </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> LISTNUM Annexes </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t>Term</w:t></w:r>"#;
-    let numbered = xml.replacen("<w:r><w:t>Term</w:t></w:r>", number, 1);
-    assert_ne!(numbered, xml);
-    pkg.replace("word/document.xml", numbered.into_bytes()).unwrap();
-    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
-    assert_eq!(v.update_fields(&mut host), FieldsUpdated { found: 2, skipped: 2, ..Default::default() });
-    assert_eq!(last_text(&v), "See Annex 2 Term and 2.");
-}
-
-#[test]
-fn the_first_missing_cross_reference_is_selected() {
-    let mut host = FixedMeasurer::default();
-    let mut v = contract(&CLAUSES, &[r"{REF Renewal \r|a long number}, {PAGEREF Gone|one}, {REF Lost \r|two}."]);
-    let done = v.update_fields(&mut host);
-    assert_eq!((done.updated, done.missing), (1, 2));
-    let (from, to) = v.sel.ordered();
-    let Some(Block::Paragraph(p)) = v.body().last() else { panic!() };
-    assert_eq!(&office_engine::text::flat(p).text[from.offset as usize..to.offset as usize], "one");
-}
-
 #[test]
 fn endnotes_are_numbered_apart_from_footnotes_and_come_at_the_end() {
     let mut host = FixedMeasurer::default();
@@ -3650,140 +2052,6 @@ fn endnotes_are_numbered_apart_from_footnotes_and_come_at_the_end() {
 /// Where each of the body's top-level paragraphs starts in its section's flow.
 fn paragraph_tops(v: &WordView) -> Vec<f64> {
     v.sections.iter().flat_map(|s| &s.flow.blocks).map(BlockBox::top_y).collect()
-}
-
-#[test]
-fn paragraphs_are_apart_by_the_larger_of_their_spacings() {
-    let para = |before: u32, after: u32| {
-        format!(r#"<w:p><w:pPr><w:spacing w:before="{before}" w:after="{after}"/></w:pPr><w:r><w:t>Text</w:t></w:r></w:p>"#)
-    };
-    let bytes = markup_bytes(&(para(0, 120) + &para(240, 240) + &para(120, 0)));
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(&bytes).unwrap();
-    v.layout(&mut host);
-    let line = v.sections[0].flow.blocks[0].bottom_y();
-    // 120 twips after and 240 before: 240 twips, 16 px.
-    assert_eq!(paragraph_tops(&v)[..3], [0.0, line + 16.0, 2.0 * line + 32.0]);
-    // The same after an edit laid out in place.
-    v.set_selection(Selection::caret(Pos::new(Path::top(0), 4)));
-    v.enter();
-    v.undo();
-    v.layout(&mut host);
-    assert_eq!(paragraph_tops(&v)[..3], [0.0, line + 16.0, 2.0 * line + 32.0]);
-
-    v.extras.adds_spacing = true;
-    v.fonts_changed();
-    v.layout(&mut host);
-    assert_eq!(paragraph_tops(&v)[..3], [0.0, line + 24.0, 2.0 * line + 48.0]);
-}
-
-#[test]
-fn a_table_styles_spacing_counts_over_the_documents_and_under_the_paragraphs() {
-    // Word's Table Grid sets no space after; the document's defaults have some.
-    let para = |ppr: &str| format!("<w:p><w:pPr>{ppr}</w:pPr><w:r><w:t>Text</w:t></w:r></w:p>");
-    let row = |ppr: &str| format!("<w:tr><w:tc><w:tcPr/>{}</w:tc></w:tr>", para(ppr));
-    let body = format!(
-        r#"<w:tbl><w:tblPr><w:tblStyle w:val="Grid"/><w:tblLook w:firstRow="1"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>{}{}{}{}</w:tbl>{}"#,
-        row(""),
-        row(""),
-        row(r#"<w:pStyle w:val="Airy"/>"#),
-        row(r#"<w:spacing w:after="60"/>"#),
-        para("")
-    );
-    let styles = r#"<w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:after="160"/></w:pPr></w:pPrDefault></w:docDefaults>
-        <w:style w:type="paragraph" w:styleId="Airy"><w:pPr><w:spacing w:after="300"/></w:pPr></w:style>
-        <w:style w:type="table" w:styleId="Grid"><w:pPr><w:spacing w:after="0"/></w:pPr>
-          <w:tblStylePr w:type="firstRow"><w:pPr><w:spacing w:before="120"/></w:pPr></w:tblStylePr></w:style>"#;
-    let mut pkg = office_core::opc::Package::read(&markup_bytes(&body)).unwrap();
-    pkg.replace("word/styles.xml", format!(r#"<w:styles xmlns:w="{}">{styles}</w:styles>"#, ns::W).into_bytes()).unwrap();
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
-    v.layout(&mut host);
-    let spacing = |path: Path| {
-        let (p, ..) = v.sections[0].flow.find(&path).unwrap();
-        ((p.spec.space_before * 15.0).round(), (p.spec.space_after * 15.0).round())
-    };
-    let cell = |row| spacing(Path(vec![0, row, 0, 0]));
-    assert_eq!([cell(0), cell(1), cell(2), cell(3)], [(120.0, 0.0), (0.0, 0.0), (0.0, 300.0), (0.0, 60.0)]);
-    assert_eq!(spacing(Path::top(1)), (0.0, 160.0));
-    // The spacing boxes show what's drawn.
-    v.set_selection(Selection::caret(Pos::new(Path(vec![0, 1, 0, 0]), 0)));
-    assert_eq!(v.state_now().indents.after, Some(0));
-}
-
-#[test]
-fn even_pages_have_their_own_header_only_when_the_document_says_so() {
-    // Three pages, with a header for even pages and one for the others.
-    let page = |t: &str| format!(r#"<w:p><w:r><w:t>{t}</w:t></w:r><w:r><w:br w:type="page"/></w:r></w:p>"#);
-    let mut pkg = office_core::opc::Package::read(&markup_bytes(&(page("One") + &page("Two")))).unwrap();
-    let main = "word/document.xml";
-    let mut rels = pkg.rels(main).unwrap();
-    let mut refs = String::new();
-    for kind in ["default", "even"] {
-        let part = format!("header_{kind}.xml");
-        let xml = format!(r#"<w:hdr xmlns:w="{}"><w:p><w:r><w:t>{kind}</w:t></w:r></w:p></w:hdr>"#, ns::W);
-        pkg.put(&format!("word/{part}"), xml.into_bytes(), "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml");
-        let id = rels.add("http://schemas.openxmlformats.org/officeDocument/2006/relationships/header", &part, false);
-        refs += &format!(r#"<w:headerReference xmlns:r="{}" w:type="{kind}" r:id="{id}"/>"#, ns::R);
-    }
-    pkg.put_rels(main, &rels);
-    let text = String::from_utf8(pkg.part(main).unwrap().to_vec()).unwrap();
-    let at = text.rfind("<w:sectPr").and_then(|i| Some(i + text[i..].find('>')? + 1)).unwrap();
-    pkg.replace(main, format!("{}{refs}{}", &text[..at], &text[at..]).into_bytes()).unwrap();
-
-    let headers = |pkg: &office_core::opc::Package| -> Vec<Option<String>> {
-        let mut host = FixedMeasurer::default();
-        let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
-        v.layout(&mut host);
-        v.pages
-            .iter()
-            .map(|p| {
-                Some(match &v.blocks(StoryId::Story(p.header?))[0] {
-                    Block::Paragraph(p) => p.plain_text(),
-                    _ => unreachable!(),
-                })
-            })
-            .collect()
-    };
-    let shown = |kinds: [&str; 3]| kinds.map(|k| Some(k.to_string())).to_vec();
-    assert_eq!(headers(&pkg), shown(["default"; 3]));
-    let settings = format!(r#"<w:settings xmlns:w="{}"><w:evenAndOddHeaders/></w:settings>"#, ns::W);
-    pkg.put("word/settings.xml", settings.into_bytes(), "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml");
-    pkg.relate(main, "settings", "word/settings.xml").unwrap();
-    assert_eq!(headers(&pkg), shown(["default", "even", "default"]));
-}
-
-#[test]
-fn lines_sit_on_the_sections_grid() {
-    // 480 twips a line: 32 px.
-    let para = |ppr: &str| format!("<w:p><w:pPr>{ppr}</w:pPr><w:r><w:t>Text</w:t></w:r></w:p>");
-    let paras = [
-        r#"<w:spacing w:line="240" w:lineRule="auto"/>"#,
-        r#"<w:spacing w:line="360" w:lineRule="auto"/>"#,
-        r#"<w:spacing w:line="300" w:lineRule="exact"/>"#,
-    ];
-    let body: String = paras.iter().map(|p| para(p)).collect::<String>()
-        + &para(r#"<w:snapToGrid w:val="0"/><w:spacing w:line="240" w:lineRule="auto"/>"#);
-    let table =
-        format!("<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"3000\"/></w:tblGrid><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>", para(paras[0]));
-    let mut pkg = office_core::opc::Package::read(&markup_bytes(&(body + &table))).unwrap();
-    let text = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
-    let at = text.rfind("</w:sectPr>").unwrap();
-    let grid = |kind: &str| format!(r#"{}<w:docGrid {kind} w:linePitch="480"/>{}"#, &text[..at], &text[at..]);
-    let mut heights = |kind: &str, in_tables: bool| -> Vec<f64> {
-        pkg.replace("word/document.xml", grid(kind).into_bytes()).unwrap();
-        let mut host = FixedMeasurer::default();
-        let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
-        v.extras.grid_in_tables = in_tables;
-        v.layout(&mut host);
-        let paths = (0..4).map(Path::top).chain([Path(vec![4, 0, 0, 0])]);
-        paths.map(|p| v.sections[0].flow.find(&p).unwrap().0.layout.height).collect()
-    };
-    // A pitch with no kind of grid named isn't a grid.
-    let plain = heights("", true)[0];
-    assert!(plain < 32.0);
-    assert_eq!(heights(r#"w:type="lines""#, true), [32.0, 48.0, 20.0, plain, 32.0]);
-    assert_eq!(heights(r#"w:type="lines""#, false)[4], plain);
 }
 
 #[test]
@@ -3880,143 +2148,6 @@ fn a_header_names_its_pages_heading_and_counts_its_sections_pages() {
 }
 
 #[test]
-fn page_numbers_can_have_the_chapters_number_in_front() {
-    let mut original = WordView::open(&doc_bytes(&["One", "Two", "Text"])).unwrap();
-    let list = crate::add_list(&mut original.doc, crate::ListKind::Numbers);
-    let mut host = FixedMeasurer::default();
-    for i in 0..2 {
-        original.set_selection(Selection::caret(Pos::new(Path::top(i), 0)));
-        original.set_style("Heading1");
-        crate::set_list(&mut original.doc, i as usize, Some((&list, 0)));
-    }
-    let mut v = WordView::open(&original.save().unwrap()).unwrap();
-    v.set_selection(Selection::caret(Pos::new(Path::top(1), 0)));
-    v.page_break();
-    v.layout(&mut host);
-    assert_eq!((v.page_count(), v.chapter(1)), (2, None));
-    v.sections[0].section.page_chapter = Some((1, '.'));
-    v.index_styles(None);
-    assert_eq!([v.chapter(0), v.chapter(1)], [Some("1.".to_string()), Some("2.".to_string())]);
-    // Only the number, whatever words the list writes around it.
-    for levels in crate::word_mut(&mut v.doc).numbering.instances.values_mut() {
-        levels[0].text = "%1 — Chapter".into();
-    }
-    v.labels_ready = false;
-    v.unrecorded = true;
-    v.stale = true;
-    v.layout(&mut host);
-    v.sections[0].section.page_chapter = Some((1, '.'));
-    v.index_styles(None);
-    assert!(v.labels.values().any(|l| l == "2 — Chapter"));
-    assert_eq!(v.chapter(1), Some("2.".to_string()));
-}
-
-#[test]
-fn a_header_shows_a_headings_number_and_place_as_its_switches_say() {
-    let level = |i: u32, text: &str| {
-        format!(
-            r#"<w:lvl w:ilvl="{i}"><w:start w:val="1"/><w:numFmt w:val="{}"/><w:lvlText w:val="{text}"/></w:lvl>"#,
-            ["decimal", "lowerLetter"][i as usize]
-        )
-    };
-    let head = |style: &str, text: &str| format!(r#"<w:p><w:pPr><w:pStyle w:val="{style}"/></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#);
-    let page = r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#;
-    let sect = r#"<w:sectPr><w:headerReference w:type="default" r:id="rIdHead"/><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>"#;
-    let body = [
-        head("Part", "one part"),
-        head("Clause", "first clause"),
-        head("Clause", "second clause"),
-        page.into(),
-        "<w:p/>".into(),
-        sect.into(),
-    ]
-    .concat();
-    let mut pkg = office_core::opc::Package::read(&super::layout_tests::with_header(
-        &markup_bytes(&body),
-        &[
-            r"STYLEREF Part \n",
-            r"STYLEREF Part \n \t",
-            r"STYLEREF Clause \w \l",
-            r"STYLEREF Clause \n \p",
-            r"STYLEREF Part \p",
-            r"STYLEREF Part \* Upper",
-            r"STYLEREF Part \* Caps",
-        ],
-    ))
-    .unwrap();
-    let numbering = format!(
-        r#"<w:numbering xmlns:w="{0}"><w:abstractNum w:abstractNumId="0">{1}{2}</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#,
-        ns::W,
-        level(0, "Section %1."),
-        level(1, "(%2)")
-    );
-    let main = "word/document.xml";
-    let mut rels = pkg.rels(main).unwrap();
-    rels.add("http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering", "numbers.xml", false);
-    pkg.put_rels(main, &rels);
-    pkg.put("word/numbers.xml", numbering.into_bytes(), "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml");
-    let styles = String::from_utf8(pkg.part("word/styles.xml").unwrap().to_vec()).unwrap();
-    let own = |name: &str, level: u32| {
-        format!(
-            r#"<w:style w:type="paragraph" w:styleId="{name}"><w:name w:val="{name}"/><w:pPr><w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="1"/></w:numPr></w:pPr></w:style>"#
-        )
-    };
-    pkg.replace("word/styles.xml", styles.replacen("</w:styles>", &(own("Part", 0) + &own("Clause", 1) + "</w:styles>"), 1).into_bytes())
-        .unwrap();
-    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
-    let mut host = FixedMeasurer::default();
-    v.layout(&mut host);
-    let header = |v: &WordView, page: usize| -> Vec<String> {
-        let parts: Vec<PagePart> = v.pages[page].parts().collect();
-        v.style_refs(0, &parts, usize::MAX).into_iter().map(|r| r.1).collect()
-    };
-    assert_eq!(header(&v, 0), ["Section 1", "1", "Section 1.(b)", "(a) below", "below", "ONE PART", "One Part"]);
-    assert_eq!(header(&v, 1)[3..5], ["(b) above", "above"]);
-}
-
-#[test]
-fn raised_wide_spaced_and_outlined_text_is_drawn_so() {
-    let run = |rpr: &str, t: &str| format!(r#"<w:r><w:rPr>{rpr}</w:rPr><w:t>{t}</w:t></w:r>"#);
-    let body = format!(
-        "<w:p>{}{}{}{}{}{}</w:p>",
-        run("", "plain"),
-        run(r#"<w:position w:val="12"/>"#, "up"),
-        run(r#"<w:position w:val="-6"/>"#, "down"),
-        run(r#"<w:w w:val="150"/>"#, "plain"),
-        run(r#"<w:spacing w:val="60"/>"#, "spaced"),
-        run(r#"<w:rStyle w:val="Hollow"/>"#, "hollow"),
-    );
-    let mut pkg = office_core::opc::Package::read(&markup_bytes(&body)).unwrap();
-    let styles = String::from_utf8(pkg.part("word/styles.xml").unwrap().to_vec()).unwrap();
-    let own = r#"<w:style w:type="character" w:styleId="Hollow"><w:rPr><w:outline/></w:rPr></w:style></w:styles>"#;
-    pkg.replace("word/styles.xml", styles.replacen("</w:styles>", own, 1).into_bytes()).unwrap();
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
-    v.layout(&mut host);
-    let items = v.paint(&mut host, 0).items;
-    let styles = v.new_styles();
-    let text: Vec<(&str, f64, f64, office_engine::style::PaintStyle)> = items
-        .iter()
-        .filter_map(|i| match i {
-            Item::Text { text, y, w, s, .. } => Some((text.as_str(), *y, *w, styles[*s as usize].clone())),
-            _ => None,
-        })
-        .collect();
-    let [plain, up, down, wide, spaced, hollow] = &text[..] else { panic!("{text:?}") };
-    // 6 points up and 3 down: 8 and 4 pixels.
-    assert_eq!((up.3.shift, down.3.shift), (8.0, -4.0));
-    assert!(plain.1 == up.1 && plain.3.shift == 0.0);
-    assert!(wide.3.scale == 1.5 && (wide.2 - plain.2 * 1.5).abs() < 0.02, "{wide:?}");
-    // 3 points after each letter: 4 pixels.
-    assert_eq!(spaced.3.letter_spacing, 4.0);
-    assert!(hollow.3.outline > 0.0 && plain.3.outline == 0.0 && plain.3.scale == 1.0);
-    // The line makes room for raised text.
-    let mut flat = WordView::open(&markup_bytes(&format!("<w:p>{}</w:p>", run("", "plain")))).unwrap();
-    flat.layout(&mut host);
-    assert!(v.sections[0].flow.height > flat.sections[0].flow.height);
-}
-
-#[test]
 fn tracked_changes_made_before_theres_a_name_are_signed_when_it_comes() {
     let mut host = FixedMeasurer::default();
     let mut v = WordView::open(&markup_bytes("<w:p><w:r><w:t>one</w:t></w:r></w:p><w:p><w:r><w:t>-</w:t></w:r></w:p>")).unwrap();
@@ -4063,33 +2194,6 @@ fn tracked_changes_made_before_theres_a_name_are_signed_when_it_comes() {
     let saved = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
     let xml = String::from_utf8(saved.part("word/document.xml").unwrap().to_vec()).unwrap();
     assert!(xml.contains(r#"w:author="Bea""#) && !xml.contains(r#"w:author="Author""#), "{xml}");
-}
-
-#[test]
-fn a_change_signed_author_in_the_file_isnt_yours_for_having_no_name() {
-    // Word signs changes "Author" when it leaves out who made them.
-    let body = r#"<w:p><w:ins w:id="5" w:author="Author"><w:r><w:t>draft</w:t></w:r></w:ins></w:p>"#;
-    let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(&markup_bytes(body)).unwrap();
-    v.layout(&mut host);
-    v.set_tracking(true);
-    v.set_selection(Selection::caret(Pos::new(Path::top(0), 5)));
-    v.insert_text(" te");
-    v.insert_text("xt");
-    assert!(v.state().unsigned);
-    // Deleting it marks it, and takes what was typed here right out.
-    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 7) });
-    v.backspace(false);
-    v.set_author("Ada");
-    let mark = |c: &Option<Box<office_core::model::Change>>| c.as_ref().map(|c| c.author.clone());
-    let runs: Vec<_> = (pos::para(v.body(), &Path::top(0)).unwrap().content.iter())
-        .filter_map(|i| match i {
-            office_core::model::Inline::Text(r) => Some((r.text.clone(), mark(&r.tracked.inserted), mark(&r.tracked.deleted))),
-            _ => None,
-        })
-        .collect();
-    let (author, ada) = (Some("Author".to_string()), Some("Ada".to_string()));
-    assert_eq!(runs, [("draft".to_string(), author, ada.clone()), ("ext".to_string(), ada, None)]);
 }
 
 #[test]

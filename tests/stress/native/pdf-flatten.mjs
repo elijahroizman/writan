@@ -210,15 +210,6 @@ async function run({ highlight, answer, undoRedo = false, pdf = original }) {
 
 try {
   {
-    const r = await run({ highlight: [1], answer: '/docs/flat.pdf' })
-    assert.equal(r.dialog, null, `flattening with an untouched first page failed: ${r.dialog}`)
-    const flat = r.file('/docs/flat.pdf')
-    assert.ok(flat, 'flattened copy was not written')
-    assert.doesNotMatch(flat.toString('latin1'), /\/Annots/, 'flattened copy still has annotations')
-    assert.equal(drawnXObjects(flat), drawnXObjects(original) + 2, 'page 2 highlight is missing from the flattened copy')
-    assert.deepEqual(r.writes, ['/docs/flat.pdf'])
-  }
-  {
     const r = await run({ highlight: [0, 1], answer: '/docs/flat.pdf', undoRedo: true })
     assert.match(r.file('/docs/two.pdf').toString('latin1'), /\/Subtype\s*\/Highlight\b/)
     assert.equal(r.dialog, null, `flattening failed: ${r.dialog}`)

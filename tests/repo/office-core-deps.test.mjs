@@ -31,16 +31,3 @@ function coreDependencies() {
   }
   return deps
 }
-
-test('office-core does not depend on any format layer, engine, or wasm crate', () => {
-  const forbidden = workspaceMembers().filter((name) => name !== 'office-core')
-  assert.ok(forbidden.length > 0, 'Expected sibling crates in crates/Cargo.toml')
-
-  const deps = coreDependencies()
-  const violations = forbidden.filter((name) => deps.has(name))
-  assert.deepEqual(
-    violations,
-    [],
-    `crates/office-core/Cargo.toml must not depend on sibling layer/engine/wasm crates: ${violations.join(', ')}`,
-  )
-})

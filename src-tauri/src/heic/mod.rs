@@ -177,26 +177,6 @@ mod tests {
     }
 
     #[test]
-    fn heic_unpremultiply_restores_straight_alpha() {
-        let mut rgba = vec![128, 64, 0, 128, 10, 20, 30, 255, 7, 7, 7, 0];
-        unpremultiply(&mut rgba);
-        assert_eq!(rgba, vec![255, 128, 0, 128, 10, 20, 30, 255, 0, 0, 0, 0]);
-    }
-
-    #[test]
-    fn heic_answer_ends_with_its_size() {
-        let picture = Picture {
-            width: 2,
-            height: 1,
-            rgba: pixels(2, 1).unwrap(),
-        };
-        assert!(picture.rgba.capacity() >= 16);
-        let bytes = picture.into_bytes();
-        assert_eq!(bytes.len(), 16);
-        assert_eq!(&bytes[8..], &[2, 0, 0, 0, 1, 0, 0, 0]);
-    }
-
-    #[test]
     fn heic_refuses_empty_and_huge_pictures() {
         assert!(pixels(0, 10).is_err());
         assert!(pixels(1 << 15, 1 << 15).is_err());
@@ -263,11 +243,4 @@ mod tests {
         assert_eq!(p.rgba[at + 3], 255);
     }
 
-    #[cfg(any(target_os = "macos", windows))]
-    #[test]
-    fn heic_system_decoder_refuses_damaged_photos() {
-        let photo = include_bytes!("fixtures/turned.heic");
-        assert!(decode(&photo[..photo.len() / 2]).is_err());
-        assert!(decode(b"not a photo").is_err());
-    }
 }

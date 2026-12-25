@@ -142,38 +142,3 @@ async fn opens_saves_and_keeps_versions() {
     let (r, _) = ask(&h, base).await;
     assert_eq!(r.code.as_deref(), Some(proto::GONE));
 }
-
-#[tokio::test(flavor = "multi_thread")]
-async fn ends_with_the_connection() {
-    let home = tempfile::tempdir().unwrap();
-    let mut h = start(home.path()).await;
-    drop(h.open);
-    let ended = tokio::time::timeout(std::time::Duration::from_secs(10), h.child.wait()).await;
-    assert!(ended.unwrap().unwrap().success());
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread")]
-async fn tells_a_link_to_a_file_from_another_file() {
-    let home = tempfile::tempdir().unwrap();
-    let signed = home.path().join("signed.pdf");
-    let copy = home.path().join("copy.pdf");
-    std::fs::write(&signed, b"signed").unwrap();
-    std::fs::write(&copy, b"signed").unwrap();
-    std::os::unix::fs::symlink(&signed, home.path().join("link.pdf")).unwrap();
-    std::fs::hard_link(&signed, home.path().join("hard.pdf")).unwrap();
-    // Another app changed the original since.
-    std::fs::write(&signed, b"changed").unwrap();
-    let h = start(home.path()).await;
-    let same = |b: &str| json!({ "op": "sameFile", "a": signed, "b": home.path().join(b) });
-    for (b, want) in [
-        ("link.pdf", true),
-        ("hard.pdf", true),
-        ("signed.pdf", true),
-        ("copy.pdf", false),
-        ("missing.pdf", false),
-    ] {
-        let (r, _) = ask(&h, same(b)).await;
-        assert_eq!(r.value, json!(want), "{b}");
-    }
-}

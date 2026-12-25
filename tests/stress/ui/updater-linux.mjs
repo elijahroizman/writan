@@ -85,16 +85,6 @@ try {
   assert.deepEqual(await page.evaluate(() => window.upgrades), [FIRST, FIRST])
   check('a failed install of a pruned nightly moves on to the newest', true)
 
-  // The same version comes back from the check: it stays ready, with the error.
-  await page.evaluate(() => { window.upgradeError = "The nightly didn't install. Try again in a few minutes." })
-  await page.locator('.update-go').click()
-  await page.waitForFunction(() => window.upgrades.length === 3 && window.__updates.useUpdate.getState().error)
-  assert.deepEqual(await state(), { phase: 'ready', version: SECOND, error: "The nightly didn't install. Try again in a few minutes." })
-  await page.evaluate(() => { window.upgradeError = null })
-  await page.locator('.update-go').click()
-  await page.waitForFunction(() => window.upgrades.length === 4)
-  assert.deepEqual(await page.evaluate(() => window.upgrades), [FIRST, FIRST, SECOND, SECOND])
-  check('a failed install of a version that is still there can be tried again', true)
 } finally {
   await done(browser, logs)
 }

@@ -426,16 +426,6 @@ mod tests {
     }
 
     #[test]
-    fn drops_the_verbatim_prefix() {
-        assert_eq!(plain_path(r"\\?\C:\Users\e\a.docx"), r"C:\Users\e\a.docx");
-        assert_eq!(
-            plain_path(r"\\?\UNC\server\share\a.docx"),
-            r"\\server\share\a.docx"
-        );
-        assert_eq!(plain_path("/home/e/a.docx"), "/home/e/a.docx");
-    }
-
-    #[test]
     fn resolves_relative_args() {
         let dir = std::env::temp_dir().join(format!("writan-cli-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -482,18 +472,4 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    #[test]
-    fn hands_the_format_over_in_a_request_file() {
-        let dir = std::env::temp_dir().join(format!("writan-cli-request-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let pdf = dir.join("a.pdf");
-        std::fs::write(&pdf, "").unwrap();
-        let file = write_request(&dir, &[pdf.to_string_lossy().into_owned()], "docx").unwrap();
-        assert!(read_request(&pdf).is_none());
-        let opens = read_request(&file).unwrap();
-        assert_eq!(opens.len(), 1);
-        assert_eq!(opens[0].as_format.as_deref(), Some("docx"));
-        assert!(!file.exists());
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
 }

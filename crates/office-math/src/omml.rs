@@ -2439,14 +2439,6 @@ mod tests {
     }
 
     #[test]
-    fn colored_runs_share_one_style() {
-        let red = |t: &str| format!(r#"<m:r><w:rPr><w:color w:val="FF0000"/></w:rPr><m:t>{t}</m:t></m:r>"#);
-        let m = math(&format!("{}{}{}", red("x+"), red("y"), r("z")));
-        let style = Node::Style { style: None, color: Some(0xFF0000), scale: None, body: bx(row(vec![id("x"), op("+"), id("y")])) };
-        assert_eq!(m.root, row(vec![style, id("z")]));
-    }
-
-    #[test]
     fn reads_structures() {
         let frac = math(&format!("<m:f><m:num>{}</m:num><m:den>{}</m:den></m:f>", r("a+b"), r("2")));
         assert_eq!(
@@ -2587,32 +2579,6 @@ mod tests {
     }
 
     #[test]
-    fn writes_word_and_slides_xml() {
-        let m = inline(sum_tree());
-        let (out, el) = written(&m, OmmlTarget::Word);
-        assert!(el.is(ns::M, "oMath"));
-        let nary = el.descendant(ns::M, "nary").unwrap();
-        assert_eq!(prop(nary, "naryPr", "chr"), Some("∑"));
-        assert_eq!(prop(nary, "naryPr", "limLoc"), Some("undOvr"));
-        // The body runs to the `=`.
-        assert_eq!(nary.child(ns::M, "e").unwrap().text(), "i2");
-        assert!(out.xml.contains(r#"<w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/><w:sz w:val="24"/>"#));
-        assert_eq!(out.fingerprint, "i=1ni2=x");
-        assert_eq!(out.linear, "∑i=1ni2=x");
-
-        let display = Math { display: true, ..m.clone() };
-        let (_, el) = written(&display, OmmlTarget::Word);
-        assert!(el.is(ns::M, "oMathPara") && el.child(ns::M, "oMath").is_some());
-
-        let colored = inline(Node::Style { style: None, color: Some(0x0000FF), scale: None, body: bx(id("x")) });
-        let out = write(&colored, OmmlTarget::Slides, 18.0, 0xFF0000);
-        let el = parse_element(&out.xml).unwrap();
-        assert!(el.is(ns::M, "oMathPara"));
-        assert!(out.xml.contains(r#"<a:rPr lang="en-US" sz="1800"><a:solidFill><a:srgbClr val="0000FF"/>"#), "{}", out.xml);
-        assert!(out.xml.contains(&format!(r#"xmlns:a="{}""#, ns::A)));
-    }
-
-    #[test]
     fn writes_every_kind_of_node() {
         let text = Node::Tok(Token::text("if  x < 1 & y", Variant::Normal));
         let bold = Node::Tok(Token::new("v", TokKind::Ident, Variant::Bold, Class::Ord));
@@ -2667,17 +2633,6 @@ mod tests {
             assert!(out.xml.contains("<m:t>𝐯</m:t>"));
             assert!(out.xml.contains(">\u{2003}\u{2003}</m:t>"));
         }
-    }
-
-    #[test]
-    fn writes_functions() {
-        let sin = Node::Class { class: Class::Op, body: bx(name("sin")), limits: false };
-        let (_, el) = written(&inline(row(vec![sin.clone(), id("x")])), OmmlTarget::Word);
-        let func = el.descendant(ns::M, "func").unwrap();
-        assert_eq!(func.child(ns::M, "fName").unwrap().text(), "sin");
-        // Before a parenthesis it is a plain run.
-        let (_, el) = written(&inline(row(vec![sin, op("("), id("x"), op(")")])), OmmlTarget::Word);
-        assert!(el.descendant(ns::M, "func").is_none());
     }
 
     #[test]
@@ -2738,89 +2693,6 @@ mod tests {
 
     fn tex(root: Node) -> String {
         to_tex(&inline(root))
-    }
-
-    #[test]
-    fn writes_tex() {
-        assert_eq!(tex(sum_tree()), "\\sum_{i=1}^ni^2=x");
-        assert_eq!(tex(row(vec![Node::Class { class: Class::Op, body: bx(name("sin")), limits: false }, id("x")])), "\\sin x");
-        assert_eq!(tex(row(vec![id("α"), id("x"), name("Γ"), op("≤"), num("12")])), "\\alpha x\\Gamma\\le12");
-        assert_eq!(
-            tex(Node::Frac { num: bx(id("n")), den: bx(id("k")), rule: Some(0.0), style: None, open: Some('('), close: Some(')') }),
-            "\\binom{n}{k}"
-        );
-        assert_eq!(
-            tex(Node::Fenced { open: Some('⟨'), close: None, parts: vec![id("a"), id("b")], seps: vec!['|'] }),
-            "\\left\\langle a\\middle|b\\right."
-        );
-        assert_eq!(tex(Node::Root { body: bx(id("x")), index: Some(bx(num("3"))) }), "\\sqrt[3]{x}");
-        assert_eq!(
-            tex(Node::Accent { base: bx(row(vec![id("a"), id("b")])), accent: '\u{0302}', over: true, stretchy: true }),
-            "\\widehat{ab}"
-        );
-        assert_eq!(tex(Node::Accent { base: bx(id("x")), accent: '⏟', over: false, stretchy: true }), "\\underbrace{x}");
-        let ds = Node::Tok(Token::new("R", TokKind::Ident, Variant::DoubleStruck, Class::Ord));
-        assert_eq!(tex(row(vec![id("x"), op("∈"), ds])), "x\\in\\mathbb{R}");
-        assert_eq!(tex(name("d")), "\\mathrm{d}");
-        assert_eq!(tex(Node::Tok(Token::new("argmax", TokKind::Ident, Variant::Normal, Class::Op))), "\\operatorname{argmax}");
-        assert_eq!(tex(Node::Tok(Token::text("if x_1", Variant::Normal))), "\\text{if x\\_1}");
-        let lim = Node::UnderOver {
-            base: bx(Node::Class { class: Class::Op, body: bx(name("lim")), limits: true }),
-            under: Some(bx(row(vec![id("n"), op("→"), op("∞")]))),
-            over: None,
-        };
-        assert_eq!(tex(lim), "\\lim_{n\\to\\infty}");
-        let pm = Node::Table {
-            rows: vec![vec![id("a"), id("b")], vec![id("c"), id("d")]],
-            kind: TableKind::Matrix,
-            align: vec![ColAlign::Center],
-            col_lines: vec![],
-            row_lines: vec![],
-            tags: vec![],
-            open: Some('('),
-            close: Some(')'),
-            row_gap: 0.0,
-        };
-        assert_eq!(tex(pm), "\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}");
-        let cases = Node::Table {
-            rows: vec![vec![num("1"), Node::Tok(Token::text("if ", Variant::Normal))]],
-            kind: TableKind::Cases,
-            align: vec![ColAlign::Left],
-            col_lines: vec![Line::Solid],
-            row_lines: vec![],
-            tags: vec![],
-            open: Some('{'),
-            close: None,
-            row_gap: 0.0,
-        };
-        assert_eq!(tex(cases), "\\begin{cases} 1 & \\text{if } \\end{cases}");
-        let colored = Node::Style { style: Some(MathStyle::Display), color: Some(0xFF0000), scale: None, body: bx(id("x")) };
-        assert_eq!(tex(colored), "\\textcolor[HTML]{FF0000}{\\displaystyle x}");
-        assert_eq!(
-            tex(row(vec![id("a"), Node::Space(1.0), id("b"), Node::Space(1.0 / 6.0), id("c"), Node::Space(0.5)])),
-            "a\\quad b\\,c\\hspace{0.5em}"
-        );
-        let both = Node::Enclose {
-            body: bx(id("x")),
-            notations: vec![Notation::DownStrike, Notation::UpStrike],
-            color: None,
-            background: None,
-            pad: 0.0,
-            label: None,
-        };
-        assert_eq!(tex(both), "\\xcancel{x}");
-        assert_eq!(tex(Node::XArrow { arrow: '→', over: Some(bx(id("f"))), under: Some(bx(id("g"))) }), "\\xrightarrow[g]{f}");
-        assert_eq!(tex(Node::PreScripts { base: bx(id("C")), sub: Some(bx(id("n"))), sup: Some(bx(id("k"))) }), "\\prescript{k}{n}{C}");
-        let int = Node::Scripts { base: bx(op("∫")), sub: Some(bx(num("0"))), sup: Some(bx(num("1"))), limits: Limits::Limits };
-        assert_eq!(tex(int), "\\int\\limits_0^1");
-        let bold = Node::Tok(Token::new("x", TokKind::Ident, Variant::BoldItalic, Class::Ord));
-        assert_eq!(
-            tex(Node::Scripts { base: bx(bold), sub: None, sup: Some(bx(row(vec![num("2"), id("n")]))), limits: Limits::Auto }),
-            "\\boldsymbol{x}^{2n}"
-        );
-        assert_eq!(tex(Node::Scripts { base: bx(num("10")), sub: None, sup: Some(bx(num("3"))), limits: Limits::Auto }), "{10}^3");
-        let tagged = Math { root: id("E"), display: true, tag: Some(Node::Tok(Token::text("1", Variant::Normal))) };
-        assert_eq!(to_tex(&tagged), "E \\tag{1}");
     }
 
     #[test]

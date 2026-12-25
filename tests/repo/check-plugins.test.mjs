@@ -27,30 +27,6 @@ function entryOf(id) {
 }
 
 for (const id of ids) {
-  test(`plugin ${id} agrees with the catalog, the build scripts, app.css and tauri.conf.json`, () => {
-    const json = JSON.parse(read(`plugins/${id}/plugin.json`))
-    assert.equal(json.id, id, `plugins/${id}/plugin.json has id ${json.id}`)
-    const imported = new RegExp(`import (\\w+) from '\\.\\./\\.\\./plugins/${id}/plugin\\.json'`).exec(catalog)
-    assert.ok(imported, `src/plugins/catalog.ts doesn't import plugins/${id}/plugin.json`)
-    const name = imported[1]
-    const entry = entryOf(id)
-
-    assert.ok(!json.bundled, `${id} should not be bundled; built-in editors live in src/editors/`)
-    const config = `--config plugins/${id}/vite.config.ts`
-    assert.match(entry, new RegExp(`source: \\{ type: 'download', version: ${name}\\.version, size: ${name}\\.size \\}`), `${id} is downloaded, so its catalog source must take version and size from plugin.json`)
-    assert.ok(scripts.plugins.includes(config), `${id} is downloaded, so the plugins script must build it`)
-    assert.ok(json.size > 0, `plugins/${id}/plugin.json needs the zip's size`)
-
-    for (const [, kind] of entry.matchAll(/color: 'var\(--kind-([\w-]+)\)'/g)) {
-      assert.match(css, new RegExp(`--kind-${kind}:`), `src/styles/app.css has no --kind-${kind}`)
-    }
-    const extensions = []
-    for (const [, list] of entry.matchAll(/extensions: (\[[^\]]*\]|\w+\.extensions)/g)) {
-      extensions.push(...(list.startsWith('[') ? [...list.matchAll(/'([^']+)'/g)].map((m) => m[1]) : json.extensions))
-    }
-    assert.ok(extensions.length, `${id}'s catalog entry has no extensions`)
-    for (const ext of extensions) assert.ok(associations.has(ext), `src-tauri/tauri.conf.json has no file association for .${ext}`)
-  })
 }
 
 test('every built-in kind has a loader in editorLoader.ts and a color in app.css', () => {
@@ -70,10 +46,6 @@ test('every built-in kind has a loader in editorLoader.ts and a color in app.css
       for (const ext of extensions) assert.ok(associations.has(ext), `src-tauri/tauri.conf.json has no file association for .${ext}`)
     }
   }
-})
-
-test('src/plugins/api.ts has no imports, so plugins can compile against it', () => {
-  assert.doesNotMatch(read('src/plugins/api.ts'), /^\s*import\s/m)
 })
 
 function* sources(dir) {

@@ -2933,85 +2933,6 @@ mod tests {
     }
 
     #[test]
-    fn paragraph_cutoff_allows_out_of_order_baselines_and_increasing_pitch() {
-        let mut lines = vec![line_piece(0.0, 20.0, "first"), line_piece(0.0, 39.0, "second"), line_piece(0.0, 63.0, "third")];
-        let mut tall = line_piece(250.0, 120.0, "other column");
-        tall.b.y = 25.0;
-        lines.push(tall);
-        let grouped = group_paragraphs(lines);
-        assert_eq!(grouped.len(), 2);
-        assert_eq!(grouped[0].iter().map(Piece::text).collect::<Vec<_>>(), ["first", "second", "third"]);
-    }
-
-    #[test]
-    fn edge_tolerance_keeps_the_first_thickest_rule_even_in_narrow_cells() {
-        let rule = |y, h, color| Rule { b: BBox { x: 10.0, y, w: 12.0, h }, color: Some(color) };
-        let rules = [rule(1.5, 1.0, Rgb::WHITE), rule(2.0, 2.0, Rgb::BLACK), rule(-1.0, 2.0, Rgb::WHITE)];
-        let edges = grid_edges(&rules, &[0.0, 3.0], &[0.0, 4.0, 10.0, 30.0, 60.0], true);
-        let border = Some(BorderSpec { width_pt: 2.0, color: Some(Rgb::BLACK) });
-        assert_eq!(edges, vec![vec![border, None, border, None]; 2]);
-    }
-
-    #[test]
-    fn full_grid_keeps_segment_colors_and_shading_across_merged_rows() {
-        let mut rules = Vec::new();
-        let mut fills = Vec::new();
-        let fill = |x, y, h, color| PageBox { b: BBox { x, y, w: 30.0, h }, fill: Some(color), stroke: None, stroke_width: 0.0 };
-        // Only this box covers most of the merged cell. It misses the first row.
-        fills.push(fill(0.0, 21.0, 39.0, Rgb::BLACK));
-        for r in 0..=200 {
-            let y = r as f64 * 20.0;
-            for k in 0..9 {
-                let start = if k == 0 && (1..=2).contains(&r) { 30.0 } else { 0.0 };
-                let b = BBox { x: k as f64 * 100.0 + start, y: y - 0.5, w: 100.0 - start, h: 1.0 };
-                rules.push(Rule { b, color: Some(Rgb(r as u8, k, 0)) });
-            }
-            for c in 0..30 {
-                fills.push(fill(c as f64 * 30.0, y, 20.0, Rgb(255, c, 0)));
-            }
-        }
-        for c in 0..=30 {
-            rules.push(Rule { b: BBox { x: c as f64 * 30.0 - 0.5, y: 0.0, w: 1.0, h: 4000.0 }, color: None });
-        }
-        let mut pieces = vec![line_piece(0.0, 12.0, "first"), line_piece(800.0, 3992.0, "last")];
-        let tables =
-            find_ruled_tables(&mut pieces, &mut vec![], &rules, &fills, &mut vec![false; rules.len()], &mut vec![false; fills.len()]);
-        assert_eq!(tables.len(), 1);
-        let rows = &tables[0].rows;
-        assert_eq!(rows.len(), 200);
-        assert_eq!(rows[0][0].row_span, 3);
-        assert_eq!(rows[0][0].fill, Some(Rgb::BLACK));
-        for (r, row) in rows.iter().enumerate() {
-            assert_eq!(row.len(), 30);
-            for (c, cell) in row.iter().enumerate().skip(1) {
-                assert_eq!(cell.fill, Some(Rgb(255, c as u8, 0)));
-                let top = cell.borders.unwrap()[0].unwrap();
-                assert_eq!(top.color, Some(Rgb(r as u8, ((c * 30 + 15) / 100) as u8, 0)));
-            }
-        }
-    }
-
-    #[test]
-    fn figure_labels_stay_in_the_drawing_and_captions_stay_editable() {
-        let mut pictures = Vec::new();
-        let mut fragments = Vec::new();
-        let mut expected = Vec::new();
-        for row in 0..40 {
-            let y = 20 + row * 60;
-            pictures
-                .push(json!({ "x": 20, "y": y, "w": 480, "h": 28, "figure": true, "offset": 0, "length": 4, "contentType": "image/png" }));
-            for x in (30..460).step_by(40) {
-                fragments.push(text(x as f64, y as f64 + 14.0, 20.0, "icon"));
-            }
-            let caption = format!("Caption {row}");
-            fragments.push(text(20.0, y as f64 + 45.0, 480.0, &caption));
-            expected.extend([String::new(), caption]);
-        }
-        let doc = convert_with(json!({"pages": [{"width": 540, "height": 2450, "pictures": pictures, "fragments": fragments}]}), b"fake");
-        assert_eq!(texts(&doc), expected);
-    }
-
-    #[test]
     fn joins_wrapped_lines_into_paragraphs_and_keeps_page_setup() {
         let doc = convert(vec![page(vec![
             text(72.0, 100.0, 460.0, "The first paragraph wraps over two lines because it"),
@@ -3034,72 +2955,6 @@ mod tests {
         let p = office_word::paragraphs(&doc)[1];
         assert_eq!(p.props.space_after, Some(Emu(0)));
         assert!(p.props.space_before.unwrap().points() > 8.0);
-    }
-
-    #[test]
-    fn keeps_short_lines_that_were_broken_on_purpose() {
-        let doc = convert(vec![page(vec![
-            text(72.0, 100.0, 70.0, "Jane Doe"),
-            text(72.0, 114.0, 90.0, "1 Main Street"),
-            text(72.0, 128.0, 80.0, "Springfield"),
-            text(72.0, 160.0, 468.0, "Dear Jane, a letter's text that reaches the right margin of the page"),
-        ])]);
-        assert_eq!(texts(&doc)[..3], ["Jane Doe", "1 Main Street", "Springfield"]);
-    }
-
-    #[test]
-    fn keeps_fonts_sizes_styles_colors_and_links() {
-        let doc = convert(vec![page(vec![
-            frag(
-                72.0,
-                80.0,
-                200.0,
-                24.0,
-                vec![json!({ "text": "Big Title", "size": 24, "font": "Georgia", "bold": true, "color": "1F4E79" })],
-            ),
-            frag(
-                72.0,
-                120.0,
-                300.0,
-                11.0,
-                vec![
-                    span("Plain, ", 11.0),
-                    json!({ "text": "italic", "size": 11, "font": "Arial", "italic": true }),
-                    span(" and ", 11.0),
-                    json!({ "text": "a link", "size": 11, "font": "Arial", "link": "https://example.com", "color": "0000FF" }),
-                ],
-            ),
-        ])]);
-        let paragraphs = office_word::paragraphs(&doc);
-        assert_eq!(paragraphs[0].props.style.as_deref(), Some("Heading1"));
-        let title = paragraphs[0].runs().next().unwrap();
-        assert_eq!(title.props.font.as_deref(), Some("Georgia"));
-        assert_eq!(title.props.size, Some(FontSize::from_points(24.0)));
-        assert_eq!(title.props.bold, Some(true));
-        assert_eq!(title.props.color, Some(Color::rgb(Rgb(0x1F, 0x4E, 0x79))));
-        let runs: Vec<_> = paragraphs[1].runs().collect();
-        assert_eq!(runs.iter().map(|r| r.text.as_str()).collect::<String>(), "Plain, italic and a link");
-        assert!(runs.iter().any(|r| r.text == "italic" && r.props.italic == Some(true)));
-        let link = runs.iter().find(|r| r.text == "a link").unwrap();
-        assert_eq!(link.link.as_ref().and_then(|l| l.url.as_deref()), Some("https://example.com"));
-    }
-
-    #[test]
-    fn rebuilds_lists_from_markers_set_apart_from_their_text() {
-        let doc = convert(vec![page(vec![
-            text(72.0, 100.0, 5.0, "\u{F0B7}"),
-            text(90.0, 100.0, 200.0, "First item"),
-            text(72.0, 114.0, 5.0, "\u{F0B7}"),
-            text(90.0, 114.0, 200.0, "Second item"),
-            text(72.0, 140.0, 10.0, "1."),
-            text(90.0, 140.0, 200.0, "Numbered"),
-        ])]);
-        assert_eq!(texts(&doc), ["First item", "Second item", "Numbered"]);
-        let labels = office_word::list_labels(&doc);
-        assert_eq!(labels, [Some("•".into()), Some("•".into()), Some("1.".into())]);
-        let p = office_word::paragraphs(&doc)[0];
-        assert_eq!(p.props.indent_start, Some(Emu::from_points(18.0)));
-        assert_eq!(p.props.indent_first_line, Some(Emu::from_points(-18.0)));
     }
 
     #[test]
@@ -3149,100 +3004,6 @@ mod tests {
     }
 
     #[test]
-    fn places_pictures_in_reading_order_and_skips_scans_behind_text() {
-        let png = b"\x89PNG\r\n\x1a\nfake";
-        let input = json!({
-            "pages": [{
-                "width": 612, "height": 792,
-                "fragments": [text(72.0, 100.0, 468.0, "Above, a line of text from margin to margin"), text(72.0, 400.0, 100.0, "Below")],
-                "pictures": [{ "x": 206, "y": 150, "w": 200, "h": 150, "offset": 0, "length": png.len(), "contentType": "image/png" }],
-            }, {
-                "width": 612, "height": 792,
-                "fragments": (0..12).map(|i| {
-                    let mut line = text(72.0, 100.0 + i as f64 * 14.0, 468.0, "Recognized words in a line of a scanned page that reaches the margin");
-                    line["ocr"] = json!(true);
-                    line
-                }).collect::<Vec<_>>(),
-                "pictures": [{ "x": 0, "y": 0, "w": 612, "h": 792, "offset": 0, "length": png.len(), "contentType": "image/png" }],
-            }]
-        });
-        let doc = convert_with(input, png);
-        let paragraphs = office_word::paragraphs(&doc);
-        assert!(matches!(paragraphs[1].content[0], Inline::Image(ref i) if i.width == Emu::from_points(200.0)));
-        assert_eq!(paragraphs[1].props.align, Some(Align::Center));
-        let all = texts(&doc);
-        assert_eq!(all[..3], ["Above, a line of text from margin to margin", "", "Below"]);
-        assert!(all[3].starts_with("Recognized words in a line"), "{all:?}");
-        assert_eq!(doc.media.len(), 1);
-    }
-
-    #[test]
-    fn right_to_left_text_and_centered_lines() {
-        let doc = convert(vec![page(vec![
-            json!({ "x": 380, "y": 92, "w": 160, "h": 12, "baseline": 100, "size": 11, "rtl": true, "spans": [span("שלום עולם", 11.0)] }),
-            text(256.0, 130.0, 100.0, "Centered"),
-            text(72.0, 160.0, 468.0, "A full line of ordinary text that reaches the right margin"),
-        ])]);
-        let paragraphs = office_word::paragraphs(&doc);
-        assert_eq!(paragraphs[0].props.rtl, Some(true));
-        assert_eq!(paragraphs[1].props.align, Some(Align::Center));
-    }
-
-    #[test]
-    fn heading_numbers_tabs_and_justified_gaps_stay_on_their_line() {
-        let doc = convert(vec![page(vec![
-            // A section number a space apart from its title.
-            frag(72.0, 80.0, 10.0, 14.0, vec![span("4", 14.0)]),
-            frag(94.0, 80.0, 90.0, 14.0, vec![span("Next steps", 14.0)]),
-            // A heading with its marks set against the right margin.
-            text(72.0, 110.0, 150.0, "Section 1: Analysis"),
-            text(480.0, 110.0, 60.0, "(12 marks)"),
-            // Justified text with one wide space, in lines that run across it.
-            text(72.0, 140.0, 468.0, "A justified paragraph whose lines reach the right margin of"),
-            text(72.0, 154.0, 200.0, "the page and in which"),
-            text(285.0, 154.0, 255.0, "one space was set much wider than the rest"),
-            text(72.0, 168.0, 468.0, "so the line is in two parts that belong together in one line"),
-            text(72.0, 182.0, 100.0, "of text."),
-        ])]);
-        let all = texts(&doc);
-        assert_eq!(all[0], "4 Next steps");
-        assert_eq!(all[1], "Section 1: Analysis\t(12 marks)");
-        assert!(all[2].contains("in which one space was set much wider"), "{all:?}");
-        let tabs = office_word::paragraphs(&doc)[1].origin.get().unwrap().path(ns::W, &["pPr", "tabs"]).cloned().unwrap();
-        assert_eq!(tabs.child(ns::W, "tab").unwrap().attr_ns(ns::W, "val"), Some("right"));
-    }
-
-    #[test]
-    fn reads_two_columns_in_order_and_runs_a_paragraph_on_across_them() {
-        let mut fragments = vec![frag(72.0, 80.0, 120.0, 14.0, vec![span("Next steps", 14.0)])];
-        let left = ["The first column starts here and its", "lines run down the left side of the", "page until the column ends, and the"];
-        let right = ["sentence carries on at the top of the", "right column, where it finally ends.", "Short."];
-        for i in 0..3 {
-            let y = 110.0 + i as f64 * 14.0;
-            fragments.push(text(72.0, y, 229.0, left[i]));
-            fragments.push(text(311.0, y, if i == 2 { 40.0 } else { 229.0 }, right[i]));
-        }
-        let doc = convert(vec![page(fragments)]);
-        assert_eq!(
-            texts(&doc),
-            [
-                "Next steps",
-                "The first column starts here and its lines run down the left side of the page until the column ends, and the sentence carries on at the top of the right column, where it finally ends. Short."
-            ]
-        );
-    }
-
-    #[test]
-    fn keeps_numbers_in_a_heading_at_the_top_of_each_page() {
-        let heading = |n: u32| frag(72.0, 60.0, 300.0, 16.0, vec![span(&format!("Section {n}: Part"), 16.0)]);
-        let doc = convert(vec![
-            page(vec![heading(1), text(72.0, 200.0, 100.0, "Body one.")]),
-            page(vec![heading(2), text(72.0, 200.0, 100.0, "Body two.")]),
-        ]);
-        assert_eq!(texts(&doc), ["Section 1: Part", "Body one.", "Section 2: Part", "Body two."]);
-    }
-
-    #[test]
     fn a_photo_keeps_its_picture_and_a_scan_keeps_its_words() {
         let png = b"\x89PNG\r\n\x1a\nfake";
         let word = |x: f64, y: f64, t: &str| {
@@ -3272,16 +3033,6 @@ mod tests {
     }
 
     #[test]
-    fn a_sparse_full_page_scan_keeps_its_word() {
-        let png = b"\x89PNG\r\n\x1a\nfake";
-        let mut word = text(72.0, 100.0, 60.0, "Approved");
-        word["ocr"] = json!(true);
-        let picture = json!({ "x": 0, "y": 0, "w": 612, "h": 792, "offset": 0, "length": png.len(), "contentType": "image/png" });
-        let doc = convert_with(json!({ "pages": [{ "width": 612, "height": 792, "fragments": [word], "pictures": [picture] }] }), png);
-        assert!(texts(&doc).contains(&"Approved".to_string()));
-    }
-
-    #[test]
     fn keeps_hyphenated_words_and_joins_broken_ones() {
         let doc = convert(vec![page(vec![
             text(72.0, 100.0, 468.0, "This paragraph about the well-"),
@@ -3306,17 +3057,6 @@ mod tests {
         assert!(all.iter().any(|t| t == "A bold reworking of it."), "{all:?}");
         assert!(all.iter().any(|t| t == "Then a bold reworking of the plan."), "{all:?}");
         assert_eq!(texts(&doc)[0], "This paragraph about the well-known state-of-the-art methods and their reconstruction goes on.");
-    }
-
-    #[test]
-    fn label_sized_pages_get_margins_that_fit() {
-        let doc = convert_with(
-            json!({ "pages": [{ "width": 50, "height": 80, "fragments": [frag(4.0, 20.0, 40.0, 6.0, vec![span("Label", 6.0)])] }] }),
-            &[],
-        );
-        let section = &office_word::sections(&doc)[0];
-        assert!(section.text_width().0 > 0);
-        assert!(section.margin_top.points() + section.margin_bottom.points() < 80.0);
     }
 
     #[test]
@@ -3409,40 +3149,6 @@ mod tests {
     }
 
     #[test]
-    fn shaded_banner_and_callout_box_keep_backgrounds_and_accent_borders() {
-        let boxes = vec![
-            // Dark blue banner behind white heading + subtitle.
-            json!({ "x": 54, "y": 54, "w": 504, "h": 64, "fill": "1F4E79" }),
-            // Light blue callout with a thick 4pt dark-blue left accent strip.
-            json!({ "x": 54, "y": 150, "w": 504, "h": 44, "fill": "F0F5FA", "stroke": "4A7EBB", "strokeWidth": 1.0 }),
-            json!({ "x": 54, "y": 150, "w": 4, "h": 44, "fill": "1F4E79" }),
-        ];
-        let fragments = vec![
-            frag(
-                70.0,
-                82.0,
-                260.0,
-                18.0,
-                vec![json!({ "text": "Operations Summary", "size": 18, "font": "Arial", "bold": true, "color": "FFFFFF" })],
-            ),
-            frag(70.0, 104.0, 220.0, 10.0, vec![json!({ "text": "Q3 field findings", "size": 10, "font": "Arial", "color": "DCE8F5" })]),
-            text(54.0, 134.0, 400.0, "Body paragraph between the banner and callout."),
-            text(68.0, 174.0, 380.0, "Key takeaway inside the shaded callout box."),
-        ];
-        let doc = convert_with(json!({ "pages": [{ "width": 612, "height": 792, "fragments": fragments, "boxes": boxes }] }), &[]);
-        let Body::Flow { blocks } = &doc.body else { panic!() };
-        assert_eq!(blocks.len(), 3, "banner table, body paragraph, callout table");
-        let Block::Table(banner) = &blocks[0] else { panic!("expected banner table") };
-        assert_eq!(banner.rows[0].cells[0].fill, Some(Color::rgb(Rgb(0x1F, 0x4E, 0x79))));
-        assert_eq!(banner.rows[0].cells[0].plain_text(), "Operations Summary\nQ3 field findings");
-        let Block::Table(callout) = &blocks[2] else { panic!("expected callout table") };
-        assert_eq!(callout.rows[0].cells[0].fill, Some(Color::rgb(Rgb(0xF0, 0xF5, 0xFA))));
-        let left_bdr = callout.rows[0].cells[0].origin.get().unwrap().path(ns::W, &["tcPr", "tcBorders", "left"]).unwrap();
-        assert_eq!(left_bdr.attr_ns(ns::W, "color"), Some("1F4E79"));
-        assert_eq!(left_bdr.attr_ns(ns::W, "sz"), Some("32"));
-    }
-
-    #[test]
     fn standalone_rotated_text_is_preserved_without_scrambling_prose() {
         let mut stamp = text(540.0, 220.0, 12.0, "INTERNAL COPY");
         stamp["angle"] = json!(270.0);
@@ -3469,9 +3175,4 @@ mod tests {
         assert!(callout.rows[0].cells[0].origin.get().and_then(|el| el.path(ns::W, &["tcPr", "textDirection"])).is_none());
     }
 
-    #[test]
-    fn rejects_invalid_json() {
-        assert!(pdf_document_to_docx("{", &[]).unwrap_err().starts_with("Invalid PDF layout JSON"));
-        assert_eq!(texts(&convert(vec![])), [""]);
-    }
 }

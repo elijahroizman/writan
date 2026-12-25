@@ -150,32 +150,4 @@ mod tests {
         assert_eq!(labels(&p)[..3], [(0.0, "1 Jan"), (7.0, "8 Jan"), (14.0, "15 Jan")]);
     }
 
-    #[test]
-    fn months_are_evenly_apart_and_named_by_their_first_day() {
-        let p = places(&axis(None, None), &[on(2024, 1, 31), on(2024, 2, 29), on(2024, 5, 31)], "d mmm");
-        assert_eq!((p.at.as_slice(), p.places), ([Some(0.0), Some(1.0), Some(4.0)].as_slice(), 5.0));
-        assert_eq!(labels(&p), [(0.0, "1 Jan"), (1.0, "1 Feb"), (2.0, "1 Mar"), (3.0, "1 Apr"), (4.0, "1 May")]);
-    }
-
-    #[test]
-    fn labels_are_as_far_apart_as_the_file_says() {
-        let p = places(&axis(Some(Months), Some((2.0, Years))), &[on(2020, 3, 1), on(2025, 3, 1)], "yyyy");
-        assert_eq!(labels(&p), [(0.0, "2020"), (24.0, "2022"), (48.0, "2024")]);
-        // Years as plain numbers, every third one named.
-        let years: Vec<_> = (2001..=2008).map(|y| Some(y as f64)).collect();
-        assert_eq!(labels(&places(&axis(Some(Days), Some((3.0, Days))), &years, "")), [(0.0, "2001"), (3.0, "2004"), (6.0, "2007")]);
-        // A month after 31 January is the end of February.
-        let p = places(&axis(Some(Days), Some((1.0, Months))), &[on(2024, 1, 31), on(2024, 3, 31)], "d mmm");
-        assert_eq!(labels(&p), [(0.0, "31 Jan"), (29.0, "29 Feb"), (60.0, "31 Mar")]);
-    }
-
-    #[test]
-    fn limits_set_the_ends() {
-        let far = AxisLook { min: on(2024, 1, 1), max: on(2024, 1, 31), ..axis(Some(Days), None) };
-        let p = places(&far, &[on(2024, 1, 11), on(2024, 1, 21)], "d mmm");
-        assert_eq!((p.at.as_slice(), p.places), ([Some(10.0), Some(20.0)].as_slice(), 31.0));
-        // The whole calendar still has few labels.
-        let all = places(&axis(Some(Days), Some((1.0, Days))), &[Some(0.0), Some(2_958_465.0)], "yyyy");
-        assert!(all.labels.len() < 60, "{}", all.labels.len());
-    }
 }

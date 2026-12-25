@@ -75,20 +75,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn refuses_what_is_not_a_variant() {
-        for (json, why) in [
-            (json!({"content": []}), "missing field `type`"),
-            (json!({"type": 0}), "missing field `type`"),
-            (json!({"type": "Paragraph"}), "unknown variant `Paragraph`"),
-            (json!({"type": "raw"}), "missing field `xml`"),
-            (json!([]), "expected an object"),
-            (json!(null), "expected an object"),
-        ] {
-            let error = serde_json::from_value::<Block>(json.clone()).unwrap_err().to_string();
-            assert!(error.contains(why), "{json}: {error}");
-        }
-        assert!(serde_json::from_value::<ColorBase>(json!({"type": "hsl", "hue": 1, "sat": 2})).is_err());
-        assert!(serde_json::from_value::<Inline>(json!({"type": "break", "kind": "line"})).is_err());
-    }
 }

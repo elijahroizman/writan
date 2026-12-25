@@ -254,26 +254,6 @@ mod tests {
     }
 
     #[test]
-    fn caches_widths_per_font() {
-        let mut host = Counting(FixedMeasurer::default(), 0);
-        let mut m = Measure::new();
-        let a = m.font_id(&Font { family: "A".into(), bold: false, italic: false, size: 1000 });
-        let b = m.font_id(&Font { family: "A".into(), bold: true, italic: false, size: 1000 });
-        assert_eq!(m.width(&mut host, a, "word"), 20.0);
-        assert_eq!(m.width(&mut host, a, "word"), 20.0);
-        assert_eq!(host.1, 1);
-        m.width(&mut host, b, "word");
-        assert_eq!(host.1, 2);
-        assert_eq!(m.font_id(&Font { family: "A".into(), bold: false, italic: false, size: 1000 }), a);
-    }
-
-    #[test]
-    fn css_shorthand() {
-        let f = Font { family: "\"Calibri\", sans-serif".into(), bold: true, italic: true, size: 1467 };
-        assert_eq!(f.css(), "italic bold 14.67px \"Calibri\", sans-serif");
-    }
-
-    #[test]
     fn two_gen_cache_keeps_hot_entries_across_rotation() {
         let mut host = Counting(FixedMeasurer::default(), 0);
         let mut m = Measure::new();

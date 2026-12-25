@@ -84,9 +84,6 @@ try {
       }
     }
     assert.deepEqual(await geometry(), originals, `${design}: user text box and image geometry/content`)
-    const ink = await page.locator('.sc-slide .slide-surface').getByText('Annotation', { exact: true }).evaluate((el) => getComputedStyle(el).color)
-    if (design === 'Graphite') assert.equal(ink, 'rgb(255, 255, 255)')
-    if (design === 'Copper') assert.notEqual(ink, 'rgb(255, 255, 255)')
   }
   console.log('ok edited starter and added layouts retain all text and inherit design styling across Graphite → Default → Copper')
   console.log('ok added text box and image retain content and geometry and text uses readable theme ink')

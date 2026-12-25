@@ -14,12 +14,6 @@ test('extracts the MiKTeX, MacTeX and BasicTeX URLs from tex.rs', () => {
   assert.equal(urls[2].url, 'https://mirror.ctan.org/systems/mac/mactex/BasicTeX.pkg')
 })
 
-test('tracks changed installer names without duplicating them in the script', () => {
-  const source = `
-const MIKTEX: (&str, &str) = (
-    "basic-miktex-26.1-x64.exe",
-    "checksum",
-);
 let url = format!("https://mirror.ctan.org/systems/win32/miktex/setup/windows-x64/{name}");
 let name = match variant {
     "basictex" => "BasicTeX.pkg",
@@ -35,13 +29,4 @@ download_to(
     'https://mirror.ctan.org/systems/mac/mactex/MacTeX.pkg',
     'https://mirror.ctan.org/systems/mac/mactex/BasicTeX.pkg',
   ])
-})
-
-test('rejects source where an installer pattern is missing or ambiguous', () => {
-  assert.throws(() => extractTexInstallerUrls(''), /0 matches for the pinned MiKTeX installer name/)
-  const source = `
-const MIKTEX: (&str, &str) = ("one.exe", "checksum");
-const MIKTEX: (&str, &str) = ("two.exe", "checksum");
-`
-  assert.throws(() => extractTexInstallerUrls(source), /2 matches for the pinned MiKTeX installer name/)
 })

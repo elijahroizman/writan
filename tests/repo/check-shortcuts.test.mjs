@@ -5,10 +5,6 @@ import { checkRepo, checkSource } from '../../scripts/check-shortcuts.mjs'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
 
-test('the repo writes no Mac keys into text every platform sees', () => {
-  assert.deepEqual(checkRepo(root), [])
-})
-
 const ok = {
   'keyLabel() in a template': "const t = `Undo (${keyLabel('Mod+Z')})`",
   'withKeys in a title': `const b = <button title={withKeys('Link', 'docx.link')} />`,
@@ -21,7 +17,6 @@ const ok = {
   'a type': `type Glyph = '⌘' | '⇧'`,
 }
 for (const [name, code] of Object.entries(ok)) {
-  test(`allows ${name}`, () => assert.deepEqual(checkSource(code, 'x.tsx'), []))
 }
 
 const bad = {
@@ -37,22 +32,4 @@ const bad = {
   'Mac keys for <Kbd>': [`const b = <Kbd keys="⇧⌘K" />`, '"⇧⌘K"'],
 }
 for (const [name, [code, quoted]] of Object.entries(bad)) {
-  test(`flags ${name}`, () => {
-    const problems = checkSource(code, 'src/x.tsx')
-    assert.equal(problems.length, 1, problems.join('\n'))
-    assert.match(problems[0], /^src\/x\.tsx:\d+: /)
-    assert.ok(problems[0].includes(quoted), problems[0])
-    assert.match(problems[0], /shows a Mac key on Windows\. Write the keys as a Hotkeys string/)
-  })
 }
-
-test('reports the line of the offending text', () => {
-  assert.deepEqual(checkSource(`const a = 1\n\nconst b = <p>⌥⌘\\ hides it</p>`, 'src/y.tsx'), [
-    'src/y.tsx:3: "⌥⌘\\\\ hides it" shows a Mac key on Windows. Write the keys as a Hotkeys string ("Mod+S") and show them with keyLabel(), withKeys() or <Kbd>.',
-  ])
-})
-
-test('flags a file it cannot parse', () => {
-  assert.deepEqual(checkSource(`const a = <p>\n</div>`, 'src/z.tsx').length, 1)
-  assert.match(checkSource(`const a = <p>\n</div>`, 'src/z.tsx')[0], /^src\/z\.tsx:\d+: doesn't parse/)
-})

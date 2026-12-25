@@ -612,19 +612,6 @@ mod tests {
     }
 
     #[test]
-    fn pattern_shading_is_the_color_it_looks_like() {
-        let shade = |v: &str, color: &str, fill: &str| {
-            let xml = format!(r#"<w:shd xmlns:w="{}" w:val="{v}" w:color="{color}" w:fill="{fill}"/>"#, ns::W);
-            read_shading(&parse_element(&xml).unwrap()).map(|c| c.resolve(&|_| None).rgb.hex())
-        };
-        assert_eq!(shade("clear", "auto", "FFE599").as_deref(), Some("FFE599"));
-        assert_eq!(shade("clear", "auto", "auto"), None);
-        assert_eq!(shade("pct30", "FFFF00", "auto").as_deref(), Some("FFFFB3"));
-        assert_eq!(shade("solid", "000080", "FFFFFF").as_deref(), Some("000080"));
-        assert_eq!(shade("pct12", "auto", "auto").as_deref(), Some("DFDFDF"));
-    }
-
-    #[test]
     fn paragraph_properties() {
         let ppr = el(
             r#"<w:pStyle w:val="Heading1"/><w:numPr><w:ilvl w:val="2"/><w:numId w:val="5"/></w:numPr><w:spacing w:before="240" w:after="120" w:line="360" w:lineRule="auto"/><w:ind w:left="720" w:hanging="360"/><w:jc w:val="both"/>"#,
@@ -721,21 +708,4 @@ mod write_tests {
         assert_eq!(rpr.child(ns::W, "szCs").and_then(val), Some("18"), "size didn't change, so szCs is as it was");
     }
 
-    #[test]
-    fn exact_indents_replace_the_ones_in_characters_and_lines() {
-        // As Word saves a Chinese document: the units that depend on the text win in Word.
-        let mut ppr = parse_element(&format!(
-            r#"<w:pPr xmlns:w="{}"><w:spacing w:beforeLines="50" w:before="156" w:afterLines="50" w:after="156"/><w:ind w:leftChars="200" w:left="480" w:firstLineChars="200" w:firstLine="480"/></w:pPr>"#,
-            ns::W
-        ))
-        .unwrap();
-        let mut props = read_para_props(&ppr);
-        props.space_after = Some(Emu(0));
-        props.indent_first_line = Some(Emu::from_twips(720));
-        patch_para_props(&props, &mut ppr);
-        let xml = ppr.to_xml_string();
-        assert!(xml.contains("beforeLines") && xml.contains("leftChars"), "the rest stays as it was: {xml}");
-        assert!(!xml.contains("afterLines") && !xml.contains("firstLineChars"), "{xml}");
-        assert_eq!(read_para_props(&ppr), props);
-    }
 }

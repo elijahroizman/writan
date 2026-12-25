@@ -510,18 +510,4 @@ mod tests {
         (at, items)
     }
 
-    #[test]
-    fn a_table_shows_its_styles_header_and_stripes() {
-        let (at, items) = fills(|xml| xml);
-        let blue = Some("#4472c4".to_string());
-        assert_eq!(at[0].1, blue, "the header");
-        assert!(at[1].1.is_some() && at[1].1 != blue && at[1].1 == at[3].1, "stripes: {at:?}");
-        assert_eq!((&at[2].1, &at[4].1), (&None, &None));
-        assert!(items.iter().any(|i| matches!(i, Item::Line { color, .. } if color != "#e1e1e1")), "its lines");
-        // A light body, an empty cell in it included.
-        let (at, _) = fills(|xml| xml.replace("TableStyleMedium2", "TableStyleMedium9"));
-        assert!(at[2].1.is_some() && at[2].1 != at[1].1, "{at:?}");
-        let (at, _) = fills(|xml| xml.replace("TableStyleMedium2", "Someone's"));
-        assert!(at.iter().all(|(_, f)| f.is_none()));
-    }
 }

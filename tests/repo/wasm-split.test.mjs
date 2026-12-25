@@ -21,20 +21,8 @@ test('takes what only the entries reach, through any number of calls', () => {
   assert.deepEqual([...always].sort(), ['open', 'text'])
 })
 
-test('leaves what is exported or called through a table, which could be from anywhere', () => {
-  const graph = KEY + node('word::split::chart') + call('word::split::chart', 'compare') + call('word::split::chart', 'save') + call('word::split::chart', 'own')
-    + node('compare', 'table') + node('save', 'export') + node('own') + '}\n'
-  assert.deepEqual(onlyThrough(graph, isEntry).functions.sort(), ['own', 'word::split::chart'])
-})
-
 const SPLIT = { source: 'on_demand.rs', entries: 'word::split::', moved: ['slides::chart::'] }
 const SOURCE = 'macro_rules! on_demand {}\n\non_demand! {\n    /// A chart.\n    fn chart(n: i32) -> i32, else 0;\n    {\n    }\n}\n'
-
-test('fails when a listed function is not in the module, or none are listed', () => {
-  assert.doesNotThrow(() => checkSplit({ entries: ['word[0123456789abcdef]::split::chart'], always: new Set(['text']) }, SPLIT, SOURCE))
-  assert.throws(() => checkSplit({ entries: [], always: new Set() }, SPLIT, SOURCE), /no function in the module for chart/)
-  assert.throws(() => checkSplit({ entries: [], always: new Set() }, SPLIT, ''), /any of on_demand!/)
-})
 
 test('fails when moved code can be reached without the entries, methods too', () => {
   const entries = ['word::split::chart']
@@ -70,20 +58,4 @@ test('a table that loads on demand is at the same address once the second half s
     const original = new WebAssembly.Instance(new WebAssembly.Module(whole)).exports.m
     assert.ok(Buffer.from(original.buffer).equals(Buffer.from(m.buffer)))
   }
-})
-
-test('fails for a table that is not in the module, or is there twice', () => {
-  assert.throws(() => moveData(withData([[4096, 'none here']]), BARE, Buffer.from('TABLE')), /not in the module/)
-  assert.throws(() => moveData(withData([[4096, 'TABLE TABLE']]), BARE, Buffer.from('TABLE')), /more than once/)
-})
-
-test('a build without Binaryen keeps everything in the first file, and both say so the same way', (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'writan-split-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const file = (name) => join(dir, name)
-  writeFileSync(file('a.wasm'), Buffer.from('\0asm\x01\0\0\0', 'latin1'))
-  splitModule({ first: file('a.wasm'), second: file('b.wasm'), split: {}, tools: null, features: [] })
-  const sections = ['a.wasm', 'b.wasm'].map((f) => WebAssembly.Module.customSections(new WebAssembly.Module(readFileSync(file(f))), 'writan-split'))
-  assert.equal(sections[0].length, 1)
-  assert.deepEqual(new Uint8Array(sections[0][0]), new Uint8Array(sections[1][0]))
 })

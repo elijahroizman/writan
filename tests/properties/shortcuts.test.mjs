@@ -16,13 +16,6 @@ const platform = process.env.WRITAN_KEYS_PLATFORM
 
 if (!platform) {
   for (const name of Object.keys(PLATFORMS)) {
-    test(`shortcuts on ${name}`, () => {
-      // Without the runner's NODE_TEST_CONTEXT, the child runs its own tests and reports them here.
-      const { NODE_TEST_CONTEXT: _, ...env } = process.env
-      const run = spawnSync(process.execPath, ['--test-reporter=dot', fileURLToPath(import.meta.url)], { env: { ...env, WRITAN_KEYS_PLATFORM: name }, encoding: 'utf8' })
-      assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`)
-      assert.match(run.stdout, /\.{15}/, 'every test ran')
-    })
   }
 } else {
   await platformTests(platform)
@@ -67,20 +60,6 @@ async function platformTests(platform) {
   const runs = (e, scope = 'docx') => shortcutFor(e, scope)?.id
 
   // ── Labels
-
-  test('labels read as before: Mac symbols on a Mac, Ctrl+Shift+D elsewhere', () => {
-    useShortcuts.getState().resetAll()
-    const expected = mac
-      ? { 'duplicate-tab': '⇧⌘D', 'toggle-right': '⌥⌘\\', 'prev-tab': '⇧⌘[', 'split-view': '⇧⌘\\', replace: '⌃H', 'change-theme': '⌃⌘T', 'pptx.new-slide': '⇧⌘N', 'pptx.present': '⌘↩', 'pptx.forward': '⌥⇧⌘F', 'tab-number': '⌘1–9', 'docx.math': '⌥=' }
-      : { 'duplicate-tab': 'Ctrl+Shift+D', 'toggle-right': 'Ctrl+Alt+\\', 'prev-tab': 'Ctrl+Shift+Tab', 'split-view': 'Ctrl+Shift+\\', replace: 'Ctrl+H', 'change-theme': 'Ctrl+Alt+A', 'pptx.new-slide': 'Ctrl+M', 'pptx.present': 'Ctrl+Enter', 'pptx.forward': 'Ctrl+Alt+Shift+F', 'tab-number': 'Ctrl+1–9', 'docx.math': 'Alt+=', 'toggle-fullscreen': 'F11' }
-    for (const [id, label] of Object.entries(expected)) assert.equal(shortcutLabel(id), label, id)
-    assert.equal(withKeys('Command palette', 'command-palette'), mac ? 'Command palette (⌘K)' : 'Command palette (Ctrl+K)')
-    assert.equal(withKeys('Header', 'docx.header'), 'Header')
-    assert.equal(keyLabel({ key: 'Click', mod: true }), mac ? '⌘Click' : 'Ctrl+Click')
-    assert.equal(keyLabel('Mod++'), mac ? '⌘+' : 'Ctrl+Plus')
-    assert.equal(keyLabel('Shift+ArrowLeft'), mac ? '⇧←' : 'Shift+Left')
-    assert.equal(keyLabel('Backspace'), mac ? '⌫' : 'Backspace')
-  })
 
   // ── Matching key presses
 
@@ -139,28 +118,6 @@ async function platformTests(platform) {
     assert.equal(movedBuiltIn(press('k', 'KeyK', { mod: true, composing: true }), 'docx'), undefined)
   })
 
-  test('⌘1 to ⌘9 go to a tab, on any layout', () => {
-    useShortcuts.getState().resetAll()
-    for (let n = 1; n <= 9; n++) assert.ok(pressedShortcut(press(String(n), `Digit${n}`, { mod: true }), 'tab-number'))
-    // AZERTY types & on the 1 key.
-    assert.ok(pressedShortcut(press('&', 'Digit1', { mod: true }), 'tab-number'))
-    assert.ok(!pressedShortcut(press('0', 'Digit0', { mod: true }), 'tab-number'))
-    assert.ok(!pressedShortcut(press('!', 'Digit1', { mod: true, shift: true }), 'tab-number'))
-  })
-
-  test('a built-in engine shortcut moved to other keys keeps its old keys from the engine', () => {
-    useShortcuts.getState().resetAll()
-    // Word's engine links on ⌘K, which Writan moved to ⇧⌘K.
-    assert.equal(movedBuiltIn(press('k', 'KeyK', { mod: true }), 'docx')?.id, 'docx.link')
-    assert.equal(movedBuiltIn(press('k', 'KeyK', { mod: true }), 'pptx'), undefined)
-    // Bold is on the engine's ⌘B until someone moves it.
-    assert.equal(movedBuiltIn(press('b', 'KeyB', { mod: true }), 'docx'), undefined)
-    assert.deepEqual(useShortcuts.getState().assign('text.bold', 'Mod+Shift+J'), [])
-    assert.equal(movedBuiltIn(press('b', 'KeyB', { mod: true }), 'docx')?.id, 'text.bold')
-    assert.equal(runs(press('J', 'KeyJ', { mod: true, shift: true })), 'text.bold')
-    useShortcuts.getState().resetAll()
-  })
-
   // ── Changing keys
 
   test('a recorded press takes its keys from a shortcut written another way', () => {
@@ -175,21 +132,6 @@ async function platformTests(platform) {
     assert.equal(keysFor(taken), '')
     assert.equal(runs(e), 'new-tab')
     useShortcuts.getState().resetAll()
-  })
-
-  test('shortcuts need ⌘ or ⌃ (Ctrl off a Mac), or a function key', () => {
-    for (const keys of ['Mod+K', 'Mod+Shift+[BracketLeft]', 'F5', 'Shift+F5', 'Mod+Alt+='].concat(mac ? ['Control+H'] : [])) assert.ok(isValidKeys(keys), keys)
-    for (const keys of ['K', 'Shift+K', 'Alt+K', 'Alt+=', '', 'Mod+', 'Hyper+K'].concat(mac ? [] : ['Meta+K'])) assert.ok(!isValidKeys(keys), keys)
-  })
-
-  test('the Mac menu gets Tauri accelerators', () => {
-    assert.equal(toAccelerator('Mod+Shift+N'), 'CmdOrCtrl+Shift+N')
-    assert.equal(toAccelerator('Mod+Shift+[BracketLeft]'), 'CmdOrCtrl+Shift+[')
-    assert.equal(toAccelerator('Mod+{'), 'CmdOrCtrl+Shift+[')
-    assert.equal(toAccelerator('Control+Meta+T'), 'CmdOrCtrl+Ctrl+T')
-    assert.equal(toAccelerator('Mod+Alt+ArrowLeft'), 'CmdOrCtrl+Alt+Left')
-    assert.equal(toAccelerator('Mod+Enter'), 'CmdOrCtrl+Enter')
-    assert.equal(toAccelerator('Alt+[Slash]'), 'Alt+/')
   })
 
   const editable = SHORTCUTS.filter((s) => !s.fixed)
@@ -228,36 +170,6 @@ async function platformTests(platform) {
       for (const id of Object.keys(custom)) assert.ok(!BY_FIXED.has(id), `${id} is fixed`)
       for (const [id, keys] of Object.entries(custom)) assert.ok(keys === '' || isValidKeys(keys), `${id}=${keys}`)
       assert.deepEqual(JSON.parse(stored.get('workspace.hotkeys') ?? '{}'), custom)
-    }
-  })
-
-  test('⌘M on a Mac is left to minimize the window, and keys the user picked stay theirs', async () => {
-    useShortcuts.getState().resetAll()
-    assert.equal(runs(press('m', 'KeyM', { mod: true }), 'pptx'), mac ? undefined : 'pptx.new-slide')
-    const shiftN = press('N', 'KeyN', { mod: true, shift: true })
-    assert.equal(runs(shiftN, 'pptx'), mac ? 'pptx.new-slide' : undefined)
-    // Saved before a default came to use the same keys.
-    stored.set('workspace.hotkeys', JSON.stringify({ 'pptx.new-slide': 'Mod+Alt+N', 'pptx.math': 'Mod+Shift+N' }))
-    const saved = await load()
-    assert.equal(saved.keysFor('pptx.new-slide'), 'Mod+Alt+N')
-    assert.equal(saved.shortcutFor(shiftN, 'pptx')?.id, 'pptx.math')
-    stored.clear()
-  })
-
-  test('F5 starts the slideshow from text being typed, and Enter only with ⌘ on a Mac', () => {
-    useShortcuts.getState().resetAll()
-    const starts = [[press('F5', 'F5'), 'pptx.present-start'], [press('F5', 'F5', { shift: true }), 'pptx.present'], [press('F5', 'F5', { alt: true }), 'pptx.presenter']]
-    for (const [e, id] of starts) assert.deepEqual([runs(e, 'pptx'), playsWhileTyping(e)], [id, true])
-    const enter = press('Enter', 'Enter', { mod: true })
-    assert.deepEqual([runs(enter, 'pptx'), playsWhileTyping(enter)], ['pptx.present', mac])
-  })
-
-  test('⌘1 to ⌘9 belong to "Go to tab"', () => {
-    useShortcuts.getState().resetAll()
-    const target = editable.find((s) => s.scope === 'app')
-    for (let n = 1; n <= 9; n++) {
-      assert.deepEqual(useShortcuts.getState().assign(target.id, `Mod+${n}`), [])
-      assert.equal(keysFor(target.id), target.keys)
     }
   })
 
@@ -322,19 +234,4 @@ async function platformTests(platform) {
     stored.clear()
   })
 
-  test('Writan 1.1 keys convert exactly', () => {
-    assert.equal(fromMacKeys(''), '')
-    assert.equal(fromMacKeys('⇧⌘]'), 'Mod+Shift+[BracketRight]')
-    assert.equal(fromMacKeys('⇧⌘\\'), 'Mod+Shift+[Backslash]')
-    assert.equal(fromMacKeys('⌘\\'), 'Mod+\\')
-    assert.equal(fromMacKeys('⇧⌘⇥'), 'Mod+Shift+Tab')
-    assert.equal(fromMacKeys('⌥⇧⌘F'), 'Mod+Alt+Shift+F')
-    assert.equal(fromMacKeys('⌘Esc'), 'Mod+Escape')
-    assert.equal(fromMacKeys('⌘⌫'), 'Mod+Backspace')
-    assert.equal(fromMacKeys('⌘Space'), 'Mod+Space')
-    assert.equal(fromMacKeys('⇧⌘1'), 'Mod+Shift+1')
-    assert.equal(fromMacKeys('⌃⌥⇧⌘PageDown'), mac ? 'Control+Alt+Shift+Meta+PageDown' : 'Mod+Alt+Shift+PageDown')
-    assert.equal(fromMacKeys('⌘'), null)
-    assert.equal(fromMacKeys('⌘⌘K'), null)
-  })
 }

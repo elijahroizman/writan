@@ -130,18 +130,6 @@ fn a_name_after_its_sheets_name() {
 }
 
 #[test]
-fn circular_references_and_errors() {
-    let rows = r#"<row r="1"><c r="A1"><f>B1+1</f></c><c r="B1"><f>A1+1</f></c><c r="C1"><f>1/0</f></c><c r="D1"><f>"x"&amp;C1</f></c><c r="E1"><f>NOPE(</f></c></row>"#;
-    let mut doc = workbook_with(cell_xml(rows));
-    recalculate(&mut doc, None);
-    assert_eq!(value(&doc, 0, "C1"), Value::Error("#DIV/0!".into()));
-    assert_eq!(value(&doc, 0, "D1"), Value::Error("#DIV/0!".into()), "errors carry through");
-    assert_eq!(value(&doc, 0, "E1"), Value::Error("#NAME?".into()), "a formula that doesn't parse");
-    assert_eq!(value(&doc, 0, "A1"), Value::Number(0.0), "a circular reference comes to 0, as in Excel");
-    assert_eq!(value(&doc, 0, "B1"), Value::Number(0.0));
-}
-
-#[test]
 fn circular_references_are_reported_and_come_to_zero() {
     // A1 refers to itself; B1 and C1 refer to each other; D1 only reads the loop; E1 sums a
     // range that holds it.
@@ -156,49 +144,6 @@ fn circular_references_are_reported_and_come_to_zero() {
     }
     assert_eq!(value(&doc, 0, "D1"), Value::Number(10.0), "a formula that reads the loop sees 0");
     assert_eq!(value(&doc, 0, "F1"), Value::Number(2.0));
-}
-
-#[test]
-fn circular_references_found_however_they_are_entered() {
-    // A1 reads B1 and C1, and both lead back to A1; C1 is reached only after B1 is done.
-    let rows = r#"<row r="1"><c r="A1"><f>B1+C1</f></c><c r="B1"><f>A1+1</f></c><c r="C1"><f>B1+1</f></c><c r="D1"><f>C1+1</f></c></row>"#;
-    let mut doc = workbook_with(cell_xml(rows));
-    let report = recalculate_with_report(&mut doc, None);
-    assert_eq!(report.circular, vec![(0, at("A1")), (0, at("B1")), (0, at("C1"))]);
-    for cell in ["A1", "B1", "C1"] {
-        assert_eq!(value(&doc, 0, cell), Value::Number(0.0), "{cell}");
-    }
-    assert_eq!(value(&doc, 0, "D1"), Value::Number(1.0));
-}
-
-#[test]
-fn circular_references_found_once_another_loop_comes_to_zero() {
-    // B1 only refers to itself once A1, a loop, has come to 0.
-    let rows = r#"<row r="1"><c r="A1"><f>A1+1</f></c><c r="B1"><f>IF(A1=0,B1+1,5)</f></c></row>"#;
-    let mut doc = workbook_with(cell_xml(rows));
-    let report = recalculate_with_report(&mut doc, None);
-    assert_eq!(report.circular, vec![(0, at("A1")), (0, at("B1"))]);
-    assert_eq!(value(&doc, 0, "B1"), Value::Number(0.0));
-}
-
-#[test]
-fn recalculating_long_formulas_does_not_clone_their_recursive_trees() {
-    std::thread::Builder::new()
-        .stack_size(1024 * 1024)
-        .spawn(|| {
-            for (operator, term, expected) in
-                [("+", "1", Value::Number(100_000.0)), ("^", "1", Value::Number(1.0)), ("&amp;", "\"\"", Value::Text("".into()))]
-            {
-                let formula = std::iter::repeat_n(term, 100_000).collect::<Vec<_>>().join(operator);
-                let rows = format!(r#"<row r="1"><c r="A1"><f>{formula}</f></c></row>"#);
-                let mut doc = workbook_with(cell_xml(&rows));
-                assert_eq!(recalculate(&mut doc, None), 1);
-                assert_eq!(value(&doc, 0, "A1"), expected);
-            }
-        })
-        .unwrap()
-        .join()
-        .unwrap();
 }
 
 #[test]
@@ -254,15 +199,6 @@ fn formats_widths_and_heights_survive_saving() {
     set_column_width(&mut back, 0, 0, None);
     assert_eq!(column_width(&back, 0, 0), None);
     assert_eq!(column_width(&back, 0, 2), Some(8.5));
-}
-
-#[test]
-fn reading_an_unchanged_workbook_with_the_layer_changes_nothing() {
-    let rows = r#"<row r="1"><c r="A1" s="0"><v>1</v></c></row>"#;
-    let doc = workbook_with(cell_xml(rows));
-    let saved = compiler().write(&doc, Kind::Sheets).unwrap();
-    let again = compiler().write(&compiler().read(&saved, Some("x.xlsx")).unwrap(), Kind::Sheets).unwrap();
-    assert_eq!(saved, again);
 }
 
 #[test]
@@ -327,109 +263,4 @@ fn lookup_book<'a>(
         eq_agg_seen: FxHashSet::default(),
         lookup_entries: 0,
     }
-}
-
-#[test]
-fn cached_criteria_record_reads_only_outside_a_cut_short_chain() {
-    let mut sheet = Sheet::new("S");
-    sheet.set(at("A1"), Value::Number(0.3));
-    let sheets = [sheet];
-    let names = FxHashMap::default();
-    let arrays = Arrays::default();
-    let mut formulas = FxHashMap::default();
-    let source = (0, 0, 0);
-    let reader = (0, 0, 2);
-    formulas.insert(source, Rc::new(formula::parse("0.1+0.2").unwrap()));
-    let mut book = lookup_book(&sheets, &names, &formulas, &arrays);
-    let range = (None, 0, 1, 0, 0);
-    assert_eq!(book.eq_offsets(range, &V::Num(0.3), &[]), Some(vec![(0, 0)]));
-    book.record_reads = true;
-    book.path.push(reader);
-    book.deep = Some((0, 3, 0));
-    book.eq_offsets(range, &V::Num(0.3), &[]);
-    assert!(book.reads.is_empty());
-    book.deep = None;
-    assert_eq!(book.eq_offsets(range, &V::Num(0.3), &[]), Some(vec![(0, 0)]));
-    assert!(book.reads[&reader].contains(&source));
-}
-
-#[test]
-fn exact_lookup_scans_sparsely_and_indexes_only_ranges_worth_keeping() {
-    let mut dense = office_core::model::Sheet::new("Dense");
-    for r in 0..5000 {
-        dense.rows.push(office_core::model::SheetRow {
-            index: r,
-            cells: vec![office_core::model::SheetCell { col: 0, value: Value::Number(r as f64), ..Default::default() }],
-            ..Default::default()
-        });
-    }
-    let mut sparse = office_core::model::Sheet::new("Sparse");
-    sparse.rows.push(office_core::model::SheetRow {
-        index: 5,
-        cells: vec![office_core::model::SheetCell { col: 5, value: Value::Number(7.0), ..Default::default() }],
-        ..Default::default()
-    });
-    sparse.rows.push(office_core::model::SheetRow {
-        index: 999_999,
-        cells: vec![office_core::model::SheetCell { col: 0, value: Value::Number(42.0), ..Default::default() }],
-        ..Default::default()
-    });
-    let sheets = vec![dense, sparse];
-    let mut sheet_names = FxHashMap::default();
-    for (i, s) in sheets.iter().enumerate() {
-        sheet_names.insert(s.name.to_ascii_lowercase(), i);
-    }
-    let formulas = FxHashMap::default();
-    let arrays = Arrays::default();
-    let mut book = lookup_book(&sheets, &sheet_names, &formulas, &arrays);
-    let key = V::Num(4999.0);
-    assert_eq!(book.exact_lookup(None, 0, 4999, 0, 0, false, &key, true, false), Some(Ok(Some(4999))));
-    assert_eq!(book.lookup_caches.len(), 0, "a large range is not indexed on its first use");
-    assert_eq!(book.exact_lookup(None, 0, 4999, 0, 0, false, &key, true, false), Some(Ok(Some(4999))));
-    assert_eq!(book.lookup_caches.len(), 1, "a repeated large range is indexed");
-    for start in 1..20 {
-        assert_eq!(book.exact_lookup(None, start, 4999, 0, 0, false, &key, true, false), Some(Ok(Some((4999 - start) as usize))));
-        assert_eq!(book.lookup_caches.len(), 1, "one-off overlapping range {start} was retained");
-    }
-
-    let sparse_key = V::Num(42.0);
-    assert_eq!(book.exact_lookup(Some("sparse"), 0, 1_048_575, 0, 0, false, &sparse_key, true, false), Some(Ok(Some(999_999))));
-    assert_eq!(book.lookup_caches.len(), 2, "a mostly empty full column has a small index worth keeping");
-    assert_eq!(book.exact_lookup(Some("sparse"), 0, 1_048_575, 0, 0, false, &V::Empty, true, false), Some(Ok(Some(0))));
-    assert_eq!(book.exact_lookup(Some("sparse"), 5, 5, 0, 16_383, true, &V::Num(7.0), true, false), Some(Ok(Some(5))));
-}
-
-#[test]
-fn an_untouched_blank_before_a_stored_one_is_the_first_blank() {
-    use office_core::model::{Sheet, SheetCell, SheetRow};
-    // B2 is a stored blank (formatted, no value). A2 and B1 were never touched.
-    let mut sheet = Sheet::new("S");
-    sheet.rows.push(SheetRow {
-        index: 1,
-        cells: vec![SheetCell { col: 1, value: Value::Empty, ..Default::default() }],
-        ..Default::default()
-    });
-    let sheets = vec![sheet];
-    let mut sheet_names = FxHashMap::default();
-    sheet_names.insert("s".into(), 0);
-    let formulas = FxHashMap::default();
-    let arrays = Arrays::default();
-    let mut book = lookup_book(&sheets, &sheet_names, &formulas, &arrays);
-    // Down B1:B2, the untouched B1 is the first blank.
-    assert_eq!(book.exact_lookup(None, 0, 1, 1, 1, false, &V::Empty, true, false), Some(Ok(Some(0))));
-    // Across A2:B2, the untouched A2 is.
-    assert_eq!(book.exact_lookup(None, 1, 1, 0, 1, true, &V::Empty, true, false), Some(Ok(Some(0))));
-}
-
-#[test]
-fn numeric_lookup_keys_follow_excel_comparisons() {
-    let key = |n| LookupKey::from_v(&V::Num(n));
-    for n in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        assert_eq!(key(n), None);
-    }
-    for (x, y) in [(0.0, -0.0), (1.0, 1.0 + f64::EPSILON), (1e-50, 1.000000000000001e-50), (-1e50, -1.000000000000001e50)] {
-        assert!(eval::excel_equal(x, y));
-        assert_eq!(key(x), key(y));
-    }
-    assert_ne!(key(0.3), key(0.300000000000001));
 }

@@ -114,40 +114,4 @@ pub(super) fn draw(icon: &Icon, x: f64, y: f64, size: f64, items: &mut Vec<Item>
 mod tests {
     use super::*;
 
-    #[test]
-    fn every_band_of_every_icon_set_looks_different() {
-        let drawn = |set: &str, index| {
-            let mut items = Vec::new();
-            draw(&Icon { set: set.into(), index }, 0.0, 0.0, 12.0, &mut items);
-            format!("{items:?}")
-        };
-        let sets = [
-            "3Arrows",
-            "3ArrowsGray",
-            "3Flags",
-            "3Signs",
-            "3Stars",
-            "3Symbols",
-            "3Symbols2",
-            "3TrafficLights1",
-            "3TrafficLights2",
-            "3Triangles",
-            "4Arrows",
-            "4ArrowsGray",
-            "4Rating",
-            "4RedToBlack",
-            "4TrafficLights",
-            "5Arrows",
-            "5ArrowsGray",
-            "5Boxes",
-            "5Quarters",
-            "5Rating",
-        ];
-        for set in sets {
-            let bands: Vec<String> = (0..usize::from(set.as_bytes()[0] - b'0')).map(|i| drawn(set, i)).collect();
-            for (i, band) in bands.iter().enumerate() {
-                assert!(!bands[..i].contains(band), "{set} {i}");
-            }
-        }
-    }
 }

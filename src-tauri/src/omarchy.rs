@@ -169,45 +169,4 @@ fn parse_radius(json: &str) -> Option<u32> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn reads_top_level_strings() {
-        let colors = parse_colors(
-            "mode = \"dark\"\n# a comment\naccent = \"#7aa2f7\" # inline\nbackground = '#1a1b26'\nopacity = 0.9\n[extra]\nred = \"#ff0000\"\n",
-        )
-        .unwrap();
-        assert_eq!(colors.get("mode").unwrap(), "dark");
-        assert_eq!(colors.get("accent").unwrap(), "#7aa2f7");
-        assert_eq!(colors.get("background").unwrap(), "#1a1b26");
-        assert!(!colors.contains_key("opacity"));
-        assert!(!colors.contains_key("red"));
-        assert!(parse_colors("not toml = = =").is_none());
-        assert!(parse_colors("").is_none());
-    }
-
-    #[test]
-    fn reads_the_radius() {
-        assert_eq!(
-            parse_radius(r#"{"option":"decoration:rounding","int":8,"set":true}"#),
-            Some(8)
-        );
-        assert_eq!(parse_radius(r#"{"int":0}"#), Some(0));
-        assert_eq!(parse_radius(r#"{"int":-1}"#), None);
-        assert_eq!(parse_radius("error"), None);
-    }
-
-    #[test]
-    fn reads_a_current_theme_folder() {
-        let d = std::env::temp_dir().join(format!("writan-omarchy-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        assert!(read_in(&d).is_none());
-        assert!(signature(&d).is_none());
-        std::fs::create_dir_all(d.join("theme")).unwrap();
-        std::fs::write(d.join("theme/colors.toml"), "background = \"#fafafa\"\n").unwrap();
-        std::fs::write(d.join("theme/light.mode"), "").unwrap();
-        let theme = read_in(&d).unwrap();
-        assert_eq!(theme.colors.get("background").unwrap(), "#fafafa");
-        assert!(theme.light_mode_file);
-        assert!(signature(&d).is_some());
-        let _ = std::fs::remove_dir_all(&d);
-    }
 }

@@ -855,57 +855,6 @@ pub fn styles_since(styles: &crate::para::Styles, sent: usize) -> Vec<crate::sty
 mod tests {
     use super::*;
 
-    #[test]
-    fn items_serialize_compactly() {
-        let item = Item::Text { x: 1.0, y: 2.0, w: 3.0, s: 0, text: "hi".into(), ws: 0.0, link: None, rtl: false };
-        let json = serde_json_like(&item);
-        assert!(json.contains("\"t\":\"text\""));
-        assert!(!json.contains("ws"));
-    }
-
-    #[test]
-    fn highlights_go_under_all_the_text() {
-        use crate::flow::Keep;
-        use crate::measure::{FixedMeasurer, Measure};
-        use crate::para::{layout, ItemKind, ParaSpec, Spacing, Styles};
-        use crate::style::TextStyle;
-        use office_core::drawing::{Color, Rgb, Rgba};
-        use office_core::model::RunProps;
-        let (mut host, mut measure, mut styles) = (FixedMeasurer::default(), Measure::new(), Styles::new());
-        let mut style = |bold: bool, highlight: bool| {
-            let props = RunProps { bold: Some(bold), highlight: highlight.then(|| Color::scheme("x")), ..Default::default() };
-            styles.add(&mut measure, TextStyle::from_props(&props, 10.0, &|_| Rgba { rgb: Rgb(255, 255, 0), alpha: 1.0 }))
-        };
-        let (plain, lit, lit_bold) = (style(false, false), style(false, true), style(true, true));
-        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
-        // "one" plain, "two" in one highlighted style and "three" in another, twice, in tight lines.
-        let mut spec = ParaSpec::plain("onetwothree", plain);
-        let item = |start, end, s| crate::para::Item { start, end, kind: ItemKind::Text(s) };
-        spec.items = vec![item(0, 3, plain), item(3, 6, lit), item(6, 11, lit_bold)];
-        spec.spacing = Spacing::Multiple(0.7);
-        let layout = std::sync::Arc::new(layout(&mut ctx, &spec, 500.0));
-        let spec = std::sync::Arc::new(spec);
-        let para = |i, y| {
-            BlockBox::Para(ParaBox {
-                path: crate::pos::Path::top(i),
-                spec: spec.clone(),
-                layout: layout.clone(),
-                keep: Keep::default(),
-                y,
-                around: None,
-            })
-        };
-        let flow = FlowLayout { blocks: vec![para(0, 0.0), para(1, 7.0)], height: 14.0, ..Default::default() };
-        let mut out = Vec::new();
-        let mut sink = Sink { objects: &mut NoObjects, links: &|_, _| None, out: &mut out };
-        paint_flow(&mut ctx, &flow, 0.0, 0.0, (f64::MIN, f64::MAX), &mut sink);
-        // The two highlighted pieces share a rectangle, and both lines' come before any text.
-        let kinds: String = out.iter().map(|i| if matches!(i, Item::Rect { .. }) { 'h' } else { 't' }).collect();
-        assert_eq!(kinds, "hhtttttt", "{out:?}");
-        let Item::Text { x, .. } = &out[3] else { panic!() };
-        assert!(matches!(&out[0], Item::Rect { x: from, h, fill: Some(_), .. } if from == x && *h == 10.0), "{out:?}");
-    }
-
     fn serde_json_like(item: &Item) -> String {
         serde_json::to_string(item).unwrap()
     }

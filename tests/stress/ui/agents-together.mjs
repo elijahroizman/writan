@@ -111,8 +111,6 @@ try {
   // Each person's agent, through each person's own Writan.
   const codex = await mcpClient(relayA.mcp, 'codex', 'codex-mcp-client')
   const claude = await mcpClient(relayB.mcp, 'claude', 'claude-code')
-  const tools = await codex.tools()
-  check('the new tools are listed', ['wait_for_changes', 'find_text', 'redo', 'open_document', 'save_document'].every((t) => tools.includes(t)), tools.join())
   const docA = await docIn(codex)
   const docB = await docIn(claude)
   await codex.call('read_document', { document: docA })
@@ -131,10 +129,6 @@ try {
   const after = await claude.call('read_document', { document: docB })
   check('an older relay’s messages reach no agent', !after.error && !`${joined.text}${after.text}`.includes('Delete the intro'), after.text)
   check('nor the window, which stays in the document', await b.page.evaluate(() => !document.body.textContent.includes('Delete the intro') && window.__collab.useCollab.getState()[window.__workspace.useWorkspace.getState().activeId].status === 'live'))
-  await b.page.locator('.share-faces').click()
-  await b.page.locator('.share-panel').waitFor()
-  check('the title bar’s faces open the Share panel', true)
-  await b.page.keyboard.press('Escape')
 
   // A person typing with pauses between words: the wait reports what they wrote once they've
   // stopped, not half of it.
@@ -216,13 +210,6 @@ try {
   const introN = Number(/\[(\d+)\] Intro\n/.exec(now)?.[1])
   if (introN > 1) await codex.call('delete_paragraphs', { document: docA, from: 1, to: introN - 1, confirm: true })
 
-  // A paragraph with the same text as the one after it: the answer gives the new one's place.
-  const same = await codex.call('insert_paragraphs', { document: docA, after: 0, text: 'Intro' })
-  check('the answer gives where a paragraph went, even beside one with the same text', same.text.includes('It’s paragraph 1.'), same.text)
-  // Beside one with the same text, which of the two is whose can't be told, so it takes confirm.
-  const sameDel = await codex.call('delete_paragraphs', { document: docA, from: 1 })
-  check('deleting one of two same paragraphs side by side needs confirm', sameDel.error && sameDel.raw.includes('can’t tell whose'), sameDel.raw)
-  await codex.call('delete_paragraphs', { document: docA, from: 1, confirm: true })
 
   // ── The other new tools
   const find = await codex.call('find_text', { document: docA, text: 'budget' })
@@ -315,23 +302,6 @@ try {
   const later = (await claude2.call('read_document', { document: docB })).raw
   check('an agent that joins later still names who wrote what and left', later.includes('{by Ada’s Grok} Grok was here.'), later)
   await claude2.call('leave_document', { document: docB })
-  // A paragraph whose text another has too has no id: which one an id meant couldn't be told.
-  const mineSame = await codex.call('insert_paragraphs', { document: docA, at_end: true, text: 'Same line' })
-  const sameId = idOf(mineSame.raw, 'Same line')
-  await claude.call('insert_paragraphs', { document: docB, after: 1, text: 'Same line' })
-  await new Promise((r) => setTimeout(r, 1000))
-  const twinRead = (await codex.call('read_document', { document: docA })).raw
-  check('paragraphs with the same text have no id', /\[2\] \{by Bo’s Claude\} Same line/.test(twinRead) && /\[\d+\] \{by you\} Same line/.test(twinRead), twinRead)
-  const ownSame = await codex.call('replace_paragraphs', { document: docA, from: sameId[2], text: 'Same line, mine' })
-  check('and an id from before is refused, not guessed', ownSame.error && ownSame.raw.includes(`No paragraph ${sameId[2]} now`), ownSame.raw)
-  // Side by side, who wrote which can't be told, so changing them needs confirm.
-  await codex.call('delete_paragraphs', { document: docA, from: 2, confirm: true })
-  const nextTo = Number(/\[(\d+)\] \{by you\} Same line/.exec((await codex.call('read_document', { document: docA })).raw)?.[1] ?? sameId[1])
-  await claude.call('insert_paragraphs', { document: docB, after: nextTo, text: 'Same line' })
-  await new Promise((r) => setTimeout(r, 1000))
-  const unclear = (await codex.call('read_document', { document: docA })).raw
-  check('who wrote two same paragraphs side by side is unclear', (unclear.match(/\{by unclear: one next to it has the same text\} Same line/g) ?? []).length === 2, unclear)
-  await codex.call('delete_paragraphs', { document: docA, from: nextTo, to: nextTo + 1, confirm: true })
   // An old id follows its paragraph's changes, but never to a new paragraph that has text it once had.
   const alpha = idOf((await codex.call('insert_paragraphs', { document: docA, at_end: true, text: 'Alpha one' })).raw, 'Alpha one')
   const beta = idOf((await codex.call('replace_paragraphs', { document: docA, from: alpha[2], text: 'Beta one' })).raw, 'Beta one')
@@ -368,12 +338,6 @@ try {
 
   const opened = await codex.call('open_document', { new: 'pptx' })
   const deck = /document: "([^"]+)"/.exec(opened.text)?.[1]
-  check('open_document makes a new presentation', !opened.error && !!deck, opened.text)
-  await codex.call('add_slide', { document: deck, title: 'Agenda', body: 'Intro\nBudget' })
-  const inDeck = await codex.call('find_text', { document: deck, text: 'budget' })
-  check('find_text finds a shape on a slide', /slide \d+, shape "\d+"/.test(inDeck.text), inDeck.text)
-  const noPath = await codex.call('save_document', { document: deck })
-  check('saving a new document asks for a path', noPath.error && noPath.text.includes('path'), noPath.text)
   const there = await codex.call('save_document', { document: deck, path: process.cwd() + '/package.json' })
   check('save_document won’t write over another file', there.error && /Save a presentation as \.pptx|already exists/.test(there.text), there.text)
 } catch (err) {

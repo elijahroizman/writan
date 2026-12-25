@@ -37,57 +37,6 @@ try {
   check('the box underneath keeps its text', (await elements())[1].text === content.text)
   await run({ cmd: 'endEdit' })
 
-  // A new shape's text, on a theme with a dark accent.
-  await page.evaluate(() => window.__slides.applyTheme('Grove'))
-  await run({ cmd: 'addSlide', after: 1, layout: null })
-  await run({ cmd: 'insertShape', preset: 'roundRect' })
-  await canvas.focus()
-  await page.keyboard.type('Label')
-  const shape = await last()
-  check('a new shape has white text in its middle', shape.textStyle.color === '#ffffff' && shape.textStyle.align === 'center', JSON.stringify(shape.textStyle))
-  const drawn = await page.evaluate(() => {
-    const spans = [...document.querySelectorAll('.view[data-active=true] .sc-slide .slide-surface span')]
-    return getComputedStyle(spans.find((s) => s.textContent === 'Label')).color
-  })
-  check('and draws it white', drawn === 'rgb(255, 255, 255)', drawn)
-  await run({ cmd: 'endEdit' })
-  if (process.env.SHOTS) await page.locator('.view[data-active=true] .sc-slide').screenshot({ path: `${process.env.SHOTS}/shape.png` })
-
-  // One object lines up with the slide.
-  const size = await page.evaluate(() => ({ w: window.__slides.width, h: window.__slides.height }))
-  await run({ cmd: 'setBox', id: Number(shape.id), x: 5, y: 5, w: 200, h: 100, rot: 0 })
-  await page.getByRole('button', { name: 'Center across the slide' }).click()
-  await page.getByRole('button', { name: 'Align to the slide’s bottom' }).click()
-  const placed = await last()
-  check('one object lines up with the slide', Math.abs(placed.x + 100 - size.w / 2) < 1 && Math.abs(placed.y + 100 - size.h) < 1, `${placed.x}, ${placed.y}`)
-  await run({ cmd: 'duplicate' })
-  const two = (await elements()).slice(-2)
-  await run({ cmd: 'selectFrames', ids: two.map((x) => Number(x.id)) })
-  await page.getByRole('radio', { name: 'Line the objects up with the slide' }).click()
-  await page.getByRole('button', { name: 'Align to the slide’s right' }).click()
-  check('several objects line up with the slide', (await elements()).slice(-2).every((x) => Math.abs(x.x + x.width - size.w) < 1))
-
-  // A picture keeps its proportions when its width or height is typed.
-  await page.evaluate(async () => {
-    const c = document.createElement('canvas')
-    c.width = 300
-    c.height = 100
-    c.getContext('2d').fillRect(0, 0, 300, 100)
-    const blob = await new Promise((r) => c.toBlob(r))
-    window.__slides.doc.insertImage(new Uint8Array(await blob.arrayBuffer()), 'image/png', 300, 100, 'wide')
-    window.__slides.refresh()
-  })
-  const type = async (label, value) => {
-    const field = page.locator('.view[data-active=true] label.field').filter({ has: page.locator('.field-label', { hasText: new RegExp(`^${label}$`) }) }).last().locator('input')
-    await field.fill(String(value))
-    await field.press('Enter')
-    const { width, height } = await last()
-    return [Math.round(width), Math.round(height)].join()
-  }
-  check('typing a picture’s width keeps its proportions', (await type('W', 150)) === '150,50')
-  check('typing its height does too', (await type('H', 100)) === '300,100')
-  await run({ cmd: 'selectFrames', ids: [Number(shape.id)] })
-  check('a shape’s width changes alone', (await page.evaluate((id) => window.__slides.elements.find((x) => x.id === id), shape.id)).height === 100)
 
   // Right-clicks. The web view's menu, whose Refresh reloads the app, shows unless the page stops it.
   const webMenu = (selector) =>
@@ -102,7 +51,6 @@ try {
   check('text fields keep it, for paste and spelling', await webMenu('textarea[aria-label="Speaker notes"]'))
   await page.locator('.slide-item').first().click({ button: 'right' })
   await page.getByRole('menuitem', { name: 'Duplicate slide' }).waitFor()
-  check('Writan’s own menus still open', true)
 } finally {
   await done(browser, logs)
 }

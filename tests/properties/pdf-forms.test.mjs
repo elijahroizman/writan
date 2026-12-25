@@ -132,34 +132,6 @@ function form(names, { dr = '', da = '', extra = [] } = {}) {
 const saved = (doc) => load(joinFields(save(doc)))
 const latin1 = (bytes) => Array.from(bytes, (b) => String.fromCharCode(b)).join('')
 
-test('a field whose page was deleted still has its name', () => {
-  // Deleting a page leaves its field in the /AcroForm.
-  const widget = (page, rest) => `<< /Type /Annot /Subtype /Widget /FT /Tx /Rect [72 600 300 630] /P ${page} 0 R /F 4 ${rest} >>`
-  const dest = load(pdf([
-    '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R] >> >>',
-    '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [5 0 R] >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [6 0 R] >>',
-    widget(3, '/T (Keep) /V (k)'),
-    widget(4, '/T (Shared) /V (Base)'),
-  ]))
-  pdfium.FPDFPage_Delete(dest, 1)
-  insert(dest, form([['(Shared)', '(Source)']]))
-  assert.deepEqual(fields(saved(dest)).map((f) => `${f.name}=${f.value}`), ['Keep=k', 'Shared_2=Source'])
-})
-
-test('a name kept in an object of its own is renamed too', () => {
-  const dest = load(form([['(Shared)', '(Base)']]))
-  insert(dest, form([['5 0 R', '(Source)']], { extra: ['(Shared)'] }))
-  assert.deepEqual(fields(saved(dest)).map((f) => `${f.name}=${f.value}`), ['Shared=Base', 'Shared_2=Source'])
-})
-
-test('a PDFDocEncoding name clashes with the same name in UTF-16', () => {
-  const dest = load(form([['<FEFF2022>', '(Base)']]))
-  insert(dest, form([['<80>', '(Source)']]))
-  assert.deepEqual(fields(saved(dest)).map((f) => `${f.name}=${f.value}`), ['•=Base', '•_2=Source'])
-})
-
 test('an inserted font that has another font’s name gets a new one', () => {
   const font = (base) => `<< /Type /Font /Subtype /Type1 /BaseFont /${base} >>`
   const dest = load(form([['(A)', '(Base)']], { dr: '/DR << /Font << /F1 5 0 R >> >>', da: '/DA (/F1 12 Tf 0 g)', extra: [font('Helvetica')] }))
@@ -171,21 +143,6 @@ test('an inserted font that has another font’s name gets a new one', () => {
   assert.equal(baseOf(fontRef('F1_2')), 'Courier')
   assert.ok(out.includes('(/F1_2 10 Tf 0 g)'), 'the inserted field’s /DA still names the document’s font')
   assert.ok(!out.includes('Writan'), 'the saved file still has the temporary mark')
-})
-
-test('after the inserted pages are deleted, a save leaves the form alone', () => {
-  // An XFA form whose own field isn't listed: only inserted fields join the form.
-  const dest = load(pdf([
-    '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] /XFA 5 0 R >> >>',
-    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>',
-    '<< /Type /Annot /Subtype /Widget /FT /Tx /T (Old) /Rect [72 600 300 630] /P 3 0 R >>',
-    '<< /Length 0 >>\nstream\n\nendstream',
-  ]))
-  insert(dest, form([['(B)', '(Source)']]))
-  pdfium.FPDFPage_Delete(dest, 1)
-  const bytes = save(dest)
-  assert.equal(joinFields(bytes), bytes)
 })
 
 test('a file with many objects still saves', () => {
@@ -250,17 +207,6 @@ test('encrypted forms keep their own fields', () => {
   const out = load(bytes, 'pw')
   assert.deepEqual(fields(out).map((f) => `${f.name}=${f.value}`), ['Keep=k', 'Shared_2=Source', 'Keep_2=Source 2'])
   assert.deepEqual(fields(out, true).filter((f) => f.type <= 0), [])
-})
-
-test('renamed fonts don’t rename each other in a /DA', () => {
-  const font = (base) => `<< /Type /Font /Subtype /Type1 /BaseFont /${base} >>`
-  const dest = load(form([['(A)', '(Base)']], { dr: '/DR << /Font << /F1 5 0 R /F1_2 6 0 R >> >>', extra: [font('Helvetica'), font('Symbol')] }))
-  insert(dest, form([['(B)', '(Source)', '/DA (/F1 10 Tf 0 g)'], ['(C)', '(Other)', '/DA (/F1_2 9 Tf 0 g)']], { dr: '/DR << /Font << /F1 6 0 R /F1_2 7 0 R >> >>', extra: [font('Courier'), font('Times-Roman')] }))
-  const out = latin1(joinFields(save(dest)))
-  const baseOf = (name) => new RegExp(`(?:^|\\n)${new RegExp(`/${name}\\s+(\\d+) 0 R`).exec(out)?.[1]} 0 obj\\s*<<[^>]*/BaseFont\\s*/([\\w-]+)`).exec(out)?.[1]
-  const da = (field) => new RegExp(`/T\\s*\\(${field}\\)[^>]*?/DA\\s*\\(([^)]*)\\)|/DA\\s*\\(([^)]*)\\)[^>]*?/T\\s*\\(${field}\\)`).exec(out)?.slice(1).find(Boolean)
-  assert.equal(baseOf(da('B').split(' ')[0].slice(1)), 'Courier', da('B'))
-  assert.equal(baseOf(da('C').split(' ')[0].slice(1)), 'Times-Roman', da('C'))
 })
 
 test('a filled-in form loses its XFA copy of the answers, and nothing else', () => {

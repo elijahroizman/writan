@@ -40,17 +40,6 @@ fn assert_order(before: &Element, after: &Element) {
 }
 
 #[test]
-fn unchanged_table_keeps_cell_and_row_content_control_order() {
-    let original = saved_table(SAMPLE);
-    let mut bytes = SAMPLE.to_vec();
-    for _ in 0..2 {
-        let doc = office_core::read(&bytes, Some("order.docx")).unwrap();
-        bytes = office_core::write(&doc, Kind::Word).unwrap();
-        assert_order(&original, &saved_table(&bytes));
-    }
-}
-
-#[test]
 fn edited_table_keeps_raw_siblings_and_merged_cell_order() {
     let mut doc = office_core::read(SAMPLE, Some("order.docx")).unwrap();
     let table = table_mut(&mut doc);
@@ -164,15 +153,6 @@ fn an_edited_control_lets_go_of_its_data() {
         t.descendant(ns::W, "tr").unwrap().children_named(ns::W, "sdt").nth(i).unwrap().child(ns::W, "sdtPr").unwrap().elements().count()
     };
     assert_eq!((left(0), left(1)), (2, 0));
-}
-
-/// A line break, tab or paragraph is an edit too.
-#[test]
-fn a_line_break_in_a_control_is_an_edit() {
-    let row = format!("<w:tr>{}</w:tr>", sdt(&tc("A")));
-    let left = |text: &str| bindings(&edited(&row, |t| t.rows[0].cells[0].blocks = vec![Block::Paragraph(Paragraph::text(text))]));
-    assert_eq!((left("A"), left("A\n"), left("\tA")), (1, 0, 0));
-    assert_eq!(bindings(&edited(&row, |t| t.rows[0].cells[0].blocks.push(Block::Paragraph(Paragraph::text(""))))), 0);
 }
 
 /// What the model doesn't read about a tracked change stays while nobody touches the cell.

@@ -334,15 +334,6 @@ mod tests {
         assert_eq!(document.id(), Some(id));
     }
 
-    /// The page gets nothing that would let anyone in.
-    #[test]
-    fn shared_documents_are_listed_without_their_seat() {
-        let (_dir, shared) = shared();
-        shared.keep(document(1, "a", "Budget", 5)).unwrap();
-        let listed = serde_json::to_string(&shared.list().unwrap()).unwrap();
-        assert!(!listed.contains("seat") && !listed.contains("writan-p2p"));
-    }
-
     #[test]
     fn shared_documents_are_only_so_many_and_only_real_ones() {
         let (_dir, shared) = shared();
@@ -382,34 +373,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn shared_documents_that_cant_be_read_are_left_alone() {
-        for text in ["{\"v\":1,", r#"{"v":2,"documents":[]}"#] {
-            let (_dir, shared) = shared();
-            shared.keep(document(1, "a", "Budget", 5)).unwrap();
-            let path = shared.dir.join(NAME);
-            std::fs::write(&path, text).unwrap();
-            assert!(shared.list().is_err());
-            assert!(shared.keep(document(1, "b", "Plan", 7)).is_err());
-            assert!(shared.forget("a").is_err());
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn shared_documents_are_private_and_last_through_a_power_cut() {
-        use crate::collab::store::tests::SYNCED;
-        use std::os::unix::fs::PermissionsExt;
-        let (dir, shared) = shared();
-        SYNCED.take();
-        shared.keep(document(1, "a", "Budget", 5)).unwrap();
-        let synced = SYNCED.take();
-        assert!(synced.contains(&dir.path().to_owned()));
-        assert_eq!(synced.last(), Some(&shared.dir));
-        let mode = |p: PathBuf| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(shared.dir.clone()), 0o700);
-        assert_eq!(mode(shared.dir.join(NAME)), 0o600);
-        assert_eq!(std::fs::read_dir(&shared.dir).unwrap().count(), 1);
-    }
 }

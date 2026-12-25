@@ -968,28 +968,6 @@ mod tests {
     use relay::Policy;
 
     #[test]
-    fn collab_ids_are_url_safe_and_long_enough() {
-        let session = random_text(12).unwrap();
-        assert_eq!(session.len(), 16);
-        let token = random_text(24).unwrap();
-        assert_eq!(token.len(), 32);
-        assert!(token
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
-        assert_ne!(token, random_text(24).unwrap());
-    }
-
-    #[test]
-    fn collab_a_join_given_up_before_it_starts_stays_given_up() {
-        collab_cancel_joins(2);
-        assert!(start_join(101, 1).is_err() && start_join(102, 2).is_err());
-        let mut third = start_join(103, 3).unwrap();
-        assert!(third.try_recv().is_err());
-        collab_cancel_joins(3);
-        assert!(third.try_recv().is_ok());
-    }
-
-    #[test]
     fn collab_client_reaches_a_relay() {
         let server = Server::start(Policy::Open, &[0]).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();

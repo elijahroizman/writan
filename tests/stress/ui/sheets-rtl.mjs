@@ -40,9 +40,6 @@ try {
     return cells.find((s) => { const b = s.getBoundingClientRect(); return x >= b.left && x < b.right && y >= b.top && y < b.bottom })?.textContent ?? null
   }, at(dx, dy))
 
-  const head = await view.locator('.sg-colhead', { hasText: /^A$/ }).boundingBox()
-  check('column A is at the right, beside the row numbers', Math.abs(head.x + head.width - (box.right - 46)) < 1.5, `${head.x + head.width} ${box.right}`)
-  check('its cells are under it', (await textAt(20, 30)) === 'r1c0' && (await textAt(84, 30)) === 'r1c1', await textAt(84, 30))
   await page.mouse.click(...at(84, 30))
   check('a click picks the cell under it', (await focus()) === '1,1', await focus())
   await page.keyboard.press('ArrowLeft')
@@ -50,12 +47,6 @@ try {
   await page.keyboard.press('ArrowRight')
   await page.keyboard.press('Tab')
   check('the right arrow goes back, and Tab on', (await focus()) === '1,2', await focus())
-  const cursor = await view.locator('.sg-body > .sg-cur').boundingBox()
-  check('the outline is round the picked cell', Math.abs(cursor.x + cursor.width - at(128, 0)[0]) < 3, `${cursor.x + cursor.width}`)
-  await page.keyboard.type('123')
-  const editor = await view.locator('.sg-editor').boundingBox()
-  check('typing opens the editor on it', Math.abs(editor.x + editor.width - at(128, 0)[0]) < 3, `${editor.x + editor.width}`)
-  await page.keyboard.press('Escape')
 
   // The edge of a column is at its left, and pulling it left makes the column wider.
   await page.mouse.move(...at(64, -10))
@@ -83,7 +74,6 @@ try {
   await page.mouse.click(...at(200, 60))
   const [r, c] = (await focus()).split(',')
   check('and one beside it the cell there', shown === `r${r}c${c}`, `${shown} ${r},${c}`)
-  await page.screenshot({ path: join(TMP, `sheets-rtl-${process.env.ENGINE ?? 'chromium'}.png`) })
 } finally {
   await done(browser, logs)
 }

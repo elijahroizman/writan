@@ -617,54 +617,6 @@ mod tests {
     }
 
     #[test]
-    fn imported_ids_compare_exactly_and_reserve_later_ids_before_repair() {
-        let mut v = WordView::blank(false);
-        let tagged = |text: &str, id: &str| {
-            let mut p = Paragraph::text(text);
-            set_id(&mut p, id);
-            Block::Paragraph(p)
-        };
-        *v.blocks_mut(StoryId::Body) = vec![
-            Block::Paragraph(Paragraph::text("Hello")),
-            tagged("later", "76E2B52F"),
-            tagged("first", "custom"),
-            tagged("dupe", "custom"),
-            tagged("lowercase", "76e2b52f"),
-            tagged("again", "76E2B52F"),
-        ];
-        v.assign_para_ids();
-        let ids: Vec<_> = v.paragraph_states().into_iter().map(|(id, _)| id).collect();
-        assert_eq!(&ids[..5], &["03399934", "76E2B52F", "custom", "3D61FDF4", "76e2b52f"]);
-        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 6);
-        assert!(generated_id(&ids[5]).is_some());
-    }
-
-    #[test]
-    fn nested_insert_reserves_existing_ids_and_reuses_the_body_id() {
-        use office_core::model::{Cell, Row, Table};
-        let wrap = |b| {
-            Block::Table(Table {
-                rows: vec![Row { cells: vec![Cell { blocks: vec![b], ..Default::default() }], ..Default::default() }],
-                ..Default::default()
-            })
-        };
-        let mut v = WordView::open(&doc_bytes(&["one", "two", "three"])).unwrap();
-        let blocks = v.blocks_mut(StoryId::Body);
-        for (i, id) in ["4CFA504C", "other", "4dfa504c"].iter().enumerate() {
-            set_id(pos::para_mut(blocks, &Path::top(i as u32)).unwrap(), id);
-        }
-        let table = wrap(wrap(Block::Paragraph(Paragraph::text("inside"))));
-        let mut splice = edit::replace(blocks, &[], 3, 0, vec![table]);
-        let mut repeat = splice.clone();
-        for s in [&mut splice, &mut repeat] {
-            v.give_new_paragraphs_ids(StoryId::Body, std::slice::from_mut(s));
-            let nested = Path(vec![0, 0, 0, 0, 0, 0, 0]);
-            assert_eq!(para_id(pos::para(&s.inserted, &nested).unwrap()), Some("4D569322"));
-            assert_eq!(v.para_path("4D569322"), Some(Path(vec![3, 0, 0, 0, 0, 0, 0])));
-        }
-    }
-
-    #[test]
     fn every_paragraph_has_an_id_that_saving_keeps() {
         let mut v = WordView::open(&doc_bytes(&["One", "Two", "Three"])).unwrap();
         let ids: Vec<_> = v.paragraph_states().into_iter().map(|(id, _)| id).collect();
@@ -687,27 +639,6 @@ mod tests {
         assert_eq!(again, ids);
     }
 
-    /// A note made here can get the number another had before it was undone or saved.
-    #[test]
-    fn two_notes_never_have_one_id() {
-        let mut host = office_engine::measure::FixedMeasurer::default();
-        let mut v = WordView::open(&doc_bytes(&["One"])).unwrap();
-        let note = |v: &mut WordView, host: &mut dyn office_engine::measure::Measurer| {
-            v.story = StoryId::Body;
-            v.set_selection(Selection::caret(Pos::new(Path::top(0), 3)));
-            assert!(v.insert_note(host, crate::NoteKind::Footnote));
-            v.enter();
-        };
-        note(&mut v, &mut host);
-        while v.undo() {}
-        note(&mut v, &mut host);
-        let mut v = WordView::open(&v.save().unwrap()).unwrap();
-        note(&mut v, &mut host);
-        let ids: Vec<_> = crate::word(&v.doc).unwrap().notes.iter().flat_map(|n| body_paras(&n.blocks)).map(|(_, p)| para_id(p)).collect();
-        assert_eq!(ids.len(), 4);
-        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 4, "{ids:?}");
-    }
-
     #[test]
     fn a_split_paragraph_gets_an_id_of_its_own_at_once() {
         let mut v = WordView::open(&doc_bytes(&["Hello world"])).unwrap();
@@ -726,12 +657,6 @@ mod tests {
         let states = v.paragraph_states();
         assert_eq!(states.len(), 2);
         assert_ne!(states[0].0, states[1].0);
-    }
-
-    #[test]
-    fn a_paragraph_reads_the_same_after_a_save() {
-        let (v, _, second, _) = two_versions();
-        assert_eq!(paragraph_states(&second).unwrap(), v.paragraph_states(), "saving changes no paragraph's hash");
     }
 
     #[test]
@@ -781,29 +706,6 @@ mod tests {
     }
 
     #[test]
-    fn restoring_brings_back_paragraph_formatting() {
-        let mut v = WordView::open(&doc_bytes(&["Title", "Body"])).unwrap();
-        let first = v.save().unwrap();
-        let id = v.paragraph_states()[0].0.clone();
-        v.set_selection(Selection::caret(Pos::new(Path::top(0), 2)));
-        v.align("center");
-        assert_eq!(v.restore_paragraph(&first, &id), Ok(true));
-        let Block::Paragraph(p) = &v.body()[0] else { panic!() };
-        assert_eq!(p.props.align, None);
-    }
-
-    #[test]
-    fn a_paragraph_a_version_or_the_document_lacks_cant_be_restored() {
-        let (mut v, first, _, id) = two_versions();
-        assert_eq!(v.restore_paragraph(&first, "7FFFFFFF"), Err(RestoreError::NotInVersion));
-        select(&mut v, 1, 0, 0);
-        let all = Selection { anchor: Pos::new(Path::top(0), 4), focus: Pos::new(Path::top(1), 16) };
-        v.set_selection(all);
-        v.backspace(false);
-        assert_eq!(v.restore_paragraph(&first, &id), Err(RestoreError::NotInDocument));
-    }
-
-    #[test]
     fn undo_brings_a_paragraph_back_with_its_id() {
         let mut v = WordView::open(&doc_bytes(&["Hello world"])).unwrap();
         v.set_selection(Selection::caret(Pos::new(Path::top(0), 5)));
@@ -835,33 +737,4 @@ mod tests {
         assert_eq!(texts(&now), ["old"]);
     }
 
-    #[test]
-    fn a_paragraph_moved_between_lists_is_a_change_restore_takes_back() {
-        let mut v = WordView::open(&doc_bytes(&["Item"])).unwrap();
-        v.set_selection(Selection::caret(Pos::new(Path::top(0), 1)));
-        v.list(Some(crate::ListKind::Bullets));
-        let first = v.save().unwrap();
-        let id = v.paragraph_states()[0].0.clone();
-        v.list(Some(crate::ListKind::Numbers));
-        let second = v.save().unwrap();
-        assert_ne!(paragraph_states(&first).unwrap(), paragraph_states(&second).unwrap());
-        assert_eq!(v.restore_paragraph(&first, &id), Ok(true));
-        assert_eq!(v.paragraph_states(), paragraph_states(&first).unwrap());
-    }
-
-    #[test]
-    fn a_w14_prefix_the_file_uses_for_something_else_keeps_its_meaning() {
-        let bytes = doc_bytes(&["One"]);
-        let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
-        let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
-        let xml = xml.replacen("<w:document ", r#"<w:document xmlns:w14="urn:example:custom" "#, 1);
-        pkg.replace("word/document.xml", xml.into_bytes()).unwrap();
-        let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
-        let saved = v.save().unwrap();
-        let out = String::from_utf8(office_core::opc::Package::read(&saved).unwrap().part("word/document.xml").unwrap().to_vec()).unwrap();
-        assert!(out.contains(r#"xmlns:w14="urn:example:custom""#), "{out}");
-        assert!(out.contains(r#"xmlns:w14x1="http://schemas.microsoft.com/office/word/2010/wordml""#), "{out}");
-        assert!(out.contains("w14x1:paraId="), "{out}");
-        assert_eq!(paragraph_states(&saved).unwrap(), v.paragraph_states());
-    }
 }

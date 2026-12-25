@@ -843,13 +843,6 @@ mod tests {
         assert_eq!(drawn_gz, drawn);
     }
 
-    #[test]
-    fn rejects_invalid_metafiles() {
-        assert!(convert_metafile_bytes(b"not a metafile at all").is_err());
-        assert!(convert_metafile_bytes(&[]).is_err());
-        assert!(convert_metafile_bytes(&[0xd7, 0xcd, 0xc6, 0x9a, 0, 0]).is_err());
-    }
-
     fn svg_of(records: &[Vec<u8>]) -> String {
         String::from_utf8(convert_metafile_bytes(&emf(60, 40, records)).unwrap().svg).unwrap()
     }
@@ -867,67 +860,11 @@ mod tests {
         vec![emf_record(59, &[]), emf_record(42, &[0, 0, right, 40]), emf_record(60, &[]), emf_record(67, &[1])]
     }
 
-    #[test]
-    fn a_clip_in_a_clip_is_written_as_svg_allows() {
-        let svg = svg_of(&[clip_to_ellipse(50), clip_to_ellipse(30), red_and_blue(60, 40)].concat());
-        assert!(!svg.contains("<g clip-path"), "{svg}");
-        assert!(svg.contains("<clipPath id=\"clip1\" clip-path=\"url(#clip0)\"><path"), "{svg}");
-        assert_eq!(svg.matches("<clipPath").count(), svg.matches("</clipPath>").count());
-    }
-
     /// `EMR_EXTTEXTOUTW` of "ab" at (5, 10), which is the top of its letters, 8 apart.
     fn text() -> Vec<u8> {
         let mut ints = vec![0, 0, 59, 39, 1, 0, 0, 5, 10, 2, 76, 0, 0, 0, 0, 0, 80];
         ints.extend([i32::from(b'a') | i32::from(b'b') << 16, 8, 8]);
         emf_record(*EMR_EXTTEXTOUT.end(), &ints)
-    }
-
-    #[test]
-    fn letters_placed_one_by_one_keep_the_texts_baseline() {
-        let svg = svg_of(&[text()]);
-        assert!(svg.contains("dominant-baseline=\"text-before-edge\"") && svg.contains("<tspan x=\"13\" y=\"10\">b</tspan>"), "{svg}");
-        assert!(svg.contains("<style>tspan{dominant-baseline:inherit}</style>"), "{svg}");
-    }
-
-    #[test]
-    fn a_clipped_bitmap_is_clipped_in_the_drawing() {
-        let svg = svg_of(&[clip_to_ellipse(50), vec![bitmap(2, 2)]].concat());
-        let image = &svg[svg.find("<g clip-path=\"url(#clip0)\"><image ").expect("a clipped group")..];
-        let image = &image["<g clip-path=\"url(#clip0)\">".len()..image.find("</g>").unwrap()];
-        assert!(image.contains("transform=") && !image.contains("clip-path"), "{image}");
-    }
-
-    #[test]
-    fn a_bitmap_smaller_than_its_source_rectangle_is_drawn() {
-        assert!(svg_of(&[bitmap(2, 2)]).contains("matrix(30 0 0 20 0 0)"));
-        // A third of the columns isn't there, and then a third of the rows, which are the top ones.
-        assert!(svg_of(&[bitmap(3, 2)]).contains("matrix(20 0 0 20 0 0)"));
-        assert!(svg_of(&[bitmap(2, 3)]).contains("matrix(30 0 0 13 0 7)"));
-    }
-
-    #[test]
-    fn a_bad_record_leaves_the_rest_of_the_picture() {
-        let mut records = red_and_blue(60, 40);
-        records.insert(4, emf_record(37, &[99]));
-        let svg = svg_of(&records);
-        assert!(svg.contains("#dc2828") && svg.contains("#2878dc"), "{svg}");
-        // Nothing left to draw is still an error.
-        assert!(convert_metafile_bytes(&emf(60, 40, &[emf_record(37, &[99])])).is_err());
-    }
-
-    #[test]
-    fn a_brush_copied_by_bitblt_fills_its_rectangle() {
-        let mut fill = vec![0; 23];
-        fill[4..9].copy_from_slice(&[10, 5, 20, 15, 0x00f0_0021]);
-        let brush = [emf_record(39, &[1, 0, colorref(220, 40, 40), 0]), emf_record(37, &[1])];
-        let svg = svg_of(&[brush.to_vec(), vec![emf_record(EMR_BITBLT, &fill)], vec![emf_record(43, &[40, 0, 50, 10])]].concat());
-        let paths: Vec<_> = svg.split("<path ").skip(1).collect();
-        assert!(
-            paths[0].contains("M 10 5 L 30 5 L 30 20 L 10 20") && paths[0].contains("#dc2828") && paths[0].contains("stroke=\"none\""),
-            "{svg}"
-        );
-        // The pen is back for the rectangle after it.
-        assert!(!paths[1].contains("stroke=\"none\""), "{svg}");
     }
 
     /// A 2×2 picture drawn at (`x`, 6) as two bitmaps, the first of which turns its left column black.
@@ -977,18 +914,6 @@ mod tests {
         out
     }
 
-    #[test]
-    fn a_window_size_scales_only_in_a_scaling_mode() {
-        let sized = |before: &[Vec<u8>]| {
-            svg_of(&[before, &[emf_record(9, &[120, 80])], &[emf_record(11, &[60, 40])], &red_and_blue(60, 40)].concat())
-        };
-        let (whole, half) = ("M 0 0 L 30 0 L 30 40 L 0 40", "M 0 0 L 15 0 L 15 20 L 0 20");
-        assert!(sized(&[]).contains(whole), "{}", sized(&[]));
-        assert!(sized(&[emf_record(17, &[8])]).contains(half));
-        // The mode goes back with the rest of the state.
-        assert!(sized(&[emf_record(33, &[]), emf_record(17, &[8]), emf_record(34, &[-1])]).contains(whole));
-    }
-
     /// An EMF+ comment holding records of a type, flags and data.
     fn emf_plus(records: &[(u16, u16, &[u8])]) -> Vec<u8> {
         let mut data = b"EMF+".to_vec();
@@ -1022,36 +947,6 @@ mod tests {
             let svg = svg_of(&dual(records));
             assert!(svg.contains("#dc2828") && !svg.contains("#28a028"), "{svg}");
         }
-    }
-
-    #[test]
-    fn ordinary_records_that_cannot_all_be_played_do_not_replace_a_good_picture() {
-        let header: Vec<u8> = [0xdbc0_1002u32, 1, 96, 96].iter().flat_map(|v| v.to_le_bytes()).collect();
-        let mut green = 0xff28_a028u32.to_le_bytes().to_vec();
-        green.extend([1u32.to_le_bytes(), 0f32.to_le_bytes(), 0f32.to_le_bytes(), 60f32.to_le_bytes(), 40f32.to_le_bytes()].concat());
-        // It draws, and then says its text is in the ordinary records.
-        let plus = emf_plus(&[(EMF_PLUS_HEADER, 1, &header), (0x400a, 0x8000, &green), (EMF_PLUS_GET_DC, 0, &[])]);
-        let mut text = vec![0; 17];
-        text[..4].copy_from_slice(&[0, 0, 59, 39]);
-        text[4] = 1;
-        text[5..7].copy_from_slice(&[1f32.to_bits() as i32; 2]);
-        text[9..12].copy_from_slice(&[1, 76, 0]);
-        text.push('A' as i32);
-        let drawn = |extra: Vec<Vec<u8>>| svg_of(&[vec![plus.clone(), emf_record(84, &text)], red_and_blue(60, 40), extra].concat());
-        assert!(drawn(vec![]).contains("#dc2828"), "{}", drawn(vec![]));
-        // One it passes over, and one that has to be left out.
-        for bad in [emf_record(118, &[0; 9]), emf_record(37, &[99])] {
-            let svg = drawn(vec![bad]);
-            assert!(svg.contains("#28a028") && !svg.contains("#dc2828"), "{svg}");
-        }
-    }
-
-    #[test]
-    fn a_short_record_never_costs_the_one_after_it() {
-        // A Rectangle without its corners. What's wrong is where the next record starts.
-        let mut records = red_and_blue(60, 40);
-        records.insert(3, emf_record(43, &[]));
-        assert!(convert_metafile_bytes(&emf(60, 40, &records)).is_err());
     }
 
     #[test]

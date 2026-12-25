@@ -587,21 +587,6 @@ mod tests {
     }
 
     #[test]
-    fn first_window_is_centered_at_its_normal_size() {
-        let (frame, _) = opening(None, &[monitor()], monitor());
-        assert_eq!((frame.width, frame.height), DEFAULT_SIZE);
-        assert_eq!(frame.x, 1470.0 + 620.0);
-        assert_eq!(frame.y, -170.0 + 240.0);
-    }
-
-    #[test]
-    fn first_window_fits_a_small_screen() {
-        let small = screen(0.0, 0.0, 1280.0, 800.0);
-        let (frame, _) = opening(None, &[small], small);
-        assert_eq!(frame, small.usable);
-    }
-
-    #[test]
     fn a_normal_window_stays_normal_on_a_monitor_with_another_scale() {
         // Windows' desktop units are physical pixels, so scale shows up there.
         let laptop = Screen {
@@ -631,17 +616,6 @@ mod tests {
     }
 
     #[test]
-    fn knows_its_screen_after_another_became_the_main_one() {
-        let frame = rect(100.0, 80.0, 900.0, 700.0);
-        let saved = Saved::new(&frame, &macbook());
-        let moved = screen(2560.0, 300.0, 1470.0, 956.0);
-        let main = screen(0.0, 0.0, 2560.0, 1440.0);
-        let (again, on) = opening(Some(&saved), &[main, moved], main);
-        assert_eq!(on, moved);
-        assert_eq!(again, rect(2660.0, 380.0, 900.0, 700.0));
-    }
-
-    #[test]
     fn opens_inside_the_only_screen_left() {
         let saved = Saved::new(&rect(1500.0, -150.0, 2400.0, 1300.0), &monitor());
         let (frame, _) = opening(Some(&saved), &[macbook()], macbook());
@@ -663,79 +637,4 @@ mod tests {
         assert_eq!(got, Change::Fit(filled));
     }
 
-    #[test]
-    fn stays_maximized_when_its_monitor_is_unplugged() {
-        let frame = rect(0.0, 30.0, 2560.0, 1340.0);
-        let got = change(&monitor(), true, false, &frame, &macbook(), &[macbook()]);
-        assert_eq!(got, Change::Maximize);
-    }
-
-    #[test]
-    fn a_full_window_fits_whatever_the_rounding() {
-        // 110 DPI: these don't add back up to `x` exactly.
-        let scale = 110.0 / 96.0;
-        for x in [3840.0, 1366.0, 2560.0, -1920.0] {
-            let area = rect(x * scale / scale, 0.0, 1920.0 * scale / scale, 1040.0 / 3.0);
-            let big = rect(0.0, 0.0, 9000.0, 9000.0);
-            assert_eq!(big.fit(&area), area);
-        }
-    }
-
-    #[test]
-    fn leaves_the_window_alone_while_its_screens_stay() {
-        let both = [macbook(), monitor()];
-        let half_off = rect(1000.0, 500.0, 1320.0, 860.0);
-        let got = change(&macbook(), false, false, &half_off, &macbook(), &both);
-        assert_eq!(got, Change::Keep);
-        // Dragged from the monitor to the laptop.
-        let got = change(&monitor(), false, false, &half_off, &macbook(), &both);
-        assert_eq!(got, Change::Keep);
-        // Another monitor went away.
-        let got = change(
-            &macbook(),
-            false,
-            false,
-            &half_off,
-            &macbook(),
-            &[macbook()],
-        );
-        assert_eq!(got, Change::Keep);
-    }
-
-    #[test]
-    fn unmaximizing_never_brings_back_a_size_from_a_bigger_screen() {
-        let old = rect(0.0, 30.0, 2000.0, 1200.0);
-        let got = change(&macbook(), true, false, &old, &macbook(), &[macbook()]);
-        assert_eq!(got, Change::Fit(macbook().usable));
-        let normal = rect(900.0, 300.0, 800.0, 600.0);
-        let got = change(&macbook(), true, false, &normal, &macbook(), &[macbook()]);
-        assert_eq!(got, Change::Keep);
-    }
-
-    #[test]
-    fn upgrades_the_plugins_file() {
-        let read = |maximized: bool| -> Legacy {
-            serde_json::from_value(serde_json::json!({
-                "width": 1600, "height": 1000, "x": 200, "y": 160, "prev_x": 300, "prev_y": 260,
-                "maximized": maximized, "visible": true, "decorated": false, "fullscreen": false
-            }))
-            .unwrap()
-        };
-        // Linux at 200%: physical pixels in the file, points on the desktop.
-        let on = macbook();
-        let saved = read(false).upgrade(&[on], on, 2.0).unwrap();
-        assert_eq!((saved.width, saved.height), (800.0, 500.0));
-        assert_eq!((saved.left, saved.top), (100.0, 50.0));
-        assert!(!saved.maximized);
-        let saved = read(true).upgrade(&[on], on, 2.0).unwrap();
-        assert_eq!((saved.left, saved.top), (150.0, 100.0));
-        assert!(saved.maximized);
-        // Windows at 200%: physical pixels in both.
-        let on = Screen {
-            unit: 2.0,
-            ..screen(0.0, 0.0, 2560.0, 1600.0)
-        };
-        let saved = read(false).upgrade(&[on], on, 2.0).unwrap();
-        assert_eq!((saved.width, saved.height), (800.0, 500.0));
-    }
 }

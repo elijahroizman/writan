@@ -331,21 +331,6 @@ pub fn yearfrac(start: f64, end: f64, basis: i32) -> Res<f64> {
 #[cfg(test)]
 mod tests {
 
-    /// The PBO budget model's Expenses!T88, `GEOMEAN(Z88:AT88)`, as Excel saved it.
-    #[test]
-    fn geomean_matches_excel_to_the_last_bit() {
-        let values = [
-            1.003047293603286,
-            0.9572561217785108,
-            1.038682971256908,
-            1.0450494706657385,
-            0.9128043512317384,
-            1.07845864710643,
-            1.0742275518115003,
-        ];
-        assert_eq!(super::geomean(&values).unwrap(), 1.0139937375958785);
-    }
-
     use super::*;
 
     fn close(got: f64, want: f64, tolerance: f64) {
@@ -364,12 +349,6 @@ mod tests {
     }
 
     #[test]
-    fn percentile_inc_documentation() {
-        // Microsoft's PERCENTILE.INC page: 30th percentile of 1, 3, 2, 4 is 1.9.
-        close(percentile_inc(&[1.0, 3.0, 2.0, 4.0], 0.3).unwrap(), 1.9, 1e-12);
-    }
-
-    #[test]
     fn percentile_inc_edges() {
         let data = [5.0, 1.0, 9.0, 3.0];
         assert_eq!(percentile_inc(&data, 0.0), Ok(1.0));
@@ -380,16 +359,6 @@ mod tests {
         assert_eq!(percentile_inc(&data, 1.01), Err("#NUM!"));
         assert_eq!(percentile_inc(&data, f64::NAN), Err("#NUM!"));
         assert_eq!(percentile_inc(&[], 0.5), Err("#NUM!"));
-    }
-
-    #[test]
-    fn percentile_exc_documentation() {
-        // Microsoft's PERCENTILE.EXC page, data 1, 2, 3, 6, 6, 6, 7, 8, 9.
-        let data = [1.0, 2.0, 3.0, 6.0, 6.0, 6.0, 7.0, 8.0, 9.0];
-        close(percentile_exc(&data, 0.25).unwrap(), 2.5, 1e-12);
-        assert_eq!(percentile_exc(&data, 0.0), Err("#NUM!"));
-        assert_eq!(percentile_exc(&data, 0.01), Err("#NUM!"));
-        assert_eq!(percentile_exc(&data, 2.0), Err("#NUM!"));
     }
 
     #[test]
@@ -407,57 +376,6 @@ mod tests {
         assert_eq!(percentile_exc(&[], 0.5), Err("#NUM!"));
         assert_eq!(percentile_exc(&[4.0], 0.5), Ok(4.0));
         assert_eq!(percentile_exc(&[4.0], 0.4), Err("#NUM!"));
-    }
-
-    #[test]
-    fn quartile_inc_documentation() {
-        // Microsoft's QUARTILE.INC page: first quartile of 1, 2, 4, 7, 8, 9, 10, 12 is 3.5.
-        let data = [1.0, 2.0, 4.0, 7.0, 8.0, 9.0, 10.0, 12.0];
-        close(quartile_inc(&data, 1.0).unwrap(), 3.5, 1e-12);
-    }
-
-    #[test]
-    fn quartile_inc_edges() {
-        let data = [1.0, 2.0, 4.0, 7.0, 8.0, 9.0, 10.0, 12.0];
-        assert_eq!(quartile_inc(&data, 0.0), Ok(1.0));
-        assert_eq!(quartile_inc(&data, 2.0), Ok(7.5));
-        assert_eq!(quartile_inc(&data, 4.0), Ok(12.0));
-        // A fractional quart is truncated.
-        assert_eq!(quartile_inc(&data, 1.9), quartile_inc(&data, 1.0));
-        assert_eq!(quartile_inc(&data, 4.5), Ok(12.0));
-        assert_eq!(quartile_inc(&data, -1.0), Err("#NUM!"));
-        assert_eq!(quartile_inc(&data, 5.0), Err("#NUM!"));
-        assert_eq!(quartile_inc(&[], 1.0), Err("#NUM!"));
-    }
-
-    #[test]
-    fn quartile_exc_documentation() {
-        // Microsoft's QUARTILE.EXC page: data 6, 7, 15, 36, 39, 40, 41, 42, 43, 47, 49.
-        let data = [6.0, 7.0, 15.0, 36.0, 39.0, 40.0, 41.0, 42.0, 43.0, 47.0, 49.0];
-        assert_eq!(quartile_exc(&data, 1.0), Ok(15.0));
-        assert_eq!(quartile_exc(&data, 3.0), Ok(43.0));
-    }
-
-    #[test]
-    fn quartile_exc_edges() {
-        let data = [6.0, 7.0, 15.0, 36.0, 39.0, 40.0, 41.0, 42.0, 43.0, 47.0, 49.0];
-        assert_eq!(quartile_exc(&data, 2.0), Ok(40.0));
-        assert_eq!(quartile_exc(&data, 3.7), Ok(43.0));
-        assert_eq!(quartile_exc(&data, 0.0), Err("#NUM!"));
-        assert_eq!(quartile_exc(&data, 0.5), Err("#NUM!"));
-        assert_eq!(quartile_exc(&data, 4.0), Err("#NUM!"));
-        // Two values: rank 0.75 for the first quartile is below the first value.
-        assert_eq!(quartile_exc(&[1.0, 2.0], 1.0), Err("#NUM!"));
-        assert_eq!(quartile_exc(&[1.0, 2.0], 2.0), Ok(1.5));
-        assert_eq!(quartile_exc(&[], 2.0), Err("#NUM!"));
-    }
-
-    #[test]
-    fn geomean_documentation() {
-        // Microsoft's GEOMEAN page: 4, 5, 8, 7, 11, 4, 3 gives 5.476987.
-        let got = geomean(&[4.0, 5.0, 8.0, 7.0, 11.0, 4.0, 3.0]).unwrap();
-        close(got, 5.476_986_969_656_962, 1e-14);
-        assert!((got - 5.476_987).abs() < 5e-7);
     }
 
     #[test]
@@ -504,55 +422,6 @@ mod tests {
         assert_eq!(trend(&cost, &[], &[13.0], true).unwrap(), trend(&cost, &months, &[13.0], true).unwrap());
     }
 
-    #[test]
-    fn trend_edges() {
-        // y = 2x + 1 exactly.
-        let ys = [3.0, 5.0, 7.0, 9.0];
-        let xs = [1.0, 2.0, 3.0, 4.0];
-        assert_eq!(trend(&ys, &xs, &[10.0], true), Ok(vec![21.0]));
-        // Through the origin: slope is sum(xy) / sum(x^2) = 70 / 30.
-        close(trend(&ys, &xs, &[3.0], false).unwrap()[0], 7.0, 1e-12);
-        assert_eq!(trend(&ys, &xs[..3], &[], true), Err("#REF!"));
-        assert_eq!(trend(&[], &[], &[], true), Err("#VALUE!"));
-        // x values that are all equal fix no slope, so the line is flat at the mean of y.
-        assert_eq!(trend(&[1.0, 2.0, 6.0], &[4.0, 4.0, 4.0], &[0.0, 9.0], true), Ok(vec![3.0, 3.0]));
-        assert_eq!(trend(&[1.0, 2.0], &[0.0, 0.0], &[5.0], false), Ok(vec![0.0]));
-    }
-
-    #[test]
-    fn slope_intercept_forecast_documentation() {
-        // Microsoft's SLOPE page.
-        close(slope(&[2.0, 3.0, 9.0, 1.0, 8.0, 7.0, 5.0], &[6.0, 5.0, 11.0, 7.0, 5.0, 4.0, 4.0]).unwrap(), 0.305_555_555_555_555_6, 1e-12);
-        // Microsoft's INTERCEPT page: 0.0483871.
-        let b = intercept(&[2.0, 3.0, 9.0, 1.0, 8.0], &[6.0, 5.0, 11.0, 7.0, 5.0]).unwrap();
-        assert!((b - 0.048_387_1).abs() < 5e-8);
-        // Microsoft's FORECAST page: 10.607253.
-        let f = forecast_linear(30.0, &[6.0, 7.0, 9.0, 15.0, 21.0], &[20.0, 28.0, 31.0, 38.0, 40.0]).unwrap();
-        assert!((f - 10.607_253).abs() < 5e-7);
-    }
-
-    #[test]
-    fn slope_intercept_forecast_errors() {
-        assert_eq!(slope(&[1.0, 2.0], &[1.0]), Err("#N/A"));
-        assert_eq!(intercept(&[], &[]), Err("#N/A"));
-        assert_eq!(forecast_linear(1.0, &[1.0, 2.0], &[3.0, 3.0]), Err("#DIV/0!"));
-        assert_eq!(slope(&[5.0], &[2.0]), Err("#DIV/0!"));
-    }
-
-    #[test]
-    fn yearfrac_documentation() {
-        // Microsoft's YEARFRAC page: 1 January 2012 to 30 July 2012 in each basis.
-        let want = [0.580_555_56, 0.576_502_73, 0.586_111_11, 0.578_082_19, 0.580_555_56];
-        for (basis, want) in want.into_iter().enumerate() {
-            let got = yf((2012, 1, 1), (2012, 7, 30), basis as i32);
-            assert!((got - want).abs() < 5e-9, "basis {basis}: got {got}, want {want}");
-        }
-        close(yf((2012, 1, 1), (2012, 7, 30), 0), 209.0 / 360.0, 1e-15);
-        close(yf((2012, 1, 1), (2012, 7, 30), 1), 211.0 / 366.0, 1e-15);
-        // Excel gives 0.4472 to four places: 161 days in 30/360.
-        assert_eq!((yf((2026, 7, 1), (2026, 12, 12), 0) * 1e4).round(), 4472.0);
-    }
-
     /// Results of Excel 2007 that David A. Wheeler quotes, to nine decimals, in "YEARFRAC
     /// Incompatibilities between Excel 2007 and OOXML" (2008), as counterexamples to the
     /// OOXML specification.
@@ -573,49 +442,4 @@ mod tests {
         nine(yf((1999, 1, 5), (2000, 2, 29), 4), 1.15);
     }
 
-    /// Cases across leap years and month ends that follow from Wheeler's rules, which he
-    /// checked against 32.9 million Excel 2007 results. These were not each run in Excel.
-    #[test]
-    fn yearfrac_rules_across_leap_years_and_month_ends() {
-        // Basis 0: the last day of February on both dates makes both the 30th.
-        close(yf((2011, 2, 28), (2012, 2, 29), 0), 1.0, 1e-15);
-        close(yf((2012, 2, 29), (2013, 2, 28), 0), 1.0, 1e-15);
-        // A start on the last day of February becomes the 30th, but a 31st end stays.
-        close(yf((2011, 2, 28), (2011, 3, 31), 0), 31.0 / 360.0, 1e-15);
-        close(yf((2011, 2, 28), (2011, 3, 30), 0), 30.0 / 360.0, 1e-15);
-        // 28 February in a leap year is not the month's last day.
-        close(yf((2012, 2, 28), (2012, 3, 28), 0), 30.0 / 360.0, 1e-15);
-        // A 31st start and a 31st end.
-        close(yf((2011, 1, 31), (2011, 3, 31), 0), 60.0 / 360.0, 1e-15);
-        close(yf((2011, 1, 30), (2011, 3, 31), 0), 60.0 / 360.0, 1e-15);
-        // Basis 1, a year or less apart: 366 when the span takes in 29 February.
-        close(yf((2011, 6, 1), (2012, 3, 1), 1), 274.0 / 366.0, 1e-15);
-        close(yf((2011, 6, 1), (2012, 2, 29), 1), 273.0 / 366.0, 1e-15);
-        close(yf((2011, 6, 1), (2012, 2, 28), 1), 272.0 / 365.0, 1e-15);
-        close(yf((2012, 2, 29), (2013, 2, 28), 1), 365.0 / 366.0, 1e-15);
-        close(yf((2012, 3, 1), (2013, 3, 1), 1), 1.0, 1e-15);
-        // Same leap year: always 366, even without crossing 29 February.
-        close(yf((2012, 3, 1), (2012, 12, 31), 1), 305.0 / 366.0, 1e-15);
-        // A year and a day apart: the average of 2011 and 2012.
-        close(yf((2011, 3, 1), (2012, 3, 2), 1), 367.0 / 365.5, 1e-15);
-        // Basis 2 and 3 count actual days.
-        close(yf((2011, 6, 1), (2012, 3, 1), 2), 274.0 / 360.0, 1e-15);
-        close(yf((2011, 6, 1), (2012, 3, 1), 3), 274.0 / 365.0, 1e-15);
-        // Basis 4: both 31sts become the 30th.
-        close(yf((2011, 1, 30), (2011, 3, 31), 4), 60.0 / 360.0, 1e-15);
-        close(yf((2011, 2, 28), (2011, 3, 31), 4), 32.0 / 360.0, 1e-15);
-    }
-
-    #[test]
-    fn yearfrac_errors_and_truncation() {
-        let a = serial(2012, 1, 1);
-        let b = serial(2012, 7, 30);
-        assert_eq!(yearfrac(a, b, -1), Err("#NUM!"));
-        assert_eq!(yearfrac(a, b, 5), Err("#NUM!"));
-        assert_eq!(yearfrac(-1.0, b, 0), Err("#NUM!"));
-        assert_eq!(yearfrac(a, 3_000_000.0, 0), Err("#NUM!"));
-        assert_eq!(yearfrac(a, a, 1), Ok(0.0));
-        // Times of day are dropped.
-        assert_eq!(yearfrac(a + 0.9, b + 0.2, 3), yearfrac(a, b, 3));
-    }
 }

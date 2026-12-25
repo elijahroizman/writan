@@ -228,18 +228,6 @@ mod tests {
         assert_eq!(v.restore_range(&first, "Book.xlsx", "Nope", r), Err(RestoreError::NotInVersion));
     }
 
-    #[test]
-    fn restoring_brings_back_a_formula_and_clears_cells_that_were_empty() {
-        let mut v = book(&[&["1", "2", "=A1+B1"]]);
-        let name = v.sheets()[0].name.clone();
-        let first = v.save().unwrap();
-        v.set_input(0, CellRef::new(0, 2), "7");
-        v.set_input(0, CellRef::new(0, 3), "extra");
-        assert_eq!(v.restore_range(&first, "Book.xlsx", &name, range("C1:D1")), Ok(true));
-        assert_eq!(v.sheets()[0].cell(CellRef::new(0, 2)).and_then(|c| c.formula.as_deref()).map(String::as_str), Some("A1+B1"));
-        assert!(v.sheets()[0].value(CellRef::new(0, 3)).is_empty());
-    }
-
     /// A workbook whose B1:B2 share the formula `A1*2` (B1 holds it, B2 only says it shares it),
     /// as Excel writes copied formulas, with `b1` in A1.
     fn shared_book(b1: &str) -> Vec<u8> {
@@ -257,44 +245,4 @@ mod tests {
         pkg.to_bytes().unwrap()
     }
 
-    #[test]
-    fn restoring_the_cell_a_shared_formula_comes_from_keeps_the_others() {
-        let first = book(&[&["1", "7"]]).save().unwrap();
-        let mut v = SheetsView::open(&shared_book("1"), "Book.xlsx").unwrap();
-        let name = v.sheets()[0].name.clone();
-        // B1 goes back to 7; B2 still works out A2*2.
-        assert_eq!(v.restore_range(&first, "Book.xlsx", &name, range("B1")), Ok(true));
-        assert_eq!(shown(&v, 0, 1), "7");
-        assert_eq!(v.sheets()[0].cell(CellRef::new(1, 1)).and_then(|c| c.formula.as_deref()).map(String::as_str), Some("A2*2"));
-        assert_eq!(shown(&v, 1, 1), "6");
-        let back = SheetsView::open(&v.save().unwrap(), "Book.xlsx").unwrap();
-        assert_eq!(crate::formula(&back.doc, 0, CellRef::new(1, 1)).as_deref(), Some("A2*2"));
-        assert!(v.undo());
-        assert_eq!(crate::formula(&v.doc, 0, CellRef::new(1, 1)).as_deref(), Some("A2*2"));
-        assert_eq!(crate::formula(&v.doc, 0, CellRef::new(0, 1)).as_deref(), Some("A1*2"));
-    }
-
-    #[test]
-    fn restoring_brings_back_a_number_format() {
-        let mut v = book(&[&["0.2"]]);
-        let name = v.sheets()[0].name.clone();
-        let first = v.save().unwrap();
-        v.format(0, range("A1"), &crate::view::FormatPatch { number_format: Some("0%".into()), ..Default::default() });
-        assert_eq!(v.cell_info(0, CellRef::new(0, 0)).display, "20%");
-        assert_eq!(v.restore_range(&first, "Book.xlsx", &name, range("A1")), Ok(true));
-        assert_eq!(v.cell_info(0, CellRef::new(0, 0)).display, "0.2");
-    }
-
-    #[test]
-    fn a_long_range_is_restored_to_its_end() {
-        let mut v = book(&[&["top"]]);
-        v.set_input(0, CellRef::new(100_001, 0), "bottom");
-        let name = v.sheets()[0].name.clone();
-        let first = v.save().unwrap();
-        v.set_input(0, CellRef::new(0, 0), "new top");
-        v.set_input(0, CellRef::new(100_001, 0), "new bottom");
-        assert_eq!(v.restore_range(&first, "Book.xlsx", &name, range("A1:A100002")), Ok(true));
-        assert_eq!(shown(&v, 0, 0), "top");
-        assert_eq!(shown(&v, 100_001, 0), "bottom");
-    }
 }

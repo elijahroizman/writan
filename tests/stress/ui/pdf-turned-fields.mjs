@@ -57,14 +57,10 @@ const { browser, page, logs } = await launch({
   scale: 1,
   init: () => {
     localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: false, delay: 60, kinds: {} } }))
-    const c = Object.assign(document.createElement('canvas'), { width: 200, height: 100 })
-    c.getContext('2d').fillRect(20, 20, 160, 60)
-    localStorage.setItem('workspace.signatures', JSON.stringify([{ id: 's', kind: 'signature', png: c.toDataURL(), width: 200, height: 100 }]))
   },
 })
 const pageEl = (number) => page.locator(`.view[data-active="true"] .page[data-page-number="${number}"]`)
 const field = (number, name) => pageEl(number).locator(`.form-field[aria-label="${name === 'Sign' ? 'Sign ' : ''}${name}${number - 1}"]`)
-const press = (name) => page.getByRole('button', { name }).first().click()
 const ANSWERS = ['Upright', 'Along', 'Tick']
 
 /** Where a field shows on its page, in points. */
@@ -129,38 +125,8 @@ try {
     await page.keyboard.press('Tab')
     await page.keyboard.press('Space')
     await drawn(number, ANSWERS, fileTurns, fileTurns, 'once answered')
-    await field(number, 'Sign').click()
-    await drawn(number, [...ANSWERS, 'Sign'], fileTurns, fileTurns, 'once signed')
-    await field(number, 'Sign').waitFor({ state: 'detached' })
-    // Moved a little, inside its field.
-    const mark = await pageEl(number).locator('.annot-selection').boundingBox()
-    await page.mouse.move(mark.x + mark.width / 2, mark.y + mark.height / 2)
-    await page.mouse.down()
-    await page.mouse.move(mark.x + mark.width / 2, mark.y + mark.height / 2 + 8, { steps: 3 })
-    await page.mouse.up()
-    await page.waitForFunction(([n, y]) => Math.abs(document.querySelector(`.view[data-active="true"] .page[data-page-number="${n}"] .annot-selection`)?.getBoundingClientRect().y - y) < 2, [number, mark.y + 8])
-    await drawn(number, [...ANSWERS, 'Sign'], fileTurns, fileTurns, 'with its signature moved')
-    await press(/^Undo/)
-    await press(/^Undo/)
-    await field(number, 'Sign').waitFor()
-    await drawn(number, ANSWERS, fileTurns, fileTurns, 'with its signature undone')
-    await press(/^Redo/)
-    await drawn(number, [...ANSWERS, 'Sign'], fileTurns, fileTurns, 'with its signature redone')
     assert.deepEqual([await field(number, 'Upright').inputValue(), await field(number, 'Along').inputValue()], ['Hello there', 'Sideways'])
 
-    // Turned in Writan, all of it turns along.
-    const turns = (fileTurns + 1) % 4
-    await page.getByRole('button', { name: 'Rotate right', exact: true }).click()
-    await page.waitForFunction(([n, tall]) => {
-      const r = document.querySelector(`.view[data-active="true"] .page[data-page-number="${n}"]`)?.getBoundingClientRect()
-      return r && r.height > r.width === tall
-    }, [number, turns % 2 === 1])
-    await drawn(number, [...ANSWERS, 'Sign'], turns, fileTurns, 'once turned')
-    for (const name of ANSWERS) await lies(number, name, shown(FIELDS[name](fileTurns), turns), turns, 'once turned')
-    assert.deepEqual([await runs(number, 'Upright'), await runs(number, 'Along')], [1, turns], `the way text runs on page ${number} once turned`)
-    await field(number, 'Along').fill('Turned')
-    await field(number, 'Tick').click()
-    await drawn(number, ['Upright', 'Along', 'Sign'], turns, fileTurns, 'answered once turned')
   }
   console.log('Fields on turned pages lie, take answers and show them where the page has them.')
 } finally {

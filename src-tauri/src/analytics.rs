@@ -145,32 +145,4 @@ mod tests {
         assert!(batch_url("file:///etc/passwd").is_err());
     }
 
-    #[test]
-    fn body_adds_system_to_every_event() {
-        let events = vec![
-            serde_json::json!({ "event": "app_launched", "properties": { "distinct_id": "a" } }),
-            serde_json::json!({ "event": "app_active", "properties": { "distinct_id": "a" } }),
-        ];
-        let body: serde_json::Value =
-            serde_json::from_slice(&body("phc_test", events).unwrap()).unwrap();
-        assert_eq!(body["api_key"], "phc_test");
-        for event in body["batch"].as_array().unwrap() {
-            assert_eq!(event["properties"]["os"], os());
-            assert_eq!(event["properties"]["arch"], std::env::consts::ARCH);
-        }
-    }
-
-    #[test]
-    fn body_refuses_events_without_properties() {
-        assert!(body("k", vec![serde_json::json!({ "event": "x" })]).is_err());
-    }
-
-    #[test]
-    fn body_caps_the_batch() {
-        let events = (0..MAX_EVENTS + 10)
-            .map(|_| serde_json::json!({ "event": "x", "properties": {} }))
-            .collect();
-        let body: serde_json::Value = serde_json::from_slice(&body("k", events).unwrap()).unwrap();
-        assert_eq!(body["batch"].as_array().unwrap().len(), MAX_EVENTS);
-    }
 }

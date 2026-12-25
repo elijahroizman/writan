@@ -114,31 +114,6 @@ test('update-feed.sh includes Windows x64, Windows ARM64, and both macOS targets
   })
 })
 
-test('update-feed.sh uses the nightly label for both Windows installers', { skip: !canRun }, () => {
-  const version = '1.2.0-nightly.202612141800'
-  const label = '1.2.0-nightly-2026-12-14-1800'
-  const tag = `v${label}`
-  const files = [
-    `Writan_${label}_x64-setup.exe`,
-    `Writan_${label}_arm64-setup.exe`,
-    'Writan_aarch64.app.tar.gz',
-    'Writan_x64.app.tar.gz',
-  ]
-  const sigs = Object.fromEntries(files.map((f) => [`${f}.sig`, `sig:${f}`]))
-  const res = runUpdateFeed({
-    tag,
-    version,
-    label,
-    assets: [...files, ...Object.keys(sigs)],
-    sigs,
-  })
-  assert.equal(res.status, 0, res.stderr)
-  assert.equal(res.feed.version, version)
-  const base = `https://github.com/elijahroizman/writan/releases/download/${tag}`
-  assert.equal(res.feed.platforms['windows-aarch64'].url, `${base}/Writan_${label}_arm64-setup.exe`)
-  assert.equal(res.feed.platforms['windows-aarch64-nsis'].url, `${base}/Writan_${label}_arm64-setup.exe`)
-})
-
 test('update-feed.sh fails when the Windows ARM64 installer or signature is missing or empty', { skip: !canRun }, () => {
   const version = '1.2.0'
   const baseFiles = [

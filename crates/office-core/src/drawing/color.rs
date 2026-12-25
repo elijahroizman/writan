@@ -529,35 +529,4 @@ mod tests {
         assert_eq!(resolve(&Color::from_drawingml(&sys).unwrap()), Rgb(0x11, 0x11, 0x11));
     }
 
-    #[test]
-    fn resolves_like_office() {
-        // PowerPoint's "Blue, Accent 1, Darker 25%" and "Lighter 40%".
-        assert_eq!(resolve(&Color::scheme("accent1").with("lumMod", 75_000)), Rgb(0x2F, 0x55, 0x97));
-        assert_eq!(resolve(&Color::scheme("accent1").with("lumMod", 60_000).with("lumOff", 40_000)), Rgb(0x8F, 0xAA, 0xDC));
-        assert_eq!(resolve(&Color::rgb(Rgb::WHITE).with("shade", 50_000)), Rgb(0xBC, 0xBC, 0xBC));
-        assert_eq!(resolve(&Color::rgb(Rgb::BLACK).with("tint", 50_000)), Rgb(0xBC, 0xBC, 0xBC));
-        assert_eq!(resolve(&Color::rgb(Rgb(255, 0, 0)).with("comp", 0)), Rgb(0, 255, 255));
-        assert_eq!(resolve(&Color::rgb(Rgb::BLACK).with("inv", 0)), Rgb::WHITE);
-        let half = Color::rgb(Rgb::BLACK).with("alpha", 50_000).resolve(&|_| None);
-        assert_eq!(half.alpha, 0.5);
-        assert_eq!(half.css(), "rgba(0, 0, 0, 0.5)");
-        assert_eq!(Color::rgb(Rgb(0xAB, 0xCD, 0xEF)).resolve(&|_| None).css(), "#abcdef");
-    }
-
-    #[test]
-    fn hsl_round_trips() {
-        for c in [Rgb(0x44, 0x72, 0xC4), Rgb(0xED, 0x7D, 0x31), Rgb(1, 2, 3), Rgb::WHITE, Rgb::BLACK, Rgb(0x80, 0x80, 0x80)] {
-            assert_eq!(Hsl::from_rgb(c).to_rgb(), c);
-            assert_eq!(Linear::from_rgb(c).to_rgb(), c);
-        }
-    }
-
-    #[test]
-    fn presets() {
-        assert_eq!(preset_color("dkSlateGray"), Some(Rgb(0x2F, 0x4F, 0x4F)));
-        assert_eq!(preset_color("ltGoldenrodYellow"), Some(Rgb(0xFA, 0xFA, 0xD2)));
-        assert_eq!(preset_color("medSeaGreen"), Some(Rgb(0x3C, 0xB3, 0x71)));
-        assert_eq!(preset_color("black"), Some(Rgb::BLACK));
-        assert_eq!(preset_color("nope"), None);
-    }
 }

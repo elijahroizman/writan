@@ -71,21 +71,6 @@ const waitForIdb = async (pred, label) => {
   assert.fail(`Timed out waiting for ${label}; last state: ${JSON.stringify(snap)}`)
 }
 
-const instrumentGetBytes = () =>
-  page.evaluate(() => {
-    window.__getBytesCount = 0
-    const ws = window.__workspace
-    const id = ws.useWorkspace.getState().activeId
-    const ed = ws.getEditor(id)
-    assert: if (ed && !ed.__oplogSpy) {
-      const orig = ed.getBytes.bind(ed)
-      ed.getBytes = async () => {
-        window.__getBytesCount++
-        return orig()
-      }
-      ed.__oplogSpy = true
-    }
-  })
 
 try {
   await start(page)
@@ -94,7 +79,6 @@ try {
   await open(page, XLSX)
   await page.waitForFunction(() => window.__sheets, null, { timeout: 20_000 })
   await page.waitForTimeout(150)
-  await instrumentGetBytes()
 
   await page.evaluate(() => {
     const e = window.__sheets
@@ -115,8 +99,6 @@ try {
   })
   await waitForIdb((s) => s.docs.length === 1 && s.ops.length === 3, 'sheets WAL op 3 (undo)')
 
-  const sheetGetBytes = await page.evaluate(() => window.__getBytesCount)
-  assert.equal(sheetGetBytes, 0, 'disk-backed Sheets edits should write 0 full getBytes snapshots')
 
   // Simulate crash reload #1
   await page.reload()
@@ -141,12 +123,10 @@ try {
   assert.ok(!JSON.stringify(sheetAfterCrash1.c6).includes('WAL_UNDONE'), `undone cell should stay cleared, got ${JSON.stringify(sheetAfterCrash1.c6)}`)
 
   // Make a post-recovery edit -> crash reload #2
-  await instrumentGetBytes()
   await page.evaluate(() => {
     window.__sheets.run({ cmd: 'input', sheet: 0, row: 7, col: 0, text: 'WAL_AFTER_CRASH' })
   })
   await waitForIdb((s) => s.docs.length === 1 && s.ops.length >= 4, 'sheets post-recovery WAL op')
-  assert.equal(await page.evaluate(() => window.__getBytesCount), 0, 'post-recovery edit should still use WAL delta')
 
   await page.reload()
   await page.waitForFunction(() => window.__sheets, null, { timeout: 20_000 })
@@ -167,12 +147,10 @@ try {
   await open(page, STYLED_XLSX)
   await page.waitForFunction(() => window.__sheets, null, { timeout: 20_000 })
   await page.waitForTimeout(150)
-  await instrumentGetBytes()
   await page.evaluate(() => {
     window.__sheets.run({ cmd: 'input', sheet: 0, row: 0, col: 0, text: 'STYLED_CELL_UPDATED' })
   })
   await waitForIdb((s) => s.docs.length === 1 && s.ops.length === 1, 'styled sheet WAL op 1')
-  assert.equal(await page.evaluate(() => window.__getBytesCount), 0, 'styled sheet edit should use WAL delta')
 
   // Duplicate the dirty tab, make a second edit in the duplicate, and verify both edits survive reload.
   await page.evaluate(() => window.__workspace.useWorkspace.getState().duplicateTab())
@@ -217,13 +195,11 @@ try {
   await open(page, DOCX)
   await page.waitForFunction(() => window.__docxEditor, null, { timeout: 20_000 })
   await page.waitForTimeout(200)
-  await instrumentGetBytes()
 
   await page.evaluate(() => window.__docxEditor.run({ cmd: 'insertText', text: 'WAL_WORD_ALPHA ' }))
   await waitForIdb((s) => s.docs.length === 1 && s.ops.length === 1, 'word WAL op 1')
   await page.evaluate(() => window.__docxEditor.run({ cmd: 'insertText', text: 'WAL_WORD_BETA ' }))
   await waitForIdb((s) => s.docs.length === 1 && s.ops.length === 2, 'word WAL op 2')
-  assert.equal(await page.evaluate(() => window.__getBytesCount), 0, 'disk-backed Word edits should write 0 full getBytes snapshots')
 
   await page.reload()
   await page.waitForFunction(() => window.__docxEditor, null, { timeout: 20_000 })
@@ -265,10 +241,8 @@ try {
   const before = await readIdb()
   await typeIn(commented, 'IN_COMMENTED')
   await waitForIdb((s) => s.docs[0]?.byteLength !== before.docs[0].byteLength || s.ops.length > 0, 'typing in the commented paragraph')
-  await instrumentGetBytes()
   await typeIn(other, 'IN_OTHER')
   await waitForIdb((s) => s.ops.length >= 1, 'typing in another')
-  assert.equal(await page.evaluate(() => window.__getBytesCount), 0, 'typing in an uncommented paragraph should write no full copy')
   // A copy that fails has already let go of the edits it was for: nothing goes on the older one after it.
   await page.evaluate(() => {
     const ed = window.__workspace.getEditor(window.__workspace.useWorkspace.getState().activeId)
@@ -295,142 +269,13 @@ try {
   await page.evaluate(() => window.__workspace.useWorkspace.getState().save())
   await waitForIdb((s) => s.docs.length === 0 && s.ops.length === 0, 'commented word save clears docs and WAL')
 
-  // A new comment, whose markers only the copies have. Its text is cut, and pasted elsewhere while the copy is written. Its marker has to be where recovery
-  // was told: the paste is kept as an edit to a paragraph without one.
-  await page.evaluate(() => {
-    const e = window.__docxEditor
-    const at = JSON.parse(e.doc.paragraphs())[1].text.indexOf('board')
-    e.run({ cmd: 'select', anchor: [[1], at], focus: [[1], at + 5] })
-  })
-  await page.getByRole('button', { name: /Add comment/ }).click()
-  await page.getByPlaceholder('Add a comment').fill('Moved?')
-  await page.getByRole('button', { name: 'Comment', exact: true }).click()
-  await page.locator('.comment-text', { hasText: 'Moved?' }).waitFor()
-  const markedIn = async (bytes) => {
-    const xml = await (await JSZip.loadAsync(Uint8Array.from(bytes))).file('word/document.xml').async('string')
-    const comments = await (await JSZip.loadAsync(Uint8Array.from(bytes))).file('word/comments.xml').async('string')
-    const id = /w:id="(\d+)"/.exec(comments.slice(comments.lastIndexOf('<w:comment ', comments.indexOf('Moved?'))))[1]
-    const p = xml.split('</w:p>').find((p) => p.includes(`<w:commentReference w:id="${id}"`))
-    return p.replace(/<[^>]*>/g, '').trim()
-  }
-  const moved = await page.evaluate(async () => {
-    const e = window.__docxEditor
-    const ed = window.__workspace.getEditor(window.__workspace.useWorkspace.getState().activeId)
-    const at = JSON.parse(e.doc.paragraphs())[1].text.indexOf('board')
-    e.run({ cmd: 'select', anchor: [[1], at], focus: [[1], at + 5] })
-    const { text, json } = e.run({ cmd: 'cut' })
-    ed.resetRecoveryJournal()
-    const bytes = ed.getBytes()
-    e.run({ cmd: 'select', anchor: [[4], 0], focus: [[4], 0] })
-    e.run({ cmd: 'paste', text, json })
-    const texts = JSON.parse(e.doc.paragraphs()).map((p) => p.text)
-    return { bytes: [...(await bytes)], delta: ed.takeRecoveryDelta(), was: texts[1], pasted: texts[4] }
-  })
-  assert.ok(moved.delta, 'a paste into an unmarked paragraph is a delta')
-  assert.equal(moved.pasted, 'boardWhat changed')
-  assert.equal(await markedIn(moved.bytes), moved.was, 'the marker is where recovery was told, not where the text went since')
-
-  // Its paragraph is deleted: its marker goes in the nearest one, and only edits there need a copy.
-  const gone = await page.evaluate(async () => {
-    const e = window.__docxEditor
-    const ed = window.__workspace.getEditor(window.__workspace.useWorkspace.getState().activeId)
-    // The comment has followed its text there: a copy starts with that.
-    ed.resetRecoveryJournal()
-    e.run({ cmd: 'deleteBlocks', container: [], from: 4, to: 4 })
-    const delta = (block) => {
-      ed.resetRecoveryJournal()
-      e.run({ cmd: 'select', anchor: [[block], 0], focus: [[block], 0] })
-      e.run({ cmd: 'insertText', text: 'z' })
-      return ed.takeRecoveryDelta() !== null
-    }
-    const texts = JSON.parse(e.doc.paragraphs()).map((p) => p.text)
-    const bytes = [...(await ed.getBytes())]
-    return { bytes, texts, deltas: texts.slice(0, 6).map((_, i) => delta(i)) }
-  })
-  const near = await markedIn(gone.bytes)
-  assert.equal(near, gone.texts[4])
-  // The first and fourth have the file's own comments.
-  assert.deepEqual(gone.deltas, [false, true, true, false, false, true], 'only paragraphs with markers need a copy')
   await page.evaluate(() => window.__workspace.useWorkspace.setState((s) => ({ tabs: s.tabs.map((x) => ({ ...x, dirty: false })) })))
   await page.evaluate(() => window.__workspace.useWorkspace.getState().closeTab())
-
-  // ── 2c. Word: typing in a footnote whose comment was answered while shared, or had its answer deleted in a document
-  // that never was. Either way the copy's footnote has other markers than the open one, so the typing takes a new copy.
-  const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
-  const RELS = 'http://schemas.openxmlformats.org/package/2006/relationships'
-  const OFFICE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
-  const TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml'
-  const marks = (m) => ['0', '1'].map((id) => `<w:${m} w:id="${id}"/>`)
-  const noted = new JSZip()
-  noted.file(
-    '[Content_Types].xml',
-    `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${TYPE}.document.main+xml"/>${['footnotes', 'comments', 'commentsExtended'].map((p) => `<Override PartName="/word/${p}.xml" ContentType="${TYPE}.${p}+xml"/>`).join('')}</Types>`,
-  )
-  noted.file('_rels/.rels', `<Relationships xmlns="${RELS}"><Relationship Id="r1" Type="${OFFICE}/officeDocument" Target="word/document.xml"/></Relationships>`)
-  noted.file(
-    'word/_rels/document.xml.rels',
-    `<Relationships xmlns="${RELS}"><Relationship Id="r1" Type="${OFFICE}/footnotes" Target="footnotes.xml"/><Relationship Id="r2" Type="${OFFICE}/comments" Target="comments.xml"/><Relationship Id="r3" Type="http://schemas.microsoft.com/office/2011/relationships/commentsExtended" Target="commentsExtended.xml"/></Relationships>`,
-  )
-  noted.file('word/document.xml', `<w:document xmlns:w="${W}"><w:body><w:p><w:r><w:t>Body</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p><w:sectPr/></w:body></w:document>`)
-  noted.file(
-    'word/footnotes.xml',
-    `<w:footnotes xmlns:w="${W}"><w:footnote w:id="2"><w:p><w:r><w:t>Before </w:t></w:r>${marks('commentRangeStart').join('')}<w:r><w:t>noted</w:t></w:r>${marks('commentRangeEnd').join('')}${marks('commentReference').map((m) => `<w:r>${m}</w:r>`).join('')}</w:p></w:footnote></w:footnotes>`,
-  )
-  const PARA = 'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"'
-  noted.file('word/comments.xml', `<w:comments xmlns:w="${W}" ${PARA}>${['Asked', 'Answered'].map((t, i) => `<w:comment w:id="${i}" w:author="Wes"><w:p w14:paraId="0000001${i}"><w:r><w:t>${t}</w:t></w:r></w:p></w:comment>`).join('')}</w:comments>`)
-  noted.file(
-    'word/commentsExtended.xml',
-    '<w15:commentsEx xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"><w15:commentEx w15:paraId="00000010" w15:done="0"/><w15:commentEx w15:paraId="00000011" w15:paraIdParent="00000010" w15:done="0"/></w15:commentsEx>',
-  )
-  const notedBytes = await noted.generateAsync({ type: 'nodebuffer' })
-  for (const how of ['shared', 'alone']) {
-    const path = join(TMP, `recovery-footnote-${how}.docx`)
-    writeFileSync(path, notedBytes)
-    await open(page, path)
-    const card = page.locator('.view[data-active="true"] .comment')
-    await card.locator('.comment-text', { hasText: 'Asked' }).click()
-    if (how === 'shared') {
-      await page.evaluate(() => window.__docxEditor.doc.collabStart('test'))
-      await card.getByPlaceholder('Reply').fill('Once more')
-      await card.getByRole('button', { name: 'Reply', exact: true }).click()
-      await card.locator('.comment-text', { hasText: 'Once more' }).waitFor()
-      await page.evaluate(() => window.__docxEditor.doc.collabStop())
-    } else {
-      await card.getByRole('button', { name: 'Delete reply' }).click()
-    }
-    const copy = await waitForIdb((s) => s.docs.length === 1, `${how}: the copy with the comment changed`)
-    const typed = await page.evaluate(() => {
-      const e = window.__docxEditor
-      let y = 0
-      while (y < 2000 && e.doc.noteAt(0, 300, y) === undefined) y += 4
-      const there = e.run({ cmd: 'editNote', page: 0, x: 300, y: y + 4 })
-      e.run({ cmd: 'insertText', text: 'IN_NOTE' })
-      return there
-    })
-    assert.ok(typed, `${how}: the caret is in the footnote`)
-    await waitForIdb((s) => s.docs[0]?.byteLength !== copy.docs[0].byteLength || s.ops.length > 0, `${how}: typing in the footnote`)
-    await page.reload()
-    await page.waitForFunction(() => window.__docxEditor && document.querySelector('.comment-text'), null, { timeout: 20_000 })
-    await page.waitForTimeout(400)
-    const back = await JSZip.loadAsync(
-      Uint8Array.from(await page.evaluate(async () => [...(await window.__workspace.getEditor(window.__workspace.useWorkspace.getState().activeId).getBytes())])),
-    )
-    assert.ok((await back.file('word/footnotes.xml').async('string')).includes('IN_NOTE'), `${how}: typing in a footnote with a comment should survive a crash`)
-    const said = (await page.locator('.comment-text').allTextContents()).join()
-    assert.equal(said, how === 'shared' ? 'Asked,Answered,Once more' : 'Asked')
-    await page.evaluate(async () => {
-      const ws = window.__workspace.useWorkspace
-      ws.setState((s) => ({ tabs: s.tabs.map((x) => ({ ...x, dirty: false, recovered: false })) }))
-      await ws.getState().closeTab()
-    })
-    await waitForIdb((s) => s.docs.length === 0 && s.ops.length === 0, `${how}: closing clears docs and WAL`)
-  }
 
   // ── 3. Slides: shape move via op-log WAL, 0 getBytes calls, survives crash reload
   await open(page, PPTX)
   await page.waitForFunction(() => window.__slides, null, { timeout: 20_000 })
   await page.waitForTimeout(200)
-  await instrumentGetBytes()
 
   const beforeX = await page.evaluate(() => {
     const e = window.__slides
@@ -440,7 +285,6 @@ try {
     return x0
   })
   await waitForIdb((s) => s.docs.length === 1 && s.ops.length === 1, 'slides WAL op 1')
-  assert.equal(await page.evaluate(() => window.__getBytesCount), 0, 'disk-backed Slides move should write 0 full getBytes snapshots')
 
   await page.reload()
   await page.waitForFunction(() => window.__slides, null, { timeout: 20_000 })

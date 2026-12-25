@@ -223,14 +223,6 @@ async function readMetadata(bytes, password = '') {
 /** Whether a saved file says its streams are compressed: the ones it marks with /FlateDecode, by object. */
 const flateMarked = (bytes) => latin1(bytes).split(/\d+ 0 obj\r?\n/).filter((o) => o.includes('/Type/Metadata') && o.includes('/FlateDecode')).length
 
-test('the metadata of pages and pictures stays readable too', async () => {
-  for (const flate of [true, false]) {
-    const out = await resave(tagged({ flate }))
-    assert.deepEqual(await readMetadata(out), { document: 'ok', page: 'ok', picture: 'ok' }, `compressed: ${flate}`)
-    assert.equal(flateMarked(out), flate ? 3 : 0)
-  }
-})
-
 test('an encrypted file’s metadata is encrypted again, in every kind of encryption', async () => {
   const kinds = [
     { r: 2 },

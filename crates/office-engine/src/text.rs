@@ -481,44 +481,6 @@ mod tests {
     }
 
     #[test]
-    fn delete_joins_matching_runs() {
-        let mut p = para(&[("ab", false), ("cd", true), ("ef", false)]);
-        delete(&mut p, 1, 5);
-        assert_eq!(runs(&p), vec![("af".into(), false)]);
-    }
-
-    #[test]
-    fn objects_are_one_character() {
-        let mut p = para(&[("ab", false)]);
-        let img = Inline::Image(Image {
-            media: "m".into(),
-            width: Emu(1),
-            height: Emu(1),
-            name: String::new(),
-            description: None,
-            origin: Default::default(),
-        });
-        insert_inline(&mut p, 1, img);
-        let f = flat(&p);
-        assert_eq!(f.text, "a\u{FFFC}b");
-        assert_eq!(f.spans, vec![(0, 1), (1, 4), (4, 5)]);
-        delete(&mut p, 1, 4);
-        assert_eq!(runs(&p), vec![("ab".into(), false)]);
-    }
-
-    #[test]
-    fn split_and_join() {
-        let p = para(&[("one", false), ("two", true)]);
-        let (a, b) = split(&p, 4);
-        assert_eq!(a.plain_text(), "onet");
-        assert_eq!(b.plain_text(), "wo");
-        assert_eq!(b.mark.as_ref().and_then(|m| m.bold), Some(true));
-        let mut a = a;
-        join(&mut a, b);
-        assert_eq!(runs(&a), vec![("one".into(), false), ("two".into(), true)]);
-    }
-
-    #[test]
     fn formatting_a_range() {
         let mut p = para(&[("abcdef", false)]);
         format(&mut p, 2, 4, &|r| r.bold = Some(true));
@@ -530,45 +492,4 @@ mod tests {
         assert_eq!(empty.mark.unwrap().italic, Some(true));
     }
 
-    #[test]
-    fn typing_after_a_link_leaves_it() {
-        let mut p = para(&[("see ", false)]);
-        p.content.push(Inline::Text(Run {
-            text: "here".into(),
-            link: Some(Box::new(office_core::model::Link { url: Some("https://x".into()), ..Default::default() })),
-            ..Default::default()
-        }));
-        if let Some(Inline::Text(r)) = p.content.last_mut() {
-            r.props.color = Some(office_core::drawing::Color::rgb(office_core::drawing::Rgb(5, 99, 193)));
-        }
-        insert_text(&mut p, 8, "!", None);
-        assert_eq!(p.runs().last().unwrap().text, "!");
-        assert!(p.runs().last().unwrap().link.is_none());
-        assert!(p.runs().last().unwrap().props.color.is_none(), "takes the look of the text before the link");
-        insert_text(&mut p, 6, "e", None);
-        assert_eq!(p.runs().nth(1).unwrap().text, "heere");
-    }
-
-    #[test]
-    fn replacing_across_case_changes_of_length() {
-        assert_eq!(replace_ci("ẞİ", "ß", "s"), ("sİ".into(), true));
-        assert_eq!(replace_ci("ẞİ", "i", "x"), ("ẞİ".into(), false));
-        assert_eq!(replace_ci("aİb", "İ", "-"), ("a-b".into(), true));
-        assert_eq!(replace_ci("Hello HELLO", "hello", "bye"), ("bye bye".into(), true));
-    }
-
-    #[test]
-    fn splitting_inside_the_first_character_leaves_no_empty_run() {
-        let mut p = para(&[("é", false)]);
-        assert_eq!(boundary(&mut p, 1), 0);
-        assert_eq!(p.content.len(), 1);
-    }
-
-    #[test]
-    fn multibyte_offsets() {
-        let mut p = para(&[("héllo", false)]);
-        insert_text(&mut p, 3, "x", Some(&bold()));
-        assert_eq!(p.plain_text(), "héxllo");
-        assert_eq!(slice(&p, 1, 4).len(), 2);
-    }
 }

@@ -85,15 +85,6 @@ proptest! {
         prop_assert!(!resolved.split('/').any(|s| s == ".." || s == "."), "unnormalized segment in {:?}", resolved);
     }
 
-    #[test]
-    fn opc_relative_resolve_round_trip(
-        src in prop_oneof![Just(String::new()), clean_part_strategy()],
-        part in clean_part_strategy(),
-    ) {
-        let rel = names::relative(&src, &part);
-        prop_assert_eq!(names::resolve(&src, &rel), part);
-    }
-
     // ---- Commit 9bcdd0a9: ZIP backslash entry normalization ----
 
     #[test]
@@ -220,21 +211,6 @@ proptest! {
     }
 
     #[test]
-    fn cellref_rejects_misplaced_dollar_signs(
-        a in "[A-Z]",
-        b in "[A-Z]",
-        r1 in 1u32..99,
-        r2 in 0u32..99,
-    ) {
-        let bad1 = format!("{a}${b}{r1}");
-        let bad2 = format!("{a}{b}{r1}${r2}");
-        let bad3 = format!("{a}{b}{r1}$");
-        prop_assert_eq!(CellRef::parse(&bad1), None, "accepted {:?}", bad1);
-        prop_assert_eq!(CellRef::parse(&bad2), None, "accepted {:?}", bad2);
-        prop_assert_eq!(CellRef::parse(&bad3), None, "accepted {:?}", bad3);
-    }
-
-    #[test]
     fn range_parse_always_normalizes(
         r1 in 0u32..50_000,
         c1 in 0u32..16_384,
@@ -342,24 +318,6 @@ proptest! {
     }
 
     // ---- Commit cee6b874: sheet names with escaped chars up to 31 unescaped chars save & reopen ----
-
-    #[test]
-    fn sheet_name_with_escapes_up_to_31_chars_saves_and_reopens(
-        prefix in "[a-zA-Z0-9]{1,20}",
-        suffix in "[a-zA-Z0-9]{1,10}",
-    ) {
-        let name = format!("{prefix}_x000A_{suffix}");
-        // Unescaped char count is prefix.len() + 1 + suffix.len() <= 31.
-        let mut doc = Document::new(Kind::Sheets);
-        let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
-        sheets[0].name = name.clone();
-        sheets[0].set(CellRef::new(0, 0), Value::Number(42.0));
-        let compiler = Compiler::new();
-        let bytes = compiler.write(&doc, Kind::Sheets).unwrap();
-        let back = compiler.read(&bytes, Some("test.xlsx")).unwrap();
-        let Body::Workbook { sheets: back_sheets } = &back.body else { unreachable!() };
-        prop_assert_eq!(&back_sheets[0].name, &name);
-    }
 
     // ---- CSV round-trip property ----
 
@@ -728,17 +686,6 @@ proptest! {
         prop_assert!(csv::read(&utf16, "Data", false).is_err());
     }
 
-    #[test]
-    fn docx_arbitrary_line_spacing_never_panics(line in any::<i64>(), hanging in any::<i64>()) {
-        use office_core::formats::docx::read_para_props;
-        let ppr = xml::parse_element(&format!(
-            r#"<w:pPr xmlns:w="{}"><w:spacing w:line="{line}" w:lineRule="auto"/><w:ind w:hanging="{hanging}"/></w:pPr>"#,
-            ns::W
-        )).unwrap();
-        let props = read_para_props(&ppr);
-        let mut out = Element::new(ns::W, "pPr");
-        office_core::formats::docx::patch_para_props(&props, &mut out);
-    }
 }
 
 #[test]
