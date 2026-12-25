@@ -106,6 +106,25 @@ opt-level = 1
 [profile.test.package.office-word]
 opt-level = 1
 
+# Those tests spend most of their time in other people's crates, reading and writing JSON, hashing
+# and compressing. Optimizing them all takes a cold build a little longer, once, and more than halves
+# what the tests take on every run.
+[profile.test.package."*"]
+opt-level = 1
+
+# But not what only runs while compiling.
+[profile.test.package.proc-macro2]
+opt-level = 0
+
+[profile.test.package.quote]
+opt-level = 0
+
+[profile.test.package.serde_derive]
+opt-level = 0
+
+[profile.test.package.unicode-ident]
+opt-level = 0
+
 # Fast development and non-perf CI WebAssembly profile: opt-level 1, no LTO, no debug info, and
 # parallel codegen units cut cold and incremental rebuild times sharply while production builds
 # keep full fat-LTO release.

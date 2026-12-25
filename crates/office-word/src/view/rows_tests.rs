@@ -264,9 +264,9 @@ fn random_tables_lay_out_the_same_after_edits_and_lose_nothing() {
     let seeds = std::env::var("SEEDS").unwrap_or("1-300".into());
     let (from, to): (u64, u64) =
         seeds.split_once('-').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))).expect("SEEDS is like 1-300");
-    let mut bad = std::collections::BTreeMap::<String, Vec<(usize, u64)>>::new();
-    let mut cuts = 0;
-    for seed in from..=to {
+    let bad = std::sync::Mutex::new(std::collections::BTreeMap::<String, Vec<(usize, u64)>>::new());
+    let cuts = std::sync::atomic::AtomicUsize::new(0);
+    office_engine::testing::each_case(from..=to, |seed| {
         let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let mut next = move |n: u32| {
             state ^= state << 13;
@@ -277,7 +277,8 @@ fn random_tables_lay_out_the_same_after_edits_and_lose_nothing() {
         let (bytes, paras) = random_tables(&mut next);
         let mut check = || -> Option<String> {
             let (mut v, mut host) = laid_out(&bytes);
-            cuts += v.sections.iter().flat_map(|s| &s.flow.blocks).filter(|b| b.is_cut()).count();
+            let cut = v.sections.iter().flat_map(|s| &s.flow.blocks).filter(|b| b.is_cut()).count();
+            cuts.fetch_add(cut, std::sync::atomic::Ordering::Relaxed);
             if let Some(m) = misplaced_rows(&mut v, &mut host, paras) {
                 return Some(m);
             }
@@ -329,9 +330,10 @@ fn random_tables_lay_out_the_same_after_edits_and_lose_nothing() {
         };
         if let Some(m) = check() {
             let key = m.chars().map(|c| if c.is_ascii_digit() { '#' } else { c }).collect::<String>().replace("##", "#").replace("##", "#");
-            bad.entry(key).or_default().push((bytes.len(), seed));
+            bad.lock().unwrap().entry(key).or_default().push((bytes.len(), seed));
         }
-    }
+    });
+    let (mut bad, cuts) = (bad.into_inner().unwrap(), cuts.into_inner());
     bad.values_mut().for_each(|v| v.sort());
     assert!(
         bad.is_empty(),

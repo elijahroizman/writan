@@ -843,6 +843,7 @@ mod tests {
     use super::*;
     use crate::Decks;
     use collab::TestNet;
+    use office_engine::testing::each_case;
 
     fn deck(texts: &[&[&str]]) -> Vec<u8> {
         let mut doc = Document::new(Kind::Slides);
@@ -1236,12 +1237,12 @@ mod tests {
     /// and undoing that brings everything back.
     #[test]
     fn random_changes_keep_the_persons() {
-        let mut seed = 5u32;
-        let mut random = |n: u32| {
-            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
-            ((seed >> 16) % n) as usize
-        };
-        for round in 0..rounds() {
+        each_case(0..rounds(), |round| {
+            let mut seed = (round + 1).wrapping_mul(0x9e37_79b9);
+            let mut random = |n: u32| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                ((seed >> 16) % n) as usize
+            };
             let mut room = with_agent(&[&["One", "Body"], &["Two", "Body"], &["Three", "Body"]]);
             let mut copied = [false; 2];
             for step in 0..12 {
@@ -1286,15 +1287,15 @@ mod tests {
                 room.agree();
                 assert_eq!(state(&room.views[0]), before, "round {round}");
             }
-        }
+        });
     }
 
     /// Three copies on connections of their own speeds type in text boxes and notes, move shapes
     /// and slides, and undo: they always end up the same, markup and all.
     #[test]
     fn random_edits_on_slow_connections_converge() {
-        let mut host = office_engine::measure::FixedMeasurer::default();
-        for round in TestNet::rounds(60) {
+        each_case(TestNet::rounds(60), |round| {
+            let mut host = office_engine::measure::FixedMeasurer::default();
             let mut seed = (u64::from(round) + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
             let mut next = |n: u64| {
                 seed ^= seed << 13;
@@ -1367,7 +1368,7 @@ mod tests {
                 assert!(merge::same(v.slides(), room.views[0].slides()), "round {round}");
             }
             assert!(room.views.iter().all(|v| !v.collab_pending()), "round {round}");
-        }
+        });
     }
 
     fn text_box(v: &mut SlidesView, text: &str) {
@@ -1441,7 +1442,7 @@ mod tests {
     #[test]
     fn random_undo_leaves_what_others_typed() {
         let first = std::env::var("FIRST").ok().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
-        for round in first..first + u64::from(rounds()) {
+        each_case(first..first + u64::from(rounds()), |round| {
             let mut seed = (round + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
             let mut next = |n: u64| {
                 seed ^= seed << 13;
@@ -1521,6 +1522,6 @@ mod tests {
             room.sync();
             room.agree();
             assert!(merge::same(room.views[0].slides(), room.views[1].slides()), "round {round}");
-        }
+        });
     }
 }
