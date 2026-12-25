@@ -161,6 +161,34 @@ proptest! {
     // ---- Formula parser, shift, close_brackets, file_text/display_text ----
 
     #[test]
+    fn a_format_read_once_shows_what_format_does(
+        code in prop_oneof![
+            arb_numfmt_code(),
+            "(\\[Red\\]|\"\\$\"|_\\(|\\* |-){0,2}(#,##)?[#0]{1,3}(\\.0{0,4})?(%|_\\)| kg|\"x1\"){0,2}(;(\\(|-)?#,##0(\\.00)?\\)?(;\"-\"|;0\\.0)?)?(;@)?",
+        ],
+        values in prop::collection::vec(prop_oneof![
+            arb_extreme_f64().prop_map(Value::Number),
+            (-2_000_000i64..2_000_000, 0i32..7).prop_map(|(n, d)| Value::Number(n as f64 / 10f64.powi(d))),
+            (-2_000_000i64..2_000_000, 0i32..7).prop_map(|(n, d)| Value::Number((n as f64 + 0.5) / 10f64.powi(d))),
+            (-60i32..60).prop_map(|e| Value::Number(2f64.powi(e))),
+            ".{0,8}".prop_map(|t| Value::Text(t.into())),
+            any::<bool>().prop_map(Value::Bool),
+            Just(Value::Error("#DIV/0!".into())),
+            Just(Value::Empty),
+        ], 1..12),
+    ) {
+        let reader = numfmt::Reader::new(&code, DateSystem::From1900);
+        let mut out = String::new();
+        for value in &values {
+            let expected = numfmt::format(value, &code, DateSystem::From1900).text;
+            prop_assert_eq!(reader.show(value), &*expected);
+            if let Some(text) = reader.quick(value, &mut out) {
+                prop_assert_eq!(text, expected, "{:?} as {:?}", value, &code);
+            }
+        }
+    }
+
+    #[test]
     fn formula_functions_never_panic_on_arbitrary_utf8(src in "\\PC{0,80}") {
         let _ = formula::parse(&src);
         let _ = formula::shift(&src, 3, -2);

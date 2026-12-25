@@ -729,6 +729,11 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     return JSON.parse(this.doc.stats(this.state.sheet, r0, c0, r1, c1)) as SelectionStats
   }
 
+  /** The cells showing `query`, on every sheet in reading order: a sheet, row and column for each. */
+  find(query: string): Uint32Array {
+    return this.doc.findCells(query)
+  }
+
   /** Where Ctrl (⌘ on a Mac) and an arrow key go from a cell: the edge of the data that way. */
   edge(sheet: number, row: number, col: number, down: number, right: number): [number, number] {
     const [r, c] = this.doc.edge(sheet, row, col, down, right)
