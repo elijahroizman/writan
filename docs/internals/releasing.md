@@ -76,7 +76,7 @@ Because the updater plugin's JS `check()` only reads `plugins.updater.endpoints`
 
 ## Build caches
 
-Because tag runs only read caches saved on `main`, `.github/workflows/release-cache.yml` warms `build.yml`'s caches on `main` (keep its matrix, toolchain, and cache steps in sync with `build.yml`). Run it by hand before tagging if `main` changed `crates/` or Rust dependencies since its last run.
+Because tag runs only read caches saved on `main`, `.github/workflows/release-cache.yml` warms `build.yml`'s caches on `main` (keep its matrix, toolchain, and cache steps in sync with `build.yml`). The document engine and the license list come from `ci.yml`'s run on `main` instead: `build.yml` gets both once, on Linux, for every platform. Before tagging, let `ci.yml` finish on `main`, or the release builds the engine itself, which takes a few minutes longer. Run the Release cache workflow by hand if `main` changed `src-tauri`'s dependencies since its last run.
 
 ## The Arch package
 
