@@ -126,6 +126,7 @@ const ALL_SCENARIOS = [
   { name: 'first launch to focused Continue', type: 'welcome', seconds: [8, 7], metrics: [ms('appMs', 20), ms('focusMs', 20), ...mem] },
   { name: 'Home Join click to focused code field', type: 'join', seconds: [29, 26], metrics: [ms('appMs', 20), ms('focusMs', 20), ...mem] },
   { name: 'first workspace commands after restore', type: 'restored-commands', seconds: [8, 17], metrics: [ms('historyMs', 20), ms('convertMs', 20), ms('focusMs', 20), ...mem] },
+  { name: 'folder sidebar, a normal folder and one of 5,000 files', type: 'folder-sidebar', seconds: [36, 54], metrics: [ms('normalShowMs', 4), ms('normalOpenMs', 3), ms('bigShowMs', 6), ms('bigScrollMs', 60), ...mt, ...mem] },
 
   // Word: normal, equations, comments, table typing, long, large paste, PDF export
   { name: 'normal Word document', type: 'docx', file: 'normal-document.docx', seconds: [10, 17], metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },

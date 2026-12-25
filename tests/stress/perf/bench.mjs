@@ -289,6 +289,22 @@ if (type === 'restored-commands') {
     localStorage.setItem('workspace.session', JSON.stringify({ paths, active: paths[1] }))
   }, ['normal-notes.md', 'normal-document.docx', 'normal-paper.pdf'].map((file) => `${root}generated/${file}`))
 }
+if (type === 'folder-sidebar') {
+  // A normal folder of 100 files, some in folders, and one of 5,000.
+  await page.addInitScript(() => {
+    const saved = { root: '/normal', visible: true, expanded: ['/normal/Reports'], recent: [] }
+    localStorage.getItem('workspace.folder') || localStorage.setItem('workspace.folder', JSON.stringify(saved))
+    const files = (dir, n) => Array.from({ length: n }, (_, i) => ({ name: `Report ${String(i + 1).padStart(5, '0')}.md`, path: `${dir}/Report ${String(i + 1).padStart(5, '0')}.md`, isDir: false }))
+    const folders = {
+      '/normal': [...['Archive', 'Reports'].map((name) => ({ name, path: `/normal/${name}`, isDir: true })), ...files('/normal', 60)],
+      '/normal/Archive': files('/normal/Archive', 20),
+      '/normal/Reports': files('/normal/Reports', 20),
+      '/big': files('/big', 5000),
+    }
+    const invoke = window.__TAURI_INTERNALS__.invoke
+    window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => (cmd === 'list_dir' ? structuredClone(folders[args.path]) : invoke(cmd, args, opts))
+  })
+}
 await page.addInitScript(installPerfProbe)
 if (type === 'welcome' || type === 'join') {
   // The shell can be visible for several frames before a dialog accepts keyboard input.
@@ -1250,6 +1266,77 @@ try {
     const convertMs = await command('convert-file', '.convert-dialog', '.convert-dialog [role="listbox"]:focus')
     const focusMs = await command('focus-mode', '.focus-hud')
     console.log(JSON.stringify({ type, appMs, historyMs, convertMs, focusMs, errors: logs }))
+  } else if (type === 'folder-sidebar') {
+    // Showing the sidebar, scrolling through it, and opening and closing a folder in it.
+    const run = () => page.evaluate(async () => {
+      const probe = window.__perfProbe
+      const median = (a) => a.sort((x, y) => x - y)[a.length >> 1]
+      const painted = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r)))
+      const until = async (ok, what) => {
+        const start = performance.now()
+        while (!ok()) {
+          if (performance.now() - start > 10000) throw Error(`The sidebar didn't ${what}`)
+          await new Promise((r) => setTimeout(r))
+        }
+      }
+      const tree = () => document.querySelector('.explorer-tree')
+      const rows = () => document.querySelectorAll('.explorer-row').length
+      const timed = async (act, ok, what) => {
+        const start = performance.now()
+        act()
+        await until(ok, what)
+        tree()?.getBoundingClientRect()
+        const ms = performance.now() - start
+        await painted()
+        return ms
+      }
+      const toggle = () => window.__fake.emit('menu', 'toggle-explorer')
+      const show = await probe.measure(async () => {
+        const runs = []
+        for (let i = 0; i < 9; i++) {
+          await timed(toggle, () => !tree(), 'hide')
+          runs.push(await timed(toggle, () => rows() > 20, 'show'))
+        }
+        return median(runs)
+      })
+      // Scrolls to the end in 60 steps, each drawn before the next, with files wherever it stops.
+      const scroll = await probe.measure(async () => {
+        const el = tree()
+        const box = el.getBoundingClientRect()
+        const middle = box.top + box.height / 2
+        const step = (el.scrollHeight - el.clientHeight) / 60
+        const start = performance.now()
+        for (let i = 1; i <= 60; i++) {
+          el.scrollTop = i * step
+          await new Promise((r) => requestAnimationFrame(() => setTimeout(r)))
+          // There's a pixel between two rows. WebKit can miss rows added in this frame, so then look at where each one is.
+          const hit = [0, 3].some((y) => document.elementFromPoint(box.left + 40, middle + y)?.closest('.explorer-row'))
+          if (!hit && ![...el.children].some((row) => row.getBoundingClientRect().top <= middle + 3 && row.getBoundingClientRect().bottom >= middle)) throw Error('Scrolling left a gap')
+        }
+        const ms = performance.now() - start
+        el.scrollTop = 0
+        await painted()
+        return ms
+      })
+      const folder = document.querySelector('.explorer-row.dir')
+      const open = folder && (await probe.measure(async () => {
+        const runs = []
+        for (let i = 0; i < 9; i++) {
+          runs.push(await timed(() => folder.click(), () => folder.nextElementSibling?.textContent.includes('Report 00001'), 'open the folder'))
+          await timed(() => folder.click(), () => folder.nextElementSibling?.textContent === 'Reports', 'close the folder')
+        }
+        return median(runs)
+      }))
+      return { showMs: show.result, scrollMs: scroll.result, openMs: open?.result, phases: { show: show.mainThread, scroll: scroll.mainThread, open: open?.mainThread } }
+    })
+    await page.waitForFunction(() => document.querySelectorAll('.explorer-row').length > 20)
+    const normal = await run()
+    await page.evaluate(() => localStorage.setItem('workspace.folder', JSON.stringify({ root: '/big', visible: true, expanded: [], recent: [] })))
+    await page.reload()
+    await page.waitForFunction(() => window.__workspace && document.querySelectorAll('.explorer-row').length > 20)
+    const big = await run()
+    const mainThread = summarizeMainThread({ normalShow: normal.phases.show, normalScroll: normal.phases.scroll, normalOpen: normal.phases.open, bigShow: big.phases.show, bigScroll: big.phases.scroll })
+    console.log(JSON.stringify({ type, appMs, normalShowMs: normal.showMs, normalScrollMs: normal.scrollMs, normalOpenMs: normal.openMs, bigShowMs: big.showMs, bigScrollMs: big.scrollMs, mainThread, errors: logs }))
   } else if (type === 'xlsx-undo') {
     await open(page, `${root}generated/normal-sheet.xlsx`)
     await page.waitForSelector('.sg-cells > *')
