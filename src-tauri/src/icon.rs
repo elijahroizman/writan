@@ -18,13 +18,13 @@
 //! On every OS, Writan tracks what it wrote in `app-icon.json` (or its own `app-icons/` folder on
 //! Windows) so it never overwrites or erases a custom icon the user assigned outside Writan.
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 #[cfg(not(target_os = "macos"))]
 use std::sync::Mutex;
 
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::Manager;
@@ -165,6 +165,61 @@ pub async fn set_app_icon<R: tauri::Runtime>(
 // ---------------------------------------------------------------------------
 // macOS: live Dock tile + persistent custom icon on the `.app` bundle
 // ---------------------------------------------------------------------------
+
+/// The hidden custom-icon file macOS writes inside a folder or `.app` bundle.
+#[cfg(target_os = "macos")]
+const MAC_ICON_FILE: &str = "Icon\r";
+
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct MacBundleState {
+    bundle: String,
+    hash: String,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MacBundleAction {
+    /// Leave the bundle untouched (e.g. default icon and Writan never wrote one).
+    LeaveAlone,
+    /// The bundle already carries this exact icon on disk.
+    Skip,
+    /// Write the custom icon onto the bundle.
+    Set { clear_first: bool },
+    /// Clear the custom icon Writan previously wrote onto this bundle.
+    Clear,
+}
+
+#[cfg(target_os = "macos")]
+fn is_app_bundle(path: &Path) -> bool {
+    path.extension().and_then(|s| s.to_str()) == Some("app")
+        && path.join("Contents/Info.plist").is_file()
+}
+
+#[cfg(target_os = "macos")]
+fn plan_mac_bundle(
+    state: Option<&MacBundleState>,
+    bundle_path: &Path,
+    is_default: bool,
+    hash: &str,
+) -> MacBundleAction {
+    let bundle_str = bundle_path.to_string_lossy();
+    let same_bundle = state.is_some_and(|s| s.bundle == bundle_str);
+    let icon_exists = bundle_path.join(MAC_ICON_FILE).exists();
+    if is_default {
+        if same_bundle {
+            MacBundleAction::Clear
+        } else {
+            MacBundleAction::LeaveAlone
+        }
+    } else if same_bundle && state.is_some_and(|s| s.hash == hash) && icon_exists {
+        MacBundleAction::Skip
+    } else {
+        MacBundleAction::Set {
+            clear_first: icon_exists,
+        }
+    }
+}
 
 #[cfg(target_os = "macos")]
 fn touch_path(path: &Path) {
@@ -322,6 +377,13 @@ fn refresh_dock(change: u64) {
     }
 }
 
+/// Whether the Dock's preferences (`defaults export com.apple.dock -`) hold a tile for this app,
+/// kept in the Dock or among its recent apps.
+#[cfg(target_os = "macos")]
+fn dock_shows(prefs: &str, bundle_id: &str) -> bool {
+    !bundle_id.is_empty() && prefs.contains(&format!("<string>{bundle_id}</string>"))
+}
+
 /// The per-user cache folder (`/var/folders/…/C/`) the Dock keeps its icon cache in.
 #[cfg(target_os = "macos")]
 fn darwin_user_cache_dir() -> Option<PathBuf> {
@@ -347,7 +409,7 @@ fn darwin_user_cache_dir() -> Option<PathBuf> {
 // ---------------------------------------------------------------------------
 
 /// Premultiplied area-averaging downscale for square app icons.
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(not(target_os = "macos"))]
 fn resize_rgba(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Vec<u8> {
     if src_w == dst_w && src_h == dst_h {
         return src.to_vec();
@@ -403,7 +465,7 @@ fn resize_rgba(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Ve
     out
 }
 
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(not(target_os = "macos"))]
 fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     {
@@ -423,7 +485,7 @@ fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
 
 /// Every size directory Tauri packages into `/usr/share/icons/hicolor` plus standard high-DPI sizes,
 /// so the user override shadows every exact-size match in the system theme.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 const LINUX_HICOLOR_TARGETS: [(&str, u32); 6] = [
     ("32x32/apps/writan.png", 32),
     ("128x128/apps/writan.png", 128),
@@ -433,20 +495,20 @@ const LINUX_HICOLOR_TARGETS: [(&str, u32); 6] = [
     ("512x512/apps/writan.png", 512),
 ];
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct LinuxIconState {
     source_hash: String,
     files: BTreeMap<String, String>,
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn file_matches_hash(path: &Path, expected_hash: &str) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
         && std::fs::read(path).is_ok_and(|data| sha256_hex(&data) == expected_hash)
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn sync_linux_hicolor(
     hicolor: &Path,
     record: &Path,
@@ -754,6 +816,173 @@ fn set_window_app_id(hwnd: isize, id: &str) {
         let _ = store.SetValue(&PKEY_APP_USER_MODEL_ID, &value);
         let _ = store.Commit();
         let _ = PropVariantClear(&mut value);
+    }
+}
+
+#[cfg(windows)]
+const WIN_ICONS_DIR: &str = "app-icons";
+#[cfg(windows)]
+const WIN_ICON_PREFIX: &str = "app-icon-";
+
+/// Encodes a 32-bit BGRA DIB entry (BITMAPINFOHEADER + bottom-up pixels + 1-bit AND mask) for an
+/// ICO frame of `size` x `size` pixels.
+#[cfg(windows)]
+fn encode_ico_dib(rgba: &[u8], size: u32) -> Vec<u8> {
+    let and_stride = size.div_ceil(32) * 4;
+    let image_size = size * size * 4 + and_stride * size;
+    let mut out = Vec::with_capacity(40 + image_size as usize);
+
+    // BITMAPINFOHEADER (40 bytes)
+    out.extend_from_slice(&40u32.to_le_bytes()); // biSize
+    out.extend_from_slice(&(size as i32).to_le_bytes()); // biWidth
+    out.extend_from_slice(&((size * 2) as i32).to_le_bytes()); // biHeight (XOR + AND)
+    out.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
+    out.extend_from_slice(&32u16.to_le_bytes()); // biBitCount
+    out.extend_from_slice(&0u32.to_le_bytes()); // biCompression (BI_RGB)
+    out.extend_from_slice(&image_size.to_le_bytes()); // biSizeImage
+    out.extend_from_slice(&0i32.to_le_bytes()); // biXPelsPerMeter
+    out.extend_from_slice(&0i32.to_le_bytes()); // biYPelsPerMeter
+    out.extend_from_slice(&0u32.to_le_bytes()); // biClrUsed
+    out.extend_from_slice(&0u32.to_le_bytes()); // biClrImportant
+
+    // Bottom-up BGRA pixels.
+    for y in (0..size).rev() {
+        for x in 0..size {
+            let idx = ((y * size + x) * 4) as usize;
+            out.push(rgba[idx + 2]); // B
+            out.push(rgba[idx + 1]); // G
+            out.push(rgba[idx]); // R
+            out.push(rgba[idx + 3]); // A
+        }
+    }
+
+    // Bottom-up 1-bit AND mask (1 = transparent, 0 = opaque).
+    let mut row = vec![0u8; and_stride as usize];
+    for y in (0..size).rev() {
+        row.fill(0);
+        for x in 0..size {
+            let idx = ((y * size + x) * 4) as usize;
+            if rgba[idx + 3] == 0 {
+                row[(x / 8) as usize] |= 0x80 >> (x % 8);
+            }
+        }
+        out.extend_from_slice(&row);
+    }
+    out
+}
+
+/// Encodes a multi-size Windows `.ico` (16, 32, 48 as 32-bit DIB and 256 as PNG).
+#[cfg(windows)]
+fn encode_ico(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    let mut frames: Vec<(u32, Vec<u8>)> = Vec::with_capacity(4);
+    for size in [16u32, 32, 48] {
+        let scaled = resize_rgba(rgba, width, height, size, size);
+        frames.push((size, encode_ico_dib(&scaled, size)));
+    }
+    let scaled_256 = resize_rgba(rgba, width, height, 256, 256);
+    frames.push((256, encode_png(&scaled_256, 256, 256)?));
+
+    let count = frames.len() as u16;
+    let header_len = 6 + frames.len() * 16;
+    let total_len = header_len + frames.iter().map(|(_, d)| d.len()).sum::<usize>();
+    let mut out = Vec::with_capacity(total_len);
+
+    // ICONDIR (6 bytes)
+    out.extend_from_slice(&0u16.to_le_bytes()); // idReserved
+    out.extend_from_slice(&1u16.to_le_bytes()); // idType (1 = ICO)
+    out.extend_from_slice(&count.to_le_bytes()); // idCount
+
+    let mut offset = header_len as u32;
+    for (size, data) in &frames {
+        let dim = if *size >= 256 { 0u8 } else { *size as u8 };
+        out.push(dim); // bWidth
+        out.push(dim); // bHeight
+        out.push(0); // bColorCount
+        out.push(0); // bReserved
+        out.extend_from_slice(&1u16.to_le_bytes()); // wPlanes
+        out.extend_from_slice(&32u16.to_le_bytes()); // wBitCount
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes()); // dwBytesInRes
+        out.extend_from_slice(&offset.to_le_bytes()); // dwImageOffset
+        offset += data.len() as u32;
+    }
+
+    for (_, data) in frames {
+        out.extend_from_slice(&data);
+    }
+    Ok(out)
+}
+
+#[cfg(windows)]
+fn normalize_win_path(path: &str) -> String {
+    let trimmed = path.strip_prefix(r"\\?\").unwrap_or(path);
+    trimmed.replace('/', "\\").to_ascii_lowercase()
+}
+
+#[cfg(windows)]
+fn is_managed_windows_icon(icon_location: &str, icons_dir: &Path) -> bool {
+    let norm_icon = normalize_win_path(icon_location);
+    let mut norm_dir = normalize_win_path(&icons_dir.to_string_lossy());
+    if !norm_dir.ends_with('\\') {
+        norm_dir.push('\\');
+    }
+    let Some(file_name) = norm_icon.strip_prefix(&norm_dir) else {
+        return false;
+    };
+    !file_name.contains('\\')
+        && file_name.starts_with(WIN_ICON_PREFIX)
+        && file_name.ends_with(".ico")
+}
+
+#[cfg(windows)]
+fn should_update_shortcut_icon(
+    current_icon: &str,
+    exe_path: &Path,
+    icons_dir: &Path,
+    is_default: bool,
+) -> bool {
+    if is_default {
+        is_managed_windows_icon(current_icon, icons_dir)
+    } else {
+        current_icon.is_empty()
+            || normalize_win_path(current_icon) == normalize_win_path(&exe_path.to_string_lossy())
+            || is_managed_windows_icon(current_icon, icons_dir)
+    }
+}
+
+#[cfg(windows)]
+fn write_windows_ico(
+    icons_dir: &Path,
+    hash: &str,
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<PathBuf, String> {
+    let short = &hash[..hash.len().min(12)];
+    let path = icons_dir.join(format!("{WIN_ICON_PREFIX}{short}.ico"));
+    if !path.is_file() {
+        let ico = encode_ico(rgba, width, height)?;
+        write_atomic(&path, &ico).map_err(|e| e.to_string())?;
+    }
+    Ok(path)
+}
+
+#[cfg(windows)]
+fn cleanup_stale_windows_icos(icons_dir: &Path, keep: Option<&Path>) {
+    let Ok(entries) = std::fs::read_dir(icons_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if keep.is_some_and(|k| k == path) {
+            continue;
+        }
+        let managed = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(WIN_ICON_PREFIX) && n.ends_with(".ico"));
+        if managed {
+            let _ = std::fs::remove_file(&path);
+        }
     }
 }
 

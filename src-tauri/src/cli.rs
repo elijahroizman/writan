@@ -348,6 +348,32 @@ pub fn write_request(
     Ok(file)
 }
 
+/// The files a request file asks for, after deleting it. `None` for any other file.
+#[cfg(target_os = "macos")]
+pub fn read_request(path: &std::path::Path) -> Option<Vec<OpenRequest>> {
+    if path.extension()? != REQUEST_EXT {
+        return None;
+    }
+    let request: RequestFile = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let _ = std::fs::remove_file(path);
+    let format = OPEN_AS
+        .iter()
+        .find(|f| **f == request.as_format)
+        .map(|f| f.to_string());
+    Some(
+        request
+            .paths
+            .into_iter()
+            .map(|p| OpenRequest {
+                as_format: format
+                    .clone()
+                    .filter(|f| opens_as(std::path::Path::new(&p), f)),
+                path: p,
+            })
+            .collect(),
+    )
+}
+
 /// Windows' canonical paths are verbatim (`\\?\C:\…`), but the open dialog and the rest of the app
 /// use `C:\…`; tabs are matched by path, so a double-clicked file that's already open must
 /// look the same or it opens twice.
