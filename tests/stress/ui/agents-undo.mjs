@@ -111,7 +111,8 @@ try {
   await page.keyboard.press('Control+z')
   await page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('First from the agent.'))
   check('Ctrl+Z brings the agent’s back', true)
-  check('the agent reads what everyone has', (await claude.call('read_document', { document: doc })).includes('First from the agent.'))
+  const read = await settled(() => claude.call('read_document', { document: doc }), (t) => t.includes('First from the agent.'))
+  check('the agent reads what everyone has', read.includes('First from the agent.'), read)
 
   // The agent leaves; its edits can still be undone, around what the person does alone.
   await claude.call('leave_document', { document: doc })

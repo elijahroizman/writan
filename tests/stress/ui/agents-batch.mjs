@@ -59,7 +59,7 @@ try {
   const [plan, results] = [n0 + 1, n0 + 2]
 
   // Two slides and their shapes in one call.
-  const built = await agent.call('batch', {
+  await agent.call('batch', {
     document: deck,
     calls: [
       { tool: 'add_slide', arguments: { title: 'Plan' } },
@@ -87,9 +87,9 @@ try {
   check('the calls before the failure stay done, the ones after it don’t run', (await shapesOn(agent, deck, results)) === before + 1)
 
   // Turned away before anything runs.
-  const reading = await agent.call('batch', { document: deck, calls: [{ tool: 'add_shape', arguments: { slide: results, kind: 'oval' } }, { tool: 'read_document', arguments: {} }] })
-  const unknown = await agent.call('batch', { document: deck, calls: [{ tool: 'add_shape', arguments: { slide: results, kind: 'oval' } }, { tool: 'move_shape', arguments: {} }] })
-  const other = await agent.call('batch', { document: deck, calls: [{ tool: 'add_shape', arguments: { document: 'elsewhere', slide: results, kind: 'oval' } }] })
+  await agent.call('batch', { document: deck, calls: [{ tool: 'add_shape', arguments: { slide: results, kind: 'oval' } }, { tool: 'read_document', arguments: {} }] })
+  await agent.call('batch', { document: deck, calls: [{ tool: 'add_shape', arguments: { slide: results, kind: 'oval' } }, { tool: 'move_shape', arguments: {} }] })
+  await agent.call('batch', { document: deck, calls: [{ tool: 'add_shape', arguments: { document: 'elsewhere', slide: results, kind: 'oval' } }] })
   check('nothing ran from the batches turned away', (await shapesOn(agent, deck, results)) === before + 1)
 
 } finally {

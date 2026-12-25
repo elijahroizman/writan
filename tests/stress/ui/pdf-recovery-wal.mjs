@@ -1,8 +1,6 @@
-// End-to-end crash recovery WAL test for PdfEditor:
-// verifies getRevision, compact JSON WAL ops (0 PDFium `save` calls on highlight, ink, text,
-// delete, form edits, page rotate/delete, undo/redo), crash reload #1 + #2 replay fidelity,
-// full-snapshot fallback on insertPdfs, markSaved cleanup, undo-to-clean byte preservation
-// (digital signatures), corrupted WAL resilience, and password-protected PDF replay.
+// Crash recovery of a PDF: every kind of edit comes back after a crash, and after a second one with
+// more edits in between. Inserted pages are kept too, a save clears what was kept, and undoing
+// everything gives the file its own bytes back, so a signature still fits.
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -212,7 +210,7 @@ try {
   await page.waitForSelector('.view[data-active="true"] .page[data-page-number="1"] .text-selected', { timeout: 10_000 })
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: 'Highlight', exact: true }).click()
-  const snap1 = await waitForIdb((s) => s.docs.length === 1 && s.ops.length === 1, 'highlight WAL op 1')
+  await waitForIdb((s) => s.docs.length === 1 && s.ops.length === 1, 'highlight WAL op 1')
 
   // 1b. Draw an ink stroke on page 1 and commit by switching to Select tool
   await page.getByRole('button', { name: 'Draw', exact: true }).click()
@@ -224,7 +222,7 @@ try {
   await page.mouse.move(drawBox.x + 440, drawBox.y + 330, { steps: 5 })
   await page.mouse.up()
   await page.getByRole('button', { name: 'Select', exact: true }).click()
-  const snap2 = await waitForIdb((s) => s.ops.length === 2, 'ink WAL op 2')
+  await waitForIdb((s) => s.ops.length === 2, 'ink WAL op 2')
 
   // 1c. Create a FreeText annotation (WAL_KEEP) and a second FreeText (WAL_DELETE) then delete it, undo delete, redo delete
   await page.getByRole('button', { name: 'Text', exact: true }).click()
@@ -284,7 +282,7 @@ try {
   await page.waitForFunction(() => document.querySelector('input[aria-label="Page number"]')?.value === '3', null, { timeout: 10_000 })
   await page.getByRole('button', { name: 'Delete', exact: true }).click()
   await page.locator('.canvas-bar').getByText('/ 2', { exact: true }).waitFor({ timeout: 10_000 })
-  const snapAll = await waitForIdb((s) => s.ops.length === 11, 'delete page WAL op 11')
+  await waitForIdb((s) => s.ops.length === 11, 'delete page WAL op 11')
 
   // ── Crash reload #1
   await page.reload()
@@ -357,7 +355,7 @@ try {
     const ws = window.__workspace.useWorkspace.getState()
     for (const t of [...ws.tabs]) await ws.closeTab(t.id)
   })
-  await waitForIdb((s) => s.docs.length === 0 && s.ops.length === 0, 'cleanup after fallback/corrupt test')
+  await waitForIdb((s) => s.docs.length === 0 && s.ops.length === 0, 'cleanup after the inserted pages')
 
   // A file annotation has no /NM. Two identical squares require a snapshot at deletion,
   // while a unique one comes back from the journal alone.

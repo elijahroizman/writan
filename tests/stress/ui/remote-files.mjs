@@ -154,7 +154,7 @@ try {
   const localId = await page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.find((t) => t.path?.endsWith('table-content-controls.docx')).id)
   const refused = await agentCall(4, 'read_document', { document: localId })
   check('it can’t read this computer’s document by id', /No document/.test(refused), refused)
-  const own = await agentCall(5, 'open_document', { path: DOCX.replace(/^\/home\/eli\/reports/, '') })
+  await agentCall(5, 'open_document', { path: DOCX.replace(/^\/home\/eli\/reports/, '') })
   const far = await agentCall(6, 'open_document', { path: '/home/eli/reports/notes.md' }, false)
   check('an agent that reached that computer over the network can’t open by path', /Only an agent on this computer/.test(far), far)
 

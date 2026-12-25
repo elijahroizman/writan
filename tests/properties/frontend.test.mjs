@@ -780,15 +780,7 @@ property(
   },
 )
 
-// The fixtures in omarchy/ are the colors.toml of each theme Omarchy ships.
-const { omarchyTheme } = await load('lib/omarchy.ts')
-/** Top-level `key = "value"` lines, as src-tauri/src/omarchy.rs reads them. */
-const tomlColors = (text) => Object.fromEntries([...text.split(/^\[/m)[0].matchAll(/^\s*([\w-]+)\s*=\s*["']([^"']*)["']/gm)].map((m) => [m[1], m[2].trim()]))
-const omarchyFixtures = listDir(new URL('omarchy/', import.meta.url))
-  .filter((f) => f.endsWith('.toml'))
-  .map((f) => ({ name: f, colors: tomlColors(readText(new URL(`omarchy/${f}`, import.meta.url), 'utf8')) }))
-
-// ── MediaCache LRU eviction & 32-bit opacity scan
+// ── MediaCache LRU eviction
 
 globalThis.OffscreenCanvas ??= class {
   getContext() {
@@ -796,7 +788,6 @@ globalThis.OffscreenCanvas ??= class {
   }
 }
 const { MediaCache } = await load('engine/paint.ts')
-const { isOpaqueRgba } = await load('lib/images/decode.ts')
 
 test('MediaCache enforces byte and entry budgets with LRU eviction and Blob URL revocation', () => {
   const revoked = []

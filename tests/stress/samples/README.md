@@ -6,4 +6,4 @@ Raw content controls are preserved on save; rendering/editing their contents rem
 
 `legacy.ppt`, `legacy-design.ppt` and `legacy-no-slides.ppt` (old PowerPoint files) come from `make-legacy-ppt.py` (Python stdlib only).
 
-`dark-pages.pdf` (a PDF with colors, for tests that need any PDF) comes from `make-dark-pages-samples.py`, which needs python-docx, python-pptx, openpyxl, reportlab and Pillow. It makes the other formats too.
+`dark-pages.pdf` (colored text, fills and a picture) comes from `make-dark-pages-samples.py`, which needs reportlab and Pillow.

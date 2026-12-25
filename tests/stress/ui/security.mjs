@@ -114,6 +114,7 @@ check('markdown: only http(s)/mailto links reach the opener', o.every(allowed), 
 
 const t = await tabs(page)
 check('markdown links did not open stray tabs for files outside', !t.some((x) => /passwd/.test(x.path ?? '')), t.map((x) => x.path).join(', '))
+check('refused links said so', refused > 0, String(refused))
 check('no script ran', (await xss()).length === 0, JSON.stringify(await xss()))
 check('the app never navigated', page.url() === startUrl, page.url())
 check('no unhandled errors', !logs.some((l) => l.startsWith('[pageerror]')))

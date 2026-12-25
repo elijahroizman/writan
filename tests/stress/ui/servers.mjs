@@ -168,7 +168,7 @@ try {
   await page.waitForFunction(() => window.__workspace.useWorkspace.getState().tabs.some((t) => t.kind === 'docx'))
   const none = await agent('list_documents')
   check('it doesn’t see this computer’s documents', !none.includes('table-content-controls'), none)
-  const opened = await agent('open_document', { path: `${HOME}/plan.docx` })
+  await agent('open_document', { path: `${HOME}/plan.docx` })
   const paths = await page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.map((t) => t.path))
   check('which opens from the server', paths.includes(`remote:${ID}:${HOME}/plan.docx`), paths.join())
   const localId = await page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.find((t) => t.path?.endsWith('table-content-controls.docx')).id)

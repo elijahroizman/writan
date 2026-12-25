@@ -173,12 +173,6 @@ fn reads_as_words(lines: &[RawLine]) -> bool {
     words * 2 > all
 }
 
-/// The languages the fast level reads.
-#[cfg(test)]
-pub fn fast_languages() -> Vec<String> {
-    supported(true).to_vec()
-}
-
 /// Requests kept for reuse, by how they read and in which languages.
 type Kept = Vec<(Options, Vec<String>, Retained<VNRecognizeTextRequest>)>;
 
