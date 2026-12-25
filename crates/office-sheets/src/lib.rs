@@ -1151,6 +1151,7 @@ impl Workbook<'_> {
                 }
             }
         }
+        debug_assert!(self.lookup_entries <= ranges::limit(), "{} entries", self.lookup_entries);
     }
 }
 
@@ -1659,6 +1660,9 @@ impl Book for Workbook<'_> {
                 }
                 Ok(found)
             };
+            if kept {
+                self.keep_reader();
+            }
             // A cell still being worked out, or one past the depth limit (answered Empty for now,
             // worked out properly on the retry), would leave a wrong index behind: use it once.
             if hit_working || self.deep.is_some() {
@@ -1667,7 +1671,7 @@ impl Book for Workbook<'_> {
             }
             let entries = 1 + map.len() + deps.len();
             let repeated = repeated_range(&mut self.lookup_seen, cache_key);
-            let fits = entries <= MAX_LOOKUP_ENTRIES.saturating_sub(self.lookup_entries);
+            let fits = self.room_for(entries);
             // Small indexes are cheap enough to keep at once. A large one is kept when its exact
             // range comes back: repeated full-column lookups still hit, while moving ranges filled
             // down a sheet scan sparsely instead of accumulating overlapping copies.
@@ -1888,13 +1892,13 @@ impl Workbook<'_> {
             if index.next_row > row.index {
                 continue;
             }
-            for cell in cells {
-                let ((), keeps) = self.noting_kept(|book| {
+            let ((), keeps) = self.noting_kept(|book| {
+                for cell in cells {
                     let value = book.read_cell((si, row.index, cell.col), cell);
                     index.push(row.index - r0, cell.col - c0, &value);
-                });
-                kept |= keeps;
-            }
+                }
+            });
+            kept |= keeps;
             index.deps.extend_from_slice(&deps);
             if kept && index.kept_from.is_none() {
                 index.kept_from = Some(row.index);

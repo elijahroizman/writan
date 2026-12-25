@@ -72,6 +72,8 @@ pub(crate) struct RangeCaches {
 thread_local! {
     /// Has every formula read its ranges itself, to compare with.
     pub(crate) static PLAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Low, it has small sheets reach it.
+    static LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(MAX_LOOKUP_ENTRIES) };
 }
 
 pub(crate) fn plain() -> bool {
@@ -79,6 +81,23 @@ pub(crate) fn plain() -> bool {
     return PLAIN.get();
     #[cfg(not(test))]
     false
+}
+
+/// How many entries one pass may remember.
+pub(crate) fn limit() -> usize {
+    #[cfg(test)]
+    return LIMIT.get();
+    #[cfg(not(test))]
+    MAX_LOOKUP_ENTRIES
+}
+
+impl Steps {
+    /// Where along the line the match for `key` is.
+    fn find(&self, key: &V, up: bool) -> Option<usize> {
+        let past = self.records.partition_point(|(_, v)| !crate::eval::passes(v, key, up));
+        let end = self.records.get(past).map_or(self.cells.len(), |r| r.0);
+        end.checked_sub(1).map(|i| self.cells[i] as usize)
+    }
 }
 
 impl Workbook<'_> {
@@ -94,7 +113,7 @@ impl Workbook<'_> {
     }
 
     pub(crate) fn room_for(&self, entries: usize) -> bool {
-        entries <= MAX_LOOKUP_ENTRIES.saturating_sub(self.lookup_entries)
+        entries <= limit().saturating_sub(self.lookup_entries)
     }
 
     /// Runs `read`, and says whether it read a cell that makes the formula being worked out keep
@@ -115,7 +134,7 @@ impl Workbook<'_> {
         if !self.ranges.tallies.contains_key(&start) && !repeated_range(&mut self.ranges.tallies_seen, start) {
             return None;
         }
-        let ends = self.ranges.tallies.entry(start).or_default();
+        let ends = self.ranges.tallies.get(&start).map_or(&[][..], Vec::as_slice);
         let before = ends[..ends.partition_point(|e| e.last_row <= r1)].last().copied();
         let end = match before {
             // An error is the answer for every longer range too.
@@ -173,9 +192,20 @@ impl Workbook<'_> {
             if self.unsettled() || numbers.iter().any(|n| n.is_nan()) {
                 return None;
             }
-            numbers.sort_by(f64::total_cmp);
-            self.lookup_entries += 1 + numbers.len();
-            self.ranges.sorted.insert(range, Sorted { numbers: read.map(|_| numbers.into()), kept });
+            let entries = 1 + if read.is_ok() { numbers.len() } else { 0 };
+            let numbers = read.map(|_| {
+                numbers.sort_by(f64::total_cmp);
+                numbers.into()
+            });
+            // Formulas in the range can have filled the room there was before.
+            if !self.room_for(entries) {
+                if kept {
+                    self.keep_reader();
+                }
+                return Some(numbers);
+            }
+            self.lookup_entries += entries;
+            self.ranges.sorted.insert(range, Sorted { numbers, kept });
         }
         let Sorted { numbers, kept } = &self.ranges.sorted[&range];
         let (numbers, kept) = (numbers.clone(), *kept);
@@ -217,16 +247,20 @@ impl Workbook<'_> {
                 return None;
             }
             steps.kept = kept;
-            self.lookup_entries += 1 + steps.cells.len() + steps.records.len();
+            let entries = 1 + steps.cells.len() + steps.records.len();
+            if !self.room_for(entries) {
+                if kept {
+                    self.keep_reader();
+                }
+                return Some(steps.find(key, up));
+            }
+            self.lookup_entries += entries;
             self.ranges.steps.insert(line, steps);
         }
         if self.ranges.steps[&line].kept {
             self.keep_reader();
         }
-        let steps = &self.ranges.steps[&line];
-        let past = steps.records.partition_point(|(_, v)| !crate::eval::passes(v, key, up));
-        let end = steps.records.get(past).map_or(steps.cells.len(), |r| r.0);
-        Some(end.checked_sub(1).map(|i| steps.cells[i] as usize))
+        Some(self.ranges.steps[&line].find(key, up))
     }
 }
 

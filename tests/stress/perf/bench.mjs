@@ -1499,10 +1499,15 @@ try {
       const e = window.__sheets
       const times = []
       const check = (amount) => {
-        // The last running total, and the edited row's rank, times so far and band.
-        const got = [[1000, 1], [1, 3], [1, 4], [1, 5]].map(([row, col]) => JSON.parse(e.doc.cell(0, row, col)).display).join()
-        const want = [125499 + amount, 4 * (250 - amount) + 1, 1, Math.floor(amount / 5) + 1].join()
-        if (got !== want) throw Error(`Stale totals: ${got}, not ${want}`)
+        const shown = (row, col) => JSON.parse(e.doc.cell(0, row, col)).display
+        // The row that starts out with an amount, which counts twice there once it's typed above.
+        const first = (amount) => 1 + (amount - 1) * 223 % 250
+        const total = 125499 + amount
+        // The last running total, the edited row's rank and band, and the times so far of this amount and the next.
+        const got = [shown(1000, 1), shown(1, 3), shown(1, 5), shown(first(amount), 4), shown(first(amount + 1), 4)].join()
+        const want = [total, 4 * (250 - amount) + 1, Math.floor(amount / 5) + 1, 2, 1].join()
+        const share = Number(shown(1, 2)) * total / amount
+        if (got !== want || Math.abs(share - 1) > 1e-4) throw Error(`Stale totals: ${got}, not ${want}, or share: ${shown(1, 2)}`)
       }
       for (let amount = 2; amount <= 6; amount++) {
         const t = performance.now()

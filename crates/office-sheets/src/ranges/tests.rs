@@ -11,8 +11,8 @@ use office_engine::collab::{TestNet, TestRoom};
 use crate::view::{SheetsView, SortKey};
 use crate::DefinedName;
 
-/// splitmix64
-struct Dice(u64);
+/// splitmix64, and whether formulas may use a function Writan doesn't have.
+struct Dice(u64, bool);
 
 impl Dice {
     fn below(&mut self, n: u32) -> u32 {
@@ -29,6 +29,14 @@ impl Dice {
 
     fn pick<'a>(&mut self, from: &[&'a str]) -> &'a str {
         from[self.below(from.len() as u32) as usize]
+    }
+
+    fn formula(&self, text: String) -> String {
+        if self.1 {
+            text
+        } else {
+            text.replace("WEIRD(", "ABS(")
+        }
     }
 
     fn number(&mut self) -> f64 {
@@ -172,7 +180,7 @@ fn small_formula(d: &mut Dice, row: u32, last: u32) -> String {
     let c = d.pick(&["A", "B", "C", "D"]);
     // Usually from above, so that few of them go round in a circle.
     let r = if d.one_in(20) { 2 + d.below(last - 1) } else { 1 + d.below(row) };
-    match d.below(9) {
+    let text = match d.below(9) {
         0..=2 => format!("{c}{r}*0.1"),
         3 => format!("{c}{r}+B{row}"),
         4 => format!("IF(B{r}>2,\"\",{c}{r})"),
@@ -180,7 +188,8 @@ fn small_formula(d: &mut Dice, row: u32, last: u32) -> String {
         6 => format!("WEIRD({c}{r})"),
         7 => "NOW()/7".into(),
         _ => format!("Other!A{r}"),
-    }
+    };
+    d.formula(text)
 }
 
 fn workbook(d: &mut Dice, rows: std::ops::Range<u32>) -> (Document, u32) {
@@ -228,7 +237,7 @@ fn workbook(d: &mut Dice, rows: std::ops::Range<u32>) -> (Document, u32) {
         for row in 2..=last {
             let cell = sheets[0].cell_mut(CellRef::new(row - 1, col));
             cell.value = if d.one_in(4) { Value::Empty } else { d.value() };
-            cell.formula = Some(Box::new(list_formula(function, shape, col, row, last)));
+            cell.formula = Some(Box::new(d.formula(list_formula(function, shape, col, row, last))));
         }
     }
     if chains || d.one_in(3) {
@@ -251,7 +260,7 @@ fn workbook(d: &mut Dice, rows: std::ops::Range<u32>) -> (Document, u32) {
             }
         }
     }
-    if d.one_in(4) {
+    if d.one_in(4) && d.1 {
         // An array formula that fills five cells of a column the others read.
         let (col, row) = (d.below(DATA), 2 + d.below(last - 6));
         let c = LETTERS[col as usize] as char;
@@ -265,7 +274,8 @@ fn workbook(d: &mut Dice, rows: std::ops::Range<u32>) -> (Document, u32) {
             sheets[0].cell_mut(CellRef::new(r - 1, col)).formula = None;
         }
         let cell = sheets[0].cell_mut(CellRef::new(row - 1, col));
-        cell.formula = Some(Box::new(d.pick(&["Other!A2:A6*2", "Other!A2:A4", "WEIRD(Other!A2:A6)"]).into()));
+        let text = d.pick(&["Other!A2:A6*2", "Other!A2:A4", "WEIRD(Other!A2:A6)"]).into();
+        cell.formula = Some(Box::new(d.formula(text)));
         cell.origin = Origin::new(origin);
     }
     (doc, last)
@@ -291,7 +301,8 @@ fn edit(d: &mut Dice, v: &mut SheetsView, last: u32) -> String {
         }
         7 => {
             let shape = shape(d, col);
-            let text = format!("={}", list_formula(d.pick(FUNCTIONS), shape, col, row.max(2), last));
+            let text = list_formula(d.pick(FUNCTIONS), shape, col, row.max(2), last);
+            let text = format!("={}", d.formula(text));
             v.set_input(0, at, &text);
             format!("type {text} in {at}")
         }
@@ -343,7 +354,7 @@ fn state(v: &SheetsView) -> Vec<String> {
 type Steps = Vec<(String, Vec<String>)>;
 
 fn play(seed: u64, rows: std::ops::Range<u32>) -> Steps {
-    let mut d = Dice(seed);
+    let mut d = Dice(seed, true);
     let (doc, last) = workbook(&mut d, rows);
     let mut v = SheetsView::from_document_with_now(doc.clone(), Kind::Sheets, Some(46000.5));
     let mut steps = vec![("open".to_string(), state(&v))];
@@ -359,7 +370,7 @@ fn play(seed: u64, rows: std::ops::Range<u32>) -> Steps {
 
 /// Two copies, edited in turn, and what each comes to.
 fn share(seed: u64) -> Steps {
-    let mut d = Dice(seed);
+    let mut d = Dice(seed, true);
     let (doc, last) = workbook(&mut d, 8..30);
     let open = || SheetsView::from_document_with_now(doc.clone(), Kind::Sheets, Some(46000.5));
     let mut room = TestRoom::from_views(vec![open(), open()]);
@@ -374,8 +385,11 @@ fn share(seed: u64) -> Steps {
 
 fn same_as_plain(what: &str, seed: u64, play: impl Fn() -> Steps) {
     super::PLAIN.set(true);
+    super::LIMIT.set(crate::MAX_LOOKUP_ENTRIES);
     let plain = play();
     super::PLAIN.set(false);
+    // A pass that goes over the limit panics.
+    super::LIMIT.set([crate::MAX_LOOKUP_ENTRIES, crate::MAX_LOOKUP_ENTRIES, 150, 40][seed as usize / 3 % 4]);
     for (i, ((step, got), (plain_step, want))) in play().iter().zip(&plain).enumerate() {
         assert_eq!(step, plain_step, "{what} {seed}, step {i}");
         if got != want {
@@ -394,11 +408,155 @@ fn remembered_ranges_give_the_same_bits() {
     }
 }
 
+/// What an edit works out again is what working everything out gives. Leaves out what keeps results
+/// from before (functions Writan doesn't have, iteration), array formulas an edit types over, and
+/// workbooks with circular references, whose list depends on where the search starts.
+#[test]
+fn edits_leave_nothing_stale() {
+    for seed in TestNet::rounds(150) {
+        let mut d = Dice(u64::from(seed), false);
+        let (mut doc, last) = workbook(&mut d, 8..40);
+        crate::excel_mut(&mut doc).iterate = false;
+        // Whole columns run to the last used row, which no edit but moving rows changes then.
+        let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
+        sheets.iter_mut().for_each(|s| s.set(CellRef::new(last + 20, 30), Value::Number(1.0)));
+        crate::recalculate(&mut doc, Some(46000.5));
+        let mut v = SheetsView::from_document_with_now(doc, Kind::Sheets, Some(46000.5));
+        for step in 0..8 {
+            let what = edit(&mut d, &mut v, last);
+            let mut whole = v.doc().clone();
+            let found = crate::recalculate_with_report(&mut whole, Some(46000.5));
+            assert_eq!(v.circular().is_empty(), found.circular.is_empty(), "workbook {seed}, step {step}, {what}");
+            if !found.circular.is_empty() {
+                break;
+            }
+            let Body::Workbook { sheets } = &whole.body else { unreachable!() };
+            for (s, sheet) in sheets.iter().enumerate() {
+                for row in &sheet.rows {
+                    for c in &row.cells {
+                        let at = CellRef::new(row.index, c.col);
+                        assert_eq!(v.sheets()[s].value(at), &c.value, "workbook {seed}, step {step}, {what}: {s} {at} {:?}", c.formula);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Worked out by hand, for the code that reading a range and remembering it share.
+#[test]
+fn totals_and_counts_of_every_kind_of_cell() {
+    let mut doc = Document::new(Kind::Sheets);
+    let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
+    // A8 is an empty text, A9 formatted but empty, and A10 isn't there.
+    let cells = [
+        Value::Number(4.0),
+        Value::Text("apple".into()),
+        Value::Number(-2.0),
+        Value::Bool(true),
+        Value::Text("3".into()),
+        Value::Number(7.0),
+        Value::Number(-0.5),
+        Value::Text("".into()),
+        Value::Empty,
+    ];
+    for (row, value) in cells.into_iter().enumerate() {
+        sheets[0].cell_mut(CellRef::new(row as u32, 0)).value = value;
+    }
+    let want = [
+        ("SUM", 8.5),
+        ("AVERAGE", 2.125),
+        ("MIN", -2.0),
+        ("MAX", 7.0),
+        ("COUNT", 4.0),
+        ("COUNTA", 8.0),
+        ("COUNTBLANK", 3.0),
+        ("VAR.P", 12.796875),
+        ("MEDIAN", 1.75),
+    ];
+    // Read by the first rows' formulas and remembered for the rest.
+    for row in 0..4 {
+        for (i, (function, _)) in want.iter().enumerate() {
+            sheets[0].cell_mut(CellRef::new(row, 2 + i as u32)).formula = Some(Box::new(format!("{function}(A$1:A$10)")));
+        }
+    }
+    crate::recalculate(&mut doc, None);
+    let Body::Workbook { sheets } = &doc.body else { unreachable!() };
+    for row in 0..4 {
+        for (i, (function, value)) in want.iter().enumerate() {
+            assert_eq!(sheets[0].value(CellRef::new(row, 2 + i as u32)), &Value::Number(*value), "{function} in row {row}");
+        }
+    }
+}
+
 #[test]
 fn remembered_ranges_give_shared_copies_the_same_bits() {
     for seed in TestNet::rounds(50) {
         same_as_plain("shared workbook", u64::from(seed), || share(u64::from(seed)));
     }
+}
+
+/// Formulas in a range can use up the room there was before it was read. The range is remembered
+/// only the second time it's asked for, when its formulas are usually done, so the first time ends
+/// early here: B1 waits for a chain too long to follow at once.
+#[test]
+fn a_range_whose_formulas_fill_the_room_stays_under_the_limit() {
+    for (formula, value) in [("LARGE(B1:B4,1)", 249.0), ("MATCH(300,B1:B4,1)", 4.0)] {
+        super::LIMIT.set(25);
+        let mut doc = Document::new(Kind::Sheets);
+        let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
+        let mut set = |at: String, formula: String| {
+            sheets[0].cell_mut(CellRef::parse(&at).unwrap()).formula = Some(Box::new(formula));
+        };
+        set("A1".into(), formula.into());
+        set("B1".into(), "E1".into());
+        set("B2".into(), "LARGE(C1:C20,1)+LARGE(C1:C20,2)".into());
+        set("B3".into(), "3".into());
+        set("B4".into(), "4".into());
+        (1..250).for_each(|row| set(format!("E{row}"), format!("E{}+1", row + 1)));
+        (0..20).for_each(|row| sheets[0].set(CellRef::new(row, 2), Value::Number(f64::from(row))));
+        // Going over the limit panics.
+        crate::recalculate(&mut doc, None);
+        let Body::Workbook { sheets } = &doc.body else { unreachable!() };
+        assert_eq!(sheets[0].value(CellRef::new(0, 0)), &Value::Number(value), "{formula}");
+    }
+}
+
+/// A range over two chains too long to follow at once is cut short twice, the second time while it
+/// would be remembered. What it came to then must not be.
+#[test]
+fn a_range_cut_short_is_not_remembered() {
+    for (formula, value) in [("SUM(B1:D1)", 448.0), ("LARGE(B1:D1,2)", 199.0), ("MATCH(300,B1:D1,1)", 2.0), ("COUNTIF(B1:D1,199)", 1.0)] {
+        let mut doc = Document::new(Kind::Sheets);
+        let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
+        let mut set = |at: String, formula: String| {
+            sheets[0].cell_mut(CellRef::parse(&at).unwrap()).formula = Some(Box::new(formula));
+        };
+        set("A1".into(), formula.into());
+        for (cell, chain, len) in [("B1", "F", 200), ("C1", "G", 250)] {
+            set(cell.into(), format!("{chain}1"));
+            (1..len).for_each(|row| set(format!("{chain}{row}"), format!("{chain}{}+1", row + 1)));
+        }
+        crate::recalculate(&mut doc, None);
+        let Body::Workbook { sheets } = &doc.body else { unreachable!() };
+        assert_eq!(sheets[0].value(CellRef::new(0, 0)), &Value::Number(value), "{formula}");
+    }
+}
+
+/// A lookup keeps its stored result when a cell it reads does, also when there's no room to keep
+/// its index: it has to say so itself, as no later formula will.
+#[test]
+fn a_lookup_without_room_for_its_index_keeps_its_stored_result() {
+    super::LIMIT.set(0);
+    let mut doc = Document::new(Kind::Sheets);
+    let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
+    for (row, formula) in ["WEIRD(1)", "MATCH(5,A1:A1,0)", "VLOOKUP(5,A1:B1,1,FALSE)"].into_iter().enumerate() {
+        let cell = sheets[0].cell_mut(CellRef::new(row as u32, if row == 0 { 0 } else { 2 }));
+        cell.value = Value::Number(7.0);
+        cell.formula = Some(Box::new(formula.into()));
+    }
+    let found = crate::recalculate_with_report(&mut doc, None);
+    assert_eq!(found.kept.len(), 3);
 }
 
 /// A formula that kept its stored result because of an unknown function is worked out once that
