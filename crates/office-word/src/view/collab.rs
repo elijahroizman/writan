@@ -1305,6 +1305,7 @@ mod tests {
     use super::*;
     use crate::Words;
     use collab::TestNet;
+    use office_engine::testing::each_case;
 
     fn bytes(paras: &[&str]) -> Vec<u8> {
         let mut doc = Document::new(Kind::Word);
@@ -1875,12 +1876,12 @@ mod tests {
     /// every copy agrees.
     #[test]
     fn random_typing_across_an_undo_stays() {
-        let mut seed = 23u32;
-        let mut random = |n: u32| {
-            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
-            (seed >> 16) % n
-        };
-        for round in 0..rounds() {
+        each_case(0..rounds(), |round| {
+            let mut seed = (round + 1).wrapping_mul(0x9e37_79b9);
+            let mut random = |n: u32| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                (seed >> 16) % n
+            };
             let mut room = Room::new(&["alpha", "beta", "gamma"], 3);
             room.views[0].collab_watch("c1");
             let mut typed = Vec::new();
@@ -1916,7 +1917,7 @@ mod tests {
                 let lost = room.views[who].collab_lost().to_string();
                 assert!(there.contains(&word) || lost.contains(&word), "round {round}: {word} is gone\n{there}\n{lost}");
             }
-        }
+        });
     }
 
     /// How many random rounds to go through: more with `ROUNDS`, to look for rare cases.
@@ -1928,12 +1929,12 @@ mod tests {
     /// typed, and undoing that brings everything back.
     #[test]
     fn random_changes_keep_the_persons() {
-        let mut seed = 11u32;
-        let mut random = |n: u32| {
-            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
-            (seed >> 16) % n
-        };
-        for round in 0..rounds() * 2 {
+        each_case(0..rounds() * 2, |round| {
+            let mut seed = (round + 1).wrapping_mul(0x9e37_79b9);
+            let mut random = |n: u32| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                (seed >> 16) % n
+            };
             let mut room = with_agent(&["alpha beta gamma", "delta epsilon", "zeta eta theta iota"]);
             for step in 0..14 {
                 let who = random(2) as usize;
@@ -1987,7 +1988,7 @@ mod tests {
                 room.sync();
                 assert_eq!(room.agree(), before, "round {round}");
             }
-        }
+        });
     }
 
     #[test]
@@ -2063,7 +2064,7 @@ mod tests {
     /// undo, in the same few paragraphs: they always end up the same, markup and all.
     #[test]
     fn random_edits_on_slow_connections_converge() {
-        for round in TestNet::rounds(400) {
+        each_case(TestNet::rounds(400), |round| {
             let mut seed = (u64::from(round) + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
             let mut next = |n: u64| {
                 seed ^= seed << 13;
@@ -2123,7 +2124,7 @@ mod tests {
                 assert_eq!(whole(v), whole(&room.views[0]), "round {round}");
             }
             assert!(room.views.iter().all(|v| !v.collab_pending()), "round {round}");
-        }
+        });
     }
 
     fn select(v: &mut WordView, from: (u32, u32), to: (u32, u32)) {
@@ -2281,7 +2282,7 @@ mod tests {
     /// deletes, also among those added since, and whether or not the deletion has been sent by then.
     #[test]
     fn random_undo_of_deleted_paragraphs_keeps_their_order() {
-        for round in 0..u64::from(rounds()) * 10 {
+        each_case(0..u64::from(rounds()) * 10, |round| {
             let mut seed = (round + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
             let mut next = |n: u64| {
                 seed ^= seed << 13;
@@ -2335,7 +2336,7 @@ mod tests {
             while room.views[1].redo() {}
             room.sync();
             assert_eq!(room.agree().concat(), before, "round {round}: {said}{after}");
-        }
+        });
     }
 
     /// Whatever two people do at once, undoing everything one of them did leaves every word the
@@ -2343,7 +2344,7 @@ mod tests {
     #[test]
     fn random_undo_leaves_what_others_typed() {
         let first = std::env::var("FIRST").ok().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
-        for round in first..first + u64::from(rounds()) {
+        each_case(first..first + u64::from(rounds()), |round| {
             let mut seed = (round + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
             let mut next = |n: u64| {
                 seed ^= seed << 13;
@@ -2458,7 +2459,7 @@ mod tests {
             for w in words(&before, "w0-") {
                 assert!(again.matches(&w).count() == before.matches(&w).count(), "round {round}: {w}\n{after}\n--\n{again}");
             }
-        }
+        });
     }
 
     #[test]

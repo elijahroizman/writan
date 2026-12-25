@@ -134,14 +134,22 @@ fn a_table_is_a_table() {
 /// A damaged or hostile file is read as far as it can be: never a panic, and never without end.
 #[test]
 fn damaged_files_do_not_panic() {
-    for file in [LEGACY, DESIGN] {
-        for (i, at) in (0..file.len()).step_by(61).enumerate() {
-            let mut bytes = file.to_vec();
-            bytes[at] = [0xFF, 0, file[at] ^ 0x10][i % 3];
-            let _ = convert_ppt_bytes(bytes);
+    // Each core takes every so many of them.
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    std::thread::scope(|s| {
+        for thread in 0..threads {
+            s.spawn(move || {
+                for file in [LEGACY, DESIGN] {
+                    for (i, at) in (0..file.len()).step_by(61).enumerate().skip(thread).step_by(threads) {
+                        let mut bytes = file.to_vec();
+                        bytes[at] = [0xFF, 0, file[at] ^ 0x10][i % 3];
+                        let _ = convert_ppt_bytes(bytes);
+                    }
+                    for len in (0..file.len()).step_by(997).skip(thread).step_by(threads) {
+                        let _ = convert_ppt_bytes(file[..len].to_vec());
+                    }
+                }
+            });
         }
-        for len in (0..file.len()).step_by(997) {
-            let _ = convert_ppt_bytes(file[..len].to_vec());
-        }
-    }
+    });
 }
