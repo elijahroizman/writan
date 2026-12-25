@@ -351,7 +351,70 @@ fn lower_with_map(text: &str) -> (String, Vec<Option<usize>>) {
 /// Whether `text` contains a case-insensitive occurrence of `query` on whole character boundaries,
 /// using the same matcher as [`replace_ci`] (including folding Greek final sigma `ς` with `σ`).
 pub fn contains_ci(text: &str, query: &str) -> bool {
-    !find_ci(text, query).is_empty()
+    Needle::new(query).is_in(text)
+}
+
+/// A query made ready to look for in many texts, as [`contains_ci`] does in one.
+#[derive(Clone, Debug, Default)]
+pub struct Needle {
+    folded: String,
+    ascii: bool,
+}
+
+impl Needle {
+    pub fn new(query: &str) -> Needle {
+        let folded: String = query.chars().flat_map(fold_char).collect();
+        Needle { ascii: folded.is_ascii(), folded }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.folded.is_empty()
+    }
+
+    /// Whether `text` has it, on whole characters of `text`. An empty one is in nothing.
+    pub fn is_in(&self, text: &str) -> bool {
+        let Some((&first, more)) = self.folded.as_bytes().split_first() else { return false };
+        if self.ascii {
+            // An ASCII letter is one byte, whatever its case, and no part of another character. Other
+            // characters can fold to one too (`\u{212A}`, the Kelvin sign), so those are looked at after.
+            let upper = first.to_ascii_uppercase();
+            let bytes = text.as_bytes();
+            let last = (bytes.len() + 1).saturating_sub(self.folded.len());
+            let is_at = |i: usize| bytes[i + 1..].iter().zip(more).all(|(t, q)| t.to_ascii_lowercase() == *q);
+            if bytes[..last].iter().enumerate().any(|(i, b)| (*b == first || *b == upper) && is_at(i)) {
+                return true;
+            }
+        }
+        !text.is_ascii() && text.char_indices().any(|(i, _)| self.starts(&text[i..]))
+    }
+
+    /// Whether whole characters at the start of `text` fold to it.
+    fn starts(&self, text: &str) -> bool {
+        let mut rest = self.folded.chars();
+        for c in text.chars() {
+            if rest.as_str().is_empty() {
+                return true;
+            }
+            for f in fold_char(c) {
+                if rest.next() != Some(f) {
+                    return false;
+                }
+            }
+        }
+        rest.as_str().is_empty()
+    }
+
+    /// Whether every text that has this one has `shorter` too, so looking through those with
+    /// `shorter` is enough. Being part of this one isn't quite: `İ` folds to an `i` and a dot above,
+    /// so it has `i̇` but, on whole characters, no `i`. A dot that could belong to the letter
+    /// before it leaves that open.
+    pub fn narrows(&self, shorter: &Needle) -> bool {
+        const SECOND_HALF: char = '\u{307}';
+        !shorter.is_empty()
+            && self.folded.match_indices(&shorter.folded).any(|(at, _)| {
+                !shorter.folded.starts_with(SECOND_HALF) && !self.folded[at + shorter.folded.len()..].starts_with(SECOND_HALF)
+            })
+    }
 }
 
 /// Every case-insensitive occurrence of `query` in `text`, overlapping ones too, as byte ranges

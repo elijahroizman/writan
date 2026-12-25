@@ -304,6 +304,9 @@ export const Grid = memo(function Grid({
   // Where everyone else is, while the workbook is shared.
   const places = usePlaces(engine)
   useEffect(() => {
+    // Find puts in what's being typed, and goes on being typed in itself.
+    const finding = document.activeElement?.closest('.find-bar')
+    if (finding && !finding.closest('[inert]')) return
     if (active && editing === null && canAutoFocusEditor()) inputRef.current?.focus({ preventScroll: true })
   }, [active, editing, engine])
 

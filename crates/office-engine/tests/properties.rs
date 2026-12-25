@@ -71,6 +71,33 @@ proptest! {
         prop_assert_eq!(text::replace_ci(&text, &query, &by), expected);
     }
 
+    #[test]
+    fn a_text_with_a_narrower_query_has_the_shorter_one(
+        around in (tricky_string(3), tricky_string(3)),
+        parts in (tricky_string(3), tricky_string(3), tricky_string(3)),
+    ) {
+        let shorter = text::Needle::new(&parts.1);
+        let longer = format!("{}{}{}", parts.0, parts.1, parts.2);
+        let needle = text::Needle::new(&longer);
+        if needle.narrows(&shorter) {
+            // Composed and not: `İ` and its lowercase fold the same.
+            for longer in [longer.clone(), longer.replace("i\u{307}", "İ"), longer.to_uppercase()] {
+                let text = format!("{}{longer}{}", around.0, around.1);
+                prop_assert!(!needle.is_in(&text) || shorter.is_in(&text), "{text:?} has {longer:?} and not {:?}", parts.1);
+            }
+        }
+    }
+}
+
+/// [`text::Needle::narrows`] counts on it.
+#[test]
+fn only_a_dotted_capital_i_is_two_characters_in_lowercase() {
+    let longer: Vec<char> = (char::MIN..=char::MAX).filter(|c| c.to_lowercase().count() > 1).collect();
+    assert_eq!(longer, ['İ']);
+    assert_eq!('İ'.to_lowercase().collect::<String>(), "i\u{307}");
+    let typed = |longer: &str, shorter: &str| text::Needle::new(longer).narrows(&text::Needle::new(shorter));
+    assert!(typed("12", "1") && typed("Total", "tot") && typed("οδός", "ΟΔ") && typed("same", "same"));
+    assert!(!typed("i\u{307}", "i") && !typed("İ", "i") && !typed("1", "12") && !typed("1", ""));
 }
 
 // ---- history ----

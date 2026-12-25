@@ -140,6 +140,228 @@ pub fn format(value: &Value, code: &str, system: DateSystem) -> Formatted {
     }
 }
 
+/// A format to show many values with, as [`format`] shows one, without a new string for those
+/// that need none.
+pub struct Reader<'a> {
+    code: &'a str,
+    system: DateSystem,
+    general: bool,
+    /// Whether text shows as it is.
+    text: bool,
+    /// The sections for a number over, under and at zero, when they're simple.
+    fixed: [Option<Fixed>; 3],
+    /// Whether a negative number gets a minus: a section of its own shows it without one.
+    signed: bool,
+}
+
+/// A section that shows a number's digits with a set number of decimals: `0.00`, `#,##0`, `0%`,
+/// `"$"#,##0.00`.
+#[derive(Clone)]
+struct Fixed {
+    before: String,
+    /// The fewest digits before the point.
+    whole: usize,
+    grouped: bool,
+    point: bool,
+    decimals: usize,
+    after: String,
+    /// What the number is multiplied by, for each `%`.
+    percents: usize,
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(code: &'a str, system: DateSystem) -> Reader<'a> {
+        let general = code.is_empty() || code.eq_ignore_ascii_case("General");
+        let parsed = cached_sections(code);
+        let sections = &parsed.sections;
+        let simple = !general && !sections.iter().flatten().any(|t| matches!(t, Token::Condition(_)));
+        let fixed = |i: usize| sections.get(i).filter(|_| simple).and_then(|s| Fixed::read(s));
+        // As `number_section` picks them.
+        let fixed = match sections.len() {
+            1 => [fixed(0), fixed(0), fixed(0)],
+            2 => [fixed(0), fixed(1), fixed(0)],
+            _ => [fixed(0), fixed(1), fixed(2)],
+        };
+        Reader { code, system, general, text: sections.len() < 4 && !parsed.single_has_at, fixed, signed: sections.len() == 1 }
+    }
+
+    /// The digits of a number General shows as it is, and how many of them are decimals: a whole one
+    /// of up to eleven digits, or one with few enough decimals that [`general`] rounds none away.
+    fn short(&self, n: f64) -> Option<(u64, u32)> {
+        let n = n.abs();
+        if !self.general || n >= 1e11 {
+            return None;
+        }
+        if n.trunc() == n {
+            return Some((n as u64, 0));
+        }
+        // The number nearest to those digits is the one they were typed as.
+        let typed = |factor: f64| {
+            let digits = (n * factor + 0.5) as u64;
+            (digits as f64 / factor == n).then_some(digits)
+        };
+        match n {
+            1e-3..1e7 => {
+                let two = typed(1e2).map(|digits| (digits, 2));
+                two.or_else(|| typed(1e6).filter(|_| n < 1e3).map(|digits| (digits, 6)))
+            }
+            _ => None,
+        }
+    }
+
+    fn fixed(&self, n: f64) -> Option<&Fixed> {
+        self.fixed[if n > 0.0 { 0 } else { 1 + usize::from(n == 0.0) }].as_ref()
+    }
+
+    /// The text [`format`] gives, when that takes hardly any work: `value`'s own, or put in `out`.
+    pub fn quick<'b>(&self, value: &'b Value, out: &'b mut String) -> Option<&'b str> {
+        out.clear();
+        match value {
+            Value::Empty => {}
+            Value::Text(t) if self.text => return Some(t),
+            Value::Rich(runs) if self.text => out.extend(runs.iter().map(|r| r.text.as_str())),
+            Value::Error(e) => return Some(e),
+            Value::Bool(b) => return Some(if *b { "TRUE" } else { "FALSE" }),
+            Value::Number(n) => {
+                if let Some((digits, decimals)) = self.short(*n) {
+                    push_short(digits, decimals, *n < 0.0, out);
+                } else if !self.fixed(*n).is_some_and(|f| f.show(*n, self.signed, out)) {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        Some(out)
+    }
+
+    /// The text [`format`] gives.
+    pub fn show(&self, value: &Value) -> String {
+        format(value, self.code, self.system).text
+    }
+}
+
+impl Fixed {
+    /// `None` for a section with more to it, which [`render_number`] shows.
+    fn read(tokens: &[Token]) -> Option<Fixed> {
+        let mut f = Fixed { before: String::new(), whole: 0, grouped: false, point: false, decimals: 0, after: String::new(), percents: 0 };
+        let first = tokens.iter().position(|t| matches!(t, Token::Digit(_)))?;
+        let digits = tokens[first..].iter().take_while(|t| matches!(t, Token::Digit(_) | Token::Comma)).count();
+        for (i, t) in tokens[first..first + digits].iter().enumerate() {
+            match t {
+                Token::Digit('#') if f.whole == 0 => {}
+                Token::Digit('0') => f.whole += 1,
+                Token::Comma if i + 1 < digits && !matches!(tokens[first + i + 1], Token::Comma) => f.grouped = true,
+                _ => return None,
+            }
+        }
+        let mut rest = first + digits;
+        if matches!(tokens.get(rest), Some(Token::Point)) {
+            f.point = true;
+            f.decimals = tokens[rest + 1..].iter().take_while(|t| matches!(t, Token::Digit('0'))).count();
+            rest += 1 + f.decimals;
+        }
+        for (part, tokens) in [(&mut f.before, &tokens[..first]), (&mut f.after, &tokens[rest..])] {
+            for t in tokens {
+                match t {
+                    // Grouping would take a digit in the text for the number's.
+                    Token::Literal(l) if !l.contains(|c: char| c.is_ascii_digit()) => part.push_str(l),
+                    Token::Percent => {
+                        part.push('%');
+                        f.percents += 1;
+                    }
+                    // Not in the text (`Formatted::with_fill`).
+                    Token::Color(_) | Token::Fill(_) => {}
+                    _ => return None,
+                }
+            }
+        }
+        (f.whole <= 20 && f.decimals <= 15).then_some(f)
+    }
+
+    /// Whether it could show `n`: one with too many digits to count exactly, it can't.
+    fn show(&self, n: f64, signed: bool, out: &mut String) -> bool {
+        let value = (0..self.percents).fold(n.abs(), |v, _| v * 100.0);
+        let factor = 10u64.pow(self.decimals as u32);
+        let scaled = value * factor as f64;
+        if scaled.is_nan() || scaled >= (1u64 << 50) as f64 {
+            return false;
+        }
+        // As `round_decimal`, whose result has exactly these digits.
+        let scaled = scaled + scaled * f64::EPSILON;
+        let below = scaled as u64;
+        let digits = below + u64::from(scaled - below as f64 >= 0.5);
+        // A value that rounds to zero shows no sign.
+        if signed && n < 0.0 && digits > 0 {
+            out.push('-');
+        }
+        out.push_str(&self.before);
+        if self.decimals == 0 {
+            push_digits(digits, self.whole, self.grouped, out);
+        } else {
+            push_digits(digits / factor, self.whole, self.grouped, out);
+        }
+        if self.point {
+            out.push('.');
+        }
+        if self.decimals > 0 {
+            push_digits(digits % factor, self.decimals, false, out);
+        }
+        out.push_str(&self.after);
+        true
+    }
+}
+
+/// `digits`, the last `decimals` of them after the point, without zeros at the end.
+fn push_short(mut digits: u64, mut decimals: u32, negative: bool, out: &mut String) {
+    let mut buf = [0u8; 32];
+    let mut at = buf.len();
+    let mut put = |b: u8| {
+        at -= 1;
+        buf[at] = b;
+    };
+    while decimals > 0 && digits.is_multiple_of(10) {
+        digits /= 10;
+        decimals -= 1;
+    }
+    for _ in 0..decimals {
+        put(b'0' + (digits % 10) as u8);
+        digits /= 10;
+    }
+    if decimals > 0 {
+        put(b'.');
+    }
+    loop {
+        put(b'0' + (digits % 10) as u8);
+        digits /= 10;
+        if digits == 0 {
+            break;
+        }
+    }
+    if negative {
+        put(b'-');
+    }
+    out.push_str(std::str::from_utf8(&buf[at..]).expect("digits are ASCII"));
+}
+
+/// `n` in at least `least` digits, up to 20 (a 0 has none when that's 0), with a comma between
+/// thousands if `grouped`.
+fn push_digits(mut n: u64, least: usize, grouped: bool, out: &mut String) {
+    let mut buf = [0u8; 32];
+    let mut at = buf.len();
+    let mut count = 0;
+    while n > 0 || count < least {
+        if grouped && count > 0 && count.is_multiple_of(3) {
+            at -= 1;
+            buf[at] = b',';
+        }
+        at -= 1;
+        buf[at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        count += 1;
+    }
+    out.push_str(std::str::from_utf8(&buf[at..]).expect("digits are ASCII"));
+}
+
 /// Whether a format shows numbers as dates or times.
 pub fn is_date_format(code: &str) -> bool {
     cached_sections(code).sections.first().is_some_and(|s| s.iter().any(|t| matches!(t, Token::Date(_) | Token::Elapsed(..))))

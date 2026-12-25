@@ -1706,25 +1706,6 @@ impl SheetsView {
 
     // ---- find and replace ----
 
-    /// Cells showing `query` (any case), in reading order, on every sheet: (sheet, cell).
-    pub fn find(&self, query: &str) -> Vec<(usize, CellRef)> {
-        let mut out = Vec::new();
-        if query.is_empty() {
-            return out;
-        }
-        for (si, s) in self.sheets().iter().enumerate() {
-            for r in &s.rows {
-                for c in &r.cells {
-                    let at = CellRef::new(r.index, c.col);
-                    if office_engine::text::contains_ci(&crate::display(&self.doc, si, at), query) {
-                        out.push((si, at));
-                    }
-                }
-            }
-        }
-        out
-    }
-
     /// Replaces `query` (any case) with `by` in the given cells' values (not formulas).
     /// Returns how many cells were actually changed.
     pub fn replace(&mut self, matches: &[(usize, CellRef)], query: &str, by: &str) -> usize {
