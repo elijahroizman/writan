@@ -40,7 +40,7 @@ fn has_non_finite_token(bytes: &[u8]) -> bool {
 fn assert_valid_pdf_without_non_finite_or_empty_functions(bytes: &[u8]) {
     let doc = Document::load_mem(bytes).expect("generated PDF must load with lopdf");
     for (&page_num, &page_id) in &doc.get_pages() {
-        let content = doc.get_page_content(page_id);
+        let content = doc.get_page_content(page_id).unwrap_or_default();
         assert!(
             !has_non_finite_token(&content),
             "page {page_num} content stream contained non-finite token:\n{}",

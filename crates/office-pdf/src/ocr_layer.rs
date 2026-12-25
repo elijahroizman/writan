@@ -10,8 +10,17 @@ use crate::model::{OcrPageLayer, PdfInspection};
 use crate::svg_path::Matrix;
 
 fn load_pdf(pdf_bytes: &[u8], password: &str) -> Result<Document, String> {
-    let doc =
-        Document::load_mem_with_options(pdf_bytes, LoadOptions::with_password(password)).map_err(|e| format!("Could not read PDF: {e}"))?;
+    let unreadable = |e| format!("Could not read PDF: {e}");
+    let mut doc = Document::load_mem(pdf_bytes).map_err(unreadable)?;
+    // Still encrypted: it needs a password to be read.
+    if doc.is_encrypted() {
+        let revision = doc.get_encrypted().and_then(|dict| dict.get(b"R")).and_then(Object::as_i64).map_err(unreadable)?;
+        // Before AES-256, lopdf 0.43 takes the owner's password but gets the wrong key from it.
+        if revision < 5 && doc.authenticate_user_password(password).is_err() {
+            return Err("Text can only be added to this PDF when it’s opened with the password for reading it, not the owner’s.".into());
+        }
+        doc = Document::load_mem_with_options(pdf_bytes, LoadOptions::with_password(password)).map_err(unreadable)?;
+    }
     if doc.is_encrypted() {
         return Err("Could not decrypt PDF".into());
     }
@@ -146,7 +155,7 @@ fn page_box(doc: &Document, value: &Object) -> Result<[f64; 4], String> {
         let (_, value) = doc.dereference(value).map_err(|e| e.to_string())?;
         *target = match value {
             Object::Integer(int) => *int as f64,
-            Object::Real(real) if real.is_finite() => *real,
+            Object::Real(real) if real.is_finite() => f64::from(*real),
             _ => return Err("Invalid PDF page box coordinate".into()),
         };
     }
@@ -560,6 +569,7 @@ pub fn inject_ocr_text_layer<K: Borrow<str> + Ord, V: AsRef<[u8]>>(
         unsigned.save_to(&mut output).map_err(|e| format!("Could not save OCR layer: {e}"))?;
         return Ok(output);
     }
+    let encryption = doc.encryption_state.clone();
     let mut updated = IncrementalDocument::create_from(pdf_bytes.to_vec(), doc);
     let refs = append_fonts(&mut updated.new_document, &fonts)?;
     let prefix = updated.new_document.add_object(Stream::new(Dictionary::new(), b"q\n".to_vec()));
@@ -578,6 +588,11 @@ pub fn inject_ocr_text_layer<K: Borrow<str> + Ord, V: AsRef<[u8]>>(
         let page = updated.new_document.get_object_mut(page_id).and_then(Object::as_dict_mut).map_err(|e| e.to_string())?;
         page.set("Resources", update.resources);
         page.set("Contents", Object::Array(update.contents));
+    }
+    if let Some(state) = encryption {
+        // lopdf 0.43 writes what it adds to an encrypted file plain. This encrypts it with the file's
+        // own key, and writes the file's /Encrypt again for the new trailer to refer to.
+        updated.new_document.encrypt(&state).map_err(|e| format!("Could not encrypt OCR layer: {e}"))?;
     }
     let mut output = Vec::new();
     updated.save_to(&mut output).map_err(|e| format!("Could not save OCR layer: {e}"))?;

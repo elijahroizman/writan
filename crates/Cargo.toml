@@ -53,7 +53,7 @@ rustybuzz = "0.20"
 ttf-parser = { version = "0.25", default-features = false, features = ["std", "opentype-layout"] }
 wuff = { version = "0.2.10", default-features = false, features = ["brotli"] }
 # 0.48 adds 290 KB to the PDF engine.
-lopdf = { version = "0.48", default-features = false }
+lopdf = { version = "0.43", default-features = false }
 # The zlib-rs backend compresses PDF streams faster than miniz_oxide, also in WebAssembly.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 png = "0.18"
