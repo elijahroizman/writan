@@ -27,6 +27,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       engine: ${{ steps.filter.outputs.engine }}
+      engine-tests: ${{ steps.engine-tests.outputs.jobs }}
       collab-wasm: ${{ steps.filter.outputs.collab-wasm }}
       app: ${{ steps.filter.outputs.app }}
       frontend: ${{ steps.filter.outputs.frontend }}
@@ -65,6 +66,8 @@ jobs:
               - 'src/editors/pptx/Inspector.tsx'
               - 'tests/stress/samples/**'
               - 'scripts/engine-samples.mjs'
+              - 'scripts/engine-tests.mjs'
+              - 'crates/.config/**'
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
             collab-wasm:
@@ -155,6 +158,19 @@ jobs:
               - 'crates/**'
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
+      # If the change can't be read, every test runs.
+      - name: Choose the engine tests
+        id: engine-tests
+        if: github.event_name != 'pull_request' || steps.filter.outputs.engine == 'true'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          jobs="$(node scripts/engine-tests.mjs)"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --name-only --no-renames -z "$BASE...HEAD" > "$RUNNER_TEMP/changed"; then
+            if chosen="$(node scripts/engine-tests.mjs --changed < "$RUNNER_TEMP/changed")"; then jobs="$chosen"; fi
+          fi
+          echo "$jobs"
+          echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
       # Read the preinstalled rustc cachekey locally (same YYYYMMDD<4-char-hash> formula as
       # dtolnay/rust-toolchain) without a network roundtrip blocking every downstream job. If the
       # runner image ever lags latest stable, engine-lookup misses and `engine-wasm` resolves
@@ -343,22 +359,15 @@ jobs:
       - run: cargo build -p office-word-wasm -p office-slides-wasm -p office-sheets-wasm -p office-convert-wasm -p office-pdf-wasm -p office-images-wasm --target wasm32-unknown-unknown
 
   engine-test:
-    # Word's tests take longer than all the others together, so they run on their own, and so do
-    # Excel's and PowerPoint's. `others` is everything not named above it, so a new crate's tests
-    # run there without being listed.
+    # The tests of the crates a pull request can affect, in up to three jobs, and all of them on
+    # main (scripts/engine-tests.mjs).
     name: Engine tests (${{ matrix.name }})
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.engine == 'true'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Word
-            packages: -p office-word -p office-word-wasm
-          - name: Excel and PowerPoint
-            packages: -p office-sheets -p office-sheets-wasm -p office-slides -p office-slides-wasm
-          - name: others
-            packages: --workspace --exclude office-word --exclude office-word-wasm --exclude office-sheets --exclude office-sheets-wasm --exclude office-slides --exclude office-slides-wasm
+        include: ${{ fromJSON(needs.changes.outputs.engine-tests) }}
     runs-on: ubuntu-24.04
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
