@@ -16,13 +16,13 @@ const watch = (caret, ms) =>
       const observer = new MutationObserver(() => {
         const now = performance.now()
         changes++
-        turns.push({ shown: el.style.opacity === '0', ms: now - last })
+        turns.push({ shown: el.style.visibility === 'hidden', ms: now - last })
         last = now
       })
       observer.observe(el, { attributes: true, attributeFilter: ['style'] })
       await new Promise((r) => setTimeout(r, ms))
       observer.disconnect()
-      return { changes, shown: getComputedStyle(el).opacity === '1', turns }
+      return { changes, shown: getComputedStyle(el).visibility === 'visible', turns }
     },
     [caret, ms],
   )
@@ -41,7 +41,7 @@ async function shownWhileTyping(name, caret) {
       const end = performance.now() + 1500
       let hidden = 0
       while (performance.now() < end) {
-        if (document.querySelector(caret)?.style.opacity === '0') hidden++
+        if (document.querySelector(caret)?.style.visibility === 'hidden') hidden++
         await new Promise((r) => setTimeout(r, 10))
       }
       return hidden
