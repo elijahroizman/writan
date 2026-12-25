@@ -73,13 +73,17 @@ function useTree(root: string, showAll: boolean) {
     const before = asked.current
     const wanted = new Map(folders.map((path) => [path, entriesOf(path, rev, showAll)]))
     asked.current = wanted
-    // Closed folders are read again when they open.
-    setReads((was) => ([...was.keys()].every((path) => wanted.has(path)) ? was : new Map([...was].filter(([path]) => wanted.has(path)))))
     for (const [path, asking] of wanted) {
       if (before.get(path) === asking) continue
       void asking.then((entries) => {
         if (asked.current.get(path) !== asking) return
-        setReads((was) => new Map(was).set(path, { entries: entries ?? was.get(path)?.entries ?? null, away: !entries }))
+        setReads((was) => {
+          const had = was.get(path)
+          if (had && had.entries === entries && !had.away) return was
+          // What was in folders closed since goes.
+          const kept = [...was].filter(([path]) => asked.current.has(path))
+          return new Map(kept).set(path, { entries: entries ?? had?.entries ?? null, away: !entries })
+        })
       })
     }
   }, [folders, rev, showAll])
