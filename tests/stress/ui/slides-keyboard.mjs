@@ -20,7 +20,6 @@ try {
   await run({ cmd: 'setActive', index: 0 })
   await canvas.focus()
 
-
   // Text being edited keeps the arrows for its caret.
   await run({ cmd: 'setActive', index: 0 })
   await run({ cmd: 'insertTextBox' })
@@ -35,14 +34,12 @@ try {
   await page.keyboard.press('Escape')
   check('after leaving the text, Right arrow turns the slide again', (await press('ArrowRight')) === 1)
 
-
   // Keys for objects.
   const count = () => page.evaluate(() => ({ slides: window.__slides.slides.length, objects: window.__slides.elements.length, types: window.__slides.elements.map((x) => x.type) }))
   await run({ cmd: 'setActive', index: 2 })
   await run({ cmd: 'insertShape', preset: 'rect' })
   await canvas.focus()
   let before = await count()
-
 
   // They leave text that's being typed alone, on the slide and in the notes.
   await run({ cmd: 'insertTextBox' })
@@ -60,9 +57,9 @@ try {
 
   // F5 types nothing, so it plays from there as in PowerPoint, with what was typed kept.
   await page.keyboard.type('Noted')
-  for (const [key, slide] of [['F5', 1], ['Shift+F5', 5], ['Alt+F5', 5]]) {
+  for (const [key, slide] of [['F5', 1], ['Shift+F5', 3], ['Alt+F5', 3]]) {
     await page.getByRole('textbox', { name: 'Speaker notes' }).focus()
-    await run({ cmd: 'setActive', index: 4 })
+    await run({ cmd: 'setActive', index: 2 })
     await page.getByRole('textbox', { name: 'Speaker notes' }).focus()
     await page.keyboard.press(key)
     await show.waitFor()
@@ -71,14 +68,14 @@ try {
     await page.keyboard.press('Escape')
     await show.waitFor({ state: 'detached' })
   }
-  check('and keeps the note', (await page.evaluate(() => window.__slides.slides[4].notes)) === 'Noted')
+  check('and keeps the note', (await page.evaluate(() => window.__slides.slides[2].notes)) === 'Noted')
   await run({ cmd: 'beginEdit', id: Number((await page.evaluate(() => window.__slides.elements.at(-1))).id), x: null, y: null })
   await canvas.focus()
   await page.keyboard.press('End')
   await page.keyboard.type(' more')
   await page.keyboard.press('F5')
   await show.waitFor()
-  check('F5 plays while text is typed on the slide, and keeps the text', (await page.evaluate(() => window.__slides.slides.length && JSON.parse(window.__slides.doc.elements(4)).at(-1).text)) === 'typed more')
+  check('F5 plays while text is typed on the slide, and keeps the text', (await page.evaluate(() => window.__slides.slides.length && JSON.parse(window.__slides.doc.elements(2)).at(-1).text)) === 'typed more')
   await page.keyboard.press('Escape')
   await show.waitFor({ state: 'detached' })
 

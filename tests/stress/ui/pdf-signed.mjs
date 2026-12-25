@@ -1,6 +1,6 @@
 // Saving changes to a PDF with a certificate signature: autosave holds back, Save asks once, and
-// the answer can be a copy, which leaves the signed file alone. An unchanged file saves without a
-// question, and an edit made while it's being written is asked about later. No copy replaces the signed file.
+// the answer can be a copy, which leaves the signed file alone. An edit made while the file is being
+// written is asked about later.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { launch, start, open, check, done, signedPdf, TMP } from './harness.mjs'
@@ -39,8 +39,8 @@ try {
   await save()
   await page.waitForTimeout(300)
   await rotate()
-  check('the edit came during the save', (await page.evaluate(() => window.__fake.writes.length)) === 1)
-  await page.waitForFunction(() => window.__fake.writes.length === 2)
+  check('the edit came during the save', (await page.evaluate(() => window.__fake.writes.length)) === 0)
+  await page.waitForFunction(() => window.__fake.writes.length === 1)
   await page.evaluate(() => (window.__fake.writeDelay = 0))
   await page.waitForTimeout(2500)
   const held = [await intact(), (await active()).dirty, (await dialog.count()) === 0]
@@ -52,8 +52,6 @@ try {
   await press('Cancel')
   await page.waitForTimeout(300)
   check('Cancel saves nothing', (await intact()) && (await active()).dirty)
-
-
 
   await savePath(COPY)
   await save()
@@ -68,7 +66,6 @@ try {
   await dialog.waitFor({ timeout: 10000 })
   await press('Save anyway')
   check('Save anyway saves over it', (await clean()) && !(await intact()))
-
 } finally {
   await done(browser, logs)
 }

@@ -35,7 +35,6 @@ try {
   const topAt = (p) => page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.tagName, p)
   const videoCenter = { x: video.x + video.width / 2, y: video.y + video.height / 2 }
 
-
   // Picking the video opens its Link section; picking the title then must not focus the link field.
   const slidePoint = (x, y) => onScreen('.sc-slide .slide-surface', x, y)
 

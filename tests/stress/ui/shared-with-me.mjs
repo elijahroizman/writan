@@ -71,7 +71,6 @@ try {
   await page.locator('.shared-row').first().waitFor()
   const section = page.getByRole('region', { name: 'Shared with me' })
 
-
   // ── Each answer
   await row('Budget 2027').click()
   await giveName(page, 'Lee')
@@ -127,7 +126,6 @@ try {
   await dialed(++n)
   await page.keyboard.press('Escape')
   check('and so does Escape', await onRow('Budget 2027'))
-
 
   // ── Removing, and giving up
   await row('A deck').hover()

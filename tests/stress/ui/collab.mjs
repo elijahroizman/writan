@@ -42,7 +42,6 @@ async function joinFrom(page, invite, name) {
 
 const closePanel = (page) => page.keyboard.press('Escape')
 
-
 try {
   await start(a.page)
   await start(b.page)
@@ -61,7 +60,6 @@ try {
   await b.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Second line.'))
   check('the guest opens what the host had typed', (await bodyText(b.page)).includes('Hello from Ada.'))
 
-
   // The guest types at the end of the second paragraph; the host at the end of the first.
   await b.page.locator('.docx-content-mount').click({ position: { x: 200, y: 120 } })
   await b.page.keyboard.press('Control+End')
@@ -76,7 +74,6 @@ try {
   check('each edit landed in its own paragraph', /Hello from Ada\. Ada again\.\s+Second line\. Bo was here\./.test(ta), JSON.stringify(ta))
   check('the host tab is unsaved, with everyone’s changes to save', await a.page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.some((t) => t.kind === 'docx' && t.dirty)))
   check('sharing saved the document first', await a.page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.some((t) => t.kind === 'docx' && t.path)), JSON.stringify(await a.page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.map((t) => [t.kind, t.path, t.title]))))
-
 
   // Undo on the guest takes back only the guest's typing, on both copies.
   await b.page.keyboard.press('Control+z')

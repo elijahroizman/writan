@@ -145,7 +145,6 @@ try {
   assert.match(extracted, /\/Rotate\s+90\b/, 'the extracted page is not the rotated page that was clicked')
   assert.match(streams(extracted), /\(Page two\)/, 'the extracted page is not "Page two"')
 
-
   assert.deepEqual(errors, [])
   console.log(`pdf-page-select: ${kind} passed move, thumbnail clicks, extract, page number, and delete`)
 } finally {

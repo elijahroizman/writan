@@ -44,7 +44,6 @@ try {
   await newDocument()
   let xml = await savedXml()
 
-
   // A contract whose first clause goes: Update fields brings the reference to the last one along.
   await newDocument()
   await run({ cmd: 'list', kind: 'numbered' })

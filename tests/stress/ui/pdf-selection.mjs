@@ -158,12 +158,6 @@ try {
   assert.ok(got.startsWith('the end of a line is put back together') || got.startsWith('end of a line is put back together'), JSON.stringify(got))
   assert.ok(/page\.\nThe right/.test(got) && !/Reading order|\b1\b/.test(got), JSON.stringify(got))
 
-
-
-
-
-
-
   // The Highlight tool: a line of the left column, and the turned page's first line. (Picking it
   // with text selected would highlight that text, so Escape drops the selection first.)
   await page.keyboard.press('Escape')

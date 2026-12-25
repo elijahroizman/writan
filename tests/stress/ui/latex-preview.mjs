@@ -65,10 +65,9 @@ try {
 
   // The first document opened: the preview code loads for it.
   await open(page, tex)
+  await page.locator('.view[data-active=true] .tex-pdf [data-page-number="1"]').waitFor()
 
-  // Edit and save: the save comes before the compile of the new text, which then draws the preview again.
   await page.evaluate(() => (window.__texPdf = 1))
-  const compiles = await page.evaluate(() => window.__texCompiles)
   await page.evaluate(() => {
     const w = window.__workspace
     w.getEditor(w.useWorkspace.getState().activeId).viewMode('split')
@@ -80,7 +79,6 @@ try {
   mkdirSync(join(dir, 'chapters'), { recursive: true })
   writeFileSync(join(dir, 'chapters/sums.tex'), 'One.\nTwo.\n\\oops three.\n')
   writeFileSync(notes, '\\documentclass{article}\n\\begin{document}\n\\input{chapters/sums}\n\\end{document}\n')
-
 
   // A missing package is offered, installed only after a yes, and the document compiled again.
   await page.evaluate(() => {

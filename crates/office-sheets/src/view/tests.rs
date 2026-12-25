@@ -2,7 +2,7 @@ use office_core::model::{CellRef, Origin, Range, Value};
 use office_core::opc::Package;
 use office_core::xml::{ns, Element};
 use office_engine::display::Item;
-use office_engine::measure::{FixedMeasurer, Measurer};
+use office_engine::measure::FixedMeasurer;
 
 use super::*;
 

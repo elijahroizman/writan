@@ -180,7 +180,6 @@ try {
   check('the tab in front stays in front', (await a.page.evaluate(() => window.__workspace.useWorkspace.getState().activeId)) === front)
   await codex.call('leave_document', { document: hidden })
 
-
 } catch (err) {
   check('the run finished', false, String(err?.stack ?? err))
 }

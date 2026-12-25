@@ -77,8 +77,6 @@ check('no text is under it', covered === 0, `${covered} lines`)
 await page.keyboard.press('Control+z')
 check('undo puts it back', near(await frame(), [0, bx, by, 160, 80]), JSON.stringify(await frame()))
 
-
-
 await page.keyboard.press('Control+c')
 await page.keyboard.press('Control+v')
 await page.waitForTimeout(150)

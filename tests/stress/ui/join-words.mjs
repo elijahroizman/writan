@@ -12,7 +12,6 @@ const mine = engineId(fileURLToPath(new URL('../../..', import.meta.url)))
 const { browser, page, logs } = await launch()
 await start(page)
 
-
 await page.evaluate((mine) => {
   const tauri = window.__TAURI_INTERNALS__
   const invoke = tauri.invoke
@@ -58,7 +57,6 @@ try {
   check('the guest sees the two words while they wait, and what to do with them', /lemon tornado\s+Check that the person sharing sees the same words\./.test(text), text)
   await page.evaluate(() => window.__host.refuse())
   await entry.locator('.share-error').waitFor()
-
 
   // Whoever answered lets this copy in, then writes words of their own.
   for (const [what, frame] of [

@@ -57,7 +57,6 @@ try {
     .catch(() => false)
   check('Word draws the equation on the page', wordDrawn)
 
-
   // 2. Slides: insert LaTeX equation, inspect it, edit it in place, and verify round-trip save.
   await page.getByRole('tab', { name: 'Home' }).click()
   await page.getByRole('button', { name: 'New presentation', exact: true }).first().click()
@@ -94,8 +93,6 @@ try {
     .then(() => true)
     .catch(() => false)
   check('Slides draws the equation on the slide', slideDrawn)
-
-
 
   // 4. Markdown: `$…$` and `$$…$$` are drawn with the same math layout; a price stays text.
   mkdirSync(TMP, { recursive: true })

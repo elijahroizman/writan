@@ -49,7 +49,6 @@ const simple = makePdf([
 const simpleFile = join(TMP, 'duplicate-simple.pdf')
 writeFileSync(simpleFile, simple, 'latin1')
 
-
 const { browser, page, logs } = await launch({
   scale: 1,
   init: () => localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: false, delay: 60, kinds: {} } })),
@@ -151,7 +150,6 @@ try {
       assert.ok(get(d, 'AP') || parent === 0 || i === 0, 'and it’s drawn')
     }
   }
-
 
   // After a crash the copy's fields have the names they had, also when a save knew them before.
   await open(page, simpleFile)

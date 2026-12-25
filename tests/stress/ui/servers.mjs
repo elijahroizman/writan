@@ -150,7 +150,6 @@ try {
   await page.waitForTimeout(500)
   check('unsaved edits aren’t replaced', (await page.locator('.view[data-active="true"] .cm-content').textContent()).includes('mine'))
 
-
   // An agent on the server works in the documents opened from it, and in no others.
   await page.evaluate((id) => { window.__ssh.offline = false; window.__ssh.emit({ type: 'state', id, state: 'online' }) }, ID)
   await page.waitForFunction((id) => window.__ssh.bridge && window.__ssh.told.at(-1)?.join() === id, ID)

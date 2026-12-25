@@ -73,8 +73,6 @@ try {
   const cur = await view.locator('.sg-body > .sg-cur').boundingBox()
   check('the cell moved to is not hidden by the frozen row', cur.y >= box.y + 22 + 20 - 2, `${cur.y - box.y}`)
 
-
-
   // Undo, the file, and what doesn't fit.
   const back = await page.evaluate(async () => {
     const bytes = await window.__sheets.save()

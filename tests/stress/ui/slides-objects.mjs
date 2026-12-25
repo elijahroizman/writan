@@ -37,7 +37,6 @@ try {
   check('the box underneath keeps its text', (await elements())[1].text === content.text)
   await run({ cmd: 'endEdit' })
 
-
   // Right-clicks. The web view's menu, whose Refresh reloads the app, shows unless the page stops it.
   const webMenu = (selector) =>
     page.evaluate((s) => {

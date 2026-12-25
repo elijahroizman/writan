@@ -97,7 +97,6 @@ try {
   }
   const settled = (check, what) => page.waitForFunction(check, null, { timeout: 15000 }).catch(() => assert.fail(what))
 
-
   await type('Name', 'Łukasz Čapek')
   await type('Notes', 'Иванов Пётр Сергеевич, улица Ленина')
   await type('Comb', 'Čšž')
@@ -210,7 +209,6 @@ try {
   await settled(() => document.querySelector('.dialog, [role=dialog], [role=alertdialog]'), 'a letter without a font gets a message')
   assert.match(await dialogText(page), /no font for “😀山”/)
   await page.getByRole('button', { name: 'OK' }).click()
-
 
   const measure = async () => Object.fromEntries(await Promise.all(Object.entries(PLACES).map(async ([name, [i, box]]) => [name, await ink(i, box)])))
   const before = await measure()

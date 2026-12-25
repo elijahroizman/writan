@@ -52,7 +52,6 @@ const step = (page) => page.locator('.welcome').getAttribute('data-step')
 const stored = (page, key) => page.evaluate((k) => localStorage.getItem(k), key)
 const next = (page) => page.getByRole('button', { name: 'Continue' }).click()
 
-
 // A copy that finished the 0.x onboarding sees the new one once. Codex was set up before but
 // agents were turned off since; Turn on brings them back, Connect adds Claude Code, and turning
 // usage data off is stored too.

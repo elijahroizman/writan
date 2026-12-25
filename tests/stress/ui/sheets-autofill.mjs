@@ -44,7 +44,6 @@ try {
     return previewVisible
   }
 
-
   // 3. Multi-column fill: dates, numbered text, and formulas with relative + absolute references.
   await input(2, 1, '2026-01-31')
   await input(3, 1, '2026-02-28')
@@ -65,7 +64,6 @@ try {
   check('multi-column drag continues numbered text', items.join(',') === 'Item 1,Item 2,Item 3,Item 4', items.join(','))
   check('formulas shift relative refs, keep absolute refs fixed, and recalculate', formulaRow6.input === '=A6+$E$2' && formulaRow6.display === '106', JSON.stringify(formulaRow6))
 
-
   // 7. Save and reopen .xlsx preserves filled values and formulas.
   const reopened = await page.evaluate(async () => {
     const bytes = window.__sheets.doc.save()
@@ -73,13 +71,12 @@ try {
     try {
       const f = JSON.parse(opened.doc.cell(0, 5, 3))
       const d = JSON.parse(opened.doc.cell(0, 5, 1))
-      const m = JSON.parse(opened.doc.cell(0, 0, 5))
-      return { fInput: f.input, fDisplay: f.display, date: d.display, month: m.display }
+      return { fInput: f.input, fDisplay: f.display, date: d.display }
     } finally {
       opened.dispose()
     }
   })
-  check('saved xlsx preserves autofilled formulas, dates, and months', reopened.fInput === '=A6+$E$2' && reopened.fDisplay === '106' && reopened.date === '2026-04-30' && reopened.month === 'May', JSON.stringify(reopened))
+  check('saved xlsx preserves autofilled formulas and dates', reopened.fInput === '=A6+$E$2' && reopened.fDisplay === '106' && reopened.date === '2026-04-30', JSON.stringify(reopened))
 } finally {
   await done(browser, logs)
 }

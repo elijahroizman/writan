@@ -140,7 +140,6 @@ try {
   await redo()
   await says([EDITED, 'Yes, checked.', 'Thanks!', 'Accepted set by Ada'], 'redo')
 
-
   // The first reply asks for a name, and a save meanwhile leaves the focus in the question.
   await button('Reply').click()
   const name = page.getByRole('textbox', { name: 'Your name' })
@@ -155,7 +154,6 @@ try {
   await button('Reply').click()
   await says([EDITED, 'Yes, checked.', 'An answer 🙂', 'Thanks!', 'Accepted set by Ada'], 'the reply shows')
   assert.ok((await card.locator('.annot-note-author').allTextContents()).includes('Eli Tester'))
-
 
   // Deleting a reply keeps what others said to it, and takes the review mark on it.
   await card.getByRole('group', { name: 'Reply by Grace' }).getByRole('button', { name: 'Delete reply', exact: true }).click()
@@ -183,9 +181,6 @@ try {
   await undo()
   await becomes(false)
   untouched(marksIn(await engineBytes()), [])
-
-
-
 
   // From the keyboard alone: Tab to the mark, Return to open it, Tab to its buttons, Escape back out.
   await page.keyboard.press('Escape')

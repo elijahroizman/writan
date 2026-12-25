@@ -14,8 +14,6 @@ const NOTES = join(dir, 'Notes.txt')
 const drafts = ['Plan\n\nWe open in May.\n', 'Plan\n\nWe open in June.\n', 'Plan\n\nWe open in June.\n\nBring snacks.\n']
 writeFileSync(NOTES, drafts.at(-1))
 
-
-
 const seed = {
   [NOTES]: drafts.map((text, i) => ({ text, label: i === 1 ? 'Moved to June' : undefined })),
 }
@@ -76,7 +74,6 @@ async function openHistory(name) {
   await dialog.waitFor()
 }
 
-
 try {
   await start(page)
   await open(page, NOTES)
@@ -91,7 +88,6 @@ try {
   await page.keyboard.press('ArrowLeft')
   await page.waitForFunction(() => !document.querySelector('.vh-page')?.textContent.includes('snacks'))
   assert.equal(await pageText(), drafts[1])
-
 
   // Dragging along the track scrubs to the newest.
   const box = await slider.boundingBox()

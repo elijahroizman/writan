@@ -51,7 +51,6 @@ check('docx: the https link still opens', o.includes('https://example.com/ok'))
 await open(page, join(S, 'S1-docx-svg-image.docx'))
 await page.waitForTimeout(2500)
 
-
 // ── PowerPoint: present and click each linked box
 await open(page, join(S, 'S1-pptx-evil-links.pptx'))
 await page.waitForFunction(() => window.__slides, null, { timeout: 20000 })

@@ -60,7 +60,6 @@ function storedZip(entries) {
   return new Uint8Array(Buffer.concat([...chunks, directory, end]))
 }
 
-
 function bucket() {
   const objects = new Map()
   return {

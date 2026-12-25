@@ -49,7 +49,6 @@ const flush = (page) => page.evaluate(() => window.__analytics.flushAnalytics())
   }
 }
 
-
 // In Europe, with a key: nothing goes until the person turns it on, then the waiting events go.
 {
   const { browser, page, logs } = await launch({ init: recordSends, timezoneId: 'Europe/Berlin', locale: 'de-DE' })

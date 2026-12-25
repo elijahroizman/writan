@@ -8,7 +8,6 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { launch, start, open, done, TMP } from './harness.mjs'
 
-
 /** Build a valid 3-page PDF with selectable text on page 1 and AcroForm text + checkbox fields on page 1. */
 function buildTestFormPdf() {
   const objects = []
@@ -205,7 +204,6 @@ try {
   await page.waitForSelector('.view[data-active="true"] .page[data-page-number="1"] .text-layer[data-ready]', { timeout: 15_000 })
   await page.waitForSelector('.view[data-active="true"] .form-field[aria-label="ApplicantName"]', { timeout: 15_000 })
 
-
   // 1a. Highlight text on page 1 (select text via Find, then click Highlight)
   await page.keyboard.press('Control+f')
   const findInput = page.locator('.find-bar input').first()
@@ -288,7 +286,6 @@ try {
   await page.locator('.canvas-bar').getByText('/ 2', { exact: true }).waitFor({ timeout: 10_000 })
   const snapAll = await waitForIdb((s) => s.ops.length === 11, 'delete page WAL op 11')
 
-
   // ── Crash reload #1
   await page.reload()
   await waitPdfReady()
@@ -352,7 +349,6 @@ try {
   await waitPdfReady()
   await page.locator('.canvas-bar').getByText('/ 2', { exact: true }).waitFor({ timeout: 10_000 })
 
-
   // Clean up tab cleanly
   await page.evaluate(async () => {
     window.__workspace.useWorkspace.setState((s) => ({
@@ -390,7 +386,6 @@ try {
     await waitForIdb((s) => !s.docs.length && !s.ops.length, 'saved square cleanup')
     await page.evaluate(() => window.__workspace.useWorkspace.getState().closeTab())
   }
-
 
   console.log('PASS: pdf-recovery-wal')
 } finally {

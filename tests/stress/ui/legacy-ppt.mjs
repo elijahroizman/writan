@@ -22,6 +22,4 @@ await page.evaluate(() => window.__workspace.useWorkspace.getState().save())
 const saved = await settled(() => tabs(page), (t) => t[0].path === '/out/legacy-design.pptx')
 check('it saves as a new .pptx, and the note goes', saved[0].path === '/out/legacy-design.pptx' && (await notice.count()) === 0, JSON.stringify(saved))
 
-
-
 await done(browser, logs)

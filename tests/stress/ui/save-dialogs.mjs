@@ -43,7 +43,6 @@ await page.waitForTimeout(500)
 open_ = await tabs(page)
 check('the exported PDF opens as a saved file', open_.length === 2 && open_[1].path === '/exports/Report.pdf' && !open_[1].dirty, JSON.stringify(open_))
 
-
 // A dialog that returns a bare name hasn't asked about Report.pdf.
 const activate = (i) => page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), open_[i].id)
 const written = await page.evaluate(() => window.__fake.writes.length)
@@ -62,6 +61,5 @@ await page.getByText('is open with unsaved changes').waitFor()
 check('exporting over an open PDF with unsaved changes leaves it alone', (await page.evaluate(() => window.__fake.writes.length)) === written)
 await page.keyboard.press('Escape')
 await page.evaluate((id) => window.__workspace.useWorkspace.getState().markDirty(id, false), open_[1].id)
-
 
 await done(browser, logs)

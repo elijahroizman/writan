@@ -114,12 +114,10 @@ try {
   await waitAttempts(3)
   await chip.filter({ hasText: 'Will try again' }).waitFor()
 
-
   await forget()
   await fake((f) => (f.failWrite = 'The disk is away.'))
   await type(' Two.')
   await fake((f) => (f.failWrite = null))
-
 
   await forget()
   await fake((f) => (f.failWrite = 'The disk is away.'))
@@ -134,8 +132,6 @@ try {
   await type(' Six.')
   await waitClean()
   check('a save whose answer was lost isn’t taken for someone else’s change', (await dialog.count()) === 0 && (await text(a)).includes('Six.'), JSON.stringify(await attempts()))
-
-
 
   // ── Conflicts
   await forget()
@@ -204,7 +200,6 @@ try {
   check('every file is as it should be', (await text(a)) === 'Theirs again.\n' && (await text('/docs/a (my version).md')) === 'Someone’s.\n' && (await text(both.path)).includes('More.'))
   await page.waitForTimeout(500)
   check('the waiting retry doesn’t write over the original', (await text(a)) === 'Theirs again.\n' && !(await attempts()).slice(2).some((w) => w.path === a), JSON.stringify(await attempts()))
-
 
   // ── Restoring a version
   const r = '/docs/r.md'

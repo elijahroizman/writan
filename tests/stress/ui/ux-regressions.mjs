@@ -156,7 +156,6 @@ import { launch, start, tabs, check, done } from './harness.mjs'
   const wordTabSelected = await page.locator('.sidebar-kinds [role="tab"]', { hasText: 'Word' }).getAttribute('aria-selected')
   check('Sidebars page opens on active document kind (Word)', wordTabSelected === 'true', String(wordTabSelected))
 
-
   const shownIds = () =>
     page.evaluate(() =>
       Array.from(document.querySelectorAll('.sidebar-block-row:not(.off)')).map((el) => el.getAttribute('data-block-row')),
