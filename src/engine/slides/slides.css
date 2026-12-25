@@ -144,7 +144,6 @@
   width: 1.5px;
   margin-left: -0.75px;
   background: #111;
-  animation: wp-blink 1.05s steps(1) infinite;
 }
 
 .sc-frame-overlay {

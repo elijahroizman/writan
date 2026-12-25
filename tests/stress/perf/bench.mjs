@@ -564,6 +564,43 @@ try {
     }, Number(process.env.RTT_MS) || 200)
     const { mainThread, ...rest } = stats
     console.log(JSON.stringify({ type, file, appMs, ...rest, mainThread: summarizeMainThread({ typing: mainThread }), errors: logs, failures }, null, 2))
+  } else if (type === 'docx-frames') {
+    // How far apart the frames are while a page is drawn again and again: typing, moving the caret and
+    // scrolling, one step each frame.
+    const file = target ?? `${root}generated/normal-document.docx`
+    await open(page, file)
+    await page.waitForFunction(() => window.__docxEditor && !window.__docxEditor.progressive)
+    await page.waitForSelector('.docx-page-content span', { timeout: 30000 })
+    await page.waitForTimeout(1000)
+    await resetProbe(page)
+    const stats = await page.evaluate(async () => {
+      const editor = window.__docxEditor
+      const scroller = document.querySelector('.docx-viewport')
+      const frame = () => new Promise((r) => requestAnimationFrame(r))
+      const frames = async (n, step) => {
+        const start = await frame()
+        let end = start
+        for (let i = 0; i < n; i++) {
+          step(i)
+          end = await frame()
+        }
+        return (end - start) / n
+      }
+      const middle = (a) => a.sort((x, y) => x - y)[a.length >> 1]
+      const runs = { type: [], caret: [], scroll: [] }
+      for (let round = 0; round < 3; round++) {
+        editor.run({ cmd: 'move', to: 'docStart', extend: false })
+        scroller.scrollTop = 0
+        await frames(5, () => {})
+        runs.type.push(await frames(15, (i) => editor.run({ cmd: 'insertText', text: 'abcde '[i % 6] })))
+        runs.caret.push(await frames(15, () => editor.run({ cmd: 'move', to: 'right', extend: false })))
+        runs.scroll.push(await frames(15, () => { scroller.scrollTop += 40 }))
+        if (scroller.scrollTop < 600) throw Error('The document did not scroll')
+      }
+      return { typeFrameMs: middle(runs.type), caretFrameMs: middle(runs.caret), scrollFrameMs: middle(runs.scroll) }
+    })
+    const mainThread = summarizeMainThread({ total: await finishProbe(page) })
+    console.log(JSON.stringify({ type, file, appMs, ...stats, mainThread, errors: logs, failures }, null, 2))
   } else if (type === 'docx-columns') {
     // A document in two columns of text, of one width or two: opening it, typing at the top of the
     // first column and of a second one, and moving the caret up and down across where one column
