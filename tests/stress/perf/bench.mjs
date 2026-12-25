@@ -954,7 +954,13 @@ try {
 
     const saveStats = await page.evaluate(async () => {
       const ws = window.__workspace.useWorkspace.getState()
-      const phase = await window.__perfProbe.measure(() => window.__workspace.getEditor(ws.activeId).getBytes())
+      const save = () => window.__workspace.getEditor(ws.activeId).getBytes()
+      // The first 10 or so saves are slower, and the slower a build draws, the more draft backups it has already
+      // made by now. Save a few times untimed, so every build is timed at the same point.
+      for (let i = 0; i < 20; i++) await save()
+      const phases = []
+      for (let i = 0; i < 5; i++) phases.push(await window.__perfProbe.measure(save))
+      const phase = phases.sort((x, y) => x.ms - y.ms)[2]
       const bytes = phase.result
       if (!bytes?.length || bytes[0] !== 0x50 || bytes[1] !== 0x4b) throw Error('Commented Word save did not return a valid ZIP')
       return {
