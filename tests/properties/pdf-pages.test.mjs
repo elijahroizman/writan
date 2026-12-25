@@ -202,6 +202,17 @@ function undo(doc) {
 }
 
 for (const security of [{ r: 3 }, { r: 4, aes: true }]) {
+  test(`in an encrypted file too, with labels kept in another object than their tree (${security.aes ? 'AES-128' : 'RC4'})`, async () => {
+    const file = pdf(security)
+    const all = ['One → i', 'Two → ii', '  Two nested → A-1', 'Named → ii', 'Action → ii', 'Five → A-3', 'By string → ii', 'Own action → ii']
+    assert.deepEqual(read(file), { labels: ['i', 'ii', 'A-1', 'A-2', 'A-3'], marks: all })
+    // The prefix "A-" moves into the tree's own object, encrypted again for it.
+    const { raw, out } = await deleted(file, [1])
+    assert.notDeepEqual(read(raw).labels, ['i', 'A-1', 'A-2', 'A-3'])
+    assert.deepEqual(read(out), { labels: ['i', 'A-1', 'A-2', 'A-3'], marks: ['One → i', 'Two nested → A-1', 'Five → A-3'] })
+    const back = await deleted(file, [1], undo)
+    assert.deepEqual(read(back.out), { labels: ['i', 'ii', 'A-1', 'A-2', 'A-3'], marks: all })
+  })
 }
 
 test('a form’s outdated XFA and a deleted page’s fields both go, in one reading of the file', async () => {
@@ -228,3 +239,4 @@ test('a form’s outdated XFA and a deleted page’s fields both go, in one read
   assert.match(text, /\(Stays\)/)
   assert.deepEqual(read(out.subarray(0, compact(out))).labels, ['i', 'A-1', 'A-2', 'A-3'])
 })
+

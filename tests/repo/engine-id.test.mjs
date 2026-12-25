@@ -36,3 +36,4 @@ test('a change to any engine source, or to what it is built with, changes the id
     assert.notEqual(engineId(copy(t, (file, b) => (file === changed ? Buffer.concat([b, Buffer.from('x')]) : b))), id, changed)
   }
 })
+

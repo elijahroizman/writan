@@ -25,3 +25,4 @@ function withFixture(files, fn) {
 test('check-docs passes on the real repo', () => {
   assert.deepEqual(checkDocs({ root: REPO_ROOT }), [])
 })
+

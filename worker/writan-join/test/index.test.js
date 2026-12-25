@@ -539,3 +539,4 @@ test("a failed alarm write is tried again by the next request", async () => {
   assert.ok(shard.alarmAt >= alarmFor(before) && shard.alarmAt <= alarmFor(Date.now()));
   assert.equal(dir.alarmAt, shard.alarmAt);
 });
+

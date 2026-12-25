@@ -81,3 +81,4 @@ test('a latest.json whose upload failed or is empty is not finished', { skip: !c
     ])
   }
 })
+

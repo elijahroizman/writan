@@ -19,3 +19,4 @@ const line = (id, keys, extra = '') => `  { id: '${id}', label: 'X', group: 'G',
 test('the repo gives every app shortcut a native menu item', () => {
   assert.deepEqual(check(process.cwd()), [])
 })
+

@@ -51,3 +51,4 @@ LaTeX Warning: There were undefined references.
     { severity: 'warning', message: 'There were undefined references.', line: undefined },
   ])
 })
+

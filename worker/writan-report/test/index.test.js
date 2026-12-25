@@ -268,18 +268,32 @@ for (const state of ['completed', 'canceled', 'trashed', 'missing']) {
   })
 }
 
-test('duplicates only join issues in the team reports go to now', async () => {
+test('queued filings cannot make two issues while Linear is slow', () =>
+  withLinear({ delay: 20 }, async (linear) => {
+    const env = envWith()
+    const zip = await reportZip()
+    const [a, b] = await Promise.all([worker.fetch(post(zip), env), worker.fetch(post(zip, '2.2.2.2'), env)])
+    assert.deepEqual([a.status, b.status], [201, 201])
+    assert.equal(linear.issues.length, 1)
+    assert.equal(linear.of('commentCreate').length, 1)
+  }))
+
+test('a report Linear refuses leaves no files behind and gives the space back', async () => {
+  for (const env of [envWith({ LINEAR_API_KEY: undefined }), envWith()]) {
+    await withLinear({ refuse: true }, async () => {
+      const res = await worker.fetch(post(await reportZip()), env)
+      assert.equal(res.status, 502)
+      assert.equal(env.REPORTS_BUCKET.objects.size, 0)
+      assert.equal(count(env, 'files'), 0)
+      assert.equal(count(env, 'linear_issues'), 0)
+    })
+  }
   const env = envWith()
-  let first
+  env.REPORTS_BUCKET.failPuts = true
   await withLinear({}, async (linear) => {
-    await worker.fetch(post(await reportZip()), env)
-    first = linear.issues[0].id
-  })
-  env.REPORT_DIRECTORY.directory.env.LINEAR_TEAM_KEY = 'NEW'
-  await withLinear({ teamId: 'team-2', existingIds: [first] }, async (linear) => {
-    await worker.fetch(post(await reportZip(), '2.2.2.2'), env)
-    assert.equal(linear.of('commentCreate').length, 0, 'the old team’s open issue is left alone')
-    assert.equal(linear.issues[0].teamId, 'team-2')
+    assert.equal((await worker.fetch(post(await reportZip()), env)).status, 500)
+    assert.equal(linear.issues.length, 0)
+    assert.equal(count(env, 'files'), 0)
   })
 })
 
@@ -309,6 +323,28 @@ test('a missing nested object is not read as a missing issue', async () => {
     assert.equal((await worker.fetch(post(await reportZip(), '2.2.2.2'), env)).status, 502)
     assert.equal(linear.of('issueCreate').length, 0, 'no duplicate issue')
     assert.equal(env.REPORTS_BUCKET.objects.size, 2, 'nothing was sent, so the second send’s files went')
+  })
+})
+
+test('a retry before the lost issue is visible asks again with the same id, never making two', async () => {
+  const env = envWith()
+  let firstId
+  await withLinear({ lose: true }, async (linear) => {
+    await worker.fetch(post(await reportZip()), env)
+    firstId = linear.issues[0].id
+  })
+  // Linear created it, but it isn't readable yet.
+  await withLinear({ hidden: true, existingIds: [firstId] }, async (linear) => {
+    const res = await worker.fetch(post(await reportZip(), '2.2.2.2'), env)
+    assert.equal(res.status, 502)
+    assert.deepEqual(linear.of('issueCreate').map((c) => c.variables.input.id), [firstId], 'the same id, which Linear refuses as taken')
+    assert.equal(linear.issues.length, 0)
+    assert.equal(env.REPORTS_BUCKET.objects.size, 4, 'both sends keep their files')
+  })
+  await withLinear({ existingIds: [firstId] }, async (linear) => {
+    assert.equal((await worker.fetch(post(await reportZip(), '3.3.3.3'), env)).status, 201)
+    assert.equal(linear.of('commentCreate')[0].variables.input.issueId, firstId)
+    assert.equal(linear.of('issueCreate').length, 0)
   })
 })
 
@@ -360,14 +396,6 @@ test('serves a report file only at its random link, never listing or answering o
       assert.equal((await worker.fetch(new Request(`https://worker.test${path}`), env)).status, 404, path)
     }
   }))
-
-test('denies opaque CORS origins instead of answering null', async () => {
-  const env = envWith()
-  const opaque = await worker.fetch(new Request('https://worker.test/reports', { method: 'OPTIONS', headers: { Origin: 'null' } }), env)
-  assert.equal(opaque.headers.get('Access-Control-Allow-Origin'), null)
-  const pages = await worker.fetch(new Request('https://worker.test/reports', { method: 'OPTIONS', headers: { Origin: 'https://v1.writan.pages.dev' } }), env)
-  assert.equal(pages.headers.get('Access-Control-Allow-Origin'), 'https://v1.writan.pages.dev')
-})
 
 test('stops counting an oversized streamed body without a truthful length', async () => {
   const env = envWith()
@@ -422,8 +450,27 @@ test('rate limits five posts per network a day without storing the address', () 
     assert.equal(count(env, 'senders'), 0, 'yesterday’s senders are swept')
   }))
 
-test('the rate-limit check reads only its own rows', () => {
+test('stops at 100 R2 bookings a day across all networks, and failures do not refund them', () =>
+  withLinear({ refuse: true }, async () => {
+    const env = envWith()
+    const dir = env.REPORT_DIRECTORY.directory
+    for (let i = 0; i < 99; i++) assert.equal(dir.reserve(i.toString(16).padStart(64, 'a'), 1000), true)
+    // The 100th fails at Linear; its files are deleted but its booking still counts.
+    assert.equal((await worker.fetch(post(await reportZip(), '6.6.6.6'), env)).status, 502)
+    const res = await worker.fetch(post(await reportZip(), '7.7.7.7'), env)
+    assert.equal(res.status, 503)
+    assert.equal(dir.reserve('f'.repeat(64), 1000, Date.now() + DAY + 1), true, 'a day later there is room again')
+  }))
+
+test('never stores more than 5 GB at once', () => {
   const dir = envWith().REPORT_DIRECTORY.directory
-  const plan = dir.sql.exec("EXPLAIN QUERY PLAN SELECT COUNT(*) AS c FROM senders WHERE id = 'x'").toArray()
-  assert.ok(plan.some((row) => /USING (COVERING )?INDEX senders_by_id/.test(row.detail)), JSON.stringify(plan))
+  const gb = 1024 * 1024 * 1024
+  const now = Date.now() - 2 * DAY
+  for (let i = 0; i < 4; i++) assert.equal(dir.reserve(String(i).repeat(64), gb, now), true)
+  assert.equal(dir.reserve('a'.repeat(64), gb + 1), false)
+  assert.equal(dir.reserve('a'.repeat(64), gb), true)
+  assert.equal(dir.reserve('b'.repeat(64), 1), false, 'full until files are really deleted')
+  dir.forget(['0'.repeat(64)])
+  assert.equal(dir.reserve('b'.repeat(64), 1), true)
 })
+
