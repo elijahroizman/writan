@@ -110,18 +110,23 @@ impl SheetRanges {
         }
     }
 
-    /// Adds the ranges that hold the cell at `(r, c)` to `found`. `unfound` starts as column `c`'s
-    /// ranges and loses those found, so that a column of changed cells doesn't test every running
+    /// Moves the ranges that hold row `r` from `unfound` to `found`. `unfound` starts as the ranges
+    /// of the row's column (`by_col`), so that a column of changed cells doesn't test every running
     /// total over it once per cell.
-    fn holding(&self, r: u32, c: u32, unfound: &mut Vec<Rect>, found: &mut Vec<Rect>) {
-        let holds = |&(r0, r1, c0, c1): &Rect| r >= r0 && r <= r1 && c >= c0 && c <= c1;
-        unfound.retain(|rect| {
-            if holds(rect) {
-                found.push(*rect);
+    fn take_holding(r: u32, unfound: &mut Vec<Rect>, found: &mut Vec<Rect>) {
+        unfound.retain(|&rect| {
+            let holds = (rect.0..=rect.1).contains(&r);
+            if holds {
+                found.push(rect);
             }
-            !holds(rect)
+            !holds
         });
-        found.extend(self.by_row.get(&r).into_iter().flatten().chain(&self.wide).copied().filter(holds));
+    }
+
+    /// The ranges not in `by_col` that hold the cell at `(r, c)`.
+    fn holding(&self, r: u32, c: u32) -> impl Iterator<Item = Rect> + '_ {
+        let row = self.by_row.get(&r).into_iter().flatten();
+        row.chain(&self.wide).copied().filter(move |&(r0, r1, c0, c1)| r >= r0 && r <= r1 && c >= c0 && c <= c1)
     }
 }
 
@@ -583,8 +588,10 @@ impl CalcEngine {
             }
             if let Some(sheet_ranges) = self.range_deps.get(cur.0) {
                 let (s, r, c) = cur;
-                let unfound = unfound.entry((s, c)).or_insert_with(|| sheet_ranges.by_col.get(&c).cloned().unwrap_or_default());
-                sheet_ranges.holding(r, c, unfound, &mut found);
+                if let Some(ranges) = sheet_ranges.by_col.get(&c) {
+                    SheetRanges::take_holding(r, unfound.entry((s, c)).or_insert_with(|| ranges.clone()), &mut found);
+                }
+                found.extend(sheet_ranges.holding(r, c));
                 for rect in found.drain(..) {
                     if visited_rects.insert((s, rect)) {
                         for &dep in &sheet_ranges.deps[&rect] {
