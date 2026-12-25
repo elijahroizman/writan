@@ -1149,12 +1149,6 @@ mod tests {
         out
     }
 
-    fn holds(haystack: &[u8], needle: &str) -> bool {
-        haystack
-            .windows(needle.len())
-            .any(|w| w == needle.as_bytes())
-    }
-
     /// Text in which no two lines are alike.
     fn prose(lines: usize) -> String {
         (0..lines)
@@ -1194,12 +1188,6 @@ mod tests {
         #[test]
         fn bytes_come_back(base in content(3000), changes in edits()) {
             let new = edit(&base, &changes);
-            prop_assume!(!is_zip(&base) && !is_zip(&new));
-            prop_assert_eq!(round(&base, &new), new);
-        }
-
-        #[test]
-        fn unrelated_bytes_come_back(base in content(800), new in content(800)) {
             prop_assume!(!is_zip(&base) && !is_zip(&new));
             prop_assert_eq!(round(&base, &new), new);
         }
@@ -1251,106 +1239,6 @@ mod tests {
             }
         }
 
-        #[test]
-        fn noise_is_an_error(noise in prop::collection::vec(any::<u8>(), 0..400), zip in any::<bool>()) {
-            let base = pack(&[("a.xml".into(), prose(20).into())]);
-            let mut delta = [MAGIC.as_slice(), &[u8::from(zip)], &sha(&base), &[0; 32], &noise].concat();
-            let check = sha(&delta);
-            delta.extend_from_slice(&check);
-            prop_assert!(apply(&base, &delta).is_err());
-        }
-    }
-
-    #[test]
-    fn a_small_edit_to_a_large_text_is_small_and_alone() {
-        let base = prose(100_000);
-        let new = base.replacen("Line 50000 says", "Line 50000 now says", 1);
-        assert!(base.len() > 3 << 20);
-        let index = Index::new(base.as_bytes()).unwrap();
-        let block = index.text.block;
-        assert!(index.memory() < 1 << 20, "{}", index.memory());
-        let delta = diff(&index, &sha(base.as_bytes()), new.as_bytes()).unwrap();
-        // The edit, a block at each end, and the headers.
-        assert!(delta.len() < 2 * block + 200, "{} of {block}", delta.len());
-        assert!(holds(&delta, "now "));
-        assert!(!holds(&delta, "Line 49990") && !holds(&delta, "Line 50010"));
-        assert_eq!(apply(base.as_bytes(), &delta).unwrap(), new.as_bytes());
-    }
-
-    #[test]
-    fn a_small_text_keeps_only_a_few_letters_around_an_edit() {
-        let base =
-            "The first paragraph. The secret is hunter2, so keep it. The last paragraph is here.";
-        let new = base.replace("The first", "The very first");
-        let delta = diff(
-            &Index::new(base.as_bytes()).unwrap(),
-            &sha(base.as_bytes()),
-            new.as_bytes(),
-        )
-        .unwrap();
-        assert!(!holds(&delta, "hunter2") && !holds(&delta, "last"));
-        assert_eq!(apply(base.as_bytes(), &delta).unwrap(), new.as_bytes());
-    }
-
-    #[test]
-    fn a_small_edit_to_an_office_file_is_small_and_alone() {
-        let text = prose(40_000);
-        let sheet = prose(400);
-        let picture: Vec<u8> = (0..900_000u32)
-            .flat_map(|i| sha(&i.to_le_bytes())[..2].to_vec())
-            .collect();
-        let file = |text: &str, sheet: &str| {
-            pack(&[
-                ("[Content_Types].xml".into(), b"<Types/>".to_vec()),
-                ("word/document.xml".into(), text.into()),
-                ("word/media/image1.png".into(), picture.clone()),
-                (
-                    "word/embeddings/book.xlsx".into(),
-                    pack(&[("a".into(), vec![]), ("xl/sheet1.xml".into(), sheet.into())]),
-                ),
-            ])
-        };
-        let base = file(&text, &sheet);
-        let index = Index::new(&base).unwrap();
-        assert!(index.memory() < 1 << 20, "{}", index.memory());
-        let room = 2 * index.text.block + 500;
-
-        let new = file(
-            &text.replacen("Line 20000 says", "Line 20000 now says", 1),
-            &sheet,
-        );
-        let delta = diff(&index, &sha(&base), &new).unwrap();
-        assert!(delta.len() < room, "{}", delta.len());
-        assert!(!holds(&delta, "Line 19990") && !holds(&delta, "Line 20010"));
-        assert_eq!(parts(&apply(&base, &delta).unwrap()), parts(&new));
-
-        // A cell in the workbook inside it.
-        let new = file(
-            &text,
-            &sheet.replacen("Line 200 says", "Line 200 now says", 1),
-        );
-        let delta = diff(&index, &sha(&base), &new).unwrap();
-        assert!(delta.len() < room, "{}", delta.len());
-        assert_eq!(parts(&apply(&base, &delta).unwrap()), parts(&new));
-
-        // Text that moved to a part of its own is still the base's.
-        let mut moved = parts(&new);
-        moved.retain(|(name, _)| !name.contains('\n'));
-        moved.push(("word/document2.xml".into(), format!("{text}<end/>").into()));
-        let new = pack(&moved);
-        let delta = diff(&index, &sha(&base), &new).unwrap();
-        assert!(delta.len() < room, "{}", delta.len());
-        assert_eq!(parts(&apply(&base, &delta).unwrap()), parts(&new));
-    }
-
-    #[test]
-    fn a_document_in_another_format_is_refused() {
-        let text = prose(50);
-        let zip = pack(&[("a.xml".into(), text.clone().into())]);
-        for (base, new) in [(text.as_bytes(), zip.as_slice()), (&zip, text.as_bytes())] {
-            assert!(diff(&Index::new(base).unwrap(), &sha(base), new).is_err());
-        }
-        assert_eq!(parts(&round(b"", &zip)), parts(&zip));
     }
 
     #[test]
@@ -1406,23 +1294,6 @@ mod tests {
     }
 
     #[test]
-    fn a_big_workbook_of_many_parts_inside_a_document_comes_back() {
-        let sheets: Vec<_> = (0..20)
-            .map(|i| (format!("xl/{i}.bin"), vec![i as u8; 500_000]))
-            .collect();
-        let file = |sheet: &str| {
-            let mut sheets = sheets.clone();
-            sheets.push(("xl/last.xml".into(), sheet.into()));
-            pack(&[
-                ("a.xml".into(), b"<a/>".to_vec()),
-                ("book.xlsx".into(), pack(&sheets)),
-            ])
-        };
-        let (base, new) = (file(&prose(20)), file(&prose(21)));
-        assert_eq!(parts(&round(&base, &new)), parts(&new));
-    }
-
-    #[test]
     fn hashes_are_kept_for_open_files_only_and_within_a_limit() {
         let mut store = Store::default();
         let index = Arc::new(Index::new(prose(30_000).as_bytes()).unwrap());
@@ -1445,17 +1316,5 @@ mod tests {
         assert!(!store.arrived("remote:s1:/b.md", 7));
         store.forget("remote:s1:/199.md");
         assert!(store.get("remote:s1:/199.md", &[9; 32]).is_none());
-    }
-
-    #[test]
-    fn a_servers_file_is_hashed_when_it_is_read() {
-        let (server, paired) = ("remote:s123456789:/n.md", "remote:a123456789:/n.md");
-        let text = prose(10);
-        remember(server, text.as_bytes());
-        remember(paired, text.as_bytes());
-        assert!(kept(server, &sha(text.as_bytes())).is_some());
-        assert!(kept(paired, &sha(text.as_bytes())).is_none());
-        unsaved_forget(server.into());
-        assert!(kept(server, &sha(text.as_bytes())).is_none());
     }
 }

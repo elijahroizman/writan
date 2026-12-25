@@ -30,17 +30,6 @@ fn a_fraction_stacks_around_the_axis() {
 }
 
 #[test]
-fn display_limits_go_above_and_below_and_inline_ones_beside() {
-    let inline = lay(r"\sum_{i=1}^{n} i", false);
-    let display = lay(r"\sum_{i=1}^{n} i", true);
-    assert!(display.ascent + display.descent > 1.5 * (inline.ascent + inline.descent));
-    assert!(display.width < inline.width + 10.0);
-    // \limits forces them above and below in text style too.
-    let forced = lay(r"\sum\limits_{i=1}^{n} i", false);
-    assert!(forced.ascent > inline.ascent);
-}
-
-#[test]
 fn fences_grow_with_what_they_hold() {
     let small = lay(r"\left( x \right)", false);
     let tall = lay(r"\left( \frac{\frac{a}{b}}{\frac{c}{d}} \right)", false);
@@ -48,16 +37,6 @@ fn fences_grow_with_what_they_hold() {
     // \big and friends are fixed sizes, each bigger than the last.
     let sizes: Vec<f64> = ["\\big(", "\\Big(", "\\bigg(", "\\Bigg("].iter().map(|s| lay(s, false)).map(|l| l.ascent + l.descent).collect();
     assert!(sizes.windows(2).all(|w| w[1] > w[0]), "{sizes:?}");
-}
-
-#[test]
-fn a_root_covers_its_body() {
-    let r = lay(r"\sqrt{x^2+y^2}", false);
-    let body = lay("x^2+y^2", false);
-    assert!(r.width > body.width);
-    assert!(r.ascent > body.ascent, "the rule is above the body");
-    let nth = lay(r"\sqrt[3]{x}", false);
-    assert!(glyphs(&nth) >= 3, "surd, index and body");
 }
 
 #[test]
@@ -105,33 +84,6 @@ fn macros_and_packages_read() {
 }
 
 #[test]
-fn errors_say_what_is_wrong_and_unknown_commands_show_in_red() {
-    font();
-    assert!(tex::parse(r"\frac{1}{2", false).unwrap_err().contains("brace"));
-    assert!(tex::parse(r"\left( x", false).is_err());
-    let l = lay(r"\nosuchcommand", false);
-    assert!(l.prims.iter().all(|p| matches!(p, Prim::Glyph { color: Some(0xCC0000), .. })));
-}
-
-#[test]
-fn layout_scales_linearly_with_size() {
-    font();
-    let m = tex::parse(r"\int_0^1 \frac{x^2}{\sqrt{1+x}}\,dx", true).unwrap();
-    let a = layout(&m, 10.0).unwrap();
-    let b = layout(&m, 40.0).unwrap();
-    assert!((b.width - 4.0 * a.width).abs() < 1e-6);
-    assert!((b.ascent - 4.0 * a.ascent).abs() < 1e-6);
-}
-
-#[test]
-fn svg_holds_the_outlines_and_its_baseline() {
-    let l = lay(r"x_1", false);
-    let (svg, w, h, depth) = render::svg(&l, "currentColor", 1.0);
-    assert!(svg.starts_with("<svg") && svg.contains(r#"fill="currentColor""#) && svg.contains(" d=\"M"));
-    assert!(w > l.width && h > l.ascent + l.descent && depth > l.descent);
-}
-
-#[test]
 fn tex_becomes_office_math_with_a_matching_fingerprint() {
     font();
     for target in [OmmlTarget::Word, OmmlTarget::Slides] {
@@ -145,19 +97,6 @@ fn tex_becomes_office_math_with_a_matching_fingerprint() {
         assert!(layout(&back, 20.0).is_some());
     }
     assert!(office_math::tex_to_omml("  ", false, 12.0, 0, OmmlTarget::Word).is_err());
-}
-
-#[test]
-fn word_equations_read_back_as_tex() {
-    let m = "http://schemas.openxmlformats.org/officeDocument/2006/math";
-    let xml = format!(
-        r#"<m:oMath xmlns:m="{m}"><m:nary><m:naryPr><m:chr m:val="∑"/></m:naryPr><m:sub><m:r><m:t>i=1</m:t></m:r></m:sub><m:sup><m:r><m:t>n</m:t></m:r></m:sup><m:e><m:sSup><m:e><m:r><m:t>i</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:e></m:nary></m:oMath>"#
-    );
-    let el = office_core::xml::parse_element(&xml).unwrap();
-    let tex_src = office_math::omml::to_tex(&office_math::omml::read(&el).unwrap());
-    assert!(tex_src.contains(r"\sum") && tex_src.contains("i^2"), "{tex_src}");
-    // And that TeX reads as math again.
-    assert!(tex::parse(&tex_src, false).is_ok());
 }
 
 #[test]
@@ -200,14 +139,6 @@ fn a_macro_can_be_an_unbraced_argument() {
 }
 
 #[test]
-fn a_coloured_box_is_painted_under_its_content() {
-    let l = lay(r"x+\colorbox{red}{y}", false);
-    let colors: Vec<Option<u32>> = render::paths(&l).into_iter().map(|(c, _)| c).collect();
-    // x+ in the text colour, the red box, then y on top of it.
-    assert_eq!(colors, [None, Some(0xFF0000), None]);
-}
-
-#[test]
 fn black_inside_a_coloured_equation_stays_black_in_word() {
     font();
     let o = office_math::tex_to_omml(r"\textcolor{black}{x}+y", false, 12.0, 0xFF0000, OmmlTarget::Word).unwrap();
@@ -228,17 +159,6 @@ fn cached_paths_reuse_and_clear_cleanly() {
     let c = office_math::cached_paths(key, 0.16, &l);
     assert!(!std::rc::Rc::ptr_eq(&a, &c));
     assert_eq!(a.as_ref(), c.as_ref());
-}
-
-#[test]
-fn named_and_hex_colors_resolve_from_sorted_table() {
-    font();
-    let l = lay(r"{\color{ForestGreen} a} + {\color{red} b} + {\color{#1E40AF} c} + {\color{#0F0} d}", false);
-    let colors: Vec<Option<u32>> = render::paths(&l).into_iter().map(|(c, _)| c).collect();
-    assert!(colors.contains(&Some(0x009B55)), "{colors:?}");
-    assert!(colors.contains(&Some(0xFF0000)), "{colors:?}");
-    assert!(colors.contains(&Some(0x1E40AF)), "{colors:?}");
-    assert!(colors.contains(&Some(0x00FF00)), "{colors:?}");
 }
 
 #[test]

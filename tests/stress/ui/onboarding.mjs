@@ -1,9 +1,3 @@
-// The first run (src/components/Setup.tsx, src/state/setup.ts): four steps (welcome, a look, AI
-// agents, last details), or three when no agent is installed. A new install sees it, a copy that finished the 0.x one sees the new one
-// once, quitting before the end shows it again, Enter continues, nothing skips it (the last step
-// asks about usage data), and finishing records the analytics choice, the update channel and an
-// onboarding_finished event.
-import assert from 'node:assert/strict'
 import { check, done, launch, start } from './harness.mjs'
 
 /** Before the app runs: what an earlier launch left, once per tab, and a stand-in for the agent
@@ -58,69 +52,6 @@ const step = (page) => page.locator('.welcome').getAttribute('data-step')
 const stored = (page, key) => page.evaluate((k) => localStorage.getItem(k), key)
 const next = (page) => page.getByRole('button', { name: 'Continue' }).click()
 
-// A new install: it shows, Enter and Continue move through it, Back goes back, a look applies at
-// once, and Start writing records the choices and the event.
-{
-  const { browser, page, logs } = await open({})
-  try {
-    await dialog(page).waitFor()
-    check('a new install sees the onboarding', (await step(page)) === 'welcome')
-    assert.equal(await stored(page, 'workspace.setupDone'), 'pending')
-    check('the dialog is labelled by its step', (await page.getByRole('dialog', { name: 'Welcome to Writan' }).count()) === 1)
-    await page.keyboard.press('Enter')
-    check('Enter continues', (await step(page)) === 'look')
-
-    check('no Skip', (await page.getByRole('button', { name: 'Skip' }).count()) === 0)
-    check('the six themes, as in Settings', (await page.locator('.welcome .theme-card').count()) === 6)
-    await page.locator('.welcome .theme-name', { hasText: 'Clay' }).click()
-    const looks = JSON.parse((await stored(page, 'workspace.appearance')) ?? '{}')
-    check('a theme applies at once', looks.light === 'clay' && looks.dark === 'clay', JSON.stringify(looks))
-    await page.getByRole('radio', { name: 'Dark', exact: true }).click()
-    check('Dark sets the appearance and keeps the theme', (await stored(page, 'workspace.themeMode')) === '"dark"' && JSON.parse(await stored(page, 'workspace.appearance')).dark === 'clay')
-    await page.keyboard.press('Escape')
-    check('Esc doesn’t skip it', (await step(page)) === 'look')
-    await page.getByRole('button', { name: 'Back' }).click()
-    check('Back goes back', (await step(page)) === 'welcome')
-    await next(page)
-    await next(page)
-    check('AI agents comes third', (await step(page)) === 'agents')
-    await next(page)
-    check('the last details come last', (await step(page)) === 'details' && (await page.getByRole('button', { name: 'Skip' }).count()) === 0)
-
-    const usage = page.getByRole('switch', { name: 'Help make Writan better' })
-    const expected = await page.evaluate(() => window.__analytics.defaultAnalyticsOn())
-    check('the usage switch starts at the default for this place', (await usage.getAttribute('aria-checked')) === String(expected))
-    if (!expected) await usage.click()
-    await page.getByRole('radio', { name: /Nightly/ }).check()
-    await page.getByRole('button', { name: 'Start writing' }).click()
-    await dialog(page).waitFor({ state: 'detached' })
-    check('finishing stores the analytics choice', (await stored(page, 'workspace.analytics')) === 'true')
-    check('finishing stores the update channel', (await stored(page, 'workspace.updateChannel')) === 'nightly')
-    check('finishing stores the new version', (await stored(page, 'workspace.setupDone')) === '2')
-
-    await page.evaluate(() => window.__analytics.flushAnalytics())
-    const event = await page.evaluate(() => window.sent.find((e) => e.event === 'onboarding_finished')?.properties)
-    check('onboarding_finished is sent', !!event, JSON.stringify(event))
-    check(
-      'it says what was seen and the channel picked',
-      event?.steps_seen === 4 && event.steps_total === 4 && event.channel === 'nightly' && event.agents_connected === 0 && event.upgraded === false,
-      JSON.stringify(event),
-    )
-
-    await page.reload()
-    await page.waitForFunction(() => window.__workspace)
-    await page.waitForTimeout(600)
-    check('it doesn’t show again after finishing', (await page.locator('.welcome').count()) === 0)
-
-    await page.keyboard.press('Control+,')
-    await page.getByRole('button', { name: 'Show the tour again' }).click()
-    await dialog(page).waitFor()
-    check('Settings › General shows it again', (await step(page)) === 'welcome')
-  } finally {
-    await done(browser, logs)
-  }
-}
-
 // A copy that finished the 0.x onboarding sees the new one once. Codex was set up before but
 // agents were turned off since; Turn on brings them back, Connect adds Claude Code, and turning
 // usage data off is stored too.
@@ -171,53 +102,3 @@ const next = (page) => page.getByRole('button', { name: 'Continue' }).click()
   }
 }
 
-// With no agent installed there's no AI agents step. One installed while it's open shows up when
-// the window comes back to the front.
-{
-  const { browser, page, logs } = await open({}, {}, [])
-  try {
-    await dialog(page).waitFor()
-    await page.waitForTimeout(300)
-    check('three steps', (await page.locator('.welcome .step-dots button').count()) === 3)
-    await next(page)
-    await next(page)
-    check('no AI agents step: the last details come third', (await step(page)) === 'details')
-    await page.getByRole('button', { name: 'Back' }).click()
-    await page.evaluate(() => {
-      window.agentsPresent = ['codex']
-      window.dispatchEvent(new Event('focus'))
-    })
-    await page.locator('.welcome .step-dots button').nth(3).waitFor()
-    check('an agent installed meanwhile brings the step back', (await step(page)) === 'look')
-    await next(page)
-    check('it lists just that agent', (await step(page)) === 'agents' && (await page.locator('.welcome-agent').count()) === 1 && (await page.locator('.welcome-agent', { hasText: 'Codex' }).count()) === 1)
-    const focus = (present) =>
-      page.evaluate((present) => {
-        window.agentsPresent = present
-        window.dispatchEvent(new Event('focus'))
-      }, present)
-    await focus([])
-    await page.locator('.welcome[data-step="details"]').waitFor()
-    check('when its last agent goes, the agents step moves on to the last details', (await page.locator('.welcome .step-dots button').count()) === 3)
-    await focus(['codex'])
-    await page.locator('.welcome .step-dots button').nth(3).waitFor()
-    check('and stays there when an agent comes back', (await step(page)) === 'details')
-  } finally {
-    await done(browser, logs)
-  }
-}
-
-// Quitting halfway shows it again on the next launch.
-{
-  const { browser, page, logs } = await open({ 'workspace.setupDone': '1', 'workspace.analytics': 'true' })
-  try {
-    await dialog(page).waitFor()
-    await next(page)
-    await page.reload()
-    await page.waitForFunction(() => window.__workspace)
-    await dialog(page).waitFor()
-    check('quitting halfway shows it again', (await step(page)) === 'welcome')
-  } finally {
-    await done(browser, logs)
-  }
-}

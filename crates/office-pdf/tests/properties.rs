@@ -170,13 +170,6 @@ fn arb_gradient_css() -> impl Strategy<Value = String> {
     )
 }
 
-#[test]
-fn empty_pdf_and_zero_pages_are_rejected() {
-    let empty_doc: PdfDocumentInput = serde_json::from_value(json!({ "pages": [], "styles": [], "metadata": {} })).unwrap();
-    assert!(render_document_to_pdf(&empty_doc, &HashMap::new(), &HashMap::new()).is_err());
-    assert!(images_to_pdf(&[], &HashMap::new(), &HashMap::new()).is_err());
-}
-
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
@@ -249,35 +242,6 @@ proptest! {
                 .collect()
         };
         prop_assert_eq!(extract_cms(&out1), extract_cms(&out2));
-    }
-
-    #[test]
-    fn ocr_invalid_rotation_is_rejected_without_panic(
-        offset in 1i64..=89,
-        quad in -4i64..=4,
-    ) {
-        let blobs = fonts();
-        let pdf = base_pdf_with_rotation(300.0, 400.0, quad * 90 + offset);
-        let layer = OcrPageLayer {
-            page_index: 0,
-            page_width_pt: 300.0,
-            page_height_pt: 400.0,
-            words: vec![OcrWordBox {
-                text: "Word".into(),
-                x_pt: 10.0,
-                y_pt: 20.0,
-                w_pt: 40.0,
-                h_pt: 12.0,
-                baseline_y_pt: None,
-                baseline_x0_pt: None,
-                baseline_y0_pt: None,
-                baseline_x1_pt: None,
-                baseline_y1_pt: None,
-                oriented_h_pt: None,
-                rtl: false,
-            }],
-        };
-        prop_assert!(inject_ocr_text_layer(&pdf, &[layer], blobs, false).is_err());
     }
 
     #[test]

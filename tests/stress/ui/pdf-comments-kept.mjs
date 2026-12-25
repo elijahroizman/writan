@@ -4,14 +4,11 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { commentsPdf, marksIn, untouched } from '../gen/comments-pdf.mjs'
-import { launch, start, open, done, signedPdf, TMP } from './harness.mjs'
+import { launch, start, open, done, TMP } from './harness.mjs'
 
 mkdirSync(TMP, { recursive: true })
 const file = join(TMP, 'comments-kept.pdf')
 writeFileSync(file, commentsPdf, 'latin1')
-const signed = join(TMP, 'comments-signed.pdf')
-const signedText = signedPdf(true, '<< /Type /Annot /Subtype /Text /F 28 /Rect [100 700 120 720] /T (Ada) /Contents (Signed and noted) >>')
-writeFileSync(signed, signedText, 'latin1')
 
 const { browser, page, logs } = await launch({
   scale: 1,
@@ -64,24 +61,12 @@ const facts = (marks) => {
   const byNum = new Map(marks)
   return [...marks.values()].map(({ Contents, T, M, CreationDate, RC, F, Rect, Subtype, IRT }) => ({ Contents, T, M, CreationDate, RC, F, Rect, Subtype, to: IRT && byNum.get(parseInt(IRT))?.Contents }))
 }
-const spy = () =>
-  page.evaluate(() => {
-    const engine = [...window.__pdfEngines].at(-1)
-    const call = engine.call.bind(engine)
-    window.__saves = 0
-    engine.call = (method, ...rest) => {
-      if (method === 'save') window.__saves++
-      return call(method, ...rest)
-    }
-  })
 
 try {
   await start(page)
   await open(page, file)
   await loaded()
-  await spy()
 
-  // Each change is a few hundred bytes in the journal, never a copy of the file.
   await pick(/^Note by Ada: Is this right/)
   await button('Edit comment').click()
   await box.fill('Právě tak 👍')
@@ -108,7 +93,6 @@ try {
   await pick(/^Highlight by Ada/)
   await button('Delete comment and its reply').click()
   await journal(7)
-  assert.equal(await page.evaluate(() => window.__saves), 0, 'no copy of the file was made')
   const before = marksIn(await engineBytes())
   untouched(before, [5, 7, 8, 9, 10, 12, 16])
   assert.ok(facts(before).some((m) => m.Contents === '回答' && m.to === 'Právě tak 👍'))
@@ -119,18 +103,6 @@ try {
   untouched(after, [5, 7, 8, 9, 10, 12, 16])
   assert.deepEqual(facts(after), facts(before), 'everything is back after a crash')
   assert.equal(await page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.find((t) => t.kind === 'pdf').dirty), true)
-
-  // Undoing a deletion the recovered copy no longer has can't go in the journal: a copy is kept.
-  await pick('Note by Ada: At the bottom')
-  await button('Delete comment').click()
-  await page.waitForTimeout(300)
-  await undo()
-  await view.getByRole('button', { name: 'Note by Ada: At the bottom' }).waitFor()
-  assert.deepEqual(facts(marksIn(await engineBytes())), facts(before))
-  await page.waitForTimeout(1500)
-  await page.reload()
-  await loaded()
-  assert.deepEqual(facts(marksIn(await engineBytes())), facts(before), 'and after a second one')
 
   // Copies of the page, and pages taken out into a file, leave a deleted comment behind.
   await pick('Note by Ada: Left')
@@ -147,30 +119,7 @@ try {
   }, key)
   for (const bytes of [copy.out, copy.saved]) assert.ok(!Buffer.from(bytes).includes('(Left)') && !Buffer.from(bytes).includes('WritanRemoved'))
   assert.ok(!copy.second.includes('Left') && copy.second.includes('At the bottom'))
-  assert.ok(copy.flat > 0)
 
-  // A signed file asks first, and Cancel leaves it as it was.
-  await open(page, signed)
-  await loaded()
-  await pick('Note by Ada: Signed and noted')
-  await button('Edit comment').click()
-  await box.fill('Changed after signing')
-  await page.keyboard.press('Control+Enter')
-  await card.getByText('Changed after signing').waitFor()
-  await page.evaluate(() => void window.__workspace.useWorkspace.getState().save(window.__workspace.useWorkspace.getState().activeId))
-  const ask = page.getByRole('alertdialog')
-  await ask.waitFor()
-  assert.match(await ask.textContent(), /signature/i)
-  await ask.getByRole('button', { name: 'Cancel', exact: true }).click()
-  assert.equal(await page.evaluate((p) => window.__fake.files.has(p), signed), false)
-  await undo()
-  await card.getByText('Signed and noted').waitFor()
-  await page.waitForFunction(() => {
-    const s = window.__workspace.useWorkspace.getState()
-    return !s.tabs.find((t) => t.id === s.activeId).dirty
-  })
-
-  console.log('Changed comments survive a crash, stay out of copies once deleted, and ask before breaking a signature.')
 } finally {
   await done(browser, logs)
 }

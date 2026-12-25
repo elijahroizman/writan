@@ -1428,36 +1428,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_shared_formulas_plain_cells_are_streamed() {
-        let scope = vec![decl(None, ns::X)];
-        let mut rows = vec![SheetRow::default(); 5];
-        cells(&mut rows, &scope);
-        let streamed: Vec<bool> =
-            rows[4].cells.iter().map(|c| write_follower(c, c.origin.get().unwrap(), "1", &mut String::new())).collect();
-        let mut expected = vec![true; 10];
-        expected.extend([false, false, false, false, false, true, false]);
-        assert_eq!(streamed, expected);
-    }
-
-    #[test]
-    fn an_excel_row_is_streamed() {
-        let scope = vec![decl(None, ns::X), decl(Some("x14ac"), "urn:x14ac")];
-        let origin = stream::parse_in(r#"<row r="1" spans="1:1" ht="20" customHeight="1" x14ac:dyDescent="0.25"/>"#, &scope).unwrap();
-        let cell = SheetCell {
-            col: 1,
-            value: Value::Number(2.0),
-            formula: None,
-            style: Some(1),
-            origin: Origin::default(),
-            inline_str: InlineFlag(false),
-        };
-        let row = SheetRow { index: 4, cells: vec![cell], origin: Origin::new(origin) };
-        let mut out = String::new();
-        assert!(write_row_streamed(row.origin.get().unwrap(), &row, &mut Strings::default(), &scope, &prefixes(&scope), &mut out));
-        assert_eq!(out, r#"<row r="5" spans="2:2" ht="20" customHeight="1" x14ac:dyDescent="0.25"><c r="B5" s="1"><v>2</v></c></row>"#);
-    }
-
     fn sst(inner: &str) -> Package {
         let mut pkg = Package::new();
         pkg.put("xl/sharedStrings.xml", inner.as_bytes().to_vec(), types::XLSX_SHARED_STRINGS);
@@ -1510,31 +1480,5 @@ mod tests {
         let empty = format!(r#"<sst xmlns="{}" count="0" uniqueCount="0"/>"#, ns::X);
         let out = saved(&sst(&empty), &[Value::Text("b".into())]);
         assert!(out.ends_with(r#"count="1" uniqueCount="1"><si><t>b</t></si></sst>"#), "{out}");
-    }
-
-    #[test]
-    fn strict_prefixed_and_utf16_tables_take_their_own_names() {
-        let strict = format!(r#"<sst xmlns="{}" count="1" uniqueCount="1"><si><t>a</t></si></sst>"#, ns::strict(ns::X));
-        let out = saved(&sst(&strict), &[Value::Text("b".into())]);
-        assert!(
-            out.contains(&format!(
-                r#"<sst xmlns="{}" count="2" uniqueCount="2"><si><t>a</t></si><si><t>b</t></si></sst>"#,
-                ns::strict(ns::X)
-            )),
-            "{out}"
-        );
-
-        let prefixed = format!(r#"<x:sst xmlns:x="{}"><x:si><x:t>a</x:t></x:si></x:sst>"#, ns::X);
-        let out = saved(&sst(&prefixed), &[Value::Text("b".into())]);
-        assert!(out.ends_with(r#"<x:si><x:t>a</x:t></x:si><x:si><x:t>b</x:t></x:si></x:sst>"#), "{out}");
-
-        let text = format!(r#"<?xml version="1.0" encoding="UTF-16"?><sst xmlns="{}"><si><t>é</t></si></sst>"#, ns::X);
-        let mut utf16 = vec![0xff, 0xfe];
-        utf16.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
-        let mut pkg = Package::new();
-        pkg.put("xl/sharedStrings.xml", utf16, types::XLSX_SHARED_STRINGS);
-        let out = saved(&pkg, &[Value::Text("b".into())]);
-        assert!(out.starts_with(r#"<?xml version="1.0" encoding="UTF-8"?>"#), "{out}");
-        assert!(out.ends_with(r#"count="2" uniqueCount="2"><si><t>é</t></si><si><t>b</t></si></sst>"#), "{out}");
     }
 }

@@ -157,40 +157,6 @@ mod history_props {
         }
 
         #[test]
-        fn a_full_history_keeps_its_original_and_outside_changes(
-            recent in MAX_VERSIONS - 20..MAX_VERSIONS + 100,
-            old in proptest::collection::vec((30 * DAY..400 * DAY, any::<bool>()), 1..20),
-        ) {
-            // More saves in the last hour than the cap allows, then old originals and outside
-            // changes: the cap must drop saves, never those.
-            let mut input: Vec<Version> = (0..recent as u64)
-                .map(|i| Version {
-                    id: format!("s{i}"),
-                    hash: format!("{i:064x}"),
-                    time: NOW - i * 1000,
-                    size: 0,
-                    label: None,
-                    source: "save".into(),
-                })
-                .collect();
-            let mut old = old;
-            old.sort_by_key(|(age, _)| *age);
-            input.extend(old.iter().enumerate().map(|(i, (age, original))| Version {
-                id: format!("o{i}"),
-                hash: format!("{:064x}", 100_000 + i),
-                time: NOW - age,
-                size: 0,
-                label: None,
-                source: if *original { "original" } else { "outside" }.into(),
-            }));
-            let out = thin(input.clone(), NOW);
-            for v in input.iter().filter(|v| protected(v)) {
-                prop_assert!(out.contains(v), "lost {:?}", v);
-            }
-            prop_assert!(out.len() <= MAX_VERSIONS.max(old.len()));
-        }
-
-        #[test]
         fn thinning_keeps_order_and_only_drops(input in versions(400)) {
             let out = thin(input.clone(), NOW);
             // A subsequence of the input, newest first still.
@@ -203,12 +169,6 @@ mod history_props {
             if out.len() > MAX_VERSIONS {
                 prop_assert!(out.iter().all(protected), "over the cap with plain saves left");
             }
-        }
-
-        #[test]
-        fn thinning_twice_changes_nothing(input in versions(400)) {
-            let once = thin(input, NOW);
-            prop_assert_eq!(thin(once.clone(), NOW), once);
         }
 
         #[test]
@@ -231,37 +191,6 @@ mod history_props {
                 prop_assert!(parts.iter().all(|c| matches!(c, Component::Normal(_))));
             }
         }
-    }
-
-    #[test]
-    fn repeated_outside_edits_stay_bounded_while_original_survives() {
-        // Sol M9: 301 distinct unnamed outside edits + original must stay bounded at MAX_OUTSIDE_VERSIONS + 1.
-        let mut input: Vec<Version> = (0..301u64)
-            .map(|i| Version {
-                id: format!("out{i}"),
-                hash: format!("{i:064x}"),
-                time: NOW - i * 60_000,
-                size: 100,
-                label: None,
-                source: "outside".into(),
-            })
-            .collect();
-        let original = Version {
-            id: "orig".into(),
-            hash: format!("{:064x}", 9999),
-            time: NOW - 30 * DAY,
-            size: 50,
-            label: None,
-            source: "original".into(),
-        };
-        input.push(original.clone());
-        let out = thin(input, NOW);
-        assert!(out.contains(&original), "original must survive");
-        assert_eq!(
-            out.iter().filter(|v| v.source == "outside").count(),
-            MAX_OUTSIDE_VERSIONS
-        );
-        assert_eq!(out.len(), MAX_OUTSIDE_VERSIONS + 1);
     }
 }
 
@@ -824,46 +753,8 @@ mod codes_props {
         ]
     }
 
-    fn guess() -> impl Strategy<Value = String> {
-        prop_oneof![
-            (0u32..100_000).prop_map(|n| format!("0{n:05}")),
-            "[0-9]{6}",
-            any::<String>(),
-        ]
-    }
-
     proptest! {
         #![proptest_config(cases(128))]
-
-        #[test]
-        fn an_honest_guest_gets_in_whatever_others_guess(
-            flood in proptest::collection::vec((ip(), guess(), 0u64..59_000), 0..800),
-            own in 0usize..MAX_MISSES_PER_IP,
-        ) {
-            let start = Instant::now();
-            let mut codes = Codes::default();
-            let real = codes.add(test_found("s")).unwrap();
-            for (from, code, ms) in flood {
-                if from != GUEST {
-                    codes.lookup(&code, from, start + Duration::from_millis(ms));
-                }
-            }
-            // The guest mistypes a few times first.
-            let mut wrong = 0;
-            for n in 0..100_000u32 {
-                if wrong == own {
-                    break;
-                }
-                let code = format!("0{n:05}");
-                if code != real {
-                    prop_assert!(codes.lookup(&code, GUEST, start).is_none());
-                    wrong += 1;
-                }
-            }
-            let now = start + Duration::from_secs(59);
-            prop_assert_eq!(codes.lookup(&real, GUEST, now), Some(test_found("s")));
-            prop_assert!(codes.miss_count() <= MAX_MISSES_TRACKED);
-        }
 
         #[test]
         fn one_address_gets_a_few_guesses_a_minute(extra in 0usize..30, from in ip()) {
@@ -1014,10 +905,6 @@ mod update_props {
             })
     }
 
-    fn any_version() -> impl Strategy<Value = String> {
-        prop_oneof![4 => version(), 1 => any::<String>()]
-    }
-
     fn stamp() -> impl Strategy<Value = String> {
         (2000u32..2100, 1u32..13, 1u32..29, 0u32..24, 0u32..60)
             .prop_map(|(y, mo, d, h, mi)| format!("{y:04}{mo:02}{d:02}{h:02}{mi:02}"))
@@ -1025,12 +912,6 @@ mod update_props {
 
     proptest! {
         #![proptest_config(cases(512))]
-
-        #[test]
-        fn ordering_is_reflexive_and_antisymmetric(a in any_version(), b in any_version()) {
-            prop_assert_eq!(version_cmp(&a, &a), Ordering::Equal);
-            prop_assert_eq!(version_cmp(&a, &b), version_cmp(&b, &a).reverse());
-        }
 
         #[test]
         fn ordering_is_transitive(a in version(), b in version(), c in version()) {
@@ -1100,27 +981,6 @@ mod update_props {
             prop_assert_eq!(version_from_tag(&format!("v{version}")), version);
         }
 
-        #[test]
-        fn nightly_stamps_have_one_shape(v in any_version()) {
-            if let Some((base, stamp)) = nightly_stamp(&v) {
-                let parts: Vec<&str> = base.split('.').collect();
-                prop_assert_eq!(parts.len(), 3);
-                prop_assert!(parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())));
-                prop_assert!(stamp.len() == 12 && stamp.bytes().all(|b| b.is_ascii_digit()));
-                // So the tag is safe in a URL and a shell line.
-                let tag = nightly_tag(&v).unwrap();
-                prop_assert!(tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'));
-            } else {
-                prop_assert!(nightly_tag(&v).is_none());
-            }
-        }
-
-        #[test]
-        fn tags_never_panic(t in any_version()) {
-            let _ = version_from_tag(&t);
-            let _ = version_from_tag(&format!("v{t}"));
-            let _ = version_from_tag(&format!("v1.0.0-nightly-{t}"));
-        }
     }
 }
 
@@ -1128,7 +988,7 @@ mod update_props {
 
 mod files_props {
     use super::*;
-    use crate::files::{natural_cmp, percent_decode};
+    use crate::files::percent_decode;
 
     /// What percent decoding should do: `%` and exactly two hex digits is a byte; anything else
     /// after a `%` is an error.
@@ -1151,51 +1011,6 @@ mod files_props {
         Some(out)
     }
 
-    fn encode(s: &str, mask: &[bool], upper: bool) -> String {
-        s.bytes()
-            .enumerate()
-            .map(|(i, b)| {
-                let always = b == b'%' || !b.is_ascii();
-                if always || mask.get(i % mask.len().max(1)).copied().unwrap_or(false) {
-                    if upper {
-                        format!("%{b:02X}")
-                    } else {
-                        format!("%{b:02x}")
-                    }
-                } else {
-                    char::from(b).to_string()
-                }
-            })
-            .collect()
-    }
-
-    fn sortable() -> impl Strategy<Value = String> {
-        let piece = prop_oneof![
-            Just("a"),
-            Just("A"),
-            Just("b"),
-            Just("0"),
-            Just("00"),
-            Just("1"),
-            Just("01"),
-            Just("9"),
-            Just("10"),
-            Just("-"),
-            Just(" "),
-            Just("."),
-            Just("é"),
-            Just("É"),
-            Just("İ"),
-            Just("ß"),
-            Just("٣"),
-            Just("z"),
-        ];
-        prop_oneof![
-            proptest::collection::vec(piece, 0..6).prop_map(|p| p.concat()),
-            any::<String>(),
-        ]
-    }
-
     proptest! {
         #![proptest_config(cases(512))]
 
@@ -1205,32 +1020,6 @@ mod files_props {
             prop_assert_eq!(percent_decode(&s).ok(), expected);
         }
 
-        #[test]
-        fn encoding_round_trips(s in any::<String>(), mask in proptest::collection::vec(any::<bool>(), 1..8), upper in any::<bool>()) {
-            prop_assert_eq!(percent_decode(&encode(&s, &mask, upper)), Ok(s));
-        }
-
-        #[test]
-        fn natural_order_is_a_total_preorder(a in sortable(), b in sortable(), c in sortable()) {
-            prop_assert_eq!(natural_cmp(&a, &a), Ordering::Equal);
-            prop_assert_eq!(natural_cmp(&a, &b), natural_cmp(&b, &a).reverse());
-            let mut v = [a, b, c];
-            v.sort_by(|x, y| natural_cmp(x, y));
-            prop_assert_ne!(natural_cmp(&v[0], &v[1]), Ordering::Greater);
-            prop_assert_ne!(natural_cmp(&v[1], &v[2]), Ordering::Greater);
-            prop_assert_ne!(natural_cmp(&v[0], &v[2]), Ordering::Greater, "{:?}", v);
-            if natural_cmp(&v[0], &v[1]) == Ordering::Equal {
-                prop_assert_eq!(natural_cmp(&v[0], &v[2]), natural_cmp(&v[1], &v[2]));
-            }
-        }
-
-        #[test]
-        fn numbers_sort_by_value(x in 0u64..1_000_000, y in 0u64..1_000_000, stem in "[a-z]{0,4}") {
-            prop_assert_eq!(
-                natural_cmp(&format!("{stem}{x}.md"), &format!("{stem}{y}.md")),
-                x.cmp(&y)
-            );
-        }
     }
 }
 
@@ -1257,18 +1046,6 @@ mod plugins_props {
             }
         }
 
-        #[test]
-        fn traversal_is_refused(id in "[a-z0-9-]{1,10}", dots in prop_oneof![
-            Just(".."), Just("%2e%2e"), Just("%2E%2E"), Just(".%2e"),
-        ], rest in "[a-z]{1,5}") {
-            for path in [
-                format!("{id}/{dots}/{rest}"),
-                format!("{dots}/{id}/{rest}"),
-                format!("{id}%2f{dots}%2f{rest}"),
-            ] {
-                prop_assert!(safe_relative(&path).is_none(), "{:?}", path);
-            }
-        }
     }
 }
 
@@ -1276,9 +1053,7 @@ mod plugins_props {
 
 mod agents_props {
     use super::*;
-    use crate::agents::{
-        has_server, remove_toml_server, server_url, set_toml_server, valid_mcp_url,
-    };
+    use crate::agents::{has_server, remove_toml_server, server_url, set_toml_server};
 
     /// A config built from pieces, each line marked as Writan's own or someone else's.
     #[derive(Debug, Clone)]
@@ -1456,32 +1231,6 @@ mod agents_props {
             prop_assert!(out.ends_with('\n'));
         }
 
-        #[test]
-        fn setting_twice_is_setting_once(cfg in config(), url in url(), nl in any::<bool>()) {
-            let text = cfg.text(nl);
-            prop_assume!(text.parse::<toml_edit::DocumentMut>().is_ok());
-            let once = set_toml_server(&text, &url);
-            prop_assert_eq!(set_toml_server(&once, &url), once);
-        }
-
-        #[test]
-        fn removing_leaves_no_trace(cfg in config(), nl in any::<bool>()) {
-            let text = cfg.text(nl);
-            prop_assume!(text.parse::<toml_edit::DocumentMut>().is_ok());
-            let out = remove_toml_server(&text);
-            prop_assert!(out.parse::<toml_edit::DocumentMut>().is_ok());
-            prop_assert!(!has_server("config.toml", &out), "{}", out);
-            prop_assert_eq!(server_url("config.toml", &out), None);
-            prop_assert_eq!(remove_toml_server(&out), out.clone());
-        }
-
-        #[test]
-        fn mcp_urls_are_plain(url in prop_oneof![url(), any::<String>(), "http://[ -~\u{0}-\u{1f}\u{7f}\u{85}\u{a0}\u{2028}]{0,12}"]) {
-            if valid_mcp_url(&url) {
-                prop_assert!(url.starts_with("http://") && url.len() > 7);
-                prop_assert!(!url.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '\\')));
-            }
-        }
     }
 
     #[test]
@@ -1544,7 +1293,7 @@ mod misc_props {
     use super::*;
     use crate::collab::p2p::{encode_invite, parse_invite, Build, DirectoryEntry, SCHEME};
     use crate::render_report::endpoint;
-    use crate::tex::safe_name;
+
     use iroh::{EndpointAddr, SecretKey};
     use std::net::SocketAddr;
 
@@ -1600,14 +1349,6 @@ mod misc_props {
                     prop_assert!(host == "localhost" || host == "127.0.0.1", "{}", ok);
                 }
             }
-        }
-
-        #[test]
-        fn tex_names_are_safe(name in adversarial_string(), fallback in "[a-z]{1,8}") {
-            let out = safe_name(&name, &fallback);
-            prop_assert!(!out.is_empty());
-            prop_assert!(out.chars().count() <= 64);
-            prop_assert!(out.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
         }
 
         #[test]

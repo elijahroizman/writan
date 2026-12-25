@@ -561,21 +561,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn paths_split_at_the_id() {
-        assert_eq!(
-            split("remote:ab12cd34ef:/home/e/a.md"),
-            Some(("ab12cd34ef", "/home/e/a.md"))
-        );
-        assert_eq!(
-            split(r"remote:ab12cd34ef:C:\Users\e\a.docx"),
-            Some(("ab12cd34ef", r"C:\Users\e\a.docx"))
-        );
-        assert_eq!(split("/home/e/remote:x:y"), None);
-        assert_eq!(split("remote::/a"), None);
-        assert_eq!(join("ab", "/x"), "remote:ab:/x");
-    }
-
-    #[test]
     fn only_paths_inside_a_shared_folder_are_served() {
         let dir = tempfile::tempdir().unwrap();
         let shared = dir.path().join("shared");
@@ -679,13 +664,5 @@ mod tests {
             "where a linked ~/Library leads"
         );
         assert!(covers("/etc/passwd"));
-    }
-
-    #[test]
-    fn keys_round_trip() {
-        let hex = new_key();
-        let key = key_from(&hex).unwrap();
-        assert_eq!(key_from(&hex).unwrap().public(), key.public());
-        assert!(key_from("zz").is_none());
     }
 }

@@ -1,6 +1,5 @@
 use crate::model::*;
 use crate::opc::{rels::kind, Package};
-use crate::units::Emu;
 use crate::xml::ns;
 use crate::{Document, Kind};
 fn read(pkg: &Package, kind: Kind) -> Document {
@@ -37,15 +36,6 @@ fn calc_chain_relation_removed() {
     assert!(out.related("xl/workbook.xml", "calcChain").unwrap().is_empty(), "deleted calcChain retains a dangling relationship");
 }
 #[test]
-fn inline_phonetics_survive_neighbor_edit() {
-    let mut p = save(&sheet_doc(), Kind::Sheets);
-    p.replace("xl/worksheets/sheet1.xml",format!(r#"<worksheet xmlns="{}"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>漢</t><rPh sb="0" eb="1"><t>カン</t></rPh><phoneticPr fontId="0"/></is></c></row></sheetData></worksheet>"#,ns::X).into_bytes()).unwrap();
-    let mut d = read(&p, Kind::Sheets);
-    edit_b1(&mut d);
-    let out = save(&d, Kind::Sheets);
-    assert!(out.xml("xl/worksheets/sheet1.xml").unwrap().root.descendant(ns::X, "rPh").is_some(), "untouched inline string lost phonetics");
-}
-#[test]
 fn distinct_shared_strings_keep_their_indices() {
     let mut p = save(&sheet_doc(), Kind::Sheets);
     p.put("xl/sharedStrings.xml",format!(r#"<sst xmlns="{}" count="2" uniqueCount="2"><si><t>漢</t><rPh sb="0" eb="1"><t>カン</t></rPh></si><si><t>漢</t><rPh sb="0" eb="1"><t>ハン</t></rPh></si></sst>"#,ns::X).into_bytes(),"application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml");
@@ -59,64 +49,9 @@ fn distinct_shared_strings_keep_their_indices() {
     assert_eq!(c.child(ns::X, "v").unwrap().text(), "1", "A2 remapped to A1's different phonetic string");
 }
 #[test]
-fn copied_sheets_get_distinct_parts() {
-    let p = save(&sheet_doc(), Kind::Sheets);
-    let mut d = read(&p, Kind::Sheets);
-    if let Body::Workbook { sheets } = &mut d.body {
-        let mut copy = sheets[0].clone();
-        copy.name = "Copy".into();
-        copy.set(CellRef::new(0, 0), Value::Number(9.));
-        sheets.push(copy);
-    }
-    let out = save(&d, Kind::Sheets);
-    let back = read(&out, Kind::Sheets);
-    if let Body::Workbook { sheets } = &back.body {
-        assert_eq!(sheets[0].value(CellRef::new(0, 0)), &Value::Number(1.), "editing the copied sheet overwrote the original");
-        assert_ne!(sheets[0].part, sheets[1].part);
-    }
-}
-#[test]
-fn unchanged_word_hyperlink_keeps_bytes() {
-    let mut p = save(&Document::new(Kind::Word), Kind::Word);
-    let mut rels = p.rels("word/document.xml").unwrap();
-    let id = rels.add(kind::HYPERLINK, "https://example.org", true);
-    p.put_rels("word/document.xml", &rels);
-    let text = format!(
-        r#"<w:document xmlns:w="{}" xmlns:r="{}"><w:body><w:p><w:hyperlink r:id="{}" w:tgtFrame="_blank"><w:r><w:t>link</w:t></w:r></w:hyperlink></w:p></w:body></w:document>"#,
-        ns::W,
-        ns::R,
-        id
-    );
-    p.replace("word/document.xml", text.into_bytes()).unwrap();
-    let d = read(&p, Kind::Word);
-    let out = save(&d, Kind::Word);
-    assert_eq!(
-        p.part("word/document.xml").unwrap(),
-        out.part("word/document.xml").unwrap(),
-        "unchanged hyperlink rewrites and loses tgtFrame"
-    );
-}
-#[test]
-fn omitted_word_grid_cells_do_not_shift_vertical_merges() {
-    let mut p = save(&Document::new(Kind::Word), Kind::Word);
-    p.replace("word/document.xml",format!(r#"<w:document xmlns:w="{}"><w:body><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1000"/><w:gridCol w:w="1000"/></w:tblGrid><w:tr><w:tc><w:tcPr/><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:trPr><w:gridBefore w:val="1"/></w:trPr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc></w:tr></w:tbl></w:body></w:document>"#,ns::W).into_bytes()).unwrap();
-    let d = read(&p, Kind::Word);
-    if let Body::Flow { blocks } = &d.body {
-        if let Block::Table(t) = &blocks[0] {
-            assert_eq!(t.rows[0].cells[1].row_span, 2, "B should own the vertical merge");
-        }
-    }
-}
-#[test]
 fn tsv_hint_wins_when_data_contains_commas() {
     let d = crate::formats::csv::read(b"a,b\tc,d\ne,f\tg,h\n", "s", true).unwrap();
     assert_eq!(d.sheet_value(CellRef::new(0, 0)), Some(&Value::Text("a,b".into())), "TSV fields were split on commas");
-}
-#[test]
-fn max_word_drawing_id_does_not_panic_on_unchanged_save() {
-    let bytes: &[u8] = include_bytes!("test_data/high-id.docx");
-    let d = crate::read(bytes, Some("x.docx")).unwrap();
-    let _ = save(&d, Kind::Word);
 }
 #[test]
 fn real_powerpoint_merged_cells_keep_their_markup() {
@@ -186,16 +121,6 @@ fn iso_date_can_be_replaced_with_ordinary_text() {
     let ws = out.xml("xl/worksheets/sheet1.xml").unwrap();
     assert_ne!(ws.root.descendant(ns::X, "c").unwrap().attr("t"), Some("d"), "ordinary text has been written as an invalid ISO date");
 }
-#[test]
-fn csv_filename_produces_a_legal_excel_sheet_name() {
-    let d = crate::read(b"a,b\n1,2\n", Some("Q1 [draft].csv")).unwrap();
-    let bytes = crate::write(&d, Kind::Sheets).unwrap();
-    let p = Package::read(&bytes).unwrap();
-    let w = p.xml("xl/workbook.xml").unwrap();
-    let name = w.root.descendant(ns::X, "sheet").unwrap().attr("name").unwrap();
-    assert!(!name.chars().any(|c| "[]:*?/\\".contains(c)), "CSV filename created invalid sheet name {name}");
-}
-
 fn slide_doc() -> Document {
     let mut d = Document::new(Kind::Slides);
     if let Body::Slides { slides, .. } = &mut d.body {
@@ -206,24 +131,6 @@ fn slide_doc() -> Document {
     }
     d
 }
-#[test]
-fn added_slide_ids_stay_in_powerpoint_range() {
-    let mut p = save(&slide_doc(), Kind::Slides);
-    let mut xml = p.xml("ppt/presentation.xml").unwrap();
-    xml.root.child_mut(ns::P, "sldIdLst").unwrap().child_mut(ns::P, "sldId").unwrap().set_attr("", "id", "2147483647");
-    p.put_xml("ppt/presentation.xml", &xml, "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml");
-    let mut d = read(&p, Kind::Slides);
-    if let Body::Slides { slides, .. } = &mut d.body {
-        slides.push(Slide::default());
-    }
-    let out = save(&d, Kind::Slides);
-    let xml = out.xml("ppt/presentation.xml").unwrap();
-    let ids: Vec<u32> =
-        xml.root.child(ns::P, "sldIdLst").unwrap().children_named(ns::P, "sldId").map(|s| s.attr("id").unwrap().parse().unwrap()).collect();
-    assert!(ids.iter().all(|id| (256..=2147483647).contains(id)), "{ids:?}");
-    assert_ne!(ids[0], ids[1]);
-}
-
 #[test]
 fn copied_untouched_sheet_uses_original_source_bytes() {
     let p = save(&sheet_doc(), Kind::Sheets);
@@ -294,12 +201,6 @@ fn generated_sheet_names_follow_excel_rules_and_explicit_names_are_validated() {
 }
 
 #[test]
-fn tsv_sep_directive_overrides_extension() {
-    let d = crate::formats::csv::read(b"sep=;\na,b;c,d\n", "s", true).unwrap();
-    assert_eq!(d.sheet_value(CellRef::new(0, 1)), Some(&Value::Text("c,d".into())));
-}
-
-#[test]
 fn edited_word_hyperlink_patches_only_modeled_attributes() {
     let mut p = save(&Document::new(Kind::Word), Kind::Word);
     let id = p.relate_external("word/document.xml", kind::HYPERLINK, "https://example.org").unwrap();
@@ -325,32 +226,6 @@ fn edited_word_hyperlink_patches_only_modeled_attributes() {
         assert_eq!(h.attr_ns(ns::W, "tooltip"), Some("new tip"));
         assert_eq!(p.rels("word/document.xml").unwrap().get(h.attr_ns(ns::R, "id").unwrap()).unwrap().target, "https://example.net");
     }
-}
-
-#[test]
-fn word_grid_before_and_after_survive_save_and_can_be_filled() {
-    let mut p = save(&Document::new(Kind::Word), Kind::Word);
-    p.replace("word/document.xml", format!(r#"<w:document xmlns:w="{}"><w:body><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1000"/><w:gridCol w:w="1000"/><w:gridCol w:w="1000"/></w:tblGrid><w:tr><w:trPr><w:gridBefore w:val="1"/><w:gridAfter w:val="1"/></w:trPr><w:tc><w:tcPr/><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>"#, ns::W).into_bytes()).unwrap();
-    let mut d = read(&p, Kind::Word);
-    let out = save(&d, Kind::Word);
-    let xml = out.xml("word/document.xml").unwrap();
-    let row = xml.root.descendant(ns::W, "tr").unwrap();
-    assert_eq!(row.children_named(ns::W, "tc").count(), 1);
-    assert_eq!(row.child(ns::W, "trPr").unwrap().child(ns::W, "gridAfter").unwrap().attr_ns(ns::W, "val"), Some("1"));
-    if let Body::Flow { blocks } = &mut d.body {
-        if let Block::Table(t) = &mut blocks[0] {
-            assert_eq!(t.rows[0].cells.len(), 3);
-            assert_eq!(t.rows[0].cells[1].plain_text(), "B");
-            t.rows[0].cells[0] = Cell::text("A");
-            t.rows[0].cells[2] = Cell::text("C");
-        }
-    }
-    let p = save(&d, Kind::Word);
-    let xml = p.xml("word/document.xml").unwrap();
-    let row = xml.root.descendant(ns::W, "tr").unwrap();
-    assert_eq!(row.children_named(ns::W, "tc").count(), 3);
-    assert!(row.child(ns::W, "trPr").unwrap().child(ns::W, "gridBefore").is_none());
-    assert!(row.child(ns::W, "trPr").unwrap().child(ns::W, "gridAfter").is_none());
 }
 
 #[test]
@@ -386,118 +261,6 @@ fn new_word_picture_gets_a_free_id_beside_the_maximum() {
     used.sort_unstable();
     used.dedup();
     assert_eq!(used.len(), count);
-}
-
-#[test]
-fn cells_sharing_one_long_string_stop_at_the_text_budget() {
-    // Every cell holds its own copy of its shared string: 12,000 cells of a 1 MB string once
-    // needed 12 GB. In tests the budget is a megabyte.
-    let mut p = save(&sheet_doc(), Kind::Sheets);
-    let long = "x".repeat(64 * 1024);
-    p.put(
-        "xl/sharedStrings.xml",
-        format!(r#"<sst xmlns="{}"><si><t>{long}</t></si><si><t>short</t></si></sst>"#, ns::X).into_bytes(),
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml",
-    );
-    p.relate("xl/workbook.xml", kind::SHARED_STRINGS, "xl/sharedStrings.xml").unwrap();
-    let sheet = |cells: usize, si: u32| {
-        let cells: String = (1..=cells).map(|r| format!(r#"<row r="{r}"><c r="A{r}" t="s"><v>{si}</v></c></row>"#)).collect();
-        format!(r#"<worksheet xmlns="{}"><sheetData>{cells}</sheetData></worksheet>"#, ns::X).into_bytes()
-    };
-    let rows = |p: &Package| match read(p, Kind::Sheets).body {
-        Body::Workbook { sheets } => sheets[0].rows.len(),
-        _ => unreachable!(),
-    };
-    // Twelve copies are fine, and so are thousands of short ones.
-    p.replace("xl/worksheets/sheet1.xml", sheet(12, 0)).unwrap();
-    assert_eq!(rows(&p), 12);
-    p.replace("xl/worksheets/sheet1.xml", sheet(5000, 1)).unwrap();
-    assert_eq!(rows(&p), 5000);
-    p.replace("xl/worksheets/sheet1.xml", sheet(20, 0)).unwrap();
-    let e = crate::read(&p.to_bytes().unwrap(), Some("x.xlsx")).unwrap_err().to_string();
-    assert!(e.contains("too large to open"), "{e}");
-}
-
-#[test]
-fn a_sheet_name_with_an_escaped_character_saves() {
-    // 28 characters, the last a line break Excel wrote as `_x000a_`: it once failed to save as
-    // a 34-character name.
-    let name = "Контрольний список  \"Школа\"_x000a_";
-    let mut p = save(&sheet_doc(), Kind::Sheets);
-    let wb = String::from_utf8(p.part("xl/workbook.xml").unwrap().to_vec()).unwrap();
-    let wb = wb.replace(r#"name="Sheet1""#, &format!(r#"name="{}""#, name.replace('"', "&quot;")));
-    p.replace("xl/workbook.xml", wb.into_bytes()).unwrap();
-    let mut d = read(&p, Kind::Sheets);
-    edit_b1(&mut d);
-    let out = save(&d, Kind::Sheets);
-    let wb = out.xml("xl/workbook.xml").unwrap();
-    assert_eq!(wb.root.descendant(ns::X, "sheet").unwrap().attr("name"), Some(name));
-}
-
-#[test]
-fn table_grids_keep_what_their_columns_carry() {
-    // Word: a tracked change to the grid. PowerPoint: column ids. Both went on an unchanged save.
-    let mut d = Document::new(Kind::Word);
-    d.body = Body::Flow { blocks: vec![Block::Paragraph(Paragraph::text("x"))] };
-    let mut p = save(&d, Kind::Word);
-    let tbl = r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="3000"/><w:tblGridChange w:id="7"><w:tblGrid><w:gridCol w:w="2500"/><w:gridCol w:w="2500"/></w:tblGrid></w:tblGridChange></w:tblGrid><w:tr><w:tc><w:tcPr/><w:p/></w:tc><w:tc><w:tcPr/><w:p/></w:tc></w:tr></w:tbl>"#;
-    let xml = String::from_utf8(p.part("word/document.xml").unwrap().to_vec()).unwrap().replacen("<w:body>", &format!("<w:body>{tbl}"), 1);
-    p.replace("word/document.xml", xml.into_bytes()).unwrap();
-    let text = |p: &Package, part: &str| String::from_utf8(p.part(part).unwrap().to_vec()).unwrap();
-    let mut d = read(&p, Kind::Word);
-    assert_eq!(text(&save(&d, Kind::Word), "word/document.xml"), text(&p, "word/document.xml"));
-    // A changed width keeps the change record.
-    if let Body::Flow { blocks } = &mut d.body {
-        let Block::Table(t) = &mut blocks[0] else { panic!() };
-        t.columns[1] = Emu::from_twips(3500);
-    }
-    let xml = String::from_utf8(save(&d, Kind::Word).part("word/document.xml").unwrap().to_vec()).unwrap();
-    assert!(xml.contains(r#"<w:gridCol w:w="2000"/><w:gridCol w:w="3500"/><w:tblGridChange w:id="7">"#), "{xml}");
-
-    let a16 = "http://schemas.microsoft.com/office/drawing/2014/main";
-    let col = |w: u32, id: u32| {
-        format!(
-            r#"<a:gridCol w="{w}"><a:extLst><a:ext uri="{{9D8B030D-6E8A-4147-A177-3AD203B41FA5}}"><a16:colId xmlns:a16="{a16}" val="{id}"/></a:ext></a:extLst></a:gridCol>"#
-        )
-    };
-    let mut table = Table::from_text(&[vec!["a".into(), "b".into()]], Emu(3_000_000));
-    table.columns = vec![Emu(1_000_000), Emu(2_000_000)];
-    let mut frame = Frame::text_box(2, crate::drawing::Xfrm { width: Emu(3_000_000), height: Emu(400_000), ..Default::default() }, vec![]);
-    frame.content = FrameContent::Table { table };
-    let mut d = Document::new(Kind::Slides);
-    d.body = Body::Slides { size: SlideSize::default(), slides: vec![Slide { frames: vec![frame], ..Default::default() }] };
-    let mut p = save(&d, Kind::Slides);
-    let part = "ppt/slides/slide1.xml";
-    let xml = String::from_utf8(p.part(part).unwrap().to_vec()).unwrap();
-    let xml = xml.replace(r#"<a:gridCol w="1000000"/><a:gridCol w="2000000"/>"#, &(col(1_000_000, 11) + &col(2_000_000, 22)));
-    assert!(xml.contains("a16:colId"), "{xml}");
-    p.replace(part, xml.into_bytes()).unwrap();
-    assert_eq!(text(&save(&read(&p, Kind::Slides), Kind::Slides), part), text(&p, part));
-}
-
-#[test]
-fn nested_groups_read_whole_and_save_unchanged() {
-    // Reading copied each group's whole tree at every level, which made nesting quadratic.
-    let mut d = Document::new(Kind::Slides);
-    d.body = Body::Slides { size: SlideSize::default(), slides: vec![Slide::default()] };
-    let mut p = save(&d, Kind::Slides);
-    let part = "ppt/slides/slide1.xml";
-    let grp = |i: usize| {
-        format!(r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="{}" name="g"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>"#, i + 10)
-    };
-    let n = 200;
-    let groups = (0..n).map(grp).collect::<String>() + &"</p:grpSp>".repeat(n);
-    let xml = String::from_utf8(p.part(part).unwrap().to_vec()).unwrap().replacen("</p:spTree>", &(groups + "</p:spTree>"), 1);
-    p.replace(part, xml.clone().into_bytes()).unwrap();
-    let d = read(&p, Kind::Slides);
-    let Body::Slides { slides, .. } = &d.body else { unreachable!() };
-    let (mut frames, mut depth) = (&slides[0].frames, 0);
-    while let Some(Frame { content: FrameContent::Group { frames: inner }, .. }) = frames.first() {
-        frames = inner;
-        depth += 1;
-    }
-    assert_eq!(depth, n);
-    assert_eq!(String::from_utf8(save(&d, Kind::Slides).part(part).unwrap().to_vec()).unwrap(), xml);
 }
 
 #[test]

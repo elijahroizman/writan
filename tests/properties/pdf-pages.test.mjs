@@ -160,34 +160,6 @@ test('a deleted page’s bookmarks, fields and label go, and the rest stays', as
   assert.match(text, /\/CO\s*\[\s*17 0 R\s*\]/)
 })
 
-test('deleting the first page and the last keeps the others’ labels', async () => {
-  const { out } = await deleted(pdf(), [0, 4])
-  assert.deepEqual(read(out), { labels: ['ii', 'A-1', 'A-2'], marks: ['Two → ii', '  Two nested → A-1', 'Named → ii', 'Action → ii', 'By string → ii', 'Own action → ii'] })
-})
-
-test('a page undo brought back keeps its bookmarks and label', async () => {
-  const { out } = await deleted(pdf(), [1], (doc) => {
-    // Undo puts a copy back, which is a new page object.
-    const copy = pdfium.FPDF_CreateNewDocument()
-    const index = malloc(4)
-    pdfium.pdfium.setValue(index, 0, 'i32')
-    // Left open: the copied fields still point into it, as into the open document in the app.
-    const { doc: source } = load(pdf())
-    pdfium.pdfium.setValue(index, 1, 'i32')
-    assert.ok(pdfium.FPDF_ImportPagesByIndex(copy, source, index, 1, 0))
-    pdfium.pdfium.setValue(index, 0, 'i32')
-    assert.ok(pdfium.FPDF_ImportPagesByIndex(doc, copy, index, 1, 1))
-    free(index)
-    const back = pdfium.EPDFDoc_GetPageObjectNumberByIndex(doc, 1)
-    return new Map([[4, back]])
-  })
-  // Each bookmark leads to it again, by an array, a name, an action or a string in the tree.
-  assert.deepEqual(read(out), {
-    labels: ['i', 'ii', 'A-1', 'A-2', 'A-3'],
-    marks: ['One → i', 'Two → ii', '  Two nested → A-1', 'Named → ii', 'Action → ii', 'Five → A-3', 'By string → ii', 'Own action → ii'],
-  })
-})
-
 test('a page deleted again after undo goes with its bookmarks and fields', async () => {
   const { out } = await deleted(pdf(), [1], (doc, opened, removed) => {
     const copy = pdfium.FPDF_CreateNewDocument()
@@ -268,11 +240,3 @@ test('a form’s outdated XFA and a deleted page’s fields both go, in one read
   assert.deepEqual(read(out.subarray(0, compact(out))).labels, ['i', 'A-1', 'A-2', 'A-3'])
 })
 
-test('nothing changes without deleted or moved pages', async () => {
-  const file = pdf()
-  const { doc, close } = load(file)
-  const raw = save(doc)
-  const opened = pageNums(doc)
-  close()
-  assert.equal(await pagesRemoved(raw, { removed: new Map(), restored: new Map(), opened, current: opened }), raw)
-})

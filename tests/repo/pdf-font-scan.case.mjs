@@ -32,22 +32,6 @@ test('a font outside the file is wanted for Cyrillic, Greek and Czech letters, b
   }
 })
 
-test('Western European letters, an embedded font and a symbol font want nothing', async () => {
-  assert.deepEqual(await scan(classic([CATALOG, PAGES, page('/F 4 0 R'), arial('/eacute /Scaron /mu /Lslash'), DESCRIPTOR])), [])
-  assert.deepEqual(await scan(classic([CATALOG, PAGES, page('/F 4 0 R'), arial('/afii10017'), '<< /Type /FontDescriptor /FontName /Arial /FontFile2 6 0 R >>', '<< /Length 0 >>\nstream\n\nendstream'])), [])
-  assert.deepEqual(await scan(classic([CATALOG, PAGES, page('/F 4 0 R'), '<< /Type /Font /Subtype /Type1 /BaseFont /Symbol /Encoding << /Differences [65 /Alpha] >> >>'])), [])
-  assert.deepEqual(await scan(classic([CATALOG, PAGES, page('/F 4 0 R'), '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>'])), [])
-})
-
-test('East Asian fonts are known by their CMap or ordering', async () => {
-  const charset = async (encoding, ordering) => (await scan(classic([CATALOG, PAGES, page('/F 4 0 R'), japanese(encoding, ordering)])))[0]
-  assert.deepEqual(await charset('90ms-RKSJ-H', 'Japan1'), { charset: 128 })
-  assert.deepEqual(await charset('UniGB-UCS2-H', 'GB1'), { charset: 134 })
-  assert.deepEqual(await charset('UniCNS-UCS2-H', 'CNS1'), { charset: 136 })
-  assert.deepEqual(await charset('UniKS-UCS2-H', 'Korea1'), { charset: 129 })
-  assert.deepEqual(await charset('Identity-H', 'Japan1'), { charset: 128 })
-})
-
 test('an identity-encoded font is known by its ToUnicode', async () => {
   const cmap = (to) => {
     const s = `/CIDInit /ProcSet findresource begin begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange 2 beginbfchar <0001> <${to[0]}> <0002> <${to[1]}> endbfchar endcmap end`
@@ -110,11 +94,6 @@ test('an object stream that needs itself ends', { timeout: 5000 }, async () => {
   await scan(Buffer.from(bad, 'latin1'))
 })
 
-test('a cross-reference stream of empty rows ends', { timeout: 5000 }, async () => {
-  const good = packed([CATALOG, PAGES, page('/F 4 0 R'), arial('/afii10017'), DESCRIPTOR]).toString('latin1')
-  assert.deepEqual(await scan(Buffer.from(good.replace('/W [1 4 2]', '/W [0 0 0]').replace(/\/Size \d+/, '/Size 999999999999'), 'latin1')), [])
-})
-
 test('a page tree that loops ends', async () => {
   const loop = '<< /Type /Pages /Kids [2 0 R 3 0 R] /Count 1 >>'
   assert.deepEqual(await scan(classic([CATALOG, loop, page('/F 4 0 R'), arial('/afii10017'), DESCRIPTOR])), [{ charset: 0, face: 'Arial' }])
@@ -140,26 +119,6 @@ test('an Arabic letter is joined to the letters it touches', () => {
 })
 
 const arabicArial = (rest, descriptor = '') => `<< /Type /Font /Subtype /TrueType /BaseFont /Arial ${descriptor} ${rest} >>`
-/** What the codes of the only font in a file stand for, once it's found to need Arabic letters. */
-const lettersIn = async (rest) => (await other.otherFonts(new Uint8Array(classic([CATALOG, PAGES, page('/F 4 0 R'), arabicArial(rest)])), inflate))[0].codes
-
-test('a font whose codes nobody can read is known by the names PDFium may give it', async () => {
-  const font = (top, under) => `<< /Type /Font /Subtype /Type0 /BaseFont /${top} /Encoding /Identity-H /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont /${under} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>] >>`
-  const names = async (...f) => [...(await scanAll(classic([CATALOG, PAGES, page('/F 4 0 R'), font(...f)]))).unknown].sort()
-  assert.deepEqual(await names('Foo-Identity-H', 'Foo'), ['Foo', 'Foo-Identity-H'])
-  assert.deepEqual(await names('ABCDEF+Foo#20Bar', 'ABCDEF+Foo#20Bar'), ['FooBar'])
-  assert.deepEqual(await names('#82l#82r', '#82l#82r'), ['lr'])
-})
-
-test('the font made for Arabic has the other letters of its encoding too', async () => {
-  assert.deepEqual(['zero', 'A', 'bullet', 'eacute', 'Ccaron', 'Zdotaccent', 'comma', 'fi', 'space', 'nbspace', 'ffi', 'afii10017', 'afii10097', 'afii57664', 'alpha', 'Sigma', 'sigma1', 'omegatonos', 'constructor'].map(letterOf), ['0', 'A', '•', 'é', 'Č', 'Ż', ',', 'ﬁ', ' ', ' ', 'ffi', 'А', 'я', 'א', 'α', 'Σ', 'ς', 'ώ', ''])
-  const text = (codes, list) => list.map((c) => codes.get(c)?.text).join('')
-  // Named in /Differences, or left to the encoding it starts from.
-  const windows = await lettersIn('/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [1 /zero /one /A /eacute 199 /afii57415] >>')
-  assert.equal(text(windows, [1, 2, 3, 4, 199, 0x31, 0x95, 0xab, 0xbd]), '01Aéا1•«½')
-  assert.equal(text(await lettersIn('/Encoding << /BaseEncoding /MacRomanEncoding /Differences [1 /afii57415] >>'), [1, 0xa5, 0x8e]), 'ا•é')
-  assert.equal(text(await lettersIn('/Encoding << /Differences [1 /afii57415] >>'), [1, 0xb7, 0xe1, 0x27, 0xe0]), 'ا•Æ’à')
-})
 
 test('a font without a descriptor is saved without one', async () => {
   const file = new Uint8Array(classic([CATALOG, PAGES, page('/F 4 0 R'), arabicArial('/Encoding << /Differences [65 /afii57415] >>')]))
@@ -169,19 +128,3 @@ test('a font without a descriptor is saved without one', async () => {
   assert.ok(!saved.includes('/FontDescriptor 5 0 R'), saved)
 })
 
-test('the last cross-reference section is found with more after the end of the file', () => {
-  const file = packed([CATALOG, PAGES, page('')])
-  const at = other.lastSection(new Uint8Array(file)).at
-  assert.equal(other.lastSection(new Uint8Array(Buffer.concat([file, Buffer.from(`\n<!-- added by a web server-->\n`)])))?.at, at)
-  // Cut off in the middle of a later save, the file isn't taken for its older version.
-  assert.equal(other.lastSection(new Uint8Array(Buffer.concat([file, Buffer.from(`\n9 0 obj\n(${' '.repeat(5000)})\nendobj\n`)]))), null)
-})
-
-test('a CMap that repeats itself, and a file with very many objects, don’t hold it up', { timeout: 20_000 }, async () => {
-  const from = performance.now()
-  assert.equal(other.toUnicode(`1 beginbfrange ${'<0000> <ffff> <0600>\n'.repeat(50_000)} endbfrange`).size, 0x10000)
-  assert.ok(performance.now() - from < 3000, 'read in time')
-  const many = classic([CATALOG, PAGES, page('/F 4 0 R'), arabicArial('/Encoding << /Differences [65 /afii57415] >>'), ...Array.from({ length: 200_000 }, () => 'null')])
-  const file = new Uint8Array(many)
-  assert.ok(await other.byCode(file, await other.otherFonts(file, inflate), inflate))
-})

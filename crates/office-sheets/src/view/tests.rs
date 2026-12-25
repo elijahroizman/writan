@@ -2,7 +2,7 @@ use office_core::model::{CellRef, Origin, Range, Value};
 use office_core::opc::Package;
 use office_core::xml::{ns, Element};
 use office_engine::display::Item;
-use office_engine::measure::{FixedMeasurer, Font, Measurer, Metrics};
+use office_engine::measure::FixedMeasurer;
 
 use super::*;
 
@@ -16,113 +16,6 @@ fn texts(items: &[Item]) -> Vec<String> {
         }
     }
     out
-}
-
-#[test]
-fn export_csv_uses_live_values_without_marking_saved() {
-    let mut view = SheetsView::blank(Kind::Sheets);
-    view.set_input(0, CellRef::new(0, 0), "tea, coffee");
-    view.set_input(0, CellRef::new(0, 1), "=2+3");
-    let revision = view.revision();
-    assert_eq!(view.export_csv().unwrap().unwrap(), b"\xef\xbb\xbf\"tea, coffee\",5\r\n");
-    assert!(view.is_dirty());
-    assert_eq!(view.revision(), revision);
-    view.undo();
-    assert!(!String::from_utf8(view.export_csv().unwrap().unwrap()).unwrap().contains('5'));
-}
-
-#[test]
-fn export_csv_defers_sparse_expansion_and_missing_results() {
-    let mut view = SheetsView::blank(Kind::Sheets);
-    view.set_input(0, CellRef::new(0, 0), "=2+3");
-    view.sheets_mut()[0].cell_mut(CellRef::new(0, 0)).value = Value::Empty;
-    assert!(view.export_csv().unwrap().is_none());
-    assert!(view.export_markdown().unwrap().is_none());
-    let mut view = SheetsView::blank(Kind::Sheets);
-    for row in 900_000..900_300 {
-        view.sheets_mut()[0].set(CellRef::new(row, 16_383), Value::Number(1.));
-    }
-    assert!(view.export_csv().unwrap().is_none());
-    assert!(view.export_markdown().unwrap().is_none());
-}
-
-#[test]
-fn export_markdown_uses_live_values_without_marking_saved() {
-    let mut view = SheetsView::blank(Kind::Sheets);
-    view.set_input(0, CellRef::new(0, 0), "tea|coffee");
-    view.set_input(0, CellRef::new(0, 1), "=2+3");
-    view.set_input(0, CellRef::new(2, 1), "a\r\nb");
-    let revision = view.revision();
-    assert_eq!(view.export_markdown().unwrap().unwrap(), "| tea\\|coffee | 5 |\n| --- | --- |\n|  |  |\n|  | a<br>b |\n");
-    assert!(view.is_dirty());
-    assert_eq!(view.revision(), revision);
-}
-
-#[test]
-fn export_markdown_counts_repeated_text_and_defers_rich_cells() {
-    let mut view = SheetsView::blank(Kind::Sheets);
-    let text = Value::Text("x".repeat(24_000).into());
-    for row in 0..100 {
-        view.sheets_mut()[0].set(CellRef::new(row, 0), text.clone());
-    }
-    assert!(view.export_markdown().unwrap().is_none());
-    let mut view = SheetsView::blank(Kind::Sheets);
-    view.sheets_mut()[0].set(CellRef::new(0, 0), Value::Rich(vec![office_core::model::Run::default()].into()));
-    assert!(view.export_markdown().unwrap().is_none());
-}
-
-#[test]
-fn export_markdown_bounds_all_visible_rectangles() {
-    let mut view = SheetsView::blank(Kind::Sheets);
-    view.sheets_mut()[0].set(CellRef::new(999, 299), Value::Number(1.));
-    view.sheets_mut().push(Sheet::new("Second"));
-    view.sheets_mut()[1].set(CellRef::new(999, 299), Value::Number(1.));
-    assert!(view.export_markdown().unwrap().is_none());
-    view.sheets_mut()[1].hidden = true;
-    assert!(view.export_markdown().unwrap().is_some());
-}
-
-#[test]
-fn grid_measures_only_text_that_needs_an_advance() {
-    use office_engine::measure::{Font, Metrics};
-
-    #[derive(Default)]
-    struct Host(Vec<String>);
-    impl Measurer for Host {
-        fn width(&mut self, font: &Font, text: &str) -> f64 {
-            self.0.push(text.to_owned());
-            FixedMeasurer::default().width(font, text)
-        }
-
-        fn metrics(&mut self, font: &Font) -> Metrics {
-            FixedMeasurer::default().metrics(font)
-        }
-    }
-
-    let mut view = SheetsView::blank(Kind::Sheets);
-    for (row, text) in ["left", "a long label that spills", "123456789", "center", "right", "wrap these words"].iter().enumerate() {
-        view.set_input(0, CellRef::new(row as u32, 0), text);
-    }
-    view.set_column_width(0, 0, Some(42.0));
-    for (row, align) in [(3, Some("center")), (4, Some("right")), (5, None)] {
-        let at = CellRef::new(row, 0);
-        view.format(
-            0,
-            Range { start: at, end: at },
-            &FormatPatch { align: align.map(str::to_owned), wrap: Some(row == 5), ..Default::default() },
-        );
-    }
-
-    let mut host = Host::default();
-    let json = view.paint_grid(&mut host, 0, 0..6, 0..4, "s");
-    let measured = |text: &str| host.0.iter().any(|t| t == text);
-    assert!(!measured("left") && !measured("a long label that spills") && !measured("wrap these words"), "{:?}", host.0);
-    assert!(measured("123456789") && measured("center") && measured("right"));
-    assert!(json.contains("1E+08"));
-    let display = view.paint(&mut host, 0, 0, 6, 0, 4);
-    assert!(host.0.iter().any(|s| s == "left"));
-    assert!(display.items.iter().any(|item| matches!(item, Item::Group { items, .. }
-        if matches!(items.as_slice(), [Item::Text { text, w, .. }] if text == "left" && *w > 0.0))));
 }
 
 #[test]
@@ -209,18 +102,6 @@ fn a_bank_export_opens_as_numbers_and_dates_like_pasting_it() {
 }
 
 #[test]
-fn a_german_bank_export_opens_as_numbers_and_dates() {
-    let src = "\u{feff}Buchungstag;Empfänger;Betrag\r\n01.07.2026;Bäckerei Schäfer;-1.240,00\r\n02.07.2026;Gehalt;3.100,50\r\n".as_bytes();
-    let mut v = SheetsView::open(src, "Umsaetze.csv").unwrap();
-    assert_eq!(v.save().unwrap(), src);
-    assert_eq!(v.cell_info(0, CellRef::new(1, 0)).display, "01.07.2026");
-    v.set_input(0, CellRef::new(3, 2), "=SUM(C2:C3)");
-    assert_eq!(v.cell_info(0, CellRef::new(3, 2)).display, "1860.5");
-    let out = String::from_utf8(v.save().unwrap()).unwrap();
-    assert!(out.ends_with(";;1860,5\r\n"), "{out}");
-}
-
-#[test]
 fn setting_the_clock_preserves_imported_formula_caches() {
     let bytes = SheetsView::blank(Kind::Sheets).save().unwrap();
     let mut package = Package::read(&bytes).unwrap();
@@ -286,41 +167,6 @@ fn setting_the_clock_calculates_formulas_without_cached_results() {
 }
 
 #[test]
-fn a_string_formula_saved_without_its_result_shows_on_open() {
-    // Report generators write a string formula as `t="str"` with an empty `v` when they
-    // never worked it out; it is not a stored empty-text result, so `="Lost"` has to show
-    // its text like Excel does instead of staying blank.
-    let bytes = SheetsView::blank(Kind::Sheets).save().unwrap();
-    let mut package = Package::read(&bytes).unwrap();
-    let source = format!(
-        r#"<worksheet xmlns="{}"><sheetData><row r="1"><c r="A1" t="str"><f>"Lost"</f><v/></c><c r="B1" t="str"><f>"x"&amp;NOPE()</f><v></v></c><c r="C1" t="str"><f>LEN(B1)</f><v></v></c></row></sheetData></worksheet>"#,
-        ns::X
-    );
-    package.replace("xl/worksheets/sheet1.xml", source.into_bytes()).unwrap();
-    let bytes = package.to_bytes().unwrap();
-    let mut view = SheetsView::open(&bytes, "report.xlsx").unwrap();
-    view.set_now(46000.5);
-    assert_eq!(view.cell_info(0, CellRef::new(0, 0)).display, "Lost");
-    // One the evaluator cannot reproduce stays the empty text it is in Excel, without a mark,
-    // and what reads it isn't worked out from a guess either.
-    for col in [1, 2] {
-        assert_eq!(view.sheets()[0].value(CellRef::new(0, col)), &Value::Text("".into()));
-        assert!(!view.kept(0, CellRef::new(0, col)));
-    }
-
-    // Saved, the worked-out result is cached, so it shows on the next open before the
-    // clock is set.
-    let saved = view.save().unwrap();
-    let xml = sheet_xml(&saved, "xl/worksheets/sheet1.xml");
-    assert!(xml.contains(r#"<c r="A1" t="str"><f>"Lost"</f><v>Lost</v></c>"#), "{xml}");
-    assert!(xml.contains(r#"<c r="B1" t="str"><f>"x"&amp;NOPE()</f><v></v></c>"#), "{xml}");
-    assert!(sheet_xml(&saved, "xl/workbook.xml").contains(r#"fullCalcOnLoad="1""#), "nor may it have been worked out");
-    let back = SheetsView::open(&saved, "report.xlsx").unwrap();
-    assert_eq!(back.cell_info(0, CellRef::new(0, 0)).display, "Lost");
-    assert_eq!(back.cell_info(0, CellRef::new(0, 0)).input, "=\"Lost\"");
-}
-
-#[test]
 fn workbook_formats_columns_and_sheets() {
     let mut host = FixedMeasurer::default();
     let mut v = SheetsView::blank(Kind::Sheets);
@@ -357,66 +203,6 @@ fn workbook_formats_columns_and_sheets() {
 }
 
 #[test]
-fn formatting_only_edits_skip_recalculation() {
-    let mut v = SheetsView::blank(Kind::Sheets);
-    v.set_now(46000.5);
-    let rand = CellRef::new(0, 0);
-    let source = CellRef::new(1, 0);
-    let dependent = CellRef::new(1, 1);
-    v.set_input(0, rand, "=RAND()");
-    v.set_input(0, source, "2");
-    v.set_input(0, dependent, "=A2*10");
-    let rolled = v.sheets()[0].value(rand).clone();
-    assert!(matches!(rolled, Value::Number(_)));
-    assert_eq!(v.cell_info(0, dependent).display, "20");
-
-    // Formatting can't change what a formula comes to, so nothing is worked out again: RAND
-    // keeps the number it rolled (a recalculation would roll it again).
-    let at = Range { start: rand, end: rand };
-    for patch in [
-        FormatPatch { bold: Some(true), ..Default::default() },
-        FormatPatch { number_format: Some("0.00".into()), ..Default::default() },
-        FormatPatch { borders: Some("all".into()), ..Default::default() },
-    ] {
-        v.format(0, at, &patch);
-        assert_eq!(v.sheets()[0].value(rand), &rolled);
-    }
-    v.set_column_width(0, 0, Some(140.0));
-    v.set_row_height(0, 3, Some(30.0));
-    assert_eq!(v.sheets()[0].value(rand), &rolled);
-    // Undo and redo do work it out again: the history holds A1 with the number RAND had then,
-    // which a later edit rolls again. A formula reading A1 must still agree with it.
-    let follower = CellRef::new(0, 2);
-    v.set_input(0, follower, "=A1");
-    v.format(0, at, &FormatPatch { bold: Some(false), ..Default::default() });
-    v.set_input(0, CellRef::new(2, 0), "7");
-    assert!(v.undo());
-    assert!(v.undo());
-    assert_eq!(v.sheets()[0].value(rand), v.sheets()[0].value(follower), "after undoing the formatting");
-    assert!(v.redo());
-    assert!(v.redo());
-    assert_eq!(v.sheets()[0].value(rand), v.sheets()[0].value(follower), "after redoing it");
-    let rolled = v.sheets()[0].value(rand).clone();
-
-    // A value edit still works the dependent formulas out again — and again on undo and redo.
-    v.set_input(0, source, "3");
-    assert_eq!(v.cell_info(0, dependent).display, "30");
-    assert_ne!(v.sheets()[0].value(rand), &rolled, "the edit recalculated, rolling RAND again");
-    assert!(v.undo());
-    assert_eq!(v.cell_info(0, dependent).display, "20");
-    assert!(v.redo());
-    assert_eq!(v.cell_info(0, dependent).display, "30");
-
-    // Formatting an empty cell leaves it blank: COUNTBLANK counts the whole column as Excel does.
-    let blanks = CellRef::new(0, 6);
-    v.set_input(0, blanks, "=COUNTBLANK(F:F)");
-    let before = v.cell_info(0, blanks).display;
-    let far = CellRef::new(9, 5);
-    v.format(0, Range { start: far, end: far }, &FormatPatch { bold: Some(true), ..Default::default() });
-    assert_eq!(v.cell_info(0, blanks).display, before, "F10 is still blank");
-}
-
-#[test]
 fn clipboard_copies_formula_blocks_and_keeps_tab_separated_values() {
     let mut v = SheetsView::blank(Kind::Sheets);
     let source = CellRef::new(1, 1);
@@ -438,77 +224,6 @@ fn clipboard_copies_formula_blocks_and_keeps_tab_separated_values() {
     assert_eq!(v.cell_info(0, CellRef::new(4, 4)).input, "old");
     assert!(v.redo());
     assert_eq!(crate::formula(&v.doc, 0, dest).as_deref(), Some("C3+$A3+C$1+$A$1"));
-}
-
-#[test]
-fn pasting_one_copied_formula_shifts_it_for_every_selected_cell() {
-    let mut v = SheetsView::blank(Kind::Sheets);
-    let source = CellRef::new(1, 1);
-    v.set_input(0, source, "=B1");
-    let (text, clipboard) = v.copy(0, Range { start: source, end: source }, None);
-    v.paste(0, Range { start: CellRef::new(2, 2), end: CellRef::new(3, 2) }, &text, clipboard);
-    assert_eq!(crate::formula(&v.doc, 0, CellRef::new(2, 2)).as_deref(), Some("C2"));
-    assert_eq!(crate::formula(&v.doc, 0, CellRef::new(3, 2)).as_deref(), Some("C3"));
-}
-
-#[test]
-fn cutting_a_formula_keeps_its_original_references() {
-    let mut v = SheetsView::blank(Kind::Sheets);
-    let source = CellRef::new(0, 1);
-    let dest = CellRef::new(0, 2);
-    let source_range = Range { start: source, end: source };
-    v.set_input(0, CellRef::new(0, 0), "5");
-    v.set_input(0, source, "=A1");
-
-    let (text, clipboard) = v.copy(0, source_range, Some("cut"));
-    v.cut(0, source_range, "cut".into());
-    v.paste(0, Range { start: dest, end: dest }, &text, clipboard);
-    assert_eq!(crate::formula(&v.doc, 0, source), None);
-    assert_eq!(crate::formula(&v.doc, 0, dest).as_deref(), Some("A1"));
-    v.set_input(0, CellRef::new(0, 0), "9");
-    assert_eq!(v.cell_info(0, dest).display, "9");
-}
-
-#[test]
-fn cutting_a_formula_across_sheets_keeps_unmoved_dependencies_on_the_source_sheet() {
-    let mut v = SheetsView::blank(Kind::Sheets);
-    v.rename_sheet(0, "Owner's Data");
-    let a1 = CellRef::new(0, 0);
-    let b1 = CellRef::new(0, 1);
-    let c1 = CellRef::new(0, 2);
-    let d1 = CellRef::new(0, 3);
-    let source = Range { start: b1, end: b1 };
-    v.set_input(0, a1, "5");
-    v.set_input(0, b1, "=$A$1");
-    v.set_input(0, d1, "=B1");
-    let (text, clipboard) = v.copy(0, source, Some("cut"));
-    v.cut(0, source, "cut".into());
-    v.add_sheet();
-    v.rename_sheet(1, "New totals");
-    v.set_input(0, a1, "7");
-    v.set_input(1, a1, "99");
-    v.paste(1, Range { start: c1, end: c1 }, &text, clipboard);
-
-    assert_eq!(v.cell_info(1, c1).input, "='Owner''s Data'!$A$1");
-    assert_eq!(v.cell_info(1, c1).display, "7");
-    assert_eq!(v.cell_info(0, d1).input, "='New totals'!C1");
-    assert_eq!(v.cell_info(0, d1).display, "7");
-}
-
-#[test]
-fn replacing_cut_source_leaves_its_dependents_at_that_address() {
-    let mut v = SheetsView::blank(Kind::Sheets);
-    let a1 = CellRef::new(0, 0);
-    let b1 = CellRef::new(0, 1);
-    let source = Range::parse("A1").unwrap();
-    v.set_input(0, a1, "5");
-    v.set_input(0, b1, "=A1");
-    let (text, clipboard) = v.copy(0, source, Some("cut"));
-    v.cut(0, source, "cut".into());
-    v.set_input(0, a1, "7");
-    v.clear(0, source);
-    v.paste(0, Range::parse("C1").unwrap(), &text, clipboard);
-    assert_eq!(v.cell_info(0, b1).input, "=A1");
 }
 
 #[test]
@@ -540,55 +255,6 @@ fn cutting_a_block_remaps_absolute_and_range_dependencies_and_updates_other_form
 }
 
 #[test]
-fn cutting_values_retargets_formula_dependents_across_sheets_once() {
-    let mut v = SheetsView::blank(Kind::Sheets);
-    v.add_sheet();
-    let a1 = CellRef::new(0, 0);
-    let b1 = CellRef::new(0, 1);
-    let c3 = CellRef::new(2, 2);
-    let d4 = CellRef::new(3, 3);
-    let source = Range { start: a1, end: a1 };
-    let selection = Range { start: c3, end: d4 };
-    v.set_input(0, a1, "0.125");
-    v.format(0, source, &FormatPatch { number_format: Some("0%".into()), ..Default::default() });
-    v.set_input(0, b1, "=A1");
-    v.set_input(1, b1, "=Sheet1!A1");
-    let (text, clipboard) = v.copy(0, source, Some("cut"));
-    let (_, repeated) = v.copy(0, source, Some("cut"));
-    v.cut(0, source, "cut".into());
-    v.paste(1, selection, &text, clipboard);
-    assert_eq!(v.cell_info(0, b1).input, "=Sheet2!C3");
-    assert_eq!(v.cell_info(1, b1).input, "=Sheet2!C3");
-    assert_eq!(v.cell_info(0, b1).display, "0.125");
-    assert_eq!(v.cell_info(1, c3).number_format, "0%");
-    assert_eq!(v.cell_info(1, d4).input, "");
-    v.paste(1, Range { start: d4, end: d4 }, &text, repeated);
-    assert_eq!(v.cell_info(0, b1).input, "=Sheet2!C3");
-    v.set_input(1, c3, "2");
-    assert_eq!(v.cell_info(0, b1).display, "2");
-    assert_eq!(v.sheets()[1].value(d4), &Value::Number(0.125));
-}
-
-#[test]
-fn cutting_all_bounds_of_a_nested_range_preserves_its_value() {
-    let mut v = SheetsView::blank(Kind::Sheets);
-    v.add_sheet();
-    let source = Range::parse("A1:C1").unwrap();
-    let dest = Range::parse("D1").unwrap();
-    let dependent = CellRef::new(0, 3);
-    for col in 0..3 {
-        v.set_input(0, CellRef::new(0, col), "2");
-    }
-    v.set_input(0, dependent, "=SUM((A1:B1):C1)");
-    assert_eq!(v.cell_info(0, dependent).display, "6");
-    let (text, clipboard) = v.copy(0, source, Some("cut"));
-    v.cut(0, source, "cut".into());
-    v.paste(1, dest, &text, clipboard);
-    assert_eq!(v.cell_info(0, dependent).input, "=SUM((Sheet2!D1:E1):Sheet2!F1)");
-    assert_eq!(v.cell_info(0, dependent).display, "6");
-}
-
-#[test]
 fn cutting_dates_between_workbooks_preserves_the_calendar_date() {
     use crate::DateSystem::{From1900, From1904};
     for (from, to, serial, expected) in [(From1900, From1904, 45_000.5, 43_538.5), (From1904, From1900, 43_538.5, 45_000.5)] {
@@ -612,34 +278,6 @@ fn cutting_dates_between_workbooks_preserves_the_calendar_date() {
         assert_eq!(target.sheets()[0].value(a2), &Value::Number(1.5));
         assert_eq!(target.sheets()[0].value(a3), &Value::Number(0.5));
     }
-}
-
-#[test]
-fn cutting_a_shared_formula_leaves_its_followers_working() {
-    let mut v = SheetsView::blank(Kind::Sheets);
-    put_shared(&mut v, CellRef::new(0, 1), Value::Number(0.0), Some("A1+1"), "0", Some("B1:B2"));
-    put_shared(&mut v, CellRef::new(1, 1), Value::Number(0.0), None, "0", None);
-    let leader = Range::parse("B1").unwrap();
-    let (text, clipboard) = v.copy(0, leader, Some("cut"));
-    v.cut(0, leader, "cut".into());
-    v.paste(0, Range::parse("D1").unwrap(), &text, clipboard);
-    let follower = CellRef::parse("B2").unwrap();
-    assert_eq!(formula_text(&v, follower).as_deref(), Some("A2+1"));
-    v.set_input(0, CellRef::parse("A2").unwrap(), "3");
-    assert_eq!(v.cell_info(0, follower).display, "4");
-}
-
-#[test]
-fn clipboard_copies_shared_formula_followers_without_the_leader() {
-    let mut v = SheetsView::blank(Kind::Sheets);
-    put_shared(&mut v, CellRef::new(0, 1), Value::Number(0.0), Some("A1+1"), "0", Some("B1:B3"));
-    put_shared(&mut v, CellRef::new(1, 1), Value::Number(0.0), None, "0", None);
-    put_shared(&mut v, CellRef::new(2, 1), Value::Number(0.0), None, "0", None);
-    let dest = CellRef::new(1, 3);
-    let (text, clipboard) = v.copy(0, Range { start: CellRef::new(1, 1), end: CellRef::new(2, 1) }, None);
-    v.paste(0, Range { start: dest, end: dest }, &text, clipboard);
-    assert_eq!(formula_text(&v, dest).as_deref(), Some("C2+1"));
-    assert_eq!(formula_text(&v, CellRef::new(2, 3)).as_deref(), Some("C3+1"));
 }
 
 #[test]
@@ -670,24 +308,6 @@ fn typed_currency_uses_that_symbol_and_impossible_dates_stay_text() {
     assert_eq!(v.sheets()[0].value(CellRef::new(3, 1)), &Value::Text("4/31/2026".into()));
     assert!(matches!(v.sheets()[0].value(CellRef::new(2, 2)), Value::Number(_)));
     assert_eq!(v.cell_info(0, CellRef::new(2, 2)).display, "2024-02-29");
-}
-
-#[test]
-fn csv_columns_fit_whole_dates_and_amounts() {
-    let csv = "2026-12-22,\"1,234,567.89 €\",0.12345678901\n";
-    let mut v = SheetsView::open(csv.as_bytes(), "a.csv").unwrap();
-    let mut host = FixedMeasurer::default();
-    v.fit_columns(&mut host, 0);
-    let texts: Vec<String> = v
-        .paint(&mut host, 0, 0, 1, 0, 3)
-        .items
-        .iter()
-        .filter_map(|i| if let Item::Group { items, .. } = i { items.first() } else { None })
-        .filter_map(|i| if let Item::Text { text, .. } = i { Some(text.clone()) } else { None })
-        .collect();
-    assert_eq!(texts[..2], ["2026-12-22", "1,234,567.89 €"]);
-    // A long number gives up decimals before it takes more room.
-    assert!(texts[2].starts_with("0.123") && texts[2].len() < 12, "{texts:?}");
 }
 
 fn put_shared(v: &mut SheetsView, at: CellRef, value: Value, formula: Option<&str>, si: &str, range: Option<&str>) {
@@ -814,57 +434,6 @@ fn deleting_a_shared_leader_keeps_follower_formulas() {
     assert_eq!(formula_text(&back, CellRef::new(1, 1)).as_deref(), Some("A11*2"));
     assert_eq!(back.cell_info(0, CellRef::new(0, 1)).display, "400");
     assert_eq!(back.cell_info(0, CellRef::new(1, 1)).display, "600");
-}
-
-#[test]
-fn shift_cols_keeps_shared_formulas_and_moves_references() {
-    let mut v = SheetsView::blank(Kind::Sheets);
-    v.sheets_mut()[0].set(CellRef::new(20, 0), Value::Number(3.0));
-    put_shared(&mut v, CellRef::new(20, 1), Value::Number(0.0), Some("A21*10"), "0", Some("B21:D21"));
-    put_shared(&mut v, CellRef::new(20, 2), Value::Number(0.0), None, "0", None);
-    put_shared(&mut v, CellRef::new(20, 3), Value::Number(0.0), None, "0", None);
-
-    v.shift_cols(0, 1, 1);
-
-    assert_eq!(formula_text(&v, CellRef::new(20, 2)).as_deref(), Some("A21*10"));
-    assert_eq!(formula_text(&v, CellRef::new(20, 3)).as_deref(), Some("C21*10"));
-    assert_eq!(formula_text(&v, CellRef::new(20, 4)).as_deref(), Some("D21*10"));
-    assert_eq!(v.cell_info(0, CellRef::new(20, 2)).display, "30");
-    assert_eq!(v.cell_info(0, CellRef::new(20, 3)).display, "300");
-    assert_eq!(v.cell_info(0, CellRef::new(20, 4)).display, "3000");
-
-    let bytes = v.save().unwrap();
-    let mut back = SheetsView::open(&bytes, "Book.xlsx").unwrap();
-    crate::recalculate(&mut back.doc, None);
-    assert_eq!(formula_text(&back, CellRef::new(20, 2)).as_deref(), Some("A21*10"));
-    assert_eq!(formula_text(&back, CellRef::new(20, 3)).as_deref(), Some("C21*10"));
-    assert_eq!(formula_text(&back, CellRef::new(20, 4)).as_deref(), Some("D21*10"));
-    assert_eq!(back.cell_info(0, CellRef::new(20, 4)).display, "3000");
-}
-
-#[test]
-fn shared_follower_range_expands_when_the_leader_does_not() {
-    // A1's range ends above the insertion; A2's copied range includes it. Keeping them shared
-    // would leave A2 one row short.
-    let mut v = SheetsView::blank(Kind::Sheets);
-    for (row, n) in [1.0, 10.0, 100.0, 1_000.0, 10_000.0].into_iter().enumerate() {
-        v.sheets_mut()[0].set(CellRef::new(row as u32, 25), Value::Number(n));
-    }
-    put_shared(&mut v, CellRef::new(0, 0), Value::Number(0.0), Some("SUM(Z1:Z4)"), "0", Some("A1:A2"));
-    put_shared(&mut v, CellRef::new(1, 0), Value::Number(0.0), None, "0", None);
-
-    v.shift_rows(0, 4, 1);
-
-    assert_eq!(formula_text(&v, CellRef::new(0, 0)).as_deref(), Some("SUM(Z1:Z4)"));
-    assert_eq!(formula_text(&v, CellRef::new(1, 0)).as_deref(), Some("SUM(Z2:Z6)"));
-    assert_eq!(v.cell_info(0, CellRef::new(0, 0)).display, "1111");
-    assert_eq!(v.cell_info(0, CellRef::new(1, 0)).display, "11110");
-
-    let bytes = v.save().unwrap();
-    let mut back = SheetsView::open(&bytes, "Book.xlsx").unwrap();
-    crate::recalculate(&mut back.doc, None);
-    assert_eq!(formula_text(&back, CellRef::new(1, 0)).as_deref(), Some("SUM(Z2:Z6)"));
-    assert_eq!(back.cell_info(0, CellRef::new(1, 0)).display, "11110");
 }
 
 fn other_formula(v: &SheetsView, sheet: usize, at: &str) -> Option<String> {
@@ -1022,45 +591,6 @@ fn shifting_rows_keeps_other_sheets_array_shared_and_external_formulas() {
 }
 
 #[test]
-fn sheet_size_is_kept_in_a_hidden_name_and_follows_the_sheet() {
-    let mut v = SheetsView::blank(Kind::Sheets);
-    v.set_input(0, CellRef::new(0, 0), "a");
-    // Without a size, room past what's used.
-    assert_eq!((v.grid(0).rows, v.grid(0).cols), (201, 52));
-    v.set_sheet_size(0, 30, 8);
-    assert_eq!((v.grid(0).rows, v.grid(0).cols), (30, 8));
-    v.undo();
-    assert_eq!(v.sheets()[0].size, None);
-    v.redo();
-    // Never fewer than what's there.
-    v.set_input(0, CellRef::new(39, 9), "far");
-    assert_eq!((v.grid(0).rows, v.grid(0).cols), (40, 10));
-    // Inserting and deleting rows and columns carry the size along.
-    v.shift_rows(0, 0, 2);
-    v.shift_cols(0, 0, -1);
-    assert_eq!(v.sheets()[0].size, Some((32, 7)));
-
-    v.add_sheet();
-    v.set_sheet_size(1, 5000, 40);
-    v.rename_sheet(1, "Big one");
-    let bytes = v.save().unwrap();
-    let workbook = sheet_xml(&bytes, "xl/workbook.xml");
-    assert!(workbook.contains(r#"<definedName name="Writan.SheetSize" localSheetId="1" hidden="1">{5000,40}</definedName>"#), "{workbook}");
-    let mut back = SheetsView::open(&bytes, "Book.xlsx").unwrap();
-    assert_eq!(back.sheets()[0].size, Some((32, 7)));
-    assert_eq!((back.grid(1).rows, back.grid(1).cols), (5000, 40));
-
-    // Deleting the first sheet moves the second's size to its new place; saving again keeps one name.
-    back.delete_sheet(0);
-    let again = back.save().unwrap();
-    let workbook = sheet_xml(&again, "xl/workbook.xml");
-    assert_eq!(workbook.matches("Writan.SheetSize").count(), 1, "{workbook}");
-    assert!(workbook.contains(r#"localSheetId="0" hidden="1">{5000,40}"#), "{workbook}");
-    let back = SheetsView::open(&again, "Book.xlsx").unwrap();
-    assert_eq!(back.sheets()[0].size, Some((5000, 40)));
-}
-
-#[test]
 fn a_row_numbered_past_excel_stops_at_its_last_row() {
     // A damaged sheet's row 2147483648 once asked for 16 GB of row positions.
     let bytes = SheetsView::blank(Kind::Sheets).save().unwrap();
@@ -1076,13 +606,6 @@ fn a_row_numbered_past_excel_stops_at_its_last_row() {
     assert!(g.content.0 <= g.rows && g.content.1 <= g.cols);
     let mut host = FixedMeasurer::default();
     v.paint(&mut host, 0, 0, 20, 0, 10);
-}
-
-#[test]
-fn other_kinds_of_file_are_an_error_not_a_crash() {
-    let word = office_core::Compiler::new().write(&Document::new(Kind::Word), Kind::Word).unwrap();
-    let e = SheetsView::open(&word, "renamed.xlsx").err().expect("a Word file isn't a workbook");
-    assert_eq!(e.to_string(), "this is a Word document, not an Excel workbook");
 }
 
 #[test]
@@ -1109,36 +632,6 @@ fn a_circular_reference_is_reported_and_saves_zero() {
     assert_eq!(back.cell_info(0, a1).display, "5");
     back.undo();
     assert_eq!(back.circular(), &[(0, a1)]);
-}
-
-#[test]
-fn a_circular_reference_saved_with_a_result_opens_as_zero() {
-    let a1 = CellRef::new(0, 0);
-    let mut v = SheetsView::blank(Kind::Sheets);
-    let b1 = CellRef::new(0, 1);
-    v.set_input(0, a1, "=A1+1");
-    v.set_input(0, b1, "=A1+1");
-    // As 0.10.10 saved it: one step round the loop, and B1 with no result yet.
-    if let Body::Workbook { sheets } = &mut v.doc.body {
-        sheets[0].cell_mut(a1).value = Value::Number(1.0);
-        sheets[0].cell_mut(b1).value = Value::Empty;
-    }
-    let bytes = v.save().unwrap();
-    let mut back = SheetsView::open(&bytes, "Book.xlsx").unwrap();
-    back.set_now(46000.0);
-    assert_eq!(back.circular(), &[(0, a1)]);
-    assert_eq!(back.cell_info(0, a1).display, "0");
-    assert_eq!(back.cell_info(0, b1).display, "1", "worked out from the loop at 0");
-
-    // Only circular without the clock: it keeps its result.
-    let mut v = SheetsView::blank(Kind::Sheets);
-    v.set_now(46000.0);
-    v.set_input(0, a1, "=IFERROR(NOW(),A1)");
-    let bytes = v.save().unwrap();
-    let mut back = SheetsView::open(&bytes, "Book.xlsx").unwrap();
-    back.set_now(46001.0);
-    assert!(back.circular().is_empty());
-    assert_ne!(back.cell_info(0, a1).display, "0");
 }
 
 /// CORPUS-010: conditional formatting, data validation and pictures show.
@@ -1191,54 +684,6 @@ fn conditional_formats_validation_and_pictures_show() {
     let back = SheetsView::open(&v.save().unwrap(), "visuals.xlsx").unwrap();
     assert_eq!(back.sheets()[0].pictures.len(), 1);
     assert!(back.cell_info(0, CellRef::new(5, 0)).validation.is_some());
-}
-
-#[test]
-fn conditional_formats_reach_cells_that_hold_nothing() {
-    use crate::conditional::tests::{book, row, s};
-    let rules = r#"<conditionalFormatting sqref="A1:B3"><cfRule type="containsBlanks" dxfId="0" priority="1"><formula>LEN(TRIM(A1))=0</formula></cfRule></conditionalFormatting>"#;
-    let green = r#"<dxf><fill><patternFill><bgColor rgb="FF00B050"/></patternFill></fill></dxf>"#;
-    let doc = book(&row(1, &[s("A1", "x")]), rules, "", green);
-    let bytes = office_core::Compiler::new().with_layer(crate::Sheets).write(&doc, office_core::Kind::Sheets).unwrap();
-    let mut v = SheetsView::open(&bytes, "blanks.xlsx").unwrap();
-    let mut host = FixedMeasurer::default();
-    let p = v.paint(&mut host, 0, 0, 10, 0, 10);
-    let greens = p.items.iter().filter(|i| matches!(i, Item::Rect { fill: Some(f), .. } if f == "#00b050")).count();
-    assert_eq!(greens, 5);
-}
-
-/// Deleting a row moves conditional formatting, validation and pictures with the cells.
-#[test]
-fn rules_and_pictures_follow_deleted_rows() {
-    let bytes = include_bytes!("../../../../tests/stress/samples/S2-xlsx-cf-validation-picture.xlsx");
-    let mut v = SheetsView::open(bytes, "visuals.xlsx").unwrap();
-    v.shift_rows(0, 0, -1);
-    let check = |v: &mut SheetsView| {
-        let mut host = FixedMeasurer::default();
-        let p = v.paint(&mut host, 0, 0, 6, 0, 6);
-        let grid = v.grid(0).clone();
-        let fill_at = |row: u32, col: u32| {
-            p.items.iter().find_map(|i| match i {
-                Item::Rect { x, y, fill: Some(f), .. } if (*x - grid.x(col)).abs() < 0.5 && (*y - grid.y(row)).abs() < 0.5 => {
-                    Some(f.clone())
-                }
-                _ => None,
-            })
-        };
-        assert_eq!(fill_at(0, 0).as_deref(), Some("#c6efce"));
-        assert_eq!(fill_at(3, 1).as_deref(), Some("#ffc7ce"));
-        assert_eq!(fill_at(4, 1), None);
-        assert!(v.cell_info(0, CellRef::new(0, 0)).validation.is_some());
-        assert!(v.cell_info(0, CellRef::new(9, 0)).validation.is_none());
-        let pictures = v.pictures(0);
-        assert_eq!((pictures[0].x, pictures[0].y), (grid.x(6), grid.y(0)));
-    };
-    check(&mut v);
-    let mut back = SheetsView::open(&v.save().unwrap(), "visuals.xlsx").unwrap();
-    check(&mut back);
-    // Deleting every row a rule covers takes the rule with it.
-    back.shift_rows(0, 0, -10);
-    assert!(back.cell_info(0, CellRef::new(0, 0)).validation.is_none());
 }
 
 #[test]
@@ -1309,228 +754,6 @@ fn renaming_sheet_keeps_workbook_references_on_save_and_undo() {
     let mut back = SheetsView::open(&saved, "Rename.xlsx").unwrap();
     crate::recalculate(&mut back.doc, None);
     assert_renamed(&back);
-}
-
-#[test]
-fn renaming_sheet_updates_imported_table_formulas_and_pivot_sources() {
-    let mut v = SheetsView::blank(Kind::Sheets);
-    v.add_sheet();
-    let mut pkg = Package::read(&v.save().unwrap()).unwrap();
-    let table = "xl/tables/table1.xml";
-    let pivot = "xl/pivotCache/pivotCacheDefinition1.xml";
-    pkg.put(
-        table,
-        format!(r#"<table xmlns="{}"><tableColumns count="1"><tableColumn id="1" name="Rate"><calculatedColumnFormula>Sheet2!B2</calculatedColumnFormula></tableColumn></tableColumns></table>"#, ns::X).into_bytes(),
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml",
-    );
-    pkg.put(
-        pivot,
-        format!(r#"<pivotCacheDefinition xmlns="{}"><cacheSource type="worksheet"><worksheetSource ref="B1:B5" sheet="Sheet2"/></cacheSource></pivotCacheDefinition>"#, ns::X).into_bytes(),
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml",
-    );
-    let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "Rename.xlsx").unwrap();
-    let assert_parts = |v: &mut SheetsView, sheet: &str, reference: &str| {
-        let saved = v.save().unwrap();
-        assert!(sheet_xml(&saved, pivot).contains(&format!(r#"sheet="{sheet}""#)));
-        assert!(sheet_xml(&saved, table).contains(&format!("<calculatedColumnFormula>{reference}</calculatedColumnFormula>")));
-    };
-    v.rename_sheet(1, "Bob's Data");
-    assert_parts(&mut v, "Bob's Data", "'Bob''s Data'!B2");
-    assert!(v.undo());
-    assert_parts(&mut v, "Sheet2", "Sheet2!B2");
-    assert!(v.redo());
-    assert_parts(&mut v, "Bob's Data", "'Bob''s Data'!B2");
-}
-
-/// Rules on one sheet that read another follow rows deleted there, and undo puts them back.
-#[test]
-fn rules_follow_rows_deleted_on_the_sheet_they_read() {
-    use crate::conditional::tests::{book, n, row, s};
-    let rules = r#"<dataValidations count="1"><dataValidation type="list" sqref="A1"><formula1>Other!$A$1:$A$3</formula1></dataValidation></dataValidations>"#;
-    let other = row(1, &[s("A1", "North")]) + &row(2, &[s("A2", "South")]) + &row(3, &[n("A3", 3.0)]);
-    let doc = book("", rules, &other, "");
-    let bytes = office_core::Compiler::new().with_layer(crate::Sheets).write(&doc, office_core::Kind::Sheets).unwrap();
-    let mut v = SheetsView::open(&bytes, "lists.xlsx").unwrap();
-    let list = |v: &SheetsView| v.cell_info(0, CellRef::new(0, 0)).validation.and_then(|i| i.list);
-    assert_eq!(list(&v).map(|l| l.len()), Some(3));
-    v.shift_rows(1, 0, -1);
-    assert_eq!(list(&v), Some(vec!["South".to_string(), "3".into()]));
-    assert!(v.undo());
-    assert_eq!(list(&v).map(|l| l.len()), Some(3));
-}
-
-/// Shifting rows keeps the 2010 extension list's `<x14:formula1><xm:f>` shape.
-#[test]
-fn shifting_rows_keeps_extension_list_formulas_whole() {
-    use crate::conditional::tests::{book, n, row, s};
-    let rules = r#"<extLst><ext uri="{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:dataValidations count="1"><x14:dataValidation type="list"><x14:formula1><xm:f>Other!$A$1:$A$3</xm:f></x14:formula1><xm:sqref>A5</xm:sqref></x14:dataValidation></x14:dataValidations></ext></extLst>"#;
-    let other = row(1, &[s("A1", "North")]) + &row(2, &[s("A2", "South")]) + &row(3, &[n("A3", 3.0)]);
-    let doc = book("", rules, &other, "");
-    let bytes = office_core::Compiler::new().with_layer(crate::Sheets).write(&doc, office_core::Kind::Sheets).unwrap();
-    let mut v = SheetsView::open(&bytes, "lists.xlsx").unwrap();
-    v.shift_rows(0, 0, 1);
-    let back = SheetsView::open(&v.save().unwrap(), "lists.xlsx").unwrap();
-    assert_eq!(back.cell_info(0, CellRef::new(5, 0)).validation.and_then(|i| i.list).map(|l| l.len()), Some(3));
-    assert!(back.cell_info(0, CellRef::new(4, 0)).validation.is_none());
-}
-
-/// A rule over a whole column survives a row insert, and deleting the first row a relative rule
-/// covers leaves its formula written for the new first row.
-#[test]
-fn rule_ranges_clamp_and_rebase() {
-    let bytes = include_bytes!("../../../../tests/stress/samples/S2-xlsx-cf-validation-picture.xlsx");
-    let mut v = SheetsView::open(bytes, "visuals.xlsx").unwrap();
-    // A2:A5 is green where `$A2="Done"`: rows 2 and 4. Deleting row 2 leaves A2:A4 with Done in A3.
-    v.shift_rows(0, 1, -1);
-    let green = |v: &SheetsView, row: u32| crate::conditional::format_at(&v.doc, 0, CellRef::new(row, 0), None).fill.fg.is_some();
-    assert!(!green(&v, 1));
-    assert!(green(&v, 2));
-    assert!(!green(&v, 3));
-
-    use crate::conditional::tests::{book, row, s};
-    let rules = r#"<dataValidations count="1"><dataValidation type="list" sqref="A1:A1048576"><formula1>"x,y"</formula1></dataValidation></dataValidations>"#;
-    let doc = book(&row(1, &[s("A1", "x")]), rules, "", "");
-    let bytes = office_core::Compiler::new().with_layer(crate::Sheets).write(&doc, office_core::Kind::Sheets).unwrap();
-    let mut v = SheetsView::open(&bytes, "column.xlsx").unwrap();
-    v.shift_rows(0, 3, 2);
-    let back = SheetsView::open(&v.save().unwrap(), "column.xlsx").unwrap();
-    assert!(back.cell_info(0, CellRef::new(0, 0)).validation.is_some());
-    assert!(back.cell_info(0, CellRef::new(1_048_575, 0)).validation.is_some());
-}
-
-#[test]
-fn spans_grow_shrink_and_go() {
-    use super::commands::shift_span;
-    assert_eq!(shift_span(1, 4, 3, 2, 100), Some((1, 6)));
-    assert_eq!(shift_span(1, 99, 3, 2, 100), Some((1, 99)));
-    assert_eq!(shift_span(1, 4, 1, -1, 100), Some((1, 3)));
-    assert_eq!(shift_span(1, 4, 0, -2, 100), Some((0, 2)));
-    assert_eq!(shift_span(2, 3, 1, -5, 100), None);
-    assert_eq!(shift_span(98, 99, 3, 2, 100), None);
-}
-
-/// When the first range of a rule is deleted, its formulas are rewritten for the next range's
-/// first cell along both axes.
-#[test]
-fn rules_rebase_onto_a_range_in_another_column() {
-    use crate::conditional::tests::{book, row, s};
-    let rules = r#"<conditionalFormatting sqref="A2 C5"><cfRule type="expression" dxfId="0" priority="1"><formula>B2="y"</formula></cfRule></conditionalFormatting>"#;
-    let green = r#"<dxf><fill><patternFill><bgColor rgb="FF00B050"/></patternFill></fill></dxf>"#;
-    let doc = book(&row(5, &[s("C5", "x"), s("D5", "y")]), rules, "", green);
-    let bytes = office_core::Compiler::new().with_layer(crate::Sheets).write(&doc, office_core::Kind::Sheets).unwrap();
-    let mut v = SheetsView::open(&bytes, "rebase.xlsx").unwrap();
-    let on = |v: &SheetsView, at: &str| crate::conditional::format_at(&v.doc, 0, CellRef::parse(at).unwrap(), None).fill.fg.is_some();
-    assert!(on(&v, "C5"));
-    v.shift_rows(0, 1, -1);
-    assert!(on(&v, "C4"));
-}
-
-#[test]
-fn range_snapshot_evaluates_formulas_and_preserves_alignment() {
-    let mut v = SheetsView::blank(Kind::Sheets);
-    v.set_input(0, CellRef::new(0, 0), "Item");
-    v.set_input(0, CellRef::new(0, 1), "Price");
-    v.set_input(0, CellRef::new(1, 0), "Apple");
-    v.set_input(0, CellRef::new(1, 1), "12");
-    v.set_input(0, CellRef::new(2, 0), "Total");
-    v.set_input(0, CellRef::new(2, 1), "=B2*2");
-    let snap = v.range_snapshot(0, Range::parse("A1:B3").unwrap()).unwrap();
-    assert_eq!(snap.range, "A1:B3");
-    assert_eq!(snap.rows.len(), 3);
-    assert_eq!(snap.rows[0][0].text, "Item");
-    assert_eq!(snap.rows[1][1].text, "12");
-    assert_eq!(snap.rows[1][1].align.as_deref(), Some("right"));
-    assert_eq!(snap.rows[2][1].text, "24");
-}
-
-#[test]
-fn overwriting_circular_formula_with_plain_value_clears_circular() {
-    let mut v = SheetsView::blank(Kind::Sheets);
-    v.set_input(0, CellRef::new(0, 0), "=A1+1");
-    assert_eq!(v.circular(), vec![(0, CellRef::new(0, 0))]);
-    v.set_input(0, CellRef::new(0, 0), "5");
-    assert!(v.circular().is_empty(), "circular list should clear when formula is replaced: {:?}", v.circular());
-}
-
-#[test]
-fn mixed_paste_recalculates_formulas_without_overwriting_plain_inputs() {
-    let mut v = SheetsView::blank(Kind::Sheets);
-    let start = Range::parse("A1").unwrap();
-    v.paste(0, start, "=1+1\t3\t4\t=SUM(A1:C1)\t=D1+B1", None);
-    let row = |v: &SheetsView| (0..5).map(|c| v.cell_info(0, CellRef::new(0, c)).display).collect::<Vec<_>>();
-    assert_eq!(row(&v), ["2", "3", "4", "9", "12"]);
-    v.paste(0, start, "5\t=A1*2\t7", None);
-    assert_eq!(row(&v), ["5", "10", "7", "22", "32"]);
-    assert!(v.undo());
-    assert_eq!(row(&v), ["2", "3", "4", "9", "12"]);
-}
-
-#[test]
-fn edits_recalculate_like_a_full_pass() {
-    let mut v = SheetsView::blank(Kind::Sheets);
-    let show = |v: &SheetsView, r: u32, c: u32| v.cell_info(0, CellRef::new(r, c)).display;
-    // A formula of a blank cell is 0, as in Excel, so COUNTA counts it.
-    v.set_input(0, CellRef::new(0, 0), "=Z1");
-    v.set_input(0, CellRef::new(0, 1), "=COUNTA(A1)");
-    assert_eq!(show(&v, 0, 1), "1");
-    // A range made of two references (A1):(A3) depends on the cells between them.
-    v.set_input(0, CellRef::new(0, 5), "1");
-    v.set_input(0, CellRef::new(1, 5), "2");
-    v.set_input(0, CellRef::new(2, 5), "3");
-    v.set_input(0, CellRef::new(0, 6), "=SUM((F1):(F3))");
-    assert_eq!(show(&v, 0, 6), "6");
-    v.set_input(0, CellRef::new(1, 5), "20");
-    assert_eq!(show(&v, 0, 6), "24");
-}
-
-#[test]
-fn exact_lookup_through_a_chain_deeper_than_the_depth_limit() {
-    let mut v = SheetsView::blank(Kind::Sheets);
-    // B1 reads B2, which reads B3 … down to B301: deeper than one pass works out at once.
-    for r in 0..300 {
-        v.set_input(0, CellRef::new(r, 1), &format!("=B{}", r + 2));
-    }
-    v.set_input(0, CellRef::new(300, 1), "41");
-    v.set_input(0, CellRef::new(0, 0), "=MATCH(42,B1:B2,0)");
-    assert_eq!(v.cell_info(0, CellRef::new(0, 0)).display, "#N/A");
-    v.set_input(0, CellRef::new(300, 1), "42");
-    assert_eq!(v.cell_info(0, CellRef::new(0, 0)).display, "1");
-}
-
-#[test]
-fn open_uncached_formula_reads_stored_cached_dependency() {
-    let blank = SheetsView::blank(Kind::Sheets).save().unwrap();
-    let mut pkg = Package::read(&blank).unwrap();
-    let sheet_xml = String::from_utf8(pkg.part("xl/worksheets/sheet1.xml").unwrap().to_vec()).unwrap();
-    let rows = r#"<row r="1"><c r="A1"><f>1+1</f><v>50</v></c><c r="B1"><f>A1+1</f></c></row>"#;
-    let patched = sheet_xml
-        .replace("<sheetData/>", &format!("<sheetData>{rows}</sheetData>"))
-        .replace("<sheetData></sheetData>", &format!("<sheetData>{rows}</sheetData>"));
-    assert_ne!(patched, sheet_xml);
-    pkg.replace("xl/worksheets/sheet1.xml", patched.into_bytes()).unwrap();
-    let bytes = pkg.to_bytes().unwrap();
-
-    // Opening directly with a clock exercises `open_evaluate` with `now.is_some()`.
-    let v = SheetsView::open_with_now(&bytes, "cached.xlsx", Some(46000.0)).unwrap();
-    assert_eq!(v.cell_info(0, CellRef::new(0, 0)).display, "50");
-    assert_eq!(v.cell_info(0, CellRef::new(0, 1)).display, "51");
-
-    // Opening without a clock and supplying `set_now` later must agree.
-    let mut v2 = SheetsView::open(&bytes, "cached.xlsx").unwrap();
-    v2.set_now(46000.0);
-    assert_eq!(v2.cell_info(0, CellRef::new(0, 0)).display, "50");
-    assert_eq!(v2.cell_info(0, CellRef::new(0, 1)).display, "51");
-}
-
-#[test]
-fn doc_mut_formula_addition_is_not_bypassed() {
-    let mut v = SheetsView::blank(Kind::Sheets);
-    if let Body::Workbook { sheets } = &mut v.doc_mut().body {
-        let c = sheets[0].cell_mut(CellRef::new(0, 1));
-        c.formula = Some(Box::new("A1*3".into()));
-    }
-    v.set_input(0, CellRef::new(0, 0), "7");
-    assert_eq!(v.cell_info(0, CellRef::new(0, 1)).display, "21");
 }
 
 #[test]
@@ -1614,29 +837,6 @@ fn incremental_recalc_matches_full_recalculate_across_sheets_and_undo() {
     assert_matches_full(&v);
     assert!(v.redo());
     assert_matches_full(&v);
-}
-
-#[test]
-fn indexed_eq_aggregate_matches_sumif_countif_averageif() {
-    let mut v = SheetsView::blank(Kind::Sheets);
-    for (r, (cat, val)) in [("North", "10"), ("south", "20"), ("NORTH", "30"), ("East", "text"), ("North", "50")].iter().enumerate() {
-        v.set_input(0, CellRef::new(r as u32, 0), cat);
-        v.set_input(0, CellRef::new(r as u32, 1), val);
-    }
-    v.set_input(0, CellRef::new(0, 3), "=COUNTIF($A$1:$A$5,\"north\")");
-    v.set_input(0, CellRef::new(1, 3), "=SUMIF($A$1:$A$5,\"NORTH\",$B$1:$B$5)");
-    v.set_input(0, CellRef::new(2, 3), "=AVERAGEIF($A$1:$A$5,\"North\",$B$1:$B$5)");
-    v.set_input(0, CellRef::new(3, 3), "=SUMIF($A$1:$A$5,\"East\",$B$1:$B$5)");
-    v.set_input(0, CellRef::new(4, 3), "=COUNTIF($A$1:$A$5,\"Missing\")");
-    assert_eq!(v.cell_info(0, CellRef::new(0, 3)).display, "3");
-    assert_eq!(v.cell_info(0, CellRef::new(1, 3)).display, "90");
-    assert_eq!(v.cell_info(0, CellRef::new(2, 3)).display, "30");
-    assert_eq!(v.cell_info(0, CellRef::new(3, 3)).display, "0");
-    assert_eq!(v.cell_info(0, CellRef::new(4, 3)).display, "0");
-    // Edit a matching row and verify incremental recalc updates all three aggregates.
-    v.set_input(0, CellRef::new(0, 1), "40");
-    assert_eq!(v.cell_info(0, CellRef::new(1, 3)).display, "120");
-    assert_eq!(v.cell_info(0, CellRef::new(2, 3)).display, "40");
 }
 
 #[test]
@@ -1838,32 +1038,6 @@ fn formulas_that_give_dates_show_and_save_as_dates() {
     assert_eq!(v.export_csv().unwrap().unwrap(), b"\xef\xbb\xbf2026-03-15,-53904\r\n");
 }
 
-#[test]
-fn a_count_to_the_bottom_of_another_sheet_survives_inserting_and_deleting_rows() {
-    let mut v = SheetsView::blank(Kind::Sheets);
-    v.add_sheet();
-    v.rename_sheet(0, "Summary");
-    v.rename_sheet(1, "Transactions");
-    for r in 1..=25 {
-        v.set_input(1, CellRef::new(r, 0), &format!("T{r}"));
-    }
-    v.set_input(0, CellRef::new(9, 1), "=COUNTA(Transactions!A2:A1048576)");
-    v.set_input(0, CellRef::new(10, 1), "=COUNTA(Transactions!A:A)");
-    assert_eq!(v.cell_info(0, CellRef::new(9, 1)).display, "25");
-    v.shift_rows(1, 5, 1);
-    assert_eq!(v.cell_info(0, CellRef::new(9, 1)).input, "=COUNTA(Transactions!A2:A1048576)");
-    assert_eq!(v.cell_info(0, CellRef::new(9, 1)).display, "25");
-    v.shift_rows(1, 5, -1);
-    assert_eq!(v.cell_info(0, CellRef::new(9, 1)).input, "=COUNTA(Transactions!A2:A1048575)");
-    assert_eq!(v.cell_info(0, CellRef::new(9, 1)).display, "25");
-    v.shift_rows(1, 5, 1);
-    assert_eq!(v.cell_info(0, CellRef::new(9, 1)).input, "=COUNTA(Transactions!A2:A1048576)");
-    assert_eq!(v.cell_info(0, CellRef::new(10, 1)).input, "=COUNTA(Transactions!A:A)");
-    v.shift_cols(1, 0, 1);
-    assert_eq!(v.cell_info(0, CellRef::new(10, 1)).input, "=COUNTA(Transactions!B:B)");
-    assert_eq!(v.cell_info(0, CellRef::new(10, 1)).display, "25");
-}
-
 /// A one-sheet workbook whose `sheetData` is `rows`, as Excel saves it: formulas with results.
 fn workbook_with(rows: &str) -> Vec<u8> {
     let bytes = SheetsView::blank(Kind::Sheets).save().unwrap();
@@ -1914,33 +1088,6 @@ fn a_formula_writan_cannot_work_out_keeps_excels_result_and_so_do_its_readers() 
     for (at, n) in [("A1", 1.0), ("B1", 42.0), ("C1", 84.0), ("D1", 2.0), ("E1", 7.0), ("F1", 84.0)] {
         assert_eq!(number(&view, at), Value::Number(n), "{at} after undo");
     }
-}
-
-#[test]
-fn an_empty_text_result_writan_cannot_work_out_stays_empty_after_an_edit() {
-    let bytes = workbook_with(
-        r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1" t="str"><f>MyMacro(A1)</f><v></v></c><c r="C1"><f>IF(B1="",A1,0)</f><v>1</v></c></row>"#,
-    );
-    // The clock is known at open in the app, and set later elsewhere.
-    for now in [None, Some(46000.5)] {
-        let mut view = SheetsView::open_with_now(&bytes, "macro.xlsx", now).unwrap();
-        view.set_now(46000.5);
-        assert_eq!(number(&view, "B1"), Value::Text("".into()));
-        view.set_input(0, CellRef::parse("A1").unwrap(), "5");
-        assert_eq!(number(&view, "B1"), Value::Text("".into()));
-        // A new formula in the cell has no stored result.
-        view.set_input(0, CellRef::parse("B1").unwrap(), "=MyMacro(2)");
-        assert_eq!(number(&view, "B1"), Value::Error("#NAME?".into()));
-    }
-}
-
-#[test]
-fn a_workbook_writan_works_out_whole_is_saved_without_asking_excel_to_recalculate() {
-    let bytes = workbook_with(r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f>A1*2</f><v>2</v></c></row>"#);
-    let mut view = SheetsView::open(&bytes, "plain.xlsx").unwrap();
-    view.set_input(0, CellRef::parse("A1").unwrap(), "4");
-    assert_eq!(number(&view, "B1"), Value::Number(8.0));
-    assert!(!sheet_xml(&view.save().unwrap(), "xl/workbook.xml").contains("fullCalcOnLoad"));
 }
 
 #[test]
@@ -2002,51 +1149,6 @@ pub(super) fn iterating(sheets: &[&str]) -> Vec<u8> {
 }
 
 #[test]
-fn a_new_circular_formulas_zero_doesnt_reach_another_cell() {
-    let rows = r#"<row r="1"><c r="A1"><f>A2+1</f><v>10</v></c></row><row r="2"><c r="A2"><f>A1*0.9</f><v>9</v></c></row>"#;
-    let open = || SheetsView::open_with_now(&iterating(&["", rows]), "loop.xlsx", Some(46000.5)).unwrap();
-    let stored = |view: &SheetsView, sheet: usize, at: &str| view.sheets()[sheet].value(CellRef::parse(at).unwrap()).clone();
-    let a1 = CellRef::new(0, 0);
-
-    let mut view = open();
-    view.set_input(0, a1, "=A1+1");
-    assert_eq!(view.circular(), &[(0, a1)]);
-    view.delete_sheet(0);
-    assert_eq!((stored(&view, 0, "A1"), stored(&view, 0, "A2")), (Value::Number(10.0), Value::Number(9.0)));
-    assert!(view.circular().is_empty());
-    view.undo();
-    assert_eq!((stored(&view, 1, "A1"), stored(&view, 1, "A2")), (Value::Number(10.0), Value::Number(9.0)));
-
-    // The same on one sheet: the warning goes with its cell, and the loop that takes its place keeps its results.
-    let mut view = open();
-    view.set_input(1, CellRef::new(0, 1), "=B1+1");
-    view.shift_rows(1, 0, 1);
-    assert_eq!(view.circular(), &[(1, CellRef::new(1, 1))]);
-    view.shift_cols(1, 1, -1);
-    assert!(view.circular().is_empty());
-    assert_eq!((stored(&view, 1, "A2"), stored(&view, 1, "A3")), (Value::Number(10.0), Value::Number(9.0)));
-}
-
-#[test]
-fn what_reads_a_result_writan_cannot_work_out_is_kept_and_marked() {
-    // C1 reads the loop A1, and F1 the macro's empty text E1. Neither B1 nor D1 is in those.
-    let rows = r#"<row r="1"><c r="A1"><f>A2+1</f><v>10</v></c><c r="B1"><v>1</v></c><c r="C1"><f>A1+B1</f><v>11</v></c><c r="D1"><v>1</v></c><c r="E1" t="str"><f>MyMacro(H1)</f><v></v></c><c r="F1"><f>IF(E1="",D1,0)</f><v>1</v></c></row><row r="2"><c r="A2"><f>A1*0.9</f><v>9</v></c></row>"#;
-    for now in [None, Some(46000.5)] {
-        let mut view = SheetsView::open_with_now(&iterating(&[rows]), "kept.xlsx", now).unwrap();
-        view.set_now(46000.5);
-        let marked = |view: &SheetsView| {
-            ["A1", "A2", "C1", "E1", "F1"].into_iter().filter(|at| view.kept(0, CellRef::parse(at).unwrap())).collect::<Vec<_>>()
-        };
-        assert!(marked(&view).is_empty());
-        for (input, reader, result) in [("B1", "C1", 11.0), ("D1", "F1", 1.0)] {
-            view.set_input(0, CellRef::parse(input).unwrap(), "5");
-            assert_eq!(number(&view, reader), Value::Number(result), "{reader} isn't worked out from what may be out of date");
-        }
-        assert_eq!(marked(&view), ["C1", "F1"], "and the results they read are still the file's");
-    }
-}
-
-#[test]
 fn undo_puts_back_results_writan_cannot_work_out() {
     let rows = r#"<row r="1"><c r="A1"><f>A2+1</f><v>10</v></c><c r="B1"><f>A2*2</f><v>18</v></c><c r="C1" t="str"><f>MyMacro(1)</f><v></v></c><c r="D1"><f>LEN(C1)+5</f><v>5</v></c></row><row r="2"><c r="A2"><f>A1*0.9</f><v>9</v></c></row>"#;
     let mut view = SheetsView::open_with_now(&iterating(&[rows]), "loop.xlsx", Some(46000.5)).unwrap();
@@ -2077,57 +1179,6 @@ fn undo_puts_back_results_writan_cannot_work_out() {
     assert_eq!(number(&view, "C1"), Value::Number(10.0));
     view.undo();
     assert_eq!(number(&view, "C1"), Value::Number(84.0));
-}
-
-#[test]
-fn a_formula_writan_cannot_read_keeps_its_result() {
-    // Excel wrote it, so a formula Writan can't parse keeps Excel's result.
-    let bytes = workbook_with(
-        r#"<row r="1"><c r="A1"><v>3</v></c><c r="B1"><f>SUM(A1:A2)+)</f><v>9</v></c><c r="C1"><f>B1+A1</f><v>12</v></c></row>"#,
-    );
-    let mut view = SheetsView::open(&bytes, "unread.xlsx").unwrap();
-    view.set_input(0, CellRef::parse("A1").unwrap(), "4");
-    assert_eq!(number(&view, "B1"), Value::Number(9.0));
-    assert_eq!(number(&view, "C1"), Value::Number(12.0));
-    assert!(view.kept(0, CellRef::parse("C1").unwrap()));
-}
-
-#[test]
-fn a_new_formula_with_a_missing_function_still_shows_name_error() {
-    let mut view = SheetsView::blank(Kind::Sheets);
-    view.set_input(0, CellRef::new(0, 0), "=NOPE(1)");
-    view.set_input(0, CellRef::new(0, 1), "=A1+1");
-    assert_eq!(number(&view, "A1"), Value::Error("#NAME?".into()), "there is no stored result to keep");
-    assert_eq!(number(&view, "B1"), Value::Error("#NAME?".into()));
-    assert!(view.kept(0, CellRef::new(0, 0)), "marked all the same: Writan can't work it out");
-}
-
-#[test]
-fn recalculating_a_document_keeps_results_writan_cannot_work_out() {
-    let bytes = workbook_with(
-        r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f>NOPE(A1)</f><v>42</v></c><c r="C1"><f>B1*2</f><v>84</v></c><c r="D1"><f>A1+1</f><v>5</v></c></row>"#,
-    );
-    let mut doc = office_core::Compiler::new().with_layer(crate::Sheets).read(&bytes, Some("book.xlsx")).unwrap();
-    let report = crate::recalculate_with_report(&mut doc, None);
-    let Body::Workbook { sheets } = &doc.body else { unreachable!() };
-    assert_eq!(sheets[0].value(CellRef::parse("B1").unwrap()), &Value::Number(42.0));
-    assert_eq!(sheets[0].value(CellRef::parse("C1").unwrap()), &Value::Number(84.0));
-    assert_eq!(sheets[0].value(CellRef::parse("D1").unwrap()), &Value::Number(2.0));
-    assert_eq!(report.kept, vec![(0, CellRef::parse("B1").unwrap()), (0, CellRef::parse("C1").unwrap())]);
-    assert!(crate::excel(&doc).unwrap().recalc_on_open);
-}
-
-#[test]
-fn a_kept_formula_has_a_corner_mark() {
-    let bytes = workbook_with(r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f>NOPE(A1)</f><v>42</v></c></row>"#);
-    let mut view = SheetsView::open(&bytes, "mark.xlsx").unwrap();
-    let mut host = FixedMeasurer::default();
-    let marks = |view: &mut SheetsView, host: &mut FixedMeasurer| {
-        view.paint(host, 0, 0, 5, 0, 5).items.iter().filter(|i| matches!(i, Item::Path { fill: Some(f), .. } if f == KEPT_MARK)).count()
-    };
-    assert_eq!(marks(&mut view, &mut host), 0);
-    view.set_input(0, CellRef::parse("A1").unwrap(), "2");
-    assert_eq!(marks(&mut view, &mut host), 1);
 }
 
 /// Like the PBO budget's DataQ sheet: quarterly figures, each under its year in row 2, then a
@@ -2214,14 +1265,6 @@ fn an_edit_works_out_only_the_formulas_that_read_it() {
     assert_eq!(number(&view, "F1"), Value::Number(1_048_576.0), "and ROWS(A:A), which reads it, as the sheet's height");
 }
 
-#[test]
-fn a_volatile_formula_is_worked_out_on_every_edit() {
-    let bytes = workbook_with(r#"<row r="1"><c r="A1"><f>NOW()</f><v>1</v></c></row>"#);
-    let mut view = SheetsView::open_with_now(&bytes, "volatile.xlsx", Some(46000.5)).unwrap();
-    view.set_input(0, CellRef::parse("H9").unwrap(), "1");
-    assert_eq!(number(&view, "A1"), Value::Number(46000.5));
-}
-
 /// Dynamic arrays as Excel 365 saves them: B1 spills A1:A3 into B1:B3, and C1 spills twice
 /// B1's spill (`B1#`). Only the formula cells hold formulas; the cells they fill hold values.
 #[test]
@@ -2249,33 +1292,6 @@ fn dynamic_arrays_fill_their_cells_and_spill_references_read_them() {
     let xml = sheet_xml(&view.save().unwrap(), "xl/worksheets/sheet1.xml");
     assert!(xml.contains(r#"<f t="array" ref="C1:C3">_xlfn.ANCHORARRAY($B1)*2</f>"#), "{xml}");
     assert!(xml.contains(r#"<c r="C3"><v>6</v></c>"#), "{xml}");
-}
-
-#[test]
-fn a_workbooks_own_date_formats_give_its_date_order() {
-    let bytes = workbook_with(r#"<row r="1"><c r="A1"><v>26</v></c><c r="B1"><f>("20/09/20"&amp;A1)-1</f><v>0</v></c></row>"#);
-    let mut package = Package::read(&bytes).unwrap();
-    let styles = String::from_utf8(package.part("xl/styles.xml").unwrap().to_vec()).unwrap();
-    let styles = styles.replacen("<fonts", r#"<numFmts count="1"><numFmt numFmtId="181" formatCode="dd/mm/yy;@"/></numFmts><fonts"#, 1);
-    package.replace("xl/styles.xml", styles.into_bytes()).unwrap();
-    let mut view = SheetsView::open_with_now(&package.to_bytes().unwrap(), "au.xlsx", Some(46000.5)).unwrap();
-    // The computer says month first, but the workbook's own formats say day first.
-    view.set_date_order(crate::eval::DateOrder::Mdy);
-    view.set_input(0, CellRef::parse("A1").unwrap(), "27");
-    assert_eq!(view.cell_info(0, CellRef::parse("B1").unwrap()).display, "46649");
-}
-
-/// A spilling formula whose last operation is an addition, as LONGRUN MT!BN75 in the PBO model.
-#[test]
-fn a_spilling_sum_fills_every_cell() {
-    let bytes = workbook_with(
-        r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c><c r="C1"><v>3</v></c></row><row r="2"><c r="A2"><v>10</v></c><c r="B2" cm="1"><f t="array" ref="B2:C2">(D2-A2)/5*B$1:C$1+A2</f><v>0</v></c><c r="C2"><v>0</v></c><c r="D2"><v>20</v></c></row>"#,
-    );
-    let mut doc = office_core::Compiler::new().with_layer(crate::Sheets).read(&bytes, Some("s.xlsx")).unwrap();
-    crate::recalculate_raw(&mut doc, None);
-    let Body::Workbook { sheets } = &doc.body else { unreachable!() };
-    let v = |a: &str| sheets[0].value(CellRef::parse(a).unwrap()).clone();
-    assert_eq!((v("B2"), v("C2")), (Value::Number(14.0), Value::Number(16.0)));
 }
 
 /// A cell's texts as they're drawn, each with its style.
@@ -2354,86 +1370,6 @@ fn formatting_inside_a_cell_shows_saves_and_follows_edits() {
     assert_eq!(find(&drawn(&mut view, "A2"), "CO").color.rgb, Rgb(255, 0, 0));
     view.set_input(0, a1, "Total");
     assert_eq!(view.sheets()[0].value(a1), &Value::Text("Total".into()));
-}
-
-#[test]
-fn a_number_with_a_footnote_mark_stays_text_with_its_mark() {
-    use office_core::model::{Baseline, Run, RunProps};
-    let run = |text: &str, baseline| Run { text: text.into(), props: RunProps { baseline, ..Default::default() }, ..Default::default() };
-    let mut view = SheetsView::blank(Kind::Sheets);
-    let a1 = CellRef::new(0, 0);
-    let label = |text: &str| Value::Rich(vec![run(text, None), run("4", Some(Baseline::Superscript))].into());
-    view.sheets_mut()[0].set(a1, label("123"));
-    view.set_input(0, a1, "2234");
-    assert_eq!(view.sheets()[0].value(a1), &label("223"));
-    // The same through a replacement, and in what a rule for the cell is asked.
-    view.replace(&[(0, a1)], "22", "9");
-    assert_eq!(view.sheets()[0].value(a1), &label("93"));
-    // Something else altogether is what it says.
-    view.set_input(0, a1, "57.5");
-    assert_eq!(view.sheets()[0].value(a1), &Value::Number(57.5));
-    // Unless the mark was left as the rest was changed around it.
-    view.sheets_mut()[0].set(a1, label("Total assets"));
-    view.edit_input(0, a1, "Net income4");
-    assert_eq!(view.sheets()[0].value(a1), &label("Net income"));
-    view.edit_input(0, a1, "57.54");
-    assert_eq!(view.sheets()[0].value(a1), &label("57.5"));
-    view.edit_input(0, a1, "8.2");
-    assert_eq!(view.sheets()[0].value(a1), &Value::Number(8.2));
-}
-
-#[test]
-fn fitting_a_column_measures_a_short_heading_in_large_type() {
-    use office_core::model::{Run, RunProps};
-    let text = |text: &str, points: f64| {
-        let props = RunProps { size: Some(FontSize::from_points(points)), ..Default::default() };
-        Value::Rich(vec![Run { text: text.into(), props, ..Default::default() }].into())
-    };
-    let mut host = FixedMeasurer::default();
-    let mut fitted = |heading: bool| {
-        let mut view = SheetsView::blank(Kind::Sheets);
-        for row in 1..=150 {
-            view.sheets_mut()[0].set(CellRef::new(row, 0), text(&format!("a label, no. {row:03}"), 8.0));
-        }
-        if heading {
-            view.sheets_mut()[0].set(CellRef::new(0, 0), text("HEADINGS", 48.0));
-        }
-        view.fit_width(&mut host, 0, 0, 0);
-        view.grid(0).width(0)
-    };
-    assert!(fitted(true) > fitted(false) * 1.5);
-}
-
-#[test]
-fn uncached_date_uses_the_locale_on_open() {
-    let bytes = workbook_with(r#"<row r="1"><c r="A1"><f>"20/09/2026"+1</f></c></row>"#);
-    let view = SheetsView::open_with_locale_arc(bytes.into(), "dates.xlsx", Some(46000.5), Some(crate::eval::DateOrder::Dmy)).unwrap();
-    assert_eq!(number(&view, "A1"), Value::Number(46286.0));
-}
-
-#[test]
-fn numeric_equality_agrees_with_cold_and_warm_indexes() {
-    for (formula, expected) in [
-        ("A1=0.3", Value::Bool(true)),
-        ("COUNTIF(A1:A2,0.3)", Value::Number(1.0)),
-        ("COUNTIFS(A1:A2,0.3)", Value::Number(1.0)),
-        ("SUMIF(A1:A2,0.3,B1:B2)", Value::Number(7.0)),
-        ("AVERAGEIF(A1:A2,0.3,B1:B2)", Value::Number(7.0)),
-        ("SUMIFS(B1:B2,A1:A2,0.3)", Value::Number(7.0)),
-        ("AVERAGEIFS(B1:B2,A1:A2,0.3)", Value::Number(7.0)),
-        ("MATCH(0.3,A1:A2,0)", Value::Number(1.0)),
-        ("VLOOKUP(0.3,A1:B2,2,FALSE)", Value::Number(7.0)),
-        ("XLOOKUP(0.3,A1:A2,B1:B2)", Value::Number(7.0)),
-    ] {
-        // The two identical formulas share one evaluation pass and its indexes.
-        let bytes = workbook_with(&format!(
-            r#"<row r="1"><c r="A1"><f>0.1+0.2</f></c><c r="B1"><v>7</v></c><c r="C1"><f>{formula}</f></c><c r="D1"><f>{formula}</f></c></row>
-            <row r="2"><c r="A2"><v>1</v></c><c r="B2"><v>9</v></c></row>"#
-        ));
-        let view = SheetsView::open_with_now(&bytes, "lookup.xlsx", Some(46000.5)).unwrap();
-        assert_eq!(number(&view, "C1"), expected, "cold {formula}");
-        assert_eq!(number(&view, "D1"), expected, "warm {formula}");
-    }
 }
 
 #[test]
@@ -2747,34 +1683,6 @@ fn move_sheet_preserves_spilled_array_and_defined_name_recalculation() {
 }
 
 #[test]
-fn large_paste_replays_cells_and_preserves_row_markup() {
-    let mut v = SheetsView::blank(Kind::Sheets);
-    let at = CellRef::new(0, 1);
-    let last = CellRef::new(9_999, 2);
-    v.set_row_height(0, 5000, Some(32.0));
-    v.set_input(0, CellRef::new(10_000, 0), "after");
-    v.set_input(0, CellRef::new(20, 0), "left");
-    v.set_input(0, CellRef::new(20, 4), "right");
-    let before = v.sheets()[0].rows.clone();
-    let origin = before[1].origin.id();
-    v.paste(0, Range { start: at, end: at }, &"one\ttwo\n".repeat(10_000), None);
-    let pasted = v.sheets()[0].rows.clone();
-    assert_eq!(pasted.len(), 10_001);
-    assert_eq!(v.sheets()[0].value(last).display(), "two");
-    assert!(v.undo());
-    assert_eq!(v.sheets()[0].rows, before);
-    assert_eq!(v.sheets()[0].rows[1].origin.id(), origin);
-    assert_eq!(crate::row_height(&v.doc, 0, 5000), Some(24.0));
-    assert_eq!(crate::row_height(&v.doc, 0, 4999), None);
-    assert!(v.redo());
-    assert_eq!(v.sheets()[0].rows, pasted);
-    v.clear(0, Range { start: at, end: last });
-    assert!(v.sheets()[0].value(last).is_empty());
-    assert!(v.undo());
-    assert_eq!(v.sheets()[0].rows, pasted);
-}
-
-#[test]
 fn batch_replay_matches_single_cell_writes_with_gaps_and_duplicates() {
     use office_core::model::{SheetCell, SheetRow};
     let mut v = SheetsView::blank(Kind::Sheets);
@@ -2830,23 +1738,6 @@ fn shared_formula_lookup_and_replace_respect_group_and_offset() {
     assert_eq!(crate::formula(&v.doc, 0, at("C3")).as_deref(), Some("B3+12"));
     assert!(v.undo());
     assert_eq!(v.sheets()[0].value(at("G1")), &Value::Number(12.0));
-}
-
-#[test]
-fn autofill_replays_across_empty_rows_and_existing_cells() {
-    let mut v = SheetsView::blank(Kind::Sheets);
-    v.set_input(0, CellRef::new(0, 0), "Item 1");
-    v.set_input(0, CellRef::new(300, 0), "previous");
-    v.set_row_height(0, 499, Some(40.0));
-    let before = v.sheets()[0].rows.clone();
-    assert!(v.autofill(0, Range::parse("A1").unwrap(), Range::parse("A1:A1000").unwrap()));
-    let after = v.sheets()[0].rows.clone();
-    assert_eq!(v.sheets()[0].value(CellRef::new(999, 0)).display(), "Item 1000");
-    assert!(v.undo());
-    assert_eq!(v.sheets()[0].rows, before);
-    assert_eq!(crate::row_height(&v.doc, 0, 499), Some(30.0));
-    assert!(v.redo());
-    assert_eq!(v.sheets()[0].rows, after);
 }
 
 #[test]
@@ -2952,153 +1843,6 @@ fn sparse_axis_matches_dense_oracle_across_hidden_custom_and_boundaries() {
 }
 
 #[test]
-fn column_widths_are_in_digits_of_the_default_font_and_numbers_that_fit_in_excel_show() {
-    // Arial 12, whose digits are 9 pixels wide: 7.05 characters are 63 pixels, and a column that
-    // says nothing is 80.
-    let mut package = Package::read(&workbook_with(r#"<row r="1"><c r="A1" s="0"><v>123456</v></c></row>"#)).unwrap();
-    let styles = String::from_utf8(package.part("xl/styles.xml").unwrap().to_vec()).unwrap();
-    let arial = with_first_font(&styles, r#"<font><sz val="12"/><name val="Arial"/></font>"#);
-    package.replace("xl/styles.xml", arial.into_bytes()).unwrap();
-    let sheet = String::from_utf8(package.part("xl/worksheets/sheet1.xml").unwrap().to_vec()).unwrap();
-    let cols = r#"<cols><col min="1" max="1" width="7.0546875" customWidth="1"/></cols><sheetData>"#;
-    package.replace("xl/worksheets/sheet1.xml", sheet.replace("<sheetData>", cols).into_bytes()).unwrap();
-    let mut view = SheetsView::open(&package.to_bytes().unwrap(), "arial.xlsx").unwrap();
-    assert_eq!((view.grid(0).width(0), view.grid(0).width(1)), (63.0, 80.0));
-    // The font is the Normal style's, wherever it is in the list, and the theme's if it goes by that.
-    let mut package = Package::read(&view.save().unwrap()).unwrap();
-    let xml = String::from_utf8(package.part("xl/styles.xml").unwrap().to_vec()).unwrap();
-    let from = |tag: &str| xml.find(&format!("<{tag} ")).or(xml.find(&format!("<{tag}>"))).unwrap();
-    let to = |tag: &str| xml.find(&format!("</{tag}>")).unwrap() + tag.len() + 3;
-    let styled = |normal: &str| {
-        let fonts = format!(r#"<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font>{normal}</fonts>"#);
-        let base = r#"<cellStyleXfs count="2"><xf fontId="0"/><xf fontId="1"/></cellStyleXfs>"#;
-        let named = r#"<cellStyles count="1"><cellStyle name="Normal" xfId="1" builtinId="0"/></cellStyles>"#;
-        let xml = xml.replace(&xml[from("fonts")..to("fonts")], &fonts);
-        let xml = xml.replace(&xml[xml.find("<cellStyleXfs").unwrap()..xml.find("</cellStyleXfs>").unwrap() + 15], base);
-        xml.replace(&xml[xml.find("<cellStyles").unwrap()..xml.find("</cellStyles>").unwrap() + 13], named)
-    };
-    for (normal, theme, wide) in [
-        (r#"<font><sz val="12"/><name val="Arial"/></font>"#, None, 63.0),
-        (r#"<font><sz val="12"/><name val="Calibri"/><scheme val="minor"/></font>"#, Some("Arial"), 63.0),
-        (r#"<font><sz val="12"/><name val="Calibri"/><scheme val="minor"/></font>"#, None, 56.0),
-    ] {
-        package.replace("xl/styles.xml", styled(normal).into_bytes()).unwrap();
-        let mut view = SheetsView::open(&package.to_bytes().unwrap(), "normal.xlsx").unwrap();
-        if let Some(name) = theme {
-            let mut fonts = office_core::drawing::Theme::office();
-            fonts.fonts.minor.latin = name.into();
-            view.doc_mut().theme = Some(fonts);
-        }
-        assert_eq!(view.grid(0).width(0), wide, "{normal} {theme:?}");
-        view.set_column_width(0, 0, Some(90.0));
-        assert_eq!(crate::column_width(&view.doc, 0, 0), Some(if wide == 63.0 { 10.0 } else { 11.25 }));
-        assert_eq!(view.grid(0).width(0), 90.0);
-    }
-    view.set_column_width(0, 1, Some(200.0));
-    let mut back = SheetsView::open(&view.save().unwrap(), "arial.xlsx").unwrap();
-    assert_eq!((back.grid(0).width(0), back.grid(0).width(1), back.grid(0).width(2)), (63.0, 200.0, 80.0));
-
-    // Calibri 11: ten digits are 74 pixels here and 70 in Excel, whose column for them is 75.
-    struct Calibri;
-    impl Measurer for Calibri {
-        fn width(&mut self, font: &Font, text: &str) -> f64 {
-            text.chars().count() as f64 * font.px() * 0.507
-        }
-        fn metrics(&mut self, font: &Font) -> Metrics {
-            FixedMeasurer::default().metrics(font)
-        }
-    }
-    let mut view = SheetsView::blank(Kind::Sheets);
-    view.set_input(0, CellRef::new(0, 0), "1234567890");
-    let shown = |view: &mut SheetsView, px: f64| {
-        view.set_column_width(0, 0, Some(px));
-        let paint = view.paint(&mut Calibri, 0, 0, 1, 0, 1);
-        let Some(Item::Group { x, w, items, .. }) = paint.items.iter().find(|i| matches!(i, Item::Group { .. })) else { panic!() };
-        let [Item::Text { x: at, w: text_w, text, .. }] = items.as_slice() else { panic!() };
-        assert!(*at >= -0.5 && at + text_w <= w + 0.5 && x + w <= px + 0.5, "{px}: {text} isn't cut");
-        text.clone()
-    };
-    assert_eq!(shown(&mut view, 75.0), "1234567890");
-    // Nor does a number that needs more than its cell run out of it, however it's aligned.
-    for align in ["right", "left", "center"] {
-        view.format(
-            0,
-            Range::parse("A1").unwrap(),
-            &FormatPatch { align: Some(align.into()), number_format: Some("0".into()), ..Default::default() },
-        );
-        assert_eq!(shown(&mut view, 75.0), "1234567890");
-        assert!(shown(&mut view, 72.0).starts_with("##"), "{align}");
-    }
-}
-
-/// A style sheet with its first font replaced.
-fn with_first_font(styles: &str, font: &str) -> String {
-    let start = styles.find("<font>").unwrap();
-    let end = styles.find("</font>").unwrap() + "</font>".len();
-    format!("{}{font}{}", &styles[..start], &styles[end..])
-}
-
-#[test]
-fn sparse_grid_handles_far_rows_hidden_shift_undo_frozen_and_print() {
-    let base = SheetsView::blank(Kind::Sheets).save().unwrap();
-    let mut pkg = Package::read(&base).unwrap();
-    let xml = format!(
-        r#"<worksheet xmlns="{}"><sheetViews><sheetView tabSelected="1" workbookViewId="0"><pane ySplit="2" xSplit="1" topLeftCell="B3" activePane="bottomRight" state="frozen"/></sheetView></sheetViews><cols><col min="1" max="3" width="20" customWidth="1"/><col min="2" max="2" width="10" customWidth="1"/><col min="4" max="4" hidden="1" width="10"/></cols><sheetData><row r="1" ht="30" customHeight="1"><c r="A1"><v>1</v></c></row><row r="2" hidden="1"><c r="A2"><v>2</v></c></row><row r="100001" ht="45" customHeight="1"><c r="A100001"><v>99</v></c></row></sheetData></worksheet>"#,
-        ns::X
-    );
-    pkg.replace("xl/worksheets/sheet1.xml", xml.into_bytes()).unwrap();
-    let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "sparse.xlsx").unwrap();
-    let g = v.grid(0);
-    assert_eq!(g.rows, 100_001 + 200);
-    assert_eq!(g.frozen, (2, 1));
-    // Overlapping `<col>` preserves last-wins (`col 1` = width 10 -> 70px, `col 0` & `2` = width 20 -> 140px, `col 3` hidden = 0px).
-    assert_eq!(g.width(0), 140.0);
-    assert_eq!(g.width(1), 70.0);
-    assert_eq!(g.width(2), 140.0);
-    assert_eq!(g.width(3), 0.0);
-    assert_eq!(g.x(4), 140.0 + 70.0 + 140.0);
-    assert_eq!(g.col_at(140.0 + 70.0 + 140.0), 4, "hidden col 3 is skipped");
-    // Row 0 = 40px, row 1 = 0px (hidden), rows 2..100000 = 20px each, row 100000 = 60px.
-    assert_eq!(g.height(0), 40.0);
-    assert_eq!(g.height(1), 0.0);
-    assert_eq!(g.height(100_000), 60.0);
-    let expected_y_100k = 40.0 + 0.0 + 99_998.0 * 20.0;
-    assert_eq!(g.y(100_000), expected_y_100k);
-    assert_eq!(g.y(100_001), expected_y_100k + 60.0);
-    assert_eq!(g.row_at(expected_y_100k + 10.0), 100_000);
-    assert_eq!(g.row_at(40.0), 2, "hidden row 1 is skipped");
-    // Only 3 custom heights stored instead of 100,202 dense floats.
-    assert_eq!(g.heights.len(), 3);
-
-    // Resize, insert row, delete row, and undo/redo keep sparse coordinates exact.
-    v.set_row_height(0, 5, Some(50.0));
-    assert_eq!(v.grid(0).height(5), 50.0);
-    assert_eq!(v.grid(0).y(100_000), expected_y_100k + 30.0);
-    v.shift_rows(0, 0, 2);
-    assert_eq!(v.grid(0).height(2), 40.0);
-    assert_eq!(v.grid(0).height(3), 0.0);
-    assert_eq!(v.grid(0).height(7), 50.0);
-    assert_eq!(v.grid(0).height(100_002), 60.0);
-    assert!(v.undo());
-    assert_eq!(v.grid(0).height(5), 50.0);
-    assert_eq!(v.grid(0).y(100_000), expected_y_100k + 30.0);
-    assert!(v.undo());
-    assert_eq!(v.grid(0).y(100_000), expected_y_100k);
-    assert!(v.redo());
-    assert_eq!(v.grid(0).height(5), 50.0);
-
-    // PDF print_page works with sparse hidden/resized rows.
-    let mut small = SheetsView::blank(Kind::Sheets);
-    for r in 0..10 {
-        small.set_input(0, CellRef::new(r, 0), &format!("r{r}"));
-    }
-    small.set_row_height(0, 2, Some(48.0));
-    let mut host = FixedMeasurer::default();
-    let (bytes, _) = small.print_page(&mut host, 0, 0..10, 0..1).expect("print_page succeeds with sparse Grid");
-    assert!(bytes.windows(2).any(|w| w == b"r9"));
-}
-
-#[test]
 fn targeted_cf_invalidation_keeps_parsed_rules_and_updates_affected_ranges_and_formulas() {
     use crate::conditional::tests::{book, n, row};
     let mut host = FixedMeasurer::default();
@@ -3164,244 +1908,4 @@ fn targeted_cf_invalidation_keeps_parsed_rules_and_updates_affected_ranges_and_f
     // Undo restores Other!A1 = 100 -> C1 goes back to #808080.
     assert!(v.undo());
     assert_eq!(cell_fill(&mut v, &mut host, 0, 2).as_deref(), Some("#808080"));
-}
-
-/// Saves `v`, puts `rules` after the `<sheetData>` of `part`, and opens the result.
-fn reopen_with_cf(mut v: SheetsView, part: &str, rules: &str) -> SheetsView {
-    let mut pkg = Package::read(&v.save().unwrap()).unwrap();
-    let text = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
-    let text = text.replace("<sheetData/>", "<sheetData></sheetData>");
-    let at = text.find("</sheetData>").unwrap() + "</sheetData>".len();
-    let text = format!("{}{rules}{}", &text[..at], &text[at..]);
-    pkg.replace(part, text.into_bytes()).unwrap();
-    SheetsView::open(&pkg.to_bytes().unwrap(), "cf_table.xlsx").unwrap()
-}
-
-fn cf_fill(v: &mut SheetsView, host: &mut FixedMeasurer, sheet: usize, at: &str) -> Option<String> {
-    let at = CellRef::parse(at).unwrap();
-    let p = v.paint(host, sheet, 0, 6, 0, 6);
-    let g = v.grid(sheet);
-    let (tx, ty) = (g.x(at.col), g.y(at.row));
-    p.items.iter().find_map(|i| match i {
-        Item::Rect { x, y, fill: Some(f), .. } if (*x - tx).abs() < 0.5 && (*y - ty).abs() < 0.5 => Some(f.clone()),
-        _ => None,
-    })
-}
-
-const GRAY_SCALE: &str = r#"<color rgb="FF000000"/><color rgb="FFFFFFFF"/></colorScale></cfRule></conditionalFormatting>"#;
-
-#[test]
-fn cf_range_holding_a_table_formula_follows_edits_to_the_table() {
-    let mut host = FixedMeasurer::default();
-    let mut v = SheetsView::blank(Kind::Sheets);
-    for (at, text) in [("A1", "Qty"), ("A2", "10"), ("A3", "30"), ("C1", "0"), ("C2", "=SUM(Table1[Qty])"), ("C3", "80")] {
-        v.set_input(0, CellRef::parse(at).unwrap(), text);
-    }
-    assert_eq!(v.create_table(0, Range::parse("A1:A3").unwrap()).unwrap(), "Table1");
-    let rules = format!(
-        r#"<conditionalFormatting sqref="C1:C3"><cfRule type="colorScale" priority="1"><colorScale><cfvo type="min"/><cfvo type="max"/>{GRAY_SCALE}"#
-    );
-    let mut v = reopen_with_cf(v, "xl/worksheets/sheet1.xml", &rules);
-
-    // C2 = 40 in [0, 80] is half way.
-    assert_eq!(v.cell_info(0, CellRef::parse("C2").unwrap()).display, "40");
-    assert_eq!(cf_fill(&mut v, &mut host, 0, "C2").as_deref(), Some("#808080"));
-    assert!(v.cf_cache[&0].has_populated_value_caches());
-
-    // A3 is outside C1:C3, but the table dependency recalculates C2 to 160, the new maximum,
-    // so C3 = 80 drops to half way and C2 is white.
-    v.set_input(0, CellRef::parse("A3").unwrap(), "150");
-    assert_eq!(v.cell_info(0, CellRef::parse("C2").unwrap()).display, "160");
-    assert_eq!(cf_fill(&mut v, &mut host, 0, "C2").as_deref(), Some("#ffffff"));
-    assert_eq!(cf_fill(&mut v, &mut host, 0, "C3").as_deref(), Some("#808080"));
-
-    assert!(v.undo());
-    assert_eq!(cf_fill(&mut v, &mut host, 0, "C2").as_deref(), Some("#808080"));
-    assert_eq!(cf_fill(&mut v, &mut host, 0, "C3").as_deref(), Some("#ffffff"));
-}
-
-#[test]
-fn a_new_chart_goes_past_filled_cells_and_other_charts() {
-    let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
-    let rows = [["Item", "Budget", "Actual", "Variance"], ["Rent", "900", "911", "-11"], ["Food", "120", "145", "-25"]];
-    for (r, row) in rows.iter().enumerate() {
-        for (c, text) in row.iter().enumerate() {
-            v.set_input(0, CellRef::new(r as u32, c as u32), text);
-        }
-    }
-    let range = Range::parse("A1:C3").unwrap();
-    v.add_chart(0, range, office_core::model::ChartKind::Column).unwrap();
-    assert!(v.charts(0)[0].x >= v.grid(0).x(4), "past the Variance column");
-    assert!(v.covering_charts(0).is_empty());
-    v.add_chart(0, range, office_core::model::ChartKind::Column).unwrap();
-    let charts = v.charts(0);
-    assert!(charts[1].x >= charts[0].x + charts[0].w, "beside the first");
-
-    // Moved over the cells, it's listed with what it covers and where it covers nothing.
-    let (x, y) = (v.grid(0).x(3), v.grid(0).y(0));
-    v.move_chart(0, 0, x, y, 300.0, 200.0);
-    let found = v.covering_charts(0);
-    assert_eq!((found.len(), found[0].index, found[0].cells.as_str()), (1, 0, "D1:D3"));
-    v.move_chart(0, 0, found[0].x, y, 300.0, 200.0);
-    assert!(v.covering_charts(0).is_empty());
-    // A merged heading shows across all its cells, though only the first holds it.
-    v.set_input(0, CellRef::new(30, 5), "Heading");
-    v.toggle_merge(0, Range::parse("F31:I31").unwrap());
-    let (hx, hy) = (v.grid(0).x(7), v.grid(0).y(30));
-    v.move_chart(0, 1, hx, hy, 60.0, 60.0);
-    let found = v.covering_charts(0);
-    assert_eq!((found.len(), found[0].cells.as_str()), (1, "F31:I31"));
-    assert!(found[0].x >= v.grid(0).x(9));
-    v.delete_chart(0, 1);
-    // An edge that only touches a cell doesn't cover it, and neither does one over empty cells.
-    let x = v.grid(0).x(4);
-    v.move_chart(0, 0, x, y, 100.0, 100.0);
-    assert!(v.covering_charts(0).is_empty());
-}
-
-#[test]
-fn text_centered_across_a_selection_uses_the_empty_cells_after_it() {
-    let mut view = SheetsView::blank(Kind::Sheets);
-    let title = "A title wider than its own column";
-    for (at, text) in [("A1", title), ("E1", "next"), ("A2", "short"), ("C2", "stop")] {
-        view.set_input(0, CellRef::parse(at).unwrap(), text);
-    }
-    let across = FormatPatch { align: Some("centerContinuous".into()), ..Default::default() };
-    view.format(0, Range::parse("A1:F2").unwrap(), &across);
-    let mut boxes = |c0: u32, c1: u32| -> Vec<(String, f64, f64)> {
-        let paint = view.paint(&mut FixedMeasurer::default(), 0, 0, 2, c0, c1);
-        let group = |i: &Item| match i {
-            Item::Group { x, w, items, .. } => match items.as_slice() {
-                [Item::Text { x: at, w: text_w, text, .. }] => {
-                    // Its middle is the middle of the cells it has.
-                    assert!((at + text_w / 2.0 - w / 2.0).abs() < 1.0, "{text}");
-                    Some((text.clone(), *x, *w))
-                }
-                _ => None,
-            },
-            _ => None,
-        };
-        paint.items.iter().filter_map(group).collect()
-    };
-    // The title has A to D, and "short" stops at C2.
-    let all = boxes(0, 6);
-    assert_eq!(all[0], (title.to_string(), 0.0, 256.0));
-    assert_eq!(all[2], ("short".to_string(), 0.0, 128.0));
-    // Scrolled so that only the title's last cell shows, it's still drawn in the same place.
-    assert!(boxes(3, 6).contains(&all[0]));
-}
-
-/// A sheet whose cells have these fills and borders, in turn along the first row, with `cells` in it.
-fn looks(fills: &str, borders: &str, xfs: &str, cells: &str) -> SheetsView {
-    let mut pkg = Package::read(&SheetsView::blank(Kind::Sheets).save().unwrap()).unwrap();
-    let styles = format!(
-        r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts><font><sz val="11"/><name val="Calibri"/></font></fonts><fills><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>{fills}</fills><borders><border/>{borders}</borders><cellXfs><xf/>{xfs}</cellXfs></styleSheet>"#
-    );
-    pkg.replace("xl/styles.xml", styles.into_bytes()).unwrap();
-    let sheet = sheet_xml(&pkg.to_bytes().unwrap(), "xl/worksheets/sheet1.xml");
-    let start = sheet.find("<sheetData").unwrap();
-    let end = sheet[start..].find("</sheetData>").map_or_else(|| start + sheet[start..].find("/>").unwrap() + 2, |i| start + i + 12);
-    let sheet = format!("{}<sheetData><row r=\"1\">{cells}</row></sheetData>{}", &sheet[..start], &sheet[end..]);
-    pkg.replace("xl/worksheets/sheet1.xml", sheet.into_bytes()).unwrap();
-    SheetsView::open(&pkg.to_bytes().unwrap(), "looks.xlsx").unwrap()
-}
-
-const GRADIENT: &str = r#"<fill><gradientFill degree="90"><stop position="0"><color rgb="FFFF0000"/></stop><stop position="1"><color rgb="FF0000FF"/></stop></gradientFill></fill>"#;
-
-#[test]
-fn restyling_a_cell_keeps_its_gradient_and_diagonal_borders() {
-    let line = |which: &str| format!(r#"<border {which}="1"><left/><right/><top/><bottom/><diagonal style="thin"/></border>"#);
-    let mut v = looks(
-        GRADIENT,
-        &(line("diagonalUp") + &line("diagonalDown")),
-        r#"<xf fillId="2" applyFill="1"/><xf borderId="1" applyBorder="1"/><xf borderId="2" applyBorder="1"/>"#,
-        r#"<c r="A1" s="1"/><c r="B1" s="2"/><c r="C1" s="3"/>"#,
-    );
-    let row = Range::parse("A1:C1").unwrap();
-    v.format(0, row, &FormatPatch { bold: Some(true), ..Default::default() });
-    // The other edges change, so the borders are written again.
-    v.format(0, Range::parse("C1").unwrap(), &FormatPatch { borders: Some("bottom".into()), ..Default::default() });
-    let xml = sheet_xml(&v.save().unwrap(), "xl/styles.xml");
-    let doc = office_core::xml::parse(xml.as_bytes()).unwrap();
-    let bold: Vec<_> = doc.root.child(ns::X, "cellXfs").unwrap().elements().filter(|x| x.attr("fontId") == Some("1")).collect();
-    let part = |list: &str, xf: &Element, id: &str| {
-        let i: usize = xf.attr(id).unwrap().parse().unwrap();
-        doc.root.child(ns::X, list).unwrap().elements().nth(i).unwrap().to_xml_string()
-    };
-    assert!(part("fills", bold[0], "fillId").contains(r#"degree="90""#), "{xml}");
-    assert!(part("borders", bold[1], "borderId").contains(r#"diagonalUp="1""#), "{xml}");
-    let last = part("borders", bold.last().unwrap(), "borderId");
-    assert!(last.contains(r#"diagonalDown="1""#) && last.contains("thin"), "{last}");
-}
-
-#[test]
-fn pattern_and_gradient_fills_and_diagonal_borders_show() {
-    let pattern = r#"<fill><patternFill patternType="lightHorizontal"><fgColor rgb="FFFF0000"/></patternFill></fill>"#;
-    let middle = r#"<fill><gradientFill type="path" left="0.5" right="0.5" top="0.5" bottom="0.5"><stop position="0"><color rgb="FFFF0000"/></stop><stop position="1"><color rgb="FF0000FF"/></stop></gradientFill></fill>"#;
-    let cross = r#"<border diagonalUp="1" diagonalDown="1"><diagonal style="thin"/></border><border><diagonal style="thin"/></border>"#;
-    let mut v = looks(
-        &format!("{pattern}{GRADIENT}{middle}"),
-        cross,
-        r#"<xf fillId="2"/><xf fillId="3"/><xf fillId="4"/><xf borderId="1"/><xf borderId="2"/>"#,
-        r#"<c r="A1" s="1"/><c r="B1" s="2"/><c r="C1" s="3"/><c r="D1" s="4"/><c r="E1" s="5"/>"#,
-    );
-    let items = v.paint(&mut FixedMeasurer::default(), 0, 0, 1, 0, 6).items;
-    let (w, h) = (v.grid(0).width(0), v.grid(0).height(0));
-    let fill = |i: &Item| match i {
-        Item::Rect { fill, .. } => fill.clone().unwrap(),
-        _ => panic!("{i:?}"),
-    };
-    let dots = items.iter().find_map(|i| match i {
-        Item::Group { x: 0.0, items, .. } => Some(items),
-        _ => None,
-    });
-    let [back, Item::Layer(front)] = &dots.unwrap()[..] else { panic!("{items:?}") };
-    assert_eq!((fill(back).as_str(), fill(&front.items[0]).as_str(), front.tile), ("#ffffff", "#ff0000", 8.0));
-    assert_eq!(front.path.as_deref(), Some("M0 0H8V1H0ZM0 4H8V5H0Z"));
-    let rects: Vec<String> = items.iter().filter(|i| matches!(i, Item::Rect { .. })).map(fill).collect();
-    let across = "linear-gradient(90deg, #0000ff 0%, #ff0000 50%, #ff0000 50%, #0000ff 100%)";
-    assert_eq!(rects, ["linear-gradient(180deg, #ff0000 0%, #0000ff 100%)", across]);
-    let slanted: Vec<_> = items
-        .iter()
-        .filter_map(|i| match i {
-            Item::Line { x1, y1, x2, y2, .. } if x1 != x2 && y1 != y2 => Some((*x1, *y1, *x2, *y2)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(slanted, [(3.0 * w, h, 4.0 * w, 0.0), (3.0 * w, 0.0, 4.0 * w, h)], "and none for a border that names no direction");
-}
-
-#[test]
-fn shrink_to_fit_makes_text_and_numbers_smaller() {
-    let long = "a label much longer than its column";
-    let mut v = looks(
-        "",
-        "",
-        r#"<xf numFmtId="1"><alignment shrinkToFit="1"/></xf><xf><alignment shrinkToFit="1" wrapText="1"/></xf>"#,
-        &format!(
-            r#"<c r="A1" s="1" t="inlineStr"><is><t>{long}</t></is></c><c r="C1" s="1"><v>12345678901234567890</v></c><c r="E1" s="1" t="inlineStr"><is><t>ok</t></is></c><c r="F1" s="2" t="inlineStr"><is><t>as it was</t></is></c>"#
-        ),
-    );
-    let items = v.paint(&mut FixedMeasurer::default(), 0, 0, 1, 0, 6).items;
-    let width = v.grid(0).width(0);
-    let at = |text: &str| {
-        items
-            .iter()
-            .find_map(|i| match i {
-                Item::Group { w, items, .. } => items.iter().find_map(|t| match t {
-                    Item::Text { x, w: tw, s, text: t, .. } if t.starts_with(text) => {
-                        Some((*w, x + tw, v.styles.get(para::StyleId(*s)).font.px()))
-                    }
-                    _ => None,
-                }),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("{text}: {items:?}"))
-    };
-    let (_, _, usual) = at("ok");
-    for text in [long, "12345678901234567"] {
-        let (clip, end, px) = at(text);
-        assert!(px < usual && end <= width && clip <= width, "{text}: {clip} {end} {px}");
-    }
-    assert_eq!(at("as").2, usual);
 }

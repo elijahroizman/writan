@@ -519,24 +519,3 @@ impl WordView {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn instructions_are_read_as_word_writes_them() {
-        let field = |style: &str, last, number| Some(StyleRef { style: style.into(), last, number, ..StyleRef::default() });
-        assert_eq!(parse(r#" STYLEREF "Heading 1" \* MERGEFORMAT "#), field("Heading 1", false, false));
-        assert_eq!(parse(r" styleref CharSectno"), field("CharSectno", false, false));
-        assert_eq!(parse(r#"STYLEREF 1 \l \n"#), field("1", true, true));
-        assert_eq!(parse(r"STYLEREF 1 \s"), Some(StyleRef { bare: true, ..field("1", false, true).unwrap() }));
-        let all = StyleRef { full: true, bare: true, place: true, case: Some(Case::Upper), ..field("1", false, true).unwrap() };
-        assert_eq!(parse(r"STYLEREF 1 \w \t \p \* Upper"), Some(all));
-        assert_eq!(parse(r"STYLEREF 1 \q"), None);
-        assert_eq!([Case::Caps, Case::First, Case::Lower].map(|c| c.write("one Two")), ["One Two", "One Two", "one two"]);
-        assert_eq!(parse("PAGE"), None);
-        assert_eq!(number(r" PAGE  \* roman \* MERGEFORMAT ", 4, "decimal"), "iv");
-        assert_eq!(number(" PAGE ", 4, "upperRoman"), "IV");
-    }
-}

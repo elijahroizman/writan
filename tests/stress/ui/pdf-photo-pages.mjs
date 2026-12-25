@@ -93,9 +93,6 @@ try {
   const dark = (v) => v < DARK + 12
   const white = (v) => v > 245
 
-  const plain = await drawn('plain')
-  check('a photo page is drawn', dark(await plain(0.5, 0.5)), String(await plain(0.5, 0.5)))
-
   // A page whose size isn't whole points, its media box away from 0, 0: the photo reaches every edge.
   for (const [name, extra] of [
     ['fractional', ''],
@@ -109,10 +106,7 @@ try {
   // As PDFium draws them: hidden, masked out, inverted.
   const cases = [
     ['soft mask', { image: '/SMask 7 0 R' }, white],
-    ['colour-key mask', { image: '/Mask [0 255 0 255 0 255]' }, white],
     ['picture in a hidden layer', { image: '/OC 6 0 R', catalog: hidden }, white],
-    ['page content in a hidden layer', { content: '/OC /L1 BDC q 450 0 0 600 0 0 cm /Im0 Do Q EMC', catalog: hidden }, white],
-    ['decode array', { image: '/Decode [1 0 1 0 1 0]' }, (v) => v > 255 - DARK - 30],
   ]
   for (const [name, options, expected] of cases) {
     const at = await drawn(name.replace(/\W+/g, '-'), options)

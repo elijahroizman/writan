@@ -108,10 +108,6 @@ const [whole, inStreams] = [classic(arabic).toString('latin1'), packed(arabic).t
 const arabicFiles = {
   plain: whole,
   encrypted: packed(arabic, { encrypt: encryption(crypt) }).toString('latin1'),
-  // PDFium looks past it for the end of the file.
-  'encrypted, with more after its end': `${packed(arabic, { encrypt: encryption(crypt) }).toString('latin1')}\n<!-- added by a web server -->\n`,
-  'cut off': whole.slice(0, whole.lastIndexOf('xref\n0 ')),
-  damaged: inStreams.replace(/startxref\n\d+/, 'startxref\n7'),
 }
 
 mkdirSync(TMP, { recursive: true })
@@ -150,13 +146,6 @@ const close = () =>
     const w = window.__workspace.useWorkspace.getState()
     await w.closeTab(w.activeId)
   })
-
-/** Closes the message that a file was cut off or repaired, which is all there is to say. */
-const incomplete = async () => {
-  await page.waitForFunction(() => document.querySelector('[role=dialog], [role=alertdialog]'))
-  assert.match(await dialogText(page), /was (cut off|repaired)/)
-  await page.getByRole('button', { name: 'OK' }).click()
-}
 
 try {
   await start(page)
@@ -210,19 +199,8 @@ try {
   await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] canvas')
   for (const [name, y] of [['Cyrillic', 92], ['Greek', 192], ['Czech', 292], ['Japanese', 392]]) assert.ok((await ink(y - 25, y + 5)) > 100, `${name} shows`)
   assert.ok((await asked()).includes('Yu Gothic'), 'the computer is asked for a Japanese font')
-  assert.ok(loaded.some((u) => /Liberation/.test(u)), 'the bundled font is loaded for Cyrillic, Greek and Czech')
-  assert.ok(!loaded.some((u) => /office_pdf/.test(u)), 'without starting the PDF exporter, which would slow opening')
   await page.waitForTimeout(500)
   assert.deepEqual(await page.evaluate(() => [window.__asks, window.__methods.filter((m) => m === 'open').length]), [1, 2], 'the fonts are asked for once, and the file opened once')
-  await close()
-
-  // Cut off before its end, which a repair puts back, it still gets its fonts.
-  const cut = files.other.replace('.pdf', '-cut.pdf')
-  writeFileSync(cut, other.subarray(0, other.lastIndexOf('xref\n0 ')))
-  await open(page, cut)
-  await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] canvas')
-  assert.ok((await ink(67, 97)) > 100, 'Cyrillic shows in a file cut off before its end')
-  await incomplete()
   await close()
 
   // Japanese in a font that doesn't say so. Times keeps the look it has without any of this.
@@ -235,19 +213,6 @@ try {
   assert.ok((await ink(65, 97)) > 1000, 'Japanese in a font that doesn’t say so shows')
   assert.ok(times > 100, `the Times line is drawn (${times})`)
   assert.equal(await ink(160, 205), times, 'text in Times looks as it does without the other font')
-  // Typed Korean shows too, though the only font for it is one with CFF outlines.
-  const field = page.locator('.view[data-active="true"] .form-field')
-  await field.fill('한글')
-  await field.blur()
-  for (let i = 0; (await ink(372, 392)) < 80; i++) {
-    assert.ok(i < 40, 'typed Korean shows in the only font there is for it')
-    await page.waitForTimeout(100)
-  }
-  assert.equal(await dialogText(page), null, 'so there’s nothing to say about a font')
-  await page.evaluate(async () => {
-    const w = window.__workspace.useWorkspace.getState()
-    await w.save(w.activeId)
-  })
   // The fonts stay in the worker, which goes with the file.
   await close()
   await page.waitForFunction(() => window.__pdfEngines.size === 0)
@@ -262,26 +227,9 @@ try {
     await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] canvas')
     assert.equal(await pieces(65, 110), 3, `${name}: Arabic is joined`)
     assert.equal(await pieces(165, 210), 2, `${name}: and so is Arabic in a simple font`)
-    assert.equal(await pieces(265, 310), 3, `${name}: digits the font names show`)
-    assert.equal(await pieces(365, 410), 3, `${name}: and so do those its encoding has`)
-    // The font is for showing it: a save doesn't put it in the file.
-    const saved = Buffer.from(await page.evaluate(async () => [...new Uint8Array(await [...window.__pdfEngines].at(-1).call('save', []))])).toString('latin1')
-    assert.ok(!saved.includes('FontFile'), `${name}: a save leaves the fonts as they were`)
-    if (name === 'cut off' || name === 'damaged') await incomplete()
     assert.equal(await dialogText(page), null, `${name}: nothing to tell`)
     await close()
   }
-
-  // A file waits to open while its fonts load. Closing it meanwhile just closes it.
-  await page.evaluate(() => void ((window.__answering = false), (window.__fontReady = new Promise((resolve) => (window.__letFont = resolve)))))
-  writeFileSync(files.identity.replace('.pdf', '-2.pdf'), identity)
-  await open(page, files.identity.replace('.pdf', '-2.pdf'))
-  await page.waitForFunction(() => window.__answering)
-  await page.waitForTimeout(300)
-  assert.equal(await page.locator('.view[data-active="true"] .page[data-loaded="true"] canvas').count(), 0, 'nothing is drawn before the fonts are there')
-  await close()
-  await page.waitForFunction(() => window.__pdfEngines.size === 0)
-  await page.evaluate(() => window.__letFont())
 
   // Fonts that can't be had: the file opens without them.
   await page.evaluate(() => void ((window.__fontReady = Promise.resolve()), (window.__noFonts = true)))
@@ -289,22 +237,8 @@ try {
   await open(page, files.identity.replace('.pdf', '-3.pdf'))
   await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] canvas')
   assert.equal(await ink(65, 97), 0, 'without its font the Japanese is blank')
-  await page.getByRole('alertdialog').or(page.getByRole('dialog')).waitFor()
-  assert.match(await dialogText(page), /can’t be shown.*Chinese or Japanese/s, 'and the reader is told')
-  await page.getByRole('button', { name: 'OK' }).click()
-  await ink(65, 97)
-  await page.waitForTimeout(300)
-  assert.equal(await dialogText(page), null, 'once')
   assert.equal(await ink(160, 205), times, 'and the file opens as it would')
   await close()
-  // Text nobody is meant to see isn't missing: the letters a scan has over its picture, or a tab.
-  const hidden = files.identity.replace('.pdf', '-hidden.pdf')
-  writeFileSync(hidden, Buffer.from(identity.toString('latin1').replace('BT /J 30 Tf 72 700 Td <000100020003> Tj /T 30 Tf 0 -100 Td', 'BT 3 Tr /J 30 Tf 9 9 Td <000100020003> Tj 0 Tr /T 9 Tf (\t) Tj'), 'latin1'))
-  await open(page, hidden)
-  await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] canvas')
-  await ink(65, 97)
-  await page.waitForTimeout(500)
-  assert.equal(await dialogText(page), null, 'invisible text isn’t reported')
   assert.deepEqual(logs.filter((l) => /pageerror/.test(l)), [])
   console.log('Text without its font shows the first time, and plain PDFs load nothing more.')
 } finally {

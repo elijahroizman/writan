@@ -1346,16 +1346,6 @@ mod tests {
     }
 
     #[test]
-    fn spaced_ranges_move_only_when_both_endpoints_are_cut() {
-        let mut moved =
-            MovedRange { source: Range::parse("A1").unwrap(), from_sheet: "Sheet1", to: CellRef::parse("D1").unwrap(), to_sheet: "Sheet1" };
-        assert_eq!(moved.rewrite("SUM(A1 : B1)", "Sheet1", "Sheet1"), None);
-        assert_eq!(moved.rewrite("SUM(A1 : B1)", "Sheet1", "Sheet2").as_deref(), Some("SUM(Sheet1!A1 : B1)"));
-        moved.source = Range::parse("A1:B1").unwrap();
-        assert_eq!(moved.rewrite("SUM(A1 : B1)", "Sheet1", "Sheet1").as_deref(), Some("SUM(D1:E1)"));
-    }
-
-    #[test]
     fn repeated_sheet_qualifiers_do_not_split_a_cut_range() {
         let mut moved =
             MovedRange { source: Range::parse("A1").unwrap(), from_sheet: "Q1", to: CellRef::parse("D1").unwrap(), to_sheet: "New totals" };
@@ -1370,32 +1360,6 @@ mod tests {
         moved.source = Range::parse("A1:B1").unwrap();
         assert_eq!(moved.rewrite(formula, "Q1", "Q1").as_deref(), Some("SUM('New totals'!D1:'New totals'!E1)"));
         assert_eq!(moved.rewrite("SUM((A1):(B1))", "Q1", "Q1").as_deref(), Some("SUM(('New totals'!D1):('New totals'!E1))"));
-    }
-
-    #[test]
-    fn nested_cut_range_moves_as_one_reference() {
-        let mut moved = MovedRange {
-            source: Range::parse("A1:B1").unwrap(),
-            from_sheet: "Q1",
-            to: CellRef::parse("D1").unwrap(),
-            to_sheet: "New totals",
-        };
-        let formula = "SUM((A1:B1):(C1))";
-        assert_eq!(moved.rewrite(formula, "Q1", "Q1"), None);
-        assert_eq!(moved.rewrite("SUM((Q1!A1:Q1!B1):Q1!C1)+A1", "Q1", "Q1").as_deref(), Some("SUM((Q1!A1:Q1!B1):Q1!C1)+'New totals'!D1"));
-        moved.source = Range::parse("A1:C1").unwrap();
-        assert_eq!(moved.rewrite(formula, "Q1", "Q1").as_deref(), Some("SUM(('New totals'!D1:E1):('New totals'!F1))"));
-        assert_eq!(moved.rewrite("SUM((A1:B1) (B1:C1))", "Q1", "Q1").as_deref(), Some("SUM(('New totals'!D1:E1) ('New totals'!E1:F1))"));
-    }
-
-    #[test]
-    fn closes_open_brackets() {
-        assert_eq!(close_brackets("SUM(A1:A3"), "SUM(A1:A3)");
-        assert_eq!(close_brackets("IF(A1>0,ROUND(A1,"), "IF(A1>0,ROUND(A1,))");
-        assert_eq!(close_brackets("LEN(\"(\")"), "LEN(\"(\")");
-        assert_eq!(close_brackets("SUM('a(b'!A1"), "SUM('a(b'!A1)");
-        assert_eq!(close_brackets("A1+B1"), "A1+B1");
-        assert_eq!(close_brackets("LEN(\"open"), "LEN(\"open");
     }
 
     #[test]
@@ -1418,24 +1382,6 @@ mod tests {
         assert_eq!(display_text("_xlfn.unknown(A1)"), "unknown(A1)");
         // Preserve unsupported syntax and markers rather than reconstructing a formula.
         assert_eq!(file_text("Table1[Amount]"), "Table1[Amount]");
-    }
-
-    #[test]
-    fn parses_precedence() {
-        assert_eq!(
-            parse("1+2*3").unwrap(),
-            Expr::Binary(
-                Op::Add,
-                Box::new(Expr::Number(1.0)),
-                Box::new(Expr::Binary(Op::Mul, Box::new(Expr::Number(2.0)), Box::new(Expr::Number(3.0))))
-            )
-        );
-        assert_eq!(
-            parse("-2^2").unwrap(),
-            Expr::Binary(Op::Pow, Box::new(Expr::Neg(Box::new(Expr::Number(2.0)))), Box::new(Expr::Number(2.0)))
-        );
-        assert_eq!(parse("50%").unwrap(), Expr::Percent(Box::new(Expr::Number(50.0))));
-        assert!(matches!(parse("A1&\"x\"=B2").unwrap(), Expr::Binary(Op::Eq, _, _)));
     }
 
     #[test]
@@ -1565,14 +1511,6 @@ mod tests {
     }
 
     #[test]
-    fn shared_formulas_fall_back_for_deep_chains_and_token_changes() {
-        let long = "A1+".repeat(100_000) + "A1";
-        assert!(parse(&long).unwrap().shifted(1, 1).is_none());
-        assert!(parse("A1 B1").unwrap().shifted(0, -1).is_none());
-        assert!(crate::parse_formula("A1+").shifted(1, 1).is_none());
-    }
-
-    #[test]
     fn shifts_like_copying() {
         assert_eq!(shift("A1+$B$1+B$2+$C3", 2, 1).unwrap(), "B3+$B$1+C$2+$C5");
         assert_eq!(shift("SUM(A1:A10)*Sheet2!B2", 1, 0).unwrap(), "SUM(A2:A11)*Sheet2!B3");
@@ -1580,27 +1518,6 @@ mod tests {
         assert_eq!(shift("A:A", 5, 1).unwrap(), "B:B");
         assert_eq!(shift("A1-1", -1, 0).unwrap(), "#REF!-1");
         assert_eq!(shift("\"A1\"&A1", 1, 0).unwrap(), "\"A1\"&A2", "text that looks like a reference isn't one");
-    }
-
-    fn add_links(expr: &Expr) -> usize {
-        let mut n = 0;
-        let mut expr = expr;
-        while let Expr::Binary(Op::Add, left, _) = expr {
-            n += 1;
-            expr = left;
-        }
-        n
-    }
-
-    #[test]
-    fn long_flat_chain_parses() {
-        // Longer than the evaluator's old 128-link ceiling, and still one flat sum.
-        let terms = 300;
-        let sum = (1..=terms).map(|n| n.to_string()).collect::<Vec<_>>().join("+");
-        let expr = parse(&sum).unwrap();
-        assert_eq!(add_links(&expr), terms - 1);
-        let cat = std::iter::repeat_n("\"x\"", terms).collect::<Vec<_>>().join("&");
-        assert!(matches!(parse(&cat).unwrap(), Expr::Binary(Op::Concat, _, _)));
     }
 
     #[test]

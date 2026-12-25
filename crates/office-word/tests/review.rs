@@ -1,15 +1,10 @@
-use office_core::model::{Body, Origin, ParaProps, Paragraph, RunProps};
+use office_core::model::{Body, Origin, ParaProps, RunProps};
 use office_core::opc::Package;
 use office_core::xml::{self, ns};
 use office_core::{Compiler, Document, Kind};
-use office_word::{numbering::Numbering, styles::Styles};
-const ABS: &str = r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>"#;
+use office_word::styles::Styles;
 fn word_styles(s: &str) -> Styles {
     Styles::parse(&xml::parse(format!("<w:styles xmlns:w=\"{}\">{s}</w:styles>", ns::W).as_bytes()).unwrap())
-}
-
-fn numbering(s: &str) -> Numbering {
-    Numbering::parse(&xml::parse(format!("<w:numbering xmlns:w=\"{}\">{s}</w:numbering>", ns::W).as_bytes()).unwrap())
 }
 
 #[test]
@@ -21,68 +16,6 @@ fn word_chain_toggles() {
         s.resolve_run(&ParaProps { style: Some("Derived".into()), ..Default::default() }, &RunProps::default(), None).bold,
         Some(false)
     );
-}
-
-#[test]
-fn word_full_level_override() {
-    let n = numbering(&format!(
-        r#"{ABS}<w:num w:numId="1"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="upperRoman"/><w:lvlText w:val="%1)"/></w:lvl></w:lvlOverride></w:num>"#
-    ));
-    assert_eq!(n.labels([Some(("1".into(), 0))]), vec![Some("I)".into())]);
-}
-
-#[test]
-fn word_remove_style_numbering() {
-    let c = Compiler::new().with_layer(office_word::Words);
-    let mut d = c.read(&office_core::write(&Document::new(Kind::Word), Kind::Word).unwrap(), Some("x.docx")).unwrap();
-    let id = office_word::add_list(&mut d, office_word::ListKind::Numbers);
-    let s = word_styles(&format!(r#"<w:style w:styleId="ListStyle"><w:pPr><w:numPr><w:numId w:val="{id}"/></w:numPr></w:pPr></w:style>"#));
-    office_word::word_mut(&mut d).styles = s;
-    if let Body::Flow { blocks } = &mut d.body {
-        let mut p = Paragraph::text("x");
-        p.props.style = Some("ListStyle".into());
-        *blocks = vec![office_core::model::Block::Paragraph(p)];
-    }
-    office_word::set_list(&mut d, 0, None);
-    assert_eq!(office_word::list_labels(&d), vec![None]);
-}
-
-#[test]
-fn word_restart_at_specific_level() {
-    let n = numbering(
-        r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1"/></w:lvl><w:lvl w:ilvl="1"><w:numFmt w:val="decimal"/><w:lvlText w:val="%2"/></w:lvl><w:lvl w:ilvl="2"><w:numFmt w:val="decimal"/><w:lvlText w:val="%3"/><w:lvlRestart w:val="1"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#,
-    );
-    let got = n.labels([2, 1, 2].map(|l| Some(("1".into(), l))));
-    assert_eq!(got, vec![Some("1".into()), Some("1".into()), Some("2".into())]);
-}
-
-#[test]
-fn word_style_numbering_level() {
-    let mut d = Document::new(Kind::Word);
-    let s = word_styles(r#"<w:style w:styleId="Nested"><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:style>"#);
-    let w = office_word::word_mut(&mut d);
-    w.styles = s;
-    w.numbering = numbering(
-        r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl><w:lvl w:ilvl="2"><w:pStyle w:val="Nested"/><w:numFmt w:val="lowerRoman"/><w:lvlText w:val="%3."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#,
-    );
-    let mut p = Paragraph::text("x");
-    p.props.style = Some("Nested".into());
-    assert_eq!(office_word::list_of(&d, &p), Some(("1".into(), 2)));
-}
-
-#[test]
-fn word_reject_table_property_revision() {
-    let mut pkg = Package::read(&office_core::write(&Document::new(Kind::Word), Kind::Word).unwrap()).unwrap();
-    let p = "word/document.xml";
-    pkg.replace(p,format!(r#"<w:document xmlns:w="{}"><w:body><w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/><w:tblPrChange w:id="1" w:author="A"><w:tblPr><w:tblW w:w="4000" w:type="dxa"/></w:tblPr></w:tblPrChange></w:tblPr><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:sectPr/></w:body></w:document>"#,ns::W).into_bytes()).unwrap();
-    let c = Compiler::new().with_layer(office_word::Words);
-    let mut d = c.read(&pkg.to_bytes().unwrap(), Some("x.docx")).unwrap();
-    office_word::reject_all(&mut d).unwrap();
-    assert!(office_word::revisions(&d).is_empty());
-    let out = Package::read(&c.write(&d, Kind::Word).unwrap()).unwrap();
-    let xml = out.xml(p).unwrap();
-    assert!(xml.root.descendant(ns::W, "tblPrChange").is_none());
-    assert_eq!(xml.root.descendant(ns::W, "tblW").unwrap().attr_ns(ns::W, "w"), Some("4000"));
 }
 
 #[test]

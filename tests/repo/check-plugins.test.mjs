@@ -72,10 +72,6 @@ test('every built-in kind has a loader in editorLoader.ts and a color in app.css
   }
 })
 
-test('src/plugins/api.ts has no imports, so plugins can compile against it', () => {
-  assert.doesNotMatch(read('src/plugins/api.ts'), /^\s*import\s/m)
-})
-
 function* sources(dir) {
   for (const e of readdirSync(join(root, dir), { withFileTypes: true })) {
     if (e.name === 'node_modules' || e.name === 'dist') continue

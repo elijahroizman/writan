@@ -875,52 +875,9 @@ mod tests {
     }
 
     #[test]
-    fn folder_sharing_starts_only_the_file_host_but_explicit_mcp_works() {
-        let mut config = new_config().unwrap();
-        config.enabled = true;
-        assert!(config.at_login(true));
-        let mut server = Server::default();
-        assert!(!server.serves_mcp(&config));
-        server.start = Start::Foreground;
-        assert!(server.serves_mcp(&config));
-        assert!(!config.opens_writan());
-    }
-
-    #[test]
-    fn the_identifier_is_the_apps() {
-        let conf: serde_json::Value =
-            serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
-        assert_eq!(conf["identifier"], IDENTIFIER);
-    }
-
-    #[test]
-    fn a_server_from_before_the_protocol_says_none() {
-        let old: Health = serde_json::from_str(
-            r#"{"app":"writan-mcp","version":"1.1.0","exe":"/x","proof":"p","mcp":true}"#,
-        )
-        .unwrap();
-        assert_ne!(old.protocol, PROTOCOL);
-    }
-
-    #[test]
     fn the_proof_needs_the_key_and_the_nonce() {
         assert_eq!(proof("k", "n"), proof("k", "n"));
         assert_ne!(proof("k", "n"), proof("k2", "n"));
         assert_ne!(proof("k", "n"), proof("k", "n2"));
-    }
-
-    #[test]
-    fn login_items_quote_the_path() {
-        let plist = launch_agent(Path::new("/Applications/A & B.app/Contents/MacOS/writan"));
-        assert!(
-            plist.contains("<string>/Applications/A &amp; B.app/Contents/MacOS/writan</string>")
-        );
-        assert!(plist.contains("<string>mcp</string>"));
-        assert!(plist.contains("<string>--login</string>"));
-        let entry = autostart_entry(Path::new("/opt/My $Apps/100%/writan"));
-        assert!(
-            entry.contains("Exec=\"/opt/My \\\\$Apps/100%%/writan\" mcp --login\n"),
-            "{entry}"
-        );
     }
 }

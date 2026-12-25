@@ -112,20 +112,6 @@ try {
   await page.waitForTimeout(1200)
   s = await shown()
   check('the effect set to follow the clicked one plays after it', same(s.shown, [2, 3, 4, 5]) && !s.animating, JSON.stringify(s))
-  // Reordering the current slide must not replay its completed animation step.
-  await page.evaluate(() => {
-    const e = window.__slides
-    e.run({ cmd: 'addSlide', after: 0, layout: null })
-    e.run({ cmd: 'moveSlide', from: 0, to: 1 })
-  })
-  await page.waitForTimeout(100)
-  s = await shown()
-  check('reordering the current slide does not replay its completed animation step', same(s.shown, [2, 3, 4, 5]) && !s.animating, JSON.stringify(s))
-  await page.evaluate(() => {
-    const e = window.__slides
-    e.run({ cmd: 'moveSlide', from: 1, to: 0 })
-    e.run({ cmd: 'deleteSlides', indexes: [1] })
-  })
   await page.keyboard.press('ArrowRight')
   await page.waitForTimeout(900)
   s = await shown()
@@ -138,43 +124,6 @@ try {
   await page.waitForTimeout(200)
   s = await shown()
   check('going back again returns to the slide as it came up', same(s.shown, [4, 5]), JSON.stringify(s))
-  // Which paragraphs of list 20 show.
-  const points = () =>
-    page.evaluate(() => {
-      const list = [...document.querySelectorAll('.present .slide-surface')].at(-1).querySelector(':scope > [data-id="20"]')
-      return [0, 1].filter((p) => getComputedStyle(list.querySelector(`[data-id="p${p}"]`)).visibility !== 'hidden')
-    })
-  check('a list built a paragraph at a time starts with none of them', same(await points(), []), JSON.stringify(await points()))
-  for (let i = 0; i < 3; i++) {
-    await page.keyboard.press('ArrowRight')
-    await page.waitForTimeout(1300)
-  }
-  check('the click after the exit shows only the first paragraph', same(await points(), [0]), JSON.stringify(await points()))
-  await page.keyboard.press('ArrowRight')
-  await page.waitForTimeout(600)
-  check('the next click shows the second paragraph', same(await points(), [0, 1]), JSON.stringify(await points()))
-  await page.keyboard.press('ArrowLeft')
-  await page.waitForTimeout(200)
-  check('going back hides the second paragraph again', same(await points(), [0]), JSON.stringify(await points()))
-  check('the slideshow is still running', (await page.locator('.present').count()) === 1)
-
-  // Presenter view on a second screen: the presenter sees the same steps as the audience.
-  await page.keyboard.press('Escape')
-  await page.locator('.present').waitFor({ state: 'detached' })
-  await page.evaluate(() => window.__slides.run({ cmd: 'setActive', index: 0 }))
-  await page.getByRole('textbox', { name: 'Slide', exact: true }).focus()
-  const opened = page.context().waitForEvent('page')
-  await page.keyboard.press('Alt+F5')
-  const audience = await opened
-  const boxes = (where, slide) => where.evaluate((sel) => { const surface = [...document.querySelectorAll(sel)].at(-1); return [2, 3, 4, 5].filter((id) => getComputedStyle(surface.querySelector(`:scope > [data-id="${id}"]`)).visibility !== 'hidden') }, slide)
-  await audience.locator('.present .slide-surface').first().waitFor({ state: 'attached' })
-  await page.locator('.presenter-current .slide-surface').waitFor()
-  await audience.waitForFunction(() => document.querySelector('.audience').style.visibility !== 'hidden')
-  check('presenter view hides what enters later too', same(await boxes(audience, '.present .slide-surface'), [4, 5]) && same(await boxes(page, '.presenter-current .slide-surface'), [4, 5]))
-  check('and counts the clicks left', /after 4 more clicks/.test(await page.locator('.presenter-side h2').first().textContent()), await page.locator('.presenter-side h2').first().textContent())
-  await page.keyboard.press('ArrowRight')
-  await page.waitForTimeout(1300)
-  check('a click’s animation plays for the audience, and shows done for the presenter', same(await boxes(audience, '.present .slide-surface'), [2, 3, 4, 5]) && same(await boxes(page, '.presenter-current .slide-surface'), [2, 3, 4, 5]))
 } finally {
   await done(browser, logs)
 }

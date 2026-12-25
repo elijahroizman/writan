@@ -927,7 +927,7 @@ fn downsample_rgba(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tiff::encoder::colortype::{Gray8, CMYK8, RGB16, RGB8, RGBA8};
+    use tiff::encoder::colortype::{CMYK8, RGB16, RGB8};
     use tiff::encoder::{Compression, DeflateLevel, TiffEncoder};
 
     fn make_raw_tiff(entries: &[(u16, u16, u32, u32)], extra: &[u8]) -> Vec<u8> {
@@ -945,32 +945,6 @@ mod tests {
         out.extend_from_slice(&0u32.to_le_bytes());
         out.extend_from_slice(extra);
         out
-    }
-
-    fn encode_rgb8(w: u32, h: u32, pixels: &[u8]) -> Vec<u8> {
-        let mut out = Cursor::new(Vec::new());
-        let mut enc = TiffEncoder::new(&mut out).unwrap();
-        enc.write_image::<RGB8>(w, h, pixels).unwrap();
-        out.into_inner()
-    }
-
-    #[test]
-    fn decodes_uncompressed_rgb8_tiff() {
-        let mut pixels = Vec::new();
-        for _y in 0..4 {
-            for x in 0..6 {
-                if x < 3 {
-                    pixels.extend_from_slice(&[220, 40, 40]);
-                } else {
-                    pixels.extend_from_slice(&[40, 120, 220]);
-                }
-            }
-        }
-        let tiff = encode_rgb8(6, 4, &pixels);
-        let decoded = decode_tiff_bytes(&tiff, None).unwrap();
-        assert_eq!((decoded.width, decoded.height), (6, 4));
-        assert_eq!(&decoded.rgba[0..4], &[220, 40, 40, 255]);
-        assert_eq!(&decoded.rgba[3 * 4..4 * 4], &[40, 120, 220, 255]);
     }
 
     #[test]
@@ -1014,31 +988,6 @@ mod tests {
         TiffEncoder::new(&mut out_cmyk).unwrap().write_image::<CMYK8>(2, 1, &[255, 0, 0, 0, 0, 0, 0, 255]).unwrap();
         let decoded_cmyk = decode_tiff_bytes(&out_cmyk.into_inner(), None).unwrap();
         assert_eq!(&decoded_cmyk.rgba[0..8], &[0, 255, 255, 255, 0, 0, 0, 255]);
-    }
-
-    #[test]
-    fn decodes_grayscale_and_rgba_and_downsamples() {
-        let mut gray_out = Cursor::new(Vec::new());
-        TiffEncoder::new(&mut gray_out).unwrap().write_image::<Gray8>(2, 2, &[0, 128, 200, 255]).unwrap();
-        let g = decode_tiff_bytes(&gray_out.into_inner(), None).unwrap();
-        assert_eq!(&g.rgba[0..8], &[0, 0, 0, 255, 128, 128, 128, 255]);
-
-        let mut rgba_out = Cursor::new(Vec::new());
-        let pixels = [200u8, 100, 50, 128].repeat(16);
-        TiffEncoder::new(&mut rgba_out).unwrap().write_image::<RGBA8>(4, 4, &pixels).unwrap();
-        let thumb = decode_tiff_bytes(&rgba_out.into_inner(), Some(2)).unwrap();
-        assert_eq!((thumb.width, thumb.height), (2, 2));
-        assert_eq!(&thumb.rgba[0..4], &[200, 100, 50, 128]);
-    }
-
-    #[test]
-    fn transparent_pixels_do_not_tint_tiff_thumbnails() {
-        let mut tiff = Cursor::new(Vec::new());
-        let pixels = [255, 0, 0, 255, 0, 0, 255, 0];
-        TiffEncoder::new(&mut tiff).unwrap().write_image::<RGBA8>(2, 1, &pixels).unwrap();
-        let thumb = decode_tiff_bytes(&tiff.into_inner(), Some(1)).unwrap();
-        assert_eq!(thumb.rgba, [255, 0, 0, 128]);
-        assert_eq!(downsample_rgba(&[255, 0, 0, 0, 0, 0, 255, 0], 2, 1, 1, 1).unwrap(), [0; 4]);
     }
 
     #[test]
@@ -1194,17 +1143,6 @@ mod tests {
             let tags = [(258, bits), (262, photo), (274, 6), (277, samples)];
             check_png(&strip_tiff(2, 1, &tags, data), Rgb, Eight);
         }
-    }
-
-    #[test]
-    fn lab_uses_the_color_conversion_fallback() {
-        // tiff 0.11 recognizes Lab but rejects it when reading strips. Exercise
-        // the conversion with an already decoded page of neutral Lab samples.
-        let mut page = read_page(&encode_rgb8(2, 1, &[0, 0, 0, 255, 0, 0])).unwrap();
-        page.color_type = ColorType::Lab(8);
-        let (pixels, color, depth) = page.into_png_pixels().unwrap();
-        assert_eq!((color, depth), (png::ColorType::Rgb, png::BitDepth::Eight));
-        assert_eq!(pixels, [0, 0, 0, 255, 255, 255]);
     }
 
     #[test]

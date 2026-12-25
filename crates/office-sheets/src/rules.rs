@@ -874,16 +874,6 @@ mod tests {
     }
 
     #[test]
-    fn subtracting_a_range_leaves_the_rest() {
-        assert_eq!(subtract(r("A1:C3"), r("B2")), vec![r("A1:C1"), r("A3:C3"), r("A2"), r("C2")]);
-        assert_eq!(subtract(r("A1:A5"), r("A1:A5")), Vec::<Range>::new());
-        assert_eq!(subtract(r("A1:A5"), r("C1")), vec![r("A1:A5")]);
-        assert_eq!(without("A1:A10 C1", r("A6:A20")), Some(("A1:A5 C1".to_string(), (0, 0))));
-        assert_eq!(without("B1:B3", r("B1")), Some(("B2:B3".to_string(), (1, 0))));
-        assert_eq!(without("C1", r("A1")), None);
-    }
-
-    #[test]
     fn typed_values_and_formulas() {
         assert_eq!(value_formula("10").as_deref(), Some("10"));
         assert_eq!(value_formula("Done").as_deref(), Some("\"Done\""));

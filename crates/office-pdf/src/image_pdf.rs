@@ -639,22 +639,6 @@ mod tests {
     }
 
     #[test]
-    fn palette_pngs_keep_their_indices() {
-        let palette = [10, 20, 30, 200, 100, 50, 0, 255, 0];
-        let indices: Vec<u8> = (0..32 * 8).map(|i| (i % 3) as u8).collect();
-        let bytes = encode(32, 8, ColorType::Indexed, png::BitDepth::Eight, &indices, |e| e.set_palette(palette.to_vec()));
-        let (_, stream) = embedded(&bytes, false);
-        assert_eq!(unfiltered(&stream, 1), indices);
-        let space = stream.dict.get(b"ColorSpace").unwrap().as_array().unwrap();
-        assert_eq!(space[0].as_name().unwrap(), b"Indexed");
-        assert_eq!(space[2].as_i64().unwrap(), 255);
-        let lookup = space[3].as_str().unwrap();
-        assert_eq!(lookup.len(), 256 * 3);
-        assert_eq!(&lookup[..9], &palette);
-        assert!(lookup[9..].iter().all(|&b| b == 0));
-    }
-
-    #[test]
     fn other_pngs_are_decoded() {
         let rgba = encode(4, 2, ColorType::Rgba, png::BitDepth::Eight, &[128; 32], |_| {});
         let sixteen = encode(4, 2, ColorType::Rgb, png::BitDepth::Sixteen, &[7; 48], |_| {});

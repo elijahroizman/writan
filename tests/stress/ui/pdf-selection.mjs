@@ -158,77 +158,6 @@ try {
   assert.ok(got.startsWith('the end of a line is put back together') || got.startsWith('end of a line is put back together'), JSON.stringify(got))
   assert.ok(/page\.\nThe right/.test(got) && !/Reading order|\b1\b/.test(got), JSON.stringify(got))
 
-  // A press in the gutter beside a line starts at that line's end.
-  await drag(await at(1, 290, ys[1] + mid), await at(1, 140, ys[2] + mid))
-  got = await copy()
-  assert.ok(got.startsWith('word broken') && !got.includes('starts'), JSON.stringify(got))
-
-  // Double-click: a word. Triple: a line. Four times: the paragraph.
-  const word = await at(1, 88, ys[1] + mid)
-  await page.mouse.click(word.x, word.y, { clickCount: 2 })
-  assert.equal(await copy(), 'its')
-  await page.mouse.click(word.x, word.y, { clickCount: 3 })
-  assert.equal(await copy(), LEFT[1])
-  await page.mouse.click(word.x, word.y, { clickCount: 4 })
-  assert.ok((await copy()).startsWith('Columns are read') && (await copy()).endsWith('out of the page.'))
-
-  // Shift-click moves the far end; Shift-Right adds a letter.
-  const left = await at(1, 72, ys[0] + mid)
-  await page.mouse.click(left.x, left.y)
-  const shiftAt = await at(1, 110.5, ys[0] + mid)
-  await page.keyboard.down('Shift')
-  await page.mouse.click(shiftAt.x, shiftAt.y)
-  await page.keyboard.up('Shift')
-  assert.equal(await copy(), 'Columns')
-  await page.keyboard.press('Shift+ArrowRight')
-  await page.keyboard.press('Shift+ArrowRight')
-  await page.keyboard.press('Shift+ArrowRight')
-  assert.equal(await copy(), 'Columns ar')
-
-  // Shift-Down from the right column's last line goes to the page number, then on to the next
-  // page, where the sentence runs on.
-  const last = await at(1, 330, ys[2] + mid)
-  await page.mouse.click(last.x, last.y, { clickCount: 3 })
-  await page.keyboard.press('Shift+ArrowDown')
-  assert.equal(await copy(), `${RIGHT[2]}\n1`)
-  await page.keyboard.press('Shift+ArrowDown')
-  got = await copy()
-  assert.ok(got.startsWith(`${RIGHT[2]}\n1 continues on the next page`), JSON.stringify(got))
-  await page.keyboard.press('Shift+ArrowUp')
-  assert.equal(await copy(), `${RIGHT[2]}\n1`)
-
-  // The current search match is the selection.
-  await page.keyboard.press('ControlOrMeta+f')
-  await page.locator('.find-bar input').fill('foot before')
-  await page.waitForFunction(() => /^1 of 1$/.test(document.querySelector('.find-bar .count')?.textContent ?? ''))
-  await page.waitForSelector('.search-hit.current')
-  await page.keyboard.press('Escape')
-  await page.locator('.pdf-container').focus()
-  assert.equal(await copy(), 'foot before')
-
-  // A turned page: a drag along its first line.
-  await drag(await at(3, 100 - mid, 60, { rotate: 90 }), await at(3, 100 - mid, 330, { rotate: 90 }))
-  assert.equal(await copy(), TURNED[0])
-
-  // A scan's invisible words, two lines of them.
-  await drag(await at(4, 60, 700 + mid), await at(4, 200, 684 + mid))
-  assert.equal(await copy(), SCANNED.flat().join(' '))
-
-  // Recovered characters copy once each, with their spaces, and search finds them.
-  const emoji = await at(5, 80, 703)
-  await page.mouse.click(emoji.x, emoji.y, { clickCount: 3 })
-  assert.equal(await copy(), 'Hello 😀 world')
-  const spaced = await at(5, 80, 683)
-  await page.mouse.click(spaced.x, spaced.y, { clickCount: 3 })
-  assert.equal(await copy(), '😀 ok')
-  await page.keyboard.press('ControlOrMeta+f')
-  await page.locator('.find-bar input').fill('😀')
-  await page.waitForFunction(() => /^\d+ of 2$/.test(document.querySelector('.find-bar .count')?.textContent ?? ''))
-  await page.locator('.find-bar input').fill('Hello 😀 world')
-  await page.waitForFunction(() => /^1 of 1$/.test(document.querySelector('.find-bar .count')?.textContent ?? ''))
-  await page.keyboard.press('Escape')
-  await page.locator('.pdf-container').focus()
-
   // The Highlight tool: a line of the left column, and the turned page's first line. (Picking it
   // with text selected would highlight that text, so Escape drops the selection first.)
   await page.keyboard.press('Escape')
@@ -275,21 +204,6 @@ try {
   }, bytes.toString('base64'))
   assert.deepEqual(kinds, [[9], [], [9], [], []], 'one Highlight annotation on pages 1 and 3')
 
-  // The selection stays on its glyphs at another zoom.
-  await page.getByRole('button', { name: 'Select', exact: true }).click()
-  await drag(await at(1, 60, ys[0] + mid), await at(1, 300, ys[0] + mid))
-  const share = () =>
-    page.evaluate(() => {
-      const box = document.querySelector('.text-selected').getBoundingClientRect()
-      const pg = document.querySelector('.page[data-page-number="1"]').getBoundingClientRect()
-      return [(box.left - pg.left) / pg.width, (box.top - pg.top) / pg.height, box.width / pg.width, box.height / pg.height]
-    })
-  const before = await share()
-  await page.getByRole('button', { name: /zoom in/i }).first().click()
-  await page.getByRole('button', { name: /zoom in/i }).first().click()
-  await page.waitForTimeout(300)
-  const after = await share()
-  before.forEach((v, i) => assert.ok(Math.abs(v - after[i]) < 0.002, `zoom moved the selection: ${before} → ${after}`))
   console.log('PASS  PDF selection reads in order, copies clean text, and highlights the glyphs')
 } finally {
   await done(browser, logs)

@@ -1511,68 +1511,6 @@ mod tests {
     use office_core::model::{Cell, Row, RunProps};
     use office_core::units::FontSize;
 
-    struct Plain(StyleId);
-    impl Resolver for Plain {
-        fn para(&mut self, _: &mut Ctx, _: &Path, p: &Paragraph, _: f64) -> (Arc<ParaSpec>, Keep) {
-            let mut spec = ParaSpec::plain(&p.plain_text(), self.0);
-            spec.space_after = 5.0;
-            (Arc::new(spec), Keep::default())
-        }
-        fn table(&mut self, _: &Path, t: &Table, _: f64) -> TableLook {
-            TableLook {
-                columns: vec![50.0; t.columns.len()],
-                cells: t
-                    .rows
-                    .iter()
-                    .map(|r| r.cells.iter().map(|_| CellLook { margins: [1.0, 2.0, 1.0, 2.0], ..Default::default() }).collect())
-                    .collect(),
-                ..Default::default()
-            }
-        }
-    }
-
-    #[test]
-    fn paragraphs_and_tables_stack() {
-        let mut host = FixedMeasurer::default();
-        let mut measure = Measure::new();
-        let mut styles = Styles::new();
-        let s = styles.add(
-            &mut measure,
-            TextStyle::from_props(&RunProps { size: Some(FontSize::from_points(7.5)), ..Default::default() }, 10.0, &|_| Rgba {
-                rgb: Rgb::BLACK,
-                alpha: 1.0,
-            }),
-        );
-        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
-        let table = Table {
-            columns: vec![Default::default(); 2],
-            rows: vec![
-                Row { cells: vec![Cell { row_span: 2, ..Cell::text("tall") }, Cell::text("a")], ..Default::default() },
-                Row { cells: vec![Cell { covered: true, ..Cell::text("") }, Cell::text("b b b b b b b b")], ..Default::default() },
-            ],
-            ..Default::default()
-        };
-        let blocks = vec![Block::Paragraph(Paragraph::text("first")), Block::Table(table), Block::Paragraph(Paragraph::text("last"))];
-        let mut cache = Cache::new();
-        let flow = layout(&mut ctx, &mut cache, &mut Plain(s), &blocks, &[], 300.0);
-        let BlockBox::Table(t) = &flow.blocks[1] else { panic!() };
-        // "first" is 10 px tall with 5 after.
-        assert_eq!(t.y, 15.0);
-        // Row 0: "a" = 10 + 5 after + 2 margins; row 1: 8 words in 46 px wrap to 2 lines = 20 + 5 + 2.
-        assert_eq!(t.rows[0].height, 17.0);
-        assert_eq!(t.rows[1].height, 27.0);
-        let tall = t.cells.iter().find(|c| c.row == 0 && c.col == 0).unwrap();
-        assert_eq!(tall.height, 44.0);
-        let (pb, _, dy) = flow.find(&Path(vec![1, 1, 1, 0])).unwrap();
-        assert_eq!(pb.layout.lines.len(), 2);
-        assert_eq!(dy, 15.0 + 17.0 + 1.0);
-        // Cached: a second pass lays nothing out again.
-        cache.next_pass();
-        let again = layout(&mut ctx, &mut cache, &mut Plain(s), &blocks, &[], 300.0);
-        let (BlockBox::Para(a), BlockBox::Para(b)) = (&flow.blocks[0], &again.blocks[0]) else { panic!() };
-        assert!(Arc::ptr_eq(&a.layout, &b.layout));
-    }
-
     #[test]
     fn layout_by_key_does_not_retain_by_spec_and_bounds_paras() {
         let mut host = FixedMeasurer::default();

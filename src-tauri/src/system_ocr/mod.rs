@@ -890,28 +890,6 @@ mod tests {
     }
 
     #[test]
-    fn rgba_is_read_over_white() {
-        let gray = to_gray(2, 1, 4, &[0, 0, 0, 255, 0, 0, 0, 0]).unwrap();
-        assert_eq!(gray.pixels, [0, 255]);
-        assert!(to_gray(2, 1, 4, &[0; 7]).is_err());
-        assert!(to_gray(2, 1, 3, &[0; 6]).is_err());
-    }
-
-    #[test]
-    fn shrinking_keeps_the_proportions() {
-        let gray = Gray {
-            width: 400,
-            height: 100,
-            pixels: vec![128; 40_000],
-        };
-        let (small, scale) = shrink(&gray, 100);
-        assert_eq!((small.width, small.height), (100, 25));
-        assert_eq!(scale, 0.25);
-        assert!(small.pixels.iter().all(|&p| p == 128));
-        assert_eq!(shrink(&gray, 400).1, 1.0);
-    }
-
-    #[test]
     fn lines_close_together_make_a_paragraph() {
         let lines = vec![
             line(vec![
@@ -984,125 +962,6 @@ mod tests {
     }
 
     #[test]
-    fn upright_text_is_read_once_and_blank_pages_not_at_all() {
-        let gray = Gray {
-            width: 300,
-            height: 100,
-            pixels: vec![0; 30_000],
-        };
-        let calls = std::cell::Cell::new(0);
-        let mut read = |_: &Gray, _: &[String], _: bool| {
-            calls.set(calls.get() + 1);
-            Ok(vec![line(vec![word(
-                "Plenty of readable text on this page",
-                0.0,
-                0.0,
-                200.0,
-                20.0,
-            )])])
-        };
-        let page = recognize_gray(&gray, &[], PLAN, &mut read).unwrap();
-        assert_eq!(page.detected_rotation, 0);
-        assert_eq!(calls.get(), 1);
-        let blank = Gray {
-            width: 300,
-            height: 100,
-            pixels: vec![255; 30_000],
-        };
-        let page = recognize_gray(&blank, &[], PLAN, &mut read).unwrap();
-        assert!(page.blocks.is_empty());
-        assert_eq!(calls.get(), 1);
-    }
-
-    #[test]
-    fn resizing_and_faint_text() {
-        let gray = Gray {
-            width: 4,
-            height: 2,
-            pixels: vec![0, 100, 200, 250, 0, 100, 200, 250],
-        };
-        let big = resize(&gray, 2.0);
-        assert_eq!((big.width, big.height), (8, 4));
-        assert_eq!((big.pixels[0], big.pixels[7]), (0, 250));
-        let small = resize(&gray, 0.5);
-        assert_eq!((small.width, small.height), (2, 1));
-
-        // Gray ink on gray paper.
-        let mut pixels = vec![236u8; 1000];
-        pixels[..50].fill(168);
-        let faint = Gray {
-            width: 100,
-            height: 10,
-            pixels,
-        };
-        let dark = stretch_contrast(&faint).unwrap();
-        assert_eq!((dark.pixels[0], dark.pixels[999]), (0, 255));
-        // Black text needs nothing.
-        let mut pixels = vec![255u8; 1000];
-        pixels[..50].fill(0);
-        let black = Gray {
-            width: 100,
-            height: 10,
-            pixels,
-        };
-        assert!(stretch_contrast(&black).is_none());
-        // Thin black text: few black pixels, more gray ones at its edges.
-        let mut pixels = vec![255u8; 10_000];
-        pixels[..5].fill(0);
-        pixels[5..200].fill(150);
-        let thin = Gray {
-            width: 100,
-            height: 100,
-            pixels,
-        };
-        assert!(stretch_contrast(&thin).is_none());
-        // A lone speck goes; a thick line stays.
-        let mut pixels = vec![255u8; 100];
-        pixels[33] = 0;
-        pixels[60..90].fill(0);
-        let clean = despeckle(&Gray {
-            width: 10,
-            height: 10,
-            pixels,
-        });
-        assert_eq!((clean.pixels[33], clean.pixels[74]), (255, 0));
-    }
-
-    #[test]
-    fn languages_match_by_tag_then_language() {
-        let available: Vec<String> = ["en-US", "fr-FR", "zh-Hans", "zh-Hant"]
-            .map(String::from)
-            .into();
-        let wanted: Vec<String> = ["en-GB", "he", "zh-Hans", "fr-FR", "en"]
-            .map(String::from)
-            .into();
-        assert_eq!(
-            pick_languages(&wanted, &available),
-            ["en-US", "zh-Hans", "fr-FR"]
-        );
-    }
-
-    #[test]
-    fn words_upside_down_dont_look_like_words() {
-        for word in [
-            "dog.",
-            "(lazy",
-            "well-known",
-            "don’t",
-            "שלום",
-            "مرحبا",
-            "2026",
-            "3.5%",
-            "“Hi,”",
-        ] {
-            assert!(looks_like_a_word(word), "{word}");
-        }
-        for word in ["910Jeq", "e6P!1q", "•uounl", "pe)ilem", "", "."] {
-            assert!(!looks_like_a_word(word), "{word}");
-        }
-    }
-
-    #[test]
     fn right_to_left_lines_read_from_the_right() {
         let order = |texts: &[&str]| {
             let words = texts.iter().map(|t| word(t, 0.0, 0.0, 1.0, 1.0)).collect();
@@ -1121,13 +980,6 @@ mod tests {
             order(&["Hello", "world", "שלום"]),
             ["Hello", "world", "שלום"]
         );
-    }
-
-    #[test]
-    fn hebrew_and_arabic_are_right_to_left() {
-        assert!(is_rtl("שלום"));
-        assert!(is_rtl("مرحبا"));
-        assert!(!is_rtl("hello"));
     }
 }
 

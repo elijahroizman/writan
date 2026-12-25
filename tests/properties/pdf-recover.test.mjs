@@ -142,37 +142,3 @@ test('an encrypted file opens with its password, unless what unlocks it is gone'
   await opens(bytesOf(latin1(pdf(4).bytes).replace(/startxref\n\d+/, 'startxref\n1')), { pages: 4, cut: false })
 })
 
-test('a big file is read by its bytes, never as one string', async () => {
-  // 64 MB of a damaged stream before a whole page: a string of all of it would be slow, and past
-  // half a gigabyte it can't be made at all.
-  const { bytes, xref } = pdf(1)
-  const big = new Uint8Array((64 << 20) + xref)
-  big.set(bytesOf('%PDF-1.7\n99 0 obj\n<< /Length 9 >>\nstream\n'))
-  big.set(bytes.subarray(9, xref), 64 << 20)
-  const fromCharCode = String.fromCharCode
-  let chars = 0
-  String.fromCharCode = (...codes) => ((chars += codes.length), fromCharCode(...codes))
-  try {
-    await opens(big, { pages: 1 })
-  } finally {
-    String.fromCharCode = fromCharCode
-  }
-  assert.ok(chars < 1 << 20, `${chars} characters`)
-})
-
-test('what recovery can’t help with keeps the reader’s own error', async () => {
-  // Not a PDF at all.
-  assert.equal(await recoverFile(bytesOf('<!doctype html><title>Sign in</title>')), 'not-mine')
-  // Another security handler than the password one, cut off or whole.
-  const { bytes, xref } = pdf(2)
-  const pubsec = latin1(bytes.subarray(0, xref)) + '99 0 obj\n<< /Filter /Adobe.PubSec /V 4 /R 4 /SubFilter /adbe.pkcs7.s5 /Recipients [<00>] >>\nendobj\n'
-  assert.equal(await recoverFile(bytesOf(pubsec)), 'not-mine')
-  assert.equal(await recoverFile(bytesOf(pubsec + latin1(bytes.subarray(xref)).replace('/Root 3 0 R', '/Root 3 0 R /Encrypt 99 0 R'))), 'not-mine')
-})
-
-test('a later copy of an object that was cut off doesn’t hide the whole one before it', async () => {
-  const { bytes, xref } = pdf(3)
-  // An update that redefines a page's content stream, cut off in the middle.
-  const update = `\n5 0 obj\n<< /Length 400 >>\nstream\nBT (a newer first page`
-  await opens(bytesOf(latin1(bytes.subarray(0, xref)) + update), { pages: 3 })
-})

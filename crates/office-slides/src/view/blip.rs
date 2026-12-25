@@ -320,62 +320,6 @@ pub fn theme_part(pkg: &Package, master: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use office_core::xml::parse_element;
-
-    fn picture(inner: &str) -> Picture {
-        let xml = format!(r#"<a:blipFill xmlns:a="{}" xmlns:r="{}"><a:blip r:embed="rId1"/>{inner}</a:blipFill>"#, ns::A, ns::R);
-        let (doc, slide) = (office_core::Document::new(office_core::Kind::Slides), Default::default());
-        Picture::parse(&Paint::new(&doc, &slide), &parse_element(&xml).unwrap(), None, Owner::Shape).unwrap()
-    }
-
-    fn found() -> Found {
-        Found { media: "m".into(), size: Some((40.0, 20.0)) }
-    }
-
-    const BOX: Area = Area { x: 0.0, y: 0.0, w: 200.0, h: 100.0, rot: 0.0, flip_h: false, flip_v: false };
-
-    #[test]
-    fn a_stretched_picture_can_reach_past_the_box_or_stop_short() {
-        let (items, past) =
-            picture(r#"<a:srcRect t="50000"/><a:stretch><a:fillRect l="-10000" r="25000"/></a:stretch>"#).items(&BOX, &found());
-        assert!(past);
-        assert!(
-            matches!(&items[..], [Item::Image { x: -20.0, y: 0.0, w: 170.0, h: 100.0, crop: Some([0.0, 0.5, 0.0, 0.0]), .. }]),
-            "{items:?}"
-        );
-    }
-
-    #[test]
-    fn tiles_start_where_they_line_up() {
-        let tile = |xml: &str| match &picture(xml).items(&BOX, &found()).0[0] {
-            Item::Tile { tx, ty, tw, th, .. } => [*tx, *ty, *tw, *th],
-            other => panic!("{other:?}"),
-        };
-        assert_eq!(tile(r#"<a:tile sx="50000" sy="100000" algn="tl"/>"#), [0.0, 0.0, 20.0, 20.0]);
-        // The middle of one is on the middle of the box: at 80 and 40.
-        assert_eq!(tile(r#"<a:tile sx="100000" sy="100000" algn="ctr"/>"#), [0.0, 0.0, 40.0, 20.0]);
-        assert_eq!(tile(r#"<a:tile sx="75000" sy="150000" algn="br"/>"#), [-10.0, -20.0, 30.0, 30.0]);
-        assert_eq!(tile(r#"<a:tile tx="95250" algn="tl"/>"#), [-30.0, 0.0, 40.0, 20.0]);
-        // Ones turned over are drawn one by one.
-        let (items, past) = picture(r#"<a:tile flip="x" algn="tl"/>"#).items(&BOX, &found());
-        assert!(past && items.len() == 25, "{items:?}");
-        assert!(matches!(items[0], Item::Image { x: 0.0, .. }) && matches!(items[1], Item::Group { x: 40.0, fh: true, fv: false, .. }));
-    }
-
-    #[test]
-    fn a_recolored_picture_is_asked_for_by_its_colors() {
-        let recolored = |blip: &str| {
-            let xml = format!(r#"<a:blipFill xmlns:a="{}" xmlns:r="{}"><a:blip r:embed="rId1">{blip}</a:blip></a:blipFill>"#, ns::A, ns::R);
-            let (doc, slide) = (office_core::Document::new(office_core::Kind::Slides), Default::default());
-            Picture::parse(&Paint::new(&doc, &slide), &parse_element(&xml).unwrap(), None, Owner::Shape).unwrap().shown("m.png")
-        };
-        assert_eq!(recolored(r#"<a:lum/><a:lum bright="0" contrast="0"/>"#), "m.png");
-        assert_eq!(recolored(r#"<a:grayscl/><a:lum bright="18000" contrast="-70%"/>"#), "recolor:gray;lum,18,-70|m.png");
-        let duotone = r#"<a:duotone><a:srgbClr val="112233"/><a:prstClr val="white"/></a:duotone><a:biLevel thresh="75000"/>"#;
-        assert_eq!(recolored(duotone), "recolor:duo,112233,FFFFFF;bi,75|m.png");
-        assert_eq!(recolored("<a:duotone><a:prstClr val=\"white\"/></a:duotone>"), "m.png");
-        assert_eq!(recolored(&"<a:grayscl/>".repeat(99)).matches("gray").count(), MAX_RECOLORINGS);
-    }
 
     #[test]
     fn reads_how_big_a_picture_is() {

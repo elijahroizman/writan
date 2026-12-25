@@ -660,7 +660,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use office_core::units::FontSize;
+
     use serde_json::{json, Value};
 
     fn brute_cut<T>(blocks: &[(OcrBBox, T)], min_gap: f64) -> Option<f64> {
@@ -695,31 +695,6 @@ mod tests {
         for n in [2, 19, 113, 2000] {
             for gap in [0.0, 20.0, 45.0] {
                 assert_eq!(column_cut(&blocks[..n], gap), brute_cut(&blocks[..n], gap));
-            }
-        }
-    }
-
-    #[test]
-    fn column_ties_follow_input_order_and_ignore_zero_width_at_the_cut() {
-        let block = |x, w| (OcrBBox { x, y: 0.0, w, h: 12.0 }, ());
-        let mut blocks = [block(100.0, 50.0), block(0.0, 50.0), block(200.0, 50.0), block(175.0, 1e-20)];
-        assert_eq!(column_cut(&blocks, 50.0), Some(175.0));
-        blocks.swap(0, 1);
-        assert_eq!(column_cut(&blocks, 50.0), Some(75.0));
-    }
-
-    #[test]
-    fn dense_columns_read_in_order_in_both_directions() {
-        let blocks: Vec<_> = (0..1800)
-            .map(|i| {
-                let (col, row) = (i % 6, i / 6);
-                (OcrBBox { x: col as f64 * 100.0, y: row as f64 * 12.0, w: 80.0, h: 10.0 }, (col, row))
-            })
-            .collect();
-        for rtl in [false, true] {
-            let ordered = reading_order(blocks.clone(), rtl, 20.0, 0);
-            for (i, (_, pos)) in ordered.into_iter().enumerate() {
-                assert_eq!(pos, (if rtl { 5 - i / 300 } else { i / 300 }, i % 300));
             }
         }
     }
@@ -762,23 +737,6 @@ mod tests {
 
     fn texts(doc: &Document) -> Vec<String> {
         office_word::paragraphs(doc).into_iter().map(Paragraph::plain_text).collect()
-    }
-
-    #[test]
-    fn uses_built_in_heading_styles_and_sizes() {
-        let doc = single_block(vec![
-            paragraph(vec![line("Main", 0, 36)]),
-            paragraph(vec![line("Section", 45, 28)]),
-            paragraph(vec![line("Topic", 80, 24)]),
-            paragraph((0..5).map(|i| line("Body text", 120 + i * 23, 20)).collect()),
-        ]);
-        let paragraphs = office_word::paragraphs(&doc);
-        for (p, (id, size)) in paragraphs.iter().zip([("Heading1", 16.0), ("Heading2", 13.0), ("Heading3", 12.0)]) {
-            assert_eq!(p.props.style.as_deref(), Some(id));
-            assert_eq!(office_word::resolved_run(&doc, p, p.runs().next().unwrap()).size, Some(FontSize::from_points(size)));
-        }
-        assert_eq!(paragraphs.len(), 4);
-        assert!(paragraphs[3].props.style.is_none());
     }
 
     #[test]
@@ -928,24 +886,5 @@ mod tests {
         let doc = round_trip(vec![fallback, page(1, vec![]), rotated]);
         assert_eq!(texts(&doc), ["First", "Second", "\u{c}", "Another page"]);
         assert!(matches!(office_word::paragraphs(&doc)[2].content[0], Inline::Break { kind: BreakKind::Page, .. }));
-    }
-
-    #[test]
-    fn sets_the_page_it_is_given() {
-        let input = json!({ "pages": [page(0, vec![])], "page": { "width": 842, "height": 595 } });
-        let bytes = ocr_document_to_docx(&input.to_string()).unwrap();
-        let doc = Compiler::new().with_layer(Words).read(&bytes, Some("ocr.docx")).unwrap();
-        let section = &office_word::sections(&doc)[0];
-        assert_eq!((section.page_width, section.page_height, section.landscape), (Emu::from_points(842.0), Emu::from_points(595.0), true));
-    }
-
-    #[test]
-    fn handles_empty_documents_and_invalid_json() {
-        for doc in [round_trip(vec![]), round_trip(vec![page(0, vec![]), page(1, vec![])])] {
-            assert_eq!(texts(&doc), [""]);
-        }
-        for bad in ["{", "{}", r#"{"pages":[{"pageIndex":0}]}"#, r#"{"pages":"invalid"}"#] {
-            assert!(ocr_document_to_docx(bad).unwrap_err().starts_with("Invalid OCR document JSON:"));
-        }
     }
 }

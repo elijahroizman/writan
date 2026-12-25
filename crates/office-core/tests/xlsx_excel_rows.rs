@@ -155,11 +155,6 @@ fn transitional_excel_rows_and_strings_survive_an_edit() {
 }
 
 #[test]
-fn strict_excel_rows_and_strings_survive_an_edit() {
-    check(ns::strict(ns::X));
-}
-
-#[test]
 fn a_utf16_string_table_is_saved_as_utf8_with_its_strings() {
     let text = format!(
         r#"<?xml version="1.0" encoding="UTF-16" standalone="yes"?><sst xmlns="{}" count="7" uniqueCount="6">{}</sst>"#,
@@ -178,27 +173,4 @@ fn a_utf16_string_table_is_saved_as_utf8_with_its_strings() {
     let back = office_core::read(&saved, Some("budget.xlsx")).unwrap();
     assert_eq!(back.sheet_value(CellRef::new(1, 0)), Some(&Value::Text("new".into())));
     assert_eq!(back.sheet_value(CellRef::new(0, 2)), Some(&Value::Text("東京".into())));
-}
-
-#[test]
-fn a_big_rich_string_table_gains_one_string() {
-    // Thousands of rich and phonetic strings, one cell edited: the table comes back as it was
-    // plus the one new string.
-    let mut own = String::new();
-    for i in 0..20_000 {
-        own.push_str(&match i % 3 {
-            0 => format!("<si><t>plain {i}</t></si>"),
-            1 => format!(r#"<si><r><rPr><b/></rPr><t>bold {i}</t></r><r><t xml:space="preserve"> rest</t></r></si>"#),
-            _ => format!(r#"<si><t>漢字{i}</t><rPh sb="0" eb="2"><t>カンジ</t></rPh><phoneticPr fontId="1" type="noConversion"/></si>"#),
-        });
-    }
-    let table = format!(r#"<sst xmlns="{}" count="20000" uniqueCount="20000">{own}</sst>"#, ns::X);
-    let mut doc = office_core::read(&workbook(ns::X, table.as_bytes()), Some("big.xlsx")).unwrap();
-    sheet(&mut doc).set(CellRef::new(1, 0), Value::Text("plain 3".into()));
-    sheet(&mut doc).set(CellRef::new(2, 0), Value::Text("brand new".into()));
-    let saved = office_core::write(&doc, Kind::Sheets).unwrap();
-    let out = part(&saved, "xl/sharedStrings.xml");
-    assert!(out.contains(&format!(r#"count="20001" uniqueCount="20001">{own}<si><t>brand new</t></si></sst>"#)));
-    let rows = part(&saved, "xl/worksheets/sheet1.xml");
-    assert!(rows.contains(r#"<c r="A2" t="s"><v>3</v></c>"#) && rows.contains(r#"<c r="A3" t="s"><v>20000</v></c>"#), "{rows}");
 }

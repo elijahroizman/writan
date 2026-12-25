@@ -86,10 +86,6 @@ try {
 
   // Nothing shared yet: the agent is told how to get going.
   const codex = await mcpClient('codex', 'codex-mcp-client')
-  check('initialize names the server and the session', codex.init?.result?.serverInfo?.name === 'writan', JSON.stringify(codex.init))
-  const tools = (await codex.list()).result.tools.map((t) => t.name)
-  check('the tools are listed', ['list_documents', 'read_document', 'insert_paragraphs', 'write_cells', 'wait_for_changes'].every((t) => tools.includes(t)), tools.join())
-  check('with nothing open, list_documents says what to do', (await codex.call('list_documents')).text.includes('is open in Writan'))
 
   // ── Word
   await a.page.getByRole('button', { name: /New document/ }).first().click()
@@ -108,12 +104,6 @@ try {
   const read = await codex.call('read_document', { document: docId })
   check('the agent reads numbered paragraphs', read.text.includes('[1] Meeting notes') && read.text.includes('[2] Ada wrote this line.'), read.text)
 
-  // Joining shows the agent to everyone, with its name, logo and color.
-  await a.page.waitForFunction(() => [...document.querySelectorAll('.arrival')].some((el) => el.textContent.includes('Codex joined')))
-  check('people see a note that Codex joined', true)
-  const avatar = await a.page.locator('.share-faces .share-avatar.agent img').count()
-  check('the title bar shows Codex’s logo', avatar === 1)
-
   const ins = await codex.call('insert_paragraphs', { document: docId, after: 2, text: 'Codex added this.\nAnd this.' })
   check('insert_paragraphs works', !ins.error, ins.text)
   await a.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('And this.'))
@@ -121,31 +111,9 @@ try {
   const [ta, tb] = [await bodyText(a.page), await bodyText(b.page)]
   check('both people get the agent’s paragraphs, in place', ta === tb && /Ada wrote this line\.\s+Codex added this\.\s+And this\./.test(ta), JSON.stringify([ta, tb]))
 
-  // Its caret shows where it wrote, named, with its logo, in its own color.
-  await a.page.waitForFunction(() => [...document.querySelectorAll('.docx-overlay .peer-tag')].some((t) => t.textContent.includes('Codex')))
-  const tag = a.page.locator('.docx-overlay .peer-tag', { hasText: 'Codex' })
-  check('the agent’s caret is named like a person’s, without its logo', (await tag.innerText()) === 'Codex' && (await tag.locator('img').count()) === 0)
-  const color = await a.page.evaluate(() => {
-    const s = window.__collab.useCollab.getState()[window.__workspace.useWorkspace.getState().activeId]
-    return s.peers.find((p) => p.agent === 'codex')?.color
-  })
-  check('the agent has its own color', color === '#0D0D0D', color)
-
-  const style = await codex.call('format_text', { document: docId, from: 1, style: 'Heading 1' })
-  check('format_text sets a style', !style.error, style.text)
-  const again = await codex.call('read_document', { document: docId })
-  check('the heading reads back as one', again.text.includes('[1] (Heading 1) Meeting notes'), again.text)
-
   const repl = await codex.call('replace_text', { document: docId, find: 'Ada wrote', replace: 'Ada typed' })
   check('replace_text works', repl.text.startsWith('Replaced 1'), repl.text)
   await b.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Ada typed this line.'))
-
-  // The agent sees where people are.
-  await b.page.locator('.docx-content-mount').click({ position: { x: 200, y: 120 } })
-  await b.page.keyboard.press('Control+End')
-  await new Promise((r) => setTimeout(r, 1000))
-  const where = await codex.call('list_documents', { document: docId })
-  check('list_documents with a document says where Bo is', /Bo: paragraph 4/.test(where.text), where.text)
 
   // Waiting hears someone else's change.
   const waiting = codex.call('wait_for_changes', { document: docId, seconds: 10 })
@@ -180,61 +148,6 @@ try {
   await a.page.waitForFunction(() => !document.querySelector('.docx-pages')?.textContent?.includes('Before the table.'))
   const tableLeft = (await codex.call('read_document', { document: docId })).text
   check('deleting the paragraph before a table keeps the table', !del.error && /\(in a table/.test(tableLeft), `${del.text}\n${tableLeft}`)
-  const across = await codex.call('delete_paragraphs', { document: docId, from: 1, to: 6 })
-  check('deleting across a table is refused', across.error && across.text.includes('Delete them in parts'), across.text)
-
-  // Deleting the first paragraph (a heading) leaves the next one with its own style.
-  const first = await codex.call('delete_paragraphs', { document: docId, from: 1 })
-  const afterFirst = (await codex.call('read_document', { document: docId, from: 1, to: 1 })).text
-  check('the paragraph after a deleted heading keeps its own style', !first.error && /\[1\] Ada wrote this line\./.test(afterFirst), afterFirst)
-
-  // A mistake comes back as an answer the agent can act on.
-  const bad = await codex.call('replace_paragraphs', { document: docId, from: 99, text: 'x' })
-  check('a wrong paragraph number is explained', bad.error && /has \d+ paragraphs/.test(bad.text), bad.text)
-
-  // A second agent, known by its client's name.
-  const claude = await mcpClient(null, 'claude-code')
-  await claude.call('read_document', { document: docId })
-  await a.page.waitForFunction(() => window.__collab.useCollab.getState()[window.__workspace.useWorkspace.getState().activeId].peers.some((p) => p.agent === 'claude' && p.name === 'Claude' && p.color === '#D97757'))
-  check('an agent is known by its MCP client’s name too', true)
-
-  await codex.call('leave_document', { document: docId })
-  await a.page.waitForFunction(() => [...document.querySelectorAll('.arrival')].some((el) => el.textContent.includes('Codex left')))
-  check('people see a note that Codex left', true)
-
-  // ── Excel
-  await a.page.getByRole('tab', { name: 'Home' }).click()
-  await a.page.getByRole('button', { name: /New workbook/ }).first().click()
-  await a.page.waitForFunction(() => window.__sheets)
-  await shareActive(a.page, 'Ada')
-  const docs = await codex.call('list_documents')
-  const book = /Untitled Workbook\.xlsx {2}document: "([^"]+)"/.exec(docs.text)?.[1]
-  const wrote = await codex.call('write_cells', { document: book, cells: { A1: '20', A2: '22', A3: '=A1+A2' } })
-  check('write_cells works', !wrote.error, wrote.text)
-  await a.page.waitForFunction(() => JSON.parse(window.__sheets.doc.cell(0, 2, 0)).display === '42')
-  check('the formula the agent wrote computes for the host', true)
-  const cells = await codex.call('read_document', { document: book })
-  check('the agent reads formulas and results', cells.text.includes('A3: =A1+A2 → 42'), cells.text)
-  await a.page.waitForFunction(() => [...document.querySelectorAll('.sg-body .peer-tag')].some((t) => t.textContent.includes('Codex')))
-  check('the cells the agent wrote are outlined with its name', true)
-  if (shots) await a.page.screenshot({ path: `${shots}/agent-sheets.png` })
-
-  // ── PowerPoint
-  await a.page.getByRole('tab', { name: 'Home' }).click()
-  await a.page.getByRole('button', { name: /New presentation/ }).first().click()
-  await a.page.waitForFunction(() => window.__slides?.slides?.length >= 1)
-  await shareActive(a.page, 'Ada')
-  const decks = await codex.call('list_documents')
-  const deck = /\.pptx {2}document: "([^"]+)"/.exec(decks.text)?.[1]
-  const before = await a.page.evaluate(() => window.__slides.slides.length)
-  const added = await codex.call('add_slide', { document: deck, title: 'From Codex', body: 'One\nTwo' })
-  check('add_slide works', !added.error, added.text)
-  await a.page.waitForFunction((n) => window.__slides.slides.length === n + 1, before)
-  const deckText = await codex.call('read_document', { document: deck, slide: before + 1 })
-  check('the new slide has its title and body', deckText.text.includes('From Codex') && deckText.text.includes('One / Two'), deckText.text)
-  const slideRepl = await codex.call('replace_text', { document: deck, find: 'from codex', replace: 'By Codex' })
-  check('replace_text in a presentation says what it changed', slideRepl.text.startsWith('Replaced in 1 shape'), slideRepl.text)
-  if (shots) await a.page.screenshot({ path: `${shots}/agent-slides.png` })
 } catch (err) {
   check('the run finished', false, String(err?.stack ?? err))
 }

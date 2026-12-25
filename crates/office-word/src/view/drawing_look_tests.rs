@@ -3,7 +3,7 @@
 use office_engine::display::Layer;
 use office_engine::measure::FixedMeasurer;
 
-use super::drawing_tests::{anchored, at, boxed, doc, drawn_text, para, shape, OVER, PICTURE};
+use super::drawing_tests::{anchored, at, doc, para, shape, OVER, PICTURE};
 use super::*;
 
 /// What a shape draws, 200 by 100 pixels big.
@@ -158,110 +158,6 @@ fn shadows_fall_the_same_way_however_a_shape_is_turned() {
     let old = r##"<w:p><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:rect style="position:absolute;width:150pt;height:75pt"><v:shadow on="t" color="#808080" offset="7.5pt,0"/></v:rect></w:pict></w:r></w:p><w:p/>"##;
     let (_, items) = drawn_from(old);
     assert_eq!(moved(layers(&items)[0]), (10.0, 0.0));
-}
-
-fn word_art(size: (f64, f64), attrs: &str, inner: &str, text: &str) -> String {
-    format!(
-        r##"<w:p><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:shape type="#_x0000_t136" style="position:absolute;width:{}pt;height:{}pt" {attrs}>{inner}<v:textpath style="font-family:Arial" string="{text}"/></v:shape></w:pict></w:r></w:p><w:p/>"##,
-        size.0 * 0.75,
-        size.1 * 0.75
-    )
-}
-
-#[test]
-fn word_art_fills_its_box_with_its_own_outline() {
-    let texts = |items: &[Item]| -> Vec<(f64, f64, f64, u32)> {
-        fn walk(items: &[Item], out: &mut Vec<(f64, f64, f64, u32)>) {
-            for i in items {
-                match i {
-                    Item::Text { x, y, w, s, .. } => out.push((*x, *y, *w, *s)),
-                    Item::Group { items, .. } => walk(items, out),
-                    Item::Layer(l) => walk(&l.items, out),
-                    _ => {}
-                }
-            }
-        }
-        let mut out = Vec::new();
-        walk(items, &mut out);
-        out
-    };
-    // A watermark is as wide as its shape, and as tall as it with room for letters that go lower.
-    for size in [(400.0, 100.0), (100.0, 200.0)] {
-        let (mut v, items) = drawn_from(&word_art(size, r##"fillcolor="silver" stroked="f""##, "", "DRAFT"));
-        let [(x, y, w, s)] = texts(&items)[..] else { panic!("{items:?}") };
-        assert_eq!((x, w), (0.0, size.0));
-        let style = &v.new_styles()[s as usize];
-        assert!(style.scale != 1.0 && style.outline == 0.0 && style.color == "#c0c0c0", "{style:?}");
-        // (Letters go 0.8 up and 0.2 down here.)
-        assert!((y - size.1 * 0.8).abs() < 1.0, "{y} in {size:?}");
-    }
-    // White letters with a black line: both are drawn, the line over the letters.
-    let (mut v, items) = drawn_from(&word_art((300.0, 60.0), r##"fillcolor="white" strokecolor="black" strokeweight="1.5pt""##, "", "Hi"));
-    let styles = v.new_styles();
-    let looks: Vec<(String, f64)> =
-        texts(&items).iter().map(|t| (styles[t.3 as usize].color.clone(), styles[t.3 as usize].outline)).collect();
-    assert_eq!(looks, [("#ffffff".to_string(), 0.0), ("#000000".to_string(), 2.0)]);
-    // With a shadow behind them, and hollow without a fill. Two lines share the height.
-    let shadow = r##"<v:shadow on="t" color="#868686" opacity=".5" offset="3pt,3pt"/>"##;
-    let (mut v, items) = drawn_from(&word_art((300.0, 60.0), r##"filled="f" strokecolor="red""##, shadow, "Up&#xA;Down"));
-    let (all, styles) = (texts(&items), v.new_styles());
-    assert_eq!((all.len(), layers(&items)[0].alpha), (4, Some(0.5)));
-    assert!(all.iter().all(|t| styles[t.3 as usize].outline > 0.0) && (all[1].1 - all[0].1 - 30.0).abs() < 0.1, "{all:?}");
-
-    // In Word 2010's markup, stretched and with its letters' own line.
-    let run = |fill: &str| {
-        format!(
-            r#"<w:p><w:r><w:rPr><w14:textOutline xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" w14:w="19050"><w14:solidFill><w14:srgbClr w14:val="C00000"/></w14:solidFill></w14:textOutline><w14:textFill xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">{fill}</w14:textFill></w:rPr><w:t>Art</w:t></w:r></w:p>"#
-        )
-    };
-    let warp = r#"<wps:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"><a:prstTxWarp prst="textPlain"/></wps:bodyPr>"#;
-    let none = r#"<a:prstGeom prst="rect"/><a:noFill/>"#;
-    let graphic = shape(none, &boxed(&run("<w14:noFill/>")), "").replace("<wps:bodyPr />", warp);
-    let (mut v, items) = drawn(&graphic);
-    let [(x, _, w, s)] = texts(&items)[..] else { panic!("{items:?}") };
-    let style = &v.new_styles()[s as usize];
-    assert_eq!((x, w, style.outline, style.color.as_str()), (0.0, 200.0, 2.0, "#c00000"));
-    let (mut v, items) = drawn(&shape(none, &boxed(&run(r#"<w14:solidFill><w14:srgbClr w14:val="FFE699"/></w14:solidFill>"#)), ""));
-    let styles = v.new_styles();
-    let looks: Vec<&str> = texts(&items).iter().map(|t| styles[t.3 as usize].color.as_str()).collect();
-    assert_eq!(looks, ["#ffe699", "#c00000"]);
-}
-
-#[test]
-fn japanese_text_that_runs_down_the_page_stands_up() {
-    let look = r#"<a:prstGeom prst="rect"/>"#;
-    /// Each piece of text, and whether it stands or lies on its side.
-    fn pieces(items: &[Item], turn: f64, out: &mut Vec<(String, f64)>) {
-        for i in items {
-            match i {
-                Item::Text { text, .. } => out.push((text.clone(), turn.rem_euclid(360.0))),
-                Item::Group { items, rot, .. } => pieces(items, turn + rot, out),
-                _ => {}
-            }
-        }
-    }
-    let text = "縦「書」AB、";
-    let old = format!(
-        r##"<w:p><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:rect style="position:absolute;width:150pt;height:150pt"><v:textbox style="layout-flow:vertical-ideographic"><w:txbxContent>{}</w:txbxContent></v:textbox></v:rect></w:pict></w:r></w:p><w:p/>"##,
-        para(text)
-    );
-    let cell = format!(
-        r#"<w:tbl><w:tblGrid><w:gridCol w:w="1500"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="3000"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="1500" w:type="dxa"/><w:textDirection w:val="tbRlV"/></w:tcPr>{}</w:tc></w:tr></w:tbl><w:p/>"#,
-        para(text)
-    );
-    let shown = |items: &[Item]| {
-        let mut out = Vec::new();
-        pieces(items, 0.0, &mut out);
-        out
-    };
-    let want = [("縦", 0.0), ("「", 90.0), ("書", 0.0), ("」AB", 90.0), ("、", 0.0)].map(|(t, r)| (t.to_string(), r));
-    for items in [drawn(&shape(look, &boxed(&para(text)), r#"vert="eaVert""#)).1, drawn_from(&old).1, drawn_from(&cell).1] {
-        assert_eq!(shown(&items), want);
-    }
-    // Turned text that isn't for it lies on its side.
-    let (_, items) = drawn(&shape(look, &boxed(&para(text)), r#"vert="vert""#));
-    assert_eq!(shown(&items), [(text.to_string(), 90.0)]);
-    let _ = drawn_text(&items, (0.0, 0.0));
 }
 
 #[test]

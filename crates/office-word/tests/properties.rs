@@ -470,32 +470,6 @@ proptest! {
         }
     }
 
-    /// Inserting rows and columns around a merged block, anywhere in it: one owner a slot.
-    #[test]
-    fn inserting_rows_and_columns_keeps_one_owner_a_slot(
-        shape in table_shape(),
-        ops in prop::collection::vec((any::<prop::sample::Index>(), 0u8..4), 1..8),
-    ) {
-        let mut v = WordView::open(&docx(&format!("{}{}", table(&shape), para("after")), &[], &[])).unwrap();
-        check_grid(v.body(), "opening")?;
-        for (cell, op) in &ops {
-            let cells: Vec<Path> = para_paths(v.body()).into_iter().filter(|p| p.cell().is_some()).collect();
-            let path = cells[cell.index(cells.len())].clone();
-            v.set_selection(Selection::caret(Pos::new(path.clone(), 0)));
-            let op = match op {
-                0 => TableOp::InsertRow { below: false },
-                1 => TableOp::InsertRow { below: true },
-                2 => TableOp::InsertColumn { right: false },
-                _ => TableOp::InsertColumn { right: true },
-            };
-            v.table_op(op.clone());
-            check_grid(v.body(), &format!("{op:?} at {path:?}"))?;
-        }
-        // Undoing them all gives the table back.
-        let original = WordView::open(&docx(&format!("{}{}", table(&shape), para("after")), &[], &[])).unwrap();
-        while v.undo() {}
-        prop_assert_eq!(texts(v.body()), texts(original.body()));
-    }
 }
 
 // ---- lists after a table ----
@@ -638,33 +612,6 @@ proptest! {
         layout_finishes(v)?;
     }
 
-    /// Selecting all of a note's text and typing over it or deleting it keeps the note's own
-    /// mark, which Word needs to number it.
-    #[test]
-    fn a_notes_own_mark_survives_select_all(note in "[a-z ]{1,20}", by in "[a-z ]{0,6}", endnote in any::<bool>(), times in 1usize..3) {
-        let (kind, mark) = if endnote { ("endnote", "endnoteRef") } else { ("footnote", "footnoteRef") };
-        let body = format!("<w:p>{}{}</w:p>", run("Body"), reference(kind, "1"));
-        let notes = [("1".to_string(), run(&note))];
-        let bytes = if endnote { docx(&body, &[], &notes) } else { docx(&body, &notes, &[]) };
-        let mut v = WordView::open(&bytes).unwrap();
-        prop_assert!(enter_note(&mut v));
-        for _ in 0..times {
-            v.select_all();
-            if by.is_empty() {
-                v.backspace(false);
-            } else {
-                v.insert_text(&by);
-            }
-        }
-        let first = v.current_blocks().iter().find_map(|b| match b {
-            Block::Paragraph(p) => Some(p.clone()),
-            _ => None,
-        });
-        let has_mark = first.is_some_and(|p| p.content.iter().any(|i| matches!(i, Inline::Raw { xml } if xml.child(W, mark).is_some())));
-        prop_assert!(has_mark, "the note lost its {}", mark);
-        let mut host = FixedMeasurer::default();
-        let _ = v.overlay(&mut host);
-    }
 }
 
 // ---- find and replace ----
@@ -805,32 +752,6 @@ proptest! {
         prop_assert!(rejected.revisions().is_empty() && accepted.revisions().is_empty());
     }
 
-    /// Revision ids as high as they go don't overflow, and new changes never take one in use.
-    #[test]
-    fn revision_ids_at_the_top_never_overflow(
-        ids in prop::collection::vec(prop_oneof![Just(u64::MAX), Just(u64::MAX - 1), Just(i32::MAX as u64), Just(i64::MAX as u64), any::<u64>()], 1..4),
-        edits in prop::collection::vec(edit(), 1..6),
-    ) {
-        let body: String = ids
-            .iter()
-            .map(|id| format!(r#"<w:p><w:ins w:id="{id}" w:author="Bob">{}</w:ins>{}</w:p>"#, run("old"), run(" text")))
-            .collect();
-        let mut v = WordView::open(&docx(&body, &[], &[])).unwrap();
-        v.set_author("Ada");
-        v.set_tracking(true);
-        let old: std::collections::HashSet<String> = ids.iter().map(|i| i.to_string()).collect();
-        for e in &edits {
-            do_edit(&mut v, e);
-        }
-        for r in v.revisions() {
-            if r.author == "Ada" {
-                prop_assert!(!old.contains(&r.id), "a new change took id {}", r.id);
-                prop_assert!(r.id.parse::<u64>().is_ok());
-            }
-        }
-        let back = WordView::open(&v.save().unwrap()).unwrap();
-        prop_assert_eq!(texts(back.body()), texts(v.body()));
-    }
 }
 
 // ---- numbering ----

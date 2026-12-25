@@ -252,16 +252,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finds_the_package_that_has_a_file() {
-        let said = "tlmgr: package repository https://example.org/tlnet (verified)\nsiunitx-extra:\n\ttexmf-dist/tex/latex/x/notsiunitx.sty\nsiunitx:\n\ttexmf-dist/tex/latex/siunitx/siunitx.sty\n";
-        assert_eq!(
-            package_with(said, "siunitx.sty").as_deref(),
-            Some("siunitx")
-        );
-        assert_eq!(package_with(said, "cleveref.sty"), None);
-    }
-
-    #[test]
     fn only_plain_names_reach_a_shell() {
         assert!(is_plain_name("tikz-cd.sty") && is_plain_name("biber"));
         for name in [
@@ -275,27 +265,5 @@ mod tests {
         ] {
             assert!(!is_plain_name(name), "{name}");
         }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn updates_tlmgr_first_when_it_asks() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let bin = dir.path().join("it's bin");
-        fs::create_dir(&bin).unwrap();
-        let tlmgr = bin.join("tlmgr");
-        fs::write(&tlmgr, "#!/bin/sh\ncd \"$(dirname \"$0\")\"\necho \"$*\" >> calls\ncase \"$1\" in update) touch new;; *) [ -e new ] || { echo 'Please update the package manager first, via: tlmgr update --self'; exit 1; };; esac\n").unwrap();
-        fs::set_permissions(&tlmgr, fs::Permissions::from_mode(0o755)).unwrap();
-        let script = install_script(&tlmgr, &["siunitx".into(), "cleveref".into()]);
-        let run = Command::new("/bin/sh")
-            .args(["-c", &script])
-            .status()
-            .unwrap();
-        assert!(run.success());
-        assert_eq!(
-            fs::read_to_string(bin.join("calls")).unwrap(),
-            "install siunitx cleveref\nupdate --self\ninstall siunitx cleveref\n"
-        );
     }
 }

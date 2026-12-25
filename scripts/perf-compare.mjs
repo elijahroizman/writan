@@ -104,158 +104,158 @@ const noBoxes = (main) => main.inBox === null
 // Or draw a table's slicers.
 const noSlicers = (main) => main.slicers === 0
 
-// Each scenario carries a relative `weight` (1..4) so --shard=k/n packs shards to finish
-// in roughly equal wall-clock time.
+// `seconds` is how long CI takes to measure the scenario in Chromium and in WebKit, so --shard=k/n
+// packs shards that finish together. It only has to be roughly right: for a new scenario, copy one
+// like it.
 const ALL_SCENARIOS = [
   // Startup, onboarding, dialogs, and restored workspace commands
-  { name: 'startup', type: 'startup', weight: 3, metrics: [bytes('encodedBytes', 4096), ms('appMs', 20), ms('homeLayoutMs', 14), ...mt, ...mem] },
-  { name: 'startup with multiple recent Office formats', type: 'startup-multi-recent', weight: 3, metrics: [bytes('encodedBytes', 16384), ms('appMs', 20), ms('homeLayoutMs', 14), ...mt, ...mem] },
-  { name: 'first launch to focused Continue', type: 'welcome', weight: 1, metrics: [ms('appMs', 20), ms('focusMs', 20), ...mem] },
-  { name: 'Home Join click to focused code field', type: 'join', weight: 1, metrics: [ms('appMs', 20), ms('focusMs', 20), ...mem] },
-  { name: 'first workspace commands after restore', type: 'restored-commands', weight: 2, metrics: [ms('historyMs', 20), ms('convertMs', 20), ms('focusMs', 20), ...mem] },
+  { name: 'startup', type: 'startup', seconds: [25, 22], metrics: [bytes('encodedBytes', 4096), ms('appMs', 20), ms('homeLayoutMs', 14), ...mt, ...mem] },
+  { name: 'startup with multiple recent Office formats', type: 'startup-multi-recent', seconds: [26, 24], metrics: [bytes('encodedBytes', 16384), ms('appMs', 20), ms('homeLayoutMs', 14), ...mt, ...mem] },
+  { name: 'first launch to focused Continue', type: 'welcome', seconds: [8, 7], metrics: [ms('appMs', 20), ms('focusMs', 20), ...mem] },
+  { name: 'Home Join click to focused code field', type: 'join', seconds: [29, 26], metrics: [ms('appMs', 20), ms('focusMs', 20), ...mem] },
+  { name: 'first workspace commands after restore', type: 'restored-commands', seconds: [8, 17], metrics: [ms('historyMs', 20), ms('convertMs', 20), ms('focusMs', 20), ...mem] },
 
   // Word: normal, equations, comments, table typing, long, large paste, PDF export
-  { name: 'normal Word document', type: 'docx', file: 'normal-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'normal Word document in Arial Narrow', type: 'docx', file: 'narrow-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'Word document in two columns', type: 'docx-columns', file: 'columns-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('firstColumnKeyMs', 1), ms('secondColumnKeyMs', 1), ms('keyP95Ms', 2, 1.35), ms('caretMoveMedianMs', 1), ...mt, ...mem] },
-  { name: 'Word document in columns of two widths', type: 'docx-columns', file: 'uneven-columns-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('firstColumnKeyMs', 1), ms('secondColumnKeyMs', 1), ms('keyP95Ms', 2, 1.35), ms('caretMoveMedianMs', 1), ...mt, ...mem] },
-  { name: 'long Word document in columns of two widths', type: 'docx-columns', file: 'long-uneven-columns-document.docx', weight: 2, metrics: [ms('fullLayoutMs', 30), ms('firstColumnKeyMs', 1), ms('secondColumnKeyMs', 1), ms('keyP95Ms', 2, 1.35), ...mt, ...mem] },
-  { name: 'Word document with floating tables, drop caps and line numbers', type: 'docx', file: 'designed-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'Word document with equations', type: 'docx', file: 'equations-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'Word document with text boxes', type: 'docx', file: 'text-boxes-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'Word newsletter with boxes placed on the page', type: 'docx-columns', file: 'newsletter-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('firstColumnKeyMs', 1), ms('secondColumnKeyMs', 1), ms('keyP95Ms', 2, 1.35), ms('caretMoveMedianMs', 1), ...mt, ...mem] },
-  { name: 'Word typing in text boxes with gradients and shadows', type: 'docx-drawings', file: 'drawings-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), { ...ms('boxKeyMs', 1), mainCannot: noBoxes }, { ...ms('boxKeyP95Ms', 2, 1.35), mainCannot: noBoxes }, ...mt, ...mem] },
-  { name: 'Word document with SmartArt', type: 'docx', file: 'smartart-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'Word document with a chart', type: 'docx', file: 'chart-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'Word table in a long report', type: 'docx-table', weight: 2, metrics: [ms('tabMs', 8), ms('enterMs', 8), ...mem] },
-  { name: 'Word document with comments', type: 'docx-comments', file: 'comments-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('commentsReadyMs', 20), ...typing, ms('relocateMs', 15), ms('saveMs', 15), ...mt, ...mem] },
-  { name: 'annotated Word report with notes and marks', type: 'docx-annotated', file: 'annotated-report.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ms('caretMovesMs', 10), ms('caretMoveMedianMs', 1), ms('typingMedianMs', 1), ms('enterMedianMs', 2, 1.35), ms('noteMarkMedianMs', 8), ms('findMs', 10), ms('scrollMs', 25, 1.35), ...mt, ...mem] },
-  { name: 'Word tracked changes list, typing and caret moves', type: 'docx-revisions', file: 'tracked-report.docx', weight: 2, metrics: [ms('fullLayoutMs', 25), ms('caretMoveMedianMs', 1), ms('typingMedianMs', 1), ms('typingP95Ms', 2, 1.35), ms('trackedKeyMedianMs', 1), { key: 'revisionsCalls', unit: 'calls', ratio: 1, floor: 0, subtleRatio: 1, subtleFloor: 0 }, ...mt, ...mem] },
-  { name: 'long Word document with the tracked changes list', type: 'docx-revisions', file: 'large-document.docx', weight: 2, metrics: [ms('fullLayoutMs', 30), ms('caretMoveMedianMs', 1), ms('typingMedianMs', 1), ms('typingP95Ms', 2, 1.35), ms('trackedKeyMedianMs', 1), { key: 'revisionsCalls', unit: 'calls', ratio: 1, floor: 0, subtleRatio: 1, subtleFloor: 0 }, ...mt, ...mem] },
-  { name: 'Word paragraph formatting, one paragraph and all', type: 'docx-paragraphs', weight: 1, metrics: [ms('tenMovesMs', 2), ms('formatAllMs', 10), ms('undoAllMs', 10), ...mt, ...mem] },
-  { name: 'AI agent editing a shared Word document', type: 'docx-agent', file: 'normal-document.docx', weight: 2, metrics: [ms('receiveMs', 25), ms('receiveMedianMs', 1), ms('receiveP90Ms', 2, 1.35), ...mt, ...mem] },
-  { name: 'Word numbered contract, a clause put in at the top', type: 'docx-clauses', weight: 1, metrics: [ms('renumberMedianMs', 4), ...mt, ...mem] },
-  { name: 'guest typing in a shared Word document, 200 ms from the relay', type: 'docx-guest', file: 'normal-document.docx', weight: 2, metrics: [ms('arriveMs', 300), ms('keyMedianMs', 1), ...mt, ...mem] },
-  { name: 'Word typing above a table', type: 'docx-typing', weight: 2, metrics: [ms('medianKeyMs', 1), ms('p95KeyMs', 2), ...mem] },
-  { name: 'normal Word document from a server, typing', type: 'docx-server', weight: 2, metrics: [ms('medianKeyMs', 1), ms('p95KeyMs', 2), bytes('keptBytes', 1024, 1.1), ...mt, ...mem] },
-  { name: 'Word large table, typing and scrolling', type: 'docx-large-table', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ms('cellKeyMedianMs', 1), ms('cellKeyP95Ms', 2, 1.35), ms('headingKeyMedianMs', 1), ms('scrollMs', 25, 1.35), ms('saveMs', 12), ...mt, ...mem] },
-  { name: 'Word table with rows that go on over pages', type: 'docx-large-table', file: 'tall-rows-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ms('cellKeyMedianMs', 1), ms('cellKeyP95Ms', 2, 1.35), ms('headingKeyMedianMs', 1), ms('scrollMs', 25, 1.35), ms('saveMs', 12), ...mt, ...mem] },
-  { name: 'long Word document', type: 'docx', weight: 3, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 12), ...mt, ...mem] },
-  { name: 'Word manual with running heads and chapter page numbers', type: 'docx', file: 'running-heads.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 25), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 10), ...mt, ...mem] },
-  { name: '300-page Word document with a table of contents', type: 'docx', file: 'contents-document.docx', weight: 3, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 12), ...mt, ...mem] },
-  { name: 'long Word document, large paste', type: 'big-paste', weight: 2, metrics: [ms('pasteMs', 15), ...mt, ...mem] },
-  { name: 'normal Word document to PDF', type: 'docx-pdf', file: 'normal-document.docx', weight: 1, metrics: [ms('exportMs', 20), ...mt, ...mem] },
-  { name: 'repeat Word PDF export with missing fonts', type: 'docx-pdf-repeat', file: 'normal-document.docx', weight: 1, metrics: [ms('exportMs', 20), { key: 'fontCalls', unit: 'calls', ratio: 1, floor: 0, subtleRatio: 1, subtleFloor: 0 }, ...mt, ...mem] },
-  { name: 'edited Word document to PDF', type: 'docx-pdf', weight: 2, metrics: [ms('exportMs', 25), ...mt, ...mem] },
+  { name: 'normal Word document', type: 'docx', file: 'normal-document.docx', seconds: [10, 17], metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'normal Word document in Arial Narrow', type: 'docx', file: 'narrow-document.docx', seconds: [10, 21], metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'Word document in two columns', type: 'docx-columns', file: 'columns-document.docx', seconds: [11, 16], metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('firstColumnKeyMs', 1), ms('secondColumnKeyMs', 1), ms('keyP95Ms', 2, 1.35), ms('caretMoveMedianMs', 1), ...mt, ...mem] },
+  { name: 'Word document in columns of two widths', type: 'docx-columns', file: 'uneven-columns-document.docx', seconds: [12, 17], metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('firstColumnKeyMs', 1), ms('secondColumnKeyMs', 1), ms('keyP95Ms', 2, 1.35), ms('caretMoveMedianMs', 1), ...mt, ...mem] },
+  { name: 'long Word document in columns of two widths', type: 'docx-columns', file: 'long-uneven-columns-document.docx', seconds: [12, 20], metrics: [ms('fullLayoutMs', 30), ms('firstColumnKeyMs', 1), ms('secondColumnKeyMs', 1), ms('keyP95Ms', 2, 1.35), ...mt, ...mem] },
+  { name: 'Word document with floating tables, drop caps and line numbers', type: 'docx', file: 'designed-document.docx', seconds: [11, 17], metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'Word document with equations', type: 'docx', file: 'equations-document.docx', seconds: [12, 17], metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'Word document with text boxes', type: 'docx', file: 'text-boxes-document.docx', seconds: [9, 18], metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'Word newsletter with boxes placed on the page', type: 'docx-columns', file: 'newsletter-document.docx', seconds: [12, 19], metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('firstColumnKeyMs', 1), ms('secondColumnKeyMs', 1), ms('keyP95Ms', 2, 1.35), ms('caretMoveMedianMs', 1), ...mt, ...mem] },
+  { name: 'Word typing in text boxes with gradients and shadows', type: 'docx-drawings', file: 'drawings-document.docx', seconds: [18, 23], metrics: [ms('firstPaintMs', 18), { ...ms('boxKeyMs', 1), mainCannot: noBoxes }, { ...ms('boxKeyP95Ms', 2, 1.35), mainCannot: noBoxes }, ...mt, ...mem] },
+  { name: 'Word document with SmartArt', type: 'docx', file: 'smartart-document.docx', seconds: [10, 18], metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'Word document with a chart', type: 'docx', file: 'chart-document.docx', seconds: [9, 16], metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'Word table in a long report', type: 'docx-table', seconds: [9, 12], metrics: [ms('tabMs', 8), ms('enterMs', 8), ...mem] },
+  { name: 'Word document with comments', type: 'docx-comments', file: 'comments-document.docx', seconds: [38, 67], metrics: [ms('firstPaintMs', 18), ms('commentsReadyMs', 20), ...typing, ms('relocateMs', 15), ms('saveMs', 15), ...mt, ...mem] },
+  { name: 'annotated Word report with notes and marks', type: 'docx-annotated', file: 'annotated-report.docx', seconds: [13, 30], metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ms('caretMovesMs', 10), ms('caretMoveMedianMs', 1), ms('typingMedianMs', 1), ms('enterMedianMs', 2, 1.35), ms('noteMarkMedianMs', 8), ms('findMs', 10), ms('scrollMs', 25, 1.35), ...mt, ...mem] },
+  { name: 'Word tracked changes list, typing and caret moves', type: 'docx-revisions', file: 'tracked-report.docx', seconds: [15, 21], metrics: [ms('fullLayoutMs', 25), ms('caretMoveMedianMs', 1), ms('typingMedianMs', 1), ms('typingP95Ms', 2, 1.35), ms('trackedKeyMedianMs', 1), { key: 'revisionsCalls', unit: 'calls', ratio: 1, floor: 0, subtleRatio: 1, subtleFloor: 0 }, ...mt, ...mem] },
+  { name: 'long Word document with the tracked changes list', type: 'docx-revisions', file: 'large-document.docx', seconds: [12, 19], metrics: [ms('fullLayoutMs', 30), ms('caretMoveMedianMs', 1), ms('typingMedianMs', 1), ms('typingP95Ms', 2, 1.35), ms('trackedKeyMedianMs', 1), { key: 'revisionsCalls', unit: 'calls', ratio: 1, floor: 0, subtleRatio: 1, subtleFloor: 0 }, ...mt, ...mem] },
+  { name: 'Word paragraph formatting, one paragraph and all', type: 'docx-paragraphs', seconds: [12, 37], metrics: [ms('tenMovesMs', 2), ms('formatAllMs', 10), ms('undoAllMs', 10), ...mt, ...mem] },
+  { name: 'AI agent editing a shared Word document', type: 'docx-agent', file: 'normal-document.docx', seconds: [10, 12], metrics: [ms('receiveMs', 25), ms('receiveMedianMs', 1), ms('receiveP90Ms', 2, 1.35), ...mt, ...mem] },
+  { name: 'Word numbered contract, a clause put in at the top', type: 'docx-clauses', seconds: [9, 15], metrics: [ms('renumberMedianMs', 4), ...mt, ...mem] },
+  { name: 'guest typing in a shared Word document, 200 ms from the relay', type: 'docx-guest', file: 'normal-document.docx', seconds: [27, 27], metrics: [ms('arriveMs', 300), ms('keyMedianMs', 1), ...mt, ...mem] },
+  { name: 'Word typing above a table', type: 'docx-typing', seconds: [16, 16], metrics: [ms('medianKeyMs', 1), ms('p95KeyMs', 2), ...mem] },
+  { name: 'normal Word document from a server, typing', type: 'docx-server', seconds: [69, 77], metrics: [ms('medianKeyMs', 1), ms('p95KeyMs', 2), bytes('keptBytes', 1024, 1.1), ...mt, ...mem] },
+  { name: 'Word large table, typing and scrolling', type: 'docx-large-table', seconds: [12, 19], metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ms('cellKeyMedianMs', 1), ms('cellKeyP95Ms', 2, 1.35), ms('headingKeyMedianMs', 1), ms('scrollMs', 25, 1.35), ms('saveMs', 12), ...mt, ...mem] },
+  { name: 'Word table with rows that go on over pages', type: 'docx-large-table', file: 'tall-rows-document.docx', seconds: [12, 20], metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ms('cellKeyMedianMs', 1), ms('cellKeyP95Ms', 2, 1.35), ms('headingKeyMedianMs', 1), ms('scrollMs', 25, 1.35), ms('saveMs', 12), ...mt, ...mem] },
+  { name: 'long Word document', type: 'docx', seconds: [10, 18], metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 12), ...mt, ...mem] },
+  { name: 'Word manual with running heads and chapter page numbers', type: 'docx', file: 'running-heads.docx', seconds: [11, 23], metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 25), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 10), ...mt, ...mem] },
+  { name: '300-page Word document with a table of contents', type: 'docx', file: 'contents-document.docx', seconds: [11, 24], metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 12), ...mt, ...mem] },
+  { name: 'long Word document, large paste', type: 'big-paste', seconds: [9, 14], metrics: [ms('pasteMs', 15), ...mt, ...mem] },
+  { name: 'normal Word document to PDF', type: 'docx-pdf', file: 'normal-document.docx', seconds: [10, 14], metrics: [ms('exportMs', 20), ...mt, ...mem] },
+  { name: 'repeat Word PDF export with missing fonts', type: 'docx-pdf-repeat', file: 'normal-document.docx', seconds: [9, 14], metrics: [ms('exportMs', 20), { key: 'fontCalls', unit: 'calls', ratio: 1, floor: 0, subtleRatio: 1, subtleFloor: 0 }, ...mt, ...mem] },
+  { name: 'edited Word document to PDF', type: 'docx-pdf', seconds: [12, 18], metrics: [ms('exportMs', 25), ...mt, ...mem] },
 
   // Markdown: normal, equations, and long (open, live typing, preview, scroll, save, DOCX export)
-  { name: 'short note', type: 'markdown', file: 'normal-notes.md', weight: 2, metrics: [ms('firstPaintMs', 18), ms('medianKeyMs', 3, 1.35), ms('p99KeyMs', 8, 1.5), ms('medianPreviewMs', 14), ms('scrollMedianMs', 20, 1.35), ms('saveMs', 8), ms('exportMs', 15), ...mt, ...mem] },
-  { name: 'note with equations', type: 'markdown', file: 'equations-notes.md', weight: 2, metrics: [ms('firstPaintMs', 18), ms('mathPaintMs', 20), ms('medianKeyMs', 3, 1.35), ms('p99KeyMs', 8, 1.5), ms('medianPreviewMs', 14), ms('scrollMedianMs', 20, 1.35), ms('saveMs', 8), ms('exportMs', 15), ...mt, ...mem] },
-  { name: 'long note', type: 'markdown', weight: 3, metrics: [ms('firstPaintMs', 25), ms('medianKeyMs', 6, 1.35), ms('p99KeyMs', 12, 1.5), ms('medianPreviewMs', 14), ms('scrollMedianMs', 20, 1.35), ms('saveMs', 10), ms('exportMs', 20), ...mt, ...mem] },
-  { name: 'long note preview Find', type: 'markdown-find', file: 'large-notes.md', weight: 2, metrics: [ms('queryMs', 12), ms('navigationMs', 12), ...mt, ...mem] },
+  { name: 'short note', type: 'markdown', file: 'normal-notes.md', seconds: [16, 21], metrics: [ms('firstPaintMs', 18), ms('medianKeyMs', 3, 1.35), ms('p99KeyMs', 8, 1.5), ms('medianPreviewMs', 14), ms('scrollMedianMs', 20, 1.35), ms('saveMs', 8), ms('exportMs', 15), ...mt, ...mem] },
+  { name: 'note with equations', type: 'markdown', file: 'equations-notes.md', seconds: [16, 21], metrics: [ms('firstPaintMs', 18), ms('mathPaintMs', 20), ms('medianKeyMs', 3, 1.35), ms('p99KeyMs', 8, 1.5), ms('medianPreviewMs', 14), ms('scrollMedianMs', 20, 1.35), ms('saveMs', 8), ms('exportMs', 15), ...mt, ...mem] },
+  { name: 'long note', type: 'markdown', seconds: [21, 30], metrics: [ms('firstPaintMs', 25), ms('medianKeyMs', 6, 1.35), ms('p99KeyMs', 12, 1.5), ms('medianPreviewMs', 14), ms('scrollMedianMs', 20, 1.35), ms('saveMs', 10), ms('exportMs', 20), ...mt, ...mem] },
+  { name: 'long note preview Find', type: 'markdown-find', file: 'large-notes.md', seconds: [12, 14], metrics: [ms('queryMs', 12), ms('navigationMs', 12), ...mt, ...mem] },
 
   // Spreadsheets: normal, large, formula cascades, PDF and CSV exports, and Copy as Markdown
-  { name: 'normal workbook', type: 'xlsx', file: 'normal-sheet.xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ...typing, ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'formatting inside cells', type: 'xlsx', file: 'footnoted-sheet.xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ...typing, ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'large sheet', type: 'xlsx', weight: 3, metrics: [ms('firstPaintMs', 20), ...typing, ms('scrollMs', 20, 1.35), ms('saveMs', 15), ...mt, ...mem] },
-  { name: 'Excel-saved workbook', type: 'excel-xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ...typing, ms('editPaintMs', 2), ms('scrollPaintMs', 10, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'frozen header row and column', type: 'excel-xlsx', file: 'frozen-sheet.xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ...typing, ms('editPaintMs', 2), ms('scrollPaintMs', 10, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'accounting formats and dotted labels', type: 'excel-xlsx', file: 'accounting-sheet.xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ...typing, ms('editPaintMs', 2), ms('scrollPaintMs', 10, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'text boxes, check boxes and merged cells', type: 'excel-xlsx', file: 'shapes-sheet.xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ...typing, ms('editPaintMs', 2), ms('scrollPaintMs', 10, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'filtered workbook', type: 'xlsx', file: 'filtered-sheet.xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ...typing, ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: "others' rows in a shared, filtered workbook", type: 'xlsx-receive', weight: 2, metrics: [ms('rowMedianMs', 4), ms('shownRowsMs', 20), ...mt, ...mem] },
-  { name: 'undo and redo a 20,000-row paste', type: 'xlsx-undo', weight: 2, metrics: [ms('pasteMs', 8), ms('undoMs', 5), ms('redoMs', 5), ...mt, ...mem] },
-  { name: 'sort, filter, copy and paste a 5,000-row list', type: 'xlsx-list', weight: 2, metrics: [ms('sortMs', 10), ms('filterMs', 4), ms('selectMs', 2), ms('copyMs', 10), ms('pasteMs', 10), ms('columnFormatMs', 5), ...mt, ...mem] },
-  { name: 'type beside charts of a 5,000-row list', type: 'xlsx-charts', weight: 2, metrics: [ms('editMs', 3), ms('filteredEditMs', 3), ...mt, ...mem] },
-  { name: 'type beside the slicers of a 5,000-row table', type: 'xlsx-slicers', weight: 2, metrics: [{ ...ms('editMs', 3), mainCannot: noSlicers }, { ...ms('filterMs', 6), mainCannot: noSlicers }, ...mt, ...mem] },
-  { name: 'look up and skip shared formulas during replacement', type: 'xlsx-groups', weight: 3, metrics: [ms('lookupMs', 4), ms('replaceMs', 5), ...mt, ...mem] },
-  { name: '50,000 shared formulas', type: 'shared-xlsx', weight: 3, metrics: [ms('firstPaintMs', 20), ms('editMedianMs', 3), ...mt, ...mem] },
-  { name: 'structured table formulas', type: 'structured-xlsx', weight: 2, metrics: [ms('firstPaintMs', 20), ms('editMedianMs', 1), ...mt, ...mem] },
-  { name: 'sales summary', type: 'sales-xlsx', weight: 2, metrics: [ms('firstPaintMs', 20), ms('editMedianMs', 3), ...mt, ...mem] },
-  { name: 'large sheet resize, merge and sheet tabs', type: 'xlsx-layout', weight: 2, metrics: [ms('resizeMedianMs', 2), ms('mergeMedianMs', 2), ms('sheetTabMedianMs', 2), ms('recoveryTakeMs', 5), bytes('recoveryBytes', 1024), ...mt, ...mem] },
-  { name: 'sparse sheet, conditional formatting and bulk styles', type: 'xlsx-sparse-cf-styles', weight: 2, metrics: [ms('firstPaintMs', 20), ms('sparseResizeMedianMs', 2), ms('cfEditPaintMedianMs', 2), ms('bulkStyleMs', 10), ms('saveMs', 12), ...mt, ...mem] },
-  { name: 'formula workbook', type: 'formula-xlsx', weight: 3, metrics: [ms('firstPaintMs', 20), ms('switchMedianMs', 2), ms('localEditMedianMs', 2), ms('localEditP90Ms', 4, 1.35), ms('globalEditMedianMs', 6), ms('globalEditMaxMs', 12, 1.35), ms('saveMs', 12), ...mt, ...mem] },
-  { name: 'model workbook', type: 'model-xlsx', weight: 2, metrics: [ms('firstPaintMs', 20), ms('unrelatedEditMedianMs', 2), ms('inputEditMedianMs', 6), ms('dataEditMedianMs', 6), ms('saveMs', 12), ...mt, ...mem] },
-  { name: 'formula-heavy workbook, opened and closed', type: 'xlsx-close', weight: 2, metrics: [ms('firstPaintMs', 20), ...(linux ? [{ key: 'closedMb', unit: 'MB', ratio: 1.12, floor: 30, subtleRatio: 1.06, subtleFloor: 20 }] : []), ...mt, ...mem] },
-  { name: 'edited workbook to PDF', type: 'xlsx-pdf', weight: 2, metrics: [ms('exportMs', 20), ...mt, ...mem] },
-  { name: 'resized rows to PDF', type: 'xlsx-pdf-heights', weight: 2, metrics: [ms('exportMs', 20), bytes('outputBytes', 4096), ...mt, ...mem] },
-  { name: '2,000-row workbook to PDF', type: 'xlsx-pdf', file: 'print-sheet.xlsx', weight: 3, metrics: [ms('exportMs', 30), ...mt, ...mem] },
-  { name: '2,000-row workbook with accents to PDF', type: 'xlsx-pdf', file: 'print-accents-sheet.xlsx', weight: 3, metrics: [ms('exportMs', 30), ...mt, ...mem] },
-  { name: 'bank export CSV', type: 'xlsx', file: 'bank-export.csv', weight: 2, metrics: [ms('firstPaintMs', 18), ...typing, ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'Japanese CSV', type: 'xlsx', file: 'japanese-export.csv', weight: 1, metrics: [ms('firstPaintMs', 18), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'large CSV', type: 'xlsx', file: 'large-export.csv', weight: 3, metrics: [ms('firstPaintMs', 25), ...typing, ms('scrollMs', 20, 1.35), ms('saveMs', 15), ...mt, ...mem] },
-  { name: 'edited workbook copied as Markdown', type: 'xlsx-markdown', weight: 1, metrics: [ms('copyMs', 12), ...mt, ...mem] },
-  { name: 'large edited workbook copied as Markdown', type: 'xlsx-markdown', file: 'large-sheet.xlsx', weight: 2, metrics: [ms('copyMs', 20), ...mt, ...mem] },
-  { name: 'cached formulas to CSV', type: 'formula-csv', weight: 2, metrics: [ms('csvMs', 20), ...mt, ...mem] },
-  { name: 'edited workbook to CSV', type: 'xlsx-csv', weight: 1, metrics: [ms('csvMs', 12), ...mt, ...mem] },
-  { name: 'large edited workbook to CSV', type: 'xlsx-csv', file: 'large-sheet.xlsx', weight: 2, metrics: [ms('csvMs', 20), ...mt, ...mem] },
-  { name: 'huge edited workbook to CSV', type: 'xlsx-csv', file: 'huge-sheet.xlsx', weight: 3, metrics: [ms('csvMs', 20), ...mt, ...mem] },
+  { name: 'normal workbook', type: 'xlsx', file: 'normal-sheet.xlsx', seconds: [9, 10], metrics: [ms('firstPaintMs', 18), ...typing, ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'formatting inside cells', type: 'xlsx', file: 'footnoted-sheet.xlsx', seconds: [11, 12], metrics: [ms('firstPaintMs', 18), ...typing, ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'large sheet', type: 'xlsx', seconds: [12, 14], metrics: [ms('firstPaintMs', 20), ...typing, ms('scrollMs', 20, 1.35), ms('saveMs', 15), ...mt, ...mem] },
+  { name: 'Excel-saved workbook', type: 'excel-xlsx', seconds: [13, 15], metrics: [ms('firstPaintMs', 18), ...typing, ms('editPaintMs', 2), ms('scrollPaintMs', 10, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'frozen header row and column', type: 'excel-xlsx', file: 'frozen-sheet.xlsx', seconds: [12, 16], metrics: [ms('firstPaintMs', 18), ...typing, ms('editPaintMs', 2), ms('scrollPaintMs', 10, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'accounting formats and dotted labels', type: 'excel-xlsx', file: 'accounting-sheet.xlsx', seconds: [13, 17], metrics: [ms('firstPaintMs', 18), ...typing, ms('editPaintMs', 2), ms('scrollPaintMs', 10, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'text boxes, check boxes and merged cells', type: 'excel-xlsx', file: 'shapes-sheet.xlsx', seconds: [14, 16], metrics: [ms('firstPaintMs', 18), ...typing, ms('editPaintMs', 2), ms('scrollPaintMs', 10, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'filtered workbook', type: 'xlsx', file: 'filtered-sheet.xlsx', seconds: [10, 11], metrics: [ms('firstPaintMs', 18), ...typing, ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: "others' rows in a shared, filtered workbook", type: 'xlsx-receive', seconds: [20, 18], metrics: [ms('rowMedianMs', 4), ms('shownRowsMs', 20), ...mt, ...mem] },
+  { name: 'undo and redo a 20,000-row paste', type: 'xlsx-undo', seconds: [8, 10], metrics: [ms('pasteMs', 8), ms('undoMs', 5), ms('redoMs', 5), ...mt, ...mem] },
+  { name: 'sort, filter, copy and paste a 5,000-row list', type: 'xlsx-list', seconds: [14, 12], metrics: [ms('sortMs', 10), ms('filterMs', 4), ms('selectMs', 2), ms('copyMs', 10), ms('pasteMs', 10), ms('columnFormatMs', 5), ...mt, ...mem] },
+  { name: 'type beside charts of a 5,000-row list', type: 'xlsx-charts', seconds: [25, 21], metrics: [ms('editMs', 3), ms('filteredEditMs', 3), ...mt, ...mem] },
+  { name: 'type beside the slicers of a 5,000-row table', type: 'xlsx-slicers', seconds: [19, 18], metrics: [{ ...ms('editMs', 3), mainCannot: noSlicers }, { ...ms('filterMs', 6), mainCannot: noSlicers }, ...mt, ...mem] },
+  { name: 'look up and skip shared formulas during replacement', type: 'xlsx-groups', seconds: [11, 10], metrics: [ms('lookupMs', 4), ms('replaceMs', 5), ...mt, ...mem] },
+  { name: '50,000 shared formulas', type: 'shared-xlsx', seconds: [9, 9], metrics: [ms('firstPaintMs', 20), ms('editMedianMs', 3), ...mt, ...mem] },
+  { name: 'structured table formulas', type: 'structured-xlsx', seconds: [8, 8], metrics: [ms('firstPaintMs', 20), ms('editMedianMs', 1), ...mt, ...mem] },
+  { name: 'sales summary', type: 'sales-xlsx', seconds: [8, 8], metrics: [ms('firstPaintMs', 20), ms('editMedianMs', 3), ...mt, ...mem] },
+  { name: 'large sheet resize, merge and sheet tabs', type: 'xlsx-layout', seconds: [10, 12], metrics: [ms('resizeMedianMs', 2), ms('mergeMedianMs', 2), ms('sheetTabMedianMs', 2), ms('recoveryTakeMs', 5), bytes('recoveryBytes', 1024), ...mt, ...mem] },
+  { name: 'sparse sheet, conditional formatting and bulk styles', type: 'xlsx-sparse-cf-styles', seconds: [10, 12], metrics: [ms('firstPaintMs', 20), ms('sparseResizeMedianMs', 2), ms('cfEditPaintMedianMs', 2), ms('bulkStyleMs', 10), ms('saveMs', 12), ...mt, ...mem] },
+  { name: 'formula workbook', type: 'formula-xlsx', seconds: [13, 13], metrics: [ms('firstPaintMs', 20), ms('switchMedianMs', 2), ms('localEditMedianMs', 2), ms('localEditP90Ms', 4, 1.35), ms('globalEditMedianMs', 6), ms('globalEditMaxMs', 12, 1.35), ms('saveMs', 12), ...mt, ...mem] },
+  { name: 'model workbook', type: 'model-xlsx', seconds: [10, 11], metrics: [ms('firstPaintMs', 20), ms('unrelatedEditMedianMs', 2), ms('inputEditMedianMs', 6), ms('dataEditMedianMs', 6), ms('saveMs', 12), ...mt, ...mem] },
+  { name: 'formula-heavy workbook, opened and closed', type: 'xlsx-close', seconds: [34, 34], metrics: [ms('firstPaintMs', 20), ...(linux ? [{ key: 'closedMb', unit: 'MB', ratio: 1.12, floor: 30, subtleRatio: 1.06, subtleFloor: 20 }] : []), ...mt, ...mem] },
+  { name: 'edited workbook to PDF', type: 'xlsx-pdf', seconds: [10, 11], metrics: [ms('exportMs', 20), ...mt, ...mem] },
+  { name: 'resized rows to PDF', type: 'xlsx-pdf-heights', seconds: [11, 11], metrics: [ms('exportMs', 20), bytes('outputBytes', 4096), ...mt, ...mem] },
+  { name: '2,000-row workbook to PDF', type: 'xlsx-pdf', file: 'print-sheet.xlsx', seconds: [13, 14], metrics: [ms('exportMs', 30), ...mt, ...mem] },
+  { name: '2,000-row workbook with accents to PDF', type: 'xlsx-pdf', file: 'print-accents-sheet.xlsx', seconds: [16, 16], metrics: [ms('exportMs', 30), ...mt, ...mem] },
+  { name: 'bank export CSV', type: 'xlsx', file: 'bank-export.csv', seconds: [9, 11], metrics: [ms('firstPaintMs', 18), ...typing, ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'Japanese CSV', type: 'xlsx', file: 'japanese-export.csv', seconds: [10, 11], metrics: [ms('firstPaintMs', 18), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'large CSV', type: 'xlsx', file: 'large-export.csv', seconds: [12, 16], metrics: [ms('firstPaintMs', 25), ...typing, ms('scrollMs', 20, 1.35), ms('saveMs', 15), ...mt, ...mem] },
+  { name: 'edited workbook copied as Markdown', type: 'xlsx-markdown', seconds: [8, 8], metrics: [ms('copyMs', 12), ...mt, ...mem] },
+  { name: 'large edited workbook copied as Markdown', type: 'xlsx-markdown', file: 'large-sheet.xlsx', seconds: [8, 9], metrics: [ms('copyMs', 20), ...mt, ...mem] },
+  { name: 'cached formulas to CSV', type: 'formula-csv', seconds: [7, 6], metrics: [ms('csvMs', 20), ...mt, ...mem] },
+  { name: 'edited workbook to CSV', type: 'xlsx-csv', seconds: [8, 9], metrics: [ms('csvMs', 12), ...mt, ...mem] },
+  { name: 'large edited workbook to CSV', type: 'xlsx-csv', file: 'large-sheet.xlsx', seconds: [9, 9], metrics: [ms('csvMs', 20), ...mt, ...mem] },
+  { name: 'huge edited workbook to CSV', type: 'xlsx-csv', file: 'huge-sheet.xlsx', seconds: [10, 11], metrics: [ms('csvMs', 20), ...mt, ...mem] },
 
   // Slides: normal, large, and filmstrip jumps
-  { name: 'normal deck', type: 'pptx', file: 'normal-deck.pptx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('switchMedianMs', 1), ms('switchP90Ms', 2, 1.35), ms('editMedianMs', 1), ms('reorderMedianMs', 2), ms('filmstripScrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'old .ppt deck', type: 'ppt', weight: 1, metrics: [ms('firstPaintMs', 20), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'deck of photos, and typing in a text box that grows', type: 'pptx-photos', weight: 2, metrics: [ms('firstPaintMs', 18), ms('picturesMs', 100), ms('medianKeyMs', 1), ms('p95KeyMs', 2, 1.35), ...mt, ...mem] },
-  { name: 'going through a deck of photos, and its slideshow', type: 'pptx-photo-tour', weight: 3, metrics: [ms('editorPhotoMs', 20, 1.35), ms('showPhotoMs', 20, 1.35), ...mem] },
-  { name: 'open normal deck to PDF', type: 'pptx-pdf', file: 'normal-deck.pptx', weight: 1, metrics: [ms('exportMs', 20), ...mt, ...mem] },
-  { name: 'normal deck with gradients and shadows', type: 'pptx', file: 'styled-deck.pptx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('switchMedianMs', 1), ms('switchP90Ms', 2, 1.35), ms('editMedianMs', 1), ms('reorderMedianMs', 2), ms('filmstripScrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'open deck with gradients and shadows to PDF', type: 'pptx-pdf', file: 'styled-deck.pptx', weight: 1, metrics: [ms('exportMs', 20), ...mt, ...mem] },
-  { name: 'open deck with charts, SmartArt and pictures to PDF', type: 'pptx-pdf', file: 'mixed-deck.pptx', weight: 3, metrics: [ms('exportMs', 30), ...mt, ...mem] },
-  { name: 'replace text in 1,000 slide frames', type: 'pptx-replace', weight: 2, metrics: [ms('replaceMs', 5), ms('undoMs', 5), ...mt, ...mem] },
-  { name: 'large deck', type: 'pptx', weight: 3, metrics: [ms('firstPaintMs', 20), ms('switchMedianMs', 1), ms('switchP90Ms', 2, 1.35), ms('editMedianMs', 1), ms('reorderMedianMs', 2), ms('filmstripScrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
-  { name: 'edit text beside charts and SmartArt', type: 'pptx-charts', weight: 2, metrics: [ms('editMedianMs', 0.5, 1.25), ms('editP90Ms', 1, 1.35), ...mt, ...mem] },
-  { name: 'jump to first and last slides', type: 'pptx-navigation', weight: 2, metrics: [ms('jumpMedianMs', 6), ...mem] },
-  { name: 'play the slideshow', type: 'pptx-present', file: 'normal-deck.pptx', weight: 2, metrics: [ms('presentMs', 6), ms('turnMedianMs', 4), ...mem] },
-  { name: 'slide history', type: 'pptx-history', weight: 2, metrics: [ms('slideStateMs', 1), ms('restoreSlideMs', 1), ...mem] },
+  { name: 'normal deck', type: 'pptx', file: 'normal-deck.pptx', seconds: [11, 17], metrics: [ms('firstPaintMs', 18), ms('switchMedianMs', 1), ms('switchP90Ms', 2, 1.35), ms('editMedianMs', 1), ms('reorderMedianMs', 2), ms('filmstripScrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'old .ppt deck', type: 'ppt', seconds: [9, 12], metrics: [ms('firstPaintMs', 20), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'deck of photos, and typing in a text box that grows', type: 'pptx-photos', seconds: [14, 19], metrics: [ms('firstPaintMs', 18), ms('picturesMs', 100), ms('medianKeyMs', 1), ms('p95KeyMs', 2, 1.35), ...mt, ...mem] },
+  { name: 'going through a deck of photos, and its slideshow', type: 'pptx-photo-tour', seconds: [46, 48], metrics: [ms('editorPhotoMs', 20, 1.35), ms('showPhotoMs', 20, 1.35), ...mem] },
+  { name: 'open normal deck to PDF', type: 'pptx-pdf', file: 'normal-deck.pptx', seconds: [10, 12], metrics: [ms('exportMs', 20), ...mt, ...mem] },
+  { name: 'normal deck with gradients and shadows', type: 'pptx', file: 'styled-deck.pptx', seconds: [13, 20], metrics: [ms('firstPaintMs', 18), ms('switchMedianMs', 1), ms('switchP90Ms', 2, 1.35), ms('editMedianMs', 1), ms('reorderMedianMs', 2), ms('filmstripScrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'open deck with gradients and shadows to PDF', type: 'pptx-pdf', file: 'styled-deck.pptx', seconds: [10, 15], metrics: [ms('exportMs', 20), ...mt, ...mem] },
+  { name: 'open deck with charts, SmartArt and pictures to PDF', type: 'pptx-pdf', file: 'mixed-deck.pptx', seconds: [11, 15], metrics: [ms('exportMs', 30), ...mt, ...mem] },
+  { name: 'replace text in 1,000 slide frames', type: 'pptx-replace', seconds: [12, 21], metrics: [ms('replaceMs', 5), ms('undoMs', 5), ...mt, ...mem] },
+  { name: 'large deck', type: 'pptx', seconds: [16, 23], metrics: [ms('firstPaintMs', 20), ms('switchMedianMs', 1), ms('switchP90Ms', 2, 1.35), ms('editMedianMs', 1), ms('reorderMedianMs', 2), ms('filmstripScrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'edit text beside charts and SmartArt', type: 'pptx-charts', seconds: [16, 58], metrics: [ms('editMedianMs', 0.5, 1.25), ms('editP90Ms', 1, 1.35), ...mt, ...mem] },
+  { name: 'jump to first and last slides', type: 'pptx-navigation', seconds: [11, 26], metrics: [ms('jumpMedianMs', 6), ...mem] },
+  { name: 'play the slideshow', type: 'pptx-present', file: 'normal-deck.pptx', seconds: [20, 34], metrics: [ms('presentMs', 6), ms('turnMedianMs', 4), ...mem] },
+  { name: 'slide history', type: 'pptx-history', seconds: [12, 10], metrics: [ms('slideStateMs', 1), ms('restoreSlideMs', 1), ...mem] },
 
   // PDF viewer: open, search, scroll, copy, select, zoom, highlight/save/flatten, photo cache
   // In WebKit a search races the text the viewer reads in the background, so its time varies up
   // to 5 times between runs of one build.
-  { name: 'long PDF', type: 'pdf', weight: 3, metrics: [ms('firstPaintMs', 25), ms('textReadyMs', 40), ...(webkit ? [] : [ms('searchMs', 30), ms('repeatSearchMs', 15)]), { key: 'thumbnailsFirst', unit: 'calls', ratio: 1, floor: 1, subtleRatio: 1, subtleFloor: 1 }, ms('scrollMidMs', 30, 1.35), ms('scrollEndMs', 30, 1.35), ...mt, ...mem] },
-  { name: 'long PDF, copying all text', type: 'pdf-copy', weight: 2, metrics: [ms('copyMs', 30), ...mem] },
-  { name: 'normal PDF, selecting text', type: 'pdf-select', file: 'normal-paper.pdf', weight: 2, metrics: [ms('firstPaintMs', 20), ms('textMs', 20), ms('scrollMs', 25, 1.35), ms('selectMs', 30), ...mt, ...mem] },
-  { name: 'normal tagged PDF with notes and attached files', type: 'pdf-reviewed', file: 'reviewed-paper.pdf', weight: 2, metrics: [ms('firstPaintMs', 20), ms('checkedMs', 25), ms('pickMs', 20), ...mt, ...mem] },
-  { name: 'normal PDF with comments, delete one, undo and save', type: 'pdf-comment', file: 'reviewed-paper.pdf', weight: 2, metrics: [ms('deleteMs', 20), ms('undoMs', 20), ms('saveMs', 15), bytes('outputBytes', 4096), ...mt, ...mem] },
-  { name: 'normal PDF with layers, duplicate a page, save and flatten', type: 'pdf-layers', file: 'layered-paper.pdf', weight: 2, metrics: [ms('firstPaintMs', 20), ms('duplicateMs', 20), ms('saveMs', 15), ms('flattenMs', 15), bytes('outputBytes', 4096), ...mt, ...mem] },
-  { name: 'normal PDF, zoom to sharp text', type: 'pdf-zoom', file: 'normal-paper.pdf', weight: 2, metrics: [ms('zoomMs', 25), ...mem] },
-  { name: 'long PDF, zoom to sharp text', type: 'pdf-zoom', file: 'large-document.pdf', weight: 2, metrics: [ms('zoomMs', 25), ...mem] },
-  { name: 'normal PDF, highlight, save and flatten', type: 'pdf-edit', file: 'normal-paper.pdf', weight: 3, metrics: [ms('firstPaintMs', 20), ...(webkit ? [] : [ms('searchMs', 25), ms('repeatSearchMs', 15)]), ms('editMs', 20), ms('saveMs', 15), ms('exportMs', 18), ...mt, ...mem] },
-  { name: 'long PDF, highlight, save and flatten', type: 'pdf-edit', file: 'large-document.pdf', weight: 3, metrics: [ms('firstPaintMs', 25), ...(webkit ? [] : [ms('searchMs', 30), ms('repeatSearchMs', 15)]), ms('editMs', 20), ms('saveMs', 15), ms('exportMs', 25), ...mt, ...mem] },
-  { name: 'PDF form, fill 39 fields and save', type: 'pdf-fill', weight: 2, metrics: [ms('firstPaintMs', 20), ms('fillMs', 60), ms('saveMs', 15), bytes('outputBytes', 4096), ...mt, ...mem] },
-  { name: 'normal PDF, initial every page and save', type: 'pdf-sign', file: 'normal-paper.pdf', weight: 2, metrics: [ms('saveMs', 15), bytes('outputBytes', 4096), ...mt, ...mem] },
-  { name: 'PDF with fonts it doesn’t include', type: 'pdf-fonts', weight: 1, metrics: [ms('firstPaintMs', 20), ...mt, ...mem] },
-  { name: 'PDF form with object streams, fill, delete a page and save', type: 'pdf-form-save', file: 'form-objects.pdf', weight: 2, metrics: [ms('saveMs', 15), bytes('outputBytes', 4096), ...mt, ...mem] },
-  { name: 'dense PDF grid, selectable text', type: 'pdf-grid', weight: 1, metrics: [ms('textMs', 25), ...mem] },
-  { name: 'JPEG album thumbnails', type: 'pdf-jpeg', weight: 1, metrics: [ms('thumbnailsMs', 25), ...mem] },
-  { name: 'photo-heavy PDF scrolling', type: 'photo-pdf', weight: 3, metrics: [ms('firstPaintMs', 25), ms('scrollMedianMs', 25, 1.35), ms('scrollMaxMs', 35, 1.35), ...mt, ...mem] },
-  { name: 'PDF form, filled count, next empty and recount', type: 'pdf-form', weight: 2, metrics: [ms('firstPaintMs', 25), ms('formReadyMs', 30), { key: 'formRequests', unit: 'calls', ratio: 1, floor: 0, subtleRatio: 1, subtleFloor: 0 }, ms('nextEmptyMs', 20), ms('recountMs', 15), ...mt, ...mem] },
-  { name: 'normal PDF crash recovery', type: 'pdf-recovery', file: 'normal-paper.pdf', weight: 2, metrics: [ms('recoveryWorkMs', 10), bytes('recoveryBytes', 1024), ...mt, ...mem] },
-  { name: 'photo-heavy PDF crash recovery', type: 'pdf-recovery', file: 'photo-document.pdf', weight: 3, metrics: [ms('recoveryWorkMs', 15), bytes('recoveryBytes', 4096), ...mt, ...mem] },
+  { name: 'long PDF', type: 'pdf', seconds: [24, 34], metrics: [ms('firstPaintMs', 25), ms('textReadyMs', 40), ...(webkit ? [] : [ms('searchMs', 30), ms('repeatSearchMs', 15)]), { key: 'thumbnailsFirst', unit: 'calls', ratio: 1, floor: 1, subtleRatio: 1, subtleFloor: 1 }, ms('scrollMidMs', 30, 1.35), ms('scrollEndMs', 30, 1.35), ...mt, ...mem] },
+  { name: 'long PDF, copying all text', type: 'pdf-copy', seconds: [13, 15], metrics: [ms('copyMs', 30), ...mem] },
+  { name: 'normal PDF, selecting text', type: 'pdf-select', file: 'normal-paper.pdf', seconds: [16, 23], metrics: [ms('firstPaintMs', 20), ms('textMs', 20), ms('scrollMs', 25, 1.35), ms('selectMs', 30), ...mt, ...mem] },
+  { name: 'normal tagged PDF with notes and attached files', type: 'pdf-reviewed', file: 'reviewed-paper.pdf', seconds: [14, 16], metrics: [ms('firstPaintMs', 20), ms('checkedMs', 25), ms('pickMs', 20), ...mt, ...mem] },
+  { name: 'normal PDF with comments, delete one, undo and save', type: 'pdf-comment', file: 'reviewed-paper.pdf', seconds: [32, 56], metrics: [ms('deleteMs', 20), ms('undoMs', 20), ms('saveMs', 15), bytes('outputBytes', 4096), ...mt, ...mem] },
+  { name: 'normal PDF with layers, duplicate a page, save and flatten', type: 'pdf-layers', file: 'layered-paper.pdf', seconds: [27, 48], metrics: [ms('firstPaintMs', 20), ms('duplicateMs', 20), ms('saveMs', 15), ms('flattenMs', 15), bytes('outputBytes', 4096), ...mt, ...mem] },
+  { name: 'normal PDF, zoom to sharp text', type: 'pdf-zoom', file: 'normal-paper.pdf', seconds: [18, 14], metrics: [ms('zoomMs', 25), ...mem] },
+  { name: 'long PDF, zoom to sharp text', type: 'pdf-zoom', file: 'large-document.pdf', seconds: [13, 15], metrics: [ms('zoomMs', 25), ...mem] },
+  { name: 'normal PDF, highlight, save and flatten', type: 'pdf-edit', file: 'normal-paper.pdf', seconds: [20, 21], metrics: [ms('firstPaintMs', 20), ...(webkit ? [] : [ms('searchMs', 25), ms('repeatSearchMs', 15)]), ms('editMs', 20), ms('saveMs', 15), ms('exportMs', 18), ...mt, ...mem] },
+  { name: 'long PDF, highlight, save and flatten', type: 'pdf-edit', file: 'large-document.pdf', seconds: [25, 25], metrics: [ms('firstPaintMs', 25), ...(webkit ? [] : [ms('searchMs', 30), ms('repeatSearchMs', 15)]), ms('editMs', 20), ms('saveMs', 15), ms('exportMs', 25), ...mt, ...mem] },
+  { name: 'PDF form, fill 39 fields and save', type: 'pdf-fill', seconds: [16, 34], metrics: [ms('firstPaintMs', 20), ms('fillMs', 60), ms('saveMs', 15), bytes('outputBytes', 4096), ...mt, ...mem] },
+  { name: 'normal PDF, initial every page and save', type: 'pdf-sign', file: 'normal-paper.pdf', seconds: [28, 99], metrics: [ms('saveMs', 15), bytes('outputBytes', 4096), ...mt, ...mem] },
+  { name: 'PDF with fonts it doesn’t include', type: 'pdf-fonts', seconds: [8, 12], metrics: [ms('firstPaintMs', 20), ...mt, ...mem] },
+  { name: 'PDF form with object streams, fill, delete a page and save', type: 'pdf-form-save', file: 'form-objects.pdf', seconds: [14, 24], metrics: [ms('saveMs', 15), bytes('outputBytes', 4096), ...mt, ...mem] },
+  { name: 'dense PDF grid, selectable text', type: 'pdf-grid', seconds: [8, 11], metrics: [ms('textMs', 25), ...mem] },
+  { name: 'JPEG album thumbnails', type: 'pdf-jpeg', seconds: [8, 9], metrics: [ms('thumbnailsMs', 25), ...mem] },
+  { name: 'photo-heavy PDF scrolling', type: 'photo-pdf', seconds: [26, 46], metrics: [ms('firstPaintMs', 25), ms('scrollMedianMs', 25, 1.35), ms('scrollMaxMs', 35, 1.35), ...mt, ...mem] },
+  { name: 'PDF form, filled count, next empty and recount', type: 'pdf-form', seconds: [32, 40], metrics: [ms('firstPaintMs', 25), ms('formReadyMs', 30), { key: 'formRequests', unit: 'calls', ratio: 1, floor: 0, subtleRatio: 1, subtleFloor: 0 }, ms('nextEmptyMs', 20), ms('recountMs', 15), ...mt, ...mem] },
+  { name: 'normal PDF crash recovery', type: 'pdf-recovery', file: 'normal-paper.pdf', seconds: [34, 40], metrics: [ms('recoveryWorkMs', 10), bytes('recoveryBytes', 1024), ...mt, ...mem] },
+  { name: 'photo-heavy PDF crash recovery', type: 'pdf-recovery', file: 'photo-document.pdf', seconds: [34, 45], metrics: [ms('recoveryWorkMs', 15), bytes('recoveryBytes', 4096), ...mt, ...mem] },
 
   // Cross-format exports, conversions, media decoding, image gallery, and multi-tab close cleanup
-  { name: 'CJK document and searchable TIFF to PDF', type: 'pdf-text', weight: 2, metrics: [ms('cjkMs', 25), ms('scanMs', 25), ...mt, ...mem] },
-  { name: 'PDF export', type: 'pdf-export', weight: 3, metrics: [ms('wordNormal.ms', 20), ms('wordRepeat.ms', 12), ms('wordImageHeavy.ms', 30), ms('slidesNormal.ms', 20), ms('slidesLarge.ms', 30), ms('imagesBatch12.ms', 20), ...mt, ...mem] },
-  { name: '2,000 OCR blocks to Word', type: 'ocr-docx', weight: 1, metrics: [ms('convertMs', 20), ...mt, ...mem] },
-  { name: 'dense PDF to Word', type: 'pdf-docx', weight: 3, metrics: [ms('convertMs', 40), ...mt, ...mem] },
-  { name: 'conversion', type: 'convert', weight: 3, metrics: [ms('docxToMd.ms', 20), ms('xlsxToMd.ms', 20), ms('mdToDocx.ms', 20), ms('pdfToDocx.ms', 30), ...mt, ...mem] },
+  { name: 'CJK document and searchable TIFF to PDF', type: 'pdf-text', seconds: [14, 10], metrics: [ms('cjkMs', 25), ms('scanMs', 25), ...mt, ...mem] },
+  { name: 'PDF export', type: 'pdf-export', seconds: [13, 13], metrics: [ms('wordNormal.ms', 20), ms('wordRepeat.ms', 12), ms('wordImageHeavy.ms', 30), ms('slidesNormal.ms', 20), ms('slidesLarge.ms', 30), ms('imagesBatch12.ms', 20), ...mt, ...mem] },
+  { name: '2,000 OCR blocks to Word', type: 'ocr-docx', seconds: [7, 6], metrics: [ms('convertMs', 20), ...mt, ...mem] },
+  { name: 'dense PDF to Word', type: 'pdf-docx', seconds: [17, 14], metrics: [ms('convertMs', 40), ...mt, ...mem] },
+  { name: 'conversion', type: 'convert', seconds: [10, 10], metrics: [ms('docxToMd.ms', 20), ms('xlsxToMd.ms', 20), ms('mdToDocx.ms', 20), ms('pdfToDocx.ms', 30), ...mt, ...mem] },
   ...[['1-bit', 'bilevel.tif'], ['8-bit grayscale', 'gray.tif'], ['RGB', 'rgb.tif']].map(([format, file]) => ({
-    name: `Paste ${format} TIFF into Word`, type: 'tiff-png', file, weight: 1,
+    name: `Paste ${format} TIFF into Word`, type: 'tiff-png', file, seconds: [10, 12],
     metrics: [ms('ms', 12), bytes('outputBytes', 1024), ...mt, ...mem],
   })),
-  { name: 'TIFF and metafile pictures', type: 'media-pictures', weight: 3, metrics: [ms('docxPicturesMs', 25), ms('pptxPicturesMs', 25), ...mt, ...mem] },
-  { name: 'image set gallery', type: 'image-set', weight: 3, metrics: [ms('firstPaintMs', 20), ms('allThumbsMs', 30), ms('switchMedianMs', 15, 1.35), ms('closeMs', 20), ...mt, ...mem] },
-  { name: 'multi-tab switch and close memory', type: 'tab-lifecycle', weight: 3, metrics: [ms('openAllMs', 35), ms('switchMedianMs', 15, 1.35), ms('closeAllMs', 25), ...mt, ...mem] },
+  { name: 'TIFF and metafile pictures', type: 'media-pictures', seconds: [14, 31], metrics: [ms('docxPicturesMs', 25), ms('pptxPicturesMs', 25), ...mt, ...mem] },
+  { name: 'image set gallery', type: 'image-set', seconds: [15, 33], metrics: [ms('firstPaintMs', 20), ms('allThumbsMs', 30), ms('switchMedianMs', 15, 1.35), ms('closeMs', 20), ...mt, ...mem] },
+  { name: 'multi-tab switch and close memory', type: 'tab-lifecycle', seconds: [18, 34], metrics: [ms('openAllMs', 35), ms('switchMedianMs', 15, 1.35), ms('closeAllMs', 25), ...mt, ...mem] },
 ]
 
-/** Deterministically packs scenarios across `total` shards by estimated weight (LPT bin-packing). */
+const seconds = (s) => s.seconds[webkit ? 1 : 0]
+
+/** Packs scenarios into `total` shards of about the same length: longest first, each into the shortest shard so far. */
 function partitionScenarios(scenarios, total) {
-  const buckets = Array.from({ length: total }, () => ({ weight: 0, items: [] }))
-  const ranked = scenarios.map((s, idx) => ({ s, idx, weight: s.weight ?? 2 })).sort((a, b) => b.weight - a.weight || a.idx - b.idx)
+  const buckets = Array.from({ length: total }, () => ({ seconds: 0, items: [] }))
+  const ranked = scenarios.map((s, idx) => ({ s, idx })).sort((a, b) => seconds(b.s) - seconds(a.s) || a.idx - b.idx)
   for (const entry of ranked) {
-    let best = buckets[0]
-    for (let i = 1; i < buckets.length; i++) {
-      if (buckets[i].weight < best.weight) best = buckets[i]
-    }
-    best.weight += entry.weight
+    const best = buckets.reduce((a, b) => (b.seconds < a.seconds ? b : a))
+    best.seconds += seconds(entry.s)
     best.items.push(entry)
   }
   return buckets.map((b) => b.items.sort((a, b) => a.idx - b.idx).map((e) => e.s))
@@ -266,8 +266,8 @@ if (listShardsArg) {
   if (!Number.isInteger(n) || n < 1) throw new Error(`Invalid --list-shards=${listShardsArg}`)
   const parts = partitionScenarios(ALL_SCENARIOS, n)
   for (const [i, items] of parts.entries()) {
-    const w = items.reduce((a, s) => a + (s.weight ?? 2), 0)
-    console.log(`Shard ${i + 1}/${n} (${items.length} scenarios, weight ${w}): ${items.map((s) => s.name).join(', ')}`)
+    const w = items.reduce((a, s) => a + seconds(s), 0)
+    console.log(`Shard ${i + 1}/${n} (${items.length} scenarios, ${w} s): ${items.map((s) => s.name).join(', ')}`)
   }
   process.exit(0)
 }

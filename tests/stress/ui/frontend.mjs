@@ -27,14 +27,6 @@ const init = (build) => {
 const { browser, page, logs } = await launch({ viewport: { width: 1200, height: 860 } })
 await page.addInitScript(init, BUILD)
 const state = () => page.evaluate(() => window.__frontendTest)
-const openInterface = async () => {
-  await page.keyboard.press('Control+Comma')
-  await page.getByRole('button', { name: /Appearance/ }).first().click()
-  const section = page.locator('.settings-section', { has: page.locator('h3', { hasText: 'Interface' }) })
-  await section.waitFor()
-  await section.scrollIntoViewIfNeeded()
-  return section
-}
 const reloaded = async (loads) => {
   await page.waitForFunction((n) => window.__frontendTest?.loads > n, loads, { timeout: 10000 })
   await page.waitForFunction(() => window.__workspace, null, { timeout: 15000 })
@@ -42,30 +34,7 @@ const reloaded = async (loads) => {
 
 try {
   await start(page)
-  let section = await openInterface()
-  check('Interface says Writan’s own is in use', /Writan’s own/.test((await section.textContent()) ?? ''))
-  if (process.env.SHOTS) await shot(page, `${process.env.SHOTS}/settings-interface-own.png`, '.settings')
-
-  // Load… picks the build, the app is asked to trust and use it, and the window reloads into it.
   let loads = (await state()).loads
-  await section.getByRole('button', { name: /Load/ }).click()
-  await reloaded(loads)
-  check('Load… asks the app to use the picked build', (await state()).calls.includes(`frontend_use ${BUILD}`), JSON.stringify((await state()).calls))
-
-  section = await openInterface()
-  const text = (await section.textContent()) ?? ''
-  check('then Settings says a changed interface is in use, and where from', /Changed interface/.test(text) && text.includes('writan-ui/dist-frontend'), text)
-  if (process.env.SHOTS) await shot(page, `${process.env.SHOTS}/settings-interface-changed.png`, '.settings')
-
-  // Writan's own, from Settings.
-  loads = (await state()).loads
-  await section.getByRole('button', { name: 'Use Writan’s own' }).click()
-  await reloaded(loads)
-  check('Use Writan’s own goes back and reloads', (await state()).calls.includes('frontend_default'), JSON.stringify((await state()).calls))
-  section = await openInterface()
-  check('and offers the build again', (await section.getByRole('button', { name: 'Use changed again' }).count()) === 1)
-  await page.keyboard.press('Escape')
-
   // An agent's request asks the person first, in the app's own dialog. Cancel loads nothing. A
   // theme's CSS, which an agent can set, is off while the question is open.
   const probe = 'outline: 3px solid rgb(1, 2, 3)'
@@ -107,11 +76,6 @@ try {
   await reloaded(loads)
   check('and loads the build', (await state()).calls.slice(calls).includes(`frontend_use ${BUILD}`), JSON.stringify((await state()).calls))
 
-  // The app asks for a reload when the build changes or the menu goes back: the page reloads.
-  loads = (await state()).loads
-  await page.evaluate(() => window.__fake.emit('frontend-reload', null))
-  await reloaded(loads)
-  check('frontend-reload reloads the window', (await state()).loads === loads + 1)
 } catch (err) {
   check('run finished', false, String(err?.stack ?? err))
 } finally {

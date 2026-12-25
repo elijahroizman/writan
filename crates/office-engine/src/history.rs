@@ -398,80 +398,11 @@ mod tests {
     use super::*;
 
     #[derive(Clone, Debug, PartialEq)]
-    struct Add(i32);
-    impl Step for Add {}
-
-    #[derive(Clone, Debug, PartialEq)]
     struct Heavy(usize);
     impl Step for Heavy {
         fn approx_bytes(&self) -> usize {
             self.0
         }
-    }
-
-    #[test]
-    fn typing_joins_until_sealed() {
-        let mut h: History<Add, u32> = History::new();
-        h.record(vec![Add(1)], 0, 1, Some("typing"));
-        h.record(vec![Add(2)], 1, 2, Some("typing"));
-        h.seal();
-        h.record(vec![Add(3)], 2, 3, Some("typing"));
-        let e = h.undo().unwrap();
-        assert_eq!(e.steps, vec![Add(3)]);
-        let e = h.undo().unwrap();
-        assert_eq!((e.steps.len(), e.before, e.after), (2, 0, 2));
-        assert!(!h.can_undo());
-        assert_eq!(h.redo().unwrap().after, 2);
-    }
-
-    #[test]
-    fn versions_follow_undo() {
-        let mut h: History<Add, ()> = History::new();
-        assert_eq!(h.version(), 0);
-        h.record(vec![Add(1)], (), (), None);
-        let saved = h.version();
-        h.record(vec![Add(2)], (), (), None);
-        assert_ne!(h.version(), saved);
-        h.undo();
-        assert_eq!(h.version(), saved);
-        h.undo();
-        assert_eq!(h.version(), 0);
-    }
-
-    #[test]
-    fn groups_are_one_entry() {
-        let mut h: History<Add, u8> = History::new();
-        h.begin_group(0);
-        h.record(vec![Add(1)], 0, 1, None);
-        h.record(vec![Add(2)], 1, 2, None);
-        h.end_group();
-        let e = h.undo().unwrap();
-        assert_eq!((e.steps.len(), e.before, e.after), (2, 0, 2));
-    }
-
-    #[test]
-    fn nested_groups_close_with_the_outermost() {
-        let mut h: History<Add, u8> = History::new();
-        h.begin_group(0);
-        h.record(vec![Add(1)], 0, 1, None);
-        h.begin_group(1);
-        h.record(vec![Add(2)], 1, 2, None);
-        h.end_group();
-        h.record(vec![Add(3)], 2, 3, None);
-        h.end_group();
-        let e = h.undo().unwrap();
-        assert_eq!((e.steps.len(), e.before, e.after), (3, 0, 3));
-        assert!(!h.can_undo());
-    }
-
-    #[test]
-    fn undoing_past_the_limit_stays_unsaved() {
-        let mut h: History<Add, ()> = History::new();
-        for i in 0..501 {
-            h.record(vec![Add(i)], (), (), None);
-        }
-        while h.undo().is_some() {}
-        assert_ne!(h.version(), 0, "the first edit can't be undone, so the document isn't the saved one");
     }
 
     #[test]

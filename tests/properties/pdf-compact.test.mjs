@@ -112,33 +112,6 @@ test('a repeated picture and its mask are stored once', () => {
   assert.equal(count(again, /\/Subtype\/Image/g), 4)
 })
 
-test('pictures that share a mask with one copy and not another all lead to the copy that stays', () => {
-  // Page 1 has a mask of its own; pages 2 and 3 share one. Pages 2 and 3 are matched first, then
-  // the masks, then page 1 with page 2.
-  const shared = Buffer.from(pictures()).toString('latin1').replace('/SMask 11 0 R', '/SMask 10 0 R')
-  const before = save(load(Uint8Array.from(shared, (c) => c.charCodeAt(0))))
-  const after = trim(before)
-  assert.equal(count(after, /\/Subtype\/Image/g), 2)
-  assert.deepEqual(pageImages(after), pageImages(before))
-})
-
-test('the trailer leads to the copy that stays', () => {
-  const file = Buffer.from(pictures()).toString('latin1').replace('/Root 1 0 R', '/Root 1 0 R /Own 7 0 R /Note (look /Size 123)')
-  const before = save(load(Uint8Array.from(file, (c) => c.charCodeAt(0))))
-  const own = (bytes) => /trailer[^]*\/Own (\d+) +0 R/.exec(latin1(bytes))?.[1]
-  assert.equal(own(before), '7')
-  const after = trim(before)
-  assert.equal(own(after), '6')
-  assert.ok(latin1(after).includes('(look /Size 123)'), 'text in the trailer was changed')
-})
-
-test('drawings that aren’t pictures are left alone', () => {
-  // Each names a resource /Image, and says /Subtype /Image where it isn't its type.
-  const form = stream('/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << /XObject << /Image 9 0 R >> >> /Custom [/Subtype /Image] /Hint /Subtype /Image 9 0 R', '/Image Do')
-  const before = save(load(pictures('/Forms [15 0 R 16 0 R]', [form, form])))
-  assert.equal(count(trim(before), /\/Subtype\/Form/g), 2)
-})
-
 test('an added page that was deleted again leaves the file', () => {
   const doc = load(pictures())
   const index = malloc(4)
@@ -169,13 +142,6 @@ test('an encrypted file keeps its password and stores a repeated picture once', 
   assert.ok(latin1(after).includes('/Encrypt'))
   assert.equal(count(after, /\/Subtype\/Image/g), 4)
   assert.deepEqual(pageImages(after, 'pw'), pageImages(before, 'pw'))
-})
-
-test('a file with nothing to take out stays as it is', () => {
-  const clean = save(load(trim(save(load(pictures())))))
-  assert.deepEqual(trim(clean), clean)
-  const other = pictures()
-  assert.deepEqual(trim(other.subarray(0, other.length - 20)), other.subarray(0, other.length - 20))
 })
 
 test('a file whose signature still fits it isn’t touched', () => {

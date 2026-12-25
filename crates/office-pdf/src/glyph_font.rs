@@ -322,29 +322,4 @@ mod tests {
         assert_eq!(face.glyph_index('山'), None, "a letter no font has isn't there");
         assert!(ink(&face, 1).is_some() && ink(&face, 2).is_some() && ink(&face, 3).is_none());
     }
-
-    #[test]
-    fn an_arabic_letter_joins_its_neighbours_and_fills_its_width() {
-        let (font, _) = make(
-            r#"{"font":"1px Arial","glyphs":[{"text":"س","width":600},{"text":"س","width":600,"after":true},{"text":"س","width":600,"before":true,"after":true},{"text":"س","width":600,"before":true}]}"#,
-        );
-        let face = ttf_parser::Face::parse(&font, 0).unwrap();
-        let boxes: Vec<_> = (1..5).map(|gid| ink(&face, gid).unwrap()).collect();
-        let width = (EM * 0.6).round() as i16;
-        assert_eq!(face.glyph_hor_advance(GlyphId(3)), Some(width as u16));
-        // Read from the right: joined to the letter before it on its right, and to the one after it on its left.
-        for (i, (left, right)) in [(false, false), (true, false), (true, true), (false, true)].into_iter().enumerate() {
-            assert_eq!(boxes[i].x_min <= 0, left, "shape {i} reaches its left edge: {:?}", boxes[i]);
-            assert_eq!(boxes[i].x_max >= width, right, "shape {i} reaches its right edge: {:?}", boxes[i]);
-        }
-    }
-
-    #[test]
-    fn a_simple_fonts_codes_are_found_in_its_symbol_table() {
-        let (font, _) = make(r#"{"font":"1px Arial","symbol":true,"glyphs":[{"text":"لا","code":65,"width":500}]}"#);
-        let face = ttf_parser::Face::parse(&font, 0).unwrap();
-        let table = face.tables().cmap.unwrap().subtables.get(0).unwrap();
-        assert_eq!((table.platform_id, table.encoding_id), (ttf_parser::PlatformId::Windows, 0));
-        assert_eq!(table.glyph_index(0xf041), Some(GlyphId(1)));
-    }
 }

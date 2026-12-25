@@ -16,6 +16,7 @@ export const ENGINE = process.env.ENGINE ?? 'chromium'
 /** SLOWDOWN=6 runs the page as on a computer six times slower, to see what a test does on a busy one (Chromium only). */
 const SLOWDOWN = Number(process.env.SLOWDOWN) || 1
 export const TMP = join(tmpdir(), 'writan-stress')
+mkdirSync(TMP, { recursive: true })
 
 function createScopedBrowser(realBrowser) {
   const ownedContexts = new Set()
@@ -88,7 +89,6 @@ export async function acquireBrowser({ engine = ENGINE, scrollbars = false } = {
 // pixels tall and looks faint and blurred on the screen of whoever reads it. SCALE=1 overrides it.
 export async function launch({ scale = Number(process.env.SCALE) || 2, viewport = { width: 1400, height: 900 }, tauri = true, init, initArg, scrollbars = false, timezoneId, locale } = {}) {
   const browser = await acquireBrowser({ engine: ENGINE, scrollbars })
-  mkdirSync(TMP, { recursive: true })
   const context = await browser.newContext({ viewport, deviceScaleFactor: scale, timezoneId, locale })
   const page = await context.newPage()
   if (SLOWDOWN > 1 && ENGINE === 'chromium') await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: SLOWDOWN })

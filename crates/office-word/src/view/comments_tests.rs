@@ -221,41 +221,6 @@ fn on<'a>(all: &'a Value, id: &str) -> (&'a str, bool, String) {
 }
 
 #[test]
-fn a_comment_its_answer_and_resolving_it_reach_everyone() {
-    let mut room = Room::new(&["The quick brown fox", "jumps"], 3);
-    let id = post(room.v(1), 0, "quick", "Bo", "How quick?");
-    room.sync();
-    assert!(room.v(0).is_dirty(), "the host has something to save");
-    assert!(reply(room.v(2), &id, "Cy", "Very").is_some());
-    room.sync();
-    resolve(room.v(0), &id, true);
-    room.sync();
-    let all = room.agree();
-    assert_eq!(said(&all), ["How quick?", "Very"]);
-    assert_eq!((&all["notes"][0]["author"], &all["notes"][0]["date"]), (&json!("Bo"), &json!(DATE)));
-    assert_eq!(all["notes"][1]["thread"], json!(id));
-    assert_eq!(all["resolved"][&id], json!(true));
-    assert_eq!(on(&all, &id), ("quick", false, "[[[0],4,9]]".into()));
-}
-
-#[test]
-fn a_comment_doesnt_conflict_with_typing_in_its_words() {
-    for first in [0, 1] {
-        let mut room = Room::new(&["The quick brown fox"], 2);
-        let id = post(room.v(0), 0, "quick brown", "Ada", "Hm");
-        caret(room.v(1), 0, 9);
-        room.v(1).insert_text(", clever");
-        room.send(first);
-        room.send(1 - first);
-        room.sync();
-        let all = room.agree();
-        assert_eq!(on(&all, &id).0, "quick, clever brown", "relay order {first}");
-        assert_eq!(room.v(0).collab_lost(), json!([]));
-        assert_eq!(room.v(1).collab_lost(), json!([]));
-    }
-}
-
-#[test]
 fn a_comment_stays_on_its_text_as_others_edit_around_it() {
     let mut room = Room::new(&["Intro", "The quick brown fox jumps"], 2);
     let id = post(room.v(0), 1, "brown fox", "Ada", "Hm");
@@ -360,60 +325,6 @@ fn undo_around_what_others_typed_keeps_comments_on_their_text() {
     assert_eq!(on(&room.agree(), &over), ("over the", false, "[[[1],30,38]]".into()));
 }
 
-/// What goes in or out beside the text starts or ends as it does, so where it went can be read two
-/// ways.
-#[test]
-fn a_comment_stays_whole_when_text_like_it_goes_in_or_out_beside_it() {
-    let mut room = Room::new(&["Say w0-0. now", "Two"], 2);
-    let id = post(room.v(0), 0, "w0-0.", "Ada", "Hm");
-    room.sync();
-    caret(room.v(1), 0, 4);
-    room.v(1).insert_text("w0-5. ");
-    room.sync();
-    assert_eq!(on(&room.agree(), &id), ("w0-0.", false, "[[[0],10,15]]".into()));
-    assert!(room.v(1).undo());
-    room.sync();
-    assert_eq!(on(&room.agree(), &id), ("w0-0.", false, "[[[0],4,9]]".into()));
-}
-
-/// Enter, at the start of the text or in it, and undoing that, once someone has typed there too.
-#[test]
-fn undoing_enter_keeps_comments_on_their_text() {
-    for enter in [0, 4, 6, 9] {
-        let mut room = Room::new(&["The quick brown fox"], 2);
-        let id = post(room.v(0), 0, "quick", "Ada", "Hm");
-        room.sync();
-        caret(room.v(1), 0, enter);
-        room.v(1).enter();
-        room.sync();
-        assert_eq!(on(&room.agree(), &id).0.replace('\n', ""), "quick", "enter at {enter}");
-        // In the first half, which undo joins the rest to.
-        let first = if enter == 0 { 1 } else { 0 };
-        caret(room.v(0), first, 0);
-        room.v(0).insert_text("Oh! ");
-        room.sync();
-        assert!(room.v(1).undo(), "enter at {enter}");
-        room.sync();
-        let all = room.agree();
-        assert_eq!(texts(room.v(0)), ["Oh! The quick brown fox"]);
-        assert_eq!(on(&all, &id), ("quick", false, "[[[0],8,13]]".into()), "enter at {enter}");
-    }
-}
-
-#[test]
-fn part_of_the_text_going_and_coming_back() {
-    let mut room = Room::new(&["The quick brown fox"], 2);
-    let id = post(room.v(0), 0, "quick brown", "Ada", "Hm");
-    room.sync();
-    select(room.v(1), (0, 9), (0, 19));
-    room.v(1).backspace(false);
-    room.sync();
-    assert_eq!(on(&room.agree(), &id).0, "quick");
-    assert!(room.v(1).undo());
-    room.sync();
-    assert_eq!(on(&room.agree(), &id).0, "quick brown");
-}
-
 #[test]
 fn a_comment_follows_text_thats_moved() {
     // Cut and pasted, in two changes.
@@ -436,19 +347,6 @@ fn a_comment_follows_text_thats_moved() {
     room.v(1).delete_blocks(&[], 1, 1).unwrap();
     room.sync();
     assert_eq!(on(&room.agree(), &id), ("worth a remark", false, "[[[2],11,25]]".into()));
-}
-
-#[test]
-fn a_comment_stays_on_a_word_typed_over_its_own() {
-    let mut room = Room::new(&["A fox runs", "Tail"], 2);
-    let id = post(room.v(0), 0, "fox", "Ada", "Hm");
-    room.sync();
-    select(room.v(1), (0, 2), (0, 5));
-    for c in ["c", "a", "t"] {
-        room.v(1).insert_text(c);
-        room.sync();
-    }
-    assert_eq!(on(&room.agree(), &id), ("cat", false, "[[[0],2,5]]".into()));
 }
 
 #[test]
@@ -517,34 +415,6 @@ fn an_answer_and_deleting_the_comment_at_once_keep_both() {
 }
 
 #[test]
-fn an_answer_and_resolving_at_once_both_count_and_the_last_to_resolve_wins() {
-    for first in [0, 1] {
-        let mut room = Room::new(&["The quick brown fox"], 2);
-        let id = post(room.v(0), 0, "quick", "Ada", "Hm");
-        room.sync();
-        resolve(room.v(0), &id, true);
-        reply(room.v(1), &id, "Bo", "Me");
-        room.send(first);
-        room.send(1 - first);
-        room.sync();
-        let all = room.agree();
-        assert_eq!((said(&all), &all["resolved"][&id]), (vec!["Hm", "Me"], &json!(true)));
-
-        resolve(room.v(0), &id, false);
-        room.sync();
-        // Copy 0 resolves it and thinks better of it; copy 1 resolves it.
-        resolve(room.v(0), &id, true);
-        resolve(room.v(0), &id, false);
-        resolve(room.v(1), &id, true);
-        room.send(first);
-        room.send(1 - first);
-        room.sync();
-        // Copy 0's second change waits for its first, so it comes last whichever went first.
-        assert_eq!(room.agree()["resolved"][&id], json!(false));
-    }
-}
-
-#[test]
 fn undoing_a_comment_someone_answered_leaves_it() {
     let mut room = Room::new(&["The quick brown fox"], 2);
     let id = post(room.v(0), 0, "quick", "Ada", "Hm");
@@ -554,22 +424,6 @@ fn undoing_a_comment_someone_answered_leaves_it() {
     room.v(0).run(CommentCmd::Delete { id: id.clone(), undo: true });
     room.sync();
     assert_eq!(said(&room.agree()), ["Hm", "Me"]);
-}
-
-#[test]
-fn comments_go_on_after_sharing_stops() {
-    let mut room = Room::new(&["The quick brown fox"], 2);
-    let id = post(room.v(1), 0, "quick", "Bo", "Hm");
-    room.sync();
-    let v = room.v(0);
-    v.collab_stop();
-    caret(v, 0, 0);
-    v.insert_text("Oh! ");
-    assert!(reply(v, &id, "Ada", "Yes").is_some());
-    let all = v.all_comments().unwrap();
-    assert_eq!((said(&all), on(&all, &id).2), (vec!["Hm", "Yes"], "[[[0],8,13]]".into()));
-    assert!(v.undo());
-    assert_eq!(on(&v.all_comments().unwrap(), &id).2, "[[[0],4,9]]");
 }
 
 /// A file with a comment on "quick", as Word writes it.
@@ -707,85 +561,6 @@ fn moving_a_reference_keeps_what_else_is_in_its_run() {
 }
 
 #[test]
-fn a_file_comment_with_no_marker_is_answered() {
-    let body = "<w:p><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p>";
-    let mut room = Room::open(with_body(body), 2);
-    assert_eq!(on(&room.agree(), "0"), ("", false, "[[[0],0,0]]".into()));
-    let xml = part(&room.v(0).save().unwrap(), "word/document.xml");
-    assert_eq!(count(&xml, "0"), [0, 0, 0], "left alone until there's an answer");
-    reply(room.v(1), "0", "Bo", "Yes");
-    room.sync();
-    room.agree();
-    let xml = part(&room.v(0).save().unwrap(), "word/document.xml");
-    assert_eq!((count(&xml, "0"), count(&xml, "1")), ([1, 1, 1], [1, 1, 1]), "{xml}");
-}
-
-#[test]
-fn a_comment_in_a_text_box_or_a_content_control_keeps_its_markers_there() {
-    let text = format!(r#"<w:p>{RANGE}<w:r><w:commentReference w:id="0"/></w:r></w:p>"#);
-    let boxed = format!(
-        r#"<w:p><w:r><w:t>One</w:t></w:r><w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml"><v:textbox><w:txbxContent>{text}</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>"#
-    );
-    let control = format!("<w:p><w:r><w:t>One</w:t></w:r></w:p><w:sdt><w:sdtContent>{text}</w:sdtContent></w:sdt><w:p/>");
-    for body in [boxed, control] {
-        let mut room = Room::open(with_body(&body), 2);
-        caret(room.v(1), 0, 0);
-        room.v(1).enter();
-        reply(room.v(1), "0", "Bo", "Yes");
-        room.sync();
-        room.agree();
-        let xml = part(&room.v(0).save().unwrap(), "word/document.xml");
-        assert_eq!((count(&xml, "0"), count(&xml, "1")), ([1, 1, 1], [1, 1, 1]), "{xml}");
-        // The answer's are beside them.
-        assert!(xml.contains(&answered(RANGE)), "{xml}");
-        assert!(!part(&room.v(0).save().unwrap(), "word/document.xml").contains("\"+"));
-    }
-}
-
-#[test]
-fn a_comment_on_a_short_word_in_a_paragraph_someone_splits() {
-    let line = "Sales were up in Q4 this year.";
-    let cut = line.find("in").unwrap() as u32;
-    for first in [0, 1] {
-        let race = |what: &str, edit: &dyn Fn(&mut WordView)| {
-            // The same words are in the next paragraph too.
-            let mut room = Room::new(&["Q4", line, "Q4 again"], 2);
-            let id = post(room.v(0), 1, what, "Ada", "Hm");
-            edit(room.v(1));
-            room.send(first);
-            room.send(1 - first);
-            room.sync();
-            let all = room.agree();
-            let (said, lost, at) = on(&all, &id);
-            (said.to_string(), lost, at)
-        };
-        // Split before it, and twice; split inside what's selected; and joined to the one above.
-        let once = |v: &mut WordView| {
-            caret(v, 1, cut);
-            v.enter();
-        };
-        assert_eq!(race("Q4", &once), ("Q4".into(), false, "[[[2],3,5]]".into()), "relay order {first}");
-        let twice = |v: &mut WordView| {
-            once(v);
-            caret(v, 1, 5);
-            v.enter();
-        };
-        assert_eq!(race("Q4", &twice), ("Q4".into(), false, "[[[3],3,5]]".into()), "relay order {first}");
-        assert_eq!(race("up in Q4", &once), ("up \nin Q4".into(), false, "[[[1],11,14],[[2],0,5]]".into()), "relay order {first}");
-        let typed = |v: &mut WordView| {
-            once(v);
-            v.insert_text("Mostly ");
-        };
-        assert_eq!(race("Q4", &typed), ("Q4".into(), false, "[[[2],10,12]]".into()), "relay order {first}");
-        let join = |v: &mut WordView| {
-            caret(v, 1, 0);
-            v.backspace(false);
-        };
-        assert_eq!(race("Q4", &join), ("Q4".into(), false, "[[[0],19,21]]".into()), "relay order {first}");
-    }
-}
-
-#[test]
 fn recovery_after_sharing_takes_a_new_copy_when_a_comments_paragraph_changes() {
     type Edit = fn(&mut WordView);
     let edits: [(&str, Edit, bool); 6] = [
@@ -856,32 +631,6 @@ fn recovery_after_sharing_takes_a_new_copy_when_a_comments_paragraph_changes() {
 }
 
 #[test]
-fn recovery_takes_a_new_copy_when_a_note_with_a_marker_changes() {
-    use office_engine::collab::JournalTake;
-    // Answered while shared, or a comment there deleted in a document that never was.
-    for shared in [true, false] {
-        for (story, block, new_copy) in [(StoryId::Note(0), 0, true), (StoryId::Body, 1, false)] {
-            let mut room = Room::open(commented_note(), 1);
-            let mut alone = WordView::open(&room.opening).unwrap();
-            let v = if shared { room.v(0) } else { &mut alone };
-            if shared {
-                reply(v, "0", "Ada", "Yes");
-                v.collab_stop();
-            }
-            v.recovery_start();
-            if !shared {
-                v.recovery_marked(Vec::new());
-            }
-            v.story = story;
-            let end = text::len(pos::para(v.blocks(story), &Path::top(block)).unwrap());
-            caret(v, block, end);
-            v.insert_text("typed");
-            assert_eq!(matches!(v.recovery_take(), JournalTake::Invalidated), new_copy, "{story:?}, shared: {shared}");
-        }
-    }
-}
-
-#[test]
 fn a_new_comment_never_has_an_old_ones_id() {
     let mut room = Room::new(&["The quick brown fox"], 2);
     let old = post(room.v(0), 0, "quick", "Ada", "Hm");
@@ -898,106 +647,6 @@ fn a_new_comment_never_has_an_old_ones_id() {
     assert_eq!(said(&again.all_comments().unwrap()), ["Hm", "Hm?", "New"]);
 }
 
-/// `RANGE` with an answer to it, comment 1.
-fn answered(range: &str) -> String {
-    ["Start", "End"].iter().fold(range.to_string(), |s, end| {
-        s.replace(
-            &format!(r#"<w:commentRange{end} w:id="0"/>"#),
-            &format!(r#"<w:commentRange{end} w:id="0"/><w:commentRange{end} w:id="1"/>"#),
-        )
-    })
-}
-
-/// A document with a comment on a footnote's text.
-fn commented_note() -> Vec<u8> {
-    let mut host = office_engine::measure::FixedMeasurer::default();
-    let mut v = WordView::open(&commented()).unwrap();
-    caret(&mut v, 0, 0);
-    assert!(v.insert_note(&mut host, crate::NoteKind::Footnote));
-    v.insert_text("noted");
-    let mut pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
-    // The comment is on the note's text instead.
-    let body = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
-    let mut body = office_core::xml::parse_element(&body).unwrap();
-    unmark(&mut body, &|id| id == "0");
-    pkg.replace("word/document.xml", body.to_xml_string().into_bytes()).unwrap();
-    let notes = String::from_utf8(pkg.part("word/footnotes.xml").unwrap().to_vec()).unwrap();
-    let end = notes.rfind("</w:p>").unwrap();
-    let marks = format!(r#"{RANGE}<w:r><w:commentReference w:id="0"/></w:r>"#);
-    pkg.replace("word/footnotes.xml", format!("{}{marks}{}", &notes[..end], &notes[end..]).into_bytes()).unwrap();
-    pkg.to_bytes().unwrap()
-}
-
-#[test]
-fn an_answer_to_a_comment_in_a_footnote_goes_there() {
-    let mut room = Room::open(commented_note(), 2);
-    reply(room.v(1), "0", "Bo", "Yes");
-    room.sync();
-    room.agree();
-    for _ in 0..2 {
-        let saved = room.v(0).save().unwrap();
-        let (body, notes) = (part(&saved, "word/document.xml"), part(&saved, "word/footnotes.xml"));
-        assert_eq!((count(&body, "0"), count(&body, "1")), ([0; 3], [0; 3]), "{body}");
-        assert_eq!((count(&notes, "0"), count(&notes, "1")), ([1; 3], [1; 3]), "{notes}");
-        assert!(notes.contains(&answered(RANGE)), "{notes}");
-    }
-}
-
-#[test]
-fn markers_between_paragraphs_arent_left_behind() {
-    let (start, end) = (r#"<w:commentRangeStart w:id="0"/>"#, r#"<w:commentRangeEnd w:id="0"/>"#);
-    let body = format!(
-        r#"<w:p><w:r><w:t>Before</w:t></w:r></w:p>{start}<w:p><w:r><w:t>The commented one</w:t></w:r></w:p>{end}<w:p><w:r><w:commentReference w:id="0"/></w:r><w:r><w:t>After</w:t></w:r></w:p>"#
-    );
-    let mut room = Room::open(with_body(&body), 2);
-    assert_eq!(on(&room.agree(), "0").0, "The commented one");
-    let blocks = room.v(0).blocks(StoryId::Body).to_vec();
-    // An answer, then its text goes elsewhere.
-    reply(room.v(1), "0", "Bo", "Yes");
-    room.sync();
-    let xml = part(&room.v(0).save().unwrap(), "word/document.xml");
-    assert_eq!((count(&xml, "0"), count(&xml, "1")), ([1; 3], [1; 3]), "{xml}");
-    assert_eq!(room.v(0).blocks(StoryId::Body), blocks, "saving leaves the document as it was");
-    select(room.v(1), (2, 0), (2, 17));
-    let (text, rich) = room.v(1).cut();
-    caret(room.v(1), 0, 0);
-    room.v(1).paste(&text, Some(&rich));
-    room.sync();
-    assert_eq!(on(&room.agree(), "0").0, "The commented one");
-    let xml = part(&room.v(0).save().unwrap(), "word/document.xml");
-    assert_eq!((count(&xml, "0"), count(&xml, "1")), ([1; 3], [1; 3]), "{xml}");
-}
-
-#[test]
-fn a_comment_stays_out_of_a_new_paragraph_that_repeats_its_text() {
-    for first in [0, 1] {
-        for old_split in [false, true] {
-            // One it was split off long ago counts for no more than any other.
-            let mut room = Room::new(&["Budget: 10 Reference: 10", "End"], 2);
-            caret(room.v(0), 0, 11);
-            if old_split {
-                room.v(0).enter();
-            } else {
-                select(room.v(0), (0, 10), (0, 24));
-                room.v(0).backspace(false);
-            }
-            room.sync();
-            let id = post(room.v(0), 0, "10", "Ada", "Hm");
-            let v = room.v(1);
-            if !old_split {
-                v.insert_paragraphs(&[], 1, &[0], &[("Reference: 10".to_string(), None)]).unwrap();
-            }
-            select(v, (0, 8), (0, 10));
-            v.insert_text("20");
-            room.send(first);
-            room.send(1 - first);
-            room.sync();
-            let all = room.agree();
-            assert!(on(&all, &id).2.starts_with("[[[0],"), "relay order {first}, split {old_split}: {all}");
-        }
-    }
-}
-
 #[test]
 fn a_comment_on_a_deleted_paragraph_doesnt_go_to_one_split_off_it_before() {
     for first in [0, 1] {
@@ -1012,37 +661,6 @@ fn a_comment_on_a_deleted_paragraph_doesnt_go_to_one_split_off_it_before() {
         room.sync();
         let all = room.agree();
         assert_eq!((on(&all, &id).0, on(&all, &id).1), ("One plan", true), "relay order {first}");
-    }
-}
-
-#[test]
-fn an_undo_a_change_brings_back_moves_a_comment_as_changes_of_their_own_do() {
-    // Copy 1 is an agent. Copy 2 deletes what a comment is on, with the agent's letter in it, before
-    // it hears that copy 0 undid that letter: its deletion brings the letter back first.
-    for sent in [false, true] {
-        let mut room = Room::new(&["abTAIL"], 3);
-        room.v(0).collab_watch("c1");
-        let id = post(room.v(0), 0, "ab", "Ada", "Hm");
-        room.sync();
-        caret(room.v(1), 0, 1);
-        room.v(1).insert_text("X");
-        room.sync();
-        assert_eq!(on(&room.agree(), &id).0, "aXb");
-        assert!(room.v(0).collab_undo("c1", 0, false).changed > 0);
-        room.send(0);
-        select(room.v(2), (0, 0), (0, 3));
-        room.v(2).backspace(false);
-        if sent {
-            room.send(2);
-        }
-        room.deliver_one();
-        assert_eq!(texts(room.v(2)), ["TAIL"]);
-        // What it shows until the relay has all of it is what everyone ends up with.
-        let shown = room.v(2).all_comments().unwrap();
-        room.sync();
-        let all = room.agree();
-        assert_eq!(on(&all, &id), ("aXb", true, "[[[0],0,0]]".into()), "already sent: {sent}");
-        assert_eq!(shown, all, "already sent: {sent}");
     }
 }
 

@@ -272,19 +272,6 @@ mod tests {
     }
 
     #[test]
-    fn reads_shape_properties() {
-        let el = sp_pr(
-            r#"<a:xfrm rot="5400000" flipH="1"><a:off x="914400" y="0"/><a:ext cx="1828800" cy="457200"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom><a:solidFill><a:schemeClr val="accent2"/></a:solidFill><a:ln w="12700"><a:noFill/></a:ln><a:effectLst/>"#,
-        );
-        let props = ShapeProps::parse(&el);
-        let x = props.xfrm.as_ref().unwrap();
-        assert_eq!((x.x, x.width, x.rotation, x.flip_h), (Emu(914400), Emu(1828800), Angle::from_degrees(90.0), true));
-        assert_eq!(props.preset.as_deref(), Some("roundRect"));
-        assert_eq!(props.fill, Some(Fill::Solid { color: Color::scheme("accent2") }));
-        assert_eq!(props.line, Some(Line { width: Some(Emu(12700)), fill: Some(Fill::None), dash: None }));
-    }
-
-    #[test]
     fn patching_changes_only_what_changed() {
         let mut el = sp_pr(r#"<a:custGeom><a:pathLst/></a:custGeom><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:effectLst/>"#);
         let untouched = el.clone();

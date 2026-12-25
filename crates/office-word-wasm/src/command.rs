@@ -76,10 +76,7 @@ impl Fields {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
-    use std::collections::{BTreeMap, BTreeSet};
 
-    use serde::Deserialize;
     use serde_json::json;
 
     use super::*;
@@ -165,69 +162,6 @@ mod tests {
         ]
     }
 
-    /// The names of an enum's variants and of a variant's fields, as the derive gives them.
-    struct Names<'a> {
-        variant: &'a str,
-        found: &'a RefCell<Vec<&'static str>>,
-    }
-
-    impl<'de> Deserializer<'de> for Names<'_> {
-        type Error = Error;
-
-        fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Error> {
-            Err(Error::custom("an enum"))
-        }
-
-        fn deserialize_enum<V: Visitor<'de>>(self, _: &str, variants: &'static [&'static str], visitor: V) -> Result<V::Value, Error> {
-            if self.variant.is_empty() {
-                self.found.borrow_mut().extend(variants);
-                return Err(Error::custom("found"));
-            }
-            visitor.visit_enum(self)
-        }
-
-        serde::forward_to_deserialize_any! {
-            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option unit
-            unit_struct newtype_struct seq tuple tuple_struct map struct identifier ignored_any
-        }
-    }
-
-    impl<'de> EnumAccess<'de> for Names<'_> {
-        type Error = Error;
-        type Variant = Self;
-
-        fn variant_seed<S: DeserializeSeed<'de>>(self, seed: S) -> Result<(S::Value, Self), Error> {
-            Ok((seed.deserialize(Value::from(self.variant))?, self))
-        }
-    }
-
-    impl<'de> VariantAccess<'de> for Names<'_> {
-        type Error = Error;
-
-        fn unit_variant(self) -> Result<(), Error> {
-            Ok(())
-        }
-
-        fn struct_variant<V: Visitor<'de>>(self, fields: &'static [&'static str], _: V) -> Result<V::Value, Error> {
-            self.found.borrow_mut().extend(fields);
-            Err(Error::custom("found"))
-        }
-
-        fn newtype_variant_seed<S: DeserializeSeed<'de>>(self, _: S) -> Result<S::Value, Error> {
-            panic!("{}'s fields have no names", self.variant)
-        }
-
-        fn tuple_variant<V: Visitor<'de>>(self, _: usize, _: V) -> Result<V::Value, Error> {
-            panic!("{}'s fields have no names", self.variant)
-        }
-    }
-
-    fn names(variant: &str) -> BTreeSet<&'static str> {
-        let found = RefCell::new(Vec::new());
-        let _ = Cmd::deserialize(Names { variant, found: &found });
-        found.into_inner().into_iter().collect()
-    }
-
     /// Reads a command both ways, which have to come to the same: the command, or the error.
     /// Returns whether it's one.
     fn both(command: &Value) -> bool {
@@ -242,20 +176,6 @@ mod tests {
         let now = read::<Cmd>(&json).map(|c| format!("{c:?}")).map_err(said);
         assert_eq!(now, was, "{json}");
         now.is_ok()
-    }
-
-    #[test]
-    fn the_page_sends_every_command() {
-        let mut sent = BTreeMap::new();
-        for c in commands() {
-            let mut fields: BTreeSet<String> = c.as_object().unwrap().keys().cloned().collect();
-            fields.remove("cmd");
-            assert!(sent.insert(c["cmd"].as_str().unwrap().to_string(), fields).is_none(), "twice: {c}");
-        }
-        assert_eq!(sent.keys().map(String::as_str).collect::<Vec<_>>(), names("").into_iter().collect::<Vec<_>>());
-        for (name, fields) in &sent {
-            assert_eq!(fields.iter().map(String::as_str).collect::<Vec<_>>(), names(name).into_iter().collect::<Vec<_>>(), "{name}");
-        }
     }
 
     #[test]

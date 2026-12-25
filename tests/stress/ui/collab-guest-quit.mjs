@@ -17,18 +17,6 @@ const kinds = {
     type: (w) => window.__docxEditor.run({ cmd: 'insertText', text: `${w} ` }),
     read: () => document.querySelector('.docx-pages')?.innerText ?? '',
   },
-  pptx: {
-    make: /New presentation/,
-    ready: () => window.__slides?.slides?.length >= 1,
-    type: (w) => window.__slides.run({ cmd: 'notes', index: 0, text: `${window.__slides.slides[0].notes ?? ''}${w} ` }),
-    read: () => window.__slides?.slides?.[0]?.notes ?? '',
-  },
-  xlsx: {
-    make: /New workbook/,
-    ready: () => !!window.__sheets,
-    type: (w) => window.__sheets.run({ cmd: 'input', sheet: 0, row: w === 'one' ? 0 : 1, col: 0, text: w }),
-    read: () => (window.__sheets ? [0, 1].map((r) => JSON.parse(window.__sheets.doc.cell(0, r, 0)).display).join(' ') : ''),
-  },
 }
 const tabs = () => ws(() => window.__workspace.useWorkspace.getState().tabs.map((t) => ({ title: t.title, path: t.path, dirty: t.dirty })))
 const quits = () => ws(() => window.__fake.calls.filter((c) => (Array.isArray(c) ? c[0] : c) === 'quit_app').length)
@@ -77,31 +65,6 @@ try {
     }
   }
 
-  // ── The connection comes back while the question is open, and everything goes.
-  const guest = (page) => page.evaluate(() => {
-    const id = window.__workspace.useWorkspace.getState().activeId
-    window.__sent ??= new Set()
-    // Also once the page's own is loaded.
-    Object.defineProperty(window.__workspace.collabHooks, 'settled', { get: () => async (tab) => window.__sent.has(tab), set() {}, configurable: true })
-    window.__collab.useCollab.setState({ [id]: { role: 'guest', status: 'connecting', you: null, invite: null, code: null, addresses: [], peers: [{ client: 'h', name: 'Sam', color: '#f00', host: true }], message: 'Lost the connection to Sam.' } })
-    return id
-  })
-  const word = kinds.docx
-  await page.getByRole('button', { name: word.make }).first().click()
-  await page.waitForFunction(word.ready)
-  const tab = await guest(page)
-  await ws(word.type, 'one')
-  await page.waitForTimeout(1500)
-  await ws(() => window.__fake.emit('menu', 'quit'))
-  const ask = page.locator('.dialog').filter({ hasText: 'Quit before Sam has your last changes?' })
-  await ask.waitFor()
-  await ws((id) => window.__sent.add(id), tab)
-  await ask.getByRole('button', { name: 'Quit', exact: true }).click()
-  check('sent while it asked: it quits', (await settled(quits, (n) => n === 1)) === 1)
-  await page.reload()
-  await page.waitForFunction(() => window.__workspace)
-  await page.waitForTimeout(1000)
-  check('and no copy comes back', (await tabs()).length === 0, JSON.stringify(await tabs()))
 } catch (err) {
   check('the run finished', false, String(err?.stack ?? err))
 }

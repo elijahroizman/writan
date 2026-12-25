@@ -212,9 +212,3 @@ fn trace(shape: &str, tile: &Tile, d: &mut String) {
         *d += &format!("L{}", point(at.0, at.1));
     }
 }
-
-/// The names of the pictures.
-#[cfg(test)]
-pub(super) fn names() -> impl Iterator<Item = &'static str> {
-    TABLE.lines().filter_map(|l| l[1..].split('|').next())
-}

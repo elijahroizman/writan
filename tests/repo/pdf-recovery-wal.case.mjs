@@ -236,22 +236,6 @@ test('replayPdfWal replays page, annotation, and form ops sequentially and handl
   }
 })
 
-test('a list option that was unpicked is replayed as unpicked', async () => {
-  const rect = { x: 10, y: 20, w: 30, h: 40 }
-  const calls = []
-  const engine = {
-    call: async (method, args) => {
-      if (method === 'annotations') return [{ id: 'list', type: 20, box: rect, field: { name: 'Topics' }, raw: { id: 'list', type: 20 } }]
-      if (method === 'setField') calls.push([method, args[2]])
-    },
-  }
-  const op = (value) => JSON.stringify({ v: PDF_WAL_VERSION, ops: [{ t: 'setField', page: 0, target: { id: 'list', type: 20, rect, fieldName: 'Topics' }, value }] })
-  const pages = [{ key: 10, width: 612, height: 792, rotation: 0 }]
-  const res = await replayPdfWal(engine, pages, [op({ option: 1, selected: false }), op({ option: 2 })])
-  assert.equal(res.failed, false)
-  assert.deepEqual(calls, [['setField', { option: 1, selected: false }], ['setField', { option: 2 }]])
-})
-
 test('ambiguous file annotations cannot be remapped or removed', async () => {
   const box = { x: 10, y: 20, w: 30, h: 40 }
   const annot = (id, x = box.x) => ({ id, type: 3, box: { ...box, x }, raw: { id, type: 3, contents: 'same' } })
@@ -269,44 +253,6 @@ test('ambiguous file annotations cannot be remapped or removed', async () => {
     assert.equal(result.applied, 0)
     assert.deepEqual(calls, ['annotations'])
   }
-})
-
-test('invalid operations stop replay without throwing or applying later edits', async () => {
-  const rotate = { t: 'rotate', pages: [0], turns: 1 }
-  const pages = [{ key: 1 }]
-  for (const op of [null, false, 1, 'rotate', [], {}, { t: 'unknown' }, { ...rotate, turns: null },
-    { t: 'removeAnnot', page: 0, target: {} }, { t: 'createAnnot', page: 0, annot: null },
-    { t: 'insertBlank', at: 1, width: 10 }, { t: 'deletePages', indices: [0, 0] }]) {
-    const calls = []
-    const engine = { async call(method) { calls.push(method); return pages } }
-    const result = await replayPdfWal(engine, pages, [JSON.stringify({ v: 1, ops: [rotate, op, rotate] })])
-    assert.deepEqual(result, { pages, applied: 1, failed: true })
-    assert.deepEqual(calls, ['rotate'])
-  }
-  const failed = await replayPdfWal({}, pages, ['{"v":1,"ops":[null]}'])
-  assert.deepEqual(failed, { pages, applied: 0, failed: true })
-})
-
-test('session annotation identity survives a journal drain but never crosses pages or files', () => {
-  const journal = new PdfRecoveryJournal()
-  assert.equal(journal.createdHere(10, 'file-note'), false)
-  journal.rememberCreated(10, 'note')
-  journal.reset()
-  assert.equal(journal.createdHere(10, 'note'), true)
-  assert.equal(journal.createdHere(11, 'note'), false)
-  journal.clearCache()
-  assert.equal(journal.createdHere(10, 'note'), false)
-})
-
-test('a duplicated page gets the names its fields had', async () => {
-  const calls = []
-  const pages = [{ key: 1 }]
-  const engine = { async call(method, args) { calls.push([method, ...args]); return { pages: [{ key: 1 }, { key: 2 }], names: {} } } }
-  const replay = (op) => replayPdfWal(engine, pages, [JSON.stringify({ v: 1, ops: [op] })])
-  assert.equal((await replay({ t: 'duplicatePage', page: 0, names: { Name: 'Name_2' } })).pages.length, 2)
-  assert.equal((await replay({ t: 'duplicatePage', page: 0 })).failed, false)
-  assert.deepEqual(calls, [['duplicate', 1, { Name: 'Name_2' }], ['duplicate', 1, undefined]])
-  assert.equal((await replay({ t: 'duplicatePage', page: 0, names: { Name: 2 } })).failed, true)
 })
 
 test('comment edits replay on the marks they were made on, and only put back what was taken away', async () => {

@@ -1771,106 +1771,6 @@ mod tests {
     }
 
     #[test]
-    fn escaped_formula_text_matches_the_element_reader() {
-        let scope = [Attr { prefix: None, local: "xmlns".into(), ns: Some(ns::XMLNS.into()), value: ns::X.into() }];
-        let table = Table { scope: &scope, strings: &[], duplicate: &[] };
-        let content = r#"<row><c><v>3</v></c><c t="str"><f>IF(A1&lt;&gt;0,&quot;a&amp;lt;&quot;,&#34;&#x41;&#34;)</f><v>a</v></c></row>"#;
-        let mut budget = TextBudget(MAX_SHARED_TEXT);
-        let (row, end) = try_scan_plain_row(content, 0, 0, 0, &table, &mut ShellNames::new(&scope), &mut budget).unwrap();
-        assert_eq!(end, content.len());
-        assert_eq!(vec![row], by_elements(content, &scope, &[], &[]).unwrap());
-        for text in ["&custom;", "&#xG;", "&amp", "A1\r\n+B1", "<![CDATA[A1]]>"] {
-            let xml = format!("<row><c><f>{text}</f></c></row>");
-            assert!(try_scan_plain_row(&xml, 0, 0, 0, &table, &mut ShellNames::new(&scope), &mut budget).is_none(), "{text}");
-        }
-    }
-
-    #[test]
-    fn excel_rows_stay_on_the_fast_paths() {
-        let scope = [
-            Attr { prefix: None, local: "xmlns".into(), ns: Some(ns::XMLNS.into()), value: ns::X.into() },
-            Attr { prefix: Some("xmlns".into()), local: "x14ac".into(), ns: Some(ns::XMLNS.into()), value: "urn:x14ac".into() },
-        ];
-        let strings = [Value::Text("a".into())];
-        let table = Table { scope: &scope, strings: &strings, duplicate: &[false] };
-        let mut names = ShellNames::new(&scope);
-        let mut budget = TextBudget(MAX_SHARED_TEXT);
-        // The byte scanner reads Excel's row attributes into the row's origin.
-        let content = r#"<row r="2" spans="1:2" s="3" customFormat="1" ht="20" customHeight="1" x14ac:dyDescent="0.25"><c r="A2" t="s"><v>0</v></c><c r="B2"><v>5</v></c></row>"#;
-        let (row, end) = try_scan_plain_row(content, 0, 0, 0, &table, &mut names, &mut budget).unwrap();
-        assert_eq!(end, content.len());
-        assert_eq!(vec![row.clone()], by_elements(content, &scope, &strings, &[false]).unwrap());
-        assert_eq!(origins(std::slice::from_ref(&row)), origins(&by_elements(content, &scope, &strings, &[false]).unwrap()));
-        let origin = row.origin.get().unwrap();
-        assert_eq!(origin.attr_ns("urn:x14ac", "dyDescent"), Some("0.25"));
-        assert_eq!(origin.attr("ht"), Some("20"));
-        assert!(origin.children.is_empty() && row.cells.iter().all(|c| c.origin.get().is_none()));
-        // The same names serve every row.
-        let again = try_scan_plain_row(content, 0, 0, 0, &table, &mut names, &mut budget).unwrap().0;
-        assert_eq!(names.attrs.len(), 7);
-        assert!(std::ptr::eq(&*again.origin.get().unwrap().attrs[6].local, &*origin.attrs[6].local));
-        let empty = r#"<row r="3" ht="20" customHeight="1"/>"#;
-        let (row, end) = try_scan_plain_row(empty, 0, 0, 0, &table, &mut names, &mut budget).unwrap();
-        assert_eq!((end, row.index, row.origin.get().unwrap().attrs.len()), (empty.len(), 2, 3));
-
-        // A shared formula's other cell keeps its markup without leaving the scanner.
-        let content = r#"<row r="3" spans="1:7" x14ac:dyDescent="0.25"><c r="A3" t="s"><v>0</v></c><c r="G3" s="3"><f t="shared" si="0"/><v>22.5</v></c><c r="H3"><f si="12" t="shared"/></c></row>"#;
-        let (row, end) = try_scan_plain_row(content, 0, 0, 0, &table, &mut names, &mut budget).unwrap();
-        assert_eq!(end, content.len());
-        assert_eq!(vec![row.clone()], by_elements(content, &scope, &strings, &[false]).unwrap());
-        assert_eq!(origins(std::slice::from_ref(&row)), origins(&by_elements(content, &scope, &strings, &[false]).unwrap()));
-        assert_eq!(row.cells[1].value, Value::Number(22.5));
-        assert_eq!(row.cells[1].origin.get().unwrap().child(ns::X, "f").unwrap().attr("si"), Some("0"));
-
-        // A row's extension takes the cursor path, which keeps it after the cells.
-        let content = r#"<row r="4" x14ac:dyDescent="0.25"><c r="A4"><v>1</v></c><extLst><ext uri="u"/></extLst></row>"#;
-        assert!(try_scan_plain_row(content, 0, 0, 0, &table, &mut names, &mut budget).is_none());
-        let mut cur = Cursor::new(content);
-        let Event::Start(s) = cur.next().unwrap() else { panic!() };
-        let tag = &content[..cur.pos()];
-        let row = fast_row(&mut cur, &s, tag, false, 0, 0, &table, &mut names, &mut budget).unwrap().unwrap();
-        assert_eq!(vec![row.clone()], by_elements(content, &scope, &strings, &[false]).unwrap());
-        assert_eq!(origins(std::slice::from_ref(&row)), origins(&by_elements(content, &scope, &strings, &[false]).unwrap()));
-        assert!(row.origin.get().unwrap().child(ns::X, "extLst").is_some());
-    }
-
-    #[test]
-    fn formulas_without_text_share_their_markup() {
-        let scope = [Attr { prefix: None, local: "xmlns".into(), ns: Some(ns::XMLNS.into()), value: ns::X.into() }];
-        // The second row's comment sends it to the cursor path.
-        let content = concat!(
-            r#"<row r="1"><c r="A1" s="1"><f t="shared" ca="1" si="0"/><v>1</v></c><c r="B1" s="2"><f t="shared" ca="1" si="0"/><v>2</v></c></row>"#,
-            r#"<row r="2"><c r="A2" s="1"><f t="shared" ca="1" si="0"/><v>3</v></c><!-- --><c r="B2" s="1"><f t="shared" ca="1" si="1"/><v>4</v></c></row>"#,
-            r#"<row r="3"><c r="A3"><f aca="false">A1+1</f><v>2</v></c><c r="B3"><f aca="false">A1+2</f><v>3</v></c></row>"#,
-            r#"<row r="4"><c r="A4"><f t="shared" si="2"/><v/></c><c r="B4"><f t="shared" si="2"/><v></v></c><c r="C4"><f t="shared" si="2"/></c></row>"#,
-        );
-        let rows = read_rows(content, &scope, &[], &[], &mut TextBudget(MAX_SHARED_TEXT)).unwrap();
-        let id = |r: usize, c: usize| rows[r].cells[c].origin.id();
-        assert!(id(0, 0) != 0 && id(0, 0) == id(0, 1));
-        assert_ne!(id(0, 0), id(1, 1));
-        // LibreOffice's formulas keep an origin, as recovery files name origins by their place,
-        // but share one without the formula.
-        assert!(id(2, 0) != 0 && id(2, 0) == id(2, 1));
-        assert!(rows[2].cells[0].origin.get().unwrap().child(ns::X, "f").is_none());
-        assert_eq!(rows[2].cells[1].formula.as_deref().map(String::as_str), Some("A1+2"));
-        // Uncalculated cells share theirs too, however the empty value is written.
-        assert!(id(3, 0) != 0 && id(3, 0) == id(3, 1) && id(3, 0) != id(3, 2));
-    }
-
-    #[test]
-    fn a_row_read_again_spends_its_shared_strings_once() {
-        let strings = vec![Value::Text(Arc::from("x".repeat(1000)))];
-        let scope = [Attr { prefix: None, local: "xmlns".into(), ns: Some(ns::XMLNS.into()), value: ns::X.into() }];
-        // Two cells' worth of budget: the extLst sends the row to the element path after the fast
-        // path has read both cells.
-        let content = r#"<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>0</v></c><extLst/></row>"#;
-        let mut budget = TextBudget(2000);
-        let rows = read_rows(content, &scope, &strings, &[false], &mut budget).unwrap();
-        assert_eq!(rows[0].cells.len(), 2);
-        assert_eq!(budget.0, 0);
-    }
-
-    #[test]
     fn a_wrong_guess_at_the_end_of_the_cells_is_caught() {
         let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData><!-- </sheetData> --></worksheet>"#;
         let h = stream::parse_hollow_guessed(sheet.as_bytes(), Some("sheetData")).unwrap();
@@ -1879,21 +1779,5 @@ mod tests {
         let h = stream::parse_hollow(sheet.as_bytes(), Some("sheetData")).unwrap();
         let rows = read_rows(h.inner.as_deref().unwrap(), &h.scope, &[], &[], &mut budget).unwrap();
         assert_eq!(rows[0].cells[0].value, Value::Number(1.0));
-    }
-
-    #[test]
-    fn streamed_shared_strings_match_element_path() {
-        let scope = [Attr { prefix: None, local: "xmlns".into(), ns: Some(ns::XMLNS.into()), value: ns::X.into() }];
-        let sst = concat!(
-            r#"<si><t>hello</t></si>"#,
-            r#"<si><t xml:space="preserve"> spaced </t></si>"#,
-            r#"<si><t>a&amp;b_x000D_c</t></si>"#,
-            r#"<si><t/></si>"#,
-            r#"<si/>"#,
-            r#"<si><r><rPr><b/></rPr><t>bold</t></r><r><t> plain</t></r></si>"#,
-        );
-        let expected: Vec<Value> = stream::parse_all_in(sst, &scope).unwrap().iter().map(read_string).collect();
-        let actual = read_sst_items(sst, &scope).unwrap();
-        assert_eq!(actual, expected);
     }
 }

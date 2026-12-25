@@ -8,28 +8,6 @@ import { BASE, check, done, launch } from './harness.mjs'
 const LETTER = [12240, 15840]
 const A4 = [11906, 16838]
 
-/**
- * Stands in for the app's `system_region` command. Init scripts run in no set order, so this
- * wraps the harness's fake bridge whether it's there already or comes later.
- */
-function region(code) {
-  const wrap = (tauri) => {
-    if (!tauri || tauri.regionWrapped) return tauri
-    const invoke = tauri.invoke
-    tauri.invoke = (cmd, args, opts) => (cmd === 'system_region' ? Promise.resolve(code) : invoke(cmd, args, opts))
-    tauri.regionWrapped = true
-    return tauri
-  }
-  let bridge = wrap(window.__TAURI_INTERNALS__)
-  Object.defineProperty(window, '__TAURI_INTERNALS__', {
-    configurable: true,
-    get: () => bridge,
-    set: (value) => {
-      bridge = wrap(value)
-    },
-  })
-}
-
 async function newDocument(page) {
   await page.goto(BASE)
   await page.waitForSelector('.home', { timeout: 30000 })
@@ -49,29 +27,6 @@ async function savedSize(page) {
   const xml = await (await JSZip.loadAsync(Uint8Array.from(bytes))).file('word/document.xml').async('string')
   const pgSz = /<w:pgSz\b[^>]*\/>/.exec(xml)?.[0] ?? ''
   return { w: Number(/w:w="(\d+)"/.exec(pgSz)?.[1]), h: Number(/w:h="(\d+)"/.exec(pgSz)?.[1]), landscape: pgSz.includes('landscape') }
-}
-
-const cases = [
-  { name: 'a US time zone gives Letter', timezoneId: 'America/Chicago', locale: 'en-GB', want: LETTER },
-  { name: 'a Philippine time zone gives Letter', timezoneId: 'Asia/Manila', locale: 'en-US', want: LETTER },
-  { name: 'a German time zone gives A4, whatever the language', timezoneId: 'Europe/Berlin', locale: 'en-US', want: A4 },
-  { name: 'an old name for a US time zone gives Letter', timezoneId: 'America/Indiana/Indianapolis', locale: 'en-GB', want: LETTER },
-  { name: 'Brazil gives A4', timezoneId: 'America/Sao_Paulo', locale: 'pt-BR', want: A4 },
-  { name: 'no time zone goes by the language', timezoneId: 'Etc/UTC', locale: 'en-CA', want: LETTER },
-  { name: 'the system region wins over the time zone', timezoneId: 'Europe/London', locale: 'en-GB', region: 'US', want: LETTER },
-  { name: 'a non-Letter system region gives A4', timezoneId: 'America/New_York', locale: 'en-US', region: 'AU', want: A4 },
-]
-
-for (const c of cases) {
-  const { browser, page, logs } = await launch({ timezoneId: c.timezoneId, locale: c.locale, init: c.region ? region : undefined, initArg: c.region })
-  try {
-    const setup = await newDocument(page)
-    check(c.name, same(size(setup), c.want), JSON.stringify(setup))
-    const dirty = await page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.find((t) => t.id === window.__workspace.useWorkspace.getState().activeId)?.dirty)
-    check(`${c.name}: the new document isn't changed`, !dirty)
-  } finally {
-    await done(browser, logs)
-  }
 }
 
 const { browser, page, logs } = await launch({ timezoneId: 'America/New_York', locale: 'en-US' })

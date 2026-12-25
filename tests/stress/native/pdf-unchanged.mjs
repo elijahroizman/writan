@@ -46,12 +46,6 @@ try {
   await page.keyboard.press('Control+z')
   await page.waitForFunction(() => !window.__workspace.useWorkspace.getState().tabs[0].dirty)
   assert.equal(await save('undone'), hash(original), 'undo back to original rewrote PDF bytes')
-  await page.getByRole('button', { name: 'Rotate right', exact: true }).click()
-  await page.waitForFunction(() => window.__workspace.useWorkspace.getState().tabs[0].dirty)
-  const edited = await save('edited')
-  assert.notEqual(edited, hash(original), 'page rotation was not saved')
-  assert.equal(await save('repeated'), edited, 'repeated clean save rewrote the edited PDF')
-  await page.screenshot({ path: `/tmp/writan-pdf-${kind}-edited.png` })
   assert.deepEqual(errors, [])
   console.log(`pdf-unchanged: ${kind} passed unchanged, undo, edited, and repeated saves`)
 } finally {

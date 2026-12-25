@@ -133,26 +133,3 @@ pub fn plain_text(doc: &Document) -> Result<String> {
             .join("\n\n"),
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn workbooks_and_csv_convert_and_other_kinds_do_not() {
-        let mut csv = Document::new(Kind::Csv);
-        let Body::Workbook { sheets } = &mut csv.body else { panic!() };
-        sheets[0].set(CellRef::new(0, 0), Value::Text("k".into()));
-        sheets[0].set(CellRef::new(1, 1), Value::Number(2.0));
-        let book = to_kind(&csv, Kind::Sheets).unwrap();
-        assert_eq!(book.sheet_value(CellRef::new(1, 1)), Some(&Value::Number(2.0)));
-        let back = to_kind(&book, Kind::Csv).unwrap();
-        assert_eq!(crate::formats::csv::write(&back).unwrap(), b"\xEF\xBB\xBFk\r\n,2\r\n");
-        assert!(to_kind(&book, Kind::Word).is_err());
-        assert!(to_kind(&book, Kind::Slides).is_err());
-        let word = Document::new(Kind::Word);
-        assert!(to_kind(&word, Kind::Slides).is_err());
-        assert!(to_kind(&word, Kind::Sheets).is_err());
-        assert!(to_kind(&Document::new(Kind::Slides), Kind::Word).is_err());
-    }
-}

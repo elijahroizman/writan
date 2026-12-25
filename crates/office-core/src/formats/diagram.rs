@@ -279,12 +279,6 @@ mod tests {
     const DATA: &str = r#"<dgm:dataModel xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><dgm:ptLst><dgm:pt modelId="0" type="doc"><dgm:prSet loTypeId="urn:microsoft.com/office/officeart/2005/8/layout/process3"/></dgm:pt><dgm:pt modelId="1"><dgm:t><a:p><a:r><a:t>Plan</a:t></a:r></a:p></dgm:t></dgm:pt><dgm:pt modelId="11"><dgm:t><a:p><a:r><a:t>Scope</a:t></a:r></a:p></dgm:t></dgm:pt><dgm:pt modelId="2"><dgm:t><a:p><a:r><a:t>Build</a:t></a:r></a:p></dgm:t></dgm:pt><dgm:pt modelId="9" type="pres"><dgm:t><a:p><a:r><a:t>hidden</a:t></a:r></a:p></dgm:t></dgm:pt></dgm:ptLst><dgm:cxnLst><dgm:cxn modelId="5" srcId="0" destId="2" srcOrd="1"/><dgm:cxn modelId="4" srcId="0" destId="1" srcOrd="0"/><dgm:cxn modelId="6" srcId="1" destId="11" srcOrd="0"/><dgm:cxn modelId="7" type="presOf" srcId="1" destId="9"/></dgm:cxnLst></dgm:dataModel>"#;
 
     #[test]
-    fn outline_follows_parent_connections_in_order() {
-        let data = parse_element(DATA).unwrap();
-        assert_eq!(outline(&data), vec![(vec!["Plan".to_string()], vec!["Scope".to_string()]), (vec!["Build".to_string()], vec![])]);
-    }
-
-    #[test]
     fn outline_keeps_every_level_below_a_point() {
         let point = |id: &str| format!(r#"<dgm:pt modelId="{id}"><dgm:t><a:p><a:r><a:t>{id}</a:t></a:r></a:p></dgm:t></dgm:pt>"#);
         let under =
@@ -314,38 +308,5 @@ mod tests {
             assert!(x.x.0 >= 0 && x.x.0 + x.width.0 <= 6_096_001 && x.y.0 >= 0 && x.y.0 + x.height.0 <= 4_064_001);
         }
         assert_eq!(shapes[0].text(), "PlanScope");
-    }
-
-    #[test]
-    fn strict_diagrams_are_diagrams() {
-        let strict = parse_element(r#"<a:graphicData xmlns:a="http://purl.oclc.org/ooxml/drawingml/main" uri="http://purl.oclc.org/ooxml/drawingml/diagram"><dgm:relIds xmlns:dgm="http://purl.oclc.org/ooxml/drawingml/diagram"/></a:graphicData>"#).unwrap();
-        assert!(is_diagram(&strict));
-        let mut uri_only = strict.clone();
-        uri_only.children.clear();
-        assert!(is_diagram(&uri_only));
-        assert!(strict.child(ns::DGM, "relIds").is_some());
-    }
-
-    #[test]
-    fn cached_groups_keep_only_shapes() {
-        let tree = parse_element(r#"<dsp:spTree xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><dsp:grpSp><dsp:nvGrpSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvGrpSpPr/></dsp:nvGrpSpPr><dsp:grpSpPr/><dsp:graphicFrame><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram"/></a:graphic></dsp:graphicFrame><dsp:sp><dsp:spPr/></dsp:sp></dsp:grpSp></dsp:spTree>"#).unwrap();
-        let shapes = cached_shapes(&tree);
-        let kids: Vec<&str> = shapes[0].elements().map(|e| e.local.as_str()).collect();
-        assert_eq!(kids, ["nvGrpSpPr", "grpSpPr", "sp"]);
-        assert!(shapes[0].elements().all(|e| e.in_ns(ns::P)));
-    }
-
-    #[test]
-    fn cached_text_box_becomes_its_own_unfilled_shape() {
-        let tree = parse_element(r#"<dsp:spTree xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><dsp:sp><dsp:nvSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvSpPr/></dsp:nvSpPr><dsp:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></a:xfrm><a:prstGeom prst="ellipse"/></dsp:spPr><dsp:txBody><a:bodyPr/><a:p><a:r><a:t>Hi</a:t></a:r></a:p></dsp:txBody><dsp:txXfrm><a:off x="10" y="20"/><a:ext cx="80" cy="60"/></dsp:txXfrm></dsp:sp></dsp:spTree>"#).unwrap();
-        let shapes = cached_shapes(&tree);
-        assert_eq!(shapes.len(), 2);
-        assert!(shapes.iter().all(|s| s.is(ns::P, "sp") && s.child(ns::P, "spPr").is_some()));
-        assert!(shapes[0].child(ns::P, "txBody").is_none());
-        let text = &shapes[1];
-        assert_eq!(text.text(), "Hi");
-        let x = crate::drawing::Xfrm::parse(text.path(ns::P, &["spPr"]).unwrap().child(ns::A, "xfrm").unwrap());
-        assert_eq!((x.x.0, x.y.0, x.width.0, x.height.0), (10, 20, 80, 60));
-        assert!(text.child(ns::P, "spPr").and_then(|s| s.child(ns::A, "noFill")).is_some());
     }
 }

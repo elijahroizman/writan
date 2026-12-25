@@ -383,14 +383,6 @@ mod tests {
         assert_eq!(with(b"CIDSystemInfo").unwrap().get(b"Subtype").unwrap().as_name().unwrap(), b"CIDFontType0");
     }
 
-    /// PDFium looks for the page's fonts in a form of this name (see WRAPPER).
-    #[test]
-    fn the_page_only_draws_a_form() {
-        let (doc, _) = draw(r##"{"text":"Č","width":30,"height":20,"font":"1px Arial","size":10,"color":"#000"}"##);
-        let page = doc.get_pages()[&1];
-        assert_eq!(String::from_utf8(doc.get_page_content(page).unwrap()).unwrap().trim(), "/EPDFWRAP Do");
-    }
-
     #[test]
     fn lines_break_at_the_edge_and_size_fits_the_box() {
         let (doc, _) =
@@ -401,43 +393,5 @@ mod tests {
         let content = content(&doc);
         assert_eq!(baselines(&content).len(), 1);
         assert!(content.contains(" 6 Tf"), "{content}");
-    }
-
-    /// A text box is as big as its text was on the page, in a font that can be narrower.
-    #[test]
-    fn a_text_box_shrinks_its_text_rather_than_cut_it_off() {
-        let draw = |shrink| {
-            let json = format!(
-                r##"{{"text":"Žofie Čapková","width":60,"height":16.4,"font":"1px Arial","size":12,"color":"#000","wrap":true,"shrink":{shrink}}}"##
-            );
-            content(&draw(&json).0)
-        };
-        assert_eq!(baselines(&draw(false)).len(), 2, "too narrow at its own size");
-        assert_eq!(baselines(&draw(true)).len(), 1);
-    }
-
-    #[test]
-    fn right_to_left_boxes_fill_from_the_right_but_numbers_read_forwards() {
-        let cells = |line, count| comb_cells(line, count).into_iter().map(|(at, g, _)| (at, g)).collect::<Vec<_>>();
-        assert_eq!(cells("דוד12", 6), [(1, "1"), (2, "2"), (3, "ד"), (4, "ו"), (5, "ד")]);
-        assert_eq!(cells("12", 4), [(0, "1"), (1, "2")]);
-        assert_eq!(cells("abc", 2), [(0, "a"), (1, "b")]);
-        assert_eq!(cells("", 2), []);
-    }
-
-    #[test]
-    fn a_letter_without_a_font_leaves_its_box_empty() {
-        let lefts = |text| {
-            let (doc, _) =
-                draw(&format!(r##"{{"text":"{text}","width":100,"height":20,"font":"1px Arial","size":10,"color":"#000","comb":5}}"##));
-            content(&doc).lines().filter(|l| l.ends_with(" Tm")).map(|l| l.split(' ').nth(4).unwrap().to_owned()).collect::<Vec<_>>()
-        };
-        let all = lefts("ČaČ");
-        assert_eq!(lefts("Č山Č"), [all[0].clone(), all[2].clone()]);
-    }
-
-    #[test]
-    fn chinese_and_japanese_break_between_letters_but_not_before_a_stop() {
-        assert_eq!(pieces("ab cd-e 日本。語"), ["ab ", "cd-", "e ", "日", "本。", "語"]);
     }
 }

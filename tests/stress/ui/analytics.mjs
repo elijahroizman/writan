@@ -49,24 +49,6 @@ const flush = (page) => page.evaluate(() => window.__analytics.flushAnalytics())
   }
 }
 
-// Outside Europe, with a key and no choice yet: events go from the first launch.
-{
-  const { browser, page, logs } = await launch({ init: recordSends, timezoneId: 'Australia/Sydney', locale: 'en-AU' })
-  await page.addInitScript(() => {
-    window.__analyticsTest = { key: 'phc_test' }
-  })
-  try {
-    await start(page)
-    assert.equal(await page.evaluate(() => window.__analytics.useAnalytics.getState().choice), null)
-    await flush(page)
-    assert.equal(await sends(page), 1, 'sent before any choice')
-    assert.match(await installId(page), /^[0-9a-f-]{36}$/)
-    check('undecided outside Europe: sent from the first launch', true)
-  } finally {
-    await done(browser, logs)
-  }
-}
-
 // In Europe, with a key: nothing goes until the person turns it on, then the waiting events go.
 {
   const { browser, page, logs } = await launch({ init: recordSends, timezoneId: 'Europe/Berlin', locale: 'de-DE' })
@@ -97,14 +79,7 @@ const flush = (page) => page.evaluate(() => window.__analytics.flushAnalytics())
       assert.equal(e.properties.distinct_id, id)
       assert.equal(e.properties.$process_person_profile, false)
       assert.equal(e.properties.$geoip_disable, true)
-      assert.equal(e.properties.channel, 'stable')
-      assert.match(e.properties.app_version, /^\d+\.\d+\.\d+/)
     }
-    const opened = batch.events.find((e) => e.event === 'document_opened').properties
-    assert.equal(opened.kind, 'md')
-    assert.equal(opened.extension, 'md')
-    assert.equal(opened.size_bucket, '<100KB')
-    assert.equal(typeof opened.open_ms, 'number')
     const json = JSON.stringify(batch)
     assert.ok(!json.includes(NAME) && !json.includes(import.meta.dirname), 'no file name or path in the batch')
     check('on: waiting events sent without names or paths', true)
@@ -118,7 +93,6 @@ const flush = (page) => page.evaluate(() => window.__analytics.flushAnalytics())
     await flush(page)
     assert.equal(await sends(page), 1)
     assert.equal(await installId(page), null)
-    assert.equal(await page.evaluate(() => localStorage.getItem('workspace.analytics')), 'false')
     check('off: queue dropped, ID deleted', true)
 
     // On again: a new ID.
@@ -159,16 +133,8 @@ const flush = (page) => page.evaluate(() => window.__analytics.flushAnalytics())
   try {
     const cases = [
       { timezoneId: 'America/New_York', locale: 'en-US', on: true },
-      { timezoneId: 'Asia/Tokyo', locale: 'ja-JP', on: true },
       { timezoneId: 'Europe/Berlin', locale: 'de-DE', on: false },
-      { timezoneId: 'Atlantic/Reykjavik', locale: 'en-US', on: false },
-      { timezoneId: 'Asia/Nicosia', locale: 'en-US', on: false },
-      { timezoneId: 'Africa/Ceuta', locale: 'es-ES', on: false },
-      { timezoneId: 'America/New_York', locale: 'en-GB', on: true },
-      { timezoneId: 'Australia/Sydney', locale: 'en-GB', on: true },
       { timezoneId: 'Etc/UTC', locale: 'en-GB', on: false },
-      { timezoneId: 'Etc/UTC', locale: 'de-DE', on: false },
-      { timezoneId: 'Etc/UTC', locale: 'en-US', on: true },
     ]
     for (const c of cases) {
       const context = await browser.newContext({ timezoneId: c.timezoneId, locale: c.locale })

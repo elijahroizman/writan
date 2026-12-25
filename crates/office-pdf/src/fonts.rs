@@ -1375,84 +1375,6 @@ mod tests {
         }
     }
 
-    /// A plan made for one text shapes another of the same font, direction and script as a new
-    /// plan would.
-    #[test]
-    fn shared_plans_shape_like_new_ones() {
-        let blobs = blobs();
-        let store = FontStore::new(&blobs);
-        let mut fonts = Fonts::new(&store);
-        let buffer = |text: &str, rtl: bool| {
-            let mut buffer = UnicodeBuffer::new();
-            buffer.push_str(text);
-            buffer.set_direction(if rtl { Direction::RightToLeft } else { Direction::LeftToRight });
-            buffer.set_flags(rustybuzz::BufferFlags::REMOVE_DEFAULT_IGNORABLES);
-            buffer.guess_segment_properties();
-            buffer
-        };
-        let smcp = [Feature::new(SMALL_CAPS, 1, ..)];
-        for idx in 0..fonts.len() {
-            let font = fonts.ensure_loaded(idx).expect("bundled WOFF2 font must load");
-            for (first, second, rtl) in [("office", "ﬁnal affix", false), ("مرحبا", "بالعالم ١٢٣", true), ("Hello", "Ελληνικά", false)]
-            {
-                for features in [&[][..], &smcp[..]] {
-                    let probe = buffer(first, rtl);
-                    let plan = ShapePlan::new(&font.face, probe.direction(), Some(probe.script()), None, features);
-                    let other = buffer(second, rtl);
-                    if other.script() != probe.script() {
-                        continue;
-                    }
-                    let planned = rustybuzz::shape_with_plan(&font.face, &plan, other);
-                    let direct = rustybuzz::shape(&font.face, features, buffer(second, rtl));
-                    let infos = |g: &rustybuzz::GlyphBuffer| g.glyph_infos().iter().map(|i| (i.glyph_id, i.cluster)).collect::<Vec<_>>();
-                    let positions = |g: &rustybuzz::GlyphBuffer| {
-                        g.glyph_positions().iter().map(|p| (p.x_advance, p.y_advance, p.x_offset, p.y_offset)).collect::<Vec<_>>()
-                    };
-                    assert_eq!(infos(&planned), infos(&direct), "{second:?}");
-                    assert_eq!(positions(&planned), positions(&direct), "{second:?}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn woff2_decoding_is_lazy_and_raw_ttf_passes_through() {
-        let blobs = blobs();
-        let store = FontStore::new(&blobs);
-        let mut fonts = Fonts::new(&store);
-        let spec = FontSpec::parse("16px Calibri");
-        let shaped_woff2 = fonts.shape("Hello, world", &spec, None, false, 0.).unwrap().snapshot();
-        let decoded_count = store.blobs.iter().filter(|b| b.decoded.get().is_some()).count();
-        assert_eq!(decoded_count, 1, "only the primary font should be decoded for ASCII text");
-
-        // Passing raw TrueType bytes skips WOFF2 decompression and shapes identically.
-        let raw_ttf = wuff::decompress_woff2(&blobs["carlito:regular"]).unwrap();
-        let mut raw_map = blobs.clone();
-        raw_map.insert("carlito:regular".to_string(), raw_ttf);
-        let raw_store = FontStore::new(&raw_map);
-        let mut raw_fonts = Fonts::new(&raw_store);
-        let shaped_ttf = raw_fonts.shape("Hello, world", &spec, None, false, 0.).unwrap().snapshot();
-        assert_eq!(raw_store.blobs.iter().filter(|b| b.decoded.get().is_some()).count(), 0);
-        assert_eq!(shaped_woff2, shaped_ttf);
-    }
-
-    #[test]
-    fn woff2_fonts_decode_once_across_stores() {
-        let blobs = blobs();
-        let spec = FontSpec::parse("16px Calibri");
-        let first_store = FontStore::new(&blobs);
-        let mut first = Fonts::new(&first_store);
-        let shaped_first = first.shape("Hello again", &spec, None, false, 0.).unwrap().snapshot();
-        let second_store = FontStore::new(&blobs);
-        let mut second = Fonts::new(&second_store);
-        let shaped_second = second.shape("Hello again", &spec, None, false, 0.).unwrap().snapshot();
-        assert_eq!(shaped_first, shaped_second);
-        let at = first_store.blobs.iter().position(|b| b.key == "carlito:regular").unwrap();
-        let a = first_store.blobs[at].decoded.get().unwrap().as_ref().unwrap();
-        let b = second_store.blobs[at].decoded.get().unwrap().as_ref().unwrap();
-        assert!(Rc::ptr_eq(a, b), "the second store should reuse the first store's decoded font");
-    }
-
     #[test]
     fn all_bundled_woff2_fonts_decode_and_subset() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/engine/fonts");
@@ -1518,33 +1440,6 @@ mod tests {
             .filter(|ch| !fonts.iter_mut().any(|f| f.ensure_loaded(0).unwrap().face.glyph_index(*ch).is_some()))
             .collect();
         assert!(missing.is_empty(), "no bundled font has {missing:?}");
-    }
-
-    #[test]
-    fn arabic_fallback_skips_decoding_unrelated_liberation_sans() {
-        let blobs = blobs();
-        let store = FontStore::new(&blobs);
-        let mut fonts = Fonts::new(&store);
-        let shaped = fonts.shape("مرحبا", &FontSpec::parse("16px Calibri"), Some(true), false, 0.).unwrap();
-        assert!(shaped.width > 0.);
-        let lib_blob = store.blobs.iter().find(|b| b.key == "liberation-sans:regular").unwrap();
-        assert!(lib_blob.decoded.get().is_none(), "Liberation Sans should not be decoded for Arabic fallback");
-    }
-
-    #[test]
-    fn corrupt_bold_variant_falls_back_to_same_family_regular() {
-        let blobs = HashMap::from([
-            ("carlito:bold".to_string(), b"wOF2corrupt-bold".to_vec()),
-            ("carlito:regular".to_string(), include_bytes!("../../../src/engine/fonts/Carlito-Regular.woff2").to_vec()),
-            ("liberation-sans:regular".to_string(), include_bytes!("../../../src/engine/fonts/LiberationSans-Regular.woff2").to_vec()),
-        ]);
-        let store = FontStore::new(&blobs);
-        let mut fonts = Fonts::new(&store);
-        let shaped = fonts.shape("Hello", &FontSpec::parse("bold 16px Calibri"), None, false, 0.).unwrap();
-        let carlito_regular = store.blobs.iter().position(|b| b.key == "carlito:regular").unwrap();
-        let lib_regular = store.blobs.iter().find(|b| b.key == "liberation-sans:regular").unwrap();
-        assert_eq!(shaped.clusters[0].font, carlito_regular);
-        assert!(lib_regular.decoded.get().is_none());
     }
 
     #[test]

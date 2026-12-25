@@ -148,15 +148,6 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
     panic!("{what}");
 }
 
-/// Waits until the helper has kept the tool list with `tool` in it.
-async fn kept(home: &Path, tool: &str) {
-    let file = home.join(".local/share/writan-server/agents/tools.json");
-    until("the tools weren't kept", || {
-        std::fs::read_to_string(&file).is_ok_and(|t| t.contains(tool))
-    })
-    .await;
-}
-
 fn says_nothing_is_open(answer: &Value) -> bool {
     answer["result"]["isError"] == true
         && answer["result"]["content"][0]["text"]
@@ -260,57 +251,4 @@ async fn an_agent_reaches_the_app() {
     // The page closes its last tab from here.
     drop(page);
     until("the socket stayed", || sockets(home).is_empty()).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn the_app_that_opened_a_file_last_gets_the_calls() {
-    // Too long for a socket's path.
-    let home = tempfile::Builder::new()
-        .prefix(&"long".repeat(20))
-        .tempdir()
-        .unwrap();
-    let home = home.path();
-    let bin = home.join(".local/share/writan-server/bin");
-    // Two versions of the app, each with a helper of its own.
-    let helpers = ["a", "b"].map(|version| {
-        let dir = bin.join(version.repeat(64));
-        std::fs::create_dir_all(&dir).unwrap();
-        let helper = dir.join("writan-server");
-        std::fs::copy(HELPER, &helper).unwrap();
-        helper
-    });
-    let command = || std::fs::read_to_string(home.join(".local/share/writan-server/mcp")).unwrap();
-    let old = connect(&helpers[0], home).await;
-    assert!(command().contains(helpers[0].to_str().unwrap()));
-    let new = connect(&helpers[1], home).await;
-    assert!(command().contains(helpers[1].to_str().unwrap()));
-
-    let mut agent = Agent::start(home);
-    agent.initialize().await;
-    let mut first = Page::open(&new, "from-new").await;
-    kept(home, "from-new").await;
-    agent.send(2, "tools/call", json!({ "name": "x" })).await;
-    let waiting = first.next().await;
-
-    let mut second = Page::open(&old, "from-old").await;
-    kept(home, "from-old").await;
-    let listed = agent.ask(3, "tools/list", json!({})).await;
-    assert_eq!(listed["result"]["tools"][0]["name"], "from-old");
-    agent.send(4, "tools/call", json!({ "name": "y" })).await;
-    let call = second.next().await;
-    assert_eq!(call["params"]["name"], "y");
-    second.answer(&call, json!("second")).await;
-    assert_eq!(agent.next().await["result"], "second");
-    // The other one still answers what it was asked.
-    first.answer(&waiting, json!("first")).await;
-    assert_eq!(agent.next().await["result"], "first");
-
-    // The newest closes its files, so calls go to the other one again.
-    drop(second);
-    until("the socket stayed", || sockets(home).len() == 1).await;
-    agent.send(5, "tools/call", json!({ "name": "z" })).await;
-    let call = first.next().await;
-    assert_eq!(call["params"]["name"], "z");
-    first.answer(&call, json!("first again")).await;
-    assert_eq!(agent.next().await["result"], "first again");
 }

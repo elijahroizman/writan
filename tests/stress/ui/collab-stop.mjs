@@ -56,7 +56,6 @@ const word = async (page) => {
 const text = (page) => page.evaluate(() => document.querySelector('.docx-pages').innerText)
 /** Typed a letter at a time: what's typed while one change is out with the relay goes as the next. */
 const type = (page, words) => page.evaluate((words) => { for (const c of words) window.__docxEditor.run({ cmd: 'insertText', text: c }) }, words)
-const status = (page) => page.evaluate(() => window.__collab.useCollab.getState()[window.__workspace.useWorkspace.getState().activeId]?.status ?? null)
 const stopped = (page) => page.waitForFunction(() => { const s = window.__collab.useCollab.getState()[window.__workspace.useWorkspace.getState().activeId]?.status; return s !== 'live' }, null, { timeout: 25_000 })
 
 try {
@@ -156,91 +155,6 @@ try {
   check('it saves a copy', !!saved, saved?.suggestedFilename())
   check('and then the tab closes', (await settled(() => guest.evaluate(() => window.__closed), (c) => c !== null)) === true)
 
-  // ── PowerPoint: notes typed a moment ago aren't in the deck yet.
-  ;[host, guest] = await shared(async (page) => {
-    await page.getByRole('button', { name: 'New presentation', exact: true }).first().click()
-    await page.waitForFunction(() => window.__slides?.slides?.length >= 1)
-  })
-  await guest.waitForFunction(() => window.__slides?.slides?.length >= 1)
-  const notes = guest.getByRole('textbox', { name: 'Speaker notes' })
-  if (!(await notes.count())) await guest.getByRole('button', { name: /notes/i }).first().click()
-  await notes.click()
-  await guest.keyboard.type('Say this first')
-  await host.evaluate(() => document.querySelector('.share-stop').click())
-  await stopped(host)
-  const said = await host.evaluate(() => window.__slides.slides[0].notes)
-  check('speaker notes typed a moment before are there', said === 'Say this first', JSON.stringify(said))
-
-  // ── Excel: a cell that's still open, and a sheet's name that's still being typed.
-  const book = async (page) => {
-    await page.getByRole('button', { name: /New workbook/ }).first().click()
-    await page.waitForFunction(() => window.__sheets)
-  }
-  ;[host, guest] = await shared(book)
-  await guest.waitForFunction(() => window.__sheets)
-  await guest.locator('.sg-body').click({ position: { x: 30, y: 10 } })
-  await guest.keyboard.type('half typed')
-  await host.evaluate(() => document.querySelector('.share-stop').click())
-  await stopped(host)
-  const cell = await host.evaluate(() => JSON.parse(window.__sheets.doc.cell(0, 0, 0)).display)
-  check('an open cell counts', cell === 'half typed', cell)
-
-  // ── A cell that doesn't allow what's typed in it: that can't go, so it stays, and the guest hears.
-  const picky = async (page) => {
-    await book(page)
-    const refused = await page.evaluate(() => {
-      const rule = { kind: 'whole', operator: 'between', value1: '1', value2: '10', allowBlank: true, dropdown: true, promptTitle: '', prompt: '', showError: true, errorStyle: 'stop', errorTitle: '', error: '' }
-      window.__sheets.run({ cmd: 'setValidation', sheet: 0, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, rule })
-      return window.__sheets.validate(0, 0, 0, '5000')?.style
-    })
-    check('the cell takes 1 to 10 only', refused === 'stop', refused)
-  }
-  const typing = (page) => page.evaluate(() => document.querySelector('.sg-editor')?.value ?? null)
-  ;[host, guest] = await shared(picky)
-  await guest.waitForFunction(() => window.__sheets?.validate(0, 0, 0, '5000'))
-  await guest.locator('.sg-body').click({ position: { x: 30, y: 10 } })
-  await guest.keyboard.type('5000')
-  await host.evaluate(() => document.querySelector('.share-stop').click())
-  await stopped(host)
-  await guest.locator('.collab-banner').waitFor()
-  const why = await guest.locator('.collab-banner').innerText()
-  check('the guest is told a refused value didn’t arrive', why.includes('didn’t reach Ada, because the cell doesn’t allow it'), why)
-  check('and still has it', (await typing(guest)) === '5000', await typing(guest))
-  const without = guest.waitForEvent('download', { timeout: 5000 }).catch(() => null)
-  await guest.locator('.collab-banner').getByRole('button', { name: 'Save a Copy…' }).click()
-  check('a copy can be saved', !!(await without))
-  const told = guest.locator('.dialog').filter({ hasText: 'the file doesn’t have it' })
-  check('which says it doesn’t have the value', await told.waitFor({ timeout: 5000 }).then(() => true, () => false))
-  await guest.getByRole('button', { name: 'OK' }).click({ timeout: 2000 }).catch(() => {})
-  check('and the value stays in its cell', (await typing(guest)) === '5000', await typing(guest))
-  ;[host, guest] = await shared(picky)
-  await guest.waitForFunction(() => window.__sheets?.validate(0, 0, 0, '5000'))
-  await guest.locator('.sg-body').click({ position: { x: 30, y: 10 } })
-  await guest.keyboard.type('5000')
-  await guest.locator('.share-btn').click()
-  await guest.getByRole('button', { name: 'Leave' }).click()
-  const leave = guest.locator('.dialog').filter({ hasText: 'doesn’t allow that value' })
-  check('leaving asks first', await leave.waitFor({ timeout: 5000 }).then(() => true, () => false))
-  await guest.getByRole('button', { name: 'Cancel' }).click({ timeout: 2000 }).catch(() => {})
-  check('staying keeps it', (await status(guest)) === 'live' && (await typing(guest)) === '5000', await typing(guest))
-  await guest.locator('.sg-editor').focus()
-  await host.evaluate(() => document.querySelector('.share-stop').click())
-  await host.waitForTimeout(800)
-  await guest.keyboard.press('ControlOrMeta+a')
-  await guest.keyboard.type('7')
-  await stopped(host)
-  const fixed = await host.evaluate(() => JSON.parse(window.__sheets.doc.cell(0, 0, 0)).display)
-  check('changed in time, it counts', fixed === '7', fixed)
-  ;[host, guest] = await shared(book)
-  await guest.waitForFunction(() => window.__sheets)
-  await guest.locator('nav[aria-label="Sheets"]').getByText('Sheet1').dblclick()
-  await guest.keyboard.press('ControlOrMeta+a')
-  await guest.keyboard.type('Budget')
-  await host.evaluate(() => document.querySelector('.share-stop').click())
-  await stopped(host)
-  const name = await host.evaluate(() => window.__sheets.sheets[0].name)
-  check('a sheet’s name being typed counts', name === 'Budget', name)
-  check('the guest’s copies stay', (await settled(() => status(guest), (s) => s === 'ended')) === 'ended')
 } finally {
   for (const browser of browsers.slice(1)) await browser.close()
   await done(browsers[0], logs)

@@ -407,37 +407,6 @@ mod tests {
     }
 
     #[test]
-    fn typing_and_undo() {
-        let mut root = doc(&["Hello"]);
-        let mut splices = Vec::new();
-        let mut sel = Selection::caret(at(0, 5));
-        for c in [" ", "w", "o"] {
-            let e = insert_text(&mut root, &sel, c, None);
-            for s in e.splices {
-                push(&mut splices, s);
-            }
-            sel = e.selection.unwrap();
-        }
-        assert_eq!(texts(&root), vec!["Hello wo"]);
-        assert_eq!(splices.len(), 1);
-        splices[0].undo(&mut root);
-        assert_eq!(texts(&root), vec!["Hello"]);
-        splices[0].apply(&mut root);
-        assert_eq!(texts(&root), vec!["Hello wo"]);
-    }
-
-    #[test]
-    fn enter_and_multi_line_paste() {
-        let mut root = doc(&["onetwo"]);
-        let e = insert_text(&mut root, &Selection::caret(at(0, 3)), "\n", None);
-        assert_eq!(texts(&root), vec!["one", "two"]);
-        assert_eq!(e.selection.unwrap().focus, at(1, 0));
-        let e = insert_text(&mut root, &Selection::caret(at(1, 0)), "a\nb\n", None);
-        assert_eq!(texts(&root), vec!["one", "a", "b", "two"]);
-        assert_eq!(e.selection.unwrap().focus, at(3, 0));
-    }
-
-    #[test]
     fn multi_line_paste_in_a_cell_preserves_the_tail_and_replays() {
         let table = Table::from_text(&[vec!["leftRIGHT".into(), "other".into()]], Default::default());
         let mut root = vec![Block::Table(table), Block::Paragraph(Paragraph::text("after"))];

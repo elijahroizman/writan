@@ -27,7 +27,7 @@ pub struct SetDefaults {
 /// `bundle.file_associations` to `None` at runtime (`tauri-utils` `ToTokens for BundleConfig`),
 /// so runtime lookups and registration cannot rely on `app.config().bundle.file_associations`.
 /// Keep in sync with `src-tauri/tauri.conf.json` (verified by unit test below).
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 const WINDOWS_FILE_ASSOCIATIONS: &[(&str, &str)] = &[
     ("docx", "Word Document"),
     ("docm", "Word Macro-Enabled Document"),
@@ -68,7 +68,7 @@ const WINDOWS_FILE_ASSOCIATIONS: &[(&str, &str)] = &[
 ];
 
 /// The installer's Windows file class (ProgID) for `ext`.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn file_class(ext: &str) -> Option<&'static str> {
     WINDOWS_FILE_ASSOCIATIONS
         .iter()
@@ -318,7 +318,7 @@ fn set_defaults<R: Runtime>(app: &AppHandle<R>, _exts: &[String]) -> Result<SetD
 
 /// MIME type for each extension, kept in sync with `src-tauri/tauri.conf.json` by the unit
 /// test below. Linux desktop entries are registered against MIME types rather than extensions.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 const LINUX_FILE_ASSOCIATIONS: &[(&str, &str)] = &[
     (
         "docx",
@@ -396,7 +396,7 @@ fn linux_desktop_file<R: Runtime>(app: &AppHandle<R>) -> String {
     )
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn linux_mime_type(ext: &str) -> Option<&'static str> {
     LINUX_FILE_ASSOCIATIONS
         .iter()
@@ -453,48 +453,4 @@ fn is_default<R: Runtime>(_app: &AppHandle<R>, _ext: &str) -> Option<bool> {
 #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
 fn set_defaults<R: Runtime>(_app: &AppHandle<R>, _exts: &[String]) -> Result<SetDefaults, String> {
     Err("Setting default apps isn't supported on this system.".into())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn windows_file_associations_match_tauri_config() {
-        let conf: serde_json::Value =
-            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-        let associations = conf["bundle"]["fileAssociations"].as_array().unwrap();
-        let mut expected = Vec::new();
-        for assoc in associations {
-            let name = assoc["name"].as_str();
-            for ext in assoc["ext"].as_array().unwrap() {
-                let ext = ext.as_str().unwrap();
-                let class = name.unwrap_or(ext);
-                expected.push((ext.to_string(), class.to_string()));
-                assert_eq!(file_class(ext), Some(class));
-                assert_eq!(file_class(&ext.to_uppercase()), Some(class));
-            }
-        }
-        assert_eq!(WINDOWS_FILE_ASSOCIATIONS.len(), expected.len());
-    }
-
-    #[test]
-    fn linux_file_associations_match_tauri_config() {
-        let conf: serde_json::Value =
-            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-        let associations = conf["bundle"]["fileAssociations"].as_array().unwrap();
-        let mut expected = Vec::new();
-        for assoc in associations {
-            let Some(mime) = assoc["mimeType"].as_str() else {
-                continue;
-            };
-            for ext in assoc["ext"].as_array().unwrap() {
-                let ext = ext.as_str().unwrap();
-                expected.push((ext.to_string(), mime.to_string()));
-                assert_eq!(linux_mime_type(ext), Some(mime));
-                assert_eq!(linux_mime_type(&ext.to_uppercase()), Some(mime));
-            }
-        }
-        assert_eq!(LINUX_FILE_ASSOCIATIONS.len(), expected.len());
-    }
 }

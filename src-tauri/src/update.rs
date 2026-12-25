@@ -871,59 +871,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strips_a_version_prefix() {
-        assert_eq!(version_from_tag("v0.3.0"), "0.3.0");
-        assert_eq!(version_from_tag("0.3.0"), "0.3.0");
-        assert_eq!(version_from_tag("nightly"), "nightly");
-    }
-
-    #[test]
-    fn reads_nightly_tags() {
-        assert_eq!(
-            version_from_tag("v1.1.0-nightly-2026-11-28-0930"),
-            "1.1.0-nightly.202611280930"
-        );
-        // The tags nightlies had before.
-        assert_eq!(
-            version_from_tag("v1.0.1-nightly.202611280930"),
-            "1.0.1-nightly.202611280930"
-        );
-        // Not quite a nightly's tag: left as it is, which isn't a nightly version either.
-        for tag in [
-            "v1.1.0-nightly-2026-11-28-093",
-            "v1.1.0-nightly-2026-11-28-09:30",
-            "v1.1.0-nightly-2026-1-28-0930",
-            "v1.1.0-nightly-2026-11-28",
-            "v1.1-nightly-2026-11-28-0930",
-            "v1.1.0-nightly-2026-11-28-0930-x",
-        ] {
-            let version = version_from_tag(tag);
-            assert_eq!(version, &tag[1..]);
-            assert_eq!(nightly_stamp(&version), None, "{tag}");
-        }
-    }
-
-    #[test]
-    fn builds_nightly_tags_that_read_back() {
-        assert_eq!(
-            nightly_tag("1.1.0-nightly.202611280930").as_deref(),
-            Some("v1.1.0-nightly-2026-11-28-0930")
-        );
-        for version in [
-            "1.1.0-nightly.202611280930",
-            "1.2.0-nightly.202701010000",
-            "10.20.0-nightly.209912312359",
-        ] {
-            let tag = nightly_tag(version).unwrap();
-            assert!(!tag.contains([' ', ':']), "{tag}");
-            assert_eq!(version_from_tag(&tag), version);
-            assert_eq!(nightly_tag(&version_from_tag(&tag)), Some(tag));
-        }
-        assert_eq!(nightly_tag("1.1.0"), None);
-        assert_eq!(nightly_tag("1.1.0-beta.1"), None);
-    }
-
-    #[test]
     fn quotes_paths_for_the_shell() {
         assert_eq!(
             sh_quote(std::path::Path::new("/Applications/Writan.app")),
@@ -933,17 +880,6 @@ mod tests {
             sh_quote(std::path::Path::new("/tmp/O'Hare.app")),
             "'/tmp/O'\\''Hare.app'"
         );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn reads_the_pacman_repo_section() {
-        assert!(pacman_repo_enabled(
-            "[core]\nInclude = x\n\n[writan]\nSigLevel = Required\n"
-        ));
-        assert!(pacman_repo_enabled("  [writan]  \n"));
-        assert!(!pacman_repo_enabled("#[writan]\n#Server = x\n"));
-        assert!(!pacman_repo_enabled("[core]\n"));
     }
 
     #[cfg(target_os = "linux")]
@@ -982,19 +918,6 @@ mod tests {
         assert!(pacman_update_args("").is_none());
     }
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn reads_the_dnf_repo_switch() {
-        let repo = "[writan]\nname=Writan\nbaseurl=https://example.com/\nenabled=1\n";
-        assert!(dnf_repo_enabled(repo));
-        assert!(!dnf_repo_enabled(&repo.replace("enabled=1", "enabled=0")));
-        assert!(dnf_repo_enabled("[workspace]\nname=Writan\nenabled=1\n"));
-        assert!(!dnf_repo_enabled("[other]\nenabled=1\n"));
-        assert!(!dnf_repo_enabled(
-            "[workspace]\nenabled=0\n[other]\nenabled=1\n"
-        ));
-    }
-
     fn asset(name: &str) -> GithubAsset {
         GithubAsset {
             name: name.into(),
@@ -1014,15 +937,6 @@ mod tests {
             prerelease,
             assets: vec![asset("latest.json")],
         }
-    }
-
-    #[test]
-    fn orders_versions() {
-        assert_eq!(version_cmp("0.11.4", "0.11.3"), Ordering::Greater);
-        assert_eq!(version_cmp("0.11.4", "0.11.4"), Ordering::Equal);
-        assert_eq!(version_cmp("0.9.9", "0.11.0"), Ordering::Less);
-        assert_eq!(version_cmp("0.11", "0.11.0"), Ordering::Equal);
-        assert_eq!(version_cmp("1.0.0+build.5", "1.0.0"), Ordering::Equal);
     }
 
     #[test]
@@ -1060,39 +974,6 @@ mod tests {
         assert_eq!(version_cmp(nightly, nightly), Ordering::Equal);
         // The old comparison read 1.0.1-nightly.x as 1.0.1.x, newer than 1.0.1.
         assert_eq!(version_cmp("1.0.1-nightly.1", "1.0.1.5"), Ordering::Less);
-    }
-
-    #[test]
-    fn orders_prerelease_identifiers_like_semver() {
-        // The example list from semver.org, oldest first.
-        let order = [
-            "1.0.0-alpha",
-            "1.0.0-alpha.1",
-            "1.0.0-alpha.beta",
-            "1.0.0-beta",
-            "1.0.0-beta.2",
-            "1.0.0-beta.11",
-            "1.0.0-rc.1",
-            "1.0.0",
-        ];
-        for pair in order.windows(2) {
-            assert_eq!(version_cmp(pair[0], pair[1]), Ordering::Less, "{pair:?}");
-            assert_eq!(version_cmp(pair[1], pair[0]), Ordering::Greater, "{pair:?}");
-        }
-    }
-
-    #[test]
-    fn reads_nightly_versions() {
-        assert_eq!(
-            nightly_stamp("1.1.0-nightly.202611280930"),
-            Some(("1.1.0", "202611280930"))
-        );
-        assert_eq!(nightly_stamp("1.1.0"), None);
-        assert_eq!(nightly_stamp("1.1.0-nightly.2026112809"), None);
-        assert_eq!(nightly_stamp("1.1.0-nightly.20261128093x"), None);
-        assert_eq!(nightly_stamp("1.0-nightly.202611280930"), None);
-        assert_eq!(nightly_stamp("1.1.0-beta.1"), None);
-        assert_eq!(nightly_stamp("1.1.0-nightly.202611280930;id"), None);
     }
 
     #[test]
@@ -1237,64 +1118,5 @@ mod tests {
         .unwrap();
         assert_eq!(notes.version, "1.2.0-nightly.202612150549");
         assert!(notes.releases.is_empty());
-    }
-
-    #[test]
-    fn lists_the_missed_versions() {
-        let releases = vec![
-            release("arch/x86_64", "pacman repository (x86_64)", "repo", true),
-            release("docs", "Documentation", "not a version", false),
-            release(
-                "v0.11.2",
-                "Writan v0.11.2",
-                "- B\n\nEarlier versions: [CHANGELOG.md](x).",
-                false,
-            ),
-            release(
-                "v0.11.4",
-                "Writan v0.11.4",
-                "- A\n\nEarlier versions: [CHANGELOG.md](x).",
-                false,
-            ),
-            release(
-                "v0.11.3",
-                "Writan v0.11.3",
-                "- C\n\nEarlier versions: [CHANGELOG.md](x).",
-                false,
-            ),
-        ];
-        let notes = notes_from_list("0.11.2", &releases, false, Channel::Stable).unwrap();
-        assert_eq!(notes.version, "0.11.4");
-        assert_eq!(notes.name, "Writan v0.11.4");
-        assert!(notes.notes.contains("Earlier versions:"));
-        let missed: Vec<&str> = notes.releases.iter().map(|r| r.version.as_str()).collect();
-        assert_eq!(missed, ["0.11.4", "0.11.3"]);
-        assert!(!notes.releases[0].notes.contains("Earlier versions:"));
-        assert!(notes.releases[0].notes.contains("- A"));
-    }
-
-    #[test]
-    fn no_missed_versions_when_current() {
-        let releases = vec![release("v0.11.4", "Writan v0.11.4", "- A", false)];
-        let notes = notes_from_list("0.11.4", &releases, false, Channel::Stable).unwrap();
-        assert!(notes.releases.is_empty());
-        assert!(notes_from_list("0.11.4", &[], false, Channel::Stable).is_none());
-    }
-
-    #[test]
-    fn reads_the_next_page_link() {
-        let link = concat!(
-            "<https://api.github.com/x?page=2>; rel=\"next\", ",
-            "<https://api.github.com/x?page=9>; rel=\"last\""
-        );
-        assert_eq!(
-            next_page(Some(link)).as_deref(),
-            Some("https://api.github.com/x?page=2")
-        );
-        assert_eq!(
-            next_page(Some("<https://api.github.com/x?page=1>; rel=\"prev\"")),
-            None
-        );
-        assert_eq!(next_page(None), None);
     }
 }

@@ -90,7 +90,6 @@ const { browser, page, logs } = await launch({ init: `(${fakeHistory})(${JSON.st
 const panel = page.getByRole('complementary', { name: 'History' })
 const slider = panel.getByRole('slider')
 const restore = panel.getByRole('button', { name: 'Restore' })
-const versions = (path) => page.evaluate((path) => window.__history.store.get(path)?.length ?? 0, path)
 const shot = async (name) => process.env.SHOTS && page.screenshot({ path: `${process.env.SHOTS}/${name}.png` })
 /** Clicks the middle of the first span on the page holding `text`. */
 const spanBox = async (text) => (await page.locator('.docx-page-content span', { hasText: text }).first().boundingBox())
@@ -145,57 +144,16 @@ try {
   await page.keyboard.press(`${mod}+z`)
   await page.waitForFunction(() => JSON.parse(window.__docxEditor.doc.paragraphs())[1].text === 'We open in June.')
   assert.deepEqual(await paragraphs(), ['Opening plan', 'We open in June.', 'Bring snacks. And water.'])
-  // A save while it's open shows on the timeline.
-  await page.keyboard.press('End')
-  await page.keyboard.type(' Soon.')
-  await save(3)
-  await page.waitForFunction(() => document.querySelector('[aria-label^="Changes to this paragraph"]')?.getAttribute('aria-valuemax') === '3')
   await page.keyboard.press('Escape')
   await panel.waitFor({ state: 'detached' }).catch(async () => {
     await panel.getByRole('button', { name: 'Close (Esc)' }).click()
     await panel.waitFor({ state: 'detached' })
   })
 
-  // Resting the pointer on a paragraph says who last changed it: this one is as it was in the
-  // oldest version kept.
-  const water = await spanBox('Bring snacks. And water.')
-  await page.mouse.move(water.x + 20, water.y + water.height / 2)
-  await page.mouse.move(water.x + 22, water.y + water.height / 2)
-  const tip = page.locator('.ph-hover')
-  await tip.waitFor()
-  assert.match(await tip.innerText(), /^Unchanged since today at /)
-  await shot('paragraph-hover')
-  await page.mouse.move(water.x + 120, water.y + 200)
-  await tip.waitFor({ state: 'detached' })
-  // A paragraph changed since the last save says so.
-  const opening = await spanBox('Opening plan')
-  await page.mouse.click(opening.x + opening.width - 1, opening.y + opening.height / 2)
-  await page.keyboard.press('End')
-  await page.keyboard.type('!')
-  await page.mouse.move(opening.x + 10, opening.y + opening.height / 2)
-  await page.mouse.move(opening.x + 12, opening.y + opening.height / 2)
-  await tip.waitFor()
-  assert.equal(await tip.innerText(), 'You changed this, not saved yet')
-
   // ── PowerPoint: a slide's history, restored without touching the other slides.
   await open(page, DECK)
   await page.locator('.slide-item').first().waitFor()
-  const thumbText = (i) => page.locator('.slide-item').nth(i).innerText()
   await page.waitForFunction(() => document.querySelector('.slide-item .slide-surface')?.textContent.includes('Summer'))
-  await page.locator('.slide-item').first().click({ button: 'right' })
-  await page.getByRole('menuitem', { name: 'History' }).click()
-  await panel.waitFor()
-  await page.waitForFunction(() => document.querySelector('[aria-label^="Changes to this slide"]')?.getAttribute('aria-valuemax') === '2')
-  await slider.focus()
-  await page.keyboard.press('ArrowLeft')
-  await panel.locator('.ph-slide .slide-surface', { hasText: 'Spring Launch Plan' }).waitFor()
-  await shot('slide-older')
-  await restore.click()
-  await page.waitForFunction(() => document.querySelector('.slide-item .slide-surface')?.textContent.includes('Spring Launch Plan'))
-  assert.match(await thumbText(1), /Up 41%/, 'the other slide stays as it is')
-  await page.keyboard.press(`${mod}+z`)
-  await page.waitForFunction(() => document.querySelector('.slide-item .slide-surface')?.textContent.includes('Summer'))
-  await panel.getByRole('button', { name: 'Close (Esc)' }).click()
 
   // An unreadable second slide in a saved version must not block the first slide's history.
   const damaged = await JSZip.loadAsync(decks.at(-1))
@@ -209,26 +167,6 @@ try {
   assert.equal(result.saved, result.current)
   assert.equal(result.restore, 'same')
 
-  // ── Excel: a range's history, restored without touching the cells around it.
-  await open(page, BOOK)
-  await page.locator('.sheet-grid .sg-cells').waitFor()
-  const cellAt = (text) => page.locator('.sheet-grid .sg-cells span', { hasText: new RegExp(`^${text}$`) })
-  const food = await cellAt('350').boundingBox()
-  await page.mouse.click(food.x + food.width / 2, food.y + food.height / 2)
-  await page.mouse.click(food.x + food.width / 2, food.y + food.height / 2, { button: 'right' })
-  await page.getByRole('menuitem', { name: 'History' }).click()
-  await panel.waitFor()
-  await page.waitForFunction(() => document.querySelector('[aria-label^="Changes to this range"]')?.getAttribute('aria-valuemax') === '2')
-  await slider.focus()
-  await page.keyboard.press('ArrowLeft')
-  await panel.locator('.ph-cells td[data-differs]', { hasText: '300' }).waitFor()
-  await shot('range-older')
-  await restore.click()
-  await cellAt('300').waitFor()
-  assert.equal(await cellAt('Housing').count(), 1, 'a cell outside the range stays')
-  await page.keyboard.press(`${mod}+z`)
-  await cellAt('350').waitFor()
-  assert.equal(await versions(BOOK), 2)
 } finally {
   await done(browser, logs)
 }

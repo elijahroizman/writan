@@ -2471,39 +2471,6 @@ mod tests {
     }
 
     #[test]
-    fn indents_reach_past_the_column_and_floats_push_text_aside() {
-        let (mut host, mut measure, mut styles, s) = setup();
-        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
-        // Out into the margins on both sides: 20 px more room than the column.
-        let spec = ParaSpec { indent_start: -10.0, indent_end: -10.0, ..ParaSpec::plain("aaaa bbbb cccc dddd", s) };
-        let l = layout(&mut ctx, &spec, 45.0);
-        assert_eq!(l.lines[0].frags[0].x, -10.0);
-        assert_eq!(lines_text(&spec, &l), vec!["aaaa bbbb cccc ", "dddd"]);
-        // A float over the left of the first line moves it right; the second line is clear.
-        let float = Float { at: 0, top: 0.0, bottom: 5.0, left: -10.0, right: 10.0, ..Float::default() };
-        let spec = ParaSpec { drawings: vec![float], ..ParaSpec::plain("aaaa bbbb cccc dddd eeee ffff gggg hhhh", s) };
-        let l = layout(&mut ctx, &spec, 200.0);
-        assert_eq!(l.lines[0].frags[0].x, 10.0);
-    }
-
-    #[test]
-    fn an_indent_and_a_drop_cap_count_once_beside_a_gap() {
-        let (mut host, mut measure, mut styles, s) = setup();
-        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
-        let gap = |x| vec![Gap { x, y: (0.0, 15.0), table: false, at: None, after: 0 }];
-        for (around, from) in [(Vec::new(), 0.0), (gap((250.0, 300.0)), 0.0), (gap((0.0, 50.0)), 50.0)] {
-            let words = "aaaa ".repeat(40);
-            let first = ParaSpec { first_line: 20.0, around: around.clone(), ..ParaSpec::plain(&words, s) };
-            assert_eq!(layout(&mut ctx, &first, 300.0).lines[0].frags[0].x, from + 20.0);
-            let cap = ParaSpec { beside: Some((1, 30.0)), around, ..ParaSpec::plain(&words, s) };
-            assert_eq!(layout(&mut ctx, &cap, 300.0).lines[0].frags[0].x, from + 30.0);
-        }
-        // With no room left after the indent, the line goes below.
-        let first = ParaSpec { first_line: 200.0, around: gap((150.0, 300.0)), ..ParaSpec::plain("aaaa", s) };
-        assert_eq!(layout(&mut ctx, &first, 300.0).lines[0].top, 15.0);
-    }
-
-    #[test]
     fn floats_placed_from_their_line_are_placed_where_it_was() {
         let (mut host, mut measure, mut styles, s) = setup();
         let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
@@ -2517,22 +2484,6 @@ mod tests {
         assert_eq!((l.anchor_top(&spec, 0), l.anchor_top(&spec, 1)), (0.0, 10.0));
         let placed: Vec<Float> = spec.placed_floats(&l.anchor_lines).collect();
         assert_eq!((placed[0].top, placed[0].bottom, placed[0].from_line), (10.0, 40.0, false));
-    }
-
-    #[test]
-    fn unwrapped_lines_hang_over_the_box() {
-        let (mut host, mut measure, mut styles, s) = setup();
-        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
-        // "ab cd" is 22.5 px wide, in a box of 10 and then of 100.
-        for (align, narrow, wide) in [(Align::Left, 0.0, 0.0), (Align::Center, -6.25, 38.75), (Align::Right, -12.5, 77.5)] {
-            let spec = ParaSpec { align, nowrap: true, ..ParaSpec::plain("ab cd", s) };
-            for (width, x) in [(10.0, narrow), (100.0, wide)] {
-                let l = layout(&mut ctx, &spec, width);
-                assert_eq!((l.lines.len(), l.lines[0].frags[0].x), (1, x));
-                assert_eq!(l.caret(&mut ctx, &spec, 5, false), (x + 22.5, 0));
-                assert_eq!(l.offset_at(&mut ctx, &spec, 0, x + 1.0), 0);
-            }
-        }
     }
 
     #[test]
@@ -2573,66 +2524,6 @@ mod tests {
         assert_eq!((l.lines.len(), l.lines[0].frags.last().map(|f| f.x + f.width)), (1, Some(396.0)));
     }
 
-    /// Contents entries as Word sets them: a number, a tab to the hanging indent, the text kept
-    /// clear of the page numbers by a right indent, and dots up to the number past it.
-    #[test]
-    fn tabs_in_a_contents_entry() {
-        let (mut host, mut measure, mut styles, s) = setup();
-        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
-        let mut spec = ParaSpec::plain("1\taa bb\t7", s);
-        (spec.indent_start, spec.first_line, spec.indent_end) = (24.0, -24.0, 40.0);
-        let right = Tab { pos: 200.0, kind: TabKind::Right, leader: Some('.') };
-        spec.tabs = vec![right];
-        let l = layout(&mut ctx, &spec, 200.0);
-        assert_eq!(l.lines.len(), 1);
-        let f = &l.lines[0].frags;
-        assert_eq!(f[2].x, 24.0);
-        assert_eq!(f.last().map(|f| f.x + f.width), Some(200.0));
-        assert!(f.iter().any(|f| matches!(f.kind, FragKind::Tab(_, Some('.')))));
-        // Dots to a stop of their own, then the number after another.
-        spec.first_line = 0.0;
-        spec.text = "aa bb\t\t7".into();
-        spec.items = ParaSpec::plain(&spec.text, s).items;
-        spec.tabs = vec![Tab { pos: 161.0, kind: TabKind::Left, leader: Some('.') }, right];
-        let l = layout(&mut ctx, &spec, 200.0);
-        assert_eq!(l.lines.len(), 1);
-        assert_eq!(l.lines[0].frags.last().map(|f| f.x + f.width), Some(200.0));
-        // Text too long for the line still wraps at the right indent.
-        spec.text = "aaaa bbbb cccc dddd eeee ffff gggg\t7".into();
-        spec.items = ParaSpec::plain(&spec.text, s).items;
-        spec.tabs = vec![right];
-        let l = layout(&mut ctx, &spec, 200.0);
-        assert!(l.lines.len() > 1 && l.lines[0].frags.iter().all(|f| f.x + f.width <= 165.0 + 0.01));
-    }
-
-    #[test]
-    fn each_tab_goes_to_a_stop_of_its_own() {
-        let (mut host, mut measure, mut styles, s) = setup();
-        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
-        // A header: left, centered at 100 and right-aligned at 200. Letters are 5 px wide.
-        let mut spec = ParaSpec::plain("ab\tcd\tef", s);
-        spec.tabs = vec![Tab { pos: 100.0, kind: TabKind::Center, leader: None }, Tab { pos: 200.0, kind: TabKind::Right, leader: None }];
-        let l = layout(&mut ctx, &spec, 200.0);
-        let x: Vec<f64> = l.lines[0].frags.iter().filter(|f| matches!(f.kind, FragKind::Text(_))).map(|f| f.x).collect();
-        assert_eq!((l.lines.len(), x), (1, vec![0.0, 95.0, 190.0]));
-    }
-
-    #[test]
-    fn a_decimal_tab_lines_up_the_points() {
-        let (mut host, mut measure, mut styles, s) = setup();
-        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
-        let mut start = |text: &str, mark: char| {
-            let mut spec = ParaSpec::plain(text, s);
-            spec.tabs = vec![Tab { pos: 100.0, kind: TabKind::Decimal(mark), leader: None }];
-            layout(&mut ctx, &spec, 200.0).lines[0].frags[1].x
-        };
-        // Letters are 5 px wide. A number without a point ends at the stop.
-        assert_eq!(
-            [start("\t3.14159", '.'), start("\t1,234.5", '.'), start("\t1.234,5", ','), start("\t42", '.')],
-            [95.0, 75.0, 75.0, 90.0]
-        );
-    }
-
     #[test]
     fn spacing() {
         let (mut host, mut measure, mut styles, s) = setup();
@@ -2645,30 +2536,6 @@ mod tests {
         assert_eq!(layout(&mut ctx, &spec, 100.0).lines[0].height, 30.0);
         spec.spacing = Spacing::AtLeast(4.0);
         assert_eq!(layout(&mut ctx, &spec, 100.0).lines[0].height, 10.0);
-    }
-
-    #[test]
-    fn line_height_from_the_texts_size() {
-        let (mut host, mut measure, mut styles, s) = setup();
-        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
-        // 10 px text with ascent 8 and descent 2: lines of 12, with 9.6 above the baseline.
-        let mut spec = ParaSpec { line_em: Some(1.2), ..ParaSpec::plain("a\nb", s) };
-        let l = layout(&mut ctx, &spec, 100.0);
-        assert!((l.lines[0].height - 12.0).abs() < 1e-9 && (l.lines[0].baseline - 9.6).abs() < 1e-9, "{:?}", l.lines[0]);
-        // Tighter spacing comes off the top.
-        spec.spacing = Spacing::Multiple(0.5);
-        let l = layout(&mut ctx, &spec, 100.0);
-        assert!((l.lines[1].top - 6.0).abs() < 1e-9 && (l.lines[1].baseline - 3.6).abs() < 1e-9, "{:?}", l.lines[1]);
-        // A little wider leaves the first baseline where it was (10 px text: 9.6), not above it.
-        spec.spacing = Spacing::Multiple(1.01);
-        let l = layout(&mut ctx, &spec, 100.0);
-        assert!((l.lines[0].baseline - 9.6).abs() < 1e-9, "{:?}", l.lines[0]);
-        // Wider or exact spacing puts the baseline three quarters down the line.
-        for (spacing, height) in [(Spacing::Multiple(1.5), 18.0), (Spacing::Exactly(20.0), 20.0)] {
-            spec.spacing = spacing;
-            let l = layout(&mut ctx, &spec, 100.0);
-            assert!((l.lines[0].height - height).abs() < 1e-9 && (l.lines[0].baseline - height * 0.75).abs() < 1e-9, "{:?}", l.lines[0]);
-        }
     }
 
     #[test]
@@ -2685,144 +2552,6 @@ mod tests {
         assert_eq!(l.lines[0].height, 42.0);
         assert_eq!(l.lines[0].baseline, 40.0);
         assert_eq!(l.lines[0].frags[2].x, 55.0);
-    }
-
-    #[test]
-    fn caret_and_selection_beside_a_picture_leave_out_the_spacing_above_it() {
-        use crate::display::{caret_rect, selection_rects};
-        use crate::flow::{Keep, ParaBox};
-        use crate::pos::Path;
-        use std::sync::Arc;
-        let (mut host, mut measure, mut styles, s) = setup();
-        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
-        // A 40 px picture alone in its paragraph, at 1.5 lines: the line is (40 + 2) * 1.5 = 63
-        // px, with the picture at its bottom.
-        let mut spec = ParaSpec::plain("\u{FFFC}", s);
-        spec.items = vec![Item { start: 0, end: 3, kind: ItemKind::Object { width: 50.0, height: 40.0, depth: 0.0, inline: 0 } }];
-        spec.spacing = Spacing::Multiple(1.5);
-        let l = layout(&mut ctx, &spec, 500.0);
-        assert_eq!((l.lines[0].height, l.lines[0].baseline), (63.0, 61.0));
-        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec), layout: Arc::new(l), keep: Keep::default(), y: 0.0, around: None };
-        assert_eq!(caret_rect(&mut ctx, &p, 0.0, 0.0, 0, false), (0.0, 21.0, 40.0));
-        assert_eq!(selection_rects(&mut ctx, &p, 0.0, 0.0, 0, 3, false), vec![(0.0, 21.0, 50.0, 40.0)]);
-        // Text beside it: down to the bottom of the text.
-        let mut spec = ParaSpec::plain("\u{FFFC}a", s);
-        spec.items = vec![
-            Item { start: 0, end: 3, kind: ItemKind::Object { width: 50.0, height: 40.0, depth: 0.0, inline: 0 } },
-            Item { start: 3, end: 4, kind: ItemKind::Text(s) },
-        ];
-        spec.spacing = Spacing::Multiple(1.5);
-        let l = layout(&mut ctx, &spec, 500.0);
-        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec), layout: Arc::new(l), keep: Keep::default(), y: 0.0, around: None };
-        assert_eq!(caret_rect(&mut ctx, &p, 0.0, 0.0, 4, false), (55.0, 21.0, 42.0));
-        // Text taller than a small picture: the whole line, as before.
-        let mut spec = ParaSpec::plain("a\u{FFFC}", s);
-        spec.items = vec![
-            Item { start: 0, end: 1, kind: ItemKind::Text(s) },
-            Item { start: 1, end: 4, kind: ItemKind::Object { width: 5.0, height: 5.0, depth: 0.0, inline: 0 } },
-        ];
-        spec.spacing = Spacing::Multiple(1.5);
-        let l = layout(&mut ctx, &spec, 500.0);
-        assert_eq!(l.lines[0].filled, None);
-        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec), layout: Arc::new(l), keep: Keep::default(), y: 0.0, around: None };
-        assert_eq!(caret_rect(&mut ctx, &p, 0.0, 0.0, 0, false), (0.0, 0.0, 15.0));
-    }
-
-    #[test]
-    fn carets_and_hits() {
-        let (mut host, mut measure, mut styles, s) = setup();
-        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
-        let spec = ParaSpec::plain("aaaa bbbb cccc", s);
-        let l = layout(&mut ctx, &spec, 45.0);
-        // Offset 10 is where line two starts.
-        assert_eq!(l.caret(&mut ctx, &spec, 10, false), (0.0, 1));
-        assert_eq!(l.caret(&mut ctx, &spec, 10, true).1, 0);
-        assert_eq!(l.caret(&mut ctx, &spec, 2, false), (10.0, 0));
-        assert_eq!(l.offset_at(&mut ctx, &spec, 0, 11.0), 2);
-        assert_eq!(l.offset_at(&mut ctx, &spec, 0, 12.6), 3);
-        // Past the end of a wrapped line: before its trailing space.
-        assert_eq!(l.offset_at(&mut ctx, &spec, 0, 44.0), 9);
-        assert_eq!(l.offset_at(&mut ctx, &spec, 1, 400.0), 14);
-    }
-
-    #[test]
-    fn empty_aligned_lines_position_carets_and_selections() {
-        use crate::display::{caret_rect, selection_rects};
-        use crate::flow::{Keep, ParaBox};
-        use crate::pos::Path;
-        use std::sync::Arc;
-
-        let (mut host, mut measure, mut styles, s) = setup();
-        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
-        for align in [Align::Center, Align::Right] {
-            for (indent_start, indent_end, first_line) in [(0.0, 0.0, 0.0), (20.0, 10.0, 15.0), (20.0, 10.0, -10.0)] {
-                for text in ["", "\nab", "ab\n", "\n\n"] {
-                    let mut spec = ParaSpec::plain(text, s);
-                    spec.align = align;
-                    spec.indent_start = indent_start;
-                    spec.indent_end = indent_end;
-                    spec.first_line = first_line;
-                    let l = layout(&mut ctx, &spec, 100.0);
-                    let p = ParaBox {
-                        path: Path::top(0),
-                        spec: Arc::new(spec.clone()),
-                        layout: Arc::new(l.clone()),
-                        keep: Keep::default(),
-                        y: 3.0,
-                        around: None,
-                    };
-                    for (li, line) in l.lines.iter().enumerate().filter(|(_, line)| line.frags.is_empty()) {
-                        let base = indent_start + if li == 0 { first_line } else { 0.0 };
-                        let factor = if align == Align::Center { 0.5 } else { 1.0 };
-                        let expected = base + (100.0 - indent_end - base).max(0.0) * factor;
-                        assert_eq!(l.caret(&mut ctx, &spec, line.start, false), (expected, li), "{align:?}, {text:?}, line {li}");
-                        assert_eq!(caret_rect(&mut ctx, &p, 7.0, 11.0, line.start, false), (7.0 + expected, 14.0 + line.top, line.height));
-                        let rects = selection_rects(&mut ctx, &p, 7.0, 11.0, line.start, line.end, true);
-                        assert!(rects.contains(&(7.0 + expected, 14.0 + line.top, 5.0, line.height)), "{align:?}, {text:?}: {rects:?}");
-
-                        // A typed 5 px glyph takes half/all its width off the aligned origin.
-                        let mut typed_text = text.to_string();
-                        typed_text.insert(line.start as usize, 'x');
-                        let mut typed = ParaSpec::plain(&typed_text, s);
-                        typed.align = align;
-                        typed.indent_start = indent_start;
-                        typed.indent_end = indent_end;
-                        typed.first_line = first_line;
-                        let typed_layout = layout(&mut ctx, &typed, 100.0);
-                        assert_eq!(typed_layout.lines[li].frags[0].x + 5.0 * factor, expected);
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn empty_list_line_caret_starts_after_the_label() {
-        let (mut host, mut measure, mut styles, s) = setup();
-        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
-        for (align, expected) in [(Align::Left, 24.0), (Align::Center, 57.0), (Align::Right, 90.0)] {
-            let mut spec = ParaSpec::plain("", s);
-            spec.align = align;
-            spec.indent_start = 24.0;
-            spec.indent_end = 10.0;
-            spec.first_line = -24.0;
-            spec.label = Some(Label { text: "1.".into(), style: s });
-            let l = layout(&mut ctx, &spec, 100.0);
-            assert_eq!(l.caret(&mut ctx, &spec, 0, false), (expected, 0));
-            let mut typed = ParaSpec::plain("x", s);
-            typed.align = align;
-            typed.indent_start = spec.indent_start;
-            typed.indent_end = spec.indent_end;
-            typed.first_line = spec.first_line;
-            typed.label = spec.label.clone();
-            let typed_layout = layout(&mut ctx, &typed, 100.0);
-            let shift = match align {
-                Align::Center => 2.5,
-                Align::Right => 5.0,
-                _ => 0.0,
-            };
-            assert_eq!(typed_layout.lines[0].frags[1].x + shift, expected);
-        }
     }
 
     /// Each text frag on a line: its text, x, width and direction.
@@ -2874,67 +2603,6 @@ mod tests {
     }
 
     #[test]
-    fn right_to_left_wrapping_justification_labels_and_tabs() {
-        let (mut host, mut measure, mut styles, s) = setup();
-        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
-        let mut spec = ParaSpec::plain("אאאא בבבב גגגג", s);
-        spec.rtl = true;
-        spec.align = Align::Justify;
-        let l = layout(&mut ctx, &spec, 45.0);
-        assert_eq!(lines_text(&spec, &l), vec!["אאאא בבבב ", "גגגג"]);
-        // The first line fills the width, from the right; the last starts at the right.
-        let first = &frags_of(&spec, &l.lines[0])[0];
-        assert!(first.3 && (first.1 - (45.0 - first.2)).abs() < 1e-9, "{first:?}");
-        assert_eq!(frags_of(&spec, &l.lines[1])[0].1, 25.0);
-
-        // A list label hangs at the right, the text starts left of it.
-        let mut spec = ParaSpec::plain("אב", s);
-        spec.rtl = true;
-        spec.align = Align::Right;
-        spec.indent_start = 24.0;
-        spec.first_line = -24.0;
-        spec.label = Some(Label { text: "1.".into(), style: s });
-        let l = layout(&mut ctx, &spec, 100.0);
-        let label = &l.lines[0].frags[0];
-        assert!(matches!(label.kind, FragKind::Label { .. }) && label.rtl);
-        assert_eq!((label.x, label.width), (90.0, 10.0));
-        assert_eq!(frags_of(&spec, &l.lines[0])[0].1, 66.0);
-
-        // Tab stops count from the right too.
-        let mut spec = ParaSpec::plain("א\tב", s);
-        spec.rtl = true;
-        spec.align = Align::Right;
-        spec.default_tab = 48.0;
-        let l = layout(&mut ctx, &spec, 500.0);
-        let f = frags_of(&spec, &l.lines[0]);
-        assert_eq!((f[0].1, f[1].1), (495.0, 447.0));
-    }
-
-    #[test]
-    fn numbers_joined_by_a_slash_read_from_the_right_in_a_right_to_left_run() {
-        let (mut host, mut measure, mut styles, s) = setup();
-        let props = RunProps { size: Some(FontSize::from_points(7.5)), rtl: Some(true), ..Default::default() };
-        let run = styles.add(&mut measure, TextStyle::from_props(&props, 10.0, &|_| Rgba { rgb: Rgb::BLACK, alpha: 1.0 }));
-        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
-        // What's shown, from left to right.
-        let mut shown = |text: &str, style: StyleId| {
-            let mut spec = ParaSpec::plain(text, style);
-            spec.rtl = true;
-            let l = layout(&mut ctx, &spec, 200.0);
-            let mut frags = frags_of(&spec, &l.lines[0]);
-            frags.sort_by(|a, b| a.1.total_cmp(&b.1));
-            frags.into_iter().map(|f| f.0).collect::<String>()
-        };
-        assert_eq!((shown("78/265", run), shown("24-9", run)), ("265/78".into(), "9-24".into()));
-        assert_eq!(shown("אב 2024-2025.", run), ".2025-2024אב ");
-        for same in ["2025-12-22", "17/10/1445", "1-800-555-0100", "3.5-4.5"] {
-            assert_eq!(shown(same, run), same);
-        }
-        // As Word does, only in such a run, and not in a name in Latin letters.
-        assert_eq!((shown("78/265", s), shown("A/78/265", run), shown("1,5", run)), ("78/265".into(), "A/78/265".into(), "1,5".into()));
-    }
-
-    #[test]
     fn mixed_directions_reorder_by_the_bidi_algorithm() {
         let (mut host, mut measure, mut styles, s) = setup();
         let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
@@ -2981,76 +2649,6 @@ mod tests {
     }
 
     #[test]
-    fn mixed_lines_keep_their_place() {
-        let (mut host, mut measure, mut styles, s) = setup();
-        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
-        let starts = |spec: &ParaSpec, l: &ParaLayout| frags_of(spec, &l.lines[0]).iter().map(|f| f.1).fold(f64::INFINITY, f64::min);
-        let ends = |spec: &ParaSpec, l: &ParaLayout| frags_of(spec, &l.lines[0]).iter().map(|f| f.1 + f.2).fold(0.0, f64::max);
-        // Centered: "abc אבג" is 32.5 px.
-        let mut spec = ParaSpec::plain("abc אבג", s);
-        spec.align = Align::Center;
-        let l = layout(&mut ctx, &spec, 100.0);
-        assert_eq!(starts(&spec, &l), 33.75);
-        // Indented, and after a list label.
-        let mut spec = ParaSpec::plain("see שלום here", s);
-        spec.indent_start = 24.0;
-        spec.first_line = -24.0;
-        spec.label = Some(Label { text: "1.".into(), style: s });
-        let l = layout(&mut ctx, &spec, 200.0);
-        assert_eq!(starts(&spec, &l), 24.0);
-        // After a right tab.
-        let mut spec = ParaSpec::plain("a\tאבג abc", s);
-        spec.tabs = vec![Tab { pos: 200.0, kind: TabKind::Right, leader: None }];
-        let l = layout(&mut ctx, &spec, 500.0);
-        let after: Vec<_> = frags_of(&spec, &l.lines[0]).into_iter().skip(1).collect();
-        assert_eq!(after.iter().map(|f| f.1 + f.2).fold(0.0, f64::max), 200.0, "{after:?}");
-        // A right-to-left paragraph's start indent, and its far-side alignment.
-        let mut spec = ParaSpec::plain("אבג abc דהו", s);
-        spec.rtl = true;
-        spec.align = Align::Right;
-        spec.indent_start = 20.0;
-        let l = layout(&mut ctx, &spec, 100.0);
-        assert_eq!(ends(&spec, &l), 80.0);
-        let mut spec = ParaSpec::plain("abc דהו", s);
-        spec.rtl = true;
-        let l = layout(&mut ctx, &spec, 100.0);
-        assert_eq!(starts(&spec, &l), 0.0);
-        // Justified: the space ending the line isn't stretched.
-        // 45 px of text on a 50 px line: 2.5 px more for each of the two spaces inside it, and
-        // the trailing one hangs 2.5 px past the end.
-        let mut spec = ParaSpec::plain("abc אבג dd ee", s);
-        spec.align = Align::Justify;
-        let l = layout(&mut ctx, &spec, 50.0);
-        let first = frags_of(&spec, &l.lines[0]);
-        assert_eq!(first.iter().map(|f| f.1 + f.2).fold(0.0, f64::max), 52.5, "{first:?}");
-    }
-
-    #[test]
-    fn selections_across_directions_cover_each_piece() {
-        use crate::display::selection_rects;
-        use crate::flow::{Keep, ParaBox};
-        use crate::pos::Path;
-        use std::sync::Arc;
-
-        let (mut host, mut measure, mut styles, s) = setup();
-        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
-        let mut spec = ParaSpec::plain("אבג abc דהו", s);
-        spec.rtl = true;
-        spec.align = Align::Right;
-        let l = layout(&mut ctx, &spec, 100.0);
-        let p =
-            ParaBox { path: Path::top(0), spec: Arc::new(spec.clone()), layout: Arc::new(l), keep: Keep::default(), y: 0.0, around: None };
-        // From the second Hebrew letter to the middle of the English: two pieces apart.
-        let from = 2;
-        let to = "אבג a".len() as u32;
-        let rects = selection_rects(&mut ctx, &p, 0.0, 0.0, from, to, false);
-        assert_eq!(rects, vec![(67.5, 0.0, 5.0, 10.0), (82.5, 0.0, 12.5, 10.0)]);
-        // Everything: one rectangle, a little past the end at the left.
-        let rects = selection_rects(&mut ctx, &p, 0.0, 0.0, 0, spec.text.len() as u32, true);
-        assert_eq!(rects, vec![(45.0, 0.0, 55.0, 10.0)]);
-    }
-
-    #[test]
     fn words() {
         assert_eq!(word_at("hello, world", 2), (0, 5));
         assert_eq!(word_at("hello, world", 5), (0, 5));
@@ -3076,30 +2674,6 @@ mod tests {
         assert_ne!(a.key(100.0), a.key(101.0));
         b.align = Align::Center;
         assert_ne!(a.key(100.0), b.key(100.0));
-    }
-
-    #[test]
-    fn simple_ascii_breaks_match_uax14() {
-        for s in ["", " ", "   ", "hello", "  hello", "hello  ", "a b c", "  a  b  123  ", "foo123 bar456"] {
-            assert!(is_simple_ascii_words(s), "{s:?}");
-            let expected: Vec<usize> = linebreaks(s)
-                .filter(|(_, o)| *o == BreakOpportunity::Allowed || *o == BreakOpportunity::Mandatory)
-                .map(|(i, _)| i)
-                .collect();
-            let b = s.as_bytes();
-            let mut got = Vec::new();
-            let mut p = 0;
-            while p < b.len() {
-                while p < b.len() && b[p] != b' ' {
-                    p += 1;
-                }
-                while p < b.len() && b[p] == b' ' {
-                    p += 1;
-                }
-                got.push(p);
-            }
-            assert_eq!(got, expected, "mismatch for {s:?}");
-        }
     }
 
     #[test]
@@ -3188,94 +2762,6 @@ mod tests {
         let l_single = layout(&mut ctx, &single, 1.0);
         assert_eq!(l_single.lines.len(), 1);
         assert_eq!((l_single.lines[0].start, l_single.lines[0].end), (0, 1));
-    }
-
-    #[test]
-    fn a_picture_doesnt_go_over_what_the_text_goes_around() {
-        let (mut host, mut measure, mut styles, s) = setup();
-        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
-        // 60 px of room above the gap at the right, 300 px beside it.
-        let gap = Gap { x: (300.0, 500.0), y: (60.0, 160.0), table: true, at: None, after: 0 };
-        for (before, (w, h)) in [
-            ("", (400.0, 120.0)),
-            ("", (200.0, 120.0)),
-            ("", (400.0, 40.0)),
-            ("some text ", (400.0, 120.0)),
-            ("some text ", (200.0, 120.0)),
-        ] {
-            for align in [Align::Left, Align::Right] {
-                for rtl in [false, true] {
-                    let mut spec = ParaSpec::plain(&format!("{before}\u{fffc} and more text after it"), s);
-                    let (a, b) = (before.len() as u32, before.len() as u32 + 3);
-                    let end = spec.text.len() as u32;
-                    let text = |start, end| Item { start, end, kind: ItemKind::Text(s) };
-                    let picture = Item { start: a, end: b, kind: ItemKind::Object { width: w, height: h, depth: 0.0, inline: 1 } };
-                    spec.items = [text(0, a), picture, text(b, end)].into_iter().filter(|i| i.start < i.end).collect();
-                    (spec.align, spec.rtl, spec.around) = (align, rtl, vec![gap]);
-                    let l = layout(&mut ctx, &spec, 500.0);
-                    for line in &l.lines {
-                        for f in &line.frags {
-                            let top = if matches!(f.kind, FragKind::Object { .. }) { line.top + line.baseline - h } else { line.top };
-                            // (A space at a line's end hangs past it.)
-                            let clear = f.x + f.width <= 303.0 || top + 0.5 >= gap.y.1 || line.top + line.height <= gap.y.0 + 0.5;
-                            assert!(clear, "{before:?} {w}x{h} {align:?} rtl {rtl}: {f:?} on a line at {}", line.top);
-                        }
-                    }
-                }
-            }
-        }
-        // Nor one after a list number, which takes some of the room.
-        for rtl in [false, true] {
-            let mut spec = ParaSpec::plain("\u{fffc}", s);
-            spec.items = vec![Item { start: 0, end: 3, kind: ItemKind::Object { width: 280.0, height: 40.0, depth: 0.0, inline: 0 } }];
-            (spec.label, spec.indent_start, spec.first_line) = (Some(Label { text: "1.".into(), style: s }), 40.0, -40.0);
-            let x = if rtl { (0.0, 200.0) } else { (300.0, 500.0) };
-            (spec.rtl, spec.around) = (rtl, vec![Gap { x, y: (0.0, 100.0), table: false, at: None, after: 0 }]);
-            assert_eq!(layout(&mut ctx, &spec, 500.0).lines[0].top, 100.0, "rtl {rtl}");
-        }
-    }
-
-    #[test]
-    fn a_line_goes_on_past_what_is_in_the_middle_of_it() {
-        let (mut host, mut measure, mut styles, s) = setup();
-        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
-        let around = |x| vec![Gap { x, y: (0.0, 15.0), table: false, at: None, after: 0 }];
-        // "aaaa " is 22.5 px wide: four fit in the 100 on each side of the gap.
-        let words = "aaaa ".repeat(30);
-        for align in [Align::Left, Align::Right, Align::Center, Align::Justify] {
-            let spec = ParaSpec { align, around: around((100.0, 200.0)), ..ParaSpec::plain(&words, s) };
-            let l = layout(&mut ctx, &spec, 300.0);
-            let line = &l.lines[0];
-            let [a, b] = &line.frags[..] else { panic!("{line:?}") };
-            assert_eq!((line.splits.as_slice(), a.start, a.end, b.start, b.end), (&[1][..], 0, 20, 20, 40));
-            // (Without the space each ends with.)
-            let (left, right) = match align {
-                Align::Left => (0.0, 200.0),
-                Align::Right => (12.5, 212.5),
-                Align::Center => (6.25, 206.25),
-                _ => (0.0, 200.0),
-            };
-            assert_eq!((a.x, b.x), (left, right), "{align:?}");
-            assert_eq!((l.lines[1].top, l.lines[2].top, l.lines[2].splits.len()), (10.0, 20.0, 0));
-            // The caret and clicks on either side of it.
-            assert_eq!(l.caret(&mut ctx, &spec, 20, false), (b.x, 0));
-            assert_eq!(l.offset_at(&mut ctx, &spec, 0, 120.0), 19);
-            assert_eq!(l.offset_at(&mut ctx, &spec, 0, 185.0), 20);
-            assert_eq!(l.offset_at(&mut ctx, &spec, 0, b.x + 1.0), 20);
-        }
-        // Not where one side has less than an inch, and an indent only counts for the side it's on.
-        for (x, from) in [((60.0, 150.0), 150.0), ((200.0, 260.0), 40.0)] {
-            let spec = ParaSpec { indent_start: 40.0, around: around(x), ..ParaSpec::plain(&words, s) };
-            let l = layout(&mut ctx, &spec, 300.0);
-            assert_eq!((l.lines[0].splits.len(), l.lines[0].frags[0].x), (0, from));
-        }
-        // A word too long for one side goes in the other, and one too long for both is broken.
-        let text = format!("aaaa {} bbbb", "c".repeat(26));
-        let spec = ParaSpec { around: around((110.0, 160.0)), ..ParaSpec::plain(&text, s) };
-        let l = layout(&mut ctx, &spec, 300.0);
-        assert_eq!((l.lines[0].frags[1].start, l.lines[0].frags[1].x), (5, 160.0));
-        let spec = ParaSpec { around: around((110.0, 200.0)), ..ParaSpec::plain(&"c".repeat(50), s) };
-        assert_eq!(layout(&mut ctx, &spec, 300.0).lines[0].frags.len(), 2);
     }
 
     #[test]

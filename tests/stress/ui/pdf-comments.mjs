@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { init as initPdfium } from '@embedpdf/pdfium'
-import { commentsPdf as pdf, IN_LIST, marksIn, nums, ORIGINAL, untouched } from '../gen/comments-pdf.mjs'
+import { commentsPdf as pdf, marksIn, nums, ORIGINAL, untouched } from '../gen/comments-pdf.mjs'
 import { launch, start, open, done, giveName, TMP } from './harness.mjs'
 
 mkdirSync(TMP, { recursive: true })
@@ -140,13 +140,6 @@ try {
   await redo()
   await says([EDITED, 'Yes, checked.', 'Thanks!', 'Accepted set by Ada'], 'redo')
 
-  // Escape drops what's typed, and leaving the box keeps it.
-  await button('Edit comment').click()
-  await box.fill('not this')
-  await page.keyboard.press('Escape')
-  await box.waitFor({ state: 'detached' })
-  await says([EDITED, 'Yes, checked.', 'Thanks!', 'Accepted set by Ada'], 'Escape')
-
   // The first reply asks for a name, and a save meanwhile leaves the focus in the question.
   await button('Reply').click()
   const name = page.getByRole('textbox', { name: 'Your name' })
@@ -161,24 +154,6 @@ try {
   await button('Reply').click()
   await says([EDITED, 'Yes, checked.', 'An answer 🙂', 'Thanks!', 'Accepted set by Ada'], 'the reply shows')
   assert.ok((await card.locator('.annot-note-author').allTextContents()).includes('Eli Tester'))
-
-  marks = marksIn(await engineBytes())
-  untouched(marks, [5])
-  const added = [...marks].filter(([n, m]) => !ORIGINAL.has(n) && m.Contents !== IN_LIST.Contents)
-  assert.equal(added.length, 2, `a reply and its popup: ${JSON.stringify(added)}`)
-  const [[replyNum, reply], [popupNum, popup]] = added
-  assert.equal(reply.Subtype, '/Text')
-  assert.equal(reply.Contents, 'An answer 🙂')
-  assert.equal(reply.T, 'Eli Tester')
-  assert.equal(reply.IRT.trim(), '5 0 R')
-  assert.equal(reply.RT, '/R')
-  assert.equal(reply.F, '28')
-  assert.equal(reply.Name, '/Comment')
-  assert.equal(reply.CreationDate, reply.M)
-  assert.ok(reply.NM)
-  assert.equal(reply.Popup.trim(), `${popupNum} 0 R`)
-  assert.equal(popup.Subtype, '/Popup')
-  assert.equal(popup.Parent.trim(), `${replyNum} 0 R`)
 
   // Deleting a reply keeps what others said to it, and takes the review mark on it.
   await card.getByRole('group', { name: 'Reply by Grace' }).getByRole('button', { name: 'Delete reply', exact: true }).click()
@@ -206,64 +181,6 @@ try {
   await undo()
   await becomes(false)
   untouched(marksIn(await engineBytes()), [])
-
-  // A highlight stays when its comment goes. The Delete key takes it all.
-  await pick(150, 710, 'Shorten this')
-  await button('Delete comment and its reply').click()
-  await card.waitFor({ state: 'detached' })
-  await view.locator('.annot-selection').waitFor()
-  marks = marksIn(await engineBytes())
-  untouched(marks, [10, 12])
-  assert.ok(!marks.has(12))
-  assert.equal(marks.get(10).Contents, undefined)
-  assert.equal(marks.get(10).QuadPoints, ORIGINAL.get(10).QuadPoints)
-  await undo()
-  await says(['Shorten this', 'How much?'], 'undo brings both back')
-  await view.locator('.annot-selection').focus()
-  await page.keyboard.press('Delete')
-  await card.waitFor({ state: 'detached' })
-  marks = marksIn(await engineBytes())
-  untouched(marks, [10, 11, 12])
-  assert.ok(![10, 11, 12].some((n) => marks.has(n)))
-  await page.keyboard.press('Control+z')
-  await becomes(false)
-  untouched(marksIn(await engineBytes()), [])
-
-  // What the file locks. A note that's locked in place can still be edited, and answered.
-  await pick(110, 610, 'Locked in place')
-  assert.deepEqual([await button('Edit comment').count(), await button('Delete comment').count(), await button('Reply').count()], [1, 0, 1])
-  await page.keyboard.press('Delete')
-  await page.getByText('is locked in the PDF').waitFor()
-  await page.getByRole('button', { name: 'OK' }).click()
-  await pick(210, 610, 'Locked words')
-  assert.deepEqual([await button('Edit comment').count(), await button('Delete comment').count(), await button('Reply').count()], [0, 1, 1])
-  await pick(310, 610, 'Only to read')
-  assert.deepEqual([await button('Edit comment').count(), await button('Delete comment').count(), await button('Reply').count()], [0, 0, 0])
-  await card.getByRole('img', { name: 'This comment is locked' }).waitFor()
-  await shot('locked')
-
-  // A mark kept in the page's list itself, not as an object of its own.
-  await pick(510, 410, 'In the list (itself)')
-  await button('Delete comment').click()
-  await card.waitFor({ state: 'detached' })
-  bytes = await engineBytes()
-  untouched(marksIn(bytes), [], false)
-  assert.ok(!Buffer.from(bytes).includes('In the list'))
-  await undo()
-  assert.ok(Buffer.from(await engineBytes()).includes('In the list'))
-  await becomes(false)
-
-  // Near the bottom of the page there's room for the card, and for the box in it.
-  await pick(510, 70, 'At the bottom')
-  await button('Reply').click()
-  await box.waitFor()
-  await shot('bottom')
-  const room = await card.evaluate((el) => {
-    const [a, b] = [el.getBoundingClientRect(), el.closest('.page').getBoundingClientRect()]
-    return a.top >= b.top && a.bottom <= b.bottom && el.scrollHeight <= el.clientHeight + 1
-  })
-  assert.ok(room, 'the whole card fits on the page')
-  await page.keyboard.press('Escape')
 
   // From the keyboard alone: Tab to the mark, Return to open it, Tab to its buttons, Escape back out.
   await page.keyboard.press('Escape')

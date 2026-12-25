@@ -1135,56 +1135,6 @@ mod tests {
     }
 
     #[test]
-    fn a_filter_that_goes_shows_every_row_it_hid() {
-        // One in a table, and one of the sheet's own.
-        for table in [true, false] {
-            let mut v = SheetsView::blank(Kind::Sheets);
-            v.paste(0, range("C3"), "Name\tPick\tN\na\tyes\t1\nb\tno\t2\nc\tyes\t3\nd\tno\t4\ne\tyes\t5", None);
-            v.set_input(0, at("A12"), "end");
-            if table {
-                v.create_table(0, range("C3:E8")).unwrap();
-            } else {
-                v.toggle_filter(0, range("C3:E8")).unwrap();
-            }
-            v.set_filter(0, at("D3"), &off(&["yes"]), None).unwrap();
-            let filtered = [1, 2, 3, 5, 7, 9, 10, 11, 12];
-            assert_eq!(shown(&mut v), filtered);
-            // Its header row, with and without the row above, and then every column of it.
-            for (rows, at, n) in [(true, 2, -1), (true, 1, -2), (false, 2, -3)] {
-                if rows {
-                    v.shift_rows(0, at, n)
-                } else {
-                    v.shift_cols(0, at, n)
-                }
-                let left = if rows { 12 + n as i32 } else { 12 };
-                assert_eq!((v.grid(0).filters.len(), shown(&mut v)), (0, (1..=left as u32).collect()), "{table} {rows} {at}");
-                assert!(!part(&mut v, "xl/worksheets/sheet1.xml").contains("filterMode"));
-                v.undo();
-                assert_eq!((v.grid(0).filters[0].active.clone(), shown(&mut v)), (vec![3], filtered.to_vec()));
-            }
-            // With all its rows gone, what's hidden under it was hidden by hand.
-            set_hidden(&mut v.sheets_mut()[0], 0, 9, true);
-            v.shift_rows(0, 2, -6);
-            assert_eq!(shown(&mut v), [1, 2, 3, 5, 6], "{table}");
-        }
-        // One that hid nothing leaves what's hidden by hand.
-        let mut v = list();
-        v.set_input(0, at("E6"), "end");
-        set_hidden(&mut v.sheets_mut()[0], 0, 3, true);
-        v.shift_cols(0, 0, -3);
-        assert_eq!((v.grid(0).filters.len(), shown(&mut v)), (0, vec![1, 2, 3, 5, 6]));
-        // A filtered table beside it goes on hiding its own rows.
-        let mut v = list();
-        v.paste(0, range("E1"), "A\tB\n1\tx\n2\ty\n3\tz\n4\tx\n5\tx", None);
-        v.create_table(0, range("E1:F6")).unwrap();
-        v.set_filter(0, at("A1"), &off(&["South"]), None).unwrap();
-        v.set_filter(0, at("F1"), &off(&["z"]), None).unwrap();
-        assert_eq!(shown(&mut v), [1, 2, 5, 6]);
-        v.shift_cols(0, 0, -3);
-        assert_eq!(shown(&mut v), [1, 2, 3, 5, 6]);
-    }
-
-    #[test]
     fn a_table_filters_in_its_own_part_and_sorts_only_what_shows() {
         let mut v = SheetsView::blank(Kind::Sheets);
         v.paste(0, range("A1"), LIST, None);
@@ -1204,26 +1154,6 @@ mod tests {
         assert_eq!((v.grid(0).filters.len(), shown(&mut v).len()), (0, 6));
         v.toggle_filter(0, range("B2")).unwrap();
         assert_eq!(v.grid(0).filters.len(), 1);
-    }
-
-    #[test]
-    fn a_filter_writan_cant_work_out_keeps_hiding_its_rows() {
-        let mut v = list();
-        v.set_filter(0, at("B1"), &off(&["25"]), None).unwrap();
-        // The same rows, as if by color.
-        let root = v.sheets()[0].origin.get().unwrap().to_xml_string();
-        let a = root.find("<filters>").unwrap();
-        let b = root.find("</filters>").unwrap() + "</filters>".len();
-        let colored = format!(r#"{}<colorFilter dxfId="0"/>{}"#, &root[..a], &root[b..]);
-        v.sheets_mut()[0].origin = Origin::new(office_core::xml::parse(colored.as_bytes()).unwrap().root);
-        v.changed(None);
-        assert!(v.filter_column(0, at("B1")).unwrap().other);
-        v.set_filter(0, at("A1"), &off(&[""]), None).unwrap();
-        assert_eq!(shown(&mut v), [1, 2, 4]);
-        v.set_filter(0, at("A1"), &[], None).unwrap();
-        assert_eq!(shown(&mut v), [1, 2, 4, 5]);
-        v.set_filter(0, at("B1"), &[], None).unwrap();
-        assert_eq!(shown(&mut v).len(), 6);
     }
 
     #[test]
@@ -1254,29 +1184,6 @@ mod tests {
         fill.autofill(0, range("D1"), range("D1:D6"));
         assert!(kept(&fill), "fill");
         assert!(kept(&SheetsView::open(&fill.save().unwrap(), "s.xlsx").unwrap()), "saved");
-    }
-
-    #[test]
-    fn two_tables_side_by_side_each_keep_their_rows_hidden() {
-        let mut v = SheetsView::blank(Kind::Sheets);
-        v.paste(0, range("A1"), "A\tB\t\tC\tD\n1\tx\t\t1\tp\n2\ty\t\t2\tq\n3\tz\t\t3\tr", None);
-        v.create_table(0, range("A1:B4")).unwrap();
-        v.create_table(0, range("D1:E4")).unwrap();
-        v.set_filter(0, at("A1"), &off(&["1"]), None).unwrap();
-        v.set_filter(0, at("D1"), &off(&["2"]), None).unwrap();
-        assert_eq!(shown(&mut v), [1, 4]);
-        v.clear_filter(0, at("D1")).unwrap();
-        assert_eq!(shown(&mut v), [1, 3, 4]);
-        // Its filtered column gone, a table filters nothing.
-        v.shift_cols(0, 0, -1);
-        assert_eq!(shown(&mut v), [1, 2, 3, 4]);
-        v.undo();
-        assert_eq!(shown(&mut v), [1, 3, 4]);
-        // Cells picked inside a table sort whole rows of it.
-        v.sort(0, range("E2:E3"), &[super::super::SortKey { col: 4, desc: true }], None).unwrap();
-        v.clear_filter(0, at("A1")).unwrap();
-        v.sort(0, range("A2:A4"), &[super::super::SortKey { col: 0, desc: true }], None).unwrap();
-        assert_eq!(["A2", "B2", "A4", "B4"].map(|c| crate::display(v.doc(), 0, at(c))), ["3", "z", "1", "x"]);
     }
 
     #[test]

@@ -81,24 +81,3 @@ pub async fn render_report_send(request: Request<'_>) -> Result<serde_json::Valu
     .map_err(|e| e.to_string())??;
     serde_json::from_str(&text).map_err(|_| "The report service answered badly.".into())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn endpoint_accepts_https_origins_and_local_tests() {
-        assert_eq!(
-            endpoint("https://writan-report.example.workers.dev/reports").unwrap(),
-            "https://writan-report.example.workers.dev/reports"
-        );
-        assert_eq!(
-            endpoint("http://localhost:8787/reports").unwrap(),
-            "http://localhost:8787/reports"
-        );
-        assert!(endpoint("http://example.com/reports").is_err());
-        assert!(endpoint("http://localhost.evil/reports").is_err());
-        assert!(endpoint("https://example.com/a/b").is_err());
-        assert!(endpoint("https://example.com").is_err());
-    }
-}

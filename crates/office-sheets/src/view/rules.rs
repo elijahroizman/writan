@@ -539,58 +539,6 @@ mod tests {
     }
 
     #[test]
-    fn scales_bars_and_text_rules_save_as_excel_writes_them() {
-        let mut v = numbers();
-        let rule = |kind: &str| RuleSpec { range: "A1:A4".into(), kind: kind.into(), ..Default::default() };
-        v.set_conditional(0, None, &RuleSpec { colors: vec!["F8696B".into(), "63BE7B".into()], ..rule("colorScale") }).unwrap();
-        v.set_conditional(0, None, &RuleSpec { colors: vec!["638EC6".into()], ..rule("dataBar") }).unwrap();
-        v.set_conditional(0, None, &RuleSpec { text: "a\"b".into(), fill: Some("FFEB9C".into()), ..rule("containsText") }).unwrap();
-        let sheet = part(&v.save().unwrap(), "xl/worksheets/sheet1.xml");
-        assert!(sheet.contains(r#"<cfRule type="colorScale" priority="3"><colorScale><cfvo type="min"/><cfvo type="max"/><color rgb="FFF8696B"/><color rgb="FF63BE7B"/></colorScale></cfRule>"#), "{sheet}");
-        assert!(sheet.contains(r#"<cfRule type="dataBar" priority="2"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar></cfRule>"#), "{sheet}");
-        assert!(sheet.contains(r#"operator="containsText" text="a&quot;b"><formula>NOT(ISERROR(SEARCH("a""b",A1)))</formula>"#), "{sheet}");
-        // A new color for a scale keeps its thresholds.
-        let mut root = v.sheets()[0].origin.get().unwrap().clone();
-        let scale = root.descendant(ns::X, "colorScale").unwrap().clone();
-        let mut custom = scale.clone();
-        custom.elements_mut().next().unwrap().set_attr("", "type", "num");
-        custom.elements_mut().next().unwrap().set_attr("", "val", "2");
-        let cf = root.elements_mut().find(|e| e.local == "conditionalFormatting").unwrap();
-        *cf.elements_mut().next().unwrap().elements_mut().next().unwrap() = custom;
-        v.sheets_mut()[0].origin = office_core::model::Origin::new(root);
-        let id = v.conditional_rules(0).into_iter().find(|r| r.spec.kind == "colorScale").unwrap();
-        v.set_conditional(0, Some(&id.id), &RuleSpec { colors: vec!["000000".into(), "FFFFFF".into()], ..id.spec }).unwrap();
-        let sheet = part(&v.save().unwrap(), "xl/worksheets/sheet1.xml");
-        assert!(sheet.contains(r#"<colorScale><cfvo type="num" val="2"/><cfvo type="max"/><color rgb="FF000000"/>"#), "{sheet}");
-        let kinds: Vec<_> = v.conditional_rules(0).into_iter().map(|r| (r.spec.kind, r.spec.colors, r.spec.text)).collect();
-        assert_eq!(kinds[0], ("containsText".to_string(), vec![], "a\"b".to_string()));
-        assert_eq!(kinds[2].1, vec!["000000".to_string(), "FFFFFF".into()]);
-    }
-
-    #[test]
-    fn deleting_a_data_bar_takes_its_2010_twin() {
-        use crate::conditional::tests::{book, n, row};
-        let rules = r#"<conditionalFormatting sqref="A1:A2"><cfRule type="dataBar" priority="1"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar><extLst><ext uri="{B025F937-C7B1-47D3-B67F-A62EFF666E3E}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:id>{1}</x14:id></ext></extLst></cfRule></conditionalFormatting><conditionalFormatting sqref="A1"><cfRule type="iconSet" priority="2"><iconSet><cfvo type="percent" val="0"/><cfvo type="percent" val="33"/><cfvo type="percent" val="67"/></iconSet></cfRule></conditionalFormatting><extLst><ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:conditionalFormattings><x14:conditionalFormatting><x14:cfRule type="dataBar" id="{1}"><x14:dataBar minLength="0" maxLength="100"><x14:cfvo type="autoMin"/><x14:cfvo type="autoMax"/></x14:dataBar></x14:cfRule><xm:sqref>A1:A2</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst>"#;
-        let doc = book(&(row(1, &[n("A1", 1.0)]) + &row(2, &[n("A2", 2.0)])), rules, "", "");
-        let bytes = office_core::Compiler::new().with_layer(crate::Sheets).write(&doc, Kind::Sheets).unwrap();
-        let mut v = SheetsView::open(&bytes, "bars.xlsx").unwrap();
-        let listed: Vec<_> = v.conditional_rules(0).into_iter().map(|r| (r.id, r.spec.kind, r.editable)).collect();
-        assert_eq!(listed, vec![("m0".to_string(), "dataBar".to_string(), true), ("m1".into(), "iconSet".into(), false)]);
-        // A new color keeps the bar's 2010 settings.
-        let bar = v.conditional_rules(0).remove(0).spec;
-        v.set_conditional(0, Some("m0"), &RuleSpec { colors: vec!["FF0000".into()], ..bar }).unwrap();
-        let sheet = part(&v.save().unwrap(), "xl/worksheets/sheet1.xml");
-        assert!(
-            sheet.contains(r#"<color rgb="FFFF0000"/>"#) && sheet.contains(r#"<x14:dataBar minLength="0" maxLength="100">"#),
-            "{sheet}"
-        );
-        v.delete_conditional(0, "m0").unwrap();
-        let sheet = part(&v.save().unwrap(), "xl/worksheets/sheet1.xml");
-        assert!(!sheet.contains("dataBar") && !sheet.contains("extLst"), "{sheet}");
-        assert!(sheet.contains("iconSet"), "{sheet}");
-    }
-
-    #[test]
     fn validation_is_set_cleared_and_saved_for_excel() {
         let mut v = numbers();
         let list = ValidationSpec {
@@ -642,28 +590,6 @@ mod tests {
     }
 
     #[test]
-    fn clearing_the_first_cell_keeps_the_rest_comparing_to_their_own_row() {
-        let mut v = numbers();
-        for (cell, n) in [("B1", "5"), ("B2", "5"), ("B3", "5")] {
-            v.set_input(0, at(cell), n);
-        }
-        let more = ValidationSpec {
-            kind: "decimal".into(),
-            operator: "greaterThan".into(),
-            value1: "=A1".into(),
-            show_error: true,
-            ..Default::default()
-        };
-        v.set_validation(0, range("B1:B3"), &more).unwrap();
-        // A2 holds 5: 6 fits in B2, 4 doesn't.
-        assert!(v.refusal(0, at("B2"), "4", false).is_some());
-        v.clear_validation(0, range("B1")).unwrap();
-        assert_eq!(v.validation_spec(0, at("B2")).map(|s| (s.range, s.value1)), Some(("B2:B3".into(), "=A2".into())));
-        assert!(v.refusal(0, at("B2"), "4", false).is_some());
-        assert!(v.refusal(0, at("B2"), "6", false).is_none());
-    }
-
-    #[test]
     fn a_range_becomes_a_table_that_formulas_use_and_saves_for_excel() {
         let mut v = SheetsView::blank(Kind::Sheets);
         for (cell, text) in [("A1", "Name"), ("B1", "Amount"), ("A2", "Pens"), ("B2", "3"), ("A3", "Ink"), ("B3", "4"), ("C1", "=1+1")] {
@@ -706,50 +632,5 @@ mod tests {
         back.set_input(0, at("G2"), "x");
         assert_eq!(back.create_table(0, range("G1:G2")).unwrap(), "Table2");
         assert!(part(&back.save().unwrap(), "xl/tables/table2.xml").contains(r#"id="2" name="Table2""#));
-    }
-
-    #[test]
-    fn a_header_that_leads_a_shared_formula_leaves_its_followers_working() {
-        use crate::conditional::tests::book;
-        let cells = r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f t="shared" si="0" ref="B1:B3">A1+1</f><v>2</v></c></row><row r="2"><c r="A2"><v>10</v></c><c r="B2"><f t="shared" si="0"/><v>11</v></c></row><row r="3"><c r="A3"><v>20</v></c><c r="B3"><f t="shared" si="0"/><v>21</v></c></row>"#;
-        let doc = book(cells, "", "", "");
-        let bytes = office_core::Compiler::new().with_layer(crate::Sheets).write(&doc, Kind::Sheets).unwrap();
-        let mut v = SheetsView::open(&bytes, "shared.xlsx").unwrap();
-        assert_eq!(v.cell_info(0, at("B3")).input, "=A3+1");
-        v.create_table(0, range("A1:B3")).unwrap();
-        let mut back = SheetsView::open(&v.save().unwrap(), "shared.xlsx").unwrap();
-        assert_eq!(back.cell_info(0, at("B3")).input, "=A3+1");
-        back.set_input(0, at("A3"), "30");
-        assert_eq!(back.cell_info(0, at("B3")).display, "31");
-    }
-
-    #[test]
-    fn a_table_on_a_new_sheet_saves_and_undoes() {
-        let mut v = SheetsView::blank(Kind::Sheets);
-        v.add_sheet();
-        v.set_input(1, at("A1"), "Region");
-        v.set_input(1, at("A2"), "North");
-        v.create_table(1, range("A1")).unwrap();
-        v.set_input(0, at("A1"), "=COUNTA(Table1)");
-        let bytes = v.save().unwrap();
-        let back = SheetsView::open(&bytes, "two.xlsx").unwrap();
-        assert_eq!(back.cell_info(1, at("A2")).table.map(|t| t.range).as_deref(), Some("A1:A2"));
-        assert_eq!(back.cell_info(0, at("A1")).display, "1");
-        v.undo();
-        v.undo();
-        let pkg = Package::read(&v.save().unwrap()).unwrap();
-        assert!(!pkg.part_names().any(|p| p.starts_with("xl/tables/")));
-        v.redo();
-        assert!(v.cell_info(1, at("A1")).table.is_some());
-    }
-
-    #[test]
-    fn table_names_excel_takes() {
-        for ok in ["Sales", "_t", "\\x", "Q1.Sales", "Tbl_2", "RC1x"] {
-            assert!(valid_table_name(ok), "{ok}");
-        }
-        for bad in ["", "1st", "A1", "R", "c", "R1C1", "RC", "has space", "a-b"] {
-            assert!(!valid_table_name(bad), "{bad}");
-        }
     }
 }

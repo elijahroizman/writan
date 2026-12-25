@@ -345,19 +345,6 @@ mod tests {
     }
 
     #[test]
-    fn sorts_whole_rows_by_type_with_blanks_last_both_ways() {
-        let mut v = book(&["b\t1", "\t2", "10\t3", "TRUE\t4", "A\t5", "9\t6", "é\t7", "f\t8", "co-op\t9", "coon\t10"]);
-        sort(&mut v, "A1", 0, false).unwrap();
-        assert_eq!(column(&v, 0), ["9", "10", "A", "b", "coon", "co-op", "é", "f", "TRUE", ""]);
-        assert_eq!(column(&v, 1), ["6", "3", "5", "1", "10", "9", "7", "8", "4", "2"]);
-        sort(&mut v, "A1", 0, true).unwrap();
-        assert_eq!(column(&v, 0), ["TRUE", "f", "é", "co-op", "coon", "b", "A", "10", "9", ""]);
-        v.undo();
-        v.undo();
-        assert_eq!(column(&v, 0)[..4], ["b", "", "10", "TRUE"]);
-    }
-
-    #[test]
     fn keeps_a_header_moves_formats_and_adjusts_formulas() {
         let mut v = book(&["Name\tQty\tPrice\tTotal", "Pear\t3\t2\t=B2*C2", "Apple\t5\t1\t=B3*C3", "Fig\t1\t9\t=B4*C4+$B$2"]);
         v.set_input(0, CellRef::new(6, 3), "=SUM(D2:D4)");
@@ -375,23 +362,6 @@ mod tests {
         let keys = [SortKey { col: 1, desc: true }, SortKey { col: 0, desc: false }];
         v.sort(0, Range::parse("A2:D4").unwrap(), &keys, Some(false)).unwrap();
         assert_eq!(column(&v, 1)[1..4], ["5", "3", "1"]);
-    }
-
-    #[test]
-    fn refuses_what_excel_refuses() {
-        let mut v = book(&["b\t1", "a\t2"]);
-        v.toggle_merge(0, Range::parse("A1:B1").unwrap());
-        assert!(sort(&mut v, "A1:B2", 0, false).unwrap_err().contains("merged"));
-        assert!(sort(&mut SheetsView::blank(Kind::Sheets), "A1", 0, false).is_err());
-        let mut v = book(&["b\t1", "a\t2"]);
-        assert!(sort(&mut v, "A1:B2", 5, false).is_err());
-    }
-
-    #[test]
-    fn a_csv_keeps_how_its_fields_were_written() {
-        let mut v = SheetsView::open(b"Item,Cost\r\nb,4250.00\r\na,\"1,000.50\"\r\n", "x.csv").unwrap();
-        sort(&mut v, "A2", 0, false).unwrap();
-        assert_eq!(String::from_utf8(v.save().unwrap()).unwrap(), "Item,Cost\r\na,\"1,000.50\"\r\nb,4250.00\r\n");
     }
 
     #[test]

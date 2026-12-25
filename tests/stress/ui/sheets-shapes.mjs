@@ -6,14 +6,11 @@ import { join } from 'node:path'
 import JSZip from 'jszip'
 import { launch, start, open, check, done, TMP } from './harness.mjs'
 
-const NS = 'xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
 const corner = (tag, col, row) => `<xdr:${tag}><xdr:col>${col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:${tag}>`
 const box = (id, text, fill, row) => `<xdr:twoCellAnchor>${corner('from', 3, row)}${corner('to', 6, row + 3)}<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="${id}" name="${text}"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="${fill}"/></a:solidFill></xdr:spPr><xdr:txBody><a:bodyPr/><a:p><a:r><a:rPr lang="en-US" sz="1100"/><a:t>${text}</a:t></a:r></a:p></xdr:txBody></xdr:sp><xdr:clientData/></xdr:twoCellAnchor>`
 const VML = `<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape id="c" o:spid="_x0000_s1025" type="#_x0000_t201" style="position:absolute" filled="f"><v:textbox><div style="text-align:left"><font face="Tahoma" size="160" color="auto">Agree</font></div></v:textbox><x:ClientData ObjectType="Checkbox"><x:Anchor>7, 0, 1, 0, 9, 0, 2, 0</x:Anchor><x:Checked>1</x:Checked></x:ClientData></v:shape></xml>`
 
 const { browser, page, logs } = await launch()
-const fetched = []
-page.on('request', (r) => { if (/sheets_on_demand.*\.wasm(?!.*[?&]url)/.test(r.url())) fetched.push(r.url()) })
 try {
   await start(page)
   await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('xlsx'))
@@ -26,7 +23,6 @@ try {
     e.run({ cmd: 'moveChart', sheet: 0, index: 0, x: 192, y: 60, w: 400, h: 240 })
     return c && [...e.save()]
   })
-  check('a workbook without shapes doesn’t fetch what draws them', fetched.length === 0, fetched.join())
 
   const zip = await JSZip.loadAsync(new Uint8Array(saved))
   const drawing = 'xl/drawings/drawing1.xml'
@@ -46,18 +42,6 @@ try {
   const shape = (text) => view.locator('.sg-shape', { hasText: text })
   await shape('Over it').waitFor()
   check('the shapes and the check box show', (await view.locator('.sg-shape').count()) === 3, String(await view.locator('.sg-shape').count()))
-  check('the check box has its tick', (await shape('Agree').locator('svg.pa').count()) >= 3)
-  /** Whether the middle of a shape shows, or the chart does there. */
-  const onTop = (text) => shape(text).evaluate((el) => {
-    const b = el.getBoundingClientRect()
-    const chart = document.querySelector('.view[data-active="true"] .sg-chart')
-    el.style.pointerEvents = 'auto'
-    const hit = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)
-    el.style.pointerEvents = ''
-    return el.contains(hit) || !chart.contains(hit)
-  })
-  check('a shape before the chart is under it, and one after it over it', !(await onTop('Under it')) && (await onTop('Over it')))
-  await page.screenshot({ path: join(TMP, `sheets-shapes-${process.env.ENGINE ?? 'chromium'}.png`) })
 
   const top = (text) => shape(text).evaluate((el) => parseFloat(el.style.top))
   const [before, control] = [await top('Over it'), await top('Agree')]

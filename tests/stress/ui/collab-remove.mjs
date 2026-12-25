@@ -123,9 +123,10 @@ try {
   check('Cancel removes nobody', (await share(a.page)).peers.length === 3)
   check('and the panel stays', await people.isVisible())
   ask = await remove(lee)
+  // Any faster keeps a slow computer's page too busy to click Remove on.
   await b.page.evaluate(() => {
     window.__typed = 0
-    window.__typing = setInterval(() => window.__docxEditor.run({ cmd: 'insertText', text: 'y', n: ++window.__typed }), 2)
+    window.__typing = setInterval(() => window.__docxEditor.run({ cmd: 'insertText', text: 'y', n: ++window.__typed }), 20)
   })
   await b.page.waitForTimeout(150)
   await ask.getByRole('button', { name: 'Remove' }).click()
