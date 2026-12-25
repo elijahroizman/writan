@@ -1,0 +1,31 @@
+name: Build the server helper, or restore it
+description: >
+  Puts the helper the app installs on a server over SSH into src-tauri/helper (scripts/helper.mjs).
+  It rarely changes and takes about 40 s to compile for both kinds of server, so main keeps it in
+  the Actions cache, by its source, its dependencies and the compiler.
+
+inputs:
+  rust:
+    description: The cachekey output of dtolnay/rust-toolchain.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Restore the server helper
+      id: cache
+      uses: actions/cache/restore@v4
+      with:
+        path: src-tauri/helper
+        key: server-helper-${{ runner.os }}-${{ runner.arch }}-${{ inputs.rust }}-${{ hashFiles('src-tauri/server/**', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', 'src-tauri/.cargo/**', '.cargo/**', 'scripts/helper.mjs', '.github/actions/server-helper/action.yml') }}
+    - name: Build the server helper
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: node scripts/helper.mjs
+    - name: Save the server helper
+      if: steps.cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+      continue-on-error: true
+      uses: actions/cache/save@v4
+      with:
+        path: src-tauri/helper
+        key: ${{ steps.cache.outputs.cache-primary-key }}
