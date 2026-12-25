@@ -252,7 +252,7 @@ impl CalcEngine {
                     engine.insert_deps(key, deps);
                     engine.arrays.note(key, c);
                     sheet_formulas[si].push((row.index, c.col));
-                    // Whether a formula cell has no stored result. An empty `v` under `t="str"` may be a real
+                    // No stored result, so it has to be worked out. An empty `v` under `t="str"` may be a real
                     // empty text result, but writers that do not evaluate formulas (report generators such as
                     // ClosedXML or POI) write it for a result never worked out, so it is worked out too. If
                     // Writan can't, it stays the empty text it is in Excel (see [`stored_blank`]).

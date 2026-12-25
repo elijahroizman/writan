@@ -636,18 +636,11 @@ impl Ctx<'_> {
         spacing
             + scale
                 * if s.small_caps && !s.caps && s.symbols.is_none() {
-                    let mut width = 0.0;
-                    let mut rest = text;
-                    while let Some(small) = rest.chars().next().map(char::is_lowercase) {
-                        let (part, after) = rest.split_at(rest.find(|c: char| c.is_lowercase() != small).unwrap_or(rest.len()));
-                        width += if small {
-                            crate::style::SMALL_CAPS_SCALE * self.measure.width(self.host, font, &part.to_uppercase())
-                        } else {
-                            self.measure.width(self.host, font, part)
-                        };
-                        rest = after;
-                    }
-                    width
+                    let measure = |(part, small): (&str, bool)| match small {
+                        true => crate::style::SMALL_CAPS_SCALE * self.measure.width(self.host, font, &part.to_uppercase()),
+                        false => self.measure.width(self.host, font, part),
+                    };
+                    crate::style::by_case(text).map(measure).sum()
                 } else if s.caps || s.symbols.is_some() {
                     let upper = s.transform(text).into_owned();
                     self.measure.width(self.host, font, &upper)

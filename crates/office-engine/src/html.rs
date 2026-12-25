@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use crate::display::{Item, Layer};
 use crate::measure::{Measure, Measurer};
 use crate::para::{StyleId, Styles};
+use crate::style::SMALL_CAPS_SCALE;
 
 /// Renders `items` directly to an escaped HTML fragment matching `itemsHtml()` in `src/engine/paint.ts`.
 /// Font metrics are read lazily from `measure`'s O(1) cache only for styles actually drawn,
@@ -138,8 +139,24 @@ fn write_items<F>(
                     Role::Tint(_) => "-webkit-text-fill-color:transparent;-webkit-text-stroke:0;text-shadow:0 0 currentcolor",
                     _ => "",
                 };
+                let style = ((*s as usize) < styles.len()).then(|| styles.get(StyleId(*s)));
+                if style.is_some_and(|s| s.small_caps && !s.caps) {
+                    // At the size they were measured at. CSS's own (`font-variant`) rounds it to whole pixels, or uses the
+                    // font's small capitals, which are other widths. paint.ts does the same.
+                    for (part, small) in crate::style::by_case(text) {
+                        if small {
+                            put(
+                                out,
+                                "<span style=\"font-size:~%;text-transform:uppercase\">^</span>",
+                                &[SMALL_CAPS_SCALE * 100.0],
+                                &[part],
+                            );
+                        } else {
+                            push_esc(out, part);
+                        }
+                    }
                 // Emoji have a character past U+2000, whose first byte is this or more.
-                if look.is_empty() || (*s as usize) >= styles.len() || text.bytes().all(|b| b < 0xe2) {
+                } else if look.is_empty() || (*s as usize) >= styles.len() || text.bytes().all(|b| b < 0xe2) {
                     push_esc(out, text);
                 } else {
                     for (i, part) in host.colored(measure.font(styles.font(StyleId(*s))), text).iter().enumerate() {
@@ -606,6 +623,19 @@ mod tests {
         assert_eq!(fmt(f64::NAN), "0");
         // Value just below half a hundredth must round down like JS `Math.round`, not up.
         assert_eq!(fmt((0.5_f64 - f64::EPSILON / 4.0) / 100.0), "0");
+    }
+
+    #[test]
+    fn small_capitals_are_drawn_at_the_size_they_were_measured_at() {
+        let (mut measure, mut styles) = (Measure::new(), Styles::new());
+        let props = office_core::model::RunProps { small_caps: Some(true), ..Default::default() };
+        let black = |_: &_| office_core::drawing::Rgba { rgb: office_core::drawing::Rgb::BLACK, alpha: 1.0 };
+        let s = styles.add(&mut measure, crate::style::TextStyle::from_props(&props, 10.0, &black)).0;
+        let items = [Item::Text { x: 0.0, y: 0.0, w: 9.0, s, text: "R&d É é".into(), ws: 0.0, link: None, rtl: false }];
+        let mut host = crate::measure::FixedMeasurer::default();
+        let html = render_items_html(&items, "w", &styles, &mut measure, &mut host, &mut |_| None);
+        let small = |t: &str| format!("<span style=\"font-size:70%;text-transform:uppercase\">{t}</span>");
+        assert!(html.ends_with(&format!("\">R&amp;{} É {}</span>", small("d"), small("é"))), "{html}");
     }
 
     #[test]

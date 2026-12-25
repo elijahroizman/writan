@@ -14,10 +14,12 @@ on:
   push:
     branches: [main]
     paths:
+      - '.cargo/**'
       - 'crates/**'
       - '!crates/collab-wasm/**'
       - 'scripts/engine.mjs'
       - 'scripts/wasm-tools.mjs'
+      - 'src-tauri/.cargo/**'
       - 'src-tauri/Cargo.toml'
       - 'src-tauri/Cargo.lock'
       - 'package-lock.json'
