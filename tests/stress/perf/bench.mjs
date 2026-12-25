@@ -2983,7 +2983,9 @@ try {
     // the recognizer, then save a searchable copy. That uses the words already read.
     const file = target ?? `${root}generated/scanned-report.pdf`
     await page.evaluate(() => {
+      window.pagesRead = 0
       window.__ocrFakeEngine = (input) => {
+        window.pagesRead++
         const unit = input.width / 612
         const box = (x, y, w, h) => ({ x: x * unit, y: y * unit, w: w * unit, h: h * unit })
         const lines = Array.from({ length: 45 }, (_, l) => {
@@ -3001,13 +3003,11 @@ try {
         return { pageIndex: 0, widthPx: input.width, heightPx: input.height, text, meanConfidence: 95, detectedRotation: 0, elapsedMs: 0, blocks: [{ bbox, confidence: 95, paragraphs: [{ text, bbox, confidence: 95, rtl: false, lines }] }] }
       }
     })
-    const reading = () => page.evaluate(() => /Reading scans/.test(document.body.innerText))
     const opened = performance.now()
     await open(page, file)
-    await page.waitForFunction(() => /Reading scans/.test(document.body.innerText), null, { timeout: 60000, polling: 20 })
-    await page.waitForFunction(() => !/Reading scans/.test(document.body.innerText), null, { timeout: 60000, polling: 20 })
+    // Reading stops for a moment between the batches of pages found to be scans.
+    await page.waitForFunction(() => window.pagesRead === 20 && !/Reading scans/.test(document.body.innerText), null, { timeout: 60000, polling: 20 })
     const readMs = performance.now() - opened
-    if (await reading()) throw Error('The scans were still being read')
     const button = page.getByRole('button', { name: 'Save searchable copy…' })
     const result = { textCopy: null }
     if (await button.count()) {
@@ -3024,6 +3024,7 @@ try {
           if (performance.now() - start > 60000) throw Error('No copy was saved')
           await new Promise((r) => setTimeout(r, 4))
         }
+        if (window.pagesRead !== 20) throw Error('Pages were read twice')
         return { copyMs: performance.now() - start, outputBytes: window.__fake.files.get(path).length }
       }))
       clearInterval(sampler)
