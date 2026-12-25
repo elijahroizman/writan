@@ -6,7 +6,7 @@ use office_core::model::ChartKind;
 use office_core::model::{CellRef, Kind, Range};
 use office_sheets::eval::DateOrder;
 use office_sheets::rules::{RuleSpec, ValidationSpec};
-use office_sheets::view::{on_demand, ChartPatch, Condition, FormatPatch, PasteKind, SheetsView, SortKey};
+use office_sheets::view::{on_demand, ChartPatch, Condition, FormatPatch, Found, PasteKind, SheetsView, SortKey};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 
@@ -16,8 +16,7 @@ use office_wasm::{byte_array, err, json, resolve_media, shared_bytes, Host, JsMe
 pub struct SheetsDoc {
     view: SheetsView,
     host: Host,
-    matches: Vec<(usize, CellRef)>,
-    query: String,
+    found: Found,
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -120,7 +119,7 @@ impl SheetsDoc {
         if view.kind == Kind::Csv && !empty {
             view.fit_columns(&mut JsMeasurer(&host), 0);
         }
-        Ok(SheetsDoc { view, host, matches: Vec::new(), query: String::new() })
+        Ok(SheetsDoc { view, host, found: Found::default() })
     }
 
     /// The order this computer writes dates in: `dmy`, `ymd` or `mdy`, for reading text as a
@@ -425,6 +424,23 @@ impl SheetsDoc {
         self.view.fonts_changed();
     }
 
+    /// The `find` command, for typing in a big workbook: three numbers for each match, its sheet,
+    /// row and column.
+    #[wasm_bindgen(js_name = findCells)]
+    pub fn find_cells(&mut self, query: &str) -> js_sys::Uint32Array {
+        const CHUNK: usize = 1024;
+        self.view.find_again(&mut self.found, query);
+        let out = js_sys::Uint32Array::new_with_length(self.found.cells.len() as u32 * 3);
+        let mut part = Vec::with_capacity(CHUNK * 3);
+        for (i, cells) in self.found.cells.chunks(CHUNK).enumerate() {
+            part.clear();
+            part.extend(cells.iter().flat_map(|(sheet, at)| [*sheet as u32, at.row, at.col]));
+            let from = (i * CHUNK * 3) as u32;
+            out.subarray(from, from + part.len() as u32).copy_from(&part);
+        }
+        out
+    }
+
     pub fn command(&mut self, cmd: &str) -> Result<String, JsError> {
         let cmd: Cmd = serde_json::from_str(cmd).map_err(err)?;
         let v = &mut self.view;
@@ -467,17 +483,17 @@ impl SheetsDoc {
                 }
             }
             Cmd::Find { query } => {
-                self.matches = v.find(&query);
-                self.query = query;
+                v.find_again(&mut self.found, &query);
                 out = serde_json::json!(self
-                    .matches
+                    .found
+                    .cells
                     .iter()
                     .map(|(s, c)| serde_json::json!({ "sheet": s, "row": c.row, "col": c.col }))
                     .collect::<Vec<_>>());
             }
             Cmd::ReplaceMatch { index, text } => {
-                if let Some(m) = self.matches.get(index).copied() {
-                    v.replace(&[m], &self.query, &text);
+                if let Some(m) = self.found.cells.get(index).copied() {
+                    v.replace(&[m], &self.found.query, &text);
                 }
             }
             Cmd::AddChart { sheet, range, kind } => out = serde_json::json!(v.add_chart(sheet, range.range(), kind)),
@@ -504,8 +520,7 @@ impl SheetsDoc {
             }
             Cmd::RenameTable { name, to } => out = refused(v.rename_table(&name, &to)),
             Cmd::ReplaceAll { text } => {
-                let all = self.matches.clone();
-                let count = v.replace(&all, &self.query, &text);
+                let count = v.replace(&self.found.cells, &self.found.query, &text);
                 out = serde_json::json!(count);
             }
         }

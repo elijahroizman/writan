@@ -186,6 +186,7 @@ const ALL_SCENARIOS = [
   { name: 'structured table formulas', type: 'structured-xlsx', seconds: [8, 8], metrics: [ms('firstPaintMs', 20), ms('editMedianMs', 1), ...mt, ...mem] },
   { name: 'sales summary', type: 'sales-xlsx', seconds: [8, 8], metrics: [ms('firstPaintMs', 20), ms('editMedianMs', 3), ...mt, ...mem] },
   { name: 'large sheet resize, merge and sheet tabs', type: 'xlsx-layout', seconds: [10, 12], metrics: [ms('resizeMedianMs', 2), ms('mergeMedianMs', 2), ms('sheetTabMedianMs', 2), ms('recoveryTakeMs', 5), bytes('recoveryBytes', 1024), ...mt, ...mem] },
+  { name: 'typing in Find in a large sheet', type: 'xlsx-find', seconds: [14, 14], metrics: [ms('firstLetterMs', 15), ms('laterLetterMs', 8), ...mt, ...mem] },
   { name: 'sparse sheet, conditional formatting and bulk styles', type: 'xlsx-sparse-cf-styles', seconds: [10, 12], metrics: [ms('firstPaintMs', 20), ms('sparseResizeMedianMs', 2), ms('cfEditPaintMedianMs', 2), ms('bulkStyleMs', 10), ms('saveMs', 12), ...mt, ...mem] },
   { name: 'formula workbook', type: 'formula-xlsx', seconds: [13, 13], metrics: [ms('firstPaintMs', 20), ms('switchMedianMs', 2), ms('localEditMedianMs', 2), ms('localEditP90Ms', 4, 1.35), ms('globalEditMedianMs', 6), ms('globalEditMaxMs', 12, 1.35), ms('saveMs', 12), ...mt, ...mem] },
   { name: 'model workbook', type: 'model-xlsx', seconds: [10, 11], metrics: [ms('firstPaintMs', 20), ms('unrelatedEditMedianMs', 2), ms('inputEditMedianMs', 6), ms('dataEditMedianMs', 6), ms('saveMs', 12), ...mt, ...mem] },

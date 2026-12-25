@@ -825,6 +825,11 @@ impl StyleSheet {
         custom.or_else(|| builtin(id)).unwrap_or("General")
     }
 
+    /// The format code of style index `index`: [`StyleSheet::format`]'s, without the rest.
+    pub fn format_code(&self, index: u32) -> &str {
+        self.xfs.get(index as usize).map_or("General", |xf| self.number_format(xf.num_fmt))
+    }
+
     /// Differential format `index`, as conditional formatting refers to it.
     pub fn dxf(&self, index: usize) -> Option<&Dxf> {
         self.dxfs.get(index)
