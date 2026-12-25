@@ -12,6 +12,7 @@
     "engine": "node scripts/engine.mjs --force",
     "helper": "node scripts/helper.mjs",
     "engine:fast": "node scripts/engine.mjs --fast",
+    "check:changed": "node scripts/check-changed.mjs",
     "check:collab-wasm": "node scripts/check-collab-wasm.mjs",
     "typecheck": "node scripts/typecheck.mjs",
     "test:repo": "node scripts/test-repo.mjs",
