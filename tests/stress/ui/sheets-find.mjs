@@ -105,4 +105,42 @@ try {
   check('Replace all reaches the other sheet', (await text(1, 4, 2)) === '99 more', await text(1, 4, 2))
   await input.fill('99')
   await is('and Find shows them', '1 of 6 at 0:0,0')
+
+  // What's still being typed in a cell goes in before Find looks, when it opens as when a letter's typed.
+  const typeInCell = async (row, value) => {
+    await run({ cmd: 'select', sheet: 0, anchor: [row, 0], focus: [row, 0] })
+    await page.locator('.view[data-active="true"] .sg-input').focus()
+    await page.keyboard.type(value)
+  }
+  const reopenOver = async (row, value) => {
+    await page.keyboard.press('Escape')
+    await bar.waitFor({ state: 'detached' })
+    await typeInCell(row, value)
+    check(`${value} isn’t in the sheet yet`, (await text(0, row, 0)) === '')
+    await openFind('find')
+    await input.waitFor()
+  }
+  await run({ cmd: 'input', sheet: 0, row: 6, col: 0, text: 'cat' })
+  await input.fill('cat')
+  await is('one cell to start with', '1 of 1 at 0:6,0')
+  await reopenOver(7, 'catDraft')
+  await is('opening Find again counts the cell being typed in', '1 of 2 at 0:7,0')
+  check('which is in the sheet', (await text(0, 7, 0)) === 'catDraft', await text(0, 7, 0))
+  const typing = () => input.evaluate((el) => el === document.activeElement)
+  check('and the Find box has the keyboard', await typing())
+  await page.keyboard.press('Shift+Enter')
+  await is('and goes to it', '2 of 2 at 0:7,0')
+
+  const rule = { kind: 'textLength', operator: 'lessThan', value1: '5', value2: '', allowBlank: true, dropdown: true, promptTitle: '', prompt: '', showError: true, errorStyle: 'stop', errorTitle: '', error: '' }
+  await run({ cmd: 'setValidation', sheet: 0, range: { r0: 8, c0: 0, r1: 8, c1: 0 }, rule })
+  await typeInCell(8, 'catRefused')
+  await input.click()
+  await page.keyboard.press('End')
+  await page.keyboard.press('Backspace')
+  await is('typing in Find drops a value the cell refuses', '1 of 2 at 0:6,0')
+  check('and keeps the keyboard', await typing())
+  check('leaving the cell empty', (await text(0, 8, 0)) === '')
+  await reopenOver(8, 'catRefused')
+  await is('and so does opening it', '1 of 2 at 0:8,0')
+  check('leaving it empty too', (await text(0, 8, 0)) === '')
 } finally { await done(browser, logs) }

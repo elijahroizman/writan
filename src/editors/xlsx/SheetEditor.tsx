@@ -561,13 +561,13 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const query = useRef('')
   const runFind = (q: string, from = 0) => {
     query.current = q
-    if (q.trim()) flushDraft()
     const i = findMatches(q, from)
     if (matches.current.length) goToMatch(i)
   }
-  /** Lists the cells showing `q`, here and in the engine, and makes the one at `from` or the last
-   * current. Without a query, both lists are emptied. */
+  /** Lists the cells showing `q`, here and in the engine, with what's being typed in one put in
+   * first, and makes the one at `from` or the last current. Without a query, both lists are emptied. */
   const findMatches = (q: string, from: number) => {
+    if (q.trim()) flushDraft()
     matches.current = engine.find(q.trim() ? q : '')
     const count = matches.current.length / 3
     const i = Math.min(from, Math.max(0, count - 1))
