@@ -1100,8 +1100,9 @@ mod tests {
         /// Both show the same words, and nothing is kept until both people said yes, whoever is
         /// first.
         neither_keeps_the_other_until_both_people_agree, {
-            for here_first in [true, false] {
-                let mut shower = show_here("a").await;
+            // Each has its own id, as in the app: the first one's end can come after the second starts.
+            for (id, here_first) in [("a", true), ("b", false)] {
+                let mut shower = show_here(id).await;
                 let mut there = enter(shower.invite(), Memory::new("macbook"));
                 let words = there.words().await;
                 let asked = shower.next("request").await;
