@@ -1383,7 +1383,6 @@ pub(super) mod tests {
     use super::*;
     use proptest::prelude::*;
     use std::sync::mpsc::channel;
-    use std::time::Instant;
 
     thread_local! {
         /// The folders this thread synced.
@@ -2439,5 +2438,4 @@ pub(super) mod tests {
             assert_eq!(after(1000, state), Fate::Ask, "never without asking");
         }
     }
-
 }

@@ -1,7 +1,7 @@
 // Documents must never run script or steer the app's web view; links open only http(s) and mailto.
 // node tests/stress/ui/security.mjs   (ENGINE=webkit for WebKit)
 import { join, resolve } from 'node:path'
-import { launch, start, open, tabs, check, done, TMP } from './harness.mjs'
+import { launch, start, open, tabs, check, done } from './harness.mjs'
 
 const S = resolve(import.meta.dirname, '../samples')
 const { browser, page, logs } = await launch({
@@ -33,10 +33,6 @@ const opened = async () => {
   return page.evaluate(() => window.__fake.opened.splice(0))
 }
 const allowed = (u) => /^(https?:|mailto:)/i.test(u)
-
-async function activeView() {
-  return page.locator('.view[data-active=true]')
-}
 
 // ── Word
 await open(page, join(S, 'S1-docx-evil-links.docx'))

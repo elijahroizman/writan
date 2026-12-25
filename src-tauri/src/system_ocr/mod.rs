@@ -981,7 +981,6 @@ mod tests {
             ["Hello", "world", "שלום"]
         );
     }
-
 }
 
 #[cfg(all(test, any(target_os = "macos", windows)))]

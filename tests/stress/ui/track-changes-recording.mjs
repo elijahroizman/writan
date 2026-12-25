@@ -4,7 +4,7 @@
 import { writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import JSZip from 'jszip'
-import { launch, start, open, check, done, shot, TMP } from './harness.mjs'
+import { launch, start, open, check, done, TMP } from './harness.mjs'
 
 const file = resolve(import.meta.dirname, '../samples/tracked-contract.docx')
 const saved = join(TMP, 'track-changes-recorded.docx')

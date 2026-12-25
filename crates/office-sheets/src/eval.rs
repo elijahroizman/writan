@@ -3955,14 +3955,6 @@ mod tests {
         assert_eq!(ev("NOSUCHFUNCTION(1)"), V::Err("#NAME?"));
     }
 
-    fn nested_ones(terms: usize) -> String {
-        let mut formula = String::from("1");
-        for _ in 1..terms {
-            formula = format!("1+({formula})");
-        }
-        formula
-    }
-
     #[test]
     fn long_flat_sums_and_concatenation() {
         // A1:A5 are 1..5. A6:A130 are empty, and an empty cell is 0 in arithmetic.
@@ -3985,5 +3977,4 @@ mod tests {
         assert_eq!(ev("1+2*3+4*5"), V::Num(27.0));
         assert_eq!(ev("\"a\"&1+2&\"b\""), V::Text("a3b".into()));
     }
-
 }

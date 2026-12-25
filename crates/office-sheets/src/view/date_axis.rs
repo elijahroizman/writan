@@ -125,7 +125,7 @@ fn step(span: f64, base: TimeUnit, room: f64, dated: bool) -> (f64, TimeUnit) {
 mod tests {
     use super::*;
     use office_core::model::DateSteps;
-    use TimeUnit::{Days, Months, Years};
+    use TimeUnit::Days;
 
     fn on(y: i64, m: i64, d: i64) -> Option<f64> {
         Some(date(y, m, d, DateSystem::From1900))
@@ -149,5 +149,4 @@ mod tests {
         assert_eq!((p.at.as_slice(), p.places), ([Some(60.0), None, Some(0.0), Some(7.0)].as_slice(), 61.0));
         assert_eq!(labels(&p)[..3], [(0.0, "1 Jan"), (7.0, "8 Jan"), (14.0, "15 Jan")]);
     }
-
 }

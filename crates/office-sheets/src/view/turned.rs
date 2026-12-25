@@ -117,10 +117,3 @@ pub(super) fn paint(
     let whole = left >= clip_x - 0.5 && left + bw <= clip_x + clip_w + 0.5;
     (group(x + clip_x, y, clip_w, h, 0.0, true, vec![turned]), whole)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::super::*;
-    use office_engine::measure::FixedMeasurer;
-
-}

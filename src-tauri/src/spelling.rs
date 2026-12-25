@@ -903,5 +903,4 @@ mod windows_language_tests {
             s(&["en-AU", "en-GB", "en-US", "fr-FR"])
         );
     }
-
 }

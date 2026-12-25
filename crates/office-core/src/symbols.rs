@@ -127,9 +127,3 @@ static WEBDINGS: [&str; 14] = [
     "🌜🌡🛋🛏🍽🍸🛎🛍Ⓟ♿🛆🖈🎓🗤🗥🗦",
     "🗧🛪🐿🐦🐟🐕🐈🙬🙮🙭🙯🗺🌍🌏🌎🕊",
 ];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}

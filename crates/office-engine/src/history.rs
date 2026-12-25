@@ -398,10 +398,6 @@ mod tests {
     use super::*;
 
     #[derive(Clone, Debug, PartialEq)]
-    struct Add(i32);
-    impl Step for Add {}
-
-    #[derive(Clone, Debug, PartialEq)]
     struct Heavy(usize);
     impl Step for Heavy {
         fn approx_bytes(&self) -> usize {

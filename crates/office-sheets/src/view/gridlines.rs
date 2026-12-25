@@ -62,24 +62,3 @@ fn pieces(gaps: Option<&mut Vec<(f64, f64)>>, (from, to): (f64, f64), mut draw: 
         draw(at, to);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use office_core::model::CellRef;
-    use office_engine::measure::FixedMeasurer;
-
-    use super::super::*;
-    use super::COLOR;
-
-    type Line = (f64, f64, f64, f64);
-
-    fn lines(v: &mut SheetsView) -> Vec<Line> {
-        let items = v.paint(&mut FixedMeasurer::default(), 0, 0, 5, 0, 4).items;
-        let line = |i: &Item| match i {
-            Item::Line { x1, y1, x2, y2, color, .. } if color == COLOR => Some((*x1, *y1, *x2, *y2)),
-            _ => None,
-        };
-        items.iter().filter_map(line).collect()
-    }
-
-}

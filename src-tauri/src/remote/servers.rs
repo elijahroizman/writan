@@ -207,5 +207,4 @@ mod tests {
         let id = Server { host: "bbb".into() }.id();
         assert!(is_server(&id) && id.len() == 10);
     }
-
 }

@@ -218,12 +218,3 @@ pub fn contains_comment(el: &Element, text: &str) -> bool {
 pub fn parse_in(source: &str, scope: &[Attr]) -> Result<Element, String> {
     parse_all_in(source, scope)?.into_iter().next().ok_or_else(|| "no element".to_string())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::xml::ns;
-
-    const SHEET: &str = r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:x14ac="urn:x14ac"><dimension ref="A1"/><sheetData><row r="1" x14ac:dy="1"><c r="A1"><v>1</v></c></row><row r="2"/></sheetData><pageMargins left="1"/></worksheet>"#;
-
-}

@@ -90,7 +90,6 @@ const { browser, page, logs } = await launch({ init: `(${fakeHistory})(${JSON.st
 const panel = page.getByRole('complementary', { name: 'History' })
 const slider = panel.getByRole('slider')
 const restore = panel.getByRole('button', { name: 'Restore' })
-const versions = (path) => page.evaluate((path) => window.__history.store.get(path)?.length ?? 0, path)
 const shot = async (name) => process.env.SHOTS && page.screenshot({ path: `${process.env.SHOTS}/${name}.png` })
 /** Clicks the middle of the first span on the page holding `text`. */
 const spanBox = async (text) => (await page.locator('.docx-page-content span', { hasText: text }).first().boundingBox())
@@ -155,7 +154,6 @@ try {
   // ── PowerPoint: a slide's history, restored without touching the other slides.
   await open(page, DECK)
   await page.locator('.slide-item').first().waitFor()
-  const thumbText = (i) => page.locator('.slide-item').nth(i).innerText()
   await page.waitForFunction(() => document.querySelector('.slide-item .slide-surface')?.textContent.includes('Summer'))
 
   // An unreadable second slide in a saved version must not block the first slide's history.

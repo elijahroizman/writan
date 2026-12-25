@@ -166,5 +166,4 @@ mod tests {
         // 23:59:59.9996 rounds to the next midnight.
         assert_eq!(from_serial(1.999_999_999_9, s), Some(DateTime::date(1900, 1, 2)));
     }
-
 }

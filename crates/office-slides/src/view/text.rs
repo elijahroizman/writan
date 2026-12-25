@@ -953,9 +953,3 @@ fn symbol_bullet(font: Option<&str>, ch: &str) -> String {
         None => "•".into(),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}

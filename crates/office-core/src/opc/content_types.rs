@@ -140,10 +140,3 @@ impl ContentTypes {
         self.overrides.retain(|(n, _)| !n.eq_ignore_ascii_case(part));
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::xml;
-
-}

@@ -1,7 +1,7 @@
 use office_core::{
     model::*,
     opc::{content_types::types, rels::kind, Package},
-    xml::{self, ns, Element},
+    xml::{self, ns},
 };
 
 fn word(xml: &str) -> Document {

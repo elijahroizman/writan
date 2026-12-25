@@ -4,7 +4,7 @@
 // Omarchy's icon sets follows the theme: Omarchy's style with the Omarchy theme, Writan's own with
 // any other (`omarchy_icon`, src-tauri/src/omarchy_icons.rs).
 import { readFileSync } from 'node:fs'
-import { launch, start, check, done, shot } from './harness.mjs'
+import { launch, start, check, done } from './harness.mjs'
 
 const palette = (name) => {
   const text = readFileSync(new URL(`../../properties/omarchy/${name}.toml`, import.meta.url), 'utf8')

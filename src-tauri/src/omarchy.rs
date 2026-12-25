@@ -164,9 +164,3 @@ fn parse_radius(json: &str) -> Option<u32> {
         .and_then(|r| u32::try_from(r).ok())
         .filter(|r| *r <= 64)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}

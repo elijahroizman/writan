@@ -3,8 +3,7 @@
 // never has the computers or a server's whole home folder), a file another program saves,
 // and an agent on the server. The app's commands are faked here; `cargo test over_ssh` runs the real ssh.
 import { fileURLToPath } from 'node:url'
-import { join } from 'node:path'
-import { launch, start, check, done, shot } from './harness.mjs'
+import { launch, start, check, done } from './harness.mjs'
 
 const ID = 's123456789'
 const HOME = '/home/eli'
@@ -74,7 +73,6 @@ const init = ({ id, home, docx }) => {
 }
 
 const { browser, page, logs } = await launch({ viewport: { width: 1280, height: 900 } })
-const picture = (name, target) => (process.env.SHOTS ? shot(page, join(process.env.SHOTS, `${name}.png`), target) : null)
 await page.addInitScript(init, { id: ID, home: HOME, docx: DOCX })
 const text = (selector) => page.locator(selector).first().textContent()
 

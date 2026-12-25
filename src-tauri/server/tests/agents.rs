@@ -148,15 +148,6 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
     panic!("{what}");
 }
 
-/// Waits until the helper has kept the tool list with `tool` in it.
-async fn kept(home: &Path, tool: &str) {
-    let file = home.join(".local/share/writan-server/agents/tools.json");
-    until("the tools weren't kept", || {
-        std::fs::read_to_string(&file).is_ok_and(|t| t.contains(tool))
-    })
-    .await;
-}
-
 fn says_nothing_is_open(answer: &Value) -> bool {
     answer["result"]["isError"] == true
         && answer["result"]["content"][0]["text"]

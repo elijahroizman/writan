@@ -81,9 +81,3 @@ pub async fn render_report_send(request: Request<'_>) -> Result<serde_json::Valu
     .map_err(|e| e.to_string())??;
     serde_json::from_str(&text).map_err(|_| "The report service answered badly.".into())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}

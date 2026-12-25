@@ -3,11 +3,8 @@
 // or back online; a file changed outside Writan is left alone until the person picks Compare,
 // Keep both, Replace or Cancel. Local files and files on another computer go the same way.
 // The backend here checks digests and keeps versions like src-tauri/src/files.rs.
-import { fileURLToPath } from 'node:url'
-import { join } from 'node:path'
-import { launch, start, open, tabs, check, done, shot } from './harness.mjs'
+import { launch, start, open, tabs, check, done } from './harness.mjs'
 
-const DOCX = fileURLToPath(new URL('../samples/table-content-controls.docx', import.meta.url))
 const init = () => {
   localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: true, delay: 1, kinds: {} }, history: false }))
   const fake = window.__fake

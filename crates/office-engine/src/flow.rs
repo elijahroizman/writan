@@ -1511,26 +1511,6 @@ mod tests {
     use office_core::model::{Cell, Row, RunProps};
     use office_core::units::FontSize;
 
-    struct Plain(StyleId);
-    impl Resolver for Plain {
-        fn para(&mut self, _: &mut Ctx, _: &Path, p: &Paragraph, _: f64) -> (Arc<ParaSpec>, Keep) {
-            let mut spec = ParaSpec::plain(&p.plain_text(), self.0);
-            spec.space_after = 5.0;
-            (Arc::new(spec), Keep::default())
-        }
-        fn table(&mut self, _: &Path, t: &Table, _: f64) -> TableLook {
-            TableLook {
-                columns: vec![50.0; t.columns.len()],
-                cells: t
-                    .rows
-                    .iter()
-                    .map(|r| r.cells.iter().map(|_| CellLook { margins: [1.0, 2.0, 1.0, 2.0], ..Default::default() }).collect())
-                    .collect(),
-                ..Default::default()
-            }
-        }
-    }
-
     #[test]
     fn layout_by_key_does_not_retain_by_spec_and_bounds_paras() {
         let mut host = FixedMeasurer::default();

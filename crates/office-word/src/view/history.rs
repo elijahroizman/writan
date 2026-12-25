@@ -736,5 +736,4 @@ mod tests {
         assert_eq!(now.restore_paragraph(&first, &id), Ok(true));
         assert_eq!(texts(&now), ["old"]);
     }
-
 }

@@ -301,8 +301,3 @@ pub(crate) fn percent_decode(input: &str) -> Result<String, String> {
     }
     String::from_utf8(out).map_err(|_| "Invalid path encoding".into())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-}

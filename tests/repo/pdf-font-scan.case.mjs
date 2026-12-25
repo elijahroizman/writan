@@ -119,8 +119,6 @@ test('an Arabic letter is joined to the letters it touches', () => {
 })
 
 const arabicArial = (rest, descriptor = '') => `<< /Type /Font /Subtype /TrueType /BaseFont /Arial ${descriptor} ${rest} >>`
-/** What the codes of the only font in a file stand for, once it's found to need Arabic letters. */
-const lettersIn = async (rest) => (await other.otherFonts(new Uint8Array(classic([CATALOG, PAGES, page('/F 4 0 R'), arabicArial(rest)])), inflate))[0].codes
 
 test('a font without a descriptor is saved without one', async () => {
   const file = new Uint8Array(classic([CATALOG, PAGES, page('/F 4 0 R'), arabicArial('/Encoding << /Differences [65 /afii57415] >>')]))

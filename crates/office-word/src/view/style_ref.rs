@@ -519,9 +519,3 @@ impl WordView {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}

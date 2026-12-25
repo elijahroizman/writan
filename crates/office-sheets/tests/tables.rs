@@ -1,14 +1,9 @@
 use office_core::model::CellRef;
 use office_core::opc::Package;
-use office_core::xml::{ns, Element, Node};
+use office_core::xml::{ns, Element};
 use office_sheets::view::SheetsView;
 
 const FIXTURE: &[u8] = include_bytes!("v111-table-row-base.xlsx");
-const TABLE: &str = "xl/tables/table1.xml";
-
-fn table_column(table: &Element) -> &Element {
-    table.child(ns::X, "tableColumns").unwrap().children_named(ns::X, "tableColumn").nth(1).unwrap()
-}
 
 #[test]
 fn lookups_and_aggregates_use_table_columns_and_defined_names() {

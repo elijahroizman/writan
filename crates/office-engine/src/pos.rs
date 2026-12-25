@@ -388,5 +388,4 @@ mod tests {
         };
         assert_eq!(back, vec!["y", "c", "b", "a", "x"]);
     }
-
 }

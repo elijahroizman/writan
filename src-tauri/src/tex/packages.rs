@@ -266,5 +266,4 @@ mod tests {
             assert!(!is_plain_name(name), "{name}");
         }
     }
-
 }

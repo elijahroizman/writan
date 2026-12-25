@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { init as initPdfium } from '@embedpdf/pdfium'
-import { commentsPdf as pdf, IN_LIST, marksIn, nums, ORIGINAL, untouched } from '../gen/comments-pdf.mjs'
+import { commentsPdf as pdf, marksIn, nums, ORIGINAL, untouched } from '../gen/comments-pdf.mjs'
 import { launch, start, open, done, giveName, TMP } from './harness.mjs'
 
 mkdirSync(TMP, { recursive: true })

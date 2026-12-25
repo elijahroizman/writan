@@ -850,12 +850,3 @@ pub fn upright(ctx: &mut Ctx, items: &mut Vec<Item>) {
 pub fn styles_since(styles: &crate::para::Styles, sent: usize) -> Vec<crate::style::PaintStyle> {
     styles.iter().skip(sent).map(|s| s.paint()).collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn serde_json_like(item: &Item) -> String {
-        serde_json::to_string(item).unwrap()
-    }
-}

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import worker, { ReportDirectory, RETENTION_DAYS } from '../src/index.js'
+import worker, { ReportDirectory } from '../src/index.js'
 import { DatabaseSync } from 'node:sqlite'
 
 function crc32(bytes) {

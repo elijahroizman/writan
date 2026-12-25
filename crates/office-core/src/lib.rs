@@ -320,5 +320,4 @@ mod tests {
         let zip = pkg.to_bytes().unwrap();
         same_err(c.read_arc_as::<Xlsx>(Arc::from(&zip[..]), None), c.read_arc(Arc::from(&zip[..]), None));
     }
-
 }

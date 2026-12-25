@@ -9,7 +9,6 @@ import { engineId } from '../../../scripts/engine-id.mjs'
 import { launch, start, check, done, giveName } from './harness.mjs'
 
 const mine = engineId(fileURLToPath(new URL('../../..', import.meta.url)))
-const shots = process.env.SHOTS
 const { browser, page, logs } = await launch()
 await start(page)
 

@@ -1,9 +1,5 @@
 use super::*;
 
-fn shape(name: &str) -> Geometry {
-    preset(name, 200.0, 100.0, &[]).unwrap_or_else(|| panic!("missing {name}"))
-}
-
 fn near(actual: f64, expected: f64) {
     assert!((actual - expected).abs() < 0.011, "{actual} != {expected}");
 }

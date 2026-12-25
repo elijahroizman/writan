@@ -573,28 +573,3 @@ fn inner_shadow(s: &Shadow, d: &str, b: &Boxed) -> Option<Item> {
     };
     Some(through(d.to_string(), b.w, b.h, vec![Item::Layer(Box::new(shadow))]))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const BOX: Boxed = Boxed { x: 0.0, y: 0.0, w: 200.0, h: 100.0, rot: 0.0, flip_h: false, flip_v: false, group_mirrors: false };
-
-    fn shadow() -> Shadow {
-        Shadow {
-            color: Rgba { rgb: office_core::drawing::Rgb::BLACK, alpha: 0.5 },
-            blur: 0.0,
-            away: 10.0,
-            angle: 90.0,
-            scale: [1.0; 2],
-            skew: [0.0; 2],
-            align: [0.5; 2],
-            turns: true,
-        }
-    }
-
-    fn at(m: [f64; 6], x: f64, y: f64) -> (f64, f64) {
-        (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
-    }
-
-}

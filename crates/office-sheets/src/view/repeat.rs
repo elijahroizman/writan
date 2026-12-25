@@ -116,36 +116,3 @@ impl Filled<'_> {
 fn clip((x, y, w, h): (f64, f64, f64, f64), items: Vec<Item>) -> Item {
     Item::Group { x: r(x), y: r(y), w: r(w), h: r(h), rot: 0.0, fh: false, fv: false, clip: true, id: None, items }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::super::*;
-    use office_core::model::Run;
-    use office_engine::measure::FixedMeasurer;
-
-    /// The texts drawn in the first row, each with where it starts and ends.
-    fn drawn(v: &mut SheetsView) -> Vec<(String, f64, f64)> {
-        let mut out = Vec::new();
-        for item in v.paint(&mut FixedMeasurer::default(), 0, 0, 1, 0, 3).items {
-            let Item::Group { x: from, w: room, items, .. } = item else { continue };
-            for item in items {
-                let Item::Text { x, w, text, .. } = item else { panic!("{item:?}") };
-                assert!(x >= 0.0 && x + w <= room + 0.1, "{text} is cut");
-                out.push((text, from + x, from + x + w));
-            }
-        }
-        out
-    }
-
-    fn cell(text: &str, change: impl Fn(&mut CellFormat)) -> SheetsView {
-        let mut v = SheetsView::blank(Kind::Sheets);
-        let at = CellRef::new(0, 0);
-        v.set_input(0, at, text);
-        let mut f = format_of(&v.doc, 0, at);
-        change(&mut f);
-        crate::set_format(&mut v.doc, 0, at, &f);
-        v.changed(Some(0));
-        v
-    }
-
-}

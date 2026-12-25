@@ -1119,5 +1119,4 @@ mod tests {
         assert_eq!(notes.version, "1.2.0-nightly.202612150549");
         assert!(notes.releases.is_empty());
     }
-
 }

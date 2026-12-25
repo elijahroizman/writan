@@ -1,10 +1,7 @@
 // Which functions of Word's engine load on demand (scripts/wasm-tools.mjs, scripts/engine.mjs).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { checkSplit, moveData, onlyThrough, splitModule } from '../../scripts/wasm-tools.mjs'
+import { checkSplit, moveData, onlyThrough } from '../../scripts/wasm-tools.mjs'
 
 const KEY = 'digraph call {\n  subgraph cluster_key {\n    "A" -> "B" [style="filled, rounded", label = "Direct Call"];\n  }\n\n  node [shape=box];\n'
 const node = (name, kind = '') => `  "${name}" [style="filled${kind === 'table' ? ', rounded' : ''}"${kind === 'table' ? '' : `, fillcolor="${kind === 'export' ? 'gray' : 'white'}"`}];\n`

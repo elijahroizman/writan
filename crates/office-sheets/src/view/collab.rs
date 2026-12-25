@@ -3841,15 +3841,100 @@ mod tests {
         assert_eq!(inputs(&room.views[0], 0), "A1=2 B1=mine D1==A1+1");
     }
 
-    /// Undoes everything agent `c1` did, and says what each formula on the first sheet comes to.
-    fn undo_and_show(room: &mut Room, cells: &[&str]) -> Vec<String> {
-        undo_agent(room);
-        cells.iter().map(|c| room.views[0].cell_info(0, at(c)).display).collect()
+    #[test]
+    fn a_sheet_an_agent_renamed_or_deleted_is_back() {
+        let mut room = with_agent(&[&["1"]]);
+        room.views[0].add_sheet();
+        room.sync();
+        room.views[0].set_input(1, at("A1"), "=Sheet1!A1");
+        room.sync();
+        room.views[1].rename_sheet(0, "Budget");
+        room.sync();
+        room.views[0].set_input(1, at("A2"), "=Budget!A1*2");
+        room.sync();
+        assert_eq!(undo_agent(&mut room), (true, 0));
+        assert_eq!(inputs(&room.views[0], 1), "A1==Sheet1!A1 A2==Sheet1!A1*2");
+        room.views[1].delete_sheet(1);
+        room.sync();
+        set(&mut room, 0, "B1", "mine");
+        assert_eq!(undo_agent(&mut room), (true, 0));
+        assert_eq!(inputs(&room.views[0], 0), "A1=1 B1=mine");
+        assert_eq!(inputs(&room.views[0], 1), "A1==Sheet1!A1 A2==Sheet1!A1*2");
     }
 
     /// How many random rounds to go through: more with `ROUNDS`, to look for rare cases.
     fn rounds() -> u32 {
         std::env::var("ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(400)
+    }
+
+    /// The same with sheets: added, renamed, moved and deleted by both, and formulas of the
+    /// person's that read them, which have to come to what they did.
+    #[test]
+    fn random_sheet_changes_keep_the_persons_formulas() {
+        let mut seed = 3u32;
+        let mut random = |n: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (seed >> 16) % n
+        };
+        for round in 0..rounds() {
+            let mut room = with_agent(&[&["1"], &["2"]]);
+            room.views[0].add_sheet();
+            room.sync();
+            room.views[0].set_input(1, at("A1"), "20");
+            room.sync();
+            for step in 0..12 {
+                let who = random(2) as usize;
+                let v = &mut room.views[who];
+                let n = v.sheets().len() as u32;
+                let sheet = random(n) as usize;
+                match random(8) {
+                    0 if n < 6 => v.add_sheet(),
+                    1 => v.rename_sheet(sheet, ["Budget", "Sheet1", "Sheet2", "Costs"][random(4) as usize]),
+                    2 => v.move_sheet(sheet, random(n) as usize),
+                    3 if n > 1 && who == 1 => v.delete_sheet(sheet),
+                    4 if who == 1 => v.shift_rows(sheet, random(3), 1),
+                    5 | 6 if who == 0 => {
+                        let from = quote_sheet(&v.sheets()[random(n) as usize].name.clone());
+                        let row = random(3) + 1;
+                        v.set_input(sheet, CellRef::new(5 + step, 3), &format!("={from}!A{row}*100+{step}"));
+                    }
+                    7 if step % 2 == 0 => v.hide_sheet(sheet, random(2) == 0),
+                    _ => v.set_input(sheet, CellRef::new(random(3), 0), &format!("{}", 100 * who as u32 + step)),
+                }
+                room.sync();
+            }
+            // Each formula by the step it was written in, and whether it reads what it says.
+            let formulas = |v: &SheetsView| -> HashMap<u32, bool> {
+                let cells = v.sheets().iter().flat_map(|s| s.rows.iter().flat_map(|r| r.cells.iter()));
+                cells
+                    .filter_map(|c| {
+                        let f = c.formula.as_deref()?;
+                        let works = !f.contains("#REF!") && !matches!(c.value, Value::Error(_));
+                        Some((f.rsplit_once("*100+")?.1.parse().ok()?, works))
+                    })
+                    .collect()
+            };
+            let before = formulas(&room.views[0]);
+            let whole = room.normalized(0);
+            let (changed, _) = undo_agent(&mut room);
+            let after = formulas(&room.views[0]);
+            for (step, works) in before {
+                assert!(after.get(&step).is_some_and(|w| *w || !works), "round {round}: the formula of step {step} is gone or broken");
+            }
+            if changed {
+                // Refused when a sheet's name coming back would leave a formula reading nothing.
+                let undone = room.agree();
+                let back = room.views[0].undo();
+                let stays = room.views[0].undo_stays();
+                room.sync();
+                match (back, stays) {
+                    (true, Stays::Nothing) => assert_eq!(room.agree(), whole, "round {round}"),
+                    // It goes on to the person's own change before it.
+                    (true, _) => _ = room.agree(),
+                    (false, _) => assert_eq!(room.agree(), undone, "round {round}"),
+                }
+            }
+        }
     }
 
     /// Five items down column A, on two copies.
@@ -4006,59 +4091,11 @@ mod tests {
         }
     }
 
-    /// Eight items down column A of Sheet1 (or along row 1), and a second sheet with formulas, a chart, a
-    /// rule and a list about them, so what goes in or out on the first holds both. `edit` is made to it.
-    fn items_with_far_things(rows: bool, edit: &dyn Fn(&mut SheetsView)) -> Room {
-        use crate::rules::{RuleSpec, ValidationSpec};
-        let r = |s: &str| turned(rows, s).to_string();
-        let far = |s: &str| format!("Sheet1!{}", r(s));
-        let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
-        (1..9).for_each(|n| v.set_input(0, turned(rows, &format!("A{n}")).start, &format!("item{n}")));
-        v.add_sheet();
-        for (cell, of) in [("A1", "A5"), ("A2", "A3"), ("A3", "A1:A8")] {
-            v.set_input(1, at(cell), &format!("=COUNTA({})", far(of)));
-        }
-        let rule = RuleSpec {
-            range: "B2:B9".into(),
-            kind: "expression".into(),
-            value1: format!("={}=\"item5\"", far("A5")),
-            fill: Some("FF0000".into()),
-            ..Default::default()
-        };
-        v.set_conditional(1, None, &rule).unwrap();
-        let list = ValidationSpec { kind: "list".into(), value1: format!("={}", far("A4:A6")), ..Default::default() };
-        v.set_validation(1, Range::parse("C1").unwrap(), &list).unwrap();
-        let chart = v.add_chart(1, Range::parse("H1:H2").unwrap(), office_core::model::ChartKind::Column).unwrap();
-        v.set_chart(1, chart, &crate::view::charts::ChartPatch { range: Some(far("A1:A6")), ..Default::default() });
-        edit(&mut v);
-        Room::new(&v.save().unwrap(), 2)
-    }
-
     /// A range, or with columns the one that's to them what it is to rows.
     fn turned(rows: bool, range: &str) -> Range {
         let r = Range::parse(range).unwrap();
         let turn = |c: CellRef| if rows { c } else { CellRef::new(c.col, c.row) };
         Range { start: turn(r.start), end: turn(r.end) }
-    }
-
-    /// All that's on every sheet: what's in the cells and which are bold, charts, merges and markup.
-    fn all_there(v: &SheetsView) -> Vec<String> {
-        let mut out = Vec::new();
-        for (i, s) in v.sheets().iter().enumerate() {
-            for (r, c) in s.rows.iter().flat_map(|r| r.cells.iter().map(move |c| (r.index, c))) {
-                let bold = crate::format_of(&v.doc, i, CellRef::new(r, c.col)).font.bold;
-                let says = crate::formula(&v.doc, i, CellRef::new(r, c.col)).unwrap_or_default();
-                if bold || !c.value.is_empty() {
-                    out.push(format!("{i} {r},{} {says} {:?} {bold}", c.col, c.value));
-                }
-            }
-            out.extend(s.charts.iter().flat_map(|c| &c.series).map(|s| format!("{i} chart {:?} {}", s.categories, s.values)));
-            out.push(format!("{i} {:?}", s.merges.iter().map(Range::to_string).collect::<Vec<_>>()));
-            let rules = s.origin.get().into_iter().flat_map(Element::elements);
-            let rules = rules.filter(|e| matches!(&*e.local, "conditionalFormatting" | "dataValidations"));
-            out.extend(rules.map(|e| format!("{i} {}", e.to_xml_string())));
-        }
-        out
     }
 
     /// Items as [`items`] has them, eight of them, a second sheet, and a name for each item.
@@ -5577,6 +5614,23 @@ mod tests {
     }
 
     #[test]
+    fn a_reference_from_another_sheet_isnt_left_behind_by_a_row() {
+        let mut room = items();
+        room.views[0].add_sheet();
+        room.sync();
+        // Sheet2 starts to refer to Sheet1 while a row goes in there, which moves that too.
+        room.views[0].set_input(1, at("A1"), "=Sheet1!A5");
+        room.views[1].shift_rows(0, 1, 1);
+        room.send(0);
+        room.send(1);
+        room.sync();
+        room.agree();
+        let far = crate::formula(&room.views[0].doc, 1, at("A1")).unwrap();
+        assert_eq!((far.as_str(), says(&room.views[0], "A6")), ("Sheet1!A6", "item5".into()));
+        assert_eq!(room.views[1].collab_lost(), json!([]));
+    }
+
+    #[test]
     fn typing_in_a_deleted_row_is_kept_to_copy() {
         let mut room = items();
         room.views[0].shift_rows(0, 3, -1);
@@ -5794,6 +5848,61 @@ mod tests {
         }
     }
 
+    /// Without the column, the table looks the same whichever filter was on it.
+    #[test]
+    fn a_filtered_column_doesnt_come_back_over_a_newer_filter() {
+        type Edit = fn(&mut SheetsView);
+        fn table(v: &SheetsView) -> String {
+            String::from_utf8(v.doc.package.as_ref().unwrap().part("xl/tables/table1.xml").unwrap().to_vec()).unwrap()
+        }
+        let filter: Edit = |v| v.set_filter(0, at("D3"), &["yes".to_string()], None).unwrap();
+        let newer: [(&str, bool, Edit); 4] = [
+            ("another filter", true, filter),
+            ("no filter", true, |v| v.clear_filter(0, at("D3")).unwrap()),
+            ("the first filter", false, filter),
+            ("nothing about it", true, |v| v.set_input(0, at("A1"), "typed")),
+        ];
+        for (what, filtered, change) in newer {
+            for (when, sent, arrives_first) in
+                [("undone at once", false, false), ("undone while it's sent", true, false), ("undone after the filter came", true, true)]
+            {
+                let how = format!("{what}, {when}");
+                let mut room = with_table(2);
+                if filtered {
+                    room.views[0].set_filter(0, at("D3"), &["no".to_string()], None).unwrap();
+                    room.sync();
+                }
+                room.views[1].shift_cols(0, 3, -1);
+                let gone = (table(&room.views[1]), table_and_hidden(&mut room.views[1]).1);
+                if sent {
+                    room.views[1].collab_stage();
+                }
+                if !arrives_first {
+                    assert!(room.views[1].undo(), "{how}");
+                }
+                change(&mut room.views[0]);
+                let theirs = (table(&room.views[0]), table_and_hidden(&mut room.views[0]).1);
+                room.send(0);
+                if arrives_first {
+                    room.deliver();
+                    room.views[1].undo();
+                }
+                room.sync();
+                room.agree();
+                // An undo made before theirs came goes with the deletion, or leaves the column deleted. One made
+                // after brings it back as they left it.
+                let kept = what == "nothing about it" || arrives_first;
+                let want = if kept || !sent { theirs } else { gone };
+                for v in &mut room.views {
+                    assert_eq!((table(v), table_and_hidden(v).1), want, "{how}");
+                }
+                let v = &room.views[1];
+                let told = v.collab_lost() != json!([]) || v.undo_stays == Stays::All;
+                assert_eq!(told, !kept, "{how}");
+            }
+        }
+    }
+
     /// Three copies, each getting the changes in its own time, type values and formulas, format,
     /// insert and delete rows, columns and sheets, undo and redo: they always end up the same.
     /// Each item keeps what was typed beside it.
@@ -5911,6 +6020,47 @@ mod tests {
         for (n, op) in room.queue.iter_mut().enumerate() {
             op["seq"] = json!(first + n as u64);
         }
+        room.sync();
+        room.agree();
+        assert_eq!((says(&room.views[0], "A5"), says(&room.views[0], "B5")), ("item5".into(), "note5".into()));
+    }
+
+    #[test]
+    fn redo_the_selection_and_typing_follow_a_lost_row_of_ones_own() {
+        let mut room = items();
+        // The last item, so that nothing says where it was but the history.
+        room.views[1].shift_rows(0, 0, 2);
+        room.views[1].set_input(0, at("B6"), "note4");
+        assert!(room.views[1].undo());
+        room.views[1].select(0, (5, 1), (5, 1));
+        room.views[1].typing_started(0, at("B6"));
+        // Someone writes in the sheet's last row, so these can't go in.
+        room.views[0].set_input(0, CellRef::new(crate::MAX_ROWS - 1, 5), "last");
+        room.send(0);
+        room.sync();
+        room.agree();
+        assert_eq!(says(&room.views[1], "A4"), "item4");
+        assert_eq!(room.views[1].sel.focus, (3, 1));
+        assert_eq!(room.views[1].typing_moved(["x"]), Some((Some((0, at("B4"))), ["x".into()])));
+        assert!(room.views[1].redo());
+        room.sync();
+        room.agree();
+        assert_eq!(says(&room.views[0], "B4"), "note4");
+    }
+
+    #[test]
+    fn typing_after_undoing_a_deletion_goes_past_rows_someone_put_in_below() {
+        let mut room = items();
+        // Copy 1 deletes the first row and puts it back, then types beside the last item. Someone
+        // put rows in below that, without having seen any of it.
+        room.views[1].shift_rows(0, 0, -1);
+        room.send(1);
+        assert!(room.views[1].undo());
+        // As the page does after each edit.
+        room.send(1);
+        room.views[1].set_input(0, at("B5"), "note5");
+        room.views[0].shift_rows(0, 5, 2);
+        room.send(0);
         room.sync();
         room.agree();
         assert_eq!((says(&room.views[0], "A5"), says(&room.views[0], "B5")), ("item5".into(), "note5".into()));
@@ -6044,22 +6194,8 @@ mod tests {
         }
     }
 
-    /// Two agents' sheets and what a third says about the first, on three copies.
-    fn three_sheets() -> Room {
-        let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
-        v.add_sheet();
-        v.add_sheet();
-        for r in 0..5 {
-            v.set_input(0, CellRef::new(r, 0), &format!("item{}", r + 1));
-            v.set_input(2, CellRef::new(r, 0), &format!("other{}", r + 1));
-        }
-        v.set_input(1, at("A1"), "=Sheet1!A5");
-        Room::new(&v.save().unwrap(), 3)
-    }
-
     fn set_on(room: &mut Room, i: usize, sheet: usize, cell: &str, text: &str) {
         room.views[i].set_input(sheet, at(cell), text);
         room.sync();
     }
-
 }

@@ -2,8 +2,7 @@ use std::collections::HashMap;
 
 use lopdf::{content::Operation, dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use office_pdf::{
-    images_to_pdf, inject_ocr_text_layer, inspect_pdf, render_document_to_pdf, unpack_blobs, ImagePdfPageInput, OcrPageLayer,
-    PdfDocumentInput,
+    images_to_pdf, inject_ocr_text_layer, inspect_pdf, render_document_to_pdf, ImagePdfPageInput, OcrPageLayer, PdfDocumentInput,
 };
 use serde_json::{json, Value};
 
@@ -50,16 +49,51 @@ fn ops(doc: &Document, page: ObjectId) -> Vec<Operation> {
     doc.get_and_decode_page_content(page).unwrap().operations
 }
 
-fn png() -> Vec<u8> {
-    let mut bytes = Vec::new();
-    let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.write_header().unwrap().write_image_data(&[40, 80, 120, 255, 1, 2, 3, 80]).unwrap();
-    bytes
-}
-
 const JPEG: &[u8] = include_bytes!("fixtures/pixels.jpg");
+
+#[test]
+fn table_gradients_and_svg_vectors() {
+    let mut p = page(json!([
+        {"t":"rect","x":0,"y":0,"w":150,"h":24,"fill":"linear-gradient(90deg, rgba(0, 140, 255, .3) 0%, #aaffff 35%, #fff 100%)"},
+        {"t":"rect","x":0,"y":24,"w":150,"h":24,"fill":"#eee"},
+        {"t":"line","x1":0,"y1":0,"x2":150,"y2":0,"w":1,"color":"black","dash":"dashed"},
+        {"t":"line","x1":0,"y1":48,"x2":150,"y2":48,"w":3,"color":"#005","dash":"double"},
+        {"t":"path","x":5,"y":24,"d":"M0 0 l5 0 h5 v3 C10 8 15 2 20 5 s8 5 10 1 Q35 0 40 5 t10 0 A5 5 0 0 1 55 10 z","fill":"red","stroke":"blue","sw":1,"fillRule":"evenodd"}
+    ]));
+    p["svgs"] = json!([
+        {"xPx":4,"yPx":52,"wPx":110,"hPx":35,"svg":r##"<svg viewBox="0 -10 50 20" style="color:navy"><defs><path id="m" d="M0 0 L10 0 L10 4 Z"/></defs><g fill="currentColor" transform="scale(1,-1) skewX(12)"><use xlink:href="#m" x="10"/><use href="#m" transform="matrix(1,0,0,1,22,0)"/><line x1="2" x2="37" y1="8" y2="8" stroke="currentColor"/></g></svg>"##},
+        {"xPx":5,"yPx":94,"wPx":130,"hPx":70,"svg":r##"<svg viewBox="0 0 130 70" font-family="Calibri" font-size="10"><rect x=".5" y=".5" width="129" height="69" rx="4" fill="white" stroke="#242424"/><circle cx="80" cy="30" r="7" fill="#ffc400"/><path d="M90 30 A8 8 0 1 1 90 46 A8 8 0 1 1 90 30 Z M90 34 A4 4 0 1 0 90 42 A4 4 0 1 0 90 34 Z" fill="red" fill-rule="evenodd" fill-opacity=".5"/><text x="65" y="14" text-anchor="middle">Revenue &amp; Costs</text><text transform="translate(10 50) rotate(-90)" text-anchor="middle">Axis</text></svg>"##}
+    ]);
+    let input = doc(vec![p], json!([]));
+    let bytes = render_document_to_pdf(&input, &HashMap::new(), &fonts()).unwrap();
+    let pdf = loaded(&bytes);
+    let first = pdf.get_pages()[&1];
+    let resources = res(&pdf, first);
+    assert!(!resources.has(b"XObject"));
+    let shade = resources.get(b"Shading").unwrap().as_dict().unwrap().iter().next().unwrap().1;
+    let shade = pdf.get_dictionary(shade.as_reference().unwrap()).unwrap();
+    assert_eq!(shade.get(b"ShadingType").unwrap().as_i64().unwrap(), 2);
+    let function = shade.get_deref(b"Function", &pdf).unwrap().as_dict().unwrap();
+    assert_eq!(function.get(b"Functions").unwrap().as_array().unwrap().len(), 2);
+    assert!(pdf.objects.values().any(|o| o.as_dict().is_ok_and(|d| d.has(b"SMask"))));
+    let operations = ops(&pdf, first);
+    for operator in ["W", "cm", "sh", "c", "B*", "f*", "BT", "Tm", "Tj", "gs", "d"] {
+        assert!(operations.iter().any(|op| op.operator == operator), "missing {operator}");
+    }
+    let extracted = pdf.extract_text(&[1]).unwrap();
+    assert!(extracted.contains("Revenue & Costs"), "{extracted:?}");
+    assert!(extracted.contains("Axis"), "{extracted:?}");
+    maybe_save("vectors.pdf", &bytes);
+    // An SVG the parser can't read is left out; the rest of the document still exports.
+    let mut malformed = page(json!([text(10., 20., 0, "Kept")]));
+    malformed["svgs"] = json!([
+        {"xPx":0,"yPx":0,"wPx":5,"hPx":5,"svg":"<svg><g></svg>"},
+        {"xPx":0,"yPx":0,"wPx":5,"hPx":5,"svg":r#"<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg><path d="M0 0 L5 5"/></svg>"#}
+    ]);
+    let styles = json!([{"font":"16px Arial","color":"#000","smallCaps":false}]);
+    let bytes = render_document_to_pdf(&doc(vec![malformed], styles), &HashMap::new(), &fonts()).unwrap();
+    assert!(loaded(&bytes).extract_text(&[1]).unwrap().contains("Kept"));
+}
 
 #[test]
 fn text_in_a_gradient_stays_text() {
@@ -81,10 +115,6 @@ fn text_in_a_gradient_stays_text() {
     let masks = pdf.objects.values().filter(|o| o.as_dict().is_ok_and(|d| d.has(b"SMask"))).count();
     assert_eq!(masks, 1, "one of them fades out");
     maybe_save("text-gradient.pdf", &bytes);
-}
-
-fn as_hex(s: &str) -> String {
-    s.encode_utf16().map(|u| format!("{u:04X}")).collect()
 }
 
 fn original_pdf(with_signature: bool, xref_stream: bool) -> Vec<u8> {

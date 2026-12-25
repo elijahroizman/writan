@@ -192,7 +192,6 @@ mod history_props {
             }
         }
     }
-
 }
 
 // ── collab::relay, against a model of who is connected and who is in the session
@@ -754,14 +753,6 @@ mod codes_props {
         ]
     }
 
-    fn guess() -> impl Strategy<Value = String> {
-        prop_oneof![
-            (0u32..100_000).prop_map(|n| format!("0{n:05}")),
-            "[0-9]{6}",
-            any::<String>(),
-        ]
-    }
-
     proptest! {
         #![proptest_config(cases(128))]
 
@@ -914,10 +905,6 @@ mod update_props {
             })
     }
 
-    fn any_version() -> impl Strategy<Value = String> {
-        prop_oneof![4 => version(), 1 => any::<String>()]
-    }
-
     fn stamp() -> impl Strategy<Value = String> {
         (2000u32..2100, 1u32..13, 1u32..29, 0u32..24, 0u32..60)
             .prop_map(|(y, mo, d, h, mi)| format!("{y:04}{mo:02}{d:02}{h:02}{mi:02}"))
@@ -1001,7 +988,7 @@ mod update_props {
 
 mod files_props {
     use super::*;
-    use crate::files::{natural_cmp, percent_decode};
+    use crate::files::percent_decode;
 
     /// What percent decoding should do: `%` and exactly two hex digits is a byte; anything else
     /// after a `%` is an error.
@@ -1022,51 +1009,6 @@ mod files_props {
             }
         }
         Some(out)
-    }
-
-    fn encode(s: &str, mask: &[bool], upper: bool) -> String {
-        s.bytes()
-            .enumerate()
-            .map(|(i, b)| {
-                let always = b == b'%' || !b.is_ascii();
-                if always || mask.get(i % mask.len().max(1)).copied().unwrap_or(false) {
-                    if upper {
-                        format!("%{b:02X}")
-                    } else {
-                        format!("%{b:02x}")
-                    }
-                } else {
-                    char::from(b).to_string()
-                }
-            })
-            .collect()
-    }
-
-    fn sortable() -> impl Strategy<Value = String> {
-        let piece = prop_oneof![
-            Just("a"),
-            Just("A"),
-            Just("b"),
-            Just("0"),
-            Just("00"),
-            Just("1"),
-            Just("01"),
-            Just("9"),
-            Just("10"),
-            Just("-"),
-            Just(" "),
-            Just("."),
-            Just("é"),
-            Just("É"),
-            Just("İ"),
-            Just("ß"),
-            Just("٣"),
-            Just("z"),
-        ];
-        prop_oneof![
-            proptest::collection::vec(piece, 0..6).prop_map(|p| p.concat()),
-            any::<String>(),
-        ]
     }
 
     proptest! {
@@ -1111,9 +1053,7 @@ mod plugins_props {
 
 mod agents_props {
     use super::*;
-    use crate::agents::{
-        has_server, remove_toml_server, server_url, set_toml_server, valid_mcp_url,
-    };
+    use crate::agents::{has_server, remove_toml_server, server_url, set_toml_server};
 
     /// A config built from pieces, each line marked as Writan's own or someone else's.
     #[derive(Debug, Clone)]
@@ -1353,7 +1293,7 @@ mod misc_props {
     use super::*;
     use crate::collab::p2p::{encode_invite, parse_invite, Build, DirectoryEntry, SCHEME};
     use crate::render_report::endpoint;
-    use crate::tex::safe_name;
+
     use iroh::{EndpointAddr, SecretKey};
     use std::net::SocketAddr;
 

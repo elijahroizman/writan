@@ -144,5 +144,4 @@ mod tests {
         assert!(batch_url("https://").is_err());
         assert!(batch_url("file:///etc/passwd").is_err());
     }
-
 }

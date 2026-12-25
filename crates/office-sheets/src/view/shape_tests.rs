@@ -1,6 +1,5 @@
 use office_core::formats::xlsx::chart::DRAWING_TYPE;
 use office_core::opc::Package;
-use office_core::xml::{Element, Node};
 use office_engine::display::Item;
 use office_engine::measure::FixedMeasurer;
 
@@ -137,39 +136,4 @@ fn shapes_and_controls_show_and_move_with_their_cells() {
     back.move_chart(0, 0, x + 40.0, y + 60.0, c.w, c.h);
     let now = &back.pictures(0)[1];
     assert_eq!((now.x, now.y), (was.x + 40.0, was.y + 60.0));
-}
-
-/// Each cell's text in the first row, with where it starts and ends, and the part of it that shows.
-fn row_texts(v: &mut SheetsView, cols: u32) -> Vec<(String, [f64; 2], [f64; 2])> {
-    let mut out = Vec::new();
-    for item in v.paint(&mut FixedMeasurer::default(), 0, 0, 1, 0, cols).items {
-        let Item::Group { x, w, items, clip: true, .. } = item else { continue };
-        let ends = items.iter().filter_map(|i| if let Item::Text { x, w, .. } = i { Some((*x, x + w)) } else { None });
-        let (from, to) = ends.fold((f64::INFINITY, 0.0f64), |a, b| (a.0.min(b.0), a.1.max(b.1)));
-        let mut said = Vec::new();
-        texts(&items, &mut said);
-        out.push((said.concat(), [x + from, x + to], [x, x + w]));
-    }
-    out
-}
-
-fn styled(v: &mut SheetsView, col: u32, text: &str, change: impl Fn(&mut CellFormat)) {
-    let at = CellRef::new(0, col);
-    v.set_input(0, at, text);
-    let mut f = format_of(&v.doc, 0, at);
-    change(&mut f);
-    crate::set_format(&mut v.doc, 0, at, &f);
-    v.changed(Some(0));
-}
-
-/// Makes the first sheet right to left.
-pub(super) fn mirror(v: &mut SheetsView) {
-    let mut root = v.sheets()[0].origin.get().unwrap().clone();
-    root.remove_children(ns::X, "sheetViews");
-    let view = Element::new(ns::X, "sheetView").with_attr("", "rightToLeft", "1").with_attr("", "workbookViewId", "0");
-    let at =
-        root.children.iter().position(|n| matches!(n, Node::Element(e) if e.local != "dimension" && e.local != "sheetPr")).unwrap_or(0);
-    root.children.insert(at, Node::Element(Element::new(ns::X, "sheetViews").with_child(view)));
-    v.sheets_mut()[0].origin = office_core::model::Origin::new(root);
-    v.changed(None);
 }

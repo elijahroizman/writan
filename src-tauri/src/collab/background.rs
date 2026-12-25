@@ -880,5 +880,4 @@ mod tests {
         assert_ne!(proof("k", "n"), proof("k2", "n"));
         assert_ne!(proof("k", "n"), proof("k", "n2"));
     }
-
 }

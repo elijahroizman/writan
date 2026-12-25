@@ -36,9 +36,3 @@ pub fn has_ref_error(formula: &str) -> bool {
     }
     false
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{has_ref_error, reads_as_number};
-
-}

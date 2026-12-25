@@ -331,6 +331,47 @@ fn duplicating_a_slide_does_not_reuse_its_link_to_a_deleted_slide() {
     assert_eq!(xml.root.descendant(ns::A, "hlinkMouseOver").unwrap().attr_ns(ns::R, "id"), Some(kept_id.as_str()));
 }
 
+/// Data labels are in their number format, beside or inside the bar as the file says, and one point's
+/// label can be deleted or say something of its own.
+#[test]
+fn chart_data_labels_keep_format_and_place() {
+    let draw = |place: &str, dir: &str| {
+        let labels = format!(
+            r#"<c:dLbls><c:dLbl><c:idx val="1"/><c:delete val="1"/></c:dLbl>
+               <c:dLbl><c:idx val="2"/><c:tx><c:rich><a:p><a:r><a:t>Only </a:t></a:r><a:fld type="VALUE"><a:t>[VALUE]</a:t></a:fld></a:p></c:rich></c:tx><c:showVal val="1"/></c:dLbl>
+               <c:numFmt formatCode="0.0%" sourceLinked="0"/>{place}<c:showVal val="1"/></c:dLbls>"#
+        );
+        let points =
+            [0.716, 0.5, 0.25].iter().enumerate().map(|(i, v)| format!(r#"<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>"#)).collect::<String>();
+        let series = format!(r#"<c:ser>{labels}<c:val><c:numLit><c:ptCount val="3"/>{points}</c:numLit></c:val></c:ser>"#);
+        let groups = format!(r#"<c:barChart><c:barDir val="{dir}"/><c:grouping val="clustered"/>{series}</c:barChart>"#);
+        let mut view = SlidesView::open(&chart_deck(&groups, false)).unwrap();
+        let items = chart_items(&view.paint(&mut FixedMeasurer::default(), 0));
+        assert!(texts(&items).join("").contains("Only 25.0%"), "{:?}", texts(&items));
+        assert!(!texts(&items).contains(&"50.0%".to_string()));
+        let label = items
+            .iter()
+            .find_map(|i| match i {
+                Item::Text { text, x, y, w, .. } if text == "71.6%" => Some((*x, *y, *w)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no 71.6% in {:?}", texts(&items)));
+        (label, items)
+    };
+    let long = |items: &[Item]| {
+        let widths = items.iter().filter_map(|i| if let Item::Rect { w, .. } = i { Some(*w) } else { None });
+        widths.fold(0., f64::max)
+    };
+    let ((outside, _, w), items) = draw(r#"<c:dLblPos val="outEnd"/>"#, "bar");
+    let ((inside, ..), _) = draw(r#"<c:dLblPos val="inEnd"/>"#, "bar");
+    let ((middle, ..), _) = draw(r#"<c:dLblPos val="ctr"/>"#, "bar");
+    assert!((outside - inside - w - 8.).abs() < 0.1, "{outside} {inside} {w}");
+    assert!((outside - middle - long(&items) / 2. - w / 2. - 4.).abs() < 0.1, "{outside} {middle}");
+    let ((_, above, _), _) = draw("", "col");
+    let ((_, below, _), _) = draw(r#"<c:dLblPos val="inEnd"/>"#, "col");
+    assert!(above < below, "a column's label is over it by default");
+}
+
 #[test]
 fn chart_edits_patch_caches_and_the_embedded_sheet_and_undo() {
     use office_core::{
@@ -1021,20 +1062,6 @@ fn text_box(body: &str) -> Vec<u8> {
     pkg.to_bytes().unwrap()
 }
 
-/// Each text item in the first slide's text box: its text, x, width and style.
-fn text_items(v: &mut SlidesView) -> Vec<(String, f64, f64, office_engine::style::TextStyle)> {
-    let items = v.paint(&mut FixedMeasurer::default(), 0).items;
-    let Some(Item::Group { items, .. }) = items.into_iter().find(|i| matches!(i, Item::Group { .. })) else { panic!() };
-    let text = |i| {
-        if let Item::Text { text, x, w, s, .. } = i {
-            Some((text, x, w, v.styles.get(office_engine::para::StyleId(s)).clone()))
-        } else {
-            None
-        }
-    };
-    items.into_iter().filter_map(text).collect()
-}
-
 /// The first slide's text box, 480 by 240 px at (96, 96), with `body` as its `a:bodyPr`, and its box
 /// after typing `typed` at the end.
 fn typed_in(body: &str, xfrm: &str, para: &str, typed: &str) -> (SlidesView, Boxed) {
@@ -1071,20 +1098,6 @@ pub(super) fn give_square_letters(v: &mut SlidesView) -> usize {
     let (n, answers) = (wanted.len(), answers.map(Some).collect());
     v.give_outlines(wanted, answers);
     n
-}
-
-/// The points of the first slide's first path drawn as text.
-fn ink_points(v: &mut SlidesView) -> Vec<(f64, f64)> {
-    fn find(items: &[Item]) -> Option<String> {
-        items.iter().find_map(|i| match i {
-            Item::Path { d, ink: true, .. } => Some(d.clone()),
-            Item::Group { items, .. } => find(items),
-            _ => None,
-        })
-    }
-    let d = find(&v.paint(&mut FixedMeasurer::default(), 0).items).unwrap_or_default();
-    let numbers: Vec<f64> = d.split(|c: char| c.is_ascii_alphabetic() || c == ' ').filter_map(|n| n.parse().ok()).collect();
-    numbers.chunks(2).map(|p| (p[0], p[1])).collect()
 }
 
 /// Where on the slide the first text item in `items` starts, through the groups it's in.
@@ -1293,6 +1306,31 @@ fn a_box_that_fits_its_text_grows_in_a_group_and_nothing_else_moves() {
     }
 }
 
+#[test]
+fn a_box_with_columns_is_as_high_as_its_text_needs() {
+    let line = 369_332.0 / 9525.0 - 9.6;
+    let paras = |n: usize| "x\n".repeat(n);
+    let high = |body: &str, n: usize| {
+        let mut host = FixedMeasurer::default();
+        let (mut v, _) = typed_in(&format!("<a:bodyPr {body}><a:spAutoFit/></a:bodyPr>"), "", "", "c");
+        for _ in paras(n - 1).lines() {
+            v.enter();
+            v.insert_text("x");
+            v.fit_text(&mut host);
+        }
+        let b = Boxed::of(v.frame(2).unwrap().shape.xfrm.as_ref().unwrap());
+        // As it's drawn, no text is past the box.
+        let (flow, _, y, _) = v.edit_flow(&mut host, 2).unwrap();
+        assert!(y + flow.height() <= b.h + 0.01, "{body} {n}: {} in {}", flow.height(), b.h);
+        ((b.h - 9.6) / line).round()
+    };
+    // Six lines are three in each of two columns, seven are four and three.
+    assert_eq!([1, 2, 3, 6, 7].map(|n| high(r#"numCol="2""#, n)), [1.0, 1.0, 2.0, 3.0, 4.0], "two");
+    assert_eq!([1, 3, 4, 9, 10].map(|n| high(r#"numCol="3" spcCol="180000""#, n)), [1.0, 1.0, 2.0, 3.0, 4.0], "three");
+    // Text that doesn't wrap has no columns.
+    assert_eq!(high(r#"numCol="2" wrap="none""#, 4), 4.0);
+}
+
 fn slide_xml(bytes: &[u8], index: usize) -> String {
     let v = SlidesView::open(bytes).unwrap();
     let part = v.slides()[index].part.clone().unwrap();
@@ -1423,20 +1461,6 @@ fn office_smartart_draws_its_cached_shapes() {
         filled_paths(&v.paint(&mut host, 0).items, &mut fills);
         assert_eq!(fills, vec!["#4472c4"; 5]);
     }
-}
-
-/// Each paragraph's text in a frame, and whether it has its own character bullet.
-fn bulleted(v: &SlidesView, slide: usize, id: u32) -> Vec<(String, bool)> {
-    use office_core::xml::ns;
-    let f = v.slides()[slide].frames.iter().find(|f| f.id == id).expect("the frame is there");
-    let FrameContent::Shape { text: Some(body), .. } = &f.content else { panic!("a text frame") };
-    body.paragraphs
-        .iter()
-        .map(|p| {
-            let bullet = p.origin.get().and_then(|o| o.child(ns::A, "pPr")).is_some_and(|pr| pr.child(ns::A, "buChar").is_some());
-            (office_engine::text::flat(p).text, bullet)
-        })
-        .collect()
 }
 
 #[test]

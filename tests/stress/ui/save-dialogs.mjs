@@ -1,6 +1,6 @@
 // Save dialogs start in the document's folder, and File › Export as PDF asks where to save instead
 // of leaving an unsaved tab behind. Recent files stay for 30 days.
-import { dirname, join, resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { launch, start, open, check, done, tabs } from './harness.mjs'
 
 const docx = resolve(import.meta.dirname, '../samples/L1-layout-check.docx')

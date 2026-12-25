@@ -40,26 +40,6 @@ const state = () =>
     }
   }, mdPath)
 
-/** Scrolls the active Edit source view so the line `text` sits near its top. */
-async function scrollSourceTo(text) {
-  // CodeMirror draws only the lines near the view, so scroll until the line is drawn.
-  await page.evaluate(async (text) => {
-    const scroller = document.querySelector('.view[data-active=true] .md-source .cm-scroller')
-    const find = () => [...scroller.querySelectorAll('.cm-line')].find((l) => l.textContent === text)
-    const lines = () => [...scroller.querySelectorAll('.cm-line')].map((l) => l.textContent)
-    for (let i = 0; i < 200 && !find(); i++) {
-      // Lines are numbered (Part 7, Section 7) after the lines inserted at the top, so scroll down
-      // past those and past lower numbers, and up past higher ones.
-      const shown = lines().map((t) => Number(/^## \w+ (\d+)$/.exec(t)?.[1])).filter((n) => n)
-      const want = Number(/(\d+)$/.exec(text)[1])
-      scroller.scrollTop += !shown.length || Math.max(...shown) < want ? 400 : -400
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
-    }
-    scroller.scrollTop += find().getBoundingClientRect().top - scroller.getBoundingClientRect().top - 40
-  }, text)
-  await page.waitForTimeout(300)
-}
-
 const mode = () => page.evaluate(() => document.querySelector('.view[data-active=true] .md-split')?.className.match(/mode-(\w+)/)?.[1])
 const preview = '.view[data-active=true] .md-preview'
 

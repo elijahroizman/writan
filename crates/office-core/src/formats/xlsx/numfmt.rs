@@ -1077,5 +1077,4 @@ mod tests {
         assert!(!is_date_format("0.00"));
         assert!(!is_date_format("\"day\" 0"));
     }
-
 }

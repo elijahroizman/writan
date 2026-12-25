@@ -1520,16 +1520,6 @@ mod tests {
         assert_eq!(shift("\"A1\"&A1", 1, 0).unwrap(), "\"A1\"&A2", "text that looks like a reference isn't one");
     }
 
-    fn add_links(expr: &Expr) -> usize {
-        let mut n = 0;
-        let mut expr = expr;
-        while let Expr::Binary(Op::Add, left, _) = expr {
-            n += 1;
-            expr = left;
-        }
-        n
-    }
-
     #[test]
     fn nested_parentheses_and_unary_prefixes_have_a_limit() {
         assert_eq!(parse(&format!("{}1{}", "(".repeat(128), ")".repeat(128))).unwrap(), Expr::Number(1.0));

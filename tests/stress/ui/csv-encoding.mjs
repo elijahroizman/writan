@@ -12,7 +12,6 @@ const cell = (row, col) => page.evaluate(([r, c]) => JSON.parse(window.__sheets.
 const input = (row, col, text) => page.evaluate(([r, c, t]) => window.__sheets.run({ cmd: 'input', sheet: 0, row: r, col: c, text: t }), [row, col, text])
 const save = () => page.evaluate(() => window.__workspace.useWorkspace.getState().save())
 const written = async (path) => Buffer.from(await page.evaluate((p) => [...(window.__fake.files.get(p) ?? [])], path))
-const dirty = () => page.evaluate(() => { const s = window.__workspace.useWorkspace.getState(); return s.tabs.find((t) => t.id === s.activeId).dirty })
 const picker = page.locator('.view[data-active="true"] select:has(option[value="shift_jis"])')
 const ready = async (name, bytes) => {
   const path = join(TMP, name)

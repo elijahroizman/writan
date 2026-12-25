@@ -1,6 +1,6 @@
 # Native-side stress tests
 
-Playwright scripts that fake the Tauri backend (`window.__TAURI_INTERNALS__`). `save-conflict.mjs`, `pdf-flatten.mjs`, and `pdf-page-select.mjs` run in `npm run test:browser` (see `scripts/test-browser.mjs`). `pdf-rotate-note.mjs` runs standalone against a `VITE_TEST_HOOKS=1` preview.
+Playwright scripts that fake the Tauri backend (`window.__TAURI_INTERNALS__`). `save-conflict.mjs`, `pdf-flatten.mjs`, and `pdf-page-select.mjs` run in `npm run test:browser` (see `scripts/test-browser.mjs`).
 
 ## Manual checks
 

@@ -512,7 +512,6 @@ mod perf_tests {
         pkg.remove("_rels/.rels");
         assert!(pkg.rels_shared("").unwrap().0.is_empty());
     }
-
 }
 
 #[cfg(test)]

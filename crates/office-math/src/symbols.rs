@@ -273,28 +273,6 @@ const DELIMITERS: &[(&str, char)] = &[
 mod tests {
     use super::*;
 
-    const fn sym(ch: char, class: Class) -> Symbol {
-        Symbol { ch, class, large: false, letter: false }
-    }
-    const fn letter(ch: char) -> Symbol {
-        Symbol { ch, class: Class::Ord, large: false, letter: true }
-    }
-    const fn large(ch: char) -> Symbol {
-        Symbol { ch, class: Class::Op, large: true, letter: false }
-    }
-    const fn ord(ch: char) -> Symbol {
-        sym(ch, Class::Ord)
-    }
-    const fn rel(ch: char) -> Symbol {
-        sym(ch, Class::Rel)
-    }
-    const fn open(ch: char) -> Symbol {
-        sym(ch, Class::Open)
-    }
-    const fn close(ch: char) -> Symbol {
-        sym(ch, Class::Close)
-    }
-
     fn assert_sorted<T>(table: &[(&str, T)]) {
         for pair in table.windows(2) {
             assert!(pair[0].0 < pair[1].0, "{:?} must come before {:?}", pair[0].0, pair[1].0);
@@ -318,5 +296,4 @@ mod tests {
             assert!(["ord", "op", "bin", "rel", "open", "close", "punct", "inner", "large", "letter"].contains(&kind), "{line:?}");
         }
     }
-
 }

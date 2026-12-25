@@ -1,7 +1,7 @@
 // WebKitGTK's paste event leaves pictures out, so on Linux the desktop app reads the clipboard
 // itself when a paste into Word or PowerPoint has nothing else. The clipboard is faked here.
 // Text, and what Writan copied, paste as they were. SHOTS=dir saves screenshots.
-import { launch, start, check, done, shot, dialogText } from './harness.mjs'
+import { launch, start, check, done } from './harness.mjs'
 
 const { browser, page, logs } = await launch({
   // Any computer can run this as Linux.

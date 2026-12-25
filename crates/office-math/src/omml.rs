@@ -2316,7 +2316,7 @@ impl Tex {
 #[cfg(all(test, feature = "omml-read"))]
 mod tests {
     use super::*;
-    use crate::omml::reader::prop;
+
     use office_core::xml::{omml_text_fingerprint, parse_element};
 
     fn math(body: &str) -> Math {
@@ -2689,10 +2689,6 @@ mod tests {
             let (_, el) = written(&m, OmmlTarget::Word);
             assert_eq!(read(&el).unwrap(), m);
         }
-    }
-
-    fn tex(root: Node) -> String {
-        to_tex(&inline(root))
     }
 
     #[test]

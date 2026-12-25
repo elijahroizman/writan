@@ -289,5 +289,4 @@ mod tests {
             assert!((got - want).abs() < 0.1, "{b:?}");
         }
     }
-
 }

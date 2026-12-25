@@ -2,7 +2,7 @@
 
 use office_core::opc::Package;
 use office_core::xml::ns;
-use office_engine::display::{Item, Layer};
+use office_engine::display::Item;
 use office_engine::measure::FixedMeasurer;
 
 use super::SlidesView;
@@ -49,33 +49,6 @@ fn frame(pkg: &Package) -> Vec<Item> {
         .expect("the shape")
 }
 
-fn layer(item: &Item) -> &Layer {
-    match item {
-        Item::Layer(l) => l,
-        other => panic!("not a layer: {other:?}"),
-    }
-}
-
-fn css(item: &Item) -> &str {
-    match item {
-        Item::Rect { fill: Some(fill), .. } => fill,
-        other => panic!("not a filled rectangle: {other:?}"),
-    }
-}
-
-const RED_TO_BLUE: &str = r#"<a:gradFill><a:gsLst><a:gs pos="20000"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="5400000"/></a:gradFill>"#;
-const DOWN: &str = "linear-gradient(180deg,#ff0000 20%,#0000ff 100%)";
-
-/// Puts `list` in the deck's theme in place of its own.
-pub(super) fn set_theme(pkg: &mut Package, name: &str, list: &str) {
-    let part = pkg.part_names().find(|n| n.starts_with("ppt/theme/theme")).unwrap().to_string();
-    let xml = String::from_utf8(pkg.part(&part).unwrap().to_vec()).unwrap();
-    let (open, close) = (format!("<a:{name}>"), format!("</a:{name}>"));
-    let (from, to) = (xml.find(&open).unwrap() + open.len(), xml.find(&close).unwrap());
-    let xml = format!("{}{list}{}", &xml[..from], &xml[to..]);
-    pkg.replace(&part, xml.into_bytes()).unwrap();
-}
-
 const PNG: &str = "ppt/media/tile.png";
 
 /// Puts a 40 by 20 pixel picture in the deck, and gives its id in `part`.
@@ -92,22 +65,6 @@ fn with_picture(background: &str, shapes: &str) -> Package {
     let xml = String::from_utf8(pkg.part(SLIDE).unwrap().to_vec()).unwrap().replace("ID", &id);
     pkg.replace(SLIDE, xml.into_bytes()).unwrap();
     pkg
-}
-
-const SHADOW: &str = r#"<a:effectLst><a:outerShdw blurRad="114300" dist="95250" dir="5400000"><a:srgbClr val="FF0000"><a:alpha val="40000"/></a:srgbClr></a:outerShdw></a:effectLst>"#;
-const GREEN: &str = r#"<a:solidFill><a:srgbClr val="00FF00"/></a:solidFill>"#;
-
-/// A deck with a SmartArt diagram of one box, and the part it's drawn in.
-fn smartart() -> (Package, String) {
-    let bytes = office_core::formats::diagram::test_diagram(&super::tests::deck(&[&[]]), SLIDE, true, |xml, data| {
-        let frame = format!(
-            r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="20" name="d"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="3048000" cy="1524000"/></p:xfrm><a:graphic>{data}</a:graphic></p:graphicFrame>"#
-        );
-        xml.replace("</p:spTree>", &format!("{frame}</p:spTree>"))
-    });
-    let pkg = Package::read(&bytes).unwrap();
-    let drawing = pkg.part_names().find(|n| n.contains("diagrams/drawing")).unwrap().to_string();
-    (pkg, drawing)
 }
 
 #[test]

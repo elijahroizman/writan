@@ -1,15 +1,21 @@
-use office_core::model::{Body, Origin, ParaProps, Paragraph, RunProps};
+use office_core::model::{Body, Origin, ParaProps, RunProps};
 use office_core::opc::Package;
 use office_core::xml::{self, ns};
 use office_core::{Compiler, Document, Kind};
-use office_word::{numbering::Numbering, styles::Styles};
-const ABS: &str = r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>"#;
+use office_word::styles::Styles;
 fn word_styles(s: &str) -> Styles {
     Styles::parse(&xml::parse(format!("<w:styles xmlns:w=\"{}\">{s}</w:styles>", ns::W).as_bytes()).unwrap())
 }
 
-fn numbering(s: &str) -> Numbering {
-    Numbering::parse(&xml::parse(format!("<w:numbering xmlns:w=\"{}\">{s}</w:numbering>", ns::W).as_bytes()).unwrap())
+#[test]
+fn word_chain_toggles() {
+    let s = word_styles(
+        r#"<w:style w:styleId="Base"><w:rPr><w:b/></w:rPr></w:style><w:style w:styleId="Derived"><w:basedOn w:val="Base"/><w:rPr><w:b/></w:rPr></w:style>"#,
+    );
+    assert_eq!(
+        s.resolve_run(&ParaProps { style: Some("Derived".into()), ..Default::default() }, &RunProps::default(), None).bold,
+        Some(false)
+    );
 }
 
 #[test]
@@ -77,6 +83,26 @@ fn word_all_style_toggles_and_direct_formatting() {
             (Some(true), Some(true), Some(true), Some(true), Some(Strike::Double))
         );
     }
+}
+
+#[test]
+fn word_extended_toggles_stay_in_word_layer() {
+    let props = "<w:outline/><w:shadow/><w:emboss/><w:imprint/><w:vanish/>";
+    let styles = word_styles(&format!(
+        r#"<w:style w:styleId="Base"><w:rPr>{props}</w:rPr></w:style><w:style w:styleId="Derived"><w:basedOn w:val="Base"/><w:rPr>{props}</w:rPr></w:style>"#
+    ));
+    let para = |name: &str| ParaProps { style: Some(name.into()), ..Default::default() };
+    let run = RunProps::default();
+    let get = |p: &ParaProps, direct| styles.resolve_run_with_toggles(p, &run, direct, None).toggles;
+    let on = get(&para("Base"), None);
+    let off = get(&para("Derived"), None);
+    assert_eq!((on.outline, on.shadow, on.emboss, on.imprint, on.vanish), (Some(true), Some(true), Some(true), Some(true), Some(true)));
+    assert_eq!(
+        (off.outline, off.shadow, off.emboss, off.imprint, off.vanish),
+        (Some(false), Some(false), Some(false), Some(false), Some(false))
+    );
+    let direct = xml::parse_element(&format!(r#"<w:rPr xmlns:w="{}">{props}</w:rPr>"#, ns::W)).unwrap();
+    assert_eq!(get(&para("Derived"), Some(&direct)), on);
 }
 
 #[test]

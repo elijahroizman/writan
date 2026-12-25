@@ -133,9 +133,3 @@ pub fn plain_text(doc: &Document) -> Result<String> {
             .join("\n\n"),
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}

@@ -1,7 +1,6 @@
 // Frozen rows and columns stay in view, and clicking, dragging, typing and the keyboard work in
 // them and across their edges.
-import { join } from 'node:path'
-import { launch, start, check, done, TMP } from './harness.mjs'
+import { launch, start, check, done } from './harness.mjs'
 
 const { browser, page, logs } = await launch()
 try {

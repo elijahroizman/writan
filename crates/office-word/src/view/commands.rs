@@ -3477,5 +3477,4 @@ mod tests {
         // Redo restores the row insertion before Tab moved to the first cell.
         assert_eq!(v.selection().focus, Pos::new(cell(2, 2), 0));
     }
-
 }

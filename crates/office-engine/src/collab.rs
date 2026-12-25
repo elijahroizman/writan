@@ -1428,28 +1428,4 @@ mod tests {
         assert_eq!(base64(b"Man"), "TWFu");
         assert_eq!(base64(b"Ma"), "TWE=");
     }
-
-    /// A step of a given size that counts how often it's been looked at.
-    #[derive(Clone)]
-    struct Sized(usize, std::rc::Rc<std::cell::Cell<usize>>);
-    impl Step for Sized {
-        fn follow(&mut self, _next: &Self) -> bool {
-            self.1.set(self.1.get() + 1);
-            true
-        }
-        fn approx_bytes(&self) -> usize {
-            self.0
-        }
-    }
-
-    fn cut(at: usize, text: &str) -> Did {
-        Did::Cut { place: "p".into(), at, text: text.into() }
-    }
-
-    fn cuts(did: impl IntoIterator<Item = Did>) -> Cuts {
-        let mut all = Cuts::default();
-        did.into_iter().for_each(|d| all.note(d));
-        all
-    }
-
 }

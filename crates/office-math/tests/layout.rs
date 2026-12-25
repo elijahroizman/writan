@@ -30,6 +30,36 @@ fn a_fraction_stacks_around_the_axis() {
 }
 
 #[test]
+fn fences_grow_with_what_they_hold() {
+    let small = lay(r"\left( x \right)", false);
+    let tall = lay(r"\left( \frac{\frac{a}{b}}{\frac{c}{d}} \right)", false);
+    assert!(tall.ascent + tall.descent > 1.5 * (small.ascent + small.descent));
+    // \big and friends are fixed sizes, each bigger than the last.
+    let sizes: Vec<f64> = ["\\big(", "\\Big(", "\\bigg(", "\\Bigg("].iter().map(|s| lay(s, false)).map(|l| l.ascent + l.descent).collect();
+    assert!(sizes.windows(2).all(|w| w[1] > w[0]), "{sizes:?}");
+}
+
+#[test]
+fn matrices_and_environments_lay_out_in_rows() {
+    let one = lay(r"\begin{pmatrix} a \end{pmatrix}", true);
+    let three = lay(r"\begin{pmatrix} a \\ b \\ c \end{pmatrix}", true);
+    assert!(three.ascent + three.descent > 2.0 * (one.ascent + one.descent));
+    let aligned = lay(r"\begin{aligned} a &= b \\ c &= d \end{aligned}", true);
+    assert_eq!(glyphs(&aligned), 6);
+    let cases = lay(r"f(x) = \begin{cases} 1 & x > 0 \\ 0 & \text{otherwise} \end{cases}", true);
+    assert!(cases.width > lay("f(x) = 1", true).width);
+}
+
+#[test]
+fn colours_and_text_are_kept() {
+    // \color switches colour for the rest of its group.
+    let l = lay(r"{\color{red} x} + \text{if } y", false);
+    assert!(l.prims.iter().any(|p| matches!(p, Prim::Glyph { color: Some(0xFF0000), .. })));
+    let paths = render::paths(&l);
+    assert!(paths.iter().any(|(c, _)| *c == Some(0xFF0000)) && paths.iter().any(|(c, _)| c.is_none()));
+}
+
+#[test]
 fn macros_and_packages_read() {
     for src in [
         r"\newcommand{\R}{\mathbb{R}} f\colon \R \to \R",

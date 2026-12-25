@@ -636,5 +636,4 @@ mod tests {
         let got = change(&monitor(), false, true, &filled, &macbook(), &[macbook()]);
         assert_eq!(got, Change::Fit(filled));
     }
-
 }

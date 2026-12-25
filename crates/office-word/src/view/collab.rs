@@ -2126,21 +2126,6 @@ mod tests {
         }
     }
 
-    /// How many changes go out for what `edit` does while another change is on its way.
-    fn changes_after(paras: &[&str], edit: impl FnOnce(&mut dyn FnMut(&mut dyn FnMut(&mut WordView)))) -> (usize, Vec<String>) {
-        let mut room = Room::new(paras, 2);
-        let mut net = TestNet::new(&[0.1, 200.0]);
-        caret(&mut room.views[1], 0, 0);
-        room.views[1].insert_text("x");
-        net.flush(&mut room, 1);
-        edit(&mut |f| {
-            f(&mut room.views[1]);
-            net.flush(&mut room, 1);
-        });
-        net.settle(&mut room);
-        (net.sent[1] - 1, room.agree())
-    }
-
     fn select(v: &mut WordView, from: (u32, u32), to: (u32, u32)) {
         v.set_selection(Selection { anchor: Pos::new(Path::top(from.0), from.1), focus: Pos::new(Path::top(to.0), to.1) });
     }
@@ -2199,10 +2184,97 @@ mod tests {
         pub(super) static SEARCHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
+    #[test]
+    fn typing_with_a_lost_change_showing_costs_nothing_extra() {
+        let mut room = Room::new(&["one two three", "end"], 2);
+        let before = QUOTED.get();
+        assert_eq!(
+            lost_deletion(&mut room, 0, |v| {
+                select(v, (0, 4), (0, 7));
+                v.backspace(false);
+            }),
+            json!(["two"])
+        );
+        assert_eq!(room.views[1].collab_lost()[0]["restore"], json!(true));
+        let searched = SEARCHED.get();
+        caret(&mut room.views[1], 1, 3);
+        for _ in 0..50 {
+            room.views[1].insert_text("x");
+            room.sync();
+            assert_eq!(room.views[1].collab_lost()[0]["deleted"], json!(["two"]));
+        }
+        assert_eq!((QUOTED.get(), SEARCHED.get()), (before + 1, searched));
+        // It's followed when it moves, and told when it goes and comes back.
+        let restore = |room: &Room| room.views[1].collab_lost()[0]["restore"].clone();
+        insert(&mut room.views[0], 0, &["above"]);
+        room.sync();
+        assert_eq!(restore(&room), json!(true));
+        room.views[0].delete_blocks(&[], 1, 1).unwrap();
+        room.sync();
+        assert_eq!(restore(&room), json!(false));
+        let searched = SEARCHED.get();
+        room.views[1].insert_text("y");
+        assert_eq!((restore(&room), SEARCHED.get()), (json!(false), searched));
+        assert!(room.views[0].undo());
+        room.sync();
+        assert_eq!(restore(&room), json!(true));
+    }
+
     /// Types `s` at `offset` of `block`, as one change.
     fn type_at(v: &mut WordView, block: u32, offset: u32, s: &str) {
         caret(v, block, offset);
         v.insert_text(s);
+    }
+
+    #[test]
+    fn a_lost_change_doesnt_use_up_an_undo() {
+        let mut room = Room::new(&["One two three", "Other"], 2);
+        type_at(&mut room.views[1], 1, 5, " mine");
+        room.sync();
+        for (i, word) in [(0, "TWO"), (1, "2")] {
+            room.views[i].set_selection(Selection { anchor: Pos::new(Path::top(0), 4), focus: Pos::new(Path::top(0), 7) });
+            room.views[i].insert_text(word);
+        }
+        room.send(0);
+        room.send(1);
+        room.sync();
+        assert_eq!(room.agree(), ["One TWO three", "Other mine"]);
+        assert!(room.views[1].undo());
+        room.sync();
+        assert_eq!(room.agree(), ["One TWO three", "Other"]);
+    }
+
+    /// What waits, and each step of a change, goes where it was made past what someone put in meanwhile,
+    /// also right above it.
+    #[test]
+    fn what_follows_in_a_change_or_waits_goes_past_what_someone_put_in() {
+        // Not at 2: in the middle of what's deleted, which keeps it.
+        for (at, one) in [0, 1, 3, 4, 5, 6].into_iter().flat_map(|at| [(at, false), (at, true)]) {
+            let mut room = Room::new(&["A", "B", "C", "D", "E", "F"], 2);
+            let v = &mut room.views[1];
+            let wait = |v: &mut WordView| {
+                if !one {
+                    v.collab_stage()
+                }
+            };
+            v.delete_blocks(&[], 1, 2).unwrap();
+            wait(v);
+            type_at(v, 1, 1, "1");
+            wait(v);
+            type_at(v, 1, 0, "0");
+            wait(v);
+            insert(v, 2, &["y"]);
+            insert(&mut room.views[0], at, &["x"]);
+            room.send(0);
+            room.sync();
+            let said = room.agree();
+            assert_eq!(room.views[1].collab_lost(), json!([]), "{at} {one} {said:?}");
+            let mine: Vec<&str> = said.iter().map(String::as_str).filter(|t| *t != "x").collect();
+            assert_eq!(mine, ["A", "0D1", "y", "E", "F"], "{at} {one} {said:?}");
+            let below = said.iter().skip_while(|t| *t != "x").find(|t| "ABCDEF".contains(t.trim_matches(['0', '1'])));
+            let next = ["A", "0D1", "0D1", "0D1", "E", "F"].get(at as usize);
+            assert_eq!(below.map(String::as_str), next.copied(), "{at} {one} {said:?}");
+        }
     }
 
     /// Deleted paragraphs come back between the ones they were between, whatever else someone adds or
@@ -2417,6 +2489,33 @@ mod tests {
         v.set_selection(Selection { anchor: Pos::new(Path::top(block), 0), focus: Pos::new(Path::top(block), len) });
     }
 
+    /// Enter in a list is two changes: the split, and the new item's number.
+    #[test]
+    fn undoing_enter_in_a_list_leaves_others_words() {
+        // Where Enter was, which item someone types in, and what's there after undo.
+        let cases: [(u32, u32, &[&str]); 3] = [(0, 1, &["one two theirs"]), (3, 0, &["one theirs two"]), (3, 1, &["one", " two theirs"])];
+        for (at, block, after) in cases {
+            let mut room = Room::new(&["one two"], 2);
+            caret(&mut room.views[0], 0, 0);
+            room.views[0].list(Some(ListKind::Numbers));
+            room.sync();
+            caret(&mut room.views[1], 0, at);
+            room.views[1].enter();
+            room.sync();
+            let end = texts(&room.views[0])[block as usize].len() as u32;
+            type_at(&mut room.views[0], block, end, " theirs");
+            room.sync();
+            // The text Enter moved can't go back with someone's words in it.
+            let stays = after.len() == 2;
+            assert_eq!(room.views[1].undo(), !stays, "{at} {block}");
+            assert_eq!(room.views[1].undo_stays() == Stays::All, stays);
+            room.sync();
+            assert_eq!(room.agree(), after);
+            let doc = &room.views[0].doc;
+            assert!(crate::paragraphs(doc).into_iter().all(|p| crate::list_of(doc, p).is_some()), "{at} {block}");
+        }
+    }
+
     /// Two copies of "one", both in the story `n` says, with `lines` more in it than it starts with: 0 is
     /// the page's own text, and then a header, a footer, a footnote and an endnote.
     fn room_in(n: usize, lines: &[&str]) -> (Room, StoryId) {
@@ -2490,5 +2589,4 @@ mod tests {
             }
         }
     }
-
 }

@@ -451,8 +451,6 @@ test("rejects bad payloads before calling the object, and fails closed when it's
   assert.equal(createDown.status, 503);
 });
 
-const settle = () => new Promise((r) => setImmediate(r));
-
 test("create and rotate write all or nothing", async () => {
   const shard = createEnv();
   shard.faults.failOn = /INSERT INTO rate_limits/;

@@ -322,5 +322,4 @@ mod tests {
         assert_eq!(face.glyph_index('山'), None, "a letter no font has isn't there");
         assert!(ink(&face, 1).is_some() && ink(&face, 2).is_some() && ink(&face, 3).is_none());
     }
-
 }

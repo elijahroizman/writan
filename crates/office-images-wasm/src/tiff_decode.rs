@@ -927,7 +927,7 @@ fn downsample_rgba(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tiff::encoder::colortype::{Gray8, CMYK8, RGB16, RGB8, RGBA8};
+    use tiff::encoder::colortype::{CMYK8, RGB16, RGB8};
     use tiff::encoder::{Compression, DeflateLevel, TiffEncoder};
 
     fn make_raw_tiff(entries: &[(u16, u16, u32, u32)], extra: &[u8]) -> Vec<u8> {
@@ -945,13 +945,6 @@ mod tests {
         out.extend_from_slice(&0u32.to_le_bytes());
         out.extend_from_slice(extra);
         out
-    }
-
-    fn encode_rgb8(w: u32, h: u32, pixels: &[u8]) -> Vec<u8> {
-        let mut out = Cursor::new(Vec::new());
-        let mut enc = TiffEncoder::new(&mut out).unwrap();
-        enc.write_image::<RGB8>(w, h, pixels).unwrap();
-        out.into_inner()
     }
 
     #[test]

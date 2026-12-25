@@ -588,6 +588,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn formats_hundredths_like_js() {
+        let fmt = |v: f64| {
+            let mut s = String::new();
+            push_num(&mut s, v);
+            s
+        };
+        assert_eq!(fmt(0.0), "0");
+        assert_eq!(fmt(-0.001), "0");
+        assert_eq!(fmt(12.0), "12");
+        assert_eq!(fmt(0.5), "0.5");
+        assert_eq!(fmt(-9_007_199_254.75), "-9007199254.75");
+        assert_eq!(fmt(12.3), "12.3");
+        assert_eq!(fmt(12.346), "12.35");
+        assert_eq!(fmt(-12.346), "-12.35");
+        assert_eq!(fmt(-0.05), "-0.05");
+        assert_eq!(fmt(f64::NAN), "0");
+        // Value just below half a hundredth must round down like JS `Math.round`, not up.
+        assert_eq!(fmt((0.5_f64 - f64::EPSILON / 4.0) / 100.0), "0");
+    }
+
+    #[test]
     fn renders_all_item_kinds_and_escapes_xss() {
         let items = vec![
             Item::Text {
@@ -821,6 +842,32 @@ mod tests {
         assert_eq!(made(boxed), BOX_MADE);
         assert_eq!(made(&Layer { h: 20.0, ..(**boxed).clone() }), BOX_MADE_WHOLE);
         assert_eq!(asked, ["shadow:abcdef,0.4,55,50,7.67,8.67,6.67,1.78", "shadow:abcdef,0.4,104,34,7.67,8.67,6.67,1.78"]);
+    }
+
+    #[test]
+    fn dashes_grow_with_the_line() {
+        let presets = [
+            "dash",
+            "lgDash",
+            "dashDot",
+            "lgDashDot",
+            "lgDashDotDot",
+            "dot",
+            "sysDash",
+            "sysDot",
+            "sysDashDot",
+            "sysDashDotDot",
+            "dashed",
+            "dotted",
+        ];
+        let line = |y2: f64, w: f64, dash| Item::Line { x1: 0.0, y1: 0.0, x2: 9.0, y2, color: "#000".into(), w, dash };
+        // Slanted, as a level "dashed" or "dotted" one is a border.
+        let mut items: Vec<_> = presets.map(|dash| line(9.0, 1.33, dash)).into();
+        items.extend([line(0.0, 6.0, "dash"), line(0.0, 6.0, "dashed")]);
+        let (mut measure, mut host) = (Measure::new(), crate::measure::FixedMeasurer::default());
+        let html = render_items_html(&items, "w0_", &Styles::default(), &mut measure, &mut host, &mut |_| None);
+        // As tests/properties/frontend.test.mjs has them from paint.ts.
+        assert_eq!(html, DASHED);
     }
 
     const DASHED: &str = concat!(

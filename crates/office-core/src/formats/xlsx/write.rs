@@ -1481,5 +1481,4 @@ mod tests {
         let out = saved(&sst(&empty), &[Value::Text("b".into())]);
         assert!(out.ends_with(r#"count="1" uniqueCount="1"><si><t>b</t></si></sst>"#), "{out}");
     }
-
 }

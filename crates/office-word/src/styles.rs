@@ -516,5 +516,4 @@ mod tests {
         assert_eq!(s.resolve_para(&ParaProps::default()).style.as_deref(), Some("Normal"));
         assert_eq!(s.resolve_run(&ParaProps::default(), &RunProps::default(), None).size, Some(office_core::units::FontSize(1100)));
     }
-
 }

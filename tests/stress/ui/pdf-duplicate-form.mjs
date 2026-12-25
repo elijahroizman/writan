@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { makePdf, mark, marksIn } from '../gen/comments-pdf.mjs'
+import { makePdf, mark } from '../gen/comments-pdf.mjs'
 import { launch, start, open, done, TMP } from './harness.mjs'
 
 const { decodeString, entries, get, parse, refOf } = await import('../../../src/editors/pdf/engine/relink.ts')

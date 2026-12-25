@@ -5,7 +5,6 @@ use office_engine::display::Item;
 use office_engine::measure::FixedMeasurer;
 use office_engine::pos::{Path, Pos, Selection};
 
-use super::commands::LATEX_MATH_PREFIX;
 use super::*;
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
@@ -286,6 +285,52 @@ fn footnotes_go_at_the_bottom_of_their_column() {
 /// A part's section, column, and stretch and place in hundredths of a pixel.
 type Placed = (usize, u32, i64, i64, i64, i64);
 
+#[test]
+fn pages_kept_while_typing_match_pages_made_again() {
+    use super::paginate::paginate_full;
+    let two = sect(r#"<w:type w:val="continuous"/><w:cols w:num="2" w:space="720"/>"#);
+    let three = sect(r#"<w:type w:val="continuous"/><w:cols w:num="3" w:space="360"/>"#);
+    let col_break = r#"<w:p><w:r><w:t>Before</w:t><w:br w:type="column"/><w:t>After</w:t></w:r></w:p>"#;
+    let body = format!(
+        "{}{}{col_break}{}{}{}{}{}",
+        ends("Heading", &sect("")),
+        lines("Two", 130),
+        lines("Two more", 20),
+        ends("Last of two", &two),
+        lines("Three", 200),
+        ends("Last of three", &three),
+        sect(r#"<w:cols w:num="2" w:equalWidth="0"><w:col w:w="5760" w:space="720"/><w:col w:w="2880"/></w:cols>"#),
+    );
+    let mut host = FixedMeasurer::default();
+    let mut v = open(&body);
+    let check = |v: &mut WordView, host: &mut FixedMeasurer, label: &str| {
+        v.layout(host);
+        let kept = v.pages.clone();
+        let (full, _) = paginate_full(v, host);
+        let shape = |pages: &[Page]| -> Vec<Vec<Placed>> {
+            let r = |x: f64| (x * 100.0).round() as i64;
+            pages
+                .iter()
+                .map(|p| p.parts().map(|q| (q.section, q.column, r(q.top), r(q.bottom), r(q.body_x), r(q.body_y))).collect())
+                .collect()
+        };
+        assert_eq!(shape(&kept), shape(&full), "{label}");
+        assert_eq!(kept.iter().map(|p| p.number).collect::<Vec<_>>(), full.iter().map(|p| p.number).collect::<Vec<_>>(), "{label}");
+    };
+    check(&mut v, &mut host, "opened");
+    for (step, block) in [5u32, 60, 140, 160, 200, 300, 380].into_iter().enumerate() {
+        v.set_selection(Selection::caret(Pos::new(Path::top(block), 0)));
+        v.insert_text(&"typing that wraps ".repeat(12));
+        check(&mut v, &mut host, &format!("typed {step}"));
+        v.enter();
+        check(&mut v, &mut host, &format!("enter {step}"));
+        v.backspace(false);
+        check(&mut v, &mut host, &format!("backspace {step}"));
+    }
+    v.undo();
+    check(&mut v, &mut host, "undo");
+}
+
 /// Each block's width in section `si`.
 fn block_widths(v: &WordView, si: usize) -> Vec<i64> {
     let width = |b: &BlockBox| match b {
@@ -437,7 +482,6 @@ fn check_pages(v: &mut WordView, host: &mut FixedMeasurer, label: &str) {
 }
 
 const TWO: &str = r#"<w:type w:val="continuous"/><w:cols w:num="2" w:space="720"/>"#;
-const THREE: &str = r#"<w:type w:val="continuous"/><w:cols w:num="3" w:space="720"/>"#;
 const ONE: &str = r#"<w:type w:val="continuous"/>"#;
 const CAP: &str = r#"<w:p><w:pPr><w:framePr w:dropCap="drop" w:lines="2" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/><w:spacing w:after="0"/></w:pPr><w:r><w:t>T</w:t></w:r></w:p>"#;
 const COLUMN_BREAK: &str = r#"<w:p><w:pPr><w:spacing w:after="0"/></w:pPr><w:r><w:t>Before</w:t><w:br w:type="column"/></w:r></w:p>"#;
@@ -445,6 +489,19 @@ const COLUMN_BREAK: &str = r#"<w:p><w:pPr><w:spacing w:after="0"/></w:pPr><w:r><
 fn type_at(v: &mut WordView, block: u32, text: &str) {
     v.set_selection(Selection::caret(Pos::new(Path::top(block), 0)));
     v.insert_text(text);
+}
+
+#[test]
+fn a_section_that_found_no_room_above_keeps_a_page_of_its_own() {
+    // The columns' first paragraph doesn't fit under the lines above, so all of them move.
+    let tall = r#"<w:p><w:pPr><w:keepLines/></w:pPr><w:r><w:t>one</w:t><w:br/><w:t>two</w:t><w:br/><w:t>three</w:t><w:br/><w:t>four</w:t></w:r></w:p>"#;
+    let mut host = FixedMeasurer::default();
+    let above = format!("{}{}", lines("Above", 51), ends("Last above", &sect("")));
+    let mut v = open(&format!("{above}{tall}{COLUMN_BREAK}{}{}", lines("Right", 30), sect(TWO)));
+    check_pages(&mut v, &mut host, "opened");
+    assert!(!v.pages[1].joins && v.pages[1].section == 1, "{:?}", columns(&v));
+    type_at(&mut v, 70, &"typing that wraps ".repeat(12));
+    check_pages(&mut v, &mut host, "typed in the second column");
 }
 
 #[test]
@@ -467,13 +524,20 @@ fn notes_and_rows_that_dont_fit_a_short_column_go_on_to_a_full_one() {
     check_pages(&mut v, &mut host, "tall row");
 }
 
+#[test]
+fn notes_of_three_sections_on_a_page_dont_cover_each_other() {
+    let mut host = FixedMeasurer::default();
+    let part =
+        |id: usize, s: &str| format!("{}{}", noted_para("Noted", "footnote", id), if id < 3 { ends("Last", &sect(s)) } else { sect(s) });
+    let body = format!("{}{}{}", part(1, ""), part(2, TWO), part(3, ONE));
+    let mut v = open_noted(&body, "footnote", &["first note", "second note", "third note"]);
+    check_pages(&mut v, &mut host, "opened");
+    assert_eq!((v.page_count(), note_places(&v.pages[0]).len()), (1, 3));
+}
+
 /// A section's end with `more` after its columns: right to left, or footnotes across the page.
 fn sect_with(cols: &str, more: &str) -> String {
     sect(cols).replace("</w:sectPr>", &format!("{more}</w:sectPr>"))
-}
-
-fn notes_across(n: u32) -> String {
-    format!(r#"<w15:footnoteColumns xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" w15:val="{n}"/>"#)
 }
 
 #[test]
@@ -784,4 +848,57 @@ fn random_documents_with_columns_keep_their_pages_right() {
             }
         }
     });
+}
+
+#[test]
+fn blocks_in_a_long_section_are_as_wide_as_their_column() {
+    let heading = r#"<w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:t>Heading</w:t></w:r></w:p>"#;
+    let row =
+        |i: usize| format!(r#"<w:tr><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr>{}</w:tc></w:tr>"#, para(&"cell ".repeat(i)));
+    let table = |i: usize| {
+        let rows: String = (i..i + 9).map(row).collect();
+        format!(r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>{rows}</w:tbl>"#)
+    };
+    let control = format!("<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt>", para("in a control that wraps in one of the columns"));
+    let cols = r#"<w:cols w:num="2" w:equalWidth="0"><w:col w:w="5760" w:space="720"/><w:col w:w="2880"/></w:cols>"#;
+    // What each document has among its paragraphs, how often, and how long the paragraphs are.
+    for (name, every, long) in
+        [("short", 0, 4), ("long", 0, 40), ("headings", 9, 9), ("tables", 60, 9), ("caps", 6, 9), ("notes", 7, 9), ("controls", 5, 9)]
+    {
+        let mut notes = Vec::new();
+        let body: String = (0..600)
+            .map(|i| {
+                let text = "words that wrap ".repeat(1 + i * 7 % long);
+                match name {
+                    _ if every == 0 || i % every > 0 => para(&text),
+                    "headings" => heading.to_string(),
+                    "tables" => table(i % 7),
+                    "caps" => CAP.to_string(),
+                    "controls" => control.clone(),
+                    _ => {
+                        notes.push("note words ".repeat(1 + i % 90));
+                        noted_para(&text, "footnote", notes.len())
+                    }
+                }
+            })
+            .collect();
+        let notes: Vec<&str> = notes.iter().map(String::as_str).collect();
+        let mut host = FixedMeasurer::default();
+        let mut v = open_noted(&(body + &sect(cols)), "footnote", &notes);
+        for (step, block) in [None, Some(1u32), Some(298), Some(596)].into_iter().enumerate() {
+            if let Some(block) = block {
+                type_at(&mut v, block, &"typing that wraps ".repeat(step * 9));
+            }
+            check_pages(&mut v, &mut host, &format!("{name}, step {step}"));
+            let (mut narrow, blocks) = (0, &v.sections[0].flow.blocks);
+            for b in blocks {
+                let on = v.pages.iter().flat_map(Page::parts).filter(|q| b.top_y() < q.bottom - 0.01 && b.bottom_y() > q.top + 0.01);
+                let column = on.map(|q| if q.column == 0 { 384.0 } else { 192.0 }).fold(f64::INFINITY, f64::min);
+                narrow += usize::from(b.across().is_some_and(|w| w < column));
+            }
+            // (One that would go on into the narrow column otherwise can end just above it.)
+            assert!(narrow <= v.pages.len() / 10, "{name}, step {step}: {narrow} of {} blocks are too narrow", blocks.len());
+        }
+        assert!(v.pages.len() > 8, "{name}: {}", v.pages.len());
+    }
 }

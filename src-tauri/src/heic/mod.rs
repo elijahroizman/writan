@@ -242,5 +242,4 @@ mod tests {
         assert!(near(&p, 8, 8, [251, 31, 13]), "{:?}", &p.rgba[at..at + 4]);
         assert_eq!(p.rgba[at + 3], 255);
     }
-
 }

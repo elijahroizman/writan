@@ -707,5 +707,4 @@ mod write_tests {
         assert_eq!(names, ["b", "bCs", "noProof", "sz", "szCs"]);
         assert_eq!(rpr.child(ns::W, "szCs").and_then(val), Some("18"), "size didn't change, so szCs is as it was");
     }
-
 }

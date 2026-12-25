@@ -375,18 +375,3 @@ fn combining(c: char) -> char {
         c => c,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn math(body: &str) -> String {
-        let xml = format!(r#"<m:oMath xmlns:m="{}" xmlns:w="{}">{body}</m:oMath>"#, ns::M, ns::W);
-        linear(&office_core::xml::parse_element(&xml).unwrap())
-    }
-
-    fn r(t: &str) -> String {
-        format!("<m:r><m:t>{t}</m:t></m:r>")
-    }
-
-}

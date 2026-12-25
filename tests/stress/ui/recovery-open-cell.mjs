@@ -1,7 +1,7 @@
 // Crash recovery with something still open: a workbook's cell, or a PDF's form field. What's already
 // in the document is kept anyway, and the entry stays open. It’s open again after the crash with what
 // was typed in it, which is never put in for the person.
-import { copyFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { launch, start, open, check, done, settled, TMP } from './harness.mjs'
 

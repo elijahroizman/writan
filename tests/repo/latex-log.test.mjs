@@ -3,7 +3,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseLog, wantedFiles } from '../../plugins/latex/log.ts'
+import { parseLog } from '../../plugins/latex/log.ts'
 
 const FILE = '/cache/tex/tab/main.tex'
 

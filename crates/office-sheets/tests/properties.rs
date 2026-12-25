@@ -8,7 +8,6 @@ use std::collections::HashSet;
 use office_core::model::{Body, CellRef, Document, Kind, Range, Value};
 use office_core::Compiler;
 use office_sheets::dates::{date, from_serial, to_serial, DateSystem};
-use office_sheets::eval::{self, Values, V};
 use office_sheets::formula::{self, close_brackets, display_text, file_text};
 use office_sheets::numfmt;
 use office_sheets::view::SheetsView;

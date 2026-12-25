@@ -283,10 +283,3 @@ fn generic_family(lower: &str) -> &'static str {
         "sans-serif"
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use office_core::units::FontSize;
-
-}

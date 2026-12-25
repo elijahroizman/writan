@@ -665,5 +665,4 @@ mod tests {
         );
         assert!(covers("/etc/passwd"));
     }
-
 }

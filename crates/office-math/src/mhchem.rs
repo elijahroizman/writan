@@ -510,5 +510,4 @@ mod tests {
             assert_eq!(ce(src), tex, "\\ce{{{src}}}");
         }
     }
-
 }

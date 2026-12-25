@@ -499,6 +499,31 @@ fn changes_to_the_text_in_a_box_are_tracked() {
     }
 }
 
+#[test]
+fn a_box_that_fits_its_text_grows_and_shrinks_with_it() {
+    let fits = shape(&format!(r#"<a:xfrm><a:off x="0" y="0"/><a:ext cx="952500" cy="285750"/></a:xfrm>{BOX}"#), &boxed(&para("one")), "")
+        .replace("<wps:bodyPr />", "<wps:bodyPr><a:spAutoFit/></wps:bodyPr>");
+    assert!(fits.contains("spAutoFit"));
+    let source = square(anchored(OVER, &at(("column", 0), ("paragraph", 0)), (100, 30), &fits)) + &para(&"word ".repeat(60));
+    let (mut v, mut host) = open(&source, "<w:p/>");
+    let was = body(&mut v);
+    let height = |v: &mut WordView, host: &mut FixedMeasurer| v.overlay_core(host).editing.unwrap().4;
+    click_text(&mut v, &mut host, "one");
+    let first = height(&mut v, &mut host);
+    assert_eq!(body(&mut v), was, "clicking in it changes nothing");
+    v.insert_text("a\nb\nc\nd ");
+    let grown = height(&mut v, &mut host);
+    assert!(grown > first + 30.0, "{first} {grown}");
+    // The text around it makes room, now and when it's opened.
+    let text = drawn_text(&v.paint(&mut host, 0).items, (0.0, 0.0));
+    let beside: Vec<_> = text.iter().filter(|t| t.2.contains("word") && t.1 < 100.0 + grown).collect();
+    assert!(!beside.is_empty() && beside.iter().all(|t| t.0 >= 200.0), "{beside:?}");
+    let mut fresh = WordView::open(&v.save().unwrap()).unwrap();
+    assert!(v.paint(&mut host, 0).items == fresh.paint(&mut host, 0).items);
+    v.undo();
+    assert_eq!(body(&mut v), was, "with the text, in one step");
+}
+
 /// Two copies of a shared document, and the relay between them.
 fn share(body: &str, header: &str) -> office_engine::collab::TestRoom<WordView> {
     let bytes = doc(body, header);
@@ -635,14 +660,6 @@ fn edits_around_old_drawings_do_not_wait_for_their_code() {
         kept.push(String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap().contains("w:pict"));
     }
     assert_eq!(kept, [true, true, true, true, false, false, false, false]);
-}
-
-/// The relationship of each picture in some markup.
-fn drawings_in(el: &Element, f: &mut dyn FnMut(&str)) {
-    if let Some(id) = el.attr_ns(ns::R, "embed") {
-        f(id);
-    }
-    el.elements().for_each(|e| drawings_in(e, f));
 }
 
 /// Beside a tab, in a link and with changes tracked, by two people of the same name or not.
