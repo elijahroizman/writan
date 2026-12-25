@@ -10,12 +10,16 @@
 //   - across at least 6 attempted pairs, it crosses the subtle threshold in all but at most one
 //     pair (7 of 8) and the medians also cross the subtle threshold.
 //
+// A scenario's first run is on this build. If every file that run loaded is the same code in main's
+// build (perf-same.mjs), main would do exactly the same work, so it isn't compared: that run still
+// has to finish within the budgets. --all compares every scenario anyway.
+//
 // Memory is the PSS of the page's renderer processes, with Chromium on Linux only: what they
 // still hold after full collections at the end of the scenario, and their peak, sampled every
 // 50 ms. Main-thread long tasks and animation-frame gaps are compared in Chromium as well.
 //
 // Build both with VITE_TEST_HOOKS=1, then:
-//   node scripts/perf-compare.mjs [--webkit] [--shard=k/n] <main's dist> <this dist>
+//   node scripts/perf-compare.mjs [--webkit] [--all] [--shard=k/n] <main's dist> <this dist>
 //
 // It runs Chromium, or WebKit with --webkit, which is the engine of the Mac and Linux apps. PERF_BUDGET_*
 // limits apply to this build in Chromium only. WebKit and other systems than Linux compare
@@ -26,11 +30,13 @@ import { appendFileSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { descendants, pageMemoryMb, withEnv } from '../tests/stress/perf/pss.mjs'
+import { sameCode } from './perf-same.mjs'
 import { compare, settled } from './perf-verdict.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const args = process.argv.slice(2)
 const webkit = args.includes('--webkit')
+const compareAll = args.includes('--all')
 const shardArg = args.find((a) => a.startsWith('--shard='))?.slice(8)
 const listShardsArg = args.find((a) => a.startsWith('--list-shards='))?.slice(14)
 const dirs = args.filter((a) => !a.startsWith('--')).map((d) => resolve(d))
@@ -325,10 +331,12 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
 
 /** Serves one build with Vite's preview server, once that server says it is listening. */
 async function serve(dir, port) {
-  const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--host', HOST, '--port', String(port), '--strictPort', '--outDir', dir], {
+  const server = spawn(process.execPath, ['scripts/perf-serve.mjs', resolve(dir), String(port)], {
     cwd: root,
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   })
+  const asked = new Set()
+  server.on('message', ({ path }) => asked.add(path))
   children.add(server)
   seen.set(server, new Set())
   let log = ''
@@ -348,11 +356,12 @@ async function serve(dir, port) {
       reject(new Error(`Vite preview for ${dir} exited (${code}); is port ${port} in use?\n${log}`))
     })
   })
-  return `http://${HOST}:${port}/`
+  return { url: `http://${HOST}:${port}/`, asked }
 }
 
 /** Runs one scenario against one server: its JSON with the peak renderer memory added, or a problem. */
-async function bench(url, scenario, isHead) {
+async function bench({ url, asked }, scenario, isHead) {
+  asked.clear()
   const tag = `${process.pid}-${++tags}`
   const env = { ...process.env, WRITAN_URL: url, ENGINE: webkit ? 'webkit' : 'chromium', PERF_RETAINED: '1', [TAG]: tag }
   delete env.WRITAN_BROWSER_CDP
@@ -414,29 +423,34 @@ try {
   const generated = spawnSync('python3', ['tests/stress/perf/generate.py'], { cwd: root, stdio: 'inherit' })
   if (generated.status !== 0) throw new Error(`Generating the corpus failed (${generated.signal ?? `exit ${generated.status}`})`)
   const basePort = Number(process.env.PERF_PORT_BASE) || 4181
-  const mainUrl = await serve(dirs[0], basePort)
-  const headUrl = await serve(dirs[1], basePort + 1)
-  const results = SCENARIOS.map((s) => ({ ...s, pairs: [], problems: [], baseProblems: [], runs: 0, retries: 0, replaced: 0, recovered: false }))
+  const mainServer = await serve(dirs[0], basePort)
+  const headServer = await serve(dirs[1], basePort + 1)
+  const same = sameCode(resolve(dirs[0]), resolve(dirs[1]))
+  const results = SCENARIOS.map((s) => ({ ...s, pairs: [], problems: [], baseProblems: [], runs: 0, retries: 0, replaced: 0, recovered: false, unchanged: false }))
   // One unmeasured start on each build, so the first scenario doesn't pay for cold caches. In
   // WebKit a failure of this build there counts against the first scenario's one allowed failure.
   const warmUp = []
-  for (const url of [mainUrl, headUrl]) {
-    const { problem } = await bench(url, SCENARIOS[0], false)
-    if (problem && webkit && url === headUrl) results[0].problems.push(`warm-up: ${problem}`)
+  for (const server of [mainServer, headServer]) {
+    const { problem } = await bench(server, SCENARIOS[0], false)
+    if (problem && webkit && server === headServer) results[0].problems.push(`warm-up: ${problem}`)
     // Main's failures elsewhere are tried again, so this one only goes in the report.
     else if (problem && webkit) warmUp.push(`main's build failed its warm-up: ${problem}`)
   }
 
   const pair = async (r) => {
     // A replacement keeps the order of the pair it replaces.
-    const headFirst = (r.runs - r.replaced) % 2 === 1
+    const headFirst = (r.runs - r.replaced) % 2 === 0
     r.runs++
     const got = {}
     for (const isHead of headFirst ? [true, false] : [false, true]) {
-      const { json, problem } = await bench(isHead ? headUrl : mainUrl, r, isHead)
+      const { json, problem } = await bench(isHead ? headServer : mainServer, r, isHead)
       if (problem) (isHead ? r.problems : r.baseProblems).push(problem)
       else if (isHead && r.problems.length) r.recovered = true
       got[isHead ? 'head' : 'base'] = json
+      if (isHead && json && r.runs === 1 && !compareAll && headServer.asked.size && [...headServer.asked].every(same)) {
+        r.unchanged = true
+        return true
+      }
     }
     if (got.base && got.head) r.pairs.push([got.base, got.head])
     return !!(got.base && got.head)
@@ -464,9 +478,10 @@ try {
   }
   for (const r of results) {
     console.log(`Measuring ${r.name}`)
-    for (let i = 0; i < FIRST_PAIRS; i++) await measure(r)
+    for (let i = 0; i < FIRST_PAIRS && !r.unchanged; i++) await measure(r)
+    if (r.unchanged) console.log('Not compared: it ran only code that main has too')
   }
-  for (const r of results.filter((r) => r.problems.length <= allowed && compare(r).some((m) => m.suspect))) {
+  for (const r of results.filter((r) => !r.unchanged && r.problems.length <= allowed && compare(r).some((m) => m.suspect))) {
     console.log(`Measuring ${r.name} up to ${MORE_PAIRS} more times`)
     let left = MORE_PAIRS
     while (left && !settled(r, left)) {
@@ -482,7 +497,7 @@ try {
   const regressions = []
   const failures = []
   const failedOnce = []
-  for (const r of results) {
+  for (const r of results.filter((r) => !r.unchanged)) {
     if (r.problems.length > allowed) failures.push(`${r.name}: ${r.problems.join(' Then: ')}`)
     else if (r.problems.length && !r.recovered) failures.push(`${r.name}: no later run of this build finished: ${r.problems[0]}`)
     else if (r.problems.length) failedOnce.push(`${r.name}: ${r.problems[0]}`)
@@ -501,6 +516,8 @@ try {
     }
   }
   lines.push('', 'Change is the median change across pairs.' + (mem.length ? ' retainedMb is what the page’s renderer processes hold after full collections at the end. peakMb is their peak, sampled every 50 ms.' : ''), '')
+  const unchanged = results.filter((r) => r.unchanged)
+  if (unchanged.length) lines.push(`${unchanged.length} of ${results.length} scenarios ran only code that main has too, so they ran once and weren’t compared: ${unchanged.map((r) => r.name).join(', ')}.`, '')
   if (outlived.length) failures.push(`processes of ${outlived.length} runs were still there after cleanup`)
   if (warmUp.length) lines.push(...warmUp.map((w) => w.replace(/\n/g, ' ')), '')
   if (failures.length) lines.push('Measurement failed:', '', ...failures.map((f) => `- ${f.replace(/\n/g, ' ')}`), '')
