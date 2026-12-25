@@ -22,6 +22,8 @@ import type { DrawingBox, WordEngine } from './engine'
 import { spellingAt, watchSpelling } from './spelling'
 import { pageWindow } from './pageWindow'
 import { useDarkPage } from '../pageColors'
+import { useCaretBlink } from '../caretBlink'
+import { usePageShadow } from './pageShadow'
 import { cursorFor, handlePlace, HANDLES, resized, turnedTo, type FrameBox, type HandleName } from '../frame'
 
 /** Space above the first page and between pages, before zoom. */
@@ -125,6 +127,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
   const focusDim = useFocus(dimming)
   // Dark pages in dark mode: the pages are drawn again in their colors when they change.
   const dark = useDarkPage()
+  const shadow = usePageShadow(!!dark)
 
   // Misspelled words get a wavy underline; right-clicking one offers corrections.
   useEffect(() => watchSpelling(engine), [engine])
@@ -241,15 +244,14 @@ export function Pages({ engine, zoom, scroller }: Props) {
 
   useLayoutEffect(() => {
     placeInput()
-    if (caretRef.current && caretRef.current.getAnimations) {
-      for (const anim of caretRef.current.getAnimations()) anim.currentTime = 0
-    }
     if (scrollAfter.current) {
       const toTop = scrollAfter.current === 'top'
       scrollAfter.current = false
       revealCaret(toTop)
     }
   }, [engine.tick, sizes, tops, zoom])
+
+  useCaretBlink(caretRef, inputRef, engine.tick)
 
   // Listeners are added once and call the latest render's functions through these refs, so
   // a keystroke doesn't tear down and re-add them (and ResizeObserver's first call doesn't
@@ -784,7 +786,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
             page boxes in the DOM. The window follows scrolling (see draw). */}
         {sizes.slice(winStart, winEnd + 1).map(([w, h], k) => {
           const i = winStart + k
-          return <PageFrame key={i} index={i} width={w} height={h} top={tops[i]} zoom={zoom} els={pageContentEls.current} />
+          return <PageFrame key={i} index={i} width={w} height={h} top={tops[i]} zoom={zoom} shadow={shadow} els={pageContentEls.current} />
         })}
       </div>
       <div className="docx-overlay">
@@ -998,23 +1000,24 @@ function useLastChangeTip(engine: WordEngine) {
 
 /** One page's frame. Its drawing goes in by hand (see `draw`), so it only re-renders when the
  * page moves or changes size. */
-const PageFrame = memo(function PageFrame({ index, width, height, top, zoom, els }: { index: number; width: number; height: number; top: number; zoom: number; els: Map<number, HTMLDivElement> }) {
+const PageFrame = memo(function PageFrame({ index, width, height, top, zoom, shadow, els }: { index: number; width: number; height: number; top: number; zoom: number; shadow: string | null; els: Map<number, HTMLDivElement> }) {
+  const box = { top, width: width * zoom, height: height * zoom, left: '50%', marginLeft: -(width * zoom) / 2 }
   return (
-    <div
-      className="docx-page"
-      data-page-index={index}
-      style={{ top, width: width * zoom, height: height * zoom, left: '50%', marginLeft: -(width * zoom) / 2 }}
-    >
-      <div className="docx-page-scale" style={{ width, height, transform: `scale(${zoom})` }}>
-        <div
-          className="docx-page-content"
-          ref={(el) => {
-            if (el) els.set(index, el)
-            else els.delete(index)
-          }}
-        />
+    <>
+      {/* Beside the page, which clips what's in it. */}
+      {shadow && <div className="docx-page-shadow" style={{ ...box, borderImage: shadow }} />}
+      <div className="docx-page" data-page-index={index} style={box}>
+        <div className="docx-page-scale" style={{ width, height, transform: `scale(${zoom})` }}>
+          <div
+            className="docx-page-content"
+            ref={(el) => {
+              if (el) els.set(index, el)
+              else els.delete(index)
+            }}
+          />
+        </div>
       </div>
-    </div>
+    </>
   )
 })
 
