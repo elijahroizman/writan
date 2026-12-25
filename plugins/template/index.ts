@@ -62,7 +62,7 @@ export const mount: PluginModule['mount'] = (element, context): PluginEditor => 
 
   return {
     // What Save writes. Writan calls it; the plugin never writes files itself.
-    getBytes: async () => encode(kit.text()),
+    getBytes: async () => kit.getBytes(),
     // With `views`, Writan shows its read / split / write switch (⌘E cycles) and calls setView.
     views: { read: 'Preview', split: 'Source and preview', write: 'Source' },
     setView: (view) => kit.setView(view),

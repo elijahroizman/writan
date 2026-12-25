@@ -15,14 +15,11 @@ import { webLink } from '../collab/webLink'
 import { hasOpenModal } from '../lib/editorFocus'
 import { confirmDialog, isMac, isTauri, isWeb, openExternal } from '../lib/platform'
 import { askName, useName } from '../state/name'
-import { showJoinDialog, showSharePanel, useSharePanel } from '../state/modals'
+import { useSharePanel } from '../state/modals'
 import { openUpdatePanel } from '../state/update'
 import { useWorkspace } from '../state/workspace'
 import { JoinWords } from './JoinWords'
-import { canShare, ShareButton } from './ShareButton'
 import { Button, IconButton, Modal, Spinner, TextField } from './ui'
-
-export { canShare, ShareButton, showJoinDialog, showSharePanel, useSharePanel }
 
 /** What to say while macOS hasn't let Writan reach the network: waiting for an answer to its
  * question, or turned down. */

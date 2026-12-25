@@ -28,7 +28,6 @@ struct PageSize {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code, reason = "Keep the OCR wire schema, including metadata unused by Word reconstruction")]
 struct OcrPageResult {
     page_index: usize,
     width_px: f64,
@@ -38,57 +37,40 @@ struct OcrPageResult {
     #[serde(default)]
     height_pt: Option<f64>,
     text: String,
-    mean_confidence: f64,
     detected_rotation: u16,
-    elapsed_ms: f64,
     blocks: Vec<OcrBlock>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code, reason = "Confidence is OCR metadata")]
 struct OcrBlock {
     bbox: OcrBBox,
-    confidence: f64,
     paragraphs: Vec<OcrParagraph>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code, reason = "Paragraph geometry and confidence are OCR metadata")]
 struct OcrParagraph {
     text: String,
-    bbox: OcrBBox,
-    confidence: f64,
     rtl: bool,
     lines: Vec<OcrLine>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code, reason = "Baseline, confidence and direction are already reflected in the line box and text")]
 struct OcrLine {
     text: String,
     bbox: OcrBBox,
-    #[serde(default)]
-    baseline: Option<f64>,
-    confidence: f64,
     rtl: bool,
     words: Vec<OcrWord>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code, reason = "Font size, confidence and baseline are OCR metadata")]
 struct OcrWord {
     text: String,
     bbox: OcrBBox,
-    #[serde(default)]
-    baseline: Option<f64>,
-    confidence: f64,
     rtl: bool,
-    #[serde(default)]
-    font_size_px: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -165,7 +147,7 @@ fn write_document(input: OcrDocumentInput) -> office_core::Result<Vec<u8>> {
         }
         for (block, marker) in content {
             if let Some(marker) = marker {
-                lists.push((blocks.len(), marker));
+                lists.push((blocks.len(), None, marker));
             }
             blocks.push(block);
         }
@@ -511,15 +493,17 @@ impl Layer for OcrNumbering {
 
 // Like Word's list tools, set numPr through office-word. Supply OCR-specific list
 // definitions so an original counter and punctuation survive in the editable list.
-pub(crate) fn list_numbering(doc: &mut Document, lists: Vec<(usize, ListMarker)>) -> XmlDoc {
+/// Each marker comes with its paragraph's index, and its place inside the box when that's one.
+pub(crate) fn list_numbering(doc: &mut Document, lists: Vec<(usize, Option<usize>, ListMarker)>) -> XmlDoc {
     let mut xml = numbering::empty();
     let mut id = 0;
     let mut nums = Vec::new();
-    let mut previous: Option<(usize, ListMarker)> = None;
+    let mut previous: Option<(usize, Option<usize>, ListMarker)> = None;
     let val = |name, value: &str| Element::new(ns::W, name).with_attr(ns::W, "val", value);
-    for (index, marker) in lists {
-        let continues = previous.is_some_and(|(prev_index, prev)| {
-            index == prev_index + 1
+    for (index, inside, marker) in lists {
+        let continues = previous.is_some_and(|(prev_index, prev_inside, prev)| {
+            let next = prev_inside.map_or((prev_index + 1, None), |i| (prev_index, Some(i + 1)));
+            (index, inside) == next
                 && marker.format == prev.format
                 && (matches!(marker.format, ListFormat::Bullet(_)) || prev.number.checked_add(1) == Some(marker.number))
         });
@@ -548,8 +532,12 @@ pub(crate) fn list_numbering(doc: &mut Document, lists: Vec<(usize, ListMarker)>
             );
             nums.push(Element::new(ns::W, "num").with_attr(ns::W, "numId", &id_str).with_child(val("abstractNumId", &id_str)));
         }
-        office_word::set_list(doc, index, Some((&id.to_string(), 0)));
-        previous = Some((index, marker));
+        let list = id.to_string();
+        match inside {
+            Some(inside) => office_word::set_list_in_box(doc, index, inside, Some((&list, 0))),
+            None => office_word::set_list(doc, index, Some((&list, 0))),
+        }
+        previous = Some((index, inside, marker));
     }
     for num in nums {
         xml.root.push(num);

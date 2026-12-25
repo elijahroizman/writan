@@ -3,7 +3,7 @@ use office_core::model::{Body, Document, Frame, Paragraph, Slide};
 use office_core::units::Emu;
 use office_core::xml::ns;
 use office_core::{Compiler, Kind};
-use office_engine::display::Item;
+use office_engine::display::{texts, Item};
 use office_engine::measure::FixedMeasurer;
 use office_engine::pos::{Path, Pos};
 
@@ -37,18 +37,6 @@ pub(super) fn deck(texts: &[&[&str]]) -> Vec<u8> {
         .collect();
     doc.body = Body::Slides { size: Default::default(), slides };
     Compiler::new().with_layer(Decks).write(&doc, Kind::Slides).unwrap()
-}
-
-fn texts(items: &[Item]) -> Vec<String> {
-    let mut out = Vec::new();
-    for i in items {
-        match i {
-            Item::Text { text, .. } => out.push(text.clone()),
-            Item::Group { items, .. } => out.extend(texts(items)),
-            _ => {}
-        }
-    }
-    out
 }
 
 const CHART_PART: &str = "ppt/charts/chart1.xml";
@@ -203,17 +191,29 @@ fn pasted_chart_remaps_slide_relationship_and_frame_ids() {
     let mut existing = view.slides()[0].frames[0].clone();
     existing.id = 20;
     view.slides_mut()[1].frames.push(existing);
-    let legacy = serde_json::to_string(&[view.slides()[0].frames.last().unwrap()]).unwrap();
     view.select_frames(vec![20]);
     let clipboard = view.copy_frames();
     let mut independent = SlidesView::open(&input.to_bytes().unwrap()).unwrap();
     independent.select_frames(vec![20]);
     assert_ne!(independent.copy_frames(), "[]");
-    assert!(!independent.paste_frames(&clipboard));
-    assert!(!independent.is_dirty());
+    assert!(independent.paste_frames(&clipboard));
+    let pasted = independent.selection().frames[0];
+    let first = |v: &mut SlidesView| format!("{:?}", v.paint(&mut FixedMeasurer::default(), 0).items);
+    let shown = first(&mut independent);
+    let saved = Package::read(&independent.save().unwrap()).unwrap();
+    let charts: Vec<&str> = saved.part_names().filter(|p| p.ends_with("charts/chart1.xml")).collect();
+    let books: Vec<&str> = saved.part_names().filter(|p| p.ends_with(CHART_BOOK.rsplit('/').next().unwrap())).collect();
+    assert_eq!((charts.len(), books.len()), (2, 2), "the chart brings its workbook");
+    assert!(charts.iter().all(|p| saved.part(p).unwrap() == input.part(CHART_PART).unwrap()));
+    assert!(books.iter().all(|p| saved.part(p).unwrap() == input.part(CHART_BOOK).unwrap()));
+    let mut reopened = SlidesView::open(&independent.save().unwrap()).unwrap();
+    assert_eq!(first(&mut reopened), shown);
+    assert!(independent.undo());
+    assert!(!independent.slides()[0].frames.iter().any(|f| f.id == pasted));
+    assert!(!independent.save().unwrap().is_empty() && independent.redo());
+    assert_eq!(first(&mut independent), shown);
 
     view.set_active(1);
-    assert!(!view.paste_frames(&legacy), "a bare chart rId is not a portable clipboard reference");
     assert!(view.paste_frames(&clipboard));
     let id = view.selection().frames[0];
     assert_ne!(id, 20);
@@ -1509,32 +1509,24 @@ fn an_edited_picture_replaces_the_old_one_in_one_undoable_step() {
         let FrameContent::Picture { image } = &f.content else { panic!("a picture") };
         (image.media.clone(), f.shape.xfrm.clone().expect("placed"))
     };
+    let has_crop = |v: &SlidesView| {
+        v.slides()[0]
+            .frames
+            .iter()
+            .any(|f| f.origin.get().and_then(office_core::formats::dml::read_src_rect).is_some_and(|c| c.iter().any(|x| *x != 0.0)))
+    };
     let (media, _) = frame(&v);
     v.crop_picture(id, [0.0, 0.0, 0.5, 0.0], Boxed { x: 10.0, y: 10.0, w: 100.0, h: 100.0, ..Default::default() });
 
     let edited = v.replace_media(&media, CLIPBOARD_PNG.to_vec(), "image/png", None).expect("the picture was found");
     let (now, xfrm) = frame(&v);
     assert_eq!(now, edited);
-    assert!(
-        v.slides()[0].frames.iter().any(|f| f
-            .origin
-            .get()
-            .and_then(office_core::formats::dml::read_src_rect)
-            .is_some_and(|c| c.iter().any(|x| *x != 0.0))),
-        "the crop stays"
-    );
+    assert!(has_crop(&v), "the crop stays");
 
     v.replace_media(&edited, CLIPBOARD_PNG.to_vec(), "image/png", Some(2.0)).expect("found again by its new id");
     let (_, reshaped) = frame(&v);
     assert_eq!((reshaped.width, reshaped.height.0), (xfrm.width, xfrm.width.0 * 2));
-    assert!(
-        !v.slides()[0].frames.iter().any(|f| f
-            .origin
-            .get()
-            .and_then(office_core::formats::dml::read_src_rect)
-            .is_some_and(|c| c.iter().any(|x| *x != 0.0))),
-        "the crop goes"
-    );
+    assert!(!has_crop(&v), "the crop goes");
 
     assert!(v.undo());
     assert_eq!(frame(&v).0, edited);

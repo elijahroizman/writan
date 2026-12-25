@@ -7,17 +7,12 @@ import { useEffect, useState } from 'react'
 import { IconButton } from '../../components/ui'
 import { kindFromPath } from '../../lib/kinds'
 import * as platform from '../../lib/platform'
+import { formatVersionSize } from '../../state/modals'
 import { kindEnabled } from '../../state/plugins'
 import { isOwnFile, saveNear, useWorkspace, type DocTab } from '../../state/workspace'
 import { Priority } from './engine/client'
 import type { AttachedFile } from './engine/protocol'
 import type { DocStore } from './engine/store'
-
-export function formatBytes(n: number) {
-  if (n < 1024) return `${n} B`
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`
-  return `${(n / 1024 / 1024).toFixed(1)} MB`
-}
 
 /** The attachment's own name, without any folders a PDF may put before it. */
 const fileName = (file: AttachedFile) => file.name.split(/[\\/]/).pop()?.trim() || 'Attachment'
@@ -80,7 +75,7 @@ export function AttachedFiles({ store, own, marks, pageOf, tab }: { store: DocSt
       {files.map((f, i) => {
         const name = fileName(f)
         const where = f.key !== undefined ? `On page ${pageOf(f.key) + 1}` : ''
-        const size = f.size !== undefined ? formatBytes(f.size) : ''
+        const size = f.size !== undefined ? formatVersionSize(f.size) : ''
         const here = opensHere(f)
         return (
           <li key={i} className="pdf-file">

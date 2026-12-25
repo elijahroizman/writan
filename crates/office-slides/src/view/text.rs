@@ -852,18 +852,8 @@ fn para_spec(
         default_tab: levels.iter().rev().find_map(|l| emu_attr(l, "defTabSz")).unwrap_or(96.0),
         label,
         mark,
-        line_gap: true,
-        drawings: Vec::new(),
-        on_paper: Vec::new(),
         nowrap: !body.wrap,
-        frame: None,
-        grid: None,
-        beside: None,
-        floats: false,
-        around: Vec::new(),
-        columns: Vec::new(),
-        stays: Vec::new(),
-        rubies: Vec::new(),
+        ..ParaSpec::plain("", mark)
     }
 }
 

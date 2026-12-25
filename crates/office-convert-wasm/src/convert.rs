@@ -684,6 +684,15 @@ fn raw_run_is_vanished(run_el: &Element) -> bool {
         .is_some_and(|v| !matches!(v.attr_ns(ns::W, "val"), Some("0" | "false" | "off")))
 }
 
+fn math_markdown(el: &Element) -> Option<String> {
+    let eq = math::linear(el);
+    let eq = eq.trim();
+    if eq.is_empty() {
+        return None;
+    }
+    Some(if el.is(ns::M, "oMathPara") { format!("$${eq}$$") } else { format!("${eq}$") })
+}
+
 fn raw_inline_markdown(el: &Element, footnotes: &mut Vec<String>, endnotes: &mut Vec<String>) -> Option<String> {
     if el.is(ns::W, "del") || el.is(ns::W, "moveFrom") {
         return None;
@@ -698,12 +707,7 @@ fn raw_inline_markdown(el: &Element, footnotes: &mut Vec<String>, endnotes: &mut
         }
     }
     if math::is_math(el) {
-        let eq = math::linear(el);
-        let eq = eq.trim();
-        if eq.is_empty() {
-            return None;
-        }
-        return Some(if el.is(ns::M, "oMathPara") { format!("$${eq}$$") } else { format!("${eq}$") });
+        return math_markdown(el);
     }
     if let Some(r) = el.child(ns::W, "footnoteReference").or_else(|| el.is(ns::W, "footnoteReference").then_some(el)) {
         if let Some(id) = r.attr_ns(ns::W, "id") {
@@ -1004,17 +1008,7 @@ fn slide_para_inline_markdown(p: &Paragraph) -> String {
                 } else {
                     xml.descendant(ns::M, "oMathPara").or_else(|| xml.descendant(ns::M, "oMath"))
                 };
-                if let Some(m) = math_el {
-                    let eq = math::linear(m);
-                    let eq = eq.trim();
-                    if !eq.is_empty() {
-                        if m.is(ns::M, "oMathPara") {
-                            out.push_str(&format!("$${eq}$$"));
-                        } else {
-                            out.push_str(&format!("${eq}$"));
-                        }
-                    }
-                }
+                out.extend(math_el.and_then(math_markdown));
             }
             _ => {}
         }

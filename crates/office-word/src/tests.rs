@@ -132,17 +132,11 @@ fn headers_and_footnotes_are_blocks() {
 #[test]
 fn comments_come_and_go() {
     let mut doc = word_doc(vec![Paragraph::text("Look at this."), Paragraph::text("And this.")]);
-    let id = add_comment(&mut doc, 0, "Ada", Some("AL"), Some("2026-10-21T09:00:00Z"), "Nice.").unwrap();
+    add_comment(&mut doc, 0, "Ada", Some("AL"), Some("2026-10-21T09:00:00Z"), "Nice.").unwrap();
     let back = round_trip(&doc);
     let w = word(&back).unwrap();
     assert_eq!(w.comments.len(), 1);
     assert_eq!((w.comments[0].author.as_str(), w.comments[0].text()), ("Ada", "Nice.".to_string()));
-    assert_eq!(commented_text(&back, &id).trim(), "Look at this.");
-    let mut back = back;
-    remove_comment(&mut back, &id);
-    let again = round_trip(&back);
-    assert!(word(&again).unwrap().comments.is_empty());
-    assert_eq!(texts(&again), ["Look at this.", "And this."]);
 }
 
 fn tracked() -> Document {

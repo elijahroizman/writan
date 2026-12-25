@@ -131,7 +131,7 @@ function normalLineHeight(font: string) {
   probe.style.lineHeight = 'normal'
   return probe.getBoundingClientRect().height
 }
-const requested = new Set<string>()
+const requested = new Map<string, true>()
 const listeners = new Set<() => void>()
 const usableCache = new Map<string, string>()
 let notifyTimer = 0
@@ -139,15 +139,6 @@ let notifyTimer = 0
 const arriving = new Set<Promise<void>>()
 /** How many times fonts have arrived or gone. */
 let arrivals = 0
-
-function rememberRequested(font: string) {
-  requested.delete(font)
-  requested.add(font)
-  if (requested.size > MAX_META_CACHE) {
-    const oldest = requested.values().next().value
-    if (oldest !== undefined) requested.delete(oldest)
-  }
-}
 
 /** Invalid document font names must not throw through a borrowed WASM document. */
 function usableFont(font: string) {
@@ -194,7 +185,7 @@ function setFont(font: string) {
   ctx.font = usable
   current = font
   if (!requested.has(usable)) {
-    rememberRequested(usable)
+    setBounded(requested, usable, true, MAX_META_CACHE)
     if (fontReady(usable)) return
     const arrival = requestFont(usable).then((faces) => {
       arriving.delete(arrival)
@@ -357,7 +348,7 @@ export async function preloadFonts(families: string[]) {
     // italic use relies on when the face arrives.
     for (const prefix of ['', 'bold ']) {
       const font = usableFont(`${prefix}16px ${family}`)
-      rememberRequested(font)
+      setBounded(requested, font, true, MAX_META_CACHE)
       loads.push(requestFont(font))
     }
   }

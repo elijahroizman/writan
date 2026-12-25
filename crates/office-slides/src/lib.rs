@@ -867,6 +867,9 @@ pub fn set_transition(slide: &mut Slide, t: Option<&Transition>) {
             }
             el.push(effect);
         }
+        if let Some(sound) = old.as_ref().and_then(|o| o.child(ns::P, "sndAc")) {
+            el.push(sound.clone());
+        }
         let modern_effect = el.elements().any(|e| !e.in_ns(ns::P));
         let content = if t.duration_ms.is_some() || modern_effect {
             let mut fallback = if modern_effect {
@@ -901,27 +904,6 @@ pub fn set_transition(slide: &mut Slide, t: Option<&Transition>) {
         root.place(content, &[&["cSld"], &["clrMapOvr"], &["transition", "AlternateContent"], &["timing"], &["extLst"]]);
     }
     slide.origin = Origin::new(root);
-}
-
-/// The ids of the frames a slide animates, in the order the animations name them.
-pub fn animated_frames(slide: &Slide) -> Vec<u32> {
-    fn walk(el: &Element, out: &mut Vec<u32>) {
-        if el.is(ns::P, "spTgt") {
-            if let Some(id) = el.attr("spid").and_then(|i| i.parse().ok()) {
-                if !out.contains(&id) {
-                    out.push(id);
-                }
-            }
-        }
-        for e in el.elements() {
-            walk(e, out);
-        }
-    }
-    let mut out = Vec::new();
-    if let Some(timing) = slide.origin.get().and_then(|o| o.child(ns::P, "timing")) {
-        walk(timing, &mut out);
-    }
-    out
 }
 
 /// One click's worth of a slide's animations: the effects a click starts (or, for `auto`, that
@@ -1020,14 +1002,6 @@ fn effects(ctn: &Element, offset: u32, out: &mut Vec<(Effect, Option<String>)>) 
     }
 }
 
-/// Whether the slide animates the frame's text a paragraph at a time.
-pub fn animates_paragraphs(slide: &Slide, frame: u32) -> bool {
-    fn walk(el: &Element, id: &str) -> bool {
-        (el.is(ns::P, "spTgt") && el.attr("spid") == Some(id) && el.child(ns::P, "txEl").is_some()) || el.elements().any(|e| walk(e, id))
-    }
-    slide.origin.get().and_then(|o| o.child(ns::P, "timing")).is_some_and(|t| walk(t, &frame.to_string()))
-}
-
 /// The ids of every frame whose text the slide animates a paragraph at a time (walked once per slide).
 pub fn animated_text_frames(slide: &Slide) -> HashSet<u32> {
     fn walk(el: &Element, out: &mut HashSet<u32>) {
@@ -1115,15 +1089,6 @@ pub fn interactive_animation_steps(slide: &Slide) -> Vec<AnimationStep> {
         })
         .filter(|step| step.trigger.is_some_and(|id| has_frame(&slide.frames, id)))
         .collect()
-}
-
-/// Removes a slide's animations.
-pub fn clear_animations(slide: &mut Slide) {
-    if let Some(mut root) = slide.origin.get().cloned() {
-        if root.remove_children(ns::P, "timing") > 0 {
-            slide.origin = Origin::new(root);
-        }
-    }
 }
 
 #[cfg(test)]

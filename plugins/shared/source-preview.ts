@@ -13,6 +13,7 @@ import type { Extension } from '@codemirror/state'
 import { EditorState } from '@codemirror/state'
 import { drawSelection, EditorView, highlightActiveLine, keymap, lineNumbers, placeholder } from '@codemirror/view'
 import type { PluginEditorContext, ViewMode } from '../../src/plugins/api'
+import { TextFile, type TextEncoding } from '../../src/lib/textcodec'
 import css from './source-preview.css?inline'
 
 export interface SourcePreviewOptions {
@@ -41,6 +42,9 @@ export interface SourcePreview {
   root: HTMLElement
   view: ViewMode
   text(): string
+  /** The source to save, in the encoding and with the line endings the file had. */
+  getBytes(): Uint8Array
+  encoding: TextEncoding
   setView(view: ViewMode): void
   /** CodeMirror's search panel (find in the source). */
   find(): void
@@ -63,7 +67,7 @@ export function mountSourcePreview(options: SourcePreviewOptions): SourcePreview
   }
   const { element, context } = options
   // null is a new document; an existing empty file stays empty.
-  const initial = context.bytes ? decode(context.bytes) : options.blank
+  const file = new TextFile(context.bytes, options.blank)
   let timer = 0
   let rendered: string | null = null
 
@@ -87,7 +91,7 @@ export function mountSourcePreview(options: SourcePreviewOptions): SourcePreview
   const source = new EditorView({
     parent: sourceHost,
     state: EditorState.create({
-      doc: initial,
+      doc: file.text,
       extensions: [
         history(),
         drawSelection(),
@@ -103,6 +107,7 @@ export function mountSourcePreview(options: SourcePreviewOptions): SourcePreview
         EditorView.contentAttributes.of({ spellcheck: 'false', autocorrect: 'off', autocapitalize: 'off' }),
         EditorView.updateListener.of((update) => {
           if (!update.docChanged) return
+          file.update(update.changes)
           context.onChange()
           window.clearTimeout(timer)
           timer = window.setTimeout(render, options.delay())
@@ -117,6 +122,8 @@ export function mountSourcePreview(options: SourcePreviewOptions): SourcePreview
     root,
     view: 'split',
     text: () => source.state.doc.toString(),
+    getBytes: () => file.getBytes(),
+    encoding: file.encoding,
     setView(view) {
       api.view = view
       root.className = `sp-split mode-${view}`
@@ -144,10 +151,6 @@ export function mountSourcePreview(options: SourcePreviewOptions): SourcePreview
   }
   queueMicrotask(render)
   return api
-}
-
-export function decode(bytes: Uint8Array) {
-  return new TextDecoder('utf-8').decode(bytes).replace(/^﻿/, '')
 }
 
 export const encode = (text: string) => new TextEncoder().encode(text)

@@ -99,36 +99,23 @@ function ownCommandsFor(doc: Text): Completion[] {
   return cache.ownCommands
 }
 
-function labelsFor(doc: Text): Completion[] {
+function namesFor(doc: Text, kind: 'labels' | 'cites'): Completion[] {
   const cache = symbolsFor(doc)
-  if (cache.labels) return cache.labels
+  const known = cache[kind]
+  if (known) return known
+  const marker = kind === 'labels' ? '\\label' : '\\bibitem'
+  const re = kind === 'labels' ? /\\label\{([^}]+)\}/g : /\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}/g
   const names = new Set<string>()
-  const re = /\\label\{([^}]+)\}/g
   const iter = doc.iterLines()
   while (!iter.next().done) {
     const line = iter.value
-    if (!line.includes('\\label')) continue
+    if (!line.includes(marker)) continue
     re.lastIndex = 0
     for (let m = re.exec(line); m; m = re.exec(line)) names.add(m[1])
   }
-  cache.labels = [...names].map((n) => ({ label: n }))
-  return cache.labels
-}
-
-function citesFor(doc: Text): Completion[] {
-  const cache = symbolsFor(doc)
-  if (cache.cites) return cache.cites
-  const keys = new Set<string>()
-  const re = /\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}/g
-  const iter = doc.iterLines()
-  while (!iter.next().done) {
-    const line = iter.value
-    if (!line.includes('\\bibitem')) continue
-    re.lastIndex = 0
-    for (let m = re.exec(line); m; m = re.exec(line)) keys.add(m[1])
-  }
-  cache.cites = [...keys].map((k) => ({ label: k }))
-  return cache.cites
+  const found = [...names].map((n) => ({ label: n }))
+  cache[kind] = found
+  return found
 }
 
 const LABEL_COMMANDS = /\\(?:ref|eqref|pageref|autoref|nameref|cref|Cref|vref)\{([^}\s]*)$/
@@ -163,7 +150,7 @@ function latexCompletions(context: CompletionContext, symbols?: Symbols): Comple
   const cite = label ? null : CITE_COMMANDS.exec(before)
   if (label || cite) {
     const { doc } = context.state
-    const own = label ? labelsFor(doc) : citesFor(doc)
+    const own = namesFor(doc, label ? 'labels' : 'cites')
     const result = (options: Completion[]) =>
       options.length ? { from: context.pos - (label ?? cite)![1].length, options, validFor: label ? /^[^}\s]*$/ : /^[^,}\s]*$/ } : null
     if (!symbols) return result(own)

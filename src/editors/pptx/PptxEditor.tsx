@@ -523,7 +523,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         { label: 'Copy', icon: <Copy size={14} />, shortcut: 'Mod+C', onSelect: copy },
       )
     }
-    if (copied.current) items.push({ label: 'Paste', icon: <ClipboardPaste size={14} />, shortcut: 'Mod+V', onSelect: () => engine.run({ cmd: 'pasteFrames', json: copied.current! }) })
+    if (copied.current) items.push({ label: 'Paste', icon: <ClipboardPaste size={14} />, shortcut: 'Mod+V', onSelect: () => void engine.pasteFrames(copied.current!) })
     if (!ids.length) {
       if (items.length) setMenu({ x, y, items })
       return
@@ -709,23 +709,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     [shownVideo],
   )
 
-  const inspectorCbRef = useRef({
-    onInsertImage: () => void insertImage(),
-    onInsertTable: insertTable,
-    onInsertVideo: insertVideo,
-    onNewSlide: newSlideMenu,
-    onPresent: (from: 'start' | 'slide' | 'presenter') => present(from === 'start' ? 0 : engine.state.active, from === 'presenter'),
-    onDeleteSlides: deleteSlides,
-    onArrange: arrange,
-    onCrop: startCrop,
-    onEditImage: (id: string) => void editImage(id),
-    onPlayVideo: (id: string) => void playVideo(id),
-    onOpenExcelModal: () => setExcelModalOpen(true),
-    onOpenExcelSource: openExcelSource,
-    onOpenMathModal: () => openMathModal(),
-    onEditMathModal: (id: string) => openMathModal(Number(id)),
-  })
-  inspectorCbRef.current = {
+  const inspectorLatest = {
     onInsertImage: () => void insertImage(),
     onInsertTable: insertTable,
     onInsertVideo: insertVideo,
@@ -741,6 +725,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     onOpenMathModal: () => openMathModal(),
     onEditMathModal: (id: string) => openMathModal(Number(id)),
   }
+  const inspectorCbRef = useRef(inspectorLatest)
+  inspectorCbRef.current = inspectorLatest
   const inspectorCb = useMemo<DeckInspectorCallbacks>(
     () => ({
       onInsertImage: () => inspectorCbRef.current.onInsertImage(),
@@ -761,18 +747,14 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     [],
   )
 
-  const barCbRef = useRef({
-    go,
-    zoomStep,
-    toggleNotes,
-    present: (index: number) => present(index),
-  })
-  barCbRef.current = {
+  const barLatest = {
     go,
     zoomStep,
     toggleNotes,
     present: (index: number) => present(index),
   }
+  const barCbRef = useRef(barLatest)
+  barCbRef.current = barLatest
   const barCb = useMemo<DeckCanvasBarCallbacks>(
     () => ({
       go: (index) => barCbRef.current.go(index),
@@ -1143,5 +1125,3 @@ async function printSlides(engine: SlidesEngine) {
   schedulePrintCleanup(() => reactRoot.unmount())
   window.print()
 }
-
-export { SLIDES_CLIPBOARD }

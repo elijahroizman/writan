@@ -288,19 +288,7 @@ try {
   await start(page)
 
   // ── The Images viewer
-  const expected = {
-    'gif.gif': ['GIF', 'Convert to JPG'],
-    'bmp.bmp': ['BMP', 'Convert to JPG'],
-    'icon.ico': ['ICO', 'Convert to JPG'],
-    'tiff.tif': ['TIFF', 'Convert to JPG'],
-    'avif.avif': ['AVIF', 'Convert to JPG'],
-    'heic.heic': ['HEIC', 'Convert to JPG'],
-    'svg.svg': ['SVG', 'Convert to JPG'],
-    'comment.svg': ['SVG', 'Convert to JPG'],
-    'emf.emf': ['EMF', 'Convert to PNG'],
-    'wmf.wmf': ['WMF', 'Convert to JPG'],
-  }
-  for (const [name, [label, edit]] of Object.entries(expected)) {
+  for (const name of ['gif.gif', 'bmp.bmp', 'icon.ico', 'tiff.tif', 'avif.avif', 'heic.heic', 'svg.svg', 'comment.svg', 'emf.emf', 'wmf.wmf']) {
     await open(page, paths[name])
     const view = '.view[data-active="true"]'
     const canvas = `${view} .img-picture`

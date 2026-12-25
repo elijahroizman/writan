@@ -50,10 +50,6 @@ function sanitizeBlockInternal(rawHtml: string, preconfigured: boolean): string 
   return clean
 }
 
-export function sanitizeBlockHtml(rawHtml: string): string {
-  return sanitizeBlockInternal(rawHtml, false)
-}
-
 function applyBlockLine(nodes: readonly ChildNode[], line: number | null) {
   const value = line === null ? null : String(line)
   for (const node of nodes) {

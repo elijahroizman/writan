@@ -193,7 +193,7 @@ const KEEP_DECODED = 2
 /** A decoded photo nothing has drawn from in this long is let go. */
 const FORGET_AFTER_MS = 3000
 
-function sameBytes(a: Uint8Array, b: Uint8Array) {
+export function sameBytes(a: Uint8Array, b: Uint8Array) {
   if (a === b) return true
   if (a.length !== b.length) return false
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false

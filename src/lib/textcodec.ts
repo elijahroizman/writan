@@ -10,7 +10,7 @@ export class TextFile {
   private readonly raw: string
   private readonly original: Uint8Array | null
   private readonly malformed: boolean
-  private readonly encoding: TextEncoding
+  readonly encoding: TextEncoding
   private readonly crlf: number[] = []
   private readonly lineEnding: string
   private changes: ChangeSet

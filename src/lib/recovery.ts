@@ -26,6 +26,7 @@
 // asks what to do about the newer version, as for any file that changed.
 
 import { whenReady } from './analytics/documents'
+import { digest } from './digest'
 import * as platform from './platform'
 import type { DocTab, RecoveredDoc } from '../state/workspace'
 import { autosaveHooks, collabHooks, diskDigest, getEditor, recoveryHooks, saveNear, useWorkspace } from '../state/workspace'
@@ -153,12 +154,6 @@ export async function withWal<T>(mode: IDBTransactionMode, use: (store: IDBObjec
 
 export function walRangeFor(docId: string): IDBKeyRange {
   return IDBKeyRange.bound([docId, 0], [docId, Number.MAX_SAFE_INTEGER])
-}
-
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const input = bytes.buffer instanceof ArrayBuffer ? (bytes as Uint8Array<ArrayBuffer>) : new Uint8Array(bytes)
-  const buf = await crypto.subtle.digest('SHA-256', input)
-  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('')
 }
 
 /** Store operations run one at a time, in the order they were asked for. */
@@ -580,11 +575,11 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
   ) {
     try {
       let diskBytes: Uint8Array | null = null
-      if (tab.bytes && (await sha256Hex(tab.bytes)) === base) {
+      if (tab.bytes && (await digest(tab.bytes)) === base) {
         diskBytes = tab.bytes
       } else {
         const read = await platform.readFile(tab.path)
-        if ((await sha256Hex(read)) === base) diskBytes = read
+        if ((await digest(read)) === base) diskBytes = read
       }
       const { tabs } = useWorkspace.getState()
       const now = tabs.find((t) => t.id === tabId)

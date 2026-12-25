@@ -9,7 +9,7 @@ use office_core::formats::xlsx::read_color;
 use office_core::model::{CellRef, Document, Range, Sheet, Value};
 use office_core::units::parse_bool;
 use office_core::xml::{ns, Element};
-use office_engine::display::{r, Item};
+use office_engine::display::{self, r, Item};
 
 use super::{filter, Grid};
 use crate::conditional::sheets;
@@ -415,18 +415,7 @@ pub(super) fn paint(
             let (w, h) = (right - x, grid.y(end.row + 1) - y);
             let drawn = group.draw(doc, sheet, revision, f, (w, h));
             if !drawn.is_empty() {
-                items.push(Item::Group {
-                    x: r(x),
-                    y: r(y),
-                    w: r(w),
-                    h: r(h),
-                    rot: 0.0,
-                    fh: false,
-                    fv: false,
-                    clip: true,
-                    id: None,
-                    items: drawn,
-                });
+                items.push(display::group(x, y, w, h, 0.0, true, drawn));
             }
         }
     }

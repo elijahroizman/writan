@@ -203,6 +203,5 @@ pub struct PdfInspection {
     pub has_digital_signature: bool,
     pub signature_fields: Vec<String>,
     pub has_forms: bool,
-    pub has_outlines: bool,
     pub annotation_count: usize,
 }

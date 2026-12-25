@@ -558,6 +558,24 @@ pub fn paint_line(ctx: &mut Ctx, p: &ParaBox, line: &crate::para::Line, x: f64, 
     paint_text_frames(ctx, line, x, baseline, out);
 }
 
+/// A group of `items` at (`x`, `y`), `w` by `h`, turned `rot` degrees and cut to its box if `clip`.
+pub fn group(x: f64, y: f64, w: f64, h: f64, rot: f64, clip: bool, items: Vec<Item>) -> Item {
+    Item::Group { x: r(x), y: r(y), w: r(w), h: r(h), rot, fh: false, fv: false, clip, id: None, items }
+}
+
+/// The text of each text item in `items`, in order, groups included.
+pub fn texts(items: &[Item]) -> Vec<String> {
+    let mut out = Vec::new();
+    for i in items {
+        match i {
+            Item::Text { text, .. } => out.push(text.clone()),
+            Item::Group { items, .. } => out.extend(texts(items)),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Paints a table's cells, fills and borders within `rows`.
 pub fn paint_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, rows: (f64, f64), sink: &mut Sink) {
     let tx = x + t.x;
@@ -597,18 +615,6 @@ pub fn paint_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, rows: (f64, f64)
             if cell.look.turn > 0 {
                 upright(ctx, &mut items);
             }
-            let group = |x: f64, y: f64, w: f64, h: f64, rot: f64, clip: bool, items: Vec<Item>| Item::Group {
-                x: r(x),
-                y: r(y),
-                w: r(w),
-                h: r(h),
-                rot,
-                fh: false,
-                fv: false,
-                clip,
-                id: None,
-                items,
-            };
             let rot = 90.0 * f64::from(cell.look.turn);
             // One that's cut has all its text on its first page.
             let cut = cell.room.is_some();

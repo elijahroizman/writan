@@ -900,7 +900,25 @@ impl WordView {
             return self.tracked_delete(sel, to_end);
         }
         let e = self.delete_exactly(sel);
+        let e = self.keep_section_end(e);
         self.keep_floating(e)
+    }
+
+    /// Joining a paragraph that ends a section to the one before it keeps the section break, at
+    /// the end of the joined paragraph.
+    fn keep_section_end(&mut self, mut e: Edit) -> Edit {
+        let ends = |b: Option<&Block>| match b {
+            Some(Block::Paragraph(p)) => section_end(p).cloned(),
+            _ => None,
+        };
+        let end =
+            e.splices.iter().find_map(|s| ends(s.removed.last()).filter(|_| s.inserted.len() == 1 && ends(s.inserted.last()).is_none()));
+        let (Some(end), Some(at)) = (end, e.selection.as_ref().map(|s| s.focus.path.clone())) else { return e };
+        let root = self.blocks_mut(self.story);
+        if let Some(s) = edit::change_para(root, &at, |p| set_section_end(p, Some(end))) {
+            edit::push(&mut e.splices, s);
+        }
+        e
     }
 
     /// Puts back where `e` leaves the caret the floating drawings it took out with their text.
@@ -1139,8 +1157,11 @@ impl WordView {
         let root = self.blocks_mut(self.story);
         // It stays in its list, and in its frame, which a drop cap is by itself in.
         let own = pos::para(root, &at.path).and_then(|p| p.origin.get()).and_then(|o| o.child(ns::W, "pPr"));
-        let kept = ["framePr", "numPr"].into_iter().filter_map(|k| own?.child(ns::W, k)).filter(|e| e.attr_ns(ns::W, "dropCap").is_none());
+        // Its section's end goes with it too, so that the new line comes before the section break.
+        let kept = ["framePr", "numPr", "sectPr"].into_iter().filter_map(|k| own?.child(ns::W, k));
+        let kept = kept.filter(|e| e.attr_ns(ns::W, "dropCap").is_none());
         let kept = kept.fold(Element::new(ns::W, "pPr"), |pr, e| pr.with_child(e.clone()));
+        let ends_section = kept.child(ns::W, "sectPr").is_some();
         let s = edit::split_para(root, &at, Some(&next_style));
         e.splices.extend(s.splices);
         e.selection = s.selection;
@@ -1151,8 +1172,12 @@ impl WordView {
                 e.splices.push(s);
             }
         }
+        if ends_section {
+            if let Some(s) = edit::change_para(root, &at.path, |p| set_section_end(p, None)) {
+                e.splices.push(s);
+            }
+        }
         self.mark_new(&mut e, &split_at);
-        // A paragraph that takes its section's end keeps it: the section break stays at the end.
         self.apply_edit(e, None);
     }
 
@@ -1928,23 +1953,28 @@ impl WordView {
                     .map(|(_, &span)| span)
                     .collect();
                 let live = |a: usize, b: usize| !deleted.iter().any(|&(da, db)| (da as usize) < b && a < db as usize);
-                let t = flat.text.as_bytes();
-                let mut i = 0;
-                while i + q.len() <= t.len() {
-                    let hit = if match_case { &t[i..i + q.len()] == q } else { t[i..i + q.len()].eq_ignore_ascii_case(q) };
-                    if hit && flat.text.is_char_boundary(i) && flat.text.is_char_boundary(i + q.len()) && live(i, i + q.len()) {
-                        let word_ok = !whole_word || {
-                            let before = flat.text[..i].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
-                            let after = flat.text[i + q.len()..].chars().next().is_none_or(|c| !c.is_alphanumeric());
-                            before && after
-                        };
-                        if word_ok {
-                            out.push((path.clone(), i as u32, (i + q.len()) as u32));
-                            i += q.len();
-                            continue;
+                let word = |a: usize, b: usize| {
+                    let before = flat.text[..a].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+                    let after = flat.text[b..].chars().next().is_none_or(|c| !c.is_alphanumeric());
+                    before && after
+                };
+                let mut done = 0;
+                let mut check = |a: usize, b: usize| {
+                    if a >= done && live(a, b) && (!whole_word || word(a, b)) {
+                        out.push((path.clone(), a as u32, b as u32));
+                        done = b;
+                    }
+                };
+                if match_case || query.is_ascii() && flat.text.is_ascii() {
+                    for (a, t) in flat.text.as_bytes().windows(q.len()).enumerate() {
+                        if if match_case { t == q } else { t.eq_ignore_ascii_case(q) } {
+                            check(a, a + q.len());
                         }
                     }
-                    i += 1;
+                } else {
+                    for (a, b) in text::find_ci(&flat.text, query) {
+                        check(a, b);
+                    }
                 }
             }
             at = pos::next_para(blocks, &path);
@@ -2453,6 +2483,18 @@ impl WordView {
     /// Inserts a picture (its bytes and media type), `width` by `height` pixels, shrunk to fit
     /// the text width.
     pub fn insert_image(&mut self, bytes: impl Into<std::sync::Arc<[u8]>>, content_type: &str, width: f64, height: f64) {
+        self.insert_picture(bytes, content_type, width, height, "Picture".into(), None);
+    }
+
+    fn insert_picture(
+        &mut self,
+        bytes: impl Into<std::sync::Arc<[u8]>>,
+        content_type: &str,
+        width: f64,
+        height: f64,
+        name: String,
+        description: Option<String>,
+    ) {
         let max_w = self.sections.first().map(|s| emu_px(s.section.text_width())).unwrap_or(600.0);
         let k = if width > max_w && width > 0.0 { max_w / width } else { 1.0 };
         let media = self.add_media(content_type, bytes);
@@ -2460,8 +2502,8 @@ impl WordView {
             media,
             width: Emu::from_pixels(width * k),
             height: Emu::from_pixels(height * k),
-            name: "Picture".into(),
-            description: None,
+            name,
+            description,
             origin: Origin::default(),
         };
         let sel = self.sel.clone();
@@ -2661,20 +2703,8 @@ impl WordView {
         height: f64,
         name: &str,
     ) {
-        let max_w = self.sections.first().map(|s| emu_px(s.section.text_width())).unwrap_or(600.0);
-        let k = if width > max_w && width > 0.0 { max_w / width } else { 1.0 };
-        let media = self.add_media(content_type, bytes);
-        let img = Image {
-            media,
-            width: Emu::from_pixels(width * k),
-            height: Emu::from_pixels(height * k),
-            name: if name.is_empty() { "Linked Chart".into() } else { name.into() },
-            description: Some(tag.into()),
-            origin: Origin::default(),
-        };
-        let sel = self.sel.clone();
-        let e = self.replace_sel(&sel, |root, at| edit::insert_inline(root, at, Inline::Image(img)));
-        self.apply_edit(e, None);
+        let name: String = if name.is_empty() { "Linked Chart".into() } else { name.into() };
+        self.insert_picture(bytes, content_type, width, height, name, Some(tag.into()));
     }
 
     /// Replaces the image bytes of every inline picture carrying `tag` in place, keeping its display size.
@@ -2842,7 +2872,7 @@ impl WordView {
 
     /// Changes every section's page setup through `f`.
     pub fn set_page_setup(&mut self, f: &dyn Fn(&mut crate::sections::Section)) {
-        let places = super::section_ends(&self.doc);
+        let places = crate::section_places(&self.doc);
         let sections = crate::sections(&self.doc);
         let mut steps = Vec::new();
         for (i, (mut s, place)) in sections.into_iter().zip(places).enumerate() {
@@ -3025,7 +3055,7 @@ impl WordView {
         pkg.put_xml(&part, &office_core::xml::XmlDoc::new(root), ty);
         let rid = pkg.relate(&main, rel_kind, &part).ok()?;
         // The section's w:sectPr references the new part as its default header or footer.
-        let places = super::section_ends(&self.doc);
+        let places = crate::section_places(&self.doc);
         let block = places.get(si).copied().flatten();
         let reference = Element::new(ns::W, if kind == StoryKind::Header { "headerReference" } else { "footerReference" })
             .with_attr(ns::W, "type", "default")
@@ -3426,6 +3456,21 @@ fn build_math_sdt(tag: &str, omml_xml: &str) -> Option<Element> {
     let sdt_pr = Element::new(ns::W, "sdtPr").with_child(tag_el);
     let sdt_content = Element::new(ns::W, "sdtContent").with_child(omml);
     Some(Element::new(ns::W, "sdt").with_child(sdt_pr).with_child(sdt_content))
+}
+
+/// The section break a paragraph ends with.
+fn section_end(p: &Paragraph) -> Option<&Element> {
+    p.origin.get()?.path(ns::W, &["pPr", "sectPr"])
+}
+
+fn set_section_end(p: &mut Paragraph, end: Option<Element>) {
+    let mut origin = p.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "p"));
+    let pr = origin.child_or_insert(ns::W, "pPr");
+    pr.remove_children(ns::W, "sectPr");
+    if let Some(end) = end {
+        pr.place(end, office_core::formats::docx::PPR);
+    }
+    p.origin = Origin::new(origin);
 }
 
 #[cfg(test)]

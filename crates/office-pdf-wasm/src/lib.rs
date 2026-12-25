@@ -90,7 +90,7 @@ pub fn inject_ocr_text_layer_wasm(
         let pdf_buf = pdf_bytes.to_vec();
         let font_buf = font_pack.to_vec();
         let fonts = unpack_blob_slices(&font_buf).map_err(|e| JsError::new(&e))?;
-        office_pdf::inject_ocr_text_layer_slices(&pdf_buf, &layers, &fonts, allow_signed.unwrap_or(false)).map_err(|e| JsError::new(&e))?
+        office_pdf::inject_ocr_text_layer(&pdf_buf, &layers, &fonts, allow_signed.unwrap_or(false)).map_err(|e| JsError::new(&e))?
     };
     Ok(byte_array(&out))
 }
