@@ -1126,6 +1126,9 @@ jobs:
     # Builds main and this pull request once, for the performance comparisons below. The builds
     # are plain web files, so the macOS job uses them too.
     name: Builds for the performance check
+    outputs:
+      chromium: ${{ steps.jobs.outputs.chromium }}
+      webkit: ${{ steps.jobs.outputs.webkit }}
     needs: [changes, engine-wasm-parts, perf-gate]
     if: ${{ !cancelled() && needs.perf-gate.outputs.draft == 'false' && needs.changes.result == 'success' && (needs.engine-wasm-parts.result == 'success' || needs.engine-wasm-parts.result == 'skipped') && needs.changes.outputs.frontend == 'true' }}
     runs-on: ubuntu-24.04
@@ -1267,6 +1270,17 @@ jobs:
           touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/lib/images/wasm/* src/math/wasm/*
           node scripts/engine.mjs
           npx vite build --outDir "$RUNNER_TEMP/perf-dists/this" --emptyOutDir
+      # Fewer when most scenarios run only code main has too (scripts/perf-size.mjs), so a pull
+      # request takes no more of the account's 40 runners than it needs.
+      - name: Choose how many jobs to measure in
+        id: jobs
+        run: |
+          set -euo pipefail
+          for browser in chromium webkit; do
+            jobs="$(node scripts/perf-compare.mjs --jobs $([ $browser = webkit ] && echo --webkit) "$RUNNER_TEMP/perf-dists/main" "$RUNNER_TEMP/perf-dists/this")"
+            echo "$browser: $jobs"
+            echo "$browser=$jobs" >> "$GITHUB_OUTPUT"
+          done
       # The two builds share most assets. Compress them together with a 128 MiB window
       # so zstd can match files across builds instead of deflating each file separately.
       - name: Pack both builds
@@ -1284,16 +1298,16 @@ jobs:
           retention-days: 7
 
   perf-compare:
-    # Runs the performance corpus on main's build and on this pull request's build across ten
-    # shards in parallel, failing when a change makes the app slower, jankier, or heavier
+    # Runs the performance corpus on main's build and on this pull request's build across up to
+    # ten shards in parallel, failing when a change makes the app slower, jankier, or heavier
     # (scripts/perf-compare.mjs).
-    name: Performance against main (${{ matrix.shard }}/10)
+    name: Performance against main (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: perf-builds
     if: ${{ !cancelled() && needs.perf-builds.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        shard: ${{ fromJSON(needs.perf-builds.outputs.chromium) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -1346,19 +1360,19 @@ jobs:
           PERF_BUDGET_OPEN_MS: "8000"
           PERF_BUDGET_PAINT_MS: "8000"
           PERF_BUDGET_KEY_MS: "30"
-        run: node scripts/perf-compare.mjs --shard=${{ matrix.shard }}/10 "$RUNNER_TEMP/perf-dists/main" "$RUNNER_TEMP/perf-dists/this"
+        run: node scripts/perf-compare.mjs --shard=${{ matrix.shard }}/${{ strategy.job-total }} "$RUNNER_TEMP/perf-dists/main" "$RUNNER_TEMP/perf-dists/this"
 
   perf-compare-webkit:
-    # The same comparison in WebKit, the engine of the Mac and Linux apps, split across 14
-    # shards. It runs on Linux: an account runs only 5 macOS jobs at a time, so on macOS the
+    # The same comparison in WebKit, the engine of the Mac and Linux apps, split across up to
+    # 14 shards. It runs on Linux: an account runs only 5 macOS jobs at a time, so on macOS the
     # shards of a few open pull requests queued behind each other for half an hour.
-    name: Performance against main (WebKit, ${{ matrix.shard }}/14)
+    name: Performance against main (WebKit, ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: perf-builds
     if: ${{ !cancelled() && needs.perf-builds.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+        shard: ${{ fromJSON(needs.perf-builds.outputs.webkit) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -1407,7 +1421,7 @@ jobs:
       - if: steps.pw-cache.outputs.cache-hit != 'true'
         run: npx playwright install webkit
       - name: Compare with main
-        run: node scripts/perf-compare.mjs --webkit --shard=${{ matrix.shard }}/14 "$RUNNER_TEMP/perf-dists/main" "$RUNNER_TEMP/perf-dists/this"
+        run: node scripts/perf-compare.mjs --webkit --shard=${{ matrix.shard }}/${{ strategy.job-total }} "$RUNNER_TEMP/perf-dists/main" "$RUNNER_TEMP/perf-dists/this"
 
   workers:
     name: Worker tests
@@ -1530,9 +1544,12 @@ jobs:
         if: github.event_name == 'pull_request' && needs.changes.outputs.frontend == 'true' && needs.perf-gate.outputs.draft != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          SHARDS: 24
+          CHROMIUM: ${{ needs.perf-builds.outputs.chromium }}
+          WEBKIT: ${{ needs.perf-builds.outputs.webkit }}
         run: |
           set -euo pipefail
+          # Fails here when the builds didn't get as far as choosing the jobs.
+          SHARDS="$(jq -en '($ENV.CHROMIUM | fromjson | length) + ($ENV.WEBKIT | fromjson | length)')"
           passed="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
             --jq '.jobs[] | select((.name | startswith("Performance against main (")) and .conclusion == "success") | .name' | sort -u | wc -l)"
           echo "$passed of $SHARDS performance shards passed"

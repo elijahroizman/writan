@@ -45,7 +45,7 @@ function digests(dir) {
   return new Map(files.map((f) => [f.path, { name: f.name, digest: f.digest }]))
 }
 
-/** A build's code: the files behind a URL path, and whether it has a file that is the same code. */
+/** A build's code: its files, the ones behind a URL path, and whether it has a file that is the same code. */
 export function codeOf(dir) {
   const files = digests(dir)
   const named = new Map()
@@ -54,6 +54,7 @@ export function codeOf(dir) {
     named.set(name, named.has(name) && named.get(name) !== digest ? 'unclear' : digest)
   }
   return {
+    files: [...files.values()],
     /** What the build answers a URL path with, or null when the path can't be read. */
     at(url) {
       let path
