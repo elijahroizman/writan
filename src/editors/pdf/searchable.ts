@@ -6,6 +6,7 @@
 import { useOcrPacks } from '../../lib/ocr/packs'
 import { pdfEngineClient } from '../../lib/pdf/client'
 import { loadFontsForOcrLayers } from '../../lib/pdf/fonts'
+import { PdfEngine } from './engine/client'
 import type { PageInfo } from './engine/protocol'
 import type { DocStore } from './engine/store'
 import { type OcrProgress, type PageOcrText, recognizePages, textLayer } from './ocr'
@@ -123,6 +124,25 @@ export async function searchableCopy(opts: SearchableOptions): Promise<Searchabl
     }
     const fonts = await loadFontsForOcrLayers(layers)
     const bytes = await pdfEngineClient.injectOcrTextLayer(file, JSON.stringify(layers), fonts, { signal, password, allowSigned: true })
+    if (info.encrypted) await checkReadable(bytes, password, file, layers[0].pageIndex)
     return { bytes, words, unread }
   }
+}
+
+/**
+ * Has PDFium open an encrypted copy and look for the text added to page `index` of `before`. With the
+ * wrong key, lopdf writes text that nothing can read, and doesn't notice.
+ */
+async function checkReadable(copy: Uint8Array, password: string, before: Uint8Array, index: number) {
+  const characters = async (bytes: Uint8Array) => {
+    const engine = await PdfEngine.create()
+    try {
+      const { pages } = await engine.call('open', [bytes.slice().buffer, password])
+      return (await engine.call('pageTextStats', [pages[index].key])).nonWhitespaceCount
+    } finally {
+      engine.destroy()
+    }
+  }
+  const [had, has] = await Promise.all([characters(before), characters(copy).catch(() => 0)])
+  if (has <= had) throw new Error('Writan can’t add text to this PDF because of how it’s protected.')
 }
