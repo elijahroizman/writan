@@ -21,6 +21,9 @@
 // Build both with VITE_TEST_HOOKS=1, then:
 //   node scripts/perf-compare.mjs [--webkit] [--all] [--shard=k/n] <main's dist> <this dist>
 //
+// With --jobs, it prints the numbers of the jobs CI should split the comparison into instead, as
+// JSON, for --shard (perf-size.mjs).
+//
 // It runs Chromium, or WebKit with --webkit, which is the engine of the Mac and Linux apps. PERF_BUDGET_*
 // limits apply to this build in Chromium only. WebKit and other systems than Linux compare
 // timings and bytes only.
@@ -31,6 +34,7 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { descendants, pageMemoryMb, withEnv } from '../tests/stress/perf/pss.mjs'
 import { sameCode } from './perf-same.mjs'
+import { cost, jobsFor, likelyChanged } from './perf-size.mjs'
 import { compare, settled } from './perf-verdict.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -256,7 +260,13 @@ const ALL_SCENARIOS = [
   { name: 'multi-tab switch and close memory', type: 'tab-lifecycle', seconds: [18, 34], metrics: [ms('openAllMs', 35), ms('switchMedianMs', 15, 1.35), ms('closeAllMs', 25), ...mt, ...mem] },
 ]
 
-const seconds = (s) => s.seconds[webkit ? 1 : 0]
+if (!listShardsArg && dirs.length !== 2) throw new Error('Usage: node scripts/perf-compare.mjs [--webkit] [--shard=k/n] <main dist> <this dist>')
+for (const d of dirs) if (!existsSync(`${d}/index.html`)) throw new Error(`Missing build: ${d}/index.html`)
+
+/** The most jobs CI splits the comparison into, when every scenario may have changed. */
+const MOST_JOBS = webkit ? 14 : 10
+const changed = dirs.length === 2 && !compareAll ? likelyChanged(...dirs) : () => true
+const seconds = (s) => cost(s.seconds[webkit ? 1 : 0], changed(s.type))
 
 /** Packs scenarios into `total` shards of about the same length: longest first, each into the shortest shard so far. */
 function partitionScenarios(scenarios, total) {
@@ -276,13 +286,16 @@ if (listShardsArg) {
   const parts = partitionScenarios(ALL_SCENARIOS, n)
   for (const [i, items] of parts.entries()) {
     const w = items.reduce((a, s) => a + seconds(s), 0)
-    console.log(`Shard ${i + 1}/${n} (${items.length} scenarios, ${w} s): ${items.map((s) => s.name).join(', ')}`)
+    console.log(`Shard ${i + 1}/${n} (${items.length} scenarios, ${Math.round(w)} s): ${items.map((s) => s.name).join(', ')}`)
   }
   process.exit(0)
 }
 
-if (dirs.length !== 2) throw new Error('Usage: node scripts/perf-compare.mjs [--webkit] [--shard=k/n] <main dist> <this dist>')
-for (const d of dirs) if (!existsSync(`${d}/index.html`)) throw new Error(`Missing build: ${d}/index.html`)
+if (args.includes('--jobs')) {
+  const jobs = jobsFor(ALL_SCENARIOS.reduce((sum, s) => sum + seconds(s), 0), MOST_JOBS)
+  console.log(JSON.stringify(Array.from({ length: jobs }, (_, i) => i + 1)))
+  process.exit(0)
+}
 
 const SCENARIOS = shard ? partitionScenarios(ALL_SCENARIOS, shard.total)[shard.index - 1] : ALL_SCENARIOS
 if (!SCENARIOS.length) throw new Error(`Shard ${shard.index}/${shard.total} has no scenarios`)
