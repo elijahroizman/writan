@@ -1,5 +1,5 @@
 // Find in a spreadsheet: every letter's count and selection, Enter right after typing, replacing one
-// and all, and changes by hand and from someone else between letters.
+// and all, changes to the workbook between letters, and closing and opening it again.
 import { launch, start, check, done } from './harness.mjs'
 
 const { browser, page, logs } = await launch()
@@ -65,8 +65,32 @@ try {
   await input.pressSequentially('2')
   await is('a cell typed between letters is found', '1 of 7 at 0:0,0')
   await run({ cmd: 'undo' })
+  await input.fill('1')
+  await run({ cmd: 'input', sheet: 1, row: 4, col: 2, text: '' })
+  await input.pressSequentially('2')
+  await is('a cell emptied between letters isn’t', '1 of 5 at 0:0,0')
+  await run({ cmd: 'undo' })
   await input.pressSequentially(' ')
-  await is('and not once it’s undone', '1 of 1 at 1:4,2')
+  await is('and is found again once that’s undone', '1 of 1 at 1:4,2')
+
+  // Closed, it keeps the query but not the matches.
+  await input.fill('12')
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('Escape')
+  await bar.waitFor({ state: 'detached' })
+  const left = await run({ cmd: 'replaceAll', text: 'x' })
+  check('closing Find lets its matches go', left === 0, `${left} replaced`)
+  await run({ cmd: 'input', sheet: 0, row: 5, col: 0, text: '312' })
+  await run({ cmd: 'select', sheet: 0, anchor: [9, 9], focus: [9, 9] })
+  await openFind('replace')
+  await input.waitFor()
+  await is('opened again, it counts what’s there now and stays where you are', '2 of 7 at 0:9,9')
+  check('with the same query', (await input.inputValue()) === '12')
+  await page.keyboard.press('Enter')
+  await is('and Enter goes on to the next', '3 of 7 at 0:0,2')
+  await run({ cmd: 'input', sheet: 0, row: 5, col: 0, text: '' })
+  await input.fill('')
+  check('clearing the box lets them go too', (await run({ cmd: 'replaceAll', text: 'x' })) === 0)
 
   const by = bar.getByRole('textbox', { name: 'Replace with', exact: true })
   await input.fill('12')

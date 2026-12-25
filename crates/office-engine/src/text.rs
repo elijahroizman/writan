@@ -358,11 +358,13 @@ pub fn contains_ci(text: &str, query: &str) -> bool {
 #[derive(Clone, Debug, Default)]
 pub struct Needle {
     folded: String,
+    ascii: bool,
 }
 
 impl Needle {
     pub fn new(query: &str) -> Needle {
-        Needle { folded: query.chars().flat_map(fold_char).collect() }
+        let folded: String = query.chars().flat_map(fold_char).collect();
+        Needle { ascii: folded.is_ascii(), folded }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -372,16 +374,18 @@ impl Needle {
     /// Whether `text` has it, on whole characters of `text`. An empty one is in nothing.
     pub fn is_in(&self, text: &str) -> bool {
         let Some((&first, more)) = self.folded.as_bytes().split_first() else { return false };
-        // An ASCII letter is one byte, whatever its case, and no part of another character. Other
-        // characters can fold to one too (`\u{212A}`, the Kelvin sign), so those are looked at after.
-        let upper = first.to_ascii_uppercase();
-        let bytes = text.as_bytes();
-        let last = (bytes.len() + 1).saturating_sub(self.folded.len());
-        let found = bytes[..last]
-            .iter()
-            .enumerate()
-            .any(|(i, b)| (*b == first || *b == upper) && bytes[i + 1..].iter().zip(more).all(|(t, q)| t.to_ascii_lowercase() == *q));
-        (found && self.folded.is_ascii()) || (!text.is_ascii() && text.char_indices().any(|(i, _)| self.starts(&text[i..])))
+        if self.ascii {
+            // An ASCII letter is one byte, whatever its case, and no part of another character. Other
+            // characters can fold to one too (`\u{212A}`, the Kelvin sign), so those are looked at after.
+            let upper = first.to_ascii_uppercase();
+            let bytes = text.as_bytes();
+            let last = (bytes.len() + 1).saturating_sub(self.folded.len());
+            let is_at = |i: usize| bytes[i + 1..].iter().zip(more).all(|(t, q)| t.to_ascii_lowercase() == *q);
+            if bytes[..last].iter().enumerate().any(|(i, b)| (*b == first || *b == upper) && is_at(i)) {
+                return true;
+            }
+        }
+        !text.is_ascii() && text.char_indices().any(|(i, _)| self.starts(&text[i..]))
     }
 
     /// Whether whole characters at the start of `text` fold to it.

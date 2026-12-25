@@ -187,8 +187,9 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const restoreSheetFocus = useRef<number | null>(null)
   const [findOpen, setFindOpen] = useState<false | 'find' | 'replace'>(false)
   // Three numbers for each match (`engine.find`), as one letter can match most of a big workbook.
-  const [matches, setMatches] = useState<Uint32Array>(NO_MATCHES)
-  const matchCount = matches.length / 3
+  // Not state, which React can hold on to after it changes.
+  const matches = useRef<Uint32Array>(NO_MATCHES)
+  const [matchCount, setMatchCount] = useState(0)
   const [matchIndex, setMatchIndex] = useState(0)
   const zoomRef = useRef(zoom)
   zoomRef.current = zoom
@@ -561,13 +562,34 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const runFind = (q: string, from = 0) => {
     query.current = q
     if (q.trim()) flushDraft()
-    const found = q.trim() ? engine.find(q) : NO_MATCHES
-    setMatches(found)
-    const i = Math.min(from, Math.max(0, found.length / 3 - 1))
-    setMatchIndex(i)
-    if (found.length) goToMatch(found, i)
+    const i = findMatches(q, from)
+    if (matches.current.length) goToMatch(i)
   }
-  const goToMatch = (found: Uint32Array, i: number) => goTo({ sheet: found[i * 3], row: found[i * 3 + 1], col: found[i * 3 + 2] })
+  /** Lists the cells showing `q`, here and in the engine, and makes the one at `from` or the last
+   * current. Without a query, both lists are emptied. */
+  const findMatches = (q: string, from: number) => {
+    matches.current = engine.find(q.trim() ? q : '')
+    const count = matches.current.length / 3
+    const i = Math.min(from, Math.max(0, count - 1))
+    setMatchCount(count)
+    setMatchIndex(i)
+    return i
+  }
+  const goToMatch = (i: number) => {
+    const [sheet, row, col] = matches.current.subarray(i * 3)
+    goTo({ sheet, row, col })
+  }
+  // The matches go when Find closes. Its box keeps the query, so they're looked for again when it
+  // opens, before it shows, in the workbook as it is by then.
+  const finding = !!findOpen
+  useLayoutEffect(() => {
+    if (finding) findMatches(query.current, matchIndex)
+    else {
+      matches.current = engine.find('')
+      setMatchCount(0)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [finding, engine])
   const goTo = (m: { sheet: number; row: number; col: number }) => run({ cmd: 'select', sheet: m.sheet, anchor: [m.row, m.col], focus: [m.row, m.col] })
   // What a crash left half typed is open again as it was, for the person to enter or drop.
   useEffect(() => {
@@ -582,7 +604,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     if (!matchCount) return
     const i = (matchIndex + d + matchCount) % matchCount
     setMatchIndex(i)
-    goToMatch(matches, i)
+    goToMatch(i)
   }
 
   useEffect(
