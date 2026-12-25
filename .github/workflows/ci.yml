@@ -750,17 +750,17 @@ jobs:
       - run: python3 scripts/check-windows-hooks.py
 
   frontend:
-    # The browser tests in six shards at once, and those of shared documents in a job of their own,
+    # The browser tests in four shards at once, and those of shared documents in a job of their own,
     # the only one that needs the relay (and the only one a change to just the relay runs). The
     # document engine comes from cache (or from the
     # single `engine-wasm` job on a miss), and licenses come from cache when inputs are unchanged.
-    name: Frontend build and browser tests (${{ matrix.shard == 'sharing' && 'sharing' || format('{0}/6', matrix.shard) }})
+    name: Frontend build and browser tests (${{ matrix.shard == 'sharing' && 'sharing' || format('{0}/4', matrix.shard) }})
     needs: [changes, engine-wasm]
     if: ${{ always() && needs.changes.result == 'success' && (needs.engine-wasm.result == 'success' || needs.engine-wasm.result == 'skipped') && (github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true' || needs.changes.outputs.relay == 'true') }}
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON((github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true') && '[1, 2, 3, 4, 5, 6, "sharing"]' || '["sharing"]') }}
+        shard: ${{ fromJSON((github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true') && '[1, 2, 3, 4, "sharing"]' || '["sharing"]') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -922,13 +922,13 @@ jobs:
         with:
           path: src-tauri/target/debug/collab-relay
           key: ${{ steps.relay.outputs.cache-primary-key }}
-      - run: npm run test:browser -- ${{ matrix.shard == 'sharing' && '--sharing' || format('--shard={0}/6', matrix.shard) }}
+      - run: npm run test:browser -- ${{ matrix.shard == 'sharing' && '--sharing' || format('--shard={0}/4', matrix.shard) }}
         env:
           BROWSER_TEST_JOBS: "4"
       # Pull requests run the corpus against main in `perf-compare`. Main and manual runs check the
       # same hard budgets here.
       - name: Performance corpus
-        if: matrix.shard == 5 && github.event_name != 'pull_request'
+        if: matrix.shard == 4 && github.event_name != 'pull_request'
         run: npm run perf
         env:
           PERF_BUDGET_STARTUP_BYTES: "600000"
