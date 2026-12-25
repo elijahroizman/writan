@@ -66,27 +66,23 @@ function treeRows(root: string, reads: ReadonlyMap<string, Read>, expanded: read
 function useTree(root: string, showAll: boolean) {
   const rev = useFolder((s) => s.rev)
   const expanded = useFolder((s) => s.expanded)
-  const [reads, setReads] = useState<ReadonlyMap<string, Read>>(() => new Map())
+  const [reads, setReads] = useState(() => new Map<string, Read>())
   const { rows, folders } = useMemo(() => treeRows(root, reads, expanded, showAll), [root, reads, expanded, showAll])
   const asked = useRef<ReadonlyMap<string, Promise<Entries>>>(new Map())
   useEffect(() => {
     const before = asked.current
     const wanted = new Map(folders.map((path) => [path, entriesOf(path, rev, showAll)]))
     asked.current = wanted
+    // What was in folders closed since goes. No row shows it, so there's nothing to draw again.
+    for (const path of reads.keys()) if (!wanted.has(path)) reads.delete(path)
     for (const [path, asking] of wanted) {
       if (before.get(path) === asking) continue
       void asking.then((entries) => {
         if (asked.current.get(path) !== asking) return
-        setReads((was) => {
-          const had = was.get(path)
-          if (had && had.entries === entries && !had.away) return was
-          // What was in folders closed since goes.
-          const kept = [...was].filter(([path]) => asked.current.has(path))
-          return new Map(kept).set(path, { entries: entries ?? had?.entries ?? null, away: !entries })
-        })
+        setReads((was) => new Map(was).set(path, { entries: entries ?? was.get(path)?.entries ?? null, away: !entries }))
       })
     }
-  }, [folders, rev, showAll])
+  }, [folders, reads, rev, showAll])
   return rows
 }
 
@@ -170,9 +166,9 @@ export function Explorer() {
           </Suspense>
         )}
         {filter.trim() ? (
-          <Matches root={root} query={filter.trim()} rev={rev} activePath={activePath} openPaths={openPaths} onMenu={setMenu} />
+          <Matches key={root} root={root} query={filter.trim()} rev={rev} activePath={activePath} openPaths={openPaths} onMenu={setMenu} />
         ) : (
-          <Tree root={root} showAll={showAll} activePath={activePath} openPaths={openPaths} onMenu={setMenu} />
+          <Tree key={root} root={root} showAll={showAll} activePath={activePath} openPaths={openPaths} onMenu={setMenu} />
         )}
       </div>
       <Resizer side="explorer" />

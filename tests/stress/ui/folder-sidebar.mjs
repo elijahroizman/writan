@@ -12,19 +12,19 @@ const init = () => {
     '/work/Archive': many('/work/Archive', 40, 'Old'),
     '/work/Reports': [folder('/work/Reports', '2026'), ...many('/work/Reports', 3, 'Report')],
     '/work/Reports/2026': many('/work/Reports/2026', 300, 'Week'),
+    // Team 100 and Team 400 can't be read.
+    '/teams': Array.from({ length: 400 }, (_, i) => folder('/teams', `Team ${String(i + 1).padStart(3, '0')}`)),
   })
   const real = window.__TAURI_INTERNALS__.invoke
-  window.__reads = []
   window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
     if (cmd === 'list_dir') {
-      window.__reads.push(args.path)
       if (window.__slow) await new Promise((r) => setTimeout(r, window.__slow))
       if (!disk[args.path]) throw 'Permission denied'
       return structuredClone(disk[args.path])
     }
     if (cmd === 'walk_dir') return Object.values(disk).flat().filter((e) => e.name.endsWith('.md')).map((e) => e.path)
     if (cmd === 'read_file' && args.path.startsWith('/work/')) return new TextEncoder().encode(`# ${args.path}\n`).buffer
-    if (cmd === 'path_info' && args.path.startsWith('/work')) return { exists: true, isDir: !!disk[args.path], size: 1, modifiedMs: 1 }
+    if (cmd === 'path_info' && /^\/(work|teams)/.test(args.path)) return { exists: true, isDir: !!disk[args.path], size: 1, modifiedMs: 1 }
     return real(cmd, args, opts)
   }
 }
@@ -48,6 +48,7 @@ const inView = () =>
 /** The view is full of rows that touch or have a pixel between them. */
 const full = (rows, height) => rows[0].top <= 2 && rows.at(-1).top + rows.at(-1).height >= height - 1 && rows.every((r, i) => !i || r.top - rows[i - 1].top - rows[i - 1].height <= 1.1)
 const place = (name) => row(name).evaluate((el) => ['level', 'posinset', 'setsize', 'expanded'].map((a) => el.getAttribute(`aria-${a}`)).join())
+const openFolder = (path) => page.evaluate((path) => { window.__fake.picked = path; window.__fake.emit('menu', 'open-folder') }, path)
 const focused = () => page.evaluate(() => document.activeElement?.querySelector('.explorer-name')?.textContent ?? document.activeElement?.tagName)
 
 try {
@@ -104,7 +105,7 @@ try {
   await page.waitForFunction(() => document.querySelector('.explorer-tree [aria-level="1"]').getAttribute('aria-setsize') === '1508')
   await frames()
   check('a refresh leaves what’s in view where it is', JSON.stringify(await inView()) === JSON.stringify(before), `${before[0].name} at ${before[0].top}, then ${(await inView())[0].name} at ${(await inView())[0].top}`)
-  await page.evaluate(() => { window.__slow = 0; window.__reads.length = 0 })
+  await page.evaluate(() => { window.__slow = 0 })
   await page.getByRole('button', { name: 'Folder options' }).click()
   await page.getByRole('menuitem', { name: 'Collapse all folders' }).click()
   await page.waitForFunction(() => !document.querySelector('.explorer-tree [aria-expanded="true"]'))
@@ -147,6 +148,79 @@ try {
   await page.keyboard.press('Escape')
   await row('Note 0001.md').waitFor()
   check('Escape goes back to the folder', (await tree.evaluate((el) => el.scrollTop)) === 0)
+
+  // A folder that was open in the list, opened on its own, starts at its top.
+  await row('Reports').click()
+  await row('2026').click()
+  await row('Week 0001.md').waitFor()
+  await scrollTo(20000)
+  await openFolder('/work/Reports/2026')
+  await page.waitForFunction(() => document.querySelector('.explorer-head .title').textContent === '2026')
+  await page.waitForFunction(() => document.querySelector('.explorer-tree [aria-setsize="300"]'))
+  await frames()
+  check('another folder starts at its top', (await inView())[0].name === 'Week 0001.md', (await inView())[0].name)
+
+  // Tab stops at the rows around a folder that can't be read, not at its note, wherever the list is scrolled.
+  await openFolder('/teams')
+  await row('Team 001').waitFor()
+  await scrollTo(99 * 31)
+  await row('Team 100').click()
+  await tree.getByText('Couldn’t open this folder.').waitFor()
+  await scrollTo('end')
+  await row('Team 400').click()
+  await page.waitForFunction(() => document.querySelector('.explorer-tree').lastElementChild.matches('.explorer-empty'))
+  const from = async (name, key, away) => {
+    await scrollTo(99 * 31)
+    if (name) await row(name).focus()
+    await scrollTo(away)
+    await page.keyboard.press(key)
+    await frames()
+    return focused()
+  }
+  const past = [await from('Team 100', 'Tab', 8000), await from('Team 101', 'Shift+Tab', 8000)]
+  check('Tab steps past the note of a folder that can’t be read', past.join() === 'Team 101,Team 100', past.join())
+  await scrollTo('end')
+  await row('Team 400').focus()
+  await page.keyboard.press('Tab')
+  const outside = await focused()
+  const back = await from(null, 'Shift+Tab', 0)
+  check('and goes back in at the last row when a note is under it', back === 'Team 400' && !/^Team/.test(outside), `${outside}, then ${back}`)
+
+  // While its server is away, the trouble shows above the list, whose rows stay where they are.
+  const tall = () => tree.evaluate((el) => el.scrollHeight)
+  const allRows = await tall()
+  await tree.evaluate((el) => el.insertAdjacentHTML('beforebegin', '<div class="server-trouble"></div>'))
+  await scrollTo(0)
+  check('a server that goes away leaves the list as tall as it was', (await tall()) === allRows, `${allRows}, then ${await tall()}`)
+  await page.evaluate(() => document.querySelector('.server-trouble').remove())
+
+  // A theme can zoom the page.
+  for (const zoom of ['1.5', '0.75']) {
+    await page.evaluate((zoom) => (document.documentElement.style.zoom = zoom), zoom)
+    await scrollTo(0)
+    const firsts = []
+    for (let i = 1; i <= 40; i++) {
+      await scrollTo(i * 31)
+      firsts.push((await inView())[0].name)
+    }
+    check(`scrolling at ${zoom} zoom never jumps back`, firsts.every((n, i) => !i || n >= firsts[i - 1]) && firsts.at(-1) === 'Team 041' && (await tall()) === allRows, `${firsts.at(-1)}, ${allRows} then ${await tall()} tall`)
+  }
+  await page.evaluate(() => (document.documentElement.style.zoom = ''))
+
+  // Focus mode hides the sidebar, which comes back as it was, scrolled past a folder that can't be read.
+  await openFolder('/work')
+  await row('Locked').click()
+  await tree.getByText('Couldn’t open this folder.').waitFor()
+  await scrollTo(20000)
+  const shown = JSON.stringify(await inView())
+  for (let i = 0; i < 3; i++) {
+    await page.evaluate(() => (document.querySelector('.app').dataset.focus = 'true'))
+    await frames()
+    await page.evaluate(() => delete document.querySelector('.app').dataset.focus)
+    await frames()
+  }
+  check('focus mode leaves what’s in view where it is', JSON.stringify(await inView()) === shown, `${JSON.parse(shown)[0].name} at ${JSON.parse(shown)[0].top}, then ${(await inView())[0].name} at ${(await inView())[0].top}`)
+  check('without a warning from the browser', !logs.some((l) => l.includes('ResizeObserver')))
 
   // Bigger text, as a theme can set, and a taller window.
   await page.addStyleTag({ content: '.explorer-row { min-height: 44px }' })
