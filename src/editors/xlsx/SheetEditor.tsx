@@ -100,6 +100,7 @@ const NUMBER_FORMATS = [
   { value: '@', label: 'Text' },
 ]
 const FONTS = ['Calibri', 'Arial', 'Helvetica', 'Times New Roman', 'Courier New', 'Georgia', 'Verdana', 'Aptos']
+const NO_MATCHES = new Uint32Array(0)
 const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2]
 const CHART_KINDS: { kind: ChartKind; label: string; icon: React.ReactNode }[] = [
   { kind: 'column', label: 'Column', icon: <ChartColumn size={15} /> },
@@ -185,7 +186,9 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const [renamingSheet, setRenamingSheet] = useState<number | null>(null)
   const restoreSheetFocus = useRef<number | null>(null)
   const [findOpen, setFindOpen] = useState<false | 'find' | 'replace'>(false)
-  const [matches, setMatches] = useState<{ sheet: number; row: number; col: number }[]>([])
+  // Three numbers for each match (`engine.find`), as one letter can match most of a big workbook.
+  const [matches, setMatches] = useState<Uint32Array>(NO_MATCHES)
+  const matchCount = matches.length / 3
   const [matchIndex, setMatchIndex] = useState(0)
   const zoomRef = useRef(zoom)
   zoomRef.current = zoom
@@ -557,12 +560,14 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const query = useRef('')
   const runFind = (q: string, from = 0) => {
     query.current = q
-    const found = q.trim() ? run<{ sheet: number; row: number; col: number }[]>({ cmd: 'find', query: q }) : []
+    if (q.trim()) flushDraft()
+    const found = q.trim() ? engine.find(q) : NO_MATCHES
     setMatches(found)
-    const i = Math.min(from, Math.max(0, found.length - 1))
+    const i = Math.min(from, Math.max(0, found.length / 3 - 1))
     setMatchIndex(i)
-    if (found[i]) goTo(found[i])
+    if (found.length) goToMatch(found, i)
   }
+  const goToMatch = (found: Uint32Array, i: number) => goTo({ sheet: found[i * 3], row: found[i * 3 + 1], col: found[i * 3 + 2] })
   const goTo = (m: { sheet: number; row: number; col: number }) => run({ cmd: 'select', sheet: m.sheet, anchor: [m.row, m.col], focus: [m.row, m.col] })
   // What a crash left half typed is open again as it was, for the person to enter or drop.
   useEffect(() => {
@@ -574,10 +579,10 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine])
   const stepFind = (d: number) => {
-    if (!matches.length) return
-    const i = (matchIndex + d + matches.length) % matches.length
+    if (!matchCount) return
+    const i = (matchIndex + d + matchCount) % matchCount
     setMatchIndex(i)
-    goTo(matches[i])
+    goToMatch(matches, i)
   }
 
   useEffect(
@@ -984,7 +989,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           run({ cmd: 'replaceAll', text: by })
           runFind(query.current)
         }}
-        count={matches.length}
+        count={matchCount}
         current={matchIndex}
         placeholder="Find in cells"
       />

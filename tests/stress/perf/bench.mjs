@@ -3494,6 +3494,49 @@ try {
     const mainThread = summarizeMainThread({ open: openMT, ...phases })
     console.log(JSON.stringify({ type, file, warm, appMs, readyMs, firstPaintMs, ...rest, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'xlsx-find') {
+    // Typing in Find in a big sheet. The first letter looks through every cell and matches many of
+    // them, and the others narrow that down, so they're timed apart.
+    const file = target ?? `${root}generated/large-export.csv`
+    await open(page, file)
+    await page.waitForSelector('.sg-cells > *', { timeout: 60000 })
+    await page.evaluate(() => {
+      const ws = window.__workspace
+      ws.getEditor(ws.useWorkspace.getState().activeId).find()
+    })
+    const bar = page.locator('.view[data-active="true"] .find-bar')
+    await bar.locator('input').waitFor()
+    await resetProbe(page)
+    const stats = await bar.evaluate(async (bar) => {
+      const input = bar.querySelector('input')
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+      const frame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)))
+      const type = async (text) => {
+        const start = performance.now()
+        set.call(input, text)
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        await null
+        bar.getBoundingClientRect()
+        const ms = performance.now() - start
+        await frame()
+        return ms
+      }
+      const first = [], later = []
+      let counts
+      for (let round = 0; round < 7; round++) {
+        await type('')
+        counts = []
+        for (let i = 1; i <= 4; i++) {
+          ;(i === 1 ? first : later).push(await type('1234'.slice(0, i)))
+          counts.push(Number(bar.querySelector('.count').textContent.split(' of ')[1]))
+        }
+      }
+      return { first, later, counts, selected: window.__sheets.cell.display }
+    })
+    const mainThread = summarizeMainThread({ find: await finishProbe(page) })
+    const { first, later, counts, selected } = stats
+    if (counts.some((n, i) => !(n > 0) || n > counts[i - 1]) || !selected.includes('1234')) throw Error(`Find went wrong: ${counts}, on ${selected}`)
+    console.log(JSON.stringify({ type, file, firstLetterMs: middle(first), laterLetterMs: middle(later), counts, mainThread, errors: logs, failures }, null, 2))
   } else if (type === 'xlsx-sparse-cf-styles') {
     const file = target ?? `${root}generated/sparse-cf-styles.xlsx`
     if (warm) await page.waitForTimeout(3000)
