@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use office_core::model::Value;
@@ -70,6 +71,63 @@ pub enum DateOrder {
 
 pub type Bounds<'a> = (Option<&'a str>, u32, u32, u32, u32);
 
+/// Which cells a [`Tally`] takes, and what it works out from them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TallyKind {
+    /// The numbers, up to the first error, which is the answer.
+    Numbers,
+    /// The numbers, and how far they spread.
+    Spread,
+    /// How many cells are filled in, errors too.
+    Cells,
+}
+
+/// What values come to, taken one at a time in reading order: enough for SUM, AVERAGE, MIN, MAX,
+/// STDEV, VAR and the COUNT functions.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Tally {
+    /// How many are numbers.
+    pub count: u64,
+    pub sum: f64,
+    /// 0 when there are no numbers.
+    pub min: f64,
+    pub max: f64,
+    /// For [`TallyKind::Spread`]: the mean, and the sum of the squared distances from it.
+    mean: f64,
+    m2: f64,
+    /// How many cells aren't empty, and how many of those hold an empty text.
+    filled: u64,
+    empty_texts: u64,
+}
+
+impl Tally {
+    fn number(&mut self, kind: TallyKind, n: f64) {
+        self.count += 1;
+        if kind == TallyKind::Cells {
+            return;
+        }
+        self.sum += n;
+        (self.min, self.max) = if self.count == 1 { (n, n) } else { (self.min.min(n), self.max.max(n)) };
+        if kind == TallyKind::Spread {
+            // Welford's recurrence avoids subtracting two large squared sums.
+            let delta = n - self.mean;
+            self.mean += delta / self.count as f64;
+            self.m2 += delta * (n - self.mean);
+        }
+    }
+
+    pub(crate) fn cell(&mut self, kind: TallyKind, v: &V) -> Result<(), &'static str> {
+        match v {
+            V::Err(e) if kind != TallyKind::Cells => return Err(e),
+            V::Num(n) => self.number(kind, *n),
+            V::Text(t) if t.is_empty() => self.empty_texts += 1,
+            _ => {}
+        }
+        self.filled += u64::from(!matches!(v, V::Empty));
+        Ok(())
+    }
+}
+
 /// What formulas can reach.
 pub trait Book {
     /// A cell's value, working its formula out first if it has one. `sheet` is `None` for the
@@ -124,6 +182,20 @@ pub trait Book {
     /// The values of `[r0..=r1, c0..=c1]` at once, when the book can give them faster than cell
     /// by cell (a range inside one array formula's result); `None` to read them one by one.
     fn block(&mut self, _sheet: Option<&str>, _r0: u32, _r1: u32, _c0: u32, _c1: u32) -> Option<Vec<Vec<V>>> {
+        None
+    }
+    /// What a range's cells come to, when the book remembers it from other formulas: the same as
+    /// reading each in turn.
+    fn tally(&mut self, _range: Bounds<'_>, _kind: TallyKind) -> Option<Result<Tally, &'static str>> {
+        None
+    }
+    /// A range's numbers in [`f64::total_cmp`] order, or its first error, when the book remembers them.
+    fn sorted_numbers(&mut self, _range: Bounds<'_>) -> Option<Result<Rc<[f64]>, &'static str>> {
+        None
+    }
+    /// Where MATCH finds an approximate match for `key` along a range's first column, or its
+    /// first row (`across`), in values that go up or down, when the book has them indexed.
+    fn approximate(&mut self, _range: Bounds<'_>, _across: bool, _key: &V, _up: bool) -> Option<Option<usize>> {
         None
     }
     /// Indexed exact-match lookup over `(r0..=r1, c0..=c1)`, returning row offset (vertical) or col offset (horizontal).
@@ -227,6 +299,15 @@ impl Book for Context<'_> {
         visit: &mut dyn FnMut(u32, u32, V) -> Result<(), &'static str>,
     ) -> Option<Result<u64, &'static str>> {
         self.book.visit_range(sheet, r0, r1, c0, c1, visit)
+    }
+    fn tally(&mut self, range: Bounds<'_>, kind: TallyKind) -> Option<Result<Tally, &'static str>> {
+        self.book.tally(range, kind)
+    }
+    fn sorted_numbers(&mut self, range: Bounds<'_>) -> Option<Result<Rc<[f64]>, &'static str>> {
+        self.book.sorted_numbers(range)
+    }
+    fn approximate(&mut self, range: Bounds<'_>, across: bool, key: &V, up: bool) -> Option<Option<usize>> {
+        self.book.approximate(range, across, key, up)
     }
     fn exact_lookup(
         &mut self,
@@ -1111,20 +1192,18 @@ fn flatten(args: &[Expr], book: &mut Context<'_>) -> Result<Vec<(V, bool)>, &'st
 
 fn stream_range_values(
     book: &mut Context<'_>,
-    r: &Reference,
+    (sheet, r0, r1, c0, c1): Bounds<'_>,
     mut f: impl FnMut(u32, u32, V) -> Result<(), &'static str>,
-) -> Result<u64, &'static str> {
-    let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;
-    let total = (r1 - r0 + 1) as u64 * (c1 - c0 + 1) as u64;
+) -> Result<(), &'static str> {
     if let Some(res) = book.visit_range(sheet, r0, r1, c0, c1, &mut f) {
-        return res.map(|_| total);
+        return res.map(|_| ());
     }
     for row in r0..=r1 {
         for col in c0..=c1 {
             f(row, col, book.cell(sheet, row, col))?;
         }
     }
-    Ok(total)
+    Ok(())
 }
 
 /// Streams numbers from arguments without allocating 2D range grids for sparse cell references.
@@ -1132,7 +1211,8 @@ fn visit_numbers(args: &[Expr], book: &mut Context<'_>, mut f: impl FnMut(f64) -
     for a in args {
         if let Some(r) = single_ref(a, book).as_deref() {
             if r.end.is_some() {
-                stream_range_values(book, r, |_, _, v| match v {
+                let bounds = ref_bounds(r, book)?;
+                stream_range_values(book, bounds, |_, _, v| match v {
                     V::Err(e) => Err(e),
                     V::Num(n) => f(n),
                     _ => Ok(()),
@@ -1173,6 +1253,53 @@ fn numbers(args: &[Expr], book: &mut Context<'_>) -> Result<Vec<f64>, &'static s
         Ok(())
     })?;
     Ok(out)
+}
+
+/// What a range's cells come to: remembered by the book, or read now.
+fn tally_range(r: &Reference, kind: TallyKind, book: &mut Context<'_>) -> Result<Tally, &'static str> {
+    let bounds = ref_bounds(r, book)?;
+    if let Some(tally) = book.tally(bounds, kind) {
+        return tally;
+    }
+    let mut tally = Tally::default();
+    stream_range_values(book, bounds, |_, _, v| tally.cell(kind, &v))?;
+    Ok(tally)
+}
+
+/// What the numbers of the arguments come to, as [`visit_numbers`] takes them. Only the first
+/// argument can be a remembered range: the additions after it carry on from its total.
+fn tally_numbers(args: &[Expr], kind: TallyKind, book: &mut Context<'_>) -> Result<Tally, &'static str> {
+    let first = args.first().and_then(|a| single_ref(a, book)).filter(|r| r.end.is_some());
+    let (mut tally, rest) = match first {
+        Some(r) => (tally_range(&r, kind, book)?, &args[1..]),
+        None => (Tally::default(), args),
+    };
+    visit_numbers(rest, book, |n| {
+        tally.number(kind, n);
+        Ok(())
+    })?;
+    Ok(tally)
+}
+
+/// The numbers of one range, sorted, if the book remembers them.
+fn remembered_numbers(arg: &Expr, book: &mut Context<'_>) -> Option<Result<Rc<[f64]>, &'static str>> {
+    let r = single_ref(arg, book).filter(|r| r.end.is_some())?;
+    match ref_bounds(&r, book) {
+        Ok(bounds) => book.sorted_numbers(bounds),
+        Err(e) => Some(Err(e)),
+    }
+}
+
+/// [`numbers`], sorted.
+fn sorted_numbers(args: &[Expr], book: &mut Context<'_>) -> Result<Rc<[f64]>, &'static str> {
+    if let [range] = args {
+        if let Some(sorted) = remembered_numbers(range, book) {
+            return sorted;
+        }
+    }
+    let mut ns = numbers(args, book)?;
+    ns.sort_by(f64::total_cmp);
+    Ok(ns.into())
 }
 
 /// Rows of values from an argument that should be a range (or a single value, as a 1×1).
@@ -1837,54 +1964,49 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                 Err(e) => return Err(e),
             }
         }
-        "MEDIAN" | "MODE" | "MODE.SNGL" | "STDEV" | "STDEV.S" | "STDEV.P" | "VAR" | "VAR.S" | "VAR.P" => {
+        "MEDIAN" => {
             need(1, 255)?;
-            let mut ns = numbers(args, book)?;
+            let ns = sorted_numbers(args, book)?;
             let n = ns.len();
-            if matches!(name, "MEDIAN" | "MODE" | "MODE.SNGL") {
-                ns.sort_by(f64::total_cmp);
+            if n == 0 {
+                return Err("#NUM!");
             }
-            if name == "MEDIAN" {
-                if n == 0 {
-                    return Err("#NUM!");
+            V::Num(ns[n / 2] / 2.0 + ns[(n - 1) / 2] / 2.0)
+        }
+        "MODE" | "MODE.SNGL" => {
+            need(1, 255)?;
+            let ns = sorted_numbers(args, book)?;
+            let n = ns.len();
+            let mut best = (0, 0.0);
+            let mut start = 0;
+            while start < n {
+                let mut end = start + 1;
+                while end < n && ns[end] == ns[start] {
+                    end += 1;
                 }
-                V::Num(ns[n / 2] / 2.0 + ns[(n - 1) / 2] / 2.0)
-            } else if name == "MODE" || name == "MODE.SNGL" {
-                let mut best = (0, 0.0);
-                let mut start = 0;
-                while start < n {
-                    let mut end = start + 1;
-                    while end < n && ns[end] == ns[start] {
-                        end += 1;
-                    }
-                    if end - start > best.0 {
-                        best = (end - start, ns[start]);
-                    }
-                    start = end;
+                if end - start > best.0 {
+                    best = (end - start, ns[start]);
                 }
-                if best.0 < 2 {
-                    return Err("#N/A");
-                }
-                V::Num(best.1)
-            } else {
-                let population = name.ends_with(".P");
-                if n < if population { 1 } else { 2 } {
-                    return Err("#DIV/0!");
-                }
-                // Welford's recurrence avoids subtracting two large squared sums.
-                let (mut mean, mut m2) = (0.0, 0.0);
-                for (i, x) in ns.iter().enumerate() {
-                    let delta = x - mean;
-                    mean += delta / (i + 1) as f64;
-                    m2 += delta * (x - mean);
-                }
-                let variance = m2 / (n - usize::from(!population)) as f64;
-                if !variance.is_finite() {
-                    return Err("#NUM!");
-                }
-                let variance = variance.max(0.0);
-                V::Num(if name.starts_with("STDEV") { variance.sqrt() } else { variance })
+                start = end;
             }
+            if best.0 < 2 {
+                return Err("#N/A");
+            }
+            V::Num(best.1)
+        }
+        "STDEV" | "STDEV.S" | "STDEV.P" | "VAR" | "VAR.S" | "VAR.P" => {
+            need(1, 255)?;
+            let Tally { count, m2, .. } = tally_numbers(args, TallyKind::Spread, book)?;
+            let population = name.ends_with(".P");
+            if count < if population { 1 } else { 2 } {
+                return Err("#DIV/0!");
+            }
+            let variance = m2 / (count - u64::from(!population)) as f64;
+            if !variance.is_finite() {
+                return Err("#NUM!");
+            }
+            let variance = variance.max(0.0);
+            V::Num(if name.starts_with("STDEV") { variance.sqrt() } else { variance })
         }
         "AVERAGEA" => {
             need(1, 255)?;
@@ -1905,19 +2027,28 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             need(2, if name.starts_with("RANK") { 3 } else { 2 })?;
             if name.starts_with("RANK") {
                 let n = n_arg(0, book)?;
-                let ns = numbers(&args[1..2], book)?;
-                if !ns.contains(&n) {
+                // How many are smaller, equal and larger.
+                let (smaller, equal, larger) = if let Some(ns) = remembered_numbers(&args[1], book) {
+                    let ns = ns?;
+                    let smaller = ns.partition_point(|&x| x < n);
+                    let equal = ns[smaller..].partition_point(|&x| x == n);
+                    (smaller, equal, ns.len() - smaller - equal)
+                } else {
+                    let ns = numbers(&args[1..2], book)?;
+                    let count = |f: fn(&f64, &f64) -> bool| ns.iter().filter(|x| f(x, &n)).count();
+                    (count(f64::lt), count(f64::eq), count(f64::gt))
+                };
+                if equal == 0 {
                     return Err("#N/A");
                 }
                 let ascending = args.len() > 2 && n_arg(2, book)? != 0.0;
-                V::Num(1.0 + ns.iter().filter(|&&x| if ascending { x < n } else { x > n }).count() as f64)
+                V::Num(1.0 + if ascending { smaller } else { larger } as f64)
             } else {
-                let mut ns = numbers(&args[..1], book)?;
+                let ns = sorted_numbers(&args[..1], book)?;
                 let k = n_arg(1, book)?.ceil();
                 if k < 1.0 || k > ns.len() as f64 {
                     return Err("#NUM!");
                 }
-                ns.sort_by(f64::total_cmp);
                 V::Num(ns[if name == "SMALL" { k as usize - 1 } else { ns.len() - k as usize }])
             }
         }
@@ -2253,14 +2384,7 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             }
         }
         // ---- maths ----
-        "SUM" => {
-            let mut total = 0.0;
-            visit_numbers(args, book, |n| {
-                total += n;
-                Ok(())
-            })?;
-            V::Num(total)
-        }
+        "SUM" => V::Num(tally_numbers(args, TallyKind::Numbers, book)?.sum),
         "PRODUCT" => {
             let mut total = 1.0;
             visit_numbers(args, book, |n| {
@@ -2270,51 +2394,20 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             V::Num(total)
         }
         "AVERAGE" => {
-            let mut sum = 0.0;
-            let mut count = 0usize;
-            visit_numbers(args, book, |n| {
-                sum += n;
-                count += 1;
-                Ok(())
-            })?;
+            let Tally { sum, count, .. } = tally_numbers(args, TallyKind::Numbers, book)?;
             if count == 0 {
                 return Err("#DIV/0!");
             }
             V::Num(sum / count as f64)
         }
-        "MIN" => {
-            let mut best: Option<f64> = None;
-            visit_numbers(args, book, |n| {
-                best = Some(match best {
-                    Some(b) => b.min(n),
-                    None => n,
-                });
-                Ok(())
-            })?;
-            V::Num(best.unwrap_or(0.0))
-        }
-        "MAX" => {
-            let mut best: Option<f64> = None;
-            visit_numbers(args, book, |n| {
-                best = Some(match best {
-                    Some(b) => b.max(n),
-                    None => n,
-                });
-                Ok(())
-            })?;
-            V::Num(best.unwrap_or(0.0))
-        }
+        "MIN" => V::Num(tally_numbers(args, TallyKind::Numbers, book)?.min),
+        "MAX" => V::Num(tally_numbers(args, TallyKind::Numbers, book)?.max),
         "COUNT" => {
             let mut count = 0u64;
             for a in args {
                 if let Some(r) = single_ref(a, book).as_deref() {
                     if r.end.is_some() {
-                        stream_range_values(book, r, |_, _, v| {
-                            if matches!(v, V::Num(_)) {
-                                count += 1;
-                            }
-                            Ok(())
-                        })?;
+                        count += tally_range(r, TallyKind::Cells, book)?.count;
                         continue;
                     }
                 }
@@ -2341,12 +2434,7 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             for a in args {
                 if let Some(r) = single_ref(a, book).as_deref() {
                     if r.end.is_some() {
-                        stream_range_values(book, r, |_, _, v| {
-                            if !matches!(v, V::Empty) {
-                                count += 1;
-                            }
-                            Ok(())
-                        })?;
+                        count += tally_range(r, TallyKind::Cells, book)?.filled;
                         continue;
                     }
                 }
@@ -2367,15 +2455,15 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                         external(r, book)?;
                         let (sheet, r0, r1, c0, c1) = full_bounds(r);
                         let total = (r1 - r0 + 1) as u64 * (c1 - c0 + 1) as u64;
-                        let mut non_blank = 0u64;
-                        if let Some(res) = book.visit_range(sheet, r0, r1, c0, c1, &mut |_, _, v| {
-                            if !(matches!(v, V::Empty) || matches!(v, V::Text(t) if t.is_empty())) {
-                                non_blank += 1;
-                            }
-                            Ok(())
-                        }) {
-                            res?;
-                            count += total - non_blank;
+                        let remembered = book.tally((sheet, r0, r1, c0, c1), TallyKind::Cells);
+                        let tally = remembered.or_else(|| {
+                            let mut tally = Tally::default();
+                            let read = book.visit_range(sheet, r0, r1, c0, c1, &mut |_, _, v| tally.cell(TallyKind::Cells, &v))?;
+                            Some(read.map(|_| tally))
+                        });
+                        if let Some(tally) = tally {
+                            let Tally { filled, empty_texts, .. } = tally?;
+                            count += total - (filled - empty_texts);
                             continue;
                         }
                     }
@@ -2771,12 +2859,7 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                             });
                         }
                     }
-                    let keys: Vec<V> = if horizontal {
-                        (c0..=c1).map(|c| book.cell(sheet, r0, c)).collect()
-                    } else {
-                        (r0..=r1).map(|row| book.cell(sheet, row, c0)).collect()
-                    };
-                    let pos = lookup(&key, &keys, if approximate { 1 } else { 0 })? as u32;
+                    let pos = lookup_along((sheet, r0, r1, c0, c1), horizontal, &key, i32::from(approximate), book)? as u32;
                     return Ok(if horizontal {
                         book.cell(sheet, r0 + index as u32 - 1, c0 + pos)
                     } else {
@@ -2816,12 +2899,7 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                             return Ok(V::Num((offset + 1) as f64));
                         }
                     }
-                    let list: Vec<V> = if horizontal {
-                        (c0..=c1).map(|c| book.cell(sheet, r0, c)).collect()
-                    } else {
-                        (r0..=r1).map(|row| book.cell(sheet, row, c0)).collect()
-                    };
-                    return Ok(V::Num((lookup(&key, &list, kind)? + 1) as f64));
+                    return Ok(V::Num((lookup_along((sheet, r0, r1, c0, c1), horizontal, &key, kind, book)? + 1) as f64));
                 }
             }
             let g = grid(r_expr, book)?;
@@ -3587,14 +3665,36 @@ fn lookup(key: &V, list: &[V], kind: i32) -> Result<usize, &'static str> {
         if matches!(v, V::Empty) || std::mem::discriminant(v) != std::mem::discriminant(key) {
             continue;
         }
-        let Ok(o) = compare(v, key) else { continue };
-        if o.is_eq() || (kind > 0 && o.is_lt()) || (kind < 0 && o.is_gt()) {
-            best = Some(i);
-        } else {
+        if compare(v, key).is_err() {
+            continue;
+        }
+        if passes(v, key, kind > 0) {
             break;
         }
+        best = Some(i);
     }
     best.ok_or("#N/A")
+}
+
+/// Whether an approximate match for `key` stops before `v`, in values that go up or down.
+pub(crate) fn passes(v: &V, key: &V, up: bool) -> bool {
+    compare(v, key).is_ok_and(|o| if up { o.is_gt() } else { o.is_lt() })
+}
+
+/// [`lookup`] along a range's first column, or its first row (`across`).
+fn lookup_along(range: Bounds<'_>, across: bool, key: &V, kind: i32, book: &mut Context<'_>) -> Result<usize, &'static str> {
+    if kind != 0 {
+        if let Some(found) = book.approximate(range, across, key, kind > 0) {
+            return found.ok_or("#N/A");
+        }
+    }
+    let (sheet, r0, r1, c0, c1) = range;
+    let list: Vec<V> = if across {
+        (c0..=c1).map(|c| book.cell(sheet, r0, c)).collect()
+    } else {
+        (r0..=r1).map(|row| book.cell(sheet, row, c0)).collect()
+    };
+    lookup(key, &list, kind)
 }
 
 /// A [`Book`] over plain values, for evaluating formulas without a workbook (and for tests).
