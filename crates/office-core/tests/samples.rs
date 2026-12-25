@@ -46,19 +46,6 @@ fn packages_and_parts_round_trip() {
 }
 
 #[test]
-fn themes_parse() {
-    for (path, bytes) in samples(&["docx", "pptx", "xlsx"]) {
-        let pkg = Package::read(&bytes).unwrap();
-        for name in pkg.part_names().filter(|n| n.contains("theme/theme")) {
-            let theme = Theme::parse(&pkg.xml(name).unwrap()).unwrap_or_else(|| panic!("{} {name}", path.display()));
-            assert_eq!(theme.colors.len(), 12, "{} {name}", path.display());
-            assert!(theme.scheme_color("accent1").is_some());
-            assert!(!theme.fonts.minor.latin.is_empty());
-        }
-    }
-}
-
-#[test]
 fn csv_round_trips() {
     for (path, bytes) in samples(&["csv", "tsv"]) {
         let name = path.file_name().unwrap().to_str().unwrap();

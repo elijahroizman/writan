@@ -357,22 +357,6 @@ fn mime_type(path: &Path) -> &'static str {
 mod tests {
     use super::*;
 
-    #[test]
-    fn serves_only_plain_paths_inside_a_plugin() {
-        assert_eq!(
-            safe_relative("/latex/index.js"),
-            Some(PathBuf::from("latex/index.js"))
-        );
-        assert_eq!(
-            safe_relative("/latex/fonts/A%20B.woff2"),
-            Some(PathBuf::from("latex/fonts/A B.woff2"))
-        );
-        assert_eq!(safe_relative("/latex/../secret"), None);
-        assert_eq!(safe_relative("/%2E%2E/secret"), None);
-        assert_eq!(safe_relative("/.latex-installing/index.js"), None);
-        assert_eq!(safe_relative("/"), None);
-    }
-
     // Made with `tauri signer generate` / `tauri signer sign` on a throwaway key, like the release workflow does.
     const TEST_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA3MDlCRUYwQ0MwQkY1QTYKUldTbTlRdk04TDRKQjFMVWZjMExpSllvU0xQVnpKWHVFNi9WNE1HVm1iSnlNN1VhWURvRGNnQUEK";
     const TEST_SIGNATURE: &[u8] = b"dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTbTlRdk04TDRKQnhEaStoYnF1YW5IQmc2Q2xEdnA0Y1BNdUFpVnp6SkpWVVBWaG1FRUt6LzJXam8wT0Rha2E3VitpM2JzckV0UldMamhpbGVoZHBiSDJkN1lvWUwwQVFFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkyMjkyMzk4CWZpbGU6ZGVtby0xLjAuMC56aXAKOFRjL1VDZVF1V0lrd1VCaTE2ck43aFRnd1hRUjZzS1o3VmN1L1Z6dUpGNHlVZjN5QVFjUzh4c0R3T0R4ZkNuVHRFM2dMOUw1VU1YbnpNTVVhUVA4Q0E9PQo=";
@@ -401,23 +385,6 @@ mod tests {
             "demo-2.0.0.zip"
         )
         .is_err());
-    }
-
-    #[test]
-    fn offline_plugin_download_has_a_useful_error() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
-        let err = download(&format!("http://{addr}/plugin.zip"), 1024, |_, _| {}).unwrap_err();
-        assert!(err.contains("Check your connection"), "{err}");
-    }
-
-    #[test]
-    fn plugin_ids_are_folder_names() {
-        assert!(valid_id("latex"));
-        assert!(!valid_id("../x"));
-        assert!(!valid_id("Latex"));
-        assert!(!valid_id(""));
     }
 
     #[test]

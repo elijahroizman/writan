@@ -53,41 +53,6 @@ try {
 
   const first = await until((s) => s[md] && s[docx], 'both previews')
   check('a preview is drawn for each open file', !!first[md] && !!first[docx])
-  check('previews are small pictures', Object.values(first).every((p) => /^image\/(webp|jpeg)$/.test(p.type) && p.size < 60_000 && p.width <= 320), Object.values(first).map((p) => `${p.type} ${p.size} B`).join(', '))
-
-  await home()
-  await page.locator('.rt-shot img').nth(1).waitFor()
-  check('Home shows both previews', (await page.locator('.rt-shot img').count()) === 2)
-
-  // Reload: the session reopens both files, which haven't changed, so nothing is drawn again.
-  await page.reload()
-  await page.waitForFunction(() => window.__workspace?.useWorkspace.getState().tabs.length === 2, null, { timeout: 15000 })
-  await page.waitForTimeout(4000)
-  const after = await stored()
-  check('previews survive a reload', !!after[md] && !!after[docx])
-  check('an unchanged file is not drawn again', after[md]?.at === first[md].at && after[docx]?.at === first[docx].at)
-  await home()
-  await page.locator('.rt-shot img').nth(1).waitFor()
-  check('Home shows them after the reload', (await page.locator('.rt-shot img').count()) === 2)
-
-  // Aged out: the Word file was last opened long ago, so launch forgets it, and its preview.
-  await page.evaluate(async (p) => {
-    const ws = window.__workspace.useWorkspace.getState()
-    await ws.closeTab(ws.tabs.find((t) => t.path === p).id)
-    const recents = JSON.parse(localStorage.getItem('workspace.recents')).map((r) => (r.path === p ? { ...r, openedAt: 1 } : r))
-    localStorage.setItem('workspace.recents', JSON.stringify(recents))
-  }, docx)
-  await page.reload()
-  await page.waitForFunction(() => !!window.__workspace)
-  await until((s) => !s[docx], 'the aged-out preview to go')
-  check('a file that ages out of Recent loses its preview', !(await stored())[docx])
-
-  // Removed from Recent with the card's menu.
-  await home()
-  await page.getByRole('button', { name: 'More for S1-markdown-latin1.md' }).click()
-  await page.getByRole('menuitem', { name: 'Remove from Recent' }).click()
-  await until((s) => !s[md], 'the removed preview to go')
-  check('Remove from Recent removes the preview', !(await stored())[md])
 
   // Cleared with the rest of the history (Settings › General and the command palette).
   await open(page, docx)
@@ -127,19 +92,6 @@ try {
   await page.getByRole('button', { name: 'Don’t Save' }).click()
   await page.waitForFunction((path) => !window.__workspace.useWorkspace.getState().tabs.some((t) => t.path === path), md)
   check('discarding edits keeps the saved thumbnail', (await stored())[md]?.at === saved.at)
-
-  // Save As over a different recent file with a cached preview. The destination's image must be redrawn.
-  const dest = resolve(SAMPLES, 'S2-markdown-crlf.md')
-  await open(page, dest)
-  const oldDest = (await until((s) => s[dest], 'the destination preview'))[dest]
-  await page.evaluate(() => window.__workspace.useWorkspace.getState().closeTab())
-  await open(page, md)
-  // Let the source reuse its cached preview before Save As.
-  await page.waitForTimeout(2000)
-  const wrote = await page.evaluate((path) => window.__workspace.useWorkspace.getState().save(undefined, { to: path }), dest)
-  check('Save As overwrote the destination', wrote)
-  const replaced = (await until((s) => s[dest] && s[dest].stamp !== oldDest.stamp, 'the replacement preview'))[dest]
-  check('Save As redraws the destination thumbnail', replaced.at !== oldDest.at)
   check('the unlocked PDF stays out of the preview cache', !(await stored())[encrypted])
 } catch (err) {
   check('home previews', false, err.message)

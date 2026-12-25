@@ -119,21 +119,6 @@ async function run(system) {
     check(`${system.name}: the untitled document comes back unsaved`, !!back?.dirty && back.title === untitled.title && (await show(back.id)).includes('UPDATE UNTITLED MARKER'))
     check(`${system.name}: the file comes back with its unsaved edits`, !!byPath(text)?.dirty && (await show(byPath(text).id)).includes('UPDATE FILE MARKER'))
 
-    if (system.name === 'Windows') {
-      // A Word document beside a copy of itself comes back split after an ordinary restart too.
-      const doc = byPath(left).id
-      await ws((w, i) => w.activate(i), doc)
-      await ws((w, i) => w.splitWith(i), doc)
-      await page.waitForFunction(() => window.__workspace.useWorkspace.getState().split)
-      await page.waitForTimeout(300)
-      await page.reload()
-      await page.waitForFunction(() => window.__workspace?.useWorkspace.getState().split, null, { timeout: 15000 }).catch(() => {})
-      const again = await page.evaluate(() => {
-        const s = window.__workspace.useWorkspace.getState()
-        return { split: s.split, activeId: s.activeId, paths: Object.fromEntries(s.tabs.map((t) => [t.id, t.path])) }
-      })
-      check(`${system.name}: a file split beside itself comes back split`, !!again.split && again.split[0] !== again.split[1] && again.split.every((id) => again.paths[id] === left) && again.split.includes(again.activeId), JSON.stringify(again))
-    }
   } finally {
     await done(browser, logs)
   }

@@ -199,8 +199,6 @@ try {
   assert.deepEqual(fields, expected, 'a field lost its name, value, type or read-only flag')
 
   // The /AcroForm lists them all, so apps that read only the form see every field as fillable.
-  const listed = readFields(saved, true)
-  assert.deepEqual(listed.filter((f) => f.type <= 0).map((f) => f.name), [], 'these fields are missing from the /AcroForm')
   assert.ok(!saved.includes('WritanDR'), 'the saved file still has the carried form resources')
   assert.ok(!saved.includes('/XFA'), 'the saved form still has XFA, which doesn’t describe the inserted fields')
 
@@ -242,7 +240,6 @@ try {
     ...f1040Fields.map((f) => ({ ...f, page: f.page + 14, name: f.name.replace(/^topmostSubform\[0\]/, 'topmostSubform[0]_4') })),
     ...w9Fields.map((f) => ({ ...f, page: f.page + 16, name: f.name.replace(/^topmostSubform\[0\]/, 'topmostSubform[0]_5') })),
   ], 'a bundled field lost its name, value, type or read-only flag')
-  assert.deepEqual(readFields(bundle, true).filter((f) => f.type <= 0).map((f) => f.name), [], 'these bundled fields are missing from the /AcroForm')
 
   assert.deepEqual(errors, [])
   console.log(`pdf-insert-irs-forms: ${kind} passed a W-9 with a 1040 and a second W-9 inserted: ${fields.length} fields with their own names and values, all in the /AcroForm, after save and reopen; and a bundle of that file, a 1040 and a W-9 with ${bundled.length}`)

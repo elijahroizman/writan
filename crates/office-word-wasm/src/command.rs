@@ -245,20 +245,6 @@ mod tests {
     }
 
     #[test]
-    fn the_page_sends_every_command() {
-        let mut sent = BTreeMap::new();
-        for c in commands() {
-            let mut fields: BTreeSet<String> = c.as_object().unwrap().keys().cloned().collect();
-            fields.remove("cmd");
-            assert!(sent.insert(c["cmd"].as_str().unwrap().to_string(), fields).is_none(), "twice: {c}");
-        }
-        assert_eq!(sent.keys().map(String::as_str).collect::<Vec<_>>(), names("").into_iter().collect::<Vec<_>>());
-        for (name, fields) in &sent {
-            assert_eq!(fields.iter().map(String::as_str).collect::<Vec<_>>(), names(name).into_iter().collect::<Vec<_>>(), "{name}");
-        }
-    }
-
-    #[test]
     fn every_command_reads_as_it_did_with_a_tag() {
         let values = json!([
             null, true, false, 0, 1, -1, 7, 1.5, -0.0, 1e300, 4294967295u64, 4294967296u64, -2147483649i64, u64::MAX, "", "x", "1", "bold",

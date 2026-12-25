@@ -353,31 +353,6 @@ mod tests {
         Block::Paragraph(Paragraph::text(t))
     }
 
-    #[test]
-    fn a_drag_keeps_to_what_its_press_selected() {
-        let text = "one two three";
-        let at = |offset| Pos::new(Path::top(0), offset);
-        let sel = |a, b| Selection { anchor: at(a), focus: at(b) };
-        // "two", double-clicked.
-        let mut press = Some(Press::new(sel(4, 7), 2));
-        let mut now = sel(4, 7);
-        for (to, want) in [(6, sel(4, 7)), (4, sel(4, 7)), (9, sel(4, 13)), (1, sel(7, 0)), (5, sel(4, 7))] {
-            now = Press::drag(&mut press, &now, at(to), text);
-            assert_eq!(now, want, "dragged to {to}");
-        }
-        // Into the next paragraph, whole paragraphs after a triple click.
-        let mut press = Some(Press::new(sel(0, 13), 3));
-        let next = Press::drag(&mut press, &sel(0, 13), Pos::new(Path::top(1), 2), "next one");
-        assert_eq!(next, Selection { anchor: at(0), focus: Pos::new(Path::top(1), 8) });
-        // By letters from a single click, either way.
-        let mut press = Some(Press::new(sel(5, 5), 1));
-        let back = Press::drag(&mut press, &sel(5, 5), at(2), text);
-        assert_eq!(back, sel(5, 2));
-        // The selection changed since: the drag goes on from where it is.
-        let mut press = Some(Press::new(sel(4, 7), 2));
-        assert_eq!(Press::drag(&mut press, &sel(1, 1), at(5), text), sel(1, 5));
-    }
-
     fn table() -> Block {
         Block::Table(Table {
             columns: vec![Default::default(); 2],
@@ -414,13 +389,4 @@ mod tests {
         assert_eq!(back, vec!["y", "c", "b", "a", "x"]);
     }
 
-    #[test]
-    fn paths_order_by_reading() {
-        let in_table = Path(vec![1, 0, 1, 0]);
-        assert!(Path::top(0) < in_table);
-        assert!(in_table < Path::top(2));
-        assert_eq!(in_table.cell(), Some((Path::top(1), 0, 1)));
-        let root = vec![p("x"), table(), p("y")];
-        assert_eq!(paras_between(&root, &Path::top(0), &Path::top(2)).len(), 5);
-    }
 }

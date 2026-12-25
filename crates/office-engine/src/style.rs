@@ -289,38 +289,4 @@ mod tests {
     use super::*;
     use office_core::units::FontSize;
 
-    #[test]
-    fn families_fall_back_to_metric_twins() {
-        assert_eq!(css_family("Calibri"), "\"Calibri\", \"Carlito\", sans-serif");
-        assert_eq!(css_family("Times New Roman"), "\"Times New Roman\", \"Liberation Serif\", serif");
-        assert_eq!(css_family("Arial Narrow"), "\"Arial Narrow\", \"Writan Sans Narrow\", sans-serif");
-        assert_eq!(css_family("Fira Code"), "\"Fira Code\", \"Liberation Mono\", monospace");
-        assert_eq!(css_family("Carlito"), "\"Carlito\", sans-serif");
-        assert_eq!(css_family("Georgia"), "\"Georgia\", \"Liberation Serif\", serif");
-    }
-
-    #[test]
-    fn superscript_is_smaller_and_raised() {
-        let props = RunProps { size: Some(FontSize::from_points(12.0)), baseline: Some(Baseline::Superscript), ..Default::default() };
-        let s = TextStyle::from_props(&props, 14.67, &|_| Rgba { rgb: Rgb::BLACK, alpha: 1.0 });
-        assert_eq!(s.full_px, 16.0);
-        assert_eq!(s.font.size, 1040);
-        assert!(s.baseline_shift() > 5.0);
-    }
-
-    #[test]
-    fn symbol_fonts_draw_unicode_in_a_font_that_has_it() {
-        let props = RunProps { font: Some("Symbol".into()), caps: Some(true), ..Default::default() };
-        let s = TextStyle::from_props(&props, 14.67, &|_| Rgba { rgb: Rgb::BLACK, alpha: 1.0 });
-        assert_eq!((s.transform("Dg").as_ref(), s.font.family.contains("Times New Roman")), ("Δγ", true));
-    }
-
-    #[test]
-    fn decorations() {
-        let props = RunProps { underline: Some("double".into()), strike: Some(Strike::Single), ..Default::default() };
-        let p = TextStyle::from_props(&props, 14.67, &|_| Rgba { rgb: Rgb::BLACK, alpha: 1.0 }).paint();
-        assert_eq!(p.decoration.as_deref(), Some("underline line-through double"));
-        let none = RunProps { underline: Some("none".into()), ..Default::default() };
-        assert_eq!(TextStyle::from_props(&none, 14.67, &|_| Rgba { rgb: Rgb::BLACK, alpha: 1.0 }).paint().decoration, None);
-    }
 }

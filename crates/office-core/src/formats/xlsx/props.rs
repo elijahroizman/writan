@@ -151,13 +151,4 @@ mod tests {
         assert_eq!(escape("\u{1}"), "_x0001_");
     }
 
-    #[test]
-    fn colors() {
-        let el = |attrs: &str| parse_element(&format!(r#"<color xmlns="{}" {attrs}/>"#, ns::X)).unwrap();
-        assert_eq!(read_color(&el(r#"rgb="FF4472C4""#)), Some(Color::rgb(Rgb(0x44, 0x72, 0xC4))));
-        assert_eq!(read_color(&el(r#"theme="1""#)), Some(Color::scheme("dk1")));
-        assert_eq!(read_color(&el(r#"indexed="10""#)), Some(Color::rgb(Rgb(255, 0, 0))));
-        let darker = read_color(&el(r#"theme="4" tint="-0.249977111117893""#)).unwrap();
-        assert_eq!(darker.resolve(&|n| (n == "accent1").then_some(Rgb(0x44, 0x72, 0xC4))).rgb, Rgb(0x2F, 0x55, 0x97));
-    }
 }

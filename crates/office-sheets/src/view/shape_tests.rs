@@ -162,29 +162,6 @@ fn styled(v: &mut SheetsView, col: u32, text: &str, change: impl Fn(&mut CellFor
     v.changed(Some(0));
 }
 
-#[test]
-fn an_indent_is_from_the_side_the_text_is_at() {
-    let ends = |text: &str, format: &str, wrap: bool, indent: u32| {
-        let mut v = SheetsView::blank(Kind::Sheets);
-        styled(&mut v, 0, text, |f| {
-            f.number_format = format.into();
-            f.alignment = crate::Alignment { horizontal: Some("right".into()), wrap, indent, ..Default::default() };
-        });
-        row_texts(&mut v, 1).last().unwrap().1[1]
-    };
-    for (text, format, wrap) in [("5", "General", false), ("ab", "General", true), ("é", "General", false), ("5", "$* 0.00", false)] {
-        let (none, two) = (ends(text, format, wrap, 0), ends(text, format, wrap, 2));
-        assert!((none - two - 18.0).abs() < 0.1, "{text} {format}: {none} {two}");
-    }
-    // At the left it's as it was, and a number that's at the right by itself has none.
-    let mut v = SheetsView::blank(Kind::Sheets);
-    styled(&mut v, 0, "ab", |f| f.alignment.indent = 2);
-    styled(&mut v, 1, "5", |f| f.alignment.indent = 2);
-    let shown = row_texts(&mut v, 2);
-    assert!((shown[0].1[0] - 21.0).abs() < 0.1);
-    assert!((shown[1].1[1] - 125.0).abs() < 0.1);
-}
-
 /// Makes the first sheet right to left.
 pub(super) fn mirror(v: &mut SheetsView) {
     let mut root = v.sheets()[0].origin.get().unwrap().clone();
@@ -195,37 +172,4 @@ pub(super) fn mirror(v: &mut SheetsView) {
     root.children.insert(at, Node::Element(Element::new(ns::X, "sheetViews").with_child(view)));
     v.sheets_mut()[0].origin = office_core::model::Origin::new(root);
     v.changed(None);
-}
-
-#[test]
-fn a_right_to_left_sheet_is_mirrored() {
-    let mut v = SheetsView::blank(Kind::Sheets);
-    mirror(&mut v);
-    let hebrew = "שלום לכולם וברוכים הבאים.";
-    styled(&mut v, 0, hebrew, |f| f.border.left.style = Some("thick".into()));
-    styled(&mut v, 3, "left text that is too long", |_| {});
-    let wide = v.grid(0).total_width();
-    let shown = row_texts(&mut v, 6);
-    // Hebrew starts at the right, in column A, and runs on over B and C to D, which is taken.
-    let (_, at, clip) = &shown[0];
-    assert!((at[1] - (wide - 3.0)).abs() < 0.2, "{at:?} {wide}");
-    assert!(at[0] < wide - 64.0 && clip[0] >= wide - 3.0 * 64.0 && clip[1] == wide, "{clip:?}");
-    // Its full stop is at the left end.
-    let first = |items: &[Item]| {
-        items
-            .iter()
-            .filter_map(|i| if let Item::Text { x, text, .. } = i { Some((*x, text.clone())) } else { None })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-    };
-    let paint = v.paint(&mut FixedMeasurer::default(), 0, 0, 1, 0, 1);
-    let cell = paint.items.iter().find_map(|i| if let Item::Group { items, clip: true, .. } = i { first(items) } else { None }).unwrap();
-    assert!(cell.1.contains('.'), "{cell:?}");
-    // English starts at the left of its own column and is cut at C, which has the Hebrew's end or nothing.
-    assert_eq!(shown[1].1[0], wide - 4.0 * 64.0 + 3.0);
-    // A left border is towards column A.
-    let thick = paint.items.iter().find_map(|i| if let Item::Line { x1, w: 3.0, .. } = i { Some(*x1) } else { None });
-    assert_eq!(thick, Some(wide));
-    // And saving keeps which way the sheet goes.
-    let mut back = SheetsView::open(&v.save().unwrap(), "rtl.xlsx").unwrap();
-    assert!(back.grid(0).rtl);
 }

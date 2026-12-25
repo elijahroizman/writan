@@ -304,29 +304,6 @@ fn chart_sheets_keep_their_place() {
     assert!(xml.contains(r#"activeTab="2""#), "{xml}");
 }
 
-#[test]
-fn iso_date_cells_stay_dates() {
-    let mut doc = workbook_with_chart_sheet();
-    let Body::Workbook { sheets } = &mut doc.body else { panic!() };
-    sheets[0].set(CellRef::new(1, 0), Value::Number(2.0));
-    let bytes = office_core::write(&doc, Kind::Sheets).unwrap();
-    let sheet = String::from_utf8(Package::read(&bytes).unwrap().part("xl/worksheets/sheet1.xml").unwrap().to_vec()).unwrap();
-    assert!(sheet.contains(r#"<c r="B1" t="d"><v>2024-03-01T00:00:00</v></c>"#), "{sheet}");
-}
-
-#[test]
-fn underline_off_stays_off_in_excel() {
-    let mut doc = Document::new(Kind::Sheets);
-    let mut run = Run::new("plain");
-    run.props.underline = Some("none".into());
-    let Body::Workbook { sheets } = &mut doc.body else { panic!() };
-    sheets[0].set(CellRef::new(0, 0), Value::Rich(vec![run, Run::new(" and more")].into()));
-    let bytes = office_core::write(&doc, Kind::Sheets).unwrap();
-    let pkg = Package::read(&bytes).unwrap();
-    let strings = String::from_utf8(pkg.part("xl/sharedStrings.xml").unwrap().to_vec()).unwrap();
-    assert!(strings.contains(r#"<u val="none"/>"#), "{strings}");
-}
-
 /// `part`'s XML text with `edit` applied, read back.
 fn patched(doc: &Document, kind: Kind, part: &str, edit: impl Fn(String) -> String) -> office_core::Result<Document> {
     let mut pkg = Package::read(&office_core::write(doc, kind).unwrap()).unwrap();

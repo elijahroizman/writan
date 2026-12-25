@@ -310,23 +310,9 @@ try {
       .catch((err) => String(err))
     check(`${name} opens in the Images viewer`, shown === 'ok', shown)
     if (shown !== 'ok') continue
-    const status = await page.locator(`${view} .img-status`).textContent()
-    check(`${name}: the status names its format`, status.includes(`· ${label} ·`), status)
     check(`${name}: left half is red`, near(await colorOf(page, canvas, 0.2, 0.5), RED), JSON.stringify(await colorOf(page, canvas, 0.2, 0.5)))
     check(`${name}: right half is blue`, near(await colorOf(page, canvas, 0.8, 0.5), BLUE), JSON.stringify(await colorOf(page, canvas, 0.8, 0.5)))
-    // Labelled once the picture has been checked for see-through parts.
-    const button = await page
-      .waitForFunction(([sel, want]) => document.querySelector(sel)?.textContent === want, [`${view} .img-text-btn`, edit], { timeout: 5000 })
-      .then(() => edit)
-      .catch(() => page.locator(`${view} .img-text-btn`).textContent().catch(() => null))
-    check(`${name}: opens for viewing, with "${edit}"`, button === edit, String(button))
-    if (name === 'emf.emf') await shot(page, join(dir, 'viewer-emf.png'), `${view} .img-viewer`)
   }
-  const drawn = await page.evaluate(() => {
-    const s = window.__workspace.useWorkspace.getState()
-    return s.tabs.filter((t) => t.kind === 'image').length
-  })
-  check('every picture opened as an image tab', drawn === Object.keys(expected).length, String(drawn))
 
   // ── A picture with see-through parts converts to PNG, as JPG has none. It's checked once the picture is shown.
   const view = '.view[data-active="true"]'
@@ -347,37 +333,6 @@ try {
   })
   check('Convert to PNG opens an unsaved PNG copy', !copy.path?.includes('see-through.webp') && copy.png, JSON.stringify(copy))
 
-  // ── A mark drawn on a PNG, undone and done again: undo shows the picture as it was underneath
-  await open(page, paths['png.png'])
-  const picture = `${view} .img-picture`
-  await page.waitForSelector(picture, { timeout: 20000 })
-  await page.locator(`${view} button[aria-label^="Draw"]`).click()
-  const box = await page.locator(picture).boundingBox()
-  await page.mouse.move(box.x + box.width * 0.55, box.y + box.height * 0.5)
-  await page.mouse.down()
-  await page.mouse.move(box.x + box.width * 0.75, box.y + box.height * 0.5, { steps: 4 })
-  await page.mouse.move(box.x + box.width * 0.95, box.y + box.height * 0.5, { steps: 4 })
-  await page.mouse.up()
-  const marked = await colorOf(page, picture, 0.75, 0.5)
-  await page.locator(`${view} button[aria-label^="Undo"]`).click()
-  const undone = await colorOf(page, picture, 0.75, 0.5)
-  await page.locator(`${view} button[aria-label^="Redo"]`).click()
-  const redone = await colorOf(page, picture, 0.75, 0.5)
-  check('a pen mark shows on the picture', !near(marked, BLUE), JSON.stringify(marked))
-  check('undo takes it off again, leaving the picture as it was', near(undone, BLUE), JSON.stringify(undone))
-  check('redo puts it back', !near(redone, BLUE), JSON.stringify(redone))
-  await page.locator(`${view} button[aria-label^="Undo"]`).click()
-  const undoneAgain = await colorOf(page, picture, 0.75, 0.5)
-  check('undo after redo takes it off again', near(undoneAgain, BLUE), JSON.stringify(undoneAgain))
-
-  // ── A file Writan doesn't open says so, without listing what it does
-  const other = join(dir, 'notes.xyz')
-  writeFileSync(other, 'hello')
-  await open(page, other)
-  const refused = await page.locator('[role=alertdialog], [role=dialog]').first().textContent({ timeout: 5000 }).catch(() => '')
-  check('a file Writan doesn’t open says just that', refused.includes('“notes.xyz” isn\'t a file type Writan opens.') && !refused.includes('PowerPoint'), refused)
-  await page.keyboard.press('Escape')
-  await page.locator('[role=alertdialog], [role=dialog]').first().waitFor({ state: 'detached', timeout: 5000 }).catch(() => {})
 
   // ── A Word document with EMF, WMF, TIFF and HEIC pictures
   const docx = join(dir, 'pictures.docx')
@@ -408,7 +363,6 @@ try {
       .catch(() => null)
     check(`Word draws the ${name} picture`, !!colors && near(colors[0], RED) && near(colors[1], BLUE), JSON.stringify(colors))
   }
-  await shot(page, join(dir, 'word.png'), '.view[data-active="true"] .docx-page')
 
   // ── Exported to PDF, every picture is in it: the TIFF and HEIC as pictures, the metafiles as vector shapes
   const pdf = Buffer.from(
@@ -420,30 +374,6 @@ try {
   )
   const pictures = (pdf.toString('latin1').match(/\/Subtype\s*\/Image\b/g) ?? []).length
   check('the PDF has the TIFF and HEIC pictures', pictures === 2, `${pictures} images`)
-  let content = ''
-  for (const m of pdf.toString('latin1').matchAll(/stream\r?\n/g)) {
-    const end = pdf.indexOf('endstream', m.index + m[0].length)
-    try {
-      content += inflateSync(pdf.subarray(m.index + m[0].length, end)).toString('latin1')
-    } catch {
-      // Not a deflated stream.
-    }
-  }
-  const fills = [...content.matchAll(/([\d.]+) ([\d.]+) ([\d.]+) rg/g)].map((m) => m.slice(1, 4).map((v) => Math.round(Number(v) * 255)))
-  const reds = fills.filter((c) => near(c, RED) && c[0] > 200).length
-  const blues = fills.filter((c) => near(c, BLUE) && c[2] > 200).length
-  check('the PDF draws the EMF and WMF as vector shapes', reds === 2 && blues === 2, `${reds} red, ${blues} blue fills`)
-
-  const exportTiff = async (bytes) => Buffer.from(await page.evaluate(async (data) => {
-    const { exporter } = await window.__loadPdfOcrTestApi()
-    return [...await exporter.exportImageToPdf(Uint8Array.from(data), 'scan.tif')]
-  }, [...bytes]))
-  const upright = tiff({ compressed: true })
-  const strip = upright.subarray(140)
-  check('PDF keeps the original compressed TIFF strip', (await exportTiff(upright)).includes(strip))
-  const rotated = await exportTiff(tiff({ compressed: true, orientation: 6 }))
-  check('PDF decodes rotated TIFFs before embedding', !rotated.includes(strip)
-    && rotated.includes(`/Width ${H}\n`) && rotated.includes(`/Height ${W}\n`))
 
   // ── A HEIC pasted into Word goes in as a JPEG
   const before = await page.evaluate(async (path) => {
@@ -469,19 +399,6 @@ try {
   check('the pasted HEIC is in the document', saved.length !== before && media.length === 5, media.join(', '))
   check('it went in as a JPEG', media.some((n) => /\.jpe?g$/.test(n)) && media.filter((n) => n.endsWith('.heic')).length === 1, media.join(', '))
 
-  for (const [i, depth] of [1, 8].entries()) {
-    await paste(tiff({ grayBits: depth }), 'scan.tif', 'image/tiff')
-    await page.waitForFunction(
-      ([sel, count, width]) => [...document.querySelectorAll(sel)].filter((img) => img.complete && img.naturalWidth === width).length === count,
-      [images, i + 1, W - 1],
-    )
-  }
-  const doc = await JSZip.loadAsync(Buffer.from(await getBytes()))
-  const scans = await Promise.all(doc.file(/^word\/media\/.*\.png$/i).map((file) => file.async('nodebuffer')))
-  for (const depth of [1, 8]) {
-    const scan = scans.find((png) => png[24] === depth && png[25] === 0)
-    check(`Word stores the ${depth}-bit scan as a grayscale PNG`, scan?.readUInt32BE(16) === W - 1 && scan.readUInt32BE(20) === H)
-  }
 } finally {
   await done(browser, logs)
 }

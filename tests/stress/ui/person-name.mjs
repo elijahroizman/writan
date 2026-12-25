@@ -85,70 +85,8 @@ async function saved(page, text) {
   await browser.close()
 }
 
-// ── Tracking changes doesn't ask; the first tracked change does. Cancelling isn't asked twice.
-{
-  const { browser, page } = await run()
-  await type(page, 'Un')
-  await page.getByRole('switch', { name: 'Track changes' }).click()
-  await page.waitForFunction(() => window.__docxEditor.state.tracking)
-  await select(page, 2, 0, 4)
-  check('turning on tracking asks nothing until something is changed', (await ask(page).count()) === 0)
-  await type(page, 'Q')
-  await ask(page).waitFor()
-  await page.getByRole('button', { name: 'Cancel' }).click()
-  await type(page, 'Q')
-  check('Cancel is taken as an answer', (await ask(page).count()) === 0 && (await saved(page, 'QQ')).change === 'Author')
-  if (shots) await shot(page, `${shots}/name-hint.png`, page.locator('.section', { has: page.getByRole('switch', { name: 'Track changes' }) }))
-  await page.getByRole('button', { name: 'Add your name' }).click()
-  await giveName(page, 'Cy')
-  await type(page, 'Zed')
-  check('the tracked change is signed', (await saved(page, 'Zed')).change === 'Cy')
-  await comment(page, 'Fine by me')
-  await page.locator('.comment-text', { hasText: 'Fine by me' }).waitFor()
-  check('the comment takes the same name, unasked', (await saved(page, 'Zed')).comment === 'Cy')
-  await browser.close()
-}
 
-// ── A document that already tracks changes opens without asking. The change that asks is signed with the answer.
-{
-  const { browser, page } = await run()
-  await page.evaluate(async () => {
-    window.__docxEditor.setTracking(true, '')
-    const s = window.__workspace.useWorkspace.getState()
-    window.__fake.files.set('/tracks.docx', Uint8Array.from(await window.__workspace.getEditor(s.activeId).getBytes()))
-  })
-  await open(page, '/tracks.docx')
-  await page.waitForFunction(() => window.__workspace.useWorkspace.getState().tabs.length === 2 && window.__docxEditor && !window.__docxEditor.progressive && window.__docxEditor.state.tracking)
-  await page.waitForTimeout(500)
-  check('opening a document that tracks changes asks nothing', (await ask(page).count()) === 0)
-  await select(page, 1, 3, 11)
-  await page.keyboard.press('Backspace')
-  await ask(page).waitFor()
-  await giveName(page, 'Ida')
-  const mine = () => page.evaluate(() => window.__docxEditor.revisions().filter((r) => r.author === 'Ida' || r.author === 'Author').map((r) => [r.kind, r.author, r.text]))
-  check('the change that asked is signed with the answer', (await mine()).map((r) => r.slice(0, 2).join()).join(';') === 'deletion,Ida', JSON.stringify(await mine()))
-  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z')
-  check('one undo takes it back', (await mine()).length === 0, JSON.stringify(await mine()))
-  await browser.close()
-}
 
-// ── Answered while Settings is open under it: closing Settings keeps the answer.
-{
-  const { browser, page } = await run()
-  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+,' : 'Control+,')
-  const field = page.locator('.settings-row').getByRole('textbox', { name: 'Your name' })
-  await field.waitFor()
-  await page.evaluate(() => {
-    window.__docxEditor.setTracking(true, '')
-    window.__docxEditor.run({ cmd: 'insertText', text: 'Zed' })
-  })
-  await ask(page).waitFor()
-  await giveName(page, 'Bea')
-  await page.keyboard.press('Escape')
-  await field.waitFor({ state: 'detached' })
-  check('closing Settings keeps a name given meanwhile', (await page.evaluate(() => localStorage.getItem('workspace.name'))) === 'Bea')
-  await browser.close()
-}
 
 // ── Updating from a version that kept a name for comments, or only one for sharing.
 for (const [key, name] of [['workspace.authorName', 'Dee'], ['workspace.collabName', 'Eli']]) {

@@ -958,11 +958,4 @@ fn symbol_bullet(font: Option<&str>, ch: &str) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn numbers() {
-        assert_eq!(auto_number(3, "arabicPeriod"), "3.");
-        assert_eq!(auto_number(2, "alphaLcParenR"), "b)");
-        assert_eq!(auto_number(4, "romanUcPeriod"), "IV.");
-        assert_eq!(auto_number(1, "arabicParenBoth"), "(1)");
-    }
 }

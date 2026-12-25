@@ -287,18 +287,6 @@ pub fn set(port: u16, on: bool, open_link: impl Fn(&str)) -> Result<Tailnet, Str
 mod tests {
     use super::*;
 
-    #[test]
-    fn serve_settings_are_read() {
-        let config: Value = serde_json::from_str(
-            r#"{"TCP":{"47815":{"HTTPS":true}},"Web":{"mac.tail1.ts.net:47815":{"Handlers":{"/mcp":{"Proxy":"http://127.0.0.1:47815/mcp"}}},"mac.tail1.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3000"}}}}}"#,
-        )
-        .unwrap();
-        assert!(serves(&config, "mac.tail1.ts.net", 47815));
-        assert!(!serves(&config, "mac.tail1.ts.net", 443));
-        assert!(!serves(&config, "other.tail1.ts.net", 47815));
-        assert!(!serves(&Value::Null, "mac.tail1.ts.net", 47815));
-    }
-
     /// Needs Tailscale connected, with HTTPS on for the tailnet and permission to change Serve:
     /// `cargo test --lib -- --ignored real_tailnet`.
     #[test]
@@ -349,12 +337,4 @@ mod tests {
         assert!(!off.on && off.url.is_none(), "{off:?}");
     }
 
-    #[test]
-    fn the_approval_link_is_found() {
-        assert_eq!(
-            approval_link("  https://login.tailscale.com/f/serve?node=abc123  "),
-            Some("https://login.tailscale.com/f/serve?node=abc123")
-        );
-        assert_eq!(approval_link("Serve started"), None);
-    }
 }

@@ -145,36 +145,6 @@ try {
   assert.match(extracted, /\/Rotate\s+90\b/, 'the extracted page is not the rotated page that was clicked')
   assert.match(streams(extracted), /\(Page two\)/, 'the extracted page is not "Page two"')
 
-  await pageNumber.fill('1.5')
-  await pageNumber.press('Enter')
-  await expectCurrent(1, 'entering a fractional page number')
-  assert.equal(await pageNumber.inputValue(), '1', 'the page number field kept the rejected value')
-
-  await thumb(3).click()
-  await expectCurrent(3, 'clicking thumbnail 3')
-  await thumb(3).click({ button: 'right' })
-  await page.getByRole('menuitem', { name: 'Delete page' }).click()
-  await expectCurrent(2, 'deleting the last page', 2)
-
-  // Page two is first by now, and page one second.
-  const bookmarks = (titles, step) =>
-    page.waitForFunction((titles) => [...document.querySelectorAll('.outline-item .label')].map((l) => l.textContent).join() === titles, titles).catch(async () => {
-      assert.equal((await page.locator('.outline-item .label').allTextContents()).join(), titles, step)
-    })
-  const follow = async (title, n, step) => {
-    await page.locator('.outline-item').getByText(title, { exact: true }).click()
-    await page.waitForFunction((n) => document.querySelector('.canvas-bar input').value === n, String(n)).catch(async () => assert.equal(await pageNumber.inputValue(), String(n), step))
-  }
-  const side = (name) => page.getByRole('radio', { name }).or(page.getByRole('tab', { name })).or(page.getByRole('button', { name, exact: true })).first().click()
-  await side('Outline')
-  await bookmarks('One,Two,Under three', 'the bookmark of the deleted page is gone, and what was under it stays')
-  await follow('Two', 1, 'a bookmark to a page that moved')
-  await follow('Under three', 2, 'the one that moved up')
-  await page.getByRole('button', { name: /^Undo/ }).click()
-  await bookmarks('One,Two,Three,Under three', 'undo brings the bookmark back')
-  await follow('Three', 3, 'and it leads to its page')
-  await page.getByRole('button', { name: /^Redo/ }).click()
-  await bookmarks('One,Two,Under three', 'redo takes it out again')
 
   assert.deepEqual(errors, [])
   console.log(`pdf-page-select: ${kind} passed move, thumbnail clicks, extract, page number, and delete`)

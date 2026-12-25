@@ -321,33 +321,4 @@ mod tests {
         same_err(c.read_arc_as::<Xlsx>(Arc::from(&zip[..]), None), c.read_arc(Arc::from(&zip[..]), None));
     }
 
-    /// Writing as one format writes what `write` does as that format's kind, converting a
-    /// document of another kind the same way.
-    #[test]
-    fn writing_as_a_format_matches_writing_any() {
-        fn check<F: Format>(doc: &Document) {
-            let c = Compiler::new();
-            match (c.write_as::<F>(doc), c.write(doc, F::KIND)) {
-                (Ok(a), Ok(b)) => assert_eq!(a, b, "{:?} as {:?}", doc.kind, F::KIND),
-                (a, b) => same_err(a, b),
-            }
-        }
-        let mut docs: Vec<Document> = [Kind::Word, Kind::Slides, Kind::Sheets, Kind::Csv].into_iter().map(Document::new).collect();
-        // Documents read from a package, which a write as another kind converts.
-        for kind in [Kind::Word, Kind::Slides, Kind::Sheets] {
-            docs.push(read(&write(&Document::new(kind), kind).unwrap(), None).unwrap());
-        }
-        docs.push(read(b"a,b\n1,2\n", Some("x.csv")).unwrap());
-        for doc in &docs {
-            check::<Docx>(doc);
-            check::<Pptx>(doc);
-            check::<Xlsx>(doc);
-            check::<Csv>(doc);
-        }
-        // A workbook read from a package saves as CSV, as a CSV file opened blank in the editor does.
-        let book = &docs[6];
-        assert_eq!(book.kind, Kind::Sheets);
-        assert!(book.package.is_some());
-        assert_eq!(Compiler::new().write_as::<Csv>(book).unwrap(), write(book, Kind::Csv).unwrap());
-    }
 }

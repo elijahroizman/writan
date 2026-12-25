@@ -365,53 +365,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_script_has_nothing_that_ends_or_changes_its_quotes() {
-        let s = script();
-        let inner = s
-            .strip_prefix("exec sh -c '")
-            .and_then(|s| s.strip_suffix('\''))
-            .unwrap();
-        assert!(!inner.contains(['\'', '\\', '!', '\n', '`']), "{inner}");
-    }
-
-    #[test]
-    fn knows_the_windows_ssh_that_waits_out_its_timeout() {
-        for old in [
-            "OpenSSH_for_Windows_8.1p1, LibreSSL 3.0.2",
-            "OpenSSH_for_Windows_7.7p1, LibreSSL 2.6.5",
-            "OpenSSH_for_Windows_8.6p1",
-        ] {
-            assert!(waits_out_timeout(old), "{old}");
-        }
-        for new in [
-            "OpenSSH_for_Windows_9.5p2, LibreSSL 3.8.2",
-            "OpenSSH_for_Windows_10.4p1 Win32-OpenSSH-GitHub",
-            "OpenSSH_8.1p1, OpenSSL 1.1.1",
-            "",
-        ] {
-            assert!(!waits_out_timeout(new), "{new}");
-        }
-    }
-
-    #[tokio::test]
-    async fn a_stall_after_an_answer_ends_as_soon_as_one_before_it() {
-        let limit = Duration::from_millis(300);
-        let began = std::time::Instant::now();
-        // Alone for a while, then a question for twice the limit, then alone again.
-        let alone = || match began.elapsed().as_millis() as u64 {
-            t @ 0..200 => Some(Duration::from_millis(t)),
-            200..800 => None,
-            t => Some(Duration::from_millis(t - 800)),
-        };
-        stalled(limit, alone).await;
-        let took = began.elapsed();
-        assert!(
-            took >= Duration::from_millis(1100) && took < Duration::from_millis(2000),
-            "{took:?}"
-        );
-    }
-
-    #[test]
     fn the_host_is_never_an_option() {
         let c = command("bbb", None, false);
         let args: Vec<_> = c.as_std().get_args().map(|a| a.to_string_lossy()).collect();

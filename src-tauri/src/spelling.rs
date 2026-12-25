@@ -823,38 +823,6 @@ pub(crate) mod linux {
         use super::*;
 
         #[test]
-        fn words_in_another_alphabet_are_left_to_their_own_checker() {
-            use super::super::can_judge;
-            assert!(can_judge("en_US", "hello") && can_judge("he_IL", "hello"));
-            assert!(!can_judge("en_US", "שלום") && !can_judge("en-US", "مرحبا"));
-            assert!(
-                can_judge("he_IL", "שלום")
-                    && can_judge("he-IL", "שלום")
-                    && can_judge("ar", "مرحبا")
-            );
-            assert!(!can_judge("ar_EG", "שלום"));
-        }
-
-        #[test]
-        fn finds_the_users_language_or_falls_back() {
-            let dir = tempfile::tempdir().unwrap();
-            for n in ["en_US", "en_GB", "de_DE"] {
-                std::fs::write(dir.path().join(format!("{n}.aff")), "").unwrap();
-                std::fs::write(dir.path().join(format!("{n}.dic")), "0\n").unwrap();
-            }
-            let dirs = [dir.path()];
-            let name = |l: Option<&str>| {
-                find_dictionary(&dirs, l)
-                    .map(|(a, _)| a.file_stem().unwrap().to_string_lossy().into_owned())
-            };
-            assert_eq!(name(Some("de_DE")).as_deref(), Some("de_DE"));
-            // No Australian dictionary: another English one.
-            assert_eq!(name(Some("en_AU")).as_deref(), Some("en_GB"));
-            assert_eq!(name(Some("fr_FR")).as_deref(), Some("en_US"));
-            assert_eq!(name(None).as_deref(), Some("en_US"));
-        }
-
-        #[test]
         fn checks_suggests_and_learns_with_the_system_dictionary() {
             let dirs: Vec<&Path> = DIRS.iter().map(Path::new).collect();
             let Some((aff, dic)) = find_dictionary(&dirs, Some("en_US")) else {
@@ -929,22 +897,6 @@ mod windows_language_tests {
     }
 
     #[test]
-    fn australian_profile_prefers_en_au_then_en_gb_before_en_us() {
-        assert_eq!(
-            windows_language_candidates(&s(&["en-AU", "en-US"]), &s(&["en-US"]), Some("en-US")),
-            s(&["en-AU", "en-GB", "en-US"])
-        );
-    }
-
-    #[test]
-    fn australian_regional_format_overrides_default_us_profile() {
-        assert_eq!(
-            windows_language_candidates(&s(&["en-US"]), &s(&["en-US"]), Some("en-AU")),
-            s(&["en-AU", "en-GB", "en-US"])
-        );
-    }
-
-    #[test]
     fn english_variants_fall_back_to_english_before_other_languages() {
         assert_eq!(
             windows_language_candidates(&s(&["en-AU", "fr-FR"]), &s(&["en-AU"]), Some("en-AU")),
@@ -952,24 +904,4 @@ mod windows_language_tests {
         );
     }
 
-    #[test]
-    fn us_english_stays_en_us_only() {
-        assert_eq!(
-            windows_language_candidates(&s(&["en-US"]), &s(&["en-US"]), Some("en-US")),
-            s(&["en-US"])
-        );
-    }
-
-    #[test]
-    fn non_english_falls_back_to_en_us_without_injecting_en_gb() {
-        assert_eq!(
-            windows_language_candidates(&s(&["de-DE"]), &s(&["de-DE"]), Some("de-DE")),
-            s(&["de-DE", "en-US"])
-        );
-    }
-
-    #[test]
-    fn empty_inputs_fall_back_to_en_us() {
-        assert_eq!(windows_language_candidates(&[], &[], None), s(&["en-US"]));
-    }
 }

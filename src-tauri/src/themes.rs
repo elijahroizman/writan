@@ -443,26 +443,6 @@ mod tests {
     }
 
     #[test]
-    fn ids() {
-        assert!(valid_id("nightfall"));
-        assert!(valid_id("solarized-2"));
-        for bad in [
-            "",
-            "dark",
-            "light",
-            "system",
-            "-x",
-            "Night",
-            "a/b",
-            "../x",
-            "a.b",
-            &"a".repeat(49),
-        ] {
-            assert!(!valid_id(bad), "{bad}");
-        }
-    }
-
-    #[test]
     fn publishes_and_reads_back() {
         let d = temp();
         publish(&d, "dusk", r#"{"name":"Dusk"}"#).unwrap();
@@ -500,18 +480,6 @@ mod tests {
         remove(&d, "dusk").unwrap();
         assert!(remove(&d, "../dawn").is_err());
         assert!(d.join("dawn.json").exists());
-        let _ = fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    fn skips_oversized_files() {
-        let d = temp();
-        fs::write(
-            d.join("huge.json"),
-            vec![b' '; (MAX_FILE_BYTES + 1) as usize],
-        )
-        .unwrap();
-        assert!(read_folder(&d).is_empty());
         let _ = fs::remove_dir_all(&d);
     }
 

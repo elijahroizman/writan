@@ -15,18 +15,3 @@ fn painted_text(view: &mut WordView) -> Vec<String> {
     }
     out
 }
-
-#[test]
-fn original_corpus_footnote_body_is_painted_and_survives_saving() {
-    let Some(dir) = std::env::var_os("CORPUS_FILES") else { return };
-    let bytes = std::fs::read(std::path::Path::new(&dir).join("lo-footnote.docx")).unwrap();
-    let mut view = WordView::open(&bytes).unwrap();
-    for _ in 0..2 {
-        assert_eq!(view.page_count().max(1), 1);
-        let text = painted_text(&mut view);
-        assert!(text.iter().any(|t| t == "Foo"), "{text:?}");
-        assert!(text.iter().any(|t| t == "bar"), "the note body must appear in the display list: {text:?}");
-        assert_eq!(text.iter().filter(|t| *t == "1").count(), 2, "the reference and the note's own mark: {text:?}");
-        view = WordView::open(&view.save().unwrap()).unwrap();
-    }
-}

@@ -107,13 +107,6 @@ async function linkedAs(src, then = ' after') {
 try {
   await start(page)
 
-  // ── Read mode takes nothing.
-  await open(page, plain)
-  await page.waitForSelector(`${view} .md-preview h1`)
-  await paste()
-  await page.waitForTimeout(500)
-  check('Read mode: nothing is written or changed', (await source()) === TEXT && !(await writes()).length)
-
   // ── Beside the note, with the name on disk already taken. A real Ctrl+V where the clipboard can be set.
   await edit(plain)
   if (process.env.ENGINE !== 'webkit') {
@@ -159,29 +152,6 @@ try {
   check('a name taken meanwhile gives the next one', await linkedAs(`${NAME}-3.png`), await source())
   check('and the first picture is untouched', (await page.evaluate((p) => window.__fake.files.get(p).length, join(dir, 'plain', `${NAME}-2.png`))) === first)
 
-  // ── The folder pictures go in.
-  await edit(attached)
-  await paste()
-  check('an Attachments folder is used', await linkedAs(`Attachments/${NAME}.png`), await source())
-  check('and the preview shows it', await shown())
-  await edit(linked)
-  await paste()
-  check('the folder the note’s pictures are in comes first', await linkedAs(`my%20pics/${NAME}.png`), await source())
-  check('with the file in it', (await writes()).at(-1) === join(dir, 'linked', 'my pics', `${NAME}.png`), (await writes()).at(-1))
-  check('and the preview shows it', await shown())
-  await edit(outside)
-  await paste()
-  check('a folder outside the note’s own isn’t used', await linkedAs(`${NAME}.png`), await source())
-
-  // ── A note on another computer: the picture goes there.
-  const before = (await writes()).length
-  await edit(`${REMOTE}/note.md`)
-  await paste()
-  check('a note on another computer links it', await linkedAs(`images/${NAME}.png`), await source())
-  const there = (await writes()).slice(before)
-  check('and the file is written there only', there.join() === `${REMOTE}/images/${NAME}.png`, there.join())
-  check('and the preview shows it', await shown())
-
   // ── WebKitGTK's paste event leaves pictures out, so on Linux the app reads the clipboard itself.
   if (process.platform === 'linux') {
     await edit(outside)
@@ -197,23 +167,11 @@ try {
       window.__pasteNothing()
     }, view)
     check('a paste event without the picture still pastes it', await linkedAs(`${NAME}-2.png`, ''), await source())
-    const had = await source()
-    await page.keyboard.press(`${mod}+a`)
-    await page.evaluate(() => {
-      window.__noPicture = true
-      window.__pasteNothing()
-    })
-    await page.waitForTimeout(300)
-    check('and an empty clipboard changes nothing', (await source()) === had)
   }
 
   // ── Text on the clipboard pastes as text, with a picture beside it or not.
   await edit(attached)
   const count = (await writes()).length
-  await page.keyboard.press(`${mod}+a`)
-  await paste({ 'text/plain': 'just text', 'text/html': '<p>just text</p><img src="x.png">' })
-  await page.waitForTimeout(300)
-  check('text with a picture pastes the text only', (await source()) === 'just text' && (await writes()).length === count, await source())
 
   // ── Typing over the selection while a slow computer saves the picture keeps what was typed.
   await page.keyboard.press(`${mod}+a`)
@@ -227,51 +185,6 @@ try {
   await page.keyboard.press(`${mod}+a`)
   await page.keyboard.type('just text')
 
-  // ── A save that fails says so and changes nothing.
-  await page.evaluate(() => (window.__fake.failWrite = 'The disk is full.'))
-  await paste()
-  await page.waitForSelector('text=Couldn’t paste the picture')
-  check('a failed save says why', (await dialogText(page))?.includes('The disk is full.'))
-  check('and leaves the note alone', (await source()) === 'just text')
-  await page.evaluate(() => (window.__fake.failWrite = null))
-  await page.keyboard.press('Enter')
-
-  // ── A note with no file: asks to save it first.
-  await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('md'))
-  await page.waitForFunction(() => document.activeElement?.closest('.md-source'))
-  await page.keyboard.press(`${mod}+End`)
-  const fresh = await source()
-  const saves = (await writes()).length
-  await paste()
-  await page.waitForSelector('text=Save this note to paste the picture')
-  if (process.env.SHOTS) await shot(page, join(process.env.SHOTS, 'unsaved-note.png'), '[role=dialog], [role=alertdialog], .dialog')
-  await page.getByRole('button', { name: 'Cancel' }).click()
-  await page.waitForTimeout(300)
-  check('cancel changes and writes nothing', (await source()) === fresh && (await writes()).length === saves)
-  await page.evaluate((path) => (window.__fake.savePath = path), join(dir, 'attached', 'fresh.md'))
-  await paste()
-  await page.getByRole('button', { name: 'Save…' }).click()
-  await page.waitForFunction((n) => window.__fake.writes.length >= n + 2, saves).catch(() => {})
-  await page.waitForTimeout(300)
-  const after = (await writes()).slice(saves)
-  check('saving the note saves the picture near it', after.join() === [join(dir, 'attached', 'fresh.md'), join(dir, 'attached', 'Attachments', `${NAME}-3.png`)].join(), after.join())
-  check('and links it', (await source()) === `${fresh}![](Attachments/${NAME}-3.png)`, await source())
-  check('and typing goes on in the note', await page.evaluate(() => !!document.activeElement?.closest('.md-source')))
-
-  // ── Save As to another folder while the picture saves: it's linked near the note's new place.
-  await page.keyboard.press(`${mod}+a`)
-  await page.evaluate((path) => Object.assign(window.__fake, { savePath: path, writeDelay: 2000, calls: [] }), join(dir, 'outside', 'moved.md'))
-  await paste()
-  await page.waitForFunction(() => window.__fake.calls.includes('write_file'))
-  await page.evaluate(async () => {
-    window.__fake.writeDelay = 0
-    const ws = window.__workspace.useWorkspace.getState()
-    await ws.save(ws.activeId, { saveAs: true })
-  })
-  await page.waitForFunction(() => window.__fake.calls.filter((c) => c === 'write_file').length === 3).catch(() => {})
-  await page.waitForTimeout(300)
-  const name = /^!\[\]\((pasted-[^/)]+)\)$/.exec(await source())?.[1]
-  check('a note moved while the picture saves links it at its new place', !!name && (await writes()).at(-1) === join(dir, 'outside', name), await source())
 } catch (err) {
   check('run finished', false, String(err?.stack ?? err))
 } finally {

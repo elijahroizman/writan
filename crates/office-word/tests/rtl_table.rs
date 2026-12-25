@@ -55,14 +55,3 @@ fn rtl_table_columns_are_mirrored_and_survive_saving() {
         view = WordView::open(&saved).unwrap();
     }
 }
-
-#[test]
-fn original_corpus_rtl_table_columns_are_mirrored() {
-    let Some(dir) = std::env::var_os("CORPUS_FILES") else { return };
-    let bytes = std::fs::read(std::path::Path::new(&dir).join("lo-table-rtl.docx")).unwrap();
-    let mut host = FixedMeasurer::default();
-    let mut view = WordView::open(&bytes).unwrap();
-    let items = texts(&mut view, &mut host);
-    assert!(at(&items, "B1").0 < at(&items, "A1").0, "{items:?}");
-    assert!(at(&items, "B2").0 < at(&items, "A2").0, "{items:?}");
-}

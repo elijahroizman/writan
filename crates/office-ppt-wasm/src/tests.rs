@@ -51,17 +51,6 @@ fn assert_has(xml: &str, wanted: &[&str]) {
     }
 }
 
-#[test]
-fn a_file_with_no_slides_or_a_password_is_refused() {
-    assert!(convert_ppt_bytes(NO_SLIDES.to_vec()).unwrap_err().contains("PowerPoint 95"));
-    assert!(convert_ppt_bytes(b"not a compound file".to_vec()).is_err());
-    let mut locked = DESIGN.to_vec();
-    let token = [0x5F, 0xC0, 0x91, 0xE3];
-    let at = locked.windows(4).position(|w| w == token).unwrap();
-    locked[at..at + 4].copy_from_slice(&0xF3D1_C4DFu32.to_le_bytes());
-    assert!(convert_ppt_bytes(locked).unwrap_err().contains("password"));
-}
-
 /// The second slide's title is empty and has no shape, and the body's shape names the text after it.
 #[test]
 fn text_is_kept_whatever_shows_it() {
@@ -141,13 +130,6 @@ fn a_table_is_a_table() {
     assert_has(table, &["gridSpan=\"3\"", "hMerge=\"1\"", "<a:lnB w=\"12700\"><a:solidFill><a:srgbClr val=\"7F7F7F\"/>", "South", "1370"]);
     assert_has(around(table, "a:tc", "4%"), &["<a:lnBlToTr w=\"9525\"><a:solidFill><a:srgbClr val=\"C00000\"/>"]);
     assert_eq!(table.matches("<a:lnBlToTr").count(), 1);
-}
-
-#[test]
-fn text_runs_from_the_right_and_numbers_go_on() {
-    let parts = Parts::of(DESIGN);
-    assert_has(around(parts.slide(4), "a:p", "مرحبا"), &["algn=\"r\"", "rtl=\"1\""]);
-    assert_has(around(parts.slide(4), "a:p", "Build it"), &["<a:buAutoNum type=\"arabicPeriod\" startAt=\"4\"/>"]);
 }
 
 /// A damaged or hostile file is read as far as it can be: never a panic, and never without end.

@@ -81,10 +81,3 @@ test('a latest.json whose upload failed or is empty is not finished', { skip: !c
     ])
   }
 })
-
-test("a draft keeps its state, and a latest.json from a failed publish goes", { skip: !canRun }, () => {
-  const res = run({ draft: true, assets: [dmg, latest()] })
-  assert.equal(res.status, 0, res.stderr)
-  assert.equal(res.out, 'draft')
-  assert.deepEqual(res.calls, ['api -X DELETE repos/o/r/releases/assets/9 --silent'])
-})

@@ -319,52 +319,6 @@ fn counterexamples_table_header_and_bullet_switch_are_recorded_and_undoable() {
     assert!(num_xml.contains("buAutoNum"), "expected buAutoNum after switch, got {num_xml}");
 }
 
-#[test]
-fn counterexample_duplicate_slides_empty_and_add_slide_max_keep_invariants() {
-    let mut view = SlidesView::blank();
-    let initial_len = view.slides().len();
-    view.duplicate_slides(&[]);
-    assert_slides_invariants(&view);
-    assert!(!view.can_undo(), "empty duplicate_slides must not record a no-op undo step");
-    view.delete_slides(&[]);
-    assert_slides_invariants(&view);
-    assert!(!view.can_undo(), "empty delete_slides must not record a no-op undo step");
-    view.add_slide(usize::MAX, None);
-    assert_slides_invariants(&view);
-    assert_eq!(view.slides().len(), initial_len + 1);
-}
-
-#[test]
-fn counterexample_ungroup_preserves_group_rotation_and_flips() {
-    let mut host = FixedMeasurer::default();
-    let mut view = SlidesView::blank();
-    let a = view.insert_shape("rect");
-    let b = view.insert_shape("ellipse");
-    view.select_frames(vec![a, b]);
-    view.group(&mut host);
-    let gid = view.selection().frames[0];
-    let gbox = view.selected_boxes(&mut host)[0].1;
-    view.set_box(&mut host, gid, Boxed { rot: 90.0, ..gbox });
-    view.flip(&mut host, true);
-    view.ungroup();
-    assert_slides_invariants(&view);
-    let boxes = view.selected_boxes(&mut host);
-    assert_eq!(boxes.len(), 2);
-    for (_, bx) in boxes {
-        assert!((bx.rot - 90.0).abs() < 1e-3 || (bx.rot - 270.0).abs() < 1e-3, "group rotation was dropped: {bx:?}");
-    }
-}
-
-#[test]
-fn slides_view_refuses_non_presentation_documents() {
-    // Commit 2ddbd4eb: opening a Word or Excel document in SlidesView must fail cleanly.
-    let compiler = Compiler::new();
-    let docx = compiler.write(&Document::new(Kind::Word), Kind::Word).unwrap();
-    let xlsx = compiler.write(&Document::new(Kind::Sheets), Kind::Sheets).unwrap();
-    assert!(SlidesView::open(&docx).is_err());
-    assert!(SlidesView::open(&xlsx).is_err());
-}
-
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 

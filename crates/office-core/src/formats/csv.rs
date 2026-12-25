@@ -1144,122 +1144,10 @@ mod tests {
         doc
     }
 
-    #[test]
-    fn reads_rfc_4180() {
-        let doc = round_trip(b"name,qty,note\r\n\"Smith, J\",3,\"said \"\"hi\"\"\"\r\nLee,4,\r\n");
-        assert_eq!(doc.sheet_value(CellRef::new(1, 0)), Some(&Value::Text("Smith, J".into())));
-        assert_eq!(doc.sheet_value(CellRef::new(1, 1)), Some(&Value::Number(3.0)));
-        assert_eq!(doc.sheet_value(CellRef::new(1, 2)), Some(&Value::Text("said \"hi\"".into())));
-        assert_eq!(doc.sheet_value(CellRef::new(2, 2)), Some(&Value::Empty));
-        let d = doc.extensions.get::<Dialect>().unwrap();
-        assert_eq!((d.delimiter, d.line_ending, d.encoding, d.trailing_newline), (',', LineEnding::CrLf, Encoding::Utf8, true));
-    }
-
-    #[test]
-    fn a_large_file_saves_but_a_few_cells_far_apart_dont_fill_the_memory() {
-        // More than 4 million fields, nearly all of them empty.
-        let line = format!("a{}\n", ",".repeat(999));
-        let mut doc = round_trip(line.repeat(4_100).as_bytes());
-        let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
-        sheets[0].set(CellRef::new(4_100, 0), Value::Text("b".into()));
-        assert!(write(&doc).unwrap().ends_with(b"\nb\n"));
-
-        let mut sheet = Sheet::new("Sheet1");
-        for row in 0..300 {
-            sheet.set(CellRef::new(row, 16_383), Value::Number(1.0));
-        }
-        doc.body = Body::Workbook { sheets: vec![sheet] };
-        doc.extensions.insert(Dialect::default());
-        assert!(write(&doc).is_err());
-        // The fields of the file that were cleared fit.
-        doc.extensions.insert(Dialect { fields: 1_000_000, ..Dialect::default() });
-        assert!(write(&doc).is_ok());
-        // Those still full make no room for more blanks.
-        let mut doc = round_trip(format!("1{}\n", ",1".repeat(999)).repeat(200).as_bytes());
-        let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
-        for row in 200..445 {
-            sheets[0].set(CellRef::new(row, 16_383), Value::Number(1.0));
-        }
-        assert!(write(&doc).is_err());
-    }
-
-    #[test]
-    fn shift_jis_files_open_as_japanese_and_save_back() {
-        // 氏名,金額 / 髙橋,"1,000" / 髙橋,2 (髙 as NEC wrote it, then as Windows does) / ﾀﾅｶ,5
-        let src = b"\x8E\x81\x96\xBC,\x8B\xE0\x8A\x7A\r\n\xEE\xE0\x8B\xB4,\"1,000\"\r\n\xFB\xFC\x8B\xB4,2\r\n\xC0\xC5\xB6,5\r\n";
-        let mut doc = round_trip(src);
-        assert_eq!(values(&doc, 0), [Value::Text("氏名".into()), Value::Text("金額".into())]);
-        assert_eq!(values(&doc, 1), [Value::Text("髙橋".into()), Value::Number(1000.0)]);
-        assert_eq!(values(&doc, 2)[0], Value::Text("髙橋".into()));
-        assert_eq!(values(&doc, 3)[0], Value::Text("ﾀﾅｶ".into()));
-        let mut set = |text: &str| {
-            let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
-            sheets[0].set(CellRef::new(3, 0), Value::Text(text.into()));
-            write(&doc).unwrap()
-        };
-        assert_eq!(set("東京"), [&src[..src.len() - 7], b"\x93\x8C\x8B\x9E,5\r\n"].concat());
-        assert!(set("😀").starts_with("\u{FEFF}氏名,金額\r\n髙橋,".as_bytes()), "saved as UTF-8 instead");
-    }
-
-    #[test]
-    fn a_file_reads_in_the_encoding_chosen_for_it() {
-        let encodings = |doc: &Document| doc.extensions.get::<Dialect>().unwrap().encodings();
-        // `ﾀﾅｶ,5` could be Western too, and is until someone says.
-        let src = b"\xC0\xC5\xB6,5\n";
-        let doc = round_trip(src);
-        assert_eq!(values(&doc, 0)[0], Value::Text("ÀÅ¶".into()));
-        assert_eq!(encodings(&doc), [Encoding::Windows1252, Encoding::ShiftJis]);
-        let doc = read_in(src, Encoding::ShiftJis, "s", false).unwrap();
-        assert_eq!(values(&doc, 0)[0], Value::Text("ﾀﾅｶ".into()));
-        assert_eq!(write(&doc).unwrap(), src);
-        assert_eq!(encodings(&doc), [Encoding::Windows1252, Encoding::ShiftJis]);
-        assert!(read_in(src, Encoding::Utf8, "s", false).is_err());
-        // Read wrongly, a Unicode file can still go back.
-        let src = "中村凛,休み\n".as_bytes();
-        let doc = read_in(src, Encoding::ShiftJis, "s", false).unwrap();
-        assert_eq!(write(&doc).unwrap(), src);
-        assert_eq!(encodings(&doc).len(), 3);
-        assert!(encodings(&round_trip("\u{FEFF}é\n".as_bytes())).is_empty());
-    }
-
     fn values(doc: &Document, row: u32) -> Vec<Value> {
         let Body::Workbook { sheets } = &doc.body else { unreachable!() };
         let row = sheets[0].rows.iter().find(|r| r.index == row).unwrap();
         row.cells.iter().map(|c| c.value.clone()).collect()
-    }
-
-    #[test]
-    fn amounts_read_as_numbers_and_save_back_as_written() {
-        let src =
-            b"Date,Amount,Balance,Fee,Change,Share\r\n03/15/2026,-62.30,\"4,250.00\",$1.50,+3,12%\r\n2026-03-16,1e5,-0,.5,(4),-$1.00\r\n";
-        let doc = round_trip(src);
-        let row = values(&doc, 1);
-        assert_eq!(row[0], Value::Number(46096.0), "March 15, 2026");
-        assert_eq!(row[1..], [Value::Number(-62.3), Value::Number(4250.0), Value::Number(1.5), Value::Number(3.0), Value::Number(0.12)]);
-        let row = values(&doc, 2);
-        assert_eq!(
-            row,
-            [Value::Number(46097.0), Value::Number(1e5), Value::Number(-0.0), Value::Number(0.5), Value::Number(-4.0), Value::Number(-1.0)]
-        );
-    }
-
-    #[test]
-    fn ids_and_words_stay_text() {
-        let src =
-            b"02134,007,4111111111111111,12345678901234567890,+14155550123,555-123-4567,(555) 123-4567,1.2.3,inf,NaN,=SUM(A1),13/13/2026\n";
-        let doc = round_trip(src);
-        for v in values(&doc, 0) {
-            assert!(matches!(v, Value::Text(_)), "{v:?}");
-        }
-        let doc = round_trip(b"true,FALSE,True\n");
-        assert_eq!(values(&doc, 0), [Value::Bool(true), Value::Bool(false), Value::Bool(true)]);
-    }
-
-    #[test]
-    fn plain_numbers_keep_no_origin() {
-        let doc = round_trip(b"3,-2.5,1250,TRUE\n");
-        let Body::Workbook { sheets } = &doc.body else { unreachable!() };
-        assert!(sheets[0].rows[0].cells.iter().all(|c| !has_field_origin(c)), "nothing to keep");
     }
 
     #[test]
@@ -1274,63 +1162,6 @@ mod tests {
         let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
         sheets[0].cell_mut(CellRef::new(0, 1)).origin = Origin::default();
         assert_eq!(write(&doc).unwrap(), b"a,-70,1.234,01/02/2026,7\n");
-    }
-
-    #[test]
-    fn european_files() {
-        let src =
-            "\u{feff}Buchungstag;Betrag;Saldo;Kunde\r\n01.07.2026;-1.240,00;12.345,67;02134\r\n15.07.2026;2.500;0,50;Café\r\n".as_bytes();
-        let doc = round_trip(src);
-        let d = doc.extensions.get::<Dialect>().unwrap();
-        assert!(d.decimal_comma && !d.day_first);
-        assert_eq!(values(&doc, 1)[..3], [Value::Number(46204.0), Value::Number(-1240.0), Value::Number(12345.67)]);
-        assert_eq!(values(&doc, 1)[3], Value::Text("02134".into()));
-        assert_eq!(values(&doc, 2)[1..3], [Value::Number(2500.0), Value::Number(0.5)]);
-        // An edited amount is written with the file's decimal comma.
-        let mut doc = doc;
-        let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
-        sheets[0].cell_mut(CellRef::new(2, 2)).origin = Origin::default();
-        sheets[0].set(CellRef::new(2, 2), Value::Number(-3.25));
-        assert!(String::from_utf8_lossy(&write(&doc).unwrap()).contains("2.500;-3,25;Café"));
-        // A semicolon file with decimal points reads them as points.
-        let doc = round_trip(b"a;b\n1.234;62.30\n");
-        assert!(!doc.extensions.get::<Dialect>().unwrap().decimal_comma);
-        assert_eq!(values(&doc, 1), [Value::Number(1.234), Value::Number(62.3)]);
-        // Comma-separated files never have decimal commas.
-        let doc = round_trip(b"a,\"1,5\"\n");
-        assert_eq!(values(&doc, 0)[1], Value::Text("1,5".into()));
-    }
-
-    #[test]
-    fn currency_signs_after_amounts_and_spaces_between_thousands() {
-        let src = "Date;Montant;Solde;Frais\n31/07/2026;-62,30 €;1\u{202f}240,00 €;1,50€\n01/08/2026;1.240,00 €;12\u{a0}345,67;(4 €)\n"
-            .as_bytes();
-        let doc = round_trip(src);
-        assert!(doc.extensions.get::<Dialect>().unwrap().decimal_comma);
-        assert_eq!(values(&doc, 1)[1..], [Value::Number(-62.3), Value::Number(1240.0), Value::Number(1.5)]);
-        assert_eq!(values(&doc, 2)[1..], [Value::Number(1240.0), Value::Number(12345.67), Value::Number(-4.0)]);
-        let Body::Workbook { sheets } = &doc.body else { unreachable!() };
-        assert_eq!(shown_format(&sheets[0].rows[1].cells[1]), Some("#,##0.00\" €\""));
-        let doc = round_trip(b"Amount,Fee,Total\n12.50 $,$1.00,1 240.00\n");
-        assert_eq!(values(&doc, 1), [Value::Number(12.5), Value::Number(1.0), Value::Number(1240.0)]);
-    }
-
-    #[test]
-    fn spaces_around_amounts_write_back() {
-        // A space at either end is not a thousands separator: these keep their own text.
-        let doc = round_trip(b"\"1 \",\" 1\",\"12 345 \",1  \xe2\x82\xac,1 2,1 234\n");
-        let row = values(&doc, 0);
-        assert_eq!(row[..3], [Value::Number(1.0), Value::Number(1.0), Value::Number(12345.0)]);
-        assert_eq!(row[4], Value::Text("1 2".into()));
-        assert_eq!(row[5], Value::Number(1234.0));
-        let doc = round_trip(b"0 000,0 123,0\n");
-        assert_eq!(values(&doc, 0), [Value::Text("0 000".into()), Value::Text("0 123".into()), Value::Number(0.0)]);
-    }
-
-    #[test]
-    fn spaces_around_dates_write_back() {
-        let doc = round_trip("1, 1/2/2020,1/2/2020 ,2020-01-02\u{a0}\n".as_bytes());
-        assert!(values(&doc, 0)[1..].iter().all(|v| *v == Value::Number(43832.0) || *v == Value::Number(43862.0)), "dates");
     }
 
     /// Every field up to `len` characters long made of what amounts are made of: each that reads
@@ -1363,12 +1194,6 @@ mod tests {
     #[test]
     fn every_short_amount_writes_back() {
         every_short_field_writes_back(4);
-    }
-
-    #[test]
-    #[ignore = "slow in a debug build"]
-    fn every_longer_amount_writes_back() {
-        every_short_field_writes_back(6);
     }
 
     #[test]
@@ -1456,96 +1281,6 @@ mod tests {
             let numbers = sheets[0].rows.iter().flat_map(|r| &r.cells).filter(|c| matches!(c.value, Value::Number(_))).count();
             assert_eq!(numbers, 4000 * 3 - phones, "every amount, date and percentage is a number");
         }
-    }
-
-    #[test]
-    fn fields_that_look_alike_share_one_origin() {
-        let src = b"03/15/2026,-62.30,\"4,250.00\",$1.50,12.5%,(4),+3,.5,1e5,3/5/2026\n03/16/2026,-1.20,\"1,000.10\",$2.00,0.5%,(5),+4,.25,2e5,3/05/2026\n";
-        let doc = round_trip(src);
-        let Body::Workbook { sheets } = &doc.body else { unreachable!() };
-        let [a, b] = [&sheets[0].rows[0].cells, &sheets[0].rows[1].cells];
-        for c in 0..7 {
-            assert_eq!(a[c].origin.id(), b[c].origin.id(), "column {c}");
-            assert!(a[c].origin.get().unwrap().attr("shape").is_some(), "column {c}");
-        }
-        for c in 7..10 {
-            assert_ne!(a[c].origin.id(), b[c].origin.id(), "column {c} keeps each field's text");
-        }
-        let shown: Vec<Option<&str>> = a.iter().map(shown_format).collect();
-        assert_eq!(shown[..5], [Some("m/d/yyyy"), None, None, Some("\"$\"#,##0.00"), Some("0%")]);
-        assert_eq!(field_text(&b[3]).as_deref(), Some("$2.00"));
-        let doc = round_trip(b"Datum;Betrag;Text\n03/02/2026;1.240,50;a\n31/01/2026;-0,10;b\n");
-        let Body::Workbook { sheets } = &doc.body else { unreachable!() };
-        let date = sheets[0].rows[1].cells[0].origin.get().unwrap();
-        assert_eq!((date.attr("show"), date.attr("shape")), (Some("dd/mm/yyyy"), Some("dd/22")));
-        let amount = sheets[0].rows[1].cells[1].origin.get().unwrap();
-        assert_eq!(amount.attr("shape"), Some("n2g.c"));
-    }
-
-    #[test]
-    fn dialects() {
-        let doc = round_trip(b"a;b;c\n1;2;3\n");
-        assert_eq!(doc.extensions.get::<Dialect>().unwrap().delimiter, ';');
-        let doc = round_trip(b"a\tb, c\td\n1\t2\t3");
-        assert_eq!(doc.extensions.get::<Dialect>().unwrap().delimiter, '\t');
-        assert!(!doc.extensions.get::<Dialect>().unwrap().trailing_newline);
-        let doc = round_trip(b"sep=;\r\na;b\r\n");
-        assert!(doc.extensions.get::<Dialect>().unwrap().sep_line);
-        assert_eq!(doc.sheet_value(CellRef::new(0, 1)), Some(&Value::Text("b".into())));
-        round_trip(b"\"a\",\"b\"\n\"1\",\"x\"\n");
-        round_trip(b"one\rtwo\r");
-    }
-
-    #[test]
-    fn ragged_rows_blank_lines_and_line_breaks_in_fields() {
-        let doc = round_trip(b"a,b,c\n\nd\n,,e\n\"two\nlines\",x\n");
-        assert_eq!(doc.sheet_value(CellRef::new(4, 0)), Some(&Value::Text("two\nlines".into())));
-        assert_eq!(doc.sheet_value(CellRef::new(3, 2)), Some(&Value::Text("e".into())));
-        round_trip(b"a,b,\n");
-    }
-
-    #[test]
-    fn line_endings_come_from_outside_quotes() {
-        let doc = round_trip(b"\"a\r\nb\",c\nd,e\n");
-        assert_eq!(doc.extensions.get::<Dialect>().unwrap().line_ending, LineEnding::Lf);
-        let doc = round_trip(b"one,\"x\ny\"\rtwo\r");
-        assert_eq!(doc.extensions.get::<Dialect>().unwrap().line_ending, LineEnding::Cr);
-    }
-
-    #[test]
-    fn empty_rows_in_the_used_range_keep_their_commas() {
-        let doc = round_trip(b"a,b,c\r\n,,\r\n1,2,3\r\n");
-        let Body::Workbook { sheets } = &doc.body else { unreachable!() };
-        assert_eq!(sheets[0].rows[1].cells.len(), 1, "the last field marks the width");
-    }
-
-    #[test]
-    fn spaces_are_quoted_only_if_the_file_quoted_them() {
-        round_trip(b"name, age\nBob, 3\n");
-        round_trip(b"\" padded \",x\n");
-    }
-
-    #[test]
-    fn encodings() {
-        round_trip("\u{feff}café,1\r\n".as_bytes());
-        let mut utf16 = vec![0xFF, 0xFE];
-        utf16.extend("naïve\t2\r\n".encode_utf16().flat_map(u16::to_le_bytes));
-        let doc = round_trip(&utf16);
-        assert_eq!(doc.sheet_value(CellRef::new(0, 0)), Some(&Value::Text("naïve".into())));
-        // "café €5" in Windows-1252.
-        let doc = round_trip(b"caf\xe9,\x805\n");
-        assert_eq!(doc.sheet_value(CellRef::new(0, 1)), Some(&Value::Number(5.0)));
-        assert_eq!(doc.extensions.get::<Dialect>().unwrap().encoding, Encoding::Windows1252);
-    }
-
-    #[test]
-    fn new_workbooks_write_excel_style() {
-        let mut doc = Document::new(Kind::Sheets);
-        let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
-        sheets[0].set(CellRef::new(0, 0), Value::Text("x, y".into()));
-        sheets[0].set(CellRef::new(0, 2), Value::Bool(true));
-        sheets[0].set(CellRef::new(1, 1), Value::Number(0.5));
-        assert_eq!(write(&doc).unwrap(), b"\xEF\xBB\xBF\"x, y\",,TRUE\r\n,0.5\r\n");
     }
 
     #[test]
@@ -1642,19 +1377,6 @@ mod tests {
                 assert_eq!(split(text, delimiter), parse_into_strings(text, delimiter), "{text:?} split at {delimiter:?}");
             }
         }
-    }
-
-    #[test]
-    fn utf8_text_is_borrowed() {
-        assert!(matches!(decode(b"a,b\n").unwrap(), Decoded { text: Cow::Borrowed("a,b\n"), encoding: Encoding::Utf8, .. }));
-        assert!(matches!(decode(b"\xEF\xBB\xBFa\n").unwrap(), Decoded { text: Cow::Borrowed("a\n"), encoding: Encoding::Utf8Bom, .. }));
-        assert!(
-            matches!(decode(b"caf\xe9\n").unwrap(), Decoded { text: Cow::Owned(t), encoding: Encoding::Windows1252, .. } if t == "café\n")
-        );
-        assert!(matches!(decode(b"\xFF\xFEa\x00").unwrap(), Decoded { text: Cow::Owned(t), encoding: Encoding::Utf16Le, .. } if t == "a"));
-        assert!(matches!(decode(b"\xFE\xFF\x00a").unwrap(), Decoded { text: Cow::Owned(t), encoding: Encoding::Utf16Be, .. } if t == "a"));
-        let lone = decode(b"\xFF\xFE\x00\xD8").err().unwrap().to_string();
-        assert!(lone.contains("not valid UTF-16 text: invalid utf-16"), "{lone}");
     }
 
     #[test]

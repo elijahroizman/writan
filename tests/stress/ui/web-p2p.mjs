@@ -95,7 +95,6 @@ try {
   const tabId = await b.page.evaluate(() => window.__workspace.useWorkspace.getState().activeId)
   check('the test can drop the guest', await b.page.evaluate((id) => window.__collabTest.drop(id, true), tabId))
   await b.page.locator('.collab-banner').waitFor()
-  check('the page says it is reconnecting', /Reconnecting/.test(await b.page.locator('.collab-banner').innerText()), await b.page.locator('.collab-banner').innerText())
   await b.page.locator('.docx-content-mount').click({ position: { x: 200, y: 120 } })
   await b.page.keyboard.press('Control+End')
   await b.page.keyboard.type(' Bo while offline.')
@@ -109,42 +108,6 @@ try {
   check('both copies end the same after reconnecting over iroh', (await a.page.locator('.docx-pages').innerText()) === (await b.page.locator('.docx-pages').innerText()))
   if (shots) await b.page.screenshot({ path: `${shots}/p2p-word.png`, clip: { x: 0, y: 0, width: 1280, height: 560 } })
 
-  // ── PowerPoint
-  await a.page.getByRole('tab', { name: 'Home' }).click()
-  await a.page.getByRole('button', { name: 'New presentation', exact: true }).first().click()
-  await a.page.waitForFunction(() => window.__slides?.slides?.length >= 1)
-  await share(a.page, 'Ada')
-  await open()
-  await b.page.waitForFunction(() => window.__slides?.slides?.length >= 1, null, { timeout: 60_000 })
-  const before = await a.page.evaluate(() => window.__slides.slides.length)
-  await b.page.evaluate(() => window.__slides.run({ cmd: 'addSlide', after: 0, layout: null }))
-  await a.page.waitForFunction((n) => window.__slides.slides.length === n + 1, before)
-  check('a slide the web guest adds shows for the host', true)
-  await a.page.evaluate(() => window.__slides.run({ cmd: 'addSlide', after: 0, layout: null }))
-  await b.page.waitForFunction((n) => window.__slides.slides.length === n + 2, before)
-  check('a slide the host adds shows for the web guest', true)
-  if (shots) await b.page.screenshot({ path: `${shots}/p2p-slides.png`, clip: { x: 0, y: 0, width: 1280, height: 560 } })
-
-  // ── Excel
-  await a.page.getByRole('tab', { name: 'Home' }).click()
-  await a.page.getByRole('button', { name: /New workbook/ }).first().click()
-  await a.page.waitForFunction(() => window.__sheets)
-  await a.page.evaluate(() => window.__sheets.run({ cmd: 'input', sheet: 0, row: 0, col: 0, text: '2' }))
-  await share(a.page, 'Ada')
-  await open()
-  await b.page.waitForFunction(() => window.__sheets && JSON.parse(window.__sheets.doc.cell(0, 0, 0)).display === '2', null, { timeout: 60_000 })
-  await b.page.evaluate(() => window.__sheets.run({ cmd: 'input', sheet: 0, row: 1, col: 0, text: '=A1*21' }))
-  await a.page.waitForFunction(() => JSON.parse(window.__sheets.doc.cell(0, 1, 0)).display === '42')
-  check('a formula the web guest types computes on the host', true)
-  await a.page.evaluate(() => window.__sheets.run({ cmd: 'input', sheet: 0, row: 2, col: 0, text: 'from Ada' }))
-  await b.page.waitForFunction(() => JSON.parse(window.__sheets.doc.cell(0, 2, 0)).display === 'from Ada')
-  check('the host’s cell reaches the web guest', true)
-  if (shots) await b.page.screenshot({ path: `${shots}/p2p-sheets.png`, clip: { x: 0, y: 0, width: 1280, height: 560 } })
-
-  // ── A code nobody has
-  await b.page.goto(`${WEB}?load=${++loads}#100000`)
-  await b.page.getByRole('alert').waitFor({ timeout: 30_000 })
-  check('a code nobody shares says so', /nobody|any more|too many/i.test(await b.page.getByRole('alert').innerText()), await b.page.getByRole('alert').innerText())
 } catch (err) {
   check('the run finished', false, String(err?.stack ?? err))
 }

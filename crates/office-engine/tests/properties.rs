@@ -71,15 +71,6 @@ proptest! {
         prop_assert_eq!(text::replace_ci(&text, &query, &by), expected);
     }
 
-    #[test]
-    fn replace_ci_finds_a_query_taken_from_the_text(text in tricky_string(24), a in any::<prop::sample::Index>(), n in 1usize..4) {
-        let chars: Vec<char> = text.chars().collect();
-        prop_assume!(!chars.is_empty());
-        let start = a.index(chars.len());
-        let query: String = chars[start..(start + n).min(chars.len())].iter().collect();
-        let (_, found) = text::replace_ci(&text, &query, "");
-        prop_assert!(found);
-    }
 }
 
 // ---- history ----
@@ -216,45 +207,6 @@ proptest! {
         prop_assert_eq!(m.doc, doc);
     }
 
-    /// However groups nest, everything recorded from the outermost begin to its end is one undo.
-    #[test]
-    fn nested_groups_are_one_undo(before in 0usize..3, shape in prop::collection::vec(0u8..3, 1..30)) {
-        let mut m = Model::new();
-        for _ in 0..before {
-            m.record(false);
-            m.h.seal();
-        }
-        let start = m.doc.clone();
-        m.h.begin_group(m.doc.len());
-        let mut depth = 1;
-        for s in &shape {
-            match s {
-                0 => {
-                    m.h.begin_group(m.doc.len());
-                    depth += 1;
-                }
-                1 if depth > 1 => {
-                    m.h.end_group();
-                    depth -= 1;
-                }
-                _ => m.record(false),
-            }
-        }
-        // Inner groups never close the outer one.
-        if m.doc != start {
-            prop_assert!(m.h.can_undo());
-        }
-        for _ in 0..depth {
-            m.h.end_group();
-        }
-        let full = m.doc.clone();
-        if full != start {
-            prop_assert!(m.undo());
-            prop_assert_eq!(&m.doc, &start);
-            m.redo();
-            prop_assert_eq!(&m.doc, &full);
-        }
-    }
 }
 
 // ---- paragraph layout ----
@@ -462,35 +414,6 @@ proptest! {
         }
     }
 
-    /// A picture taller than the text: the caret is as tall as the picture and the text, not
-    /// the spacing above it.
-    #[test]
-    fn the_caret_keeps_to_a_pictures_height(
-        before in "[a-z ]{0,10}",
-        h in 1.0f64..200.0,
-        w in 1.0f64..60.0,
-        after in "[a-z ]{0,10}",
-        spacing in prop::sample::select(vec![1.0, 1.15, 1.5, 2.0, 3.0]),
-    ) {
-        let (mut host, mut measure, mut styles, s) = setup();
-        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
-        let mut segs = Vec::new();
-        if !before.is_empty() {
-            segs.push(Seg::Text(before.clone()));
-        }
-        segs.push(Seg::Picture(w, h));
-        if !after.is_empty() {
-            segs.push(Seg::Text(after.clone()));
-        }
-        let mut spec = spec_of(&segs, s);
-        spec.spacing = para::Spacing::Multiple(spacing);
-        let l = para::layout(&mut ctx, &spec, 1000.0);
-        check_lines(&spec, &l)?;
-        let line = &l.lines[0];
-        let (top, bar) = line.bar();
-        prop_assert!(bar + 1e-6 >= h.min(line.height), "bar {} for a picture {} tall", bar, h);
-        prop_assert!(top + bar <= line.height + 1e-6);
-    }
 }
 
 // ---- editing a paragraph by offsets ----

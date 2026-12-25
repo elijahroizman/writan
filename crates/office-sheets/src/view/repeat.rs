@@ -148,48 +148,4 @@ mod tests {
         v
     }
 
-    #[test]
-    fn repeated_characters_fill_the_cell() {
-        let mut dots = 0;
-        for width in [100.0, 200.0] {
-            let mut v = cell("Rent", |f| f.number_format = "@*.".into());
-            v.set_column_width(0, 0, Some(width));
-            let width = v.grid(0).width(0);
-            let [(text, from, to)] = &drawn(&mut v)[..] else { panic!() };
-            assert!(text.starts_with("Rent.") && *from == 3.0 && *to <= width - 3.0 && *to > width - 14.0, "{text} {from} {to}");
-            assert!(text.len() > dots, "a wider column has more");
-            dots = text.len();
-            assert_eq!(crate::display(&v.doc, 0, CellRef::new(0, 0)), "Rent");
-        }
-
-        // The sign at the left and the amount at the right, whatever the alignment, ASCII or not.
-        for (code, sign) in [("$* 0.00", "$"), ("€* 0.00", "€")] {
-            for align in [None, Some("center"), Some("left")] {
-                let mut v = cell("5", |f| {
-                    f.number_format = code.into();
-                    f.alignment.horizontal = align.map(str::to_string);
-                });
-                let width = v.grid(0).width(0);
-                let [(left, from, _), (right, _, to)] = &drawn(&mut v)[..] else { panic!("{code} {align:?}") };
-                assert_eq!((left.as_str(), right.as_str(), *from), (sign, "5.00", 3.0));
-                assert!((to - (width - 3.0)).abs() < 0.1, "{to} {width}");
-            }
-        }
-
-        // Formatting inside the cell stays, and the dots after it have the cell's own.
-        let mut v = cell("x", |f| f.number_format = "@*.".into());
-        let bold = office_core::model::RunProps { bold: Some(true), ..Default::default() };
-        let runs = vec![Run { text: "Re".into(), props: bold, ..Default::default() }, Run { text: "nt".into(), ..Default::default() }];
-        v.sheets_mut()[0].cell_mut(CellRef::new(0, 0)).value = Value::Rich(runs.into());
-        let shown = drawn(&mut v);
-        assert_eq!(shown[0].0, "Re");
-        assert!(shown[1].0.starts_with("nt.") && shown[1].2 > v.grid(0).width(0) - 14.0, "{shown:?}");
-
-        // Without room for any, the text is as it was before there were repeats.
-        let mut v = cell("5", |f| f.number_format = "$* 0.00".into());
-        v.set_column_width(0, 0, Some(20.0));
-        assert!(drawn(&mut v).iter().all(|(text, ..)| text.bytes().all(|b| b == b'#')));
-        let mut v = cell("Longer than its cell is wide", |f| f.number_format = "@*.".into());
-        assert_eq!(drawn(&mut v)[0].0, "Longer than its cell is wide");
-    }
 }

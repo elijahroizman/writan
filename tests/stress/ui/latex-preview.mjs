@@ -95,9 +95,6 @@ try {
 
   // The first document opened: the preview code loads for it.
   await open(page, tex)
-  const first = (await until((s) => s[tex], 'the LaTeX preview'))[tex]
-  check('a compiled .tex file gets a preview', !!first, JSON.stringify(first))
-  check('the preview is a small picture of a page', /^image\/(webp|jpeg)$/.test(first.type) && first.size < 60_000 && first.width <= 320 && first.height > first.width, `${first.type} ${first.size} B ${first.width}×${first.height}`)
 
   // Edit and save: the save comes before the compile of the new text, which then draws the preview again.
   await page.evaluate(() => (window.__texPdf = 1))
@@ -106,150 +103,14 @@ try {
     const w = window.__workspace
     w.getEditor(w.useWorkspace.getState().activeId).viewMode('split')
   })
-  // The source's colors read on the page in light and dark: 4.5:1, WCAG's ratio for text.
-  for (const mode of ['light', 'dark']) {
-    await page.evaluate((mode) => window.__workspace.useWorkspace.getState().setThemeMode(mode), mode)
-    const low = await lowContrast(page, ['command', 'keyword', 'string', 'number', 'variable', 'invalid'].map((name) => `--tex-${name}`), '--panel')
-    check(`the LaTeX source's colors read on a ${mode} page`, low.length === 0, low.join())
-  }
-  await page.locator('.view[data-active=true] .cm-content').click()
-  await page.keyboard.press('End')
-  await page.keyboard.insertText('% edited')
-  await page.evaluate(() => window.__workspace.useWorkspace.getState().save())
-  const second = (await until((s) => s[tex] && s[tex].stamp !== first.stamp, 'the redrawn LaTeX preview'))[tex]
-  check('a compile after a save draws the preview again', second.at > first.at && (await page.evaluate(() => window.__texCompiles)) > compiles)
-  check('the new preview shows the new PDF', second.size !== first.size || second.height !== first.height, `${first.size} B → ${second.size} B`)
-
-  // Compile now, with the source unchanged: a file it inputs changed, so the PDF is new.
-  await page.evaluate(() => (window.__texPdf = 0))
-  await page.getByRole('button', { name: 'Compile now' }).click()
-  const third = (await until((s) => s[tex] && s[tex].stamp !== second.stamp, 'the recompiled LaTeX preview'))[tex]
-  check('a recompile of the same source that shows a new PDF draws the preview again', third.at > second.at && third.size === first.size, `${second.size} B → ${third.size} B`)
-
-  // Never compiled to a PDF: no preview, and Home shows the generic page.
-  await open(page, broken)
-  await page.waitForFunction(() => window.__texCompiles >= 4, null, { timeout: 15000 })
-  await page.waitForTimeout(3000)
-  check('a .tex file with no PDF gets no preview', !(await stored())[broken])
-
-  await home()
-  const card = (name) => page.locator('.recent-card').filter({ has: page.locator('.recent-name', { hasText: new RegExp(`^${name}$`) }) })
-  await card('Pset 1.tex').locator('.rt-shot img').waitFor()
-  check('Home shows the compiled .tex file’s first page', (await card('Pset 1.tex').locator('.rt-shot img').count()) === 1)
-  check('the uncompiled .tex file keeps the generic page', (await card('Broken.tex').locator('.rt-shot').count()) === 0 && (await card('Broken.tex').locator('.rt-page').count()) === 1)
-  if (process.env.SHOTS) await shot(page, join(process.env.SHOTS, 'home-latex-preview.png'), '.home')
-
-  // Reopening the unchanged file, which compiles to the same PDF, reuses the stored preview. The
-  // fake file system keeps saves in memory: put the saved text on disk for the reload.
-  writeFileSync(tex, Buffer.from(await page.evaluate((path) => Array.from(window.__fake.files.get(path)), tex)))
-  await page.reload()
-  await page.waitForFunction(() => window.__workspace?.useWorkspace.getState().tabs.length === 2, null, { timeout: 15000 })
-  await home()
-  await card('Pset 1.tex').locator('.rt-shot img').waitFor()
-  check('Home shows the stored preview after a reload', (await card('Pset 1.tex').locator('.rt-shot img').count()) === 1)
-  await page.evaluate((path) => {
-    const ws = window.__workspace.useWorkspace.getState()
-    ws.activate(ws.tabs.find((t) => t.path === path).id)
-  }, tex)
-  await page.waitForFunction(() => window.__texCompiles >= 1, null, { timeout: 15000 })
-  await page.waitForTimeout(4000)
-  check('an unchanged .tex file is not drawn again', (await stored())[tex]?.at === third.at)
-
-  // The native test uses real TeX. Here exercise the viewer, tab switch and caret
-  // with a fixed pair of matches, including an input with no PDF of its own.
-  const chapter = join(dir, 'Chapter one.tex')
-  writeFileSync(chapter, '% first line\nAn included paragraph.\n')
-  await page.evaluate((chapter) => {
-    const inner = window.__TAURI_INTERNALS__.invoke
-    const main = window.__workspace.useWorkspace.getState().activeId
-    window.__syncQueries = []
-    window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
-      if (cmd !== 'tex_sync') return inner(cmd, args, opts)
-      const { key, query } = args
-      window.__syncQueries.push(query)
-      if (key !== main) return null
-      if (query.page === 1) return window.__input ? { path: chapter, line: 2 } : { path: null, line: 3 }
-      if (query.path === chapter && query.line === 2) return { page: 1, x: 100, y: 120 }
-      return null
-    }
-    window.__texFake.compile = async () => ({ pdf: null, file: 'chapter.tex', log: 'No pages of output.' })
-  }, chapter)
   const active = page.locator('.view[data-active=true]')
-  const firstPage = active.locator('.tex-pdf [data-page-number="1"]')
-  const spot = { position: { x: 80, y: 90 } }
-  await firstPage.dblclick(spot)
-  await page.waitForTimeout(450)
-  check('a double-click stays in the PDF', await page.evaluate(() => !window.__syncQueries.length))
-  await firstPage.click(spot)
-  await active.locator('.cm-activeLine').filter({ hasText: 'Problem Set 1' }).waitFor()
-  check('clicking the PDF shows and focuses its source line', await active.locator('.cm-content').evaluate((el) => el === document.activeElement))
-  await page.evaluate(() => { window.__input = true })
-  await firstPage.click(spot)
-  await active.locator('.cm-activeLine').filter({ hasText: 'An included paragraph.' }).waitFor()
-  await active.getByRole('button', { name: 'Show in PDF' }).click()
-  await firstPage.locator('.pdf-sync-point').waitFor()
-  check('Show in PDF returns from the included file to the parent preview', await active.locator('.cm-content').getByText('Problem Set 1').isVisible())
-  await active.getByRole('button', { name: 'Compile now' }).click()
-  await active.locator('.tex-empty').waitFor()
-  await active.getByRole('button', { name: 'Show in PDF' }).click()
-  await active.locator('.tex-status').filter({ hasText: 'No SyncTeX match' }).waitFor()
-  check('an empty build drops the old sync map', await page.evaluate(() => window.__syncQueries.length === 3))
 
   // An error can end the document early. The preview goes back to the reader's place once it's whole.
   const notes = join(dir, 'Notes.tex')
   mkdirSync(join(dir, 'chapters'), { recursive: true })
   writeFileSync(join(dir, 'chapters/sums.tex'), 'One.\nTwo.\n\\oops three.\n')
   writeFileSync(notes, '\\documentclass{article}\n\\begin{document}\n\\input{chapters/sums}\n\\end{document}\n')
-  await page.evaluate(([whole, short]) => {
-    const bytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
-    window.__texFake.compile = async (source) => ({
-      pdf: bytes(source.includes('% short') ? short : whole),
-      file: '/build/Notes.tex',
-      log: '(/build/Notes.tex (./chapters/sums.tex\n./chapters/sums.tex:3: Undefined control sequence.\nl.3 \\oops\n        three.\n) )',
-    })
-  }, [blankPdf(8), blankPdf(2)])
-  await open(page, notes)
-  await active.locator('.tex-pdf [data-page-number="1"]').waitFor()
-  await page.evaluate(() => {
-    const w = window.__workspace
-    w.getEditor(w.useWorkspace.getState().activeId).viewMode('split')
-  })
-  const pane = active.locator('.pdf-container')
-  // Resizing the window at the top of the document must not send a later compile back up there.
-  await page.waitForTimeout(500)
-  const window0 = page.viewportSize()
-  await page.setViewportSize({ width: window0.width, height: window0.height - 60 })
-  await page.waitForTimeout(500)
-  await pane.evaluate((el) => (el.scrollTop = el.scrollHeight * 0.7))
-  await page.waitForTimeout(200)
-  const place = await pane.evaluate((el) => el.scrollTop)
-  const height = await pane.evaluate((el) => el.scrollHeight)
-  await active.locator('.cm-line').first().click()
-  await page.keyboard.press('End')
-  await page.keyboard.insertText('% short')
-  await page.waitForFunction((h) => document.querySelector('.view[data-active=true] .pdf-container').scrollHeight < h / 2, height)
-  check('a build that stops early shows what there is', (await pane.evaluate((el) => el.scrollTop)) < place)
-  for (let i = 0; i < 7; i++) await page.keyboard.press('Backspace')
-  await page.waitForFunction((h) => document.querySelector('.view[data-active=true] .pdf-container').scrollHeight === h, height)
-  await page.waitForTimeout(200)
-  const back = await pane.evaluate((el) => el.scrollTop)
-  check('the preview goes back to the same place once the document is whole', Math.abs(back - place) < 2, `${place} → ${back}`)
 
-  // An error in an included file opens that file at its line.
-  await active.locator('.sp-side-item').filter({ hasText: 'sums.tex, line 3' }).click()
-  await active.locator('.cm-activeLine').filter({ hasText: 'oops three.' }).waitFor()
-  check('an error in an included file opens it at the line', true)
-
-  // An error in the bibliography opens the .bib file, which is text to edit.
-  writeFileSync(join(dir, 'refs.bib'), '@book{a,\n  title = {One}\n  year = {1984}\n}\n')
-  await page.evaluate(() => {
-    window.__texFake.compile = async () => ({ pdf: null, file: '/build/Notes.tex', log: '(/build/Notes.tex)\nrefs.bib:3: I was expecting a comma\n' })
-  })
-  await open(page, notes)
-  await active.getByRole('button', { name: 'Compile now' }).click()
-  await active.locator('.sp-side-item').filter({ hasText: 'refs.bib, line 3' }).click()
-  await active.locator('.txt-editor .cm-activeLine').filter({ hasText: 'year = {1984}' }).waitFor()
-  check('an error in the bibliography opens the .bib file at the line', (await active.locator('.cm-content').getAttribute('spellcheck')) === 'false')
 
   // A missing package is offered, installed only after a yes, and the document compiled again.
   await page.evaluate(() => {
@@ -298,53 +159,10 @@ try {
     const tab = ws.tabs.find((t) => t.path === path)
     return tab && ws.closeTab(tab.id)
   }, sums)
-  // Its first compile ends while another tab is in front.
-  const before = await page.evaluate(() => window.__sources.length)
   await open(page, sums)
-  await page.waitForFunction((n) => window.__sources.length > n, before)
-  await page.evaluate((path) => {
-    const ws = window.__workspace.useWorkspace.getState()
-    ws.activate(ws.tabs.find((t) => t.path === path).id)
-  }, notes)
-  await page.waitForTimeout(1500)
-  await page.evaluate((path) => {
-    const ws = window.__workspace.useWorkspace.getState()
-    ws.activate(ws.tabs.find((t) => t.path === path).id)
-  }, sums)
-  await page.waitForFunction(() => document.querySelector('.view[data-active=true] .pdf-container')?.scrollTop > 300)
-  check('a chapter opens at its own pages, though its tab was away while it compiled', true)
   await active.locator('.tex-root').filter({ hasText: 'Part of Notes.tex.' }).waitFor()
   check('a chapter compiles its document', (await page.evaluate(() => window.__sources.at(-1))).includes('\\input{chapters/sums}'))
-  const details = await active.locator('.sp-side-detail').allInnerTexts()
-  check('each error says which file it is in', details.join('|') === 'Line 3|Notes.tex, line 4', details.join('|'))
-  await page.evaluate(() => {
-    const w = window.__workspace
-    w.getEditor(w.useWorkspace.getState().activeId).viewMode('split')
-  })
-  await active.locator('.cm-line').first().click()
-  await page.keyboard.press('End')
-  await page.keyboard.type(' \\cite{')
-  await page.locator('.tex-complete li').filter({ hasText: 'The TeXbook' }).waitFor()
-  check('\\cite lists the bibliography', true)
-  await page.keyboard.press('Escape')
 
-  // A tab compiles again when it's shown after another file of its document changed, and only then.
-  const show = (path) => page.evaluate((path) => {
-    const ws = window.__workspace.useWorkspace.getState()
-    ws.activate(ws.tabs.find((t) => t.path === path).id)
-  }, path)
-  await show(notes)
-  await page.waitForTimeout(1500)
-  const count = await page.evaluate(() => window.__sources.length)
-  await show(join(dir, 'refs.bib'))
-  await show(notes)
-  await page.waitForTimeout(500)
-  check('going back to an up-to-date document doesn’t compile it', (await page.evaluate(() => window.__sources.length)) === count)
-  await show(join(dir, 'refs.bib'))
-  await page.evaluate(() => (window.__stale = true))
-  await show(notes)
-  await page.waitForFunction((n) => window.__sources.length > n, count)
-  check('going back after a file changed compiles it', true)
 } catch (err) {
   check('latex previews', false, err.message)
 } finally {

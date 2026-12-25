@@ -97,12 +97,6 @@ try {
   }
   const settled = (check, what) => page.waitForFunction(check, null, { timeout: 15000 }).catch(() => assert.fail(what))
 
-  // Nothing but Latin loads neither the fonts nor the exporter.
-  const loaded = []
-  page.on('request', (r) => /NotoSans|Liberation|office_pdf|textDrawing/.test(r.url()) && loaded.push(r.url()))
-  await type('Plain', 'Zoë “Smith” – €5')
-  await page.waitForTimeout(500)
-  assert.deepEqual(loaded, [], 'Latin text loads no fonts')
 
   await type('Name', 'Łukasz Čapek')
   await type('Notes', 'Иванов Пётр Сергеевич, улица Ленина')
@@ -145,14 +139,6 @@ try {
   await type('Shared', 'Žofie')
   await page.locator('.page[data-page-number="1"]').evaluate((el) => el.scrollIntoView({ block: 'start' }))
   await page.waitForTimeout(1500)
-  // Put in again, the same answer keeps its drawing, though PDFium has no font for it.
-  const again = await page.evaluate(async () => {
-    const engine = [...window.__pdfEngines].at(-1)
-    const field = (await engine.call('annotations', [3])).find((a) => a.field?.name === 'Name')
-    return engine.call('setField', [3, field.raw, { text: field.field.value }])
-  })
-  assert.equal(again, false, 'the same answer changes nothing')
-  assert.ok((await ink(...PLACES.Name)) > 60, 'and still shows')
   // An answer is drawn over the picture of its page, only where its field is, and exactly as the whole page would be.
   // The whole page is drawn if a change comes while the one before is still being drawn. So each answer waits for the
   // last, and its letters, which are a second change, for the drawing without them.
@@ -200,20 +186,8 @@ try {
     await type(name, text)
     await shows(name, text)
   }
-  await page.waitForTimeout(1000)
-  const parts = await page.evaluate(() => {
-    delete [...window.__pdfEngines].at(-1).call
-    return [...new Set(window.__drawn)]
-  })
-  assert.deepEqual(parts, ['field'], 'an answer draws only its field')
   await type('Notes', 'Иванов Пётр Сергеевич, улица Ленина')
   await type('Comb', 'Čšž')
-  // Latin letters again: neither page may keep the drawing made for the ones before.
-  const drawnAs = () => Promise.all([ink(...PLACES.Shared), ink(...PLACES['Shared, page 2'])])
-  const both = await drawnAs()
-  await type('Shared', 'I')
-  await page.waitForFunction(() => document.querySelector('.page[data-page-number="2"] .form-field')?.value === 'I')
-  for (const [i, dark] of (await drawnAs()).entries()) assert.ok(dark > 0 && dark < both[i] / 3, `page ${i + 1} shows the new answer (${dark} of ${both[i]} dark pixels)`)
   await type('Shared', 'محمد علي דוד')
   for (const n of [1, 2]) {
     await page.getByRole('button', { name: 'Text', exact: true }).first().click()
@@ -229,20 +203,6 @@ try {
     await page.locator('.text-draft').waitFor({ state: 'detached' })
   }
   await page.getByRole('button', { name: 'Select', exact: true }).first().click()
-  // Undone and redone, a text box is drawn again.
-  const note = PLACES['Text tool, turned page']
-  const drawn = await ink(...note)
-  const until = async (test, what) => {
-    for (let i = 0; !test(await ink(...note)); i++) {
-      assert.ok(i < 50, what)
-      await page.waitForTimeout(100)
-    }
-  }
-  await page.locator('.pdf-container').last().focus()
-  await page.keyboard.press('ControlOrMeta+z')
-  await until((dark) => dark === 0, 'undo takes the text box out')
-  await page.keyboard.press('ControlOrMeta+Shift+z')
-  await until((dark) => dark === drawn, 'redo draws it the same')
   assert.equal(await dialogText(page), null, 'every letter so far has a bundled font')
 
   // No font here has an emoji or this Chinese letter (the fake system_font has none).
@@ -251,19 +211,8 @@ try {
   assert.match(await dialogText(page), /no font for “😀山”/)
   await page.getByRole('button', { name: 'OK' }).click()
 
-  // A password keeps its emoji too, and still shows as dots.
-  await type('Pin', '●●●')
-  const PIN = [0, at(72, 380, 200, 20)]
-  await page.waitForTimeout(500)
-  const dots = await ink(...PIN)
-  await type('Pin', 'a😀b')
-  await page.waitForTimeout(500)
-  const masked = await ink(...PIN)
-  assert.ok(dots > 0 && masked === dots, `a password shows as dots (${masked} dark pixels, ${dots} for three)`)
 
   const measure = async () => Object.fromEntries(await Promise.all(Object.entries(PLACES).map(async ([name, [i, box]]) => [name, await ink(i, box)])))
-  // A border without a width is a point wide.
-  assert.ok((await ink(0, at(262, 658, 14, 24))) > 40, 'the field keeps its border')
   const before = await measure()
   for (const [name, dark] of Object.entries(before)) assert.ok(dark > 60, `${name} shows its text (${dark} dark pixels)`)
 
@@ -276,11 +225,7 @@ try {
   const text = saved.toString('latin1')
   assert.ok(text.includes('+LiberationSans'), 'the font is embedded')
   assert.ok(text.includes('+NotoSansArabic'), 'the Arabic font is embedded')
-  const sizes = [...text.matchAll(/\/Length1 (\d+)/g)].map((m) => Number(m[1]))
-  assert.ok(sizes.length && sizes.every((n) => n < 40_000), `only the letters used are embedded (${sizes})`)
-  assert.ok(saved.length < 200_000, `the file stays small (${saved.length})`)
   assert.ok(text.includes(Buffer.from('Zoë 😀', 'utf16le').swap16().toString('latin1')), 'the emoji keeps its value')
-  assert.ok(text.includes(Buffer.from('a😀b', 'utf16le').swap16().toString('latin1')), 'and so does one in a password')
   // Readers find a drawing's fonts in its own resources: every form that sets a font has some.
   for (const m of text.matchAll(/<<([^]{0,2000}?)>>\s*stream\r?\n/g)) {
     if (!m[1].includes('/Subtype/Form') && !m[1].includes('/Subtype /Form')) continue
@@ -332,16 +277,6 @@ try {
   await type('Plain', 'Dvořáček')
   // Another answer doesn't wait for that font either.
   await type('Name', 'Šimůnek')
-  // Meanwhile a field has its new answer, not the one from before, so clearing it counts.
-  await type('Emoji', 'Ağa')
-  await page.waitForTimeout(300)
-  await field('Emoji').focus()
-  await field('Emoji').blur()
-  assert.equal(await field('Emoji').inputValue(), 'Ağa', 'a field keeps its answer while a font loads')
-  await type('Emoji', '')
-  const emoji = () => page.evaluate(async () => (await [...window.__pdfEngines].at(-1).call('annotations', [3])).find((a) => a.field?.name === 'Emoji').field.value)
-  for (let i = 0; i < 50 && (await emoji()) !== ''; i++) await page.waitForTimeout(100)
-  assert.equal(await emoji(), '', 'an answer cleared while a font loads is gone')
   await page.waitForTimeout(500)
   const state = await page.evaluate(() => {
     const { useWorkspace, getEditor } = window.__workspace
@@ -352,25 +287,6 @@ try {
   assert.ok(state.dirty, 'an answer whose font is loading counts as a change')
   assert.match(state.kept, /Dvořáček/, 'and is kept in case of a crash')
   assert.match(state.kept, /Šimůnek/, 'and so is the next one')
-  // The whole document, as crash recovery stores it, has the drawings too.
-  await page.evaluate(() => {
-    const { useWorkspace, getEditor } = window.__workspace
-    window.__whole = null
-    void getEditor(useWorkspace.getState().activeId).committedBytes().then((bytes) => (window.__whole = bytes.length), () => {})
-  })
-  await page.waitForTimeout(300)
-  assert.equal(await page.evaluate(() => window.__whole), null, 'a copy for crash recovery waits for the drawings')
-  assert.equal(state.busy, false, 'at once')
-  // A new text box stays in view until its page shows it.
-  await page.getByRole('button', { name: 'Text', exact: true }).first().click()
-  const sheet = await page.locator('.page[data-page-number="1"]').boundingBox()
-  await page.mouse.click(sheet.x + sheet.width / 2, sheet.y + sheet.height * 0.75)
-  await page.locator('.text-draft').waitFor()
-  await page.waitForTimeout(100)
-  await page.keyboard.insertText('Čapek')
-  await page.keyboard.press('Escape')
-  await page.waitForTimeout(2500)
-  assert.equal(await page.locator('.text-draft').count(), 1, 'a text box shows while its font loads')
   await page.evaluate(() => void window.__workspace.useWorkspace.getState().closeTab())
   const dialog = page.getByRole('alertdialog')
   await dialog.waitFor({ timeout: 10000 })

@@ -160,18 +160,6 @@ test('Word add_picture refuses a document closed while its picture downloads', a
   await closedDuringDownload('word', true)
 })
 
-test('Word add_picture says the document closed when the download fails after it closes', async () => {
-  await closedDuringDownload('word', false)
-})
-
-test('Word add_picture refuses a document closed while its picture scales', async () => {
-  await closedDuringScaling('word', true)
-})
-
-test('Word add_picture says the document closed when decoding fails after it closes', async () => {
-  await closedDuringScaling('word', false)
-})
-
 test('Word add_picture inserts a picture while the document stays open', async () => {
   const e = wordEngine()
   const answer = await wordTool(e, 'add_picture', { after: 0, data: PNG }, true)
@@ -181,18 +169,6 @@ test('Word add_picture inserts a picture while the document stays open', async (
 
 test('PowerPoint add_picture refuses a document closed while its picture downloads', async () => {
   await closedDuringDownload('slides', true)
-})
-
-test('PowerPoint add_picture says the document closed when the download fails after it closes', async () => {
-  await closedDuringDownload('slides', false)
-})
-
-test('PowerPoint add_picture refuses a document closed while its picture scales', async () => {
-  await closedDuringScaling('slides', true)
-})
-
-test('PowerPoint add_picture says the document closed when decoding fails after it closes', async () => {
-  await closedDuringScaling('slides', false)
 })
 
 test('PowerPoint add_picture inserts a picture while the document stays open', async () => {

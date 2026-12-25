@@ -110,7 +110,6 @@ try {
   release()
   await note(b.page).waitFor()
   check('a deletion that lost says what wasn’t deleted', /Your deletion of “Hello world from” didn’t go through/.test(await note(b.page).innerText()), await note(b.page).innerText())
-  if (shots) await note(b.page).screenshot({ path: `${shots}/word-not-deleted.png` })
   await note(b.page).getByRole('button', { name: 'Dismiss' }).click()
   await a.page.evaluate(() => window.__docxEditor.run({ cmd: 'undo' }))
   check('and the text is as it was', (await agree(bodyText)).trim() === 'Oh, Hello world from Bo')
@@ -132,15 +131,10 @@ try {
   check('the first change to the same word counts', typeof replaced === 'string' && replaced.trim() === 'Oh, Hello world from Ada', JSON.stringify(replaced))
   check('the guest is told its change didn’t go in', /Your change didn’t go in/.test(await note(b.page).innerText()), await note(b.page).innerText())
   check('the host is told nothing', (await note(a.page).count()) === 0)
-  if (shots) {
-    await b.page.screenshot({ path: `${shots}/word-lost.png` })
-    await note(b.page).screenshot({ path: `${shots}/word-note.png` })
-  }
   await note(b.page).getByRole('button', { name: 'Put back' }).click()
   await note(b.page).waitFor({ state: 'detached' })
   const back = await agree(bodyText)
   check('putting it back reaches both copies', typeof back === 'string' && back.trim() === 'Oh, Hello world from Cy', JSON.stringify(back))
-  if (shots) await b.page.screenshot({ path: `${shots}/word-put-back.png` })
 
   // Undo takes back the guest's own change, though the host has typed in its paragraph since.
   await a.page.keyboard.press('Control+Home')
@@ -155,7 +149,6 @@ try {
   await b.page.evaluate(() => { while (window.__docxEditor.run({ cmd: 'undo' }) === true); })
   await undoNote.waitFor()
   check('the guest is told why undo leaves a change', /can’t be undone/.test(await undoNote.innerText()) && /Someone changed the same thing/.test(await undoNote.innerText()), await undoNote.innerText())
-  if (shots) await undoNote.screenshot({ path: `${shots}/undo-note.png` })
   check('what the host wrote stays', (await agree(bodyText)).includes('Ada'))
 
   // ── PowerPoint: different shapes on one slide, then one shape moved two ways.
@@ -186,10 +179,6 @@ try {
   const first = await agree(boxes)
   check('the first move of one shape counts', first[0][1] === moved[0][1] + 40 && first[0][2] === moved[0][2], JSON.stringify([moved, first]))
   check('the guest is told about slide 1', /slide 1/.test(await note(b.page).innerText()), await note(b.page).innerText())
-  if (shots) {
-    await b.page.screenshot({ path: `${shots}/slides-lost.png` })
-    await note(b.page).screenshot({ path: `${shots}/slides-note.png` })
-  }
   await note(b.page).getByRole('button', { name: 'Put back' }).click()
   const second = await agree(boxes)
   check('putting the move back reaches both copies', second[0][1] === moved[0][1] && second[0][2] === moved[0][2] + 40, JSON.stringify([moved, second]))
@@ -210,10 +199,6 @@ try {
   await note(b.page).waitFor()
   check('the first value in a cell counts', (await agree(a1)) === 'first')
   check('the guest is told about A1', /A1 on Sheet1/.test(await note(b.page).innerText()), await note(b.page).innerText())
-  if (shots) {
-    await b.page.screenshot({ path: `${shots}/sheets-lost.png` })
-    await note(b.page).screenshot({ path: `${shots}/sheets-note.png` })
-  }
   await note(b.page).getByRole('button', { name: 'Put back' }).click()
   check('putting the value back reaches both copies', (await agree(a1)) === 'second')
   // The button had the focus, so undo goes to the workbook directly.
@@ -233,7 +218,6 @@ try {
   await run(a.page, { cmd: 'shiftRows', sheet: 0, at: 1, n: 1 })
   await b.page.waitForFunction(() => JSON.parse(window.__sheets.doc.cell(0, 4, 0)).input === 'item4')
   await b.page.keyboard.type('te"')
-  if (shots) await b.page.screenshot({ path: `${shots}/sheets-typing-moved.png` })
   await b.page.keyboard.press('Enter')
   check('typing in a cell goes with its row', (await agree(cell(4, 1))) === '=A5&" rate"', JSON.stringify(await agree(cell(4, 1))))
   check('the cell that took its place is as it was', (await agree(cell(3, 1))) === '8 hours each')
@@ -261,7 +245,6 @@ try {
   await note(b.page).waitFor()
   check('what was typed in a deleted cell is kept', /You typed “County rate”/.test(await note(b.page).innerText()) && /Copy text/.test(await note(b.page).innerText()), await note(b.page).innerText())
   check('and isn’t put in another', (await agree(cell(5, 1))) === '')
-  if (shots) await note(b.page).screenshot({ path: `${shots}/sheets-typed-in-deleted.png` })
   await note(b.page).getByRole('button', { name: 'Dismiss' }).click()
 
   // The guest, whose changes are held back, writes a formula about a row the host deletes.
@@ -276,7 +259,6 @@ try {
   const said = await note(b.page).innerText()
   check('a formula about a deleted row is kept to copy', /your change to D2 on Sheet1 refers to/.test(said) && /You typed “=A7\*2”/.test(said) && /Copy text/.test(said) && !/Put back/.test(said), said)
   check('and isn’t left on #REF!', (await agree(cell(1, 3))) === '', JSON.stringify(await agree(cell(1, 3))))
-  if (shots) await note(b.page).screenshot({ path: `${shots}/sheets-formula-lost.png` })
 } catch (err) {
   check('the run finished', false, String(err?.stack ?? err))
 }

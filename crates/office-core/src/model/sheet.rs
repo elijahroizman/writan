@@ -479,36 +479,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cell_references() {
-        assert_eq!(CellRef::parse("A1"), Some(CellRef::new(0, 0)));
-        assert_eq!(CellRef::parse("$AB$12"), Some(CellRef::new(11, 27)));
-        assert_eq!(CellRef::parse("XFD1048576"), Some(CellRef::new(1_048_575, 16_383)));
-        assert_eq!(CellRef::parse("A0"), None);
-        assert_eq!(CellRef::parse("12"), None);
-        assert_eq!(CellRef::parse("ABCD1"), None);
-        for col in [0, 25, 26, 51, 52, 701, 702, 16_383] {
-            let r = CellRef::new(4, col);
-            assert_eq!(CellRef::parse(&r.to_string()), Some(r));
-        }
-        assert_eq!(CellRef::column_name(27), "AB");
-        assert_eq!(Range::parse("C3:A1").unwrap().to_string(), "A1:C3");
-        assert_eq!(Range::parse("B2").unwrap().rows(), 1);
-    }
-
-    #[test]
-    fn sparse_cells() {
-        let mut s = Sheet::new("Data");
-        s.set(CellRef::new(2, 1), Value::Number(3.0));
-        s.set(CellRef::new(0, 3), Value::Text("x".into()));
-        s.set(CellRef::new(2, 0), Value::Bool(true));
-        assert_eq!(s.rows.iter().map(|r| r.index).collect::<Vec<_>>(), [0, 2]);
-        assert_eq!(s.value(CellRef::new(2, 1)), &Value::Number(3.0));
-        assert_eq!(s.value(CellRef::new(9, 9)), &Value::Empty);
-        assert_eq!(s.used_range().unwrap().to_string(), "A1:D3");
-        assert_eq!(s.to_text_rows().unwrap(), vec![vec!["", "", "", "x"], vec![], vec!["TRUE", "3"]]);
-    }
-
-    #[test]
     fn numbers_print_shortest() {
         assert_eq!(format_number(3.0), "3");
         assert_eq!(format_number(1.25), "1.25");

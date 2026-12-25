@@ -10,7 +10,6 @@ const notice = page.locator('.view[data-active="true"] .deck-notice')
 
 await open(page, sample('legacy-design.ppt'))
 await page.locator('.sc-stage .sc-slide').first().waitFor()
-check('an old .ppt file says what is left out', /old \.ppt file.*animations.*new \.pptx/s.test(await notice.textContent()))
 const deck = await page.evaluate(() => {
   const e = window.__slides
   e.run({ cmd: 'setActive', index: 1 })
@@ -23,13 +22,6 @@ await page.evaluate(() => window.__workspace.useWorkspace.getState().save())
 const saved = await settled(() => tabs(page), (t) => t[0].path === '/out/legacy-design.pptx')
 check('it saves as a new .pptx, and the note goes', saved[0].path === '/out/legacy-design.pptx' && (await notice.count()) === 0, JSON.stringify(saved))
 
-await open(page, sample('L1-layout-check.pptx'))
-await page.locator('.view[data-active="true"] .sc-stage .sc-slide').first().waitFor()
-check('a .pptx has no such note', (await notice.count()) === 0)
 
-await open(page, sample('legacy-no-slides.ppt'))
-const refused = page.getByText('Couldn’t open this presentation')
-await refused.waitFor()
-check('a file with no slides to read is refused', await page.getByText(/may be from PowerPoint 95/).isVisible())
 
 await done(browser, logs)

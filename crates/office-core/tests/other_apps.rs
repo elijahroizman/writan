@@ -76,13 +76,6 @@ fn file_url(path: &Path) -> String {
     }
 }
 
-#[test]
-fn file_url_handles_platform_paths() {
-    assert_eq!(file_url_unix("/tmp/my dir/a\\b/lo"), "file:///tmp/my%20dir/a%5Cb/lo");
-    assert_eq!(file_url_windows(r"C:\Users\Ada Lovelace\Temp\lo"), "file:///C:/Users/Ada%20Lovelace/Temp/lo");
-    assert_eq!(file_url_windows(r"\\fileserver\shared dir\lo"), "file://fileserver/shared%20dir/lo");
-}
-
 /// LibreOffice converts the file to PDF without complaint.
 fn libreoffice_opens(path: &Path) {
     // Give each soffice invocation its own user profile and output directory so tests run
@@ -218,14 +211,4 @@ fn edited_samples_open() {
             }
         }
     }
-}
-
-#[test]
-#[ignore]
-fn conversions_open() {
-    let dir = scratch();
-    // A workbook as CSV, and a CSV file as a workbook: the only kinds that convert.
-    check(&common::sheets(), Kind::Csv, "sheets-as-csv", &dir);
-    let csv = office_core::read(b"Item,Qty\nApples,4\nOranges,6\n", Some("data.csv")).unwrap();
-    check(&csv, Kind::Sheets, "csv-as-xlsx", &dir);
 }

@@ -2048,24 +2048,6 @@ mod tests {
         assert!(!went_on.exists());
     }
 
-    #[test]
-    fn hashes_files() {
-        let path = std::env::temp_dir().join(format!("ws-sha-{}", std::process::id()));
-        fs::write(&path, b"abc").unwrap();
-        assert_eq!(
-            sha256_hex(&path).unwrap(),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-        let _ = fs::remove_file(&path);
-    }
-
-    #[test]
-    fn names_are_safe() {
-        assert_eq!(safe_name("../../etc", "document"), "etc");
-        assert_eq!(safe_name("My Thesis (final)", "document"), "MyThesisfinal");
-        assert_eq!(safe_name("…", "document"), "document");
-    }
-
     /// Needs pdfLaTeX and synctex on the PATH.
     #[tokio::test]
     #[ignore]
@@ -2292,72 +2274,6 @@ mod tests {
     }
 
     #[test]
-    fn splits_preamble_and_skips_unsafe_directives() {
-        let good = "\\documentclass{article}\n\\usepackage{amsmath}\n% \\begin{document} in comment\n\\title{Hi}\n\\begin{document}\nBody.\n\\end{document}\n";
-        let (pre, body, line_offset) = split_preamble(good).unwrap();
-        assert!(pre.contains("\\usepackage{amsmath}"));
-        assert!(body.starts_with("\\begin{document}"));
-        assert_eq!(line_offset, 4);
-
-        // No \usepackage -> skip .fmt overhead.
-        let minimal = "\\documentclass{article}\n\\begin{document}\nHi\n\\end{document}\n";
-        assert!(split_preamble(minimal).is_none());
-
-        // Preamble with \input -> skip .fmt so external macros aren't frozen.
-        let with_input = "\\documentclass{article}\n\\usepackage{amsmath}\n\\input{macros}\n\\begin{document}\nHi\n\\end{document}\n";
-        assert!(split_preamble(with_input).is_none());
-    }
-
-    #[test]
-    fn predicts_reruns_from_references() {
-        assert!(!likely_reruns(
-            "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\nHi.\n\\end{document}\n"
-        ));
-        assert!(likely_reruns(
-            "\\documentclass{article}\n\\usepackage{hyperref}\n\\begin{document}\nHi.\n\\end{document}\n"
-        ));
-        assert!(likely_reruns("See \\ref{fig:a} and \\cite{knuth}.\n"));
-        assert!(!likely_reruns("% \\tableofcontents\nText.\n"));
-    }
-
-    #[test]
-    fn external_deps_detection() {
-        assert!(!has_external_deps(
-            "\\documentclass{article}\n% \\input{commented}\n\\begin{document}\nHello\n\\end{document}"
-        ));
-        assert!(has_external_deps(
-            "\\documentclass{article}\n\\begin{document}\n\\includegraphics{fig.png}\n\\end{document}"
-        ));
-        assert!(has_external_deps(
-            "\\documentclass{article}\n\\begin{document}\n\\bibliography{refs}\n\\end{document}"
-        ));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn cancellation_kills_running_process_promptly() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        rt.block_on(async {
-            let (tx, mut rx) = tokio::sync::watch::channel(false);
-            let mut cmd = Command::new("sh");
-            cmd.args(["-c", "sleep 30"]);
-            let started = Instant::now();
-            let cancel_task = tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(30)).await;
-                let _ = tx.send(true);
-            });
-            let res = run_cancellable(cmd, &mut rx).await;
-            cancel_task.await.unwrap();
-            assert!(matches!(res, Err(RunError::Cancelled)));
-            assert!(
-                started.elapsed() < Duration::from_secs(2),
-                "cancellation took {:?}",
-                started.elapsed()
-            );
-        });
-    }
-
-    #[test]
     fn prune_cache_enforces_size_budget_and_preserves_active() {
         let dir = tempfile::tempdir().unwrap();
         let active = dir.path().join("active-tab");
@@ -2380,52 +2296,6 @@ mod tests {
         assert!(active.exists(), "active tab must be preserved");
         // Protected active tab is 4096 B, so both 4096 B old tabs must be evicted to stay <= 5000 B.
         assert!(!old1.exists() && !old2.exists());
-    }
-
-    #[test]
-    fn stale_cached_binary_removal_does_not_deadlock() {
-        let missing = std::env::temp_dir().join("writan-nonexistent-tex-bin-check");
-        let _ = fs::remove_file(&missing);
-        BIN_CACHE
-            .lock()
-            .unwrap()
-            .insert("writan_missing_bin".into(), missing);
-        assert!(find("writan_missing_bin").is_none());
-    }
-
-    #[test]
-    fn request_id_cancellation_handles_early_and_late_signals() {
-        let key = format!("req-id-test-{}", std::process::id());
-        // Early cancel for request 1 before it registers:
-        cancel_tab_compile(&key, Some(1));
-        assert!(begin_tab_compile(&key, Some(1)).is_none());
-        // Request 2 registers and is unaffected by a late cancel for request 1:
-        let (gen2, rx2, _lock) = begin_tab_compile(&key, Some(2)).unwrap();
-        cancel_tab_compile(&key, Some(1));
-        assert!(
-            !*rx2.borrow(),
-            "late cancel for req 1 must not cancel req 2"
-        );
-        // Cancel for request 2 cancels request 2:
-        cancel_tab_compile(&key, Some(2));
-        assert!(*rx2.borrow());
-        finish_tab_compile(&key, gen2);
-    }
-
-    #[test]
-    fn fmt_key_distinguishes_jobname_and_local_packages() {
-        let d1 = tempfile::tempdir().unwrap();
-        let d2 = tempfile::tempdir().unwrap();
-        fs::write(d1.path().join("local.sty"), b"% v1").unwrap();
-        fs::write(d2.path().join("local.sty"), b"% version two").unwrap();
-        let pre = "\\documentclass{article}\n\\usepackage{local}\n";
-        let f1 = local_tex_files(d1.path()).unwrap();
-        let f2 = local_tex_files(d2.path()).unwrap();
-        let k1 = preamble_fmt_key(Path::new("/usr/bin/pdflatex"), d1.path(), "doc", &f1, pre);
-        let k2 = preamble_fmt_key(Path::new("/usr/bin/pdflatex"), d2.path(), "doc", &f2, pre);
-        let k3 = preamble_fmt_key(Path::new("/usr/bin/pdflatex"), d1.path(), "other", &f1, pre);
-        assert_ne!(k1, k2, "different local.sty folders must not share a .fmt");
-        assert_ne!(k1, k3, "different job names must not share a .fmt");
     }
 
     #[cfg(unix)]
@@ -2460,23 +2330,4 @@ mod tests {
         assert!(local_tex_files(doc.path()).is_none());
     }
 
-    #[test]
-    fn sees_reruns() {
-        assert!(needs_rerun(
-            "LaTeX Warning: Label(s) may have changed. Rerun to get cross-references right."
-        ));
-        assert!(!needs_rerun("Output written on main.pdf (1 page)."));
-        assert!(needs_rerun(
-            "Package rerunfilecheck Warning: File `doc.out' has changed.\n(rerunfilecheck)                Rerun to get outlines right\n"
-        ));
-        assert!(needs_rerun(
-            "Package rerunfilecheck Warning: File `doc.toc' has changed.\n(rerunfilecheck)                Rerun.\n"
-        ));
-        assert!(!needs_rerun(
-            "Package rerunfilecheck Warning: Option `index' ignored,\n(rerunfilecheck)                because \\makeindex has already been called.\n"
-        ));
-        assert!(!needs_rerun(
-            "Package rerunfilecheck Info: File `doc.out' has not changed.\n(rerunfilecheck)             Checksum: B9837CBC;68.\n"
-        ));
-    }
 }

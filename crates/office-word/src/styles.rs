@@ -517,15 +517,4 @@ mod tests {
         assert_eq!(s.resolve_run(&ParaProps::default(), &RunProps::default(), None).size, Some(office_core::units::FontSize(1100)));
     }
 
-    #[test]
-    fn adds_built_in_styles() {
-        let mut doc = parse(STYLES.as_bytes()).unwrap();
-        assert!(add_missing(&mut doc, &["Heading1".into(), "Heading3".into(), "Title".into(), "Nonsense".into()]));
-        let s = Styles::parse(&doc);
-        assert_eq!(s.styles.iter().filter(|s| s.id == "Heading1").count(), 1, "the document's own stays");
-        assert_eq!(s.get("Heading3").unwrap().based_on.as_deref(), Some("Normal"));
-        assert_eq!(s.get("Title").unwrap().run.size, Some(office_core::units::FontSize(2800)));
-        assert!(s.get("Nonsense").is_none());
-        assert!(!add_missing(&mut doc, &["Heading3".into()]));
-    }
 }

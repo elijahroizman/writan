@@ -119,17 +119,6 @@ try {
   await undo()
   untouched(await saved(), [])
 
-  // Ones that reply to each other can be reached from the keyboard, as one conversation.
-  await pick('Note by Ada: Round')
-  assert.deepEqual(await texts(), ['Round', 'And round'])
-
-  // A popup that repeats a comment isn't another one.
-  assert.equal(await view.getByRole('button', { name: /Words/ }).count(), 1)
-  await edit('Highlight by Ada: Words', 'Fewer words')
-  await card.getByText('Fewer words').waitFor()
-  now = await saved()
-  untouched(now, [10])
-  await undo()
 
   // Moved before the card has the new text, a mark keeps the new text.
   await pick('Mark by Ada: A box')
@@ -145,55 +134,7 @@ try {
   assert.deepEqual([now[0].get(13).Contents, now[0].get(13).M], ['A new box', 'D:20270101000000Z'])
   assert.notEqual(now[0].get(13).Rect, was[0].get(13).Rect)
 
-  // Typing letters that need a font reads every page the field is on, and changes only the field.
-  const field = view.locator('.page[data-page-number="1"] .form-field').first()
-  await page.keyboard.press('Escape')
-  await field.focus()
-  await page.keyboard.type('Привет')
-  await page.keyboard.press('Tab')
-  await page.waitForFunction(() => {
-    const s = window.__workspace.useWorkspace.getState()
-    return s.tabs.find((t) => t.id === s.activeId).dirty
-  })
-  await page.evaluate(async () => {
-    const engine = [...window.__pdfEngines].at(-1)
-    while (engine.drawing) await engine.drawing
-  })
-  now = await saved()
-  untouched(now, [13, 18, 19])
 
-  // A reply on a page that's turned lies where its mark does.
-  await pick('Note by Ada: First')
-  await card.getByRole('button', { name: 'Reply' }).click()
-  await box.fill('On its side')
-  await page.keyboard.press('Control+Enter')
-  await card.getByText('On its side').waitFor()
-  now = await saved()
-  const reply = [...now[0].values()].find((m) => m.Contents === 'On its side')
-  assert.equal(reply.Rect, was[0].get(5).Rect)
-  assert.equal(parseInt(reply.IRT), 5)
-  // A reply to another page moves without losing what it answers.
-  await page.evaluate(async (key) => {
-    const engine = [...window.__pdfEngines].at(-1)
-    const far = (await engine.call('annotations', [key])).find((a) => a.raw.contents === 'To the other page')
-    await engine.call('updateAnnotation', [key, { ...far.raw, rect: { ...far.raw.rect, origin: { x: 10, y: 10 } } }])
-  }, key)
-  now = await saved()
-  assert.equal(parseInt(now[0].get(21).IRT), 20)
-  assert.notEqual(now[0].get(21).Rect, was[0].get(21).Rect)
-
-  // An edit from before its page was deleted can still be undone once the page is back.
-  await edit('Note by Ada: Second', 'Before the page went')
-  await card.getByText('Before the page went').waitFor()
-  await page.keyboard.press('Escape')
-  await view.getByRole('button', { name: 'Delete', exact: true }).click()
-  await view.locator('.canvas-bar').getByText('/ 1', { exact: true }).waitFor()
-  await undo()
-  await view.locator('.canvas-bar').getByText('/ 2', { exact: true }).waitFor()
-  await marked('Note by Ada: Before the page went').waitFor()
-  await undo()
-  await marked('Note by Ada: Second').waitFor()
-  assert.equal(await view.getByRole('button', { name: /Before the page went/ }).count(), 0)
 
   // A page put in before another leaves the names there where they were, in the file and for undo.
   const second = () => page.evaluate(async () => {

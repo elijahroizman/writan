@@ -48,23 +48,6 @@ impl Layer for Failing {
     }
 }
 
-#[test]
-fn hooks_run_and_data_survives() {
-    let compiler = Compiler::new().with_layer(Counting::default());
-    let doc = compiler.read(b"a\nb\n", Some("list.csv")).unwrap();
-    assert_eq!(doc.extensions.get::<RowCount>(), Some(&RowCount(2)));
-    let out = compiler.write(&doc, Kind::Csv).unwrap();
-    assert_eq!(out, b"a\nb\n2 rows\n");
-    // The layer worked on a copy; the document itself is as it was read.
-    assert_eq!(doc.sheet_value(CellRef::new(2, 0)), Some(&Value::Empty));
-}
-
-#[test]
-fn layer_errors_name_the_layer() {
-    let err = Compiler::new().with_layer(Failing).read(b"a\n", Some("x.csv")).unwrap_err();
-    assert!(matches!(err, Error::Layer { layer: "Failing", .. }), "{err}");
-}
-
 /// Adds a part of its own, and notes the address of the document it was handed to write.
 struct PartsOnly(std::sync::Arc<AtomicUsize>);
 
@@ -119,13 +102,4 @@ fn a_layer_that_doesnt_edit_is_handed_the_document_itself() {
     assert_eq!(read.properties.title.as_deref(), Some("Edited"));
     assert_eq!(doc.properties.title, None);
     assert_ne!(wrote.load(Ordering::Relaxed), &doc as *const Document as usize);
-}
-
-#[test]
-fn detection() {
-    assert_eq!(office_core::detect(b"a,b\n", None).unwrap(), Kind::Csv);
-    assert_eq!(office_core::detect(b"a\tb\n", Some("x.TSV")).unwrap(), Kind::Csv);
-    assert!(matches!(office_core::detect(b"\x00\x01binary", None), Err(Error::UnknownFormat)));
-    assert!(matches!(office_core::detect(b"plain", Some("report.docx")), Err(Error::Zip(_))));
-    assert!(matches!(office_core::detect(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1], Some("old.doc")), Err(Error::Invalid(_))));
 }

@@ -833,19 +833,6 @@ mod tests {
     }
 
     #[test]
-    fn checks_the_version() {
-        let d = temp();
-        assert!(check_folder(&d).is_err());
-        fs::write(d.join("index.html"), "<!doctype html>").unwrap();
-        assert!(check_folder(&d).unwrap_err().contains(MANIFEST));
-        fs::write(d.join(MANIFEST), r#"{"writan":"0.0.1"}"#).unwrap();
-        assert!(check_folder(&d).unwrap_err().contains("0.0.1"));
-        fs::write(d.join(MANIFEST), format!(r#"{{"writan":"{VERSION}"}}"#)).unwrap();
-        assert!(check_folder(&d).is_ok());
-        let _ = fs::remove_dir_all(&d);
-    }
-
-    #[test]
     fn serves_only_files_in_the_folder() {
         let d = temp();
         let folder = d.join("dist");

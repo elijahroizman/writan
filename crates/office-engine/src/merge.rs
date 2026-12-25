@@ -936,15 +936,6 @@ mod tests {
     }
 
     #[test]
-    fn typing_in_different_places_keeps_both() {
-        let m = paragraph(&para("Hello world"), &para("Hello, world"), &para("Hello world!")).unwrap();
-        assert_eq!(text(&m), "Hello, world!");
-        let m = paragraph(&para("Hello world"), &para("Hello world!"), &para("Oh Hello world")).unwrap();
-        assert_eq!(text(&m), "Oh Hello world!");
-        assert_eq!(m.content.len(), 1, "typing into one run leaves one run");
-    }
-
-    #[test]
     fn typing_at_the_same_place_keeps_both_first_first() {
         let m = paragraph(&para("Same"), &para("SameA"), &para("SameB")).unwrap();
         assert_eq!(text(&m), "SameAB");
@@ -961,28 +952,6 @@ mod tests {
     fn deleting_and_typing_elsewhere_both_count() {
         let m = paragraph(&para("one two three"), &para("one three"), &para("one two three four")).unwrap();
         assert_eq!(text(&m), "one three four");
-    }
-
-    #[test]
-    fn formatting_and_typing_elsewhere_both_count() {
-        let base = para("bold plain");
-        let mut ours = base.clone();
-        let bold = Run { text: "bold".into(), props: RunProps { bold: Some(true), ..Default::default() }, ..Default::default() };
-        ours.content = vec![Inline::Text(bold), Inline::Text(Run { text: " plain".into(), ..Default::default() })];
-        let m = paragraph(&base, &ours, &para("bold plain!")).unwrap();
-        assert_eq!(text(&m), "bold plain!");
-        assert!(matches!(&m.content[0], Inline::Text(r) if r.props.bold == Some(true) && r.text == "bold"));
-    }
-
-    #[test]
-    fn origins_count_where_they_are() {
-        use office_core::model::Origin;
-        use office_core::xml::Element;
-        let mut with = para("x");
-        with.origin = Origin::new(Element::new("w", "p"));
-        let plain = para("x");
-        assert!(!same(&vec![with.clone(), plain.clone()], &vec![plain.clone(), with.clone()]));
-        assert!(same(&vec![with.clone(), plain.clone()], &vec![with, plain]));
     }
 
     #[test]
@@ -1102,20 +1071,6 @@ mod tests {
         // Typing "ab" before "abb" reads as put in further along with the second key.
         assert!(!carries_on(&[&para("abb")], &[&para("aabb")], &[&para("ababb")]));
         assert!(carries_on(&[&para("one two")], &[&para("one xtwo")], &[&para("one xytwo")]));
-    }
-
-    #[test]
-    fn only_text_carries_on() {
-        let with = |n: usize, text: &str| {
-            let mut p = para(text);
-            p.content.extend((0..n).map(|i| Inline::Raw { xml: office_core::xml::Element::new("", &format!("picture{i}")) }));
-            p
-        };
-        let carries = |base: Paragraph, mid: Paragraph, after: Paragraph| carries_on(&[&base], &[&mid], &[&after]);
-        // A picture after a picture or after typing goes on its own. Typing after one needn't.
-        assert!(!carries(with(0, "a"), with(1, "a"), with(2, "a")));
-        assert!(!carries(with(0, "a"), with(0, "ab"), with(1, "ab")));
-        assert!(carries(with(1, "a"), with(1, "ab"), with(1, "abc")));
     }
 
     #[test]

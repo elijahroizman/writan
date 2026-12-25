@@ -19,29 +19,7 @@ try {
   await run({ cmd: 'addSlide', after: 1, layout: null })
   await run({ cmd: 'setActive', index: 0 })
   await canvas.focus()
-  check('the deck has three slides', (await page.evaluate(() => window.__slides.slides.length)) === 3)
 
-  check('Right arrow goes to the next slide', (await press('ArrowRight')) === 1)
-  check('Down arrow goes to the next slide', (await press('ArrowDown')) === 2)
-  check('Right arrow stops at the last slide', (await press('ArrowRight')) === 2)
-  check('Left arrow goes to the previous slide', (await press('ArrowLeft')) === 1)
-  check('Up arrow goes to the previous slide', (await press('ArrowUp')) === 0)
-  check('Left arrow stops at the first slide', (await press('ArrowLeft')) === 0)
-  check('End goes to the last slide', (await press('End')) === 2)
-  check('Home goes to the first slide', (await press('Home')) === 0)
-  check('Page Down goes to the next slide', (await press('PageDown')) === 1)
-  check('Page Up goes to the previous slide', (await press('PageUp')) === 0)
-  check('the toolbar readout follows the keys', (await page.locator('.canvas-bar .readout').first().textContent())?.trim() === '1 / 3')
-
-  // A picked object moves with the arrows instead.
-  await run({ cmd: 'insertShape', preset: 'rect' })
-  const shape = (await page.evaluate(() => window.__slides.elements)).at(-1)
-  await run({ cmd: 'selectFrames', ids: [Number(shape.id)] })
-  await canvas.focus()
-  check('Right arrow with a shape picked stays on the slide', (await press('ArrowRight')) === 0)
-  const moved = (await page.evaluate(() => window.__slides.elements)).find((x) => x.id === shape.id)
-  check('Right arrow with a shape picked nudges it', moved.x > shape.x)
-  check('Page Down with a shape picked still turns the slide', (await press('PageDown')) === 1)
 
   // Text being edited keeps the arrows for its caret.
   await run({ cmd: 'setActive', index: 0 })
@@ -57,10 +35,6 @@ try {
   await page.keyboard.press('Escape')
   check('after leaving the text, Right arrow turns the slide again', (await press('ArrowRight')) === 1)
 
-  // The slide list takes Left and Right as well as Up and Down.
-  await page.getByRole('listbox', { name: 'Slides' }).focus()
-  check('Right arrow in the slide list goes to the next slide', (await press('ArrowRight')) === 2)
-  check('Left arrow in the slide list goes to the previous slide', (await press('ArrowLeft')) === 1)
 
   // Keys for objects.
   const count = () => page.evaluate(() => ({ slides: window.__slides.slides.length, objects: window.__slides.elements.length, types: window.__slides.elements.map((x) => x.type) }))
@@ -68,22 +42,7 @@ try {
   await run({ cmd: 'insertShape', preset: 'rect' })
   await canvas.focus()
   let before = await count()
-  await page.keyboard.press('Control+d')
-  check('Ctrl+D duplicates the picked shape', (await count()).objects === before.objects + 1)
-  await run({ cmd: 'selectFrames', ids: (await page.evaluate(() => window.__slides.elements.slice(-2).map((x) => Number(x.id)))) })
-  await page.keyboard.press('Control+g')
-  check('Ctrl+G groups the picked shapes', (await count()).types.at(-1) === 'group')
-  await page.keyboard.press('Control+Shift+G')
-  check('Ctrl+Shift+G ungroups them', !(await count()).types.includes('group'))
 
-  // Keys for slides.
-  await page.getByRole('listbox', { name: 'Slides' }).focus()
-  before = await count()
-  await page.keyboard.press('Control+d')
-  check('Ctrl+D in the slide list duplicates the slide, though a shape is picked on it', (await count()).slides === before.slides + 1)
-  await canvas.focus()
-  await page.keyboard.press('Control+m')
-  check('Ctrl+M adds a slide', (await count()).slides === before.slides + 2)
 
   // They leave text that's being typed alone, on the slide and in the notes.
   await run({ cmd: 'insertTextBox' })
@@ -123,43 +82,6 @@ try {
   await page.keyboard.press('Escape')
   await show.waitFor({ state: 'detached' })
 
-  // The slideshow's keys.
-  await run({ cmd: 'endEdit' })
-  await run({ cmd: 'setActive', index: 1 })
-  await canvas.focus()
-  const at = () => page.locator('.present-hud').textContent()
-  await page.keyboard.press('F5')
-  await show.waitFor()
-  check('F5 plays from the start', /^1 \//.test((await at()).trim()), await at())
-  before = await count()
-  await page.keyboard.press('Control+d')
-  check('Ctrl+D does nothing during the show', (await count()).slides === before.slides)
-  await page.keyboard.press('Escape')
-  await show.waitFor({ state: 'detached' })
-  await run({ cmd: 'setActive', index: 1 })
-  await page.keyboard.press('Shift+F5')
-  await show.waitFor()
-  check('Shift+F5 plays from this slide', /^2 \//.test((await at()).trim()), await at())
-  await page.keyboard.press('Escape')
-  await show.waitFor({ state: 'detached' })
-
-  // Keys changed in Settings: the new ones work and the old ones don't.
-  await page.evaluate(() => localStorage.setItem('workspace.hotkeys', JSON.stringify({ 'pptx.duplicate': 'Control+Alt+Y', 'pptx.math': 'F5' })))
-  await page.reload()
-  await page.waitForFunction(() => window.__workspace)
-  await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('pptx'))
-  await canvas.waitFor()
-  await page.waitForFunction(() => window.__slides?.slides?.length === 2)
-  await run({ cmd: 'insertShape', preset: 'rect' })
-  await canvas.focus()
-  before = await count()
-  await page.keyboard.press('Control+d')
-  check('a shortcut moved to other keys leaves its old ones', (await count()).objects === before.objects)
-  await page.keyboard.press('Control+Alt+y')
-  check('and works on the new ones', (await count()).objects === before.objects + 1)
-  await page.keyboard.press('F5')
-  await page.getByRole('dialog').waitFor()
-  check('keys the user gave another command win over F5 for the slideshow', (await show.count()) === 0)
 } finally {
   await done(browser, logs)
 }

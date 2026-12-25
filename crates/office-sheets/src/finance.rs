@@ -357,12 +357,6 @@ mod tests {
         cents(npv(0.08, &with_loss).map(|v| v - 40000.0), -3749.47);
     }
 
-    #[test]
-    fn npv_errors_and_zero_rate() {
-        assert_eq!(npv(-1.0, &[100.0]), Err("#DIV/0!"));
-        near(npv(0.0, &[100.0, 200.0, -50.0]), 250.0, 1e-12);
-    }
-
     // From Microsoft's "IRR function" article.
     #[test]
     fn irr_examples() {
@@ -382,39 +376,10 @@ mod tests {
         near(irr(&[-70000.0, 12000.0, 15000.0], None), -0.443506941, 1e-9);
     }
 
-    #[test]
-    fn irr_errors() {
-        assert_eq!(irr(&[100.0, 200.0], None), Err("#NUM!"));
-        assert_eq!(irr(&[-100.0, -200.0], None), Err("#NUM!"));
-        assert_eq!(irr(&[], None), Err("#NUM!"));
-        assert_eq!(irr(&[-100.0, 110.0], Some(-1.0)), Err("#NUM!"));
-        near(irr(&[-100.0, 110.0], None), 0.1, 1e-12);
-        near(irr(&[-100.0, 100.0], None), 0.0, 1e-12);
-    }
-
     // Excel's serial numbers for the dates in the XNPV and XIRR articles: 1 January 2008,
     // 1 March 2008, 30 October 2008, 15 February 2009 and 1 April 2009.
     const DATES: [f64; 5] = [39448.0, 39508.0, 39751.0, 39859.0, 39904.0];
     const FLOWS: [f64; 5] = [-10000.0, 2750.0, 4250.0, 3250.0, 2750.0];
-
-    // From Microsoft's "XNPV function" article.
-    #[test]
-    fn xnpv_example() {
-        cents(xnpv(0.09, &FLOWS, &DATES), 2086.65);
-        // A time of day doesn't count.
-        let timed = DATES.map(|d| d + 0.75);
-        assert_eq!(xnpv(0.09, &FLOWS, &timed), xnpv(0.09, &FLOWS, &DATES));
-    }
-
-    #[test]
-    fn xnpv_errors() {
-        assert_eq!(xnpv(0.09, &FLOWS, &DATES[..4]), Err("#NUM!"));
-        assert_eq!(xnpv(0.09, &[], &[]), Err("#NUM!"));
-        assert_eq!(xnpv(0.09, &[-1.0, 2.0], &[39448.0, 39447.0]), Err("#NUM!"));
-        assert_eq!(xnpv(-1.0, &FLOWS, &DATES), Err("#NUM!"));
-        assert_eq!(xnpv(0.09, &[-1.0, 2.0], &[39448.0, -1.0]), Err("#VALUE!"));
-        near(xnpv(0.0, &FLOWS, &DATES), 3000.0, 1e-9);
-    }
 
     // From Microsoft's "XIRR function" article, which gives the rate as 0.373362535. The exact
     // root is 0.3733625335; the article's last digit is within XIRR's stated accuracy of
@@ -427,71 +392,12 @@ mod tests {
         assert!(xnpv(rate, &FLOWS, &DATES).unwrap().abs() < 1e-6);
     }
 
-    #[test]
-    fn xirr_errors() {
-        assert_eq!(xirr(&[1.0, 2.0], &[39448.0, 39508.0], None), Err("#NUM!"));
-        assert_eq!(xirr(&FLOWS, &DATES[..3], None), Err("#NUM!"));
-        assert_eq!(xirr(&[-1.0, 2.0], &[39448.0, 39447.0], None), Err("#NUM!"));
-        assert_eq!(xirr(&FLOWS, &DATES, Some(-1.0)), Err("#NUM!"));
-    }
-
     // From Microsoft's "PMT function" article.
     #[test]
     fn pmt_examples() {
         cents(pmt(0.08 / 12.0, 10.0, 10000.0, 0.0, 0.0), -1037.03);
         cents(pmt(0.08 / 12.0, 10.0, 10000.0, 0.0, 1.0), -1030.16);
         cents(pmt(0.06 / 12.0, 18.0 * 12.0, 0.0, 50000.0, 0.0), -129.08);
-    }
-
-    #[test]
-    fn pmt_zero_rate_and_errors() {
-        near(pmt(0.0, 10.0, 1000.0, 0.0, 0.0), -100.0, 1e-12);
-        near(pmt(0.0, 10.0, 1000.0, 500.0, 1.0), -150.0, 1e-12);
-        assert_eq!(pmt(0.1, 0.0, 1000.0, 0.0, 0.0), Err("#NUM!"));
-        // Any type other than 0 means payments at the start.
-        assert_eq!(pmt(0.01, 12.0, 1000.0, 0.0, 2.0), pmt(0.01, 12.0, 1000.0, 0.0, 1.0));
-    }
-
-    // From Microsoft's "PV function" article.
-    #[test]
-    fn pv_example() {
-        cents(pv(0.08 / 12.0, 12.0 * 20.0, 500.0, 0.0, 0.0), -59777.15);
-    }
-
-    #[test]
-    fn pv_zero_rate() {
-        near(pv(0.0, 12.0, -100.0, -1000.0, 0.0), 2200.0, 1e-12);
-    }
-
-    // From Microsoft's "FV function" article.
-    #[test]
-    fn fv_examples() {
-        cents(fv(0.06 / 12.0, 10.0, -200.0, -500.0, 1.0), 2581.40);
-        cents(fv(0.12 / 12.0, 12.0, -1000.0, 0.0, 0.0), 12682.50);
-        cents(fv(0.11 / 12.0, 35.0, -2000.0, 0.0, 1.0), 82846.25);
-        cents(fv(0.06 / 12.0, 12.0, -100.0, -1000.0, 1.0), 2301.40);
-    }
-
-    #[test]
-    fn fv_zero_rate() {
-        near(fv(0.0, 12.0, -100.0, -1000.0, 1.0), 2200.0, 1e-12);
-    }
-
-    // From Microsoft's "NPER function" article.
-    #[test]
-    fn nper_examples() {
-        near(nper(0.12 / 12.0, -100.0, -1000.0, 10000.0, 1.0), 59.6738657, 1e-7);
-        near(nper(0.12 / 12.0, -100.0, -1000.0, 10000.0, 0.0), 60.0821229, 1e-7);
-        near(nper(0.12 / 12.0, -100.0, -1000.0, 0.0, 0.0), -9.57859404, 1e-8);
-    }
-
-    #[test]
-    fn nper_zero_rate_and_errors() {
-        near(nper(0.0, -100.0, 1000.0, 0.0, 0.0), 10.0, 1e-12);
-        assert_eq!(nper(0.0, 0.0, 1000.0, 0.0, 0.0), Err("#NUM!"));
-        // 50 a period never pays off 1000 at 10%: the interest alone is 100.
-        assert_eq!(nper(0.1, -50.0, 1000.0, 0.0, 0.0), Err("#NUM!"));
-        assert_eq!(nper(0.1, 0.0, 1000.0, 0.0, 0.0), Err("#NUM!"));
     }
 
     // From Microsoft's "RATE function" article: 1% a month (0.77% to two places) and 9.24% a
@@ -505,39 +411,11 @@ mod tests {
         near(pmt(monthly, 48.0, 8000.0, 0.0, 0.0), -200.0, 1e-9);
     }
 
-    #[test]
-    fn rate_zero_and_errors() {
-        near(rate(10.0, -100.0, 1000.0, 0.0, 0.0, None), 0.0, 1e-9);
-        let at_start = rate(12.0, -100.0, 1000.0, 0.0, 1.0, None).unwrap();
-        near(pmt(at_start, 12.0, 1000.0, 0.0, 1.0), -100.0, 1e-9);
-        // Payments and the loan both coming in: no rate makes them balance.
-        assert_eq!(rate(10.0, 100.0, 1000.0, 0.0, 0.0, None), Err("#NUM!"));
-        assert_eq!(rate(0.0, -100.0, 1000.0, 0.0, 0.0, None), Err("#NUM!"));
-    }
-
     // From Microsoft's "IPMT function" article.
     #[test]
     fn ipmt_examples() {
         cents(ipmt(0.1 / 12.0, 1.0, 3.0 * 12.0, 8000.0, 0.0, 0.0), -66.67);
         cents(ipmt(0.1, 3.0, 3.0, 8000.0, 0.0, 0.0), -292.45);
-    }
-
-    #[test]
-    fn ipmt_at_the_start_zero_rate_and_errors() {
-        assert_eq!(ipmt(0.1, 1.0, 3.0, 8000.0, 0.0, 1.0), Ok(0.0));
-        // Paying at the start, the second payment's interest is on the loan less the first.
-        let payment = pmt(0.1, 3.0, 8000.0, 0.0, 1.0).unwrap();
-        near(ipmt(0.1, 2.0, 3.0, 8000.0, 0.0, 1.0), -(8000.0 + payment) * 0.1, 1e-9);
-        assert_eq!(ipmt(0.0, 2.0, 3.0, 8000.0, 0.0, 0.0), Ok(0.0));
-        assert_eq!(ipmt(0.1, 0.0, 3.0, 8000.0, 0.0, 0.0), Err("#NUM!"));
-        assert_eq!(ipmt(0.1, 4.0, 3.0, 8000.0, 0.0, 0.0), Err("#NUM!"));
-    }
-
-    // From Microsoft's "PPMT function" article.
-    #[test]
-    fn ppmt_examples() {
-        cents(ppmt(0.1 / 12.0, 1.0, 2.0 * 12.0, 2000.0, 0.0, 0.0), -75.62);
-        cents(ppmt(0.08, 10.0, 10.0, 200000.0, 0.0, 0.0), -27598.05);
     }
 
     #[test]

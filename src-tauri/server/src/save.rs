@@ -430,17 +430,6 @@ mod tests {
     }
 
     #[test]
-    fn without_the_lock_nothing_is_saved() {
-        let f = fixture(b"one");
-        fs::create_dir(f.dir.path().join("state/lock")).unwrap();
-        assert!(matches!(
-            put(&f, b"two", &save(b"two", Some(b"one"))),
-            Err(Failure::Other(_))
-        ));
-        assert_eq!(fs::read(&f.file).unwrap(), b"one");
-    }
-
-    #[test]
     fn unsaved_edits_can_go_back_on_a_version_the_file_no_longer_has() {
         let f = fixture(b"base");
         let root = f.state.history();

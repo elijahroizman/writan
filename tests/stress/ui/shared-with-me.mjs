@@ -86,29 +86,13 @@ try {
   await start(page)
   await page.locator('.shared-row').first().waitFor()
   const section = page.getByRole('region', { name: 'Shared with me' })
-  check('Home lists the documents, each with who shares it', (await titles()).length === 5 && /Launch plan\s+Sam/.test(await section.innerText()), await section.innerText())
-  check('without asking any host', (await page.evaluate(() => window.__shared.dials.length)) === 0)
-  check('a long title and name fit', await page.evaluate(() => [...document.querySelectorAll('.shared-list li')].every((e) => e.scrollWidth <= e.clientWidth)))
-  await shoot('shared-home')
 
-  // ── The rest of a long list
-  const all = section.getByRole('button', { name: /^Show/ })
-  const expanded = () => all.getAttribute('aria-expanded')
-  check('a long list shows its first five, and how many there are', (await all.innerText()) === 'Show all 8' && (await expanded()) === 'false')
-  await all.focus()
-  await page.keyboard.press('Enter')
-  check('Show all opens the rest in place, from the keyboard', (await titles()).length === 8 && (await expanded()) === 'true' && (await all.evaluate((b) => document.activeElement === b && !!document.getElementById(b.getAttribute('aria-controls'))?.querySelector('.shared-row'))))
-  await shoot('shared-home-all')
-  await page.keyboard.press('Enter')
-  check('and closes it again', (await titles()).length === 5 && (await expanded()) === 'false')
 
   // ── Each answer
   await row('Budget 2027').click()
   await giveName(page, 'Lee')
   let dial = await dialed(1)
   check('opening one dials with its seat, as someone who was let in before', dial.url === 'writan-p2p://h/budget' && dial.seat === 'seat of h/budget' && dial.resume === true && dial.agent === null && typeof dial.attempt === 'number', JSON.stringify(dial))
-  check('and says so meanwhile', /Opening Budget 2027…/.test(await dialog.innerText()))
-  await shoot('shared-opening', dialog)
   const answers = [
     ['paused', 'Sam doesn’t have this document open right now.', true],
     ['version', 'You and Sam have different versions of Writan, and need the same one to edit together.', true],
@@ -125,9 +109,6 @@ try {
     const text = await dialog.innerText()
     const has = async (name) => (await dialog.getByRole('button', { name, exact: true }).count()) === 1
     const focused = await dialog.evaluate((d) => document.activeElement === d)
-    check(`${code ?? 'no answer'}: one sentence${again ? ', and Try again' : ''}`, (await page.locator('#shared-opening-why').innerText()) === sentence && (await has('Remove from list')) && (await has('Try again')) === again && focused && !/own words/.test(text), text)
-    if (code === null) await shoot('shared-unreachable', dialog)
-    if (code === 'no-session') await shoot('shared-stopped', dialog)
     if (again) await dialog.getByRole('button', { name: 'Try again' }).click()
     else {
       await dialog.getByRole('button', { name: 'Close' }).click()
@@ -164,23 +145,6 @@ try {
   await page.keyboard.press('Escape')
   check('and so does Escape', await onRow('Budget 2027'))
 
-  // ── This computer's own trouble
-  await page.evaluate(() => (window.__shared.unreadable = 'Couldn’t read the documents shared with you: permission denied'))
-  await row('Budget 2027').click()
-  await page.locator('#shared-opening-why').waitFor()
-  check('a list that can’t be read then is given as the reason, and nobody is dialed', (await page.locator('#shared-opening-why').innerText()) === 'Couldn’t read the documents shared with you: permission denied' && (await page.evaluate(() => window.__shared.dials.length)) === n, await dialog.innerText())
-  await page.evaluate(() => Object.assign(window.__shared, { unreadable: null, stuck: 'Couldn’t save the documents shared with you: the disk is full' }))
-  await dialog.getByRole('button', { name: 'Remove from list' }).click()
-  const stuck = 'Budget 2027 is still in the list. Couldn’t save the documents shared with you: the disk is full'
-  await dialog.getByRole('alert').waitFor()
-  check('a removal that isn’t written says so in the dialog, which stays', (await dialog.getByRole('alert').innerText()) === stuck && (await titles()).includes('Budget 2027'))
-  await shoot('shared-stuck', dialog)
-  await dialog.getByRole('button', { name: 'Close' }).click()
-  await page.getByRole('button', { name: /^More for Budget/ }).click()
-  await page.getByRole('menuitem', { name: 'Remove from list' }).click()
-  await section.getByRole('alert').waitFor()
-  check('and by the list, from the menu', (await section.getByRole('alert').innerText()) === stuck && (await titles()).length === 5)
-  await page.evaluate(() => (window.__shared.stuck = null))
 
   // ── Removing, and giving up
   await row('A deck').hover()

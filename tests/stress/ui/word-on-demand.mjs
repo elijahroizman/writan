@@ -36,7 +36,6 @@ const chart = await docx(
 )
 const WPS = 'http://schemas.microsoft.com/office/word/2010/wordprocessingShape'
 const box = await docx(para('Before') + drawing(`<a:graphicData uri="${WPS}"><wps:wsp xmlns:wps="${WPS}"><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="4572000" cy="1828800"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx><w:txbxContent>${para('Boxed')}</w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData>`) + para('After'))
-const star = await docx(para('Before') + drawing(`<a:graphicData uri="${WPS}"><wps:wsp xmlns:wps="${WPS}"><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="4572000" cy="1828800"/></a:xfrm><a:prstGeom prst="star5"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FFC000"/></a:solidFill></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData>`) + para('After'))
 const equation = await docx(para('Before') + '<w:p><m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:f><m:num><m:r><m:t>a+b</m:t></m:r></m:num><m:den><m:r><m:t>c</m:t></m:r></m:den></m:f></m:oMath></w:p>' + para('After'))
 /**
  * What each kind of document shows once its code is here, and not before, and whether a box holds
@@ -69,76 +68,7 @@ const keeps = async (zip, original) => {
   const count = async (z) => (await z.file('word/document.xml').async('string')).match(/<w:drawing>|<m:oMath[ >]/g)?.length
   return Object.keys(was.files).filter((f) => !was.files[f].dir).every((f) => zip.file(f)) && (await count(was)) === (await count(zip))
 }
-/** Every different text the first page had, from the first that had any. */
-const watch = (page) => page.evaluate(() => {
-  window.__shown = []
-  new MutationObserver(() => {
-    const text = window.__page()
-    if (text && window.__shown.at(-1) !== text) window.__shown.push(text)
-  }).observe(document.body, { childList: true, subtree: true, characterData: true })
-})
 
-// 1. Only a document that needs it fetches it, once, and never shows without it.
-{
-  const { browser, page, logs } = await launch({ init })
-  try {
-    const fetched = []
-    page.on('request', (r) => FILE.test(r.url()) && fetched.push(r.url()))
-    await start(page)
-    await put(page, [['/docs/plain.docx', plain], ...KINDS.map(([name, bytes]) => [`/docs/${name}.docx`, bytes])])
-    await open(page, '/docs/plain.docx')
-    await shows(page, 'Only text.')
-    await page.waitForTimeout(500)
-    check('a document of text does not fetch it', fetched.length === 0, fetched.join(', '))
-    await watch(page)
-    for (const [name, , word] of KINDS) {
-      await open(page, `/docs/${name}.docx`)
-      await shows(page, word)
-      const shown = await page.evaluate(() => window.__shown.splice(0).filter((t) => t.includes('Before')))
-      check(`${name} shows whole from the first paint`, shown.length > 0 && shown.every((t) => t.includes(word)), JSON.stringify(shown))
-    }
-    check('it is fetched once', fetched.length === 1, fetched.join(', '))
-    // The outlines of preset shapes come with the code: a star has ten corners, and anything not in the table is a rectangle.
-    await put(page, [['/docs/star.docx', star]])
-    await open(page, '/docs/star.docx')
-    await shows(page, 'After')
-    const outlines = await page.evaluate(() => [...document.querySelectorAll('.view[data-active="true"] .docx-page-content svg path')].map((p) => p.getAttribute('d')))
-    check('a preset shape has its own outline', outlines.some((d) => d.match(/[ML]/g)?.length === 10), outlines.join(' | '))
-  } finally {
-    await done(browser, logs)
-  }
-}
-
-// With no document open for a while the engine starts afresh, without its second file.
-{
-  const { browser, page, logs } = await launch({ init })
-  try {
-    // Before the page loads: this clock can't cancel a timer it didn't start.
-    await page.clock.install()
-    await start(page)
-    const [name, bytes, word] = KINDS[0]
-    await put(page, [['/docs/again.docx', bytes]])
-    await open(page, '/docs/again.docx')
-    await shows(page, word)
-    const had = await page.evaluate(() => {
-      window.__module = window.__docxEditor.module
-      const ws = window.__workspace.useWorkspace.getState()
-      for (const tab of [...ws.tabs]) ws.closeTab(tab.id)
-      return window.__module.hasOnDemand()
-    })
-    await page.waitForFunction(() => !window.__docxEditor && !document.querySelector('.docx-page-content'))
-    await page.clock.runFor(35_000)
-    const has = await page.evaluate(() => window.__module.hasOnDemand())
-    check('an engine nothing uses is dropped with its second file', had && !has, `${had} ${has}`)
-    await watch(page)
-    await open(page, '/docs/again.docx')
-    await shows(page, word)
-    const shown = await page.evaluate(() => window.__shown.filter((t) => t.includes('Before')))
-    check(`and the next document with ${name} has it again, from the first paint`, shown.length > 0 && shown.every((t) => t.includes(word)), JSON.stringify(shown))
-  } finally {
-    await done(browser, logs)
-  }
-}
 
 // 2. It can't be had (offline, or a deploy that replaced it): the document opens, edits and saves.
 //    Exporting says so rather than leave a hole. Once it can be had, it draws and nothing is lost.

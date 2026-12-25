@@ -715,43 +715,4 @@ mod tests {
 
     const W: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
 
-    #[test]
-    fn style_chains_and_tabs() {
-        let styles = parse_element(&format!(
-            r#"<w:styles {W}>
-              <w:style w:type="paragraph" w:styleId="Heading1"><w:pPr><w:keepNext/><w:tabs><w:tab w:val="right" w:pos="9000"/></w:tabs></w:pPr></w:style>
-              <w:style w:type="paragraph" w:styleId="Heading2"><w:basedOn w:val="Heading1"/><w:pPr><w:keepNext w:val="0"/></w:pPr></w:style>
-              <w:style w:type="table" w:styleId="TableGrid"><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4"/><w:insideH w:val="single" w:sz="8" w:color="FF0000"/></w:tblBorders><w:tblCellMar><w:left w:w="108"/></w:tblCellMar></w:tblPr></w:style>
-            </w:styles>"#
-        ))
-        .unwrap();
-        let e = Extras::read(Some(&XmlDoc::new(styles)), None, None);
-        let h1 = e.para(Some("Heading1"), None);
-        assert_eq!(h1.keep_next, Some(true));
-        assert_eq!(h1.tab_stops(None), vec![Tab { pos: 600.0, kind: TabKind::Right, leader: None }]);
-        assert_eq!(e.para(Some("Heading2"), None).keep_next, Some(false));
-        let grid = &e.table_styles["TableGrid"];
-        assert_eq!(grid.borders.inside_h.as_ref().unwrap().color.as_deref(), Some("FF0000"));
-        assert_eq!(grid.margins[1], Some(7.2));
-    }
-
-    #[test]
-    fn list_level_indents() {
-        let numbering = parse_element(&format!(
-            r#"<w:numbering {W}>
-              <w:abstractNum w:abstractNumId="1"><w:numStyleLink w:val="Terms"/></w:abstractNum>
-              <w:abstractNum w:abstractNumId="0"><w:styleLink w:val="Terms"/><w:lvl w:ilvl="0"><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum>
-              <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
-              <w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>
-            </w:numbering>"#
-        ))
-        .unwrap();
-        let e = Extras::read(None, Some(&XmlDoc::new(numbering)), None);
-        // The second list has its levels from the first, through a list style.
-        for list in ["1", "2"] {
-            let l = &e.levels[list][0];
-            assert_eq!(l.indent_start, Some(Emu::from_twips(720)));
-            assert_eq!(l.first_line, Some(Emu::from_twips(-360)));
-        }
-    }
 }

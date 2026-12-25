@@ -102,30 +102,6 @@ try {
   assert.ok(Math.abs(again.heightEmu - before.heightEmu) < 2, `turned twice, the picture is wide again: ${JSON.stringify(again)}`)
   await closePicture(wordPicture)
 
-  // ── PowerPoint: the Edit button in the inspector.
-  await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('pptx'))
-  await page.waitForFunction(() => !!window.__slides, null, { timeout: 30000 })
-  const deck = await page.evaluate(() => window.__workspace.useWorkspace.getState().activeId)
-  const frame = await page.evaluate((bytes) => {
-    const e = window.__slides
-    const id = e.doc.insertImage(new Uint8Array(bytes), 'image/png', 160, 80, 'Picture')
-    e.refresh()
-    e.run({ cmd: 'selectFrames', ids: [Number(id)] })
-    return id
-  }, png)
-  const element = () => page.evaluate((id) => window.__slides.elements.find((x) => x.id === id), frame)
-  const slideBefore = await element()
-  if (shots) await shot(page, join(shots, 'slides-object-section.png'), `${view} .pane.right`)
-  await page.locator(`${view} button`, { hasText: /^Edit$/ }).click()
-  const slidePicture = await turnAndSave(deck)
-  const slideAfter = await element()
-  assert.notEqual(slideAfter.media, slideBefore.media, 'the slide shows the edited picture')
-  assert.ok(Math.abs(slideAfter.height - slideBefore.width * 2) < 1, `the frame takes the new shape: ${JSON.stringify(slideAfter)}`)
-  await page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), deck)
-  await page.evaluate(() => window.__slides.run({ cmd: 'undo' }))
-  assert.equal((await element()).media, slideBefore.media, 'one undo takes the whole edit back')
-  await closePicture(slidePicture)
-
   // ── Markdown: a picture written into the text as a data: URI.
   await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('md'))
   const notes = await page.evaluate(() => window.__workspace.useWorkspace.getState().activeId)

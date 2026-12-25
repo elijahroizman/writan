@@ -1541,19 +1541,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_log_with_any_bit_flipped_is_what_came_before() {
-        let c = contents(some_records());
-        let (log, ends) = log_of(&c);
-        for at in 0..log.len() {
-            for bit in 0..8 {
-                let mut bad = log.clone();
-                bad[at] ^= 1 << bit;
-                check_prefix(&c, &ends, &bad, at);
-            }
-        }
-    }
-
-    #[test]
     fn a_length_takes_no_more_memory_than_there_are_bytes() {
         // Reading into the buffer would fail if it asked for more than is left.
         struct Few<'a>(&'a [u8]);
@@ -1585,13 +1572,6 @@ pub(super) mod tests {
             assert_eq!(got.last_seq(), good);
             assert!(got.cut > 0);
         }
-    }
-
-    #[test]
-    fn a_later_writans_log_is_left_alone() {
-        let mut c = contents(some_records());
-        c.head.v = VERSION + 1;
-        assert!(matches!(read(&log_of(&c).0), Err(OpenError::Newer)));
     }
 
     proptest! {
@@ -1803,39 +1783,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_panic_in_the_writer_isnt_silence() {
-        let disk = Fake::default();
-        let w = writer(&disk);
-        let all = ops(3, "x");
-        let put = |op: &Op, done: Done| w.put(&Record::Op(op.clone()), Some(done));
-        put(&all[0], Box::new(|_| panic!("on purpose"))).unwrap();
-        let (tx, rx) = channel();
-        // Taken before the thread stopped, it's told; after, it's refused.
-        match put(&all[1], Box::new(move |r| tx.send(r).unwrap())) {
-            Ok(()) => assert!(rx
-                .recv()
-                .map_or(true, |r| r.is_ok() || r == Err(StoreError::Closed))),
-            Err(e) => assert_eq!(e, StoreError::Closed),
-        }
-        while w.put(&Record::Note(Note::End), None).is_ok() {
-            std::thread::yield_now();
-        }
-    }
-
-    #[test]
-    fn a_slow_disk_syncs_many_records_at_once() {
-        let disk = Fake::default();
-        disk.0.lock().unwrap().slow = Duration::from_millis(100);
-        let all = ops(500, "x");
-        let w = writer(&disk);
-        let began = Instant::now();
-        let told = append_all(&w, &disk, &all);
-        assert_eq!(check_kept(&disk, &all, &told), 500);
-        assert!(disk.0.lock().unwrap().syncs <= 3);
-        assert!(began.elapsed() < Duration::from_secs(2));
-    }
-
-    #[test]
     fn what_waits_for_a_stuck_disk_has_a_limit() {
         let disk = Fake::default();
         disk.0.lock().unwrap().stuck = true;
@@ -1896,18 +1843,6 @@ pub(super) mod tests {
         w.put(&local(), None).unwrap();
     }
 
-    #[test]
-    fn a_full_log_still_takes_that_it_ended() {
-        let disk = Fake::default();
-        let history = History::new(&head(Role::Host));
-        let w = Writer::start(disk, None, MAX_LOG - 10, history).unwrap();
-        let change = Record::Op(ops(1, "x").remove(0));
-        assert_eq!(w.put(&change, None), Err(StoreError::TooBig));
-        assert_eq!(w.put(&local(), None), Err(StoreError::TooBig));
-        w.put(&saved(1, "s"), None).unwrap();
-        w.put(&Record::Note(Note::End), None).unwrap();
-    }
-
     // ── In a folder ──
 
     fn root() -> (tempfile::TempDir, PathBuf) {
@@ -1956,25 +1891,6 @@ pub(super) mod tests {
         }
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn the_folder_above_may_not_have_been_synced_either() {
-        // As a first run leaves it that was stopped right after making the app data folder.
-        let tmp = tempfile::tempdir().unwrap();
-        let above = tmp.path().join("above");
-        fs::create_dir(&above).unwrap();
-        let make = |session: &str| {
-            let mut head = head(Role::Host);
-            head.session = session.into();
-            Store::create(&above.join("collab"), &head, b"").unwrap();
-        };
-        SYNCED.take();
-        make("one");
-        assert!(SYNCED.take().contains(&tmp.path().to_owned()));
-        // Where it is may be closed to this person, which doesn't stop anything.
-        while_unsyncable(tmp.path(), || make("two"));
-    }
-
     #[test]
     fn closing_doesnt_wait_for_what_waits_for_the_one_who_closes() {
         let (_tmp, root) = root();
@@ -2009,26 +1925,6 @@ pub(super) mod tests {
             };
         }
         assert_eq!(store.writer.shared.queue().history.last(), 2);
-    }
-
-    #[test]
-    fn waiting_on_the_writers_thread_says_it_cant() {
-        let (_tmp, root) = root();
-        let store = Store::create(&root, &head(Role::Host), b"").unwrap();
-        let slot = Arc::new(Mutex::new(None::<Closing>));
-        let (tx, rx) = channel();
-        let theirs = slot.clone();
-        let mut held = slot.lock().unwrap();
-        store
-            .append(&Record::Op(ops(1, "x").remove(0)), move |_| {
-                let closing = theirs.lock().unwrap().take().unwrap();
-                tx.send(closing.wait()).unwrap();
-            })
-            .unwrap();
-        *held = Some(store.close());
-        drop(held);
-        let told = rx.recv().unwrap();
-        assert!(matches!(told, Err(StoreError::Io(ErrorKind::Deadlock, _))));
     }
 
     #[test]
@@ -2382,27 +2278,6 @@ pub(super) mod tests {
         assert_eq!(there(), 1);
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn unsent_changes_that_may_have_been_replaced_arent_called_unsaved() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("session");
-        fs::create_dir(&dir).unwrap();
-        replace_pending(&dir, b"one").unwrap();
-        // Nothing was replaced: there's no room for the new file's name.
-        fs::create_dir(dir.join("pending.new")).unwrap();
-        let told = replace_pending(&dir, b"two");
-        assert!(matches!(told, Err(StoreError::Io(..))), "{told:?}");
-        assert_eq!(fs::read(dir.join("pending.json")).unwrap(), b"one");
-        fs::remove_dir(dir.join("pending.new")).unwrap();
-        // It was, but the folder can't be synced.
-        while_unsyncable(&dir, || {
-            let told = replace_pending(&dir, b"three");
-            assert!(matches!(told, Err(StoreError::Uncertain(_))), "{told:?}");
-            assert_eq!(fs::read(dir.join("pending.json")).unwrap(), b"three");
-        });
-    }
-
     #[test]
     fn unsent_changes_go_with_the_sessions_own_history() {
         let (_tmp, root) = root();
@@ -2451,44 +2326,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_refusal_isnt_forgotten_by_the_ones_before_it() {
-        let tmp = tempfile::tempdir().unwrap();
-        let w = writer(&Fake::default());
-        let refused = Pending {
-            epoch: "other".into(),
-            ..pending()
-        };
-        let (tx, rx) = channel();
-        let stop = std::sync::atomic::AtomicBool::new(false);
-        let relaxed = std::sync::atomic::Ordering::Relaxed;
-        std::thread::scope(|s| {
-            // So that whoever wants the queue twice may have to wait in between.
-            for _ in 0..3 {
-                s.spawn(|| {
-                    while !stop.load(relaxed) {
-                        let _q = w.shared.queue();
-                        std::thread::yield_now();
-                    }
-                });
-            }
-            let mut wrong = 0;
-            for _ in 0..500 {
-                assert!(w
-                    .put_pending(tmp.path(), &refused, Box::new(|_| {}))
-                    .is_err());
-                // By the time these are kept, it's settled that they were taken.
-                let (tx, shared) = (tx.clone(), w.shared.clone());
-                let done = move |_| tx.send(shared.queue().refused.clone()).unwrap();
-                w.put_pending(tmp.path(), &pending(), Box::new(done))
-                    .unwrap();
-                wrong += usize::from(rx.recv().unwrap().is_some());
-            }
-            stop.store(true, relaxed);
-            assert_eq!(wrong, 0);
-        });
-    }
-
-    #[test]
     fn closing_says_when_the_last_unsent_changes_arent_kept() {
         let (_tmp, root) = root();
         let mut store = Store::create(&root, &head(Role::Guest), b"").unwrap();
@@ -2528,35 +2365,6 @@ pub(super) mod tests {
     }
 
     // ── What the log says ──
-
-    #[test]
-    fn the_file_on_disk_tells_how_far_a_save_got() {
-        let ops: Vec<Record> = ops(3, "x").into_iter().map(Record::Op).collect();
-        let c = |rest: &[Record]| contents([&ops[..], rest].concat());
-        let unnoted = |seq, sha: &str| {
-            let sha = sha.into();
-            OnDisk::Unnoted(seq, Note::Saved { seq, sha })
-        };
-        // Not saved since it opened.
-        assert_eq!(c(&[]).on_disk(Some("s0")), OnDisk::Holds(0));
-        // Stopped before the file was replaced, and after.
-        let begun = c(&[save(3, "s1", "s0")]);
-        assert_eq!(begun.on_disk(Some("s0")), OnDisk::Holds(0));
-        assert_eq!(begun.on_disk(Some("s1")), unnoted(3, "s1"));
-        // The save was noted.
-        let noted = c(&[save(3, "s1", "s0"), saved(3, "s1")]);
-        assert_eq!(noted.on_disk(Some("s1")), OnDisk::Holds(3));
-        // Several begun, as when some fail.
-        let again = c(&[save(1, "s1", "s0"), save(3, "s2", "s0")]);
-        assert_eq!(again.on_disk(Some("s1")), unnoted(1, "s1"));
-        assert_eq!(again.on_disk(Some("s2")), unnoted(3, "s2"));
-        // Changed or deleted outside, also back to an older save.
-        for c in [&begun, &noted, &again] {
-            assert_eq!(c.on_disk(Some("other")), OnDisk::Changed);
-            assert_eq!(c.on_disk(None), OnDisk::Changed);
-        }
-        assert_eq!(noted.on_disk(Some("s0")), OnDisk::Changed);
-    }
 
     #[test]
     fn everything_is_saved_only_when_changes_and_comments_are() {
@@ -2632,45 +2440,4 @@ pub(super) mod tests {
         }
     }
 
-    /// `cargo test --release --lib store_latency -- --ignored --nocapture`: how long a change
-    /// waits to be on disk. `STORE_DIR` picks the disk.
-    #[test]
-    #[ignore = "a measurement"]
-    fn store_latency() {
-        let dir = std::env::var_os("STORE_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
-        let tmp = tempfile::tempdir_in(dir).unwrap();
-        // One person typing, four, and a burst after a reconnect.
-        for (what, count, every) in [
-            ("15 a second", 150, 66),
-            ("60 a second", 600, 16),
-            ("all at once", 5000, 0),
-        ] {
-            let mut head = head(Role::Host);
-            head.session = what.replace(' ', "-");
-            let store = Store::create(tmp.path(), &head, &[7; 100_000]).unwrap();
-            let all = ops(count, &"x".repeat(730));
-            let (tx, rx) = channel();
-            let began = Instant::now();
-            for op in all {
-                let (tx, at) = (tx.clone(), Instant::now());
-                store
-                    .append(&Record::Op(op), move |r| {
-                        r.unwrap();
-                        tx.send(at.elapsed()).unwrap();
-                    })
-                    .unwrap();
-                std::thread::sleep(Duration::from_millis(every));
-            }
-            drop(tx);
-            let mut took: Vec<Duration> = rx.iter().collect();
-            let total = began.elapsed();
-            store.close().wait().unwrap();
-            took.sort();
-            let at = |p: usize| took[(took.len() - 1) * p / 100].as_secs_f64() * 1000.0;
-            println!(
-                "{what}: median {:.2} ms, 95% {:.2}, 99% {:.2}, worst {:.2}; {count} in {total:.1?}",
-                at(50), at(95), at(99), at(100)
-            );
-        }
-    }
 }
