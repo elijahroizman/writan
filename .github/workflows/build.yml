@@ -44,13 +44,14 @@ env:
 
 jobs:
   # What every platform's app carries the same copy of, made once: the helper the app installs on a
-  # server over SSH (scripts/helper.mjs), for both kinds of server, and the open-source licenses,
-  # which take 36 s to collect on Windows and 2 s here. The builds start beside this job and wait
-  # for its artifact just before they need it.
+  # server over SSH (scripts/helper.mjs), for both kinds of server, the open-source licenses,
+  # which take 36 s to collect on Windows and 2 s here, and the document engine, which is the same
+  # WebAssembly everywhere. The builds start beside this job and wait for its artifact just before
+  # they need it.
   shared:
     name: Shared files
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -70,9 +71,38 @@ jobs:
       - name: Collect the licenses
         if: steps.licenses.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline --no-audit --no-fund && node scripts/licenses.mjs
-      - uses: dtolnay/rust-toolchain@stable
+      - id: toolchain
+        uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl,wasm32-unknown-unknown
+      # Built by ci.yml, whose run on main saves it under this key. Built here only when that has
+      # not finished, or Rust has a new stable version.
+      - name: Restore the document engine
+        id: engine
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            src/engine/wasm
+            src/lib/pdf/wasm
+            src/engine/ppt/wasm
+            src/lib/images/wasm
+            src/math/wasm
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
+      - uses: taiki-e/install-action@v2
+        if: steps.engine.outputs.cache-hit != 'true'
+        with:
+          # The CLI's version must match the wasm-bindgen crate's (crates/Cargo.toml).
+          tool: wasm-bindgen@${{ env.WASM_BINDGEN }}
+      - name: Install Binaryen wasm-opt
+        if: steps.engine.outputs.cache-hit != 'true'
+        uses: ./.github/actions/install-binaryen
+        with:
+          save: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build the document engine
+        if: steps.engine.outputs.cache-hit != 'true'
+        env:
+          WRITAN_REQUIRE_WASM_OPT: "1"
+        run: node scripts/engine.mjs
       - run: node scripts/helper.mjs
       - uses: actions/upload-artifact@v4
         with:
@@ -80,6 +110,11 @@ jobs:
           path: |
             public/licenses.json
             src-tauri/helper/
+            src/engine/wasm
+            src/lib/pdf/wasm
+            src/engine/ppt/wasm
+            src/lib/images/wasm
+            src/math/wasm
           if-no-files-found: error
           retention-days: 7
 
@@ -147,47 +182,15 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      # Tag runs can only read caches saved on main, so these two come from the Release cache
-      # workflow (release-cache.yml), which builds the same way on main. Saving them here would
-      # only store caches no other run can read.
-      - name: Restore the document engine
-        id: engine
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            src/engine/wasm
-            src/lib/pdf/wasm
-            src/engine/ppt/wasm
-            src/lib/images/wasm
-            src/math/wasm
-          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
-      - name: Use the restored document engine
-        # scripts/engine.mjs skips the build when the output is newer than crates/ and itself.
-        if: steps.engine.outputs.cache-hit == 'true'
-        shell: bash
-        run: touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/lib/images/wasm/* src/math/wasm/*
+      # Tag runs can only read caches saved on main, so this comes from the Release cache workflow
+      # (release-cache.yml), which builds the same way on main. Saving it here would only store a
+      # cache no other run can read.
       - uses: swatinem/rust-cache@v2
         with:
           # The two Mac jobs share a runner type, so each needs its own key.
           shared-key: release${{ matrix.target && format('-{0}', matrix.target) || '' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          workspaces: |
-            src-tauri
-            crates
-      - name: Add wasm32 target
-        if: steps.engine.outputs.cache-hit != 'true'
-        shell: bash
-        run: rustup target add wasm32-unknown-unknown
-      # The CLI's version must match the wasm-bindgen crate's (crates/Cargo.toml).
-      - uses: taiki-e/install-action@v2
-        if: steps.engine.outputs.cache-hit != 'true'
-        with:
-          tool: wasm-bindgen@${{ env.WASM_BINDGEN }}
-      - name: Install Binaryen wasm-opt
-        if: steps.engine.outputs.cache-hit != 'true'
-        uses: ./.github/actions/install-binaryen
-        with:
-          save: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: src-tauri
       - run: npm ci --prefer-offline --no-audit --no-fund
       # After the caches above, so their keys are the ones release-cache.yml saved. Cargo updates
       # the lockfile's own entry for the new version.
@@ -246,7 +249,7 @@ jobs:
         run: |
           set -euo pipefail
           run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          for _ in $(seq 120); do
+          for _ in $(seq 240); do
             if [ "$(gh api "$run/artifacts?name=shared-files" --jq .total_count || echo 0)" -gt 0 ]; then exit 0; fi
             result="$(gh api "$run/jobs?per_page=100" --jq '.jobs[] | select(.name | endswith("Shared files")) | .conclusion // empty' || true)"
             if [ -n "$result" ] && [ "$result" != success ]; then
@@ -255,11 +258,15 @@ jobs:
             fi
             sleep 5
           done
-          echo "::error::The shared files weren't there after 10 minutes."
+          echo "::error::The shared files weren't there after 20 minutes."
           exit 1
       - uses: actions/download-artifact@v4
         with:
           name: shared-files
+      - name: Use the shared document engine
+        # scripts/engine.mjs skips the build when the output is newer than crates/ and itself.
+        shell: bash
+        run: touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/lib/images/wasm/* src/math/wasm/*
       - uses: tauri-apps/tauri-action@v0
         env:
           WRITAN_REQUIRE_HELPER: "1"

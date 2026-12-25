@@ -2,23 +2,19 @@ name: Release cache
 
 # Keeps the release builds' caches warm. The Release and Nightly workflows both build with
 # build.yml. A tag run can only read caches saved on main, so without this every release compiled
-# the document engine and the app's Rust dependencies from scratch on every platform. This builds
-# the same way as build.yml on main and saves: the document engines (src/engine/wasm, src/lib/pdf/wasm, src/engine/ppt/wasm, src/lib/images/wasm, src/math/wasm), the Rust
-# dependencies (rust-cache, shared key "release") and the npm cache. Keep the matrix, toolchain
-# and cache steps in step with build.yml, or the keys stop matching and releases go back to cold
-# builds. A nightly runs on main and can read them too.
+# the app's Rust dependencies from scratch on every platform. This builds the same way as
+# build.yml on main and saves the Rust dependencies (rust-cache, shared key "release") and the npm
+# cache. The document engine isn't here: ci.yml builds it on main, once, and every platform uses
+# that. Keep the matrix, toolchain and cache steps in step with build.yml, or the keys stop
+# matching and releases go back to cold builds. A nightly runs on main and can read them too.
 #
-# It runs when the Rust code or dependencies change on main, and every few days because GitHub
+# It runs when the app's dependencies change on main, and every few days because GitHub
 # drops a cache nobody has read for 7 days and a new stable Rust changes the rust-cache key.
 on:
   push:
     branches: [main]
     paths:
       - '.cargo/**'
-      - 'crates/**'
-      - '!crates/collab-wasm/**'
-      - 'scripts/engine.mjs'
-      - 'scripts/wasm-tools.mjs'
       - 'src-tauri/.cargo/**'
       - 'src-tauri/Cargo.toml'
       - 'src-tauri/Cargo.lock'
@@ -34,8 +30,6 @@ permissions:
   contents: read
 
 env:
-  # Must match the wasm-bindgen crate's pin (crates/Cargo.toml).
-  WASM_BINDGEN: 0.2.129
   NODE_VERSION: 24
 
 concurrency:
@@ -85,44 +79,11 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - name: Document engine cache
-        id: engine
-        uses: actions/cache@v4
-        with:
-          path: |
-            src/engine/wasm
-            src/lib/pdf/wasm
-            src/engine/ppt/wasm
-            src/lib/images/wasm
-            src/math/wasm
-          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
-      - name: Use the cached document engine
-        if: steps.engine.outputs.cache-hit == 'true'
-        shell: bash
-        run: touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/lib/images/wasm/* src/math/wasm/*
       - id: rust
         uses: swatinem/rust-cache@v2
         with:
           shared-key: release${{ matrix.target && format('-{0}', matrix.target) || '' }}
-          workspaces: |
-            src-tauri
-            crates
-      - name: Add wasm32 target
-        if: steps.engine.outputs.cache-hit != 'true'
-        shell: bash
-        run: rustup target add wasm32-unknown-unknown
-      - uses: taiki-e/install-action@v2
-        if: steps.engine.outputs.cache-hit != 'true'
-        with:
-          tool: wasm-bindgen@${{ env.WASM_BINDGEN }}
-      - name: Install Binaryen wasm-opt
-        if: steps.engine.outputs.cache-hit != 'true'
-        uses: ./.github/actions/install-binaryen
-      - name: Build document engine
-        if: steps.engine.outputs.cache-hit != 'true'
-        env:
-          WRITAN_REQUIRE_WASM_OPT: "1"
-        run: node scripts/engine.mjs
+          workspaces: src-tauri
       # Exact hits are never saved again, so only run npm ci / tauri build when their caches missed.
       - if: steps.node.outputs.cache-hit != 'true' || steps.rust.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline --no-audit --no-fund
