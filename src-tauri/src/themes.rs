@@ -493,7 +493,11 @@ mod tests {
         assert_eq!(read[0].id, "dusk");
     }
 
-    fn start_watch(d: &Path, create: bool, look: Arc<dyn Fn() -> Signature + Send + Sync>) -> (WatchHandle, Arc<AtomicUsize>) {
+    fn start_watch(
+        d: &Path,
+        create: bool,
+        look: Arc<dyn Fn() -> Signature + Send + Sync>,
+    ) -> (WatchHandle, Arc<AtomicUsize>) {
         let hits = Arc::new(AtomicUsize::new(0));
         let hits_clone = Arc::clone(&hits);
         let (ready_tx, ready_rx) = mpsc::channel();
@@ -549,7 +553,11 @@ mod tests {
         fs::create_dir_all(&theme).unwrap();
         fs::write(theme.join("colors.toml"), "background = \"#1a1b26\"\n").unwrap();
         let look = d.clone();
-        let (handle, hits) = start_watch(&d, false, Arc::new(move || crate::omarchy::signature(&look)));
+        let (handle, hits) = start_watch(
+            &d,
+            false,
+            Arc::new(move || crate::omarchy::signature(&look)),
+        );
 
         // A background change in the same folder isn't a theme switch.
         fs::write(d.join("background"), "x").unwrap();

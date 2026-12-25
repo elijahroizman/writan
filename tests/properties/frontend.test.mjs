@@ -957,7 +957,7 @@ test('a pattern’s dots show on every theme’s dark page, in a fill light text
   const line = (a, b) => itemsHtml([group({ line: true }, [rect(b), group({ tile: 8 }, [rect(a)])])], {}, () => undefined)
   assert.equal(darkHtml(line('#000000', '#ffffff'), DARK), line(mapDots('#000000', '#ffffff', 'ink', DARK), mapCss('#ffffff', 'ink', DARK)))
   // Letters, as crates/office-slides/src/view/letters.rs draws them: the same colors as in a line.
-  const letters = (a, b) => itemsHtml([group({ tile: 8, ink: [a, 3], behind: b }, [{ t: 'text', x: 3, y: 9, w: 9, s: 0, text: 'a' }])], { prefix: 's', top: (_, y) => y, scale: () => 1 }, () => undefined)
+  const letters = (a, b) => itemsHtml([group({ tile: 8, ink: [a, 3], behind: b }, [{ t: 'text', x: 3, y: 9, w: 9, s: 0, text: 'a' }])], { prefix: 's', top: (_, y) => y, scale: () => 1, style: () => undefined }, () => undefined)
   assert.match(letters('#000000', '#ffffff'), /fill=%22%23ffffff%22 d=%22M0 0H8V8H0Z%22\/%3E%3Cpath fill=%22%23000000%22 d=%22M0 0H1V1H0Z%22\/%3E%3C\/svg%3E'\) 3px -3px\/8px 8px;-webkit-background-clip:text"/)
   assert.equal(darkHtml(letters('#000000', '#ffffff'), DARK), letters(mapDots('#000000', '#ffffff', 'ink', DARK), mapCss('#ffffff', 'ink', DARK)))
   const clear = 'rgba(0, 0, 255, 0.5)'
