@@ -14,6 +14,15 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
+// The release builds get the file from one job, since collecting it again takes 36 s on Windows
+// (.github/workflows/build.yml).
+if (process.env.WRITAN_LICENSES === 'prebuilt') {
+  const { packages } = JSON.parse(readFileSync(new URL('../public/licenses.json', import.meta.url), 'utf8'))
+  if (!packages?.length) throw new Error('public/licenses.json lists no packages')
+  console.log(`licenses: ${packages.length} packages, collected already`)
+  process.exit(0)
+}
+
 const execFileAsync = promisify(execFile)
 const scriptPath = fileURLToPath(import.meta.url)
 const root = join(dirname(scriptPath), '..')
