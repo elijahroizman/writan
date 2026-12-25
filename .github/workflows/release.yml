@@ -27,6 +27,8 @@ on:
 
 permissions:
   contents: write
+  # The builds look for the files another job of the run makes for them (build.yml).
+  actions: read
 
 # A tag and a manual publish can target the same draft from different refs.
 concurrency:

@@ -43,28 +43,47 @@ env:
   NODE_VERSION: 24
 
 jobs:
-  # The helper the app installs on a server over SSH (scripts/helper.mjs). Every platform's app
-  # carries the same two, so they're built once.
-  helper:
-    name: Server helper
+  # What every platform's app carries the same copy of, made once: the helper the app installs on a
+  # server over SSH (scripts/helper.mjs), for both kinds of server, and the open-source licenses,
+  # which take 36 s to collect on Windows and 2 s here. The builds start beside this job and wait
+  # for its artifact just before they need it.
+  shared:
+    name: Shared files
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # The same key as in ci.yml, whose runs on main save it.
+      - name: Restore the licenses
+        id: licenses
+        uses: actions/cache/restore@v4
+        with:
+          path: public/licenses.json
+          key: licenses-${{ hashFiles('package.json', 'package-lock.json', 'crates/Cargo.toml', 'crates/Cargo.lock', 'crates/*/Cargo.toml', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', '.cargo/**', 'crates/.cargo/**', 'src-tauri/.cargo/**', 'src/engine/fonts/**', 'assets/third-party/**', 'scripts/licenses.mjs') }}
+      - uses: actions/setup-node@v4
+        if: steps.licenses.outputs.cache-hit != 'true'
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Collect the licenses
+        if: steps.licenses.outputs.cache-hit != 'true'
+        run: npm ci --prefer-offline --no-audit --no-fund && node scripts/licenses.mjs
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
       - run: node scripts/helper.mjs
       - uses: actions/upload-artifact@v4
         with:
-          name: server-helper
-          path: src-tauri/helper/
+          name: shared-files
+          path: |
+            public/licenses.json
+            src-tauri/helper/
           if-no-files-found: error
           retention-days: 7
 
   build:
-    needs: helper
     strategy:
       fail-fast: false
       matrix:
@@ -112,8 +131,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq .draft | grep -Fx true
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - name: Linux build dependencies
         if: runner.os == 'Linux'
         uses: ./.github/actions/apt-install
@@ -221,13 +238,32 @@ jobs:
           rm -f "$key_file.expanded" "$key_file.decoded"
           chmod 600 "$key_file"
           echo "APPLE_API_KEY_PATH=$key_file" >> "$GITHUB_ENV"
+      # Instead of `needs`, so everything above runs while the shared files are made.
+      - name: Wait for the shared files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          for _ in $(seq 120); do
+            if [ "$(gh api "$run/artifacts?name=shared-files" --jq .total_count || echo 0)" -gt 0 ]; then exit 0; fi
+            result="$(gh api "$run/jobs?per_page=100" --jq '.jobs[] | select(.name | endswith("Shared files")) | .conclusion // empty' || true)"
+            if [ -n "$result" ] && [ "$result" != success ]; then
+              echo "::error::The Shared files job ended with $result. Rerun it with this one."
+              exit 1
+            fi
+            sleep 5
+          done
+          echo "::error::The shared files weren't there after 10 minutes."
+          exit 1
       - uses: actions/download-artifact@v4
         with:
-          name: server-helper
-          path: src-tauri/helper
+          name: shared-files
       - uses: tauri-apps/tauri-action@v0
         env:
           WRITAN_REQUIRE_HELPER: "1"
+          WRITAN_LICENSES: prebuilt
           WRITAN_REQUIRE_WASM_OPT: "1"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
