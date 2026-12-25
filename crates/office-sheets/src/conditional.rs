@@ -1505,7 +1505,7 @@ impl Book for Stored<'_> {
             self.cache_entries += entries + index.positions.len();
             self.criteria.insert(range, index);
         }
-        Some(self.criteria[&range].offsets(&key))
+        Some(self.criteria[&range].offsets(&key, r1 - r0))
     }
     fn eq_aggregate(
         &mut self,

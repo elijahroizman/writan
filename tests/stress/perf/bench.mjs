@@ -1487,6 +1487,37 @@ try {
     })
     const mainThread = summarizeMainThread({ open: openMT, edits: edits.mainThread })
     console.log(JSON.stringify({ type, file, firstPaintMs, editMedianMs: edits.result, mainThread, errors: logs, failures }, null, 2))
+  } else if (type === 'range-xlsx') {
+    const file = target ?? `${root}generated/ranges.xlsx`
+    await resetProbe(page)
+    const start = performance.now()
+    await open(page, file)
+    await page.waitForSelector('.sg-cells > *', { timeout: 60000 })
+    const firstPaintMs = performance.now() - start
+    const openMT = await finishProbe(page)
+    const edits = await page.evaluate(() => window.__perfProbe.measure(() => {
+      const e = window.__sheets
+      const times = []
+      const check = (amount) => {
+        // The last running total, and the edited row's rank, times so far and band.
+        const got = [[1000, 1], [1, 3], [1, 4], [1, 5]].map(([row, col]) => JSON.parse(e.doc.cell(0, row, col)).display).join()
+        const want = [125499 + amount, 4 * (250 - amount) + 1, 1, Math.floor(amount / 5) + 1].join()
+        if (got !== want) throw Error(`Stale totals: ${got}, not ${want}`)
+      }
+      for (let amount = 2; amount <= 6; amount++) {
+        const t = performance.now()
+        e.run({ cmd: 'input', sheet: 0, row: 1, col: 0, text: String(amount) })
+        times.push(performance.now() - t)
+        check(amount)
+      }
+      const t = performance.now()
+      e.run({ cmd: 'undo' })
+      const undoMs = performance.now() - t
+      check(5)
+      return { editMedianMs: times.sort((a, b) => a - b)[2], undoMs }
+    }))
+    const mainThread = summarizeMainThread({ open: openMT, edits: edits.mainThread })
+    console.log(JSON.stringify({ type, file, firstPaintMs, ...edits.result, mainThread, errors: logs, failures }, null, 2))
   } else if (type === 'formula-xlsx') {
     const file = target ?? `${root}generated/formula-workbook.xlsx`
     if (warm) await page.waitForTimeout(3000)

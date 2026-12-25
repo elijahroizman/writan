@@ -976,6 +976,40 @@ with open(os.path.join(out, "sales.xlsx"), "wb") as f:
     f.write(sales_workbook())
 
 
+# 1,000 amounts with a running total, a share of the total, a rank, a count of repeats so far and
+# a band from a list of 100, so every edit works out 5,000 formulas that read long ranges.
+def range_workbook():
+    amounts = [i * 37 % 250 + 1 for i in range(1000)]
+    total, running, seen = sum(amounts), 0, {}
+    rows = ['<row r="1">' + "".join(f'<c r="{c}1" t="inlineStr"><is><t>{t}</t></is></c>' for c, t in [
+        ("A", "Amount"), ("B", "Running total"), ("C", "Share"), ("D", "Rank"), ("E", "Times so far"), ("F", "Band"), ("H", "From"), ("I", "Band")
+    ]) + "</row>"]
+    for r, amount in enumerate(amounts, 2):
+        running += amount
+        seen[amount] = seen.get(amount, 0) + 1
+        band = f'<c r="H{r}"><v>{(r - 2) * 5}</v></c><c r="I{r}"><v>{r - 1}</v></c>' if r <= 101 else ""
+        rows.append(f'<row r="{r}"><c r="A{r}"><v>{amount}</v></c>'
+                    f'<c r="B{r}"><f>SUM(A$2:A{r})</f><v>{running}</v></c>'
+                    f'<c r="C{r}"><f>A{r}/SUM(A$2:A$1001)</f><v>{amount / total!r}</v></c>'
+                    f'<c r="D{r}"><f>RANK(A{r},A$2:A$1001)</f><v>{4 * (250 - amount) + 1}</v></c>'
+                    f'<c r="E{r}"><f>COUNTIF(A$2:A{r},A{r})</f><v>{seen[amount]}</v></c>'
+                    f'<c r="F{r}"><f>VLOOKUP(A{r},H$2:I$101,2,TRUE)</f><v>{amount // 5 + 1}</v></c>{band}</row>')
+    return zipped([
+        ("[Content_Types].xml", types([
+            ("/xl/workbook.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"),
+            ("/xl/worksheets/sheet1.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"),
+        ])),
+        ("_rels/.rels", rels([("rId1", OD, "xl/workbook.xml")])),
+        ("xl/workbook.xml", f'{DECL}<workbook xmlns="{X}" xmlns:r="{R}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>'),
+        ("xl/_rels/workbook.xml.rels", rels([("rId1", f"{R}/worksheet", "worksheets/sheet1.xml")])),
+        ("xl/worksheets/sheet1.xml", f'{DECL}<worksheet xmlns="{X}"><sheetData>{"".join(rows)}</sheetData></worksheet>'),
+    ])
+
+
+with open(os.path.join(out, "ranges.xlsx"), "wb") as f:
+    f.write(range_workbook())
+
+
 def rgb_pixels(width, height, seed, *, png=False):
     """Generate the same gradient for PNG and TIFF, one scanline at a time."""
     # Red depends only on x, green only on y, and blue on x + y.

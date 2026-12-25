@@ -185,6 +185,7 @@ const ALL_SCENARIOS = [
   { name: '50,000 shared formulas', type: 'shared-xlsx', seconds: [9, 9], metrics: [ms('firstPaintMs', 20), ms('editMedianMs', 3), ...mt, ...mem] },
   { name: 'structured table formulas', type: 'structured-xlsx', seconds: [8, 8], metrics: [ms('firstPaintMs', 20), ms('editMedianMs', 1), ...mt, ...mem] },
   { name: 'sales summary', type: 'sales-xlsx', seconds: [8, 8], metrics: [ms('firstPaintMs', 20), ms('editMedianMs', 3), ...mt, ...mem] },
+  { name: 'running totals, shares and ranks of 1,000 rows', type: 'range-xlsx', seconds: [8, 8], metrics: [ms('firstPaintMs', 20), ms('editMedianMs', 3), ms('undoMs', 3), ...mt, ...mem] },
   { name: 'large sheet resize, merge and sheet tabs', type: 'xlsx-layout', seconds: [10, 12], metrics: [ms('resizeMedianMs', 2), ms('mergeMedianMs', 2), ms('sheetTabMedianMs', 2), ms('recoveryTakeMs', 5), bytes('recoveryBytes', 1024), ...mt, ...mem] },
   { name: 'sparse sheet, conditional formatting and bulk styles', type: 'xlsx-sparse-cf-styles', seconds: [10, 12], metrics: [ms('firstPaintMs', 20), ms('sparseResizeMedianMs', 2), ms('cfEditPaintMedianMs', 2), ms('bulkStyleMs', 10), ms('saveMs', 12), ...mt, ...mem] },
   { name: 'formula workbook', type: 'formula-xlsx', seconds: [13, 13], metrics: [ms('firstPaintMs', 20), ms('switchMedianMs', 2), ms('localEditMedianMs', 2), ms('localEditP90Ms', 4, 1.35), ms('globalEditMedianMs', 6), ms('globalEditMaxMs', 12, 1.35), ms('saveMs', 12), ...mt, ...mem] },
