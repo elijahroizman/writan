@@ -109,9 +109,6 @@ try {
   check('a save is noted without other people too', alone.length === 2, JSON.stringify(alone))
   await setPrivate(false)
 
-
-
-
   const waited = await a.page.evaluate(() => {
     const s = window.__collab.useCollab.getState()
     return s[window.__workspace.useWorkspace.getState().activeId].unkept ?? null

@@ -150,7 +150,6 @@ try {
     await panel.waitFor({ state: 'detached' })
   })
 
-
   // ── PowerPoint: a slide's history, restored without touching the other slides.
   await open(page, DECK)
   await page.locator('.slide-item').first().waitFor()

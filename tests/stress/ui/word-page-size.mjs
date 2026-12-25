@@ -8,7 +8,6 @@ import { BASE, check, done, launch } from './harness.mjs'
 const LETTER = [12240, 15840]
 const A4 = [11906, 16838]
 
-
 async function newDocument(page) {
   await page.goto(BASE)
   await page.waitForSelector('.home', { timeout: 30000 })
@@ -29,7 +28,6 @@ async function savedSize(page) {
   const pgSz = /<w:pgSz\b[^>]*\/>/.exec(xml)?.[0] ?? ''
   return { w: Number(/w:w="(\d+)"/.exec(pgSz)?.[1]), h: Number(/w:h="(\d+)"/.exec(pgSz)?.[1]), landscape: pgSz.includes('landscape') }
 }
-
 
 const { browser, page, logs } = await launch({ timezoneId: 'America/New_York', locale: 'en-US' })
 try {

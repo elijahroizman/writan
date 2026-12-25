@@ -66,7 +66,6 @@ try {
   check('the sidebar lists all four', (await items.count()) === 4)
   await page.locator('.view.image-set[data-active="true"] .image-set-item img').nth(0).waitFor()
 
-
   // Turn c10 (300×90), so the PDF shows whether the edit went in.
   await items.nth(3).click()
   const turn = page.locator('.view.image-set[data-active="true"] .view[data-active="true"] [aria-label="Turn right"]')
@@ -107,6 +106,10 @@ try {
   check('a page for each picture, in order, with the edit', JSON.stringify(boxes) === JSON.stringify(want), `${JSON.stringify(boxes)} vs ${JSON.stringify(want)}`)
 
   // Typing a picture's name in the save panel doesn't export over that picture.
+  await page.evaluate(() => {
+    const ws = window.__workspace.useWorkspace.getState()
+    ws.activate(ws.tabs.find((t) => t.title === 'b').id)
+  })
   const typed = paths['a.png']
   await page.evaluate((p) => (window.__fake.savePath = p), typed)
   await page.locator('.view.image-set[data-active="true"] .image-set-footer button').click()

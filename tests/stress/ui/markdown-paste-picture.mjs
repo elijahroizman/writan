@@ -166,7 +166,7 @@ try {
         document.querySelector(`${view} .cm-content`).dispatchEvent(new ClipboardEvent('paste', { clipboardData: new DataTransfer(), bubbles: true, cancelable: true }))
       window.__pasteNothing()
     }, view)
-    check('a paste event without the picture still pastes it', await linkedAs(`${NAME}-2.png`, ''), await source())
+    check('a paste event without the picture still pastes it', await linkedAs(`${NAME}.png`, ''), await source())
   }
 
   // ── Text on the clipboard pastes as text, with a picture beside it or not.

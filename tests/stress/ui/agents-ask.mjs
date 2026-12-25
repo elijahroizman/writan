@@ -169,7 +169,6 @@ try {
   check('and the agent leaves', true)
   check('nothing stays on screen', (await page.locator('.ask-note, .peer-tag.working').count()) === 0)
 
-
   // Stop pressed while Writan is still finding the command: the run is stopped once it starts.
   await page.evaluate(() => {
     window.__launchError = null

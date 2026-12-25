@@ -83,7 +83,6 @@ try {
   check('fix_problem fixes them all', !fixed.error && /Fixed 2 problems/.test(fixed.text) && /Now: no layout problems/.test(fixed.text), fixed.text)
   await page.waitForFunction(() => document.querySelectorAll('.view[data-active=true] .check-item').length === 0)
 
-
   const view = await agent.call('view_document', { document: deck, slide: 1 })
   check('view_document shows the slide as a picture', view.images.length === 1 && /Slide 1/.test(view.text), view.text)
 } finally {

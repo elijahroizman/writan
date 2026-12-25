@@ -33,7 +33,6 @@ await page.locator('.docx-page').first().waitFor()
 await section.waitFor()
 await page.waitForTimeout(500)
 
-
 // ── Recording
 check('tracking starts off for this file', !(await editor(() => window.__docxEditor.state.tracking)))
 await page.getByRole('switch', { name: 'Track changes' }).click()

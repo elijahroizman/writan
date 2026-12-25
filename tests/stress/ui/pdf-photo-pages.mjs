@@ -93,7 +93,6 @@ try {
   const dark = (v) => v < DARK + 12
   const white = (v) => v > 245
 
-
   // A page whose size isn't whole points, its media box away from 0, 0: the photo reaches every edge.
   for (const [name, extra] of [
     ['fractional', ''],

@@ -119,7 +119,6 @@ try {
   await undo()
   untouched(await saved(), [])
 
-
   // Moved before the card has the new text, a mark keeps the new text.
   await pick('Mark by Ada: A box')
   const key = Number(await view.locator('.page[data-page-number="1"] .text-layer').getAttribute('data-key'))
@@ -133,8 +132,6 @@ try {
   untouched(now, [13])
   assert.deepEqual([now[0].get(13).Contents, now[0].get(13).M], ['A new box', 'D:20270101000000Z'])
   assert.notEqual(now[0].get(13).Rect, was[0].get(13).Rect)
-
-
 
   // A page put in before another leaves the names there where they were, in the file and for undo.
   const second = () => page.evaluate(async () => {

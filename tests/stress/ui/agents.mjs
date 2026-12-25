@@ -104,7 +104,6 @@ try {
   const read = await codex.call('read_document', { document: docId })
   check('the agent reads numbered paragraphs', read.text.includes('[1] Meeting notes') && read.text.includes('[2] Ada wrote this line.'), read.text)
 
-
   const ins = await codex.call('insert_paragraphs', { document: docId, after: 2, text: 'Codex added this.\nAnd this.' })
   check('insert_paragraphs works', !ins.error, ins.text)
   await a.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('And this.'))
@@ -112,12 +111,9 @@ try {
   const [ta, tb] = [await bodyText(a.page), await bodyText(b.page)]
   check('both people get the agent’s paragraphs, in place', ta === tb && /Ada wrote this line\.\s+Codex added this\.\s+And this\./.test(ta), JSON.stringify([ta, tb]))
 
-
-
   const repl = await codex.call('replace_text', { document: docId, find: 'Ada wrote', replace: 'Ada typed' })
   check('replace_text works', repl.text.startsWith('Replaced 1'), repl.text)
   await b.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Ada typed this line.'))
-
 
   // Waiting hears someone else's change.
   const waiting = codex.call('wait_for_changes', { document: docId, seconds: 10 })

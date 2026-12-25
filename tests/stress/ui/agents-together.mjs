@@ -210,7 +210,6 @@ try {
   const introN = Number(/\[(\d+)\] Intro\n/.exec(now)?.[1])
   if (introN > 1) await codex.call('delete_paragraphs', { document: docA, from: 1, to: introN - 1, confirm: true })
 
-
   // ── The other new tools
   const find = await codex.call('find_text', { document: docA, text: 'budget' })
   check('find_text gives paragraph numbers and counts', find.text.startsWith('2 matches') && find.text.includes('[2] (2 times)'), find.text)

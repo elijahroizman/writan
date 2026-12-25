@@ -70,7 +70,6 @@ const waitForIdb = async (pred, label) => {
   assert.fail(`Timed out waiting for ${label}; last state: ${JSON.stringify(snap)}`)
 }
 
-
 try {
   await start(page)
 
@@ -97,7 +96,6 @@ try {
     e.run({ cmd: 'undo' })
   })
   await waitForIdb((s) => s.docs.length === 1 && s.ops.length === 3, 'sheets WAL op 3 (undo)')
-
 
   // Simulate crash reload #1
   await page.reload()

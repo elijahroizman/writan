@@ -62,11 +62,6 @@ fn code(kind: &str) -> String {
     format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#)
 }
 
-fn field(instr: &str, result: &str) -> String {
-    let begin = begin(instr);
-    format!("{begin}{}{}", run(result), code("end"))
-}
-
 fn begin(instr: &str) -> String {
     format!(r#"{}<w:r><w:instrText xml:space="preserve"> {instr} </w:instrText></w:r>{}"#, code("begin"), code("separate"))
 }

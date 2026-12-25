@@ -333,7 +333,6 @@ try {
   })
   check('Convert to PNG opens an unsaved PNG copy', !copy.path?.includes('see-through.webp') && copy.png, JSON.stringify(copy))
 
-
   // ── A Word document with EMF, WMF, TIFF and HEIC pictures
   const docx = join(dir, 'pictures.docx')
   const inDoc = ['emf.emf', 'wmf.wmf', 'tiff.tif', 'heic.heic']

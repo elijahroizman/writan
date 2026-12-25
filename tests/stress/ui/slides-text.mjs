@@ -33,7 +33,6 @@ try {
   await page.locator('.sc-slide .gr[data-id="52"]').waitFor()
   const element = (id) => page.evaluate((id) => window.__slides.elements.find((e) => e.id === id), id)
 
-
   // Exported before the slide with the new letters is drawn again.
   const exported = await page.evaluate(async () => {
     const w = window.__workspace
@@ -44,8 +43,6 @@ try {
     return kinds(pages[0].filter((i) => i.id === '52'))
   })
   check('a PDF has changed WordArt bent too', exported.includes('letters') && !exported.includes('text'), exported.join())
-
-
 
   // The same in a group, whose own box follows.
   const group = await element('60')

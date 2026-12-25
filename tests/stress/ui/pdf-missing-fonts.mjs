@@ -147,7 +147,6 @@ const close = () =>
     await w.closeTab(w.activeId)
   })
 
-
 try {
   await start(page)
   const loaded = []
@@ -204,7 +203,6 @@ try {
   assert.deepEqual(await page.evaluate(() => [window.__asks, window.__methods.filter((m) => m === 'open').length]), [1, 2], 'the fonts are asked for once, and the file opened once')
   await close()
 
-
   // Japanese in a font that doesn't say so. Times keeps the look it has without any of this.
   await open(page, files.times)
   await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] canvas')
@@ -232,7 +230,6 @@ try {
     assert.equal(await dialogText(page), null, `${name}: nothing to tell`)
     await close()
   }
-
 
   // Fonts that can't be had: the file opens without them.
   await page.evaluate(() => void ((window.__fontReady = Promise.resolve()), (window.__noFonts = true)))

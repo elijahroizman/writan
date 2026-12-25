@@ -104,7 +104,6 @@ try {
   assert.deepEqual(facts(after), facts(before), 'everything is back after a crash')
   assert.equal(await page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.find((t) => t.kind === 'pdf').dirty), true)
 
-
   // Copies of the page, and pages taken out into a file, leave a deleted comment behind.
   await pick('Note by Ada: Left')
   await button('Delete comment').click()

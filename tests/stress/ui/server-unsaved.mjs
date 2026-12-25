@@ -502,7 +502,6 @@ async function part(name, run) {
 try {
   await start(page)
 
-
   for (const { name, path, bytes, type } of kinds) {
     await part(`edits-${name}`, async () => {
       await openFile(path)
@@ -853,7 +852,6 @@ try {
     check('the next launch has them back', (await content(DOCX)).includes('LOSTEDIT') && (await stored()).docs.length === 2)
   })
 
-
   await part('discard', async () => {
     // Quitting without them while they're being stored for the first time, for a moment or for longer than Writan waits.
     for (const [how, held, closed] of [['', 300], [', slowly,', 5500], [', slowly, in a tab closed before that,', 5500, true]]) {
@@ -882,7 +880,6 @@ try {
     check('and don’t come back', !(await tab(MD)).dirty && !(await content(MD)).includes('LOSTEDIT'))
     }
   })
-
 
   await part('reload', async () => {
     // The app's own files have just changed: what isn't loaded by now can't be.
@@ -968,7 +965,6 @@ try {
     await crash()
   })
 
-
   await part('csv', async () => {
     await openFile(CSV)
     await page.waitForFunction(() => window.__sheets)
@@ -980,7 +976,6 @@ try {
     const text = await content(CSV)
     check('CSV: the edit is back', times(text, 'CSVEDIT') === 1 && text.includes(MARKER))
   })
-
 
   await part('offline', async () => {
     await openFile(OTHER)
@@ -1018,7 +1013,6 @@ try {
     await storedUntil((s) => s.holds.some((h) => h.placed), 'the version is held')
     check('and the version is held then', server.holds.has(`${MD} ${sha(markdown)}`))
   })
-
 
   await part('gone', async () => {
     await openFile(MD)

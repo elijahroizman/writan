@@ -271,7 +271,6 @@ try {
   }))
   check('editing an unrelated paragraph loses zero comments', afterUnrelated.lost === 0, JSON.stringify(afterUnrelated))
 
-
   // Edit INSIDE the commented phrase "first middle target phrase" (between first 8 and last 8 chars).
   await page.evaluate(() => {
     const e = window.__docxEditor
@@ -283,7 +282,6 @@ try {
   await page.waitForTimeout(420)
   const expandedQuote = await page.locator('.comment .comment-quote').first().textContent()
   check('typing inside a commented phrase updates its anchor quote', expandedQuote === 'first middle updated target phrase', JSON.stringify(expandedQuote))
-
 
   // 3. Split paragraph 2 before "movable anchored span": comment follows text into the new paragraph.
   const mark2BeforeSplit = (await commentMarks()).find((m) => m.id === '1')
@@ -417,7 +415,6 @@ try {
     }
   })
   check('reloaded document preserves all new, replied, resolved, and deleted comment changes', reloaded.hasNew && reloaded.hasNewReply && reloaded.hasExistingReply && reloaded.deletedGone && reloaded.thread2Resolved, JSON.stringify(reloaded))
-
 
   // 8. Comments in notes, headers, footers and text boxes: deleting one takes its markers out of the part it's in.
   const stories = await buildStoriesDoc()

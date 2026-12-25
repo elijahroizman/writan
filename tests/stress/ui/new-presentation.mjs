@@ -21,7 +21,6 @@ try {
   await page.goto(process.env.WRITAN_URL ?? 'http://localhost:1420/')
   await page.waitForSelector('.home', { timeout: 30000 })
 
-
   // Home's New row makes the deck directly.
   await page.getByRole('button', { name: 'New presentation', exact: true }).first().click()
   await page.waitForFunction(() => window.__slides?.slides?.length === 2, null, { timeout: 30000 })

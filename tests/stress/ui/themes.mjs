@@ -3,7 +3,6 @@
 // theme… picks one, and every selector the guide promises theme authors is in the app.
 import { launch, start, check, done } from './harness.mjs'
 
-
 // A folder, so the folder sidebar shows.
 const init = () => {
   window.__fsFake = { list: () => [{ name: 'notes.md', path: '/themes-probe/notes.md', isDir: false }], isDir: (p) => p === '/themes-probe' }

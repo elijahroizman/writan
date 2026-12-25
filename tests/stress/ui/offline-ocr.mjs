@@ -679,7 +679,6 @@ async function verifyImageFind(page, real) {
     const read = await recognitions()
     assert(await highlighted() > 50, 'The match is highlighted on the picture')
 
-
     // A turn moves them: it's read again and found again.
     await page.getByRole('button', { name: 'Turn right' }).click()
     await page.waitForFunction(({ real, want }) => (real

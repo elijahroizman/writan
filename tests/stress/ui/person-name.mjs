@@ -85,9 +85,6 @@ async function saved(page, text) {
   await browser.close()
 }
 
-
-
-
 // ── Updating from a version that kept a name for comments, or only one for sharing.
 for (const [key, name] of [['workspace.authorName', 'Dee'], ['workspace.collabName', 'Eli']]) {
   const { browser, page } = await run(`localStorage.setItem('${key}', '${name}')`)

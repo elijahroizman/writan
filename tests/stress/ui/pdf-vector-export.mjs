@@ -57,8 +57,6 @@ function word(body, refs = '', parts = []) {
   ])
 }
 
-
-
 function wordPictures() {
   const picture = (id, rel, crop = '') => `<w:p><w:r><w:drawing><wp:inline>
     <wp:extent cx="1219200" cy="914400"/><wp:docPr id="${id}" name="Picture ${id}"/>
@@ -85,7 +83,6 @@ function wordPictures() {
     ],
   )
 }
-
 
 function chart(title) {
   return `<c:chartSpace xmlns:c="${drawingNs}/chart" xmlns:a="${drawingNs}/main"><c:chart>
@@ -196,11 +193,6 @@ function tallWorkbook(resized = false) {
 }
 
 const tallLabel = (n) => `Line ${String(n).padStart(3, '0')}`
-
-
-
-
-
 
 // These files use ordinary indirect objects and direct stream lengths. Advance by byte
 // length so compressed data cannot be mistaken for a dictionary, object, or end marker.
@@ -593,7 +585,6 @@ try {
       },
     },
   ]
-
 
   for (const scenario of cases) {
     try {

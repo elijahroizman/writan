@@ -69,7 +69,6 @@ const keeps = async (zip, original) => {
   return Object.keys(was.files).filter((f) => !was.files[f].dir).every((f) => zip.file(f)) && (await count(was)) === (await count(zip))
 }
 
-
 // 2. It can't be had (offline, or a deploy that replaced it): the document opens, edits and saves.
 //    Exporting says so rather than leave a hole. Once it can be had, it draws and nothing is lost.
 for (const [name, bytes, word, held] of KINDS) {
