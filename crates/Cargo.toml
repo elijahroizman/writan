@@ -107,12 +107,12 @@ opt-level = 1
 opt-level = 1
 
 # Those tests spend most of their time in other people's crates, reading and writing JSON, hashing
-# and compressing. Optimizing them all takes a cold build a little longer, once, and more than halves
-# what the tests take on every run.
+# and laying out text. It has to be all the crates they're linked with: Rust shares small functions,
+# such as Vec's, between crates, and one that isn't optimized slows down the rest.
 [profile.test.package."*"]
 opt-level = 1
 
-# But not what only runs while compiling.
+# But not what only runs while compiling, or the slowest to compile, which those tests don't use.
 [profile.test.package.proc-macro2]
 opt-level = 0
 
@@ -122,7 +122,31 @@ opt-level = 0
 [profile.test.package.serde_derive]
 opt-level = 0
 
+[profile.test.package.snafu-derive]
+opt-level = 0
+
+[profile.test.package.strum_macros]
+opt-level = 0
+
+[profile.test.package.syn]
+opt-level = 0
+
+[profile.test.package.thiserror-impl]
+opt-level = 0
+
 [profile.test.package.unicode-ident]
+opt-level = 0
+
+[profile.test.package.wasm-bindgen-macro-support]
+opt-level = 0
+
+[profile.test.package.zerocopy-derive]
+opt-level = 0
+
+[profile.test.package.lopdf]
+opt-level = 0
+
+[profile.test.package.office_oxide]
 opt-level = 0
 
 # Fast development and non-perf CI WebAssembly profile: opt-level 1, no LTO, no debug info, and
