@@ -59,3 +59,4 @@ test('a table that loads on demand is at the same address once the second half s
     assert.ok(Buffer.from(original.buffer).equals(Buffer.from(m.buffer)))
   }
 })
+

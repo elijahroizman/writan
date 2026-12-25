@@ -14,19 +14,3 @@ test('extracts the MiKTeX, MacTeX and BasicTeX URLs from tex.rs', () => {
   assert.equal(urls[2].url, 'https://mirror.ctan.org/systems/mac/mactex/BasicTeX.pkg')
 })
 
-let url = format!("https://mirror.ctan.org/systems/win32/miktex/setup/windows-x64/{name}");
-let name = match variant {
-    "basictex" => "BasicTeX.pkg",
-    _ => "MacTeX.pkg",
-};
-download_to(
-    &format!("https://mirror.ctan.org/systems/mac/mactex/{name}"),
-    &pkg,
-)?;
-`
-  assert.deepEqual(extractTexInstallerUrls(source).map((item) => item.url), [
-    'https://mirror.ctan.org/systems/win32/miktex/setup/windows-x64/basic-miktex-26.1-x64.exe',
-    'https://mirror.ctan.org/systems/mac/mactex/MacTeX.pkg',
-    'https://mirror.ctan.org/systems/mac/mactex/BasicTeX.pkg',
-  ])
-})

@@ -25,3 +25,4 @@ function withFixture(files, trackedOverride, fn) {
 test('check-repo-files passes on the real repo', () => {
   assert.deepEqual(checkRepoFiles({ root: REPO_ROOT }), [])
 })
+

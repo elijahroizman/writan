@@ -141,3 +141,4 @@ test('an encrypted file opens with its password, unless what unlocks it is gone'
   // A whole file with a wrong table was damaged, not cut off.
   await opens(bytesOf(latin1(pdf(4).bytes).replace(/startxref\n\d+/, 'startxref\n1')), { pages: 4, cut: false })
 })
+

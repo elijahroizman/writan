@@ -129,3 +129,4 @@ test('a font without a descriptor is saved without one', async () => {
   const saved = Buffer.from(other.withoutFonts(new Uint8Array(classic([CATALOG, PAGES, page('/F 4 0 R'), arabicArial('/Encoding << /Differences [65 /afii57415] >>', '/FontDescriptor 5 0 R'), DESCRIPTOR])), undo)).toString('latin1')
   assert.ok(!saved.includes('/FontDescriptor 5 0 R'), saved)
 })
+

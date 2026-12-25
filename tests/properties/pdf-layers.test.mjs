@@ -143,6 +143,35 @@ const CONFIGS = {
 }
 
 for (const [name, config] of Object.entries(CONFIGS)) {
+  test(`the list says what PDFium shows, and switching shows it: ${name}`, async () => {
+    const file = layered(config)
+    const list = await readLayers(await reader(file))
+    const shown = await drawn(file)
+    assert.equal(list.length, 5)
+    for (const l of list) assert.equal(l.shown, shown[l.id - 5], `${l.name} (${l.id})`)
+    const ways = [...list.map((l) => ({ [l.id]: !l.shown })), Object.fromEntries(list.map((l) => [l.id, true])), Object.fromEntries(list.map((l) => [l.id, false]))]
+    for (const changes of ways) {
+      // Each layer by its id: two share a name.
+      const want = shown.map((s, i) => changes[i + 5] ?? s)
+      want[5] = want[0] && want[1]
+      const why = JSON.stringify(changes)
+      const second = await switched(file, changes)
+      assert.deepEqual(second.squares, want, why)
+      assert.deepEqual(second.open, shown, 'the open document is as it was')
+      // A flattened copy has the states for every reader: as PDFium draws it, and in the default configuration.
+      const raw = await saved(file)
+      const kept = await keepLayers(raw, await reader(raw), changes)
+      assert.deepEqual(await drawn(kept), want, why)
+      const states = await readLayers(await reader(kept))
+      for (const l of states) assert.equal(l.shown, want[l.id - 5], `${why}: ${l.name} in the copy`)
+      const off = /\/OFF ?\[([^\]]*)\]/.exec(Buffer.from(kept).toString('latin1'))?.[1] ?? ''
+      for (const id of Object.keys(changes)) assert.equal(off.includes(`${id} 0 R`), !changes[id], `${why}: /OFF`)
+      // A conversion leaves out what's hidden: its layer says so.
+      const marked = Buffer.from(await hideLayers(raw, await reader(raw), changes)).toString('latin1')
+      for (const id of [5, 6, 7, 8, 9, 10]) assert.equal(new RegExp(`\\n${id} 0 obj[^]*?endobj`).exec(marked)[0].includes(HIDDEN_KEY), !want[id - 5], `${why}: ${id} marked`)
+      assert.equal(/\n3 0 obj[^]*?endobj/.exec(marked)[0].includes(HIDDEN_KEY), !want[5], `${why}: the page’s own combination marked`)
+    }
+  })
 }
 
 /**
@@ -204,6 +233,37 @@ function packed(encrypted, before = '') {
 }
 
 for (const [name, file, password] of [['packed', packed(false), ''], ['packed and encrypted', packed(true), 'pw'], ['with bytes before its header', packed(false, 'junk\n'), '']]) {
+  test(`layers of a file with object streams: ${name}`, async () => {
+    const pdf = await reader(file, password)
+    assert.equal(await hasLayers(pdf), true)
+    assert.deepEqual(await readLayers(pdf), [{ id: 6, name: 'On a mark', shown: true }, { id: 5, name: 'On a form', shown: true }])
+    assert.deepEqual((await drawn(file, password)).slice(0, 3), [true, true, true])
+    for (const [changes, want] of [[{ 5: false }, [false, true, true]], [{ 6: false }, [true, false, true]], [{ 5: false, 6: false }, [false, false, true]]]) {
+      const second = await switched(file, changes, { password })
+      assert.deepEqual(second.squares.slice(0, 3), want, JSON.stringify(changes))
+      assert.deepEqual(second.open.slice(0, 3), [true, true, true])
+      assert.ok(second.own < 1500, `it takes ${second.own} bytes`)
+      // After an edit, the second document has it, and still not the picture's 40,000 bytes.
+      const edited = await switched(file, changes, {
+        password,
+        edit: (doc) => {
+          const page = pdfium.FPDF_LoadPage(doc, 0)
+          pdfium.FPDFPage_SetRotation(page, 2)
+          pdfium.FPDF_ClosePage(page)
+          pdfium.FPDFPage_New(doc, 1, 60, 10)
+        },
+      })
+      assert.deepEqual(edited.squares, [...Array(3).fill(false), want[2], want[1], want[0]], `${JSON.stringify(changes)} after an edit`)
+      assert.equal(edited.count, 2)
+      assert.ok(edited.own < 6000, `after an edit it takes ${edited.own} bytes`)
+    }
+    // A mark in a hidden layer isn't made part of a flattened page, and a hidden form isn't read.
+    const raw = await withDoc(file, (doc) => written(doc), password)
+    const kept = Buffer.from(await keepLayers(raw, await reader(raw, password), { 6: false })).toString('latin1')
+    assert.match(/\n4 0 obj[^]*?endobj/.exec(kept)[0], /\/F 2(?!\d)/)
+    const marked = Buffer.from(await hideLayers(raw, await reader(raw, password), { 5: false })).toString('latin1')
+    assert.match(/\n8 0 obj[^]*?stream/.exec(marked)[0], new RegExp(`/Subtype ?/${HIDDEN_KEY}`))
+  })
 }
 
 const small = (extra, catalog = '') =>

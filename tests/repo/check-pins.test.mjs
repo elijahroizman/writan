@@ -42,3 +42,4 @@ function withFixture(files, fn) {
 test('check-pins passes on the real repo', () => {
   assert.deepEqual(checkPins({ root: REPO_ROOT }), [])
 })
+

@@ -5,6 +5,10 @@ import { checkRepo, checkSource } from '../../scripts/check-shortcuts.mjs'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
 
+test('the repo writes no Mac keys into text every platform sees', () => {
+  assert.deepEqual(checkRepo(root), [])
+})
+
 const ok = {
   'keyLabel() in a template': "const t = `Undo (${keyLabel('Mod+Z')})`",
   'withKeys in a title': `const b = <button title={withKeys('Link', 'docx.link')} />`,
@@ -16,9 +20,6 @@ const ok = {
   'comments': `// ⌘K opens it\n/** ⇧⌘N */ const x = 1`,
   'a type': `type Glyph = '⌘' | '⇧'`,
 }
-for (const [name, code] of Object.entries(ok)) {
-}
-
 const bad = {
   'JSX text': [`const b = <p>Press ⌘S</p>`, '"Press ⌘S"'],
   'a title attribute': [`const b = <button title="Bold (⌘B)" />`, '"Bold (⌘B)"'],
@@ -30,6 +31,4 @@ const bad = {
   'the non-Mac branch': [`const b = <p>{isMac ? 'x' : '⌘'}</p>`, '"⌘"'],
   'Mac keys in a menu item': [`const items = [{ label: 'Copy', shortcut: '⌘C' }]`, '"⌘C"'],
   'Mac keys for <Kbd>': [`const b = <Kbd keys="⇧⌘K" />`, '"⇧⌘K"'],
-}
-for (const [name, [code, quoted]] of Object.entries(bad)) {
 }
