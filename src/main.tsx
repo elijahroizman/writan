@@ -45,7 +45,7 @@ if (isTauri && isWindows) {
 }
 
 // Development helper: http://localhost:1420/?open=/dev-samples/Handbook.pdf opens files without a dialog.
-// Also available in test builds (VITE_TEST_HOOKS=1 npm run build) for automated UI checks.
+// Also available in test builds (npm run build:test) for automated UI checks.
 if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) {
   const paths = new URLSearchParams(location.search).getAll('open')
   if (paths.length) setTimeout(() => void useWorkspace.getState().openPaths(paths), 300)
