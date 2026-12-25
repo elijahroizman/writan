@@ -19,8 +19,8 @@
   background: var(--block);
 }
 
-/* ServerAway says why there's nothing to list. */
-.server-trouble + .explorer-tree .explorer-empty {
+/* ServerAway says why there's nothing to list. A folder in the list that couldn't be opened still says so. */
+.server-trouble + .explorer-tree .explorer-empty:only-child {
   display: none;
 }
 
@@ -78,9 +78,10 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
+  /* ExplorerRows.tsx keeps the rows in view in place when others come or go. */
+  overflow-anchor: none;
   display: flex;
   flex-direction: column;
-  gap: 1px;
 }
 
 .explorer-row {
@@ -154,6 +155,7 @@
 }
 
 .explorer-empty {
+  flex: none;
   margin: 0;
   padding: 6px 8px;
   font-size: 12px;
