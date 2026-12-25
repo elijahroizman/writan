@@ -185,7 +185,7 @@ pub trait Book {
         None
     }
     /// What a range's cells come to, when the book remembers it from other formulas: the same as
-    /// taking each with [`Tally::cell`].
+    /// reading each in turn.
     fn tally(&mut self, _range: Bounds<'_>, _kind: TallyKind) -> Option<Result<Tally, &'static str>> {
         None
     }
@@ -193,7 +193,7 @@ pub trait Book {
     fn sorted_numbers(&mut self, _range: Bounds<'_>) -> Option<Result<Rc<[f64]>, &'static str>> {
         None
     }
-    /// Where [`lookup`] finds an approximate match for `key` along a range's first column, or its
+    /// Where MATCH finds an approximate match for `key` along a range's first column, or its
     /// first row (`across`), in values that go up or down, when the book has them indexed.
     fn approximate(&mut self, _range: Bounds<'_>, _across: bool, _key: &V, _up: bool) -> Option<Option<usize>> {
         None
