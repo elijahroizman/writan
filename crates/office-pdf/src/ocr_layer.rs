@@ -21,8 +21,11 @@ fn load_pdf(pdf_bytes: &[u8], password: &str) -> Result<Document, String> {
         }
         doc = Document::load_mem_with_options(pdf_bytes, LoadOptions::with_password(password)).map_err(unreadable)?;
     }
-    if doc.is_encrypted() {
-        return Err("Could not decrypt PDF".into());
+    // A filter lopdf doesn't know would be written as RC4.
+    if let Some(state) = doc.encryption_state.as_ref().filter(|state| state.version() >= 4) {
+        if ![state.default_stream_filter(), state.default_string_filter()].iter().all(|&name| state.crypt_filters().contains_key(name)) {
+            return Err("Text can’t be added to a PDF that’s encrypted this way.".into());
+        }
     }
     Ok(doc)
 }
