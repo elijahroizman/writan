@@ -22,7 +22,7 @@ const watch = (caret, ms) =>
       observer.observe(el, { attributes: true, attributeFilter: ['style'] })
       await new Promise((r) => setTimeout(r, ms))
       observer.disconnect()
-      return { changes, shown: getComputedStyle(el).visibility === 'visible', turns }
+      return { changes, turns }
     },
     [caret, ms],
   )
@@ -34,6 +34,28 @@ async function blinks(name, caret) {
   const near = (t) => Math.abs(t.ms - (t.shown ? 578 : 472)) < 150
   check(`${name}: the caret blinks, shown a little longer than hidden`, whole.length >= 3 && whole.every(near), JSON.stringify(turns))
 }
+
+/** Whether the caret shows once `act` runs in the page just as it hides. `act` gets the field that takes the typing. */
+const shownAfter = (caret, act) =>
+  page.evaluate(
+    async ([caret, act]) => {
+      const el = document.querySelector(caret)
+      await new Promise((r) => {
+        const observer = new MutationObserver(() => {
+          if (el.style.visibility !== 'hidden') return
+          observer.disconnect()
+          r()
+        })
+        observer.observe(el, { attributes: true, attributeFilter: ['style'] })
+      })
+      new Function('field', 'caret', act)(document.activeElement, el)
+      await new Promise((r) => requestAnimationFrame(r))
+      return getComputedStyle(document.querySelector(caret)).visibility === 'visible'
+    },
+    [caret, act],
+  )
+const RIGHT = `field.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))`
+const CLICK = `const r = caret.getBoundingClientRect(); for (const type of ['mousedown', 'mouseup']) caret.dispatchEvent(new MouseEvent(type, { clientX: r.x, clientY: r.y + r.height / 2, bubbles: true, cancelable: true, detail: 1 }))`
 
 async function shownWhileTyping(name, caret) {
   const hidden = page.evaluate(
@@ -68,7 +90,9 @@ try {
   await page.evaluate(() => window.__docxEditor.run({ cmd: 'move', to: 'left', extend: false }))
   await blinks('Word, after a selection', word)
 
-  await page.evaluate(() => document.activeElement.blur())
+  await page.evaluate(() => window.__docxEditor.run({ cmd: 'move', to: 'docEnd', extend: false }))
+  check('Word: an arrow key at the end shows the caret', await shownAfter(word, RIGHT))
+  check('Word: the caret shows when the document loses the keyboard', await shownAfter(word, 'field.blur()'))
   check('Word: nothing goes on without the keyboard', (await watch(word, 1500)).changes === 0)
 
   // Behind another tab.
@@ -90,7 +114,9 @@ try {
   await page.waitForSelector(slide)
   await blinks('Slides', slide)
   await shownWhileTyping('Slides', slide)
-  await page.evaluate(() => document.activeElement.blur())
+  check('Slides: an arrow key at the end of the text shows the caret', await shownAfter(slide, RIGHT))
+  check('Slides: a click where the caret is shows it', await shownAfter(slide, CLICK))
+  check('Slides: the caret shows when the slide loses the keyboard', await shownAfter(slide, 'field.blur()'))
   check('Slides: nothing goes on without the keyboard', (await watch(slide, 1500)).changes === 0)
 
   await page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), first)

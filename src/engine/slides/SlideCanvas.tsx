@@ -85,7 +85,9 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
     null,
   )!
   const caretRef = useRef<HTMLDivElement>(null)
-  useCaretBlink(caretRef, inputRef, canvasState.text)
+  const showCaret = useCaretBlink(caretRef, inputRef, canvasState.text)
+  // A click or key that leaves the caret where it is renders nothing.
+  useEffect(() => engine.subscribe(showCaret), [engine, showCaret])
   // Where everyone else is, while the presentation is shared.
   const places = usePlaces(engine)
   // Misspelled words get a wavy underline; right-clicking one offers corrections.
