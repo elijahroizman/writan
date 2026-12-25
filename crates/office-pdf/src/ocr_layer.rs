@@ -146,7 +146,7 @@ fn page_box(doc: &Document, value: &Object) -> Result<[f64; 4], String> {
         let (_, value) = doc.dereference(value).map_err(|e| e.to_string())?;
         *target = match value {
             Object::Integer(int) => *int as f64,
-            Object::Real(real) if real.is_finite() => f64::from(*real),
+            Object::Real(real) if real.is_finite() => *real,
             _ => return Err("Invalid PDF page box coordinate".into()),
         };
     }
