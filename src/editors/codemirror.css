@@ -1,0 +1,23 @@
+/* CodeMirror's panels and search matches, in the Markdown and text editors alike. */
+:is(.md-source, .txt-editor) .cm-panels {
+  background: var(--raised);
+  color: var(--fg);
+  border-color: var(--line) !important;
+}
+
+:is(.md-source, .txt-editor) .cm-panels input,
+:is(.md-source, .txt-editor) .cm-panels button {
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--fg);
+  padding: 2px 6px;
+}
+
+:is(.md-source, .txt-editor) .cm-searchMatch {
+  background: rgba(255, 196, 0, 0.3);
+}
+
+:is(.md-source, .txt-editor) .cm-searchMatch-selected {
+  background: rgba(255, 140, 0, 0.55);
+}

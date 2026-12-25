@@ -1072,7 +1072,7 @@ fn is_group_char(c: char) -> bool {
 }
 
 /// The combining mark Word names an accent by.
-pub(crate) fn combining(c: char) -> char {
+pub fn combining(c: char) -> char {
     match c {
         '`' => '\u{0300}',
         '´' => '\u{0301}',
@@ -2333,7 +2333,8 @@ mod tests {
     }
 
     fn id(s: &str) -> Node {
-        Node::Tok(Token::ident(s))
+        let variant = if s.chars().count() == 1 { Variant::Italic } else { Variant::Normal };
+        Node::Tok(Token::new(s, TokKind::Ident, variant, Class::Ord))
     }
 
     fn name(s: &str) -> Node {
@@ -2341,7 +2342,7 @@ mod tests {
     }
 
     fn num(s: &str) -> Node {
-        Node::Tok(Token::number(s))
+        Node::Tok(Token::new(s, TokKind::Number, Variant::Normal, Class::Ord))
     }
 
     fn op(s: &str) -> Node {

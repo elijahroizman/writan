@@ -65,16 +65,6 @@ impl Token {
         Token { text: text.into(), kind, variant, class, large: false }
     }
 
-    pub fn ident(text: impl Into<String>) -> Token {
-        let text = text.into();
-        let variant = if text.chars().count() == 1 { Variant::Italic } else { Variant::Normal };
-        Token::new(text, TokKind::Ident, variant, Class::Ord)
-    }
-
-    pub fn number(text: impl Into<String>) -> Token {
-        Token::new(text, TokKind::Number, Variant::Normal, Class::Ord)
-    }
-
     pub fn op(text: impl Into<String>, class: Class) -> Token {
         Token::new(text, TokKind::Operator, Variant::Normal, class)
     }

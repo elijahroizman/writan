@@ -128,12 +128,6 @@ export class PdfRecoveryJournal {
     return this.removals.has(removal)
   }
 
-  /** Bounded cache of small created stamp images (annotId -> base64) so undo-of-delete stays replayable. */
-  private stampImages = new Map<string, string>()
-  private stampBytes = 0
-  private static readonly MAX_STAMP_ENTRIES = 64
-  private static readonly MAX_STAMP_BYTES = 4 * 1024 * 1024
-
   record(op: PdfWalOp): void {
     if (this.invalidated) return
     this.pending.push(op)
@@ -154,29 +148,6 @@ export class PdfRecoveryJournal {
 
   clearCache(): void {
     this.created.clear()
-    this.stampImages.clear()
-    this.stampBytes = 0
-  }
-
-  rememberStampImage(id: string, b64: string): void {
-    if (!id || !b64) return
-    const prev = this.stampImages.get(id)
-    if (prev !== undefined) {
-      this.stampBytes -= prev.length
-      this.stampImages.delete(id)
-    }
-    this.stampImages.set(id, b64)
-    this.stampBytes += b64.length
-    for (const oldest of this.stampImages.keys()) {
-      if (this.stampImages.size <= PdfRecoveryJournal.MAX_STAMP_ENTRIES && this.stampBytes <= PdfRecoveryJournal.MAX_STAMP_BYTES) break
-      const val = this.stampImages.get(oldest)!
-      this.stampBytes -= val.length
-      this.stampImages.delete(oldest)
-    }
-  }
-
-  getStampImage(id: string): string | undefined {
-    return this.stampImages.get(id)
   }
 
   /**

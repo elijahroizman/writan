@@ -7,7 +7,6 @@ export interface PdfInspection {
   hasDigitalSignature: boolean
   signatureFields: string[]
   hasForms: boolean
-  hasOutlines: boolean
   annotationCount: number
 }
 

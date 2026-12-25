@@ -6,20 +6,24 @@ use office_core::opc::{content_types::types, rels::kind, Package};
 use office_core::xml::{ns, Element};
 use office_core::{Document, Kind};
 
-fn fixture(root_id: u32) -> Document {
+fn presentation(slide_count: usize) -> Package {
     let mut pkg = Package::new();
+    let slide_ids: String = (1..=slide_count).map(|n| format!(r#"<p:sldId id="{}" r:id="rId{n}"/>"#, 255 + n)).collect();
     pkg.put(
         "ppt/presentation.xml",
-        format!(
-            r#"<p:presentation xmlns:p="{}" xmlns:r="{}"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>"#,
-            ns::P,
-            ns::R
-        )
-        .into_bytes(),
+        format!(r#"<p:presentation xmlns:p="{}" xmlns:r="{}"><p:sldIdLst>{slide_ids}</p:sldIdLst></p:presentation>"#, ns::P, ns::R)
+            .into_bytes(),
         types::PPTX_MAIN,
     );
     pkg.relate("", kind::OFFICE_DOCUMENT, "ppt/presentation.xml").unwrap();
-    pkg.relate("ppt/presentation.xml", kind::SLIDE, "ppt/slides/slide1.xml").unwrap();
+    for n in 1..=slide_count {
+        pkg.relate("ppt/presentation.xml", kind::SLIDE, &format!("ppt/slides/slide{n}.xml")).unwrap();
+    }
+    pkg
+}
+
+fn fixture(root_id: u32) -> Document {
+    let mut pkg = presentation(1);
     pkg.put(
         "ppt/slides/slide1.xml",
         format!(
@@ -99,20 +103,7 @@ fn zero_frame_ids_use_free_ids_across_groups_and_the_slide_root() {
 
 #[test]
 fn swapping_slide_parts_invalidates_fingerprint_and_writes_both_parts() {
-    let mut pkg = Package::new();
-    pkg.put(
-        "ppt/presentation.xml",
-        format!(
-            r#"<p:presentation xmlns:p="{}" xmlns:r="{}"><p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/></p:sldIdLst></p:presentation>"#,
-            ns::P,
-            ns::R
-        )
-        .into_bytes(),
-        types::PPTX_MAIN,
-    );
-    pkg.relate("", kind::OFFICE_DOCUMENT, "ppt/presentation.xml").unwrap();
-    pkg.relate("ppt/presentation.xml", kind::SLIDE, "ppt/slides/slide1.xml").unwrap();
-    pkg.relate("ppt/presentation.xml", kind::SLIDE, "ppt/slides/slide2.xml").unwrap();
+    let mut pkg = presentation(2);
     for (n, label) in [(1, "Alpha"), (2, "Beta")] {
         pkg.put(
             &format!("ppt/slides/slide{n}.xml"),

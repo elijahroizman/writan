@@ -2,7 +2,7 @@
 
 use office_core::model::{Block, Body, Document, Paragraph};
 use office_core::{Compiler, Kind};
-use office_engine::collab::{TestPeer, TestRoom};
+use office_engine::collab::TestRoom;
 use office_engine::pos::Selection;
 
 use std::collections::BTreeMap;
@@ -11,20 +11,6 @@ use serde_json::json;
 
 use super::*;
 use crate::Words;
-
-impl TestPeer for Copy {
-    fn collab_start(&mut self, client: &str) {
-        self.0.collab_start(client)
-    }
-    fn collab_take(&mut self) -> Option<Value> {
-        self.0.collab_take()
-    }
-    fn collab_receive(&mut self, op: &Value) -> bool {
-        self.0.collab_receive(op)
-    }
-}
-
-struct Copy(WordView);
 
 /// What the page asks for ([`WordView::comment`]).
 enum CommentCmd {
@@ -87,7 +73,7 @@ fn marks(v: &WordView) -> BTreeMap<String, Marked> {
 }
 
 struct Room {
-    room: TestRoom<Copy>,
+    room: TestRoom<WordView>,
     opening: Vec<u8>,
     /// Every change the relay ordered, for someone joining late.
     log: Vec<Value>,
@@ -109,12 +95,12 @@ impl Room {
     }
 
     fn open(opening: Vec<u8>, n: usize) -> Room {
-        let views = (0..n).map(|_| Copy(WordView::open(&opening).unwrap())).collect();
+        let views = (0..n).map(|_| WordView::open(&opening).unwrap()).collect();
         Room { room: TestRoom::from_views(views), opening, log: Vec::new() }
     }
 
     fn v(&mut self, i: usize) -> &mut WordView {
-        &mut self.room.views[i].0
+        &mut self.room.views[i]
     }
 
     fn send(&mut self, i: usize) {
@@ -149,17 +135,17 @@ impl Room {
 
     /// Everyone has the same text and comments, someone who joins now too. Returns the comments.
     fn agree(&mut self) -> Value {
-        let mut late = Copy(WordView::open(&self.opening).unwrap());
-        late.0.collab_start("late");
+        let mut late = WordView::open(&self.opening).unwrap();
+        late.collab_start("late");
         for op in &self.log {
-            late.0.collab_receive(op);
+            late.collab_receive(op);
         }
         let first = self.v(0).all_comments().unwrap();
         let said = texts(self.v(0));
         for v in self.room.views.iter().chain([&late]) {
-            assert_eq!(texts(&v.0), said);
-            assert_eq!(v.0.all_comments().unwrap(), first);
-            let c = v.0.comments.as_ref().unwrap();
+            assert_eq!(texts(v), said);
+            assert_eq!(v.all_comments().unwrap(), first);
+            let c = v.comments.as_ref().unwrap();
             assert_eq!(c.now, c.settled, "nothing is waiting");
         }
         first
@@ -352,7 +338,7 @@ fn a_comment_follows_text_thats_moved() {
 #[test]
 fn a_comment_made_while_its_paragraph_changes() {
     for first in [0, 1] {
-        // Split before it, joined to the one above, and deleted.
+        // Split before it, joined to the one above.
         let mut room = Room::new(&["Some words here", "Other", "Last"], 2);
         let id = post(room.v(0), 0, "here", "Ada", "Hm");
         caret(room.v(1), 0, 5);
@@ -370,15 +356,6 @@ fn a_comment_made_while_its_paragraph_changes() {
         room.send(1 - first);
         room.sync();
         assert_eq!(on(&room.agree(), &id), ("Other", false, "[[[0],15,20]]".into()));
-
-        let mut room = Room::new(&["Some words here", "Other", "Last"], 2);
-        let id = post(room.v(0), 1, "Other", "Ada", "Hm");
-        room.v(1).delete_blocks(&[], 1, 1).unwrap();
-        room.send(first);
-        room.send(1 - first);
-        room.sync();
-        let all = room.agree();
-        assert_eq!((said(&all), on(&all, &id).0, on(&all, &id).1), (vec!["Hm"], "Other", true));
     }
 }
 

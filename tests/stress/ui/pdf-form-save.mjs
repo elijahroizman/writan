@@ -6,6 +6,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { inflateSync } from 'node:zlib'
 import { launch, start, open, done, TMP } from './harness.mjs'
+import { classic } from '../../repo/pdf-build.mjs'
 
 /**
  * Two pages. "Note" is on page 1, "Name" on both, "Size" is a combo box on page 2 and "Kept" has
@@ -38,16 +39,7 @@ function buildPdf() {
       return `<< /Type /XObject /Subtype /Form /BBox [0 0 200 20] /Resources << /Font << /F1 11 0 R >> >> /Length ${s.length} >>\nstream\n${s}\nendstream`
     }),
   ]
-  let out = '%PDF-1.7\n'
-  const offsets = objects.map((body, i) => {
-    const at = out.length
-    out += `${i + 1} 0 obj\n${body}\nendobj\n`
-    return at
-  })
-  const xref = out.length
-  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`
-  out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
-  return Buffer.from(out, 'latin1')
+  return classic(objects)
 }
 
 mkdirSync(TMP, { recursive: true })

@@ -580,9 +580,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   }
 
   updateLinkedTable(tag: string, rows: import('../sheets/engine').RangeCellSnapshot[][]): boolean {
-    const ok = this.doc.updateLinkedTable(tag, JSON.stringify(rows))
-    if (ok) this.refresh()
-    return ok
+    return this.refreshIf(this.doc.updateLinkedTable(tag, JSON.stringify(rows)))
   }
 
   insertLinkedImage(tag: string, bytes: Uint8Array, contentType: string, width: number, height: number, name: string) {
@@ -591,9 +589,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   }
 
   updateLinkedImage(tag: string, bytes: Uint8Array, contentType: string): boolean {
-    const ok = this.doc.updateLinkedImage(tag, bytes, contentType)
-    if (ok) this.refresh()
-    return ok
+    return this.refreshIf(this.doc.updateLinkedImage(tag, bytes, contentType))
   }
 
   /**
@@ -601,15 +597,11 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
    * over width when the picture's shape changed. The new media id, or null if the picture is gone.
    */
   replaceMedia(media: string, bytes: Uint8Array, contentType: string, reshape?: number): string | null {
-    const id = this.doc.replaceMedia(media, bytes, contentType, reshape ?? 0) ?? null
-    if (id) this.refresh()
-    return id
+    return this.refreshIf(this.doc.replaceMedia(media, bytes, contentType, reshape ?? 0) ?? null)
   }
 
   clearLinkTag(tag: string): boolean {
-    const ok = this.doc.clearLinkTag(tag)
-    if (ok) this.refresh()
-    return ok
+    return this.refreshIf(this.doc.clearLinkTag(tag))
   }
 
   linkedTags(): string[] {
@@ -617,15 +609,11 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   }
 
   insertMath(tag: string, ommlXml: string): boolean {
-    const ok = this.doc.insertMath(tag, ommlXml)
-    if (ok) this.refresh()
-    return ok
+    return this.refreshIf(this.doc.insertMath(tag, ommlXml))
   }
 
   updateSelectedMath(tag: string, ommlXml: string): boolean {
-    const ok = this.doc.updateSelectedMath(tag, ommlXml)
-    if (ok) this.refresh()
-    return ok
+    return this.refreshIf(this.doc.updateSelectedMath(tag, ommlXml))
   }
 
   protected override beforeDispose() {

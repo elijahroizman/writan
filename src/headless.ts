@@ -15,6 +15,7 @@ import { engineKindOf } from './engine/kind'
 import { SheetsEngine } from './engine/sheets/engine'
 import { SlidesEngine } from './engine/slides/engine'
 import { WordEngine } from './engine/word/engine'
+import { base64ToBytes } from './lib/base64'
 import { readFile, writeFile } from './lib/platform'
 
 interface Job {
@@ -73,13 +74,6 @@ async function settle(d: Checked) {
   }
 }
 
-function base64Bytes(data: string): Uint8Array {
-  const bin = atob(data)
-  const out = new Uint8Array(bin.length)
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
-  return out
-}
-
 async function check(job: Job, d: Checked): Promise<number> {
   const problems = checkDocument(d)
   if (job.json) {
@@ -124,7 +118,7 @@ async function render(job: Job, d: Checked): Promise<number> {
     const picture = (await draw()).pictures?.[0]
     if (!picture) throw new Error(`${file} couldn’t be drawn.`)
     const path = join(out, file)
-    await writeFile(path, base64Bytes(picture.data))
+    await writeFile(path, base64ToBytes(picture.data))
     await print(path)
   }
   return 0

@@ -28,7 +28,6 @@ struct PageSize {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code, reason = "Keep the OCR wire schema, including metadata unused by Word reconstruction")]
 struct OcrPageResult {
     page_index: usize,
     width_px: f64,
@@ -38,57 +37,40 @@ struct OcrPageResult {
     #[serde(default)]
     height_pt: Option<f64>,
     text: String,
-    mean_confidence: f64,
     detected_rotation: u16,
-    elapsed_ms: f64,
     blocks: Vec<OcrBlock>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code, reason = "Confidence is OCR metadata")]
 struct OcrBlock {
     bbox: OcrBBox,
-    confidence: f64,
     paragraphs: Vec<OcrParagraph>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code, reason = "Paragraph geometry and confidence are OCR metadata")]
 struct OcrParagraph {
     text: String,
-    bbox: OcrBBox,
-    confidence: f64,
     rtl: bool,
     lines: Vec<OcrLine>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code, reason = "Baseline, confidence and direction are already reflected in the line box and text")]
 struct OcrLine {
     text: String,
     bbox: OcrBBox,
-    #[serde(default)]
-    baseline: Option<f64>,
-    confidence: f64,
     rtl: bool,
     words: Vec<OcrWord>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code, reason = "Font size, confidence and baseline are OCR metadata")]
 struct OcrWord {
     text: String,
     bbox: OcrBBox,
-    #[serde(default)]
-    baseline: Option<f64>,
-    confidence: f64,
     rtl: bool,
-    #[serde(default)]
-    font_size_px: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]

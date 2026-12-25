@@ -6,6 +6,7 @@
 import { createElement } from 'react'
 import type { ChartView, SheetsEngine } from '../../engine/sheets/engine'
 import type { PaintItem, PaintStyle } from '../../engine/paint'
+import { columnName } from '../../lib/columnName'
 import { type Answer, type Args, bool, canvasPicture, doc, found, foundAnswer, hexColor, int, need, num, plural, str, type Tool, ToolError, whileOpen } from './common'
 import { draw, drawOver, mark } from './picture'
 
@@ -164,12 +165,6 @@ function columnIndex(name: string): number {
   let col = 0
   for (const ch of name.trim().toUpperCase()) col = col * 26 + (ch.charCodeAt(0) - 64)
   return col - 1
-}
-
-export function columnName(c: number) {
-  let s = ''
-  for (let n = c + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s
-  return s
 }
 
 export const refName = (r: number, c: number) => `${columnName(c)}${r + 1}`

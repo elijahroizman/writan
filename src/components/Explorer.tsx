@@ -1,7 +1,7 @@
 import './explorer.css'
 import { ChevronRight, ChevronsDownUp, Copy, File, Folder, FolderOpen, Monitor, MoreHorizontal, RotateCw, Search, X } from 'lucide-react'
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
-import { folderFiles, matchFiles, relativeDir, startFolderPalette } from '../lib/folderFiles'
+import { folderFiles, matchFiles, relativeDir } from '../lib/folderFiles'
 import { kindFromPath } from '../lib/kinds'
 import type { DirEntry } from '../lib/platform'
 import { basename, isTauri, listDir, revealInFinder, revealLabel } from '../lib/platform'
@@ -15,8 +15,6 @@ import type { MenuEntry } from './ui'
 import { IconButton, PopoverMenu } from './ui'
 
 const ServerAway = lazy(() => import('./Servers').then((m) => ({ default: m.ServerAway })))
-
-export { folderFiles, startFolderPalette }
 
 /** A folder's entries, read when it's first shown and again after a refresh. `null`: its server can't be reached. */
 type Entries = DirEntry[] | null | 'unreadable'

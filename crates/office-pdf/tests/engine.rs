@@ -6,21 +6,8 @@ use office_pdf::{
 };
 use serde_json::{json, Value};
 
-fn fonts() -> HashMap<String, Vec<u8>> {
-    macro_rules! font {
-        ($file:literal) => {
-            include_bytes!(concat!("../../../src/engine/fonts/", $file)).to_vec()
-        };
-    }
-    HashMap::from([
-        ("carlito:regular".into(), font!("Carlito-Regular.woff2")),
-        ("carlito:bold-italic".into(), font!("Carlito-BoldItalic.woff2")),
-        ("liberation-sans:regular".into(), font!("LiberationSans-Regular.woff2")),
-        ("noto-arabic:regular".into(), font!("pdf/NotoSansArabic-Regular.woff2")),
-        ("noto-math:regular".into(), font!("pdf/NotoSansMath-Regular.woff2")),
-        ("noto-sans:regular".into(), font!("pdf/NotoSans-Regular.woff2")),
-    ])
-}
+mod common;
+use common::fonts;
 
 fn page(items: Value) -> Value {
     json!({"widthPt": 240, "heightPt": 180, "scaleX": 1.25, "scaleY": 0.75, "offsetXPt": 4, "offsetYPt": 8,
@@ -83,7 +70,6 @@ fn table_gradients_and_svg_vectors() {
     let extracted = pdf.extract_text(&[1]).unwrap();
     assert!(extracted.contains("Revenue & Costs"), "{extracted:?}");
     assert!(extracted.contains("Axis"), "{extracted:?}");
-    maybe_save("vectors.pdf", &bytes);
     // An SVG the parser can't read is left out; the rest of the document still exports.
     let mut malformed = page(json!([text(10., 20., 0, "Kept")]));
     malformed["svgs"] = json!([
@@ -114,7 +100,6 @@ fn text_in_a_gradient_stays_text() {
     assert_eq!(operations.iter().filter(|o| o.operator == "SCN").count(), 2);
     let masks = pdf.objects.values().filter(|o| o.as_dict().is_ok_and(|d| d.has(b"SMask"))).count();
     assert_eq!(masks, 1, "one of them fades out");
-    maybe_save("text-gradient.pdf", &bytes);
 }
 
 fn original_pdf(with_signature: bool, xref_stream: bool) -> Vec<u8> {
@@ -173,7 +158,7 @@ fn inspection_detects_forms_outlines_annotations_signatures_and_encryption() {
     let pdf = original_pdf(true, false);
     let inspection = inspect_pdf(&pdf).unwrap();
     assert_eq!(inspection.page_count, 5);
-    assert!(inspection.has_forms && inspection.has_outlines && inspection.has_digital_signature);
+    assert!(inspection.has_forms && inspection.has_digital_signature);
     assert_eq!(inspection.signature_fields, ["Approval"]);
     assert_eq!(inspection.annotation_count, 5);
     assert!(inject_ocr_text_layer(&pdf, &[], &fonts(), false).unwrap_err().contains("signed"));
@@ -246,10 +231,6 @@ fn ocr_updates_all_rotations_and_preserves_original_pdf() {
             let extracted = updated.extract_text(&[n]).unwrap();
             assert!(extracted.contains("OCR"));
             assert!(extracted.contains(&"שלום עולם".chars().rev().collect::<String>()));
-        }
-        if xref_stream {
-            maybe_save("ocr-original.pdf", &src);
-            maybe_save("ocr.pdf", &bytes);
         }
     }
 }
@@ -375,12 +356,6 @@ fn malformed_exif_offset_does_not_panic() {
         vec![ImagePdfPageInput { media_key: "bad".into(), mime: "image/jpeg".into(), width_pt: 20., height_pt: 10., ocr_layer: None }];
     let bytes = images_to_pdf(&pages, &HashMap::from([("bad".into(), bad_jpeg)]), &fonts()).unwrap();
     assert!(!bytes.is_empty());
-}
-
-fn maybe_save(filename: &str, bytes: &[u8]) {
-    if let Some(dir) = std::env::var_os("WRITAN_PDF_TEST_OUTPUT") {
-        std::fs::write(std::path::PathBuf::from(dir).join(filename), bytes).unwrap();
-    }
 }
 
 fn sheet_fonts(f: &HashMap<String, Vec<u8>>) -> HashMap<&str, &[u8]> {

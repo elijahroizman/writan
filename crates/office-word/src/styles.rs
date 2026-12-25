@@ -99,7 +99,6 @@ pub struct Styles {
     pub default_run: RunProps,
     pub default_run_toggles: RunToggles,
     by_id: HashMap<String, usize>,
-    by_name: HashMap<String, usize>,
     defaults: [Option<usize>; 4],
 }
 
@@ -129,37 +128,19 @@ impl Styles {
         let styles: Vec<Style> = root.children_named(ns::W, "style").filter_map(parse_style).collect();
         let default_run_toggles = defaults.and_then(|d| d.path(ns::W, &["rPrDefault", "rPr"])).map(RunToggles::read).unwrap_or_default();
         let mut by_id = HashMap::with_capacity(styles.len());
-        let mut by_name = HashMap::with_capacity(styles.len());
         let mut default_idxs = [None; 4];
         for (i, s) in styles.iter().enumerate() {
             by_id.entry(s.id.clone()).or_insert(i);
-            by_name.entry(s.name.to_ascii_lowercase()).or_insert(i);
             let k = kind_index(s.kind);
             if s.default && default_idxs[k].is_none() {
                 default_idxs[k] = Some(i);
             }
         }
-        Styles { styles, default_para, default_run, default_run_toggles, by_id, by_name, defaults: default_idxs }
+        Styles { styles, default_para, default_run, default_run_toggles, by_id, defaults: default_idxs }
     }
 
     pub fn get(&self, id: &str) -> Option<&Style> {
         self.by_id.get(id).map(|&i| &self.styles[i])
-    }
-
-    /// The style named `name` (as Word shows it: "heading 1"), ignoring case.
-    pub fn by_name(&self, name: &str) -> Option<&Style> {
-        if name.is_ascii() {
-            let mut buf = [0u8; 64];
-            if name.len() <= buf.len() {
-                for (dst, &b) in buf[..name.len()].iter_mut().zip(name.as_bytes()) {
-                    *dst = b.to_ascii_lowercase();
-                }
-                if let Ok(lower) = std::str::from_utf8(&buf[..name.len()]) {
-                    return self.by_name.get(lower).map(|&i| &self.styles[i]);
-                }
-            }
-        }
-        self.by_name.get(&name.to_ascii_lowercase()).map(|&i| &self.styles[i])
     }
 
     /// Whether style `id` is the one Word calls `name` (in lower case).
@@ -199,9 +180,9 @@ impl Styles {
         let style = direct.style.clone().or_else(|| self.default_of(StyleKind::Paragraph).map(|s| s.id.clone()));
         let mut p = self.default_para.clone();
         for s in style.as_deref().map(|id| self.chain(id)).unwrap_or_default() {
-            over_para(&mut p, &s.para);
+            p.overlay(&s.para);
         }
-        over_para(&mut p, direct);
+        p.overlay(direct);
         p.style = style;
         p
     }
@@ -254,7 +235,7 @@ impl Styles {
             };
             for s in self.chain(id) {
                 let was = [r.bold, r.italic, r.bold_complex, r.italic_complex, r.caps, r.small_caps];
-                over_run(&mut r, &s.run);
+                r.overlay(&s.run);
                 let own_run = [&mut r.bold, &mut r.italic, &mut r.bold_complex, &mut r.italic_complex, &mut r.caps, &mut r.small_caps];
                 let set = [s.run.bold, s.run.italic, s.run.bold_complex, s.run.italic_complex, s.run.caps, s.run.small_caps];
                 for ((to, was), v) in own_run.into_iter().zip(was).zip(set) {
@@ -287,7 +268,7 @@ impl Styles {
         if let Some(xml) = direct_xml {
             toggles.apply(&RunToggles::read(xml), |_, v| v);
         }
-        over_run(&mut r, direct);
+        r.overlay(direct);
         r.style = direct.style.clone();
         // A file without a theme of its own (some tools write none) has Office's, as in Word.
         static OFFICE: std::sync::OnceLock<Theme> = std::sync::OnceLock::new();
@@ -325,14 +306,6 @@ fn parse_style(el: &Element) -> Option<Style> {
         num_id: ppr.and_then(|p| p.path(ns::W, &["numPr", "numId"])).and_then(val).map(str::to_string),
         quick: el.child(ns::W, "qFormat").is_some(),
     })
-}
-
-pub fn over_run(base: &mut RunProps, over: &RunProps) {
-    base.overlay(over);
-}
-
-pub fn over_para(base: &mut ParaProps, over: &ParaProps) {
-    base.overlay(over);
 }
 
 /// The styles Word has built in, as Word 2016 and later define them, for documents that use
@@ -490,7 +463,6 @@ mod tests {
     #[test]
     fn resolves_like_word() {
         let s = Styles::parse(&parse(STYLES.as_bytes()).unwrap());
-        assert_eq!(s.by_name("Heading 2").unwrap().id, "Heading2");
         assert_eq!(s.chain("Heading2").iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["Normal", "Heading1", "Heading2"]);
         assert_eq!(s.chain("Loop").len(), 1, "a style based on itself stops");
 

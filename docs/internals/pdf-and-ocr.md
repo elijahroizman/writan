@@ -34,7 +34,7 @@ PDFium draws text in a font the file doesn't have with a font from the system, a
 
 **When there's no font.** Files that needed a font are checked page by page after they're first drawn, once no page has been asked for in a moment (`lookForBlanks`): letters no font here has, in text whose own isn't in the file, and answers and text boxes whose drawing shows nothing. Invisible text, as a scan has over its picture, doesn't count. `PdfEngine.onBlankText` tells the reader, once for each file. `PdfEngine` answers a `FontAsk` within 10 seconds, with no fonts if they can't be had, and the pages are then drawn without them.
 
-The file is opened once, so nothing someone does in it is interrupted. The fonts stay in the worker, which goes with the document, and a file that needs none loads nothing more. `tests/stress/ui/pdf-missing-fonts.mjs` and `tests/repo/pdf-font-scan.test.mjs` check this.
+The file is opened once, so nothing someone does in it is interrupted. The fonts stay in the worker, which goes with the document, and a file that needs none loads nothing more. `tests/stress/ui/pdf-missing-fonts.mjs` and `tests/repo/pdf-font-scan.case.mjs` check this.
 
 ## Attached files
 

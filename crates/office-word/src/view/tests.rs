@@ -1315,17 +1315,7 @@ fn a_list_item_added_in_the_middle_renumbers_the_ones_after_it() {
     v.enter();
     v.insert_text("new");
     v.layout(&mut host);
-    fn all(items: &[Item], out: &mut Vec<String>) {
-        for i in items {
-            match i {
-                Item::Text { text, .. } => out.push(text.clone()),
-                Item::Group { items, .. } => all(items, out),
-                _ => {}
-            }
-        }
-    }
-    let mut drawn = Vec::new();
-    all(&v.paint(&mut host, 0).items, &mut drawn);
+    let drawn: Vec<String> = page_texts(&v.paint(&mut host, 0).items).into_iter().map(|(t, _)| t).collect();
     let labels: Vec<&str> = drawn.iter().map(String::as_str).filter(|t| t.ends_with('.') && t.len() <= 3).collect();
     assert_eq!(labels, ["1.", "2.", "3.", "4."], "{drawn:?}");
 }

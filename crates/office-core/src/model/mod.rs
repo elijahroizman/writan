@@ -21,9 +21,9 @@ use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize};
 
 pub use chart::{
-    make_ref, parse_ref, quote_sheet, ref_cells, ref_numbers, ref_texts, rename_in_ref, AnchorPoint, AxisLook, Chart, ChartAnchor,
-    ChartGrouping, ChartKind, ChartLook, ChartSeries, ChartSource, DateSteps, DrawingSource, GroupLook, Ink, LabelLook, LegendPosition,
-    SeriesCache, SeriesLook, SheetPicture, TimeUnit,
+    make_ref, parse_ref, quote_sheet, ref_cells, ref_numbers, ref_texts, AnchorPoint, AxisLook, Chart, ChartAnchor, ChartGrouping,
+    ChartKind, ChartLook, ChartSeries, ChartSource, DateSteps, DrawingSource, GroupLook, Ink, LabelLook, LegendPosition, SeriesCache,
+    SeriesLook, SheetPicture, TimeUnit,
 };
 pub(crate) use sheet::write_number;
 pub use sheet::{format_number, CellRef, InlineFlag, Range, Sheet, SheetCell, SheetRow, Value};

@@ -6,7 +6,7 @@
 // compressed, and encrypts them as the rest of the file is.
 
 import { security } from './crypt.ts'
-import { get, parse, readDict, refOf } from './relink.ts'
+import { find, get, parse, readDict, refOf } from './relink.ts'
 
 type Parsed = ReturnType<typeof parse>
 
@@ -15,7 +15,6 @@ type Bytes = Uint8Array<ArrayBuffer>
 const FILTER = '/Filter/FlateDecode'
 /** Metadata that decompresses to more than this stays as PDFium wrote it. */
 const MAX_BYTES = 16 << 20
-const NAME = Uint8Array.from('/Metadata', (c) => c.charCodeAt(0))
 
 /** Whether the bytes are whole zlib data. The checksum at its end leaves no doubt. */
 async function isCompressed(data: Bytes): Promise<boolean> {
@@ -46,17 +45,6 @@ function isXml(data: Bytes): boolean {
   } catch {
     return false
   }
-}
-
-/** Where `name` is in `bytes`, from `from`, or -1. */
-function find(bytes: Uint8Array, name: Uint8Array, from: number): number {
-  for (let at = bytes.indexOf(name[1], from + 1); at > 0; at = bytes.indexOf(name[1], at + 1)) {
-    if (bytes[at - 1] !== name[0]) continue
-    let i = 2
-    while (i < name.length && bytes[at - 1 + i] === name[i]) i++
-    if (i === name.length) return at - 1
-  }
-  return -1
 }
 
 interface Edit {
@@ -130,7 +118,7 @@ export async function repairMetadata(buffer: ArrayBuffer, password = '', read?: 
   // The objects the name appears in, found by its bytes: reading every object would take long.
   const starts = p.objects.map((o) => o.start)
   const holders = new Set<(typeof p.objects)[number]>()
-  for (let at = find(b, NAME, 0); at >= 0 && at < p.xrefAt; at = find(b, NAME, at + NAME.length)) {
+  for (let at = find(b, '/Metadata', 0); at >= 0 && at < p.xrefAt; at = find(b, '/Metadata', at + '/Metadata'.length)) {
     let lo = 0
     let hi = starts.length - 1
     while (lo < hi) {

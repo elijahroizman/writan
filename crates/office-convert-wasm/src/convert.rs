@@ -684,6 +684,15 @@ fn raw_run_is_vanished(run_el: &Element) -> bool {
         .is_some_and(|v| !matches!(v.attr_ns(ns::W, "val"), Some("0" | "false" | "off")))
 }
 
+fn math_markdown(el: &Element) -> Option<String> {
+    let eq = math::linear(el);
+    let eq = eq.trim();
+    if eq.is_empty() {
+        return None;
+    }
+    Some(if el.is(ns::M, "oMathPara") { format!("$${eq}$$") } else { format!("${eq}$") })
+}
+
 fn raw_inline_markdown(el: &Element, footnotes: &mut Vec<String>, endnotes: &mut Vec<String>) -> Option<String> {
     if el.is(ns::W, "del") || el.is(ns::W, "moveFrom") {
         return None;
@@ -698,12 +707,7 @@ fn raw_inline_markdown(el: &Element, footnotes: &mut Vec<String>, endnotes: &mut
         }
     }
     if math::is_math(el) {
-        let eq = math::linear(el);
-        let eq = eq.trim();
-        if eq.is_empty() {
-            return None;
-        }
-        return Some(if el.is(ns::M, "oMathPara") { format!("$${eq}$$") } else { format!("${eq}$") });
+        return math_markdown(el);
     }
     if let Some(r) = el.child(ns::W, "footnoteReference").or_else(|| el.is(ns::W, "footnoteReference").then_some(el)) {
         if let Some(id) = r.attr_ns(ns::W, "id") {
@@ -1004,17 +1008,7 @@ fn slide_para_inline_markdown(p: &Paragraph) -> String {
                 } else {
                     xml.descendant(ns::M, "oMathPara").or_else(|| xml.descendant(ns::M, "oMath"))
                 };
-                if let Some(m) = math_el {
-                    let eq = math::linear(m);
-                    let eq = eq.trim();
-                    if !eq.is_empty() {
-                        if m.is(ns::M, "oMathPara") {
-                            out.push_str(&format!("$${eq}$$"));
-                        } else {
-                            out.push_str(&format!("${eq}$"));
-                        }
-                    }
-                }
+                out.extend(math_el.and_then(math_markdown));
             }
             _ => {}
         }
@@ -1579,26 +1573,15 @@ mod tests {
         sheet.rows.swap(0, 2);
         sheet.rows[0].cells.reverse();
         let mut doc = Document::new(Kind::Sheets);
-        doc.body = Body::Workbook { sheets: vec![sheet.clone()] };
-        let mut expected = Document::new(Kind::Sheets);
-        expected.body = doc.body.clone();
-        office_sheets::recalculate(&mut expected, None);
-        let Body::Workbook { sheets } = &mut expected.body else { panic!() };
-        for row in sheet.rows {
-            for cell in row.cells {
-                if cell.value == Value::Empty {
-                    continue;
-                }
-                let r = sheets[0].rows.iter_mut().find(|r| r.index == row.index).unwrap();
-                if let Some(c) = r.cells.iter_mut().find(|c| c.col == cell.col) {
-                    if matches!(c.value, Value::Error(_) | Value::Empty) {
-                        c.value = cell.value;
-                    }
-                }
-            }
-        }
+        doc.body = Body::Workbook { sheets: vec![sheet] };
         recalculate_missing_formulas(&mut doc);
-        assert_eq!(doc.body, expected.body);
+        let Body::Workbook { sheets } = &doc.body else { panic!() };
+        for index in [0, 2, 4, 6] {
+            let row = sheets[0].rows.iter().find(|r| r.index == index).unwrap();
+            let value = |col| row.cells.iter().find(|c| c.col == col).unwrap().value.clone();
+            let kept = Value::Number(f64::from(index) / 2.0);
+            assert_eq!([value(1), value(3), value(7)], [Value::Number(2.0), kept, Value::Number(42.0)]);
+        }
 
         for unordered in [false, true] {
             let mut sheet = formula_sheet("B", 2);

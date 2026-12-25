@@ -113,8 +113,6 @@ pub struct SlideInfo {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub triggered_animations: Vec<crate::AnimationStep>,
     pub revision: u64,
-    /// Whether it shows its master's and layout's shapes.
-    pub show_master_shapes: bool,
 }
 
 /// A layout new slides can go on.
@@ -141,12 +139,6 @@ impl SlidesView {
                 animations: crate::animation_steps(s),
                 triggered_animations: crate::interactive_animation_steps(s),
                 revision: self.revisions.get(i).copied().unwrap_or(0),
-                show_master_shapes: s
-                    .origin
-                    .get()
-                    .and_then(|o| o.attr("showMasterSp"))
-                    .and_then(office_core::units::parse_bool)
-                    .unwrap_or(true),
             })
             .collect()
     }

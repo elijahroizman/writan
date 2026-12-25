@@ -156,7 +156,7 @@ fn enable_spell_checking() {
 /// Tauri turns WebView2's pinch zoom off, and WebView2 then drops a touchpad pinch before the
 /// page sees it, so documents couldn't be pinch-zoomed. Turn it back on: the page gets the
 /// pinch as ctrl+wheel and zooms the document itself (`usePinchZoom`), and stops it from
-/// scaling the window anywhere else (`stopWindowZoom`). Ctrl+wheel and the zoom keys stay off.
+/// scaling the window anywhere else (src/main.tsx). Ctrl+wheel and the zoom keys stay off.
 ///
 /// Both settings apply from the next navigation, which here is the app's first page.
 #[cfg(windows)]

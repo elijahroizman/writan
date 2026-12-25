@@ -9,6 +9,7 @@
 // which creates a session for whoever shares first. A relay in the cloud would be reached the same
 // way.
 
+import { bytesToBase64Url } from '../lib/base64'
 import { isTauri, isWeb } from '../lib/platform'
 import { browserRelay, connect, native, type Transport, type TransportEvents } from './connect'
 import { resetNative, type JoinRequest } from './state'
@@ -98,7 +99,7 @@ async function lookUp(code: string): Promise<{ invite: Invite; link: string | nu
 
 function randomId(bytes: number) {
   const b = crypto.getRandomValues(new Uint8Array(bytes))
-  return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  return bytesToBase64Url(b)
 }
 
 type PublishedInfo = { addresses: string[]; inviteUrl: string; code: string; internet: boolean; internetError: string | null }

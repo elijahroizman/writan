@@ -117,7 +117,6 @@ pub struct History<S, Sel> {
     limit: usize,
     max_bytes: usize,
     undo_bytes: usize,
-    redo_bytes: usize,
     /// Entries from before this version have other copies' changes after them (see
     /// [`History::others_changed`]).
     mixed: u64,
@@ -136,7 +135,6 @@ impl<S: Step, Sel: Clone> Default for History<S, Sel> {
             limit: 500,
             max_bytes: DEFAULT_MAX_BYTES,
             undo_bytes: 0,
-            redo_bytes: 0,
             mixed: 0,
         }
     }
@@ -153,10 +151,6 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
 
     pub fn undo_bytes(&self) -> usize {
         self.undo_bytes
-    }
-
-    pub fn redo_bytes(&self) -> usize {
-        self.redo_bytes
     }
 
     fn enforce_budget(&mut self) {
@@ -178,7 +172,6 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
         }
         // A new change: what was undone can't be redone on top of it.
         self.redo.clear();
-        self.redo_bytes = 0;
         if let Some(group) = &mut self.group {
             push_steps(&mut group.steps, steps);
             group.after = after;
@@ -275,7 +268,6 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
         self.close_group();
         let e = self.undo.pop_back()?;
         self.undo_bytes = self.undo_bytes.saturating_sub(e.bytes);
-        self.redo_bytes = self.redo_bytes.saturating_add(e.bytes);
         self.redo.push(e.clone());
         self.sealed = true;
         Some(e)
@@ -284,7 +276,6 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
     pub fn redo(&mut self) -> Option<Entry<S, Sel>> {
         self.close_group();
         let e = self.redo.pop()?;
-        self.redo_bytes = self.redo_bytes.saturating_sub(e.bytes);
         self.undo_bytes = self.undo_bytes.saturating_add(e.bytes);
         self.undo.push_back(e.clone());
         self.enforce_budget();
@@ -296,11 +287,9 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
     /// redo has to do. With none, nothing was undone and there's nothing to redo.
     pub fn undone(&mut self, steps: Vec<S>) {
         if let Some(mut e) = self.redo.pop() {
-            self.redo_bytes = self.redo_bytes.saturating_sub(e.bytes);
             if !steps.is_empty() {
                 e.bytes = Entry::<S, Sel>::measure(&steps);
                 e.steps = steps;
-                self.redo_bytes = self.redo_bytes.saturating_add(e.bytes);
                 self.redo.push(e);
             }
         }

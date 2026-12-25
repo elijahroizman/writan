@@ -113,6 +113,6 @@ impl Filled<'_> {
     }
 }
 
-fn clip((x, y, w, h): (f64, f64, f64, f64), items: Vec<Item>) -> Item {
+pub(super) fn clip((x, y, w, h): (f64, f64, f64, f64), items: Vec<Item>) -> Item {
     Item::Group { x: r(x), y: r(y), w: r(w), h: r(h), rot: 0.0, fh: false, fv: false, clip: true, id: None, items }
 }

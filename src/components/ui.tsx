@@ -61,16 +61,6 @@ export function Logo({ size = 24, label, className = '', variant = 'dark' }: { s
   )
 }
 
-/** The logo beside the name, as on Home and the welcome screen. `size` is the logo's. */
-export function Wordmark({ size = 32, variant }: { size?: number; variant?: LogoVariant }) {
-  return (
-    <span className="wordmark" style={{ '--wordmark-size': `${size}px` } as CSSProperties}>
-      <Logo size={size} variant={variant} />
-      <span className="wordmark-name">Writan</span>
-    </span>
-  )
-}
-
 /** A file type's icon, as drawn in tabs and lists. */
 export function KindIcon({ kind, size = 14 }: { kind: DocKind; size?: number }) {
   const Icon = KINDS[kind]?.icon ?? FileText
@@ -111,22 +101,6 @@ export function LinkButton({ className = '', children, ...rest }: ButtonHTMLAttr
   return (
     <button type="button" className={`link-btn ${className}`} {...rest}>
       {children}
-    </button>
-  )
-}
-
-/** A tall button in an insert or annotate grid: an icon with a short label under it. `active` marks the selected tool. */
-export function ToolButton({
-  icon,
-  label,
-  active,
-  className = '',
-  ...rest
-}: ButtonHTMLAttributes<HTMLButtonElement> & { icon: ReactNode; label: ReactNode; active?: boolean }) {
-  return (
-    <button type="button" className={`tool-btn ${active ? 'on' : ''} ${className}`} {...rest}>
-      {icon}
-      <span>{label}</span>
     </button>
   )
 }

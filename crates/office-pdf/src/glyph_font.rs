@@ -297,18 +297,6 @@ mod tests {
         glyph_font(&serde_json::from_str(json).unwrap(), &fonts).unwrap()
     }
 
-    fn ink(face: &ttf_parser::Face<'_>, gid: u16) -> Option<ttf_parser::Rect> {
-        struct Nothing;
-        impl OutlineBuilder for Nothing {
-            fn move_to(&mut self, _: f32, _: f32) {}
-            fn line_to(&mut self, _: f32, _: f32) {}
-            fn quad_to(&mut self, _: f32, _: f32, _: f32, _: f32) {}
-            fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {}
-            fn close(&mut self) {}
-        }
-        face.outline_glyph(GlyphId(gid), &mut Nothing)
-    }
-
     #[test]
     fn letters_of_two_fonts_go_in_one_and_are_found_by_their_character() {
         let (font, missing) = make(
@@ -320,6 +308,10 @@ mod tests {
         assert_eq!(face.glyph_index('Ж'), Some(GlyphId(1)));
         assert_eq!(face.glyph_index('ع'), Some(GlyphId(2)));
         assert_eq!(face.glyph_index('山'), None, "a letter no font has isn't there");
-        assert!(ink(&face, 1).is_some() && ink(&face, 2).is_some() && ink(&face, 3).is_none());
+        assert!(
+            face.glyph_bounding_box(GlyphId(1)).is_some()
+                && face.glyph_bounding_box(GlyphId(2)).is_some()
+                && face.glyph_bounding_box(GlyphId(3)).is_none()
+        );
     }
 }

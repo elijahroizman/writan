@@ -481,15 +481,6 @@ pub fn display(doc: &Document, sheet_index: usize, at: CellRef) -> String {
     numfmt::format(value, &code, excel(doc).map(|x| x.date_system).unwrap_or_default()).text
 }
 
-/// The date and time a cell shows, if its format shows it as one.
-pub fn date_of(doc: &Document, sheet_index: usize, at: CellRef) -> Option<DateTime> {
-    let Value::Number(n) = sheet(doc, sheet_index)?.value(at) else { return None };
-    if !numfmt::is_date_format(&format_of(doc, sheet_index, at).number_format) {
-        return None;
-    }
-    dates::from_serial(*n, excel(doc).map(|x| x.date_system).unwrap_or_default())
-}
-
 // ---- formulas ----
 
 /// A shared formula's `f`: its group, and the range it covers if this is the group's first cell.
@@ -623,21 +614,6 @@ pub fn recalculate_with_report(doc: &mut Document, now: Option<f64>) -> Recalcul
 #[doc(hidden)]
 pub fn recalculate_raw(doc: &mut Document, now: Option<f64>) -> Recalculation {
     calculate(doc, now, false, |_| true)
-}
-
-/// Works out only the formulas that have no result yet, as a file written by a library
-/// without a calculation engine (openpyxl) has them; every other formula keeps the result
-/// Excel stored for it. Returns how many formulas were worked out.
-pub fn calculate_uncached(doc: &mut Document, now: Option<f64>) -> usize {
-    calculate(doc, now, true, uncached).formulas
-}
-
-/// Whether a formula cell has no stored result. An empty `v` under `t="str"` may be a real
-/// empty text result, but writers that do not evaluate formulas (report generators such as
-/// ClosedXML or POI) write it for a result never worked out, so it is worked out too. If
-/// Writan can't, it stays the empty text it is in Excel (see [`stored_blank`]).
-fn uncached(cell: &SheetCell) -> bool {
-    cell.value.is_empty()
 }
 
 /// Whether the file has an empty text as this formula's result: `t="str"` with an empty `v`.

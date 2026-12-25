@@ -1,3 +1,5 @@
+@import '../codemirror.css';
+
 :root[data-theme='dark'] {
   --txt-paper: #141414;
 }
@@ -57,29 +59,6 @@
 
 .txt-editor .cm-placeholder {
   color: var(--fg-faint);
-}
-
-.txt-editor .cm-panels {
-  background: var(--raised);
-  color: var(--fg);
-  border-color: var(--line) !important;
-}
-
-.txt-editor .cm-panels input,
-.txt-editor .cm-panels button {
-  background: var(--field);
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  color: var(--fg);
-  padding: 2px 6px;
-}
-
-.txt-editor .cm-searchMatch {
-  background: rgba(255, 196, 0, 0.3);
-}
-
-.txt-editor .cm-searchMatch-selected {
-  background: rgba(255, 140, 0, 0.55);
 }
 
 @media print {

@@ -5,7 +5,8 @@
 
 import { letterOf } from './glyphNames.ts'
 import { security, type Security } from './crypt.ts'
-import { get, readDict, refOf, scanDict } from './relink.ts'
+import { get, readDict, refOf, scanDict, startsWith } from './relink.ts'
+import { sameBytes } from './photo.ts'
 import { WESTERN, type FontWant } from './protocol.ts'
 
 export type Value = number | boolean | null | string | Str | Ref | Value[] | Dict
@@ -40,11 +41,6 @@ function latin1(b: Uint8Array, from: number, to: number): string {
   }
   for (let i = from; i < to; i += 8192) s += String.fromCharCode.apply(null, b.subarray(i, Math.min(to, i + 8192)) as unknown as number[])
   return s
-}
-
-function startsWith(b: Uint8Array, at: number, word: string): boolean {
-  for (let i = 0; i < word.length; i++) if (b[at + i] !== word.charCodeAt(i)) return false
-  return true
 }
 
 function find(b: Uint8Array, needle: string, from = 0, to = b.length): number {
@@ -627,12 +623,6 @@ export class Pdf {
     }
     return { data: found.data, offsets }
   }
-}
-
-function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
-  return true
 }
 
 /**

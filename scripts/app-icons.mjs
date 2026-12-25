@@ -14,7 +14,7 @@ import { transformWithOxc } from 'vite'
 
 const source = await readFile(new URL('../src/components/ui.tsx', import.meta.url), 'utf8')
 // Load only the brand block, without the rest of the UI's browser dependencies.
-const brand = source.match(/export type LogoVariant\b[\s\S]*?(?=export function Wordmark\b)/)?.[0]
+const brand = source.match(/export type LogoVariant\b[\s\S]*?(?=export function KindIcon\b)/)?.[0]
 if (!brand) throw new Error('Could not find Logo in src/components/ui.tsx')
 // Logo draws the shapes and colors from src/lib/logo.ts; the brand's colors stand in for the theme's.
 const shapes = (await readFile(new URL('../src/lib/logo.ts', import.meta.url), 'utf8')).replace(/^export /gm, '')
