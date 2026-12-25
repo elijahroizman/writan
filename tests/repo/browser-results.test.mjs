@@ -54,6 +54,7 @@ test('a pass that can’t be followed isn’t kept', (t) => {
   assert.equal(passed(t, { trace: { files: ['sample.md'] } }).reused(), false)
   assert.equal(passed(t, { urls: ['/', '/plugins/latex/main.js'] }).reused(), false)
   assert.equal(passed(t, { urls: [] }).reused(), false)
+  assert.equal(passed(t, { urls: ['/', '/%E0%A4%A'] }).reused(), false)
 })
 
 test('the trace has the files a script read or looked for, and the programs it ran', (t) => {

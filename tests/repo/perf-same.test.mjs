@@ -66,3 +66,9 @@ test('the engine id alone is not other code', (t) => {
   const id = (engine) => ({ 'index.html': '', 'assets/transport.js': `id="${engine}"`, 'frontend-kit/src/engine/wasm/engine-id.json': JSON.stringify({ engine }) })
   assert.equal(builds(t, id('0123456789abcdef'), id('fedcba9876543210'))('/assets/transport.js'), true)
 })
+
+test('a file main has and this build doesn’t, and a path that can’t be read', (t) => {
+  const same = builds(t, { 'index.html': 'x', 'assets/gone-AAAAAAAA.js': 'g' }, { 'index.html': 'x' })
+  assert.equal(same('/assets/gone-AAAAAAAA.js'), false)
+  assert.equal(same('/%E0%A4%A'), false)
+})
