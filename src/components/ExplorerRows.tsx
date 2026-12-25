@@ -74,23 +74,31 @@ export const Rows = memo(function Rows({
   const short = rows.length <= SHORT
   const from = short ? 0 : Math.max(0, rowAt(tops, view.top) - SPARE)
   const to = short ? last : Math.min(last, rowAt(tops, view.top + view.height) + SPARE)
-  const drawn = new Set([0, last])
+  // Tab can't stop at a note, so it needs the row past it.
+  const pastNotes = (i: number, step: 1 | -1) => {
+    while (rows[i] && 'note' in rows[i]) i += step
+    return i
+  }
+  const drawn = new Set([0, last, pastNotes(last, -1)])
   for (let i = from; i <= to; i++) drawn.add(i)
   const focus = focused === null ? -1 : rows.findIndex((r) => r.key === focused)
-  if (focus >= 0) for (const i of [focus - 1, focus, focus + 1]) drawn.add(i)
+  if (focus >= 0) for (const i of [pastNotes(focus - 1, -1), focus, pastNotes(focus + 1, 1)]) drawn.add(i)
+  else if (focused !== null) setFocused(null)
 
   const now = useRef({ tops, from, to })
   now.current = { tops, from, to }
   /** The rows last drawn, and what part of them is in view, kept so drawing needn't ask the page to lay itself out. */
   const seen = useRef({ rows, tops, ...view })
 
-  /** Draws the rows that came into view. */
-  const look = useCallback(() => {
+  /** Draws the rows that came into view, if there are any: before the browser paints, with `atOnce`. */
+  const look = useCallback((atOnce = false) => {
     const { tops, from, to } = now.current
     const { top, height } = seen.current
     const spare = SPARE / 2
-    const enough = (from === 0 || rowAt(tops, top) - from >= spare) && (to === tops.length - 1 || to - rowAt(tops, top + height) >= spare)
-    if (!enough) setView({ top, height })
+    if ((from === 0 || rowAt(tops, top) - from >= spare) && (to === tops.length - 1 || to - rowAt(tops, top + height) >= spare)) return
+    const draw = () => setView({ top, height })
+    if (atOnce) flushSync(draw)
+    else draw()
   }, [])
 
   useLayoutEffect(() => {
@@ -111,16 +119,25 @@ export const Rows = memo(function Rows({
     look()
   }, [rows, tops, still, look])
 
-  // Both of these run before the browser paints, so no gap shows.
+  /** Notes what part of the list is in view. While focus mode hides it, it has no height or place, and may come back as tall as the window. */
+  const see = useCallback(() => {
+    const tree = treeRef.current!
+    if (tree.clientHeight) seen.current.top = tree.scrollTop
+    seen.current.height = tree.clientHeight || window.innerHeight
+  }, [])
   useEffect(() => {
     const tree = treeRef.current!
-    const onScroll = () => {
-      seen.current.top = tree.scrollTop
-      flushSync(look)
+    const onView = () => {
+      see()
+      look(true)
     }
-    tree.addEventListener('scroll', onScroll, { passive: true })
-    return () => tree.removeEventListener('scroll', onScroll)
-  }, [look])
+    tree.addEventListener('scroll', onView, { passive: true })
+    window.addEventListener('resize', onView)
+    return () => {
+      tree.removeEventListener('scroll', onView)
+      window.removeEventListener('resize', onView)
+    }
+  }, [see, look])
   // Text zoom and themes change how tall a row is, and a note can wrap.
   const row = rows[0]?.key
   let note: string | undefined
@@ -128,20 +145,20 @@ export const Rows = memo(function Rows({
   useLayoutEffect(() => {
     const tree = treeRef.current!
     const measured = { row: tree.querySelector('.explorer-row'), note: tree.querySelector('.explorer-empty') }
+    // In the pixels margins and scrolling use, whatever CSS `zoom` a theme sets, and with their fraction. A hidden one has none.
+    const height = (el: Element | null, was: number) => (el && parseFloat(getComputedStyle(el).height)) || was
+    // React draws what this changes after the observer is done: drawn inside it, the rows could set it off again.
     const resized = new ResizeObserver(() => {
-      seen.current.top = tree.scrollTop
-      seen.current.height = tree.clientHeight
-      flushSync(() => {
-        setHeights((was) => {
-          const next = { row: measured.row?.getBoundingClientRect().height || was.row, note: measured.note?.getBoundingClientRect().height ?? was.note }
-          return Math.abs(next.row - was.row) < 0.1 && Math.abs(next.note - was.note) < 0.1 ? was : next
-        })
-        look()
+      see()
+      setHeights((was) => {
+        const next = { row: height(measured.row, was.row), note: height(measured.note, was.note) }
+        return Math.abs(next.row - was.row) < 0.1 && Math.abs(next.note - was.note) < 0.1 ? was : next
       })
+      look()
     })
     for (const el of [tree, measured.row, measured.note]) if (el) resized.observe(el)
     return () => resized.disconnect()
-  }, [row, note, look])
+  }, [row, note, see, look])
 
   let bottom = 0
   return (

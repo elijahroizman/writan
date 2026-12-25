@@ -19,8 +19,8 @@
   background: var(--block);
 }
 
-/* ServerAway says why there's nothing to list. */
-.server-trouble + .explorer-tree .explorer-empty {
+/* ServerAway says why there's nothing to list. A folder in the list that couldn't be opened still says so. */
+.server-trouble + .explorer-tree .explorer-empty:only-child {
   display: none;
 }
 
