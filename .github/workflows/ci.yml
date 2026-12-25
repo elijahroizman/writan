@@ -199,7 +199,8 @@ jobs:
 
   engine-wasm-parts:
     # Builds the release document engine WASM once per run on a cache miss, in two halves at once
-    # (scripts/engine.mjs), since nearly every other job waits for it. `engine-wasm` joins them.
+    # (scripts/engine.mjs), since nearly every other job waits for it. Those jobs download
+    # both halves themselves, so they start as soon as the second one is done.
     name: Build document engine WASM (${{ matrix.part }})
     needs: changes
     if: (github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true' || needs.changes.outputs.relay == 'true' || needs.changes.outputs.web == 'true') && needs.changes.outputs.engine-wasm-hit != 'true'
@@ -275,20 +276,18 @@ jobs:
           name: engine-part-${{ matrix.part }}
           path: ${{ matrix.files }}
           if-no-files-found: error
-          # As long as the joined one, for a rerun of only one of the two weeks later.
+          # As long as GitHub allows a rerun, since a draft can be marked ready weeks later.
           retention-days: 30
 
   engine-wasm:
-    # The whole engine: saved to the cache for future runs, and uploaded so the browser shards and
-    # the web job never rebuild it even if saving to the cache fails.
-    name: Build document engine WASM
+    # Saves the whole engine to the cache for future runs. Nothing in this run waits for it but `ci`.
+    name: Save document engine WASM
     needs: [changes, engine-wasm-parts]
     if: ${{ !cancelled() && needs.engine-wasm-parts.result != 'skipped' }}
     runs-on: ubuntu-24.04
     outputs:
       rust-cachekey: ${{ needs.engine-wasm-parts.outputs.rust-cachekey }}
     steps:
-      # The jobs that need the engine go on when this one is skipped, so it has to fail instead.
       - if: needs.engine-wasm-parts.result != 'success'
         run: exit 1
       - uses: actions/checkout@v4
@@ -312,19 +311,6 @@ jobs:
             src/lib/images/wasm
             src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.engine-wasm-parts.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
-      - name: Share built document engine with this run
-        uses: actions/upload-artifact@v4
-        with:
-          name: engine-wasm
-          path: |
-            src/engine/wasm
-            src/lib/pdf/wasm
-            src/engine/ppt/wasm
-            src/lib/images/wasm
-            src/math/wasm
-          if-no-files-found: error
-          # As long as GitHub allows a rerun, since a draft can be marked ready weeks later.
-          retention-days: 30
 
   engine-lint:
     name: Engine format, lint, and WASM check
@@ -704,10 +690,10 @@ jobs:
     # The browser tests in six shards at once, and those of shared documents in a job of their own,
     # the only one that needs the relay (and the only one a change to just the relay runs). The
     # document engine comes from cache (or from the
-    # single `engine-wasm` job on a miss), and licenses come from cache when inputs are unchanged.
+    # `engine-wasm-parts` jobs on a miss), and licenses come from cache when inputs are unchanged.
     name: Frontend build and browser tests (${{ matrix.shard == 'sharing' && 'sharing' || format('{0}/6', matrix.shard) }})
-    needs: [changes, engine-wasm]
-    if: ${{ always() && needs.changes.result == 'success' && (needs.engine-wasm.result == 'success' || needs.engine-wasm.result == 'skipped') && (github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true' || needs.changes.outputs.relay == 'true') }}
+    needs: [changes, engine-wasm-parts]
+    if: ${{ always() && needs.changes.result == 'success' && (needs.engine-wasm-parts.result == 'success' || needs.engine-wasm-parts.result == 'skipped') && (github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true' || needs.changes.outputs.relay == 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -728,11 +714,12 @@ jobs:
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-node${{ env.NODE_VERSION }}-${{ hashFiles('package.json', 'package-lock.json') }}
       - name: Download built document engine
         id: engine-artifact
-        if: needs.engine-wasm.result == 'success'
+        if: needs.engine-wasm-parts.result == 'success'
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
-          name: engine-wasm
+          pattern: engine-part-*
+          merge-multiple: true
           path: src
       - name: Restore document engine cache
         id: engine
@@ -745,7 +732,7 @@ jobs:
             src/engine/ppt/wasm
             src/lib/images/wasm
             src/math/wasm
-          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.engine-wasm.outputs.rust-cachekey || needs.changes.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.engine-wasm-parts.outputs.rust-cachekey || needs.changes.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
       - name: Use the cached or artifact document engine
         # scripts/engine.mjs skips the build when the output is newer than crates/ and itself.
         if: steps.engine-artifact.outcome == 'success' || steps.engine.outputs.cache-hit == 'true'
@@ -890,8 +877,8 @@ jobs:
   web:
     # The web build for shared documents' links (docs/internals/web.md), with iroh in wasm.
     name: Web build
-    needs: [changes, engine-wasm]
-    if: ${{ always() && needs.changes.result == 'success' && (needs.engine-wasm.result == 'success' || needs.engine-wasm.result == 'skipped') && (github.event_name != 'pull_request' || needs.changes.outputs.web == 'true') }}
+    needs: [changes, engine-wasm-parts]
+    if: ${{ always() && needs.changes.result == 'success' && (needs.engine-wasm-parts.result == 'success' || needs.engine-wasm-parts.result == 'skipped') && (github.event_name != 'pull_request' || needs.changes.outputs.web == 'true') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -908,11 +895,12 @@ jobs:
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-node${{ env.NODE_VERSION }}-${{ hashFiles('package.json', 'package-lock.json') }}
       - name: Download built document engine
         id: engine-artifact
-        if: needs.engine-wasm.result == 'success'
+        if: needs.engine-wasm-parts.result == 'success'
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
-          name: engine-wasm
+          pattern: engine-part-*
+          merge-multiple: true
           path: src
       - name: Restore document engine cache
         id: engine
@@ -925,13 +913,13 @@ jobs:
             src/engine/ppt/wasm
             src/lib/images/wasm
             src/math/wasm
-          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.engine-wasm.outputs.rust-cachekey || needs.changes.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.engine-wasm-parts.outputs.rust-cachekey || needs.changes.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
       - name: Restore collaboration client cache
         id: collab
         uses: actions/cache/restore@v4
         with:
           path: src/collab/wasm
-          key: collab-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.engine-wasm.outputs.rust-cachekey || needs.changes.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/.cargo/**', 'crates/collab-wasm/**', '!crates/collab-wasm/target/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
+          key: collab-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.engine-wasm-parts.outputs.rust-cachekey || needs.changes.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/.cargo/**', 'crates/collab-wasm/**', '!crates/collab-wasm/target/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
       - name: Use the cached or artifact builds
         if: steps.engine-artifact.outcome == 'success' || steps.engine.outputs.cache-hit == 'true' || steps.collab.outputs.cache-hit == 'true'
         env:
@@ -1027,8 +1015,8 @@ jobs:
     # Builds main and this pull request once, for the performance comparisons below. The builds
     # are plain web files, so the macOS job uses them too.
     name: Builds for the performance check
-    needs: [changes, engine-wasm, perf-gate]
-    if: ${{ !cancelled() && needs.perf-gate.outputs.draft == 'false' && needs.changes.result == 'success' && (needs.engine-wasm.result == 'success' || needs.engine-wasm.result == 'skipped') && needs.changes.outputs.frontend == 'true' }}
+    needs: [changes, engine-wasm-parts, perf-gate]
+    if: ${{ !cancelled() && needs.perf-gate.outputs.draft == 'false' && needs.changes.result == 'success' && (needs.engine-wasm-parts.result == 'success' || needs.engine-wasm-parts.result == 'skipped') && needs.changes.outputs.frontend == 'true' }}
     runs-on: ubuntu-24.04
     steps:
       # main's build first, at the commit this pull request is measured against. Its node modules
@@ -1070,7 +1058,7 @@ jobs:
             src/engine/ppt/wasm
             src/lib/images/wasm
             src/math/wasm
-          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.engine-wasm.outputs.rust-cachekey || needs.changes.outputs.rust-cachekey }}-wb-${{ steps.base-wb.outputs.version }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.engine-wasm-parts.outputs.rust-cachekey || needs.changes.outputs.rust-cachekey }}-wb-${{ steps.base-wb.outputs.version }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
       # A miss when this pull request doesn't touch the engine means this run just built the same
       # engine, so main uses that one.
       - name: Does this pull request change the engine?
@@ -1085,18 +1073,19 @@ jobs:
           fi
       - name: Main's document engine from this run
         id: base-artifact
-        if: steps.base-engine.outputs.cache-hit != 'true' && steps.engine-diff.outputs.changed == 'false' && needs.engine-wasm.result == 'success'
+        if: steps.base-engine.outputs.cache-hit != 'true' && steps.engine-diff.outputs.changed == 'false' && needs.engine-wasm-parts.result == 'success'
         uses: actions/download-artifact@v4
         with:
-          name: engine-wasm
+          pattern: engine-part-*
+          merge-multiple: true
           path: src
       # Otherwise main's engine is built here, with stable if this run built the pull request's
       # engine, or else the runner's own rustc.
       - uses: dtolnay/rust-toolchain@stable
-        if: steps.base-engine.outputs.cache-hit != 'true' && steps.base-artifact.outcome != 'success' && needs.engine-wasm.result == 'success'
+        if: steps.base-engine.outputs.cache-hit != 'true' && steps.base-artifact.outcome != 'success' && needs.engine-wasm-parts.result == 'success'
         with:
           targets: wasm32-unknown-unknown
-      - if: steps.base-engine.outputs.cache-hit != 'true' && steps.base-artifact.outcome != 'success' && needs.engine-wasm.result != 'success'
+      - if: steps.base-engine.outputs.cache-hit != 'true' && steps.base-artifact.outcome != 'success' && needs.engine-wasm-parts.result != 'success'
         run: rustup target add wasm32-unknown-unknown
       - uses: swatinem/rust-cache@v2
         if: steps.base-engine.outputs.cache-hit != 'true' && steps.base-artifact.outcome != 'success'
@@ -1139,13 +1128,14 @@ jobs:
       - if: steps.reuse.outcome != 'success' && steps.nm.outputs.cache-hit != 'true'
         run: npm ci --no-audit --no-fund
       - name: Download built document engine
-        if: needs.engine-wasm.result == 'success'
+        if: needs.engine-wasm-parts.result == 'success'
         uses: actions/download-artifact@v4
         with:
-          name: engine-wasm
+          pattern: engine-part-*
+          merge-multiple: true
           path: src
       - name: Restore document engine cache
-        if: needs.engine-wasm.result != 'success'
+        if: needs.engine-wasm-parts.result != 'success'
         uses: actions/cache/restore@v4
         with:
           fail-on-cache-miss: true
