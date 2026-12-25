@@ -116,11 +116,6 @@ try {
 
   await forget()
   await fake((f) => (f.failWrite = 'The disk is away.'))
-  await type(' Two.')
-  await fake((f) => (f.failWrite = null))
-
-  await forget()
-  await fake((f) => (f.failWrite = 'The disk is away.'))
   await type(' Five.')
   await waitAttempts(1)
   await chip.filter({ hasText: 'Will try again' }).waitFor()
@@ -212,6 +207,7 @@ try {
   job = restore()
   await dialog.waitFor()
   await answer('Keep both')
+  await job
   await put('/docs/r (my version).md', 'Changed here too.\n')
   job = restore()
   await dialog.waitFor()

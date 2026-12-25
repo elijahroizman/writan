@@ -31,8 +31,7 @@ await page.locator('.docx-page').first().waitFor()
 await page.waitForTimeout(500)
 
 await suggested('save-as')
-
-at = await suggested('export-pdf')
+await suggested('export-pdf')
 let open_ = await tabs(page)
 check('cancelling the export leaves no tab', open_.length === 1, JSON.stringify(open_))
 

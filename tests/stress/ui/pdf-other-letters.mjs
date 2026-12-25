@@ -144,10 +144,8 @@ try {
   await page.evaluate(() => {
     const engine = [...window.__pdfEngines].at(-1)
     const call = engine.call
-    window.__drawn = []
     let shown
     engine.call = async function (method, args, ...rest) {
-      if (method === 'render' && args[0] === 3 && args[1] > 0.6) window.__drawn.push(args[2] ? 'field' : 'page')
       if (method === 'setField') shown = new Promise((resolve) => document.addEventListener('pagerendered', function on(e) {
         if (e.detail.key === 3) document.removeEventListener('pagerendered', on), resolve()
       }))
@@ -180,11 +178,12 @@ try {
     assert.equal(undrawn, 0, `“${text}” shows the same as in a drawing of the whole page`)
   }
   await shows('Shared', 'Žofie')
-  await page.evaluate(() => void (window.__drawn.length = 0))
   for (const [name, text] of [['Notes', 'Smith, 7 Hill Road'], ['Notes', 'Чехов, улица Ленина'], ['Comb', 'Gjy']]) {
     await type(name, text)
     await shows(name, text)
   }
+  // From here on, nothing is held back.
+  await page.evaluate(() => void delete [...window.__pdfEngines].at(-1).call)
   await type('Notes', 'Иванов Пётр Сергеевич, улица Ленина')
   await type('Comb', 'Čšž')
   await type('Shared', 'محمد علي דוד')
