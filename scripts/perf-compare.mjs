@@ -107,6 +107,8 @@ const typing = [ms('medianKeyMs', 1), ms('p90KeyMs', 2, 1.35), ms('firstKeyMs', 
 // A metric with `mainCannot` may be missing on main's side, and only there, when main's own output says it can't do what
 // that measures yet: here, edit the text in a box. This build still has to have it.
 const noBoxes = (main) => main.inBox === null
+// Or save a scanned PDF with its text.
+const noTextCopy = (main) => main.textCopy === null
 // Or draw a table's slicers.
 const noSlicers = (main) => main.slicers === 0
 
@@ -231,6 +233,7 @@ const ALL_SCENARIOS = [
   { name: 'normal PDF, initial every page and save', type: 'pdf-sign', file: 'normal-paper.pdf', seconds: [28, 99], metrics: [ms('saveMs', 15), bytes('outputBytes', 4096), ...mt, ...mem] },
   { name: 'PDF with fonts it doesn’t include', type: 'pdf-fonts', seconds: [8, 12], metrics: [ms('firstPaintMs', 20), ...mt, ...mem] },
   { name: 'PDF form with object streams, fill, delete a page and save', type: 'pdf-form-save', file: 'form-objects.pdf', seconds: [14, 24], metrics: [ms('saveMs', 15), bytes('outputBytes', 4096), ...mt, ...mem] },
+  { name: 'scanned PDF, save a searchable copy', type: 'pdf-searchable', seconds: [12, 16], metrics: [ms('readMs', 60), ...[ms('copyMs', 25), bytes('outputBytes', 4096), ...(mem.length ? [{ ...mem[1], key: 'copyPeakMb' }] : []), ...(webkit ? [] : [ms('mainThread.copy.longTaskMaxMs', 25, 1.25)])].map((m) => ({ ...m, mainCannot: noTextCopy }))] },
   { name: 'dense PDF grid, selectable text', type: 'pdf-grid', seconds: [8, 11], metrics: [ms('textMs', 25), ...mem] },
   { name: 'JPEG album thumbnails', type: 'pdf-jpeg', seconds: [8, 9], metrics: [ms('thumbnailsMs', 25), ...mem] },
   { name: 'photo-heavy PDF scrolling', type: 'photo-pdf', seconds: [26, 46], metrics: [ms('firstPaintMs', 25), ms('scrollMedianMs', 25, 1.35), ms('scrollMaxMs', 35, 1.35), ...mt, ...mem] },

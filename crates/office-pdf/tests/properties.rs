@@ -212,8 +212,8 @@ proptest! {
                 rtl: false,
             }],
         };
-        let out1 = inject_ocr_text_layer(&pdf1, std::slice::from_ref(&layer), blobs, false).unwrap();
-        let out2 = inject_ocr_text_layer(&pdf2, std::slice::from_ref(&layer), blobs, false).unwrap();
+        let out1 = inject_ocr_text_layer(&pdf1, std::slice::from_ref(&layer), blobs, false, "").unwrap();
+        let out2 = inject_ocr_text_layer(&pdf2, std::slice::from_ref(&layer), blobs, false, "").unwrap();
         assert_valid_pdf_without_non_finite_or_empty_functions(&out1);
         assert_valid_pdf_without_non_finite_or_empty_functions(&out2);
 
@@ -304,7 +304,7 @@ proptest! {
             page_height_pt: 792.0,
             words: vec![word],
         };
-        if let Ok(bytes) = inject_ocr_text_layer(&pdf, &[layer], blobs, false) {
+        if let Ok(bytes) = inject_ocr_text_layer(&pdf, &[layer], blobs, false, "") {
             assert_valid_pdf_without_non_finite_or_empty_functions(&bytes);
         }
     }

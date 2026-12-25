@@ -87,9 +87,10 @@ export class PdfEngineClient {
     return res
   }
 
-  async inspectPdf(pdfBytes: Uint8Array, signal?: AbortSignal): Promise<PdfInspection> {
+  /** `password` is the one an encrypted PDF was opened with. */
+  async inspectPdf(pdfBytes: Uint8Array, signal?: AbortSignal, password = ''): Promise<PdfInspection> {
     const copy = toTransferCopy(pdfBytes)
-    const res = await this.rpc.call({ kind: 'inspectPdf', pdfBytes: copy }, [copy.buffer], signal)
+    const res = await this.rpc.call({ kind: 'inspectPdf', pdfBytes: copy, password }, [copy.buffer], signal)
     if (res.kind !== 'json') throw new Error('Unexpected response from PDF worker.')
     return JSON.parse(res.json) as PdfInspection
   }
@@ -98,12 +99,12 @@ export class PdfEngineClient {
     pdfBytes: Uint8Array,
     layersJson: string,
     fontPack: Uint8Array,
-    opts: { signal?: AbortSignal; allowSigned?: boolean } = {},
+    opts: { signal?: AbortSignal; allowSigned?: boolean; password?: string } = {},
   ): Promise<Uint8Array> {
     const copy = toTransferCopy(pdfBytes)
     const f = toTransferOwned(fontPack)
     const res = await this.rpc.call(
-      { kind: 'injectOcrTextLayer', pdfBytes: copy, layersJson, fontPack: f, allowSigned: opts.allowSigned },
+      { kind: 'injectOcrTextLayer', pdfBytes: copy, layersJson, fontPack: f, allowSigned: !!opts.allowSigned, password: opts.password ?? '' },
       [copy.buffer, f.buffer],
       opts.signal,
     )

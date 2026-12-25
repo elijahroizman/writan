@@ -154,30 +154,52 @@ fn original_pdf(with_signature: bool, xref_stream: bool) -> Vec<u8> {
 }
 
 #[test]
-fn inspection_detects_forms_outlines_annotations_signatures_and_encryption() {
+fn inspection_detects_forms_outlines_annotations_and_signatures() {
     let pdf = original_pdf(true, false);
-    let inspection = inspect_pdf(&pdf).unwrap();
+    let inspection = inspect_pdf(&pdf, "").unwrap();
     assert_eq!(inspection.page_count, 5);
     assert!(inspection.has_forms && inspection.has_digital_signature);
     assert_eq!(inspection.signature_fields, ["Approval"]);
     assert_eq!(inspection.annotation_count, 5);
-    assert!(inject_ocr_text_layer(&pdf, &[], &fonts(), false).unwrap_err().contains("signed"));
-    let allowed = inject_ocr_text_layer(&pdf, &[], &fonts(), true).unwrap();
-    assert!(!inspect_pdf(&allowed).unwrap().has_digital_signature);
-    assert!(inspect_pdf(b"%PDF-1.7\ntruncated").is_err());
-    let mut encrypted = loaded(&original_pdf(false, false));
-    let state = lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V1 {
-        document: &encrypted,
-        owner_password: "owner",
-        user_password: "",
-        permissions: lopdf::Permissions::all(),
-    })
-    .unwrap();
-    encrypted.encrypt(&state).unwrap();
-    let mut bytes = Vec::new();
-    encrypted.save_to(&mut bytes).unwrap();
-    let err = inspect_pdf(&bytes).unwrap_err();
-    assert!(err.contains("Encrypted"), "{err}");
+    assert!(inject_ocr_text_layer(&pdf, &[], &fonts(), false, "").unwrap_err().contains("signed"));
+    let allowed = inject_ocr_text_layer(&pdf, &[], &fonts(), true, "").unwrap();
+    assert!(!inspect_pdf(&allowed, "").unwrap().has_digital_signature);
+    assert!(inspect_pdf(b"%PDF-1.7\ntruncated", "").is_err());
+}
+
+#[test]
+fn an_encrypted_pdf_gets_its_text_layer_encrypted() {
+    let encrypted = |signed| {
+        let mut pdf = loaded(&original_pdf(signed, false));
+        let state = lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V2 {
+            document: &pdf,
+            owner_password: "owner",
+            user_password: "user",
+            key_length: 128,
+            permissions: lopdf::Permissions::PRINTABLE,
+        })
+        .unwrap();
+        pdf.encrypt(&state).unwrap();
+        let mut bytes = Vec::new();
+        pdf.save_to(&mut bytes).unwrap();
+        bytes
+    };
+    let layers: Vec<OcrPageLayer> = vec![serde_json::from_value(json!({
+        "pageIndex": 0, "pageWidthPt": 200, "pageHeightPt": 100, "words": [{"text": "Scanned", "xPt": 10, "yPt": 20, "wPt": 30, "hPt": 10}]
+    }))
+    .unwrap()];
+    let src = encrypted(false);
+    assert!(inspect_pdf(&src, "").is_err() && inspect_pdf(&src, "wrong").is_err());
+    assert!(inspect_pdf(&src, "user").unwrap().encrypted);
+    let out = inject_ocr_text_layer(&src, &layers, &fonts(), false, "user").unwrap();
+    assert!(out.starts_with(&src));
+    assert!(inspect_pdf(&out, "").is_err(), "it still needs the password");
+    let read = Document::load_mem_with_options(&out, lopdf::LoadOptions::with_password("user")).unwrap();
+    assert!(read.extract_text(&[1]).unwrap().contains("Scanned"));
+    // lopdf would encrypt the text with the wrong key.
+    assert!(inject_ocr_text_layer(&src, &layers, &fonts(), false, "owner").unwrap_err().contains("not the owner’s"));
+    // A signed one is written anew, which would leave out the encryption.
+    assert!(inject_ocr_text_layer(&encrypted(true), &layers, &fonts(), true, "user").unwrap_err().contains("signed and encrypted"));
 }
 
 #[test]
@@ -196,11 +218,11 @@ fn ocr_updates_all_rotations_and_preserves_original_pdf() {
         .collect();
     for xref_stream in [false, true] {
         let src = original_pdf(false, xref_stream);
-        let bytes = inject_ocr_text_layer(&src, &layers, &fonts(), false).unwrap();
+        let bytes = inject_ocr_text_layer(&src, &layers, &fonts(), false, "").unwrap();
         assert!(bytes.starts_with(&src), "the original PDF and image stream survive byte for byte");
         let old = loaded(&src);
         let updated = loaded(&bytes);
-        assert_eq!(inspect_pdf(&bytes).unwrap().annotation_count, 5);
+        assert_eq!(inspect_pdf(&bytes, "").unwrap().annotation_count, 5);
         for key in [b"AcroForm".as_slice(), b"Outlines"] {
             assert_eq!(updated.catalog().unwrap().get(key).unwrap(), old.catalog().unwrap().get(key).unwrap());
         }
@@ -233,6 +255,22 @@ fn ocr_updates_all_rotations_and_preserves_original_pdf() {
             assert!(extracted.contains(&"שלום עולם".chars().rev().collect::<String>()));
         }
     }
+}
+
+#[test]
+fn letters_no_font_has_are_read_from_one_font() {
+    let text = "季度报告 분기보고서 四半期";
+    let words: Vec<_> =
+        text.split(' ').enumerate().map(|(i, word)| json!({"text": word, "xPt": 10, "yPt": 10 + i * 20, "wPt": 60, "hPt": 12})).collect();
+    let layer: OcrPageLayer =
+        serde_json::from_value(json!({"pageIndex": 0, "pageWidthPt": 200, "pageHeightPt": 100, "words": words})).unwrap();
+    let src = original_pdf(false, false);
+    let pdf = loaded(&inject_ocr_text_layer(&src, &[layer], &fonts(), false, "").unwrap());
+    let page = pdf.get_pages()[&1];
+    // The page had one font already.
+    assert_eq!(res(&pdf, page).get_deref(b"Font", &pdf).unwrap().as_dict().unwrap().len(), 2);
+    let read = pdf.extract_text(&[1]).unwrap();
+    assert!(text.split(' ').all(|word| read.contains(word)), "{read}");
 }
 
 #[test]
@@ -316,8 +354,8 @@ fn signed_indirect_ap_chain_and_shared_ap_are_handled_safely() {
         "words": [{"text": "Clean", "xPt": 10, "yPt": 20, "wPt": 30, "hPt": 10}]
     }))
     .unwrap()];
-    let out = inject_ocr_text_layer(&src, &layers, &fonts(), true).unwrap();
-    let inspected = inspect_pdf(&out).unwrap();
+    let out = inject_ocr_text_layer(&src, &layers, &fonts(), true, "").unwrap();
+    let inspected = inspect_pdf(&out, "").unwrap();
     assert!(!inspected.has_digital_signature);
     assert!(inspected.has_forms);
     assert_eq!(inspected.annotation_count, 1);

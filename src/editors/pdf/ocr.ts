@@ -1,9 +1,10 @@
 // Text recognition for scanned pages. When a PDF has pages that are only a picture, they are
 // recognized in the background, nearest the page being read first. The words join the page's
 // text (text/model.ts), so they can be selected, copied, highlighted and found with ⌘F. The file
-// is not changed.
+// is not changed. A copy with the words in it is made by searchable.ts.
 
 import type { OcrPageResult } from '../../lib/ocr/types'
+import type { OcrLayerInput } from '../../lib/pdf/exporter'
 import { unionBox } from './engine/boxes'
 import { isCancelled, Priority } from './engine/client'
 import type { Box, Match, PageInfo, PageTextStats } from './engine/protocol'
@@ -33,7 +34,12 @@ export interface PageOcrText {
   offset: Int32Array
   /** The line each word is on. */
   line: Int32Array
+  /** For each word, five numbers: where its baseline starts (x, y) and ends (x, y), and how tall the word is across it. NaN when unknown. */
+  baselines: Float32Array
 }
+
+/** Hebrew and Arabic words start at the right. */
+const isRtl = (text: string) => /[\p{Script=Hebrew}\p{Script=Arabic}]/u.test(text)
 
 /** `own` is where the page's own text is: words recognized there are left out, as they're already there. */
 export function pageText(result: OcrPageResult, page: Pick<PageInfo, 'width' | 'height'>, own: Box[] = []): PageOcrText {
@@ -41,6 +47,7 @@ export function pageText(result: OcrPageResult, page: Pick<PageInfo, 'width' | '
   const sy = result.heightPx > 0 ? page.height / result.heightPx : 1
   const sideways = result.detectedRotation === 90 || result.detectedRotation === 270
   const words: RecognizedWord[] = []
+  const baselines: number[] = []
   let lineNo = 0
   for (const block of result.blocks) {
     for (const para of block.paragraphs) {
@@ -54,6 +61,10 @@ export function pageText(result: OcrPageResult, page: Pick<PageInfo, 'width' | '
           const cy = box.y + box.h / 2
           if (own.some((b) => cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h)) continue
           words.push({ text, box, line: lineNo, vertical: (sideways && box.h > box.w) || undefined, at: 0 })
+          const { x0, y0, x1, y1 } = word.baselineLine ?? { x0: NaN, y0: NaN, x1: NaN, y1: NaN }
+          const [dx, dy] = [x1 - x0, y1 - y0]
+          const height = ((word.orientedHeightPx ?? NaN) * Math.hypot(dy * sx, dx * sy)) / (Math.hypot(dx, dy) || 1)
+          baselines.push(x0 * sx, y0 * sy, x1 * sx, y1 * sy, height)
         }
         lineNo++
       }
@@ -75,7 +86,27 @@ export function pageText(result: OcrPageResult, page: Pick<PageInfo, 'width' | '
       offset.push(j)
     }
   })
-  return { words, text, foldedText: fold(text), word: Int32Array.from(word), offset: Int32Array.from(offset), line: Int32Array.from(words.map((w) => w.line)) }
+  return { words, text, foldedText: fold(text), word: Int32Array.from(word), offset: Int32Array.from(offset), line: Int32Array.from(words.map((w) => w.line)), baselines: Float32Array.from(baselines) }
+}
+
+/** The recognized words as the invisible text of page `pageIndex` of a PDF (`ocr_layer.rs`). */
+export function textLayer(page: Pick<PageOcrText, 'words' | 'baselines'>, pageIndex: number, size: Pick<PageInfo, 'width' | 'height'>): OcrLayerInput {
+  // Hundredths of a point, which keeps a long scan's text small on its way to the worker.
+  const round = (n: number) => Math.round(n * 100) / 100
+  const words = page.words.map(({ text, box }, i) => {
+    const [x0, y0, x1, y1, height] = page.baselines.subarray(i * 5, i * 5 + 5)
+    return {
+      text,
+      xPt: round(box.x),
+      yPt: round(box.y),
+      wPt: Math.max(0.5, round(box.w)),
+      hPt: Math.max(0.5, round(box.h)),
+      ...(!Number.isNaN(x0) && { baselineYPt: round((y0 + y1) / 2), baselineX0Pt: round(x0), baselineY0Pt: round(y0), baselineX1Pt: round(x1), baselineY1Pt: round(y1) }),
+      ...(height > 0 && { orientedHPt: Math.max(0.5, round(height)) }),
+      rtl: isRtl(text),
+    }
+  })
+  return { pageIndex, pageWidthPt: size.width, pageHeightPt: size.height, words }
 }
 
 /** The part of a recognized word covering its characters [from, to), estimated by even spacing. */
@@ -83,9 +114,7 @@ export function wordPart(word: RecognizedWord, from: number, to: number): Box {
   const n = word.text.length || 1
   const { x, y, w, h } = word.box
   if (word.vertical) return { x, y: y + (h * from) / n, w, h: (h * (to - from)) / n }
-  // Hebrew and Arabic words start at the right.
-  const rtl = /[\p{Script=Hebrew}\p{Script=Arabic}]/u.test(word.text)
-  const start = rtl ? n - to : from
+  const start = isRtl(word.text) ? n - to : from
   return { x: x + (w * start) / n, y, w: (w * (to - from)) / n, h }
 }
 

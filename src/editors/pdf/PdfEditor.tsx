@@ -19,6 +19,7 @@ import {
   RotateCcw,
   RotateCw,
   Scaling,
+  ScanText,
   Signature,
   SquareDashed,
   StepForward,
@@ -286,6 +287,11 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const ocrGaveUpRef = useRef(new Set<number>())
   const [ocrKick, setOcrKick] = useState(0)
   const [ocrProgress, setOcrProgress] = useState<OcrProgress | null>(null)
+  /** Whether any of the pages is a scan, as the page check has found so far. */
+  const [hasScans, setHasScans] = useState(false)
+  /** What saving a searchable copy is doing now. It reads the scans itself, so the background doesn't meanwhile. */
+  const [copying, setCopying] = useState<string | null>(null)
+  const copyJob = useRef<AbortController | null>(null)
 
   /** The files that marks on each page hold, by page key, as the page check found: only pages with some, and gone with the store. */
   const fileMarksRef = useRef(new Map<number, AttachedFile[]>())
@@ -296,6 +302,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     scannedKeysRef.current.clear()
     ocrGaveUpRef.current.clear()
     fileMarksRef.current.clear()
+    return () => copyJob.current?.abort()
   }, [store])
 
   // Once per list of pages: check page stats outward in small chunks so rendering and search win.
@@ -312,6 +319,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       else if (hit) cachedSet.add(p.key)
     }
     scannedKeysRef.current = cachedSet
+    setHasScans(cachedSet.size > 0)
     if (cachedSet.size && !ocrActiveRef.current) setOcrKick((k) => k + 1)
     if (!unchecked.length) return () => job.abort()
 
@@ -344,6 +352,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
             statsCacheRef.current.set(`${p.key}:${p.rotation}`, scanned)
             if (scanned && !scannedKeysRef.current.has(p.key)) {
               scannedKeysRef.current.add(p.key)
+              setHasScans(true)
               added = true
             }
           }
@@ -766,10 +775,14 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     }
   }
 
-  /** Write a copy of the document, or part of it, but never over the file it's from. */
+  /** Write a copy of the document, or part of it, but never over the file it's from. True once it's written. */
   const writeCopy = async (path: string, bytes: Uint8Array) => {
-    if (await isOwnFile(tab, path)) await platform.showMessage('A copy can’t replace the PDF you have open. Choose another name for it.', 'Nothing was saved')
-    else await platform.writeFile(path, bytes)
+    if (await isOwnFile(tabRef.current, path)) {
+      await platform.showMessage('A copy can’t replace the PDF you have open. Choose another name for it.', 'Nothing was saved')
+      return false
+    }
+    await platform.writeFile(path, bytes)
+    return true
   }
 
   const pageMenu = (index: number): MenuEntry[] => [
@@ -1384,6 +1397,72 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     }
   }
 
+  /** Save a copy with the text of the scanned pages in it, for other apps to find and select. */
+  const saveSearchable = async () => {
+    const s = storeRef.current
+    if (!s?.pages.length || copyJob.current) return
+    const job = new AbortController()
+    const { signal } = job
+    copyJob.current = job
+    setCopying('Reading scans…')
+    const idOf = (p: PageInfo) => `${p.key}:${p.rotation}`
+    // The page check may not have got to every page yet.
+    const checked = new Map(statsCacheRef.current)
+    try {
+      const { searchableCopy } = await import('./searchable')
+      const copy = await searchableCopy({
+        store: s,
+        password: passwordRef.current,
+        signal,
+        current: () => pageRef.current,
+        scans: async () => {
+          const unchecked = s.pages.filter((p) => !checked.has(idOf(p)))
+          for (let i = 0; i < unchecked.length; ) {
+            const some = unchecked.slice(i, i + 16)
+            const stats = await s.engine.call('pageTextStatsBatch', [some.map((p) => p.key)], { priority: Priority.search, signal })
+            stats.forEach((stat, j) => checked.set(idOf(some[j]), isScannedPage(stat)))
+            i += Math.max(1, stats.length)
+          }
+          return s.pages.filter((p) => checked.get(idOf(p)))
+        },
+        bytes: async (rewritten) => {
+          await commitPending()
+          const clean = !rewritten && !repairedRef.current && !isDocDirty()
+          return clean ? (cleanBytes.current ?? tabRef.current.bytes ?? new Uint8Array()) : new Uint8Array(await s.engine.call('save', []))
+        },
+        dropSignature: () =>
+          platform.confirmDialog('The text can’t be added without breaking the certificate signature, so the copy leaves the signature out. The PDF you have open keeps it.', {
+            title: 'Save a copy without the signature?',
+            okLabel: 'Continue',
+          }),
+        onProgress: (progress) => {
+          setOcrProgress(progress)
+          if (progress) setCopying(`Reading scans ${progress.done}/${progress.total}…`)
+        },
+        onPage: recognizedPage,
+        onWriting: () => setCopying('Making the copy…'),
+      })
+      signal.throwIfAborted()
+      const { unread } = copy
+      const skipped = !unread.length ? '' : unread.length > 8 ? `${unread.length} pages couldn’t be read.` : `${unread.length === 1 ? 'Page' : 'Pages'} ${unread.join(', ')} couldn’t be read.`
+      if (!copy.bytes) {
+        if (!copy.words) await platform.showMessage(skipped || 'Writan found no text on this PDF’s scanned pages. If it’s in another language, choose that in Settings › Scanned PDFs.', 'Nothing was saved')
+        return
+      }
+      const path = await platform.pickSavePath(`${tabRef.current.title} (searchable)`, 'pdf', saveNear(tabRef.current))
+      if (!path) return
+      if ((await writeCopy(path, copy.bytes)) && skipped) await platform.showMessage(`${skipped} The copy has the text of the others.`, 'Some pages have no text')
+    } catch (err) {
+      if (!signal.aborted && !isCancelled(err)) await platform.showError(err instanceof Error ? err.message : String(err), 'Couldn’t make a searchable copy')
+    } finally {
+      copyJob.current = null
+      setCopying(null)
+      setOcrProgress(null)
+    }
+  }
+  const saveSearchableRef = useRef(saveSearchable)
+  saveSearchableRef.current = saveSearchable
+
   const selectTool = (id: ToolId) => {
     commitInk()
     ;(document.activeElement as HTMLElement | null)?.blur?.()
@@ -1567,7 +1646,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       if (findRun.current) runFind(findRun.current.query)
     }
     readWith.current = ocrLangs
-    if (!store || !awake) {
+    if (!store || !awake || copyJob.current) {
       ocrActiveRef.current = false
       return
     }
@@ -1616,7 +1695,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       setOcrProgress(null)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [store, awake, layoutSig, ocrLangs, ocrKick])
+  }, [store, awake, layoutSig, ocrLangs, ocrKick, copying === null])
 
   // ── Shell integration
   /**
@@ -1707,6 +1786,9 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           refreshDirty()
         },
         find: () => setFindOpen(true),
+        get actions() {
+          return scannedKeysRef.current.size ? { 'ocr-document': () => void saveSearchableRef.current() } : undefined
+        },
         zoom: (dir) => {
           if (dir === 'in') viewer.current?.step(1)
           else if (dir === 'out') viewer.current?.step(-1)
@@ -1772,7 +1854,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       await s?.engine.drawing
       if (shown) return
       // Still opening, unsaved, or at work on something: look again later.
-      if (!s?.pages.length || isUnsaved() || s.engine.busy) return sleepLater()
+      if (!s?.pages.length || isUnsaved() || s.engine.busy || copyJob.current) return sleepLater()
       // With nothing unsaved, stop the engine too; it reopens the file when the tab is shown.
       history.current = new History()
       refreshDirty()
@@ -2066,10 +2148,24 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
                 title="Opens an editable Word copy in a new tab. The PDF stays as it is."
                 onClick={() => void usePdfToWord.getState().start(tab.id)}
               />
+              {hasScans && (
+                <Act
+                  icon={<ScanText size={15} />}
+                  label="Save searchable copy…"
+                  disabled={!store || copying !== null}
+                  title="A copy with the text of the scanned pages in it, so any app can find, select and copy it"
+                  onClick={() => void saveSearchable()}
+                />
+              )}
             </ActGrid>
             {wordJob && (
               <p className="ed-empty" role="status">
                 {wordJob.status} <LinkButton onClick={() => usePdfToWord.getState().cancel(tab.id)}>Cancel</LinkButton>
+              </p>
+            )}
+            {copying !== null && (
+              <p className="ed-empty" role="status">
+                {copying} <LinkButton onClick={() => copyJob.current?.abort()}>Cancel</LinkButton>
               </p>
             )}
           </Section>

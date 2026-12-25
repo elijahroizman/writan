@@ -8,6 +8,7 @@ import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import JSZip from 'jszip'
+import { encryptedPdf } from '../../properties/pdf-encrypt.mjs'
 import { launch } from './harness.mjs'
 
 export const root = fileURLToPath(new URL('../../../', import.meta.url))
@@ -368,12 +369,37 @@ export async function readPdf({ base64, query, render = false }) {
 const normalize = text => text.replace(/[\p{Bidi_Control}]/gu, '').replace(/\s+/gu, ' ').trim()
 const base64 = bytes => Buffer.from(bytes).toString('base64')
 
-async function ocrPdf(page, bytes, langs, options = {}) {
-  return page.evaluate(async ({ encoded, langs, options }) => {
-    const bytes = Uint8Array.fromBase64(encoded)
-    const result = await window.ocrApi.pdfOcr.ocrPdfDocument({ pdfBytes: bytes, langs, ...options })
-    return { ...result, searchablePdfBytes: result.searchablePdfBytes.toBase64(), input: bytes.toBase64() }
-  }, { encoded: base64(bytes), langs, options })
+/** Opens a PDF in the app and returns its inspector's Save searchable copy button. */
+async function openScan(page, bytes, name = 'scan.pdf') {
+  await page.evaluate(({ encoded, name }) =>
+    window.__workspace.useWorkspace.getState().openUnsaved(Uint8Array.fromBase64(encoded), name), { encoded: base64(bytes), name })
+  return page.getByRole('button', { name: 'Save searchable copy…' }).locator('visible=true')
+}
+
+async function closeTabs(page) {
+  await page.evaluate(async () => {
+    const { tabs, closeTab, markDirty } = window.__workspace.useWorkspace.getState()
+    for (const tab of [...tabs].reverse()) {
+      markDirty(tab.id, false)
+      await closeTab(tab.id)
+    }
+  })
+}
+
+/** The file that comes from doing `act`. */
+async function saved(page, act) {
+  const [download] = await Promise.all([page.waitForEvent('download', { timeout: 60_000 }), act()])
+  return { name: download.suggestedFilename(), bytes: await readFile(await download.path()) }
+}
+
+/** What Save searchable copy makes of a PDF. */
+async function searchableCopy(page, bytes) {
+  try {
+    const button = await openScan(page, bytes)
+    return (await saved(page, () => button.click())).bytes
+  } finally {
+    await closeTabs(page)
+  }
 }
 
 async function verifyTampering(page, assets) {
@@ -441,37 +467,42 @@ export async function setFakeEngine(page, enabled) {
 
 async function verifyPdfProtection(page, scan) {
   const signed = scanPdf([scan], { signed: true })
-  const encrypted = await readFile(path.join(root, 'tests/stress/corpus/files/irs-fw9-password.pdf'))
-  const rejected = await page.evaluate(async ({ signed, encrypted }) => {
-    const { pdfOcr } = window.ocrApi
-    const run = async (encoded, options) => {
-      const bytes = Uint8Array.fromBase64(encoded)
-      try {
-        await pdfOcr.ocrPdfDocument({ pdfBytes: bytes, langs: ['eng'], ...options })
-        throw new Error('Unexpected OCR success')
-      } catch (error) {
-        return { error: error.message, unchanged: encoded === bytes.toBase64() }
-      }
-    }
-    return {
-      signed: await run(signed),
-      encrypted: await run(encrypted, { allowSigned: true }),
-    }
-  }, { signed: base64(signed), encrypted: base64(encrypted) })
-  assert.match(rejected.signed.error, /digital signature/i)
-  assert.match(rejected.encrypted.error, /encrypt/i)
-  assert(rejected.signed.unchanged && rejected.encrypted.unchanged)
-  const output = await ocrPdf(page, signed, ['eng'], { allowSigned: true })
-  assert.deepEqual(output.inspection.signatureFields, ['Approval'])
-  assert.equal(output.input, base64(signed))
-  assert.notEqual(output.searchablePdfBytes, output.input)
-  const [result] = await page.evaluate(readPdf, { base64: output.searchablePdfBytes, query: 'quick brown fox' })
-  assert(result.hits.length > 0)
-  console.log('PASS  Signed input requires opt-in, opt-in yields a separate searchable copy, and encrypted input is rejected')
-  const remainingSignature = await page.evaluate(async encoded =>
-    (await window.ocrApi.pdfOcr.inspectPdfDocument(Uint8Array.fromBase64(encoded))).hasDigitalSignature, output.searchablePdfBytes)
-  assert.equal(remainingSignature, false, 'allowed searchable copy should not retain digital signature fields')
-  console.log('PASS  Allowed searchable copy strips digital signature fields')
+  const hasSignature = bytes => page.evaluate(async encoded =>
+    (await window.ocrApi.pdfClient.pdfEngineClient.inspectPdf(Uint8Array.fromBase64(encoded))).hasDigitalSignature, base64(bytes))
+  assert.equal(await hasSignature(signed), true)
+  try {
+    const button = await openScan(page, signed)
+    await button.click()
+    const dialog = page.getByRole('dialog').or(page.getByRole('alertdialog')).filter({ hasText: 'without the signature' })
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await button.waitFor()
+    await page.waitForFunction(() => !/Making the copy/.test(document.body.innerText))
+    await button.click()
+    const copy = await saved(page, () => dialog.getByRole('button', { name: 'Continue' }).click())
+    assert.equal(await hasSignature(copy.bytes), false)
+    const [result] = await page.evaluate(readPdf, { base64: base64(copy.bytes), query: 'quick brown fox' })
+    assert(result.hits.length > 0)
+  } finally {
+    await closeTabs(page)
+  }
+  console.log('PASS  A signed PDF asks first, and its searchable copy leaves the signature out')
+
+  // The copy of a protected PDF is as protected, and PDFium decrypts what was added to it.
+  for (const security of [{ r: 3 }, { r: 4, aes: true }]) {
+    const { bytes } = encryptedPdf([
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${scan.width} ${scan.height}] /Resources << /XObject << /Scan 4 0 R >> >> /Contents 5 0 R >>`,
+      [`<< /Type /XObject /Subtype /Image /Width ${scan.width} /Height ${scan.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode >>`, Buffer.from(scan.jpeg).toString('latin1')],
+      ['<< >>', `q ${scan.width} 0 0 ${scan.height} 0 0 cm /Scan Do Q`],
+    ], security)
+    const copy = await searchableCopy(page, bytes)
+    assert.deepEqual(copy.subarray(0, bytes.length), Buffer.from(bytes))
+    assert.match(copy.subarray(bytes.length).toString('latin1'), /\/Encrypt \d+ 0 R/)
+    const [result] = await page.evaluate(readPdf, { base64: base64(copy), query: 'quick brown fox' })
+    assert(result.hits.length > 0, `Encrypted with revision ${security.r}`)
+  }
+  console.log('PASS  The searchable copy of an encrypted PDF is encrypted the same way')
 }
 
 function structuredPages() {
@@ -534,20 +565,42 @@ async function verifySearchablePdf(page, scan) {
   const [before] = await page.evaluate(readPdf, { base64: base64(pdf), query, render: true })
   assert.equal(before.chars, 0)
   assert.deepEqual(before.hits, [])
-  const output = await ocrPdf(page, pdf, ['eng'])
-  assert.deepEqual(output.recognizedPages, [0])
-  assert.deepEqual(output.skippedPages, [])
-  assert.equal(output.input, base64(pdf), 'OCR must leave the original input buffer intact')
-  const outputBytes = Buffer.from(output.searchablePdfBytes, 'base64')
-  assert(outputBytes.length > pdf.length)
-  assert.deepEqual(outputBytes.subarray(0, pdf.length), pdf, 'Incremental injection must preserve every original byte')
-  assert(outputBytes.includes(Buffer.from(scan.jpeg)), 'JPEG XObject data must remain byte-identical')
-  const [after] = await page.evaluate(readPdf, { base64: output.searchablePdfBytes, query, render: true })
+  const output = await searchableCopy(page, pdf)
+  assert.deepEqual(output.subarray(0, pdf.length), pdf, 'The copy keeps every byte of the original')
+  const [after] = await page.evaluate(readPdf, { base64: base64(output), query, render: true })
   assert(normalize(after.text).includes(english[0]), after.text)
   assert(after.hits.length > 0 && after.hits[0].boxes.length > 0)
   assert.equal(after.pixelHash, before.pixelHash, 'The searchable text layer must leave rendered pixels identical')
-  console.log('PASS  PDFium extracts and searches injected English text with identical source bytes, JPEG stream and rendered pixels')
+  console.log('PASS  Save searchable copy: PDFium finds the text, with identical source bytes and rendered pixels')
 
+  // A mixed PDF, turned after it was read: from the keyboard, with the change in the copy, and a scan's own line of text only once.
+  const footer = 'Downloaded from the archive for private study only'
+  const mixed = scanPdf([scan, scan], { footer, digital: 'Existing digital text' })
+  try {
+    const button = await openScan(page, mixed, 'mixed.pdf')
+    await button.waitFor()
+    await page.getByRole('button', { name: 'Rotate right' }).locator('visible=true').click()
+    const copy = await saved(page, () => page.keyboard.press(process.platform === 'darwin' ? 'Meta+Alt+O' : 'Control+Alt+O'))
+    assert.equal(copy.name, 'mixed (searchable).pdf')
+    const encoded = base64(copy.bytes)
+    const [digital, ...scans] = await page.evaluate(readPdf, { base64: encoded, query })
+    assert.equal(normalize(digital.text), 'Existing digital text')
+    assert(scans.every(result => result.hits.length > 0), 'Both scans have their text')
+    const own = await page.evaluate(readPdf, { base64: encoded, query: 'private study' })
+    assert.deepEqual(own.map(result => result.hits.length), [0, 1, 1])
+    await closeTabs(page)
+
+    // Its pages have text now, so there's nothing to read.
+    await page.evaluate(() => { window.ocrWorkerMessages.length = 0 })
+    const again = await openScan(page, copy.bytes, 'copy.pdf')
+    await page.locator('.pdf-container:visible').waitFor()
+    await page.waitForTimeout(1500)
+    assert.equal(await again.count(), 0, 'A searchable copy isn’t a scan')
+    assert.equal(await page.evaluate(() => window.ocrWorkerMessages.length), 0)
+  } finally {
+    await closeTabs(page)
+  }
+  console.log('PASS  A searchable copy has the edits made, leaves other text alone, and isn’t read again')
 }
 
 async function verifyAutomaticRecognition(page, scan, real) {
@@ -631,8 +684,11 @@ async function verifyImageAndRtl(page, real) {
   if (!real) return
 
   const scan = await getScan(page, 'hebrew')
-  const output = await ocrPdf(page, scanPdf([scan]), ['heb', 'eng'])
-  const [hebrewPage] = await page.evaluate(readPdf, { base64: output.searchablePdfBytes, query: 'שלום' })
+  const choose = langs => page.evaluate(langs => window.ocrApi.packs.useOcrPacks.getState().setSelectedLangs(langs), langs)
+  await choose(['heb', 'eng'])
+  const output = await searchableCopy(page, scanPdf([scan]))
+  await choose(['eng'])
+  const [hebrewPage] = await page.evaluate(readPdf, { base64: base64(output), query: 'שלום' })
   assert(normalize(hebrewPage.text).includes('שלום עולם'), hebrewPage.text)
   assert(hebrewPage.hits.length > 0)
   console.log('PASS  Scanned PDF with heb+eng yields searchable Hebrew RTL text')
@@ -754,17 +810,18 @@ async function verifyTransformsAndCancellation(page, scan) {
   console.log('PASS  Aborting one PDF client call leaves concurrent calls alive')
 
   const report = await page.evaluate(async encoded => {
-    const { pdfOcr } = window.ocrApi
-    const pdfBytes = Uint8Array.fromBase64(encoded)
+    const { pdfOcr, PdfEngine } = window.ocrApi
+    const engine = await PdfEngine.create()
+    const { pages } = await engine.call('open', [Uint8Array.fromBase64(encoded).buffer, ''])
     const controller = new AbortController()
-    const options = { pdfBytes, langs: ['eng'] }
+    const options = { engine, pages, indices: [0, 1], langs: ['eng'] }
     window.ocrWorkerMessages.length = 0
     window.onOcrWorkerPost = ({ kind }) => {
       if (kind === 'recognize') controller.abort()
     }
     let errorName
     try {
-      await pdfOcr.ocrPdfDocument({ ...options, signal: controller.signal })
+      await pdfOcr.recognizePdfPages({ ...options, signal: controller.signal })
     } catch (error) {
       errorName = error.name
     } finally {
@@ -772,8 +829,9 @@ async function verifyTransformsAndCancellation(page, scan) {
     }
     const aborted = window.ocrWorkerMessages.map(message => message.kind)
     window.ocrWorkerMessages.length = 0
-    const retried = await pdfOcr.ocrPdfDocument(options)
-    return { aborted, errorName, recognizedPages: retried.recognizedPages, reused: window.ocrWorkerMessages.map(message => message.kind) }
+    const retried = await pdfOcr.recognizePdfPages(options)
+    engine.destroy()
+    return { aborted, errorName, recognizedPages: retried.map(page => page.pageIndex), reused: window.ocrWorkerMessages.map(message => message.kind) }
   }, base64(scanPdf([scan, scan])))
   assert.equal(report.errorName, 'AbortError')
   assert.deepEqual(report.recognizedPages, [0, 1])

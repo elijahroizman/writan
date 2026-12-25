@@ -77,9 +77,7 @@ export async function prepareOcrPacks(langs: string[], signal?: AbortSignal, sta
 }
 
 export function pdfOcrStatus(progress: PdfOcrProgress): string {
-  const { phase, done, total, pageIndex } = progress
-  if (phase === 'inspecting') return 'Inspecting PDF…'
-  if (phase === 'injecting') return `Building searchable PDF · ${done} / ${total} pages`
+  const { done, total, pageIndex } = progress
   return `Recognizing page ${pageIndex + 1} · ${done} / ${total} complete`
 }
 
@@ -175,16 +173,12 @@ export async function convertTab(tab: DocTab, target: ConvertFormat, options: Co
       title: tab.title,
       signal,
       onProgress,
-      recognize: async (engine, pagesInfo, pageIndices) => {
+      recognize: async (engine, pages, indices) => {
         const { useOcrPacks } = await import('./ocr/packs')
         const langs = useOcrPacks.getState().selectedLangs
         await prepareOcrPacks(langs, signal, onProgress)
-        const { ocrPdfDocument } = await import('./ocr/pdfOcr')
-        const result = await ocrPdfDocument({
-          pdfBytes, langs, signal, engine, pagesInfo, pageIndices, skipPagesWithText: false, searchable: false,
-          onProgress: (progress) => onProgress?.(pdfOcrStatus(progress)),
-        })
-        return result.pages
+        const { recognizePdfPages } = await import('./ocr/pdfOcr')
+        return await recognizePdfPages({ engine, pages, indices, langs, signal, onProgress: (progress) => onProgress?.(pdfOcrStatus(progress)) })
       },
     })
     return { bytes, name }
