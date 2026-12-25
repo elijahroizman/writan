@@ -45,18 +45,37 @@ function digests(dir) {
   return new Map(files.map((f) => [f.path, { name: f.name, digest: f.digest }]))
 }
 
-/** Returns whether the file this build serves at a URL path is the same code in main's build. */
-export function sameCode(mainDir, thisDir) {
-  const main = new Map()
-  for (const { name, digest } of digests(mainDir).values()) {
+/** A build's code: the files behind a URL path, and whether it has a file that is the same code. */
+export function codeOf(dir) {
+  const files = digests(dir)
+  const named = new Map()
+  for (const { name, digest } of files.values()) {
     // Two of one name that still aren't the same can't be told apart, so neither matches.
-    main.set(name, main.has(name) && main.get(name) !== digest ? null : digest)
+    named.set(name, named.has(name) && named.get(name) !== digest ? 'unclear' : digest)
   }
-  const here = digests(thisDir)
-  return (url) => {
-    const path = decodeURIComponent(url.replace(/[?#].*$/, ''))
-    // Vite's preview answers a path that isn't a file with the app's page.
-    const file = here.get(path) ?? here.get('/index.html')
-    return !!file && main.get(file.name) === file.digest
+  return {
+    /** What the build answers a URL path with, or null when the path can't be read. */
+    at(url) {
+      let path
+      try {
+        path = decodeURIComponent(url.replace(/[?#].*$/, ''))
+      } catch {
+        return null
+      }
+      const file = files.get(path)
+      if (file) return [file]
+      // Vite's preview answers a path that isn't a file with the app's page. That there's no such
+      // file counts too, since the other build may have it.
+      const page = files.get('/index.html')
+      return page ? (path === '/' ? [page] : [page, { name: unhashed(path), digest: 'missing' }]) : null
+    },
+    has: ({ name, digest }) => digest !== 'unclear' && (named.get(name) ?? 'missing') === digest,
   }
+}
+
+/** Returns whether what this build answers a URL path with is the same code in main's build. */
+export function sameCode(mainDir, thisDir) {
+  const main = codeOf(mainDir)
+  const here = codeOf(thisDir)
+  return (url) => here.at(url)?.every((file) => main.has(file)) ?? false
 }
