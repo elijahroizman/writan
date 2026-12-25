@@ -81,7 +81,7 @@ const scriptMtime = statSync(script).mtimeMs
 // Modules other checkouts built. Null when they aren't used, or a tool can't say its version.
 const cache = recheck || part ? null : cacheFolder()
 const tools = cache && toolsKey(crates, [
-  ['rustc', '-vV'],
+  [env.RUSTC || 'rustc', '-vV'],
   ['wasm-bindgen', '--version'],
   ...['wasm-opt', 'wasm-split'].map((name) => findExecutable(name, env)).filter(Boolean).map((path) => [path, '--version']),
 ], env)
@@ -103,7 +103,7 @@ function notKept(jobs) {
   // A release build will do for a fast one too.
   const profiles = [...new Set([profile, 'release'])]
   return jobs.filter((job) => {
-    const found = profiles.find((p) => restore(cache, keyFor(job, p), job, (stamp) => stampMatches(job, stamp)))
+    const found = profiles.find((p) => restore(cache, keyFor(job, p), job, (stamp) => stampMatches(job, stamp) && job.requiredFiles.every((file) => stamp.outputs[file])))
     if (found) console.log(`Copied ${job.pkg} (${found}), built before from the same code, into ${job.output}`)
     return !found
   })

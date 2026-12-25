@@ -35,15 +35,18 @@ export function cratesOf(crates, name, found = new Set()) {
   found.add(name)
   // Any mention of another crate counts, except in a comment, so no way to write one is missed.
   const toml = readFileSync(join(crates, name, 'Cargo.toml'), 'utf8').replace(/^\s*#.*$/gm, '')
-  for (const [other] of toml.matchAll(/(?<![\w-])office-[a-z-]+/g)) if (existsSync(join(crates, other, 'Cargo.toml'))) cratesOf(crates, other, found)
+  for (const [other] of toml.matchAll(/(?<![\w-])office-[a-z\d-]+/g)) if (existsSync(join(crates, other, 'Cargo.toml'))) cratesOf(crates, other, found)
   return found
 }
 
 /** What the tools and settings that build a module are, or null if one of them can't say. */
-export function toolsKey(crates, commands, env = process.env) {
+export function toolsKey(crates, commands, environment = process.env, platform = process.platform) {
+  // Windows takes a variable's name in any case, and so does Cargo there.
+  const env = platform === 'win32' ? Object.fromEntries(Object.entries(environment).map(([k, v]) => [k.toUpperCase(), v])) : environment
   const parts = []
   for (const [cmd, ...args] of commands) {
-    const { status, stdout } = spawnSync(cmd, args, { cwd: crates, env, encoding: 'utf8', shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(cmd) })
+    const shell = platform === 'win32' && /\.(cmd|bat)$/i.test(cmd)
+    const { status, stdout } = spawnSync(shell ? `"${cmd}"` : cmd, args, { cwd: crates, env, encoding: 'utf8', shell })
     if (status !== 0) return null
     parts.push([args.join(' '), stdout])
   }
@@ -71,38 +74,62 @@ export function moduleKey(crates, pkg, recipe) {
   return hash.digest('hex')
 }
 
+/** Takes a kept module away all at once, so that one half deleted is never found under its key. */
+function drop(dir) {
+  const away = join(dirname(dir), `.staging-${randomUUID()}`)
+  try {
+    renameSync(dir, away)
+    rmSync(away, { recursive: true, force: true })
+  } catch {
+    // Another checkout has taken it, or on Windows has one of its files open. Then a later prune does.
+  }
+}
+
 /** Copies a kept module's files into `out`, and its stamp last. False if it isn't kept, or is damaged. */
 export function restore(folder, key, { out, stampPath }, accepts) {
   const from = join(folder, key)
-  const staged = join(out, `.staging-${randomUUID()}`)
+  let text
   try {
-    const text = readFileSync(join(from, 'stamp.json'), 'utf8')
+    text = readFileSync(join(from, 'stamp.json'), 'utf8')
+  } catch {
+    return false
+  }
+  const files = []
+  try {
     const stamp = JSON.parse(text)
     if (!accepts(stamp)) return false
-    mkdirSync(staged, { recursive: true })
     for (const [file, digest] of Object.entries(stamp.outputs)) {
-      copyFileSync(join(from, file), join(staged, file))
-      if (sha256(readFileSync(join(staged, file))) !== digest) throw new Error(`${file} is damaged`)
+      const bytes = readFileSync(join(from, file))
+      if (sha256(bytes) !== digest) throw new Error(`${file} is damaged`)
+      files.push([file, bytes])
     }
-    rmSync(stampPath, { force: true })
-    // (Their times are now's: a copy can keep the original's, which would look older than the code.)
-    const now = new Date()
-    for (const file of Object.keys(stamp.outputs)) {
-      utimesSync(join(staged, file), now, now)
-      renameSync(join(staged, file), join(out, file))
-    }
-    writeFileSync(stampPath, text)
-    utimesSync(from, now, now)
-    return true
   } catch (error) {
-    if (error.code !== 'ENOENT') {
-      console.warn(`Not using a kept engine module: ${error.message}`)
-      rmSync(from, { recursive: true, force: true })
-    }
+    // Without this one, the next build is kept in its place.
+    console.warn(`Not using a kept engine module: ${error.message}`)
+    drop(from)
+    return false
+  }
+  const staged = join(out, `.staging-${randomUUID()}`)
+  try {
+    mkdirSync(staged, { recursive: true })
+    for (const [file, bytes] of files) writeFileSync(join(staged, file), bytes)
+    rmSync(stampPath, { force: true })
+    for (const [file] of files) renameSync(join(staged, file), join(out, file))
+    writeFileSync(stampPath, text)
+  } catch (error) {
+    // The kept one is fine: it's this checkout that can't be written to.
+    console.warn(`Couldn't copy a kept engine module: ${error.message}`)
     return false
   } finally {
     rmSync(staged, { recursive: true, force: true })
   }
+  try {
+    const now = new Date()
+    utimesSync(from, now, now)
+  } catch {
+    // It only counts as used longer ago than it was.
+  }
+  return true
 }
 
 /** Keeps a module that was just built. Never fails the build: a full disk only means it isn't kept. */
@@ -115,25 +142,38 @@ export function keep(folder, key, { out, stampPath }, limit = LIMIT) {
     const stamp = readFileSync(stampPath, 'utf8')
     for (const file of Object.keys(JSON.parse(stamp).outputs)) copyFileSync(join(out, file), join(staged, file))
     writeFileSync(join(staged, 'stamp.json'), stamp)
+    if (existsSync(to)) drop(to)
     renameSync(staged, to)
-    prune(folder, limit)
   } catch (error) {
     // Another checkout may have kept the same one at the same moment.
     if (!existsSync(join(to, 'stamp.json'))) console.warn(`Couldn't keep an engine module for other checkouts: ${error.message}`)
   } finally {
     rmSync(staged, { recursive: true, force: true })
   }
+  prune(folder, limit)
 }
 
 function prune(folder, limit) {
-  const kept = readdirSync(folder).map((name) => {
+  const kept = []
+  for (const name of existsSync(folder) ? readdirSync(folder) : []) {
     const dir = join(folder, name)
-    return { dir, used: statSync(dir).mtimeMs, size: readdirSync(dir).reduce((sum, f) => sum + statSync(join(dir, f)).size, 0) }
-  })
+    try {
+      // (Not a file the system put there, such as .DS_Store.)
+      if (!statSync(dir).isDirectory()) continue
+      const used = statSync(dir).mtimeMs
+      // One being written now is new. An old one was left by a build that was stopped.
+      if (name.startsWith('.staging-')) {
+        if (Date.now() - used > 3_600_000) rmSync(dir, { recursive: true, force: true })
+      } else {
+        kept.push({ dir, used, size: readdirSync(dir).reduce((sum, f) => sum + statSync(join(dir, f)).size, 0) })
+      }
+    } catch {
+      // Another checkout has just taken it away.
+    }
+  }
   let total = 0
-  for (const { dir, used, size } of kept.sort((a, b) => b.used - a.used)) {
+  for (const { dir, size } of kept.sort((a, b) => b.used - a.used)) {
     total += size
-    // One being written now is new, so an old one was left by a build that was stopped.
-    if (total > limit || (dir.includes('.staging-') && Date.now() - used > 3_600_000)) rmSync(dir, { recursive: true, force: true })
+    if (total > limit) drop(dir)
   }
 }

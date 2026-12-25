@@ -66,6 +66,10 @@ test('the key follows the tools and their settings', (t) => {
   writeFileSync(join(crates, 'config.toml'), '[build]')
   assert.notEqual(toolsKey(crates, [node], env), plain)
   assert.equal(toolsKey(crates, [[process.execPath, '-e', 'process.exit(1)']], env), null)
+  // Windows takes these in any case.
+  const windows = (more) => toolsKey(crates, [node], { ...env, ...more }, 'win32')
+  assert.equal(windows({ rustflags: '-C debuginfo=1' }), windows({ RUSTFLAGS: '-C debuginfo=1' }))
+  assert.notEqual(windows({ rustflags: '-C debuginfo=1' }), windows({}))
 })
 
 test('a kept module is copied, unless it is damaged or not good enough', (t) => {
@@ -99,6 +103,48 @@ test('the modules used longest ago go once there are too many', (t) => {
   assert.equal(restore(folder, 'a', job, () => true), true)
   keep(folder, 'd', job, 2500)
   assert.deepEqual(readdirSync(folder).sort(), ['a', 'd'])
+})
+
+test('a kept module that lost a file is replaced by the next build', (t) => {
+  const dir = temp(t)
+  const folder = join(dir, 'cache')
+  const job = built(dir)
+  keep(folder, 'key', job)
+  rmSync(join(folder, 'key', 'x_bg.wasm'))
+  t.mock.method(console, 'warn', () => {})
+  assert.equal(restore(folder, 'key', job, () => true), false)
+  keep(folder, 'key', job)
+  assert.equal(restore(folder, 'key', job, () => true), true)
+  // Nor does one without its stamp keep the next from its place.
+  rmSync(join(folder, 'key', 'stamp.json'))
+  keep(folder, 'key', job)
+  assert.equal(restore(folder, 'key', job, () => true), true)
+})
+
+test('a checkout that can\'t be written to leaves the kept module alone', (t) => {
+  const dir = temp(t)
+  const folder = join(dir, 'cache')
+  keep(folder, 'key', built(dir))
+  writeFileSync(join(dir, 'file'), '')
+  t.mock.method(console, 'warn', () => {})
+  assert.equal(restore(folder, 'key', { out: join(dir, 'file'), stampPath: join(dir, 'file', 'x.stamp.json') }, () => true), false)
+  assert.equal(existsSync(join(folder, 'key', 'stamp.json')), true)
+})
+
+test('other files, and modules being kept by another checkout, are left out of the limit', (t) => {
+  const dir = temp(t)
+  const folder = join(dir, 'cache')
+  const job = built(dir, 'x'.repeat(1000))
+  keep(folder, 'old', job)
+  utimesSync(join(folder, 'old'), 1000, 1000)
+  writeFileSync(join(folder, '.DS_Store'), 'y'.repeat(5000))
+  for (const name of ['.staging-now', '.staging-stopped']) {
+    mkdirSync(join(folder, name))
+    writeFileSync(join(folder, name, 'x_bg.wasm'), 'y'.repeat(5000))
+  }
+  utimesSync(join(folder, '.staging-stopped'), 1000, 1000)
+  keep(folder, 'new', job, 1500)
+  assert.deepEqual(readdirSync(folder).sort(), ['.DS_Store', '.staging-now', 'new'])
 })
 
 test('CI and WRITAN_ENGINE_CACHE=0 turn it off', () => {
