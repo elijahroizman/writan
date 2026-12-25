@@ -1197,16 +1197,16 @@ jobs:
           retention-days: 7
 
   perf-compare:
-    # Runs the performance corpus on main's build and on this pull request's build across seven
+    # Runs the performance corpus on main's build and on this pull request's build across ten
     # shards in parallel, failing when a change makes the app slower, jankier, or heavier
     # (scripts/perf-compare.mjs).
-    name: Performance against main (${{ matrix.shard }}/7)
+    name: Performance against main (${{ matrix.shard }}/10)
     needs: perf-builds
     if: ${{ !cancelled() && needs.perf-builds.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -1258,19 +1258,19 @@ jobs:
           PERF_BUDGET_OPEN_MS: "8000"
           PERF_BUDGET_PAINT_MS: "8000"
           PERF_BUDGET_KEY_MS: "30"
-        run: node scripts/perf-compare.mjs --shard=${{ matrix.shard }}/7 "$RUNNER_TEMP/perf-dists/main" "$RUNNER_TEMP/perf-dists/this"
+        run: node scripts/perf-compare.mjs --shard=${{ matrix.shard }}/10 "$RUNNER_TEMP/perf-dists/main" "$RUNNER_TEMP/perf-dists/this"
 
   perf-compare-webkit:
-    # The same comparison in WebKit, the engine of the Mac and Linux apps, split across nine
+    # The same comparison in WebKit, the engine of the Mac and Linux apps, split across 14
     # shards. It runs on Linux: an account runs only 5 macOS jobs at a time, so on macOS the
     # shards of a few open pull requests queued behind each other for half an hour.
-    name: Performance against main (WebKit, ${{ matrix.shard }}/9)
+    name: Performance against main (WebKit, ${{ matrix.shard }}/14)
     needs: perf-builds
     if: ${{ !cancelled() && needs.perf-builds.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -1318,7 +1318,7 @@ jobs:
       - if: steps.pw-cache.outputs.cache-hit != 'true'
         run: npx playwright install webkit
       - name: Compare with main
-        run: node scripts/perf-compare.mjs --webkit --shard=${{ matrix.shard }}/9 "$RUNNER_TEMP/perf-dists/main" "$RUNNER_TEMP/perf-dists/this"
+        run: node scripts/perf-compare.mjs --webkit --shard=${{ matrix.shard }}/14 "$RUNNER_TEMP/perf-dists/main" "$RUNNER_TEMP/perf-dists/this"
 
   workers:
     name: Worker tests
@@ -1435,7 +1435,7 @@ jobs:
         if: github.event_name == 'pull_request' && needs.changes.outputs.frontend == 'true' && needs.perf-gate.outputs.draft != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          SHARDS: 16
+          SHARDS: 24
         run: |
           set -euo pipefail
           passed="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
