@@ -16,6 +16,9 @@
 // targets WebAssembly: clang on Linux, or Homebrew's llvm on a Mac
 // (CC_wasm32_unknown_unknown=$(brew --prefix llvm)/bin/clang).
 //
+// A module any checkout on this computer has built from the same code is copied instead
+// (scripts/engine-cache.mjs), except with --force.
+//
 // --part=office or --part=word builds about half of the modules, so CI can build both halves at once
 // on two machines (.github/workflows/ci.yml).
 
@@ -24,6 +27,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { cacheFolder, keep, moduleKey, restore, toolsKey } from './engine-cache.mjs'
 import { EDITORS, engineId } from './engine-id.mjs'
 import { findExecutable, splitModule } from './wasm-tools.mjs'
 
@@ -73,6 +77,37 @@ const wasmOptFlags = ['-O3', ...wasmFeatures, '--strip-producers']
 let warnedMissingWasmOpt = false
 const sharedOffice = Math.max(...[script, join(dirname(script), 'wasm-tools.mjs'), join(crates, 'Cargo.toml'), join(crates, 'Cargo.lock')].map(path => statSync(path).mtimeMs))
 const scriptMtime = statSync(script).mtimeMs
+
+// Modules other checkouts built. Null when they aren't used, or a tool can't say its version.
+const cache = recheck || part ? null : cacheFolder()
+const tools = cache && toolsKey(crates, [
+  ['rustc', '-vV'],
+  ['wasm-bindgen', '--version'],
+  ...['wasm-opt', 'wasm-split'].map((name) => findExecutable(name, env)).filter(Boolean).map((path) => [path, '--version']),
+], env)
+const scripts = tools && [script, join(dirname(script), 'wasm-tools.mjs')].map(sha256File)
+
+// Built on its own, Word's is as small as it can be in office-slides: what that draws in Word, it
+// mostly draws once, so compiling it takes the browser longer than running it. PowerPoint's module
+// stays quick.
+const cargoArgsFor = (job, builtProfile = profile) =>
+  job.pkg === 'office-word-wasm' && builtProfile === 'release' ? ['--config', 'profile.release.package.office-slides.opt-level="z"'] : []
+
+function keyFor(job, builtProfile = profile) {
+  return moduleKey(crates, job.pkg, { tools, scripts, profile: builtProfile, simd: job.simd, flags: job.flags, cargoArgs: cargoArgsFor(job, builtProfile) })
+}
+
+/** The jobs that still have to be built, once those another checkout has built are copied. */
+function notKept(jobs) {
+  if (!tools || force) return jobs
+  // A release build will do for a fast one too.
+  const profiles = [...new Set([profile, 'release'])]
+  return jobs.filter((job) => {
+    const found = profiles.find((p) => restore(cache, keyFor(job, p), job, (stamp) => stampMatches(job, stamp)))
+    if (found) console.log(`Copied ${job.pkg} (${found}), built before from the same code, into ${job.output}`)
+    return !found
+  })
+}
 
 function wasmEnvFor(job) {
   const next = { ...env, CARGO_TARGET_DIR: job.target }
@@ -254,12 +289,13 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
  * always resolve one unified feature graph, then runs wasm-bindgen for every module that was
  * marked stale or whose compiled raw `.wasm` digest changed (e.g. via Cargo feature unification).
  */
-async function build(staleJobs, workspaceJobs = staleJobs, cargoArgs = []) {
+async function build(staleJobs, workspaceJobs = staleJobs) {
   if (!staleJobs.length) return
   const { cwd, target } = workspaceJobs[0]
+  const keys = new Map(tools && cwd === crates ? workspaceJobs.map((job) => [job, keyFor(job)]) : [])
   await run(
     'cargo',
-    ['build', ...cargoProfileArgs, ...cargoArgs, '--target', 'wasm32-unknown-unknown', ...workspaceJobs.flatMap(j => ['-p', j.pkg])],
+    ['build', ...cargoProfileArgs, ...cargoArgsFor(workspaceJobs[0]), '--target', 'wasm32-unknown-unknown', ...workspaceJobs.flatMap(j => ['-p', j.pkg])],
     { cwd, env: wasmEnvFor(workspaceJobs[0]) },
   )
   const staleSet = new Set(staleJobs.map(j => j.pkg))
@@ -274,6 +310,8 @@ async function build(staleJobs, workspaceJobs = staleJobs, cargoArgs = []) {
     }
   }
   await Promise.all(toBind.map(({ job, rawWasm, rawWasmSha256 }) => bindModule(job, rawWasm, rawWasmSha256)))
+  // Not if its code was edited while it was being built: it may have some of either.
+  for (const { job } of toBind) if (keys.has(job) && keys.get(job) === keyFor(job)) keep(cache, keys.get(job), job)
 }
 
 // What each Office module is made of: the shared crates, and its format's. office-word draws
@@ -309,10 +347,7 @@ const sheetsSplit = {
   moved: ['office_slides::view::draw::', 'office_sheets::view::controls::', 'office_engine::geometry::preset', 'office_engine::geometry::read_table', 'office_engine::geometry::Definition>::'],
   data: [join(crates, 'office-engine/src/geometry/presets.dat')],
 }
-// Built on its own, as small as it can be in office-slides: what that draws in Word, it mostly draws
-// once, so compiling it takes the browser longer than running it. PowerPoint's module stays quick.
 const wordJobs = [makeJob('office-word-wasm', 'src/engine/wasm', [...sharedCrates, ...word], reset, { split: wordSplit })]
-const wordArgs = profile === 'release' ? ['--config', 'profile.release.package.office-slides.opt-level="z"'] : []
 const officeJobs = [
   makeJob('office-slides-wasm', 'src/engine/wasm', [...sharedCrates, ...slides], reset),
   makeJob('office-sheets-wasm', 'src/engine/wasm', [...sharedCrates, ...sheets], reset, { split: sheetsSplit }),
@@ -333,10 +368,14 @@ const idFile = join(root, 'src/engine/wasm/engine-id.json')
 const idJson = `${JSON.stringify({ engine: engineId(root) })}\n`
 // Modules of another engine aren't this source's, whatever the files' times say.
 const sameEngine = existsSync(idFile) && readFileSync(idFile, 'utf8') === idJson
-const staleOffice = officeJobs.filter(job => !isFresh(job) || (!sameEngine && EDITORS.includes(job.pkg)))
-const staleWord = wordJobs.filter(job => !isFresh(job) || !sameEngine)
-const stalePdf = pdfJobs.filter(job => !isFresh(job))
-const staleMath = mathJobs.filter(job => !isFresh(job))
+const oldOffice = officeJobs.filter(job => !isFresh(job) || (!sameEngine && EDITORS.includes(job.pkg)))
+const oldWord = wordJobs.filter(job => !isFresh(job) || !sameEngine)
+// Until all of these are this source's.
+if (oldOffice.length || oldWord.length) rmSync(idFile, { force: true })
+const staleOffice = notKept(oldOffice)
+const staleWord = notKept(oldWord)
+const stalePdf = notKept(pdfJobs.filter(job => !isFresh(job)))
+const staleMath = notKept(mathJobs.filter(job => !isFresh(job)))
 
 let webJobs = []
 let staleWeb = []
@@ -358,15 +397,13 @@ if (process.argv.includes('--web')) {
   staleWeb = webJobs.filter(job => !isFresh(job))
 }
 
-if (staleOffice.length || staleWord.length) rmSync(idFile, { force: true })
-
 // Run the workspace groups sequentially on the shared Cargo target dir while collab-wasm builds
 // in parallel in its own target dir.
 await Promise.all([
   (async () => {
     if (part !== 'word') await build(staleOffice, officeJobs)
     if (part === 'office') return
-    await build(staleWord, wordJobs, wordArgs)
+    await build(staleWord, wordJobs)
     await build(stalePdf, pdfJobs)
     await build(staleMath, mathJobs)
   })(),

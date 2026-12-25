@@ -22,6 +22,8 @@ npm run app:dev    # desktop app with hot reload
 
 Release WebAssembly builds (`npm run build`) also run Binaryen's `wasm-opt` and `wasm-split` when they are on `PATH` (optional for local development; required in CI). Without `wasm-split`, Word's module is larger than a release's. Office WebAssembly modules compile with `+simd128`, which requires Safari 16.4 / macOS 13.3+, WebView2, Chromium 91+, Firefox 89+, or WebKitGTK 2.40+.
 
+`scripts/engine.mjs` keeps the engine modules it builds in `~/.cache/writan-dev/engine` (`~/Library/Caches` on a Mac, `%LOCALAPPDATA%` on Windows), at most 500 MB, and copies them into any other checkout with exactly the same code and tools. `npm run engine` always builds. Set `WRITAN_ENGINE_CACHE` to use another folder, or to `0` to turn this off.
+
 ## Building an installer
 
 To build an installer for your own machine:
