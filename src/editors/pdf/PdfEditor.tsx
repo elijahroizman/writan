@@ -37,6 +37,7 @@ import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorF
 import { useOcrPacks } from '../../lib/ocr/packs'
 import * as platform from '../../lib/platform'
 import { keyLabel } from '../../lib/keys'
+import { formatVersionSize } from '../../state/modals'
 import { usePdfToWord } from '../../state/pdfToWord'
 import { isOwnFile, registerEditor, saveNear, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady, documentWaiting } from '../../lib/analytics/documents'
@@ -50,7 +51,7 @@ import { type AnnotLocator, encodeWalImage, locatorForAnnot, PdfRecoveryJournal,
 import type { OcrProgress } from './ocr'
 import { isScannedPage, recognizePages, searchPageText } from './ocr'
 import { Outline, Thumbnails } from './Sidebar'
-import { AttachedFiles, formatBytes, openAttached, saveAttached } from './AttachedFiles'
+import { AttachedFiles, openAttached, saveAttached } from './AttachedFiles'
 import { LayerList } from './LayerList'
 import type { SavedSignature, SignChoice } from './signatures'
 import { markPng, PlaceLayer, pngBytes, SignaturePad, SignPanel, useSignatures } from './signatures'
@@ -817,7 +818,6 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           walRef.current.invalidate()
         } else {
           walRef.current.rememberCreated(key, id)
-          if (imageB64) walRef.current.rememberStampImage(id, imageB64)
           walRef.current.record({
             t: 'createAnnot',
             page: pageIdx,
@@ -847,7 +847,6 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           walRef.current.invalidate()
         } else {
           walRef.current.rememberCreated(key, id)
-          if (imageB64) walRef.current.rememberStampImage(id, imageB64)
           walRef.current.record({
             t: 'createAnnot',
             page: pageIdx,
@@ -2101,7 +2100,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
                 </>
               )}
               <dt>File size</dt>
-              <dd>{formatBytes(tab.bytes?.byteLength ?? 0)}</dd>
+              <dd>{formatVersionSize(tab.bytes?.byteLength ?? 0)}</dd>
               {meta.version && (
                 <>
                   <dt>PDF version</dt>

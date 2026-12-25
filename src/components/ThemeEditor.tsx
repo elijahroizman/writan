@@ -16,8 +16,6 @@ import { useThemeEditor, type ThemeEditorSession as Session } from '../state/mod
 import { useWorkspace } from '../state/workspace'
 import { Button, IconButton, Segmented, Switch, TextField } from './ui'
 
-export { useThemeEditor }
-
 export function ThemeEditorHost() {
   const session = useThemeEditor((s) => s.session)
   return session ? <ThemeEditorPanel key={session.key} session={session} /> : null

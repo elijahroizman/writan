@@ -84,16 +84,6 @@ fn refs(expr: &Expr, here: usize, sheets: &HashMap<String, usize>, out: &mut Vec
     }
 }
 
-fn a1(row: u32, col: u32) -> String {
-    let mut c = col + 1;
-    let mut s = String::new();
-    while c > 0 {
-        s.insert(0, (b'A' + ((c - 1) % 26) as u8) as char);
-        c = (c - 1) / 26;
-    }
-    format!("{s}{}", row + 1)
-}
-
 fn show(v: &Value) -> String {
     match v {
         Value::Number(n) => format!("{n:?}"),
@@ -193,8 +183,8 @@ fn check(path: &str, raw: bool, now: Option<f64>, list: usize, cells: &[String])
                 println!(
                     "  trace {}!{} (formula at {}) ={} file {} now {}",
                     sheets[cur.0].name,
-                    a1(cur.1, cur.2),
-                    a1(own.1, own.2),
+                    CellRef::new(cur.1, cur.2),
+                    CellRef::new(own.1, own.2),
                     text.chars().take(120).collect::<String>(),
                     show(file_sheets[cur.0].value(CellRef::new(cur.1, cur.2))),
                     show(sheets[cur.0].value(CellRef::new(cur.1, cur.2)))
@@ -243,7 +233,7 @@ fn check(path: &str, raw: bool, now: Option<f64>, list: usize, cells: &[String])
         println!(
             "  circular: {}!{} ={}",
             sheets[s].name,
-            a1(at.row, at.col),
+            CellRef::new(at.row, at.col),
             before.get(&(s, at.row, at.col)).map_or("", |b| b.1.as_str())
         );
     }
@@ -267,7 +257,7 @@ fn check(path: &str, raw: bool, now: Option<f64>, list: usize, cells: &[String])
             .or_default() += 1;
         let text = &before[&(s, r, c)].1;
         let Ok(expr) = formula::parse(text) else {
-            roots.entry("(does not parse)".into()).or_default().push(format!("{}!{} ={text}", sheets[s].name, a1(r, c)));
+            roots.entry("(does not parse)".into()).or_default().push(format!("{}!{} ={text}", sheets[s].name, CellRef::new(r, c)));
             continue;
         };
         let (mut rs, mut funcs) = (Vec::new(), Vec::new());
@@ -293,7 +283,7 @@ fn check(path: &str, raw: bool, now: Option<f64>, list: usize, cells: &[String])
         roots.entry(key).or_default().push(format!(
             "{}!{} ={} file {} now {}",
             sheets[s].name,
-            a1(r, c),
+            CellRef::new(r, c),
             text.chars().take(110).collect::<String>(),
             show(old),
             show(new)

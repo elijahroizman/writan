@@ -868,25 +868,10 @@ impl WordDoc {
         json(&list)
     }
 
-    /// Whether edits are recorded as tracked changes.
-    pub fn tracking(&self) -> bool {
-        self.view.tracking()
-    }
-
-    /// Whether tracked changes show with their marks.
-    #[wasm_bindgen(js_name = markupShown)]
-    pub fn markup_shown(&self) -> bool {
-        self.view.markup_shown()
-    }
-
     /// Host-owned payloads returned by the last undo/redo, clearing them.
     #[wasm_bindgen(js_name = takeExternalSteps)]
     pub fn take_external_steps(&mut self) -> String {
         json(&self.view.take_external_steps())
-    }
-
-    pub fn dirty(&self) -> bool {
-        self.view.is_dirty()
     }
 
     /// Runs an editing command (JSON); returns its result as JSON (`null` for most).
@@ -1147,27 +1132,6 @@ impl WordDoc {
             Some(id) => json(&serde_json::json!({ "id": id, "path": at.path.0 })),
             None => "null".into(),
         }
-    }
-
-    /// The body paragraph the caret is in: `{ id, path }`, or `null` outside the body text.
-    #[wasm_bindgen(js_name = caretParagraph)]
-    pub fn caret_paragraph(&mut self) -> String {
-        if !self.view.in_body() {
-            return "null".into();
-        }
-        self.view.assign_para_ids();
-        let path = self.view.selection().focus.path.clone();
-        let Some(p) = office_engine::pos::para(self.view.body(), &path) else { return "null".into() };
-        match office_word::view::history::para_id(p) {
-            Some(id) => json(&serde_json::json!({ "id": id, "path": path.0 })),
-            None => "null".into(),
-        }
-    }
-
-    /// Where the paragraph with Word id `id` is now, or `null`.
-    #[wasm_bindgen(js_name = paragraphPath)]
-    pub fn paragraph_path(&self, id: &str) -> String {
-        self.view.para_path(id).map(|p| json(&p.0)).unwrap_or_else(|| "null".into())
     }
 
     /// Puts back the paragraph with Word id `id` as it is in a saved version's bytes, as one

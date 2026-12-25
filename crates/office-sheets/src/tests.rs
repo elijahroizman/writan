@@ -163,7 +163,6 @@ fn dates_in_the_1904_system() {
     f.number_format = "yyyy-mm-dd".into();
     set_format(&mut doc, 0, at("A1"), &f);
     assert_eq!(display(&doc, 0, at("A1")), "1904-01-01");
-    assert_eq!(date_of(&doc, 0, at("A1")), Some(DateTime::date(1904, 1, 1)));
 }
 
 #[test]

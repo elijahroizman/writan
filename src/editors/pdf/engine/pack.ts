@@ -5,23 +5,12 @@
 // had them, so a save keeps it about as small as it was.
 
 import { security, type Security } from './crypt.ts'
-import { entries, get, mapStrings, parse, refOf, scanDict } from './relink.ts'
+import { ascii, entries, get, isSpace, mapStrings, parse, refOf, scanDict, startsWith } from './relink.ts'
 
 /** Objects per object stream, and its size: big enough to compress well and to take few streams to
  *  write, small enough to read one quickly. */
 const PER_STREAM = 4000
 const MAX_STREAM = 512 * 1024
-
-const ascii = (s: string) => {
-  const out = new Uint8Array(s.length)
-  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i)
-  return out
-}
-const startsWith = (b: Uint8Array, at: number, s: string) => {
-  for (let i = 0; i < s.length; i++) if (b[at + i] !== s.charCodeAt(i)) return false
-  return true
-}
-const isSpace = (c: number) => c === 0x20 || c === 0x0a || c === 0x0d || c === 0x09 || c === 0x0c || c === 0x00
 
 /**
  * Whether a file finds its objects through cross-reference streams, which come with object streams.

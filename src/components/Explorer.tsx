@@ -1,7 +1,7 @@
 import './explorer.css'
 import { ChevronRight, ChevronsDownUp, Copy, File, Folder, FolderOpen, Monitor, MoreHorizontal, RotateCw, Search, X } from 'lucide-react'
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
-import { folderFiles, matchFiles, relativeDir, startFolderPalette } from '../lib/folderFiles'
+import { folderFiles, matchFiles, relativeDir } from '../lib/folderFiles'
 import { kindFromPath } from '../lib/kinds'
 import type { DirEntry } from '../lib/platform'
 import { basename, isTauri, listDir, revealInFinder, revealLabel } from '../lib/platform'
@@ -16,10 +16,9 @@ import { IconButton, PopoverMenu } from './ui'
 
 const ServerAway = lazy(() => import('./Servers').then((m) => ({ default: m.ServerAway })))
 
-export { folderFiles, startFolderPalette }
-
 /** A folder's entries, read when it's first shown and again after a refresh. `null`: its server can't be reached. */
-const cache = new Map<string, Promise<DirEntry[] | null>>()
+type Entries = DirEntry[] | null | 'unreadable'
+const cache = new Map<string, Promise<Entries>>()
 let cacheRev = -1
 function entriesOf(path: string, rev: number, hidden: boolean) {
   if (rev !== cacheRev) {
@@ -29,7 +28,7 @@ function entriesOf(path: string, rev: number, hidden: boolean) {
   const key = `${hidden} ${path}`
   const hit = cache.get(key)
   if (hit) return hit
-  const asked: Promise<DirEntry[] | null> = listDir(path, hidden).catch((err) => (isOffline(err) ? null : []))
+  const asked: Promise<Entries> = listDir(path, hidden).catch((err) => (isOffline(err) ? null : 'unreadable'))
   cache.set(key, asked)
   return asked
 }
@@ -37,7 +36,7 @@ function entriesOf(path: string, rev: number, hidden: boolean) {
 /** What was there before the server went away stays. Once it's back, lib/servers.ts has the tree read again. */
 function useEntries(path: string, hidden: boolean) {
   const rev = useFolder((s) => s.rev)
-  const [read, setRead] = useState<{ path: string; entries: DirEntry[] | null; away: boolean } | null>(null)
+  const [read, setRead] = useState<{ path: string; entries: Entries; away: boolean } | null>(null)
   useEffect(() => {
     let live = true
     void entriesOf(path, rev, hidden).then((entries) => live && setRead((was) => ({ path, entries: entries ?? (was?.path === path ? was.entries : null), away: !entries })))
@@ -176,6 +175,7 @@ const DirChildren = memo(function DirChildren({
   const read = useEntries(path, showAll)
   if (!read) return null
   const machine = parseRemotePath(path)?.id
+  if (read.entries === 'unreadable') return <p className="explorer-empty faint">Couldn’t open this folder.</p>
   const shown = read.entries?.filter((e) => e.isDir || showAll || kindFromPath(e.name)) ?? []
   if (!shown.length && depth === 0 && (read.entries || machine)) {
     return <p className="explorer-empty faint">{read.away && machine ? `Can’t reach ${machineName(machine)}.` : showAll ? 'This folder is empty.' : 'No documents in this folder.'}</p>

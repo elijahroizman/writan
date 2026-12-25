@@ -93,12 +93,3 @@ const WARM_UPS: Record<EngineKind, () => Promise<void>> = {
 export function preloadBaseFonts() {
   return preloadFonts(BASE_FONTS)
 }
-
-/**
- * Starts what opening an Office document waits for (its format's WebAssembly, the base fonts) at
- * the same moment as its editor's code, rather than after it. Both are shared and loaded once.
- */
-export function startOfficeOpen(kind: EngineKind) {
-  void loadEngine(kind).catch(() => {})
-  void preloadBaseFonts()
-}

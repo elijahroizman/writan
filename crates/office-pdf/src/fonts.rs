@@ -9,7 +9,7 @@ use pdf_writer::{
     types::{CidFontType, FontFlags, SystemInfo, UnicodeCmap},
     Content, Filter, Finish, Name, Pdf, Rect, Ref, Str,
 };
-use rustybuzz::{Direction, Feature, ShapePlan, UnicodeBuffer};
+use rustybuzz::{Direction, ShapePlan, UnicodeBuffer};
 use subsetter::GlyphRemapper;
 use ttf_parser::{Face, GlyphId, Tag};
 use unicode_bidi::{bidi_class, BidiClass, Level, ParagraphBidiInfo};
@@ -265,7 +265,7 @@ type CandidateEntry = ((Vec<String>, bool, bool), (Rc<[CandidateFamily]>, usize)
 
 /// A shape plan is made once per font, direction, script and small capitals: making one reads the
 /// font's layout tables, which takes longer than shaping a line.
-type PlanKey = (usize, Direction, rustybuzz::Script, bool);
+type PlanKey = (usize, Direction, rustybuzz::Script);
 
 /// Text shaped before, with everything its shape depends on. Shaping the same text the same way
 /// again gives the same glyphs, and the same encodings, as a glyph keeps the encoding it was given.
@@ -349,11 +349,8 @@ struct RunStyle {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Caps {
     Normal,
-    Native,
     Synthetic,
 }
-
-const SMALL_CAPS: Tag = Tag::from_bytes(b"smcp");
 
 struct Run {
     range: Range<usize>,
@@ -713,16 +710,7 @@ impl<'a> Fonts<'a> {
                 } else {
                     self.choose_font(&candidates, grapheme, small, explicit_families).unwrap_or(primary_idx)
                 };
-                let caps = if !small {
-                    Caps::Normal
-                } else if self
-                    .ensure_loaded(font)
-                    .is_some_and(|loaded| loaded.face.tables().gsub.is_some_and(|table| table.features.find(SMALL_CAPS).is_some()))
-                {
-                    Caps::Native
-                } else {
-                    Caps::Synthetic
-                };
+                let caps = if small { Caps::Synthetic } else { Caps::Normal };
                 if let Some(strong) =
                     grapheme.chars().map(|ch| ch.script()).find(|s| !matches!(s, Script::Common | Script::Inherited | Script::Unknown))
                 {
@@ -804,7 +792,8 @@ impl<'a> Fonts<'a> {
         let FontSlot::Loaded(font) = &mut self.slots[run.style.font] else {
             unreachable!("shape_run called for unloaded font slot");
         };
-        let size = if run.style.caps == Caps::Synthetic { size * 0.78 } else { size };
+        // The size the text was laid out at (`SMALL_CAPS_SCALE` in office-engine).
+        let size = if run.style.caps == Caps::Synthetic { size * 0.7 } else { size };
         let unit = size / f64::from(font.face.units_per_em());
         let input = &text[run.range.clone()];
         let mut buffer = UnicodeBuffer::new();
@@ -825,18 +814,15 @@ impl<'a> Fonts<'a> {
         }
         buffer.set_flags(rustybuzz::BufferFlags::REMOVE_DEFAULT_IGNORABLES);
         buffer.guess_segment_properties();
-        let native_caps = run.style.caps == Caps::Native;
-        let small_caps = [Feature::new(SMALL_CAPS, 1, ..)];
-        let features = if native_caps { &small_caps[..] } else { &[] };
         let (direction, script) = (buffer.direction(), buffer.script());
         // An unknown script or a language isn't part of the plan's key: shape those with a new plan.
         let result = if script == rustybuzz::script::UNKNOWN || buffer.language().is_some() {
-            rustybuzz::shape(&font.face, features, buffer)
+            rustybuzz::shape(&font.face, &[], buffer)
         } else {
             let plan = self
                 .plans
-                .entry((run.style.font, direction, script, native_caps))
-                .or_insert_with(|| ShapePlan::new(&font.face, direction, Some(script), None, features));
+                .entry((run.style.font, direction, script))
+                .or_insert_with(|| ShapePlan::new(&font.face, direction, Some(script), None, &[]));
             rustybuzz::shape_with_plan(&font.face, plan, buffer)
         };
         let infos = result.glyph_infos();

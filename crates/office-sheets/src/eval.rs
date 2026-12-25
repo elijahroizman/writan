@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use office_core::model::{format_number, Value};
+use office_core::model::Value;
 
 use crate::dates::{self, DateSystem};
 use crate::formula::{Expr, Op, RefPart, Reference, TableReference};
@@ -2395,7 +2395,10 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
         }
         "ABS" => V::Num(n_arg(0, book)?.abs()),
         "INT" => V::Num(n_arg(0, book)?.floor()),
-        "SIGN" => V::Num(n_arg(0, book)?.signum()),
+        "SIGN" => {
+            let n = n_arg(0, book)?;
+            V::Num(if n == 0.0 { 0.0 } else { n.signum() })
+        }
         "SQRT" => {
             let n = n_arg(0, book)?;
             if n < 0.0 {
@@ -3621,15 +3624,6 @@ impl Book for Values {
     }
 }
 
-/// The text a value shows as in a formula's result, with no number format.
-pub fn plain(v: &V) -> String {
-    match v {
-        V::Num(n) => format_number(*n),
-        V::Err(e) => e.to_string(),
-        other => text(other).unwrap_or_default(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3953,6 +3947,11 @@ mod tests {
         assert_eq!(ev("INDEX(B1:B5,MATCH(4,A1:A5,0))"), V::Text("apple".into()));
         assert_eq!(ev("CHOOSE(2,\"a\",\"b\")"), V::Text("b".into()));
         assert_eq!(ev("NOSUCHFUNCTION(1)"), V::Err("#NAME?"));
+    }
+
+    #[test]
+    fn sign_of_zero_is_zero() {
+        assert_eq!(["SIGN(0)", "SIGN(-0)", "SIGN(3)", "SIGN(-3)"].map(ev), [0.0, 0.0, 1.0, -1.0].map(V::Num));
     }
 
     #[test]

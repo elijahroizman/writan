@@ -55,7 +55,6 @@ export interface SlideInfo {
   animations?: AnimationStep[]
   triggeredAnimations?: AnimationStep[]
   revision: number
-  showMasterShapes: boolean
 }
 
 export interface LayoutInfo {
@@ -322,6 +321,13 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     }
   }
 
+  /** Pastes shapes from `copyFrames`, or says why they can't be. */
+  async pasteFrames(json: string) {
+    if (this.run<boolean>({ cmd: 'pasteFrames', json })) return
+    const { showError } = await import('../../lib/platform')
+    await showError('A chart from another presentation can’t be pasted while you’re sharing this one.', 'Couldn’t paste')
+  }
+
   /** Runs a command; returns its result. */
   run<T = unknown>(cmd: Record<string, unknown> & { cmd: string }): T {
     const out = JSON.parse(this.doc.command(JSON.stringify(cmd))) as T
@@ -569,9 +575,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   }
 
   updateLinkedTable(tag: string, rows: import('../sheets/engine').RangeCellSnapshot[][]): boolean {
-    const ok = this.doc.updateLinkedTable(tag, JSON.stringify(rows))
-    if (ok) this.refresh()
-    return ok
+    return this.refreshIf(this.doc.updateLinkedTable(tag, JSON.stringify(rows)))
   }
 
   insertLinkedImage(tag: string, bytes: Uint8Array, contentType: string, width: number, height: number, name: string): string {
@@ -581,9 +585,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   }
 
   updateLinkedImage(tag: string, bytes: Uint8Array, contentType: string): boolean {
-    const ok = this.doc.updateLinkedImage(tag, bytes, contentType)
-    if (ok) this.refresh()
-    return ok
+    return this.refreshIf(this.doc.updateLinkedImage(tag, bytes, contentType))
   }
 
   /**
@@ -591,15 +593,11 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
    * over width when the picture's shape changed. The new media id, or null if the picture is gone.
    */
   replaceMedia(media: string, bytes: Uint8Array, contentType: string, reshape?: number): string | null {
-    const id = this.doc.replaceMedia(media, bytes, contentType, reshape ?? 0) ?? null
-    if (id) this.refresh()
-    return id
+    return this.refreshIf(this.doc.replaceMedia(media, bytes, contentType, reshape ?? 0) ?? null)
   }
 
   clearLinkTag(tag: string): boolean {
-    const ok = this.doc.clearLinkTag(tag)
-    if (ok) this.refresh()
-    return ok
+    return this.refreshIf(this.doc.clearLinkTag(tag))
   }
 
   linkedTags(): { slide: number; frameId: string; tag: string }[] {
@@ -613,9 +611,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   }
 
   updateMath(id: number, tag: string, ommlXml: string, fallbackText: string, width: number, height: number): boolean {
-    const ok = this.doc.updateMath(id, tag, ommlXml, fallbackText, width, height)
-    if (ok) this.refresh()
-    return ok
+    return this.refreshIf(this.doc.updateMath(id, tag, ommlXml, fallbackText, width, height))
   }
 
   /** Where this copy is, for the others while shared (collab/session.ts). */

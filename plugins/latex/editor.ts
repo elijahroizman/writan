@@ -9,7 +9,7 @@ import { stex } from '@codemirror/legacy-modes/mode/stex'
 import { EditorView } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
 import type { PdfView, PluginEditor, PluginEditorContext, TexProject, TexStatus } from '../../src/plugins/api'
-import { encode, mountSourcePreview, sidebarHint, sidebarItem, sidebarSection } from '../shared/source-preview'
+import { mountSourcePreview, sidebarHint, sidebarItem, sidebarSection } from '../shared/source-preview'
 import { spellcheck } from '../../src/lib/cmSpelling'
 import { latexAutocomplete } from './complete'
 import css from './latex.css?inline'
@@ -178,7 +178,10 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
         failures = [{ severity: 'error', message: `This document asks for ${engineLabel(engine)}, which your TeX doesn’t have.` }]
         return
       }
-      const result = await tex.compile(source, { engine, project: project ?? undefined })
+      // TeX gets the text as UTF-8, whatever the file is saved in. Files it includes are read as they are.
+      const recoded = kit.encoding === 'windows-1252' && !/\\(?:input|include|subfile)\b/.test(source)
+      const compiled = recoded ? source.replace(/(\\usepackage\s*\[)[^\]]*(\]\s*\{inputenc\})/, '$1utf8$2') : source
+      const result = await tex.compile(compiled, { engine, project: project ?? undefined })
       if (destroyed || docVersion !== versionAtStart) return
       lastCompiled = text
       compiledAt = Date.now()
@@ -222,6 +225,7 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
       }
     } finally {
       compiling = false
+      if (failures.length && !pdf && !destroyed) setEmpty('No PDF yet.')
       renderProblems()
       updateStatus()
       if (queued !== null && !destroyed) {
@@ -485,7 +489,7 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
   setEmpty(tex ? 'Compiling…' : null)
 
   return {
-    getBytes: async () => encode(kit.text()),
+    getBytes: async () => kit.getBytes(),
     views: { read: 'PDF', split: 'Source and PDF', write: 'Source' },
     setView(view) {
       kit.setView(view)

@@ -635,7 +635,13 @@ impl Ctx<'_> {
         let scale = s.scale;
         spacing
             + scale
-                * if s.caps || s.small_caps || s.symbols.is_some() {
+                * if s.small_caps && !s.caps && s.symbols.is_none() {
+                    let measure = |(part, small): (&str, bool)| match small {
+                        true => crate::style::SMALL_CAPS_SCALE * self.measure.width(self.host, font, &part.to_uppercase()),
+                        false => self.measure.width(self.host, font, part),
+                    };
+                    crate::style::by_case(text).map(measure).sum()
+                } else if s.caps || s.symbols.is_some() {
                     let upper = s.transform(text).into_owned();
                     self.measure.width(self.host, font, &upper)
                 } else {
@@ -2379,16 +2385,6 @@ fn in_word(c: char) -> bool {
         || matches!(c as u32, 0x0300..=0x036F | 0x0591..=0x05C7 | 0x0610..=0x061A | 0x064B..=0x065F | 0x0670 | 0x06D6..=0x06ED)
 }
 
-impl Item {
-    pub fn style(&self) -> Option<StyleId> {
-        match &self.kind {
-            ItemKind::Text(s) | ItemKind::Tab(s) | ItemKind::Break(s) => Some(*s),
-            ItemKind::Atomic { style, .. } => Some(*style),
-            _ => None,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2404,6 +2400,17 @@ mod tests {
         let props = RunProps { size: Some(FontSize::from_points(7.5)), ..Default::default() };
         let s = styles.add(&mut measure, TextStyle::from_props(&props, 10.0, &|_| Rgba { rgb: Rgb::BLACK, alpha: 1.0 }));
         (FixedMeasurer::default(), measure, styles, s)
+    }
+
+    #[test]
+    fn small_capitals_are_measured_smaller() {
+        let (mut host, mut measure, mut styles, plain) = setup();
+        let props = RunProps { size: Some(FontSize::from_points(7.5)), small_caps: Some(true), ..Default::default() };
+        let small = styles.add(&mut measure, TextStyle::from_props(&props, 10.0, &|_| Rgba { rgb: Rgb::BLACK, alpha: 1.0 }));
+        assert_eq!(styles.get(small).transform("Ab"), "Ab", "the host needs to know which letters are small");
+        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+        let (a, b) = (ctx.width(plain, "A"), ctx.width(plain, "B"));
+        assert!((ctx.width(small, "Ab") - (a + 0.7 * b)).abs() < 1e-9);
     }
 
     fn lines_text(spec: &ParaSpec, l: &ParaLayout) -> Vec<String> {

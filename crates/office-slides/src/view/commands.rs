@@ -119,6 +119,9 @@ struct FrameClipboard {
 struct ClipboardCharts {
     scope: [u8; 16],
     parts: Vec<String>,
+    /// The parts and what they need (a chart's workbook), for pasting in another deck.
+    #[serde(default)]
+    carried: Vec<u8>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -937,7 +940,8 @@ impl SlidesView {
                 let mut token = [0; 16];
                 getrandom::fill(&mut token).ok().map(|()| token)
             }))?;
-            Some(Some(ClipboardCharts { scope, parts }))
+            let carried = super::design::carry_parts(self.doc.package.as_ref()?, &parts)?;
+            Some(Some(ClipboardCharts { scope, parts, carried }))
         })();
         let Some(charts) = charts else { return "[]".into() };
         if frames.is_empty() {
@@ -983,16 +987,7 @@ impl SlidesView {
 
     /// Frames from the clipboard, put on the active slide and picked.
     pub fn paste_frames(&mut self, json: &str) -> bool {
-        let Ok(clipboard) = serde_json::from_str::<FrameClipboard>(json).or_else(|_| {
-            // Older clipboards can still paste shapes and text. Pictures need carried media:
-            // an id present in this deck may refer to an unrelated picture.
-            serde_json::from_str::<Vec<Frame>>(json).map(|frames| FrameClipboard {
-                frames,
-                media: BTreeMap::new(),
-                origins: Vec::new(),
-                charts: None,
-            })
-        }) else {
+        let Ok(clipboard) = serde_json::from_str::<FrameClipboard>(json) else {
             return false;
         };
         let FrameClipboard { mut frames, mut media, origins, charts } = clipboard;
@@ -1001,14 +996,20 @@ impl SlidesView {
         if frames.is_empty() || self.slides().get(active).is_none() {
             return false;
         }
+        let mut brought = None;
         let mut parts = match charts {
             Some(charts) if self.chart_clipboard_scope.get() == Some(&Some(charts.scope)) => charts.parts.into_iter(),
-            Some(_) => return false,
+            Some(charts) => {
+                let Some((step, parts)) = self.bring_parts(&charts.parts, &charts.carried) else { return false };
+                brought = Some(step);
+                parts.into_iter()
+            }
             None => Vec::new().into_iter(),
         };
+        let package = brought.as_ref().map_or(self.doc.package.as_ref(), |(_, after)| after.package());
         if visit_clipboard_charts(&mut frames, &mut |xml, chart_part| {
             let target = parts.next()?;
-            let pkg = self.doc.package.as_ref()?;
+            let pkg = package?;
             if names_parts(xml) || !pkg.has(&target) || pkg.content_type(&target) != Some(chart_type(xml)?) {
                 return None;
             }
@@ -1056,6 +1057,11 @@ impl SlidesView {
                 }
             }
         }
+        self.begin_group();
+        if let Some((before, after)) = brought {
+            self.put_design(&after);
+            self.record(vec![SStep::Design { before: Box::new(before), after: Box::new(after) }], self.sel.clone(), None);
+        }
         let mut new_ids = Vec::new();
         let seed = self.frame_seed();
         self.change_slide(active, None, |s| {
@@ -1067,6 +1073,7 @@ impl SlidesView {
                 s.frames.push(f);
             }
         });
+        self.end_group();
         self.sel.frames = new_ids;
         self.sel.editing = None;
         true
@@ -1076,11 +1083,10 @@ impl SlidesView {
     pub fn restack(&mut self, how: &str) {
         let ids = self.sel.frames.clone();
         let active = self.sel.active;
-        let how = how.to_string();
         self.change_slide(active, None, |s| {
             let picked: Vec<Frame> = s.frames.iter().filter(|f| ids.contains(&f.id)).cloned().collect();
             let rest: Vec<Frame> = s.frames.iter().filter(|f| !ids.contains(&f.id)).cloned().collect();
-            match how.as_str() {
+            match how {
                 "front" => s.frames = [rest, picked].concat(),
                 "back" => s.frames = [picked, rest].concat(),
                 "forward" => {
@@ -1137,11 +1143,10 @@ impl SlidesView {
                 (l.min(x - hw), t.min(y - hh), r.max(x + hw), bt.max(y + hh))
             })
         };
-        let how = how.to_string();
         let ids: Vec<u32> = boxes.iter().map(|(id, _)| *id).collect();
         self.with_frames(host, &ids, None, |fr, b| {
             let ((x, y), (hw, hh)) = (middle(&b), half(&b));
-            let (nx, ny) = match how.as_str() {
+            let (nx, ny) = match how {
                 "left" => (l + hw, y),
                 "center" => ((l + r) / 2.0, y),
                 "right" => (r - hw, y),
@@ -1301,18 +1306,17 @@ impl SlidesView {
     /// Restyles all the text in the selected frames (or, while editing, the selected text).
     pub fn text_style(&mut self, patch: &TextPatch) {
         if self.sel.editing.is_some() {
-            let p = patch.clone();
             let align = patch.align();
             let sel = self.sel.editing.as_ref().map(|e| e.sel.clone()).unwrap();
             if sel.is_collapsed() && align.is_none() {
                 let mut props = self.pending.clone().unwrap_or_default();
-                p.apply(&mut props);
+                patch.apply(&mut props);
                 self.pending = Some(props);
                 return;
             }
             self.edit_text(None, |blocks, sel| {
-                let mut splices = edit::format_runs(blocks, sel, &|r| p.apply(r));
-                if p.color.is_some() {
+                let mut splices = edit::format_runs(blocks, sel, &|r| patch.apply(r));
+                if patch.color.is_some() {
                     splices.extend(edit::change_runs(blocks, sel, &keep_link_color));
                 }
                 if let Some(a) = align {
@@ -1324,19 +1328,18 @@ impl SlidesView {
         }
         let ids = self.sel.frames.clone();
         let active = self.sel.active;
-        let p = patch.clone();
         let align = patch.align();
         self.change_slide(active, None, |s| {
             for f in s.frames.iter_mut().filter(|f| ids.contains(&f.id)) {
                 for_each_paragraph(f, &mut |q| {
                     for r in q.runs_mut() {
-                        p.apply(&mut r.props);
-                        if p.color.is_some() {
+                        patch.apply(&mut r.props);
+                        if patch.color.is_some() {
                             keep_link_color(r);
                         }
                     }
                     let mut mark = q.mark.clone().unwrap_or_default();
-                    p.apply(&mut mark);
+                    patch.apply(&mut mark);
                     q.mark = Some(mark);
                     if let Some(a) = align {
                         q.props.align = Some(a);
@@ -1561,26 +1564,12 @@ impl SlidesView {
         let (bw, bh) = (width * k, height * k);
         let media = self.add_media(content_type, bytes);
         let xf = Xfrm { x: px_emu((w - bw) / 2.0), y: px_emu((h - bh) / 2.0), width: px_emu(bw), height: px_emu(bh), ..Default::default() };
-        let f = Frame {
-            id: 0,
-            name: if name.is_empty() { "Picture".into() } else { name.into() },
-            description: None,
-            hidden: false,
-            shape: office_core::drawing::ShapeProps { xfrm: Some(xf.clone()), preset: Some("rect".into()), ..Default::default() },
-            placeholder: None,
-            link: None,
-            content: FrameContent::Picture {
-                image: Image {
-                    media,
-                    width: xf.width,
-                    height: xf.height,
-                    name: String::new(),
-                    description: None,
-                    origin: Origin::default(),
-                },
-            },
-            origin: Origin::default(),
-        };
+        let f = new_frame(
+            if name.is_empty() { "Picture".into() } else { name.into() },
+            None,
+            office_core::drawing::ShapeProps { xfrm: Some(xf.clone()), preset: Some("rect".into()), ..Default::default() },
+            picture_content(media, &xf),
+        );
         self.insert_frame(f)
     }
 
@@ -1614,17 +1603,12 @@ impl SlidesView {
             height: px_emu(th),
             ..Default::default()
         };
-        let f = Frame {
-            id: 0,
-            name: "Table".into(),
-            description: None,
-            hidden: false,
-            shape: office_core::drawing::ShapeProps { xfrm: Some(xf), ..Default::default() },
-            placeholder: None,
-            link: None,
-            content: FrameContent::Table { table },
-            origin: Origin::default(),
-        };
+        let f = new_frame(
+            "Table".into(),
+            None,
+            office_core::drawing::ShapeProps { xfrm: Some(xf), ..Default::default() },
+            FrameContent::Table { table },
+        );
         self.insert_frame(f)
     }
 
@@ -1642,17 +1626,12 @@ impl SlidesView {
         let row_h = (th / row_count as f64).max(1.0);
         let table = build_linked_slide_table(rows, bw, row_h, None, None);
         let xf = Xfrm { x: px_emu(x), y: px_emu(y), width: px_emu(bw), height: px_emu(th), ..Default::default() };
-        let f = Frame {
-            id: 0,
-            name: if name.is_empty() { format!("Linked Table ({row_count}x{col_count})") } else { name.into() },
-            description: Some(tag.into()),
-            hidden: false,
-            shape: office_core::drawing::ShapeProps { xfrm: Some(xf), ..Default::default() },
-            placeholder: None,
-            link: None,
-            content: FrameContent::Table { table },
-            origin: Origin::default(),
-        };
+        let f = new_frame(
+            if name.is_empty() { format!("Linked Table ({row_count}x{col_count})") } else { name.into() },
+            Some(tag.into()),
+            office_core::drawing::ShapeProps { xfrm: Some(xf), ..Default::default() },
+            FrameContent::Table { table },
+        );
         self.insert_frame(f)
     }
 
@@ -1785,26 +1764,12 @@ impl SlidesView {
         let media = self.add_media(content_type, bytes);
         let (x, y, bw, bh) = self.place_linked_frame(pref_w, pref_h, true);
         let xf = Xfrm { x: px_emu(x), y: px_emu(y), width: px_emu(bw), height: px_emu(bh), ..Default::default() };
-        let f = Frame {
-            id: 0,
-            name: if name.is_empty() { "Linked Chart".into() } else { name.into() },
-            description: Some(tag.into()),
-            hidden: false,
-            shape: office_core::drawing::ShapeProps { xfrm: Some(xf.clone()), preset: Some("rect".into()), ..Default::default() },
-            placeholder: None,
-            link: None,
-            content: FrameContent::Picture {
-                image: Image {
-                    media,
-                    width: xf.width,
-                    height: xf.height,
-                    name: String::new(),
-                    description: None,
-                    origin: Origin::default(),
-                },
-            },
-            origin: Origin::default(),
-        };
+        let f = new_frame(
+            if name.is_empty() { "Linked Chart".into() } else { name.into() },
+            Some(tag.into()),
+            office_core::drawing::ShapeProps { xfrm: Some(xf.clone()), preset: Some("rect".into()), ..Default::default() },
+            picture_content(media, &xf),
+        );
         self.insert_frame(f)
     }
 
@@ -1874,7 +1839,6 @@ impl SlidesView {
             self.begin_group();
         }
         for slide in slides {
-            let id = id.clone();
             let mut boxes = Vec::new();
             if let (Some(_), Some(s)) = (reshape, self.slides().get(slide)) {
                 let mut frames = Vec::new();
@@ -2026,12 +1990,10 @@ impl SlidesView {
     pub fn table_op(&mut self, op: &str, value: Option<&str>) {
         let Some(&id) = self.sel.frames.first() else { return };
         let active = self.sel.active;
-        let op = op.to_string();
-        let value = value.map(str::to_string);
         self.change_slide(active, None, |s| {
             let Some(f) = s.frames.iter_mut().find(|f| f.id == id) else { return };
             let FrameContent::Table { table } = &mut f.content else { return };
-            match op.as_str() {
+            match op {
                 "header" | "banded" => {
                     let key = if op == "header" { "firstRow" } else { "bandRow" };
                     let mut origin = table.origin.get().cloned().unwrap_or_else(|| Element::new(ns::A, "tbl"));
@@ -2041,7 +2003,7 @@ impl SlidesView {
                     table.origin = Origin::new(origin);
                 }
                 "rows" => {
-                    let n = value.as_deref().and_then(|v| v.parse::<usize>().ok()).unwrap_or(table.rows.len()).clamp(1, 50);
+                    let n = value.and_then(|v| v.parse::<usize>().ok()).unwrap_or(table.rows.len()).clamp(1, 50);
                     let cols = table.columns.len();
                     let h = table.rows.last().and_then(|r| r.height);
                     while table.rows.len() < n {
@@ -2057,7 +2019,7 @@ impl SlidesView {
                     table.rows.truncate(n);
                 }
                 "cols" => {
-                    let n = value.as_deref().and_then(|v| v.parse::<usize>().ok()).unwrap_or(table.columns.len()).clamp(1, 20);
+                    let n = value.and_then(|v| v.parse::<usize>().ok()).unwrap_or(table.columns.len()).clamp(1, 20);
                     let total: i64 = table.columns.iter().map(|c| c.0).sum();
                     let each = Emu(total / n as i64);
                     table.columns = vec![each; n];
@@ -2069,7 +2031,7 @@ impl SlidesView {
                     }
                 }
                 "style" => {
-                    table.style = value.clone();
+                    table.style = value.map(str::to_string);
                     // Direct colors and borders would otherwise conceal the chosen look.
                     for cell in table.rows.iter_mut().flat_map(|r| &mut r.cells) {
                         cell.fill = None;
@@ -3129,6 +3091,18 @@ pub(super) fn in_groups(mut b: Boxed, groups: &[Boxed]) -> Boxed {
         b.rot += g.rot;
     }
     b
+}
+
+/// A frame not yet in the deck, which takes its id when it's inserted.
+fn new_frame(name: String, description: Option<String>, shape: office_core::drawing::ShapeProps, content: FrameContent) -> Frame {
+    Frame { id: 0, name, description, hidden: false, shape, placeholder: None, link: None, content, origin: Origin::default() }
+}
+
+/// A picture of the media `media`, sized and placed by `xf`.
+fn picture_content(media: String, xf: &Xfrm) -> FrameContent {
+    FrameContent::Picture {
+        image: Image { media, width: xf.width, height: xf.height, name: String::new(), description: None, origin: Origin::default() },
+    }
 }
 
 /// A frame's text as engine blocks: a shape's paragraphs (paths `[i]`), or the table itself

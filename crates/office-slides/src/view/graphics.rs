@@ -29,10 +29,6 @@ pub struct Graphics {
     pub looks: super::letters::Looks,
     /// How big pictures that tile are, by media id.
     sizes: VecDeque<(String, Option<(f64, f64)>)>,
-    #[cfg(test)]
-    pub chart_hits: usize,
-    #[cfg(test)]
-    pub diagram_hits: usize,
 }
 
 fn key(value: impl Hash) -> u64 {
@@ -92,10 +88,6 @@ impl Graphics {
         let layout = sctx.tpl_layout.map(|t| &t.part);
         let id = key((target, edits, b.w.to_bits(), b.h.to_bits(), picture, layout, sctx.paint.color_maps()));
         if let Some((_, item)) = self.charts.iter().find(|(k, _)| *k == id) {
-            #[cfg(test)]
-            {
-                self.chart_hits += 1;
-            }
             return Some(item.clone());
         }
         let item = draw()?;
@@ -111,10 +103,6 @@ impl Graphics {
         let rid = data.child(ns::DGM, "relIds").and_then(|e| e.attr_ns(ns::R, "dm"));
         let id = key((part, rid, size));
         if let Some((_, frames)) = self.diagrams.iter().find(|(k, _)| *k == id) {
-            #[cfg(test)]
-            {
-                self.diagram_hits += 1;
-            }
             return frames.clone();
         }
         let frames = Arc::new(pptx::diagram_frames(pkg, part, data, size));

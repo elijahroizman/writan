@@ -4,6 +4,7 @@
 
 use office_core::xml::{ns, Element, Node};
 
+use super::drawing_edit::emu;
 use super::on_demand;
 
 /// The namespace of Word's shapes (`wps`), and of the pieces here that have no DrawingML.
@@ -131,14 +132,6 @@ impl<'a> Style<'a> {
     }
 }
 
-fn child<'a>(el: &'a Element, local: &str) -> Option<&'a Element> {
-    el.elements().find(|e| e.local == local)
-}
-
-fn emu(px: f64) -> String {
-    ((px * 9525.0).round() as i64).to_string()
-}
-
 fn a(local: &str) -> Element {
     Element::new(ns::A, local)
 }
@@ -238,13 +231,13 @@ fn preset(shape: &Element) -> Option<&'static str> {
 
 /// WordArt's path and text.
 fn words(shape: &Element) -> Option<(&Element, &str)> {
-    let path = child(shape, "textpath")?;
+    let path = shape.child_local("textpath")?;
     Some((path, path.attr("string")?))
 }
 
 /// Whether [`shown`] has anything to give.
 fn is_shown(shape: &Element) -> bool {
-    match child(shape, "imagedata") {
+    match shape.child_local("imagedata") {
         _ if shape.local == "group" => true,
         Some(data) => data.attr_ns(ns::R, "id").is_some(),
         None => preset(shape).is_some(),
@@ -312,7 +305,7 @@ fn drawing(shape: &Element, pict: &Element) -> Option<Element> {
         }
     };
     let z = style.get("z-index").and_then(|z| z.parse::<i64>().ok()).unwrap_or(0);
-    let around = child(shape, "wrap");
+    let around = shape.child_local("wrap");
     let mut wrap = Element::new(
         ns::WP,
         match around.and_then(|w| w.attr("type")) {
@@ -479,7 +472,7 @@ fn shadow(el: &Element) -> Element {
 
 /// What a VML shape is: a picture, or a shape with its text.
 fn graphic(shape: &Element, pict: &Element, style: &Style, xfrm: Element) -> Option<Element> {
-    if let Some(data) = child(shape, "imagedata") {
+    if let Some(data) = shape.child_local("imagedata") {
         let id = data.attr_ns(ns::R, "id")?;
         let crop = |k: &str| ((data.attr(k).and_then(share).unwrap_or(0.0) * 100_000.0) as i64).to_string();
         let rect = [("l", "cropleft"), ("t", "croptop"), ("r", "cropright"), ("b", "cropbottom")]
@@ -493,17 +486,17 @@ fn graphic(shape: &Element, pict: &Element, style: &Style, xfrm: Element) -> Opt
     let (preset, word_art) = (preset(shape)?, words(shape));
     let is_line = matches!(preset, "line" | "straightConnector1" | "bentConnector3" | "curvedConnector3");
     let attr = |k: &str| shape.attr(k).or_else(|| inherited.and_then(|t| t.attr(k)));
-    let fill = child(shape, "fill");
+    let fill = shape.child_local("fill");
     let opacity = fill.and_then(|f| f.attr("opacity")).and_then(share).unwrap_or(1.0).clamp(0.0, 1.0);
     let filled = !is_line && !off(attr("filled")) && !off(fill.and_then(|f| f.attr("on")));
     let fill_color = attr("fillcolor").and_then(color).unwrap_or_else(|| "ffffff".into());
     let mut props = Element::new(WPS, "spPr").with_child(xfrm).with_child(a("prstGeom").with_attr("", "prst", preset));
     let mut shown = Element::new(WPS, "wsp");
-    let stroke = child(shape, "stroke");
+    let stroke = shape.child_local("stroke");
     let stroked = !off(attr("stroked")) && !off(stroke.and_then(|s| s.attr("on")));
     let stroke_color = attr("strokecolor").and_then(color).unwrap_or_else(|| "000000".into());
     let weight = attr("strokeweight").and_then(|w| length(w, 1.0)).unwrap_or(1.0);
-    let cast = child(shape, "shadow").filter(|s| s.attr("on").is_some() && !off(s.attr("on"))).map(shadow);
+    let cast = shape.child_local("shadow").filter(|s| s.attr("on").is_some() && !off(s.attr("on"))).map(shadow);
     if let Some((path, text)) = word_art {
         // Text drawn to fill the shape: its color is the shape's fill.
         let font = Style::of(path);
@@ -546,7 +539,7 @@ fn graphic(shape: &Element, pict: &Element, style: &Style, xfrm: Element) -> Opt
     props.children.extend(cast.map(Node::Element));
     shown.push(if is_line { Element::new(WPS, "cNvCnPr") } else { Element::new(WPS, "cNvSpPr") });
     shown.push(props);
-    if let Some(text_box) = child(shape, "textbox") {
+    if let Some(text_box) = shape.child_local("textbox") {
         let layout = Style::of(text_box);
         let mut body = Element::new(WPS, "bodyPr");
         // Left, top, right, bottom; a tenth of an inch at the sides and half that above and below.
@@ -579,7 +572,7 @@ fn graphic(shape: &Element, pict: &Element, style: &Style, xfrm: Element) -> Opt
         if layout.get("mso-fit-shape-to-text") == Some("t") {
             body.push(a("spAutoFit"));
         }
-        if let Some(content) = child(text_box, "txbxContent") {
+        if let Some(content) = text_box.child_local("txbxContent") {
             shown.push(Element::new(WPS, "txbx").with_child(content.clone()));
         }
         shown.push(body);

@@ -87,7 +87,7 @@ import { usePaletteSourceRev } from '../lib/folderFiles'
 import { KINDS } from '../lib/kinds'
 import { dirname, tildify } from '../lib/platform'
 import { useRemote } from '../lib/remote'
-import { usePalette, sourceItems, type PaletteItem, type Picker } from '../state/modals'
+import { usePalette, sourceItems, type PaletteItem } from '../state/modals'
 import { enabledKinds, usePlugins } from '../state/plugins'
 import type { SettingsPage } from '../state/settings'
 import { useSettings } from '../state/settings'
@@ -100,8 +100,6 @@ import { useAi } from '../state/ai'
 import { analyticsShownOn, setAnalytics, useAnalytics } from '../state/analytics'
 import { recentItems } from './paletteItems'
 import { Kbd, KindIcon, Modal } from './ui'
-
-export { recentItems, sourceItems, usePalette, type PaletteItem, type Picker }
 
 /**
  * ⌘K: one box to find anything. Type to search commands, open tabs and recent files; start

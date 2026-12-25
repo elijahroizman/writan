@@ -131,6 +131,28 @@ try {
   await active.locator('.tex-root').filter({ hasText: 'Part of Notes.tex.' }).waitFor()
   check('a chapter compiles its document', (await page.evaluate(() => window.__sources.at(-1))).includes('\\input{chapters/sums}'))
 
+  // A file from an older editor keeps its encoding and line endings, and TeX gets readable text.
+  const old = join(dir, 'Vieux.tex')
+  writeFileSync(old, Buffer.from('\\documentclass{article}\r\n\\usepackage[latin1]{inputenc}\r\n\\begin{document}\r\nCaf\xe9\r\n\\end{document}\r\n', 'latin1'))
+  await page.evaluate(() => (window.__texFake.compile = async (source) => ({ pdf: null, log: (window.__texSource = source), file: 'Vieux.tex' })))
+  await open(page, old)
+  await page.waitForFunction(() => window.__texSource?.includes('Café'))
+  check('TeX is told the text it gets is UTF-8', await page.evaluate(() => window.__texSource.includes('\\usepackage[utf8]{inputenc}')))
+  await page.evaluate(() => window.__workspace.getEditor(window.__workspace.useWorkspace.getState().activeId).viewMode('split'))
+  await active.locator('.cm-line', { hasText: 'Café' }).click()
+  await page.keyboard.press('End')
+  await page.keyboard.type(' à')
+  await page.waitForFunction(() => window.__workspace.useWorkspace.getState().tabs.some((t) => t.dirty))
+  await page.evaluate(() => window.__workspace.useWorkspace.getState().save())
+  const saved = Buffer.from(await page.evaluate((p) => [...window.__fake.files.get(p)], old)).toString('latin1')
+  check('saving keeps the letters, encoding and line endings', saved.endsWith('[latin1]{inputenc}\r\n\\begin{document}\r\nCaf\xe9 \xe0\r\n\\end{document}\r\n'), JSON.stringify(saved))
+
+  // Nothing more is coming when the TeX here doesn't have the engine a document asks for.
+  const lua = join(dir, 'Lua.tex')
+  writeFileSync(lua, '% !TEX program = lualatex\n\\documentclass{article}\n\\begin{document}\nHi\n\\end{document}\n')
+  await page.evaluate(() => (window.__texFake.status = async () => ({ installed: true, distribution: 'Fake TeX', engines: ['pdflatex'] })))
+  await open(page, lua)
+  await active.getByText('No PDF yet.').waitFor()
 } catch (err) {
   check('latex previews', false, err.message)
 } finally {

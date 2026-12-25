@@ -56,7 +56,6 @@ if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) {
     __analytics: { useAnalytics, setAnalytics, flushAnalytics, track, defaultAnalyticsOn },
     __updates: { useUpdate, setUpdateChannel },
     __loadFrontendAgentTestApi: () => import('./collab/agents/frontend'),
-    __loadAgentScreenTestApi: () => Promise.all([import('./collab/agents/screen'), import('./collab/agents/picture')]).then(([screen, picture]) => ({ ...screen, ...picture })),
     __loadAgentCheckTestApi: () => import('./collab/agents/check'),
     __loadPdfOcrTestApi: async () => {
       const [pdfOcr, packs, toDocx, exporter, pdfClient, ocrClient, preprocess, catalog, convert, convertClient, pdfToDocx, pdfEngine, pdfText, wordEngine, picture] =

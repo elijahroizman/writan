@@ -136,7 +136,7 @@ struct Change {
     turn: Option<f64>,
 }
 
-fn emu(px: f64) -> String {
+pub(super) fn emu(px: f64) -> String {
     ((px * 9525.0).round() as i64).to_string()
 }
 

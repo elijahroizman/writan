@@ -1627,26 +1627,7 @@ impl<'a> Parser<'a> {
                 out
             };
             // Gather the body up to the matching \end{name} and read begin + body + end.
-            let mut body = Vec::new();
-            let mut depth = 0;
-            loop {
-                match self.next() {
-                    None => return Err(format!("Missing \\end{{{name}}}")),
-                    Some(Tok::Cs("begin")) => {
-                        depth += 1;
-                        body.push(Tok::Cs("begin"));
-                    }
-                    Some(Tok::Cs("end")) => {
-                        if depth == 0 {
-                            self.arg_toks()?;
-                            break;
-                        }
-                        depth -= 1;
-                        body.push(Tok::Cs("end"));
-                    }
-                    Some(t) => body.push(t),
-                }
-            }
+            let body = self.until_end(&name)?;
             let mut all = subst(&begin);
             all.extend(body);
             all.extend(subst(&end));

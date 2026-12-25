@@ -293,7 +293,7 @@ pub struct SlidesView {
     pub(crate) pressed: Option<Press>,
     /// Formatting picked with a caret while editing, for the next text typed.
     pub(crate) pending: Option<RunProps>,
-    /// Chart clipboard payloads can only refer to the deck they were copied from.
+    /// Says whether a chart on the clipboard was copied here, so that its parts are here already.
     pub(crate) chart_clipboard_scope: std::sync::OnceLock<Option<[u8; 16]>>,
     /// Set while the presentation is shared with other copies (see `collab`).
     /// Another copy changed the document since it was saved here, while shared. Their changes

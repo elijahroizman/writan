@@ -1,4 +1,4 @@
-// One part's history: right-click a Word paragraph, a slide or a range of cells, pick History,
+// One part's history: right-click a Word paragraph or a slide, pick History,
 // and the right-hand panel shows that part's changes across saved versions. Restoring one puts
 // back just that part, as a change undo takes back. Hovering a paragraph says who last changed
 // it. The fake bridge keeps versions in memory the way src-tauri/src/history.rs does.
@@ -36,27 +36,8 @@ async function edited(edits) {
 const decks = [tour, await edited([['ppt/slides/slide1.xml', 'Spring Launch Plan', 'Summer Launch Plan'], ['ppt/slides/slide2.xml', 'Up 38%', 'Up 41%']])]
 writeFileSync(DECK, decks.at(-1))
 
-// A workbook saved twice: then Food went up and Rent was renamed.
-const BOOK = join(dir, 'Budget.xlsx')
-async function workbook(rows) {
-  const zip = new JSZip()
-  const cell = (v, r, c) => {
-    const ref = `${String.fromCharCode(65 + c)}${r + 1}`
-    return typeof v === 'number' ? `<c r="${ref}"><v>${v}</v></c>` : `<c r="${ref}" t="inlineStr"><is><t>${v}</t></is></c>`
-  }
-  zip.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>')
-  zip.file('_rels/.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>')
-  zip.file('xl/workbook.xml', '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Budget" sheetId="1" r:id="rId1"/></sheets></workbook>')
-  zip.file('xl/_rels/workbook.xml.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
-  zip.file('xl/worksheets/sheet1.xml', `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rows.map((row, r) => `<row r="${r + 1}">${row.map((v, c) => cell(v, r, c)).join('')}</row>`).join('')}</sheetData></worksheet>`)
-  return zip.generateAsync({ type: 'nodebuffer' })
-}
-const books = [await workbook([['Rent', 1200], ['Food', 300]]), await workbook([['Housing', 1200], ['Food', 350]])]
-writeFileSync(BOOK, books.at(-1))
-
 const seed = {
   [DECK]: decks.map((b) => b.toString('base64')),
-  [BOOK]: books.map((b) => b.toString('base64')),
 }
 
 /** Runs in the page after the fake bridge: version history on top of it, seeded with `seed`. */

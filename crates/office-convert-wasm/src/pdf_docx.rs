@@ -466,7 +466,7 @@ fn write_document(
     let mut document = Document::new(Kind::Word);
     document.properties.title = input.title.map(|t| xml_text(&t)).filter(|t| !t.is_empty());
     let mut blocks = Vec::new();
-    let mut lists: Vec<(usize, ListMarker)> = Vec::new();
+    let mut lists: Vec<(usize, Option<usize>, ListMarker)> = Vec::new();
     let mut picture_count = 0;
     let mut headings: Vec<f64> = Vec::new();
     collect_heading_sizes(&items, body_size, &mut headings);
@@ -486,7 +486,7 @@ fn write_document(
                     }
                 }
                 if let Some(marker) = marker {
-                    lists.push((blocks.len(), marker));
+                    lists.push((blocks.len(), None, marker));
                 }
                 blocks.push(Block::Paragraph(paragraph));
             }
@@ -500,7 +500,8 @@ fn write_document(
                 if item.page_break {
                     blocks.push(Block::Paragraph(break_paragraph()));
                 }
-                blocks.push(Block::Table(build_callout(
+                let mut markers = Vec::new();
+                let table = build_callout(
                     callout,
                     &mut document,
                     &pictures_in,
@@ -510,7 +511,10 @@ fn write_document(
                     &headings,
                     &words,
                     &geometry,
-                )));
+                    &mut markers,
+                );
+                lists.extend(markers.into_iter().map(|(inside, marker)| (blocks.len(), Some(inside), marker)));
+                blocks.push(Block::Table(table));
             }
             ItemKind::Picture(index) => {
                 let picture = &pictures_in[*index];
@@ -1234,6 +1238,16 @@ fn text_direction_for(pieces: &[Piece]) -> Option<&'static str> {
     }
 }
 
+/// The order rotated pieces are read in. Text reading downward has its next line to the left; text
+/// reading upward has it to the right, and starts at the bottom.
+fn rotated_order(a: &Piece, b: &Piece) -> std::cmp::Ordering {
+    if text_direction_for(std::slice::from_ref(a)) == Some("tbRl") {
+        b.b.x.total_cmp(&a.b.x).then(a.b.y.total_cmp(&b.b.y))
+    } else {
+        a.b.x.total_cmp(&b.b.x).then(b.b.y.total_cmp(&a.b.y))
+    }
+}
+
 /// Index rules by snapped coordinate and by the cells they cover along that line.
 /// Visit rules in their original order so equally thick borders keep the first color.
 fn grid_edges(rules: &[Rule], lines: &[f64], stops: &[f64], horizontal: bool) -> Vec<Vec<Option<BorderSpec>>> {
@@ -1524,25 +1538,23 @@ fn find_ruled_tables(
             }
             if let Some(dir) = text_direction_for(&cell.pieces) {
                 cell.text_direction = Some(dir);
-                cell.pieces.sort_by(|a, b| a.b.x.total_cmp(&b.b.x).then(a.b.y.total_cmp(&b.b.y)));
+                cell.pieces.sort_by(rotated_order);
                 cell.align = Some(Align::Center);
             } else {
                 // Separate upright lines, join fragments sitting on the same baseline inside the cell.
                 let cell_lines = lines(std::mem::take(&mut cell.pieces));
                 cell.pieces = cell_lines.into_iter().flatten().collect();
-                if !cell.pieces.is_empty() {
-                    let min_l = cell.pieces.iter().map(|p| p.b.x - cb.x).fold(f64::MAX, f64::min);
-                    let min_r = cell.pieces.iter().map(|p| cb.right() - p.b.right()).fold(f64::MAX, f64::min);
-                    let min_t = cell.pieces.iter().map(|p| p.b.y - cb.y).fold(f64::MAX, f64::min);
-                    let pad_y = min_t.clamp(1.0, 5.0);
-                    let pad_x = min_l.min(min_r).clamp(2.5, 6.0);
-                    cell.margins = Some([pad_y, pad_x, pad_y, pad_x]);
-                    let s = cell.pieces.iter().map(|p| p.size).fold(0.0, f64::max);
-                    if min_l > s * 0.8 && min_r <= s * 1.2 && min_l > min_r * 1.8 {
-                        cell.align = Some(Align::Right);
-                    } else if min_l > s * 0.8 && min_r > s * 0.8 && (min_l - min_r).abs() <= s * 1.0 && cell.pieces.len() <= 2 {
-                        cell.align = Some(Align::Center);
-                    }
+                let min_l = cell.pieces.iter().map(|p| p.b.x - cb.x).fold(f64::MAX, f64::min);
+                let min_r = cell.pieces.iter().map(|p| cb.right() - p.b.right()).fold(f64::MAX, f64::min);
+                let min_t = cell.pieces.iter().map(|p| p.b.y - cb.y).fold(f64::MAX, f64::min);
+                let pad_y = min_t.clamp(1.0, 5.0);
+                let pad_x = min_l.min(min_r).clamp(2.5, 6.0);
+                cell.margins = Some([pad_y, pad_x, pad_y, pad_x]);
+                let s = cell.pieces.iter().map(|p| p.size).fold(0.0, f64::max);
+                if min_l > s * 0.8 && min_r <= s * 1.2 && min_l > min_r * 1.8 {
+                    cell.align = Some(Align::Right);
+                } else if min_l > s * 0.8 && min_r > s * 0.8 && (min_l - min_r).abs() <= s * 1.0 && cell.pieces.len() <= 2 {
+                    cell.align = Some(Align::Center);
                 }
             }
         }
@@ -1894,7 +1906,7 @@ fn group_rotated_paragraphs(mut pieces: Vec<Piece>, area: (f64, f64)) -> Vec<Vec
     for p in &mut pieces {
         p.col = area;
     }
-    pieces.sort_by(|a, b| a.angle.total_cmp(&b.angle).then(a.b.x.total_cmp(&b.b.x)).then(a.b.y.total_cmp(&b.b.y)));
+    pieces.sort_by(|a, b| a.angle.total_cmp(&b.angle).then_with(|| rotated_order(a, b)));
     let mut groups: Vec<Vec<Piece>> = Vec::new();
     for piece in pieces {
         let same = groups.last_mut().filter(|g| {
@@ -2237,20 +2249,8 @@ fn run_props(span: &Span, line: &Piece, heading: bool) -> RunProps {
     let mut props = RunProps {
         font: span.font.clone(),
         size: Some(FontSize::from_points(size)),
-        bold: if span.bold {
-            Some(true)
-        } else if heading {
-            Some(false)
-        } else {
-            None
-        },
-        italic: if span.italic {
-            Some(true)
-        } else if heading {
-            Some(false)
-        } else {
-            None
-        },
+        bold: (span.bold || heading).then_some(span.bold),
+        italic: (span.italic || heading).then_some(span.italic),
         color: if !black {
             span.color.map(Color::rgb)
         } else if heading {
@@ -2350,10 +2350,7 @@ fn build_paragraph(
         let mut cut = text.len() - rest.len();
         for inline in content.iter_mut() {
             let Inline::Text(run) = inline else { continue };
-            let mut take = cut.min(run.text.len());
-            while take > 0 && !run.text.is_char_boundary(take) {
-                take -= 1;
-            }
+            let take = cut.min(run.text.len());
             run.text.replace_range(..take, "");
             cut -= take;
             if cut == 0 {
@@ -2414,16 +2411,9 @@ fn build_paragraph(
     let centers_aligned = lines.iter().all(|l| ((l.b.x + l.b.w / 2.0) - (left + width / 2.0)).abs() <= s * 1.2);
     let lefts_aligned = lines.iter().skip(1).all(|l| (l.b.x - lines[1.min(lines.len() - 1)].b.x).abs() <= s * 0.5);
     let rights_aligned = |set: &[Piece]| set.iter().all(|l| (l.b.right() - set[0].b.right()).abs() <= s * 0.5);
-    let start_gap = if rtl {
-        right - lines.iter().map(|l| l.b.right()).fold(f64::MIN, f64::max)
-    } else {
-        lines.iter().map(|l| l.b.x).fold(f64::MAX, f64::min) - left
-    };
-    let end_gap = if rtl {
-        lines.iter().map(|l| l.b.x).fold(f64::MAX, f64::min) - left
-    } else {
-        right - lines.iter().map(|l| l.b.right()).fold(f64::MIN, f64::max)
-    };
+    let left_slack = lines.iter().map(|l| l.b.x).fold(f64::MAX, f64::min) - left;
+    let right_slack = right - lines.iter().map(|l| l.b.right()).fold(f64::MIN, f64::max);
+    let (start_gap, end_gap) = if rtl { (right_slack, left_slack) } else { (left_slack, right_slack) };
     let align = if lines.len() >= 3 && rights_aligned(&lines[..lines.len() - 1]) && (lefts_aligned || rtl) && end_gap < s * 2.0 {
         Some(Align::Justify)
     } else if centers_aligned && start_gap > s * 1.5 && end_gap > s * 1.5 && (start_gap - end_gap).abs() <= s * 2.4 {
@@ -2655,11 +2645,7 @@ fn build_table(table: &TableBuild, words: &Vocabulary, geometry: &Geometry) -> T
                     let span = cell.col_span.max(1) as usize;
                     let width_twips: i64 = columns.iter().skip(c).take(span).map(|w| w.twips()).sum();
                     let align = cell.align.or(if span == 1 { aligns[c] } else { None });
-                    let blocks = if cell.pieces.is_empty() {
-                        vec![Block::Paragraph(cell_paragraph(&[], align, words))]
-                    } else {
-                        vec![Block::Paragraph(cell_paragraph(&cell.pieces, align, words))]
-                    };
+                    let blocks = vec![Block::Paragraph(cell_paragraph(&cell.pieces, align, words))];
                     Cell {
                         blocks,
                         col_span: cell.col_span.max(1),
@@ -2724,6 +2710,7 @@ fn build_callout(
     headings: &[f64],
     words: &Vocabulary,
     geometry: &Geometry,
+    markers: &mut Vec<(usize, ListMarker)>,
 ) -> Table {
     let width = callout.b.w.min(geometry.text_width()).max(24.0);
     let col_emu = Emu::from_points(width);
@@ -2736,7 +2723,8 @@ fn build_callout(
     for child in &callout.items {
         match &child.kind {
             ItemKind::Para(lines) => {
-                let (paragraph, _) = build_paragraph(lines, child, body_size, headings, words, geometry);
+                let (paragraph, marker) = build_paragraph(lines, child, body_size, headings, words, geometry);
+                markers.extend(marker.map(|m| (blocks.len(), m)));
                 blocks.push(Block::Paragraph(paragraph));
             }
             ItemKind::Picture(index) => {
@@ -2746,12 +2734,8 @@ fn build_callout(
                 *picture_count += 1;
                 blocks.push(Block::Paragraph(build_picture(child, id, *picture_count, geometry)));
             }
-            ItemKind::Table(t) => blocks.push(Block::Table(build_table(t, words, geometry))),
-            ItemKind::Callout(_) => {}
+            _ => {}
         }
-    }
-    if blocks.is_empty() {
-        blocks.push(Block::Paragraph(Paragraph::default()));
     }
 
     let cell = Cell {
@@ -3146,6 +3130,38 @@ mod tests {
         assert!(table.rows[2].cells[1].covered);
         assert_eq!(table.rows[2].cells[0].plain_text(), "Combined summary across all feeders");
         assert_eq!(table.rows[2].cells[2].plain_text(), "On track");
+    }
+
+    #[test]
+    fn a_list_in_a_shaded_box_keeps_its_numbers() {
+        let doc = convert_with(
+            json!({ "pages": [{
+                "width": 612, "height": 792,
+                "boxes": [{ "x": 54, "y": 150, "w": 400, "h": 90, "fill": "F0F5FA" }],
+                "fragments": [
+                    text(64.0, 175.0, 200.0, "1. Turn off the power."),
+                    text(64.0, 205.0, 200.0, "2. Open the cover."),
+                ],
+            }] }),
+            &[],
+        );
+        let list: Vec<_> =
+            office_word::paragraphs(&doc).into_iter().filter_map(|p| Some((p.plain_text(), office_word::list_of(&doc, p)?.0))).collect();
+        assert_eq!(list.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["Turn off the power.", "Open the cover."]);
+        assert_eq!(list[0].1, list[1].1, "one list, counting on");
+    }
+
+    #[test]
+    fn sideways_lines_are_read_in_order() {
+        for (angle, first, second) in [(90.0, 200.0, 180.0), (270.0, 180.0, 200.0)] {
+            let line = |x: f64, t: &str| {
+                let mut line = text(x, 220.0, 12.0, t);
+                line["angle"] = json!(angle);
+                line
+            };
+            let all = texts(&convert(vec![page(vec![line(first, "Total"), line(second, "revenue")])]));
+            assert!(all.contains(&"Total revenue".to_string()), "{angle}: {all:?}");
+        }
     }
 
     #[test]

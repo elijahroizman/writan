@@ -14,7 +14,7 @@ import { warmMarkdownWorker } from '../editors/markdown/startWorker'
 
 const WaitingTab = lazy(() => import('./WaitingTab').then((m) => ({ default: m.WaitingTab })))
 
-export { loadEditor, loadedEditors, OFFICE_KINDS, warmEditor, type EditorProps } from './editorLoader'
+export { loadEditor, OFFICE_KINDS, type EditorProps } from './editorLoader'
 
 function Throw({ error }: { error: Error }): never {
   throw error

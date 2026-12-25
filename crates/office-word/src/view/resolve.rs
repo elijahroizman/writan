@@ -362,7 +362,7 @@ impl<'a> WordResolver<'a> {
         let parts = cell_parts(t, row as usize, col as usize);
         let mut bold: Option<bool> = None;
         let mut color: Option<Color> = None;
-        for name in parts.iter().rev() {
+        for name in &parts {
             if let Some(p) = look.parts.get(*name) {
                 if bold.is_none() {
                     bold = p.bold;

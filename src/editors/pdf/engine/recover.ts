@@ -7,7 +7,7 @@
 // tree of the pages that are still whole, in their order, so the file opens with those.
 
 import { security, type Security } from './crypt.ts'
-import { entries, get, refOf, scanDict, type Text } from './relink.ts'
+import { ascii, concat, entries, find, get, isSpace, refOf, scanDict, startsWith, type Text } from './relink.ts'
 
 type Bytes = Uint8Array<ArrayBuffer>
 
@@ -27,17 +27,7 @@ export interface Recovered {
  *  handler than the password one), where the reader's own error says more. */
 export type Unrecoverable = 'no-pages' | 'locked' | 'password' | 'not-mine'
 
-const isSpace = (c: number) => c === 0x20 || c === 0x0a || c === 0x0d || c === 0x09 || c === 0x0c || c === 0x00
 const isDigit = (c: number) => c >= 0x30 && c <= 0x39
-const startsWith = (b: Uint8Array, at: number, s: string) => {
-  for (let i = 0; i < s.length; i++) if (b[at + i] !== s.charCodeAt(i)) return false
-  return true
-}
-const ascii = (s: string) => {
-  const out = new Uint8Array(s.length)
-  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i)
-  return out
-}
 /** Text is made of an object's bytes at most, never the whole file: one string can't hold a file
  *  of half a gigabyte, and one that big here would only be a damaged stream. */
 const MAX_TEXT = 16 << 20
@@ -46,12 +36,6 @@ const latin1 = (b: Uint8Array) => {
   let s = ''
   for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192))
   return s
-}
-/** Where `word` is next in `b`, from `from`, or -1. Found by its bytes: a damaged file can be too big for one string. */
-function find(b: Uint8Array, word: string, from = 0): number {
-  const first = word.charCodeAt(0)
-  for (let at = b.indexOf(first, from); at >= 0; at = b.indexOf(first, at + 1)) if (startsWith(b, at, word)) return at
-  return -1
 }
 
 interface Plain {
@@ -371,12 +355,7 @@ export async function recoverFile(bytes: Uint8Array, password = ''): Promise<Rec
   const head = ascii(`${xrefNum} 0 obj\n<</Type/XRef/Size ${xrefNum + 1}/W[1 ${w} 2]${trailer}/Length ${table.length}>>stream\n`)
   const tail = ascii(`\nendstream\nendobj\nstartxref\n${length}\n%%EOF\n`)
   parts.push(head, table, tail)
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0))
-  let at = 0
-  for (const part of parts) {
-    out.set(part, at)
-    at += part.length
-  }
+  const out = concat(parts)
   let end = ''
   for (let i = Math.max(0, b.length - 32); i < b.length; i++) end += String.fromCharCode(b[i])
   return { bytes: out, pages: whole.length, lost: pages.length - whole.length, cut: !/%%EOF\s*$/.test(end) }

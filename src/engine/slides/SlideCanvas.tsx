@@ -483,7 +483,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
     const frames = e.clipboardData.getData(SLIDES_CLIPBOARD)
     if (frames && !st.editing) {
       e.preventDefault()
-      run({ cmd: 'pasteFrames', json: frames })
+      void engine.pasteFrames(frames)
       return
     }
     const text = e.clipboardData.getData('text/plain')
