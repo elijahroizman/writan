@@ -32,6 +32,7 @@ pub use office_core::formats::xlsx::{dates, numfmt};
 pub mod eval;
 mod finance;
 pub mod formula;
+mod ranges;
 pub mod rules;
 mod stats;
 pub mod styles;
@@ -678,45 +679,67 @@ struct LookupIndex {
 
 type CritRangeKey = (usize, u32, u32, u32, u32);
 pub(crate) type EqAggKey = (usize, u32, u32, u32, u32, Option<(usize, u32, u32, u32, u32)>);
+/// Where criterion ranges that share an index start: the sheet, the first row, the columns.
+type CritStart = (usize, u32, u32, u32);
+/// Where a sum range starts, and its rows and columns past the first when it has fewer than the
+/// criterion range.
+type SumStart = (usize, u32, u32, Option<(u32, u32)>);
 
-/// Matching offsets in row-major order, plus totals for single-criterion aggregates.
-#[derive(Default)]
-struct CritBucket {
-    offsets: Vec<(u32, u32)>,
-    self_sum: f64,
-    self_num_count: usize,
+/// A cell equal to a criterion, by its place in the range, and the sum of the numbers so far.
+struct Hit {
+    dr: u32,
+    dc: u32,
+    sum: f64,
 }
 
-/// Memoized separate-sum_range aggregate for one `(sum_range, key)` pair.
-struct SumMemoEntry {
-    result: (u64, f64, usize),
-    deps: Vec<CellKey>,
+/// What the cells of a sum range come to for the first `hits` matches.
+#[derive(Clone, Copy, Default)]
+struct SumEnd {
+    hits: usize,
+    sum: f64,
+    num_count: usize,
     kept: bool,
 }
 
 /// Index only the criterion cells. Reading unrelated result cells can create false cycles.
+///
+/// One index serves every range with the same first row and columns: a longer one adds its rows,
+/// and a shorter one uses the matches in its own. So `COUNTIF(B$2:B2,B2)` filled down a column
+/// indexes it once.
 #[derive(Default)]
 struct CritIndex {
-    positions: FxHashMap<LookupKey, CritBucket>,
+    /// Matches in row-major order.
+    positions: FxHashMap<LookupKey, Vec<Hit>>,
+    /// The first row not indexed yet.
+    next_row: u32,
+    /// The formulas among the cells, in row-major order.
     deps: Vec<CellKey>,
-    sum_memo: FxHashMap<(CritRangeKey, LookupKey), SumMemoEntry>,
-    kept: bool,
+    /// The first row with a cell that keeps its stored result, so whatever uses it does too.
+    kept_from: Option<u32>,
+    /// Separate-sum_range totals, by how many matches they cover.
+    sums: FxHashMap<(SumStart, LookupKey), Vec<SumEnd>>,
 }
 
 impl CritIndex {
     fn push(&mut self, dr: u32, dc: u32, value: &V) {
-        if let Some(key) = LookupKey::from_v(value).filter(|k| *k != LookupKey::Empty) {
-            let bucket = self.positions.entry(key).or_default();
-            bucket.offsets.push((dr, dc));
-            if let V::Num(n) = value {
-                bucket.self_sum += n;
-                bucket.self_num_count += 1;
-            }
-        }
+        let Some(key) = LookupKey::from_v(value).filter(|k| *k != LookupKey::Empty) else { return };
+        let hits = self.positions.entry(key).or_default();
+        let sum = hits.last().map_or(0.0, |h| h.sum) + if let V::Num(n) = value { *n } else { 0.0 };
+        hits.push(Hit { dr, dc, sum });
     }
 
-    fn offsets(&self, key: &LookupKey) -> Vec<(u32, u32)> {
-        self.positions.get(key).map(|b| b.offsets.clone()).unwrap_or_default()
+    /// The cells equal to `key` as far as `last` rows below the first.
+    fn hits(&self, key: &LookupKey, last: u32) -> &[Hit] {
+        let hits = self.positions.get(key).map_or(&[][..], Vec::as_slice);
+        &hits[..hits.partition_point(|h| h.dr <= last)]
+    }
+
+    fn offsets(&self, key: &LookupKey, last: u32) -> Vec<(u32, u32)> {
+        self.hits(key, last).iter().map(|h| (h.dr, h.dc)).collect()
+    }
+
+    fn deps_to(&self, last_row: u32) -> &[CellKey] {
+        &self.deps[..self.deps.partition_point(|d| d.1 <= last_row)]
     }
 }
 
@@ -938,6 +961,7 @@ pub(crate) fn evaluate_subset(
         lookup_seen: FxHashSet::default(),
         eq_agg_caches: FxHashMap::default(),
         eq_agg_seen: FxHashSet::default(),
+        ranges: ranges::RangeCaches::default(),
         lookup_entries: 0,
     };
     book.work_out_keys(keys);
@@ -964,6 +988,7 @@ pub(crate) fn evaluate_subset(
         book.lookup_seen.clear();
         book.eq_agg_caches.clear();
         book.eq_agg_seen.clear();
+        book.ranges = ranges::RangeCaches::default();
         book.lookup_entries = 0;
         book.record_reads = true;
         book.work_out_keys(keys);
@@ -984,6 +1009,7 @@ pub(crate) fn evaluate_subset(
             book.lookup_seen.clear();
             book.eq_agg_caches.clear();
             book.eq_agg_seen.clear();
+            book.ranges = ranges::RangeCaches::default();
             book.lookup_entries = 0;
             book.work_out_keys(keys);
         }
@@ -1102,6 +1128,10 @@ impl Workbook<'_> {
     /// Works out the given formula keys in order.
     fn work_out_keys(&mut self, keys: &[CellKey]) {
         for &key in keys {
+            // One circular reference is enough: every formula is worked out again to list them all.
+            if self.saw_cycle && !self.record_reads {
+                return;
+            }
             // A chain deeper than MAX_DEPTH stops where it gets too deep; that cell is worked out
             // first, then the chain again, which now finds it done.
             let mut stack = vec![key];
@@ -1121,6 +1151,7 @@ impl Workbook<'_> {
                 }
             }
         }
+        debug_assert!(self.lookup_entries <= ranges::limit(), "{} entries", self.lookup_entries);
     }
 }
 
@@ -1169,9 +1200,10 @@ struct Workbook<'a> {
     /// moving range filled down a sheet does not leave thousands of overlapping indexes behind.
     lookup_seen: FxHashSet<(usize, u32, u32, u32, bool)>,
     /// Cached criterion-range position indexes for repeated COUNTIF/SUMIF/AVERAGEIF.
-    eq_agg_caches: FxHashMap<CritRangeKey, CritIndex>,
-    eq_agg_seen: FxHashSet<CritRangeKey>,
-    /// Keys and dependencies indexed across `lookup_caches` and `eq_agg_caches`, held under [`MAX_LOOKUP_ENTRIES`].
+    eq_agg_caches: FxHashMap<CritStart, CritIndex>,
+    eq_agg_seen: FxHashSet<CritStart>,
+    ranges: ranges::RangeCaches,
+    /// What `lookup_caches`, `eq_agg_caches` and `ranges` hold together, under [`MAX_LOOKUP_ENTRIES`].
     lookup_entries: usize,
 }
 
@@ -1179,7 +1211,7 @@ struct Workbook<'a> {
 /// is a few stack frames, and a test thread or a browser has a small stack.
 const MAX_DEPTH: usize = 200;
 
-/// How many cells the exact-lookup indexes of one pass may hold together.
+/// How many cells the indexes and totals of one pass may hold together.
 const MAX_LOOKUP_ENTRIES: usize = 1_000_000;
 const MAX_SEEN_RANGES: usize = 16_384;
 
@@ -1277,12 +1309,6 @@ impl Workbook<'_> {
         if let Some(&from) = self.path.last() {
             self.kept.insert(from);
         }
-    }
-
-    /// Whether the formula at `key` keeps its stored result, in this pass or from before it.
-    #[inline]
-    fn is_kept(&self, key: &CellKey) -> bool {
-        (!self.kept.is_empty() && self.kept.contains(key)) || self.kept_before.is_some_and(|k| !k.is_empty() && k.contains(key))
     }
 
     /// Whether a kept formula's cell shows its stored result: it has one, and the pass keeps them.
@@ -1490,39 +1516,19 @@ impl Book for Workbook<'_> {
             Some(s) => s,
             None => return Some(Err("#REF!")),
         };
-        let row_len = self.sheets[si].rows.len();
-        let mut ri = self.sheets[si].rows.partition_point(|row| row.index < r0);
-        let mut visited = 0u64;
-        while ri < row_len {
-            let r_idx = self.sheets[si].rows[ri].index;
-            if r_idx > r1 {
-                break;
-            }
-            let cell_len = self.sheets[si].rows[ri].cells.len();
-            let mut ci = self.sheets[si].rows[ri].cells.partition_point(|c| c.col < c0);
-            while ci < cell_len {
-                let col = self.sheets[si].rows[ri].cells[ci].col;
-                if col > c1 {
-                    break;
-                }
-                let is_formula = self.is_active_formula(&(si, r_idx, col));
-                let v = if is_formula {
-                    self.value(si, r_idx, col)
-                } else {
-                    if self.kept_before.is_some_and(|k| !k.is_empty() && k.contains(&(si, r_idx, col))) {
-                        self.keep_reader();
-                    }
-                    V::from_value(&self.sheets[si].rows[ri].cells[ci].value)
-                };
-                visited += 1;
-                if let Err(e) = visit(r_idx, col, v) {
-                    return Some(Err(e));
-                }
-                ci += 1;
-            }
-            ri += 1;
-        }
-        Some(Ok(visited))
+        Some(self.visit_cells(si, r0, r1, c0, c1, visit))
+    }
+
+    fn tally(&mut self, range: eval::Bounds<'_>, kind: eval::TallyKind) -> Option<Result<eval::Tally, &'static str>> {
+        self.tally_range(range, kind)
+    }
+
+    fn sorted_numbers(&mut self, range: eval::Bounds<'_>) -> Option<Result<Rc<[f64]>, &'static str>> {
+        self.sorted_range(range)
+    }
+
+    fn approximate(&mut self, range: eval::Bounds<'_>, across: bool, key: &V, up: bool) -> Option<Option<usize>> {
+        self.step_match(range, across, key, up)
     }
 
     fn exact_lookup(
@@ -1592,8 +1598,8 @@ impl Book for Workbook<'_> {
                         if self.is_active_formula(&(si, r0, cc)) {
                             deps.push((si, r0, cc));
                         }
-                        let v = self.value(si, r0, cc);
-                        kept |= self.is_kept(&(si, r0, cc));
+                        let (v, keeps) = self.noting_kept(|book| book.value(si, r0, cc));
+                        kept |= keeps;
                         if let V::Err(e) = v {
                             if first_err.is_none() {
                                 first_err = Some((i, e));
@@ -1622,8 +1628,8 @@ impl Book for Workbook<'_> {
                         if self.is_active_formula(&(si, rr, c0)) {
                             deps.push((si, rr, c0));
                         }
-                        let v = self.value(si, rr, c0);
-                        kept |= self.is_kept(&(si, rr, c0));
+                        let (v, keeps) = self.noting_kept(|book| book.value(si, rr, c0));
+                        kept |= keeps;
                         if let V::Err(e) = v {
                             if first_err.is_none() {
                                 first_err = Some((i, e));
@@ -1654,6 +1660,9 @@ impl Book for Workbook<'_> {
                 }
                 Ok(found)
             };
+            if kept {
+                self.keep_reader();
+            }
             // A cell still being worked out, or one past the depth limit (answered Empty for now,
             // worked out properly on the retry), would leave a wrong index behind: use it once.
             if hit_working || self.deep.is_some() {
@@ -1662,7 +1671,7 @@ impl Book for Workbook<'_> {
             }
             let entries = 1 + map.len() + deps.len();
             let repeated = repeated_range(&mut self.lookup_seen, cache_key);
-            let fits = entries <= MAX_LOOKUP_ENTRIES.saturating_sub(self.lookup_entries);
+            let fits = self.room_for(entries);
             // Small indexes are cheap enough to keep at once. A large one is kept when its exact
             // range comes back: repeated full-column lookups still hit, while moving ranges filled
             // down a sheet scan sparsely instead of accumulating overlapping copies.
@@ -1702,7 +1711,7 @@ impl Book for Workbook<'_> {
             let prior = (self.sheet_index(s)?, a, b, c, d);
             self.criterion_index(prior, false)?;
         }
-        Some(self.criterion_index(range, earlier.is_empty())?.offsets(&key))
+        Some(self.criterion_index(range, earlier.is_empty())?.offsets(&key, r1 - r0))
     }
 
     fn eq_aggregate(
@@ -1723,144 +1732,182 @@ impl Book for Workbook<'_> {
             None => None,
             Some((ss, vr0, vr1, vc0, vc1)) => Some((self.sheet_index(ss)?, vr0, vr1, vc0, vc1)),
         };
-        let cache_key: CritRangeKey = (csi, cr0, cr1, cc0, cc1);
-        self.criterion_index(cache_key, true)?;
-        match resolved_sum {
-            None => {
-                let res = self.eq_agg_caches[&cache_key]
-                    .positions
-                    .get(&lk)
-                    .map(|b| (b.offsets.len() as u64, b.self_sum, b.self_num_count))
-                    .unwrap_or((0, 0.0, 0));
-                Some(Ok(res))
+        let hits = self.criterion_index((csi, cr0, cr1, cc0, cc1), true)?.hits(&lk, cr1 - cr0);
+        let count = hits.len();
+        let Some((vsi, vr0, vr1, vc0, vc1)) = resolved_sum else {
+            let numbers = if matches!(lk, LookupKey::Num(_)) { count } else { 0 };
+            return Some(Ok((count as u64, hits.last().map_or(0.0, |h| h.sum), numbers)));
+        };
+        // Only evaluate sum_range cells for the rows matching `lk` so unrelated rows
+        // (e.g. B1=SUMIF(A1:A2,"x",B1:B2) where A1="y") never trigger false circularity.
+        let start = (csi, cr0, cc0, cc1);
+        let clipped = vr1 - vr0 < cr1 - cr0 || vc1 - vc0 < cc1 - cc0;
+        let sum_key = ((vsi, vr0, vc0, clipped.then_some((vr1 - vr0, vc1 - vc0))), lk);
+        let index = &self.eq_agg_caches[&start];
+        // Carry on from the most matches already added up.
+        let ends = index.sums.get(&sum_key).map_or(&[][..], Vec::as_slice);
+        let mut end = ends[..ends.partition_point(|e| e.hits <= count)].last().copied().unwrap_or_default();
+        let added = end.hits;
+        let first = if self.record_reads { 0 } else { added };
+        let cells: Vec<CellKey> = index.hits(&sum_key.1, cr1 - cr0)[first..].iter().map(|h| (vsi, vr0 + h.dr, vc0 + h.dc)).collect();
+        let mut hit_working = false;
+        let ((), kept) = self.noting_kept(|book| {
+            for (i, cell) in cells.into_iter().enumerate().filter(|&(_, (_, r, c))| r <= vr1 && c <= vc1) {
+                if first + i < added {
+                    book.note_read(cell);
+                    continue;
+                }
+                hit_working |= book.working.contains(&cell);
+                if let V::Num(n) = book.value(cell.0, cell.1, cell.2) {
+                    end.sum += n;
+                    end.num_count += 1;
+                }
             }
-            Some(sum_key @ (vsi, vr0, vr1, vc0, vc1)) => {
-                let memo_key = (sum_key, lk.clone());
-                if let Some(memo) = self.eq_agg_caches[&cache_key].sum_memo.get(&memo_key) {
-                    let (result, kept) = (memo.result, memo.kept);
-                    if self.record_reads && self.deep.is_none() && !memo.deps.is_empty() {
-                        if let Some(&from) = self.path.last() {
-                            let deps = memo.deps.clone();
-                            self.reads.entry(from).or_default().extend(deps);
-                        }
-                    }
-                    if kept {
-                        self.keep_reader();
-                    }
-                    return Some(Ok(result));
-                }
-                // Only evaluate sum_range cells for the rows matching `lk` so unrelated rows
-                // (e.g. B1=SUMIF(A1:A2,"x",B1:B2) where A1="y") never trigger false circularity.
-                let offsets = self.eq_agg_caches[&cache_key].offsets(&lk);
-                let count = offsets.len() as u64;
-                let mut sum = 0.0;
-                let mut num_count = 0usize;
-                let mut hit_working = false;
-                let mut sum_deps = Vec::new();
-                let mut kept = false;
-                for (dr, dc) in offsets {
-                    let tr = vr0 + dr;
-                    let tc = vc0 + dc;
-                    if tr <= vr1 && tc <= vc1 {
-                        let skey = (vsi, tr, tc);
-                        if self.working.contains(&skey) {
-                            hit_working = true;
-                        }
-                        if self.is_active_formula(&skey) {
-                            sum_deps.push(skey);
-                        }
-                        if let V::Num(n) = self.value(vsi, tr, tc) {
-                            sum += n;
-                            num_count += 1;
-                        }
-                        kept |= self.is_kept(&skey);
-                    }
-                }
-                let result = (count, sum, num_count);
-                if !hit_working && self.deep.is_none() {
-                    let cost = 1 + sum_deps.len();
-                    if cost <= MAX_LOOKUP_ENTRIES.saturating_sub(self.lookup_entries) {
-                        self.lookup_entries += cost;
-                        if let Some(idx) = self.eq_agg_caches.get_mut(&cache_key) {
-                            idx.sum_memo.insert(memo_key, SumMemoEntry { result, deps: sum_deps, kept });
-                        }
-                    }
-                }
-                Some(Ok(result))
+        });
+        end.kept |= kept;
+        end.hits = count;
+        if count > added && !hit_working && self.deep.is_none() && self.room_for(1) {
+            self.lookup_entries += 1;
+            if let Some(index) = self.eq_agg_caches.get_mut(&start) {
+                let ends = index.sums.entry(sum_key).or_default();
+                let at = ends.partition_point(|e| e.hits < count);
+                ends.insert(at, end);
             }
         }
+        if end.kept {
+            self.keep_reader();
+        }
+        Some(Ok((count as u64, end.sum, end.num_count)))
     }
 }
 
 impl Workbook<'_> {
-    fn criterion_index(&mut self, cache_key: CritRangeKey, allow_formula_reads: bool) -> Option<&CritIndex> {
-        let (csi, cr0, cr1, cc0, cc1) = cache_key;
-        if !self.eq_agg_caches.contains_key(&cache_key) {
-            let budget = MAX_LOOKUP_ENTRIES.saturating_sub(self.lookup_entries);
-            if budget == 0 || (cr1 - cr0 > 4096 && !repeated_range(&mut self.eq_agg_seen, cache_key)) {
-                return None;
-            }
-            let mut index = CritIndex::default();
-            let mut visited = 0;
-            let row_len = self.sheets[csi].rows.len();
-            let mut ri = self.sheets[csi].rows.partition_point(|row| row.index < cr0);
-            while ri < row_len {
-                let rr = self.sheets[csi].rows[ri].index;
-                if rr > cr1 {
-                    break;
-                }
-                let cell_len = self.sheets[csi].rows[ri].cells.len();
-                let mut ci = self.sheets[csi].rows[ri].cells.partition_point(|c| c.col < cc0);
-                while ci < cell_len {
-                    let cc = self.sheets[csi].rows[ri].cells[ci].col;
-                    if cc > cc1 {
-                        break;
-                    }
-                    let ckey = (csi, rr, cc);
-                    if self.working.contains(&ckey) {
-                        return None;
-                    }
-                    let cv = if self.is_active_formula(&ckey) {
-                        if !allow_formula_reads {
-                            return None;
-                        }
-                        index.deps.push(ckey);
-                        self.value(csi, rr, cc)
-                    } else {
-                        self.stored_v(csi, rr, cc)
-                    };
-                    index.kept |= self.is_kept(&ckey);
-                    index.push(rr - cr0, cc - cc0, &cv);
-                    visited += 1;
-                    if visited + index.positions.len() + index.deps.len() >= budget {
-                        return None;
-                    }
-                    ci += 1;
-                }
-                ri += 1;
-            }
-            // Nested formulas can use more of the shared budget while we build this index.
-            let entries = 1 + visited + index.positions.len() + index.deps.len();
-            if self.deep.is_some() || entries > MAX_LOOKUP_ENTRIES.saturating_sub(self.lookup_entries) {
-                return None;
-            }
-            self.lookup_entries += entries;
-            self.eq_agg_caches.insert(cache_key, index);
+    /// A stored cell as a formula reads it in a range.
+    fn read_cell(&mut self, key: CellKey, cell: &SheetCell) -> V {
+        if self.is_active_formula(&key) {
+            return self.value(key.0, key.1, key.2);
         }
-        let index = &self.eq_agg_caches[&cache_key];
-        if !allow_formula_reads && (index.kept || !index.deps.is_empty()) {
-            return None;
-        }
-        if index.kept {
+        if self.kept_before.is_some_and(|k| !k.is_empty() && k.contains(&key)) {
             self.keep_reader();
         }
-        let index = &self.eq_agg_caches[&cache_key];
-        if self.record_reads && self.deep.is_none() && !index.deps.is_empty() {
-            if let Some(&from) = self.path.last() {
-                self.reads.entry(from).or_default().extend(index.deps.iter().copied());
+        V::from_value(&cell.value)
+    }
+
+    /// Visits the stored cells of a range in reading order, until `visit` gives an error.
+    fn visit_cells(
+        &mut self,
+        si: usize,
+        r0: u32,
+        r1: u32,
+        c0: u32,
+        c1: u32,
+        visit: &mut dyn FnMut(u32, u32, V) -> Result<(), &'static str>,
+    ) -> Result<u64, &'static str> {
+        let rows = &self.sheets[si].rows;
+        let mut visited = 0u64;
+        for row in rows[rows.partition_point(|row| row.index < r0)..].iter().take_while(|row| row.index <= r1) {
+            for cell in row.cells[row.cells.partition_point(|c| c.col < c0)..].iter().take_while(|c| c.col <= c1) {
+                let v = self.read_cell((si, row.index, cell.col), cell);
+                visited += 1;
+                visit(row.index, cell.col, v)?;
             }
         }
-        Some(index)
+        Ok(visited)
+    }
+
+    /// Notes that the formula being worked out reads the cell at `key`, whose value is known.
+    fn note_read(&mut self, key: CellKey) {
+        let key = self.spill_anchor(&key).copied().unwrap_or(key);
+        if self.record_reads && self.deep.is_none() && self.is_active_formula(&key) {
+            if let Some(&from) = self.path.last() {
+                self.reads.entry(from).or_default().insert(key);
+            }
+        }
+    }
+
+    /// The index of the criterion ranges that start as this one does, covering at least this one.
+    fn criterion_index(&mut self, (csi, cr0, cr1, cc0, cc1): CritRangeKey, allow_formula_reads: bool) -> Option<&CritIndex> {
+        if ranges::plain() {
+            return None;
+        }
+        let start = (csi, cr0, cc0, cc1);
+        if self.eq_agg_caches.get(&start).is_none_or(|index| index.next_row <= cr1) {
+            if !self.eq_agg_caches.contains_key(&start) {
+                if !self.room_for(1) || (cr1 - cr0 > 4096 && !repeated_range(&mut self.eq_agg_seen, start)) {
+                    return None;
+                }
+                self.lookup_entries += 1;
+            }
+            let mut index = self.eq_agg_caches.remove(&start).unwrap_or_else(|| CritIndex { next_row: cr0, ..CritIndex::default() });
+            let covered = self.index_rows(&mut index, start, cr1, allow_formula_reads);
+            self.eq_agg_caches.insert(start, index);
+            covered?;
+        }
+        let index = &self.eq_agg_caches[&start];
+        let kept = index.kept_from.is_some_and(|row| row <= cr1);
+        if !allow_formula_reads && (kept || !index.deps_to(cr1).is_empty()) {
+            return None;
+        }
+        let deps = if self.record_reads { index.deps_to(cr1).to_vec() } else { Vec::new() };
+        for dep in deps {
+            self.note_read(dep);
+        }
+        if kept {
+            self.keep_reader();
+        }
+        Some(&self.eq_agg_caches[&start])
+    }
+
+    /// Adds the rows up to `last_row` to `index`, or stops at one that can't be indexed now.
+    fn index_rows(&mut self, index: &mut CritIndex, start: CritStart, last_row: u32, allow_formula_reads: bool) -> Option<()> {
+        let (si, r0, c0, c1) = start;
+        let rows = &self.sheets[si].rows;
+        let mut deps = Vec::new();
+        for row in rows[rows.partition_point(|row| row.index < index.next_row)..].iter().take_while(|row| row.index <= last_row) {
+            let cells = &row.cells[row.cells.partition_point(|c| c.col < c0)..];
+            let cells = &cells[..cells.partition_point(|c| c.col <= c1)];
+            deps.clear();
+            for cell in cells {
+                let key = (si, row.index, cell.col);
+                if self.working.contains(&key) || (!allow_formula_reads && self.is_active_formula(&key)) {
+                    return None;
+                }
+                if self.is_active_formula(&key) {
+                    deps.push(key);
+                }
+            }
+            // A value and its key, and the formulas.
+            let entries = 2 * cells.len() + deps.len();
+            let mut kept = false;
+            if !deps.is_empty() {
+                // Working out the row's formulas can use the index of the rows above, so it goes back meanwhile.
+                self.eq_agg_caches.insert(start, std::mem::take(index));
+                ((), kept) = self.noting_kept(|book| deps.iter().for_each(|&(s, r, c)| drop(book.value(s, r, c))));
+                *index = self.eq_agg_caches.remove(&start)?;
+            }
+            if self.deep.is_some() || !self.room_for(entries) {
+                return None;
+            }
+            // Only a circular reference has the row indexed already.
+            if index.next_row > row.index {
+                continue;
+            }
+            let ((), keeps) = self.noting_kept(|book| {
+                for cell in cells {
+                    let value = book.read_cell((si, row.index, cell.col), cell);
+                    index.push(row.index - r0, cell.col - c0, &value);
+                }
+            });
+            kept |= keeps;
+            index.deps.extend_from_slice(&deps);
+            if kept && index.kept_from.is_none() {
+                index.kept_from = Some(row.index);
+            }
+            index.next_row = row.index + 1;
+            self.lookup_entries += entries;
+        }
+        index.next_row = index.next_row.max(last_row + 1);
+        Some(())
     }
 }
 

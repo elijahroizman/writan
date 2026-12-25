@@ -1574,6 +1574,42 @@ try {
     })
     const mainThread = summarizeMainThread({ open: openMT, edits: edits.mainThread })
     console.log(JSON.stringify({ type, file, firstPaintMs, editMedianMs: edits.result, mainThread, errors: logs, failures }, null, 2))
+  } else if (type === 'range-xlsx') {
+    const file = target ?? `${root}generated/ranges.xlsx`
+    await resetProbe(page)
+    const start = performance.now()
+    await open(page, file)
+    await page.waitForSelector('.sg-cells > *', { timeout: 60000 })
+    const firstPaintMs = performance.now() - start
+    const openMT = await finishProbe(page)
+    const edits = await page.evaluate(() => window.__perfProbe.measure(() => {
+      const e = window.__sheets
+      const times = []
+      const check = (amount) => {
+        const shown = (row, col) => JSON.parse(e.doc.cell(0, row, col)).display
+        // The row that starts out with an amount, which counts twice there once it's typed above.
+        const first = (amount) => 1 + (amount - 1) * 223 % 250
+        const total = 125499 + amount
+        // The last running total, the edited row's rank and band, and the times so far of this amount and the next.
+        const got = [shown(1000, 1), shown(1, 3), shown(1, 5), shown(first(amount), 4), shown(first(amount + 1), 4)].join()
+        const want = [total, 4 * (250 - amount) + 1, Math.floor(amount / 5) + 1, 2, 1].join()
+        const share = Number(shown(1, 2)) * total / amount
+        if (got !== want || Math.abs(share - 1) > 1e-4) throw Error(`Stale totals: ${got}, not ${want}, or share: ${shown(1, 2)}`)
+      }
+      for (let amount = 2; amount <= 6; amount++) {
+        const t = performance.now()
+        e.run({ cmd: 'input', sheet: 0, row: 1, col: 0, text: String(amount) })
+        times.push(performance.now() - t)
+        check(amount)
+      }
+      const t = performance.now()
+      e.run({ cmd: 'undo' })
+      const undoMs = performance.now() - t
+      check(5)
+      return { editMedianMs: times.sort((a, b) => a - b)[2], undoMs }
+    }))
+    const mainThread = summarizeMainThread({ open: openMT, edits: edits.mainThread })
+    console.log(JSON.stringify({ type, file, firstPaintMs, ...edits.result, mainThread, errors: logs, failures }, null, 2))
   } else if (type === 'formula-xlsx') {
     const file = target ?? `${root}generated/formula-workbook.xlsx`
     if (warm) await page.waitForTimeout(3000)
