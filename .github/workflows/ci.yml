@@ -415,7 +415,7 @@ jobs:
           # One cache for all three, saved by the job that needs nearly every dependency, since the
           # repository's caches are already at GitHub's size limit.
           shared-key: engine-test-opt1-mold
-          save-if: ${{ matrix.name == 'others' }}
+          save-if: ${{ matrix.name == 'others' && github.ref == 'refs/heads/main' }}
       - run: cargo nextest run ${{ matrix.packages }} --all-features --no-fail-fast
       # Include ignored doctests here while all workspace crates are already compiled.
       - run: cargo test ${{ matrix.packages }} --all-features --doc -- --include-ignored
