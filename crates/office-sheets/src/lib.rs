@@ -1827,59 +1827,17 @@ impl Workbook<'_> {
             return None;
         }
         let start = (csi, cr0, cc0, cc1);
-        if !self.eq_agg_caches.contains_key(&start) {
-            if !self.room_for(1) || (cr1 - cr0 > 4096 && !repeated_range(&mut self.eq_agg_seen, start)) {
-                return None;
-            }
-            self.lookup_entries += 1;
-            self.eq_agg_caches.insert(start, CritIndex { next_row: cr0, ..CritIndex::default() });
-        }
-        let next_row = self.eq_agg_caches[&start].next_row;
-        if next_row <= cr1 {
-            let rows = &self.sheets[csi].rows;
-            let (mut values, mut deps) = (Vec::new(), Vec::new());
-            for row in rows[rows.partition_point(|row| row.index < next_row)..].iter().take_while(|row| row.index <= cr1) {
-                let cells = &row.cells[row.cells.partition_point(|c| c.col < cc0)..];
-                let cells = &cells[..cells.partition_point(|c| c.col <= cc1)];
-                values.clear();
-                deps.clear();
-                for cell in cells {
-                    let key = (csi, row.index, cell.col);
-                    if self.working.contains(&key) {
-                        return None;
-                    }
-                    if self.is_active_formula(&key) {
-                        if !allow_formula_reads {
-                            return None;
-                        }
-                        deps.push(key);
-                    }
-                }
-                let ((), kept) = self.noting_kept(|book| {
-                    values.extend(cells.iter().map(|cell| book.read_cell((csi, row.index, cell.col), cell)));
-                });
-                // A value and its key, and the formulas.
-                let entries = 2 * cells.len() + deps.len();
-                if self.deep.is_some() || !self.room_for(entries) {
+        if self.eq_agg_caches.get(&start).is_none_or(|index| index.next_row <= cr1) {
+            if !self.eq_agg_caches.contains_key(&start) {
+                if !self.room_for(1) || (cr1 - cr0 > 4096 && !repeated_range(&mut self.eq_agg_seen, start)) {
                     return None;
                 }
-                let index = self.eq_agg_caches.get_mut(&start)?;
-                // Working out the row's formulas indexes the rows above it, and this one only in a loop.
-                if index.next_row > row.index {
-                    continue;
-                }
-                for (cell, value) in cells.iter().zip(&values) {
-                    index.push(row.index - cr0, cell.col - cc0, value);
-                }
-                index.deps.extend_from_slice(&deps);
-                if kept && index.kept_from.is_none() {
-                    index.kept_from = Some(row.index);
-                }
-                index.next_row = row.index + 1;
-                self.lookup_entries += entries;
+                self.lookup_entries += 1;
             }
-            let index = self.eq_agg_caches.get_mut(&start)?;
-            index.next_row = index.next_row.max(cr1 + 1);
+            let mut index = self.eq_agg_caches.remove(&start).unwrap_or_else(|| CritIndex { next_row: cr0, ..CritIndex::default() });
+            let covered = self.index_rows(&mut index, start, cr1, allow_formula_reads);
+            self.eq_agg_caches.insert(start, index);
+            covered?;
         }
         let index = &self.eq_agg_caches[&start];
         let kept = index.kept_from.is_some_and(|row| row <= cr1);
@@ -1894,6 +1852,58 @@ impl Workbook<'_> {
             self.keep_reader();
         }
         Some(&self.eq_agg_caches[&start])
+    }
+
+    /// Adds the rows up to `last_row` to `index`, or stops at one that can't be indexed now.
+    fn index_rows(&mut self, index: &mut CritIndex, start: CritStart, last_row: u32, allow_formula_reads: bool) -> Option<()> {
+        let (si, r0, c0, c1) = start;
+        let rows = &self.sheets[si].rows;
+        let mut deps = Vec::new();
+        for row in rows[rows.partition_point(|row| row.index < index.next_row)..].iter().take_while(|row| row.index <= last_row) {
+            let cells = &row.cells[row.cells.partition_point(|c| c.col < c0)..];
+            let cells = &cells[..cells.partition_point(|c| c.col <= c1)];
+            deps.clear();
+            for cell in cells {
+                let key = (si, row.index, cell.col);
+                if self.working.contains(&key) || (!allow_formula_reads && self.is_active_formula(&key)) {
+                    return None;
+                }
+                if self.is_active_formula(&key) {
+                    deps.push(key);
+                }
+            }
+            // A value and its key, and the formulas.
+            let entries = 2 * cells.len() + deps.len();
+            let mut kept = false;
+            if !deps.is_empty() {
+                // Working out the row's formulas can use the index of the rows above, so it goes back meanwhile.
+                self.eq_agg_caches.insert(start, std::mem::take(index));
+                ((), kept) = self.noting_kept(|book| deps.iter().for_each(|&(s, r, c)| drop(book.value(s, r, c))));
+                *index = self.eq_agg_caches.remove(&start)?;
+            }
+            if self.deep.is_some() || !self.room_for(entries) {
+                return None;
+            }
+            // Only a circular reference has the row indexed already.
+            if index.next_row > row.index {
+                continue;
+            }
+            for cell in cells {
+                let ((), keeps) = self.noting_kept(|book| {
+                    let value = book.read_cell((si, row.index, cell.col), cell);
+                    index.push(row.index - r0, cell.col - c0, &value);
+                });
+                kept |= keeps;
+            }
+            index.deps.extend_from_slice(&deps);
+            if kept && index.kept_from.is_none() {
+                index.kept_from = Some(row.index);
+            }
+            index.next_row = row.index + 1;
+            self.lookup_entries += entries;
+        }
+        index.next_row = index.next_row.max(last_row + 1);
+        Some(())
     }
 }
 
