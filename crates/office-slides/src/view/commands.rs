@@ -119,6 +119,9 @@ struct FrameClipboard {
 struct ClipboardCharts {
     scope: [u8; 16],
     parts: Vec<String>,
+    /// The parts and what they need (a chart's workbook), for pasting in another deck.
+    #[serde(default)]
+    carried: Vec<u8>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -937,7 +940,8 @@ impl SlidesView {
                 let mut token = [0; 16];
                 getrandom::fill(&mut token).ok().map(|()| token)
             }))?;
-            Some(Some(ClipboardCharts { scope, parts }))
+            let carried = super::design::carry_parts(self.doc.package.as_ref()?, &parts)?;
+            Some(Some(ClipboardCharts { scope, parts, carried }))
         })();
         let Some(charts) = charts else { return "[]".into() };
         if frames.is_empty() {
@@ -1001,14 +1005,20 @@ impl SlidesView {
         if frames.is_empty() || self.slides().get(active).is_none() {
             return false;
         }
+        let mut brought = None;
         let mut parts = match charts {
             Some(charts) if self.chart_clipboard_scope.get() == Some(&Some(charts.scope)) => charts.parts.into_iter(),
-            Some(_) => return false,
+            Some(charts) => {
+                let Some((step, parts)) = self.bring_parts(&charts.parts, &charts.carried) else { return false };
+                brought = Some(step);
+                parts.into_iter()
+            }
             None => Vec::new().into_iter(),
         };
+        let package = brought.as_ref().map_or(self.doc.package.as_ref(), |(_, after)| after.package());
         if visit_clipboard_charts(&mut frames, &mut |xml, chart_part| {
             let target = parts.next()?;
-            let pkg = self.doc.package.as_ref()?;
+            let pkg = package?;
             if names_parts(xml) || !pkg.has(&target) || pkg.content_type(&target) != Some(chart_type(xml)?) {
                 return None;
             }
@@ -1056,6 +1066,11 @@ impl SlidesView {
                 }
             }
         }
+        self.begin_group();
+        if let Some((before, after)) = brought {
+            self.put_design(&after);
+            self.record(vec![SStep::Design { before: Box::new(before), after: Box::new(after) }], self.sel.clone(), None);
+        }
         let mut new_ids = Vec::new();
         let seed = self.frame_seed();
         self.change_slide(active, None, |s| {
@@ -1067,6 +1082,7 @@ impl SlidesView {
                 s.frames.push(f);
             }
         });
+        self.end_group();
         self.sel.frames = new_ids;
         self.sel.editing = None;
         true

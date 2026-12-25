@@ -209,8 +209,22 @@ fn pasted_chart_remaps_slide_relationship_and_frame_ids() {
     let mut independent = SlidesView::open(&input.to_bytes().unwrap()).unwrap();
     independent.select_frames(vec![20]);
     assert_ne!(independent.copy_frames(), "[]");
-    assert!(!independent.paste_frames(&clipboard));
-    assert!(!independent.is_dirty());
+    assert!(independent.paste_frames(&clipboard));
+    let pasted = independent.selection().frames[0];
+    let first = |v: &mut SlidesView| format!("{:?}", v.paint(&mut FixedMeasurer::default(), 0).items);
+    let shown = first(&mut independent);
+    let saved = Package::read(&independent.save().unwrap()).unwrap();
+    let charts: Vec<&str> = saved.part_names().filter(|p| p.ends_with("charts/chart1.xml")).collect();
+    let books: Vec<&str> = saved.part_names().filter(|p| p.ends_with(CHART_BOOK.rsplit('/').next().unwrap())).collect();
+    assert_eq!((charts.len(), books.len()), (2, 2), "the chart brings its workbook");
+    assert!(charts.iter().all(|p| saved.part(p).unwrap() == input.part(CHART_PART).unwrap()));
+    assert!(books.iter().all(|p| saved.part(p).unwrap() == input.part(CHART_BOOK).unwrap()));
+    let mut reopened = SlidesView::open(&independent.save().unwrap()).unwrap();
+    assert_eq!(first(&mut reopened), shown);
+    assert!(independent.undo());
+    assert!(!independent.slides()[0].frames.iter().any(|f| f.id == pasted));
+    assert!(!independent.save().unwrap().is_empty() && independent.redo());
+    assert_eq!(first(&mut independent), shown);
 
     view.set_active(1);
     assert!(!view.paste_frames(&legacy), "a bare chart rId is not a portable clipboard reference");

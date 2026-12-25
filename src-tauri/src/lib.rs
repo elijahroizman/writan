@@ -438,6 +438,7 @@ pub fn run() {
             update::relaunch_in_place,
             update::linux_package,
             update::package_upgrade,
+            menu::set_menu_shortcuts,
             open_dialog::pick_paths,
             spelling::spell_check,
             spelling::spell_suggest,

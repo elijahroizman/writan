@@ -867,6 +867,9 @@ pub fn set_transition(slide: &mut Slide, t: Option<&Transition>) {
             }
             el.push(effect);
         }
+        if let Some(sound) = old.as_ref().and_then(|o| o.child(ns::P, "sndAc")) {
+            el.push(sound.clone());
+        }
         let modern_effect = el.elements().any(|e| !e.in_ns(ns::P));
         let content = if t.duration_ms.is_some() || modern_effect {
             let mut fallback = if modern_effect {

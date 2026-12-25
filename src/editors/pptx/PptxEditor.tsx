@@ -523,7 +523,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         { label: 'Copy', icon: <Copy size={14} />, shortcut: 'Mod+C', onSelect: copy },
       )
     }
-    if (copied.current) items.push({ label: 'Paste', icon: <ClipboardPaste size={14} />, shortcut: 'Mod+V', onSelect: () => engine.run({ cmd: 'pasteFrames', json: copied.current! }) })
+    if (copied.current) items.push({ label: 'Paste', icon: <ClipboardPaste size={14} />, shortcut: 'Mod+V', onSelect: () => void engine.pasteFrames(copied.current!) })
     if (!ids.length) {
       if (items.length) setMenu({ x, y, items })
       return

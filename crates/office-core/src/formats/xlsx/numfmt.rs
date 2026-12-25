@@ -254,7 +254,9 @@ pub fn general(n: f64) -> String {
         return "0".into();
     }
     let abs = n.abs();
-    if (1e-9..1e11).contains(&abs) {
+    // Nine decimals fit; a small number that needs more is written with an exponent instead.
+    let fits = abs >= 1e-4 || format!("{abs:.12}").trim_end_matches('0').len() <= 11;
+    if (1e-9..1e11).contains(&abs) && fits {
         let digits_before = (abs.log10().floor() as i32 + 1).max(1);
         let decimals = (10 - digits_before).clamp(0, 10) as usize;
         let s = format!("{:.*}", decimals, n);
@@ -1052,6 +1054,16 @@ mod tests {
 
     #[test]
     fn general() {
+        for (n, shown) in [
+            (1.5e-9, "1.5E-09"),
+            (-1.5e-9, "-1.5E-09"),
+            (1e-9, "0.000000001"),
+            (0.000012, "0.000012"),
+            (0.0000123456, "1.23456E-05"),
+            (0.000123456789, "0.000123457"),
+        ] {
+            assert_eq!(super::general(n), shown);
+        }
         assert_eq!(f(0.1 + 0.2, "General"), "0.3");
         assert_eq!(f(1234567.0, "General"), "1234567");
         assert_eq!(f(1.0 / 3.0, "General"), "0.333333333");
