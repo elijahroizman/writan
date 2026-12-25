@@ -3,6 +3,10 @@ name: CI
 # Checks changed components on pull requests, and everything on main or manual runs. The
 # performance check runs only on pull requests that aren't drafts: `perf-gate` decides, and
 # ready.yml asks it again when a draft is marked ready.
+#
+# Every job has a time limit, or one that hangs holds a runner for GitHub's six hours. Only main
+# saves the Rust caches: a pull request's copy helps nothing but its own next push, and pushes the
+# caches every branch reads out of GitHub's 10 GB.
 on:
   pull_request:
   push:
@@ -25,6 +29,7 @@ env:
 jobs:
   changes:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     outputs:
       engine: ${{ steps.filter.outputs.engine }}
       engine-tests: ${{ steps.engine-tests.outputs.jobs }}
@@ -237,6 +242,7 @@ jobs:
               src/lib/pdf/wasm
               src/math/wasm
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     outputs:
       rust-cachekey: ${{ steps.toolchain.outputs.cachekey }}
     steps:
@@ -274,6 +280,7 @@ jobs:
         with:
           workspaces: crates
           key: ${{ matrix.part }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         if: steps.engine.outputs.cache-hit != 'true'
         with:
@@ -301,6 +308,7 @@ jobs:
     needs: [changes, engine-wasm-parts]
     if: ${{ !cancelled() && needs.engine-wasm-parts.result != 'skipped' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     outputs:
       rust-cachekey: ${{ needs.engine-wasm-parts.outputs.rust-cachekey }}
     steps:
@@ -333,6 +341,7 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.engine == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
     defaults:
@@ -350,6 +359,7 @@ jobs:
         with:
           workspaces: crates
           key: engine-lint-debug0
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       # The core works on bytes only, so the browser version can use it too.
@@ -369,6 +379,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.engine-tests) }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
@@ -403,6 +414,7 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.collab-wasm == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
@@ -417,6 +429,7 @@ jobs:
         with:
           workspaces: crates/collab-wasm
           key: collab-wasm-debug0
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: node scripts/check-collab-wasm.mjs
 
   engine-samples:
@@ -424,6 +437,7 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.engine == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
@@ -440,6 +454,7 @@ jobs:
         with:
           workspaces: crates
           key: engine-samples-debug0-mold
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: LibreOffice packages
         # A real install with the downloads cached, using the fast dpkg path when the runner image
         # and package list match.
@@ -503,6 +518,7 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.app == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
@@ -529,6 +545,7 @@ jobs:
         with:
           workspaces: src-tauri
           key: app-lint-debug0-mold
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
       # The relay includes the app's files, whose tests need the rest of the app.
       - run: cargo clippy --workspace --exclude collab-relay --all-targets -- -D warnings
@@ -539,6 +556,7 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.app == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
@@ -616,6 +634,7 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.app == 'true'
     runs-on: macos-latest
+    timeout-minutes: 25
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
     defaults:
@@ -632,6 +651,7 @@ jobs:
         with:
           workspaces: src-tauri
           key: app-macos-lint-debug0
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --all-targets -- -D warnings
 
   app-macos-test:
@@ -639,6 +659,7 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.app == 'true'
     runs-on: macos-latest
+    timeout-minutes: 25
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
     defaults:
@@ -653,6 +674,7 @@ jobs:
         with:
           workspaces: src-tauri
           key: app-macos-test-debug0
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # And HEIC photos through ImageIO (src/heic).
       - run: cargo test --lib -- collab heic
       # Vision reads the scans in tests/fixtures/ocr, and prints how well and how fast.
@@ -663,6 +685,7 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.app == 'true'
     runs-on: windows-latest
+    timeout-minutes: 25
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
     defaults:
@@ -693,6 +716,7 @@ jobs:
         with:
           workspaces: src-tauri
           key: app-win-lint-debug0
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --all-targets -- -D warnings
 
   app-windows-test:
@@ -700,6 +724,7 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.app == 'true'
     runs-on: windows-latest
+    timeout-minutes: 25
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
     defaults:
@@ -721,6 +746,7 @@ jobs:
         with:
           workspaces: src-tauri
           key: app-win-test-debug0
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Sockets behave differently here: on Windows a cloned socket's timeouts don't reach the
       # original, which once kept shared documents from connecting at all. And HEIC photos
       # through WIC (src/heic), when the runner has the HEIF and HEVC extensions.
@@ -733,6 +759,7 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.windows-hooks == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -757,6 +784,7 @@ jobs:
       matrix:
         shard: ${{ fromJSON((github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true') && '[1, 2, 3, 4, "sharing"]' || '["sharing"]') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -804,6 +832,7 @@ jobs:
         if: steps.engine-artifact.outcome != 'success' && steps.engine.outputs.cache-hit != 'true'
         with:
           workspaces: crates
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         if: steps.engine-artifact.outcome != 'success' && steps.engine.outputs.cache-hit != 'true'
         with:
@@ -938,6 +967,7 @@ jobs:
     needs: [changes, engine-wasm-parts]
     if: ${{ always() && needs.changes.result == 'success' && (needs.engine-wasm-parts.result == 'success' || needs.engine-wasm-parts.result == 'skipped') && (github.event_name != 'pull_request' || needs.changes.outputs.web == 'true') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -997,6 +1027,7 @@ jobs:
           workspaces: |
             crates
             crates/collab-wasm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         if: (steps.engine-artifact.outcome != 'success' && steps.engine.outputs.cache-hit != 'true') || steps.collab.outputs.cache-hit != 'true'
         with:
@@ -1051,6 +1082,7 @@ jobs:
     needs: changes
     if: github.event_name == 'pull_request' && needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       pull-requests: read
     outputs:
@@ -1076,6 +1108,7 @@ jobs:
     needs: [changes, engine-wasm-parts, perf-gate]
     if: ${{ !cancelled() && needs.perf-gate.outputs.draft == 'false' && needs.changes.result == 'success' && (needs.engine-wasm-parts.result == 'success' || needs.engine-wasm-parts.result == 'skipped') && needs.changes.outputs.frontend == 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       # main's build first, at the commit this pull request is measured against. Its node modules
       # and document engine come from the caches main's own runs saved.
@@ -1149,6 +1182,7 @@ jobs:
         if: steps.base-engine.outputs.cache-hit != 'true' && steps.base-artifact.outcome != 'success'
         with:
           workspaces: crates
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         if: steps.base-engine.outputs.cache-hit != 'true' && steps.base-artifact.outcome != 'success'
         with:
@@ -1240,6 +1274,7 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1304,6 +1339,7 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1357,6 +1393,7 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.workers == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1371,6 +1408,7 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.packaging == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1382,6 +1420,7 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.release == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1393,6 +1432,7 @@ jobs:
     needs: changes
     if: github.event_name != 'pull_request' || needs.changes.outputs.properties == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1413,6 +1453,7 @@ jobs:
   repo:
     name: Repo lint and drift checks
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1439,6 +1480,7 @@ jobs:
     needs: [changes, repo, engine-wasm-parts, engine-wasm, engine-lint, engine-test, engine-samples, collab-wasm, app-lint, app-test, app-ssh, app-macos-lint, app-macos-test, app-windows-lint, app-windows-test, windows-hooks, frontend, perf-gate, perf-builds, perf-compare, perf-compare-webkit, web, workers, packaging, release, properties]
     if: always()
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       actions: read
     steps:
