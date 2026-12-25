@@ -471,6 +471,7 @@ try {
   const measure = async (r) => {
     const done = r.pairs.length
     await attempt(r)
+    if (r.unchanged) return
     if (r.pairs.length === done && r.problems.length <= allowed && r.retries < 2) {
       r.retries++
       await attempt(r)
