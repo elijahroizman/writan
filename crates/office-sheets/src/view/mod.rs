@@ -842,6 +842,8 @@ impl SheetsView {
     }
 
     pub fn save(&mut self) -> office_core::Result<Vec<u8>> {
+        // Throwaway: changes the Excel engine, and nothing it does, to time CI on such a change.
+        std::hint::black_box(self.revision);
         let compiler = Compiler::new().with_layer(Sheets);
         if self.kind == Kind::Csv {
             crate::write_csv(&self.doc)
