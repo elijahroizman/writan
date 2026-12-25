@@ -864,7 +864,7 @@ fn stretches(l: &office_engine::para::Line) -> Vec<(f64, f64)> {
     starts.zip(ends).map(|(a, b)| across(&l.frags[a..b])).filter(|x| x.0 < x.1).collect()
 }
 
-/// Runs a check on many seeds, a few at a time. `SEEDS=20000 cargo test random_documents` does more,
+/// Runs a check on many seeds, as many at once as there are cores. `SEEDS=20000 cargo test random_documents` does more,
 /// `SEEDS=5000-9000` some, and `ONLY=12t` one.
 pub(super) fn on_seeds(mut seeds: Vec<(u64, bool)>, check: impl Fn(u64, bool) + Sync) {
     if let Ok(o) = std::env::var("ONLY") {
@@ -874,21 +874,7 @@ pub(super) fn on_seeds(mut seeds: Vec<(u64, bool)>, check: impl Fn(u64, bool) + 
         let (from, to) = n.split_once('-').unwrap_or(("301", &n));
         seeds.extend((from.parse().unwrap()..=to.parse().unwrap()).flat_map(|s: u64| [(s, false), (s, true)]));
     }
-    // (All of them, to say which fail.)
-    let (next, check, failed) = (std::sync::atomic::AtomicUsize::new(0), &check, std::sync::Mutex::new(Vec::new()));
-    std::thread::scope(|s| {
-        for _ in 0..4 {
-            s.spawn(|| {
-                while let Some(&(seed, more)) = seeds.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(seed, more))).is_err() {
-                        failed.lock().unwrap().push((seed, more));
-                    }
-                }
-            });
-        }
-    });
-    let failed = failed.into_inner().unwrap();
-    assert!(failed.is_empty(), "{} seeds fail: {:?}", failed.len(), &failed[..failed.len().min(20)]);
+    office_engine::testing::each_case(seeds, |(seed, more)| check(seed, more));
 }
 
 /// Random numbers below the one asked for, the same ones for a seed each time.

@@ -3370,6 +3370,7 @@ impl Shared for SheetsView {
 
 #[cfg(test)]
 mod tests {
+    use office_engine::testing::each_case;
     use std::collections::HashMap;
 
     use office_core::model::{quote_sheet, Value};
@@ -3871,12 +3872,12 @@ mod tests {
     /// person's that read them, which have to come to what they did.
     #[test]
     fn random_sheet_changes_keep_the_persons_formulas() {
-        let mut seed = 3u32;
-        let mut random = |n: u32| {
-            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
-            (seed >> 16) % n
-        };
-        for round in 0..rounds() {
+        each_case(0..rounds(), |round| {
+            let mut seed = (round + 1).wrapping_mul(0x9e37_79b9);
+            let mut random = |n: u32| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                (seed >> 16) % n
+            };
             let mut room = with_agent(&[&["1"], &["2"]]);
             room.views[0].add_sheet();
             room.sync();
@@ -3934,7 +3935,7 @@ mod tests {
                     (false, _) => assert_eq!(room.agree(), undone, "round {round}"),
                 }
             }
-        }
+        });
     }
 
     /// Five items down column A, on two copies.
@@ -4250,7 +4251,7 @@ mod tests {
     /// deletes, also among those put in since, and what follows in one change goes where it was made.
     #[test]
     fn random_undo_of_deleted_rows_keeps_their_order() {
-        for round in 0..rounds() * 2 {
+        each_case(0..rounds() * 2, |round| {
             let mut seed = (u64::from(round) + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
             let mut next = |n: u32| {
                 seed ^= seed << 13;
@@ -4308,7 +4309,7 @@ mod tests {
             if rows {
                 assert_eq!(misplaced(&room.views[0]), Vec::<String>::new(), "round {round}: {said}");
             }
-        }
+        });
     }
 
     /// A crash log follows rows and columns past an undo, with empty rows in the file, and when some of what
@@ -4899,7 +4900,7 @@ mod tests {
     #[test]
     fn random_cuts_and_changes_agree() {
         let bytes = with_rules_and_links();
-        for round in 0..rounds() {
+        each_case(0..rounds(), |round| {
             let mut seed = (u64::from(round) + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
             let mut next = |n: u32| {
                 seed ^= seed << 13;
@@ -4970,7 +4971,7 @@ mod tests {
             while room.views[1].undo() {}
             room.sync();
             assert_eq!(check(&room, "undone"), 4, "round {round}: {said}");
-        }
+        });
     }
 
     /// What follows cut cells is the same on every copy as alone, rules cut in two and links on several cells too.
@@ -5406,7 +5407,7 @@ mod tests {
     #[test]
     fn random_undo_leaves_what_others_typed() {
         let first = std::env::var("FIRST").ok().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
-        for round in first..first + u64::from(rounds()) {
+        each_case(first..first + u64::from(rounds()), |round| {
             let mut seed = (round + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
             let mut next = |n: u32| {
                 seed ^= seed << 13;
@@ -5525,7 +5526,7 @@ mod tests {
             for w in &before {
                 assert!(after.contains(w), "round {round}, redone: {w} {before:?} {after:?}");
             }
-        }
+        });
     }
 
     /// Whether to sync now: often, but not each time, and the same each run.
@@ -5909,7 +5910,7 @@ mod tests {
     #[test]
     fn random_edits_on_slow_connections_converge() {
         let first = std::env::var("FIRST").ok().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
-        for round in first..first + u64::from(rounds()) {
+        each_case(first..first + u64::from(rounds()), |round| {
             let mut seed = (round + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
             let mut next = |n: u32| {
                 seed ^= seed << 13;
@@ -5995,7 +5996,7 @@ mod tests {
                 assert_eq!(misplaced(v), Vec::<String>::new(), "round {round}");
                 assert_eq!(crate::names(&v.doc), crate::names(&room.views[0].doc), "round {round}");
             }
-        }
+        });
     }
 
     #[test]
