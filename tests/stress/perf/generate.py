@@ -2495,7 +2495,7 @@ def tiff_bytes(width, height, raw, samples, depth, deflate):
 
 # Letter page at 300 dpi. Vary the ink and spacing on each line. The packed
 # version has two padding bits at the end of every row.
-def scan_tiff(depth):
+def scan_pixels(depth):
     width, height = 2550, 3300
     paper = bytearray(b"\xff" * width * height)
     for y in range(160, height - 160, 54):
@@ -2515,12 +2515,32 @@ def scan_tiff(depth):
             row = paper[start:start + width].translate(bits)
             packed.extend((int(row, 2) << (stride * 8 - width)).to_bytes(stride, "big"))
         paper = packed
-    return tiff_bytes(width, height, paper, 1, depth, True)
+    return width, height, paper
+
+
+def build_scanned_pdf(width, height, paper, num_pages=20):
+    # A scanned report without any text: each page is a 300 dpi picture of its own.
+    draw = b"q 612 0 0 792 0 0 cm /Im Do Q"
+    objs = [None, None, f"<< /Length {len(draw)} >>\nstream\n".encode() + draw + b"\nendstream"]
+    pages = []
+    for i in range(num_pages):
+        z = zlib.compress(bytes([i]) * 64 + bytes(paper[64:]), 6)
+        pages.append(len(objs) + 1)
+        objs.append((f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 3 0 R "
+                     f"/Resources << /XObject << /Im {len(objs) + 2} 0 R >> >> >>").encode())
+        objs.append((f"<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray "
+                     f"/BitsPerComponent 1 /Filter /FlateDecode /Length {len(z)} >>\nstream\n").encode()
+                    + z + b"\nendstream")
+    return pdf_pages(objs, pages)
 
 
 for name, depth in [("bilevel", 1), ("gray", 8)]:
+    scan = scan_pixels(depth)
     with open(os.path.join(out, name + ".tif"), "wb") as f:
-        f.write(scan_tiff(depth))
+        f.write(tiff_bytes(*scan, 1, depth, True))
+    if depth == 1:
+        with open(os.path.join(out, "scanned-report.pdf"), "wb") as f:
+            f.write(build_scanned_pdf(*scan))
 with open(os.path.join(out, "rgb.tif"), "wb") as f:
     f.write(make_tiff(2048, 1536, 5, deflate=False))
 

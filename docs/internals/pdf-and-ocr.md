@@ -126,6 +126,16 @@ Scanned pages and pictures are read with the system's own text recognition on ma
 - **Languages.** The languages chosen in Settings (the system's languages until someone changes them) are sent as BCP 47 tags, the system's preferred ones first. macOS and Windows have their languages already, so nothing downloads. `ocr_languages` lists the ones Writan reads with the system, and Settings offers only those: on macOS every language in the catalog but Hebrew, which Vision doesn't read, and on Windows the ones whose text recognition is installed. Arabic is left out of both (`NOT_OFFERED`): Vision reads it only at its accurate level, which was slower than Tesseract. Linux and the web download Tesseract packs (`src/lib/ocr/packs.ts`, `src-tauri/src/ocr.rs`) and ship English.
 - **Measuring.** `tests/fixtures/ocr` has ten scans: clean, faint, low resolution, turned, skewed, a full letter page, Hebrew, Arabic and mixed. `node scripts/compare-ocr.mjs` reads them with Tesseract in the built app (`--write` draws them again), and `cargo test --lib system_ocr::accuracy -- --nocapture` reads them with the system's engine on macOS and Windows, where CI runs it. Both print the character and word error rates and the time per page.
 
+## Searchable copies
+
+**Save searchable copy…** (`src/editors/pdf/searchable.ts`) writes the words `recognizePages` found into a copy of the PDF as invisible text. It uses the words `DocStore` still has and reads the other scans itself, so the background reading stops meanwhile (`copyJob` in `PdfEditor.tsx`). Pages can be turned, moved or deleted while it reads: it then reads what changed, and starts writing only when its words fit the pages as they are.
+
+- **Writing.** `inject_ocr_text_layer` (`crates/office-pdf/src/ocr_layer.rs`) adds the text after the end of the file, so every byte before it stays. When it can't read the file, it gets the one PDFium writes instead. Each word lies on its own baseline (`baselines` in `PageOcrText`), so it fits a crooked scan. Words over a page's own text are left out.
+- **Encrypted PDFs.** lopdf opens them with the password the person gave and encrypts what's added with the file's key. That takes 0.48: 0.43 wrote it unencrypted, and got the key wrong for an owner password.
+- **Signed PDFs.** The file is written anew without its signatures, after asking. One that's also encrypted is refused, since that would lose the encryption.
+
+`tests/stress/ui/offline-ocr.mjs` checks these in the app, and the `pdf-searchable` benchmark times a 20-page scan.
+
 ## Selecting text in PDFs
 
 The viewer selects, copies, highlights and searches from one model of each page's text, `src/editors/pdf/text/model.ts`, built from the glyph positions PDFium gives (`glyphs` in the worker) and any words recognized on a scan. The browser's own selection isn't used, and the pages hold no positioned text.

@@ -18,8 +18,8 @@ export type PdfWorkerRequest =
   | { id: number; kind: 'textOutlines'; requests: string; fontPack: Uint8Array }
   | { id: number; kind: 'textBox'; boxJson: string; fontPack: Uint8Array }
   | { id: number; kind: 'glyphFont'; inputJson: string; fontPack: Uint8Array }
-  | { id: number; kind: 'inspectPdf'; pdfBytes: Uint8Array }
-  | { id: number; kind: 'injectOcrTextLayer'; pdfBytes: Uint8Array; layersJson: string; fontPack: Uint8Array; allowSigned?: boolean }
+  | { id: number; kind: 'inspectPdf'; pdfBytes: Uint8Array; password: string }
+  | { id: number; kind: 'injectOcrTextLayer'; pdfBytes: Uint8Array; layersJson: string; fontPack: Uint8Array; allowSigned: boolean; password: string }
 
 export type PdfWorkerResponse =
   | { id: number; kind: 'bytes'; bytes: Uint8Array }
@@ -79,13 +79,13 @@ self.onmessage = async (event: MessageEvent<PdfWorkerRequest>) => {
         return
       }
       case 'inspectPdf': {
-        const json = inspectPdf(msg.pdfBytes)
+        const json = inspectPdf(msg.pdfBytes, msg.password)
         const reply: PdfWorkerResponse = { id: msg.id, kind: 'json', json }
         self.postMessage(reply)
         return
       }
       case 'injectOcrTextLayer': {
-        const bytes = injectOcrTextLayer(msg.pdfBytes, msg.layersJson, msg.fontPack, msg.allowSigned ?? false)
+        const bytes = injectOcrTextLayer(msg.pdfBytes, msg.layersJson, msg.fontPack, msg.allowSigned, msg.password)
         const reply: PdfWorkerResponse = { id: msg.id, kind: 'bytes', bytes }
         self.postMessage(reply, [bytes.buffer])
         return

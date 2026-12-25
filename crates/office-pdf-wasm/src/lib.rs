@@ -72,9 +72,9 @@ pub fn text_outlines(requests: &str, font_pack: &js_sys::Uint8Array) -> Result<S
 }
 
 #[wasm_bindgen(js_name = inspectPdf)]
-pub fn inspect_pdf_wasm(pdf_bytes: &js_sys::Uint8Array) -> Result<String, JsError> {
+pub fn inspect_pdf_wasm(pdf_bytes: &js_sys::Uint8Array, password: &str) -> Result<String, JsError> {
     let pdf_buf = pdf_bytes.to_vec();
-    let info = office_pdf::inspect_pdf(&pdf_buf).map_err(|e| JsError::new(&e))?;
+    let info = office_pdf::inspect_pdf(&pdf_buf, password).map_err(|e| JsError::new(&e))?;
     Ok(serde_json::to_string(&info)?)
 }
 
@@ -83,14 +83,15 @@ pub fn inject_ocr_text_layer_wasm(
     pdf_bytes: &js_sys::Uint8Array,
     layers_json: &str,
     font_pack: &js_sys::Uint8Array,
-    allow_signed: Option<bool>,
+    allow_signed: bool,
+    password: &str,
 ) -> Result<js_sys::Uint8Array, JsError> {
     let layers: Vec<OcrPageLayer> = serde_json::from_str(layers_json)?;
     let out = {
         let pdf_buf = pdf_bytes.to_vec();
         let font_buf = font_pack.to_vec();
         let fonts = unpack_blob_slices(&font_buf).map_err(|e| JsError::new(&e))?;
-        office_pdf::inject_ocr_text_layer(&pdf_buf, &layers, &fonts, allow_signed.unwrap_or(false)).map_err(|e| JsError::new(&e))?
+        office_pdf::inject_ocr_text_layer(&pdf_buf, &layers, &fonts, allow_signed, password).map_err(|e| JsError::new(&e))?
     };
     Ok(byte_array(&out))
 }
