@@ -116,43 +116,35 @@ async function measureOcr({ page, assets, requests }) {
   await assets.close()
   const start = requests.length
   const results = await page.evaluate(async langs => {
-    const { exporter, packs, pdfClient, pdfOcr, toDocx } = window.ocrApi
-    const client = pdfClient.pdfEngineClient
-    const originalInject = client.injectOcrTextLayer
-    let injectionMs
-    client.injectOcrTextLayer = async (...args) => {
+    const { exporter, ocrClient, packs, pdfClient, pdfFonts, pdfScans, toDocx } = window.ocrApi
+    const client = new ocrClient.OcrClient()
+    const rows = []
+    for (const lang of langs) {
+      const scan = window.ocrScans[lang]
+      const pdfBytes = await exporter.exportImageToPdf(scan.jpeg, 'fixture.jpg')
       const start = performance.now()
-      const result = await originalInject.apply(client, args)
-      injectionMs = performance.now() - start
-      return result
+      const [{ bytes }] = await packs.ensurePacks([lang])
+      const cacheReadMs = performance.now() - start
+      window.ocrWorkerMessages.length = 0
+      const page = await client.recognize(scan, { langs: [lang] })
+      const events = new Map(window.ocrWorkerMessages.map(event => [event.kind, event.at]))
+      const injectStart = performance.now()
+      const size = { width: Math.max(72, scan.width * 0.75), height: Math.max(72, scan.height * 0.75) }
+      const layers = [pdfScans.textLayer(pdfScans.pageText(page, size), 0, size)]
+      const output = await pdfClient.pdfEngineClient.injectOcrTextLayer(pdfBytes, JSON.stringify(layers), await pdfFonts.loadFontsForOcrLayers(layers))
+      const injectionMs = performance.now() - injectStart
+      const docxStart = performance.now()
+      const docx = await toDocx.ocrResultsToDocx([page], lang + ' OCR benchmark')
+      const docxMs = performance.now() - docxStart
+      rows.push({
+        lang, packBytes: bytes.length, cacheReadMs, workerInitMs: events.get('ready') - events.get('initialize'),
+        recognitionMs: page.elapsedMs, injectionMs, docxMs, docxBytes: docx.length,
+        chars: [...page.text].length, inputPdfBytes: pdfBytes.length, searchablePdfBytes: output.length,
+        lossless: pdfBytes.every((byte, index) => byte === output[index]),
+      })
     }
-    try {
-      const rows = []
-      for (const lang of langs) {
-        const scan = window.ocrScans[lang]
-        const pdfBytes = await exporter.exportImageToPdf(scan.jpeg, 'fixture.jpg')
-        const start = performance.now()
-        const [{ bytes }] = await packs.ensurePacks([lang])
-        const cacheReadMs = performance.now() - start
-        injectionMs = undefined
-        window.ocrWorkerMessages.length = 0
-        const ocr = await pdfOcr.ocrPdfDocument({ pdfBytes, langs: [lang] })
-        const output = ocr.searchablePdfBytes
-        const events = new Map(window.ocrWorkerMessages.map(event => [event.kind, event.at]))
-        const docxStart = performance.now()
-        const docx = await toDocx.ocrResultsToDocx(ocr.pages, lang + ' OCR benchmark')
-        const docxMs = performance.now() - docxStart
-        rows.push({
-          lang, packBytes: bytes.length, cacheReadMs, workerInitMs: events.get('ready') - events.get('initialize'),
-          recognitionMs: ocr.pages[0].elapsedMs, injectionMs, docxMs, docxBytes: docx.length,
-          chars: [...ocr.pages[0].text].length, inputPdfBytes: pdfBytes.length, searchablePdfBytes: output.length,
-          lossless: pdfBytes.every((byte, index) => byte === output[index]),
-        })
-      }
-      return rows
-    } finally {
-      client.injectOcrTextLayer = originalInject
-    }
+    client.dispose()
+    return rows
   }, Object.keys(scans))
   assert.deepEqual(requests.slice(start).filter(url => url.startsWith(assets.url)), [], 'OCR timings must come from cached packs')
   return results.map(({ lossless, ...result }) => {

@@ -2978,6 +2978,60 @@ try {
     }
     const mainThread = summarizeMainThread({ actions: actionsMT })
     console.log(JSON.stringify({ type, file, pages, deleteMs: middle(deletes), undoMs: middle(undos), saveMs, outputBytes, ...extra, mainThread, errors: logs, failures }, null, 2))
+  } else if (type === 'pdf-searchable') {
+    // A normal scan, 20 pages of 450 words: wait until its text is read, with an instant stand-in for
+    // the recognizer, then save a searchable copy. That uses the words already read.
+    const file = target ?? `${root}generated/scanned-report.pdf`
+    await page.evaluate(() => {
+      window.pagesRead = 0
+      window.__ocrFakeEngine = (input) => {
+        window.pagesRead++
+        const unit = input.width / 612
+        const box = (x, y, w, h) => ({ x: x * unit, y: y * unit, w: w * unit, h: h * unit })
+        const lines = Array.from({ length: 45 }, (_, l) => {
+          const y = 60 + l * 15
+          const words = Array.from({ length: 10 }, (_, w) => {
+            const text = ['report', 'total', 'Quarterly', 'sales', 'café', `item${l}`, 'the', 'of', 'figures', `${l * w}`][w]
+            const bbox = box(54 + w * 50, y, 44, 11)
+            const base = bbox.y + bbox.h * 0.8
+            return { text, bbox, baseline: base, baselineLine: { x0: bbox.x, y0: base, x1: bbox.x + bbox.w, y1: base + 1 }, orientedHeightPx: bbox.h, confidence: 95, rtl: false, fontSizePx: bbox.h }
+          })
+          return { text: words.map((w) => w.text).join(' '), bbox: box(54, y, 494, 11), confidence: 95, rtl: false, words }
+        })
+        const text = lines.map((l) => l.text).join('\n')
+        const bbox = box(54, 60, 494, 671)
+        return { pageIndex: 0, widthPx: input.width, heightPx: input.height, text, meanConfidence: 95, detectedRotation: 0, elapsedMs: 0, blocks: [{ bbox, confidence: 95, paragraphs: [{ text, bbox, confidence: 95, rtl: false, lines }] }] }
+      }
+    })
+    const opened = performance.now()
+    await open(page, file)
+    // Reading stops for a moment between the batches of pages found to be scans.
+    await page.waitForFunction(() => window.pagesRead === 20 && !/Reading scans/.test(document.body.innerText), null, { timeout: 60000, polling: 20 })
+    const readMs = performance.now() - opened
+    const button = page.getByRole('button', { name: 'Save searchable copy…' })
+    const result = { textCopy: null }
+    if (await button.count()) {
+      await resetProbe(page)
+      let copyPeakMb = 0
+      const sampler = setInterval(() => (copyPeakMb = Math.max(copyPeakMb, pageMemoryMb())), 50)
+      result.textCopy = true
+      Object.assign(result, await button.evaluate(async (el) => {
+        const path = '/tmp/perf-searchable.pdf'
+        window.__fake.savePath = path
+        const start = performance.now()
+        el.click()
+        while (!window.__fake.files.has(path)) {
+          if (performance.now() - start > 60000) throw Error('No copy was saved')
+          await new Promise((r) => setTimeout(r, 4))
+        }
+        if (window.pagesRead !== 20) throw Error('Pages were read twice')
+        return { copyMs: performance.now() - start, outputBytes: window.__fake.files.get(path).length }
+      }))
+      clearInterval(sampler)
+      result.copyPeakMb = copyPeakMb || null
+      result.mainThread = summarizeMainThread({ copy: await finishProbe(page) })
+    }
+    console.log(JSON.stringify({ type, file, readMs, ...result, errors: logs, failures }, null, 2))
   } else if (type === 'pdf-layers') {
     // A normal paper with layers: open it, duplicate a page and undo that a few times, keep one
     // copy, save, and flatten.

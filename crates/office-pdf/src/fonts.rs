@@ -228,6 +228,10 @@ struct Font<'a> {
     postscript_name: String,
     remapper: GlyphRemapper,
     unicode: Vec<BTreeMap<u16, String>>,
+    /// Letters it has no glyph for, each with a code of its own from FIRST_MISSING on. All show the
+    /// glyph `missing_glyph`, so that one font can stand for any number of them.
+    missing: BTreeMap<char, u16>,
+    missing_glyph: u16,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -441,7 +445,15 @@ impl<'a> Fonts<'a> {
                             .or_else(|| (mac_roman && name.name.is_ascii()).then(|| String::from_utf8_lossy(name.name).into_owned()))
                     })
                     .unwrap_or_else(|| blob.key.replace(':', "-"));
-                Some(Box::new(Font { bytes, face, postscript_name, remapper: GlyphRemapper::new(), unicode: vec![BTreeMap::new()] }))
+                Some(Box::new(Font {
+                    bytes,
+                    face,
+                    postscript_name,
+                    remapper: GlyphRemapper::new(),
+                    unicode: vec![BTreeMap::new()],
+                    missing: BTreeMap::new(),
+                    missing_glyph: 0,
+                }))
             });
             self.slots[idx] = match loaded {
                 Some(font) => FontSlot::Loaded(font),
@@ -850,16 +862,23 @@ impl<'a> Fonts<'a> {
             for (index, (info, pos)) in infos[start..end].iter().zip(&positions[start..end]).enumerate() {
                 let mut gid = info.glyph_id as u16;
                 let mut advance = pos.x_advance;
+                let mut own_code = None;
                 if gid == 0 {
                     if let Some(replacement) = font.face.glyph_index('\u{fffd}').or_else(|| font.face.glyph_index('?')) {
                         gid = replacement.0;
                         advance = i32::from(font.face.glyph_hor_advance(replacement).unwrap_or(0));
                     }
-                    actual = true;
                     *missing = true;
+                    // PDFium reads a character past U+FFFF only from /ActualText.
+                    let mut chars = original.chars();
+                    own_code = chars
+                        .next()
+                        .filter(|&ch| !actual && chars.next().is_none() && ch <= '\u{ffff}')
+                        .and_then(|ch| font.missing_code(ch, gid));
+                    actual |= own_code.is_none();
                 }
                 let nominal = f64::from(font.face.glyph_hor_advance(GlyphId(gid)).unwrap_or(0)) * unit;
-                let cid = font.remapper.remap(gid);
+                let cid = own_code.unwrap_or_else(|| font.remapper.remap(gid));
                 let mapping = if index == base { original } else { "\u{200b}" };
                 let encoding = font.map_unicode(cid, mapping);
                 let adv = f64::from(advance) * unit;
@@ -964,14 +983,30 @@ impl<'a> Fonts<'a> {
                 .system_info(info)
                 .font_descriptor(descriptor)
                 .default_width(1000.);
-            if cff.is_none() {
+            let width = |gid| f32::from(subset_face.glyph_hor_advance(GlyphId(gid)).unwrap_or(0)) * units;
+            let glyphs = subset_face.number_of_glyphs();
+            let last_missing = FIRST_MISSING + font.missing.len() as u16;
+            let glyph_map = (!font.missing.is_empty()).then(|| next.bump());
+            if let Some(map) = glyph_map {
+                descendant.cid_to_gid_map_stream(map);
+            } else if cff.is_none() {
                 descendant.cid_to_gid_map_predefined(Name(b"Identity"));
             }
-            descendant.widths().consecutive(
-                0,
-                (0..subset_face.number_of_glyphs()).map(|gid| f32::from(subset_face.glyph_hor_advance(GlyphId(gid)).unwrap_or(0)) * units),
-            );
+            let mut widths = descendant.widths();
+            widths.consecutive(0, (0..glyphs).map(width));
+            if glyph_map.is_some() {
+                widths.same(FIRST_MISSING, last_missing - 1, width(font.missing_glyph));
+            }
+            widths.finish();
             descendant.finish();
+            if let Some(map) = glyph_map {
+                let gids = (0..last_missing).map(|cid| match cid {
+                    cid if cid < glyphs => cid,
+                    FIRST_MISSING.. => font.missing_glyph,
+                    _ => 0,
+                });
+                pdf.stream(map, &flate(&gids.flat_map(u16::to_be_bytes).collect::<Vec<_>>())?).filter(Filter::FlateDecode);
+            }
 
             let mut flags = FontFlags::SYMBOLIC;
             flags.set(FontFlags::FIXED_PITCH, font.face.is_monospaced());
@@ -1025,12 +1060,30 @@ impl Font<'_> {
         self.unicode[encoding].entry(gid).or_insert_with(|| text.to_owned());
         encoding
     }
+
+    /// The code for a letter without a glyph, which shows `gid`. None for a font with CFF outlines,
+    /// whose codes can't be mapped to glyphs, and once there are no more codes.
+    fn missing_code(&mut self, ch: char, gid: u16) -> Option<u16> {
+        if let Some(&code) = self.missing.get(&ch) {
+            return Some(code);
+        }
+        let code = FIRST_MISSING.checked_add(u16::try_from(self.missing.len()).ok()?).filter(|&code| code < u16::MAX)?;
+        if self.face.raw_face().table(Tag::from_bytes(b"CFF ")).is_some() {
+            return None;
+        }
+        self.missing_glyph = self.remapper.remap(gid);
+        self.missing.insert(ch, code);
+        Some(code)
+    }
 }
 
 // Default-ignorable controls affect shaping or bidi, but do not need a cmap entry.
 pub(crate) fn is_format_only(ch: char) -> bool {
     matches!(ch, '\u{00ad}' | '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
 }
+
+/// The first code of a letter a font has no glyph for. A subset's own codes are far fewer.
+const FIRST_MISSING: u16 = 0x8000;
 
 enum TjItem {
     Bytes(Vec<u8>),
