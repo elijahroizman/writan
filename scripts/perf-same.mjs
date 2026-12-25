@@ -45,18 +45,25 @@ function digests(dir) {
   return new Map(files.map((f) => [f.path, { name: f.name, digest: f.digest }]))
 }
 
+/** A build's code: `at` gives the file it serves at a URL path, and `named` a digest by name. */
+export function codeOf(dir) {
+  const files = digests(dir)
+  const named = new Map()
+  for (const { name, digest } of files.values()) {
+    // Two of one name that still aren't the same can't be told apart, so neither matches.
+    named.set(name, named.has(name) && named.get(name) !== digest ? null : digest)
+  }
+  // Vite's preview answers a path that isn't a file with the app's page.
+  const at = (url) => files.get(decodeURIComponent(url.replace(/[?#].*$/, ''))) ?? files.get('/index.html')
+  return { at, named }
+}
+
 /** Returns whether the file this build serves at a URL path is the same code in main's build. */
 export function sameCode(mainDir, thisDir) {
-  const main = new Map()
-  for (const { name, digest } of digests(mainDir).values()) {
-    // Two of one name that still aren't the same can't be told apart, so neither matches.
-    main.set(name, main.has(name) && main.get(name) !== digest ? null : digest)
-  }
-  const here = digests(thisDir)
+  const { named } = codeOf(mainDir)
+  const { at } = codeOf(thisDir)
   return (url) => {
-    const path = decodeURIComponent(url.replace(/[?#].*$/, ''))
-    // Vite's preview answers a path that isn't a file with the app's page.
-    const file = here.get(path) ?? here.get('/index.html')
-    return !!file && main.get(file.name) === file.digest
+    const file = at(url)
+    return !!file && named.get(file.name) === file.digest
   }
 }

@@ -873,9 +873,27 @@ jobs:
         with:
           path: src-tauri/target/debug/collab-relay
           key: ${{ steps.relay.outputs.cache-primary-key }}
+      # A test that passed on main isn't run again while everything it used is the same
+      # (scripts/browser-results.mjs). main runs every test, and saves what each one used.
+      - name: Browser test results from main
+        if: matrix.shard != 'sharing' && github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/browser-results.json
+          key: browser-results-${{ runner.os }}-${{ matrix.shard }}-none
+          restore-keys: browser-results-${{ runner.os }}-${{ matrix.shard }}-
       - run: npm run test:browser -- ${{ matrix.shard == 'sharing' && '--sharing' || format('--shard={0}/6', matrix.shard) }}
         env:
           BROWSER_TEST_JOBS: "4"
+          BROWSER_TEST_RESULTS: ${{ matrix.shard != 'sharing' && '.cache/browser-results.json' || '' }}
+          BROWSER_TEST_REUSE: ${{ github.event_name == 'pull_request' && '1' || '0' }}
+      - name: Save the browser test results
+        if: matrix.shard != 'sharing' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/browser-results.json
+          key: browser-results-${{ runner.os }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
       # Pull requests run the corpus against main in `perf-compare`. Main and manual runs check the
       # same hard budgets here.
       - name: Performance corpus
