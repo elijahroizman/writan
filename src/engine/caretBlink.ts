@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
 
 /** How long the caret shows and then hides, in ms. */
 const SHOWN = 578
@@ -8,6 +8,7 @@ const HIDDEN = 472
  * Blinks a caret while `input`, the field that takes its typing, has the keyboard. It shows without blinking for
  * a moment after `moved` changes. A timer does it because WebKit draws every frame while a CSS animation runs, even
  * one that changes twice a second. It hides the caret with `visibility`, which costs WebKit less than `opacity`.
+ * Call what it returns to show the caret again where nothing it's given changes.
  */
 export function useCaretBlink(caret: RefObject<HTMLElement | null>, input: RefObject<HTMLElement | null>, moved: unknown) {
   const restart = useRef(() => {})
@@ -40,4 +41,5 @@ export function useCaretBlink(caret: RefObject<HTMLElement | null>, input: RefOb
     }
   }, [caret, input])
   useLayoutEffect(() => restart.current(), [moved])
+  return useCallback(() => restart.current(), [])
 }
