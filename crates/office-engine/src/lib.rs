@@ -26,6 +26,7 @@ pub mod on_demand;
 pub mod para;
 pub mod pos;
 pub mod style;
+pub mod testing;
 pub mod text;
 pub mod trail;
 

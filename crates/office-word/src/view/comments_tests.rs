@@ -647,14 +647,14 @@ fn a_comment_on_a_deleted_paragraph_doesnt_go_to_one_split_off_it_before() {
 #[test]
 fn random_edits_and_comments_converge() {
     let rounds = std::env::var("ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(150);
-    let mut seed = 0x51a7_2d3c_9be1_4f03u64;
-    let mut next = |n: usize| {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        (seed % n.max(1) as u64) as usize
-    };
-    for round in 0..rounds {
+    office_engine::testing::each_case(0..rounds, |round: u64| {
+        let mut seed = (round + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n.max(1) as u64) as usize
+        };
         let mut room = Room::open(commented(), 3);
         // Every other round, copy 1 is an agent, whose changes copy 0 undoes now and then.
         let agent = round % 2 == 1;
@@ -770,5 +770,5 @@ fn random_edits_and_comments_converge() {
                 assert_eq!(json!(&*m.place.quote), p["text"], "round {round}: {id}");
             }
         }
-    }
+    });
 }
