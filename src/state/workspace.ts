@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { digest } from '../lib/digest'
 import type { DocKind } from '../lib/kinds'
 import { KINDS, isKnownKind, kindFromPath, stripExtension } from '../lib/kinds'
 import { asFileType, isTemplate, ownCopy, saveExtensions } from '../lib/officeTypes'
@@ -351,10 +352,7 @@ const saves = new Map<string, Promise<void>>()
 /** Serialize each tab, including Save As dialogs and changes to its destination. */
 const saving = new Map<string, Promise<unknown>>()
 
-export async function digest(bytes: Uint8Array) {
-  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>))
-  return Array.from(hash, (b) => b.toString(16).padStart(2, '0')).join('')
-}
+export { digest }
 
 function rememberDigest(tabId: string, d: string) {
   disk.set(tabId, { digest: d })

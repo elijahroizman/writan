@@ -50,7 +50,6 @@ use crate::sections::Section;
 use crate::{word, StoryKind, Words};
 pub(crate) use commands::same_block;
 pub use commands::{image_size, BorderScope, LinkedCell, Move, TableOp, Toggle, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
-pub(crate) use comments::unmark;
 pub use drawing_edit::{DrawingBox, DrawingId, DrawingKind};
 use extras::Extras;
 pub use fields::FieldsUpdated;
@@ -1087,7 +1086,6 @@ impl WordView {
         // Tests: every layout also checks the tracked changes' version against a fresh list.
         #[cfg(test)]
         self.check_revisions_version();
-        let t0 = timing::now();
         self.number_notes();
         self.cache.next_pass();
         self.specs.next_pass();
@@ -1184,7 +1182,6 @@ impl WordView {
             self.all_plain_lists = self.last_lists.iter().all(Option::is_none);
             (false, false)
         };
-        let t_labels = timing::now();
         let body = body_now;
         let single_section_fast = !self.unrecorded
             && self.sections.len() == 1
@@ -1196,7 +1193,7 @@ impl WordView {
         let (sections, places) = if single_section_fast {
             (vec![self.sections[0].section.clone()], vec![None])
         } else {
-            let places = section_ends(&self.doc);
+            let places = crate::section_places(&self.doc);
             let sections: Vec<crate::Section> = places
                 .iter()
                 .map(|&place| {
@@ -1368,7 +1365,6 @@ impl WordView {
             Dirty::Full => None,
         };
         same_pagination &= !self.index_styles(edited);
-        let t_flow = timing::now();
         if same_pagination {
             if let Some(span) = body_dirty_span {
                 paginate::refresh_endnote_refs(&self.doc, &mut self.pagination_cache, span);
@@ -1410,8 +1406,6 @@ impl WordView {
             self.floating = self.sections.iter().any(|s| s.flow.may_float);
             self.pagination_version += 1;
         }
-        let t_pages = timing::now();
-        timing::report(&[("labels", t_labels - t0), ("flow", t_flow - t_labels), ("pages", t_pages - t_flow)]);
     }
 
     /// Lays block `k` of section `si` out across a width, in its place.
@@ -3228,22 +3222,6 @@ fn uneven(section: &crate::Section) -> bool {
     columns.iter().any(|c| c.1 != columns[0].1)
 }
 
-/// Where each section ends: the body block holding its `w:sectPr`; `None` for the last.
-fn section_ends(doc: &Document) -> Vec<Option<usize>> {
-    let blocks = match &doc.body {
-        Body::Flow { blocks } => blocks.as_slice(),
-        _ => &[],
-    };
-    let mut out: Vec<Option<usize>> = blocks
-        .iter()
-        .enumerate()
-        .filter(|(_, b)| matches!(b, Block::Paragraph(p) if p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "sectPr"])).is_some()))
-        .map(|(i, _)| Some(i))
-        .collect();
-    out.push(None);
-    out
-}
-
 /// Which list each paragraph is in, remembered by what decides it: the list its markup names,
 /// its style and its level. By what they say, not where its markup is in memory: a paragraph's
 /// new markup can be where another's freed markup was.
@@ -3390,26 +3368,6 @@ fn read_parts_extras(doc: &Document) -> Extras {
         edited_numbering.as_ref().or(numbering_shared.as_deref()),
         settings.as_deref(),
     )
-}
-
-/// Phase timings of a layout pass, printed when `OFFICE_TIMING` is set (native builds only).
-mod timing {
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn now() -> f64 {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0)
-    }
-    #[cfg(target_arch = "wasm32")]
-    pub fn now() -> f64 {
-        0.0
-    }
-    pub fn report(phases: &[(&str, f64)]) {
-        #[cfg(not(target_arch = "wasm32"))]
-        if std::env::var_os("OFFICE_TIMING").is_some() {
-            eprintln!("{}", phases.iter().map(|(k, v)| format!("{k} {v:.3}ms")).collect::<Vec<_>>().join("  "));
-        }
-        let _ = phases;
-    }
 }
 
 #[cfg(test)]

@@ -10,22 +10,11 @@ import { launch, start, open, dialogText, TMP } from './harness.mjs'
 import { classic, encryption, packed } from '../../repo/pdf-build.mjs'
 import * as crypt from '../../../src/editors/pdf/engine/crypt.ts'
 
-function pdf(objects) {
-  let out = '%PDF-1.7\n'
-  const offsets = objects.map((o, i) => {
-    const at = out.length
-    out += `${i + 1} 0 obj\n${o}\nendobj\n`
-    return at
-  })
-  const xref = out.length
-  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`
-  return Buffer.from(`${out}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`, 'latin1')
-}
 const stream = (s, dict = '') => `<< ${dict} /Length ${s.length} >>\nstream\n${s}\nendstream`
 const HEAD = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>']
 const font = (base, names) =>
   `<< /Type /Font /Subtype /TrueType /BaseFont /${base} /FirstChar 65 /LastChar 69 /Widths [700 700 700 700 700] /FontDescriptor 9 0 R /Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [65 ${names}] >> >>`
-const other = pdf([
+const other = classic([
   ...HEAD,
   '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /C 5 0 R /G 6 0 R /L 7 0 R /J 8 0 R >> >> >>',
   stream('BT /C 30 Tf 72 700 Td (ABCDE) Tj /G 30 Tf 0 -100 Td (ABCDE) Tj /L 30 Tf 0 -100 Td (ABCDE) Tj /J 30 Tf 0 -100 Td <93FA967B8CEA> Tj ET'),
@@ -36,7 +25,7 @@ const other = pdf([
   '<< /Type /FontDescriptor /FontName /Arial /Flags 32 /FontBBox [-600 -300 2000 1000] /ItalicAngle 0 /Ascent 905 /Descent -212 /CapHeight 716 /StemV 80 >>',
   '<< /Type /FontDescriptor /FontName /HeiseiMin-W3 /Flags 6 /FontBBox [-123 -257 1001 910] /ItalicAngle 0 /Ascent 723 /Descent -241 /CapHeight 709 /StemV 69 >>',
 ])
-const plain = pdf([
+const plain = classic([
   ...HEAD,
   '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F 5 0 R >> >> /Annots [6 0 R] >>',
   stream('BT /F 30 Tf 72 700 Td (Plain caf\\351) Tj ET'),
@@ -47,7 +36,7 @@ const plain = pdf([
 
 /** Japanese in a font that doesn't say so (Identity-H), a line of Times, and a form field without an id. */
 const cmap = '/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /X def /CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange 3 beginbfchar <0001> <65E5> <0002> <672C> <0003> <8A9E> endbfchar endcmap end end'
-const identityPdf = (japanese) => pdf([
+const identityPdf = (japanese) => classic([
   '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [10 0 R] /DA (/Helv 12 Tf 0 g) >> >>',
   HEAD[1],
   '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /J 5 0 R /T 8 0 R >> >> /Annots [10 0 R] >>',

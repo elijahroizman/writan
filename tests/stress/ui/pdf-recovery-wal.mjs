@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { launch, start, open, done, TMP } from './harness.mjs'
+import { classic } from '../../repo/pdf-build.mjs'
 
 /** Build a valid 3-page PDF with selectable text on page 1 and AcroForm text + checkbox fields on page 1. */
 function buildTestFormPdf() {
@@ -44,16 +45,7 @@ function buildTestFormPdf() {
   objects[1] = `<< /Type /Pages /Kids [${p1Id} 0 R ${p2Id} 0 R ${p3Id} 0 R] /Count 3 >>`
   objects[0] = `<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [${textFieldId} 0 R ${checkFieldId} 0 R] /NeedAppearances true /DR << /Font << /F1 ${fontId} 0 R >> >> >> >>`
 
-  let out = '%PDF-1.7\n'
-  const offsets = objects.map((body, idx) => {
-    const pos = out.length
-    out += `${idx + 1} 0 obj\n${body}\nendobj\n`
-    return pos
-  })
-  const xref = out.length
-  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`
-  out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
-  return Buffer.from(out, 'latin1')
+  return classic(objects)
 }
 
 function buildOnePagePdf(label, squares = 0) {
@@ -66,16 +58,7 @@ function buildOnePagePdf(label, squares = 0) {
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
     ...Array(squares).fill('<< /Type /Annot /Subtype /Square /Rect [100 500 200 600] /C [1 0 0] /Contents (square) /F 4 >>'),
   ]
-  let out = '%PDF-1.7\n'
-  const offsets = objects.map((body, idx) => {
-    const pos = out.length
-    out += `${idx + 1} 0 obj\n${body}\nendobj\n`
-    return pos
-  })
-  const xref = out.length
-  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`
-  out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
-  return Buffer.from(out, 'latin1')
+  return classic(objects)
 }
 
 mkdirSync(TMP, { recursive: true })

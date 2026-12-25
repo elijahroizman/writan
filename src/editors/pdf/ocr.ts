@@ -4,6 +4,7 @@
 // is not changed.
 
 import type { OcrPageResult } from '../../lib/ocr/types'
+import { unionBox } from './engine/boxes'
 import { isCancelled, Priority } from './engine/client'
 import type { Box, Match, PageInfo, PageTextStats } from './engine/protocol'
 import type { DocStore } from './engine/store'
@@ -124,19 +125,13 @@ export function searchPageText(page: PageOcrText, query: string): Match[] {
       }
       const part = wordPart(page.words[w], from, to)
       const last = boxes[boxes.length - 1]
-      if (last && page.line[w] === lineNo) boxes[boxes.length - 1] = union(last, part)
+      if (last && page.line[w] === lineNo) boxes[boxes.length - 1] = unionBox(last, part)
       else boxes.push(part)
       lineNo = page.line[w]
     }
     if (boxes.length) hits.push({ start: OCR_BASE + at, count: needle.length, boxes })
   }
   return hits
-}
-
-function union(a: Box, b: Box): Box {
-  const x = Math.min(a.x, b.x)
-  const y = Math.min(a.y, b.y)
-  return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y }
 }
 
 /** Pixels per point to recognize at: about 220 dpi, and no side longer than 2800 pixels. */

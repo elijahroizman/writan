@@ -333,6 +333,11 @@ impl Element {
         self.elements_mut().find(|e| e.is(ns, local))
     }
 
+    /// The first child with this local name, whatever its namespace.
+    pub fn child_local(&self, local: &str) -> Option<&Element> {
+        self.elements().find(|e| e.local == local)
+    }
+
     pub fn children_named<'a>(&'a self, ns: &'a str, local: &'a str) -> impl Iterator<Item = &'a Element> + 'a {
         self.elements().filter(move |e| e.is(ns, local))
     }

@@ -96,18 +96,23 @@ function pdf(security) {
 
 const pageNums = (doc) => Array.from({ length: pdfium.FPDF_GetPageCount(doc) }, (_, i) => pdfium.EPDFDoc_GetPageObjectNumberByIndex(doc, i))
 
+function annotNumbers(doc, page) {
+  const annots = []
+  for (let k = pdfium.EPDFPage_GetAnnotCountRaw(doc, page) - 1; k >= 0; k--) {
+    const a = pdfium.EPDFPage_GetAnnotRaw(doc, page, k)
+    annots.push(pdfium.EPDFAnnot_GetObjectNumber(a))
+    pdfium.FPDFPage_CloseAnnot(a)
+  }
+  return annots
+}
+
 /** Delete `indices` as the worker does, noting each page's annotations, and save; `then` can change the document further. */
 async function deleted(bytes, indices, then = () => {}) {
   const { doc, close } = load(bytes)
   const opened = pageNums(doc)
   const removed = new Map()
   for (const i of [...indices].sort((a, b) => b - a)) {
-    const annots = []
-    for (let k = pdfium.EPDFPage_GetAnnotCountRaw(doc, i) - 1; k >= 0; k--) {
-      const a = pdfium.EPDFPage_GetAnnotRaw(doc, i, k)
-      annots.push(pdfium.EPDFAnnot_GetObjectNumber(a))
-      pdfium.FPDFPage_CloseAnnot(a)
-    }
+    const annots = annotNumbers(doc, i)
     removed.set(opened[i], annots)
     pdfium.FPDFPage_Delete(doc, i)
   }
@@ -162,23 +167,9 @@ test('a deleted page’s bookmarks, fields and label go, and the rest stays', as
 
 test('a page deleted again after undo goes with its bookmarks and fields', async () => {
   const { out } = await deleted(pdf(), [1], (doc, opened, removed) => {
-    const copy = pdfium.FPDF_CreateNewDocument()
-    const index = malloc(4)
-    // Left open: the copied fields still point into it, as into the open document in the app.
-    const { doc: source } = load(pdf())
-    pdfium.pdfium.setValue(index, 1, 'i32')
-    assert.ok(pdfium.FPDF_ImportPagesByIndex(copy, source, index, 1, 0))
-    pdfium.pdfium.setValue(index, 0, 'i32')
-    assert.ok(pdfium.FPDF_ImportPagesByIndex(doc, copy, index, 1, 1))
-    free(index)
-    const back = pdfium.EPDFDoc_GetPageObjectNumberByIndex(doc, 1)
+    const back = undo(doc).get(4)
     // Redo deletes the copy, as the worker does, noting it too.
-    const annots = []
-    for (let k = pdfium.EPDFPage_GetAnnotCountRaw(doc, 1) - 1; k >= 0; k--) {
-      const a = pdfium.EPDFPage_GetAnnotRaw(doc, 1, k)
-      annots.push(pdfium.EPDFAnnot_GetObjectNumber(a))
-      pdfium.FPDFPage_CloseAnnot(a)
-    }
+    const annots = annotNumbers(doc, 1)
     removed.set(back, annots)
     pdfium.FPDFPage_Delete(doc, 1)
     return new Map([[4, back]])
@@ -220,12 +211,7 @@ test('a form’s outdated XFA and a deleted page’s fields both go, in one read
   const file = latin1(pdf()).replace('/AcroForm << /Fields', '/NeedsRendering true /AcroForm << /XFA [(datasets) 8 0 R] /Fields')
   const { doc, close } = load(Uint8Array.from(file, (c) => c.charCodeAt(0)))
   const opened = pageNums(doc)
-  const annots = []
-  for (let k = pdfium.EPDFPage_GetAnnotCountRaw(doc, 1) - 1; k >= 0; k--) {
-    const a = pdfium.EPDFPage_GetAnnotRaw(doc, 1, k)
-    annots.push(pdfium.EPDFAnnot_GetObjectNumber(a))
-    pdfium.FPDFPage_CloseAnnot(a)
-  }
+  const annots = annotNumbers(doc, 1)
   pdfium.FPDFPage_Delete(doc, 1)
   const raw = save(doc)
   const current = pageNums(doc)

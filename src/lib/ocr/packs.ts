@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { digest } from '../digest'
 import { isTauri } from '../platform'
 import { getPackMeta, OCR_PACK_CATALOG, TESSDATA_BASE_URL } from './catalog'
 import type { OcrPackInventory, OcrPackProgress } from './types'
@@ -134,8 +135,7 @@ async function packTransaction<T>(
 async function verified(code: string, data: ArrayBuffer): Promise<boolean> {
   const pack = requirePack(code)
   if (data.byteLength !== pack.size) return false
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', data))
-  const hex = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')
+  const hex = await digest(new Uint8Array(data))
   return hex === pack.sha256
 }
 

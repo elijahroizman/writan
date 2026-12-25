@@ -768,11 +768,6 @@ pub fn restack(blocks: &mut [BlockBox], larger_spacing: bool) -> f64 {
     stack.y + stack.after
 }
 
-/// Places block `i` under the ones before it, where [`restack`] does.
-pub fn stack_block(blocks: &mut [BlockBox], i: usize, larger_spacing: bool) {
-    Stack::under(blocks, i).place(blocks, i, larger_spacing);
-}
-
 /// How far down the placed blocks before `i` go, the space after them, and the drop cap waiting for
 /// block `i`, if one is.
 pub fn placed_above(blocks: &[BlockBox], i: usize) -> (f64, f64, Option<usize>) {
@@ -867,15 +862,6 @@ impl BlockBox {
             BlockBox::Table(t) => Some(t.across),
             BlockBox::Preview { across, .. } => Some(*across),
             BlockBox::Empty { .. } => None,
-        }
-    }
-
-    /// Where a table or a content control in the text would start if no table floated.
-    pub fn from(&self) -> Option<f64> {
-        match self {
-            BlockBox::Table(t) if t.anchor.is_none() => Some(t.from),
-            BlockBox::Preview { from, .. } => Some(*from),
-            _ => None,
         }
     }
 

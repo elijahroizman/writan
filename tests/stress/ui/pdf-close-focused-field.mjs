@@ -3,6 +3,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { launch, start, open, check, done, tabs, TMP } from './harness.mjs'
+import { classic } from '../../repo/pdf-build.mjs'
 
 const objects = [
   '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DA (/Helv 10 Tf 0 g) >> >>',
@@ -10,14 +11,7 @@ const objects = [
   '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>',
   '<< /Type /Annot /Subtype /Widget /FT /Tx /T (Name) /Rect [72 700 272 720] /P 3 0 R /F 4 >>',
 ]
-let pdf = '%PDF-1.7\n'
-const offsets = objects.map((o, i) => {
-  const at = pdf.length
-  pdf += `${i + 1} 0 obj\n${o}\nendobj\n`
-  return at
-})
-const xref = pdf.length
-pdf += `xref\n0 5\n0000000000 65535 f \n${offsets.map((v) => `${String(v).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+const pdf = classic(objects)
 mkdirSync(TMP, { recursive: true })
 const FILE = join(TMP, 'close-focused-field.pdf')
 writeFileSync(FILE, pdf, 'latin1')

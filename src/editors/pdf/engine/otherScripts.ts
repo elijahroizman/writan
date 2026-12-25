@@ -11,7 +11,7 @@ import type { Security } from './crypt'
 import { hasOtherScripts } from './fontScan'
 import { encodedLetters, letterOf } from './glyphNames'
 import type { GlyphsWanted } from './protocol'
-import { drop, entries, get, parse, put, readDict, refOf, rewrite, scanDict, mapStrings, type Text } from './relink'
+import { concat, drop, entries, get, parse, put, readDict, refOf, rewrite, scanDict, mapStrings, type Text } from './relink'
 
 type Inflate = (data: Uint8Array, limit: number) => Promise<Uint8Array | null>
 type Parsed = ReturnType<typeof parse>
@@ -399,13 +399,7 @@ class Changes {
       parts.push(ascii(`xref\n${nums.map((n) => `${n} 1\n${String(places.get(n)).padStart(10, '0')} 00000 n \n`).join('')}trailer\n${trailer.text}\n`))
     }
     parts.push(ascii(`startxref\n${start}\n%%EOF\n`))
-    const out = new Uint8Array(parts.reduce((n, part) => n + part.length, 0))
-    let to = 0
-    for (const part of parts) {
-      out.set(part, to)
-      to += part.length
-    }
-    return out
+    return concat(parts)
   }
 }
 

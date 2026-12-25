@@ -95,27 +95,12 @@ function computeCoreInputHash() {
   return hash.digest('hex')
 }
 
-function resolvedInputsMatch(entries) {
+function resolvedEntriesMatch(entries, same) {
   if (!Array.isArray(entries) || entries.length === 0) return false
   for (const entry of entries) {
     if (typeof entry?.path !== 'string') return false
     try {
-      const st = statSync(entry.path)
-      if (st.size !== entry.size || st.mtimeMs !== entry.mtimeMs) return false
-    } catch {
-      return false
-    }
-  }
-  return true
-}
-
-function resolvedDirsMatch(entries) {
-  if (!Array.isArray(entries) || entries.length === 0) return false
-  for (const entry of entries) {
-    if (typeof entry?.path !== 'string') return false
-    try {
-      const st = statSync(entry.path)
-      if (!st.isDirectory() || st.mtimeMs !== entry.mtimeMs) return false
+      if (!same(statSync(entry.path), entry)) return false
     } catch {
       return false
     }
@@ -129,8 +114,8 @@ if (!force && existsSync(outputPath) && existsSync(cachePath)) {
     const cached = JSON.parse(readFileSync(cachePath, 'utf8'))
     if (
       cached.coreInputHash === coreInputHash
-      && resolvedInputsMatch(cached.resolvedInputs)
-      && resolvedDirsMatch(cached.resolvedDirs)
+      && resolvedEntriesMatch(cached.resolvedInputs, (st, e) => st.size === e.size && st.mtimeMs === e.mtimeMs)
+      && resolvedEntriesMatch(cached.resolvedDirs, (st, e) => st.isDirectory() && st.mtimeMs === e.mtimeMs)
       && cached.outputHash === sha256Buffer(readFileSync(outputPath))
     ) {
       process.exit(0)

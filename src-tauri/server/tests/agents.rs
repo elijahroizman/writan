@@ -2,52 +2,28 @@
 //! (`writan-server serve`). The test is the app.
 #![cfg(target_os = "linux")]
 
+mod common;
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use common::{serve, Helper};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use writan_server::mux::{self, Opener};
+use writan_server::mux;
 use writan_server::proto::{self, Response, MAX_ANSWER, MAX_BRIDGE};
 
 const HELPER: &str = env!("CARGO_BIN_EXE_writan-server");
-
-/// A laptop's connection, with its helper.
-struct Laptop {
-    child: Child,
-    open: Opener,
-}
-
-async fn connect(helper: &Path, home: &Path) -> Laptop {
-    let mut child = Command::new(helper)
-        .arg("serve")
-        .env("HOME", home)
-        .env_remove("XDG_DATA_HOME")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let mut out = BufReader::new(child.stdout.take().unwrap());
-    let mut line = String::new();
-    while line.trim() != "WRITAN-SERVER ready" {
-        line.clear();
-        assert_ne!(out.read_line(&mut line).await.unwrap(), 0);
-    }
-    let (open, drive) = mux::client(tokio::io::join(out, child.stdin.take().unwrap()));
-    tokio::spawn(drive);
-    Laptop { child, open }
-}
 
 /// The page's end of a bridge.
 struct Page(mux::Stream);
 
 impl Page {
     /// Opens a bridge and lists one tool on it, called `tool`.
-    async fn open(laptop: &Laptop, tool: &str) -> Page {
+    async fn open(laptop: &Helper, tool: &str) -> Page {
         let mut s = laptop.open.open().await.unwrap();
         proto::write_json(&mut s, &json!({ "op": "bridge" }))
             .await
@@ -162,7 +138,7 @@ async fn an_agent_reaches_the_app() {
         .tempdir()
         .unwrap();
     let home = home.path();
-    let mut laptop = connect(Path::new(HELPER), home).await;
+    let mut laptop = serve(Path::new(HELPER), home).await;
     let mut agent = Agent::start(home);
 
     // Before any app has opened a file from here.
@@ -232,7 +208,7 @@ async fn an_agent_reaches_the_app() {
     // It comes back. The killed helper's socket is cleared away, the agent keeps its session, and
     // no call has an id from before.
     assert_eq!(sockets(home), std::slice::from_ref(&socket));
-    let laptop = connect(Path::new(HELPER), home).await;
+    let laptop = serve(Path::new(HELPER), home).await;
     let mut page = Page::open(&laptop, "one").await;
     assert!(!socket.exists());
     assert_eq!(sockets(home).len(), 1);

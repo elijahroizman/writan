@@ -592,14 +592,3 @@ pub fn ref_texts(sheets: &[Sheet], f: &str) -> Option<Vec<String>> {
     let (sheet, cells) = ref_cells(sheets, f)?;
     Some(cells.iter().map(|&at| sheets[sheet].value(at).display()).collect())
 }
-
-/// Points a reference to sheet `old` at the sheet's new name.
-pub fn rename_in_ref(f: &str, old: &str, new: &str) -> String {
-    match parse_ref(f) {
-        Some((sheet, _)) if sheet.eq_ignore_ascii_case(old) => {
-            let bang = f.rfind('!').unwrap();
-            format!("{}{}", quote_sheet(new), &f[bang..])
-        }
-        _ => f.to_string(),
-    }
-}

@@ -102,7 +102,7 @@ export async function ocrPdfDocument(opts: PdfOcrOptions): Promise<PdfOcrResult>
   // Only writing a searchable copy needs the file's structure; PDFium reads the pages of any PDF.
   const inspection: PdfInspection = searchable
     ? await inspectPdfDocument(pdfBytes, signal)
-    : { pageCount: 0, encrypted: false, hasDigitalSignature: false, signatureFields: [], hasForms: false, hasOutlines: false, annotationCount: 0 }
+    : { pageCount: 0, encrypted: false, hasDigitalSignature: false, signatureFields: [], hasForms: false, annotationCount: 0 }
   if (inspection.encrypted) {
     throw new Error('Encrypted PDFs cannot be processed by OCR.')
   }

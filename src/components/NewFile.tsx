@@ -7,8 +7,6 @@ import { useWorkspace } from '../state/workspace'
 import { cancelWarm, scheduleWarm, warmEditor } from './editorLoader'
 import { Button, IconButton, Kbd, KindIcon, Modal } from './ui'
 
-export { useNewFile }
-
 /**
  * ⌘N: pick the kind of file to create, and optionally its name. Arrows and return, or the
  * number beside a kind (while the list has the focus). The file stays unsaved until it's saved.

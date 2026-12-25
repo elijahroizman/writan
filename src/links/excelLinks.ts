@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChartView, RangeCellSnapshot, RangeSnapshot, SheetsEngine } from '../engine/sheets/engine'
+import { columnName } from '../lib/columnName'
 import { readFile } from '../lib/platform'
 
 export const EXCEL_LINK_PREFIX = 'writan:excel-link:'
@@ -44,24 +45,13 @@ export function linkIdFromTag(tag: string | null | undefined): string | null {
   return tag.slice(EXCEL_LINK_PREFIX.length)
 }
 
-export function colName(col: number): string {
-  let n = col + 1
-  let out = ''
-  while (n > 0) {
-    n -= 1
-    out = String.fromCharCode(65 + (n % 26)) + out
-    n = Math.floor(n / 26)
-  }
-  return out
-}
-
 export function selectionToA1(anchor: [number, number], focus: [number, number]): string {
   const r0 = Math.min(anchor[0], focus[0]) + 1
   const c0 = Math.min(anchor[1], focus[1])
   const r1 = Math.max(anchor[0], focus[0]) + 1
   const c1 = Math.max(anchor[1], focus[1])
-  const a = `${colName(c0)}${r0}`
-  const b = `${colName(c1)}${r1}`
+  const a = `${columnName(c0)}${r0}`
+  const b = `${columnName(c1)}${r1}`
   return a === b ? a : `${a}:${b}`
 }
 

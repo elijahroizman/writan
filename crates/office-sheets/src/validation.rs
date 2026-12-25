@@ -52,15 +52,11 @@ pub struct Refusal {
     pub message: Option<String>,
 }
 
-fn child<'a>(el: &'a Element, local: &str) -> Option<&'a Element> {
-    el.elements().find(|e| e.local == local)
-}
-
 fn read(el: &Element, sqref: &str) -> Option<Validation> {
     let on = |k: &str| el.attr(k).is_some_and(|v| v == "1" || v == "true");
     let text = |k: &str| el.attr(k).map(str::to_string).filter(|s| !s.is_empty());
     // In the extension list a formula is `<x14:formula1><xm:f>…</xm:f></x14:formula1>`.
-    let formula = |k: &str| child(el, k).map(|f| child(f, "f").map(Element::text).unwrap_or_else(|| f.text()));
+    let formula = |k: &str| el.child_local(k).map(|f| f.child_local("f").map(Element::text).unwrap_or_else(|| f.text()));
     let ranges: Vec<Range> = sqref.split_whitespace().filter_map(Range::parse).collect();
     if ranges.is_empty() {
         return None;
@@ -95,7 +91,7 @@ pub fn at(doc: &Document, sheet: usize, at: CellRef) -> Option<Validation> {
     for ext in root.child(ns::X, "extLst").into_iter().flat_map(Element::elements) {
         for list in ext.elements().filter(|e| e.local == "dataValidations") {
             for el in list.elements().filter(|e| e.local == "dataValidation") {
-                let sqref = child(el, "sqref").map(Element::text).unwrap_or_default();
+                let sqref = el.child_local("sqref").map(Element::text).unwrap_or_default();
                 if let Some(v) = read(el, &sqref).filter(|v| v.ranges.iter().any(|r| r.contains(at))) {
                     return Some(v);
                 }
