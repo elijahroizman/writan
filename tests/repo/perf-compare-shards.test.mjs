@@ -22,7 +22,7 @@ function listShards(n, ...flags) {
 }
 
 test('every scenario is in exactly one shard, and the shards take about as long', () => {
-  for (const [n, ...flags] of [[7], [9, '--webkit']]) {
+  for (const [n, ...flags] of [[10], [14, '--webkit']]) {
     const [all] = listShards(1, ...flags)
     const shards = listShards(n, ...flags)
     assert.equal(shards.length, n)
