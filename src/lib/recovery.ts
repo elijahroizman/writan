@@ -343,13 +343,12 @@ export function watchLetGo(tabId: string): () => boolean {
   }
 }
 
-const protection = () => import('./protection')
 /** A tab's password. Asked for with the edits it's for: once the tab closes, it's gone, and they'd be stored without it. */
 export const passwordOf = (tabId: string) => useWorkspace.getState().tabs.find((t) => t.id === tabId)?.password
 /** An edit as it may be stored. */
-export const sealNote = async (tabId: string, password: string | undefined, note: string) => (password === undefined ? note : (await protection()).sealNote(tabId, password, note))
-/** A document as it may be stored. */
-export const sealDocument = async (password: string | undefined, bytes: Uint8Array) => (password === undefined ? bytes : (await protection()).atRest(bytes, password))
+export const sealNote = async (tabId: string, password: string | undefined, note: string) => (password === undefined ? note : (await import('./protection')).sealNote(tabId, password, note))
+/** A document as it may be stored: protected, if it has a password and isn't already. */
+export const sealDocument = async (password: string | undefined, bytes: Uint8Array) => (password === undefined || isProtected(bytes) ? bytes : (await import('../engine/crypt/client')).protectDocument(bytes, password))
 
 type Editor = NonNullable<ReturnType<typeof getEditor>>
 /** Whether what's in the document can't be read right now without cutting short what the person is doing. */

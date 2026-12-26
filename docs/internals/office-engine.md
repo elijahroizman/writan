@@ -102,7 +102,7 @@ A protected `.docx`, `.pptx` or `.xlsx` is a compound file with the ordinary one
 
 A tab's `bytes` are the protected file until its password is typed (`components/LockedTab.tsx`), and the document from then on, with the password beside it in `DocTab.password`. **Whatever stores a tab's document or its edits has to protect it** (`src/lib/protection.ts`):
 
-- `atRest` protects a whole document: saves, restored versions and crash recovery's snapshots.
+- `protectDocument` (`src/engine/crypt/client.ts`) protects a whole document: saves, restored versions and crash recovery's snapshots.
 - `sealNote` encrypts one edit, for crash recovery's op-log, with a key made from the password (PBKDF2 and AES-GCM). For a file on a server, that's inside the encryption with this computer's key.
 - What can't be protected isn't stored: there's no preview on Home, pictures opened out of the document aren't kept for a crash, and sharing is refused, since a session writes its document to a log.
 
