@@ -21,7 +21,7 @@ struct Shared<'a> {
 }
 
 /// A formula's result, or that it's a text in the next record.
-enum Result_ {
+enum Outcome {
     Is(Value),
     Text,
 }
@@ -62,8 +62,8 @@ pub fn read<'a>(globals: &Globals<'a>, at: usize, n: usize, book: &mut Book, par
         }
         if out.cell(rec, &mut recs, book).is_none() {
             out.setting(rec, &mut recs);
-            rules.record(globals, rec, &mut recs, &mut out.sheet, book);
-            drawn.record(globals, rec, &mut recs, &mut out.sheet, book);
+            rules.record(globals, rec, &mut out.sheet, book);
+            drawn.record(globals, rec, &mut recs, &mut out.sheet, parts);
         }
     }
     let mut sheet = out.sheet;
@@ -227,7 +227,7 @@ impl<'a> Reader<'_, 'a> {
                 }
                 _ => {
                     let value = data.take(8)?;
-                    let result = result(value);
+                    let mut result = result(value);
                     let len = match version {
                         2 => data.take(2)?[1] as usize,
                         3 | 4 => {
@@ -235,7 +235,10 @@ impl<'a> Reader<'_, 'a> {
                             data.u16()? as usize
                         }
                         _ => {
-                            data.take(6)?;
+                            // Programs that can't work a formula out say so, and that it's 0.
+                            if data.take(6)?[0] & 2 != 0 && matches!(result, Outcome::Is(Value::Number(0.0))) {
+                                result = Outcome::Is(Value::Empty);
+                            }
                             data.u16()? as usize
                         }
                     };
@@ -244,8 +247,8 @@ impl<'a> Reader<'_, 'a> {
                         recs.next();
                     }
                     cell.value = match result {
-                        Result_::Is(value) => value,
-                        Result_::Text => match recs.next_if(id::STRING).or_else(|| recs.next_if(0x07)) {
+                        Outcome::Is(value) => value,
+                        Outcome::Text => match recs.next_if(id::STRING).or_else(|| recs.next_if(0x07)) {
                             Some(text) if version == 8 => {
                                 let text = recs.pieces(text).rich().map(|t| t.0).unwrap_or_default();
                                 Value::Text(text.into())
@@ -570,9 +573,9 @@ fn no_pictures(text: &str) -> String {
     text.replace("&G", "")
 }
 
-fn result(d: &[u8]) -> Result_ {
-    Result_::Is(match d {
-        [0, .., 0xFF, 0xFF] => return Result_::Text,
+fn result(d: &[u8]) -> Outcome {
+    Outcome::Is(match d {
+        [0, .., 0xFF, 0xFF] => return Outcome::Text,
         [1, _, v, .., 0xFF, 0xFF] => Value::Bool(*v != 0),
         [2, _, v, .., 0xFF, 0xFF] => Value::Error(error(*v)),
         [_, .., 0xFF, 0xFF] => Value::Text("".into()),

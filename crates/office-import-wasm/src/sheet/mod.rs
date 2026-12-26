@@ -2,10 +2,15 @@
 //!
 //! - [`book`] is a workbook whatever it was read from, and [`write`] makes the `.xlsx` of it.
 //! - [`formula`] writes out formulas that Excel's own formats keep as tokens.
+//! - [`chart`] writes charts, and [`place`] knows how far cells are from the sheet's corner.
+//! - [`rule`] has what the binary formats' conditional formats and filters share.
 //! - [`xls`] reads the first of the three.
 
 mod book;
+mod chart;
 mod formula;
+mod place;
+mod rule;
 mod theme;
 mod write;
 mod xls;

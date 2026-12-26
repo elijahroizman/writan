@@ -1049,9 +1049,14 @@ fn rules(out: &mut String, sheet: &mut Sheet, relations: &mut Relations) {
     }
     let merges = apart(std::mem::take(&mut sheet.merges));
     list(out, "mergeCells", &merges, |out, m| _ = write!(out, "<mergeCell ref=\"{m}\"/>"));
-    for c in sheet.conditionals.iter().filter(|c| !c.areas.is_empty() && !c.rules.is_empty()) {
+    for c in sheet.conditionals.iter().filter(|c| !c.areas.is_empty()) {
+        // Rules that couldn't be read say nothing.
+        let mut rules = c.rules.iter().filter(|r| !r.attrs.is_empty()).peekable();
+        if rules.peek().is_none() {
+            continue;
+        }
         let _ = write!(out, "<conditionalFormatting sqref=\"{}\">", areas(&c.areas));
-        for r in &c.rules {
+        for r in rules {
             let _ = write!(out, "<cfRule {}", r.attrs);
             if let Some(d) = r.change {
                 let _ = write!(out, " dxfId=\"{d}\"");

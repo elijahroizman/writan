@@ -791,10 +791,11 @@ impl SheetNames {
 pub struct Parts {
     pub package: Package,
     pub charts: usize,
+    pub backgrounds: usize,
 }
 
 impl Default for Parts {
     fn default() -> Parts {
-        Parts { package: Package::new("xl/workbook.xml"), charts: 0 }
+        Parts { package: Package::new("xl/workbook.xml"), charts: 0, backgrounds: 0 }
     }
 }
