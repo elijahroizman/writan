@@ -1726,7 +1726,8 @@ impl Builder<'_, '_, '_> {
         }
     }
 
-    /// How wide the frags from `from` on are, up to the first `mark` in them.
+    /// How far the first `mark` in the frags from `from` on is from where they start. In a right-to-left
+    /// paragraph that's the right, which a number has its end at.
     fn before_mark(&mut self, from: usize, mark: char) -> Option<f64> {
         let mut before = 0.0;
         for f in &self.frags[from..] {
@@ -1735,8 +1736,15 @@ impl Builder<'_, '_, '_> {
                 FragKind::Atomic { text, style, .. } => Some((*style, text.as_str())),
                 _ => None,
             };
-            if let Some((style, number)) = shown.and_then(|(s, t)| Some((s, &t[..t.find(mark)?]))) {
-                return Some(before + self.ctx.width(style, number));
+            if let Some((style, text, at)) = shown.and_then(|(s, t)| Some((s, t, t.find(mark)?))) {
+                if !self.spec.rtl {
+                    return Some(before + self.ctx.width(style, &text[..at]));
+                }
+                let number = |c: char| c.is_ascii_digit() || matches!(c, '.' | ',');
+                let start = text[..at].trim_end_matches(number).len();
+                let after = &text[at + mark.len_utf8()..];
+                let after = &after[..after.len() - after.trim_start_matches(number).len()];
+                return Some(before + self.ctx.width(style, &text[..start]) + self.ctx.width(style, after));
             }
             before += f.width;
         }
@@ -2560,6 +2568,17 @@ mod tests {
         // A stop between the label and the indent comes first.
         spec.tabs = vec![Tab { pos: 18.0, kind: TabKind::Left, leader: None }];
         assert_eq!(layout(&mut ctx, &spec, 500.0).lines[0].frags[1].x, 18.0);
+
+        // Decimal points line up, in a right-to-left paragraph too, where numbers still run to the right.
+        for rtl in [false, true] {
+            for (text, before) in [("\t1.2", 1.0), ("\t1.234", 1.0), ("\t1,234.5", 5.0)] {
+                let mut spec = ParaSpec::plain(text, s);
+                spec.align = if rtl { Align::Right } else { Align::Left };
+                (spec.rtl, spec.tabs) = (rtl, vec![Tab { pos: 200.0, kind: TabKind::Decimal('.'), leader: None }]);
+                let point = layout(&mut ctx, &spec, 500.0).lines[0].frags[1].x + before * 5.0;
+                assert_eq!(point, if rtl { 300.0 - 5.0 } else { 200.0 }, "{text} {rtl}");
+            }
+        }
 
         // Left, center and right, as headers and footers have them.
         let mut spec = ParaSpec::plain("a\tbb\tccc", s);
