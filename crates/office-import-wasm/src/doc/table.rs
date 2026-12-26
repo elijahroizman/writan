@@ -3,6 +3,7 @@
 use office_legacy::records::{u16_at, u32_at};
 
 use super::props::{across, anchors, border, down, ink, long_list, shade, Changes};
+use crate::word::grid::{grid, GridRow};
 use crate::word::model::*;
 
 #[derive(Clone, Default)]
@@ -232,15 +233,8 @@ impl RowProps {
     }
 }
 
-/// Sides closer than this are one side.
-const NEAR: i32 = 12;
-
 /// The rows of a table with what's in their cells, as a table.
 pub fn build(rows: Vec<(RowProps, Vec<Vec<Block>>)>) -> Option<Table> {
-    let mut grid: Vec<i32> = rows.iter().flat_map(|(p, _)| p.edges.iter().copied()).collect();
-    grid.sort_unstable();
-    grid.dedup_by(|a, b| *a - *b < NEAR);
-    let column = |edge: i32| grid.partition_point(|g| *g <= edge).saturating_sub(1);
     let first = rows.first()?.0.clone();
     let mut table = Table {
         width: first.width,
@@ -252,11 +246,8 @@ pub fn build(rows: Vec<(RowProps, Vec<Vec<Block>>)>) -> Option<Table> {
         spacing: first.spacing,
         fixed: !first.fits,
         rtl: first.rtl,
-        grid: grid.windows(2).map(|w| w[1] - w[0]).collect(),
         ..Table::default()
     };
-    // Its side is where the line is, as the new format counts too.
-    table.indent = grid.first().copied().filter(|_| first.align.is_none());
     if first.placed
         && (first.place.x != 0
             || first.place.y != 0
@@ -270,41 +261,28 @@ pub fn build(rows: Vec<(RowProps, Vec<Vec<Block>>)>) -> Option<Table> {
             ..first.place
         });
     }
-    for (props, contents) in rows {
-        let mut row = Row {
-            height: Some(props.height.abs()).filter(|h| *h > 0),
-            exact_height: props.height < 0,
-            header: props.header,
-            cant_split: props.cant_split,
-            ..Row::default()
+    let rows = rows.into_iter().map(|(props, contents)| {
+        let mut row = GridRow {
+            row: Row {
+                height: Some(props.height.abs()).filter(|h| *h > 0),
+                exact_height: props.height < 0,
+                header: props.header,
+                cant_split: props.cant_split,
+                ..Row::default()
+            },
+            edges: props.edges,
+            merged: Vec::new(),
         };
-        let edge = |i: usize| props.edges.get(i).copied();
-        row.before = edge(0).map_or(0, |e| column(e) as u32);
-        let last = props.edges.last().map_or(0, |e| column(*e));
-        row.after = grid.len().saturating_sub(1 + last) as u32;
-        for (i, blocks) in contents.into_iter().enumerate() {
-            let p = props.cells.get(i).cloned().unwrap_or_default();
-            let (from, to) = (edge(i).map_or(last, column), edge(i + 1).map_or(last, column));
-            // Merged into the one before it.
-            if p.flags & 3 == 2 {
-                if let Some(before) = row.cells.last_mut() {
-                    before.span += (to - from) as u32;
-                    if let (Some(Width::Twips(w)), Some(a), Some(b)) = (&mut before.width, edge(i), edge(i + 1)) {
-                        *w += b - a;
-                    }
-                    before.borders.right = p.borders.right.or(before.borders.right);
-                    continue;
-                }
-            }
-            let down = p.vertical.unwrap_or(match p.flags >> 5 & 3 {
-                1 => Merge::Continue,
-                2 | 3 => Merge::Start,
-                _ => Merge::No,
-            });
-            row.cells.push(Cell {
-                width: edge(i).zip(edge(i + 1)).map(|(a, b)| Width::Twips(b - a)),
-                span: (to - from) as u32,
-                down,
+        let mut cells = props.cells.into_iter();
+        for blocks in contents {
+            let p = cells.next().unwrap_or_default();
+            row.merged.push(p.flags & 3 == 2);
+            row.row.cells.push(Cell {
+                down: p.vertical.unwrap_or(match p.flags >> 5 & 3 {
+                    1 => Merge::Continue,
+                    2 | 3 => Merge::Start,
+                    _ => Merge::No,
+                }),
                 borders: p.borders,
                 diagonal_down: p.diagonals[0],
                 diagonal_up: p.diagonals[1],
@@ -320,9 +298,10 @@ pub fn build(rows: Vec<(RowProps, Vec<Vec<Block>>)>) -> Option<Table> {
                 },
                 no_wrap: p.flags & 0x2000 != 0,
                 blocks,
+                ..Cell::default()
             });
         }
-        table.rows.push(row);
-    }
-    Some(table)
+        row
+    });
+    Some(grid(table, rows.collect()))
 }

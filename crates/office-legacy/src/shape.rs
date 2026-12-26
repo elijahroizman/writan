@@ -156,6 +156,15 @@ impl<'a> Props<'a> {
         }
     }
 
+    /// Sets one, for a format that has these properties in a way of its own.
+    pub fn put(&mut self, id: u16, value: u32) {
+        self.set(id, Value::Plain(value));
+    }
+
+    pub fn put_data(&mut self, id: u16, data: &'a [u8]) {
+        self.set(id, Value::Data(data));
+    }
+
     fn value(&self, id: u16) -> Option<Value<'a>> {
         self.0.binary_search_by_key(&id, |p| p.0).ok().map(|at| self.0[at].1)
     }

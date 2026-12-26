@@ -6,9 +6,9 @@
 
 mod art;
 mod file;
-mod lists;
-mod props;
-mod styles;
+pub mod lists;
+pub mod props;
+pub mod styles;
 mod table;
 
 use std::collections::{BTreeMap, HashMap};
@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, HashMap};
 use office_legacy::package::Package;
 use office_legacy::records::{i32_at, u16_at, u32_at};
 
+use crate::word::fields::{kind, link, Field};
 use crate::word::model::*;
 use crate::word::write::{write, MAIN};
 use art::Art;
@@ -71,15 +72,6 @@ struct Reader<'a> {
     events: BTreeMap<usize, Vec<Inline>>,
     /// How many text boxes the text being read is in.
     boxes: usize,
-}
-
-/// What a field turns into.
-#[derive(Clone, Copy, PartialEq)]
-enum Field {
-    Kept,
-    /// Only what it shows: Word can't work it out again without what's left out.
-    Shown,
-    Link,
 }
 
 /// A table being read: its rows so far, the row's cells, and the cell's blocks.
@@ -284,6 +276,10 @@ impl<'a> Reader<'a> {
                 (_, depth) => (depth.max(1) as usize).min(DEEPEST),
             };
             settle(&mut tables, &mut out, depth);
+            // Every paragraph in a floating table says where the table is.
+            if depth > 0 {
+                para.frame = None;
+            }
             let char = file.text.get(end).copied().filter(|_| end < range.end);
             let row_end = depth > 0 && if depth == 1 { state.row_end } else { state.inner_row_end };
             if let Some(t) = tables.last_mut().filter(|_| row_end) {
@@ -551,15 +547,7 @@ fn fields(text: &[u16], first: usize) -> Fields {
             mark::FIELD_END => {
                 let Some((start, shown, code)) = open.pop() else { continue };
                 let code = String::from_utf16_lossy(&code).trim().to_string();
-                let name = code.split([' ', '\\', '"']).next().unwrap_or("").to_uppercase();
-                let kind = match name.as_str() {
-                    "HYPERLINK" => Field::Link,
-                    // Objects show as their pictures, and forms and shapes as they are.
-                    "EMBED" | "LINK" | "SHAPE" | "CONTROL" | "FORMTEXT" | "FORMCHECKBOX" | "FORMDROPDOWN" | "PRIVATE" | "ADDIN" | "" => {
-                        Field::Shown
-                    }
-                    _ => Field::Kept,
-                };
+                let kind = kind(&code);
                 let shown_at = shown.unwrap_or(i);
                 let field = std::rc::Rc::new(FieldAt { start: start + first, shown: shown_at + first, end: i + first, code, kind });
                 for mark in [start, shown_at, i] {
@@ -578,48 +566,6 @@ fn fields(text: &[u16], first: usize) -> Fields {
         }
     }
     out
-}
-
-/// A link's address, place in it, and tip, from its field's code.
-fn link(code: &str) -> Inline {
-    let (mut address, mut anchor, mut tip) = (None, None, None);
-    let mut next = &mut address;
-    let mut rest = code.trim_start().get(9..).unwrap_or("").trim_start();
-    while !rest.is_empty() {
-        let word;
-        if let Some(quoted) = rest.strip_prefix('"') {
-            // A backslash is written twice in quotes.
-            let end = quoted.find('"').unwrap_or(quoted.len());
-            word = quoted[..end].replace("\\\\", "\\");
-            rest = quoted.get(end + 1..).unwrap_or("");
-        } else {
-            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-            word = rest[..end].to_string();
-            rest = &rest[end..];
-            match word.as_str() {
-                "\\l" => {
-                    next = &mut anchor;
-                    rest = rest.trim_start();
-                    continue;
-                }
-                "\\o" => {
-                    next = &mut tip;
-                    rest = rest.trim_start();
-                    continue;
-                }
-                w if w.starts_with('\\') => {
-                    rest = rest.trim_start();
-                    continue;
-                }
-                _ => {}
-            }
-        }
-        if !word.is_empty() {
-            next.get_or_insert(word);
-        }
-        rest = rest.trim_start();
-    }
-    Inline::Link { address, anchor, tip, content: Vec::new() }
 }
 
 /// The paragraph a header, note or comment ends with isn't one of its own.
