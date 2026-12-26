@@ -2,6 +2,7 @@ import './settings.css'
 import { Bot, ChevronRight, Monitor, Copy, Download, FolderOpen, GripVertical, History, Info, Keyboard, MoreHorizontal, Palette, PanelRight, Pencil, Plus, RotateCcw, Save, ScanText, Search, Settings2, Share, SlidersHorizontal, Trash2, X } from 'lucide-react'
 import type { PointerEvent as ReactPointerEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { runCommand } from '../App'
 import { canSetDefaults, defaultStatus, makeDefault, openDefaultAppsSettings } from '../lib/defaults'
 import { KINDS } from '../lib/kinds'
 import { formatBytes as formatOcrBytes, OCR_PACK_CATALOG } from '../lib/ocr/catalog'
@@ -294,8 +295,18 @@ function GeneralPage() {
         <SettingsRow label="Welcome tour" hint="Show the first-run screen again.">
           <Button onClick={() => (setOpen(false), useSetup.getState().show())}>Show the tour again</Button>
         </SettingsRow>
-        <UsageDataRow />
+        {!isDevCopy && <UsageDataRow />}
       </SettingsSection>
+
+      {isDevCopy && (
+        <SettingsSection title="Writan Dev">
+          <SettingsRow label="Remove Writan Dev" hint="Quits, then deletes this app and everything it keeps: settings, saved versions and what it set up for agents. Your documents and your installed Writan stay.">
+            <Button variant="danger" onClick={() => void runCommand('remove-dev-copy')}>
+              Remove
+            </Button>
+          </SettingsRow>
+        </SettingsSection>
+      )}
     </>
   )
 }

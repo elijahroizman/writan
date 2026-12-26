@@ -34,3 +34,13 @@ test('platforms are named one by one or all together, and default to Apple silic
   assert.throws(() => platforms('constructor'), /Not a platform/)
   assert.deepEqual(matrix('linux-x64'), { include: [{ platform: 'linux-x64', target: '', ...PLATFORMS['linux-x64'] }] })
 })
+
+test('Writan Dev’s installer has its own icons', () => {
+  const icons = (path) => JSON.parse(read(path)).bundle.icon
+  const dev = icons('src-tauri/tauri.dev-app.conf.json')
+  assert.equal(dev.length, icons('src-tauri/tauri.conf.json').length)
+  for (const icon of dev) {
+    assert.match(icon, /^icons\/dev-app\//)
+    assert.notDeepEqual(readFileSync(new URL(`../../src-tauri/${icon}`, import.meta.url)), readFileSync(new URL(`../../src-tauri/${icon.replace('dev-app/', '')}`, import.meta.url)))
+  }
+})

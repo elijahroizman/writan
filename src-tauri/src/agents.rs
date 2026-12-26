@@ -192,6 +192,20 @@ pub async fn agents_remove(agent: String) -> Result<String, String> {
     .map_err(|e| e.to_string())?
 }
 
+/// Takes Writan's server out of every agent. Returns what has to be done by hand.
+pub(crate) fn remove_all() -> Vec<String> {
+    let _guard = AGENT_MUTATION_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    match home() {
+        Ok(home) => SPECS
+            .iter()
+            .filter_map(|s| remove(&home, s.id).err())
+            .collect(),
+        Err(e) => vec![e],
+    }
+}
+
 fn remove(home: &Path, agent: &str) -> Result<String, String> {
     let s = spec(agent)?;
     let removed = match s.config {

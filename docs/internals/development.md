@@ -49,7 +49,9 @@ That builds on GitHub (`.github/workflows/dev-app.yml`), waits about 10 minutes 
 
 A branch without the workflow is merged with the one the workflow runs from, for that build only. If the two conflict, the build stops and names the files.
 
-Anything new that the app keeps outside its own data folder, or registers with the system, needs a separate name for Writan Dev in `src-tauri/src/identity.rs`.
+**Settings › General › Remove** deletes Writan Dev and everything it keeps, and leaves the installed Writan alone. From a terminal, quit it and run `writan-dev remove`; on a Mac the command is `"/Applications/Writan Dev.app/Contents/MacOS/writan-dev"` unless you installed it. The paths are in `src-tauri/src/dev_copy.rs`.
+
+Anything new that the app keeps outside its own data folder, or registers with the system, needs a separate name for Writan Dev in `src-tauri/src/identity.rs`, and removing in `dev_copy.rs`.
 
 ## Commands
 
@@ -128,7 +130,7 @@ cp /tmp/icons/{32x32.png,128x128.png,128x128@2x.png,icon.ico,icon.png} src-tauri
 
 `public/favicon.svg` is the same mark, full bleed for small browser sizes.
 
-After changing `Logo` in `src/components/ui.tsx`, run `node scripts/app-icons.mjs` to regenerate the runtime icon variants: `src-tauri/icons/variants/*.png` for macOS and `src-tauri/icons/variants/full/*.png` for Windows and Linux.
+After changing `Logo` in `src/components/ui.tsx`, run `node scripts/app-icons.mjs` to regenerate Writan Dev's icons in `src-tauri/icons/dev-app/` and the runtime icon variants: `src-tauri/icons/variants/*.png` for macOS and `src-tauri/icons/variants/full/*.png` for Windows and Linux.
 
 ## Windows installer hooks
 

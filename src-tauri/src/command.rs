@@ -106,6 +106,10 @@ pub fn run() -> Option<i32> {
             fail(MOVED);
             Some(1)
         }
+        Some("remove") if crate::identity::DEV_COPY => {
+            attach_console();
+            Some(remove())
+        }
         Some("-h" | "--help") => {
             attach_console();
             print!("{}", usage());
@@ -117,6 +121,25 @@ pub fn run() -> Option<i32> {
             Some(0)
         }
         _ => open(&args),
+    }
+}
+
+/// `writan-dev remove`: what the button in Settings does, from a terminal.
+fn remove() -> i32 {
+    if app_pid().is_some() {
+        fail("quit Writan Dev first");
+        return 1;
+    }
+    match crate::dev_copy::remove() {
+        Ok(by_hand) => {
+            println!("Removed Writan Dev.");
+            by_hand.iter().for_each(|line| println!("{line}"));
+            0
+        }
+        Err(e) => {
+            fail(&e);
+            1
+        }
     }
 }
 

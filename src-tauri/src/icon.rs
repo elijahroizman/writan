@@ -29,6 +29,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::Manager;
 
+use crate::identity::DEV_COPY;
+
 /// A theme's icon is a 512 px PNG of a few dozen KB; anything far bigger isn't one.
 const MAX_PNG: usize = 4 * 1024 * 1024;
 /// Records what Writan wrote on disk so reverting to Default only clears Writan's own changes.
@@ -44,6 +46,7 @@ static SYNC: Mutex<()> = Mutex::new(());
 #[cfg(target_os = "macos")]
 fn png(variant: &str) -> Result<&'static [u8], String> {
     match variant {
+        "dark" if DEV_COPY => Ok(include_bytes!("../icons/dev-app/mac.png")),
         "dark" => Ok(include_bytes!("../icons/variants/dark.png")),
         "blue" => Ok(include_bytes!("../icons/variants/blue.png")),
         "light" => Ok(include_bytes!("../icons/variants/light.png")),
@@ -54,6 +57,7 @@ fn png(variant: &str) -> Result<&'static [u8], String> {
 #[cfg(not(target_os = "macos"))]
 fn png(variant: &str) -> Result<&'static [u8], String> {
     match variant {
+        "dark" if DEV_COPY => Ok(include_bytes!("../icons/dev-app/icon.png")),
         "dark" => Ok(include_bytes!("../icons/variants/full/dark.png")),
         "blue" => Ok(include_bytes!("../icons/variants/full/blue.png")),
         "light" => Ok(include_bytes!("../icons/variants/full/light.png")),
@@ -386,7 +390,7 @@ fn dock_shows(prefs: &str, bundle_id: &str) -> bool {
 
 /// The per-user cache folder (`/var/folders/…/C/`) the Dock keeps its icon cache in.
 #[cfg(target_os = "macos")]
-fn darwin_user_cache_dir() -> Option<PathBuf> {
+pub(crate) fn darwin_user_cache_dir() -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let mut buf = vec![0u8; 1024];
     let len = unsafe {
@@ -486,14 +490,18 @@ fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
 /// Every size directory Tauri packages into `/usr/share/icons/hicolor` plus standard high-DPI sizes,
 /// so the user override shadows every exact-size match in the system theme.
 #[cfg(target_os = "linux")]
-const LINUX_HICOLOR_TARGETS: [(&str, u32); 6] = [
-    ("32x32/apps/writan.png", 32),
-    ("128x128/apps/writan.png", 128),
-    ("128x128@2/apps/writan.png", 256),
-    ("256x256/apps/writan.png", 256),
-    ("256x256@2/apps/writan.png", 512),
-    ("512x512/apps/writan.png", 512),
-];
+static LINUX_HICOLOR_TARGETS: std::sync::LazyLock<[(String, u32); 6]> =
+    std::sync::LazyLock::new(|| {
+        [
+            ("32x32", 32),
+            ("128x128", 128),
+            ("128x128@2", 256),
+            ("256x256", 256),
+            ("256x256@2", 512),
+            ("512x512", 512),
+        ]
+        .map(|(dir, size)| (format!("{dir}/apps/{}.png", crate::identity::COMMAND), size))
+    });
 
 #[cfg(target_os = "linux")]
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -546,7 +554,7 @@ fn sync_linux_hicolor(
                 .iter()
                 .all(|(rel, hash)| file_matches_hash(&hicolor.join(rel), hash))
             && LINUX_HICOLOR_TARGETS.iter().all(|(rel, _)| {
-                state.files.contains_key(*rel)
+                state.files.contains_key(rel)
                     || std::fs::symlink_metadata(hicolor.join(rel)).is_ok()
             })
         {
@@ -555,7 +563,7 @@ fn sync_linux_hicolor(
     }
 
     let mut encoded: BTreeMap<u32, (Vec<u8>, String)> = BTreeMap::new();
-    for &(_, size) in &LINUX_HICOLOR_TARGETS {
+    for &(_, size) in LINUX_HICOLOR_TARGETS.iter() {
         if encoded.contains_key(&size) {
             continue;
         }
@@ -571,9 +579,9 @@ fn sync_linux_hicolor(
 
     let mut next_files = BTreeMap::new();
     let mut changed = false;
-    for &(rel, size) in &LINUX_HICOLOR_TARGETS {
+    for (rel, size) in LINUX_HICOLOR_TARGETS.iter() {
         let path = hicolor.join(rel);
-        let (png_bytes, new_hash) = &encoded[&size];
+        let (png_bytes, new_hash) = &encoded[size];
         let can_write = match std::fs::symlink_metadata(&path) {
             Err(_) => true,
             Ok(meta) if meta.is_file() => existing
@@ -622,6 +630,18 @@ fn window_icon(image: tauri::image::Image<'static>, rgba: &[u8]) -> tauri::image
     }
     let side = LINUX_WINDOW_ICON;
     tauri::image::Image::new_owned(resize_rgba(rgba, width, height, side, side), side, side)
+}
+
+/// The icons Writan Dev may have written, for taking them out with it (dev_copy.rs).
+#[cfg(target_os = "linux")]
+pub(crate) fn dev_copy_icons() -> Vec<PathBuf> {
+    let Some(hicolor) = xdg_hicolor_dir().filter(|_| crate::identity::DEV_COPY) else {
+        return Vec::new();
+    };
+    LINUX_HICOLOR_TARGETS
+        .iter()
+        .map(|(rel, _)| hicolor.join(rel))
+        .collect()
 }
 
 #[cfg(target_os = "linux")]

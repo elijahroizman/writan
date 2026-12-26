@@ -13,7 +13,7 @@
 // What may be sent is in lib/analytics/events.ts; docs/internals/analytics.md explains it.
 
 import { create } from 'zustand'
-import { isMac, isTauri, isWeb, isWindows } from '../lib/platform'
+import { isDevCopy, isMac, isTauri, isWeb, isWindows } from '../lib/platform'
 import { ANALYTICS_COOKIE, ANALYTICS_ID_COOKIE, deleteCookie, getCookie, setCookie } from '../web/cookies'
 import type { EventName, Events } from '../lib/analytics/events'
 import { versionOf } from '../lib/analytics/events'
@@ -36,6 +36,8 @@ interface Config {
 }
 
 function readConfig(): Config | null {
+  // Writan Dev never sends any, whatever it was built with (nor does Rust: `analytics_send`).
+  if (isDevCopy) return null
   // Test builds can stand in a key, to check what would be sent.
   const test = import.meta.env.VITE_TEST_HOOKS ? (globalThis as { __analyticsTest?: { key?: string } }).__analyticsTest : undefined
   const key = (test?.key ?? import.meta.env.VITE_POSTHOG_KEY ?? '').trim()

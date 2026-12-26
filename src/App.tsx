@@ -609,11 +609,12 @@ export async function runCommand(id: string) {
       break
     }
     case 'quit':
+    case 'remove-dev-copy':
       // The Dock's Quit can arrive while Quit is already asking.
       if (quitting) break
       quitting = true
       try {
-        if (await confirmDiscardAll()) await leave(platform.quitApp)
+        if (await confirmDiscardAll()) await leave(id === 'quit' ? platform.quitApp : platform.removeDevCopy)
       } finally {
         // Still here: it was called off.
         quitCalledOff()
@@ -768,6 +769,8 @@ async function leave(go: () => Promise<void>): Promise<void> {
     await go()
   } catch (err) {
     stayed()
+    // A password question they closed.
+    if (err === 'cancelled') return
     await platform.showError(String((err as Error)?.message ?? err), 'Writan couldn’t quit')
   }
 }

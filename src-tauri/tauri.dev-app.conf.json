@@ -6,6 +6,13 @@
   "bundle": {
     "createUpdaterArtifacts": false,
     "fileAssociations": [],
+    "icon": [
+      "icons/dev-app/32x32.png",
+      "icons/dev-app/128x128.png",
+      "icons/dev-app/128x128@2x.png",
+      "icons/dev-app/icon.icns",
+      "icons/dev-app/icon.ico"
+    ],
     "linux": {
       "deb": {
         "desktopTemplate": null,
@@ -31,7 +38,8 @@
     },
     "windows": {
       "nsis": {
-        "installerHooks": null
+        "installerHooks": null,
+        "installerIcon": "icons/dev-app/icon.ico"
       }
     }
   },

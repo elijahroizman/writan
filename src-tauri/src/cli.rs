@@ -155,23 +155,30 @@ pub async fn cli_install<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
 pub async fn cli_uninstall<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        if !cli_status(app).installed {
-            return Ok(());
-        }
-        tauri::async_runtime::spawn_blocking(|| match std::fs::remove_file(TARGET) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                as_admin(&format!("rm -f {}", shell_quote(TARGET)))
-            }
-            Err(e) => Err(e.to_string()),
-        })
-        .await
-        .map_err(|e| e.to_string())?
+        let _ = app;
+        tauri::async_runtime::spawn_blocking(uninstall_script)
+            .await
+            .map_err(|e| e.to_string())?
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = app;
         Ok(())
+    }
+}
+
+/// Takes the command out of /usr/local/bin if Writan put it there, asking for an administrator's
+/// password if need be.
+#[cfg(target_os = "macos")]
+pub(crate) fn uninstall_script() -> Result<(), String> {
+    if !std::fs::read_to_string(TARGET).is_ok_and(|s| s.contains(MARKER)) {
+        return Ok(());
+    }
+    match std::fs::remove_file(TARGET) {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            as_admin(&format!("rm -f {}", shell_quote(TARGET)))
+        }
+        other => other.map_err(|e| e.to_string()),
     }
 }
 

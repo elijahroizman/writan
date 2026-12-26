@@ -562,6 +562,14 @@ export async function quitApp(): Promise<void> {
   await invoke('quit_app')
 }
 
+/** Removes Writan Dev and everything it keeps, then quits (src-tauri/src/dev_copy.rs). */
+export async function removeDevCopy(): Promise<void> {
+  const { invoke } = await core()
+  const byHand = await invoke<string[]>('remove_dev_copy')
+  if (byHand.length) await showError(byHand.join('\n'), 'Do the rest by hand')
+  await invoke('quit_app')
+}
+
 type Unlisten = () => void
 
 export async function listen<T>(event: string, handler: (payload: T) => void): Promise<Unlisten> {
