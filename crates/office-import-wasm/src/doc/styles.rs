@@ -13,6 +13,7 @@ struct Read {
     toggles: u16,
     rtl: bool,
     list: Option<(u32, u8)>,
+    frame: Option<Frame>,
 }
 
 /// The document's styles, by their number in it.
@@ -160,7 +161,7 @@ impl Styles {
         for (i, e) in entries.iter().enumerate() {
             let read = e.as_ref().and_then(|e| {
                 let id = ids[i].as_ref()?.0.clone();
-                Some(Read { kind: e.kind, base: e.base, id, toggles: 0, rtl: false, list: None })
+                Some(Read { kind: e.kind, base: e.base, id, toggles: 0, rtl: false, list: None, frame: None })
             });
             styles.read.push(read);
         }
@@ -181,8 +182,9 @@ impl Styles {
             let (Some(e), Some((own_id, name))) = (&entries[i], &ids[i]) else { continue };
             let same_kind = |b: &u16| styles.read.get(*b as usize).and_then(|s| s.as_ref()).is_some_and(|s| s.kind == e.kind);
             let base = e.base.filter(same_kind);
-            let (base_toggles, base_rtl, base_list) =
-                base.and_then(|b| styles.read[b as usize].as_ref()).map_or((0, false, None), |b| (b.toggles, b.rtl, b.list));
+            let (base_toggles, base_rtl, base_list, base_frame) = base
+                .and_then(|b| styles.read[b as usize].as_ref())
+                .map_or((0, false, None, None), |b| (b.toggles, b.rtl, b.list, b.frame.clone()));
             let mut style = Style {
                 kind: if e.kind == 1 { StyleKind::Paragraph } else { StyleKind::Character },
                 id: own_id.clone(),
@@ -202,12 +204,11 @@ impl Styles {
                 run.apply(list, base_toggles, names, &styles);
             }
             let level = para.level();
-            style.para = para.finish(base_rtl);
+            style.para = para.finish(base_rtl, base_frame.as_ref());
             // A heading's level in a list can be all its style says about it.
             if let (None, Some(level)) = (style.para.list, level) {
                 style.para.list = base_list.map(|(list, _)| (list, level));
             }
-            style.para.frame = None;
             run.chars.style = None;
             style.chars = run.chars;
             if (1..=9).contains(&e.number) && style.para.outline.is_none() {
@@ -218,6 +219,7 @@ impl Styles {
             let on = toggles(&style.chars, base_toggles);
             if let Some(read) = &mut styles.read[i] {
                 (read.toggles, read.rtl, read.list) = (on, rtl, list);
+                read.frame = style.para.frame.clone();
             }
             styles.toggles.insert(own_id.clone(), on);
             out[i] = Some(style);
@@ -249,6 +251,10 @@ impl Styles {
 
     pub fn is_rtl(&self, number: u16) -> bool {
         self.get(number).is_some_and(|s| s.rtl)
+    }
+
+    pub fn frame(&self, number: u16) -> Option<&Frame> {
+        self.get(number)?.frame.as_ref()
     }
 
     pub fn list(&self, number: u16) -> Option<(u32, u8)> {
