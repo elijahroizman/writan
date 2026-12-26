@@ -105,6 +105,7 @@ fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result
             Item("save-as", "Save As…", Some("CmdOrCtrl+Shift+S")),
             Item("revert", "Reload from Disk", Some("CmdOrCtrl+R")),
             Item("version-history", "Version History…", None),
+            Item("password", "Password…", None),
             Item("report-render", "This Document Looks Wrong…", None),
             Item("share", "Share…", None),
             Sep,

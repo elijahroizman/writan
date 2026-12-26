@@ -108,11 +108,14 @@ function fromTemplate(path: string, kind: DocKind, bytes: Uint8Array): DocTab {
 /** The kinds whose files can have a password Writan types in for them. PDFs ask for their own. */
 const OFFICE: ReadonlySet<DocKind> = new Set<DocKind>(['docx', 'pptx', 'xlsx'])
 
+/** Tabs whose file is getting another password (lib/protection.ts, `setPassword`). None can start a session. */
+export const changingPassword = new Set<string>()
+
 /** Whether a tab's file still waits for its password. */
 export const isLocked = (tab: DocTab) => !!tab.bytes && isProtected(tab.bytes)
 
 /** What a tab's file is written as: the document, protected if it has a password. */
-const toWrite = async (document: Uint8Array, { password }: DocTab) => (password === undefined ? document : (await import('../engine/crypt/client')).protectDocument(document, password))
+const toWrite = async (document: Uint8Array, password: string | undefined) => (password === undefined ? document : (await import('../engine/crypt/client')).protectDocument(document, password))
 
 /** A tab's password for its file as it was just read again: none if the file no longer has one. */
 const passwordFor = (tab: DocTab, file: Uint8Array) => (isProtected(file) ? tab.password : undefined)
@@ -614,6 +617,8 @@ export const collabHooks = {
   saving: (_tabId: string, _path: string): NoteSave | null => null,
   /** Whether this tab shares its document with others, who'd lose it if the tab loaded other bytes. */
   hosting: (_tabId: string): boolean => false,
+  /** Whether its document is in a session at all, also one for this computer's agents only. */
+  inSession: (_tabId: string): boolean => false,
 }
 
 /** An unsaved document crash recovery kept (see lib/recovery.ts). */
@@ -754,10 +759,10 @@ interface WorkspaceState {
    * Save a tab. `to` saves to that path without asking. `quiet` throws on failure instead of
    * showing an error (autosave reports failures itself). `unasked`: its questions come up by
    * themselves (lib/dialogs.ts). `label` names this version in the
-   * file's version history. `onlyIf` is asked once saves already in progress are over, and
+   * file's version history. `password` becomes the file's, with null for none. `onlyIf` is asked once saves already in progress are over, and
    * answers false to save nothing.
    */
-  save(id?: string, opts?: { saveAs?: boolean; to?: string; quiet?: boolean; unasked?: boolean; label?: string; onlyIf?: (tab: DocTab) => boolean }): Promise<boolean>
+  save(id?: string, opts?: { saveAs?: boolean; to?: string; quiet?: boolean; unasked?: boolean; label?: string; password?: string | null; onlyIf?: (tab: DocTab) => boolean }): Promise<boolean>
   /**
    * Put an earlier version back: unsaved changes are saved first (so they're in the history
    * too), then the version is saved over the file, named `label`, and the tab reloads it.
@@ -1325,6 +1330,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             normalizedPpt = true
           }
           let copyTo: string | null = null
+          const password = opts?.password === undefined ? tab.password : (opts.password ?? undefined)
           const write = (savePath: string) => withSaveLock(savePath, async () => {
             editor.prepareSave?.()
             // Counted as a change before the save starts, or the tab would still seem unsaved after it.
@@ -1335,7 +1341,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             // An editor takes the bytes before its first await, so nothing comes between.
             const taking = editor.getBytes()
             const note = collabHooks.saving(tab.id, savePath)
-            const bytes = await toWrite(await asFileType(await taking, savePath, savePath === tab.path), tab)
+            const bytes = await toWrite(await asFileType(await taking, savePath, savePath === tab.path), password)
             // Asked about the very bytes this writes: an edit can come at any moment before or after.
             const breaks = !!editor.breaksSignature?.(bytes)
             if (breaks && (await isOwnFile(tab, savePath))) {
@@ -1367,7 +1373,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             const title = stripExtension(platform.basename(savedPath))
             const dirty = (edits.get(tab.id) ?? 0) !== editsBefore || editor.getRevision?.() !== revisionBefore || getEditor(tab.id) !== editor
             if (!dirty) editor.markSaved?.()
-            set({ tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, path: savedPath, title, dirty, recovered: dirty && !!t.recovered, startsDirty: dirty ? t.startsDirty : undefined } : t)) })
+            set({ tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, path: savedPath, title, password, dirty, recovered: dirty && !!t.recovered, startsDirty: dirty ? t.startsDirty : undefined } : t)) })
             addRecent(savedPath, tab.kind)
             previewHooks.saved(tab.id)
             track('document_saved', { kind: usageKind(tab.kind), autosave: !!opts?.quiet })
@@ -1415,7 +1421,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         // The file can have had another type then, under another name.
         bytes = await asFileType(bytes, path)
         // The version may be from before the file had this password, or any.
-        const file = await toWrite(bytes, now)
+        const file = await toWrite(bytes, now.password)
         const saved = await saveOver(now, path, file, { history: true, label })
         if (!saved) return false
         // More was typed while the version was written: that stays, unsaved, and saves over it later.

@@ -2,7 +2,7 @@
 // history or kept for a crash is protected with it too, with nothing of the document in the clear.
 import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
-import { launch, start, open, done, settled, giveName, shot } from './harness.mjs'
+import { launch, start, open, done, settled, giveName } from './harness.mjs'
 
 const sample = (name) => resolve(import.meta.dirname, `../samples/${name}`)
 const XLSX = sample('S2-password.xlsx')
@@ -16,6 +16,7 @@ const { browser, page, logs } = await launch({
     window.__versions = versions
     window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
       if (cmd === 'write_file' && opts?.headers?.['x-history']) versions.unshift({ version: { id: String(versions.length), hash: '', time: Date.now(), size: args.length, source: 'save' }, bytes: new Uint8Array(args) })
+      if (cmd === 'history_delete') return void versions.splice(versions.findIndex((v) => v.version.id === args.id), 1)
       if (cmd === 'history_list') return versions.map((v) => v.version)
       if (cmd === 'history_read') return versions.find((v) => v.version.id === args.id).bytes.slice().buffer
       return inner(cmd, args, opts)
@@ -64,7 +65,6 @@ for (const [name, password, engine] of [
   assert.equal(await view.getByRole('alert').count(), 0, `${name} doesn't say a password was wrong before one is typed`)
   await unlock('wrong')
   await view.getByRole('alert').waitFor()
-  if (process.env.SHOT && name === 'S2-password.docx') await shot(page, process.env.SHOT, view)
   await unlock(password)
   await ready(engine)
   await settled(() => page.evaluate((e) => !!window[e], engine), Boolean)
@@ -165,5 +165,73 @@ await giveName(page, 'Ada')
 await page.getByText('Documents with one can’t be shared').waitFor()
 assert.deepEqual((await storage()).previews ?? [], [], 'Home has no preview of it')
 console.log('PASS  it isn’t shared, and has no preview')
+
+// ── Setting, changing and removing one
+const ask = async () => {
+  await page.evaluate(() => window.__fake.emit('menu', 'password'))
+  const dialog = page.getByRole('dialog', { name: /password (for|of)/ })
+  await dialog.waitFor()
+  return dialog
+}
+const choose = async (dialog, password, again = password) => {
+  await dialog.getByLabel('New password').fill(password)
+  await dialog.getByLabel('Type it again').fill(again)
+  await page.keyboard.press('Enter')
+}
+const written = (n) => page.waitForFunction((n) => window.__fake.writes.length > n, n)
+const writes = () => page.evaluate(() => window.__fake.writes.length)
+
+await page.keyboard.press('Escape')
+await page.evaluate(() => (window.__versions.length = 0))
+await open(page, sample('S1-xlsx-html-cells.xlsx'))
+await page.waitForFunction(() => window.__workspace.getEditor(window.__workspace.useWorkspace.getState().activeId))
+await page.evaluate(() => (window.__fake.savePath = '/out/plain.xlsx'))
+assert.equal(await save({ saveAs: true }), true)
+assert.ok(!isProtected(await lastWrite()))
+
+let dialog = await ask()
+await choose(dialog, 'first', 'frist')
+await dialog.getByRole('alert').waitFor()
+let n = await writes()
+await choose(dialog, 'first')
+await written(n)
+assert.ok(isProtected(await lastWrite()), 'setting a password saves the file with it')
+// The version from before it.
+await page.getByRole('alertdialog', { name: 'Delete the versions without a password?' }).getByRole('button', { name: 'Delete them' }).click()
+assert.equal(await settled(() => page.evaluate(() => window.__versions.length), (n) => n === 1), 1, 'and only the version with it stays')
+
+// Edited, so that what's kept for a crash has the first password when the second is set.
+await type(4, 'BEFORECHANGE')
+await settled(storage, (s) => s.ops?.length > 0)
+n = await writes()
+await page.evaluate(() => (window.__fake.writeDelay = 1500))
+await choose(await ask(), 'second')
+await page.waitForTimeout(300)
+await type(5, 'WHILESAVING')
+await written(n)
+await page.evaluate(() => (window.__fake.writeDelay = 0))
+// Nothing typed after it: the edit from during the save has to be kept under the new password by itself.
+await page.waitForTimeout(2500)
+await page.reload()
+await page.waitForFunction(() => window.__workspace)
+await field.waitFor()
+await unlock('first')
+await view.getByRole('alert').waitFor()
+await unlock('second')
+await ready('__sheets')
+for (const [row, text] of [[4, 'BEFORECHANGE'], [5, 'WHILESAVING']]) assert.ok((await settled(() => cell(row), (c) => c.includes(text))).includes(text), `${text} comes back with the new password`)
+
+// The reload emptied the test's disk, so it's saved as a new file.
+await page.evaluate(() => (window.__fake.savePath = '/out/plain.xlsx'))
+n = await writes()
+await (await ask()).getByRole('button', { name: 'Remove password' }).click()
+await written(n)
+assert.ok(!isProtected(await lastWrite()), 'removing it saves the file without one')
+await settled(storage, (s) => !s.docs.length)
+await page.evaluate(() => (window.__fake.failWrite = 'The disk is full'))
+await choose(await ask(), 'third')
+await page.getByText('The disk is full').waitFor()
+assert.equal(await page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.find((t) => t.id === window.__workspace.useWorkspace.getState().activeId).password), undefined, 'a save that fails sets nothing')
+console.log('PASS  a password can be set, changed and removed')
 
 await done(browser, logs)
