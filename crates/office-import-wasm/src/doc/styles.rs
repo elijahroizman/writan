@@ -1,11 +1,12 @@
 //! The style sheet, and which formatting each stretch of text has ([MS-DOC] 2.9.271, 2.4.6).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use office_legacy::records::{u16_at, u32_at};
 
 use super::file::{plc, utf16, File, Table};
 use super::props::{short_change, toggles, Names, ParaState, Run};
+use crate::unique::Unique;
 use crate::word::model::*;
 
 struct Read {
@@ -62,13 +63,15 @@ fn built_in(number: u16) -> Option<String> {
 /// The names and ids styles have so far. Word wants each of them once.
 #[derive(Default)]
 pub struct StyleNames {
-    names: HashSet<String>,
-    ids: HashSet<String>,
+    names: Unique,
+    ids: Unique,
 }
 
 impl StyleNames {
     pub fn name(&mut self, name: &str) -> String {
-        free(&mut self.names, if name.is_empty() { "Style" } else { name }, " ")
+        // Word's longest is 253.
+        let name: String = name.chars().take(200).collect();
+        self.names.add(if name.is_empty() { "Style" } else { &name }, " ")
     }
 
     /// A style's id: its name's letters and digits, as Word makes them.
@@ -79,18 +82,8 @@ impl StyleNames {
             id.extend(chars.next().into_iter().flat_map(|c| c.to_uppercase()));
             id.extend(chars);
         }
-        free(&mut self.ids, if id.is_empty() { "Style" } else { &id }, "")
+        self.ids.add(if id.is_empty() { "Style" } else { &id }, "")
     }
-}
-
-/// `name`, or with a number after it when that's taken. Capitals don't make it another.
-fn free(taken: &mut HashSet<String>, name: &str, gap: &str) -> String {
-    let name: String = name.chars().take(200).collect();
-    let lower = name.to_lowercase();
-    if taken.insert(lower.clone()) {
-        return name;
-    }
-    (2..).find(|n| taken.insert(format!("{lower}{gap}{n}"))).map_or(name.clone(), |n| format!("{name}{gap}{n}"))
 }
 
 struct Entry<'a> {

@@ -14,6 +14,7 @@ pub mod odp;
 pub mod odt;
 pub mod rtf;
 pub mod sheet;
+mod unique;
 pub mod word;
 
 use wasm_bindgen::prelude::*;
