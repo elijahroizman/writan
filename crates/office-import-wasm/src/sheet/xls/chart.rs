@@ -532,11 +532,13 @@ impl Reader<'_, '_> {
                 out.points.push((at, own));
             }
         }
-        for f in formats.iter().filter(|f| f.u16(0) != 0xFFFF).take(4000) {
+        for f in formats.iter().filter(|f| f.u16(0) != 0xFFFF).take(1000) {
             let at = f.u16(0) as u32;
             let color = if group.vary { at as usize } else { color };
             let own = self.look(Some(f), group, color);
-            out.points.retain(|p| p.0 != at);
+            if group.vary {
+                out.points.retain(|p| p.0 != at);
+            }
             out.points.push((at, own));
         }
         out
