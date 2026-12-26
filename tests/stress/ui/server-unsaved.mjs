@@ -1146,7 +1146,7 @@ try {
     const LOCKED = '/home/eli/locked.docx'
     put(LOCKED, readFileSync(resolve(import.meta.dirname, '../samples/S2-password.docx')))
     const unlock = async () => {
-      const box = page.locator('.view[data-active="true"] .password-box')
+      const box = page.locator('.view[data-active="true"] .center-state .dialog')
       await box.locator('input').fill('user')
       await box.getByRole('button').click()
       await ready(LOCKED)

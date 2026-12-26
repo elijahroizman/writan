@@ -1,6 +1,6 @@
 // Asks for a protected file's password, where its document will be.
 
-import './password-prompt.css'
+import './share.css'
 import { useEffect, useId, useRef, useState } from 'react'
 import { canAutoFocusEditor, registerActiveEditorFocus } from '../lib/editorFocus'
 import { Button, TextField } from './ui'
@@ -19,7 +19,7 @@ export function PasswordPrompt({ what, name, active, retry, busy, onSubmit }: { 
     <div className="center-state">
       <form
         ref={formRef}
-        className="dialog password-box"
+        className="dialog share-join"
         aria-labelledby={`${id}title`}
         onSubmit={(e) => {
           e.preventDefault()
@@ -30,10 +30,10 @@ export function PasswordPrompt({ what, name, active, retry, busy, onSubmit }: { 
           <h2 id={`${id}title`}>This {what} has a password</h2>
           <p>Type it to open “{name}”.</p>
         </div>
-        <div className="dialog-text">
+        <div className="share-body">
           <TextField type="password" placeholder="Password" aria-label="Password" aria-invalid={retry || undefined} aria-describedby={retry ? `${id}wrong` : undefined} value={value} onChange={(e) => setValue(e.currentTarget.value)} />
           {retry && (
-            <p id={`${id}wrong`} role="alert">
+            <p id={`${id}wrong`} className="share-error" role="alert">
               That password didn’t work. Try again.
             </p>
           )}

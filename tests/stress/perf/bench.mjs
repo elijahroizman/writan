@@ -3730,7 +3730,7 @@ try {
       await resetProbe(page)
       for (let round = 0; round < 7; round++) {
         await open(page, '/tmp/protected.xlsx')
-        const box = page.locator('.view[data-active="true"] .password-box')
+        const box = page.locator('.view[data-active="true"] .center-state .dialog')
         await box.locator('input').fill('perf')
         unlocks.push(await box.locator('button').evaluate(async (button) => {
           const start = performance.now()
