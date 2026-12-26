@@ -1324,6 +1324,25 @@ pub(crate) struct Changes {
     pub(crate) results: Vec<Result>,
 }
 
+impl Changes {
+    /// The results, each once: from what it was before to what it came to after the last pass.
+    pub(crate) fn whole(self) -> Vec<Result> {
+        let mut places: FxHashMap<CellKey, usize> = FxHashMap::default();
+        let mut out: Vec<Result> = Vec::with_capacity(self.results.len());
+        for (key, before, after) in self.results {
+            match places.entry(key) {
+                std::collections::hash_map::Entry::Occupied(at) => out[*at.get()].2 = after,
+                std::collections::hash_map::Entry::Vacant(at) => {
+                    at.insert(out.len());
+                    out.push((key, before, after));
+                }
+            }
+        }
+        out.retain(|(_, before, after)| before != after);
+        out
+    }
+}
+
 fn apply_results(doc: &mut Document, results: Vec<(CellKey, Value)>, mut changes: Option<&mut Changes>) {
     changes = changes.filter(|c| results.len() <= c.most);
     if let Body::Workbook { sheets } = &mut doc.body {

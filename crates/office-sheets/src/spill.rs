@@ -461,9 +461,9 @@ impl CalcEngine {
         for (&key, &(rect, dynamic)) in &self.arrays.anchors {
             let taken = |cell: CellKey| {
                 let there = sheets_of(doc).get(cell.0).and_then(|s| s.cell(CellRef::new(cell.1, cell.2)));
-                // Something typed there since, or another array that says it fills it too.
-                there.is_some_and(|c| crate::cell_has_formula(c) || !c.spilled.yes() && !c.value.is_empty())
-                    || self.arrays.children.get(&cell) != Some(&key)
+                // Something typed there since, or nothing at all as it was put back to what it was
+                // before, or another array that says it fills it too.
+                there.is_none_or(|c| crate::cell_has_formula(c) || !c.spilled.yes()) || self.arrays.children.get(&cell) != Some(&key)
             };
             if dynamic && cells(key.0, rect).filter(|c| *c != key).any(taken) {
                 anchors.push(key);

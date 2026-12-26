@@ -3552,6 +3552,42 @@ mod tests {
         assert_eq!(room.views[0].sheets()[0].value(at("N1")).display(), "2");
     }
 
+    /// An array typed while someone's deletion was there is still one once that's undone, in the file
+    /// too, and what reads one that was in someone's way is right on every copy.
+    #[test]
+    fn arrays_survive_what_others_undo() {
+        for (rows, cell, formula, back) in [(true, "C1", "=A1:A7*2", "=A1:A8*2"), (false, "A12", "=A1:B1*2", "=A1:C1*2")] {
+            let mut room = Room::new(&book(), 2);
+            for text in ["A1", "A2", "A8", "B1", "C1"] {
+                set(&mut room, 0, text, "3");
+            }
+            if rows {
+                set(&mut room, 0, "C1", "");
+                room.views[1].shift_rows(0, 5, -1);
+            } else {
+                room.views[1].shift_cols(0, 1, -1);
+            }
+            room.sync();
+            set(&mut room, 0, cell, formula);
+            assert!(room.views[1].undo());
+            room.sync();
+            room.agree();
+            for v in &mut room.views {
+                assert_eq!(v.cell_info(0, at(cell)).input, back);
+                let saved = SheetsView::open(&v.save().unwrap(), "x.xlsx").unwrap();
+                assert_eq!(saved.cell_info(0, at(cell)).input, back, "saved");
+            }
+        }
+        let mut room = Room::new(&book(), 2);
+        set(&mut room, 1, "L4", "=SEQUENCE(4)");
+        set(&mut room, 1, "K2", "=SUM(L5:L7)");
+        set(&mut room, 0, "L6", "x");
+        assert!(room.views[0].undo());
+        room.sync();
+        room.agree();
+        assert_eq!([0, 1].map(|i| room.views[i].sheets()[0].value(at("K2")).display().to_string()), ["9", "9"]);
+    }
+
     /// Values pasted over the array that showed them are everyone's.
     #[test]
     fn values_pasted_over_an_array_are_on_every_copy() {
@@ -4403,9 +4439,17 @@ mod tests {
     /// someone deleted it refers to nothing, also when the row comes back: that shows. A name was there
     /// all along, and goes and comes back with the row.
     fn misplaced(v: &SheetsView) -> Vec<String> {
+        // Where the items themselves are, down column A or along the first row, rather than a copy of a
+        // name or a formula that shows it.
+        let cells = || {
+            let all = v.sheets()[0].rows.iter().flat_map(|r| r.cells.iter().map(move |c| (r.index, c)));
+            all.filter(|(_, c)| c.formula.is_none() && !c.spilled.yes())
+        };
+        let item = |c: &SheetCell| matches!(&c.value, Value::Text(t) if t.starts_with("item"));
+        let down = cells().any(|(row, c)| c.col == 0 && row > 0 && item(c));
         let there = |item: &str| {
-            let cells = v.sheets()[0].rows.iter().flat_map(|r| &r.cells);
-            cells.filter(|c| matches!(&c.value, Value::Text(t) if **t == *item)).count() > 0
+            let placed = |row: u32, c: &SheetCell| if down { c.col == 0 } else { row == 0 };
+            cells().any(|(row, c)| placed(row, c) && matches!(&c.value, Value::Text(t) if **t == *item))
         };
         let wrong = on_items(v)
             .into_iter()
@@ -6170,6 +6214,17 @@ mod tests {
             for i in 1..3 {
                 assert_eq!(room.normalized(i), room.normalized(0), "round {round}: copy {i}");
             }
+            // The file is what's on screen, arrays and all.
+            let shown = |v: &SheetsView| -> Vec<String> {
+                let sheets = (0..v.sheets().len()).flat_map(|s| (0..24).flat_map(move |r| (0..16).map(move |c| (s, CellRef::new(r, c)))));
+                let cells = sheets.map(|(s, at)| (s, at, v.cell_info(s, at))).filter(|(.., info)| !info.input.is_empty());
+                // An error with no name in files, as a value, is another one there.
+                let input = |text: String| if matches!(&*text, "#SPILL!" | "#CALC!") { "#VALUE!".to_string() } else { text };
+                cells.map(|(s, at, info)| format!("{s} {at} {}", input(info.input))).collect()
+            };
+            let now = shown(&room.views[0]);
+            let saved = SheetsView::open(&room.views[0].save().unwrap(), "Book.xlsx").unwrap();
+            assert_eq!(shown(&saved), now, "round {round}: the file");
             for v in &room.views {
                 assert_eq!(misplaced(v), Vec::<String>::new(), "round {round}");
                 assert_eq!(crate::names(&v.doc), crate::names(&room.views[0].doc), "round {round}");

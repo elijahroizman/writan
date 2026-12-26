@@ -2076,9 +2076,15 @@ impl Workbook<'_> {
                     }
                     "CHOOSECOLS" => (first(names).0, false),
                     "CHOOSEROWS" => (false, first(names).1),
-                    "SORT" | "SORTBY" | "SCAN" | "ROW" | "COLUMN" | "OFFSET" | "N" | "T" => first(names),
-                    "BYROW" => (first(names).0, false),
-                    "BYCOL" => (false, first(names).1),
+                    "SORT" | "SORTBY" | "SCAN" | "N" | "T" => first(names),
+                    // `COLUMN(B:B)` is one number.
+                    "BYROW" | "ROW" => (first(names).0, false),
+                    "BYCOL" | "COLUMN" => (false, first(names).1),
+                    // As long and as wide as told, if it is.
+                    "OFFSET" => {
+                        let (long, wide) = first(names);
+                        (long && !given(3), wide && !given(4))
+                    }
                     "HSTACK" | "VSTACK" | "MAP" | "IF" | "IFS" | "SWITCH" | "CHOOSE" | "IFERROR" | "IFNA" => {
                         args.iter().fold((false, false), |known, a| any(known, of(a, names)))
                     }

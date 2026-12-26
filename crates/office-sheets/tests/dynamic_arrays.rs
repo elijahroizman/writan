@@ -942,11 +942,11 @@ fn groups_in_groups_have_subtotals_unless_told() {
 }
 
 /// Every cell with something in it: where, what it shows and what typing it again would be.
-fn everything(v: &SheetsView) -> Vec<(CellRef, String, String)> {
-    let cells = (0..22).flat_map(|r| (0..14).map(move |c| CellRef::new(r, c)));
-    let read = cells.map(|at| (at, v.cell_info(0, at))).filter(|(_, info)| !info.input.is_empty());
+fn everything(v: &SheetsView) -> Vec<((usize, CellRef), String, String)> {
+    let cells = (0..v.sheets().len()).flat_map(|s| (0..22).flat_map(move |r| (0..14).map(move |c| (s, CellRef::new(r, c)))));
+    let read = cells.map(|at| (at, v.cell_info(at.0, at.1))).filter(|(_, info)| !info.input.is_empty());
     // An error with no name in files, as a value, is another one once it's saved.
-    let name = |text: String| if text == "#SPILL!" { "#VALUE!".to_string() } else { text };
+    let name = |text: String| if matches!(&*text, "#SPILL!" | "#CALC!") { "#VALUE!".to_string() } else { text };
     read.map(
         |(at, info)| if info.input.starts_with('=') { (at, info.display, info.input) } else { (at, name(info.display), name(info.input)) },
     )
@@ -958,7 +958,13 @@ fn everything(v: &SheetsView) -> Vec<(CellRef, String, String)> {
 #[test]
 fn random_edits_around_arrays_hold() {
     use office_sheets::view::PasteKind;
-    const FORMULAS: [&str; 20] = [
+    const FORMULAS: [&str; 26] = [
+        "=SORT(Sheet2!A1:A4)",
+        "=Sheet2!A1:B2",
+        "=IFERROR(SUM(A1#),\"none\")",
+        "=COUNTA(D1:G9)",
+        "=VLOOKUP(A1:A3,A:B,COLUMN(B:B),FALSE)",
+        "=SUM(E:E)",
         "=SEQUENCE(3)",
         "=SEQUENCE(2,2)",
         "=A1:A3",
@@ -991,6 +997,10 @@ fn random_edits_around_arrays_hold() {
             (seed % u64::from(n)) as u32
         };
         let mut v = book(&[("A1", "1"), ("A2", "2"), ("A3", "3"), ("B1", "b"), ("B2", "a"), ("B3", "b")]);
+        v.add_sheet();
+        for (cell, text) in [("A1", "10"), ("A2", "20"), ("A3", "30"), ("A4", "40"), ("B1", "x"), ("B2", "y")] {
+            v.set_input(1, at(cell), text);
+        }
         let mut done = Vec::new();
         for _ in 0..8 {
             let before = everything(&v);
@@ -998,14 +1008,16 @@ fn random_edits_around_arrays_hold() {
             let range = Range { start: cell, end: CellRef::new(cell.row + next(3), cell.col + next(3)) };
             let to = CellRef::new(next(9), next(9));
             let to = Range { start: to, end: to };
-            let kind = next(16);
+            let kind = next(18);
             let mut text = String::new();
             match kind {
                 0..=5 => {
-                    text = FORMULAS[next(20) as usize].into();
+                    text = FORMULAS[next(26) as usize].into();
                     // One in a column it reads all of is in itself.
-                    if text.contains("A:A") && cell.col < 3 {
-                        cell.col += 4;
+                    if (text.contains("A:") || text.contains("D1")) && cell.col < 3 {
+                        cell.col += 5;
+                    } else if text.contains("E:E") || text.contains("G9") {
+                        cell.col += 8;
                     }
                     v.set_input(0, cell, &text);
                 }
@@ -1020,6 +1032,8 @@ fn random_edits_around_arrays_hold() {
                     v.paste_as(0, to, &copied, held.filter(|_| kind != 11), how);
                 }
                 12 => v.shift_rows(0, cell.row, [1, -1, 2][next(3) as usize]),
+                15 => v.shift_rows(1, next(6), [1, -1][next(2) as usize]),
+                16 => v.set_input(1, CellRef::new(next(5), next(2)), ["5", "", "z"][next(3) as usize]),
                 13 => v.shift_cols(0, cell.col, [1, -1][next(2) as usize]),
                 14 => {
                     v.autofill(0, range, Range { start: range.start, end: CellRef::new(range.end.row + 2, range.end.col) });
@@ -1041,5 +1055,62 @@ fn random_edits_around_arrays_hold() {
                 assert_eq!(everything(&v), after, "round {round}, redone: {done:#?}");
             }
         }
+    }
+}
+
+#[test]
+fn undoing_a_deletion_works_out_what_reads_an_array() {
+    let mut v = book(&[]);
+    v.add_sheet();
+    for (cell, text) in [("A1", "10"), ("A2", "20"), ("A3", "30"), ("A4", "40")] {
+        v.set_input(1, at(cell), text);
+    }
+    let other = v.sheets()[1].name.clone();
+    set(&mut v, &[("A1", &format!("=SORT({other}!A1:A4)")), ("C1", "=SUM(A:A)"), ("C2", "=SUM(A1:A9)"), ("C3", "=COUNTA(A:A)")]);
+    v.shift_rows(1, 1, -1);
+    assert_eq!((shown(&v, "A1:A4"), shown(&v, "C1:C3")), ("10|30|40|.".into(), "80|80|3".into()));
+    assert!(v.undo());
+    assert_eq!((shown(&v, "A1:A4"), shown(&v, "C1:C3")), ("10|20|30|40".into(), "100|100|4".into()));
+}
+
+#[test]
+fn undo_puts_back_what_there_was_before_all_of_a_change() {
+    let mut v = book(&[("A1", "=SEQUENCE(3)"), ("A2", "x"), ("C1", "=SUM(A1)"), ("C2", "=IFERROR(SUM(A1#),\"blocked\")")]);
+    v.shift_rows(0, 20, 1);
+    set(&mut v, &[("E9", "1")]);
+    assert!(v.undo());
+    assert_eq!((shown(&v, "A1"), shown(&v, "C1:C2")), ("#SPILL!".into(), "#SPILL!|blocked".into()));
+}
+
+#[test]
+fn merging_over_an_array_is_in_its_way_at_once() {
+    let mut v = book(&[("A1", "=SEQUENCE(3)")]);
+    v.add_sheet();
+    v.shift_rows(1, 5, -1);
+    v.toggle_merge(0, Range::parse("A1:A2").unwrap());
+    assert_eq!(shown(&v, "A1:A3"), "#SPILL!|.|.");
+}
+
+#[test]
+fn cells_a_choice_gives_are_still_cells() {
+    let data =
+        [("A1", "1"), ("A2", "2"), ("A3", "3"), ("B1", "4"), ("B2", "5"), ("B3", "6"), ("D1", "1"), ("D2", "2"), ("D3", "3"), ("D4", "1")];
+    let cases = [
+        ("=COUNTA(IF(A1=1,A1:A10,B1:B10))", "3"),
+        ("=COUNTA(CHOOSE(2,A1:A10,B1:B10))", "3"),
+        ("=COUNTA(IFS(TRUE,A1:A10))", "3"),
+        ("=COUNTA(SWITCH(1,1,A1:A10))", "3"),
+        ("=COUNTA(LET(x,A1:A10,x))", "3"),
+        ("=COUNTA(IF({TRUE,FALSE},A1:A10,B1:B10))", "20"),
+        ("=COUNTA(UNIQUE(A:A))-1", "3"),
+        // One result for each key, however many rows are used.
+        ("=VLOOKUP(D1:D4,A:B,COLUMN(B:B),FALSE)", "4|5|6|4"),
+        ("=OFFSET(A:A,0,0,4)", "1|2|3|0"),
+    ];
+    check(&data, &cases);
+    for (formula, wanted) in &cases[7..] {
+        let mut v = book(&data[..6]);
+        set(&mut v, &[("D1", "1"), ("D2", "2"), ("D3", "3"), ("D4", "1"), ("F2", formula)]);
+        assert_eq!(shown(&v, "F2:F5"), *wanted, "{formula}");
     }
 }
