@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use office_core::drawing::{Color, Rgb};
-use office_core::model::{quote_sheet, Body, CellRef, Origin, Range, Sheet, SheetCell, SheetRow, Value};
+use office_core::model::{quote_sheet, Body, CellRef, Origin, Range, Sheet, SheetCell, SheetRow, Spilled, Value};
 use office_core::xml::{ns, Element, Node};
 use office_engine::collab::{self, Stays};
 use serde::{Deserialize, Serialize};
@@ -84,6 +84,7 @@ pub(super) struct PendingCut {
 enum ClipboardCell {
     Value(Value),
     Formula {
+        /// Empty for a cell an array fills whose formula is copied too.
         formula: String,
         /// Its result, for pasting values.
         value: Value,
@@ -185,7 +186,7 @@ impl SheetsView {
         self.results = Some(crate::calc::Changes { most: if known { usize::MAX } else { 10_000 }, results: Vec::new() });
         self.finish_calc(plan);
         if let Some(changes) = self.results.take().filter(|c| !c.results.is_empty()) {
-            steps.push(CStep::Results(changes.results));
+            steps.push(CStep::Results(changes.whole()));
         }
         self.history.record(steps, before, after, None);
     }
@@ -231,6 +232,8 @@ impl SheetsView {
                     if !calc.patch_cells(*sheet, cells, undo) {
                         self.calc = None;
                         plan.full = true;
+                    } else if calc.spills.pending() {
+                        plan.incremental = true;
                     }
                 }
                 if is_history_replay || step_changes_values(step) {
@@ -240,13 +243,23 @@ impl SheetsView {
                     }
                 }
             }
-            CStep::SheetMeta { .. }
-            | CStep::RowOrigin { .. }
-            | CStep::Merges { .. }
-            | CStep::HideSheet { .. }
-            | CStep::Charts { .. }
-            | CStep::ChartRefs { .. }
-            | CStep::Results(_) => {}
+            // A row hidden or shown changes what SUBTOTAL leaves out.
+            CStep::RowOrigin { before, after, .. } => {
+                let hidden = |o: &Option<Origin>| o.as_ref().and_then(Origin::get).and_then(|o| o.attr("hidden")).is_some_and(|h| h != "0");
+                if let Some(calc) = self.calc.as_ref().filter(|c| c.reads_hidden_rows() && hidden(before) != hidden(after)) {
+                    plan.changed_cells.extend(calc.hidden_row_readers());
+                    plan.incremental |= !plan.changed_cells.is_empty();
+                }
+            }
+            // Merged cells are in an array's way.
+            CStep::Merges { sheet, before, after } => match &mut self.calc {
+                Some(calc) => {
+                    calc.ranges_changed(*sheet, before.iter().chain(after));
+                    plan.incremental |= calc.spills.pending();
+                }
+                None => plan.full |= self.has_formulas,
+            },
+            CStep::SheetMeta { .. } | CStep::HideSheet { .. } | CStep::Charts { .. } | CStep::ChartRefs { .. } | CStep::Results(_) => {}
             CStep::InsertSheet { index, sheet } if !undo => self.calc_after_insert_sheet(*index, sheet, plan),
             CStep::RemoveSheet { index, sheet } if undo => self.calc_after_insert_sheet(*index, sheet, plan),
             CStep::InsertSheet { index, sheet } => self.calc_after_remove_sheet(*index, sheet, plan),
@@ -264,6 +277,8 @@ impl SheetsView {
                     }
                 } else if let Some(calc) = &mut self.calc {
                     calc.move_sheet(eff_from, eff_to);
+                    // SHEET says where a sheet is.
+                    plan.incremental = true;
                 }
             }
             CStep::RenameSheet { .. } => {
@@ -356,9 +371,35 @@ impl SheetsView {
         for &at in cells {
             let old = self.sheets().get(sheet).and_then(|s| s.cell(at)).cloned();
             f(self, at);
-            let new = self.sheets().get(sheet).and_then(|s| s.cell(at)).cloned();
-            if old != new || old.as_ref().map(|c| c.origin.id()) != new.as_ref().map(|c| c.origin.id()) {
-                steps.push((at, old, new));
+            let mut new = self.sheets().get(sheet).and_then(|s| s.cell(at)).cloned();
+            // What an array put in a cell is its own there, and a value anywhere else.
+            let own = old.as_ref().is_some_and(|o| o.spilled.yes());
+            if let Some(c) = new.as_mut().filter(|c| !own && c.spilled.yes()) {
+                c.spilled = Spilled::No;
+                self.sheets_mut()[sheet].cell_mut(at).spilled = Spilled::No;
+            }
+            if own {
+                // Emptying a cell an array fills leaves it to the array.
+                let bare = |c: &SheetCell| c.value.is_empty() && !crate::cell_has_formula(c);
+                let emptied = new.as_ref().is_none_or(|n| bare(n) && old.as_ref().is_some_and(|o| o.style == n.style));
+                if emptied && !old.as_ref().is_some_and(bare) {
+                    put_cell(&mut self.sheets_mut()[sheet], at, old);
+                    continue;
+                }
+            }
+            // A value where an array's was is a change even if it's the same one.
+            let taken = own && new.as_ref().is_some_and(|c| !c.spilled.yes());
+            if taken || old != new || old.as_ref().map(|c| c.origin.id()) != new.as_ref().map(|c| c.origin.id()) {
+                // Once it's formatted it's a cell of its own, whatever fills it.
+                if let Some(c) = new.as_mut().filter(|c| c.spilled.yes()) {
+                    c.spilled = Spilled::Over;
+                    self.sheets_mut()[sheet].cell_mut(at).spilled = Spilled::Over;
+                }
+                if !old.as_ref().is_none_or(crate::spill::is_plain) || !new.as_ref().is_none_or(crate::spill::is_plain) {
+                    steps.push((at, crate::spill::own(old.as_ref()), crate::spill::own(new.as_ref())));
+                } else {
+                    steps.push((at, old, new));
+                }
             }
         }
         if self.cut_on_sheet(sheet).is_some_and(|cut| {
@@ -501,6 +542,7 @@ impl SheetsView {
         // Kept once before and once after them all.
         let before = self.sheets().to_vec();
         let mut companions = Vec::new();
+        self.fold_arrays(sheet);
         for s in shifts {
             companions.extend(self.shift_all(sheet, &name, s.axis(), s.at, s.n, !book, |v| v.shift_cells(sheet, s.rows, s.at, s.n)));
         }
@@ -803,6 +845,9 @@ impl SheetsView {
     /// thousands separators), a date, TRUE or FALSE, or text. Empty clears the value.
     pub fn set_input(&mut self, sheet: usize, at: CellRef, input: &str) {
         let input = input.to_string();
+        if self.fills(sheet, at, &input) {
+            return;
+        }
         self.change_cells(sheet, &[at], |v, at| v.put_input(sheet, at, &input));
     }
 
@@ -810,6 +855,9 @@ impl SheetsView {
     /// however much of the rest changed.
     pub fn edit_input(&mut self, sheet: usize, at: CellRef, input: &str) {
         let input = input.to_string();
+        if self.fills(sheet, at, &input) {
+            return;
+        }
         self.change_cells(sheet, &[at], |v, at| v.put_typed(sheet, at, &input, true));
     }
 
@@ -844,6 +892,12 @@ impl SheetsView {
     fn edited_runs(&self, sheet: usize, at: CellRef, input: &str, in_place: bool) -> Option<std::sync::Arc<[office_core::model::Run]>> {
         let Value::Rich(runs) = self.sheets().get(sheet)?.value(at) else { return None };
         super::rich::with_text(runs, input, in_place)
+    }
+
+    /// Whether an array fills a cell with just what's typed: leaving it as it was isn't typing over it.
+    fn fills(&self, sheet: usize, at: CellRef, input: &str) -> bool {
+        let filled = self.sheets().get(sheet).and_then(|s| s.cell(at)).is_some_and(|c| c.spilled.yes());
+        filled && input == self.cell_info(sheet, at).input
     }
 
     fn put_input(&mut self, sheet: usize, at: CellRef, input: &str) {
@@ -885,8 +939,12 @@ impl SheetsView {
         let Some(s) = self.sheets_mut().get_mut(sheet) else { return };
         let cell = new_cell(s, at);
         cell.value = value;
-        cell.formula = formula.map(Box::new);
+        cell.formula = None;
         cell.origin = origin;
+        cell.spilled = Default::default();
+        if let Some(formula) = formula {
+            self.put_formula(sheet, at, &formula);
+        }
         self.set_general_format(sheet, at, format.as_deref());
     }
 
@@ -948,6 +1006,7 @@ impl SheetsView {
             c.value = Value::Empty;
             c.formula = None;
             c.origin = Default::default();
+            c.spilled = Default::default();
         }
     }
 
@@ -1092,7 +1151,10 @@ impl SheetsView {
                 return;
             }
         }
-        self.change_for_shift(sheet, Axis::Row, at, n, |v| v.shift_row_cells(sheet, at, n));
+        self.change_for_shift(sheet, Axis::Row, at, n, |v| {
+            v.fold_arrays(sheet);
+            v.shift_row_cells(sheet, at, n);
+        });
     }
 
     /// Moves a sheet's own rows for [`Self::shift_rows`].
@@ -1115,10 +1177,13 @@ impl SheetsView {
         }
         for r in &mut s.rows {
             if r.index >= at && (n > 0 || i64::from(r.index) >= i64::from(at).saturating_sub(n)) {
+                let from = r.index;
                 r.index = i64::from(r.index).saturating_add(n).clamp(0, i64::from(crate::MAX_ROWS - 1)) as u32;
                 r.origin = clear_attr(&r.origin, "r");
                 for c in &mut r.cells {
-                    c.origin = Default::default();
+                    if c.origin.get().is_some() {
+                        c.origin = crate::spill::moved(c, CellRef::new(from, c.col), CellRef::new(r.index, c.col));
+                    }
                 }
             }
         }
@@ -1151,10 +1216,20 @@ impl SheetsView {
                 return;
             }
         }
-        self.change_for_shift(sheet, Axis::Col, at, n, |v| v.shift_col_cells(sheet, at, n));
+        self.change_for_shift(sheet, Axis::Col, at, n, |v| {
+            v.fold_arrays(sheet);
+            v.shift_col_cells(sheet, at, n);
+        });
     }
 
-    /// Moves a sheet's own rows or columns, and nothing that refers to them from elsewhere.
+    /// Empties what a sheet's dynamic arrays fill. It looks at every cell, so it's done once before
+    /// any number of rows or columns move.
+    pub(super) fn fold_arrays(&mut self, sheet: usize) {
+        self.sheets_mut().get_mut(sheet).into_iter().for_each(crate::spill::fold);
+    }
+
+    /// Moves a sheet's own rows or columns, and nothing that refers to them from elsewhere. The
+    /// sheet's arrays are folded before ([`Self::fold_arrays`]).
     pub(super) fn shift_cells(&mut self, sheet: usize, rows: bool, at: u32, n: i64) {
         if rows {
             self.shift_row_cells(sheet, at, n);
@@ -1181,8 +1256,11 @@ impl SheetsView {
             }
             for c in &mut r.cells {
                 if c.col >= at {
+                    let from = c.col;
                     c.col = i64::from(c.col).saturating_add(n).clamp(0, i64::from(crate::MAX_COLS - 1)) as u32;
-                    c.origin = Default::default();
+                    if c.origin.get().is_some() {
+                        c.origin = crate::spill::moved(c, CellRef::new(r.index, from), CellRef::new(r.index, c.col));
+                    }
                 }
             }
             r.origin = clear_attr(&r.origin, "spans");
@@ -1432,6 +1510,11 @@ impl SheetsView {
             let mut col = range.start.col;
             let cells = row.map_or(&[][..], |row| &row.cells);
             for cell in cells[cells.partition_point(|c| c.col < col)..].iter().take_while(|c| c.col <= range.end.col) {
+                // Copied with its formula, what an array fills is made again where that goes.
+                let remade = cell.spilled.yes() && {
+                    let anchor = self.calc.as_ref().and_then(|c| c.arrays.children.get(&(sheet, r, cell.col)));
+                    anchor.is_some_and(|&(_, r, c)| range.contains(CellRef::new(r, c)) && !out.contains(&r))
+                };
                 let style = cell.style.unwrap_or(0);
                 let format = format_index(style, &mut formats);
                 if !cell.value.is_empty() {
@@ -1440,8 +1523,11 @@ impl SheetsView {
                     text.push_str(&crate::numfmt::format(&cell.value, &formats[format].number_format, date_system).text);
                 }
                 let held = match reader.as_mut().and_then(|f| f.read(CellRef::new(r, cell.col), cell)) {
+                    // For pasting values: with the formula, it makes this one again.
+                    None if remade => ClipboardCell::Formula { formula: String::new(), value: cell.value.clone(), row: None },
                     Some(formula) => {
                         has_formula = true;
+                        let formula = self.typed_formula(sheet, CellRef::new(r, cell.col), formula);
                         ClipboardCell::Formula { formula, value: cell.value.clone(), row: (closed(r) != r).then_some(r) }
                     }
                     None if cell.value.is_empty() && style == 0 => continue,
@@ -1487,9 +1573,7 @@ impl SheetsView {
         cells.extend(formulas.keys().copied());
         self.change_cells(sheet, &cells, |v, at| {
             if let Some(formula) = formulas.get(&at) {
-                let cell = v.sheets_mut()[sheet].cell_mut(at);
-                cell.formula = Some(Box::new(formula.clone()));
-                drop_formula_markup(&mut cell.origin);
+                rewrite_formula(v.sheets_mut()[sheet].cell_mut(at), formula.clone());
             } else {
                 v.clear_cell(sheet, at);
             }
@@ -1634,7 +1718,16 @@ impl SheetsView {
         let to_dates = crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default();
         let csv = self.kind == office_core::model::Kind::Csv;
         let paste = |v: &mut SheetsView, dest| {
-            let Some((src, ClipboardEntry(_, format, held))) = copied(dest) else {
+            // What an array filled is made again by the array, so that's as if it was empty.
+            let remade = |held: &ClipboardCell| matches!(held, ClipboardCell::Formula { formula, .. } if formula.is_empty()) && !values;
+            let there = copied(dest);
+            let gone = there.as_ref().is_some_and(|(_, ClipboardEntry(_, format, held))| {
+                remade(held) && new_styles.get(*format).is_none_or(|&style| !styled || style == 0)
+            });
+            if gone && v.sheets().get(sheet).is_none_or(|s| s.cell(dest).is_none()) {
+                return;
+            }
+            let Some((src, ClipboardEntry(_, format, held))) = there.filter(|_| !gone) else {
                 v.put_input(sheet, dest, "");
                 if styled {
                     v.sheets_mut()[sheet].cell_mut(dest).style = None;
@@ -1643,6 +1736,7 @@ impl SheetsView {
             };
             let code = clipboard.formats.get(*format).map_or("General", |f| f.number_format.as_str());
             let (value, formula) = match held {
+                ClipboardCell::Formula { formula, .. } if !values && formula.is_empty() => (Value::Empty, None),
                 ClipboardCell::Formula { formula, row, .. } if !values => {
                     let from = CellRef::new(row.unwrap_or(src.row), src.col);
                     let (rows, cols) = (i64::from(dest.row) - i64::from(from.row), i64::from(dest.col) - i64::from(from.col));
@@ -1662,11 +1756,14 @@ impl SheetsView {
                 },
             };
             let is_value = formula.is_none() && !values;
+            let (formula, origin) =
+                formula.map(|f| v.settled(sheet, dest, f)).map_or_else(Default::default, |(f, origin)| (Some(Box::new(f)), origin));
             let Some(s) = v.sheets_mut().get_mut(sheet) else { return };
             let cell = if styled { s.cell_mut(dest) } else { new_cell(s, dest) };
             cell.value = value;
-            cell.formula = formula.map(Box::new);
-            cell.origin = Default::default();
+            cell.formula = formula;
+            cell.origin = origin;
+            cell.spilled = Spilled::No;
             if styled {
                 cell.style = new_styles.get(*format).copied().filter(|&style| style != 0);
             } else if is_value && code != "General" {
@@ -1685,9 +1782,7 @@ impl SheetsView {
             let mut cells: Vec<_> = edits.keys().copied().collect();
             cells.sort_unstable();
             steps.extend(self.cell_changes(sheet, &cells, |v, at| {
-                let cell = v.sheets_mut()[sheet].cell_mut(at);
-                cell.formula = Some(Box::new(edits[&at].clone()));
-                drop_formula_markup(&mut cell.origin);
+                rewrite_formula(v.sheets_mut()[sheet].cell_mut(at), edits[&at].clone());
             }));
         }
         for step in charts {
@@ -1949,7 +2044,7 @@ pub(crate) fn apply_row_origin(s: &mut Sheet, row: u32, target: Option<&Origin>)
 
 /// The cell at `at`, made with its row's or column's format if it isn't there, as typing in
 /// Excel makes it.
-fn new_cell(s: &mut Sheet, at: CellRef) -> &mut SheetCell {
+pub(crate) fn new_cell(s: &mut Sheet, at: CellRef) -> &mut SheetCell {
     let style = if s.cell(at).is_some() { None } else { Some(super::lines::style_at(s, at)).filter(|&i| i != 0) };
     let cell = s.cell_mut(at);
     cell.style = style.or(cell.style);
@@ -2023,7 +2118,7 @@ fn all_cells(range: Range, max: usize) -> Vec<CellRef> {
     out
 }
 
-pub(super) fn overlaps(a: &Range, b: &Range) -> bool {
+pub(crate) fn overlaps(a: &Range, b: &Range) -> bool {
     a.start.row <= b.end.row && b.start.row <= a.end.row && a.start.col <= b.end.col && b.start.col <= a.end.col
 }
 
@@ -2672,6 +2767,17 @@ pub(super) fn set_formula_markup(origin: &mut Origin, text: &str) {
     *origin = Origin::new(el);
 }
 
+/// Gives a formula's cell its text after something it refers to moved. An array stays one, and
+/// one of a group saved together has a text of its own from now on.
+pub(super) fn rewrite_formula(cell: &mut SheetCell, text: String) {
+    if crate::spill::is_array(cell) {
+        set_formula_markup(&mut cell.origin, &text);
+    } else {
+        drop_formula_markup(&mut cell.origin);
+    }
+    cell.formula = Some(Box::new(text));
+}
+
 /// Drops the stored `<f>` so a materialized formula is written as an ordinary formula.
 pub(super) fn drop_formula_markup(origin: &mut Origin) {
     let Some(el) = origin.get() else { return };
@@ -2954,8 +3060,7 @@ pub(super) fn adjust_formula_on(src: &str, sheet_name: &str, local: bool, axis: 
                 }
             }
             '#' => {
-                const ERRORS: [&str; 8] = ["#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A", "#GETTING_DATA"];
-                if let Some(e) = ERRORS.iter().find(|e| src[i..].to_ascii_uppercase().starts_with(**e)) {
+                if let Some(e) = crate::formula::ERRORS.iter().find(|e| src[i..].to_ascii_uppercase().starts_with(**e)) {
                     out.push_str(&src[i..i + e.len()]);
                     i += e.len();
                 } else {

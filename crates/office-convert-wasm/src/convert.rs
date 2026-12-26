@@ -68,6 +68,9 @@ fn cell_has_formula(c: &office_core::model::SheetCell) -> bool {
     c.formula.is_some() || c.origin.get().is_some_and(|el| el.child(ns::X, "f").is_some())
 }
 
+/// Kept out of its caller, here and in `scripts/engine.mjs`: it has all of the formula engine in it,
+/// which would then be compiled for every note and document too.
+#[inline(never)]
 fn recalculate_missing_formulas(doc: &mut Document) {
     let Body::Workbook { sheets } = &doc.body else { return };
     if !sheets.iter().any(|s| s.rows.iter().any(|r| r.cells.iter().any(|c| cell_has_formula(c) && matches!(c.value, Value::Empty)))) {

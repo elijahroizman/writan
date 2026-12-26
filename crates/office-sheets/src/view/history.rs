@@ -8,8 +8,9 @@ use std::collections::HashMap;
 use office_core::model::{Body, CellRef, Document, Kind, Range, Sheet, Value};
 use office_core::{Compiler, Csv, Xlsx};
 
-use super::commands::{drop_formula_markup, existing_cells, move_formula_edits};
+use super::commands::{existing_cells, move_formula_edits, rewrite_formula};
 use super::SheetsView;
+use crate::formula::arrays::explicit;
 use crate::{excel, format_of, numfmt, set_format, SheetFormulas, Sheets};
 
 /// Why a range couldn't be restored.
@@ -44,7 +45,7 @@ fn range_hash(doc: &Document, sheet: &Sheet, range: Range) -> u64 {
         for cell in row.cells.iter().filter(|c| (range.start.col..=range.end.col).contains(&c.col)) {
             let at = CellRef::new(row.index, cell.col);
             let formula = formulas.read(at, cell);
-            if formula.is_none() && cell.value.is_empty() {
+            if formula.is_none() && (cell.value.is_empty() || cell.spilled.yes()) {
                 continue;
             }
             let format = excel(doc).map(|x| x.styles.format(cell.style.unwrap_or(0)).number_format).unwrap_or_default();
@@ -60,7 +61,9 @@ fn read(bytes: &[u8], name: &str) -> office_core::Result<Document> {
     let compiler = Compiler::new().with_layer(Sheets);
     let bytes: std::sync::Arc<[u8]> = std::sync::Arc::from(bytes);
     if office_core::is_zip(&bytes) {
-        compiler.read_arc_as::<Xlsx>(bytes, Some(name))
+        let mut doc = compiler.read_arc_as::<Xlsx>(bytes, Some(name))?;
+        crate::spill::mark_filled(&mut doc);
+        Ok(doc)
     } else {
         compiler.read_arc_as::<Csv>(bytes, Some(name))
     }
@@ -131,8 +134,11 @@ impl SheetsView {
         for row in old_sheet.rows.iter().filter(|r| (range.start.row..=range.end.row).contains(&r.index)) {
             for cell in row.cells.iter().filter(|c| (range.start.col..=range.end.col).contains(&c.col)) {
                 let at = CellRef::new(row.index, cell.col);
-                let formula = formulas.read(at, cell);
-                let value = if formula.is_some() { Value::Empty } else { cell.value.clone() };
+                let array = crate::spill::is_array(cell);
+                let typed = |f: String| if array { f } else { explicit(&f, &|name| self.named(index, name)) };
+                let formula = formulas.read(at, cell).map(typed);
+                // An array makes what it fills anew.
+                let value = if formula.is_some() || cell.spilled.yes() { Value::Empty } else { cell.value.clone() };
                 let format =
                     excel(&old).map(|x| x.styles.format(cell.style.unwrap_or(0)).number_format).unwrap_or_else(|| "General".into());
                 wanted.insert(at, (formula, value, format));
@@ -148,19 +154,22 @@ impl SheetsView {
         self.change_cells(index, &cells, |v, at| {
             if let Some(formula) = outside.get(&at) {
                 let Some(s) = v.sheets_mut().get_mut(index) else { return };
-                let cell = s.cell_mut(at);
-                cell.formula = Some(Box::new(formula.clone()));
-                drop_formula_markup(&mut cell.origin);
+                rewrite_formula(s.cell_mut(at), formula.clone());
                 return;
             }
             let (formula, value, format) = wanted.get(&at).cloned().unwrap_or((None, Value::Empty, "General".into()));
+            let now = v.sheets()[index].cell(at).and_then(|c| c.formula.as_deref().cloned()).map(|f| v.typed_formula(index, at, f));
             let Some(s) = v.sheets_mut().get_mut(index) else { return };
             let cell = s.cell_mut(at);
-            if cell.formula.as_deref() != formula.as_ref() || cell.value != value || crate::shared(&cell.origin).is_some() {
-                cell.formula = formula.map(Box::new);
+            if now != formula || cell.value != value || crate::shared(&cell.origin).is_some() {
+                cell.formula = None;
                 cell.value = value;
                 // The cell's markup said what it held; that no longer holds.
                 cell.origin = Default::default();
+                cell.spilled = Default::default();
+                if let Some(formula) = &formula {
+                    v.put_formula(index, at, formula);
+                }
             }
             let mut f = format_of(&v.doc, index, at);
             if f.number_format != format {

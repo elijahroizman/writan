@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use office_core::model::{CellRef, InlineFlag, Range, Sheet, Value};
 
-use super::commands::{drop_formula_markup, move_formula_edits};
+use super::commands::{move_formula_edits, rewrite_formula};
 use super::{SheetSel, SheetsView};
 use crate::dates::{from_serial, to_serial, DateSystem, DateTime};
 use crate::{format_of, numfmt, SheetFormulas, MAX_COLS, MAX_ROWS};
@@ -113,13 +113,24 @@ impl SheetsView {
 
         // Read all source cells up front (expanding any shared formulas).
         let mut formulas = SheetFormulas::new(s);
+        let mut read = |at| {
+            let mut cell = read_source_cell(&self.doc, sheet, s, &mut formulas, at);
+            cell.formula = cell.formula.map(|f| self.typed_formula(sheet, at, f));
+            // Filled with its formula, what an array fills is made again where that goes.
+            let anchor = self.calc.as_ref().and_then(|c| c.arrays.children.get(&(sheet, at.row, at.col)));
+            let filled = s.cell(at).is_some_and(|c| c.spilled.yes());
+            if filled && anchor.is_some_and(|&(_, r, c)| source.contains(CellRef::new(r, c))) {
+                cell.value = Value::Empty;
+            }
+            cell
+        };
         let mut source_lanes: Vec<Vec<SourceCell>> = Vec::new();
         match dir {
             FillDir::Down | FillDir::Up => {
                 for c in source.start.col..=source.end.col {
                     let mut lane = Vec::with_capacity(source.rows() as usize);
                     for r in source.start.row..=source.end.row {
-                        lane.push(read_source_cell(&self.doc, sheet, s, &mut formulas, CellRef::new(r, c)));
+                        lane.push(read(CellRef::new(r, c)));
                     }
                     source_lanes.push(lane);
                 }
@@ -128,7 +139,7 @@ impl SheetsView {
                 for r in source.start.row..=source.end.row {
                     let mut lane = Vec::with_capacity(source.cols() as usize);
                     for c in source.start.col..=source.end.col {
-                        lane.push(read_source_cell(&self.doc, sheet, s, &mut formulas, CellRef::new(r, c)));
+                        lane.push(read(CellRef::new(r, c)));
                     }
                     source_lanes.push(lane);
                 }
@@ -188,9 +199,7 @@ impl SheetsView {
         let step = self.cell_changes(sheet, &all_cells, |v, at| {
             if let Some(formula) = outside.get(&at) {
                 let Some(s) = v.sheets_mut().get_mut(sheet) else { return };
-                let cell = s.cell_mut(at);
-                cell.formula = Some(Box::new(formula.clone()));
-                drop_formula_markup(&mut cell.origin);
+                rewrite_formula(s.cell_mut(at), formula.clone());
                 return;
             }
             let Some(next) = planned.get(&at) else { return };
@@ -201,10 +210,14 @@ impl SheetsView {
             }
             let cell = s.cell_mut(at);
             cell.value = next.value.clone();
-            cell.formula = next.formula.clone().map(Box::new);
+            cell.formula = None;
             cell.style = next.style;
             cell.origin = Default::default();
             cell.inline_str = InlineFlag(false);
+            cell.spilled = Default::default();
+            if let Some(formula) = &next.formula {
+                v.put_formula(sheet, at, formula);
+            }
         });
 
         let new_sel = match dir {

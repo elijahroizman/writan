@@ -1289,7 +1289,7 @@ impl Book for Stored<'_> {
             None => V::Err("#REF!"),
         }
     }
-    fn extent(&self, sheet: Option<&str>) -> Option<(u32, u32)> {
+    fn extent(&self, sheet: Option<&str>, _: (bool, u32, u32)) -> Option<(u32, u32)> {
         let idx = self.index(sheet)?;
         *self.extents.get(idx)?.get_or_init(|| self.sheets[idx].used_range().map(|u| (u.end.row, u.end.col)))
     }

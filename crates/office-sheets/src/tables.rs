@@ -74,6 +74,15 @@ impl Table {
         self.index = map(self.index);
     }
 
+    pub(crate) fn overlaps(&self, sheet: usize, range: &Range) -> bool {
+        self.index == sheet && crate::view::commands::overlaps(&self.range, range)
+    }
+
+    /// Whether a reference to it by name is to one row and column at most.
+    pub(crate) fn is_called(&self, name: &str) -> bool {
+        self.display_name.eq_ignore_ascii_case(name) || self.name.eq_ignore_ascii_case(name)
+    }
+
     pub(crate) fn find<'b>(tables: &'b [Self], name: Option<&str>, here: Option<(usize, CellRef)>) -> Option<&'b Self> {
         let name = name.map(str::to_uppercase);
         tables.iter().find(|t| match &name {

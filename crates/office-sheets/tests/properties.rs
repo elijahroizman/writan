@@ -85,6 +85,29 @@ fn assert_sheets_view_invariants(view: &SheetsView) {
             }
         }
 
+        // Every cell a dynamic array fills is in the range of one, and nothing else is there.
+        let mut filled = HashSet::new();
+        for row in &s.rows {
+            for cell in &row.cells {
+                let Some(f) =
+                    cell.origin.get().and_then(|c| c.child(office_core::xml::ns::X, "f")).filter(|f| f.attr("t") == Some("array"))
+                else {
+                    continue;
+                };
+                let range = Range::parse(f.attr("ref").unwrap()).unwrap();
+                assert_eq!(range.start, CellRef::new(row.index, cell.col));
+                for r in range.start.row..=range.end.row {
+                    for c in range.start.col..=range.end.col {
+                        if (r, c) != (row.index, cell.col) {
+                            assert!(filled.insert((r, c)), "two arrays fill ({r}, {c})");
+                        }
+                    }
+                }
+            }
+        }
+        let marked: HashSet<_> = s.rows.iter().flat_map(|r| r.cells.iter().filter(|c| c.spilled.yes()).map(|c| (r.index, c.col))).collect();
+        assert_eq!(marked, filled);
+
         // Merges: normalized, non-degenerate, in-bounds, pairwise disjoint!
         for (i, m) in s.merges.iter().enumerate() {
             assert!(m.start.row <= m.end.row && m.start.col <= m.end.col, "unnormalized merge {m}");
@@ -363,6 +386,9 @@ proptest! {
                     Just("1,234.5,6".to_string()),
                     Just("=SUM(A1:B2)".to_string()),
                     Just("=A1+1".to_string()),
+                    Just("=SEQUENCE(2,2)".to_string()),
+                    Just("=SEQUENCE(1,COUNT(A1:A4))".to_string()),
+                    Just("=B1:C2".to_string()),
                     Just("2026-01-31".to_string()),
                     Just("hello".to_string()),
                     Just("".to_string()),

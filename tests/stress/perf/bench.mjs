@@ -1397,6 +1397,48 @@ try {
     })
     const { phases, ...rest } = stats
     console.log(JSON.stringify({ type, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }))
+  } else if (type === 'xlsx-arrays') {
+    // Formulas typed beside a list that fill as many cells as they need: sorted, filtered, its
+    // different values and a total for each. Then an edit to the list, which each works out
+    // again, and one that makes the filtered one longer and shorter.
+    let arraysPeakMb = 0
+    const sampler = process.platform === 'linux' ? setInterval(() => (arraysPeakMb = Math.max(arraysPeakMb, pageMemoryMb())), 50) : null
+    await open(page, `${root}generated/normal-sheet.xlsx`)
+    await page.waitForSelector('.sg-cells > *')
+    const stats = await page.evaluate(async () => {
+      const e = window.__sheets
+      const run = (row, col, text) => e.run({ cmd: 'input', sheet: 0, row, col, text })
+      const shows = (row, col) => JSON.parse(e.doc.cell(0, row, col)).display
+      const nextTick = () => new Promise((r) => setTimeout(r, 0))
+      const median = (xs) => xs.sort((a, b) => a - b)[Math.floor(xs.length / 2)]
+      for (let i = 0; i < 500; i++) run(i, 40, String((i * 37) % 501))
+      run(0, 41, '=SEQUENCE(2)')
+      const arrays = shows(1, 41) === '2'
+      if (!arrays) return { arrays }
+      const formulas = ['=SORT(AO1:AO500)', '=FILTER(AO1:AO500,AO1:AO500>250)', '=UNIQUE(AO1:AO500)', '=SUMIFS(AO1:AO500,AO1:AO500,AT1#)', '=SUM(AS1#)']
+      const typed = await window.__perfProbe.measure(async () => {
+        for (const [i, text] of formulas.entries()) {
+          run(0, 43 + i, text)
+          await nextTick()
+        }
+      })
+      const edits = await window.__perfProbe.measure(async () => {
+        const runs = []
+        for (const text of ['400', '100', '401', '101', '402', '102', '403']) {
+          const t = performance.now()
+          run(3, 40, text)
+          runs.push(performance.now() - t)
+          await nextTick()
+        }
+        return runs
+      })
+      if (shows(499, 43) !== '500') throw Error(`The last sorted cell shows ${shows(499, 43)}`)
+      return { arrays, typeMs: typed.ms, editMs: median(edits.result), phases: { typed: typed.mainThread, edits: edits.mainThread } }
+    })
+    // A build without them has nothing to time.
+    clearInterval(sampler)
+    const { phases, ...rest } = stats
+    console.log(JSON.stringify({ type, ...rest, ...(phases && arraysPeakMb ? { arraysPeakMb } : {}), mainThread: phases ? summarizeMainThread(phases) : null, errors: logs, failures }))
   } else if (type === 'xlsx-list') {
     // What people do to a list: sort it, filter it, select a column, copy it and paste it.
     await open(page, target ?? `${root}generated/excel-sheet.xlsx`)

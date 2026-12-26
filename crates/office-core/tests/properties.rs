@@ -332,6 +332,7 @@ proptest! {
                         style: None,
                         origin: Origin::default(),
                         inline_str: Default::default(),
+                        spilled: Default::default(),
                     });
                 }
             }

@@ -32,8 +32,11 @@ pub use office_core::formats::xlsx::{dates, numfmt};
 pub mod eval;
 mod finance;
 pub mod formula;
+mod functions;
+mod pivots;
 mod ranges;
 pub mod rules;
+mod spill;
 mod stats;
 pub mod styles;
 mod tables;
@@ -265,11 +268,21 @@ impl Layer for Sheets {
         }
         write_sizes(doc, package)?;
         write_filter_names(doc, package)?;
-        if excel(doc).is_some_and(|x| x.recalc_on_open) {
+        spill::write_mark(doc, package)?;
+        // Excel saves errors newer than its file format as #VALUE!, and so does Writan, so it has to
+        // work those out to show them.
+        if excel(doc).is_some_and(|x| x.recalc_on_open) || has_new_error(doc) {
             write_full_calc(package)?;
         }
         Ok(())
     }
+}
+
+/// Whether a formula's result is an error files have no name for, such as #SPILL!.
+fn has_new_error(doc: &Document) -> bool {
+    let Body::Workbook { sheets } = &doc.body else { return false };
+    let new = |c: &SheetCell| matches!(&c.value, Value::Error(e) if !office_core::formats::xlsx::is_saved_error(e));
+    sheets.iter().flat_map(|s| &s.rows).any(|r| r.cells.iter().any(new))
 }
 
 /// Gives the cells a CSV file's dates, percentages and amounts of money went into the number
@@ -607,14 +620,22 @@ pub fn recalculate(doc: &mut Document, now: Option<f64>) -> usize {
 
 /// [`recalculate`], also saying which formulas are in a circular reference.
 pub fn recalculate_with_report(doc: &mut Document, now: Option<f64>) -> Recalculation {
-    calculate(doc, now, true, |_| true)
+    let (mut engine, _) = calc::CalcEngine::build(doc);
+    engine.adopt(doc);
+    let circular = engine.evaluate_all(doc, now, &[], None);
+    let mut kept: Vec<_> = engine.kept.iter().map(|&(s, r, c)| (s, CellRef::new(r, c))).collect();
+    kept.sort_unstable();
+    if !kept.is_empty() {
+        excel_mut(doc).recalc_on_open = true;
+    }
+    Recalculation { formulas: engine.formula_count(), circular, kept }
 }
 
 /// [`recalculate_with_report`] for checking the evaluator: every formula's result replaces the
 /// stored one, even where Writan can't work the formula out.
 #[doc(hidden)]
 pub fn recalculate_raw(doc: &mut Document, now: Option<f64>) -> Recalculation {
-    calculate(doc, now, false, |_| true)
+    calculate_raw(doc, now)
 }
 
 /// Whether the file has an empty text as this formula's result: `t="str"` with an empty `v`.
@@ -623,8 +644,9 @@ pub(crate) fn stored_blank(cell: &SheetCell) -> bool {
         && cell.origin.get().is_some_and(|c| c.attr("t") == Some("str") && c.child(ns::X, "v").is_some_and(|v| v.text().is_empty()))
 }
 
-fn calculate(doc: &mut Document, now: Option<f64>, keep_stored: bool, include: impl Fn(&SheetCell) -> bool) -> Recalculation {
-    let (formulas, ev) = evaluate(doc, now, keep_stored, include);
+/// Works out every formula with the arrays where the file has them, for [`recalculate_raw`].
+fn calculate_raw(doc: &mut Document, now: Option<f64>) -> Recalculation {
+    let (formulas, ev) = evaluate(doc, now, false);
     if let Body::Workbook { sheets } = &mut doc.body {
         for ((s, r, c), value) in ev.results {
             let cell = sheets[s].cell_mut(CellRef::new(r, c));
@@ -633,9 +655,6 @@ fn calculate(doc: &mut Document, now: Option<f64>, keep_stored: bool, include: i
             }
         }
     }
-    if keep_stored && !ev.kept.is_empty() {
-        excel_mut(doc).recalc_on_open = true;
-    }
     let kept = ev.kept.into_iter().map(|(s, r, c)| (s, CellRef::new(r, c))).collect();
     Recalculation { formulas, circular: ev.circular, kept }
 }
@@ -643,7 +662,7 @@ fn calculate(doc: &mut Document, now: Option<f64>, keep_stored: bool, include: i
 /// The formulas in a circular reference (sheet index and cell), in sheet order, found by
 /// working the workbook out without changing it.
 pub fn circular_references(doc: &Document, now: Option<f64>) -> Vec<(usize, CellRef)> {
-    evaluate(doc, now, true, |_| true).1.circular
+    evaluate(doc, now, true).1.circular
 }
 
 pub(crate) type CellKey = (usize, u32, u32);
@@ -664,7 +683,7 @@ impl LookupKey {
             V::Bool(b) => Self::Bool(*b),
             V::Text(t) => Self::TextLower(t.to_lowercase()),
             V::Empty => Self::Empty,
-            V::Err(_) | V::Range(_) => return None,
+            V::Err(_) | V::Range(_) | V::Lambda(_) => return None,
         })
     }
 }
@@ -767,6 +786,7 @@ pub(crate) fn open_evaluate_with_engine(doc: &mut Document, now: Option<f64>) ->
     if engine.formula_count() == 0 {
         return (false, Vec::new(), None);
     }
+    engine.adopt(doc);
     let circular = engine.find_circular(doc, now, &[]);
     if now.is_some() {
         if !circular.is_empty() {
@@ -789,16 +809,15 @@ pub(crate) fn open_evaluate_with_engine(doc: &mut Document, now: Option<f64>) ->
     (true, circular, Some(engine))
 }
 
-/// Works out the formulas of the cells `include` picks; the rest keep their stored results.
-/// Returns how many formulas were worked out, and what came of them.
-fn evaluate(doc: &Document, now: Option<f64>, keep_stored: bool, include: impl Fn(&SheetCell) -> bool) -> (usize, SubsetEval) {
+/// Works out every formula. Returns how many there were, and what came of them.
+fn evaluate(doc: &Document, now: Option<f64>, keep_stored: bool) -> (usize, SubsetEval) {
     let Body::Workbook { sheets } = &doc.body else { return (0, SubsetEval::default()) };
     let mut formulas: FxHashMap<CellKey, Rc<Expr>> = FxHashMap::default();
     let mut arrays = Arrays::default();
     for (si, s) in sheets.iter().enumerate() {
         let mut reader = SheetFormulas::new(s);
         for row in &s.rows {
-            for c in row.cells.iter().filter(|c| include(c)) {
+            for c in &row.cells {
                 if let Some(text) = reader.read_cow(CellRef::new(row.index, c.col), c) {
                     formulas.insert((si, row.index, c.col), Rc::new(parse_formula(&text)));
                     arrays.note((si, row.index, c.col), c);
@@ -825,6 +844,9 @@ pub(crate) struct SubsetEval {
     pub(crate) kept: Vec<CellKey>,
     /// The kept ones in a circular reference of a workbook that iterates.
     pub(crate) held: Vec<CellKey>,
+    /// The whole result of each dynamic array that comes to more than one value, for
+    /// [`Known::places`].
+    pub(crate) spilled: FxHashMap<CellKey, Rc<Vec<Vec<V>>>>,
 }
 
 /// Bound both the computed array and the cells a workbook asks it to fill.
@@ -886,6 +908,16 @@ pub(crate) struct Known<'a> {
     pub(crate) keep_stored: bool,
     /// The formulas that were circular before the pass, and so show 0 rather than a result.
     pub(crate) circular: &'a [(usize, CellRef)],
+    /// Whether the caller puts dynamic arrays' results in their cells ([`SubsetEval::spilled`]),
+    /// however many those are, rather than have the ones they filled before filled again.
+    pub(crate) places: bool,
+    /// Formulas whose cells show what they came to even if they keep it: what reads one is worked
+    /// out from that.
+    pub(crate) exact: Option<&'a FxHashSet<CellKey>>,
+    /// The arrays something is in the way of, which show #SPILL! until it isn't.
+    pub(crate) blocked: Option<&'a FxHashMap<CellKey, calc::Rect>>,
+    /// The sheets whose whole columns or rows each formula reads, for those that read several's.
+    pub(crate) across: Option<&'a FxHashMap<CellKey, Vec<usize>>>,
 }
 
 /// The formulas in a circular reference among `keys`, worked out without keeping any result, and
@@ -910,7 +942,18 @@ pub(crate) fn evaluate_subset(
     keys: &[CellKey],
     known: Known<'_>,
 ) -> SubsetEval {
-    let Known { active_subset, kept: kept_before, tables: tables_cached, arrays, keep_stored, circular: circular_before } = known;
+    let Known {
+        active_subset,
+        kept: kept_before,
+        tables: tables_cached,
+        arrays,
+        keep_stored,
+        circular: circular_before,
+        places,
+        exact,
+        blocked,
+        across,
+    } = known;
     let no_arrays = Arrays::default();
     let arrays = arrays.unwrap_or(&no_arrays);
     let Body::Workbook { sheets } = &doc.body else { return SubsetEval::default() };
@@ -933,6 +976,12 @@ pub(crate) fn evaluate_subset(
         sheet_names.entry(s.name.to_ascii_lowercase()).or_insert(i);
     }
     let mut book = Workbook {
+        doc,
+        exact,
+        blocked,
+        across,
+        whole: std::cell::OnceCell::new(),
+        hidden: FxHashMap::default(),
         sheets,
         sheet_names: &sheet_names,
         tables,
@@ -1038,7 +1087,7 @@ pub(crate) fn evaluate_subset(
     if !arrays.children.is_empty() {
         for k in keys {
             let Some(&((r0, r1, c0, c1), dynamic)) = arrays.anchors.get(k) else { continue };
-            if (r0, c0) == (r1, c1) || (book.kept.contains(k) && book.keeps_stored(k)) || circular.contains(k) {
+            if dynamic && places || (r0, c0) == (r1, c1) || (book.kept.contains(k) && book.keeps_stored(k)) || circular.contains(k) {
                 continue;
             }
             for r in r0..=r1 {
@@ -1053,7 +1102,8 @@ pub(crate) fn evaluate_subset(
     }
     let (held, mut circular): (Vec<CellKey>, Vec<CellKey>) = circular.into_iter().partition(|k| holds(&book, k));
     circular.sort_unstable();
-    SubsetEval { results, circular: circular.into_iter().map(|(s, r, c)| (s, CellRef::new(r, c))).collect(), kept, held }
+    let spilled = if places { std::mem::take(&mut book.spilled) } else { FxHashMap::default() };
+    SubsetEval { results, circular: circular.into_iter().map(|(s, r, c)| (s, CellRef::new(r, c))).collect(), kept, held, spilled }
 }
 
 /// The formulas that, through the formulas they read, come back to themselves: every
@@ -1157,6 +1207,16 @@ impl Workbook<'_> {
 
 /// The workbook as formulas see it while they're worked out.
 struct Workbook<'a> {
+    doc: &'a Document,
+    /// [`Known::exact`]
+    exact: Option<&'a FxHashSet<CellKey>>,
+    /// [`Known::blocked`]
+    blocked: Option<&'a FxHashMap<CellKey, calc::Rect>>,
+    /// [`Known::across`]
+    across: Option<&'a FxHashMap<CellKey, Vec<usize>>>,
+    whole: std::cell::OnceCell<WholeLines>,
+    /// Each sheet's hidden rows, and whether a filter hid them, once asked for.
+    hidden: FxHashMap<usize, Vec<(u32, bool)>>,
     sheets: &'a [Sheet],
     sheet_names: &'a FxHashMap<String, usize>,
     tables: &'a [Table],
@@ -1281,7 +1341,7 @@ impl Workbook<'_> {
         let (s, r, c) = key;
         if !self.is_active_formula(&anchor) {
             if self.kept_before.is_some_and(|k| !k.is_empty() && k.contains(&anchor)) {
-                self.keep_reader();
+                self.keep_reader_of(&anchor);
             }
             return self.stored_v(s, r, c);
         }
@@ -1297,6 +1357,13 @@ impl Workbook<'_> {
             // A cell an array leaves blank reads as blank, like any empty cell.
             V::Empty => V::Empty,
             v => v,
+        }
+    }
+
+    /// [`Self::keep_reader`], for reading a formula that keeps its own, unless that's [`Known::exact`].
+    fn keep_reader_of(&mut self, key: &CellKey) {
+        if !self.exact.is_some_and(|exact| exact.contains(key)) {
+            self.keep_reader();
         }
     }
 
@@ -1337,7 +1404,7 @@ impl Workbook<'_> {
         }
         if self.active_subset.is_some_and(|sub| !sub.contains(&key)) {
             if self.kept_before.is_some_and(|k| !k.is_empty() && k.contains(&key)) {
-                self.keep_reader();
+                self.keep_reader_of(&key);
             }
             return self.stored_v(s, r, c);
         }
@@ -1354,7 +1421,7 @@ impl Workbook<'_> {
         if let Some(v) = self.done.get(&key) {
             let v = v.clone();
             if !self.kept.is_empty() && self.kept.contains(&key) {
-                self.keep_reader();
+                self.keep_reader_of(&key);
             }
             return v;
         }
@@ -1375,7 +1442,7 @@ impl Workbook<'_> {
         let expr = Rc::clone(expr);
         self.path.push(key);
         self.current.push(s);
-        let v = eval::eval(&expr, self);
+        let v = eval::eval_cell(&expr, self);
         self.current.pop();
         self.path.pop();
         self.working.remove(&key);
@@ -1386,12 +1453,21 @@ impl Workbook<'_> {
         // rest for the other cells it fills. A formula is never blank: one that comes to a blank
         // cell is 0, as in Excel.
         let v = match v {
-            V::Range(rows) => {
+            V::Range(rows) if self.past_the_edge(&key, &rows) => V::Err("#SPILL!"),
+            V::Range(mut rows) => {
+                self.trim_whole(&key, &mut rows);
                 let first = rows.first().and_then(|r| r.first()).cloned().unwrap_or(V::Empty);
-                if self.arrays.anchors.get(&key).is_some_and(|&((r0, r1, c0, c1), _)| (r0, c0) != (r1, c1)) {
+                let many = rows.len() > 1 || rows.first().is_some_and(|r| r.len() > 1);
+                let fills = |&((r0, r1, c0, c1), dynamic): &(calc::Rect, bool)| (r0, c0) != (r1, c1) || dynamic && many;
+                if self.arrays.anchors.get(&key).is_some_and(fills) {
+                    rows.iter_mut().flatten().filter(|v| matches!(v, V::Empty)).for_each(|v| *v = V::Num(0.0));
                     self.spilled.insert(key, Rc::new(rows));
                 }
-                first
+                if many && self.blocked.is_some_and(|b| b.contains_key(&key)) {
+                    V::Err("#SPILL!")
+                } else {
+                    first
+                }
             }
             v => v,
         };
@@ -1399,7 +1475,7 @@ impl Workbook<'_> {
         // A formula Writan can't work out gives what the file says it came to, and so does
         // every formula that reads it: a guess would spread.
         let v = if !self.kept.is_empty() && self.kept.contains(&key) {
-            self.keep_reader();
+            self.keep_reader_of(&key);
             self.kept_result(&key).unwrap_or(v)
         } else {
             v
@@ -1417,10 +1493,18 @@ impl Book for Workbook<'_> {
         }
     }
 
-    fn extent(&self, sheet: Option<&str>) -> Option<(u32, u32)> {
+    fn extent(&self, sheet: Option<&str>, whole: (bool, u32, u32)) -> Option<(u32, u32)> {
         let s = self.sheet_index(sheet)?;
-        // The sheets don't change while formulas are worked out, so each is measured once.
-        *self.extents.get(s)?.get_or_init(|| self.sheets[s].used_range().map(|u| (u.end.row, u.end.col)))
+        if let Some(key) = self.path.last() {
+            if let Some((row, col)) = self.whole_extent(key, Some((s, whole.0, whole.1, whole.2))) {
+                return Some(((row + REST).min(MAX_ROWS - 1), (col + REST).min(MAX_COLS - 1)));
+            }
+            if let Some(sheets) = self.across.and_then(|across| across.get(key)) {
+                let used = sheets.iter().filter_map(|&s| self.used(s));
+                return used.reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)));
+            }
+        }
+        self.used(s)
     }
 
     fn name(&self, sheet: Option<&str>, name: &str) -> Option<Expr> {
@@ -1464,6 +1548,58 @@ impl Book for Workbook<'_> {
 
     fn date_order(&self) -> eval::DateOrder {
         self.date_order
+    }
+
+    fn formula(&mut self, sheet: Option<&str>, row: u32, col: u32) -> Option<String> {
+        formula(self.doc, self.sheet_index(sheet)?, CellRef::new(row, col))
+    }
+
+    fn hidden_rows(&mut self, sheet: Option<&str>, r0: u32, r1: u32, by_hand: bool) -> std::collections::HashSet<u32> {
+        let Some(s) = self.sheet_index(sheet) else { return Default::default() };
+        let doc = self.doc;
+        let rows = self.hidden.entry(s).or_insert_with(|| view::filter::hidden(doc, &self.sheets[s]));
+        rows.iter().filter(|(row, filtered)| (r0..=r1).contains(row) && (by_hand || *filtered)).map(|(row, _)| *row).collect()
+    }
+
+    fn is_total(&mut self, sheet: Option<&str>, row: u32, col: u32) -> bool {
+        let Some(s) = self.sheet_index(sheet) else { return false };
+        let has = |e: &Expr| {
+            let mut stack = vec![e];
+            while let Some(e) = stack.pop() {
+                match e {
+                    Expr::Call(name, _) if name == "SUBTOTAL" || name == "AGGREGATE" => return true,
+                    Expr::Call(_, args) => stack.extend(args),
+                    Expr::Neg(e) | Expr::Percent(e) => stack.push(e),
+                    Expr::Binary(_, a, b) => stack.extend([&**a, &**b]),
+                    _ => {}
+                }
+            }
+            false
+        };
+        self.formulas.get(&(s, row, col)).is_some_and(|e| has(e))
+    }
+
+    fn sheet_place(&self, sheet: Option<&str>) -> Option<(usize, usize)> {
+        Some((self.sheet_index(sheet)?, self.sheets.len()))
+    }
+
+    fn cell_look(&mut self, sheet: Option<&str>, row: u32, col: u32) -> Option<eval::CellLook> {
+        let s = self.sheet_index(sheet)?;
+        let f = format_of(self.doc, s, CellRef::new(row, col));
+        let width = column_width(self.doc, s, col);
+        let (width, usual_width) = (width.unwrap_or(8.43), width.is_none());
+        Some(eval::CellLook { format: f.number_format, align: f.alignment.horizontal, locked: f.locked, width, usual_width })
+    }
+
+    fn pivot(
+        &mut self,
+        sheet: Option<&str>,
+        at: (u32, u32),
+        field: &str,
+        items: &[(String, V)],
+    ) -> std::result::Result<Vec<(u32, u32)>, &'static str> {
+        let s = self.sheet_index(sheet).ok_or("#REF!")?;
+        pivots::find(self.doc, s, at, field, items).ok_or("#REF!")
     }
 
     fn block(&mut self, sheet: Option<&str>, r0: u32, r1: u32, c0: u32, c1: u32) -> Option<Vec<Vec<V>>> {
@@ -1781,14 +1917,231 @@ impl Book for Workbook<'_> {
     }
 }
 
+/// How many blank lines stand for the rest of the sheet when a dynamic array reads whole columns or
+/// rows: `=UNIQUE(A:A)` has a 0 for them.
+const REST: u32 = 1;
+
+/// What names stand for, for [`Workbook::follows`].
+#[derive(Default)]
+struct Follows {
+    lets: Vec<(String, (bool, bool))>,
+    known: HashMap<String, (bool, bool)>,
+}
+
+/// Which whole columns (`true`) or rows of which sheets each dynamic array reads. They go as far as
+/// those are used, not as far as the sheet is: what the array fills would make the sheet longer, and
+/// the array with it, and nothing else on the sheet is read.
+struct WholeLines {
+    reads: FxHashMap<CellKey, Vec<Lines>>,
+    /// How far each is used.
+    ends: std::cell::RefCell<FxHashMap<Lines, u32>>,
+}
+
+/// A sheet, whether it's columns, and the first and last.
+type Lines = (usize, bool, u32, u32);
+
+impl WholeLines {
+    fn new(book: &Workbook<'_>) -> WholeLines {
+        let mut reads = FxHashMap::default();
+        for (&key, _) in book.arrays.anchors.iter().filter(|(_, (_, dynamic))| *dynamic) {
+            let mut lines = Vec::new();
+            let mut followed = Vec::new();
+            let mut stack: Vec<Expr> = book.formulas.get(&key).map(|e| (**e).clone()).into_iter().collect();
+            while let Some(e) = stack.pop() {
+                match &e {
+                    Expr::Ref(formula::Reference { sheet, start, end: Some(end) }) => {
+                        let Some(s) = sheet.as_ref().map_or(Some(key.0), |s| book.sheet_names.get(&s.to_ascii_lowercase()).copied()) else {
+                            continue;
+                        };
+                        if let ((None, Some(a)), (None, Some(b))) = ((start.row, start.col), (end.row, end.col)) {
+                            lines.push((s, true, a.min(b), a.max(b)));
+                        } else if let ((Some(a), None), (Some(b), None)) = ((start.row, start.col), (end.row, end.col)) {
+                            lines.push((s, false, a.min(b), a.max(b)));
+                        }
+                    }
+                    Expr::Name(on, name) if !followed.contains(name) => {
+                        stack.extend(book.name(on.as_deref(), name));
+                        followed.push(name.clone());
+                    }
+                    Expr::Neg(e) | Expr::Percent(e) => stack.push((**e).clone()),
+                    Expr::Binary(_, a, b) => stack.extend([(**a).clone(), (**b).clone()]),
+                    Expr::Call(_, args) => stack.extend(args.iter().cloned()),
+                    _ => {}
+                }
+            }
+            if !lines.is_empty() {
+                reads.insert(key, lines);
+            }
+        }
+        WholeLines { reads, ends: Default::default() }
+    }
+
+    /// The last row (or column) with something in it.
+    fn end(&self, lines: Lines, sheets: &[Sheet]) -> u32 {
+        *self.ends.borrow_mut().entry(lines).or_insert_with(|| {
+            let (sheet, columns, a, b) = lines;
+            let rows = sheets.get(sheet).map_or(&[][..], |s| &s.rows);
+            let holds = |c: &SheetCell| !c.value.is_empty() || cell_has_formula(c);
+            if columns {
+                let used = |r: &&office_core::model::SheetRow| {
+                    let cells = &r.cells[r.cells.partition_point(|c| c.col < a)..];
+                    cells.iter().take_while(|c| c.col <= b).any(holds)
+                };
+                rows.iter().rev().find(used).map_or(0, |r| r.index)
+            } else {
+                let read = rows.iter().filter(|r| (a..=b).contains(&r.index));
+                read.filter_map(|r| r.cells.iter().rev().find(|c| holds(c)).map(|c| c.col)).max().unwrap_or(0)
+            }
+        })
+    }
+}
+
 impl Workbook<'_> {
+    /// The last row and column a sheet uses.
+    fn used(&self, s: usize) -> Option<(u32, u32)> {
+        // The sheets don't change while formulas are worked out, so each is measured once.
+        *self.extents.get(s)?.get_or_init(|| self.sheets[s].used_range().map(|u| (u.end.row, u.end.col)))
+    }
+
+    /// The last row and column of the whole ones the dynamic array at `key` reads, if it's one that
+    /// does, `also` among them.
+    fn whole_extent(&self, key: &CellKey, also: Option<Lines>) -> Option<(u32, u32)> {
+        if !self.arrays.anchors.get(key).is_some_and(|(_, dynamic)| *dynamic) {
+            return None;
+        }
+        let whole = self.whole.get_or_init(|| WholeLines::new(self));
+        let reads = whole.reads.get(key).map_or(&[][..], |reads| reads);
+        if reads.is_empty() && also.is_none() {
+            return None;
+        }
+        let end = |columns: bool| {
+            let read = reads.iter().copied().chain(also).filter(|lines| lines.1 == columns);
+            read.map(|lines| whole.end(lines, self.sheets)).max().unwrap_or(0)
+        };
+        Some((end(true), end(false)))
+    }
+
+    /// Whether a formula comes to as many rows as a whole column has, and as many columns as a whole
+    /// row: `=A:A*2` does, and `=SUM(A:A)` or `=FILTER(A:A,B:B>1)` don't. `names` are LET's and the workbook's.
+    fn follows(&self, e: &Expr, names: &mut Follows, depth: usize) -> (bool, bool) {
+        let any = |a: (bool, bool), b: (bool, bool)| (a.0 || b.0, a.1 || b.1);
+        if depth > 64 {
+            return (false, false);
+        }
+        let of = |e: &Expr, names: &mut Follows| self.follows(e, names, depth + 1);
+        match e {
+            Expr::Ref(r) if r.end.is_some() => (r.start.row.is_none(), r.start.col.is_none()),
+            Expr::Neg(e) | Expr::Percent(e) => of(e, names),
+            Expr::Binary(formula::Op::Range | formula::Op::Intersect | formula::Op::Union, ..) => (false, false),
+            Expr::Binary(_, a, b) => any(of(a, names), of(b, names)),
+            Expr::Name(on, name) => match names.lets.iter().rev().find(|(n, _)| on.is_none() && n.eq_ignore_ascii_case(name)) {
+                Some((_, known)) => *known,
+                None => {
+                    if let Some(known) = names.known.get(name) {
+                        return *known;
+                    }
+                    // Until it's known, for one that's in itself.
+                    names.known.insert(name.clone(), (false, false));
+                    let lets = std::mem::take(&mut names.lets);
+                    let known = Book::name(self, on.as_deref(), name).map_or((false, false), |e| of(&e, names));
+                    names.lets = lets;
+                    names.known.insert(name.clone(), known);
+                    known
+                }
+            },
+            Expr::Call(name, args) => {
+                let first = |names: &mut Follows| args.first().map_or((false, false), |a| self.follows(a, names, depth + 1));
+                let given = |i: usize| args.get(i).is_some_and(|a| !matches!(a, Expr::Missing | Expr::Number(0.0)));
+                match name.as_str() {
+                    "LET" => {
+                        let before = names.lets.len();
+                        for pair in args.as_chunks::<2>().0.iter().filter(|_| args.len() % 2 == 1) {
+                            if let Expr::Name(None, name) = &pair[0] {
+                                let known = of(&pair[1], names);
+                                names.lets.push((name.clone(), known));
+                            }
+                        }
+                        let last = args.last().map_or((false, false), |e| of(e, names));
+                        names.lets.truncate(before);
+                        last
+                    }
+                    "TRANSPOSE" => {
+                        let (long, wide) = first(names);
+                        (wide, long)
+                    }
+                    // Only a part, by rows or by columns.
+                    "TAKE" | "DROP" | "INDEX" => {
+                        let (long, wide) = first(names);
+                        (long && !given(1), wide && !given(2))
+                    }
+                    "CHOOSECOLS" => (first(names).0, false),
+                    "CHOOSEROWS" => (false, first(names).1),
+                    "SORT" | "SORTBY" | "SCAN" | "N" | "T" => first(names),
+                    // `COLUMN(B:B)` is one number.
+                    "BYROW" | "ROW" => (first(names).0, false),
+                    "BYCOL" | "COLUMN" => (false, first(names).1),
+                    // As long and as wide as told, if it is.
+                    "OFFSET" => {
+                        let (long, wide) = first(names);
+                        (long && !given(3), wide && !given(4))
+                    }
+                    "HSTACK" | "VSTACK" | "MAP" | "IF" | "IFS" | "SWITCH" | "CHOOSE" | "IFERROR" | "IFNA" => {
+                        args.iter().fold((false, false), |known, a| any(known, of(a, names)))
+                    }
+                    "SINGLE" => (false, false),
+                    // One for each of what's in an argument that's a single value.
+                    name => match functions::find(name) {
+                        Some(f) if !f.gives_array() => {
+                            let lifted = args.iter().enumerate().filter(|(i, _)| f.param(*i) == b's');
+                            lifted.fold((false, false), |known, (_, a)| any(known, of(a, names)))
+                        }
+                        _ => (false, false),
+                    },
+                }
+            }
+            _ => (false, false),
+        }
+    }
+
+    /// Whether an array's result is as long as whole columns are, or as wide as whole rows.
+    fn as_long(&self, key: &CellKey, rows: &[Vec<V>]) -> (bool, bool) {
+        let wide = rows.first().map_or(0, Vec::len);
+        if rows.len() < 2 && wide < 2 {
+            return (false, false);
+        }
+        let Some((row, col)) = self.whole_extent(key, None) else { return (false, false) };
+        let (long, across) = (rows.len() as u32 == row + 1 + REST, wide as u32 == col + 1 + REST);
+        if !long && !across {
+            return (false, false);
+        }
+        let follows = self.formulas.get(key).map_or((false, false), |e| self.follows(e, &mut Follows::default(), 0));
+        (long && follows.0, across && follows.1)
+    }
+
+    /// Whether an array as long as the sheet starts further down, as `=A:A` in E2 does.
+    fn past_the_edge(&self, key: &CellKey, rows: &[Vec<V>]) -> bool {
+        let (long, wide) = self.as_long(key, rows);
+        long && key.1 > 0 || wide && key.2 > 0
+    }
+
+    /// Takes what stands for the rest of the sheet off an array as long as it.
+    fn trim_whole(&self, key: &CellKey, rows: &mut Vec<Vec<V>>) {
+        let (long, wide) = self.as_long(key, rows);
+        if long {
+            rows.truncate(rows.len() - REST as usize);
+        }
+        if wide {
+            rows.iter_mut().for_each(|r| r.truncate(r.len() - REST as usize));
+        }
+    }
+
     /// A stored cell as a formula reads it in a range.
     fn read_cell(&mut self, key: CellKey, cell: &SheetCell) -> V {
         if self.is_active_formula(&key) {
             return self.value(key.0, key.1, key.2);
         }
         if self.kept_before.is_some_and(|k| !k.is_empty() && k.contains(&key)) {
-            self.keep_reader();
+            self.keep_reader_of(&key);
         }
         V::from_value(&cell.value)
     }
