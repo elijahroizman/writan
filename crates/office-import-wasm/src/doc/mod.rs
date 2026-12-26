@@ -117,13 +117,11 @@ fn settle(tables: &mut Vec<Open>, out: &mut Vec<Block>, depth: usize) {
 
 impl<'a> Reader<'a> {
     fn read(file: &'a File) -> (Doc, Package) {
-        let fonts = strings_of_fonts(file.table(Part::Fonts));
+        let fonts = fonts(file.table(Part::Fonts));
         let authors = strings(file.table(Part::Authors)).into_iter().map(|(name, _)| name).collect();
-        let names = Names { fonts: fonts.iter().map(|f| f.0.clone()).collect(), authors };
+        let names = Names { fonts: fonts.iter().map(|f| f.name.clone()).collect(), authors };
         let mut doc = Doc { title: file.title.clone(), author: file.author.clone(), ..Doc::default() };
-        doc.symbol_fonts = fonts.into_iter().filter(|f| f.1).map(|f| f.0).collect();
-        doc.symbol_fonts.sort_unstable();
-        doc.symbol_fonts.dedup();
+        doc.fonts = fonts;
         let styles = Styles::read(file, &names, &mut doc);
         lists::read(file, &names, &styles, &mut doc);
         let sections = sections(file);
@@ -659,14 +657,24 @@ fn sections(file: &File) -> Vec<(usize, Section)> {
     out
 }
 
-/// Fonts' names, and whether each holds symbols.
-fn strings_of_fonts(data: &[u8]) -> Vec<(String, bool)> {
+fn fonts(data: &[u8]) -> Vec<Font> {
     let mut rest = data.get(4..).unwrap_or(&[]);
     let mut out = Vec::new();
     while let Some((&len, after)) = rest.split_first() {
         let Some((font, after)) = after.split_at_checked(len as usize) else { break };
-        let name = utf16(font.get(39..).unwrap_or(&[]));
-        out.push((name.split('\0').next().unwrap_or("").to_string(), font.get(3) == Some(&2)));
+        let text = utf16(font.get(39..).unwrap_or(&[]));
+        let mut names = text.split('\0').map(str::to_string);
+        let how = font.first().copied().unwrap_or(0);
+        out.push(Font {
+            name: names.next().unwrap_or_default(),
+            other: names.next().filter(|n| !n.is_empty()),
+            family: [None, Some("roman"), Some("swiss"), Some("modern"), Some("script"), Some("decorative")]
+                .get((how >> 4 & 7) as usize)
+                .copied()
+                .flatten(),
+            fixed: how & 3 == 1,
+            symbol: font.get(3) == Some(&2),
+        });
         rest = after;
     }
     out
@@ -683,11 +691,33 @@ fn authors(mut data: &[u8]) -> Vec<String> {
     out
 }
 
+/// Ways older versions lay text out that a document can ask for, by their bits in `Copts60` and `Copts`.
+fn compat(data: &[u8]) -> String {
+    let old = u16_at(data, 8).unwrap_or(0);
+    // Word 97 files, which have no more than that, always add the space between paragraphs up.
+    let new = data.get(508 + 4..508 + 8).and_then(|d| u32_at(d, 0)).unwrap_or(4);
+    // In the schema's order.
+    let all = [
+        ("noTabHangInd", old & 1 != 0),
+        ("noColumnBalance", old & 0x20 != 0),
+        ("doNotExpandShiftReturn", old & 0x2000 == 0),
+        ("showBreaksInFrames", old & 0x400 != 0),
+        ("suppressSpBfAfterPgBrk", old & 4 != 0),
+        ("wrapTrailSpaces", old & 8 != 0),
+        ("alignTablesRowByRow", new & 0x40 != 0),
+        ("noSpaceRaiseLower", old & 2 != 0),
+        ("doNotUseHTMLParagraphAutoSpacing", new & 4 != 0),
+        ("useWord97LineBreakRules", new & 0x200 != 0),
+    ];
+    all.iter().filter(|(_, on)| *on).map(|(name, _)| format!("<w:{name}/>")).collect()
+}
+
 /// The document's own settings (`Dop`).
 fn settings(file: &File, doc: &mut Doc) {
     let data = file.table(Part::Settings);
     let word = |at: usize| u16_at(data, at).unwrap_or(0);
     doc.even_and_odd = word(0) & 1 != 0;
+    doc.compat = compat(data);
     doc.track_changes = word(4) & 0x8000 != 0;
     doc.hyphenate = word(4) & 0x1000 != 0;
     doc.mirror_margins = word(6) & 0x20 != 0;

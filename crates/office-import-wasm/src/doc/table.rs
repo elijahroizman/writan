@@ -52,9 +52,9 @@ fn sides<T: Copy>(s: &mut Sides<T>, which: u8, v: T) {
     }
 }
 
-/// One of a row's own borders, which says when it leaves the table's in place.
+/// One of a cell's own borders. Nothing there leaves the table's in place, and all ones takes it away.
 fn cell_border(v: &[u8]) -> Option<Border> {
-    (v.iter().any(|b| *b != 0) && !v.starts_with(&[0xFF; 4])).then(|| border(v))
+    v.iter().any(|b| *b != 0).then(|| if v.starts_with(&[0xFF; 4]) { Border::NONE } else { border(v) })
 }
 
 fn width(v: &[u8]) -> Option<Width> {
