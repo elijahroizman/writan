@@ -199,6 +199,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
+            src/engine/crypt/wasm
             src/lib/images/wasm
             src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.rustc.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
@@ -234,6 +235,7 @@ jobs:
               src/engine/wasm/office_sheets*
               src/engine/wasm/office_convert*
               src/engine/ppt/wasm
+              src/engine/crypt/wasm
               src/lib/images/wasm
           - part: word
             files: |
@@ -261,6 +263,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
+            src/engine/crypt/wasm
             src/lib/images/wasm
             src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
@@ -272,6 +275,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
+            src/engine/crypt/wasm
             src/lib/images/wasm
             src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ needs.changes.outputs.base-engine-inputs }}
@@ -323,7 +327,7 @@ jobs:
           merge-multiple: true
           path: src
       - name: Check that both halves are here
-        run: ls src/engine/wasm/engine-id.json src/engine/wasm/office_{word,slides,sheets,convert}_wasm_bg.wasm src/lib/pdf/wasm/*.wasm src/engine/ppt/wasm/*.wasm src/lib/images/wasm/*.wasm src/math/wasm/*.wasm
+        run: ls src/engine/wasm/engine-id.json src/engine/wasm/office_{word,slides,sheets,convert}_wasm_bg.wasm src/lib/pdf/wasm/*.wasm src/engine/ppt/wasm/*.wasm src/engine/crypt/wasm/*.wasm src/lib/images/wasm/*.wasm src/math/wasm/*.wasm
       - name: Save the document engine
         continue-on-error: true
         uses: actions/cache/save@v4
@@ -332,6 +336,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
+            src/engine/crypt/wasm
             src/lib/images/wasm
             src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.engine-wasm-parts.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
@@ -819,13 +824,14 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
+            src/engine/crypt/wasm
             src/lib/images/wasm
             src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.engine-wasm-parts.outputs.rust-cachekey || needs.changes.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
       - name: Use the cached or artifact document engine
         # scripts/engine.mjs skips the build when the output is newer than crates/ and itself.
         if: steps.engine-artifact.outcome == 'success' || steps.engine.outputs.cache-hit == 'true'
-        run: touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/lib/images/wasm/* src/math/wasm/*
+        run: touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/engine/crypt/wasm/* src/lib/images/wasm/* src/math/wasm/*
       - id: toolchain
         uses: dtolnay/rust-toolchain@stable
         if: steps.engine-artifact.outcome != 'success' && steps.engine.outputs.cache-hit != 'true'
@@ -872,6 +878,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
+            src/engine/crypt/wasm
             src/lib/images/wasm
             src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
@@ -1020,6 +1027,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
+            src/engine/crypt/wasm
             src/lib/images/wasm
             src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.engine-wasm-parts.outputs.rust-cachekey || needs.changes.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
@@ -1035,7 +1043,7 @@ jobs:
           ENGINE: ${{ steps.engine-artifact.outcome == 'success' || steps.engine.outputs.cache-hit == 'true' }}
           COLLAB: ${{ steps.collab.outputs.cache-hit }}
         run: |
-          if [ "$ENGINE" = true ]; then touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/lib/images/wasm/* src/math/wasm/*; fi
+          if [ "$ENGINE" = true ]; then touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/engine/crypt/wasm/* src/lib/images/wasm/* src/math/wasm/*; fi
           if [ "$COLLAB" = true ]; then touch src/collab/wasm/*; fi
       - id: toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -1084,6 +1092,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
+            src/engine/crypt/wasm
             src/lib/images/wasm
             src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
@@ -1171,6 +1180,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
+            src/engine/crypt/wasm
             src/lib/images/wasm
             src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.engine-wasm-parts.outputs.rust-cachekey || needs.changes.outputs.rust-cachekey }}-wb-${{ steps.base-wb.outputs.version }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
@@ -1222,7 +1232,7 @@ jobs:
         run: |
           set -euo pipefail
           # Main may predate the math module (src/math/wasm), so touch it only when it's there.
-          if [ "$ENGINE_HIT" = true ]; then touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/lib/images/wasm/*; [ ! -d src/math/wasm ] || touch src/math/wasm/*; fi
+          if [ "$ENGINE_HIT" = true ]; then touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/engine/crypt/wasm/* src/lib/images/wasm/*; [ ! -d src/math/wasm ] || touch src/math/wasm/*; fi
           node scripts/engine.mjs
           npx vite build --outDir "$RUNNER_TEMP/perf-dists/main" --emptyOutDir
       # Then this pull request's build. Checking out again removes main's files.
@@ -1259,6 +1269,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
+            src/engine/crypt/wasm
             src/lib/images/wasm
             src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ needs.changes.outputs.rust-cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
@@ -1267,7 +1278,7 @@ jobs:
           VITE_TEST_HOOKS: "1"
         run: |
           set -euo pipefail
-          touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/lib/images/wasm/* src/math/wasm/*
+          touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/engine/crypt/wasm/* src/lib/images/wasm/* src/math/wasm/*
           node scripts/engine.mjs
           npx vite build --outDir "$RUNNER_TEMP/perf-dists/this" --emptyOutDir
       # Fewer when most scenarios run only code main has too (scripts/perf-size.mjs), so a pull

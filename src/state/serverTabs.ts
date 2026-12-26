@@ -232,7 +232,7 @@ export async function closeWithoutServer(tabId: string): Promise<boolean> {
     if (choice === 'wait') closeOnceSaved(tabId)
     if (choice === 'copy') {
       editor!.prepareSave?.()
-      close = await platform.saveBytesAs(platform.basename(tab.path!), await editor!.getBytes(), tab.path)
+      close = await platform.saveBytesAs(platform.basename(tab.path!), await editor!.getBytes(), tab.path, tab.password)
     } else close = choice === 'discard'
   } catch (err) {
     await platform.showError(saveError(err), `Couldn’t save a copy of “${tab.title}”`)

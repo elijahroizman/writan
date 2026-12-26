@@ -5,6 +5,7 @@ import type { FileVersion } from '../lib/platform'
 import { losesMacros } from '../lib/officeTypes'
 import * as platform from '../lib/platform'
 import { formatVersionSize as formatSize, showVersionHistory, useVersionHistory } from '../state/modals'
+import { readVersion } from '../lib/protection'
 import { useWorkspace } from '../state/workspace'
 import { Button, EmptyState, IconButton, Modal, PopoverMenu, Spinner, TextField } from './ui'
 import { dayName, timeOf, Timeline, whenOf } from './VersionTimeline'
@@ -23,7 +24,7 @@ export function VersionHistory() {
   const [versions, setVersions] = useState<FileVersion[] | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
   // The version on screen: while the next one loads, the last stays up.
-  const [shown, setShown] = useState<{ id: string; bytes: Uint8Array | null } | null>(null)
+  const [shown, setShown] = useState<{ id: string; bytes: Uint8Array | null; why?: string } | null>(null)
   // The version whose preview has finished drawing.
   const [drawn, setDrawn] = useState<string | null>(null)
   const [renaming, setRenaming] = useState(false)
@@ -65,7 +66,7 @@ export function VersionHistory() {
     let live = true
     let read = reads.current.get(version.id)
     if (!read) {
-      read = platform.readVersion(path, version.id)
+      read = readVersion(path, version.id)
       read.catch(() => reads.current.delete(version.id))
       reads.current.set(version.id, read)
     }
@@ -77,7 +78,7 @@ export function VersionHistory() {
       (err) => {
         console.warn('version read', err)
         if (!live) return
-        setShown({ id: version.id, bytes: null })
+        setShown({ id: version.id, bytes: null, why: err instanceof Error ? err.message : undefined })
         setDrawn(version.id)
       },
     )
@@ -141,7 +142,8 @@ export function VersionHistory() {
 
   const restore = async () => {
     if (!version) return
-    const bytes = await platform.readVersion(path, version.id)
+    const bytes = await readVersion(path, version.id).catch((err) => platform.showError(String((err as Error)?.message ?? err)))
+    if (!bytes) return
     if (await losesMacros(bytes, path)) {
       const copy = await platform.confirmDialog(`This version has macros, and a .${ext} file can’t hold them. You can open it as a new document and save that with its macros.`, {
         title: 'This version can’t be restored here',
@@ -173,7 +175,7 @@ export function VersionHistory() {
   const openCopy = async (v: FileVersion) => {
     const bytes = await platform.readVersion(path, v.id)
     const stamp = new Date(v.time).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).replace(/[/:]/g, '.')
-    const id = useWorkspace.getState().openUnsaved(bytes, `${tab.title} (${v.label || stamp}).${ext}`, { near: path })
+    const id = useWorkspace.getState().openUnsaved(bytes, `${tab.title} (${v.label || stamp}).${ext}`, { near: path, password: tab.password })
     if (id) close()
   }
 
@@ -203,7 +205,7 @@ export function VersionHistory() {
             </div>
           ) : shown && !shown.bytes ? (
             <div className="vh-center">
-              <EmptyState>This version couldn’t be read.</EmptyState>
+              <EmptyState>{shown.why ?? 'This version couldn’t be read.'}</EmptyState>
             </div>
           ) : (
             <>

@@ -3,6 +3,7 @@
 // the content: convertMeta.ts lists them.
 
 import { KINDS } from './kinds'
+import { isProtected } from './officeTypes'
 import * as platform from './platform'
 import type { PdfOcrProgress } from './ocr/pdfOcr'
 import type { NotePicture } from './markdownPictures'
@@ -120,9 +121,9 @@ export async function readTabBytes(tab: DocTab): Promise<Uint8Array> {
     if (tab.kind === 'csv') return editor.exportCsv?.() ?? (await editor.getBytes())
     return await editor.getBytes()
   }
-  if (tab.bytes) return tab.bytes
-  if (tab.path) return await platform.readFile(tab.path)
-  return new Uint8Array(0)
+  const bytes = tab.bytes ?? (tab.path ? await platform.readFile(tab.path) : new Uint8Array(0))
+  if (isProtected(bytes)) throw new Error(`“${tab.title}” is protected with a password. Show it and type the password first.`)
+  return bytes
 }
 
 function liveMarkdown(tab: DocTab): Uint8Array | undefined {
