@@ -38,6 +38,8 @@ struct StaticDeps {
     /// True if this formula can reach cells outside `cells`/`ranges` (unresolved tables, dynamic range
     /// operators, INDIRECT/OFFSET), preventing static-only cycle proofs.
     dynamic_ref: bool,
+    /// Whether what it comes to depends on which rows are hidden (SUBTOTAL, AGGREGATE).
+    hidden_rows: bool,
 }
 
 /// Maps a sheet index across a tab move from `from` to `to`.
@@ -175,7 +177,10 @@ pub(crate) struct CalcEngine {
     /// they show is what the file says, so they aren't marked.
     untouched: FxHashSet<CellKey>,
     /// Array formulas, and the cells they fill.
-    arrays: crate::Arrays,
+    pub(crate) arrays: crate::Arrays,
+    pub(crate) spills: crate::spill::Spills,
+    /// Formulas that depend on which rows are hidden.
+    hidden_rows: FxHashSet<CellKey>,
 }
 
 impl CalcEngine {
@@ -217,6 +222,8 @@ impl CalcEngine {
             kept: FxHashSet::default(),
             untouched: FxHashSet::default(),
             arrays: crate::Arrays::default(),
+            spills: Default::default(),
+            hidden_rows: FxHashSet::default(),
         };
         let mut uncached = Vec::new();
         let mut sheet_formulas: Vec<Vec<(u32, u32)>> = vec![Vec::new(); sheets.len()];
@@ -268,7 +275,9 @@ impl CalcEngine {
                     // empty text result, but writers that do not evaluate formulas (report generators such as
                     // ClosedXML or POI) write it for a result never worked out, so it is worked out too. If
                     // Writan can't, it stays the empty text it is in Excel (see [`stored_blank`]).
-                    if c.value.is_empty() {
+                    // An array that had no room is saved as #VALUE!, as older versions of Excel have no other.
+                    let no_room = || matches!(&c.value, Value::Error(e) if &**e == "#VALUE!") && crate::spill::is_dynamic(c);
+                    if c.value.is_empty() || no_room() {
                         uncached.push(key);
                     }
                 }
@@ -298,6 +307,8 @@ impl CalcEngine {
             kept: FxHashSet::default(),
             untouched: FxHashSet::default(),
             arrays: crate::Arrays::default(),
+            spills: Default::default(),
+            hidden_rows: FxHashSet::default(),
         }
     }
 
@@ -433,6 +444,8 @@ impl CalcEngine {
         self.untouched = self.untouched.drain().map(map_key).collect();
         self.arrays.anchors = self.arrays.anchors.drain().map(|(k, v)| (map_key(k), v)).collect();
         self.arrays.children = self.arrays.children.drain().map(|(k, v)| (map_key(k), map_key(v))).collect();
+        self.spills.remap(map_key);
+        self.hidden_rows = self.hidden_rows.drain().map(map_key).collect();
     }
 
     /// Inserts or replaces a formula's AST and dependency edges.
@@ -464,6 +477,9 @@ impl CalcEngine {
         if deps.dynamic_ref {
             self.dynamic.insert(key);
         }
+        if deps.hidden_rows {
+            self.hidden_rows.insert(key);
+        }
         self.forward.insert(key, deps);
     }
 
@@ -474,6 +490,7 @@ impl CalcEngine {
         self.unresolved_sheet_formulas.remove(&key);
         self.kept.remove(&key);
         self.untouched.remove(&key);
+        self.hidden_rows.remove(&key);
         if let Some(keys) = &mut self.cycle_keys {
             if let Ok(i) = keys.binary_search(&key) {
                 keys.remove(i);
@@ -513,10 +530,9 @@ impl CalcEngine {
             // relationships stay exact.
             let old_shared = old.as_ref().is_some_and(is_shared_cell);
             let new_shared = new.as_ref().is_some_and(is_shared_cell);
-            // An array formula's range, or a cell in one: rebuild, as the cells it fills change.
+            // Rebuild too for an array entered with Ctrl+Shift+Enter, as the cells it fills change.
             let key = (sheet, at.row, at.col);
-            let array = self.arrays.anchors.contains_key(&key) || self.arrays.children.contains_key(&key);
-            if old_shared || new_shared || array || new.as_ref().is_some_and(is_array_cell) {
+            if old_shared || new_shared || !self.cell_edited(key, new.as_ref()) {
                 return false;
             }
             let old_f = old.as_ref().and_then(|c| c.formula.as_deref());
@@ -541,6 +557,15 @@ impl CalcEngine {
             }
         }
         true
+    }
+
+    pub(crate) fn reads_hidden_rows(&self) -> bool {
+        !self.hidden_rows.is_empty()
+    }
+
+    /// The formulas to work out again when rows are hidden or shown.
+    pub(crate) fn hidden_row_readers(&self) -> impl Iterator<Item = CellKey> + '_ {
+        self.hidden_rows.iter().copied()
     }
 
     /// Computes the exact set of formula cells that must be re-evaluated after `changed_cells`
@@ -612,6 +637,95 @@ impl CalcEngine {
         (queue, visited)
     }
 
+    /// The formulas that read any of `changed`, directly or through others, sorted. Those among
+    /// `changed` count only if they do too.
+    fn readers(&self, changed: &[CellKey]) -> FxHashSet<CellKey> {
+        let mut out = FxHashSet::default();
+        let mut seen: FxHashSet<CellKey> = changed.iter().copied().collect();
+        let mut queue: Vec<CellKey> = seen.iter().copied().collect();
+        let mut seen_rects: FxHashSet<(usize, Rect)> = FxHashSet::default();
+        while let Some(cur) = queue.pop() {
+            let mut found: Vec<CellKey> = self.cell_deps.get(&cur).cloned().unwrap_or_default();
+            if let Some(ranges) = self.range_deps.get(cur.0) {
+                let (s, r, c) = cur;
+                let narrow = ranges.by_col.get(&c).into_iter().flatten().copied().filter(|rect| (rect.0..=rect.1).contains(&r));
+                for rect in narrow.chain(ranges.holding(r, c)) {
+                    if seen_rects.insert((s, rect)) {
+                        found.extend(&ranges.deps[&rect]);
+                    }
+                }
+            }
+            for key in found {
+                out.insert(key);
+                if !seen.insert(key) {
+                    continue;
+                }
+                queue.push(key);
+                // An array changes every cell it fills.
+                if let Some(&((r0, r1, c0, c1), _)) = self.arrays.anchors.get(&key) {
+                    let filled = (r0..=r1).flat_map(|r| (c0..=c1).map(move |c| (key.0, r, c)));
+                    queue.extend(filled.filter(|k| seen.insert(*k)));
+                }
+            }
+        }
+        out
+    }
+
+    /// Puts a pass's results in the workbook, and works out what reads the cells arrays filled or
+    /// left, until every array has its place. Returns the circular formulas and every cell
+    /// besides `keys` that may have changed.
+    fn finish(
+        &mut self,
+        doc: &mut Document,
+        now: Option<f64>,
+        keys: &[CellKey],
+        mut ev: crate::SubsetEval,
+        mut changes: Option<&mut Changes>,
+    ) -> (Vec<(usize, CellRef)>, Vec<CellKey>) {
+        let mut circular = std::mem::take(&mut ev.circular);
+        let mut touched = Vec::new();
+        let mut keys = std::borrow::Cow::Borrowed(keys);
+        self.spills.turns.clear();
+        // Each turn is for one more array that another made room for or filled. The limit is only
+        // in case some never come to rest.
+        for _ in 0..1000 {
+            let (changed, again) = self.place(doc, &keys, &mut ev);
+            for k in keys.iter() {
+                self.kept.remove(k);
+                self.untouched.remove(k);
+            }
+            self.kept.extend(ev.kept.iter().copied());
+            apply_results(doc, std::mem::take(&mut ev.results), changes.as_deref_mut());
+            if changed.is_empty() && again.is_empty() {
+                break;
+            }
+            let mut dirty = self.readers(&changed);
+            dirty.extend(again);
+            touched.extend(changed);
+            if dirty.is_empty() {
+                break;
+            }
+            let mut next: Vec<CellKey> = dirty.iter().copied().collect();
+            next.sort_unstable();
+            let known = crate::Known {
+                active_subset: Some(&dirty),
+                kept: Some(&self.kept),
+                tables: Some(&self.tables),
+                arrays: Some(&self.arrays),
+                keep_stored: true,
+                circular: &circular,
+                places: true,
+            };
+            ev = crate::evaluate_subset(doc, now, &self.parsed, &next, known);
+            circular.retain(|(s, at)| next.binary_search(&(*s, at.row, at.col)).is_err());
+            circular.append(&mut ev.circular);
+            circular.sort_unstable();
+            touched.extend(&next);
+            keys = std::borrow::Cow::Owned(next);
+        }
+        (circular, touched)
+    }
+
     /// The formulas in a circular reference that show 0, for a workbook just opened. Those that
     /// keep Excel's result are noted, so that what reads them isn't worked out from it.
     pub(crate) fn find_circular(&mut self, doc: &Document, now: Option<f64>, before: &[(usize, CellRef)]) -> Vec<(usize, CellRef)> {
@@ -638,7 +752,8 @@ impl CalcEngine {
     /// Evaluates only the formulas `changed_cells` can reach (and volatiles, and the formulas
     /// that were circular), reading stored values for every other cell. A circular reference
     /// goes through a changed cell or a formula that was circular, so the pass finds them all.
-    /// Returns the circular formulas and the sorted keys of the formulas it re-evaluated.
+    /// Returns the circular formulas and the sorted keys of the formulas it re-evaluated, and of
+    /// the cells arrays filled or left.
     pub(crate) fn evaluate_incremental(
         &mut self,
         doc: &mut Document,
@@ -647,10 +762,18 @@ impl CalcEngine {
         previous_circular: &[(usize, CellRef)],
         changes: Option<&mut Changes>,
     ) -> (Vec<(usize, CellRef)>, Vec<CellKey>) {
+        let pending = self.take_pending(doc);
         if self.parsed.is_empty() {
-            return (Vec::new(), Vec::new());
+            return (Vec::new(), pending);
         }
-        let (dirty, dirty_set) = self.collect_dirty(changed_cells, previous_circular);
+        let all;
+        let changed_cells = if pending.is_empty() {
+            changed_cells
+        } else {
+            all = [changed_cells, &pending].concat();
+            &all
+        };
+        let (mut dirty, dirty_set) = self.collect_dirty(changed_cells, previous_circular);
         if dirty.is_empty() && previous_circular.is_empty() {
             return (Vec::new(), dirty);
         }
@@ -662,16 +785,15 @@ impl CalcEngine {
             arrays: Some(&self.arrays),
             keep_stored: true,
             circular: previous_circular,
+            places: true,
         };
         let ev = crate::evaluate_subset(doc, now, &self.parsed, &dirty, known);
-
-        for k in &dirty {
-            self.kept.remove(k);
-            self.untouched.remove(k);
-        }
-        self.kept.extend(ev.kept.iter().copied());
-        apply_results(doc, ev.results, changes);
-        (ev.circular, dirty)
+        let (circular, touched) = self.finish(doc, now, &dirty, ev, changes);
+        dirty.extend(pending);
+        dirty.extend(touched);
+        dirty.sort_unstable();
+        dirty.dedup();
+        (circular, dirty)
     }
 
     /// Evaluates all formulas in `doc` using the cached parsed ASTs and cached tables.
@@ -683,6 +805,7 @@ impl CalcEngine {
         previous_circular: &[(usize, CellRef)],
         changes: Option<&mut Changes>,
     ) -> Vec<(usize, CellRef)> {
+        self.take_pending(doc);
         if self.parsed.is_empty() {
             return Vec::new();
         }
@@ -693,13 +816,13 @@ impl CalcEngine {
             arrays: Some(&self.arrays),
             keep_stored: true,
             circular: previous_circular,
+            places: true,
             ..crate::Known::default()
         };
         let ev = crate::evaluate_subset(doc, now, &self.parsed, &all_keys, known);
-        self.kept = ev.kept.iter().copied().collect();
+        self.kept.clear();
         self.untouched.clear();
-        apply_results(doc, ev.results, changes);
-        ev.circular
+        self.finish(doc, now, &all_keys, ev, changes).0
     }
 
     /// Evaluates only `keys` (e.g. uncached cells on open), leaving already-cached cells untouched.
@@ -714,6 +837,7 @@ impl CalcEngine {
             tables: Some(&self.tables),
             arrays: Some(&self.arrays),
             keep_stored: true,
+            places: true,
             ..crate::Known::default()
         };
         let ev = crate::evaluate_subset(doc, now, &self.parsed, keys, known);
@@ -723,13 +847,13 @@ impl CalcEngine {
             Body::Workbook { sheets } => sheets.get(s).and_then(|s| s.cell(CellRef::new(r, c))).is_some_and(crate::stored_blank),
             _ => false,
         };
-        self.untouched.extend(ev.kept.iter().copied().filter(blank));
-        self.kept.extend(ev.kept.iter().copied());
+        let blanks: Vec<CellKey> = ev.kept.iter().copied().filter(blank).collect();
         if !ev.kept.is_empty() {
             crate::excel_mut(doc).recalc_on_open = true;
         }
         let count = ev.results.len();
-        apply_results(doc, ev.results, None);
+        self.finish(doc, now, keys, ev, None);
+        self.untouched.extend(blanks);
         count
     }
 
@@ -1158,10 +1282,6 @@ fn apply_results(doc: &mut Document, results: Vec<(CellKey, Value)>, mut changes
     }
 }
 
-fn is_array_cell(c: &SheetCell) -> bool {
-    c.origin.get().and_then(|o| o.child(office_core::xml::ns::X, "f")).is_some_and(|f| f.attr("t") == Some("array"))
-}
-
 fn is_shared_cell(c: &SheetCell) -> bool {
     c.origin.get().and_then(|o| o.child(office_core::xml::ns::X, "f")).is_some_and(|f| f.attr("t") == Some("shared"))
 }
@@ -1184,6 +1304,15 @@ fn ref_rect(r: &formula::Reference, current_sheet: usize, sheet_names: &FxHashMa
     Some((s, (r0, r1, c0, c1)))
 }
 
+/// The name an argument of LET or LAMBDA gives a value.
+fn local_name(e: &Expr) -> Option<&str> {
+    match e {
+        Expr::Name(None, name) => Some(name),
+        Expr::Table(r) if r.table.is_none() => r.first_column.as_deref(),
+        _ => None,
+    }
+}
+
 /// Iteratively extracts all static cell/range precedents and volatility/dynamic flags from `expr`,
 /// following defined names to what they refer to.
 /// Iterative (explicit stack) so 100k-term flat chains never overflow the stack.
@@ -1191,7 +1320,9 @@ fn extract_deps(expr: &Expr, key: CellKey, sheet_names: &FxHashMap<String, usize
     let current_sheet = key.0;
     let mut out = StaticDeps::default();
     let mut stack: Vec<&Expr> = vec![expr];
-    let mut expansions = 0usize;
+    let mut expanded: Vec<&Expr> = Vec::new();
+    // Every name LET and LAMBDA give values. One can't be a cell's, and hardly ever a defined one.
+    let mut locals: Vec<&str> = Vec::new();
     let dynamic = |out: &mut StaticDeps| {
         out.always_dirty = true;
         out.dynamic_ref = true;
@@ -1240,14 +1371,22 @@ fn extract_deps(expr: &Expr, key: CellKey, sheet_names: &FxHashMap<String, usize
                     .find(|g| g.sheet == Some(home) && g.name.eq_ignore_ascii_case(n))
                     .or_else(|| names.iter().find(|g| g.sheet.is_none() && g.name.eq_ignore_ascii_case(n)));
                 match found.map(|g| &g.expr) {
-                    Some(e) if expansions < MAX_NAME_EXPANSIONS => {
-                        expansions += 1;
+                    // What it reads is counted already, as for a LAMBDA that calls itself.
+                    Some(e) if expanded.iter().any(|known| std::ptr::eq(*known, e)) => {}
+                    Some(e) if expanded.len() < MAX_NAME_EXPANSIONS => {
+                        expanded.push(e);
                         stack.push(e);
                     }
+                    // A name LET or a LAMBDA gave a value, whose own references are counted where it did.
+                    None if on.is_none() && locals.iter().any(|l| l.eq_ignore_ascii_case(n)) => {}
+                    // A function given to another.
+                    None if on.is_none() && formula::names_function(n) && Table::find(tables, Some(n), None).is_none() => {}
                     // A table's name, or one that names itself.
                     _ => dynamic(&mut out),
                 }
             }
+            Expr::Table(spec)
+                if spec.table.is_none() && spec.rows.is_empty() && locals.iter().any(|l| spec.first_column.as_deref() == Some(l)) => {}
             Expr::Table(spec) => {
                 let here = Some((current_sheet, CellRef::new(key.1, key.2)));
                 let refs = Table::find(tables, spec.table.as_deref(), here).and_then(|table| table.resolve(spec, here).ok());
@@ -1302,10 +1441,25 @@ fn extract_deps(expr: &Expr, key: CellKey, sheet_names: &FxHashMap<String, usize
             }
             Expr::Call(name, args) => {
                 // What a formula Writan can't read reads is unknown: it is worked out every time.
-                if matches!(name.as_str(), "NOW" | "TODAY" | "RAND" | "RANDBETWEEN" | crate::UNREADABLE) {
-                    out.always_dirty = true;
-                } else if matches!(name.as_str(), "INDIRECT" | "OFFSET") {
-                    dynamic(&mut out);
+                match name.as_str() {
+                    crate::UNREADABLE => out.always_dirty = true,
+                    "INDIRECT" | "OFFSET" => dynamic(&mut out),
+                    "SUBTOTAL" | "AGGREGATE" => out.hidden_rows = true,
+                    "LET" => locals.extend(args.iter().step_by(2).filter_map(local_name)),
+                    "LAMBDA" => locals.extend(args.iter().filter_map(local_name)),
+                    formula::APPLY => {}
+                    name => match crate::functions::find(name) {
+                        Some(f) => out.always_dirty |= f.volatile(),
+                        // A LAMBDA by its name.
+                        None if !locals.iter().any(|l| l.eq_ignore_ascii_case(name)) => {
+                            let found = names.iter().find(|g| g.name.eq_ignore_ascii_case(name)).map(|g| &g.expr);
+                            if let Some(e) = found.filter(|e| !expanded.iter().any(|known| std::ptr::eq(*known, *e))) {
+                                expanded.push(e);
+                                stack.push(e);
+                            }
+                        }
+                        None => {}
+                    },
                 }
                 for arg in args {
                     stack.push(arg);

@@ -31,7 +31,7 @@ export function nameAt(text: string, caret: number): { start: number; text: stri
   const m = /[A-Za-z_][A-Za-z0-9_.]*$/.exec(before)
   if (!m) return null
   const prev = before[m.index - 1]
-  if (prev !== undefined && !'=(,+-*/^&<>; '.includes(prev)) return null
+  if (prev !== undefined && !'=(,+-*/^&<>;@ '.includes(prev)) return null
   // In the middle of a word, or a name already followed by its bracket.
   const after = text[caret]
   if (after !== undefined && /[A-Za-z0-9_.(!]/.test(after)) return null
@@ -68,7 +68,7 @@ export function canPointAt(text: string, caret: number): boolean {
   const before = text.slice(0, caret).trimEnd()
   const last = before[before.length - 1]
   const after = text.slice(caret).trimStart()[0]
-  return last !== undefined && '=(,+-*/^&<>:;'.includes(last) && (after === undefined || ')+-*/^&<>,;:= '.includes(after))
+  return last !== undefined && '=(,+-*/^&<>:;@'.includes(last) && (after === undefined || ')+-*/^&<>,;:= '.includes(after))
 }
 
 export interface FormulaRef {
@@ -81,11 +81,11 @@ export interface FormulaRef {
   c1: number
 }
 
-const REF = /(?:(?:'((?:[^']|'')+)'|([A-Za-z_À-￿][\w.À-￿]*))!)?\$?([A-Za-z]{1,3})\$?([0-9]{1,7})(?::\$?([A-Za-z]{1,3})\$?([0-9]{1,7}))?/y
+const REF = /(?:(?:'((?:[^']|'')+)'|([A-Za-z_À-￿][\w.À-￿]*))!)?\$?([A-Za-z]{1,3})\$?([0-9]{1,7})(?:\.?:\.?\$?([A-Za-z]{1,3})\$?([0-9]{1,7}))?/y
 
 const colIndex = (letters: string) => [...letters.toUpperCase()].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1
 
-/** The cell references in a formula, in order. */
+/** The cell references in a formula, in order. A dot beside the colon (`A1:.B9`) leaves out blank ends. */
 export function refsIn(text: string): FormulaRef[] {
   if (!text.startsWith('=')) return []
   const spans = stringSpans(text)

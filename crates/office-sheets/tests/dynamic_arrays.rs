@@ -1,0 +1,467 @@
+//! Formulas that fill more cells than their own: typing, resizing, blocking, undoing, moving and
+//! saving them.
+use office_core::model::{CellRef, Kind, Range};
+use office_core::opc::Package;
+use office_sheets::view::SheetsView;
+
+fn at(s: &str) -> CellRef {
+    CellRef::parse(s).unwrap()
+}
+
+fn book(inputs: &[(&str, &str)]) -> SheetsView {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    v.set_now(46000.0);
+    set(&mut v, inputs);
+    v
+}
+
+fn set(v: &mut SheetsView, inputs: &[(&str, &str)]) {
+    inputs.iter().for_each(|(cell, text)| v.set_input(0, at(cell), text));
+}
+
+/// What a range shows: columns by spaces, rows by bars, and `.` for an empty cell.
+fn shown(v: &SheetsView, range: &str) -> String {
+    let r = Range::parse(range).unwrap();
+    let cell = |row, col| {
+        let text = v.cell_info(0, CellRef::new(row, col)).display;
+        if text.is_empty() {
+            ".".to_string()
+        } else {
+            text
+        }
+    };
+    let row = |row| (r.start.col..=r.end.col).map(|col| cell(row, col)).collect::<Vec<_>>().join(" ");
+    (r.start.row..=r.end.row).map(row).collect::<Vec<_>>().join("|")
+}
+
+fn formula(v: &SheetsView, cell: &str) -> String {
+    v.cell_info(0, at(cell)).input
+}
+
+fn part(bytes: &[u8], name: &str) -> String {
+    String::from_utf8(Package::read(bytes).unwrap().part(name).unwrap().to_vec()).unwrap()
+}
+
+#[test]
+fn a_result_fills_cells_and_follows_what_it_reads() {
+    let mut v = book(&[
+        ("A1", "3"),
+        ("A2", "1"),
+        ("A3", "2"),
+        ("C1", "=SORT(FILTER(A1:A9,A1:A9>1))"),
+        ("E1", "=SUM(C1:C9)"),
+        ("F1", "=COUNT(C1#)"),
+    ]);
+    assert_eq!(shown(&v, "C1:F3"), "2 . 5 2|3 . . .|. . . .");
+    // Longer, then shorter: what reads the cells it came to or left is worked out again.
+    set(&mut v, &[("A4", "9"), ("A5", "4")]);
+    assert_eq!(shown(&v, "C1:F5"), "2 . 18 4|3 . . .|4 . . .|9 . . .|. . . .");
+    set(&mut v, &[("A1", ""), ("A5", "0")]);
+    assert_eq!(shown(&v, "C1:F4"), "2 . 11 2|9 . . .|. . . .|. . . .");
+    // One array feeding another, and that one a third.
+    set(&mut v, &[("H1", "=SEQUENCE(A2)"), ("I1", "=H1#*10"), ("J1", "=SUM(I1#)")]);
+    set(&mut v, &[("A2", "4")]);
+    assert_eq!(shown(&v, "H1:J5"), "1 10 100|2 20 .|3 30 .|4 40 .|. . .");
+    set(&mut v, &[("A2", "2")]);
+    assert_eq!(shown(&v, "H1:J3"), "1 10 30|2 20 .|. . .");
+    assert!(v.undo());
+    assert_eq!(shown(&v, "H1:J5"), "1 10 100|2 20 .|3 30 .|4 40 .|. . .");
+}
+
+#[test]
+fn something_in_the_way_stops_it_until_its_gone() {
+    let mut v = book(&[("B3", "x"), ("B1", "=SEQUENCE(4)"), ("D1", "=IFERROR(SUM(B1:B4),\"no\")")]);
+    assert_eq!(shown(&v, "B1:D4"), "#SPILL! . no|. . .|x . .|. . .");
+    set(&mut v, &[("B3", "")]);
+    assert_eq!(shown(&v, "B1:D4"), "1 . 10|2 . .|3 . .|4 . .");
+    // Typing over a cell it fills, and taking that back.
+    set(&mut v, &[("B2", "5")]);
+    assert_eq!(shown(&v, "B1:D4"), "#SPILL! . no|5 . .|. . .|. . .");
+    assert!(v.undo());
+    assert_eq!(shown(&v, "B1:D4"), "1 . 10|2 . .|3 . .|4 . .");
+    assert!(v.redo());
+    assert_eq!(shown(&v, "B1:B4"), "#SPILL!|5|.|.");
+    assert!(v.undo());
+    // Emptying one does nothing, and neither does leaving it as it was.
+    v.clear(0, Range::parse("B2:B3").unwrap());
+    assert_eq!(shown(&v, "B1:B4"), "1|2|3|4");
+    set(&mut v, &[("B2", "2")]);
+    assert_eq!(shown(&v, "B1:B4"), "1|2|3|4");
+    // Another array is in the way too, and a merge.
+    set(&mut v, &[("A3", "=SEQUENCE(1,3)")]);
+    assert_eq!(shown(&v, "A1:C4"), ". 1 .|. 2 .|#SPILL! 3 .|. 4 .", "the first in the sheet has it");
+    set(&mut v, &[("E3", "=SEQUENCE(1,2)"), ("F2", "=SEQUENCE(2)")]);
+    assert_eq!(shown(&v, "E2:F3"), ". 1|#SPILL! 2", "typed first or not");
+    set(&mut v, &[("B1", "7")]);
+    assert_eq!(shown(&v, "A1:C4"), ". 7 .|. . .|1 2 3|. . .");
+    v.toggle_merge(0, Range::parse("B3:C4").unwrap());
+    assert_eq!(shown(&v, "A3:C3"), "#SPILL! . .");
+    v.toggle_merge(0, Range::parse("B3:B3").unwrap());
+    assert_eq!(shown(&v, "A3:C3"), "1 2 3");
+    // Off the sheet's edge.
+    set(&mut v, &[("A1048576", "=SEQUENCE(2)")]);
+    assert_eq!(shown(&v, "A1048576:A1048576"), "#SPILL!");
+}
+
+#[test]
+fn deleting_the_formula_empties_what_it_filled() {
+    let mut v = book(&[("A1", "=SEQUENCE(3)"), ("C1", "=SUM(A:A)")]);
+    set(&mut v, &[("A1", "")]);
+    assert_eq!(shown(&v, "A1:C3"), ". . 0|. . .|. . .");
+    assert!(v.undo());
+    assert_eq!(shown(&v, "A1:C3"), "1 . 6|2 . .|3 . .");
+    set(&mut v, &[("A1", "=5")]);
+    assert_eq!(shown(&v, "A1:C3"), "5 . 5|. . .|. . .");
+    assert!(v.undo());
+    assert_eq!(shown(&v, "A1:C3"), "1 . 6|2 . .|3 . .");
+    assert!(v.redo());
+    assert_eq!(shown(&v, "A1:C3"), "5 . 5|. . .|. . .");
+}
+
+#[test]
+fn one_that_reads_what_it_fills_comes_to_rest() {
+    // Each would make itself longer for ever.
+    let v = book(&[("A1", "=SEQUENCE(COUNT(A2:A99)+2)"), ("C1", "=SEQUENCE(COUNT(E1:E99)+1)"), ("E1", "=SEQUENCE(COUNT(C1:C99)+1)")]);
+    for cell in ["A1", "C1", "E1"] {
+        assert!(["#SPILL!", "0", "1"].contains(&v.cell_info(0, at(cell)).display.as_str()), "{}", shown(&v, "A1:E5"));
+    }
+}
+
+#[test]
+fn rows_and_columns_move_it_whole() {
+    let mut v = book(&[("B2", "=SEQUENCE(3)"), ("D2", "=SUM(B2:B4)")]);
+    v.shift_rows(0, 0, 2);
+    assert_eq!(shown(&v, "B1:D7"), ". . .|. . .|. . .|1 . 6|2 . .|3 . .|. . .");
+    // Through the middle of it: Excel moves only the formula's cell.
+    v.shift_rows(0, 4, 1);
+    assert_eq!(shown(&v, "B4:D7"), "1 . 6|2 . .|3 . .|. . .");
+    v.shift_cols(0, 0, 1);
+    assert_eq!(shown(&v, "B4:E6"), ". 1 . 6|. 2 . .|. 3 . .");
+    v.shift_rows(0, 3, -1);
+    assert_eq!(shown(&v, "C3:E6"), ". . .|. . .|. . .|. . .", "its row deleted");
+    for _ in 0..4 {
+        assert!(v.undo());
+    }
+    assert_eq!(shown(&v, "B2:D5"), "1 . 6|2 . .|3 . .|. . .");
+}
+
+#[test]
+fn copies_are_arrays_too() {
+    let mut v = book(&[("A1", "1"), ("A2", "2"), ("B1", "=A1:A2*2")]);
+    let source = Range::parse("B1:B2").unwrap();
+    let (text, held) = v.copy(0, source, None);
+    v.paste(0, Range::parse("C1").unwrap(), &text, held);
+    assert_eq!(formula(&v, "C1"), "=B1:B2*2");
+    assert_eq!(shown(&v, "A1:C3"), "1 2 4|2 4 8|. . .");
+    // Its values alone, from cells without the formula.
+    let (text, held) = v.copy(0, Range::parse("B2").unwrap(), None);
+    v.paste(0, Range::parse("E1").unwrap(), &text, held);
+    assert_eq!((formula(&v, "E1"), shown(&v, "E1:E2")), ("4".into(), "4|.".into()));
+}
+
+#[test]
+fn it_saves_as_excel_does() {
+    let mut v = book(&[
+        ("A1", "=SEQUENCE(2,2)"),
+        ("D1", "=SUM(A1#)"),
+        ("E1", "=XLOOKUP(1,A1:A2,B1:B2)"),
+        ("F1", "x"),
+        ("F2", "=LET(n,2,TAKE(A1#,n))"),
+    ]);
+    set(&mut v, &[("G3", "in the way")]);
+    let bytes = v.save().unwrap();
+    let sheet = part(&bytes, "xl/worksheets/sheet1.xml");
+    for wanted in [
+        r#"<c cm="1" r="A1"><f t="array" ref="A1:B2">_xlfn.SEQUENCE(2,2)</f><v>1</v></c><c r="B1"><v>2</v></c>"#,
+        r#"<f t="array" ref="D1">SUM(_xlfn.ANCHORARRAY(A1))</f><v>10</v>"#,
+        r#"<c r="E1"><f>_xlfn.XLOOKUP(1,A1:A2,B1:B2)</f>"#,
+        r#"<f t="array" ref="F2">_xlfn.LET(_xlpm.n,2,_xlfn.TAKE(_xlfn.ANCHORARRAY(A1),_xlpm.n))</f><v>#VALUE!</v>"#,
+    ] {
+        assert!(sheet.contains(wanted), "{wanted}\n{sheet}");
+    }
+    let metadata = part(&bytes, "xl/metadata.xml");
+    assert!(metadata.contains(r#"<xda:dynamicArrayProperties fDynamic="1" fCollapsed="0"/>"#), "{metadata}");
+    assert!(metadata.contains(r#"<cellMetadata count="1"><bk><rc t="1" v="0"/></bk></cellMetadata>"#), "{metadata}");
+    assert!(Package::read(&bytes).unwrap().content_type("xl/metadata.xml").unwrap().ends_with("sheetMetadata+xml"));
+    assert!(part(&bytes, "xl/_rels/workbook.xml.rels").contains("relationships/sheetMetadata"));
+    assert!(part(&bytes, "xl/workbook.xml").contains(r#"fullCalcOnLoad="1""#), "for the one that's blocked");
+
+    let mut back = SheetsView::open_with_now(&bytes, "back.xlsx", Some(46000.0)).unwrap();
+    assert_eq!(shown(&back, "A1:G3"), shown(&v, "A1:G3"));
+    assert_eq!(formula(&back, "F2"), "=LET(n,2,TAKE(A1#,n))");
+    // The cells it fills are still its own.
+    set(&mut back, &[("G3", ""), ("A1", "=SEQUENCE(1,2)")]);
+    assert_eq!(shown(&back, "A1:G3"), "1 2 . 3 2 x .|. . . . . 1 2|. . . . . . .");
+    let again = part(&back.save().unwrap(), "xl/metadata.xml");
+    assert_eq!(again, metadata, "once is enough");
+}
+
+#[test]
+fn formulas_from_before_keep_taking_one_value() {
+    let mut v = book(&[("A1", "1"), ("A2", "2"), ("B1", "=@A1:A2*2"), ("B2", "=@A1:A2*2")]);
+    assert_eq!((shown(&v, "A1:B3"), formula(&v, "B2")), ("1 2|2 4|. .".into(), "=@A1:A2*2".into()));
+    let sheet = part(&v.save().unwrap(), "xl/worksheets/sheet1.xml");
+    assert!(sheet.contains(r#"<c r="B2"><f>A1:A2*2</f><v>4</v></c>"#), "{sheet}");
+    set(&mut v, &[("D2", "=@A1:A2")]);
+    assert_eq!((shown(&v, "D1:D3"), formula(&v, "D2")), (".|2|.".into(), "=@A1:A2".into()));
+    // Copied, it's still the row it's in.
+    let (text, held) = v.copy(0, Range::parse("B1").unwrap(), None);
+    v.paste(0, Range::parse("C2").unwrap(), &text, held);
+    assert_eq!(formula(&v, "C2"), "=@B2:B3*2");
+    assert_eq!(shown(&v, "C2:C3"), "8|.");
+}
+
+#[test]
+fn totals_leave_out_what_a_filter_hides() {
+    let mut v = book(&[("A1", "Qty"), ("A2", "1"), ("A3", "2"), ("A4", "3"), ("C1", "=SUBTOTAL(9,A2:A4)"), ("C2", "=SUM(A2:A4)")]);
+    set(&mut v, &[("C3", "=AGGREGATE(9,5,A2:A4)"), ("C4", "=SUBTOTAL(9,A2:A4,C1:C3)")]);
+    assert_eq!(shown(&v, "C1:C4"), "6|6|6|12", "and other totals");
+    v.toggle_filter(0, Range::parse("A1:A4").unwrap()).unwrap();
+    v.set_filter(0, at("A1"), &["2".into()], None).unwrap();
+    assert_eq!(shown(&v, "C1:C2"), "4|6");
+    v.clear_filter(0, at("A1")).unwrap();
+    assert_eq!(shown(&v, "C1:C3"), "6|6|6");
+}
+
+/// What `formula` shows in Z1 and the cells it fills, up to four each way.
+fn result(v: &mut SheetsView, formula: &str) -> String {
+    set(v, &[("Z1", formula)]);
+    let rows = shown(v, "Z1:AC4");
+    let rows: Vec<&str> = rows.split('|').map(|r| r.trim_end_matches([' ', '.'])).collect();
+    let last = rows.iter().rposition(|r| !r.is_empty()).map_or(0, |i| i + 1);
+    rows[..last].join("|")
+}
+
+fn check(inputs: &[(&str, &str)], cases: &[(&str, &str)]) {
+    let mut v = book(inputs);
+    let wrong: Vec<String> = cases
+        .iter()
+        .map(|(formula, wanted)| (formula, wanted, result(&mut v, formula)))
+        .filter(|(_, wanted, got)| got != *wanted)
+        .map(|(formula, wanted, got)| format!("{formula} gave {got}, not {wanted}"))
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn several_areas_at_once_arent_an_array() {
+    let mut v = book(&[("A1", "10"), ("B1", "20"), ("A2", "30"), ("B2", "40"), ("C1", "5"), ("E2", "keep")]);
+    set(&mut v, &[("D1", "=(C1,A1:B2)")]);
+    assert_eq!(shown(&v, "D1:E3"), "#VALUE! .|. keep|. .");
+    let data = [("A1", "10"), ("B1", "20"), ("A2", "30"), ("B2", "40"), ("C1", "5")];
+    check(&data, &[("=TAKE((A1:B2,C1),3,2)", "#VALUE!"), ("=SORT((A1:B2,C1),2)", "#VALUE!"), ("=SUM((A1:B2,C1))", "105")]);
+    // Nor is one of areas as wide as each other, or in anything that works on arrays.
+    let cases = [
+        ("=(A1:A2,C1:C2)", "#VALUE!"),
+        ("=(A1:B2,C1)+1", "#VALUE!"),
+        ("=IF((A1:B2,C1),1,2)", "#VALUE!"),
+        ("=ABS((A1:B2,C1))", "#VALUE!"),
+        // Those that take several.
+        ("=LARGE((A1:B2,C1),2)", "30"),
+        ("=MEDIAN((A1:B2,C1))", "20"),
+        ("=COUNT((A1:B2,C1:C2))", "5"),
+        ("=RANK(5,(A1:B2,C1))", "5"),
+        ("=AND((A1:B2,C1))", "TRUE"),
+        ("=LET(u,(A1:B2,C1),SUM(u))", "105"),
+        ("=AREAS((A1:B2,C1))", "2"),
+        ("=INDEX((A1:B2,C1),1,1,2)", "5"),
+    ];
+    check(&data, &cases);
+}
+
+#[test]
+fn a_choice_gives_what_it_chose_whole() {
+    let data = [("A1", "1"), ("B1", "10"), ("B2", "20"), ("B3", "30"), ("C1", "100"), ("C2", "200"), ("C3", "300")];
+    let cases = [
+        ("=SUM(IF(A1>0,B1:B3,C1:C3))", "60"),
+        ("=SUM(CHOOSE(2,B1:B3,C1:C3))", "600"),
+        ("=SUM(IFERROR(1/0,B1:B3))", "60"),
+        ("=SUM(IFNA(#N/A,B1:B3))", "60"),
+        ("=SUM(IFS(A1=2,C1:C3,TRUE,B1:B3))", "60"),
+        ("=SUM(SWITCH(A1,1,B1:B3,C1:C3))", "60"),
+        ("=IFS(TRUE,B1:B3)", "10|20|30"),
+        ("=SWITCH(1,1,B1:B3)", "10|20|30"),
+        ("=TYPE(LET(x,1,IFS(x=1,10)))", "1"),
+        ("=IF({TRUE;FALSE;FALSE},{10;20},{100;200;300})", "10|200|300"),
+        ("=IF({TRUE;FALSE},1/0,5)", "#DIV/0!|5"),
+        ("=IFS({TRUE;FALSE},1,{FALSE;TRUE},2)", "1|2"),
+        ("=IFS({TRUE;FALSE},1)", "1|#N/A"),
+        ("=SWITCH({1;2;3},1,\"a\",2,\"b\")", "a|b|#N/A"),
+        ("=SWITCH({1;2;3},1,\"a\",2,\"b\",\"c\")", "a|b|c"),
+        ("=CHOOSE({1,2},B1:B2,C1:C2)", "10 100|20 200"),
+        ("=IFERROR(B1:B3/{1;0;1},\"-\")", "10|-|30"),
+        // Only what's chosen is worked out.
+        ("=LET(f,LAMBDA(self,n,IFS(n<=0,0,TRUE,n+self(self,n-1))),f(f,5))", "15"),
+        ("=LET(f,LAMBDA(self,n,SWITCH(n,0,0,n+self(self,n-1))),f(f,5))", "15"),
+    ];
+    check(&data, &cases);
+    // It's the range itself, for what wants one. IFERROR gives only values.
+    let mut v = book(&data);
+    for (cell, wanted) in [("Z2", "20"), ("Z5", "#VALUE!")] {
+        for formula in ["=SUM(@IF(A1>0,B1:B3,C1:C3))", "=LET(x,1,@IF(x>0,B1:B3,C1:C3))", "=SUM(@CHOOSE(1,B1:B3,C1:C3))"] {
+            set(&mut v, &[(cell, formula)]);
+            assert_eq!(shown(&v, cell), wanted, "{formula} in {cell}");
+        }
+    }
+    let cases = [
+        ("=ROW(IF(TRUE,B1:B3,C1:C3))", "1|2|3"),
+        ("=COLUMN(CHOOSE(2,B1:B3,C1:C3))", "3"),
+        ("=SUM(B1:IF(TRUE,B3,C3))", "60"),
+        ("=ISREF(IF(TRUE,B1,C1))", "TRUE"),
+        ("=ISREF(IFERROR(B1,C1))", "FALSE"),
+        ("=ISREF(IFERROR(1/0,C1))", "FALSE"),
+        ("=SUM(B1:IFERROR(1/0,C1))", "#VALUE!"),
+    ];
+    check(&data, &cases);
+    // In a formula from before too, where one alone is still the row it's in.
+    let mut v = book(&data);
+    set(&mut v, &[("D2", "=@IF(A1>0,B1:B3,C1:C3)"), ("D5", "=SUM(IF(A1>0,B1:B3,C1:C3))")]);
+    let sheet = part(&v.save().unwrap(), "xl/worksheets/sheet1.xml");
+    assert!(sheet.contains(r#"<c r="D5"><f>SUM(IF(A1&gt;0,B1:B3,C1:C3))</f><v>60</v></c>"#), "{sheet}");
+    assert_eq!(shown(&v, "D2:D3"), "20|.");
+}
+
+#[test]
+fn a_blank_in_an_array_isnt_left_out() {
+    let cases = [
+        ("=LOG(100,A1:B1)", "2 #NUM!"),
+        ("=FIXED(12.345,A1:B1)", "12.3450000000 12"),
+        ("=WEEKDAY(DATE(2026,1,1),A1:B1)", "#NUM! #NUM!"),
+        ("=A1:B1&\"\"", "10"),
+        ("=LET(f,LAMBDA(x,x+1),ISBLANK(f))", "FALSE"),
+        ("=LET(f,LAMBDA(x,x+1),ABS(f))", "#VALUE!"),
+        ("=LET(f,LAMBDA(x,x+1),ISERROR(f))", "FALSE"),
+        ("=LET(f,LAMBDA(x,x+1),ISERR(f))", "FALSE"),
+        ("=LET(f,LAMBDA(x,x+1),ERROR.TYPE(f))", "#N/A"),
+        ("=XLOOKUP({\"a\";\"b\"},{\"x\";\"y\"},{1;2},{\"missA\";\"missB\"})", "missA|missB"),
+        ("=XLOOKUP(A1:A1,{\"x\";\"y\"},{1;2},{\"missA\";\"missB\"})", "missA|missB"),
+        ("=XLOOKUP(LET(k,\"a\",k),{\"x\";\"y\"},{1;2},{\"missA\";\"missB\"})", "missA|missB"),
+        ("=XLOOKUP({\"a\";\"b\"},{\"x\";\"y\"},{1;2},{\"m1\",\"m2\"})", "m1 m2|m1 m2"),
+    ];
+    check(&[("A1", "10")], &cases);
+}
+
+#[test]
+fn odd_inputs_are_errors() {
+    let data = [("A1", "1"), ("A3", "3"), ("C1", "=1/0"), ("D1", "=A1+1")];
+    let cases = [
+        ("=REGEXTEST(\"a\",\"[[:]\")", "FALSE"),
+        ("=FORECAST.ETS(10,{1,2,3},{0,1,1E30})", "#NUM!"),
+        ("=FORECAST.ETS(1E20,{1,2,3,4},{1,2,3,4})", "#NUM!"),
+        ("=FORECAST.ETS.CONFINT(1000000000,{1,2,3,4},{1,2,3,4})", "#NUM!"),
+        ("=GROUPBY(A1:A3,A1:A3,SUM,0,1,4294967296,,1)", "#VALUE!"),
+        ("=ROUND(CUMIPMT(1E-10,1000000000,1000,1,1000000000,0),2)", "-50.83"),
+        // Too many payments to add up one by one, at the end and the start of each period.
+        ("=ROUND(CUMIPMT(0.0001,200000,1000,1,200000,0),4)", "-19000"),
+        ("=ROUND(CUMIPMT(0.0001,200000,1000,1,200000,1),4)", "-18998.0002"),
+        ("=ROUND(SUM(CUMIPMT(0.0001,200000,1000,{1,99999},{99998,200000},1)),4)", "-18998.0002"),
+        ("=ROUND(CUMPRINC(0.0001,200000,1000,1,200000,1),4)", "-1000"),
+        ("=ROUND(CUMPRINC(1E-5,200000,1000,2,200000,1)-SUM(CUMPRINC(1E-5,200000,1000,{2,100001},{100000,200000},1)),4)", "0"),
+        ("=REGEXEXTRACT(\"a1 b2 c3\",\"\\d+\",1)", "1 2 3"),
+        ("=FORMULATEXT(C1:D1)", "=1/0 =A1+1"),
+        ("=ISFORMULA(B1:C1)", "FALSE TRUE"),
+        ("=SERIESSUM(2,0,1,A1:A3)", "13"),
+        ("=SERIESSUM(2,0,1,C1:C1)", "#DIV/0!"),
+        ("=ADDRESS(0,1,1,FALSE)", "#VALUE!"),
+        ("=ADDRESS(1,1,1,TRUE,)", "$A$1"),
+        ("=ADDRESS(1,1,1,TRUE,\"\")", "$A$1"),
+        ("=ADDRESS(0,-2,4,FALSE)", "RC[-2]"),
+        ("=ARABIC(\"-\")", "#VALUE!"),
+        // Too many to add up one by one.
+        ("=ROUND(HYPGEOM.DIST(1E17,2E17,2E17,4E17,TRUE),6)", "0.5"),
+        ("=ROUND(HYPGEOM.DIST(900,1000,1000,1000000,TRUE),6)", "1"),
+        ("=ROUND(HYPGEOM.DIST(30,100,400,1000,TRUE),10)", "0.019323401"),
+        ("=ROUND(HYPGEOM.DIST(45,100,400,1000,TRUE)-SUM(HYPGEOM.DIST(SEQUENCE(46,,0),100,400,1000,FALSE)),12)", "0"),
+        // What Microsoft's page for it says.
+        ("=TAKE(A1:A3,0)", "#CALC!"),
+        ("=LET(x,A1:B5,ROWS(_xlfn._TRO_ALL(x)))", "3"),
+    ];
+    check(&data, &cases);
+}
+
+#[test]
+fn a_hash_is_only_for_what_fills_cells() {
+    let mut v = book(&[("A1", "5"), ("A2", "6"), ("A3", "7"), ("B1", "=SEQUENCE(3)")]);
+    assert_eq!(result(&mut v, "=A1#"), "#REF!");
+    assert_eq!(result(&mut v, "=SUM(A1:B1#)"), "24");
+    assert_eq!(formula(&v, "Z1"), "=SUM(A1:B1#)");
+    v.rename_sheet(0, "v1.0");
+    set(&mut v, &[("Z1", "=SUM('v1.0'!A1:.B5)")]);
+    assert_eq!((shown(&v, "Z1"), formula(&v, "Z1")), ("24".into(), "=SUM('v1.0'!A1:.B5)".into()));
+}
+
+#[test]
+fn a_place_in_a_cell_can_ask_for_a_whole_row() {
+    let mut v = book(&[("A1", "1"), ("B1", "10"), ("A2", "2"), ("B2", "20"), ("D1", "0"), ("E1", "=INDEX(A1:B2,D1,2)")]);
+    assert_eq!(shown(&v, "E1:E2"), "10|20");
+    set(&mut v, &[("D1", "2")]);
+    assert_eq!(shown(&v, "E1:E2"), "20|.");
+}
+
+#[test]
+fn values_of_an_array_can_be_pasted() {
+    use office_sheets::view::PasteKind;
+    let mut v = book(&[("B1", "=SEQUENCE(3)")]);
+    for (to, kind) in [("D1", PasteKind::Values), ("F1", PasteKind::All)] {
+        let (text, held) = v.copy(0, Range::parse("B1:B3").unwrap(), None);
+        v.paste_as(0, Range::parse(to).unwrap(), &text, held, kind);
+    }
+    assert_eq!(shown(&v, "B1:F4"), "1 . 1 . 1|2 . 2 . 2|3 . 3 . 3|. . . . .");
+    assert_eq!((formula(&v, "D1"), formula(&v, "D2"), formula(&v, "F1")), ("1".into(), "2".into(), "=SEQUENCE(3)".into()));
+    // Pasted whole, it's one array again, and leaves nothing behind.
+    set(&mut v, &[("F1", "")]);
+    assert_eq!(shown(&v, "D1:F3"), "1 . .|2 . .|3 . .");
+    let sheet = part(&v.save().unwrap(), "xl/worksheets/sheet1.xml");
+    assert!(!sheet.contains(r#"r="F2""#), "{sheet}");
+}
+
+#[test]
+fn errors_excel_has_no_name_for_in_files_are_saved_as_value() {
+    let inputs = [
+        ("A1", "1"),
+        ("B2", "x"),
+        ("B1", "=SEQUENCE(3)"),
+        ("C1", "=B1"),
+        ("D1", "=FILTER(A1:A2,A1:A2>99)"),
+        ("E1", "=D1"),
+        ("F1", "=PY(\"1+1\",0)"),
+        ("H1", "=MAP(A1:A2,LAMBDA(x,TAKE(A1:A2,0)))"),
+    ];
+    let mut v = book(&inputs);
+    assert_eq!(shown(&v, "B1:H1"), "#SPILL! #SPILL! #CALC! #CALC! #CONNECT! . #CALC!");
+    let sheet = part(&v.save().unwrap(), "xl/worksheets/sheet1.xml");
+    for name in ["#SPILL!", "#CALC!", "#CONNECT!"] {
+        assert!(!sheet.contains(name), "{sheet}");
+    }
+    assert!(sheet.contains(r#"<c r="C1" t="e"><f>B1</f><v>#VALUE!</v></c>"#), "{sheet}");
+    assert!(sheet.contains("<f>_xlfn._xlws.PY("), "{sheet}");
+}
+
+#[test]
+fn emptying_a_filled_cell_isnt_a_step() {
+    let mut v = book(&[("B1", "=SEQUENCE(3)")]);
+    v.clear(0, Range::parse("B2:B3").unwrap());
+    assert!(v.undo(), "typing it");
+    assert!(!v.undo(), "nothing else");
+    assert!(v.redo());
+    v.clear(0, Range::parse("B2:B3").unwrap());
+    set(&mut v, &[("B1", "")]);
+    let sheet = part(&v.save().unwrap(), "xl/worksheets/sheet1.xml");
+    assert!(!sheet.contains(r#"r="B2""#), "{sheet}");
+}
+
+#[test]
+fn a_collapsed_arrays_mark_isnt_used() {
+    let bytes = book(&[("A1", "=SEQUENCE(2)")]).save().unwrap();
+    let mut pkg = Package::read(&bytes).unwrap();
+    let collapsed = part(&bytes, "xl/metadata.xml").replace(r#"fCollapsed="0""#, r#"fCollapsed="1""#);
+    pkg.replace("xl/metadata.xml", collapsed.into_bytes()).unwrap();
+    let mut v = SheetsView::open_with_now(&pkg.to_bytes().unwrap(), "x.xlsx", Some(46000.0)).unwrap();
+    set(&mut v, &[("C1", "=SEQUENCE(3)")]);
+    let saved = v.save().unwrap();
+    assert!(part(&saved, "xl/worksheets/sheet1.xml").contains(r#"<c cm="2" r="C1">"#));
+    let metadata = part(&saved, "xl/metadata.xml");
+    let (first, second) = (metadata.find(r#"fCollapsed="1""#), metadata.find(r#"fCollapsed="0""#));
+    assert!(first.is_some() && first < second, "{metadata}");
+    assert!(metadata.contains(r#"<rc t="1" v="0"/></bk><bk><rc t="1" v="1"/></bk></cellMetadata>"#), "{metadata}");
+}

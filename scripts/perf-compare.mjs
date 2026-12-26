@@ -119,6 +119,8 @@ const noSlicers = (main) => main.slicers === 0
 const noPasswords = (main) => main.unlocks === null
 // Or open another app's files.
 const noImport = (main) => main.converts === null
+// Or fill cells from one formula.
+const noArrays = (main) => main.arrays === false
 
 // `seconds` is how long CI takes to measure the scenario in Chromium and in WebKit, so --shard=k/n
 // packs shards that finish together. It only has to be roughly right: for a new scenario, copy one
@@ -187,6 +189,7 @@ const ALL_SCENARIOS = [
   { name: 'sort, filter, copy and paste a 5,000-row list', type: 'xlsx-list', seconds: [14, 12], metrics: [ms('sortMs', 10), ms('filterMs', 4), ms('selectMs', 2), ms('copyMs', 10), ms('pasteMs', 10), ms('columnFormatMs', 5), ...mt, ...mem] },
   { name: 'type beside charts of a 5,000-row list', type: 'xlsx-charts', seconds: [25, 21], metrics: [ms('editMs', 3), ms('filteredEditMs', 3), ...mt, ...mem] },
   { name: 'type beside the slicers of a 5,000-row table', type: 'xlsx-slicers', seconds: [19, 18], metrics: [{ ...ms('editMs', 3), mainCannot: noSlicers }, { ...ms('filterMs', 6), mainCannot: noSlicers }, ...mt, ...mem] },
+  { name: 'formulas that fill cells beside a list', type: 'xlsx-arrays', seconds: [9, 10], metrics: [ms('typeMs', 15), ms('editMs', 4), ...(mem.length ? [{ ...mem[1], key: 'arraysPeakMb' }] : []), ...mt].map((m) => ({ ...m, mainCannot: noArrays })) },
   { name: 'look up and skip shared formulas during replacement', type: 'xlsx-groups', seconds: [11, 10], metrics: [ms('lookupMs', 4), ms('replaceMs', 5), ...mt, ...mem] },
   { name: '50,000 shared formulas', type: 'shared-xlsx', seconds: [9, 9], metrics: [ms('firstPaintMs', 20), ms('editMedianMs', 3), ...mt, ...mem] },
   { name: 'structured table formulas', type: 'structured-xlsx', seconds: [8, 8], metrics: [ms('firstPaintMs', 20), ms('editMedianMs', 1), ...mt, ...mem] },

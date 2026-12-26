@@ -26,7 +26,7 @@ pub use chart::{
     SeriesLook, SheetPicture, TimeUnit,
 };
 pub(crate) use sheet::write_number;
-pub use sheet::{format_number, CellRef, InlineFlag, Range, Sheet, SheetCell, SheetRow, Value};
+pub use sheet::{format_number, CellRef, InlineFlag, Range, Sheet, SheetCell, SheetRow, Spilled, Value};
 pub use slide::{ChartEdit, ChartField, Frame, FrameContent, Placeholder, Slide, SlideSize, TextBody};
 pub use table::{Cell, Row, Table};
 pub use text::{

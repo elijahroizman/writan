@@ -32,8 +32,11 @@ pub use office_core::formats::xlsx::{dates, numfmt};
 pub mod eval;
 mod finance;
 pub mod formula;
+mod functions;
+mod pivots;
 mod ranges;
 pub mod rules;
+mod spill;
 mod stats;
 pub mod styles;
 mod tables;
@@ -265,11 +268,21 @@ impl Layer for Sheets {
         }
         write_sizes(doc, package)?;
         write_filter_names(doc, package)?;
-        if excel(doc).is_some_and(|x| x.recalc_on_open) {
+        spill::write_mark(doc, package)?;
+        // Excel saves errors newer than its file format as #VALUE!, and so does Writan, so it has to
+        // work those out to show them.
+        if excel(doc).is_some_and(|x| x.recalc_on_open) || has_new_error(doc) {
             write_full_calc(package)?;
         }
         Ok(())
     }
+}
+
+/// Whether a formula's result is an error files have no name for, such as #SPILL!.
+fn has_new_error(doc: &Document) -> bool {
+    let Body::Workbook { sheets } = &doc.body else { return false };
+    let new = |c: &SheetCell| matches!(&c.value, Value::Error(e) if !office_core::formats::xlsx::is_saved_error(e));
+    sheets.iter().flat_map(|s| &s.rows).any(|r| r.cells.iter().any(new))
 }
 
 /// Gives the cells a CSV file's dates, percentages and amounts of money went into the number
@@ -607,14 +620,22 @@ pub fn recalculate(doc: &mut Document, now: Option<f64>) -> usize {
 
 /// [`recalculate`], also saying which formulas are in a circular reference.
 pub fn recalculate_with_report(doc: &mut Document, now: Option<f64>) -> Recalculation {
-    calculate(doc, now, true, |_| true)
+    let (mut engine, _) = calc::CalcEngine::build(doc);
+    engine.adopt(doc);
+    let circular = engine.evaluate_all(doc, now, &[], None);
+    let mut kept: Vec<_> = engine.kept.iter().map(|&(s, r, c)| (s, CellRef::new(r, c))).collect();
+    kept.sort_unstable();
+    if !kept.is_empty() {
+        excel_mut(doc).recalc_on_open = true;
+    }
+    Recalculation { formulas: engine.formula_count(), circular, kept }
 }
 
 /// [`recalculate_with_report`] for checking the evaluator: every formula's result replaces the
 /// stored one, even where Writan can't work the formula out.
 #[doc(hidden)]
 pub fn recalculate_raw(doc: &mut Document, now: Option<f64>) -> Recalculation {
-    calculate(doc, now, false, |_| true)
+    calculate_raw(doc, now)
 }
 
 /// Whether the file has an empty text as this formula's result: `t="str"` with an empty `v`.
@@ -623,8 +644,9 @@ pub(crate) fn stored_blank(cell: &SheetCell) -> bool {
         && cell.origin.get().is_some_and(|c| c.attr("t") == Some("str") && c.child(ns::X, "v").is_some_and(|v| v.text().is_empty()))
 }
 
-fn calculate(doc: &mut Document, now: Option<f64>, keep_stored: bool, include: impl Fn(&SheetCell) -> bool) -> Recalculation {
-    let (formulas, ev) = evaluate(doc, now, keep_stored, include);
+/// Works out every formula with the arrays where the file has them, for [`recalculate_raw`].
+fn calculate_raw(doc: &mut Document, now: Option<f64>) -> Recalculation {
+    let (formulas, ev) = evaluate(doc, now, false);
     if let Body::Workbook { sheets } = &mut doc.body {
         for ((s, r, c), value) in ev.results {
             let cell = sheets[s].cell_mut(CellRef::new(r, c));
@@ -633,9 +655,6 @@ fn calculate(doc: &mut Document, now: Option<f64>, keep_stored: bool, include: i
             }
         }
     }
-    if keep_stored && !ev.kept.is_empty() {
-        excel_mut(doc).recalc_on_open = true;
-    }
     let kept = ev.kept.into_iter().map(|(s, r, c)| (s, CellRef::new(r, c))).collect();
     Recalculation { formulas, circular: ev.circular, kept }
 }
@@ -643,7 +662,7 @@ fn calculate(doc: &mut Document, now: Option<f64>, keep_stored: bool, include: i
 /// The formulas in a circular reference (sheet index and cell), in sheet order, found by
 /// working the workbook out without changing it.
 pub fn circular_references(doc: &Document, now: Option<f64>) -> Vec<(usize, CellRef)> {
-    evaluate(doc, now, true, |_| true).1.circular
+    evaluate(doc, now, true).1.circular
 }
 
 pub(crate) type CellKey = (usize, u32, u32);
@@ -664,7 +683,7 @@ impl LookupKey {
             V::Bool(b) => Self::Bool(*b),
             V::Text(t) => Self::TextLower(t.to_lowercase()),
             V::Empty => Self::Empty,
-            V::Err(_) | V::Range(_) => return None,
+            V::Err(_) | V::Range(_) | V::Lambda(_) => return None,
         })
     }
 }
@@ -767,6 +786,7 @@ pub(crate) fn open_evaluate_with_engine(doc: &mut Document, now: Option<f64>) ->
     if engine.formula_count() == 0 {
         return (false, Vec::new(), None);
     }
+    engine.adopt(doc);
     let circular = engine.find_circular(doc, now, &[]);
     if now.is_some() {
         if !circular.is_empty() {
@@ -789,16 +809,15 @@ pub(crate) fn open_evaluate_with_engine(doc: &mut Document, now: Option<f64>) ->
     (true, circular, Some(engine))
 }
 
-/// Works out the formulas of the cells `include` picks; the rest keep their stored results.
-/// Returns how many formulas were worked out, and what came of them.
-fn evaluate(doc: &Document, now: Option<f64>, keep_stored: bool, include: impl Fn(&SheetCell) -> bool) -> (usize, SubsetEval) {
+/// Works out every formula. Returns how many there were, and what came of them.
+fn evaluate(doc: &Document, now: Option<f64>, keep_stored: bool) -> (usize, SubsetEval) {
     let Body::Workbook { sheets } = &doc.body else { return (0, SubsetEval::default()) };
     let mut formulas: FxHashMap<CellKey, Rc<Expr>> = FxHashMap::default();
     let mut arrays = Arrays::default();
     for (si, s) in sheets.iter().enumerate() {
         let mut reader = SheetFormulas::new(s);
         for row in &s.rows {
-            for c in row.cells.iter().filter(|c| include(c)) {
+            for c in &row.cells {
                 if let Some(text) = reader.read_cow(CellRef::new(row.index, c.col), c) {
                     formulas.insert((si, row.index, c.col), Rc::new(parse_formula(&text)));
                     arrays.note((si, row.index, c.col), c);
@@ -825,6 +844,9 @@ pub(crate) struct SubsetEval {
     pub(crate) kept: Vec<CellKey>,
     /// The kept ones in a circular reference of a workbook that iterates.
     pub(crate) held: Vec<CellKey>,
+    /// The whole result of each dynamic array that comes to more than one value, for
+    /// [`Known::places`].
+    pub(crate) spilled: FxHashMap<CellKey, Rc<Vec<Vec<V>>>>,
 }
 
 /// Bound both the computed array and the cells a workbook asks it to fill.
@@ -886,6 +908,9 @@ pub(crate) struct Known<'a> {
     pub(crate) keep_stored: bool,
     /// The formulas that were circular before the pass, and so show 0 rather than a result.
     pub(crate) circular: &'a [(usize, CellRef)],
+    /// Whether the caller puts dynamic arrays' results in their cells ([`SubsetEval::spilled`]),
+    /// however many those are, rather than have the ones they filled before filled again.
+    pub(crate) places: bool,
 }
 
 /// The formulas in a circular reference among `keys`, worked out without keeping any result, and
@@ -910,7 +935,7 @@ pub(crate) fn evaluate_subset(
     keys: &[CellKey],
     known: Known<'_>,
 ) -> SubsetEval {
-    let Known { active_subset, kept: kept_before, tables: tables_cached, arrays, keep_stored, circular: circular_before } = known;
+    let Known { active_subset, kept: kept_before, tables: tables_cached, arrays, keep_stored, circular: circular_before, places } = known;
     let no_arrays = Arrays::default();
     let arrays = arrays.unwrap_or(&no_arrays);
     let Body::Workbook { sheets } = &doc.body else { return SubsetEval::default() };
@@ -933,6 +958,8 @@ pub(crate) fn evaluate_subset(
         sheet_names.entry(s.name.to_ascii_lowercase()).or_insert(i);
     }
     let mut book = Workbook {
+        doc,
+        hidden: FxHashMap::default(),
         sheets,
         sheet_names: &sheet_names,
         tables,
@@ -1038,7 +1065,7 @@ pub(crate) fn evaluate_subset(
     if !arrays.children.is_empty() {
         for k in keys {
             let Some(&((r0, r1, c0, c1), dynamic)) = arrays.anchors.get(k) else { continue };
-            if (r0, c0) == (r1, c1) || (book.kept.contains(k) && book.keeps_stored(k)) || circular.contains(k) {
+            if dynamic && places || (r0, c0) == (r1, c1) || (book.kept.contains(k) && book.keeps_stored(k)) || circular.contains(k) {
                 continue;
             }
             for r in r0..=r1 {
@@ -1053,7 +1080,8 @@ pub(crate) fn evaluate_subset(
     }
     let (held, mut circular): (Vec<CellKey>, Vec<CellKey>) = circular.into_iter().partition(|k| holds(&book, k));
     circular.sort_unstable();
-    SubsetEval { results, circular: circular.into_iter().map(|(s, r, c)| (s, CellRef::new(r, c))).collect(), kept, held }
+    let spilled = if places { std::mem::take(&mut book.spilled) } else { FxHashMap::default() };
+    SubsetEval { results, circular: circular.into_iter().map(|(s, r, c)| (s, CellRef::new(r, c))).collect(), kept, held, spilled }
 }
 
 /// The formulas that, through the formulas they read, come back to themselves: every
@@ -1157,6 +1185,9 @@ impl Workbook<'_> {
 
 /// The workbook as formulas see it while they're worked out.
 struct Workbook<'a> {
+    doc: &'a Document,
+    /// Each sheet's hidden rows, and whether a filter hid them, once asked for.
+    hidden: FxHashMap<usize, Vec<(u32, bool)>>,
     sheets: &'a [Sheet],
     sheet_names: &'a FxHashMap<String, usize>,
     tables: &'a [Table],
@@ -1375,7 +1406,7 @@ impl Workbook<'_> {
         let expr = Rc::clone(expr);
         self.path.push(key);
         self.current.push(s);
-        let v = eval::eval(&expr, self);
+        let v = eval::eval_cell(&expr, self);
         self.current.pop();
         self.path.pop();
         self.working.remove(&key);
@@ -1386,9 +1417,12 @@ impl Workbook<'_> {
         // rest for the other cells it fills. A formula is never blank: one that comes to a blank
         // cell is 0, as in Excel.
         let v = match v {
-            V::Range(rows) => {
+            V::Range(mut rows) => {
                 let first = rows.first().and_then(|r| r.first()).cloned().unwrap_or(V::Empty);
-                if self.arrays.anchors.get(&key).is_some_and(|&((r0, r1, c0, c1), _)| (r0, c0) != (r1, c1)) {
+                let many = rows.len() > 1 || rows.first().is_some_and(|r| r.len() > 1);
+                let fills = |&((r0, r1, c0, c1), dynamic): &(calc::Rect, bool)| (r0, c0) != (r1, c1) || dynamic && many;
+                if self.arrays.anchors.get(&key).is_some_and(fills) {
+                    rows.iter_mut().flatten().filter(|v| matches!(v, V::Empty)).for_each(|v| *v = V::Num(0.0));
                     self.spilled.insert(key, Rc::new(rows));
                 }
                 first
@@ -1464,6 +1498,57 @@ impl Book for Workbook<'_> {
 
     fn date_order(&self) -> eval::DateOrder {
         self.date_order
+    }
+
+    fn formula(&mut self, sheet: Option<&str>, row: u32, col: u32) -> Option<String> {
+        formula(self.doc, self.sheet_index(sheet)?, CellRef::new(row, col))
+    }
+
+    fn hidden_rows(&mut self, sheet: Option<&str>, r0: u32, r1: u32, by_hand: bool) -> std::collections::HashSet<u32> {
+        let Some(s) = self.sheet_index(sheet) else { return Default::default() };
+        let doc = self.doc;
+        let rows = self.hidden.entry(s).or_insert_with(|| view::filter::hidden(doc, &self.sheets[s]));
+        rows.iter().filter(|(row, filtered)| (r0..=r1).contains(row) && (by_hand || *filtered)).map(|(row, _)| *row).collect()
+    }
+
+    fn is_total(&mut self, sheet: Option<&str>, row: u32, col: u32) -> bool {
+        let Some(s) = self.sheet_index(sheet) else { return false };
+        let has = |e: &Expr| {
+            let mut stack = vec![e];
+            while let Some(e) = stack.pop() {
+                match e {
+                    Expr::Call(name, _) if name == "SUBTOTAL" || name == "AGGREGATE" => return true,
+                    Expr::Call(_, args) => stack.extend(args),
+                    Expr::Neg(e) | Expr::Percent(e) => stack.push(e),
+                    Expr::Binary(_, a, b) => stack.extend([&**a, &**b]),
+                    _ => {}
+                }
+            }
+            false
+        };
+        self.formulas.get(&(s, row, col)).is_some_and(|e| has(e))
+    }
+
+    fn sheet_place(&self, sheet: Option<&str>) -> Option<(usize, usize)> {
+        Some((self.sheet_index(sheet)?, self.sheets.len()))
+    }
+
+    fn cell_look(&mut self, sheet: Option<&str>, row: u32, col: u32) -> Option<eval::CellLook> {
+        let s = self.sheet_index(sheet)?;
+        let f = format_of(self.doc, s, CellRef::new(row, col));
+        let width = column_width(self.doc, s, col).unwrap_or(8.43);
+        Some(eval::CellLook { format: f.number_format, align: f.alignment.horizontal, locked: f.locked, width })
+    }
+
+    fn pivot(
+        &mut self,
+        sheet: Option<&str>,
+        at: (u32, u32),
+        field: &str,
+        items: &[(String, V)],
+    ) -> std::result::Result<Vec<(u32, u32)>, &'static str> {
+        let s = self.sheet_index(sheet).ok_or("#REF!")?;
+        pivots::find(self.doc, s, at, field, items).ok_or("#REF!")
     }
 
     fn block(&mut self, sheet: Option<&str>, r0: u32, r1: u32, c0: u32, c1: u32) -> Option<Vec<Vec<V>>> {

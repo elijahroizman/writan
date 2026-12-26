@@ -373,6 +373,7 @@ fn read_cell(c: &Element, col: u32, strings: &[Value], duplicate: &[bool], budge
             Origin::default()
         },
         inline_str: InlineFlag(plain_inline),
+        spilled: Default::default(),
     })
 }
 
@@ -757,6 +758,7 @@ fn try_scan_plain_row(
                 style,
                 origin: Origin::default(),
                 inline_str: InlineFlag(false),
+                spilled: Default::default(),
             });
             continue;
         }
@@ -785,6 +787,7 @@ fn try_scan_plain_row(
                 style,
                 origin: Origin::default(),
                 inline_str: InlineFlag(true),
+                spilled: Default::default(),
             });
             continue;
         }
@@ -868,7 +871,7 @@ fn try_scan_plain_row(
             None => Origin::default(),
         };
         next_col = col.saturating_add(1);
-        cells.push(SheetCell { col, value, formula, style, origin, inline_str: InlineFlag(false) });
+        cells.push(SheetCell { col, value, formula, style, origin, inline_str: InlineFlag(false), spilled: Default::default() });
     }
 }
 
@@ -1330,6 +1333,7 @@ fn fast_cell(
             style: style.flatten(),
             origin: Origin::default(),
             inline_str: InlineFlag(true),
+            spilled: Default::default(),
         }));
     }
     let (mut v, mut f): (Option<Cow<str>>, Option<Cow<str>>) = (None, None);
@@ -1413,6 +1417,7 @@ fn fast_cell(
         style: style.flatten(),
         origin,
         inline_str: InlineFlag(false),
+        spilled: Default::default(),
     }))
 }
 

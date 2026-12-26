@@ -3,6 +3,8 @@
 
 use office_core::model::{CellRef, Range};
 
+pub(crate) mod arrays;
+
 /// One end of a reference. A whole column (`A:A`) has no row; a whole row (`1:1`) no column.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct RefPart {
@@ -152,7 +154,40 @@ enum Tok {
     Colon,
     OpenBrace,
     CloseBrace,
+    /// `A1#`, the range the array formula in A1 spills into.
+    Hash,
+    /// `@A1:A9`, the one value a formula from before dynamic arrays would take.
+    At,
+    /// `A1:.B9`: a range without the blank rows and columns at its start or end.
+    Trimmed(Reference, Trim),
 }
+
+/// The ends of a range a dot beside its colon leaves the blanks out of.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Trim {
+    Start,
+    End,
+    Both,
+}
+
+impl Trim {
+    /// The function Excel saves it as.
+    fn function(self) -> &'static str {
+        match self {
+            Trim::Start => "_TRO_LEADING",
+            Trim::End => "_TRO_TRAILING",
+            Trim::Both => "_TRO_ALL",
+        }
+    }
+
+    fn of(function: &str) -> Option<Trim> {
+        [Trim::Start, Trim::End, Trim::Both].into_iter().find(|t| t.function() == function)
+    }
+}
+
+/// The function that stands for calling what the first argument comes to with the others:
+/// `LAMBDA(x,x+1)(5)`. No real function has a name with a space.
+pub(crate) const APPLY: &str = "APPLY LAMBDA";
 
 /// A typed formula with the brackets left open closed at its end, as Excel does on Enter.
 pub fn close_brackets(src: &str) -> String {
@@ -188,107 +223,381 @@ pub fn file_text(src: &str) -> String {
     if !may_need_file_text(src) {
         return src.to_string();
     }
-    rewrite_function_names(src, true)
+    let Ok(tokens) = lex(src) else { return src.to_string() };
+    let local = local_names(&tokens);
+    let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    for (i, (tok, span)) in tokens.iter().enumerate() {
+        let next = tokens.get(i + 1).map(|(t, _)| t);
+        match tok {
+            Tok::Ident(name) => {
+                let called = next == Some(&Tok::Open);
+                let prefix = if name.starts_with('_') {
+                    None
+                } else if local[i] == Local::Name {
+                    Some("_xlpm.")
+                } else if called {
+                    crate::functions::find_ignoring_case(name).and_then(|f| f.prefix())
+                } else if wants_function(&tokens, i) && names_function(name) {
+                    // A function given to another: `BYROW(A1:B9,SUM)`.
+                    Some("_xleta.")
+                } else {
+                    None
+                };
+                if let Some(prefix) = prefix {
+                    edits.push((span.start..span.start, prefix.into()));
+                }
+            }
+            Tok::Table(r) if local[i] == Local::Optional => {
+                edits.push((span.clone(), format!("_xlop.{}", r.first_column.as_deref().unwrap_or_default())));
+            }
+            // `A1:B1#` is from A1 to the end of what B1 fills.
+            Tok::Hash if matches!(i.checked_sub(1).map(|j| &tokens[j].0), Some(Tok::Ref(r)) if r.end.is_some()) => {
+                let operand = tokens[i - 1].1.clone();
+                let text = &src[operand.clone()];
+                let sheet = text.rfind('!').map_or("", |at| &text[..=at]);
+                let last = text.rfind(':').map_or(0, |at| at + 1);
+                edits.push((operand.start + last..operand.end, format!("_xlfn.ANCHORARRAY({sheet}{})", text[last..].trim())));
+                edits.push((span.clone(), String::new()));
+            }
+            Tok::Hash => {
+                let start = operand_start(&tokens, i);
+                // Before a marker on the same place: `_xlfn.ANCHORARRAY(_xlfn.TAKE(…))`.
+                edits.insert(0, (start..start, "_xlfn.ANCHORARRAY(".into()));
+                edits.push((span.clone(), ")".into()));
+            }
+            Tok::At => {
+                let end = operand_end(&tokens, i + 1);
+                edits.push((span.clone(), "_xlfn.SINGLE(".into()));
+                edits.push((end..end, ")".into()));
+            }
+            Tok::Trimmed(_, trim) => {
+                // Its sheet's name can have dots too.
+                let text = &src[span.clone()];
+                let (sheet, cells) = text.split_at(text.rfind('!').map_or(0, |at| at + 1));
+                edits.push((span.clone(), format!("_xlfn.{}({sheet}{})", trim.function(), cells.replace('.', ""))));
+            }
+            _ => {}
+        }
+    }
+    edited(src, edits)
 }
 
 /// Fast zero-allocation pre-check: returns `true` only if `src` contains an unprefixed
-/// call-shaped occurrence of a function that [`file_text`] prefixes with `_xlfn.`.
+/// call-shaped occurrence of a function that [`file_text`] prefixes with `_xlfn.`, or an
+/// operator it writes as a function.
 pub fn may_need_file_text(src: &str) -> bool {
     let b = src.as_bytes();
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'(' {
-            let mut end = i;
-            while end > 0 && b[end - 1].is_ascii_whitespace() {
-                end -= 1;
+        match b[i] {
+            b'(' => {
+                let mut end = i;
+                while end > 0 && b[end - 1].is_ascii_whitespace() {
+                    end -= 1;
+                }
+                let mut start = end;
+                while start > 0 && (b[start - 1].is_ascii_alphanumeric() || matches!(b[start - 1], b'_' | b'.')) {
+                    start -= 1;
+                }
+                let name = &src[start..end];
+                if (name.len() >= 3 || name.eq_ignore_ascii_case("PY"))
+                    && crate::functions::find_ignoring_case(name).is_some_and(|f| f.prefix().is_some())
+                {
+                    return true;
+                }
             }
-            let mut start = end;
-            while start > 0 && (b[start - 1].is_ascii_alphanumeric() || matches!(b[start - 1], b'_' | b'.')) {
-                start -= 1;
+            b'@' => return true,
+            // Not an error (`#REF!`), or a part of a table (`[#Totals]`).
+            b'#' if i > 0 && (b[i - 1].is_ascii_alphanumeric() || !b[i - 1].is_ascii() || matches!(b[i - 1], b')' | b'_' | b'.')) => {
+                return true
             }
-            let name = &src[start..end];
-            if (3..=15).contains(&name.len()) && file_prefix(name).is_some() {
-                return true;
-            }
+            b':' if b.get(i + 1) == Some(&b'.') || i > 0 && b[i - 1] == b'.' => return true,
+            _ => {}
         }
         i += 1;
     }
     false
 }
 
-/// The marker a function newer than Excel 2007 has in the file (MS-XLSX 2.2.3), by its name.
-fn file_prefix(name: &str) -> Option<&'static str> {
-    const XLFN: &[&str] = &[
-        "XLOOKUP",
-        "XMATCH",
-        "IFS",
-        "SWITCH",
-        "MAXIFS",
-        "MINIFS",
-        "STDEV.S",
-        "STDEV.P",
-        "VAR.S",
-        "VAR.P",
-        "MODE.SNGL",
-        "RANK.EQ",
-        "CEILING.MATH",
-        "FLOOR.MATH",
-        "DAYS",
-        "TEXTBEFORE",
-        "TEXTAFTER",
-        "CONCAT",
-        "TEXTJOIN",
-        "IFNA",
-        "XOR",
-        "NUMBERVALUE",
-        "PERCENTILE.INC",
-        "PERCENTILE.EXC",
-        "QUARTILE.INC",
-        "QUARTILE.EXC",
-        "FORECAST.LINEAR",
-        "ANCHORARRAY",
-    ];
-    if XLFN.iter().any(|f| name.eq_ignore_ascii_case(f)) {
-        Some("_xlfn.")
-    } else if name.eq_ignore_ascii_case("SORT") {
-        // A worksheet function of the dynamic-array set.
-        Some("_xlfn._xlws.")
-    } else {
-        None
+/// The formula bar uses Excel's visible names; the model retains the file's text.
+pub fn display_text(src: &str) -> String {
+    // Every marker starts with this.
+    if !src.as_bytes().windows(3).any(|w| w[0] == b'_' && w[1].eq_ignore_ascii_case(&b'x') && w[2].eq_ignore_ascii_case(&b'l')) {
+        return src.to_string();
+    }
+    let Ok(tokens) = lex(src) else { return src.to_string() };
+    let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    for (i, (tok, span)) in tokens.iter().enumerate() {
+        let Tok::Ident(name) = tok else { continue };
+        let upper = name.to_ascii_uppercase();
+        if tokens.get(i + 1).map(|(t, _)| t) != Some(&Tok::Open) {
+            if let Some(name) = upper.strip_prefix("_XLOP.").map(|_| &name[6..]) {
+                edits.push((span.clone(), format!("[{name}]")));
+            } else if let Some(prefix) = ["_XLPM.", "_XLETA."].into_iter().find(|p| upper.starts_with(p)) {
+                edits.push((span.start..span.start + prefix.len(), String::new()));
+            }
+            continue;
+        }
+        let visible = plain_name(&upper);
+        let close = call_end(&tokens, i + 1);
+        // What Excel shows as an operator.
+        if let (true, Some(close)) = (visible.len() < upper.len(), close) {
+            let (open, close) = (tokens[i + 1].1.clone(), tokens[close].1.clone());
+            let one = tokens.get(i + 3).is_some_and(|(_, s)| s.start == close.start);
+            if visible == "ANCHORARRAY" && one {
+                edits.push((span.start..open.end, String::new()));
+                edits.push((close, "#".into()));
+                continue;
+            }
+            // `@` takes only what's right after it.
+            if visible == "SINGLE" && operand_end(&tokens, i + 2) == close.start {
+                edits.push((span.start..open.end, "@".into()));
+                edits.push((close, String::new()));
+                continue;
+            }
+            let range = matches!(&tokens[i + 2].0, Tok::Ref(r) if r.end.is_some());
+            if let (Some(trim), true) = (Trim::of(visible), one && range) {
+                let inside = &src[open.end..close.start];
+                let colon = match trim {
+                    Trim::Start => ".:",
+                    Trim::End => ":.",
+                    Trim::Both => ".:.",
+                };
+                let at = inside.rfind(':').unwrap_or(0);
+                edits.push((span.start..close.end, format!("{}{colon}{}", &inside[..at], &inside[at + 1..])));
+                continue;
+            }
+        }
+        if visible.len() != upper.len() {
+            edits.push((span.start..span.start + upper.len() - visible.len(), String::new()));
+        }
+    }
+    edited(src, edits)
+}
+
+/// A function's name without the markers a file has on it: `_XLFN._XLWS.SORT` is `SORT`.
+fn plain_name(upper: &str) -> &str {
+    ["_XLFN.", "_XLWS.", "_XLPM."].iter().fold(upper, |n, p| n.strip_prefix(p).unwrap_or(n))
+}
+
+/// `src` with each of `edits` made. They're in order, and none overlap.
+fn edited(src: &str, mut edits: Vec<(std::ops::Range<usize>, String)>) -> String {
+    // Two at one place go in the order they were made: an operand inside another starts with it.
+    edits.sort_by_key(|(at, _)| (at.start, at.end));
+    let mut out = String::with_capacity(src.len() + 16);
+    let mut last = 0;
+    for (at, text) in edits {
+        // Inside one made already.
+        if at.start < last {
+            continue;
+        }
+        out.push_str(&src[last..at.start]);
+        out.push_str(&text);
+        last = at.end;
+    }
+    out.push_str(&src[last..]);
+    out
+}
+
+type Tokens = [(Tok, std::ops::Range<usize>)];
+
+/// Where the call whose bracket opens at token `open` closes.
+fn call_end(tokens: &Tokens, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, (tok, _)) in tokens.iter().enumerate().skip(open) {
+        match tok {
+            Tok::Open => depth += 1,
+            Tok::Close => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Where the text of the operand before token `end` starts: a reference, a name, or a call.
+fn operand_start(tokens: &Tokens, end: usize) -> usize {
+    let Some(mut i) = end.checked_sub(1) else { return 0 };
+    if tokens[i].0 == Tok::Close {
+        let mut depth = 0usize;
+        loop {
+            match tokens[i].0 {
+                Tok::Close => depth += 1,
+                Tok::Open => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 || i == 0 {
+                break;
+            }
+            i -= 1;
+        }
+        if i > 0 && matches!(tokens[i - 1].0, Tok::Ident(_)) {
+            i -= 1;
+        }
+    }
+    tokens[i].1.start
+}
+
+/// Where the text of the operand at token `start` ends.
+fn operand_end(tokens: &Tokens, start: usize) -> usize {
+    let mut i = start;
+    let Some((tok, span)) = tokens.get(i) else { return tokens.last().map_or(0, |t| t.1.end) };
+    let opens = match tok {
+        Tok::Open => Some(i),
+        Tok::Ident(_) if tokens.get(i + 1).is_some_and(|t| t.0 == Tok::Open) => Some(i + 1),
+        _ => None,
+    };
+    let mut end = span.end;
+    if let Some(close) = opens.and_then(|open| call_end(tokens, open)) {
+        i = close;
+        end = tokens[close].1.end;
+    }
+    match tokens.get(i + 1) {
+        Some((Tok::Hash, span)) => span.end,
+        _ => end,
     }
 }
 
-/// The formula bar uses Excel's visible names; the model retains the file's text.
-pub fn display_text(src: &str) -> String {
-    rewrite_function_names(src, false)
+/// Whether the token at `i` is a whole argument that should be a function, such as `BYROW`'s last.
+/// Anywhere else, a name that's also a function's (`Rate`) is a defined one.
+fn wants_function(tokens: &Tokens, i: usize) -> bool {
+    if !matches!(tokens.get(i + 1), Some((Tok::Comma | Tok::Close, _))) || i == 0 || !matches!(tokens[i - 1].0, Tok::Open | Tok::Comma) {
+        return false;
+    }
+    let mut depth = 0usize;
+    for at in (0..i).rev() {
+        match tokens[at].0 {
+            Tok::Close => depth += 1,
+            Tok::Open if depth > 0 => depth -= 1,
+            Tok::Open => {
+                let Some(Tok::Ident(name)) = at.checked_sub(1).map(|j| &tokens[j].0) else { return false };
+                let upper = name.to_ascii_uppercase();
+                return match plain_name(&upper) {
+                    "MAP" => matches!(tokens[i + 1].0, Tok::Close),
+                    // Several at once: `GROUPBY(A:A,B:B,HSTACK(SUM,COUNT))`.
+                    "HSTACK" | "VSTACK" => {
+                        let end = call_end(tokens, at).unwrap_or(i);
+                        let whole = matches!(tokens.get(end + 1), Some((Tok::Comma | Tok::Close, _)));
+                        whole && at > 1 && takes_function(tokens, at - 1)
+                    }
+                    _ => takes_function(tokens, i),
+                };
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
-fn rewrite_function_names(src: &str, for_file: bool) -> String {
-    let Ok(tokens) = lex(src) else { return src.to_string() };
-    let mut out = src.to_string();
-    // Replacing from right to left preserves the original token offsets.
-    for pair in tokens.windows(2).rev() {
-        let (Tok::Ident(name), span) = &pair[0] else { continue };
-        if pair[1].0 != Tok::Open {
-            continue;
+/// Whether the argument that starts at token `i` is one its call takes a function for.
+fn takes_function(tokens: &Tokens, i: usize) -> bool {
+    let (mut depth, mut arg) = (0usize, 0usize);
+    for at in (0..i).rev() {
+        match tokens[at].0 {
+            Tok::Close => depth += 1,
+            Tok::Comma if depth == 0 => arg += 1,
+            Tok::Open if depth > 0 => depth -= 1,
+            Tok::Open => {
+                let Some(Tok::Ident(name)) = at.checked_sub(1).map(|j| &tokens[j].0) else { return false };
+                return crate::functions::find_ignoring_case(plain_name(&name.to_ascii_uppercase())).is_some_and(|f| f.param(arg) == b'l');
+            }
+            _ => {}
         }
-        let upper = name.to_ascii_uppercase();
-        let visible = upper.strip_prefix("_XLFN.").unwrap_or(&upper);
-        let visible = visible.strip_prefix("_XLWS.").unwrap_or(visible);
-        if for_file {
-            if upper == visible {
-                if let Some(prefix) = file_prefix(visible) {
-                    out.insert_str(span.start, prefix);
+    }
+    false
+}
+
+/// Whether a name on its own is a function's, to give to another function.
+pub(crate) fn names_function(name: &str) -> bool {
+    !name.eq_ignore_ascii_case("TRUE") && !name.eq_ignore_ascii_case("FALSE") && crate::functions::find_ignoring_case(name).is_some()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Local {
+    No,
+    /// A name LET or LAMBDA gave a value, where it's named or used.
+    Name,
+    /// `[y]`, a parameter that can be left out, where it's named.
+    Optional,
+}
+
+/// Which tokens are names LET and LAMBDA gave values.
+fn local_names(tokens: &Tokens) -> Vec<Local> {
+    struct Frame {
+        is_let: bool,
+        is_lambda: bool,
+        args: usize,
+        start: usize,
+        names: Vec<String>,
+    }
+    let mut out = vec![Local::No; tokens.len()];
+    let mut frames: Vec<Frame> = Vec::new();
+    for (i, (tok, _)) in tokens.iter().enumerate() {
+        match tok {
+            Tok::Open => {
+                let called = match i.checked_sub(1).map(|j| &tokens[j].0) {
+                    Some(Tok::Ident(name)) => name.to_ascii_uppercase(),
+                    _ => String::new(),
+                };
+                let name = plain_name(&called);
+                frames.push(Frame { is_let: name == "LET", is_lambda: name == "LAMBDA", args: 0, start: i + 1, names: Vec::new() });
+            }
+            Tok::Close => {
+                frames.pop();
+            }
+            Tok::Comma => {
+                let Some(f) = frames.last_mut() else { continue };
+                if f.start + 1 == i && (f.is_lambda || f.is_let && f.args % 2 == 0) {
+                    match &tokens[f.start].0 {
+                        Tok::Ident(name) => {
+                            f.names.push(name.to_lowercase());
+                            out[f.start] = Local::Name;
+                        }
+                        Tok::Table(r) if f.is_lambda && r.table.is_none() && r.rows.is_empty() && r.last_column.is_none() => {
+                            f.names.push(r.first_column.as_deref().unwrap_or_default().to_lowercase());
+                            out[f.start] = Local::Optional;
+                        }
+                        _ => {}
+                    }
+                }
+                f.args += 1;
+                f.start = i + 1;
+            }
+            Tok::Ident(name) => {
+                let name = name.to_lowercase();
+                if frames.iter().any(|f| f.names.contains(&name)) {
+                    out[i] = Local::Name;
                 }
             }
-        } else if visible.len() != upper.len() {
-            out.replace_range(span.start..span.start + upper.len() - visible.len(), "");
+            _ => {}
         }
     }
     out
 }
 
-const ERRORS: [&str; 8] = ["#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A", "#GETTING_DATA"];
+pub(crate) const ERRORS: [&str; 17] = [
+    "#NULL!",
+    "#DIV/0!",
+    "#VALUE!",
+    "#REF!",
+    "#NAME?",
+    "#NUM!",
+    "#N/A",
+    "#GETTING_DATA",
+    "#SPILL!",
+    "#CALC!",
+    "#FIELD!",
+    "#BLOCKED!",
+    "#CONNECT!",
+    "#BUSY!",
+    "#UNKNOWN!",
+    "#EXTERNAL!",
+    "#PYTHON!",
+];
 
 pub(crate) fn bracket_end(src: &[u8], start: usize) -> Option<usize> {
     let mut i = start + 1;
@@ -436,6 +745,17 @@ fn lex(src: &str) -> Result<Vec<(Tok, std::ops::Range<usize>)>, String> {
                 }
                 Tok::Text(s)
             }
+            '#' if out.last().is_some_and(|(t, span): &(Tok, std::ops::Range<usize>)| {
+                span.end == i && matches!(t, Tok::Ref(_) | Tok::Ident(_) | Tok::SheetName(..) | Tok::Table(_) | Tok::Close)
+            }) =>
+            {
+                i += 1;
+                Tok::Hash
+            }
+            '@' => {
+                i += 1;
+                Tok::At
+            }
             '#' => {
                 let tail = &src[i..];
                 let e = ERRORS
@@ -526,7 +846,10 @@ fn lex(src: &str) -> Result<Vec<(Tok, std::ops::Range<usize>)>, String> {
                     }
                     b.get(d) == Some(&b':')
                 };
-                if is_row_range {
+                if let Some((r, trim, len)) = trimmed(src, i, None) {
+                    i += len;
+                    Tok::Trimmed(r, trim)
+                } else if is_row_range {
                     if let Some((r, len)) = reference(src, i, None) {
                         i += len;
                         Tok::Ref(r)
@@ -607,6 +930,9 @@ fn lex(src: &str) -> Result<Vec<(Tok, std::ops::Range<usize>)>, String> {
                     let (tok, len) = on_sheet(src, j + 1, src[i..j].to_string())?;
                     i = j + 1 + len;
                     tok
+                } else if let Some((r, trim, len)) = trimmed(src, i, None) {
+                    i += len;
+                    Tok::Trimmed(r, trim)
                 } else if let Some((r, len)) = reference(src, i, None) {
                     i += len;
                     Tok::Ref(r)
@@ -631,7 +957,7 @@ fn lex(src: &str) -> Result<Vec<(Tok, std::ops::Range<usize>)>, String> {
             }
             let before = at.checked_sub(1).and_then(|i| out.get(i)).map(|(t, _)| t);
             let after = out.get(at + 1).map(|(t, _)| t);
-            matches!(before, Some(Tok::Ref(_) | Tok::Table(_) | Tok::Ident(_) | Tok::SheetName(..) | Tok::Close))
+            matches!(before, Some(Tok::Ref(_) | Tok::Table(_) | Tok::Ident(_) | Tok::SheetName(..) | Tok::Close | Tok::Hash))
                 && matches!(after, Some(Tok::Ref(_) | Tok::Table(_) | Tok::Ident(_) | Tok::SheetName(..) | Tok::Open))
                 && !matches!((before, after), (Some(Tok::Ident(_)), Some(Tok::Open)))
         })
@@ -670,6 +996,9 @@ fn word_end(src: &str, i: usize) -> usize {
 
 /// What follows `sheet` and its `!` at `at`, cells or a name, and how many bytes it takes.
 fn on_sheet(src: &str, at: usize, sheet: String) -> Result<(Tok, usize), String> {
+    if let Some((r, trim, len)) = trimmed(src, at, Some(&sheet)) {
+        return Ok((Tok::Trimmed(r, trim), len));
+    }
     if let Some((r, len)) = reference(src, at, None) {
         return Ok((Tok::Ref(Reference { sheet: Some(sheet), ..r }), len));
     }
@@ -748,6 +1077,22 @@ fn reference(src: &str, at: usize, sheet: Option<String>) -> Option<(Reference, 
         return None;
     }
     Some((Reference { sheet, start: first, end }, len))
+}
+
+/// A range with a dot beside its colon at `at`: `A1:.B9`, `A.:.A`.
+fn trimmed(src: &str, at: usize, sheet: Option<&str>) -> Option<(Reference, Trim, usize)> {
+    let s = src.as_bytes();
+    let (start, n1) = ref_part(s, at)?;
+    let rest = &src[at + n1..];
+    let (trim, colon) = [(".:.", Trim::Both), (".:", Trim::Start), (":.", Trim::End)]
+        .into_iter()
+        .find_map(|(mark, trim)| rest.starts_with(mark).then_some((trim, mark.len())))?;
+    let second = at + n1 + colon;
+    let (end, n2) = ref_part(s, second)?;
+    let kind = |p: &RefPart| (p.row.is_some(), p.col.is_some());
+    let more = src[second + n2..].starts_with(|c: char| c.is_alphanumeric() || matches!(c, '(' | '!' | '_' | '.'));
+    (kind(&start) == kind(&end) && !more)
+        .then(|| (Reference { sheet: sheet.map(str::to_string), start, end: Some(end) }, trim, second + n2 - at))
 }
 
 /// Parses formula text (without its `=`).
@@ -934,6 +1279,68 @@ impl<'a> Parser<'a> {
     }
 
     fn primary(&mut self) -> Result<Expr, String> {
+        if self.peek() == Some(&Tok::At) {
+            self.at += 1;
+            self.enter()?;
+            let e = self.primary();
+            self.depth -= 1;
+            return e.map(|e| Expr::Call("SINGLE".into(), vec![e]));
+        }
+        let mut e = self.atom()?;
+        loop {
+            match self.peek() {
+                Some(Tok::Hash) => {
+                    self.at += 1;
+                    let anchor = |r| Expr::Call("ANCHORARRAY".into(), vec![Expr::Ref(r)]);
+                    let ends = match &e {
+                        Expr::Ref(Reference { sheet, start, end: Some(end) }) => {
+                            let one = |part: &RefPart| Reference { sheet: sheet.clone(), start: *part, end: None };
+                            Some((one(start), one(end)))
+                        }
+                        _ => None,
+                    };
+                    e = match ends {
+                        Some((start, end)) => Expr::Binary(Op::Range, Box::new(Expr::Ref(start)), Box::new(anchor(end))),
+                        None => Expr::Call("ANCHORARRAY".into(), vec![e]),
+                    };
+                }
+                // What was just worked out is a function, and this calls it.
+                Some(Tok::Open) => {
+                    self.at += 1;
+                    let mut args = vec![e];
+                    args.extend(self.arguments()?);
+                    e = Expr::Call(APPLY.into(), args);
+                }
+                _ => return Ok(e),
+            }
+        }
+    }
+
+    /// A call's arguments, its bracket already open.
+    fn arguments(&mut self) -> Result<Vec<Expr>, String> {
+        let previous = self.union_allowed;
+        self.union_allowed = false;
+        let mut args = Vec::new();
+        if self.peek() != Some(&Tok::Close) {
+            loop {
+                if matches!(self.peek(), Some(Tok::Comma | Tok::Close)) {
+                    args.push(Expr::Missing);
+                } else {
+                    args.push(self.compare()?);
+                }
+                if self.peek() == Some(&Tok::Comma) {
+                    self.at += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect(Tok::Close)?;
+        self.union_allowed = previous;
+        Ok(args)
+    }
+
+    fn atom(&mut self) -> Result<Expr, String> {
         let tok = self.peek().cloned().ok_or("the formula ends too soon")?;
         self.at += 1;
         Ok(match tok {
@@ -975,37 +1382,26 @@ impl<'a> Parser<'a> {
             Tok::Ident(name) => {
                 if self.peek() == Some(&Tok::Open) {
                     self.at += 1;
-                    let previous = self.union_allowed;
-                    self.union_allowed = false;
-                    let mut args = Vec::new();
-                    if self.peek() != Some(&Tok::Close) {
-                        loop {
-                            if matches!(self.peek(), Some(Tok::Comma | Tok::Close)) {
-                                args.push(Expr::Missing);
-                            } else {
-                                args.push(self.compare()?);
-                            }
-                            if self.peek() == Some(&Tok::Comma) {
-                                self.at += 1;
-                            } else {
-                                break;
-                            }
-                        }
-                    }
-                    self.expect(Tok::Close)?;
-                    self.union_allowed = previous;
-                    let upper = name.to_ascii_uppercase();
+                    let args = self.arguments()?;
                     // Newer functions are saved with a prefix older Excel ignores.
-                    let upper = ["_XLFN.", "_XLWS."].iter().fold(upper.as_str(), |n, p| n.strip_prefix(p).unwrap_or(n)).to_string();
-                    Expr::Call(upper, args)
+                    Expr::Call(plain_name(&name.to_ascii_uppercase()).to_string(), args)
                 } else if name.eq_ignore_ascii_case("TRUE") {
                     Expr::Bool(true)
                 } else if name.eq_ignore_ascii_case("FALSE") {
                     Expr::Bool(false)
                 } else {
-                    Expr::Name(None, name)
+                    let marked = |mark: &str| name.get(..mark.len()).filter(|m| m.eq_ignore_ascii_case(mark)).map(|_| &name[mark.len()..]);
+                    match (marked("_xlpm.").or_else(|| marked("_xleta.")), marked("_xlop.")) {
+                        (Some(name), _) => Expr::Name(None, name.to_string()),
+                        // `[y]`, as it's typed.
+                        (_, Some(name)) => {
+                            Expr::Table(Box::new(TableReference { first_column: Some(name.to_string()), ..Default::default() }))
+                        }
+                        _ => Expr::Name(None, name),
+                    }
                 }
             }
+            Tok::Trimmed(r, trim) => Expr::Call(trim.function().into(), vec![Expr::Ref(r)]),
             Tok::SheetName(sheet, name) => Expr::Name(Some(sheet), name),
             t => return Err(format!("unexpected {t:?}")),
         })

@@ -693,7 +693,7 @@ fn write_plain_cell(cell: &SheetCell, row_1: &str, strings: &mut Strings, out: &
                 out.push_str("</f>");
             }
             out.push_str("<v>");
-            crate::xml::write::escape_text(e, out);
+            crate::xml::write::escape_text(saved_error(e), out);
             out.push_str("</v></c>");
         }
         Value::Text(s) if has_formula => {
@@ -985,7 +985,7 @@ fn write_follower(cell: &SheetCell, origin: &Element, row_1: &str, out: &mut Str
         Value::Bool(b) => out.push_str(if *b { "<v>1</v>" } else { "<v>0</v>" }),
         Value::Error(e) => {
             out.push_str("<v>");
-            crate::xml::write::escape_text(e, out);
+            crate::xml::write::escape_text(saved_error(e), out);
             out.push_str("</v>");
         }
         Value::Text(s) => {
@@ -1057,6 +1057,20 @@ fn write_sheet(
     Ok(())
 }
 
+/// Whether a file has a name for an error. The ones since Excel 2016 (#SPILL!, #CALC!) don't have one.
+pub fn is_saved_error(e: &str) -> bool {
+    !matches!(e, "#SPILL!" | "#CALC!" | "#FIELD!" | "#BLOCKED!" | "#CONNECT!" | "#BUSY!" | "#UNKNOWN!" | "#EXTERNAL!" | "#PYTHON!")
+}
+
+/// An error as a cell's saved value. Excel reads no newer ones there, and keeps what they are apart.
+fn saved_error(e: &str) -> &str {
+    if is_saved_error(e) {
+        e
+    } else {
+        "#VALUE!"
+    }
+}
+
 fn write_cell(cell: &SheetCell, at: CellRef, strings: &mut Strings) -> Element {
     let origin = origin_as(&cell.origin, ns::X, "c");
     let old_formula = origin.as_ref().and_then(|o| o.child(ns::X, "f").cloned());
@@ -1099,7 +1113,7 @@ fn write_cell(cell: &SheetCell, at: CellRef, strings: &mut Strings) -> Element {
         Value::Empty => ((empty_text && has_formula).then_some("str"), empty_v.then(|| Element::new(ns::X, "v"))),
         Value::Number(n) => (None, Some(v(xlsx_number(*n)))),
         Value::Bool(b) => (Some("b"), Some(v(if *b { "1" } else { "0" }.into()))),
-        Value::Error(e) => (Some("e"), Some(v(e.to_string()))),
+        Value::Error(e) => (Some("e"), Some(v(saved_error(e).into()))),
         // A formula's text result is a plain string, not a shared one.
         Value::Text(s) if has_formula => (Some("str"), Some(v(escape(s)))),
         Value::Text(s) if iso_date && valid_iso_date(s) => (Some("d"), Some(v(s.to_string()))),
@@ -1306,6 +1320,7 @@ mod tests {
             style: None,
             origin: Origin::default(),
             inline_str: InlineFlag(false),
+            spilled: Default::default(),
         };
         let from = |xml: &str| Origin::new(stream::parse_in(xml, scope).unwrap());
         let rich = super::super::props::read_string(
