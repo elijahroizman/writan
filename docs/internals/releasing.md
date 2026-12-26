@@ -37,8 +37,7 @@ Each of them sorts after 1.0.0 and a 1.0.1 hotfix, since the minor version is hi
 ## Cutting a stable release
 
 1. Open a release PR titled `chore(release): 1.0.0` that adds the version's section to the top of [CHANGELOG.md](../../CHANGELOG.md), headed `## 1.0.0 — 2026-12-01`, and bumps the version in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json` (and `package-lock.json`, `src-tauri/Cargo.lock`). The release workflow copies that section into the GitHub release, and the app's update panel shows it. A version without a section isn't released. The section follows T3 Code's release notes: a line counting the changes since the previous stable release, a bold-labelled one-line bullet for each of the five to seven changes people will notice most, then `### Plus N more improvements.` with no list under it, and a link comparing the two tags. Write it for someone on Stable, who never saw the nightlies in between.
-2. If a downloaded plugin's version in `plugins/<id>/plugin.json` changed, check that its `plugin-<id>-<version>` pre-release exists. The Plugins workflow makes it when the change reaches `main`; if it didn't run, push the tag.
-3. Merge the PR, then push a tag like `v1.0.0` on the merge commit.
+2. Merge the PR, then push a tag like `v1.0.0` on the merge commit.
 
 The **Release** workflow (`.github/workflows/release.yml`) builds all platforms into a draft release, publishes `latest.json` (`scripts/update-feed.sh`), promotes it to the nightly feed if newer (`scripts/promote-feed.sh`), and refreshes the APT/dnf/pacman repos. If a build or feed upload fails, rerun the failed jobs; **do not publish the draft by hand.** Build jobs don't write `latest.json` themselves because the Mac and Windows jobs finish together and `tauri-action` could overwrite one; listing `darwin-aarch64` and `darwin-x86_64` separately also lets the universal 0.11–0.15 app update to its native architecture.
 
@@ -92,7 +91,7 @@ All of these are Actions secrets. None is in the repository.
 
 | Secret | Signs | Public half | If it's lost |
 | --- | --- | --- | --- |
-| `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Mac and Windows update bundles, plugin archives, and the nightly .deb and .rpm packages | `plugins.updater.pubkey` in `src-tauri/tauri.conf.json` | Installed copies can't verify new versions or plugins. Everyone reinstalls by hand once. |
+| `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Mac and Windows update bundles, and the nightly .deb and .rpm packages | `plugins.updater.pubkey` in `src-tauri/tauri.conf.json` | Installed copies can't verify new versions. Everyone reinstalls by hand once. |
 | `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD` | The Mac app (Developer ID Application) | Apple | Make a new certificate in the Apple Developer account. |
 | `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` | Notarizing the app and the `.dmg` | Apple | Make a new App Store Connect API key. |
 | `APT_SIGNING_KEY` | The APT repository's `InRelease` and `Release.gpg`, the dnf repository's `repomd.xml.asc`, and the Arch packages in the pacman repository and on each nightly (GPG, RSA 4096) | `src-tauri/linux/writan-archive-keyring.gpg` (installed by the .deb) and its armored copy `src-tauri/linux/RPM-GPG-KEY-writan` (installed by the .rpm) | apt and dnf refuse updates. Ship a new key in a .deb and .rpm that people install by hand. |
@@ -107,7 +106,7 @@ To rebuild the repository by hand, run the "Publish the APT repository" step's c
 
 ## Rename to Writan (0.10.0)
 
-The display name is Writan and the repo is `elijahroizman/writan`. **Keep `com.eliroizman.workspace`, the updater signing key, `workspace.*` storage keys, and plugin tags/protocol**—they identify existing installations and data (the macOS bundle ID and signing stay until there is a separate Apple Developer account).
+The display name is Writan and the repo is `elijahroizman/writan`. **Keep `com.eliroizman.workspace`, the updater signing key, and `workspace.*` storage keys**—they identify existing installations and data (the macOS bundle ID and signing stay until there is a separate Apple Developer account).
 
 In CLI 2.12.3, `productName` names the macOS `.app`, NSIS install directory and registry keys, installer artifacts, Linux package and `.desktop` file. `mainBinaryName` overrides the Cargo executable name when the CLI builds/bundles. The Cargo package is `writan`, and `mainBinaryName` is `writan` as well, producing `writan.exe`, `Contents/MacOS/writan` and `/usr/bin/writan`. See the [configuration definitions](https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.12.3/crates/tauri-utils/src/config.rs), [CLI settings](https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.12.3/crates/tauri-cli/src/interface/rust.rs) and [NSIS template](https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.12.3/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi).
 

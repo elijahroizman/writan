@@ -9,19 +9,17 @@ import { canSetDefaults, defaultStatus, makeDefault } from '../lib/defaults'
 import type { CliStatus } from '../lib/platform'
 import { cliStatus, isLinux, isMac, isTauri, openExternal, setCliInstalled, showError } from '../lib/platform'
 import { PRESET_THEMES } from '../lib/themeRuntime'
-import { PLUGINS } from '../plugins/catalog'
 import { useAi } from '../state/ai'
 import { useAppearance } from '../state/appearance'
 import { analyticsShownOn, setAnalytics, track, useAnalytics } from '../state/analytics'
-import { enabledKinds, usePlugins } from '../state/plugins'
+import { turnOnLatex, useEnabledKinds, useLatex } from '../state/latex'
 import { useSetup } from '../state/setup'
-import { INSTALL_CHOICES, offerTexInstall, refreshTex } from '../lib/tex'
+import { INSTALL_CHOICES, offerTexInstall, refreshTex, turnOffLatex } from '../lib/tex'
 import { useTex } from '../state/tex'
 import type { UpdateChannel } from '../state/updateChannel'
 import { getUpdateChannel, setUpdateChannel } from '../state/updateChannel'
 import { useWorkspace } from '../state/workspace'
 import { useAgentSetup, useInstalledAgents } from './AiSettings'
-import { disablePlugin } from './PluginList'
 import { ModePicker, ThemeGrid } from './ThemePicker'
 import { Button, LinkButton, Logo, Modal, Segmented, Spinner, StepDots, Switch } from './ui'
 
@@ -73,7 +71,7 @@ export default function SetupScreen() {
       steps_seen: steps.filter((s) => p.seen.has(s)).length,
       steps_total: steps.length,
       agents_connected: p.connected.size,
-      latex_enabled: !!usePlugins.getState().enabled.latex,
+      latex_enabled: useLatex.getState().on,
       cli_installed: p.cli,
       upgraded: useSetup.getState().upgraded,
     })
@@ -336,8 +334,7 @@ function DetailsStep({
 
 /** Makes Writan the default for every file type it opens that isn't already. */
 function DefaultsRow() {
-  const enabled = usePlugins((s) => s.enabled)
-  const kinds = enabledKinds(enabled)
+  const kinds = useEnabledKinds()
   const [already, setAlready] = useState<Record<string, boolean | null>>({})
   const [busy, setBusy] = useState(false)
   const [windowsNote, setWindowsNote] = useState(false)
@@ -384,29 +381,21 @@ function DefaultsRow() {
   )
 }
 
-/** The LaTeX plugin's switch, and the TeX install offer while it's on and there's no TeX. */
+/** LaTeX's switch, and the TeX install offer while it's on and there's no TeX. */
 function LatexRow() {
-  const enabled = usePlugins((s) => s.enabled)
-  const progress = usePlugins((s) => s.progress)
-  const error = usePlugins((s) => s.errors)
+  const on = useLatex((s) => s.on)
   const tex = useTex((s) => s.status)
   const installing = useTex((s) => s.installing)
-  const { enable } = usePlugins.getState()
-  const plugin = PLUGINS.find((p) => p.services?.includes('tex'))
-  const on = !!(plugin && enabled[plugin.id])
   useEffect(() => {
     if (on) void refreshTex()
   }, [on])
-  if (!plugin) return null
   const needsTex = on && tex && !tex.installed
   return (
     <Row
       icon={<Sigma size={16} strokeWidth={1.75} />}
       title="Write LaTeX"
       hint={
-        error[plugin.id] ? (
-          <span className="error">{error[plugin.id]}</span>
-        ) : needsTex ? (
+        needsTex ? (
           installing ? (
             'Installing TeX…'
           ) : (
@@ -423,7 +412,7 @@ function LatexRow() {
         ) : (
           INSTALL_CHOICES.length > 0 && <Button onClick={() => void offerTexInstall()}>Install TeX…</Button>
         ))}
-      {progress[plugin.id] ? <Spinner size={16} /> : <Switch label={`Use ${plugin.name}`} checked={on} onChange={(v) => void (v ? enable(plugin.id) : disablePlugin(plugin.id))} />}
+      <Switch label="Write LaTeX" checked={on} onChange={(v) => (v ? turnOnLatex() : void turnOffLatex())} />
     </Row>
   )
 }

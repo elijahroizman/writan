@@ -262,7 +262,7 @@ Click in a pane to work in it: a blue line along its top shows which one, and Sa
 
 ## New files
 
-⌘N asks which kind of file to make, from the plugins you have on. The Home tab has a button for each too. New Word documents are US Letter in the US, Canada, Mexico, the Philippines and the other countries that use Letter, and A4 elsewhere, as in Word. Writan reads the region from the system's region setting. Change a document's paper in the inspector's Page section.
+⌘N asks which kind of file to make, from the types Writan opens. The Home tab has a button for each too. New Word documents are US Letter in the US, Canada, Mexico, the Philippines and the other countries that use Letter, and A4 elsewhere, as in Word. Writan reads the region from the system's region setting. Change a document's paper in the inspector's Page section.
 
 ## Autosave
 

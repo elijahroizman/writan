@@ -1,18 +1,12 @@
-// Home's card for a .tex file shows page 1 of the PDF the LaTeX editor compiled (src/plugins/
-// PluginEditor.tsx `compiledPreview`), drawn again when a compile after a save, or a recompile of
+// Home's card for a .tex file shows page 1 of the PDF the LaTeX editor compiled (src/editors/
+// latex/LatexEditor.tsx `compiledPreview`), drawn again when a compile after a save, or a recompile of
 // the same source, shows a new PDF.
-// A file that never compiled keeps the generic page shape. TeX is faked (window.__texFake), and
-// the plugin comes from plugins/latex/dist, built here if it isn't there.
-import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+// A file that never compiled keeps the generic page shape. TeX is faked (window.__texFake).
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { launch, start, open, check, done, TMP } from './harness.mjs'
 
-const ROOT = resolve(import.meta.dirname, '../../..')
 const SAMPLES = resolve(import.meta.dirname, '../samples')
-if (!existsSync(join(ROOT, 'plugins/latex/dist/index.js'))) {
-  execFileSync(process.execPath, [join(ROOT, 'node_modules/vite/bin/vite.js'), 'build', '--config', 'plugins/latex/vite.config.ts', '--logLevel', 'warn'], { cwd: ROOT, stdio: 'inherit' })
-}
 
 const dir = join(TMP, `latex-preview-${process.pid}`)
 mkdirSync(dir, { recursive: true })

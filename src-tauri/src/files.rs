@@ -187,7 +187,7 @@ pub(crate) fn http_agent() -> &'static ureq::Agent {
     &AGENT
 }
 
-/// For large transfers (plugins, updates and consented report uploads): 15 s to connect, 30 s
+/// For large transfers (updates and consented report uploads): 15 s to connect, 30 s
 /// for the reply to start, and 15 minutes for the body, enough for 100 MB on a slow line, so a
 /// stalled transfer still ends.
 pub(crate) fn download_agent() -> &'static ureq::Agent {

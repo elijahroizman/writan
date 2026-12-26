@@ -169,7 +169,7 @@ try {
             return '/docs/extracted.pdf'
           case 'plugin:event|listen':
             return ++cb
-          case 'installed_plugins': case 'history_list': case 'list_dir': case 'walk_dir':
+          case 'history_list': case 'list_dir': case 'walk_dir':
             return []
           default:
             return null

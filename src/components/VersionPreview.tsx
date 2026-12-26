@@ -5,7 +5,7 @@
 import { Fragment, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { openExternal } from '../lib/platform'
 import { decodeText } from '../lib/textdecode'
-import type { PdfView } from '../plugins/api'
+import type { PdfView } from '../editors/latex/types'
 import type { SheetsEngine } from '../engine/sheets/engine'
 import type { SlidesEngine } from '../engine/slides/engine'
 import type { WordEngine } from '../engine/word/engine'
@@ -267,7 +267,7 @@ function Pdf({ bytes, onShown }: { bytes: Uint8Array; onShown: (bytes: Uint8Arra
 
   useEffect(() => {
     const element = host.current!
-    const made = import('../plugins/PdfPreview').then((m) => m.createPdfView(element))
+    const made = import('../editors/latex/PdfPreview').then((m) => m.createPdfView(element))
     view.current = made
     return () => {
       void made.then((v) => v.destroy())

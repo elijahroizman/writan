@@ -1,11 +1,13 @@
 import './tex-install.css'
-// Offered when the LaTeX plugin needs TeX and the system has none.
+// Offered when LaTeX is on and the system has none.
 
 import { useEffect, useState } from 'react'
-import { formatSize } from '../state/plugins'
 import { answerTexTurnOff, closeTexOffer, INSTALL_CHOICES, installTex } from '../lib/tex'
 import { useTex } from '../state/tex'
 import { Button, Checkbox, Modal, Spinner } from './ui'
+
+/** An installer runs to gigabytes, in the units its site gives. */
+const formatSize = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`)
 
 export function TexInstall() {
   const installing = useTex((s) => s.installing)
@@ -38,7 +40,7 @@ export function TexInstall() {
       <div className="tex-install" role="dialog" aria-modal="true" aria-labelledby="tex-install-title">
         <h2 id="tex-install-title">Install TeX for LaTeX documents?</h2>
         <p className="muted">
-          Writan compiles LaTeX with the TeX on your computer, and it doesn’t have one yet. You can install it now, or later from Settings › Plugins.
+          Writan compiles LaTeX with the TeX on your computer, and it doesn’t have one yet. You can install it now, or later from Settings › General.
         </p>
         {INSTALL_CHOICES.length === 0 && <p className="muted">Install TeX Live with your system’s package manager, then reopen the document.</p>}
         {!installing && (
@@ -60,11 +62,11 @@ export function TexInstall() {
           </div>
         )}
         {installing?.stage === 'download' && installing.total > 0 && (
-          <span className="plugin-progress" role="progressbar" aria-valuemin={0} aria-valuemax={installing.total} aria-valuenow={installing.received}>
+          <span className="tex-progress" role="progressbar" aria-valuemin={0} aria-valuemax={installing.total} aria-valuenow={installing.received}>
             <span style={{ width: `${Math.min(100, (100 * installing.received) / installing.total)}%` }} />
           </span>
         )}
-        {error && <p className="plugin-error">{error}</p>}
+        {error && <p className="item-error">{error}</p>}
         <div className="tex-install-actions">
           <Button onClick={closeTexOffer}>{installing ? 'Hide' : error ? 'Close' : 'Not now'}</Button>
         </div>
@@ -116,7 +118,7 @@ export function TexRemove() {
             <span>Removing TeX… this can take a few minutes.</span>
           </div>
         )}
-        {removal.error && <p className="plugin-error">{removal.error}</p>}
+        {removal.error && <p className="item-error">{removal.error}</p>}
         <div className="tex-install-actions">
           <Button disabled={removal.busy} onClick={() => void answerTexTurnOff(false, false)}>
             Cancel

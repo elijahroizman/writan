@@ -8,15 +8,15 @@ import { HighlightStyle, StreamLanguage } from '@codemirror/language'
 import { stex } from '@codemirror/legacy-modes/mode/stex'
 import { EditorView } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
-import type { PdfView, PluginEditor, PluginEditorContext, TexProject, TexStatus } from '../../src/plugins/api'
-import { mountSourcePreview, sidebarHint, sidebarItem, sidebarSection } from '../shared/source-preview'
-import { spellcheck } from '../../src/lib/cmSpelling'
+import { spellcheck } from '../../lib/cmSpelling'
 import { latexAutocomplete } from './complete'
-import css from './latex.css?inline'
+import './latex.css'
 import type { Problem } from './log'
 import { askingLine, basename, normalize, parseLog, wantedFiles } from './log'
 import { guessEngine, magicEngine, outline } from './outline'
 import { latexProse } from './prose'
+import { mountSourcePreview, sidebarHint, sidebarItem, sidebarSection } from './source-preview'
+import type { LatexContext, LatexInstance, PdfView, TexProject, TexStatus } from './types'
 
 const BLANK = `\\documentclass{article}
 
@@ -24,6 +24,8 @@ const BLANK = `\\documentclass{article}
 
 \\end{document}
 `
+
+const NEEDS_TEX = 'LaTeX needs TeX to make the PDF. Install it from the sidebar.'
 
 const ENGINES: { id: string; label: string }[] = [
   { id: 'pdflatex', label: 'pdfLaTeX' },
@@ -42,8 +44,6 @@ const highlight = HighlightStyle.define([
   { tag: tags.invalid, color: 'var(--tex-invalid)' },
 ])
 
-let styled = false
-
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string) => {
   const node = document.createElement(tag)
   if (className) node.className = className
@@ -51,14 +51,7 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, t
   return node
 }
 
-export function mountEditor(element: HTMLElement, context: PluginEditorContext): PluginEditor {
-  if (!styled) {
-    styled = true
-    const style = el('style')
-    style.dataset.workspacePlugin = 'latex'
-    style.textContent = css
-    document.head.appendChild(style)
-  }
+export function mountEditor(element: HTMLElement, context: LatexContext): LatexInstance {
   const tex = context.tex
   let destroyed = false
   let docVersion = 0
@@ -109,7 +102,7 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
       }),
     ],
     placeholder: '\\documentclass{article} …',
-    delay: () => (context.previewDelay?.() ?? 3) * 1000,
+    delay: () => context.previewDelay() * 1000,
     onIdle: (text) => {
       refreshOutline(text)
       // Source-only view makes no PDF to look at, unless there's one open in its own tab.
@@ -122,7 +115,7 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
 
   const pdfHost = el('div', 'tex-pdf')
   kit.preview.appendChild(pdfHost)
-  const pdfView: PdfView | null = context.createPdfView?.(pdfHost) ?? null
+  const pdfView: PdfView = context.createPdfView(pdfHost)
   const empty = el('div', 'tex-empty')
   kit.preview.appendChild(empty)
 
@@ -166,7 +159,7 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
       if (force || !texStatus?.installed) texStatus = await tex.status()
       if (destroyed || docVersion !== versionAtStart) return
       if (!texStatus.installed) {
-        setEmpty(pdf ? null : 'LaTeX needs TeX to make the PDF. Install it from the sidebar.')
+        setEmpty(pdf ? null : NEEDS_TEX)
         return
       }
       project = (await tex.project?.(text)) ?? null
@@ -204,7 +197,7 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
         pdf = result.pdf
         setEmpty(null)
         // A copy of the PDF in its own tab follows along; it stops once that tab is closed or edited.
-        if (pdfTab) pdfTab = context.updateDocument?.({ bytes: result.pdf, name: pdfName() }) ?? false
+        if (pdfTab) pdfTab = context.updateDocument({ bytes: result.pdf, name: pdfName() })
         await pdfView
           ?.show(result.pdf)
           .then(() => (pdfHost.style.visibility = ''))
@@ -221,7 +214,11 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
       if (!result.pdf && !empty && !problems.some((p) => p.severity === 'error')) failures.push({ severity: 'error', message: 'TeX didn’t make a PDF, and its log doesn’t say why.' })
     } catch (err) {
       if (!isCancelledCompile(err)) {
-        failures = [{ severity: 'error', message: err instanceof Error ? err.message : String(err) }]
+        // TeX may have been removed since the last compile. The sidebar then offers it again.
+        texStatus = await tex.status().catch(() => texStatus)
+        if (destroyed) return
+        if (texStatus && !texStatus.installed) setEmpty(pdf ? null : NEEDS_TEX)
+        else failures = [{ severity: 'error', message: err instanceof Error ? err.message : String(err) }]
       }
     } finally {
       compiling = false
@@ -338,12 +335,12 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
 
     engineSelect.addEventListener('change', () => setEngine(engineSelect.value))
     openButton.addEventListener('click', () => {
-      if (!pdf || !context.openDocument) return
+      if (!pdf) return
       context.openDocument({ bytes: pdf, name: pdfName() })
-      pdfTab = !!context.updateDocument
+      pdfTab = true
     })
     installButton.addEventListener('click', () => void installTex())
-    saveButton.addEventListener('click', () => pdf && void context.saveFile?.({ bytes: pdf, name: pdfName() }))
+    saveButton.addEventListener('click', () => pdf && void context.saveFile({ bytes: pdf, name: pdfName() }))
     showButton.hidden = !tex?.showInPdf
     showButton.addEventListener('click', async () => {
       const found = await tex?.showInPdf?.(cursorLine())
@@ -352,8 +349,6 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
       else status.textContent = 'No SyncTeX match. Compile the main document first.'
     })
     compileButton.addEventListener('click', () => void compile(kit.text(), true))
-    if (!context.openDocument) openButton.hidden = true
-    if (!context.saveFile) saveButton.hidden = true
   }
 
   let lastEngineSig = ''
@@ -490,7 +485,6 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
 
   return {
     getBytes: async () => kit.getBytes(),
-    views: { read: 'PDF', split: 'Source and PDF', write: 'Source' },
     setView(view) {
       kit.setView(view)
       showButton.disabled = view === 'read'
@@ -507,12 +501,12 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
     },
     goToLine: (line) => kit.goToLine(line),
     find: () => kit.find(),
-    zoom: (direction) => pdfView?.zoom(direction),
+    zoom: (direction) => pdfView.zoom(direction),
     destroy() {
       destroyed = true
       tex?.cancel?.()
       window.clearTimeout(outlineTimer)
-      pdfView?.destroy()
+      pdfView.destroy()
       kit.destroy()
       sidebar?.replaceChildren()
     },

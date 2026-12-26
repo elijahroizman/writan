@@ -258,7 +258,7 @@
 
 /* A row in a card: label and one short line on the left, the control on the right. */
 .settings-row,
-.settings-card > .plugin-row,
+.settings-card > .item-row,
 .default-app {
   display: flex;
   align-items: center;
@@ -1156,21 +1156,15 @@
 }
 
 
-/* Plugin, default app and AI agent rows (Settings, Setup, PluginList, AiSettings) */
-.plugin-row {
+/* Default app and AI agent rows (Settings, AiSettings) */
+.item-row {
   display: flex;
   align-items: center;
   gap: 12px;
   padding: 12px 0;
 }
 
-.plugin-badges {
-  display: flex;
-  gap: 4px;
-  align-self: flex-start;
-}
-
-.plugin-text {
+.item-text {
   flex: 1;
   min-width: 0;
   display: flex;
@@ -1179,18 +1173,14 @@
   gap: 3px;
 }
 
-.plugin-meta {
-  font-variant-numeric: tabular-nums;
-}
-
-.plugin-control {
+.item-control {
   flex: none;
   display: flex;
   align-items: center;
   min-height: 28px;
 }
 
-.plugin-error {
+.item-error {
   color: var(--danger);
   font-size: 12px;
   user-select: text;
@@ -1257,22 +1247,6 @@
 .agent-logo.generic {
   background: var(--press);
   color: var(--fg-muted);
-}
-
-/* Under the LaTeX plugin: TeX and the preview delay. */
-.plugin-extra {
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.plugin-extra-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
 }
 
 .visually-hidden {

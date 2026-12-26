@@ -25,7 +25,7 @@ export function checksFor(paths) {
   const node = (name, ...args) => ({ name, cmd: [process.execPath, ...args], cwd: '.' })
   const checks = []
   if (paths.length) checks.push(node('Repo checks', 'scripts/test-repo.mjs'))
-  if (changed(/^(src|plugins)\/.*\.(ts|tsx)$/, /^(package(-lock)?|tsconfig)\.json$/, /^vite\.config\.ts$/)) checks.push(node('Types', 'scripts/typecheck.mjs'))
+  if (changed(/^src\/.*\.(ts|tsx)$/, /^(package(-lock)?|tsconfig)\.json$/, /^vite\.config\.ts$/)) checks.push(node('Types', 'scripts/typecheck.mjs'))
   if (changed(/^src\//, /^tests\/properties\//, /^package(-lock)?\.json$/)) checks.push(node('Property tests', '--test', 'tests/properties/*.test.mjs'))
   if (changed(/^worker\//)) checks.push(node('Worker tests', '--test', 'worker/writan-join/test/index.test.js', 'worker/writan-report/test/index.test.js'))
   if (changed(/^scripts\/(check-)?nightly\.mjs$/)) checks.push(node('Nightly scripts', 'scripts/check-nightly.mjs'))

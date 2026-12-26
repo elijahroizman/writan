@@ -38,7 +38,7 @@ The output goes in `src-tauri/target/release/bundle/`. A copy you build yourself
 
 ## Commands
 
-See `package.json` for npm scripts (`dev`, `app:dev`, `typecheck`, `build`, `build:web`, `plugins`). For Rust tests:
+See `package.json` for npm scripts (`dev`, `app:dev`, `typecheck`, `build`, `build:web`). For Rust tests:
 
 ```sh
 cd src-tauri && cargo test
@@ -93,10 +93,9 @@ Mac and Windows build on case-insensitive file systems: never add two paths that
 
 Non-obvious locations and design docs:
 
-- `src/editors/`: lazy-loaded built-in editors (`docx`, `xlsx`, `pptx`, `pdf`, `markdown`, `text`, `image`).
+- `src/editors/`: lazy-loaded built-in editors (`docx`, `xlsx`, `pptx`, `pdf`, `markdown`, `text`, `image`, `latex`).
 - `src/components/ui.tsx`: design system; `src/lib/platform.ts`: native I/O with browser fallbacks.
 - `src/state/shortcuts.ts`: every keyboard shortcut and the user's changes, as [TanStack Hotkeys](https://tanstack.com/hotkeys/latest/docs/overview) strings (`Mod+Shift+N`). `src/state/keyboard.ts` is the one keydown listener that runs them, in the app and the web build. `src/lib/keys.ts` turns keys into labels (`keyLabel`), and Settings records new keys with Hotkeys' recorder.
-- `plugins/<id>/`: optional downloaded plugins (`latex`).
 - `src-tauri/windows/hooks.nsh`: NSIS install/uninstall hooks; `src-tauri/linux/`: `.deb`/`.rpm`/Arch scripts and signing keys.
 - `src-tauri/src/services.rs`: the right-click menus in Finder, File Explorer, Dolphin, Nemo and GNOME Files. [file-manager-menus.md](file-manager-menus.md) says how each one reaches the app.
 - Design docs in this folder: [analytics.md](analytics.md), [render-reports.md](render-reports.md), [collaboration.md](collaboration.md), [web.md](web.md), [office-compiler.md](office-compiler.md), [office-engine.md](office-engine.md).

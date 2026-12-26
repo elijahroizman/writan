@@ -89,7 +89,7 @@ const FootContext = createContext<HTMLElement | null | undefined>(undefined)
 
 /**
  * The document's controls (page or slide position, zoom, undo): docked in the footer row under
- * the document. Outside a Workbench (a plugin's editor on its own) they float at the bottom.
+ * the document. Outside a Workbench (an editor on its own) they float at the bottom.
  */
 export function CanvasBar({ children }: { children: ReactNode }) {
   const foot = useContext(FootContext)

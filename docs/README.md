@@ -4,7 +4,7 @@
 
 - [What each editor can do](user/features.md), including sharing, AI agents and files on your other computers
 - [Keyboard shortcuts](user/keyboard-shortcuts.md)
-- [Plugins: LaTeX](user/plugins.md)
+- [LaTeX](user/latex.md)
 - [Updating, and the Linux repositories](user/updating.md)
 - [What it doesn't do yet](user/limitations.md)
 - [Privacy and usage data](../PRIVACY.md)
@@ -24,4 +24,3 @@
 - [Usage analytics](internals/analytics.md) and [rendering reports](internals/render-reports.md)
 - [The layout check, screenshots, and `writan check` and `writan render`](internals/layout-check.md)
 - [Right-click menus in Finder, File Explorer and Linux file managers](internals/file-manager-menus.md)
-- [Writing a plugin](../plugins/README.md)

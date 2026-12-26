@@ -2,7 +2,7 @@ import '../components/settings.css'
 // The web build's whole app (npm run build:web): someone opens a link to a document shared from
 // Writan and edits it in their browser, with no download. One link is one document, and each
 // browser tab is its own. It's the app's editors and sharing with the rest left out: no tabs,
-// Home, Settings, new files, plugins or AI agents. The onboarding asks two things, a name and
+// Home, Settings, new files, LaTeX or AI agents. The onboarding asks two things, a name and
 // usage analytics, and cookies remember both (cookies.ts).
 //
 // The link is https://<version>.writan.pages.dev/#<code>: the code the person sharing sees in
@@ -124,7 +124,7 @@ function Onboarding({ onDone }: { onDone: (name: string) => void }) {
         <p className="muted">Someone shared a document with you. Two things first, and then you’re in.</p>
         <TextField label="Your name" value={name} placeholder="How others see you" autoFocus maxLength={MAX_NAME} onChange={(e) => setName(e.target.value)} />
         <div className="web-usage">
-          <span className="plugin-text">
+          <span className="item-text">
             <span className="settings-label">Help make Writan better</span>
             <span className="settings-hint">
               Send anonymous usage data, such as which features get used. It never includes your documents or anything in them.{' '}

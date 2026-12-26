@@ -7,10 +7,8 @@ import { convertedFrom, newName } from '../lib/oldFormats'
 import { asFileType, isProtected, isTemplate, ownCopy, saveExtensions } from '../lib/officeTypes'
 import * as platform from '../lib/platform'
 import { isOffline, isRemotePath, isServerPath } from '../lib/remote'
-import type { PluginInfo } from '../plugins/catalog'
-import { pluginForKind } from '../plugins/catalog'
 import { useFolder } from './folder'
-import { kindEnabled, usePlugins } from './plugins'
+import { kindEnabled, turnOnLatex } from './latex'
 import { useSettings } from './settings'
 import { track } from './analytics'
 import { recordSave } from '../lib/starPrompt'
@@ -742,11 +740,11 @@ interface WorkspaceState {
   openFiles(files: platform.OpenedFile[]): void
   openDialog(): Promise<void>
   /**
-   * Open bytes that aren't a file yet (a plugin's compiled PDF) as an unsaved tab of the kind
+   * Open bytes that aren't a file yet (a compiled PDF) as an unsaved tab of the kind
    * `name`'s extension says. Passing the id this returned last time reopens that tab instead
    * (from the top, under a new id), if it's still open and unchanged. `near`: the file the bytes
-   * came from. `password`: what that file has, for a copy of it. Returns the tab's id, or null if no
-   * plugin opens the kind.
+   * came from. `password`: what that file has, for a copy of it. Returns the tab's id, or null if
+   * Writan doesn't open the kind.
    */
   openUnsaved(bytes: Uint8Array, name: string, opts?: { replace?: string | null; near?: string | null; password?: string }): string | null
   /**
@@ -1024,7 +1022,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const started = openClock()
       const failures: string[] = []
       const toRead: { path: string; kind: DocKind }[] = []
-      const needPlugin: string[] = []
+      const needLatex: string[] = []
       for (const path of paths) {
         const existing = get().tabs.find((t) => t.path === path)
         if (existing) {
@@ -1045,7 +1043,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           continue
         }
         if (!kindEnabled(kind)) {
-          needPlugin.push(path)
+          needLatex.push(path)
           continue
         }
         if (toRead.some((t) => t.path === path)) continue
@@ -1130,19 +1128,18 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         get().activate(existingToActivate)
       }
       if (failures.length) void platform.showError(failures.join('\n\n'))
-      if (needPlugin.length) {
-        const ready = await offerPlugins(needPlugin, platform.basename)
-        if (ready.length) await get().openPaths(ready, opts)
+      if (needLatex.length) {
+        if (await offerLatex(needLatex.map(platform.basename))) await get().openPaths(needLatex, opts)
       }
     },
 
     openFiles: (files) => {
-      const needPlugin = files.filter((f) => {
+      const needLatex = files.filter((f) => {
         const kind = kindFromPath(f.name)
         return kind && !kindEnabled(kind)
       })
-      if (needPlugin.length) {
-        void offerPlugins(needPlugin, (f) => f.name).then((ready) => ready.length && get().openFiles(ready))
+      if (needLatex.length) {
+        void offerLatex(needLatex.map((f) => f.name)).then((on) => on && get().openFiles(needLatex))
       }
       const toAdd: DocTab[] = []
       const recentsToAdd: { path: string; kind: DocKind }[] = []
@@ -1690,22 +1687,12 @@ if (typeof matchMedia !== 'undefined') {
   })
 }
 
-/** Files whose plugin is off: offer to turn each plugin on. Resolves to the files that can open now. */
-async function offerPlugins<T>(files: T[], name: (file: T) => string): Promise<T[]> {
-  const ready: T[] = []
-  const byPlugin = new Map<PluginInfo, T[]>()
-  for (const file of files) {
-    const plugin = pluginForKind(kindFromPath(name(file))!)
-    byPlugin.set(plugin, [...(byPlugin.get(plugin) ?? []), file])
-  }
-  for (const [plugin, group] of byPlugin) {
-    const what = group.length === 1 ? `“${name(group[0])}” needs` : `${group.length} files need`
-    const ok = await platform.confirmDialog(`${what} the ${plugin.name} plugin. Turn it on?`, { okLabel: 'Turn On', kind: 'info' })
-    if (!ok) continue
-    if (await usePlugins.getState().enable(plugin.id)) ready.push(...group)
-    else await platform.showError(usePlugins.getState().errors[plugin.id] ?? `Couldn't turn on ${plugin.name}.`)
-  }
-  return ready
+/** LaTeX files opened while LaTeX is off: offers to turn it on. Resolves to whether it's on now. */
+async function offerLatex(names: string[]): Promise<boolean> {
+  const what = names.length === 1 ? `“${names[0]}” is a LaTeX document` : `${names.length} files are LaTeX documents`
+  const ok = await platform.confirmDialog(`${what}, and LaTeX is off. Turn it on?`, { okLabel: 'Turn On', kind: 'info' })
+  if (ok) turnOnLatex()
+  return ok
 }
 
 function persistPanels() {
@@ -1788,7 +1775,7 @@ export async function restoreSession() {
 
 async function reopen(session: Session) {
   if (!session.paths.length) return
-  // A kind this build no longer has (a plugin that was removed) is left out, with no error.
+  // A kind this build no longer has (one that was removed) is left out, with no error.
   const known = session.paths.filter((path) => kindFromPath(path))
   // Asking a server can take a while, or not work at all. Its tabs find out when they're shown.
   const found = await Promise.all(known.map((path) => isServerPath(path) || platform.pathExists(path).catch(() => false)))
@@ -1824,7 +1811,7 @@ async function recover(session: Session): Promise<Map<string, string>> {
   let activeId = useWorkspace.getState().activeId
   const pairs: [string, string][] = []
   for (const doc of docs) {
-    // Its plugin is off or gone: leave it stored for when it's back.
+    // LaTeX is off, or the kind is gone: leave it stored for when it's back.
     if (!isKnownKind(doc.kind) || !kindEnabled(doc.kind)) continue
     const taken = new Set(pairs.map(([, id]) => id))
     const open = doc.path ? tabs.find((t) => t.path === doc.path && t.kind === doc.kind && !taken.has(t.id)) : undefined

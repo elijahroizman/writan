@@ -1,12 +1,14 @@
-// The system's TeX, for the LaTeX plugin: checking whether it's installed, compiling, and
+// The system's TeX, for LaTeX documents: checking whether it's installed, compiling, and
 // installing it (src-tauri/src/tex.rs). Writan doesn't ship TeX; it offers to install it (MacTeX,
-// MiKTeX or TeX Live, through Homebrew, winget or apt where those are there) when the plugin is
-// turned on and there's none, and to remove it again when the plugin is turned off. What's showing
+// MiKTeX or TeX Live, through Homebrew, winget or apt where those are there) when LaTeX is
+// turned on and there's none, and to remove it again when LaTeX is turned off. What's showing
 // is in src/state/tex.ts, which the app needs at startup; this loads when TeX is needed.
 
-import type { TexProject, TexResult, TexService, TexStatus } from '../plugins/api'
+import type { TexProject, TexResult, TexService, TexStatus } from '../editors/latex/types'
 import { track } from '../state/analytics'
+import { setLatexOff } from '../state/latex'
 import { texTestHook, useTex, type InstallProgress, type InstallVariant } from '../state/tex'
+import { useWorkspace } from '../state/workspace'
 import { confirmDialog, dirname, isLinux, isMac, isTauri, isWindows, listen } from './platform'
 
 const invoke = async <T>(cmd: string, args?: Record<string, unknown>) => (await import('@tauri-apps/api/core')).invoke<T>(cmd, args)
@@ -58,11 +60,11 @@ export function closeTexOffer(): void {
 }
 
 /**
- * Called when the LaTeX plugin is turned off. Asks to confirm and, if Writan can take TeX off
+ * Asks to confirm turning LaTeX off and, if Writan can take TeX off
  * the computer, whether to do that too (it's off unless they tick it). Resolves false if they
- * cancel turning the plugin off.
+ * cancel.
  */
-export function confirmTexTurnOff(): Promise<boolean> {
+function confirmTexTurnOff(): Promise<boolean> {
   // The question shows at once. Finding out how TeX was installed can take a while (winget is
   // slow to list packages), and turning LaTeX off never waits for it.
   useTex.setState({ removal: { method: null, checking: true, busy: false, error: null } })
@@ -82,6 +84,21 @@ export function confirmTexTurnOff(): Promise<boolean> {
   return new Promise((resolve) => (turnOff = resolve))
 }
 
+/** Turns LaTeX off, from Settings or the onboarding. Its tabs have to close first. */
+export async function turnOffLatex() {
+  const open = useWorkspace.getState().tabs.filter((t) => t.kind === 'latex')
+  if (open.length) {
+    const tabs = open.length === 1 ? `“${open[0].title}”` : `${open.length} tabs`
+    const ok = await confirmDialog(`LaTeX can’t turn off while ${tabs} ${open.length === 1 ? 'is' : 'are'} open. Writan asks before closing anything with unsaved changes.`, {
+      title: `Close ${tabs} and turn off LaTeX?`,
+      okLabel: open.length === 1 ? 'Close Tab' : 'Close Tabs',
+    })
+    if (!ok) return
+    for (const tab of open) if (!(await useWorkspace.getState().closeTab(tab.id))) return
+  }
+  if (await confirmTexTurnOff()) setLatexOff()
+}
+
 /** Answer the question `confirmTexTurnOff` is asking. */
 export async function answerTexTurnOff(proceed: boolean, remove: boolean): Promise<void> {
   const removal = useTex.getState().removal
@@ -92,7 +109,7 @@ export async function answerTexTurnOff(proceed: boolean, remove: boolean): Promi
     turnOff = null
   }
   if (!proceed) return finish(false)
-  // After a failed removal the button says "Turn off anyway": the plugin goes off, the TeX stays.
+  // After a failed removal the button says "Turn off anyway": LaTeX goes off, the TeX stays.
   if (!remove || removal.error || !removal.method) return finish(true)
   useTex.setState({ removal: { ...removal, busy: true, error: null } })
   let stop = () => {}
