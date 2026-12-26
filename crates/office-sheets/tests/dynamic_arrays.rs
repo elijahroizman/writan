@@ -1105,13 +1105,21 @@ fn cells_a_choice_gives_are_still_cells() {
         ("=COUNTA(SWITCH(1,1,A1:A10))", "3"),
         ("=COUNTA(LET(x,A1:A10,x))", "3"),
         ("=COUNTA(IF({TRUE,FALSE},A1:A10,B1:B10))", "20"),
+        ("=COUNTA(LET(r,A1:A10,c,IF(1,r),c))", "3"),
         ("=COUNTA(UNIQUE(A:A))-1", "3"),
+        // Nothing found is one error, and no numbers.
+        ("=COUNTA(FILTER(A1:A3,B1:B3=\"done\"))", "1"),
+        ("=COUNTA(UNIQUE(FILTER(A1:A3,B1:B3=\"done\")))", "1"),
+        ("=COUNT(FILTER(A1:A3,B1:B3=\"done\"))", "0"),
+        ("=COUNT(1,1/0,2)", "2"),
+        ("=COUNTA(1,1/0,\"\")", "3"),
+        ("=SUM(FILTER(A1:A3,B1:B3=\"done\"))", "#CALC!"),
         // One result for each key, however many rows are used.
         ("=VLOOKUP(D1:D4,A:B,COLUMN(B:B),FALSE)", "4|5|6|4"),
         ("=OFFSET(A:A,0,0,4)", "1|2|3|0"),
     ];
     check(&data, &cases);
-    for (formula, wanted) in &cases[7..] {
+    for (formula, wanted) in &cases[cases.len() - 2..] {
         let mut v = book(&data[..6]);
         set(&mut v, &[("D1", "1"), ("D2", "2"), ("D3", "3"), ("D4", "1"), ("F2", formula)]);
         assert_eq!(shown(&v, "F2:F5"), *wanted, "{formula}");
