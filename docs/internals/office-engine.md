@@ -106,4 +106,4 @@ A tab's `bytes` are the protected file until its password is typed (`components/
 - `sealNote` encrypts one edit, for crash recovery's op-log, with a key made from the password (PBKDF2 and AES-GCM). For a file on a server, that's inside the encryption with this computer's key.
 - What can't be protected isn't stored: there's no preview on Home, pictures opened out of the document aren't kept for a crash, and sharing is refused, since a session writes its document to a log.
 
-The password itself is never stored.
+The password itself is never stored. Setting, changing and removing one (`setPassword`) is a save with another password, and the tab has the new one only once that's written. Crash recovery makes no copies meanwhile and a new one afterwards (`withoutCopies`), since a snapshot and its op-log have to have the same password.

@@ -7,7 +7,8 @@
 import { isProtected } from './officeTypes'
 import * as platform from './platform'
 import { base64ToBytes, bytesToBase64 } from './base64'
-import { useWorkspace } from '../state/workspace'
+import { cancel, cancelCompact, forceFullSnapshot, forget, inFlightTabs, leftOut, passwordOf, schedule } from './recovery'
+import { changingPassword, collabHooks, isLocked, useWorkspace } from '../state/workspace'
 
 /** What Excel protects a workbook with when it only suggests opening it read-only. Excel doesn't ask for it either. */
 const EXCELS_OWN = 'VelvetSweatshop'
@@ -37,6 +38,98 @@ export async function readVersion(path: string, id: string): Promise<Uint8Array>
   const document = password === undefined ? null : await (await crypt()).openProtected(bytes, password)
   if (!document) throw new Error('This version has a different password. Open it as a copy to type it.')
   return document
+}
+
+/**
+ * Gives a tab's file another password, or none, by saving it. False when it wasn't saved, and then
+ * nothing changed.
+ */
+export async function setPassword(tabId: string, password: string | null): Promise<boolean> {
+  const before = useWorkspace.getState().tabs.find((t) => t.id === tabId)
+  if (!before || changingPassword.has(tabId)) return false
+  // A session's log has the document without a password.
+  if (password !== null && collabHooks.inSession(tabId)) {
+    await platform.showError('It’s shared, or an AI agent has it open, and that doesn’t work with a password. Stop sharing it first.', 'Couldn’t set a password')
+    return false
+  }
+  changingPassword.add(tabId)
+  let saved: boolean
+  try {
+    saved = await withoutCopies(tabId, () => useWorkspace.getState().save(tabId, { password }))
+  } catch (err) {
+    await platform.showError(String((err as Error)?.message ?? err), 'Couldn’t change the password')
+    return false
+  } finally {
+    changingPassword.delete(tabId)
+  }
+  if (!saved || password === null || before.password !== undefined) return saved
+  // It may be closed by now.
+  const { path, title } = useWorkspace.getState().tabs.find((t) => t.id === tabId) ?? before
+  if (!path) return true
+  // From before it had one.
+  await (await import('./previews/store')).forgetPreviews([path]).catch(() => {})
+  await offerToDeleteOpen(path, title)
+  return true
+}
+
+/**
+ * Runs a save that gives a tab's file another password while crash recovery makes no copies of it,
+ * so that a copy and its op-log always have the same one. If it has another afterwards, what's
+ * stored goes, and unsaved edits get a new copy.
+ */
+async function withoutCopies(tabId: string, save: () => Promise<boolean>): Promise<boolean> {
+  const before = passwordOf(tabId)
+  leftOut.add(tabId)
+  cancel(tabId)
+  cancelCompact(tabId)
+  try {
+    // One under way ends first. It can wait for a server.
+    for (const by = Date.now() + 10_000; inFlightTabs.has(tabId); await new Promise((r) => setTimeout(r, 20))) if (Date.now() > by) throw new Error('Writan is still keeping your last changes. Try again in a moment.')
+    return await save()
+  } finally {
+    leftOut.delete(tabId)
+    const changed = passwordOf(tabId) !== before
+    const { tabs } = useWorkspace.getState()
+    // Nor may a picture out of it stay stored without the password.
+    if (changed) for (const id of [tabId, ...tabs.flatMap((t) => (t.embeddedIn === tabId ? t.id : []))]) forget(id)
+    if (tabs.find((t) => t.id === tabId)?.dirty) {
+      if (changed) forceFullSnapshot.add(tabId)
+      schedule(tabId, 0)
+    }
+  }
+}
+
+/** The versions of a file that anyone can open. */
+async function openVersions(path: string): Promise<string[]> {
+  const versions = await platform.listVersions(path).catch(() => [])
+  const open: string[] = []
+  // One at a time: each is a whole file.
+  for (const { id } of versions) {
+    const bytes = await platform.readVersion(path, id).catch(() => null)
+    if (bytes && !isProtected(bytes)) open.push(id)
+  }
+  return open
+}
+
+/** Says so when a file that just got a password has versions without one, and deletes them if that's wanted. */
+async function offerToDeleteOpen(path: string, title: string) {
+  // Then its new versions have none either, and they're wanted.
+  const removed = () => useWorkspace.getState().tabs.some((t) => t.path === path && !t.deferred && !isLocked(t) && t.password === undefined)
+  if (!(await openVersions(path)).length || removed()) return
+  const ok = await platform.confirmDialog(`“${title}” now has a password, but the versions Writan kept from before don’t. Anyone who uses this computer can open them.`, {
+    title: 'Delete the versions without a password?',
+    okLabel: 'Delete them',
+    cancelLabel: 'Keep them',
+    danger: true,
+  })
+  if (!ok) return
+  let left = 0
+  // Asked for again: the last save's copy may have been written meanwhile.
+  for (const id of await openVersions(path)) {
+    if (removed()) return
+    await platform.deleteVersion(path, id).catch(() => left++)
+  }
+  if (left) await platform.showError(`${left === 1 ? 'One version' : `${left} versions`} of “${title}” without a password couldn’t be deleted. Version history still has ${left === 1 ? 'it' : 'them'}.`)
 }
 
 // ── Edits crash recovery keeps beside the document, each on its own
