@@ -41,6 +41,21 @@ impl Relations {
         self.add("hyperlink", target, " TargetMode=\"External\"")
     }
 
+    /// Gives each picture that `xml` names by its file (`r:embed="media/image1.png"`) its relationship.
+    /// `folder` is the way there from the part: `media/` or `../media/`.
+    pub fn embed(&mut self, xml: &str, folder: &str) -> String {
+        const MARK: &str = "r:embed=\"media/";
+        let mut out = String::with_capacity(xml.len());
+        let mut rest = xml;
+        while let Some((before, after)) = rest.split_once(MARK) {
+            let (file, after) = after.split_once('"').unwrap_or((after, ""));
+            let _ = write!(out, "{before}r:embed=\"{}\"", self.to("image", &format!("{folder}{file}")));
+            rest = after;
+        }
+        out.push_str(rest);
+        out
+    }
+
     fn add(&mut self, kind: &'static str, target: &str, mode: &str) -> String {
         let next = self.ids.len() + 1;
         let id = *self.ids.entry((kind, target.to_string())).or_insert(next);

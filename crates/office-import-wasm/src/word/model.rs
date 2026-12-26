@@ -296,6 +296,8 @@ pub enum Inline {
     CommentStart(usize),
     CommentEnd(usize),
     Drawing(Chars, Box<Drawing>),
+    /// A formula: what goes in `<m:oMath>`.
+    Math(Chars, String),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -393,13 +395,16 @@ pub struct Picture {
     pub flip: (bool, bool),
     /// `<a:ln>` and what comes after it, if any.
     pub line: String,
+    /// What changes its colors, inside `<a:blip>`.
+    pub colors: String,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Shape {
     /// `<a:prstGeom>` or `<a:custGeom>` (`office_legacy::geometry`).
     pub geometry: String,
-    /// The fill, line and effects, in DrawingML's order (`office_legacy::paint`).
+    /// The fill, line and effects, in DrawingML's order (`office_legacy::paint`). A picture in the fill is
+    /// named by its file (`r:embed="media/image1.png"`).
     pub look: String,
     pub rotation: f64,
     pub flip: (bool, bool),
@@ -599,6 +604,8 @@ pub struct Doc {
     /// What every style starts from.
     pub default_para: Para,
     pub default_chars: Chars,
+    /// The pages' color.
+    pub background: Option<Ink>,
     pub styles: Vec<Style>,
     pub definitions: Vec<Definition>,
     pub lists: Vec<List>,
@@ -615,10 +622,15 @@ pub struct Doc {
     pub default_tab: Option<i32>,
     pub hyphenate: bool,
     pub track_changes: bool,
+    /// Changes don't show until someone asks for them.
+    pub hide_changes: bool,
     /// Settings for older layouts (`<w:compat>`'s children), as they're written.
     pub compat: String,
     /// Fonts that hold symbols, not letters.
     pub symbol_fonts: Vec<String>,
+    /// What other fonts are like, for a computer without them: the name, the family (`roman`, `swiss`,
+    /// `modern`, `script`, `decorative`) and the pitch (`fixed`, `variable`).
+    pub font_kinds: Vec<(String, &'static str, &'static str)>,
     /// `footnotePr` and `endnotePr`: position, number format, start and when it starts again.
     pub footnote_format: NoteFormat,
     pub endnote_format: NoteFormat,
