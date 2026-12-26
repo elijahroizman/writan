@@ -217,7 +217,8 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
     // of a plain file doesn't compile them as part of their caller: chart::save out of a
     // deck's write_frame (it holds the embedded Excel reader and writer), charts, WordArt,
     // tables and objects out of what draws every frame, and xlsx's fast_row (rows the byte
-    // scanner can't read) out of read_rows. In Word, each kind of chart stays out of chart::draw,
+    // scanner can't read) out of read_rows, and the formula engine out of what opens every
+    // document to convert it. In Word, each kind of chart stays out of chart::draw,
     // which is 14 KB without them and 86 KB with. Enter and Find stay out of Word's `command`, which
     // runs on every key: the browser optimizes that as a whole once it's busy, and its size decides
     // how much memory that takes. Binaryen needs the names to match these before
@@ -226,7 +227,7 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
       'office-word-wasm': ['*::view::chart::*', '*::WordView>::enter*', '*::WordView>::find*'],
       'office-slides-wasm': ['*::pptx::chart::save*', '*::view::chart::draw*', '*::view::wordart::draw*', '*::view::draw::Drawer>::table*', '*::view::draw::Drawer>::raw*'],
       'office-sheets-wasm': ['*::xlsx::read::fast_row*'],
-      'office-convert-wasm': ['*::xlsx::read::fast_row*'],
+      'office-convert-wasm': ['*::xlsx::read::fast_row*', '*::convert::recalculate_missing_formulas*'],
     }[job.pkg] ?? []
     // The split goes by names too, and by calls to the functions it splits at.
     const splits = job.split && profile === 'release' && wasmSplitPath
