@@ -1015,10 +1015,12 @@ impl SheetsView {
             return;
         }
         if self.calc.is_none() {
-            let (engine, _) = crate::calc::CalcEngine::build(&self.doc);
+            let (mut engine, _) = crate::calc::CalcEngine::build(&self.doc);
             if engine.formula_count() == 0 {
                 self.has_formulas = false;
                 self.circular.clear();
+                // The last formula may have been an array, taken out by someone else.
+                engine.rejoin(&mut self.doc);
                 return;
             }
             self.calc = Some(engine);

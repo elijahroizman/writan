@@ -10,15 +10,20 @@
 //! What fills a cell isn't part of the document: it isn't undone, sent to other copies or
 //! compared with theirs, as each works it out for itself. In all of those a filled cell counts
 //! as an empty one ([`blanked`]).
+//!
+//! One Writan can't work out, such as STOCKHISTORY's, keeps what the file says it came to. That's
+//! held with its formula ([`held`]), to fill its cells again after they moved or it was put back.
 
 use std::rc::Rc;
 
+use office_core::formats::xlsx::HELD;
 use office_core::model::{Body, CellRef, Document, Origin, Range, Sheet, SheetCell, Spilled, Value};
 use office_core::xml::{ns, Element};
 use office_engine::FxHashMap;
 
 use crate::calc::{CalcEngine, Rect};
 use crate::eval::V;
+use crate::formula::Expr;
 use crate::{Arrays, CellKey, SubsetEval};
 
 /// How many times an array may change size in one go. One that still does reads what it fills, or
@@ -72,6 +77,54 @@ pub(crate) fn is_dynamic(cell: &SheetCell) -> bool {
 pub(crate) fn markup(text: &str, at: CellRef, mark: u32) -> Origin {
     let f = Element::new(ns::X, "f").with_attr("", "t", "array").with_attr("", "ref", at.to_string()).with_text(text);
     Origin::new(Element::new(ns::X, "c").with_attr("", "cm", mark.to_string()).with_child(f))
+}
+
+/// What an array that can't be worked out came to when its file was saved, by row.
+fn held(cell: &SheetCell) -> Option<Vec<Vec<Value>>> {
+    serde_json::from_str(&cell.origin.get()?.child(ns::X, HELD)?.text()).ok()
+}
+
+/// Puts what [`held`] gives in a cell's markup, as text, or takes it out.
+pub(crate) fn hold(origin: &mut Origin, values: Option<String>) {
+    let Some(c) = origin.get().filter(|c| values.is_some() || c.child(ns::X, HELD).is_some()) else { return };
+    let mut c = c.clone();
+    c.children.retain(|n| !matches!(n, office_core::xml::Node::Element(e) if e.is(ns::X, HELD)));
+    if let Some(values) = values {
+        c.children.push(office_core::xml::Node::Element(Element::new(ns::X, HELD).with_text(values)));
+    }
+    *origin = Origin::new(c);
+}
+
+/// The text of what a cell's formula holds, if it's an array that holds its results.
+pub(crate) fn held_text(cell: &SheetCell) -> Option<String> {
+    Some(cell.origin.get()?.child(ns::X, HELD)?.text())
+}
+
+/// Whether Writan can't work a formula out: something in it needs a service or another workbook, or
+/// isn't a function it or the workbook has.
+fn needs_more(formula: &Expr, names: &[crate::DefinedName]) -> bool {
+    let mut stack = vec![formula];
+    while let Some(e) = stack.pop() {
+        match e {
+            Expr::Call(name, args) => {
+                let known = match crate::functions::find(name) {
+                    Some(f) => !f.needs_service(),
+                    None => name == crate::formula::APPLY || names.iter().any(|n| n.name.eq_ignore_ascii_case(name)),
+                };
+                if !known {
+                    return true;
+                }
+                stack.extend(args);
+            }
+            Expr::Ref(r) if r.sheet.as_deref().is_some_and(|s| s.starts_with('[')) => return true,
+            Expr::Name(Some(on), _) if on.starts_with('[') => return true,
+            Expr::Neg(e) | Expr::Percent(e) => stack.push(e),
+            Expr::Binary(_, a, b) => stack.extend([&**a, &**b]),
+            Expr::Array(rows) => stack.extend(rows.iter().flatten()),
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Says in an array formula's markup which cells it fills.
@@ -160,7 +213,11 @@ pub(crate) fn moved(cell: &SheetCell, from: CellRef, to: CellRef) -> Origin {
     let Some(((_, f), text)) = array(cell).zip(cell.formula.as_deref()) else { return Origin::default() };
     if is_dynamic(cell) {
         let mark = cell.origin.get().and_then(|c| c.attr("cm")?.parse().ok()).unwrap_or(1);
-        return markup(text, to, mark);
+        let mut origin = markup(text, to, mark);
+        if let Some(values) = held_text(cell) {
+            hold(&mut origin, Some(values));
+        }
+        return origin;
     }
     let Some(range) = f.attr("ref").and_then(Range::parse).filter(|r| r.start == from) else { return Origin::default() };
     let end = CellRef::new(to.row + range.end.row - from.row, to.col + range.end.col - from.col);
@@ -294,6 +351,26 @@ impl CalcEngine {
                 }
             }
         }
+        self.hold_results(doc);
+    }
+
+    /// Keeps what the arrays that can't be worked out fill, and those that read them, with their
+    /// formulas.
+    fn hold_results(&self, doc: &mut Document) {
+        let filled = |(key, (rect, dynamic)): &(&CellKey, &(Rect, bool))| *dynamic && *rect != (key.1, key.1, key.2, key.2);
+        if !self.arrays.anchors.iter().any(|a| filled(&a)) {
+            return;
+        }
+        let names = crate::names(doc).to_vec();
+        let mut keys: Vec<CellKey> = self.parsed.iter().filter(|(_, e)| needs_more(e, &names)).map(|(k, _)| *k).collect();
+        keys.extend(self.readers(&keys));
+        for key in keys {
+            let Some((r0, r1, c0, c1)) = self.is_dynamic(&key).filter(|rect| *rect != (key.1, key.1, key.2, key.2)) else { continue };
+            let Some(sheet) = sheets(doc).get_mut(key.0) else { continue };
+            let values: Vec<Vec<&Value>> = (r0..=r1).map(|r| (c0..=c1).map(|c| sheet.value(CellRef::new(r, c))).collect()).collect();
+            let Ok(text) = serde_json::to_string(&values) else { continue };
+            hold(&mut sheet.cell_mut(CellRef::new(key.1, key.2)).origin, Some(text));
+        }
     }
 
     /// For a graph built again: cells marked as filled whose array is gone are emptied, and an
@@ -379,11 +456,18 @@ impl CalcEngine {
         }
         for &key in keys {
             let Some(old) = self.is_dynamic(&key) else { continue };
-            if ev.kept.binary_search(&key).is_ok() {
-                continue;
-            }
-            let grid: Option<Rc<Vec<Vec<V>>>> = ev.spilled.remove(&key);
             let single = (key.1, key.1, key.2, key.2);
+            let mut grid: Option<Rc<Vec<Vec<V>>>> = ev.spilled.remove(&key);
+            if ev.kept.binary_search(&key).is_ok() {
+                // What the file says it came to is still there, or is put back.
+                let cell = sheets_of(doc).get(key.0).and_then(|s| s.cell(CellRef::new(key.1, key.2)));
+                let Some(values) = cell.filter(|_| old == single).and_then(held) else { continue };
+                if let Some(first) = values.first().and_then(|r| r.first()) {
+                    ev.results.retain(|r| r.0 != key);
+                    ev.results.push((key, first.clone()));
+                }
+                grid = Some(Rc::new(values.iter().map(|r| r.iter().map(V::from_value).collect()).collect()));
+            }
             let wanted = grid.as_ref().map_or(single, |g| {
                 let (rows, cols) = (g.len() as u32, g.first().map_or(0, Vec::len) as u32);
                 (key.1, key.1.saturating_add(rows - 1), key.2, key.2.saturating_add(cols - 1))

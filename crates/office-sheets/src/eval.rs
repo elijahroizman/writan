@@ -515,9 +515,9 @@ pub(crate) fn has_room() -> bool {
 pub(crate) fn depth() -> usize {
     DEPTH.with(std::cell::Cell::get)
 }
-struct Depth;
+pub(crate) struct Depth;
 impl Depth {
-    fn enter() -> Result<Self, &'static str> {
+    pub(crate) fn enter() -> Result<Self, &'static str> {
         let depth = DEPTH.with(std::cell::Cell::get);
         if depth == 0 {
             STACK.with(|s| s.set(stack_at()));
@@ -702,14 +702,25 @@ pub(crate) fn single(e: &Expr, book: &mut Context<'_>) -> R {
                 Taken::Value(v) => Ok(scalar(v)),
             }
         }
-        _ => Ok(scalar(eval_inner(e, book)?)),
+        _ => match eval_inner(e, book)? {
+            // Part of a range, as INDEX and OFFSET give, is one cell of it too.
+            V::Range(rows) if rows.len() > 1 || rows.first().is_some_and(|r| r.len() > 1) => {
+                let refs = if is_reference(e, book, 0) { references(e, book)? } else { Vec::new() };
+                match refs.as_slice() {
+                    [r] if r.end.is_some() => intersect(r, book),
+                    _ => Ok(scalar(V::Range(rows))),
+                }
+            }
+            v => Ok(scalar(v)),
+        },
     }
 }
 
 /// Works out a cell's formula. One from before dynamic arrays that's only a range is one cell of
 /// it, as a range anywhere else in such a formula is.
 pub(crate) fn eval_cell(expr: &Expr, book: &mut dyn Book) -> V {
-    let branch = matches!(expr, Expr::Call(name, _) if takes_branch(name));
+    let branch =
+        matches!(expr, Expr::Call(name, _) if takes_branch(name) || matches!(name.as_str(), "INDEX" | "OFFSET" | "INDIRECT" | "XLOOKUP"));
     let range = (branch || matches!(expr, Expr::Ref(_) | Expr::Name(..) | Expr::Table(_))) && !book.array_formula();
     if range {
         return eval_with(expr, book, single);
@@ -2023,6 +2034,19 @@ fn let_names<'e>(args: &'e [Expr], book: &mut Context<'_>) -> Result<&'e Expr, &
     Ok(last)
 }
 
+/// Whether INDEX or XLOOKUP is asked for several places at once, which gives an array rather than a
+/// part of a range.
+pub(crate) fn picks_many(e: &Expr, book: &mut Context<'_>) -> bool {
+    let Expr::Call(name, args) = e else { return false };
+    let asked: &[usize] = match name.as_str() {
+        "INDEX" => &[1, 2, 3],
+        "XLOOKUP" => &[0, 4, 5],
+        _ => return false,
+    };
+    let many = |a: &Expr, book: &mut Context<'_>| may_be_array(a) && eval_inner(a, book).is_ok_and(|v| dims(&v) != (1, 1));
+    book.array && asked.iter().filter_map(|&i| args.get(i)).any(|a| many(a, book))
+}
+
 /// What `e` is to give it a name: cells if it's a reference, else its value.
 fn bound(e: &Expr, book: &mut Context<'_>) -> Bound {
     if matches!(e, Expr::Missing) {
@@ -2033,7 +2057,7 @@ fn bound(e: &Expr, book: &mut Context<'_>) -> Bound {
             return known.clone();
         }
     }
-    if is_reference(e, book, 0) {
+    if is_reference(e, book, 0) && !picks_many(e, book) {
         if let Ok(refs) = references(e, book) {
             return Bound::Cells(Rc::new(refs));
         }
@@ -2359,6 +2383,18 @@ fn array_call(name: &str, args: &[Expr], book: &mut Context<'_>) -> Option<R> {
             };
             Some(Ok(V::Range((0..high).map(|r| (0..wide).map(|c| at(r, c)).collect()).collect())))
         }
+        // From LARGE on, its last argument is which to take. Before that it's one more range.
+        "AGGREGATE" if args.len() == 4 && may_be_array(&args[3]) => {
+            if !num(&scalar(value(&args[0], book))).is_ok_and(|kind| kind >= 14.0) {
+                return lift_call(name, args, book);
+            }
+            let V::Range(which) = value(&args[3], book) else { return lift_call(name, args, book) };
+            let mut one = |k: &V| {
+                let args = [args[0].clone(), args[1].clone(), args[2].clone(), literal(k)];
+                call_function(name, &args, book).map_or_else(V::Err, scalar)
+            };
+            Some(Ok(shaped(which.iter().map(|row| row.iter().map(&mut one).collect()).collect())))
+        }
         _ => lift_call(name, args, book),
     }
 }
@@ -2450,6 +2486,36 @@ pub(crate) fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
     call_function(name, args, book)
 }
 
+/// What the functions below read their arguments with: one as a value, one as a number, one that
+/// has a value when it's left out, and a check of how many there are.
+macro_rules! arguments {
+    ($args:ident: $arg:ident, $n_arg:ident, $optional_num:ident, $need:ident) => {
+        #[allow(unused_variables)]
+        let $arg = |i: usize, book: &mut Context<'_>| -> R {
+            match $args.get(i) {
+                Some(a) if book.array => eval_inner(a, book).map(scalar),
+                Some(a) => single(a, book),
+                None => Ok(V::Empty),
+            }
+        };
+        #[allow(unused_variables)]
+        let $n_arg = |i: usize, book: &mut Context<'_>| -> Result<f64, &'static str> { num(&$arg(i, book)?) };
+        #[allow(unused_variables)]
+        let $optional_num = |i: usize, default: f64, book: &mut Context<'_>| -> Result<f64, &'static str> {
+            if $args.get(i).is_none_or(|a| matches!(a, Expr::Missing)) {
+                Ok(default)
+            } else {
+                $n_arg(i, book)
+            }
+        };
+        #[allow(unused_variables)]
+        let $need = |min: usize, max: usize| if $args.len() < min || $args.len() > max { Err("#VALUE!") } else { Ok(()) };
+    };
+}
+
+/// The functions most formulas use. They're apart from the rest (in `scripts/engine.mjs` too)
+/// because a browser optimizes a function as a whole once it's busy: with all of them in one, that
+/// took a while, and every edit was slower until then.
 #[inline(never)]
 fn call_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
     if book.array {
@@ -2457,25 +2523,8 @@ fn call_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             return v;
         }
     }
-    let arg = |i: usize, book: &mut Context<'_>| -> R {
-        match args.get(i) {
-            Some(a) if book.array => eval_inner(a, book).map(scalar),
-            Some(a) => single(a, book),
-            None => Ok(V::Empty),
-        }
-    };
-    let n_arg = |i: usize, book: &mut Context<'_>| -> Result<f64, &'static str> { num(&arg(i, book)?) };
-    let optional_num = |i: usize, default: f64, book: &mut Context<'_>| -> Result<f64, &'static str> {
-        if args.get(i).is_none_or(|a| matches!(a, Expr::Missing)) {
-            Ok(default)
-        } else {
-            n_arg(i, book)
-        }
-    };
-    let need = |min: usize, max: usize| if args.len() < min || args.len() > max { Err("#VALUE!") } else { Ok(()) };
-    let sys = book.date_system();
+    arguments!(args: arg, n_arg, optional_num, need);
     Ok(match name {
-        // ---- additional worksheet functions ----
         "SUMIFS" | "COUNTIFS" | "AVERAGEIFS" | "MAXIFS" | "MINIFS" => conditional_aggregate(name, args, book)?,
         "XLOOKUP" | "XMATCH" => {
             let (at, across) = find_in(name, args, book)?;
@@ -2507,65 +2556,6 @@ fn call_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                 }
             }
         }
-        "MEDIAN" => {
-            need(1, 255)?;
-            let ns = sorted_numbers(args, book)?;
-            let n = ns.len();
-            if n == 0 {
-                return Err("#NUM!");
-            }
-            V::Num(ns[n / 2] / 2.0 + ns[(n - 1) / 2] / 2.0)
-        }
-        "MODE" | "MODE.SNGL" => {
-            need(1, 255)?;
-            let ns = sorted_numbers(args, book)?;
-            let n = ns.len();
-            let mut best = (0, 0.0);
-            let mut start = 0;
-            while start < n {
-                let mut end = start + 1;
-                while end < n && ns[end] == ns[start] {
-                    end += 1;
-                }
-                if end - start > best.0 {
-                    best = (end - start, ns[start]);
-                }
-                start = end;
-            }
-            if best.0 < 2 {
-                return Err("#N/A");
-            }
-            V::Num(best.1)
-        }
-        "STDEV" | "STDEV.S" | "STDEV.P" | "VAR" | "VAR.S" | "VAR.P" => {
-            need(1, 255)?;
-            let Tally { count, m2, .. } = tally_numbers(args, TallyKind::Spread, book)?;
-            let population = name.ends_with(".P");
-            if count < if population { 1 } else { 2 } {
-                return Err("#DIV/0!");
-            }
-            let variance = m2 / (count - u64::from(!population)) as f64;
-            if !variance.is_finite() {
-                return Err("#NUM!");
-            }
-            let variance = variance.max(0.0);
-            V::Num(if name.starts_with("STDEV") { variance.sqrt() } else { variance })
-        }
-        "AVERAGEA" => {
-            need(1, 255)?;
-            let mut ns = Vec::new();
-            for (v, in_range) in flatten(args, book)? {
-                match v {
-                    V::Empty => {}
-                    V::Text(_) if in_range => ns.push(0.0),
-                    _ => ns.push(num(&v)?),
-                }
-            }
-            if ns.is_empty() {
-                return Err("#DIV/0!");
-            }
-            V::Num(ns.iter().sum::<f64>() / ns.len() as f64)
-        }
         "LARGE" | "SMALL" | "RANK" | "RANK.EQ" => {
             need(2, if name.starts_with("RANK") { 3 } else { 2 })?;
             if name.starts_with("RANK") {
@@ -2593,338 +2583,6 @@ fn call_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                     return Err("#NUM!");
                 }
                 V::Num(ns[if name == "SMALL" { k as usize - 1 } else { ns.len() - k as usize }])
-            }
-        }
-        "CEILING" | "FLOOR" | "CEILING.MATH" | "FLOOR.MATH" | "MROUND" => {
-            let math = name.ends_with(".MATH");
-            need(if math { 1 } else { 2 }, if math { 3 } else { 2 })?;
-            let n = n_arg(0, book)?;
-            let significance = optional_num(1, 1.0, book)?;
-            let mode = optional_num(2, 0.0, book)?;
-            if significance == 0.0 && name == "FLOOR" {
-                return Err("#DIV/0!");
-            }
-            if significance == 0.0 || n == 0.0 {
-                return Ok(V::Num(0.0));
-            }
-            if (name == "MROUND" && n.signum() != significance.signum()) || (!math && n > 0.0 && significance < 0.0) {
-                return Err("#NUM!");
-            }
-            let s = significance.abs();
-            // The quotient to 15 digits, as Excel works it out: 0.15 / 0.1 is 1.5, not a hair under.
-            let q = to_15_digits(n / s);
-            let rounded = match name {
-                "MROUND" => round_to(q, 0, Rounding::Half),
-                "CEILING.MATH" if n < 0.0 && mode != 0.0 => q.floor(),
-                "FLOOR.MATH" if n < 0.0 && mode != 0.0 => q.ceil(),
-                "CEILING" if significance < 0.0 => q.floor(),
-                "FLOOR" if significance < 0.0 => q.ceil(),
-                "CEILING" | "CEILING.MATH" => q.ceil(),
-                _ => q.floor(),
-            };
-            // And the multiple too: 7 times 0.1 is 0.7.
-            finite(to_15_digits(rounded * s))?
-        }
-        "TRUNC" => {
-            need(1, 2)?;
-            let n = n_arg(0, book)?;
-            let digits = optional_num(1, 0.0, book)?.trunc().clamp(-400.0, 400.0);
-            V::Num(round_to(n, digits as i32, Rounding::Down))
-        }
-        "LOG" => {
-            need(1, 2)?;
-            let n = n_arg(0, book)?;
-            let base = optional_num(1, 10.0, book)?;
-            if n <= 0.0 || base <= 0.0 {
-                return Err("#NUM!");
-            }
-            if base == 1.0 {
-                return Err("#DIV/0!");
-            }
-            finite(n.log(base))?
-        }
-        "EVEN" | "ODD" => {
-            need(1, 1)?;
-            let n = n_arg(0, book)?;
-            let offset = if name == "ODD" { 1.0 } else { 0.0 };
-            V::Num(if n == 0.0 { offset } else { n.signum() * (((n.abs() - offset) / 2.0).ceil() * 2.0 + offset) })
-        }
-        "RAND" | "RANDBETWEEN" => {
-            need(if name == "RAND" { 0 } else { 2 }, if name == "RAND" { 0 } else { 2 })?;
-            if name == "RAND" {
-                V::Num(random(book.now()))
-            } else {
-                let bottom = n_arg(0, book)?.ceil();
-                let top = n_arg(1, book)?.floor();
-                if bottom > top {
-                    return Err("#NUM!");
-                }
-                finite(bottom + (random(book.now()) * (top - bottom + 1.0)).floor())?
-            }
-        }
-        "SUMSQ" => {
-            need(1, 255)?;
-            let mut total = 0.0;
-            visit_numbers(args, book, |n| {
-                total += n * n;
-                Ok(())
-            })?;
-            finite(total)?
-        }
-        "QUOTIENT" => {
-            need(2, 2)?;
-            let (n, d) = (n_arg(0, book)?, n_arg(1, book)?);
-            if d == 0.0 {
-                return Err("#DIV/0!");
-            }
-            finite((n / d).trunc())?
-        }
-        "GCD" | "LCM" => {
-            need(1, 255)?;
-            let ns = numbers(args, book)?;
-            let mut result = if name == "GCD" { 0_u64 } else { 1_u64 };
-            for n in ns {
-                if !(0.0..9_007_199_254_740_992.0).contains(&n) {
-                    return Err("#NUM!");
-                }
-                let n = n.trunc() as u64;
-                result = if name == "GCD" {
-                    gcd(result, n)
-                } else if result == 0 || n == 0 {
-                    0
-                } else {
-                    result.checked_div(gcd(result, n)).and_then(|x| x.checked_mul(n)).ok_or("#NUM!")?
-                };
-                if result >= 9_007_199_254_740_992 {
-                    return Err("#NUM!");
-                }
-            }
-            V::Num(result as f64)
-        }
-        "FACT" => {
-            need(1, 1)?;
-            let n = n_arg(0, book)?;
-            if !(0.0..171.0).contains(&n) {
-                return Err("#NUM!");
-            }
-            V::Num((1..=n as u32).fold(1.0, |a, b| a * b as f64))
-        }
-        "DEGREES" | "RADIANS" | "SIN" | "COS" | "TAN" | "ASIN" | "ACOS" | "ATAN" | "ATAN2" => {
-            need(if name == "ATAN2" { 2 } else { 1 }, if name == "ATAN2" { 2 } else { 1 })?;
-            let n = n_arg(0, book)?;
-            finite(match name {
-                "DEGREES" => n.to_degrees(),
-                "RADIANS" => n.to_radians(),
-                "SIN" => n.sin(),
-                "COS" => n.cos(),
-                "TAN" => n.tan(),
-                "ASIN" => n.asin(),
-                "ACOS" => n.acos(),
-                "ATAN" => n.atan(),
-                _ => {
-                    let y = n_arg(1, book)?;
-                    if n == 0.0 && y == 0.0 {
-                        return Err("#DIV/0!");
-                    }
-                    y.atan2(n)
-                }
-            })?
-        }
-        "EDATE" | "EOMONTH" => {
-            need(2, 2)?;
-            let start = date_arg(&arg(0, book)?, sys)?;
-            let dt = dates::from_serial(start, sys).ok_or("#NUM!")?;
-            let months = n_arg(1, book)?.trunc();
-            if months.abs() > 120_000.0 {
-                return Err("#NUM!");
-            }
-            let index = dt.year as i64 * 12 + dt.month as i64 - 1 + months as i64;
-            let (y, m) = (index.div_euclid(12), index.rem_euclid(12) as u32 + 1);
-            if !(1900..=9999).contains(&y) {
-                return Err("#NUM!");
-            }
-            let last = if y == 1900 && m == 2 && sys == DateSystem::From1900 { 29 } else { month_days(y as i32, m) };
-            let day = if name == "EOMONTH" { last } else { dt.day.min(last) };
-            let out = dates::to_serial(dates::DateTime::date(y as i32, m, day), sys);
-            checked_date(out, sys)?;
-            V::Num(out)
-        }
-        "DAYS" | "DATEDIF" => {
-            need(if name == "DAYS" { 2 } else { 3 }, if name == "DAYS" { 2 } else { 3 })?;
-            let a = date_arg(&arg(0, book)?, sys)?;
-            let b = date_arg(&arg(1, book)?, sys)?;
-            if name == "DAYS" {
-                V::Num(a - b)
-            } else {
-                let (a, b) = (a.floor(), b.floor());
-                if a > b {
-                    return Err("#NUM!");
-                }
-                let start = dates::from_serial(a, sys).ok_or("#NUM!")?;
-                let end = dates::from_serial(b, sys).ok_or("#NUM!")?;
-                let months = (end.year - start.year) * 12 + end.month as i32 - start.month as i32 - i32::from(end.day < start.day);
-                V::Num(match text(&arg(2, book)?)?.to_ascii_uppercase().as_str() {
-                    "Y" => (months / 12) as f64,
-                    "M" => months as f64,
-                    "D" => b - a,
-                    "YM" => months.rem_euclid(12) as f64,
-                    "MD" => {
-                        if end.day >= start.day {
-                            (end.day - start.day) as f64
-                        } else {
-                            let prev = dates::from_serial(dates::to_serial(dates::DateTime::date(end.year, end.month, 1), sys) - 1.0, sys)
-                                .ok_or("#NUM!")?;
-                            (prev.day as i32 - start.day as i32 + end.day as i32) as f64
-                        }
-                    }
-                    "YD" => {
-                        let year = start.year + i32::from((end.month, end.day) < (start.month, start.day));
-                        dates::to_serial(dates::DateTime::date(year, end.month, 1), sys) + end.day as f64 - 1.0 - a
-                    }
-                    _ => return Err("#NUM!"),
-                })
-            }
-        }
-        "NETWORKDAYS" | "WORKDAY" => {
-            need(2, 3)?;
-            let start = date_arg(&arg(0, book)?, sys)?.floor();
-            let mut holidays = HashSet::new();
-            if args.len() > 2 {
-                for (v, _) in flatten(&args[2..3], book)? {
-                    if !matches!(v, V::Empty) {
-                        holidays.insert(date_arg(&v, sys)?.floor() as i64);
-                    }
-                }
-            }
-            let business = |day: f64| -> Result<bool, &'static str> {
-                checked_date(day, sys)?;
-                let dt = dates::from_serial(day, sys).ok_or("#NUM!")?;
-                Ok(dt.weekday() <= 5 && !holidays.contains(&(day as i64)))
-            };
-            if name == "NETWORKDAYS" {
-                let end = date_arg(&arg(1, book)?, sys)?.floor();
-                let (lo, hi) = (start.min(end) as i64, start.max(end) as i64);
-                let mut count = 0;
-                for day in lo..=hi {
-                    if business(day as f64)? {
-                        count += 1;
-                    }
-                }
-                V::Num(count as f64 * if end < start { -1.0 } else { 1.0 })
-            } else {
-                let days = n_arg(1, book)?.trunc();
-                if days.abs() > 3_000_000.0 {
-                    return Err("#NUM!");
-                }
-                let mut remaining = days.abs() as u32;
-                let mut day = start;
-                while remaining > 0 {
-                    day += days.signum();
-                    if business(day)? {
-                        remaining -= 1;
-                    }
-                }
-                V::Num(day)
-            }
-        }
-        "WEEKNUM" => {
-            need(1, 2)?;
-            let serial = date_arg(&arg(0, book)?, sys)?.floor();
-            let dt = dates::from_serial(serial, sys).ok_or("#NUM!")?;
-            let kind = optional_num(1, 1.0, book)?;
-            let first_weekday = match kind {
-                1.0 | 17.0 => 7,
-                2.0 | 11.0 | 21.0 => 1,
-                12.0 => 2,
-                13.0 => 3,
-                14.0 => 4,
-                15.0 => 5,
-                16.0 => 6,
-                _ => return Err("#NUM!"),
-            };
-            if kind == 21.0 {
-                // The ISO week belongs to the year of its Thursday.
-                let thursday = serial + 4.0 - dt.weekday() as f64;
-                let year = dates::from_serial(thursday, sys).ok_or("#NUM!")?.year;
-                let jan4 = dates::to_serial(dates::DateTime::date(year, 1, 4), sys);
-                let weekday = dates::DateTime::date(year, 1, 4).weekday();
-                V::Num(((serial - (jan4 - weekday as f64 + 1.0)) / 7.0).floor() + 1.0)
-            } else {
-                let jan1 = dates::to_serial(dates::DateTime::date(dt.year, 1, 1), sys);
-                let offset = (dates::DateTime::date(dt.year, 1, 1).weekday() as i32 - first_weekday).rem_euclid(7);
-                V::Num(((serial - jan1 + offset as f64) / 7.0).floor() + 1.0)
-            }
-        }
-        "DATEVALUE" | "TIMEVALUE" => {
-            need(1, 1)?;
-            let s = text(&arg(0, book)?)?;
-            V::Num(if name == "DATEVALUE" { parse_date_text(&s, sys).ok_or("#VALUE!")? } else { parse_time_text(&s).ok_or("#VALUE!")? })
-        }
-        "CLEAN" => {
-            need(1, 1)?;
-            V::Text(text(&arg(0, book)?)?.chars().filter(|&c| c as u32 >= 32).collect::<String>().into())
-        }
-        "NUMBERVALUE" => {
-            need(1, 3)?;
-            let s = text(&arg(0, book)?)?;
-            let decimal = if args.len() > 1 { text(&arg(1, book)?)? } else { ".".into() };
-            let group = if args.len() > 2 { text(&arg(2, book)?)? } else { ",".into() };
-            V::Num(number_value(&s, &decimal, &group)?)
-        }
-        "FIXED" | "DOLLAR" => {
-            need(1, if name == "FIXED" { 3 } else { 2 })?;
-            let n = n_arg(0, book)?;
-            let digits = optional_num(1, 2.0, book)?.trunc();
-            if !(-308.0..=127.0).contains(&digits) {
-                return Err("#VALUE!");
-            }
-            let commas = name == "DOLLAR" || args.len() < 3 || !truthy(&arg(2, book)?)?;
-            let rounded = round_to(n, digits as i32, Rounding::Half);
-            if !rounded.is_finite() {
-                return Err("#NUM!");
-            }
-            let magnitude = if name == "DOLLAR" { rounded.abs() } else { rounded };
-            let mut out = format!("{:.*}", digits.max(0.0) as usize, magnitude);
-            if commas {
-                out = group_number(&out);
-            }
-            if name == "DOLLAR" {
-                out = if rounded < 0.0 { format!("(${out})") } else { format!("${out}") };
-            }
-            V::Text(out.into())
-        }
-        "TEXTBEFORE" | "TEXTAFTER" => {
-            need(2, 6)?;
-            let s = text(&arg(0, book)?)?;
-            // Any of several will do.
-            let delimiters: Vec<String> = flatten(&args[1..2], book)?.iter().map(|(v, _)| text(v)).collect::<Result<_, _>>()?;
-            let instance = optional_num(2, 1.0, book)?.trunc();
-            let mode = optional_num(3, 0.0, book)?;
-            let match_end = optional_num(4, 0.0, book)?;
-            if instance == 0.0 || ![0.0, 1.0].contains(&mode) || ![0.0, 1.0].contains(&match_end) {
-                return Err("#VALUE!");
-            }
-            if s.is_empty() {
-                return Ok(V::Text(Arc::from("")));
-            }
-            if instance.abs() > s.chars().count() as f64 {
-                return Err("#VALUE!");
-            }
-            if delimiters.iter().any(String::is_empty) {
-                return Ok(V::Text(if (name == "TEXTAFTER") == (instance > 0.0) { s.into() } else { Arc::from("") }));
-            }
-            let hits = delimiter_hits(&s, &delimiters, mode != 0.0, instance < 0.0);
-            let hit = hits.get(instance.abs() as usize - 1).copied().or_else(|| {
-                if match_end != 0.0 && instance.abs() as usize == hits.len() + 1 {
-                    Some(if instance > 0.0 { (s.len(), s.len()) } else { (0, 0) })
-                } else {
-                    None
-                }
-            });
-            match hit {
-                Some((a, b)) => V::Text(if name == "TEXTBEFORE" { s[..a].into() } else { s[b..].into() }),
-                None if args.get(5).is_some_and(|a| !matches!(a, Expr::Missing)) => arg(5, book)?,
-                None => return Err("#N/A"),
             }
         }
         // ---- maths ----
@@ -3248,6 +2906,402 @@ fn call_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
         "ISERROR" => V::Bool(matches!(arg(0, book), Ok(V::Err(_)) | Err(_))),
         "ISNA" => V::Bool(matches!(arg(0, book), Ok(V::Err("#N/A")) | Err("#N/A"))),
         "NA" => return Err("#N/A"),
+        // ---- lookup ----
+        "VLOOKUP" | "HLOOKUP" => {
+            need(3, 4)?;
+            let key = arg(0, book)?;
+            let horizontal = name == "HLOOKUP";
+            // A blank to look for matches nothing, not the first blank cell.
+            if matches!(key, V::Empty) && args.get(3).is_some_and(|a| !matches!(a, Expr::Missing)) && !truthy(&arg(3, book)?)? {
+                return Err("#N/A");
+            }
+            if let Some(r) = single_ref(&args[1], book).as_deref() {
+                if r.end.is_some() {
+                    let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;
+                    let index = n_arg(2, book)? as usize;
+                    let approximate = args.len() < 4 || truthy(&arg(3, book)?)?;
+                    let width = if horizontal { (r1 - r0 + 1) as usize } else { (c1 - c0 + 1) as usize };
+                    if index < 1 || index > width {
+                        return Err(if index < 1 { "#VALUE!" } else { "#REF!" });
+                    }
+                    if !approximate {
+                        if let Some(res) = book.exact_lookup(sheet, r0, r1, c0, c1, horizontal, &key, true, false) {
+                            let offset = res?.ok_or("#N/A")? as u32;
+                            return Ok(if horizontal {
+                                book.cell(sheet, r0 + index as u32 - 1, c0 + offset)
+                            } else {
+                                book.cell(sheet, r0 + offset, c0 + index as u32 - 1)
+                            });
+                        }
+                    }
+                    let pos = lookup_along((sheet, r0, r1, c0, c1), horizontal, &key, i32::from(approximate), book)? as u32;
+                    return Ok(if horizontal {
+                        book.cell(sheet, r0 + index as u32 - 1, c0 + pos)
+                    } else {
+                        book.cell(sheet, r0 + pos, c0 + index as u32 - 1)
+                    });
+                }
+            }
+            let mut table = grid(&args[1], book)?;
+            if horizontal {
+                table = transpose(table);
+            }
+            let index = n_arg(2, book)? as usize;
+            let approximate = args.len() < 4 || truthy(&arg(3, book)?)?;
+            if index < 1 || table.first().is_none_or(|r| index > r.len()) {
+                return Err(if index < 1 { "#VALUE!" } else { "#REF!" });
+            }
+            let column: Vec<V> = table.iter().map(|r| r[0].clone()).collect();
+            let row = lookup(&key, &column, if approximate { 1 } else { 0 })?;
+            table[row][index - 1].clone()
+        }
+        "MATCH" => {
+            let key = arg(0, book)?;
+            let kind = if args.len() > 2 { n_arg(2, book)? as i32 } else { 1 };
+            // A blank to look for matches nothing, not the first blank cell, as in Excel (the PBO
+            // budget model's DataQ!KE98, MATCH(KE$2,$1:$1,0) of a blank KE2, is #N/A).
+            if kind == 0 && matches!(key, V::Empty) {
+                return Err("#N/A");
+            }
+            let r_expr = args.get(1).ok_or("#N/A")?;
+            if let Some(r) = single_ref(r_expr, book).as_deref() {
+                if r.end.is_some() {
+                    let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;
+                    let horizontal = r0 == r1 && c1 > c0;
+                    if kind == 0 {
+                        if let Some(res) = book.exact_lookup(sheet, r0, r1, c0, c1, horizontal, &key, true, false) {
+                            let offset = res?.ok_or("#N/A")?;
+                            return Ok(V::Num((offset + 1) as f64));
+                        }
+                    }
+                    return Ok(V::Num((lookup_along((sheet, r0, r1, c0, c1), horizontal, &key, kind, book)? + 1) as f64));
+                }
+            }
+            let g = grid(r_expr, book)?;
+            let list: Vec<V> = if g.len() == 1 {
+                g.into_iter().next().unwrap()
+            } else {
+                g.into_iter().map(|r| r.into_iter().next().unwrap_or(V::Empty)).collect()
+            };
+            V::Num((lookup(&key, &list, kind)? + 1) as f64)
+        }
+        "INDEX" => {
+            let first = args.first().ok_or("#VALUE!")?;
+            if is_reference(first, book, 0) {
+                return one_or_range(call_reference(name, args, book)?, book);
+            }
+            if !(2..=4).contains(&args.len()) {
+                return Err("#VALUE!");
+            }
+            let g = grid(first, book)?;
+            let pick = |i: usize, book: &mut Context<'_>| -> Result<Option<f64>, &'static str> {
+                match args.get(i) {
+                    None | Some(Expr::Missing) => Ok(None),
+                    Some(_) => Ok(Some(n_arg(i, book)?)),
+                }
+            };
+            let (rows, cols) = (g.len() as u32, g.first().map_or(0, Vec::len) as u32);
+            let (ri, ci) = index_position(rows, cols, pick(1, book)?, pick(2, book)?, args.len())?;
+            let rows_taken: Vec<&Vec<V>> = if ri == 0 { g.iter().collect() } else { vec![&g[ri as usize - 1]] };
+            let picked: Vec<Vec<V>> =
+                rows_taken.into_iter().map(|row| if ci == 0 { row.clone() } else { vec![row[ci as usize - 1].clone()] }).collect();
+            match picked.as_slice() {
+                [row] if row.len() == 1 => row[0].clone(),
+                _ => V::Range(picked),
+            }
+        }
+        "ROWS" | "COLUMNS" => {
+            let first = args.first().ok_or("#VALUE!")?;
+            if is_reference(first, book, 0) {
+                if let [r] = references(first, book)?.as_slice() {
+                    let (_, r0, r1, c0, c1) = full_bounds(r);
+                    return Ok(V::Num(if name == "ROWS" { r1 - r0 + 1 } else { c1 - c0 + 1 } as f64));
+                }
+            }
+            let g = grid(first, book)?;
+            V::Num(if name == "ROWS" { g.len() } else { g.first().map_or(0, Vec::len) } as f64)
+        }
+        // ---- references ----
+        "OFFSET" | "INDIRECT" | "ANCHORARRAY" => return one_or_range(call_reference(name, args, book)?, book),
+        "TRIMRANGE" | "_TRO_ALL" | "_TRO_LEADING" | "_TRO_TRAILING" if args.first().is_some_and(|a| is_reference(a, book, 0)) => {
+            return one_or_range(call_reference(name, args, book)?, book)
+        }
+        "SINGLE" => {
+            need(1, 1)?;
+            if let Some(v) = inside(name, &args[0], book) {
+                return v.map(scalar);
+            }
+            if is_reference(&args[0], book, 0) {
+                return match references(&args[0], book)?.as_slice() {
+                    [r] => intersect(r, book),
+                    _ => Err("#VALUE!"),
+                };
+            }
+            scalar(eval_inner(&args[0], book)?)
+        }
+        // ---- names and functions ----
+        "LET" => {
+            let outer = book.scope.clone();
+            let value = let_names(args, book).and_then(|last| eval_inner(last, book));
+            book.scope = outer;
+            value?
+        }
+        "LAMBDA" => make_lambda(args, book)?,
+        "ISOMITTED" => {
+            need(1, 1)?;
+            let Expr::Name(None, n) = &args[0] else { return Ok(V::Bool(false)) };
+            V::Bool(matches!(local(&book.scope, n), Some(Bound::Omitted)))
+        }
+        crate::formula::APPLY => {
+            let function = eval_inner(&args[0], book)?;
+            let args = args[1..].iter().map(|a| bound(a, book)).collect();
+            apply_lambda(&function, args, book)?
+        }
+        "ROW" | "COLUMN" => {
+            need(0, 1)?;
+            let rows = name == "ROW";
+            let Some(first) = args.first().filter(|a| !matches!(a, Expr::Missing)) else {
+                let (row, col) = book.here().ok_or("#VALUE!")?;
+                return Ok(V::Num(f64::from(if rows { row } else { col }) + 1.0));
+            };
+            if let Some(v) = inside(name, first, book) {
+                return v;
+            }
+            if !is_reference(first, book, 0) {
+                return Err("#VALUE!");
+            }
+            let [r] = references(first, book)?.try_into().map_err(|_| "#VALUE!")?;
+            let (_, r0, r1, c0, c1) = full_bounds(&r);
+            let (from, to) = if rows { (r0, r1) } else { (c0, c1) };
+            // An array formula gets every row (or column) number of a range.
+            if book.array && to > from && to - from < 1_000_000 {
+                let numbers = (from..=to).map(|n| V::Num(f64::from(n) + 1.0));
+                return Ok(V::Range(if rows { numbers.map(|v| vec![v]).collect() } else { vec![numbers.collect()] }));
+            }
+            V::Num(f64::from(from) + 1.0)
+        }
+        "TRANSPOSE" => {
+            need(1, 1)?;
+            V::Range(transpose(grid(&args[0], book)?))
+        }
+        "PERCENTILE" | "PERCENTILE.INC" | "PERCENTILE.EXC" | "QUARTILE" | "QUARTILE.INC" | "QUARTILE.EXC" => {
+            need(2, 2)?;
+            let values = numbers(&args[..1], book)?;
+            let k = n_arg(1, book)?;
+            V::Num(match name {
+                "PERCENTILE" | "PERCENTILE.INC" => crate::stats::percentile_inc(&values, k)?,
+                "PERCENTILE.EXC" => crate::stats::percentile_exc(&values, k)?,
+                "QUARTILE" | "QUARTILE.INC" => crate::stats::quartile_inc(&values, k)?,
+                _ => crate::stats::quartile_exc(&values, k)?,
+            })
+        }
+        _ => return text_function(name, args, book),
+    })
+}
+
+/// Those that work with text and dates.
+#[inline(never)]
+fn text_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
+    arguments!(args: arg, n_arg, optional_num, need);
+    let sys = book.date_system();
+    Ok(match name {
+        "EDATE" | "EOMONTH" => {
+            need(2, 2)?;
+            let start = date_arg(&arg(0, book)?, sys)?;
+            let dt = dates::from_serial(start, sys).ok_or("#NUM!")?;
+            let months = n_arg(1, book)?.trunc();
+            if months.abs() > 120_000.0 {
+                return Err("#NUM!");
+            }
+            let index = dt.year as i64 * 12 + dt.month as i64 - 1 + months as i64;
+            let (y, m) = (index.div_euclid(12), index.rem_euclid(12) as u32 + 1);
+            if !(1900..=9999).contains(&y) {
+                return Err("#NUM!");
+            }
+            let last = if y == 1900 && m == 2 && sys == DateSystem::From1900 { 29 } else { month_days(y as i32, m) };
+            let day = if name == "EOMONTH" { last } else { dt.day.min(last) };
+            let out = dates::to_serial(dates::DateTime::date(y as i32, m, day), sys);
+            checked_date(out, sys)?;
+            V::Num(out)
+        }
+        "DAYS" | "DATEDIF" => {
+            need(if name == "DAYS" { 2 } else { 3 }, if name == "DAYS" { 2 } else { 3 })?;
+            let a = date_arg(&arg(0, book)?, sys)?;
+            let b = date_arg(&arg(1, book)?, sys)?;
+            if name == "DAYS" {
+                V::Num(a - b)
+            } else {
+                let (a, b) = (a.floor(), b.floor());
+                if a > b {
+                    return Err("#NUM!");
+                }
+                let start = dates::from_serial(a, sys).ok_or("#NUM!")?;
+                let end = dates::from_serial(b, sys).ok_or("#NUM!")?;
+                let months = (end.year - start.year) * 12 + end.month as i32 - start.month as i32 - i32::from(end.day < start.day);
+                V::Num(match text(&arg(2, book)?)?.to_ascii_uppercase().as_str() {
+                    "Y" => (months / 12) as f64,
+                    "M" => months as f64,
+                    "D" => b - a,
+                    "YM" => months.rem_euclid(12) as f64,
+                    "MD" => {
+                        if end.day >= start.day {
+                            (end.day - start.day) as f64
+                        } else {
+                            let prev = dates::from_serial(dates::to_serial(dates::DateTime::date(end.year, end.month, 1), sys) - 1.0, sys)
+                                .ok_or("#NUM!")?;
+                            (prev.day as i32 - start.day as i32 + end.day as i32) as f64
+                        }
+                    }
+                    "YD" => {
+                        let year = start.year + i32::from((end.month, end.day) < (start.month, start.day));
+                        dates::to_serial(dates::DateTime::date(year, end.month, 1), sys) + end.day as f64 - 1.0 - a
+                    }
+                    _ => return Err("#NUM!"),
+                })
+            }
+        }
+        "NETWORKDAYS" | "WORKDAY" => {
+            need(2, 3)?;
+            let start = date_arg(&arg(0, book)?, sys)?.floor();
+            let mut holidays = HashSet::new();
+            if args.len() > 2 {
+                for (v, _) in flatten(&args[2..3], book)? {
+                    if !matches!(v, V::Empty) {
+                        holidays.insert(date_arg(&v, sys)?.floor() as i64);
+                    }
+                }
+            }
+            let business = |day: f64| -> Result<bool, &'static str> {
+                checked_date(day, sys)?;
+                let dt = dates::from_serial(day, sys).ok_or("#NUM!")?;
+                Ok(dt.weekday() <= 5 && !holidays.contains(&(day as i64)))
+            };
+            if name == "NETWORKDAYS" {
+                let end = date_arg(&arg(1, book)?, sys)?.floor();
+                let (lo, hi) = (start.min(end) as i64, start.max(end) as i64);
+                let mut count = 0;
+                for day in lo..=hi {
+                    if business(day as f64)? {
+                        count += 1;
+                    }
+                }
+                V::Num(count as f64 * if end < start { -1.0 } else { 1.0 })
+            } else {
+                let days = n_arg(1, book)?.trunc();
+                if days.abs() > 3_000_000.0 {
+                    return Err("#NUM!");
+                }
+                let mut remaining = days.abs() as u32;
+                let mut day = start;
+                while remaining > 0 {
+                    day += days.signum();
+                    if business(day)? {
+                        remaining -= 1;
+                    }
+                }
+                V::Num(day)
+            }
+        }
+        "WEEKNUM" => {
+            need(1, 2)?;
+            let serial = date_arg(&arg(0, book)?, sys)?.floor();
+            let dt = dates::from_serial(serial, sys).ok_or("#NUM!")?;
+            let kind = optional_num(1, 1.0, book)?;
+            let first_weekday = match kind {
+                1.0 | 17.0 => 7,
+                2.0 | 11.0 | 21.0 => 1,
+                12.0 => 2,
+                13.0 => 3,
+                14.0 => 4,
+                15.0 => 5,
+                16.0 => 6,
+                _ => return Err("#NUM!"),
+            };
+            if kind == 21.0 {
+                // The ISO week belongs to the year of its Thursday.
+                let thursday = serial + 4.0 - dt.weekday() as f64;
+                let year = dates::from_serial(thursday, sys).ok_or("#NUM!")?.year;
+                let jan4 = dates::to_serial(dates::DateTime::date(year, 1, 4), sys);
+                let weekday = dates::DateTime::date(year, 1, 4).weekday();
+                V::Num(((serial - (jan4 - weekday as f64 + 1.0)) / 7.0).floor() + 1.0)
+            } else {
+                let jan1 = dates::to_serial(dates::DateTime::date(dt.year, 1, 1), sys);
+                let offset = (dates::DateTime::date(dt.year, 1, 1).weekday() as i32 - first_weekday).rem_euclid(7);
+                V::Num(((serial - jan1 + offset as f64) / 7.0).floor() + 1.0)
+            }
+        }
+        "DATEVALUE" | "TIMEVALUE" => {
+            need(1, 1)?;
+            let s = text(&arg(0, book)?)?;
+            V::Num(if name == "DATEVALUE" { parse_date_text(&s, sys).ok_or("#VALUE!")? } else { parse_time_text(&s).ok_or("#VALUE!")? })
+        }
+        "CLEAN" => {
+            need(1, 1)?;
+            V::Text(text(&arg(0, book)?)?.chars().filter(|&c| c as u32 >= 32).collect::<String>().into())
+        }
+        "NUMBERVALUE" => {
+            need(1, 3)?;
+            let s = text(&arg(0, book)?)?;
+            let decimal = if args.len() > 1 { text(&arg(1, book)?)? } else { ".".into() };
+            let group = if args.len() > 2 { text(&arg(2, book)?)? } else { ",".into() };
+            V::Num(number_value(&s, &decimal, &group)?)
+        }
+        "FIXED" | "DOLLAR" => {
+            need(1, if name == "FIXED" { 3 } else { 2 })?;
+            let n = n_arg(0, book)?;
+            let digits = optional_num(1, 2.0, book)?.trunc();
+            if !(-308.0..=127.0).contains(&digits) {
+                return Err("#VALUE!");
+            }
+            let commas = name == "DOLLAR" || args.len() < 3 || !truthy(&arg(2, book)?)?;
+            let rounded = round_to(n, digits as i32, Rounding::Half);
+            if !rounded.is_finite() {
+                return Err("#NUM!");
+            }
+            let magnitude = if name == "DOLLAR" { rounded.abs() } else { rounded };
+            let mut out = format!("{:.*}", digits.max(0.0) as usize, magnitude);
+            if commas {
+                out = group_number(&out);
+            }
+            if name == "DOLLAR" {
+                out = if rounded < 0.0 { format!("(${out})") } else { format!("${out}") };
+            }
+            V::Text(out.into())
+        }
+        "TEXTBEFORE" | "TEXTAFTER" => {
+            need(2, 6)?;
+            let s = text(&arg(0, book)?)?;
+            // Any of several will do.
+            let delimiters: Vec<String> = flatten(&args[1..2], book)?.iter().map(|(v, _)| text(v)).collect::<Result<_, _>>()?;
+            let instance = optional_num(2, 1.0, book)?.trunc();
+            let mode = optional_num(3, 0.0, book)?;
+            let match_end = optional_num(4, 0.0, book)?;
+            if instance == 0.0 || ![0.0, 1.0].contains(&mode) || ![0.0, 1.0].contains(&match_end) {
+                return Err("#VALUE!");
+            }
+            if s.is_empty() {
+                return Ok(V::Text(Arc::from("")));
+            }
+            if instance.abs() > s.chars().count() as f64 {
+                return Err("#VALUE!");
+            }
+            if delimiters.iter().any(String::is_empty) {
+                return Ok(V::Text(if (name == "TEXTAFTER") == (instance > 0.0) { s.into() } else { Arc::from("") }));
+            }
+            let hits = delimiter_hits(&s, &delimiters, mode != 0.0, instance < 0.0);
+            let hit = hits.get(instance.abs() as usize - 1).copied().or_else(|| {
+                if match_end != 0.0 && instance.abs() as usize == hits.len() + 1 {
+                    Some(if instance > 0.0 { (s.len(), s.len()) } else { (0, 0) })
+                } else {
+                    None
+                }
+            });
+            match hit {
+                Some((a, b)) => V::Text(if name == "TEXTBEFORE" { s[..a].into() } else { s[b..].into() }),
+                None if args.get(5).is_some_and(|a| !matches!(a, Expr::Missing)) => arg(5, book)?,
+                None => return Err("#N/A"),
+            }
+        }
         // ---- text ----
         "CONCATENATE" | "CONCAT" => {
             let mut s = String::new();
@@ -3364,121 +3418,6 @@ fn call_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
         ),
         "CODE" => V::Num(text(&arg(0, book)?)?.chars().next().ok_or("#VALUE!")? as u32 as f64),
         "EXACT" => V::Bool(text(&arg(0, book)?)? == text(&arg(1, book)?)?),
-        // ---- lookup ----
-        "VLOOKUP" | "HLOOKUP" => {
-            need(3, 4)?;
-            let key = arg(0, book)?;
-            let horizontal = name == "HLOOKUP";
-            // A blank to look for matches nothing, not the first blank cell.
-            if matches!(key, V::Empty) && args.get(3).is_some_and(|a| !matches!(a, Expr::Missing)) && !truthy(&arg(3, book)?)? {
-                return Err("#N/A");
-            }
-            if let Some(r) = single_ref(&args[1], book).as_deref() {
-                if r.end.is_some() {
-                    let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;
-                    let index = n_arg(2, book)? as usize;
-                    let approximate = args.len() < 4 || truthy(&arg(3, book)?)?;
-                    let width = if horizontal { (r1 - r0 + 1) as usize } else { (c1 - c0 + 1) as usize };
-                    if index < 1 || index > width {
-                        return Err(if index < 1 { "#VALUE!" } else { "#REF!" });
-                    }
-                    if !approximate {
-                        if let Some(res) = book.exact_lookup(sheet, r0, r1, c0, c1, horizontal, &key, true, false) {
-                            let offset = res?.ok_or("#N/A")? as u32;
-                            return Ok(if horizontal {
-                                book.cell(sheet, r0 + index as u32 - 1, c0 + offset)
-                            } else {
-                                book.cell(sheet, r0 + offset, c0 + index as u32 - 1)
-                            });
-                        }
-                    }
-                    let pos = lookup_along((sheet, r0, r1, c0, c1), horizontal, &key, i32::from(approximate), book)? as u32;
-                    return Ok(if horizontal {
-                        book.cell(sheet, r0 + index as u32 - 1, c0 + pos)
-                    } else {
-                        book.cell(sheet, r0 + pos, c0 + index as u32 - 1)
-                    });
-                }
-            }
-            let mut table = grid(&args[1], book)?;
-            if horizontal {
-                table = transpose(table);
-            }
-            let index = n_arg(2, book)? as usize;
-            let approximate = args.len() < 4 || truthy(&arg(3, book)?)?;
-            if index < 1 || table.first().is_none_or(|r| index > r.len()) {
-                return Err(if index < 1 { "#VALUE!" } else { "#REF!" });
-            }
-            let column: Vec<V> = table.iter().map(|r| r[0].clone()).collect();
-            let row = lookup(&key, &column, if approximate { 1 } else { 0 })?;
-            table[row][index - 1].clone()
-        }
-        "MATCH" => {
-            let key = arg(0, book)?;
-            let kind = if args.len() > 2 { n_arg(2, book)? as i32 } else { 1 };
-            // A blank to look for matches nothing, not the first blank cell, as in Excel (the PBO
-            // budget model's DataQ!KE98, MATCH(KE$2,$1:$1,0) of a blank KE2, is #N/A).
-            if kind == 0 && matches!(key, V::Empty) {
-                return Err("#N/A");
-            }
-            let r_expr = args.get(1).ok_or("#N/A")?;
-            if let Some(r) = single_ref(r_expr, book).as_deref() {
-                if r.end.is_some() {
-                    let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;
-                    let horizontal = r0 == r1 && c1 > c0;
-                    if kind == 0 {
-                        if let Some(res) = book.exact_lookup(sheet, r0, r1, c0, c1, horizontal, &key, true, false) {
-                            let offset = res?.ok_or("#N/A")?;
-                            return Ok(V::Num((offset + 1) as f64));
-                        }
-                    }
-                    return Ok(V::Num((lookup_along((sheet, r0, r1, c0, c1), horizontal, &key, kind, book)? + 1) as f64));
-                }
-            }
-            let g = grid(r_expr, book)?;
-            let list: Vec<V> = if g.len() == 1 {
-                g.into_iter().next().unwrap()
-            } else {
-                g.into_iter().map(|r| r.into_iter().next().unwrap_or(V::Empty)).collect()
-            };
-            V::Num((lookup(&key, &list, kind)? + 1) as f64)
-        }
-        "INDEX" => {
-            let first = args.first().ok_or("#VALUE!")?;
-            if is_reference(first, book, 0) {
-                return one_or_range(call_reference(name, args, book)?, book);
-            }
-            if !(2..=4).contains(&args.len()) {
-                return Err("#VALUE!");
-            }
-            let g = grid(first, book)?;
-            let pick = |i: usize, book: &mut Context<'_>| -> Result<Option<f64>, &'static str> {
-                match args.get(i) {
-                    None | Some(Expr::Missing) => Ok(None),
-                    Some(_) => Ok(Some(n_arg(i, book)?)),
-                }
-            };
-            let (rows, cols) = (g.len() as u32, g.first().map_or(0, Vec::len) as u32);
-            let (ri, ci) = index_position(rows, cols, pick(1, book)?, pick(2, book)?, args.len())?;
-            let rows_taken: Vec<&Vec<V>> = if ri == 0 { g.iter().collect() } else { vec![&g[ri as usize - 1]] };
-            let picked: Vec<Vec<V>> =
-                rows_taken.into_iter().map(|row| if ci == 0 { row.clone() } else { vec![row[ci as usize - 1].clone()] }).collect();
-            match picked.as_slice() {
-                [row] if row.len() == 1 => row[0].clone(),
-                _ => V::Range(picked),
-            }
-        }
-        "ROWS" | "COLUMNS" => {
-            let first = args.first().ok_or("#VALUE!")?;
-            if is_reference(first, book, 0) {
-                if let [r] = references(first, book)?.as_slice() {
-                    let (_, r0, r1, c0, c1) = full_bounds(r);
-                    return Ok(V::Num(if name == "ROWS" { r1 - r0 + 1 } else { c1 - c0 + 1 } as f64));
-                }
-            }
-            let g = grid(first, book)?;
-            V::Num(if name == "ROWS" { g.len() } else { g.first().map_or(0, Vec::len) } as f64)
-        }
         // ---- dates ----
         "DATE" => finite(dates::date(n_arg(0, book)? as i64, n_arg(1, book)? as i64, n_arg(2, book)? as i64, sys))?,
         "YEAR" | "MONTH" | "DAY" | "HOUR" | "MINUTE" | "SECOND" => {
@@ -3506,68 +3445,217 @@ fn call_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             })
         }
         "TIME" => V::Num((n_arg(0, book)? * 3600.0 + n_arg(1, book)? * 60.0 + n_arg(2, book)?).rem_euclid(86_400.0) / 86_400.0),
-        // ---- references ----
-        "OFFSET" | "INDIRECT" | "ANCHORARRAY" => return one_or_range(call_reference(name, args, book)?, book),
-        "TRIMRANGE" | "_TRO_ALL" | "_TRO_LEADING" | "_TRO_TRAILING" if args.first().is_some_and(|a| is_reference(a, book, 0)) => {
-            return one_or_range(call_reference(name, args, book)?, book)
+        "YEARFRAC" => {
+            need(2, 3)?;
+            let start = date_arg(&arg(0, book)?, sys)?;
+            let end = date_arg(&arg(1, book)?, sys)?;
+            let basis = optional_num(2, 0.0, book)?.trunc();
+            V::Num(crate::stats::yearfrac(start, end, basis as i32)?)
         }
-        "SINGLE" => {
-            need(1, 1)?;
-            if let Some(v) = inside(name, &args[0], book) {
-                return v.map(scalar);
+        "NOW" => V::Num(book.now().ok_or("#N/A")?),
+        "TODAY" => V::Num(book.now().ok_or("#N/A")?.floor()),
+        _ => return other_function(name, args, book),
+    })
+}
+
+/// Every other function here, and those in [`crate::functions`].
+#[inline(never)]
+fn other_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
+    arguments!(args: arg, n_arg, optional_num, need);
+    Ok(match name {
+        "MEDIAN" => {
+            need(1, 255)?;
+            let ns = sorted_numbers(args, book)?;
+            let n = ns.len();
+            if n == 0 {
+                return Err("#NUM!");
             }
-            if is_reference(&args[0], book, 0) {
-                return match references(&args[0], book)?.as_slice() {
-                    [r] => intersect(r, book),
-                    _ => Err("#VALUE!"),
-                };
+            V::Num(ns[n / 2] / 2.0 + ns[(n - 1) / 2] / 2.0)
+        }
+        "MODE" | "MODE.SNGL" => {
+            need(1, 255)?;
+            let ns = sorted_numbers(args, book)?;
+            let n = ns.len();
+            let mut best = (0, 0.0);
+            let mut start = 0;
+            while start < n {
+                let mut end = start + 1;
+                while end < n && ns[end] == ns[start] {
+                    end += 1;
+                }
+                if end - start > best.0 {
+                    best = (end - start, ns[start]);
+                }
+                start = end;
             }
-            scalar(eval_inner(&args[0], book)?)
+            if best.0 < 2 {
+                return Err("#N/A");
+            }
+            V::Num(best.1)
         }
-        // ---- names and functions ----
-        "LET" => {
-            let outer = book.scope.clone();
-            let value = let_names(args, book).and_then(|last| eval_inner(last, book));
-            book.scope = outer;
-            value?
+        "STDEV" | "STDEV.S" | "STDEV.P" | "VAR" | "VAR.S" | "VAR.P" => {
+            need(1, 255)?;
+            let Tally { count, m2, .. } = tally_numbers(args, TallyKind::Spread, book)?;
+            let population = name.ends_with(".P");
+            if count < if population { 1 } else { 2 } {
+                return Err("#DIV/0!");
+            }
+            let variance = m2 / (count - u64::from(!population)) as f64;
+            if !variance.is_finite() {
+                return Err("#NUM!");
+            }
+            let variance = variance.max(0.0);
+            V::Num(if name.starts_with("STDEV") { variance.sqrt() } else { variance })
         }
-        "LAMBDA" => make_lambda(args, book)?,
-        "ISOMITTED" => {
-            need(1, 1)?;
-            let Expr::Name(None, n) = &args[0] else { return Ok(V::Bool(false)) };
-            V::Bool(matches!(local(&book.scope, n), Some(Bound::Omitted)))
+        "AVERAGEA" => {
+            need(1, 255)?;
+            let mut ns = Vec::new();
+            for (v, in_range) in flatten(args, book)? {
+                match v {
+                    V::Empty => {}
+                    V::Text(_) if in_range => ns.push(0.0),
+                    _ => ns.push(num(&v)?),
+                }
+            }
+            if ns.is_empty() {
+                return Err("#DIV/0!");
+            }
+            V::Num(ns.iter().sum::<f64>() / ns.len() as f64)
         }
-        crate::formula::APPLY => {
-            let function = eval_inner(&args[0], book)?;
-            let args = args[1..].iter().map(|a| bound(a, book)).collect();
-            apply_lambda(&function, args, book)?
-        }
-        "ROW" | "COLUMN" => {
-            need(0, 1)?;
-            let rows = name == "ROW";
-            let Some(first) = args.first().filter(|a| !matches!(a, Expr::Missing)) else {
-                let (row, col) = book.here().ok_or("#VALUE!")?;
-                return Ok(V::Num(f64::from(if rows { row } else { col }) + 1.0));
+        "CEILING" | "FLOOR" | "CEILING.MATH" | "FLOOR.MATH" | "MROUND" => {
+            let math = name.ends_with(".MATH");
+            need(if math { 1 } else { 2 }, if math { 3 } else { 2 })?;
+            let n = n_arg(0, book)?;
+            let significance = optional_num(1, 1.0, book)?;
+            let mode = optional_num(2, 0.0, book)?;
+            if significance == 0.0 && name == "FLOOR" {
+                return Err("#DIV/0!");
+            }
+            if significance == 0.0 || n == 0.0 {
+                return Ok(V::Num(0.0));
+            }
+            if (name == "MROUND" && n.signum() != significance.signum()) || (!math && n > 0.0 && significance < 0.0) {
+                return Err("#NUM!");
+            }
+            let s = significance.abs();
+            // The quotient to 15 digits, as Excel works it out: 0.15 / 0.1 is 1.5, not a hair under.
+            let q = to_15_digits(n / s);
+            let rounded = match name {
+                "MROUND" => round_to(q, 0, Rounding::Half),
+                "CEILING.MATH" if n < 0.0 && mode != 0.0 => q.floor(),
+                "FLOOR.MATH" if n < 0.0 && mode != 0.0 => q.ceil(),
+                "CEILING" if significance < 0.0 => q.floor(),
+                "FLOOR" if significance < 0.0 => q.ceil(),
+                "CEILING" | "CEILING.MATH" => q.ceil(),
+                _ => q.floor(),
             };
-            if let Some(v) = inside(name, first, book) {
-                return v;
-            }
-            if !is_reference(first, book, 0) {
-                return Err("#VALUE!");
-            }
-            let [r] = references(first, book)?.try_into().map_err(|_| "#VALUE!")?;
-            let (_, r0, r1, c0, c1) = full_bounds(&r);
-            let (from, to) = if rows { (r0, r1) } else { (c0, c1) };
-            // An array formula gets every row (or column) number of a range.
-            if book.array && to > from && to - from < 1_000_000 {
-                let numbers = (from..=to).map(|n| V::Num(f64::from(n) + 1.0));
-                return Ok(V::Range(if rows { numbers.map(|v| vec![v]).collect() } else { vec![numbers.collect()] }));
-            }
-            V::Num(f64::from(from) + 1.0)
+            // And the multiple too: 7 times 0.1 is 0.7.
+            finite(to_15_digits(rounded * s))?
         }
-        "TRANSPOSE" => {
+        "TRUNC" => {
+            need(1, 2)?;
+            let n = n_arg(0, book)?;
+            let digits = optional_num(1, 0.0, book)?.trunc().clamp(-400.0, 400.0);
+            V::Num(round_to(n, digits as i32, Rounding::Down))
+        }
+        "LOG" => {
+            need(1, 2)?;
+            let n = n_arg(0, book)?;
+            let base = optional_num(1, 10.0, book)?;
+            if n <= 0.0 || base <= 0.0 {
+                return Err("#NUM!");
+            }
+            if base == 1.0 {
+                return Err("#DIV/0!");
+            }
+            finite(n.log(base))?
+        }
+        "EVEN" | "ODD" => {
             need(1, 1)?;
-            V::Range(transpose(grid(&args[0], book)?))
+            let n = n_arg(0, book)?;
+            let offset = if name == "ODD" { 1.0 } else { 0.0 };
+            V::Num(if n == 0.0 { offset } else { n.signum() * (((n.abs() - offset) / 2.0).ceil() * 2.0 + offset) })
+        }
+        "RAND" | "RANDBETWEEN" => {
+            need(if name == "RAND" { 0 } else { 2 }, if name == "RAND" { 0 } else { 2 })?;
+            if name == "RAND" {
+                V::Num(random(book.now()))
+            } else {
+                let bottom = n_arg(0, book)?.ceil();
+                let top = n_arg(1, book)?.floor();
+                if bottom > top {
+                    return Err("#NUM!");
+                }
+                finite(bottom + (random(book.now()) * (top - bottom + 1.0)).floor())?
+            }
+        }
+        "SUMSQ" => {
+            need(1, 255)?;
+            let mut total = 0.0;
+            visit_numbers(args, book, |n| {
+                total += n * n;
+                Ok(())
+            })?;
+            finite(total)?
+        }
+        "QUOTIENT" => {
+            need(2, 2)?;
+            let (n, d) = (n_arg(0, book)?, n_arg(1, book)?);
+            if d == 0.0 {
+                return Err("#DIV/0!");
+            }
+            finite((n / d).trunc())?
+        }
+        "GCD" | "LCM" => {
+            need(1, 255)?;
+            let ns = numbers(args, book)?;
+            let mut result = if name == "GCD" { 0_u64 } else { 1_u64 };
+            for n in ns {
+                if !(0.0..9_007_199_254_740_992.0).contains(&n) {
+                    return Err("#NUM!");
+                }
+                let n = n.trunc() as u64;
+                result = if name == "GCD" {
+                    gcd(result, n)
+                } else if result == 0 || n == 0 {
+                    0
+                } else {
+                    result.checked_div(gcd(result, n)).and_then(|x| x.checked_mul(n)).ok_or("#NUM!")?
+                };
+                if result >= 9_007_199_254_740_992 {
+                    return Err("#NUM!");
+                }
+            }
+            V::Num(result as f64)
+        }
+        "FACT" => {
+            need(1, 1)?;
+            let n = n_arg(0, book)?;
+            if !(0.0..171.0).contains(&n) {
+                return Err("#NUM!");
+            }
+            V::Num((1..=n as u32).fold(1.0, |a, b| a * b as f64))
+        }
+        "DEGREES" | "RADIANS" | "SIN" | "COS" | "TAN" | "ASIN" | "ACOS" | "ATAN" | "ATAN2" => {
+            need(if name == "ATAN2" { 2 } else { 1 }, if name == "ATAN2" { 2 } else { 1 })?;
+            let n = n_arg(0, book)?;
+            finite(match name {
+                "DEGREES" => n.to_degrees(),
+                "RADIANS" => n.to_radians(),
+                "SIN" => n.sin(),
+                "COS" => n.cos(),
+                "TAN" => n.tan(),
+                "ASIN" => n.asin(),
+                "ACOS" => n.acos(),
+                "ATAN" => n.atan(),
+                _ => {
+                    let y = n_arg(1, book)?;
+                    if n == 0.0 && y == 0.0 {
+                        return Err("#DIV/0!");
+                    }
+                    y.atan2(n)
+                }
+            })?
         }
         // ---- finance ----
         "NPV" => {
@@ -3637,17 +3725,6 @@ fn call_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             })
         }
         // ---- statistics ----
-        "PERCENTILE" | "PERCENTILE.INC" | "PERCENTILE.EXC" | "QUARTILE" | "QUARTILE.INC" | "QUARTILE.EXC" => {
-            need(2, 2)?;
-            let values = numbers(&args[..1], book)?;
-            let k = n_arg(1, book)?;
-            V::Num(match name {
-                "PERCENTILE" | "PERCENTILE.INC" => crate::stats::percentile_inc(&values, k)?,
-                "PERCENTILE.EXC" => crate::stats::percentile_exc(&values, k)?,
-                "QUARTILE" | "QUARTILE.INC" => crate::stats::quartile_inc(&values, k)?,
-                _ => crate::stats::quartile_exc(&values, k)?,
-            })
-        }
         "GEOMEAN" => V::Num(crate::stats::geomean(&numbers(args, book)?)?),
         "SLOPE" | "INTERCEPT" => {
             need(2, 2)?;
@@ -3700,15 +3777,6 @@ fn call_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                 _ => V::Range(out.chunks(cols.max(1)).take(rows).map(|c| c.iter().map(|&n| V::Num(n)).collect()).collect()),
             }
         }
-        "YEARFRAC" => {
-            need(2, 3)?;
-            let start = date_arg(&arg(0, book)?, sys)?;
-            let end = date_arg(&arg(1, book)?, sys)?;
-            let basis = optional_num(2, 0.0, book)?.trunc();
-            V::Num(crate::stats::yearfrac(start, end, basis as i32)?)
-        }
-        "NOW" => V::Num(book.now().ok_or("#N/A")?),
-        "TODAY" => V::Num(book.now().ok_or("#N/A")?.floor()),
         _ => {
             if let Some(function) = crate::functions::find(name) {
                 need(function.min.into(), function.max.into())?;
@@ -3908,11 +3976,10 @@ fn conditional_aggregate(name: &str, args: &[Expr], book: &mut Context<'_>) -> R
         }
     }
     let values = grid_of_areas(&args[0], book)?;
-    let shape = (values.len(), values.first().map_or(0, Vec::len));
     let mut conditions = Vec::new();
     for pair in args[offset..].as_chunks::<2>().0 {
         let range = grid_of_areas(&pair[0], book)?;
-        if range.len() != shape.0 || range.iter().any(|r| r.len() != shape.1) {
+        if range.len() != values.len() || range.iter().zip(&values).any(|(r, row)| r.len() != row.len()) {
             return Err("#VALUE!");
         }
         let criterion = scalar(eval_inner(&pair[1], book)?);

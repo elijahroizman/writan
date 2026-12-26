@@ -3,15 +3,20 @@
 use super::args::{size, Args, Grid};
 use super::arrays::{keys, order};
 use crate::eval::{self, Lambda, R, V};
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::rc::Rc;
+
+/// Which of the data, shared by the groups in one.
+type Rows = Rc<[usize]>;
 
 /// A row (or column) of the summary: the group's labels, and which of the data is in it.
 struct Line {
     labels: Vec<V>,
-    data: Vec<usize>,
+    data: Rows,
     /// The group this one is in, for shares of a parent's total.
-    parent: Vec<usize>,
+    parent: Rows,
 }
 
 /// How rows or columns are grouped.
@@ -31,7 +36,11 @@ struct Totals {
     names: Vec<V>,
     /// Functions one under another rather than side by side.
     down: bool,
+    /// The last whole that shares were of, its column, and what it comes to: it's mostly the next's too.
+    whole: RefCell<Option<(Rows, usize, Answer)>>,
 }
+
+type Answer = Result<f64, &'static str>;
 
 fn blank() -> V {
     V::Text("".into())
@@ -68,12 +77,15 @@ impl Totals {
             _ => blank(),
         };
         let names = names.unwrap_or_else(|| functions.iter().map(name).collect());
-        Ok(Totals { values, functions, names, down })
+        Ok(Totals { values, functions, names, down, whole: RefCell::default() })
     }
 
-    fn work_out(&self, a: &mut Args<'_, '_, '_>, column: usize, f: &V, data: &[usize], whole: &[usize]) -> V {
+    fn work_out(&self, a: &mut Args<'_, '_, '_>, column: usize, f: &V, data: &[usize], whole: &Rows) -> V {
         if data.is_empty() {
             return blank();
+        }
+        if matches!(f, V::Lambda(l) if matches!(&**l, Lambda::Named(name) if name == "PERCENTOF")) {
+            return self.share(column, data, whole).map_or_else(V::Err, V::Num);
         }
         let of = |rows: &[usize]| V::Range(rows.iter().map(|&r| vec![self.values[r][column].clone()]).collect());
         let mut args = vec![of(data).into()];
@@ -84,6 +96,31 @@ impl Totals {
             Ok(V::Range(g)) if size(&g) != (1, 1) => V::Err("#CALC!"),
             Ok(v) => eval::scalar(v),
             Err(e) => V::Err(e),
+        }
+    }
+
+    /// What PERCENTOF gives, adding up the whole once for all the groups in it.
+    fn share(&self, column: usize, data: &[usize], whole: &Rows) -> Answer {
+        let sum = |rows: &[usize]| {
+            rows.iter().try_fold(0.0, |sum, &r| match &self.values[r][column] {
+                V::Num(n) => Ok(sum + n),
+                V::Err(e) => Err(*e),
+                _ => Ok(sum),
+            })
+        };
+        let mut known = self.whole.borrow_mut();
+        let all = match &*known {
+            Some((rows, c, all)) if Rc::ptr_eq(rows, whole) && *c == column => *all,
+            _ => {
+                let all = sum(whole);
+                *known = Some((Rc::clone(whole), column, all));
+                all
+            }
+        };
+        let part = sum(data)?;
+        match all? {
+            0.0 => Err("#DIV/0!"),
+            all => Ok(part / all),
         }
     }
 
@@ -112,13 +149,14 @@ impl Axis {
         if self.table {
             self.flat(a, data, totals, &mut out);
         } else {
-            self.level(a, data, totals, 0, &mut Vec::new(), &mut out);
+            self.level(a, data, totals, 0, &mut Vec::new(), &mut out)?;
         }
         if self.depth != 0 {
             let name = if self.depth.abs() > 1 { "Grand Total" } else { "Total" };
             let mut labels = vec![blank(); levels];
             labels[0] = V::Text(name.into());
-            let all = Line { labels, data: data.to_vec(), parent: data.to_vec() };
+            let data: Rows = data.into();
+            let all = Line { labels, data: Rc::clone(&data), parent: data };
             if self.depth < 0 {
                 out.insert(0, all);
             } else {
@@ -146,7 +184,8 @@ impl Axis {
     fn worth(&self, a: &mut Args<'_, '_, '_>, groups: &[Vec<usize>], data: &[usize], totals: &Totals, sort: i64) -> Vec<V> {
         let at = sort.unsigned_abs() as usize - self.levels() - 1;
         let n = totals.functions.len();
-        groups.iter().map(|g| totals.work_out(a, at / n, &totals.functions[at % n], g, data)).collect()
+        let whole: Rows = data.into();
+        groups.iter().map(|g| totals.work_out(a, at / n, &totals.functions[at % n], g, &whole)).collect()
     }
 
     fn sorted(&self, groups: Vec<Vec<usize>>, by: Vec<(Vec<V>, bool)>) -> Vec<Vec<usize>> {
@@ -168,12 +207,24 @@ impl Axis {
         }
         let rest = (0..levels).filter(|f| !self.sort.iter().any(|s| s.unsigned_abs() as usize == f + 1));
         by.extend(rest.map(|f| (field(f), false)));
+        let parent: Rows = data.into();
         for g in self.sorted(groups, by) {
-            out.push(Line { labels: self.fields[g[0]].clone(), data: g, parent: data.to_vec() });
+            out.push(Line { labels: self.fields[g[0]].clone(), data: g.into(), parent: Rc::clone(&parent) });
         }
     }
 
-    fn level(&self, a: &mut Args<'_, '_, '_>, data: &[usize], totals: &Totals, level: usize, labels: &mut Vec<V>, out: &mut Vec<Line>) {
+    fn level(
+        &self,
+        a: &mut Args<'_, '_, '_>,
+        data: &[usize],
+        totals: &Totals,
+        level: usize,
+        labels: &mut Vec<V>,
+        out: &mut Vec<Line>,
+    ) -> Result<(), &'static str> {
+        // A field in a field, as deep as formulas can go.
+        let _depth = eval::Depth::enter()?;
+        let parent: Rows = data.into();
         let levels = self.levels();
         let groups = self.groups(data, level..level + 1);
         let mut by = Vec::new();
@@ -188,27 +239,28 @@ impl Axis {
         for g in self.sorted(groups, by) {
             labels.push(self.fields[g[0]][level].clone());
             if level + 1 == levels {
-                out.push(Line { labels: labels.clone(), data: g, parent: data.to_vec() });
+                out.push(Line { labels: labels.clone(), data: g.into(), parent: Rc::clone(&parent) });
             } else {
                 // A subtotal goes under its groups, or over them.
                 let own = (level as i32 + 1 < self.depth.abs()).then(|| {
                     let mut own = labels.clone();
                     own.resize(levels, blank());
-                    Line { labels: own, data: g.clone(), parent: data.to_vec() }
+                    Line { labels: own, data: g.as_slice().into(), parent: Rc::clone(&parent) }
                 });
                 let (above, below) = if self.depth < 0 { (own, None) } else { (None, own) };
                 out.extend(above);
-                self.level(a, &g, totals, level + 1, labels, out);
+                self.level(a, &g, totals, level + 1, labels, out)?;
                 out.extend(below);
             }
             labels.pop();
         }
+        Ok(())
     }
 }
 
 /// The arguments both functions have, and the data with its headings taken off.
 struct Data {
-    rows: Vec<usize>,
+    rows: Rows,
     /// The names over each field and value, when they're to show.
     shown: bool,
     first: usize,
@@ -245,7 +297,7 @@ impl Data {
         if rows.is_empty() {
             return Err("#CALC!");
         }
-        Ok(Data { rows, shown, first })
+        Ok(Data { rows: rows.into(), shown, first })
     }
 
     /// The names over a grid's columns, or ones made up.
@@ -315,7 +367,7 @@ pub(super) fn pivot_by(a: &mut Args<'_, '_, '_>) -> R {
 /// `relative` is what a share is of: the column's total, the row's, everything, or the total of
 /// the group the column or the row is in.
 fn summary(a: &mut Args<'_, '_, '_>, data: &Data, rows: Option<Axis>, cols: Option<Axis>, totals: Totals, relative: u8) -> R {
-    let everything = || Line { labels: Vec::new(), data: data.rows.clone(), parent: data.rows.clone() };
+    let everything = || Line { labels: Vec::new(), data: Rc::clone(&data.rows), parent: Rc::clone(&data.rows) };
     let lines = |a: &mut Args<'_, '_, '_>, axis: &Option<Axis>| match axis {
         Some(axis) => axis.lines(a, &data.rows, &totals),
         None => Ok(vec![everything()]),
@@ -375,17 +427,24 @@ fn summary(a: &mut Args<'_, '_, '_>, data: &Data, rows: Option<Axis>, cols: Opti
             is
         })
         .collect();
-    let both = |x: &[usize], is: &[bool]| x.iter().copied().filter(|&i| is[i]).collect::<Vec<usize>>();
+    let both = |x: &[usize], is: &[bool]| x.iter().copied().filter(|&i| is[i]).collect::<Rows>();
     let shares = totals.functions.iter().any(takes_whole);
+    let nothing: Rows = Vec::new().into();
+    let in_all: Vec<bool> = vec![true; count];
     for line in &down {
-        let mut parts: Vec<(Vec<usize>, Vec<usize>)> = Vec::with_capacity(across.len());
+        let own = (shares && relative == 3).then(|| {
+            let mut own = vec![false; count];
+            line.data.iter().for_each(|&i| own[i] = true);
+            own
+        });
+        let mut parts: Vec<(Rows, Rows)> = Vec::with_capacity(across.len());
         for (l, is) in across.iter().zip(&member) {
             let whole = match relative {
-                _ if !shares => Vec::new(),
-                0 => l.data.clone(),
-                1 => line.data.clone(),
-                2 => data.rows.clone(),
-                3 => l.parent.iter().copied().filter(|i| line.data.contains(i)).collect(),
+                _ if !shares => Rc::clone(&nothing),
+                0 => Rc::clone(&l.data),
+                1 => Rc::clone(&line.data),
+                2 => Rc::clone(&data.rows),
+                3 => both(&l.parent, own.as_deref().unwrap_or(&in_all)),
                 _ => both(&line.parent, is),
             };
             parts.push((both(&line.data, is), whole));

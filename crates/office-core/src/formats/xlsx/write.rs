@@ -1071,6 +1071,9 @@ fn saved_error(e: &str) -> &str {
     }
 }
 
+/// An element the Excel layer keeps with a cell's markup, for itself: it's never in a file.
+pub const HELD: &str = "held";
+
 fn write_cell(cell: &SheetCell, at: CellRef, strings: &mut Strings) -> Element {
     let origin = origin_as(&cell.origin, ns::X, "c");
     let old_formula = origin.as_ref().and_then(|o| o.child(ns::X, "f").cloned());
@@ -1088,7 +1091,7 @@ fn write_cell(cell: &SheetCell, at: CellRef, strings: &mut Strings) -> Element {
     // A formula's empty text result, which an empty `v` without the type would not say.
     let empty_text = empty_v && origin.as_ref().and_then(|o| o.attr("t")) == Some("str");
     let mut c = origin.unwrap_or_else(|| Element::new(ns::X, "c"));
-    c.children.retain(|n| !matches!(n, Node::Element(e) if e.is(ns::X, "f") || e.is(ns::X, "v") || e.is(ns::X, "is")));
+    c.children.retain(|n| !matches!(n, Node::Element(e) if ["f", "v", "is", HELD].iter().any(|n| e.is(ns::X, n))));
     c.set_attr("", "r", at.to_string());
     match cell.style {
         Some(s) => c.set_attr("", "s", s.to_string()),

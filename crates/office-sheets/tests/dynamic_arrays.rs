@@ -472,3 +472,122 @@ fn a_collapsed_arrays_mark_isnt_used() {
     assert!(first.is_some() && first < second, "{metadata}");
     assert!(metadata.contains(r#"<rc t="1" v="0"/></bk><bk><rc t="1" v="1"/></bk></cellMetadata>"#), "{metadata}");
 }
+
+#[test]
+fn a_name_can_be_several_lookups() {
+    let data = [("A1", "1"), ("A2", "2"), ("A3", "3"), ("B1", "10"), ("B2", "20"), ("B3", "30")];
+    let cases = [
+        ("=LET(x,XLOOKUP(A1:A2,A1:A3,B1:B3),SUM(x))", "30"),
+        ("=LET(x,INDEX(B1:B3,{1;2}),SUM(x))", "30"),
+        ("=LAMBDA(x,SUM(x))(XLOOKUP(A1:A2,A1:A3,B1:B3))", "30"),
+        ("=MAP(XLOOKUP(A1:A2,A1:A3,B1:B3),LAMBDA(x,x+1))", "11|21"),
+        ("=MAP(XLOOKUP(4,A1:A3,B1:B3,5),LAMBDA(x,x+1))", "6"),
+        // One is still a cell.
+        ("=LET(n,2,x,INDEX(B1:B3,n),ROW(x))", "2"),
+        ("=LET(n,2,SUM(B1:INDEX(B1:B3,n)))", "30"),
+        ("=LARGE(B1:B3,ROW(INDIRECT(\"1:3\")))", "30|20|10"),
+        ("=ROW(OFFSET(B1,0,0,3,1))", "1|2|3"),
+        ("=COLUMN(OFFSET(B1,0,0,1,2))", "2 3"),
+    ];
+    check(&data, &cases);
+}
+
+#[test]
+fn an_at_takes_one_cell_of_what_a_function_gives() {
+    let formulas = ["=@INDEX($B$1:$B$3,0)", "=@OFFSET($B$1,0,0,3,1)", "=@INDIRECT(\"B1:B3\")"];
+    for typed in formulas {
+        let mut v = book(&[("B1", "10"), ("B2", "20"), ("B3", "30"), ("E2", typed), ("E5", typed)]);
+        assert_eq!((shown(&v, "E2:E3"), formula(&v, "E2")), ("20|.".into(), typed.into()));
+        assert_eq!(shown(&v, "E5"), "#VALUE!");
+        let mut v = SheetsView::open_with_now(&v.save().unwrap(), "x.xlsx", Some(46000.0)).unwrap();
+        assert_eq!(formula(&v, "E2"), typed);
+        let (text, held) = v.copy(0, Range::parse("E2").unwrap(), None);
+        v.paste(0, Range::parse("F2").unwrap(), &text, held);
+        assert_eq!((shown(&v, "F1:F3"), formula(&v, "F2")), (".|20|.".into(), typed.into()));
+    }
+}
+
+#[test]
+fn what_reads_by_address_follows_an_array() {
+    let mut v = book(&[("C1", "=SUM(INDIRECT(\"A1:A3\"))"), ("D1", "=INDIRECT(\"A2\")"), ("B1", "1"), ("A1", "=SEQUENCE(B1)")]);
+    assert_eq!(shown(&v, "C1:D1"), "1 0");
+    set(&mut v, &[("B1", "3")]);
+    assert_eq!(shown(&v, "A1:D3"), "1 3 6 2|2 . . .|3 . . .");
+    set(&mut v, &[("B1", "2")]);
+    assert_eq!(shown(&v, "C1:D1"), "3 2");
+}
+
+#[test]
+fn filling_an_array_right_makes_another() {
+    let mut v = book(&[("A1", "=SEQUENCE(3)")]);
+    assert!(v.autofill(0, Range::parse("A1:A3").unwrap(), Range::parse("A1:B3").unwrap()));
+    assert_eq!((shown(&v, "A1:B3"), formula(&v, "B1")), ("1 1|2 2|3 3".into(), "=SEQUENCE(3)".into()));
+    set(&mut v, &[("B1", "")]);
+    assert_eq!(shown(&v, "A1:B3"), "1 .|2 .|3 .");
+}
+
+#[test]
+fn big_and_deep_groups_come_to_an_end() {
+    let cases = [
+        ("=ROWS(GROUPBY(SEQUENCE(40000),SEQUENCE(40000),SUM,0,0))", "40000"),
+        ("=ROWS(GROUPBY(SEQUENCE(40000),SEQUENCE(40000),PERCENTOF,0,0))", "40000"),
+        ("=SUM(DROP(GROUPBY(SEQUENCE(4),SEQUENCE(4),PERCENTOF,0,0),0,1))", "1"),
+        ("=ISERROR(ROWS(GROUPBY(SEQUENCE(1,12000),1,SUM,0,0)))", "TRUE"),
+        ("=CHOOSEROWS({1,2},{1;1})", "1 2|1 2"),
+        ("=CHOOSECOLS({1,2,3;4,5,6},{1,3})", "1 3|4 6"),
+        ("=CHOOSECOLS({1,2,3;4,5,6},-1,{1;2})", "3 1 2|6 4 5"),
+        ("=GROUPBY({\"a\",1;\"b\",2;\"a\",2},{5;6;7},SUM,0,0,{-2,1})", "a 2 7|a 1 5|b 2 6"),
+        ("=GROUPBY({\"a\",1;\"b\",2;\"a\",2},{5;6;7},SUM,0,0,{-1,2})", "b 2 6|a 1 5|a 2 7"),
+        ("=PIVOTBY({\"a\";\"b\"},{1;2},{5;6},SUM,0,0,{-1},0,{-1})", ". 2 1|b 6|a . 5"),
+        ("=AGGREGATE(14,6,A1:B2,{1;2})", "40|30"),
+        ("=AGGREGATE(9,6,A1:B1,A2:B2)", "100"),
+        ("=SUM(CHOOSEROWS(SEQUENCE(1,1000),SEQUENCE(1500,1,1,0)))", "#NUM!"),
+        ("=ROWS(CHOOSEROWS(SEQUENCE(1,1000),SEQUENCE(1500,1,1,0)))", "#NUM!"),
+        ("=ISNUMBER(LET(pop,2^75,nn,pop-2^54,HYPGEOM.DIST(nn/pop*nn,nn,nn,pop,TRUE)))", "TRUE"),
+        ("=SUMIFS((C1,A1:B2),A1:A3,\">0\")", "#VALUE!"),
+        ("=SUMIFS((C1,A1:B2),(C1,A1:B2),\">10\")", "90"),
+    ];
+    check(&[("A1", "10"), ("B1", "20"), ("A2", "30"), ("B2", "40"), ("C1", "5")], &cases);
+}
+
+/// A workbook Excel saved with a formula Writan can't work out, in A1 with what it fills.
+fn with_history() -> Vec<u8> {
+    let bytes = book(&[("A1", "=SEQUENCE(3)"), ("C1", "=SUM(A1:A3)"), ("E1", "=SORT(A1#,,-1)")]).save().unwrap();
+    let mut pkg = Package::read(&bytes).unwrap();
+    let sheet = part(&bytes, "xl/worksheets/sheet1.xml");
+    let own = sheet.replace("_xlfn.SEQUENCE(3)", "_xlfn.STOCKHISTORY(\"MSFT\",45000,45002,0,0,1)");
+    assert_ne!(own, sheet);
+    pkg.replace("xl/worksheets/sheet1.xml", own.into_bytes()).unwrap();
+    pkg.to_bytes().unwrap()
+}
+
+#[test]
+fn an_array_only_excel_works_out_keeps_its_cells() {
+    let open = || SheetsView::open_with_now(&with_history(), "x.xlsx", Some(46000.0)).unwrap();
+    let all = "1 . 6 . 3|2 . . . 2|3 . . . 1";
+    let mut v = open();
+    assert_eq!(shown(&v, "A1:E3"), all);
+    v.shift_rows(0, 9, 1);
+    v.shift_cols(0, 20, 1);
+    assert_eq!(shown(&v, "A1:E3"), all);
+    v.shift_rows(0, 0, 2);
+    assert_eq!(shown(&v, "A3:E5"), all);
+    let saved = v.save().unwrap();
+    let sheet = part(&saved, "xl/worksheets/sheet1.xml");
+    assert!(sheet.contains(r#"ref="A3:A5""#) && !sheet.contains("held"), "{sheet}");
+    assert_eq!(shown(&SheetsView::open_with_now(&saved, "x.xlsx", Some(46000.0)).unwrap(), "A3:E5"), all);
+    while v.undo() {}
+    assert_eq!(shown(&v, "A1:E3"), all);
+
+    // Replaced, and put back.
+    let mut v = open();
+    set(&mut v, &[("A1", "7")]);
+    assert_eq!(shown(&v, "A1:C3"), "7 . 7|. . .|. . .");
+    assert!(v.undo());
+    assert_eq!(shown(&v, "A1:E3"), all);
+    // Something in its way, and gone again.
+    set(&mut v, &[("A2", "x")]);
+    assert_eq!(shown(&v, "A1:A3"), "#SPILL!|x|.");
+    set(&mut v, &[("A2", "")]);
+    assert_eq!(shown(&v, "A1:E3"), all);
+}
