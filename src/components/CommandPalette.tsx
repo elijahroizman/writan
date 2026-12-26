@@ -284,6 +284,7 @@ const SETTINGS_PAGES: { page: SettingsPage; label: string }[] = [
   { page: 'ocr', label: 'Scanned PDFs' },
   { page: 'ai', label: 'AI agents' },
   { page: 'plugins', label: 'Plugins' },
+  { page: 'labs', label: 'Labs' },
   { page: 'updates', label: 'Updates' },
   { page: 'about', label: 'About' },
 ]

@@ -5,7 +5,7 @@
 // through transport.ts like a shared document's. The page also sends the server its list of
 // tools, which the server gives agents while Writan is closed.
 
-import { isTauri } from '../../lib/platform'
+import { isDevCopy, isTauri } from '../../lib/platform'
 import { parseRemotePath } from '../../lib/remote'
 import { useWorkspace } from '../../state/workspace'
 import { browserRelay, connect, type Transport } from '../connect'
@@ -146,7 +146,7 @@ export async function startAgents(token: string, background = false): Promise<vo
     void sendTools(t)
     const local = `http://${base}${path}`
     useAgentsStatus.setState({ state: 'on', local, message: null })
-    if (isTauri) {
+    if (isTauri && !isDevCopy) {
       // After an update (or a new port), an agent set up before may hold an older address, like
       // one with the secret older versions put in it, or the skill older versions installed:
       // bring its address up to date and take that skill out.

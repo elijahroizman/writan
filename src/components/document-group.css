@@ -1,0 +1,31 @@
+/* The title bar's Group panel. Its surface and rows are .menu and .check. */
+.group-panel { width: min(312px, calc(100vw - 16px)); outline: none; }
+
+.group-panel h2 {
+  margin: 0;
+  padding: 7px 9px 5px;
+  color: var(--fg-faint);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.group-panel .check {
+  display: flex;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+}
+
+.group-panel .check:not(:has(input:disabled)):hover { background: var(--selected); }
+
+.group-panel .check svg { flex: none; }
+
+.group-panel .check span:not(.faint) {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group-note { margin: 0; padding: 4px 9px 7px; font-size: 12px; }
