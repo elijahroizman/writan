@@ -1,6 +1,6 @@
 //! Drawings: a slide's shapes, each with its place and its properties ([MS-ODRAW]).
 
-use super::records::{i32_at, kind, records, u16_at, u32_at, Bytes, Record, Records};
+use crate::records::{i32_at, kind, records, u16_at, u32_at, Bytes, Record, Records};
 
 /// How deep groups may nest. PowerPoint's own files stay far under it.
 const DEEPEST: usize = 48;
@@ -177,7 +177,7 @@ impl<'a> Props<'a> {
     }
 
     pub fn text(&self, id: u16) -> Option<String> {
-        self.data(id).map(super::records::utf16).filter(|t| !t.is_empty())
+        self.data(id).map(crate::records::utf16).filter(|t| !t.is_empty())
     }
 
     /// One of the flags kept together in a number: its upper half says which of the lower half count.

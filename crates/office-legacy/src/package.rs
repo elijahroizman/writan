@@ -1,5 +1,5 @@
-//! The `.pptx` being written: a zip of parts and how they relate. Each part goes into the zip as it's
-//! made, so a deck's pictures are never all held at once.
+//! The Office file being written: a zip of parts and how they relate. Each part goes into the zip as
+//! it's made, so a document's pictures are never all held at once.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -8,10 +8,10 @@ use std::io::{Cursor, Write as _};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use super::xml::escape;
+use crate::xml::escape;
 
-/// The most a deck's XML may come to, and one part's: Writan opens none larger. A real deck's is far
-/// smaller, and a file made to grow stops here.
+/// The most a document's XML may come to, and one part's: Writan opens none larger. A real one's is
+/// far smaller, and a file made to grow stops here.
 const LARGEST: usize = 512 << 20;
 pub const LARGEST_PART: usize = 100 << 20;
 
@@ -28,6 +28,10 @@ pub struct Relations {
 }
 
 impl Relations {
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
     /// The id of a relationship to `target`, one for each.
     pub fn to(&mut self, kind: &'static str, target: &str) -> String {
         self.add(kind, target, "")
@@ -48,6 +52,8 @@ impl Relations {
 }
 
 pub struct Package {
+    /// The main part, such as `ppt/presentation.xml`.
+    main: &'static str,
     zip: ZipWriter<Cursor<Vec<u8>>>,
     overrides: String,
     extensions: BTreeSet<&'static str>,
@@ -57,12 +63,12 @@ pub struct Package {
 type Result<T> = std::result::Result<T, String>;
 
 fn failed(e: impl std::fmt::Display) -> String {
-    format!("couldn't convert this PowerPoint file to .pptx: {e}")
+    format!("couldn't convert this file: {e}")
 }
 
 impl Package {
-    pub fn new() -> Package {
-        Package { zip: ZipWriter::new(Cursor::new(Vec::new())), overrides: String::new(), extensions: BTreeSet::new(), written: 0 }
+    pub fn new(main: &'static str) -> Package {
+        Package { main, zip: ZipWriter::new(Cursor::new(Vec::new())), overrides: String::new(), extensions: BTreeSet::new(), written: 0 }
     }
 
     fn put(&mut self, name: &str, data: &[u8], stored: bool) -> Result<()> {
@@ -82,14 +88,19 @@ impl Package {
 
     /// Adds a part, its media type (after `application/vnd.openxmlformats-`), and what it relates to.
     pub fn part(&mut self, name: &str, media_type: &str, xml: &str, relations: &Relations) -> Result<()> {
-        let _ = write!(self.overrides, "<Override PartName=\"/{name}\" ContentType=\"application/vnd.openxmlformats-{media_type}+xml\"/>");
+        self.part_as(name, &format!("application/vnd.openxmlformats-{media_type}+xml"), xml, relations)
+    }
+
+    /// Adds a part with its whole media type.
+    pub fn part_as(&mut self, name: &str, media_type: &str, xml: &str, relations: &Relations) -> Result<()> {
+        let _ = write!(self.overrides, "<Override PartName=\"/{name}\" ContentType=\"{media_type}\"/>");
         self.put_xml(name, xml)?;
         let (folder, file) = name.rsplit_once('/').unwrap_or(("", name));
         self.relations(&format!("{folder}/_rels/{file}.rels"), relations)
     }
 
     fn relations(&mut self, name: &str, relations: &Relations) -> Result<()> {
-        if relations.ids.is_empty() {
+        if relations.is_empty() {
             return Ok(());
         }
         self.put_xml(
@@ -103,13 +114,14 @@ impl Package {
 
     pub fn media(&mut self, name: &str, extension: &'static str, data: &[u8]) -> Result<()> {
         self.extensions.insert(extension);
-        self.put(&format!("ppt/media/{name}"), data, matches!(extension, "png" | "jpeg" | "gif"))
+        let folder = self.main.split_once('/').map_or("", |(folder, _)| folder);
+        self.put(&format!("{folder}/media/{name}"), data, matches!(extension, "png" | "jpeg" | "gif"))
     }
 
-    /// Finishes the package, whose main part is `ppt/presentation.xml`.
+    /// Finishes the package.
     pub fn finish(mut self) -> Result<Vec<u8>> {
         let mut root = Relations::default();
-        root.to("officeDocument", "ppt/presentation.xml");
+        root.to("officeDocument", self.main);
         root.xml.push_str("<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/>");
         self.relations("_rels/.rels", &root)?;
         let mut types = String::from(
@@ -121,6 +133,7 @@ impl Package {
             let kind = match *extension {
                 "emf" => "x-emf",
                 "wmf" => "x-wmf",
+                "svg" => "svg+xml",
                 other => other,
             };
             let _ = write!(types, "<Default Extension=\"{extension}\" ContentType=\"image/{kind}\"/>");
@@ -134,7 +147,7 @@ impl Package {
         Ok(self.zip.finish().map_err(failed)?.into_inner())
     }
 
-    /// The deck's own title and author.
+    /// The document's own title and author.
     pub fn properties(&mut self, title: Option<&str>, author: Option<&str>) -> Result<()> {
         let mut xml = String::from(
             "<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" \

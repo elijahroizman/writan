@@ -8,6 +8,8 @@ members = [
   "office-core",
   "office-engine",
   "office-images-wasm",
+  "office-import-wasm",
+  "office-legacy",
   "office-math",
   "office-math-wasm",
   "office-pdf",
@@ -66,6 +68,7 @@ csscolorparser = { version = "0.8", default-features = false, features = ["named
 proptest = "1"
 office-wasm = { path = "office-wasm" }
 office-ppt-wasm = { path = "office-ppt-wasm" }
+office-legacy = { path = "office-legacy" }
 tiff = { version = "0.11", default-features = false, features = ["deflate", "fax", "jpeg", "lzw"] }
 metafile-core = "1.0.1"
 metafile-emf = "1.0.1"

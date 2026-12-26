@@ -6,28 +6,21 @@
 //!
 //! - [`file`] finds the newest copy of each part of the deck, and [`records`] reads what they're made of.
 //! - [`deck`], [`shape`], [`style`] and [`text`] are the deck as the file has it.
-//! - [`write`] and [`part`] write the `.pptx`, with [`geometry`], [`paint`] and [`picture`] for shapes.
+//! - [`write`] and [`part`] write the `.pptx`, with `office-legacy` for shapes and the package.
 //!   [`modern`] reads the little that newer versions keep only in their own way.
 
-mod color;
 mod deck;
 mod file;
-mod geometry;
 mod modern;
-mod package;
-mod paint;
 mod part;
-mod picture;
-mod records;
-mod shape;
 mod style;
 mod text;
 mod write;
-mod xml;
 
 #[cfg(test)]
 mod tests;
 
+use office_legacy::{color, geometry, package, paint, picture, records, shape, xml};
 use wasm_bindgen::prelude::*;
 
 use text::Now;

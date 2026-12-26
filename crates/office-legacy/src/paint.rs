@@ -2,11 +2,11 @@
 
 use std::fmt::Write;
 
-use super::color::{Color, Scheme};
-use super::geometry::angle;
-use super::records::{i32_at, u32_at};
-use super::shape::{array, prop, Props, Rect};
-use super::xml::Units;
+use crate::color::{Color, Scheme};
+use crate::geometry::angle;
+use crate::records::{i32_at, u32_at};
+use crate::shape::{array, prop, Props, Rect};
+use crate::xml::Units;
 
 /// What a fill needs from the slide it's on.
 pub trait Pictures {

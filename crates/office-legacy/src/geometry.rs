@@ -6,8 +6,8 @@
 
 use std::fmt::Write;
 
-use super::records::{i32_at, u16_at};
-use super::shape::{array, prop, Props};
+use crate::records::{i32_at, u16_at};
+use crate::shape::{array, prop, Props};
 
 const SIDE: f64 = 21600.0;
 

@@ -1,0 +1,10 @@
+[package]
+name = "office-legacy"
+description = "What the converters for old and other file formats share: Office's drawings, and the package they write"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+flate2.workspace = true
+zip.workspace = true

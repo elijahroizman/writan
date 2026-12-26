@@ -762,6 +762,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "office-import-wasm"
+version = "0.1.0"
+dependencies = [
+ "encoding_rs",
+ "flate2",
+ "js-sys",
+ "office-legacy",
+ "office-ppt-wasm",
+ "office_oxide",
+ "quick-xml",
+ "wasm-bindgen",
+ "zip 4.6.1",
+]
+
+[[package]]
+name = "office-legacy"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "zip 4.6.1",
+]
+
+[[package]]
 name = "office-math"
 version = "0.1.0"
 dependencies = [
@@ -815,8 +838,8 @@ dependencies = [
 name = "office-ppt-wasm"
 version = "0.1.0"
 dependencies = [
- "flate2",
  "js-sys",
+ "office-legacy",
  "office_oxide",
  "wasm-bindgen",
  "zip 4.6.1",
