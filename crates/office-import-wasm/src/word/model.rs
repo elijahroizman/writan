@@ -593,6 +593,18 @@ impl Default for Section {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Font {
+    pub name: String,
+    /// Another name it goes by.
+    pub other: Option<String>,
+    /// `roman`, `swiss`, `modern`, `script` or `decorative`.
+    pub family: Option<&'static str>,
+    pub fixed: bool,
+    /// It holds symbols, not letters.
+    pub symbol: bool,
+}
+
 #[derive(Default)]
 pub struct Doc {
     pub title: Option<String>,
@@ -620,8 +632,8 @@ pub struct Doc {
     pub track_changes: bool,
     /// Settings for older layouts (`<w:compat>`'s children), as they're written.
     pub compat: String,
-    /// Fonts that hold symbols, not letters.
-    pub symbol_fonts: Vec<String>,
+    /// What's known of its fonts, for a computer that doesn't have them.
+    pub fonts: Vec<Font>,
     /// `footnotePr` and `endnotePr`: position, number format, start and when it starts again.
     pub footnote_format: NoteFormat,
     pub endnote_format: NoteFormat,

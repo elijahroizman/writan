@@ -51,11 +51,17 @@ pub fn write(doc: &Doc, mut package: Package) -> Result<Vec<u8>> {
     w.notes("footnote", &doc.footnotes, &mut relations)?;
     w.notes("endnote", &doc.endnotes, &mut relations)?;
     w.comments(&doc.comments, &mut relations)?;
-    if !doc.symbol_fonts.is_empty() {
+    if !doc.fonts.is_empty() {
         relations.to("fontTable", "fontTable.xml");
         let mut xml = format!("<w:fonts {NAMESPACES}>");
-        for font in &doc.symbol_fonts {
-            put!(xml, "<w:font w:name=\"{}\"><w:charset w:val=\"02\"/></w:font>", escape(font));
+        let mut written = std::collections::HashSet::new();
+        for f in doc.fonts.iter().filter(|f| !f.name.is_empty() && written.insert(&f.name)) {
+            put!(xml, "<w:font w:name=\"{}\">", escape(&f.name));
+            if let Some(other) = &f.other {
+                put!(xml, "<w:altName w:val=\"{}\"/>", escape(other));
+            }
+            put!(xml, "<w:charset w:val=\"{}\"/><w:family w:val=\"{}\"/>", if f.symbol { "02" } else { "00" }, f.family.unwrap_or("auto"));
+            put!(xml, "<w:pitch w:val=\"{}\"/></w:font>", if f.fixed { "fixed" } else { "variable" });
         }
         xml.push_str("</w:fonts>");
         w.package.part("word/fontTable.xml", &format!("{TYPE}fontTable"), &xml, &Relations::default())?;
