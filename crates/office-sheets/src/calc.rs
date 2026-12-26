@@ -559,6 +559,11 @@ impl CalcEngine {
         true
     }
 
+    /// The formulas that may read any cell (INDIRECT, OFFSET).
+    pub(crate) fn dynamic_formulas(&self) -> impl Iterator<Item = CellKey> + '_ {
+        self.dynamic.iter().copied()
+    }
+
     pub(crate) fn reads_hidden_rows(&self) -> bool {
         !self.hidden_rows.is_empty()
     }
@@ -686,6 +691,7 @@ impl CalcEngine {
         let mut touched = Vec::new();
         let mut keys = std::borrow::Cow::Borrowed(keys);
         self.spills.turns.clear();
+        let exact = self.holders(doc);
         // Each turn is for one more array that another made room for or filled. The limit is only
         // in case some never come to rest.
         for _ in 0..1000 {
@@ -721,6 +727,7 @@ impl CalcEngine {
                 keep_stored: true,
                 circular: &circular,
                 places: true,
+                exact: Some(&exact),
             };
             ev = crate::evaluate_subset(doc, now, &self.parsed, &next, known);
             circular.retain(|(s, at)| next.binary_search(&(*s, at.row, at.col)).is_err());
@@ -769,6 +776,8 @@ impl CalcEngine {
         changes: Option<&mut Changes>,
     ) -> (Vec<(usize, CellRef)>, Vec<CellKey>) {
         let pending = self.take_pending(doc);
+        let exact = self.holders(doc);
+        self.refill(doc, &exact);
         if self.parsed.is_empty() {
             return (Vec::new(), pending);
         }
@@ -792,6 +801,7 @@ impl CalcEngine {
             keep_stored: true,
             circular: previous_circular,
             places: true,
+            exact: Some(&exact),
         };
         let ev = crate::evaluate_subset(doc, now, &self.parsed, &dirty, known);
         let (circular, touched) = self.finish(doc, now, &dirty, ev, changes);
@@ -815,6 +825,8 @@ impl CalcEngine {
         if self.parsed.is_empty() {
             return Vec::new();
         }
+        let exact = self.holders(doc);
+        self.refill(doc, &exact);
         let mut all_keys: Vec<CellKey> = self.parsed.keys().copied().collect();
         all_keys.sort_unstable();
         let known = crate::Known {
@@ -823,6 +835,7 @@ impl CalcEngine {
             keep_stored: true,
             circular: previous_circular,
             places: true,
+            exact: Some(&exact),
             ..crate::Known::default()
         };
         let ev = crate::evaluate_subset(doc, now, &self.parsed, &all_keys, known);
@@ -837,6 +850,7 @@ impl CalcEngine {
             return 0;
         }
         let subset: FxHashSet<CellKey> = keys.iter().copied().collect();
+        let exact = self.holders(doc);
         let known = crate::Known {
             active_subset: Some(&subset),
             kept: Some(&self.kept),
@@ -844,6 +858,7 @@ impl CalcEngine {
             arrays: Some(&self.arrays),
             keep_stored: true,
             places: true,
+            exact: Some(&exact),
             ..crate::Known::default()
         };
         let ev = crate::evaluate_subset(doc, now, &self.parsed, keys, known);

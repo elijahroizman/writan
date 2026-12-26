@@ -369,7 +369,7 @@ fn complex_numbers(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
 fn weekend(v: &V) -> Result<[bool; 7], &'static str> {
     let mut out = [false; 7];
     if let V::Text(t) = v {
-        if t.len() != 7 || !t.bytes().all(|b| matches!(b, b'0' | b'1')) || !t.contains('0') {
+        if t.len() != 7 || !t.bytes().all(|b| matches!(b, b'0' | b'1')) {
             return Err("#VALUE!");
         }
         t.bytes().enumerate().for_each(|(i, b)| out[i] = b == b'1');
@@ -400,6 +400,10 @@ fn dates(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
         "NETWORKDAYS.INTL" | "WORKDAY.INTL" => number((|| {
             let start = a.date(0)?;
             let off = weekend(&if a.has(2) { a.value(2)? } else { V::Empty })?;
+            // No day ever comes up then, though none is what's between two.
+            if name == "WORKDAY.INTL" && off == [true; 7] {
+                return Err("#VALUE!");
+            }
             let mut holidays = HashSet::new();
             if a.has(3) {
                 for v in a.values(3)? {

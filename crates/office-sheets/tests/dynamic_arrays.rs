@@ -550,12 +550,19 @@ fn big_and_deep_groups_come_to_an_end() {
     check(&[("A1", "10"), ("B1", "20"), ("A2", "30"), ("B2", "40"), ("C1", "5")], &cases);
 }
 
+const HISTORY: &str = "_xlfn.STOCKHISTORY(\"MSFT\",45000,45002,0,0,1)";
+
 /// A workbook Excel saved with a formula Writan can't work out, in A1 with what it fills.
 fn with_history() -> Vec<u8> {
-    let bytes = book(&[("A1", "=SEQUENCE(3)"), ("C1", "=SUM(A1:A3)"), ("E1", "=SORT(A1#,,-1)")]).save().unwrap();
+    saved_by_excel(&[("A1", "=SEQUENCE(3)"), ("C1", "=SUM(A1:A3)"), ("E1", "=SORT(A1#,,-1)")], HISTORY)
+}
+
+/// A workbook with `formula` where SEQUENCE(3) was, and what that came to.
+fn saved_by_excel(inputs: &[(&str, &str)], formula: &str) -> Vec<u8> {
+    let bytes = book(inputs).save().unwrap();
     let mut pkg = Package::read(&bytes).unwrap();
     let sheet = part(&bytes, "xl/worksheets/sheet1.xml");
-    let own = sheet.replace("_xlfn.SEQUENCE(3)", "_xlfn.STOCKHISTORY(\"MSFT\",45000,45002,0,0,1)");
+    let own = sheet.replace("_xlfn.SEQUENCE(3)", formula);
     assert_ne!(own, sheet);
     pkg.replace("xl/worksheets/sheet1.xml", own.into_bytes()).unwrap();
     pkg.to_bytes().unwrap()
@@ -590,4 +597,131 @@ fn an_array_only_excel_works_out_keeps_its_cells() {
     assert_eq!(shown(&v, "A1:A3"), "#SPILL!|x|.");
     set(&mut v, &[("A2", "")]);
     assert_eq!(shown(&v, "A1:E3"), all);
+}
+
+#[test]
+fn what_reads_an_array_only_excel_works_out_stays_right() {
+    let formulas = [
+        ("=A2", "2"),
+        ("=A2:A3*2", "4|6"),
+        ("=SORT(A2:A3,,-1)", "3|2"),
+        ("=SORT(INDIRECT(\"A1:A3\"),,-1)", "3|2|1"),
+        ("=SORT(OFFSET(B1,0,-1,3,1),,-1)", "3|2|1"),
+        ("=SUM(INDIRECT(\"A2:A3\"))", "5"),
+    ];
+    let wanted = |rows: &str| (0..3).map(|i| rows.split('|').nth(i).unwrap_or(".")).collect::<Vec<_>>().join("|");
+    for (formula, result) in formulas {
+        let bytes = saved_by_excel(&[("A1", "=SEQUENCE(3)"), ("E1", formula)], HISTORY);
+        let mut v = SheetsView::open_with_now(&bytes, "x.xlsx", Some(46000.0)).unwrap();
+        v.shift_rows(0, 9, 1);
+        assert_eq!((shown(&v, "A1:A3"), shown(&v, "E1:E3")), ("1|2|3".into(), wanted(result)), "{formula}");
+        let v = SheetsView::open_with_now(&v.save().unwrap(), "x.xlsx", Some(46000.0)).unwrap();
+        assert_eq!(shown(&v, "E1:E3"), wanted(result), "{formula}, saved");
+    }
+    // One typed since, too.
+    let bytes = saved_by_excel(&[("A1", "=SEQUENCE(3)")], HISTORY);
+    let mut v = SheetsView::open_with_now(&bytes, "x.xlsx", Some(46000.0)).unwrap();
+    set(&mut v, &[("C1", "=SORT(A1#,,-1)"), ("D1", "=SUM(A1:A3)")]);
+    assert_eq!(shown(&v, "C1:D3"), "3 6|2 .|1 .");
+    v.shift_rows(0, 0, 1);
+    assert_eq!(shown(&v, "A2:D4"), "1 . 3 6|2 . 2 .|3 . 1 .");
+}
+
+#[test]
+fn results_come_back_whole_from_another_branch() {
+    let inputs = [("B1", "1"), ("A1", "=IF(B1,SEQUENCE(3),SEQUENCE(3,1,10))"), ("C1", "=SUM(A1:A3)")];
+    let mut v = SheetsView::open_with_now(&saved_by_excel(&inputs, HISTORY), "x.xlsx", Some(46000.0)).unwrap();
+    assert_eq!(shown(&v, "A1:C3"), "1 1 6|2 . .|3 . .");
+    set(&mut v, &[("B1", "0")]);
+    assert_eq!(shown(&v, "A1:C3"), "10 0 33|11 . .|12 . .");
+    assert!(v.undo());
+    assert_eq!(shown(&v, "A1:C3"), "1 1 6|2 . .|3 . .");
+    // Merged cells are in its way too.
+    v.toggle_merge(0, Range::parse("A2:B2").unwrap());
+    assert_eq!(shown(&v, "A1:A3"), "#SPILL!|.|.");
+    assert!(v.undo());
+    assert_eq!(shown(&v, "A1:C3"), "1 1 6|2 . .|3 . .");
+}
+
+#[test]
+fn results_are_held_whatever_couldnt_be_worked_out() {
+    let formulas = [
+        "_xlfn.SEQUENCE(3)+0*LEN(CELL(\"filename\",B1))",
+        "_xlfn.SEQUENCE(3)+0*LEN(INFO(\"system\"))",
+        "_xlfn.SEQUENCE(3)+0*LEN(PHONETIC(B1))",
+        "Prices",
+    ];
+    for formula in formulas {
+        let bytes = saved_by_excel(&[("A1", "=SEQUENCE(3)"), ("B1", "漢字")], formula);
+        let mut pkg = Package::read(&bytes).unwrap();
+        let name = format!("</sheets><definedNames><definedName name=\"Prices\">{HISTORY}</definedName></definedNames>");
+        pkg.replace("xl/workbook.xml", part(&bytes, "xl/workbook.xml").replace("</sheets>", &name).into_bytes()).unwrap();
+        let mut v = SheetsView::open_with_now(&pkg.to_bytes().unwrap(), "x.xlsx", Some(46000.0)).unwrap();
+        v.shift_rows(0, 9, 1);
+        assert_eq!(shown(&v, "A1:A3"), "1|2|3", "{formula}");
+    }
+}
+
+#[test]
+fn an_at_reads_only_its_cell() {
+    for typed in ["=@INDEX(B1:B3,0)", "=@OFFSET(B1,0,0,3,1)", "=@INDIRECT(\"B1:B3\")", "=SUM(@INDEX(B1:B3,0))"] {
+        let v = book(&[("B1", "10"), ("B2", "20"), ("E2", typed), ("B3", "=E2+1")]);
+        assert_eq!((shown(&v, "E2"), shown(&v, "B3")), ("20".into(), "21".into()), "{typed}");
+    }
+}
+
+#[test]
+fn arrays_come_through_whatever_theyre_in() {
+    let data = [("A1", "1"), ("A2", "2"), ("A3", "3"), ("B1", "10"), ("B2", "20"), ("B3", "30"), ("C1", "14"), ("C2", "2"), ("C3", "3")];
+    let cases = [
+        ("=ROWS(XLOOKUP(A1:A2,A1:A3,B1:B3))", "2"),
+        ("=ROWS(INDEX(B1:B3,{1;2}))", "2"),
+        ("=INDEX(XLOOKUP(A1:A2,A1:A3,B1:B3),2)", "20"),
+        ("=INDEX(INDEX(B1:B3,{1;2}),2)", "20"),
+        ("=INDEX(XLOOKUP(7,A1:A3,B1:B3,B1:B2),2)", "20"),
+        ("=SUM(@XLOOKUP(99,A1:A3,B1:B3,0))", "0"),
+        ("=SUM(B1:XLOOKUP(2,A1:A3,B1:B3))", "30"),
+        ("=OFFSET(INDIRECT(\"B1:B3\"),0,0)", "10|20|30"),
+        ("=OFFSET(OFFSET(B1,0,0,3,1),0,0)", "10|20|30"),
+        ("=XLOOKUP(1,A1:A3,OFFSET(B1,0,0,3,2))", "10 14"),
+        ("=INDEX(OFFSET(B1,0,0,3,2),1)", "10 14"),
+        ("=ROW((OFFSET(B1,0,0,3,1)))", "1|2|3"),
+        ("=ROW(IF(TRUE,OFFSET(B1,0,0,3,1)))", "1|2|3"),
+        ("=SUM(AGGREGATE(14,6,B1:B3,{1;2}))", "50"),
+        ("=SUM(ABS(AGGREGATE(14,6,B1:B3,SEQUENCE(2))))", "50"),
+        ("=AGGREGATE(C1,6,B1:B3,{1;2})", "30|20"),
+        ("=AGGREGATE(14,6,B1:B3,ROW(INDIRECT(\"1:2\")))", "30|20"),
+        ("=LET(x,INDEX(B1:B3,AGGREGATE(14,6,A1:A3,{1;2})),SUM(x))", "50"),
+        ("=AGGREGATE(9,6,B1:B3,A1:A3)", "66"),
+        ("=SUMPRODUCT(N(A1:A3>1))", "2"),
+        ("=SUMPRODUCT(N(A1:A3>1),B1:B3)", "50"),
+        ("=SUM(N({TRUE;TRUE;FALSE}))", "2"),
+        ("=N(B1:B3)", "10"),
+        ("=T({\"a\";1})", "a"),
+        ("=CELL(\"width\",A1)", "8 TRUE"),
+        ("=COLUMNS(PIVOTBY(SEQUENCE(300000,1,1,0),MOD(SEQUENCE(300000),15000),SEQUENCE(300000),SUM,0,0,,0))", "15001"),
+        ("=SUM(DROP(PIVOTBY({1;1;2},{1;2;1},{5;6;7},PERCENTOF,0,0,,0,,,3),1,1))", "2"),
+    ];
+    check(&data, &cases);
+    let days = [
+        ("=NETWORKDAYS.INTL(45000,45002,\"1111111\")", "0"),
+        ("=NETWORKDAYS.INTL(45000,45002,{1;7})", "3|2"),
+        // Whole arrays even in a formula that isn't one.
+        ("=MATCH(1,(A1:A3=2)*1,0)", "2"),
+        ("=MATCH(1,(A1:A3=2)*(B1:B3=20),0)", "2"),
+        ("=COLUMNS(A1:A3&\"x\")", "1"),
+        ("=ROWS(A1:A3&\"x\")", "3"),
+        ("=VLOOKUP(\"2x\",A1:A3&\"x\",1,FALSE)", "2x"),
+        ("=SLOPE(A1:A3*2,A1:A3)", "2"),
+        ("=INDEX(TRANSPOSE(A1:A3*2),1,3)", "6"),
+        ("=INDEX(A1:A3*2,3)", "6"),
+        ("=SUMPRODUCT(INDEX(B1:B3,{1;2}))", "30"),
+        ("=MATCH(20,INDEX(B1:B3,{1;2}),0)", "2"),
+        ("=SUMPRODUCT(XLOOKUP(A1:A2,A1:A3,B1:B3))", "30"),
+        ("=XMATCH(20,XLOOKUP(A1:A2,A1:A3,B1:B3))", "2"),
+        ("=VLOOKUP(20,INDEX(B1:B3,{1;2}),1,FALSE)", "20"),
+        ("=SUM(MMULT(TRANSPOSE(A1:A3*1),A1:A3*1))", "14"),
+    ];
+    check(&data, &days);
+    check(&data, &[("=WORKDAY.INTL(45000,2,\"1111111\")", "#VALUE!")]);
 }

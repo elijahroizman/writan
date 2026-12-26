@@ -3540,6 +3540,18 @@ mod tests {
         assert!(room.views[0].undo());
         room.sync();
         assert_eq!(shown(&room), ["1,2,3,"; 2]);
+        // Something in its way on both, and gone again, by undoing or not.
+        for undone in [true, false] {
+            set(&mut room, 0, "A2", "7");
+            assert_eq!(shown(&room), ["#SPILL!,7,,"; 2]);
+            if undone {
+                assert!(room.views[0].undo());
+            } else {
+                room.views[0].set_input(0, at("A2"), "");
+            }
+            room.sync();
+            assert_eq!(shown(&room), ["1,2,3,"; 2]);
+        }
         room.views[1].shift_rows(0, 0, 1);
         room.sync();
         assert_eq!(shown(&room), [",1,2,3"; 2]);

@@ -24,7 +24,7 @@ use office_engine::FxHashMap;
 use crate::calc::{CalcEngine, Rect};
 use crate::eval::V;
 use crate::formula::Expr;
-use crate::{Arrays, CellKey, SubsetEval};
+use crate::{Arrays, CellKey, FxHashSet, SubsetEval};
 
 /// How many times an array may change size in one go. One that still does reads what it fills, or
 /// what depends on that, and never comes to rest.
@@ -100,16 +100,26 @@ pub(crate) fn held_text(cell: &SheetCell) -> Option<String> {
     Some(cell.origin.get()?.child(ns::X, HELD)?.text())
 }
 
-/// Whether Writan can't work a formula out: something in it needs a service or another workbook, or
-/// isn't a function it or the workbook has.
-fn needs_more(formula: &Expr, names: &[crate::DefinedName]) -> bool {
+/// Whether Writan may not be able to work a formula out: something in it needs a service, another
+/// workbook or the computer Excel is on, or isn't a function it or the workbook has. `names` are the
+/// workbook's, with what they stand for.
+fn needs_more(formula: &Expr, names: &[(String, Expr)]) -> bool {
     let mut stack = vec![formula];
+    let mut followed = vec![false; names.len()];
     while let Some(e) = stack.pop() {
+        if let Expr::Name(_, name) | Expr::Call(name, _) = e {
+            for (i, (_, body)) in names.iter().enumerate().filter(|(_, (n, _))| n.eq_ignore_ascii_case(name)) {
+                if !std::mem::replace(&mut followed[i], true) {
+                    stack.push(body);
+                }
+            }
+        }
         match e {
             Expr::Call(name, args) => {
                 let known = match crate::functions::find(name) {
-                    Some(f) => !f.needs_service(),
-                    None => name == crate::formula::APPLY || names.iter().any(|n| n.name.eq_ignore_ascii_case(name)),
+                    // These ask about the computer, or how a word is read, now and then.
+                    Some(f) => !f.needs_service() && !matches!(f.name, "CELL" | "INFO" | "PHONETIC"),
+                    None => name == crate::formula::APPLY || names.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)),
                 };
                 if !known {
                     return true;
@@ -266,6 +276,28 @@ fn empty(doc: &mut Document, (s, r, c): CellKey) {
     }
 }
 
+/// The cells `rows` by `cols` from an array's own on.
+fn rect_of(key: CellKey, rows: usize, cols: usize) -> Rect {
+    (key.1, key.1.saturating_add((rows as u32).saturating_sub(1)), key.2, key.2.saturating_add((cols as u32).saturating_sub(1)))
+}
+
+/// Puts an array's results in its cells, all but its own.
+fn fill<R: IntoIterator<Item = Value>>(sheet: &mut Sheet, key: CellKey, grid: impl IntoIterator<Item = R>) {
+    for (r, row) in grid.into_iter().enumerate() {
+        for (c, value) in row.into_iter().enumerate().skip(usize::from(r == 0)) {
+            let at = CellRef::new(key.1 + r as u32, key.2 + c as u32);
+            let there = sheet.cell(at).is_some();
+            let cell = crate::view::commands::new_cell(sheet, at);
+            if cell.value != value {
+                cell.value = value;
+            }
+            if !cell.spilled.yes() {
+                cell.spilled = if there { Spilled::Over } else { Spilled::Made };
+            }
+        }
+    }
+}
+
 impl CalcEngine {
     fn is_dynamic(&self, key: &CellKey) -> Option<Rect> {
         self.arrays.anchors.get(key).filter(|(_, dynamic)| *dynamic).map(|(rect, _)| *rect)
@@ -354,6 +386,39 @@ impl CalcEngine {
         self.hold_results(doc);
     }
 
+    /// The arrays that hold their results. What reads one can be worked out from its cells, as they
+    /// show what it came to.
+    pub(crate) fn holders(&self, doc: &Document) -> FxHashSet<CellKey> {
+        let holds = |k: &CellKey| {
+            let cell = sheets_of(doc).get(k.0).and_then(|s| s.cell(CellRef::new(k.1, k.2)));
+            cell.and_then(|c| c.origin.get()).is_some_and(|c| c.child(ns::X, HELD).is_some())
+        };
+        self.arrays.anchors.iter().filter(|(k, (_, dynamic))| *dynamic && holds(k)).map(|(k, _)| *k).collect()
+    }
+
+    /// Fills the cells of arrays that hold their results again, after those moved or were let go of,
+    /// before anything that reads them is worked out.
+    pub(crate) fn refill(&mut self, doc: &mut Document, holders: &FxHashSet<CellKey>) {
+        let mut keys: Vec<CellKey> = holders.iter().filter(|k| self.is_dynamic(k) == Some((k.1, k.1, k.2, k.2))).copied().collect();
+        keys.sort_unstable();
+        for key in keys {
+            let at = CellRef::new(key.1, key.2);
+            let Some(values) = sheets_of(doc).get(key.0).and_then(|s| s.cell(at)).and_then(held) else { continue };
+            let rect = rect_of(key, values.len(), values.first().map_or(0, Vec::len));
+            if self.in_the_way(doc, key, rect).is_none_or(|others| !others.is_empty()) {
+                continue;
+            }
+            self.arrays.children.extend(cells(key.0, rect).filter(|c| *c != key).map(|c| (c, key)));
+            self.arrays.anchors.insert(key, (rect, true));
+            let Some(sheet) = sheets(doc).get_mut(key.0) else { continue };
+            set_range(&mut sheet.cell_mut(at).origin, &text_of(rect));
+            if let Some(first) = values.first().and_then(|r| r.first()) {
+                sheet.cell_mut(at).value = first.clone();
+            }
+            fill(sheet, key, values);
+        }
+    }
+
     /// Keeps what the arrays that can't be worked out fill, and those that read them, with their
     /// formulas.
     fn hold_results(&self, doc: &mut Document) {
@@ -361,9 +426,15 @@ impl CalcEngine {
         if !self.arrays.anchors.iter().any(|a| filled(&a)) {
             return;
         }
-        let names = crate::names(doc).to_vec();
+        let names: Vec<(String, Expr)> = crate::names(doc).iter().map(|n| (n.name.clone(), crate::parse_formula(&n.formula))).collect();
         let mut keys: Vec<CellKey> = self.parsed.iter().filter(|(_, e)| needs_more(e, &names)).map(|(k, _)| *k).collect();
-        keys.extend(self.readers(&keys));
+        if keys.is_empty() {
+            return;
+        }
+        // What reads them, or any cell they fill. INDIRECT and OFFSET may.
+        keys.extend(self.dynamic_formulas());
+        let filled: Vec<CellKey> = keys.iter().filter_map(|k| Some(cells(k.0, self.is_dynamic(k)?))).flatten().collect();
+        keys.extend(self.readers(&[&keys[..], &filled].concat()));
         for key in keys {
             let Some((r0, r1, c0, c1)) = self.is_dynamic(&key).filter(|rect| *rect != (key.1, key.1, key.2, key.2)) else { continue };
             let Some(sheet) = sheets(doc).get_mut(key.0) else { continue };
@@ -459,19 +530,29 @@ impl CalcEngine {
             let single = (key.1, key.1, key.2, key.2);
             let mut grid: Option<Rc<Vec<Vec<V>>>> = ev.spilled.remove(&key);
             if ev.kept.binary_search(&key).is_ok() {
-                // What the file says it came to is still there, or is put back.
-                let cell = sheets_of(doc).get(key.0).and_then(|s| s.cell(CellRef::new(key.1, key.2)));
-                let Some(values) = cell.filter(|_| old == single).and_then(held) else { continue };
-                if let Some(first) = values.first().and_then(|r| r.first()) {
-                    ev.results.retain(|r| r.0 != key);
-                    ev.results.push((key, first.clone()));
+                let sheet = &sheets_of(doc)[key.0];
+                if let Some(values) = sheet.cell(CellRef::new(key.1, key.2)).and_then(held) {
+                    // What the file says it came to, whatever was there since.
+                    let at = |r: usize, c: usize| (key.0, key.1 + r as u32, key.2 + c as u32);
+                    for (r, row) in values.iter().enumerate() {
+                        for (c, v) in row.iter().enumerate() {
+                            let cell = at(r, c);
+                            if sheet.value(CellRef::new(cell.1, cell.2)) != v {
+                                changed.push(cell);
+                            }
+                        }
+                    }
+                    if let Some(first) = values.first().and_then(|r| r.first()) {
+                        ev.results.retain(|r| r.0 != key);
+                        ev.results.push((key, first.clone()));
+                    }
+                    grid = Some(Rc::new(values.iter().map(|r| r.iter().map(V::from_value).collect()).collect()));
+                } else if old != single || grid.is_none() {
+                    // Its cells still show what it came to. One typed since fills them once.
+                    continue;
                 }
-                grid = Some(Rc::new(values.iter().map(|r| r.iter().map(V::from_value).collect()).collect()));
             }
-            let wanted = grid.as_ref().map_or(single, |g| {
-                let (rows, cols) = (g.len() as u32, g.first().map_or(0, Vec::len) as u32);
-                (key.1, key.1.saturating_add(rows - 1), key.2, key.2.saturating_add(cols - 1))
-            });
+            let wanted = grid.as_ref().map_or(single, |g| rect_of(key, g.len(), g.first().map_or(0, Vec::len)));
             let restless = self.spills.turns.get(&key).is_some_and(|n| *n >= MOST_TURNS);
             let others = match wanted != single {
                 true if restless => None,
@@ -518,20 +599,7 @@ impl CalcEngine {
             let Some(sheet) = sheets(doc).get_mut(key.0) else { continue };
             set_range(&mut sheet.cell_mut(CellRef::new(key.1, key.2)).origin, &text_of(new));
             let Some(grid) = grid.filter(|_| !blocked) else { continue };
-            for (r, row) in grid.iter().enumerate() {
-                for (c, v) in row.iter().enumerate().skip(usize::from(r == 0)) {
-                    let at = CellRef::new(key.1 + r as u32, key.2 + c as u32);
-                    let there = sheet.cell(at).is_some();
-                    let cell = crate::view::commands::new_cell(sheet, at);
-                    let value = v.to_value();
-                    if cell.value != value {
-                        cell.value = value;
-                    }
-                    if !cell.spilled.yes() {
-                        cell.spilled = if there { Spilled::Over } else { Spilled::Made };
-                    }
-                }
-            }
+            fill(sheet, key, grid.iter().map(|row| row.iter().map(V::to_value)));
         }
         // One that gave way and was worked out in this pass too has found that out already.
         displaced.retain(|k| !self.spills.blocked.contains_key(k));

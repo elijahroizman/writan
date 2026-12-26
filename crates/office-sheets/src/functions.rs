@@ -187,7 +187,7 @@ static FUNCTIONS: &[Function] = &[
     f("CLEAN", 1, 1, "s", "", OLD),
     f("CODE", 1, 1, "s", "", OLD),
     f("COLUMN", 0, 1, "r", "", OLD),
-    f("COLUMNS", 1, 1, "A", "", OLD),
+    f("COLUMNS", 1, 1, "a", "", OLD),
     f("COMBIN", 2, 2, "ss", "", OLD),
     f("COMBINA", 2, 2, "ss", "", FUTURE),
     f("COMPLEX", 2, 3, "sss", "", OLD),
@@ -220,10 +220,10 @@ static FUNCTIONS: &[Function] = &[
     f("CSC", 1, 1, "s", "", FUTURE),
     f("CSCH", 1, 1, "s", "", FUTURE),
     f("CUBEKPIMEMBER", 3, 4, "ssss", "", OLD | SERVICE),
-    f("CUBEMEMBER", 2, 3, "sss", "", OLD | SERVICE),
+    f("CUBEMEMBER", 2, 3, "sas", "", OLD | SERVICE),
     f("CUBEMEMBERPROPERTY", 3, 3, "sss", "", OLD | SERVICE),
     f("CUBERANKEDMEMBER", 3, 4, "ssss", "", OLD | SERVICE),
-    f("CUBESET", 2, 5, "sssss", "", OLD | SERVICE),
+    f("CUBESET", 2, 5, "sasss", "", OLD | SERVICE),
     f("CUBESETCOUNT", 1, 1, "s", "", OLD | SERVICE),
     f("CUBEVALUE", 1, 255, "s", "s", OLD | SERVICE),
     f("CUMIPMT", 6, 6, "ssssss", "", OLD),
@@ -329,7 +329,7 @@ static FUNCTIONS: &[Function] = &[
     f("HEX2BIN", 1, 2, "ss", "", OLD),
     f("HEX2DEC", 1, 1, "s", "", OLD),
     f("HEX2OCT", 1, 2, "ss", "", OLD),
-    f("HLOOKUP", 3, 4, "sAss", "", OLD),
+    f("HLOOKUP", 3, 4, "sass", "", OLD),
     f("HOUR", 1, 1, "s", "", OLD),
     f("HSTACK", 1, 254, "A", "A", FUTURE | ARRAY),
     f("HYPERLINK", 1, 2, "ss", "", OLD),
@@ -412,7 +412,7 @@ static FUNCTIONS: &[Function] = &[
     f("LOWER", 1, 1, "s", "", OLD),
     f("MAKEARRAY", 3, 3, "ssl", "", FUTURE | ARRAY),
     f("MAP", 2, 254, "A", "A", FUTURE | ARRAY),
-    f("MATCH", 2, 3, "sAs", "", OLD),
+    f("MATCH", 2, 3, "sas", "", OLD),
     f("MAX", 1, 255, "a", "a", OLD),
     f("MAXA", 1, 255, "a", "a", OLD),
     f("MAXIFS", 3, 255, "a", "as", FUTURE),
@@ -441,7 +441,7 @@ static FUNCTIONS: &[Function] = &[
     f("NEGBINOM.DIST", 4, 4, "ssss", "", FUTURE),
     f("NEGBINOMDIST", 3, 3, "sss", "", OLD),
     f("NETWORKDAYS", 2, 3, "ssa", "", OLD),
-    f("NETWORKDAYS.INTL", 2, 4, "ssaa", "", OLD),
+    f("NETWORKDAYS.INTL", 2, 4, "sssa", "", OLD),
     f("NOMINAL", 2, 2, "ss", "", OLD),
     f("NORM.DIST", 4, 4, "ssss", "", FUTURE),
     f("NORM.INV", 3, 3, "sss", "", FUTURE),
@@ -522,7 +522,7 @@ static FUNCTIONS: &[Function] = &[
     f("ROUNDDOWN", 2, 2, "ss", "", OLD),
     f("ROUNDUP", 2, 2, "ss", "", OLD),
     f("ROW", 0, 1, "r", "", OLD),
-    f("ROWS", 1, 1, "A", "", OLD),
+    f("ROWS", 1, 1, "a", "", OLD),
     f("RRI", 3, 3, "sss", "", FUTURE),
     f("RSQ", 2, 2, "AA", "", OLD),
     f("RTD", 3, 255, "sss", "s", OLD | SERVICE),
@@ -618,7 +618,7 @@ static FUNCTIONS: &[Function] = &[
     f("VARP", 1, 255, "a", "a", OLD),
     f("VARPA", 1, 255, "a", "a", OLD),
     f("VDB", 5, 7, "sssssss", "", OLD),
-    f("VLOOKUP", 3, 4, "sAss", "", OLD),
+    f("VLOOKUP", 3, 4, "sass", "", OLD),
     f("VSTACK", 1, 254, "A", "A", FUTURE | ARRAY),
     f("WEBSERVICE", 1, 1, "s", "", FUTURE | SERVICE),
     f("WEEKDAY", 1, 2, "ss", "", OLD),
@@ -626,12 +626,12 @@ static FUNCTIONS: &[Function] = &[
     f("WEIBULL", 4, 4, "ssss", "", OLD),
     f("WEIBULL.DIST", 4, 4, "ssss", "", FUTURE),
     f("WORKDAY", 2, 3, "ssa", "", OLD),
-    f("WORKDAY.INTL", 2, 4, "ssaa", "", OLD),
+    f("WORKDAY.INTL", 2, 4, "sssa", "", OLD),
     f("WRAPCOLS", 2, 3, "Ass", "", FUTURE | ARRAY),
     f("WRAPROWS", 2, 3, "Ass", "", FUTURE | ARRAY),
     f("XIRR", 2, 3, "aas", "", OLD),
-    f("XLOOKUP", 3, 6, "sAAnss", "", FUTURE),
-    f("XMATCH", 2, 4, "sAss", "", FUTURE),
+    f("XLOOKUP", 3, 6, "saanss", "", FUTURE),
+    f("XMATCH", 2, 4, "sass", "", FUTURE),
     f("XNPV", 3, 3, "saa", "", OLD),
     f("XOR", 1, 254, "a", "a", FUTURE),
     f("YEAR", 1, 1, "s", "", OLD),
@@ -649,11 +649,12 @@ static FUNCTIONS: &[Function] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::eval::{eval, Book, V};
 
     /// Each has code that works it out, here or in `eval.rs`.
     #[test]
     fn every_function_is_worked_out() {
-        use crate::eval::{eval, Book, Values, V};
+        use crate::eval::Values;
         struct Asked(Values, bool);
         impl Book for Asked {
             fn cell(&mut self, sheet: Option<&str>, row: u32, col: u32) -> V {
@@ -682,6 +683,80 @@ mod tests {
             assert!(v != V::Err("#NAME?") || f.name == "LET", "{}", f.name);
             assert_eq!(book.1, f.needs_service(), "{}", f.name);
         }
+    }
+
+    /// Numbers in every cell, in a plain formula.
+    struct Numbers;
+    impl Book for Numbers {
+        fn cell(&mut self, _: Option<&str>, row: u32, col: u32) -> V {
+            V::Num(f64::from(row * row + 2 * row + 3 * col + 1))
+        }
+        fn extent(&self, _: Option<&str>) -> Option<(u32, u32)> {
+            Some((9, 9))
+        }
+        fn name(&self, _: Option<&str>, _: &str) -> Option<Expr> {
+            None
+        }
+        fn date_system(&self) -> crate::DateSystem {
+            Default::default()
+        }
+        fn now(&self) -> Option<f64> {
+            Some(46000.0)
+        }
+    }
+
+    /// An argument the table says is a whole array is one even if it has to be worked out, in a
+    /// formula that isn't an array itself.
+    #[test]
+    fn whole_arrays_are_worked_out_whole() {
+        let work_out = |text: &str| format!("{:?}", eval(&crate::parse_formula(text), &mut Numbers));
+        // Those whose other arguments can't all be 1.
+        let whole = |name: &str| {
+            match name {
+                "FORECAST.ETS" => "FORECAST.ETS(6,#,{1;2;3;4})",
+                "FORECAST.ETS.CONFINT" => "FORECAST.ETS.CONFINT(6,#,{1;2;3;4})",
+                "FORECAST.ETS.SEASONALITY" => "FORECAST.ETS.SEASONALITY(#,{1;2;3;4})",
+                "FORECAST.ETS.STAT" => "FORECAST.ETS.STAT(#,{1;2;3;4},1)",
+                "PROB" => "PROB(#,#/30,1,9)",
+                "MMULT" => "MMULT(#,TRANSPOSE(#))",
+                "MDETERM" | "MINVERSE" => return format!("{name}(B1:C2)"),
+                "FILTER" => "FILTER(#,#>3)",
+                "GROUPBY" => "GROUPBY(#,#,SUM)",
+                "PIVOTBY" => "PIVOTBY(#,#,#,SUM)",
+                "MAP" => "MAP(#,LAMBDA(x,x+1))",
+                "BYROW" => "BYROW(#,LAMBDA(x,SUM(x)))",
+                "BYCOL" => "BYCOL(#,LAMBDA(x,SUM(x)))",
+                "REDUCE" => "REDUCE(0,#,LAMBDA(a,b,a+b))",
+                "SCAN" => "SCAN(0,#,LAMBDA(a,b,a+b))",
+                "T.TEST" | "TTEST" => return format!("{name}(A1:A4,{{1;2;4;9}},1,2)"),
+                "SORT" => "SORT(#,1)",
+                "SORTBY" => "SORTBY(#,#,-1)",
+                "EXPAND" => "EXPAND(#,4,1)",
+                "INDEX" => "INDEX(#,2)",
+                "LOOKUP" => "LOOKUP(8,#)",
+                "WRAPROWS" | "WRAPCOLS" => return format!("{name}(A1:A4,2)"),
+                _ => return String::new(),
+            }
+            .replace('#', "A1:A4")
+        };
+        let mut wrong = Vec::new();
+        for f in FUNCTIONS.iter().filter(|f| !f.needs_service()) {
+            let some = (0..usize::from(f.min).max(2).min(f.max.into())).map(|i| if f.param(i) == b'A' { "A1:A4" } else { "1" });
+            let plain = match whole(f.name) {
+                known if !known.is_empty() => known,
+                _ => format!("{}({})", f.name, some.collect::<Vec<_>>().join(",")),
+            };
+            if !plain.contains(':') {
+                continue;
+            }
+            let calculated = plain.replace("A1:A4", "(A1:A4*1)").replace("B1:C2", "(B1:C2*1)");
+            let wanted = work_out(&plain);
+            let got = work_out(&calculated);
+            if wanted.contains("Err") || got != wanted {
+                wrong.push(format!("{plain} is {wanted}, and worked out {got}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]
