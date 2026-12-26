@@ -107,6 +107,7 @@ def main():
     parser.add_argument("--formats", default=",".join(TARGETS))
     parser.add_argument("--sample", type=int, default=40, help="files of each format; 0 for all")
     parser.add_argument("--seed", default="1")
+    parser.add_argument("--larger", type=int, default=0, metavar="KB", help="only files at least this large, which leaves out most one-word tests")
     parser.add_argument("--worst", type=int, default=12)
     parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     parser.add_argument("--timeout", type=int, default=40)
@@ -117,7 +118,7 @@ def main():
     found = [p.resolve() for f in args.folder for p in ([f] if f.is_file() else sorted(f.rglob("*"))) if p.is_file()]
     files = []
     for kind in args.formats.split(","):
-        some = [p for p in found if p.suffix.lower() == f".{kind}"]
+        some = [p for p in found if p.suffix.lower() == f".{kind}" and p.stat().st_size >= args.larger * 1024]
         random.Random(args.seed).shuffle(some)
         files += some[: args.sample] if args.sample else some
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:

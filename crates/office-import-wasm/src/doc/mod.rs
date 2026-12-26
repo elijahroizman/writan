@@ -70,6 +70,8 @@ struct Reader<'a> {
     comments: HashMap<usize, usize>,
     /// Bookmarks and the text of comments start and end at these places.
     events: BTreeMap<usize, Vec<Inline>>,
+    /// How wide the first section's text is, for lines that go across it.
+    text_width: i64,
     /// How many text boxes the text being read is in.
     boxes: usize,
 }
@@ -117,7 +119,9 @@ impl<'a> Reader<'a> {
         let styles = Styles::read(file, &names, &mut doc);
         lists::read(file, &names, &styles, &mut doc);
         let sections = sections(file);
+        let text_width = sections.first().map_or(0, |(_, s)| (s.width - s.left - s.right).max(0) as i64 * 635);
         let mut reader = Reader {
+            text_width,
             file,
             names,
             styles,
@@ -472,7 +476,7 @@ impl<'a> Reader<'a> {
             mark::COMMENT => out.extend(self.comments.get(&at).map(|&i| Inline::CommentEnd(i))),
             mark::PICTURE => {
                 let Some(place) = run.picture.filter(|_| !run.is_data) else { return };
-                let drawing = self.art.inline(&self.file.data, place as usize, 0);
+                let drawing = self.art.inline(&self.file.data, place as usize, self.text_width);
                 out.extend(drawing.map(|d| Inline::Drawing(chars.clone(), Box::new(d))));
             }
             _ => {

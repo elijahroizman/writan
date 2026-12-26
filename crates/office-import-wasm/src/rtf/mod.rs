@@ -13,10 +13,11 @@ use std::collections::HashMap;
 use encoding_rs::Encoding;
 use office_legacy::language::language_tag;
 use office_legacy::package::Package;
+use office_legacy::xml::escape;
 
 use crate::doc::props::{date, highlight};
 use crate::doc::styles::style_id;
-use crate::word::diff::{chars_against, chars_over, para_against, para_over};
+use crate::word::diff::{chars_against, chars_over, para_against};
 use crate::word::fields::{kind, link, Field};
 use crate::word::model::*;
 use crate::word::write::{write, MAIN};
@@ -61,6 +62,8 @@ enum Dest {
     ListText,
     /// A shape's instructions: only the words in it count.
     Shape,
+    /// An equation, whose words are the new format's elements with an `m` in front.
+    Math,
 }
 
 /// What to do when a group ends.
@@ -69,9 +72,10 @@ enum End {
     Nothing,
     Title,
     Author,
-    BookmarkStart,
-    BookmarkEnd,
+    BookmarkFrom,
+    BookmarkTo,
     FieldCode,
+    Choice,
     Field,
     Header(bool, Which),
     Note(bool),
@@ -80,8 +84,8 @@ enum End {
     CommentAuthor,
     CommentDate,
     CommentRef,
-    CommentStart,
-    CommentEnd,
+    CommentFrom,
+    CommentTo,
     Picture,
     Shape,
     Group,
@@ -95,9 +99,10 @@ enum End {
     Font,
     OtherFont,
     Style,
-    DefaultChars,
-    DefaultPara,
     OldBox,
+    Math,
+    MathElement,
+    MathValue,
 }
 
 /// Which text the words for complex scripts, East Asian text and the rest are about.
@@ -154,6 +159,15 @@ struct FieldIn {
     chars: Chars,
     shown: Option<(usize, usize)>,
     story: usize,
+    form: Form,
+}
+
+/// A form's box or list: its choices, which one it has, and which it starts with.
+#[derive(Default)]
+struct Form {
+    result: Option<i32>,
+    default: i32,
+    choices: Vec<String>,
 }
 
 #[derive(Default)]
@@ -228,6 +242,10 @@ struct Reader {
     comment_events: Vec<String>,
     bookmarks: HashMap<String, u32>,
     old_box: [i32; 4],
+    /// Equations being read, the elements open in them, and how their letters look.
+    math: Vec<String>,
+    math_open: Vec<String>,
+    math_style: &'static str,
     note_chars: Chars,
 }
 
@@ -329,6 +347,7 @@ const BORDERS: &[(&str, &str)] = &[
     ("brdrinset", "inset"),
     ("brdrnone", "nil"),
     ("brdrnil", "nil"),
+    ("brdrtbl", "nil"),
 ];
 
 /// Characters that have a word.
@@ -466,6 +485,9 @@ impl Reader {
             comment_events: Vec::new(),
             bookmarks: HashMap::new(),
             old_box: [0; 4],
+            math: Vec::new(),
+            math_open: Vec::new(),
+            math_style: "",
             note_chars: Chars::default(),
         }
     }
@@ -611,7 +633,9 @@ impl Reader {
             return;
         }
         let font = self.fonts.get(if self.state.dest == Dest::Fonts { &self.font_now } else { &self.state.font });
-        let own = font.and_then(|f| f.page.and_then(code_page).or_else(|| charset_page(f.charset?)));
+        // A Western font in an East Asian document: what it doesn't have is in the document's own code page.
+        let own = font.filter(|f| f.page.is_some() || self.page.is_single_byte() || f.charset != Some(0));
+        let own = own.and_then(|f| f.page.and_then(code_page).or_else(|| charset_page(f.charset?)));
         self.text.push_str(&own.unwrap_or(self.page).decode_without_bom_handling(&bytes).0);
     }
 
@@ -656,6 +680,17 @@ impl Reader {
             }
             Dest::Authors => self.authors.extend(text.split_terminator(';').map(|a| a.trim().to_string())),
             Dest::LevelText => self.level_text(&text),
+            Dest::Math => {
+                // Only a run has text of its own.
+                if let Some(m) = self.math.last_mut().filter(|_| self.math_open.last().is_some_and(|e| e == "r") && !text.trim().is_empty())
+                {
+                    let style = self.math_style;
+                    if !style.is_empty() {
+                        m.push_str(&format!("<m:rPr><m:sty m:val=\"{style}\"/></m:rPr>"));
+                    }
+                    m.push_str(&format!("<m:t xml:space=\"preserve\">{}</m:t>", escape(&text)));
+                }
+            }
             Dest::Skip | Dest::Picture | Dest::Lists | Dest::Overrides | Dest::Shape | Dest::Styles => {}
         }
     }
@@ -846,7 +881,7 @@ impl Reader {
                 let name = kept();
                 self.fonts.entry(self.font_now).or_default().font.other = Some(name.trim().to_string()).filter(|n| !n.is_empty());
             }
-            End::BookmarkStart => {
+            End::BookmarkFrom => {
                 let name = kept();
                 let id = self.bookmarks.len() as u32;
                 if !self.bookmarks.contains_key(&name) && !name.is_empty() {
@@ -854,7 +889,7 @@ impl Reader {
                     self.push(Inline::BookmarkStart(id, name));
                 }
             }
-            End::BookmarkEnd => {
+            End::BookmarkTo => {
                 let name = kept();
                 // Taken, so that a second end is left out.
                 if let Some(id) = self.bookmarks.get_mut(&name).filter(|id| **id != u32::MAX) {
@@ -866,6 +901,12 @@ impl Reader {
                 let code = kept();
                 if let Some(f) = self.fields.last_mut() {
                     f.code.push_str(&code);
+                }
+            }
+            End::Choice => {
+                let choice = kept();
+                if let Some(f) = self.fields.last_mut() {
+                    f.form.choices.push(choice);
                 }
             }
             End::Field => self.end_field(),
@@ -897,14 +938,14 @@ impl Reader {
             End::CommentAuthor => self.comment.author = kept(),
             End::CommentDate => self.comment.date = kept().trim().parse::<i64>().ok().and_then(|d| date(d as u32)),
             End::CommentRef => self.comment_ref = Some(kept()),
-            End::CommentStart => {
+            End::CommentFrom => {
                 // Which comment it is isn't known until that comes, so its name's place is kept.
                 let name = kept();
                 let i = self.comment_events.len();
                 self.comment_events.push(name);
                 self.push(Inline::CommentStart(usize::MAX - i));
             }
-            End::CommentEnd => _ = kept(),
+            End::CommentTo => _ = kept(),
             End::Picture => {
                 let Some(p) = self.picts.pop() else { return };
                 if let Some(s) = self.shapes.last_mut().filter(|_| !self.prop.is_empty()) {
@@ -998,12 +1039,27 @@ impl Reader {
                 self.level = Level::default();
             }
             End::Style => self.end_style(),
-            End::DefaultChars => {
-                let mut c = self.state.chars.clone();
-                c.font = self.font_name(self.state.font);
-                self.doc.default_chars = chars_over(&c, &self.doc.default_chars);
+            End::Math => {
+                let Some(m) = self.math.pop() else { return };
+                // One in the group for a paragraph's equations is part of that.
+                match self.math.last_mut() {
+                    Some(outer) => outer.push_str(&format!("<m:oMath>{m}</m:oMath>")),
+                    None if m.starts_with("<m:oMath>") => self.push(Inline::Math(m)),
+                    None if m.is_empty() => {}
+                    None => self.push(Inline::Math(format!("<m:oMath>{m}</m:oMath>"))),
+                }
             }
-            End::DefaultPara => self.doc.default_para = para_over(&self.state.para, &self.doc.default_para),
+            End::MathElement => {
+                if let (Some(name), Some(m)) = (self.math_open.pop(), self.math.last_mut()) {
+                    m.push_str(&format!("</m:{name}>"));
+                }
+            }
+            End::MathValue => {
+                let value = kept();
+                if let (Some(name), Some(m)) = (self.math_open.pop(), self.math.last_mut()) {
+                    m.push_str(&format!("<m:{name} m:val=\"{}\"/>", escape(value.trim())));
+                }
+            }
         }
     }
 
@@ -1068,6 +1124,16 @@ impl Reader {
             return;
         }
         let kind = kind(&f.code);
+        // A form's box or list has no text of its own.
+        let now = f.form.result.unwrap_or(f.form.default);
+        let form = match f.code.trim() {
+            c if c.starts_with("FORMCHECKBOX") => Some(if now == 1 { "☒".into() } else { "☐".into() }),
+            c if c.starts_with("FORMDROPDOWN") => usize::try_from(now).ok().and_then(|i| f.form.choices.get(i)).cloned(),
+            _ => None,
+        };
+        if let Some(form) = form {
+            return self.push(Inline::Text(f.chars, form));
+        }
         let Some((ended, at)) = f.shown else {
             // Nothing shown yet. Word works it out.
             if kind == Field::Kept {
@@ -1147,8 +1213,8 @@ impl Reader {
                 self.list_level = Some((self.list.levels.len().max(self.list.starts.len()) as u8, None, None));
                 self.state.end = End::OverrideLevel;
             }
-            "defchp" => self.state.end = End::DefaultChars,
-            "defpap" => self.state.end = End::DefaultPara,
+            // Every paragraph and run says these again.
+            "defchp" | "defpap" => self.state.dest = Dest::Skip,
             "info" => {}
             "title" => self.keep(End::Title),
             "author" => self.keep(End::Author),
@@ -1158,10 +1224,13 @@ impl Reader {
             }
             "field" => {
                 let (chars, story) = (self.chars(), self.stories.len());
-                self.fields.push(FieldIn { code: String::new(), chars, shown: None, story });
+                self.fields.push(FieldIn { code: String::new(), chars, shown: None, story, form: Form::default() });
                 self.state.end = End::Field;
             }
             "fldinst" => self.keep(End::FieldCode),
+            "formfield" => self.state.dest = Dest::Shape,
+            "ffl" => self.keep(End::Choice),
+            "ffname" | "ffhelptext" | "ffstattext" | "ffformat" | "ffentrymcr" | "ffexitmcr" => self.state.dest = Dest::Skip,
             "fldrslt" => {
                 let (ended, at) = (self.story().ended, self.story().content.len());
                 if let Some(f) = self.fields.last_mut() {
@@ -1169,8 +1238,8 @@ impl Reader {
                 }
                 self.state.dest = Dest::Body;
             }
-            "bkmkstart" => self.keep(End::BookmarkStart),
-            "bkmkend" => self.keep(End::BookmarkEnd),
+            "bkmkstart" => self.keep(End::BookmarkFrom),
+            "bkmkend" => self.keep(End::BookmarkTo),
             "header" | "headerr" => self.start_story(End::Header(true, Which::Default), None),
             "headerl" => self.start_story(End::Header(true, Which::Even), None),
             "headerf" => self.start_story(End::Header(true, Which::First), None),
@@ -1185,15 +1254,22 @@ impl Reader {
             "atnauthor" => self.keep(End::CommentAuthor),
             "atndate" => self.keep(End::CommentDate),
             "atnref" => self.keep(End::CommentRef),
-            "atrfstart" => self.keep(End::CommentStart),
-            "atrfend" => self.keep(End::CommentEnd),
+            "atrfstart" => self.keep(End::CommentFrom),
+            "atrfend" => self.keep(End::CommentTo),
             "annotation" => self.start_story(End::Comment, None),
             "pict" => {
                 self.state.dest = Dest::Picture;
                 self.state.end = End::Picture;
                 self.picts.push(Pict::default());
             }
-            "shppict" => {}
+            "shppict" | "mmath" => {}
+            // The equation again, for programs that don't know them.
+            "mmathPict" => self.state.dest = Dest::Skip,
+            "moMathPara" | "moMath" => {
+                self.math.push(String::new());
+                self.state.dest = Dest::Math;
+                self.state.end = End::Math;
+            }
             // The same again for older programs.
             "nonshppict" | "shprslt" | "result" if name != "result" => self.state.dest = Dest::Skip,
             "shp" | "shpgrp" if self.shapes.len() < 32 => {
@@ -1222,10 +1298,10 @@ impl Reader {
             | "keywords" | "comment" | "subject" | "doccomm" | "company" | "manager" | "category" | "hlinkbase" | "creatim" | "revtim"
             | "printim" | "buptim" | "userprops" | "docvar" | "ftnsep" | "ftnsepc" | "ftncn" | "aftnsep" | "aftnsepc" | "aftncn" | "tc"
             | "xe" | "rxe" | "txe" | "pnseclvl" | "pn" | "nonesttables" | "background" | "panose" | "fontemb" | "fontfile" | "fname"
-            | "formfield" | "ffdeftext" | "blipuid" | "picprop" | "atnicn" | "atnparent" | "bkmkpub" | "wgrffmtfilter" | "passwordhash"
-            | "private" | "oldpprops" | "oldcprops" | "oldtprops" | "oldsprops" | "factoidname" | "hsv" | "keycode" | "datafield"
-            | "mmath" | "protusertbl" | "writereservhash" | "xform" | "xmlopen" | "xmlclose" | "xmlattrname" | "xmlattrvalue"
-            | "staticval" | "propname" | "linkval" => {
+            | "ffdeftext" | "blipuid" | "picprop" | "atnicn" | "atnparent" | "bkmkpub" | "wgrffmtfilter" | "passwordhash" | "private"
+            | "oldpprops" | "oldcprops" | "oldtprops" | "oldsprops" | "factoidname" | "hsv" | "keycode" | "datafield" | "protusertbl"
+            | "writereservhash" | "xform" | "xmlopen" | "xmlclose" | "xmlattrname" | "xmlattrvalue" | "staticval" | "propname"
+            | "linkval" => {
                 self.state.dest = Dest::Skip;
             }
             _ => return false,
@@ -1254,13 +1330,17 @@ impl Reader {
         if self.destination(name) {
             return;
         }
-        if optional {
+        // What's optional is skipped, unless it's a word that's known anyway.
+        if optional && !self.format_word(name, value, n, yes) {
             self.state.dest = Dest::Skip;
+        }
+        if optional {
             return;
         }
         let dest = self.state.dest;
         match dest {
             Dest::Picture => return self.picture_word(name, n),
+            Dest::Math => return self.math_word(name, n),
             Dest::Shape => return self.shape_word(name, n),
             Dest::Fonts => return self.font_word(name, n),
             Dest::Colors => {
@@ -1344,6 +1424,42 @@ impl Reader {
         self.push(Inline::Field(c.clone(), code.into(), vec![Inline::Text(c, "1".into())]));
     }
 
+    /// A word in an equation: `\\mf` for a fraction, `\\mnum` for its top.
+    fn math_word(&mut self, name: &str, n: i32) {
+        const ELEMENTS: &str =
+            " acc accPr bar barPr box boxPr borderBox borderBoxPr d dPr e eqArr eqArrPr f fName fPr func funcPr groupChr \
+             groupChrPr den deg lim limLow limLowPr limUpp limUppPr m mPr mr mc mcs mcPr nary naryPr num phant phantPr r rad radPr sPre \
+             sPrePr sSub sSubPr sSubSup sSubSupPr sSup sSupPr sub sup ";
+        const VALUES: &str =
+            " chr begChr endChr sepChr pos vertJc type degHide subHide supHide limLoc grow shp count mcJc baseJc rSpRule rSp cGpRule \
+             cGp plcHide hideTop hideBot hideLeft hideRight strikeH strikeV strikeBLTR strikeTLBR show zeroWid zeroAsc zeroDesc transp \
+             opEmu noBreak diff maxDist objDist ";
+        let Some(element) = name.strip_prefix('m') else { return };
+        let is = |list: &str| list.split_whitespace().any(|e| e == element);
+        // One to a group, and anything else says nothing here.
+        let own = self.state.end == End::Nothing;
+        match element {
+            "sty" => self.math_style = ["p", "b", "i", "bi"].get(n as usize).copied().unwrap_or(""),
+            "nor" => self.math_style = "p",
+            "ctrlPr" | "oMathParaPr" | "argPr" => self.state.dest = Dest::Skip,
+            _ if own && is(ELEMENTS) => {
+                if element == "r" {
+                    self.math_style = "";
+                }
+                if let Some(m) = self.math.last_mut() {
+                    m.push_str(&format!("<m:{element}>"));
+                }
+                self.math_open.push(element.into());
+                self.state.end = End::MathElement;
+            }
+            _ if own && is(VALUES) => {
+                self.math_open.push(element.into());
+                self.keep(End::MathValue);
+            }
+            _ => {}
+        }
+    }
+
     fn picture_word(&mut self, name: &str, n: i32) {
         let Some(p) = self.picts.last_mut() else { return };
         match name {
@@ -1371,6 +1487,8 @@ impl Reader {
             "dpy" => self.old_box[1] = n,
             "dpxsize" => self.old_box[2] = n,
             "dpysize" => self.old_box[3] = n,
+            "ffres" => _ = self.fields.last_mut().map(|f| f.form.result = Some(n).filter(|n| *n != 25)),
+            "ffdefres" => _ = self.fields.last_mut().map(|f| f.form.default = n),
             _ => {}
         }
         let Some(s) = self.shapes.last_mut() else { return };
@@ -1826,6 +1944,7 @@ impl Reader {
             let f = self.fonts.get(&self.default_font)?;
             Some(f.font.name.trim().to_string()).filter(|n| !n.is_empty())
         });
+        doc.default_chars.font.get_or_insert_with(|| "Times New Roman".into());
         let mut fonts: Vec<(i32, Font)> =
             self.fonts.into_iter().map(|(n, f)| (n, Font { name: f.font.name.trim().into(), ..f.font })).collect();
         fonts.sort_by_key(|f| f.0);

@@ -24,6 +24,27 @@ pub struct Pict {
     pub half: Option<u8>,
 }
 
+/// How many dots wide and high a picture says it is.
+fn dots(data: &[u8]) -> Option<(u16, u16)> {
+    let word = |at: usize| Some(u16::from_be_bytes(data.get(at..at + 2)?.try_into().ok()?));
+    match data {
+        [0x89, b'P', ..] => Some((word(18)?, word(22)?)),
+        [b'G', b'I', ..] => Some((word(6)?.swap_bytes(), word(8)?.swap_bytes())),
+        [0xFF, 0xD8, ..] => {
+            let mut at = 2;
+            loop {
+                // Each part has its length after its name, and the one for the picture's frame its size too.
+                match data.get(at..at + 2)? {
+                    [0xFF, 0xC0..=0xCF] if !matches!(data[at + 1], 0xC4 | 0xC8 | 0xCC) => return Some((word(at + 7)?, word(at + 5)?)),
+                    [0xFF, _] => at += 2 + word(at + 2)?.max(2) as usize,
+                    _ => return None,
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
 /// The document's pictures, each written into the package as it's found.
 pub struct Media {
     pub package: Package,
@@ -74,7 +95,12 @@ impl Media {
             (0, size) => size as i64 * 15,
             (goal, _) => goal as i64,
         };
-        let sizes = [full(p.goal.0, p.size.0).max(1), full(p.goal.1, p.size.1).max(1)];
+        let mut sizes = [full(p.goal.0, p.size.0), full(p.goal.1, p.size.1)];
+        if sizes.iter().any(|s| *s <= 0) {
+            let (w, h) = dots(&p.data)?;
+            sizes = [w as i64 * 15, h as i64 * 15];
+        }
+        let sizes = sizes.map(|s| s.max(1));
         let [l, t, r, b] = p.crop.map(|c| c as i64);
         let shown =
             |full: i64, cut: i64, scale: Option<i32>| (full - cut).max(1) * scale.unwrap_or(100).clamp(1, 10_000) as i64 / 100 * EMU;

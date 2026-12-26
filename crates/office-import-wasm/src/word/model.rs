@@ -296,6 +296,8 @@ pub enum Inline {
     CommentStart(usize),
     CommentEnd(usize),
     Drawing(Chars, Box<Drawing>),
+    /// An equation: one or more `<m:oMath>`.
+    Math(String),
 }
 
 #[derive(Clone, Debug, Default)]
