@@ -3,7 +3,7 @@
 // loaded with the first server or file from one.
 
 import { diskDigest, getEditor, useWorkspace, type DocTab, type RecoveredDoc } from '../state/workspace'
-import { committed, COMPACT_BYTE_LIMIT, COMPACT_OP_LIMIT, MAX_WAIT, cancelCompact, enqueueStrict, forceFullSnapshot, forget, newWalGen, onServer, opLogStart, revisions, schedule, scheduleCompact, stopped, stored, storedMeta, timers, unadoptedOldIds, updateDocMetadata, walRangeFor, walState, withStore, withWal, type WalEntry } from './recovery'
+import { committed, COMPACT_BYTE_LIMIT, COMPACT_OP_LIMIT, MAX_WAIT, cancelCompact, enqueueStrict, forceFullSnapshot, forget, newWalGen, onServer, opLogStart, passwordOf, revisions, schedule, scheduleCompact, sealDocument, sealNote, stopped, stored, storedMeta, timers, unadoptedOldIds, updateDocMetadata, walRangeFor, walState, withStore, withWal, type WalEntry } from './recovery'
 import { showMessage } from './platform'
 import { isServerPath, onMachine } from './remote'
 import { dropHolds, holdGone, startHolds, syncHolds, wantHold } from './serverHolds'
@@ -53,7 +53,7 @@ async function appendServerOps(tabId: string, op: string) {
   if (!st || !op) return
   if (!row) throw new Error('The stored edits have no key.')
   const letGo = watchLetGo(tabId)
-  const entry: WalEntry = { docId: tabId, seq: st.seq + 1, gen: st.gen, op: await encrypt(row.key, op) }
+  const entry: WalEntry = { docId: tabId, seq: st.seq + 1, gen: st.gen, op: await encrypt(row.key, await sealNote(tabId, passwordOf(tabId), op)) }
   // Saved meanwhile, and the row with it.
   if (letGo()) return
   await enqueueStrict(() =>
@@ -86,7 +86,7 @@ async function storeServerRow(tabId: string, path: string, base: string, content
   const oldKey = row?.key
   const seal = async (key: string) => ({
     key,
-    op: op && (await encrypt(key, op)),
+    op: op && (await encrypt(key, await sealNote(tabId, now.password, op))),
     delta: 'delta' in content ? await encrypt(key, content.delta) : undefined,
   })
   // A new version of the file gets a new key, so what was saved can't be read once the old one goes.
@@ -171,6 +171,7 @@ async function storeServerRow(tabId: string, path: string, base: string, content
 export async function storeServerDelta(tabId: string, path: string, base: string, editor: ReturnType<typeof getEditor>, raw: Uint8Array | null) {
   // From before the bytes are read: they're of this round of edits.
   const letGo = watchLetGo(tabId)
+  const password = passwordOf(tabId)
   await editor?.beforeSnapshot?.()
   // What the op-log has is drained rather than dropped, so it can still go to the row there is.
   const row = onServer.get(tabId)
@@ -181,7 +182,8 @@ export async function storeServerDelta(tabId: string, path: string, base: string
   try {
     const bytes = editor ? await committed(editor) : raw
     if (!bytes) return
-    const delta = await unsavedDiff(path, base, bytes)
+    // With a password, it shares nothing with the file but its size, so the delta is all of it.
+    const delta = await unsavedDiff(path, base, await sealDocument(password, bytes))
     const title = useWorkspace.getState().tabs.find((t) => t.id === tabId)?.title
     if (!(await storeServerRow(tabId, path, base, { delta }, !!editor?.takeRecoveryDelta, letGo))) return
     if (revision !== undefined) revisions.set(tabId, JSON.stringify([revision, path, title, base]))

@@ -36,6 +36,20 @@ const TYPES: Readonly<Record<string, OfficeType>> = {
   xltm: { kind: 'xlsx', media: 'application/vnd.ms-excel.template.macroEnabled.main+xml', macros: true, makes: 'xlsm' },
 }
 
+/**
+ * Whether this is an Office file protected with a password: a compound file with the document
+ * encrypted in it, as its list of names says. An old binary file (.ppt) is a compound file too.
+ */
+export function isProtected(bytes: Uint8Array): boolean {
+  if (bytes.length < 512 || bytes[0] !== 0xd0 || bytes[1] !== 0xcf || bytes[2] !== 0x11 || bytes[3] !== 0xe0) return false
+  // An entry is 128 bytes: a name in UTF-16, and 64 bytes in, how long the name is with its end.
+  const name = [...'EncryptedPackage\0'].flatMap((c) => [c.charCodeAt(0), 0])
+  for (let i = 512; i + 128 <= bytes.length; i += 128) {
+    if (bytes[i] === name[0] && bytes[i + 64] === name.length && name.every((b, j) => bytes[i + j] === b)) return true
+  }
+  return false
+}
+
 const MACROS = /vbaProject|macrosheet/i
 const CONTENT_TYPES = '[Content_Types].xml'
 

@@ -82,7 +82,7 @@ function servePlugins(): Plugin {
 }
 
 /** The Office engines' WebAssembly, built from crates/ by scripts/engine.mjs. */
-const ENGINE_DIRS = ['src/engine/wasm', 'src/lib/pdf/wasm', 'src/engine/ppt/wasm', 'src/lib/images/wasm', 'src/math/wasm']
+const ENGINE_DIRS = ['src/engine/wasm', 'src/lib/pdf/wasm', 'src/engine/ppt/wasm', 'src/engine/crypt/wasm', 'src/lib/images/wasm', 'src/math/wasm']
 
 /** A changed frontend's build (`npm run frontend`, scripts/frontend.mjs), loaded into the installed app. */
 const changedFrontend = process.env.WRITAN_FRONTEND === '1'

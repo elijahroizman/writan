@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { digest } from '../lib/digest'
 import type { DocKind } from '../lib/kinds'
 import { KINDS, isKnownKind, kindFromPath, stripExtension } from '../lib/kinds'
-import { asFileType, isTemplate, ownCopy, saveExtensions } from '../lib/officeTypes'
+import { asFileType, isProtected, isTemplate, ownCopy, saveExtensions } from '../lib/officeTypes'
 import * as platform from '../lib/platform'
 import { isOffline, isRemotePath, isServerPath } from '../lib/remote'
 import type { PluginInfo } from '../plugins/catalog'
@@ -36,6 +36,11 @@ export interface DocTab {
   path: string | null
   /** Bytes to load into the editor; null means “start a blank document” unless `deferred` is set. */
   bytes: Uint8Array | null
+  /**
+   * What the file's password is, once it's typed: `bytes` are then the document without it, and saving
+   * protects it again (lib/protection.ts).
+   */
+  password?: string
   /** A restored file whose bytes have not been read yet; they load the first time the tab is shown. */
   deferred?: boolean
   /** Why a file on a server isn't open yet (components/WaitingTab.tsx). It's `deferred` meanwhile. */
@@ -99,6 +104,12 @@ export function saveNear(tab: DocTab): string | null {
 function fromTemplate(path: string, kind: DocKind, bytes: Uint8Array): DocTab {
   return { id: newId(), kind, title: stripExtension(platform.basename(path)), path: null, near: path, fromTemplate: true, bytes, loadId: 0, dirty: false }
 }
+
+/** What a tab's file is written as: the document, protected if it has a password. */
+const toWrite = async (document: Uint8Array, { password }: DocTab) => (password === undefined ? document : (await import('../lib/protection')).atRest(document, password))
+
+/** A tab's password for its file as it was just read again: none if the file no longer has one. */
+const passwordFor = (tab: DocTab, file: Uint8Array) => (isProtected(file) ? tab.password : undefined)
 
 /** The tab `openPaths` just showed for a file: the file's own, or the document made from a template. */
 export function tabOpenedFrom(path: string): DocTab | undefined {
@@ -518,7 +529,7 @@ async function openToCompare(tab: DocTab, path: string) {
   const { stem, ext } = splitName(path)
   // It opens next to the tab in front, which another tab's save may not be.
   ws.activate(tab.id)
-  const id = ws.openUnsaved(bytes, `${stem} (on disk)${ext}`, { replace: compareTabs.get(tab.id), near: path })
+  const id = ws.openUnsaved(bytes, `${stem} (on disk)${ext}`, { replace: compareTabs.get(tab.id), near: path, password: tab.password })
   if (!id) return
   compareTabs.set(tab.id, id)
   if (!SPLIT_KINDS.has(tab.kind)) return
@@ -707,9 +718,10 @@ interface WorkspaceState {
    * Open bytes that aren't a file yet (a plugin's compiled PDF) as an unsaved tab of the kind
    * `name`'s extension says. Passing the id this returned last time reopens that tab instead
    * (from the top, under a new id), if it's still open and unchanged. `near`: the file the bytes
-   * came from. Returns the tab's id, or null if no plugin opens the kind.
+   * came from. `password`: what that file has, for a copy of it. Returns the tab's id, or null if no
+   * plugin opens the kind.
    */
-  openUnsaved(bytes: Uint8Array, name: string, opts?: { replace?: string | null; near?: string | null }): string | null
+  openUnsaved(bytes: Uint8Array, name: string, opts?: { replace?: string | null; near?: string | null; password?: string }): string | null
   /**
    * Replace the bytes of a tab openUnsaved made, without switching to it. Returns false once the
    * tab is gone, or saved or edited (it's the user's now, so a rebuild must not overwrite it).
@@ -1148,11 +1160,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         // Opening it again starts at the top, so it gets a new id: a viewer finds its old place by
         // tab id (refreshUnsaved keeps the id, so a rebuild stays where you were).
         const id = newId()
-        set({ tabs: get().tabs.map((t) => (t.id === existing.id ? { ...t, id, bytes, loadId: t.loadId + 1, near: opts?.near } : t)), activeId: id })
+        set({ tabs: get().tabs.map((t) => (t.id === existing.id ? { ...t, id, bytes, loadId: t.loadId + 1, near: opts?.near, password: opts?.password } : t)), activeId: id })
         return id
       }
       const id = newId()
-      addTab({ id, kind, title: stripExtension(name), path: null, bytes, loadId: 0, dirty: false, near: opts?.near })
+      addTab({ id, kind, title: stripExtension(name), path: null, bytes, loadId: 0, dirty: false, near: opts?.near, password: opts?.password })
       return id
     },
 
@@ -1173,7 +1185,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     },
 
     reloadBytes: (id, bytes, unsaved) => {
-      set({ tabs: get().tabs.map((t) => (t.id === id ? { ...t, bytes, loadId: t.loadId + 1, ...(unsaved ? { dirty: true, recovered: true } : {}) } : t)) })
+      set({ tabs: get().tabs.map((t) => (t.id === id ? { ...t, bytes, password: passwordFor(t, bytes), loadId: t.loadId + 1, ...(unsaved ? { dirty: true, recovered: true } : {}) } : t)) })
     },
 
     newDocument: (kind) => {
@@ -1317,7 +1329,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             // An editor takes the bytes before its first await, so nothing comes between.
             const taking = editor.getBytes()
             const note = collabHooks.saving(tab.id, savePath)
-            const bytes = await asFileType(await taking, savePath, savePath === tab.path)
+            const bytes = await toWrite(await asFileType(await taking, savePath, savePath === tab.path), tab)
             // Asked about the very bytes this writes: an edit can come at any moment before or after.
             const breaks = !!editor.breaksSignature?.(bytes)
             if (breaks && (await isOwnFile(tab, savePath))) {
@@ -1394,14 +1406,16 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         const editsBefore = edits.get(id)
         // The file can have had another type then, under another name.
         bytes = await asFileType(bytes, path)
-        const saved = await saveOver(now, path, bytes, { history: true, label })
+        // The version may be from before the file had this password, or any.
+        const file = await toWrite(bytes, now)
+        const saved = await saveOver(now, path, file, { history: true, label })
         if (!saved) return false
         // More was typed while the version was written: that stays, unsaved, and saves over it later.
         if (edits.get(id) !== editsBefore) {
-          await remember(id, bytes, true)
+          await remember(id, file, true)
           return true
         }
-        await remember(id, bytes, false)
+        await remember(id, file, false)
         const title = saved.path === path ? now.title : stripExtension(platform.basename(saved.path))
         set({ tabs: get().tabs.map((t) => (t.id === id ? { ...t, path: saved.path, title, bytes, loadId: t.loadId + 1, dirty: false, recovered: false } : t)) })
         if (saved.path !== path) addRecent(saved.path, now.kind)
@@ -1434,7 +1448,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         const bytes = await platform.readFile(tab.path, { hold: true })
         await remember(tab.id, bytes, false)
         set({
-          tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, bytes, loadId: t.loadId + 1, dirty: false, recovered: false } : t)),
+          tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, bytes, password: passwordFor(t, bytes), loadId: t.loadId + 1, dirty: false, recovered: false } : t)),
         })
       } catch (err) {
         await platform.showError(saveError(err))
@@ -1538,6 +1552,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           id,
           title: tab.path ? `${base} (${copies + 1})` : `${base} copy`,
           bytes,
+          password: fromEditor || !bytes ? tab.password : passwordFor(tab, bytes),
           recoveryOps: editor || !fromEditor ? undefined : tab.recoveryOps,
           startsDirty: fromEditor && tab.dirty ? true : undefined,
           deferred: false,

@@ -81,8 +81,9 @@ async function native(): Promise<Native> {
 /** Whether Ask works in the tab in front. */
 export function canAsk(): boolean {
   const ws = useWorkspace.getState()
-  const kind = ws.tabs.find((t) => t.id === ws.activeId)?.kind
-  return (isTauri || !!stand()) && !!kind && KINDS.has(kind)
+  const tab = ws.tabs.find((t) => t.id === ws.activeId)
+  // Agents can't open one with a password (`openToAgents`).
+  return (isTauri || !!stand()) && !!tab && KINDS.has(tab.kind) && tab.password === undefined
 }
 
 /** Opens the box at the selection in the tab in front, or closes it. After an ask that failed there,

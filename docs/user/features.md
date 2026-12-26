@@ -23,6 +23,12 @@ Besides `.docx`, `.pptx` and `.xlsx`, Writan opens macro-enabled files (`.docm`,
 
 A PowerPoint 97–2003 `.ppt` opens converted to `.pptx`, with its backgrounds, slide masters, shapes, pictures, tables, text formatting, links, speaker notes and comments. The first save asks where to put the new `.pptx`, and the `.ppt` stays as it was. [What it leaves out](limitations.md) is listed with the other limits.
 
+### Files with a password
+
+A `.docx`, `.pptx` or `.xlsx` protected with a password asks for it when it opens, and so do the macro-enabled files, templates and slide shows of the same apps. Saving keeps the password, also with **Save As** and autosave. The copies in its version history are protected with it too, and so is what crash recovery keeps of your unsaved changes: after a crash, type the password and they're back.
+
+Home shows no picture of such a file. It can't be shared or opened to AI agents, because Writan would have to keep a copy without the password on your computer. **Convert File…** and **Export as PDF** make files without a password.
+
 ## Find and replace
 
 ⌘F finds text in the document in front of you. ⌃H (Ctrl+H on Windows and Linux) opens find with a **Replace with** field, or click the arrow at the left of the find box. **Replace** changes the highlighted match and moves to the next; **All** (⌘↩) changes every one. This works in Word documents, PowerPoint presentations, Excel workbooks, CSV files, Markdown and text files. PDFs can be searched but not replaced.

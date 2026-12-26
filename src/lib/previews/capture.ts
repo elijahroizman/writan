@@ -6,7 +6,7 @@
 
 import { diskDigest, getEditor, previewHooks, useWorkspace } from '../../state/workspace'
 import { isServerPath } from '../remote'
-import { previewStamp, putPreview } from './store'
+import { forgetPreviews, previewStamp, putPreview } from './store'
 
 const FIRST_DELAY = 1500
 const SAVE_DELAY = 400
@@ -50,6 +50,9 @@ async function draw(tabId: string, w: Watched) {
   const editor = getEditor(tabId)
   // A preview is stored on this computer, and a server's file has to stay there.
   if (!path || isServerPath(path) || tab.dirty || !editor?.preview || !recents.some((r) => r.path === path)) return
+
+  // Nor may one show what's behind a password. The file may have got it since its last preview.
+  if (tab.password !== undefined) return forgetPreviews([path])
 
   const key = editor.previewKey?.()
   // Editing, reloading or saving replaces the tab record. A different editor can also take its

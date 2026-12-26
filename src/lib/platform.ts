@@ -684,8 +684,8 @@ export async function toggleMaximize(): Promise<void> {
   await getCurrentWindow().toggleMaximize()
 }
 
-/** Save bytes somewhere the user picks, starting in the folder of the file at `near`. Resolves false when cancelled. */
-export async function saveBytesAs(name: string, bytes: Uint8Array, near?: string | null): Promise<boolean> {
+/** Save bytes somewhere the user picks, starting in the folder of the file at `near`, and protected if there's a `password`. Resolves false when cancelled. */
+export async function saveBytesAs(name: string, bytes: Uint8Array, near?: string | null, password?: string): Promise<boolean> {
   if (!isTauri) {
     download(name, bytes)
     return true
@@ -695,7 +695,8 @@ export async function saveBytesAs(name: string, bytes: Uint8Array, near?: string
   const path = await save({ defaultPath: suggestedPath(name, near), filters: ext ? [{ name: ext.toUpperCase(), extensions: [ext] }] : [] })
   if (!path) return false
   // An Office file's type goes with the name picked.
-  await writeFile(path, await asFileType(bytes, path))
+  const typed = await asFileType(bytes, path)
+  await writeFile(path, password === undefined ? typed : await (await import('./protection')).atRest(typed, password))
   return true
 }
 

@@ -38,6 +38,7 @@ import {
 import { noteAgentEdit } from './agentEdits'
 import { BINARY_MAGIC } from './connect'
 import { approveJoin, connect, connectP2p, findInvite, host, onHostEvents, parseCode, parseInvite, publish, removeClient, rotateCode, unhost, type Invite, type Back, type Published, type Transport, type TransportEvents } from './transport'
+import { isProtected } from '../lib/officeTypes'
 import { forgetShared, keepShared, OVER, reasonFor, sharedId, wayBack } from './shared'
 import type { SharedDocument } from '../state/sharedWithMe'
 import { BUILD } from './version'
@@ -839,6 +840,9 @@ useName.subscribe(({ name }) => {
   for (const link of links.values()) if (!link.agent && !link.closed && link.name !== name) rename(link, name)
 })
 
+/** A session's document is kept in a log on this computer (src-tauri/src/collab/store.rs), which has no password. */
+const HAS_PASSWORD = 'It has a password. Documents with one can’t be shared or opened to AI agents.'
+
 /** How long agents wait for a document to open to them. */
 const OPENING = 15_000
 
@@ -850,7 +854,12 @@ export async function openToAgents(tabId: string): Promise<void> {
   const until = Date.now() + OPENING
   // A tab nobody has looked at yet loads its editor in the background first.
   if (!getEditor(tabId)) wakeTab(tabId)
-  while (!getEditor(tabId) && Date.now() < until && useWorkspace.getState().tabs.some((t) => t.id === tabId)) await new Promise((r) => setTimeout(r, 25))
+  while (!getEditor(tabId) && Date.now() < until) {
+    const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
+    if (!tab) break
+    if (tab.bytes && isProtected(tab.bytes)) throw new Error(HAS_PASSWORD)
+    await new Promise((r) => setTimeout(r, 25))
+  }
   if (!links.has(tabId)) await startHosting(tabId, personName() || 'The person sharing', true)
   const link = links.get(tabId)
   if (!link) throw new Error(getEditor(tabId) ? 'Writan can’t open this document to agents.' : 'The document didn’t open in time.')
@@ -867,6 +876,7 @@ async function opened(link: Link, until = Date.now() + OPENING) {
 /** Starts a tab's session. A `private` one is for this computer's agents only (`openToAgents`). */
 async function startHosting(tabId: string, name: string, isPrivate: boolean): Promise<void> {
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
+  if (tab?.password !== undefined) throw new Error(HAS_PASSWORD)
   if (!tab || !getEditor(tabId) || !SHAREABLE.has(tab.kind) || links.has(tabId)) return
   const link: Link = { ...newLink(name), tabId, role: 'host' }
   links.set(tabId, link)
