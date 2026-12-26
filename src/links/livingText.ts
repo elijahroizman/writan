@@ -164,12 +164,12 @@ export function useLivingText(tab: DocTab, editor: TextEditor | null, books: Ope
    * again only when it, its place or the headings change, so one put back by Undo stays as it is. Until the
    * first answer, the document still says what its file said (`fresh`).
    */
-  const asked = useRef({ fresh: true, cells: '', text: new Set<string>(), busy: false, again: false, retryAt: 0 })
+  const asked = useRef({ fresh: true, cells: '', text: new Set<string>(), twice: new Set<string>(), busy: false, again: false, retryAt: 0 })
   const timer = useRef<{ at: number; id: ReturnType<typeof setTimeout> }>(undefined)
   const reset = () => { current.current = null }
   const load = (items: TextLink[]) => {
     current.current = items
-    asked.current = { fresh: true, cells: '', text: new Set(), busy: false, again: false, retryAt: 0 }
+    asked.current = { fresh: true, cells: '', text: new Set(), twice: new Set(), busy: false, again: false, retryAt: 0 }
     setLinks(items)
     setLoaded(v => v + 1)
   }
@@ -226,6 +226,7 @@ export function useLivingText(tab: DocTab, editor: TextEditor | null, books: Ope
     if (state.cells !== cells) {
       state.cells = cells
       state.text.clear()
+      state.twice.clear()
     }
     let room = MAX_TEXT
     const paragraphs = (JSON.parse(editor.doc.livingParagraphs()) as [string, string][]).filter(([, text]) => (room -= text.length) > 0)
@@ -252,6 +253,8 @@ export function useLivingText(tab: DocTab, editor: TextEditor | null, books: Ope
       check: [],
     }
     state.busy = true
+    // Failed or to be asked again: what the file said when it opened still counts.
+    let unfinished = false
     const parts = Array.from({ length: Math.ceil(check.length / MAX_CHECK) }, (_, i) => check.slice(i * MAX_CHECK, (i + 1) * MAX_CHECK))
     const replies = await Promise.all(parts.map(part => askHaiku({
       ...question,
@@ -267,25 +270,34 @@ export function useLivingText(tab: DocTab, editor: TextEditor | null, books: Ope
       // Asked again after a while, or when they next change something.
       for (const i of part) state.text.delete(paragraphId(...paragraphs[i]))
       state.retryAt = Date.now() + RETRY
+      unfinished = true
       return [] as Answer[]
     })))
     state.busy = false
     // The file was read again, or closed, meanwhile.
     if (asked.current !== state || editor.disposed || !current.current) return
-    state.fresh = false
     const next = current.current.map(link => ({ ...link }))
     const now = JSON.parse(editor.doc.livingParagraphs()) as [string, string][]
     const cleared = new Set<string>()
     for (const answer of replies.flat()) {
       const source = sent[answer.number]
       const [at, text] = paragraphs[answer.text]
+      if (!source) continue
       const start = text.indexOf(answer.quote)
-      if (!source || start < 0 || text.indexOf(answer.quote, start + 1) >= 0) continue
       const { threshold, above, one, equal, below } = answer
       const rule: Phrasing = { threshold, above, one, equal, below }
       // It has to give back the words that are there now, or it isn't trusted with other values.
       const value = [source.value, source.opened].find(v => v !== undefined && phrase(rule, v) === answer.quote)
-      if (value === undefined) continue
+      if (start < 0 || text.indexOf(answer.quote, start + 1) >= 0 || value === undefined) {
+        // A slip in copying the sentence. It usually gets it right the second time.
+        const id = paragraphId(at, text)
+        if (!state.twice.has(id)) {
+          state.twice.add(id)
+          state.text.delete(id)
+          unfinished = true
+        }
+        continue
+      }
       const same = now.filter(p => p[1] === text)
       let place = (same.find(p => p[0] === at) ?? (same.length === 1 ? same[0] : undefined))?.[0]
       if (place === undefined) {
@@ -311,7 +323,8 @@ export function useLivingText(tab: DocTab, editor: TextEditor | null, books: Ope
     setLinks(next)
     // The numbers may have changed while Haiku was reading.
     latest.current.refresh(latest.current.books, true)
-    if (state.again || state.retryAt > Date.now()) {
+    state.fresh = fresh && unfinished
+    if (state.again || unfinished) {
       state.again = false
       later(latest.current.books, Math.max(1500, state.retryAt - Date.now()))
     }
