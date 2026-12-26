@@ -812,27 +812,34 @@ fn place_of_both(base: &Frame, ours: &Frame, theirs: &Frame, typed: (bool, bool)
     if Some(o) == b || Some(t) == b || o == t {
         return None;
     }
-    // Two boxes that shrank to their text, or got their first size from it, have nothing to add up:
-    // the one set by hand stays, or the bigger one. It fits both texts at the next change to them.
-    let Some(b) = b.filter(|b| !(o.width < b.width && t.width < b.width || o.height < b.height && t.height < b.height)) else {
-        let area = |x: &Xfrm| x.width.0 as i128 * x.height.0 as i128;
-        let ours = match typed {
-            (true, false) => false,
-            (false, true) => true,
-            _ => area(o) >= area(t),
-        };
-        return Some(if ours { o.clone() } else { t.clone() });
-    };
-    let both = |v: fn(&Xfrm) -> Emu| Emu(v(o).0 + v(t).0 - v(b).0);
-    let sized = |v: fn(&Xfrm) -> Emu| Emu(both(v).0.max(1));
     // Only one can have turned or flipped it.
-    let turned = |x: &Xfrm| Xfrm { x: b.x, y: b.y, width: b.width, height: b.height, ..x.clone() } != *b;
+    let turned = |x: &Xfrm| b.is_some_and(|b| (x.rotation, x.flip_h, x.flip_v) != (b.rotation, b.flip_h, b.flip_v));
     let rest = match (turned(o), turned(t)) {
         (true, true) => return None,
-        (true, false) => o,
-        _ => t,
+        (true, false) => Some(o),
+        (false, true) => Some(t),
+        _ => None,
     };
-    Some(Xfrm { x: both(|x| x.x), y: both(|x| x.y), width: sized(|x| x.width), height: sized(|x| x.height), ..rest.clone() })
+    let place = match b.filter(|b| !(o.width < b.width && t.width < b.width || o.height < b.height && t.height < b.height)) {
+        Some(b) => {
+            let both = |v: fn(&Xfrm) -> Emu| Emu(v(o).0 + v(t).0 - v(b).0);
+            let sized = |v: fn(&Xfrm) -> Emu| Emu(both(v).0.max(1));
+            Xfrm { x: both(|x| x.x), y: both(|x| x.y), width: sized(|x| x.width), height: sized(|x| x.height), ..rest.unwrap_or(b).clone() }
+        }
+        // Two boxes that shrank to their text, or got their first size from it, have nothing to add up:
+        // the one set by hand stays, or the bigger one. It fits both texts at the next change to them.
+        None => {
+            let area = |x: &Xfrm| x.width.0 as i128 * x.height.0 as i128;
+            let ours = match typed {
+                (true, false) => false,
+                (false, true) => true,
+                _ => area(o) >= area(t),
+            };
+            let at = if ours { o } else { t };
+            Xfrm { x: at.x, y: at.y, width: at.width, height: at.height, ..rest.unwrap_or(at).clone() }
+        }
+    };
+    Some(place)
 }
 
 /// Merges two changes to the list of slides: slides by part (every slide has to have one),
@@ -1036,8 +1043,22 @@ mod tests {
             (f.paragraphs()[0].plain_text(), f.shape.xfrm.unwrap().height)
         };
         assert_eq!(merge(&sized("Same A", Some(1.0)), &sized("B Same", Some(2.0))), ("B Same A".into(), Emu::from_inches(2.0)));
+        // A flip counts beside the other's smaller box.
+        let tall = sized("Same", Some(3.0));
+        let mut flipped = sized("Same A", Some(1.0));
+        flipped.shape.xfrm.as_mut().unwrap().flip_h = true;
+        let x = merge_frame(&tall, &flipped, &sized("B Same", Some(2.0)), false).unwrap().shape.xfrm.unwrap();
+        assert!(x.flip_h && x.height == Emu::from_inches(2.0));
         // One set by hand stays as it was set.
-        assert_eq!(merge(&sized("Same A", Some(2.0)), &sized("Same", Some(1.0))), ("Same A".into(), Emu::from_inches(1.0)));
+        let mut set = sized("Same", Some(1.0));
+        set.shape.xfrm.as_mut().unwrap().flip_h = true;
+        for f in [
+            merge_frame(&sized("Same", None), &sized("Same A", Some(2.0)), &set, false),
+            merge_frame(&sized("Same", None), &set, &sized("Same A", Some(2.0)), false),
+        ] {
+            let f = f.unwrap();
+            assert_eq!((f.paragraphs()[0].plain_text(), f.shape.xfrm.as_ref()), ("Same A".into(), set.shape.xfrm.as_ref()));
+        }
     }
 
     #[test]
