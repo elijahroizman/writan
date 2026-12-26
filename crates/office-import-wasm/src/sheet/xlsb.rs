@@ -363,6 +363,8 @@ pub fn convert(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
             files: Vec::new(),
             places: Vec::new(),
             names: Vec::new(),
+            owners: Vec::new(),
+            current: Room::new(None),
             old: Vec::new(),
             tables: Vec::new(),
         },
@@ -658,10 +660,17 @@ impl Reader {
         let list: Vec<Option<Named>> = records.iter().map(|d| read(d)).collect();
         let new = |n: &Named| if n.name.starts_with("_xl") { Some(n.name.clone()) } else { new_name(&n.name) };
         self.links.names = list.iter().map(|n| n.as_ref().and_then(new)).collect();
+        self.links.owners = list.iter().map(|n| n.as_ref().filter(|n| !n.called)?.sheet).collect();
         // One that can't be written can't be used by others either.
         let mut formulas = Vec::new();
         for _ in 0..8 {
-            formulas = list.iter().map(|n| self.formula(n.as_ref()?.tokens, (0, 0), From::Name)).collect::<Vec<_>>();
+            formulas = list
+                .iter()
+                .map(|n| {
+                    self.links.current.set(n.as_ref()?.sheet);
+                    self.formula(n.as_ref()?.tokens, (0, 0), From::Name)
+                })
+                .collect::<Vec<_>>();
             let mut same = true;
             for ((n, f), name) in list.iter().zip(&formulas).zip(&mut self.links.names) {
                 if f.is_none() && !n.as_ref().is_some_and(|n| n.called) && name.take().is_some() {
@@ -745,6 +754,7 @@ impl Reader {
             return s;
         };
         let related = zip.related(&listed.part);
+        self.links.current.set(self.links.sheets.iter().position(|s| s.as_ref() == Some(&listed.name)));
         let link = |data: &mut Bytes| {
             let id = text(data)?;
             related.iter().find(|r| r.id == id)

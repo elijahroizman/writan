@@ -85,6 +85,15 @@ impl<'a> Reader<'a> {
         Look { fill: fill(&get), line: line(&get) }
     }
 
+    /// An axis's or a gridline's own line, which can have a color and not say it's a line.
+    fn stroke(&self, e: &Element) -> Look {
+        let get = |p: &str| match (p, self.get(e, "style:graphic-properties", p)) {
+            ("draw:stroke", None) => self.get(e, "style:graphic-properties", "svg:stroke-color").map(|_| "solid"),
+            (_, found) => found,
+        };
+        Look { fill: None, line: line(&get) }
+    }
+
     fn letters(&self, e: &Element) -> Letters {
         let get = |p: &str| self.get(e, "style:text-properties", p);
         let family = get("fo:font-family").unwrap_or("Liberation Sans").trim_matches(['\'', '"']).to_string();
@@ -406,7 +415,7 @@ impl<'a> Reader<'a> {
         };
         let number = |p: &str| self.chart_property(a, p).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite());
         let is = |p: &str| self.is(a, p);
-        let grid = |class: &str| a.all("chart:grid").find(|g| g.attr("chart:class").unwrap_or("major") == class).map(|g| self.look(g));
+        let grid = |class: &str| a.all("chart:grid").find(|g| g.attr("chart:class").unwrap_or("major") == class).map(|g| self.stroke(g));
         let ticks = |inside: bool, outside: bool| match (inside, outside) {
             (true, true) => "cross",
             (true, false) => "in",
@@ -439,7 +448,7 @@ impl<'a> Reader<'a> {
                 }
             },
             letters: self.letters(a),
-            look: Look { fill: None, line: self.look(a).line },
+            look: self.stroke(a),
             between: true,
             ..Axis::default()
         })

@@ -74,6 +74,7 @@ pub fn convert(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
     let mut store = Store::read(list_of_pictures, &[]);
     for (at, name, shown) in list {
         let n = book.sheets.len();
+        globals.links.current.set(globals.sheets.iter().position(|s| s.new == Some(n)));
         let mut sheet = sheet::read(&globals, at, n, &mut book, &mut parts, &mut store);
         (sheet.name, sheet.shown) = (name, shown);
         book.sheets.push(sheet);
@@ -152,6 +153,8 @@ impl<'a> Globals<'a> {
                 files: Vec::new(),
                 places: Vec::new(),
                 names: Vec::new(),
+                owners: Vec::new(),
+                current: Cell::new(None),
                 old: Vec::new(),
                 tables: Vec::new(),
             },
@@ -449,9 +452,16 @@ impl<'a> Globals<'a> {
             new_name(&n.name)
         };
         self.links.names = names.iter().map(new).collect();
+        self.links.owners = names.iter().map(|n| n.sheet.filter(|_| !n.called)).collect();
         let mut formulas: Vec<Option<String>> = Vec::new();
         for _ in 0..8 {
-            formulas = names.iter().map(|n| self.formula(n.tokens, n.extra, (0, 0), From::Name)).collect();
+            formulas = names
+                .iter()
+                .map(|n| {
+                    self.links.current.set(n.sheet);
+                    self.formula(n.tokens, n.extra, (0, 0), From::Name)
+                })
+                .collect();
             let mut same = true;
             for ((n, f), name) in names.iter().zip(&formulas).zip(&mut self.links.names) {
                 if f.is_none() && !n.called && name.take().is_some() {

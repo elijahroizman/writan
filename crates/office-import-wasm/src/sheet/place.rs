@@ -5,11 +5,28 @@ use std::fmt::Write;
 
 use office_legacy::shape::Rect;
 
-use super::book::{Sheet, COLS, ROWS};
+use super::book::{Book, Sheet, COLS, ROWS};
 
 /// DrawingML's units in a pixel, and in a twentieth of a point.
 const PIXEL: i64 = 9525;
 const TWIP: i64 = 635;
+
+/// How wide a digit of the workbook's usual font is, in pixels, which column widths are measured in.
+pub fn digit(book: &Book) -> f64 {
+    let font = book.styles.cells.list.first().and_then(|x| book.styles.fonts.list.get(x.font as usize));
+    let (name, size) = font.map_or(("", 200), |f| (f.name.as_str(), f.size));
+    let share = match name {
+        "Calibri" | "Carlito" => 0.507,
+        "Times New Roman" | "Liberation Serif" | "Garamond" => 0.5,
+        "Courier New" | "Liberation Mono" | "Courier" => 0.6,
+        "Verdana" | "DejaVu Sans" => 0.636,
+        "Comic Sans MS" => 0.61,
+        "Tahoma" | "Segoe UI" | "Aptos" => 0.543,
+        // Arial's, and most others are close to it.
+        _ => 0.556,
+    };
+    (size as f64 / 15.0 * share).round().max(1.0)
+}
 
 /// A corner of something: a cell, and how far into it, in DrawingML's units.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -32,11 +49,11 @@ pub struct Grid {
 }
 
 impl Grid {
-    pub fn new(sheet: &Sheet) -> Grid {
-        // Excel's widths are in digits, seven pixels each in the usual fonts, and the usual one is
-        // rounded up to eight pixels.
-        let pixels = |w: f64| ((w.clamp(0.0, 255.0) * 256.0 + 18.0) / 256.0 * 7.0) as i64;
-        let usual = (sheet.base_width.unwrap_or(8).min(255) as i64 * 7 + 5 + 7) / 8 * 8;
+    /// `digit` is what [`digit`] says.
+    pub fn new(sheet: &Sheet, digit: f64) -> Grid {
+        let pixels = |w: f64| ((w.clamp(0.0, 255.0) * 256.0 + (128.0 / digit).trunc()) / 256.0 * digit) as i64;
+        // The usual width is rounded up to eight pixels.
+        let usual = (sheet.base_width.unwrap_or(8).min(255) as i64 * digit as i64 + 5 + 7) / 8 * 8;
         let col = sheet.default_width.map_or(usual, pixels) * PIXEL;
         let mut cols: Vec<(u32, u32, i64, i64)> = Vec::new();
         let mut sorted: Vec<_> = sheet.cols.iter().collect();
