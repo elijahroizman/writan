@@ -24,7 +24,7 @@ const MAX_META_CACHE = 1024
 // Emoji, each with what changes it: a flag, a keycap, or pictures joined into one.
 const EMOJI = /\p{Regional_Indicator}{2}|[#*\d]\uFE0F?\u20E3|[\p{Extended_Pictographic}\p{Emoji_Modifier}][\uFE0E\uFE0F\p{Emoji_Modifier}]*[\u{E0020}-\u{E007F}]*(?:\u200D\p{Extended_Pictographic}[\uFE0E\uFE0F\p{Emoji_Modifier}]*)*/gu
 // Text that can hold emoji, which is measured at its own size (`is_emoji` in crates/office-engine/src/measure.rs).
-const EMOJI_SIZED = /[\u2300-\u2BFF\uFE0F\uD83C-\uD83E]/
+const EMOJI_SIZED = /[\u20E3\u2300-\u2BFF\uFE0F\uD83C-\uD83E]/
 let emojiCtx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D | null = null
 const colorsCache = new Map<string, boolean>()
 const FONT_RE = /^(?:(italic) )?(?:(bold) )?(\d+(?:\.\d+)?)px (.+)$/

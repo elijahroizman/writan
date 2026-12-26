@@ -211,7 +211,7 @@ impl Measure {
 
 /// Whether `c` can be drawn as an emoji, or makes the character before it one (`EMOJI_SIZED` in src/engine/host.ts).
 pub(crate) fn is_emoji(c: char) -> bool {
-    matches!(c, '\u{2300}'..='\u{2BFF}' | '\u{FE0F}' | '\u{1F000}'..='\u{1FBFF}')
+    matches!(c, '\u{20E3}' | '\u{2300}'..='\u{2BFF}' | '\u{FE0F}' | '\u{1F000}'..='\u{1FBFF}')
 }
 
 #[inline]
