@@ -17,7 +17,7 @@ const deck = await page.evaluate(() => {
 })
 check('its slides, shapes and tables are there', deck.slides === 4 && deck.hidden[2] && deck.kinds.length >= 6 && deck.html.includes('Results by region'), JSON.stringify({ ...deck, html: '' }))
 
-check('the note says what’s left out', (await notice.innerText()).includes('Animations, transitions, sounds and macros are left out'))
+check('the note says what’s left out', (await notice.getAttribute('title')).includes('Animations, transitions, sounds and macros are left out'))
 await page.evaluate(() => window.__workspace.useWorkspace.getState().save())
 const saved = await settled(() => tabs(page), (t) => t[0].path === sample('legacy-design.pptx'))
 check('it saves as a new .pptx beside it', saved[0].path === sample('legacy-design.pptx') && (await notice.innerText()).startsWith('Saved as legacy-design.pptx.'), JSON.stringify(saved))

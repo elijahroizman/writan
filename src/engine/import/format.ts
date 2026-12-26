@@ -25,7 +25,7 @@ function find(bytes: Uint8Array, kind: EngineKind): OldFormat | null {
   return kind === 'sheets' && names.has('xl/workbook.bin') ? 'xlsb' : null
 }
 
-/** Each file's format once it's known: the note above a document asks on every render. */
+/** Each file's format once it's known: the note in a document's footer asks on every render. */
 const known = new WeakMap<Uint8Array, OldFormat | null>()
 
 /** The format of a file opened in this engine, or null when the engine reads it as it is. */

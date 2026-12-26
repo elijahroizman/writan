@@ -17,7 +17,7 @@ const SAVED_AS: Readonly<Record<OldFormat, string>> = {
   odp: 'pptx',
 }
 
-/** What a conversion leaves out, for the note above the document. */
+/** What a conversion leaves out, for the note in the document's footer. */
 export const LEFT_OUT: Readonly<Record<OldFormat, string>> = {
   doc: 'Macros are left out, and embedded objects are pictures.',
   rtf: 'Embedded objects are pictures.',

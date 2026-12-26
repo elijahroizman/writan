@@ -1,6 +1,5 @@
-// The line above a document from an older format: what it is, and where its changes go.
+// In the footer of a document from an older format: where it came from, and where its changes go.
 
-import { FileCheck, FileInput } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { convertedFrom, LEFT_OUT, newName } from '../lib/oldFormats'
 import { basename } from '../lib/platform'
@@ -19,23 +18,11 @@ export function ConvertedNote({ tab }: { tab: DocTab }) {
     const timer = window.setTimeout(() => setOver(true), SAVED_SHOWS)
     return () => window.clearTimeout(timer)
   }, [saved])
-  if (format && tab.path) {
-    return (
-      <div className="converted-note" role="note">
-        <FileInput size={15} />
-        <span>
-          Opened from {basename(tab.path)}. If you edit it, Writan saves a new {basename(newName(tab.path, format))} beside it. {LEFT_OUT[format]}
-        </span>
-      </div>
-    )
-  }
-  if (!saved || over || !tab.path) return null
+  if (!tab.path || (!format && (!saved || over))) return null
+  const name = basename(tab.path)
   return (
-    <div className="converted-note" role="status">
-      <FileCheck size={15} />
-      <span>
-        Saved as {basename(tab.path)}. {saved} hasn’t changed.
-      </span>
-    </div>
+    <span className="converted-note" role="status" title={format ? LEFT_OUT[format] : undefined}>
+      {format ? `Opened from ${name}. Edits save to a new ${basename(newName(tab.path, format))}` : `Saved as ${name}. ${saved} hasn’t changed`}
+    </span>
   )
 }
