@@ -352,7 +352,8 @@ const officeJobs = [
   makeJob('office-slides-wasm', 'src/engine/wasm', [...sharedCrates, ...slides], reset),
   makeJob('office-sheets-wasm', 'src/engine/wasm', [...sharedCrates, ...sheets], reset, { split: sheetsSplit }),
   makeJob('office-convert-wasm', 'src/engine/wasm', [...sharedCrates, ...convert], []),
-  makeJob('office-ppt-wasm', 'src/engine/ppt/wasm', ['office-ppt-wasm'], []),
+  makeJob('office-ppt-wasm', 'src/engine/import/wasm', ['office-legacy', 'office-ppt-wasm'], []),
+  makeJob('office-import-wasm', 'src/engine/import/wasm', ['office-legacy', 'office-import-wasm'], []),
   makeJob('office-images-wasm', 'src/lib/images/wasm', ['office-images-wasm'], reset),
 ]
 // Built with its own feature graph so rustybuzz's ttf-parser/variable-fonts doesn't inflate the

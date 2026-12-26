@@ -1,0 +1,55 @@
+// Older formats and other apps': each opens converted, with a note, and nothing is written until it's
+// edited. Then it's saved beside the file it came from without a question, never over another file.
+import { resolve } from 'node:path'
+import { launch, start, open, check, done, tabs, settled } from './harness.mjs'
+
+const sample = (name) => resolve(import.meta.dirname, `../samples/${name}`)
+const { browser, page, logs } = await launch()
+await start(page)
+const note = page.locator('.view[data-active="true"] .converted-note')
+const save = () => page.evaluate(() => window.__workspace.useWorkspace.getState().save())
+const written = () => page.evaluate(() => [...window.__fake.files.keys()])
+const word = () => page.evaluate(() => window.__docxEditor?.doc.paragraphs() ?? '')
+const last = async () => (await tabs(page)).at(-1)
+
+for (const name of ['legacy.doc', 'legacy.rtf']) {
+  await open(page, sample(name))
+  await note.waitFor()
+  const text = await settled(word, (t) => t.includes('Quarterly report'))
+  check(`${name} opens with its text`, ['Quarterly report', 'every region', 'North'].every((w) => text.includes(w)), text)
+  check(`${name} says it was converted`, (await note.innerText()).startsWith(`Opened from ${name}.`), await note.innerText())
+}
+check('opening writes nothing', (await written()).length === 0, JSON.stringify(await written()))
+
+// The .rtf is in front, and the .doc's new file doesn't exist yet.
+await page.evaluate(() => (window.__fake.savePath = '/asked.docx'))
+await page.keyboard.type('Draft. ')
+// Autosave does it.
+const first = await settled(last, (t) => t.path.endsWith('.docx'))
+check('an edit saves it beside its file, without asking', first.path === sample('legacy.docx'), JSON.stringify(first))
+check('the note says where it went', (await note.innerText()) === 'Saved as legacy.docx. legacy.rtf hasn’t changed.', await note.innerText())
+
+await open(page, sample('legacy.doc'))
+await settled(word, (t) => t.includes('Prepared for the board'))
+await save()
+const second = await settled(async () => (await tabs(page))[0], (t) => t.path.endsWith('.docx'))
+check('another file’s name is never taken', second.path === sample('legacy 2.docx'), JSON.stringify(second))
+check('the originals aren’t written', (await written()).every((p) => p.endsWith('.docx')), JSON.stringify(await written()))
+
+// Where nothing can be written, Save asks for a place.
+await open(page, sample('legacy-design.ppt'))
+await note.waitFor()
+await page.evaluate(() => {
+  const { files } = window.__fake
+  const set = files.set.bind(files)
+  files.set = (path, bytes) => {
+    if (!path.startsWith('/out/')) throw 'Read-only file system'
+    return set(path, bytes)
+  }
+  window.__fake.savePath = '/out/deck.pptx'
+})
+await save()
+const third = await settled(async () => (await tabs(page)).find((t) => t.kind === 'pptx'), (t) => t.path.endsWith('.pptx'))
+check('a folder that can’t be written to is asked about', third.path === '/out/deck.pptx', JSON.stringify(third))
+
+await done(browser, logs)

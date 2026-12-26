@@ -4,6 +4,7 @@
 // when that computer says the agent is on it.
 
 import { KINDS, kindFromPath } from '../../lib/kinds'
+import { savedAs } from '../../lib/oldFormats'
 import { pathExists } from '../../lib/platform'
 import { machineName, onMachine, parseRemotePath, remotePath } from '../../lib/remote'
 import { getEditor, tabOpenedFrom, useWorkspace, wakeTab } from '../../state/workspace'
@@ -93,12 +94,10 @@ export async function saveDocument(tabId: string, role: 'sharing' | 'joined' | '
   const path = asked && machine ? remotePath(machine, asked) : asked
   if (machine && !path && !onMachine(tab.path, machine)) throw new ToolError(`Give a \`path\` on ${machineName(machine)} to save it to.`)
   if (path) {
-    if (kindFromPath(path) !== tab.kind || path.toLowerCase().endsWith('.ppt')) throw new ToolError(`Save a ${KIND_NAMES[tab.kind as Kind] ?? 'document'} as .${KINDS[tab.kind].extensions[0]}.`)
+    if (kindFromPath(path) !== tab.kind || savedAs(path)) throw new ToolError(`Save a ${KIND_NAMES[tab.kind as Kind] ?? 'document'} as .${KINDS[tab.kind].extensions[0]}.`)
     if (path !== tab.path && (await pathExists(path))) throw new ToolError(`${asked} already exists. Pick a new name; Writan doesn’t let agents write over files.`)
   } else if (!tab.path) {
     throw new ToolError('It has no file yet. Give a `path` to save it to.')
-  } else if (tab.path.toLowerCase().endsWith('.ppt')) {
-    throw new ToolError('It came from an old .ppt file. Give a `path` ending in .pptx to save it as one.')
   }
   // A tab nobody has looked at yet has no editor to save from.
   if (!getEditor(tabId)) wakeTab(tabId)

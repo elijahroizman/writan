@@ -19,7 +19,6 @@ import {
   Sigma,
   StickyNote,
   Trash2,
-  TriangleAlert,
   Ungroup,
   History,
 } from 'lucide-react'
@@ -792,16 +791,6 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       leftFooter={hasSlides ? <DeckFooterCount engine={engine} /> : undefined}
       right={<DeckInspector engine={engine} tabId={tab.id} picked={picked} excelLinks={excelLinks} callbacks={inspectorCb} />}
     >
-      {/* Recovered edits come back as .pptx bytes, still in the .ppt file's tab. */}
-      {(engine.fromPpt || tab.recovered) && /\.ppt$/i.test(tab.path ?? '') && (
-        <div className="deck-notice" role="note">
-          <TriangleAlert size={15} />
-          <span>
-            <b>This is an old .ppt file, converted to open here.</b> Its animations, transitions, sounds and macros are left out, and embedded charts and objects are pictures. Saving makes a new .pptx. Your
-            .ppt file stays as it is.
-          </span>
-        </div>
-      )}
       <div className={`deck-stage ${crop ? 'cropping' : ''}`} ref={stageRef}>
         <SlideCanvas
           engine={engine}

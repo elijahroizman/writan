@@ -11,6 +11,7 @@ import { keyLabel } from '../lib/keys'
 import { fitPanels, useTileFit } from '../state/tileFit'
 import { usePartHistoryShown } from '../state/partHistory'
 import { Button, IconButton, KindIcon } from './ui'
+import { ConvertedNote } from './ConvertedNote'
 
 // A part's history loads the first time one opens.
 const PartHistory = lazy(() => import('./PartHistory'))
@@ -175,6 +176,7 @@ export function Workbench({
       )}
       <main className="canvas">
         {split && <SplitHead tab={tab} />}
+        <ConvertedNote tab={tab} />
         <div className="canvas-body">
           <FootContext.Provider value={foot}>{children}</FootContext.Provider>
         </div>

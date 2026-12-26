@@ -41,8 +41,8 @@ pub fn job() -> Option<&'static Job> {
 const LIMIT: Duration = Duration::from_secs(300);
 
 const KINDS: &[&str] = &[
-    "pptx", "ppt", "pptm", "ppsx", "ppsm", "potx", "potm", "docx", "docm", "dotx", "dotm", "xlsx",
-    "xlsm", "xltx", "xltm", "csv", "tsv",
+    "pptx", "ppt", "pptm", "ppsx", "ppsm", "potx", "potm", "odp", "docx", "docm", "dotx", "dotm",
+    "doc", "rtf", "odt", "xlsx", "xlsm", "xltx", "xltm", "xls", "xlsb", "ods", "csv", "tsv",
 ];
 
 pub fn usage(command: &str) -> String {

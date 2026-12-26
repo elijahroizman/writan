@@ -15,6 +15,7 @@ const LOADED_BY = {
   pdf: /-pdf|^pdf-(export|text)$/,
   math: /^markdown$/,
   ppt: /^ppt$/,
+  import: /^import$/,
   images: /^(tiff-png|media-pictures)$/,
 }
 /** Seconds of measuring per job. Each job also takes about 40 s to set up. */
