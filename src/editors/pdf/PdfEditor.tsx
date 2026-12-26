@@ -2236,7 +2236,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           <p className="muted">{error}</p>
         </CenterState>
       )}
-      {password && <PasswordPrompt title="This PDF is password protected" active={active} retry={password.retry} onSubmit={(pw) => void openWith(pw)} />}
+      {password && <PasswordPrompt what="PDF" name={tab.title} active={active} retry={password.retry} onSubmit={(pw) => void openWith(pw)} />}
       <FindBar
         open={findOpen}
         onClose={() => {
