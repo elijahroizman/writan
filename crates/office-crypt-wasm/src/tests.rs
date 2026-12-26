@@ -45,4 +45,10 @@ fn refuses_a_damaged_file() {
     for cut in [0, 7, 512, 3000, file.len() / 2] {
         assert!(open(&file[..cut], "p").is_err());
     }
+    // A key half a gigabyte long.
+    let info = protect(b"PK", "p", &random());
+    let at = info.windows(13).position(|w| w == b"keyBits=\"256\"").unwrap();
+    let mut long = info.clone();
+    long[at + 9..at + 12].copy_from_slice(b"999");
+    assert!(matches!(open(&long, "p"), Err(Error::Unreadable(_))));
 }

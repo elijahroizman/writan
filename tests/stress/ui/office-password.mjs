@@ -132,7 +132,31 @@ assert.ok((await settled(() => page.evaluate(() => window.__sheets?.doc.cell(0, 
 assert.ok(isProtected(await lastWrite()), 'and is protected as the file is')
 await page.keyboard.press('Escape')
 await history.waitFor({ state: 'detached' })
-console.log('PASS  its version history opens with the same password')
+
+// Reloaded from disk before the password is typed, after a crash: the edits are gone for good. Nor
+// can a version from before it had a password take its place.
+await type(4, 'DROPPEDEDIT')
+await settled(storage, (s) => s.ops?.length > 0)
+const onDisk = await page.evaluate(() => [...window.__fake.files.get('/out/copy.xlsx')])
+await page.reload()
+await page.waitForFunction(() => window.__workspace)
+await field.waitFor()
+await page.evaluate((bytes) => {
+  const { useWorkspace } = window.__workspace
+  const ws = useWorkspace.getState()
+  window.__fake.files.set('/out/copy.xlsx', new Uint8Array(bytes))
+  useWorkspace.setState({ tabs: ws.tabs.map((t) => (t.id === ws.activeId ? { ...t, path: '/out/copy.xlsx', dirty: false } : t)) })
+  void ws.restoreVersion(ws.activeId, new TextEncoder().encode('PK'), 'Restored')
+}, onDisk)
+await page.getByText('Type it in its tab, then restore the version.').waitFor()
+await page.keyboard.press('Enter')
+await page.evaluate(() => window.__workspace.useWorkspace.getState().revert())
+await field.waitFor()
+await unlock('user')
+await ready('__sheets')
+await page.waitForTimeout(300)
+assert.ok(!(await cell(4)).includes('DROPPEDEDIT'), 'reloading before the password is typed drops the edits')
+console.log('PASS  its version history opens with the same password, and only once it’s typed')
 
 // ── Not where it would be kept without the password
 await page.getByRole('button', { name: 'Share', exact: true }).click()

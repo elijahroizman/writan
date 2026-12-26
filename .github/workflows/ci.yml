@@ -1232,7 +1232,7 @@ jobs:
         run: |
           set -euo pipefail
           # Main may predate the math module (src/math/wasm), so touch it only when it's there.
-          if [ "$ENGINE_HIT" = true ]; then touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/engine/crypt/wasm/* src/lib/images/wasm/*; [ ! -d src/math/wasm ] || touch src/math/wasm/*; fi
+          if [ "$ENGINE_HIT" = true ]; then touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/lib/images/wasm/*; for dir in src/math/wasm src/engine/crypt/wasm; do [ ! -d "$dir" ] || touch "$dir"/*; done; fi
           node scripts/engine.mjs
           npx vite build --outDir "$RUNNER_TEMP/perf-dists/main" --emptyOutDir
       # Then this pull request's build. Checking out again removes main's files.

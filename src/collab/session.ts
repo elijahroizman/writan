@@ -15,7 +15,7 @@ import { stripExtension } from '../lib/kinds'
 import { base64ToBytes, bytesToBase64 } from '../lib/base64'
 import { confirmDialog, isTauri, isWeb, showMessage } from '../lib/platform'
 import { personName, useName } from '../state/name'
-import { collabHooks, digest, diskDigest, getEditor, useWorkspace, wakeTab } from '../state/workspace'
+import { collabHooks, digest, diskDigest, getEditor, isLocked, useWorkspace, wakeTab } from '../state/workspace'
 import {
   colorFor,
   collabRuntime,
@@ -38,7 +38,6 @@ import {
 import { noteAgentEdit } from './agentEdits'
 import { BINARY_MAGIC } from './connect'
 import { approveJoin, connect, connectP2p, findInvite, host, onHostEvents, parseCode, parseInvite, publish, removeClient, rotateCode, unhost, type Invite, type Back, type Published, type Transport, type TransportEvents } from './transport'
-import { isProtected } from '../lib/officeTypes'
 import { forgetShared, keepShared, OVER, reasonFor, sharedId, wayBack } from './shared'
 import type { SharedDocument } from '../state/sharedWithMe'
 import { BUILD } from './version'
@@ -857,7 +856,7 @@ export async function openToAgents(tabId: string): Promise<void> {
   while (!getEditor(tabId) && Date.now() < until) {
     const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
     if (!tab) break
-    if (tab.bytes && isProtected(tab.bytes)) throw new Error(HAS_PASSWORD)
+    if (isLocked(tab)) throw new Error(HAS_PASSWORD)
     await new Promise((r) => setTimeout(r, 25))
   }
   if (!links.has(tabId)) await startHosting(tabId, personName() || 'The person sharing', true)
@@ -876,7 +875,7 @@ async function opened(link: Link, until = Date.now() + OPENING) {
 /** Starts a tab's session. A `private` one is for this computer's agents only (`openToAgents`). */
 async function startHosting(tabId: string, name: string, isPrivate: boolean): Promise<void> {
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
-  if (tab?.password !== undefined) throw new Error(HAS_PASSWORD)
+  if (tab && (tab.password !== undefined || isLocked(tab))) throw new Error(HAS_PASSWORD)
   if (!tab || !getEditor(tabId) || !SHAREABLE.has(tab.kind) || links.has(tabId)) return
   const link: Link = { ...newLink(name), tabId, role: 'host' }
   links.set(tabId, link)
