@@ -18,7 +18,7 @@ export interface DefaultExtensionStatus {
  * Types Writan takes along when it's made the default, but doesn't judge by: few people have such
  * files, and someone who made it the default before it opened them still has it as theirs.
  */
-const ALONG = new Set(['docm', 'dotx', 'dotm', 'pptm', 'ppsx', 'ppsm', 'potx', 'potm', 'xltx', 'xltm'])
+const ALONG = new Set(['docm', 'dotx', 'dotm', 'pptm', 'ppsx', 'ppsm', 'potx', 'potm', 'xltx', 'xltm', 'doc', 'rtf', 'odt', 'odp', 'xls', 'xlsb', 'ods'])
 
 /**
  * Combine per-extension checks into a per-kind status. Unregistered secondary extensions

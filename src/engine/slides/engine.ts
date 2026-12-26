@@ -8,8 +8,7 @@ import type { PaintItem } from '../paint'
 import { itemsHtml } from '../paint'
 import { darkHtml, darkPage, slidePaper } from '../pageColors'
 import { BASE_FONTS } from '../preload'
-import { convertPpt } from '../ppt/client'
-import { isLegacyPpt } from '../ppt/load'
+import { inCurrentFormat } from '../import/client'
 import { SlidePhotos } from './photos'
 import { SmallPictures } from './thumbs'
 import { giveMathFont, sendMathFontIfWanted } from '../../math/mathFont'
@@ -202,8 +201,6 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   state: DeckState = { active: 0, frames: [], editing: null, canUndo: false, canRedo: false, dirty: false, boxes: [], text: null, restack: [] }
   /** The active slide's frames. */
   elements: Element[] = []
-  /** Converted from an old .ppt file, which leaves out its animations, sounds and macros. */
-  fromPpt = false
   /** Bumped when the slide list's JSON changes (content, notes, transitions, order). */
   slidesVersion = 0
   /** The JSON the slides and elements were last parsed from: unchanged ones keep their objects. */
@@ -289,12 +286,11 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   /** Opens a PowerPoint file, or a new deck for `null`. */
   static open(bytes: Uint8Array | null): Promise<SlidesEngine> {
     return openHeldEngine<SlidesEngine>('slides', async (release, track, trackDoc) => {
-      expectKind(bytes, 'slides')
       const engineReady = loadEngine('slides')
       engineReady.catch(() => {})
       const fontsReady = preloadFonts(BASE_FONTS)
-      const legacy = !!bytes && isLegacyPpt(bytes)
-      if (legacy) bytes = await convertPpt(bytes!)
+      expectKind(bytes, 'slides')
+      if (bytes) bytes = await inCurrentFormat(bytes, 'slides')
       const [engine] = await Promise.all([engineReady, fontsReady])
       const doc = trackDoc(new engine.SlidesDoc(bytes ?? new Uint8Array(), host))
       // Read initial metadata before super() registers font listeners and a stylesheet.
@@ -305,7 +301,6 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
       // Equations are drawn with the math font, so a deck with any gets it before its first paint.
       if (doc.hasMath()) await giveMathFont(engine).catch(() => {})
       const e = track(new SlidesEngine(doc, release, engine, { size, themeJson, theme, themes }))
-      e.fromPpt = legacy
       // WordArt is drawn from its letters' outlines, so a deck with any gets them before its first
       // paint, unless their worker is busy (with a long export).
       const outlined = e.outlined()

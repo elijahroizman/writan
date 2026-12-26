@@ -1962,6 +1962,31 @@ try {
     const mainThread = summarizeMainThread({ open: openMT, ...phases })
     console.log(JSON.stringify({ type, file, appMs, firstPaintMs, ...rest, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'import') {
+    // A document from another app: converted, opened and saved. Main may not know its type yet, and
+    // then it opens no tab for it.
+    const file = target ?? `${root}generated/normal-report.rtf`
+    let importPeakMb = 0
+    const sampler = process.platform === 'linux' ? setInterval(() => (importPeakMb = Math.max(importPeakMb, pageMemoryMb())), 50) : null
+    await resetProbe(page)
+    const tOpen = performance.now()
+    await open(page, file)
+    if (!(await page.evaluate((file) => window.__workspace.useWorkspace.getState().tabs.some((t) => t.path === file), file))) {
+      console.log(JSON.stringify({ type, file, converts: null, errors: logs, failures }, null, 2))
+    } else {
+      await page.waitForSelector('.docx-page-content span', { timeout: 60000 })
+      const firstPaintMs = performance.now() - tOpen
+      const openMT = await finishProbe(page)
+      const stats = await page.evaluate(async () => {
+        const saved = await window.__perfProbe.measure(() => window.__docxEditor.save())
+        return { saveMs: saved.ms, savedBytes: saved.result.byteLength, phases: { save: saved.mainThread } }
+      })
+      const { phases, ...rest } = stats
+      const mainThread = summarizeMainThread({ open: openMT, ...phases })
+      console.log(JSON.stringify({ type, file, appMs, firstPaintMs, ...rest, ...(importPeakMb ? { importPeakMb } : {}), mainThread, errors: logs, failures }, null, 2))
+    }
+    clearInterval(sampler)
+    if (failures.length) process.exitCode = 1
   } else if (type === 'pptx-pdf') {
     const file = target ?? `${root}generated/mixed-deck.pptx`
     await open(page, file)

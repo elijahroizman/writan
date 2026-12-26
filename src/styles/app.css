@@ -1493,6 +1493,13 @@ button.section-title:hover {
   overflow: hidden;
 }
 
+.converted-note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--fg-muted);
+}
+
 .panel-foot-end {
   margin-left: auto;
   display: flex;

@@ -19,9 +19,17 @@ Besides `.docx`, `.pptx` and `.xlsx`, Writan opens macro-enabled files (`.docm`,
 - **A template opens as a new document**, as in Office. The first save asks where to put it, and the template stays as it was. To change a template, open it, make the changes, pick **Save As** and save over it.
 - **A slide show opens for editing**, like a presentation.
 
-### Old PowerPoint files
+### Older files, and files from other apps
 
-A PowerPoint 97–2003 `.ppt` opens converted to `.pptx`, with its backgrounds, slide masters, shapes, pictures, tables, text formatting, links, speaker notes and comments. The first save asks where to put the new `.pptx`, and the `.ppt` stays as it was. [What it leaves out](limitations.md) is listed with the other limits.
+Writan opens these by converting them, on your computer, to the format Office uses now:
+
+| File | Opens as |
+| --- | --- |
+| Word 97–2003 `.doc`, Rich Text `.rtf`, OpenDocument `.odt` | `.docx` |
+| Excel 97–2003 `.xls`, Excel binary `.xlsb`, OpenDocument `.ods` | `.xlsx` |
+| PowerPoint 97–2003 `.ppt`, OpenDocument `.odp` | `.pptx` |
+
+Opening one only shows it: nothing is written. Edit it and Writan saves a new file with the same name in the same folder, `Report.docx` beside `Report.doc`, without asking. The original stays as it was. If there's a `Report.docx` already, yours is `Report 2.docx`. If the folder can't be written to, saving asks for another place. The document's footer says which file it came from, and [what's left out](limitations.md) is listed with the other limits.
 
 ### Files with a password
 

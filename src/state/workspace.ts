@@ -2,6 +2,8 @@ import { create } from 'zustand'
 import { digest } from '../lib/digest'
 import type { DocKind } from '../lib/kinds'
 import { KINDS, isKnownKind, kindFromPath, stripExtension } from '../lib/kinds'
+import type { OldFormat } from '../engine/import/format'
+import { convertedFrom, newName } from '../lib/oldFormats'
 import { asFileType, isProtected, isTemplate, ownCopy, saveExtensions } from '../lib/officeTypes'
 import * as platform from '../lib/platform'
 import { isOffline, isRemotePath, isServerPath } from '../lib/remote'
@@ -76,6 +78,10 @@ export interface DocTab {
    * has the template's path to read it from, and gives that up once it has: it's never saved there.
    */
   fromTemplate?: boolean
+  /** The older format this document was converted from (lib/oldFormats.ts), when its file's name doesn't say. */
+  importedFrom?: OldFormat
+  /** The name of the older file this document was converted from, once it's saved as a new one beside it. */
+  savedFrom?: string
 }
 
 export interface WaitingFor {
@@ -515,6 +521,14 @@ async function saveOver(tab: DocTab, path: string, bytes: Uint8Array, opts: Save
   }
 }
 
+/** Where a document converted from the older file at `path` is saved: beside it, under a name no file has. */
+async function freeName(path: string, format: OldFormat): Promise<string> {
+  for (let n = 1; ; n++) {
+    const to = newName(path, format, n)
+    if (!useWorkspace.getState().tabs.some((t) => t.path === to) && !(await platform.pathExists(to))) return to
+  }
+}
+
 /** Save as a new file beside `path`, named like “Report (my version).docx”, never over another file. */
 async function saveBeside(path: string, bytes: Uint8Array, opts: SaveOptions): Promise<Saved> {
   const { folder, stem, ext } = splitName(path)
@@ -638,6 +652,8 @@ export interface RecoveredDoc {
   key?: string
   /** Digest of the file as that tab last read or wrote it, to tell whether it changed since. */
   base: string | null
+  /** The older format that file is in: `bytes` are converted. */
+  importedFrom?: OldFormat
   /** Where the tab was in the tab bar. */
   index: number
   savedAt: number
@@ -1222,7 +1238,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       set({
         tabs: get().tabs.map((t) =>
           t.id === id && t.loadId === loadId
-            ? { ...t, ...(dropBytes ? { bytes: null } : {}), ...(dropOps ? { recoveryOps: undefined } : {}) }
+            ? { ...t, importedFrom: convertedFrom(t) ?? undefined, ...(dropBytes ? { bytes: null } : {}), ...(dropOps ? { recoveryOps: undefined } : {}) }
             : t,
         ),
       })
@@ -1319,16 +1335,21 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           const editor = getEditor(first.id)
           if (!tab || !editor || (opts?.onlyIf && !opts.onlyIf(tab))) return false
           let path = opts?.to ?? tab.path
-          const saveAsPpt = tab.kind === 'pptx' && !opts?.to && !!path && path.toLowerCase().endsWith('.ppt')
-          let normalizedPpt = false
-          if (!path || opts?.saveAs || saveAsPpt) {
-            path = await platform.pickSavePath(tab.title, tab.kind, saveNear(tab), await saveExtensions(tab.path, tab.bytes))
-            if (!path) return false
+          // One converted from an older format goes beside its file, without asking.
+          const old = path === tab.path ? convertedFrom(tab) : null
+          let beside = !!old && !opts?.saveAs
+          // What the person typed was the older type's name, and nothing asked about a file that has the new one.
+          let renamed = false
+          const pick = async () => {
+            const picked = await platform.pickSavePath(tab.title, tab.kind, saveNear(tab), await saveExtensions(tab.path, tab.bytes))
+            if (!picked) return null
+            const typed = convertedFrom({ kind: tab.kind, path: picked, bytes: null })
+            renamed = !!typed
+            return typed ? newName(picked, typed) : picked
           }
-          if (tab.kind === 'pptx' && path.toLowerCase().endsWith('.ppt')) {
-            path = path.replace(/\.ppt$/i, '.pptx')
-            normalizedPpt = true
-          }
+          if (!path || opts?.saveAs) path = await pick()
+          if (!path) return false
+          if (beside && old) path = await freeName(path, old)
           let copyTo: string | null = null
           const password = opts?.password === undefined ? tab.password : (opts.password ?? undefined)
           const write = (savePath: string) => withSaveLock(savePath, async () => {
@@ -1356,13 +1377,13 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
               saved = await saveOver(tab, savePath, bytes, how, note)
               if (!saved) return false
             } else {
-              if (normalizedPpt && savePath !== tab.path && (await platform.pathExists(savePath))) {
+              if (renamed && savePath !== tab.path && (await platform.pathExists(savePath))) {
                 const ok = await platform.confirmDialog(`“${platform.basename(savePath)}” already exists. Saving replaces it.`, { title: 'Replace file?', okLabel: 'Replace', danger: true })
                 if (!ok) return false
               }
               // Back over the file a shared document had, after a Save As. What's in it isn't known.
               const written = await note?.(bytes, null)
-              saved = { path: savePath, digest: await platform.writeFile(savePath, bytes, { hold: true, history: how.history, label: how.label }) }
+              saved = { path: savePath, digest: await platform.writeFile(savePath, bytes, { hold: true, history: how.history, label: how.label, noClobber: beside }) }
               written?.()
             }
             const { path: savedPath, digest: writtenDigest } = saved
@@ -1373,14 +1394,33 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             const title = stripExtension(platform.basename(savedPath))
             const dirty = (edits.get(tab.id) ?? 0) !== editsBefore || editor.getRevision?.() !== revisionBefore || getEditor(tab.id) !== editor
             if (!dirty) editor.markSaved?.()
-            set({ tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, path: savedPath, title, password, dirty, recovered: dirty && !!t.recovered, startsDirty: dirty ? t.startsDirty : undefined } : t)) })
+            set({ tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, path: savedPath, title, password, dirty, recovered: dirty && !!t.recovered, startsDirty: dirty ? t.startsDirty : undefined, importedFrom: undefined, ...(savedPath === t.path ? {} : { savedFrom: beside && t.path ? platform.basename(t.path) : undefined }) } : t)) })
             addRecent(savedPath, tab.kind)
             previewHooks.saved(tab.id)
             track('document_saved', { kind: usageKind(tab.kind), autosave: !!opts?.quiet })
             recordSave(savedPath)
             return true
           })
-          let saved = await write(path)
+          let saved: boolean
+          for (let tries = 1; ; tries++) {
+            try {
+              saved = await write(path)
+              break
+            } catch (err) {
+              if (!beside || !old || !tab.path) throw err
+              // Another file took the name in the meantime: the next one.
+              if (tries < 5 && (await platform.pathExists(path).catch(() => false))) {
+                path = await freeName(tab.path, old)
+                continue
+              }
+              // Its folder can't have the new file. Autosave reports that, and the next Save asks for another place.
+              if (opts?.quiet || isOffline(err)) throw err
+              const elsewhere = await pick()
+              if (!elsewhere) return false
+              beside = false
+              path = elsewhere
+            }
+          }
           // Asked again if the copy would go over the signed file itself.
           for (let to: string | null; (to = copyTo); ) {
             copyTo = null
@@ -1462,7 +1502,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         const bytes = await platform.readFile(tab.path, { hold: true })
         await remember(tab.id, bytes, false)
         set({
-          tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, bytes, password: passwordFor(t, bytes), recoveryOps: undefined, openEntry: undefined, loadId: t.loadId + 1, dirty: false, recovered: false } : t)),
+          tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, bytes, password: passwordFor(t, bytes), recoveryOps: undefined, openEntry: undefined, loadId: t.loadId + 1, dirty: false, recovered: false, importedFrom: undefined } : t)),
         })
       } catch (err) {
         await platform.showError(saveError(err))
@@ -1792,13 +1832,13 @@ async function recover(session: Session): Promise<Map<string, string>> {
     if (doc.server) {
       // The version the edits were made on has to come from the server first (loadKeptEdits).
       const waiting: WaitingFor = { state: 'connecting', edits: true }
-      const shell = { kind: doc.kind, title: doc.title, path: doc.path, bytes: null, deferred: true, waiting, dirty: true, recovered: true }
+      const shell = { kind: doc.kind, title: doc.title, path: doc.path, importedFrom: doc.importedFrom, bytes: null, deferred: true, waiting, dirty: true, recovered: true }
       tab = open ? { ...open, ...shell } : { ...shell, id: newId(), loadId: 0 }
       if (open) tabs[tabs.indexOf(open)] = tab
       else tabs.splice(Math.max(0, Math.min(doc.index, tabs.length)), 0, tab)
       keptEdits.set(tab.id, doc)
     } else if (open) {
-      tab = { ...open, bytes: doc.bytes, recoveryOps: doc.ops?.length ? (doc.ops as string[]) : undefined, openEntry: doc.entry as string | undefined, deferred: false, loadId: open.loadId + 1, dirty: true, recovered: true }
+      tab = { ...open, bytes: doc.bytes, importedFrom: doc.importedFrom, recoveryOps: doc.ops?.length ? (doc.ops as string[]) : undefined, openEntry: doc.entry as string | undefined, deferred: false, loadId: open.loadId + 1, dirty: true, recovered: true }
       tabs[tabs.indexOf(open)] = tab
     } else {
       const onDisk = !!doc.path && !doc.path.startsWith('browser:') && kindFromPath(doc.path) === doc.kind && (await platform.pathExists(doc.path).catch(() => false))
@@ -1808,6 +1848,7 @@ async function recover(session: Session): Promise<Map<string, string>> {
         title: doc.guest ? `${doc.title} (your copy)` : doc.title,
         path: onDisk ? doc.path : null,
         bytes: doc.bytes,
+        importedFrom: onDisk ? doc.importedFrom : undefined,
         recoveryOps: doc.ops?.length ? (doc.ops as string[]) : undefined, openEntry: doc.entry as string | undefined,
         loadId: 0,
         dirty: true,

@@ -120,6 +120,7 @@ const all = [
   ['tests/stress/ui/sheets-kept-results.mjs', 2],
   ['tests/stress/ui/sheets-viewport.mjs', 2],
   ['tests/stress/ui/legacy-ppt.mjs', 2],
+  ['tests/stress/ui/old-formats.mjs', 3],
   ['tests/stress/native/pdf-page-select.mjs', 2],
   ['tests/stress/ui/pdf-close-focused-field.mjs', 2],
   ['tests/stress/ui/reload.mjs', 2],

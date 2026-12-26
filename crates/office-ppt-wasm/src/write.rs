@@ -60,7 +60,7 @@ fn is_title(id: u8) -> bool {
 }
 
 pub fn write(deck: &mut Deck, pictures: &[u8], now: Now) -> Result<Vec<u8>> {
-    let mut package = Package::new();
+    let mut package = Package::new("ppt/presentation.xml");
     package.properties(deck.file.title.as_deref(), deck.file.author.as_deref())?;
     let mut store = Store::read(deck.picture_list, pictures);
 

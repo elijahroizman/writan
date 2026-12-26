@@ -11,6 +11,7 @@ import { keyLabel } from '../lib/keys'
 import { fitPanels, useTileFit } from '../state/tileFit'
 import { usePartHistoryShown } from '../state/partHistory'
 import { Button, IconButton, KindIcon } from './ui'
+import { ConvertedNote } from './ConvertedNote'
 
 // A part's history loads the first time one opens.
 const PartHistory = lazy(() => import('./PartHistory'))
@@ -179,7 +180,10 @@ export function Workbench({
           <FootContext.Provider value={foot}>{children}</FootContext.Provider>
         </div>
         <footer className="panel-foot">
-          {leftFooter && <div className="panel-foot-status">{leftFooter}</div>}
+          <div className="panel-foot-status">
+            {leftFooter}
+            <ConvertedNote tab={tab} />
+          </div>
           <div className="panel-foot-end" ref={setFoot} />
         </footer>
       </main>
