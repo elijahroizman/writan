@@ -14,6 +14,8 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 
+use crate::identity::COMMAND;
+
 /// What the terminal asked for.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -47,8 +49,8 @@ const KINDS: &[&str] = &[
 
 pub fn usage(command: &str) -> String {
     match command {
-        "check" => "usage: writan check <file> [--json]".into(),
-        _ => "usage: writan render <file> [--out <folder>] [--width <pixels>]".into(),
+        "check" => format!("usage: {COMMAND} check <file> [--json]"),
+        _ => format!("usage: {COMMAND} render <file> [--out <folder>] [--width <pixels>]"),
     }
 }
 
@@ -97,7 +99,7 @@ pub fn parse(command: &str, args: &[String], cwd: &Path) -> Result<Job, String> 
         .unwrap_or_default();
     if !KINDS.contains(&ext.as_str()) {
         return Err(format!(
-            "{file}: writan {command} reads PowerPoint, Word and Excel files"
+            "{file}: {COMMAND} {command} reads PowerPoint, Word and Excel files"
         ));
     }
     let abs = |p: &Path| {
@@ -131,7 +133,7 @@ pub fn start(command: &str, args: &[String]) -> Option<i32> {
     let job = match parse(command, args, &cwd) {
         Ok(job) => job,
         Err(e) => {
-            let _ = writeln!(std::io::stderr(), "writan: {e}");
+            let _ = writeln!(std::io::stderr(), "{COMMAND}: {e}");
             return Some(2);
         }
     };
@@ -139,7 +141,7 @@ pub fn start(command: &str, args: &[String]) -> Option<i32> {
     if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
         let _ = writeln!(
             std::io::stderr(),
-            "writan: {command} measures text with the fonts of a desktop session, and there's no display. Run it in one, or under xvfb-run."
+            "{COMMAND}: {command} measures text with the fonts of a desktop session, and there's no display. Run it in one, or under xvfb-run."
         );
         return Some(2);
     }
@@ -165,7 +167,7 @@ pub fn open<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             std::thread::sleep(LIMIT);
             let _ = writeln!(
                 std::io::stderr(),
-                "writan: it took longer than {} seconds, so it stopped.",
+                "{COMMAND}: it took longer than {} seconds, so it stopped.",
                 LIMIT.as_secs()
             );
             app.exit(2);

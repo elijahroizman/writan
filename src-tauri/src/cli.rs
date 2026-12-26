@@ -16,10 +16,19 @@
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Runtime};
 
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+use crate::identity::COMMAND;
+#[cfg(target_os = "macos")]
+use crate::identity::{APP, DEV_COPY};
+
 #[cfg(target_os = "macos")]
 const SCRIPT: &str = include_str!("../cli/writan.sh");
 #[cfg(target_os = "macos")]
-const TARGET: &str = "/usr/local/bin/writan";
+const TARGET: &str = if DEV_COPY {
+    "/usr/local/bin/writan-dev"
+} else {
+    "/usr/local/bin/writan"
+};
 /// Every script Writan installs says so, so it never removes or replaces someone else's.
 #[cfg(target_os = "macos")]
 const MARKER: &str = "# Installed by Writan";
@@ -76,20 +85,20 @@ pub fn cli_status<R: Runtime>(app: AppHandle<R>) -> CliStatus {
     }
     #[cfg(target_os = "linux")]
     {
-        let path = "/usr/bin/writan";
+        let path = format!("/usr/bin/{COMMAND}");
         CliStatus {
             supported: false,
-            installed: std::path::Path::new(path).exists(),
+            installed: std::path::Path::new(&path).exists(),
             taken: false,
             outdated: false,
-            path: path.into(),
+            path,
         }
     }
     #[cfg(windows)]
     {
         let path = std::env::current_exe()
             .ok()
-            .and_then(|exe| Some(exe.parent()?.join("bin").join("writan.cmd")));
+            .and_then(|exe| Some(exe.parent()?.join("bin").join(format!("{COMMAND}.cmd"))));
         CliStatus {
             supported: false,
             installed: path.as_ref().is_some_and(|p| p.is_file()),
@@ -128,6 +137,8 @@ pub async fn cli_install<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
             .ok_or("Writan isn't running from an app bundle.")?;
         let script = SCRIPT
             .replace("@BUNDLE_ID@", &app.config().identifier)
+            .replace("@COMMAND@", COMMAND)
+            .replace("@NAME@", APP)
             .replace("@APP@", &shell_single_quoted(&bundle.to_string_lossy()));
         tauri::async_runtime::spawn_blocking(move || install_script(&script))
             .await
@@ -144,18 +155,10 @@ pub async fn cli_install<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
 pub async fn cli_uninstall<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        if !cli_status(app).installed {
-            return Ok(());
-        }
-        tauri::async_runtime::spawn_blocking(|| match std::fs::remove_file(TARGET) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                as_admin(&format!("rm -f {}", shell_quote(TARGET)))
-            }
-            Err(e) => Err(e.to_string()),
-        })
-        .await
-        .map_err(|e| e.to_string())?
+        let _ = app;
+        tauri::async_runtime::spawn_blocking(uninstall_script)
+            .await
+            .map_err(|e| e.to_string())?
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -164,10 +167,25 @@ pub async fn cli_uninstall<R: Runtime>(app: AppHandle<R>) -> Result<(), String> 
     }
 }
 
+/// Takes the command out of /usr/local/bin if Writan put it there, asking for an administrator's
+/// password if need be.
+#[cfg(target_os = "macos")]
+pub(crate) fn uninstall_script() -> Result<(), String> {
+    if !std::fs::read_to_string(TARGET).is_ok_and(|s| s.contains(MARKER)) {
+        return Ok(());
+    }
+    match std::fs::remove_file(TARGET) {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            as_admin(&format!("rm -f {}", shell_quote(TARGET)))
+        }
+        other => other.map_err(|e| e.to_string()),
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn install_script(script: &str) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
-    let remove_legacy = is_legacy_command(std::path::Path::new(LEGACY_TARGET));
+    let remove_legacy = !DEV_COPY && is_legacy_command(std::path::Path::new(LEGACY_TARGET));
     let direct = (|| -> std::io::Result<()> {
         std::fs::create_dir_all("/usr/local/bin")?;
         let tmp = format!("{TARGET}.writan-installing");
@@ -210,7 +228,7 @@ fn install_script(script: &str) -> Result<(), String> {
 #[cfg(target_os = "macos")]
 fn as_admin(command: &str) -> Result<(), String> {
     let applescript = format!(
-        "do shell script \"{}\" with prompt \"Writan wants to install the writan command.\" with administrator privileges",
+        "do shell script \"{}\" with prompt \"{APP} wants to install the {COMMAND} command.\" with administrator privileges",
         command.replace('\\', "\\\\").replace('"', "\\\"")
     );
     let output = std::process::Command::new("/usr/bin/osascript")

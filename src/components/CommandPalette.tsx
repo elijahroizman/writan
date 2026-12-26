@@ -86,7 +86,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { commandAvailable, runCommand } from '../App'
 import { usePaletteSourceRev } from '../lib/folderFiles'
 import { KINDS } from '../lib/kinds'
-import { dirname, tildify } from '../lib/platform'
+import { dirname, isDevCopy, tildify } from '../lib/platform'
 import { useRemote } from '../lib/remote'
 import { usePalette, sourceItems, type PaletteItem } from '../state/modals'
 import { enabledKinds } from '../state/latex'
@@ -425,6 +425,7 @@ function commandItems(): PaletteItem[] {
     run: () => useSettings.getState().setOpen(true, 'sidebars'),
   })
   for (const { page, label } of SETTINGS_PAGES) {
+    if (isDevCopy && page === 'updates') continue
     items.push({
       id: `settings:${page}`,
       label: `Settings: ${label}`,
@@ -435,15 +436,16 @@ function commandItems(): PaletteItem[] {
       run: () => useSettings.getState().setOpen(true, page),
     })
   }
-  items.push({
-    id: 'check-updates',
-    label: 'Check for updates…',
-    group: 'Commands',
-    section: 'Settings',
-    icon: <Rocket size={14} />,
-    keywords: 'version upgrade',
-    run: () => runCommand('check-updates'),
-  })
+  if (!isDevCopy)
+    items.push({
+      id: 'check-updates',
+      label: 'Check for updates…',
+      group: 'Commands',
+      section: 'Settings',
+      icon: <Rocket size={14} />,
+      keywords: 'version upgrade',
+      run: () => runCommand('check-updates'),
+    })
   if (ws.recents.length)
     items.push({ id: 'clear-recents', label: 'Clear recent files', group: 'Commands', section: 'Files', icon: <Trash2 size={14} />, keywords: 'history', run: () => ws.clearRecents() })
   // Listed by heading: the document's commands first, settings last.

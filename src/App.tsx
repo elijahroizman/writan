@@ -584,7 +584,7 @@ export async function runCommand(id: string) {
     case 'install-cli':
       try {
         if (await platform.setCliInstalled(true)) {
-          await platform.showMessage('Type writan . in Terminal to open the folder you’re in, or writan and a file’s name to open it. writan status shows what’s running, and writan --help lists the rest.', 'The writan command is installed')
+          await platform.showMessage(`Type ${platform.COMMAND} . in Terminal to open the folder you’re in, or ${platform.COMMAND} and a file’s name to open it. ${platform.COMMAND} status shows what’s running, and ${platform.COMMAND} --help lists the rest.`, `The ${platform.COMMAND} command is installed`)
         }
       } catch (err) {
         await platform.showError(String(err), 'Couldn’t install the command')
@@ -609,11 +609,12 @@ export async function runCommand(id: string) {
       break
     }
     case 'quit':
+    case 'remove-dev-copy':
       // The Dock's Quit can arrive while Quit is already asking.
       if (quitting) break
       quitting = true
       try {
-        if (await confirmDiscardAll()) await leave(platform.quitApp)
+        if (await confirmDiscardAll()) await leave(id === 'quit' ? platform.quitApp : platform.removeDevCopy)
       } finally {
         // Still here: it was called off.
         quitCalledOff()
@@ -768,6 +769,8 @@ async function leave(go: () => Promise<void>): Promise<void> {
     await go()
   } catch (err) {
     stayed()
+    // A password question they closed.
+    if (err === 'cancelled') return
     await platform.showError(String((err as Error)?.message ?? err), 'Writan couldn’t quit')
   }
 }

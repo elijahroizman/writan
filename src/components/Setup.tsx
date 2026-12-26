@@ -7,7 +7,7 @@ import type { AgentId } from '../collab/agents/identity'
 import { useAgentsStatus } from '../collab/agents/status'
 import { canSetDefaults, defaultStatus, makeDefault } from '../lib/defaults'
 import type { CliStatus } from '../lib/platform'
-import { cliStatus, isLinux, isMac, isTauri, openExternal, setCliInstalled, showError } from '../lib/platform'
+import { cliStatus, COMMAND, isDevCopy, isLinux, isMac, isTauri, openExternal, setCliInstalled, showError } from '../lib/platform'
 import { PRESET_THEMES } from '../lib/themeRuntime'
 import { useAi } from '../state/ai'
 import { useAppearance } from '../state/appearance'
@@ -310,23 +310,28 @@ function DetailsStep({
         {canSetDefaults && <DefaultsRow />}
         <CommandRow onInstalled={onCliInstalled} />
         <LatexRow />
-        <Row icon={<RefreshCw size={16} strokeWidth={1.75} />} title="Updates" hint={channel === 'stable' ? 'Tested releases.' : 'New features as soon as they land. May break things.'}>
-          <Segmented
-            value={channel}
-            onChange={onChannel}
-            options={[
-              { value: 'stable', label: 'Stable' },
-              { value: 'nightly', label: 'Nightly' },
-            ]}
-          />
-        </Row>
-        <Row
-          icon={<ChartColumn size={16} strokeWidth={1.75} />}
-          title="Send anonymous usage data"
-          hint={<LinkButton onClick={() => void openExternal(PRIVACY_URL)}>What Writan collects</LinkButton>}
-        >
-          <Switch checked={analytics} onChange={onAnalytics} label="Help make Writan better" />
-        </Row>
+        {/* Writan Dev has neither. */}
+        {!isDevCopy && (
+          <>
+            <Row icon={<RefreshCw size={16} strokeWidth={1.75} />} title="Updates" hint={channel === 'stable' ? 'Tested releases.' : 'New features as soon as they land. May break things.'}>
+              <Segmented
+                value={channel}
+                onChange={onChannel}
+                options={[
+                  { value: 'stable', label: 'Stable' },
+                  { value: 'nightly', label: 'Nightly' },
+                ]}
+              />
+            </Row>
+            <Row
+              icon={<ChartColumn size={16} strokeWidth={1.75} />}
+              title="Send anonymous usage data"
+              hint={<LinkButton onClick={() => void openExternal(PRIVACY_URL)}>What Writan collects</LinkButton>}
+            >
+              <Switch checked={analytics} onChange={onAnalytics} label="Help make Writan better" />
+            </Row>
+          </>
+        )}
       </div>
     </>
   )
@@ -446,7 +451,7 @@ function CommandRow({ onInstalled }: { onInstalled: () => void }) {
           `Something else is already at ${status.path}.`
         ) : (
           <>
-            <code>writan .</code> opens the folder you’re in.{status.supported && !status.installed && ' Asks for your password.'}
+            <code>{COMMAND} .</code> opens the folder you’re in.{status.supported && !status.installed && ' Asks for your password.'}
           </>
         )
       }
