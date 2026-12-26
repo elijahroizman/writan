@@ -143,7 +143,7 @@ fn entry<'a>(record: &Record<'a>, pictures: &'a [u8]) -> Option<Record<'a>> {
 }
 
 /// A bitmap as a file: its header, and one that says where its dots start.
-fn bitmap(data: &[u8]) -> Option<(&'static str, Vec<u8>)> {
+pub fn bitmap(data: &[u8]) -> Option<(&'static str, Vec<u8>)> {
     let header = u32_at(data, 0)?;
     let entry = if header == 12 { 3 } else { 4 };
     if !matches!(header, 12 | 40 | 52 | 56 | 64 | 108 | 124) {
@@ -168,7 +168,7 @@ fn bitmap(data: &[u8]) -> Option<(&'static str, Vec<u8>)> {
 
 /// The header a Windows metafile needs to be a file of its own: how large it is, and the box its
 /// drawing is in. `size` is in DrawingML's units.
-fn placeable(bounds: crate::shape::Rect, size: (i32, i32)) -> [u8; 22] {
+pub fn placeable(bounds: crate::shape::Rect, size: (i32, i32)) -> [u8; 22] {
     let mut sides = [bounds.left, bounds.top, bounds.right, bounds.bottom];
     // Its numbers are short ones.
     while sides.iter().any(|s| i16::try_from(*s).is_err()) {
