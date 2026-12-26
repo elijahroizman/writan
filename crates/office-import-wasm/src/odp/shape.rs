@@ -315,13 +315,15 @@ impl<'a> Deck<'a> {
         let mut all = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
         bounds(e, &mut all);
         let [l, t, r, b] = all;
-        if r < l || b < t {
+        if r < l || b < t || part.groups >= draw::DEEPEST_GROUP {
             return;
         }
         let (mut head, mut inside) = (String::new(), String::new());
         self.name(part, e, "Group", &mut head);
         let click = std::mem::take(&mut part.click);
+        part.groups += 1;
         e.elements().for_each(|e| self.shape(part, e, None, &mut inside));
+        part.groups -= 1;
         part.click = click;
         if inside.is_empty() {
             return;

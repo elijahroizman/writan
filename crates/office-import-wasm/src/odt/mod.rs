@@ -21,7 +21,7 @@ use office_legacy::package::Package;
 use crate::odf::media::Media;
 use crate::odf::text::Fonts;
 use crate::odf::{Element, File, Styles};
-use crate::word::model::{Block, Change, Doc, Inline, Shade};
+use crate::word::model::{Block, Change, Doc, Inline, Shade, Style};
 use crate::word::write;
 
 /// The most cells and spaces repeat counts may add up to in a document.
@@ -66,6 +66,8 @@ struct Odt<'a> {
     width: i32,
     /// The Word style each named style became, by where its element is.
     ids: HashMap<*const Element, String>,
+    /// Where each Word style is, by its id.
+    style_at: HashMap<String, usize>,
     looks: HashMap<(bool, &'a str), Rc<style::ParaStyle>>,
     lists: list::Lists<'a>,
     pages: page::Pages<'a>,
@@ -90,6 +92,8 @@ struct Odt<'a> {
     /// Space above a paragraph counts at the top of a page too.
     space_at_top: bool,
     repeats: usize,
+    /// How many groups the shape being read is in.
+    groups: usize,
     /// What text in a shape starts from.
     around: frame::Around,
     /// Text boxes in the text box being read, which come after the paragraph they're in.
@@ -110,6 +114,7 @@ impl<'a> Odt<'a> {
             place: Place::Body,
             width: 9000,
             ids: HashMap::new(),
+            style_at: HashMap::new(),
             looks: HashMap::new(),
             lists: list::Lists::default(),
             pages: page::Pages::default(),
@@ -125,6 +130,7 @@ impl<'a> Odt<'a> {
             tabs_from_indent: setting("TabsRelativeToIndent") != Some("false"),
             space_at_top: setting("AddParaTableSpacingAtStart") != Some("false"),
             repeats: MOST_REPEATS,
+            groups: 0,
             around: None,
             after: Vec::new(),
             order: 0,
@@ -140,11 +146,15 @@ impl<'a> Odt<'a> {
             }
         }
         self.write_styles();
-        self.first_page(body);
+        self.first_page();
         let mut blocks = Vec::new();
         self.blocks(body, &mut blocks);
         self.last_section(&mut blocks);
         self.doc.blocks = blocks;
+    }
+
+    fn word_style(&self, id: &str) -> Option<&Style> {
+        self.doc.styles.get(*self.style_at.get(id)?)
     }
 
     /// Reads something that's in a place of its own, such as a note.
@@ -170,14 +180,14 @@ impl<'a> Odt<'a> {
             "text:list" => self.list(e, None, out),
             "text:numbered-paragraph" => self.numbered(e, out),
             "table:table" => self.table(e, out),
-            "text:section" => self.section(e, out),
+            "text:section" => self.section(e, out, Self::blocks),
             "text:table-of-content"
             | "text:illustration-index"
             | "text:table-index"
             | "text:object-index"
             | "text:user-index"
             | "text:alphabetical-index"
-            | "text:bibliography" => self.index(e, out),
+            | "text:bibliography" => self.section(e, out, Self::index),
             "text:change-start" | "text:change-end" => self.change(e),
             "text:change" => self.deleted_blocks(e, out),
             "text:soft-page-break" => self.soft_break(),
@@ -185,7 +195,7 @@ impl<'a> Odt<'a> {
                 let drawings = self.drawing(e, &Default::default());
                 match e.attr("text:anchor-page-number").and_then(|v| v.parse::<u32>().ok()).filter(|n| *n > self.pages.number) {
                     Some(page) if e.attr("text:anchor-type") == Some("page") => {
-                        self.pages.waiting.extend(drawings.into_iter().map(|d| (page, d)));
+                        self.pages.waiting.entry(page).or_default().extend(drawings);
                     }
                     _ => self.waiting.extend(drawings),
                 }

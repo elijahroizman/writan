@@ -231,6 +231,7 @@ impl<'a> Odt<'a> {
                 style.chars = self.own_chars(e, size);
             }
             (style.id, style.name) = (id, name);
+            self.style_at.insert(style.id.clone(), self.doc.styles.len());
             self.doc.styles.push(style);
         }
         if !self.doc.styles.iter().any(|s| s.default) {

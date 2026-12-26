@@ -65,6 +65,9 @@ pub struct Placed {
     pub flip: (bool, bool),
 }
 
+/// How deep groups may nest. Office's own files stay far under it.
+pub const DEEPEST_GROUP: usize = 48;
+
 /// The farthest anything can be, or as large.
 const FAR: f64 = 2e8;
 
@@ -142,7 +145,10 @@ impl Placed {
         if a * d - b * c < 0.0 {
             self.flip.1 = !self.flip.1;
         }
-        // A mirrored shape is turned after it's mirrored, here as there.
+        // One that's mirrored one way turns the other way.
+        if self.flip.0 != self.flip.1 {
+            self.turn = -self.turn;
+        }
         if self.turn.abs() < 0.005 {
             self.turn = 0.0;
         }
@@ -707,7 +713,7 @@ pub fn body(look: &Look) -> (String, String) {
     let sides = look.sides("fo:padding");
     let side = |i: usize| sides[i].and_then(emu).unwrap_or(0).clamp(0, 50_000_000);
     let mut out = String::new();
-    out.push_str(vertical(look.get("style:writing-mode")));
+    out.push_str(vertical(look.get("loext:writing-mode").or_else(|| look.get("style:writing-mode"))));
     // A shape whose width follows its text doesn't wrap it.
     let grows = look.is("draw:auto-grow-width", "true");
     out.push_str(if look.is("fo:wrap-option", "no-wrap") || grows { "wrap=\"none\"" } else { "wrap=\"square\"" });

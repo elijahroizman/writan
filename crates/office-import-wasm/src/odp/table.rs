@@ -181,6 +181,7 @@ impl<'a> Deck<'a> {
         );
         let get = |name: &str| shape.get(name).or_else(|| paper.get(name));
         let mut full = super::text::plain().with_all(styles.family_default("graphic"), &self.fonts);
+        full = full.with_all(styles.chain("graphic", "standard").into_iter().rev(), &self.fonts);
         for name in names.iter().rev().flatten() {
             full = full.with_all(styles.chain("table-cell", name).into_iter().rev(), &self.fonts);
         }
@@ -215,14 +216,14 @@ impl<'a> Deck<'a> {
         }
         let padding = shape.sides("fo:padding");
         let more = paper.sides("fo:padding");
-        let side = |i: usize, or: i64| padding[i].or(more[i]).and_then(emu).unwrap_or(or).clamp(0, 50_000_000);
+        let side = |i: usize| padding[i].or(more[i]).and_then(emu).unwrap_or(0).clamp(0, 50_000_000);
         _ = write!(
             out,
             "<a:txBody><a:bodyPr/><a:lstStyle/>{text}</a:txBody><a:tcPr marL=\"{}\" marR=\"{}\" marT=\"{}\" marB=\"{}\"",
-            side(1, 90_000),
-            side(3, 90_000),
-            side(0, 46_800),
-            side(2, 46_800)
+            side(1),
+            side(3),
+            side(0),
+            side(2)
         );
         out.push_str(match get("draw:textarea-vertical-align").or(get("style:vertical-align")) {
             Some("middle") => " anchor=\"ctr\">",

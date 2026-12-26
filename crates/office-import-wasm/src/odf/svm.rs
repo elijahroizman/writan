@@ -542,7 +542,8 @@ fn step(kind: u16, version: u16, r: &mut Reader, state: &mut State, kept: &mut V
             w.polygons(&all.into_iter().map(map).collect::<Vec<_>>());
         }
         132 | 133 => {
-            let color = Some(rgb(r.u32()?)).filter(|_| r.u8() == Some(1));
+            let color = rgb(r.u32()?);
+            let color = (r.u8() == Some(1)).then_some(color);
             *(if kind == 132 { &mut state.line } else { &mut state.fill }) = color;
         }
         134 => state.text = rgb(r.u32()?),

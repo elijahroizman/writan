@@ -230,7 +230,7 @@ pub fn chars(e: &Element, fonts: &Fonts, size: u16) -> Chars {
             _ => "subscript",
         });
         if raised != 0.0 && share >= 95.0 {
-            out.position = Some((raised / 100.0 * out.size.unwrap_or(size) as f64).round() as i32);
+            out.position = Some((raised / 100.0 * out.size.unwrap_or(size) as f64).round().clamp(-3168.0, 3168.0) as i32);
         }
     }
     out

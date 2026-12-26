@@ -216,7 +216,8 @@ pub fn points(length: &str) -> Option<f64> {
         "px" => 0.75,
         _ => return None,
     };
-    Some(number * each).filter(|v| v.is_finite())
+    // Far more than any page, and little enough to add up.
+    Some((number * each).clamp(-1e6, 1e6)).filter(|v| v.is_finite())
 }
 
 pub fn twips(length: &str) -> Option<i32> {

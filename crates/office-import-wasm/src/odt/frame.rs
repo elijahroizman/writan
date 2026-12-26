@@ -234,7 +234,7 @@ impl<'a> Odt<'a> {
         let mut grows = at.h == 0.0;
         if grows {
             let least = e.attr("fo:min-height").and_then(crate::odf::emu).unwrap_or(0) as f64;
-            let tall = measure::height(&self.doc, &text, inside) as f64 * TWIP + (padding[0] + padding[2]) as f64;
+            let tall = measure::height(&self.doc, &self.style_at, &text, inside) as f64 * TWIP + (padding[0] + padding[2]) as f64;
             at.h = least.max(tall);
             grows = tall > least;
         }
@@ -294,7 +294,14 @@ impl<'a> Odt<'a> {
             (fill, edge) = ("<a:noFill/>".into(), "<a:ln><a:noFill/></a:ln>".into());
             geometry = path::preset("rect");
         }
-        let text = has_text(e).then(|| {
+        let boxed = matches!(self.place, Place::TextBox | Place::Note | Place::Comment);
+        if boxed && has_text(e) {
+            // A shape in a group here can't have text: it comes after.
+            let mut blocks = Vec::new();
+            self.blocks(e, &mut blocks);
+            self.after.append(&mut blocks);
+        }
+        let text = (has_text(e) && !boxed).then(|| {
             let inside = (at.w.max(at.h * 0.1) / TWIP).clamp(200.0, 30_000.0) as i32;
             self.boxed(e, inside, Some(Rc::new(around)))
         });
@@ -331,7 +338,11 @@ impl<'a> Odt<'a> {
 
     fn group(&mut self, e: &'a Element, at: &mut Placed) -> Option<Shown> {
         let mut members = Vec::new();
-        self.members(e, &mut members);
+        if self.groups < draw::DEEPEST_GROUP {
+            self.groups += 1;
+            self.members(e, &mut members);
+            self.groups -= 1;
+        }
         if members.is_empty() {
             return None;
         }

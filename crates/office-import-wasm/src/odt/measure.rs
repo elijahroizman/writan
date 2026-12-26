@@ -1,10 +1,12 @@
 //! Roughly how much room text takes, for what Word wants to know before it has laid anything out: how
 //! tall a header is, or a text box that grows with its text.
 
+use std::collections::HashMap;
+
 use crate::word::model::{Block, Doc, Inline, LineHeight};
 
-/// The height of blocks in a space this wide, in twips.
-pub fn height(doc: &Doc, blocks: &[Block], width: i32) -> i32 {
+/// The height of blocks in a space this wide, in twips. `styles` is where each style is, by its id.
+pub fn height(doc: &Doc, styles: &HashMap<String, usize>, blocks: &[Block], width: i32) -> i32 {
     let mut out = 0i64;
     for b in blocks {
         out += match b {
@@ -12,7 +14,7 @@ pub fn height(doc: &Doc, blocks: &[Block], width: i32) -> i32 {
                 // Direct formatting, then the styles it's based on.
                 let mut layers = vec![(&p.para, None)];
                 let mut next = p.para.style.as_deref();
-                while let Some(style) = next.and_then(|id| doc.styles.iter().find(|s| s.id == id)).filter(|_| layers.len() < 16) {
+                while let Some(style) = next.and_then(|id| doc.styles.get(*styles.get(id)?)).filter(|_| layers.len() < 16) {
                     layers.push((&style.para, Some(&style.chars)));
                     next = style.based_on.as_deref();
                 }
@@ -55,7 +57,7 @@ pub fn height(doc: &Doc, blocks: &[Block], width: i32) -> i32 {
                     .iter()
                     .map(|r| {
                         let share = |span: u32| (across * span.max(1) as i64 / t.grid.len().max(1) as i64).clamp(200, 30_000) as i32;
-                        let text = r.cells.iter().map(|c| height(doc, &c.blocks, share(c.span)) as i64).max().unwrap_or(0);
+                        let text = r.cells.iter().map(|c| height(doc, styles, &c.blocks, share(c.span)) as i64).max().unwrap_or(0);
                         text.max(r.height.unwrap_or(0) as i64)
                     })
                     .sum()
@@ -68,8 +70,8 @@ pub fn height(doc: &Doc, blocks: &[Block], width: i32) -> i32 {
 fn walk<'d>(content: &'d [Inline], each: &mut impl FnMut(&'d Inline)) {
     for i in content {
         match i {
-            Inline::Link { content, .. } => content.iter().for_each(|i| each(i)),
-            Inline::Field(_, _, shown) => shown.iter().for_each(|i| each(i)),
+            Inline::Link { content, .. } => content.iter().for_each(&mut *each),
+            Inline::Field(_, _, shown) => shown.iter().for_each(&mut *each),
             _ => each(i),
         }
     }

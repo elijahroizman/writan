@@ -72,10 +72,7 @@ fn a_heading_is_words_own() {
     let mut parts = Parts::odt("<text:h text:style-name=\"Heading_20_1\" text:outline-level=\"1\">Plan <text:span text:style-name=\"Strong_20_Emphasis\">now</text:span></text:h>");
     assert_has(&parts.get("word/styles.xml"), &["w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/>", "<w:outlineLvl w:val=\"0\"/>"]);
     // Bold on bold would come out plain in Word.
-    assert_has(
-        &parts.get("word/document.xml"),
-        &["<w:pStyle w:val=\"Heading1\"/>", "<w:rStyle w:val=\"StrongEmphasis\"/><w:b/>".replace("StrongEmphasis", "Strong").as_str()],
-    );
+    assert_has(&parts.get("word/document.xml"), &["<w:pStyle w:val=\"Heading1\"/>", "<w:rStyle w:val=\"Strong\"/><w:b/>"]);
 }
 
 #[test]

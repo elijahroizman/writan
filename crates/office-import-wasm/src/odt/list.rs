@@ -18,8 +18,11 @@ pub struct Lists<'a> {
     /// The definition made from each list style, by where its element is.
     definitions: HashMap<*const Element, usize>,
     levels: Vec<[Option<ListLevel<'a>>; 10]>,
+    /// The first Word list of each.
+    first: HashMap<usize, u32>,
     /// The definition of the numbers on headings, if any have them.
     outline: Option<usize>,
+    pub outline_number: Option<u32>,
     /// The Word list a list became, by its id, and the last one of each style.
     by_id: HashMap<&'a str, u32>,
     last: HashMap<&'a str, u32>,
@@ -57,15 +60,18 @@ impl<'a> Odt<'a> {
         }
         let definition = self.define(style);
         self.lists.outline = Some(definition);
-        self.new_list(definition, Vec::new())
+        self.lists.outline_number = self.new_list(definition, Vec::new());
+        self.lists.outline_number
     }
 
     fn new_list(&mut self, definition: usize, starts: Vec<(u8, u32)>) -> Option<u32> {
         if self.doc.lists.len() >= MOST {
-            return self.doc.lists.iter().position(|l| l.definition == definition).map(|n| n as u32 + 1);
+            return self.lists.first.get(&definition).copied();
         }
         self.doc.lists.push(List { definition, starts, levels: Vec::new() });
-        Some(self.doc.lists.len() as u32)
+        let number = self.doc.lists.len() as u32;
+        self.lists.first.entry(definition).or_insert(number);
+        Some(number)
     }
 
     /// Word's definition of a list style, made the first time it's used.
@@ -128,12 +134,13 @@ impl<'a> Odt<'a> {
         if let Some(number) = goes_on.filter(|n| self.doc.lists.get(*n as usize - 1).is_some_and(|l| l.definition == definition)) {
             return number;
         }
-        let used = self.doc.lists.iter().any(|l| l.definition == definition);
+        let used = self.lists.first.get(&definition).copied();
         let marks_only = self.lists.levels[definition].iter().flatten().all(|l| l.bullet.is_some());
-        if used && marks_only {
-            return self.doc.lists.iter().position(|l| l.definition == definition).map_or(0, |n| n as u32 + 1);
+        if let Some(number) = used.filter(|_| marks_only) {
+            return number;
         }
-        let starts = if used { (0..9).filter_map(|n| Some((n, self.lists.level(definition, n)?.start))).collect() } else { Vec::new() };
+        let starts =
+            if used.is_some() { (0..9).filter_map(|n| Some((n, self.lists.level(definition, n)?.start))).collect() } else { Vec::new() };
         self.new_list(definition, starts).unwrap_or(0)
     }
 
