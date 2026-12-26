@@ -7,3 +7,5 @@ Raw content controls are preserved on save; rendering/editing their contents rem
 `legacy.ppt`, `legacy-design.ppt` and `legacy-no-slides.ppt` (old PowerPoint files) come from `make-legacy-ppt.py` (Python stdlib only).
 
 `dark-pages.pdf` (colored text, fills and a picture) comes from `make-dark-pages-samples.py`, which needs reportlab and Pillow.
+
+`protected-2007.docx` (password `writan`) is a one-line document LibreOffice saved with a password, which it does as Office 2007 did. The `S2-password.*` files have the password `user`.

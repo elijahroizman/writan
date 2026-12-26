@@ -1,7 +1,7 @@
 // Builds the document and PDF engines for WebAssembly: one module for each Office format's editor
 // (Word, PowerPoint, Excel and CSV), so opening a document loads only its own format's code, one
-// for the conversion worker, which reads and writes them all, and the PDF and legacy PowerPoint
-// modules. Each loads on demand. The wasm-bindgen CLI version must match the pin in
+// for the conversion worker, which reads and writes them all, and the PDF, legacy PowerPoint and
+// password modules. Each loads on demand. The wasm-bindgen CLI version must match the pin in
 // crates/Cargo.toml.
 //
 // Word's and Excel's modules are each in two files: drawing that only some documents need is in
@@ -353,6 +353,7 @@ const officeJobs = [
   makeJob('office-sheets-wasm', 'src/engine/wasm', [...sharedCrates, ...sheets], reset, { split: sheetsSplit }),
   makeJob('office-convert-wasm', 'src/engine/wasm', [...sharedCrates, ...convert], []),
   makeJob('office-ppt-wasm', 'src/engine/ppt/wasm', ['office-ppt-wasm'], []),
+  makeJob('office-crypt-wasm', 'src/engine/crypt/wasm', ['office-crypt-wasm'], []),
   makeJob('office-images-wasm', 'src/lib/images/wasm', ['office-images-wasm'], reset),
 ]
 // Built with its own feature graph so rustybuzz's ttf-parser/variable-fonts doesn't inflate the

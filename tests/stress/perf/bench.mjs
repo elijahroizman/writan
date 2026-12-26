@@ -3703,6 +3703,57 @@ try {
     const { first, later, counts, selected } = stats
     if (counts.some((n, i) => !(n > 0) || n > counts[i - 1]) || !selected.includes('1234')) throw Error(`Find went wrong: ${counts}, on ${selected}`)
     console.log(JSON.stringify({ type, file, firstLetterMs: middle(first), laterLetterMs: middle(later), counts, mainThread, errors: logs, failures }, null, 2))
+  } else if (type === 'office-password') {
+    // A workbook protected with a password: from Unlock until its cells show, and saving it, which
+    // protects it again. Both hash the password 100,000 times, in a worker. Main may not know how to
+    // protect one yet, and then the file it saves here opens without asking.
+    const file = target ?? `${root}generated/normal-sheet.xlsx`
+    const bytes = [...readFileSync(file)]
+    const cells = page.locator('.view[data-active="true"] .sg-cells > *').first()
+    await page.evaluate(async (bytes) => {
+      const ws = window.__workspace.useWorkspace.getState()
+      ws.openUnsaved(new Uint8Array(bytes), 'protected.xlsx', { password: 'perf' })
+    }, bytes)
+    await cells.waitFor()
+    await page.evaluate(async () => {
+      const ws = window.__workspace.useWorkspace.getState()
+      if (!(await ws.save(undefined, { to: '/tmp/protected.xlsx' }))) throw Error('It was not saved')
+      await ws.closeTab()
+    })
+    const known = await page.evaluate(() => window.__fake.files.get('/tmp/protected.xlsx')[0] === 0xd0)
+    if (!known) {
+      console.log(JSON.stringify({ type, file, unlocks: null, errors: logs, failures }, null, 2))
+    } else {
+      const unlocks = [], savings = []
+      let unlockPeakMb = 0
+      const sampler = process.platform === 'linux' ? setInterval(() => (unlockPeakMb = Math.max(unlockPeakMb, pageMemoryMb())), 50) : null
+      await resetProbe(page)
+      for (let round = 0; round < 7; round++) {
+        await open(page, '/tmp/protected.xlsx')
+        const box = page.locator('.view[data-active="true"] .center-state .dialog')
+        await box.locator('input').fill('perf')
+        unlocks.push(await box.locator('button').evaluate(async (button) => {
+          const start = performance.now()
+          button.click()
+          while (!document.querySelector('.view[data-active="true"] .sg-cells > *')) {
+            if (performance.now() - start > 30000) throw Error('It did not open')
+            await new Promise((r) => requestAnimationFrame(r))
+          }
+          return performance.now() - start
+        }))
+        savings.push(await page.evaluate(async (round) => {
+          window.__sheets.run({ cmd: 'input', sheet: 0, row: 2, col: 1, text: String(round) })
+          const start = performance.now()
+          if (!(await window.__workspace.useWorkspace.getState().save())) throw Error('It was not saved')
+          return performance.now() - start
+        }, round))
+        if (!(await page.evaluate(() => window.__fake.files.get('/tmp/protected.xlsx')[0] === 0xd0))) throw Error('It lost its password')
+        await page.evaluate(() => window.__workspace.useWorkspace.getState().closeTab())
+      }
+      clearInterval(sampler)
+      const mainThread = summarizeMainThread({ rounds: await finishProbe(page) })
+      console.log(JSON.stringify({ type, file, unlocks: unlocks.length, unlockMs: middle(unlocks), saveMs: middle(savings), ...(unlockPeakMb ? { unlockPeakMb } : {}), mainThread, errors: logs, failures }, null, 2))
+    }
   } else if (type === 'xlsx-sparse-cf-styles') {
     const file = target ?? `${root}generated/sparse-cf-styles.xlsx`
     if (warm) await page.waitForTimeout(3000)

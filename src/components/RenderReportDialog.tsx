@@ -77,7 +77,7 @@ export function RenderReportDialog() {
               <h3>Exactly what will be sent</h3>
               <ul>
                 <li>
-                  The document file <strong>{report.fileName}</strong> ({formatVersionSize(report.bytes.length)})
+                  The document file <strong>{report.fileName}</strong> ({formatVersionSize(report.bytes.length)}){report.unprotected && ', without its password'}
                 </li>
                 <li>
                   This screenshot of the document view ({report.screenshotWidth} × {report.screenshotHeight})

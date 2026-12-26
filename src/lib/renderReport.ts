@@ -26,6 +26,8 @@ export interface PreparedRenderReport {
   screenshotWidth: number
   screenshotHeight: number
   screenshotDataUrl: string
+  /** The file has a password, which `bytes` don't. */
+  unprotected: boolean
 }
 
 interface TestHooks {
@@ -104,6 +106,7 @@ export async function prepareRenderReport(tabId: string): Promise<PreparedRender
     screenshotWidth: canvas.width,
     screenshotHeight: canvas.height,
     screenshotDataUrl: canvas.toDataURL('image/png'),
+    unprotected: tab.password !== undefined,
   }
 }
 
