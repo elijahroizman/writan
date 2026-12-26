@@ -214,6 +214,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   const [excelModalOpen, setExcelModalOpen] = useState(false)
   const excelTarget = useMemo<LinkedDocumentTarget>(
     () => ({
+      editor: engine,
       insertLinkedTable: (tag, rows, name) => {
         engine.insertLinkedTable(tag, rows, name)
       },
@@ -228,12 +229,14 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     [engine],
   )
   const linksChangedRef = useRef(false)
+  const linksVersion = useRef(0)
   const finishNotes = useRef(() => {})
   const excelLinks = useExcelLinks(
     excelTarget,
-    tab.bytes,
+    tab,
     () => {
       linksChangedRef.current = true
+      linksVersion.current++
       markDirty(tab.id, true)
     },
     tab.loadId,
@@ -622,7 +625,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       registerEditor(tab.id, {
         // Notes typed a moment ago, which aren't in the deck yet.
         prepareSave: () => finishNotes.current(),
-        getRevision: () => engine.editRevision,
+        getRevision: () => `${engine.editRevision}:${linksVersion.current}`,
         // WordArt changed a moment ago is bent once its new letters are read.
         slidesPdfSnapshot: () => {
           const snapshot = () => engine.withFonts(() => slidesPdfSnapshot(engine))

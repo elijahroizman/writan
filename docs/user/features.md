@@ -121,6 +121,20 @@ Equations are laid out as built-up math, with fractions stacked, limits above an
 
 The **Excel** button in a Word document's or presentation's inspector puts in a range of cells or a chart from a workbook you have open, and keeps it linked. Each link has an **Auto-update** switch, on when you put the link in. While it's on, the link follows changes you make to the workbook while the workbook is open in Writan. Writan doesn't watch a workbook that isn't open, so use **Update now** after changing it elsewhere. The inspector's **Linked Excel** section has **Update now**, and buttons that open the workbook or unlink the range.
 
+## Living Documents
+
+This is a beta. Turn it on in **Settings › Labs**. It needs the desktop app and [Claude Code](https://claude.com/claude-code), signed in.
+
+Open a workbook and a Word document or presentation from the same folder. Claude Haiku reads them, works out which sentences report which numbers, and writes how each one reads for other values. When a number changes, Writan rewrites the sentences about it. If **Available** is 4 and a slide says “We have four seats left”, taking four more bookings changes the slide to “We're fully booked”. One change can update several files.
+
+There's nothing to set up. To change which files update together, click **Group** in the title bar and tick or untick them. Files in different folders can share a group, and a file on its own stays as it is. **Choose automatically** goes back to the files open from the same folder. Groups are remembered on this device by file path.
+
+Reading a document takes Haiku several seconds. After that, rewriting is instant and works offline, and numbers that changed while it read are caught up on. It reads a paragraph again when you change it, so you can reword a sentence as you like, and Undo takes back a rewrite.
+
+Files with a password are left out: Haiku doesn't read them, and nothing in them or about their numbers is rewritten. To let them in, turn on **Include files with a password**, which appears under Living Documents while it's on.
+
+While Living Documents is on, the text of the documents and the labelled numbers in the workbooks in a group go to Anthropic through your own Claude Code, and count towards your usage. Saving a document with connected sentences stores their wording and sources (including workbook paths) in it.
+
 ## Converting and exporting
 
 **File › Convert File…** turns the open document into a format made for what it holds. Open the result in a new tab or save it.

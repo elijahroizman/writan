@@ -27,6 +27,14 @@ export interface SidebarConfig {
   hidden: string[]
 }
 
+/** Features still being tried out, on the Labs page. All start off. */
+export interface LabsSettings {
+  /** Statements in Word and PowerPoint follow the workbooks they're grouped with (links/livingText.ts). */
+  livingDocuments: boolean
+  /** Whether that includes files with a password. */
+  livingProtected: boolean
+}
+
 export type SidebarsSettings = Record<SidebarKind, SidebarConfig>
 
 export const SIDEBAR_KINDS: readonly SidebarKind[] = ['docx', 'pptx', 'xlsx', 'pdf', 'md']
@@ -156,6 +164,7 @@ export interface Settings {
   recentDays: number
   /** Per document kind: inspector block order and hidden block ids. */
   sidebars: SidebarsSettings
+  labs: LabsSettings
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -169,6 +178,7 @@ export const DEFAULT_SETTINGS: Settings = {
   history: true,
   recentDays: 30,
   sidebars: defaultSidebars(),
+  labs: { livingDocuments: false, livingProtected: false },
 }
 
 const KEY = 'workspace.settings'
@@ -199,7 +209,9 @@ function load(): Settings {
     const oldDefault = version < 3 && parsed.recentDays === 3
     const recentDays = typeof parsed.recentDays === 'number' && RECENT_DAYS.includes(parsed.recentDays) && !oldDefault ? parsed.recentDays : DEFAULT_SETTINGS.recentDays
     const sidebars = validateSidebars(parsed.sidebars)
-    if (!isRecord(parsed.autosave)) return { ...DEFAULT_SETTINGS, appIcon, previewDelay, history, recentDays, sidebars }
+    const oldLabs = isRecord(parsed.labs) ? parsed.labs : {}
+    const labs = { livingDocuments: oldLabs.livingDocuments === true, livingProtected: oldLabs.livingProtected === true }
+    if (!isRecord(parsed.autosave)) return { ...DEFAULT_SETTINGS, appIcon, previewDelay, history, recentDays, sidebars, labs }
     const old = parsed.autosave
     const defaults = DEFAULT_SETTINGS.autosave
     const kinds = { ...defaults.kinds }
@@ -214,13 +226,13 @@ function load(): Settings {
     let enabled = defaults.enabled
     if (typeof old.enabled === 'boolean') enabled = old.enabled
     else if ('root' in old) enabled = typeof old.root === 'string' && old.root.length > 0
-    return { autosave: { enabled, delay, kinds }, appIcon, previewDelay, history, recentDays, sidebars }
+    return { autosave: { enabled, delay, kinds }, appIcon, previewDelay, history, recentDays, sidebars, labs }
   } catch {
     return DEFAULT_SETTINGS
   }
 }
 
-export type SettingsPage = 'general' | 'appearance' | 'shortcuts' | 'autosave' | 'history' | 'sidebars' | 'ocr' | 'ai' | 'computers' | 'updates' | 'about' | 'licenses'
+export type SettingsPage = 'general' | 'appearance' | 'shortcuts' | 'autosave' | 'history' | 'sidebars' | 'ocr' | 'ai' | 'computers' | 'labs' | 'updates' | 'about' | 'licenses'
 
 interface SettingsState extends Settings {
   /** Whether the Settings window is showing. */
@@ -237,11 +249,12 @@ interface SettingsState extends Settings {
   setSidebar(kind: SidebarKind, config: SidebarConfig): void
   resetSidebar(kind: SidebarKind): void
   resetSidebars(): void
+  setLabs(patch: Partial<LabsSettings>): void
 }
 
 const persist = () => {
-  const { autosave, appIcon, previewDelay, history, recentDays, sidebars } = useSettings.getState()
-  localStorage.setItem(KEY, JSON.stringify({ version: VERSION, autosave, appIcon, previewDelay, history, recentDays, sidebars } satisfies Settings & { version: number }))
+  const { autosave, appIcon, previewDelay, history, recentDays, sidebars, labs } = useSettings.getState()
+  localStorage.setItem(KEY, JSON.stringify({ version: VERSION, autosave, appIcon, previewDelay, history, recentDays, sidebars, labs } satisfies Settings & { version: number }))
 }
 
 export const useSettings = create<SettingsState>((set, get) => ({
@@ -281,6 +294,10 @@ export const useSettings = create<SettingsState>((set, get) => ({
   },
   resetSidebars: () => {
     set({ sidebars: defaultSidebars() })
+    persist()
+  },
+  setLabs: (patch) => {
+    set({ labs: { ...get().labs, ...patch } })
     persist()
   },
 }))

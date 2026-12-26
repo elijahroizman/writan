@@ -1,5 +1,6 @@
 // Scripted performance measurements for the fixed corpus. The runner (scripts/perf.mjs) owns
 // the preview server; this file is written so its JSON can also feed a comparison harness.
+import { fakeHaiku } from '../fakeHaiku.mjs'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { launch, open } from '../ui/harness.mjs'
@@ -276,6 +277,7 @@ const init =
             }
           : () => localStorage.setItem('workspace.engineTiming', '1')
 const { browser, page, logs } = await launch({ tauri: true, init })
+if (type === 'living-text') await page.addInitScript(fakeHaiku)
 // With no recent files the app warms up Word's engine once it's idle, about when a scenario starts.
 // Whether that landed inside the measurement varied from run to run, so these start with a note
 // as the only recent file, which warms nothing. `startup-multi-recent` measures the warm-up.
@@ -1477,6 +1479,53 @@ try {
     })
     const { phases, ...rest } = stats
     console.log(JSON.stringify({ type, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }))
+  } else if (type === 'living-text') {
+    // One Excel formula feeds two editors. Include the workbook debounce and
+    // the time for both background edits, even with the spreadsheet in front.
+    const view = page.locator('.view[data-active=true]')
+    const create = async name => {
+      await page.getByRole('tab', { name: 'Home' }).click()
+      await page.getByRole('button', { name, exact: true }).first().click()
+      await view.locator('[aria-label=Cells], [aria-label=Document][data-engine-input], .sc-input').first().waitFor({ state: 'attached' })
+    }
+    await create('New workbook')
+    await page.waitForFunction(() => window.__sheets)
+    const book = await page.evaluate(() => {
+      for (const [row, text] of ['100', '96', '=A1-A2'].entries()) window.__sheets.run({ cmd: 'input', sheet: 0, col: 0, row, text })
+      window.__sheets.run({ cmd: 'input', sheet: 0, col: 1, row: 2, text: 'Available' })
+      window.__sheets.run({ cmd: 'input', sheet: 0, col: 2, row: 2, text: '=A3' })
+      return window.__workspace.useWorkspace.getState().activeId
+    })
+    const supported = await page.evaluate(() => !!window.__sheets.doc.linkedNumber)
+    for (const name of ['New document', 'New presentation']) {
+      await create(name)
+      if (name === 'New presentation') await view.getByRole('button', { name: 'Text box', exact: true }).click()
+      await view.locator('[aria-label=Document][data-engine-input], .sc-input').first().focus()
+      await page.keyboard.insertText('We have four seats left.')
+      if (supported) await page.waitForFunction(word =>
+        (word ? window.__docxLinks : window.__slidesLinks)?.prose.links.length === 1, name === 'New document')
+    }
+    await page.evaluate(id => window.__workspace.useWorkspace.getState().activate(id), book)
+    await view.locator('[aria-label=Cells]').first().waitFor({ state: 'attached' })
+    const stats = await page.evaluate(async linked => {
+      const times = []
+      const phases = {}
+      for (const n of [99, 100, 114, 96, 99, 100, 114, 96]) {
+        const step = await window.__perfProbe.measure(async () => {
+          const start = performance.now()
+          window.__sheets.run({ cmd: 'input', sheet: 0, row: 1, col: 0, text: String(n) })
+          if (!linked) return
+          while (![window.__docxLinks, window.__slidesLinks].every(c => c.prose.links[0]?.value === 100 - n)) {
+            if (performance.now() - start > 5000) throw Error('Missing live text update')
+            await new Promise(resolve => requestAnimationFrame(resolve))
+          }
+        })
+        phases['edit' + times.length] = step.mainThread
+        times.push(step.ms)
+      }
+      return { updateMs: linked ? times.sort((a, b) => a - b)[4] : null, phases }
+    }, supported)
+    console.log(JSON.stringify({ type, appMs, supported, updateMs: stats.updateMs, mainThread: summarizeMainThread(stats.phases), errors: logs, failures }))
   } else if (type === 'xlsx-slicers') {
     // Typing beside the slicers of a 5,000-row table, which are drawn again after each edit, and filtering it.
     await open(page, target ?? `${root}generated/slicers-sheet.xlsx`)

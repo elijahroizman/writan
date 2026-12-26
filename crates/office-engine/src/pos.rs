@@ -109,6 +109,19 @@ impl Selection {
         }
     }
 
+    /// Keep a selection in place across a background edit within one paragraph.
+    pub fn after_replacement(&self, range: &Selection, bytes: u32) -> Selection {
+        let from = range.start();
+        let to = range.end();
+        let shift = |p: &Pos| {
+            if p.path != from.path || p.offset <= from.offset {
+                return p.clone();
+            }
+            Pos::new(p.path.clone(), from.offset + bytes + p.offset.saturating_sub(to.offset))
+        };
+        Selection { anchor: shift(&self.anchor), focus: shift(&self.focus) }
+    }
+
     pub fn ordered(&self) -> (Pos, Pos) {
         (self.start().clone(), self.end().clone())
     }
