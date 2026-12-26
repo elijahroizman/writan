@@ -1,14 +1,14 @@
-// The read / split / write switch that Markdown and the source-and-preview plugins (LaTeX)
+// The read / split / write switch that Markdown and LaTeX
 // share, with the view-* shortcuts (⌘E cycles).
 
 import { BookOpen, Columns2, SquarePen } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import type { ViewMode } from '../plugins/api'
 import { useWorkspace, type DocTab } from '../state/workspace'
 import { withKeys } from '../state/shortcuts'
 import { Segmented } from './ui'
 
-export type { ViewMode }
+/** Source-and-preview editors: the preview, both side by side, or the source. */
+export type ViewMode = 'read' | 'split' | 'write'
 
 const ORDER: ViewMode[] = ['read', 'split', 'write']
 

@@ -6,7 +6,7 @@ import { isLinux, isMac, isOmarchy, isTauri, isWindows, revealInFinder, revealLa
 import { keyLabel } from '../lib/keys'
 import { NARROW_TITLEBAR, useTileFit } from '../state/tileFit'
 import { displayPath, isRemotePath, isServerPath } from '../lib/remote'
-import { enabledKinds, usePlugins } from '../state/plugins'
+import { useEnabledKinds } from '../state/latex'
 import { useSettings } from '../state/settings'
 import { keysFor, withKeys } from '../state/shortcuts'
 import { HOME_TAB_ID, SPLIT_KINDS, stripEntries, useWorkspace } from '../state/workspace'
@@ -223,7 +223,7 @@ export function TitleBar() {
   // In a narrow Hyprland tile, File, View and Help fold into one button.
   const [menuMenu, setMenuMenu] = useState<{ x: number; y: number } | null>(null)
   const narrow = useTileFit((s) => s.width < NARROW_TITLEBAR)
-  const plugins = usePlugins((s) => s.enabled)
+  const kinds = useEnabledKinds()
   const [tabMenu, setTabMenu] = useState<{ x: number; y: number; id: string } | null>(null)
   const [fullscreen, setFullscreen] = useState(false)
   const [drag, setDrag] = useState<{ id: string; dx: number } | null>(null)
@@ -505,7 +505,7 @@ export function TitleBar() {
           anchor={menu}
           onClose={() => setMenu(null)}
           items={[
-            ...enabledKinds(plugins)
+            ...kinds
               .filter((k) => k.create)
               .map((k) => ({ label: k.create!.title, icon: <KindIcon kind={k.id} />, onIntent: () => warmEditor(k.id), onSelect: () => newDocument(k.id) })),
             { label: 'Open…', icon: <FolderOpen size={14} />, shortcut: keysFor('open'), onSelect: () => void openDialog(), separatorBefore: true },

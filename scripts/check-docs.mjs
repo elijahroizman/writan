@@ -15,7 +15,6 @@ const REPO_PATH_PREFIXES = [
   'crates/',
   'tests/',
   'docs/',
-  'plugins/',
   'worker/',
   'src-tauri/',
   '.github/',
@@ -38,7 +37,6 @@ function isPathCheckedDoc(file) {
   return (
     file === 'AGENTS.md' ||
     file === 'CONTRIBUTING.md' ||
-    file === 'plugins/README.md' ||
     /^docs\/internals\/[^/]+\.md$/.test(file) ||
     /^tests\/(?:.*\/)?README\.md$/.test(file)
   )

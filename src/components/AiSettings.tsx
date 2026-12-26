@@ -51,11 +51,11 @@ export function AiPage() {
           {AGENT_IDS.map((id) => (
             <AgentRow key={id} id={id} url={status.local!} changes={changes} onChange={changed} />
           ))}
-          <div className="plugin-row">
+          <div className="item-row">
             <span className="agent-logo generic" aria-hidden>
               <Bot size={16} />
             </span>
-            <span className="plugin-text">
+            <span className="item-text">
               <span className="settings-label">Another AI</span>
               <span className="settings-hint">
                 Add the address as a remote MCP server.
@@ -68,23 +68,23 @@ export function AiPage() {
         </SettingsSection>
       )}
       <SettingsSection title="Permissions">
-        <div className="plugin-row">
-          <span className="plugin-text">
+        <div className="item-row">
+          <span className="item-text">
             <span className="settings-label">Let agents into your documents</span>
             <span className="settings-hint">Agents such as Claude Code and Codex join the documents you have open.</span>
             {agents && status.state === 'error' && <span className="settings-hint error">{status.message}</span>}
           </span>
-          <span className="plugin-control">
+          <span className="item-control">
             {agents && status.state === 'starting' ? <Spinner size={16} /> : <Switch label="Let agents into your documents" checked={agents} onChange={setAgents} />}
           </span>
         </div>
         {isTauri && agents && (
-          <div className="plugin-row">
-            <span className="plugin-text">
+          <div className="item-row">
+            <span className="item-text">
               <span className="settings-label">Run MCP in the background</span>
               <span className="settings-hint">Keep MCP running after you quit and start it at login so agents can open Writan.</span>
             </span>
-            <span className="plugin-control">
+            <span className="item-control">
               <Switch label="Run MCP in the background" checked={background} onChange={setBackground} />
             </span>
           </div>
@@ -92,8 +92,8 @@ export function AiPage() {
       </SettingsSection>
       {on && status.local && (
         <SettingsSection title="MCP server" hint={reach ? `${reach} can edit the documents you have open.` : undefined}>
-          <div className="plugin-row">
-            <span className="plugin-text">
+          <div className="item-row">
+            <span className="item-text">
               <span className="settings-label">Address</span>
               <code className="settings-hint settings-code">{masked(status.local)}</code>
             </span>
@@ -131,8 +131,8 @@ function CommandRow() {
     }
   }
   return (
-    <div className="plugin-row">
-      <span className="plugin-text">
+    <div className="item-row">
+      <span className="item-text">
         <span className="settings-label">Command line</span>
         <span className="settings-hint">
           <code>writan status</code> shows this address. <code>writan mcp</code> runs the server in your terminal.
@@ -200,8 +200,8 @@ function TailnetRow({ tailnet, setTailnet }: { tailnet: Tailnet; setTailnet: (t:
   }
   const hint = !tailnet.running ? 'Tailscale isn’t connected.' : busy && !url ? 'If Tailscale asks, finish in your browser.' : 'For agents on your other devices.'
   return (
-    <div className="plugin-row">
-      <span className="plugin-text">
+    <div className="item-row">
+      <span className="item-text">
         <span className="settings-label">On Tailscale</span>
         {url ? <code className="settings-hint settings-code">{url}</code> : <span className="settings-hint">{hint}</span>}
         {error && <span className="settings-hint error">{error}</span>}
@@ -317,11 +317,11 @@ function AgentRow({ id, url, changes, onChange }: { id: AgentId; url: string; ch
   const hint = !isTauri ? 'Set up agents in the app.' : installed && !installed.present && !connected ? 'Not installed' : null
 
   return (
-    <div className="plugin-row">
+    <div className="item-row">
       <span className="agent-logo" aria-hidden>
         <img src={agent.logo} alt="" style={{ transform: `scale(${agent.logoScale ?? 1})` }} />
       </span>
-      <span className="plugin-text">
+      <span className="item-text">
         <span className="settings-label">{agent.product}</span>
         {hint && <span className="settings-hint">{hint}</span>}
         {note?.error && <span className="settings-hint error">{note.text}</span>}

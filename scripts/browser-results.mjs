@@ -60,9 +60,8 @@ export function resultsFor(file, { root = ROOT, dist = join(root, 'dist') } = {}
       } catch {
         return
       }
-      // Plugins are served from their own folders, outside the build.
       const urls = [...asked]
-      if (trace.unsafe.length || !urls.length || !trace.files.includes(script) || urls.some((url) => url.startsWith('/plugins/'))) return
+      if (trace.unsafe.length || !urls.length || !trace.files.includes(script)) return
       const served = urls.flatMap((url) => code.at(url) ?? [null])
       if (served.some((f) => !f || !code.has(f))) return
       passes[script] = {

@@ -64,7 +64,8 @@ interface GithubRelease {
 }
 
 // The release's version, for the releases `channel` follows. Drafts never reach the API. The
-// other pre-releases are the APT, dnf and pacman repositories, the nightly feed, plugins and old
+// other pre-releases are the APT, dnf and pacman repositories, the nightly feed, LaTeX from when it
+// was a plugin, and old
 // dev builds, whose tags aren't versions, and the nightlies, which only the nightly channel lists.
 // A nightly counts once its latest.json is uploaded, which the Nightly workflow does after checking
 // every platform's files are there (real_version in src-tauri/src/update.rs).

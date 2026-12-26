@@ -1565,7 +1565,7 @@ button.section-title:hover {
   -webkit-user-select: text;
 }
 
-/* A plugin's editor without a sidebar has no footer: its controls float at the bottom. */
+/* An editor without a sidebar has no footer: its controls float at the bottom. */
 .canvas-bar.floating {
   position: absolute;
   left: 50%;
@@ -2034,29 +2034,23 @@ button.section-title:hover {
   accent-color: var(--accent);
 }
 
-/* ───────────────────────── Plugins ───────────────────────── */
+/* ───────────────────────── LaTeX ───────────────────────── */
 
-/* An optional plugin's editor: the plugin renders into the host element. */
-.plugin-editor {
+/* editors/latex/editor.ts renders into the host element. */
+.latex-editor {
   position: relative;
   flex: 1;
   min-width: 0;
   background: var(--canvas);
 }
 
-.plugin-editor-host {
+.latex-editor-host {
   position: absolute;
   inset: 0;
 }
 
-.plugin-editor-loading {
-  position: absolute;
-  inset: 0;
-  display: grid;
-}
-
-/* Shared progress bar used by extensions, setup and the standalone TeX installer. */
-.plugin-progress {
+/* The TeX installer's progress bar. */
+.tex-progress {
   align-self: stretch;
   height: 4px;
   margin-top: 4px;
@@ -2065,7 +2059,7 @@ button.section-title:hover {
   overflow: hidden;
 }
 
-.plugin-progress span {
+.tex-progress span {
   display: block;
   height: 100%;
   background: var(--accent);

@@ -273,7 +273,6 @@ function fakeTauri() {
           return png.buffer
         }
         case 'take_pending_opens':
-        case 'installed_plugins':
         case 'history_list':
           return []
         case 'history_usage':

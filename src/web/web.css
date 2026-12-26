@@ -60,7 +60,7 @@
   background: var(--field);
 }
 
-.web-usage .plugin-text {
+.web-usage .item-text {
   display: flex;
   flex-direction: column;
   gap: 3px;

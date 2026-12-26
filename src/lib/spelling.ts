@@ -6,7 +6,7 @@
 // web view has none, so there they use this one too (`ownSpelling`).
 
 import type { MenuEntry } from '../components/ui'
-import type { SpellingService } from '../plugins/api'
+import type { SpellingService } from './cmSpelling'
 import { showFloatingMenu } from './floatingMenu'
 import { isLinux, isTauri } from './platform'
 
@@ -195,7 +195,7 @@ export async function misspelledIn(text: string): Promise<{ from: number; to: nu
   return words.filter((w) => bad.has(w.word)).map((w) => ({ from: w.start, to: w.end, word: w.word }))
 }
 
-/** This checker for CodeMirror and plugins, with the menu drawn by components/FloatingMenu.tsx. */
+/** This checker for CodeMirror, with the menu drawn by components/FloatingMenu.tsx. */
 export const spellingService: SpellingService = {
   check: misspelledIn,
   menu(word, x, y, replace) {

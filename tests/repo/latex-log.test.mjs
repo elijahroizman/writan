@@ -1,9 +1,9 @@
-// The LaTeX plugin's log reader: which file and line each error and warning is given. The logs are
+// LaTeX's log reader: which file and line each error and warning is given. The logs are
 // cut from TeX Live 2026's.
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseLog } from '../../plugins/latex/log.ts'
+import { parseLog } from '../../src/editors/latex/log.ts'
 
 const FILE = '/cache/tex/tab/main.tex'
 

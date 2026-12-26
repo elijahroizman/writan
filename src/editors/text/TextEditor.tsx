@@ -12,7 +12,7 @@ import { TextFile } from '../../lib/textcodec'
 import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentReady } from '../../lib/analytics/documents'
 import { schedulePrintCleanup } from '../../lib/print'
-import { useTexJump } from '../../plugins/synctex'
+import { useTexJump } from '../latex/synctex'
 import './text.css'
 
 /** Plain .txt files: a wrapping text editor with nothing else around it. */

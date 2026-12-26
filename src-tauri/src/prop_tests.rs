@@ -1,5 +1,5 @@
 //! Property tests for the app's pure logic: version history thinning, the collaboration relay and
-//! join codes, update version ordering, path decoding, plugin paths, agent config files and the
+//! join codes, update version ordering, path decoding, agent config files and the
 //! report, TeX and invite helpers. Each property holds for every input proptest generates, and a
 //! failure shrinks to a small counterexample.
 //!
@@ -50,9 +50,9 @@ fn adversarial_string() -> impl Strategy<Value = String> {
         Just("%zz".to_owned()),
         Just("%c3%a9".to_owned()),
         Just("%ff".to_owned()),
-        Just("plugin".to_owned()),
-        Just("my-plugin".to_owned()),
-        Just("Plugin".to_owned()),
+        Just("folder".to_owned()),
+        Just("my-folder".to_owned()),
+        Just("Folder".to_owned()),
         Just("C:".to_owned()),
         Just("é".to_owned()),
         Just("\u{0}".to_owned()),
@@ -1018,32 +1018,6 @@ mod files_props {
         fn decodes_exactly_percent_hex_hex(s in adversarial_string()) {
             let expected = reference(&s).and_then(|b| String::from_utf8(b).ok());
             prop_assert_eq!(percent_decode(&s).ok(), expected);
-        }
-
-    }
-}
-
-// ── plugins: the files a plugin may serve
-
-mod plugins_props {
-    use super::*;
-    use crate::plugins::{safe_relative, valid_id};
-    use std::path::Component;
-
-    proptest! {
-        #![proptest_config(cases(1024))]
-
-        #[test]
-        fn plugin_paths_stay_inside_their_plugin(path in adversarial_string()) {
-            if let Some(rel) = safe_relative(&path) {
-                prop_assert!(rel.is_relative());
-                prop_assert!(rel.components().all(|c| matches!(c, Component::Normal(_))), "{:?}", rel);
-                let first = rel.components().next().unwrap().as_os_str().to_str().unwrap().to_owned();
-                prop_assert!(valid_id(&first), "first segment {:?}", first);
-                let text = rel.to_string_lossy();
-                prop_assert!(!text.split(['/', '\\']).any(|p| p == ".."));
-                prop_assert!(!text.contains(['\\', ':', '\0']), "{:?}", text);
-            }
         }
 
     }

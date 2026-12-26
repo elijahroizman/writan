@@ -1,5 +1,5 @@
 // Collects the license of every open-source package that ships in Writan: the npm packages in
-// the app and in each plugin, and the Rust crates in the native app. Writes public/licenses.json,
+// the app, and the Rust crates in the native app. Writes public/licenses.json,
 // which Settings › General › Open-source licenses shows. Runs as part of `npm run build`.
 //
 // Fingerprints the script, lockfiles, manifests, Cargo configs, bundled notices, and every
@@ -142,11 +142,6 @@ function readTrackedText(filePath) {
 }
 
 const pkg = JSON.parse(readTrackedText(join(root, 'package.json')))
-
-/** npm packages each plugin bundles (plugins/<id>/vite.config.ts builds them). */
-const PLUGIN_PACKAGES = {
-  LaTeX: ['@codemirror/commands', '@codemirror/legacy-modes', '@codemirror/language', '@codemirror/search', '@codemirror/view'],
-}
 
 const TEMPLATES = {
   MIT: (holder) => `MIT License
@@ -323,14 +318,13 @@ const byName = (a, b) => a.name.localeCompare(b.name) || a.version.localeCompare
 const nativeCratesPromise = cratePackages(join('src-tauri', 'Cargo.toml'), 'Native app (Rust)')
 const engineCratesPromise = cratePackages(join('crates', 'Cargo.toml'), 'Document engine (Rust/WASM)', ['--filter-platform', 'wasm32-unknown-unknown'])
 
-const appNpm = npmPackages([...Object.keys(pkg.dependencies), 'libheif-js'], 'App').sort(byName)
-const pluginNpm = Object.entries(PLUGIN_PACKAGES).flatMap(([plugin, names]) => npmPackages(names, `${plugin} plugin`).sort(byName))
+const appNpm = npmPackages([...Object.keys(pkg.dependencies), '@codemirror/legacy-modes', 'libheif-js'], 'App').sort(byName)
 const [nativeCrates, engineCrates] = await Promise.all([nativeCratesPromise, engineCratesPromise])
 
 const packages = [
-  // libheif-js decodes HEIC the system can't, in the Images viewer, which ships inside the app.
+  // Two dev dependencies ship in the app: CodeMirror's TeX mode colors LaTeX, and libheif-js
+  // decodes HEIC the system can't.
   ...appNpm,
-  ...pluginNpm,
   ...nativeCrates.sort(byName),
   ...engineCrates.sort(byName),
   ...bundledFonts(),

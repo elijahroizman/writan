@@ -18,7 +18,7 @@ interface LicenseData {
   texts: Record<string, string>
 }
 
-/** Every open-source package in the app, its plugins and the native shell (scripts/licenses.mjs). */
+/** Every open-source package in the app and the native shell (scripts/licenses.mjs). */
 export default function LicensesPage() {
   const [data, setData] = useState<LicenseData | null>(null)
   const [error, setError] = useState<string | null>(null)

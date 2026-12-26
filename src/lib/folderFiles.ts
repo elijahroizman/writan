@@ -5,7 +5,7 @@ import { folderName, useFolder } from '../state/folder'
 import { addPaletteSource } from '../state/modals'
 import { useWorkspace } from '../state/workspace'
 
-/** Every extension some plugin opens (on or off: opening one offers to turn its plugin on). */
+/** Every extension Writan opens (LaTeX's too when it's off: opening one offers to turn it on). */
 export const OPENABLE = [...new Set(Object.values(KINDS).flatMap((k) => k.extensions))]
 
 let walked: { key: string; files: Promise<string[]> } | null = null
