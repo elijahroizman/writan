@@ -2151,6 +2151,30 @@ fn gives_reference(name: &str) -> bool {
     takes_branch(name) && !matches!(name, "IFERROR" | "IFNA")
 }
 
+/// `name` of what IF, LET and the like come to, which may be a range rather than what's in it.
+/// `None` for anything else.
+fn inside(name: &str, arg: &Expr, book: &mut Context<'_>) -> Option<R> {
+    let Expr::Call(outer, args) = arg else { return None };
+    if local(&book.scope, outer).is_some() {
+        return None;
+    }
+    if outer == "LET" {
+        let scope = book.scope.clone();
+        let v = let_names(args, book).and_then(|last| call(name, std::slice::from_ref(last), book));
+        book.scope = scope;
+        return Some(v);
+    }
+    gives_reference(outer).then(|| match branch(outer, args, book)? {
+        Taken::Argument(Expr::Missing) if name == "SINGLE" => Ok(V::Empty),
+        Taken::Argument(Expr::Missing) => Err("#VALUE!"),
+        Taken::Argument(e) => call(name, std::slice::from_ref(e), book),
+        Taken::Value(V::Err(e)) => Err(e),
+        // Only SINGLE takes one.
+        Taken::Value(v) if name == "SINGLE" => Ok(v),
+        Taken::Value(_) => Err("#VALUE!"),
+    })
+}
+
 /// A condition: one value in a formula from before dynamic arrays, and maybe an array in another.
 fn condition(e: &Expr, book: &mut Context<'_>) -> V {
     match if book.array { eval_inner(e, book) } else { single(e, book) } {
@@ -3489,14 +3513,8 @@ fn call_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
         }
         "SINGLE" => {
             need(1, 1)?;
-            // The range it chose, not what's in it.
-            if let Expr::Call(name, inner) = &args[0] {
-                if gives_reference(name) && local(&book.scope, name).is_none() {
-                    return match branch(name, inner, book)? {
-                        Taken::Argument(e) => call("SINGLE", std::slice::from_ref(e), book),
-                        Taken::Value(v) => Ok(scalar(v)),
-                    };
-                }
+            if let Some(v) = inside(name, &args[0], book) {
+                return v.map(scalar);
             }
             if is_reference(&args[0], book, 0) {
                 return match references(&args[0], book)?.as_slice() {
@@ -3531,8 +3549,10 @@ fn call_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                 let (row, col) = book.here().ok_or("#VALUE!")?;
                 return Ok(V::Num(f64::from(if rows { row } else { col }) + 1.0));
             };
-            let chosen = matches!(first, Expr::Call(name, _) if gives_reference(name));
-            if !chosen && !is_reference(first, book, 0) {
+            if let Some(v) = inside(name, first, book) {
+                return v;
+            }
+            if !is_reference(first, book, 0) {
                 return Err("#VALUE!");
             }
             let [r] = references(first, book)?.try_into().map_err(|_| "#VALUE!")?;
