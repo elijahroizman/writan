@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 use office_legacy::records::{u16_at, u32_at, Bytes};
 
-use super::book::{error, Column, COLS, LONGEST_FORMULA, ROWS};
+use super::book::{error, Area, Column, COLS, LONGEST_FORMULA, ROWS};
 use super::write::number;
 
 /// The most all formulas of a file may come to: one shared by a million cells is a million texts.
@@ -104,7 +104,7 @@ const FUNCTIONS: &str = "\
      TBILLPRICE 3; 440 TBILLYIELD 3; 441 PRICE; 442 YIELD; 443 DOLLARDE 2; 444 DOLLARFR 2; 445 NOMINAL 2; 446 EFFECT 2; 447 CUMPRINC \
      6; 448 CUMIPMT 6; 449 EDATE 2; 450 EOMONTH 2; 451 YEARFRAC; 452 COUPDAYBS; 453 COUPDAYS; 454 COUPDAYSNC; 455 COUPNCD; 456 \
      COUPNUM; 457 COUPPCD; 458 DURATION; 459 MDURATION; 460 ODDLPRICE; 461 ODDLYIELD; 462 ODDFPRICE; 463 ODDFYIELD; 464 RANDBETWEEN \
-     2; 465 WEEKNUM; 466 AMORDEGRC; 467 AMORLINC; 469 ACCRINT; 470 ACCRINTM; 471 WORKDAY; 472 NETWORKDAYS; 473 GCD; 474 MULTINOMIAL; \
+     2; 465 WEEKNUM; 466 AMORDEGRC; 467 AMORLINC; 468 CONVERT 3; 469 ACCRINT; 470 ACCRINTM; 471 WORKDAY; 472 NETWORKDAYS; 473 GCD; 474 MULTINOMIAL; \
      475 LCM; 476 FVSCHEDULE 2; 477 CUBEKPIMEMBER; 478 CUBESET; 479 CUBESETCOUNT 1; 480 IFERROR 2; 481 COUNTIFS; 482 SUMIFS; 483 \
      AVERAGEIF; 484 AVERAGEIFS";
 /// Functions newer than Excel 2007, which files have to mark with `_xlfn.`.
@@ -151,6 +151,22 @@ pub fn function(name: &str) -> Option<String> {
     match bare {
         "SORT" | "FILTER" => Some(format!("_xlfn._xlws.{bare}")),
         _ => all.newer.contains(bare).then(|| format!("_xlfn.{bare}")),
+    }
+}
+
+/// Whether Excel takes this many arguments for a function. Only a wrong number of them for one that's
+/// always the same is known, and the few that people get wrong.
+pub fn arguments(name: &str, count: usize) -> bool {
+    let fixed = functions().by_number.values().find(|f| f.0 == name).and_then(|f| f.1);
+    match (fixed, name) {
+        (Some(n), _) => n as usize == count,
+        (None, "IF") => (2..=3).contains(&count),
+        (None, "ROW" | "COLUMN" | "RAND" | "SHEET" | "SHEETS" | "_xlfn.SHEET" | "_xlfn.SHEETS") => count <= 1,
+        (None, "VLOOKUP" | "HLOOKUP") => (3..=4).contains(&count),
+        (None, "MATCH" | "LOOKUP" | "SUMIF" | "FIND" | "SEARCH") => (2..=3).contains(&count),
+        (None, "INDEX") => (1..=4).contains(&count),
+        (None, "OFFSET") => (3..=5).contains(&count),
+        _ => (1..=255).contains(&count),
     }
 }
 
@@ -214,6 +230,27 @@ pub fn prefix(book: Option<usize>, first: &str, last: Option<&str>) -> String {
     } else {
         out + "!"
     }
+}
+
+/// The sheet and the area `'My sheet'!$A$1:$C$9` is.
+pub fn place_of(formula: &str) -> Option<(String, Area)> {
+    let (sheet, place) = formula.rsplit_once('!')?;
+    let sheet = match sheet.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        Some(quoted) => quoted.replace("''", "'"),
+        None => sheet.to_string(),
+    };
+    let place = place.replace('$', "");
+    // A whole column has no rows, and a whole row no columns.
+    let end = |cell: &str, last: bool| {
+        let letters = cell.bytes().take_while(u8::is_ascii_uppercase).count();
+        let col = cell[..letters].bytes().fold(0u32, |n, b| n.saturating_mul(26).saturating_add((b - b'A') as u32 + 1));
+        let edge = |size: u32| Some(if last { size - 1 } else { 0 });
+        let row = if letters == cell.len() { edge(ROWS)? } else { cell[letters..].parse::<u32>().ok()?.checked_sub(1)? };
+        Some((row, if letters == 0 { edge(COLS)? } else { col - 1 }))
+    };
+    let (first, last) = place.split_once(':').unwrap_or((&place, &place));
+    let (a, b) = (end(first, false)?, end(last, true)?);
+    Some((sheet, Area::new(a.0, a.1, b.0, b.1)?))
 }
 
 /// How tightly an operator holds what's beside it, in Excel's order.

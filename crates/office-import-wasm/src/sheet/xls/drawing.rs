@@ -29,6 +29,8 @@ const NOTE: u16 = 0x19;
 struct Object {
     kind: u16,
     id: u16,
+    /// The record, for a control.
+    data: Vec<u8>,
     /// Where its chart starts in the stream.
     chart: Option<usize>,
 }
@@ -95,7 +97,10 @@ impl Drawn {
             id::OBJECT if globals.version == 8 => {
                 let (kind, id) = (u16_at(rec.data, 4).unwrap_or(0), u16_at(rec.data, 6).unwrap_or(0));
                 self.last = Some(self.drawing.len());
-                self.objects.insert(self.drawing.len(), Object { kind, id, chart: None });
+                self.objects.insert(
+                    self.drawing.len(),
+                    Object { kind, id, data: if matches!(kind, 7 | 0xB..=0x14) { rec.data.to_vec() } else { Vec::new() }, chart: None },
+                );
                 // More of the drawing can follow in place of a record of its own.
                 while let Some(more) = recs.next_if(id::CONTINUE) {
                     self.drawing.extend(more.data);
@@ -181,6 +186,7 @@ impl Drawn {
             defaults: Props::default(),
             last_id: 0,
             boxes: HashMap::new(),
+            controls: Vec::new(),
             around: 0,
         };
         let defaults = records(&globals.pictures).next().and_then(|r| r.child(kind::PROPS));
@@ -196,7 +202,8 @@ impl Drawn {
         for (anchor, at) in &self.old {
             writer.old_chart(&mut xml, *anchor, *at);
         }
-        let Writer { boxes, relations, .. } = writer;
+        let Writer { boxes, controls, relations, .. } = writer;
+        sheet.controls = controls;
         if !xml.is_empty() {
             sheet.drawing = Some(Linked { xml, relations });
         }
@@ -211,15 +218,17 @@ impl Drawn {
             if text.is_empty() {
                 text = Text::plain("");
             }
-            let anchor = found.map(|b| {
-                let end = |c: &Corner| [c.col, (c.x / 9525) as u32, c.row, (c.y / 9525) as u32];
-                let (a, b) = (end(&b.corners[0]), end(&b.corners[1]));
-                [a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]]
-            });
+            let anchor = found.map(|b| pixels(&b.corners));
             let (author, color) = (n.author, found.and_then(|b| b.color));
             sheet.notes.push(Note { row: n.row, col: n.col, author, text, visible: n.visible, anchor, color });
         }
     }
+}
+
+/// Two corners as VML has them: columns, rows, and pixels into them.
+fn pixels([a, b]: &[Corner; 2]) -> [u32; 8] {
+    let px = |v: i64| (v / 9525) as u32;
+    [a.col, px(a.x), a.row, px(a.y), b.col, px(b.x), b.row, px(b.y)]
 }
 
 /// A picture behind the cells: a bitmap without its file's header.
@@ -241,7 +250,7 @@ fn background(d: &[u8], parts: &mut Parts) -> Option<String> {
     parts.backgrounds += 1;
     let name = format!("background{}.bmp", parts.backgrounds);
     parts.package.media(&name, "bmp", &file).ok()?;
-    Some(name)
+    Some(format!("../media/{name}"))
 }
 
 /// A note's shape: where its text is, its corners and its color.
@@ -263,6 +272,7 @@ struct Writer<'w, 'a, 'g> {
     defaults: Props<'w>,
     last_id: u32,
     boxes: HashMap<u16, Box_>,
+    controls: Vec<Control>,
     /// How much is written around the group being written.
     around: usize,
 }
@@ -351,6 +361,14 @@ impl<'w> Writer<'w, '_, '_> {
             self.boxes.insert(*id, Box_ { words, corners, color });
             return;
         }
+        if let Some(Object { kind: kind @ (7 | 0xB..=0x14), data, .. }) = object {
+            let words = self.text(shape);
+            let text = words.map(|w| self.globals.looks.rich(&w.text, &w.runs)).unwrap_or_default();
+            let align = words.map_or((0, 0), |w| (w.across, w.down));
+            let shown = shape.props.flag(prop::SHAPE_FLAGS, 0x2) != Some(true);
+            self.controls.extend(super::control::read(self.globals, *kind, data, &text, align, pixels(&corners)).filter(|_| shown));
+            return;
+        }
         let rect = self.grid.rect(&corners);
         let mut inside = String::new();
         self.around += out.len();
@@ -381,7 +399,7 @@ impl<'w> Writer<'w, '_, '_> {
         let mut recs = Recs::new(self.globals.stream, at?);
         recs.next();
         let chart = super::chart::read(self.globals, recs, self.book)?;
-        let target = chart.write(self.parts).ok()?;
+        let target = chart.keep(self.parts);
         let id = self.next_id();
         let name = name.unwrap_or_else(|| format!("Chart {}", id - 1));
         out.push_str(&chart::frame(&mut self.relations, &target, id, &name, xfrm));
@@ -410,7 +428,7 @@ impl<'w> Writer<'w, '_, '_> {
                 self.chart(out, at, &xfrm, props.text(prop::NAME));
                 return;
             }
-            // Controls, and the arrows of a filter.
+            // Controls in a group, which a new file can't have.
             Some((7 | 0xB..=0x14 | NOTE, _)) => return,
             _ if shape.kind == 201 => return,
             _ => {}
@@ -627,8 +645,8 @@ impl<'w> Writer<'w, '_, '_> {
 }
 
 /// A sheet that's one chart: a drawing with nothing else.
-pub fn chart_sheet(sheet: &mut Sheet, chart: Option<Chart>, parts: &mut Parts) {
-    let Some(target) = chart.and_then(|c| c.write(parts).ok()) else { return };
+pub fn chart_sheet(sheet: &mut Sheet, chart: Chart, parts: &mut Parts) {
+    let target = chart.keep(parts);
     let mut relations = Relations::default();
     let frame = chart::frame(&mut relations, &target, 2, "Chart 1", "");
     let xml = format!(

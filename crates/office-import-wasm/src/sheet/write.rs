@@ -816,18 +816,23 @@ fn links(out: &mut String, list: &[Link], relations: &mut Relations) {
 fn notes(sheet: &mut Sheet, n: usize, styles: &Styles, parts: &mut Parts, relations: &mut Relations) -> Result<String, String> {
     let mut seen = HashSet::new();
     sheet.notes.retain(|c| c.row < ROWS && c.col < COLS && seen.insert((c.row, c.col)));
-    if sheet.notes.is_empty() {
+    if sheet.notes.is_empty() && sheet.controls.is_empty() && sheet.legacy.is_none() {
         return Ok(String::new());
     }
     sheet.notes.sort_by_key(|c| (c.row, c.col));
     let mut authors: Set<&str> = Set::default();
     let mut list = String::new();
-    // Shapes' numbers are 1,024 to a sheet, unless it has more.
-    let mut vml = String::from(
+    // Shapes' numbers come in blocks of 1,024.
+    let blocks: Vec<String> = (1..=(sheet.notes.len() + sheet.controls.len()) / 1024 + 1).map(|n| n.to_string()).collect();
+    let mut vml = format!(
         "<xml xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\" \
-         xmlns:x=\"urn:schemas-microsoft-com:office:excel\"><o:shapelayout v:ext=\"edit\"><o:idmap v:ext=\"edit\" data=\"1\"/></o:shapelayout>\
+         xmlns:x=\"urn:schemas-microsoft-com:office:excel\"><o:shapelayout v:ext=\"edit\"><o:idmap v:ext=\"edit\" data=\"{}\"/></o:shapelayout>\
          <v:shapetype id=\"_x0000_t202\" coordsize=\"21600,21600\" o:spt=\"202\" path=\"m,l,21600r21600,l21600,xe\">\
-         <v:stroke joinstyle=\"miter\"/><v:path gradientshapeok=\"t\" o:connecttype=\"rect\"/></v:shapetype>",
+         <v:stroke joinstyle=\"miter\"/><v:path gradientshapeok=\"t\" o:connecttype=\"rect\"/></v:shapetype>\
+         <v:shapetype id=\"_x0000_t201\" coordsize=\"21600,21600\" o:spt=\"201\" path=\"m,l,21600r21600,l21600,xe\">\
+         <v:stroke joinstyle=\"miter\"/><v:path shadowok=\"f\" o:extrusionok=\"f\" strokeok=\"f\" fillok=\"f\" o:connecttype=\"rect\"/>\
+         <o:lock v:ext=\"edit\" shapetype=\"t\"/></v:shapetype>",
+        blocks.join(",")
     );
     for (i, c) in sheet.notes.iter().enumerate() {
         let author = authors.add(&c.author);
@@ -863,15 +868,49 @@ fn notes(sheet: &mut Sheet, n: usize, styles: &Styles, parts: &mut Parts, relati
             if c.visible { "<x:Visible/>" } else { "" }
         );
     }
+    for (i, c) in sheet.controls.iter().enumerate() {
+        let n = sheet.notes.len() + i;
+        let button = if c.kind == "Button" {
+            " o:button=\"t\" fillcolor=\"buttonFace [67]\" strokecolor=\"windowText [64]\""
+        } else {
+            " filled=\"f\" stroked=\"f\""
+        };
+        let a = c.anchor;
+        let _ = write!(
+            vml,
+            "<v:shape id=\"_x0000_s{}\" type=\"#_x0000_t201\" style=\"position:absolute;margin-left:80pt;margin-top:5pt;width:104pt;height:20pt;\
+             z-index:{}\"{button} o:insetmode=\"auto\"><v:textbox style=\"mso-direction-alt:auto\" o:singleclick=\"f\"><div style=\"text-align:left\">{}</div></v:textbox>\
+             <x:ClientData ObjectType=\"{}\"><x:SizeWithCells/><x:Anchor>{}, {}, {}, {}, {}, {}, {}, {}</x:Anchor><x:AutoFill>False</x:AutoFill>{}\
+             </x:ClientData></v:shape>",
+            1025 + n,
+            n + 1,
+            c.text,
+            c.kind,
+            a[0],
+            a[1],
+            a[2],
+            a[3],
+            a[4],
+            a[5],
+            a[6],
+            a[7],
+            c.data
+        );
+    }
     vml.push_str("</xml>");
     let mut out = format!("<comments {MAIN}><authors>");
     authors.list.iter().for_each(|a| _ = write!(out, "<author>{}</author>", string(cut(a, 255))));
     let _ = write!(out, "</authors><commentList>{list}</commentList></comments>");
-    parts.package.part(&format!("xl/comments{n}.xml"), &format!("{SHEET}comments"), &out, &Relations::default())?;
-    let name = format!("xl/drawings/vmlDrawing{n}.vml");
+    if !sheet.notes.is_empty() {
+        parts.package.part(&format!("xl/comments{n}.xml"), &format!("{SHEET}comments"), &out, &Relations::default())?;
+        relations.to("comments", &format!("../comments{n}.xml"));
+    }
+    let name = format!("xl/drawings/notes{n}.vml");
+    if let Some(own) = &sheet.legacy {
+        return Ok(format!("<legacyDrawing r:id=\"{}\"/>", relations.to(own.kind, &own.target)));
+    }
     parts.package.raw(&name, Some("application/vnd.openxmlformats-officedocument.vmlDrawing"), vml.as_bytes())?;
-    relations.to("comments", &format!("../comments{n}.xml"));
-    Ok(format!("<legacyDrawing r:id=\"{}\"/>", relations.to("vmlDrawing", &format!("../drawings/vmlDrawing{n}.vml"))))
+    Ok(format!("<legacyDrawing r:id=\"{}\"/>", relations.to("vmlDrawing", &format!("../drawings/notes{n}.vml"))))
 }
 
 fn too_large(out: &str) -> Result<(), String> {
@@ -950,8 +989,11 @@ fn sheet(sheet: &mut Sheet, n: usize, texts: &[Text], styles: &Styles, parts: &m
     }
     if !is_chart {
         out.push_str(&notes(sheet, n, styles, parts, &mut relations)?);
+        if let Some(d) = &sheet.legacy_header {
+            let _ = write!(out, "<legacyDrawingHF r:id=\"{}\"/>", relations.to(d.kind, &d.target));
+        }
         if let Some(name) = &sheet.background {
-            let _ = write!(out, "<picture r:id=\"{}\"/>", relations.to("image", &format!("../media/{name}")));
+            let _ = write!(out, "<picture r:id=\"{}\"/>", relations.to("image", name));
         }
         list(&mut out, "tableParts", &sheet.tables, |out, t| {
             let _ = write!(out, "<tablePart r:id=\"{}\"/>", relations.to(t.kind, &t.target));
@@ -962,14 +1004,6 @@ fn sheet(sheet: &mut Sheet, n: usize, texts: &[Text], styles: &Styles, parts: &m
 }
 
 fn cells(out: &mut String, sheet: &mut Sheet, texts: &[Text]) -> Result<(), String> {
-    for row in sheet.rows.values_mut() {
-        if !row.cells.is_sorted_by(|a, b| a.col < b.col) {
-            // The last one of a cell counts.
-            row.cells.reverse();
-            row.cells.sort_by_key(|c| c.col);
-            row.cells.dedup_by_key(|c| c.col);
-        }
-    }
     let used = sheet.rows.iter().filter(|(_, r)| !r.cells.is_empty());
     let mut size: Option<Area> = None;
     for (&n, row) in used {
@@ -1134,6 +1168,21 @@ pub fn write(mut book: Book, mut parts: Parts) -> Result<Vec<u8>, String> {
     }
     for (n, s) in book.sheets.iter_mut().enumerate() {
         s.view.selected = n == book.active;
+    }
+
+    for row in book.sheets.iter_mut().flat_map(|s| s.rows.values_mut()) {
+        if !row.cells.is_sorted_by(|a, b| a.col < b.col) {
+            // The last one of a cell counts.
+            row.cells.reverse();
+            row.cells.sort_by_key(|c| c.col);
+            row.cells.dedup_by_key(|c| c.col);
+        }
+    }
+    let mut points = super::chart::ALL_POINTS;
+    for (n, mut chart) in std::mem::take(&mut parts.charts).into_iter().enumerate() {
+        chart.fill_in(&book, &mut points);
+        let name = format!("xl/charts/chart{}.xml", n + 1);
+        parts.package.part(&name, "officedocument.drawingml.chart", &chart.xml(), &Relations::default())?;
     }
 
     let mut relations = Relations::default();

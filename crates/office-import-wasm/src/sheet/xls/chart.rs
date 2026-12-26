@@ -326,13 +326,6 @@ impl Reader<'_, '_> {
             group.series = series;
         }
         chart.groups.retain(|g| !g.series.is_empty());
-        for axis in &mut chart.axes {
-            let first = chart.groups.iter().find(|g| g.second == axis.second).and_then(|g| g.series.first());
-            axis.linked = first.and_then(|s| match axis.kind {
-                AxisKind::Value => s.values.format.clone(),
-                _ => s.categories.as_ref()?.format.clone(),
-            });
-        }
         chart.data_table = root.child(part::DATA_TABLE).is_some();
         if let Some(legend) = &mut chart.legend {
             legend.hidden = (list.iter().enumerate())

@@ -82,7 +82,11 @@ fn chart_sheet(globals: &Globals, recs: Recs, book: &mut Book, parts: &mut Parts
     }
     (sheet.page, sheet.tab) = (reader.sheet.page, reader.sheet.tab);
     sheet.view.zoom = reader.sheet.view.zoom;
-    drawing::chart_sheet(&mut sheet, chart::read(globals, recs, book), parts);
+    match chart::read(globals, recs, book) {
+        Some(chart) => drawing::chart_sheet(&mut sheet, chart, parts),
+        // An empty sheet in its place, for there's nothing to show.
+        None => sheet.is_chart = false,
+    }
     sheet
 }
 

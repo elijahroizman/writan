@@ -5,11 +5,14 @@ use std::fmt::Write;
 use office_legacy::package::Relations;
 use office_legacy::xml::escape;
 
-use super::book::{Font, Parts};
+use super::book::{Book, Cell, Font, Parts, Value};
+use super::formula::place_of;
 use super::write::{address, cut, fits, formula, number};
 
 /// The most points of one series to keep with the chart. Its cells have them all.
 pub const MOST_POINTS: usize = 32_000;
+/// The most values to look up in cells, of all the charts in a file.
+pub const ALL_POINTS: usize = 2_000_000;
 
 /// How something is painted, as written: its fill and its line. `None` is however Excel likes.
 #[derive(Clone, Default)]
@@ -115,6 +118,39 @@ pub struct Data {
 }
 
 impl Data {
+    fn fill_in(&mut self, book: &Book, room: &mut usize) {
+        // The first of several areas says enough.
+        let first = self.formula.as_deref().and_then(|f| f.trim_start_matches('(').split(',').next());
+        let Some((sheet, area)) = first.and_then(place_of) else { return };
+        let Some(sheet) = book.sheets.iter().find(|s| s.name == sheet) else { return };
+        let cell = |row: u32, col: u32| {
+            let cells = &sheet.rows.get(&row)?.cells;
+            cells.binary_search_by_key(&col, |c| c.col).ok().map(|at| &cells[at])
+        };
+        if self.format.is_none() {
+            let style = cell(area.top, area.left).and_then(|c| book.styles.cells.list.get(c.style as usize));
+            self.format = style.map(|x| book.styles.code(x.format)).filter(|c| *c != "General").map(str::to_string);
+        }
+        if !self.points.is_empty() {
+            return;
+        }
+        let places = (area.top..=area.bottom).flat_map(|row| (area.left..=area.right).map(move |col| (row, col)));
+        for (n, (row, col)) in places.take(MOST_POINTS).enumerate() {
+            let Some(left) = room.checked_sub(1) else { return };
+            *room = left;
+            let point = match cell(row, col) {
+                Some(Cell { value: Value::Number(v), .. }) => Point::Number(*v),
+                Some(Cell { value: Value::Shared(t), .. }) => match book.texts.list.get(*t as usize) {
+                    Some(t) => Point::Text(t.string()),
+                    None => continue,
+                },
+                Some(Cell { value: Value::Text(t), .. }) => Point::Text(t.to_string()),
+                _ => continue,
+            };
+            self.points.push((n as u32, point));
+        }
+    }
+
     fn is_text(&self) -> bool {
         self.points.iter().any(|p| matches!(p.1, Point::Text(_)))
     }
@@ -905,15 +941,30 @@ impl Axis {
 }
 
 impl Chart {
-    /// Writes the chart's part, and gives what a drawing calls it.
-    pub fn write(&self, parts: &mut Parts) -> Result<String, String> {
-        parts.charts += 1;
-        let name = format!("xl/charts/chart{}.xml", parts.charts);
-        parts.package.part(&name, "officedocument.drawingml.chart", &self.xml(), &Relations::default())?;
-        Ok(format!("../charts/chart{}.xml", parts.charts))
+    /// Keeps the chart to be written, and gives what a drawing calls it.
+    pub fn keep(self, parts: &mut Parts) -> String {
+        parts.charts.push(self);
+        format!("../charts/chart{}.xml", parts.charts.len())
     }
 
-    fn xml(&self) -> String {
+    /// Adds what the chart's cells say and the chart doesn't: their number format, and their values.
+    pub fn fill_in(&mut self, book: &Book, room: &mut usize) {
+        for g in &mut self.groups {
+            for s in &mut g.series {
+                let own = [s.name.as_mut(), s.categories.as_mut(), Some(&mut s.values), s.sizes.as_mut()];
+                own.into_iter().flatten().for_each(|d| d.fill_in(book, room));
+            }
+            let first = g.series.first();
+            for a in self.axes.iter_mut().filter(|a| a.second == g.second && a.linked.is_none()) {
+                a.linked = first.and_then(|s| match a.kind {
+                    AxisKind::Value => s.values.format.clone(),
+                    _ => s.categories.as_ref()?.format.clone(),
+                });
+            }
+        }
+    }
+
+    pub fn xml(&self) -> String {
         let mut out = String::from(
             "<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" \
              xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" \
