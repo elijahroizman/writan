@@ -69,6 +69,8 @@ export interface DocTab {
    * saving it puts the edited picture back in that document.
    */
   embeddedIn?: string
+  /** A copy of such a picture, out of a document with a password: until it has a file, crash recovery doesn't keep it. */
+  unkept?: boolean
   /** The file this tab without one was made from (a converted copy): its save dialog starts there. */
   near?: string | null
   /**
@@ -1612,6 +1614,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           group: undefined,
           // A copy of a picture out of a document is a picture of its own, but it still came from there.
           embeddedIn: undefined,
+          unkept: tab.unkept || (!!tab.embeddedIn && get().tabs.find((t) => t.id === tab.embeddedIn)?.password !== undefined) || undefined,
           near: tab.path ? undefined : saveNear(tab),
         })
       } catch (err) {
