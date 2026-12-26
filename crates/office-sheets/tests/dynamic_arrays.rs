@@ -298,7 +298,9 @@ fn a_choice_gives_what_it_chose_whole() {
     // It's the range itself, for what wants one. IFERROR gives only values.
     let mut v = book(&data);
     for (cell, wanted) in [("Z2", "20"), ("Z5", "#VALUE!")] {
-        for formula in ["=SUM(@IF(A1>0,B1:B3,C1:C3))", "=LET(x,1,@IF(x>0,B1:B3,C1:C3))", "=SUM(@CHOOSE(1,B1:B3,C1:C3))"] {
+        for formula in
+            ["=SUM(@IF(A1>0,B1:B3,C1:C3))", "=LET(x,1,@IF(x>0,B1:B3,C1:C3))", "=SUM(@CHOOSE(1,B1:B3,C1:C3))", "=SUM(@LET(x,B1:B3,x))"]
+        {
             set(&mut v, &[(cell, formula)]);
             assert_eq!(shown(&v, cell), wanted, "{formula} in {cell}");
         }
@@ -306,6 +308,11 @@ fn a_choice_gives_what_it_chose_whole() {
     let cases = [
         ("=ROW(IF(TRUE,B1:B3,C1:C3))", "1|2|3"),
         ("=COLUMN(CHOOSE(2,B1:B3,C1:C3))", "3"),
+        ("=ROW(LET(x,B1:B3,x))", "1|2|3"),
+        ("=ROW(LET(x,1,IF(x=1,B2,C1)))", "2"),
+        ("=ROW(IF(TRUE,5,B1))", "#VALUE!"),
+        ("=SEQUENCE(2)+@IF(TRUE,,5)", "1|2"),
+        ("=ROW(IF(TRUE,,B1))", "#VALUE!"),
         ("=SUM(B1:IF(TRUE,B3,C3))", "60"),
         ("=ISREF(IF(TRUE,B1,C1))", "TRUE"),
         ("=ISREF(IFERROR(B1,C1))", "FALSE"),
