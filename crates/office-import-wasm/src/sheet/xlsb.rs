@@ -17,6 +17,7 @@ use super::rule::{self, Stop, Wanted, COMPARISONS};
 use super::write;
 use super::xls::{allowed_attrs, is_theme, rk, utf16, write_gradient};
 use crate::odf::xml;
+use crate::unique::Unique;
 
 const PASSWORD: &str = "This workbook is protected with a password, and Writan can't open a protected .xlsb file. \
                         Open it in Excel or LibreOffice and save it without the password, and Writan can open that.";
@@ -1167,7 +1168,7 @@ impl Reader {
         const TOTALS: [&str; 10] = ["none", "average", "count", "countNums", "max", "min", "sum", "stdDev", "var", "custom"];
         let (mut out, mut filter, mut style) = (String::new(), None, String::new());
         let mut columns: Vec<(String, String, String)> = Vec::new();
-        let mut names = HashSet::new();
+        let mut names = Unique::default();
         let mut width = 0;
         for r in records(part) {
             let mut data = Bytes(r.data);
@@ -1200,12 +1201,7 @@ impl Reader {
                     let (_, caption, label) = (text(data)?, text(data)?, text(data)?);
                     // Excel wants each name once.
                     let caption = if caption.is_empty() { format!("Column{}", columns.len() + 1) } else { caption };
-                    let mut name = caption.clone();
-                    let mut n = 1;
-                    while !names.insert(name.to_lowercase()) {
-                        n += 1;
-                        name = format!("{caption}{n}");
-                    }
+                    let name = names.add(&caption, "");
                     let mut attrs = String::new();
                     if let Some(f) = TOTALS.get(total as usize).filter(|_| (1..9).contains(&total)) {
                         let _ = write!(attrs, " totalsRowFunction=\"{f}\"");

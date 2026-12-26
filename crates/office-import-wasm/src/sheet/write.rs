@@ -59,7 +59,7 @@ fn string(text: &str) -> Cow<'_, str> {
 pub fn formula(text: &str) -> Cow<'_, str> {
     if text.contains(['\n', '\r']) {
         // Line by line, since the rest of what's escaped has no lines in it.
-        let lines: Vec<_> = text.split(['\n', '\r']).map(escape).collect();
+        let lines: Vec<_> = text.replace("\r\n", "\n").split(['\n', '\r']).map(|l| escape(l).into_owned()).collect();
         return lines.join("\n").replace("&#9;", "\t").into();
     }
     escape(text)

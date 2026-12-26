@@ -547,14 +547,14 @@ impl Reader {
                 }
                 Token::Optional => self.optional = true,
                 Token::Word(name, value) => {
+                    if matches!(name, "par" | "cell" | "nestcell" | "row" | "nestrow" | "sect" | "line" | "tab") {
+                        self.leave = 0;
+                    }
                     // A character's stand-in can be a word too. Any other word still counts: some programs
                     // leave the stand-in out.
                     if self.leave > 0 && CHARACTERS.iter().any(|c| c.0 == name) {
                         self.leave -= 1;
                         continue;
-                    }
-                    if matches!(name, "par" | "cell" | "nestcell" | "row" | "nestrow" | "sect" | "line" | "tab") {
-                        self.leave = 0;
                     }
                     self.word(name, value);
                 }
