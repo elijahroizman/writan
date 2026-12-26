@@ -356,6 +356,22 @@ type Editor = NonNullable<ReturnType<typeof getEditor>>
 const holdsUp = (editor: Editor) => !!editor.busy?.() && !editor.committedBytes
 export const committed = (editor: Editor) => editor.committedBytes?.() ?? editor.getBytes()
 
+/**
+ * A tab's copy was just written. When the tab was saved or let go meanwhile, the copy is from before
+ * that: it goes, and unsaved edits made since get one of their own. Returns whether it stays.
+ */
+function staysStored(tabId: string, letGo: () => boolean): boolean {
+  stored.add(tabId)
+  const dirty = !!useWorkspace.getState().tabs.find((t) => t.id === tabId)?.dirty
+  if (dirty && !letGo()) return true
+  forget(tabId)
+  if (dirty) {
+    forceFullSnapshot.add(tabId)
+    schedule(tabId, 0)
+  }
+  return false
+}
+
 async function writeFullSnapshot(
   tabId: string,
   editor: ReturnType<typeof getEditor>,
@@ -381,7 +397,7 @@ async function writeFullSnapshot(
   const base = await diskDigest(tabId)
   const { tabs } = useWorkspace.getState()
   const now = tabs.find((t) => t.id === tabId)
-  if (!bytes || !now?.dirty || stopped() || (password !== undefined && letGo())) return
+  if (!bytes || !now?.dirty || stopped()) return
   const index = tabs.indexOf(now)
   const gen = supportsWal ? newWalGen() : undefined
   const doc: RecoveredDoc = {
@@ -418,9 +434,7 @@ async function writeFullSnapshot(
   } catch {
     return retryWhole(tabId)
   }
-  stored.add(tabId)
-  if (!useWorkspace.getState().tabs.find((t) => t.id === tabId)?.dirty) return forget(tabId)
-  if (stopped()) return
+  if (!staysStored(tabId, letGo) || stopped()) return
   forceFullSnapshot.delete(tabId)
   if (staleOldId) unadoptedOldIds.delete(tabId)
   if (row && onServer.delete(tabId)) void dropKeys(row).then(() => dropHolds(tabId))
@@ -453,6 +467,8 @@ async function compact(tabId: string) {
     const row = onServer.get(tabId)
     if (row) await (await forServers()).storeServerDelta(tabId, row.path, row.base, editor, null)
     else await writeFullSnapshot(tabId, editor, tab.bytes)
+    // What's being typed was beside the old copy.
+    await storeEntry(tabId)
   } finally {
     inFlightTabs.delete(tabId)
     const again = rescheduleAfterFlight.get(tabId)
@@ -534,7 +550,7 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
   // of it would be that file's, so it isn't kept.
   if (!tab.path && isServerPath(saveNear(tab))) return
   // Nor is a picture out of a document with a password.
-  if (tab.embeddedIn && passwordOf(tab.embeddedIn) !== undefined) return
+  if (!tab.path && (tab.unkept || (tab.embeddedIn && passwordOf(tab.embeddedIn) !== undefined))) return
   // Save As moved it from a server to here.
   if (onServer.has(tabId)) {
     walState.delete(tabId)
@@ -662,9 +678,7 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
           } catch {
             return retryWhole(tabId)
           }
-          stored.add(tabId)
-          if (!useWorkspace.getState().tabs.find((t) => t.id === tabId)?.dirty) return forget(tabId)
-          if (stopped()) return
+          if (!staysStored(tabId, letGo) || stopped()) return
           storedMeta.set(tabId, { path: now.path, title: now.title, base, index })
           walState.set(tabId, { gen, seq: hasDelta ? 1 : 0, count: hasDelta ? 1 : 0, bytes: delta.length })
           if (revAtDrain !== undefined) revisions.set(tabId, JSON.stringify([revAtDrain, now.path, now.title, base]))

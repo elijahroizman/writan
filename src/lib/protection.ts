@@ -157,7 +157,9 @@ export async function sealNote(tabId: string, password: string, note: string): P
   let made = keys.get(tabId)
   if (made?.password !== password) {
     const salt = crypto.getRandomValues(new Uint8Array(SALT))
-    keys.set(tabId, (made = { password, salt, key: keyFrom(password, salt) }))
+    made = { password, salt, key: keyFrom(password, salt) }
+    // It may have closed by now, and then nothing would take the key out again.
+    if (useWorkspace.getState().tabs.some((t) => t.id === tabId)) keys.set(tabId, made)
   }
   const iv = crypto.getRandomValues(new Uint8Array(NONCE))
   const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await made.key, new TextEncoder().encode(note)))

@@ -95,7 +95,7 @@ console.log('PASS  unsaved edits come back after the password, and are stored en
 const save = (opts) => page.evaluate((opts) => window.__workspace.useWorkspace.getState().save(undefined, opts), opts)
 assert.equal(await save(), true)
 assert.ok(isProtected(await lastWrite()), 'the file keeps its password')
-assert.ok(await page.evaluate(() => window.__versions.length === 1), 'and so does its version')
+assert.deepEqual(await page.evaluate(() => window.__versions.map((v) => v.bytes[0])), [0xd0], 'and so does its version')
 await settled(storage, (s) => !s.docs.length && !s.ops.length)
 
 await page.evaluate(() => window.__workspace.useWorkspace.getState().revert())
