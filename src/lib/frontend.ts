@@ -13,6 +13,8 @@ export interface FrontendStatus {
   inUse: boolean
   /** The folder the person trusted, in use or not. */
   folder: string | null
+  /** The interfaces folder: where agents keep changed interfaces, each in its own folder. */
+  interfacesDir: string
   /** It didn't start, so Writan uses its own until the folder changes. */
   waiting: boolean
   /** Why Writan isn't using it, or what went wrong. */
@@ -25,7 +27,7 @@ const invoke = async <T>(cmd: string, args?: Record<string, unknown>) => (await 
 
 export const frontendStatus = () => invoke<FrontendStatus>('frontend_status')
 
-/** Whether Writan can use the built folder: rejects with why not. */
+/** Whether Writan can use an agent's built folder, which has to be in the interfaces folder: rejects with why not. */
 export const checkFrontend = (folder: string) => invoke<void>('frontend_check', { folder })
 
 /** Uses the built folder. Ask the person first when an agent asked for it. Reload after. */

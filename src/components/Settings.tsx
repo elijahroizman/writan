@@ -1193,37 +1193,29 @@ function InterfaceSection() {
   return (
     <SettingsSection title="Interface">
       <SettingsRow
-        label={status.inUse ? 'Changed interface' : 'Writan’s own'}
+        label={status.inUse ? 'Changed interface' : 'Default interface'}
         hint={
           status.inUse ? (
             <>
-              From {tildify(status.folder ?? '')}. Holding Shift while Writan starts goes back to its own.
+              From {tildify(status.folder ?? '')}. Holding Shift while Writan starts goes back to the default.
             </>
           ) : (
             (status.note ?? 'Ask an agent to move a sidebar, reshape the tabs or change anything else in the interface.')
           )
         }
       >
-        {changed ? (
+        {changed && (
           <Button disabled={busy} onClick={() => void run(loadOwnFrontend)}>
-            Use Writan’s own
+            Use default
           </Button>
-        ) : (
-          <>
-            {status.folder && (
-              <Button disabled={busy} onClick={() => load(status.folder as string)}>
-                Use changed again
-              </Button>
-            )}
-            <Button
-              disabled={busy}
-              title="A folder built with npm run frontend"
-              onClick={() => void pickFolder().then((folder) => folder && load(folder))}
-            >
-              <FolderOpen size={14} /> Load…
-            </Button>
-          </>
         )}
+        <Button
+          disabled={busy}
+          title="A folder built with npm run frontend"
+          onClick={() => void pickFolder(status.interfacesDir).then((folder) => folder && load(folder))}
+        >
+          <FolderOpen size={14} /> Load…
+        </Button>
       </SettingsRow>
     </SettingsSection>
   )
