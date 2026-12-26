@@ -289,8 +289,8 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
       const engineReady = loadEngine('slides')
       engineReady.catch(() => {})
       const fontsReady = preloadFonts(BASE_FONTS)
-      if (bytes) bytes = await inCurrentFormat(bytes, 'slides')
       expectKind(bytes, 'slides')
+      if (bytes) bytes = await inCurrentFormat(bytes, 'slides')
       const [engine] = await Promise.all([engineReady, fontsReady])
       const doc = trackDoc(new engine.SlidesDoc(bytes ?? new Uint8Array(), host))
       // Read initial metadata before super() registers font listeners and a stylesheet.

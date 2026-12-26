@@ -58,7 +58,9 @@ fn string(text: &str) -> Cow<'_, str> {
 /// A formula, whose texts may have more than one line.
 pub fn formula(text: &str) -> Cow<'_, str> {
     if text.contains(['\n', '\r']) {
-        return escape(&text.replace('\r', "\n")).replace("&#9;", "\t").into();
+        // Line by line, since the rest of what's escaped has no lines in it.
+        let lines: Vec<_> = text.split(['\n', '\r']).map(escape).collect();
+        return lines.join("\n").replace("&#9;", "\t").into();
     }
     escape(text)
 }

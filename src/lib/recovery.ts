@@ -28,6 +28,7 @@
 import { whenReady } from './analytics/documents'
 import { digest } from './digest'
 import * as platform from './platform'
+import { convertedFrom } from './oldFormats'
 import type { DocTab, RecoveredDoc } from '../state/workspace'
 import { autosaveHooks, collabHooks, diskDigest, getEditor, recoveryHooks, saveNear, useWorkspace } from '../state/workspace'
 import { useServersOn } from '../state/servers'
@@ -362,6 +363,7 @@ async function writeFullSnapshot(
     path: now.path,
     bytes,
     base,
+    importedFrom: convertedFrom(now) ?? undefined,
     index,
     savedAt: Date.now(),
     ...(collabHooks.keeper(tabId) !== null ? { guest: true } : {}),
@@ -600,6 +602,7 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
             path: now.path,
             bytes: diskBytes,
             base,
+            importedFrom: convertedFrom(now) ?? undefined,
             index,
             savedAt: Date.now(),
             walGen: gen,

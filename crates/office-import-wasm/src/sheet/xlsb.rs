@@ -995,7 +995,7 @@ impl Reader {
     }
 
     fn cell_formula(&self, own: (&[u8], &[u8]), at: (u32, u32), shared: &SharedFormulas) -> Option<Formula> {
-        if own.0.first() != Some(&1) {
+        if !matches!(own.0.first(), Some(1 | 2)) {
             return self.formula(own, at, From::Cell).map(Formula::Cell);
         }
         let place = (u32_at(own.0, 1)?, u32_at(own.1, 0)?);
@@ -1199,9 +1199,12 @@ impl Reader {
                     data.take(16)?;
                     let (_, caption, label) = (text(data)?, text(data)?, text(data)?);
                     // Excel wants each name once.
-                    let mut name = if caption.is_empty() { format!("Column{}", columns.len() + 1) } else { caption };
+                    let caption = if caption.is_empty() { format!("Column{}", columns.len() + 1) } else { caption };
+                    let mut name = caption.clone();
+                    let mut n = 1;
                     while !names.insert(name.to_lowercase()) {
-                        name.push('2');
+                        n += 1;
+                        name = format!("{caption}{n}");
                     }
                     let mut attrs = String::new();
                     if let Some(f) = TOTALS.get(total as usize).filter(|_| (1..9).contains(&total)) {

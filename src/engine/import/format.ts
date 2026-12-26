@@ -18,7 +18,7 @@ function find(bytes: Uint8Array, kind: EngineKind): OldFormat | null {
   if (kind === 'word' && String.fromCharCode(...bytes.subarray(0, 5)) === '{\\rtf') return 'rtf'
   // Word 2 and 6, and Excel 2 to 4, whose files have no container. Their converters say what they can't open.
   if (kind === 'word' && bytes[1] === 0xa5 && (bytes[0] === 0xdb || bytes[0] === 0xdc)) return 'doc'
-  if (kind === 'sheets' && bytes[0] === 9 && [0, 2, 4, 8].includes(bytes[1]) && bytes[3] === 0) return 'xls'
+  if (kind === 'sheets' && bytes[0] === 9 && [0, 2, 4, 8].includes(bytes[1]) && [4, 6, 8, 16].includes(bytes[2]) && bytes[3] === 0) return 'xls'
   if (bytes[0] !== 0x50 || bytes[1] !== 0x4b) return null
   const names = new Set(zipEntries(bytes)?.map((e) => e.name))
   if (names.has('content.xml')) return OPEN_DOCUMENT[kind]

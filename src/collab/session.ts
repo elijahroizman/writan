@@ -13,6 +13,7 @@
 
 import { stripExtension } from '../lib/kinds'
 import { base64ToBytes, bytesToBase64 } from '../lib/base64'
+import { convertedFrom } from '../lib/oldFormats'
 import { confirmDialog, isTauri, isWeb, showMessage } from '../lib/platform'
 import { personName, useName } from '../state/name'
 import { collabHooks, digest, diskDigest, getEditor, useWorkspace, wakeTab } from '../state/workspace'
@@ -892,7 +893,8 @@ async function startHosting(tabId: string, name: string, isPrivate: boolean): Pr
       // (while the relay started) is saved first. Agents alone start from what's there, saved
       // or not, and it stays unsaved.
       if (isPrivate) unsaved = !!now?.dirty
-      else if (now?.path && now.dirty && !((await useWorkspace.getState().save(tabId)) && !useWorkspace.getState().tabs.find((t) => t.id === tabId)?.dirty)) {
+      // One converted from an older format has no file of its own until it's saved.
+      else if (now?.path && (now.dirty || convertedFrom(now)) && !((await useWorkspace.getState().save(tabId)) && !useWorkspace.getState().tabs.find((t) => t.id === tabId)?.dirty)) {
         throw new Error('Save the document to share it. Everyone edits the saved file with you.')
       }
       // For the session's file (src-tauri/src/collab/store.rs): where the document is saved, and

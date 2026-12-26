@@ -1,5 +1,7 @@
 //! The style sheet, and which formatting each stretch of text has ([MS-DOC] 2.9.271, 2.4.6).
 
+use std::collections::{HashMap, HashSet};
+
 use office_legacy::records::{u16_at, u32_at};
 
 use super::file::{plc, utf16, File, Table};
@@ -21,7 +23,7 @@ struct Read {
 pub struct Styles {
     read: Vec<Option<Read>>,
     /// Each one's toggles, by its id.
-    toggles: std::collections::HashMap<String, u16>,
+    toggles: HashMap<String, u16>,
 }
 
 /// Word's own name for a style it has built in.
@@ -57,22 +59,38 @@ fn built_in(number: u16) -> Option<String> {
     })
 }
 
-/// An id for a style's name: its letters and digits, as Word makes them, and one no other style has.
-pub fn style_id(name: &str, taken: impl Fn(&str) -> bool) -> String {
-    let mut id = String::new();
-    for word in name.split(|c: char| !c.is_alphanumeric()) {
-        let mut chars = word.chars();
-        id.extend(chars.next().into_iter().flat_map(|c| c.to_uppercase()));
-        id.extend(chars);
+/// The names and ids styles have so far. Word wants each of them once.
+#[derive(Default)]
+pub struct StyleNames {
+    names: HashSet<String>,
+    ids: HashSet<String>,
+}
+
+impl StyleNames {
+    pub fn name(&mut self, name: &str) -> String {
+        free(&mut self.names, if name.is_empty() { "Style" } else { name }, " ")
     }
-    if id.is_empty() {
-        id.push_str("Style");
+
+    /// A style's id: its name's letters and digits, as Word makes them.
+    pub fn id(&mut self, name: &str) -> String {
+        let mut id = String::new();
+        for word in name.split(|c: char| !c.is_alphanumeric()) {
+            let mut chars = word.chars();
+            id.extend(chars.next().into_iter().flat_map(|c| c.to_uppercase()));
+            id.extend(chars);
+        }
+        free(&mut self.ids, if id.is_empty() { "Style" } else { &id }, "")
     }
-    id.truncate(id.char_indices().nth(200).map_or(id.len(), |(at, _)| at));
-    if !taken(&id) {
-        return id;
+}
+
+/// `name`, or with a number after it when that's taken. Capitals don't make it another.
+fn free(taken: &mut HashSet<String>, name: &str, gap: &str) -> String {
+    let name: String = name.chars().take(200).collect();
+    let lower = name.to_lowercase();
+    if taken.insert(lower.clone()) {
+        return name;
     }
-    (1..).map(|n| format!("{id}{n}")).find(|id| !taken(id)).unwrap_or(id)
+    (2..).find(|n| taken.insert(format!("{lower}{gap}{n}"))).map_or(name.clone(), |n| format!("{name}{gap}{n}"))
 }
 
 struct Entry<'a> {
@@ -141,20 +159,14 @@ impl Styles {
         }
 
         let mut styles = Styles::default();
-        let mut taken = std::collections::HashSet::new();
-        let mut names_taken = std::collections::HashSet::new();
+        let mut taken = StyleNames::default();
         let mut ids = Vec::new();
         for e in &entries {
             ids.push(e.as_ref().filter(|e| (1..=2).contains(&e.kind)).map(|e| {
                 // Aliases come after commas.
                 let own = e.name.split(',').next().unwrap_or("").trim().to_string();
-                let mut name = built_in(e.number).unwrap_or(own);
-                while name.is_empty() || !names_taken.insert(name.to_lowercase()) {
-                    name.push_str(" 1");
-                }
-                let id = style_id(&name, |id| taken.contains(&id.to_lowercase()));
-                taken.insert(id.to_lowercase());
-                (id, name)
+                let name = taken.name(&built_in(e.number).unwrap_or(own));
+                (taken.id(&name), name)
             }));
         }
         let id = |i: u16| ids.get(i as usize).cloned().flatten().map(|(id, _)| id);

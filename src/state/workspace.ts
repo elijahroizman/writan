@@ -630,6 +630,8 @@ export interface RecoveredDoc {
   key?: string
   /** Digest of the file as that tab last read or wrote it, to tell whether it changed since. */
   base: string | null
+  /** The older format that file is in: `bytes` are converted. */
+  importedFrom?: OldFormat
   /** Where the tab was in the tab bar. */
   index: number
   savedAt: number
@@ -1318,7 +1320,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           const pick = async () => {
             const picked = await platform.pickSavePath(tab.title, tab.kind, saveNear(tab), await saveExtensions(tab.path, tab.bytes))
             if (!picked) return null
-            const typed = convertedFrom({ ...tab, path: picked, bytes: null })
+            const typed = convertedFrom({ kind: tab.kind, path: picked, bytes: null })
             renamed = !!typed
             return typed ? newName(picked, typed) : picked
           }
@@ -1368,7 +1370,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             const title = stripExtension(platform.basename(savedPath))
             const dirty = (edits.get(tab.id) ?? 0) !== editsBefore || editor.getRevision?.() !== revisionBefore || getEditor(tab.id) !== editor
             if (!dirty) editor.markSaved?.()
-            set({ tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, path: savedPath, title, dirty, recovered: dirty && !!t.recovered, startsDirty: dirty ? t.startsDirty : undefined, ...(old ? { importedFrom: undefined, savedFrom: beside && tab.path ? platform.basename(tab.path) : undefined } : {}) } : t)) })
+            set({ tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, path: savedPath, title, dirty, recovered: dirty && !!t.recovered, startsDirty: dirty ? t.startsDirty : undefined, importedFrom: undefined, ...(savedPath === t.path ? {} : { savedFrom: beside && t.path ? platform.basename(t.path) : undefined }) } : t)) })
             addRecent(savedPath, tab.kind)
             previewHooks.saved(tab.id)
             track('document_saved', { kind: usageKind(tab.kind), autosave: !!opts?.quiet })
@@ -1376,15 +1378,24 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             return true
           })
           let saved: boolean
-          try {
-            saved = await write(path)
-          } catch (err) {
-            // Its folder can't have the new file. Autosave reports that, and the next Save asks for another place.
-            if (!beside || opts?.quiet) throw err
-            const elsewhere = await pick()
-            if (!elsewhere) return false
-            beside = false
-            saved = await write(elsewhere)
+          for (let tries = 1; ; tries++) {
+            try {
+              saved = await write(path)
+              break
+            } catch (err) {
+              if (!beside || !old || !tab.path) throw err
+              // Another file took the name in the meantime: the next one.
+              if (tries < 5 && (await platform.pathExists(path).catch(() => false))) {
+                path = await freeName(tab.path, old)
+                continue
+              }
+              // Its folder can't have the new file. Autosave reports that, and the next Save asks for another place.
+              if (opts?.quiet || isOffline(err)) throw err
+              const elsewhere = await pick()
+              if (!elsewhere) return false
+              beside = false
+              path = elsewhere
+            }
           }
           // Asked again if the copy would go over the signed file itself.
           for (let to: string | null; (to = copyTo); ) {
@@ -1463,7 +1474,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         const bytes = await platform.readFile(tab.path, { hold: true })
         await remember(tab.id, bytes, false)
         set({
-          tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, bytes, loadId: t.loadId + 1, dirty: false, recovered: false } : t)),
+          tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, bytes, loadId: t.loadId + 1, dirty: false, recovered: false, importedFrom: undefined } : t)),
         })
       } catch (err) {
         await platform.showError(saveError(err))
@@ -1792,13 +1803,13 @@ async function recover(session: Session): Promise<Map<string, string>> {
     if (doc.server) {
       // The version the edits were made on has to come from the server first (loadKeptEdits).
       const waiting: WaitingFor = { state: 'connecting', edits: true }
-      const shell = { kind: doc.kind, title: doc.title, path: doc.path, bytes: null, deferred: true, waiting, dirty: true, recovered: true }
+      const shell = { kind: doc.kind, title: doc.title, path: doc.path, importedFrom: doc.importedFrom, bytes: null, deferred: true, waiting, dirty: true, recovered: true }
       tab = open ? { ...open, ...shell } : { ...shell, id: newId(), loadId: 0 }
       if (open) tabs[tabs.indexOf(open)] = tab
       else tabs.splice(Math.max(0, Math.min(doc.index, tabs.length)), 0, tab)
       keptEdits.set(tab.id, doc)
     } else if (open) {
-      tab = { ...open, bytes: doc.bytes, recoveryOps: doc.ops?.length ? (doc.ops as string[]) : undefined, openEntry: doc.entry as string | undefined, deferred: false, loadId: open.loadId + 1, dirty: true, recovered: true }
+      tab = { ...open, bytes: doc.bytes, importedFrom: doc.importedFrom, recoveryOps: doc.ops?.length ? (doc.ops as string[]) : undefined, openEntry: doc.entry as string | undefined, deferred: false, loadId: open.loadId + 1, dirty: true, recovered: true }
       tabs[tabs.indexOf(open)] = tab
     } else {
       const onDisk = !!doc.path && !doc.path.startsWith('browser:') && kindFromPath(doc.path) === doc.kind && (await platform.pathExists(doc.path).catch(() => false))
@@ -1808,6 +1819,7 @@ async function recover(session: Session): Promise<Map<string, string>> {
         title: doc.guest ? `${doc.title} (your copy)` : doc.title,
         path: onDisk ? doc.path : null,
         bytes: doc.bytes,
+        importedFrom: onDisk ? doc.importedFrom : undefined,
         recoveryOps: doc.ops?.length ? (doc.ops as string[]) : undefined, openEntry: doc.entry as string | undefined,
         loadId: 0,
         dirty: true,
