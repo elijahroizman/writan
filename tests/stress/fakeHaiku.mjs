@@ -11,7 +11,7 @@ export function fakeHaiku() {
     ['Days ahead', /(We(?:'re| are)(?: now)?) \w+ days? (?:ahead of|behind) schedule/, ([, we]) => ({ above: `${we} {words} days ahead of schedule`, one: `${we} one day ahead of schedule`, equal: `${we} on schedule`, below: `${we} {words} day{s} behind schedule` })],
     ['Members', /The team has \d+ members?/, () => ({ above: 'The team has {amount} members', one: 'The team has 1 member', equal: 'The team has no members', below: 'The team has no members' })],
   ]
-  const asked = (window.__haiku = { questions: [], delay: 0, fail: null })
+  const asked = (window.__haiku = { questions: [], delay: 0, fail: null, slips: 0 })
   const internals = window.__TAURI_INTERNALS__
   const invoke = internals.invoke
   internals.invoke = async (cmd, args, opts) => {
@@ -29,6 +29,8 @@ export function fakeHaiku() {
         if (number) links.push({ text: id, number: number.id, quote: found[0], threshold: 0, ...wording(found) })
       }
     }
+    // A wording that doesn't give the sentence back.
+    if (links.length && asked.slips-- > 0) for (const l of links) l.above = l.one = l.equal = l.below = 'Not {amount} what it says'
     return JSON.stringify({ links })
   }
 }

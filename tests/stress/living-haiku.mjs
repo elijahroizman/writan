@@ -19,8 +19,8 @@ const CASES = {
     text: [['Workshop briefing'], ['Update: We have four seats left. See you there.', { 'four seats': 2 }], ["We're $150 under budget.", { '$150 under': 5 }], ['Bookings are at 96.', { 96: 1 }], ['We are three days ahead of schedule.', { 'three days ahead': 6 }], ['The main hall opens at 9 am, and lunch is in room 4.'], ['Please send any changes to all 3 organisers before Friday.']],
   },
   full: {
-    numbers: [['Capacity', '', 100], ['Booked', '', 100], ['Available', '', 0], ['Remaining budget', '', -70, '-$70.00'], ['Replies', '', 0]],
-    text: [["We're fully booked, so please stop taking names.", { 'fully booked': 2 }], ["We've gone over budget by $70.", { '$70': 3 }], ['Nobody has replied to the survey yet.', { Nobody: 4 }]],
+    numbers: [['Capacity', '', 100], ['Booked', '', 100], ['Available', '', 0], ['Remaining budget', '', -70, '-$70.00'], ['Replies', '', 0], ['Volunteers needed', '', 2], ['Cancelled', '', 0]],
+    text: [["We're fully booked, so please stop taking names.", { 'fully booked': 2 }], ["We've gone over budget by $70.", { '$70': 3 }], ['Nobody has replied to the survey yet.', { Nobody: 4 }], ['We still need two more volunteers, and nobody has cancelled so far.', { 'two more volunteers': 5, nobody: 6 }]],
   },
   results: {
     numbers: [['Revenue', 'Q3', 1100000, '$1,100,000'], ['Revenue', 'Q4', 1250000, '$1,250,000'], ['Costs', 'Q3', 900000, '$900,000'], ['Costs', 'Q4', 980000, '$980,000'], ['Profit', 'Q4', 270000, '$270,000'], ['Revenue growth', 'Q4', 0.136, '13.6%'], ['Headcount', 'Q4', 42]],
@@ -83,6 +83,7 @@ const run = async ([name, { numbers, text }]) => {
       if (l.number !== number) bad(`“${l.quote}” went to ${numbers[l.number]?.[0]}`)
       if (!validPhrasing(l)) { bad(`not usable: ${JSON.stringify(l)}`); continue }
       if (phrase(l, value) !== l.quote || t.split(l.quote).length !== 2) bad(`“${l.quote}” came back as “${phrase(l, value)}”`)
+      if (/\b(one|\w+) (has|have) (cancelled|replied)/i.exec(phrase(l, l.threshold + 1))?.[1].toLowerCase() === 'one') bad(phrase(l, l.threshold + 1))
       if (/\b(1|one) (\w+ )?(seats|days|laptops|members|signatures|incidents|tickets)\b/i.test(phrase(l, l.threshold + 1))) bad(phrase(l, l.threshold + 1))
       lines.push('  ' + [value, l.threshold + 1, l.threshold, l.threshold - 14].map((v) => t.replace(l.quote, phrase(l, v))).join('\n      '))
     }
