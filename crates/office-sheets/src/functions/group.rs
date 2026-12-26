@@ -427,13 +427,22 @@ fn summary(a: &mut Args<'_, '_, '_>, data: &Data, rows: Option<Axis>, cols: Opti
     let nothing: Rows = Vec::new().into();
     for line in &down {
         let mut parts: Vec<(Rows, Rows)> = Vec::with_capacity(across.len());
+        // The groups in one share what they're a share of.
+        let mut last: Option<(&Rows, Rows)> = None;
         for l in &across {
             let whole = match relative {
                 _ if !shares => Rc::clone(&nothing),
                 0 => Rc::clone(&l.data),
                 1 => Rc::clone(&line.data),
                 2 => Rc::clone(&data.rows),
-                3 => both(&l.parent, &line.data),
+                3 => match &last {
+                    Some((parent, whole)) if Rc::ptr_eq(parent, &l.parent) => Rc::clone(whole),
+                    _ => {
+                        let whole = both(&l.parent, &line.data);
+                        last = Some((&l.parent, Rc::clone(&whole)));
+                        whole
+                    }
+                },
                 _ => both(&line.parent, &l.data),
             };
             parts.push((both(&line.data, &l.data), whole));

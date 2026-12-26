@@ -386,6 +386,17 @@ impl CalcEngine {
         self.hold_results(doc);
     }
 
+    /// `keys`, with the cells the arrays among them fill.
+    pub(crate) fn with_filled(&self, keys: &[CellKey]) -> Vec<CellKey> {
+        let filled = keys.iter().filter_map(|k| Some(cells(k.0, self.is_dynamic(k)?))).flatten();
+        keys.iter().copied().chain(filled).collect()
+    }
+
+    /// The arrays something is in the way of.
+    pub(crate) fn blocked(&self) -> &FxHashMap<CellKey, Rect> {
+        &self.spills.blocked
+    }
+
     /// The arrays that hold their results. What reads one can be worked out from its cells, as they
     /// show what it came to.
     pub(crate) fn holders(&self, doc: &Document) -> FxHashSet<CellKey> {
@@ -433,8 +444,7 @@ impl CalcEngine {
         }
         // What reads them, or any cell they fill. INDIRECT and OFFSET may.
         keys.extend(self.dynamic_formulas());
-        let filled: Vec<CellKey> = keys.iter().filter_map(|k| Some(cells(k.0, self.is_dynamic(k)?))).flatten().collect();
-        keys.extend(self.readers(&[&keys[..], &filled].concat()));
+        keys.extend(self.readers(&self.with_filled(&keys)));
         for key in keys {
             let Some((r0, r1, c0, c1)) = self.is_dynamic(&key).filter(|rect| *rect != (key.1, key.1, key.2, key.2)) else { continue };
             let Some(sheet) = sheets(doc).get_mut(key.0) else { continue };
@@ -539,6 +549,8 @@ impl CalcEngine {
                             let cell = at(r, c);
                             if sheet.value(CellRef::new(cell.1, cell.2)) != v {
                                 changed.push(cell);
+                                // `A1#` reads the formula's cell alone.
+                                changed.push(key);
                             }
                         }
                     }
@@ -573,13 +585,19 @@ impl CalcEngine {
             }
             let new = if blocked { single } else { wanted };
             if blocked {
-                self.spills.blocked.insert(key, wanted);
+                // What read it in this pass knew only if it was blocked before.
+                if self.spills.blocked.insert(key, wanted).is_none() {
+                    changed.push(key);
+                }
                 if let Some(result) = ev.results.iter_mut().find(|r| r.0 == key) {
                     result.1 = Value::Error("#SPILL!".into());
                 }
+            } else if self.spills.blocked.remove(&key).is_some() {
                 changed.push(key);
-            } else {
-                self.spills.blocked.remove(&key);
+                let first = grid.as_ref().and_then(|g| g.first()?.first()).map(V::to_value);
+                if let (Some(first), Some(result)) = (first, ev.results.iter_mut().find(|r| r.0 == key)) {
+                    result.1 = first;
+                }
             }
             if new != old {
                 *self.spills.turns.entry(key).or_default() += 1;

@@ -164,6 +164,11 @@ fn is_wide(tokens: &Tokens, arg: std::ops::Range<usize>, names: Names<'_>) -> bo
     if tokens[arg.clone()].iter().any(|(t, _)| is_many(t, names)) {
         return true;
     }
+    // `{1,2;3,4}`: a row of it is more than one value too.
+    let has = |tok: &Tok| tokens[arg.clone()].iter().any(|(t, _)| t == tok);
+    if has(&Tok::OpenBrace) && has(&Tok::Comma) && has(&Tok::Semi) {
+        return true;
+    }
     let mut i = arg.start;
     while i < arg.end {
         let Some((Tok::Ident(name), _)) = tokens.get(i).filter(|_| tokens.get(i + 1).is_some_and(|t| t.0 == Tok::Open)) else {
@@ -263,6 +268,10 @@ fn read(tokens: &Tokens, names: Names<'_>) -> (bool, Vec<std::ops::Range<usize>>
                     // Excel saves the newer ones as arrays wherever they are.
                     Some(f) if f.gives_array() => f.prefix().is_some() || one(layout.single(at) && !in_single),
                     Some(f) if f.name == "AGGREGATE" => !in_single && call_is_many(f.name, tokens, i + 1, names),
+                    // These give only their first in a formula that isn't an array, whatever they're in.
+                    Some(f) if matches!(f.name, "ROW" | "COLUMN" | "ISFORMULA" | "FORMULATEXT") => {
+                        one(!layout.forced(at) && !in_single && call_is_many(f.name, tokens, i + 1, names))
+                    }
                     Some(f) => one(layout.single(at) && !in_single && call_is_many(f.name, tokens, i + 1, names)),
                     None => names(name) == Named::Many,
                 };

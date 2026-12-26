@@ -708,7 +708,8 @@ impl CalcEngine {
             // INDIRECT and OFFSET may read any of them.
             let mut from = changed.clone();
             if !changed.is_empty() {
-                from.extend(&self.dynamic);
+                let dynamic: Vec<CellKey> = self.dynamic.iter().copied().collect();
+                from.extend(self.with_filled(&dynamic));
             }
             let mut dirty = self.readers(&from);
             dirty.extend(from.iter().filter(|k| self.dynamic.contains(k)));
@@ -728,6 +729,7 @@ impl CalcEngine {
                 circular: &circular,
                 places: true,
                 exact: Some(&exact),
+                blocked: Some(self.blocked()),
             };
             ev = crate::evaluate_subset(doc, now, &self.parsed, &next, known);
             circular.retain(|(s, at)| next.binary_search(&(*s, at.row, at.col)).is_err());
@@ -802,6 +804,7 @@ impl CalcEngine {
             circular: previous_circular,
             places: true,
             exact: Some(&exact),
+            blocked: Some(self.blocked()),
         };
         let ev = crate::evaluate_subset(doc, now, &self.parsed, &dirty, known);
         let (circular, touched) = self.finish(doc, now, &dirty, ev, changes);
@@ -836,6 +839,7 @@ impl CalcEngine {
             circular: previous_circular,
             places: true,
             exact: Some(&exact),
+            blocked: Some(self.blocked()),
             ..crate::Known::default()
         };
         let ev = crate::evaluate_subset(doc, now, &self.parsed, &all_keys, known);
@@ -859,6 +863,7 @@ impl CalcEngine {
             keep_stored: true,
             places: true,
             exact: Some(&exact),
+            blocked: Some(self.blocked()),
             ..crate::Known::default()
         };
         let ev = crate::evaluate_subset(doc, now, &self.parsed, keys, known);
