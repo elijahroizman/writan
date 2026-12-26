@@ -85,6 +85,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
+            src/engine/crypt/wasm
             src/lib/images/wasm
             src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
@@ -115,6 +116,7 @@ jobs:
             src/engine/wasm
             src/lib/pdf/wasm
             src/engine/ppt/wasm
+            src/engine/crypt/wasm
             src/lib/images/wasm
             src/math/wasm
           if-no-files-found: error
@@ -268,7 +270,7 @@ jobs:
       - name: Use the shared document engine
         # scripts/engine.mjs skips the build when the output is newer than crates/ and itself.
         shell: bash
-        run: touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/lib/images/wasm/* src/math/wasm/*
+        run: touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/engine/crypt/wasm/* src/lib/images/wasm/* src/math/wasm/*
       - uses: tauri-apps/tauri-action@v0
         env:
           WRITAN_REQUIRE_HELPER: "1"

@@ -14,8 +14,8 @@ import { SlideImage } from '../engine/slides/SlideImage'
 import type { WordEngine } from '../engine/word/engine'
 import { holdEngine, loadEngine } from '../engine/load'
 import { partChanges, partKey, whoName, type Part, type PartChange } from '../lib/partHistory'
-import * as platform from '../lib/platform'
 import type { FileVersion } from '../lib/platform'
+import { readVersion } from '../lib/protection'
 import { closePartHistory, usePartHistory } from '../state/partHistory'
 import { useWorkspace, type DocTab } from '../state/workspace'
 import { Button, IconButton, Section, Spinner } from './ui'
@@ -176,7 +176,7 @@ export default function PartHistory({ tab }: { tab: DocTab }) {
     setBusy(true)
     setMessage(null)
     try {
-      const bytes = await platform.readVersion(path, change.version.id)
+      const bytes = await readVersion(path, change.version.id)
       let result: string
       if (part.kind === 'paragraph') result = (engine as WordEngine).doc.restoreParagraph(bytes, part.id)
       else if (part.kind === 'slide') result = (engine as SlidesEngine).doc.restoreSlide(bytes, part.id)
@@ -288,7 +288,7 @@ function useVersionBytes(path: string, id: string) {
   useEffect(() => {
     let live = true
     setBytes(null)
-    platform.readVersion(path, id).then(
+    readVersion(path, id).then(
       (b) => live && setBytes(b),
       () => live && setBytes('failed'),
     )

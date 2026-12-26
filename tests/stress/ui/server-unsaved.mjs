@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { join, resolve } from 'node:path'
 import { deflateRawSync } from 'node:zlib'
 import JSZip from 'jszip'
-import { launch, start, check, done, shot, signedPdf } from './harness.mjs'
+import { launch, start, check, done, settled, shot, signedPdf } from './harness.mjs'
 
 const ID = 's123456789'
 const at = (path) => `remote:${ID}:${path}`
@@ -483,7 +483,7 @@ const kinds = [
 /** About keys, and edits that are saved, moved or discarded while they're being stored. server-unsaved-races.mjs runs these, since all together would take longer than a browser test may in CI. */
 const RACES = ['keys', 'stale', 'moved', 'unread', 'rounds', 'discard', 'stuck', 'elsewhere']
 /** About what only some kinds of document have. server-unsaved-kinds.mjs runs these, for the same reason. */
-const KINDS = ['pdf', 'pdf-comments', 'part', 'reload', 'cell', 'field']
+const KINDS = ['pdf', 'pdf-comments', 'part', 'reload', 'cell', 'field', 'password']
 /** Runs the parts named on the command line, or all but those. */
 const wanted = process.argv.includes('--races') ? RACES : process.argv.includes('--kinds') ? KINDS : process.argv.slice(2)
 async function part(name, run) {
@@ -1140,6 +1140,35 @@ try {
     await page.waitForFunction((p) => !window.__workspace.useWorkspace.getState().tabs.find((t) => t.path === p)?.dirty, at(PDF))
     check('then it’s saved', server.files.get(PDF).toString('latin1') !== signedPdf())
     await close()
+  })
+
+  await part('password', async () => {
+    const LOCKED = '/home/eli/locked.docx'
+    put(LOCKED, readFileSync(resolve(import.meta.dirname, '../samples/S2-password.docx')))
+    const unlock = async () => {
+      const box = page.locator('.view[data-active="true"] .center-state .dialog')
+      await box.locator('input').fill('user')
+      await box.getByRole('button').click()
+      await ready(LOCKED)
+    }
+    await page.evaluate((p) => window.__workspace.useWorkspace.getState().openPaths([p]), at(LOCKED))
+    await unlock()
+    await typeDocx('FIRSTEDIT ')
+    let s = await storedUntil((s) => s.docs.length === 1 && s.edits.includes('sealed:'), 'the edit is stored')
+    check('an edit to a file with a password can’t be read with this computer’s key alone', !s.edits.includes('FIRSTEDIT'))
+    await crash(LOCKED)
+    await unlock()
+    check('it comes back once the password is typed', (await settled(() => content(LOCKED), (c) => c.includes('FIRSTEDIT'))).includes('FIRSTEDIT'))
+    // A picture of the whole document instead of its log.
+    await page.evaluate(() => { const { useWorkspace, getEditor } = window.__workspace; getEditor(useWorkspace.getState().activeId).takeRecoveryDelta = () => null })
+    await typeDocx('SECONDEDIT ')
+    s = await storedUntil((s) => s.docs[0]?.delta > 10_000, 'the whole document is stored')
+    check('nor can the document', !s.edits.includes('SECONDEDIT') && !s.edits.includes('word/document.xml'))
+    await crash(LOCKED)
+    await unlock()
+    check('which comes back too', (await settled(() => content(LOCKED), (c) => c.includes('SECONDEDIT'))).includes('SECONDEDIT'))
+    await page.evaluate(() => window.__workspace.useWorkspace.getState().save())
+    check('and its server gets it protected', server.files.get(LOCKED).subarray(0, 4).toString('hex') === 'd0cf11e0' && !(await tab(LOCKED)).dirty)
   })
 
   await part('quit', async () => {
