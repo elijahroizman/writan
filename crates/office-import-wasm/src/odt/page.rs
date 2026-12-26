@@ -291,7 +291,15 @@ impl<'a> Odt<'a> {
             let mut all = vec![(Which::Default, plain)];
             if out.title_page {
                 let page = match (first, own_first[at]) {
-                    (Some(first), _) => shown(first, &[names.0]),
+                    (Some(first), _) => {
+                        // It can have one for its own first page, which this is.
+                        let own = [["style:header-first", "loext:header-first"], ["style:footer-first", "loext:footer-first"]][at];
+                        match own.iter().find_map(|n| first.child(n)) {
+                            Some(own) if own.attr("style:display") == Some("false") => None,
+                            Some(own) => Some(own),
+                            None => shown(first, &[names.0]),
+                        }
+                    }
                     (_, Some(own)) => Some(own).filter(|o| o.attr("style:display") != Some("false")).or(plain),
                     _ => plain,
                 };

@@ -732,6 +732,8 @@ pub fn body(look: &Look) -> (String, String) {
     });
     let fit = match look.get("draw:fit-to-size") {
         Some("shrink-to-fit") => "<a:normAutofit/>",
+        // Newer files say it here, and tell older programs not to stretch the text.
+        _ if look.is("style:shrink-to-fit", "true") => "<a:normAutofit/>",
         _ if look.is("draw:auto-grow-height", "true") => "<a:spAutoFit/>",
         _ => "<a:noAutofit/>",
     };
