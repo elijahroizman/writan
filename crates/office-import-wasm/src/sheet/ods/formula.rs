@@ -8,6 +8,8 @@ use super::super::book::{Column, COLS, LONGEST_FORMULA, ROWS};
 use super::super::formula::{arguments, function, prefix, quoted};
 use super::super::write::fits;
 
+/// The most other workbooks, and sheets of one, to link to.
+const MOST_OTHERS: usize = 500;
 /// How deep brackets may go.
 const DEEPEST: usize = 64;
 
@@ -224,7 +226,7 @@ impl Translator<'_> {
             None => None,
         };
         let sheet = |e: &End| match (&e.file, &e.sheet) {
-            (Some(file), Some(sheet)) => Some(Some((Some(self.other(file, sheet)), sheet.clone()))),
+            (Some(file), Some(sheet)) => Some(Some((Some(self.other(file, sheet)?), sheet.clone()))),
             (None, Some(sheet)) => Some(Some((None, self.names.sheets.get(sheet)?.clone()))),
             _ => Some(None),
         };
@@ -262,16 +264,19 @@ impl Translator<'_> {
         Some(out)
     }
 
-    fn other(&self, file: &str, sheet: &str) -> usize {
+    fn other(&self, file: &str, sheet: &str) -> Option<usize> {
         let mut others = self.names.others.borrow_mut();
-        let at = others.iter().position(|o| o.0 == file).unwrap_or_else(|| {
+        let at = others.iter().position(|o| o.0 == file).unwrap_or(others.len());
+        if at == others.len() {
+            if at >= MOST_OTHERS {
+                return None;
+            }
             others.push((file.to_string(), Vec::new()));
-            others.len() - 1
-        });
+        }
         if !others[at].1.iter().any(|s| s == sheet) {
             others[at].1.push(sheet.to_string());
         }
-        at + 1
+        (at < MOST_OTHERS && others[at].1.len() <= MOST_OTHERS).then_some(at + 1)
     }
 
     fn end(&self, text: &str) -> Option<End> {

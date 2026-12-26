@@ -132,10 +132,17 @@ fn shared_formulas<'a>(globals: &Globals<'a>, recs: Recs<'a>) -> HashMap<(u32, u
                     let (row, col) = last?;
                     let place = (row as u32, col as u32);
                     let corner = (area.top, area.left);
+                    let mut add = |place| {
+                        // One is usual, and a damaged file could have any number.
+                        let list = out.entry(place).or_default();
+                        if list.len() < 16 {
+                            list.push(shared);
+                        }
+                    };
                     if corner != place {
-                        out.entry(corner).or_default().push(shared);
+                        add(corner);
                     }
-                    out.entry(place).or_default().push(shared);
+                    add(place);
                     Some(())
                 };
                 read();

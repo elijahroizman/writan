@@ -48,7 +48,7 @@ impl Refs for Links {
         let n = match sheets {
             Sheets::Listed(n) => n as usize,
             Sheets::Old(file, ..) => {
-                return if file < 0 { self.name(n) } else { formula::function(self.old.get(file as usize - 1)?.1.get(at)?) };
+                return if file < 0 { self.name(n) } else { formula::function(self.old.get((file as usize).checked_sub(1)?)?.1.get(at)?) };
             }
         };
         let (file, first, _) = *self.places.get(n)?;

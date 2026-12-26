@@ -1172,9 +1172,9 @@ pub fn write(mut book: Book, mut parts: Parts) -> Result<Vec<u8>, String> {
 
     for row in book.sheets.iter_mut().flat_map(|s| s.rows.values_mut()) {
         if !row.cells.is_sorted_by(|a, b| a.col < b.col) {
-            // The last one of a cell counts.
+            // The last one of a cell counts, but not over one that has something.
             row.cells.reverse();
-            row.cells.sort_by_key(|c| c.col);
+            row.cells.sort_by_key(|c| (c.col, matches!(c.value, Value::Empty) && c.formula.is_none()));
             row.cells.dedup_by_key(|c| c.col);
         }
     }

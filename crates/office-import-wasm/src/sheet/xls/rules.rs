@@ -1,5 +1,6 @@
 //! A sheet's rules: conditional formats, what may be typed in cells, and its filter.
 
+use std::collections::HashMap;
 use std::fmt::Write;
 
 use office_legacy::records::{u16_at, u32_at, Bytes};
@@ -13,9 +14,8 @@ use super::look::new_color;
 use super::sheet::{area, rk};
 use super::Globals;
 
-/// Conditional formats of one place: its number, the cell formulas count from, and its rules.
+/// Conditional formats of one place: the cell formulas count from, and its rules.
 struct Place {
-    number: u16,
     at: (u32, u32),
     format: Conditional,
 }
@@ -27,6 +27,9 @@ pub struct Rules {
     places: Vec<Place>,
     /// Which place the rules that come next are for.
     open: usize,
+    /// Places by their number, and how many rules there are.
+    numbers: HashMap<u16, usize>,
+    count: i32,
 }
 
 /// A list of areas, its count first.
@@ -43,7 +46,7 @@ fn corner(list: &[Area]) -> (u32, u32) {
 impl Rules {
     pub fn new(filter: Option<Area>) -> Rules {
         let filter = filter.map(|area| Filter { area: Some(area), columns: Vec::new() });
-        Rules { filter, filtered: false, places: Vec::new(), open: 0 }
+        Rules { filter, filtered: false, places: Vec::new(), open: 0, numbers: HashMap::new(), count: 0 }
     }
 
     pub fn record(&mut self, globals: &Globals, rec: Rec, sheet: &mut Sheet, book: &mut Book) {
@@ -75,16 +78,14 @@ impl Rules {
     fn place(&mut self, d: &[u8]) {
         let areas = areas(d.get(12..).unwrap_or(&[]));
         self.open = self.places.len();
-        self.places.push(Place {
-            number: u16_at(d, 2).unwrap_or(0) >> 1,
-            at: corner(&areas),
-            format: Conditional { areas, rules: Vec::new() },
-        });
+        self.numbers.insert(u16_at(d, 2).unwrap_or(0) >> 1, self.open);
+        self.places.push(Place { at: corner(&areas), format: Conditional { areas, rules: Vec::new() } });
     }
 
     fn add(&mut self, attrs: String, change: Option<String>, inner: String, stop: bool, priority: Option<u16>, book: &mut Book) {
         // Rules that don't say come in their order.
-        let next = self.places.iter().map(|p| p.format.rules.len()).sum::<usize>() as i32 + 1;
+        self.count += 1;
+        let next = self.count;
         let change = change.filter(|c| !c.is_empty()).map(|c| book.styles.changes.add(c));
         if let Some(place) = self.places.get_mut(self.open) {
             place.format.rules.push(Rule { attrs, change, stop, priority: priority.map_or(next, |p| p as i32), inner });
@@ -203,7 +204,7 @@ impl Rules {
     /// What newer versions of Excel add about a rule ([MS-XLS] 2.4.44).
     fn extend(&mut self, d: &[u8]) -> Option<()> {
         let number = u16_at(d, 16)?;
-        self.open = self.places.iter().rposition(|p| p.number == number)?;
+        self.open = *self.numbers.get(&number)?;
         if u32_at(d, 12)? != 0 {
             // It's all in the record that follows.
             return None;

@@ -99,7 +99,10 @@ fn a_saved_workbook_keeps_what_it_says_and_looks() {
         assert_has(parts.sheet(2), &["<autoFilter ref=\"A1:B3\""]);
         assert_has(&parts.0["xl/comments1.xml"], &["ref=\"C2\"", "Includes the late order"]);
         let chart = &parts.0["xl/charts/chart1.xml"];
-        assert_has(chart, &["<c:barDir val=\"col\"/>", "Plan and actual", "<c:f>Budget!$C$2:$C$4</c:f>", "<c:v>1350.5</c:v>", "<c:v>South</c:v>"]);
+        assert_has(
+            chart,
+            &["<c:barDir val=\"col\"/>", "Plan and actual", "<c:f>Budget!$C$2:$C$4</c:f>", "<c:v>1350.5</c:v>", "<c:v>South</c:v>"],
+        );
     }
 }
 

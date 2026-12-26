@@ -26,6 +26,7 @@ const LARGEST: u64 = 512 << 20;
 const LARGEST_PART: u64 = 256 << 20;
 /// The most parts to carry over.
 const MOST_PARTS: usize = 10_000;
+const MOST_SHEETS: usize = 4096;
 
 /// Record types ([MS-XLSB] 2.3.1).
 mod id {
@@ -572,7 +573,7 @@ impl Reader {
                     };
                     read();
                 }
-                id::SHEET => {
+                id::SHEET if self.links.sheets.len() < MOST_SHEETS => {
                     let mut read = || {
                         let shown = match data.u32()? {
                             0 => Shown::Yes,
@@ -580,9 +581,15 @@ impl Reader {
                             _ => Shown::VeryHidden,
                         };
                         data.u32()?;
-                        let link = text(&mut data)?;
-                        let name = used.add(&text(&mut data)?);
-                        let part = related.iter().find(|r| r.id == link && !r.outside);
+                        let named = |d: &[u8]| {
+                            let mut data = Bytes(d);
+                            let link = text(&mut data)?;
+                            Some((related.iter().find(|r| r.id == link && !r.outside), text(&mut data)?))
+                        };
+                        // The first of these files had another number before the names.
+                        let early = || named(data.0.get(4..)?).filter(|n| n.0.is_some());
+                        let (part, name) = named(data.0).filter(|n| n.0.is_some()).or_else(early).or_else(|| named(data.0))?;
+                        let name = used.add(&name);
                         // Not macros' sheets, or dialogs.
                         let part = part.filter(|p| matches!(p.kind.as_str(), "worksheet" | "chartsheet"));
                         self.links.sheets.push(part.map(|_| name.clone()));
@@ -1290,10 +1297,14 @@ fn shared_formulas(part: &[u8]) -> SharedFormulas<'_> {
             id::SHARED | id::ARRAY | id::WHAT_IF => {
                 let mut data = Bytes(r.data);
                 if let Some(area) = area(&mut data) {
-                    if (area.top, area.left) != (row, col) {
-                        out.entry((area.top, area.left)).or_default().push((r.id, area, data.0));
+                    let corner = (area.top, area.left);
+                    for place in [Some((row, col)), Some(corner).filter(|c| *c != (row, col))].into_iter().flatten() {
+                        // One is usual, and a damaged file could have any number.
+                        let list = out.entry(place).or_default();
+                        if list.len() < 16 {
+                            list.push((r.id, area, data.0));
+                        }
                     }
-                    out.entry((row, col)).or_default().push((r.id, area, data.0));
                 }
             }
             _ => {}
