@@ -121,6 +121,9 @@ try {
   assert.ok(mdAfter.includes(`![first](${uri})`) && !mdAfter.includes(`![chart](${uri})`) && /!\[chart\]\(data:image\/png;base64,[^)]+\)/.test(mdAfter), 'the text holds the edited picture, in the second place only')
   assert.ok(mdAfter.includes(`\`${uri}\``), 'the code is left as it was')
   await page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), notes)
+  // The preview renders after the text changes. Undone before it shows the edited picture, the wait
+  // for the old one below would pass at once, and the edited one could still land under the double-click.
+  await page.waitForFunction(([v, u]) => (document.querySelectorAll(`${v} .md-preview img`)[1]?.getAttribute('src') ?? u) !== u, [view, uri], { timeout: 10000 })
   await page.locator(`${view} .cm-content`).click()
   await page.keyboard.press(`${mod}+z`)
   assert.equal(await source(), mdBefore, 'one undo takes the whole edit back')
