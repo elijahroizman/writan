@@ -7,3 +7,6 @@ pub mod fields;
 pub mod grid;
 pub mod model;
 pub mod write;
+
+#[cfg(test)]
+mod tests;

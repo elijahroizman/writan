@@ -2065,6 +2065,31 @@ with open(os.path.join(out, "normal-deck.ppt"), "wb") as f:
     f.write(build_legacy_deck())
 
 
+# A report from another app, of a normal size: 30 pages of headings, text, lists and tables, with photos.
+def build_rtf(pages=30):
+    words = "The harbor plan moves the ferry landing north and keeps the old pier open for walkers through the summer".split()
+    parts = [
+        r"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\froman\fcharset0 Times New Roman;}{\f1\fswiss\fcharset0 Arial;}}",
+        r"{\colortbl;\red31\green78\blue121;}{\stylesheet{\f0\fs22\sa120 Normal;}{\s1\sb240\sa120\keepn\outlinelevel0\f1\fs32\b\cf1 heading 1;}}",
+        r"\paperw12240\paperh15840\margl1440\margr1440\margt1440\margb1440 ",
+    ]
+    for page in range(pages):
+        parts.append(rf"\pard\plain\s1\sb240\sa120\keepn\outlinelevel0\f1\fs32\b\cf1 Part {page + 1}\par")
+        for n in range(6):
+            text = " ".join(words[(n + i * 7) % len(words)] for i in range(70))
+            parts.append(rf"\pard\plain\f0\fs22\sa120 {text[:60]}{{\b {text[60:120]}}}{text[120:]}\par")
+        for row in range(6):
+            parts.append(r"\trowd\trgaph108\cellx3000\cellx6000\cellx9000\pard\plain\intbl\f0\fs22 ")
+            parts.append("".join(rf"{word} {row}\cell " for word in ("Site", "Cost", "Owner")) + r"\row")
+        if page % 6 == 0:
+            parts.append(r"\pard\plain{\pict\pngblip\picwgoal7200\pichgoal4000 " + legacy.png(600 + page).hex() + r"}\par")
+    return "\n".join(parts) + "}"
+
+
+with open(os.path.join(out, "normal-report.rtf"), "w") as f:
+    f.write(build_rtf())
+
+
 def write_pdf(objs):
     body = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
     offsets = []

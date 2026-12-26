@@ -312,7 +312,8 @@ impl<'a> Reader<'a> {
                     t.blocks.push(Block::Paragraph(paragraph));
                     let cell_end = if depth == 1 { char == Some(mark::CELL) } else { state.inner_cell_end };
                     if cell_end {
-                        let cell = std::mem::take(&mut t.blocks);
+                        let mut cell = std::mem::take(&mut t.blocks);
+                        cell.shrink_to_fit();
                         t.cells.push(cell);
                     }
                 }

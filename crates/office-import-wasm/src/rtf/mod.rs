@@ -797,7 +797,9 @@ impl Reader {
         self.end_paragraph();
         (self.state.in_table, self.state.depth) = (was, was_depth);
         if let Some(t) = self.story().tables.last_mut() {
-            let cell = std::mem::take(&mut t.blocks);
+            // Most cells have one paragraph, and room for four is a lot in a long table.
+            let mut cell = std::mem::take(&mut t.blocks);
+            cell.shrink_to_fit();
             t.cells.push(cell);
         }
     }
@@ -1066,8 +1068,8 @@ impl Reader {
     fn end_style(&mut self) {
         let name = self.kept.pop().unwrap_or_default();
         let Some(mut style) = self.style_now.take() else { return };
-        // Table styles' looks are in the tables too.
-        if style.kind == StyleKind::Table {
+        // Table styles' looks are in the tables too. Word has no more than this many styles.
+        if style.kind == StyleKind::Table || self.doc.styles.len() >= 4096 {
             return;
         }
         let name = name.trim().trim_end_matches(';').split(',').next().unwrap_or("").trim().to_string();

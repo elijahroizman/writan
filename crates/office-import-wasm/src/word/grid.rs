@@ -32,7 +32,7 @@ pub fn grid(mut table: Table, rows: Vec<GridRow>) -> Table {
             let (from, to) = (edge(i).map_or(last, column), edge(i + 1).map_or(last, column));
             let width = edge(i).zip(edge(i + 1)).map(|(a, b)| b.saturating_sub(a));
             if let Some(before) = row.cells.last_mut().filter(|_| merged.get(i) == Some(&true)) {
-                before.span += (to - from) as u32;
+                before.span += to.saturating_sub(from) as u32;
                 if let (Some(Width::Twips(w)), Some(more)) = (&mut before.width, width) {
                     *w = w.saturating_add(more);
                 }
@@ -47,7 +47,7 @@ pub fn grid(mut table: Table, rows: Vec<GridRow>) -> Table {
                 continue;
             }
             cell.width = width.map(Width::Twips);
-            cell.span = (to - from) as u32;
+            cell.span = to.saturating_sub(from) as u32;
             row.cells.push(cell);
         }
         table.rows.push(row);
