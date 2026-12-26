@@ -19,6 +19,9 @@ mod write;
 mod xls;
 mod xlsb;
 
+#[cfg(test)]
+mod tests;
+
 pub fn convert_xls(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
     xls::convert(bytes)
 }

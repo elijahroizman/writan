@@ -404,11 +404,11 @@ fn edge(text: &str) -> Edge {
     Edge(kind, paint)
 }
 
-/// Text in a format code, in quotes where it would mean something else. Dates have their own marks.
-fn literal(out: &mut String, text: &str, dated: bool) {
+/// Text in a format code, in quotes where it would mean something else. `marks` need none here.
+fn literal(out: &mut String, text: &str, marks: &[char]) {
     let mut quoted = false;
     for c in text.chars().filter(|c| *c >= ' ') {
-        let plain = matches!(c, ' ' | '-' | '(' | ')' | ':') || (dated && matches!(c, '/' | '.' | ','));
+        let plain = matches!(c, ' ' | '-' | '(' | ')' | ':') || marks.contains(&c);
         if plain == quoted && c != ' ' {
             out.push('"');
             quoted = !quoted;
@@ -486,6 +486,11 @@ fn section(style: &Element) -> String {
     }
     let whole = style.attr("number:truncate-on-overflow") == Some("false");
     let mut counted = false;
+    let marks: &[char] = match style.name.as_str() {
+        "number:percentage-style" => &['%'],
+        _ if dated => &['/', '.', ','],
+        _ => &[],
+    };
     for e in style.elements() {
         let long = e.attr("number:style") == Some("long");
         // The first part of a time that can be more than a day's.
@@ -498,7 +503,7 @@ fn section(style: &Element) -> String {
             }
         };
         match e.name.as_str() {
-            "number:text" => literal(&mut out, &e.text(), dated),
+            "number:text" => literal(&mut out, &e.text(), marks),
             "number:text-content" => out.push('@'),
             "number:number" => digits(&mut out, e),
             "number:scientific-number" => {
@@ -603,7 +608,7 @@ fn digits(out: &mut String, e: &Element) {
         let len = whole.len();
         for (n, c) in whole.chars().enumerate() {
             if let Some((_, text)) = inside.iter().find(|i| i.0 == len - n && n > 0) {
-                literal(out, text, false);
+                literal(out, text, &[]);
             }
             out.push(c);
         }

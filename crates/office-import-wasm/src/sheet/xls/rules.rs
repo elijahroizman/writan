@@ -285,7 +285,7 @@ fn column(globals: &Globals, d: &[u8]) -> Option<(u32, String)> {
     }
     let mut list = Vec::new();
     for t in tests {
-        let mut value = |v: f64| {
+        let value = |v: f64| {
             let mut out = String::new();
             number(&mut out, v);
             Wanted::Text(out)

@@ -496,6 +496,7 @@ fn finish_function(out: &mut String, at: usize, name: &str, count: usize, old: b
         "FINV" if !old && bare == name => "F.INV",
         "CHISQDIST" => "CHISQ.DIST",
         "CHISQINV" => "CHISQ.INV",
+        "LOGNORMDIST" if count == 4 => "LOGNORM.DIST",
         "B" => "BINOM.DIST.RANGE",
         "FORMULA" => "FORMULATEXT",
         "SKEWP" => "SKEW.P",

@@ -1,20 +1,5 @@
 //! The theme Office 2007 gave every file that had none, which is what these files' theme colors are in.
 
-pub const COLORS: [[u8; 3]; 12] = [
-    [0xFF, 0xFF, 0xFF],
-    [0, 0, 0],
-    [0xEE, 0xEC, 0xE1],
-    [0x1F, 0x49, 0x7D],
-    [0x4F, 0x81, 0xBD],
-    [0xC0, 0x50, 0x4D],
-    [0x9B, 0xBB, 0x59],
-    [0x80, 0x64, 0xA2],
-    [0x4B, 0xAC, 0xC6],
-    [0xF7, 0x96, 0x46],
-    [0, 0, 0xFF],
-    [0x80, 0, 0x80],
-];
-
 pub const OFFICE: &str = "<a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" name=\"Office\"><a:themeElements>\
 <a:clrScheme name=\"Office\"><a:dk1><a:sysClr val=\"windowText\" lastClr=\"000000\"/></a:dk1><a:lt1><a:sysClr val=\"window\" lastClr=\"FFFFFF\"/></a:lt1>\
 <a:dk2><a:srgbClr val=\"1F497D\"/></a:dk2><a:lt2><a:srgbClr val=\"EEECE1\"/></a:lt2><a:accent1><a:srgbClr val=\"4F81BD\"/></a:accent1>\

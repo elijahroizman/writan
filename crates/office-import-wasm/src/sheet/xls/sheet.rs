@@ -61,6 +61,7 @@ pub fn read<'a>(globals: &Globals<'a>, at: usize, n: usize, book: &mut Book, par
             continue;
         }
         if out.cell(rec, &mut recs, book).is_none() {
+            calculation(rec, book);
             out.setting(rec, &mut recs);
             rules.record(globals, rec, &mut out.sheet, book);
             drawn.record(globals, rec, &mut recs, &mut out.sheet, parts);
@@ -70,6 +71,18 @@ pub fn read<'a>(globals: &Globals<'a>, at: usize, n: usize, book: &mut Book, par
     rules.finish(&mut sheet);
     drawn.finish(globals, &mut sheet, book, parts, store);
     sheet
+}
+
+/// How formulas are worked out, which each sheet says for the whole workbook.
+fn calculation(rec: Rec, book: &mut Book) {
+    let n = u16_at(rec.data, 0).unwrap_or(0);
+    match rec.id {
+        id::CALC_MODE => book.manual = n == 0,
+        id::ITERATION if n == 1 => _ = book.iterate.get_or_insert((100, 0.001)),
+        id::CALC_COUNT => book.steps.0 = n as u32,
+        id::DELTA => book.steps.1 = rec.data.first_chunk().map_or(0.001, |b| f64::from_le_bytes(*b)),
+        _ => {}
+    }
 }
 
 /// A sheet that's one chart.

@@ -733,6 +733,8 @@ pub struct Book {
     pub externals: Vec<External>,
     /// How often and how closely a circular formula is worked out, if it is.
     pub iterate: Option<(u32, f64)>,
+    /// The same in a file that says it before whether it is.
+    pub steps: (u32, f64),
     pub manual: bool,
     /// Works with numbers as they're shown.
     pub as_shown: bool,

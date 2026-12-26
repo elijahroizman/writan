@@ -417,7 +417,7 @@ impl<'a> Reader<'a> {
         Some(Axis {
             kind: if first && !kind.is_xy() { AxisKind::Category } else { AxisKind::Value },
             second: a.attr("chart:name").is_some_and(|n| n.starts_with("secondary")),
-            hidden: self.chart_property(a, "chart:display-label") == Some("false") && self.look(a).line.as_deref() == Some(NO_LINE),
+            hidden: self.chart_property(a, "chart:visible") == Some("false"),
             reversed: is("chart:reverse-direction"),
             log: is("chart:logarithmic"),
             min: number("chart:minimum"),

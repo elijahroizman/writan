@@ -12,13 +12,11 @@ mod page;
 mod rules;
 mod style;
 
-use std::collections::HashMap;
-
 use super::book::*;
 use super::formula::{new_name, prefix};
 use super::write::address;
 use crate::odf::{points, Element, File, Node, Styles};
-use formula::{split_ends, Names, Translator};
+use formula::{Names, Translator};
 use style::Looks;
 
 /// The most cells to write, once repeated ones are written out.
@@ -402,6 +400,8 @@ fn error_named(text: &str) -> Option<&'static str> {
         "#NUM!" | "#ZAHL!" | "Err:503" | "Err:523" => "#NUM!",
         "#NULL!" => "#NULL!",
         t if t.starts_with("Err:") && t.len() == 7 => "#VALUE!",
+        // In a language that isn't here.
+        t if t.starts_with('#') && t.ends_with(['!', '?']) && t.len() < 16 && !t.contains(' ') => "#VALUE!",
         _ => return None,
     })
 }
