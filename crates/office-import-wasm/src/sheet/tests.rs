@@ -244,7 +244,9 @@ fn dates_and_formulas_become_excels() {
             formula("of:=IF([.A1]&gt;1;&quot;a;b&quot;;{1;2|3;4})"),
             formula("of:=SUM([.A1]~[.B1:.B1048576])"),
             formula("of:=COM.MICROSOFT.STDEV.S([.A1:.A9])+LEGACY.FDIST(1;2;3)"),
-            // Excel has no such function, so only the value stays.
+            formula("of:=FDIST(1;2;3)"),
+            // Excel has no such function, or it means something else, so only the value stays.
+            formula("of:=CEILING(-4.5;-1;1)"),
             formula("of:=EASTERSUNDAY(2024)"),
         ]
         .concat(),
@@ -257,6 +259,8 @@ fn dates_and_formulas_become_excels() {
         "IF(A1&gt;1,&quot;a;b&quot;,{1,2;3,4}) =1",
         "SUM((A1,B:B)) =1",
         "_xlfn.STDEV.S(A1:A9)+FDIST(1,2,3) =1",
+        "_xlfn.F.DIST(1,2,3,TRUE) =1",
+        "=1",
         "=1",
     ];
     for (n, wanted) in wanted.iter().enumerate() {

@@ -16,7 +16,7 @@ use office_legacy::package::Package;
 use office_legacy::xml::escape;
 
 use crate::doc::props::{date, highlight};
-use crate::doc::styles::style_id;
+use crate::doc::styles::StyleNames;
 use crate::word::diff::{chars_against, chars_over, para_against};
 use crate::word::fields::{kind, link, Field};
 use crate::word::model::*;
@@ -216,6 +216,7 @@ struct Reader {
     styles: HashMap<u32, usize>,
     char_styles: HashMap<u32, usize>,
     all_styles: Vec<StyleIn>,
+    style_names: StyleNames,
     style_now: Option<StyleIn>,
     /// Definitions by the number lists refer to them by.
     definitions: HashMap<i32, usize>,
@@ -459,6 +460,7 @@ impl Reader {
             styles: HashMap::new(),
             char_styles: HashMap::new(),
             all_styles: Vec::new(),
+            style_names: StyleNames::default(),
             style_now: None,
             definitions: HashMap::new(),
             definition: Definition::default(),
@@ -545,9 +547,14 @@ impl Reader {
                 }
                 Token::Optional => self.optional = true,
                 Token::Word(name, value) => {
-                    if self.leave > 0 && !matches!(name, "u" | "uc") {
+                    // A character's stand-in can be a word too. Any other word still counts: some programs
+                    // leave the stand-in out.
+                    if self.leave > 0 && CHARACTERS.iter().any(|c| c.0 == name) {
                         self.leave -= 1;
                         continue;
+                    }
+                    if matches!(name, "par" | "cell" | "nestcell" | "row" | "nestrow" | "sect" | "line" | "tab") {
+                        self.leave = 0;
                     }
                     self.word(name, value);
                 }
@@ -1084,10 +1091,8 @@ impl Reader {
         {
             name = lower;
         }
-        while self.doc.styles.iter().any(|s| s.name.eq_ignore_ascii_case(&name)) {
-            name.push_str(" 1");
-        }
-        style.id = style_id(&name, |id| self.doc.styles.iter().any(|s| s.id.eq_ignore_ascii_case(id)));
+        name = self.style_names.name(&name);
+        style.id = self.style_names.id(&name);
         style.para = self.state.para.clone();
         style.chars = self.state.chars.clone();
         let character = style.kind == StyleKind::Character;

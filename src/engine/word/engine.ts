@@ -260,8 +260,8 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   static open(bytes: Uint8Array | null, { progressive = false } = {}): Promise<WordEngine> {
     return openHeldEngine<WordEngine>('word', async (release, track, trackDoc) => {
       const t = timer()
-      if (bytes) bytes = await inCurrentFormat(bytes, 'word')
       expectKind(bytes, 'word')
+      if (bytes) bytes = await inCurrentFormat(bytes, 'word')
       // A new document takes the paper of where the computer is, as Word's do.
       const blank = !bytes?.length
       if (bytes) startOnDemand(bytes)

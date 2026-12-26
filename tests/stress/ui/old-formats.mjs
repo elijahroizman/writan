@@ -52,6 +52,36 @@ const second = await settled(async () => (await tabs(page))[0], (t) => t.path.en
 check('another file’s name is never taken', second.path === sample('legacy 2.docx'), JSON.stringify(second))
 check('the originals aren’t written', (await written()).every((p) => p.endsWith('.docx')), JSON.stringify(await written()))
 
+// An old file under a new name isn't written over either, whatever has happened to its tab since.
+await page.evaluate(async (path) => {
+  window.__fake.files.set('/docs/Renamed.docx', new Uint8Array(await (await fetch(window.__fake.fsUrl(path))).arrayBuffer()))
+}, sample('legacy.doc'))
+await open(page, '/docs/Renamed.docx')
+await settled(word, (t) => t.includes('Prepared for the board'))
+const renamed = await active(page)
+const before = await page.evaluate(() => window.__fake.files.get('/docs/Renamed.docx').mtime)
+await page.evaluate((id) => {
+  const ws = window.__workspace.useWorkspace.getState()
+  ws.markDirty(id, true)
+  return ws.duplicateTab(id)
+}, renamed)
+await settled(() => active(page), (id) => id !== renamed)
+await settled(word, (t) => t.includes('Prepared for the board'))
+await save()
+await page.evaluate((id) => window.__workspace.useWorkspace.getState().save(id), renamed)
+const names = (await written()).filter((p) => p.startsWith('/docs/')).sort()
+const kept = await page.evaluate(() => window.__fake.files.get('/docs/Renamed.docx').mtime)
+check('an old file named .docx is kept too', kept === before && names.join() === '/docs/Renamed 2.docx,/docs/Renamed 3.docx,/docs/Renamed.docx', names.join())
+
+// Save As goes just where it's told, and the tab stays there.
+await page.evaluate(() => (window.__fake.savePath = '/docs/Template.dotx'))
+await open(page, sample('legacy.odt'))
+await settled(word, (t) => t.includes('Quarterly report'))
+const picked = await active(page)
+await page.evaluate(() => window.__workspace.useWorkspace.getState().save(undefined, { saveAs: true }))
+const template = await settled(async () => (await tabs(page)).find((t) => t.id === picked), (t) => t.path.endsWith('.dotx'))
+check('Save As keeps the type that was picked', template.path === '/docs/Template.dotx', JSON.stringify(template))
+
 // Where nothing can be written, Save asks for a place.
 await open(page, sample('legacy-design.ppt'))
 await note.waitFor()

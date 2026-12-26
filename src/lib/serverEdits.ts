@@ -2,6 +2,7 @@
 // Part of crash recovery (lib/recovery.ts, whose notes say in what order things happen and why),
 // loaded with the first server or file from one.
 
+import { convertedFrom } from './oldFormats'
 import { diskDigest, getEditor, useWorkspace, type DocTab, type RecoveredDoc } from '../state/workspace'
 import { committed, COMPACT_BYTE_LIMIT, COMPACT_OP_LIMIT, MAX_WAIT, cancelCompact, enqueueStrict, forceFullSnapshot, forget, newWalGen, onServer, opLogStart, revisions, schedule, scheduleCompact, stopped, stored, storedMeta, timers, unadoptedOldIds, updateDocMetadata, walRangeFor, walState, withStore, withWal, type WalEntry } from './recovery'
 import { showMessage } from './platform'
@@ -108,6 +109,7 @@ async function storeServerRow(tabId: string, path: string, base: string, content
     server: true,
     bytes: null,
     base,
+    importedFrom: convertedFrom(now) ?? undefined,
     index,
     savedAt: Date.now(),
     key,

@@ -225,6 +225,10 @@ impl Translator<'_> {
             Some(text) => Some(self.end(text)?),
             None => None,
         };
+        // Excel's ranges name their sheets at the start, and have one file.
+        if last.as_ref().is_some_and(|l| l.sheet.is_some() && (first.sheet.is_none() || l.file.is_some() && l.file != first.file)) {
+            return None;
+        }
         let sheet = |e: &End| match (&e.file, &e.sheet) {
             (Some(file), Some(sheet)) => Some(Some((Some(self.other(file, sheet)?), sheet.clone()))),
             (None, Some(sheet)) => Some(Some((None, self.names.sheets.get(sheet)?.clone()))),
@@ -497,6 +501,12 @@ fn finish_function(out: &mut String, at: usize, name: &str, count: usize, old: b
         "LEGACY.NORMSDIST" => "NORMSDIST",
         "LEGACY.NORMSINV" => "NORMSINV",
         "LEGACY.TDIST" => "TDIST",
+        // They add up from the start unless they're told not to, and Excel's have to be told.
+        "FDIST" | "CHISQDIST" if !old && bare == name && count == if bare == "FDIST" { 3 } else { 2 } => {
+            out.insert_str(out.len() - 1, ",TRUE");
+            out.insert_str(at, if bare == "FDIST" { "_xlfn.F.DIST" } else { "_xlfn.CHISQ.DIST" });
+            return Some(());
+        }
         "FDIST" if !old && bare == name => "F.DIST",
         "FINV" if !old && bare == name => "F.INV",
         "CHISQDIST" => "CHISQ.DIST",
@@ -507,8 +517,10 @@ fn finish_function(out: &mut String, at: usize, name: &str, count: usize, old: b
         "SKEWP" => "SKEW.P",
         "ERRORTYPE" => "ERROR.TYPE",
         "EFFECTIVE" => "EFFECT",
-        // These need no step here, and count on past zero.
-        "CEILING" | "FLOOR" if bare == name && count != 2 => {
+        // Below zero, what the third argument says is the other way round in Excel.
+        "CEILING" | "FLOOR" if bare == name && count == 3 => return None,
+        // These need no step here.
+        "CEILING" | "FLOOR" if bare == name && count == 1 => {
             if bare == "CEILING" {
                 "CEILING.MATH"
             } else {

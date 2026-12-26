@@ -40,6 +40,8 @@ fn a_word_97_document_keeps_its_text_styles_lists_and_tables() {
 #[test]
 fn rtf_text_is_in_its_fonts_code_page_and_unicode_leaves_out_its_stand_in() {
     assert_eq!(text(&rtf("\\pard caf\\'e9 {\\f1\\'cc\\'e8\\'f0} \\u8364\\'80 {\\uc2\\u12354\\'82\\'a0}!\\par")), "café Мир € あ!");
+    // Words between a character and its stand-in still count.
+    assert_eq!(rtf("\\pard {\\b \\u8364\\b0 ? x}\\u8212\\par y\\par").matches("<w:p>").count(), 2);
     // A character of two bytes, whose second can look like a letter.
     assert_eq!(text(&rtf("\\pard{\\f3 \\'bc\\'d0\\'c3D}\\par")), "標題");
     // A symbol font's letters are symbols.

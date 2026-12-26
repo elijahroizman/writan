@@ -162,18 +162,19 @@ impl File {
     }
 
     fn read_pieces(&mut self) {
-        let mut clx = self.table(Table::Pieces).to_vec();
+        let all = self.table(Table::Pieces).to_vec();
+        let mut clx = &all[..];
         let mut list = Vec::new();
         while let Some(kind) = clx.first() {
             match kind {
                 1 => {
-                    let len = u16_at(&clx, 1).unwrap_or(0) as usize;
+                    let len = u16_at(clx, 1).unwrap_or(0) as usize;
                     let end = (3 + len).min(clx.len());
                     self.changes.push(clx[3.min(end)..end].to_vec());
-                    clx.drain(..end);
+                    clx = &clx[end..];
                 }
                 2 => {
-                    list = clx.split_off(5.min(clx.len()));
+                    list = clx[5.min(clx.len())..].to_vec();
                     break;
                 }
                 _ => break,
