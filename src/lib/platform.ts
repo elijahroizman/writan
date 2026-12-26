@@ -13,6 +13,8 @@ export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in
 export const isWeb = import.meta.env.VITE_WEB === '1'
 /** Writan Dev, a copy built from a branch to try beside the real one (.github/workflows/dev-app.yml). */
 export const isDevCopy = import.meta.env.VITE_DEV_COPY === '1'
+/** What to type in a terminal to run this copy (COMMAND in src-tauri/src/identity.rs). */
+export const COMMAND = isDevCopy ? 'writan-dev' : 'writan'
 export const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform || navigator.userAgent)
 export const isWindows = typeof navigator !== 'undefined' && /Win/.test(navigator.platform || navigator.userAgent)
 export const isLinux = typeof navigator !== 'undefined' && /Linux/.test(navigator.platform || navigator.userAgent) && !/Android/.test(navigator.userAgent)

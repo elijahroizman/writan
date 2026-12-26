@@ -7,7 +7,7 @@ import type { AgentId } from '../collab/agents/identity'
 import { useAgentsStatus } from '../collab/agents/status'
 import { canSetDefaults, defaultStatus, makeDefault } from '../lib/defaults'
 import type { CliStatus } from '../lib/platform'
-import { cliStatus, isDevCopy, isLinux, isMac, isTauri, openExternal, setCliInstalled, showError } from '../lib/platform'
+import { cliStatus, COMMAND, isDevCopy, isLinux, isMac, isTauri, openExternal, setCliInstalled, showError } from '../lib/platform'
 import { PRESET_THEMES } from '../lib/themeRuntime'
 import { useAi } from '../state/ai'
 import { useAppearance } from '../state/appearance'
@@ -451,7 +451,7 @@ function CommandRow({ onInstalled }: { onInstalled: () => void }) {
           `Something else is already at ${status.path}.`
         ) : (
           <>
-            <code>writan .</code> opens the folder you’re in.{status.supported && !status.installed && ' Asks for your password.'}
+            <code>{COMMAND} .</code> opens the folder you’re in.{status.supported && !status.installed && ' Asks for your password.'}
           </>
         )
       }

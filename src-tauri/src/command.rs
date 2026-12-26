@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::collab::{background, tailnet};
+use crate::identity::{APP, COMMAND};
 
 /// Set by the Mac script, so the executable knows a terminal ran it.
 pub const CLI_ENV: &str = "WRITAN_CLI";
@@ -34,7 +35,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn usage() -> String {
     format!(
-        "Writan {VERSION}
+        "{APP} {VERSION}
 
 Usage:
   writan [file or folder]...   open files in tabs and a folder in the sidebar
@@ -61,6 +62,7 @@ Options:
   --default-frontend    start with Writan's own interface instead of a changed one
 "
     )
+    .replace("\n  writan ", &format!("\n  {COMMAND} "))
 }
 
 /// Runs a subcommand, or checks the paths to open. `Some(code)`: exit with it. `None`: start the
@@ -117,7 +119,7 @@ pub fn run() -> Option<i32> {
         }
         Some("-v" | "--version") => {
             attach_console();
-            println!("Writan {VERSION}");
+            println!("{APP} {VERSION}");
             Some(0)
         }
         _ => open(&args),
@@ -156,7 +158,7 @@ fn attach_console() {
 /// What a terminal gets for an error.
 fn fail(message: &str) {
     attach_console();
-    let _ = writeln!(std::io::stderr(), "writan: {message}");
+    let _ = writeln!(std::io::stderr(), "{COMMAND}: {message}");
 }
 
 /// `writan [paths]`. Creates the text files that don't exist yet and reports the paths that
@@ -191,7 +193,7 @@ fn open(args: &[String]) -> Option<i32> {
                 // Old macOS adds a process serial number when Launch Services starts an app.
                 a if a.starts_with("-psn_") => {}
                 _ => {
-                    fail(&format!("unknown option {arg} (see writan --help)"));
+                    fail(&format!("unknown option {arg} (see {COMMAND} --help)"));
                     return Some(2);
                 }
             }
@@ -492,7 +494,7 @@ fn status(json: bool) -> i32 {
 }
 
 fn describe(s: &Status) -> String {
-    let mut out = format!("Writan {}\n", s.version);
+    let mut out = format!("{APP} {}\n", s.version);
     out += &match s.app.pid {
         Some(pid) => format!("App:         running (process {pid})\n"),
         None => "App:         not running\n".into(),
@@ -500,7 +502,7 @@ fn describe(s: &Status) -> String {
     let m = &s.mcp;
     out += &match (m.enabled, m.running) {
         (false, _) => "MCP server:  off (turn it on in Settings › AI agents)\n".into(),
-        (true, false) => "MCP server:  not running (start it with `writan mcp`)\n".into(),
+        (true, false) => format!("MCP server:  not running (start it with `{COMMAND} mcp`)\n"),
         (true, true) => match m.version.as_deref() {
             Some(v) if v != s.version => format!("MCP server:  running, Writan {v}\n"),
             _ => "MCP server:  running\n".into(),
@@ -598,7 +600,7 @@ fn is_writan(pid: u32) -> bool {
             .is_ok_and(|o| {
                 String::from_utf8_lossy(&o.stdout)
                     .to_ascii_lowercase()
-                    .contains(&format!("\"{}.exe\"", crate::identity::COMMAND))
+                    .contains(&format!("\"{}.exe\"", COMMAND))
             })
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]

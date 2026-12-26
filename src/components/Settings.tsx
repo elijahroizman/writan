@@ -9,7 +9,7 @@ import { formatBytes as formatOcrBytes, OCR_PACK_CATALOG } from '../lib/ocr/cata
 import { useOcrPacks } from '../lib/ocr/packs'
 import { SYSTEM_OCR, systemLanguages, systemReads } from '../lib/ocr/system'
 import type { CliStatus } from '../lib/platform'
-import { clearAllHistory, cliStatus, confirmDialog, historyUsage, isDevCopy, isLinux, isMac, isTauri, isWindows, openExternal, pickFolder, revealInFinder, revealLabel, saveBytesAs, setCliInstalled, showError, tildify } from '../lib/platform'
+import { clearAllHistory, COMMAND, cliStatus, confirmDialog, historyUsage, isDevCopy, isLinux, isMac, isTauri, isWindows, openExternal, pickFolder, revealInFinder, revealLabel, saveBytesAs, setCliInstalled, showError, tildify } from '../lib/platform'
 import type { FrontendStatus } from '../lib/frontend'
 import { frontendStatus, loadFrontend, loadOwnFrontend, reloadWindow } from '../lib/frontend'
 import type { ThemeDef } from '../lib/themes'
@@ -573,15 +573,15 @@ function CommandLineRow() {
           `Something else is already at ${status.path}.`
         ) : status.outdated ? (
           <>
-            This older <code>writan</code> only opens files. Update it for <code>writan status</code> and <code>writan mcp</code>.
+            This older <code>{COMMAND}</code> only opens files. Update it for <code>{COMMAND} status</code> and <code>{COMMAND} mcp</code>.
           </>
         ) : status.installed ? (
           <>
-            <code>writan .</code> opens the folder you’re in, <code>writan status</code> shows what’s running. Installed at {status.path}.
+            <code>{COMMAND} .</code> opens the folder you’re in, <code>{COMMAND} status</code> shows what’s running. Installed at {status.path}.
           </>
         ) : (
           <>
-            Open files and folders from a terminal with <code>writan</code>.{status.supported && ' Asks for your password.'}
+            Open files and folders from a terminal with <code>{COMMAND}</code>.{status.supported && ' Asks for your password.'}
           </>
         )
       }
