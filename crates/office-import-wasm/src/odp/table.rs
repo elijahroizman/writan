@@ -62,11 +62,17 @@ impl<'a> Deck<'a> {
         };
         let widths: Vec<i64> = across
             .iter()
-            .map(|c| side("table-column", "style:table-column-properties", c, ["style:column-width"; 2]).unwrap_or((at.w / across.len() as f64) as i64))
+            .map(|c| {
+                side("table-column", "style:table-column-properties", c, ["style:column-width"; 2])
+                    .unwrap_or((at.w / across.len() as f64) as i64)
+            })
             .collect();
         let heights: Vec<i64> = down
             .iter()
-            .map(|r| side("table-row", "style:table-row-properties", r, ["style:row-height", "style:min-row-height"]).unwrap_or((at.h / down.len() as f64) as i64))
+            .map(|r| {
+                side("table-row", "style:table-row-properties", r, ["style:row-height", "style:min-row-height"])
+                    .unwrap_or((at.h / down.len() as f64) as i64)
+            })
             .collect();
 
         let template = e.attr("table:template-name").and_then(|n| {
@@ -149,7 +155,11 @@ impl<'a> Deck<'a> {
                     out.push_str(if slot.above { " vMerge=\"1\"" } else { "" });
                 }
                 out.push('>');
-                let own = slot.cell.and_then(|c| c.attr("table:style-name")).or_else(|| down[y].attr("table:default-cell-style-name")).or_else(|| across[x].attr("table:default-cell-style-name"));
+                let own = slot
+                    .cell
+                    .and_then(|c| c.attr("table:style-name"))
+                    .or_else(|| down[y].attr("table:default-cell-style-name"))
+                    .or_else(|| across[x].attr("table:default-cell-style-name"));
                 self.cell(part, &styles, slot.cell, [own, region(y, x)], out);
                 out.push_str("</a:tc>");
             }
@@ -164,7 +174,11 @@ impl<'a> Deck<'a> {
             let [own, region] = names.map(|n| n.map(|n| Look::of(styles, "table-cell", Some(n), group)).unwrap_or_default());
             own.or(region)
         };
-        let (shape, paper, lines) = (look("style:graphic-properties"), look("style:table-cell-properties"), look("style:paragraph-properties"));
+        let (shape, paper, lines) = (
+            look("style:graphic-properties").or(look("loext:graphic-properties")),
+            look("style:table-cell-properties"),
+            look("style:paragraph-properties"),
+        );
         let get = |name: &str| shape.get(name).or_else(|| paper.get(name));
         let mut full = super::text::plain().with_all(styles.family_default("graphic"), &self.fonts);
         for name in names.iter().rev().flatten() {

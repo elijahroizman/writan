@@ -32,6 +32,16 @@ pub struct ListLevel<'a> {
 }
 
 impl ListLevel<'_> {
+    /// How much larger its mark has to be to look the same: LibreOffice's is a large dot made small, and
+    /// other fonts have it as a bullet.
+    pub fn enlarged(&self) -> f64 {
+        if self.bullet.as_deref().is_some_and(|b| b.starts_with(['●', '\u{E00C}'])) {
+            100.0 / 45.0
+        } else {
+            1.0
+        }
+    }
+
     /// Its number as Word writes it, with `%1` for the first level's.
     pub fn pattern(&self, level: usize) -> String {
         let mut out = self.prefix.clone();

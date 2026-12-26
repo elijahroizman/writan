@@ -15,6 +15,9 @@ pub mod svm;
 pub mod text;
 pub mod xml;
 
+#[cfg(test)]
+mod tests;
+
 use std::collections::HashMap;
 use std::io::{Cursor, Read, Seek};
 

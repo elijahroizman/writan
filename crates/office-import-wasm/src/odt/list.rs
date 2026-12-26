@@ -85,6 +85,10 @@ impl<'a> Odt<'a> {
                 l.style.map(|s| self.text_style(s, &Default::default(), size)).map(|s| s.direct.over(&s.named)).unwrap_or_default();
             look = l.text.map(|t| chars(t, &self.fonts, size)).unwrap_or_default().over(&look);
             let mut level = Level { start: l.start, format: l.format, text: l.pattern(n), align: Some(l.align), ..Level::default() };
+            if let Some(size) = look.size.as_mut().filter(|_| l.text.and_then(|t| t.attr("fo:font-size")).is_some_and(|s| s.ends_with('%')))
+            {
+                *size = (*size as f64 * l.enlarged()).round().min(3276.0) as u16;
+            }
             if let Some(mark) = &l.bullet {
                 level.format = "bullet";
                 level.text = format!("{}{}{}", l.prefix, self.bullet(mark, &mut look), l.suffix);

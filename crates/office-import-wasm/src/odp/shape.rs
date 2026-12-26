@@ -40,7 +40,13 @@ impl<'a> Deck<'a> {
     }
 
     /// How text in a shape of this style looks, by level, and its style's own list.
-    pub fn levels(&self, styles: &Styles<'a>, family: &str, name: Option<&str>, paragraphs: Option<&str>) -> (Vec<Full>, Option<&'a Element>) {
+    pub fn levels(
+        &self,
+        styles: &Styles<'a>,
+        family: &str,
+        name: Option<&str>,
+        paragraphs: Option<&str>,
+    ) -> (Vec<Full>, Option<&'a Element>) {
         let chain = name.map(|n| styles.chain(family, n)).unwrap_or_default();
         let start = super::text::plain().with_all(styles.family_default("graphic"), &self.fonts);
         let more = paragraphs.map(|n| styles.chain("paragraph", n)).unwrap_or_default();
@@ -74,8 +80,18 @@ impl<'a> Deck<'a> {
             }
             "draw:g" => self.group(part, e, out),
             "draw:frame" => self.frame(part, e, holder, out),
-            "draw:rect" | "draw:ellipse" | "draw:circle" | "draw:line" | "draw:polygon" | "draw:polyline" | "draw:path"
-            | "draw:regular-polygon" | "draw:connector" | "draw:custom-shape" | "draw:caption" | "draw:measure" => {
+            "draw:rect"
+            | "draw:ellipse"
+            | "draw:circle"
+            | "draw:line"
+            | "draw:polygon"
+            | "draw:polyline"
+            | "draw:path"
+            | "draw:regular-polygon"
+            | "draw:connector"
+            | "draw:custom-shape"
+            | "draw:caption"
+            | "draw:measure" => {
                 self.drawn(part, e, Placed::of(e), Body { text: Some(e), frame: false }, holder, out);
             }
             _ => {}
@@ -103,12 +119,13 @@ impl<'a> Deck<'a> {
             let mirror = look.get("style:mirror").unwrap_or("none");
             at.flip = (at.flip.0 ^ mirror.contains("horizontal"), at.flip.1 ^ mirror.contains("vertical"));
             let [l, t, r, b] = draw::crop(look.get("fo:clip"), picture.size);
+            let fill = draw::fill(&look, &styles, &mut self.media, (at.w, at.h), "none").unwrap_or_default();
             out.push_str("<p:pic><p:nvPicPr>");
             self.name(part, e, "Picture", out);
             _ = write!(
                 out,
                 "<p:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed=\"media/{}\">{}</a:blip>\
-                 <a:srcRect l=\"{l}\" t=\"{t}\" r=\"{r}\" b=\"{b}\"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>{}{}{}{}</p:spPr></p:pic>",
+                 <a:srcRect l=\"{l}\" t=\"{t}\" r=\"{r}\" b=\"{b}\"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>{}{}{fill}{}{}</p:spPr></p:pic>",
                 picture.file,
                 draw::recolored(&look),
                 at.write("a:xfrm"),
@@ -180,10 +197,13 @@ impl<'a> Deck<'a> {
         let line = draw::is_line(e);
         let usual = if body.frame { "none" } else { "solid" };
         let warp = draw::warp(e);
-        let mut fill = if line { "<a:noFill/>".into() } else { draw::fill(&look, &styles, &mut self.media, (at.w, at.h), usual).unwrap_or_default() };
+        let mut fill =
+            if line { "<a:noFill/>".into() } else { draw::fill(&look, &styles, &mut self.media, (at.w, at.h), usual).unwrap_or_default() };
         let mut edge = draw::line(&look, &styles, usual).unwrap_or_default();
         let mut geometry = draw::outline(e, &look, &at);
-        let has_text = body.text.is_some_and(|t| t.elements().any(|p| matches!(p.name.as_str(), "text:p" | "text:h" | "text:list") && !p.text().is_empty()));
+        let has_text = body
+            .text
+            .is_some_and(|t| t.elements().any(|p| matches!(p.name.as_str(), "text:p" | "text:h" | "text:list") && !p.text().is_empty()));
 
         if line && !has_text && holder.is_none() && geometry.starts_with("<a:prstGeom") {
             out.push_str("<p:cxnSp><p:nvCxnSpPr>");
@@ -209,6 +229,9 @@ impl<'a> Deck<'a> {
         let shadow = draw::shadow(&look);
         let (family, name) = Self::style_of(e);
         let (mut now, list) = self.levels(&styles, family, name, e.attr("draw:text-style-name"));
+        if matches!(look.get("style:writing-mode"), Some("rl-tb" | "rl")) {
+            now.iter_mut().for_each(|l| l.para.rtl = Some(true));
+        }
         if warp.is_some() {
             // The letters have the shape's fill, and there's nothing else.
             let color = look.get("draw:fill-color").and_then(ink);
@@ -231,15 +254,20 @@ impl<'a> Deck<'a> {
         }
 
         let behind = match look.get("draw:fill").unwrap_or(usual) {
-            "solid" => look.get("draw:fill-color").and_then(color).filter(|_| look.get("draw:opacity").and_then(percent).unwrap_or(100.0) > 50.0),
+            "solid" => {
+                look.get("draw:fill-color").and_then(color).filter(|_| look.get("draw:opacity").and_then(percent).unwrap_or(100.0) > 50.0)
+            }
             _ => None,
         };
         let dark = if warp.is_some() { false } else { behind.map_or(part.dark, is_dark) };
-        let (mut attrs, mut inner) = draw::body(&look, [45_720, 91_440, 45_720, 91_440]);
+        let (mut attrs, mut inner) = draw::body(&look);
         if body.frame && !look.is("draw:auto-grow-width", "true") || !body.frame && e.name != "draw:custom-shape" {
             attrs = attrs.replace("wrap=\"none\"", "wrap=\"square\"");
         }
-        let mode = [family, "graphic"].iter().zip([name, None]).find_map(|(f, n)| Look::of(&styles, f, n, "style:paragraph-properties").get("style:writing-mode"));
+        let mode = [family, "graphic"]
+            .iter()
+            .zip([name, None])
+            .find_map(|(f, n)| Look::of(&styles, f, n, "style:paragraph-properties").get("style:writing-mode"));
         if !attrs.starts_with("vert=") {
             let turn = [draw::vertical(mode), draw::text_turn(e)].into_iter().find(|v| !v.is_empty()).unwrap_or("");
             attrs.insert_str(0, turn);

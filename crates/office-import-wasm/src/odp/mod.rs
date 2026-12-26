@@ -130,9 +130,9 @@ fn tree() -> &'static str {
      <a:ext cx=\"0\" cy=\"0\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"0\" cy=\"0\"/></a:xfrm></p:grpSpPr>"
 }
 
-/// Whether white shows better than black on a color.
+/// Whether automatic text is white on a color, as LibreOffice has it.
 fn is_dark([r, g, b]: [u8; 3]) -> bool {
-    (r as u32 * 77 + g as u32 * 151 + b as u32 * 28) / 256 <= 62
+    (r as u32 * 77 + g as u32 * 151 + b as u32 * 28) / 256 <= 156
 }
 
 fn class(e: &Element) -> &str {
@@ -163,7 +163,8 @@ impl<'a> Deck<'a> {
             }
         }
         // The masters that slides use, and one if none does.
-        let list: Vec<&'a Element> = file.styles.child("office:master-styles").map(|m| m.all("style:master-page").collect()).unwrap_or_default();
+        let list: Vec<&'a Element> =
+            file.styles.child("office:master-styles").map(|m| m.all("style:master-page").collect()).unwrap_or_default();
         let used: std::collections::HashSet<&str> = body.all("draw:page").filter_map(|s| s.attr("draw:master-page-name")).collect();
         let name = |m: &&'a Element| m.attr("style:name").unwrap_or("");
         let mut masters: Vec<&'a Element> = list.iter().copied().filter(|m| used.contains(name(m))).take(MOST_MASTERS).collect();
@@ -195,7 +196,12 @@ impl<'a> Deck<'a> {
         let name = e.and_then(|e| e.attr("style:name")).unwrap_or("");
         let frame = |wanted: &str| e.and_then(|e| e.all("draw:frame").find(|f| class(f) == wanted));
         let (title, outline) = (frame("title"), frame("outline"));
-        let fallback = |kind: &str| styles.by_family("presentation").find(|s| s.attr("style:name") == Some(&format!("{name}-{kind}"))).and_then(|s| s.attr("style:name"));
+        let fallback = |kind: &str| {
+            styles
+                .by_family("presentation")
+                .find(|s| s.attr("style:name") == Some(&format!("{name}-{kind}")))
+                .and_then(|s| s.attr("style:name"))
+        };
         let style = |f: Option<&'a Element>, kind: &str| f.and_then(|f| f.attr("presentation:style-name")).or_else(|| fallback(kind));
         let (title_levels, _) = self.levels(&styles, "presentation", style(title, "title"), None);
         let (mut body, list) = self.levels(&styles, "presentation", style(outline, "outline1"), None);
@@ -224,7 +230,9 @@ impl<'a> Deck<'a> {
             Some("solid") => look.get("draw:fill-color").and_then(color),
             Some("gradient") => {
                 let gradient = look.get("draw:fill-gradient-name").and_then(|n| styles.named("draw:gradient", n));
-                gradient.and_then(|g| Some((color(g.attr("draw:start-color")?)?, color(g.attr("draw:end-color")?)?))).map(|(a, b)| std::array::from_fn(|i| ((a[i] as u16 + b[i] as u16) / 2) as u8))
+                gradient
+                    .and_then(|g| Some((color(g.attr("draw:start-color")?)?, color(g.attr("draw:end-color")?)?)))
+                    .map(|(a, b)| std::array::from_fn(|i| ((a[i] as u16 + b[i] as u16) / 2) as u8))
             }
             _ => None,
         };
@@ -326,14 +334,20 @@ impl<'a> Deck<'a> {
             id += 1;
             let (tag, at, prompt) = match *place {
                 "ctrTitle" => ("type=\"ctrTitle\"", Some(Placed { x: w * 0.1, y: h * 0.2, w: w * 0.8, h: h * 0.3, ..title }), "title"),
-                "subTitle" => ("type=\"subTitle\" idx=\"1\"", Some(Placed { x: w * 0.1, y: h * 0.55, w: w * 0.8, h: h * 0.25, ..body }), "text"),
+                "subTitle" => {
+                    ("type=\"subTitle\" idx=\"1\"", Some(Placed { x: w * 0.1, y: h * 0.55, w: w * 0.8, h: h * 0.25, ..body }), "text")
+                }
                 "title" => ("type=\"title\"", master.element.is_none().then_some(title), "title"),
                 "left" => ("sz=\"half\" idx=\"1\"", Some(half), "text"),
                 "right" => ("sz=\"half\" idx=\"2\"", Some(Placed { x: body.x + body.w - half.w, ..half }), "text"),
                 _ => ("idx=\"1\"", Some(body), "text"),
             };
             let at = at.map(|a| a.write("a:xfrm")).unwrap_or_default();
-            let list = if *place == "subTitle" { "<a:lstStyle><a:lvl1pPr marL=\"0\" indent=\"0\" algn=\"ctr\"><a:buNone/></a:lvl1pPr></a:lstStyle>" } else { "<a:lstStyle/>" };
+            let list = if *place == "subTitle" {
+                "<a:lstStyle><a:lvl1pPr marL=\"0\" indent=\"0\" algn=\"ctr\"><a:buNone/></a:lvl1pPr></a:lstStyle>"
+            } else {
+                "<a:lstStyle/>"
+            };
             _ = write!(
                 shapes,
                 "<p:sp><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"Placeholder {}\"/><p:cNvSpPr><a:spLocks noGrp=\"1\"/></p:cNvSpPr><p:nvPr><p:ph {tag}/></p:nvPr></p:nvSpPr>\
@@ -384,7 +398,9 @@ impl<'a> Deck<'a> {
         let colors: String = COLORS
             .iter()
             .map(|(tag, theirs, usual)| {
-                let color = own.and_then(|o| o.all("loext:color").find(|c| c.attr("loext:name") == Some(theirs))).and_then(|c| color(c.attr("loext:color")?));
+                let color = own
+                    .and_then(|o| o.all("loext:color").find(|c| c.attr("loext:name") == Some(theirs)))
+                    .and_then(|c| color(c.attr("loext:color")?));
                 // Automatic text is this theme's first two, which are black and white.
                 let color = color.filter(|_| !matches!(*tag, "dk1" | "lt1"));
                 let hex = color.map_or(usual.to_string(), |[r, g, b]| format!("{r:02X}{g:02X}{b:02X}"));
@@ -413,7 +429,13 @@ impl<'a> Deck<'a> {
 
     // ---- slides ----
 
-    fn write_slide(&mut self, number: usize, slide: &'a Element, notes: &mut usize, authors: &mut Vec<(String, String, usize)>) -> Result<()> {
+    fn write_slide(
+        &mut self,
+        number: usize,
+        slide: &'a Element,
+        notes: &mut usize,
+        authors: &mut Vec<(String, String, usize)>,
+    ) -> Result<()> {
         let at = slide.attr("draw:master-page-name").and_then(|n| self.masters.iter().position(|m| m.name == n)).unwrap_or(0);
         let styles = self.slides.clone();
         let look = Look::of(&styles, "drawing-page", slide.attr("draw:style-name"), "style:drawing-page-properties");
@@ -422,7 +444,8 @@ impl<'a> Deck<'a> {
             dark = self.masters[at].dark;
             if look.is("presentation:background-visible", "false") {
                 dark = false;
-                background = Some("<p:bg><p:bgPr><a:solidFill><a:srgbClr val=\"FFFFFF\"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>".into());
+                background =
+                    Some("<p:bg><p:bgPr><a:solidFill><a:srgbClr val=\"FFFFFF\"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>".into());
             }
         }
         let mut part = Part::new(&styles, dark, "");
@@ -677,7 +700,9 @@ fn comments_xml(comments: &[&Element], authors: &mut Vec<(String, String, usize)
         });
         authors[at].2 += 1;
         let date = text("dc:date");
-        let date = date.get(..19).filter(|d| d.bytes().enumerate().all(|(i, b)| b.is_ascii_digit() || matches!((i, b), (4 | 7, b'-') | (10, b'T') | (13 | 16, b':'))));
+        let date = date.get(..19).filter(|d| {
+            d.bytes().enumerate().all(|(i, b)| b.is_ascii_digit() || matches!((i, b), (4 | 7, b'-') | (10, b'T') | (13 | 16, b':')))
+        });
         let date = date.map(|d| format!(" dt=\"{d}.000\"")).unwrap_or_default();
         let place = Placed::of(c);
         // Eighths of a point.

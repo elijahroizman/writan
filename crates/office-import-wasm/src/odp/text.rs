@@ -123,9 +123,12 @@ impl Full {
         let head = out.len();
         out.push('>');
         let points = |v: i32| (v * 5).clamp(0, 158_400);
-        if let Some(line) = own.line {
+        // Single is what lines are anyway.
+        if let Some(line) = own.line.filter(|l| *l != LineHeight::Lines(240) || base.para.line.is_some()) {
             _ = match line {
-                LineHeight::Lines(v) => write!(out, "<a:lnSpc><a:spcPct val=\"{}\"/></a:lnSpc>", (v as i64 * 100_000 / 240).clamp(1000, 13_200_000)),
+                LineHeight::Lines(v) => {
+                    write!(out, "<a:lnSpc><a:spcPct val=\"{}\"/></a:lnSpc>", (v as i64 * 100_000 / 240).clamp(1000, 13_200_000))
+                }
                 LineHeight::Exactly(v) | LineHeight::AtLeast(v) => write!(out, "<a:lnSpc><a:spcPts val=\"{}\"/></a:lnSpc>", points(v)),
             };
         }
@@ -283,7 +286,7 @@ fn bullet(level: &ListLevel, start: Option<u32>, fonts: &Fonts) -> String {
         _ = write!(out, "<a:buClr><a:srgbClr val=\"{r:02X}{g:02X}{b:02X}\"/></a:buClr>");
     }
     if let Some(p) = level.text.and_then(|t| t.attr("fo:font-size")).and_then(percent) {
-        _ = write!(out, "<a:buSzPct val=\"{:.0}\"/>", p.clamp(25.0, 400.0) * 1000.0);
+        _ = write!(out, "<a:buSzPct val=\"{:.0}\"/>", (p * level.enlarged()).clamp(25.0, 400.0) * 1000.0);
     }
     if let Some(mark) = &level.bullet {
         let own = look.font.as_deref().is_none_or(|f| matches!(f, "OpenSymbol" | "StarSymbol"));
@@ -409,13 +412,22 @@ impl<'a> Setting<'_, 'a> {
         }
     }
 
-    fn paragraph(&mut self, out: &mut String, e: Option<&'a Element>, level: usize, list: Option<&'a Element>, marked: bool, start: Option<u32>) {
+    fn paragraph(
+        &mut self,
+        out: &mut String,
+        e: Option<&'a Element>,
+        level: usize,
+        list: Option<&'a Element>,
+        marked: bool,
+        start: Option<u32>,
+    ) {
         let level = level.min(8);
         let mut now = self.now[level.min(self.now.len() - 1)].clone();
         now.bullet = "<a:buNone/>".into();
         let chain = e.and_then(|e| e.attr("text:style-name")).map(|n| self.styles.chain("paragraph", n)).unwrap_or_default();
         now = now.with_all(chain.iter().rev().copied(), self.fonts);
-        let numbered = !chain.iter().any(|s| s.child("style:paragraph-properties").and_then(|p| p.attr("text:enable-numbering")) == Some("false"));
+        let numbered =
+            !chain.iter().any(|s| s.child("style:paragraph-properties").and_then(|p| p.attr("text:enable-numbering")) == Some("false"));
         if let Some(list) = list {
             let all = levels(list);
             now = now.listed(all[level].as_ref(), marked && numbered, start, self.fonts);
@@ -538,7 +550,11 @@ impl<'a> Setting<'_, 'a> {
                 }
                 "presentation:date-time" => {
                     if let Some((text, fixed)) = &self.fields.date {
-                        if *fixed { add(out, look, link, text) } else { field("datetime1", text.clone(), out) }
+                        if *fixed {
+                            add(out, look, link, text)
+                        } else {
+                            field("datetime1", text.clone(), out)
+                        }
                     }
                 }
                 "text:date" if e.attr("text:fixed") != Some("true") => field("datetime1", e.text(), out),

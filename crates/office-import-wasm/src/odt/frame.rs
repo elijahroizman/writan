@@ -246,7 +246,7 @@ impl<'a> Odt<'a> {
         });
         let line =
             frame_line(look).or_else(|| draw::line(look, &self.scope.styles, "")).unwrap_or_else(|| "<a:ln><a:noFill/></a:ln>".into());
-        let (body, _) = draw::body(look, [0; 4]);
+        let (body, _) = draw::body(look);
         // A frame always wraps its text.
         let body = body.replace("wrap=\"none\"", "wrap=\"square\"");
         let body_inner = if grows { "<a:spAutoFit/>" } else { "<a:noAutofit/>" }.into();
@@ -298,7 +298,7 @@ impl<'a> Odt<'a> {
             let inside = (at.w.max(at.h * 0.1) / TWIP).clamp(200.0, 30_000.0) as i32;
             self.boxed(e, inside, Some(Rc::new(around)))
         });
-        let (mut body, body_inner) = draw::body(look, [0; 4]);
+        let (mut body, body_inner) = draw::body(look);
         body.insert_str(
             0,
             if body.starts_with("vert=") {
