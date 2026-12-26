@@ -1,18 +1,20 @@
 //! Page styles as Word's sections. A page style says which one follows it: a first page and the ones
 //! after are one section with a title page here, and a left and a right one have even pages' headers.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use crate::odf::list::number_format;
 use crate::odf::text::{border, borders, ink, sides};
-use crate::odf::{twips, Element, Styles};
+use crate::odf::{twips, Element, Node, Styles};
 use crate::word::model::{Block, Border, Inline, NoteFormat, Para, Paragraph, Section, Shade, Sides, Which};
 
 use super::{measure, Odt, Place, Scope};
 
 /// More sections than any document has; from there on, pages only break.
 const MOST: usize = 2000;
+/// And more than their headers come to together, in bytes of text and elements.
+const MOST_HEADERS: usize = 32 << 20;
 
 #[derive(Default)]
 pub struct Pages<'a> {
@@ -25,6 +27,10 @@ pub struct Pages<'a> {
     /// What comes after this page, when it's too different to share its section.
     then: Option<&'a Element>,
     count: usize,
+    /// How much their headers have come to.
+    copied: usize,
+    /// The columns of the `text:section` being read, on any page it starts.
+    columned: Option<Section>,
     /// Each header read already.
     read: HashMap<*const Element, Rc<Vec<Block>>>,
     /// The page this is, as far as the file says, from 1.
@@ -32,7 +38,7 @@ pub struct Pages<'a> {
     pub break_next: bool,
     pub column_next: bool,
     /// Drawings for pages to come.
-    pub waiting: Vec<(u32, Inline)>,
+    pub waiting: BTreeMap<u32, Vec<Inline>>,
     /// Marks for the next paragraph in the body.
     pub late: Vec<Inline>,
 }
@@ -55,7 +61,7 @@ fn layout_part<'a>(layout: Option<&'a Element>, name: &str) -> Option<&'a Elemen
 }
 
 impl<'a> Odt<'a> {
-    pub fn first_page(&mut self, body: &'a Element) {
+    pub fn first_page(&mut self) {
         self.find_headings();
         self.pages.number = 1;
         self.pages.styles = Rc::new(Styles::of_styles(self.file));
@@ -92,8 +98,6 @@ impl<'a> Odt<'a> {
         if let Some(first) = first {
             self.open_section(first, None);
         }
-        // The first paragraph's style says which page it starts on, however deep it is.
-        let _ = body;
         let lines = config.and_then(|s| s.child("text:linenumbering-configuration"));
         if let Some(lines) = lines.filter(|l| l.attr("text:number-lines") != Some("false")) {
             let by = lines.attr("text:increment").and_then(|v| v.parse::<u16>().ok()).unwrap_or(1).clamp(1, 100);
@@ -121,7 +125,10 @@ impl<'a> Odt<'a> {
     pub fn start_page(&mut self, name: &str, number: Option<u32>, out: &mut Vec<Block>) -> bool {
         let Some(master) = self.pages.masters.get(name).copied() else { return false };
         let same = self.pages.master.is_some_and(|m| std::ptr::eq(m, master));
-        if self.pages.count >= MOST || same && number.is_none() && self.follower(master).is_none() && !out.is_empty() {
+        if self.pages.count >= MOST
+            || self.pages.copied > MOST_HEADERS
+            || same && number.is_none() && self.follower(master).is_none() && !out.is_empty()
+        {
             return false;
         }
         self.end_section(out);
@@ -166,7 +173,7 @@ impl<'a> Odt<'a> {
             out.push(Block::Paragraph(small()));
         }
         let mut left: Vec<Inline> = std::mem::take(&mut self.waiting);
-        left.extend(std::mem::take(&mut self.pages.waiting).into_iter().map(|w| w.1));
+        left.extend(std::mem::take(&mut self.pages.waiting).into_values().flatten());
         left.append(&mut self.pages.late);
         left.extend(self.bookmarks.close());
         left.extend(self.close_comments());
@@ -218,15 +225,22 @@ impl<'a> Odt<'a> {
                 used = own;
             }
         }
-        // A first page without a header starts higher up. There the other pages' header makes its own room.
-        let mut gaps = [0; 2];
+        // A first page without a header starts higher up. There the taller header makes its own room.
+        let mut fill = [(false, 0); 2];
         if let Some(first) = first.filter(|_| self.pages.then.is_none() && used == main_paper) {
             let own = paper(self, first);
-            for (n, at) in [(0, 0), (1, 2)] {
-                if own.margins[at] < main_paper.margins[at] {
-                    used.margins[at] = own.margins[at];
-                    let part = [("style:header-style", "fo:margin-bottom"), ("style:footer-style", "fo:margin-top")][n];
-                    gaps[n] = layout_part(self.layout(main), part.0).and_then(|p| p.attr(part.1)).and_then(twips).unwrap_or(0);
+            for (n, at, name, side) in [(0, 0, "style:header", "fo:margin-top"), (1, 2, "style:footer", "fo:margin-bottom")] {
+                let on_first = own.margins[at] > main_paper.margins[at];
+                let (larger, page) = if on_first { (&own, first) } else { (&main_paper, main) };
+                used.margins[at] = own.margins[at].min(main_paper.margins[at]);
+                if let Some(e) = shown(page, &[name]).filter(|_| larger.margins[at] > used.margins[at]) {
+                    let edge = self.layout(page).and_then(|l| l.child("style:page-layout-properties"));
+                    let edge = edge.and_then(|p| p.attr(side).or_else(|| p.attr("fo:margin"))).and_then(twips).unwrap_or(0);
+                    let blocks = self.header(e);
+                    fill[n] =
+                        (on_first, (larger.margins[at] - edge - measure::height(&self.doc, &self.style_at, &blocks, self.width)).max(0));
+                } else {
+                    used.margins[at] = own.margins[at].max(main_paper.margins[at]);
                 }
             }
         }
@@ -292,6 +306,7 @@ impl<'a> Odt<'a> {
                 all.push((Which::Even, page));
             }
             for (which, e) in all {
+                self.pages.copied += e.map_or(0, weight);
                 let mut blocks = match e {
                     Some(e) => self.header(e).as_ref().clone(),
                     // Without one, the section before's would show, or the other pages'.
@@ -308,14 +323,17 @@ impl<'a> Odt<'a> {
                     *side = Some(side.unwrap_or(0) + own - nearest);
                 }
                 let edge = if at == 0 { blocks.last_mut() } else { blocks.first_mut() };
-                if let Some(Block::Paragraph(p)) = edge.filter(|_| gaps[at] > 0 && which != Which::First) {
+                if let Some(Block::Paragraph(p)) = edge.filter(|_| fill[at].1 > 0 && fill[at].0 == (which == Which::First)) {
                     let side = if at == 0 { &mut p.para.after } else { &mut p.para.before };
-                    *side = Some(side.unwrap_or(0) + gaps[at]);
+                    *side = Some(side.unwrap_or(0) + fill[at].1);
                 }
                 if at == 0 { &mut out.headers } else { &mut out.footers }.push((which, blocks));
             }
         }
         self.pages.master = Some(master);
+        if let Some(inner) = &self.pages.columned {
+            same_columns(&mut out, inner);
+        }
         self.pages.now = out;
     }
 
@@ -339,7 +357,7 @@ impl<'a> Odt<'a> {
             let style = layout_part(layout, style);
             let get = |name: &str| style.and_then(|s| s.attr(name)).and_then(twips).unwrap_or(0);
             let blocks = self.header(e);
-            let tall = measure::height(&self.doc, &blocks, self.width);
+            let tall = measure::height(&self.doc, &self.style_at, &blocks, self.width);
             // Its height has the space to the text in it.
             let room = get("svg:height").max(get("fo:min-height")).max(tall.saturating_add(get(gap)));
             margins[at] = margins[at].saturating_add(room).min(height * 9 / 10);
@@ -390,8 +408,8 @@ impl<'a> Odt<'a> {
         out
     }
 
-    /// A `text:section`: only what's in it, unless it has columns.
-    pub fn section(&mut self, e: &'a Element, out: &mut Vec<Block>) {
+    /// A `text:section` or an index: only what's in it, unless it has columns.
+    pub fn section(&mut self, e: &'a Element, out: &mut Vec<Block>, read: fn(&mut Self, &'a Element, &mut Vec<Block>)) {
         let hidden = self.hidden;
         self.hidden |= e.attr("text:display") == Some("none") || e.attr("text:is-hidden") == Some("true");
         let styles = self.scope.styles.clone();
@@ -403,7 +421,7 @@ impl<'a> Odt<'a> {
         columns(columned, &mut inner, self.width);
         let splits = inner.columns > 1 && self.place == Place::Body && self.pages.now.columns <= 1 && self.pages.count < MOST;
         if !splits {
-            self.blocks(e, out);
+            read(self, e, out);
             (self.hidden, self.behind) = (hidden, behind);
             return;
         }
@@ -422,25 +440,38 @@ impl<'a> Odt<'a> {
             }
         };
         go_on(self, out, &whole);
-        let now = &mut self.pages.now;
-        (now.columns, now.column_gap, now.column_line, now.column_widths) =
-            (inner.columns, inner.column_gap, inner.column_line, inner.column_widths);
+        same_columns(&mut self.pages.now, &inner);
+        self.pages.columned = Some(inner);
         let width = self.width;
         self.width = (width / self.pages.now.columns as i32).max(500);
-        self.blocks(e, out);
+        read(self, e, out);
         self.width = width;
-        // Unless a page of another style started in it.
-        if self.pages.now.columns > 1 {
-            go_on(self, out, &whole);
-        }
+        self.pages.columned = None;
+        let mut after = self.pages.now.clone();
+        same_columns(&mut after, &whole);
+        go_on(self, out, &after);
         (self.hidden, self.behind) = (hidden, behind);
     }
+}
+
+/// About how much there is in an element.
+fn weight(e: &Element) -> usize {
+    let own = |n: &Node| match n {
+        Node::Element(e) => 200 + weight(e),
+        Node::Text(t) => t.len(),
+    };
+    e.children.iter().map(own).sum()
 }
 
 /// An empty paragraph that takes up next to no room.
 pub fn small() -> Paragraph {
     let para = Para { line: Some(crate::word::model::LineHeight::Exactly(20)), before: Some(0), after: Some(0), ..Para::default() };
     Paragraph { para, mark: crate::word::model::Chars { size: Some(2), ..Default::default() }, ..Paragraph::default() }
+}
+
+fn same_columns(to: &mut Section, from: &Section) {
+    (to.columns, to.column_gap, to.column_line) = (from.columns, from.column_gap, from.column_line);
+    to.column_widths.clone_from(&from.column_widths);
 }
 
 fn columns(e: Option<&Element>, out: &mut Section, width: i32) {
@@ -475,8 +506,8 @@ fn columns(e: Option<&Element>, out: &mut Section, width: i32) {
             (((c.0 / all * width as f64) as i32).saturating_sub(c.1).saturating_sub(c.2).max(100), gap)
         })
         .collect();
-    let alike = widths.iter().all(|w| (w.0 - widths[0].0).abs() < 30);
-    if alike {
+    // Columns with the same share are the same, whatever the first and last have no gap beside.
+    if columns.iter().all(|c| (c.0 - columns[0].0).abs() <= columns[0].0 * 0.02) {
         out.column_gap = widths[0].1;
     } else {
         out.column_widths = widths;

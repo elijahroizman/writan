@@ -170,10 +170,9 @@ impl<'a> Odt<'a> {
         self.pages.column_next = base.break_after == "column";
         if self.place == Place::Body {
             let page = self.pages.number;
-            let (now, later) = std::mem::take(&mut self.pages.waiting).into_iter().partition(|w| w.0 <= page);
-            self.pages.waiting = later;
-            let now: Vec<(u32, Inline)> = now;
-            self.waiting.extend(now.into_iter().map(|w| w.1));
+            while let Some(now) = self.pages.waiting.first_entry().filter(|w| *w.key() <= page) {
+                self.waiting.extend(now.remove());
+            }
         }
         for i in std::mem::take(&mut self.waiting) {
             line.push(i);
@@ -220,6 +219,13 @@ impl<'a> Odt<'a> {
                 } else {
                     para.list = outlined.map(|_| (0, 0));
                     (para.left, para.first) = (Some(to.0), Some(to.1));
+                }
+            }
+            None if e.name == "text:h" && base.outline.is_none() && base.list.is_none() => {
+                // Numbered for its level, whatever its style.
+                let level = e.attr("text:outline-level").and_then(|v| v.parse::<u8>().ok()).unwrap_or(1).clamp(1, 9) - 1;
+                if self.lists.outline_numbered(level) && e.attr("text:is-list-header") != Some("true") {
+                    para.list = self.lists.outline_number.map(|n| (n, level));
                 }
             }
             None if e.name == "text:h" && outlined.is_some() => {
@@ -321,7 +327,7 @@ impl<'a> Odt<'a> {
                     let id = e.attr("text:id");
                     // What it marks is as far as its end.
                     let mut words = String::new();
-                    for n in &parent.children[i + 1..] {
+                    for n in parent.children[i + 1..].iter().take(200) {
                         match n {
                             Node::Text(t) if words.len() < 500 => words.push_str(t),
                             Node::Element(e) if e.name == "text:alphabetical-index-mark-end" && e.attr("text:id") == id => break,
@@ -605,7 +611,7 @@ impl<'a> Odt<'a> {
         }
         if let Some(Block::Paragraph(first)) = blocks.first_mut() {
             let hangs = first.para.first.or_else(|| {
-                let style = self.doc.styles.iter().find(|s| Some(&s.id) == first.para.style.as_ref())?;
+                let style = self.word_style(first.para.style.as_ref()?)?;
                 style.para.first
             });
             let gap = if hangs.is_some_and(|f| f < 0) { "\t" } else { " " };
@@ -649,7 +655,7 @@ impl<'a> Odt<'a> {
         let named = e.attr("office:name").filter(|name| self.wanted.contains(name));
         let mut marks = vec![Inline::CommentStart(n)];
         match named {
-            Some(name) if self.comments.get(name).is_none() => _ = self.comments.insert(name, n),
+            Some(name) if !self.comments.contains_key(name) => _ = self.comments.insert(name, n),
             _ => marks.push(Inline::CommentEnd(n)),
         }
         // Word has none in headers, notes and text boxes: they go to the text around those.

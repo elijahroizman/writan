@@ -87,7 +87,6 @@ impl<'a> Odt<'a> {
             for _ in 0..repeated {
                 self.repeats = self.repeats.saturating_sub(grid.len());
                 let done = self.row(row, header, &grid, &mut down, behind);
-                // Rows after the first that can't be at the top of every page.
                 table.rows.push(done);
                 if out.len() + table.rows.len() > 200_000 {
                     break;
@@ -105,7 +104,6 @@ impl<'a> Odt<'a> {
         if first == table.rows.len() {
             table.rows.iter_mut().for_each(|r| r.header = false);
         }
-        // A cell can't go down past the last row.
         table.grid = grid;
         if breaks {
             if let Some(Block::Paragraph(p)) = table.rows.first_mut().and_then(|r| r.cells.first_mut()).and_then(|c| c.blocks.first_mut()) {
@@ -115,7 +113,7 @@ impl<'a> Odt<'a> {
         // Word has no space around tables: it's the paragraph before's and the one after's.
         let above = edge("fo:margin-top");
         if let Some(Block::Paragraph(p)) = out.last_mut().filter(|_| above > 0) {
-            let style = p.para.style.as_ref().and_then(|id| self.doc.styles.iter().find(|s| s.id == *id));
+            let style = p.para.style.as_ref().and_then(|id| self.word_style(id));
             let before = p.para.after.or_else(|| style?.para.after).unwrap_or(0);
             p.para.after = Some(before.saturating_add(above));
         } else if above > 0 && out.is_empty() {

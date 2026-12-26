@@ -87,6 +87,8 @@ struct Part<'a> {
     /// The way from the part to the slides.
     folder: &'static str,
     guid: u32,
+    /// How many groups the shape being written is in.
+    groups: usize,
     /// The click on a shape inside a link.
     click: String,
 }
@@ -102,6 +104,7 @@ impl<'a> Part<'a> {
             dark,
             folder,
             guid: 0,
+            groups: 0,
             click: String::new(),
         }
     }
@@ -449,7 +452,12 @@ impl<'a> Deck<'a> {
             }
         }
         let mut part = Part::new(&styles, dark, "");
-        part.fields = Fields { number: Some(number), count: self.count, author: String::new(), ..self.fields(slide) };
+        part.fields = Fields {
+            number: Some(number),
+            count: self.count,
+            name: slide.attr("draw:name").unwrap_or("").to_string(),
+            ..self.fields(slide)
+        };
         part.number(slide);
 
         let has = |wanted: &str| slide.all("draw:frame").filter(|f| class(f) == wanted).count();

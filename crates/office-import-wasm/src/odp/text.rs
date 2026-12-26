@@ -339,8 +339,8 @@ pub struct Fields {
     pub header: Option<String>,
     /// The date's text, and whether it's always the same one.
     pub date: Option<(String, bool)>,
-    pub author: String,
-    pub title: String,
+    /// The slide's name.
+    pub name: String,
 }
 
 /// What a text is written with.
@@ -538,6 +538,7 @@ impl<'a> Setting<'_, 'a> {
                     None => field("slidenum", "‹#›".into(), out),
                 },
                 "text:page-count" if self.fields.count > 0 => add(out, look, link, &self.fields.count.to_string()),
+                "loext:page-name" if !self.fields.name.is_empty() => add(out, look, link, &self.fields.name),
                 "presentation:footer" => {
                     if let Some(text) = &self.fields.footer {
                         add(out, look, link, text);
