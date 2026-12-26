@@ -3,9 +3,10 @@
 
 import type { DocKind } from './kinds'
 import { KINDS } from './kinds'
-import { isLinux, isMac, isTauri, isWindows } from './platform'
+import { isDevCopy, isLinux, isMac, isTauri, isWindows } from './platform'
 
-export const canSetDefaults = isTauri && (isMac || isWindows || isLinux)
+/** Writan Dev never becomes the app for a file type: that stays with the installed Writan. */
+export const canSetDefaults = isTauri && !isDevCopy && (isMac || isWindows || isLinux)
 
 const invoke = async <T>(cmd: string, args?: Record<string, unknown>) => (await import('@tauri-apps/api/core')).invoke<T>(cmd, args)
 

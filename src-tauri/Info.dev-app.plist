@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Over Info.plist in Writan Dev (tauri.dev-app.conf.json): Finder's right-click menu keeps
+	     only the installed Writan's items. -->
+	<key>NSServices</key>
+	<array/>
+</dict>
+</plist>

@@ -36,6 +36,23 @@ npx tauri build --bundles deb       # Debian, Ubuntu: .deb
 
 The output goes in `src-tauri/target/release/bundle/`. A copy you build yourself isn't signed and doesn't update itself. On a Mac, open it the first time by right-clicking it and choosing **Open**. Release builds are signed in GitHub Actions, and [releases and signing](releasing.md) lists every key.
 
+## Trying a branch as an app
+
+Writan Dev is a branch built as its own app, to try beside the installed Writan before merging. It has its own name, settings, data folder, MCP server and `writan-dev` command, and a burgundy accent. It never updates and sends no usage data. Push the branch, then:
+
+```sh
+node scripts/dev-app.mjs                              # this branch, for Macs with Apple silicon
+node scripts/dev-app.mjs all --branch fix/some-branch # another branch, for every platform
+```
+
+That builds on GitHub (`.github/workflows/dev-app.yml`), waits about 10 minutes and prints where it saved the installers. Nothing is released. The platforms are `mac-arm64`, `mac-x64`, `windows-x64`, `windows-arm64`, `linux-x64` (.deb and .rpm) and `linux-arm64`. Without the script, start **Dev app** in the Actions tab and download the installers from its run, where they stay for 14 days.
+
+A branch without the workflow is merged with the one the workflow runs from, for that build only. If the two conflict, the build stops and names the files.
+
+**Settings › General › Remove** deletes Writan Dev and everything it keeps, and leaves the installed Writan alone. From a terminal, quit it and run `writan-dev remove`; on a Mac the command is `"/Applications/Writan Dev.app/Contents/MacOS/writan-dev"` unless you installed it. The paths are in `src-tauri/src/dev_copy.rs`.
+
+Anything new that the app keeps outside its own data folder, or registers with the system, needs a separate name for Writan Dev in `src-tauri/src/identity.rs`, and removing in `dev_copy.rs`.
+
 ## Commands
 
 See `package.json` for npm scripts (`dev`, `app:dev`, `typecheck`, `build`, `build:web`). For Rust tests:
@@ -113,7 +130,7 @@ cp /tmp/icons/{32x32.png,128x128.png,128x128@2x.png,icon.ico,icon.png} src-tauri
 
 `public/favicon.svg` is the same mark, full bleed for small browser sizes.
 
-After changing `Logo` in `src/components/ui.tsx`, run `node scripts/app-icons.mjs` to regenerate the runtime icon variants: `src-tauri/icons/variants/*.png` for macOS and `src-tauri/icons/variants/full/*.png` for Windows and Linux.
+After changing `Logo` in `src/components/ui.tsx`, run `node scripts/app-icons.mjs` to regenerate Writan Dev's icons in `src-tauri/icons/dev-app/` and the runtime icon variants: `src-tauri/icons/variants/*.png` for macOS and `src-tauri/icons/variants/full/*.png` for Windows and Linux.
 
 ## Windows installer hooks
 

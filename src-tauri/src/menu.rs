@@ -13,6 +13,8 @@ use std::collections::HashMap;
 use tauri::menu::{AboutMetadataBuilder, Menu, MenuItem, MenuItemBuilder, Submenu, SubmenuBuilder};
 use tauri::{AppHandle, Runtime};
 
+use crate::identity::{APP, DEV_COPY};
+
 /// Menu item id → accelerator ("CmdOrCtrl+Shift+N"); an empty one removes the shortcut.
 type Shortcuts = HashMap<String, String>;
 
@@ -81,7 +83,7 @@ fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result
     use Entry::{Item, Sep};
 
     let about = AboutMetadataBuilder::new()
-        .name(Some("Writan"))
+        .name(Some(APP))
         .version(Some(env!("CARGO_PKG_VERSION")))
         .comments(Some(
             "Word, PowerPoint, PDF, Markdown and text files in one tabbed window.",
@@ -248,33 +250,31 @@ fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result
         &[Item("join-shared", "Join a Shared Document…", None)],
     )?
     .build()?;
+    let quit = format!("Quit {APP}");
+    let quit = quit.as_str();
+    let mut app_items = vec![Item("settings", "Settings…", Some("CmdOrCtrl+,"))];
+    // Writan Dev never updates.
+    if !DEV_COPY {
+        app_items.push(Item("check-updates", "Check for Updates…", None));
+    }
+    app_items.push(Item("install-cli", "Install Command Line Tool…", None));
     let app_menu = append_entries(
-        SubmenuBuilder::new(app, "Writan")
-            .about_with_text("About Writan", Some(about))
+        SubmenuBuilder::new(app, APP)
+            .about_with_text(format!("About {APP}"), Some(about))
             .separator(),
         app,
         keys,
-        &[
-            Item("settings", "Settings…", Some("CmdOrCtrl+,")),
-            Item("check-updates", "Check for Updates…", None),
-            Item("install-cli", "Install Command Line Tool…", None),
-        ],
+        &app_items,
     )?
     .separator()
     .services()
     .separator()
-    .hide_with_text("Hide Writan")
+    .hide_with_text(format!("Hide {APP}"))
     .hide_others()
     .show_all()
     .separator()
     // Custom quit so unsaved tabs get a chance to prompt.
-    .item(&item(
-        app,
-        keys,
-        "quit",
-        "Quit Writan",
-        Some("CmdOrCtrl+Q"),
-    )?)
+    .item(&item(app, keys, "quit", quit, Some("CmdOrCtrl+Q"))?)
     .build()?;
     let menus: Vec<Submenu<R>> = vec![
         app_menu,

@@ -9,6 +9,7 @@ pub mod collab;
 /// The `writan` command's subcommands, which `main.rs` runs before the app.
 pub mod command;
 mod defaults;
+mod dev_copy;
 mod files;
 mod frontend;
 mod github_star;
@@ -16,6 +17,7 @@ mod headless;
 mod heic;
 mod history;
 mod icon;
+mod identity;
 // Helpers below are called from the macOS launch path. Other targets still
 // compile them so the tests run, and nothing else references them.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -434,6 +436,7 @@ pub fn run() {
             cli::cli_install,
             cli::cli_uninstall,
             quit_app,
+            dev_copy::remove_dev_copy,
             update::release_notes,
             update::check_update,
             update::relaunch_in_place,

@@ -5,7 +5,7 @@ import { Bot, Check, Copy } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { AGENT_IDS, AGENTS, type AgentId } from '../collab/agents/identity'
 import { useAgentsStatus } from '../collab/agents/status'
-import { type CliStatus, cliStatus, confirmDialog, isTauri, setCliInstalled, showError } from '../lib/platform'
+import { type CliStatus, cliStatus, COMMAND, confirmDialog, isTauri, setCliInstalled, showError } from '../lib/platform'
 import { useAi } from '../state/ai'
 import { Button, SettingsSection, Spinner, Switch } from './ui'
 
@@ -135,7 +135,7 @@ function CommandRow() {
       <span className="item-text">
         <span className="settings-label">Command line</span>
         <span className="settings-hint">
-          <code>writan status</code> shows this address. <code>writan mcp</code> runs the server in your terminal.
+          <code>{COMMAND} status</code> shows this address. <code>{COMMAND} mcp</code> runs the server in your terminal.
         </span>
       </span>
       {!usable && status.supported && !status.taken && (

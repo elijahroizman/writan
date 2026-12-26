@@ -8,13 +8,13 @@
 # `writan --help` lists the rest.
 
 app='@APP@'
-if [ ! -x "$app/Contents/MacOS/writan" ]; then
+if [ ! -x "$app/Contents/MacOS/@COMMAND@" ]; then
   # The app moved since this was installed: ask Launch Services where it is now.
   app=$(/usr/bin/osascript -e 'POSIX path of (path to application id "@BUNDLE_ID@")' 2>/dev/null)
   app=${app%/}
-  if [ -z "$app" ] || [ ! -x "$app/Contents/MacOS/writan" ]; then
-    echo "writan: can't find Writan. Open it once, then try again." >&2
+  if [ -z "$app" ] || [ ! -x "$app/Contents/MacOS/@COMMAND@" ]; then
+    echo "@COMMAND@: can't find @NAME@. Open it once, then try again." >&2
     exit 1
   fi
 fi
-WRITAN_CLI=1 exec "$app/Contents/MacOS/writan" "$@"
+WRITAN_CLI=1 exec "$app/Contents/MacOS/@COMMAND@" "$@"

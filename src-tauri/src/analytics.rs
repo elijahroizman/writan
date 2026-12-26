@@ -97,7 +97,8 @@ pub async fn analytics_send(
     key: String,
     events: Vec<serde_json::Value>,
 ) -> Result<(), String> {
-    if key.trim().is_empty() || events.is_empty() {
+    // Writan Dev never sends any, whatever the page asks for.
+    if crate::identity::DEV_COPY || key.trim().is_empty() || events.is_empty() {
         return Ok(());
     }
     let url = batch_url(&host)?;

@@ -13,7 +13,7 @@ import { askForNetwork, NETWORK_ASK, NETWORK_DENIED, openNetworkSettings, whileN
 import { OtherVersion } from '../collab/version'
 import { webLink } from '../collab/webLink'
 import { hasOpenModal } from '../lib/editorFocus'
-import { confirmDialog, isMac, isTauri, isWeb, openExternal } from '../lib/platform'
+import { confirmDialog, isDevCopy, isMac, isTauri, isWeb, openExternal } from '../lib/platform'
 import { askName, useName } from '../state/name'
 import { useSharePanel } from '../state/modals'
 import { openUpdatePanel } from '../state/update'
@@ -438,9 +438,9 @@ export function JoinDialog() {
           />
           <NetworkNote state={network} />
           {error && <p className="share-error">{error}</p>}
-          {other && (other.update || other.web) && (
+          {other && ((other.update && !isDevCopy) || other.web) && (
             <div className="share-other">
-              {other.update && (
+              {other.update && !isDevCopy && (
                 <Button
                   onClick={() => {
                     close()

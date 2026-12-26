@@ -38,6 +38,7 @@ use tokio::net::{TcpListener as AsyncTcpListener, TcpStream as AsyncTcpStream};
 use super::mcp::{self, Mcp, Opener, SharedMcp};
 use super::server::{bridge, into_blocking_std, peek_path, read_head};
 use super::socket::runtime;
+use crate::identity::{self, IDENTIFIER};
 
 /// The subcommand that runs Writan's executable as the server: `writan mcp`.
 pub const COMMAND: &str = "mcp";
@@ -46,10 +47,7 @@ pub const COMMAND: &str = "mcp";
 pub const LEGACY_FLAG: &str = "--mcp-server";
 
 /// The server's port when it's free.
-pub const PORT: u16 = 47815;
-
-/// The app's identifier in `tauri.conf.json`, which names its data folder and login item.
-const IDENTIFIER: &str = "com.eliroizman.workspace";
+pub const PORT: u16 = identity::MCP_PORT;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -410,6 +408,26 @@ pub fn disable() {
     login_item(None);
 }
 
+/// Stops the server and takes out its login item and its place on the tailnet, for removing Writan
+/// Dev (dev_copy.rs). Waits for it to be gone, so it can't write in the data folder again. Returns
+/// what has to be done by hand.
+pub fn remove() -> Option<String> {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    login_item(None);
+    let config = Config::load()?;
+    let port = config.port;
+    let left = super::tailnet::status(port).on && super::tailnet::set(port, false, |_| {}).is_err();
+    if control(&config, "stop") {
+        let by = Instant::now() + Duration::from_secs(3);
+        while !port_free(port) && Instant::now() < by {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    left.then(|| {
+        format!("Run this to stop sharing on Tailscale: tailscale serve --https={port} --set-path=/mcp off")
+    })
+}
+
 /// Folders are shared with a paired computer (`sharing`), or not any more: starts the server, or
 /// stops it when agents aren't let in either.
 pub fn set_sharing(sharing: bool) -> Result<(), String> {
@@ -498,21 +516,21 @@ fn login_item(exe: Option<&Path>) {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         const RUN: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-        const VALUE: &str = "Writan MCP server";
+        let value = format!("{} MCP server", identity::APP);
         let mut cmd = Command::new("reg");
         match exe {
             Some(exe) => cmd.args([
                 "add",
                 RUN,
                 "/v",
-                VALUE,
+                &value,
                 "/t",
                 "REG_SZ",
                 "/d",
                 &format!("\"{}\" {COMMAND} --login", exe.display()),
                 "/f",
             ]),
-            None => cmd.args(["delete", RUN, "/v", VALUE, "/f"]),
+            None => cmd.args(["delete", RUN, "/v", &value, "/f"]),
         };
         let _ = cmd.creation_flags(CREATE_NO_WINDOW).output();
     }
@@ -584,7 +602,8 @@ fn autostart_entry(exe: &Path) -> String {
     }
     let quoted = quoted.replace('\\', "\\\\").replace('%', "%%");
     format!(
-        "[Desktop Entry]\nType=Application\nName=Writan MCP server\nComment=Lets AI agents reach Writan\nExec=\"{quoted}\" {COMMAND} --login\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n"
+        "[Desktop Entry]\nType=Application\nName={0} MCP server\nComment=Lets AI agents reach {0}\nExec=\"{quoted}\" {COMMAND} --login\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n",
+        identity::APP
     )
 }
 

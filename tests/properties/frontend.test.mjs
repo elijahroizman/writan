@@ -699,7 +699,7 @@ property('a control character anywhere refuses the link', tuple(elements(['https
 //
 // The fixtures in themes/ are real VS Code themes, trimmed to the colors Writan reads.
 
-const { themeVars, PRESET_THEMES: PRESETS, DEFAULT_THEME_ID: DEFAULT_THEME, ROLE_KEYS: ROLE_NAMES } = await load('lib/themeRuntime.ts')
+const { themeVars, DEV_THEME, PRESET_THEMES: PRESETS, DEFAULT_THEME_ID: DEFAULT_THEME, ROLE_KEYS: ROLE_NAMES } = await load('lib/themeRuntime.ts')
 const { parseThemeFile } = await load('lib/themes.ts')
 const { readFileSync: readText, readdirSync: listDir } = await import('node:fs')
 
@@ -769,6 +769,14 @@ const fixtures = listDir(new URL('themes/', import.meta.url)).filter((f) => f.en
 
 const hexColor = map(int(0, 0xffffff), (n) => `#${n.toString(16).padStart(6, '0')}`)
 const anyColor = oneOf(hexColor, map(tuple(int(0, 255), int(0, 255), int(0, 255), float(0, 1, false)), ([r, g, b, a]) => `rgba(${r}, ${g}, ${b}, ${a.toFixed(2)})`))
+test('Writan Dev’s theme changes only Writan’s accent, and stays readable', () => {
+  for (const mode of ['dark', 'light']) {
+    const vars = themeVars(DEV_THEME, mode)
+    assertReadable({ ...APP_VARS[mode], ...vars }, `Writan Dev ${mode}`)
+    for (const surface of ['--chrome', '--panel', '--block', '--canvas', '--raised', '--field']) assert.ok(!(surface in vars), `${mode} sets ${surface}`)
+  }
+})
+
 const maybe = (g) => oneOf(constant(undefined), g)
 const roleColors = map(array(tuple(elements(ROLE_NAMES), anyColor), 12), (pairs) => Object.fromEntries(pairs))
 property(

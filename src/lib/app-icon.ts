@@ -1,12 +1,15 @@
 import { LOGO_PATHS, LOGO_SHADES } from './logo'
 import type { AppIcon } from '../state/settings'
 import { useSettings } from '../state/settings'
-import { isMac, isTauri } from './platform'
+import { isDevCopy, isMac, isTauri } from './platform'
+import { DEV_THEME, themeVars } from './themeRuntime'
 
-/** The theme's logo colors, or null when it shows the brand's own (the bundled icons have them). */
-function themeShades() {
+/** The theme's logo colors, or null when the bundled icons have them. */
+function themeShades(variant: AppIcon) {
   const style = getComputedStyle(document.documentElement)
   const shades = Object.fromEntries(Object.entries(LOGO_SHADES).map(([key, [name]]) => [key, style.getPropertyValue(name).trim()])) as Record<keyof typeof LOGO_SHADES, string>
+  // Writan Dev's bundled icon, a dark one, has its own theme's.
+  if (isDevCopy && variant === 'dark' && (['light', 'dark'] as const).some((mode) => themeVars(DEV_THEME, mode)['--logo-front'] === shades.front)) return null
   return shades.front ? shades : null
 }
 
@@ -61,7 +64,7 @@ export function startAppIcon() {
   let shown = ''
   const apply = () => {
     const variant = useSettings.getState().appIcon
-    const shades = themeShades()
+    const shades = themeShades(variant)
     const key = `${variant} ${shades ? Object.values(shades).join(' ') : ''}`
     if (key === shown) return
     shown = key

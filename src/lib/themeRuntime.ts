@@ -3,6 +3,8 @@
 // and the guide for agents are in lib/themes.ts, which loads only when there's a file to read or
 // a theme to edit. See lib/themes.ts for what a theme is.
 
+import { isDevCopy } from './platform'
+
 export interface ThemeDef {
   id: string
   name: string
@@ -28,7 +30,12 @@ export interface ThemeDef {
 
 export type Appearance = 'light' | 'dark'
 
-export const DEFAULT_THEME_ID = 'workspace'
+/** Writan's own: app.css's colors. */
+const WRITAN: ThemeDef = { id: 'workspace', name: 'Writan', accent: '#4f8cff', light: '#e6e6e6', dark: '#1c1c1c' }
+/** Writan Dev's: Writan's own in burgundy, so the two are easy to tell apart. */
+export const DEV_THEME: ThemeDef = { ...WRITAN, id: 'writan-dev', name: 'Writan Dev', accent: '#9e2a4b' }
+
+export const DEFAULT_THEME_ID = isDevCopy ? DEV_THEME.id : WRITAN.id
 /** The Omarchy theme's (lib/omarchy.ts). Not a published theme's id, so it can't clash with one. */
 export const OMARCHY_THEME_ID = 'omarchy:live'
 
@@ -39,7 +46,8 @@ export const OMARCHY_THEME_ID = 'omarchy:live'
  * Add theme.
  */
 export const PRESET_THEMES: ThemeDef[] = [
-  { id: DEFAULT_THEME_ID, name: 'Writan', accent: '#4f8cff', light: '#e6e6e6', dark: '#1c1c1c' },
+  ...(isDevCopy ? [DEV_THEME] : []),
+  WRITAN,
   { id: 'clay', name: 'Clay', accent: '#d9572e', light: '#f0e1db', dark: '#281a15' },
   { id: 'saffron', name: 'Saffron', accent: '#b97a12', light: '#f0e9db', dark: '#282215' },
   { id: 'fern', name: 'Fern', accent: '#18935f', light: '#ddeee6', dark: '#16271f' },
@@ -411,7 +419,7 @@ function settle(theme: ThemeDef, mode: Appearance, own: RoleColors, accentColor:
   }
 
   const logo = logoShades(hexOf(accent))
-  if (out['--accent'] !== PRESET_THEMES[0].accent) Object.assign(out, { '--logo-left': logo.left, '--logo-front': logo.front, '--logo-back': logo.back, '--logo-right': logo.right, '--logo-pale-right': logo.paleRight, '--logo-pale-front': logo.paleFront, '--logo-pale-back': logo.paleBack })
+  if (out['--accent'] !== WRITAN.accent) Object.assign(out, { '--logo-left': logo.left, '--logo-front': logo.front, '--logo-back': logo.back, '--logo-right': logo.right, '--logo-pale-right': logo.paleRight, '--logo-pale-front': logo.paleFront, '--logo-pale-back': logo.paleBack })
   return out
 }
 
@@ -419,8 +427,12 @@ function settle(theme: ThemeDef, mode: Appearance, own: RoleColors, accentColor:
 export function themeVars(theme: ThemeDef, mode: Appearance): Record<string, string> {
   const own = theme.variants?.[mode] ?? {}
   // Writan's own keeps app.css's colors, which meet the same rules (tests/properties checks them).
-  if (theme.id === DEFAULT_THEME_ID && !Object.keys(own).length) return {}
-  return settle(theme, mode, own, theme.accent)
+  if (theme.id === WRITAN.id && !Object.keys(own).length) return {}
+  const vars = settle(theme, mode, own, theme.accent)
+  if (theme.id !== DEV_THEME.id) return vars
+  // Writan Dev's sets only what its accent changes, and shares the rest of app.css.
+  const writan = settle(WRITAN, mode, {}, WRITAN.accent)
+  return Object.fromEntries(Object.entries(vars).filter(([name, value]) => writan[name] !== value))
 }
 
 /** The theme's look in one appearance, for the orbs in Settings. */

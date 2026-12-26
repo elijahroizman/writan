@@ -2,13 +2,14 @@ import './settings.css'
 import { Bot, ChevronRight, Monitor, Copy, Download, FolderOpen, GripVertical, History, Info, Keyboard, MoreHorizontal, Palette, PanelRight, Pencil, Plus, RotateCcw, Save, ScanText, Search, Settings2, Share, SlidersHorizontal, Trash2, X } from 'lucide-react'
 import type { PointerEvent as ReactPointerEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { runCommand } from '../App'
 import { canSetDefaults, defaultStatus, makeDefault, openDefaultAppsSettings } from '../lib/defaults'
 import { KINDS } from '../lib/kinds'
 import { formatBytes as formatOcrBytes, OCR_PACK_CATALOG } from '../lib/ocr/catalog'
 import { useOcrPacks } from '../lib/ocr/packs'
 import { SYSTEM_OCR, systemLanguages, systemReads } from '../lib/ocr/system'
 import type { CliStatus } from '../lib/platform'
-import { clearAllHistory, cliStatus, confirmDialog, historyUsage, isLinux, isMac, isTauri, isWindows, openExternal, pickFolder, revealInFinder, revealLabel, saveBytesAs, setCliInstalled, showError, tildify } from '../lib/platform'
+import { clearAllHistory, COMMAND, cliStatus, confirmDialog, historyUsage, isDevCopy, isLinux, isMac, isTauri, isWindows, openExternal, pickFolder, revealInFinder, revealLabel, saveBytesAs, setCliInstalled, showError, tildify } from '../lib/platform'
 import type { FrontendStatus } from '../lib/frontend'
 import { frontendStatus, loadFrontend, loadOwnFrontend, reloadWindow } from '../lib/frontend'
 import type { ThemeDef } from '../lib/themes'
@@ -154,7 +155,7 @@ export default function SettingsPanel() {
   }, [setOpen])
 
   const q = query.trim().toLowerCase()
-  const shown = PAGES.filter((p) => !q || p.label.toLowerCase().includes(q) || p.keywords.includes(q))
+  const shown = PAGES.filter((p) => !(isDevCopy && p.id === 'updates') && (!q || p.label.toLowerCase().includes(q) || p.keywords.includes(q)))
   const current = page === 'licenses' ? PAGES.find((p) => p.id === 'about')! : PAGES.find((p) => p.id === page)!
   let lastGroup: string | undefined
 
@@ -294,8 +295,18 @@ function GeneralPage() {
         <SettingsRow label="Welcome tour" hint="Show the first-run screen again.">
           <Button onClick={() => (setOpen(false), useSetup.getState().show())}>Show the tour again</Button>
         </SettingsRow>
-        <UsageDataRow />
+        {!isDevCopy && <UsageDataRow />}
       </SettingsSection>
+
+      {isDevCopy && (
+        <SettingsSection title="Writan Dev">
+          <SettingsRow label="Remove Writan Dev" hint="Quits, then deletes this app and everything it keeps: settings, saved versions and what it set up for agents. Your documents and your installed Writan stay.">
+            <Button variant="danger" onClick={() => void runCommand('remove-dev-copy')}>
+              Remove
+            </Button>
+          </SettingsRow>
+        </SettingsSection>
+      )}
     </>
   )
 }
@@ -562,15 +573,15 @@ function CommandLineRow() {
           `Something else is already at ${status.path}.`
         ) : status.outdated ? (
           <>
-            This older <code>writan</code> only opens files. Update it for <code>writan status</code> and <code>writan mcp</code>.
+            This older <code>{COMMAND}</code> only opens files. Update it for <code>{COMMAND} status</code> and <code>{COMMAND} mcp</code>.
           </>
         ) : status.installed ? (
           <>
-            <code>writan .</code> opens the folder you’re in, <code>writan status</code> shows what’s running. Installed at {status.path}.
+            <code>{COMMAND} .</code> opens the folder you’re in, <code>{COMMAND} status</code> shows what’s running. Installed at {status.path}.
           </>
         ) : (
           <>
-            Open files and folders from a terminal with <code>writan</code>.{status.supported && ' Asks for your password.'}
+            Open files and folders from a terminal with <code>{COMMAND}</code>.{status.supported && ' Asks for your password.'}
           </>
         )
       }
