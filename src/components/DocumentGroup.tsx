@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 're
 import { createPortal } from 'react-dom'
 import { hasOpenModal } from '../lib/editorFocus'
 import { kindFromPath } from '../lib/kinds'
-import { clearGroup, documentKey, groupOf, reconcileGroups, sameScope, setGroup, useDocumentGroups } from '../state/documentGroups'
+import { clearGroup, documentKey, groupOf, leftOut, reconcileGroups, sameScope, setGroup, useDocumentGroups } from '../state/documentGroups'
 import { useHaiku } from '../links/haiku'
 import { useSettings } from '../state/settings'
 import type { DocTab } from '../state/workspace'
@@ -17,10 +17,12 @@ const fileName = (key: string) => key.split(/[\\/]/).pop() ?? key
 function GroupPanel({ tab, tabs, anchor, onClose }: { tab: DocTab; tabs: DocTab[]; anchor: RefObject<HTMLButtonElement | null>; onClose: () => void }) {
   const prefs = useDocumentGroups()
   const { reading, error } = useHaiku()
+  const labs = useSettings(s => s.labs)
   const own = documentKey(tab)
   const group = groupOf(prefs, own)
   const keys = [...new Set([own, ...tabs.map(documentKey), ...(group ?? [])])]
   const members = keys.filter(k => k === own || sameScope(prefs, own, k))
+  const without = tabs.filter(t => leftOut(t, labs)).map(documentKey)
   const panel = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState({ x: 0, y: 0 })
   const close = useRef(onClose)
@@ -60,11 +62,13 @@ function GroupPanel({ tab, tabs, anchor, onClose }: { tab: DocTab; tabs: DocTab[
       {keys.map(key => {
         const file = tabs.find(t => documentKey(t) === key)
         const name = file && !file.path ? file.title : fileName(key)
-        return <Checkbox key={key} checked={members.includes(key)} disabled={key === own}
+        const out = without.includes(key)
+        return <Checkbox key={key} checked={members.includes(key) && !out && (key === own || !without.includes(own))} disabled={key === own || out || without.includes(own)}
           onChange={on => setGroup(on ? [...members, key] : members.filter(k => k !== key))}
           label={<><KindIcon kind={file?.kind ?? kindFromPath(key) ?? ''} /><span title={file?.path ?? key}>{name}</span>
-            {!file && <span className="faint">Closed</span>}</>} />
+            {(out || !file) && <span className="faint">{out ? 'Has a password' : 'Closed'}</span>}</>} />
       })}
+      {without.length > 0 && <Hint as="p" className="group-note">Files with a password are left out. You can change that in Settings › Labs.</Hint>}
       {(reading > 0 || error) && <Hint as="p" className="group-note">{reading > 0 ? 'Haiku is reading these files…' : error}</Hint>}
       {group && <>
         <div className="menu-sep" />

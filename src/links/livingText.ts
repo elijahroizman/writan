@@ -6,7 +6,7 @@ import type { SheetsEngine } from '../engine/sheets/engine'
 import { pathStat } from '../lib/platform'
 import { useCollab } from '../collab/state'
 import { isRemotePath } from '../lib/remote'
-import { documentKey, sameScope, useDocumentGroups } from '../state/documentGroups'
+import { documentKey, leftOut, sameScope, useDocumentGroups } from '../state/documentGroups'
 import { useSettings } from '../state/settings'
 import { columnName } from '../lib/columnName'
 import { askHaiku, type Answer, type Question } from './haiku'
@@ -116,9 +116,10 @@ const WAKE_BYTES = 16 * 1024 * 1024
 export function useLivingWorkbook(tab: DocTab, engine: SheetsEngine, active: boolean) {
   const prefs = useDocumentGroups()
   const key = documentKey(tab)
-  const on = useSettings(s => s.labs.livingDocuments)
-  const related = useWorkspace(s => !on ? '' : s.tabs.filter(t => (t.kind === 'docx' || t.kind === 'pptx') && !isRemotePath(t.path)
-    && !t.waiting && sameScope(prefs, key, documentKey(t))).map(t => t.id).join('\n'))
+  const labs = useSettings(s => s.labs)
+  const on = labs.livingDocuments
+  const related = useWorkspace(s => !on || leftOut(tab, labs) ? '' : s.tabs.filter(t => (t.kind === 'docx' || t.kind === 'pptx') && !isRemotePath(t.path)
+    && !t.waiting && !leftOut(t, labs) && sameScope(prefs, key, documentKey(t))).map(t => t.id).join('\n'))
   useEffect(() => {
     if (on && !opened.has(engine)) {
       const numbers = numbersIn([{ tabId: tab.id, name: tab.title, path: tab.path, engine }])
@@ -152,13 +153,15 @@ const RETRY = 60_000
 
 export function useLivingText(tab: DocTab, editor: TextEditor | null, books: OpenWorkbook[], onChange?: () => void) {
   const prefs = useDocumentGroups()
-  const on = useSettings(s => s.labs.livingDocuments)
+  const labs = useSettings(s => s.labs)
+  const on = labs.livingDocuments
   const key = documentKey(tab)
   const current = useRef<TextLink[] | null>(null)
   const [links, setLinks] = useState<TextLink[]>([])
   const [loaded, setLoaded] = useState(0)
   const shared = useCollab(s => !!s[tab.id])
   const bookSharing = useCollab(s => books.map(b => s[b.tabId] ? '1' : '0').join(''))
+  const without = useWorkspace(s => [tab.id, ...books.map(b => b.tabId)].filter(id => leftOut(s.tabs.find(t => t.id === id), labs)).join('\n'))
   /**
    * What Haiku has been asked: the paragraphs, for the cells there were. A paragraph is asked about
    * again only when it, its place or the headings change, so one put back by Undo stays as it is. Until the
@@ -177,7 +180,11 @@ export function useLivingText(tab: DocTab, editor: TextEditor | null, books: Ope
   const inScope = (workbooks: OpenWorkbook[]) => {
     if (!on || !editor || editor.disposed || !current.current || shared || isRemotePath(tab.path)) return []
     const scope = useDocumentGroups.getState()
-    return workbooks.filter(book => !book.engine.disposed && !isRemotePath(book.path) && !useCollab.getState()[book.tabId]
+    const { tabs } = useWorkspace.getState()
+    const { labs } = useSettings.getState()
+    const hasPassword = (id: string) => leftOut(tabs.find(t => t.id === id), labs)
+    if (hasPassword(tab.id)) return []
+    return workbooks.filter(book => !book.engine.disposed && !hasPassword(book.tabId) && !isRemotePath(book.path) && !useCollab.getState()[book.tabId]
       && sameScope(scope, key, documentKey({ id: book.tabId, path: book.path })))
   }
 
@@ -363,7 +370,7 @@ export function useLivingText(tab: DocTab, editor: TextEditor | null, books: Ope
       clearTimeout(timer.current?.id)
       timer.current = undefined
     }
-  }, [editor, books, loaded, prefs, key, shared, bookSharing, on])
+  }, [editor, books, loaded, prefs, key, shared, bookSharing, without, on])
   return {
     links, load, reset,
     refresh: (workbooks: OpenWorkbook[]) => {

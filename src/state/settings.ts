@@ -31,6 +31,8 @@ export interface SidebarConfig {
 export interface LabsSettings {
   /** Statements in Word and PowerPoint follow the workbooks they're grouped with (links/livingText.ts). */
   livingDocuments: boolean
+  /** Whether that includes files with a password. */
+  livingProtected: boolean
 }
 
 export type SidebarsSettings = Record<SidebarKind, SidebarConfig>
@@ -176,7 +178,7 @@ export const DEFAULT_SETTINGS: Settings = {
   history: true,
   recentDays: 30,
   sidebars: defaultSidebars(),
-  labs: { livingDocuments: false },
+  labs: { livingDocuments: false, livingProtected: false },
 }
 
 const KEY = 'workspace.settings'
@@ -207,7 +209,8 @@ function load(): Settings {
     const oldDefault = version < 3 && parsed.recentDays === 3
     const recentDays = typeof parsed.recentDays === 'number' && RECENT_DAYS.includes(parsed.recentDays) && !oldDefault ? parsed.recentDays : DEFAULT_SETTINGS.recentDays
     const sidebars = validateSidebars(parsed.sidebars)
-    const labs = { livingDocuments: isRecord(parsed.labs) && parsed.labs.livingDocuments === true }
+    const oldLabs = isRecord(parsed.labs) ? parsed.labs : {}
+    const labs = { livingDocuments: oldLabs.livingDocuments === true, livingProtected: oldLabs.livingProtected === true }
     if (!isRecord(parsed.autosave)) return { ...DEFAULT_SETTINGS, appIcon, previewDelay, history, recentDays, sidebars, labs }
     const old = parsed.autosave
     const defaults = DEFAULT_SETTINGS.autosave

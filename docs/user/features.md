@@ -131,7 +131,9 @@ There's nothing to set up. To change which files update together, click **Group*
 
 Reading a document takes Haiku several seconds. After that, rewriting is instant and works offline, and numbers that changed while it read are caught up on. It reads a paragraph again when you change it, so you can reword a sentence as you like, and Undo takes back a rewrite.
 
-While it's on, the text of the documents and the labelled numbers in the workbooks in a group go to Anthropic through your own Claude Code, and count towards your usage. Saving a document with connected sentences stores their wording and sources (including workbook paths) in it.
+Files with a password are left out: Haiku doesn't read them, and nothing in them or about their numbers is rewritten. To let them in, turn on **Include files with a password**, which appears under Living Documents while it's on.
+
+While Living Documents is on, the text of the documents and the labelled numbers in the workbooks in a group go to Anthropic through your own Claude Code, and count towards your usage. Saving a document with connected sentences stores their wording and sources (including workbook paths) in it.
 
 ## Converting and exporting
 

@@ -799,6 +799,11 @@ function LabsPage() {
       <SettingsRow label="Living Documents" hint="When a number changes in Excel, sentences about it in Word and PowerPoint are rewritten to match. Claude Haiku works out which ones by reading the text and numbers in files open from the same folder, through your Claude Code. Group in the title bar changes which files.">
         <Switch label="Living Documents" checked={labs.livingDocuments} onChange={(livingDocuments) => setLabs({ livingDocuments })} />
       </SettingsRow>
+      {labs.livingDocuments && (
+        <SettingsRow label="Include files with a password" hint="Off, Living Documents ignores them. On, their text and numbers go to Anthropic too.">
+          <Switch label="Include files with a password" checked={labs.livingProtected} onChange={(livingProtected) => setLabs({ livingProtected })} />
+        </SettingsRow>
+      )}
       {labs.livingDocuments && error && <SettingsRow label="Not working" hint={error} />}
     </SettingsSection>
   )
