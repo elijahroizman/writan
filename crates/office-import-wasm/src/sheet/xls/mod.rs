@@ -81,6 +81,9 @@ pub fn convert(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
     if book.sheets.is_empty() {
         return Err("Writan can't find any sheets in this workbook. It may have only macros.".into());
     }
+    if let Some(i) = &mut book.iterate {
+        *i = book.steps;
+    }
     super::write::write(book, parts)
 }
 

@@ -164,6 +164,8 @@ pub fn arguments(name: &str, count: usize) -> bool {
         (None, "ROW" | "COLUMN" | "RAND" | "SHEET" | "SHEETS" | "_xlfn.SHEET" | "_xlfn.SHEETS") => count <= 1,
         (None, "VLOOKUP" | "HLOOKUP") => (3..=4).contains(&count),
         (None, "MATCH" | "LOOKUP" | "SUMIF" | "FIND" | "SEARCH") => (2..=3).contains(&count),
+        (None, "LOGNORMDIST") => count == 3,
+        (None, "_xlfn.ISOWEEKNUM") => count == 1,
         (None, "INDEX") => (1..=4).contains(&count),
         (None, "OFFSET") => (3..=5).contains(&count),
         _ => (1..=255).contains(&count),

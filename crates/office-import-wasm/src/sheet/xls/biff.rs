@@ -92,7 +92,6 @@ pub mod id {
     pub const CONDITION_12: u16 = 0x87A;
     pub const CONDITION_EXT: u16 = 0x87B;
     pub const XF_EXT: u16 = 0x87D;
-    pub const FILTER_12: u16 = 0x87E;
     pub const NAME_NOTE: u16 = 0x894;
     pub const THEME: u16 = 0x896;
     pub const HEADER_FOOTER: u16 = 0x89C;

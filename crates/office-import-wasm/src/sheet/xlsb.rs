@@ -66,7 +66,6 @@ mod id {
     pub const CALCULATION: u32 = 157;
     pub const BOOK_VIEW: u32 = 158;
     pub const FILTER: u32 = 161;
-    pub const FILTER_END: u32 = 162;
     pub const FILTER_COLUMN: u32 = 163;
     pub const FILTER_COLUMN_END: u32 = 164;
     pub const FILTER_VALUES: u32 = 165;
@@ -1110,7 +1109,6 @@ impl Reader {
             out.rule.inner = format!("<formula>{}</formula>", write::formula(&first));
             out.rule.attrs = "type=\"expression\"".into();
             if kind == 1 {
-                let _ = write!(out.rule.attrs, "");
                 out.rule.attrs = format!("type=\"cellIs\" operator=\"{}\"", COMPARISONS.get((n as usize).checked_sub(1)?)?);
                 if n <= 2 {
                     let _ = write!(out.rule.inner, "<formula>{}</formula>", write::formula(&next()?));
@@ -1167,7 +1165,7 @@ impl Reader {
     fn table(&self, part: &[u8], n: u32) -> Option<String> {
         const TOTALS: [&str; 10] = ["none", "average", "count", "countNums", "max", "min", "sum", "stdDev", "var", "custom"];
         let (mut out, mut filter, mut style) = (String::new(), None, String::new());
-        let mut columns: Vec<(String, String, String, String)> = Vec::new();
+        let mut columns: Vec<(String, String, String)> = Vec::new();
         let mut names = HashSet::new();
         let mut width = 0;
         for r in records(part) {
@@ -1210,7 +1208,7 @@ impl Reader {
                     } else if !label.is_empty() {
                         let _ = write!(attrs, " totalsRowLabel=\"{}\"", header_name(&label));
                     }
-                    columns.push((name, attrs, String::new(), String::new()));
+                    columns.push((name, attrs, String::new()));
                 }
                 id::TABLE_FORMULA => {
                     data.take(1)?;
@@ -1242,7 +1240,7 @@ impl Reader {
             let _ = write!(out, "<autoFilter ref=\"{f}\"/>");
         }
         let _ = write!(out, "<tableColumns count=\"{width}\">");
-        for (n, (name, attrs, formula, _)) in columns.iter().enumerate() {
+        for (n, (name, attrs, formula)) in columns.iter().enumerate() {
             let _ = write!(out, "<tableColumn id=\"{}\" name=\"{}\"{attrs}", n + 1, header_name(name));
             let _ = if formula.is_empty() { write!(out, "/>") } else { write!(out, ">{formula}</tableColumn>") };
         }

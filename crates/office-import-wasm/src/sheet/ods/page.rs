@@ -116,8 +116,9 @@ pub fn read(s: &mut Sheet, table: &Element, file: &File, styles: &Styles, n: usi
     if let Some(all) = number("style:scale-to-pages").filter(|n| *n > 0) {
         p.fit = Some((1, all));
     }
-    if number("style:scale-to-X").is_some() || number("style:scale-to-Y").is_some() {
-        p.fit = Some((number("style:scale-to-X").unwrap_or(0), number("style:scale-to-Y").unwrap_or(0)));
+    let side = |name: &str| number(&format!("style:{name}")).or_else(|| number(&format!("loext:{name}")));
+    if let (x @ Some(_), y) | (x, y @ Some(_)) = (side("scale-to-X"), side("scale-to-Y")) {
+        p.fit = Some((x.unwrap_or(0), y.unwrap_or(0)));
     }
 }
 
