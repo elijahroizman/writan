@@ -572,6 +572,11 @@ impl CalcEngine {
                 false => Some(Vec::new()),
             };
             let blocked = others.is_none();
+            // What its cell shows, which isn't among the results if it's what it already did.
+            let put = |results: &mut Vec<(CellKey, Value)>, value: Value| {
+                results.retain(|r| r.0 != key);
+                results.push((key, value));
+            };
             for other in others.into_iter().flatten() {
                 let Some(rect) = self.is_dynamic(&other) else { continue };
                 for cell in cells(other.0, rect).filter(|c| *c != other) {
@@ -589,14 +594,11 @@ impl CalcEngine {
                 if self.spills.blocked.insert(key, wanted).is_none() {
                     changed.push(key);
                 }
-                if let Some(result) = ev.results.iter_mut().find(|r| r.0 == key) {
-                    result.1 = Value::Error("#SPILL!".into());
-                }
+                put(&mut ev.results, Value::Error("#SPILL!".into()));
             } else if self.spills.blocked.remove(&key).is_some() {
                 changed.push(key);
-                let first = grid.as_ref().and_then(|g| g.first()?.first()).map(V::to_value);
-                if let (Some(first), Some(result)) = (first, ev.results.iter_mut().find(|r| r.0 == key)) {
-                    result.1 = first;
+                if let Some(first) = grid.as_ref().and_then(|g| g.first()?.first()) {
+                    put(&mut ev.results, first.to_value());
                 }
             }
             if new != old {

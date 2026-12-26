@@ -386,7 +386,9 @@ impl SheetsView {
                     continue;
                 }
             }
-            if old != new || old.as_ref().map(|c| c.origin.id()) != new.as_ref().map(|c| c.origin.id()) {
+            // A value where an array's was is a change even if it's the same one.
+            let taken = own && new.as_ref().is_some_and(|c| !c.spilled.yes());
+            if taken || old != new || old.as_ref().map(|c| c.origin.id()) != new.as_ref().map(|c| c.origin.id()) {
                 // Once it's formatted it's a cell of its own, whatever fills it.
                 if let Some(c) = new.as_mut().filter(|c| c.spilled.yes()) {
                     c.spilled = Spilled::Over;
@@ -842,6 +844,9 @@ impl SheetsView {
     /// thousands separators), a date, TRUE or FALSE, or text. Empty clears the value.
     pub fn set_input(&mut self, sheet: usize, at: CellRef, input: &str) {
         let input = input.to_string();
+        if self.fills(sheet, at, &input) {
+            return;
+        }
         self.change_cells(sheet, &[at], |v, at| v.put_input(sheet, at, &input));
     }
 
@@ -849,6 +854,9 @@ impl SheetsView {
     /// however much of the rest changed.
     pub fn edit_input(&mut self, sheet: usize, at: CellRef, input: &str) {
         let input = input.to_string();
+        if self.fills(sheet, at, &input) {
+            return;
+        }
         self.change_cells(sheet, &[at], |v, at| v.put_typed(sheet, at, &input, true));
     }
 
@@ -885,17 +893,18 @@ impl SheetsView {
         super::rich::with_text(runs, input, in_place)
     }
 
+    /// Whether an array fills a cell with just what's typed: leaving it as it was isn't typing over it.
+    fn fills(&self, sheet: usize, at: CellRef, input: &str) -> bool {
+        let filled = self.sheets().get(sheet).and_then(|s| s.cell(at)).is_some_and(|c| c.spilled.yes());
+        filled && input == self.cell_info(sheet, at).input
+    }
+
     fn put_input(&mut self, sheet: usize, at: CellRef, input: &str) {
         self.put_typed(sheet, at, input, false);
     }
 
     fn put_typed(&mut self, sheet: usize, at: CellRef, input: &str, in_place: bool) {
         let trimmed = input.trim();
-        // Leaving a cell an array fills as it was isn't typing over it.
-        let filled = self.sheets().get(sheet).and_then(|s| s.cell(at)).is_some_and(|c| c.spilled.yes());
-        if filled && input == self.cell_info(sheet, at).input {
-            return;
-        }
         let system = crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default();
         let mut format: Option<Cow<'static, str>> = None;
         let (value, formula) = if let Some(f) = trimmed.strip_prefix('=').filter(|f| !f.is_empty()) {
