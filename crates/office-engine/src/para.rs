@@ -1726,8 +1726,8 @@ impl Builder<'_, '_, '_> {
         }
     }
 
-    /// How far the first `mark` in the frags from `from` on is from where they start. In a right-to-left
-    /// paragraph that's the right, which a number has its end at.
+    /// How far the first `mark` in the frags from `from` on is from where they start: the right, in a
+    /// right-to-left paragraph.
     fn before_mark(&mut self, from: usize, mark: char) -> Option<f64> {
         let mut before = 0.0;
         for f in &self.frags[from..] {
@@ -1737,18 +1737,35 @@ impl Builder<'_, '_, '_> {
                 _ => None,
             };
             if let Some((style, text, at)) = shown.and_then(|(s, t)| Some((s, t, t.find(mark)?))) {
-                if !self.spec.rtl {
-                    return Some(before + self.ctx.width(style, &text[..at]));
+                let in_order = before + self.ctx.width(style, &text[..at]);
+                // In left-to-right text there, what's after the mark comes first from the right.
+                let (field, mark_at) = (self.frags[from].start as usize, f.start as usize + at);
+                let runs_right = |i: usize| self.levels.as_ref().is_some_and(|l| l[i] % 2 == 0);
+                if !self.spec.rtl || !matches!(f.kind, FragKind::Text(_)) || !runs_right(mark_at) {
+                    return Some(in_order);
                 }
-                let number = |c: char| c.is_ascii_digit() || matches!(c, '.' | ',');
-                let start = text[..at].trim_end_matches(number).len();
-                let after = &text[at + mark.len_utf8()..];
-                let after = &after[..after.len() - after.trim_start_matches(number).len()];
-                return Some(before + self.ctx.width(style, &text[..start]) + self.ctx.width(style, after));
+                let start = (field..mark_at).rev().take_while(|&i| runs_right(i)).last().unwrap_or(mark_at);
+                let after = mark_at + mark.len_utf8();
+                let end = (after..self.frags.last()?.end as usize).take_while(|&i| runs_right(i)).last().map_or(after, |i| i + 1);
+                return Some(self.width_between(from, field, start) + self.width_between(from, after, end));
             }
             before += f.width;
         }
         None
+    }
+
+    /// How wide the text from byte `a` to `b` is, in the frags from `from` on.
+    fn width_between(&mut self, from: usize, a: usize, b: usize) -> f64 {
+        let mut width = 0.0;
+        for f in &self.frags[from..] {
+            let (start, end) = (a.max(f.start as usize), b.min(f.end as usize));
+            width += match &f.kind {
+                _ if start >= end => 0.0,
+                FragKind::Text(s) => self.ctx.width(*s, &self.spec.text[start..end]),
+                _ => f.width,
+            };
+        }
+        width
     }
 
     /// Puts a finished line's frags in bidi order, then mirrors a right-to-left paragraph's
@@ -2569,14 +2586,26 @@ mod tests {
         spec.tabs = vec![Tab { pos: 18.0, kind: TabKind::Left, leader: None }];
         assert_eq!(layout(&mut ctx, &spec, 500.0).lines[0].frags[1].x, 18.0);
 
-        // Decimal points line up, in a right-to-left paragraph too, where numbers still run to the right.
+        // Decimal points line up, in a right-to-left paragraph too, where numbers still run to the right
+        // but one's last point is on its left. Also in text whose format changes within the number.
+        let bold = {
+            let style = ctx.styles.get(s).clone();
+            ctx.styles.add(ctx.measure, TextStyle { font: crate::measure::Font { bold: true, ..style.font.clone() }, ..style })
+        };
         for rtl in [false, true] {
-            for (text, before) in [("\t1.2", 1.0), ("\t1.234", 1.0), ("\t1,234.5", 5.0)] {
-                let mut spec = ParaSpec::plain(text, s);
-                spec.align = if rtl { Align::Right } else { Align::Left };
-                (spec.rtl, spec.tabs) = (rtl, vec![Tab { pos: 200.0, kind: TabKind::Decimal('.'), leader: None }]);
-                let point = layout(&mut ctx, &spec, 500.0).lines[0].frags[1].x + before * 5.0;
-                assert_eq!(point, if rtl { 300.0 - 5.0 } else { 200.0 }, "{text} {rtl}");
+            for text in ["\t1.2", "\t1.234", "\t1,234.5", "\t123."] {
+                for style in [s, bold] {
+                    let mut spec = ParaSpec::plain(text, s);
+                    let end = spec.items.pop().unwrap().end;
+                    let kinds = [(0, 1, ItemKind::Tab(s)), (1, 3, ItemKind::Text(s)), (3, end, ItemKind::Text(style))];
+                    spec.items = kinds.into_iter().map(|(start, end, kind)| Item { start, end, kind }).collect();
+                    spec.align = if rtl { Align::Right } else { Align::Left };
+                    (spec.rtl, spec.tabs) = (rtl, vec![Tab { pos: 200.0, kind: TabKind::Decimal('.'), leader: None }]);
+                    let at = text.find('.').unwrap() as u32;
+                    let l = layout(&mut ctx, &spec, 500.0);
+                    let f = l.lines[0].frags.iter().find(|f| f.start <= at && at < f.end).unwrap();
+                    assert_eq!(f.x + (at - f.start) as f64 * 5.0, if rtl { 295.0 } else { 200.0 }, "{text} {rtl} {style:?}");
+                }
             }
         }
 
