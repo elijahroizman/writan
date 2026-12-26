@@ -702,11 +702,10 @@ pub fn warp(e: &Element) -> Option<String> {
     Some(format!("<a:prstTxWarp prst=\"{name}\"><a:avLst/></a:prstTxWarp>"))
 }
 
-/// A text box's own settings: attributes for `bodyPr`, and what goes in it. `padding` is what each side
-/// has when the file doesn't say: top, left, bottom, right, in EMU.
-pub fn body(look: &Look, padding: [i64; 4]) -> (String, String) {
+/// A text box's own settings: attributes for `bodyPr`, and what goes in it.
+pub fn body(look: &Look) -> (String, String) {
     let sides = look.sides("fo:padding");
-    let side = |i: usize| sides[i].and_then(emu).unwrap_or(padding[i]).clamp(0, 50_000_000);
+    let side = |i: usize| sides[i].and_then(emu).unwrap_or(0).clamp(0, 50_000_000);
     let mut out = String::new();
     out.push_str(vertical(look.get("style:writing-mode")));
     // A shape whose width follows its text doesn't wrap it.
