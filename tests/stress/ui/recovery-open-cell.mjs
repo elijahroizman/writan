@@ -32,6 +32,10 @@ try {
     const was = await cell(at + 1)
     await page.keyboard.type('half typed')
     await page.evaluate((row) => window.__sheets.run({ cmd: 'input', sheet: 0, row, col: 0, text: 'meanwhile' }), at + 5)
+    // So much of it that everything is copied anew, which mustn't leave the open cell behind.
+    await page.evaluate((row) => {
+      for (let i = 0; i < 20; i++) window.__sheets.run({ cmd: 'input', sheet: 0, row: row + i, col: 3, text: 'x'.repeat(30_000) })
+    }, at + 6)
     await page.waitForTimeout(2500)
     check(`${kind}: the cell stays open`, (await page.locator('.sg-editor').inputValue()) === 'half typed')
     await crash()

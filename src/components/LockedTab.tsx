@@ -23,7 +23,11 @@ export function LockedTab({ tab, active }: { tab: DocTab; active: boolean }) {
       (err) => setState(err instanceof Error ? err : new Error(String(err))),
     )
   // A file that was only read again may still have the password it had.
-  useEffect(() => void open(), [])
+  useEffect(() => {
+    void open()
+    // From before it had a password, if another app gave it one.
+    if (tab.path) void import('../lib/previews/store').then((m) => m.forgetPreviews([tab.path!])).catch(() => {})
+  }, [])
 
   // Shown as any file that can't be opened (EditorBoundary).
   if (state instanceof Error) throw state
