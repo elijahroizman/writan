@@ -30,6 +30,11 @@ const ICONS: [&str; 17] = [
     "5Quarters",
 ];
 
+/// An icon set's number, by its name.
+pub fn icon_set(name: &str) -> Option<usize> {
+    ICONS.iter().position(|i| *i == name)
+}
+
 /// Where a scale, bar or icon starts: how it's worked out, its number or formula, and whether that
 /// itself counts.
 pub struct Stop {

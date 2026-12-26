@@ -125,9 +125,7 @@ impl Looks {
         let Ok(mut zip) = zip::ZipArchive::new(Cursor::new(zipped)) else { return };
         let mut xml = Vec::new();
         let read = zip.by_name("theme/theme/theme1.xml").ok().and_then(|f| f.take(4 << 20).read_to_end(&mut xml).ok());
-        // One with pictures would need those too.
-        let plain = !xml.windows(8).any(|w| w == b"r:embed=" || w == b"r:link=\"");
-        if read.is_some() && plain && is_theme(&xml) {
+        if read.is_some() && is_theme(&xml) {
             book.theme = Some(xml);
         }
     }
@@ -300,6 +298,11 @@ impl Looks {
     pub fn font_place(&self, n: u16) -> Option<u32> {
         let n = if n > 4 { n - 1 } else { n };
         self.font_places.get(n as usize).copied()
+    }
+
+    /// The font at a place in the new file.
+    pub fn placed_font(&self, place: u32) -> Option<&Font> {
+        self.fonts.get(self.font_places.iter().position(|p| *p == place)?)
     }
 
     /// The font itself.
@@ -618,10 +621,11 @@ pub fn write_gradient(boxed: bool, numbers: [f64; 5], stops: &[(f64, Color)]) ->
     Some(out)
 }
 
-/// Whether XML is a theme, whole and in the namespace a new file has it in.
-fn is_theme(xml: &[u8]) -> bool {
+/// Whether XML is a theme, whole and in the namespace a new file has it in. Not one with pictures, which
+/// would need those too.
+pub fn is_theme(xml: &[u8]) -> bool {
     let has = |what: &[u8]| xml.windows(what.len()).any(|w| w == what);
-    has(b"schemas.openxmlformats.org/drawingml/2006/main") && has(b":theme>") && std::str::from_utf8(xml).is_ok()
+    has(b"schemas.openxmlformats.org/drawingml/2006/main") && has(b":theme>") && !has(b"r:embed=") && std::str::from_utf8(xml).is_ok()
 }
 
 /// Office's checksum ([MS-OSHARED] 2.4.3), of `data` after what gave `before`.

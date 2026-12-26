@@ -57,6 +57,11 @@ impl File {
         Ok(File { zip: Some(zip), room, content, styles, meta, settings })
     }
 
+    /// A document's parts by themselves, for reading them while others are taken from its file.
+    pub fn of(content: Element, styles: Element, settings: Element) -> File {
+        File { zip: None, room: 0, content, styles, meta: Element::default(), settings }
+    }
+
     /// A part's bytes, such as a picture's (`Pictures/1.png`). The same limits hold for all of them.
     pub fn part(&mut self, name: &str) -> Option<Vec<u8>> {
         let name = name.strip_prefix("./").unwrap_or(name);
@@ -122,6 +127,13 @@ impl<'a> Styles<'a> {
         for place in ["office:styles", "office:automatic-styles"] {
             out.add(file.styles.child(place));
         }
+        out
+    }
+
+    /// For a part with styles of its own, such as a chart's.
+    pub fn of_part(part: &'a Element) -> Styles<'a> {
+        let mut out = Styles::default();
+        out.add(part.child("office:automatic-styles"));
         out
     }
 

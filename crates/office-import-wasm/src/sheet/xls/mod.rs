@@ -4,10 +4,11 @@
 //! - [`biff`] reads the records, and [`crypt`] those of a file that opens without asking for a password.
 //! - [`Globals`] has what the whole workbook shares: its sheets, names, fonts and styles.
 //! - [`sheet`] reads a sheet, [`rules`] its conditional formats, lists and filters, [`drawing`] what's
-//!   drawn on it, and [`chart`] its charts.
+//!   drawn on it, [`control`] its buttons and lists, and [`chart`] its charts.
 
 mod biff;
 mod chart;
+mod control;
 mod crypt;
 mod drawing;
 mod look;
@@ -23,8 +24,13 @@ use office_oxide::cfb::{parse_summary_information, CfbReader};
 
 use self::biff::{id, is_start, Letters, Pieces, Recs};
 use super::book::*;
-use super::formula::{self, new_name, prefix, Decoder, From, Grid, Prefix, Refs, Sheets};
+use super::formula::{self, new_name, place_of, Decoder, From, Grid};
+use super::links::{File, Links};
 use look::Looks;
+
+pub use biff::utf16;
+pub use look::{is_theme, write_gradient};
+pub use sheet::{allowed_attrs, rk};
 
 const PASSWORD: &str = "This workbook is protected with a password, and Writan can't open a protected .xls file. \
                         Open it in Excel or LibreOffice and save it without the password, and Writan can open that.";
@@ -88,16 +94,6 @@ struct Listed {
     new: Option<usize>,
 }
 
-/// Where a reference outside its sheet leads ([MS-XLS] 2.4.271).
-enum File {
-    This,
-    AddIns(Vec<String>),
-    /// Another workbook: its number among them, its sheets, and its names with the sheet that has them.
-    Other(usize, Vec<String>, Vec<(String, Option<usize>)>),
-    /// A live link to another program, which a new file can't have.
-    Live,
-}
-
 /// A name's own record, before its formula is read.
 struct Named<'a> {
     name: String,
@@ -125,79 +121,6 @@ pub struct Globals<'a> {
     filters: Vec<(usize, Area)>,
 }
 
-/// What formulas refer to by number.
-struct Links {
-    letters: Letters,
-    /// This workbook's sheets by their place in the file.
-    sheets: Vec<Option<String>>,
-    files: Vec<File>,
-    /// `ExternSheet`: a file, and its first and last sheet.
-    places: Vec<(u16, i16, i16)>,
-    names: Vec<Option<String>>,
-    /// Excel 5's: each one's sheet in this workbook if that's what it is, and the names it has.
-    old: Vec<(Option<String>, Vec<String>)>,
-}
-
-impl Refs for Links {
-    fn name(&self, n: u32) -> Option<String> {
-        self.names.get(n.checked_sub(1)? as usize)?.clone()
-    }
-
-    fn outside_name(&self, sheets: Sheets, n: u32) -> Option<String> {
-        let at = n.checked_sub(1)? as usize;
-        let n = match sheets {
-            Sheets::Listed(n) => n as usize,
-            Sheets::Old(file, ..) => {
-                return if file < 0 { self.name(n) } else { formula::function(self.old.get(file as usize - 1)?.1.get(at)?) };
-            }
-        };
-        let (file, first, _) = *self.places.get(n)?;
-        match self.files.get(file as usize)? {
-            File::This => {
-                let name = self.names.get(at)?.clone()?;
-                let sheet = usize::try_from(first).ok().and_then(|n| self.sheets.get(n)?.as_deref());
-                Some(sheet.map(|s| prefix(None, s, None)).unwrap_or_default() + &name)
-            }
-            File::AddIns(names) => names.get(at).cloned(),
-            File::Other(n, sheets, names) => {
-                let (name, sheet) = names.get(at)?;
-                Some(match sheet.and_then(|s| sheets.get(s)) {
-                    Some(s) => prefix(Some(*n), s, None) + name,
-                    None => format!("[{n}]!{name}"),
-                })
-            }
-            File::Live => None,
-        }
-    }
-
-    fn sheets(&self, sheets: Sheets) -> Option<Prefix> {
-        let of = |n: u16| self.sheets.get(n as usize)?.as_deref();
-        let (file, first, last) = match sheets {
-            Sheets::Listed(n) => *self.places.get(n as usize)?,
-            Sheets::Old(file, first, last) if file < 0 => {
-                return Some(match first {
-                    0xFFFF => Prefix::Gone,
-                    _ => Prefix::Is(prefix(None, of(first)?, Some(of(last)?))),
-                });
-            }
-            Sheets::Old(file, ..) => {
-                let own = self.old.get(usize::try_from(file).ok()?.checked_sub(1)?)?.0.as_deref()?;
-                return Some(Prefix::Is(prefix(None, own, None)));
-            }
-        };
-        let (Ok(first), Ok(last)) = (u16::try_from(first), u16::try_from(last)) else { return Some(Prefix::Gone) };
-        match self.files.get(file as usize)? {
-            File::This => Some(Prefix::Is(prefix(None, of(first)?, Some(of(last)?)))),
-            File::Other(n, sheets, _) => Some(Prefix::Is(prefix(Some(*n), sheets.get(first as usize)?, Some(sheets.get(last as usize)?)))),
-            _ => None,
-        }
-    }
-
-    fn text(&self, bytes: &[u8]) -> String {
-        self.letters.decode(bytes)
-    }
-}
-
 impl<'a> Globals<'a> {
     fn grid(&self) -> Grid {
         if self.version == 8 {
@@ -220,7 +143,15 @@ impl<'a> Globals<'a> {
             version,
             letters,
             sheets: Vec::new(),
-            links: Links { letters, sheets: Vec::new(), files: Vec::new(), places: Vec::new(), names: Vec::new(), old: Vec::new() },
+            links: Links {
+                page,
+                sheets: Vec::new(),
+                files: Vec::new(),
+                places: Vec::new(),
+                names: Vec::new(),
+                old: Vec::new(),
+                tables: Vec::new(),
+            },
             looks: Looks::new(version, letters),
             pictures: Vec::new(),
             room: Cell::new(formula::ALL),
@@ -262,7 +193,10 @@ impl<'a> Globals<'a> {
                     let all = recs.whole(rec);
                     let places = all.get(2..).unwrap_or(&[]).as_chunks::<6>().0.iter();
                     out.links.places = places
-                        .map(|p| (u16::from_le_bytes([p[0], p[1]]), i16::from_le_bytes([p[2], p[3]]), i16::from_le_bytes([p[4], p[5]])))
+                        .map(|p| {
+                            let at = |n: usize| i16::from_le_bytes([p[n], p[n + 1]]) as i32;
+                            (at(0) as u16 as u32, at(2), at(4))
+                        })
                         .collect();
                 }
                 id::EXTERN_SHEET => out.old_link(rec.data),
@@ -531,7 +465,7 @@ impl<'a> Globals<'a> {
                 Some(s) => match self.sheets.get(s).and_then(|s| s.new) {
                     Some(new) => {
                         if n.name == "_xlnm._FilterDatabase" {
-                            self.filters.extend(area_of(&formula).map(|a| (new, a)));
+                            self.filters.extend(place_of(&formula).map(|p| (new, p.1)));
                         }
                         Some(new)
                     }
@@ -553,19 +487,6 @@ impl<'a> Globals<'a> {
             }
         }
     }
-}
-
-/// The area `Sheet1!$A$1:$C$9` is.
-fn area_of(formula: &str) -> Option<Area> {
-    let place = formula.rsplit('!').next()?.replace('$', "");
-    let mut ends = place.split(':').map(|cell| {
-        let letters = cell.bytes().take_while(u8::is_ascii_uppercase).count();
-        let col = cell[..letters].bytes().fold(0u32, |n, b| n.saturating_mul(26).saturating_add((b - b'A') as u32 + 1));
-        Some((cell[letters..].parse::<u32>().ok()?.checked_sub(1)?, col.checked_sub(1)?))
-    });
-    let first = ends.next()??;
-    let last = ends.next().unwrap_or(Some(first))?;
-    Area::new(first.0, first.1, last.0, last.1)
 }
 
 /// The sheets of a file from before Excel 5: itself, or those Excel 4 kept in one.

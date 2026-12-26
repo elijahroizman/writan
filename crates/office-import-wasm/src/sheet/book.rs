@@ -597,6 +597,18 @@ pub struct Note {
     pub color: Option<[u8; 3]>,
 }
 
+/// A button, a check box and the like, as much of it as goes in the drawing Excel 2007 keeps them in.
+pub struct Control {
+    /// `Button`, `Checkbox`…
+    pub kind: &'static str,
+    /// Its box, as a note's.
+    pub anchor: [u32; 8],
+    /// Its state and what it's linked to, as written.
+    pub data: String,
+    /// Its text, as written.
+    pub text: String,
+}
+
 /// What a protected sheet still allows, and its password's old hash.
 #[derive(Default)]
 pub struct Protection {
@@ -655,14 +667,18 @@ pub struct Sheet {
     pub validations: Vec<Validation>,
     pub links: Vec<Link>,
     pub notes: Vec<Note>,
+    pub controls: Vec<Control>,
     /// The anchors of what's drawn on it, and their relationships.
     pub drawing: Option<Linked>,
     /// A drawing whose part is in the package already.
     pub drawn: Option<Ready>,
     /// Tables' parts, written already.
     pub tables: Vec<Ready>,
-    /// The sheet's picture behind its cells.
+    /// The picture behind its cells.
     pub background: Option<String>,
+    /// The drawing of its notes and controls, and of its header's pictures, in the package already.
+    pub legacy: Option<Ready>,
+    pub legacy_header: Option<Ready>,
 }
 
 impl Sheet {
@@ -790,12 +806,16 @@ impl SheetNames {
 /// What a reader needs to write parts as it finds them.
 pub struct Parts {
     pub package: Package,
-    pub charts: usize,
+    /// Charts wait for the cells they're drawn from.
+    pub charts: Vec<super::chart::Chart>,
     pub backgrounds: usize,
+    pub tables: usize,
+    /// Pictures' files in the new one, by where they were in the old.
+    pub pictures: HashMap<String, String>,
 }
 
 impl Default for Parts {
     fn default() -> Parts {
-        Parts { package: Package::new("xl/workbook.xml"), charts: 0, backgrounds: 0 }
+        Parts { package: Package::new("xl/workbook.xml"), charts: Vec::new(), backgrounds: 0, tables: 0, pictures: HashMap::new() }
     }
 }
