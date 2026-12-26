@@ -7,7 +7,7 @@ use crate::odf::{Element, Node};
 use crate::word::model::{Block, Change, Chars, Comment, Frame, Inline, LineHeight, Note, Para, Paragraph};
 
 use super::list::InList;
-use super::style::{tab_changes, ParaStyle, TextStyle};
+use super::style::{from_right, tab_changes, ParaStyle, TextStyle};
 use super::{Odt, Place};
 
 /// A paragraph being read.
@@ -141,6 +141,10 @@ impl<'a> Odt<'a> {
                 self.pages.number += 1;
                 self.next_page(out);
             }
+            if !self.space_at_top && (starts || para.page_break_before == Some(true) || out.is_empty()) && base.para.before.unwrap_or(0) > 0
+            {
+                para.before = Some(0);
+            }
             self.pages.break_next = base.break_after == "page";
         }
         para.style = base.id.clone().filter(|id| id != "Normal");
@@ -157,6 +161,9 @@ impl<'a> Odt<'a> {
                 ..base.said.clone().over(&around.0).unlike(&base.base)
             };
             own = base.said_chars.clone().over(&around.1).unlike(&base.base_chars);
+        }
+        if para.rtl.or(base.para.rtl) == Some(true) {
+            para.align = Some(from_right(base.para.align));
         }
         if e.name == "text:h" {
             let level = e.attr("text:outline-level").and_then(|v| v.parse::<u8>().ok()).unwrap_or(1).clamp(1, 9) - 1;
@@ -579,7 +586,10 @@ impl<'a> Odt<'a> {
             self.words(&format!(" ({})", text.join(" ")), style, line);
             return;
         }
-        let endnote = e.attr("text:note-class") == Some("endnote");
+        // Footnotes can all be at the document's end, where Word has endnotes.
+        let position = |c: &Element| c.attr("text:note-class") == Some("footnote") && c.attr("text:footnotes-position") == Some("document");
+        let last = self.file.styles.child("office:styles").is_some_and(|s| s.all("text:notes-configuration").any(position));
+        let endnote = last || e.attr("text:note-class") == Some("endnote");
         let mark = e.child("text:note-citation").and_then(|c| c.attr("text:label")).filter(|l| !l.is_empty()).map(str::to_string);
         let kind = if endnote { "endnote" } else { "footnote" };
         let config = self

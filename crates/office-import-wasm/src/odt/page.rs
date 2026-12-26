@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::odf::list::number_format;
-use crate::odf::text::{border, ink, sides};
+use crate::odf::text::{border, borders, ink, sides};
 use crate::odf::{twips, Element, Styles};
 use crate::word::model::{Block, Border, Inline, NoteFormat, Para, Paragraph, Section, Shade, Sides, Which};
 
@@ -240,6 +240,16 @@ impl<'a> Odt<'a> {
             props.and_then(|p| p.attr(&format!("fo:margin-{name}")).or_else(|| p.attr("fo:margin"))).and_then(twips).unwrap_or(0)
         };
         (out.header, out.footer) = (side("top"), side("bottom"));
+        let mut edges = [(out.header, out.header), (out.footer, out.footer)];
+        if let Some(props) =
+            first.filter(|_| self.pages.then.is_none()).and_then(|f| self.layout(f)).and_then(|l| l.child("style:page-layout-properties"))
+        {
+            for (n, side) in ["top", "bottom"].into_iter().enumerate() {
+                let own = props.attr(&format!("fo:margin-{side}")).or_else(|| props.attr("fo:margin")).and_then(twips);
+                edges[n].0 = own.unwrap_or(edges[n].1).max(0);
+            }
+            (out.header, out.footer) = (edges[0].0.min(edges[0].1), edges[1].0.min(edges[1].1));
+        }
         out.page_start = number.or_else(|| props?.attr("style:first-page-number")?.parse().ok());
         out.page_format = props.and_then(|p| p.attr("style:num-format")).map(number_format).filter(|f| !matches!(*f, "none" | "decimal"));
         out.line_numbers = self.pages.now.line_numbers;
@@ -288,6 +298,15 @@ impl<'a> Odt<'a> {
                     None if before || which != Which::Default && plain.is_some() => vec![Block::Paragraph(small())],
                     None => continue,
                 };
+                // Word has one distance from the page's edge for all of them.
+                let own = if which == Which::First { edges[at].0 } else { edges[at].1 };
+                let nearest = if at == 0 { out.header } else { out.footer };
+                if let Some(Block::Paragraph(p)) =
+                    if at == 0 { blocks.first_mut() } else { blocks.last_mut() }.filter(|_| own > nearest && e.is_some())
+                {
+                    let side = if at == 0 { &mut p.para.before } else { &mut p.para.after };
+                    *side = Some(side.unwrap_or(0) + own - nearest);
+                }
                 let edge = if at == 0 { blocks.last_mut() } else { blocks.first_mut() };
                 if let Some(Block::Paragraph(p)) = edge.filter(|_| gaps[at] > 0 && which != Which::First) {
                     let side = if at == 0 { &mut p.para.after } else { &mut p.para.before };
@@ -321,11 +340,32 @@ impl<'a> Odt<'a> {
             let get = |name: &str| style.and_then(|s| s.attr(name)).and_then(twips).unwrap_or(0);
             let blocks = self.header(e);
             let tall = measure::height(&self.doc, &blocks, self.width);
-            let fixed = get("svg:height");
-            let room = if fixed > 0 { fixed } else { tall.max(get("fo:min-height")) };
-            margins[at] = margins[at].saturating_add(room).saturating_add(get(gap)).min(height * 9 / 10);
+            // Its height has the space to the text in it.
+            let room = get("svg:height").max(get("fo:min-height")).max(tall.saturating_add(get(gap)));
+            margins[at] = margins[at].saturating_add(room).min(height * 9 / 10);
         }
         Paper { width, height, margins }
+    }
+
+    /// The lines and the color of a header's own box, on its paragraphs.
+    fn header_look(&mut self, e: &Element, blocks: &mut [Block]) {
+        let master = self.pages.masters.values().find(|m| m.elements().any(|c| std::ptr::eq(c, e)));
+        let layout = master.and_then(|m| self.layout(m));
+        let footer = e.name.contains("footer");
+        let Some(style) = layout_part(layout, if footer { "style:footer-style" } else { "style:header-style" }) else { return };
+        let [top, _, bottom, _] = borders(style).map(|b| b.filter(|b| *b != Border::NONE));
+        let behind = style.attr("fo:background-color").and_then(ink).map(Shade::fill);
+        if let Some(Block::Paragraph(p)) = blocks.first_mut().filter(|_| top.is_some()) {
+            p.para.top = p.para.top.or(top);
+        }
+        if let Some(Block::Paragraph(p)) = blocks.last_mut().filter(|_| bottom.is_some()) {
+            p.para.bottom = p.para.bottom.or(bottom);
+        }
+        for b in blocks {
+            if let Block::Paragraph(p) = b {
+                p.para.shade = p.para.shade.or(behind);
+            }
+        }
     }
 
     fn header(&mut self, e: &'a Element) -> Rc<Vec<Block>> {
@@ -337,6 +377,7 @@ impl<'a> Odt<'a> {
         let (late, column) = (std::mem::take(&mut self.pages.late), std::mem::take(&mut self.pages.column_next));
         self.inside(Place::Header, |odt| {
             odt.blocks(e, &mut blocks);
+            odt.header_look(e, &mut blocks);
             if let (false, Some(Block::Paragraph(p))) = (odt.waiting.is_empty(), blocks.first_mut()) {
                 p.content.append(&mut odt.waiting);
             }

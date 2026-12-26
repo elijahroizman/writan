@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use crate::odf::text::{chars, para};
 use crate::odf::Element;
-use crate::word::model::{Chars, Para, Style, StyleKind, Tab};
+use crate::word::model::{Chars, Ink, Para, Shade, Style, StyleKind, Tab};
 
 use super::Odt;
 
@@ -126,6 +126,10 @@ pub fn list_name(e: &Element) -> Option<&str> {
 impl<'a> Odt<'a> {
     pub fn write_styles(&mut self) {
         let styles = self.scope.styles.clone();
+        // Space after a paragraph adds to the next one's before it. Word takes the larger unless it's told.
+        if super::setting(&self.file.settings, "AddParaTableSpacing") != Some("false") {
+            self.doc.compat = "<w:doNotUseHTMLParagraphAutoSpacing/>".into();
+        }
         // What a document that says nothing starts from.
         let plain = Chars { font: Some("Liberation Serif".into()), size: Some(24), ..Chars::default() };
         let default = styles.family_default("paragraph");
@@ -201,7 +205,11 @@ impl<'a> Odt<'a> {
                 style.para = e.child("style:paragraph-properties").map(para).unwrap_or_default();
                 let before = based_on.and_then(|b| b.attr("style:name")).map(|b| self.para_style(b));
                 let before = before.map(|b| b.base_tabs.clone()).unwrap_or_default();
+                style.para.shade = style.para.shade.map(|s| seen_through(e, s));
                 style.para.tabs = tab_changes(&before, &all.base_tabs);
+                if all.para.rtl == Some(true) {
+                    style.para.align = Some(from_right(all.para.align));
+                }
                 style.para.no_hyphens = hyphens(e).map(|v| !v);
                 if style.para.page_break_before == Some(true) && all.break_before != "page" {
                     style.para.page_break_before = None;
@@ -256,6 +264,7 @@ impl<'a> Odt<'a> {
                 out.tabs = std::mem::take(&mut own.tabs);
             }
             own.tabs.clear();
+            own.shade = own.shade.map(|s| seen_through(e, s));
             let level = e.attr("style:default-outline-level").map(|v| v.parse::<u8>().unwrap_or(0));
             if let Some(level) = level {
                 out.outline = Some(level).filter(|n| (1..=9).contains(n)).map(|n| n - 1);
@@ -351,6 +360,28 @@ impl<'a> Odt<'a> {
             out.direct = self.own_chars(e, size).over(&out.direct);
         }
         out
+    }
+}
+
+/// A paragraph's color as it looks on white paper, when it's partly clear. Word's can't be.
+fn seen_through(e: &Element, shade: Shade) -> Shade {
+    let clear = e.child("loext:graphic-properties").and_then(|g| g.attr("draw:opacity")).and_then(crate::odf::percent);
+    match (clear, shade.fill) {
+        (Some(p), Ink::Rgb(r, g, b)) if p < 100.0 => {
+            let mix = |c: u8| (255.0 - (255.0 - c as f64) * p.max(0.0) / 100.0).round() as u8;
+            Shade::fill(Ink::Rgb(mix(r), mix(g), mix(b)))
+        }
+        _ => shade,
+    }
+}
+
+/// Where text that runs from the right is aligned: OpenDocument says the side, and Word whether that's
+/// where its lines start.
+pub fn from_right(side: Option<&'static str>) -> &'static str {
+    match side.unwrap_or("left") {
+        "left" => "right",
+        "right" => "left",
+        other => other,
     }
 }
 

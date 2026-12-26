@@ -87,6 +87,8 @@ struct Odt<'a> {
     /// Drawings waiting for the next paragraph.
     waiting: Vec<Inline>,
     tabs_from_indent: bool,
+    /// Space above a paragraph counts at the top of a page too.
+    space_at_top: bool,
     repeats: usize,
     /// What text in a shape starts from.
     around: frame::Around,
@@ -121,6 +123,7 @@ impl<'a> Odt<'a> {
             comments: HashMap::new(),
             waiting: Vec::new(),
             tabs_from_indent: setting("TabsRelativeToIndent") != Some("false"),
+            space_at_top: setting("AddParaTableSpacingAtStart") != Some("false"),
             repeats: MOST_REPEATS,
             around: None,
             after: Vec::new(),
