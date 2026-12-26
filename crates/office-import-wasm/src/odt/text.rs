@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use crate::odf::{Element, Node};
+use crate::odf::{address, percent_decoded, Element, Node};
 use crate::word::model::{Block, Change, Chars, Comment, Frame, Inline, LineHeight, Note, Para, Paragraph};
 
 use super::list::InList;
@@ -109,18 +109,6 @@ pub fn date(v: &str) -> Option<String> {
         })
     });
     whole.map(|d| format!("{d}Z"))
-}
-
-/// An address that XML's rules for them let through.
-pub fn address(v: &str) -> String {
-    let mut out = String::with_capacity(v.len());
-    for c in v.trim().chars() {
-        match c {
-            ' ' | '"' | '<' | '>' | '\\' | '^' | '`' | '{' | '|' | '}' | '\0'..='\u{1F}' => out.push_str(&format!("%{:02X}", c as u32)),
-            _ => out.push(c),
-        }
-    }
-    out
 }
 
 /// Right-to-left letters, which Word has to be told of.
@@ -895,29 +883,6 @@ impl<'a> Odt<'a> {
             }
         }
     }
-}
-
-fn percent_decoded(v: &str) -> String {
-    if !v.contains('%') {
-        return v.to_string();
-    }
-    let bytes = v.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let hex = |b: Option<&u8>| b.and_then(|b| (*b as char).to_digit(16));
-        match (bytes[i], hex(bytes.get(i + 1)), hex(bytes.get(i + 2))) {
-            (b'%', Some(a), Some(b)) => {
-                out.push((a * 16 + b) as u8);
-                i += 3;
-            }
-            (b, ..) => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// A date's or time's format the way Word writes one: `dd.MM.yyyy`.

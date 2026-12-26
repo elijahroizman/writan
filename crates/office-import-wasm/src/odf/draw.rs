@@ -25,6 +25,12 @@ impl<'a> Look<'a> {
         self.0.iter().find_map(|e| e.attr(name))
     }
 
+    /// This, then `other`.
+    pub fn or(mut self, other: Look<'a>) -> Look<'a> {
+        self.0.extend(other.0);
+        self
+    }
+
     pub fn is(&self, name: &str, value: &str) -> bool {
         self.get(name) == Some(value)
     }
