@@ -628,7 +628,7 @@ fn digits(out: &mut String, e: &Element) {
     }
     // Shown in thousands, millions…
     let mut factor = e.attr("number:display-factor").and_then(|f| f.parse::<f64>().ok()).unwrap_or(1.0);
-    while factor >= 1000.0 && factor < 1e18 {
+    while (1000.0..1e18).contains(&factor) {
         out.push(',');
         factor /= 1000.0;
     }

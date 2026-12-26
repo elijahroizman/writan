@@ -44,7 +44,7 @@ pub fn open(mut stream: Vec<u8>) -> Option<Vec<u8>> {
 enum Cipher {
     Xor([u8; 16]),
     /// A key for each 1,024 bytes, and the one in use.
-    Blocks(Keys, Option<(usize, Rc4)>),
+    Blocks(Keys, Option<(usize, Box<Rc4>)>),
 }
 
 impl Cipher {
@@ -62,7 +62,7 @@ impl Cipher {
                     let (block, within) = ((at + n) / 1024, (at + n) % 1024);
                     let same = open.as_ref().is_some_and(|(b, rc4)| *b == block && rc4.used <= within);
                     if !same {
-                        *open = Some((block, Rc4::new(&keys.block(block as u32))));
+                        *open = Some((block, Box::new(Rc4::new(&keys.block(block as u32)))));
                     }
                     if let Some((_, rc4)) = open {
                         while rc4.used < within {

@@ -529,15 +529,11 @@ impl<'a> Reader<'_, 'a> {
             id::SHEET_EXT => {
                 let color = u32_at(d, 16).map(|c| c & 0x7F).filter(|c| (8..64).contains(c)).and_then(|c| looks.color(c as u16));
                 // The exact color, in files from newer versions.
-                let exact = (u32_at(d, 12) == Some(40))
-                    .then(|| {
-                        Some(super::look::new_color(
-                            short(24),
-                            (f64::from_bits(u64::from_le_bytes(d.get(32..40)?.try_into().ok()?)) * 32767.0) as i16,
-                            u32_at(d, 28)?,
-                        )?)
-                    })
-                    .flatten();
+                let exact = || {
+                    let tint = f64::from_bits(u64::from_le_bytes(d.get(32..40)?.try_into().ok()?));
+                    super::look::new_color(short(24), (tint * 32767.0) as i16, u32_at(d, 28)?)
+                };
+                let exact = if u32_at(d, 12) == Some(40) { exact() } else { None };
                 s.tab = exact.filter(|c| !matches!(c, Color::Indexed(_))).or(color);
             }
             id::HYPERLINK => {

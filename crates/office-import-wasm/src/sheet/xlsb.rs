@@ -218,7 +218,8 @@ fn color(data: &mut Bytes) -> Option<Option<Color>> {
     let d = data.take(8)?;
     let tint = i16::from_le_bytes([d[2], d[3]]).max(-i16::MAX);
     Some(match d[0] >> 1 {
-        1 => Some(Color::Indexed(d[1].min(65))),
+        // Up to 81, the color of a tip's text.
+        1 if d[1] <= 81 => Some(Color::Indexed(d[1])),
         2 => Some(Color::Rgb([d[4], d[5], d[6]])),
         3 if d[1] < 12 => Some(Color::Theme(d[1], tint)),
         _ => None,
@@ -868,24 +869,7 @@ impl Reader {
                         if breaks_rows { &mut s.row_breaks } else { &mut s.col_breaks }.push((at, from, to));
                     }
                 }
-                id::PROTECTION => {
-                    let mut read = || {
-                        let password = data.u16()?;
-                        let mut flags = [0; 16];
-                        for f in &mut flags {
-                            *f = data.u32()?;
-                        }
-                        // What's allowed, as the older format has it.
-                        let allowed = flags[1..].iter().enumerate().fold(0, |all, (n, f)| all | ((*f != 0) as u32) << n);
-                        (flags[0] != 0).then(|| Protection {
-                            password,
-                            objects: flags[1] == 0,
-                            scenarios: flags[2] == 0,
-                            attrs: allowed_attrs(allowed),
-                        })
-                    };
-                    s.protection = read();
-                }
+                id::PROTECTION => s.protection = protection(data),
                 id::FILTER => s.filter = area(data).map(|a| Filter { area: Some(a), columns: Vec::new() }),
                 id::FILTER_COLUMN => filter = data.u32().map(|n| (n, Column::default())),
                 id::FILTER_VALUES..=id::FILTER_DATE => {
@@ -1416,6 +1400,18 @@ impl Column {
         }
         Some(format!("<filters{}>{values}</filters>", if blank { " blank=\"1\"" } else { "" }))
     }
+}
+
+/// What a protected sheet still lets people do.
+fn protection(data: &mut Bytes) -> Option<Protection> {
+    let password = data.u16()?;
+    let mut flags = [0; 16];
+    for f in &mut flags {
+        *f = data.u32()?;
+    }
+    // What's allowed, as the older format has it.
+    let allowed = flags[1..].iter().enumerate().fold(0, |all, (n, f)| all | ((*f != 0) as u32) << n);
+    (flags[0] != 0).then(|| Protection { password, objects: flags[1] == 0, scenarios: flags[2] == 0, attrs: allowed_attrs(allowed) })
 }
 
 fn view(data: &mut Bytes, v: &mut View) -> Option<()> {
