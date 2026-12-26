@@ -24,7 +24,7 @@ impl<'a> Odt<'a> {
     pub fn drawing(&mut self, e: &'a Element, chars: &Chars) -> Vec<Inline> {
         if e.name == "draw:a" {
             let mut out: Vec<Inline> = e.elements().flat_map(|e| self.drawing(e, chars)).collect();
-            let to = e.attr("xlink:href").map(super::text::address).filter(|t| !t.is_empty() && !t.starts_with('#'));
+            let to = e.attr("xlink:href").map(crate::odf::address).filter(|t| !t.is_empty() && !t.starts_with('#'));
             for i in &mut out {
                 if let Inline::Drawing(_, d) = i {
                     d.link.clone_from(&to);
