@@ -14,6 +14,7 @@ const NAMESPACES: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordproces
      xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" \
      xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" \
      xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" \
+     xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\" \
      xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" \
      xmlns:wps=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\" \
      xmlns:wpg=\"http://schemas.microsoft.com/office/word/2010/wordprocessingGroup\"";
@@ -51,16 +52,23 @@ pub fn write(doc: &Doc, mut package: Package) -> Result<Vec<u8>> {
     w.notes("footnote", &doc.footnotes, &mut relations)?;
     w.notes("endnote", &doc.endnotes, &mut relations)?;
     w.comments(&doc.comments, &mut relations)?;
-    if !doc.symbol_fonts.is_empty() {
+    if !doc.symbol_fonts.is_empty() || !doc.font_kinds.is_empty() {
         relations.to("fontTable", "fontTable.xml");
         let mut xml = format!("<w:fonts {NAMESPACES}>");
         for font in &doc.symbol_fonts {
             put!(xml, "<w:font w:name=\"{}\"><w:charset w:val=\"02\"/></w:font>", escape(font));
         }
+        for (font, family, pitch) in &doc.font_kinds {
+            put!(xml, "<w:font w:name=\"{}\"><w:family w:val=\"{family}\"/><w:pitch w:val=\"{pitch}\"/></w:font>", escape(font));
+        }
         xml.push_str("</w:fonts>");
         w.package.part("word/fontTable.xml", &format!("{TYPE}fontTable"), &xml, &Relations::default())?;
     }
-    let xml = format!("<w:document {NAMESPACES}><w:body>{body}</w:body></w:document>");
+    let background = match doc.background {
+        Some(color @ Ink::Rgb(..)) => format!("<w:background w:color=\"{}\"/>", ink(color)),
+        _ => String::new(),
+    };
+    let xml = format!("<w:document {NAMESPACES}>{background}<w:body>{body}</w:body></w:document>");
     w.package.part(MAIN, &format!("{TYPE}document.main"), &xml, &relations)?;
     let none = Relations::default();
     w.package.part("word/styles.xml", &format!("{TYPE}styles"), &styles(doc), &none)?;
@@ -413,8 +421,12 @@ fn settings(doc: &Doc) -> String {
             put!(out, "<w:{tag}/>");
         }
     };
+    flag(&mut out, "displayBackgroundShape", doc.background.is_some());
     flag(&mut out, "mirrorMargins", doc.mirror_margins);
     flag(&mut out, "gutterAtTop", doc.gutter_at_top);
+    if doc.hide_changes {
+        out.push_str("<w:revisionView w:markup=\"0\"/>");
+    }
     flag(&mut out, "trackRevisions", doc.track_changes);
     if let Some(v) = doc.default_tab {
         put!(out, "<w:defaultTabStop w:val=\"{}\"/>", v.clamp(1, FAR));
@@ -642,6 +654,20 @@ impl Writer<'_> {
                 let inner = self.drawing(d, relations)?;
                 self.run(out, c, &inner);
             }
+            Inline::Math(c, inner) => {
+                for (tag, change) in [("ins", &c.inserted), ("del", &c.deleted)] {
+                    if let Some(change) = change {
+                        out.push_str(&self.change(tag, change));
+                        out.push('>');
+                    }
+                }
+                put!(out, "<m:oMath>{inner}</m:oMath>");
+                for (tag, change) in [("del", &c.deleted), ("ins", &c.inserted)] {
+                    if change.is_some() {
+                        put!(out, "</w:{tag}>");
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -754,8 +780,9 @@ impl Writer<'_> {
                 let relation = relations.to("image", &format!("media/{}", p.file));
                 put!(
                     out,
-                    "<pic:pic><pic:nvPicPr><pic:cNvPr id=\"{id}\" name=\"{}\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"{relation}\"/>",
-                    escape(name)
+                    "<pic:pic><pic:nvPicPr><pic:cNvPr id=\"{id}\" name=\"{}\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"{relation}\">{}</a:blip>",
+                    escape(name),
+                    p.colors
                 );
                 if p.crop != [0; 4] {
                     let [l, t, r, b] = p.crop;
@@ -776,7 +803,7 @@ impl Writer<'_> {
                     "<wps:wsp>{named}<wps:cNvSpPr{text_box}/><wps:spPr>{}</a:xfrm>{}{}</wps:spPr>",
                     placed(s.rotation, s.flip),
                     s.geometry,
-                    s.look
+                    relations.embed(&s.look, "media/")
                 );
                 if let Some(text) = &s.text {
                     out.push_str("<wps:txbx><w:txbxContent>");

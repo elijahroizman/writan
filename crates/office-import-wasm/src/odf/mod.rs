@@ -2,7 +2,17 @@
 //!
 //! [`xml`] reads a part, [`File`] is the package, and [`Styles`] finds a style's properties with those
 //! of the styles it's based on.
+//!
+//! For text and presentations: [`text`] reads formatting and [`list`] numbering, and [`draw`], [`path`],
+//! [`media`] and [`svm`] turn what's drawn into DrawingML. [`math`] has formulas.
 
+pub mod draw;
+pub mod list;
+pub mod math;
+pub mod media;
+pub mod path;
+pub mod svm;
+pub mod text;
 pub mod xml;
 
 use std::collections::HashMap;
@@ -63,7 +73,13 @@ impl File {
         read(self.zip.as_mut()?, &mut self.room, name, LARGEST)
     }
 
-    /// The document itself: `text`, `spreadsheet` or `presentation` in `office:body`.
+    /// The package's parts on their own, to read while something else holds its XML.
+    pub fn split(&mut self) -> File {
+        let none = Element::default;
+        File { zip: self.zip.take(), room: self.room, content: none(), styles: none(), meta: none(), settings: none() }
+    }
+
+    /// The document itself, in `office:body`: `office:text`, `office:spreadsheet` or `office:presentation`.
     pub fn body(&self, kind: &str) -> Option<&Element> {
         self.content.child("office:body")?.child(kind)
     }

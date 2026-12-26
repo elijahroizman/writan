@@ -290,7 +290,8 @@ pub fn is_line(kind: u16) -> bool {
     matches!(kind, 20 | 32..=40)
 }
 
-fn custom(paths: &str, text: Option<[f64; 4]>) -> String {
+/// `a:custGeom`. `text` is where text goes, as shares of the shape: left, top, right, bottom.
+pub fn custom(paths: &str, text: Option<[f64; 4]>) -> String {
     let rect = match text {
         Some([l, t, r, b]) => {
             let names = [("l", l, "w"), ("t", t, "h"), ("r", r, "w"), ("b", b, "h")];
@@ -455,25 +456,39 @@ impl Guides {
 }
 
 /// Writes a path in DrawingML's terms.
-struct Path {
-    out: String,
+pub struct Path {
+    pub out: String,
     /// Moves the shape's space so its corner is at zero.
     shift: (f64, f64),
     size: String,
     /// Whether the path being written has a start, and what's in it.
     open: bool,
     body: String,
-    last: (f64, f64),
-    unfilled: bool,
-    unlined: bool,
+    pub last: (f64, f64),
+    pub unfilled: bool,
+    pub unlined: bool,
 }
 
 impl Path {
+    /// In a space `w` by `h`, whose corner is at `shift`.
+    pub fn new(w: f64, h: f64, shift: (f64, f64)) -> Path {
+        Path {
+            out: String::new(),
+            shift,
+            size: format!("w=\"{w:.0}\" h=\"{h:.0}\""),
+            open: false,
+            body: String::new(),
+            last: shift,
+            unfilled: false,
+            unlined: false,
+        }
+    }
+
     fn point(&mut self, (x, y): (f64, f64)) {
         let _ = write!(self.body, "<a:pt x=\"{:.0}\" y=\"{:.0}\"/>", x - self.shift.0, y - self.shift.1);
     }
 
-    fn step(&mut self, tag: &str, points: &[(f64, f64)]) {
+    pub fn step(&mut self, tag: &str, points: &[(f64, f64)]) {
         // Some files leave out the move to the first point.
         if !self.open && tag != "moveTo" {
             self.step("moveTo", &[self.last]);
@@ -488,7 +503,7 @@ impl Path {
     }
 
     /// An arc about `center` from an angle, `sweep` degrees on, as if its ellipse was a circle.
-    fn arc(&mut self, center: (f64, f64), radius: (f64, f64), start: f64, sweep: f64, join: bool) {
+    pub fn arc(&mut self, center: (f64, f64), radius: (f64, f64), start: f64, sweep: f64, join: bool) {
         let (rx, ry) = (radius.0.abs(), radius.1.abs());
         let on = |a: f64| (center.0 + rx * a.to_radians().cos(), center.1 + ry * a.to_radians().sin());
         self.step(if join && self.open { "lnTo" } else { "moveTo" }, &[on(start)]);
@@ -508,7 +523,33 @@ impl Path {
         self.last = on(start + sweep);
     }
 
-    fn end(&mut self) {
+    /// An arc of the ellipse in the box from `a` to `b`, from the angle of one point to another's.
+    pub fn arc_in(&mut self, [a, b, from, to]: [(f64, f64); 4], right: bool, join: bool) {
+        let center = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+        let radius = (((b.0 - a.0) / 2.0).abs().max(1.0), ((b.1 - a.1) / 2.0).abs().max(1.0));
+        let at = |p: (f64, f64)| ((p.1 - center.1) / radius.1).atan2((p.0 - center.0) / radius.0).to_degrees();
+        let (start, end) = (at(from), at(to));
+        let sweep = if right { (end - start).rem_euclid(360.0) } else { -(start - end).rem_euclid(360.0) };
+        self.arc(center, radius, start, sweep, join);
+    }
+
+    /// A quarter of an ellipse to `p`, which starts out sideways, or up or down.
+    pub fn quarter(&mut self, p: (f64, f64), sideways: bool) {
+        let from = self.last;
+        // How far a curve's handles go to look like a quarter circle.
+        let k = 0.552_285;
+        let (dx, dy) = ((p.0 - from.0) * k, (p.1 - from.1) * k);
+        let (a, b) = if sideways { ((from.0 + dx, from.1), (p.0, p.1 - dy)) } else { ((from.0, from.1 + dy), (p.0 - dx, p.1)) };
+        self.step("cubicBezTo", &[a, b, p]);
+    }
+
+    pub fn close(&mut self) {
+        if self.open {
+            self.body.push_str("<a:close/>");
+        }
+    }
+
+    pub fn end(&mut self) {
         if self.open {
             let _ = write!(self.out, "<a:path {}", self.size);
             if self.unfilled {
@@ -534,16 +575,8 @@ fn own_path(props: &Props) -> Option<String> {
     }
     let mut points = vertices.map(|v| guides.pair(v)).peekable();
     let first = *points.peek()?;
-    let mut path = Path {
-        out: String::new(),
-        shift: (left, top),
-        size: format!("w=\"{w:.0}\" h=\"{h:.0}\""),
-        open: false,
-        body: String::new(),
-        last: first,
-        unfilled: false,
-        unlined: false,
-    };
+    let mut path = Path::new(w, h, (left, top));
+    path.last = first;
 
     let segments = props.data(prop::SEGMENTS).and_then(array).filter(|(size, _)| *size == 2);
     match segments {
@@ -564,7 +597,7 @@ fn own_path(props: &Props) -> Option<String> {
                 }
             }
             if how & 1 == 1 {
-                path.body.push_str("<a:close/>");
+                path.close();
             }
         }
     }
@@ -604,11 +637,7 @@ fn draw(path: &mut Path, segment: u16, points: &mut dyn Iterator<Item = (f64, f6
                 path.step("moveTo", &[p]);
             }
         }
-        3 => {
-            if path.open {
-                path.body.push_str("<a:close/>");
-            }
-        }
+        3 => path.close(),
         4 => path.end(),
         5 => {
             // An escape: what to do in five bits, then how many points it takes.
@@ -627,27 +656,16 @@ fn draw(path: &mut Path, segment: u16, points: &mut dyn Iterator<Item = (f64, f6
                 // Ellipses by the box around them, from the angle of one point to another's.
                 3..=6 => {
                     for _ in 0..count / 4 {
-                        let Some([a, b, from, to]) = quad() else { return };
-                        let center = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
-                        let radius = (((b.0 - a.0) / 2.0).abs().max(1.0), ((b.1 - a.1) / 2.0).abs().max(1.0));
-                        let at = |p: (f64, f64)| ((p.1 - center.1) / radius.1).atan2((p.0 - center.0) / radius.0).to_degrees();
-                        let (start, end) = (at(from), at(to));
+                        let Some(points) = quad() else { return };
                         // 3 and 4 turn left, 5 and 6 right.
-                        let sweep = if what <= 4 { -(start - end).rem_euclid(360.0) } else { (end - start).rem_euclid(360.0) };
-                        path.arc(center, radius, start, sweep, what % 2 == 1);
+                        path.arc_in(points, what > 4, what % 2 == 1);
                     }
                 }
                 // Quarters of an ellipse, turning by turns: 7 starts sideways, 8 up or down.
                 7 | 8 => {
                     let mut sideways = what == 7;
                     for p in points.take(count) {
-                        let from = path.last;
-                        // How far a curve's handles go to look like a quarter circle.
-                        let k = 0.552_285;
-                        let (dx, dy) = ((p.0 - from.0) * k, (p.1 - from.1) * k);
-                        let (a, b) =
-                            if sideways { ((from.0 + dx, from.1), (p.0, p.1 - dy)) } else { ((from.0, from.1 + dy), (p.0 - dx, p.1)) };
-                        path.step("cubicBezTo", &[a, b, p]);
+                        path.quarter(p, sideways);
                         sideways = !sideways;
                     }
                 }
