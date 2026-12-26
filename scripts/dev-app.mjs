@@ -8,13 +8,13 @@
 //   node scripts/dev-app.mjs all --branch fix/some-branch   another branch, for every platform
 //   node scripts/dev-app.mjs --run 123456                   an earlier build's installers
 //
-// Prints each installer's path. A build takes about 10 minutes, so run it in the background.
+// Prints each installer's path, and the link that downloads it in a browser signed in to GitHub. A build takes about 10 minutes, so run it in the background.
 //
 //   --out <folder>   where the installers go (default: a new temporary folder)
 //
 // `node scripts/dev-app.mjs matrix "<platforms>"` prints the workflow's build matrix.
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync } from 'node:fs'
+import { closeSync, mkdirSync, mkdtempSync, openSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -96,6 +96,25 @@ async function finished(id) {
   }
 }
 
+/** Saves a run's installers in `out`. `gh run download` takes only zips, and these aren't in one. */
+function download(id, out) {
+  const { artifacts } = JSON.parse(run('gh', 'api', `repos/{owner}/{repo}/actions/runs/${id}/artifacts`))
+  const url = run('gh', 'run', 'view', id, '--json', 'url', '--jq', '.url')
+  const installers = artifacts.filter((a) => /\.(dmg|exe|deb|rpm)$/.test(a.name) && !a.expired)
+  for (const { id: artifact, name } of installers) {
+    const path = join(out, name)
+    const file = openSync(path, 'w')
+    try {
+      execFileSync('gh', ['api', `repos/{owner}/{repo}/actions/artifacts/${artifact}/zip`], { stdio: ['ignore', file, 'inherit'] })
+    } finally {
+      closeSync(file)
+    }
+    console.log(path)
+    console.error(`${url}/artifacts/${artifact}`)
+  }
+  return installers.length
+}
+
 async function main() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: { branch: { type: 'string' }, out: { type: 'string' }, run: { type: 'string' } } })
   if (positionals[0] === 'matrix') {
@@ -108,8 +127,7 @@ async function main() {
   // The platforms that did build are still worth having.
   const out = values.out ? resolve(values.out) : mkdtempSync(join(tmpdir(), 'writan-dev-'))
   mkdirSync(out, { recursive: true })
-  if (!succeeds('gh', 'run', 'download', id, '--pattern', 'Writan-Dev-*', '--dir', out) && ok) throw new Error(`Couldn't download the installers from run ${id}. They're kept for 14 days.`)
-  for (const file of readdirSync(out, { recursive: true, withFileTypes: true })) if (file.isFile()) console.log(join(file.parentPath, file.name))
+  if (!download(id, out) && ok) throw new Error(`Run ${id} has no installers left. They're kept for 14 days.`)
   if (!ok) process.exitCode = 1
 }
 
