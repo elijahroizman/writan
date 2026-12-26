@@ -26,6 +26,12 @@ check('legacy.odt opens with its text', odt.includes('Quarterly report'), odt)
 await open(page, sample('legacy.odp'))
 const odp = await settled(() => page.evaluate(() => (window.__slides ? { slides: window.__slides.slides.length, title: window.__slides.html(0) } : null)), (d) => d?.title.includes('Quarterly report'))
 check('legacy.odp opens with its slides', odp?.slides === 3 && odp.title.includes('Quarterly report'), String(odp?.slides))
+for (const name of ['legacy.xls', 'legacy.ods']) {
+  await open(page, sample(name))
+  const text = () => page.evaluate(() => (window.__sheets ? new TextDecoder().decode(window.__sheets.doc.exportCsv()) : ''))
+  const csv = await settled(async () => ((await note.innerText()).includes(name) ? text() : ''), (t) => t.includes('Region'))
+  check(`${name} opens with its cells`, csv.startsWith('Region'), csv.slice(0, 200))
+}
 
 check('opening writes nothing', (await written()).length === 0, JSON.stringify(await written()))
 
