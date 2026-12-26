@@ -1,6 +1,7 @@
 import { lazy, memo, Suspense, useEffect, useRef, useState } from 'react'
 import type { PaletteItem } from './state/modals'
 import {
+  canSetPassword,
   showJoinDialog,
   showSharePanel,
   showVersionHistory,
@@ -8,6 +9,7 @@ import {
   useConvertDialog,
   useNewFile,
   usePalette,
+  usePasswordDialog,
   useSharePanel,
   useThemeEditor,
   useVersionHistory,
@@ -65,6 +67,7 @@ const ConvertModal = preloadable(() => import('./components/ConvertDialog').then
 const TexInstall = lazy(() => import('./components/TexInstall').then((m) => ({ default: m.TexInstall })))
 const TexRemove = lazy(() => import('./components/TexInstall').then((m) => ({ default: m.TexRemove })))
 const JoinDialog = preloadable(() => import('./components/Share').then((m) => ({ default: m.JoinDialog })))
+const PasswordDialog = lazy(() => import('./components/PasswordDialog').then((m) => ({ default: m.PasswordDialog })))
 const RenderReportDialog = lazy(() => import('./components/RenderReportDialog').then((m) => ({ default: m.RenderReportDialog })))
 const ImageSetSidebar = preloadable(() => import('./components/ImageSet').then((m) => ({ default: m.ImageSetSidebar })))
 const FocusMode = preloadable(() => import('./components/FocusMode').then((m) => ({ default: m.FocusMode })))
@@ -490,6 +493,10 @@ export async function runCommand(id: string) {
     case 'version-history':
       showVersionHistory()
       break
+    case 'password':
+      // The Mac's own menu offers it for every tab.
+      if (commandAvailable(id)) usePasswordDialog.setState({ tabId: ws.activeId })
+      break
     case 'report-render':
       if (ws.activeId !== HOME_TAB_ID) useRenderReport.getState().open(ws.activeId)
       break
@@ -877,6 +884,8 @@ export function commandAvailable(command: string) {
     case 'version-history':
       // A paired computer keeps its own files; a server keeps their versions too.
       return !!tab && (!isRemotePath(tab.path) || isServerPath(tab.path))
+    case 'password':
+      return !!tab && canSetPassword(tab)
     case 'report-render':
       return !!tab
     case 'share':
@@ -923,6 +932,7 @@ export default function App() {
   const themeEditorOpen = useThemeEditor((s) => !!s.session)
   const shareJoining = useSharePanel((s) => s.joining)
   const renderReportOpen = useRenderReport((s) => !!s.tabId)
+  const passwordOpen = usePasswordDialog((s) => !!s.tabId)
   const texOffer = useTex((s) => s.offer)
   const texRemoval = useTex((s) => !!s.removal)
   const focus = useFocus((s) => s.on)
@@ -1093,7 +1103,7 @@ export default function App() {
     window.addEventListener('keydown', preload, true)
     const stop = listenForShortcuts({
       tabId: () => useWorkspace.getState().activeId,
-      paused: () => useSettings.getState().open || useSetup.getState().open || useNewFile.getState().open || !!useVersionHistory.getState().tabId || useSharePanel.getState().joining || !!useName.getState().asking,
+      paused: () => useSettings.getState().open || useSetup.getState().open || useNewFile.getState().open || !!useVersionHistory.getState().tabId || useSharePanel.getState().joining || !!usePasswordDialog.getState().tabId || !!useName.getState().asking,
       paletteOpen: () => usePalette.getState().open,
       goToTab: (index) => {
         const ws = useWorkspace.getState()
@@ -1216,6 +1226,11 @@ export default function App() {
       {renderReportOpen && (
         <Suspense fallback={null}>
           <RenderReportDialog />
+        </Suspense>
+      )}
+      {passwordOpen && (
+        <Suspense fallback={null}>
+          <PasswordDialog />
         </Suspense>
       )}
       <ArrivalsHost />

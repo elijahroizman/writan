@@ -317,6 +317,10 @@ collabHooks.offline = (tabId) => {
   // Only a lost connection has a message while it's connecting.
   return share?.role === 'guest' && share.status === 'connecting' && !!share.message
 }
+collabHooks.inSession = (tabId) => {
+  const status = useCollab.getState()[tabId]?.status
+  return status === 'live' || status === 'connecting'
+}
 collabHooks.hosting = (tabId) => {
   const share = useCollab.getState()[tabId]
   return share?.role === 'host' && !share.private && (share.status === 'live' || share.status === 'connecting')
