@@ -399,7 +399,8 @@ pub struct Picture {
 pub struct Shape {
     /// `<a:prstGeom>` or `<a:custGeom>` (`office_legacy::geometry`).
     pub geometry: String,
-    /// The fill, line and effects, in DrawingML's order (`office_legacy::paint`).
+    /// The fill, line and effects, in DrawingML's order (`office_legacy::paint`). A picture in it is
+    /// named, not numbered (`r:embed="media:image1.png"`), and the writer gives it its relationship.
     pub look: String,
     pub rotation: f64,
     pub flip: (bool, bool),
@@ -604,6 +605,8 @@ pub struct Doc {
     pub lists: Vec<List>,
     pub blocks: Vec<Block>,
     pub section: Section,
+    /// The pages' color on screen.
+    pub background: Option<Ink>,
     pub footnotes: Vec<Note>,
     pub endnotes: Vec<Note>,
     pub comments: Vec<Comment>,

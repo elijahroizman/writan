@@ -86,9 +86,21 @@ pub mod prop {
     pub const MASTER_SHAPE: u16 = 0x0301;
     pub const NAME: u16 = 0x0380;
     pub const DESCRIPTION: u16 = 0x0381;
+    /// How close text may come to it, in Word.
+    pub const GAP_LEFT: u16 = 0x0384;
+    pub const GAP_TOP: u16 = 0x0385;
+    pub const GAP_RIGHT: u16 = 0x0386;
+    pub const GAP_BOTTOM: u16 = 0x0387;
+    /// Which side it's at in Word, and of what.
+    pub const PLACE_H: u16 = 0x038F;
+    pub const PLACE_H_FROM: u16 = 0x0390;
+    pub const PLACE_V: u16 = 0x0391;
+    pub const PLACE_V_FROM: u16 = 0x0392;
+    pub const RULE_SHARE: u16 = 0x0393;
     pub const TABLE_FLAGS: u16 = 0x039F;
     pub const MODERN: u16 = 0x03A9;
     pub const SHAPE_FLAGS: u16 = 0x03BF;
+    pub const IN_LINE_FLAGS: u16 = 0x053F;
 }
 
 #[derive(Clone, Copy)]
@@ -295,7 +307,8 @@ impl<'a> Shape<'a> {
         self.client().find(|r| r.kind == kind::FOOTER_PLACEHOLDER)?.data.first().copied()
     }
 
-    fn read(record: &Record<'a>) -> Option<Shape<'a>> {
+    /// One shape, from its own record.
+    pub fn read(record: &Record<'a>) -> Option<Shape<'a>> {
         let atom = record.child(kind::SHAPE_ATOM)?;
         let mut shape = Shape {
             id: u32_at(atom.data, 0)?,
@@ -354,6 +367,30 @@ pub fn rect(data: &[u8]) -> Option<Rect> {
     Some(Rect { left: i32_at(data, 0)?, top: i32_at(data, 4)?, right: i32_at(data, 8)?, bottom: i32_at(data, 12)? })
 }
 
+/// The box a shape is drawn in before it's turned. One that ends up nearer to lying on its side is
+/// stored with the box it has then: from 45 degrees up to 135, and the same on the other side.
+pub fn upright(r: Rect, props: &Props) -> Rect {
+    if !(45.0..135.0).contains(&props.fixed(prop::ROTATION).unwrap_or(0.0).rem_euclid(180.0)) {
+        return r;
+    }
+    let (w, h) = (r.width() as i64, r.height() as i64);
+    let left = r.left as i64 + (w - h) / 2;
+    let top = r.top as i64 + (h - w) / 2;
+    let fit = |v: i64| v.clamp(i32::MIN as i64 / 4, i32::MAX as i64 / 4) as i32;
+    Rect { left: fit(left), top: fit(top), right: fit(left + h), bottom: fit(top + w) }
+}
+
+/// How far a shape is turned, in degrees to the right. A mirrored one is stored turning left.
+pub fn turned(shape: &Shape, props: &Props) -> f64 {
+    let degrees = props.fixed(prop::ROTATION).unwrap_or(0.0);
+    let (h, v) = shape.flipped();
+    if h != v {
+        -degrees
+    } else {
+        degrees
+    }
+}
+
 /// A line from one shape to another: its own number, then for each end the shape and which of its
 /// points it's held at.
 pub struct Connection {
@@ -373,8 +410,12 @@ pub struct Drawing<'a> {
 impl<'a> Drawing<'a> {
     /// The drawing in a slide's record.
     pub fn read(slide: &Record<'a>) -> Drawing<'a> {
+        slide.child(kind::DRAWING).and_then(|d| d.child(kind::SLIDE_DRAWING)).map(|d| Drawing::of(&d)).unwrap_or_default()
+    }
+
+    /// A drawing from its own record (`OfficeArtDgContainer`), as Word and Excel keep it.
+    pub fn of(drawing: &Record<'a>) -> Drawing<'a> {
         let mut out = Drawing::default();
-        let Some(drawing) = slide.child(kind::DRAWING).and_then(|d| d.child(kind::SLIDE_DRAWING)) else { return out };
         for r in drawing.children() {
             match r.kind {
                 kind::GROUP => {
