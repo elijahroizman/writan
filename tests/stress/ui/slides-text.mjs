@@ -6,7 +6,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import JSZip from 'jszip'
-import { check, done, ENGINE, launch, open, start } from './harness.mjs'
+import { check, done, ENGINE, launch, open, start, typeEmojiInWebKitGTK } from './harness.mjs'
 
 const S = resolve(import.meta.dirname, '../samples')
 const box = (id, y, w, h, body, text) =>
@@ -51,6 +51,13 @@ try {
   check('a box in a group grows, and the group with it', grown.height > group.height * 1.5 && grown.y === group.y, `${group.height} ${grown.height}`)
   const undone = await page.evaluate(() => (window.__slides.run({ cmd: 'undo' }), window.__slides.elements.find((e) => e.id === '60').height))
   check('and one undo takes both back', undone === group.height, `${undone}`)
+
+  // An emoji on Linux, where WebKitGTK ends a composition that it never started.
+  await page.evaluate(() => window.__slides.run({ cmd: 'beginEdit', id: 50, x: null, y: null }))
+  await page.locator('.sc-input').focus()
+  await typeEmojiInWebKitGTK(page, '😀')
+  const typed = (await element('50')).text
+  check('an emoji typed on Linux goes in once', typed.split('😀').length === 2, typed)
 
   // A big picture, with more than one color so that it can be told from nothing.
   await page.evaluate(async () => {

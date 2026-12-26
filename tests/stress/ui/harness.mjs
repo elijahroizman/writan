@@ -131,6 +131,17 @@ export async function launch({ scale = Number(process.env.SCALE) || 2, viewport 
   return { browser, context, page, logs }
 }
 
+/** Types an emoji into the focused field as WebKitGTK does: a composition that ends without having started. */
+export const typeEmojiInWebKitGTK = (page, data) =>
+  page.evaluate((data) => {
+    const field = document.activeElement
+    const composed = { data, inputType: 'insertFromComposition', isComposing: true, bubbles: true }
+    if (!field.dispatchEvent(new InputEvent('beforeinput', { ...composed, cancelable: true }))) return
+    field.setRangeText(data, field.selectionStart, field.selectionEnd, 'end')
+    field.dispatchEvent(new InputEvent('input', composed))
+    field.dispatchEvent(new CompositionEvent('compositionend', { data, bubbles: true }))
+  }, data)
+
 const relayBin = process.env.RELAY_BIN ?? fileURLToPath(new URL(`../../../src-tauri/target/debug/collab-relay${process.platform === 'win32' ? '.exe' : ''}`, import.meta.url))
 
 /** For startRelay: a page with localStorage `workspace.agentsBridgeKey` `agents-test-key` lets agents in. */
