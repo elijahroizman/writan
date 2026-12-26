@@ -1,6 +1,6 @@
 //! Drawings: a slide's shapes, each with its place and its properties ([MS-ODRAW]).
 
-use super::records::{i32_at, kind, records, u16_at, u32_at, Bytes, Record, Records};
+use crate::records::{i32_at, kind, records, u16_at, u32_at, Bytes, Record, Records};
 
 /// How deep groups may nest. PowerPoint's own files stay far under it.
 const DEEPEST: usize = 48;
@@ -86,9 +86,21 @@ pub mod prop {
     pub const MASTER_SHAPE: u16 = 0x0301;
     pub const NAME: u16 = 0x0380;
     pub const DESCRIPTION: u16 = 0x0381;
+    /// How close text may come to it, in Word.
+    pub const GAP_LEFT: u16 = 0x0384;
+    pub const GAP_TOP: u16 = 0x0385;
+    pub const GAP_RIGHT: u16 = 0x0386;
+    pub const GAP_BOTTOM: u16 = 0x0387;
+    /// Which side it's at in Word, and of what.
+    pub const PLACE_H: u16 = 0x038F;
+    pub const PLACE_H_FROM: u16 = 0x0390;
+    pub const PLACE_V: u16 = 0x0391;
+    pub const PLACE_V_FROM: u16 = 0x0392;
+    pub const RULE_SHARE: u16 = 0x0393;
     pub const TABLE_FLAGS: u16 = 0x039F;
     pub const MODERN: u16 = 0x03A9;
     pub const SHAPE_FLAGS: u16 = 0x03BF;
+    pub const IN_LINE_FLAGS: u16 = 0x053F;
 }
 
 #[derive(Clone, Copy)]
@@ -126,6 +138,13 @@ impl<'a> Props<'a> {
         out
     }
 
+    /// Plain values, for a shape that isn't from an old file.
+    pub fn of(values: impl IntoIterator<Item = (u16, i32)>) -> Props<'a> {
+        let mut out = Props::default();
+        values.into_iter().for_each(|(id, v)| out.set(id, Value::Plain(v as u32)));
+        out
+    }
+
     fn set(&mut self, id: u16, value: Value<'a>) {
         match self.0.binary_search_by_key(&id, |p| p.0) {
             Ok(at) => {
@@ -142,6 +161,15 @@ impl<'a> Props<'a> {
             Err(at) if self.0.len() < 512 => self.0.insert(at, (id, value)),
             Err(_) => {}
         }
+    }
+
+    /// Sets one, for a format that has these properties in a way of its own.
+    pub fn put(&mut self, id: u16, value: u32) {
+        self.set(id, Value::Plain(value));
+    }
+
+    pub fn put_data(&mut self, id: u16, data: &'a [u8]) {
+        self.set(id, Value::Data(data));
     }
 
     fn value(&self, id: u16) -> Option<Value<'a>> {
@@ -177,7 +205,7 @@ impl<'a> Props<'a> {
     }
 
     pub fn text(&self, id: u16) -> Option<String> {
-        self.data(id).map(super::records::utf16).filter(|t| !t.is_empty())
+        self.data(id).map(crate::records::utf16).filter(|t| !t.is_empty())
     }
 
     /// One of the flags kept together in a number: its upper half says which of the lower half count.
@@ -254,6 +282,8 @@ pub struct Shape<'a> {
     flags: u32,
     pub props: Props<'a>,
     pub anchor: Option<Rect>,
+    /// The anchor as the file has it. Excel's says which cells it's over.
+    pub anchor_data: &'a [u8],
     pub client: &'a [u8],
     pub text_box: Option<&'a [u8]>,
     pub group: Option<Group<'a>>,
@@ -295,7 +325,8 @@ impl<'a> Shape<'a> {
         self.client().find(|r| r.kind == kind::FOOTER_PLACEHOLDER)?.data.first().copied()
     }
 
-    fn read(record: &Record<'a>) -> Option<Shape<'a>> {
+    /// One shape, from its own record.
+    pub fn read(record: &Record<'a>) -> Option<Shape<'a>> {
         let atom = record.child(kind::SHAPE_ATOM)?;
         let mut shape = Shape {
             id: u32_at(atom.data, 0)?,
@@ -303,6 +334,7 @@ impl<'a> Shape<'a> {
             flags: u32_at(atom.data, 4)?,
             props: Props::default(),
             anchor: None,
+            anchor_data: &[],
             client: &[],
             text_box: None,
             group: None,
@@ -311,6 +343,7 @@ impl<'a> Shape<'a> {
             match r.kind {
                 kind::PROPS | kind::PROPS_2 | kind::PROPS_3 => shape.props.read(&r),
                 kind::ANCHOR => {
+                    shape.anchor_data = r.data;
                     let at =
                         |i: usize| if r.data.len() >= 16 { i32_at(r.data, i * 4) } else { u16_at(r.data, i * 2).map(|v| v as i16 as i32) };
                     shape.anchor =
@@ -354,6 +387,30 @@ pub fn rect(data: &[u8]) -> Option<Rect> {
     Some(Rect { left: i32_at(data, 0)?, top: i32_at(data, 4)?, right: i32_at(data, 8)?, bottom: i32_at(data, 12)? })
 }
 
+/// The box a shape is drawn in before it's turned. One that ends up nearer to lying on its side is
+/// stored with the box it has then: from 45 degrees up to 135, and the same on the other side.
+pub fn upright(r: Rect, props: &Props) -> Rect {
+    if !(45.0..135.0).contains(&props.fixed(prop::ROTATION).unwrap_or(0.0).rem_euclid(180.0)) {
+        return r;
+    }
+    let (w, h) = (r.width() as i64, r.height() as i64);
+    let left = r.left as i64 + (w - h) / 2;
+    let top = r.top as i64 + (h - w) / 2;
+    let fit = |v: i64| v.clamp(i32::MIN as i64 / 4, i32::MAX as i64 / 4) as i32;
+    Rect { left: fit(left), top: fit(top), right: fit(left + h), bottom: fit(top + w) }
+}
+
+/// How far a shape is turned, in degrees to the right. A mirrored one is stored turning left.
+pub fn turned(shape: &Shape, props: &Props) -> f64 {
+    let degrees = props.fixed(prop::ROTATION).unwrap_or(0.0);
+    let (h, v) = shape.flipped();
+    if h != v {
+        -degrees
+    } else {
+        degrees
+    }
+}
+
 /// A line from one shape to another: its own number, then for each end the shape and which of its
 /// points it's held at.
 pub struct Connection {
@@ -373,8 +430,12 @@ pub struct Drawing<'a> {
 impl<'a> Drawing<'a> {
     /// The drawing in a slide's record.
     pub fn read(slide: &Record<'a>) -> Drawing<'a> {
+        slide.child(kind::DRAWING).and_then(|d| d.child(kind::SLIDE_DRAWING)).map(|d| Drawing::of(&d)).unwrap_or_default()
+    }
+
+    /// A drawing from its own record (`OfficeArtDgContainer`), as Word and Excel keep it.
+    pub fn of(drawing: &Record<'a>) -> Drawing<'a> {
         let mut out = Drawing::default();
-        let Some(drawing) = slide.child(kind::DRAWING).and_then(|d| d.child(kind::SLIDE_DRAWING)) else { return out };
         for r in drawing.children() {
             match r.kind {
                 kind::GROUP => {

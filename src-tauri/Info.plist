@@ -32,6 +32,13 @@
 				<string>org.openxmlformats.wordprocessingml.document</string>
 				<string>org.openxmlformats.presentationml.presentation</string>
 				<string>com.microsoft.powerpoint.ppt</string>
+				<string>org.oasis-open.opendocument.presentation</string>
+				<string>com.microsoft.word.doc</string>
+				<string>public.rtf</string>
+				<string>org.oasis-open.opendocument.text</string>
+				<string>com.microsoft.excel.xls</string>
+				<string>com.microsoft.excel.sheet.binary.macroenabled</string>
+				<string>org.oasis-open.opendocument.spreadsheet</string>
 				<string>org.openxmlformats.spreadsheetml.sheet</string>
 				<string>org.openxmlformats.spreadsheetml.sheet.macroenabled</string>
 				<string>public.comma-separated-values-text</string>

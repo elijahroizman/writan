@@ -13,6 +13,18 @@ Replaces separate JS Office parsers with one Rust library (`crates/office-core`)
 
 See `crates/office-core/src/model/mod.rs` for `Document`, `Body`, `Raw` and `Origin`, `crates/office-core/src/layer.rs` for the `Layer` trait, and `crates/Cargo.toml` for the workspace crates.
 
+## Older formats and other apps'
+
+The core reads only the current formats. Everything else is converted to one of them first, in a worker and a WebAssembly module of its own that nothing loads until such a file is opened (`src/engine/import/`):
+
+- `crates/office-ppt-wasm` converts `.ppt`, and `crates/office-import-wasm` converts `.doc`, `.rtf`, `.odt`, `.xls`, `.xlsb`, `.ods` and `.odp`. Both write whole new files, not the core's model, so what they can carry over isn't limited by what Writan edits.
+- `crates/office-legacy` is what they share: the drawing records old Office files have in common, written as DrawingML, and the package writer.
+- Word documents go through one model (`office-import-wasm/src/word/model.rs`), and workbooks through another, so each reader only has to fill it in. `odf/` reads OpenDocument's packages and styles for all three kinds.
+- A file is known by what's in it (`src/engine/import/format.ts`), and saved beside the original under a name no file has (`freeName` in `src/state/workspace.ts`).
+- Nothing in these files is trusted. A length is checked before it's used, nesting and counts have limits, and a damaged file gives what can be read or a message.
+
+`tests/stress/convert/score.py` says how close conversions come: LibreOffice draws the original and the converted file, and it compares their words, page counts and pages. Give it a folder of real files, such as the test data of Apache POI and LibreOffice.
+
 ## Known gaps in the core
 
 - **Big workbooks:** read and written a row at a time (`xml::stream`, `formats/xlsx`), skipping untouched sheets on save. Plain cells, Excel's row attributes and the shared string table's existing entries never become XML trees; a cell the model can't hold whole (a rich inline string, a shared formula) still does.

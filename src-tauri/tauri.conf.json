@@ -103,6 +103,33 @@
       },
       {
         "ext": [
+          "doc"
+        ],
+        "name": "Word 97-2003 Document",
+        "role": "Editor",
+        "rank": "Alternate",
+        "mimeType": "application/msword"
+      },
+      {
+        "ext": [
+          "rtf"
+        ],
+        "name": "Rich Text Document",
+        "role": "Editor",
+        "rank": "Alternate",
+        "mimeType": "application/rtf"
+      },
+      {
+        "ext": [
+          "odt"
+        ],
+        "name": "OpenDocument Text",
+        "role": "Editor",
+        "rank": "Alternate",
+        "mimeType": "application/vnd.oasis.opendocument.text"
+      },
+      {
+        "ext": [
           "pptx"
         ],
         "name": "PowerPoint Presentation",
@@ -166,6 +193,15 @@
       },
       {
         "ext": [
+          "odp"
+        ],
+        "name": "OpenDocument Presentation",
+        "role": "Editor",
+        "rank": "Alternate",
+        "mimeType": "application/vnd.oasis.opendocument.presentation"
+      },
+      {
+        "ext": [
           "xlsx"
         ],
         "name": "Excel Workbook",
@@ -199,6 +235,33 @@
         "role": "Editor",
         "rank": "Alternate",
         "mimeType": "application/vnd.ms-excel.template.macroEnabled.12"
+      },
+      {
+        "ext": [
+          "xls"
+        ],
+        "name": "Excel 97-2003 Workbook",
+        "role": "Editor",
+        "rank": "Alternate",
+        "mimeType": "application/vnd.ms-excel"
+      },
+      {
+        "ext": [
+          "xlsb"
+        ],
+        "name": "Excel Binary Workbook",
+        "role": "Editor",
+        "rank": "Alternate",
+        "mimeType": "application/vnd.ms-excel.sheet.binary.macroEnabled.12"
+      },
+      {
+        "ext": [
+          "ods"
+        ],
+        "name": "OpenDocument Spreadsheet",
+        "role": "Editor",
+        "rank": "Alternate",
+        "mimeType": "application/vnd.oasis.opendocument.spreadsheet"
       },
       {
         "ext": [

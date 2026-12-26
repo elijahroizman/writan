@@ -7,6 +7,7 @@ Tests target data loss first, then malformed inputs and visual fidelity.
 - `harness/`: native Rust driver outside the `crates/` workspace (`cargo build --release --manifest-path tests/stress/harness/Cargo.toml`; run via `run-drive.sh`, `fuzz-loop.sh`).
 - `corpus/`: [real published documents](corpus/README.md), fetched by SHA-256.
 - `perf/`: `npm run perf` corpus.
+- `convert/`: [`score.py`](convert/score.py) compares converted files with the originals, both drawn by LibreOffice.
 
 Commit only small reproductions under `samples/`. Generate large cases on demand or list third-party URLs and hashes in `corpus/manifest.tsv`.
 

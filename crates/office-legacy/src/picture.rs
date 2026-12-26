@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 use std::io::Read;
 
-use super::package::Package;
-use super::records::{i32_at, kind, records, u16_at, u32_at, Record};
+use crate::package::Package;
+use crate::records::{i32_at, kind, records, u16_at, u32_at, Record};
 
 /// The most one drawing, and all of a deck's, may come to once unpacked.
 const LARGEST: u64 = 128 << 20;
@@ -102,7 +102,7 @@ impl<'a> Store<'a> {
                 _ => bitmap(data),
             };
         }
-        let (bounds, size) = (super::shape::rect(data.get(4..20)?)?, (i32_at(data, 20)?, i32_at(data, 24)?));
+        let (bounds, size) = (crate::shape::rect(data.get(4..20)?)?, (i32_at(data, 20)?, i32_at(data, 24)?));
         let packed = data.get(34..)?;
         let mut out = match record.kind {
             0xF01B => placeable(bounds, size).to_vec(),
@@ -143,7 +143,7 @@ fn entry<'a>(record: &Record<'a>, pictures: &'a [u8]) -> Option<Record<'a>> {
 }
 
 /// A bitmap as a file: its header, and one that says where its dots start.
-fn bitmap(data: &[u8]) -> Option<(&'static str, Vec<u8>)> {
+pub fn bitmap(data: &[u8]) -> Option<(&'static str, Vec<u8>)> {
     let header = u32_at(data, 0)?;
     let entry = if header == 12 { 3 } else { 4 };
     if !matches!(header, 12 | 40 | 52 | 56 | 64 | 108 | 124) {
@@ -168,7 +168,7 @@ fn bitmap(data: &[u8]) -> Option<(&'static str, Vec<u8>)> {
 
 /// The header a Windows metafile needs to be a file of its own: how large it is, and the box its
 /// drawing is in. `size` is in DrawingML's units.
-fn placeable(bounds: super::shape::Rect, size: (i32, i32)) -> [u8; 22] {
+pub fn placeable(bounds: crate::shape::Rect, size: (i32, i32)) -> [u8; 22] {
     let mut sides = [bounds.left, bounds.top, bounds.right, bounds.bottom];
     // Its numbers are short ones.
     while sides.iter().any(|s| i16::try_from(*s).is_err()) {

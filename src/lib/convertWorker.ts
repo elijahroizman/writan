@@ -1,7 +1,10 @@
 /// <reference lib="webworker" />
 
 import initWasm, { convertDocument, notesToDocx, ocrToDocx, pdfToDocx, toMarkdown } from '../engine/wasm/office_convert_wasm'
-import { isLegacyPpt, legacyPptToPptx } from '../engine/ppt/load'
+import { oldFormatOf } from '../engine/import/format'
+import { toCurrentFormat } from '../engine/import/load'
+import { engineKindOf } from '../engine/kind'
+import { newName } from './oldFormats'
 import wasmUrl from '../engine/wasm/office_convert_wasm_bg.wasm?url'
 
 export type ConvertWorkerRequest =
@@ -43,9 +46,11 @@ self.onmessage = async (event: MessageEvent<ConvertWorkerRequest>) => {
     if (msg.kind === 'notesToDocx') return replyBytes(msg.id, notesToDocx(msg.bytes, msg.name, msg.json, msg.media))
     let bytes = msg.bytes
     let name = msg.name
-    if (isLegacyPpt(bytes)) {
-      bytes = await legacyPptToPptx(bytes)
-      name = name.replace(/\.ppt$/i, '.pptx')
+    const kind = engineKindOf(name.split('.').pop() ?? '')
+    const format = kind && oldFormatOf(bytes, kind)
+    if (format) {
+      bytes = await toCurrentFormat(bytes, format)
+      name = newName(name, format)
     }
     if (msg.kind === 'toMarkdown') {
       const reply: ConvertWorkerResponse = { id: msg.id, kind: 'text', text: toMarkdown(bytes, name) }

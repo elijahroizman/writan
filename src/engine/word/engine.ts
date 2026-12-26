@@ -4,6 +4,7 @@
 
 import { fontsSettled, host, preloadFonts } from '../host'
 import { OfficeEngineBase, openHeldEngine } from '../base'
+import { inCurrentFormat } from '../import/client'
 import { expectKind, loadEngine, timer } from '../load'
 import { loadOnDemand, loadOnDemandToOpen, sendOnDemandIfWanted, startOnDemand, stopWaiting } from '../onDemand'
 import { BASE_FONTS } from '../preload'
@@ -260,6 +261,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     return openHeldEngine<WordEngine>('word', async (release, track, trackDoc) => {
       const t = timer()
       expectKind(bytes, 'word')
+      if (bytes) bytes = await inCurrentFormat(bytes, 'word')
       // A new document takes the paper of where the computer is, as Word's do.
       const blank = !bytes?.length
       if (bytes) startOnDemand(bytes)
