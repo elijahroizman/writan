@@ -126,7 +126,7 @@ try {
     if (ext === 'xlsx') await set(1, 1, '99')
     await finish(ext)
   }
-  await page.evaluate(() => { window.__sheets = window.__docxEditor = window.__slides = undefined; window.__haiku.delay = 1500 })
+  await page.evaluate(() => { window.__sheets = window.__docxEditor = window.__slides = undefined; window.__haiku.delay = 1500; window.__haiku.slips = 2 })
   await open('docx', 'pptx', 'xlsx')
   await page.waitForFunction(() => window.__haiku.questions.at(-1).numbers.some(n => n.value === 1) && window.__docxEditor && window.__slides)
   await set(1, 1, '100')
@@ -137,7 +137,7 @@ try {
   await set(6, 0, 'Another heading')
   await set(6, 1, '7')
   await page.getByText('Claude Code isn’t installed on this computer.').waitFor()
-  console.log('ok changes while Haiku reads, and a missing Claude Code')
+  console.log('ok changes while Haiku reads, a second try after a slip, and a missing Claude Code')
 } catch (e) {
   console.log(await page.evaluate(() => JSON.stringify({ asked: window.__haiku.questions, doc: window.__docxEditor?.doc.livingParagraphs(), slides: window.__slides?.doc.livingParagraphs(),
     links: [window.__docxLinks?.prose, window.__slidesLinks?.prose], settings: localStorage.getItem('workspace.settings') }, null, 1)))
