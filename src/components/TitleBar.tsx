@@ -13,6 +13,7 @@ import { HOME_TAB_ID, SPLIT_KINDS, stripEntries, useWorkspace } from '../state/w
 import type { DocKind } from '../lib/kinds'
 import { commandAvailable, pickSplit, runCommand } from '../App'
 import { keeperOf, useCollab } from '../collab/state'
+import { convertedFrom, newName } from '../lib/oldFormats'
 import { canExportMarkdown, canIncludeInPdfBundle, targetsForKind } from '../lib/convertMeta'
 import { showSharePanel, showVersionHistory, useConvertDialog } from '../state/modals'
 import { useRenderReport } from '../state/renderReport'
@@ -625,11 +626,12 @@ function AutosaveChip() {
   const block = autosaveBlock(tab, autosave)
   let icon = <Save size={14} />
   let text = ''
-  let title = tab.path ? `Autosaves to ${displayPath(tab.path)}` : 'This file has not been saved yet.'
+  const old = convertedFrom(tab)
+  let title = tab.path ? `Autosaves to ${displayPath(old ? newName(tab.path, old) : tab.path)}` : 'This file has not been saved yet.'
   if (block) {
     if (block.canSaveToEnable) {
       icon = <Save size={14} />
-      text = block.reason === 'legacy-ppt' ? 'Save as .pptx to autosave' : 'Save to enable autosave'
+      text = 'Save to enable autosave'
       title = `${block.message} Click or press ${keyLabel('Mod+S')} to save.`
       return (
         <button

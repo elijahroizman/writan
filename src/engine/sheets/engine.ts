@@ -3,6 +3,7 @@
 
 import { host, preloadFonts } from '../host'
 import { OfficeEngineBase, openHeldEngine } from '../base'
+import { inCurrentFormat } from '../import/client'
 import { expectKind, loadEngine, timer, type Engines } from '../load'
 import { loadOnDemand, sendOnDemandIfWanted, stopWaiting } from '../onDemand'
 import { BASE_FONTS } from '../preload'
@@ -559,6 +560,7 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   static open(bytes: Uint8Array | null, name: string): Promise<SheetsEngine> {
     return openHeldEngine<SheetsEngine>('sheets', async (release, track, trackDoc) => {
       const t = timer()
+      if (bytes) bytes = await inCurrentFormat(bytes, 'sheets')
       if (!/\.(csv|tsv)$/i.test(name) || bytes?.length) expectKind(bytes, 'sheets')
       const [engine] = await Promise.all([loadEngine('sheets'), preloadFonts(BASE_FONTS)])
       t('engine+fonts')
