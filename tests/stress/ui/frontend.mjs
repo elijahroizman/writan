@@ -5,8 +5,9 @@
 // what the page asked.
 import { launch, start, check, done, shot } from './harness.mjs'
 
-const BUILD = '/home/probe/writan-ui/dist-frontend'
-const init = (build) => {
+const INTERFACES = '/home/probe/Application Support/interfaces'
+const BUILD = `${INTERFACES}/writan-ui/dist-frontend`
+const init = ({ build, interfacesDir }) => {
   const state = JSON.parse(sessionStorage.getItem('frontend-test') ?? 'null') ?? { loads: 0, calls: [], inUse: false, folder: null }
   state.loads++
   const save = () => sessionStorage.setItem('frontend-test', JSON.stringify(state))
@@ -14,18 +15,22 @@ const init = (build) => {
   window.__frontendTest = state
   const real = window.__TAURI_INTERNALS__.invoke
   window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
-    if (cmd === 'plugin:dialog|open' && args?.options?.directory) return build
+    if (cmd === 'plugin:dialog|open' && args?.options?.directory) {
+      state.startedIn = args.options.defaultPath
+      save()
+      return build
+    }
     if (!cmd.startsWith('frontend_')) return real(cmd, args, opts)
     state.calls.push(args?.folder ? `${cmd} ${args.folder}` : cmd)
     if (cmd === 'frontend_use') Object.assign(state, { inUse: true, folder: args.folder })
     if (cmd === 'frontend_default') state.inUse = false
     save()
-    if (cmd === 'frontend_status') return { version: '1.1.0', inUse: state.inUse, folder: state.folder, waiting: false, note: null, errors: [] }
+    if (cmd === 'frontend_status') return { version: '1.1.0', inUse: state.inUse, folder: state.folder, interfacesDir, waiting: false, note: null, errors: [] }
     return null
   }
 }
 const { browser, page, logs } = await launch({ viewport: { width: 1200, height: 860 } })
-await page.addInitScript(init, BUILD)
+await page.addInitScript(init, { build: BUILD, interfacesDir: INTERFACES })
 const state = () => page.evaluate(() => window.__frontendTest)
 const reloaded = async (loads) => {
   await page.waitForFunction((n) => window.__frontendTest?.loads > n, loads, { timeout: 10000 })
@@ -76,6 +81,38 @@ try {
   await reloaded(loads)
   check('and loads the build', (await state()).calls.slice(calls).includes(`frontend_use ${BUILD}`), JSON.stringify((await state()).calls))
 
+  const guide = await page.evaluate(async () => {
+    const { runFrontendTool } = await window.__loadFrontendAgentTestApi()
+    return (await runFrontendTool('read_app_frontend', { guide: true }, true, 'Codex')).text
+  })
+  check('the guide puts an interface in the interfaces folder, quoted for its space', guide.includes(`cd "${INTERFACES}/<name>"`) && guide.includes(`"${INTERFACES}/<name>/dist-frontend"`), guide)
+
+  // Settings goes back to the default, and Load… starts in the interfaces folder.
+  const section = page.locator('.settings section', { has: page.getByRole('heading', { name: 'Interface', exact: true }) })
+  const openSettings = async () => {
+    // A page that has just reloaded may not hear the shortcut yet.
+    await page.waitForSelector('.app')
+    for (let i = 0; i < 5 && !(await page.locator('.settings').count()); i++) {
+      await page.keyboard.press('Control+,')
+      await page.waitForSelector('.settings', { timeout: 2000 }).catch(() => {})
+    }
+    await page.locator('.settings').getByText('Appearance', { exact: true }).first().click()
+    await section.waitFor()
+    return (await section.getByRole('button').allTextContents()).map((b) => b.trim()).join('|')
+  }
+  let buttons = await openSettings()
+  check('a changed interface offers Use default and Load…', buttons === 'Use default|Load…', buttons)
+  if (process.env.SHOTS) await shot(page, `${process.env.SHOTS}/frontend-settings-changed.png`, section)
+  loads = (await state()).loads
+  await section.getByRole('button', { name: 'Use default' }).click()
+  await reloaded(loads)
+  buttons = await openSettings()
+  check('the default offers only Load…', buttons === 'Load…', buttons)
+  if (process.env.SHOTS) await shot(page, `${process.env.SHOTS}/frontend-settings.png`, section)
+  loads = (await state()).loads
+  await section.getByRole('button', { name: 'Load…' }).click()
+  await reloaded(loads)
+  check('Load… starts in the interfaces folder and loads the pick', (await state()).startedIn === INTERFACES && (await state()).inUse, JSON.stringify(await state()))
 } catch (err) {
   check('run finished', false, String(err?.stack ?? err))
 } finally {
