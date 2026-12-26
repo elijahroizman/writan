@@ -7,7 +7,7 @@ mod agents;
 mod autofill;
 mod charts;
 mod collab;
-mod commands;
+pub(crate) mod commands;
 mod controls;
 mod date_axis;
 mod encoding;
@@ -1015,16 +1015,24 @@ impl SheetsView {
             return;
         }
         if self.calc.is_none() {
-            let (engine, _) = crate::calc::CalcEngine::build(&self.doc);
+            let (mut engine, _) = crate::calc::CalcEngine::build(&self.doc);
             if engine.formula_count() == 0 {
                 self.has_formulas = false;
                 self.circular.clear();
+                // The last formula may have been an array, taken out by someone else.
+                engine.rejoin(&mut self.doc);
                 return;
             }
             self.calc = Some(engine);
         }
         let mut calc = self.calc.take().unwrap();
+        calc.rejoin(&mut self.doc);
         let circular = calc.evaluate_all(&mut self.doc, self.now, &self.circular, self.results.as_mut());
+        if calc.arrays.has_dynamic() {
+            // They may reach past what was the last used row or column.
+            self.grids.clear();
+            self.grid_revision += 1;
+        }
         self.has_formulas = calc.formula_count() > 0;
         self.circular = circular;
         self.calc = if self.has_formulas { Some(calc) } else { None };
@@ -1042,7 +1050,7 @@ impl SheetsView {
             self.recalculate();
             return;
         };
-        if calc.formula_count() == 0 {
+        if calc.formula_count() == 0 && !calc.spills.pending() {
             self.has_formulas = false;
             self.circular.clear();
             return;
@@ -1050,8 +1058,18 @@ impl SheetsView {
         let (circular, dirty) = calc.evaluate_incremental(&mut self.doc, self.now, changed_cells, &self.circular, self.results.as_mut());
         self.has_formulas = calc.formula_count() > 0;
         self.circular = circular;
+        let arrays = calc.arrays.has_dynamic();
         self.calc = if self.has_formulas { Some(calc) } else { None };
         self.note_kept();
+        if arrays {
+            for (&sheet, grid) in &self.grids {
+                if dirty.iter().any(|&(s, r, c)| s == sheet && (r >= grid.content.0 || c >= grid.content.1)) {
+                    self.grids.clear();
+                    self.grid_revision += 1;
+                    break;
+                }
+            }
+        }
         if !dirty.is_empty() && self.cf_cache.values().any(crate::conditional::Rules::has_populated_value_caches) {
             self.invalidate_cf_values_for_keys(&dirty);
         }
@@ -2058,7 +2076,7 @@ impl SheetsView {
         let s = self.sheets().get(sheet);
         let value = s.map(|s| s.value(at).clone()).unwrap_or_default();
         let input = match crate::formula(&self.doc, sheet, at) {
-            Some(fm) => format!("={}", crate::formula::display_text(&fm)),
+            Some(fm) => format!("={}", crate::formula::display_text(&self.typed_formula(sheet, at, fm))),
             None => match &value {
                 Value::Number(n) if crate::numfmt::is_date_format(&f.number_format) => crate::display(&self.doc, sheet, at),
                 Value::Number(n) => office_core::model::format_number(*n),
@@ -2090,6 +2108,52 @@ impl SheetsView {
             table: self.table_at(sheet, at),
             kept: self.kept(sheet, at),
         }
+    }
+
+    /// What a defined name or table is, for [`crate::formula::arrays`].
+    pub(crate) fn named(&self, sheet: usize, name: &str) -> crate::formula::arrays::Named {
+        use crate::formula::{arrays::Named, Expr};
+        let names = crate::names(&self.doc);
+        let Some(i) = crate::find_name(names, Some(sheet), name) else {
+            let is = |tables: &[crate::tables::Table]| tables.iter().any(|t| t.is_called(name));
+            let table = match (&self.calc, &self.doc.package) {
+                (Some(calc), _) => is(&calc.tables),
+                (None, Some(pkg)) => is(&crate::tables::Table::read(pkg, self.sheets())),
+                (None, None) => false,
+            };
+            return if table { Named::Many } else { Named::One };
+        };
+        match &crate::parse_formula(&names[i].formula) {
+            Expr::Ref(r) if r.end.is_none_or(|end| end == r.start) => Named::One,
+            Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) => Named::One,
+            _ => Named::Many,
+        }
+    }
+
+    /// A cell's formula as typing it again would make the same one: with an `@` where one from
+    /// before dynamic arrays takes a single value from a range.
+    pub(crate) fn typed_formula(&self, sheet: usize, at: CellRef, text: String) -> String {
+        let cell = self.sheets().get(sheet).and_then(|s| s.cell(at));
+        if cell.is_some_and(crate::spill::is_array) {
+            return text;
+        }
+        crate::formula::arrays::explicit(&text, &|name| self.named(sheet, name))
+    }
+
+    /// Puts a formula in a cell as if it had been typed.
+    pub(crate) fn put_formula(&mut self, sheet: usize, at: CellRef, text: &str) {
+        let (text, origin) = self.settled(sheet, at, text.to_string());
+        let Some(s) = self.sheets_mut().get_mut(sheet) else { return };
+        let cell = s.cell_mut(at);
+        cell.formula = Some(Box::new(text));
+        cell.origin = origin;
+    }
+
+    /// A typed formula as its cell keeps it, with its markup if it's an array.
+    fn settled(&self, sheet: usize, at: CellRef, text: String) -> (String, office_core::model::Origin) {
+        let (text, array) = crate::formula::arrays::settle(text, &|name| self.named(sheet, name));
+        let origin = if array { crate::spill::markup(&text, at, crate::spill::mark(&self.doc)) } else { Default::default() };
+        (text, origin)
     }
 
     /// Whether the formula at `at` was due to be worked out again but kept the result stored in

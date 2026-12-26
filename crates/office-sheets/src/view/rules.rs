@@ -305,9 +305,7 @@ impl SheetsView {
             let s = &mut self.sheets_mut()[sheet];
             s.part = Some(sheet_part);
             for (at, formula) in followers {
-                let cell = s.cell_mut(at);
-                cell.formula = Some(Box::new(formula));
-                super::commands::drop_formula_markup(&mut cell.origin);
+                super::commands::rewrite_formula(s.cell_mut(at), formula);
             }
             let mut root = s.origin.get().cloned().unwrap_or_else(new_worksheet);
             let mut parts = root.child(ns::X, "tableParts").cloned().unwrap_or_else(|| x("tableParts"));

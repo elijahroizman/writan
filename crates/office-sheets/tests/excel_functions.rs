@@ -106,3 +106,102 @@ fn text_reads_as_a_date_in_the_workbooks_order() {
         assert_eq!(error(&mut v, &format!("=\"{text}\"+0")), "#VALUE!", "{text}");
     }
 }
+
+/// An example from the page of each family of functions, with the result it gives there.
+#[test]
+fn results_are_the_ones_microsoft_documents() {
+    let mut v = book(&[
+        ("A1", "Tree"),
+        ("B1", "Height"),
+        ("C1", "Yield"),
+        ("A2", "Apple"),
+        ("B2", "18"),
+        ("C2", "14"),
+        ("A3", "Pear"),
+        ("B3", "12"),
+        ("C3", "10"),
+        ("A4", "Cherry"),
+        ("B4", "13"),
+        ("C4", "9"),
+        ("A5", "Apple"),
+        ("B5", "14"),
+        ("C5", "10"),
+        ("E1", "Tree"),
+        ("E2", "Apple"),
+        ("F1", "Height"),
+        ("F2", ">15"),
+    ]);
+    // Told apart to as many digits as the page has.
+    for (formula, wanted, within) in [
+        ("AGGREGATE(14,6,B2:B5,2)", 14.0, 0.0),
+        ("ARABIC(\"mcmxii\")", 1912.0, 0.0),
+        ("COMBINA(10,3)", 220.0, 0.0),
+        ("MDETERM({3,6,1;1,1,0;3,10,2})", 1.0, 1e-9),
+        ("BETA.DIST(2,8,10,TRUE,1,3)", 0.6854706, 5e-8),
+        ("BETA.INV(0.685470581,8,10,1,3)", 2.0, 1e-6),
+        ("BINOM.DIST.RANGE(60,0.75,45,50)", 0.523629793, 5e-10),
+        ("CHISQ.INV.RT(0.050001,10)", 18.306973, 5e-7),
+        ("CONFIDENCE.T(0.05,1,50)", 0.284196855, 5e-10),
+        ("F.INV.RT(0.01,6,4)", 15.20686486, 5e-9),
+        ("GAMMA.INV(0.068094,9,2)", 10.0000112, 5e-8),
+        ("HYPGEOM.DIST(1,4,8,20,TRUE)", 0.465428, 5e-7),
+        ("LOGNORM.INV(0.039084,3.5,1.2)", 4.0000252, 5e-8),
+        ("NEGBINOM.DIST(10,5,0.25,TRUE)", 0.3135141, 5e-8),
+        ("NORM.S.INV(0.908789)", 1.3333347, 5e-8),
+        ("T.INV.2T(0.546449,60)", 0.606533, 5e-7),
+        ("T.TEST({3,4,5,8,9,1,2,4,5},{6,19,3,2,14,4,5,17,1},2,1)", 0.196016, 5e-7),
+        ("Z.TEST({3,6,7,8,6,5,4,2,1,9},4)", 0.090574, 5e-7),
+        // Excel's is an approximation: it's 0.3299257277 to more digits.
+        ("BESSELJ(1.9,2)", 0.329925829, 2e-7),
+        ("BESSELY(2.5,1)", 0.145918138, 5e-9),
+        ("BIN2DEC(\"1111111111\")", -1.0, 0.0),
+        ("BITXOR(5,3)", 6.0, 0.0),
+        ("CONVERT(CONVERT(100,\"ft\",\"m\"),\"ft\",\"m\")", 9.290304, 1e-9),
+        ("ERF(0.745)", 0.70792892, 5e-9),
+        ("IMABS(\"5+12i\")", 13.0, 0.0),
+        ("ACCRINT(\"4/5/2008\",\"8/31/2008\",\"5/1/2008\",0.1,1000,2,0,TRUE)", 7.22222222, 5e-9),
+        ("AMORDEGRC(2400,\"8/19/2008\",\"12/31/2008\",300,1,0.15,1)", 776.0, 0.0),
+        ("DB(1000000,100000,6,7,7)", 15845.10, 5e-3),
+        ("DURATION(\"7/1/2018\",\"1/1/2048\",0.08,0.09,2,1)", 10.9191453, 5e-8),
+        ("MIRR({-120000,39000,30000,21000,37000,46000},0.1,0.12)", 0.126094, 5e-7),
+        ("ODDFPRICE(\"11/11/2008\",\"3/1/2021\",\"10/15/2008\",\"3/1/2009\",0.0785,0.0625,100,2,1)", 113.597717, 5e-7),
+        ("ODDLYIELD(\"4/20/2008\",\"6/15/2008\",\"12/24/2007\",0.0375,99.875,100,2,0)", 0.045192, 5e-7),
+        ("PRICE(\"2/15/2008\",\"11/15/2017\",0.0575,0.065,100,2,0)", 94.63436, 5e-6),
+        ("VDB(2400,300,10,0,0.875,1.5)", 315.0, 1e-9),
+        ("YIELD(\"2/15/2008\",\"11/15/2016\",0.0575,95.04287,100,2,0)", 0.065, 5e-8),
+        ("DSUM(A1:C5,\"Yield\",E1:F2)", 14.0, 0.0),
+        ("DGET(A1:C5,\"Yield\",E1:F2)", 14.0, 0.0),
+        ("NETWORKDAYS.INTL(DATE(2006,1,1),DATE(2006,2,1),\"0010001\",{\"1/2/2006\",\"1/16/2006\"})", 20.0, 0.0),
+        ("LAMBDA(temp,5/9*(temp-32))(104)", 40.0, 1e-12),
+        ("REDUCE(0,B2:B5,LAMBDA(a,b,a+b^2))", 833.0, 0.0),
+        ("LET(x,5,SUM(x,1))", 6.0, 0.0),
+        ("LOOKUP(12.5,{10,12,13},{1,2,3})", 2.0, 0.0),
+        ("SUM(FILTER(C2:C5,A2:A5=\"apple\"))", 24.0, 0.0),
+        ("SUM(XLOOKUP(\"Pear\",A2:A5,B2:C5))", 22.0, 0.0),
+    ] {
+        let got = number(&mut v, &format!("={formula}"));
+        assert!((got - wanted).abs() <= within, "{formula} gave {got}, not {wanted}");
+    }
+    for (formula, wanted) in [
+        ("ROMAN(499,4)", "ID"),
+        ("BASE(15,2,10)", "0000001111"),
+        ("DEC2HEX(-54)", "FFFFFFFFCA"),
+        ("IMPOWER(\"2+3i\",3)", "-46+9.00000000000001i"),
+        ("BAHTTEXT(1234)", "หนึ่งพันสองร้อยสามสิบสี่บาทถ้วน"),
+        ("TEXTJOIN(\"|\",FALSE,TEXTSPLIT(\"Do. Or do not.\",\".\"))", "Do| Or do not|"),
+        ("REGEXREPLACE(\"SoniaBrown\",\"([A-Z][a-z]+)([A-Z][a-z]+)\",\"$2, $1\")", "Brown, Sonia"),
+        ("ARRAYTOTEXT(A2:B3,1)", "{\"Apple\",18;\"Pear\",12}"),
+        ("ARRAYTOTEXT(GROUPBY(A2:A5,C2:C5,SUM),1)", "{\"Apple\",24;\"Cherry\",9;\"Pear\",10;\"Total\",43}"),
+        (
+            "ARRAYTOTEXT(PIVOTBY(A2:A5,B2:B5>13,C2:C5,SUM,,0,,0),1)",
+            "{\"\",FALSE,TRUE;\"Apple\",\"\",24;\"Cherry\",9,\"\";\"Pear\",10,\"\"}",
+        ),
+        ("ADDRESS(2,3,2,FALSE)", "R2C[3]"),
+        ("FILTERXML(\"<a><b n='1'>x</b><b n='2'>y</b></a>\",\"//b[@n='2']\")", "y"),
+    ] {
+        assert_eq!(value(&mut v, &format!("={formula}")), Value::Text(wanted.into()), "{formula}");
+    }
+    // One Writan can't ask for, and one that never ends.
+    assert_eq!(error(&mut v, "=WEBSERVICE(\"https://example.com\")"), "#CONNECT!");
+    assert_eq!(error(&mut v, "=LET(f,LAMBDA(g,n,g(g,n+1)+g(g,n+2)),f(f,1))"), "#NUM!");
+}

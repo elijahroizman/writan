@@ -926,6 +926,7 @@ dependencies = [
 name = "office-sheets"
 version = "0.1.0"
 dependencies = [
+ "libm",
  "office-core",
  "office-engine",
  "office-slides",

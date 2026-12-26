@@ -135,6 +135,10 @@ struct SentCell {
     origin: Origin,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     inline_str: Option<bool>,
+    /// What an array that can't be worked out came to, apart from `origin` so that an app from
+    /// before it doesn't write it in a file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -867,6 +871,7 @@ impl SheetsView {
         let all = if book { 0..self.sheets().len() } else { s.sheet..s.sheet + 1 };
         let before = self.sheets()[all.clone()].to_vec();
         let mut twice = |a: i64, b: i64| {
+            self.fold_arrays(s.sheet);
             let mut once = |n: i64| {
                 self.shift_cells(s.sheet, s.rows, s.at, n);
                 if book {
@@ -896,6 +901,7 @@ impl SheetsView {
     }
 
     fn sent_cell(&self, c: &SheetCell) -> SentCell {
+        let c = &*crate::spill::blanked(c);
         SentCell {
             col: c.col,
             value: c.value.clone(),
@@ -907,18 +913,28 @@ impl SheetsView {
                     SentStyle::Format(Box::new(self.cell_format(i)))
                 }
             }),
-            origin: c.origin.clone(),
+            origin: {
+                let mut origin = c.origin.clone();
+                crate::spill::hold(&mut origin, None);
+                origin
+            },
             inline_str: Some(c.inline_str.0),
+            held: crate::spill::held_text(c),
         }
     }
 
     /// A cell as checked against a step's fingerprint: a formula's result is left out, since
     /// it's worked out again after every change and a copy taking back its own pending change
     /// doesn't work it out again before checking.
+    fn checked(&self, c: Option<&SheetCell>) -> Option<SentCell> {
+        c.filter(|c| !crate::spill::is_ghost(c)).map(|c| self.checked_cell(c))
+    }
+
     fn checked_cell(&self, c: &SheetCell) -> SentCell {
         let mut sent = self.sent_cell(c);
         // Keep `inline_str` out of conflict fingerprints so older peers still match cells.
         sent.inline_str = None;
+        sent.held = None;
         if c.formula.is_some() || c.origin.get().is_some_and(|o| o.elements().any(|e| e.local == "f")) {
             sent.value = office_core::model::Value::Empty;
         }
@@ -928,12 +944,10 @@ impl SheetsView {
     fn checked_sheet_struct(&self, s: &Sheet) -> SentSheet {
         SentSheet {
             name: s.name.clone(),
-            rows: s
-                .rows
-                .iter()
-                .map(|r| SentRow {
+            rows: crate::spill::own_rows(s)
+                .map(|(r, cells)| SentRow {
                     index: r.index,
-                    cells: r.cells.iter().map(|c| self.checked_cell(c)).collect(),
+                    cells: cells.into_iter().map(|c| self.checked_cell(c)).collect(),
                     origin: self.sent_row(&r.origin),
                 })
                 .collect(),
@@ -960,7 +974,7 @@ impl SheetsView {
 
     fn checked_sheet(&self, s: &Sheet) -> Value {
         let mut sent = serde_json::to_value(self.sent_sheet(s)).unwrap_or(Value::Null);
-        let cells = s.rows.iter().flat_map(|r| r.cells.iter());
+        let cells = crate::spill::own_rows(s).flat_map(|r| r.1);
         let sent_cells = sent["rows"].as_array_mut().into_iter().flatten().flat_map(|r| r["cells"].as_array_mut().into_iter().flatten());
         for (sent, c) in sent_cells.zip(cells) {
             *sent = serde_json::to_value(self.checked_cell(c)).unwrap_or(Value::Null);
@@ -981,25 +995,28 @@ impl SheetsView {
                 (i != 0).then_some(i)
             }
         });
+        let mut origin = c.origin;
+        if c.held.is_some() {
+            crate::spill::hold(&mut origin, c.held);
+        }
         SheetCell {
             col: c.col,
             value: c.value,
             formula: c.formula.map(Box::new),
             style,
-            origin: c.origin,
+            origin,
             inline_str: office_core::model::InlineFlag(c.inline_str.unwrap_or(false)),
+            spilled: Default::default(),
         }
     }
 
     fn sent_sheet(&self, s: &Sheet) -> SentSheet {
         SentSheet {
             name: s.name.clone(),
-            rows: s
-                .rows
-                .iter()
-                .map(|r| SentRow {
+            rows: crate::spill::own_rows(s)
+                .map(|(r, cells)| SentRow {
                     index: r.index,
-                    cells: r.cells.iter().map(|c| self.sent_cell(c)).collect(),
+                    cells: cells.into_iter().map(|c| self.sent_cell(c)).collect(),
                     origin: self.sent_row(&r.origin),
                 })
                 .collect(),
@@ -1329,7 +1346,7 @@ impl SheetsView {
             let place = places(&lost.iter().map(|l| l.1).collect::<Vec<_>>());
             let right = |s: &CStep| {
                 let CStep::Cells { cells, .. } = s else { return false };
-                cells.iter().zip(&lost).all(|(c, (e, _))| e[1] == fingerprint(&c.1.as_ref().map(|c| self.checked_cell(c))))
+                cells.iter().zip(&lost).all(|(c, (e, _))| e[1] == fingerprint(&self.checked(c.1.as_ref())))
             };
             let CStep::Cells { cells, .. } = self.was(&place, &moves, since, right)? else { return None };
             for ((at, was, _), (e, _)) in cells.into_iter().zip(&lost) {
@@ -1343,10 +1360,10 @@ impl SheetsView {
         }
         // Every cell must still be what the step replaced before any of them changes.
         let checks: Vec<&str> = sent.iter().map(|e| e[1].as_str()).collect::<Option<_>>()?;
-        let is = |i: usize, c: Option<&SheetCell>| fingerprint(&c.map(|c| self.checked_cell(c))) == checks[i];
+        let is = |i: usize, c: Option<&SheetCell>| fingerprint(&self.checked(c)) == checks[i];
         let live = self.sheets().get(sheet)?;
         let mut was: Vec<Option<Option<SheetCell>>> =
-            now.iter().enumerate().map(|(i, c)| Some(live.cell(c.0)).filter(|l| is(i, *l)).map(|l| l.cloned())).collect();
+            now.iter().enumerate().map(|(i, c)| Some(live.cell(c.0)).filter(|l| is(i, *l)).map(crate::spill::own)).collect();
         let missing: Vec<usize> = (0..was.len()).filter(|&i| was[i].is_none()).collect();
         if !missing.is_empty() {
             if moves.is_empty() {
@@ -1385,7 +1402,7 @@ impl SheetsView {
             return None;
         }
         for (k, (at, old, new)) in cells.iter_mut().enumerate() {
-            let live = self.sheets()[sheet].cell(*at).cloned();
+            let live = crate::spill::own(self.sheets()[sheet].cell(*at));
             if let Some((from, _, made)) = mine.get(k) {
                 if !super::agents::same_cell(old.as_ref(), live.as_ref()) {
                     return None;
@@ -1399,7 +1416,7 @@ impl SheetsView {
                 let text = |c: &Option<SheetCell>| c.as_ref().and_then(|c| c.formula.clone());
                 if from != at || text(made) != text(new) {
                     if let Some(c) = new {
-                        c.origin = Default::default();
+                        c.origin = crate::spill::moved(c, *from, *at);
                     }
                 }
             }
@@ -2385,6 +2402,7 @@ fn moved_sheets(sheets: Vec<Sheet>, s: Shift, book: bool) -> Vec<Sheet> {
     let mut doc = Document::new(office_core::model::Kind::Sheets);
     doc.body = office_core::model::Body::Workbook { sheets };
     let mut v = SheetsView::scratch(doc, office_core::model::Kind::Sheets);
+    v.fold_arrays(s.sheet);
     v.shift_cells(s.sheet, s.rows, s.at, s.n);
     if book {
         v.shift_other_sheets(s);
@@ -2719,6 +2737,10 @@ impl Moved {
                         move_formula(new);
                         let to = if local { s.cell_after(*at) } else { Some(*at) };
                         if let Some(to) = to {
+                            // An array's markup has its text, and the cells it fills.
+                            for c in old.iter_mut().chain(new.iter_mut()).filter(|c| crate::spill::is_array(c)) {
+                                c.origin = crate::spill::moved(c, *at, to);
+                            }
                             *at = to;
                             old.iter_mut().chain(new).for_each(|c| c.col = to.col);
                         }
@@ -3063,7 +3085,7 @@ impl Shared for SheetsView {
                 "k": "cells",
                 "sheet": sheet,
                 "cells": cells.iter().map(|(at, old, new)| {
-                    let check = fingerprint(&old.as_ref().map(|c| self.checked_cell(c)));
+                    let check = fingerprint(&self.checked(old.as_ref()));
                     let old = old.as_ref().map(|c| self.sent_cell(c));
                     json!([at, check, send_content(&old, &new.as_ref().map(|c| self.sent_cell(c)))])
                 }).collect::<Vec<_>>(),
@@ -3431,7 +3453,15 @@ mod tests {
         }
 
         fn normalized(&self, i: usize) -> serde_json::Value {
-            serde_json::to_value(self.views[i].sent_sheets(self.views[i].sheets())).unwrap()
+            serde_json::to_value((self.views[i].sent_sheets(self.views[i].sheets()), self.filled(i))).unwrap()
+        }
+
+        /// What arrays fill cells with, which isn't sent: each copy works it out.
+        fn filled(&self, i: usize) -> Vec<(usize, String, String)> {
+            let sheets = self.views[i].sheets().iter().enumerate();
+            let cells = sheets.flat_map(|(s, sheet)| sheet.rows.iter().flat_map(move |r| r.cells.iter().map(move |c| (s, r.index, c))));
+            let filled = cells.filter(|(.., c)| c.spilled.yes());
+            filled.map(|(s, row, c)| (s, CellRef::new(row, c.col).to_string(), c.value.display().to_string())).collect()
         }
     }
 
@@ -3450,6 +3480,218 @@ mod tests {
         let a = room.views[0].save().unwrap();
         let b = room.views[1].save().unwrap();
         assert_eq!(part(&a, "xl/worksheets/sheet1.xml"), part(&b, "xl/worksheets/sheet1.xml"));
+    }
+
+    /// What a dynamic array fills isn't sent: each copy works it out, and typing in one of those
+    /// cells replaces an empty one whatever the copies have there.
+    #[test]
+    fn dynamic_arrays_fill_their_cells_on_every_copy() {
+        let mut room = Room::new(&book(), 2);
+        let shown = |room: &Room, i: usize| {
+            let s = &room.views[i].sheets()[0];
+            ["D1", "D2", "D3", "D4"].map(|c| s.value(at(c)).display()).join(",")
+        };
+        room.views[0].set_input(0, at("F1"), "3");
+        set(&mut room, 0, "D1", "=SEQUENCE(F1)");
+        assert_eq!([shown(&room, 0), shown(&room, 1)], ["1,2,3,", "1,2,3,"]);
+        // Longer on one copy as the other types where it'll reach.
+        room.views[0].set_input(0, at("F1"), "4");
+        room.views[1].set_input(0, at("D4"), "x");
+        room.sync();
+        assert_eq!([shown(&room, 0), shown(&room, 1)], ["#SPILL!,,,x", "#SPILL!,,,x"]);
+        set(&mut room, 0, "D4", "");
+        // Over a cell it fills, there and back, and formatting one.
+        set(&mut room, 1, "D2", "y");
+        assert_eq!([shown(&room, 0), shown(&room, 1)], ["#SPILL!,y,,", "#SPILL!,y,,"]);
+        assert!(room.views[1].undo());
+        room.sync();
+        let bold = super::super::FormatPatch { bold: Some(true), ..Default::default() };
+        room.views[0].format(0, Range::parse("D2:D3").unwrap(), &bold);
+        room.sync();
+        assert_eq!([shown(&room, 0), shown(&room, 1)], ["1,2,3,4", "1,2,3,4"]);
+        room.views[1].shift_rows(0, 0, 1);
+        room.sync();
+        assert_eq!([shown(&room, 0), shown(&room, 1)], [",1,2,3", ",1,2,3"]);
+        room.agree();
+    }
+
+    /// The last formula of a workbook, deleted or typed over on another copy, takes what it filled
+    /// with it.
+    #[test]
+    fn the_last_array_goes_from_every_copy() {
+        for typed in ["", "7"] {
+            let mut doc = SheetsView::blank(office_core::model::Kind::Sheets);
+            doc.set_input(0, at("A1"), "=SEQUENCE(3)");
+            let mut room = Room::new(&doc.save().unwrap(), 2);
+            set(&mut room, 0, "A1", typed);
+            for v in &room.views {
+                let s = &v.sheets()[0];
+                assert_eq!(["A1", "A2", "A3"].map(|c| s.value(at(c)).display()).join(","), format!("{typed},,"));
+            }
+            room.agree();
+        }
+    }
+
+    /// Arrays that depend on how far the sheet or another array goes come out alike.
+    #[test]
+    fn arrays_that_read_others_agree_on_every_copy() {
+        let mut room = Room::new(&book(), 2);
+        for (cell, text) in [("J1", "1"), ("K1", "=SEQUENCE(J1)"), ("L1", "=INDIRECT(\"K1:K3\")"), ("N1", "=L2")] {
+            set(&mut room, 0, cell, text);
+        }
+        for (cell, text) in [("P2", "=VLOOKUP(A:A,A:C,2,FALSE)"), ("Q1", "=A:A"), ("R2", "=UNIQUE(A:A)"), ("S2", "=FILTER(B:B,B:B<>\"\")")]
+        {
+            set(&mut room, 0, cell, text);
+        }
+        for (i, text) in ["3", "2", "4", "1", "3"].into_iter().enumerate() {
+            set(&mut room, i % 2, "J1", text);
+            set(&mut room, (i + 1) % 2, "A3", text);
+            let shown = |v: &SheetsView| -> Vec<String> {
+                let s = &v.sheets()[0];
+                (0..12).flat_map(|r| (9..20).map(move |c| s.value(CellRef::new(r, c)).display())).collect()
+            };
+            assert_eq!(shown(&room.views[0]), shown(&room.views[1]), "after {text}");
+            room.agree();
+        }
+        assert_eq!(room.views[0].sheets()[0].value(at("N1")).display(), "2");
+    }
+
+    /// An array typed while someone's deletion was there is still one once that's undone, in the file
+    /// too, and what reads one that was in someone's way is right on every copy.
+    #[test]
+    fn arrays_survive_what_others_undo() {
+        for (rows, cell, formula, back) in [(true, "C1", "=A1:A7*2", "=A1:A8*2"), (false, "A12", "=A1:B1*2", "=A1:C1*2")] {
+            let mut room = Room::new(&book(), 2);
+            for text in ["A1", "A2", "A8", "B1", "C1"] {
+                set(&mut room, 0, text, "3");
+            }
+            if rows {
+                set(&mut room, 0, "C1", "");
+                room.views[1].shift_rows(0, 5, -1);
+            } else {
+                room.views[1].shift_cols(0, 1, -1);
+            }
+            room.sync();
+            set(&mut room, 0, cell, formula);
+            assert!(room.views[1].undo());
+            room.sync();
+            room.agree();
+            for v in &mut room.views {
+                assert_eq!(v.cell_info(0, at(cell)).input, back);
+                let saved = SheetsView::open(&v.save().unwrap(), "x.xlsx").unwrap();
+                assert_eq!(saved.cell_info(0, at(cell)).input, back, "saved");
+            }
+        }
+        let mut room = Room::new(&book(), 2);
+        set(&mut room, 1, "L4", "=SEQUENCE(4)");
+        set(&mut room, 1, "K2", "=SUM(L5:L7)");
+        set(&mut room, 0, "L6", "x");
+        assert!(room.views[0].undo());
+        room.sync();
+        room.agree();
+        assert_eq!([0, 1].map(|i| room.views[i].sheets()[0].value(at("K2")).display().to_string()), ["9", "9"]);
+    }
+
+    /// The cells an array entered with Ctrl+Shift+Enter says it fills go where someone's undo puts it.
+    #[test]
+    fn an_undo_moves_the_cells_an_array_says_it_fills() {
+        let mut doc = SheetsView::blank(office_core::model::Kind::Sheets);
+        for row in 1..=9 {
+            doc.set_input(0, at(&format!("A{row}")), &row.to_string());
+            doc.set_input(0, at(&format!("B{row}")), "2");
+        }
+        doc.add_sheet();
+        let first = doc.sheets()[0].name.clone();
+        doc.set_input(1, at("C4"), &format!("=SUM({first}!A1:A9)"));
+        let bytes = doc.save().unwrap();
+        let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
+        let sheet = String::from_utf8(part(&bytes, "xl/worksheets/sheet2.xml")).unwrap();
+        let array = format!("<f t=\"array\" ref=\"C4\">SUM({first}!A1:A9*{first}!B1:B9)</f>");
+        let sheet = sheet.replace(&format!("<f>SUM({first}!A1:A9)</f>"), &array);
+        assert!(sheet.contains(&array));
+        pkg.replace("xl/worksheets/sheet2.xml", sheet.into_bytes()).unwrap();
+        let mut room = Room::new(&pkg.to_bytes().unwrap(), 2);
+        room.views[0].shift_rows(1, 1, -1);
+        room.sync();
+        room.views[1].shift_rows(0, 8, -1);
+        room.sync();
+        assert!(room.views[0].undo());
+        room.sync();
+        room.agree();
+        for v in &mut room.views {
+            v.set_input(0, at("A1"), "100");
+            v.collab_take();
+            let sheet = String::from_utf8(part(&v.save().unwrap(), "xl/worksheets/sheet2.xml")).unwrap();
+            let array = format!("t=\"array\" ref=\"C4\">SUM({first}!A1:A8*{first}!B1:B8)<");
+            assert!(sheet.contains(&array), "{sheet}");
+            assert_eq!(v.cell_info(1, at("C4")).display, "270");
+        }
+    }
+
+    /// Values pasted over the array that showed them are everyone's.
+    #[test]
+    fn values_pasted_over_an_array_are_on_every_copy() {
+        let mut room = Room::new(&book(), 2);
+        set(&mut room, 0, "J1", "=SEQUENCE(3)");
+        set(&mut room, 0, "K1", "=SUM(J1:J3)");
+        let shown = |room: &Room| {
+            room.agree();
+            [0, 1].map(|i| ["J1", "J2", "J3", "K1"].map(|c| room.views[i].sheets()[0].value(at(c)).display()).join(","))
+        };
+        let range = Range::parse("J1:J3").unwrap();
+        for text in [true, false] {
+            let (copied, held) = room.views[0].copy(0, range, None);
+            let held = held.filter(|_| !text);
+            room.views[0].paste_as(0, range, &copied, held, super::super::PasteKind::Values);
+            room.sync();
+            assert_eq!(shown(&room), ["1,2,3,6"; 2]);
+            assert_eq!(room.views[1].cell_info(0, at("J1")).input, "1");
+            assert!(room.views[0].undo());
+            room.sync();
+            assert_eq!(shown(&room), ["1,2,3,6"; 2]);
+            assert_eq!(room.views[1].cell_info(0, at("J1")).input, "=SEQUENCE(3)");
+        }
+    }
+
+    /// What only Excel can work out is on every copy again once it's put back on one.
+    #[test]
+    fn an_array_only_excel_works_out_comes_back_on_every_copy() {
+        let mut doc = SheetsView::blank(office_core::model::Kind::Sheets);
+        doc.set_input(0, at("A1"), "=SEQUENCE(3)");
+        let bytes = doc.save().unwrap();
+        let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
+        let sheet = String::from_utf8(part(&bytes, "xl/worksheets/sheet1.xml")).unwrap();
+        let sheet = sheet.replace("_xlfn.SEQUENCE(3)", "_xlfn.STOCKHISTORY(1,2)");
+        pkg.replace("xl/worksheets/sheet1.xml", sheet.into_bytes()).unwrap();
+        let mut room = Room::new(&pkg.to_bytes().unwrap(), 2);
+        let shown = |room: &Room| {
+            room.agree();
+            [0, 1].map(|i| ["A1", "A2", "A3", "A4"].map(|c| room.views[i].sheets()[0].value(at(c)).display()).join(","))
+        };
+        set(&mut room, 0, "A1", "7");
+        assert_eq!(shown(&room), ["7,,,"; 2]);
+        assert!(room.views[0].undo());
+        room.sync();
+        assert_eq!(shown(&room), ["1,2,3,"; 2]);
+        // Something in its way on both, and gone again, by undoing or not.
+        for undone in [true, false] {
+            set(&mut room, 0, "A2", "7");
+            assert_eq!(shown(&room), ["#SPILL!,7,,"; 2]);
+            if undone {
+                assert!(room.views[0].undo());
+            } else {
+                room.views[0].set_input(0, at("A2"), "");
+            }
+            room.sync();
+            assert_eq!(shown(&room), ["1,2,3,"; 2]);
+        }
+        room.views[1].shift_rows(0, 0, 1);
+        room.sync();
+        assert_eq!(shown(&room), [",1,2,3"; 2]);
+        for v in &mut room.views {
+            let sheet = String::from_utf8(part(&v.save().unwrap(), "xl/worksheets/sheet1.xml")).unwrap();
+            assert!(!sheet.contains("held"), "{sheet}");
+        }
     }
 
     #[test]
@@ -4237,9 +4479,17 @@ mod tests {
     /// someone deleted it refers to nothing, also when the row comes back: that shows. A name was there
     /// all along, and goes and comes back with the row.
     fn misplaced(v: &SheetsView) -> Vec<String> {
+        // Where the items themselves are, down column A or along the first row, rather than a copy of a
+        // name or a formula that shows it.
+        let cells = || {
+            let all = v.sheets()[0].rows.iter().flat_map(|r| r.cells.iter().map(move |c| (r.index, c)));
+            all.filter(|(_, c)| c.formula.is_none() && !c.spilled.yes())
+        };
+        let item = |c: &SheetCell| matches!(&c.value, Value::Text(t) if t.starts_with("item"));
+        let down = cells().any(|(row, c)| c.col == 0 && row > 0 && item(c));
         let there = |item: &str| {
-            let cells = v.sheets()[0].rows.iter().flat_map(|r| &r.cells);
-            cells.filter(|c| matches!(&c.value, Value::Text(t) if **t == *item)).count() > 0
+            let placed = |row: u32, c: &SheetCell| if down { c.col == 0 } else { row == 0 };
+            cells().any(|(row, c)| placed(row, c) && matches!(&c.value, Value::Text(t) if **t == *item))
         };
         let wrong = on_items(v)
             .into_iter()
@@ -5933,7 +6183,19 @@ mod tests {
                     let v = &mut room.views[i];
                     let sheet = next(v.sheets().len() as u32) as usize;
                     let cell = CellRef::new(next(8), 1 + next(4));
-                    match next(22) {
+                    match next(26) {
+                        22 => v.set_input(sheet, cell, &format!("=SEQUENCE({},{})", 1 + next(3), 1 + next(2))),
+                        23 => v.set_input(sheet, cell, &format!("=A{0}:B{0}", 1 + next(8))),
+                        24 => {
+                            let formulas =
+                                ["=SORT(B1:B4)", "=INDIRECT(\"B1:B3\")", "=UNIQUE(A:A)", "=FILTER(A:A,A:A<>\"\")", "=B2#", "=A:A"];
+                            v.set_input(sheet, CellRef::new(cell.row, 6 + cell.col), formulas[next(6) as usize]);
+                        }
+                        25 => {
+                            let range = Range { start: cell, end: CellRef::new(cell.row + next(3), cell.col + next(2)) };
+                            let (text, held) = v.copy(sheet, range, None);
+                            v.paste_as(sheet, range, &text, held, super::super::PasteKind::Values);
+                        }
                         20 if v.grid(0).filters.is_empty() => hide_every_other(v),
                         20 | 21 => {
                             let from = next(4);
@@ -5992,6 +6254,24 @@ mod tests {
             for i in 1..3 {
                 assert_eq!(room.normalized(i), room.normalized(0), "round {round}: copy {i}");
             }
+            // An array says it fills the cells from its own on.
+            for (row, c) in
+                room.views[0].sheets().iter().flat_map(|s| s.rows.iter().flat_map(|r| r.cells.iter().map(move |c| (r.index, c))))
+            {
+                let range = c.origin.get().and_then(|o| o.child(ns::X, "f")).and_then(|f| Range::parse(f.attr("ref")?));
+                assert!(range.is_none_or(|r| r.start == CellRef::new(row, c.col)), "round {round}: {row} {c:?}");
+            }
+            // The file is what's on screen, arrays and all.
+            let shown = |v: &SheetsView| -> Vec<String> {
+                let sheets = (0..v.sheets().len()).flat_map(|s| (0..24).flat_map(move |r| (0..16).map(move |c| (s, CellRef::new(r, c)))));
+                let cells = sheets.map(|(s, at)| (s, at, v.cell_info(s, at))).filter(|(.., info)| !info.input.is_empty());
+                // An error with no name in files, as a value, is another one there.
+                let input = |text: String| if matches!(&*text, "#SPILL!" | "#CALC!") { "#VALUE!".to_string() } else { text };
+                cells.map(|(s, at, info)| format!("{s} {at} {}", input(info.input))).collect()
+            };
+            let now = shown(&room.views[0]);
+            let saved = SheetsView::open(&room.views[0].save().unwrap(), "Book.xlsx").unwrap();
+            assert_eq!(shown(&saved), now, "round {round}: the file");
             for v in &room.views {
                 assert_eq!(misplaced(v), Vec::<String>::new(), "round {round}");
                 assert_eq!(crate::names(&v.doc), crate::names(&room.views[0].doc), "round {round}");
