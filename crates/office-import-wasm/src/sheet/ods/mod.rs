@@ -70,6 +70,7 @@ pub fn convert(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
         names.sheets.entry(old.to_string()).or_insert_with(|| new.clone());
         titles.push(new);
     }
+    let digit = super::place::digit(&book);
     let expressions = expressions(sheet, &tables, &mut names);
     named(expressions, &names, &mut book);
 
@@ -81,6 +82,7 @@ pub fn convert(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
         room: MOST_CELLS,
         checks: rules::Checks::new(sheet),
         formulas: super::formula::ALL,
+        digit,
     };
     let mut sheets = Vec::new();
     for (n, (table, title)) in tables.iter().zip(&titles).enumerate() {
@@ -97,7 +99,7 @@ pub fn convert(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
     }
     page::view(&holder.settings, &mut sheets, &tables, &mut book);
     for (s, table) in sheets.iter_mut().zip(&tables) {
-        drawing::read(s, table, &styles, &names, &mut file, &mut parts);
+        drawing::read(s, table, &styles, &names, &mut file, digit, &mut parts);
     }
     book.sheets = sheets;
     others(sheet, &names, &mut book);
@@ -348,6 +350,8 @@ struct Reader<'a, 'b> {
     room: usize,
     checks: rules::Checks<'a>,
     formulas: usize,
+    /// How wide a digit is, which Excel measures columns in.
+    digit: f64,
 }
 
 /// A row's or column's place in the groups it's in.
@@ -438,8 +442,7 @@ impl<'a> Reader<'a, '_> {
         }
         for (first, last, width, look, hidden, level) in list {
             let style = self.looks.cell(look, self.book);
-            // Seven pixels to a digit in the usual fonts.
-            let width = width.map(|w| ((w / 0.75).round() / 7.0 * 256.0).round() / 256.0).map(|w| w.min(255.0));
+            let width = width.map(|w| ((w / 0.75).round() / self.digit * 256.0).round() / 256.0).map(|w| w.min(255.0));
             s.cols.push(Col { first, last, width, style, hidden, level, collapsed: false });
         }
         let mut rows_header: Option<(u32, u32)> = None;

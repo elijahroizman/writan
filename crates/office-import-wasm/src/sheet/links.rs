@@ -1,6 +1,8 @@
 //! What formulas refer to outside their own sheet, by number: other sheets, other workbooks, names and
 //! tables. Excel's binary formats keep these the same way.
 
+use std::cell::Cell;
+
 use encoding_rs::Encoding;
 
 use super::formula::{self, prefix, Prefix, Refs, Sheets};
@@ -33,6 +35,9 @@ pub struct Links {
     /// `ExternSheet`: a file, and its first and last sheet.
     pub places: Vec<(u32, i32, i32)>,
     pub names: Vec<Option<String>>,
+    /// The sheet that has each name, if it isn't the whole workbook's, and the one being read.
+    pub owners: Vec<Option<usize>>,
+    pub current: Cell<Option<usize>>,
     /// Excel 5's: each one's sheet in this workbook if that's what it is, and the names it has.
     pub old: Vec<(Option<String>, Vec<String>)>,
     pub tables: Vec<Table>,
@@ -40,7 +45,11 @@ pub struct Links {
 
 impl Refs for Links {
     fn name(&self, n: u32) -> Option<String> {
-        self.names.get(n.checked_sub(1)? as usize)?.clone()
+        let at = n.checked_sub(1)? as usize;
+        let name = self.names.get(at)?.clone()?;
+        let owner = self.owners.get(at).copied().flatten().filter(|o| Some(*o) != self.current.get());
+        // Another sheet's own.
+        Some(owner.and_then(|o| self.sheets.get(o)?.as_deref()).map(|s| prefix(None, s, None)).unwrap_or_default() + &name)
     }
 
     fn outside_name(&self, sheets: Sheets, n: u32) -> Option<String> {
@@ -53,11 +62,11 @@ impl Refs for Links {
         };
         let (file, first, _) = *self.places.get(n)?;
         match self.files.get(file as usize)? {
-            File::This => {
-                let name = self.names.get(at)?.clone()?;
-                let sheet = usize::try_from(first).ok().and_then(|n| self.sheets.get(n)?.as_deref());
-                Some(sheet.map(|s| prefix(None, s, None)).unwrap_or_default() + &name)
-            }
+            // A name of this workbook's, with or without the sheet that has it.
+            File::This => match usize::try_from(first).ok().and_then(|n| self.sheets.get(n)?.as_deref()) {
+                Some(sheet) => Some(prefix(None, sheet, None) + &self.names.get(at)?.clone()?),
+                None => self.name(at as u32 + 1),
+            },
             File::AddIns(names) => names.get(at).cloned(),
             File::Other(n, sheets, names) => {
                 let (name, sheet) = names.get(at)?;

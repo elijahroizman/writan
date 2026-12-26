@@ -32,10 +32,20 @@ struct Place {
     y: i64,
     w: i64,
     h: i64,
+    /// Mirrored across, and down.
+    flipped: (bool, bool),
 }
 
-pub fn read<'a>(s: &mut Sheet, table: &'a Element, styles: &'a Styles<'a>, names: &'a Names, file: &mut File, parts: &mut Parts) {
-    let grid = Grid::new(s);
+pub fn read<'a>(
+    s: &mut Sheet,
+    table: &'a Element,
+    styles: &'a Styles<'a>,
+    names: &'a Names,
+    file: &mut File,
+    digit: f64,
+    parts: &mut Parts,
+) {
+    let grid = Grid::new(s, digit);
     let mut writer = Writer { styles, names, file, parts, relations: Relations::default(), grid, last_id: 0 };
     let mut out = String::new();
     // Those held to the page, then those to cells.
@@ -117,6 +127,11 @@ impl<'a> Writer<'a, '_> {
         if turn != 0.0 {
             let _ = write!(xfrm, " rot=\"{:.0}\"", (turn.rem_euclid(360.0) * 60_000.0).min(21_599_999.0));
         }
+        for (name, on) in [("flipH", at.flipped.0), ("flipV", at.flipped.1)] {
+            if on {
+                let _ = write!(xfrm, " {name}=\"1\"");
+            }
+        }
         let _ = write!(xfrm, "><a:off x=\"{}\" y=\"{}\"/><a:ext cx=\"{}\" cy=\"{}\"/></a:xfrm>", at.x, at.y, at.w, at.h);
         if e.name == "draw:frame" {
             // The best of what the frame has: others stand in for programs that can't show it.
@@ -125,7 +140,7 @@ impl<'a> Writer<'a, '_> {
                     "draw:object" => self.chart(out, c, e),
                     "draw:image" => self.image(out, c, e, &xfrm),
                     "draw:text-box" => {
-                        self.plain(out, e, Some(c), "rect", &xfrm, true);
+                        self.plain(out, e, Some(c), &preset("rect"), &xfrm, true);
                         Some(())
                     }
                     _ => None,
@@ -136,14 +151,14 @@ impl<'a> Writer<'a, '_> {
             }
             return;
         }
-        let preset = match e.name.as_str() {
-            "draw:rect" => "rect",
-            "draw:ellipse" | "draw:circle" => "ellipse",
-            "draw:line" | "draw:connector" => "line",
-            "draw:custom-shape" => custom(e.child("draw:enhanced-geometry").and_then(|g| g.attr("draw:type")).unwrap_or("")),
+        let outline = match e.name.as_str() {
+            "draw:rect" => preset("rect"),
+            "draw:ellipse" | "draw:circle" => preset("ellipse"),
+            "draw:line" | "draw:connector" => preset("line"),
+            "draw:custom-shape" => custom(e.child("draw:enhanced-geometry").and_then(|g| g.attr("draw:type")).unwrap_or(""), at),
             _ => return,
         };
-        self.plain(out, e, Some(e), preset, &xfrm, false);
+        self.plain(out, e, Some(e), &outline, &xfrm, false);
     }
 
     fn name(&mut self, out: &mut String, e: &Element, other: &str) {
@@ -203,24 +218,23 @@ impl<'a> Writer<'a, '_> {
     }
 
     /// A shape with its fill, its line and its text, or a text box.
-    fn plain(&mut self, out: &mut String, e: &Element, words: Option<&Element>, preset: &str, xfrm: &str, is_box: bool) {
+    fn plain(&mut self, out: &mut String, e: &Element, words: Option<&Element>, outline: &str, xfrm: &str, is_box: bool) {
         out.push_str("<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr>");
         self.name(out, e, if is_box { "Text Box" } else { "Shape" });
-        let _ = write!(
-            out,
-            "<xdr:cNvSpPr{}/></xdr:nvSpPr><xdr:spPr>{xfrm}<a:prstGeom prst=\"{preset}\"><a:avLst/></a:prstGeom>",
-            if is_box { " txBox=\"1\"" } else { "" }
-        );
-        if preset != "line" {
+        let _ = write!(out, "<xdr:cNvSpPr{}/></xdr:nvSpPr><xdr:spPr>{xfrm}{outline}", if is_box { " txBox=\"1\"" } else { "" });
+        let is_line = ["\"line\"", "Connector"].iter().any(|n| outline.contains(n));
+        if !is_line {
             out.push_str(&fill(&|p| self.graphic(e, p)).unwrap_or_else(|| if is_box { NO_FILL.into() } else { solid([0x72, 0x9F, 0xCF]) }));
         }
-        out.push_str(&line(&|p| self.graphic(e, p)).unwrap_or_else(|| {
-            if is_box {
-                NO_LINE.into()
-            } else {
-                chart::line(9525, [0x34, 0x65, 0xA4], "")
+        let mut edge =
+            line(&|p| self.graphic(e, p))
+                .unwrap_or_else(|| if is_box { NO_LINE.into() } else { chart::line(9525, [0x34, 0x65, 0xA4], "") });
+        for (end, tag) in [("draw:marker-start", "headEnd"), ("draw:marker-end", "tailEnd")] {
+            if is_line && edge != NO_LINE && self.graphic(e, end).is_some_and(|m| !m.is_empty()) {
+                edge.insert_str(edge.len() - "</a:ln>".len(), &format!("<a:{tag} type=\"triangle\"/>"));
             }
-        }));
+        }
+        out.push_str(&edge);
         out.push_str("</xdr:spPr>");
         let paragraphs: Vec<&Element> =
             words.into_iter().flat_map(|w| w.elements()).filter(|p| matches!(p.name.as_str(), "text:p" | "text:h")).collect();
@@ -297,8 +311,10 @@ fn place(e: &Element, from: (i64, i64)) -> Option<Place> {
     let fit = |v: i64| v.clamp(-(1 << 40), 1 << 40);
     if let (Some(x1), Some(y1), Some(x2), Some(y2)) = (get("svg:x1"), get("svg:y1"), get("svg:x2"), get("svg:y2")) {
         let (x, y) = (fit(x1.min(x2)), fit(y1.min(y2)));
-        return Some(Place { x: from.0 + x, y: from.1 + y, w: fit((x1 - x2).abs()), h: fit((y1 - y2).abs()) });
+        return Some(Place { x: from.0 + x, y: from.1 + y, w: fit((x1 - x2).abs()), h: fit((y1 - y2).abs()), flipped: (x1 > x2, y1 > y2) });
     }
+    let mirrored = |name: &str| e.child("draw:enhanced-geometry").and_then(|g| g.attr(name)) == Some("true");
+    let flipped = (mirrored("draw:mirror-horizontal"), mirrored("draw:mirror-vertical"));
     let (w, h) = (fit(get("svg:width")?.max(0)), fit(get("svg:height").unwrap_or(0).max(0)));
     let (mut x, mut y) = (get("svg:x").unwrap_or(0), get("svg:y").unwrap_or(0));
     if let Some(t) = e.attr("draw:transform") {
@@ -311,7 +327,7 @@ fn place(e: &Element, from: (i64, i64)) -> Option<Place> {
         x = (dx + cx * turn.cos() - cy * turn.sin() - cx) as i64;
         y = (dy + cx * turn.sin() + cy * turn.cos() - cy) as i64;
     }
-    Some(Place { x: (from.0 + fit(x)).max(0), y: (from.1 + fit(y)).max(0), w, h })
+    Some(Place { x: (from.0 + fit(x)).max(0), y: (from.1 + fit(y)).max(0), w, h, flipped })
 }
 
 /// How far `rotate (0.5)` turns, in degrees to the right.
@@ -320,9 +336,29 @@ fn rotated(transform: &str) -> Option<f64> {
     Some(-n.to_degrees()).filter(|v| v.is_finite())
 }
 
-/// DrawingML's name for a shape's kind, or a box.
-fn custom(kind: &str) -> &'static str {
-    match kind {
+fn preset(name: &str) -> String {
+    format!("<a:prstGeom prst=\"{name}\"><a:avLst/></a:prstGeom>")
+}
+
+/// Shapes other programs' files brought with DrawingML's own names.
+const NAMED: &str =
+    " line straightConnector1 bentConnector2 bentConnector3 bentConnector4 bentConnector5 curvedConnector2 curvedConnector3 \
+     curvedConnector4 curvedConnector5 rect roundRect ellipse triangle rtTriangle diamond parallelogram trapezoid pentagon hexagon octagon \
+     plus donut chevron homePlate rightArrow leftArrow upArrow downArrow leftRightArrow upDownArrow bentArrow uturnArrow notchedRightArrow \
+     stripedRightArrow star4 star5 star6 star8 star12 star16 star24 star32 heart sun moon cloud lightningBolt wedgeRectCallout \
+     wedgeRoundRectCallout wedgeEllipseCallout cloudCallout borderCallout1 leftBrace rightBrace leftBracket rightBracket bracePair \
+     bracketPair round1Rect round2SameRect snip1Rect snip2SameRect frame bevel can cube arc blockArc wave ribbon ribbon2 flowChartProcess \
+     flowChartDecision flowChartTerminator flowChartDocument flowChartInputOutput flowChartConnector ";
+
+/// A custom shape's outline: one of DrawingML's, or a box where there's none like it.
+fn custom(kind: &str, at: Place) -> String {
+    if let Some(n) = kind.strip_prefix("mso-spt").and_then(|n| n.parse::<u16>().ok()).filter(|n| *n > 0) {
+        return office_legacy::geometry::geometry(n, &Default::default(), at.w as f64, at.h as f64);
+    }
+    if let Some(name) = kind.strip_prefix("ooxml-") {
+        return preset(if NAMED.contains(&format!(" {name} ")) { name } else { "rect" });
+    }
+    preset(match kind {
         "ellipse" => "ellipse",
         "round-rectangle" => "roundRect",
         "isosceles-triangle" => "triangle",
@@ -364,7 +400,7 @@ fn custom(kind: &str) -> &'static str {
         "flowchart-document" => "flowChartDocument",
         "flowchart-data" => "flowChartInputOutput",
         _ => "rect",
-    }
+    })
 }
 
 /// A fill from a style's properties. `None` when it says nothing.

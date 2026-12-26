@@ -17,7 +17,7 @@ use office_legacy::xml::{escape, Units};
 
 use super::super::book::*;
 use super::super::chart::{self, solid, Chart};
-use super::super::place::{Corner, Grid};
+use super::super::place::{digit, Corner, Grid};
 use super::biff::{id, utf16, Rec, Recs};
 use super::look::Looks;
 use super::Globals;
@@ -174,7 +174,7 @@ impl Drawn {
 
     pub fn finish(mut self, globals: &Globals, sheet: &mut Sheet, book: &mut Book, parts: &mut Parts, store: &mut Store) {
         let notes = std::mem::take(&mut self.notes);
-        let grid = Grid::new(sheet);
+        let grid = Grid::new(sheet, digit(book));
         let mut writer = Writer {
             globals,
             drawn: &self,
