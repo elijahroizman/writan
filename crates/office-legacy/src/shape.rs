@@ -282,6 +282,8 @@ pub struct Shape<'a> {
     flags: u32,
     pub props: Props<'a>,
     pub anchor: Option<Rect>,
+    /// The anchor as the file has it. Excel's says which cells it's over.
+    pub anchor_data: &'a [u8],
     pub client: &'a [u8],
     pub text_box: Option<&'a [u8]>,
     pub group: Option<Group<'a>>,
@@ -332,6 +334,7 @@ impl<'a> Shape<'a> {
             flags: u32_at(atom.data, 4)?,
             props: Props::default(),
             anchor: None,
+            anchor_data: &[],
             client: &[],
             text_box: None,
             group: None,
@@ -340,6 +343,7 @@ impl<'a> Shape<'a> {
             match r.kind {
                 kind::PROPS | kind::PROPS_2 | kind::PROPS_3 => shape.props.read(&r),
                 kind::ANCHOR => {
+                    shape.anchor_data = r.data;
                     let at =
                         |i: usize| if r.data.len() >= 16 { i32_at(r.data, i * 4) } else { u16_at(r.data, i * 2).map(|v| v as i16 as i32) };
                     shape.anchor =

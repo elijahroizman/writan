@@ -56,6 +56,11 @@ impl Relations {
         out
     }
 
+    /// Something of any kind outside the package, such as another workbook.
+    pub fn outside(&mut self, kind: &'static str, target: &str) -> String {
+        self.add(kind, target, " TargetMode=\"External\"")
+    }
+
     fn add(&mut self, kind: &'static str, target: &str, mode: &str) -> String {
         let next = self.ids.len() + 1;
         let id = *self.ids.entry((kind, target.to_string())).or_insert(next);
@@ -125,6 +130,18 @@ impl Package {
                 relations.xml
             ),
         )
+    }
+
+    /// Adds a part as it is, with its whole media type unless its extension says it.
+    pub fn raw(&mut self, name: &str, media_type: Option<&str>, data: &[u8]) -> Result<()> {
+        self.written += data.len();
+        if self.written > LARGEST {
+            return Err(failed("it's too large"));
+        }
+        if let Some(kind) = media_type {
+            let _ = write!(self.overrides, "<Override PartName=\"/{}\" ContentType=\"{}\"/>", escape(name), escape(kind));
+        }
+        self.put(name, data, false)
     }
 
     pub fn media(&mut self, name: &str, extension: &'static str, data: &[u8]) -> Result<()> {
