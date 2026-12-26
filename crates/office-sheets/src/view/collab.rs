@@ -867,6 +867,7 @@ impl SheetsView {
         let all = if book { 0..self.sheets().len() } else { s.sheet..s.sheet + 1 };
         let before = self.sheets()[all.clone()].to_vec();
         let mut twice = |a: i64, b: i64| {
+            self.fold_arrays(s.sheet);
             let mut once = |n: i64| {
                 self.shift_cells(s.sheet, s.rows, s.at, n);
                 if book {
@@ -896,6 +897,7 @@ impl SheetsView {
     }
 
     fn sent_cell(&self, c: &SheetCell) -> SentCell {
+        let c = &*crate::spill::blanked(c);
         SentCell {
             col: c.col,
             value: c.value.clone(),
@@ -915,6 +917,10 @@ impl SheetsView {
     /// A cell as checked against a step's fingerprint: a formula's result is left out, since
     /// it's worked out again after every change and a copy taking back its own pending change
     /// doesn't work it out again before checking.
+    fn checked(&self, c: Option<&SheetCell>) -> Option<SentCell> {
+        c.filter(|c| !crate::spill::is_ghost(c)).map(|c| self.checked_cell(c))
+    }
+
     fn checked_cell(&self, c: &SheetCell) -> SentCell {
         let mut sent = self.sent_cell(c);
         // Keep `inline_str` out of conflict fingerprints so older peers still match cells.
@@ -928,12 +934,10 @@ impl SheetsView {
     fn checked_sheet_struct(&self, s: &Sheet) -> SentSheet {
         SentSheet {
             name: s.name.clone(),
-            rows: s
-                .rows
-                .iter()
-                .map(|r| SentRow {
+            rows: crate::spill::own_rows(s)
+                .map(|(r, cells)| SentRow {
                     index: r.index,
-                    cells: r.cells.iter().map(|c| self.checked_cell(c)).collect(),
+                    cells: cells.into_iter().map(|c| self.checked_cell(c)).collect(),
                     origin: self.sent_row(&r.origin),
                 })
                 .collect(),
@@ -960,7 +964,7 @@ impl SheetsView {
 
     fn checked_sheet(&self, s: &Sheet) -> Value {
         let mut sent = serde_json::to_value(self.sent_sheet(s)).unwrap_or(Value::Null);
-        let cells = s.rows.iter().flat_map(|r| r.cells.iter());
+        let cells = crate::spill::own_rows(s).flat_map(|r| r.1);
         let sent_cells = sent["rows"].as_array_mut().into_iter().flatten().flat_map(|r| r["cells"].as_array_mut().into_iter().flatten());
         for (sent, c) in sent_cells.zip(cells) {
             *sent = serde_json::to_value(self.checked_cell(c)).unwrap_or(Value::Null);
@@ -988,18 +992,17 @@ impl SheetsView {
             style,
             origin: c.origin,
             inline_str: office_core::model::InlineFlag(c.inline_str.unwrap_or(false)),
+            spilled: Default::default(),
         }
     }
 
     fn sent_sheet(&self, s: &Sheet) -> SentSheet {
         SentSheet {
             name: s.name.clone(),
-            rows: s
-                .rows
-                .iter()
-                .map(|r| SentRow {
+            rows: crate::spill::own_rows(s)
+                .map(|(r, cells)| SentRow {
                     index: r.index,
-                    cells: r.cells.iter().map(|c| self.sent_cell(c)).collect(),
+                    cells: cells.into_iter().map(|c| self.sent_cell(c)).collect(),
                     origin: self.sent_row(&r.origin),
                 })
                 .collect(),
@@ -1329,7 +1332,7 @@ impl SheetsView {
             let place = places(&lost.iter().map(|l| l.1).collect::<Vec<_>>());
             let right = |s: &CStep| {
                 let CStep::Cells { cells, .. } = s else { return false };
-                cells.iter().zip(&lost).all(|(c, (e, _))| e[1] == fingerprint(&c.1.as_ref().map(|c| self.checked_cell(c))))
+                cells.iter().zip(&lost).all(|(c, (e, _))| e[1] == fingerprint(&self.checked(c.1.as_ref())))
             };
             let CStep::Cells { cells, .. } = self.was(&place, &moves, since, right)? else { return None };
             for ((at, was, _), (e, _)) in cells.into_iter().zip(&lost) {
@@ -1343,10 +1346,10 @@ impl SheetsView {
         }
         // Every cell must still be what the step replaced before any of them changes.
         let checks: Vec<&str> = sent.iter().map(|e| e[1].as_str()).collect::<Option<_>>()?;
-        let is = |i: usize, c: Option<&SheetCell>| fingerprint(&c.map(|c| self.checked_cell(c))) == checks[i];
+        let is = |i: usize, c: Option<&SheetCell>| fingerprint(&self.checked(c)) == checks[i];
         let live = self.sheets().get(sheet)?;
         let mut was: Vec<Option<Option<SheetCell>>> =
-            now.iter().enumerate().map(|(i, c)| Some(live.cell(c.0)).filter(|l| is(i, *l)).map(|l| l.cloned())).collect();
+            now.iter().enumerate().map(|(i, c)| Some(live.cell(c.0)).filter(|l| is(i, *l)).map(crate::spill::own)).collect();
         let missing: Vec<usize> = (0..was.len()).filter(|&i| was[i].is_none()).collect();
         if !missing.is_empty() {
             if moves.is_empty() {
@@ -1385,7 +1388,7 @@ impl SheetsView {
             return None;
         }
         for (k, (at, old, new)) in cells.iter_mut().enumerate() {
-            let live = self.sheets()[sheet].cell(*at).cloned();
+            let live = crate::spill::own(self.sheets()[sheet].cell(*at));
             if let Some((from, _, made)) = mine.get(k) {
                 if !super::agents::same_cell(old.as_ref(), live.as_ref()) {
                     return None;
@@ -1399,7 +1402,7 @@ impl SheetsView {
                 let text = |c: &Option<SheetCell>| c.as_ref().and_then(|c| c.formula.clone());
                 if from != at || text(made) != text(new) {
                     if let Some(c) = new {
-                        c.origin = Default::default();
+                        c.origin = crate::spill::moved(c, *from, *at);
                     }
                 }
             }
@@ -2385,6 +2388,7 @@ fn moved_sheets(sheets: Vec<Sheet>, s: Shift, book: bool) -> Vec<Sheet> {
     let mut doc = Document::new(office_core::model::Kind::Sheets);
     doc.body = office_core::model::Body::Workbook { sheets };
     let mut v = SheetsView::scratch(doc, office_core::model::Kind::Sheets);
+    v.fold_arrays(s.sheet);
     v.shift_cells(s.sheet, s.rows, s.at, s.n);
     if book {
         v.shift_other_sheets(s);
@@ -3063,7 +3067,7 @@ impl Shared for SheetsView {
                 "k": "cells",
                 "sheet": sheet,
                 "cells": cells.iter().map(|(at, old, new)| {
-                    let check = fingerprint(&old.as_ref().map(|c| self.checked_cell(c)));
+                    let check = fingerprint(&self.checked(old.as_ref()));
                     let old = old.as_ref().map(|c| self.sent_cell(c));
                     json!([at, check, send_content(&old, &new.as_ref().map(|c| self.sent_cell(c)))])
                 }).collect::<Vec<_>>(),
@@ -3450,6 +3454,39 @@ mod tests {
         let a = room.views[0].save().unwrap();
         let b = room.views[1].save().unwrap();
         assert_eq!(part(&a, "xl/worksheets/sheet1.xml"), part(&b, "xl/worksheets/sheet1.xml"));
+    }
+
+    /// What a dynamic array fills isn't sent: each copy works it out, and typing in one of those
+    /// cells replaces an empty one whatever the copies have there.
+    #[test]
+    fn dynamic_arrays_fill_their_cells_on_every_copy() {
+        let mut room = Room::new(&book(), 2);
+        let shown = |room: &Room, i: usize| {
+            let s = &room.views[i].sheets()[0];
+            ["D1", "D2", "D3", "D4"].map(|c| s.value(at(c)).display()).join(",")
+        };
+        room.views[0].set_input(0, at("F1"), "3");
+        set(&mut room, 0, "D1", "=SEQUENCE(F1)");
+        assert_eq!([shown(&room, 0), shown(&room, 1)], ["1,2,3,", "1,2,3,"]);
+        // Longer on one copy as the other types where it'll reach.
+        room.views[0].set_input(0, at("F1"), "4");
+        room.views[1].set_input(0, at("D4"), "x");
+        room.sync();
+        assert_eq!([shown(&room, 0), shown(&room, 1)], ["#SPILL!,,,x", "#SPILL!,,,x"]);
+        set(&mut room, 0, "D4", "");
+        // Over a cell it fills, there and back, and formatting one.
+        set(&mut room, 1, "D2", "y");
+        assert_eq!([shown(&room, 0), shown(&room, 1)], ["#SPILL!,y,,", "#SPILL!,y,,"]);
+        assert!(room.views[1].undo());
+        room.sync();
+        let bold = super::super::FormatPatch { bold: Some(true), ..Default::default() };
+        room.views[0].format(0, Range::parse("D2:D3").unwrap(), &bold);
+        room.sync();
+        assert_eq!([shown(&room, 0), shown(&room, 1)], ["1,2,3,4", "1,2,3,4"]);
+        room.views[1].shift_rows(0, 0, 1);
+        room.sync();
+        assert_eq!([shown(&room, 0), shown(&room, 1)], [",1,2,3", ",1,2,3"]);
+        room.agree();
     }
 
     #[test]
@@ -5933,7 +5970,9 @@ mod tests {
                     let v = &mut room.views[i];
                     let sheet = next(v.sheets().len() as u32) as usize;
                     let cell = CellRef::new(next(8), 1 + next(4));
-                    match next(22) {
+                    match next(24) {
+                        22 => v.set_input(sheet, cell, &format!("=SEQUENCE({},{})", 1 + next(3), 1 + next(2))),
+                        23 => v.set_input(sheet, cell, &format!("=A{0}:B{0}", 1 + next(8))),
                         20 if v.grid(0).filters.is_empty() => hide_every_other(v),
                         20 | 21 => {
                             let from = next(4);

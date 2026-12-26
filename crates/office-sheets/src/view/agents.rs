@@ -131,7 +131,9 @@ pub(super) fn same_origin(a: &Origin, b: &Origin) -> bool {
 /// Whether two cells hold the same thing. A formula's result doesn't count: it's worked out again.
 pub(super) fn same_content(a: Option<&SheetCell>, b: Option<&SheetCell>) -> bool {
     let empty = SheetCell::default();
-    let (a, b) = (a.unwrap_or(&empty), b.unwrap_or(&empty));
+    // What an array put there is no more the cell's own than a formula's result.
+    let own = |c: &Option<&SheetCell>| c.is_some_and(|c| !c.spilled.yes() || crate::cell_has_formula(c));
+    let (a, b) = (a.filter(|_| own(&a)).unwrap_or(&empty), b.filter(|_| own(&b)).unwrap_or(&empty));
     let (fa, fb) = (crate::cell_has_formula(a), crate::cell_has_formula(b));
     fa == fb
         && a.formula == b.formula
@@ -486,8 +488,7 @@ impl Walk {
         };
         let f = self.reference(id, &was)?;
         if f != was {
-            super::commands::drop_formula_markup(&mut cell.origin);
-            cell.formula = Some(Box::new(f));
+            super::commands::rewrite_formula(cell, f);
         }
         Some(())
     }

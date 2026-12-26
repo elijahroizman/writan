@@ -87,6 +87,32 @@ pub struct SheetCell {
     pub origin: Origin,
     #[serde(skip)]
     pub inline_str: InlineFlag,
+    /// The value is part of a dynamic array's result, whose formula is in another cell.
+    #[serde(skip)]
+    pub spilled: Spilled,
+}
+
+/// See [`SheetCell::spilled`]. The Excel layer keeps it, and it never makes two cells unequal.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum Spilled {
+    #[default]
+    No,
+    /// The cell was there, empty, and is again once the array lets go of it.
+    Over,
+    /// The cell is there only for the array.
+    Made,
+}
+
+impl Spilled {
+    pub fn yes(self) -> bool {
+        !matches!(self, Spilled::No)
+    }
+}
+
+impl PartialEq for Spilled {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

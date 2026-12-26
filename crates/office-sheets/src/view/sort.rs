@@ -200,7 +200,8 @@ impl SheetsView {
         }
         let array = |c: &SheetCell| {
             let f = c.origin.get()?.child(ns::X, "f").filter(|f| f.attr("t") == Some("array"))?;
-            Range::parse(f.attr("ref")?)
+            // One that fills only its own cell moves like any other formula.
+            Range::parse(f.attr("ref")?).filter(|r| r.start != r.end || !crate::spill::is_dynamic(c))
         };
         if s.rows.iter().flat_map(|r| &r.cells).filter_map(array).any(|r| overlaps(&r)) {
             return Err("These cells hold an array formula, whose cells can't move apart.".into());
@@ -245,8 +246,9 @@ impl SheetsView {
                         let f = crate::formula::shift(&f, i64::from(dest) - i64::from(row.index), 0).unwrap_or(f);
                         cell.formula = Some(Box::new(f));
                     }
+                    cell.spilled = Default::default();
                     if shared || !csv {
-                        cell.origin = Origin::default();
+                        cell.origin = crate::spill::moved(&cell, at, CellRef::new(dest, c.col));
                     }
                     next.insert(CellRef::new(dest, c.col), Some(cell));
                     if dest != row.index {
@@ -265,9 +267,7 @@ impl SheetsView {
         steps.extend(self.cell_changes(sheet, &cells, |v, at| {
             let s = &mut v.sheets_mut()[sheet];
             if let Some(f) = outside.get(&at) {
-                let cell = s.cell_mut(at);
-                cell.formula = Some(Box::new(f.clone()));
-                super::commands::drop_formula_markup(&mut cell.origin);
+                super::commands::rewrite_formula(s.cell_mut(at), f.clone());
             } else if let Some(cell) = next.remove(&at) {
                 super::commands::put_cell(s, at, cell);
             }

@@ -89,6 +89,16 @@ pub(super) struct Found {
     sort: Option<Element>,
 }
 
+/// The sheet's hidden rows, and whether each is one a filter leaves out.
+pub(crate) fn hidden(doc: &Document, s: &Sheet) -> Vec<(u32, bool)> {
+    let rows: Vec<u32> = s.rows.iter().filter(|r| is_hidden(r)).map(|r| r.index).collect();
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let filters: Vec<Range> = find(doc, s).into_iter().filter(|f| f.columns().next().is_some()).map(|f| f.range).collect();
+    rows.into_iter().map(|r| (r, filters.iter().any(|f| f.start.row < r && r <= f.end.row))).collect()
+}
+
 /// The sheet's filters, its own first.
 pub(super) fn find(doc: &Document, s: &Sheet) -> Vec<Found> {
     let Some(root) = s.origin.get() else { return Vec::new() };
