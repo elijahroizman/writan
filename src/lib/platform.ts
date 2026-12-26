@@ -686,7 +686,7 @@ export async function toggleMaximize(): Promise<void> {
 
 /** Save bytes somewhere the user picks, starting in the folder of the file at `near`, and protected if there's a `password`. Resolves false when cancelled. */
 export async function saveBytesAs(name: string, bytes: Uint8Array, near?: string | null, password?: string): Promise<boolean> {
-  const protect = async (file: Uint8Array) => (password === undefined ? file : (await import('./protection')).atRest(file, password))
+  const protect = async (file: Uint8Array) => (password === undefined ? file : (await import('../engine/crypt/client')).protectDocument(file, password))
   if (!isTauri) {
     download(name, await protect(bytes))
     return true

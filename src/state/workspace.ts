@@ -112,7 +112,7 @@ const OFFICE: ReadonlySet<DocKind> = new Set<DocKind>(['docx', 'pptx', 'xlsx'])
 export const isLocked = (tab: DocTab) => !!tab.bytes && isProtected(tab.bytes)
 
 /** What a tab's file is written as: the document, protected if it has a password. */
-const toWrite = async (document: Uint8Array, { password }: DocTab) => (password === undefined ? document : (await import('../lib/protection')).atRest(document, password))
+const toWrite = async (document: Uint8Array, { password }: DocTab) => (password === undefined ? document : (await import('../engine/crypt/client')).protectDocument(document, password))
 
 /** A tab's password for its file as it was just read again: none if the file no longer has one. */
 const passwordFor = (tab: DocTab, file: Uint8Array) => (isProtected(file) ? tab.password : undefined)

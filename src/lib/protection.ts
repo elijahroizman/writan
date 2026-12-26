@@ -14,11 +14,6 @@ const EXCELS_OWN = 'VelvetSweatshop'
 
 const crypt = () => import('../engine/crypt/client')
 
-/** A document as it may be stored: protected, if it has a password and isn't already. */
-export async function atRest(bytes: Uint8Array, password: string | undefined): Promise<Uint8Array> {
-  return password === undefined || isProtected(bytes) ? bytes : (await crypt()).protectDocument(bytes, password)
-}
-
 /** Opens a tab's file with `password`, or what it's likely to be. False when that's wrong. */
 export async function unlockTab(tabId: string, password?: string): Promise<boolean> {
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)

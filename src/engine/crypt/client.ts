@@ -1,5 +1,6 @@
 // Password-protected Office files, read and written in a worker (worker.ts). What the app does with
-// them is in lib/protection.ts.
+// them is in lib/protection.ts. It imports nothing of the app's: what it shares with the app's startup code
+// would load in more pieces, later.
 
 import { createWorkerRpc } from '../../lib/workerRpc'
 import type { CryptWorkerRequest, CryptWorkerResponse } from './worker'
