@@ -1750,6 +1750,36 @@ pub(crate) fn numbers(args: &[Expr], book: &mut Context<'_>) -> Result<Vec<f64>,
     Ok(out)
 }
 
+/// How many values there are in one of COUNTA's arguments. A blank cell isn't one, but a blank in an
+/// array that's been worked out is: `COUNTA(UNIQUE(A:A))-1`.
+fn filled(arg: &Expr, book: &mut Context<'_>) -> Result<u64, &'static str> {
+    if let Expr::Call(name, args) = arg {
+        if name == "LET" {
+            let outer = book.scope.clone();
+            let count = let_names(args, book).and_then(|last| filled(last, book));
+            book.scope = outer;
+            return count;
+        }
+        // The cells it chose.
+        if gives_reference(name) && local(&book.scope, name).is_none() {
+            let _depth = Depth::enter()?;
+            return match branch(name, args, book)? {
+                Taken::Argument(e) => filled(e, book),
+                Taken::Value(V::Range(rows)) => Ok(rows.iter().map(|r| r.len() as u64).sum()),
+                Taken::Value(v) => Ok(u64::from(!matches!(v, V::Empty))),
+            };
+        }
+    }
+    if let Some(r) = single_ref(arg, book).as_deref().filter(|r| r.end.is_some()) {
+        return Ok(tally_range(r, TallyKind::Cells, book)?.filled);
+    }
+    let cells = is_reference(arg, book, 0);
+    Ok(match gathered(arg, book)? {
+        V::Range(rows) => rows.iter().flatten().filter(|v| !cells || !matches!(v, V::Empty)).count() as u64,
+        v => u64::from(!matches!(v, V::Empty)),
+    })
+}
+
 /// What a range's cells come to: remembered by the book, or read now.
 fn tally_range(r: &Reference, kind: TallyKind, book: &mut Context<'_>) -> Result<Tally, &'static str> {
     let bounds = ref_bounds(r, book)?;
@@ -2711,19 +2741,7 @@ fn call_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
         "COUNTA" => {
             let mut count = 0u64;
             for a in args {
-                if let Some(r) = single_ref(a, book).as_deref() {
-                    if r.end.is_some() {
-                        count += tally_range(r, TallyKind::Cells, book)?.filled;
-                        continue;
-                    }
-                }
-                // In an array that's been worked out a blank is a value too: `COUNTA(UNIQUE(A:A))-1`.
-                let cells = is_reference(a, book, 0);
-                match gathered(a, book)? {
-                    V::Range(rows) => count += rows.iter().flatten().filter(|v| !cells || !matches!(v, V::Empty)).count() as u64,
-                    v if !matches!(v, V::Empty) => count += 1,
-                    _ => {}
-                }
+                count += filled(a, book)?;
             }
             V::Num(count as f64)
         }

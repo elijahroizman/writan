@@ -1103,6 +1103,11 @@ fn write_cell(cell: &SheetCell, at: CellRef, strings: &mut Strings) -> Element {
     // formula, which has no text of its own), else written plain.
     let formula = match (&cell.formula, old_formula) {
         (Some(f), Some(old)) if old.text() == **f => Some(old),
+        // An array is one whatever its text is now: without this it would take one value.
+        (Some(f), Some(mut old)) if old.attr("t") == Some("array") => {
+            old.children = vec![Node::Text((**f).clone())];
+            Some(old)
+        }
         (None, Some(old)) if old.text().is_empty() => Some(old),
         (Some(f), _) => Some(Element::new(ns::X, "f").with_text((**f).clone())),
         (None, _) => None,

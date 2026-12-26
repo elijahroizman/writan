@@ -225,10 +225,9 @@ pub(super) fn put_rows_back((on, name): (usize, &str), base: &Sheet, now: &Sheet
                 Some(was) => *c = SheetCell { style: c.style, ..was.clone() },
                 None if c.formula.is_none() && crate::cell_has_formula(c) => return None,
                 None => {
-                    if let Some(f) = &mut c.formula {
-                        **f = lines
-                            .iter()
-                            .fold(std::mem::take(&mut **f), |f, s| adjust_formula_on(&f, name, s.sheet == on, s.axis(), s.at, s.n));
+                    if let Some(f) = c.formula.take() {
+                        let moved = |f: String, s: &Shift| adjust_formula_on(&f, name, s.sheet == on, s.axis(), s.at, s.n);
+                        super::commands::rewrite_formula(c, lines.iter().fold(*f, moved));
                     }
                 }
             }

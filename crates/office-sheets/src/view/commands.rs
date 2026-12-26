@@ -186,7 +186,7 @@ impl SheetsView {
         self.results = Some(crate::calc::Changes { most: if known { usize::MAX } else { 10_000 }, results: Vec::new() });
         self.finish_calc(plan);
         if let Some(changes) = self.results.take().filter(|c| !c.results.is_empty()) {
-            steps.push(CStep::Results(changes.results));
+            steps.push(CStep::Results(changes.whole()));
         }
         self.history.record(steps, before, after, None);
     }
@@ -252,12 +252,13 @@ impl SheetsView {
                 }
             }
             // Merged cells are in an array's way.
-            CStep::Merges { sheet, before, after } => {
-                if let Some(calc) = &mut self.calc {
+            CStep::Merges { sheet, before, after } => match &mut self.calc {
+                Some(calc) => {
                     calc.ranges_changed(*sheet, before.iter().chain(after));
                     plan.incremental |= calc.spills.pending();
                 }
-            }
+                None => plan.full |= self.has_formulas,
+            },
             CStep::SheetMeta { .. } | CStep::HideSheet { .. } | CStep::Charts { .. } | CStep::ChartRefs { .. } | CStep::Results(_) => {}
             CStep::InsertSheet { index, sheet } if !undo => self.calc_after_insert_sheet(*index, sheet, plan),
             CStep::RemoveSheet { index, sheet } if undo => self.calc_after_insert_sheet(*index, sheet, plan),
