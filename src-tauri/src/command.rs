@@ -575,7 +575,7 @@ fn is_writan(pid: u32) -> bool {
             .is_ok_and(|o| {
                 String::from_utf8_lossy(&o.stdout)
                     .to_ascii_lowercase()
-                    .contains("\"writan.exe\"")
+                    .contains(&format!("\"{}.exe\"", crate::identity::COMMAND))
             })
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]

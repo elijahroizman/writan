@@ -344,6 +344,7 @@ pub fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>>
         .ok_or(tauri::Error::WindowNotFound)?;
     let handle = app.clone();
     WebviewWindowBuilder::from_config(app, config)?
+        .title(crate::identity::APP)
         .visible(false)
         .on_new_window(move |url, features| crate::audience::open(&handle, url.as_str(), features))
         .build()

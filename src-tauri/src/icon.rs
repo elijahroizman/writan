@@ -1054,12 +1054,13 @@ fn persist_windows_icon(
     let _com = ComGuard(com_hr.is_ok());
 
     let mut shortcuts = Vec::new();
+    let shortcut = format!("{}.lnk", crate::identity::APP);
     if let Some(programs) = known_folder(&FOLDERID_Programs) {
-        shortcuts.push(programs.join("Writan.lnk"));
-        shortcuts.push(programs.join("Writan").join("Writan.lnk"));
+        shortcuts.push(programs.join(&shortcut));
+        shortcuts.push(programs.join(crate::identity::APP).join(&shortcut));
     }
     if let Some(desktop) = known_folder(&FOLDERID_Desktop) {
-        shortcuts.push(desktop.join("Writan.lnk"));
+        shortcuts.push(desktop.join(&shortcut));
     }
     if let Some(roaming) = known_folder(&FOLDERID_RoamingAppData) {
         let taskbar = roaming.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");

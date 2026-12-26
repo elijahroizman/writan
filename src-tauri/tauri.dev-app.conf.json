@@ -1,0 +1,43 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Writan Dev",
+  "mainBinaryName": "writan-dev",
+  "identifier": "com.eliroizman.workspace.dev",
+  "bundle": {
+    "createUpdaterArtifacts": false,
+    "fileAssociations": [],
+    "linux": {
+      "deb": {
+        "desktopTemplate": null,
+        "provides": null,
+        "replaces": null,
+        "files": null,
+        "postInstallScript": null,
+        "postRemoveScript": null
+      },
+      "rpm": {
+        "desktopTemplate": null,
+        "provides": null,
+        "obsoletes": null,
+        "files": null,
+        "postInstallScript": null,
+        "postRemoveScript": null
+      }
+    },
+    "macOS": {
+      "signingIdentity": null,
+      "hardenedRuntime": true,
+      "infoPlist": "Info.dev-app.plist"
+    },
+    "windows": {
+      "nsis": {
+        "installerHooks": null
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": []
+    }
+  }
+}

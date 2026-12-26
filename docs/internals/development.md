@@ -36,6 +36,21 @@ npx tauri build --bundles deb       # Debian, Ubuntu: .deb
 
 The output goes in `src-tauri/target/release/bundle/`. A copy you build yourself isn't signed and doesn't update itself. On a Mac, open it the first time by right-clicking it and choosing **Open**. Release builds are signed in GitHub Actions, and [releases and signing](releasing.md) lists every key.
 
+## Trying a branch as an app
+
+Writan Dev is a branch built as its own app, to try beside the installed Writan before merging. It has its own name, settings, data folder, MCP server and `writan-dev` command, and a burgundy accent. It never updates and sends no usage data. Push the branch, then:
+
+```sh
+node scripts/dev-app.mjs                              # this branch, for Macs with Apple silicon
+node scripts/dev-app.mjs all --branch fix/some-branch # another branch, for every platform
+```
+
+That builds on GitHub (`.github/workflows/dev-app.yml`), waits about 10 minutes and prints where it saved the installers. Nothing is released. The platforms are `mac-arm64`, `mac-x64`, `windows-x64`, `windows-arm64`, `linux-x64` (.deb and .rpm) and `linux-arm64`. Without the script, start **Dev app** in the Actions tab and download the installers from its run, where they stay for 14 days.
+
+A branch without the workflow is merged with the one the workflow runs from, for that build only. If the two conflict, the build stops and names the files.
+
+Anything new that the app keeps outside its own data folder, or registers with the system, needs a separate name for Writan Dev in `src-tauri/src/identity.rs`.
+
 ## Commands
 
 See `package.json` for npm scripts (`dev`, `app:dev`, `typecheck`, `build`, `build:web`). For Rust tests:

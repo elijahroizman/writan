@@ -16,6 +16,7 @@ mod headless;
 mod heic;
 mod history;
 mod icon;
+mod identity;
 // Helpers below are called from the macOS launch path. Other targets still
 // compile them so the tests run, and nothing else references them.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

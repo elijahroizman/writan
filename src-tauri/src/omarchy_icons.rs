@@ -204,7 +204,8 @@ pub async fn omarchy_icon<R: tauri::Runtime>(app: tauri::AppHandle<R>, on: bool)
     #[cfg(target_os = "linux")]
     {
         use tauri::Manager;
-        if tauri::is_dev() || crate::omarchy::current_dir().is_none() {
+        // The drawings are for the installed Writan's desktop entry, not Writan Dev's.
+        if tauri::is_dev() || crate::identity::DEV_COPY || crate::omarchy::current_dir().is_none() {
             return;
         }
         let (Some(home), Ok(config)) = (

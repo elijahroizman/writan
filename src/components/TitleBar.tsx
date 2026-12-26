@@ -2,7 +2,7 @@ import { ArrowRightLeft, Check, CircleAlert, ClipboardCopy, Columns2, Copy, File
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { showDialog } from '../lib/dialogs'
 import { autosaveBlock, retryAutosave, useAutosaveStatus } from '../lib/autosave'
-import { isLinux, isMac, isOmarchy, isTauri, isWindows, revealInFinder, revealLabel } from '../lib/platform'
+import { isDevCopy, isLinux, isMac, isOmarchy, isTauri, isWindows, revealInFinder, revealLabel } from '../lib/platform'
 import { keyLabel } from '../lib/keys'
 import { NARROW_TITLEBAR, useTileFit } from '../state/tileFit'
 import { displayPath, isRemotePath, isServerPath } from '../lib/remote'
@@ -209,7 +209,7 @@ function appMenuItems() {
       commandItem('change-theme', 'Change Theme…'),
       commandItem('toggle-fullscreen', 'Full Screen', true),
     ],
-    help: [commandItem('check-updates', 'Check for Updates…'), commandItem('join-shared', 'Join a Shared Document…')],
+    help: [...(isDevCopy ? [] : [commandItem('check-updates', 'Check for Updates…')]), commandItem('join-shared', 'Join a Shared Document…')],
   }
 }
 
@@ -400,7 +400,7 @@ export function TitleBar() {
       <div className="titlebar-spacer" {...dragRegion} />
       <div className="titlebar-end">
         <AutosaveChip />
-        <UpdateButton />
+        {!isDevCopy && <UpdateButton />}
         <AgentUndoButton tabId={activeId} />
         <ShareFaces />
         <ShareButton />

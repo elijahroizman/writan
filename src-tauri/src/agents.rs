@@ -29,7 +29,7 @@ use serde::Serialize;
 static AGENT_MUTATION_LOCK: Mutex<()> = Mutex::new(());
 
 /// The name Writan's server goes by in every agent.
-pub(crate) const NAME: &str = "writan";
+pub(crate) const NAME: &str = crate::identity::COMMAND;
 
 struct AgentSpec {
     id: &'static str,

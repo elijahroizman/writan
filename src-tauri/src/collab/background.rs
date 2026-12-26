@@ -38,6 +38,7 @@ use tokio::net::{TcpListener as AsyncTcpListener, TcpStream as AsyncTcpStream};
 use super::mcp::{self, Mcp, Opener, SharedMcp};
 use super::server::{bridge, into_blocking_std, peek_path, read_head};
 use super::socket::runtime;
+use crate::identity::{self, IDENTIFIER};
 
 /// The subcommand that runs Writan's executable as the server: `writan mcp`.
 pub const COMMAND: &str = "mcp";
@@ -46,10 +47,7 @@ pub const COMMAND: &str = "mcp";
 pub const LEGACY_FLAG: &str = "--mcp-server";
 
 /// The server's port when it's free.
-pub const PORT: u16 = 47815;
-
-/// The app's identifier in `tauri.conf.json`, which names its data folder and login item.
-const IDENTIFIER: &str = "com.eliroizman.workspace";
+pub const PORT: u16 = identity::MCP_PORT;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -498,21 +496,21 @@ fn login_item(exe: Option<&Path>) {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         const RUN: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-        const VALUE: &str = "Writan MCP server";
+        let value = format!("{} MCP server", identity::APP);
         let mut cmd = Command::new("reg");
         match exe {
             Some(exe) => cmd.args([
                 "add",
                 RUN,
                 "/v",
-                VALUE,
+                &value,
                 "/t",
                 "REG_SZ",
                 "/d",
                 &format!("\"{}\" {COMMAND} --login", exe.display()),
                 "/f",
             ]),
-            None => cmd.args(["delete", RUN, "/v", VALUE, "/f"]),
+            None => cmd.args(["delete", RUN, "/v", &value, "/f"]),
         };
         let _ = cmd.creation_flags(CREATE_NO_WINDOW).output();
     }
@@ -584,7 +582,8 @@ fn autostart_entry(exe: &Path) -> String {
     }
     let quoted = quoted.replace('\\', "\\\\").replace('%', "%%");
     format!(
-        "[Desktop Entry]\nType=Application\nName=Writan MCP server\nComment=Lets AI agents reach Writan\nExec=\"{quoted}\" {COMMAND} --login\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n"
+        "[Desktop Entry]\nType=Application\nName={0} MCP server\nComment=Lets AI agents reach {0}\nExec=\"{quoted}\" {COMMAND} --login\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n",
+        identity::APP
     )
 }
 

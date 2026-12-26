@@ -1,0 +1,282 @@
+name: Dev app
+
+# Writan Dev: a branch as an app to try beside the installed Writan, before it's merged. It has its
+# own name, app ID, settings, MCP server and `writan-dev` command, and a burgundy accent
+# (src-tauri/src/identity.rs, src-tauri/tauri.dev-app.conf.json). It never updates itself and sends
+# no usage data. Nothing is released: the installers are this run's artifacts for 14 days.
+#
+#   node scripts/dev-app.mjs                     build this branch, wait and download it
+#   gh workflow run dev-app.yml --ref <branch>   only build it
+#
+# `platforms` takes `all`, or any of the names in scripts/dev-app.mjs. `branch` builds a branch that
+# doesn't have this file: it's merged with --ref here, for the build alone.
+#
+# GitHub starts this from any branch because it has run before. A new workflow file would first have
+# to be on main, or run once from a push.
+#
+# The build and signing steps follow build.yml's. Keep them in step.
+on:
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: all, or any of mac-arm64, mac-x64, windows-x64, windows-arm64, linux-x64, linux-arm64
+        type: string
+        default: mac-arm64
+      branch:
+        description: Build this branch, if it isn't the one this workflow is run from
+        type: string
+        default: ''
+
+run-name: Writan Dev from ${{ inputs.branch || github.ref_name }} (${{ inputs.platforms }})
+
+concurrency:
+  group: dev-app-${{ inputs.branch || github.ref_name }}-${{ inputs.platforms }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Must match the wasm-bindgen crate's pin (crates/Cargo.toml).
+  WASM_BINDGEN: 0.2.129
+  NODE_VERSION: 24
+
+jobs:
+  # The source to build, and what every platform's app carries the same copy of, as in build.yml.
+  prepare:
+    name: Prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      matrix: ${{ steps.platforms.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Merging another branch needs the history the two share.
+          fetch-depth: ${{ inputs.branch != '' && '0' || '1' }}
+          persist-credentials: false
+      - name: Which platforms
+        id: platforms
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          set -euo pipefail
+          matrix="$(node scripts/dev-app.mjs matrix "$PLATFORMS")"
+          echo "matrix=$matrix" | tee -a "$GITHUB_OUTPUT"
+      - name: Merge the branch
+        # As one commit on top of this one, which the builds get as a bundle: they check out only
+        # this commit, and all have to build the same source even if the branch moves.
+        if: inputs.branch != ''
+        env:
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          set -euo pipefail
+          git check-ref-format --branch "$BRANCH" > /dev/null
+          git fetch --quiet --no-tags origin "refs/heads/$BRANCH"
+          export GIT_AUTHOR_NAME=writan GIT_AUTHOR_EMAIL=dev-app@localhost GIT_COMMITTER_NAME=writan GIT_COMMITTER_EMAIL=dev-app@localhost
+          if ! git merge --quiet --no-edit FETCH_HEAD; then
+            echo "::error::$BRANCH conflicts with $GITHUB_REF_NAME in: $(git diff --name-only --diff-filter=U | paste -sd ' '). Merge $GITHUB_REF_NAME into it and run this from $BRANCH."
+            exit 1
+          fi
+          commit="$(git commit-tree 'HEAD^{tree}' -p "$GITHUB_SHA" -m "$BRANCH at $(git rev-parse FETCH_HEAD)")"
+          git update-ref refs/dev-app "$commit"
+          git bundle create "$RUNNER_TEMP/dev-app.bundle" "$GITHUB_SHA..refs/dev-app"
+      - uses: actions/upload-artifact@v4
+        if: inputs.branch != ''
+        with:
+          name: source
+          path: ${{ runner.temp }}/dev-app.bundle
+          retention-days: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Restore the licenses
+        id: licenses
+        uses: actions/cache/restore@v4
+        with:
+          path: public/licenses.json
+          key: licenses-${{ hashFiles('package.json', 'package-lock.json', 'crates/Cargo.toml', 'crates/Cargo.lock', 'crates/*/Cargo.toml', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', '.cargo/**', 'crates/.cargo/**', 'src-tauri/.cargo/**', 'src/engine/fonts/**', 'assets/third-party/**', 'scripts/licenses.mjs') }}
+      - name: Collect the licenses
+        if: steps.licenses.outputs.cache-hit != 'true'
+        run: npm ci --prefer-offline --no-audit --no-fund && node scripts/licenses.mjs
+      - id: toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl,wasm32-unknown-unknown
+      # The same folders and key as in ci.yml, whose runs on main save it.
+      - name: Restore the document engine
+        id: engine
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            src/engine/wasm
+            src/lib/pdf/wasm
+            src/engine/ppt/wasm
+            src/engine/crypt/wasm
+            src/lib/images/wasm
+            src/math/wasm
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
+      - uses: taiki-e/install-action@v2
+        if: steps.engine.outputs.cache-hit != 'true'
+        with:
+          tool: wasm-bindgen@${{ env.WASM_BINDGEN }}
+      - name: Install Binaryen wasm-opt
+        if: steps.engine.outputs.cache-hit != 'true'
+        uses: ./.github/actions/install-binaryen
+        with:
+          save: false
+      - name: Build the document engine
+        if: steps.engine.outputs.cache-hit != 'true'
+        env:
+          WRITAN_REQUIRE_WASM_OPT: "1"
+        run: node scripts/engine.mjs
+      - uses: ./.github/actions/server-helper
+        with:
+          rust: ${{ steps.toolchain.outputs.cachekey }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shared-files
+          # Every engine folder, since a branch can add one.
+          path: |
+            public/licenses.json
+            src-tauri/helper/
+            src/**/wasm/
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    name: ${{ matrix.platform }}
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: inputs.branch != ''
+        with:
+          name: source
+          path: ${{ runner.temp }}/source
+      - name: Use the merged branch
+        if: inputs.branch != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --quiet "$RUNNER_TEMP/source/dev-app.bundle" refs/dev-app
+          git checkout --quiet --detach FETCH_HEAD
+          git log -1 --format=%s
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/apt-install
+        with:
+          name: release
+          run: sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev patchelf
+          save: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      # The dependencies release-cache.yml compiled on main.
+      - uses: swatinem/rust-cache@v2
+        with:
+          shared-key: release${{ matrix.target && format('-{0}', matrix.target) || '' }}
+          save-if: false
+          workspaces: src-tauri
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      - uses: actions/download-artifact@v4
+        with:
+          name: shared-files
+      - name: Use the shared document engine
+        # scripts/engine.mjs skips the build when the output is newer than crates/ and itself.
+        shell: bash
+        run: find src -path '*/wasm/*' -type f -exec touch {} +
+      - name: App Store Connect key
+        if: runner.os == 'macOS'
+        env:
+          KEY: ${{ secrets.APPLE_API_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key_file="$RUNNER_TEMP/AuthKey.p8"
+          printf '%s' "$KEY" > "$key_file"
+          # The secret is the .p8 file. Accept a one-line copy with literal \n, or base64.
+          if ! grep -q "PRIVATE KEY" "$key_file"; then
+            perl -pe 's/\\n/\n/g' "$key_file" > "$key_file.expanded"
+            if grep -q "PRIVATE KEY" "$key_file.expanded"; then
+              mv "$key_file.expanded" "$key_file"
+            elif base64 -D -i "$key_file" > "$key_file.decoded" 2>/dev/null && grep -q "PRIVATE KEY" "$key_file.decoded"; then
+              mv "$key_file.decoded" "$key_file"
+            else
+              rm -f "$key_file" "$key_file.expanded" "$key_file.decoded"
+              echo "APPLE_API_KEY is not a PEM private key. Paste the .p8 file, or its base64." >&2
+              exit 1
+            fi
+          fi
+          rm -f "$key_file.expanded" "$key_file.decoded"
+          chmod 600 "$key_file"
+          echo "APPLE_API_KEY_PATH=$key_file" >> "$GITHUB_ENV"
+      - name: Build
+        shell: bash
+        env:
+          # Makes it Writan Dev, in the frontend and in Rust. With no PostHog key it can't send
+          # usage data.
+          VITE_DEV_COPY: "1"
+          WRITAN_REQUIRE_HELPER: "1"
+          WRITAN_LICENSES: prebuilt
+          WRITAN_REQUIRE_WASM_OPT: "1"
+          ARGS: ${{ matrix.args }}
+          # macOS only: Tauri signs and notarizes the app with these.
+          APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && 'Developer ID Application' || '' }}
+          APPLE_API_KEY: ${{ runner.os == 'macOS' && secrets.APPLE_API_KEY_ID || '' }}
+          APPLE_API_ISSUER: ${{ runner.os == 'macOS' && secrets.APPLE_API_ISSUER || '' }}
+        # $ARGS is several arguments.
+        run: npx tauri build $ARGS --config src-tauri/tauri.dev-app.conf.json
+      - name: Collect the installers
+        # Under one name each: Writan-Dev_1.1.0_aarch64.dmg.
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mkdir out
+          for file in src-tauri/target/${TARGET:+$TARGET/}release/bundle/{dmg,nsis,deb,rpm}/*.{dmg,exe,deb,rpm}; do
+            name="$(basename "$file")"
+            cp "$file" "out/${name// /-}"
+          done
+          ls -l out
+          [ -n "$(ls out)" ]
+      - name: Check the Mac app and notarize the disk image
+        if: runner.os == 'macOS'
+        env:
+          KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          app="src-tauri/target/$TARGET/release/bundle/macos/Writan Dev.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=4 "$app"
+          dmg="$(echo out/*.dmg)"
+          xcrun notarytool submit "$dmg" --key "$APPLE_API_KEY_PATH" --key-id "$KEY_ID" --issuer "$ISSUER" --wait
+          # The ticket can take a moment to be there.
+          for _ in 1 2 3 4 5 6; do xcrun stapler staple "$dmg" && break; sleep 20; done
+          xcrun stapler validate "$dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Writan-Dev-${{ matrix.platform }}
+          path: out/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

@@ -8,7 +8,7 @@ import { formatBytes as formatOcrBytes, OCR_PACK_CATALOG } from '../lib/ocr/cata
 import { useOcrPacks } from '../lib/ocr/packs'
 import { SYSTEM_OCR, systemLanguages, systemReads } from '../lib/ocr/system'
 import type { CliStatus } from '../lib/platform'
-import { clearAllHistory, cliStatus, confirmDialog, historyUsage, isLinux, isMac, isTauri, isWindows, openExternal, pickFolder, revealInFinder, revealLabel, saveBytesAs, setCliInstalled, showError, tildify } from '../lib/platform'
+import { clearAllHistory, cliStatus, confirmDialog, historyUsage, isDevCopy, isLinux, isMac, isTauri, isWindows, openExternal, pickFolder, revealInFinder, revealLabel, saveBytesAs, setCliInstalled, showError, tildify } from '../lib/platform'
 import type { FrontendStatus } from '../lib/frontend'
 import { frontendStatus, loadFrontend, loadOwnFrontend, reloadWindow } from '../lib/frontend'
 import type { ThemeDef } from '../lib/themes'
@@ -154,7 +154,7 @@ export default function SettingsPanel() {
   }, [setOpen])
 
   const q = query.trim().toLowerCase()
-  const shown = PAGES.filter((p) => !q || p.label.toLowerCase().includes(q) || p.keywords.includes(q))
+  const shown = PAGES.filter((p) => !(isDevCopy && p.id === 'updates') && (!q || p.label.toLowerCase().includes(q) || p.keywords.includes(q)))
   const current = page === 'licenses' ? PAGES.find((p) => p.id === 'about')! : PAGES.find((p) => p.id === page)!
   let lastGroup: string | undefined
 

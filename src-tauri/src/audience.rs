@@ -78,7 +78,7 @@ fn build<R: Runtime>(
     let address = ADDRESS.parse().map_err(|_| tauri::Error::WindowNotFound)?;
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(address))
         .window_features(features)
-        .title("Writan Slideshow")
+        .title(format!("{} Slideshow", crate::identity::APP))
         .decorations(false)
         .skip_taskbar(true)
         .background_color(tauri::window::Color(0, 0, 0, 255))
