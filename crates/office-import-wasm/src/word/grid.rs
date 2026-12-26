@@ -39,6 +39,13 @@ pub fn grid(mut table: Table, rows: Vec<GridRow>) -> Table {
                 before.borders.right = cell.borders.right.or(before.borders.right);
                 continue;
             }
+            // One too narrow to have a column of its own.
+            if let Some(before) = row.cells.last_mut().filter(|_| from == to) {
+                if cell.blocks.iter().any(|b| !matches!(b, Block::Paragraph(p) if p.content.is_empty())) {
+                    before.blocks.append(&mut cell.blocks);
+                }
+                continue;
+            }
             cell.width = width.map(Width::Twips);
             cell.span = (to - from) as u32;
             row.cells.push(cell);

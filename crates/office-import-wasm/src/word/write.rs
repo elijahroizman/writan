@@ -1,5 +1,6 @@
 //! Writes a [`Doc`] as a `.docx`, each element's children in the order the schema wants.
 
+use std::collections::HashSet;
 use std::fmt::Write;
 
 use office_legacy::package::{Package, Relations, LARGEST_PART};
@@ -14,6 +15,7 @@ const NAMESPACES: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordproces
      xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" \
      xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" \
      xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" \
+     xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\" \
      xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" \
      xmlns:wps=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\" \
      xmlns:wpg=\"http://schemas.microsoft.com/office/word/2010/wordprocessingGroup\"";
@@ -33,16 +35,29 @@ struct Writer<'a> {
     drawings: u32,
     changes: u32,
     headers: u32,
+    /// Bookmarks in the text with both a start and an end. One alone makes a file Word has to repair.
+    bookmarks: HashSet<u32>,
+    /// Fields that go on over paragraphs all have both ends too.
+    fields: bool,
 }
 
 /// Writes the document into `package`, which already has its pictures (`word/media`).
 pub fn write(doc: &Doc, mut package: Package) -> Result<Vec<u8>> {
-    let mut w = Writer { package: &mut package, main: Relations::default(), drawings: 0, changes: 0, headers: 0 };
+    let mut w = Writer {
+        package: &mut package,
+        main: Relations::default(),
+        drawings: 0,
+        changes: 0,
+        headers: 0,
+        bookmarks: HashSet::new(),
+        fields: true,
+    };
     w.main.to("styles", "styles.xml");
     w.main.to("settings", "settings.xml");
     if !doc.lists.is_empty() {
         w.main.to("numbering", "numbering.xml");
     }
+    w.pairs(&doc.blocks);
     let mut body = String::new();
     // The body's relationships are the main part's, which the sections' headers add to as well.
     let mut relations = std::mem::take(&mut w.main);
@@ -502,6 +517,32 @@ fn numbering(doc: &Doc) -> String {
 }
 
 impl Writer<'_> {
+    /// Finds the marks in the text that come in pairs.
+    fn pairs(&mut self, blocks: &[Block]) {
+        fn go(blocks: &[Block], starts: &mut HashSet<u32>, ends: &mut HashSet<u32>, open: &mut i64, fine: &mut bool) {
+            for b in blocks {
+                match b {
+                    Block::Paragraph(p) => {
+                        for i in &p.content {
+                            match i {
+                                Inline::BookmarkStart(id, _) => _ = starts.insert(*id),
+                                Inline::BookmarkEnd(id) if starts.contains(id) => _ = ends.insert(*id),
+                                Inline::FieldStart(..) => *open += 1,
+                                Inline::FieldEnd(..) => *open -= 1,
+                                _ => {}
+                            }
+                            *fine &= *open >= 0;
+                        }
+                    }
+                    Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).for_each(|c| go(&c.blocks, starts, ends, open, fine)),
+                }
+            }
+        }
+        let (mut open, mut fine) = (0, true);
+        go(blocks, &mut HashSet::new(), &mut self.bookmarks, &mut open, &mut fine);
+        self.fields = fine && open == 0;
+    }
+
     fn change(&mut self, tag: &str, c: &Change) -> String {
         self.changes += 1;
         let date = c.date.as_ref().map(|d| format!(" w:date=\"{}\"", escape(d))).unwrap_or_default();
@@ -605,6 +646,8 @@ impl Writer<'_> {
                 }
                 self.field_mark(out, c, "end");
             }
+            Inline::FieldStart(..) | Inline::FieldShown(_) | Inline::FieldEnd(_) if !self.fields => {}
+            Inline::BookmarkStart(id, _) | Inline::BookmarkEnd(id) if !self.bookmarks.contains(id) => {}
             Inline::FieldStart(c, code) => self.field_start(out, c, code),
             Inline::FieldShown(c) => self.field_mark(out, c, "separate"),
             Inline::FieldEnd(c) => self.field_mark(out, c, "end"),
@@ -646,6 +689,7 @@ impl Writer<'_> {
             Inline::CommentEnd(n) => {
                 put!(out, "<w:commentRangeEnd w:id=\"{n}\"/><w:r><w:commentReference w:id=\"{n}\"/></w:r>");
             }
+            Inline::Math(m) => out.push_str(m),
             Inline::Drawing(c, d) => {
                 let inner = self.drawing(d, relations)?;
                 self.run(out, c, &inner);
@@ -784,7 +828,7 @@ impl Writer<'_> {
                     "<wps:wsp>{named}<wps:cNvSpPr{text_box}/><wps:spPr>{}</a:xfrm>{}{}</wps:spPr>",
                     placed(s.rotation, s.flip),
                     s.geometry,
-                    s.look
+                    with_pictures(&s.look, relations)
                 );
                 if let Some(text) = &s.text {
                     out.push_str("<wps:txbx><w:txbxContent>");
