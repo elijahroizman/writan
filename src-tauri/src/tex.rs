@@ -1,4 +1,4 @@
-//! The LaTeX plugin compiles with the TeX that's installed on the system (MacTeX on a Mac,
+//! LaTeX compiles with the TeX that's installed on the system (MacTeX on a Mac,
 //! MiKTeX or TeX Live on Windows). This finds it, runs it, and installs it when it's missing.
 //!
 //! A compile copies the editor's text to `<cache>/tex/<tab>/<job>.tex` and runs the engine

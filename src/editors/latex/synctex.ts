@@ -1,8 +1,8 @@
 import { invoke } from '@tauri-apps/api/core'
 import { create } from 'zustand'
-import { kindFromPath } from '../lib/kinds'
-import { joinPath } from '../lib/platform'
-import { useWorkspace } from '../state/workspace'
+import { kindFromPath } from '../../lib/kinds'
+import { joinPath } from '../../lib/platform'
+import { useWorkspace } from '../../state/workspace'
 
 export interface PdfPoint {
   page: number

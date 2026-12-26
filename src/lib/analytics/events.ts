@@ -3,7 +3,7 @@
 // a path, document text or an error message: the type checker refuses it. To add an event, add
 // it to `Events` and update PRIVACY.md.
 
-/** A document type, as plugins/catalog.ts names them. Anything else is `other`. */
+/** A document type, as lib/kinds.ts names them. Anything else is `other`. */
 export const KINDS = ['docx', 'pptx', 'xlsx', 'csv', 'pdf', 'md', 'txt', 'image', 'latex'] as const
 export type Kind = (typeof KINDS)[number] | 'other'
 
@@ -26,8 +26,6 @@ export type OpenStage =
   | 'parse'
   /** The editor crashed while drawing it. */
   | 'render'
-  /** An optional plugin's editor didn't start. */
-  | 'plugin'
   /** Writan doesn't open the file's type. */
   | 'unsupported'
 
@@ -103,9 +101,6 @@ export type WebJoinFailure =
 /** Where the web build's Download Writan button was pressed. */
 export type WebDownloadPlace = 'top_bar' | 'landing'
 
-/** The optional plugins in plugins/catalog.ts. */
-export type PluginId = 'latex' | 'other'
-
 declare const VERSION: unique symbol
 /** A version number like 0.19.0, made by `versionOf` only. */
 export type Version = string & { readonly [VERSION]: true }
@@ -139,8 +134,9 @@ export interface Events {
   collab_started: { kind: Kind; role: CollabRole; agents_only: boolean }
   collab_ended: { kind: Kind; role: CollabRole; agents_only: boolean; peak_participants: number; minutes_bucket: MinutesBucket }
   agent_connected: { agent: AgentName; local: boolean }
-  plugin_enabled: { plugin: PluginId }
-  plugin_disabled: { plugin: PluginId }
+  /** LaTeX's switch, named from when it was a plugin so the counts carry on. */
+  plugin_enabled: { plugin: 'latex' }
+  plugin_disabled: { plugin: 'latex' }
   error: { area: ErrorArea; name: ErrorName; source: ErrorSource }
   /** When someone finishes the onboarding (components/Setup.tsx). `channel` is the one they picked there. */
   onboarding_finished: {
@@ -255,8 +251,4 @@ export function agentOf(id: string | null | undefined): AgentName {
     default:
       return 'other'
   }
-}
-
-export function pluginOf(id: string): PluginId {
-  return id === 'latex' ? 'latex' : 'other'
 }

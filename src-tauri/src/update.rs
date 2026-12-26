@@ -133,8 +133,8 @@ pub(crate) fn version_from_tag(tag: &str) -> String {
 }
 
 /// The release's version, for the releases `channel` follows. Drafts never reach the API. The
-/// other pre-releases are the APT, dnf and pacman repositories, the nightly feed, plugins and
-/// old dev builds, whose tags aren't versions, and the nightlies, which only the nightly channel
+/// other pre-releases are the APT, dnf and pacman repositories, the nightly feed, LaTeX from when
+/// it was a plugin, and old dev builds, whose tags aren't versions, and the nightlies, which only the nightly channel
 /// lists. A nightly counts once its latest.json is uploaded, which the Nightly workflow does after
 /// checking every platform's files are there. One without it is unfinished: v1.2.0-nightly-
 /// 2026-12-16-0138 went public with no Linux packages, and the Update button offered it on Linux.
@@ -650,8 +650,7 @@ pub async fn linux_package() -> LinuxPackage {
 pub async fn package_upgrade(app: tauri::AppHandle, version: Option<String>) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
-        let pubkey = crate::plugins::updater_pubkey(&app)
-            .map_err(|_| "This build can't check update signatures.".to_string())?;
+        let pubkey = updater_pubkey(&app)?;
         // apt and dnf run as a root shell line. pacman runs the package's own helper, which
         // takes only a version, so polkit can let it run without a password on Omarchy.
         let shell = |line: String| vec!["/bin/sh".to_string(), "-c".into(), line];
@@ -744,6 +743,47 @@ pub async fn package_upgrade(app: tauri::AppHandle, version: Option<String>) -> 
 #[cfg(target_os = "linux")]
 const MAX_PACKAGE: u64 = 512 * 1024 * 1024;
 
+/// The updater's public key from tauri.conf.json: base64 of a minisign public key file.
+#[cfg(target_os = "linux")]
+fn updater_pubkey(app: &tauri::AppHandle) -> Result<String, String> {
+    app.config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|updater| updater.get("pubkey"))
+        .and_then(|key| key.as_str())
+        .map(str::to_owned)
+        .ok_or_else(|| "This build can't check update signatures.".to_string())
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn base64_text(value: &str) -> Option<String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(value.trim())
+        .ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+/// Whether `signature` (`tauri signer sign`) is the release signing key's for these bytes, as the
+/// updater checks it, and was made for this file (its trusted comment names it), so an older
+/// signed package can't stand in for the one asked for.
+#[cfg(any(target_os = "linux", test))]
+fn signed_for(bytes: &[u8], signature: &[u8], pubkey: &str, file_name: &str) -> bool {
+    let check = || {
+        let key = minisign_verify::PublicKey::decode(&base64_text(pubkey)?).ok()?;
+        let signature = base64_text(std::str::from_utf8(signature).ok()?)?;
+        let signature = minisign_verify::Signature::decode(&signature).ok()?;
+        key.verify(bytes, &signature, true).ok()?;
+        let name = signature
+            .trusted_comment()
+            .split('\t')
+            .find_map(|part| part.strip_prefix("file:"))?;
+        Some(name == file_name)
+    };
+    check().unwrap_or(false)
+}
+
 /// Downloads a nightly package and the minisign signature beside it (`<file>.sig`), checks them
 /// against the updater key, and saves the package in a new private directory. Returns the
 /// directory, which removes itself when dropped, the file's path and its SHA-256.
@@ -774,8 +814,9 @@ fn download_signed(
     let signature = fetch(&format!("{url}.sig"), 64 * 1024)?;
     let package = fetch(url, MAX_PACKAGE)?;
     let name = url.rsplit('/').next().unwrap_or_default();
-    crate::plugins::check_signature(&package, &signature, pubkey, name)
-        .map_err(|_| "The update's signature doesn't match. It wasn't installed.".to_string())?;
+    if !signed_for(&package, &signature, pubkey, name) {
+        return Err("The update's signature doesn't match. It wasn't installed.".into());
+    }
     let dir = tempfile::Builder::new()
         .prefix("writan-update-")
         .tempdir()
@@ -1118,5 +1159,24 @@ mod tests {
         .unwrap();
         assert_eq!(notes.version, "1.2.0-nightly.202612150549");
         assert!(notes.releases.is_empty());
+    }
+
+    // Made with `tauri signer generate` / `tauri signer sign` on a throwaway key, like the release workflow does.
+    const TEST_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA3MDlCRUYwQ0MwQkY1QTYKUldTbTlRdk04TDRKQjFMVWZjMExpSllvU0xQVnpKWHVFNi9WNE1HVm1iSnlNN1VhWURvRGNnQUEK";
+    const TEST_SIGNATURE: &[u8] = b"dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTbTlRdk04TDRKQnhEaStoYnF1YW5IQmc2Q2xEdnA0Y1BNdUFpVnp6SkpWVVBWaG1FRUt6LzJXam8wT0Rha2E3VitpM2JzckV0UldMamhpbGVoZHBiSDJkN1lvWUwwQVFFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkyMjkyMzk4CWZpbGU6ZGVtby0xLjAuMC56aXAKOFRjL1VDZVF1V0lrd1VCaTE2ck43aFRnd1hRUjZzS1o3VmN1L1Z6dUpGNHlVZjN5QVFjUzh4c0R3T0R4ZkNuVHRFM2dMOUw1VU1YbnpNTVVhUVA4Q0E9PQo=";
+
+    #[test]
+    fn accepts_only_a_signature_for_this_file() {
+        let check = |bytes: &[u8], name| signed_for(bytes, TEST_SIGNATURE, TEST_PUBKEY, name);
+        assert!(check(b"plugin bytes", "demo-1.0.0.zip"));
+        assert!(!check(b"plugin bytes!", "demo-1.0.0.zip"));
+        // A genuine signature for another file can't stand in for this one.
+        assert!(!check(b"plugin bytes", "demo-2.0.0.zip"));
+        assert!(!signed_for(
+            b"plugin bytes",
+            b"damaged",
+            TEST_PUBKEY,
+            "demo-1.0.0.zip"
+        ));
     }
 }

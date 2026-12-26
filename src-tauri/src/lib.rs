@@ -26,7 +26,6 @@ pub mod ocr;
 mod omarchy;
 mod omarchy_icons;
 mod open_dialog;
-mod plugins;
 #[cfg(test)]
 mod prop_tests;
 mod quit;
@@ -116,6 +115,14 @@ impl PendingOpens {
 #[tauri::command]
 fn take_pending_opens(state: tauri::State<'_, PendingOpens>) -> Vec<cli::OpenRequest> {
     std::mem::take(&mut *state.0.lock().unwrap())
+}
+
+/// Up to 1.1, LaTeX was a plugin that Writan downloaded into its data folder. Deletes what's left
+/// of it. Remove in the release after 1.2.
+fn clear_downloaded_plugins(app: &tauri::AppHandle) {
+    if let Ok(dir) = app.path().app_data_dir() {
+        std::thread::spawn(move || drop(std::fs::remove_dir_all(dir.join("plugins"))));
+    }
 }
 
 #[tauri::command]
@@ -325,13 +332,6 @@ pub fn run() {
                 );
             }
         })
-        // Reading plugin files is disk I/O: answer off the thread that asked.
-        .register_asynchronous_uri_scheme_protocol("wsplugin", |ctx, request, responder| {
-            let app = ctx.app_handle().clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                responder.respond(plugins::serve(&app, &request))
-            });
-        })
         .setup(move |app| {
             #[cfg(target_os = "linux")]
             keep_letter_widths();
@@ -350,6 +350,7 @@ pub fn run() {
             if !perf_for_setup {
                 themes::watch(app.handle().clone());
                 collab::clear_left_files(app.handle());
+                clear_downloaded_plugins(app.handle());
             }
             // A second Writan.app (an old install, a target/ build, a mounted
             // disk image) shows up in Open With as another version. Unregister
@@ -446,9 +447,6 @@ pub fn run() {
             spelling::spell_learn,
             set_window_theme,
             icon::set_app_icon,
-            plugins::installed_plugins,
-            plugins::install_plugin,
-            plugins::remove_plugin,
             ocr::ocr_list_packs,
             ocr::ocr_download_pack,
             ocr::ocr_cancel_download,

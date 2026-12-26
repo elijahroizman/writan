@@ -9,7 +9,7 @@ import { openFrom } from '../state/servers'
 import { folderName, useFolder } from '../state/folder'
 import { showJoinDialog, usePalette } from '../state/modals'
 import { keysFor, withKeys } from '../state/shortcuts'
-import { enabledKinds, usePlugins } from '../state/plugins'
+import { useEnabledKinds } from '../state/latex'
 import type { RecentFile } from '../state/workspace'
 import { useWorkspace } from '../state/workspace'
 import { loadSharedWithMe, useSharedWithMe } from '../state/sharedWithMe'
@@ -55,8 +55,7 @@ export const Home = memo(function Home() {
   } | null>(null)
   const list = useRef<HTMLUListElement>(null)
   const recentHeader = useRef<HTMLDivElement>(null)
-  const plugins = usePlugins((s) => s.enabled)
-  const kinds = enabledKinds(plugins)
+  const kinds = useEnabledKinds()
   const folders = useFolder((s) => s.recent)
   // A group shows while one of its file types opens (LaTeX only once it's turned on).
   const groups = RECENT_GROUPS.filter((g) => kinds.some((k) => (g.kinds as readonly string[]).includes(k.id)))

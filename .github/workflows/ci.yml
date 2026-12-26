@@ -118,7 +118,6 @@ jobs:
               - '.github/workflows/ci.yml'
             frontend:
               - 'src/**'
-              - 'plugins/**'
               - 'scripts/**'
               - 'public/**'
               - 'assets/third-party/**'
@@ -150,7 +149,6 @@ jobs:
               - 'src-tauri/.cargo/**'
             web:
               - 'src/**'
-              - 'plugins/**'
               - 'scripts/**'
               - 'public/**'
               - 'assets/third-party/**'

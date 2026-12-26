@@ -1,4 +1,4 @@
-// Runs TypeScript checks for the app and plugins in parallel using tsc-rs.
+// Runs TypeScript checks for the app, or the projects named, in parallel using tsc-rs.
 // Launches tsc-rs's JS entry point via process.execPath (no shell) so checkout paths containing
 // spaces work reliably on Windows as well as macOS and Linux.
 import { spawn } from 'node:child_process'
@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const entry = join(root, 'node_modules', 'tsc-rs', 'bin', 'tsc-rs.js')
 const projects = process.argv.slice(2)
-const targets = projects.length ? projects : ['.', 'plugins']
+const targets = projects.length ? projects : ['.']
 
 function check(project) {
   return new Promise((resolve, reject) => {

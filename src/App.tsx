@@ -39,7 +39,6 @@ import { isRemotePath, isServerPath, startRemote } from './lib/remote'
 import { openFrom, useServersOn, watchForServers } from './state/servers'
 import { useAi } from './state/ai'
 import { installUpdateIfReady as installUpdate, openUpdatePanel, scheduleUpdateChecks as startUpdateChecks } from './state/update'
-import { startPlugins } from './state/plugins'
 import { flushAnalytics, track } from './state/analytics'
 import { kindOf } from './lib/analytics/events'
 import { appLaunched, startAnalytics } from './lib/analytics/usage'
@@ -909,7 +908,7 @@ export function editorHandles(command: string) {
   const editor = getEditor(useWorkspace.getState().activeId)
   if (command.startsWith('view-')) return !!editor?.viewMode
   if (command.startsWith('zoom-')) return !!editor?.zoom
-  // A plugin without its own find or print keeps the keys for itself.
+  // An editor without its own find or print keeps the keys for itself.
   if (command === 'find') return !!editor?.find
   if (command === 'replace') return !!editor?.replace
   if (command === 'print') return !!editor?.print
@@ -994,8 +993,8 @@ export default function App() {
     if (!started.current) {
       started.current = true
       void (async () => {
-        // Plugins and crash recovery first: a restored tab may need a plugin, and restoreSession reads recovery.
-        await Promise.all([startPlugins(), recoveryReady])
+        // Crash recovery first: restoreSession reads it.
+        await recoveryReady
         await restoreSession()
         appLaunched()
         restored.current = true

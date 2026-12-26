@@ -2,8 +2,8 @@ import { defineConfig } from 'vite'
 import type { Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { execFileSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
-import { extname, join, normalize, resolve } from 'node:path'
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { join, normalize, resolve } from 'node:path'
 
 const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }
 /** The commit being built, so agents can fetch the source that matches the app (`frontendKit`). */
@@ -57,27 +57,6 @@ function relayTransport(): Plugin {
       return `import { relayRequest, relaySocket } from '../relayTransport'\n` +
         code.replaceAll('new WebSocket(', 'relaySocket(').replaceAll('new Request(', 'relayRequest(')
     },
-  }
-}
-
-/**
- * Optional plugins are built apart from the app (`npm run plugins`, into plugins/<id>/dist)
- * and fetched when turned on. The dev and preview servers serve them at /plugins/<id>/.
- */
-function servePlugins(): Plugin {
-  const types: Record<string, string> = { '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.png': 'image/png', '.wasm': 'application/wasm' }
-  const middleware = (req: { url?: string }, res: import('node:http').ServerResponse, next: () => void) => {
-    const m = /^\/plugins\/([a-z0-9-]+)\/([^?#]+)/.exec(req.url ?? '')
-    if (!m) return next()
-    const file = join(import.meta.dirname, 'plugins', m[1], 'dist', normalize(decodeURIComponent(m[2])).replace(/^(\.\.[/\\])+/, ''))
-    if (!existsSync(file) || !statSync(file).isFile()) return next()
-    res.setHeader('Content-Type', types[extname(file)] ?? 'application/octet-stream')
-    res.end(readFileSync(file))
-  }
-  return {
-    name: 'workspace:serve-plugins',
-    configureServer: (server) => void server.middlewares.use(middleware),
-    configurePreviewServer: (server) => void server.middlewares.use(middleware),
   }
 }
 
@@ -176,7 +155,6 @@ export default defineConfig({
         },
       },
     },
-    servePlugins(),
     ...(web ? [webBuild()] : changedFrontend ? [frontendManifest()] : [frontendKit()]),
   ],
   define: { __APP_VERSION__: JSON.stringify(version), __SYSTEM_OCR__: JSON.stringify(systemOcr) },

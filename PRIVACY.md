@@ -32,7 +32,7 @@ You can turn it on or off at any time in Settings › General › Help make Writ
 - Features you use, from a fixed list: split view, focus mode, typewriter scrolling, signing a PDF, filling in a PDF form, opening a PDF in Word, text recognition, version history, the command palette, find, find and replace, the theme editor, compiling LaTeX, presenting slides, printing, opening a folder, creating a document and combining files into one PDF.
 - Sharing a document: its type, whether you shared it or joined, whether only AI agents were in it, the most people in it at once, and roughly how long it lasted.
 - An AI agent connecting: which product it is, such as Claude Code or Codex, and whether it runs on this computer.
-- Turning the LaTeX plugin on or off.
+- Turning LaTeX on or off.
 - Finishing the welcome screen: how many AI agents you connected there, whether LaTeX is on, whether you installed the `writan` command there, and whether this copy ran an earlier version of Writan.
 - An error: which part of the app it happened in, and the kind of error from a fixed list of standard names, such as "TypeError". Never the error's message.
 
@@ -91,9 +91,8 @@ About 10 seconds after it starts, and every 4 hours after that, Writan asks GitH
 
 ### Downloads you choose
 
-- The LaTeX plugin downloads from GitHub when you turn it on. If a newer Writan needs a newer plugin, Writan downloads it when it starts.
 - Text recognition for scanned PDFs and pictures has English built in. Other languages download from GitHub when you pick them in Settings, or when a scan needs one you picked that hasn't downloaded yet.
-- Installing TeX for the LaTeX plugin uses Homebrew or a CTAN mirror on a Mac, winget or a CTAN mirror on Windows, and your package manager on Linux. On Windows, MiKTeX can download LaTeX packages a document needs while it compiles.
+- Installing TeX for LaTeX uses Homebrew or a CTAN mirror on a Mac, winget or a CTAN mirror on Windows, and your package manager on Linux. On Windows, MiKTeX can download LaTeX packages a document needs while it compiles.
 - Adding a theme from Settings searches Open VSX and downloads the theme from there.
 
 ### Sharing a document

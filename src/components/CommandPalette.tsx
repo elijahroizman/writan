@@ -89,7 +89,7 @@ import { KINDS } from '../lib/kinds'
 import { dirname, tildify } from '../lib/platform'
 import { useRemote } from '../lib/remote'
 import { usePalette, sourceItems, type PaletteItem } from '../state/modals'
-import { enabledKinds, usePlugins } from '../state/plugins'
+import { enabledKinds } from '../state/latex'
 import type { SettingsPage } from '../state/settings'
 import { useSettings } from '../state/settings'
 import type { Scope } from '../state/shortcuts'
@@ -287,7 +287,6 @@ const SETTINGS_PAGES: { page: SettingsPage; label: string }[] = [
   { page: 'history', label: 'Version history' },
   { page: 'ocr', label: 'Scanned PDFs' },
   { page: 'ai', label: 'AI agents' },
-  { page: 'plugins', label: 'Plugins' },
   { page: 'updates', label: 'Updates' },
   { page: 'about', label: 'About' },
 ]
@@ -347,7 +346,7 @@ function commandItems(): PaletteItem[] {
     items.push({ id: `cmd:${def.id}`, label: sentence(def.label), group: 'Commands', section: docSection, icon: commandIcon(def.id), keys, keywords, run: () => void action() })
   }
 
-  for (const kind of enabledKinds(usePlugins.getState().enabled)) {
+  for (const kind of enabledKinds()) {
     if (!kind.create) continue
     items.push({
       id: `new:${kind.id}`,

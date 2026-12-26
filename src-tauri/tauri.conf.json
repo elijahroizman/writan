@@ -34,13 +34,13 @@
     "security": {
       "csp": {
         "default-src": "'self'",
-        "script-src": "'self' 'wasm-unsafe-eval' wsplugin: http://wsplugin.localhost",
-        "style-src": "'self' 'unsafe-inline' wsplugin: http://wsplugin.localhost",
-        "img-src": "'self' data: blob: https://i.ytimg.com wsplugin: http://wsplugin.localhost",
-        "font-src": "'self' data: blob: wsplugin: http://wsplugin.localhost",
+        "script-src": "'self' 'wasm-unsafe-eval'",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' data: blob: https://i.ytimg.com",
+        "font-src": "'self' data: blob:",
         "media-src": "'self' data: blob:",
         "worker-src": "'self' blob:",
-        "connect-src": "'self' ipc: http://ipc.localhost data: blob: wsplugin: http://wsplugin.localhost",
+        "connect-src": "'self' ipc: http://ipc.localhost data: blob:",
         "frame-src": "https://www.youtube-nocookie.com https://www.youtube.com https://player.vimeo.com",
         "object-src": "'none'",
         "form-action": "'none'",

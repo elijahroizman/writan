@@ -2,11 +2,11 @@
 // labels and citations in all of them, and whether one changed. The looking is done natively, in
 // src-tauri/src/tex/project.rs. A document in one file doesn't need it.
 import { invoke } from '@tauri-apps/api/core'
-import { stripExtension } from '../lib/kinds'
-import { basename, dirname, readFile } from '../lib/platform'
-import { isRemotePath } from '../lib/remote'
-import { autosaveHooks, useWorkspace } from '../state/workspace'
-import type { TexProject, TexService } from './api'
+import { stripExtension } from '../../lib/kinds'
+import { basename, dirname, readFile } from '../../lib/platform'
+import { isRemotePath } from '../../lib/remote'
+import { autosaveHooks, useWorkspace } from '../../state/workspace'
+import type { TexProject, TexService } from './types'
 
 const DOCUMENT = /^[^%\n]*\\begin\s*\{document\}/m
 const MAGIC_ROOT = /^\s*%\s*!\s*TEX\s+root\s*=/im

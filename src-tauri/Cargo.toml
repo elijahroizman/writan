@@ -30,8 +30,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 # Small blocking HTTP client for fetching video thumbnails; native TLS uses the macOS keychain roots.
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
-# Plugin downloads: unpack the archive and check its signature against the updater key.
+# Office files are zips: sends only the parts that changed (remote/delta.rs).
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# Checks a nightly's Linux package against the updater key.
 minisign-verify = "0.3"
 base64 = "0.23"
 # Checks the MiKTeX installer against the checksum MiKTeX publishes (it isn't code-signed).

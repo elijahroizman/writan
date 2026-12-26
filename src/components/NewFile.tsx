@@ -2,7 +2,7 @@ import './new-file.css'
 import { X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useNewFile } from '../state/modals'
-import { enabledKinds, usePlugins } from '../state/plugins'
+import { useEnabledKinds } from '../state/latex'
 import { useWorkspace } from '../state/workspace'
 import { cancelWarm, scheduleWarm, warmEditor } from './editorLoader'
 import { Button, IconButton, Kbd, KindIcon, Modal } from './ui'
@@ -12,8 +12,7 @@ import { Button, IconButton, Kbd, KindIcon, Modal } from './ui'
  * number beside a kind (while the list has the focus). The file stays unsaved until it's saved.
  */
 export function NewFilePicker() {
-  const enabled = usePlugins((s) => s.enabled)
-  const items = enabledKinds(enabled)
+  const items = useEnabledKinds()
     .filter((k) => k.create)
     .map((k) => ({ id: k.id, title: k.create!.title, hint: k.create!.hint, ext: k.extensions[0], untitled: k.untitled }))
   const [index, setIndex] = useState(0)

@@ -9,7 +9,7 @@ import { Prec } from '@codemirror/state'
 import type { Extension, Text } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import { keymap } from '@codemirror/view'
-import type { TexService } from '../../src/plugins/api'
+import type { TexService } from './types'
 import type { LatexCommand, LatexEnvironment } from './commands'
 import { LATEX_COMMANDS, LATEX_ENVIRONMENTS } from './commands'
 

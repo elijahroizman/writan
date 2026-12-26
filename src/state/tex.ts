@@ -1,9 +1,9 @@
-// The system's TeX, for the LaTeX plugin: whether it's installed, and whether the install offer or
+// The system's TeX, for LaTeX documents: whether it's installed, and whether the install offer or
 // the "turn off LaTeX" question is showing. Checking, installing, removing and compiling are in
-// src/lib/tex.ts, which loads when the LaTeX plugin or its settings need them.
+// src/lib/tex.ts, which loads when a LaTeX document or the settings need them.
 
 import { create } from 'zustand'
-import type { TexService, TexStatus } from '../plugins/api'
+import type { TexService, TexStatus } from '../editors/latex/types'
 
 export type InstallVariant = 'mactex' | 'basictex' | 'miktex' | 'texlive' | 'texlive-basic'
 
@@ -35,7 +35,7 @@ export const useTex = create<TexState>(() => ({
 }))
 
 /**
- * Test builds can stand in for the app's TeX (window.__texFake), so the plugin can be driven in
+ * Test builds can stand in for the app's TeX (window.__texFake), so the editor can be driven in
  * a browser.
  */
 export type TexFake = Pick<TexService, 'status' | 'compile'> & { uninstallMethod?(): string | null; uninstall?(): Promise<TexStatus> }

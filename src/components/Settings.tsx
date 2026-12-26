@@ -1,5 +1,5 @@
 import './settings.css'
-import { Bot, ChevronRight, Monitor, Copy, Download, FolderOpen, GripVertical, History, Info, Keyboard, MoreHorizontal, Palette, PanelRight, Pencil, Plus, Puzzle, RotateCcw, Save, ScanText, Search, Settings2, Share, SlidersHorizontal, Trash2, X } from 'lucide-react'
+import { Bot, ChevronRight, Monitor, Copy, Download, FolderOpen, GripVertical, History, Info, Keyboard, MoreHorizontal, Palette, PanelRight, Pencil, Plus, RotateCcw, Save, ScanText, Search, Settings2, Share, SlidersHorizontal, Trash2, X } from 'lucide-react'
 import type { PointerEvent as ReactPointerEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { canSetDefaults, defaultStatus, makeDefault, openDefaultAppsSettings } from '../lib/defaults'
@@ -14,12 +14,11 @@ import { frontendStatus, loadFrontend, loadOwnFrontend, reloadWindow } from '../
 import type { ThemeDef } from '../lib/themes'
 import { themeFile } from '../lib/themes'
 import { DEFAULT_THEME_ID } from '../lib/themeRuntime'
-import { PLUGINS, isBuiltIn } from '../plugins/catalog'
 import { allThemes, publishedThemePath, unpublishTheme, useAppearance } from '../state/appearance'
-import { enabledKinds, usePlugins } from '../state/plugins'
+import { turnOnLatex, useEnabledKinds, useLatex } from '../state/latex'
 import type { SettingsPage, SidebarKind } from '../state/settings'
 import { DEFAULT_SETTINGS, INSPECTOR_BLOCKS, PREVIEW_DELAYS, RECENT_DAYS, SIDEBAR_KINDS, useSettings } from '../state/settings'
-import { INSTALL_CHOICES, offerTexInstall, refreshTex } from '../lib/tex'
+import { INSTALL_CHOICES, offerTexInstall, refreshTex, turnOffLatex } from '../lib/tex'
 import { useTex } from '../state/tex'
 import { MAX_NAME, personName, setPersonName, useName } from '../state/name'
 import { useSetup } from '../state/setup'
@@ -36,7 +35,6 @@ import { formatVersionSize as formatVersionSize, useThemeEditor } from '../state
 import { AddTheme } from './AddTheme'
 import { ModePicker, ThemeGrid } from './ThemePicker'
 import { AiPage } from './AiSettings'
-import { disablePlugin, PluginRow } from './PluginList'
 import type { MenuEntry } from './ui'
 import { Button, Checkbox, ChoiceTiles, IconButton, KindIcon, LinkButton, Logo, Modal, PillTabs, PopoverMenu, Segmented, SettingsRow, SettingsSection, Spinner, Switch, TextField } from './ui'
 
@@ -63,7 +61,7 @@ interface PageDef {
 const ic = { size: 15, strokeWidth: 1.75 }
 
 const PAGES: PageDef[] = [
-  { id: 'general', label: 'General', icon: <SlidersHorizontal {...ic} />, keywords: 'recent files folders default apps open with command line terminal welcome tour usage data analytics privacy' },
+  { id: 'general', label: 'General', icon: <SlidersHorizontal {...ic} />, keywords: 'recent files folders default apps open with command line terminal latex tex welcome tour usage data analytics privacy' },
   { id: 'appearance', label: 'Appearance', icon: <Palette {...ic} />, keywords: 'light dark system theme themes colors app icon dock pages paper white interface frontend layout changed' },
   { id: 'shortcuts', label: 'Keyboard shortcuts', icon: <Keyboard {...ic} />, keywords: 'keys keyboard shortcuts' },
   { id: 'autosave', group: 'Documents', label: 'Autosave', icon: <Save {...ic} />, keywords: 'save automatically delay' },
@@ -73,7 +71,6 @@ const PAGES: PageDef[] = [
   { id: 'ai', group: 'Collaboration', label: 'AI agents', icon: <Bot {...ic} />, keywords: 'ai agents mcp claude code codex address background login' },
   // Files on the person's other computers need the app, which reaches them.
   ...(isTauri ? [{ id: 'computers' as const, group: 'Collaboration', label: 'Other computers', icon: <Monitor {...ic} />, keywords: 'other computers machines remote server pair pairing code tailscale tailnet folders files serve' }] : []),
-  { id: 'plugins', group: 'App', label: 'Plugins', icon: <Puzzle {...ic} />, keywords: 'plugins extras latex tex formats' },
   { id: 'updates', group: 'App', label: 'Updates', icon: <Download {...ic} />, keywords: 'updates stable nightly channel' },
   { id: 'about', group: 'App', label: 'About', icon: <Info {...ic} />, keywords: 'about version licenses open source privacy' },
 ]
@@ -93,7 +90,13 @@ function useRestore(page: SettingsPage): { changed: boolean; restore: () => void
   const d = DEFAULT_SETTINGS
   switch (page) {
     case 'general':
-      return { changed: s.recentDays !== d.recentDays, restore: () => s.setRecentDays(d.recentDays) }
+      return {
+        changed: s.recentDays !== d.recentDays || s.previewDelay !== d.previewDelay,
+        restore: () => {
+          s.setRecentDays(d.recentDays)
+          s.setPreviewDelay(d.previewDelay)
+        },
+      }
     case 'appearance':
       return {
         changed: mode !== 'system' || s.appIcon !== d.appIcon || light !== DEFAULT_THEME_ID || dark !== DEFAULT_THEME_ID || realPages || pdfRealPages,
@@ -113,8 +116,6 @@ function useRestore(page: SettingsPage): { changed: boolean; restore: () => void
       return { changed: s.history !== d.history, restore: () => s.setHistory(d.history) }
     case 'sidebars':
       return { changed: JSON.stringify(s.sidebars) !== JSON.stringify(d.sidebars), restore: () => s.resetSidebars() }
-    case 'plugins':
-      return { changed: s.previewDelay !== d.previewDelay, restore: () => s.setPreviewDelay(d.previewDelay) }
     default:
       return null
   }
@@ -248,7 +249,6 @@ export default function SettingsPanel() {
                   <ComputersPage />
                 </Suspense>
               )}
-              {page === 'plugins' && <PluginsPage />}
               {page === 'updates' && <UpdatesPage />}
               {page === 'about' && <AboutPage />}
               {page === 'licenses' && (
@@ -287,6 +287,8 @@ function GeneralPage() {
       </SettingsSection>
 
       <DefaultAppsSection />
+
+      <LatexSection />
 
       <SettingsSection title="Help">
         <SettingsRow label="Welcome tour" hint="Show the first-run screen again.">
@@ -608,8 +610,7 @@ function RecentFilesRows() {
 
 /** Which file types open in Writan, and a button for each that doesn't. */
 function DefaultAppsSection() {
-  const plugins = usePlugins((s) => s.enabled)
-  const kinds = enabledKinds(plugins)
+  const kinds = useEnabledKinds()
   const [status, setStatus] = useState<Record<string, boolean | null>>({})
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -732,94 +733,51 @@ function DefaultAppsSection() {
   )
 }
 
-function PluginsPage() {
-  return (
-    <SettingsSection title="Plugins" hint="Off until you turn them on. Some download once.">
-      <OptionalPlugins />
-    </SettingsSection>
-  )
-}
-
-/** The optional plugins (catalog.ts), each off until its switch downloads and turns it on. */
-function OptionalPlugins() {
-  const enabled = usePlugins((s) => s.enabled)
-  const progress = usePlugins((s) => s.progress)
-  const { enable } = usePlugins.getState()
-  return (
-    <>
-      {PLUGINS.filter((p) => !isBuiltIn(p)).map((p) => (
-        <PluginRow
-          key={p.id}
-          plugin={p}
-          control={
-            progress[p.id] ? (
-              <Spinner size={16} />
-            ) : (
-              <Switch label={`Use ${p.name}`} checked={!!enabled[p.id]} onChange={(on) => void (on ? enable(p.id) : disablePlugin(p.id))} />
-            )
-          }
-        >
-          <LinkButton title={p.homepage} onClick={() => void openExternal(p.homepage)}>
-            {linkText(p.homepage)}
-          </LinkButton>
-          {p.services?.includes('tex') && enabled[p.id] && <TexSettings />}
-        </PluginRow>
-      ))}
-    </>
-  )
-}
-
-/** Under LaTeX: which TeX compiles, and how soon after typing stops. */
-function TexSettings() {
+/** LaTeX's switch. While it's on: installing TeX if there's none, and how soon after typing it compiles. */
+function LatexSection() {
+  const on = useLatex((s) => s.on)
   const status = useTex((s) => s.status)
   const installing = useTex((s) => s.installing)
   const previewDelay = useSettings((s) => s.previewDelay)
   const setPreviewDelay = useSettings((s) => s.setPreviewDelay)
-  useEffect(() => void refreshTex(), [])
+  useEffect(() => {
+    if (!on) return
+    const refresh = () => void refreshTex()
+    refresh()
+    // TeX can be installed or removed outside Writan.
+    window.addEventListener('focus', refresh)
+    return () => window.removeEventListener('focus', refresh)
+  }, [on])
   return (
-    <div className="plugin-extra">
-      <div className="plugin-extra-row">
-        <span className="settings-hint">
-          {installing
-            ? 'Installing TeX…'
-            : !status
-            ? 'Looking for TeX…'
-            : status.installed
-              ? `Compiles with ${status.distribution ?? 'TeX'} (${status.engines.join(', ')}).`
-              : 'TeX isn’t installed, so documents can’t compile.'}
-        </span>
-        {installing ? (
-          <Button onClick={() => useTex.setState({ offer: true })}>Show progress</Button>
-        ) : (
-          status &&
-          !status.installed &&
-          INSTALL_CHOICES.length > 0 && (
-            <Button onClick={() => void offerTexInstall()}>Install TeX…</Button>
-          )
-        )}
-      </div>
-      <div className="plugin-extra-row">
-        <span className="settings-hint">Update the PDF after you stop typing for</span>
-        <Segmented
-          value={String(previewDelay)}
-          options={PREVIEW_DELAYS.map((d) => ({ value: String(d), label: `${d} sec` }))}
-          onChange={(v) => setPreviewDelay(Number(v))}
-        />
-      </div>
-    </div>
+    <SettingsSection title="LaTeX">
+      <SettingsRow
+        label="Write LaTeX"
+        hint={`Edit .tex files with the PDF beside them. ${on && status?.installed ? `Compiles with ${status.distribution ?? 'the TeX on your computer'}.` : 'Needs TeX, which Writan can install.'}`}
+      >
+        <Switch label="Write LaTeX" checked={on} onChange={(v) => (v ? turnOnLatex() : void turnOffLatex())} />
+      </SettingsRow>
+      {on && (installing || (status && !status.installed)) && (
+        <SettingsRow label={installing ? 'Installing TeX…' : 'TeX isn’t installed'} hint="Documents can’t compile without it.">
+          {installing ? (
+            <Button onClick={() => useTex.setState({ offer: true })}>Show progress</Button>
+          ) : (
+            INSTALL_CHOICES.length > 0 && <Button onClick={() => void offerTexInstall()}>Install TeX…</Button>
+          )}
+        </SettingsRow>
+      )}
+      {on && (
+        <SettingsRow label="Update the PDF after you stop typing for">
+          <Segmented value={String(previewDelay)} options={PREVIEW_DELAYS.map((d) => ({ value: String(d), label: `${d} sec` }))} onChange={(v) => setPreviewDelay(Number(v))} />
+        </SettingsRow>
+      )}
+    </SettingsSection>
   )
-}
-
-/** A plugin's homepage as a short link: its site's name, or “Source on GitHub”. */
-function linkText(url: string) {
-  const host = new URL(url).hostname.replace(/^www\./, '')
-  return host === 'github.com' ? 'Source on GitHub' : host
 }
 
 function AutosavePage() {
   const autosave = useSettings((s) => s.autosave)
   const setAutosave = useSettings((s) => s.setAutosave)
-  const plugins = usePlugins((s) => s.enabled)
+  const kinds = useEnabledKinds()
 
   return (
     <SettingsSection title="Autosave">
@@ -834,7 +792,7 @@ function AutosavePage() {
 
         <SettingsRow column bare label="Autosave these files" hint="Files you untick wait for Save.">
           <div className="kind-checks">
-            {enabledKinds(plugins).map((k) => (
+            {kinds.map((k) => (
               <Checkbox key={k.id} checked={autosave.kinds[k.id] !== false} onChange={(on) => setAutosave({ kinds: { ...autosave.kinds, [k.id]: on } })} label={k.short} />
             ))}
           </div>

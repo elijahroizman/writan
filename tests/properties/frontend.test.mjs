@@ -1050,9 +1050,9 @@ test('Markdown reads TeX between dollars and leaves prices alone', () => {
   assert.deepEqual(texOf(mdHtml('\\[ a < b \\]')), ['a &lt; b'])
 })
 
-// ── plugins/latex/prose.ts
+// ── editors/latex/prose.ts
 
-const { latexProse } = await import(new URL('../../plugins/latex/prose.ts', import.meta.url).href)
+const { latexProse } = await load('editors/latex/prose.ts')
 
 property('LaTeX spelling keeps every offset and reads from where it is asked', string('ab \\${}[]%\n()*@verbgin', 80), (src) => {
   const out = latexProse(src)

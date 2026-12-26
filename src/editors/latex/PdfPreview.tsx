@@ -1,22 +1,22 @@
-// A read-only PDF view a plugin can put in its own element (context.createPdfView), drawn by
+// The read-only PDF view beside the LaTeX source and in version history, drawn by
 // the same PDFium engine and viewer as PDF tabs. Showing a new PDF keeps the place and zoom, so
 // a live preview (LaTeX) doesn't jump while you type. Home's preview of the file is drawn from
 // the PDF on show, so it costs no second engine.
 
 import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { PdfEngine } from '../editors/pdf/engine/client'
-import type { PageInfo } from '../editors/pdf/engine/protocol'
-import { DocStore } from '../editors/pdf/engine/store'
-import type { PageSlot, ViewerHandle } from '../editors/pdf/viewer/Viewer'
-import { Viewer } from '../editors/pdf/viewer/Viewer'
-import { TextLayer } from '../editors/pdf/viewer/layers'
-import { useTextSelection } from '../editors/pdf/text/useTextSelection'
-import '../editors/pdf/pdf.css'
-import type { PdfView } from './api'
+import { PdfEngine } from '../pdf/engine/client'
+import type { PageInfo } from '../pdf/engine/protocol'
+import { DocStore } from '../pdf/engine/store'
+import type { PageSlot, ViewerHandle } from '../pdf/viewer/Viewer'
+import { Viewer } from '../pdf/viewer/Viewer'
+import { TextLayer } from '../pdf/viewer/layers'
+import { useTextSelection } from '../pdf/text/useTextSelection'
+import '../pdf/pdf.css'
+import type { PdfView } from './types'
 import type { PdfPoint } from './synctex'
 
-/** The host's view: what plugins get, and Home's preview of the PDF on show, which they don't. */
+/** What the LaTeX editor gets, plus Home's preview of the PDF on show and SyncTeX's places in it. */
 export interface HostPdfView extends PdfView {
   reveal(point: PdfPoint): void
   firstPage(): Promise<HTMLCanvasElement | null>
@@ -64,7 +64,7 @@ const Preview = forwardRef<HostPdfView, { onPoint?: (point: PdfPoint) => void }>
     async firstPage() {
       const s = storeRef.current
       if (!s || destroyed.current) return null
-      return (await import('../lib/previews/draw')).pdfPreview(s)
+      return (await import('../../lib/previews/draw')).pdfPreview(s)
     },
     destroy() {
       destroyed.current = true
@@ -130,7 +130,7 @@ export function createPdfView(element: HTMLElement, onPoint?: (point: PdfPoint) 
       if (closed) return
       closed = true
       handle?.destroy()
-      // Unmounting while the plugin's own React renders would warn; let that finish first.
+      // Unmounting while React renders would warn; let that finish first.
       queueMicrotask(() => root.unmount())
     },
   }

@@ -25,15 +25,12 @@ const EDITOR_LOADERS: Record<string, () => Promise<EditorModule>> = {
   xlsx: () => import('../editors/xlsx/SheetEditor'),
   csv: () => import('../editors/xlsx/SheetEditor'),
   image: () => import('../editors/image/ImageEditor'),
+  latex: () => import('../editors/latex/LatexEditor'),
 }
-
-const loadPluginEditorModule = () => import('../plugins/PluginEditor')
 
 export const OFFICE_KINDS: ReadonlySet<string> = new Set(['docx', 'pptx', 'xlsx', 'csv'])
 export const loadedEditors: Record<string, ComponentType<EditorProps>> = {}
-let loadedPluginEditor: ComponentType<EditorProps> | null = null
 const pendingEditors: Record<string, Promise<EditorModule>> = {}
-let pendingPluginEditor: Promise<EditorModule> | null = null
 
 /** Normalizes kinds that share an editor module so warming one warms both (xlsx/csv). */
 function editorKey(kind: string): string | null {
@@ -44,13 +41,12 @@ function editorKey(kind: string): string | null {
 /** Returns the already-loaded editor component for `kind`, or null if its chunk hasn't resolved yet. */
 export function cachedEditor(kind: string): ComponentType<EditorProps> | null {
   const key = editorKey(kind)
-  if (!key) return loadedPluginEditor
+  if (!key) return null
   return loadedEditors[key] ?? loadedEditors[kind] ?? null
 }
 
 /**
- * Loads the editor module for `kind` (or PluginEditor for optional plugins such as LaTeX). For
- * Office kinds, starts fetching the format's WASM module and base fonts in parallel unless
+ * Loads the editor module for `kind`. For Office kinds, starts fetching the format's WASM module and base fonts in parallel unless
  * `warmEngine: false` is passed (used by idle preloading before its active-tab guard).
  */
 export function loadEditor(kind: string, { warmEngine = true }: { warmEngine?: boolean } = {}): Promise<EditorModule> {
@@ -65,18 +61,7 @@ export function loadEditor(kind: string, { warmEngine = true }: { warmEngine?: b
   }
 
   const key = editorKey(kind)
-  if (!key) {
-    if (loadedPluginEditor) return Promise.resolve({ default: loadedPluginEditor })
-    return (pendingPluginEditor ??= loadPluginEditorModule()
-      .then((m) => {
-        loadedPluginEditor = m.default
-        return m
-      })
-      .catch((err) => {
-        pendingPluginEditor = null
-        throw err
-      }))
-  }
+  if (!key) return Promise.reject(new Error(`Writan has no editor for ${kind}.`))
 
   const existing = loadedEditors[key]
   if (existing) return Promise.resolve({ default: existing })

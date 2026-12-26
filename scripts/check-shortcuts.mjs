@@ -81,12 +81,10 @@ function* sources(dir) {
   }
 }
 
-/** Problems in src/ and plugins/ under `root`. */
+/** Problems in src/ under `root`. */
 export function checkRepo(root) {
   const problems = []
-  for (const top of ['src', 'plugins']) {
-    for (const path of sources(join(root, top))) problems.push(...checkSource(readFileSync(path, 'utf8'), relative(root, path)))
-  }
+  for (const path of sources(join(root, 'src'))) problems.push(...checkSource(readFileSync(path, 'utf8'), relative(root, path)))
   return problems
 }
 

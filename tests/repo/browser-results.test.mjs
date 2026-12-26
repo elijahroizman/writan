@@ -52,7 +52,6 @@ for (const [what, path] of [['the test', SCRIPT], ['a file it read', 'sample.md'
 test('a pass that can’t be followed isn’t kept', (t) => {
   assert.equal(passed(t, { trace: { unsafe: ['runs collab-relay'] } }).reused(), false)
   assert.equal(passed(t, { trace: { files: ['sample.md'] } }).reused(), false)
-  assert.equal(passed(t, { urls: ['/', '/plugins/latex/main.js'] }).reused(), false)
   assert.equal(passed(t, { urls: [] }).reused(), false)
   assert.equal(passed(t, { urls: ['/', '/%E0%A4%A'] }).reused(), false)
 })

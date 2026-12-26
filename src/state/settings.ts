@@ -7,7 +7,7 @@ export interface AutosaveSettings {
   enabled: boolean
   /** Seconds to wait after the last edit before saving. */
   delay: number
-  /** By kind id. A kind not listed here (a plugin's) autosaves. */
+  /** By kind id. A kind not listed here autosaves. */
   kinds: Record<string, boolean>
 }
 
@@ -220,7 +220,7 @@ function load(): Settings {
   }
 }
 
-export type SettingsPage = 'general' | 'appearance' | 'shortcuts' | 'autosave' | 'history' | 'sidebars' | 'ocr' | 'ai' | 'computers' | 'plugins' | 'updates' | 'about' | 'licenses'
+export type SettingsPage = 'general' | 'appearance' | 'shortcuts' | 'autosave' | 'history' | 'sidebars' | 'ocr' | 'ai' | 'computers' | 'updates' | 'about' | 'licenses'
 
 interface SettingsState extends Settings {
   /** Whether the Settings window is showing. */

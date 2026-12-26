@@ -20,7 +20,7 @@
   </picture>
 </p>
 
-Writan opens the documents most people actually use: Word, PowerPoint, Excel, CSV, PDF, Markdown, plain text and images. Each one is a tab in a single window, and an optional plugin adds LaTeX.
+Writan opens the documents most people actually use: Word, PowerPoint, Excel, CSV, PDF, Markdown, plain text and images. Each one is a tab in a single window, and you can turn on LaTeX too.
 
 It runs on macOS, Windows and Linux. The installer is about 25 MB and there's no account to make. Your documents stay on your computer unless you share one with other people or let an AI agent work in it.
 
@@ -31,7 +31,7 @@ It runs on macOS, Windows and Linux. The installer is about 25 MB and there's no
 - **AI agents inside your documents.** Claude Code, Codex, Antigravity, Grok Build, Hermes Agent and Pi can join a document you have open and work in it beside you. An agent writes and formats text, builds slides and fills in cells and charts, then looks at the pages as pictures to check its work. Its caret and name show up like a person's. In **Settings › AI agents**, **Connect** sets up an agent on this computer and teaches it how to work with people.
 - **Its own Office engine.** Word, PowerPoint and Excel files open in an engine written in Rust in this repository and compiled to WebAssembly. Parts of a file that Writan doesn't edit are saved back unchanged. A part you do edit, such as an Excel chart, is rebuilt, and whatever Writan doesn't model in it gets Writan's defaults. The engine calculates about 140 Excel functions itself.
 - **PDFs you can work with.** Edit a PDF as a Word document. Sign it with a signature you draw, type or photograph, fill in its forms, and move, rotate, insert or extract pages. Scanned pages are read with offline OCR, so Find works on them too, and a searchable copy takes that text to other apps.
-- **LaTeX when you want it.** The plugin compiles `.tex` files with the TeX on your computer and shows the PDF beside the source. If TeX isn't installed, Writan offers to install it.
+- **LaTeX when you want it.** It compiles `.tex` files with the TeX on your computer and shows the PDF beside the source. If TeX isn't installed, Writan offers to install it.
 - **Open.** The source code is MIT licensed, and you can build every part of it yourself.
 
 ## Install
@@ -74,7 +74,7 @@ Writan also sends anonymous usage data to PostHog, such as which file types are 
 
 - [What each editor can do](./docs/user/features.md)
 - [Keyboard shortcuts](./docs/user/keyboard-shortcuts.md)
-- [Plugins: LaTeX](./docs/user/plugins.md)
+- [LaTeX](./docs/user/latex.md)
 - [Updating and release channels](./docs/user/updating.md)
 - [What it doesn't do yet](./docs/user/limitations.md)
 

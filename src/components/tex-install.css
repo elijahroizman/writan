@@ -1,4 +1,4 @@
-/* ── Installing TeX (LaTeX plugin) */
+/* ── Installing TeX, for LaTeX */
 
 .tex-install {
   width: min(440px, calc(100% - 32px));
@@ -63,18 +63,9 @@
   gap: 8px;
 }
 
-.plugin-extra {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 8px;
+.tex-error {
+  color: var(--danger);
+  font-size: 12px;
+  user-select: text;
+  -webkit-user-select: text;
 }
-
-.plugin-extra-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-

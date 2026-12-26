@@ -189,7 +189,7 @@ An agent on the server (Claude Code or Codex over SSH, say) works in the documen
 - Access control lists and extended attributes aren't copied to the new file. The owner, group and mode are, as far as the account may.
 - Two programs saving within the same instant: the helper looks at the file again right before the rename, which leaves a gap of microseconds.
 - A server's files can't be searched by their content, as local ones can't.
-- **LaTeX.** TeX runs on this computer and reads files, so a `.tex` file on a server isn't compiled (`PluginEditor.tsx`). Its source can be edited.
+- **LaTeX.** TeX runs on this computer and reads files, so a `.tex` file on a server isn't compiled (`LatexEditor.tsx`). Its source can be edited.
 - A question to an agent (**Ask**) can go to its command line in a temporary file, deleted when the agent is done. It has the text the question is about.
 
 ## Testing

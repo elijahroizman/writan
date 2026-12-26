@@ -1,14 +1,21 @@
 // Spell checking for CodeMirror with Writan's checker (`SpellingService`): misspelled words in
 // the visible text get a red wavy line a moment after typing stops, and right-clicking one
 // offers corrections. The word being typed waits until the caret leaves it. LaTeX uses it, and
-// on Linux so do Markdown and text, since WebKitGTK checks nothing. Plugins bundle this file
-// too, so it imports only CodeMirror.
+// on Linux so do Markdown and text, since WebKitGTK checks nothing.
 
 import type { EditorState, Extension } from '@codemirror/state'
 import { Prec, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state'
 import type { DecorationSet, ViewUpdate } from '@codemirror/view'
 import { Decoration, EditorView, ViewPlugin } from '@codemirror/view'
-import type { SpellingService } from '../plugins/api'
+
+export interface SpellingService {
+  /** The misspelled words in `text`, with UTF-16 offsets into it. */
+  check(text: string): Promise<{ from: number; to: number; word: string }[]>
+  /** Shows corrections, Ignore Spelling and Learn Spelling at a point in the window. */
+  menu(word: string, x: number, y: number, replace: (correction: string) => void): void
+  /** Calls `listener` after a word is learned or ignored. Returns a function that stops it. */
+  onChanged(listener: () => void): () => void
+}
 
 /**
  * The text from `from` to `to` with everything that isn't prose (code, commands, math) turned

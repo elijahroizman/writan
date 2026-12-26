@@ -57,7 +57,7 @@ await page.addInitScript(() => {
           return [{ path: '/docs/notes.md' }]
         }
         case 'plugin:event|listen': return ++cb
-        case 'installed_plugins': case 'history_list': case 'list_dir': case 'walk_dir': return []
+        case 'history_list': case 'list_dir': case 'walk_dir': return []
         default: return null
       }
     },
