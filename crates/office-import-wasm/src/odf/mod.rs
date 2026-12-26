@@ -2,8 +2,21 @@
 //!
 //! [`xml`] reads a part, [`File`] is the package, and [`Styles`] finds a style's properties with those
 //! of the styles it's based on.
+//!
+//! For text and presentations: [`text`] reads formatting and [`list`] numbering, and [`draw`], [`path`],
+//! [`media`] and [`svm`] turn what's drawn into DrawingML. [`math`] has formulas.
 
+pub mod draw;
+pub mod list;
+pub mod math;
+pub mod media;
+pub mod path;
+pub mod svm;
+pub mod text;
 pub mod xml;
+
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashMap;
 use std::io::{Cursor, Read, Seek};
@@ -63,7 +76,13 @@ impl File {
         read(self.zip.as_mut()?, &mut self.room, name, LARGEST)
     }
 
-    /// The document itself: `text`, `spreadsheet` or `presentation` in `office:body`.
+    /// The package's parts on their own, to read while something else holds its XML.
+    pub fn split(&mut self) -> File {
+        let none = Element::default;
+        File { zip: self.zip.take(), room: self.room, content: none(), styles: none(), meta: none(), settings: none() }
+    }
+
+    /// The document itself, in `office:body`: `office:text`, `office:spreadsheet` or `office:presentation`.
     pub fn body(&self, kind: &str) -> Option<&Element> {
         self.content.child("office:body")?.child(kind)
     }
@@ -146,6 +165,10 @@ impl<'a> Styles<'a> {
         self.by_name.get(&(family, name)).copied()
     }
 
+    pub fn by_family<'s>(&'s self, family: &'s str) -> impl Iterator<Item = &'a Element> + 's {
+        self.by_name.iter().filter(move |((f, _), _)| *f == family).map(|(_, e)| *e)
+    }
+
     /// The family's default (`style:default-style`).
     pub fn family_default(&self, family: &str) -> Option<&'a Element> {
         self.defaults.get(family).copied()
@@ -193,7 +216,8 @@ pub fn points(length: &str) -> Option<f64> {
         "px" => 0.75,
         _ => return None,
     };
-    Some(number * each).filter(|v| v.is_finite())
+    // Far more than any page, and little enough to add up.
+    Some((number * each).clamp(-1e6, 1e6)).filter(|v| v.is_finite())
 }
 
 pub fn twips(length: &str) -> Option<i32> {
@@ -214,4 +238,40 @@ pub fn color(v: &str) -> Option<[u8; 3]> {
     let hex = v.trim().strip_prefix('#').filter(|h| h.len() == 6 && h.is_ascii())?;
     let n = u32::from_str_radix(hex, 16).ok()?;
     Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
+}
+
+/// An address that XML's rules for them let through.
+pub fn address(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    for c in v.trim().chars() {
+        match c {
+            ' ' | '"' | '<' | '>' | '\\' | '^' | '`' | '{' | '|' | '}' | '\0'..='\u{1F}' => out.push_str(&format!("%{:02X}", c as u32)),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// `My%20slide` as My slide.
+pub fn percent_decoded(v: &str) -> String {
+    if !v.contains('%') {
+        return v.to_string();
+    }
+    let bytes = v.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: Option<&u8>| b.and_then(|b| (*b as char).to_digit(16));
+        match (bytes[i], hex(bytes.get(i + 1)), hex(bytes.get(i + 2))) {
+            (b'%', Some(a), Some(b)) => {
+                out.push((a * 16 + b) as u8);
+                i += 3;
+            }
+            (b, ..) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }

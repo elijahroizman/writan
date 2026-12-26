@@ -138,6 +138,13 @@ impl<'a> Props<'a> {
         out
     }
 
+    /// Plain values, for a shape that isn't from an old file.
+    pub fn of(values: impl IntoIterator<Item = (u16, i32)>) -> Props<'a> {
+        let mut out = Props::default();
+        values.into_iter().for_each(|(id, v)| out.set(id, Value::Plain(v as u32)));
+        out
+    }
+
     fn set(&mut self, id: u16, value: Value<'a>) {
         match self.0.binary_search_by_key(&id, |p| p.0) {
             Ok(at) => {

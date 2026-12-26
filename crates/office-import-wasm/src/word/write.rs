@@ -81,7 +81,10 @@ pub fn write(doc: &Doc, mut package: Package) -> Result<Vec<u8>> {
         xml.push_str("</w:fonts>");
         w.package.part("word/fontTable.xml", &format!("{TYPE}fontTable"), &xml, &Relations::default())?;
     }
-    let background = doc.background.map(|c| format!("<w:background w:color=\"{}\"/>", ink(c))).unwrap_or_default();
+    let background = match doc.background {
+        Some(color @ Ink::Rgb(..)) => format!("<w:background w:color=\"{}\"/>", ink(color)),
+        _ => String::new(),
+    };
     let xml = format!("<w:document {NAMESPACES}>{background}<w:body>{body}</w:body></w:document>");
     w.package.part(MAIN, &format!("{TYPE}document.main"), &xml, &relations)?;
     let none = Relations::default();
@@ -438,6 +441,9 @@ fn settings(doc: &Doc) -> String {
     flag(&mut out, "displayBackgroundShape", doc.background.is_some());
     flag(&mut out, "mirrorMargins", doc.mirror_margins);
     flag(&mut out, "gutterAtTop", doc.gutter_at_top);
+    if doc.hide_changes {
+        out.push_str("<w:revisionView w:markup=\"0\"/>");
+    }
     flag(&mut out, "trackRevisions", doc.track_changes);
     if let Some(v) = doc.default_tab {
         put!(out, "<w:defaultTabStop w:val=\"{}\"/>", v.clamp(1, FAR));
@@ -689,10 +695,23 @@ impl Writer<'_> {
             Inline::CommentEnd(n) => {
                 put!(out, "<w:commentRangeEnd w:id=\"{n}\"/><w:r><w:commentReference w:id=\"{n}\"/></w:r>");
             }
-            Inline::Math(m) => out.push_str(m),
             Inline::Drawing(c, d) => {
                 let inner = self.drawing(d, relations)?;
                 self.run(out, c, &inner);
+            }
+            Inline::Math(c, inner) => {
+                for (tag, change) in [("ins", &c.inserted), ("del", &c.deleted)] {
+                    if let Some(change) = change {
+                        out.push_str(&self.change(tag, change));
+                        out.push('>');
+                    }
+                }
+                put!(out, "<m:oMath>{inner}</m:oMath>");
+                for (tag, change) in [("del", &c.deleted), ("ins", &c.inserted)] {
+                    if change.is_some() {
+                        put!(out, "</w:{tag}>");
+                    }
+                }
             }
         }
         Ok(())
@@ -806,8 +825,9 @@ impl Writer<'_> {
                 let relation = relations.to("image", &format!("media/{}", p.file));
                 put!(
                     out,
-                    "<pic:pic><pic:nvPicPr><pic:cNvPr id=\"{id}\" name=\"{}\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"{relation}\"/>",
-                    escape(name)
+                    "<pic:pic><pic:nvPicPr><pic:cNvPr id=\"{id}\" name=\"{}\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"{relation}\">{}</a:blip>",
+                    escape(name),
+                    p.colors
                 );
                 if p.crop != [0; 4] {
                     let [l, t, r, b] = p.crop;
@@ -817,7 +837,7 @@ impl Writer<'_> {
                     out,
                     "<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr>{}</a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>{}</pic:spPr></pic:pic>",
                     placed(p.rotation, p.flip),
-                    with_pictures(&p.line, relations)
+                    relations.embed(&p.line, "media/")
                 );
             }
             Shown::Shape(s) => {
@@ -828,7 +848,7 @@ impl Writer<'_> {
                     "<wps:wsp>{named}<wps:cNvSpPr{text_box}/><wps:spPr>{}</a:xfrm>{}{}</wps:spPr>",
                     placed(s.rotation, s.flip),
                     s.geometry,
-                    with_pictures(&s.look, relations)
+                    relations.embed(&s.look, "media/")
                 );
                 if let Some(text) = &s.text {
                     out.push_str("<wps:txbx><w:txbxContent>");
@@ -1102,17 +1122,6 @@ impl Writer<'_> {
         main.to("comments", "comments.xml");
         self.package.part("word/comments.xml", &format!("{TYPE}comments"), &xml, &own)
     }
-}
-
-/// Markup with the relationships to its pictures, which it names as `"media:image1.png"`.
-fn with_pictures(look: &str, relations: &mut Relations) -> String {
-    let mut parts = look.split("\"media:");
-    let mut out = parts.next().unwrap_or("").to_string();
-    for part in parts {
-        let (file, rest) = part.split_once('"').unwrap_or((part, ""));
-        put!(out, "\"{}\"{rest}", relations.to("image", &format!("media/{file}")));
-    }
-    out
 }
 
 /// A drawing's side, which can't be nothing.

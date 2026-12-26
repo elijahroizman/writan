@@ -329,8 +329,8 @@ pub enum Inline {
     CommentStart(usize),
     CommentEnd(usize),
     Drawing(Chars, Box<Drawing>),
-    /// An equation: one or more `<m:oMath>`.
-    Math(String),
+    /// A formula: what goes in `<m:oMath>`.
+    Math(Chars, String),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -428,14 +428,16 @@ pub struct Picture {
     pub flip: (bool, bool),
     /// `<a:ln>` and what comes after it, if any.
     pub line: String,
+    /// What changes its colors, inside `<a:blip>`.
+    pub colors: String,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Shape {
     /// `<a:prstGeom>` or `<a:custGeom>` (`office_legacy::geometry`).
     pub geometry: String,
-    /// The fill, line and effects, in DrawingML's order (`office_legacy::paint`). A picture in it is
-    /// named, not numbered (`r:embed="media:image1.png"`), and the writer gives it its relationship.
+    /// The fill, line and effects, in DrawingML's order (`office_legacy::paint`). A picture in the fill is
+    /// named by its file (`r:embed="media/image1.png"`).
     pub look: String,
     pub rotation: f64,
     pub flip: (bool, bool),
@@ -647,13 +649,13 @@ pub struct Doc {
     /// What every style starts from.
     pub default_para: Para,
     pub default_chars: Chars,
+    /// The pages' color.
+    pub background: Option<Ink>,
     pub styles: Vec<Style>,
     pub definitions: Vec<Definition>,
     pub lists: Vec<List>,
     pub blocks: Vec<Block>,
     pub section: Section,
-    /// The pages' color on screen.
-    pub background: Option<Ink>,
     pub footnotes: Vec<Note>,
     pub endnotes: Vec<Note>,
     pub comments: Vec<Comment>,
@@ -665,6 +667,8 @@ pub struct Doc {
     pub default_tab: Option<i32>,
     pub hyphenate: bool,
     pub track_changes: bool,
+    /// Changes don't show until someone asks for them.
+    pub hide_changes: bool,
     /// Settings for older layouts (`<w:compat>`'s children), as they're written.
     pub compat: String,
     /// What's known of its fonts, for a computer that doesn't have them.

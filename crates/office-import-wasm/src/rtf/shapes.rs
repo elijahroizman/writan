@@ -282,7 +282,7 @@ impl ShapeIn {
         if let Some(file) = self.picture("pib").and_then(|p| media.write(p)) {
             let crop = ["cropFromLeft", "cropFromTop", "cropFromRight", "cropFromBottom"]
                 .map(|n| (self.number(n).unwrap_or(0).clamp(-(1 << 20), 1 << 20) * 100_000 / 65_536) as i32);
-            return Some(Shown::Picture(Picture { file, crop, rotation: turn, flip, line: String::new() }));
+            return Some(Shown::Picture(Picture { file, crop, rotation: turn, flip, ..Picture::default() }));
         }
         // Kept here, since the properties only borrow what's longer than a number.
         let points = self.get("pVerticies").and_then(|v| array(v, true));
@@ -303,7 +303,7 @@ impl ShapeIn {
             }
         }
         let kind = self.number("shapeType").unwrap_or(1).clamp(0, 255) as u16;
-        let mut fills = Fills(self.picture("fillBlip").and_then(|p| media.write(p)).map(|f| format!("media:{f}")));
+        let mut fills = Fills(self.picture("fillBlip").and_then(|p| media.write(p)).map(|f| format!("media/{f}")));
         let mut shape = art::shape(kind, &props, turn, flip, (width, height), &mut fills);
         shape.text = shape.text.or(self.text);
         Some(Shown::Shape(shape))
