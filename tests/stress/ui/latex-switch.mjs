@@ -43,12 +43,25 @@ await page.getByText('“Pset 1.tex” is a LaTeX document, and LaTeX is off.').
 await page.getByRole('button', { name: 'Cancel' }).click()
 check('saying no leaves it off, with nothing opened', !(await saved()) && !(await kinds()).includes('latex'))
 
+// Another file opened while it asks doesn't ask again.
+const other = join(dir, 'Pset 2.tex')
+writeFileSync(other, readFileSync(tex))
 void open(page, tex)
+await page.getByRole('button', { name: 'Turn On' }).waitFor()
+void open(page, other)
+await page.waitForTimeout(300)
 await page.getByRole('button', { name: 'Turn On' }).click()
 await dialog('Install TeX for LaTeX documents?').waitFor()
 check('turning it on offers to install TeX', true)
 await page.keyboard.press('Escape')
-check('the file opens', (await settled(kinds, (k) => k.includes('latex'))).includes('latex') && (await saved()))
+const opened = await settled(kinds, (k) => k.filter((x) => x === 'latex').length === 2)
+check('both files open, having asked once', opened.filter((k) => k === 'latex').length === 2 && (await saved()) && (await page.getByRole('button', { name: 'Turn On' }).count()) === 0)
+await page.evaluate(() => {
+  const w = window.__workspace.useWorkspace.getState()
+  const [first, second] = w.tabs.filter((t) => t.kind === 'latex')
+  w.activate(first.id)
+  return w.closeTab(second.id)
+})
 // Hidden: a saved file opens on its PDF.
 await page.locator('.latex-editor .cm-content').waitFor({ state: 'attached' })
 check('the editor has the source', (await page.locator('.latex-editor .cm-content').textContent()).includes('Hello'))
@@ -57,14 +70,16 @@ check('the editor has the source', (await page.locator('.latex-editor .cm-conten
 const status = page.locator('.tex-status')
 const install = page.locator('.tex-sidebar').getByRole('button', { name: 'Install TeX…' })
 const says = async (text) => (await settled(() => status.textContent(), (t) => t.includes(text))).includes(text)
-const compileNow = () => page.getByRole('button', { name: 'Compile now' }).click()
 check('with no TeX, the sidebar says so and offers it', (await says('TeX isn’t installed.')) && (await install.isVisible()))
 check('and so does the preview', await page.getByText('LaTeX needs TeX to make the PDF.').isVisible())
 
 const setTex = (on) => page.evaluate((on) => void (window.__tex = on), on)
 await setTex(true)
-await compileNow()
-check('once it’s there, the document compiles', (await says('Compiled at')) && !(await install.isVisible()))
+// As installing it from the offer or Settings does: the window's focus has Settings look again.
+await page.keyboard.press('Control+,')
+await page.getByText('Compiles with Fake TeX.').waitFor()
+await page.keyboard.press('Escape')
+check('installed outside the editor, the open document compiles by itself', (await says('Compiled at')) && !(await install.isVisible()))
 
 await setTex(false)
 // Typing, as nothing else looks for TeX again.

@@ -66,7 +66,7 @@ export function TexInstall() {
             <span style={{ width: `${Math.min(100, (100 * installing.received) / installing.total)}%` }} />
           </span>
         )}
-        {error && <p className="item-error">{error}</p>}
+        {error && <p className="tex-error">{error}</p>}
         <div className="tex-install-actions">
           <Button onClick={closeTexOffer}>{installing ? 'Hide' : error ? 'Close' : 'Not now'}</Button>
         </div>
@@ -118,7 +118,7 @@ export function TexRemove() {
             <span>Removing TeX… this can take a few minutes.</span>
           </div>
         )}
-        {removal.error && <p className="item-error">{removal.error}</p>}
+        {removal.error && <p className="tex-error">{removal.error}</p>}
         <div className="tex-install-actions">
           <Button disabled={removal.busy} onClick={() => void answerTexTurnOff(false, false)}>
             Cancel

@@ -1043,7 +1043,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           continue
         }
         if (!kindEnabled(kind)) {
-          needLatex.push(path)
+          if (!needLatex.includes(path)) needLatex.push(path)
           continue
         }
         if (toRead.some((t) => t.path === path)) continue
@@ -1688,12 +1688,17 @@ if (typeof matchMedia !== 'undefined') {
 }
 
 /** LaTeX files opened while LaTeX is off: offers to turn it on. Resolves to whether it's on now. */
-async function offerLatex(names: string[]): Promise<boolean> {
-  const what = names.length === 1 ? `“${names[0]}” is a LaTeX document` : `${names.length} files are LaTeX documents`
-  const ok = await platform.confirmDialog(`${what}, and LaTeX is off. Turn it on?`, { okLabel: 'Turn On', kind: 'info' })
-  if (ok) turnOnLatex()
-  return ok
+function offerLatex(names: string[]): Promise<boolean> {
+  // Files opened while it's asking go by the same answer.
+  return (offering ??= ask().finally(() => (offering = null)))
+  async function ask() {
+    const what = names.length === 1 ? `“${names[0]}” is a LaTeX document` : `${names.length} files are LaTeX documents`
+    const ok = await platform.confirmDialog(`${what}, and LaTeX is off. Turn it on?`, { okLabel: 'Turn On', kind: 'info' })
+    if (ok) turnOnLatex()
+    return ok
+  }
 }
+let offering: Promise<boolean> | null = null
 
 function persistPanels() {
   const { leftOpen, rightOpen } = useWorkspace.getState()

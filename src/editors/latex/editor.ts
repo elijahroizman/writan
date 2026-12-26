@@ -159,6 +159,7 @@ export function mountEditor(element: HTMLElement, context: LatexContext): LatexI
       if (force || !texStatus?.installed) texStatus = await tex.status()
       if (destroyed || docVersion !== versionAtStart) return
       if (!texStatus.installed) {
+        lacking = null
         setEmpty(pdf ? null : NEEDS_TEX)
         return
       }
@@ -217,8 +218,10 @@ export function mountEditor(element: HTMLElement, context: LatexContext): LatexI
         // TeX may have been removed since the last compile. The sidebar then offers it again.
         texStatus = await tex.status().catch(() => texStatus)
         if (destroyed) return
-        if (texStatus && !texStatus.installed) setEmpty(pdf ? null : NEEDS_TEX)
-        else failures = [{ severity: 'error', message: err instanceof Error ? err.message : String(err) }]
+        if (texStatus && !texStatus.installed) {
+          lacking = null
+          setEmpty(pdf ? null : NEEDS_TEX)
+        } else failures = [{ severity: 'error', message: err instanceof Error ? err.message : String(err) }]
       }
     } finally {
       compiling = false
@@ -282,7 +285,18 @@ export function mountEditor(element: HTMLElement, context: LatexContext): LatexI
     if (!tex) return
     texStatus = await tex.install()
     updateStatus()
-    if (texStatus.installed) void compile(kit.text(), true)
+    // texInstalled may have started already.
+    if (texStatus.installed && !compiling) void compile(kit.text(), true)
+  }
+
+  /** There's a TeX now, and the last compile found none. A hidden tab looks once it's shown. */
+  function texInstalled() {
+    if (destroyed || compiling || !shown || !texStatus || texStatus.installed) return
+    if (kit.view === 'write' && !pdfTab) {
+      stale = true
+      texStatus = null
+      updateStatus()
+    } else void compile(kit.text(), true)
   }
 
   async function installMissing() {
@@ -495,7 +509,9 @@ export function mountEditor(element: HTMLElement, context: LatexContext): LatexI
       if (!active) return
       void placeChapter()
       void compileIfStale()
+      texInstalled()
     },
+    texInstalled,
     markSaved() {
       if (tex?.unsaved?.().length) void compile(kit.text(), true)
     },

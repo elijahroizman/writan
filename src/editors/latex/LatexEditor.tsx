@@ -8,7 +8,7 @@ import { isServerPath } from '../../lib/remote'
 import { useSettings } from '../../state/settings'
 import { forgetTexBuild, texService } from '../../lib/tex'
 import { projectService } from './texProject'
-import { texTestHook } from '../../state/tex'
+import { texTestHook, useTex } from '../../state/tex'
 import { previewHooks, registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
 import { spellingAvailable, spellingService } from '../../lib/spelling'
@@ -193,6 +193,10 @@ export default function LatexEditor({ tab, active }: EditorProps) {
   useEffect(() => {
     if (ready) instance.current?.setView(view)
   }, [view, ready])
+
+  useEffect(() => useTex.subscribe((s, last) => {
+    if (s.status?.installed && !last.status?.installed) instance.current?.texInstalled()
+  }), [])
 
   const jump = useTexJump((s) => s.jump?.id === tab.id ? s.jump : null)
   useEffect(() => {

@@ -118,6 +118,8 @@ export interface LatexInstance {
   markSaved(): void
   /** The tab was shown (true) or hidden (false). */
   setActive(active: boolean): void
+  /** TeX was installed from Settings or the offer, rather than from this editor. */
+  texInstalled(): void
   goToLine(line: number): void
   find(): void
   zoom(direction: 'in' | 'out' | 'reset'): void

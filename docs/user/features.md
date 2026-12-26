@@ -135,7 +135,7 @@ The **Excel** button in a Word document's or presentation's inspector puts in a 
 | PDF | Word (**Edit as Word document**, which reads scanned pages with OCR) |
 | A picture | PDF, or JPG (PNG when it has see-through parts) |
 
-**File › Export as PDF** makes a PDF of the document in front of you, or of a set of pictures opened together. Writan asks where to save it, starting in the document's folder, then opens it. **Copy as Markdown (for LLMs)** copies a document's headings, lists and tables as Markdown to paste into an AI chat. **Bundle open files into one PDF…** joins the open Word, PowerPoint, Excel, CSV, Markdown, text, image and PDF files into one PDF, in the order you pick. LaTeX files become PDFs with the LaTeX plugin.
+**File › Export as PDF** makes a PDF of the document in front of you, or of a set of pictures opened together. Writan asks where to save it, starting in the document's folder, then opens it. **Copy as Markdown (for LLMs)** copies a document's headings, lists and tables as Markdown to paste into an AI chat. **Bundle open files into one PDF…** joins the open Word, PowerPoint, Excel, CSV, Markdown, text, image and PDF files into one PDF, in the order you pick. LaTeX files become PDFs when LaTeX is on.
 
 ## Images
 
