@@ -22,9 +22,9 @@ export const LEFT_OUT: Readonly<Record<OldFormat, string>> = {
   doc: 'Macros are left out, and embedded objects are pictures.',
   rtf: 'Embedded objects are pictures.',
   odt: 'Macros are left out, and charts and embedded objects are pictures.',
-  xls: 'Macros and PivotTables are left out.',
-  xlsb: 'Macros and PivotTables are left out.',
-  ods: 'Macros and PivotTables are left out.',
+  xls: 'Macros are left out, and PivotTables no longer update.',
+  xlsb: 'Macros are left out, and PivotTables no longer update.',
+  ods: 'Macros are left out, and PivotTables no longer update.',
   ppt: 'Animations, transitions, sounds and macros are left out, and embedded charts and objects are pictures.',
   odp: 'Animations, transitions, sounds and macros are left out, and embedded charts and objects are pictures.',
 }
