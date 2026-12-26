@@ -359,7 +359,7 @@ struct Group {
 }
 
 /// The rows or columns of a table, whatever they're grouped in.
-fn lines<'a>(table: &'a Element, row: bool) -> Vec<(&'a Element, Group)> {
+fn lines(table: &Element, row: bool) -> Vec<(&Element, Group)> {
     fn visit<'a>(e: &'a Element, own: &str, kinds: &[&str; 4], group: Group, depth: usize, out: &mut Vec<(&'a Element, Group)>) {
         for c in e.elements() {
             if c.name == own {

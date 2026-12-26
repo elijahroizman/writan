@@ -55,7 +55,8 @@ pub fn read(globals: &Globals, kind: u16, d: &[u8], text: &Text, align: (u16, u1
         let own = if part == 0x13 { rest.0 } else { rest.take((len as usize).min(rest.0.len())).unwrap_or(&[]) };
         let short = |at: usize| u16_at(own, at).unwrap_or(0) as i16;
         match part {
-            0x12 if short(0) != 0 => add(&mut data, "Checked", &short(0).to_string()),
+            // Some files have it only in the first, which the specification says means nothing.
+            0x0A | 0x12 if matches!(short(0), 1 | 2) && !data.contains("<x:Checked>") => add(&mut data, "Checked", &short(0).to_string()),
             0x0C if matches!(kind, 0x10..=0x12 | 0x14) => {
                 for (tag, at) in [("Val", 4), ("Min", 6), ("Max", 8), ("Inc", 10), ("Page", 12)] {
                     add(&mut data, tag, &short(at).to_string());
