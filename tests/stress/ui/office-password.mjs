@@ -32,7 +32,7 @@ const unlock = async (password) => {
 /** `Sheet1!A(row)` as the open workbook has it. */
 const cell = (row) => page.evaluate((row) => window.__sheets.doc.cell(0, row, 0), row)
 const type = (row, text) => page.evaluate(([row, text]) => window.__sheets.run({ cmd: 'input', sheet: 0, row, col: 0, text }), [row, text])
-const ready = (name) => page.waitForFunction((name) => window[name] && !document.querySelector('.view[data-active="true"] .password-box'), name)
+const ready = (name) => page.waitForFunction((name) => window[name] && !document.querySelector('.view[data-active="true"] .center-state .dialog'), name)
 /** What crash recovery and Home's previews have stored: each value as text, with bytes as Latin-1. */
 const storage = () =>
   page.evaluate(async () => {

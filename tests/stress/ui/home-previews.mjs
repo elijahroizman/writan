@@ -60,7 +60,7 @@ try {
   await open(page, encrypted)
   await page.getByPlaceholder('Password', { exact: true }).fill('corpus')
   await page.getByRole('button', { name: 'Unlock' }).click()
-  await page.locator('.password-box').waitFor({ state: 'detached' })
+  await page.locator('.center-state .dialog').waitFor({ state: 'detached' })
   check('an unlocked PDF cannot produce a thumbnail', await page.evaluate(async () => {
     const w = window.__workspace
     return (await w.getEditor(w.useWorkspace.getState().activeId).preview()) === null

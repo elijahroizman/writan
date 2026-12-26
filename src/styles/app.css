@@ -1898,6 +1898,12 @@ button.section-title:hover {
   font-size: 15px;
 }
 
+/* A question in the tab instead of over the window (a file's password). */
+.center-state .dialog {
+  color: var(--fg);
+  text-align: left;
+}
+
 .drop-overlay {
   position: fixed;
   inset: 0;
