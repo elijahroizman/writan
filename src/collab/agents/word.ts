@@ -629,14 +629,17 @@ export class History {
   private next = new Map<string, { id: string; client: Client }>()
   /** Stops following the document. */
   stop: () => void = () => {}
-  constructor(
-    private readonly e: WordEngine,
-    /** This agent's copy, and its person's tab: what they wrote is the agent's and its person's. */
-    private readonly me: string,
-    private readonly mine: string | null,
-    /** The name people here know a client by, here or gone. */
-    private readonly nameOf: (client: string) => string | null,
-  ) {
+  private readonly e: WordEngine
+  /** This agent's copy, and its person's tab: what they wrote is the agent's and its person's. */
+  private readonly me: string
+  private readonly mine: string | null
+  /** The name people here know a client by, here or gone. */
+  private readonly nameOf: (client: string) => string | null
+  constructor(e: WordEngine, me: string, mine: string | null, nameOf: (client: string) => string | null) {
+    this.e = e
+    this.me = me
+    this.mine = mine
+    this.nameOf = nameOf
     this.texts = snapshotWord(e)
     this.by = this.texts.map(() => null)
     this.at = this.texts.map(() => 0)
