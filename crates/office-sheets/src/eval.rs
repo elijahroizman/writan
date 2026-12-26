@@ -1754,31 +1754,27 @@ pub(crate) fn numbers(args: &[Expr], book: &mut Context<'_>) -> Result<Vec<f64>,
 
 /// How many values there are in one of COUNTA's arguments. A blank cell isn't one, but a blank in an
 /// array that's been worked out is: `COUNTA(UNIQUE(A:A))-1`.
+/// An error is one as well: `COUNTA(FILTER(…))` is 1 when nothing's found.
 fn filled(arg: &Expr, book: &mut Context<'_>) -> Result<u64, &'static str> {
-    if let Expr::Call(name, args) = arg {
-        if name == "LET" {
-            let outer = book.scope.clone();
-            let count = let_names(args, book).and_then(|last| filled(last, book));
-            book.scope = outer;
-            return count;
-        }
-        // The cells it chose.
-        if gives_reference(name) && local(&book.scope, name).is_none() {
-            let _depth = Depth::enter()?;
-            return match branch(name, args, book)? {
-                Taken::Argument(e) => filled(e, book),
-                Taken::Value(V::Range(rows)) => Ok(rows.iter().map(|r| r.len() as u64).sum()),
-                Taken::Value(v) => Ok(u64::from(!matches!(v, V::Empty))),
-            };
-        }
-    }
     if let Some(r) = single_ref(arg, book).as_deref().filter(|r| r.end.is_some()) {
         return Ok(tally_range(r, TallyKind::Cells, book)?.filled);
     }
-    let cells = is_reference(arg, book, 0);
-    Ok(match gathered(arg, book)? {
-        V::Range(rows) => rows.iter().flatten().filter(|v| !cells || !matches!(v, V::Empty)).count() as u64,
-        v => u64::from(!matches!(v, V::Empty)),
+    Ok(match bound(arg, book) {
+        Bound::Cells(refs) => {
+            let mut count = 0;
+            for r in refs.iter() {
+                count += match r.end {
+                    Some(_) => tally_range(r, TallyKind::Cells, book)?.filled,
+                    None => u64::from(!matches!(reference(r, book)?, V::Empty)),
+                };
+            }
+            count
+        }
+        Bound::Value(v) => match &*v {
+            V::Range(rows) => rows.iter().map(|r| r.len() as u64).sum(),
+            v => u64::from(!matches!(v, V::Empty)),
+        },
+        Bound::Omitted => 0,
     })
 }
 
@@ -2746,7 +2742,9 @@ fn call_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                         continue;
                     }
                 }
-                match gathered(a, book)? {
+                // An error isn't a number, and `COUNT(FILTER(…))` is 0 when nothing's found.
+                let Ok(v) = gathered(a, book) else { continue };
+                match v {
                     V::Range(rows) => {
                         for v in rows.into_iter().flatten() {
                             if matches!(v, V::Num(_)) {

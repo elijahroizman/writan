@@ -619,7 +619,9 @@ impl CalcEngine {
             let Some(sheet) = sheets(doc).get_mut(key.0) else { continue };
             set_range(&mut sheet.cell_mut(CellRef::new(key.1, key.2)).origin, &text_of(new));
             let Some(grid) = grid.filter(|_| !blocked) else { continue };
-            fill(sheet, key, grid.iter().map(|row| row.iter().map(V::to_value)));
+            // Blank only in what a file said: in a result it's a 0 already.
+            let value = |v: &V| if matches!(v, V::Empty) { Value::Empty } else { v.to_value() };
+            fill(sheet, key, grid.iter().map(|row| row.iter().map(value)));
         }
         // One that gave way and was worked out in this pass too has found that out already.
         displaced.retain(|k| !self.spills.blocked.contains_key(k));

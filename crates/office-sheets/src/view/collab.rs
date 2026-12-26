@@ -2737,6 +2737,10 @@ impl Moved {
                         move_formula(new);
                         let to = if local { s.cell_after(*at) } else { Some(*at) };
                         if let Some(to) = to {
+                            // An array's markup has its text, and the cells it fills.
+                            for c in old.iter_mut().chain(new.iter_mut()).filter(|c| crate::spill::is_array(c)) {
+                                c.origin = crate::spill::moved(c, *at, to);
+                            }
                             *at = to;
                             old.iter_mut().chain(new).for_each(|c| c.col = to.col);
                         }
@@ -3586,6 +3590,42 @@ mod tests {
         room.sync();
         room.agree();
         assert_eq!([0, 1].map(|i| room.views[i].sheets()[0].value(at("K2")).display().to_string()), ["9", "9"]);
+    }
+
+    /// The cells an array entered with Ctrl+Shift+Enter says it fills go where someone's undo puts it.
+    #[test]
+    fn an_undo_moves_the_cells_an_array_says_it_fills() {
+        let mut doc = SheetsView::blank(office_core::model::Kind::Sheets);
+        for row in 1..=9 {
+            doc.set_input(0, at(&format!("A{row}")), &row.to_string());
+            doc.set_input(0, at(&format!("B{row}")), "2");
+        }
+        doc.add_sheet();
+        let first = doc.sheets()[0].name.clone();
+        doc.set_input(1, at("C4"), &format!("=SUM({first}!A1:A9)"));
+        let bytes = doc.save().unwrap();
+        let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
+        let sheet = String::from_utf8(part(&bytes, "xl/worksheets/sheet2.xml")).unwrap();
+        let array = format!("<f t=\"array\" ref=\"C4\">SUM({first}!A1:A9*{first}!B1:B9)</f>");
+        let sheet = sheet.replace(&format!("<f>SUM({first}!A1:A9)</f>"), &array);
+        assert!(sheet.contains(&array));
+        pkg.replace("xl/worksheets/sheet2.xml", sheet.into_bytes()).unwrap();
+        let mut room = Room::new(&pkg.to_bytes().unwrap(), 2);
+        room.views[0].shift_rows(1, 1, -1);
+        room.sync();
+        room.views[1].shift_rows(0, 8, -1);
+        room.sync();
+        assert!(room.views[0].undo());
+        room.sync();
+        room.agree();
+        for v in &mut room.views {
+            v.set_input(0, at("A1"), "100");
+            v.collab_take();
+            let sheet = String::from_utf8(part(&v.save().unwrap(), "xl/worksheets/sheet2.xml")).unwrap();
+            let array = format!("t=\"array\" ref=\"C4\">SUM({first}!A1:A8*{first}!B1:B8)<");
+            assert!(sheet.contains(&array), "{sheet}");
+            assert_eq!(v.cell_info(1, at("C4")).display, "270");
+        }
     }
 
     /// Values pasted over the array that showed them are everyone's.
@@ -6213,6 +6253,13 @@ mod tests {
             }
             for i in 1..3 {
                 assert_eq!(room.normalized(i), room.normalized(0), "round {round}: copy {i}");
+            }
+            // An array says it fills the cells from its own on.
+            for (row, c) in
+                room.views[0].sheets().iter().flat_map(|s| s.rows.iter().flat_map(|r| r.cells.iter().map(move |c| (r.index, c))))
+            {
+                let range = c.origin.get().and_then(|o| o.child(ns::X, "f")).and_then(|f| Range::parse(f.attr("ref")?));
+                assert!(range.is_none_or(|r| r.start == CellRef::new(row, c.col)), "round {round}: {row} {c:?}");
             }
             // The file is what's on screen, arrays and all.
             let shown = |v: &SheetsView| -> Vec<String> {

@@ -229,6 +229,10 @@ pub(super) fn put_rows_back((on, name): (usize, &str), base: &Sheet, now: &Sheet
                         let moved = |f: String, s: &Shift| adjust_formula_on(&f, name, s.sheet == on, s.axis(), s.at, s.n);
                         super::commands::rewrite_formula(c, lines.iter().fold(*f, moved));
                     }
+                    // The cells an array says it fills are where it goes.
+                    if crate::spill::is_array(c) {
+                        c.origin = crate::spill::moved(c, at, at_back);
+                    }
                 }
             }
             c.col = at_back.col;
