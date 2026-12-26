@@ -361,12 +361,14 @@ fn gradient(e: &Element, stops: Stops, opacity: &dyn Fn(f64) -> f64) -> String {
     out + "</a:gradFill>"
 }
 
-/// The fill `draw:fill` and the rest say, on something `w` by `h` EMU. `None` if they say nothing.
-pub fn fill(look: &Look, styles: &Styles, media: &mut Media, (w, h): (f64, f64)) -> Option<String> {
+/// The fill `draw:fill` and the rest say, on something `w` by `h` EMU. `None` if they say nothing and
+/// neither does `usual`, the kind of fill it has then.
+pub fn fill(look: &Look, styles: &Styles, media: &mut Media, (w, h): (f64, f64), usual: &str) -> Option<String> {
     let opacity = share(look.get("draw:opacity")).unwrap_or(1.0);
     let front = look.get("draw:fill-color").and_then(color);
     let plain = || Some(solid(front.unwrap_or([0x72, 0x9F, 0xCF]), opacity));
-    Some(match look.get("draw:fill")? {
+    Some(match look.get("draw:fill").unwrap_or(usual) {
+        "" => return None,
         "none" => "<a:noFill/>".into(),
         "gradient" => match look.get("draw:fill-gradient-name").and_then(|n| styles.named("draw:gradient", n)) {
             Some(g) => {
@@ -498,9 +500,12 @@ fn hatched(e: &Element, look: &Look, back: Option<[u8; 3]>) -> String {
 
 // ---- lines and shadows ----
 
-/// `a:ln`. `None` if the shape says nothing about its line.
-pub fn line(look: &Look, styles: &Styles, ends: bool) -> Option<String> {
-    let stroke = look.get("draw:stroke")?;
+/// `a:ln`. `None` if the shape says nothing about its line and `usual` is empty.
+pub fn line(look: &Look, styles: &Styles, usual: &str) -> Option<String> {
+    let stroke = look.get("draw:stroke").unwrap_or(usual);
+    if stroke.is_empty() {
+        return None;
+    }
     if stroke == "none" {
         return Some("<a:ln><a:noFill/></a:ln>".into());
     }
@@ -546,7 +551,7 @@ pub fn line(look: &Look, styles: &Styles, ends: bool) -> Option<String> {
         _ => {}
     }
     for (tag, end) in [("headEnd", "start"), ("tailEnd", "end")] {
-        let Some(name) = look.get(&format!("draw:marker-{end}")).filter(|n| ends && !n.is_empty()) else { continue };
+        let Some(name) = look.get(&format!("draw:marker-{end}")).filter(|n| !n.is_empty()) else { continue };
         let name = name.to_ascii_lowercase();
         let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
         let kind = if has(&["circle", "oval"]) {
@@ -649,19 +654,55 @@ pub fn text_turn(e: &Element) -> &'static str {
     }
 }
 
+/// Text whose lines run down or up the page, as an attribute for `bodyPr`.
+pub fn vertical(mode: Option<&str>) -> &'static str {
+    match mode {
+        Some("tb-rl" | "tb") => "vert=\"eaVert\" ",
+        Some("tb-lr") => "vert=\"mongolianVert\" ",
+        Some("bt-lr") => "vert=\"vert270\" ",
+        Some("tb-rl90") => "vert=\"vert\" ",
+        _ => "",
+    }
+}
+
+/// Fontwork: what bends a shape's text into its form, inside `bodyPr`.
+pub fn warp(e: &Element) -> Option<String> {
+    let geometry = e.child("draw:enhanced-geometry")?;
+    let kind = geometry.attr("draw:type").unwrap_or("");
+    if !kind.starts_with("fontwork-") && geometry.attr("draw:text-path") != Some("true") {
+        return None;
+    }
+    let name = match kind.strip_prefix("fontwork-").unwrap_or("") {
+        "wave" => "textWave1",
+        "inflate" => "textInflate",
+        "stop" => "textStop",
+        "curve-up" => "textCurveUp",
+        "curve-down" => "textCurveDown",
+        "triangle-up" => "textTriangle",
+        "triangle-down" => "textTriangleInverted",
+        "chevron-up" => "textChevron",
+        "chevron-down" => "textChevronInverted",
+        "slant-up" => "textSlantUp",
+        "slant-down" => "textSlantDown",
+        "fade-up" => "textFadeUp",
+        "fade-down" => "textFadeDown",
+        "fade-left" => "textFadeLeft",
+        "fade-right" => "textFadeRight",
+        "arch-up-curve" | "arch-up-pour" => "textArchUp",
+        "arch-down-curve" | "arch-down-pour" => "textArchDown",
+        "circle-curve" | "circle-pour" => "textCircle",
+        _ => "textPlain",
+    };
+    Some(format!("<a:prstTxWarp prst=\"{name}\"><a:avLst/></a:prstTxWarp>"))
+}
+
 /// A text box's own settings: attributes for `bodyPr`, and what goes in it. `padding` is what each side
 /// has when the file doesn't say: top, left, bottom, right, in EMU.
 pub fn body(look: &Look, padding: [i64; 4]) -> (String, String) {
     let sides = look.sides("fo:padding");
     let side = |i: usize| sides[i].and_then(emu).unwrap_or(padding[i]).clamp(0, 50_000_000);
     let mut out = String::new();
-    match look.get("style:writing-mode") {
-        Some("tb-rl" | "tb") => out.push_str("vert=\"eaVert\" "),
-        Some("tb-lr") => out.push_str("vert=\"mongolianVert\" "),
-        Some("bt-lr") => out.push_str("vert=\"vert270\" "),
-        Some("tb-rl90") => out.push_str("vert=\"vert\" "),
-        _ => {}
-    }
+    out.push_str(vertical(look.get("style:writing-mode")));
     // A shape whose width follows its text doesn't wrap it.
     let grows = look.is("draw:auto-grow-width", "true");
     out.push_str(if look.is("fo:wrap-option", "no-wrap") || grows { "wrap=\"none\"" } else { "wrap=\"square\"" });

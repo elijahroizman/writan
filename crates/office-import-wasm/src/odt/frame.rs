@@ -240,12 +240,12 @@ impl<'a> Odt<'a> {
         }
         let see = look.get("style:background-transparency").and_then(percent).map_or(1.0, |p| 1.0 - p / 100.0);
         let size = (at.w, at.h);
-        let fill = draw::fill(look, &self.scope.styles, &mut self.media, size).unwrap_or_else(|| {
+        let fill = draw::fill(look, &self.scope.styles, &mut self.media, size, "").unwrap_or_else(|| {
             let color = look.get("fo:background-color").and_then(crate::odf::color);
             color.map_or("<a:noFill/>".into(), |c| draw::solid(c, see))
         });
         let line =
-            frame_line(look).or_else(|| draw::line(look, &self.scope.styles, false)).unwrap_or_else(|| "<a:ln><a:noFill/></a:ln>".into());
+            frame_line(look).or_else(|| draw::line(look, &self.scope.styles, "")).unwrap_or_else(|| "<a:ln><a:noFill/></a:ln>".into());
         let (body, _) = draw::body(look, [0; 4]);
         // A frame always wraps its text.
         let body = body.replace("wrap=\"none\"", "wrap=\"square\"");
@@ -279,40 +279,54 @@ impl<'a> Odt<'a> {
     }
 
     fn shape(&mut self, e: &'a Element, look: &Look<'a>, at: &mut Placed) -> Shown {
-        let line = draw::is_line(e);
-        let plain = || "<a:solidFill><a:srgbClr val=\"729FCF\"/></a:solidFill>".to_string();
-        let fill = if line {
-            "<a:noFill/>".into()
+        let warp = draw::warp(e);
+        let (mut fill, mut edge) = if draw::is_line(e) {
+            ("<a:noFill/>".into(), String::new())
         } else {
-            draw::fill(look, &self.scope.styles, &mut self.media, (at.w, at.h)).unwrap_or_else(plain)
+            (draw::fill(look, &self.scope.styles, &mut self.media, (at.w, at.h), "solid").unwrap_or_default(), String::new())
         };
-        let edge = draw::line(look, &self.scope.styles, true)
-            .unwrap_or_else(|| "<a:ln w=\"0\"><a:solidFill><a:srgbClr val=\"3465A4\"/></a:solidFill></a:ln>".into());
-        let geometry = draw::outline(e, look, at);
+        edge += &draw::line(look, &self.scope.styles, "solid").unwrap_or_default();
+        let mut geometry = draw::outline(e, look, at);
+        let (mut around, mode) = self.shape_text(e);
+        if warp.is_some() {
+            // The letters have the shape's fill, and there's nothing else.
+            around.1.color = look.get("draw:fill-color").and_then(crate::odf::text::ink).or(around.1.color);
+            (fill, edge) = ("<a:noFill/>".into(), "<a:ln><a:noFill/></a:ln>".into());
+            geometry = path::preset("rect");
+        }
         let text = has_text(e).then(|| {
-            let around = self.shape_text(e);
             let inside = (at.w.max(at.h * 0.1) / TWIP).clamp(200.0, 30_000.0) as i32;
             self.boxed(e, inside, Some(Rc::new(around)))
         });
         let (mut body, body_inner) = draw::body(look, [0; 4]);
-        body.insert_str(0, draw::text_turn(e));
+        body.insert_str(
+            0,
+            if body.starts_with("vert=") {
+                ""
+            } else {
+                [draw::vertical(mode), draw::text_turn(e)].iter().find(|v| !v.is_empty()).unwrap_or(&"")
+            },
+        );
+        let body_inner = warp.unwrap_or_default() + &body_inner;
         Shown::Shape(Shape { geometry, look: fill + &edge + &draw::shadow(look), rotation: at.turn, flip: at.flip, body, body_inner, text })
     }
 
-    /// The formatting a shape's style gives its text.
-    fn shape_text(&self, e: &Element) -> (Para, Chars) {
+    /// The formatting a shape's style gives its text, and which way its lines run.
+    fn shape_text(&self, e: &Element) -> ((Para, Chars), Option<&'a str>) {
+        let mut mode = None;
         let styles = &self.scope.styles;
         let chain = e.attr("draw:style-name").map(|n| styles.chain("graphic", n)).unwrap_or_default();
         let (mut p, mut c) = (Para::default(), Chars::default());
         for s in styles.family_default("graphic").into_iter().chain(chain.into_iter().rev()) {
             if let Some(g) = s.child("style:paragraph-properties") {
                 p = para(g).over(&p);
+                mode = g.attr("style:writing-mode").or(mode);
             }
             if let Some(g) = s.child("style:text-properties") {
                 c = chars(g, &self.fonts, c.size.unwrap_or(24)).over(&c);
             }
         }
-        (p, c)
+        ((p, c), mode)
     }
 
     fn group(&mut self, e: &'a Element, at: &mut Placed) -> Option<Shown> {

@@ -58,6 +58,7 @@ impl<'a> Odt<'a> {
         }
         let edge = |name: &str| get(name).or_else(|| get("fo:margin")).and_then(twips).unwrap_or(0);
         let (left, right) = (edge("fo:margin-left"), edge("fo:margin-right"));
+        let (inserted, deleted) = (self.inserting.last().map(|i| i.1.clone()), self.deleting.clone());
         let align = get("table:align").unwrap_or("margins");
         let full = self.width.saturating_sub(left).saturating_sub(right).max(200);
         let own = get("style:rel-width")
@@ -91,6 +92,11 @@ impl<'a> Odt<'a> {
                 if out.len() + table.rows.len() > 200_000 {
                     break;
                 }
+            }
+        }
+        if inserted.is_some() || deleted.is_some() {
+            for r in &mut table.rows {
+                (r.inserted, r.deleted) = (inserted.clone(), deleted.clone());
             }
         }
         // Only the first rows can be headers.
@@ -211,6 +217,11 @@ impl<'a> Odt<'a> {
                 row.cells.push(cell);
                 at += span;
             }
+        }
+        // Word counts a row's least height without the space in its cells.
+        if let Some(height) = row.height.as_mut().filter(|_| !row.exact_height) {
+            let most = |side: fn(&Sides<i32>) -> Option<i32>| row.cells.iter().filter_map(|c| side(&c.padding)).max().unwrap_or(0);
+            *height = height.saturating_sub(most(|p| p.top)).saturating_sub(most(|p| p.bottom)).max(0);
         }
         go_on(&mut at, &mut row, down);
         row.after = grid.len().saturating_sub(at) as u32;
