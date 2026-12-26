@@ -11,8 +11,11 @@ import { PICTURE_EXTENSIONS, PICTURE_MIME, type PictureFormat } from './images/f
 export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 /** The web build for guests of a shared document (`npm run build:web`), opened from a link. */
 export const isWeb = import.meta.env.VITE_WEB === '1'
-/** Writan Dev, a copy built from a branch to try beside the real one (.github/workflows/dev-app.yml). */
-export const isDevCopy = import.meta.env.VITE_DEV_COPY === '1'
+/**
+ * Writan Dev, a copy built from a branch to try beside the real one (.github/workflows/dev-app.yml).
+ * A changed interface isn't built knowing that, so the app says so (src-tauri/src/window_state.rs).
+ */
+export const isDevCopy = import.meta.env.VITE_DEV_COPY === '1' || (typeof window !== 'undefined' && (window as { __writanDevCopy?: boolean }).__writanDevCopy === true)
 /** What to type in a terminal to run this copy (COMMAND in src-tauri/src/identity.rs). */
 export const COMMAND = isDevCopy ? 'writan-dev' : 'writan'
 export const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform || navigator.userAgent)

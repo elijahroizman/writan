@@ -16,7 +16,7 @@
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Runtime};
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use crate::identity::COMMAND;
 #[cfg(target_os = "macos")]
 use crate::identity::{APP, DEV_COPY};
@@ -98,7 +98,7 @@ pub fn cli_status<R: Runtime>(app: AppHandle<R>) -> CliStatus {
     {
         let path = std::env::current_exe()
             .ok()
-            .and_then(|exe| Some(exe.parent()?.join("bin").join("writan.cmd")));
+            .and_then(|exe| Some(exe.parent()?.join("bin").join(format!("{COMMAND}.cmd"))));
         CliStatus {
             supported: false,
             installed: path.as_ref().is_some_and(|p| p.is_file()),

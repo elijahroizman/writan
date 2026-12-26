@@ -101,6 +101,9 @@ pub async fn set_default_apps<R: Runtime>(
     app: AppHandle<R>,
     exts: Vec<String>,
 ) -> Result<SetDefaults, String> {
+    if crate::identity::DEV_COPY {
+        return Err(crate::identity::NOT_IN_DEV.into());
+    }
     tauri::async_runtime::spawn_blocking(move || set_defaults(&app, &exts))
         .await
         .map_err(|e| e.to_string())?

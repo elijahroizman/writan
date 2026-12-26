@@ -408,19 +408,24 @@ pub fn disable() {
     login_item(None);
 }
 
-/// Stops the server and takes its login item out, for removing Writan Dev (dev_copy.rs). Waits for
-/// it to be gone, so it can't write in the data folder again.
-pub fn remove() {
+/// Stops the server and takes out its login item and its place on the tailnet, for removing Writan
+/// Dev (dev_copy.rs). Waits for it to be gone, so it can't write in the data folder again. Returns
+/// what has to be done by hand.
+pub fn remove() -> Option<String> {
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     login_item(None);
-    if let Some(config) = Config::load() {
-        if control(&config, "stop") {
-            let by = Instant::now() + Duration::from_secs(3);
-            while !port_free(config.port) && Instant::now() < by {
-                std::thread::sleep(Duration::from_millis(50));
-            }
+    let config = Config::load()?;
+    let port = config.port;
+    let left = super::tailnet::status(port).on && super::tailnet::set(port, false, |_| {}).is_err();
+    if control(&config, "stop") {
+        let by = Instant::now() + Duration::from_secs(3);
+        while !port_free(port) && Instant::now() < by {
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
+    left.then(|| {
+        format!("Run this to stop sharing on Tailscale: tailscale serve --https={port} --set-path=/mcp off")
+    })
 }
 
 /// Folders are shared with a paired computer (`sharing`), or not any more: starts the server, or

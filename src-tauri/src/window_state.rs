@@ -343,8 +343,12 @@ pub fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>>
         .find(|w| w.label == "main")
         .ok_or(tauri::Error::WindowNotFound)?;
     let handle = app.clone();
-    WebviewWindowBuilder::from_config(app, config)?
-        .title(crate::identity::APP)
+    let mut builder = WebviewWindowBuilder::from_config(app, config)?.title(crate::identity::APP);
+    if crate::identity::DEV_COPY {
+        // For a changed interface, which isn't built knowing it (`isDevCopy` in lib/platform.ts).
+        builder = builder.initialization_script("window.__writanDevCopy = true;");
+    }
+    builder
         .visible(false)
         .on_new_window(move |url, features| crate::audience::open(&handle, url.as_str(), features))
         .build()

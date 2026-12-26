@@ -3,6 +3,8 @@
 //! opening a second copy of the app.
 
 use serde::Serialize;
+
+use crate::identity::{DEV_COPY, NOT_IN_DEV};
 use std::cmp::Ordering;
 
 const RELEASES: &str = "https://api.github.com/repos/elijahroizman/writan/releases?per_page=50";
@@ -299,6 +301,10 @@ pub async fn check_update<R: tauri::Runtime>(
 ) -> Result<Option<UpdateMetadata>, String> {
     use tauri::Manager;
     use tauri_plugin_updater::UpdaterExt;
+    // It would be replaced by the installed Writan's release.
+    if DEV_COPY {
+        return Ok(None);
+    }
     let mut builder = webview.updater_builder();
     if Channel::parse(channel.as_deref()) == Channel::Nightly {
         let feed = NIGHTLY_FEED
@@ -569,6 +575,10 @@ fn pacman_update_args(version: &str) -> Option<[String; 2]> {
 #[cfg(target_os = "linux")]
 fn linux_package_now() -> LinuxPackage {
     use std::path::Path;
+    // The repositories are the installed Writan's.
+    if DEV_COPY {
+        return NO_PACKAGE;
+    }
     // The binary's path says which package put it there: dpkg, rpm and pacman all list their files.
     let exe = std::env::current_exe().ok();
     let owned_by = |cmd: &str, args: &[&str]| {
@@ -648,6 +658,9 @@ pub async fn linux_package() -> LinuxPackage {
 /// the way.
 #[tauri::command]
 pub async fn package_upgrade(app: tauri::AppHandle, version: Option<String>) -> Result<(), String> {
+    if DEV_COPY {
+        return Err(NOT_IN_DEV.into());
+    }
     #[cfg(target_os = "linux")]
     {
         let pubkey = updater_pubkey(&app)?;

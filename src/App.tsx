@@ -584,7 +584,7 @@ export async function runCommand(id: string) {
     case 'install-cli':
       try {
         if (await platform.setCliInstalled(true)) {
-          await platform.showMessage('Type writan . in Terminal to open the folder you’re in, or writan and a file’s name to open it. writan status shows what’s running, and writan --help lists the rest.', 'The writan command is installed')
+          await platform.showMessage(`Type ${platform.COMMAND} . in Terminal to open the folder you’re in, or ${platform.COMMAND} and a file’s name to open it. ${platform.COMMAND} status shows what’s running, and ${platform.COMMAND} --help lists the rest.`, `The ${platform.COMMAND} command is installed`)
         }
       } catch (err) {
         await platform.showError(String(err), 'Couldn’t install the command')

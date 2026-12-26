@@ -4,9 +4,7 @@
 //! Every path is spelled out whole and named by Writan Dev's own identifier or command, never
 //! matched by a pattern: the installed Writan's identifier is the start of Writan Dev's.
 
-#[cfg(not(target_os = "linux"))]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::identity::{APP, DEV_COPY, IDENTIFIER};
@@ -19,29 +17,65 @@ pub fn remove() -> Result<Vec<String>, String> {
     if !DEV_COPY {
         return Err("Only Writan Dev can remove itself.".into());
     }
+    // Before the package goes, and this file with it. `real` has no links in it.
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let real = std::fs::canonicalize(&exe).map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
     crate::cli::uninstall_script()?;
     #[cfg(target_os = "linux")]
     remove_package()?;
-    crate::collab::background::remove();
-    #[allow(unused_mut)]
-    let mut by_hand = crate::agents::remove_all();
-    #[allow(unused_mut)]
+    let mut by_hand: Vec<String> = crate::collab::background::remove().into_iter().collect();
+    by_hand.extend(crate::agents::remove_all());
     let mut paths = data_paths();
-    #[cfg(target_os = "macos")]
-    if let Some(bundle) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| crate::launch_services::bundle_app_dir(&exe))
-    {
-        // Not from its disk image, or in a folder only an administrator can change.
-        if bundle.parent().is_some_and(writable) {
-            paths.push(bundle);
-        } else {
-            by_hand.push(format!("Move {} to the Trash.", bundle.display()));
-        }
+    // An empty variable would make one relative to wherever this runs.
+    paths.retain(|path| path.is_absolute());
+    let app = installed_app(&real);
+    if app.is_none() {
+        by_hand.push(format!("Delete the app yourself: {}", exe.display()));
     }
-    delete_after_exit(&paths).map_err(|e| format!("Couldn't remove {}: {e}", APP))?;
+    #[cfg(target_os = "macos")]
+    paths.extend(app);
+    #[cfg(not(windows))]
+    let started = delete_after_exit(&paths);
+    #[cfg(windows)]
+    let started = delete_after_exit(&paths, app.as_deref());
+    started.map_err(|e| format!("Couldn't remove {APP}: {e}"))?;
     Ok(by_hand)
+}
+
+/// The app bundle, unless it's on its disk image or in a folder only an administrator can change.
+#[cfg(target_os = "macos")]
+fn installed_app(exe: &Path) -> Option<PathBuf> {
+    crate::launch_services::bundle_app_dir(exe)
+        .filter(|bundle| bundle.parent().is_some_and(writable))
+}
+
+/// Gone already if it came from a package (`remove_package`).
+#[cfg(target_os = "linux")]
+fn installed_app(exe: &Path) -> Option<PathBuf> {
+    let gone = !exe.exists();
+    gone.then(|| exe.to_path_buf())
+}
+
+/// The folder the installer put this copy in, by the installer's own record. A copy moved
+/// elsewhere has no uninstaller, and one beside it would be another program's.
+#[cfg(windows)]
+fn installed_app(exe: &Path) -> Option<PathBuf> {
+    let recorded = |name: &str| {
+        let key = windows_registry::CURRENT_USER
+            .open(format!(r"Software\eliroizman\{name}"))
+            .ok()?;
+        std::fs::canonicalize(key.get_string("").ok()?.trim_matches('"')).ok()
+    };
+    let dir = exe.parent()?;
+    let ours = recorded(APP)? == dir && recorded("Writan").is_none_or(|writan| writan != dir);
+    // Without the \\?\ that canonicalize adds, which the uninstaller doesn't take.
+    ours.then(|| {
+        std::env::current_exe()
+            .ok()?
+            .parent()
+            .map(Path::to_path_buf)
+    })?
 }
 
 /// The button's: the page has asked about unsaved changes, and quits when this is done.
@@ -183,33 +217,37 @@ for _ in 1 2 3; do sleep 1; rm -rf -- "$@"; done
         .map(drop)
 }
 
-/// Runs the uninstaller once this process is gone, then deletes `paths` and what a silent uninstall
-/// leaves: the uninstaller itself and its registry key. The install folder goes only if it's empty,
-/// since the person can have chosen one with other things in it.
+/// Runs the uninstaller in `app` once this process is gone, then deletes `paths` and what a silent
+/// uninstall leaves: the uninstaller itself and its registry key. If the uninstaller couldn't
+/// finish, it stays, to be run again. The install folder goes only if it's empty, since the person
+/// can have chosen one with other things in it.
+///
+/// `[IO.Directory]::Delete` takes out a link or junction without following it, where
+/// `Remove-Item -Recurse` in Windows PowerShell deletes what's on the other side.
 #[cfg(windows)]
-fn delete_after_exit(paths: &[PathBuf]) -> std::io::Result<()> {
+fn delete_after_exit(paths: &[PathBuf], app: Option<&Path>) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const SCRIPT: &str = r#"
 $ErrorActionPreference = 'SilentlyContinue'
 Wait-Process -Id $env:WRITAN_DEV_PID
 $dir = $env:WRITAN_DEV_DIR
-$uninstaller = Join-Path $dir 'uninstall.exe'
-if (Test-Path -LiteralPath $uninstaller) {
+if ($dir) {
+  $uninstaller = Join-Path $dir 'uninstall.exe'
   Start-Process -Wait -FilePath $uninstaller -ArgumentList "/S _?=$dir"
-  Remove-Item -Force -LiteralPath $uninstaller
-  try { [IO.Directory]::Delete($dir, $false) } catch {}
+  if (-not (Test-Path -LiteralPath (Join-Path $dir $env:WRITAN_DEV_EXE))) {
+    Remove-Item -Force -LiteralPath $uninstaller
+    try { [IO.Directory]::Delete($dir, $false) } catch {}
+    Remove-Item -Recurse -Force -LiteralPath $env:WRITAN_DEV_KEY
+  }
 }
-Remove-Item -Recurse -Force -LiteralPath $env:WRITAN_DEV_KEY
 foreach ($try in 1..20) {
-  $left = $env:WRITAN_DEV_PATHS -split '\|' | Where-Object { Test-Path -LiteralPath $_ }
+  $left = $env:WRITAN_DEV_PATHS -split '\|' | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
   if (-not $left) { break }
-  $left | ForEach-Object { Remove-Item -Recurse -Force -LiteralPath $_ }
+  foreach ($path in $left) { try { [IO.Directory]::Delete($path, $true) } catch {} }
   Start-Sleep -Milliseconds 500
 }
 "#;
-    let exe = std::env::current_exe()?;
-    let dir = exe.parent().unwrap_or(Path::new(""));
     let list: Vec<String> = paths
         .iter()
         .map(|p| p.to_string_lossy().into_owned())
@@ -218,11 +256,15 @@ foreach ($try in 1..20) {
     Command::new(Path::new(&system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
         .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
         .env("WRITAN_DEV_PID", std::process::id().to_string())
-        .env("WRITAN_DEV_DIR", dir)
+        .env("WRITAN_DEV_DIR", app.unwrap_or(Path::new("")))
+        .env(
+            "WRITAN_DEV_EXE",
+            format!("{}.exe", crate::identity::COMMAND),
+        )
         // The installer's, `Software\<publisher>\<product name>`.
         .env(
             "WRITAN_DEV_KEY",
-            format!(r"HKCU:\Software\eliroizman\{}", APP),
+            format!(r"HKCU:\Software\eliroizman\{APP}"),
         )
         .env("WRITAN_DEV_PATHS", list.join("|"))
         .current_dir(std::env::temp_dir())

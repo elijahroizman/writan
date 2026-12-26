@@ -6,7 +6,12 @@
 //! `writan` command. Its bundle's names are in `tauri.dev-app.conf.json`.
 
 /// Whether this is Writan Dev. The frontend has the same switch (`isDevCopy` in lib/platform.ts).
-pub const DEV_COPY: bool = option_env!("VITE_DEV_COPY").is_some();
+pub const DEV_COPY: bool =
+    matches!(option_env!("VITE_DEV_COPY"), Some(v) if matches!(v.as_bytes(), b"1"));
+
+/// Why Writan Dev won't do what would reach the installed Writan. The page doesn't offer these,
+/// but a changed interface could still ask.
+pub const NOT_IN_DEV: &str = "Writan Dev doesn't do this.";
 
 const fn name(writan: &'static str, dev: &'static str) -> &'static str {
     if DEV_COPY {
