@@ -256,6 +256,49 @@ impl SlidesDoc {
         json(&out)
     }
 
+    /// Text addresses for discovery, including slides that aren't active.
+    #[wasm_bindgen(js_name = livingParagraphs)]
+    pub fn living_paragraphs(&self) -> String {
+        let mut out = Vec::new();
+        for i in 0..self.view.slides().len().min(500) {
+            let Some(part) = self.view.slide_id(i) else { continue };
+            for (frame, path, text) in self.view.slide_text_at(i) {
+                if !text.is_empty() && text.len() <= 4096 {
+                    out.push((json(&(&part, frame, path.0)), text));
+                    if out.len() == 2500 {
+                        return json(&out);
+                    }
+                }
+            }
+        }
+        json(&out)
+    }
+
+    fn link_address(&self, key: &str) -> Option<(usize, u32, Path)> {
+        let (part, id, path): (String, u32, Vec<u32>) = serde_json::from_str(key).ok()?;
+        Some((self.view.slide_index(&part)?, id, Path(path)))
+    }
+
+    #[wasm_bindgen(js_name = pinLinkedSlide)]
+    pub fn pin_linked_slide(&mut self, key: &str) -> Option<String> {
+        let (slide, id, path) = self.link_address(key)?;
+        Some(json(&(self.view.linked_slide_part(slide)?, id, path.0)))
+    }
+
+    #[wasm_bindgen(js_name = linkedParagraph)]
+    pub fn linked_paragraph(&self, key: &str) -> Option<String> {
+        let (slide, id, path) = self.link_address(key)?;
+        self.view.linked_paragraph(slide, id, &path)
+    }
+
+    #[wasm_bindgen(js_name = rewriteLinkedText)]
+    pub fn rewrite_linked_text(&mut self, key: &str, start: u32, expected: &str, by: &str) -> bool {
+        let Some((slide, id, path)) = self.link_address(key) else { return false };
+        let Some(text) = self.view.linked_paragraph(slide, id, &path) else { return false };
+        let Some(range) = office_wasm::linked_range(path, &text, start, expected) else { return false };
+        self.view.rewrite_linked_text(slide, id, range, by)
+    }
+
     /// Where ranges of text on the current slide are, to underline them. `ranges` is
     /// `[[frame, path, start, end]]` with UTF-16 offsets into `slideText`'s text; the answer is
     /// `[{ frame, x, y, w, h, rot, rects: [[range, x, y, w, h]] }]`, rectangles inside the frame.

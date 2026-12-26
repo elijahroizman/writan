@@ -287,6 +287,7 @@ const SETTINGS_PAGES: { page: SettingsPage; label: string }[] = [
   { page: 'history', label: 'Version history' },
   { page: 'ocr', label: 'Scanned PDFs' },
   { page: 'ai', label: 'AI agents' },
+  { page: 'labs', label: 'Labs' },
   { page: 'updates', label: 'Updates' },
   { page: 'about', label: 'About' },
 ]

@@ -266,6 +266,7 @@ function DocxWorkbench({
     () =>
       editor
         ? {
+            editor,
             insertLinkedTable: (tag, rows) => editor.insertLinkedTable(tag, rows),
             updateLinkedTable: (tag, rows) => editor.updateLinkedTable(tag, rows),
             insertLinkedImage: (tag, bytes, contentType, width, height, name) => editor.insertLinkedImage(tag, bytes, contentType, width, height, name),
@@ -277,12 +278,14 @@ function DocxWorkbench({
     [editor],
   )
   const linksChangedRef = useRef(false)
+  const linksVersion = useRef(0)
   const commentsVerAtReset = useRef(comments.getEditVersion())
   const excelLinks = useExcelLinks(
     excelTarget,
-    tab.bytes,
+    tab,
     () => {
       linksChangedRef.current = true
+      linksVersion.current++
       markDirty(tab.id, true)
     },
     tab.loadId,
@@ -330,7 +333,7 @@ function DocxWorkbench({
   useEffect(
     () =>
       registerEditor(tab.id, {
-        getRevision: () => `${editorRef.current?.editRevision}:${comments.getEditVersion()}`,
+        getRevision: () => `${editorRef.current?.editRevision}:${comments.getEditVersion()}:${linksVersion.current}`,
         wordPdfSnapshot: () => editorRef.current?.withFonts(() => wordPdfSnapshot(editorRef.current)),
         getBytes: async () => {
           const ed = editorRef.current

@@ -303,6 +303,77 @@ impl SheetsDoc {
         self.view.media_type(id).map(str::to_string)
     }
 
+    /// The numbers someone could write about, for Living Documents: `[sheet, row, col, row heading,
+    /// column heading, value, shown]`. The headings are the nearest text to the left and above, so
+    /// a list of labels and a table both read well. Formula results come first, as they're what a
+    /// document most often reports. A sheet too big to look through quickly is read from the top.
+    #[wasm_bindgen(js_name = livingCells)]
+    pub fn living_cells(&self) -> String {
+        use office_core::model::Value;
+        const VISITS: usize = 25_000;
+        const KEEP: usize = 2_000;
+        let mut visited = 0;
+        let mut found = Vec::new();
+        'sheets: for (index, sheet) in self.view.sheets().iter().enumerate() {
+            if sheet.hidden {
+                continue;
+            }
+            let mut above = std::collections::HashMap::new();
+            for row in &sheet.rows {
+                visited += row.cells.len() + 1;
+                if visited > VISITS {
+                    break 'sheets;
+                }
+                let mut left = String::new();
+                for cell in &row.cells {
+                    match &cell.value {
+                        value @ (Value::Text(_) | Value::Rich(_)) => {
+                            let text = value.display();
+                            if !text.trim().is_empty() && text.len() <= 128 {
+                                above.insert(cell.col, text.clone());
+                                left = text;
+                            }
+                        }
+                        Value::Number(_) => {
+                            let heading = above.get(&cell.col).cloned().unwrap_or_default();
+                            if left.is_empty() && heading.is_empty() {
+                                continue;
+                            }
+                            let Some(value) = self.linked_number(index, row.index, cell.col) else { continue };
+                            found.push((cell.formula.is_none(), index, row.index, cell.col, left.clone(), heading, value));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        found.sort_by_key(|cell| cell.0);
+        found.truncate(KEEP);
+        let doc = self.view.doc();
+        let out: Vec<_> = found
+            .into_iter()
+            .map(|(_, sheet, row, col, left, above, value)| {
+                let shown = office_sheets::display(doc, sheet, CellRef::new(row, col));
+                (&self.view.sheets()[sheet].name, row, col, left, above, value, shown)
+            })
+            .collect();
+        json(&out)
+    }
+
+    /// The actual result, before display rounding or currency formatting. Never use
+    /// a cached result we could not recalculate, or a circular reference's placeholder.
+    #[wasm_bindgen(js_name = linkedNumber)]
+    pub fn linked_number(&self, sheet: usize, row: u32, col: u32) -> Option<f64> {
+        let at = CellRef::new(row, col);
+        if self.view.kept(sheet, at) || self.view.circular().contains(&(sheet, at)) {
+            return None;
+        }
+        match self.view.sheets().get(sheet)?.value(at) {
+            office_core::model::Value::Number(n) if n.is_finite() => Some(*n),
+            _ => None,
+        }
+    }
+
     /// A cell as the formula bar and inspector see it.
     pub fn cell(&self, sheet: usize, row: u32, col: u32) -> String {
         json(&self.view.cell_info(sheet, CellRef::new(row, col)))

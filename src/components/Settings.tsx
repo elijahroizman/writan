@@ -1,5 +1,5 @@
 import './settings.css'
-import { Bot, ChevronRight, Monitor, Copy, Download, FolderOpen, GripVertical, History, Info, Keyboard, MoreHorizontal, Palette, PanelRight, Pencil, Plus, RotateCcw, Save, ScanText, Search, Settings2, Share, SlidersHorizontal, Trash2, X } from 'lucide-react'
+import { Bot, ChevronRight, Monitor, Copy, Download, FlaskConical, FolderOpen, GripVertical, History, Info, Keyboard, MoreHorizontal, Palette, PanelRight, Pencil, Plus, RotateCcw, Save, ScanText, Search, Settings2, Share, SlidersHorizontal, Trash2, X } from 'lucide-react'
 import type { PointerEvent as ReactPointerEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { runCommand } from '../App'
@@ -29,6 +29,7 @@ import { SHORTCUTS, clashes, isValidKeys, keysFor, shortcutLabel, syncMenu, useS
 import { useHotkeyRecorder } from '@tanstack/react-hotkeys'
 import { KEY_PLATFORM, keyCaps, keyLabel } from '../lib/keys'
 import { useFolder } from '../state/folder'
+import { useHaiku } from '../links/haiku'
 import { setUpdateChannel, useUpdateChannel } from '../state/updateChannel'
 import { isNightlyVersion } from '../lib/versions'
 import { useWorkspace } from '../state/workspace'
@@ -72,6 +73,7 @@ const PAGES: PageDef[] = [
   { id: 'ai', group: 'Collaboration', label: 'AI agents', icon: <Bot {...ic} />, keywords: 'ai agents mcp claude code codex address background login' },
   // Files on the person's other computers need the app, which reaches them.
   ...(isTauri ? [{ id: 'computers' as const, group: 'Collaboration', label: 'Other computers', icon: <Monitor {...ic} />, keywords: 'other computers machines remote server pair pairing code tailscale tailnet folders files serve' }] : []),
+  { id: 'labs', group: 'App', label: 'Labs', icon: <FlaskConical {...ic} />, keywords: 'labs beta experimental experiments living documents group' },
   { id: 'updates', group: 'App', label: 'Updates', icon: <Download {...ic} />, keywords: 'updates stable nightly channel' },
   { id: 'about', group: 'App', label: 'About', icon: <Info {...ic} />, keywords: 'about version licenses open source privacy' },
 ]
@@ -117,6 +119,8 @@ function useRestore(page: SettingsPage): { changed: boolean; restore: () => void
       return { changed: s.history !== d.history, restore: () => s.setHistory(d.history) }
     case 'sidebars':
       return { changed: JSON.stringify(s.sidebars) !== JSON.stringify(d.sidebars), restore: () => s.resetSidebars() }
+    case 'labs':
+      return { changed: JSON.stringify(s.labs) !== JSON.stringify(d.labs), restore: () => s.setLabs(d.labs) }
     default:
       return null
   }
@@ -250,6 +254,7 @@ export default function SettingsPanel() {
                   <ComputersPage />
                 </Suspense>
               )}
+              {page === 'labs' && <LabsPage />}
               {page === 'updates' && <UpdatesPage />}
               {page === 'about' && <AboutPage />}
               {page === 'licenses' && (
@@ -781,6 +786,20 @@ function LatexSection() {
           <Segmented value={String(previewDelay)} options={PREVIEW_DELAYS.map((d) => ({ value: String(d), label: `${d} sec` }))} onChange={(v) => setPreviewDelay(Number(v))} />
         </SettingsRow>
       )}
+    </SettingsSection>
+  )
+}
+
+function LabsPage() {
+  const error = useHaiku((s) => s.error)
+  const labs = useSettings((s) => s.labs)
+  const setLabs = useSettings((s) => s.setLabs)
+  return (
+    <SettingsSection title="Beta" hint="These features are experimental. They can change, break or go away at any time.">
+      <SettingsRow label="Living Documents" hint="When a number changes in Excel, sentences about it in Word and PowerPoint are rewritten to match. Claude Haiku works out which ones by reading the text and numbers in files open from the same folder, through your Claude Code. Group in the title bar changes which files.">
+        <Switch label="Living Documents" checked={labs.livingDocuments} onChange={(livingDocuments) => setLabs({ livingDocuments })} />
+      </SettingsRow>
+      {labs.livingDocuments && error && <SettingsRow label="Not working" hint={error} />}
     </SettingsSection>
   )
 }
