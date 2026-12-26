@@ -173,6 +173,7 @@ function appMenuItems() {
       commandItem('save-as', 'Save As…'),
       commandItem('revert', 'Reload from Disk'),
       commandItem('version-history', 'Version History…'),
+      commandItem('password', 'Password…'),
       commandItem('report-render', 'This Document Looks Wrong…'),
       commandItem('convert-file', 'Convert File…', true),
       commandItem('edit-as-word', 'Edit PDF as Word Document'),

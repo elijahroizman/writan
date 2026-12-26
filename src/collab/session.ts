@@ -15,7 +15,7 @@ import { stripExtension } from '../lib/kinds'
 import { base64ToBytes, bytesToBase64 } from '../lib/base64'
 import { confirmDialog, isTauri, isWeb, showMessage } from '../lib/platform'
 import { personName, useName } from '../state/name'
-import { collabHooks, digest, diskDigest, getEditor, isLocked, useWorkspace, wakeTab } from '../state/workspace'
+import { changingPassword, collabHooks, digest, diskDigest, getEditor, isLocked, useWorkspace, wakeTab } from '../state/workspace'
 import {
   colorFor,
   collabRuntime,
@@ -875,7 +875,7 @@ async function opened(link: Link, until = Date.now() + OPENING) {
 /** Starts a tab's session. A `private` one is for this computer's agents only (`openToAgents`). */
 async function startHosting(tabId: string, name: string, isPrivate: boolean): Promise<void> {
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
-  if (tab && (tab.password !== undefined || isLocked(tab))) throw new Error(HAS_PASSWORD)
+  if (tab && (tab.password !== undefined || isLocked(tab) || changingPassword.has(tabId))) throw new Error(HAS_PASSWORD)
   if (!tab || !getEditor(tabId) || !SHAREABLE.has(tab.kind) || links.has(tabId)) return
   const link: Link = { ...newLink(name), tabId, role: 'host' }
   links.set(tabId, link)
