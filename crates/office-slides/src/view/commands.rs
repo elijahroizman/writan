@@ -2563,6 +2563,10 @@ impl SlidesView {
     /// The text of each frame on the current slide that holds text, paragraph by paragraph:
     /// (frame id, paragraph path, text). Spelling checks it.
     pub fn slide_text(&self) -> Vec<(u32, Path, String)> {
+        self.slide_text_at(self.sel.active)
+    }
+
+    pub fn slide_text_at(&self, index: usize) -> Vec<(u32, Path, String)> {
         // Frames in groups too, by their own ids. Hidden frames stay listed, as the slides agent
         // reads shapes' text here; `text_ranges` places nothing for them.
         fn collect(frames: &[Frame], out: &mut Vec<(u32, Path, String)>) {
@@ -2585,7 +2589,7 @@ impl SlidesView {
             }
         }
         let mut out = Vec::new();
-        if let Some(slide) = self.slides().get(self.sel.active) {
+        if let Some(slide) = self.slides().get(index) {
             collect(&slide.frames, &mut out);
         }
         out
@@ -2635,6 +2639,44 @@ impl SlidesView {
         self.pending = None;
         self.history.seal();
         true
+    }
+
+    /// A duplicate without notes can still have a temporary revision-based id.
+    /// Reserve its part when a link needs an address that survives edits and saving.
+    pub fn linked_slide_part(&mut self, index: usize) -> Option<String> {
+        if self.slides().get(index)?.part.is_none() {
+            let part = crate::free_part_in(&self.doc, &[], self.notes_part_seed(index).as_deref());
+            self.slides_mut()[index].part = Some(part);
+            self.slides_meta_ver += 1;
+        }
+        self.slide_id(index)
+    }
+
+    /// The paragraph of a linked phrase, even when another slide is showing.
+    pub fn linked_paragraph(&self, slide: usize, id: u32, path: &Path) -> Option<String> {
+        let f = find_frame(&self.slides().get(slide)?.frames, id)?;
+        let blocks = frame_blocks(f);
+        Some(text::flat(pos::para(&blocks, path)?).text)
+    }
+
+    /// As typing over a selection, keeping the slide and selection the user is on.
+    pub fn rewrite_linked_text(&mut self, slide: usize, id: u32, range: Selection, by: &str) -> bool {
+        let mut changed = false;
+        self.change_slide(slide, None, |sl| {
+            let Some(f) = find_frame_mut(&mut sl.frames, id) else { return };
+            with_frame_blocks(f, |blocks| {
+                let from = range.start();
+                let Some(p) = pos::para(blocks, &from.path) else { return };
+                let props = text::props_at(p, from.offset + 1);
+                changed = type_over(blocks, &range, by, Some(&props)).selection.is_some();
+            });
+        });
+        if changed && self.sel.active == slide {
+            if let Some(e) = self.sel.editing.as_mut().filter(|e| e.frame == id) {
+                e.sel = e.sel.after_replacement(&range, by.len() as u32);
+            }
+        }
+        changed
     }
 
     /// Replaces the text from `from` to `to` in frame `id` on the current slide, a frame in a

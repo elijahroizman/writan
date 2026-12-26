@@ -576,6 +576,89 @@ fn wait(
     );
 }
 
+/// Runs `program` once with `input` on stdin and gives back what it printed: a question with one
+/// answer, for `living.rs`. It counts as a run, so quitting stops it, and so does taking too long.
+pub(crate) fn answer(
+    program: &'static str,
+    args: &[&str],
+    input: String,
+    limit: std::time::Duration,
+) -> Result<Vec<u8>, String> {
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let (path, found) = locate(program).ok_or("not-installed")?;
+    let mut cmd = Command::new(found);
+    // Not a folder of theirs, whose own instructions and settings the command could read.
+    cmd.args(args)
+        .current_dir(std::env::temp_dir())
+        .env("PATH", &path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let run = format!(
+        "answer-{}",
+        COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let mut child = {
+        // Under the lock stop_all takes, so one can't start while Writan quits.
+        let mut runs = RUNS.lock().unwrap();
+        if QUITTING.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("Writan is quitting.".into());
+        }
+        let child = cmd.spawn().map_err(|e| e.to_string())?;
+        runs.get_or_insert_with(HashMap::new).insert(
+            run.clone(),
+            Run {
+                pid: Some(child.id()),
+                stopped: Arc::new(Mutex::new(false)),
+                file: None,
+            },
+        );
+        child
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        std::thread::spawn(move || {
+            let _ = std::io::Write::write_all(&mut stdin, input.as_bytes());
+        });
+    }
+    let out = drain(child.stdout.take());
+    let err = drain(child.stderr.take());
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) if started.elapsed() < limit => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Ok(None) => {
+                kill(child.id());
+                let _ = child.wait();
+                break Err("It took too long.".to_owned());
+            }
+            Err(e) => break Err(e.to_string()),
+        }
+    };
+    if let Some(runs) = RUNS.lock().unwrap().as_mut() {
+        runs.remove(&run);
+    }
+    let status = status?;
+    let out = out.join().unwrap_or_default();
+    if out.is_empty() && !status.success() {
+        return Err(tail(&err.join().unwrap_or_default()));
+    }
+    Ok(out)
+}
+
 /// Stops a run and what it started. Returns whether it was going.
 #[tauri::command]
 pub fn agents_stop(run: String) -> bool {

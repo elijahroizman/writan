@@ -13,6 +13,16 @@
 use office_engine::measure::{Font, Measurer, Metrics};
 use wasm_bindgen::prelude::*;
 
+/// Recheck the exact text and both character boundaries before writing.
+pub fn linked_range(path: office_engine::pos::Path, text: &str, start: u32, expected: &str) -> Option<office_engine::pos::Selection> {
+    use office_engine::pos::{Pos, Selection};
+    let a = byte_offset(text, start);
+    if expected.is_empty() || utf16_offset(text, a) != start || !text[a as usize..].starts_with(expected) {
+        return None;
+    }
+    Some(Selection { anchor: Pos::new(path.clone(), a), focus: Pos::new(path, a + expected.len() as u32) })
+}
+
 /// For [`impl_wasm_doc_common!`], which runs in the crates that use it.
 #[doc(hidden)]
 pub use js_sys as __js_sys;

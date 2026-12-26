@@ -174,6 +174,7 @@ const ALL_SCENARIOS = [
   { name: 'long note preview Find', type: 'markdown-find', file: 'large-notes.md', seconds: [12, 14], metrics: [ms('queryMs', 12), ms('navigationMs', 12), ...mt, ...mem] },
 
   // Spreadsheets: normal, large, formula cascades, PDF and CSV exports, and Copy as Markdown
+  { name: 'one formula rewriting Word and PowerPoint', type: 'living-text', seconds: [13, 16], metrics: [{ ...ms('updateMs', 30), mainCannot: main => main.supported === false }, ...mt, ...mem] },
   { name: 'normal workbook', type: 'xlsx', file: 'normal-sheet.xlsx', seconds: [9, 10], metrics: [ms('firstPaintMs', 18), ...typing, ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'formatting inside cells', type: 'xlsx', file: 'footnoted-sheet.xlsx', seconds: [11, 12], metrics: [ms('firstPaintMs', 18), ...typing, ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'large sheet', type: 'xlsx', seconds: [12, 14], metrics: [ms('firstPaintMs', 20), ...typing, ms('scrollMs', 20, 1.35), ms('saveMs', 15), ...mt, ...mem] },

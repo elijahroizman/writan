@@ -1,0 +1,25 @@
+{
+  "type": "object",
+  "properties": {
+    "links": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "integer" },
+          "number": { "type": "integer" },
+          "quote": { "type": "string" },
+          "threshold": { "type": "number" },
+          "above": { "type": "string" },
+          "one": { "type": "string" },
+          "equal": { "type": "string" },
+          "below": { "type": "string" }
+        },
+        "required": ["text", "number", "quote", "threshold", "above", "one", "equal", "below"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["links"],
+  "additionalProperties": false
+}

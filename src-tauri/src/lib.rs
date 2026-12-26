@@ -22,6 +22,7 @@ mod identity;
 // compile them so the tests run, and nothing else references them.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod launch_services;
+mod living;
 #[cfg(target_os = "macos")]
 mod menu;
 pub mod ocr;
@@ -535,6 +536,7 @@ pub fn run() {
             agents::agents_sync,
             agent_launch::agents_launch,
             agent_launch::agents_stop,
+            living::living_connect,
             system_fonts::system_font,
             themes::themes_read,
             omarchy_icons::omarchy_icon,

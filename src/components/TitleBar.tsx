@@ -17,6 +17,7 @@ import { convertedFrom, newName } from '../lib/oldFormats'
 import { canExportMarkdown, canIncludeInPdfBundle, targetsForKind } from '../lib/convertMeta'
 import { showSharePanel, showVersionHistory, useConvertDialog } from '../state/modals'
 import { useRenderReport } from '../state/renderReport'
+import { DocumentGroup } from './DocumentGroup'
 import { AgentUndoButton } from './AgentUndoButton'
 import { canShare, ShareButton, ShareFaces } from './ShareButton'
 import { UpdateButton } from './UpdateButton'
@@ -402,6 +403,7 @@ export function TitleBar() {
         <AutosaveChip />
         {!isDevCopy && <UpdateButton />}
         <AgentUndoButton tabId={activeId} />
+        <DocumentGroup tabs={tabs} activeId={activeId} />
         <ShareFaces />
         <ShareButton />
         <PanelToggles />

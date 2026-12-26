@@ -736,6 +736,37 @@ impl WordDoc {
         )
     }
 
+    #[wasm_bindgen(js_name = livingParagraphs)]
+    pub fn living_paragraphs(&self) -> String {
+        let mut out = Vec::new();
+        if self.view.in_body() && !self.view.tracking() {
+            for block in self.view.body().iter().take(2500) {
+                let office_core::model::Block::Paragraph(p) = block else { continue };
+                let Some(key) = office_word::view::history::para_id(p) else { continue };
+                let text = office_engine::text::flat(p).text;
+                if !text.is_empty() && text.len() <= 4096 {
+                    out.push((key, text));
+                }
+            }
+        }
+        json(&out)
+    }
+
+    #[wasm_bindgen(js_name = linkedParagraph)]
+    pub fn linked_paragraph(&self, key: &str) -> Option<String> {
+        let path = self.view.para_path(key)?;
+        Some(office_engine::text::flat(office_engine::pos::para(self.view.body(), &path)?).text)
+    }
+
+    #[wasm_bindgen(js_name = rewriteLinkedText)]
+    pub fn rewrite_linked_text(&mut self, key: &str, start: u32, expected: &str, by: &str) -> bool {
+        self.complete_layout();
+        let Some(path) = self.view.para_path(key) else { return false };
+        let Some(p) = office_engine::pos::para(self.view.body(), &path) else { return false };
+        let Some(range) = office_wasm::linked_range(path, &office_engine::text::flat(p).text, start, expected) else { return false };
+        self.view.rewrite_linked_text(range, by)
+    }
+
     /// Whether a page has a header (`header`) or footer (`footer`).
     #[wasm_bindgen(js_name = hasHeaderFooter)]
     pub fn has_header_footer(&self, page: usize, which: &str) -> bool {

@@ -1982,6 +1982,21 @@ impl WordView {
         out
     }
 
+    /// Rewrite a checked range without moving the user's caret to the link.
+    pub fn rewrite_linked_text(&mut self, range: Selection, by: &str) -> bool {
+        if !self.in_body() || self.tracking() || by.is_empty() || range.anchor.path != range.focus.path {
+            return false;
+        }
+        let from = range.start();
+        let Some(p) = pos::para(self.body(), &from.path) else { return false };
+        let props = text::props_at(p, from.offset + 1);
+        let after = self.sel.after_replacement(&range, by.len() as u32);
+        let mut e = self.replace_sel(&range, |root, at| edit::insert_text(root, at, by, Some(&props)));
+        e.selection = Some(after);
+        self.apply_nonempty(e, None);
+        true
+    }
+
     /// Replaces each `(path, start, end)` with `by`, last first so earlier offsets hold. The
     /// matches are [`WordView::find`]'s, in the story being edited (a header, a note or the body).
     pub fn replace(&mut self, matches: &[(Path, u32, u32)], by: &str) {

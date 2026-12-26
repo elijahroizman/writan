@@ -62,6 +62,7 @@ import { FilterMenu, SortDialog, SortFilterSection, type SortFilterActions } fro
 import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
 import { registerOpenWorkbook, updateOpenWorkbookMeta } from '../../links/excelLinks'
+import { useLivingWorkbook } from '../../links/livingText'
 import './sheets.css'
 import { showPartHistory } from '../../state/partHistory'
 import { useShared } from '../../collab/useShared'
@@ -227,6 +228,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   useEffect(() => {
     updateOpenWorkbookMeta(tab.id, tab.title, tab.path)
   }, [tab.id, tab.title, tab.path])
+  useLivingWorkbook(tab, engine, active)
 
   // A formula that comes to depend on itself gets a warning, as in Excel: once when the file
   // opens with one, and again whenever an edit makes a new one.

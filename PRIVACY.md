@@ -1,6 +1,6 @@
 # Privacy
 
-Writan works on your computer. Your documents stay there unless you share one in a collaboration session, let an AI agent work on it, or explicitly send one rendering report.
+Writan works on your computer. Your documents stay there unless you share one in a collaboration session, let an AI agent work on it, turn on Living Documents, or explicitly send one rendering report.
 
 This page lists everything Writan sends over the internet and why. If something here is unclear or wrong, [open an issue](https://github.com/elijahroizman/writan/issues).
 
@@ -110,6 +110,10 @@ The document goes from computer to computer, encrypted end to end. When the comp
 When Settings › AI agents lets agents in, which is the default, Writan listens for agents such as Claude Code and Codex on port 47815, or another port if that one is taken. By default, the desktop app stops listening for agents when you quit. **Run MCP in the background** keeps the server running after you quit, starts it at login and lets agents open Writan. An agent needs the secret address Writan gives it when you set it up. An agent can read and change the Word documents, presentations and workbooks you have open. What it does with them, including what it sends to its own provider, is up to the agent.
 
 An agent can also ask Writan to download a picture from a web address to put in a document.
+
+### Living Documents
+
+Off unless you turn it on in **Settings › Labs**. While it's on, Writan runs the Claude Code installed on your computer, signed in as you, to have Claude Haiku read files that are open from the same folder or in the same group, when there's a workbook among them. It sends the text of the Word documents and presentations, and the workbooks' numbers with their headings, cell addresses and file names. It sends them when the files open and again when their text or headings change. Anthropic handles them under the terms of your Claude account. Shared documents and files on other computers aren't sent.
 
 ### Starring on GitHub
 
