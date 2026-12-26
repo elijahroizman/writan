@@ -207,8 +207,9 @@ pub trait Book {
     /// A cell's value, working its formula out first if it has one. `sheet` is `None` for the
     /// formula's own sheet.
     fn cell(&mut self, sheet: Option<&str>, row: u32, col: u32) -> V;
-    /// The last row and column a sheet uses, to bound whole-column and whole-row ranges.
-    fn extent(&self, sheet: Option<&str>) -> Option<(u32, u32)>;
+    /// The last row and column a sheet uses, to bound whole-column and whole-row ranges. `whole` is
+    /// whether it's for columns, and the first and last.
+    fn extent(&self, sheet: Option<&str>, whole: (bool, u32, u32)) -> Option<(u32, u32)>;
     /// A defined name's formula, from the point of view of `sheet`, or of the formula's own.
     fn name(&self, sheet: Option<&str>, name: &str) -> Option<Expr>;
     fn table(&self, _reference: &TableReference) -> Option<Result<Vec<Reference>, &'static str>> {
@@ -379,8 +380,8 @@ impl Book for Context<'_> {
     fn cell(&mut self, sheet: Option<&str>, row: u32, col: u32) -> V {
         self.book.cell(sheet, row, col)
     }
-    fn extent(&self, sheet: Option<&str>) -> Option<(u32, u32)> {
-        self.book.extent(sheet)
+    fn extent(&self, sheet: Option<&str>, whole: (bool, u32, u32)) -> Option<(u32, u32)> {
+        self.book.extent(sheet, whole)
     }
     fn name(&self, sheet: Option<&str>, name: &str) -> Option<Expr> {
         match local(&self.scope, name).filter(|_| sheet.is_none()) {
@@ -890,6 +891,15 @@ fn in_this_book(sheet: Option<&str>, book: &mut Context<'_>) -> Result<(), &'sta
     Ok(())
 }
 
+/// Whether a reference to whole columns or rows is to columns, and the first and last of them.
+fn whole_lines(r: &Reference) -> (bool, u32, u32) {
+    let end = r.end.unwrap_or(r.start);
+    let columns = r.start.row.is_none();
+    let (a, b) = if columns { (r.start.col, end.col) } else { (r.start.row, end.row) };
+    let (a, b) = (a.unwrap_or(0), b.unwrap_or(u32::MAX));
+    (columns, a.min(b), a.max(b))
+}
+
 pub(crate) fn ref_bounds<'a>(r: &'a Reference, book: &mut Context<'_>) -> Result<Bounds<'a>, &'static str> {
     external(r, book)?;
     let sheet = r.sheet.as_deref();
@@ -897,7 +907,7 @@ pub(crate) fn ref_bounds<'a>(r: &'a Reference, book: &mut Context<'_>) -> Result
     // A whole column (or row) runs to the last row (or column) the sheet uses; only those need
     // the sheet's extent.
     let open = [r.start.row, r.start.col, end.row, end.col].iter().any(Option::is_none);
-    let (last_row, last_col) = if open { book.extent(sheet).unwrap_or((0, 0)) } else { (0, 0) };
+    let (last_row, last_col) = if open { book.extent(sheet, whole_lines(r)).unwrap_or((0, 0)) } else { (0, 0) };
     let span = |a: Option<u32>, b: Option<u32>, last: u32| match (a, b) {
         (Some(a), Some(b)) => (a.min(b), a.max(b)),
         _ => (0, last),
@@ -1253,7 +1263,10 @@ pub(crate) fn full_bounds(r: &Reference) -> (Option<&str>, u32, u32, u32, u32) {
 
 /// A reference to the box from (r0, c0) to (r1, c1) on `sheet`.
 pub(crate) fn boxed(sheet: Option<&str>, r0: u32, r1: u32, c0: u32, c1: u32) -> Reference {
-    let part = |row, col| RefPart { row: Some(row), col: Some(col), row_abs: true, col_abs: true };
+    // Whole columns or rows are those, and not each of their cells.
+    let columns = (r0, r1) == (0, crate::MAX_ROWS - 1);
+    let rows = !columns && (c0, c1) == (0, crate::MAX_COLS - 1);
+    let part = |row, col| RefPart { row: (!columns).then_some(row), col: (!rows).then_some(col), row_abs: true, col_abs: true };
     let end = ((r0, c0) != (r1, c1)).then(|| part(r1, c1));
     Reference { sheet: sheet.map(str::to_string), start: part(r0, c0), end }
 }
@@ -1599,7 +1612,7 @@ pub(crate) fn references(expr: &Expr, book: &mut Context<'_>) -> Result<Vec<Refe
             let bounds = |r: &Reference| {
                 let end = r.end.unwrap_or(r.start);
                 let extent = if [r.start.row, r.start.col, end.row, end.col].iter().any(Option::is_none) {
-                    book.extent(r.sheet.as_deref()).unwrap_or((0, 0))
+                    book.extent(r.sheet.as_deref(), whole_lines(r)).unwrap_or((0, 0))
                 } else {
                     (0, 0)
                 };
@@ -2704,8 +2717,10 @@ fn call_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                         continue;
                     }
                 }
+                // In an array that's been worked out a blank is a value too: `COUNTA(UNIQUE(A:A))-1`.
+                let cells = is_reference(a, book, 0);
                 match gathered(a, book)? {
-                    V::Range(rows) => count += rows.into_iter().flatten().filter(|v| !matches!(v, V::Empty)).count() as u64,
+                    V::Range(rows) => count += rows.iter().flatten().filter(|v| !cells || !matches!(v, V::Empty)).count() as u64,
                     v if !matches!(v, V::Empty) => count += 1,
                     _ => {}
                 }
@@ -3135,10 +3150,15 @@ fn call_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                 return Err("#VALUE!");
             }
             let [r] = references(first, book)?.try_into().map_err(|_| "#VALUE!")?;
-            let (_, r0, r1, c0, c1) = full_bounds(&r);
+            // A whole column's are as many as it's read to have.
+            let open = if rows { r.start.row.is_none() } else { r.start.col.is_none() };
+            let (_, r0, r1, c0, c1) = if book.array && open && r.end.is_some() { ref_bounds(&r, book)? } else { full_bounds(&r) };
             let (from, to) = if rows { (r0, r1) } else { (c0, c1) };
             // An array formula gets every row (or column) number of a range.
-            if book.array && to > from && to - from < 1_000_000 {
+            if book.array && to > from {
+                if !crate::array_fits((to - from) as usize + 1, 1) {
+                    return Err("#NUM!");
+                }
                 let numbers = (from..=to).map(|n| V::Num(f64::from(n) + 1.0));
                 return Ok(V::Range(if rows { numbers.map(|v| vec![v]).collect() } else { vec![numbers.collect()] }));
             }
@@ -4416,7 +4436,7 @@ impl Book for Values {
     fn cell(&mut self, _sheet: Option<&str>, row: u32, col: u32) -> V {
         self.cells.get(&(row, col)).cloned().unwrap_or(V::Empty)
     }
-    fn extent(&self, _sheet: Option<&str>) -> Option<(u32, u32)> {
+    fn extent(&self, _sheet: Option<&str>, _: (bool, u32, u32)) -> Option<(u32, u32)> {
         let rows = self.cells.keys().map(|k| k.0).max()?;
         let cols = self.cells.keys().map(|k| k.1).max()?;
         Some((rows, cols))
@@ -4597,8 +4617,8 @@ mod tests {
             fn cell(&mut self, s: Option<&str>, r: u32, c: u32) -> V {
                 self.0.cell(s, r, c)
             }
-            fn extent(&self, s: Option<&str>) -> Option<(u32, u32)> {
-                self.0.extent(s)
+            fn extent(&self, s: Option<&str>, whole: (bool, u32, u32)) -> Option<(u32, u32)> {
+                self.0.extent(s, whole)
             }
             fn name(&self, sheet: Option<&str>, n: &str) -> Option<Expr> {
                 self.0.name(sheet, n)
@@ -4620,9 +4640,9 @@ mod tests {
         fn cell(&mut self, sheet: Option<&str>, row: u32, col: u32) -> V {
             self.0.cell(sheet, row, col)
         }
-        fn extent(&self, sheet: Option<&str>) -> Option<(u32, u32)> {
+        fn extent(&self, sheet: Option<&str>, whole: (bool, u32, u32)) -> Option<(u32, u32)> {
             self.1.set(self.1.get() + 1);
-            self.0.extent(sheet)
+            self.0.extent(sheet, whole)
         }
         fn name(&self, sheet: Option<&str>, name: &str) -> Option<Expr> {
             self.0.name(sheet, name)

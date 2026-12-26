@@ -3449,7 +3449,15 @@ mod tests {
         }
 
         fn normalized(&self, i: usize) -> serde_json::Value {
-            serde_json::to_value(self.views[i].sent_sheets(self.views[i].sheets())).unwrap()
+            serde_json::to_value((self.views[i].sent_sheets(self.views[i].sheets()), self.filled(i))).unwrap()
+        }
+
+        /// What arrays fill cells with, which isn't sent: each copy works it out.
+        fn filled(&self, i: usize) -> Vec<(usize, String, String)> {
+            let sheets = self.views[i].sheets().iter().enumerate();
+            let cells = sheets.flat_map(|(s, sheet)| sheet.rows.iter().flat_map(move |r| r.cells.iter().map(move |c| (s, r.index, c))));
+            let filled = cells.filter(|(.., c)| c.spilled.yes());
+            filled.map(|(s, row, c)| (s, CellRef::new(row, c.col).to_string(), c.value.display().to_string())).collect()
         }
     }
 
@@ -3542,6 +3550,31 @@ mod tests {
             room.agree();
         }
         assert_eq!(room.views[0].sheets()[0].value(at("N1")).display(), "2");
+    }
+
+    /// Values pasted over the array that showed them are everyone's.
+    #[test]
+    fn values_pasted_over_an_array_are_on_every_copy() {
+        let mut room = Room::new(&book(), 2);
+        set(&mut room, 0, "J1", "=SEQUENCE(3)");
+        set(&mut room, 0, "K1", "=SUM(J1:J3)");
+        let shown = |room: &Room| {
+            room.agree();
+            [0, 1].map(|i| ["J1", "J2", "J3", "K1"].map(|c| room.views[i].sheets()[0].value(at(c)).display()).join(","))
+        };
+        let range = Range::parse("J1:J3").unwrap();
+        for text in [true, false] {
+            let (copied, held) = room.views[0].copy(0, range, None);
+            let held = held.filter(|_| !text);
+            room.views[0].paste_as(0, range, &copied, held, super::super::PasteKind::Values);
+            room.sync();
+            assert_eq!(shown(&room), ["1,2,3,6"; 2]);
+            assert_eq!(room.views[1].cell_info(0, at("J1")).input, "1");
+            assert!(room.views[0].undo());
+            room.sync();
+            assert_eq!(shown(&room), ["1,2,3,6"; 2]);
+            assert_eq!(room.views[1].cell_info(0, at("J1")).input, "=SEQUENCE(3)");
+        }
     }
 
     /// What only Excel can work out is on every copy again once it's put back on one.
@@ -6066,9 +6099,19 @@ mod tests {
                     let v = &mut room.views[i];
                     let sheet = next(v.sheets().len() as u32) as usize;
                     let cell = CellRef::new(next(8), 1 + next(4));
-                    match next(24) {
+                    match next(26) {
                         22 => v.set_input(sheet, cell, &format!("=SEQUENCE({},{})", 1 + next(3), 1 + next(2))),
                         23 => v.set_input(sheet, cell, &format!("=A{0}:B{0}", 1 + next(8))),
+                        24 => {
+                            let formulas =
+                                ["=SORT(B1:B4)", "=INDIRECT(\"B1:B3\")", "=UNIQUE(A:A)", "=FILTER(A:A,A:A<>\"\")", "=B2#", "=A:A"];
+                            v.set_input(sheet, CellRef::new(cell.row, 6 + cell.col), formulas[next(6) as usize]);
+                        }
+                        25 => {
+                            let range = Range { start: cell, end: CellRef::new(cell.row + next(3), cell.col + next(2)) };
+                            let (text, held) = v.copy(sheet, range, None);
+                            v.paste_as(sheet, range, &text, held, super::super::PasteKind::Values);
+                        }
                         20 if v.grid(0).filters.is_empty() => hide_every_other(v),
                         20 | 21 => {
                             let from = next(4);

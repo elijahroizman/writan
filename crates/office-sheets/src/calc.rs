@@ -181,6 +181,9 @@ pub(crate) struct CalcEngine {
     pub(crate) spills: crate::spill::Spills,
     /// Formulas that depend on which rows are hidden.
     hidden_rows: FxHashSet<CellKey>,
+    /// Those that read whole columns or rows of several sheets, and which: they're as long as each
+    /// other, though one sheet may be used further than another.
+    across: FxHashMap<CellKey, Vec<usize>>,
 }
 
 impl CalcEngine {
@@ -224,6 +227,7 @@ impl CalcEngine {
             arrays: crate::Arrays::default(),
             spills: Default::default(),
             hidden_rows: FxHashSet::default(),
+            across: FxHashMap::default(),
         };
         let mut uncached = Vec::new();
         let mut sheet_formulas: Vec<Vec<(u32, u32)>> = vec![Vec::new(); sheets.len()];
@@ -309,6 +313,7 @@ impl CalcEngine {
             arrays: crate::Arrays::default(),
             spills: Default::default(),
             hidden_rows: FxHashSet::default(),
+            across: FxHashMap::default(),
         }
     }
 
@@ -446,6 +451,8 @@ impl CalcEngine {
         self.arrays.children = self.arrays.children.drain().map(|(k, v)| (map_key(k), map_key(v))).collect();
         self.spills.remap(map_key);
         self.hidden_rows = self.hidden_rows.drain().map(map_key).collect();
+        let sheets = |on: Vec<usize>| on.into_iter().map(|s| map_key((s, 0, 0)).0).collect();
+        self.across = self.across.drain().map(|(k, on)| (map_key(k), sheets(on))).collect();
     }
 
     /// Inserts or replaces a formula's AST and dependency edges.
@@ -480,6 +487,16 @@ impl CalcEngine {
         if deps.hidden_rows {
             self.hidden_rows.insert(key);
         }
+        let mut whole = deps.ranges.iter().filter(|(_, (_, r1, _, c1))| *r1 == u32::MAX || *c1 == u32::MAX).map(|r| r.0);
+        if let Some(first) = whole.next() {
+            let mut on: Vec<usize> = whole.filter(|s| *s != first).collect();
+            if !on.is_empty() {
+                on.push(first);
+                on.sort_unstable();
+                on.dedup();
+                self.across.insert(key, on);
+            }
+        }
         self.forward.insert(key, deps);
     }
 
@@ -491,6 +508,7 @@ impl CalcEngine {
         self.kept.remove(&key);
         self.untouched.remove(&key);
         self.hidden_rows.remove(&key);
+        self.across.remove(&key);
         if let Some(keys) = &mut self.cycle_keys {
             if let Ok(i) = keys.binary_search(&key) {
                 keys.remove(i);
@@ -730,6 +748,7 @@ impl CalcEngine {
                 places: true,
                 exact: Some(&exact),
                 blocked: Some(self.blocked()),
+                across: Some(&self.across),
             };
             ev = crate::evaluate_subset(doc, now, &self.parsed, &next, known);
             circular.retain(|(s, at)| next.binary_search(&(*s, at.row, at.col)).is_err());
@@ -805,6 +824,7 @@ impl CalcEngine {
             places: true,
             exact: Some(&exact),
             blocked: Some(self.blocked()),
+            across: Some(&self.across),
         };
         let ev = crate::evaluate_subset(doc, now, &self.parsed, &dirty, known);
         let (circular, touched) = self.finish(doc, now, &dirty, ev, changes);
@@ -840,6 +860,7 @@ impl CalcEngine {
             places: true,
             exact: Some(&exact),
             blocked: Some(self.blocked()),
+            across: Some(&self.across),
             ..crate::Known::default()
         };
         let ev = crate::evaluate_subset(doc, now, &self.parsed, &all_keys, known);
@@ -853,6 +874,15 @@ impl CalcEngine {
         if keys.is_empty() {
             return 0;
         }
+        // An array that had no room, saved as #VALUE!, is worked out for what reads it too.
+        let no_room: Vec<CellKey> = keys.iter().filter(|k| self.arrays.anchors.contains_key(k)).copied().collect();
+        let mut all = keys.to_vec();
+        if !no_room.is_empty() {
+            all.extend(self.readers(&self.with_filled(&no_room)));
+            all.sort_unstable();
+            all.dedup();
+        }
+        let keys = &all[..];
         let subset: FxHashSet<CellKey> = keys.iter().copied().collect();
         let exact = self.holders(doc);
         let known = crate::Known {
@@ -864,6 +894,7 @@ impl CalcEngine {
             places: true,
             exact: Some(&exact),
             blocked: Some(self.blocked()),
+            across: Some(&self.across),
             ..crate::Known::default()
         };
         let ev = crate::evaluate_subset(doc, now, &self.parsed, keys, known);

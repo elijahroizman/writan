@@ -829,3 +829,217 @@ fn row_numbers_are_whole_in_other_functions() {
     ];
     check(&[("A1", "1"), ("A2", "2"), ("A3", "3"), ("B1", "10"), ("B2", "20"), ("B3", "30")], &cases);
 }
+
+#[test]
+fn pasting_over_an_array_makes_its_values_cells() {
+    use office_sheets::view::PasteKind;
+    let own = |v: &mut SheetsView, how: &str| {
+        assert_eq!(shown(v, "A1:C3"), "1 . 6|2 . .|3 . .", "{how}");
+        assert_eq!([formula(v, "A1"), formula(v, "A2")], ["1", "2"], "{how}");
+        let back = SheetsView::open_with_now(&v.save().unwrap(), "x.xlsx", Some(46000.0)).unwrap();
+        assert_eq!(shown(&back, "A1:C3"), "1 . 6|2 . .|3 . .", "{how}, saved");
+        assert!(v.undo());
+        assert_eq!((shown(v, "A1:C3"), formula(v, "A1")), ("1 . 6|2 . .|3 . .".into(), "=SEQUENCE(3)".into()), "{how}, undone");
+        assert!(v.redo());
+        assert_eq!([formula(v, "A1"), formula(v, "A3")], ["1", "3"], "{how}, redone");
+        assert!(v.undo());
+    };
+    let new = book(&[("A1", "=SEQUENCE(3)"), ("C1", "=SUM(A1:A3)")]);
+    let mut views = vec![new];
+    let bytes = views[0].save().unwrap();
+    views.push(SheetsView::open_with_now(&bytes, "x.xlsx", Some(46000.0)).unwrap());
+    for v in &mut views {
+        let range = Range::parse("A1:A3").unwrap();
+        let (text, held) = v.copy(0, range, None);
+        v.paste_as(0, range, &text, held, PasteKind::Values);
+        own(v, "as values");
+        v.paste(0, Range::parse("A1").unwrap(), "1\n2\n3", None);
+        own(v, "as text");
+    }
+}
+
+#[test]
+fn whole_columns_are_told_by_what_a_formula_does() {
+    let mut v = book(&[("D1", "1"), ("D2", "2"), ("D3", "3"), ("D4", "1"), ("D5", "2")]);
+    v.add_sheet();
+    for (cell, text) in [("A1", "1"), ("A2", "2"), ("A3", "3"), ("B1", "10"), ("B2", "20"), ("B3", "30")] {
+        v.set_input(1, at(cell), text);
+    }
+    let other = v.sheets()[1].name.clone();
+    let formulas = [
+        "=XLOOKUP(D1:D5,S!A:A,S!B:B,\"missing\")",
+        "=VLOOKUP(D1:D5,S!A:B,2,FALSE)",
+        "=SUMIF(S!A:A,D1:D5,S!B:B)",
+        "=LET(all,S!A:A,XLOOKUP(D1:D5,all,S!B:B))",
+    ];
+    for formula in formulas.map(|f| f.replace('S', &other).replace(&format!("{other}UM"), "SUM").replace(&format!("FAL{other}E"), "FALSE"))
+    {
+        for (cell, wanted) in [("F1", "10|20|30|10|20|."), ("F2", ".|10|20|30|10|20")] {
+            set(&mut v, &[(cell, &formula)]);
+            assert_eq!(shown(&v, "F1:F6"), wanted, "{formula}");
+            set(&mut v, &[(cell, "")]);
+        }
+    }
+    let data = [("A1", "1"), ("A2", "2"), ("A3", "3"), ("B1", "7"), ("B2", "8"), ("B3", "9")];
+    let cases = [
+        ("E2", "=SEQUENCE(4,1,MAX(A:A)+1)", ".|4|5|6|7|."),
+        ("E2", "=LET(a,A:A,b,a*2,b)", ".|#SPILL!|.|.|.|."),
+        ("E2", "=LET(a,A:A,FILTER(a,a<>\"\"))", ".|1|2|3|.|."),
+        ("E2", "=CHOOSECOLS(A:B,2)", ".|#SPILL!|.|.|.|."),
+        ("E1", "=CHOOSECOLS(A:B,2)", "7|8|9|.|.|."),
+        ("E1", "=INDEX(A:B,,2)", "7|8|9|.|.|."),
+        ("E2", "=TAKE(A:A,4)", ".|1|2|3|0|."),
+        ("E2", "=TAKE(A:A,-3)", ".|0|0|0|.|."),
+        ("E2", "=ROWS(TAKE(A:A,10))", ".|10|.|.|.|."),
+        ("E2", "=COUNTA(UNIQUE(A:A))-1", ".|3|.|.|.|."),
+        ("E2", "=MAX(IF(A:A<>\"\",ROW(A:A)))", ".|3|.|.|.|."),
+        ("E2", "=MATCH(2,ROW(A:A),0)", ".|2|.|.|.|."),
+        ("E2", "=FILTER(ROW(A:A),A:A<>\"\")", ".|1|2|3|.|."),
+        ("E2", "=SUMPRODUCT((A:A<>\"\")*ROW(A:A))", ".|6|.|.|.|."),
+        ("E2", "=MAX(ROW(A1:A1000001))", ".|#NUM!|.|.|.|."),
+    ];
+    for (cell, formula, wanted) in cases {
+        let mut v = book(&data);
+        set(&mut v, &[(cell, formula)]);
+        assert_eq!(shown(&v, "E1:E6"), wanted, "{formula}");
+    }
+}
+
+#[test]
+fn whole_columns_are_as_long_on_every_sheet() {
+    let mut v = book(&[("A1", "1"), ("A2", "2"), ("A3", "3"), ("C10", "x")]);
+    v.add_sheet();
+    for (cell, text) in [("B1", "10"), ("B2", "20"), ("B3", "30")] {
+        v.set_input(1, at(cell), text);
+    }
+    let other = v.sheets()[1].name.clone();
+    let cases = [
+        ("=XLOOKUP(2,A:A,@B:B)", "20|.|."),
+        ("=FILTER(@B:B,A:A<>\"\")", "10|20|30"),
+        ("=SUMIFS(@B:B,A:A,2)", "20|.|."),
+        ("=SUMPRODUCT(A:A,@B:B)", "140|.|."),
+    ];
+    for (formula, wanted) in cases {
+        set(&mut v, &[("E2", &formula.replace('@', &format!("{other}!")))]);
+        assert_eq!(shown(&v, "E2:E4"), wanted, "{formula}");
+    }
+}
+
+#[test]
+fn groups_in_groups_have_subtotals_unless_told() {
+    let cases = [
+        ("=TAKE(GROUPBY({1,1;1,2;2,1;2,2},{10;20;30;40},SUM,0),,-1)", "10|20|30|30"),
+        ("=TAKE(GROUPBY({1,1;1,2;2,1;2,2},{10;20;30;40},SUM,0),-4,-1)", "30|40|70|100"),
+        ("=TAKE(PIVOTBY({1,1;1,2;2,1;2,2},{1;1;1;1},{10;20;30;40},SUM,0),-4,-1)", "30|40|70|100"),
+        ("=ROWS(GROUPBY({1,1;1,2;2,1;2,2},{10;20;30;40},SUM,0,1))", "5"),
+        ("=ROWS(GROUPBY({1;2},{10;20},SUM,0))", "3"),
+        (
+            "=COLUMNS(PIVOTBY(SEQUENCE(100000,1,1,0),HSTACK(MOD(SEQUENCE(100000),5001),MOD(SEQUENCE(100000),2)),SEQUENCE(100000),PERCENTOF,0,0,,2,,,3))",
+            "15005",
+        ),
+    ];
+    check(&[], &cases);
+}
+
+/// Every cell with something in it: where, what it shows and what typing it again would be.
+fn everything(v: &SheetsView) -> Vec<(CellRef, String, String)> {
+    let cells = (0..22).flat_map(|r| (0..14).map(move |c| CellRef::new(r, c)));
+    let read = cells.map(|at| (at, v.cell_info(0, at))).filter(|(_, info)| !info.input.is_empty());
+    // An error with no name in files, as a value, is another one once it's saved.
+    let name = |text: String| if text == "#SPILL!" { "#VALUE!".to_string() } else { text };
+    read.map(
+        |(at, info)| if info.input.starts_with('=') { (at, info.display, info.input) } else { (at, name(info.display), name(info.input)) },
+    )
+    .collect()
+}
+
+/// Whatever is done around arrays, undoing and redoing it, opening the file again and working all of
+/// it out from scratch show the same. Run more with `ROUNDS=2000`, others from `FIRST=1000` on.
+#[test]
+fn random_edits_around_arrays_hold() {
+    use office_sheets::view::PasteKind;
+    const FORMULAS: [&str; 20] = [
+        "=SEQUENCE(3)",
+        "=SEQUENCE(2,2)",
+        "=A1:A3",
+        "=SORT(A1:A3,,-1)",
+        "=UNIQUE(B1:B3)",
+        "=FILTER(A:A,A:A>1)",
+        "=INDIRECT(\"A1:A3\")",
+        "=A1#",
+        "=SUM(A:A)",
+        "=D1:D3*2",
+        "=TRANSPOSE(A1:B3)",
+        "=IF(A1=1,SEQUENCE(4),5)",
+        "=OFFSET(A1,0,0,A2,1)",
+        "=A:A",
+        "=VSTACK(A1:A3,D1:D2)",
+        "=LET(x,A1:A3,x+1)",
+        "=SEQUENCE(A2)",
+        "=XLOOKUP(A1:A2,A1:A3,B1:B3)",
+        "=GROUPBY(B1:B3,A1:A3,SUM)",
+        "=@A1:A3",
+    ];
+    let number = |name: &str| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok());
+    let first = number("FIRST").unwrap_or(0);
+    for round in first..first + number("ROUNDS").unwrap_or(40) {
+        let mut seed = (round + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut next = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % u64::from(n)) as u32
+        };
+        let mut v = book(&[("A1", "1"), ("A2", "2"), ("A3", "3"), ("B1", "b"), ("B2", "a"), ("B3", "b")]);
+        let mut done = Vec::new();
+        for _ in 0..8 {
+            let before = everything(&v);
+            let mut cell = CellRef::new(next(9), next(9));
+            let range = Range { start: cell, end: CellRef::new(cell.row + next(3), cell.col + next(3)) };
+            let to = CellRef::new(next(9), next(9));
+            let to = Range { start: to, end: to };
+            let kind = next(16);
+            let mut text = String::new();
+            match kind {
+                0..=5 => {
+                    text = FORMULAS[next(20) as usize].into();
+                    // One in a column it reads all of is in itself.
+                    if text.contains("A:A") && cell.col < 3 {
+                        cell.col += 4;
+                    }
+                    v.set_input(0, cell, &text);
+                }
+                6 | 7 => {
+                    text = ["1", "2", "3", "x", "", "4"][next(6) as usize].into();
+                    v.set_input(0, cell, &text);
+                }
+                8 => v.clear(0, range),
+                9..=11 => {
+                    let (copied, held) = v.copy(0, range, None);
+                    let how = if kind == 10 { PasteKind::Values } else { PasteKind::All };
+                    v.paste_as(0, to, &copied, held.filter(|_| kind != 11), how);
+                }
+                12 => v.shift_rows(0, cell.row, [1, -1, 2][next(3) as usize]),
+                13 => v.shift_cols(0, cell.col, [1, -1][next(2) as usize]),
+                14 => {
+                    v.autofill(0, range, Range { start: range.start, end: CellRef::new(range.end.row + 2, range.end.col) });
+                }
+                _ => v.toggle_merge(0, range),
+            }
+            done.push(format!("{kind} {cell} {text} {range:?} {to:?}"));
+            let after = everything(&v);
+            let bytes = v.save().unwrap();
+            let mut back = SheetsView::open_with_now(&bytes, "x.xlsx", Some(46000.0)).unwrap();
+            assert_eq!(everything(&back), after, "round {round}, opened again: {done:#?}");
+            back.doc_mut();
+            back.set_now(46001.0);
+            assert_eq!(everything(&back), after, "round {round}, worked out again: {done:#?}");
+            if after != before {
+                assert!(v.undo());
+                assert_eq!(everything(&v), before, "round {round}, undone: {done:#?}");
+                assert!(v.redo());
+                assert_eq!(everything(&v), after, "round {round}, redone: {done:#?}");
+            }
+        }
+    }
+}

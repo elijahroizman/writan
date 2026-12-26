@@ -232,8 +232,34 @@ fn random(a: &mut Args<'_, '_, '_>) -> R {
     Ok(numbers_out((0..rows).map(|_| (0..cols).map(|_| one()).collect()).collect()))
 }
 
+/// What TAKE takes of whole columns (or rows): those rows of them, however far the sheet is used.
+/// `None` for anything else.
+fn part_of_lines(a: &mut Args<'_, '_, '_>) -> Result<Option<Grid>, &'static str> {
+    if !a.is_reference(0) {
+        return Ok(None);
+    }
+    let refs = a.references(0)?;
+    let [r] = refs.as_slice() else { return Ok(None) };
+    let columns = r.start.row.is_none();
+    if r.end.is_none() || !columns && r.start.col.is_some() {
+        return Ok(None);
+    }
+    let Some(n) = a.maybe(if columns { 1 } else { 2 })?.map(f64::trunc).filter(|n| *n != 0.0) else { return Ok(None) };
+    let (sheet, r0, r1, c0, c1) = eval::full_bounds(r);
+    let most = if columns { crate::MAX_ROWS } else { crate::MAX_COLS };
+    let some = n.abs().min(f64::from(most)) as u32;
+    let (from, to) = if n > 0.0 { (0, some - 1) } else { (most - some, most - 1) };
+    let (r0, r1, c0, c1) = if columns { (from, to, c0, c1) } else { (r0, r1, from, to) };
+    if !crate::array_fits((r1 - r0 + 1) as usize, (c1 - c0 + 1) as usize) {
+        return Err("#NUM!");
+    }
+    let part = crate::formula::Expr::Ref(eval::boxed(sheet, r0, r1, c0, c1));
+    eval::grid(&part, a.cx).map(Some)
+}
+
 fn cut(a: &mut Args<'_, '_, '_>, take: bool) -> R {
-    let g = a.grid(0)?;
+    let part = if take { part_of_lines(a)? } else { None };
+    let g = part.map_or_else(|| a.grid(0), Ok)?;
     let (rows, cols) = size(&g);
     // The first and last kept: less than 0 counts from the end.
     let span = |n: Option<f64>, all: usize| -> Result<std::ops::Range<usize>, &'static str> {

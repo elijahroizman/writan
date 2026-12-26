@@ -660,8 +660,8 @@ mod tests {
             fn cell(&mut self, sheet: Option<&str>, row: u32, col: u32) -> V {
                 self.0.cell(sheet, row, col)
             }
-            fn extent(&self, sheet: Option<&str>) -> Option<(u32, u32)> {
-                self.0.extent(sheet)
+            fn extent(&self, sheet: Option<&str>, whole: (bool, u32, u32)) -> Option<(u32, u32)> {
+                self.0.extent(sheet, whole)
             }
             fn name(&self, _: Option<&str>, _: &str) -> Option<Expr> {
                 None
@@ -691,7 +691,7 @@ mod tests {
         fn cell(&mut self, _: Option<&str>, row: u32, col: u32) -> V {
             V::Num(f64::from(row * row + 2 * row + 3 * col + 1))
         }
-        fn extent(&self, _: Option<&str>) -> Option<(u32, u32)> {
+        fn extent(&self, _: Option<&str>, _: (bool, u32, u32)) -> Option<(u32, u32)> {
             Some((9, 9))
         }
         fn name(&self, _: Option<&str>, _: &str) -> Option<Expr> {

@@ -316,8 +316,10 @@ fn sort_of(a: &mut Args<'_, '_, '_>, i: usize) -> Result<Vec<i64>, &'static str>
     a.values(i)?.iter().map(|v| Ok(eval::num(v)?.trunc() as i64)).collect()
 }
 
-fn depth_of(a: &mut Args<'_, '_, '_>, i: usize) -> Result<i32, &'static str> {
-    Ok(a.num_or(i, 1.0)?.trunc() as i32)
+/// How deep the totals go: left out, it's a grand total, and subtotals if there's a field for them.
+fn depth_of(a: &mut Args<'_, '_, '_>, i: usize, fields: &Grid, table: bool) -> Result<i32, &'static str> {
+    let subtotals = size(fields).1 > 1 && !table;
+    Ok(a.num_or(i, if subtotals { 2.0 } else { 1.0 })?.trunc() as i32)
 }
 
 pub(super) fn group_by(a: &mut Args<'_, '_, '_>) -> R {
@@ -332,7 +334,8 @@ pub(super) fn group_by(a: &mut Args<'_, '_, '_>) -> R {
         1.0 => true,
         _ => return Err("#VALUE!"),
     };
-    let axis = Axis { fields, depth: depth_of(a, 4)?, sort: sort_of(a, 5)?, table };
+    let depth = depth_of(a, 4, &fields, table)?;
+    let axis = Axis { fields, depth, sort: sort_of(a, 5)?, table };
     summary(a, &data, Some(axis), None, totals, 2)
 }
 
@@ -354,7 +357,8 @@ pub(super) fn pivot_by(a: &mut Args<'_, '_, '_>) -> R {
     let data = Data::new(a, 4, 9, &totals.values, levels)?;
     let axis = |a: &mut Args<'_, '_, '_>, fields: Option<Grid>, i: usize| -> Result<Option<Axis>, &'static str> {
         let Some(fields) = fields else { return Ok(None) };
-        Ok(Some(Axis { fields, depth: depth_of(a, i)?, sort: sort_of(a, i + 1)?, table: false }))
+        let depth = depth_of(a, i, &fields, false)?;
+        Ok(Some(Axis { fields, depth, sort: sort_of(a, i + 1)?, table: false }))
     };
     let (rows, cols) = (axis(a, rows, 5)?, axis(a, cols, 7)?);
     let relative = a.num_or(10, 0.0)?.trunc();
@@ -428,21 +432,14 @@ fn summary(a: &mut Args<'_, '_, '_>, data: &Data, rows: Option<Axis>, cols: Opti
     for line in &down {
         let mut parts: Vec<(Rows, Rows)> = Vec::with_capacity(across.len());
         // The groups in one share what they're a share of.
-        let mut last: Option<(&Rows, Rows)> = None;
+        let mut shared: HashMap<*const usize, Rows> = HashMap::new();
         for l in &across {
             let whole = match relative {
                 _ if !shares => Rc::clone(&nothing),
                 0 => Rc::clone(&l.data),
                 1 => Rc::clone(&line.data),
                 2 => Rc::clone(&data.rows),
-                3 => match &last {
-                    Some((parent, whole)) if Rc::ptr_eq(parent, &l.parent) => Rc::clone(whole),
-                    _ => {
-                        let whole = both(&l.parent, &line.data);
-                        last = Some((&l.parent, Rc::clone(&whole)));
-                        whole
-                    }
-                },
+                3 => Rc::clone(shared.entry(l.parent.as_ptr()).or_insert_with(|| both(&l.parent, &line.data))),
                 _ => both(&line.parent, &l.data),
             };
             parts.push((both(&line.data, &l.data), whole));
