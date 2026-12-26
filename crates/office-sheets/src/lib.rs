@@ -911,6 +911,9 @@ pub(crate) struct Known<'a> {
     /// Whether the caller puts dynamic arrays' results in their cells ([`SubsetEval::spilled`]),
     /// however many those are, rather than have the ones they filled before filled again.
     pub(crate) places: bool,
+    /// Formulas whose cells show what they came to even if they keep it: what reads one is worked
+    /// out from that.
+    pub(crate) exact: Option<&'a FxHashSet<CellKey>>,
 }
 
 /// The formulas in a circular reference among `keys`, worked out without keeping any result, and
@@ -935,7 +938,8 @@ pub(crate) fn evaluate_subset(
     keys: &[CellKey],
     known: Known<'_>,
 ) -> SubsetEval {
-    let Known { active_subset, kept: kept_before, tables: tables_cached, arrays, keep_stored, circular: circular_before, places } = known;
+    let Known { active_subset, kept: kept_before, tables: tables_cached, arrays, keep_stored, circular: circular_before, places, exact } =
+        known;
     let no_arrays = Arrays::default();
     let arrays = arrays.unwrap_or(&no_arrays);
     let Body::Workbook { sheets } = &doc.body else { return SubsetEval::default() };
@@ -959,6 +963,7 @@ pub(crate) fn evaluate_subset(
     }
     let mut book = Workbook {
         doc,
+        exact,
         hidden: FxHashMap::default(),
         sheets,
         sheet_names: &sheet_names,
@@ -1186,6 +1191,8 @@ impl Workbook<'_> {
 /// The workbook as formulas see it while they're worked out.
 struct Workbook<'a> {
     doc: &'a Document,
+    /// [`Known::exact`]
+    exact: Option<&'a FxHashSet<CellKey>>,
     /// Each sheet's hidden rows, and whether a filter hid them, once asked for.
     hidden: FxHashMap<usize, Vec<(u32, bool)>>,
     sheets: &'a [Sheet],
@@ -1312,7 +1319,7 @@ impl Workbook<'_> {
         let (s, r, c) = key;
         if !self.is_active_formula(&anchor) {
             if self.kept_before.is_some_and(|k| !k.is_empty() && k.contains(&anchor)) {
-                self.keep_reader();
+                self.keep_reader_of(&anchor);
             }
             return self.stored_v(s, r, c);
         }
@@ -1328,6 +1335,13 @@ impl Workbook<'_> {
             // A cell an array leaves blank reads as blank, like any empty cell.
             V::Empty => V::Empty,
             v => v,
+        }
+    }
+
+    /// [`Self::keep_reader`], for reading a formula that keeps its own, unless that's [`Known::exact`].
+    fn keep_reader_of(&mut self, key: &CellKey) {
+        if !self.exact.is_some_and(|exact| exact.contains(key)) {
+            self.keep_reader();
         }
     }
 
@@ -1368,7 +1382,7 @@ impl Workbook<'_> {
         }
         if self.active_subset.is_some_and(|sub| !sub.contains(&key)) {
             if self.kept_before.is_some_and(|k| !k.is_empty() && k.contains(&key)) {
-                self.keep_reader();
+                self.keep_reader_of(&key);
             }
             return self.stored_v(s, r, c);
         }
@@ -1385,7 +1399,7 @@ impl Workbook<'_> {
         if let Some(v) = self.done.get(&key) {
             let v = v.clone();
             if !self.kept.is_empty() && self.kept.contains(&key) {
-                self.keep_reader();
+                self.keep_reader_of(&key);
             }
             return v;
         }
@@ -1433,7 +1447,7 @@ impl Workbook<'_> {
         // A formula Writan can't work out gives what the file says it came to, and so does
         // every formula that reads it: a guess would spread.
         let v = if !self.kept.is_empty() && self.kept.contains(&key) {
-            self.keep_reader();
+            self.keep_reader_of(&key);
             self.kept_result(&key).unwrap_or(v)
         } else {
             v
@@ -1536,8 +1550,9 @@ impl Book for Workbook<'_> {
     fn cell_look(&mut self, sheet: Option<&str>, row: u32, col: u32) -> Option<eval::CellLook> {
         let s = self.sheet_index(sheet)?;
         let f = format_of(self.doc, s, CellRef::new(row, col));
-        let width = column_width(self.doc, s, col).unwrap_or(8.43);
-        Some(eval::CellLook { format: f.number_format, align: f.alignment.horizontal, locked: f.locked, width })
+        let width = column_width(self.doc, s, col);
+        let (width, usual_width) = (width.unwrap_or(8.43), width.is_none());
+        Some(eval::CellLook { format: f.number_format, align: f.alignment.horizontal, locked: f.locked, width, usual_width })
     }
 
     fn pivot(
@@ -1873,7 +1888,7 @@ impl Workbook<'_> {
             return self.value(key.0, key.1, key.2);
         }
         if self.kept_before.is_some_and(|k| !k.is_empty() && k.contains(&key)) {
-            self.keep_reader();
+            self.keep_reader_of(&key);
         }
         V::from_value(&cell.value)
     }

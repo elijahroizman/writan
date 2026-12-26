@@ -30,6 +30,8 @@ struct Frame {
     /// The argument being read, and which have had an operator in them.
     arg: usize,
     operators: Vec<usize>,
+    /// An AGGREGATE from LARGE on, whose fourth argument is which to take.
+    takes: bool,
 }
 
 /// Each token's frame and argument.
@@ -40,7 +42,7 @@ struct Layout {
 
 impl Layout {
     fn new(tokens: &Tokens) -> Layout {
-        let outside = Frame { function: None, call: false, parent: 0, place: 0, arg: 0, operators: Vec::new() };
+        let outside = Frame { function: None, call: false, parent: 0, place: 0, arg: 0, operators: Vec::new(), takes: false };
         let mut out = Layout { frames: vec![outside], of: Vec::with_capacity(tokens.len()) };
         let mut open = vec![0];
         for (i, (tok, _)) in tokens.iter().enumerate() {
@@ -55,7 +57,11 @@ impl Layout {
                         _ => (None, false),
                     };
                     open.push(out.frames.len());
-                    out.frames.push(Frame { function, call, parent: at, place: out.frames[at].arg, arg: 0, operators: Vec::new() });
+                    let takes = function.is_some_and(|f| f.name == "AGGREGATE") && {
+                        let args = arguments(tokens, i);
+                        args.len() == 4 && matches!(&tokens[args[0].clone()], [(Tok::Number(kind), _)] if *kind >= 14.0)
+                    };
+                    out.frames.push(Frame { function, call, parent: at, place: out.frames[at].arg, arg: 0, operators: Vec::new(), takes });
                 }
                 Tok::Close if open.len() > 1 => {
                     open.pop();
@@ -79,7 +85,11 @@ impl Layout {
     }
 
     fn param(&self, frame: usize, arg: usize) -> u8 {
-        self.frames[frame].function.map_or(b'n', |f| f.param(arg))
+        let frame = &self.frames[frame];
+        if frame.takes && arg == 3 {
+            return b's';
+        }
+        frame.function.map_or(b'n', |f| f.param(arg))
     }
 
     /// Whether everything here works on whole arrays even in a formula from before.
@@ -149,11 +159,39 @@ fn arguments(tokens: &Tokens, open: usize) -> Vec<std::ops::Range<usize>> {
     out
 }
 
+/// Whether an argument can be more than one cell, itself or by what it calls (`OFFSET(A1,0,0,3)`).
+fn is_wide(tokens: &Tokens, arg: std::ops::Range<usize>, names: Names<'_>) -> bool {
+    if tokens[arg.clone()].iter().any(|(t, _)| is_many(t, names)) {
+        return true;
+    }
+    let mut i = arg.start;
+    while i < arg.end {
+        let Some((Tok::Ident(name), _)) = tokens.get(i).filter(|_| tokens.get(i + 1).is_some_and(|t| t.0 == Tok::Open)) else {
+            i += 1;
+            continue;
+        };
+        let upper = name.to_ascii_uppercase();
+        let name = plain_name(&upper);
+        let many = match name {
+            "IF" | "IFS" | "SWITCH" | "CHOOSE" | "IFERROR" | "IFNA" => {
+                arguments(tokens, i + 1).into_iter().any(|arg| is_wide(tokens, arg, names))
+            }
+            "LET" => true,
+            _ => functions::find(name).is_some_and(|f| f.gives_array()) || call_is_many(name, tokens, i + 1, names),
+        };
+        if many {
+            return true;
+        }
+        // What's in its arguments was for it.
+        i = call_end(tokens, i + 1).map_or(arg.end, |end| end + 1);
+    }
+    false
+}
+
 /// Whether a call where one value is wanted can come to more, for functions that don't always.
 fn call_is_many(name: &str, tokens: &Tokens, open: usize, names: Names<'_>) -> bool {
     let args = arguments(tokens, open);
     let arg = |i: usize| args.get(i).map(|r| &tokens[r.clone()]);
-    let many = |i: usize| arg(i).is_some_and(|t| t.iter().any(|(t, _)| is_many(t, names)));
     // A place that can't be 0 or left out, either of which is all of them.
     let one = |i: usize| match arg(i) {
         Some([(Tok::Number(n), _)]) => *n >= 1.0,
@@ -171,29 +209,25 @@ fn call_is_many(name: &str, tokens: &Tokens, open: usize, names: Names<'_>) -> b
         }
         _ => None,
     };
+    let wide = |i: usize| args.get(i).is_some_and(|r| is_wide(tokens, r.clone(), names));
+    let array_in = |t: &[(Tok, std::ops::Range<usize>)]| t.iter().any(|(t, _)| matches!(t, Tok::OpenBrace));
     match name {
-        "INDEX" => !one(1) || if args.len() > 2 { !one(2) } else { many(0) && lines(0).is_none_or(|(col, row)| !col && !row) },
-        "OFFSET" => args.len() > 3 || many(0),
-        // Which to take, for those from LARGE on.
+        "INDEX" => !one(1) || if args.len() > 2 { !one(2) } else { wide(0) && lines(0).is_none_or(|(col, row)| !col && !row) },
+        "OFFSET" => args.len() > 3 || wide(0),
+        // Its width, and whether that's the usual one.
+        "CELL" => matches!(arg(0), Some([(Tok::Text(what), _)]) if what.eq_ignore_ascii_case("width")),
+        "N" | "T" => arg(0).is_some_and(array_in),
+        // Which to take, if it turns out to be from LARGE on.
         "AGGREGATE" => {
-            let taken = matches!(arg(0), Some([(Tok::Number(kind), _)]) if *kind >= 14.0);
-            taken && (many(3) || arg(3).is_some_and(|t| t.iter().any(|(t, _)| matches!(t, Tok::OpenBrace))))
+            let known = matches!(arg(0), Some([(Tok::Number(_), _)]));
+            !known && args.len() == 4 && (wide(3) || arg(3).is_some_and(array_in))
         }
         "INDIRECT" => !matches!(arg(0), Some([(Tok::Text(t), _)]) if !t.contains(':')),
-        "ROW" | "COLUMN" | "ISFORMULA" | "FORMULATEXT" => {
-            many(0) || {
-                // `ROW(INDIRECT("1:3"))`
-                let inner = args.first().filter(|r| tokens.get(r.start + 1).is_some_and(|t| t.0 == Tok::Open));
-                inner.is_some_and(|r| match &tokens[r.start].0 {
-                    Tok::Ident(name) => call_is_many(plain_name(&name.to_ascii_uppercase()), tokens, r.start + 1, names),
-                    _ => false,
-                })
-            }
-        }
+        "ROW" | "COLUMN" | "ISFORMULA" | "FORMULATEXT" => wide(0),
         // One column looked in and one returned, or one row of each.
         "XLOOKUP" => match (lines(1), lines(2)) {
             (Some((col, row)), Some((back_col, back_row))) => !(col && back_col || row && back_row),
-            _ => many(2),
+            _ => wide(2),
         },
         _ => false,
     }
@@ -228,6 +262,7 @@ fn read(tokens: &Tokens, names: Names<'_>) -> (bool, Vec<std::ops::Range<usize>>
                     Some(f) if matches!(f.name, "LET" | "LAMBDA" | "REDUCE") => true,
                     // Excel saves the newer ones as arrays wherever they are.
                     Some(f) if f.gives_array() => f.prefix().is_some() || one(layout.single(at) && !in_single),
+                    Some(f) if f.name == "AGGREGATE" => !in_single && call_is_many(f.name, tokens, i + 1, names),
                     Some(f) => one(layout.single(at) && !in_single && call_is_many(f.name, tokens, i + 1, names)),
                     None => names(name) == Named::Many,
                 };

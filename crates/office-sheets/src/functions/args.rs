@@ -86,14 +86,20 @@ impl Args<'_, '_, '_> {
         eval::numbers(self.list.get(i..=i).unwrap_or_default(), self.cx)
     }
 
+    /// [`Self::numbers_at`] of an argument that's a whole array even in a plain formula.
+    pub fn whole_numbers(&mut self, i: usize) -> Result<Vec<f64>, &'static str> {
+        let one = self.list.get(i..=i).unwrap_or_default();
+        eval::in_arrays(self.cx, |cx| eval::numbers(one, cx))
+    }
+
     /// The numbers two arguments of one size both have, side by side.
     pub fn pairs(&mut self, i: usize, j: usize) -> Result<(Vec<f64>, Vec<f64>), &'static str> {
         let (a, b) = (&self.list[i], &self.list[j]);
         eval::in_arrays(self.cx, |cx| eval::paired(a, b, cx))
     }
 
-    pub fn is_reference(&self, i: usize) -> bool {
-        self.list.get(i).is_some_and(|a| eval::is_reference(a, self.cx, 0))
+    pub fn is_reference(&mut self, i: usize) -> bool {
+        self.list.get(i).is_some_and(|a| eval::refers(a, self.cx))
     }
 
     /// The cells an argument is, not what's in them. #VALUE! for anything else.

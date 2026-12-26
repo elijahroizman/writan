@@ -354,6 +354,8 @@ pub struct CellLook {
     pub locked: bool,
     /// The column's width in characters.
     pub width: f64,
+    /// Whether that's what every column has that wasn't given a width.
+    pub usual_width: bool,
 }
 
 pub(crate) type R = Result<V, &'static str>;
@@ -669,8 +671,19 @@ fn eval_chain(op: Op, left: &Expr, right: &Expr, book: &mut Context<'_>, snap: b
     Ok(acc)
 }
 
+/// The functions that can give part of a range.
+fn gives_range(name: &str) -> bool {
+    matches!(name, "INDEX" | "OFFSET" | "INDIRECT" | "XLOOKUP")
+}
+
 /// An operator's operand: in an array formula, a range as it is; in a plain one, a single value.
 fn operand(e: &Expr, book: &mut Context<'_>) -> R {
+    match e {
+        // Most are a cell or a number, and there are as many as there are operators.
+        Expr::Ref(r) if r.end.is_none() => return reference(r, book),
+        Expr::Number(n) => return Ok(V::Num(*n)),
+        _ => {}
+    }
     if book.array {
         eval_inner(e, book)
     } else {
@@ -694,33 +707,37 @@ pub(crate) fn single(e: &Expr, book: &mut Context<'_>) -> R {
             [r] if r.end.is_some() => intersect(r, book),
             _ => Ok(scalar(eval_inner(e, book)?)),
         },
-        // The branch it takes may be a range.
-        Expr::Call(name, args) if takes_branch(name) && local(&book.scope, name).is_none() => {
-            let _depth = Depth::enter()?;
-            match branch(name, args, book)? {
-                Taken::Argument(e) => single(e, book),
-                Taken::Value(v) => Ok(scalar(v)),
-            }
-        }
-        _ => match eval_inner(e, book)? {
-            // Part of a range, as INDEX and OFFSET give, is one cell of it too.
-            V::Range(rows) if rows.len() > 1 || rows.first().is_some_and(|r| r.len() > 1) => {
-                let refs = if is_reference(e, book, 0) { references(e, book)? } else { Vec::new() };
-                match refs.as_slice() {
-                    [r] if r.end.is_some() => intersect(r, book),
-                    _ => Ok(scalar(V::Range(rows))),
-                }
-            }
-            v => Ok(scalar(v)),
-        },
+        Expr::Call(name, args) if takes_branch(name) || gives_range(name) => single_of(e, name, args, book),
+        _ => Ok(scalar(eval_inner(e, book)?)),
     }
+}
+
+/// [`single`] of a call that may choose or be a range. It's apart from that one, which is worked out
+/// for every operand and has to be small.
+#[inline(never)]
+fn single_of(e: &Expr, name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
+    // The branch it takes may be a range.
+    if takes_branch(name) && local(&book.scope, name).is_none() {
+        let _depth = Depth::enter()?;
+        return match branch(name, args, book)? {
+            Taken::Argument(e) => single(e, book),
+            Taken::Value(v) => Ok(scalar(v)),
+        };
+    }
+    // So may part of one. Only the cell it takes is read: the others may read this formula.
+    if gives_range(name) && is_reference(e, book, 0) {
+        if let Ok([r]) = references(e, book).as_deref() {
+            return intersect(r, book);
+        }
+        // XLOOKUP can have something else to give.
+    }
+    Ok(scalar(eval_inner(e, book)?))
 }
 
 /// Works out a cell's formula. One from before dynamic arrays that's only a range is one cell of
 /// it, as a range anywhere else in such a formula is.
 pub(crate) fn eval_cell(expr: &Expr, book: &mut dyn Book) -> V {
-    let branch =
-        matches!(expr, Expr::Call(name, _) if takes_branch(name) || matches!(name.as_str(), "INDEX" | "OFFSET" | "INDIRECT" | "XLOOKUP"));
+    let branch = matches!(expr, Expr::Call(name, _) if takes_branch(name) || gives_range(name));
     let range = (branch || matches!(expr, Expr::Ref(_) | Expr::Name(..) | Expr::Table(_))) && !book.array_formula();
     if range {
         return eval_with(expr, book, single);
@@ -1178,6 +1195,28 @@ fn table_name(on: Option<&str>, name: &str, book: &Context<'_>) -> Option<Result
     book.table(&TableReference { table: Some(name.to_string()), ..TableReference::default() })
 }
 
+/// [`is_reference`], when what it comes to matters: INDEX and XLOOKUP give an array for several
+/// places at once, and XLOOKUP can have a value for what isn't there.
+pub(crate) fn refers(expr: &Expr, book: &mut Context<'_>) -> bool {
+    if !is_reference(expr, book, 0) {
+        return false;
+    }
+    let Expr::Call(name, args) = expr else { return true };
+    match (name.as_str(), args.as_slice()) {
+        ("INDEX" | "TRIMRANGE" | "_TRO_ALL" | "_TRO_LEADING" | "_TRO_TRAILING", [of, ..]) => !picks_many(expr, book) && refers(of, book),
+        ("XLOOKUP", [_, _, of, rest @ ..]) => {
+            if picks_many(expr, book) {
+                return false;
+            }
+            match rest.first().filter(|e| !matches!(e, Expr::Missing)) {
+                Some(instead) if matches!(find_in(name, args, book), Ok((None, _))) => refers(instead, book),
+                _ => refers(of, book),
+            }
+        }
+        _ => true,
+    }
+}
+
 pub(crate) fn is_reference(expr: &Expr, book: &Context<'_>, depth: usize) -> bool {
     match expr {
         Expr::Ref(_) | Expr::Table(_) | Expr::Binary(Op::Range | Op::Intersect | Op::Union, _, _) => true,
@@ -1337,7 +1376,13 @@ pub(crate) fn call_reference(name: &str, args: &[Expr], book: &mut Context<'_>) 
         }
         "XLOOKUP" => {
             let (at, across) = find_in(name, args, book)?;
-            let at = at.ok_or("#N/A")? as u32;
+            let Some(at) = at else {
+                return match args.get(3) {
+                    None | Some(Expr::Missing) => Err("#N/A"),
+                    Some(instead) => references(instead, book),
+                };
+            };
+            let at = at as u32;
             let r = one(references(&args[2], book)?)?;
             let (sheet, r0, r1, c0, c1) = full_bounds(&r);
             Ok(vec![if across { boxed(sheet, r0, r1, c0 + at, c0 + at) } else { boxed(sheet, r0 + at, r0 + at, c0, c1) }])
@@ -1744,6 +1789,11 @@ pub(crate) fn grid(arg: &Expr, book: &mut Context<'_>) -> Result<Vec<Vec<V>>, &'
     rows_of(eval_inner(arg, book)?)
 }
 
+/// [`grid`] of an argument that works on whole arrays even in a plain formula.
+fn whole_grid(arg: &Expr, book: &mut Context<'_>) -> Result<Vec<Vec<V>>, &'static str> {
+    in_arrays(book, |book| grid(arg, book))
+}
+
 /// [`grid`] for the functions that look at one cell after another, so also at several areas.
 fn grid_of_areas(arg: &Expr, book: &mut Context<'_>) -> Result<Vec<Vec<V>>, &'static str> {
     rows_of(gathered(arg, book)?)
@@ -1989,6 +2039,8 @@ pub(crate) fn may_be_array(e: &Expr) -> bool {
         Expr::Binary(op, a, b) => matches!(op, Op::Range | Op::Intersect | Op::Union) || may_be_array(a) || may_be_array(b),
         Expr::Call(name, args) => match name.as_str() {
             "SINGLE" => false,
+            "N" | "T" => args.iter().any(may_be_array),
+            "AGGREGATE" => args.len() == 4 && may_be_array(&args[3]),
             "OFFSET" | "INDIRECT" | "INDEX" | "ROW" | "COLUMN" | "IF" | "IFERROR" | "IFNA" | "IFS" | "SWITCH" | "CHOOSE" | "XLOOKUP"
             | "LET" | "REDUCE" => true,
             name => match crate::functions::find(name) {
@@ -2036,7 +2088,7 @@ fn let_names<'e>(args: &'e [Expr], book: &mut Context<'_>) -> Result<&'e Expr, &
 
 /// Whether INDEX or XLOOKUP is asked for several places at once, which gives an array rather than a
 /// part of a range.
-pub(crate) fn picks_many(e: &Expr, book: &mut Context<'_>) -> bool {
+fn picks_many(e: &Expr, book: &mut Context<'_>) -> bool {
     let Expr::Call(name, args) = e else { return false };
     let asked: &[usize] = match name.as_str() {
         "INDEX" => &[1, 2, 3],
@@ -2057,7 +2109,7 @@ fn bound(e: &Expr, book: &mut Context<'_>) -> Bound {
             return known.clone();
         }
     }
-    if is_reference(e, book, 0) && !picks_many(e, book) {
+    if refers(e, book) {
         if let Ok(refs) = references(e, book) {
             return Bound::Cells(Rc::new(refs));
         }
@@ -2987,13 +3039,13 @@ fn call_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
         }
         "INDEX" => {
             let first = args.first().ok_or("#VALUE!")?;
-            if is_reference(first, book, 0) {
+            if refers(first, book) {
                 return one_or_range(call_reference(name, args, book)?, book);
             }
             if !(2..=4).contains(&args.len()) {
                 return Err("#VALUE!");
             }
-            let g = grid(first, book)?;
+            let g = whole_grid(first, book)?;
             let pick = |i: usize, book: &mut Context<'_>| -> Result<Option<f64>, &'static str> {
                 match args.get(i) {
                     None | Some(Expr::Missing) => Ok(None),
@@ -3012,18 +3064,18 @@ fn call_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
         }
         "ROWS" | "COLUMNS" => {
             let first = args.first().ok_or("#VALUE!")?;
-            if is_reference(first, book, 0) {
+            if in_arrays(book, |book| refers(first, book)) {
                 if let [r] = references(first, book)?.as_slice() {
                     let (_, r0, r1, c0, c1) = full_bounds(r);
                     return Ok(V::Num(if name == "ROWS" { r1 - r0 + 1 } else { c1 - c0 + 1 } as f64));
                 }
             }
-            let g = grid(first, book)?;
+            let g = whole_grid(first, book)?;
             V::Num(if name == "ROWS" { g.len() } else { g.first().map_or(0, Vec::len) } as f64)
         }
         // ---- references ----
         "OFFSET" | "INDIRECT" | "ANCHORARRAY" => return one_or_range(call_reference(name, args, book)?, book),
-        "TRIMRANGE" | "_TRO_ALL" | "_TRO_LEADING" | "_TRO_TRAILING" if args.first().is_some_and(|a| is_reference(a, book, 0)) => {
+        "TRIMRANGE" | "_TRO_ALL" | "_TRO_LEADING" | "_TRO_TRAILING" if args.first().is_some_and(|a| refers(a, book)) => {
             return one_or_range(call_reference(name, args, book)?, book)
         }
         "SINGLE" => {
@@ -3031,7 +3083,7 @@ fn call_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             if let Some(v) = inside(name, &args[0], book) {
                 return v.map(scalar);
             }
-            if is_reference(&args[0], book, 0) {
+            if refers(&args[0], book) {
                 return match references(&args[0], book)?.as_slice() {
                     [r] => intersect(r, book),
                     _ => Err("#VALUE!"),
@@ -3067,7 +3119,7 @@ fn call_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             if let Some(v) = inside(name, first, book) {
                 return v;
             }
-            if !is_reference(first, book, 0) {
+            if !refers(first, book) {
                 return Err("#VALUE!");
             }
             let [r] = references(first, book)?.try_into().map_err(|_| "#VALUE!")?;
@@ -3082,7 +3134,7 @@ fn call_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
         }
         "TRANSPOSE" => {
             need(1, 1)?;
-            V::Range(transpose(grid(&args[0], book)?))
+            V::Range(transpose(whole_grid(&args[0], book)?))
         }
         "PERCENTILE" | "PERCENTILE.INC" | "PERCENTILE.EXC" | "QUARTILE" | "QUARTILE.INC" | "QUARTILE.EXC" => {
             need(2, 2)?;
@@ -3741,7 +3793,7 @@ fn other_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             need(1, 4)?;
             let numeric = |g: Vec<Vec<V>>| -> Result<Vec<f64>, &'static str> { g.into_iter().flatten().map(|v| num_strict(&v)).collect() };
             let shape_of = |g: &Vec<Vec<V>>| (g.len(), g.first().map_or(0, Vec::len));
-            let y_grid = grid(&args[0], book).map_err(|_| "#VALUE!")?;
+            let y_grid = whole_grid(&args[0], book).map_err(|_| "#VALUE!")?;
             // Fitted values come out in the shape of the new x values, else the known x values,
             // else the known y values.
             let mut shape = Some(shape_of(&y_grid));
@@ -3749,7 +3801,7 @@ fn other_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             let xs = match args.get(1) {
                 None | Some(Expr::Missing) => Vec::new(),
                 Some(a) => {
-                    let g = grid(a, book).map_err(|_| "#VALUE!")?;
+                    let g = whole_grid(a, book).map_err(|_| "#VALUE!")?;
                     shape = Some(shape_of(&g));
                     numeric(g)?
                 }
@@ -3757,7 +3809,7 @@ fn other_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             let new_grid = match args.get(2) {
                 None | Some(Expr::Missing) => Vec::new(),
                 Some(a) => {
-                    let g = grid(a, book).map_err(|_| "#VALUE!")?;
+                    let g = whole_grid(a, book).map_err(|_| "#VALUE!")?;
                     shape = Some(shape_of(&g));
                     numeric(g)?
                 }
@@ -3837,8 +3889,8 @@ pub(crate) fn num_strict(v: &V) -> Result<f64, &'static str> {
 /// The pairs of numbers two ranges of the same size hold where both are numbers, as SLOPE,
 /// INTERCEPT and FORECAST take them: (y, x). #N/A when the sizes differ.
 pub(crate) fn paired(ys: &Expr, xs: &Expr, book: &mut Context<'_>) -> Result<(Vec<f64>, Vec<f64>), &'static str> {
-    let ys: Vec<V> = grid(ys, book)?.into_iter().flatten().collect();
-    let xs: Vec<V> = grid(xs, book)?.into_iter().flatten().collect();
+    let ys: Vec<V> = whole_grid(ys, book)?.into_iter().flatten().collect();
+    let xs: Vec<V> = whole_grid(xs, book)?.into_iter().flatten().collect();
     if ys.len() != xs.len() {
         return Err("#N/A");
     }

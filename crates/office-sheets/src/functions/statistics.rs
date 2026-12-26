@@ -316,7 +316,7 @@ fn tests(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
                 dist::chisq_above(sum, freedom as f64)?
             }
             "F.TEST" | "FTEST" => {
-                let (x, y) = (a.numbers_at(0)?, a.numbers_at(1)?);
+                let (x, y) = (a.whole_numbers(0)?, a.whole_numbers(1)?);
                 let (vx, vy) = (variance(&x, false)?, variance(&y, false)?);
                 if vx == 0.0 || vy == 0.0 {
                     return Err("#DIV/0!");
@@ -350,7 +350,7 @@ fn tests(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
                     let v = variance(&apart, false)?;
                     (mean(&apart) / (v / apart.len() as f64).sqrt(), apart.len() as f64 - 1.0)
                 } else {
-                    let (x, y) = (a.numbers_at(0)?, a.numbers_at(1)?);
+                    let (x, y) = (a.whole_numbers(0)?, a.whole_numbers(1)?);
                     let (nx, ny) = (x.len() as f64, y.len() as f64);
                     let (vx, vy) = (variance(&x, false)?, variance(&y, false)?);
                     let apart = mean(&x) - mean(&y);

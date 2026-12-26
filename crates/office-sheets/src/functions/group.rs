@@ -418,36 +418,25 @@ fn summary(a: &mut Args<'_, '_, '_>, data: &Data, rows: Option<Axis>, cols: Opti
         head.extend(per_column(&|c, f| if many { totals.names[f].clone() } else { names[c].clone() }));
         out.push(head);
     }
-    let count = totals.values.len();
-    let member: Vec<Vec<bool>> = across
-        .iter()
-        .map(|l| {
-            let mut is = vec![false; count];
-            l.data.iter().for_each(|&i| is[i] = true);
-            is
-        })
-        .collect();
-    let both = |x: &[usize], is: &[bool]| x.iter().copied().filter(|&i| is[i]).collect::<Rows>();
+    // Both are in the order of the data.
+    let both = |x: &[usize], y: &[usize]| -> Rows {
+        let (few, many) = if x.len() <= y.len() { (x, y) } else { (y, x) };
+        few.iter().copied().filter(|i| many.binary_search(i).is_ok()).collect()
+    };
     let shares = totals.functions.iter().any(takes_whole);
     let nothing: Rows = Vec::new().into();
-    let in_all: Vec<bool> = vec![true; count];
     for line in &down {
-        let own = (shares && relative == 3).then(|| {
-            let mut own = vec![false; count];
-            line.data.iter().for_each(|&i| own[i] = true);
-            own
-        });
         let mut parts: Vec<(Rows, Rows)> = Vec::with_capacity(across.len());
-        for (l, is) in across.iter().zip(&member) {
+        for l in &across {
             let whole = match relative {
                 _ if !shares => Rc::clone(&nothing),
                 0 => Rc::clone(&l.data),
                 1 => Rc::clone(&line.data),
                 2 => Rc::clone(&data.rows),
-                3 => both(&l.parent, own.as_deref().unwrap_or(&in_all)),
-                _ => both(&line.parent, is),
+                3 => both(&l.parent, &line.data),
+                _ => both(&line.parent, &l.data),
             };
-            parts.push((both(&line.data, is), whole));
+            parts.push((both(&line.data, &l.data), whole));
         }
         for turn in 0..under {
             let mut row = line.labels.clone();

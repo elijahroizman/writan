@@ -389,8 +389,7 @@ enum Source {
 
 impl Source {
     fn new(a: &mut Args<'_, '_, '_>, i: usize) -> Result<Source, &'static str> {
-        if a.is_reference(i) && !eval::picks_many(&a.list[i], a.cx) {
-            // One that isn't there may have something to give instead.
+        if a.is_reference(i) {
             if let Ok([r]) = a.references(i).as_deref() {
                 let whole = Reference { end: Some(r.end.unwrap_or(r.start)), ..r.clone() };
                 let (sheet, r0, r1, c0, c1) = eval::ref_bounds(&whole, a.cx)?;

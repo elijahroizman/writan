@@ -8,12 +8,12 @@ use office_core::model::{quote_sheet, CellRef};
 pub(super) fn call(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
     let truth = |b: bool| Ok(V::Bool(b));
     Some(match name {
-        "N" => first(a).map(|v| match v {
+        "N" => each(a, |v| match v {
             V::Num(_) | V::Err(_) => v,
             V::Bool(b) => V::Num(f64::from(u8::from(b))),
             _ => V::Num(0.0),
         }),
-        "T" => first(a).map(|v| match v {
+        "T" => each(a, |v| match v {
             V::Text(_) | V::Err(_) => v,
             _ => V::Text("".into()),
         }),
@@ -128,16 +128,19 @@ pub(super) fn call(name: &str, a: &mut Args<'_, '_, '_>) -> Option<R> {
     })
 }
 
-/// The top left value of an argument, blank if that cell is.
-fn first(a: &mut Args<'_, '_, '_>) -> R {
+/// `f` of an argument: of its first cell if it's a range, and of every value if it's an array.
+fn each(a: &mut Args<'_, '_, '_>, f: impl Fn(V) -> V) -> R {
     let arg = &a.list[0];
     if a.is_reference(0) {
         let r = a.references(0)?.into_iter().next().ok_or("#VALUE!")?;
         eval::external(&r, a.cx)?;
         let (sheet, row, _, col, _) = eval::full_bounds(&r);
-        return Ok(a.cx.cell(sheet, row, col));
+        return Ok(f(a.cx.cell(sheet, row, col)));
     }
-    Ok(eval::scalar(eval::eval_inner(arg, a.cx)?))
+    Ok(match eval::eval_inner(arg, a.cx)? {
+        V::Range(rows) => eval::shaped(rows.into_iter().map(|row| row.into_iter().map(&f).collect()).collect()),
+        v => f(v),
+    })
 }
 
 fn one(a: &mut Args<'_, '_, '_>, i: usize) -> Result<Reference, &'static str> {
@@ -224,7 +227,10 @@ fn cell(a: &mut Args<'_, '_, '_>) -> R {
         "color" => yes(negative_part(&look(a).format).is_some_and(|p| p.contains('['))),
         "parentheses" => yes(look(a).format.split(';').next().is_some_and(|p| p.contains('('))),
         "protect" => yes(look(a).locked),
-        "width" => Ok(V::Num(look(a).width.round())),
+        "width" => {
+            let look = look(a);
+            Ok(V::Range(vec![vec![V::Num(look.width.round()), V::Bool(look.usual_width)]]))
+        }
         "prefix" => {
             let is_text = matches!(a.cx.cell(sheet.as_deref(), row, col), V::Text(_));
             text(match look(a).align.as_deref() {
