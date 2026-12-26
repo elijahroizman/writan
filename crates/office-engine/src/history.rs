@@ -214,6 +214,7 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
                 self.next_version += 1;
             }
         }
+        self.enforce_budget();
     }
 
     /// Marks the last entry as an undo of agents' changes.

@@ -1132,18 +1132,17 @@ fn clicks_and_the_caret_follow_turned_text() {
             let (_, at) = caret(&mut v, &mut host);
             assert!((at.0 - drawn.0).hypot(at.1 - drawn.1) < 3.0, "{xfrm} {vert}: {at:?} {drawn:?}");
             // A click there, and further along, puts it back there.
+            // Down the page or up it, as the text runs on the slide: a flip turns it over.
+            let rot = v.text_overlay(&mut host).unwrap().rot;
+            let arrow = match (rot / 90.0).round() as i32 % 4 {
+                _ if vert == "horz" => "right",
+                1 => "down",
+                2 => "left",
+                3 => "up",
+                _ => "right",
+            };
             for _ in 0..7 {
-                v.move_caret(
-                    &mut host,
-                    if vert == "vert270" {
-                        "up"
-                    } else if vert == "horz" {
-                        "right"
-                    } else {
-                        "down"
-                    },
-                    false,
-                );
+                v.move_caret(&mut host, arrow, false);
             }
             assert_eq!(sel(&v), 7, "{xfrm} {vert}: the arrows go along the text");
             let (_, at) = caret(&mut v, &mut host);

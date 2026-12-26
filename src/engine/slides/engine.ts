@@ -532,9 +532,8 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
       .then(() => this.giveOutlines(wanted))
       .then(() => {
         this.outlining = null
-        if (this.disposed) return
-        if (this.state.editing) this.outlinesIfWanted()
-        else this.redraw()
+        // While other text is edited too. What's drawn asks for the letters typed since.
+        if (!this.disposed) this.redraw()
       })
   }
 
