@@ -10,6 +10,7 @@
 // The browser then has to collect the old memory, which it won't do by itself (collectMemory).
 
 import { noteEngineStarted } from '../lib/analytics/documents'
+import { isProtected } from '../lib/officeTypes'
 import { zipEntries } from '../lib/zip'
 import type { EngineKind } from './kind'
 import wordWasmUrl from './wasm/office_word_wasm_bg.wasm?url'
@@ -173,20 +174,10 @@ type OfficeKind = keyof typeof KINDS
  */
 export function expectKind(bytes: Uint8Array | null, expected: OfficeKind) {
   if (bytes && bytes.length === 0) throw new Error('This file is empty. It does not contain an Office document.')
-  if (bytes && isEncrypted(bytes)) throw new Error('This file is protected with a password. Writan can’t open password-protected Office files yet.')
+  if (bytes && isProtected(bytes)) throw new Error('This file is protected with a password. Open it in Writan and type the password first.')
   const kind = bytes && officeKind(bytes)
   if (!kind || kind === expected) return
   throw new Error(`This file is ${KINDS[kind][1]}, not ${KINDS[expected][1]}. Rename it to end in ${KINDS[kind][2]} to open it.`)
-}
-
-/** A password-protected Office file: a compound file holding an EncryptedPackage stream. */
-function isEncrypted(bytes: Uint8Array) {
-  if (bytes.length < 512 || bytes[0] !== 0xd0 || bytes[1] !== 0xcf || bytes[2] !== 0x11 || bytes[3] !== 0xe0) return false
-  const name = [...'EncryptedPackage'].flatMap((c) => [c.charCodeAt(0), 0])
-  for (let i = bytes.indexOf(name[0]); i >= 0; i = bytes.indexOf(name[0], i + 1)) {
-    if (name.every((b, j) => bytes[i + j] === b)) return true
-  }
-  return false
 }
 
 /** Which Office kind a zip holds, from its top folders (word/, ppt/ or xl/); null if unsure. */

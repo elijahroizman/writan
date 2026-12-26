@@ -2265,7 +2265,7 @@ impl SlidesView {
                     (true, true) => para::word_move(&flat.text, at.offset, true),
                     (false, true) => para::word_move(&flat.text, at.offset, false),
                     (true, false) => para::next_boundary(&flat.text, at.offset),
-                    (false, false) => para::prev_boundary(&flat.text, at.offset),
+                    (false, false) => para::backspace_boundary(&flat.text, at.offset),
                 };
                 Some(Pos::new(at.path.clone(), off))
             };

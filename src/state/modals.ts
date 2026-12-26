@@ -6,7 +6,7 @@ import * as platform from '../lib/platform'
 import { isRemotePath, isServerPath } from '../lib/remote'
 import type { ThemeDef } from '../lib/themes'
 import { useSettings } from './settings'
-import { useWorkspace } from './workspace'
+import { collabHooks, getEditor, useWorkspace, type DocTab } from './workspace'
 import { track } from './analytics'
 import { kindOf } from '../lib/analytics/events'
 
@@ -157,3 +157,10 @@ export const useThemeEditor = create<{ session: ThemeEditorSession | null; open(
 export const useSharePanel = create<{ tabId: string | null; joining: boolean }>(() => ({ tabId: null, joining: false }))
 export const showSharePanel = (tabId = useWorkspace.getState().activeId) => useSharePanel.setState({ tabId })
 export const showJoinDialog = () => useSharePanel.setState({ joining: true, tabId: null })
+
+// ── A file's password
+
+export const usePasswordDialog = create<{ tabId: string | null }>(() => ({ tabId: null }))
+
+/** Office documents that are open: not one still asking for its password, or one someone else shares. */
+export const canSetPassword = (tab: DocTab) => ['docx', 'pptx', 'xlsx'].includes(tab.kind) && !!getEditor(tab.id) && collabHooks.keeper(tab.id) === null

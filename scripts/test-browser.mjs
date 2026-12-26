@@ -103,6 +103,7 @@ const all = [
   ['tests/stress/ui/slides-presenter.mjs', 2],
   ['tests/stress/ui/part-history.mjs', 2],
   ['tests/stress/ui/markdown-preview.mjs', 2],
+  ['tests/stress/ui/office-password.mjs', 9],
   ['tests/stress/ui/sheets-basics.mjs', 2],
   ['tests/stress/ui/pdf-to-word.mjs', 2],
   ['tests/stress/ui/slides-text.mjs', 2],

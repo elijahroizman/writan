@@ -11,7 +11,8 @@ crates/collab-wasm/target
 src/engine/wasm
 src/lib/pdf/wasm
 src/math/wasm
-src/engine/import/wasm
+src/engine/ppt/wasm
+src/engine/crypt/wasm
 src/lib/images/wasm
 .cache
 src/collab/wasm

@@ -9,3 +9,5 @@ Raw content controls are preserved on save; rendering/editing their contents rem
 `legacy.xls` and `legacy.ods` (the same workbook, in two old formats) come from `make-legacy-sheets.py`, which needs LibreOffice and python3-openpyxl.
 
 `dark-pages.pdf` (colored text, fills and a picture) comes from `make-dark-pages-samples.py`, which needs reportlab and Pillow.
+
+`protected-2007.docx` (password `writan`) is a one-line document LibreOffice saved with a password, which it does as Office 2007 did. The `S2-password.*` files have the password `user`.

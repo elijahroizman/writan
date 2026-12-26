@@ -14,6 +14,7 @@ import type { EngineKind } from '../engine/kind'
 import { useWorkspace } from '../state/workspace'
 import * as platform from './platform'
 import type { FileVersion } from './platform'
+import { readVersion } from './protection'
 
 export type Part =
   | { kind: 'paragraph'; id: string; text: string }
@@ -98,7 +99,7 @@ async function stateIn(path: string, name: string, version: FileVersion, part: P
   if (known !== undefined) return known
   let state: string | null = null
   try {
-    const bytes = await platform.readVersion(path, version.id)
+    const bytes = await readVersion(path, version.id)
     if (part.kind === 'slide') state = (await loadEngine('slides')).slideState(bytes, part.id) ?? null
     else state = (await loadEngine('sheets')).rangeState(bytes, name, part.sheet, part.r0, part.c0, part.r1, part.c1) ?? null
   } catch (err) {
@@ -115,7 +116,7 @@ async function paragraphsIn(path: string, version: FileVersion): Promise<Record<
   if (known) return known
   let states: Record<string, string> = {}
   try {
-    const bytes = await platform.readVersion(path, version.id)
+    const bytes = await readVersion(path, version.id)
     states = JSON.parse((await loadEngine('word')).paragraphStates(bytes)) as Record<string, string>
   } catch (err) {
     // Deleted since it was listed, or not a Word file: it has none of them.

@@ -24,9 +24,14 @@
 // the row, the row goes first, then its key, then the hold. A key no row names is deleted at launch.
 // A row that's still on the old version after a crash opens as edits on that one, and saving it
 // asks what to do about the newer version, as for any file that changed.
+//
+// Of a file with a password, everything stored is protected with it too (lib/protection.ts): the
+// snapshot is a protected file, and each op is encrypted on its own. The password itself is never
+// stored, so the tab asks for it before the edits are put back.
 
 import { whenReady } from './analytics/documents'
 import { digest } from './digest'
+import { isProtected } from './officeTypes'
 import * as platform from './platform'
 import { convertedFrom } from './oldFormats'
 import type { DocTab, RecoveredDoc } from '../state/workspace'
@@ -326,6 +331,26 @@ function retryWhole(tabId: string) {
   schedule(tabId, movedToServer(tabId) ? 0 : MAX_WAIT)
 }
 
+/**
+ * Whether what's stored of a tab has been let go (saved or discarded) since this was called, which
+ * something that was being encrypted meanwhile mustn't undo. Forgetting a tab forgets its first edit.
+ */
+export function watchLetGo(tabId: string): () => boolean {
+  const first = opLogStart.get(tabId)
+  return () => {
+    const now = opLogStart.get(tabId)
+    // The first edit after a crash, to edits that came back and weren't saved yet.
+    return now !== first && !(!first && useWorkspace.getState().tabs.find((t) => t.id === tabId)?.recovered)
+  }
+}
+
+/** A tab's password. Asked for with the edits it's for: once the tab closes, it's gone, and they'd be stored without it. */
+export const passwordOf = (tabId: string) => useWorkspace.getState().tabs.find((t) => t.id === tabId)?.password
+/** An edit as it may be stored. */
+export const sealNote = async (tabId: string, password: string | undefined, note: string) => (password === undefined ? note : (await import('./protection')).sealNote(tabId, password, note))
+/** A document as it may be stored: protected, if it has a password and isn't already. */
+export const sealDocument = async (password: string | undefined, bytes: Uint8Array) => (password === undefined || isProtected(bytes) ? bytes : (await import('../engine/crypt/client')).protectDocument(bytes, password))
+
 type Editor = NonNullable<ReturnType<typeof getEditor>>
 /** Whether what's in the document can't be read right now without cutting short what the person is doing. */
 const holdsUp = (editor: Editor) => !!editor.busy?.() && !editor.committedBytes
@@ -337,8 +362,10 @@ async function writeFullSnapshot(
   tabBytes: Uint8Array | null,
 ) {
   await editor?.beforeSnapshot?.()
+  const letGo = watchLetGo(tabId)
   const supportsWal = !!editor?.takeRecoveryDelta
   const tabAtStart = useWorkspace.getState().tabs.find((t) => t.id === tabId)
+  const password = tabAtStart?.password
   const revAtSnapshot = editor?.getRevision?.()
   // Reset journal right before snapshotting so edits during an async getBytes() are captured in the next delta.
   if (supportsWal) editor.resetRecoveryJournal?.()
@@ -347,13 +374,14 @@ async function writeFullSnapshot(
   let bytes: Uint8Array | null
   try {
     bytes = editor ? await committed(editor) : tabBytes
+    if (bytes) bytes = await sealDocument(password, bytes)
   } catch {
     return schedule(tabId, MAX_WAIT)
   }
   const base = await diskDigest(tabId)
   const { tabs } = useWorkspace.getState()
   const now = tabs.find((t) => t.id === tabId)
-  if (!bytes || !now?.dirty || stopped()) return
+  if (!bytes || !now?.dirty || stopped() || (password !== undefined && letGo())) return
   const index = tabs.indexOf(now)
   const gen = supportsWal ? newWalGen() : undefined
   const doc: RecoveredDoc = {
@@ -471,8 +499,10 @@ async function storeEntry(tabId: string) {
   const now = entry ? gen + entry : undefined
   if (entries.get(tabId) === now) return
   const row = onServer.get(tabId)
+  const password = passwordOf(tabId)
   try {
-    const op = entry && row ? await (await forServers()).encrypt(row.key, entry) : entry
+    const note = entry && (await sealNote(tabId, password, entry))
+    const op = note && row ? await (await forServers()).encrypt(row.key, note) : note
     await enqueueStrict(() =>
       withWal('readwrite', (s) => {
         // Saved, moved or copied anew meanwhile: the next time round is for that.
@@ -503,6 +533,8 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
   // A picture out of a server's document, or a copy made from its file that isn't a file yet: all
   // of it would be that file's, so it isn't kept.
   if (!tab.path && isServerPath(saveNear(tab))) return
+  // Nor is a picture out of a document with a password.
+  if (tab.embeddedIn && passwordOf(tab.embeddedIn) !== undefined) return
   // Save As moved it from a server to here.
   if (onServer.has(tabId)) {
     walState.delete(tabId)
@@ -534,7 +566,10 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
       try {
         if (delta.length > 0) {
           const nextSeq = st.seq + 1
-          const entry: WalEntry = { docId: tabId, seq: nextSeq, gen: st.gen, op: delta }
+          const letGo = watchLetGo(tabId)
+          const entry: WalEntry = { docId: tabId, seq: nextSeq, gen: st.gen, op: await sealNote(tabId, now.password, delta) }
+          // Saved or reloaded while it was encrypted, and the copy it was for is gone.
+          if (letGo()) return
           await enqueueStrict(() =>
             withWal('readwrite', (s) => {
               mustBeHere(tabId)
@@ -586,7 +621,8 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
       const { tabs } = useWorkspace.getState()
       const now = tabs.find((t) => t.id === tabId)
       if (!now?.dirty || stopped()) return
-      if (diskBytes && now.path === tab.path && getEditor(tabId) === editor) {
+      // The file has the password the edits are encrypted with, or neither has one.
+      if (diskBytes && isProtected(diskBytes) === (now.password !== undefined) && now.path === tab.path && getEditor(tabId) === editor) {
         // Capture revision synchronously at the exact point the journal is drained so edits made
         // while IndexedDB writes are in flight are never marked as already stored.
         const revAtDrain = editor.getRevision?.()
@@ -607,13 +643,16 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
             savedAt: Date.now(),
             walGen: gen,
           }
+          const letGo = watchLetGo(tabId)
           try {
+            const op = await sealNote(tabId, now.password, delta)
+            if (letGo()) return
             // Write the WAL entry first (scoped to `gen`), then commit the `docs` base referencing `gen`.
             await enqueueStrict(async () => {
               await withWal('readwrite', (s) => {
                 mustBeHere(tabId)
                 s.delete(walRangeFor(tabId))
-                if (hasDelta) s.put({ docId: tabId, seq: 1, gen, op: delta } satisfies WalEntry)
+                if (hasDelta) s.put({ docId: tabId, seq: 1, gen, op } satisfies WalEntry)
               })
               await withStore('readwrite', (s) => {
                 mustBeHere(tabId)
