@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
 import JSZip from 'jszip'
-import { fakeHaiku } from './fakeHaiku.mjs'
+import { fakeHaiku } from '../fakeHaiku.mjs'
 import { launch, start, done } from './harness.mjs'
 
 const { browser, page, logs } = await launch({ tauri: true, init: fakeHaiku })
