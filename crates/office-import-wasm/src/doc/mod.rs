@@ -269,7 +269,7 @@ impl<'a> Reader<'a> {
             let last = end.min(range.end - 1);
             let (style, mut state, list) = self.formatting.para(last);
             let level = state.level();
-            let mut para = state.finish(self.styles.is_rtl(style));
+            let mut para = state.finish(self.styles.is_rtl(style), self.styles.frame(style));
             para.style = self.styles.para_id(style).filter(|_| style != 0).map(str::to_string);
             if let (None, Some(level)) = (para.list, level) {
                 para.list = self.styles.list(style).filter(|l| l.1 != level && l.0 > 0).map(|(list, _)| (list, level));

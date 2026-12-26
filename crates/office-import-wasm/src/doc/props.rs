@@ -532,9 +532,14 @@ impl ParaState {
         }
     }
 
-    /// The formatting, once every list that adds to it has been applied. `rtl` is the style's direction.
-    pub fn finish(&mut self, rtl: bool) -> Para {
+    /// The formatting, once every list that adds to it has been applied. `rtl` and `frame` are its style's.
+    pub fn finish(&mut self, rtl: bool, frame: Option<&Frame>) -> Para {
         let mut p = std::mem::take(&mut self.para);
+        // A frame is one thing in the new format, and what's said about it is spread over styles here.
+        p.frame = match (p.frame, frame) {
+            (Some(own), Some(base)) => Some(own.over(base)),
+            (own, base) => own.or_else(|| base.cloned()),
+        };
         if self.physical && p.rtl.unwrap_or(rtl) {
             p.align = match p.align {
                 Some("left") => Some("right"),

@@ -12,7 +12,7 @@ fn part(docx: &[u8], name: &str) -> String {
 
 fn rtf(body: &str) -> String {
     let head =
-        "{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0\\fcharset0 Times New Roman;}{\\f1\\fcharset204 Arial;}{\\f2\\fcharset2 Symbol;}}";
+        "{\\rtf1\\ansi\\ansicpg1252\\deff0{\\fonttbl{\\f0\\fcharset0 Times New Roman;}{\\f1\\fcharset204 Arial;}{\\f2\\fcharset2 Symbol;}{\\f3\\fcharset136 PMingLiU;}}";
     part(&convert_bytes(format!("{head}{body}}}").into_bytes(), "rtf").unwrap(), "word/document.xml")
 }
 
@@ -40,6 +40,8 @@ fn a_word_97_document_keeps_its_text_styles_lists_and_tables() {
 #[test]
 fn rtf_text_is_in_its_fonts_code_page_and_unicode_leaves_out_its_stand_in() {
     assert_eq!(text(&rtf("\\pard caf\\'e9 {\\f1\\'cc\\'e8\\'f0} \\u8364\\'80 {\\uc2\\u12354\\'82\\'a0}!\\par")), "café Мир € あ!");
+    // A character of two bytes, whose second can look like a letter.
+    assert_eq!(text(&rtf("\\pard{\\f3 \\'bc\\'d0\\'c3D}\\par")), "標題");
     // A symbol font's letters are symbols.
     assert_eq!(text(&rtf("\\pard{\\f2 a}\\par")), "\u{F061}");
 }

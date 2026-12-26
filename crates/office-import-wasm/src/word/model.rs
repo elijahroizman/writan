@@ -33,6 +33,16 @@ pub struct Shade {
     pub fill: Ink,
 }
 
+impl Drawing {
+    /// The color a shape is filled with, if it's one color.
+    pub fn fill(&self) -> Option<Ink> {
+        let Shown::Shape(s) = &self.content else { return None };
+        let hex = s.look.strip_prefix("<a:solidFill><a:srgbClr val=\"")?.get(..6)?;
+        let n = u32::from_str_radix(hex, 16).ok()?;
+        Some(Ink::Rgb((n >> 16) as u8, (n >> 8) as u8, n as u8))
+    }
+}
+
 impl Shade {
     pub fn fill(fill: Ink) -> Shade {
         Shade { pattern: "clear", color: Ink::Auto, fill }
@@ -143,6 +153,29 @@ pub struct Frame {
     /// `drop` or `margin`, and the lines a dropped letter goes down.
     pub drop_cap: Option<&'static str>,
     pub lines: Option<u8>,
+}
+
+impl Frame {
+    /// This, and `base`'s where it says nothing. A side it's aligned to and a place replace each other.
+    pub fn over(self, base: &Frame) -> Frame {
+        let (x, y) = (self.x.is_some() || self.x_align.is_some(), self.y.is_some() || self.y_align.is_some());
+        Frame {
+            width: self.width.or(base.width),
+            exact_height: if self.height.is_some() { self.exact_height } else { base.exact_height },
+            height: self.height.or(base.height),
+            x: if x { self.x } else { base.x },
+            x_align: if x { self.x_align } else { base.x_align },
+            y: if y { self.y } else { base.y },
+            y_align: if y { self.y_align } else { base.y_align },
+            h_anchor: self.h_anchor.or(base.h_anchor),
+            v_anchor: self.v_anchor.or(base.v_anchor),
+            h_space: self.h_space.or(base.h_space),
+            v_space: self.v_space.or(base.v_space),
+            wrap: self.wrap.or(base.wrap),
+            drop_cap: self.drop_cap.or(base.drop_cap),
+            lines: self.lines.or(base.lines),
+        }
+    }
 }
 
 /// A paragraph's formatting.

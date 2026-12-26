@@ -100,6 +100,7 @@ enum End {
     OtherFont,
     Style,
     OldBox,
+    Background,
     Math,
     MathElement,
     MathValue,
@@ -347,7 +348,6 @@ const BORDERS: &[(&str, &str)] = &[
     ("brdrinset", "inset"),
     ("brdrnone", "nil"),
     ("brdrnil", "nil"),
-    ("brdrtbl", "nil"),
 ];
 
 /// Characters that have a word.
@@ -555,7 +555,8 @@ impl Reader {
                     if self.leave > 0 {
                         self.leave -= 1;
                     } else if self.state.dest != Dest::Skip {
-                        self.unicode(None);
+                        // Not read yet: a character can take two.
+                        self.high = None;
                         self.bytes.push(b);
                     }
                 }
@@ -568,7 +569,7 @@ impl Reader {
                         Dest::Picture => self.hex(t),
                         _ if t.is_empty() => {}
                         _ => {
-                            self.unicode(None);
+                            self.high = None;
                             self.bytes.extend_from_slice(t);
                         }
                     }
@@ -979,6 +980,12 @@ impl Reader {
                     self.push(Inline::Drawing(Chars::default(), Box::new(d)));
                 }
             }
+            End::Background => {
+                // A shape as large as the page, of which only its color counts.
+                if let Some(Inline::Drawing(_, d)) = self.story().content.pop() {
+                    self.doc.background = d.fill();
+                }
+            }
             End::OldBox => {
                 let blocks = self.end_story();
                 let [x, y, w, h] = self.old_box.map(|v| v as i64 * 635);
@@ -1280,6 +1287,7 @@ impl Reader {
                 self.state.dest = Dest::Shape;
                 self.state.end = if name == "shp" { End::Shape } else { End::Group };
             }
+            "background" => self.state.end = End::Background,
             "shpinst" => self.state.dest = Dest::Shape,
             "sp" => {}
             "sn" => self.keep(End::PropName),
@@ -1299,9 +1307,9 @@ impl Reader {
             | "themedata" | "colorschememapping" | "latentstyles" | "datastore" | "mmathPr" | "pgptbl" | "template" | "operator"
             | "keywords" | "comment" | "subject" | "doccomm" | "company" | "manager" | "category" | "hlinkbase" | "creatim" | "revtim"
             | "printim" | "buptim" | "userprops" | "docvar" | "ftnsep" | "ftnsepc" | "ftncn" | "aftnsep" | "aftnsepc" | "aftncn" | "tc"
-            | "xe" | "rxe" | "txe" | "pnseclvl" | "pn" | "nonesttables" | "background" | "panose" | "fontemb" | "fontfile" | "fname"
-            | "ffdeftext" | "blipuid" | "picprop" | "atnicn" | "atnparent" | "bkmkpub" | "wgrffmtfilter" | "passwordhash" | "private"
-            | "oldpprops" | "oldcprops" | "oldtprops" | "oldsprops" | "factoidname" | "hsv" | "keycode" | "datafield" | "protusertbl"
+            | "xe" | "rxe" | "txe" | "pnseclvl" | "pn" | "nonesttables" | "panose" | "fontemb" | "fontfile" | "fname" | "ffdeftext"
+            | "blipuid" | "picprop" | "atnicn" | "atnparent" | "bkmkpub" | "wgrffmtfilter" | "passwordhash" | "private" | "oldpprops"
+            | "oldcprops" | "oldtprops" | "oldsprops" | "factoidname" | "hsv" | "keycode" | "datafield" | "protusertbl"
             | "writereservhash" | "xform" | "xmlopen" | "xmlclose" | "xmlattrname" | "xmlattrvalue" | "staticval" | "propname"
             | "linkval" => {
                 self.state.dest = Dest::Skip;
@@ -1570,7 +1578,8 @@ impl Reader {
         }
     }
 
-    fn border(&mut self) -> Option<&mut Border> {
+    /// Where the border that words are about now is kept.
+    fn border_place(&mut self) -> Option<&mut Option<Border>> {
         let place = match self.line {
             Line::None => return None,
             Line::Char => &mut self.state.chars.border,
@@ -1585,6 +1594,11 @@ impl Reader {
                 [&mut b.top, &mut b.left, &mut b.bottom, &mut b.right].into_iter().nth(i)?
             }
         };
+        Some(place)
+    }
+
+    fn border(&mut self) -> Option<&mut Border> {
+        let place = self.border_place()?;
         Some(place.get_or_insert(Border { style: "single", size: 4, space: 0, color: Ink::Auto, shadow: false }))
     }
 
@@ -1616,6 +1630,8 @@ impl Reader {
                     return true;
                 }
                 match name {
+                    // The table's own.
+                    "brdrtbl" => _ = self.border_place().map(|b| *b = None),
                     // Twips, for eighths of a point.
                     "brdrw" => _ = self.border().map(|b| b.size = (n.clamp(0, 255) * 2 / 5) as u16),
                     "brsp" => _ = self.border().map(|b| b.space = (n.clamp(0, 620) / 20) as u16),

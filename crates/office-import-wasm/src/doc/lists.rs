@@ -98,7 +98,7 @@ fn level(data: &mut &[u8], file: &File, names: &Names, styles: &Styles) -> Optio
             c => shown.push(c),
         }
     }
-    let mut para = para.finish(false);
+    let mut para = para.finish(false, None);
     (para.list, para.frame) = (None, None);
     Some(Level {
         start: i32_at(head, 0)?.max(0) as u32,
