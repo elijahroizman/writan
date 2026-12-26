@@ -137,6 +137,8 @@ struct Parser<'a> {
     names: Vec<(String, usize)>,
     flags: Flags,
     depth: usize,
+    /// How many lookaheads and lookbehinds it's in.
+    looking: usize,
 }
 
 type Parsed<T> = Result<T, ()>;
@@ -279,7 +281,9 @@ impl Parser<'_> {
             .into_iter()
             .find(|(mark, _)| self.eat_all(mark));
         if let Some((_, (ahead, is))) = found {
+            self.looking += 1;
             let node = Box::new(self.either()?);
+            self.looking -= 1;
             return self.close(Node::Look { node, ahead, is }).map(Some);
         }
         if self.eat(':') {
@@ -361,6 +365,8 @@ impl Parser<'_> {
             'A' => Node::TextStart,
             'z' => Node::TextEnd,
             'Z' => Node::LastLineEnd,
+            // As in PCRE2, not where it could put the start past the end, or before the match before it.
+            'K' if self.looking > 0 => return Err(()),
             'K' => Node::Keep,
             'R' => Node::Either(vec![Node::Sequence(vec![Node::Char('\r'), Node::Char('\n')]), class(Class::LineEnd, true)]),
             'Q' => {
@@ -774,7 +780,7 @@ impl<'t> Matcher<'t> {
 impl Regex {
     pub fn new(pattern: &str, ignore_case: bool) -> Result<Regex, &'static str> {
         let flags = Flags { ignore_case, multiline: false, dot_all: false, extended: false };
-        let mut p = Parser { chars: pattern.chars().peekable(), groups: 0, names: Vec::new(), flags, depth: 0 };
+        let mut p = Parser { chars: pattern.chars().peekable(), groups: 0, names: Vec::new(), flags, depth: 0, looking: 0 };
         let node = p.either().map_err(|()| "#VALUE!")?;
         if p.chars.next().is_some() {
             return Err("#VALUE!");
@@ -809,7 +815,7 @@ impl Regex {
             let Some(found) = self.find(text, from)? else { break };
             let (a, b) = found[0].unwrap_or_default();
             // After an empty match, on to the next character.
-            from = if b > a { b } else { b + 1 };
+            from = if b > a.max(from) { b } else { b.max(from) + 1 };
             out.push(found);
         }
         Ok(out)
