@@ -374,6 +374,9 @@ fn odd_inputs_are_errors() {
         ("=ADDRESS(1,1,1,TRUE,\"\")", "$A$1"),
         ("=ADDRESS(0,-2,4,FALSE)", "RC[-2]"),
         ("=ARABIC(\"-\")", "#VALUE!"),
+        ("=ROUND(12,-1E100)", "0"),
+        ("=OFFSET(A1,1E308,1)", "#REF!"),
+        ("=ISNUMBER(BETA.INV(0.5,1E16,1))", "TRUE"),
         // Too many to add up one by one.
         ("=ROUND(HYPGEOM.DIST(1E17,2E17,2E17,4E17,TRUE),6)", "0.5"),
         ("=ROUND(HYPGEOM.DIST(900,1000,1000,1000000,TRUE),6)", "1"),
@@ -1112,5 +1115,142 @@ fn cells_a_choice_gives_are_still_cells() {
         let mut v = book(&data[..6]);
         set(&mut v, &[("D1", "1"), ("D2", "2"), ("D3", "3"), ("D4", "1"), ("F2", formula)]);
         assert_eq!(shown(&v, "F2:F5"), *wanted, "{formula}");
+    }
+}
+
+#[test]
+fn lookarounds_and_names_come_to_an_end_and_stay_cells() {
+    let cases = [
+        // `\\K` isn't allowed in one, as in PCRE2.
+        ("=REGEXEXTRACT(\"ab\",\"(?<=\\Ka)\",1)", "#VALUE!"),
+        ("=REGEXREPLACE(\"aab\",\"a|(?<=\\Kaa)b\",\"X\")", "#VALUE!"),
+        ("=REGEXREPLACE(\"foobar\",\"foo\\Kbar\",\"X\")", "fooX"),
+        ("=REGEXREPLACE(\"aab\",\"(?<=a)\",\"-\")", "a-a-b"),
+        ("=LET(r,IF(TRUE,B1:B3,C1:C3),ROW(r))", "1|2|3"),
+        ("=LET(r,LET(q,CHOOSE(2,B1:B3,C1:C3),q),SUM(r)+COLUMN(r))", "603"),
+        ("=LET(r,IF(FALSE,B1:B3),r)", "FALSE"),
+        ("=LET(r,IF(1/0,B1,C1),IFERROR(r,7))", "7"),
+        ("=XLOOKUP({\"a\";\"b\"},{\"x\";\"y\"},{1;2},{\"missA\";\"missB\"},0,2)", "missA|missB"),
+        ("=XLOOKUP({\"y\";\"b\"},{\"x\";\"y\"},{1;2},{\"missA\";\"missB\"},0,2)", "2|missB"),
+        ("=ROUND(HYPGEOM.DIST(99999900000099984,100000000000000000,100000000000000000,100000100000000000,TRUE),2)", "0.48"),
+    ];
+    let data = [("B1", "10"), ("B2", "20"), ("B3", "30"), ("C1", "100"), ("C2", "200"), ("C3", "300")];
+    check(&data, &cases);
+    let v = book(&[data[0], data[1], data[2], ("E2", "=LET(r,IF(TRUE,B1:B3,C1:C3),@r)")]);
+    assert_eq!(shown(&v, "E2:E3"), "20|.");
+}
+
+/// No function crashes, whatever it's given. Run more with `ROUNDS=100000`, others from `FIRST` on.
+#[test]
+fn functions_take_anything() {
+    const ANY: [&str; 72] = [
+        "0",
+        "1",
+        "-1",
+        "2",
+        "3",
+        "0.5",
+        "-0.5",
+        "10",
+        "256",
+        "1000",
+        "1E9",
+        "-1E9",
+        "1E16",
+        "2^53",
+        "-1E100",
+        "1E308",
+        "1E-300",
+        "45000",
+        "2958465",
+        "2958466",
+        "TRUE",
+        "FALSE",
+        "",
+        "\"\"",
+        "\"a\"",
+        "\"1\"",
+        "\"é漢🙂\"",
+        "\"1/2/2020\"",
+        "\"3+4i\"",
+        "\"XIV\"",
+        "\"FF\"",
+        "\"1010\"",
+        "\"(a|b)*\"",
+        "\"[a\"",
+        "\"(?<=\\Ka)\"",
+        "\"=1\"",
+        "\">0\"",
+        "\"$#,##0.00\"",
+        "\"yyyy\"",
+        "\"<a>1</a>\"",
+        "\"//a\"",
+        "A1:A5",
+        "B1:B5",
+        "A1:C5",
+        "A1",
+        "Z9",
+        "A:A",
+        "1:1",
+        "(A1,B2)",
+        "A1#",
+        "{1,2,3}",
+        "{1;2;3}",
+        "{1,2;3,4}",
+        "{\"a\",\"b\"}",
+        "{0,0,0}",
+        "{1,\"x\";TRUE,#N/A}",
+        "1/0",
+        "NA()",
+        "SEQUENCE(3)",
+        "SEQUENCE(1,20)",
+        "LAMBDA(x,x)",
+        "LAMBDA(x,y,x+y)",
+        "SUM",
+        "E1:E5",
+        "F1:F5",
+        "\"m\"",
+        "\"km\"",
+        "12",
+        "7",
+        "360",
+        "1.5",
+        "-7",
+    ];
+    let listed = include_str!("../../../src/engine/sheets/functions.ts");
+    let names: Vec<&str> = listed.lines().filter_map(|l| l.trim_start().strip_prefix("f('")?.split('\'').nth(2)).collect();
+    let inputs = [
+        ("A1", "1"),
+        ("A2", "2"),
+        ("A3", "5"),
+        ("A4", "-3"),
+        ("B1", "x"),
+        ("B2", "3"),
+        ("B4", "TRUE"),
+        ("B5", "x"),
+        ("C1", "45000"),
+        ("C2", "45100"),
+        ("C3", "45200"),
+        ("E1", "-100"),
+        ("E2", "20"),
+        ("E3", "30"),
+        ("E4", "40"),
+        ("F1", "Name"),
+        ("F2", "1"),
+    ];
+    let mut v = book(&inputs);
+    let number = |name: &str| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok());
+    let first = number("FIRST").unwrap_or(0);
+    for round in first..first + number("ROUNDS").unwrap_or(3000) {
+        let mut seed = (round + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let name = names[next(names.len())];
+        let args: Vec<&str> = (0..next(8)).map(|_| ANY[next(ANY.len())]).collect();
+        set(&mut v, &[("H1", &format!("={name}({})", args.join(","))), ("H1", "")]);
     }
 }

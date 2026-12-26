@@ -1294,10 +1294,12 @@ pub(crate) fn call_reference(name: &str, args: &[Expr], book: &mut Context<'_>) 
             let base = one(references(&args[0], book)?)?;
             external(&base, book)?;
             let (sheet, r0, r1, c0, c1) = full_bounds(&base);
-            let rows = number(1, book)?.unwrap_or(0.0).trunc() as i64;
-            let cols = number(2, book)?.unwrap_or(0.0).trunc() as i64;
-            let height = number(3, book)?.map_or(i64::from(r1 - r0 + 1), |h| h.trunc() as i64);
-            let width = number(4, book)?.map_or(i64::from(c1 - c0 + 1), |w| w.trunc() as i64);
+            // Further than any sheet goes is as good as there.
+            let whole = |n: f64| n.trunc().clamp(-1e9, 1e9) as i64;
+            let rows = whole(number(1, book)?.unwrap_or(0.0));
+            let cols = whole(number(2, book)?.unwrap_or(0.0));
+            let height = number(3, book)?.map_or(i64::from(r1 - r0 + 1), whole);
+            let width = number(4, book)?.map_or(i64::from(c1 - c0 + 1), whole);
             if height == 0 || width == 0 {
                 return Err("#REF!");
             }
@@ -2016,6 +2018,8 @@ pub(crate) fn to_15_digits(x: f64) -> f64 {
 /// on the number to 15 significant digits, so 2.675 and 57835.625 round up though each is a
 /// hair under in binary.
 pub(crate) fn round_to(n: f64, digits: i32, how: Rounding) -> f64 {
+    // No number has more, and past that there's nothing to count.
+    let digits = digits.clamp(-400, 400);
     let Some((m, k)) = digits15(n) else { return round_unscaled(n, digits, how) };
     // `m` in units of 10^-digits is `m / 10^(k - digits)`.
     let drop = k - digits;
@@ -2150,6 +2154,25 @@ fn bound(e: &Expr, book: &mut Context<'_>) -> Bound {
     if let Expr::Name(None, name) = e {
         if let Some(known) = local(&book.scope, name) {
             return known.clone();
+        }
+    }
+    if let Expr::Call(name, args) = e {
+        if local(&book.scope, name).is_none() {
+            if name == "LET" {
+                let outer = book.scope.clone();
+                let what = let_names(args, book).map_or_else(|e| V::Err(e).into(), |last| bound(last, book));
+                book.scope = outer;
+                return what;
+            }
+            // What it chose, which may be cells.
+            if gives_reference(name) {
+                let taken = Depth::enter().and_then(|_depth| match branch(name, args, book)? {
+                    Taken::Argument(Expr::Missing) => Ok(V::Empty.into()),
+                    Taken::Argument(e) => Ok(bound(e, book)),
+                    Taken::Value(v) => Ok(v.into()),
+                });
+                return taken.unwrap_or_else(|e| V::Err(e).into());
+            }
         }
     }
     if refers(e, book) {
@@ -2443,7 +2466,10 @@ fn array_call(name: &str, args: &[Expr], book: &mut Context<'_>) -> Option<R> {
                 (Ok(m), Ok(s)) => (m, s),
                 (Err(e), _) | (_, Err(e)) => return Some(Err(e)),
             };
-            if ![-1.0, 0.0, 1.0, 2.0].contains(&mode) || ![-1.0, 1.0].contains(&search) {
+            // Halving a sorted list finds what going through it does. It's left to the general way when
+            // that comes to the same: with one thing to give for what isn't there.
+            let halving = search.abs() == 2.0 && mode.abs() < 2.0 && args.get(3).is_some_and(may_be_array);
+            if ![-1.0, 0.0, 1.0, 2.0].contains(&mode) || search.abs() != 1.0 && !halving {
                 return lift_call(name, args, book);
             }
             let missing = match args.get(3) {

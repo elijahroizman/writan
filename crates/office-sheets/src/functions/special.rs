@@ -131,10 +131,17 @@ pub(crate) fn beta_pq(a: f64, b: f64, x: f64, y: f64) -> (f64, f64) {
     if y <= 0.0 {
         return (1.0, 0.0);
     }
+    // It comes to rest quickest from the nearer end. With an `a` or `b` past what a number holds, both
+    // can look like the further one, so it's turned around only once.
     if x > (a + 1.0) / (a + b + 2.0) {
-        let (p, q) = beta_pq(b, a, y, x);
-        return (q, p);
+        let p = beta_from(b, a, y, x);
+        return (1.0 - p, p);
     }
+    let p = beta_from(a, b, x, y);
+    (p, 1.0 - p)
+}
+
+fn beta_from(a: f64, b: f64, x: f64, y: f64) -> f64 {
     let front = binomial(a, a + b, x, y) * b / (a + b);
     let mut c = 1.0;
     let mut d = 1.0 - (a + b) * x / (a + 1.0);
@@ -159,8 +166,7 @@ pub(crate) fn beta_pq(a: f64, b: f64, x: f64, y: f64) -> (f64, f64) {
             break;
         }
     }
-    let p = (front * h).clamp(0.0, 1.0);
-    (p, 1.0 - p)
+    (front * h).clamp(0.0, 1.0)
 }
 
 /// The smallest number from 0 to `top` where `past` is true, which has to stay true from there
