@@ -113,7 +113,7 @@ An agent can also ask Writan to download a picture from a web address to put in 
 
 ### Living Documents
 
-Off unless you turn it on in **Settings › Labs**. While it's on, Writan runs the Claude Code installed on your computer, signed in as you, to have Claude Haiku read files that are open from the same folder or in the same group, when there's a workbook among them. It sends the text of the Word documents and presentations, and the workbooks' numbers with their headings, cell addresses and file names. It sends them when the files open and again when their text or headings change. Anthropic handles them under the terms of your Claude account. Shared documents and files on other computers aren't sent.
+Off unless you turn it on in **Settings › Labs**. While it's on, Writan runs the Claude Code installed on your computer, signed in as you, to have Claude Haiku read files that are open from the same folder or in the same group, when there's a workbook among them. It sends the text of the Word documents and presentations, and the workbooks' numbers with their headings, cell addresses and file names. It sends them when the files open and again when their text or headings change. Anthropic handles them under the terms of your Claude account. Shared documents and files on other computers aren't sent. Nor are files with a password, unless you turn on **Include files with a password** there.
 
 ### Starring on GitHub
 

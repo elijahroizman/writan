@@ -1,5 +1,6 @@
 import { create } from 'zustand'
-import type { DocTab } from './workspace'
+import type { LabsSettings } from './settings'
+import { isLocked, type DocTab } from './workspace'
 
 // Which files belong together, for any feature that works across documents. Files open from the
 // same folder do by default, until someone picks the members themselves.
@@ -17,6 +18,9 @@ export function sameScope(prefs: Preferences, a: string, b: string) {
   const folder = (key: string) => key.slice(0, Math.max(key.lastIndexOf('/'), key.lastIndexOf('\\')) + 1)
   return a.startsWith(temporary) || b.startsWith(temporary) || folder(a) === folder(b)
 }
+
+/** Whether Living Documents leaves a file out because it has a password. */
+export const leftOut = (tab: DocTab | undefined, labs: LabsSettings) => !!tab && !labs.livingProtected && (tab.password !== undefined || isLocked(tab))
 
 function read(): Preferences {
   try {
