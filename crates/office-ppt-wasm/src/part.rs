@@ -3,13 +3,15 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 
+use office_legacy::language::language_tag;
+
 use super::color::Scheme;
 use super::deck::{text_of, Deck, Page, Source};
-use super::geometry::{geometry, is_line};
+use super::geometry::{geometry, is_line, warp};
 use super::package::{Package, Relations, LARGEST_PART};
 use super::paint::{self, Pattern, Pictures};
 use super::picture::{self, Store};
-use super::shape::{prop, Drawing, Group, Props, Rect, Shape};
+use super::shape::{prop, turned, upright, Drawing, Group, Props, Rect, Shape};
 use super::style::{self, para_xml, write_chars, Chars, Levels, Para};
 use super::text::{role, Click, Footers, Mark, Now, Text};
 use super::xml::{escape, Units};
@@ -80,66 +82,6 @@ fn kind_name(shape: &Shape) -> &'static str {
         0 => "Freeform",
         _ => "Shape",
     }
-}
-
-/// DrawingML's name for how a WordArt shape bends its text.
-fn warp(kind: u16) -> &'static str {
-    const NAMES: [&str; 40] = [
-        "textPlain",
-        "textStop",
-        "textTriangle",
-        "textTriangleInverted",
-        "textChevron",
-        "textChevronInverted",
-        "textRingInside",
-        "textRingOutside",
-        "textArchUp",
-        "textArchDown",
-        "textCircle",
-        "textButton",
-        "textArchUpPour",
-        "textArchDownPour",
-        "textCirclePour",
-        "textButtonPour",
-        "textCurveUp",
-        "textCurveDown",
-        "textCascadeUp",
-        "textCascadeDown",
-        "textWave1",
-        "textWave2",
-        "textDoubleWave1",
-        "textWave4",
-        "textInflate",
-        "textDeflate",
-        "textInflateBottom",
-        "textDeflateBottom",
-        "textInflateTop",
-        "textDeflateTop",
-        "textDeflateInflate",
-        "textDeflateInflateDeflate",
-        "textFadeRight",
-        "textFadeLeft",
-        "textFadeUp",
-        "textFadeDown",
-        "textSlantUp",
-        "textSlantDown",
-        "textCanUp",
-        "textCanDown",
-    ];
-    NAMES.get((kind as usize).wrapping_sub(136)).unwrap_or(&"textPlain")
-}
-
-/// The box a shape is drawn in before it's turned. One that ends up nearer to lying on its side is
-/// stored with the box it has then: from 45 degrees up to 135, and the same on the other side.
-fn upright(r: Rect, props: &Props) -> Rect {
-    if !(45.0..135.0).contains(&props.fixed(prop::ROTATION).unwrap_or(0.0).rem_euclid(180.0)) {
-        return r;
-    }
-    let (w, h) = (r.width() as i64, r.height() as i64);
-    let left = r.left as i64 + (w - h) / 2;
-    let top = r.top as i64 + (h - w) / 2;
-    let fit = |v: i64| v.clamp(i32::MIN as i64 / 4, i32::MAX as i64 / 4) as i32;
-    Rect { left: fit(left), top: fit(top), right: fit(left + h), bottom: fit(top + w) }
 }
 
 impl<'p, 'd, 'a> Part<'p, 'd, 'a> {
@@ -635,7 +577,7 @@ impl<'p, 'd, 'a> Part<'p, 'd, 'a> {
             // A run ends where its formatting, its language or its link does.
             while run < end {
                 let own = chars.at(run).unwrap_or(&NO_CHARS);
-                let lang = languages.at(run).flatten().or(deck.language).and_then(style::language_tag);
+                let lang = languages.at(run).flatten().or(deck.language).and_then(language_tag);
                 while clicks.peek().is_some_and(|c| c.0 as usize <= run) {
                     let (_, to, click) = clicks.next().expect("one was there");
                     link = (to, self.click(&click));
@@ -736,17 +678,6 @@ impl<'p, 'd, 'a> Part<'p, 'd, 'a> {
         }
         let id = self.relations.web(&address(&with_scheme(&target.file), &target.place));
         Some(format!("<a:hlinkClick r:id=\"{id}\"/>"))
-    }
-}
-
-/// How far a shape is turned, in degrees to the right. A mirrored one is stored turning left.
-fn turned(shape: &Shape, props: &Props) -> f64 {
-    let degrees = props.fixed(prop::ROTATION).unwrap_or(0.0);
-    let (h, v) = shape.flipped();
-    if h != v {
-        -degrees
-    } else {
-        degrees
     }
 }
 

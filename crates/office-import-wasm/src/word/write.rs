@@ -60,7 +60,8 @@ pub fn write(doc: &Doc, mut package: Package) -> Result<Vec<u8>> {
         xml.push_str("</w:fonts>");
         w.package.part("word/fontTable.xml", &format!("{TYPE}fontTable"), &xml, &Relations::default())?;
     }
-    let xml = format!("<w:document {NAMESPACES}><w:body>{body}</w:body></w:document>");
+    let background = doc.background.map(|c| format!("<w:background w:color=\"{}\"/>", ink(c))).unwrap_or_default();
+    let xml = format!("<w:document {NAMESPACES}>{background}<w:body>{body}</w:body></w:document>");
     w.package.part(MAIN, &format!("{TYPE}document.main"), &xml, &relations)?;
     let none = Relations::default();
     w.package.part("word/styles.xml", &format!("{TYPE}styles"), &styles(doc), &none)?;
@@ -413,6 +414,7 @@ fn settings(doc: &Doc) -> String {
             put!(out, "<w:{tag}/>");
         }
     };
+    flag(&mut out, "displayBackgroundShape", doc.background.is_some());
     flag(&mut out, "mirrorMargins", doc.mirror_margins);
     flag(&mut out, "gutterAtTop", doc.gutter_at_top);
     flag(&mut out, "trackRevisions", doc.track_changes);
@@ -765,7 +767,7 @@ impl Writer<'_> {
                     out,
                     "<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr>{}</a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>{}</pic:spPr></pic:pic>",
                     placed(p.rotation, p.flip),
-                    p.line
+                    with_pictures(&p.line, relations)
                 );
             }
             Shown::Shape(s) => {
@@ -1050,6 +1052,17 @@ impl Writer<'_> {
         main.to("comments", "comments.xml");
         self.package.part("word/comments.xml", &format!("{TYPE}comments"), &xml, &own)
     }
+}
+
+/// Markup with the relationships to its pictures, which it names as `"media:image1.png"`.
+fn with_pictures(look: &str, relations: &mut Relations) -> String {
+    let mut parts = look.split("\"media:");
+    let mut out = parts.next().unwrap_or("").to_string();
+    for part in parts {
+        let (file, rest) = part.split_once('"').unwrap_or((part, ""));
+        put!(out, "\"{}\"{rest}", relations.to("image", &format!("media/{file}")));
+    }
+    out
 }
 
 /// A drawing's side, which can't be nothing.

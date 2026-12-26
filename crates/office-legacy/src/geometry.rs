@@ -285,6 +285,53 @@ pub fn geometry(kind: u16, props: &Props, w: f64, h: f64) -> String {
     out
 }
 
+/// DrawingML's name for how a WordArt shape bends its text.
+pub fn warp(kind: u16) -> &'static str {
+    const NAMES: [&str; 40] = [
+        "textPlain",
+        "textStop",
+        "textTriangle",
+        "textTriangleInverted",
+        "textChevron",
+        "textChevronInverted",
+        "textRingInside",
+        "textRingOutside",
+        "textArchUp",
+        "textArchDown",
+        "textCircle",
+        "textButton",
+        "textArchUpPour",
+        "textArchDownPour",
+        "textCirclePour",
+        "textButtonPour",
+        "textCurveUp",
+        "textCurveDown",
+        "textCascadeUp",
+        "textCascadeDown",
+        "textWave1",
+        "textWave2",
+        "textDoubleWave1",
+        "textWave4",
+        "textInflate",
+        "textDeflate",
+        "textInflateBottom",
+        "textDeflateBottom",
+        "textInflateTop",
+        "textDeflateTop",
+        "textDeflateInflate",
+        "textDeflateInflateDeflate",
+        "textFadeRight",
+        "textFadeLeft",
+        "textFadeUp",
+        "textFadeDown",
+        "textSlantUp",
+        "textSlantDown",
+        "textCanUp",
+        "textCanDown",
+    ];
+    NAMES.get((kind as usize).wrapping_sub(136)).unwrap_or(&"textPlain")
+}
+
 /// Whether a shape type is a line, which has no inside.
 pub fn is_line(kind: u16) -> bool {
     matches!(kind, 20 | 32..=40)

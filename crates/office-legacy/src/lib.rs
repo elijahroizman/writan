@@ -7,6 +7,7 @@
 
 pub mod color;
 pub mod geometry;
+pub mod language;
 pub mod package;
 pub mod paint;
 pub mod picture;
