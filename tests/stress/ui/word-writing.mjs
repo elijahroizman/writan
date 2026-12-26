@@ -51,6 +51,17 @@ try {
   await page.keyboard.type(' done')
   check('an emoji typed on Linux goes in once', (await savedXml()).includes('Well 😀 done'), (await savedXml()).slice(0, 3000))
 
+  // The caret goes past a whole emoji, stands where the next letter shows, and Backspace takes all of it.
+  await newDocument()
+  const flat = () => page.evaluate(() => JSON.parse(window.__docxEditor.doc.paragraphs())[0].text)
+  await page.keyboard.insertText('😂❤️👨‍👩‍👧')
+  for (let i = 0; i < 2; i++) await page.keyboard.press('ArrowLeft')
+  await page.keyboard.type('a')
+  check('the arrows pass a whole emoji', (await flat()) === '😂a❤️👨‍👩‍👧', await flat())
+  await page.keyboard.press('End')
+  for (let i = 0; i < 2; i++) await page.keyboard.press('Backspace')
+  check('Backspace takes a whole emoji', (await flat()) === '😂a', await flat())
+
   // A contract whose first clause goes: Update fields brings the reference to the last one along.
   await newDocument()
   await run({ cmd: 'list', kind: 'numbered' })

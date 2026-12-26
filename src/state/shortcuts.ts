@@ -65,6 +65,7 @@ const DEFAULTS: ShortcutDef[] = [
   { id: 'close-tab', label: 'Close tab', group: 'Files and tabs', scope: 'app', keys: 'Mod+W' },
   { id: 'reopen-tab', label: 'Reopen closed tab', group: 'Files and tabs', scope: 'app', keys: 'Mod+Shift+T' },
   { id: 'version-history', label: 'Version history…', group: 'Files and tabs', scope: 'app', keys: '' },
+  { id: 'password', label: 'Password…', group: 'Files and tabs', scope: 'app', keys: '' },
   { id: 'report-render', label: 'This document looks wrong…', group: 'Files and tabs', scope: 'app', keys: '' },
   { id: 'share', label: 'Share…', group: 'Files and tabs', scope: 'app', keys: '' },
   { id: 'join-shared', label: 'Join a shared document…', group: 'Files and tabs', scope: 'app', keys: '' },

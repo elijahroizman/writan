@@ -1,6 +1,7 @@
 // Which older or other app's format a file is, from what's in it.
 
 import type { EngineKind } from '../kind'
+import { isProtected } from '../../lib/officeTypes'
 import { zipEntries } from '../../lib/zip'
 
 /** By their extensions. */
@@ -14,7 +15,8 @@ const OPEN_DOCUMENT = { word: 'odt', sheets: 'ods', slides: 'odp' } as const
 
 function find(bytes: Uint8Array, kind: EngineKind): OldFormat | null {
   if (bytes.length < 8) return null
-  if (isCompound(bytes)) return COMPOUND[kind]
+  // A current file with a password is in the same container, and is opened first (lib/protection.ts).
+  if (isCompound(bytes)) return isProtected(bytes) ? null : COMPOUND[kind]
   if (kind === 'word' && String.fromCharCode(...bytes.subarray(0, 5)) === '{\\rtf') return 'rtf'
   // Word 2 and 6, and Excel 2 to 4, whose files have no container. Their converters say what they can't open.
   if (kind === 'word' && bytes[1] === 0xa5 && (bytes[0] === 0xdb || bytes[0] === 0xdc)) return 'doc'

@@ -5,6 +5,7 @@
 resolver = "2"
 members = [
   "office-convert-wasm",
+  "office-crypt-wasm",
   "office-core",
   "office-engine",
   "office-images-wasm",

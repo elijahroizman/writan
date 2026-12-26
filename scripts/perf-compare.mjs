@@ -115,6 +115,8 @@ const noBoxes = (main) => main.inBox === null
 const noTextCopy = (main) => main.textCopy === null
 // Or draw a table's slicers.
 const noSlicers = (main) => main.slicers === 0
+// Or open and save files protected with a password.
+const noPasswords = (main) => main.unlocks === null
 
 // `seconds` is how long CI takes to measure the scenario in Chromium and in WebKit, so --shard=k/n
 // packs shards that finish together. It only has to be roughly right: for a new scenario, copy one
@@ -190,6 +192,7 @@ const ALL_SCENARIOS = [
   { name: 'running totals, shares and ranks of 1,000 rows', type: 'range-xlsx', seconds: [8, 8], metrics: [ms('firstPaintMs', 20), ms('editMedianMs', 3), ms('undoMs', 3), ...mt, ...mem] },
   { name: 'large sheet resize, merge and sheet tabs', type: 'xlsx-layout', seconds: [10, 12], metrics: [ms('resizeMedianMs', 2), ms('mergeMedianMs', 2), ms('sheetTabMedianMs', 2), ms('recoveryTakeMs', 5), bytes('recoveryBytes', 1024), ...mt, ...mem] },
   { name: 'typing in Find in a large sheet', type: 'xlsx-find', seconds: [14, 14], metrics: [ms('firstLetterMs', 15), ms('laterLetterMs', 8), ...mt, ...mem] },
+  { name: 'unlock and save a workbook with a password', type: 'office-password', seconds: [12, 14], metrics: [ms('unlockMs', 25), ms('saveMs', 20), ...(mem.length ? [{ ...mem[1], key: 'unlockPeakMb' }] : []), ...mt].map((m) => ({ ...m, mainCannot: noPasswords })) },
   { name: 'sparse sheet, conditional formatting and bulk styles', type: 'xlsx-sparse-cf-styles', seconds: [10, 12], metrics: [ms('firstPaintMs', 20), ms('sparseResizeMedianMs', 2), ms('cfEditPaintMedianMs', 2), ms('bulkStyleMs', 10), ms('saveMs', 12), ...mt, ...mem] },
   { name: 'formula workbook', type: 'formula-xlsx', seconds: [13, 13], metrics: [ms('firstPaintMs', 20), ms('switchMedianMs', 2), ms('localEditMedianMs', 2), ms('localEditP90Ms', 4, 1.35), ms('globalEditMedianMs', 6), ms('globalEditMaxMs', 12, 1.35), ms('saveMs', 12), ...mt, ...mem] },
   { name: 'model workbook', type: 'model-xlsx', seconds: [10, 11], metrics: [ms('firstPaintMs', 20), ms('unrelatedEditMedianMs', 2), ms('inputEditMedianMs', 6), ms('dataEditMedianMs', 6), ms('saveMs', 12), ...mt, ...mem] },

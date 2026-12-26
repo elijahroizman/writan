@@ -58,6 +58,10 @@ try {
   await typeEmojiInWebKitGTK(page, '😀')
   const typed = (await element('50')).text
   check('an emoji typed on Linux goes in once', typed.split('😀').length === 2, typed)
+  await page.keyboard.insertText('❤️')
+  await page.keyboard.press('Backspace')
+  const kept = (await element('50')).text
+  check('Backspace takes a whole emoji', kept === typed, kept)
 
   // A big picture, with more than one color so that it can be told from nothing.
   await page.evaluate(async () => {

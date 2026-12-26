@@ -31,6 +31,14 @@ Writan opens these by converting them, on your computer, to the format Office us
 
 Opening one only shows it: nothing is written. Edit it and Writan saves a new file with the same name in the same folder, `Report.docx` beside `Report.doc`, without asking. The original stays as it was. If there's a `Report.docx` already, yours is `Report 2.docx`. If the folder can't be written to, saving asks for another place. The document's footer says which file it came from, and [what's left out](limitations.md) is listed with the other limits.
 
+### Files with a password
+
+**File › Password…** gives a Word, PowerPoint or Excel file a password, or changes or removes the one it has. That saves the file, encrypted the way Office does it, and Office asks for the same password. If you forget it, nobody can open the file. When a file gets its first password, Writan offers to delete the versions it kept from before, which don't have one.
+
+A `.docx`, `.pptx` or `.xlsx` protected with a password asks for it when it opens, and so do the macro-enabled files, templates and slide shows of the same apps. Saving keeps the password, also with **Save As** and autosave. The copies in its version history are protected with it too, and so is what crash recovery keeps of your unsaved changes: after a crash, type the password and they're back.
+
+Home shows no picture of such a file. It can't be shared or opened to AI agents, because Writan would have to keep a copy without the password on your computer. **Convert File…** and **Export as PDF** make files without a password.
+
 ## Find and replace
 
 ⌘F finds text in the document in front of you. ⌃H (Ctrl+H on Windows and Linux) opens find with a **Replace with** field, or click the arrow at the left of the find box. **Replace** changes the highlighted match and moves to the next; **All** (⌘↩) changes every one. This works in Word documents, PowerPoint presentations, Excel workbooks, CSV files, Markdown and text files. PDFs can be searched but not replaced.

@@ -33,7 +33,8 @@ import type { EditorProps } from '../../App'
 import { CanvasBar, FindBar, formatZoom, Workbench, PageColorsButton } from '../../components/Workbench'
 import { Act, ActGrid, Count, InspectorBlocks, Tools } from '../blocks'
 import type { MenuEntry } from '../../components/ui'
-import { Button, CenterState, IconButton, LinkButton, PopoverMenu, Section, Segmented, Switch, TextField } from '../../components/ui'
+import { PasswordPrompt } from '../../components/PasswordPrompt'
+import { CenterState, IconButton, LinkButton, PopoverMenu, Section, Segmented, Switch } from '../../components/ui'
 import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
 import { useOcrPacks } from '../../lib/ocr/packs'
 import * as platform from '../../lib/platform'
@@ -2235,7 +2236,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           <p className="muted">{error}</p>
         </CenterState>
       )}
-      {password && <PasswordPrompt active={active} retry={password.retry} onSubmit={(pw) => void openWith(pw)} />}
+      {password && <PasswordPrompt what="PDF" name={tab.title} active={active} retry={password.retry} onSubmit={(pw) => void openWith(pw)} />}
       <FindBar
         open={findOpen}
         onClose={() => {
@@ -2300,36 +2301,6 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       {menu && <PopoverMenu anchor={menu} items={pageMenu(menu.index)} onClose={() => setMenu(null)} />}
       {pad && <SignaturePad kind={pad} onClose={padClosed} />}
     </Workbench>
-  )
-}
-
-function PasswordPrompt({ active, retry, onSubmit }: { active: boolean; retry: boolean; onSubmit: (pw: string) => void }) {
-  const [value, setValue] = useState('')
-  const formRef = useRef<HTMLFormElement>(null)
-  useEffect(() => {
-    if (!active) return
-    const focus = () => formRef.current?.querySelector<HTMLInputElement>('input')?.focus()
-    if (canAutoFocusEditor()) focus()
-    return registerActiveEditorFocus(focus)
-  }, [active])
-  return (
-    <div className="center-state">
-      <form
-        ref={formRef}
-        className="box password-box"
-        onSubmit={(e) => {
-          e.preventDefault()
-          onSubmit(value)
-        }}
-      >
-        <h3>This PDF is password protected</h3>
-        {retry && <p style={{ color: 'var(--danger)', margin: 0 }}>That password didn’t work. Try again.</p>}
-        <TextField type="password" placeholder="Password" value={value} onChange={(e) => setValue(e.currentTarget.value)} />
-        <Button variant="primary" type="submit">
-          Unlock
-        </Button>
-      </form>
-    </div>
   )
 }
 

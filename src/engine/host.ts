@@ -23,6 +23,8 @@ const MAX_WIDTH_BYTES = 8 * 1024 * 1024
 const MAX_META_CACHE = 1024
 // Emoji, each with what changes it: a flag, a keycap, or pictures joined into one.
 const EMOJI = /\p{Regional_Indicator}{2}|[#*\d]\uFE0F?\u20E3|[\p{Extended_Pictographic}\p{Emoji_Modifier}][\uFE0E\uFE0F\p{Emoji_Modifier}]*[\u{E0020}-\u{E007F}]*(?:\u200D\p{Extended_Pictographic}[\uFE0E\uFE0F\p{Emoji_Modifier}]*)*/gu
+// Text that can hold emoji, which is measured at its own size (`is_emoji` in crates/office-engine/src/measure.rs).
+const EMOJI_SIZED = /[\u20E3\u2300-\u2BFF\uFE0F\uD83C-\uD83E]/
 let emojiCtx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D | null = null
 const colorsCache = new Map<string, boolean>()
 const FONT_RE = /^(?:(italic) )?(?:(bold) )?(\d+(?:\.\d+)?)px (.+)$/
@@ -91,6 +93,11 @@ function fontInfo(font: string) {
   const info = { faceKey, size, scale, measureFont }
   setBounded(fontInfoCache, font, info, MAX_META_CACHE)
   return info
+}
+
+/** How to measure `text`: at 100px, for every size, unless it has emoji. A Mac's are wider for their size in small text. */
+function widthInfo(font: string, text: string) {
+  return EMOJI_SIZED.test(text) ? { faceKey: font, scale: 1, measureFont: font } : fontInfo(font)
 }
 
 /** Whether `emoji` is drawn in colors of its own, which depends on the computer's fonts. */
@@ -204,23 +211,25 @@ export const host = {
   width(font: string, text: string): number {
     // Text advances scale linearly with size, so cache a word once per face rather than once
     // per face and size. Body, headings, footnotes and captions then share the same entries.
-    let info: { faceKey: string; size: number; scale: number; measureFont: string }
+    let info: { faceKey: string; scale: number; measureFont: string }
     let bucket: { map: Map<string, number>; bytes: number }
-    if (font === lastWidthFont && lastWidthInfo && lastWidthBucket) {
+    if (EMOJI_SIZED.test(text)) {
+      info = widthInfo(font, text)
+      bucket = faceBucket(info.faceKey)
+    } else if (font === lastWidthFont && lastWidthInfo && lastWidthBucket) {
       info = lastWidthInfo
       bucket = lastWidthBucket
     } else {
-      info = fontInfo(font)
+      info = lastWidthInfo = fontInfo(font)
       bucket = faceBucket(info.faceKey)
       lastWidthFont = font
-      lastWidthInfo = info
       lastWidthBucket = bucket
     }
     const hit = bucket.map.get(text)
     if (hit !== undefined) return info.scale === 1 ? hit : hit * info.scale
     setFont(info.measureFont)
-    // Entries are always the width at 100px, whatever size first needed them; each caller scales
-    // for its own font size.
+    // Entries are the width at 100px, whatever size first needed them; each caller scales for its
+    // own font size. Those with emoji are at the size asked for.
     const width = ctx.measureText(text).width
     const entryBytes = 64 + text.length * 2
     bucket.map.set(text, width)
@@ -273,7 +282,7 @@ export const host = {
  */
 export const printHost = {
   width(font: string, text: string): number {
-    const info = fontInfo(font)
+    const info = widthInfo(font, text)
     const cached = widthsByFace.get(info.faceKey)?.map.get(text)
     if (cached !== undefined) return info.scale === 1 ? cached : cached * info.scale
     setFont(info.measureFont)

@@ -95,3 +95,15 @@ Restoring is one undo step in every format. `src/lib/partHistory.ts` keeps each 
 2. Add a variant to `Cmd` in `crates/office-<format>-wasm/src/lib.rs`. For Word, also add the command as the page sends it to the list in `command.rs`'s tests, which fail without it. That file reads a command by its name, because serde's `#[serde(tag)]` made 110 KB of code for Word's.
 3. Call it from the editor through `src/engine/<format>/engine.ts`.
 4. Add a round-trip test in the view's `tests.rs` on a document built in code.
+
+## Files with a password
+
+A protected `.docx`, `.pptx` or `.xlsx` is a compound file with the ordinary one encrypted inside. `crates/office-crypt-wasm` reads and writes them, in a worker (`src/engine/crypt`), so the engines never see one. It opens Office 2007's encryption (standard) and Office 2010's and later (agile), and writes agile with AES-256 and SHA-512, as Office does now. Its tests open files other apps wrote.
+
+A tab's `bytes` are the protected file until its password is typed (`components/LockedTab.tsx`), and the document from then on, with the password beside it in `DocTab.password`. **Whatever stores a tab's document or its edits has to protect it** (`src/lib/protection.ts`):
+
+- `protectDocument` (`src/engine/crypt/client.ts`) protects a whole document: saves, restored versions and crash recovery's snapshots.
+- `sealNote` encrypts one edit, for crash recovery's op-log, with a key made from the password (PBKDF2 and AES-GCM). For a file on a server, that's inside the encryption with this computer's key.
+- What can't be protected isn't stored: there's no preview on Home, pictures opened out of the document aren't kept for a crash, and sharing is refused, since a session writes its document to a log.
+
+The password itself is never stored. Setting, changing and removing one (`setPassword`) is a save with another password, and the tab has the new one only once that's written. Crash recovery makes no copies meanwhile and a new one afterwards (`withoutCopies`), since a snapshot and its op-log have to have the same password.
