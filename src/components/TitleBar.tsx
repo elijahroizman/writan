@@ -16,6 +16,7 @@ import { keeperOf, useCollab } from '../collab/state'
 import { canExportMarkdown, canIncludeInPdfBundle, targetsForKind } from '../lib/convertMeta'
 import { showSharePanel, showVersionHistory, useConvertDialog } from '../state/modals'
 import { useRenderReport } from '../state/renderReport'
+import { DocumentGroup } from './DocumentGroup'
 import { AgentUndoButton } from './AgentUndoButton'
 import { canShare, ShareButton, ShareFaces } from './ShareButton'
 import { UpdateButton } from './UpdateButton'
@@ -400,6 +401,7 @@ export function TitleBar() {
         <AutosaveChip />
         <UpdateButton />
         <AgentUndoButton tabId={activeId} />
+        <DocumentGroup tabs={tabs} activeId={activeId} />
         <ShareFaces />
         <ShareButton />
         <PanelToggles />

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChartView, RangeCellSnapshot, RangeSnapshot, SheetsEngine } from '../engine/sheets/engine'
 import { columnName } from '../lib/columnName'
+import { useLivingText, validLink, type TextEditor, type TextLink } from './livingText'
+import type { DocTab } from '../state/workspace'
 import { readFile } from '../lib/platform'
 
 export const EXCEL_LINK_PREFIX = 'writan:excel-link:'
@@ -241,35 +243,37 @@ function hasZipEntry(bytes: Uint8Array, nameBytes: Uint8Array): boolean | null {
   return false
 }
 
-export async function readExcelLinks(bytes: Uint8Array | null): Promise<ExcelLink[]> {
-  if (!bytes || bytes.length < 4) return []
-  if (hasZipEntry(bytes, LINK_ENTRY_BYTES) === false) return []
+async function readManifest(bytes: Uint8Array | null): Promise<{ links: ExcelLink[]; text: TextLink[] }> {
+  const empty = { links: [], text: [] }
+  if (!bytes || bytes.length < 4 || hasZipEntry(bytes, LINK_ENTRY_BYTES) === false) return empty
   try {
     const { default: JSZip } = await import('jszip')
     const zip = await JSZip.loadAsync(bytes)
     const file = zip.file(EXCEL_LINKS_PART)
-    if (!file) return []
-    const parsed = JSON.parse(await file.async('string')) as { version?: number; links?: ExcelLink[] }
-    if (!Array.isArray(parsed?.links)) return []
-    return parsed.links.filter((l) => l && typeof l.id === 'string' && (l.kind === 'range' || l.kind === 'chart'))
+    if (!file) return empty
+    const parsed = JSON.parse(await file.async('string')) as { links?: ExcelLink[]; text?: unknown[] }
+    return {
+      links: Array.isArray(parsed?.links) ? parsed.links.filter(l => l && typeof l.id === 'string' && (l.kind === 'range' || l.kind === 'chart')) : [],
+      text: Array.isArray(parsed?.text) ? parsed.text.filter(validLink) : [],
+    }
   } catch {
-    return []
+    return empty
   }
 }
 
-export async function writeExcelLinks(bytes: Uint8Array, links: ExcelLink[]): Promise<Uint8Array> {
-  if (!links.length && hasZipEntry(bytes, LINK_ENTRY_BYTES) === false) return bytes
+async function writeExcelLinks(bytes: Uint8Array, links: ExcelLink[], text: TextLink[]): Promise<Uint8Array> {
+  if (!links.length && !text.length && hasZipEntry(bytes, LINK_ENTRY_BYTES) === false) return bytes
   const { default: JSZip } = await import('jszip')
   const zip = await JSZip.loadAsync(bytes)
   const existing = zip.file(EXCEL_LINKS_PART)
-  if (!links.length) {
+  if (!links.length && !text.length) {
     if (!existing) return bytes
     zip.remove(EXCEL_LINKS_PART)
     return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' })
   }
-  // Strip runtime-only workbookTabId before persisting? Keep workbookPath & workbookName;
-  // tabId is harmless and ignored on fresh sessions where tab ids differ.
-  zip.file(EXCEL_LINKS_PART, JSON.stringify({ version: 1, links }, null, 2))
+  // A tab is only meaningful in the session that created it.
+  const savedText = text.map(link => ({ ...link, tab: undefined }))
+  zip.file(EXCEL_LINKS_PART, JSON.stringify({ version: 1, links, text: savedText }, null, 2))
   // Ensure [Content_Types].xml declares .json so Microsoft Office opens the package without repair prompts.
   const ctFile = zip.file('[Content_Types].xml')
   if (ctFile) {
@@ -288,6 +292,7 @@ export async function writeExcelLinks(bytes: Uint8Array, links: ExcelLink[]): Pr
 // ---- Shared React hook for Word and Slides editors ----
 
 export interface LinkedDocumentTarget {
+  editor: TextEditor
   insertLinkedTable(tag: string, rows: RangeCellSnapshot[][], name: string): void
   updateLinkedTable(tag: string, rows: RangeCellSnapshot[][]): boolean
   insertLinkedImage(tag: string, bytes: Uint8Array, contentType: string, width: number, height: number, name: string): void
@@ -297,6 +302,7 @@ export interface LinkedDocumentTarget {
 }
 
 export interface ExcelLinksController {
+  prose: ReturnType<typeof useLivingText>
   links: ExcelLink[]
   openWorkbooks: OpenWorkbook[]
   updating: boolean
@@ -317,12 +323,14 @@ function makeLinkId(): string {
 
 export function useExcelLinks(
   target: LinkedDocumentTarget | null,
-  initialBytes: Uint8Array | null,
+  tab: DocTab,
   onMutated?: () => void,
   loadKey?: number,
 ): ExcelLinksController {
   const [links, setLinks] = useState<ExcelLink[]>([])
   const [openWorkbooks, setOpenWorkbooks] = useState<OpenWorkbook[]>(() => listOpenWorkbooks())
+  const initialBytes = tab.bytes
+  const prose = useLivingText(tab, target?.editor ?? null, openWorkbooks, onMutated)
   const [updating, setUpdating] = useState(false)
   const linksRef = useRef<ExcelLink[]>([])
   const unlinkedHistoryRef = useRef<Map<string, ExcelLink>>(new Map())
@@ -336,9 +344,11 @@ export function useExcelLinks(
   const dep = loadKey ?? initialBytes
   useEffect(() => {
     let dead = false
-    readExcelLinks(initialBytes).then((loaded) => {
+    prose.reset()
+    readManifest(initialBytes).then((loaded) => {
       if (dead) return
-      setLinks(loaded)
+      setLinks(loaded.links)
+      prose.load(loaded.text)
     })
     return () => {
       dead = true
@@ -445,6 +455,7 @@ export function useExcelLinks(
     const pendingTabs = new Set<string>()
     const flush = async () => {
       timer = null
+      prose.refresh(listOpenWorkbooks())
       const tabs = [...pendingTabs]
       pendingTabs.clear()
       const t = targetRef.current
@@ -619,13 +630,14 @@ export function useExcelLinks(
   const writeToBytes = useCallback(async (bytes: Uint8Array): Promise<Uint8Array> => {
     const t = targetRef.current
     const current = syncRestoredLinks()
-    if (!t) return writeExcelLinks(bytes, current)
+    if (!t) return writeExcelLinks(bytes, current, prose.snapshot())
     const liveTags = new Set(t.linkedTags())
     const kept = current.filter((l) => liveTags.has(linkTagFor(l.id)))
-    return writeExcelLinks(bytes, kept)
+    return writeExcelLinks(bytes, kept, prose.snapshot())
   }, [syncRestoredLinks])
 
   return {
+    prose,
     links,
     openWorkbooks,
     updating,

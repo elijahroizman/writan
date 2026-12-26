@@ -65,6 +65,8 @@ const all = [
   ['tests/stress/ui/omarchy-theme.mjs', 5],
   ['tests/stress/ui/ux-regressions.mjs', 5],
   ['tests/stress/ui/linked-excel.mjs', 5],
+  ['tests/stress/ui/living-text.mjs', 5],
+  ['tests/stress/ui/living-background.mjs', 3],
   ['tests/stress/ui/editor-focus.mjs', 4],
   ['tests/stress/ui/latex-preview.mjs', 4],
   ['tests/stress/ui/word-writing.mjs', 4],
