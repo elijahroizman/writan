@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 use super::color::Scheme;
 use super::deck::{text_of, Deck, Page, Source};
-use super::geometry::{geometry, is_line};
+use super::geometry::{geometry, is_line, warp};
 use super::package::{Package, Relations, LARGEST_PART};
 use super::paint::{self, Pattern, Pictures};
 use super::picture::{self, Store};
@@ -80,53 +80,6 @@ fn kind_name(shape: &Shape) -> &'static str {
         0 => "Freeform",
         _ => "Shape",
     }
-}
-
-/// DrawingML's name for how a WordArt shape bends its text.
-fn warp(kind: u16) -> &'static str {
-    const NAMES: [&str; 40] = [
-        "textPlain",
-        "textStop",
-        "textTriangle",
-        "textTriangleInverted",
-        "textChevron",
-        "textChevronInverted",
-        "textRingInside",
-        "textRingOutside",
-        "textArchUp",
-        "textArchDown",
-        "textCircle",
-        "textButton",
-        "textArchUpPour",
-        "textArchDownPour",
-        "textCirclePour",
-        "textButtonPour",
-        "textCurveUp",
-        "textCurveDown",
-        "textCascadeUp",
-        "textCascadeDown",
-        "textWave1",
-        "textWave2",
-        "textDoubleWave1",
-        "textWave4",
-        "textInflate",
-        "textDeflate",
-        "textInflateBottom",
-        "textDeflateBottom",
-        "textInflateTop",
-        "textDeflateTop",
-        "textDeflateInflate",
-        "textDeflateInflateDeflate",
-        "textFadeRight",
-        "textFadeLeft",
-        "textFadeUp",
-        "textFadeDown",
-        "textSlantUp",
-        "textSlantDown",
-        "textCanUp",
-        "textCanDown",
-    ];
-    NAMES.get((kind as usize).wrapping_sub(136)).unwrap_or(&"textPlain")
 }
 
 /// The box a shape is drawn in before it's turned. One that ends up nearer to lying on its side is

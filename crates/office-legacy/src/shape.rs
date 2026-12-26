@@ -126,6 +126,14 @@ impl<'a> Props<'a> {
         out
     }
 
+    /// Sets a property to a plain value, over the one it has.
+    pub fn put(&mut self, id: u16, value: u32) {
+        match self.0.binary_search_by_key(&id, |p| p.0) {
+            Ok(at) => self.0[at].1 = Value::Plain(value),
+            Err(at) => self.0.insert(at, (id, Value::Plain(value))),
+        }
+    }
+
     fn set(&mut self, id: u16, value: Value<'a>) {
         match self.0.binary_search_by_key(&id, |p| p.0) {
             Ok(at) => {
@@ -254,6 +262,8 @@ pub struct Shape<'a> {
     flags: u32,
     pub props: Props<'a>,
     pub anchor: Option<Rect>,
+    /// The anchor as the file has it. Excel's says which cells it's over.
+    pub anchor_data: &'a [u8],
     pub client: &'a [u8],
     pub text_box: Option<&'a [u8]>,
     pub group: Option<Group<'a>>,
@@ -303,6 +313,7 @@ impl<'a> Shape<'a> {
             flags: u32_at(atom.data, 4)?,
             props: Props::default(),
             anchor: None,
+            anchor_data: &[],
             client: &[],
             text_box: None,
             group: None,
@@ -311,6 +322,7 @@ impl<'a> Shape<'a> {
             match r.kind {
                 kind::PROPS | kind::PROPS_2 | kind::PROPS_3 => shape.props.read(&r),
                 kind::ANCHOR => {
+                    shape.anchor_data = r.data;
                     let at =
                         |i: usize| if r.data.len() >= 16 { i32_at(r.data, i * 4) } else { u16_at(r.data, i * 2).map(|v| v as i16 as i32) };
                     shape.anchor =
@@ -373,8 +385,12 @@ pub struct Drawing<'a> {
 impl<'a> Drawing<'a> {
     /// The drawing in a slide's record.
     pub fn read(slide: &Record<'a>) -> Drawing<'a> {
+        slide.child(kind::DRAWING).and_then(|d| d.child(kind::SLIDE_DRAWING)).map(|d| Drawing::of(&d)).unwrap_or_default()
+    }
+
+    /// The drawing in its own record (`OfficeArtDgContainer`).
+    pub fn of(drawing: &Record<'a>) -> Drawing<'a> {
         let mut out = Drawing::default();
-        let Some(drawing) = slide.child(kind::DRAWING).and_then(|d| d.child(kind::SLIDE_DRAWING)) else { return out };
         for r in drawing.children() {
             match r.kind {
                 kind::GROUP => {
