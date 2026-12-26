@@ -30,7 +30,8 @@ export function LockedTab({ tab, active }: { tab: DocTab; active: boolean }) {
   if (state === 'trying') return <CenterState spinner />
   return (
     <PasswordPrompt
-      title={`This ${WHAT[tab.kind] ?? 'file'} is password protected`}
+      what={WHAT[tab.kind] ?? 'file'}
+      name={tab.title}
       active={active}
       retry={state === 'wrong'}
       busy={state === 'checking'}
