@@ -105,6 +105,9 @@ function fromTemplate(path: string, kind: DocKind, bytes: Uint8Array): DocTab {
   return { id: newId(), kind, title: stripExtension(platform.basename(path)), path: null, near: path, fromTemplate: true, bytes, loadId: 0, dirty: false }
 }
 
+/** The kinds whose files can have a password Writan types in for them. PDFs ask for their own. */
+const OFFICE: ReadonlySet<DocKind> = new Set<DocKind>(['docx', 'pptx', 'xlsx'])
+
 /** Whether a tab's file still waits for its password. */
 export const isLocked = (tab: DocTab) => !!tab.bytes && isProtected(tab.bytes)
 
@@ -1407,7 +1410,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         const now = get().tabs.find((t) => t.id === id)
         if (now?.path !== path || now.dirty) return false
         // Its password isn't typed yet, and a version from before it had one would leave it without.
-        if (now.password === undefined && isProtected(await platform.readFile(path))) throw new Error(`“${now.title}” has a password. Type it in its tab, then restore the version.`)
+        if (OFFICE.has(now.kind) && now.password === undefined && (await platform.pathExists(path)) && isProtected(await platform.readFile(path))) throw new Error(`“${now.title}” has a password. Type it in its tab, then restore the version.`)
         const editsBefore = edits.get(id)
         // The file can have had another type then, under another name.
         bytes = await asFileType(bytes, path)
