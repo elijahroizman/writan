@@ -79,6 +79,8 @@ struct Deck<'a> {
 struct Part<'a> {
     relations: Relations,
     styles: Rc<Styles<'a>>,
+    /// The name of its master, which its places have their styles from.
+    master: &'a str,
     fields: Fields,
     last_id: u32,
     ids: HashMap<&'a str, u32>,
@@ -98,6 +100,7 @@ impl<'a> Part<'a> {
         Part {
             relations: Relations::default(),
             styles: styles.clone(),
+            master: "",
             fields: Fields::default(),
             last_id: 1,
             ids: HashMap::new(),
@@ -136,6 +139,14 @@ fn tree() -> &'static str {
 /// Whether automatic text is white on a color, as LibreOffice has it.
 fn is_dark([r, g, b]: [u8; 3]) -> bool {
     (r as u32 * 77 + g as u32 * 151 + b as u32 * 28) / 256 <= 156
+}
+
+/// A slide's name. The ones LibreOffice makes up are kept as `page1` and shown as Slide 1.
+fn slide_name(own: Option<&str>, number: usize) -> String {
+    match own {
+        Some(name) if !name.is_empty() && name.strip_prefix("page").is_none_or(|n| n.parse::<usize>().is_err()) => name.to_string(),
+        _ => format!("Slide {number}"),
+    }
 }
 
 fn class(e: &Element) -> &str {
@@ -452,12 +463,9 @@ impl<'a> Deck<'a> {
             }
         }
         let mut part = Part::new(&styles, dark, "");
-        part.fields = Fields {
-            number: Some(number),
-            count: self.count,
-            name: slide.attr("draw:name").unwrap_or("").to_string(),
-            ..self.fields(slide)
-        };
+        part.fields =
+            Fields { number: Some(number), count: self.count, name: slide_name(slide.attr("draw:name"), number), ..self.fields(slide) };
+        part.master = self.masters[at].name;
         part.number(slide);
 
         let has = |wanted: &str| slide.all("draw:frame").filter(|f| class(f) == wanted).count();

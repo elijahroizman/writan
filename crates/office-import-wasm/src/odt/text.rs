@@ -504,8 +504,17 @@ impl<'a> Odt<'a> {
                 let checked = e
                     .all("field:param")
                     .any(|p| p.attr("field:name") == Some("Checkbox_Checked") && matches!(p.attr("field:value"), Some("true" | "1")));
-                if e.attr("field:type").is_some_and(|t| t.ends_with("CHECKBOX")) {
+                let named = |name: &'static str| {
+                    e.all("field:param").filter(move |p| p.attr("field:name") == Some(name)).filter_map(|p| p.attr("field:value"))
+                };
+                let kind = e.attr("field:type").unwrap_or("");
+                if kind.ends_with("CHECKBOX") {
                     self.words(if checked { "☒" } else { "☐" }, style, line);
+                } else if kind.ends_with("DROPDOWN") {
+                    // The choice made, or the first.
+                    let chosen = named("Dropdown_Selected").next().and_then(|n| n.parse().ok()).unwrap_or(0);
+                    let choice = named("Dropdown_ListEntry").nth(chosen).unwrap_or("");
+                    self.words(choice, style, line);
                 }
                 self.inlines(e, style, line, out);
             }

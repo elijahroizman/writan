@@ -135,20 +135,9 @@ impl<'a> Deck<'a> {
             );
             return;
         }
-        // An empty place, or a picture that's in another file.
-        let empty = Body { text: None, frame: true };
+        // An empty place. A picture that's in another file is left out.
         if holder.is_some() {
-            self.drawn(part, e, at, empty, holder, out);
-        } else if e.child("draw:image").is_some() && class(e).is_empty() && at.w > 1.0 {
-            out.push_str("<p:sp><p:nvSpPr>");
-            self.name(part, e, "Picture", out);
-            _ = write!(
-                out,
-                "<p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>{}{}<a:noFill/><a:ln w=\"6350\">{}</a:ln></p:spPr></p:sp>",
-                at.write("a:xfrm"),
-                path::preset("rect"),
-                draw::solid([191; 3], 1.0)
-            );
+            self.drawn(part, e, at, Body { text: None, frame: true }, holder, out);
         }
     }
 
@@ -193,7 +182,26 @@ impl<'a> Deck<'a> {
     /// A shape with its outline, look and text.
     fn drawn(&mut self, part: &mut Part<'a>, e: &'a Element, at: Placed, body: Body<'a>, holder: Option<&Holder>, out: &mut String) {
         let styles = part.styles.clone();
-        let look = Self::look(&styles, e);
+        let mut look = Self::look(&styles, e);
+        // A place whose style isn't based on its master's gets that all the same.
+        let (family, name) = Self::style_of(e);
+        let kind = match class(e) {
+            "outline" => "outline1",
+            other => other,
+        };
+        let above = format!("{}-{kind}", part.master);
+        let above =
+            Some(above.as_str()).filter(|n| holder.is_some() && !part.master.is_empty() && styles.style("presentation", n).is_some());
+        let own = name.map(|n| styles.chain(family, n)).unwrap_or_default();
+        let above = above.filter(|_| !own.iter().any(|s| s.attr("style:name").is_some_and(|n| n.ends_with(&format!("-{kind}")))));
+        if above.is_some() {
+            look = Look::of(&styles, family, name, "style:graphic-properties").or(Look::of(
+                &styles,
+                "presentation",
+                above,
+                "style:graphic-properties",
+            ));
+        }
         let line = draw::is_line(e);
         let usual = if body.frame { "none" } else { "solid" };
         let warp = draw::warp(e);
@@ -227,8 +235,13 @@ impl<'a> Deck<'a> {
         }
 
         let shadow = draw::shadow(&look);
-        let (family, name) = Self::style_of(e);
-        let (mut now, list) = self.levels(&styles, family, name, e.attr("draw:text-style-name"));
+        let (mut now, mut list) = self.levels(&styles, family, name, e.attr("draw:text-style-name"));
+        if above.is_some() {
+            let more = e.attr("draw:text-style-name").map(|n| styles.chain("paragraph", n)).unwrap_or_default();
+            let (levels, theirs) = self.levels(&styles, "presentation", above, None);
+            now = levels.into_iter().map(|l| l.with_all(more.iter().chain(&own).rev().copied(), &self.fonts)).collect();
+            list = list.or(theirs);
+        }
         if matches!(look.get("style:writing-mode"), Some("rl-tb" | "rl")) {
             now.iter_mut().for_each(|l| l.para.rtl = Some(true));
         }
@@ -361,7 +374,10 @@ pub fn link(
     let to = to.trim();
     if let Some(name) = to.strip_prefix('#') {
         let name = crate::odf::percent_decoded(name);
-        let Some(n) = names.get(name.as_str()) else { return String::new() };
+        // By its name, or the one LibreOffice shows for a slide without.
+        let numbered =
+            || name.strip_prefix("Slide ")?.parse().ok().filter(|n| (1..=names.values().copied().max().unwrap_or(0)).contains(n));
+        let Some(n) = names.get(name.as_str()).copied().or_else(numbered) else { return String::new() };
         let id = relations.to("slide", &format!("{folder}slide{n}.xml"));
         return format!("<a:hlinkClick r:id=\"{id}\" action=\"ppaction://hlinksldjump\"/>");
     }

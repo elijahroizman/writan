@@ -190,6 +190,13 @@ impl<'a> Odt<'a> {
             at.w = share("style:rel-width").unwrap_or(0.0) * self.width as f64 * TWIP;
         }
         if let Some(text) = e.child("draw:text-box") {
+            if matches!(self.place, Place::TextBox | Place::Note | Place::Comment) {
+                // In a group here. Its text comes after.
+                let mut blocks = Vec::new();
+                self.blocks(text, &mut blocks);
+                self.after.append(&mut blocks);
+                return None;
+            }
             return Some(self.text_box(text, look, at));
         }
         let Some(picture) = self.media.best(e.all("draw:image")) else {
