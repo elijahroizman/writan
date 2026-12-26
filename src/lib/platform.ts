@@ -284,10 +284,11 @@ export async function isDirectory(path: string): Promise<boolean> {
 }
 
 /** Ask for a folder. Null when cancelled. */
-export async function pickFolder(): Promise<string | null> {
+/** Asks for a folder. The dialog opens in `startIn`, or where the system last left it. */
+export async function pickFolder(startIn?: string): Promise<string | null> {
   if (!isTauri) return fsFake() ? '/fake' : null
   const { open } = await dialog()
-  const picked = await open({ directory: true, multiple: false })
+  const picked = await open({ directory: true, multiple: false, defaultPath: startIn })
   return typeof picked === 'string' ? picked : null
 }
 

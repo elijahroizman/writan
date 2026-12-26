@@ -4,7 +4,7 @@
 // agent can see what it did. Themes (theme.ts) are for colors and a little CSS; this is for the rest.
 
 import { addEnginesToSource, checkFrontend, frontendStatus, loadFrontend, loadOwnFrontend, reloadWindow, type FrontendStatus } from '../../lib/frontend'
-import { confirmDialog, isTauri } from '../../lib/platform'
+import { confirmDialog, isTauri, joinPath } from '../../lib/platform'
 import { type Answer, type Args, bool, canvasPicture, str, type Tool, ToolError } from './common'
 
 const REPO = 'https://github.com/elijahroizman/writan.git'
@@ -27,7 +27,7 @@ export const FRONTEND_TOOLS: Tool[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        folder: { type: 'string', description: 'The checkout’s full path.' },
+        folder: { type: 'string', description: 'The checkout’s full path, in Writan’s interfaces folder.' },
       },
       required: ['folder'],
     },
@@ -39,7 +39,7 @@ export const FRONTEND_TOOLS: Tool[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        folder: { type: 'string', description: 'The build’s full path, like "/Users/me/writan-ui/dist-frontend".' },
+        folder: { type: 'string', description: 'The build’s full path: the dist-frontend folder of a checkout in Writan’s interfaces folder. The guide has the path.' },
         own: { type: 'boolean', description: 'true goes back to Writan’s own interface.' },
       },
     },
@@ -53,22 +53,29 @@ export const FRONTEND_TOOLS: Tool[] = [
 
 export const FRONTEND_TOOL_NAMES = new Set(FRONTEND_TOOLS.map((t) => t.name))
 
+/** Where a changed interface goes: its own folder in Writan's interfaces folder. */
+const interfaceFolder = ({ interfacesDir }: FrontendStatus) => joinPath(interfacesDir, '<name>')
+
 /** The commands that fetch the source of the installed Writan. */
-function sourceSteps({ version, commit }: FrontendStatus) {
+function sourceSteps(status: FrontendStatus) {
+  const { version, commit } = status
+  // Quoted: on a Mac the path has a space in it.
+  const folder = `"${interfaceFolder(status)}"`
   return commit
-    ? `git init <folder> && cd <folder> && git fetch --depth 1 ${REPO} ${commit} && git checkout FETCH_HEAD`
-    : `git clone --depth 1 --branch v${version} ${REPO} <folder> && cd <folder>`
+    ? `git init ${folder} && cd ${folder} && git fetch --depth 1 ${REPO} ${commit} && git checkout FETCH_HEAD`
+    : `git clone --depth 1 --branch v${version} ${REPO} ${folder} && cd ${folder}`
 }
 
 export function frontendGuide(status: FrontendStatus) {
   const { version } = status
+  const folder = interfaceFolder(status)
   return [
     'Writan’s frontend is its whole interface: the React, TypeScript and CSS in src/ of its source. You can change any of it: layout, components, shapes and behavior. The backend stays as installed: the Rust app, its Tauri commands, the Office engines and this MCP server. Your frontend calls the same commands Writan’s own does, and can’t add new ones.',
     '',
     'Theme or frontend: a theme (read_app_theme) is for colors, including the dark pages documents get in dark mode (its page role), a background picture and a little CSS. It survives updates, can be shared as one file and needs no trust. Change the frontend for anything else, like moving a sidebar to the other side, below the document or floating, redrawing the tabs, or changing the shape of buttons and panels. A changed frontend works only with the Writan version it was built for.',
     '',
     'Steps:',
-    `1. Get the source of this Writan (${version}) into a folder of your choice, then install its packages:`,
+    `1. Get the source of this Writan (${version}) into a new folder in Writan’s interfaces folder, with a short name that says what the interface changes. Writan takes interfaces from agents only there. Then install its packages:`,
     `   ${sourceSteps(status)}`,
     '   npm ci',
     '2. Call get_frontend_source with the folder’s full path. Writan copies its Office engines in, so you don’t need Rust.',
@@ -80,7 +87,7 @@ export function frontendGuide(status: FrontendStatus) {
     '   - src/styles/app.css has the shared styles. Corner radius, sizes and colors are custom properties in its :root.',
     '   - src/engine/pageColors.ts works out how documents read on dark pages in dark mode.',
     '4. Build it: npm run frontend -- --watch. It writes dist-frontend/ and builds again each time you save. Without --watch it builds once.',
-    '5. Call set_app_frontend with folder: "<folder>/dist-frontend". Writan asks your person to allow it, then reloads into it. While it’s in use, Writan reloads whenever the build changes.',
+    `5. Call set_app_frontend with folder: "${joinPath(folder, 'dist-frontend')}". Writan asks your person to allow it, then reloads into it. While it’s in use, Writan reloads whenever the build changes.`,
     '6. Call view_app to see the window. Change, wait for the build, and look again. read_app_frontend lists errors from the page.',
     '',
     'Rules:',

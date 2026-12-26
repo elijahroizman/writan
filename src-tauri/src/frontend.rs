@@ -18,6 +18,9 @@
 //! - A page from the folder that doesn't put anything in `#root` within `START_TIMEOUT` is
 //!   replaced by Writan's own, and the folder is tried again when it changes.
 //!
+//! Agents keep each interface's source and build in its own folder in `dir`, beside Writan's other
+//! data, and Writan takes theirs from nowhere else. A person can load a build from any folder.
+//!
 //! While the folder is in use Writan watches it and reloads when a build finishes, so an agent's
 //! `vite build --watch` shows up live.
 
@@ -106,6 +109,33 @@ struct Saved {
 #[derive(Deserialize)]
 struct Manifest {
     writan: String,
+}
+
+/// The interfaces folder: changed interfaces, each in a folder of its own.
+/// Made here if it isn't there yet.
+fn dir<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("interfaces");
+    let _ = fs::create_dir_all(&dir);
+    Ok(dir)
+}
+
+/// Whether an agent's folder is inside the interfaces folder `dir`, wherever links lead.
+fn check_kept_in(dir: &Path, folder: &Path) -> Result<(), String> {
+    let inside = fs::canonicalize(dir)
+        .and_then(|dir| Ok((fs::canonicalize(folder)?, dir)))
+        .is_ok_and(|(folder, dir)| folder != dir && folder.starts_with(&dir));
+    if inside {
+        return Ok(());
+    }
+    Err(format!(
+        "{} isn't in Writan's interfaces folder. Keep the interface in its own folder in {}.",
+        folder.display(),
+        dir.display()
+    ))
 }
 
 fn state() -> std::sync::MutexGuard<'static, State> {
@@ -579,6 +609,8 @@ pub struct Status {
     in_use: bool,
     /// The trusted folder, in use or not.
     folder: Option<String>,
+    /// The interfaces folder.
+    interfaces_dir: String,
     /// Writan uses its own until the folder changes, because it didn't start.
     waiting: bool,
     note: Option<String>,
@@ -586,18 +618,20 @@ pub struct Status {
 }
 
 #[tauri::command]
-pub fn frontend_status<R: Runtime>(app: AppHandle<R>) -> Status {
+pub fn frontend_status<R: Runtime>(app: AppHandle<R>) -> Result<Status, String> {
     let commit = kit(&app).map(|(_, k)| k.commit).filter(|c| !c.is_empty());
+    let interfaces_dir = dir(&app)?.to_string_lossy().into_owned();
     let s = state();
-    Status {
+    Ok(Status {
         version: VERSION,
         commit,
         in_use: s.serving && ON.load(Ordering::SeqCst),
         folder: s.folder.as_ref().map(|f| f.to_string_lossy().into_owned()),
+        interfaces_dir,
         waiting: s.retry,
         note: s.note.clone(),
         errors: s.errors.clone(),
-    }
+    })
 }
 
 /// The full path of a build Writan can use, or why it can't.
@@ -614,10 +648,11 @@ async fn usable(folder: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// Checks a build before the page asks the person about it.
+/// Checks an agent's build before the page asks the person about it.
 #[tauri::command]
-pub async fn frontend_check(folder: String) -> Result<(), String> {
-    usable(&folder).await.map(|_| ())
+pub async fn frontend_check<R: Runtime>(app: AppHandle<R>, folder: String) -> Result<(), String> {
+    let path = usable(&folder).await?;
+    check_kept_in(&dir(&app)?, &path)
 }
 
 /// Uses a built folder. The page asks the person first when an agent asked for it
@@ -655,7 +690,7 @@ pub async fn frontend_offer_default<R: Runtime>(
         tauri::async_runtime::spawn_blocking(move || {
             use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
             app.dialog()
-                .message("Writan is using a changed interface. Go back to Writan's own? You can turn the changed one on again in Settings › Appearance.")
+                .message("Writan is using a changed interface. Go back to Writan's own? You can load the changed one again in Settings › Appearance.")
                 .title("Use Writan's own interface?")
                 .parent(&window)
                 .buttons(MessageDialogButtons::OkCancelCustom(
@@ -730,6 +765,7 @@ pub async fn frontend_source<R: Runtime>(app: AppHandle<R>, folder: String) -> R
     if fs::symlink_metadata(&root).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(format!("{folder} is a link. Give the checkout's own path."));
     }
+    check_kept_in(&dir(&app)?, &root)?;
     let package = fs::read_to_string(root.join("package.json"))
         .map_err(|_| format!("{folder} has no package.json. Clone Writan's source there first."))?;
     let package: serde_json::Value =
@@ -818,6 +854,26 @@ pub async fn frontend_source<R: Runtime>(app: AppHandle<R>, folder: String) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agents_interfaces_stay_in_the_interfaces_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("interfaces");
+        let build = dir.join("sidebar/dist-frontend");
+        fs::create_dir_all(&build).unwrap();
+        let outside = tmp.path().join("interfaces-elsewhere");
+        fs::create_dir_all(&outside).unwrap();
+        assert!(check_kept_in(&dir, &build).is_ok());
+        assert!(check_kept_in(&dir, &dir).is_err());
+        assert!(check_kept_in(&dir, &outside).is_err());
+        assert!(check_kept_in(&dir, &dir.join("../interfaces-elsewhere")).is_err());
+        assert!(check_kept_in(&dir, &dir.join("missing")).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, dir.join("link")).unwrap();
+            assert!(check_kept_in(&dir, &dir.join("link")).is_err());
+        }
+    }
 
     #[test]
     fn serves_only_files_in_the_folder() {
