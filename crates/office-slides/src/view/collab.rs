@@ -790,7 +790,7 @@ fn merge_frame(base: &Frame, ours: &Frame, theirs: &Frame, prefer: bool) -> Opti
         // Typing can resize a box (`autofit`), and that's no reason to lose it: both changes to its
         // place and size count.
         if b != o || b != t {
-            if let Some(x) = place_of_both(&b0, &o0, &t0) {
+            if let Some(x) = place_of_both(&b0, &o0, &t0, (b != o, b != t)) {
                 (o0.shape.xfrm, t0.shape.xfrm) = (Some(x.clone()), Some(x));
             }
         }
@@ -804,22 +804,42 @@ fn merge_frame(base: &Frame, ours: &Frame, theirs: &Frame, prefer: bool) -> Opti
     text().or_else(|| prefer.then(|| theirs.clone()))
 }
 
-/// Where a frame is with two changes to its place and size, when both changed only those.
-fn place_of_both(base: &Frame, ours: &Frame, theirs: &Frame) -> Option<Xfrm> {
-    let (b, o, t) = (base.shape.xfrm.as_ref()?, ours.shape.xfrm.as_ref()?, theirs.shape.xfrm.as_ref()?);
-    if o == b || t == b || o == t {
+/// Where a frame is with two changes to its place and size, when both changed only those. `typed` is
+/// whose text changed.
+fn place_of_both(base: &Frame, ours: &Frame, theirs: &Frame, typed: (bool, bool)) -> Option<Xfrm> {
+    let (o, t) = (ours.shape.xfrm.as_ref()?, theirs.shape.xfrm.as_ref()?);
+    let b = base.shape.xfrm.as_ref();
+    if Some(o) == b || Some(t) == b || o == t {
         return None;
     }
-    let both = |v: fn(&Xfrm) -> Emu| Emu(v(o).0 + v(t).0 - v(b).0);
-    let sized = |v: fn(&Xfrm) -> Emu| Emu(both(v).0.max(1));
     // Only one can have turned or flipped it.
-    let turned = |x: &Xfrm| Xfrm { x: b.x, y: b.y, width: b.width, height: b.height, ..x.clone() } != *b;
+    let turned = |x: &Xfrm| b.is_some_and(|b| (x.rotation, x.flip_h, x.flip_v) != (b.rotation, b.flip_h, b.flip_v));
     let rest = match (turned(o), turned(t)) {
         (true, true) => return None,
-        (true, false) => o,
-        _ => t,
+        (true, false) => Some(o),
+        (false, true) => Some(t),
+        _ => None,
     };
-    Some(Xfrm { x: both(|x| x.x), y: both(|x| x.y), width: sized(|x| x.width), height: sized(|x| x.height), ..rest.clone() })
+    let place = match b.filter(|b| !(o.width < b.width && t.width < b.width || o.height < b.height && t.height < b.height)) {
+        Some(b) => {
+            let both = |v: fn(&Xfrm) -> Emu| Emu(v(o).0 + v(t).0 - v(b).0);
+            let sized = |v: fn(&Xfrm) -> Emu| Emu(both(v).0.max(1));
+            Xfrm { x: both(|x| x.x), y: both(|x| x.y), width: sized(|x| x.width), height: sized(|x| x.height), ..rest.unwrap_or(b).clone() }
+        }
+        // Two boxes that shrank to their text, or got their first size from it, have nothing to add up:
+        // the one set by hand stays, or the bigger one. It fits both texts at the next change to them.
+        None => {
+            let area = |x: &Xfrm| x.width.0 as i128 * x.height.0 as i128;
+            let ours = match typed {
+                (true, false) => false,
+                (false, true) => true,
+                _ => area(o) >= area(t),
+            };
+            let at = if ours { o } else { t };
+            Xfrm { x: at.x, y: at.y, width: at.width, height: at.height, ..rest.unwrap_or(at).clone() }
+        }
+    };
+    Some(place)
 }
 
 /// Merges two changes to the list of slides: slides by part (every slide has to have one),
@@ -987,6 +1007,58 @@ mod tests {
         let FrameContent::Shape { text: Some(t), .. } = &mut slides[0].frames[0].content else { panic!() };
         let pr = r#"<p:txBody xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:bodyPr><a:spAutoFit/></a:bodyPr></p:txBody>"#;
         t.origin = office_core::model::Origin::new(office_core::xml::parse_element(pr).unwrap());
+    }
+
+    #[test]
+    fn a_tall_box_two_people_type_in_shrinks_to_the_text_not_to_nothing() {
+        let mut host = office_engine::measure::FixedMeasurer::default();
+        let mut room = Room::new(&[&["Same"], &["Other"]], 2);
+        for v in &mut room.views {
+            fit_first(v);
+            let Body::Slides { slides, .. } = &mut v.doc.body else { panic!() };
+            slides[0].frames[0].shape.xfrm.as_mut().unwrap().height = Emu::from_inches(3.0);
+        }
+        let height = |v: &SlidesView| v.slides()[0].frames[0].shape.xfrm.as_ref().unwrap().height.0;
+        for (i, words) in [(0, 1), (1, 40)] {
+            type_in(&mut room.views[i], 0, 2, 4, &" more".repeat(words));
+            room.views[i].fit_text(&mut host);
+        }
+        let (a, b) = (height(&room.views[0]), height(&room.views[1]));
+        assert!(a < b && b < Emu::from_inches(3.0).0, "{a} {b}");
+        room.sync();
+        assert_eq!(room.agree()[0].len(), 4 + 5 * 41);
+        assert_eq!((height(&room.views[0]), height(&room.views[1])), (b, b));
+    }
+
+    #[test]
+    fn typing_at_once_in_a_placeholder_that_gets_a_size_keeps_both_texts() {
+        // A placeholder's box is its layout's until typing resizes it.
+        let sized = |text: &str, height: Option<f64>| {
+            let mut f = Frame::text_box(2, Xfrm::default(), vec![Paragraph::text(text)]);
+            f.shape.xfrm = height.map(|h| Xfrm { width: Emu::from_inches(4.0), height: Emu::from_inches(h), ..Default::default() });
+            f
+        };
+        let merge = |ours: &Frame, theirs: &Frame| {
+            let f = merge_frame(&sized("Same", None), ours, theirs, false).expect("both changes count");
+            (f.paragraphs()[0].plain_text(), f.shape.xfrm.unwrap().height)
+        };
+        assert_eq!(merge(&sized("Same A", Some(1.0)), &sized("B Same", Some(2.0))), ("B Same A".into(), Emu::from_inches(2.0)));
+        // A flip counts beside the other's smaller box.
+        let tall = sized("Same", Some(3.0));
+        let mut flipped = sized("Same A", Some(1.0));
+        flipped.shape.xfrm.as_mut().unwrap().flip_h = true;
+        let x = merge_frame(&tall, &flipped, &sized("B Same", Some(2.0)), false).unwrap().shape.xfrm.unwrap();
+        assert!(x.flip_h && x.height == Emu::from_inches(2.0));
+        // One set by hand stays as it was set.
+        let mut set = sized("Same", Some(1.0));
+        set.shape.xfrm.as_mut().unwrap().flip_h = true;
+        for f in [
+            merge_frame(&sized("Same", None), &sized("Same A", Some(2.0)), &set, false),
+            merge_frame(&sized("Same", None), &set, &sized("Same A", Some(2.0)), false),
+        ] {
+            let f = f.unwrap();
+            assert_eq!((f.paragraphs()[0].plain_text(), f.shape.xfrm.as_ref()), ("Same A".into(), set.shape.xfrm.as_ref()));
+        }
     }
 
     #[test]
