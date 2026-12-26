@@ -1,6 +1,6 @@
 // Scripted performance measurements for the fixed corpus. The runner (scripts/perf.mjs) owns
 // the preview server; this file is written so its JSON can also feed a comparison harness.
-import { fakeHaiku } from '../ui/fakeHaiku.mjs'
+import { fakeHaiku } from '../fakeHaiku.mjs'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { launch, open } from '../ui/harness.mjs'
