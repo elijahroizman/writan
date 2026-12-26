@@ -21,7 +21,7 @@ const SAVED_AS: Readonly<Record<OldFormat, string>> = {
 export const LEFT_OUT: Readonly<Record<OldFormat, string>> = {
   doc: 'Macros are left out, and embedded objects are pictures.',
   rtf: 'Embedded objects are pictures.',
-  odt: 'Macros are left out, and embedded objects are pictures.',
+  odt: 'Macros are left out, and charts and embedded objects are pictures.',
   xls: 'Macros and PivotTables are left out.',
   xlsb: 'Macros and PivotTables are left out.',
   ods: 'Macros and PivotTables are left out.',
