@@ -176,12 +176,14 @@ export function Workbench({
       )}
       <main className="canvas">
         {split && <SplitHead tab={tab} />}
-        <ConvertedNote tab={tab} />
         <div className="canvas-body">
           <FootContext.Provider value={foot}>{children}</FootContext.Provider>
         </div>
         <footer className="panel-foot">
-          {leftFooter && <div className="panel-foot-status">{leftFooter}</div>}
+          <div className="panel-foot-status">
+            {leftFooter}
+            <ConvertedNote tab={tab} />
+          </div>
           <div className="panel-foot-end" ref={setFoot} />
         </footer>
       </main>

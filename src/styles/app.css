@@ -1244,23 +1244,6 @@ kbd.kbd {
 
 /* ───────────────────────── Workbench (sidebar, document, inspector) ───────────────────────── */
 
-/* Above a document converted from an older format. */
-.converted-note {
-  display: flex;
-  flex: none;
-  gap: 8px;
-  padding: 7px 16px;
-  font-size: 13px;
-  line-height: 1.45;
-  background: var(--accent-soft);
-  border-bottom: 1px solid var(--line);
-}
-
-.converted-note > svg {
-  flex: none;
-  margin-top: 2px;
-}
-
 .workbench {
   flex: 1;
   display: flex;
@@ -1508,6 +1491,13 @@ button.section-title:hover {
   gap: 16px;
   min-width: 0;
   overflow: hidden;
+}
+
+.converted-note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--fg-muted);
 }
 
 .panel-foot-end {

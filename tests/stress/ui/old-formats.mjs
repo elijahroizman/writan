@@ -27,7 +27,7 @@ await page.keyboard.type('Draft. ')
 // Autosave does it.
 const first = await settled(last, (t) => t.path.endsWith('.docx'))
 check('an edit saves it beside its file, without asking', first.path === sample('legacy.docx'), JSON.stringify(first))
-check('the note says where it went', (await note.innerText()) === 'Saved as legacy.docx. legacy.rtf hasn’t changed.', await note.innerText())
+check('the note says where it went', (await note.innerText()) === 'Saved as legacy.docx. legacy.rtf hasn’t changed', await note.innerText())
 
 await open(page, sample('legacy.doc'))
 await settled(word, (t) => t.includes('Prepared for the board'))
