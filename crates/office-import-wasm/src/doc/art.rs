@@ -40,7 +40,7 @@ struct Fills<'s, 'a> {
 
 impl Pictures for Fills<'_, '_> {
     fn picture(&mut self, props: &Props, id: u16) -> Option<String> {
-        self.store.stored(self.package, props.get(id)?).map(|file| format!("media:{file}"))
+        self.store.stored(self.package, props.get(id)?).map(|file| format!("media/{file}"))
     }
 
     fn pattern(&mut self, props: &Props, id: u16, front: [u8; 3], back: [u8; 3]) -> Option<Pattern> {
@@ -48,7 +48,7 @@ impl Pictures for Fills<'_, '_> {
         if let Some(name) = picture::pattern_name(dots) {
             return Some(Pattern::Preset(name));
         }
-        self.store.pattern(self.package, dots, front, back).map(|file| Pattern::Picture(format!("media:{file}")))
+        self.store.pattern(self.package, dots, front, back).map(|file| Pattern::Picture(format!("media/{file}")))
     }
 }
 
@@ -157,7 +157,7 @@ impl<'a> Art<'a> {
             let mut fills = Fills { store: &mut self.store, package: &mut self.package };
             paint::write_line(&mut line, "ln", props, &DEFAULT_SCHEME, &mut fills);
         }
-        Picture { file, crop, rotation: 0.0, flip, line }
+        Picture { file, crop, rotation: 0.0, flip, line, ..Picture::default() }
     }
 
     /// A shape `width` by `height`, with its text from `text`, which gets the shape's number.

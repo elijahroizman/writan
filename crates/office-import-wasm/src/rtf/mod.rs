@@ -1049,13 +1049,8 @@ impl Reader {
             }
             End::Style => self.end_style(),
             End::Math => {
-                let Some(m) = self.math.pop() else { return };
-                // One in the group for a paragraph's equations is part of that.
-                match self.math.last_mut() {
-                    Some(outer) => outer.push_str(&format!("<m:oMath>{m}</m:oMath>")),
-                    None if m.starts_with("<m:oMath>") => self.push(Inline::Math(m)),
-                    None if m.is_empty() => {}
-                    None => self.push(Inline::Math(format!("<m:oMath>{m}</m:oMath>"))),
+                if let Some(m) = self.math.pop().filter(|m| !m.is_empty()) {
+                    self.push(Inline::Math(Chars::default(), m));
                 }
             }
             End::MathElement => {
@@ -1274,7 +1269,9 @@ impl Reader {
             "shppict" | "mmath" => {}
             // The equation again, for programs that don't know them.
             "mmathPict" => self.state.dest = Dest::Skip,
-            "moMathPara" | "moMath" => {
+            "moMathPara" => {}
+            "moMathParaPr" => self.state.dest = Dest::Skip,
+            "moMath" => {
                 self.math.push(String::new());
                 self.state.dest = Dest::Math;
                 self.state.end = End::Math;
@@ -1451,7 +1448,7 @@ impl Reader {
         match element {
             "sty" => self.math_style = ["p", "b", "i", "bi"].get(n as usize).copied().unwrap_or(""),
             "nor" => self.math_style = "p",
-            "ctrlPr" | "oMathParaPr" | "argPr" => self.state.dest = Dest::Skip,
+            "ctrlPr" | "argPr" => self.state.dest = Dest::Skip,
             _ if own && is(ELEMENTS) => {
                 if element == "r" {
                     self.math_style = "";
