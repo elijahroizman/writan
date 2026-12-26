@@ -639,7 +639,7 @@ impl CalcEngine {
 
     /// The formulas that read any of `changed`, directly or through others, sorted. Those among
     /// `changed` count only if they do too.
-    fn readers(&self, changed: &[CellKey]) -> FxHashSet<CellKey> {
+    pub(crate) fn readers(&self, changed: &[CellKey]) -> FxHashSet<CellKey> {
         let mut out = FxHashSet::default();
         let mut seen: FxHashSet<CellKey> = changed.iter().copied().collect();
         let mut queue: Vec<CellKey> = seen.iter().copied().collect();
@@ -699,7 +699,13 @@ impl CalcEngine {
             if changed.is_empty() && again.is_empty() {
                 break;
             }
-            let mut dirty = self.readers(&changed);
+            // INDIRECT and OFFSET may read any of them.
+            let mut from = changed.clone();
+            if !changed.is_empty() {
+                from.extend(&self.dynamic);
+            }
+            let mut dirty = self.readers(&from);
+            dirty.extend(from.iter().filter(|k| self.dynamic.contains(k)));
             dirty.extend(again);
             touched.extend(changed);
             if dirty.is_empty() {

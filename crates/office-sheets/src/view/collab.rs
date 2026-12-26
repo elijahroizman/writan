@@ -135,6 +135,10 @@ struct SentCell {
     origin: Origin,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     inline_str: Option<bool>,
+    /// What an array that can't be worked out came to, apart from `origin` so that an app from
+    /// before it doesn't write it in a file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -909,8 +913,13 @@ impl SheetsView {
                     SentStyle::Format(Box::new(self.cell_format(i)))
                 }
             }),
-            origin: c.origin.clone(),
+            origin: {
+                let mut origin = c.origin.clone();
+                crate::spill::hold(&mut origin, None);
+                origin
+            },
             inline_str: Some(c.inline_str.0),
+            held: crate::spill::held_text(c),
         }
     }
 
@@ -925,6 +934,7 @@ impl SheetsView {
         let mut sent = self.sent_cell(c);
         // Keep `inline_str` out of conflict fingerprints so older peers still match cells.
         sent.inline_str = None;
+        sent.held = None;
         if c.formula.is_some() || c.origin.get().is_some_and(|o| o.elements().any(|e| e.local == "f")) {
             sent.value = office_core::model::Value::Empty;
         }
@@ -985,12 +995,16 @@ impl SheetsView {
                 (i != 0).then_some(i)
             }
         });
+        let mut origin = c.origin;
+        if c.held.is_some() {
+            crate::spill::hold(&mut origin, c.held);
+        }
         SheetCell {
             col: c.col,
             value: c.value,
             formula: c.formula.map(Box::new),
             style,
-            origin: c.origin,
+            origin,
             inline_str: office_core::model::InlineFlag(c.inline_str.unwrap_or(false)),
             spilled: Default::default(),
         }
@@ -3487,6 +3501,52 @@ mod tests {
         room.sync();
         assert_eq!([shown(&room, 0), shown(&room, 1)], [",1,2,3", ",1,2,3"]);
         room.agree();
+    }
+
+    /// The last formula of a workbook, deleted or typed over on another copy, takes what it filled
+    /// with it.
+    #[test]
+    fn the_last_array_goes_from_every_copy() {
+        for typed in ["", "7"] {
+            let mut doc = SheetsView::blank(office_core::model::Kind::Sheets);
+            doc.set_input(0, at("A1"), "=SEQUENCE(3)");
+            let mut room = Room::new(&doc.save().unwrap(), 2);
+            set(&mut room, 0, "A1", typed);
+            for v in &room.views {
+                let s = &v.sheets()[0];
+                assert_eq!(["A1", "A2", "A3"].map(|c| s.value(at(c)).display()).join(","), format!("{typed},,"));
+            }
+            room.agree();
+        }
+    }
+
+    /// What only Excel can work out is on every copy again once it's put back on one.
+    #[test]
+    fn an_array_only_excel_works_out_comes_back_on_every_copy() {
+        let mut doc = SheetsView::blank(office_core::model::Kind::Sheets);
+        doc.set_input(0, at("A1"), "=SEQUENCE(3)");
+        let bytes = doc.save().unwrap();
+        let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
+        let sheet = String::from_utf8(part(&bytes, "xl/worksheets/sheet1.xml")).unwrap();
+        let sheet = sheet.replace("_xlfn.SEQUENCE(3)", "_xlfn.STOCKHISTORY(1,2)");
+        pkg.replace("xl/worksheets/sheet1.xml", sheet.into_bytes()).unwrap();
+        let mut room = Room::new(&pkg.to_bytes().unwrap(), 2);
+        let shown = |room: &Room| {
+            room.agree();
+            [0, 1].map(|i| ["A1", "A2", "A3", "A4"].map(|c| room.views[i].sheets()[0].value(at(c)).display()).join(","))
+        };
+        set(&mut room, 0, "A1", "7");
+        assert_eq!(shown(&room), ["7,,,"; 2]);
+        assert!(room.views[0].undo());
+        room.sync();
+        assert_eq!(shown(&room), ["1,2,3,"; 2]);
+        room.views[1].shift_rows(0, 0, 1);
+        room.sync();
+        assert_eq!(shown(&room), [",1,2,3"; 2]);
+        for v in &mut room.views {
+            let sheet = String::from_utf8(part(&v.save().unwrap(), "xl/worksheets/sheet1.xml")).unwrap();
+            assert!(!sheet.contains("held"), "{sheet}");
+        }
     }
 
     #[test]

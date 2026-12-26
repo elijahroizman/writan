@@ -264,6 +264,9 @@ fn choose(a: &mut Args<'_, '_, '_>, by_col: bool) -> R {
             if n == 0.0 || at < 0.0 || at >= lines.len() as f64 {
                 return Err("#VALUE!");
             }
+            if !crate::array_fits(out.len() + 1, lines[0].len()) {
+                return Err("#NUM!");
+            }
             out.push(lines[at as usize].clone());
         }
     }
@@ -386,8 +389,9 @@ enum Source {
 
 impl Source {
     fn new(a: &mut Args<'_, '_, '_>, i: usize) -> Result<Source, &'static str> {
-        if a.is_reference(i) {
-            if let [r] = a.references(i)?.as_slice() {
+        if a.is_reference(i) && !eval::picks_many(&a.list[i], a.cx) {
+            // One that isn't there may have something to give instead.
+            if let Ok([r]) = a.references(i).as_deref() {
                 let whole = Reference { end: Some(r.end.unwrap_or(r.start)), ..r.clone() };
                 let (sheet, r0, r1, c0, c1) = eval::ref_bounds(&whole, a.cx)?;
                 let cells = Reference { end: Some(whole.end.unwrap_or(whole.start)), ..eval::boxed(sheet, r0, r1, c0, c1) };

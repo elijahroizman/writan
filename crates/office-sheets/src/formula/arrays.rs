@@ -174,8 +174,22 @@ fn call_is_many(name: &str, tokens: &Tokens, open: usize, names: Names<'_>) -> b
     match name {
         "INDEX" => !one(1) || if args.len() > 2 { !one(2) } else { many(0) && lines(0).is_none_or(|(col, row)| !col && !row) },
         "OFFSET" => args.len() > 3 || many(0),
+        // Which to take, for those from LARGE on.
+        "AGGREGATE" => {
+            let taken = matches!(arg(0), Some([(Tok::Number(kind), _)]) if *kind >= 14.0);
+            taken && (many(3) || arg(3).is_some_and(|t| t.iter().any(|(t, _)| matches!(t, Tok::OpenBrace))))
+        }
         "INDIRECT" => !matches!(arg(0), Some([(Tok::Text(t), _)]) if !t.contains(':')),
-        "ROW" | "COLUMN" | "ISFORMULA" | "FORMULATEXT" => many(0),
+        "ROW" | "COLUMN" | "ISFORMULA" | "FORMULATEXT" => {
+            many(0) || {
+                // `ROW(INDIRECT("1:3"))`
+                let inner = args.first().filter(|r| tokens.get(r.start + 1).is_some_and(|t| t.0 == Tok::Open));
+                inner.is_some_and(|r| match &tokens[r.start].0 {
+                    Tok::Ident(name) => call_is_many(plain_name(&name.to_ascii_uppercase()), tokens, r.start + 1, names),
+                    _ => false,
+                })
+            }
+        }
         // One column looked in and one returned, or one row of each.
         "XLOOKUP" => match (lines(1), lines(2)) {
             (Some((col, row)), Some((back_col, back_row))) => !(col && back_col || row && back_row),
@@ -199,13 +213,22 @@ fn read(tokens: &Tokens, names: Names<'_>) -> (bool, Vec<std::ops::Range<usize>>
             Tok::Ident(name) if called => {
                 let upper = name.to_ascii_uppercase();
                 let name = plain_name(&upper);
+                // What stands for one value in a formula from before: Excel shows an `@` there too.
+                let mut one = |many: bool| {
+                    let end = call_end(tokens, i + 1);
+                    let joined = |j: Option<usize>| j.and_then(|j| tokens.get(j)).is_some_and(|t| t.0 == Tok::Colon);
+                    if let Some(end) = end.filter(|end| many && !joined(i.checked_sub(1)) && !joined(Some(end + 1))) {
+                        spots.push(span.start..tokens[end].1.end);
+                    }
+                    many
+                };
                 array |= match functions::find(name) {
                     Some(f) if f.name == "SINGLE" => !layout.single(at),
                     // What they come to can be anything.
                     Some(f) if matches!(f.name, "LET" | "LAMBDA" | "REDUCE") => true,
                     // Excel saves the newer ones as arrays wherever they are.
-                    Some(f) if f.gives_array() => f.prefix().is_some() || layout.single(at) && !in_single,
-                    Some(f) => layout.single(at) && !in_single && call_is_many(f.name, tokens, i + 1, names),
+                    Some(f) if f.gives_array() => f.prefix().is_some() || one(layout.single(at) && !in_single),
+                    Some(f) => one(layout.single(at) && !in_single && call_is_many(f.name, tokens, i + 1, names)),
                     None => names(name) == Named::Many,
                 };
             }

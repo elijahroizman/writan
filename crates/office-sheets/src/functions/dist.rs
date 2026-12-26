@@ -347,8 +347,12 @@ pub(crate) fn hypgeom(x: f64, sample: f64, successes: f64, population: f64, cumu
     }
     let mean = n / all * r;
     let spread = (mean * (1.0 - r / all) * ((all - n) / (all - 1.0))).sqrt();
-    if spread > 1e5 {
-        // Too many to add up, and so many that it's the normal distribution but for its skew.
+    if spread == 0.0 {
+        return Ok(f64::from(u8::from(x >= mean)));
+    }
+    if spread > 1e5 || x >= 9e15 {
+        // Too many to add up, or to count one by one, and so many that it's the normal
+        // distribution but for its skew.
         let z = (x + 0.5 - mean) / spread;
         let skew = (1.0 - 2.0 * r / all) * (1.0 - 2.0 * n / all) / spread;
         return Ok((norm_below(z) - phi(z) * (z * z - 1.0) * skew / 6.0).clamp(0.0, 1.0));

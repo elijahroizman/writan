@@ -116,6 +116,12 @@ impl SheetsView {
         let mut read = |at| {
             let mut cell = read_source_cell(&self.doc, sheet, s, &mut formulas, at);
             cell.formula = cell.formula.map(|f| self.typed_formula(sheet, at, f));
+            // Filled with its formula, what an array fills is made again where that goes.
+            let anchor = self.calc.as_ref().and_then(|c| c.arrays.children.get(&(sheet, at.row, at.col)));
+            let filled = s.cell(at).is_some_and(|c| c.spilled.yes());
+            if filled && anchor.is_some_and(|&(_, r, c)| source.contains(CellRef::new(r, c))) {
+                cell.value = Value::Empty;
+            }
             cell
         };
         let mut source_lanes: Vec<Vec<SourceCell>> = Vec::new();
