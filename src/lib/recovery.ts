@@ -330,6 +330,19 @@ function retryWhole(tabId: string) {
   schedule(tabId, movedToServer(tabId) ? 0 : MAX_WAIT)
 }
 
+/**
+ * Whether what's stored of a tab has been let go (saved or discarded) since this was called, which
+ * something that was being encrypted meanwhile mustn't undo. Forgetting a tab forgets its first edit.
+ */
+export function watchLetGo(tabId: string): () => boolean {
+  const first = opLogStart.get(tabId)
+  return () => {
+    const now = opLogStart.get(tabId)
+    // The first edit after a crash, to edits that came back and weren't saved yet.
+    return now !== first && !(!first && useWorkspace.getState().tabs.find((t) => t.id === tabId)?.recovered)
+  }
+}
+
 const protection = () => import('./protection')
 /** A tab's password. Asked for with the edits it's for: once the tab closes, it's gone, and they'd be stored without it. */
 export const passwordOf = (tabId: string) => useWorkspace.getState().tabs.find((t) => t.id === tabId)?.password
@@ -349,8 +362,10 @@ async function writeFullSnapshot(
   tabBytes: Uint8Array | null,
 ) {
   await editor?.beforeSnapshot?.()
+  const letGo = watchLetGo(tabId)
   const supportsWal = !!editor?.takeRecoveryDelta
   const tabAtStart = useWorkspace.getState().tabs.find((t) => t.id === tabId)
+  const password = tabAtStart?.password
   const revAtSnapshot = editor?.getRevision?.()
   // Reset journal right before snapshotting so edits during an async getBytes() are captured in the next delta.
   if (supportsWal) editor.resetRecoveryJournal?.()
@@ -359,14 +374,14 @@ async function writeFullSnapshot(
   let bytes: Uint8Array | null
   try {
     bytes = editor ? await committed(editor) : tabBytes
-    if (bytes) bytes = await sealDocument(tabAtStart?.password, bytes)
+    if (bytes) bytes = await sealDocument(password, bytes)
   } catch {
     return schedule(tabId, MAX_WAIT)
   }
   const base = await diskDigest(tabId)
   const { tabs } = useWorkspace.getState()
   const now = tabs.find((t) => t.id === tabId)
-  if (!bytes || !now?.dirty || stopped()) return
+  if (!bytes || !now?.dirty || stopped() || (password !== undefined && letGo())) return
   const index = tabs.indexOf(now)
   const gen = supportsWal ? newWalGen() : undefined
   const doc: RecoveredDoc = {
@@ -550,13 +565,16 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
       try {
         if (delta.length > 0) {
           const nextSeq = st.seq + 1
-          await enqueueStrict(async () => {
-            const entry: WalEntry = { docId: tabId, seq: nextSeq, gen: st.gen, op: await sealNote(tabId, now.password, delta) }
-            await withWal('readwrite', (s) => {
+          const letGo = watchLetGo(tabId)
+          const entry: WalEntry = { docId: tabId, seq: nextSeq, gen: st.gen, op: await sealNote(tabId, now.password, delta) }
+          // Saved or reloaded while it was encrypted, and the copy it was for is gone.
+          if (letGo()) return
+          await enqueueStrict(() =>
+            withWal('readwrite', (s) => {
               mustBeHere(tabId)
               s.put(entry)
-            })
-          })
+            }),
+          )
           st.seq = nextSeq
           st.count++
           st.bytes += delta.length
@@ -623,10 +641,12 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
             savedAt: Date.now(),
             walGen: gen,
           }
+          const letGo = watchLetGo(tabId)
           try {
+            const op = await sealNote(tabId, now.password, delta)
+            if (letGo()) return
             // Write the WAL entry first (scoped to `gen`), then commit the `docs` base referencing `gen`.
             await enqueueStrict(async () => {
-              const op = await sealNote(tabId, now.password, delta)
               await withWal('readwrite', (s) => {
                 mustBeHere(tabId)
                 s.delete(walRangeFor(tabId))

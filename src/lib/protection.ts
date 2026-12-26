@@ -38,7 +38,7 @@ export async function unlockTab(tabId: string, password?: string): Promise<boole
 export async function readVersion(path: string, id: string): Promise<Uint8Array> {
   const bytes = await platform.readVersion(path, id)
   if (!isProtected(bytes)) return bytes
-  const password = useWorkspace.getState().tabs.find((t) => t.path === path)?.password
+  const password = useWorkspace.getState().tabs.find((t) => t.path === path && t.password !== undefined)?.password
   const document = password === undefined ? null : await (await crypt()).openProtected(bytes, password)
   if (!document) throw new Error('This version has a different password. Open it as a copy to type it.')
   return document

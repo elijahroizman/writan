@@ -105,6 +105,9 @@ function fromTemplate(path: string, kind: DocKind, bytes: Uint8Array): DocTab {
   return { id: newId(), kind, title: stripExtension(platform.basename(path)), path: null, near: path, fromTemplate: true, bytes, loadId: 0, dirty: false }
 }
 
+/** Whether a tab's file still waits for its password. */
+export const isLocked = (tab: DocTab) => !!tab.bytes && isProtected(tab.bytes)
+
 /** What a tab's file is written as: the document, protected if it has a password. */
 const toWrite = async (document: Uint8Array, { password }: DocTab) => (password === undefined ? document : (await import('../lib/protection')).atRest(document, password))
 
@@ -529,7 +532,7 @@ async function openToCompare(tab: DocTab, path: string) {
   const { stem, ext } = splitName(path)
   // It opens next to the tab in front, which another tab's save may not be.
   ws.activate(tab.id)
-  const id = ws.openUnsaved(bytes, `${stem} (on disk)${ext}`, { replace: compareTabs.get(tab.id), near: path, password: tab.password })
+  const id = ws.openUnsaved(bytes, `${stem} (on disk)${ext}`, { replace: compareTabs.get(tab.id), near: path, password: passwordFor(tab, bytes) })
   if (!id) return
   compareTabs.set(tab.id, id)
   if (!SPLIT_KINDS.has(tab.kind)) return
@@ -1403,6 +1406,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         // Keep both moved the tab to a new file, or more was typed: the version isn't for that.
         const now = get().tabs.find((t) => t.id === id)
         if (now?.path !== path || now.dirty) return false
+        // Its password isn't typed yet, and a version from before it had one would leave it without.
+        if (now.password === undefined && isProtected(await platform.readFile(path))) throw new Error(`“${now.title}” has a password. Type it in its tab, then restore the version.`)
         const editsBefore = edits.get(id)
         // The file can have had another type then, under another name.
         bytes = await asFileType(bytes, path)
@@ -1448,7 +1453,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         const bytes = await platform.readFile(tab.path, { hold: true })
         await remember(tab.id, bytes, false)
         set({
-          tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, bytes, password: passwordFor(t, bytes), loadId: t.loadId + 1, dirty: false, recovered: false } : t)),
+          tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, bytes, password: passwordFor(t, bytes), recoveryOps: undefined, openEntry: undefined, loadId: t.loadId + 1, dirty: false, recovered: false } : t)),
         })
       } catch (err) {
         await platform.showError(saveError(err))

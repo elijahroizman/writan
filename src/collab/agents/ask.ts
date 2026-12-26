@@ -8,7 +8,7 @@
 import { create } from 'zustand'
 import { isTauri } from '../../lib/platform'
 import { useAi } from '../../state/ai'
-import { useWorkspace } from '../../state/workspace'
+import { isLocked, useWorkspace } from '../../state/workspace'
 import { tabEngines } from '../state'
 import type { AgentId } from './identity'
 import { useAgentsStatus } from './status'
@@ -83,7 +83,7 @@ export function canAsk(): boolean {
   const ws = useWorkspace.getState()
   const tab = ws.tabs.find((t) => t.id === ws.activeId)
   // Agents can't open one with a password (`openToAgents`).
-  return (isTauri || !!stand()) && !!tab && KINDS.has(tab.kind) && tab.password === undefined
+  return (isTauri || !!stand()) && !!tab && KINDS.has(tab.kind) && tab.password === undefined && !isLocked(tab)
 }
 
 /** Opens the box at the selection in the tab in front, or closes it. After an ask that failed there,

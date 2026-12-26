@@ -3,7 +3,7 @@
 // loaded with the first server or file from one.
 
 import { diskDigest, getEditor, useWorkspace, type DocTab, type RecoveredDoc } from '../state/workspace'
-import { committed, COMPACT_BYTE_LIMIT, COMPACT_OP_LIMIT, MAX_WAIT, cancelCompact, enqueueStrict, forceFullSnapshot, forget, newWalGen, onServer, opLogStart, passwordOf, revisions, schedule, scheduleCompact, sealDocument, sealNote, stopped, stored, storedMeta, timers, unadoptedOldIds, updateDocMetadata, walRangeFor, walState, withStore, withWal, type WalEntry } from './recovery'
+import { committed, COMPACT_BYTE_LIMIT, COMPACT_OP_LIMIT, MAX_WAIT, cancelCompact, enqueueStrict, forceFullSnapshot, forget, newWalGen, onServer, opLogStart, passwordOf, revisions, schedule, scheduleCompact, sealDocument, sealNote, stopped, stored, storedMeta, timers, unadoptedOldIds, updateDocMetadata, walRangeFor, walState, watchLetGo, withStore, withWal, type WalEntry } from './recovery'
 import { showMessage } from './platform'
 import { isServerPath, onMachine } from './remote'
 import { dropHolds, holdGone, startHolds, syncHolds, wantHold } from './serverHolds'
@@ -26,19 +26,6 @@ export async function startEdits(edits: RecoveredDoc[]) {
 const SERVER_COMPACT = 16
 
 const RETRY_DIFF = MAX_WAIT
-
-/**
- * Whether what's stored of a tab has been let go (saved or discarded) since this was called, which
- * something that was being encrypted meanwhile mustn't undo. Forgetting a tab forgets its first edit.
- */
-function watchLetGo(tabId: string): () => boolean {
-  const first = opLogStart.get(tabId)
-  return () => {
-    const now = opLogStart.get(tabId)
-    // The first edit after a crash, to edits that came back and weren't saved yet.
-    return now !== first && !(!first && useWorkspace.getState().tabs.find((t) => t.id === tabId)?.recovered)
-  }
-}
 
 /** Stops the write it's called in when Save As moved the tab's file while its edits were being encrypted, or Writan is quitting without them. */
 function mustBeAt(tabId: string, path: string) {

@@ -71,11 +71,14 @@ fn bytes(tag: &BytesStart, name: &str) -> Result<Vec<u8>, Error> {
 
 fn cipher(tag: &BytesStart) -> Result<Cipher, Error> {
     let hash = Hash::named(&attribute(tag, "hashAlgorithm")?);
+    let bits = number(tag, "keyBits")?;
     let known = attribute(tag, "cipherAlgorithm")? == "AES"
         && attribute(tag, "cipherChaining")? == "ChainingModeCBC"
         && number(tag, "blockSize")? == BLOCK as u32;
     match hash {
-        Some(hash) if known => Ok(Cipher { hash, key_size: number(tag, "keyBits")? as usize / 8, salt: bytes(tag, "saltValue")? }),
+        Some(hash) if known && matches!(bits, 128 | 192 | 256) => {
+            Ok(Cipher { hash, key_size: bits as usize / 8, salt: bytes(tag, "saltValue")? })
+        }
         _ => Err(Error::Unreadable("This file is protected in a way Writan can’t open.")),
     }
 }
