@@ -2137,6 +2137,11 @@ impl ParaLayout {
 
     /// The offset nearest `x` on line `li`.
     pub fn offset_at(&self, ctx: &mut Ctx, spec: &ParaSpec, li: usize, x: f64) -> u32 {
+        // Formatting can start inside an emoji, and so can a frag.
+        whole(&spec.text, self.frag_offset_at(ctx, spec, li, x))
+    }
+
+    fn frag_offset_at(&self, ctx: &mut Ctx, spec: &ParaSpec, li: usize, x: f64) -> u32 {
         let line = &self.lines[li.min(self.lines.len() - 1)];
         let frags: Vec<&Frag> = line.frags.iter().filter(|f| !matches!(f.kind, FragKind::Label { .. })).collect();
         // The end of a wrapped line is the start of the next; a click past it goes before its
@@ -2321,31 +2326,47 @@ fn letters(text: &str) -> usize {
     }
 }
 
+/// `offset`, or the start of the character it's inside, as a caret can be when someone else changes
+/// the text around it.
+fn floor(text: &str, offset: u32) -> usize {
+    let mut at = (offset as usize).min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
 /// The boundary before `offset` of a character as it shows: an emoji made of several, or a letter
 /// with its accents, is one.
 pub fn prev_boundary(text: &str, offset: u32) -> u32 {
-    let at = (offset as usize).min(text.len());
+    let at = floor(text, offset);
     GraphemeCursor::new(at, text.len(), true).prev_boundary(text, 0).ok().flatten().unwrap_or(0) as u32
 }
 
 /// The boundary after `offset` of a character as it shows.
 pub fn next_boundary(text: &str, offset: u32) -> u32 {
-    let at = (offset as usize).min(text.len());
+    let at = floor(text, offset);
     GraphemeCursor::new(at, text.len(), true).next_boundary(text, 0).ok().flatten().unwrap_or(text.len()) as u32
 }
 
-/// `at`, or the end of the character it's inside: the digit of a keycap emoji ends a word.
-fn whole(text: &str, at: usize) -> u32 {
-    match GraphemeCursor::new(at, text.len(), true).is_boundary(text, 0) {
-        Ok(false) => next_boundary(text, at as u32),
-        _ => at as u32,
+/// Whether `at` is inside a character as it shows, like after the digit of a keycap emoji.
+fn inside(text: &str, at: u32) -> bool {
+    GraphemeCursor::new(at as usize, text.len(), true).is_boundary(text, 0) == Ok(false)
+}
+
+/// `at`, or the end of the character it's inside.
+fn whole(text: &str, at: u32) -> u32 {
+    if inside(text, at) {
+        next_boundary(text, at)
+    } else {
+        at
     }
 }
 
 /// Where Backspace at `offset` deletes from: a whole emoji, but only the last mark on a letter,
 /// so that a wrong accent or vowel point can be typed again.
 pub fn backspace_boundary(text: &str, offset: u32) -> u32 {
-    let at = (offset as usize).min(text.len());
+    let at = floor(text, offset);
     let start = prev_boundary(text, offset);
     if text[start as usize..at].chars().any(is_emoji) {
         return start;
@@ -2375,7 +2396,8 @@ pub fn word_at(text: &str, offset: u32) -> (u32, u32) {
     };
     let start = text[..at].char_indices().rev().take_while(|(_, c)| kind(*c) == k).last().map(|(i, _)| i).unwrap_or(at);
     let end = at + text[at..].chars().take_while(|c| kind(*c) == k).map(char::len_utf8).sum::<usize>();
-    (start as u32, whole(text, end))
+    let start = start as u32;
+    (if inside(text, start) { prev_boundary(text, start) } else { start }, whole(text, end as u32))
 }
 
 /// Where a word movement from `offset` lands: the start of the previous word, or the end of
@@ -2386,7 +2408,7 @@ pub fn word_move(text: &str, offset: u32, forward: bool) -> u32 {
         let rest = &text[at..];
         let skip_space: usize = rest.chars().take_while(|c| !c.is_alphanumeric()).map(char::len_utf8).sum();
         let word: usize = rest[skip_space..].chars().take_while(|c| in_word(*c)).map(char::len_utf8).sum();
-        whole(text, at + skip_space + word)
+        whole(text, (at + skip_space + word) as u32)
     } else {
         let head = &text[..at];
         let skip_space: usize = head.chars().rev().take_while(|c| !c.is_alphanumeric()).map(char::len_utf8).sum();
@@ -2707,14 +2729,22 @@ mod tests {
         // The arrows pass a letter with its accent, and Backspace takes the accent.
         assert_eq!((prev_boundary("ae\u{301}", 4), next_boundary("ae\u{301}", 1)), (1, 4));
         assert_eq!(backspace_boundary("ae\u{301}", 4), 2);
-        assert_eq!((word_move("1️⃣ a", 0, true), word_at("1️⃣ a", 0)), (7, (0, 7)));
+        assert_eq!((word_move("1️⃣ a", 0, true), word_at("1️⃣ a", 0), word_at("1️⃣", 7)), (7, (0, 7), (0, 7)));
+        assert_eq!(backspace_boundary("1\u{20E3}", 4), 0);
+        // Someone else's change can leave the caret inside a character.
+        assert_eq!((prev_boundary("😂a", 1), backspace_boundary("😂a", 1), next_boundary("😂a", 1)), (0, 0, 4));
 
         // A click never lands inside one, and letter spacing is added once to each.
         let (mut host, mut measure, mut styles, s) = setup();
         let mut style = styles.get(s).clone();
         style.letter_spacing = 10.0;
         let spaced = styles.add(&mut measure, style);
+        // Bold that starts inside one.
+        let mut bold = ParaSpec::plain("👍🏽", s);
+        bold.items = vec![Item { start: 0, end: 4, kind: ItemKind::Text(s) }, Item { start: 4, end: 8, kind: ItemKind::Text(spaced) }];
         let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+        let l = layout(&mut ctx, &bold, 1000.0);
+        assert!((0..30).all(|x| [0, 8].contains(&l.offset_at(&mut ctx, &bold, 0, x as f64))));
         assert_eq!(ctx.width(spaced, &text) - ctx.width(s, &text), 10.0 * emoji.len() as f64);
         for rtl in [false, true] {
             let spec = ParaSpec { rtl, ..ParaSpec::plain(&text, s) };
