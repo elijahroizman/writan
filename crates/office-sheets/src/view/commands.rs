@@ -1171,7 +1171,9 @@ impl SheetsView {
                 r.index = i64::from(r.index).saturating_add(n).clamp(0, i64::from(crate::MAX_ROWS - 1)) as u32;
                 r.origin = clear_attr(&r.origin, "r");
                 for c in &mut r.cells {
-                    c.origin = crate::spill::moved(c, CellRef::new(from, c.col), CellRef::new(r.index, c.col));
+                    if c.origin.get().is_some() {
+                        c.origin = crate::spill::moved(c, CellRef::new(from, c.col), CellRef::new(r.index, c.col));
+                    }
                 }
             }
         }
@@ -1246,7 +1248,9 @@ impl SheetsView {
                 if c.col >= at {
                     let from = c.col;
                     c.col = i64::from(c.col).saturating_add(n).clamp(0, i64::from(crate::MAX_COLS - 1)) as u32;
-                    c.origin = crate::spill::moved(c, CellRef::new(r.index, from), CellRef::new(r.index, c.col));
+                    if c.origin.get().is_some() {
+                        c.origin = crate::spill::moved(c, CellRef::new(r.index, from), CellRef::new(r.index, c.col));
+                    }
                 }
             }
             r.origin = clear_attr(&r.origin, "spans");
