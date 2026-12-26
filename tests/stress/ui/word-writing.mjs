@@ -5,7 +5,7 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import JSZip from 'jszip'
-import { BASE, TMP, check as report, dialogText, done, launch, open } from './harness.mjs'
+import { BASE, TMP, check as report, dialogText, done, launch, open, typeEmojiInWebKitGTK } from './harness.mjs'
 
 // Details (often the saved XML) are only worth reading when a check fails.
 const check = (name, ok, detail) => report(name, ok, ok ? '' : detail)
@@ -43,6 +43,13 @@ try {
   // Choosing a style or font from a list hands the keyboard back to the document.
   await newDocument()
   let xml = await savedXml()
+
+  // An emoji on Linux, where WebKitGTK ends a composition that it never started.
+  await newDocument()
+  await page.keyboard.type('Well ')
+  await typeEmojiInWebKitGTK(page, '😀')
+  await page.keyboard.type(' done')
+  check('an emoji typed on Linux goes in once', (await savedXml()).includes('Well 😀 done'), (await savedXml()).slice(0, 3000))
 
   // A contract whose first clause goes: Update fields brings the reference to the last one along.
   await newDocument()

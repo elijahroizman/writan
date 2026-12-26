@@ -703,10 +703,11 @@ export function Pages({ engine, zoom, scroller }: Props) {
     input.value = ''
     if (text) run({ cmd: 'insertText', text })
   }
-  const onInput = () => {
-    // Anything that got into the field outside a composition was typed: take it as text.
+  const onInput = (e: React.FormEvent<HTMLTextAreaElement>) => {
+    // Anything that got into the field outside a composition was typed: take it as text. WebKitGTK
+    // sends an emoji as a composition that ends without having started: onCompositionEnd takes it.
     const input = inputRef.current!
-    if (composing.current || !input.value) return
+    if (composing.current || (e.nativeEvent as InputEvent).isComposing || !input.value) return
     const text = input.value
     input.value = ''
     run({ cmd: 'insertText', text })

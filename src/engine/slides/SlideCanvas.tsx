@@ -633,9 +633,10 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
           spellCheck={false}
           style={inputStyle}
           onKeyDown={onKeyDown}
-          onInput={() => {
+          onInput={(e) => {
             const input = inputRef.current!
-            if (composing.current || !input.value) return
+            // An emoji in WebKitGTK is a composition without a start (see the Word editor's Pages.tsx).
+            if (composing.current || (e.nativeEvent as InputEvent).isComposing || !input.value) return
             const v = input.value
             input.value = ''
             typeText(v)
