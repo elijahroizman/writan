@@ -2358,11 +2358,18 @@ impl SlidesView {
     pub fn move_caret(&mut self, host: &mut dyn Measurer, to: &str, extend: bool) {
         let Some(e) = self.sel.editing.clone() else { return };
         // The arrows go the way they point: down goes on along text that runs down the page.
-        let turn = self
-            .slides()
-            .get(self.sel.active)
-            .and_then(|s| Some(super::text::cascade(&self.doc, &self.art, s, s.frames.iter().find(|f| f.id == e.frame)?).body().vertical));
+        let vertical = self.slides().get(self.sel.active).is_some_and(|s| {
+            let frame = s.frames.iter().find(|f| f.id == e.frame);
+            frame.is_some_and(|f| super::text::cascade(&self.doc, &self.art, s, f).body().vertical != 0)
+        });
+        // With its shape's own turn and flip, to the nearest quarter.
+        let turn = if vertical { self.edit_flow(host, e.frame) } else { None };
+        let turn = turn.map(|(_, _, _, b)| ((b.rot / 90.0).round() as i32 * 90).rem_euclid(360));
         let to = match (turn, to) {
+            (Some(180), "up") => "down",
+            (Some(180), "down") => "up",
+            (Some(180), "left") => "right",
+            (Some(180), "right") => "left",
             (Some(90), "up") | (Some(270), "down") => "left",
             (Some(90), "down") | (Some(270), "up") => "right",
             (Some(90), "left") | (Some(270), "right") => "down",

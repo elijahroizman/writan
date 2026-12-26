@@ -44,6 +44,21 @@ try {
   })
   check('a PDF has changed WordArt bent too', exported.includes('letters') && !exported.includes('text'), exported.join())
 
+  // Its new letters come while other text is edited.
+  const bent = await page.evaluate(async () => {
+    const e = window.__slides
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+    e.run({ cmd: 'beginEdit', id: 52, x: null, y: null })
+    e.run({ cmd: 'insertText', text: 'Other letters' })
+    await wait(50)
+    e.run({ cmd: 'beginEdit', id: 50, x: null, y: null })
+    for (let i = 0; i < 60 && !document.querySelector('.sc-slide .gr[data-id="52"] path.ik'); i++) await wait(50)
+    e.run({ cmd: 'endEdit' })
+    await wait(300)
+    return !!document.querySelector('.sc-slide .gr[data-id="52"] path.ik')
+  })
+  check('WordArt is bent again though other text was edited meanwhile', bent)
+
   // The same in a group, whose own box follows.
   const group = await element('60')
   await page.evaluate(() => window.__slides.run({ cmd: 'replaceText', id: 61, anchor: [[0], 6], focus: [[0], 6], text: ' words that take several lines'.repeat(3) }))
