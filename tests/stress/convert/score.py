@@ -21,6 +21,7 @@ import os
 import pathlib
 import random
 import shutil
+import signal
 import statistics
 import subprocess
 import tempfile
@@ -42,9 +43,13 @@ def draw(file, folder, timeout):
     # Each run has a profile of its own, or runs at the same time wait for each other.
     with tempfile.TemporaryDirectory(prefix="writan-score-") as profile:
         command = ["soffice", f"-env:UserInstallation=file://{profile}", "--headless", "--convert-to", "pdf", "--outdir", str(folder), str(file)]
+        # A group of its own: soffice is a script, and stopping only that leaves LibreOffice running.
+        run = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         try:
-            subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
+            run.wait(timeout)
         except subprocess.TimeoutExpired:
+            os.killpg(run.pid, signal.SIGKILL)
+            run.wait()
             return None
     return pdf if pdf.exists() else None
 

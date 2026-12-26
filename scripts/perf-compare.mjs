@@ -211,6 +211,7 @@ const ALL_SCENARIOS = [
   // Slides: normal, large, and filmstrip jumps
   { name: 'normal deck', type: 'pptx', file: 'normal-deck.pptx', seconds: [11, 17], metrics: [ms('firstPaintMs', 18), ms('switchMedianMs', 1), ms('switchP90Ms', 2, 1.35), ms('editMedianMs', 1), ms('reorderMedianMs', 2), ms('filmstripScrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'old .ppt deck', type: 'ppt', seconds: [9, 12], metrics: [ms('firstPaintMs', 20), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'report from another app (.rtf)', type: 'import', seconds: [9, 12], metrics: [ms('firstPaintMs', 20), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'deck of photos, and typing in a text box that grows', type: 'pptx-photos', seconds: [14, 19], metrics: [ms('firstPaintMs', 18), ms('picturesMs', 100), ms('medianKeyMs', 1), ms('p95KeyMs', 2, 1.35), ...mt, ...mem] },
   { name: 'going through a deck of photos, and its slideshow', type: 'pptx-photo-tour', seconds: [46, 48], metrics: [ms('editorPhotoMs', 20, 1.35), ms('showPhotoMs', 20, 1.35), ...mem] },
   { name: 'open normal deck to PDF', type: 'pptx-pdf', file: 'normal-deck.pptx', seconds: [10, 12], metrics: [ms('exportMs', 20), ...mt, ...mem] },

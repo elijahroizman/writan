@@ -135,27 +135,30 @@ impl File {
     }
 
     pub fn table(&self, table: Table) -> &[u8] {
-        let entry = 0x9A + table as usize * 8;
-        // Older files list fewer.
-        if table as usize >= u16_at(&self.main, 0x98).unwrap_or(0) as usize {
-            return &[];
-        }
-        let (at, len) = (u32_at(&self.main, entry).unwrap_or(0) as usize, u32_at(&self.main, entry + 4).unwrap_or(0) as usize);
-        let rest = self.tables.get(at..).unwrap_or(&[]);
-        &rest[..len.min(rest.len())]
+        &self.tables[self.place(table)]
     }
 
     /// What's in the table stream from where a table ends: lists keep their levels there.
     pub fn after(&self, table: Table) -> &[u8] {
-        let end = self.table(table).as_ptr_range().end as usize - self.tables.as_ptr() as usize;
-        self.tables.get(end..).unwrap_or(&[])
+        &self.tables[self.place(table).end..]
+    }
+
+    fn place(&self, table: Table) -> std::ops::Range<usize> {
+        let entry = 0x9A + table as usize * 8;
+        // Older files list fewer.
+        if table as usize >= u16_at(&self.main, 0x98).unwrap_or(0) as usize {
+            return 0..0;
+        }
+        let (at, len) = (u32_at(&self.main, entry).unwrap_or(0) as usize, u32_at(&self.main, entry + 4).unwrap_or(0) as usize);
+        let at = at.min(self.tables.len());
+        at..at + len.min(self.tables.len() - at)
     }
 
     /// Where a story's characters are.
     pub fn story(&self, story: Story) -> std::ops::Range<usize> {
         let before: usize = self.lengths[..story as usize].iter().fold(0, |sum, n| sum.saturating_add(*n));
         let start = before.min(self.text.len());
-        start..before.saturating_add(self.lengths[story as usize]).min(self.text.len())
+        start..before.saturating_add(self.lengths[story as usize]).min(self.text.len()).max(start)
     }
 
     fn read_pieces(&mut self) {
