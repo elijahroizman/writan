@@ -2081,8 +2081,8 @@ def build_rtf(pages=30):
         for row in range(6):
             parts.append(r"\trowd\trgaph108\cellx3000\cellx6000\cellx9000\pard\plain\intbl\f0\fs22 ")
             parts.append("".join(rf"{word} {row}\cell " for word in ("Site", "Cost", "Owner")) + r"\row")
-        if page % 6 == 0:
-            parts.append(r"\pard\plain{\pict\pngblip\picwgoal7200\pichgoal4000 " + legacy.png(600 + page).hex() + r"}\par")
+        if page % 10 == 0:
+            parts.append(r"\pard\plain{\pict\pngblip\picwgoal7200\pichgoal4000 " + legacy.png(400 + page).hex() + r"}\par")
     return "\n".join(parts) + "}"
 
 
