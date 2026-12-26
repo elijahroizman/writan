@@ -45,7 +45,7 @@ node scripts/dev-app.mjs                              # this branch, for Macs wi
 node scripts/dev-app.mjs all --branch fix/some-branch # another branch, for every platform
 ```
 
-That builds on GitHub (`.github/workflows/dev-app.yml`), waits about 10 minutes and prints where it saved the installers. Nothing is released. The platforms are `mac-arm64`, `mac-x64`, `windows-x64`, `windows-arm64`, `linux-x64` (.deb and .rpm) and `linux-arm64`. Without the script, start **Dev app** in the Actions tab and download the installers from its run, where they stay for 14 days.
+That builds on GitHub (`.github/workflows/dev-app.yml`), waits about 10 minutes and prints where it saved the installers, with a link to download each in a browser. Nothing is released. The platforms are `mac-arm64`, `mac-x64`, `windows-x64`, `windows-arm64`, `linux-x64` (.deb and .rpm) and `linux-arm64`. Without the script, start **Dev app** in the Actions tab and download the installers from its run, where they stay for 14 days. They aren't in a zip.
 
 A branch without the workflow is merged with the one the workflow runs from, for that build only. If the two conflict, the build stops and names the files.
 

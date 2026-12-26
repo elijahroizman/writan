@@ -273,10 +273,25 @@ jobs:
           # The ticket can take a moment to be there.
           for _ in 1 2 3 4 5 6; do xcrun stapler staple "$dmg" && break; sleep 20; done
           xcrun stapler validate "$dmg"
-      - uses: actions/upload-artifact@v4
+      # Each on its own and not in a zip, which takes v7 and one file at a time. It's named after the file.
+      - uses: actions/upload-artifact@v7
+        if: runner.os != 'Linux'
         with:
-          name: Writan-Dev-${{ matrix.platform }}
-          path: out/
+          path: out/*
+          archive: false
           if-no-files-found: error
-          compression-level: 0
+          retention-days: 14
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux'
+        with:
+          path: out/*.deb
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux'
+        with:
+          path: out/*.rpm
+          archive: false
+          if-no-files-found: error
           retention-days: 14
