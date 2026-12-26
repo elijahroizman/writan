@@ -636,6 +636,13 @@ fn results_come_back_whole_from_another_branch() {
     assert_eq!(shown(&v, "A1:C3"), "10 0 33|11 . .|12 . .");
     assert!(v.undo());
     assert_eq!(shown(&v, "A1:C3"), "1 1 6|2 . .|3 . .");
+    for (formula, all) in [("=SUM(A1#)", "6|.|."), ("=A1#", "1|2|3"), ("=SORT(A1#,,-1)", "3|2|1")] {
+        let bytes = saved_by_excel(&[inputs[0], inputs[1], ("E1", formula)], HISTORY);
+        let mut v = SheetsView::open_with_now(&bytes, "x.xlsx", Some(46000.0)).unwrap();
+        set(&mut v, &[("B1", "0")]);
+        assert!(v.undo());
+        assert_eq!(shown(&v, "E1:E3"), all, "{formula}");
+    }
     // Merged cells are in its way too.
     v.toggle_merge(0, Range::parse("A2:B2").unwrap());
     assert_eq!(shown(&v, "A1:A3"), "#SPILL!|.|.");
@@ -724,4 +731,101 @@ fn arrays_come_through_whatever_theyre_in() {
     ];
     check(&data, &days);
     check(&data, &[("=WORKDAY.INTL(45000,2,\"1111111\")", "#VALUE!")]);
+}
+
+#[test]
+fn what_reads_an_array_read_by_address_follows() {
+    for formula in ["=INDIRECT(\"A1:A3\")", "=OFFSET(A1,0,0,3,1)"] {
+        let mut v = book(&[("B1", "1"), ("A1", "=SEQUENCE(B1)"), ("E1", formula), ("G1", "=E2")]);
+        set(&mut v, &[("B1", "3")]);
+        assert_eq!((shown(&v, "E1:E3"), shown(&v, "G1")), ("1|2|3".into(), "2".into()), "{formula}");
+    }
+}
+
+#[test]
+fn whatever_reads_a_blocked_array_reads_its_error() {
+    for formula in ["=INDIRECT(\"A1:A3\")", "=OFFSET(A1,0,0,3,1)", "=A1:A3", "=SEQUENCE(3)"] {
+        let mut v = book(&[("A1", "1"), ("A2", "2"), ("A3", "3"), ("F2", formula), ("H1", "=F2"), ("H2", "=IFERROR(F2,99)")]);
+        set(&mut v, &[("H3", "=SUM(F2#)"), ("H4", "=SUM(F2:F4)")]);
+        assert_eq!(shown(&v, "H1:H4"), "1|1|6|6", "{formula}");
+        for text in ["block", "again"] {
+            set(&mut v, &[("F3", text)]);
+            assert_eq!(shown(&v, "H1:H4"), "#SPILL!|99|#SPILL!|#SPILL!", "{formula}");
+        }
+        set(&mut v, &[("A1", "5")]);
+        assert_eq!(shown(&v, "H1:H2"), "#SPILL!|99", "{formula}");
+        set(&mut v, &[("F3", ""), ("A1", "1")]);
+        assert_eq!(shown(&v, "H1:H4"), "1|1|6|6", "{formula}");
+    }
+}
+
+#[test]
+fn whole_columns_stop_where_the_sheet_does() {
+    let data = [("A1", "1"), ("A2", "2"), ("A3", "3"), ("B1", "10"), ("B2", "20"), ("B3", "30"), ("C1", "14"), ("C2", "2"), ("C3", "3")];
+    // From the second row they'd go past the last one, which is Microsoft's own example.
+    for formula in ["=VLOOKUP(A:A,A:C,2,FALSE)", "=A:A", "=SORT(A:A)", "=XLOOKUP(A:A,A:A,B:B)", "=A:A*2", "=1:1"] {
+        let mut v = book(&data);
+        set(&mut v, &[("E2", formula)]);
+        assert_eq!(shown(&v, "E1:E6"), ".|#SPILL!|.|.|.|.", "{formula}");
+    }
+    // From the first they don't, and don't grow with each edit. Shorter ones fit anywhere.
+    let cases = [
+        ("E1", "=A:A*2", "2|4|6|.|.|."),
+        ("E1", "=VLOOKUP(A:A,A:C,2,FALSE)", "10|20|30|.|.|."),
+        ("E2", "=FILTER(A:A,A:A<>\"\")", ".|1|2|3|.|."),
+        ("E2", "=UNIQUE(A:A)", ".|1|2|3|0|."),
+        ("E2", "=@A:A", ".|2|.|.|.|."),
+        ("E2", "=SUM(A:A*2)", ".|12|.|.|.|."),
+    ];
+    for (cell, formula, wanted) in cases {
+        let mut v = book(&data);
+        set(&mut v, &[(cell, formula), ("G1", "=SUM(E:E)")]);
+        let total = shown(&v, "G1");
+        for text in ["7", "8", "14"] {
+            set(&mut v, &[("C1", text)]);
+            assert_eq!(shown(&v, "E1:E6"), wanted, "{formula}");
+        }
+        assert_eq!(shown(&v, "G1"), total, "{formula}");
+    }
+    // One that reads another's.
+    let mut v = book(&data);
+    set(&mut v, &[("E2", "=UNIQUE(A:A)"), ("F2", "=FILTER(E:E,E:E<>\"\")"), ("C1", "5"), ("C1", "6")]);
+    assert_eq!(shown(&v, "E2:F7"), "1 1|2 2|3 3|0 0|. .|. .");
+}
+
+#[test]
+fn a_random_size_is_the_same_throughout() {
+    let mut v = book(&[("A1", "1"), ("A2", "2"), ("A3", "3"), ("B1", "10"), ("B2", "20"), ("B3", "30")]);
+    let formulas = [
+        "=XLOOKUP(2,{1;2},SEQUENCE(RANDBETWEEN(1,2)))",
+        "=XLOOKUP(3,A1:A3,TAKE(B1:B3,RANDBETWEEN(2,3)))",
+        "=XLOOKUP(3,A1:A3,FILTER(B1:B3,RANDARRAY(3)>0.3))",
+        "=XLOOKUP({2;3},A1:A3,TAKE(B1:B3,RANDBETWEEN(2,3)))",
+    ];
+    for formula in formulas {
+        for _ in 0..60 {
+            let got = result(&mut v, formula);
+            assert!(["2", "20", "30", "#VALUE!", "20|30", "#VALUE!|#VALUE!", "#CALC!"].contains(&&*got), "{formula} gave {got}");
+        }
+    }
+}
+
+#[test]
+fn row_numbers_are_whole_in_other_functions() {
+    let cases = [
+        ("=MAX(ROW(B5:D14))", "14"),
+        ("=MAX(COLUMN(B5:D14))", "4"),
+        ("=ADDRESS(MAX(ROW(B5:D14)),MAX(COLUMN(B5:D14)))", "$D$14"),
+        ("=SUM(ROW(1:10))", "55"),
+        ("=MATCH(2,ROW(1:3),0)", "2"),
+        ("=XMATCH(2,ROW(A1:A3))", "2"),
+        ("=SUMPRODUCT(ROW(A1:A4))", "10"),
+        ("=INDEX({1,2;3,4},2)", "3 4"),
+        ("=XLOOKUP(2,{1;2;3},{10,11;20,21;30,31})", "20 21"),
+        ("=SUM(XLOOKUP(7,A1:A3,B1:B3,B1:B2))", "30"),
+        ("=SUM(XLOOKUP(7,A1:A3,B1:B3,{12;13}))", "25"),
+        ("=COLUMNS(PIVOTBY(SEQUENCE(100000,1,1,0),MOD(SEQUENCE(100000),15000),SEQUENCE(100000),PERCENTOF,0,0,,0,,,3))", "15001"),
+        ("=SUM(DROP(PIVOTBY({1;1;2},HSTACK({1;1;2},{1;2;1}),{5;6;7},PERCENTOF,0,0,,0,,,3),2,1))", "2"),
+    ];
+    check(&[("A1", "1"), ("A2", "2"), ("A3", "3"), ("B1", "10"), ("B2", "20"), ("B3", "30")], &cases);
 }

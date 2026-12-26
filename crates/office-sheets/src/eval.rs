@@ -2578,16 +2578,25 @@ fn call_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
     arguments!(args: arg, n_arg, optional_num, need);
     Ok(match name {
         "SUMIFS" | "COUNTIFS" | "AVERAGEIFS" | "MAXIFS" | "MINIFS" => conditional_aggregate(name, args, book)?,
+        // Worked out once, as it's looked at twice, and RANDBETWEEN could make it another size.
+        "XLOOKUP" if args.get(2).is_some_and(|a| !matches!(a, Expr::Ref(_) | Expr::Name(..) | Expr::Table(_)) && !refers(a, book)) => {
+            const RETURNED: &str = "\u{4}";
+            let returned = eval_inner(&args[2], book).unwrap_or_else(V::Err);
+            let mut args = args.to_vec();
+            args[2] = Expr::Name(None, RETURNED.into());
+            let outer = book.scope.clone();
+            book.scope = bind(&book.scope, RETURNED, returned.into());
+            let found = call_function(name, &args, book);
+            book.scope = outer;
+            return found;
+        }
         "XLOOKUP" | "XMATCH" => {
             let (at, across) = find_in(name, args, book)?;
             match at {
                 Some(at) if name == "XMATCH" => V::Num((at + 1) as f64),
                 None if name == "XLOOKUP" && args.get(3).is_some_and(|a| !matches!(a, Expr::Missing)) => {
-                    if book.array {
-                        eval_inner(&args[3], book)?
-                    } else {
-                        arg(3, book)?
-                    }
+                    // All of it: where one value is wanted, whatever asked takes one.
+                    eval_inner(&args[3], book)?
                 }
                 None => return Err("#N/A"),
                 Some(at) => {
@@ -2601,10 +2610,13 @@ fn call_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                         }
                         return reference(&boxed(sheet, found.1, found.2, found.3, found.4), book);
                     }
-                    let mut g = grid(&args[2], book)?;
-                    let found =
-                        if across { g.into_iter().map(|mut row| vec![row.swap_remove(at)]).collect() } else { vec![g.swap_remove(at)] };
-                    shaped(found)
+                    let g = grid(&args[2], book)?;
+                    let line: Option<Vec<Vec<V>>> = if across {
+                        g.iter().map(|row| row.get(at).map(|v| vec![v.clone()])).collect()
+                    } else {
+                        g.into_iter().nth(at).map(|row| vec![row])
+                    };
+                    shaped(line.ok_or("#VALUE!")?)
                 }
             }
         }

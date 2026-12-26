@@ -3520,6 +3520,30 @@ mod tests {
         }
     }
 
+    /// Arrays that depend on how far the sheet or another array goes come out alike.
+    #[test]
+    fn arrays_that_read_others_agree_on_every_copy() {
+        let mut room = Room::new(&book(), 2);
+        for (cell, text) in [("J1", "1"), ("K1", "=SEQUENCE(J1)"), ("L1", "=INDIRECT(\"K1:K3\")"), ("N1", "=L2")] {
+            set(&mut room, 0, cell, text);
+        }
+        for (cell, text) in [("P2", "=VLOOKUP(A:A,A:C,2,FALSE)"), ("Q1", "=A:A"), ("R2", "=UNIQUE(A:A)"), ("S2", "=FILTER(B:B,B:B<>\"\")")]
+        {
+            set(&mut room, 0, cell, text);
+        }
+        for (i, text) in ["3", "2", "4", "1", "3"].into_iter().enumerate() {
+            set(&mut room, i % 2, "J1", text);
+            set(&mut room, (i + 1) % 2, "A3", text);
+            let shown = |v: &SheetsView| -> Vec<String> {
+                let s = &v.sheets()[0];
+                (0..12).flat_map(|r| (9..20).map(move |c| s.value(CellRef::new(r, c)).display())).collect()
+            };
+            assert_eq!(shown(&room.views[0]), shown(&room.views[1]), "after {text}");
+            room.agree();
+        }
+        assert_eq!(room.views[0].sheets()[0].value(at("N1")).display(), "2");
+    }
+
     /// What only Excel can work out is on every copy again once it's put back on one.
     #[test]
     fn an_array_only_excel_works_out_comes_back_on_every_copy() {
