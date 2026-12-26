@@ -90,7 +90,8 @@ struct FaceKey {
 
 /// The engine's side of measuring: fonts by number, and a cache of widths in front of the host.
 /// Widths are measured once per `(family, bold, italic)` face at 100px and scaled linearly by
-/// font size, so headings, body text and footnotes share one cache entry per word.
+/// font size, so headings, body text and footnotes share one cache entry per word. Text with
+/// emoji is measured at each size: a Mac's are wider for their size in small text.
 pub struct Measure {
     fonts: Vec<Font>,
     ids: HashMap<Font, FontId>,
@@ -181,6 +182,16 @@ impl Measure {
             return 0.0;
         }
         let idx = id.0 as usize;
+        if !text.is_ascii() && text.chars().any(is_emoji) {
+            // Fonts count down from the top here, where no face's number is.
+            let key = (!id.0, hash_str(text));
+            if let Some(&w) = self.widths.get(&key) {
+                return w;
+            }
+            let w = self.prev_widths.get(&key).copied().unwrap_or_else(|| host.width(&self.fonts[idx], text));
+            self.insert_width(key, w);
+            return w;
+        }
         let face_id = self.font_face[idx];
         let scale = self.fonts[idx].px() / 100.0;
         let key = (face_id, hash_str(text));
@@ -196,6 +207,11 @@ impl Measure {
         self.insert_width(key, w100);
         w100 * scale
     }
+}
+
+/// Whether `c` can be drawn as an emoji, or makes the character before it one (`EMOJI_SIZED` in src/engine/host.ts).
+pub(crate) fn is_emoji(c: char) -> bool {
+    matches!(c, '\u{20E3}' | '\u{2300}'..='\u{2BFF}' | '\u{FE0F}' | '\u{1F000}'..='\u{1FBFF}')
 }
 
 #[inline]
@@ -251,6 +267,28 @@ mod tests {
         fn metrics(&mut self, font: &Font) -> Metrics {
             self.0.metrics(font)
         }
+    }
+
+    #[test]
+    fn emoji_are_measured_at_their_own_size() {
+        // As on a Mac, where one is wider for its size in small text.
+        struct Mac(usize);
+        impl Measurer for Mac {
+            fn width(&mut self, font: &Font, text: &str) -> f64 {
+                self.0 += 1;
+                font.px() * if font.px() < 24.0 && text.contains('😂') { 1.25 } else { 1.0 }
+            }
+            fn metrics(&mut self, _: &Font) -> Metrics {
+                Metrics::default()
+            }
+        }
+        let (mut host, mut m) = (Mac(0), Measure::new());
+        let [small, large] = [1600, 3200].map(|size| m.font_id(&Font { family: "A".into(), bold: false, italic: false, size }));
+        for _ in 0..2 {
+            assert_eq!([small, large].map(|f| m.width(&mut host, f, "😂")), [20.0, 32.0]);
+            assert_eq!([small, large].map(|f| m.width(&mut host, f, "é")), [16.0, 32.0]);
+        }
+        assert_eq!(host.0, 3, "letters are measured once for every size");
     }
 
     #[test]
