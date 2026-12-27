@@ -1004,8 +1004,8 @@ fn write_follower(cell: &SheetCell, origin: &Element, row_1: &str, out: &mut Str
     true
 }
 
-/// `drawing`: the sheet's drawing changed, to this relationship id or to none. `notes` is the one of its
-/// legacy drawing, when its comments need that.
+/// `drawing`: the sheet's drawing changed, to this relationship id or to none. `notes` is the same
+/// for its legacy drawing, which has its comments' boxes.
 #[allow(clippy::too_many_arguments)]
 fn write_sheet(
     sheet: &Sheet,
@@ -1013,7 +1013,7 @@ fn write_sheet(
     strings: &mut Strings,
     same: bool,
     drawing: Option<Option<String>>,
-    notes: Option<String>,
+    notes: Option<Option<String>>,
     controls: &[(String, ChartAnchor)],
     out: &mut Out,
 ) -> Result<()> {
@@ -1052,8 +1052,10 @@ fn write_sheet(
         None => {}
     }
     super::comments::take(&mut root);
-    if let Some(rid) = notes {
-        root.place(Element::new(ns::X, "legacyDrawing").with_attr(ns::R, "id", rid), WORKSHEET);
+    match notes {
+        Some(Some(rid)) => root.place(Element::new(ns::X, "legacyDrawing").with_attr(ns::R, "id", rid), WORKSHEET),
+        Some(None) => _ = root.remove_children(ns::X, "legacyDrawing"),
+        None => {}
     }
     if !controls.is_empty() {
         super::drawings::move_in_sheet(&mut root, controls);

@@ -311,6 +311,62 @@ fn a_crash_log_goes_on_from_the_saved_file() {
     }
 }
 
+/// Notes from other apps, with no ids, and one with only plain text and how it's read aloud.
+#[test]
+fn notes_without_ids_or_runs_are_kept() {
+    let mut pkg = Package::read(&from_excel(false)).unwrap();
+    let x = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    let note = |text: &str| {
+        format!(
+            r#"<comments xmlns="{x}"><authors><author>Ben</author></authors><commentList><comment ref="A2" authorId="0"><text><t>{text}</t><rPh sb="0" eb="1"><t>ト</t></rPh></text></comment></commentList></comments>"#
+        )
+    };
+    let (one, two) = ("xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml");
+    let mut rels = pkg.rels(one).unwrap();
+    rels.0.retain(|r| !r.is("threadedComment"));
+    pkg.put_rels(one, &rels);
+    pkg.replace("xl/comments1.xml", note("東京").into_bytes()).unwrap();
+    pkg.put("xl/comments2.xml", note("Other").into_bytes(), "application/xml");
+    pkg.relate(two, "comments", "xl/comments2.xml").unwrap();
+    let mut v = open(&pkg.to_bytes().unwrap());
+    let first = v.comments(0)[0].first.id.clone();
+    edit(&mut v, &first, None, "東京都").unwrap();
+    cut(&mut v, "A2", 1, "C3");
+    assert_eq!((says(&v, 0), says(&v, 1)), (vec![], vec!["A2!: Ben Other".to_string(), "C3!: Ben 東京都".into()]));
+    let (back, _) = saved(&mut v);
+    assert_eq!(markup(&back), markup(&v));
+}
+
+/// A comment cut to another sheet takes along what someone does to it meanwhile, and is only there.
+#[test]
+fn a_comment_cut_to_another_sheet_takes_changes_along() {
+    let base = "D4: Ana Is this right, @Ana? / Ana Yes";
+    let changes: [(fn(&mut SheetsView), String); 3] = [
+        (|v| reply(v, ANA, 1, "Mine").unwrap(), format!("{base} / Cy Mine")),
+        (|v| edit(v, ANA, Some(REPLY), "No").unwrap(), base.replace("Yes", "No")),
+        (|v| resolve(v, ANA, true).unwrap(), base.replace("D4", "D4x")),
+    ];
+    for (change, after) in changes {
+        for first in [0, 1] {
+            let mut room = room(2);
+            cut(&mut room.views[0], "B2", 1, "D4");
+            change(&mut room.views[1]);
+            room.send(first);
+            room.send(1 - first);
+            room.sync();
+            assert_eq!(markup(&room.views[0]), markup(&room.views[1]), "{after}, {first} first");
+            assert_eq!(
+                (says(&room.views[0], 0), says(&room.views[0], 1)),
+                (vec!["C5!: Ben Check the total".to_string()], vec![after.clone()]),
+                "{first} first"
+            );
+            assert!(room.views[1].undo());
+            room.sync();
+            assert_eq!(says(&room.views[0], 1), [base], "{after} undone, {first} first");
+        }
+    }
+}
+
 fn room(n: usize) -> TestRoom<SheetsView> {
     let bytes = from_excel(false);
     TestRoom::from_views((0..n).map(|_| open(&bytes)).collect())
@@ -389,6 +445,16 @@ fn an_answer_in_a_deleted_row_is_told() {
     assert_eq!(says(&room.views[1], 0), ["C4!: Ben Check the total"]);
     let lost = &room.views[1].collab_lost()[0];
     assert_eq!((lost["what"].as_str(), lost["text"].as_str(), lost["sheet"].as_str()), (Some("comment"), Some("Mine"), Some("Sheet1")));
+}
+
+#[test]
+fn resolving_it_at_once_isnt_lost() {
+    let mut room = room(2);
+    room.views.iter_mut().for_each(|v| resolve(v, ANA, true).unwrap());
+    room.sync();
+    for v in &room.views {
+        assert_eq!((v.collab_lost(), v.comments(0)[0].resolved), (serde_json::json!([]), true));
+    }
 }
 
 #[test]
@@ -486,6 +552,8 @@ fn random_comments_agree() {
         assert!(all[0] == all[1] && all[1] == all[2], "round {round}");
         let cells = |v: &SheetsView, s| v.comments(s).iter().map(|c| (c.row, c.col)).collect::<Vec<_>>();
         let twice = (0..2).any(|s| cells(&room.views[0], s).windows(2).any(|w| w[0] == w[1]));
+        let ids: Vec<_> = (0..2).flat_map(|s| room.views[0].comments(s)).map(|c| c.first.id).collect();
+        assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), ids.len(), "round {round}: one is there twice");
         let (back, _) = saved(&mut room.views[0]);
         if !twice {
             assert_eq!(markup(&back), all[0], "round {round}");

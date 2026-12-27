@@ -4,9 +4,10 @@ import { IconButton, Section } from '../../components/ui'
 import { useEngineSelector } from '../../engine/selector'
 import type { CellComment, CellCommentOp, SheetsEngine } from '../../engine/sheets/engine'
 import { columnName } from '../../engine/sheets/engine'
+import { quoteSheet } from '../../engine/sheets/formula'
 import { useName } from '../../state/name'
 import { withKeys } from '../../state/shortcuts'
-import { Count } from '../blocks'
+import { Act, ActGrid, Count } from '../blocks'
 import { CommentCard, Composer, PeekCard, type PeekBox, type Post } from '../comments'
 
 /** More cards than this push the sections under them out of reach. The rest show once asked for. */
@@ -23,6 +24,11 @@ export function commentAt(engine: SheetsEngine): CellComment | undefined {
   return engine.commentsOf(sheet).find((c) => covers(c, row, col))
 }
 
+/** What's being written. A new one each time, as the engine has its cell. */
+export interface DraftComment {
+  note: boolean
+}
+
 export interface CommentActions {
   add: (note: boolean) => void
   run: (op: CellCommentOp) => void
@@ -32,7 +38,7 @@ export interface CommentActions {
 }
 
 /** The inspector's Comments section: add one on the picked cell, and every comment and note on the sheet. */
-export const CommentsSection = memo(function CommentsSection({ engine, draft, actions }: { engine: SheetsEngine; draft: 'comment' | 'note' | null; actions: CommentActions }) {
+export const CommentsSection = memo(function CommentsSection({ engine, draft, actions }: { engine: SheetsEngine; draft: DraftComment | null; actions: CommentActions }) {
   const { list, sheet, row, col, csv, at } = useEngineSelector(
     engine,
     (e) => ({
@@ -51,7 +57,7 @@ export const CommentsSection = memo(function CommentsSection({ engine, draft, ac
   useEffect(() => setAll(false), [sheet])
   const open = list.filter((c) => !c.resolved).length
   const taken = list.some((c) => covers(c, row, col))
-  const place = at.split(',').map(Number)
+  const [on, r, c] = at.split(',').map(Number)
   const shown = all || list.length <= MOST ? list : list.filter((c, i) => i < MOST || covers(c, row, col))
   return (
     <Section
@@ -74,17 +80,17 @@ export const CommentsSection = memo(function CommentsSection({ engine, draft, ac
     >
       {draft && (
         <div className="comment active">
-          <div className={`comment-quote ${at ? '' : 'lost'}`}>{at ? cellName(place[1], place[2]) : 'Deleted cell'}</div>
-          <Composer autoFocus placeholder={draft === 'note' ? 'Add a note' : 'Add a comment'} submitLabel={draft === 'note' ? 'Add note' : 'Comment'} onSubmit={actions.post} onCancel={actions.cancel} />
+          <div className={`comment-quote ${at ? '' : 'lost'}`}>{at ? `${on === sheet ? '' : `${quoteSheet(engine.sheets[on]?.name ?? '')}!`}${cellName(r, c)}` : 'Deleted cell'}</div>
+          <Composer autoFocus placeholder={draft.note ? 'Add a note' : 'Add a comment'} submitLabel={draft.note ? 'Add note' : 'Comment'} onSubmit={actions.post} onCancel={actions.cancel} />
         </div>
       )}
       {shown.map((c) => (
-        <CellCard key={c.id} engine={engine} comment={c} active={!draft && covers(c, row, col)} name={name} actions={actions} />
+        <CellCard key={c.id} engine={engine} comment={c} active={covers(c, row, col)} name={name} actions={actions} />
       ))}
       {shown.length < list.length && (
-        <button type="button" className="act" onClick={() => setAll(true)}>
-          <span className="act-label">{`Show ${list.length - shown.length} more`}</span>
-        </button>
+        <ActGrid columns={1}>
+          <Act icon={null} label={`Show ${list.length - shown.length} more`} onClick={() => setAll(true)} />
+        </ActGrid>
       )}
     </Section>
   )
@@ -130,6 +136,10 @@ export function useCellPeek(engine: SheetsEngine) {
     [engine],
   )
   showing.current = !!peek
+  // The cell isn't under the pointer any more, or its comment is gone.
+  const { sheet } = engine.state
+  const gone = !!peek && !engine.commentsOf(sheet).some((c) => c.id === peek.id)
+  useEffect(() => hover(null), [hover, sheet, engine.gridRevision, gone])
   const thread = peek ? engine.commentsOf(engine.state.sheet).find((c) => c.id === peek.id) : undefined
   return { hover, card: peek && thread ? <PeekCard thread={thread} at={peek.at} /> : null }
 }
