@@ -992,11 +992,7 @@ fn resolve_table(doc: &mut Document, part: &str, t: &mut Table, accept: bool, co
         }
         for cell in &mut row.cells {
             if let Some(old) = resolve_properties(&mut cell.origin, "tcPr", accept, count) {
-                cell.fill = old
-                    .child(ns::W, "shd")
-                    .and_then(|s| s.attr_ns(ns::W, "fill"))
-                    .and_then(office_core::drawing::Rgb::parse)
-                    .map(office_core::drawing::Color::rgb);
+                cell.fill = old.child(ns::W, "shd").and_then(office_core::formats::docx::read_shading);
             }
             resolve_blocks(doc, part, &mut cell.blocks, accept, count)?;
         }

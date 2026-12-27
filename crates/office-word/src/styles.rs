@@ -246,6 +246,12 @@ impl Styles {
         self.resolve_run_with_toggles(para, direct, None, theme).props
     }
 
+    /// The same in a table, whose style has text look like `table`: over the document's defaults, and under the
+    /// styles of the paragraph and the text.
+    pub fn resolve_run_in(&self, table: Option<&RunProps>, para: &ParaProps, direct: &RunProps, theme: Option<&Theme>) -> RunProps {
+        self.resolve_run_over(table, para, direct, None, theme).props
+    }
+
     /// Full Word run formatting, including toggles awaiting fields in the shared model.
     /// `direct_xml` is the run's raw w:rPr for those additional direct properties.
     pub fn resolve_run_with_toggles(
@@ -255,9 +261,26 @@ impl Styles {
         direct_xml: Option<&Element>,
         theme: Option<&Theme>,
     ) -> ResolvedRun {
+        self.resolve_run_over(None, para, direct, direct_xml, theme)
+    }
+
+    fn resolve_run_over(
+        &self,
+        table: Option<&RunProps>,
+        para: &ParaProps,
+        direct: &RunProps,
+        direct_xml: Option<&Element>,
+        theme: Option<&Theme>,
+    ) -> ResolvedRun {
         let para_style = para.style.as_deref().or_else(|| self.default_of(StyleKind::Paragraph).map(|s| s.id.as_str()));
         let mut r = self.default_run.clone();
         let mut toggles = self.default_run_toggles.clone();
+        if let Some(table) = table {
+            r.overlay(table);
+            if table.strike.is_some() {
+                (toggles.strike, toggles.double_strike) = (None, None);
+            }
+        }
         if toggles.strike.is_none() && toggles.double_strike.is_none() {
             match r.strike {
                 Some(Strike::Single) => toggles.strike = Some(true),
@@ -363,7 +386,7 @@ fn parse_style(el: &Element) -> Option<Style> {
 }
 
 /// The children of `w:style`, in schema order.
-const STYLE: &[&[&str]] = &[
+pub(crate) const STYLE: &[&[&str]] = &[
     &["name"],
     &["aliases"],
     &["basedOn"],
@@ -406,6 +429,48 @@ pub(crate) const LEVEL: &[&[&str]] = &[
     &["pPr"],
     &["rPr"],
 ];
+/// The same of a table style's part, and of what it and a table say of the table and its cells.
+pub(crate) const PART: &[&[&str]] = &[&["pPr"], &["rPr"], &["tblPr"], &["trPr"], &["tcPr"]];
+pub(crate) const TABLE: &[&[&str]] = &[
+    &["tblStyle"],
+    &["tblpPr"],
+    &["tblOverlap"],
+    &["bidiVisual"],
+    &["tblStyleRowBandSize"],
+    &["tblStyleColBandSize"],
+    &["tblW"],
+    &["jc"],
+    &["tblCellSpacing"],
+    &["tblInd"],
+    &["tblBorders"],
+    &["shd"],
+    &["tblLayout"],
+    &["tblCellMar"],
+    &["tblLook"],
+    &["tblCaption"],
+    &["tblDescription"],
+    &["tblPrChange"],
+];
+pub(crate) const CELL: &[&[&str]] = &[
+    &["cnfStyle"],
+    &["tcW"],
+    &["gridSpan"],
+    &["hMerge"],
+    &["vMerge"],
+    &["tcBorders"],
+    &["shd"],
+    &["noWrap"],
+    &["tcMar"],
+    &["textDirection"],
+    &["tcFitText"],
+    &["vAlign"],
+    &["hideMark"],
+    &["cellIns", "cellDel", "cellMerge"],
+    &["tcPrChange"],
+];
+pub(crate) const TABLE_SIDES: &[&[&str]] = &[&["top"], &["left", "start"], &["bottom"], &["right", "end"], &["insideH"], &["insideV"]];
+pub(crate) const CELL_SIDES: &[&[&str]] =
+    &[&["top"], &["left", "start"], &["bottom"], &["right", "end"], &["insideH"], &["insideV"], &["tl2br"], &["tr2bl"]];
 pub(crate) const DEFINITION: &[&[&str]] =
     &[&["nsid"], &["multiLevelType"], &["tmpl"], &["name"], &["styleLink"], &["numStyleLink"], &["lvl"]];
 pub(crate) const OVERRIDE: &[&[&str]] = &[&["startOverride"], &["lvl"]];
@@ -457,19 +522,25 @@ pub(crate) fn merge(base: &Element, ours: &Element, theirs: &Element, prefer: bo
         "lvl" => LEVEL,
         "abstractNum" => DEFINITION,
         "lvlOverride" => OVERRIDE,
+        "tblStylePr" => PART,
+        "tblPr" => TABLE,
+        "tcPr" => CELL,
+        "tblBorders" => TABLE_SIDES,
+        "tcBorders" => CELL_SIDES,
         _ => STYLE,
     };
     for c in base.elements().chain(theirs.elements()) {
         let space = c.ns.as_deref().unwrap_or(ns::W);
-        // A list's levels are each a setting of their own.
-        let level = c.attr_ns(ns::W, "ilvl");
-        let like = |e: &&Element| e.is(space, &c.local) && e.attr_ns(ns::W, "ilvl") == level;
+        // A list's levels are each a setting of their own, and so are a table style's parts.
+        let key = if c.local == "tblStylePr" { "type" } else { "ilvl" };
+        let level = c.attr_ns(ns::W, key);
+        let like = |e: &&Element| e.is(space, &c.local) && e.attr_ns(ns::W, key) == level;
         let [was, here, there] = [base, ours, theirs].map(|e| e.elements().find(like));
         if same(there, was) || same(there, here) {
             continue;
         }
         // Repeated children, such as tab stops, count as one setting.
-        let list = matches!(c.local.as_str(), "tabs" | "tblPr" | "tblStylePr");
+        let list = c.local == "tabs";
         let merged = if same(here, was) || (prefer && (list || there.is_none())) {
             there.cloned()
         } else if list {
