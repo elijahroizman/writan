@@ -4,7 +4,8 @@
 // answers with the shape or slide as it is once everyone has the change.
 
 import { dateField } from '../../engine/dates'
-import { DESIGNS, type Element, type Footers, type SlidesEngine } from '../../engine/slides/engine'
+import { DESIGNS } from '../../engine/slides/designs'
+import type { Element, Footers, SlidesEngine } from '../../engine/slides/engine'
 import { ALT, altArg, altNow, type Answer, type Args, bool, BOX, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, int, need, num, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
 import { boxesLike } from '../../check/titles'
 import { draw, type Mark, naturalSize } from './picture'
