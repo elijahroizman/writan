@@ -72,6 +72,9 @@ fn a_block_goes_on_as_a_paste_does() {
     // A block that looks the same all over covers as much.
     paint(&mut v, "A1:B1", "D10");
     assert_eq!(format(&v, "E10"), format(&v, "B1"));
+    // One cell's reaches the end of a big selection.
+    paint(&mut v, "A1", "A20:Z1020");
+    assert_eq!(format(&v, "Z1020"), format(&v, "A1"));
 }
 
 #[test]

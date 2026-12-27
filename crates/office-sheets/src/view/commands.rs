@@ -42,7 +42,7 @@ pub struct FormatPatch {
     pub borders: Option<String>,
     /// All of a format, from the format painter.
     #[serde(skip)]
-    pub whole: Option<crate::CellFormat>,
+    pub whole: Option<Box<crate::CellFormat>>,
 }
 
 /// The spreadsheet-only clipboard format, alongside the plain-text values for other apps.
@@ -171,6 +171,15 @@ impl SheetsView {
     }
 
     // ---- recording changes ----
+
+    /// Makes the changes until [`SheetsView::end_group`] one step to undo.
+    pub fn begin_group(&mut self) {
+        self.history.begin_group(self.sel);
+    }
+
+    pub fn end_group(&mut self) {
+        self.history.end_group();
+    }
 
     pub(super) fn record_step(&mut self, step: CStep, before: SheetSel) {
         self.record(vec![step], before);
@@ -3333,7 +3342,7 @@ fn parse_ref(src: &str, at: usize, sheet: Option<String>) -> Option<(Reference, 
 /// Applies `patch` to the format of the cell at `at`. Outside borders go around `range`.
 pub(super) fn apply_patch(f: &mut crate::CellFormat, patch: &FormatPatch, at: CellRef, range: Range) {
     if let Some(whole) = &patch.whole {
-        *f = whole.clone();
+        *f = (**whole).clone();
     }
     if let Some(b) = patch.bold {
         f.font.bold = b;

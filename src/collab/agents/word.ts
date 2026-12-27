@@ -421,22 +421,26 @@ function formatWord(e: WordEngine, args: Args, at: At, history?: History): Answe
   const like = likeN === undefined ? null : para(paras, likeN)
   // Another paragraph's formatting goes on before the rest: with the paragraph's, or with `find` only the text's.
   let copied: string | null = null
+  const copy = () => {
+    if (!like) return
+    select(e, [like.path, 0], [like.path, like.text.length])
+    copied = e.copyFormat()
+    if (copied && find) copied = JSON.stringify({ ...JSON.parse(copied), para: null })
+  }
   const paint = () => void (copied && e.paintFormat(copied, false))
   // A style goes on whole paragraphs, before the formatting that goes over it.
   const restyle = () => {
-    if (like) {
-      select(e, [like.path, 0], [like.path, like.text.length])
-      copied = e.copyFormat()
-    }
     if (!style) return
     select(e, [from.path, 0], [to.path, to.text.length])
     e.run({ cmd: 'style', id: style })
   }
   if (!find) {
     grouped(e, () => {
-      restyle()
+      copy()
       select(e, [from.path, 0], [to.path, to.text.length])
       paint()
+      restyle()
+      select(e, [from.path, 0], [to.path, to.text.length])
       applyFormat(e, args, false)
       // Bold and the like a paragraph at a time: turning one off across paragraphs of different
       // styles would follow only the first one's style.
@@ -455,6 +459,7 @@ function formatWord(e: WordEngine, args: Args, at: At, history?: History): Answe
   if (!paras.slice(fromN - 1, toN).some((p) => p.text.toLowerCase().includes(q))) throw new ToolError(`“${find}” isn’t in ${fromN === toN ? `paragraph ${fromN}` : `paragraphs ${fromN}–${toN}`}.`)
   let count = 0
   grouped(e, () => {
+    copy()
     restyle()
     for (let n = fromN; n <= toN; n++) {
       const p = paras[n - 1]
