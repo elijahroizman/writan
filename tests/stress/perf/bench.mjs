@@ -409,6 +409,13 @@ try {
       if (focus() !== '0.0.0.8') throw Error('Enter did not split the first cell')
       return { tabMs, enterMs }
     })
+    console.log(JSON.stringify({ type, file, appMs, ...stats, errors: logs, failures }))
+  } else if (type === 'docx-table-style') {
+    // On its own, as the code it loads on demand would count as memory the typing above holds.
+    const file = target ?? `${root}generated/table-report.docx`
+    await open(page, file)
+    await page.waitForFunction(() => window.__docxEditor && !window.__docxEditor.progressive)
+    await page.evaluate(() => window.__docxEditor.run({ cmd: 'move', to: 'docStart', extend: false }))
     // The table put in another style, and back. Main can't before this is in.
     const tableStyleMs = await page.evaluate(async () => {
       const editor = window.__docxEditor
@@ -425,7 +432,7 @@ try {
       }
       return times.sort((a, b) => a - b)[2]
     })
-    console.log(JSON.stringify({ type, file, appMs, ...stats, tableStyleMs, errors: logs, failures }))
+    console.log(JSON.stringify({ type, file, appMs, tableStyleMs, errors: logs, failures }))
   } else if (type === 'docx-paragraphs') {
     // Paragraph formatting with the inspector showing it: caret moves across paragraphs, then
     // indents and line spacing over the whole document, each drawn and undone.
