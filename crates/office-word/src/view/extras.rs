@@ -328,7 +328,8 @@ pub fn own_art(el: &Element) -> [Option<&str>; 3] {
 }
 
 /// The lines that are more than one, or that aren't straight, which `office_engine::borders` draws.
-const LINES: [&str; 17] = [
+const LINES: [&str; 18] = [
+    "dashDotStroked",
     "double",
     "triple",
     "thinThickSmallGap",
@@ -355,7 +356,7 @@ impl Border {
             "dotted" => Some("dotted"),
             "dashed" => Some("dashed"),
             "dashSmallGap" => Some("sysDash"),
-            "dotDash" | "dashDotStroked" => Some("sysDashDot"),
+            "dotDash" => Some("sysDashDot"),
             "dotDotDash" => Some("sysDashDotDot"),
             name => LINES.into_iter().find(|l| *l == name).or(Some("solid")),
         };

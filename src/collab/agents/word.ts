@@ -162,6 +162,7 @@ export const WORD_TOOLS: Tool[] = [
         border_line: { type: 'string', enum: LINES.map((l) => l.value) },
         border_width: { type: 'number', description: 'In points, 0.25 to 12.' },
         border_color: { type: 'string', description: 'Like "#2F5496".' },
+        border_side: { type: 'string', enum: SIDES, description: 'The line, width, color and distance are for this side only. The others stay.' },
         border_distance: { type: 'integer', description: 'Points between the borders and the text, 0 to 31.' },
         shading: { type: 'string', description: 'The color behind them, like "#FFF2CC", or "none".' },
         tab_stops: {
@@ -685,12 +686,13 @@ function formatParagraphs(e: WordEngine, paras: Para[], args: Args, at: At, hist
   }
   if (sides || Object.keys(look).length) {
     const there = now.borders ?? []
-    if (!sides && !there.length) throw new ToolError('Give borders too: the sides to put the line on.')
+    if (!sides && !there.length && !args.border_side) throw new ToolError('Give borders too: the sides to put the line on.')
     const own = LINES.find((l) => l.value === line)?.size ?? 4
     // As the others are, but as far from the text as its own side is.
     const like = { line: there[0]?.line ?? 'single', size: Math.max(there[0]?.size ?? 4, own), color: there[0]?.color ?? 'auto' }
-    const on = sides ?? there.map((b) => b.side)
-    set.borders = SIDES.map((side) => ({ ...like, ...there.find((b) => b.side === side), ...look, side, ...(on.includes(side) ? {} : { line: 'none' }) }))
+    const only = str(args, 'border_side') && oneOf(args.border_side, SIDES, 'border_side')
+    const on = sides ?? [...there.map((b) => b.side), ...(only ? [only] : [])]
+    set.borders = SIDES.map((side) => ({ ...like, ...there.find((b) => b.side === side), ...(only && side !== only ? {} : look), side, ...(on.includes(side) ? {} : { line: 'none' }) }))
   }
   const shading = str(args, 'shading')
   if (shading !== undefined) set.shading = ['', 'none'].includes(shading.trim().toLowerCase()) ? '' : hexColor(shading, 'shading').toUpperCase()
