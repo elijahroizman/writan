@@ -4,14 +4,15 @@
 //! Where a sheet's pages start and end is worked out in the page (`src/engine/sheets/pages.ts`), for
 //! printing and PDFs alike.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use office_core::drawing::Color;
 use office_core::formats::xlsx::drawings::VML;
-use office_core::formats::xlsx::props::{read_color, unescape};
-use office_core::model::{Kind, Range, Sheet};
+use office_core::formats::xlsx::props::{escape, read_color, unescape};
+use office_core::model::{Document, Kind, Origin, Range, Sheet};
 use office_core::units::parse_bool;
-use office_core::xml::{ns, Element};
+use office_core::xml::{ns, Element, Node};
 use office_engine::display::{self, Item, NoObjects, Sink};
 use office_engine::flow::{BlockBox, FlowLayout, Keep, ParaBox};
 use office_engine::measure::Measurer;
@@ -20,10 +21,17 @@ use office_engine::pos::Path;
 use serde::{Deserialize, Serialize};
 
 use super::print::parse_areas;
-use super::{style_of, SheetsView};
-use crate::{CellFormat, Font};
+use super::{style_of, CStep, SheetsView};
+use crate::rules::WORKSHEET;
+use crate::{CellFormat, DefinedName, Font, MAX_COLS, MAX_ROWS};
 
 const VML_OFFICE: &str = "urn:schemas-microsoft-com:office:office";
+/// Excel's own names for what a sheet prints and repeats on each page.
+pub(super) const PRINT_AREA: &str = "Print_Area";
+const PRINT_TITLES: &str = "Print_Titles";
+/// The longest a header or footer can be, and the most breaks a sheet can have each way.
+const MAX_TEXT: usize = 255;
+const MAX_BREAKS: usize = 1026;
 const INCH: f64 = 72.0;
 const MM: f64 = INCH / 25.4;
 /// Left, right, top, bottom, header and footer, in inches, as Excel has them in a new sheet.
@@ -36,6 +44,8 @@ pub struct PageSetup {
     /// Whether the sheet says what size its pages are drawn at. When it doesn't, all that matters is
     /// that it can be read.
     pub own: bool,
+    /// The paper's number in Excel's list, when it has one.
+    pub paper_code: Option<u32>,
     /// The paper's width and height, upright. None for the usual paper of where the computer is.
     pub paper: Option<[f64; 2]>,
     pub landscape: bool,
@@ -60,7 +70,45 @@ pub struct PageSetup {
     /// The rows and columns a page starts with because someone said so.
     pub row_breaks: Vec<u32>,
     pub col_breaks: Vec<u32>,
+    /// The cells to print, as someone would type them, or empty for all there are.
+    pub area: String,
     pub texts: HeaderTexts,
+}
+
+/// A change to a sheet's page setup: what's in it changes.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct PagePatch {
+    /// The paper's number in Excel's list.
+    pub paper: Option<u32>,
+    pub landscape: Option<bool>,
+    /// In percent, instead of fitting to pages.
+    pub scale: Option<f64>,
+    /// The most pages across and down, each 0 for as many as it takes.
+    pub fit: Option<[u32; 2]>,
+    pub over_then_down: Option<bool>,
+    /// The first page's number, or 0 to go on from the sheet before.
+    pub first_page: Option<i32>,
+    /// In inches, by the names in [`MARGINS`].
+    pub margins: BTreeMap<String, f64>,
+    /// Centered across the page, and down it.
+    pub center_across: Option<bool>,
+    pub center_down: Option<bool>,
+    pub gridlines: Option<bool>,
+    pub headings: Option<bool>,
+    /// Ranges such as `A1:F40, H1:H9`, rows such as `1:2` and columns such as `A:B`. Empty for none.
+    pub area: Option<String>,
+    pub title_rows: Option<String>,
+    pub title_cols: Option<String>,
+    /// Rows and columns to start a page with, or not to any more.
+    pub row_breaks: Vec<(u32, bool)>,
+    pub col_breaks: Vec<(u32, bool)>,
+    /// Takes out every break someone made, before adding those.
+    pub no_breaks: bool,
+    /// Headers and footers by their names in the file (`oddHeader`), in Excel's codes.
+    pub texts: BTreeMap<String, String>,
+    pub different_first: Option<bool>,
+    pub different_even: Option<bool>,
 }
 
 /// Headers and footers, each a pair, in Excel's codes (`&LLeft&CPage &P`).
@@ -71,6 +119,8 @@ pub struct HeaderTexts {
     /// Those of the first page, and of even ones, where they have their own.
     pub first: Option<[String; 2]>,
     pub even: Option<[String; 2]>,
+    /// The first page's and even pages' as the file has them, on or not.
+    pub kept: [[String; 2]; 2],
     /// They don't shrink with the sheet, or don't line up with its margins.
     pub own_size: bool,
     pub own_margins: bool,
@@ -185,7 +235,7 @@ fn length(text: &str) -> Option<f64> {
 }
 
 /// The manual breaks in `<rowBreaks>` or `<colBreaks>`: `id` counts the rows before one.
-fn breaks(root: &Element, name: &str, max: u32) -> Vec<u32> {
+pub(super) fn breaks(root: &Element, name: &str, max: u32) -> Vec<u32> {
     let list = root.child(ns::X, name).into_iter().flat_map(|b| b.children_named(ns::X, "brk"));
     let manual = list.filter(|b| b.attr("man").and_then(parse_bool) == Some(true));
     let mut out: Vec<u32> = manual.filter_map(|b| b.attr("id")?.parse().ok()).filter(|&id| id > 0 && id < max).collect();
@@ -202,28 +252,343 @@ fn texts(root: &Element) -> HeaderTexts {
         usual: pair("oddHeader", "oddFooter"),
         first: (on("differentFirst") == Some(true)).then(|| pair("firstHeader", "firstFooter")),
         even: (on("differentOddEven") == Some(true)).then(|| pair("evenHeader", "evenFooter")),
+        kept: [pair("firstHeader", "firstFooter"), pair("evenHeader", "evenFooter")],
         own_size: on("scaleWithDoc") == Some(false),
         own_margins: on("alignWithMargins") == Some(false),
     }
 }
 
+fn is_own_name(n: &DefinedName, name: &str) -> bool {
+    n.name.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("_xlnm.")) && n.name[6..].eq_ignore_ascii_case(name)
+}
+
+/// Which sheet of the file as it was opened a sheet is: a name's own sheet number is one of those.
+fn place_when_opened(doc: &Document, sheet: usize) -> Option<usize> {
+    let office_core::model::Body::Workbook { sheets } = &doc.body else { return None };
+    let part = sheets.get(sheet)?.part.as_ref()?;
+    let pkg = doc.package.as_ref()?;
+    let main = pkg.main_part().ok()?;
+    let rels = pkg.rels_shared(&main).ok()?;
+    let is = |e: &Element| e.attr_ns(ns::R, "id").and_then(|id| pkg.target(&main, rels.get(id)?)).as_ref() == Some(part);
+    doc.origin.get()?.child(ns::X, "sheets")?.children_named(ns::X, "sheet").position(is)
+}
+
+/// Where a sheet's name of Excel's own (`Print_Area`) is among the workbook's. The file says whose each is,
+/// whatever became of the cells it stood for; one set since is whose cells it names.
+fn own_name(doc: &Document, sheet: usize, name: &str) -> Option<usize> {
+    let office_core::model::Body::Workbook { sheets } = &doc.body else { return None };
+    let (title, place) = (&sheets.get(sheet)?.name, place_when_opened(doc, sheet));
+    let all = || crate::names(doc).iter().enumerate().filter(|(_, n)| is_own_name(n, name));
+    let of_file = all().find(|(_, n)| place.is_some() && n.sheet == place);
+    of_file.or_else(|| all().find(|(_, n)| n.sheet.is_none() && names_cells_of(n, title))).map(|(i, _)| i)
+}
+
+fn names_cells_of(n: &DefinedName, title: &str) -> bool {
+    !parse_areas(&n.formula, title).is_empty()
+}
+
+/// Whether what a sheet called `title` prints is still among the names, though there may be no such sheet:
+/// a new one must not take it over.
+pub(super) fn is_left(n: &str, formula: &str, title: &str) -> bool {
+    let n = DefinedName { name: n.into(), sheet: None, formula: formula.into(), hidden: false };
+    [PRINT_AREA, PRINT_TITLES].iter().any(|name| is_own_name(&n, name)) && names_cells_of(&n, title)
+}
+
+/// Whole rows, or whole columns.
+fn lines(rows: bool, from: u32, to: u32) -> Range {
+    let at = office_core::model::CellRef::new;
+    match rows {
+        true => Range { start: at(from, 0), end: at(to, MAX_COLS - 1) },
+        false => Range { start: at(0, from), end: at(MAX_ROWS - 1, to) },
+    }
+}
+
+/// `1:2` or `$3` as rows, `A:B` or `C` as columns. None for nothing.
+fn parse_lines(text: &str, rows: bool) -> Result<Option<Range>, String> {
+    let text = text.trim().replace('$', "");
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let one = |t: &str| {
+        let t = t.trim();
+        if rows {
+            return t.parse::<u32>().ok().and_then(|n| n.checked_sub(1)).filter(|&n| n < MAX_ROWS);
+        }
+        office_core::model::CellRef::parse(&format!("{}1", t.to_ascii_uppercase()))
+            .filter(|c| c.col < MAX_COLS && t.bytes().all(|b| b.is_ascii_alphabetic()))
+            .map(|c| c.col)
+    };
+    let (a, b) = text.split_once(':').unwrap_or((&text, &text));
+    match (one(a), one(b)) {
+        (Some(a), Some(b)) => Ok(Some(lines(rows, a.min(b), a.max(b)))),
+        _ if rows => Err("Type rows like 1:2.".into()),
+        _ => Err("Type columns like A:B.".into()),
+    }
+}
+
+/// Ranges as someone would type them: whole rows and columns without where they start and end.
+fn ranges_text(ranges: &[Range]) -> String {
+    let c = office_core::model::CellRef::column_name;
+    let one = |r: &Range| match (r.start.col == 0 && r.end.col + 1 >= MAX_COLS, r.start.row == 0 && r.end.row + 1 >= MAX_ROWS) {
+        (true, false) => format!("{}:{}", r.start.row + 1, r.end.row + 1),
+        (_, true) => format!("{}:{}", c(r.start.col), c(r.end.col)),
+        _ => r.to_string(),
+    };
+    ranges.iter().map(one).collect::<Vec<_>>().join(", ")
+}
+
+/// Sets an attribute, or takes it away for None. Without any left, the element goes too.
+fn set_flags(root: &mut Element, name: &str, attrs: &[(&str, Option<Option<String>>)]) {
+    if attrs.iter().all(|(_, v)| v.is_none()) {
+        return;
+    }
+    let mut el = root.child(ns::X, name).cloned().unwrap_or_else(|| Element::new(ns::X, name));
+    for (attr, value) in attrs {
+        match value {
+            Some(Some(v)) => el.set_attr("", attr, v.clone()),
+            Some(None) => {
+                el.remove_attr("", attr);
+            }
+            None => {}
+        }
+    }
+    if el.attrs.is_empty() && el.elements().next().is_none() {
+        root.remove_children(ns::X, name);
+    } else {
+        root.place(el, WORKSHEET);
+    }
+}
+
+impl PagePatch {
+    /// Makes the change in a sheet's markup.
+    fn write(&self, root: &mut Element) -> Result<(), String> {
+        let on = |v: Option<bool>| v.map(|on| on.then(|| "1".to_string()));
+        // `gridLinesSet` can say the lines don't count after all.
+        let set = (self.gridlines == Some(true)).then_some(None);
+        let options = [
+            ("horizontalCentered", on(self.center_across)),
+            ("verticalCentered", on(self.center_down)),
+            ("headings", on(self.headings)),
+            ("gridLines", on(self.gridlines)),
+            ("gridLinesSet", set),
+        ];
+        set_flags(root, "printOptions", &options);
+        self.write_margins(root)?;
+        self.write_setup(root)?;
+        self.write_texts(root)?;
+        self.write_breaks(root, "rowBreaks", &self.row_breaks, MAX_ROWS, MAX_COLS)?;
+        self.write_breaks(root, "colBreaks", &self.col_breaks, MAX_COLS, MAX_ROWS)
+    }
+
+    fn write_margins(&self, root: &mut Element) -> Result<(), String> {
+        if self.margins.is_empty() {
+            return Ok(());
+        }
+        let old = root.child(ns::X, "pageMargins").cloned().unwrap_or_else(|| Element::new(ns::X, "pageMargins"));
+        let mut el = old.clone();
+        // Excel asks for all six.
+        for (name, usual) in MARGINS {
+            let value = match self.margins.get(name) {
+                Some(v) if !(0.0..49.0).contains(v) => return Err("Margins go from 0 to 49 inches.".into()),
+                Some(v) => office_core::model::format_number(*v),
+                None => old.attr(name).map_or_else(|| usual.to_string(), str::to_string),
+            };
+            el.set_attr("", name, value);
+        }
+        root.place(el, WORKSHEET);
+        Ok(())
+    }
+
+    fn write_setup(&self, root: &mut Element) -> Result<(), String> {
+        if let Some(fits) = self.fit.map(|_| true).or(self.scale.map(|_| false)) {
+            let mut props = root.child(ns::X, "sheetPr").cloned().unwrap_or_else(|| Element::new(ns::X, "sheetPr"));
+            let mut setup = props.child(ns::X, "pageSetUpPr").cloned().unwrap_or_else(|| Element::new(ns::X, "pageSetUpPr"));
+            if fits {
+                setup.set_attr("", "fitToPage", "1");
+            } else {
+                setup.remove_attr("", "fitToPage");
+            }
+            props.remove_children(ns::X, "pageSetUpPr");
+            if !setup.attrs.is_empty() {
+                props.push(setup);
+            }
+            if props.attrs.is_empty() && props.elements().next().is_none() {
+                root.remove_children(ns::X, "sheetPr");
+            } else {
+                root.place(props, WORKSHEET);
+            }
+        }
+        let any = self.paper.is_some() || self.landscape.is_some() || self.scale.is_some() || self.fit.is_some();
+        if !any && self.over_then_down.is_none() && self.first_page.is_none() {
+            return Ok(());
+        }
+        let mut el = root.child(ns::X, "pageSetup").cloned().unwrap_or_else(|| Element::new(ns::X, "pageSetup"));
+        let mut set = |name: &str, value: Option<String>| match value {
+            Some(v) => el.set_attr("", name, v),
+            None => {
+                el.remove_attr("", name);
+            }
+        };
+        if let Some(code) = self.paper {
+            if paper(code).is_none() {
+                return Err("Writan doesn’t know that paper.".into());
+            }
+            set("paperSize", Some(code.to_string()));
+            set("paperWidth", None);
+            set("paperHeight", None);
+        }
+        if let Some(landscape) = self.landscape {
+            set("orientation", Some(if landscape { "landscape" } else { "portrait" }.into()));
+        }
+        if let Some(scale) = self.scale {
+            if !(10.0..=400.0).contains(&scale) {
+                return Err("The scale goes from 10% to 400%.".into());
+            }
+            // 100% too: without anything about its size, a sheet gets one from Writan.
+            set("scale", Some(scale.round().to_string()));
+        }
+        if let Some(fit) = self.fit {
+            for (name, n) in ["fitToWidth", "fitToHeight"].into_iter().zip(fit) {
+                if n > 32_767 {
+                    return Err("A sheet can fit on up to 32,767 pages each way.".into());
+                }
+                set(name, (n != 1).then(|| n.to_string()));
+            }
+        }
+        if let Some(over) = self.over_then_down {
+            set("pageOrder", over.then(|| "overThenDown".into()));
+        }
+        if let Some(first) = self.first_page {
+            if !(-32_765..=32_767).contains(&first) {
+                return Err("Pages are numbered up to 32,767.".into());
+            }
+            set("firstPageNumber", (first != 0).then(|| first.to_string()));
+            set("useFirstPageNumber", (first != 0).then(|| "1".into()));
+        }
+        if self.paper.is_some() || self.landscape.is_some() {
+            // The printer's own settings say which paper it had.
+            el.remove_attr(ns::R, "id");
+        }
+        root.place(el, WORKSHEET);
+        Ok(())
+    }
+
+    fn write_texts(&self, root: &mut Element) -> Result<(), String> {
+        if self.texts.is_empty() && self.different_first.is_none() && self.different_even.is_none() {
+            return Ok(());
+        }
+        const ORDER: &[&[&str]] = &[&["oddHeader"], &["oddFooter"], &["evenHeader"], &["evenFooter"], &["firstHeader"], &["firstFooter"]];
+        let mut el = root.child(ns::X, "headerFooter").cloned().unwrap_or_else(|| Element::new(ns::X, "headerFooter"));
+        for (name, text) in &self.texts {
+            let Some(place) = ORDER.iter().find(|p| p[0] == name) else { return Err(format!("No header is called {name}.")) };
+            if text.encode_utf16().count() > MAX_TEXT {
+                return Err(format!("A header or footer can be up to {MAX_TEXT} characters, with its formatting."));
+            }
+            el.remove_children(ns::X, name);
+            if !text.is_empty() {
+                el.place(Element::new(ns::X, place[0]).with_text(escape(text)), ORDER);
+            }
+        }
+        for (name, on) in [("differentFirst", self.different_first), ("differentOddEven", self.different_even)] {
+            match on {
+                Some(true) => el.set_attr("", name, "1"),
+                Some(false) => {
+                    el.remove_attr("", name);
+                }
+                None => {}
+            }
+        }
+        if el.attrs.is_empty() && el.elements().next().is_none() {
+            root.remove_children(ns::X, "headerFooter");
+        } else {
+            root.place(el, WORKSHEET);
+        }
+        Ok(())
+    }
+
+    fn write_breaks(&self, root: &mut Element, name: &str, changes: &[(u32, bool)], max: u32, across: u32) -> Result<(), String> {
+        if changes.is_empty() && !self.no_breaks {
+            return Ok(());
+        }
+        let mut at = if self.no_breaks { Vec::new() } else { breaks(root, name, max) };
+        for &(n, on) in changes {
+            at.retain(|&b| b != n);
+            if on && n > 0 && n < max {
+                at.push(n);
+            }
+        }
+        if at.len() > MAX_BREAKS {
+            return Err(format!("A sheet can have up to {MAX_BREAKS} page breaks each way."));
+        }
+        at.sort_unstable();
+        let old = root.child(ns::X, name).cloned();
+        root.remove_children(ns::X, name);
+        if at.is_empty() {
+            return Ok(());
+        }
+        let mut list =
+            Element::new(ns::X, name).with_attr("", "count", at.len().to_string()).with_attr("", "manualBreakCount", at.len().to_string());
+        for n in at {
+            let id = n.to_string();
+            // One Excel put there itself is someone's now.
+            let same = old.as_ref().and_then(|l| l.children_named(ns::X, "brk").find(|b| b.attr("id") == Some(&id)));
+            let same = same.map(|b| b.clone().with_attr("", "man", "1"));
+            list.push(same.unwrap_or_else(|| {
+                Element::new(ns::X, "brk").with_attr("", "id", id).with_attr("", "max", (across - 1).to_string()).with_attr("", "man", "1")
+            }));
+        }
+        root.place(list, WORKSHEET);
+        Ok(())
+    }
+}
+
+/// Puts the names for what sheets print in the workbook, for those made or changed here: each says which
+/// sheet it's for by where the sheet is when the file is written.
+pub(crate) fn write_print_names(doc: &Document, workbook: &mut Element) -> bool {
+    let office_core::model::Body::Workbook { sheets } = &doc.body else { return false };
+    let mut changed = false;
+    for (i, s) in sheets.iter().enumerate() {
+        for name in [PRINT_AREA, PRINT_TITLES] {
+            let Some(own) = own_name(doc, i, name).map(|at| &crate::names(doc)[at]).filter(|n| names_cells_of(n, &s.name)) else {
+                continue;
+            };
+            let place = i.to_string();
+            let is =
+                |e: &Element| e.attr("name").is_some_and(|n| n.eq_ignore_ascii_case(&own.name)) && e.attr("localSheetId") == Some(&place);
+            let names = workbook.child(ns::X, "definedNames");
+            if names.is_some_and(|d| d.elements().any(is)) {
+                continue;
+            }
+            let mut names = names.cloned().unwrap_or_else(|| Element::new(ns::X, "definedNames"));
+            names.push(
+                Element::new(ns::X, "definedName")
+                    .with_attr("", "name", format!("_xlnm.{name}"))
+                    .with_attr("", "localSheetId", place)
+                    .with_text(own.formula.trim_start_matches('=')),
+            );
+            workbook.place(names, crate::WORKBOOK_ORDER);
+            changed = true;
+        }
+    }
+    changed
+}
+
 impl SheetsView {
     /// A sheet's name of Excel's own (`Print_Area`), as the parts of the sheet it stands for.
     pub(super) fn own_ranges(&self, sheet: usize, name: &str) -> Vec<Range> {
-        let Some(s) = self.sheets().get(sheet) else { return Vec::new() };
-        // By the sheet the area names: a name's own sheet number is where the sheet was when the file was opened.
-        let named = crate::names(&self.doc)
-            .iter()
-            .filter(|n| n.name.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("_xlnm.")) && n.name[6..].eq_ignore_ascii_case(name));
-        named.map(|n| parse_areas(&n.formula, &s.name)).find(|areas| !areas.is_empty()).unwrap_or_default()
+        let own = own_name(&self.doc, sheet, name).map(|i| &crate::names(&self.doc)[i]);
+        own.map(|n| parse_areas(&n.formula, &self.sheets()[sheet].name)).unwrap_or_default()
     }
 
     /// How a sheet goes on paper.
     pub fn page_setup(&self, sheet: usize) -> PageSetup {
         let empty = Element::new(ns::X, "worksheet");
         let root = self.sheets().get(sheet).and_then(|s: &Sheet| s.origin.get()).unwrap_or(&empty);
-        let setup = root.child(ns::X, "pageSetup");
-        let text = |k: &str| setup.and_then(|e| e.attr(k));
+        let element = root.child(ns::X, "pageSetup");
+        // One that only numbers or orders the pages doesn't say what's on them.
+        let numbers = |name: &str| matches!(name, "pageOrder" | "firstPageNumber" | "useFirstPageNumber");
+        let setup = element.filter(|e| e.attrs.iter().any(|a| !numbers(&a.local)));
+        let text = |k: &str| element.and_then(|e| e.attr(k));
         let n = |k: &str| text(k).and_then(|v| v.parse::<i64>().ok());
         let fits =
             root.child(ns::X, "sheetPr").and_then(|p| p.child(ns::X, "pageSetUpPr")).and_then(|p| p.attr("fitToPage")).and_then(parse_bool)
@@ -238,7 +603,7 @@ impl SheetsView {
         };
         let options = root.child(ns::X, "printOptions");
         let option = |k: &str| options.and_then(|o| o.attr(k)).and_then(parse_bool);
-        let titles = self.own_ranges(sheet, "Print_Titles");
+        let titles = self.own_ranges(sheet, PRINT_TITLES);
         // All of the columns of some rows, or the other way round.
         let rows = titles.iter().find(|r| r.start.col == 0 && r.end.col + 1 >= crate::MAX_COLS);
         let cols = titles.iter().find(|r| r.start.row == 0 && r.end.row + 1 >= crate::MAX_ROWS);
@@ -246,6 +611,7 @@ impl SheetsView {
         let col_breaks = breaks(root, "colBreaks", crate::MAX_COLS);
         PageSetup {
             own: setup.is_some() || fits || !col_breaks.is_empty(),
+            paper_code: setup.map(|_| n("paperSize").map_or(1, |v| v.clamp(0, 1000) as u32)).filter(|_| size("paperWidth").is_none()),
             // One that names no paper is on Letter. A sheet that says nothing was never set up for any.
             paper: size("paperWidth")
                 .zip(size("paperHeight"))
@@ -267,8 +633,111 @@ impl SheetsView {
             title_cols: cols.map(|r| [r.start.col, r.end.col + 1]),
             row_breaks,
             col_breaks,
+            area: ranges_text(&self.own_ranges(sheet, PRINT_AREA)),
             texts: texts(root),
         }
+    }
+
+    /// Changes a sheet's page setup, as one step. Nothing changes when part of it can't.
+    pub fn set_page_setup(&mut self, sheet: usize, patch: &PagePatch) -> Result<(), String> {
+        self.editable_rules()?;
+        let Some(s) = self.sheets().get(sheet) else { return Err("That sheet is gone".into()) };
+        let name = office_core::model::quote_sheet(&s.name);
+        let whole = |r: &Range, rows: bool| {
+            let c = |n: u32| office_core::model::CellRef::column_name(n);
+            match rows {
+                true => format!("{name}!${}:${}", r.start.row + 1, r.end.row + 1),
+                false => format!("{name}!${}:${}", c(r.start.col), c(r.end.col)),
+            }
+        };
+        // The names first, as they're what can be typed wrong.
+        let area = patch.area.as_deref().map(|text| {
+            let abs = |c: office_core::model::CellRef| format!("${}${}", office_core::model::CellRef::column_name(c.col), c.row + 1);
+            let one = |part: &str| match (parse_lines(part, true), parse_lines(part, false)) {
+                (Ok(Some(rows)), _) if part.contains(':') => Ok(whole(&rows, true)),
+                (_, Ok(Some(cols))) if part.contains(':') => Ok(whole(&cols, false)),
+                _ => {
+                    let ranges = crate::rules::parse_ranges(part).ok_or("Type cells like A1:F40.")?;
+                    Ok(ranges.iter().map(|r| format!("{name}!{}:{}", abs(r.start), abs(r.end))).collect::<Vec<_>>().join(","))
+                }
+            };
+            let parts = text.split([',', ';']).filter(|p| !p.trim().is_empty());
+            Ok::<_, &str>(parts.map(one).collect::<Result<Vec<_>, &str>>()?.join(","))
+        });
+        let area = area.transpose()?;
+        let mut titles = None;
+        if patch.title_rows.is_some() || patch.title_cols.is_some() {
+            let now = self.page_setup(sheet);
+            let was = |t: Option<[u32; 2]>, rows: bool| t.map(|[a, b]| lines(rows, a, b - 1));
+            let part = |new: &Option<String>, was: Option<Range>, rows: bool| match new {
+                None => Ok(was),
+                Some(text) => parse_lines(text, rows),
+            };
+            let cols = part(&patch.title_cols, was(now.title_cols, false), false)?;
+            let rows = part(&patch.title_rows, was(now.title_rows, true), true)?;
+            let parts = [cols.map(|r| whole(&r, false)), rows.map(|r| whole(&r, true))];
+            titles = Some(parts.into_iter().flatten().collect::<Vec<_>>().join(","));
+        }
+
+        let before_origin = s.origin.clone();
+        let size = s.size;
+        let mut root = before_origin.get().cloned().unwrap_or_else(super::rules::new_worksheet);
+        patch.write(&mut root)?;
+        let mut steps = Vec::new();
+        let before_sel = self.sel;
+        if before_origin.get() != Some(&root) {
+            let after_origin = Origin::new(root);
+            self.sheets_mut()[sheet].origin = after_origin.clone();
+            steps.push(CStep::SheetMeta { sheet, before_origin, after_origin, before_size: size, after_size: size });
+        }
+        steps.extend(self.set_own_names(sheet, &[(PRINT_AREA, area), (PRINT_TITLES, titles)]));
+        if !steps.is_empty() {
+            self.changed(Some(sheet));
+            self.record(steps, before_sel);
+        }
+        Ok(())
+    }
+
+    /// Gives a sheet names of Excel's own, or takes away those that are empty. [`write_print_names`]
+    /// puts new ones in the file.
+    fn set_own_names(&mut self, sheet: usize, new: &[(&str, Option<String>)]) -> Option<CStep> {
+        let before = (crate::names(&self.doc).to_vec(), self.doc.origin.clone());
+        for (name, formula) in new {
+            let Some(formula) = formula else { continue };
+            let Some(at) = own_name(&self.doc, sheet, name) else {
+                if !formula.is_empty() {
+                    let own = DefinedName { name: format!("_xlnm.{name}"), sheet: None, formula: formula.clone(), hidden: false };
+                    crate::excel_mut(&mut self.doc).names.push(own);
+                }
+                continue;
+            };
+            let old = crate::names(&self.doc)[at].clone();
+            if old.formula.trim_start_matches('=') == formula {
+                continue;
+            }
+            let names = &mut crate::excel_mut(&mut self.doc).names;
+            if formula.is_empty() {
+                names.remove(at);
+            } else {
+                names[at].formula.clone_from(formula);
+            }
+            // One the file has is changed where it is, with what else the file says about it.
+            let (Some(scope), Some(workbook)) = (old.sheet.map(|i| i.to_string()), self.doc.origin.get()) else { continue };
+            let mut workbook = workbook.clone();
+            let Some(list) = workbook.child_mut(ns::X, "definedNames") else { continue };
+            let is = |e: &Element| e.attr("name") == Some(&old.name) && e.attr("localSheetId") == Some(&scope);
+            if formula.is_empty() {
+                list.children.retain(|n| !matches!(n, Node::Element(e) if is(e)));
+            } else {
+                list.elements_mut().filter(|e| is(e)).for_each(|e| e.children = vec![Node::Text(formula.clone())]);
+            }
+            if list.elements().next().is_none() {
+                workbook.remove_children(ns::X, "definedNames");
+            }
+            self.doc.origin = Origin::new(workbook);
+        }
+        let after = (crate::names(&self.doc).to_vec(), self.doc.origin.clone());
+        (after.0 != before.0).then(|| CStep::Names { before: Box::new(before), after: Box::new(after) })
     }
 
     /// Lays out a header or footer in Excel's codes, `width` across, with its last line at the bottom
@@ -519,7 +988,7 @@ fn header_color(six: &str) -> Option<Color> {
 
 #[cfg(test)]
 mod tests {
-    use office_core::xml::{parse_element, Node};
+    use office_core::xml::parse_element;
 
     use super::*;
 
@@ -592,6 +1061,149 @@ mod tests {
         assert_eq!(setup.row_breaks, [20], "only the breaks someone made");
         assert_eq!(setup.texts.usual[0], "&CA\nB");
         assert_eq!((setup.texts.first, setup.texts.own_size), (Some(Default::default()), true));
+    }
+
+    fn patch(json: &str) -> PagePatch {
+        serde_json::from_str(json).unwrap()
+    }
+
+    fn saved(view: &mut SheetsView) -> (String, String) {
+        let pkg = office_core::opc::Package::read(&view.save().unwrap()).unwrap();
+        let part = |name: &str| String::from_utf8(pkg.part(name).unwrap().to_vec()).unwrap();
+        (part("xl/worksheets/sheet1.xml"), part("xl/workbook.xml"))
+    }
+
+    #[test]
+    fn page_setup_is_saved_as_excel_writes_it_and_undone_in_one_step() {
+        let mut view = SheetsView::blank(Kind::Sheets);
+        view.set_input(0, office_core::model::CellRef::new(0, 0), "x");
+        let before = saved(&mut view);
+        view.set_page_setup(
+            0,
+            &patch(
+                r#"{"paper":9,"landscape":true,"fit":[1,0],"margins":{"left":0.5},"centerAcross":true,"gridlines":true,"area":"a1:b30, D1:E5","titleRows":"$1:2","titleCols":"A","rowBreaks":[[20,true],[10,true]],"texts":{"oddFooter":"&CPage &P","oddHeader":"&LA & B"},"differentFirst":true}"#,
+            ),
+        )
+        .unwrap();
+        let (sheet, workbook) = saved(&mut view);
+        for part in [
+            r#"<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>"#,
+            r#"<printOptions horizontalCentered="1" gridLines="1"/><pageMargins left="0.5" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="landscape" fitToHeight="0"/>"#,
+            r#"<headerFooter differentFirst="1"><oddHeader>&amp;LA &amp; B</oddHeader><oddFooter>&amp;CPage &amp;P</oddFooter></headerFooter><rowBreaks count="2" manualBreakCount="2"><brk id="10" max="16383" man="1"/><brk id="20" max="16383" man="1"/></rowBreaks>"#,
+        ] {
+            assert!(sheet.contains(part), "{part}\n{sheet}");
+        }
+        assert!(
+            workbook.contains(r#"<definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">Sheet1!$A$1:$B$30,Sheet1!$D$1:$E$5</definedName><definedName name="_xlnm.Print_Titles" localSheetId="0">Sheet1!$A:$A,Sheet1!$1:$2</definedName></definedNames>"#),
+            "{workbook}"
+        );
+        let setup = view.page_setup(0);
+        assert_eq!(SheetsView::open(&view.save().unwrap(), "b.xlsx").unwrap().page_setup(0), setup);
+        assert_eq!((setup.area.as_str(), setup.title_rows, setup.title_cols), ("A1:B30, D1:E5", Some([0, 2]), Some([0, 1])));
+        view.undo();
+        assert_eq!(saved(&mut view), before);
+        view.redo();
+        assert_eq!(view.page_setup(0), setup);
+
+        // Taking each away leaves nothing of it.
+        let off = r#"{"area":"","titleRows":"","titleCols":"","noBreaks":true,"centerAcross":false,"gridlines":false,"scale":100,"texts":{"oddHeader":"","oddFooter":""},"differentFirst":false}"#;
+        view.set_page_setup(0, &patch(off)).unwrap();
+        let (sheet, workbook) = saved(&mut view);
+        for gone in ["printOptions", "headerFooter", "rowBreaks", "fitToPage", "sheetPr"] {
+            assert!(!sheet.contains(gone), "{gone} {sheet}");
+        }
+        assert!(!workbook.contains("definedName"), "{workbook}");
+    }
+
+    #[test]
+    fn page_setup_that_cant_be_is_refused_whole() {
+        let mut view = SheetsView::blank(Kind::Sheets);
+        let before = view.page_setup(0);
+        for wrong in [
+            r#"{"area":"A1:","landscape":true}"#,
+            r#"{"titleRows":"A:B","landscape":true}"#,
+            r#"{"titleCols":"1:2"}"#,
+            r#"{"titleCols":"XFE"}"#,
+            r#"{"scale":5}"#,
+            r#"{"paper":999}"#,
+            r#"{"margins":{"left":-1}}"#,
+        ] {
+            assert!(view.set_page_setup(0, &patch(wrong)).is_err(), "{wrong}");
+        }
+        assert!(view
+            .set_page_setup(0, &PagePatch { texts: [("oddHeader".to_string(), "x".repeat(256))].into(), ..Default::default() })
+            .is_err());
+        assert_eq!((view.page_setup(0), view.can_undo()), (before, false));
+        assert!(SheetsView::blank(Kind::Csv).set_page_setup(0, &patch(r#"{"scale":50}"#)).is_err());
+    }
+
+    #[test]
+    fn what_prints_follows_its_sheet_and_rows() {
+        let mut view = SheetsView::blank(Kind::Sheets);
+        view.add_sheet();
+        view.set_page_setup(1, &patch(r#"{"area":"A5:B9","titleRows":"1"}"#)).unwrap();
+        view.set_page_setup(0, &patch(r#"{"area":"C1:C2"}"#)).unwrap();
+        view.rename_sheet(1, "It's new");
+        view.shift_rows(1, 0, 2);
+        view.move_sheet(1, 0);
+        let mut again = SheetsView::open(&view.save().unwrap(), "b.xlsx").unwrap();
+        for v in [&view, &again] {
+            assert_eq!((v.page_setup(0).area, v.page_setup(0).title_rows), ("A7:B11".to_string(), Some([2, 3])));
+            assert_eq!(v.page_setup(1).area, "C1:C2");
+        }
+        // One sheet's stays its own when another is given one, or its name is only written another way.
+        again.set_page_setup(1, &patch(r#"{"area":"D1"}"#)).unwrap();
+        again.rename_sheet(0, "IT'S NEW");
+        assert_eq!([again.page_setup(0).area, again.page_setup(1).area], ["A7:B11", "D1"]);
+        again.undo();
+        // One whose cells are gone is still that sheet's, and gives way to a new one.
+        again.shift_rows(0, 0, -20);
+        assert_eq!((again.page_setup(0).area, again.page_setup(0).title_rows), (String::new(), None));
+        again.set_page_setup(0, &patch(r#"{"area":"B:C, 4:5, A2"}"#)).unwrap();
+        let reopened = SheetsView::open(&again.save().unwrap(), "b.xlsx").unwrap();
+        assert_eq!(reopened.page_setup(0).area, "B:C, 4:5, A2");
+        // A file's own names are changed where they are, not added again.
+        again.set_page_setup(0, &patch(r#"{"area":"A1"}"#)).unwrap();
+        let (_, workbook) = saved(&mut again);
+        assert_eq!(workbook.matches("Print_Area").count(), 2, "{workbook}");
+        assert!(workbook.contains(r#"localSheetId="0">'It''s new'!$A$1:$A$1<"#), "{workbook}");
+    }
+
+    #[test]
+    fn a_new_sheet_doesnt_print_as_a_deleted_one_did() {
+        let mut view = SheetsView::blank(Kind::Sheets);
+        view.add_sheet();
+        view.set_page_setup(1, &patch(r#"{"area":"A1:B2"}"#)).unwrap();
+        view.delete_sheet(1);
+        view.add_sheet();
+        assert_eq!(view.page_setup(1).area, "");
+        view.rename_sheet(1, "Sheet2");
+        assert_eq!((view.sheets()[1].name.as_str(), view.page_setup(1).area.as_str()), ("Sheet2", ""));
+        assert!(!saved(&mut view).1.contains("Print_Area"));
+        for _ in 0..3 {
+            view.undo();
+        }
+        assert_eq!(view.page_setup(1).area, "A1:B2", "undoing the deletion brings it back");
+    }
+
+    #[test]
+    fn page_order_alone_leaves_the_size_to_writan() {
+        let mut view = SheetsView::blank(Kind::Sheets);
+        view.set_page_setup(0, &patch(r#"{"overThenDown":true,"firstPage":3}"#)).unwrap();
+        let setup = view.page_setup(0);
+        assert_eq!((setup.own, setup.paper, setup.over_then_down, setup.first_page), (false, None, true, Some(3)));
+        view.set_page_setup(0, &patch(r#"{"paper":9}"#)).unwrap();
+        assert!(view.page_setup(0).own);
+        let mut view = with_markup(r#"<pageSetup scale="80"/>"#);
+        view.set_page_setup(0, &patch(r#"{"scale":100}"#)).unwrap();
+        assert!(view.page_setup(0).own, "100% is a size too");
+    }
+
+    #[test]
+    fn a_break_excel_made_becomes_someones() {
+        let mut view = with_markup(r#"<rowBreaks count="1"><brk id="40" max="16383"/></rowBreaks>"#);
+        view.set_page_setup(0, &patch(r#"{"rowBreaks":[[40,true]]}"#)).unwrap();
+        assert_eq!(view.page_setup(0).row_breaks, [40]);
     }
 
     #[test]

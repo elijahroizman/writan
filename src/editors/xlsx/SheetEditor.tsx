@@ -49,6 +49,8 @@ import type { ChartKind, ChartView, SelectionStats, SortPlan } from '../../engin
 import { forgetCopy, readClipboard } from '../../engine/sheets/clipboard'
 import { columnName, SheetsEngine } from '../../engine/sheets/engine'
 import { a1, callAt, canPointAt, nameAt, quoteSheet, REF_COLORS, refsIn } from '../../engine/sheets/formula'
+import type { PageSetup } from '../../engine/sheets/pages'
+import { changePage } from '../../engine/sheets/setPage'
 import type { SheetFunction } from '../../engine/sheets/functions'
 import { COMMON, FUNCTIONS, functionByName } from '../../engine/sheets/functions'
 import type { EditorHooks } from '../../engine/sheets/Grid'
@@ -57,6 +59,7 @@ import { showDialog } from '../../lib/dialogs'
 import { useFieldSpelling } from '../../lib/fieldSpelling'
 import { usePinchZoom } from '../../lib/pinch'
 import { FormulaHelp } from './FormulaHelp'
+import { HeaderDialog, PageSetupSection, type SetPage } from './PageSetup'
 import { ConditionalSection, TableSection, ValidationSection } from './RulesPanel'
 import { FilterMenu, SortDialog, SortFilterSection, type SortFilterActions } from './SortFilter'
 import { registerEditor, useWorkspace } from '../../state/workspace'
@@ -182,6 +185,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const [zoom, setZoom] = useState(1)
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null)
   const [filterMenu, setFilterMenu] = useState<{ row: number; col: number; anchor: { x: number; y: number } } | null>(null)
+  const [headers, setHeaders] = useState<PageSetup | null>(null)
   const [sortPlan, setSortPlan] = useState<{ plan: SortPlan; col: number } | null>(null)
   const [renamingSheet, setRenamingSheet] = useState<number | null>(null)
   const restoreSheetFocus = useRef<number | null>(null)
@@ -749,6 +753,27 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       ],
     })
 
+  // ── Page setup
+  const setPage: SetPage = (patch) => {
+    flushDraft()
+    return changePage(engine, engine.state.sheet, patch)
+  }
+  const breaksMenu = (x: number, y: number) => {
+    const { r0, c0 } = engine.range
+    const { rowBreaks, colBreaks } = engine.pageSetup(engine.state.sheet)
+    const row = rowBreaks.includes(r0)
+    const col = colBreaks.includes(c0)
+    setMenu({
+      x,
+      y,
+      items: [
+        { label: row ? `Remove the break above row ${r0 + 1}` : `Break above row ${r0 + 1}`, disabled: !r0, onSelect: () => setPage({ rowBreaks: [[r0, !row]] }) },
+        { label: col ? `Remove the break left of column ${columnName(c0)}` : `Break left of column ${columnName(c0)}`, disabled: !c0, onSelect: () => setPage({ colBreaks: [[c0, !col]] }) },
+        { label: 'Remove all page breaks', separatorBefore: true, disabled: !rowBreaks.length && !colBreaks.length, onSelect: () => setPage({ noBreaks: true }) },
+      ],
+    })
+  }
+
   /** Copies or cuts the selection from a menu, through the grid's own handler. */
   const copyCells = (how: 'copy' | 'cut') => {
     flushDraft()
@@ -820,6 +845,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     chartMenu,
     chartTypeMenu,
     freezeMenu,
+    setPage,
+    breaksMenu,
     sortFilter,
     openFilter,
     openSheet,
@@ -840,6 +867,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     chartMenu,
     chartTypeMenu,
     freezeMenu,
+    setPage,
+    breaksMenu,
     sortFilter,
     openFilter,
     openSheet,
@@ -894,6 +923,9 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       onRun: run,
       onOpenChartTypeMenu: (x: number, y: number) => actionsRef.current.chartTypeMenu(x, y),
       onOpenFreezeMenu: (x: number, y: number) => actionsRef.current.freezeMenu(x, y),
+      setPage: ((patch) => actionsRef.current.setPage(patch)) satisfies SetPage,
+      onBreaksMenu: (x: number, y: number) => actionsRef.current.breaksMenu(x, y),
+      onHeaders: () => setHeaders(engine.pageSetup(engine.state.sheet)),
       onOpenBordersMenu: (x: number, y: number) =>
         setMenu({
           x,
@@ -915,7 +947,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         setFilter: (row, col, off, condition) => actionsRef.current.sortFilter.setFilter(row, col, off, condition),
       } satisfies SortFilterActions,
     }),
-    [format, run],
+    [engine, format, run],
   )
   const stableZoomStep = useCallback((dir: 'in' | 'out' | 'fit' | 'reset') => actionsRef.current.zoomStep(dir), [])
   const workbookSource = useMemo(() => ({ tabId: tab.id, name: tab.title, path: tab.path }), [tab.id, tab.title, tab.path])
@@ -961,6 +993,9 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
               onRun={stableInspector.onRun}
               onOpenChartTypeMenu={stableInspector.onOpenChartTypeMenu}
               onOpenFreezeMenu={stableInspector.onOpenFreezeMenu}
+              setPage={stableInspector.setPage}
+              onBreaksMenu={stableInspector.onBreaksMenu}
+              onHeaders={stableInspector.onHeaders}
               sortFilter={stableInspector.sortFilter}
               onOpenBordersMenu={stableInspector.onOpenBordersMenu}
             />
@@ -1048,6 +1083,17 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             setSortPlan(null)
             focusCells()
             sortFilter.sort(keys, { header })
+          }}
+        />
+      )}
+      {headers && (
+        <HeaderDialog
+          setup={headers}
+          name={engine.sheets[sheet]?.name ?? ''}
+          setPage={setPage}
+          onClose={() => {
+            setHeaders(null)
+            focusCells()
           }}
         />
       )}
@@ -1335,6 +1381,9 @@ const SheetInspector = memo(function SheetInspector({
   onRun,
   onOpenChartTypeMenu,
   onOpenFreezeMenu,
+  setPage,
+  onBreaksMenu,
+  onHeaders,
   sortFilter,
   onOpenBordersMenu,
 }: {
@@ -1345,6 +1394,9 @@ const SheetInspector = memo(function SheetInspector({
   onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown
   onOpenChartTypeMenu: (x: number, y: number) => void
   onOpenFreezeMenu: (x: number, y: number) => void
+  setPage: SetPage
+  onBreaksMenu: (x: number, y: number) => void
+  onHeaders: () => void
   sortFilter: SortFilterActions
   onOpenBordersMenu: (x: number, y: number) => void
 }) {
@@ -1381,6 +1433,7 @@ const SheetInspector = memo(function SheetInspector({
         conditional: <ConditionalSection engine={engine} onRun={onRun} />,
         validation: <ValidationSection engine={engine} onRun={onRun} />,
         'rows-columns': <SheetGridSizeSection engine={engine} onRun={onRun} onOpenFreezeMenu={onOpenFreezeMenu} />,
+        'page-setup': !csv && <PageSetupSection engine={engine} setPage={setPage} onBreaksMenu={onBreaksMenu} onHeaders={onHeaders} />,
         sheet: csv ? <EncodingSection engine={engine} onRun={onRun} /> : <SheetMetaSection engine={engine} onRun={onRun} />,
         check: <CheckSection doc={{ kind: 'xlsx', engine }} />,
         file: (

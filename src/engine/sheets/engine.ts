@@ -31,6 +31,9 @@ export interface GridInfo {
   rtl?: boolean
   /** The sheet's filters: its own and its tables'. */
   filters?: FilterView[]
+  /** The rows and columns someone has start a new page. */
+  rowBreaks?: number[]
+  colBreaks?: number[]
 }
 
 /**

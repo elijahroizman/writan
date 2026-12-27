@@ -6,6 +6,7 @@ use office_core::model::ChartKind;
 use office_core::model::{CellRef, Kind, Range};
 use office_sheets::eval::DateOrder;
 use office_sheets::rules::{RuleSpec, ValidationSpec};
+use office_sheets::view::page_setup::PagePatch;
 use office_sheets::view::{on_demand, ChartPatch, Condition, FormatPatch, Found, PasteKind, SheetsView, SortKey};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
@@ -56,6 +57,7 @@ enum Cmd {
     ShiftCols { sheet: usize, at: u32, n: i64 },
     Freeze { sheet: usize, rows: u32, cols: u32 },
     SheetSize { sheet: usize, rows: u32, cols: u32 },
+    PageSetup { sheet: usize, patch: PagePatch },
     Merge { sheet: usize, range: R },
     AddSheet,
     RenameSheet { sheet: usize, name: String },
@@ -497,6 +499,7 @@ impl SheetsDoc {
             Cmd::ShiftCols { sheet, at, n } => v.shift_cols(sheet, at, n),
             Cmd::Freeze { sheet, rows, cols } => out = refused(v.freeze(sheet, rows, cols)),
             Cmd::SheetSize { sheet, rows, cols } => v.set_sheet_size(sheet, rows, cols),
+            Cmd::PageSetup { sheet, patch } => out = refused(v.set_page_setup(sheet, &patch)),
             Cmd::Merge { sheet, range } => v.toggle_merge(sheet, range.range()),
             Cmd::AddSheet => v.add_sheet(),
             Cmd::RenameSheet { sheet, name } => v.rename_sheet(sheet, &name),

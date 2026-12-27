@@ -3491,6 +3491,26 @@ mod tests {
         assert_eq!(part(&a, "xl/worksheets/sheet1.xml"), part(&b, "xl/worksheets/sheet1.xml"));
     }
 
+    /// What a sheet prints follows rows someone inserts as it's set, and one undo takes it all back.
+    #[test]
+    fn page_setup_reaches_every_copy_past_new_rows() {
+        let mut room = Room::new(&book(), 2);
+        let patch = r#"{"landscape":true,"area":"A2:B3","titleRows":"1:1","rowBreaks":[[2,true]],"texts":{"oddHeader":"&CHi"}}"#;
+        let before = room.views[1].page_setup(0);
+        room.views[0].shift_rows(0, 1, 2);
+        room.views[1].set_page_setup(0, &serde_json::from_str(patch).unwrap()).unwrap();
+        room.sync();
+        room.agree();
+        let setup = room.views[1].page_setup(0);
+        assert_eq!(room.views[0].page_setup(0), setup);
+        assert_eq!((setup.area.as_str(), setup.title_rows, &setup.row_breaks[..]), ("A4:B5", Some([0, 1]), &[4][..]));
+        assert_eq!((setup.landscape, setup.texts.usual[0].as_str()), (true, "&CHi"));
+        assert!(room.views[1].undo());
+        room.sync();
+        room.agree();
+        assert_eq!([room.views[0].page_setup(0), room.views[1].page_setup(0)], [before.clone(), before]);
+    }
+
     /// What a dynamic array fills isn't sent: each copy works it out, and typing in one of those
     /// cells replaces an empty one whatever the copies have there.
     #[test]
