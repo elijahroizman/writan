@@ -1833,6 +1833,7 @@ impl SheetsView {
         let Some(dependents) = dependents else {
             self.begin_group();
             self.change_cells(sheet, &cells, paste);
+            let mut came = false;
             if styled {
                 let last = cells.last().map_or(at.start.row, |c| c.row);
                 let parts =
@@ -1852,10 +1853,11 @@ impl SheetsView {
                         }
                     }
                 }
-                self.carry(sheet, &parts, true, &put);
+                came = put.len() >= carried.len();
+                came &= self.carry(sheet, &parts, true, &put);
             }
             self.end_group();
-            return clipboard.move_id.filter(|_| styled);
+            return clipboard.move_id.filter(|_| came);
         };
         self.pending_cut = None;
         let before = self.sel;

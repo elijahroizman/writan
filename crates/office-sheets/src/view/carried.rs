@@ -81,9 +81,10 @@ impl SheetsView {
     }
 
     /// Takes the links, and with `all` the comments, off the cells of `parts`, and puts copies of others on
-    /// cells there: each with where it goes.
-    pub(super) fn carry(&mut self, sheet: usize, parts: &[Range], all: bool, put: &[(Place, Range, &Element)]) {
-        let Some(s) = self.sheets().get(sheet) else { return };
+    /// cells there: each with where it goes. Gives whether all of those are there now.
+    pub(super) fn carry(&mut self, sheet: usize, parts: &[Range], all: bool, put: &[(Place, Range, &Element)]) -> bool {
+        let Some(s) = self.sheets().get(sheet) else { return false };
+        let mut came = 0;
         let merges = s.merges.clone();
         let rule = |place: Place, from: Vec<Element>, to: Vec<Element>| RuleMove { sheet, place, at: None, from, to, set: false };
         let mut rules = Vec::new();
@@ -117,18 +118,21 @@ impl SheetsView {
                 };
                 let copy = comments::copied(e, at, &|id| people.contains_key(id), &mut new_id);
                 rules.push(rule(Place::Comment, Vec::new(), vec![copy]));
+                came += 1;
             }
         }
         for (_, on, e) in put.iter().filter(|p| p.0 == Place::Link).take(MAX) {
             rules.push(rule(Place::Link, Vec::new(), vec![Place::Link.covering(&plain(e), &[*on], &str::to_string)]));
+            came += 1;
         }
         if rules.is_empty() {
-            return;
+            return came == put.len();
         }
         let before = self.sel;
         let step = self.followed(&[], &rules);
         self.changed(Some(sheet));
         self.record(vec![step], before);
+        came == put.len()
     }
 
     /// Takes away what cut cells left where they were, once they were pasted in another workbook.

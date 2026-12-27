@@ -154,6 +154,11 @@ fn cells_take_them_to_another_workbook() {
     let mut csv = SheetsView::open(b"a,b", "a.csv").unwrap();
     let again = from.copy(0, range("A1:A2"), Some("cut")).1;
     assert_eq!(csv.paste_as(0, range("A1"), &text, again, PasteKind::All), None);
+    // Nor has a cell inside merged ones, so they stay where they were.
+    let mut merged = SheetsView::blank(Kind::Sheets);
+    merged.toggle_merge(0, range("A1:A2"));
+    let again = from.copy(0, range("A1:A2"), Some("cut")).1;
+    assert_eq!(merged.paste_as(0, range("A1"), &text, again, PasteKind::All), None);
     let went = to.paste_as(0, range("B2"), &text, cells, PasteKind::All);
     from.cut_went(&went.unwrap());
     assert_eq!(says(&from, 0), Vec::<String>::new());
