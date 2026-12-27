@@ -41,61 +41,256 @@ impl R {
 #[derive(Deserialize)]
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum Cmd {
-    Select { sheet: usize, anchor: (u32, u32), focus: (u32, u32) },
-    Input { sheet: usize, row: u32, col: u32, text: String, in_place: Option<bool> },
-    Clear { sheet: usize, range: R, visible: Option<bool> },
-    Cut { sheet: usize, range: R, move_id: String },
-    Format { sheet: usize, range: R, patch: FormatPatch, visible: Option<bool> },
+    Select {
+        sheet: usize,
+        anchor: (u32, u32),
+        focus: (u32, u32),
+    },
+    Input {
+        sheet: usize,
+        row: u32,
+        col: u32,
+        text: String,
+        in_place: Option<bool>,
+    },
+    Clear {
+        sheet: usize,
+        range: R,
+        visible: Option<bool>,
+    },
+    Cut {
+        sheet: usize,
+        range: R,
+        move_id: String,
+    },
+    Format {
+        sheet: usize,
+        range: R,
+        patch: FormatPatch,
+        visible: Option<bool>,
+    },
     BeginGroup,
     EndGroup,
-    CopyFormat { sheet: usize, range: R, exact: Option<bool> },
-    PaintFormat { sheet: usize, range: R, look: String, exact: Option<bool> },
-    ColumnWidth { sheet: usize, col: u32, px: Option<f64> },
-    RowHeight { sheet: usize, row: u32, px: Option<f64> },
-    ShiftRows { sheet: usize, at: u32, n: i64 },
-    DeleteVisibleRows { sheet: usize, from: u32, to: u32 },
-    ShiftCols { sheet: usize, at: u32, n: i64 },
-    HideLines { sheet: usize, rows: bool, from: u32, to: u32, hide: bool },
-    GroupLines { sheet: usize, rows: bool, from: u32, to: u32, group: bool },
-    FoldGroup { sheet: usize, rows: bool, level: u8, start: u32, fold: bool },
-    ShowLevels { sheet: usize, rows: bool, level: u8 },
-    Freeze { sheet: usize, rows: u32, cols: u32 },
-    SheetSize { sheet: usize, rows: u32, cols: u32 },
-    PageSetup { sheet: usize, patch: PagePatch },
-    Merge { sheet: usize, range: R },
+    CopyFormat {
+        sheet: usize,
+        range: R,
+        exact: Option<bool>,
+    },
+    PaintFormat {
+        sheet: usize,
+        range: R,
+        look: String,
+        exact: Option<bool>,
+    },
+    ColumnWidth {
+        sheet: usize,
+        col: u32,
+        px: Option<f64>,
+    },
+    RowHeight {
+        sheet: usize,
+        row: u32,
+        px: Option<f64>,
+    },
+    ShiftRows {
+        sheet: usize,
+        at: u32,
+        n: i64,
+    },
+    DeleteVisibleRows {
+        sheet: usize,
+        from: u32,
+        to: u32,
+    },
+    ShiftCols {
+        sheet: usize,
+        at: u32,
+        n: i64,
+    },
+    HideLines {
+        sheet: usize,
+        rows: bool,
+        from: u32,
+        to: u32,
+        hide: bool,
+    },
+    GroupLines {
+        sheet: usize,
+        rows: bool,
+        from: u32,
+        to: u32,
+        group: bool,
+    },
+    FoldGroup {
+        sheet: usize,
+        rows: bool,
+        level: u8,
+        start: u32,
+        fold: bool,
+    },
+    ShowLevels {
+        sheet: usize,
+        rows: bool,
+        level: u8,
+    },
+    Freeze {
+        sheet: usize,
+        rows: u32,
+        cols: u32,
+    },
+    SheetSize {
+        sheet: usize,
+        rows: u32,
+        cols: u32,
+    },
+    PageSetup {
+        sheet: usize,
+        patch: PagePatch,
+    },
+    Merge {
+        sheet: usize,
+        range: R,
+    },
     AddSheet,
-    RenameSheet { sheet: usize, name: String },
-    DeleteSheet { sheet: usize },
-    MoveSheet { from: usize, to: usize },
-    HideSheet { sheet: usize, hide: bool },
-    FitColumns { sheet: usize, from: u32, to: u32 },
-    Paste { sheet: usize, range: R, text: String },
-    Autofill { sheet: usize, source: R, target: R },
-    AutofillDoubleClick { sheet: usize, source: R },
+    RenameSheet {
+        sheet: usize,
+        name: String,
+    },
+    DeleteSheet {
+        sheet: usize,
+    },
+    MoveSheet {
+        from: usize,
+        to: usize,
+    },
+    HideSheet {
+        sheet: usize,
+        hide: bool,
+    },
+    FitColumns {
+        sheet: usize,
+        from: u32,
+        to: u32,
+    },
+    Paste {
+        sheet: usize,
+        range: R,
+        text: String,
+    },
+    Autofill {
+        sheet: usize,
+        source: R,
+        target: R,
+    },
+    AutofillDoubleClick {
+        sheet: usize,
+        source: R,
+    },
     Undo,
     Redo,
     MarkSaved,
-    SetEncoding { encoding: String },
-    Find { query: String },
-    ReplaceMatch { index: usize, text: String },
-    ReplaceAll { text: String },
-    AddChart { sheet: usize, range: R, kind: ChartKind },
-    SetChart { sheet: usize, index: usize, patch: ChartPatch },
-    MoveChart { sheet: usize, index: usize, x: f64, y: f64, w: f64, h: f64 },
-    DeleteChart { sheet: usize, index: usize },
-    SetConditional { sheet: usize, id: Option<String>, rule: RuleSpec },
-    DeleteConditional { sheet: usize, id: String },
-    SetValidation { sheet: usize, range: R, rule: ValidationSpec },
-    ClearValidation { sheet: usize, range: R },
-    Sort { sheet: usize, range: R, keys: Vec<SortKey>, header: Option<bool> },
-    ToggleFilter { sheet: usize, range: R },
-    SetFilter { sheet: usize, row: u32, col: u32, off: Option<Vec<String>>, condition: Option<Condition> },
-    ClearFilter { sheet: usize, row: u32, col: u32 },
-    ReapplyFilter { sheet: usize, row: u32, col: u32 },
-    CreateTable { sheet: usize, range: R },
-    RenameTable { name: String, to: String },
-    Comment { sheet: usize, op: CommentOp },
-    SetLink { sheet: usize, range: R, address: Option<String> },
+    SetEncoding {
+        encoding: String,
+    },
+    Find {
+        query: String,
+    },
+    ReplaceMatch {
+        index: usize,
+        text: String,
+    },
+    ReplaceAll {
+        text: String,
+    },
+    AddChart {
+        sheet: usize,
+        range: R,
+        kind: ChartKind,
+    },
+    SetChart {
+        sheet: usize,
+        index: usize,
+        patch: ChartPatch,
+    },
+    MoveChart {
+        sheet: usize,
+        index: usize,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+    },
+    DeleteChart {
+        sheet: usize,
+        index: usize,
+    },
+    SetConditional {
+        sheet: usize,
+        id: Option<String>,
+        rule: RuleSpec,
+    },
+    DeleteConditional {
+        sheet: usize,
+        id: String,
+    },
+    SetValidation {
+        sheet: usize,
+        range: R,
+        rule: ValidationSpec,
+    },
+    ClearValidation {
+        sheet: usize,
+        range: R,
+    },
+    Sort {
+        sheet: usize,
+        range: R,
+        keys: Vec<SortKey>,
+        header: Option<bool>,
+    },
+    ToggleFilter {
+        sheet: usize,
+        range: R,
+    },
+    SetFilter {
+        sheet: usize,
+        row: u32,
+        col: u32,
+        off: Option<Vec<String>>,
+        condition: Option<Condition>,
+    },
+    ClearFilter {
+        sheet: usize,
+        row: u32,
+        col: u32,
+    },
+    ReapplyFilter {
+        sheet: usize,
+        row: u32,
+        col: u32,
+    },
+    CreateTable {
+        sheet: usize,
+        range: R,
+    },
+    RenameTable {
+        name: String,
+        to: String,
+    },
+    /// A table's alt text, by its name.
+    TableAltText {
+        name: String,
+        alt: office_core::drawing::AltText,
+    },
+    Comment {
+        sheet: usize,
+        op: CommentOp,
+    },
+    SetLink {
+        sheet: usize,
+        range: R,
+        address: Option<String>,
+    },
 }
 
 fn date_order(order: &str) -> DateOrder {
@@ -333,6 +528,11 @@ impl SheetsDoc {
     #[wasm_bindgen(js_name = draftCell)]
     pub fn draft_cell(&self) -> Vec<u32> {
         self.view.draft_place().and_then(|(sheet, at)| at.map(|at| vec![sheet as u32, at.row, at.col])).unwrap_or_default()
+    }
+
+    /// A sheet's tables: `[{ name, range, alt }]`.
+    pub fn tables(&self, sheet: usize) -> String {
+        json(&self.view.tables(sheet))
     }
 
     /// A sheet's charts as the app draws them (see `ChartView`).
@@ -602,6 +802,7 @@ impl SheetsDoc {
             Cmd::SetLink { sheet, range, address } => out = refused(v.set_link(sheet, range.range(), address.as_deref())),
             Cmd::Comment { sheet, op } => out = refused(v.comment(sheet, &op)),
             Cmd::RenameTable { name, to } => out = refused(v.rename_table(&name, &to)),
+            Cmd::TableAltText { name, alt } => out = refused(v.set_alt_text(&name, &alt)),
             Cmd::ReplaceAll { text } => {
                 let count = v.replace(&self.found.cells, &self.found.query, &text);
                 out = serde_json::json!(count);

@@ -4,7 +4,7 @@
 // also see a sheet the way people do — cells, pictures and charts — to check how things look.
 
 import { createElement } from 'react'
-import type { CellComment, CellCommentOp, CellLink, ChartView, Group, SheetsEngine } from '../../engine/sheets/engine'
+import type { CellComment, CellCommentOp, CellLink, ChartView, Group, SheetsEngine, TableView } from '../../engine/sheets/engine'
 import { joinSections, sectionsOf, sectionText, withText } from '../../engine/sheets/headerCodes'
 import { lineText, type PagePatch, type PageSetup } from '../../engine/sheets/pages'
 import { changePage, printedSetup } from '../../engine/sheets/setPage'
@@ -203,6 +203,15 @@ export const SHEETS_TOOLS: Tool[] = [
     inputSchema: { type: 'object', properties: { document: doc, sheet, chart }, required: ['document', 'chart'] },
   },
   {
+    name: 'edit_sheet_table',
+    description: 'Excel: renames one of the tables read_document lists, along with every formula that names it, or sets its alt text.',
+    inputSchema: {
+      type: 'object',
+      properties: { document: doc, table: { type: 'string', description: 'Its name.' }, name: { type: 'string', description: 'Its new name.' }, alt_text: ALT.alt_text },
+      required: ['document', 'table'],
+    },
+  },
+  {
     name: 'add_sheet',
     description: 'Excel: adds a sheet at the end.',
     inputSchema: { type: 'object', properties: { document: doc, name: sheetName }, required: ['document'] },
@@ -301,6 +310,9 @@ function describeChart(c: ChartView, n: number): string {
   return parts.join(', ')
 }
 
+/** A table as one line. */
+const describeTable = (t: TableView) => [t.name, t.range, altNow(t.alt)].filter(Boolean).join(', ')
+
 /** The chart numbered `n` on the sheet, or an error that says what's there. */
 export function chartAt(e: SheetsEngine, s: number, n: number | undefined): ChartView {
   const charts = e.chartsOf(s)
@@ -385,6 +397,8 @@ export function readSheets(e: SheetsEngine, args: Args): string {
   if (g.colGroups) out.push(`Groups of columns: ${groupList(g.colGroups, false)}.`)
   const comments = e.commentsOf(s).filter((c) => c.end[0] >= r0 && c.row <= r1 && c.end[1] >= c0 && c.col <= c1)
   if (comments.length) out.push('', 'Comments:', ...comments.map(describeComment))
+  const tables = JSON.parse(e.doc.tables(s)) as TableView[]
+  if (tables.length) out.push('', 'Tables:', ...tables.map((t) => `- ${describeTable(t)}`))
   const charts = e.chartsOf(s)
   if (charts.length) out.push('', 'Charts:', ...charts.map((c, i) => `- ${describeChart(c, i + 1)}`))
   return out.join('\n')
@@ -772,6 +786,23 @@ export function sheetsTool(e: SheetsEngine, name: string, args: Args, author: st
       e.run({ cmd: 'deleteChart', sheet: s, index: i - 1 })
       const left = e.chartsOf(s).length
       return { text: `Deleted chart ${i}. ${e.sheets[s].name} has ${plural(left, 'chart')} now.` }
+    }
+    case 'edit_sheet_table': {
+      const asked = need(str(args, 'table'), 'the table’s name')
+      const all = () => e.sheets.flatMap((_, i) => JSON.parse(e.doc.tables(i)) as TableView[])
+      const named = (name: string) => all().find((t) => t.name.toLowerCase() === name.toLowerCase())
+      const table = named(asked)
+      if (!table) throw new ToolError(all().length ? `There’s no table called “${asked}”, only ${all().map((t) => t.name).join(', ')}.` : 'This workbook has no tables.')
+      const alt = altArg({ alt_text: args.alt_text }, table.alt)
+      const name = str(args, 'name')?.trim()
+      if (!alt && !name) throw new ToolError('Give name or alt_text.')
+      grouped(e, () => {
+        for (const cmd of [name && { cmd: 'renameTable', name: table.name, to: name }, alt && { cmd: 'tableAltText', name: name || table.name, alt }]) {
+          const out = cmd && e.run<{ error?: string } | null>(cmd)
+          if (out && out.error) throw new ToolError(`${out.error}.`)
+        }
+      })
+      return { text: `Changed the table: ${describeTable(named(name || table.name)!)}.` }
     }
   }
   throw new ToolError(`${name} isn’t for workbooks.`)

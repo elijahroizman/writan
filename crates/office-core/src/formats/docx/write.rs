@@ -491,24 +491,27 @@ const TC_PR: &[&[&str]] = &[
     &["tcPrChange"],
 ];
 
-fn write_table(table: &Table, ctx: &mut Ctx) -> Result<Element> {
-    let mut tbl = origin_as(&table.origin, ns::W, "tbl").unwrap_or_else(|| {
-        let border = |side: &str| {
-            Element::new(ns::W, side)
-                .with_attr(ns::W, "val", "single")
-                .with_attr(ns::W, "sz", "4")
-                .with_attr(ns::W, "space", "0")
-                .with_attr(ns::W, "color", "auto")
-        };
-        let borders = ["top", "left", "bottom", "right", "insideH", "insideV"]
-            .iter()
-            .fold(Element::new(ns::W, "tblBorders"), |el, s| el.with_child(border(s)));
-        Element::new(ns::W, "tbl").with_child(
-            Element::new(ns::W, "tblPr")
-                .with_child(Element::new(ns::W, "tblW").with_attr(ns::W, "w", "0").with_attr(ns::W, "type", "auto"))
-                .with_child(borders),
+/// The markup of a table that wasn't in a Word file: as wide as it needs, with a line around each cell.
+pub fn plain_table() -> Element {
+    let border = |side: &str| {
+        Element::new(ns::W, side).with_attr(ns::W, "val", "single").with_attr(ns::W, "sz", "4").with_attr(ns::W, "space", "0").with_attr(
+            ns::W,
+            "color",
+            "auto",
         )
-    });
+    };
+    let borders = ["top", "left", "bottom", "right", "insideH", "insideV"]
+        .iter()
+        .fold(Element::new(ns::W, "tblBorders"), |el, s| el.with_child(border(s)));
+    Element::new(ns::W, "tbl").with_child(
+        Element::new(ns::W, "tblPr")
+            .with_child(Element::new(ns::W, "tblW").with_attr(ns::W, "w", "0").with_attr(ns::W, "type", "auto"))
+            .with_child(borders),
+    )
+}
+
+fn write_table(table: &Table, ctx: &mut Ctx) -> Result<Element> {
+    let mut tbl = origin_as(&table.origin, ns::W, "tbl").unwrap_or_else(plain_table);
     let pr = tbl.child_or_insert(ns::W, "tblPr");
     // PowerPoint's style GUIDs aren't Word's style ids.
     let style = table.style.clone().filter(|s| !s.starts_with('{'));

@@ -57,6 +57,14 @@ try {
   await pick()
   check('Word: it’s there after saving and reopening', (await settled(() => box.inputValue().catch(() => ''), (v) => !!v)) === 'A red square')
 
+  // A table's, from anywhere in it.
+  await word({ cmd: 'select', anchor: [[0], 0], focus: [[0], 0] })
+  await word({ cmd: 'insertTable', rows: 2, cols: 2 })
+  await view.getByRole('button', { name: 'Alt text' }).click()
+  check('Word: a table can’t be decorative', (await decorative.count()) === 0)
+  await box.fill('Who does what')
+  check('Word: a table has alt text', (await settled(() => page.evaluate(() => window.__docxEditor.state.alt?.text), (t) => !!t)) === 'Who does what')
+
   await open('pptx')
   await page.waitForFunction(() => window.__slides?.slides?.length)
   const deck = (cmd) => page.evaluate((c) => window.__slides.run(c), cmd)
@@ -87,6 +95,14 @@ try {
     s.run({ cmd: 'paste', sheet: 0, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, text: 'Month\tSpent\nMay\t5\nJune\t8' })
     s.run({ cmd: 'addChart', sheet: 0, range: { r0: 0, c0: 0, r1: 2, c1: 1 }, kind: 'column' })
   })
+  await page.evaluate(() => {
+    const s = window.__sheets
+    s.run({ cmd: 'createTable', sheet: 0, range: { r0: 0, c0: 0, r1: 2, c1: 1 } })
+    s.run({ cmd: 'select', sheet: 0, anchor: [1, 0], focus: [1, 0] })
+  })
+  await view.getByRole('button', { name: 'Alt text' }).click()
+  await box.fill('Spending by month')
+  check('Excel: a table has alt text', (await settled(() => page.evaluate(() => JSON.parse(window.__sheets.doc.tables(0))[0].alt.text), (t) => !!t)) === 'Spending by month' && (await decorative.count()) === 0)
   await view.locator('.sg-chart').first().click()
   await tries('Excel', () => page.evaluate(() => window.__sheets.chartsOf(0)[0].alt), () => page.evaluate(() => window.__sheets.run({ cmd: 'undo' })))
   await reopen('__sheets', 'alt.xlsx')

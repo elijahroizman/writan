@@ -295,8 +295,10 @@ try {
   check('the person sees the page number', true)
   for (const undone of ['Final', 'Draft', 'footer', 'break']) await codex.call('undo', { document: docId }).then((r) => check(`undo takes back the ${undone}`, !r.error && /Undone/.test(r.text), r.text))
   await codex.call('edit_table', { document: docId, paragraph: cellPara, action: 'add_row_below' })
+  await codex.call('edit_table', { document: docId, paragraph: cellPara, alt_text: 'What dishes cost' })
   const afterRow = (await codex.call('read_document', { document: docId })).text
   check('the new row reads back', /row 3, column 2\)/.test(afterRow), afterRow)
+  check('…and the table’s alt text', afterRow.includes('(in a table, row 1, column 1) (the table’s alt text “What dishes cost”)'), afterRow)
   await codex.call('add_picture', { document: docId, after: 2, data: await png(600, 300, '#27ae60', 'Basil'), width: 300 })
   await codex.call('edit_picture', { document: docId, paragraph: 3, width: 300 })
   await codex.call('edit_picture', { document: docId, paragraph: 3, right: 0.5 })
@@ -359,6 +361,12 @@ try {
   check('edit_chart sets the title, axis titles and legend', !titled.error && /“Prices”/.test(titled.text), titled.text)
   const colored = await codex.call('edit_chart', { document: book, chart: 1, colors: ['#E5007E'] })
   check('edit_chart sets a series color', !colored.error && /#E5007E/i.test(colored.text), colored.text)
+  await a.page.evaluate(() => window.__sheets.run({ cmd: 'createTable', sheet: 0, range: { r0: 40, c0: 0, r1: 41, c1: 1 } }))
+  await waitFor(() => JSON.parse(window.__sheets.doc.tables(0)).length === 1)
+  const named = await codex.call('edit_sheet_table', { document: book, table: 'Table1', name: 'Dishes', alt_text: 'What dishes cost' })
+  const tables = await settled(() => a.page.evaluate(() => JSON.parse(window.__sheets.doc.tables(0))), ([t]) => t.name === 'Dishes')
+  check('edit_sheet_table renames a table and gives it alt text', !named.error && /Dishes, A41:B42, alt text “What dishes cost”/.test(named.text) && tables[0].alt.text === 'What dishes cost', named.text)
+  check('…and read_document lists it', (await codex.call('read_document', { document: book })).text.includes('Tables:\n- Dishes, A41:B42, alt text “What dishes cost”'))
   const plainChart = await codex.call('edit_chart', { document: book, chart: 1, decorative: true })
   check('edit_chart marks a chart decorative', !plainChart.error && /, decorative/.test(plainChart.text), plainChart.text)
   const isChanged = (c) => c.title === 'Prices' && c.cat === 'Dish' && c.val === 'Price' && c.legend === 'bottom' && c.color === '#E5007E'
