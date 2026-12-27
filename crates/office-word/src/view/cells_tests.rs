@@ -243,6 +243,18 @@ fn a_tracked_split_is_one_change_and_a_narrow_cell_splits_too() {
 }
 
 #[test]
+fn deleting_a_merged_cells_column_keeps_the_text_of_the_others() {
+    let mut v = open(2, 3);
+    track(&mut v);
+    merge(&mut v, (0, 0), (0, 1));
+    v.set_now("2026-12-01T10:05:00Z");
+    v.table_op(TableOp::DeleteColumn);
+    let mut v = reopen(&mut v);
+    v.resolve_revisions(true);
+    assert_eq!(grid(&v), ["01|02", "11|12"]);
+}
+
+#[test]
 fn a_column_deleted_beside_a_wider_one_isnt_merged_into_it() {
     let mut v = open(2, 3);
     track(&mut v);

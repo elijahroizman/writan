@@ -296,7 +296,7 @@ pub(crate) fn widths_from_cells(t: &mut Table) {
 /// Notes how wide the columns were before the first tracked change to them, as Word does (`w:tblGridChange`).
 pub(crate) fn keep_grid(before: &Table, after: &mut Table, id: impl FnOnce() -> Change) {
     let kept = after.origin.get().and_then(|o| o.path(ns::W, &["tblGrid", "tblGridChange"])).is_some();
-    if kept || before.columns == after.columns {
+    if kept || before.columns.is_empty() || before.columns == after.columns {
         return;
     }
     let mut was = Element::new(ns::W, "tblGrid");

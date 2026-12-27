@@ -2430,9 +2430,13 @@ impl WordView {
     pub fn table_op(&mut self, op: TableOp) {
         let Some((path, row, col, t)) = self.table_at_caret() else { return };
         if matches!(op, TableOp::DeleteColumn) && self.tracking() {
-            // A cell can't be marked merged and deleted, so one that's merged for now comes apart first.
-            let merged = |r: &usize| cell_mark(&t.rows[*r].cells[col as usize], "cellMerge", false).is_some();
-            let first = (0..t.rows.len()).filter(merged).find_map(|r| t.owner(r, col as usize));
+            // A cell that's merged for now can't be marked deleted as well, so it comes apart first.
+            let merged = |&(r, c): &(usize, usize)| {
+                let cell = &t.rows[r].cells[c];
+                let blocks = self.blocks(self.story);
+                (cell.col_span > 1 || cell.row_span > 1) && crate::revisions::merge_at(blocks, &path.0, (r as u32, c as u32)).is_some()
+            };
+            let first = (0..t.rows.len()).filter_map(|r| t.owner(r, col as usize)).find(merged);
             if let Some((r, c)) = first {
                 self.begin_group();
                 if self.take_back_merge(&path, (r as u32, c as u32)) {
