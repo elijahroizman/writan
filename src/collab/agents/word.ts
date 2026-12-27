@@ -691,8 +691,10 @@ function formatParagraphs(e: WordEngine, paras: Para[], args: Args, at: At, hist
     // As the others are, but as far from the text as its own side is.
     const like = { line: there[0]?.line ?? 'single', size: Math.max(there[0]?.size ?? 4, own), color: there[0]?.color ?? 'auto' }
     const only = str(args, 'border_side') && oneOf(args.border_side, SIDES, 'border_side')
-    const on = sides ?? [...there.map((b) => b.side), ...(only ? [only] : [])]
-    set.borders = SIDES.map((side) => ({ ...like, ...there.find((b) => b.side === side), ...(only && side !== only ? {} : look), side, ...(on.includes(side) ? {} : { line: 'none' }) }))
+    const on = sides ?? there.map((b) => b.side)
+    const one = (side: ParaSide['side']) => ({ ...like, ...there.find((b) => b.side === side), ...(only && side !== only ? {} : look), side })
+    // Alone, a side leaves the others as they are, which may differ between the paragraphs.
+    set.borders = only && !sides ? [one(only as ParaSide['side'])] : SIDES.map((side) => ({ ...one(side), ...(on.includes(side) ? {} : { line: 'none' }) }))
   }
   const shading = str(args, 'shading')
   if (shading !== undefined) set.shading = ['', 'none'].includes(shading.trim().toLowerCase()) ? '' : hexColor(shading, 'shading').toUpperCase()
@@ -721,7 +723,9 @@ function formatParagraphs(e: WordEngine, paras: Para[], args: Args, at: At, hist
 }
 
 /** The pictures an agent gives for bullets, opened: one for each level that has any. */
-async function bulletPictures(e: WordEngine, args: Args, local: boolean) {
+type BulletPictures = ({ bytes: Uint8Array; type: string } | null)[]
+
+async function bulletPictures(e: WordEngine, args: Args, local: boolean): Promise<BulletPictures> {
   const given = (listOf(args, 'levels') ?? []).map((l) => (l as Args | null)?.picture as Args | undefined)
   const out = []
   for (const g of given) {
@@ -738,7 +742,7 @@ async function bulletPictures(e: WordEngine, args: Args, local: boolean) {
 }
 
 /** How a list numbers its levels, and which level paragraphs are at. */
-function editList(e: WordEngine, paras: Para[], args: Args, at: At, pictures: ({ bytes: Uint8Array; type: string } | null)[], history?: History): Answer {
+function editList(e: WordEngine, paras: Para[], args: Args, at: At, pictures: BulletPictures, history?: History): Answer {
   const from = need(at('from'), 'from (the first paragraph)')
   const to = at('to') ?? from
   const [first, last] = [para(paras, from), para(paras, to)]
@@ -782,7 +786,7 @@ function editList(e: WordEngine, paras: Para[], args: Args, at: At, pictures: ({
   const name = str(args, 'style_name')?.trim()
   const named = name ? (JSON.parse(e.doc.listStyles() ?? '[]') as ListStyle[]).find((s) => s.name.toLowerCase() === name.toLowerCase()) : undefined
   const refused = `A list style can’t be called “${name}”: another style has that name, or it has a comma, semicolon, brace or backslash in it.`
-  const applies = !levels && !!named && look(first)?.style?.[0] !== named.id
+  const applies = !levels && !!named
   const makes = !!levels && (!look(first) || bool(args, 'new') === true)
   if (!levels && !applies && !look(first)) throw new ToolError(`Paragraph ${from} isn’t in a list. Give levels to put it in one.`)
   grouped(e, () => {
@@ -1269,15 +1273,17 @@ export class History {
 
 export async function wordTool(e: WordEngine, name: string, args: Args, local: boolean, history?: History): Promise<Answer> {
   if (name === 'edit_style' || name === 'format_paragraphs' || name === 'edit_list') await whileOpen(e, e.loadCommands())
+  // Before the paragraphs are looked up: others may change the document while a picture comes.
+  const bullets = name === 'edit_list' ? await bulletPictures(e, args, local) : []
   const paras = paragraphsOf(e)
   // What an id that changed since is now, for the answer.
   const notes: string[] = []
   const at: At = (k, strict = false, now = paras) => paraNumber(now, args, k, history, notes, strict)
-  const answer = await wordEdit(e, paras, at, name, args, local, history)
+  const answer = await wordEdit(e, paras, at, name, args, local, bullets, history)
   return notes.length ? { ...answer, text: `${[...new Set(notes)].join('\n')}\n${answer.text}` } : answer
 }
 
-async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args: Args, local: boolean, history?: History): Promise<Answer> {
+async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args: Args, local: boolean, bullets: BulletPictures, history?: History): Promise<Answer> {
   switch (name) {
     case 'insert_paragraphs': {
       const after = afterOf(args, paras, at)
@@ -1385,7 +1391,7 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
     case 'format_paragraphs':
       return formatParagraphs(e, paras, args, at, history)
     case 'edit_list':
-      return editList(e, paras, args, at, await bulletPictures(e, args, local), history)
+      return editList(e, paras, args, at, bullets, history)
     case 'edit_style':
       return editStyle(e, args, at)
     case 'insert_table': {

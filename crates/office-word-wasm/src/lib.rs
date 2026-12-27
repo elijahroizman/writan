@@ -639,12 +639,6 @@ impl WordDoc {
         on_demand::list_styles(&self.view)
     }
 
-    /// The document's pictures for bullets, as `[id, media]` pairs in JSON.
-    #[wasm_bindgen(js_name = bulletPictures)]
-    pub fn bullet_pictures(&self) -> Option<String> {
-        on_demand::bullet_pictures(&self.view)
-    }
-
     /// Adds a picture for bullets, and returns its id for `saveList`.
     #[wasm_bindgen(js_name = addBulletPicture)]
     pub fn add_bullet_picture(&mut self, bytes: Vec<u8>, content_type: &str) -> Option<String> {

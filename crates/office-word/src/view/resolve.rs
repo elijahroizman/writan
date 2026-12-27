@@ -1458,7 +1458,7 @@ impl WordResolver<'_> {
             if let Some(l) = level {
                 props.overlay(&l.run);
                 // Bullets drawn from symbol fonts were turned into plain characters.
-                if props.font.as_deref().is_some_and(|f| symbols::text_font(f).is_some() || f == "Courier New") {
+                if l.bullet && props.font.as_deref().is_some_and(|f| symbols::text_font(f).is_some() || f == "Courier New") {
                     props.font = base_props.font;
                 }
             }

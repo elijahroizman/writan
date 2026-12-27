@@ -341,6 +341,16 @@ fn a_list_starts_again_and_goes_on() {
     assert_eq!(labels(&again), ["1", "2", "2.1", "3", "", "4"]);
     v.undo();
     assert_eq!(labels(&v), ["1", "2", "2.1", "3", "", "1."]);
+    // A level under one that started elsewhere starts again alone.
+    select(&mut v, 0, 0);
+    assert!(v.restart_list(Some(5)));
+    select(&mut v, 2, 2);
+    assert!(v.restart_list(Some(3)));
+    assert_eq!(labels(&v)[..4], ["5", "6", "6.3", "7"]);
+    v.undo();
+    v.undo();
+    // A list style that's gone takes nothing out of its list.
+    assert!(!v.save_list(&serde_json::from_value(json!({ "style": "Gone" })).unwrap()));
     // There's nothing for the first to go on from.
     select(&mut v, 0, 0);
     assert!(!v.restart_list(None));

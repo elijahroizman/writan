@@ -27,13 +27,16 @@ const AFTER = [
 /** Room for a picture that's a bullet on a sharp screen, in big text. */
 const PICTURE = 256
 
-/** One of the document's pictures, as small as a bullet. */
-function BulletPicture({ editor, media }: { editor: WordEngine; media: string | undefined }) {
+/** A picture that's a bullet: its id, and the document's name for it, or itself when it's not in the document yet. */
+type Bullet = [id: string, media: string | { bytes: Uint8Array; type: string }]
+
+/** One of them, as small as a bullet. */
+function BulletPicture({ editor, media }: { editor: WordEngine; media: Bullet[1] | undefined }) {
   const [src, setSrc] = useState<string>()
   useEffect(() => {
-    const bytes = media && editor.doc.media(media)
-    if (!bytes) return setSrc(undefined)
-    const url = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: editor.doc.mediaType(media) ?? 'image/png' }))
+    const picture = typeof media === 'string' ? { bytes: editor.doc.media(media), type: editor.doc.mediaType(media) ?? 'image/png' } : media
+    if (!picture?.bytes) return setSrc(undefined)
+    const url = URL.createObjectURL(new Blob([picture.bytes as Uint8Array<ArrayBuffer>], { type: picture.type }))
     setSrc(url)
     return () => URL.revokeObjectURL(url)
   }, [editor, media])
@@ -76,7 +79,7 @@ export function ListDialog({ editor, styles, onClose }: { editor: WordEngine; st
   const [at, setAt] = useState(look?.level ?? 0)
   const [name, setName] = useState(look?.style?.[1] ?? '')
   const [taken, setTaken] = useState(false)
-  const [pictures, setPictures] = useState(look?.pictures ?? [])
+  const [pictures, setPictures] = useState<Bullet[]>(look?.pictures ?? [])
   const fonts = useFontFamily().options
   // Only what's changed goes back, so what the dialog doesn't show of a level stays.
   const [changes, setChanges] = useState<LevelDraft[]>(() => (look ? look.levels.map(() => ({})) : PRESETS[0].levels))
@@ -96,11 +99,19 @@ export function ListDialog({ editor, styles, onClose }: { editor: WordEngine; st
     const [file] = await pickImages()
     if (!file) return
     const picture = await shrinkPicture(new Uint8Array(await file.arrayBuffer()), file.type, PICTURE, PICTURE)
-    const id = picture && !editor.disposed ? editor.doc.addBulletPicture(picture.bytes, picture.type) : undefined
-    if (!id) return void showError('Try another file.', 'That picture can’t be a bullet')
-    const now = (JSON.parse(editor.doc.bulletPictures() ?? '[]') as ListLook['pictures']) ?? []
-    setPictures(now)
+    if (!picture) return void showError('Try another file.', 'That picture can’t be a bullet')
+    // It goes in the document with the rest.
+    const id = `new ${pictures.length}`
+    setPictures((all) => [...all, [id, picture]])
     set({ format: 'bullet', picture: id })
+  }
+  const save = () => {
+    const levels = changes.map((l) => {
+      const chosen = media(l.picture)
+      return chosen && typeof chosen !== 'string' ? { ...l, picture: editor.doc.addBulletPicture(chosen.bytes, chosen.type) } : l
+    })
+    const named = name.trim() !== (look?.style?.[1] ?? '')
+    return editor.run<boolean>({ cmd: 'saveList', draft: { new: !look, levels, ...(named ? { name } : {}) } })
   }
   const setFormat = (format: string) => {
     if (format === 'picture') return void (pictures.length ? set({ format: 'bullet', picture: pictures[0][0] }) : choosePicture())
@@ -127,8 +138,7 @@ export function ListDialog({ editor, styles, onClose }: { editor: WordEngine; st
         aria-labelledby="list-title"
         onSubmit={(e) => {
           e.preventDefault()
-          const named = name.trim() !== (look?.style?.[1] ?? '')
-          if (!editor.run<boolean>({ cmd: 'saveList', draft: { new: !look, levels: changes, ...(named ? { name } : {}) } })) return setTaken(true)
+          if (!save()) return setTaken(true)
           onClose()
         }}
       >
