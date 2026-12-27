@@ -20,7 +20,7 @@ pub const SP_PR: &[&[&str]] = &[
     &["extLst"],
 ];
 
-const LN: &[&[&str]] = &[
+pub const LN: &[&[&str]] = &[
     &["noFill", "solidFill", "gradFill", "pattFill"],
     &["prstDash", "custDash"],
     &["round", "bevel", "miter"],

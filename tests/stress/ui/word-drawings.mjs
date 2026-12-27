@@ -129,6 +129,32 @@ check('typing over it replaces it', (await page.getByText('First box').count()) 
 await open(page, colorful)
 await page.locator('.view[data-active="true"] .docx-page').first().waitFor()
 await page.locator('.view[data-active="true"]').getByText('First box').waitFor()
+// The format painter, from one box to another with two clicks.
+const active = page.locator('.view[data-active="true"]')
+await page.evaluate(() => window.__docxEditor.loadCommands())
+const names = await page.evaluate(() => JSON.parse(window.__docxEditor.doc.paragraphs()).flatMap((p, i) => (p.text.includes('￼') ? [i] : [])))
+const look = (i) => page.evaluate((i) => {
+  const e = window.__docxEditor
+  const p = JSON.parse(e.doc.paragraphs())[i]
+  const at = p.text.indexOf('￼')
+  e.run({ cmd: 'select', anchor: [p.path, at], focus: [p.path, at + 1] })
+  e.doc.pickDrawing(0)
+  e.refresh()
+  return JSON.parse(e.copyFormat()).shape.props
+}, i)
+const onBox = async (i) => {
+  await look(i)
+  const [n, x, y, , h] = await frame()
+  const box = await active.locator(`.docx-page[data-page-index="${n}"]`).boundingBox()
+  const zoom = box.width / (await page.evaluate((n) => window.__docxEditor.sizes[n][0], n))
+  return [box.x + (x + 3) * zoom, box.y + (y + h - 6) * zoom]
+}
+const target = await onBox(names[1])
+const from = await look(names[0])
+await active.getByRole('button', { name: 'Format painter' }).click()
+await page.mouse.click(...target)
+check('the format painter gives a box another’s look', (await look(names[1])) === from && from.includes('pattFill'), from.slice(0, 200))
+await page.evaluate(() => window.__docxEditor.run({ cmd: 'undo' }))
 await page.evaluate(() => {
   window.__fake.savePath = '/fake/drawings.pdf'
   window.__fake.emit('menu', 'export-pdf')

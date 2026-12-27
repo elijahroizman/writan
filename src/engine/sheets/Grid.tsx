@@ -403,8 +403,9 @@ export const Grid = memo(function Grid({
   const [fr, fc] = st.focus
   const curX = g.x(fc) * z
   const curY = g.y(fr) * z
-  const curW = (g.x(fc + 1) - g.x(fc)) * z
-  const curH = (g.y(fr + 1) - g.y(fr)) * z
+  const [lastR, lastC] = engine.cell?.reaches ?? [fr, fc]
+  const curW = (g.x(lastC + 1) - g.x(fc)) * z
+  const curH = (g.y(lastR + 1) - g.y(fr)) * z
 
   /** Brings a cell into view, or with `only` just its row or its column. */
   const reveal = (r: number, c: number, only?: 'row' | 'col') => {

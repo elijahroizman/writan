@@ -2,7 +2,9 @@
 //! Word writes for the same drawing, so both are drawn the same way. Word itself still writes VML
 //! for watermarks. Only for drawing: the document keeps its own markup.
 
+use office_core::drawing::Color;
 use office_core::xml::{ns, Element, Node};
+use office_engine::painter::ShapeLook;
 
 use super::drawing_edit::emu;
 use super::on_demand;
@@ -190,6 +192,104 @@ pub fn change(shape: &mut Element, x: Option<f64>, y: Option<f64>, size: Option<
     let kept = kept.filter(|d| !set.iter().any(|(k, _)| *k == name(d))).map(str::to_string);
     let style: Vec<String> = kept.chain(set.iter().map(|(k, v)| format!("{k}:{v}"))).collect();
     shape.set_attr("", "style", style.join(";"));
+}
+
+/// Gives a shape, or each in a group, a look copied from one in DrawingML, as near as VML has it.
+/// `hex` works out a color.
+pub fn paint(shape: &mut Element, look: &ShapeLook, hex: &dyn Fn(&Color) -> String) {
+    if shape.local == "group" {
+        return shape.elements_mut().filter(|e| e.local != "shapetype").for_each(|e| paint(e, look, hex));
+    }
+    let outline = look.outline || shape.local == "line" || shape.child_local("imagedata").is_some();
+    let themed = |name: &str| look.style.as_ref()?.child(ns::A, name).filter(|r| r.attr("idx") != Some("0"));
+    let vml = |name: &str| Element::new("urn:schemas-microsoft-com:vml", name);
+    let put = |shape: &mut Element, name: &str, el: Option<Element>| {
+        shape.children.retain(|n| !matches!(n, Node::Element(e) if e.local == name));
+        shape.children.splice(
+            0..0,
+            el.map(|mut e| {
+                e.prefix = Some("v".into());
+                Node::Element(e)
+            }),
+        );
+    };
+    let color = |el: &Element| {
+        let at = el.child(ns::A, "gsLst").and_then(|l| l.elements().next()).unwrap_or(el);
+        Color::in_drawingml(at)
+            .or_else(|| Color::in_drawingml(el.child(ns::A, "fgClr")?))
+            .map(|c| format!("#{}", hex(&c).to_ascii_lowercase()))
+    };
+    let faded = |el: &Element| {
+        let alpha = el.descendant(ns::A, "alpha")?.attr("val")?.parse::<f64>().ok()?;
+        (alpha < 100_000.0).then(|| format!("{}f", (alpha * 0.65536).round()))
+    };
+    if !outline {
+        let own = look.props.elements().find(|e| e.local.ends_with("Fill"));
+        let fill = own.or_else(|| themed("fillRef")).filter(|f| f.local != "noFill");
+        let first = fill.and_then(color);
+        shape.set_attr("", "filled", if first.is_some() { "t" } else { "f" });
+        shape.remove_attr("", "fillcolor");
+        let mut el = vml("fill");
+        if let (Some(fill), Some(first)) = (fill, first) {
+            shape.set_attr("", "fillcolor", first);
+            if let Some(o) = faded(fill) {
+                el.set_attr("", "opacity", o);
+            }
+            if let Some(last) = fill.child(ns::A, "gsLst").and_then(|l| l.elements().last()) {
+                let angle = fill.child(ns::A, "lin").and_then(|l| l.attr("ang")?.parse::<f64>().ok()).unwrap_or(5_400_000.0) / 60_000.0;
+                el.set_attr("", "color2", color(last).unwrap_or_else(|| "#ffffff".into()));
+                el.set_attr("", "angle", format!("{}", (90.0 - angle).rem_euclid(360.0)));
+                el.set_attr("", "focus", "100%");
+                el.set_attr("", "type", "gradient");
+            }
+        }
+        put(shape, "fill", (!el.attrs.is_empty()).then_some(el));
+    }
+    let own = look.props.child(ns::A, "ln");
+    let drawn = own.and_then(|l| l.elements().find(|e| e.local.ends_with("Fill")));
+    let ink = drawn.or_else(|| themed("lnRef")).filter(|f| f.local != "noFill").and_then(color);
+    shape.set_attr("", "stroked", if ink.is_some() { "t" } else { "f" });
+    for name in ["strokecolor", "strokeweight"] {
+        shape.remove_attr("", name);
+    }
+    let mut stroke = vml("stroke");
+    if let Some(ink) = ink {
+        shape.set_attr("", "strokecolor", ink);
+        let theme = || {
+            Some(match themed("lnRef")?.attr("idx")? {
+                "1" => 6350.0,
+                "2" => 12_700.0,
+                _ => 19_050.0,
+            })
+        };
+        let width = own.and_then(|l| l.attr("w")?.parse::<f64>().ok()).or_else(theme).unwrap_or(9525.0);
+        shape.set_attr("", "strokeweight", format!("{}pt", (width / 127.0).round() / 100.0));
+        let dash = own.and_then(|l| l.child(ns::A, "prstDash")?.attr("val")).filter(|d| *d != "solid");
+        if let Some(dash) = dash {
+            stroke.set_attr(
+                "",
+                "dashstyle",
+                match dash {
+                    "dot" => "dot",
+                    "sysDot" => "1 1",
+                    _ => "dash",
+                },
+            );
+        }
+    }
+    put(shape, "stroke", (!stroke.attrs.is_empty()).then_some(stroke));
+    let cast = look.props.child(ns::A, "effectLst").and_then(|l| l.child(ns::A, "outerShdw"));
+    let cast = cast.map(|s| {
+        let n = |k: &str| s.attr(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+        let (far, way) = (n("dist") / 12_700.0, (n("dir") / 60_000.0).to_radians());
+        let points = |v: f64| format!("{}pt", (v * 100.0).round() / 100.0);
+        let mut el = vml("shadow").with_attr("", "on", "t").with_attr("", "color", color(s).unwrap_or_else(|| "#808080".into()));
+        if let Some(o) = faded(s) {
+            el.set_attr("", "opacity", o);
+        }
+        el.with_attr("", "offset", format!("{},{}", points(far * way.cos()), points(far * way.sin())))
+    });
+    put(shape, "shadow", cast);
 }
 
 /// A shape's box: its left, top, width and height.

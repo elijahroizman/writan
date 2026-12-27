@@ -204,7 +204,7 @@ export const SLIDES_TOOLS: Tool[] = [
         flip_horizontal: { type: 'boolean', description: 'Mirrored left to right.' },
         flip_vertical: { type: 'boolean', description: 'Upside down.' },
         layer: { type: 'string', enum: ['front', 'forward', 'backward', 'back'], description: 'forward and backward move one step.' },
-        like: { type: 'string', description: 'A shape on the slide to copy the look of (fill, outline, effects and text), before the rest.' },
+        like: { type: 'string', description: 'A shape on the slide to copy the look of (fill, outline, effects and text, or a table’s style and cells), before the rest.' },
         fill,
         outline,
         outline_width: { type: 'number', description: 'In points.' },

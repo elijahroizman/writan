@@ -498,6 +498,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
         setDrawing(null)
         if (moved && grip === 'rot') run({ cmd: 'turnDrawing', rot: box.rot }, false)
         else if (moved) run({ cmd: 'placeDrawing', page, x: box.x, y: box.y, w: box.w, h: box.h }, false)
+        else paintSelection(engine)
         return
       }
       if (resize.current) {

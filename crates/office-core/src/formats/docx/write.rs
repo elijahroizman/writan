@@ -440,15 +440,20 @@ fn write_image(image: &Image, origin: Option<&Element>, ctx: &mut Ctx) -> Result
             }
             fill.with_child(Element::new(ns::A, "stretch").with_child(Element::new(ns::A, "fillRect")))
         })
-        .with_child(
-            Element::new(ns::PIC, "spPr")
+        .with_child({
+            let mut props = Element::new(ns::PIC, "spPr")
                 .with_child(
                     Element::new(ns::A, "xfrm")
                         .with_child(Element::new(ns::A, "off").with_attr("", "x", "0").with_attr("", "y", "0"))
                         .with_child(ext),
                 )
-                .with_child(Element::new(ns::A, "prstGeom").with_attr("", "prst", "rect").with_child(Element::new(ns::A, "avLst"))),
-        );
+                .with_child(Element::new(ns::A, "prstGeom").with_attr("", "prst", "rect").with_child(Element::new(ns::A, "avLst")));
+            // So does a line or an effect painted on it.
+            for e in image.origin.get().and_then(|o| o.descendant(ns::PIC, "spPr")).into_iter().flat_map(Element::elements) {
+                props.place(e.clone(), crate::drawing::shape::SP_PR);
+            }
+            props
+        });
     let inline = ["distT", "distB", "distL", "distR"]
         .iter()
         .fold(Element::new(ns::WP, "inline"), |el, k| el.with_attr("", k, "0"))

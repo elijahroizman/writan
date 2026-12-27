@@ -669,7 +669,7 @@ impl<'a> Shapes<'a> {
         let pkg = self.doc.package.as_ref()?;
         let id = pic.descendant(ns::A, "blip")?.attr_ns(ns::R, "embed")?;
         let media = pkg.target(part, pkg.rels_shared(part).ok()?.get(id)?)?;
-        let mut items = vec![Item::Image {
+        let picture = Item::Image {
             x: 0.0,
             y: 0.0,
             w: display::r(w),
@@ -677,22 +677,34 @@ impl<'a> Shapes<'a> {
             media,
             crop: dml::read_src_rect(pic).filter(|c| c.iter().any(|v| *v != 0.0)),
             id: None,
-        }];
+        };
         let props = pic.elements().find(|e| e.local == "spPr");
         let (rot, flips) = turned(props);
-        let has = |list: &str| props.and_then(|p| p.child(ns::A, list));
-        let cut = has("prstGeom").and_then(|g| g.attr("prst")).is_some_and(|p| p != "rect") || has("custGeom").is_some();
-        let cast = has("effectLst").is_some_and(|l| l.elements().next().is_some());
-        if cut || cast || has("ln").is_some_and(|l| l.child(ns::A, "solidFill").is_some()) {
-            let mut shape = as_slides(pic);
-            if let Some(props) = shape.child_mut(ns::P, "spPr") {
-                props.children.retain(|n| !matches!(n, Node::Element(e) if e.in_ns(ns::A) && e.local.ends_with("Fill")));
-                props.push(Element::new(ns::A, "solidFill").with_child(Element::new(ns::A, "srgbClr").with_attr("", "val", "FFFFFF")));
-            }
-            let b = Boxed { w, h, rot, flip_h: flips.0, flip_v: flips.1, ..Default::default() };
-            items = on_demand::cut_out(self.doc, ctx, self.drawn, part, &shape, b, items.remove(0));
-        }
+        let items = match props.filter(|p| framed(p)) {
+            Some(props) => self.cut_out(ctx, part, props, picture, (w, h), (rot, flips)),
+            None => vec![picture],
+        };
         Some(if rot != 0.0 || flips != (false, false) { vec![group(items, w, h, rot, flips)] } else { items })
+    }
+
+    /// A picture with the outline, line and effects its `pic:spPr` gives it.
+    pub fn cut_out(
+        &mut self,
+        ctx: &mut Ctx,
+        part: &str,
+        props: &Element,
+        picture: Item,
+        (w, h): (f64, f64),
+        (rot, flips): (f64, (bool, bool)),
+    ) -> Vec<Item> {
+        let mut slides = Element { children: props.children.clone(), ..Element::new(ns::P, "spPr") };
+        slides.children.retain(|n| !matches!(n, Node::Element(e) if e.in_ns(ns::A) && e.local.ends_with("Fill")));
+        slides.push(Element::new(ns::A, "solidFill").with_child(Element::new(ns::A, "srgbClr").with_attr("", "val", "FFFFFF")));
+        if slides.child(ns::A, "prstGeom").or(slides.child(ns::A, "custGeom")).is_none() {
+            slides.push(Element::new(ns::A, "prstGeom").with_attr("", "prst", "rect"));
+        }
+        let b = Boxed { w, h, rot, flip_h: flips.0, flip_v: flips.1, ..Default::default() };
+        on_demand::cut_out(self.doc, ctx, self.drawn, part, &Element::new(ns::P, "sp").with_child(slides), b, picture)
     }
 
     /// A shape's outline and fill, drawn the way a slide's are, with its shadow behind them.
@@ -910,6 +922,14 @@ impl<'a> Shapes<'a> {
         }
         flow
     }
+}
+
+/// Whether a picture is more than a rectangle: cut to another outline, or with a line or effects.
+pub(super) fn framed(props: &Element) -> bool {
+    let has = |list: &str| props.child(ns::A, list);
+    let cut = has("prstGeom").and_then(|g| g.attr("prst")).is_some_and(|p| p != "rect") || has("custGeom").is_some();
+    let cast = has("effectLst").is_some_and(|l| l.elements().next().is_some());
+    cut || cast || has("ln").is_some_and(|l| l.child(ns::A, "solidFill").is_some())
 }
 
 /// A shape's markup as a slide's, for the code that draws those.
