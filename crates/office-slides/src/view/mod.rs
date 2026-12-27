@@ -382,6 +382,8 @@ pub struct SlidesView {
     pub(crate) journal: Option<office_engine::collab::Journal<SStep>>,
     /// Whether changes are being written for crash recovery, not for others.
     pub(super) taking_recovery: bool,
+    /// Pictures added since the file was opened that the last recovery snapshot has.
+    pub(super) snapshot_media: std::collections::HashSet<String>,
     /// Frames whose text or size changed since [`Self::fit_text`] last ran: the slide, and the ids of
     /// the groups each is in and its own.
     pub(crate) to_fit: Vec<(usize, Vec<u32>)>,
@@ -458,6 +460,7 @@ impl SlidesView {
             undo_stays: Default::default(),
             journal: None,
             taking_recovery: false,
+            snapshot_media: Default::default(),
             collab_extra: Vec::new(),
             design_revisions: Vec::new(),
             placed: Vec::new(),

@@ -2877,7 +2877,7 @@ fn masters_and_themes_are_there_after_a_crash() {
 #[test]
 fn backgrounds_of_every_kind_are_set_saved_and_undone() {
     let mut v = themed();
-    let at = design(&v, "Quote");
+    let at = design(&v, "Two Content");
     v.set_active(1);
     let pictures = |b: &[u8]| office_core::opc::Package::read(b).unwrap().part_names().filter(|p| p.contains("/media/")).count();
     let kinds = [
@@ -2914,4 +2914,39 @@ fn backgrounds_of_every_kind_are_set_saved_and_undone() {
     v.set_background(&[1], Some(&Background::Pattern { preset: "nope".into(), fore: "#000000".into(), back: "#ffffff".into() }));
     v.set_background(&[1], Some(&Background::Picture { media: "nope".into() }));
     assert!(!v.can_undo());
+}
+
+#[test]
+fn slides_with_a_new_picture_are_there_after_a_crash() {
+    use office_engine::collab::JournalTake;
+    let mut v = themed();
+    v.set_active(1);
+    let id = v.insert_image(vec![0x89, 0x50, 0x4E, 0x47, 1], "image/png", 10.0, 10.0, "One");
+    v.set_background_picture(&[0], vec![0x89, 0x50, 0x4E, 0x47, 2], "image/png");
+    let saved = v.save().unwrap();
+    v.recovery_start();
+    let mut copy = SlidesView::open(&saved).unwrap();
+    for step in 0..4 {
+        match step {
+            0 => v.move_frames(&mut FixedMeasurer::default(), &[id], 5.0, 5.0),
+            1 => _ = v.insert_shape("rect"),
+            2 => v.show_master_shapes(&[0], false),
+            _ => assert!(v.undo() && v.undo() && v.undo()),
+        }
+        let JournalTake::Delta(delta) = v.recovery_take() else { panic!("no delta") };
+        // Each picture goes along once.
+        let bytes = delta["media"].as_array().unwrap().iter().filter(|m| m["bytes"].is_string()).count();
+        assert_eq!(bytes, usize::from(step == 0 || step == 2), "{step}");
+        assert!(copy.recovery_apply(&serde_json::from_str(&delta.to_string()).unwrap()), "{step}");
+        assert_eq!(copy.slides()[1].frames.len(), v.slides()[1].frames.len(), "{step}");
+        assert_eq!(serde_json::to_value(copy.background(0)).unwrap()["master"], serde_json::to_value(v.background(0)).unwrap()["master"]);
+    }
+    let pictures = |v: &mut SlidesView| {
+        let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+        let mut all: Vec<_> = pkg.part_names().filter(|p| p.contains("/media/")).map(|p| pkg.part(p).unwrap().to_vec()).collect();
+        all.sort();
+        all
+    };
+    let mine = pictures(&mut v);
+    assert!(mine.iter().all(|p| pictures(&mut copy).contains(p)));
 }
