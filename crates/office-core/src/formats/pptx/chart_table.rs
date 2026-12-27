@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::chart::{CellChange, Changes, SERIES};
+use super::chart::{CellChange, Changes};
 use crate::formats::xlsx::chart::{chart_space, group_kind, read_chart, read_data, read_series, series_color};
 use crate::model::{
     format_number, parse_ref, quote_sheet, CellRef, Chart, ChartGrouping, ChartKind, ChartSeries, LegendPosition, Range, SeriesCache, Value,
@@ -194,6 +194,27 @@ fn number_ref(local: &str, f: String, format: &str, points: impl Iterator<Item =
 pub(super) fn number(text: &str) -> Option<f64> {
     text.trim().parse::<f64>().ok().filter(|v| v.is_finite())
 }
+
+/// The order of what a series holds, each thing in a slot of its own but those that take each other's place.
+const SERIES: &[&[&str]] = &[
+    &["idx"],
+    &["order"],
+    &["tx"],
+    &["spPr"],
+    &["invertIfNegative"],
+    &["pictureOptions"],
+    &["marker"],
+    &["explosion"],
+    &["dPt"],
+    &["dLbls"],
+    &["trendline"],
+    &["errBars"],
+    &["cat", "xVal"],
+    &["val", "yVal"],
+    &["smooth"],
+    &["shape"],
+    &["extLst"],
+];
 
 /// Points a series at its columns of the table, and gives it what they say.
 fn fill(ser: &mut Element, i: usize, table: &ChartTable, at: &Region) {
