@@ -85,18 +85,22 @@ pub(super) fn keep_sections(live: &[Slide], after: &mut [Slide], moved: &Value) 
     }
 }
 
-/// Leaves slides in the sections they were put in since `before`, whatever `after` says.
-pub(super) fn keep_moved(live: &[Slide], before: &[Slide], after: &mut [Slide]) {
+/// Leaves slides in the sections they were put in since `before`, whatever `after` says. Returns whether
+/// there were any.
+pub(super) fn keep_moved(live: &[Slide], before: &[Slide], after: &mut [Slide]) -> bool {
+    let mut kept = false;
     if !any(live) && !any(after) {
-        return;
+        return kept;
     }
     let (live, before) = (by_part(live), by_part(before));
     for s in after {
         let Some((now, was)) = s.part.as_deref().and_then(|p| Some((*live.get(p)?, *before.get(p)?))) else { continue };
         if now != was {
             s.section.clone_from(now);
+            kept = true;
         }
     }
+    kept
 }
 
 /// A GUID made from `seed`, marked as a random one (version 4).
@@ -121,6 +125,12 @@ fn guid(seed: &str) -> String {
 impl SlidesView {
     pub(super) fn section_list(&self) -> &[Section] {
         crate::ppt(&self.doc).map_or(&[], |p| &p.sections)
+    }
+
+    /// Whether slides in this order can each be in the section they say.
+    pub(super) fn in_sections(&self, slides: &[Slide]) -> bool {
+        let list = self.section_list();
+        places(slides, list).iter().zip(slides).all(|(at, s)| s.section.is_none() || list.get(*at).map(|x| &x.id) == s.section.as_ref())
     }
 
     pub fn sections(&self) -> Vec<SectionInfo> {
