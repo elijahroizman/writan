@@ -347,10 +347,27 @@ fn write_slide(slide: &Slide, part: &str, out: &mut Out, removed_jumps: &std::co
     if !removed_jumps.is_empty() {
         remove_jumps(&mut root, removed_jumps);
     }
+    if out.by_bytes {
+        let said: Vec<_> = root.attrs.iter().filter(|a| a.is_ns_decl()).cloned().collect();
+        root.elements_mut().for_each(|e| drop_repeated_namespaces(e, &said));
+    }
     let doc = XmlDoc::new(root);
     ctx.finish(&mut out.pkg);
     let kind = out.pkg.content_type(part).unwrap_or(types::PPTX_SLIDE).to_string();
     put_if_changed(&mut out.pkg, part, doc, &kind)
+}
+
+/// Leaves out the namespaces `el` declares just as they are around it, `said`. Markup that came from
+/// someone else says them again, and layouts are compared by their markup.
+fn drop_repeated_namespaces(el: &mut Element, said: &[crate::xml::Attr]) {
+    el.attrs.retain(|a| !a.is_ns_decl() || !said.contains(a));
+    let own: Vec<_> = el.attrs.iter().filter(|a| a.is_ns_decl()).cloned().collect();
+    if own.is_empty() {
+        return el.elements_mut().for_each(|e| drop_repeated_namespaces(e, said));
+    }
+    let around = said.iter().filter(|a| !own.iter().any(|o| (&o.prefix, &o.local) == (&a.prefix, &a.local)));
+    let said: Vec<_> = around.chain(&own).cloned().collect();
+    el.elements_mut().for_each(|e| drop_repeated_namespaces(e, &said));
 }
 
 fn remove_jumps(el: &mut Element, ids: &std::collections::HashSet<String>) {
