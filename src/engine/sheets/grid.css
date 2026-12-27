@@ -76,6 +76,15 @@
   color: var(--fg);
 }
 
+/* Rows or columns are hidden right before it. */
+.sg-colhead.gap {
+  border-inline-start: 3px double var(--fg-faint);
+}
+
+.sg-rowhead.gap {
+  border-top: 3px double var(--fg-faint);
+}
+
 /* A row a filter shows, with others hidden around it. */
 .sg-rowhead.filtered {
   color: var(--accent);
