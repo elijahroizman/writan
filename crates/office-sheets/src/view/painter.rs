@@ -265,7 +265,15 @@ impl SheetsView {
                 .flat_map(|r| repeated(r, block, on))
                 .flat_map(|r| shown.iter().filter_map(move |s| within(&r, *s)))
                 .collect();
-            e.children.retain(|n| !matches!(n, Node::Element(r) if r.local == "cfRule" && self.names_no_sheet(r)));
+            // The rules about a sheet that isn't here stay behind, and their other halves with them.
+            let mut left: Vec<String> = Vec::new();
+            e.children.retain(|n| match n {
+                Node::Element(r) if r.local == "cfRule" && self.names_no_sheet(r) => {
+                    left.extend(r.descendant(X14, "id").map(Element::text));
+                    false
+                }
+                _ => true,
+            });
             if area.is_empty() || cf_rules(&mut e).next().is_none() {
                 continue;
             }
@@ -322,10 +330,15 @@ impl SheetsView {
                 }
                 ids.push(now);
             }
-            if let Some(t) = &mut twin {
-                t.children
-                    .retain(|n| !matches!(n, Node::Element(r) if r.local == "cfRule" && !ids.iter().any(|id| r.attr("id") == Some(id))));
-            }
+            twin = twin.and_then(|mut t| {
+                t.children.retain(|n| !matches!(n, Node::Element(r) if left.iter().any(|id| r.attr("id") == Some(id))));
+                // One with no other half, which was beside it.
+                for (k, r) in cf_rules(&mut t).enumerate().filter(|(_, r)| !ids.iter().any(|id| r.attr("id") == Some(id))) {
+                    r.set_attr("", "id", id_of(&format!("{:?}{:?}{}", r.attr("id"), area, k)));
+                }
+                let any = cf_rules(&mut t).next().is_some();
+                any.then_some(t)
+            });
             for r in cf_rules(&mut new).filter(|_| rule.place == Place::ExtFormat) {
                 r.set_attr("", "id", id_of(&format!("{:?}{:?}{}", r.attr("id"), area, last.unwrap_or(0) + i as i64)));
             }
