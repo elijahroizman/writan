@@ -1,7 +1,7 @@
 use super::props::{patch_para_props, patch_run_props, read_run_props, read_shading, val, PPR};
 use super::read::run_matches_origin;
 use super::slots;
-use crate::drawing::Theme;
+use crate::drawing::{alt, AltText, Theme};
 use crate::formats::common::{main_type, names_parts, origin_as, put_if_changed, Out, PartCtx};
 use crate::model::{Block, Body, BreakKind, Change, Document, Image, Inline, Kind, Link, Paragraph, Run, Table, Tracked};
 use crate::opc::content_types::types;
@@ -400,8 +400,9 @@ fn write_image(image: &Image, origin: Option<&Element>, ctx: &mut Ctx) -> Result
     if let Some(mut r) = origin.cloned() {
         if let Some(inline) = r.child_mut(ns::W, "drawing").and_then(|d| d.child_mut(ns::WP, "inline")) {
             size(inline.child_or_insert(ns::WP, "extent"));
-            if let Some(pr) = inline.child_mut(ns::WP, "docPr") {
-                crate::formats::dml::set_opt(pr, "descr", image.description.clone());
+            let was = inline.child(ns::WP, "docPr").map(AltText::read).unwrap_or_default();
+            if was != AltText::new(image.description.as_deref(), image.decorative) {
+                alt::patch_drawing(inline, image.description.as_deref(), image.decorative);
             }
             if let Some(ext) = descend(
                 inline,
@@ -420,9 +421,7 @@ fn write_image(image: &Image, origin: Option<&Element>, ctx: &mut Ctx) -> Result
     let id = ctx.picture_id()?;
     let name = if image.name.is_empty() { format!("Picture {id}") } else { image.name.clone() };
     let mut doc_pr = Element::new(ns::WP, "docPr").with_attr("", "id", id.to_string()).with_attr("", "name", &name);
-    if let Some(d) = &image.description {
-        doc_pr.set_attr("", "descr", d);
-    }
+    alt::patch(&mut doc_pr, image.description.as_deref(), image.decorative);
     let mut extent = Element::new(ns::WP, "extent");
     size(&mut extent);
     let mut ext = Element::new(ns::A, "ext");

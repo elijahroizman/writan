@@ -496,6 +496,7 @@ proptest! {
             id: 2,
             name: "Table 1".into(),
             description: None,
+            decorative: false,
             hidden: false,
             shape: Default::default(),
             placeholder: None,

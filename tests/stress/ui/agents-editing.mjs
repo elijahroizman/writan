@@ -129,6 +129,9 @@ try {
   const isMoved = (s) => Math.round(s?.x) === 100 && Math.round(s?.width) === 600
   const host = await settled(() => hostShape(n, p1), isMoved)
   check('the host sees it moved', isMoved(host), JSON.stringify(host))
+  const alt = await codex.call('edit_shape', { document: deck, slide: n, shape: p1, alt_text: 'Noodles in a bowl' })
+  const hostAlt = await settled(async () => (await hostShape(n, p1))?.alt, (alt) => !!alt?.text)
+  check('edit_shape sets alt text, and the host has it', !alt.error && /alt text “Noodles in a bowl”/.test(alt.text) && hostAlt?.text === 'Noodles in a bowl', alt.text)
 
   // Cropping: fill a square frame, then fit the whole picture again, then cut a side.
   await codex.call('edit_shape', { document: deck, slide: n, shape: p1, width: 300, height: 300, keep_proportions: false })
@@ -279,6 +282,8 @@ try {
   await codex.call('add_picture', { document: docId, after: 2, data: await png(600, 300, '#27ae60', 'Basil'), width: 300 })
   await codex.call('edit_picture', { document: docId, paragraph: 3, width: 300 })
   await codex.call('edit_picture', { document: docId, paragraph: 3, right: 0.5 })
+  const described = await codex.call('edit_picture', { document: docId, paragraph: 3, alt_text: 'A sprig of basil' })
+  check('edit_picture sets alt text', !described.error && /alt text “A sprig of basil”/.test(described.text), described.text)
   const page = await codex.call('view_document', { document: docId, page: 1 })
   check('view_document gives a picture of a page', page.images.length === 1 && /Page 1 of 1/.test(page.text), page.text)
   if (shots) writeFileSync(`${shots}/agent-view-page.jpg`, Buffer.from(page.images[0].data, 'base64'))
@@ -325,6 +330,8 @@ try {
   check('edit_chart sets the title, axis titles and legend', !titled.error && /“Prices”/.test(titled.text), titled.text)
   const colored = await codex.call('edit_chart', { document: book, chart: 1, colors: ['#E5007E'] })
   check('edit_chart sets a series color', !colored.error && /#E5007E/i.test(colored.text), colored.text)
+  const plainChart = await codex.call('edit_chart', { document: book, chart: 1, decorative: true })
+  check('edit_chart marks a chart decorative', !plainChart.error && /, decorative/.test(plainChart.text), plainChart.text)
   const isChanged = (c) => c.title === 'Prices' && c.cat === 'Dish' && c.val === 'Price' && c.legend === 'bottom' && c.color === '#E5007E'
   const readChart = () => a.page.evaluate(() => {
     const c = window.__sheets.chartsOf(0)[0]

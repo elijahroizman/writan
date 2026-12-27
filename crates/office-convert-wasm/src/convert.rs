@@ -1076,7 +1076,15 @@ pub fn markdown_to_word_with(md: &str, pictures: &[MarkdownPicture]) -> Document
         let name = format!("Picture {}", pics.len() + 1);
         pics.insert(
             &pic.src,
-            Image { media, width: Emu(w), height: Emu(h.max(PIXEL)), name, description: None, origin: Origin::default() },
+            Image {
+                media,
+                width: Emu(w),
+                height: Emu(h.max(PIXEL)),
+                name,
+                description: None,
+                decorative: false,
+                origin: Origin::default(),
+            },
         );
     }
     let mut blocks: Vec<Block> = Vec::new();

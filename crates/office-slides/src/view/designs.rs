@@ -418,6 +418,7 @@ impl SlidesView {
             origin: Origin::new(crate::placeholder_sp(id, &name, ph)),
             name,
             description: None,
+            decorative: false,
             hidden: false,
             shape: office_core::drawing::ShapeProps { xfrm: (!placed).then_some(place), ..Default::default() },
             placeholder: Some(Ph { kind: (kind != "obj").then(|| kind.to_string()), index: index_in }),

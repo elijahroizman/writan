@@ -58,6 +58,11 @@ pub struct WordState {
     pub image: Option<ImageState>,
     /// A drawing is selected.
     pub drawing: bool,
+    /// The alt text of the picture or drawing that's selected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alt: Option<office_core::drawing::AltText>,
+    /// It can be marked decorative.
+    pub decorates: bool,
     /// The text of a box is being edited.
     pub text_box: bool,
     /// `header` or `footer` while one is being edited.
@@ -208,6 +213,8 @@ impl WordView {
                 && self.selected_math().is_none()
                 && self.selected_drawing().is_none(),
             drawing: self.selected_drawing().is_some(),
+            alt: self.alt_text(),
+            decorates: self.can_be_decorative(),
             text_box: self.editing_box(),
             header_footer: self.editing_header_footer().map(|k| if k == StoryKind::Header { "header" } else { "footer" }),
             note: self.editing_note(),

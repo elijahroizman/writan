@@ -22,6 +22,7 @@ fn placeholder(id: u32, kind: Option<&str>, index: Option<u32>, text: &str) -> F
         id,
         name: format!("Placeholder {id}"),
         description: None,
+        decorative: false,
         hidden: false,
         shape: Default::default(),
         placeholder: Some(Ph { kind: kind.map(str::to_string), index }),

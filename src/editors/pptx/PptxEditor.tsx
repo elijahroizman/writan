@@ -30,6 +30,7 @@ import { createRoot } from 'react-dom/client'
 import type { EditorProps } from '../../App'
 import type { Rect } from '../../components/CropOverlay'
 import { CropOverlay } from '../../components/CropOverlay'
+import { finishAltText } from '../AltText'
 import { CanvasBar, FindBar, stepZoom, UndoRedoButtons, Workbench, ZoomControls, PageColorsButton } from '../../components/Workbench'
 import type { MenuEntry } from '../../components/ui'
 import { Button, CenterState, IconButton, PopoverMenu, Section } from '../../components/ui'
@@ -688,12 +689,18 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     goToMatch(matches[next])
   }
 
+  const finishTyping = () => {
+    finishNotes.current()
+    finishAltText()
+  }
+
   // ── Shell integration
   useEffect(
     () =>
       registerEditor(tab.id, {
-        // Notes typed a moment ago, which aren't in the deck yet.
-        prepareSave: () => finishNotes.current(),
+        // Notes and alt text typed a moment ago, which aren't in the deck yet.
+        prepareSave: finishTyping,
+        commitPending: async () => finishTyping(),
         getRevision: () => engine.editRevision,
         // WordArt changed a moment ago is bent once its new letters are read.
         slidesPdfSnapshot: () => {
