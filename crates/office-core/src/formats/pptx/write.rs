@@ -16,6 +16,25 @@ const TABLE_STYLES: &str = "application/vnd.openxmlformats-officedocument.presen
 /// PowerPoint's default table style, "Medium Style 2 – Accent 1".
 const DEFAULT_TABLE_STYLE: &str = "{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}";
 
+/// The children of `p:presentation`, in schema order.
+pub const PRESENTATION: &[&[&str]] = &[
+    &["sldMasterIdLst"],
+    &["notesMasterIdLst"],
+    &["handoutMasterIdLst"],
+    &["sldIdLst"],
+    &["sldSz"],
+    &["notesSz"],
+    &["smartTags"],
+    &["embeddedFontLst"],
+    &["custShowLst"],
+    &["photoAlbum"],
+    &["custDataLst"],
+    &["kinsoku"],
+    &["defaultTextStyle"],
+    &["modifyVerifier"],
+    &["extLst"],
+];
+
 pub fn write(doc: &Document) -> Result<Package> {
     let Body::Slides { size, slides } = &doc.body else {
         return Err(Error::Invalid("only a presentation can be saved as .pptx".into()));
@@ -177,23 +196,6 @@ pub fn write(doc: &Document) -> Result<Package> {
             Element::new(ns::P, "sldId").with_attr("", "id", id.to_string()).with_attr(ns::R, "id", rid.clone())
         });
     }
-    const PRESENTATION: &[&[&str]] = &[
-        &["sldMasterIdLst"],
-        &["notesMasterIdLst"],
-        &["handoutMasterIdLst"],
-        &["sldIdLst"],
-        &["sldSz"],
-        &["notesSz"],
-        &["smartTags"],
-        &["embeddedFontLst"],
-        &["custShowLst"],
-        &["photoAlbum"],
-        &["custDataLst"],
-        &["kinsoku"],
-        &["defaultTextStyle"],
-        &["modifyVerifier"],
-        &["extLst"],
-    ];
     if slides.is_empty() {
         pres.root.remove_children(ns::P, "sldIdLst");
     } else {
@@ -204,8 +206,12 @@ pub fn write(doc: &Document) -> Result<Package> {
     if before != (Some(size.width.0), Some(size.height.0)) {
         sz.set_attr("", "cx", size.width.0.to_string());
         sz.set_attr("", "cy", size.height.0.to_string());
-        // The type names a standard size; a changed size is a custom one.
-        sz.remove_attr("", "type");
+        match size_type(size) {
+            Some(name) => sz.set_attr("", "type", name),
+            None => {
+                sz.remove_attr("", "type");
+            }
+        }
     }
     // sldSz may have been made at the end; put it where it goes.
     if let Some(i) = pres.root.children.iter().position(|n| matches!(n, crate::xml::Node::Element(e) if e.is(ns::P, "sldSz"))) {
@@ -218,6 +224,18 @@ pub fn write(doc: &Document) -> Result<Package> {
     pres_ctx.finish(&mut out.pkg);
     doc.properties.write(&mut out.pkg)?;
     Ok(out.pkg)
+}
+
+/// What `p:sldSz` calls a size. A slide size without a name is a custom one, as is widescreen.
+fn size_type(size: &SlideSize) -> Option<&'static str> {
+    Some(match (size.width.0, size.height.0) {
+        (9_144_000, 6_858_000) => "screen4x3",
+        (9_144_000, 5_143_500) => "screen16x9",
+        (9_144_000, 5_715_000) => "screen16x10",
+        (9_906_000, 6_858_000) => "A4",
+        (12_801_600, 9_601_200) => "A3",
+        _ => return None,
+    })
 }
 
 fn first_layout(pkg: &Package, main: &str) -> Result<Option<String>> {

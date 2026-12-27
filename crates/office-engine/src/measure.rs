@@ -71,6 +71,10 @@ pub trait Measurer {
     fn colored(&mut self, _font: &Font, text: &str) -> Vec<String> {
         vec![text.to_string()]
     }
+    /// Today's date or the time, as Office's field `kind` (`datetime1`…) shows it in `lang`.
+    fn date(&self, _kind: &str, _lang: &str) -> Option<String> {
+        None
+    }
     /// Whether the page draws a box's own shadow fast. WebKit doesn't.
     fn box_shadows(&self) -> bool {
         true

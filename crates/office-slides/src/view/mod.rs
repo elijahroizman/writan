@@ -15,6 +15,7 @@ mod draw;
 mod effects;
 mod elements;
 mod fills;
+mod footers;
 mod graphics;
 mod heads;
 pub mod history;
@@ -23,11 +24,14 @@ pub(crate) mod math;
 mod outline;
 mod pattern;
 mod placeholder;
+mod resize;
 mod table_style;
 mod templates;
 mod text;
 mod upright;
 mod wordart;
+
+use std::sync::Arc;
 
 use office_core::model::{Block, Body, Document, Frame, FrameContent, Kind, Paragraph, RunProps, Slide, SlideSize, TextBody};
 use office_core::{Compiler, Pptx};
@@ -45,6 +49,7 @@ pub use chart::data::ChartInfo;
 pub use commands::{LinkedCell, RangeBoxes, TextOverlay, TextPatch, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
 pub use draw::{paint_chart, paint_diagram, paint_drawing, paint_shape, Boxed, ShapeArt};
 pub use elements::{Element, SlideInfo};
+pub use footers::{DateShown, Footers};
 pub use graphics::Graphics;
 pub use math::paint_equation;
 pub use text::Body as ShapeText;
@@ -115,6 +120,20 @@ pub enum SStep {
     Design {
         before: Box<design::Design>,
         after: Box<design::Design>,
+    },
+    /// The slides are another size, and all that's on them with them.
+    Resize {
+        change: resize::Change,
+        before: Arc<resize::Deck>,
+        after: Arc<resize::Deck>,
+        /// It puts back what was, which `change` alone gets only close to.
+        exact: bool,
+    },
+    /// An attribute of the presentation's changed ([`footers::SETTINGS`]).
+    Setting {
+        name: String,
+        before: Option<String>,
+        after: Option<String>,
     },
 }
 
@@ -258,6 +277,8 @@ impl Step for SStep {
                         + after.iter().map(office_engine::history::approx_para_bytes).sum::<usize>()
                 }
                 SStep::Design { before, after } => before.approx_bytes() + after.approx_bytes(),
+                SStep::Resize { before, after, .. } => before.approx_bytes() + after.approx_bytes(),
+                SStep::Setting { .. } => 0,
             }
     }
 }
@@ -308,8 +329,11 @@ pub struct SlidesView {
     /// Frames whose text or size changed since [`Self::fit_text`] last ran: the slide, and the ids of
     /// the groups each is in and its own.
     pub(crate) to_fit: Vec<(usize, Vec<u32>)>,
-    /// Changes to the layer's own tables (copied notes) to send with the next shared change.
+    /// Changes to the layer's own tables (copied notes, layouts' places for footers) to send with the
+    /// next shared change.
     pub(crate) collab_extra: Vec<serde_json::Value>,
+    /// The layouts that got a place for a footer here, and its kind.
+    pub(crate) footer_places: Vec<(String, String)>,
 }
 
 /// A slide drawn.
@@ -377,6 +401,7 @@ impl SlidesView {
             undo_stays: Default::default(),
             journal: None,
             collab_extra: Vec::new(),
+            footer_places: Vec::new(),
             to_fit: Vec::new(),
         }
     }

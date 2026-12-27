@@ -93,6 +93,7 @@ impl SlidesView {
         *self.slides_mut() = design.slides.clone();
         self.art = ArtSet::read(&self.doc);
         self.cache.clear();
+        self.add_footer_places_again();
         self.theme_ver += 1;
         self.layouts_ver += 1;
         self.touch_all();
