@@ -413,6 +413,7 @@ pub fn write(doc: &Document) -> Result<Package> {
         }
         entries.push(el);
     }
+    super::comments::drop_unused_pictures(&mut out.pkg);
     if let Some(part) = super::comments::write_people(people, &main, &mut out.pkg)? {
         ctx.relate(kind::PERSON, &part);
     }

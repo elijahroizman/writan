@@ -2,7 +2,7 @@
 //! All of a cell's format goes along, with merged cells and conditional formatting, and the size of
 //! whole columns and rows. What's in the cells doesn't.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use office_core::formats::xlsx::comments::id_of;
 use office_core::model::{CellRef, Kind, Range};
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use super::commands::{all_cells, any_formula_node, overlaps, sheets_named, FormatPatch, MAX_TILED};
 use super::follow::{apart, minus, shifted, within, Place, RuleMove};
 use super::lines::style_at;
-use super::{CStep, SheetSel, SheetsView};
+use super::{SheetSel, SheetsView};
 use crate::styles::Dxf;
 use crate::CellFormat;
 
@@ -197,9 +197,7 @@ impl SheetsView {
             }
         }
         if let Some(merges) = &look.merges {
-            // A table can't have any.
-            let tables: Vec<Range> = self.tables(sheet).iter().filter_map(|t| Range::parse(&t.range)).collect();
-            let fits = |m: &Range| shown.iter().any(|s| within(m, *s) == Some(*m)) && !tables.iter().any(|t| overlaps(t, m));
+            let fits = |m: &Range| shown.iter().any(|s| within(m, *s) == Some(*m));
             let one = |m: &Range| (m.end.row - m.start.row, m.end.col - m.start.col);
             let new = merges.iter().flat_map(|m| {
                 let part =
@@ -211,18 +209,11 @@ impl SheetsView {
                     end: CellRef::new(r.saturating_add(size.0), c.saturating_add(size.1)),
                 })
             });
-            let new: Vec<Range> = new.filter(fits).collect();
-            let before = self.sheets()[sheet].merges.clone();
-            let key = |m: &Range| (m.start.row, m.start.col, m.end.row, m.end.col);
-            let (was, is): (BTreeSet<_>, BTreeSet<_>) = (before.iter().map(key).collect(), new.iter().map(key).collect());
-            let stays = |m: &&Range| is.contains(&key(m)) || !shown.iter().any(|s| overlaps(s, m));
-            let mut after: Vec<Range> = before.iter().filter(stays).copied().collect();
-            after.extend(new.into_iter().filter(|m| !was.contains(&key(m))));
-            if after != before {
-                let sel = self.sel;
-                self.sheets_mut()[sheet].merges = after.clone();
+            let new = self.can_merge(sheet, new.filter(fits).collect());
+            let sel = self.sel;
+            if let Some(step) = self.merge_instead(sheet, &shown, new) {
                 self.changed(Some(sheet));
-                self.record_step(CStep::Merges { sheet, before, after }, sel);
+                self.record_step(step, sel);
             }
         }
         self.paint_rules(sheet, on, &shown, block, &look.rules);
@@ -524,7 +515,7 @@ impl SheetsView {
     }
 
     /// `range` with all of the merged cells it touches: a click on some selects only the first.
-    fn over_merged(&self, sheet: usize, mut range: Range) -> Range {
+    pub(super) fn over_merged(&self, sheet: usize, mut range: Range) -> Range {
         let Some(s) = self.sheets().get(sheet) else { return range };
         loop {
             let was = range;

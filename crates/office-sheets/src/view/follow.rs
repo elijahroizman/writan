@@ -39,6 +39,8 @@ pub(super) enum Place {
     /// The 2010 extension's own list of each.
     ExtFormat,
     ExtValidation,
+    /// A group of sparklines, in the same extension.
+    Spark,
 }
 
 pub(super) const PLACES: [Place; 6] =
@@ -130,6 +132,7 @@ impl Place {
             Place::Comment => (Some(comments::LIST), comments::EACH, None),
             Place::ExtFormat => (Some("conditionalFormattings"), "conditionalFormatting", Some("{78C0D931-6437-407d-A8EE-F0AAD7539E65}")),
             Place::ExtValidation => (Some("dataValidations"), "dataValidation", Some("{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}")),
+            Place::Spark => (Some("sparklineGroups"), "sparklineGroup", Some("{05C60535-1F16-4fd2-B633-F4F36F0B64E0}")),
         }
     }
 
@@ -192,6 +195,7 @@ impl Place {
             Place::Link | Place::Comment => e.attr("ref").map(str::to_string),
             Place::Format | Place::Validation => e.attr("sqref").map(str::to_string),
             Place::ExtFormat | Place::ExtValidation => e.elements().find(|c| c.local == "sqref").map(Element::text),
+            Place::Spark => None,
         };
         said.and_then(|s| parse_ranges(&s)).unwrap_or_default()
     }
@@ -207,6 +211,8 @@ impl Place {
                     at.children = vec![Node::Text(sqref(area))];
                 }
             }
+            // Each sparkline has its own (`carried_sparks`).
+            Place::Spark => return e,
         }
         each_formula(&mut e, formula);
         e
@@ -288,6 +294,10 @@ impl Pieces {
     /// since. `None` when it's another change, or nobody has. A rule someone deleted stays that.
     fn rule_now(&self, from: &[Element], to: &[Element]) -> Option<(Vec<Element>, Vec<Element>)> {
         let [was] = from else { return None };
+        if self.place == Place::Spark && self.find(&self.key(was)).is_none() {
+            let live: Vec<&Element> = self.slots.iter().flatten().map(|(_, e)| e).collect();
+            return super::carried_sparks::sparks_now(was, to, &live);
+        }
         if matches!(self.place, Place::Link | Place::Comment) || self.find(&self.key(was)).is_some() {
             return None;
         }
@@ -483,6 +493,7 @@ impl SheetsView {
             Place::Format | Place::ExtFormat => None,
             Place::Validation | Place::ExtValidation => Some(Place::Validation),
             Place::Link | Place::Comment => Some(p),
+            Place::Spark => None,
         };
         let there = |r: &Range| {
             let (rows, cols) = (r.start.row - m.source.start.row, r.start.col - m.source.start.col);
@@ -542,9 +553,8 @@ impl SheetsView {
                         if !left.is_empty() && place == Place::Format {
                             moved.elements_mut().for_each(|rule| _ = rule.remove_children(ns::X, "extLst"));
                         }
-                        // A picture in a note's box is in a list of its sheet's own.
-                        if from != to && moved.attr("shape").is_some_and(|s| s.contains("relid")) {
-                            moved.remove_attr("", "shape");
+                        if from != to && place == Place::Comment {
+                            comments::drop_lost_picture(&mut moved);
                         }
                         if from == to {
                             now.push(moved);
@@ -559,6 +569,7 @@ impl SheetsView {
                 }
             }
         }
+        out.extend(self.sparks_following(m, from, to));
         // A comment or link that's replaced goes before the one that comes, or they'd be taken for two people's.
         out.sort_by_key(|r| match r.place {
             Place::Comment => !r.to.is_empty(),

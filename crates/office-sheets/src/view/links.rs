@@ -89,6 +89,63 @@ fn typed_address(text: &str) -> Option<String> {
     mail.then(|| format!("mailto:{text}"))
 }
 
+/// Whether a link names a file from where its workbook is, not a whole address.
+fn is_beside(target: &str) -> bool {
+    let scheme = target.split([':', '/', '\\']).next().is_some_and(|s| target[s.len()..].starts_with(':'));
+    !scheme && !target.is_empty() && !target.starts_with(['/', '\\'])
+}
+
+/// Whether any of what goes with copied cells is such a link.
+pub(super) fn any_beside(carried: &[(Place, String)]) -> bool {
+    let links = super::carried::read(carried);
+    links.iter().any(|(place, _, e)| *place == Place::Link && e.attr(TARGET).is_some_and(is_beside))
+}
+
+/// Has copied links go on naming the same files in a workbook in another folder, or in none yet (`to`).
+pub(super) fn bring_beside(carried: &mut [super::carried::Carried], from: &str, to: Option<&str>) {
+    for (_, _, e) in carried.iter_mut().filter(|c| c.0 == Place::Link && Some(from) != to) {
+        if let Some(now) = e.attr(TARGET).filter(|t| is_beside(t)).and_then(|t| from_folder(t, from, to)) {
+            e.set_attr("", TARGET, now);
+        }
+    }
+}
+
+/// `target`, which counts from the folder `from`, as it's said from `to`, or in full where that can't be: from
+/// nowhere, or another drive. `None` for a folder that's not on this computer's disks.
+pub(super) fn from_folder(target: &str, from: &str, to: Option<&str>) -> Option<String> {
+    // A drive has a letter. A server's folder has the server's name there.
+    let drive = |part: &str| part.len() == 2 && part.ends_with(':') && part.starts_with(|c: char| c.is_ascii_alphabetic());
+    let folder = |path: &str| -> Option<Vec<String>> {
+        let mut parts = path.split(['/', '\\']);
+        let first = parts.next()?;
+        if !(first.is_empty() && !path.starts_with("\\\\") && !path.starts_with("//") || drive(first)) {
+            return None;
+        }
+        let said = |p: &str| p.replace('%', "%25").replace(' ', "%20").replace('#', "%23").replace('?', "%3F");
+        Some(std::iter::once(first.to_uppercase()).chain(parts.filter(|p| !p.is_empty()).map(said)).collect())
+    };
+    let mut file = folder(from)?;
+    for part in target.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." if file.len() > 1 => _ = file.pop(),
+            ".." => return None,
+            part => file.push(part.to_string()),
+        }
+    }
+    if let Some(to) = to {
+        let to = folder(to)?;
+        if to[0] == file[0] {
+            // Windows takes either case.
+            let same = |a: &str, b: &str| if to[0].is_empty() { a == b } else { a.eq_ignore_ascii_case(b) };
+            let shared = file[..file.len() - 1].iter().zip(&to).take_while(|(a, b)| same(a, b)).count();
+            let up = std::iter::repeat_n("..", to.len() - shared);
+            return Some(up.chain(file[shared..].iter().map(String::as_str)).collect::<Vec<_>>().join("/"));
+        }
+    }
+    Some(format!("file:///{}", file.join("/").trim_start_matches('/')))
+}
+
 /// The look of a cell with a link, or without one again.
 fn look(linked: bool) -> FormatPatch {
     FormatPatch { color: Some(if linked { COLOR.into() } else { String::new() }), underline: Some(linked), ..Default::default() }

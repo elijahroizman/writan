@@ -454,6 +454,8 @@ export interface NoteLook {
   anchor: number[]
   /** A CSS color, or `none`. */
   fill: string
+  /** The part with the picture behind the text, and whether that repeats instead of filling the box. */
+  picture?: [string, boolean]
   /** What comes before the text: who wrote it, as Excel has it. */
   before?: string
   /** That and the text in parts that look different. None when they're as in every new note. */

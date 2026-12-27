@@ -52,6 +52,9 @@ pub struct NoteView {
     pub anchor: [i64; 8],
     /// A CSS color, or `none`.
     pub fill: String,
+    /// The part with the picture behind the text, and whether that repeats instead of filling the box.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<(String, bool)>,
     /// What comes before the text: who wrote it, as Excel has it.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub before: String,
@@ -82,6 +85,8 @@ pub struct RunView {
 impl NoteView {
     fn read(note: &Element, theme: &dyn Fn(&str) -> Option<Rgb>) -> Option<NoteView> {
         let shape = comments::note_box_of(note)?;
+        let tiled = || note.attr("shape").is_some_and(|s| s.contains("type=\"tile\""));
+        let picture = comments::picture(note).map(|part| (part.to_string(), tiled()));
         // `infoBackground [80]` is Excel's own for one of the system's colors.
         let fill = shape.fill.split(' ').next().unwrap_or_default();
         let fill = if fill.eq_ignore_ascii_case("infoBackground") { "#ffffe1" } else { fill }.to_string();
@@ -91,6 +96,7 @@ impl NoteView {
                 shown: shape.shown,
                 anchor: shape.anchor,
                 fill,
+                picture,
                 before: name.unwrap_or_default().into(),
                 runs: Vec::new(),
             });
@@ -116,7 +122,14 @@ impl NoteView {
             run
         };
         let runs: Vec<RunView> = runs.iter().map(one).collect();
-        Some(NoteView { shown: shape.shown, anchor: shape.anchor, fill, before: name, runs: if plain { Vec::new() } else { runs } })
+        Some(NoteView {
+            shown: shape.shown,
+            anchor: shape.anchor,
+            fill,
+            picture,
+            before: name,
+            runs: if plain { Vec::new() } else { runs },
+        })
     }
 }
 

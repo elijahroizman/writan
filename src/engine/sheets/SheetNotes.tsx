@@ -24,6 +24,8 @@ export const SheetNotes = memo(function SheetNotes({
 }: {
   engine: SheetsEngine
   notes: CellComment[]
+  /** Goes up as pictures arrive. */
+  mediaVersion: number
   g: Geometry
   z: number
   /** The picked cell's. */
@@ -87,6 +89,8 @@ export const SheetNotes = memo(function SheetNotes({
     if (!reaches({ x, y, w: Math.max(box.x + box.w, line.x + line.w) - x, h: Math.max(box.y + box.h, line.y + line.h) - y })) return null
     const falls = bx > cx === by > cy
     const on = active === c.id
+    const picture = c.look?.picture && engine.media.url(c.look.picture[0])
+    const behind = picture ? { backgroundImage: `url("${picture}")`, backgroundSize: c.look?.picture?.[1] ? undefined : '100% 100%' } : undefined
     return (
       <div key={c.id}>
         <svg className="sg-note-line" style={{ insetInlineStart: line.x * z, top: line.y * z, width: line.w * z + 1, height: line.h * z + 1, transform: g.rtl ? 'scaleX(-1)' : undefined }} aria-hidden="true">
@@ -112,7 +116,7 @@ export const SheetNotes = memo(function SheetNotes({
             onMenu(e.clientX, e.clientY)
           }}
         >
-          <div className="sg-note-text" style={{ width: box.w, height: box.h, transform: `scale(${z})`, background: noteFill(c) }}>
+          <div className="sg-note-text" style={{ width: box.w, height: box.h, transform: `scale(${z})`, backgroundColor: noteFill(c), ...behind }}>
             <NoteText note={c} named />
           </div>
           {on && !engine.readOnly && HANDLES.map((h) => <span key={h} className={`sg-handle ${h}`} onPointerDown={(e) => down(e, c, h)} />)}
