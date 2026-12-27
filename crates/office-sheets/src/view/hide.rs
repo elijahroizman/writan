@@ -86,7 +86,7 @@ impl SheetsView {
             set(&mut el, "ht", "customHeight", hide);
             // A row that says nothing and holds nothing isn't there.
             let holds = s.rows.binary_search_by_key(&row, |r| r.index).is_ok_and(|i| !s.rows[i].cells.is_empty());
-            let bare = el.attrs.is_empty() && el.children.is_empty();
+            let bare = el.attrs.iter().all(|a| matches!(a.local.as_str(), "r" | "spans")) && el.children.is_empty();
             let after = if bare { holds.then(Origin::default) } else { Some(Origin::new(el)) };
             apply_row_origin(s, row, after.as_ref());
             CStep::RowOrigin { sheet, row, before, after }
@@ -158,8 +158,9 @@ mod tests {
         assert_eq!(saved(&mut v), before);
         v.redo();
         v.redo();
-        // Showing brings back the sizes they had, and leaves nothing behind.
+        // Showing brings back the sizes they had, and leaves nothing behind, after a trip through a file too.
         v.hide_lines(0, true, 14..=15, true).unwrap();
+        let mut v = SheetsView::open(&v.save().unwrap(), "b.xlsx").unwrap();
         v.hide_lines(0, true, 0..=20, false).unwrap();
         v.hide_lines(0, false, 0..=9, false).unwrap();
         assert_eq!((hidden(&mut v), v.grid(0).width(2)), ((vec![], vec![]), 200.0));
@@ -215,6 +216,14 @@ mod tests {
         v.shift_cols(0, 4, 1);
         assert_eq!(hidden(&mut v).1, [3, 5, 6]);
         v.undo();
+        // So does one put in between two dragged shut.
+        v.set_column_width(0, 7, Some(0.0));
+        v.set_column_width(0, 8, Some(0.0));
+        v.shift_cols(0, 8, 1);
+        assert_eq!(hidden(&mut v).1, [3, 4, 5, 7, 9]);
+        for _ in 0..3 {
+            v.undo();
+        }
         v.set_column_width(0, 2, Some(120.0));
         v.shift_cols(0, 2, 1);
         assert_eq!((1..4).map(|c| v.grid(0).width(c)).collect::<Vec<_>>(), [120.0; 3]);
