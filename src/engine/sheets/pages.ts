@@ -90,8 +90,10 @@ const A4: [number, number] = [595.276, 841.89]
 const MIN_CONTENT = 36
 /** The smallest most of a sheet's text gets, in points, to fit its columns across a page. */
 const MIN_TEXT = 4.5
-/** Past this many pages, a sheet with cells far to the right shrinks to one page across after all. */
+/** Past this many pages, a sheet with cells far to the right shrinks to one page across after all:
+ * the second is for one that says what size it is. */
 const MAX_SPLIT_PAGES = 10_000
+const MAX_PAGES = 50_000
 /** How far Excel shrinks a sheet to fit, in percent. */
 const MIN_FIT = 10
 /** The size of printed column letters, and of row numbers of `digits` digits. */
@@ -143,25 +145,32 @@ export function layoutSheet(g: Geometry, ranges: PrintRange[], setup: PageSetup,
   type Room = ReturnType<typeof content>
   // Titles that take most of a page would leave none for the rest.
   const title = (b: Band | null, max: number) => (b && b.to - b.from <= max * 0.75 ? b : null)
-  const across = (room: Room, scale: number, r: PrintRange, end = r[3], breaks = colBreaks) => {
-    const max = room.cw / scale - headW
-    return pageBands(x, r[1], end, max, setup.fit?.[0] ? NO_BREAKS : breaks, title(titles.col, max))
+  /** The pixels for cells beside the headings, which leave some whatever their size. */
+  const beside = (length: number, scale: number, head: number) => Math.max(length / scale - head, length / scale / 4)
+  const across = (room: Room, scale: number, r: PrintRange, end = r[3]) => {
+    const max = beside(room.cw, scale, headW)
+    return pageBands(x, r[1], end, max, setup.fit?.[0] ? NO_BREAKS : colBreaks, title(titles.col, max))
   }
   const down = (room: Room, scale: number, r: PrintRange) => {
-    const max = room.ch / scale - headH
+    const max = beside(room.ch, scale, headH)
     return pageBands(y, r[0], r[2], max, setup.fit?.[1] ? NO_BREAKS : rowBreaks, title(titles.row, max))
+  }
+
+  /** The scale the columns of `r` before `end` fit across one page at. */
+  const fitAcross = (room: Room, r: PrintRange, end = r[3]) => {
+    const taken = headW + (titles.col && r[1] >= titles.col.end ? size(titles.col) : 0)
+    // A hair under, so rounding can't push the last column off the page.
+    return Math.min(PX_TO_PT, (room.cw / Math.max(1, x(end) - x(r[1]) + taken)) * (1 - 1e-9))
   }
 
   /** The scale for a sheet that doesn't say, on `room`: all of a range fits across one page if it
    * can, or else the cells do, and text running past them goes on over the next page. */
   const readable = (room: Room, r: PrintRange) => {
-    const [, c0, , c1, filled, text] = r
-    const beside = headW + (titles.col && c0 >= titles.col.end ? titles.col.to - titles.col.from : 0)
-    const fit = (end: number) => Math.min(PX_TO_PT, (room.cw / Math.max(1, x(end) - x(c0) + beside)) * (1 - 1e-9))
+    const [, , , , filled, text] = r
     const smallest = PX_TO_PT * Math.min(1, MIN_TEXT / text)
-    const whole = fit(c1)
+    const whole = fitAcross(room, r)
     if (whole >= smallest) return whole
-    let scale = fit(filled)
+    let scale = fitAcross(room, r, filled)
     if (scale < smallest) {
       // As large as fits on no more pages than the smallest does.
       scale = smallest
@@ -200,12 +209,16 @@ export function layoutSheet(g: Geometry, ranges: PrintRange[], setup: PageSetup,
   }
 
   const pages: SheetPage[] = []
-  const scale = ranges.length ? scaleOf(ranges[0]) : PX_TO_PT
+  let scale = ranges.length ? scaleOf(ranges[0]) : PX_TO_PT
+  if (setup.own && ranges.reduce((n, r) => n + across(room, scale, r).length * down(room, scale, r).length, 0) > MAX_PAGES) {
+    colBreaks.clear()
+    scale = ranges.reduce((least, r) => Math.min(least, fitAcross(room, r)), scale)
+  }
   for (const r of ranges) {
     const cols = across(room, scale, r)
     const rows = down(room, scale, r)
-    const titleCol = title(titles.col, room.cw / scale - headW)
-    const titleRow = title(titles.row, room.ch / scale - headH)
+    const titleCol = title(titles.col, beside(room.cw, scale, headW))
+    const titleRow = title(titles.row, beside(room.ch, scale, headH))
     const start = pages.length
     for (const [i, row] of rows.entries()) {
       for (const [k, col] of cols.entries()) {

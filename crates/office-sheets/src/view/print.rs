@@ -80,8 +80,11 @@ impl SheetsView {
         let own = self.page_setup(sheet).own;
         let grid = &self.grids[&sheet];
         let end = |at: u32, last: u32, max: u32, count: u32| at.min(if own && at + 1 < max { count - 1 } else { last });
-        let areas: Vec<Range> = self
-            .own_ranges(sheet, "Print_Area")
+        let named = self.own_ranges(sheet, "Print_Area");
+        if named.is_empty() {
+            return vec![print(Range { start: CellRef::new(0, 0), end: last })];
+        }
+        let areas = named
             .into_iter()
             .map(|a| Range {
                 start: a.start,
@@ -90,12 +93,8 @@ impl SheetsView {
                     end(a.end.col, last.col, crate::MAX_COLS, grid.cols),
                 ),
             })
-            .filter(|a| a.start.row <= a.end.row && a.start.col <= a.end.col)
-            .collect();
-        if areas.is_empty() {
-            return vec![print(Range { start: CellRef::new(0, 0), end: last })];
-        }
-        areas.into_iter().map(print).collect()
+            .filter(|a| a.start.row <= a.end.row && a.start.col <= a.end.col);
+        areas.map(print).collect()
     }
 
     /// What shows on paper. Cells with a format but no text, border or color count for nothing,
@@ -356,6 +355,17 @@ mod tests {
         // Printing reads; it neither edits nor marks anything.
         assert_eq!(view.revision(), revision);
         assert!(view.is_dirty());
+    }
+
+    #[test]
+    fn an_empty_print_area_prints_nothing_else() {
+        let mut host = FixedMeasurer::default();
+        let mut view = book();
+        let name = |f: &str| crate::DefinedName { name: "_xlnm.Print_Area".into(), sheet: Some(0), formula: f.into(), hidden: false };
+        crate::excel_mut(&mut view.doc).names = vec![name("Sheet1!$D$301:$F$330")];
+        assert_eq!(view.print_ranges(&mut host, 0), []);
+        crate::excel_mut(&mut view.doc).names = vec![name("OFFSET(Sheet1!$A$1,0,0,5,5)")];
+        assert_eq!(view.print_ranges(&mut host, 0).len(), 1, "one Writan can't read is as if it weren't there");
     }
 
     #[test]

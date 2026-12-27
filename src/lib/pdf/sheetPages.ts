@@ -68,7 +68,8 @@ export async function* drawPages<C extends { chart: ChartView }>(
     const first = pages[i].row.first
     next = i + 1
     while (next < pages.length && pages[next].row.first >= first && (pages[next].row === pages[i].row || (pages[next].row.end - first) * cols <= PAINT_CELLS)) next++
-    const cells = await paint(first, pages[next - 1].row.end)
+    // A print area after another can end higher up.
+    const cells = await paint(first, pages.slice(i, next).reduce((n, p) => Math.max(n, p.row.end), 0))
     for (const page of pages.slice(i, next)) {
       const parts: DrawnPart<C>[] = []
       for (const part of cellParts(g, setup, layout, page)) {
