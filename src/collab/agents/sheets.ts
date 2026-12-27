@@ -9,8 +9,8 @@ import { joinSections, sectionsOf, sectionText, withText } from '../../engine/sh
 import { lineText, type PagePatch, type PageSetup } from '../../engine/sheets/pages'
 import { changePage, printedSetup } from '../../engine/sheets/setPage'
 import type { PaintItem, PaintStyle } from '../../engine/paint'
-import { addressFor } from '../../editors/xlsx/links'
 import { columnName } from '../../lib/columnName'
+import { addressFor } from '../../lib/linkAddress'
 import { ALT, altArg, altNow, type Answer, type Args, bool, canvasPicture, doc, found, foundAnswer, grouped, hexColor, int, need, num, plural, str, type Tool, ToolError, whileOpen } from './common'
 import { draw, drawOver, mark } from './picture'
 
