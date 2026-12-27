@@ -250,6 +250,26 @@ fn people_commenting_at_once_keep_all_of_it() {
 }
 
 #[test]
+fn people_reacting_at_once_all_count() {
+    let first = |v: &mut SlidesView| {
+        add(v, 0, 1, "Good?");
+        answer(v, 0, 1, 1);
+    };
+    let mut room = Room::new(&[&["One"]], 3, first);
+    react(&mut room.0.views[0], None, "👍", "Ana", true);
+    react(&mut room.0.views[1], None, "👍", "Bo", true);
+    react(&mut room.0.views[2], Some("{r1}"), "🎉", "Cy", true);
+    assign(&mut room.0.views[1], Some(TaskView { to: vec!["Cy".into()], ..Default::default() }));
+    room.sync();
+    for v in &room.0.views {
+        let mut all = reacted(v);
+        all.sort();
+        assert!(all == ["🎉 Cy", "👍 Ana+Bo"] || all == ["🎉 Cy", "👍 Bo+Ana"], "{all:?}");
+        assert_eq!(views(&v.slides()[0])[0].task.as_ref().map(|t| t.to.join("")), Some("Cy".into()));
+    }
+}
+
+#[test]
 fn a_comment_stays_on_its_words_while_others_type() {
     let mut room = Room::new(&[&["Hello big world"]], 2, |_| {});
     let [a, b] = room.0.views.as_mut_slice() else { panic!() };
@@ -306,6 +326,107 @@ fn comments_are_recovered_after_a_crash() {
         assert_eq!(told(&crashed, 0), told(&v, 0));
     }
     assert_eq!(told(&reopen(&crashed.save().unwrap()), 0), ["Saved / answer 1 []", "Second []", "On words [big]"]);
+}
+
+fn react(v: &mut SlidesView, post: Option<&str>, emoji: &str, author: &str, react: bool) {
+    let date = format!("2026-12-01T12:00:{:02}.000Z", author.len() + usize::from(author == "Cy"));
+    let op = CommentOp::React { on: "{1}".into(), post: post.map(str::to_string), emoji: emoji.into(), react, author: author.into(), date };
+    v.comment(0, &op).unwrap();
+}
+
+fn assign(v: &mut SlidesView, task: Option<TaskView>) {
+    let op = CommentOp::Assign { on: "{1}".into(), task, author: "Ana".into(), date: "2026-12-01T12:00:00.000Z".into() };
+    v.comment(0, &op).unwrap();
+}
+
+/// The first comment's reactions, and its first reply's.
+fn reacted(v: &SlidesView) -> Vec<String> {
+    let c = &views(&v.slides()[0])[0];
+    let of = |p: &PostView| p.reactions.iter().map(|r| format!("{} {}", r.emoji, r.by.join("+"))).collect::<Vec<_>>();
+    of(&c.first).into_iter().chain(c.replies.iter().flat_map(of)).collect()
+}
+
+fn slide_part(v: &mut SlidesView, name: &str) -> String {
+    let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+    let part = pkg.part_names().find(|p| p.contains(name)).unwrap_or_default().to_string();
+    pkg.part(&part).map(|p| String::from_utf8(p.to_vec()).unwrap()).unwrap_or_default()
+}
+
+#[test]
+fn people_react_to_comments_and_replies() {
+    let mut v = open(&[&["One"]]);
+    v.set_active(0);
+    add(&mut v, 0, 1, "Good?");
+    answer(&mut v, 0, 1, 1);
+    react(&mut v, None, "👍", "Bo", true);
+    react(&mut v, None, "👍", "Cy", true);
+    react(&mut v, None, "👍", "Cy", true);
+    react(&mut v, Some("{r1}"), "❤️", "Ana", true);
+    assert_eq!(reacted(&v), ["👍 Bo+Cy", "❤️ Ana"]);
+    let markup = slide_part(&mut v, "modernComment");
+    assert!(
+        markup.contains(r#"<p223:rxn type="👍"><p223:instance time="2026-12-01T12:00:02.000" authorId=""#) && !markup.contains("by="),
+        "{markup}"
+    );
+    // Someone who has only reacted is among the authors.
+    assert!(slide_part(&mut v, "ppt/authors").contains(r#"name="Cy""#));
+    let mut again = reopen(&v.save().unwrap());
+    assert_eq!(reacted(&again), reacted(&v));
+    react(&mut again, None, "👍", "Bo", false);
+    react(&mut again, Some("{r1}"), "❤️", "Ana", false);
+    assert_eq!(reacted(&again), ["👍 Cy"]);
+    react(&mut again, None, "👍", "Cy", false);
+    assert!(!slide_part(&mut again, "modernComment").contains("extLst"));
+    assert!(again.undo());
+    assert_eq!(reacted(&again), ["👍 Cy"]);
+}
+
+#[test]
+fn a_comment_can_be_someones_task() {
+    let mut v = open(&[&["One"]]);
+    v.set_active(0);
+    add(&mut v, 0, 1, "Check the numbers");
+    answer(&mut v, 0, 1, 1);
+    let task = TaskView { to: vec!["Bo".into(), "Dee".into()], due: Some("2027-01-31".into()), done: false };
+    assign(&mut v, Some(task.clone()));
+    let mut v = reopen(&v.save().unwrap());
+    assert_eq!(views(&v.slides()[0])[0].task, Some(task.clone()));
+    let markup = slide_part(&mut v, "modernComment");
+    // Bo is who answered.
+    let bo = office_core::formats::xlsx::comments::id_of("Bo");
+    assert!(markup.contains(&format!(r#"assignedTo="{bo} "#)) && markup.contains(r#"dueDate="2027-01-31T00:00:00.000""#), "{markup}");
+    assign(&mut v, Some(TaskView { done: true, ..task }));
+    assert!(slide_part(&mut v, "modernComment").contains(r#"complete="100%""#));
+    assign(&mut v, None);
+    assert_eq!(views(&v.slides()[0])[0].task, None);
+    let markup = slide_part(&mut v, "modernComment");
+    assert!(!markup.contains("assignedTo") && !markup.contains("complete") && !markup.contains("dueDate"), "{markup}");
+    let bad = TaskView { due: Some("soon".into()), ..Default::default() };
+    assert!(v.comment(0, &CommentOp::Assign { on: "{1}".into(), task: Some(bad), author: "Ana".into(), date: String::new() }).is_err());
+}
+
+#[test]
+fn a_comment_on_a_cell_has_its_mark_there_and_goes_along() {
+    let mut v = open(&[&["One"]]);
+    v.set_active(0);
+    v.insert_table(3, 3);
+    let id = v.selection().frames[0];
+    let mut host = office_engine::measure::FixedMeasurer::default();
+    let el = v.elements(&mut host, 0).into_iter().find(|e| e.id == id.to_string()).unwrap();
+    assert!(v.begin_edit(&mut host, id, Some((el.x + el.width / 2.0, el.y + el.height / 2.0))));
+    v.insert_text("Middle");
+    let target = v.comment_target();
+    assert_eq!((target.cell, target.quote.as_str()), (Some((1, 1)), "Middle"));
+    add(&mut v, 0, 1, "Why?");
+    assert_eq!(told(&v, 0), ["Why? [Middle]"]);
+    // Narrower columns take the mark along.
+    let at = views(&v.slides()[0])[0].at;
+    v.select_frames(vec![id]);
+    v.table_op("cols", Some("6"));
+    assert_eq!(told(&v, 0), ["Why? [Middle]"]);
+    assert_ne!(views(&v.slides()[0])[0].at, at);
+    let v = reopen(&v.save().unwrap());
+    assert_eq!(told(&v, 0), ["Why? [Middle]"]);
 }
 
 #[test]
