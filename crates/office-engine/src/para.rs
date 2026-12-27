@@ -214,6 +214,10 @@ pub enum Align {
 pub struct Label {
     pub text: String,
     pub style: StyleId,
+    /// How much of it is before the first line's indent: none, half when it's centered there, or all.
+    pub before: f64,
+    /// What's between it and the text: a tab, a space or nothing.
+    pub after: Option<char>,
 }
 
 /// One side of a [`ParaFrame`]: its line, and the gap between the line and the text.
@@ -463,7 +467,7 @@ impl ParaSpec {
         for t in &self.tabs {
             (t.pos.to_bits(), t.kind, t.leader).hash(&mut h);
         }
-        self.label.as_ref().map(|l| (&l.text, l.style)).hash(&mut h);
+        self.label.as_ref().map(|l| (&l.text, l.style, l.before.to_bits(), l.after)).hash(&mut h);
         for f in self.drawings.iter().chain(&self.on_paper) {
             (f.at, f.top.to_bits(), f.bottom.to_bits(), f.left.to_bits(), f.right.to_bits(), f.from_line).hash(&mut h);
             for b in f.outline.iter().flat_map(|o| o.iter()) {
@@ -1489,7 +1493,7 @@ impl Builder<'_, '_, '_> {
                 // The label hangs at the first line's indent; the text starts at the next stop after
                 // it, the paragraph's indent or a tab stop (Word's tab after the number).
                 let w = self.ctx.width(label.style, &label.text);
-                let at = self.x;
+                let at = self.x - w * label.before;
                 self.frags.push(Frag {
                     x: at,
                     width: w,
@@ -1499,7 +1503,11 @@ impl Builder<'_, '_, '_> {
                     space: 0.0,
                     rtl: false,
                 });
-                self.x = self.next_stop(at + w).pos;
+                self.x = match label.after {
+                    Some('\t') => self.next_stop(at + w).pos,
+                    Some(_) => at + w + self.ctx.width(label.style, " "),
+                    None => at + w,
+                };
             }
             if let (Some(label), Some(_)) = (self.frags.first(), self.spec.line_em) {
                 // PowerPoint has no tab after a label: text follows one that's wider than its indent.
@@ -2577,10 +2585,17 @@ mod tests {
         let mut spec = ParaSpec::plain("item", s);
         spec.indent_start = 24.0;
         spec.first_line = -24.0;
-        spec.label = Some(Label { text: "1.".into(), style: s });
+        spec.label = Some(Label { text: "1.".into(), style: s, before: 0.0, after: Some('\t') });
         let l = layout(&mut ctx, &spec, 500.0);
         assert_eq!(l.lines[0].frags[0].x, 0.0);
         assert_eq!(l.lines[0].frags[1].x, 24.0);
+
+        // Right-aligned, it ends where a left-aligned one starts, and a space after it is no tab.
+        spec.label = Some(Label { text: "1.".into(), style: s, before: 1.0, after: Some(' ') });
+        let (x, w) = (ctx.width(s, " "), ctx.width(s, "1."));
+        let l = layout(&mut ctx, &spec, 500.0);
+        assert_eq!((l.lines[0].frags[0].x, l.lines[0].frags[1].x), (-w, x));
+        spec.label = Some(Label { text: "1.".into(), style: s, before: 0.0, after: Some('\t') });
 
         // A stop between the label and the indent comes first.
         spec.tabs = vec![Tab { pos: 18.0, kind: TabKind::Left, leader: None }];

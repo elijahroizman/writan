@@ -628,7 +628,7 @@ impl WordView {
         let id = step["id"].as_str()?;
         let before = step["before"].as_str()?;
         let mut after = match step["after"].as_str() {
-            Some(x) => Some(styles::plain(parse_element(x).ok().filter(|e| e.attr_ns(ns::W, "styleId") == Some(id))?)),
+            Some(x) => Some(styles::plain(parse_element(x).ok().filter(|e| crate::is_named(e, id))?)),
             None => None,
         };
         let now = crate::style_markup(&self.doc, id);
@@ -923,7 +923,8 @@ impl Shared for WordView {
             if let (Some(id), Some(kind)) = (e["list"].as_str(), e["kind"].as_str()) {
                 let has = word(&self.doc).is_some_and(|w| w.numbering.levels(id).is_some());
                 if !has {
-                    crate::add_list(&mut self.doc, if kind == "numbers" { ListKind::Numbers } else { ListKind::Bullets });
+                    let kind = if kind == "numbers" { ListKind::Numbers } else { ListKind::Bullets };
+                    crate::add_list_from(&mut self.doc, kind, id.parse().ok());
                     changed = true;
                 }
             }
@@ -994,6 +995,9 @@ fn quote(l: &Lost<WStep>) -> Value {
     tests::QUOTED.set(tests::QUOTED.get() + 1);
     let style = |s: &WStep| if let WStep::Style(s) = s { s.after.clone().or(s.before.clone()) } else { None };
     if let Some(style) = l.steps.iter().find_map(style) {
+        if !style.is(ns::W, "style") {
+            return json!({ "id": l.id, "what": "list" });
+        }
         let name = style.child(ns::W, "name").and_then(|n| n.attr_ns(ns::W, "val")).unwrap_or_default();
         return json!({ "id": l.id, "what": "style", "text": super::state::display_name(name) });
     }

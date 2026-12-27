@@ -16,6 +16,7 @@ mod fields;
 mod fingerprint;
 pub(crate) mod floats;
 pub mod history;
+mod list_make;
 pub mod math;
 pub(crate) mod notes;
 pub mod on_demand;
@@ -57,6 +58,7 @@ pub use commands::{image_size, BorderScope, LinkedCell, Move, TableOp, Toggle, E
 pub use drawing_edit::{DrawingBox, DrawingId, DrawingKind};
 use extras::Extras;
 pub use fields::FieldsUpdated;
+pub use list_make::{LevelDraft, ListDraft, ListLook};
 pub use para_make::{ParaFormat, Side, TabStop};
 use resolve::{emu_px, PageFields, WordResolver};
 pub use state::*;
@@ -3397,6 +3399,8 @@ mod drawing_tests;
 mod frame_tests;
 #[cfg(test)]
 mod layout_tests;
+#[cfg(test)]
+mod list_tests;
 #[cfg(test)]
 mod painter_tests;
 #[cfg(test)]

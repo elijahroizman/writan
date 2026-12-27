@@ -1464,7 +1464,8 @@ impl WordResolver<'_> {
                 }
             }
             props.underline = None;
-            Label { text: text.clone(), style: self.style(ctx, &props, false) }
+            let (before, after) = level.map_or((0.0, Some('\t')), |l| (l.before, l.after));
+            Label { text: text.clone(), style: self.style(ctx, &props, false), before, after }
         });
         let rtl = resolved.rtl == Some(true);
         let display_math = display_math.filter(|_| !items.iter().any(|it| matches!(it.kind, ItemKind::Text(_) | ItemKind::Atomic { .. })));
