@@ -361,6 +361,8 @@ pub struct SlidesView {
     /// What the last undo or redo left as it is, since someone else changed it after.
     pub(crate) undo_stays: office_engine::collab::Stays,
     pub(crate) journal: Option<office_engine::collab::Journal<SStep>>,
+    /// Whether changes are being written for crash recovery, not for others.
+    pub(super) taking_recovery: bool,
     /// Frames whose text or size changed since [`Self::fit_text`] last ran: the slide, and the ids of
     /// the groups each is in and its own.
     pub(crate) to_fit: Vec<(usize, Vec<u32>)>,
@@ -436,6 +438,7 @@ impl SlidesView {
             trail: None,
             undo_stays: Default::default(),
             journal: None,
+            taking_recovery: false,
             collab_extra: Vec::new(),
             design_revisions: Vec::new(),
             placed: Vec::new(),

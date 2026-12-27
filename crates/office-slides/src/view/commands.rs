@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 
 use super::draw::{Boxed, Drawer, Map};
 use super::placeholder;
-use super::text::TextFlow;
+use super::text::{TextFlow, LVL_NAMES};
 use super::{find_frame, find_frame_mut, from_blocks, new_frame_id, text_blocks, Editing, SStep, Sel, SlidesView};
 
 pub(super) fn px_emu(v: f64) -> Emu {
@@ -1474,15 +1474,18 @@ impl SlidesView {
                 Some(e) => vec![e.frame],
                 None => ids.clone(),
             };
-            for f in s.frames.iter_mut().filter(|f| targets.contains(&f.id)) {
+            // On a layout or master they're in the list styles.
+            let styles = |f: &Frame| if active >= super::DESIGNS { super::designs::own_styles(s, f) } else { Vec::new() };
+            let styles: Vec<Vec<Element>> = s.frames.iter().map(styles).collect();
+            for (f, styles) in s.frames.iter_mut().zip(&styles).filter(|(f, _)| targets.contains(&f.id)) {
                 let mut all_on = true;
                 for_each_paragraph(f, &mut |q| {
-                    let has = q
-                        .origin
-                        .get()
-                        .and_then(|o| o.child(ns::A, "pPr"))
-                        .is_some_and(|p| p.child(ns::A, if numbered { "buAutoNum" } else { "buChar" }).is_some());
-                    all_on &= has;
+                    let level = LVL_NAMES[q.props.level.unwrap_or(0).min(8) as usize];
+                    let own = q.origin.get().and_then(|o| o.child(ns::A, "pPr"));
+                    let said = own.into_iter().chain(styles.iter().filter_map(|l| l.child(ns::A, level)));
+                    let marks = ["buNone", "buChar", "buAutoNum", "buBlip"];
+                    let mark = said.flat_map(|p| p.elements()).find(|e| marks.contains(&e.local.as_str()));
+                    all_on &= mark.is_some_and(|m| m.local.as_str() == if numbered { "buAutoNum" } else { "buChar" });
                 });
                 for_each_paragraph(f, &mut |q| set_bullet(q, if all_on { None } else { Some(numbered) }));
             }
@@ -3109,6 +3112,16 @@ fn names_parts_besides_media(el: &Element) -> bool {
 }
 
 /// Every picture in a frame, including pictures inside nested groups.
+/// The media a frame names, as pictures and in its markup.
+pub(super) fn named_media(f: &Frame, found: &mut Vec<String>) {
+    let mut f = f.clone();
+    for_each_picture(&mut f, &mut |image| found.push(image.media.clone()));
+    name_frame_pictures(&mut f, &mut |id| {
+        found.extend(from_media_ref(id).map(str::to_string));
+        None
+    });
+}
+
 pub(super) fn for_each_picture(f: &mut Frame, cb: &mut dyn FnMut(&mut Image)) {
     match &mut f.content {
         FrameContent::Picture { image } => cb(image),

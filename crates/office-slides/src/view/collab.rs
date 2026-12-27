@@ -125,6 +125,7 @@ impl SlidesView {
                 Some(SStep::Slide { index, before, .. }) => ("slide", self.lost_slide(before, *index, &at)),
                 Some(SStep::Notes { index, part, named, .. }) => ("notes", self.notes_slide(part, *named, *index, &at)),
                 Some(SStep::Resize { .. }) => ("size", None),
+                Some(SStep::Template { .. } | SStep::Layout { .. }) => ("layout", None),
                 _ => ("slides", None),
             };
             json!({ "id": l.id, "what": what, "slide": slide.map(|i| i + 1), "restore": self.put_back(l).is_some() })
@@ -235,7 +236,21 @@ impl SlidesView {
     }
 
     pub fn recovery_take(&mut self) -> collab::JournalTake {
-        collab::journal_take(self)
+        // Layouts and masters are kept whole, with the pictures they name.
+        let mut named = Vec::new();
+        for step in self.journal.iter().flat_map(|j| j.steps()) {
+            if let SStep::Template { after, .. } = step {
+                after.frames.iter().for_each(|f| super::commands::named_media(f, &mut named));
+            }
+        }
+        named.retain(|id| self.doc.media(id).is_some_and(|m| matches!(m.data, office_core::model::MediaData::Bytes(_))));
+        if let Some(j) = &mut self.journal {
+            named.iter().for_each(|id| j.resend(id));
+        }
+        self.taking_recovery = true;
+        let taken = collab::journal_take(self);
+        self.taking_recovery = false;
+        taken
     }
 
     pub fn recovery_apply(&mut self, op: &Value) -> bool {
@@ -684,7 +699,7 @@ impl Shared for SlidesView {
             SStep::Resize { change, before, after, exact } => self.send_resize(change, before, after, *exact),
             SStep::Place { layout, kind, parts, back } => Self::send_place(layout, kind, parts, *back),
             SStep::Sections { before, after, slides } => Self::send_sections(before, after, slides),
-            SStep::Template { before, after } => Self::send_template(before, after),
+            SStep::Template { before, after } => self.send_template(before, after),
             SStep::Layout { before, after } => Self::send_layout(before, after),
             SStep::Setting { name, before, after } => json!({ "k": "setting", "name": name, "before": before, "after": after }),
             SStep::Design { .. }
@@ -704,7 +719,7 @@ impl Shared for SlidesView {
             "place" => self.take_place(step),
             "sections" => self.take_sections(step),
             "template" => self.take_template(step, since),
-            "layout" => self.take_layout(step),
+            "layout" => self.take_layout(step, since),
             "setting" => self.take_setting(step),
             _ => None,
         }
@@ -794,7 +809,13 @@ impl Shared for SlidesView {
         for step in others {
             match step {
                 SStep::Resize { change, before, after, exact } => {
-                    self.history.each_step(&mut |s| s.resize(*change, exact.then_some((&**before, &**after))));
+                    let exact = exact.then_some((&**before, &**after));
+                    let mut history = std::mem::take(&mut self.history);
+                    history.each_step(&mut |s| {
+                        s.resize(*change, exact);
+                        self.resize_design_step(s, *change, exact);
+                    });
+                    self.history = history;
                 }
                 // Their footers, added just before this copy's of the same kinds, are what undo leaves,
                 // or redo when this copy's came back by undoing.
@@ -2079,6 +2100,87 @@ mod tests {
         assert!(!room.views[0].undo());
         room.sync();
         assert!(room.views.iter().all(|v| named(v) == "A 2, Theirs 2"));
+    }
+
+    /// Two copies with their layouts read, and one more layout than they had, at `DESIGNS + 2`.
+    fn with_layouts() -> Room {
+        let mut room = Room::new(&[&["One"], &["Two"]], 2);
+        room.views.iter_mut().for_each(|v| v.load_designs());
+        assert!(room.views[0].add_layout(DESIGNS + 1, true));
+        room.sync();
+        room.views.iter_mut().for_each(|v| v.set_active(DESIGNS + 2));
+        room
+    }
+
+    #[test]
+    fn links_and_placeholders_put_on_a_layout_at_once() {
+        for first in [0, 1] {
+            let mut room = with_layouts();
+            for (v, url) in room.views.iter_mut().zip(["https://a.example/", "https://b.example/"]) {
+                let id = v.insert_shape("rect");
+                v.set_link(id, Some(url));
+            }
+            at_once(&mut room, first);
+            // A placeholder each, in two places, is two on the slides made on it.
+            let mut host = office_engine::measure::FixedMeasurer::default();
+            for (i, kind) in [(0, "pic"), (1, "body")] {
+                let v = &mut room.views[i];
+                let id = v.insert_placeholder(kind).unwrap();
+                v.move_frames(&mut host, &[id], 100.0 * i as f64, 50.0);
+            }
+            at_once(&mut room, first);
+            let v = &mut room.views[0];
+            let layout = v.slide(DESIGNS + 2).unwrap().part.clone().unwrap();
+            v.add_slide(1, Some(&layout));
+            let slide = &v.slides()[2];
+            let at: Vec<i64> = slide.frames.iter().rev().take(2).map(|f| crate::resolve_xfrm(&v.doc, slide, f).unwrap().x.0).collect();
+            assert_ne!(at[0], at[1]);
+        }
+    }
+
+    #[test]
+    fn a_layout_someone_is_changing_isnt_deleted() {
+        for first in [0, 1] {
+            let mut room = with_layouts();
+            room.views[0].insert_shape("rect");
+            assert!(room.views[1].delete_layout(DESIGNS + 2));
+            at_once(&mut room, first);
+            // Whoever comes second hears of it.
+            assert_eq!(room.views[1 - first].collab_lost().as_array().unwrap().len(), 1, "{first}");
+            assert_eq!(room.views[0].slide(DESIGNS + 2).is_some(), first == 0);
+        }
+    }
+
+    #[test]
+    fn changes_to_layouts_go_with_someone_elses_change_of_size() {
+        for first in [0, 1] {
+            // Made before it, and undone after it.
+            let mut room = with_layouts();
+            let was = designs(&room.views[0]);
+            let id = room.views[0].insert_shape("rect");
+            room.views[0].move_frames(&mut office_engine::measure::FixedMeasurer::default(), &[id], 30.0, 30.0);
+            assert!(room.views[0].add_layout(DESIGNS + 2, true));
+            room.sync();
+            assert!(room.views[1].set_size(6_096_000, 3_429_000, false));
+            room.sync();
+            assert!(room.views[0].undo() && room.views[0].undo() && room.views[0].undo());
+            at_once(&mut room, first);
+            assert!(room.views[1].undo());
+            at_once(&mut room, first);
+            assert_eq!(designs(&room.views[0]), was);
+            // At the same time.
+            room.views[0].set_active(DESIGNS + 2);
+            room.views[0].insert_shape("ellipse");
+            assert!(room.views[0].add_layout(DESIGNS + 1, true));
+            assert!(room.views[1].set_size(6_096_000, 3_429_000, false));
+            at_once(&mut room, first);
+            assert_eq!(room.views[0].collab_lost(), json!([]));
+            let v = &room.views[0];
+            let shape = v.slide(DESIGNS + 3).unwrap().frames.last().unwrap().shape.xfrm.clone().unwrap();
+            assert!(shape.x.0 + shape.width.0 <= 6_096_000);
+            let widths = |at: usize| v.slide(at).unwrap().frames.iter().filter_map(|f| f.shape.xfrm.as_ref()).map(|x| x.width.0).max();
+            assert_eq!(widths(DESIGNS + 2), widths(DESIGNS + 1));
+        }
     }
 
     #[test]

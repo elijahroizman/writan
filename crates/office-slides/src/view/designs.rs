@@ -25,6 +25,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::footers::Changed;
+use super::resize::{Change, Deck};
 use super::text::LVL_NAMES;
 use super::{SStep, Sel, SlidesView};
 use crate::Template;
@@ -124,7 +125,11 @@ impl SlidesView {
 
     fn read_design(&mut self, part: &str, master: Option<&str>) -> Option<Slide> {
         let pkg = self.doc.package.clone()?;
-        let mut slide = read_template(&pkg, part, &mut self.doc).ok()?;
+        self.read_design_in(&pkg, part, master)
+    }
+
+    fn read_design_in(&mut self, pkg: &Package, part: &str, master: Option<&str>) -> Option<Slide> {
+        let mut slide = read_template(pkg, part, &mut self.doc).ok()?;
         slide.layout = Some(master.unwrap_or(part).to_string());
         origin_mut(&mut slide, |root| {
             root.remove_children(ns::P, LAYOUT_LIST);
@@ -247,18 +252,56 @@ impl SlidesView {
         if slide.origin.get().map(|o| &o.local) != now.as_ref() {
             return false;
         }
-        // With the list of layouts it has now.
-        let mut whole = slide.clone();
-        let list = self.doc.package.as_ref().and_then(|p| p.xml_shared(&part).ok()).and_then(|x| x.root.child(ns::P, LAYOUT_LIST).cloned());
-        if let Some(list) = list {
-            origin_mut(&mut whole, |root| root.place(list, MASTER));
-        }
-        let Ok(pkg) = write_template(&self.doc, &whole, &part) else { return false };
+        let Some(pkg) = self.written_design(slide, &part) else { return false };
         self.doc.package = Some(pkg);
         self.design_read_again(at);
         crate::ppt_mut(&mut self.doc).designs[at] = slide.clone();
         self.touch_design(at);
         true
+    }
+
+    /// The package with the layout or master `part` as `slide` has it, and the list of layouts it has now.
+    fn written_design(&self, slide: &Slide, part: &str) -> Option<Package> {
+        let mut whole = slide.clone();
+        let list = self.doc.package.as_ref()?.xml_shared(part).ok()?.root.child(ns::P, LAYOUT_LIST).cloned();
+        if let Some(list) = list {
+            origin_mut(&mut whole, |root| root.place(list, MASTER));
+        }
+        write_template(&self.doc, &whole, part).ok()
+    }
+
+    /// A layout or master as it was in an older change, after someone's change of size: read from its
+    /// markup, as the one in the deck is.
+    fn resized_design(&mut self, slide: &Slide, change: Change, exact: Option<(&Deck, &Deck)>) -> Option<Slide> {
+        let part = slide.part.clone()?;
+        let mut pkg = self.written_design(slide, &part)?;
+        let old = pkg.xml_shared(&part).ok()?;
+        let new = change.older_template(&part, &old, exact);
+        let kind = pkg.content_type(&part)?.to_string();
+        pkg.put_xml(&part, &new, &kind);
+        let mut out = self.read_design_in(&pkg, &part, slide.layout.as_deref())?;
+        keep_same(slide, &old, &mut out, &new);
+        Some(out)
+    }
+
+    /// Resizes what a change to layouts was before and after, past someone else's change of size.
+    pub(super) fn resize_design_step(&mut self, step: &mut SStep, change: Change, exact: Option<(&Deck, &Deck)>) {
+        match step {
+            SStep::Template { before, after } => {
+                for s in [before, after] {
+                    if let Some(new) = self.resized_design(s, change, exact) {
+                        **s = new;
+                    }
+                }
+            }
+            SStep::Layout { before, after } => {
+                for l in [before, after].into_iter().flatten() {
+                    l.xml = Arc::new(change.older_template(&l.part, &l.xml, exact));
+                    l.slide = None;
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Reads what slides inherit from the layout or master at `at` again.
@@ -382,9 +425,11 @@ impl SlidesView {
             return None;
         }
         let id = super::new_frame_id(&slide.frames, self.frame_seed());
-        // Past the ones for the date, footer and slide number.
+        // Past the ones for the date, footer and slide number. While shared, its own: someone else can be
+        // adding one too.
+        let first = if self.replica.is_some() { id } else { 13 };
         let taken: Vec<u32> = slide.frames.iter().filter_map(|f| f.placeholder.as_ref()?.index).collect();
-        let index_in = (kind != "title").then(|| (13..).find(|i| !taken.contains(i)).unwrap());
+        let index_in = (kind != "title").then(|| (first..).find(|i| !taken.contains(i)).unwrap());
         let (w, h) = self.size();
         let mut ph = Element::new(ns::P, "ph");
         if kind != "obj" {
@@ -653,31 +698,47 @@ impl SlidesView {
         }
     }
 
-    pub(super) fn send_template(before: &Slide, after: &Slide) -> Value {
+    pub(super) fn send_template(&self, before: &Slide, after: &Slide) -> Value {
+        // For recovery, whole: what a saved copy reads can differ from what's here.
+        if self.taking_recovery {
+            return json!({ "k": "template", "part": after.part, "whole": send_content(&(), after) });
+        }
         json!({ "k": "template", "part": after.part, "before": fingerprint(before), "after": send_content(before, after) })
     }
 
     pub(super) fn take_template(&mut self, step: &Value, since: Option<&[(bool, &SStep)]>) -> Option<SStep> {
         let part = step["part"].as_str()?;
-        let was = step["before"].as_str()?;
         let live = self.template_slide(part)?.clone();
+        if let Some(after) = step.get("whole") {
+            let after = take_content(&(), after)?;
+            return self.put_design_slide(&after).then(|| SStep::Template { before: Box::new(live), after: Box::new(after) });
+        }
+        let was = step["before"].as_str()?;
         let is = |s: &Slide| s.part.as_deref() == Some(part) && fingerprint(s) == was;
         // What it was is what this copy's own last change came to, or else what the first of someone
         // else's since started from.
+        let since_all = since;
         let since = since.unwrap_or_default();
         let own = since.iter().rev().find_map(|(own, s)| match s {
-            SStep::Template { after, .. } if *own => Some(&**after).filter(|s| is(s)),
+            SStep::Template { after, .. } if *own => Some(&**after).filter(|s| is(s)).cloned(),
             _ => None,
         });
         let base = own.or_else(|| {
             since.iter().find_map(|(own, s)| match s {
-                SStep::Template { before, .. } if !own => Some(&**before).filter(|s| is(s)),
+                SStep::Template { before, .. } if !own => Some(&**before).filter(|s| is(s)).cloned(),
+                SStep::Resize { before, .. } if !own => before.design(part).filter(|s| is(s)).cloned(),
                 _ => None,
             })
         });
-        let after = match base.filter(|base| !merge::same(*base, &live)) {
-            Some(base) => super::collab::merge_slide(base, &live, &take_content(base, &step["after"])?, false)?,
-            None if is(&live) => take_content(&live, &step["after"])?,
+        // The deck was another size when this was made, so it's resized as the deck has been.
+        let resized = super::resize::resized(since_all);
+        let mut resize = |slide: Slide| resized.iter().try_fold(slide, |s, change| self.resized_design(&s, *change, None));
+        let after = match base.filter(|base| !merge::same(base, &live)) {
+            Some(base) => {
+                let theirs = resize(take_content(&base, &step["after"])?)?;
+                super::collab::merge_slide(&resize(base)?, &live, &theirs, false)?
+            }
+            None if is(&live) => resize(take_content(&live, &step["after"])?)?,
             None => return None,
         };
         self.put_design_slide(&after).then(|| SStep::Template { before: Box::new(live), after: Box::new(after) })
@@ -702,8 +763,13 @@ impl SlidesView {
         json!({ "k": "layout", "before": before.as_deref().map(|l| json!([l.part])), "after": after.as_deref().map(send) })
     }
 
-    pub(super) fn take_layout(&mut self, step: &Value) -> Option<SStep> {
+    pub(super) fn take_layout(&mut self, step: &Value, since: Option<&[(bool, &SStep)]>) -> Option<SStep> {
         self.load_designs();
+        // One that someone changed meanwhile isn't deleted, or their work would go with it.
+        let changed = |(own, s): &(bool, &SStep)| matches!(s, SStep::Template { after, .. } if !own && after.part.as_deref() == step["before"][0].as_str());
+        if step["after"].is_null() && since.into_iter().flatten().any(changed) {
+            return None;
+        }
         let there = |v: &SlidesView, part: &str| v.design_index(part).and_then(|at| v.layout_part(DESIGNS + at));
         let before = match step["before"][0].as_str() {
             Some(part) => Some(there(self, part)?),
@@ -717,7 +783,10 @@ impl SlidesView {
                 part: part.to_string(),
                 master: a[1].as_str().filter(|m| self.design_index(m).is_some())?.to_string(),
                 at: a[2].as_u64()? as usize,
-                xml: Arc::new(XmlDoc::new(office_core::xml::parse_element(a[3].as_str()?).ok()?)),
+                xml: {
+                    let xml = XmlDoc::new(office_core::xml::parse_element(a[3].as_str()?).ok()?);
+                    Arc::new(super::resize::resized(since).iter().fold(xml, |xml, change| change.older_template(part, &xml, None)))
+                },
                 rels: serde_json::from_value(a[4].clone()).ok()?,
                 ids: serde_json::from_value(a[5].clone()).ok()?,
                 slide: None,
@@ -929,6 +998,19 @@ struct Style {
     /// The paragraph's own markup, for the bullets and the like that the model doesn't read.
     markup: Element,
     run: RunProps,
+}
+
+/// The list styles [`to_styles`] put a placeholder's formatting in, whose levels have its bullets.
+pub(super) fn own_styles(slide: &Slide, f: &Frame) -> Vec<Element> {
+    let Some(ph) = &f.placeholder else { return Vec::new() };
+    let FrameContent::Shape { text: Some(body), .. } = &f.content else { return Vec::new() };
+    let own = body.origin.get().and_then(|o| o.child(ns::A, "lstStyle"));
+    let style = match crate::templates::family(ph.kind.as_deref().unwrap_or("obj")) {
+        "title" => "titleStyle",
+        _ => "bodyStyle",
+    };
+    let shared = slide.origin.get().and_then(|o| o.path(ns::P, &["txStyles", style]));
+    own.into_iter().chain(shared).cloned().collect()
 }
 
 /// Takes a paragraph's own formatting off it, if it has any that all its text shares.

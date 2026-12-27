@@ -65,6 +65,11 @@ impl Deck {
         Deck { templates: self.templates.iter().filter(|(part, _)| kept(part)).cloned().collect(), ..self.clone() }
     }
 
+    /// The layout or master `part`, as a slide.
+    pub(super) fn design(&self, part: &str) -> Option<&Slide> {
+        self.designs.iter().find(|s| s.part.as_deref() == Some(part))
+    }
+
     pub(super) fn approx_bytes(&self) -> usize {
         self.slides.iter().map(super::approx_slide_bytes).sum::<usize>()
             + self.templates.iter().map(|(_, xml)| xml.root.approx_bytes()).sum::<usize>()
@@ -234,6 +239,26 @@ impl Change {
         });
         scale_markup(&mut style, k);
         Some(style)
+    }
+
+    /// A layout's or master's markup of an older change's after this one, as [`Self::older`] has slides.
+    pub(super) fn older_template(&self, part: &str, xml: &XmlDoc, exact: Option<(&Deck, &Deck)>) -> XmlDoc {
+        let mut out = self.template(xml);
+        let of = |d: &Deck| d.templates.iter().find(|(p, _)| p == part).map(|(_, xml)| xml.clone());
+        let Some((was, now)) = exact.and_then(|(was, now)| of(was).zip(of(now))) else { return out };
+        if same_markup(&was, xml) {
+            return (*now).clone();
+        }
+        let tree =
+            |xml: &XmlDoc| xml.root.path(ns::P, &["cSld", "spTree"]).map(|t| t.elements().cloned().collect::<Vec<_>>()).unwrap_or_default();
+        let (old, was, now) = (tree(xml), tree(&was), tree(&now));
+        let shapes = out.root.child_mut(ns::P, "cSld").and_then(|c| c.child_mut(ns::P, "spTree"));
+        for (shape, old) in shapes.into_iter().flat_map(|t| t.elements_mut()).zip(&old) {
+            if let Some(new) = was.iter().position(|w| w.same_content(old)).filter(|_| was.len() == now.len()).map(|i| &now[i]) {
+                *shape = new.clone();
+            }
+        }
+        out
     }
 
     fn deck(&self, deck: &Deck) -> Deck {
@@ -653,6 +678,8 @@ impl SlidesView {
 
     /// Someone who changed the size first beats a second one: resizing twice would do both.
     pub(super) fn take_resize(&mut self, step: &Value, since: Option<&[(bool, &SStep)]>) -> Option<SStep> {
+        // As slides on every copy, for changes to them made meanwhile to merge with.
+        self.load_designs();
         let change: Change = serde_json::from_value(step["change"].clone()).ok()?;
         let sides = [change.from.width.0, change.from.height.0, change.to.width.0, change.to.height.0];
         if self.slide_size() != change.from || sides.iter().any(|s| *s <= 0 || *s > *SIDE.end() * 4) {

@@ -252,8 +252,10 @@ pub fn write_template(doc: &Document, slide: &Slide, part: &str) -> Result<Packa
     let pkg = doc.package.clone().ok_or_else(|| Error::MissingPart(part.into()))?;
     let mut out = Out::new(doc, pkg, true, "ppt/media");
     out.by_bytes = true;
+    let had = out.pkg.rels(part)?;
     write_slide(slide, part, &mut out, &HashSet::new())?;
     let mut pkg = out.pkg;
+    name_relationships(&mut pkg, part, &had)?;
     // Pictures added here that it doesn't show any more.
     let mut rels = pkg.rels(part)?;
     let xml = pkg.xml_shared(part)?;
@@ -263,6 +265,36 @@ pub fn write_template(doc: &Document, slide: &Slide, part: &str) -> Result<Packa
         pkg.put_rels(part, &rels);
     }
     Ok(pkg)
+}
+
+/// Names a part's new relationships after what they're to, so that people editing at once give each the
+/// same name in whatever order their changes come.
+fn name_relationships(pkg: &mut Package, part: &str, had: &crate::opc::rels::Relationships) -> Result<()> {
+    let mut rels = pkg.rels(part)?;
+    let mut renamed = Vec::new();
+    for r in rels.0.iter_mut().filter(|r| had.get(&r.id).is_none()) {
+        let mut hash = std::hash::DefaultHasher::new();
+        std::hash::Hasher::write(&mut hash, format!("{} {}", r.rel_type, r.target).as_bytes());
+        let id = format!("rIdD{:x}", std::hash::Hasher::finish(&hash));
+        renamed.push((std::mem::replace(&mut r.id, id.clone()), id));
+    }
+    if renamed.is_empty() {
+        return Ok(());
+    }
+    fn rename(el: &mut Element, renamed: &[(String, String)]) {
+        for a in el.attrs.iter_mut().filter(|a| a.ns.as_deref().is_some_and(|n| ns::same(n, ns::R))) {
+            if let Some((_, to)) = renamed.iter().find(|(from, _)| a.value == *from) {
+                a.value = to.as_str().into();
+            }
+        }
+        el.elements_mut().for_each(|e| rename(e, renamed));
+    }
+    let mut xml = pkg.xml(part)?;
+    rename(&mut xml.root, &renamed);
+    let kind = pkg.content_type(part).unwrap_or(types::PPTX_LAYOUT).to_string();
+    pkg.put_xml(part, &xml, &kind);
+    pkg.put_rels(part, &rels);
+    Ok(())
 }
 
 /// Whether something under `el` names the relationship `id`.

@@ -1095,6 +1095,8 @@ pub struct Journal<S> {
     outbox: Vec<S>,
     extra: Vec<Value>,
     media: HashSet<String>,
+    /// Pictures the snapshot has under another name, sent again (see [`Self::resend`]).
+    resent: HashSet<String>,
     invalidated: bool,
 }
 
@@ -1110,7 +1112,21 @@ pub enum JournalTake {
 
 impl<S: Step> Journal<S> {
     pub fn new(doc: &Document) -> Self {
-        Self { outbox: Vec::new(), extra: Vec::new(), media: doc.media.iter().map(|m| m.id.clone()).collect(), invalidated: false }
+        let media = doc.media.iter().map(|m| m.id.clone()).collect();
+        Self { outbox: Vec::new(), extra: Vec::new(), media, resent: HashSet::new(), invalidated: false }
+    }
+
+    /// The steps recorded since the last take.
+    pub fn steps(&self) -> &[S] {
+        &self.outbox
+    }
+
+    /// Has the next delta bring picture `id`, once: the snapshot names one added since the file was opened
+    /// after its part.
+    pub fn resend(&mut self, id: &str) {
+        if self.resent.insert(id.to_string()) {
+            self.media.remove(id);
+        }
     }
 
     pub fn made(&mut self, steps: impl IntoIterator<Item = S>) {
