@@ -290,6 +290,15 @@ enum Cmd {
         sheet: usize,
         range: R,
         address: Option<String>,
+        tip: Option<String>,
+    },
+    LinkTyped {
+        sheet: usize,
+        row: u32,
+        col: u32,
+    },
+    CutWent {
+        move_id: String,
     },
 }
 
@@ -799,7 +808,11 @@ impl SheetsDoc {
                     Err(e) => serde_json::json!({ "error": e }),
                 }
             }
-            Cmd::SetLink { sheet, range, address } => out = refused(v.set_link(sheet, range.range(), address.as_deref())),
+            Cmd::SetLink { sheet, range, address, tip } => {
+                out = refused(v.set_link(sheet, range.range(), address.as_deref(), tip.as_deref()));
+            }
+            Cmd::LinkTyped { sheet, row, col } => v.link_typed(sheet, &[CellRef::new(row, col)]),
+            Cmd::CutWent { move_id } => v.cut_went(&move_id),
             Cmd::Comment { sheet, op } => out = refused(v.comment(sheet, &op)),
             Cmd::RenameTable { name, to } => out = refused(v.rename_table(&name, &to)),
             Cmd::TableAltText { name, alt } => out = refused(v.set_alt_text(&name, &alt)),

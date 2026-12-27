@@ -1644,6 +1644,17 @@ try {
       return { comments, editMs: middle(edits), rowMs: middle(rows), saveMs: save.ms, addMs: adds.length ? middle(adds) : null, commentSaveMs: written, phases: Object.fromEntries([...edits, ...rows, save].map((r, i) => [`step${i}`, r.mainThread])) }
     })
     clearInterval(sampler)
+    // The list pasted beside itself. Builds from before copied cells took their comments along do less, so theirs isn't given.
+    stats.copyMs = await page.evaluate(async () => {
+      const e = window.__sheets
+      if (!e.commentsOf) return null
+      const times = []
+      for (let i = 0; i < 3; i++) {
+        const at = { r0: 0, c0: 20 + i * 12, r1: 0, c1: 20 + i * 12 }
+        times.push((await window.__perfProbe.measure(() => e.paste(e.copy(0, { r0: 0, c0: 0, r1: 4999, c1: 9 }), false, at, 0))).ms)
+      }
+      return e.commentsOf(0).length > 1600 ? times.sort((a, b) => a - b)[1] : null
+    })
     if (stats.comments !== null && stats.comments !== 400) throw new Error(`${stats.comments} comments, not 400`)
     const { phases, ...rest } = stats
     console.log(JSON.stringify({ type, appMs, ...rest, ...(rest.comments !== null && commentsPeakMb ? { commentsPeakMb } : {}), mainThread: summarizeMainThread(phases), errors: logs, failures }))

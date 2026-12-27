@@ -335,7 +335,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     if (keepIfGone(d) || d.text === d.original) return
     // With no chance to ask, a value the cell's validation stops is dropped rather than put in.
     if (engine.validate(d.sheet, d.row, d.col, d.text, d.inPlace)?.style === 'stop') return
-    engine.run({ cmd: 'input', sheet: d.sheet, row: d.row, col: d.col, text: d.text, inPlace: d.inPlace })
+    engine.type(d.sheet, d.row, d.col, d.text, d.inPlace)
   }
 
   /** Before saving: puts in what's being typed, or leaves it in its cell when that doesn't allow it. */
@@ -370,7 +370,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     const next: [number, number] =
       move === 'down' ? [g.shownRow(r + 1, 1) ?? r, c] : move === 'up' ? [g.shownRow(r - 1, -1) ?? r, c] : move === 'right' ? [r, g.shownCol(c + 1, 1) ?? c] : move === 'left' ? [r, g.shownCol(c - 1, -1) ?? c] : [r, c]
     const put = () => {
-      engine.run({ cmd: 'input', sheet: targetSheet, row: r, col: c, text, inPlace: d?.inPlace })
+      engine.type(targetSheet, r, c, text, d?.inPlace)
       // Back on the cell's sheet, if a reference took the view to another.
       engine.run({ cmd: 'select', sheet: targetSheet, anchor: next, focus: next })
     }
@@ -1124,6 +1124,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     () => ({
       open: (link: { address: string }) => actionsRef.current.openLink(link.address),
       set: (typed: string | null) => actionsRef.current.setLink(typed),
+      setTip: (link: { address: string }, tip: string) => void engine.setLink(link.address, undefined, undefined, tip),
       openCell: (row: number, col: number) => {
         const link = engine.linkAt(engine.state.sheet, row, col)
         if (link) actionsRef.current.openLink(link.address)
@@ -1599,7 +1600,7 @@ const SheetInspector = memo(function SheetInspector({
   draftComment: DraftComment | null
   comments: CommentActions
   linkAsked: number
-  links: { open: (link: { address: string }) => void; set: (typed: string | null) => void }
+  links: { open: (link: { address: string }) => void; set: (typed: string | null) => void; setTip: (link: { address: string }, tip: string) => void }
 }) {
   const csv = useEngineSelector(engine, (e) => e.state.csv, false)
   return (
@@ -1613,7 +1614,7 @@ const SheetInspector = memo(function SheetInspector({
         ),
         alignment: <CellAlignSection engine={engine} onFormat={onFormat} onRun={onRun} onOpenBordersMenu={onOpenBordersMenu} />,
         comments: <CommentsSection engine={engine} draft={draftComment} actions={comments} />,
-        link: <LinkSection engine={engine} asked={linkAsked} onOpen={links.open} onSet={links.set} />,
+        link: <LinkSection engine={engine} asked={linkAsked} onOpen={links.open} onSet={links.set} onTip={links.setTip} />,
         'sort-filter': <SortFilterSection engine={engine} actions={sortFilter} />,
         chart: (
           <Section title="Chart">
