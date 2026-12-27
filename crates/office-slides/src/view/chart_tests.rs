@@ -109,6 +109,9 @@ fn every_kind_of_new_chart_opens_again_the_same() {
         let again = reopen(&mut v);
         assert_eq!(info(&again, id), info(&v, id), "{kind:?}");
         assert_eq!(info(&v, id)["grows"], true, "{kind:?}");
+        // Without a word on it, some apps smooth a line.
+        let smooth = saved(&v.save().unwrap()).0.matches(r#"</c:val><c:smooth val="0"/></c:ser>"#).count();
+        assert_eq!(smooth, if kind == ChartKind::Line { 3 } else { 0 }, "{kind:?}");
     }
 }
 

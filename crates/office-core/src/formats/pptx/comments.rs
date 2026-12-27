@@ -344,7 +344,10 @@ pub fn follow_text(was: &Slide, now: &mut Slide) {
         return;
     }
     let mut comments: Vec<Element> = list(now).cloned().collect();
-    let followed = comments.iter_mut().fold(false, |any, c| follow(c, &was.frames, &now.frames) || any);
+    let mut followed = false;
+    for c in &mut comments {
+        followed |= follow(c, &was.frames, &now.frames);
+    }
     if let Some(mut root) = now.origin.get().filter(|_| followed).cloned() {
         put_list(&mut root, comments);
         now.origin = crate::model::Origin::new(root);

@@ -1,3 +1,5 @@
+use std::slice::from_ref;
+
 use super::*;
 use crate::drawing::Xfrm;
 use crate::model::{Body, Document, Kind, Origin, Paragraph};
@@ -258,13 +260,13 @@ fn two_changes_to_a_slides_comments_both_count() {
         told(&slide(merged(&slide(was.to_vec()), &slide(now.to_vec()), &slide(live.to_vec()), &[])))
     };
     let (one, two) = (cm(1, "one"), cm(2, "two"));
-    assert_eq!(both(&[], &[one.clone()], &[two.clone()]), ["Ana: two", "Ana: one"]);
+    assert_eq!(both(&[], from_ref(&one), from_ref(&two)), ["Ana: two", "Ana: one"]);
     let was = [one.clone()];
     // Two answers, an answer to a deleted one, and a delete of one that's been answered.
     let (a, b) = (answered(one.clone(), 1), answered(one.clone(), 2));
-    assert_eq!(both(&was, &[b.clone()], &[a.clone()]), ["Ana: one / Bo: answer 1 / Bo: answer 2"]);
-    assert_eq!(both(&was, &[b], &[]), ["Ana: one / Bo: answer 2"]);
-    assert_eq!(both(&was, &[], &[a.clone()]), ["Ana: one / Bo: answer 1"]);
+    assert_eq!(both(&was, from_ref(&b), from_ref(&a)), ["Ana: one / Bo: answer 1 / Bo: answer 2"]);
+    assert_eq!(both(&was, from_ref(&b), &[]), ["Ana: one / Bo: answer 2"]);
+    assert_eq!(both(&was, &[], from_ref(&a)), ["Ana: one / Bo: answer 1"]);
     assert_eq!(both(&was, &[], &was), Vec::<String>::new());
     // Edited and resolved at once.
     let (mut edited, mut done) = (one.clone(), a.clone());

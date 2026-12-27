@@ -104,7 +104,7 @@ fn title(chart: &mut Element, ns: &str, text: &str) {
     }
 }
 
-pub(super) const SERIES: &[&[&str]] = &[
+const SERIES: &[&[&str]] = &[
     &["idx", "order"],
     &["tx"],
     &["spPr"],
