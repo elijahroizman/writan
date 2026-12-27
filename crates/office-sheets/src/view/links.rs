@@ -83,18 +83,25 @@ impl SheetsView {
             .or_else(|| self.linked_by_formula(sheet, merged))
     }
 
-    /// Where a cell's HYPERLINK formula goes.
-    fn linked_by_formula(&self, sheet: usize, at: CellRef) -> Option<LinkView> {
+    /// A cell's HYPERLINK formula, with only its address: that's then what it comes to.
+    fn hyperlink_formula(&self, sheet: usize, at: CellRef) -> Option<Expr> {
         let text = crate::formula(&self.doc, sheet, at)?;
         if !text.trim_start().get(..10).is_some_and(|t| t.eq_ignore_ascii_case("HYPERLINK(")) {
             return None;
         }
-        let called = formula::parse(&text).ok()?;
-        let Expr::Call(_, args) = &called else { return None };
+        let mut called = formula::parse(&text).ok()?;
+        let Expr::Call(_, args) = &mut called else { return None };
+        args.truncate(1);
+        Some(called)
+    }
+
+    /// Where a cell's HYPERLINK formula goes.
+    fn linked_by_formula(&self, sheet: usize, at: CellRef) -> Option<LinkView> {
+        let called = self.hyperlink_formula(sheet, at)?;
         let mut book = crate::conditional::Stored::new(&self.doc, sheet, self.now);
-        let tables = self.doc.package.as_ref().filter(|_| text.contains('['));
-        book.formula = Some((at, tables.map(|pkg| Table::read(pkg, self.sheets())).unwrap_or_default()));
-        let to = match eval::eval(args.first()?, &mut book) {
+        let tables = self.doc.package.as_ref().map(|pkg| Table::read(pkg, self.sheets()));
+        book.formula = Some((at, tables.unwrap_or_default()));
+        let to = match eval::eval(&called, &mut book) {
             V::Text(to) => to.trim().to_string(),
             _ => return None,
         };
@@ -147,7 +154,7 @@ impl SheetsView {
         let range = s.merges.iter().find(|m| m.contains(range.start) && range.start == range.end).copied().unwrap_or(range);
         let there: Vec<(Range, Element)> = self.link_els(sheet).filter(|(r, _)| overlaps(r, &range)).map(|(r, e)| (r, e.clone())).collect();
         if address.is_some() || there.is_empty() {
-            let own = |at: &CellRef| !there.iter().any(|(r, _)| r.contains(*at)) && self.linked_by_formula(sheet, *at).is_some();
+            let own = |at: &CellRef| !there.iter().any(|(r, _)| r.contains(*at)) && self.hyperlink_formula(sheet, *at).is_some();
             if let Some(at) = existing_cells(Some(s), range).into_iter().find(own) {
                 return Err(format!("{at}’s link is its HYPERLINK formula. Change it there."));
             }
