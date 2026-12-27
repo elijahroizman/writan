@@ -64,6 +64,7 @@ pub mod types {
             "wav" => "audio/wav",
             "rels" => RELS,
             "xml" => XML,
+            "vml" => "application/vnd.openxmlformats-officedocument.vmlDrawing",
             _ => return None,
         })
     }
