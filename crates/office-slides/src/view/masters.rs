@@ -280,7 +280,21 @@ impl SlidesView {
         true
     }
 
-    /// Puts a master in, or takes one with no layouts left out.
+    /// Moves the master at `index` and its layouts to be the `to`th.
+    pub fn move_master(&mut self, index: usize, to: usize) -> bool {
+        self.load_designs();
+        let to = to.min(self.masters().len().saturating_sub(1));
+        let Some(before) = self.master_part(index).filter(|m| m.at != to) else { return false };
+        self.end_edit();
+        let sel = self.sel.clone();
+        let after = MasterPart { at: to, ..before.clone() };
+        let step = SStep::Master { before: Some(Box::new(before)), after: Some(Box::new(after)) };
+        self.apply(&step, false);
+        self.record(vec![step], sel, None);
+        true
+    }
+
+    /// Puts a master in, moves it, or takes one with no layouts left out.
     pub(super) fn put_master(&mut self, from: Option<&MasterPart>, to: Option<&MasterPart>) -> bool {
         self.load_designs();
         let Some(mut pkg) = self.doc.package.clone() else { return false };
@@ -289,7 +303,8 @@ impl SlidesView {
         let done = match (from, to) {
             (None, Some(m)) => put_in(&mut pkg, &mut pres, m),
             (Some(m), None) => take_out(&mut pkg, &mut pres, m),
-            _ => None,
+            (Some(_), Some(m)) => move_to(&mut pkg, &mut pres, m),
+            (None, None) => None,
         };
         if done.is_none() {
             return false;
@@ -297,7 +312,9 @@ impl SlidesView {
         let old = from.and_then(|m| self.design_index(&m.part));
         self.doc.package = Some(pkg);
         self.doc.origin = Origin::new(pres);
-        if let Some(m) = to {
+        if let (Some(m), Some(from)) = (to, old) {
+            self.move_designs(from, m.at);
+        } else if let Some(m) = to {
             let read = self.doc.package.as_ref().and_then(|pkg| Template::read(pkg, &m.part).ok());
             let slide = m.slide.as_deref().cloned().or_else(|| self.read_design(&m.part, None));
             let Some((t, s)) = read.zip(slide) else { return false };
@@ -326,11 +343,14 @@ impl SlidesView {
 
     pub(super) fn take_master(&mut self, step: &Value, since: Option<&[(bool, &SStep)]>) -> Option<SStep> {
         self.load_designs();
+        let a = &step["after"];
         if let Some(part) = step["before"].as_str() {
             let now = self.master_part(DESIGNS + self.design_index(part)?)?;
-            return self.master_step(Some(now), None);
+            // Among those there are now.
+            let at = a[1].as_u64().map(|at| (at as usize).min(self.masters().len() - 1));
+            let after = at.map(|at| MasterPart { at, ..now.clone() });
+            return self.master_step(Some(now), after);
         }
-        let a = &step["after"];
         let part = a[0].as_str()?;
         let read = |v: &Value| Some(XmlDoc::new(office_core::xml::parse_element(v.as_str()?).ok()?));
         let resized = super::resize::resized(since);
@@ -362,7 +382,11 @@ impl SlidesView {
         self.load_designs();
         let now = before.as_ref().and_then(|m| self.design_index(&m.part)).and_then(|at| self.master_part(DESIGNS + at));
         let same = match (before, &now) {
-            (Some(was), Some(now)) => was.xml.root.same_content(&now.xml.root) && was.theme.1.root.same_content(&now.theme.1.root),
+            (Some(was), Some(now)) => {
+                (was.at == now.at || after.is_none())
+                    && was.xml.root.same_content(&now.xml.root)
+                    && was.theme.1.root.same_content(&now.theme.1.root)
+            }
             (None, None) => true,
             _ => false,
         };
@@ -424,6 +448,19 @@ fn take_out(pkg: &mut Package, pres: &mut Element, m: &MasterPart) -> Option<()>
     })?;
     pkg.remove(&m.theme.0);
     Some(())
+}
+
+fn move_to(pkg: &mut Package, pres: &mut Element, m: &MasterPart) -> Option<()> {
+    let main = pkg.main_part().ok()?;
+    let rid = pkg.related(&main, kind::SLIDE_MASTER).ok()?.into_iter().find(|(_, p)| *p == m.part)?.0.id;
+    list_masters(pkg, pres, &main, &mut |list| {
+        list.children.retain(|n| matches!(n, Node::Element(_)));
+        let own = |n: &Node| matches!(n, Node::Element(e) if e.attr_ns(ns::R, "id") == Some(rid.as_str()));
+        if let Some(i) = list.children.iter().position(own) {
+            let entry = list.children.remove(i);
+            list.children.insert(m.at.min(list.children.len()), entry);
+        }
+    })
 }
 
 /// Changes the presentation's list of masters, here and in the package, and has its theme be the first one's.

@@ -2816,6 +2816,12 @@ fn masters_are_added_copied_named_and_deleted() {
     assert!(v.copy_master(first));
     let copy = v.sel.active;
     assert_eq!(masters(&v), ["Harbor", "Standard", "1_Harbor"]);
+    assert!(v.move_master(copy, 0));
+    assert_eq!((masters(&v), v.sel.active), (vec!["1_Harbor".to_string(), "Harbor".into(), "Standard".into()], DESIGNS));
+    let moved = SlidesView::open(&v.save().unwrap()).unwrap();
+    assert_eq!(moved.doc.theme.as_ref().unwrap().name, "1_Harbor");
+    assert!(v.undo());
+    assert_eq!((masters(&v), v.sel.active), (vec!["Harbor".to_string(), "Standard".into(), "1_Harbor".into()], copy));
     v.rename_design(copy, "Mine");
     // A slide on one of them is on its theme, and keeps it from being deleted.
     v.set_active(1);

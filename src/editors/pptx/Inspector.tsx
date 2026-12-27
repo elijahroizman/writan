@@ -411,8 +411,9 @@ export function placeOfLayout(engine: SlidesEngine, index: number) {
   return { at: at - master - 1, count: (next < 0 ? engine.designs.length : next) - master - 1 }
 }
 
-/** Whether there's only one master, which has to stay. */
-export const lastMaster = (engine: SlidesEngine) => engine.designs.filter((d) => d.master).length < 2
+/** Where a master is among them, and how many there are. */
+export const placeOfMaster = (engine: SlidesEngine, index: number) => engine.designs.filter((d) => d.master && d.index < index).length
+export const masterCount = (engine: SlidesEngine) => engine.designs.filter((d) => d.master).length
 
 export const addMaster = (engine: SlidesEngine) => void engine.newMaster().catch(() => showError('The files for it couldn’t be read.', 'Couldn’t add a master'))
 
@@ -544,7 +545,13 @@ function LayoutSection({ engine, design }: { engine: SlidesEngine; design: Desig
           <IconButton label="Duplicate" onClick={() => engine.run({ cmd: 'copyMaster', index })}>
             <Copy size={15} />
           </IconButton>
-          <IconButton label={slides ? 'Slides use this master' : 'Delete'} disabled={slides > 0 || lastMaster(engine)} onClick={() => engine.run({ cmd: 'deleteMaster', index })}>
+          <IconButton label="Move up" disabled={placeOfMaster(engine, index) === 0} onClick={() => engine.run({ cmd: 'moveMaster', index, to: placeOfMaster(engine, index) - 1 })}>
+            <ArrowUpToLine size={15} />
+          </IconButton>
+          <IconButton label="Move down" disabled={placeOfMaster(engine, index) >= masterCount(engine) - 1} onClick={() => engine.run({ cmd: 'moveMaster', index, to: placeOfMaster(engine, index) + 1 })}>
+            <ArrowDownToLine size={15} />
+          </IconButton>
+          <IconButton label={slides ? 'Slides use this master' : 'Delete'} disabled={slides > 0 || masterCount(engine) < 2} onClick={() => engine.run({ cmd: 'deleteMaster', index })}>
             <Trash2 size={15} />
           </IconButton>
         </Tools>

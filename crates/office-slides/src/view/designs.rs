@@ -736,6 +736,21 @@ impl SlidesView {
         self.layouts_ver += 1;
     }
 
+    /// Moves the master at `from` in the list, and its layouts after it, to be the `to`th master.
+    pub(super) fn move_designs(&mut self, from: usize, to: usize) {
+        let ppt = crate::ppt_mut(&mut self.doc);
+        let next = ppt.templates[from + 1..].iter().position(|t| t.layout_type.is_none()).map_or(ppt.templates.len(), |n| from + 1 + n);
+        let (templates, designs): (Vec<_>, Vec<_>) = (ppt.templates.drain(from..next).collect(), ppt.designs.drain(from..next).collect());
+        let revisions: Vec<u64> = self.design_revisions.drain(from..next).collect();
+        let masters = ppt.templates.iter().enumerate().filter(|(_, t)| t.layout_type.is_none());
+        let at = masters.map(|(i, _)| i).nth(to).unwrap_or(ppt.templates.len());
+        ppt.templates.splice(at..at, templates);
+        ppt.designs.splice(at..at, designs);
+        self.design_revisions.splice(at..at, revisions);
+        ppt.rebuild_indices();
+        self.layouts_ver += 1;
+    }
+
     /// Every layout and master is drawn otherwise, as after a change of theme.
     pub(super) fn touch_designs(&mut self) {
         for i in 0..self.design_revisions.len() {

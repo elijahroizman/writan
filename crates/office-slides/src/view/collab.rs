@@ -1705,7 +1705,11 @@ mod tests {
                             }
                             5 => {
                                 let masters: Vec<_> = v.design_infos().into_iter().filter(|d| d.master).collect();
-                                v.delete_master(masters[next(masters.len() as u64) as usize].index);
+                                let at = masters[next(masters.len() as u64) as usize].index;
+                                match next(2) {
+                                    0 => v.move_master(at, next(masters.len() as u64) as usize),
+                                    _ => v.delete_master(at),
+                                };
                             }
                             0 if list.len() > 1 => _ = v.delete_layout(at),
                             1 => v.move_layout(at, next(list.len() as u64) as usize),

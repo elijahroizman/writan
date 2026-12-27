@@ -124,7 +124,7 @@ export const SLIDES_TOOLS: Tool[] = [
         name: { type: 'string', description: 'Its new name.' },
         background: { type: 'string', description: 'Like "#1F4E79", or "none" for its master’s.' },
         placeholder: { type: 'string', enum: ['title', 'body', 'obj', 'pic', 'tbl', 'chart'], description: 'Adds a place for this on a layout. obj takes anything.' },
-        to: { type: 'integer', description: 'A layout’s new place among its master’s, from 1.' },
+        to: { type: 'integer', description: 'Its new place, from 1: a layout’s among its master’s, a master’s among the masters.' },
         delete: { type: 'boolean', description: 'Only one no slide is on.' },
       },
       required: ['document', 'layout'],
@@ -1003,7 +1003,7 @@ async function editLayout(e: SlidesEngine, args: Args): Promise<Answer> {
       i = e.state.active
     }
     const { master } = e.designs[i - DESIGNS]
-    if (master && (placeholder !== undefined || to !== undefined)) throw new ToolError('Only a layout takes a placeholder or a place.')
+    if (master && placeholder !== undefined) throw new ToolError('Only a layout takes a placeholder.')
     if (name) e.run({ cmd: 'renameDesign', index: i, name })
     if (background !== undefined) e.run({ cmd: 'background', indexes: [i], fill: background && { kind: 'color', hex: background } })
     if (placeholder) {
@@ -1012,7 +1012,7 @@ async function editLayout(e: SlidesEngine, args: Args): Promise<Answer> {
     }
     if (to !== undefined) {
       const id = e.designs[i - DESIGNS].id
-      e.run({ cmd: 'moveLayout', index: i, to: Math.max(0, to - 1) })
+      e.run({ cmd: master ? 'moveMaster' : 'moveLayout', index: i, to: Math.max(0, to - 1) })
       i = e.designs.find((d) => d.id === id)?.index ?? i
     }
   }

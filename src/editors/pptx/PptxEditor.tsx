@@ -57,7 +57,7 @@ import { encodeLatexTag, parseLatexTag } from '../../math/latexTag'
 import { painterActions } from '../blocks'
 import type { Restack } from './arrange'
 import { DesignStrip } from './DesignStrip'
-import { addMaster, canGroup, Inspector, lastMaster, placeOfLayout } from './Inspector'
+import { addMaster, canGroup, Inspector, masterCount, placeOfLayout, placeOfMaster } from './Inspector'
 import { loadImage } from './loadImage'
 import { NotesPane } from './Notes'
 import type { Audience } from './audience'
@@ -494,7 +494,9 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       items.push(
         { label: 'New master', icon: <Plus size={14} />, onSelect: () => addMaster(engine) },
         { label: 'Duplicate master', icon: <Copy size={14} />, onSelect: () => engine.run({ cmd: 'copyMaster', index }) },
-        { label: 'Delete master', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, disabled: design.slides > 0 || lastMaster(engine), onSelect: () => engine.run({ cmd: 'deleteMaster', index }) },
+        ...(placeOfMaster(engine, index) > 0 ? [{ label: 'Move up', icon: <ArrowUp size={14} />, onSelect: () => engine.run({ cmd: 'moveMaster', index, to: placeOfMaster(engine, index) - 1 }) }] : []),
+        ...(placeOfMaster(engine, index) < masterCount(engine) - 1 ? [{ label: 'Move down', icon: <ArrowDown size={14} />, onSelect: () => engine.run({ cmd: 'moveMaster', index, to: placeOfMaster(engine, index) + 1 }) }] : []),
+        { label: 'Delete master', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, disabled: design.slides > 0 || masterCount(engine) < 2, onSelect: () => engine.run({ cmd: 'deleteMaster', index }) },
       )
     } else {
       const { at, count } = placeOfLayout(engine, index)
