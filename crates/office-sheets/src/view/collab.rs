@@ -3651,7 +3651,7 @@ impl Shared for SheetsView {
             return self.rows_back(*sheet, rows);
         }
         if let (CStep::Merges { sheet, before, after }, false) = (step, whole) {
-            let live = self.sheets().get(*sheet).map_or(Vec::new(), |s| s.merges.clone());
+            let Some(live) = self.sheets().get(*sheet).map(|s| s.merges.clone()) else { return Back::Stays };
             let Some(after) = merges_beside(before, after, &live) else { return Back::Stays };
             if after == live {
                 return Back::Gone;

@@ -162,6 +162,12 @@ impl SheetsView {
     /// Has the notes that come with cells show their pictures as this workbook has them, which it's given first
     /// when they're from another.
     pub(super) fn take_pictures(&mut self, pictures: &[Picture], carried: &mut [Carried]) {
+        for (_, _, note) in carried.iter_mut().filter(|c| c.0 == Place::Comment) {
+            // One the clipboard doesn't say anything about can name any part.
+            if comments::picture(note).is_some_and(|part| !pictures.iter().any(|p| p.part == part)) {
+                comments::set_picture(note, comments::NOTE_PICTURES);
+            }
+        }
         for p in pictures {
             let Some(pkg) = &self.doc.package else { return };
             if pkg.part(&p.part).is_ok_and(|b| fingerprint(&collab::base64(b)) == p.is) {
@@ -378,9 +384,17 @@ impl SheetsView {
         self.cell_changes(sheet, &cells, |v, at| v.sheets_mut()[sheet].cell_mut(at).style = None)
     }
 
-    /// Those of `merges` that can be: a table has none.
+    /// Those of `merges` that can be: a table has none, and no cell is in two.
     pub(super) fn can_merge(&self, sheet: usize, mut merges: Vec<Range>) -> Vec<Range> {
         if !merges.is_empty() {
+            let mut apart: Vec<Range> = Vec::new();
+            for m in merges {
+                let whole = m.start != m.end && m.start.row <= m.end.row && m.start.col <= m.end.col;
+                if whole && !apart.iter().any(|o| overlaps(o, &m)) {
+                    apart.push(m);
+                }
+            }
+            merges = apart;
             let tables: Vec<Range> = self.tables(sheet).iter().filter_map(|t| Range::parse(&t.range)).collect();
             merges.retain(|m| !tables.iter().any(|t| overlaps(t, m)));
         }

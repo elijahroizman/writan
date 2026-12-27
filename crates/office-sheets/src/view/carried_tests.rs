@@ -606,3 +606,41 @@ fn copied_notes_keep_their_pictures() {
     let saved = room.views[1].save().unwrap();
     assert!(!office_core::opc::Package::read(&saved).unwrap().part_names().any(|n| n.starts_with(comments::NOTE_PICTURES)));
 }
+
+#[test]
+fn a_damaged_clipboard_makes_no_broken_file() {
+    let (mut v, mut to) = (with_sparklines(), with_picture());
+    v.toggle_merge(0, range("B1:C1"));
+    let (text, cells) = v.copy(0, range("B1:D2"), None);
+    let sent = serde_json::to_string(&cells.unwrap()).unwrap();
+    // A sparkline outside the copied cells, and merged cells that overlap, or are one.
+    assert!(sent.contains(r#""merges":["B1:C1"]"#) && sent.contains("<xm:sqref>D2<"), "{sent}");
+    let sent = sent.replace(r#""merges":["B1:C1"]"#, r#""merges":["B1:C1","B1:C1","B1:B2","D2:D2"]"#);
+    let sent = sent.replace("<xm:sqref>D2<", "<xm:sqref>A1<");
+    to.paste(0, range("F5"), &text, Some(serde_json::from_str(&sent).unwrap()));
+    assert_eq!((merges(&to, 0), sparks(&to, 0)), (vec!["F5:G5".into()], vec!["H5=Sheet1!E5:G5".into()]));
+    // A note's picture that's no picture.
+    let (text, cells) = to.copy(0, range("B2"), None);
+    let sent = serde_json::to_string(&cells.unwrap()).unwrap().replace("media:xl/media/image1.png", "media:xl/workbook.xml");
+    to.paste(0, range("K9"), &text, Some(serde_json::from_str(&sent).unwrap()));
+    assert_eq!(pictures(&to.save().unwrap(), "xl/worksheets/sheet1.xml"), [PNG]);
+}
+
+#[test]
+fn a_deleted_notes_picture_isnt_saved() {
+    let from = with_picture();
+    let mut v = SheetsView::blank(Kind::Sheets);
+    comment(&mut v, "A9", true, "{9}", "stays");
+    let (text, cells) = from.copy(0, range("B2"), Some("cut"));
+    v.paste(0, range("B2"), &text, cells);
+    let mut v = SheetsView::open(&v.save().unwrap(), "Book.xlsx").unwrap();
+    let has = |v: &mut SheetsView| {
+        let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+        let any = pkg.part_names().any(|n| n.starts_with(comments::NOTE_PICTURES));
+        any
+    };
+    assert!(has(&mut v));
+    let id = v.comments(0)[0].first.id.clone();
+    v.comment(0, &CommentOp::Delete { on: id, post: None }).unwrap();
+    assert!(!has(&mut v));
+}
