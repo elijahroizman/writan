@@ -1582,6 +1582,9 @@ try {
     // Typing and new rows in a 5,000-row list with 400 comments and notes, and adding more.
     await open(page, target ?? `${root}generated/comments-sheet.xlsx`)
     await page.waitForSelector('.sg-cells > *', { timeout: 60000 })
+    // Under a name of its own, as builds from before comments were shown don't add any.
+    let commentsPeakMb = 0
+    const sampler = process.platform === 'linux' ? setInterval(() => (commentsPeakMb = Math.max(commentsPeakMb, pageMemoryMb())), 50) : null
     const stats = await page.evaluate(async () => {
       const e = window.__sheets
       const probe = window.__perfProbe
@@ -1606,9 +1609,10 @@ try {
       const written = comments === null ? null : (await probe.measure(() => e.save().length)).ms
       return { comments, editMs: middle(edits), rowMs: middle(rows), saveMs: save.ms, addMs: adds.length ? middle(adds) : null, commentSaveMs: written, phases: Object.fromEntries([...edits, ...rows, save].map((r, i) => [`step${i}`, r.mainThread])) }
     })
+    clearInterval(sampler)
     if (stats.comments !== null && stats.comments !== 400) throw new Error(`${stats.comments} comments, not 400`)
     const { phases, ...rest } = stats
-    console.log(JSON.stringify({ type, appMs, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }))
+    console.log(JSON.stringify({ type, appMs, ...rest, ...(rest.comments !== null && commentsPeakMb ? { commentsPeakMb } : {}), mainThread: summarizeMainThread(phases), errors: logs, failures }))
   } else if (type === 'xlsx-groups') {
     await open(page, `${root}generated/groups.xlsx`)
     await page.waitForSelector('.sg-cells > *', { timeout: 60000 })

@@ -205,7 +205,7 @@ impl Place {
 /// The elements of one kind in a sheet's markup, taken out to change many of them.
 struct Pieces {
     place: Place,
-    /// What's where each of them was, in order, with its text.
+    /// What's where each of them was, in order, with its text, or a comment's id.
     slots: Vec<Vec<(String, Element)>>,
     /// Which slots may have an element with a text.
     texts: HashMap<String, Vec<usize>>,
@@ -221,8 +221,15 @@ impl Pieces {
         out
     }
 
+    fn key(&self, e: &Element) -> String {
+        match e.attr("id").filter(|_| self.place == Place::Comment) {
+            Some(id) => id.to_string(),
+            None => e.to_xml_string(),
+        }
+    }
+
     fn fill(&mut self, slot: usize, at: usize, these: &[Element]) {
-        let these: Vec<(String, Element)> = these.iter().map(|e| (e.to_xml_string(), e.clone())).collect();
+        let these: Vec<(String, Element)> = these.iter().map(|e| (self.key(e), e.clone())).collect();
         these.iter().for_each(|(text, _)| self.texts.entry(text.clone()).or_default().push(slot));
         self.slots[slot].splice(at..at, these);
     }
@@ -236,7 +243,7 @@ impl Pieces {
     /// Puts `to` in place of `from`, if that's all there still, or after `at` of its kind when there's no
     /// `from`. Gives after how many it did.
     fn swap(&mut self, at: Option<usize>, from: &[Element], to: &[Element]) -> Option<usize> {
-        let from: Vec<String> = from.iter().map(Element::to_xml_string).collect();
+        let from: Vec<String> = from.iter().map(|e| self.key(e)).collect();
         if from.is_empty() && to.is_empty() {
             return None;
         }
@@ -560,11 +567,11 @@ impl SheetsView {
         // answered or changed one since. `None` for one that's not there any more.
         let mut on_the_way: HashMap<String, Option<Element>> = HashMap::new();
         let id = |els: &[Element]| els.first()?.attr("id").map(str::to_string);
-        let arrives = |r: &&RuleMove| {
+        let arrives = |r: &RuleMove| {
             let (from, to) = if undo { (&r.to, &r.from) } else { (&r.from, &r.to) };
             (r.is_comment() && from.is_empty()).then(|| Some((id(to)?, to[0].clone()))).flatten()
         };
-        let mut arriving: HashMap<String, Element> = rules.iter().filter_map(|r| arrives(&r)).collect();
+        let mut arriving: HashMap<String, Element> = rules.iter().filter_map(|r| arrives(r)).collect();
         // Each sheet's markup is read and written once, however much of it follows.
         let mut lists: Vec<(usize, Pieces, bool)> = Vec::new();
         for r in rules {

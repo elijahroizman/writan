@@ -341,7 +341,8 @@ fn notes_without_ids_or_runs_are_kept() {
 #[test]
 fn a_comment_cut_to_another_sheet_takes_changes_along() {
     let base = "D4: Ana Is this right, @Ana? / Ana Yes";
-    let changes: [(fn(&mut SheetsView), String); 3] = [
+    type Change = fn(&mut SheetsView);
+    let changes: [(Change, String); 3] = [
         (|v| reply(v, ANA, 1, "Mine").unwrap(), format!("{base} / Cy Mine")),
         (|v| edit(v, ANA, Some(REPLY), "No").unwrap(), base.replace("Yes", "No")),
         (|v| resolve(v, ANA, true).unwrap(), base.replace("D4", "D4x")),
