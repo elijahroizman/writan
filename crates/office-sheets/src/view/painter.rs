@@ -60,7 +60,8 @@ impl SheetsView {
     /// Makes the cells of `at` look as copied, as one change. One cell's look goes on all of them, and
     /// a block's as a paste puts a block: once from the first cell, or over and over in a selection
     /// that's a whole number of blocks. Rows a filter hides stay as they are.
-    pub fn paint_format(&mut self, sheet: usize, at: Range, look: &str) -> bool {
+    /// `exact`: a block repeats to the end of `at`, also past the cells in use of a whole column.
+    pub fn paint_format(&mut self, sheet: usize, at: Range, look: &str, exact: bool) -> bool {
         let Ok(look) = serde_json::from_str::<Look>(look) else { return false };
         let size = u64::from(look.rows) * u64::from(look.cols);
         let known = |i: &usize| *i < look.formats.len();
@@ -113,7 +114,7 @@ impl SheetsView {
                 at.end.col = look.cols - 1;
                 at.end.row = at.start.row + count - 1;
             }
-        } else {
+        } else if !exact {
             at = self.in_use(sheet, at);
         }
         let times = |cells: u32, block: u32| if cells.is_multiple_of(block) { cells / block } else { 1 };

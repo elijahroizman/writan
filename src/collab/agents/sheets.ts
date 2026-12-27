@@ -368,7 +368,7 @@ export function sheetsTool(e: SheetsEngine, name: string, args: Args): Answer {
       grouped(e, () => {
         if (from) {
           const look = e.run<string | null>({ cmd: 'copyFormat', sheet: s, range: from, exact: true })
-          if (look) e.run({ cmd: 'paintFormat', sheet: s, range: r, look })
+          if (look) e.run({ cmd: 'paintFormat', sheet: s, range: r, look, exact: true })
         }
         if (Object.keys(patch).length) e.run({ cmd: 'format', sheet: s, range: r, patch })
         if (merge !== undefined) {
