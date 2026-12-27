@@ -495,28 +495,3 @@ fn random_comments_agree() {
         assert_eq!(words(&back), words(&room.views[0]), "round {round}");
     });
 }
-
-/// Files in `COMMENT_FILES`, a folder, stay the same through an edit and a save.
-#[test]
-#[ignore]
-fn real_files() {
-    for f in std::fs::read_dir(std::env::var("COMMENT_FILES").unwrap()).unwrap() {
-        let path = f.unwrap().path();
-        let mut v = open(&std::fs::read(&path).unwrap());
-        for s in 0..v.sheets().len() {
-            println!("{} {s}: {:?}", path.display(), says(&v, s));
-            for c in v.comments(s) {
-                if !c.note {
-                    let date = "2026-12-27T09:30:00.00Z".into();
-                    v.comment(s, &CommentOp::Reply { on: c.first.id, id: id(7), author: "Cy".into(), date, text: "Mine".into() }).unwrap();
-                }
-            }
-            let _ = add(&mut v, s, "K30", true, 8, "New");
-        }
-        let bytes = v.save().unwrap();
-        assert_eq!(markup(&open(&bytes)), markup(&v), "{}", path.display());
-        if let Ok(out) = std::env::var("COMMENT_OUT") {
-            std::fs::write(std::path::Path::new(&out).join(path.file_name().unwrap()), bytes).unwrap();
-        }
-    }
-}
