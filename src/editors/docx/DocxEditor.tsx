@@ -14,7 +14,6 @@ import {
   Crop,
   FileSpreadsheet,
   Grid2x2,
-  Hash,
   Highlighter,
   Image as ImageIcon,
   IndentDecrease,
@@ -49,7 +48,7 @@ import type { EditorProps } from '../../App'
 import type { Rect } from '../../components/CropOverlay'
 import { CropOverlay } from '../../components/CropOverlay'
 import { CanvasBar, FindBar, UndoRedoButtons, Workbench, ZoomControls, PageColorsButton } from '../../components/Workbench'
-import { Button, IconButton, NumberField, Section, Segmented, SelectField, TableSizePicker } from '../../components/ui'
+import { Button, IconButton, NumberField, Section, SelectField, TableSizePicker } from '../../components/ui'
 import { Act, ActGrid, ColorDots, FormatPainter, InspectorBlocks, painterActions, TEXT_COLORS, Tools } from '../blocks'
 import { AltTextSection, finishAltText } from '../AltText'
 import { CheckSection } from '../../check/CheckSection'
@@ -62,6 +61,7 @@ import { LinkExcelModal } from '../../links/LinkExcelModal'
 import { LinkedExcelSection } from '../../links/LinkedExcelSection'
 import type { ExcelLink, ExcelLinksController, LinkedDocumentTarget } from '../../links/excelLinks'
 import { findOpenWorkbook, useExcelLinks } from '../../links/excelLinks'
+const WatermarkDialog = lazy(() => import('./WatermarkDialog').then((m) => ({ default: m.WatermarkDialog })))
 const LatexMathModal = lazy(() => import('../../math/LatexMathModal').then((m) => ({ default: m.LatexMathModal })))
 
 import { MathInspectorSection } from '../../math/MathInspectorSection'
@@ -82,7 +82,6 @@ import {
   useFontFamily,
   useHeaderFooterState,
   useHyperlinkPopup,
-  usePageSetup,
   useParagraphStyle,
   useParaIndents,
   useVisiblePage,
@@ -103,10 +102,11 @@ import { CommentPeek, CommentStore, CommentsSection } from './Comments'
 import { askName, personName, useName } from '../../state/name'
 import { TableCells } from './TableCells'
 import { TableStyles } from './TableStyles'
-import { useCommands } from './useCommands'
+import { changeLayout, useCommands, withCommands } from './useCommands'
 import { TrackedChanges, TRACKING_NEEDS_NAME } from './TrackedChanges'
-import { IndentFields, LetterSpacing, TWIPS_PER_INCH } from './fields'
+import { IndentFields, LetterSpacing } from './fields'
 import { ListMenu } from './ListMenu'
+import { BreakMenu, HeaderFooterSection, PageSection } from './PageLayout'
 import { ParagraphFormat } from './ParagraphFormat'
 import { sortStyles, StyleMenu } from './StyleMenu'
 import './docx.css'
@@ -399,6 +399,9 @@ function DocxWorkbench({
           'docx.footer': () => openHeaderFooter(editorRef.current, 'footer'),
           'docx.footnote': () => insertNote(editorRef.current, 'footnote'),
           'docx.endnote': () => insertNote(editorRef.current, 'endnote'),
+          'docx.section-break': () => changeLayout(editorRef.current, { change: 'break', start: 'nextPage' }),
+          'docx.column-break': () => void editorRef.current?.runAndReveal({ cmd: 'columnBreak' }),
+          'docx.watermark': () => openWatermarkRef.current(),
           'docx.contents': () => insertContents(editorRef.current),
           'docx.update-fields': () => updateFields(editorRef.current),
           'docx.math': () => openMathModalRef.current(),
@@ -464,6 +467,10 @@ function DocxWorkbench({
     const color = normalizeHexColor(ed.state.color, '#000000')
     setMathModal({ mode: 'insert', initialSpec: { latex: initialLatex, display: false, fontSizePt, color } })
   }
+  const [watermark, setWatermark] = useState(false)
+  const openWatermark = () => void withCommands(editorRef.current, 'Writan couldn’t open the watermark', () => setWatermark(true))
+  const openWatermarkRef = useRef(openWatermark)
+  openWatermarkRef.current = openWatermark
   const openMathModalRef = useRef(openMathModal)
   openMathModalRef.current = openMathModal
   const startCrop = () => {
@@ -541,6 +548,7 @@ function DocxWorkbench({
           onOpenExcelModal={() => setExcelModalOpen(true)}
           onOpenExcelSource={openExcelSource}
           onOpenMathModal={() => openMathModal(false)}
+          onWatermark={openWatermark}
           onEditMathModal={() => openMathModal(true)}
         />
       }
@@ -573,6 +581,17 @@ function DocxWorkbench({
       {peek && <CommentPeek store={comments} id={peek.id} at={peek.at} />}
       {crop && <CropOverlay src={crop.src} frame={crop.frame} image={crop.image} onDone={endCrop} onCancel={() => endCrop()} />}
       <LinkExcelModal open={excelModalOpen} onClose={() => setExcelModalOpen(false)} controller={excelLinks} targetLabel="Word" />
+      {watermark && editor && (
+        <Suspense fallback={null}>
+          <WatermarkDialog
+            editor={editor}
+            onClose={() => {
+              setWatermark(false)
+              editor.focus()
+            }}
+          />
+        </Suspense>
+      )}
       {mathModal && (
         <Suspense fallback={null}>
           <LatexMathModal
@@ -782,6 +801,7 @@ function Inspector({
   onOpenExcelModal,
   onOpenExcelSource,
   onOpenMathModal,
+  onWatermark,
   onEditMathModal,
 }: {
   tab: EditorProps['tab']
@@ -794,6 +814,7 @@ function Inspector({
   onOpenExcelModal: () => void
   onOpenExcelSource: (link: ExcelLink) => void
   onOpenMathModal: () => void
+  onWatermark: () => void
   onEditMathModal: () => void
 }) {
   const style = useParagraphStyle()
@@ -1027,6 +1048,7 @@ function Inspector({
                 onClick={() => insertContents(editor)}
               />
               <Act icon={<SeparatorHorizontal size={15} />} label="Page break" disabled={!pageBreak.isEnabled} onMouseDown={(e) => e.preventDefault()} onClick={() => pageBreak.execute()} />
+              <BreakMenu disabled={!pageBreak.isEnabled} />
               <Act
                 icon={<FileSpreadsheet size={15} />}
                 label="Excel"
@@ -1076,7 +1098,7 @@ function Inspector({
             />
           </Section>
         ),
-        page: <PageSection />,
+        page: <PageSection onWatermark={onWatermark} />,
         check: editor && <CheckSection doc={{ kind: 'docx', engine: editor }} />,
         file: (
           <Section title="File" collapsible defaultOpen={false}>
@@ -1202,41 +1224,6 @@ function selectionRect(editor: WordEngine | null) {
   return { left: start.x, top: top.y, bottom: bottom.y }
 }
 
-/** Shown while a header or footer is open: page numbers, and the way back to the text. */
-function HeaderFooterSection({ position }: { position: 'header' | 'footer' }) {
-  const editor = useDocxEditor()
-  const run = (command: Record<string, unknown> & { cmd: string }) => {
-    editor?.run(command)
-    editor?.focus()
-  }
-  const button = (label: ReactNode, command: Record<string, unknown> & { cmd: string }, variant?: 'primary' | 'danger') => (
-    <Button variant={variant} disabled={!editor} onMouseDown={(e) => e.preventDefault()} onClick={() => run(command)}>
-      {label}
-    </Button>
-  )
-  return (
-    <Section title={position === 'header' ? 'Header' : 'Footer'}>
-      <div className="grid-2">
-        {button(
-          <>
-            <Hash size={14} /> Page number
-          </>,
-          { cmd: 'pageField', field: 'PAGE' },
-        )}
-        {button('1 of N', { cmd: 'pageField', field: 'PAGE_X_OF_Y' })}
-        {button(
-          <>
-            <Trash2 size={14} /> Remove
-          </>,
-          { cmd: 'removeHeaderFooter' },
-          'danger',
-        )}
-        {button('Done', { cmd: 'exitHeaderFooter' }, 'primary')}
-      </div>
-    </Section>
-  )
-}
-
 const EMU_PER_INCH = 914400
 
 /** Shown while an image is selected: its size, which dragging a corner of the image also sets, cropping, and editing it in the Images editor. */
@@ -1355,60 +1342,6 @@ function TableSection() {
       <ActGrid columns={1}>
         <Act icon={<Trash2 size={15} />} label="Delete table" onMouseDown={(e) => e.preventDefault()} onClick={() => run('delete')} />
       </ActGrid>
-    </Section>
-  )
-}
-
-const PAPER: Record<string, [number, number]> = {
-  letter: [12240, 15840],
-  a4: [11906, 16838],
-  legal: [12240, 20160],
-  a5: [8391, 11906],
-}
-
-function PageSection() {
-  const editor = useDocxEditor()
-  const { pageSetup, apply, isEnabled } = usePageSetup()
-  if (!pageSetup) return null
-  const [short, long] = [Math.min(pageSetup.pageWidthTwips, pageSetup.pageHeightTwips), Math.max(pageSetup.pageWidthTwips, pageSetup.pageHeightTwips)]
-  const paper = Object.entries(PAPER).find(([, [w, h]]) => Math.abs(w - short) < 40 && Math.abs(h - long) < 40)?.[0] ?? null
-  const m = pageSetup.marginsTwips
-  const inches = (t: number) => t / TWIPS_PER_INCH
-
-  return (
-    <Section title="Page" collapsible>
-      <div className="grid-1">
-        <SelectField
-          value={paper}
-          placeholder="Custom"
-          disabled={!isEnabled}
-          options={[
-            { value: 'letter', label: 'US Letter' },
-            { value: 'a4', label: 'A4' },
-            { value: 'legal', label: 'US Legal' },
-            { value: 'a5', label: 'A5' },
-          ]}
-          // Each section keeps its orientation (crates/office-word/src/sections.rs set_paper).
-          onChange={(v) => apply({ pageWidthTwips: PAPER[v][0], pageHeightTwips: PAPER[v][1], scope: 'document' })}
-          onPicked={() => editor?.focus()}
-        />
-        <Segmented
-          value={pageSetup.orientation}
-          disabled={!isEnabled}
-          onChange={(o) => o !== pageSetup.orientation && apply({ orientation: o, scope: 'document' })}
-          options={[
-            { value: 'portrait', label: 'Portrait' },
-            { value: 'landscape', label: 'Landscape' },
-          ]}
-        />
-      </div>
-      <span className="field-caption">Margins, inches</span>
-      <div className="grid-2">
-        <NumberField label="T" value={inches(m.top)} precision={2} step={0.25} min={0} onCommit={(v) => apply({ marginTopTwips: Math.round(v * TWIPS_PER_INCH), scope: 'document' })} />
-        <NumberField label="B" value={inches(m.bottom)} precision={2} step={0.25} min={0} onCommit={(v) => apply({ marginBottomTwips: Math.round(v * TWIPS_PER_INCH), scope: 'document' })} />
-        <NumberField label="L" value={inches(m.left)} precision={2} step={0.25} min={0} onCommit={(v) => apply({ marginLeftTwips: Math.round(v * TWIPS_PER_INCH), scope: 'document' })} />
-        <NumberField label="R" value={inches(m.right)} precision={2} step={0.25} min={0} onCommit={(v) => apply({ marginRightTwips: Math.round(v * TWIPS_PER_INCH), scope: 'document' })} />
-      </div>
     </Section>
   )
 }

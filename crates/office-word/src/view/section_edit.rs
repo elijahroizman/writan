@@ -14,7 +14,7 @@ use office_engine::pos::{Path, Pos, Selection};
 
 use super::style_edit::StyleStep;
 use super::{StoryId, WStep, WordView};
-use crate::sections::{self, slot};
+use crate::sections::{self, slot, PagePatch, Section};
 use crate::{style_markup, StoryKind, SECTION};
 
 /// The section break a paragraph ends with.
@@ -38,6 +38,13 @@ pub(crate) fn set_section_end(p: &mut Paragraph, end: Option<Element>) {
         pr.place(end, office_core::formats::docx::PPR);
     }
     p.origin = Origin::new(origin);
+}
+
+/// Changes a section's settings by what they read as.
+pub(super) fn patch(sect: &mut Element, f: impl FnOnce(&mut Section)) {
+    let mut s = Section::parse(sect);
+    f(&mut s);
+    s.patch(sect);
 }
 
 impl WordView {
@@ -138,16 +145,9 @@ impl WordView {
         self.ids_used(ids);
     }
 
-    /// Changes every section's page setup through `f`, or with `only` the one the caret is in.
-    pub fn set_page_setup<F: Fn(&mut crate::sections::Section)>(&mut self, only: bool, f: F) {
-        let here = self.section_here();
-        self.change_sections(|i, sect| {
-            if !only || i == here {
-                let mut s = crate::sections::Section::parse(sect);
-                f(&mut s);
-                s.patch(sect);
-            }
-        });
+    /// Changes every section's page setup.
+    pub fn set_page_setup(&mut self, page: &PagePatch) {
+        self.change_sections(|_, sect| patch(sect, |s| page.apply(s)));
     }
 
     /// What the sections whose breaks `splices` took out of the body said for the one after them goes into that one.

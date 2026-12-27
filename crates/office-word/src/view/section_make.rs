@@ -1,7 +1,7 @@
 //! Making sections and setting what's particular to one: where it starts, its columns, and which headers and footers
 //! its pages have. The app loads this when it's asked for (see [`super::on_demand`]).
 
-use office_core::model::{Block, BreakKind, Inline, Paragraph};
+use office_core::model::{Block, Paragraph};
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
 use office_engine::edit;
@@ -9,22 +9,24 @@ use office_engine::pos::{self, Path, Pos, Selection};
 use office_engine::text;
 use serde::Deserialize;
 
-use super::section_edit::{ends_section, set_section_end};
+use super::section_edit::{ends_section, patch, set_section_end};
 use super::watermark::WatermarkDraft;
 use super::{StoryId, WStep, WordView};
-use crate::sections::{self, Section};
+use crate::sections::{self, PagePatch};
 use crate::{StoryKind, EVEN_HEADERS};
 
 /// A change to how pages are laid out, as the app asks for it. Lengths are in twips.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "change", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum LayoutDraft {
-    /// A section break at the caret. `start` is where what's after it starts, as [`Section::start`] says it.
+    /// A section break at the caret. `start` is where what's after it starts, as [`crate::Section::start`] says it.
     Break { start: String },
     /// Takes out the break before the caret's section.
     RemoveBreak,
     /// Where the caret's section starts.
     Start { start: String },
+    /// The paper and margins.
+    Page { to: Scope, page: PagePatch },
     /// Columns of text. Without `widths` they're alike and `space` apart. Those are each one's, and the space after it.
     Columns {
         to: Scope,
@@ -34,7 +36,6 @@ pub enum LayoutDraft {
         #[serde(default)]
         widths: Vec<(i64, i64)>,
     },
-    ColumnBreak,
     /// Whether the first page has a header and footer of its own.
     FirstPage { to: Scope, on: bool },
     /// Whether even pages do, all through the document.
@@ -98,37 +99,34 @@ impl WordView {
                 });
                 Some(())
             }
-            LayoutDraft::Columns { to, count, space, line, widths } => {
-                let within = self.sections_of(*to)?;
+            LayoutDraft::Page { to, page } => {
+                let within = self.sections_of(*to, "nextPage")?;
                 self.change_sections(|i, sect| {
                     if within.contains(&i) {
-                        let mut s = Section::parse(sect);
-                        s.columns = (*count).clamp(1, MAX_COLUMNS);
-                        s.column_space = space.map_or(s.column_space, |s| Emu::from_twips(s.max(0)));
-                        s.column_line = line.unwrap_or(s.column_line);
-                        s.column_widths = widths.iter().map(|(w, s)| (Emu::from_twips(*w), Emu::from_twips(*s))).collect();
-                        s.patch(sect);
+                        patch(sect, |s| page.apply(s));
                     }
                 });
                 Some(())
             }
-            LayoutDraft::ColumnBreak => {
-                if self.story != StoryId::Body {
-                    return None;
-                }
-                let sel = self.sel.clone();
-                let column = Inline::Break { kind: BreakKind::Column, origin: Default::default() };
-                let e = self.replace_sel(&sel, |root, at| edit::insert_inline(root, at, column));
-                self.record(e.splices, e.selection, None);
+            LayoutDraft::Columns { to, count, space, line, widths } => {
+                let within = self.sections_of(*to, "continuous")?;
+                self.change_sections(|i, sect| {
+                    if within.contains(&i) {
+                        patch(sect, |s| {
+                            s.columns = (*count).clamp(1, MAX_COLUMNS);
+                            s.column_space = space.map_or(s.column_space, |s| Emu::from_twips(s.max(0)));
+                            s.column_line = line.unwrap_or(s.column_line);
+                            s.column_widths = widths.iter().map(|(w, s)| (Emu::from_twips(*w), Emu::from_twips(*s))).collect();
+                        });
+                    }
+                });
                 Some(())
             }
             LayoutDraft::FirstPage { to, on } => {
-                let within = self.sections_of(*to)?;
+                let within = self.sections_of(*to, "nextPage")?;
                 self.change_sections(|i, sect| {
                     if within.contains(&i) {
-                        let mut s = Section::parse(sect);
-                        s.title_page = *on;
-                        s.patch(sect);
+                        patch(sect, |s| s.title_page = *on);
                     }
                 });
                 self.follow_header();
@@ -144,8 +142,8 @@ impl WordView {
         }
     }
 
-    /// The sections a change is for. Selected text gets one of its own.
-    fn sections_of(&mut self, to: Scope) -> Option<std::ops::RangeInclusive<usize>> {
+    /// The sections a change is for. Selected text gets one of its own, which starts as `start` says, as what's after it does.
+    fn sections_of(&mut self, to: Scope, start: &str) -> Option<std::ops::RangeInclusive<usize>> {
         let last = crate::section_places(&self.doc).len() - 1;
         match to {
             Scope::All => Some(0..=last),
@@ -161,9 +159,10 @@ impl WordView {
                     end -= 1;
                 }
                 if end < self.blocks(StoryId::Body).len() {
-                    self.cut_section(end, "continuous");
+                    self.cut_section(end, start);
                 }
-                let more = self.cut_section(first, "continuous");
+                // (The document starts with one.)
+                let more = if first > 0 { self.cut_section(first, start) } else { 0 };
                 let (first, end) = (first + more, end + more);
                 let places = crate::section_places(&self.doc);
                 let of = |block: usize| places.iter().flatten().take_while(|e| **e < block).count();
@@ -176,8 +175,7 @@ impl WordView {
     fn cut_section(&mut self, at: usize, start: &str) -> usize {
         let body = self.blocks(StoryId::Body);
         let before = at.checked_sub(1).and_then(|i| body.get(i));
-        // (The document starts with one.)
-        if at == 0 && start == "continuous" || before.is_some_and(|b| ends_section(b).is_some()) {
+        if before.is_some_and(|b| ends_section(b).is_some()) {
             return 0;
         }
         // The break goes in the paragraph before, or one of its own. A tracked one is always in a new one.

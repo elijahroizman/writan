@@ -5,7 +5,7 @@ mod command;
 
 use office_engine::pos::{Path, Pos, Selection};
 use office_word::view::{on_demand, BorderScope, Move, ParaIndents, SpellDelta, TableOp, Toggle, WordView};
-use office_word::{ListKind, NoteKind, StoryKind};
+use office_word::{ListKind, NoteKind, PagePatch, StoryKind};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 
@@ -91,6 +91,7 @@ commands! {
     Enter,
     LineBreak,
     PageBreak,
+    ColumnBreak,
     Tab {
         shift: bool,
     },
@@ -252,18 +253,7 @@ commands! {
     },
     /// From the text of a box back to the box.
     LeaveTextBox,
-    PageSetup {
-        width_twips: Option<i64>,
-        height_twips: Option<i64>,
-        landscape: Option<bool>,
-        top: Option<i64>,
-        bottom: Option<i64>,
-        left: Option<i64>,
-        right: Option<i64>,
-        /// Only the caret's section.
-        #[serde(default)]
-        section: bool,
-    },
+    PageSetup(PagePatch),
     /// Changes sections, columns, which headers there are, or the watermark, as a `LayoutDraft` says.
     Layout {
         draft: serde_json::Value,
@@ -1057,6 +1047,7 @@ impl WordDoc {
             Cmd::Enter => v.enter(),
             Cmd::LineBreak => v.line_break(),
             Cmd::PageBreak => v.page_break(),
+            Cmd::ColumnBreak => v.column_break(),
             Cmd::Tab { shift } => v.tab(shift),
             Cmd::Toggle { what } => v.toggle(what),
             Cmd::Font { family } => v.set_font(&family),
@@ -1165,24 +1156,7 @@ impl WordDoc {
             Cmd::AltText { alt } => v.set_alt_text(&alt),
             Cmd::ResetImageSize => v.reset_image_size(),
             Cmd::Layout { draft } => out = serde_json::json!(on_demand::change_layout(v, &draft)),
-            Cmd::PageSetup { width_twips, height_twips, landscape, top, bottom, left, right, section } => {
-                use office_core::units::Emu;
-                v.set_page_setup(section, move |s| {
-                    s.set_paper(width_twips.map(Emu::from_twips), height_twips.map(Emu::from_twips), landscape);
-                    if let Some(t) = top {
-                        s.margin_top = Emu::from_twips(t);
-                    }
-                    if let Some(b) = bottom {
-                        s.margin_bottom = Emu::from_twips(b);
-                    }
-                    if let Some(l) = left {
-                        s.margin_left = Emu::from_twips(l);
-                    }
-                    if let Some(r) = right {
-                        s.margin_right = Emu::from_twips(r);
-                    }
-                });
-            }
+            Cmd::PageSetup(page) => v.set_page_setup(&page),
             Cmd::UpdateFields => out = serde_json::json!(v.update_fields(&mut m)),
             Cmd::InsertNote { kind } => out = serde_json::json!(v.insert_note(&mut m, kind)),
             Cmd::InsertContents => out = serde_json::json!(v.insert_table_of_contents(&mut m)),

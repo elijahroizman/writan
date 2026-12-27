@@ -104,6 +104,34 @@ impl Default for Section {
     }
 }
 
+/// A change to pages' size, direction and margins, in twips. What's not in it stays.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PagePatch {
+    pub width_twips: Option<i64>,
+    pub height_twips: Option<i64>,
+    pub landscape: Option<bool>,
+    pub top: Option<i64>,
+    pub bottom: Option<i64>,
+    pub left: Option<i64>,
+    pub right: Option<i64>,
+}
+
+impl PagePatch {
+    pub(crate) fn apply(&self, s: &mut Section) {
+        s.set_paper(self.width_twips.map(Emu::from_twips), self.height_twips.map(Emu::from_twips), self.landscape);
+        let sides = [
+            (&mut s.margin_top, self.top),
+            (&mut s.margin_bottom, self.bottom),
+            (&mut s.margin_left, self.left),
+            (&mut s.margin_right, self.right),
+        ];
+        for (margin, to) in sides {
+            *margin = to.map_or(*margin, Emu::from_twips);
+        }
+    }
+}
+
 /// The order of a section's properties.
 pub(crate) const ORDER: &[&[&str]] = &[
     &["headerReference", "footerReference"],
