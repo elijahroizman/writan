@@ -651,6 +651,15 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     })
   }
 
+  get commandsHere() {
+    return !!this.module.hasOnDemand()
+  }
+
+  /** Loads the format painter's code. */
+  loadCommands(): Promise<void> {
+    return loadOnDemand('sheets', this.module)
+  }
+
   copyFormat() {
     return this.run<string | null>({ cmd: 'copyFormat', sheet: this.state.sheet, range: this.range })
   }

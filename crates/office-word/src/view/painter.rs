@@ -146,9 +146,8 @@ impl WordView {
         self.doc.theme.clone().unwrap_or_else(office_core::drawing::Theme::office)
     }
 
-    /// How the text at the selection, or the selected drawing or picture, looks (JSON), for
-    /// [`WordView::paint_format`]. `None` for a drawing without a look to copy, such as a chart.
-    pub fn copy_format(&self) -> Option<String> {
+    /// [`WordView::copy_format`], once its code is here.
+    pub(super) fn read_look(&self) -> Option<String> {
         if self.selected_drawing().is_some() || self.selected_image().is_some() {
             let (look, part) = self.copy_shape()?;
             return Some(json!({ "shape": look.to_json(), "part": part }).to_string());
@@ -187,10 +186,8 @@ impl WordView {
         )
     }
 
-    /// Makes the selected text, or the word at the caret, look as copied, as one change. A whole
-    /// paragraph, and the one the caret is in, takes the copied paragraph's formatting too, if it was
-    /// copied. `elsewhere`: from another document, whose lists aren't here and styles may not be.
-    pub fn paint_format(&mut self, look: &str, elsewhere: bool) -> bool {
+    /// [`WordView::paint_format`], once its code is here.
+    pub(super) fn give_look(&mut self, look: &str, elsewhere: bool) -> bool {
         let Ok(look) = serde_json::from_str::<Value>(look) else { return false };
         if self.selected_drawing().is_some() || !look["shape"].is_null() {
             let same = !elsewhere && self.same_part(look["part"].as_str());
