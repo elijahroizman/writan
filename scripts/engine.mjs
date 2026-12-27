@@ -231,7 +231,7 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
     const noInline = {
       'office-word-wasm': [...rare, '*::view::chart::*', '*::WordView>::enter*', '*::WordView>::find*', '*::WordView>::toggle*', '*::WordView>::update_fields*'],
       'office-slides-wasm': [...rare, '*::pptx::chart::save*', '*::view::chart::draw*', '*::view::wordart::draw*', '*::view::draw::Drawer>::table*', '*::view::draw::Drawer>::raw*'],
-      'office-sheets-wasm': [...rare, '*SheetsView>::comment', '*SheetsView>::comment::*', '*SheetsView>::set_link*', '*SheetsView>::link_typed*', '*SheetsView>::carr*', '*View>::set_page_setup*', '*View>::hide_lines*', '*View>::change_outline*', '*::xlsx::read::fast_row*', ...worksheetFunctions],
+      'office-sheets-wasm': [...rare, '*SheetsView>::comment', '*SheetsView>::comment::*', '*SheetsView>::set_link*', '*SheetsView>::link_typed*', '*SheetsView>::carr*', '*View>::set_page_setup*', '*View>::hide_lines*', '*View>::group_lines*', '*View>::fold_group*', '*View>::show_levels*', '*View>::outline_steps*', '*View>::auto_outline*', '*View>::clear_outline*', '*View>::set_summary*', '*View>::relist*', '*View>::subtotal*', '*View>::remove_subtotals*', '*::xlsx::read::fast_row*', ...worksheetFunctions],
       'office-convert-wasm': ['*::xlsx::read::fast_row*', '*::convert::recalculate_missing_formulas*', ...worksheetFunctions],
     }[job.pkg] ?? []
     // The split goes by names too, and by calls to the functions it splits at.
