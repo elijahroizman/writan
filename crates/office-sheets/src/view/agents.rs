@@ -128,6 +128,13 @@ pub(super) fn same_origin(a: &Origin, b: &Origin) -> bool {
     a.id() == b.id() || a.get().map(Element::to_xml_string) == b.get().map(Element::to_xml_string)
 }
 
+/// [`same_origin`] for rows, whose markup can also say where they are.
+pub(super) fn same_row(a: &Origin, b: &Origin) -> bool {
+    let bare = |o: &Origin| super::commands::clear_attr(&super::commands::clear_attr(o, "r"), "spans").get().cloned();
+    let says = |e: Option<Element>| e.filter(|e| !e.attrs.is_empty() || !e.children.is_empty()).map(|e| e.to_xml_string());
+    same_origin(a, b) || says(bare(a)) == says(bare(b))
+}
+
 /// Whether two cells hold the same thing. A formula's result doesn't count: it's worked out again.
 pub(super) fn same_content(a: Option<&SheetCell>, b: Option<&SheetCell>) -> bool {
     let empty = SheetCell::default();
@@ -310,7 +317,7 @@ fn different_cells(a: &Sheet, b: &Sheet) -> Vec<CellRef> {
 }
 
 /// Each row whose own settings (its height) differ.
-fn different_rows(a: &Sheet, b: &Sheet) -> Vec<(u32, Option<Origin>, Option<Origin>)> {
+fn different_rows(a: &Sheet, b: &Sheet) -> Vec<super::RowChange> {
     let mut rows: BTreeMap<u32, (Option<Origin>, Option<Origin>)> = BTreeMap::new();
     for r in &a.rows {
         rows.entry(r.index).or_default().0 = Some(r.origin.clone());
@@ -320,7 +327,7 @@ fn different_rows(a: &Sheet, b: &Sheet) -> Vec<(u32, Option<Origin>, Option<Orig
     }
     let none = Origin::default();
     rows.into_iter()
-        .filter(|(_, (a, b))| !same_origin(a.as_ref().unwrap_or(&none), b.as_ref().unwrap_or(&none)))
+        .filter(|(_, (a, b))| !same_row(a.as_ref().unwrap_or(&none), b.as_ref().unwrap_or(&none)))
         .map(|(i, (a, b))| (i, a, b))
         .collect()
 }
@@ -1034,18 +1041,20 @@ impl Walk {
                     let id = id(self, *sheet)?;
                     self.chart_refs(id, moves);
                 }
-                CStep::RowOrigin { sheet, row, after, .. } => {
+                CStep::Rows { sheet, rows } => {
                     let id = id(self, *sheet)?;
                     if let Some(at) = self.sheet(id) {
-                        match self.cell_before(id, CellRef::new(*row, 0)).or_else(|| {
-                            // Columns put in at the start say nothing about the row.
-                            self.shifts(id).iter().filter(|s| s.rows).rev().try_fold(CellRef::new(*row, 0), |c, s| s.cell_before(c))
-                        }) {
-                            Some(c) => apply_row_origin(&mut self.without.sheets_mut()[at], c.row, after.as_ref()),
-                            None => {
-                                self.adopt.insert(id);
-                            }
+                        // Columns put in at the start say nothing about the row.
+                        let before = |row: u32| {
+                            self.cell_before(id, CellRef::new(row, 0)).or_else(|| {
+                                self.shifts(id).iter().filter(|s| s.rows).rev().try_fold(CellRef::new(row, 0), |c, s| s.cell_before(c))
+                            })
+                        };
+                        let there: Vec<_> = rows.iter().filter_map(|(row, _, is)| Some((before(*row)?.row, None, is.clone()))).collect();
+                        if there.len() < rows.len() {
+                            self.adopt.insert(id);
                         }
+                        super::commands::put_rows(&mut self.without.sheets_mut()[at], &there, false);
                     }
                 }
                 CStep::SheetMeta { sheet, before_origin, after_origin, before_size, after_size } => {
@@ -1258,11 +1267,14 @@ impl Walk {
         if !cells.is_empty() {
             out.push(CStep::Cells { sheet, cells });
         }
-        for (row, before, after) in different_rows(a, b) {
+        let mut rows = different_rows(a, b);
+        for (row, before, _) in rows.iter_mut().filter(|r| r.1.is_none()) {
             // The row is there while it holds cells, whether it has settings or not.
-            let holds = b.rows.iter().any(|r| r.index == row && !r.cells.is_empty());
-            let before = before.or_else(|| holds.then(Origin::default));
-            out.push(CStep::RowOrigin { sheet, row, before, after });
+            let holds = b.rows.binary_search_by_key(row, |r| r.index).is_ok_and(|i| !b.rows[i].cells.is_empty());
+            *before = holds.then(Origin::default);
+        }
+        if !rows.is_empty() {
+            out.push(CStep::Rows { sheet, rows });
         }
         if a.merges != b.merges {
             out.push(CStep::Merges { sheet, before: a.merges.clone(), after: b.merges.clone() });
