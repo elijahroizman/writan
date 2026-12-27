@@ -1480,7 +1480,7 @@ impl SheetsView {
             let row = |o: &Option<Origin>| o.as_ref().and_then(Origin::get).cloned().unwrap_or_else(|| Element::new(ns::X, "row"));
             let (before, after) = (row(&before), row(&after));
             let rest = |e: &Element| {
-                let kept = e.attrs.iter().filter(|a| a.local != "hidden" && !a.is_ns_decl());
+                let kept = e.attrs.iter().filter(|a| !matches!(a.local.as_str(), "hidden" | "r" | "spans") && !a.is_ns_decl());
                 kept.map(|a| (a.local.clone(), a.value.clone())).collect::<Vec<_>>()
             };
             let same = before.children == after.children && rest(&before) == rest(&after);
@@ -4278,6 +4278,7 @@ mod tests {
             }
             v.set_row_height(0, 1, Some(40.0));
             v.set_row_height(0, 4, Some(30.0));
+            v.set_column_width(0, 1, Some(150.0));
             // It goes and comes back with the rows.
             let rule = crate::rules::RuleSpec {
                 range: turned(rows, "A2:A3").to_string(),
@@ -4294,7 +4295,11 @@ mod tests {
             let s = &v.sheets()[0];
             let cells: Vec<_> = s.rows.iter().flat_map(|r| r.cells.iter().map(|c| (r.index, c.col, c.value.clone()))).collect();
             let heights: Vec<_> = (0..12).map(|r| crate::row_height(&v.doc, 0, r)).collect();
-            let widths: Vec<_> = (0..12).map(|c| crate::column_width(&v.doc, 0, c)).collect();
+            let hides = |e: &Element| e.attr("hidden") == Some("1");
+            let n = |c: &Element, k: &str| c.attr(k).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+            let cols: Vec<&Element> = s.origin.get().and_then(|o| o.child(ns::X, "cols")).into_iter().flat_map(Element::elements).collect();
+            let hidden = |c: u32| cols.iter().any(|e| hides(e) && (n(e, "min")..=n(e, "max")).contains(&(c + 1)));
+            let widths: Vec<_> = (0..12).map(|c| (crate::column_width(&v.doc, 0, c), hidden(c))).collect();
             let mut merges: Vec<_> = s.merges.iter().map(Range::to_string).collect();
             merges.sort();
             let rules = s.origin.get().into_iter().flat_map(|o| o.elements()).filter(|e| e.local == "conditionalFormatting");
@@ -4302,7 +4307,7 @@ mod tests {
             (cells.into_iter().filter(|c| c.2 != Value::Empty).collect::<Vec<_>>(), heights, widths, merges, rules)
         };
         // Items 2 and 3 are gone. What someone does then, and the same where nothing went.
-        let kept: [(&str, Edit, Edit); 8] = [
+        let kept: [(&str, Edit, Edit); 9] = [
             (
                 "a height below",
                 |v, _| v.set_row_height(0, 2, Some(60.0)),
@@ -4314,8 +4319,19 @@ mod tests {
                 |v, _| v.set_row_height(0, 7, Some(60.0)),
                 |v, rows| v.set_row_height(0, if rows { 9 } else { 7 }, Some(60.0)),
             ),
-            // Widths stay on their letters when columns go in or out.
-            ("a width", |v, _| v.set_column_width(0, 2, Some(200.0)), |v, _| v.set_column_width(0, 2, Some(200.0))),
+            (
+                "a width",
+                |v, _| v.set_column_width(0, 2, Some(200.0)),
+                |v, rows| v.set_column_width(0, if rows { 2 } else { 4 }, Some(200.0)),
+            ),
+            (
+                "columns hidden on both sides",
+                |v, _| v.hide_lines(0, false, 0..=1, true).unwrap(),
+                |v, rows| {
+                    v.hide_lines(0, false, 0..=0, true).unwrap();
+                    v.hide_lines(0, false, if rows { 1..=1 } else { 3..=3 }, true).unwrap();
+                },
+            ),
             ("a merge below", |v, rows| merge(v, rows, "A3:B3"), |v, rows| merge(v, rows, "A5:B5")),
             ("a merge across", |v, rows| merge(v, rows, "D1:D2"), |v, rows| merge(v, rows, "D1:D4")),
             ("a merge apart", |v, rows| merge(v, rows, "E1"), |v, rows| merge(v, rows, "E1")),
@@ -5908,6 +5924,24 @@ mod tests {
 
     fn column_a(v: &SheetsView) -> String {
         (1..9).map(|r| says(v, &format!("A{r}"))).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("|")
+    }
+
+    #[test]
+    fn hidden_rows_show_though_someone_deleted_one() {
+        let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
+        (0..5).for_each(|r| v.set_input(0, CellRef::new(r, 0), &format!("item{}", r + 1)));
+        v.hide_lines(0, true, 1..=3, true).unwrap();
+        let mut room = Room::new(&v.save().unwrap(), 2);
+        room.views[0].shift_rows(0, 2, -1);
+        room.views[1].hide_lines(0, true, 0..=4, false).unwrap();
+        room.send(0);
+        room.send(1);
+        room.sync();
+        room.agree();
+        for v in &room.views {
+            assert!(!v.sheets()[0].rows.iter().any(crate::view::filter::is_hidden));
+            assert_eq!(v.collab_lost(), json!([]));
+        }
     }
 
     #[test]

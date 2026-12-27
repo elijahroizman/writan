@@ -284,6 +284,12 @@ export class Geometry {
     }
     return out
   }
+  /** Whether any of these rows or columns, or one right beside them, is hidden by hand: rows a filter
+   * leaves out are the filter's. */
+  hidesAny(rows: boolean, from: number, to: number) {
+    const filtered = (r: number) => this.info.filters?.some((f) => f.active.length > 0 && r > f.row && r <= f.r1)
+    return (rows ? this.info.heights : this.info.widths).some(([i, size]) => size === 0 && i >= from - 1 && i <= to + 1 && !(rows && filtered(i)))
+  }
   /** The filter with a cell in its header. */
   filterAt(row: number, col: number) {
     return this.info.filters?.find((f) => f.row === row && col >= f.c0 && col <= f.c1) ?? null
