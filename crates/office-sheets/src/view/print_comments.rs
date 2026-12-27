@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use office_core::drawing::{preset_color, Color, Rgb};
 use office_core::formats::xlsx::comments;
 use office_core::model::CellRef;
 use office_core::xml::Element;
@@ -11,6 +12,7 @@ use office_engine::measure::Measurer;
 use office_engine::para::{Ctx, ParaSpec};
 use office_engine::pos::Path;
 
+use super::comments::{CommentView, NoteView, RunView};
 use super::page_setup::CommentsAs;
 use super::{style_of, Grid, SheetsView};
 use crate::{CellFormat, Font};
@@ -20,12 +22,28 @@ const GAP: f64 = 14.0;
 /// The size of a note's text where its box doesn't say, in points.
 const NOTE_PT: f64 = 9.0;
 
-/// Where a note's box is, from where it is from its cell.
+/// Where a note's box is, as the grid has it.
 fn note_box(grid: &Grid, at: CellRef, [c0, x0, r0, y0, c1, x1, r1, y1]: [i64; 8]) -> (f64, f64, f64, f64) {
-    let place = |from: u32, by: i64| (i64::from(from) + by).clamp(0, i64::from(u32::MAX)) as u32;
-    let (left, right) = (grid.x(place(at.col, c0)) + x0 as f64, grid.x(place(at.col, c1)) + x1 as f64);
-    let (top, bottom) = (grid.y(place(at.row, r0)) + y0 as f64, grid.y(place(at.row, r1)) + y1 as f64);
-    (left, top, (right - left).max(8.0), (bottom - top).max(8.0))
+    let place = |from: u32, by: i64, count: u32| (i64::from(from) + by).clamp(0, i64::from(count) - 1) as u32;
+    let col = |by, off: i64| {
+        let c = place(at.col, by, grid.cols);
+        grid.x(c) + (off as f64).min(grid.width(c))
+    };
+    let row = |by, off: i64| {
+        let r = place(at.row, by, grid.rows);
+        grid.y(r) + (off as f64).min(grid.height(r))
+    };
+    let (x, y) = (col(c0, x0), row(r0, y0));
+    (x, y, (col(c1, x1) - x).max(20.0), (row(r1, y1) - y).max(14.0))
+}
+
+/// A note's color. A file can say anything there.
+fn fill_of(text: &str) -> Option<String> {
+    if text == "none" {
+        return None;
+    }
+    let rgb = Rgb::parse(text.trim_start_matches('#')).or_else(|| preset_color(text));
+    Some(rgb.map_or_else(|| "#ffffe1".into(), |c| format!("#{}", c.hex().to_lowercase())))
 }
 
 impl SheetsView {
@@ -34,16 +52,16 @@ impl SheetsView {
         if self.page_setup(sheet).comments != CommentsAs::OnSheet {
             return Vec::new();
         }
-        let place = |c: &Element| Some(note_box(grid, comments::cell(c)?, comments::shown_box(c)?));
+        let place = |c: &Element| Some(note_box(grid, comments::cell(c)?, comments::note_box_of(c).filter(|b| b.shown)?.anchor));
         self.comment_els(sheet).filter_map(place).collect()
     }
 
-    /// Lays out text, some of it bold, `width` pixels across.
-    fn lay_out(&mut self, host: &mut dyn Measurer, pieces: &[(&str, bool)], font: &Font, width: f64) -> FlowLayout {
+    /// Lays out text in these fonts, `width` pixels across.
+    fn lay_out(&mut self, host: &mut dyn Measurer, pieces: &[(&str, Font)], width: f64) -> FlowLayout {
         let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
         let mut spec: Option<ParaSpec> = None;
-        for (text, bold) in pieces.iter().filter(|p| !p.0.is_empty()) {
-            let format = CellFormat { font: Font { bold: *bold, ..font.clone() }, ..CellFormat::default() };
+        for (text, font) in pieces.iter().filter(|p| !p.0.is_empty()) {
+            let format = CellFormat { font: font.clone(), ..CellFormat::default() };
             let style = style_of(&self.doc, ctx.styles, ctx.measure, &format);
             let spec = spec.get_or_insert_with(|| ParaSpec::plain("", style));
             let start = spec.text.len() as u32;
@@ -73,6 +91,7 @@ impl SheetsView {
     /// A sheet's comments as they're listed after its pages, each page `width` by `height` pixels.
     pub fn comment_pages(&mut self, host: &mut dyn Measurer, sheet: usize, width: f64, height: f64) -> Vec<Vec<Item>> {
         let font = crate::excel(&self.doc).and_then(|x| x.styles.normal_font()).cloned().unwrap_or_default();
+        let bold = Font { bold: true, ..font.clone() };
         let mut pages: Vec<Vec<Item>> = Vec::new();
         let mut y = f64::INFINITY;
         for c in self.comments(sheet) {
@@ -80,11 +99,11 @@ impl SheetsView {
             let what = if c.note { "Note: " } else { "Comment: " };
             let mut said = vec![(what, c.first.author, c.first.text)];
             said.extend(c.replies.into_iter().map(|p| ("Reply: ", p.author, p.text)));
-            let mut lines = vec![self.lay_out(host, &[("Cell: ", true), (&cell, false)], &font, width)];
+            let mut lines = vec![self.lay_out(host, &[("Cell: ", bold.clone()), (&cell, font.clone())], width)];
             for (what, author, text) in &said {
                 // Excel starts a note with who wrote it.
                 let by = if author.is_empty() || text.starts_with(&format!("{author}:")) { String::new() } else { format!("{author}: ") };
-                lines.push(self.lay_out(host, &[(what, true), (&by, false), (text, false)], &font, width));
+                lines.push(self.lay_out(host, &[(what, bold.clone()), (&by, font.clone()), (text, font.clone())], width));
             }
             let mut gap = GAP;
             for (i, flow) in lines.iter().enumerate() {
@@ -140,34 +159,51 @@ impl SheetsView {
         pages
     }
 
-    /// The notes that always show, in the sheet's pixels.
+    /// The notes that always show, in the sheet's pixels, each with a line to its cell.
     pub fn shown_notes(&mut self, host: &mut dyn Measurer, sheet: usize) -> Vec<Item> {
-        let shown: Vec<(CellRef, [i64; 8], String)> =
-            self.comment_els(sheet).filter_map(|c| Some((comments::cell(c)?, comments::shown_box(c)?, comments::said(c)))).collect();
-        if shown.is_empty() {
+        let notes: Vec<(CommentView, NoteView)> = self
+            .comments(sheet)
+            .into_iter()
+            .filter_map(|mut c| Some((c.look.take().filter(|l| l.shown)?, c)))
+            .map(|(l, c)| (c, l))
+            .collect();
+        if notes.is_empty() {
             return Vec::new();
         }
         let grid = self.grid(sheet).clone();
-        let normal = crate::excel(&self.doc).and_then(|x| x.styles.normal_font()).cloned().unwrap_or_default();
-        let font = Font { size: Some(NOTE_PT), ..normal };
+        let flip = |x: f64| if grid.rtl { grid.x(grid.cols) - x } else { x };
+        let line =
+            |d: String| Item::Path { x: 0.0, y: 0.0, d, fill: None, stroke: Some("#000000".into()), sw: 1.0, dash: "solid", ink: false };
         let mut out = Vec::new();
-        for (at, place, text) in shown {
-            let (left, top, w, h) = note_box(&grid, at, place);
-            let x = if grid.rtl { grid.x(grid.cols) - left - w } else { left };
-            let mut items = vec![Item::Rect { x: 0.0, y: 0.0, w: r(w), h: r(h), fill: Some("#ffffe1".into()) }];
-            let flow = self.lay_out(host, &[(&text, false)], &font, (w - 8.0).max(1.0));
-            self.draw(host, &flow, 4.0, 3.0, &mut items);
-            out.push(Item::Group { x: r(x), y: r(top), w: r(w), h: r(h), rot: 0.0, fh: false, fv: false, clip: true, id: None, items });
-            out.push(Item::Path {
-                x: r(x),
-                y: r(top),
-                d: format!("M0 0H{}V{}H0Z", r(w), r(h)),
-                fill: None,
-                stroke: Some("#000000".into()),
-                sw: 1.0,
-                dash: "solid",
-                ink: false,
-            });
+        for (c, look) in notes {
+            let (x, y, w, h) = note_box(&grid, CellRef::new(c.row, c.col), look.anchor);
+            let (cx, cy) = (grid.x(c.end.1 + 1), grid.y(c.row));
+            let to = (if x > cx { x } else { cx.min(x + w) }, cy.clamp(y, y + h));
+            out.push(line(format!("M{} {}L{} {}", r(flip(cx)), r(cy), r(flip(to.0)), r(to.1))));
+
+            let left = if grid.rtl { flip(x + w) } else { x };
+            let font = Font { name: Some("Tahoma".into()), size: Some(NOTE_PT), ..Font::default() };
+            let mut pieces = vec![(look.before.as_str(), Font { bold: true, ..font.clone() }), (c.first.text.as_str(), font.clone())];
+            if !look.runs.is_empty() {
+                let one = |run: &RunView| Font {
+                    name: run.font.clone().or_else(|| font.name.clone()),
+                    size: run.size.or(font.size),
+                    bold: run.bold,
+                    italic: run.italic,
+                    underline: run.underline.then(|| "single".into()),
+                    strike: run.strike,
+                    color: run.color.as_deref().and_then(|c| Rgb::parse(c.trim_start_matches('#'))).map(Color::rgb),
+                    ..Font::default()
+                };
+                pieces = look.runs.iter().map(|run| (run.text.as_str(), one(run))).collect();
+            }
+            let mut items: Vec<Item> =
+                fill_of(&look.fill).map(|fill| Item::Rect { x: 0.0, y: 0.0, w: r(w), h: r(h), fill: Some(fill) }).into_iter().collect();
+            let flow = self.lay_out(host, &pieces, (w - 8.0).max(1.0));
+            self.draw(host, &flow, 4.0, 2.0, &mut items);
+            out.push(Item::Group { x: r(left), y: r(y), w: r(w), h: r(h), rot: 0.0, fh: false, fv: false, clip: true, id: None, items });
+            let (right, bottom) = (r(left + w), r(y + h));
+            out.push(line(format!("M{} {}H{right}V{bottom}H{}Z", r(left), r(y), r(left))));
         }
         out
     }
@@ -226,20 +262,34 @@ mod tests {
     }
 
     #[test]
-    fn a_note_beside_the_last_cell_prints_whole() {
+    fn a_note_beside_the_last_cell_prints_whole_as_it_looks() {
         let mut v = SheetsView::blank(Kind::Sheets);
         v.set_input(0, CellRef::new(0, 0), "x");
         note(&mut v, 0, "beside it");
-        let mut pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
-        let name = pkg.part_names().find(|n| n.ends_with(".vml")).unwrap().to_string();
-        let shown = String::from_utf8(pkg.part(&name).unwrap().to_vec()).unwrap().replace("visibility:hidden", "visibility:visible");
-        pkg.replace(&name, shown.into_bytes()).unwrap();
-        let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "b.xlsx").unwrap();
+        let on = v.comments(0)[0].first.id.clone();
         let host = &mut FixedMeasurer::default();
+        assert!(v.shown_notes(host, 0).is_empty());
+        for op in [
+            CommentOp::Show { on: on.clone(), shown: true },
+            CommentOp::Fill { on: on.clone(), color: "#ddeeff".into() },
+            CommentOp::Format { on, range: Some((0, 6)), look: comments::NoteLook { size: Some(20.0), ..Default::default() } },
+        ] {
+            v.comment(0, &op).unwrap();
+        }
         assert_eq!(v.print_ranges(host, 0)[0].range.end, CellRef::new(0, 0));
         v.set_page_setup(0, &PagePatch { comments: Some(CommentsAs::OnSheet), ..Default::default() }).unwrap();
         let end = v.print_ranges(host, 0)[0].range.end;
-        let Item::Group { x, y, w, h, .. } = v.shown_notes(host, 0).remove(0) else { panic!("a note") };
+        let drawn = v.shown_notes(host, 0);
+        let [Item::Path { .. }, Item::Group { x, y, w, h, items, .. }, Item::Path { .. }] = &drawn[..] else { panic!("a line and a box") };
+        assert!(matches!(&items[0], Item::Rect { fill: Some(f), .. } if f == "#ddeeff"));
+        let mut looks: Vec<u32> = Vec::new();
+        items.iter().for_each(|i| {
+            if let Item::Text { s, .. } = i {
+                looks.push(*s)
+            }
+        });
+        looks.dedup();
+        assert!(looks.len() > 1, "{looks:?}");
         let grid = v.grid(0);
         assert!(grid.x(end.col + 1) >= x + w - 1.0 && grid.y(end.row + 1) >= y + h - 1.0, "{end:?}");
     }
