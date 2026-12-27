@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use office_core::drawing::Color;
-use office_core::formats::xlsx::drawings::VML;
+use office_core::formats::xlsx::header_pictures;
 use office_core::formats::xlsx::props::{escape, read_color, unescape};
 use office_core::model::{Document, Kind, Origin, Range, Sheet};
 use office_core::units::parse_bool;
@@ -25,7 +25,6 @@ use super::{style_of, CStep, SheetsView};
 use crate::rules::WORKSHEET;
 use crate::{CellFormat, DefinedName, Font, MAX_COLS, MAX_ROWS};
 
-const VML_OFFICE: &str = "urn:schemas-microsoft-com:office:office";
 /// Excel's own names for what a sheet prints and repeats on each page.
 pub(super) const PRINT_AREA: &str = "Print_Area";
 const PRINT_TITLES: &str = "Print_Titles";
@@ -36,6 +35,58 @@ const INCH: f64 = 72.0;
 const MM: f64 = INCH / 25.4;
 /// Left, right, top, bottom, header and footer, in inches, as Excel has them in a new sheet.
 const MARGINS: [(&str, f64); 6] = [("left", 0.7), ("right", 0.7), ("top", 0.75), ("bottom", 0.75), ("header", 0.3), ("footer", 0.3)];
+
+/// What prints for a formula's error.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ErrorsAs {
+    #[default]
+    Shown,
+    Blank,
+    Dashes,
+    NotAvailable,
+}
+
+impl ErrorsAs {
+    /// As the file says it.
+    const NAMES: [(ErrorsAs, &str); 4] =
+        [(ErrorsAs::Shown, "displayed"), (ErrorsAs::Blank, "blank"), (ErrorsAs::Dashes, "dash"), (ErrorsAs::NotAvailable, "NA")];
+
+    /// What's in the cell instead. None for the error itself.
+    pub(super) fn text(self) -> Option<&'static str> {
+        match self {
+            ErrorsAs::Shown => None,
+            ErrorsAs::Blank => Some(""),
+            ErrorsAs::Dashes => Some("--"),
+            ErrorsAs::NotAvailable => Some("#N/A"),
+        }
+    }
+}
+
+/// Where a sheet's comments print.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CommentsAs {
+    #[default]
+    None,
+    /// On pages of their own, after the sheet's.
+    AtEnd,
+    /// The notes that always show, where they are.
+    OnSheet,
+}
+
+impl CommentsAs {
+    const NAMES: [(CommentsAs, &str); 3] = [(CommentsAs::None, "none"), (CommentsAs::AtEnd, "atEnd"), (CommentsAs::OnSheet, "asDisplayed")];
+}
+
+/// What a file's name for something stands for, and the other way round.
+fn named<T: Copy + Default>(names: &[(T, &str)], name: Option<&str>) -> T {
+    names.iter().find(|n| Some(n.1) == name).map(|n| n.0).unwrap_or_default()
+}
+
+fn name_of<T: Copy + Default + PartialEq>(names: &[(T, &'static str)], value: T) -> Option<String> {
+    names.iter().find(|n| n.0 == value).filter(|_| value != T::default()).map(|n| n.1.to_string())
+}
 
 /// How a sheet goes on paper. Lengths are in points.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -64,6 +115,13 @@ pub struct PageSetup {
     pub gridlines: bool,
     /// The column letters and row numbers.
     pub headings: bool,
+    pub black_and_white: bool,
+    /// Without pictures and charts.
+    pub draft: bool,
+    pub errors: ErrorsAs,
+    pub comments: CommentsAs,
+    /// The sheet shows where its pages end of themselves.
+    pub show_breaks: bool,
     /// The rows and columns repeated on each page, the end excluded.
     pub title_rows: Option<[u32; 2]>,
     pub title_cols: Option<[u32; 2]>,
@@ -96,6 +154,11 @@ pub struct PagePatch {
     pub center_down: Option<bool>,
     pub gridlines: Option<bool>,
     pub headings: Option<bool>,
+    pub black_and_white: Option<bool>,
+    pub draft: Option<bool>,
+    pub errors: Option<ErrorsAs>,
+    pub comments: Option<CommentsAs>,
+    pub show_breaks: Option<bool>,
     /// Ranges such as `A1:F40, H1:H9`, rows such as `1:2` and columns such as `A:B`. Empty for none.
     pub area: Option<String>,
     pub title_rows: Option<String>,
@@ -107,6 +170,8 @@ pub struct PagePatch {
     pub no_breaks: bool,
     /// Headers and footers by their names in the file (`oddHeader`), in Excel's codes.
     pub texts: BTreeMap<String, String>,
+    /// Pictures in them, by their places. None for none.
+    pub pictures: BTreeMap<String, Option<HeaderPicture>>,
     pub different_first: Option<bool>,
     pub different_even: Option<bool>,
 }
@@ -121,6 +186,9 @@ pub struct HeaderTexts {
     pub even: Option<[String; 2]>,
     /// The first page's and even pages' as the file has them, on or not.
     pub kept: [[String; 2]; 2],
+    /// The pictures in them, by the place each is in: `LH` for the usual header's left, `CFEVEN` for the middle of
+    /// even pages' footer.
+    pub pictures: BTreeMap<String, HeaderPicture>,
     /// They don't shrink with the sheet, or don't line up with its margins.
     pub own_size: bool,
     pub own_margins: bool,
@@ -253,6 +321,7 @@ fn texts(root: &Element) -> HeaderTexts {
         first: (on("differentFirst") == Some(true)).then(|| pair("firstHeader", "firstFooter")),
         even: (on("differentOddEven") == Some(true)).then(|| pair("evenHeader", "evenFooter")),
         kept: [pair("firstHeader", "firstFooter"), pair("evenHeader", "evenFooter")],
+        pictures: pictures(root),
         own_size: on("scaleWithDoc") == Some(false),
         own_margins: on("alignWithMargins") == Some(false),
     }
@@ -337,6 +406,11 @@ fn ranges_text(ranges: &[Range]) -> String {
     ranges.iter().map(one).collect::<Vec<_>>().join(", ")
 }
 
+/// Whether a sheet's margins are those it gets when it has none.
+pub(super) fn usual_margins(el: &Element) -> bool {
+    el.attrs.len() == MARGINS.len() && MARGINS.iter().all(|(name, usual)| el.attr(name).and_then(|v| v.parse().ok()) == Some(*usual))
+}
+
 /// Sets an attribute, or takes it away for None. Without any left, the element goes too.
 fn set_flags(root: &mut Element, name: &str, attrs: &[(&str, Option<Option<String>>)]) {
     if attrs.iter().all(|(_, v)| v.is_none()) {
@@ -400,13 +474,19 @@ impl PagePatch {
     }
 
     fn write_setup(&self, root: &mut Element) -> Result<(), String> {
-        if let Some(fits) = self.fit.map(|_| true).or(self.scale.map(|_| false)) {
+        let fits = self.fit.map(|_| true).or(self.scale.map(|_| false));
+        if fits.is_some() || self.show_breaks.is_some() {
             let mut props = root.child(ns::X, "sheetPr").cloned().unwrap_or_else(|| Element::new(ns::X, "sheetPr"));
             let mut setup = props.child(ns::X, "pageSetUpPr").cloned().unwrap_or_else(|| Element::new(ns::X, "pageSetUpPr"));
-            if fits {
-                setup.set_attr("", "fitToPage", "1");
-            } else {
-                setup.remove_attr("", "fitToPage");
+            // Showing the breaks is usual, and fitting isn't.
+            for (name, value) in
+                [("fitToPage", fits.map(|on| on.then_some("1"))), ("autoPageBreaks", self.show_breaks.map(|on| (!on).then_some("0")))]
+            {
+                match value {
+                    Some(Some(v)) => setup.set_attr("", name, v),
+                    Some(None) => _ = setup.remove_attr("", name),
+                    None => {}
+                }
             }
             props.remove_children(ns::X, "pageSetUpPr");
             if !setup.attrs.is_empty() {
@@ -419,7 +499,8 @@ impl PagePatch {
             }
         }
         let any = self.paper.is_some() || self.landscape.is_some() || self.scale.is_some() || self.fit.is_some();
-        if !any && self.over_then_down.is_none() && self.first_page.is_none() {
+        let looks = self.black_and_white.is_some() || self.draft.is_some() || self.errors.is_some() || self.comments.is_some();
+        if !any && !looks && self.over_then_down.is_none() && self.first_page.is_none() {
             return Ok(());
         }
         let mut el = root.child(ns::X, "pageSetup").cloned().unwrap_or_else(|| Element::new(ns::X, "pageSetup"));
@@ -465,15 +546,50 @@ impl PagePatch {
             set("firstPageNumber", (first != 0).then(|| first.to_string()));
             set("useFirstPageNumber", (first != 0).then(|| "1".into()));
         }
+        for (name, on) in [("blackAndWhite", self.black_and_white), ("draft", self.draft)] {
+            if let Some(on) = on {
+                set(name, on.then(|| "1".into()));
+            }
+        }
+        if let Some(errors) = self.errors {
+            set("errors", name_of(&ErrorsAs::NAMES, errors));
+        }
+        if let Some(comments) = self.comments {
+            set("cellComments", name_of(&CommentsAs::NAMES, comments));
+        }
         if self.paper.is_some() || self.landscape.is_some() {
             // The printer's own settings say which paper it had.
             el.remove_attr(ns::R, "id");
         }
-        root.place(el, WORKSHEET);
+        if el.attrs.is_empty() {
+            root.remove_children(ns::X, "pageSetup");
+        } else {
+            root.place(el, WORKSHEET);
+        }
         Ok(())
     }
 
     fn write_texts(&self, root: &mut Element) -> Result<(), String> {
+        for (place, picture) in &self.pictures {
+            let new = match picture {
+                Some(p) if !(p.width > 0.0 && p.height > 0.0 && p.width < 4000.0 && p.height < 4000.0) => {
+                    return Err("A picture in a header is up to 55 inches wide or tall.".into());
+                }
+                Some(p) => {
+                    let mut new = header_pictures::picture(place, &p.media, p.width, p.height);
+                    // What else the file says about the same picture stays.
+                    let old = root.child(ns::X, header_pictures::LIST).into_iter().flat_map(Element::elements);
+                    let old =
+                        old.filter(|o| o.attr("place").is_some_and(|a| a.eq_ignore_ascii_case(place)) && o.attr("media") == Some(&p.media));
+                    if let Some(shape) = old.filter_map(|o| o.attr("shape")).next() {
+                        new.set_attr("", "shape", shape);
+                    }
+                    Some(new)
+                }
+                None => None,
+            };
+            header_pictures::set(root, place, new, WORKSHEET);
+        }
         if self.texts.is_empty() && self.different_first.is_none() && self.different_even.is_none() {
             return Ok(());
         }
@@ -585,14 +701,17 @@ impl SheetsView {
         let empty = Element::new(ns::X, "worksheet");
         let root = self.sheets().get(sheet).and_then(|s: &Sheet| s.origin.get()).unwrap_or(&empty);
         let element = root.child(ns::X, "pageSetup");
-        // One that only numbers or orders the pages doesn't say what's on them.
-        let numbers = |name: &str| matches!(name, "pageOrder" | "firstPageNumber" | "useFirstPageNumber");
+        // One that only numbers or orders the pages, or says how things on them look, doesn't say how large they are.
+        const NOT_SIZE: [&str; 7] =
+            ["pageOrder", "firstPageNumber", "useFirstPageNumber", "blackAndWhite", "draft", "errors", "cellComments"];
+        let numbers = |name: &str| NOT_SIZE.contains(&name);
         let setup = element.filter(|e| e.attrs.iter().any(|a| !numbers(&a.local)));
         let text = |k: &str| element.and_then(|e| e.attr(k));
         let n = |k: &str| text(k).and_then(|v| v.parse::<i64>().ok());
-        let fits =
-            root.child(ns::X, "sheetPr").and_then(|p| p.child(ns::X, "pageSetUpPr")).and_then(|p| p.attr("fitToPage")).and_then(parse_bool)
-                == Some(true);
+        let props = root.child(ns::X, "sheetPr").and_then(|p| p.child(ns::X, "pageSetUpPr"));
+        let flag = |k: &str| props.and_then(|p| p.attr(k)).and_then(parse_bool);
+        let fits = flag("fitToPage") == Some(true);
+        let on = |k: &str| text(k).and_then(parse_bool) == Some(true);
         let pages = |k: &str| n(k).map_or(1, |v| v.clamp(0, 32_767) as u32);
         let size = |k: &str| text(k).and_then(length);
         let margins = root.child(ns::X, "pageMargins");
@@ -629,6 +748,11 @@ impl SheetsView {
             // A CSV file can't say, and has no borders to tell its cells apart.
             gridlines: csv || option("gridLines") == Some(true) && option("gridLinesSet") != Some(false),
             headings: option("headings") == Some(true),
+            black_and_white: on("blackAndWhite"),
+            draft: on("draft"),
+            errors: named(&ErrorsAs::NAMES, text("errors")),
+            comments: named(&CommentsAs::NAMES, text("cellComments")),
+            show_breaks: flag("autoPageBreaks") != Some(false),
             title_rows: rows.map(|r| [r.start.row, r.end.row + 1]),
             title_cols: cols.map(|r| [r.start.col, r.end.col + 1]),
             row_breaks,
@@ -750,7 +874,7 @@ impl SheetsView {
         fields: &PageFields,
         width: f64,
     ) -> HeaderPaint {
-        let texts = self.page_setup(sheet).texts;
+        let PageSetup { texts, draft, .. } = self.page_setup(sheet);
         let pair = match which.of {
             HeaderOf::First => texts.first,
             HeaderOf::Even => texts.even,
@@ -759,7 +883,7 @@ impl SheetsView {
         let text = &pair.unwrap_or(texts.usual)[usize::from(which.footer)];
         let normal = crate::excel(&self.doc).and_then(|x| x.styles.normal_font()).cloned().unwrap_or_default();
         let pieces = read_codes(text, &normal, fields);
-        let pictures = if pieces.iter().flatten().any(|p| p.picture) { self.header_pictures(sheet) } else { Vec::new() };
+        let pictures = if !draft && pieces.iter().flatten().any(|p| p.picture) { self.header_pictures(sheet) } else { Vec::new() };
         let mut placed: Vec<(f64, Vec<Item>)> = Vec::new();
         for (i, section) in pieces.iter().enumerate().filter(|(_, s)| !s.is_empty()) {
             let mut items = Vec::new();
@@ -809,6 +933,12 @@ impl SheetsView {
         out
     }
 
+    /// The font of the workbook's normal text, and its size in points.
+    pub fn normal_font(&self) -> (String, f64) {
+        let font = crate::excel(&self.doc).and_then(|x| x.styles.normal_font());
+        (font.and_then(|f| f.name.clone()).unwrap_or_else(|| "Calibri".into()), font.and_then(|f| f.size).unwrap_or(super::DEFAULT_PT))
+    }
+
     /// The style of the workbook's normal text.
     pub fn normal_style(&mut self) -> u32 {
         let font = crate::excel(&self.doc).and_then(|x| x.styles.normal_font()).cloned().unwrap_or_default();
@@ -818,23 +948,41 @@ impl SheetsView {
     /// The pictures in a sheet's headers and footers, by the place each is in (`CH` for the header's
     /// middle), with their sizes in pixels.
     fn header_pictures(&self, sheet: usize) -> Vec<(String, String, [f64; 2])> {
-        let read = || {
-            let s = self.sheets().get(sheet)?;
-            let (pkg, part) = (self.doc.package.as_ref()?, s.part.as_ref()?);
-            let id = s.origin.get()?.child(ns::X, "legacyDrawingHF")?.attr_ns(ns::R, "id")?;
-            let (_, drawing) = pkg.related(part, "vmlDrawing").ok()?.into_iter().find(|(r, _)| r.id == id)?;
-            let doc = pkg.xml(&drawing).ok()?;
-            let images = pkg.related(&drawing, office_core::opc::rels::kind::IMAGE).ok()?;
-            let shapes = doc.root.elements().filter(|e| e.is(VML, "shape")).filter_map(|shape| {
-                let rel = shape.child(VML, "imagedata")?.attr_ns(VML_OFFICE, "relid")?;
-                let media = images.iter().find(|(r, _)| r.id == rel)?.1.clone();
-                let size = |k: &str| office_core::formats::xlsx::drawings::style_of(shape, k).and_then(length).map(|pt| pt * 96.0 / 72.0);
-                Some((shape.attr("id")?.to_string(), media, [size("width")?, size("height")?]))
-            });
-            Some(shapes.collect())
-        };
-        read().unwrap_or_default()
+        let root = self.sheets().get(sheet).and_then(|s| s.origin.get());
+        root.map(pictures)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(place, p)| (place, p.media, [p.width, p.height].map(|pt| pt * 96.0 / 72.0)))
+            .collect()
     }
+
+    /// Adds a picture for a header or footer, and gives the id that says which it is.
+    pub fn add_header_picture(&mut self, content_type: &str, bytes: &[u8]) -> String {
+        let id = header_pictures::id_of(bytes);
+        if self.doc.media(&id).is_none() {
+            let data = office_core::model::MediaData::Bytes(bytes.into());
+            self.doc.push_media(office_core::model::Media { id: id.clone(), content_type: content_type.to_string(), data });
+        }
+        id
+    }
+}
+
+/// A picture in a header or footer, its size in points.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HeaderPicture {
+    pub media: String,
+    pub width: f64,
+    pub height: f64,
+}
+
+fn pictures(root: &Element) -> BTreeMap<String, HeaderPicture> {
+    let list = root.child(ns::X, header_pictures::LIST).into_iter().flat_map(Element::elements);
+    list.filter_map(|p| {
+        let size = |k: &str| p.attr(k)?.parse::<f64>().ok();
+        let picture = HeaderPicture { media: p.attr("media")?.to_string(), width: size("width")?, height: size("height")? };
+        Some((p.attr("place")?.to_ascii_uppercase(), picture))
+    })
+    .collect()
 }
 
 /// Which of a sheet's headers and footers.
@@ -1223,5 +1371,100 @@ mod tests {
         assert_eq!((view.page_setup(0).col_breaks, rows(&view)), (vec![6], vec![10, 20]));
         view.shift_cols(0, 0, -6);
         assert!(view.page_setup(0).col_breaks.is_empty(), "a break before the first column is none");
+    }
+
+    /// A picture's smallest bytes that say what it is.
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0";
+
+    fn pkg_of(bytes: &[u8]) -> office_core::opc::Package {
+        office_core::opc::Package::read(bytes).unwrap()
+    }
+
+    fn put(view: &mut SheetsView, place: &str, picture: Option<HeaderPicture>) {
+        let texts = [("oddHeader".to_string(), if picture.is_some() { "&L&G &A".to_string() } else { "&L&A".into() })].into();
+        view.set_page_setup(0, &PagePatch { texts, pictures: [(place.to_string(), picture)].into(), ..Default::default() }).unwrap();
+    }
+
+    #[test]
+    fn header_pictures_go_through_the_file_and_undo() {
+        let mut view = SheetsView::blank(Kind::Sheets);
+        view.set_input(0, office_core::model::CellRef::new(0, 0), "x");
+        let bare = view.save().unwrap();
+        let media = view.add_header_picture("image/png", PNG);
+        let logo = HeaderPicture { media: media.clone(), width: 90.0, height: 30.5 };
+        put(&mut view, "LH", Some(logo.clone()));
+        let list = |v: &SheetsView| v.sheets()[0].origin.get().unwrap().child(ns::X, header_pictures::LIST).unwrap().to_xml_string();
+        let bytes = view.save().unwrap();
+        let mut again = SheetsView::open(&bytes, "b.xlsx").unwrap();
+        assert_eq!(again.page_setup(0).texts.pictures, [("LH".to_string(), logo.clone())].into());
+        assert_eq!(&*again.media(&media).unwrap().0, PNG);
+        assert_eq!(list(&view), list(&again));
+        // It's drawn where it says, and one no one touched is written as it was.
+        let mut paint = again.header_items(
+            &mut office_engine::measure::FixedMeasurer::default(),
+            0,
+            HeaderPlace { of: HeaderOf::Usual, footer: false },
+            &fields(),
+            600.0,
+        );
+        let Some(Item::Group { items, .. }) = paint.items.pop() else { panic!("a section") };
+        assert!(matches!(&items[0], Item::Image { w, media: m, .. } if *w == 120.0 && *m == media));
+        // Draft quality leaves it out, and the room it takes.
+        let height = paint.height;
+        again.set_page_setup(0, &patch(r#"{"draft":true}"#)).unwrap();
+        let place = HeaderPlace { of: HeaderOf::Usual, footer: false };
+        assert!(
+            again.header_items(&mut office_engine::measure::FixedMeasurer::default(), 0, place, &fields(), 600.0).height < height - 30.0
+        );
+        again.undo();
+        let vml = |b: &[u8]| pkg_of(b).part("xl/drawings/vmlDrawing1.vml").map(<[u8]>::to_vec).ok();
+        again.set_input(0, office_core::model::CellRef::new(1, 0), "y");
+        assert_eq!(vml(&again.save().unwrap()), vml(&bytes));
+        // Larger, and in a second place: the picture is in the file once.
+        put(&mut again, "LH", Some(HeaderPicture { width: 180.0, ..logo.clone() }));
+        put(&mut again, "CF", Some(logo));
+        let both = again.save().unwrap();
+        let pictures = SheetsView::open(&both, "b.xlsx").unwrap().page_setup(0).texts.pictures;
+        assert_eq!((pictures["LH"].width, pictures.len()), (180.0, 2));
+        assert_eq!(pkg_of(&both).part_names().filter(|p| p.starts_with("xl/media/")).count(), 1);
+        put(&mut again, "LH", None);
+        put(&mut again, "CF", None);
+        let none = pkg_of(&again.save().unwrap());
+        assert!(!none.part_names().any(|p| p.contains("vmlDrawing") || p.contains("media")), "{:?}", none.part_names().collect::<Vec<_>>());
+        assert!(!String::from_utf8(none.part("xl/worksheets/sheet1.xml").unwrap().to_vec()).unwrap().contains("legacyDrawingHF"));
+        view.undo();
+        assert_eq!(view.save().unwrap().len(), bare.len());
+    }
+
+    /// Changes made after a save are still there after a crash, which goes on from the saved file.
+    #[test]
+    fn a_crash_after_saving_keeps_what_came_next() {
+        use crate::view::CommentOp;
+        use office_core::model::CellRef;
+        let mut view = SheetsView::blank(Kind::Sheets);
+        view.set_input(0, CellRef::new(40, 6), "5");
+        view.set_column_width(0, 2, Some(150.0));
+        let media = view.add_header_picture("image/png", PNG);
+        put(&mut view, "LH", Some(HeaderPicture { media, width: 90.0, height: 30.55 }));
+        let id = "{00000000-0000-0000-0000-000000000001}".to_string();
+        let date = "2026-12-27T09:00:00.00Z".to_string();
+        view.comment(0, &CommentOp::Add { row: 2, col: 1, note: true, id, author: "Cy".into(), date, text: "note".into() }).unwrap();
+        view.add_chart(0, Range { start: CellRef::new(40, 6), end: CellRef::new(40, 6) }, office_core::model::ChartKind::Column);
+        for round in 0..2u32 {
+            let mut crashed = SheetsView::open(&view.save().unwrap(), "b.xlsx").unwrap();
+            view.recovery_start();
+            view.set_page_setup(0, &patch(&format!(r#"{{"margins":{{"left":{}}}}}"#, round + 2))).unwrap();
+            view.set_column_width(0, 3, Some(90.0 + f64::from(round) * 20.0));
+            view.hide_lines(0, true, 5 + round * 9..=6 + round * 9, true).unwrap();
+            let office_engine::collab::JournalTake::Delta(log) = view.recovery_take() else { panic!("a log") };
+            assert!(crashed.recovery_apply(&log));
+            assert_eq!(crashed.page_setup(0), view.page_setup(0));
+            let mut again = SheetsView::open(&crashed.save().unwrap(), "b.xlsx").unwrap();
+            assert_eq!((again.page_setup(0), again.comments(0).len(), again.charts(0).len()), (view.page_setup(0), 1, 1));
+            let parts = |bytes: &[u8]| pkg_of(bytes).part_names().map(str::to_string).collect::<Vec<_>>();
+            assert_eq!(parts(&crashed.save().unwrap()), parts(&view.save().unwrap()));
+            // Then without the picture.
+            put(&mut view, "LH", None);
+        }
     }
 }

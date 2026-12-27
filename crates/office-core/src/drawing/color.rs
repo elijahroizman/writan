@@ -447,7 +447,7 @@ fn system_color(name: &str) -> Option<Rgb> {
 
 /// DrawingML's preset colors are the CSS named colors, with `dk`, `lt` and `med` short for
 /// dark, light and medium (`dkSlateGray`, `ltGoldenrodYellow`, `medSeaGreen`).
-fn preset_color(name: &str) -> Option<Rgb> {
+pub fn preset_color(name: &str) -> Option<Rgb> {
     let lower = name.to_ascii_lowercase();
     let full = if let Some(rest) = lower.strip_prefix("dk") {
         format!("dark{rest}")

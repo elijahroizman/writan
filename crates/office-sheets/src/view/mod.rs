@@ -29,6 +29,7 @@ pub mod outline;
 pub mod page_setup;
 mod painter;
 mod print;
+mod print_comments;
 mod repeat;
 mod rich;
 mod rules;
@@ -1409,7 +1410,7 @@ impl SheetsView {
     /// Draws a block of a sheet: rows `r0..r1`, columns `c0..c1` (ends excluded), in grid pixels.
     pub fn paint(&mut self, host: &mut dyn Measurer, sheet: usize, r0: u32, r1: u32, c0: u32, c1: u32) -> GridPaint {
         let gridlines = self.show_gridlines(sheet);
-        let mut paint = self.paint_inner(host, sheet, r0..r1, c0..c1, gridlines);
+        let mut paint = self.paint_inner(host, sheet, r0..r1, c0..c1, gridlines, Default::default());
         paint.items.extend(self.comment_marks(sheet, r0..r1, c0..c1));
         paint
     }
@@ -1423,10 +1424,12 @@ impl SheetsView {
         rows: std::ops::Range<u32>,
         cols: std::ops::Range<u32>,
         gridlines: bool,
+        errors: page_setup::ErrorsAs,
     ) -> GridPaint {
-        self.paint_block(host, sheet, rows, cols, gridlines, false)
+        self.paint_block(host, sheet, rows, cols, gridlines, errors, false)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn paint_block(
         &mut self,
         host: &mut dyn Measurer,
@@ -1434,6 +1437,7 @@ impl SheetsView {
         rows: std::ops::Range<u32>,
         cols: std::ops::Range<u32>,
         gridlines: bool,
+        errors: page_setup::ErrorsAs,
         dom: bool,
     ) -> GridPaint {
         let (r0, mut r1, c0, mut c1) = (rows.start, rows.end, cols.start, cols.end);
@@ -1721,6 +1725,12 @@ impl SheetsView {
             }
             let formatted = crate::numfmt::format(value, &f.number_format, date_system);
             let mut shown = formatted.text;
+            if let (Value::Error(_), Some(instead)) = (value, errors.text()) {
+                if instead.is_empty() {
+                    continue;
+                }
+                shown = instead.into();
+            }
             let mut fill = formatted.fill;
             let is_number = matches!(value, Value::Number(_));
             let rtl = reads_rtl(&f.alignment, &shown);
@@ -2074,7 +2084,7 @@ impl SheetsView {
             Cell(f64, f64, f64, f64, f64, f64, u32, &'a str),
             Html(String),
         }
-        let mut paint = self.paint_block(host, sheet, rows.clone(), cols.clone(), self.show_gridlines(sheet), true);
+        let mut paint = self.paint_block(host, sheet, rows.clone(), cols.clone(), self.show_gridlines(sheet), Default::default(), true);
         paint.items.extend(self.comment_marks(sheet, rows, cols));
         let nodes: Vec<_> = paint
             .items

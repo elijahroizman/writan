@@ -383,6 +383,7 @@ pub fn write(doc: &Document) -> Result<Package> {
                     strings.insert(loaded)
                 }
             };
+            super::header_pictures::write(doc, sheet, &part, own, &mut out.pkg)?;
             let notes = super::comments::write(sheet, &part, own, &mut people, &mut out.pkg)?;
             write_sheet(sheet, &part, table, same, drawing, notes, &controls, &mut out)?;
         }
@@ -1052,6 +1053,7 @@ fn write_sheet(
         None => {}
     }
     super::comments::take(&mut root);
+    super::header_pictures::take(&mut root);
     super::links::write(&mut root, part, &mut out.pkg)?;
     match notes {
         Some(Some(rid)) => root.place(Element::new(ns::X, "legacyDrawing").with_attr(ns::R, "id", rid), WORKSHEET),
