@@ -31,6 +31,7 @@ version = "0.1.0"
 publish = false
 
 [workspace.dependencies]
+# 0.43 would put a second copy in the import and PowerPoint engines: office_oxide 0.1.16 uses 0.42.
 quick-xml = "0.42"
 fast-float2 = "0.2"
 itoa = "1"
