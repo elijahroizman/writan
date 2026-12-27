@@ -448,7 +448,7 @@ fn merge_element(base: Option<&Element>, ours: &Element, theirs: Option<&Element
                 return None;
             }
             let empty = Element::new(ns::X, c.local.as_str());
-            new = merge_element(old.as_ref(), live.as_ref().unwrap_or(&empty), new.as_ref()).filter(|e| !e.attrs.is_empty());
+            new = Some(merge_element(old.as_ref(), live.as_ref().unwrap_or(&empty), new.as_ref())?).filter(|e| !e.attrs.is_empty());
         }
         let at = out.children.iter().position(|n| matches!(n, Node::Element(e) if same(e, c)));
         match (new, at) {
