@@ -106,7 +106,7 @@ mod tests {
 
         patch(&mut el, None, true);
         let xml = el.to_xml_string();
-        assert!(xml.contains(r#"<a:ext uri="{C183D7F6-B498-43B3-948B-1728B52AA6E4}"><adec:decorative xmlns:adec="http://schemas.microsoft.com/office/drawing/2017/decorative" val="1"/></a:ext></a:extLst>"#), "{xml}");
+        assert!(xml.contains(r#"<a:ext uri="{C183D7F6-B498-43B3-948B-1728B52AA6E4}"><adec:decorative val="1" xmlns:adec="http://schemas.microsoft.com/office/drawing/2017/decorative"/></a:ext></a:extLst>"#), "{xml}");
         assert!(xml.contains("creationId") && xml.contains("Old title") && !xml.contains("descr"), "{xml}");
         assert_eq!(AltText::read(&parse_element(&xml).unwrap()), AltText { text: String::new(), decorative: true });
 
