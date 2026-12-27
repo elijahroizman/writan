@@ -141,6 +141,7 @@ const DEFAULTS: ShortcutDef[] = [
   // ── Workbooks (.xlsx)
   // Excel's own is Ctrl+Shift+F2, which needs Fn on many keyboards, so it's Word's here too.
   { id: 'xlsx.comment', label: 'Add comment', group: 'Workbook', scope: 'xlsx', keys: isMac ? 'Mod+Alt+A' : 'Mod+Alt+M' },
+  { id: 'xlsx.link', label: 'Add or edit link', group: 'Workbook', scope: 'xlsx', keys: 'Mod+Shift+K' },
   { id: 'xlsx.note', label: 'Add note', group: 'Workbook', scope: 'xlsx', keys: 'Shift+F2' },
 
   // ── Presentations (.pptx)

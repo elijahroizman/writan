@@ -1052,6 +1052,7 @@ fn write_sheet(
         None => {}
     }
     super::comments::take(&mut root);
+    super::links::write(&mut root, part, &mut out.pkg)?;
     match notes {
         Some(Some(rid)) => root.place(Element::new(ns::X, "legacyDrawing").with_attr(ns::R, "id", rid), WORKSHEET),
         Some(None) => _ = root.remove_children(ns::X, "legacyDrawing"),

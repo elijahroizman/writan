@@ -318,6 +318,15 @@ export class Geometry {
   }
 }
 
+/** A link on a cell (`links::LinkView` in Rust). */
+export interface CellLink {
+  /** A web, email or file address, or `#` and a place in the workbook. */
+  address: string
+  tip?: string
+  /** It's the cell's HYPERLINK formula, which is changed there. */
+  formula?: boolean
+}
+
 export interface CellInfo {
   address: string
   input: string
@@ -339,6 +348,8 @@ export interface CellInfo {
   validation?: { list: string[] | null; promptTitle: string | null; prompt: string | null }
   /** The same rule as the inspector edits it. */
   validationRule?: ValidationSpec
+  /** Where the cell links to. */
+  link?: CellLink
   /** The table the cell is in. */
   table?: { name: string; range: string }
   /** Its formula wasn't worked out again: it shows the result stored in the file. */
@@ -843,6 +854,15 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     const rules = JSON.parse(this.doc.conditionalRules(sheet)) as RuleView[]
     this.ruleCache.set(sheet, { revision: this.revision, rules })
     return rules
+  }
+
+  /** Links the selected cells to `address`, or takes their links off (null). Says why it can't. */
+  setLink(address: string | null, sheet = this.state.sheet, range = this.range): string | null {
+    return this.run<{ error?: string } | null>({ cmd: 'setLink', sheet, range, address })?.error ?? null
+  }
+
+  linkAt(sheet: number, row: number, col: number): CellLink | null {
+    return (JSON.parse(this.doc.cell(sheet, row, col)) as CellInfo).link ?? null
   }
 
   /** The last sheet asked for, as the engine only says what's new. */

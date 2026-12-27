@@ -46,6 +46,8 @@ interface Props {
   refBoxes?: { r0: number; c0: number; r1: number; c1: number; color: string }[]
   /** Hooks for the box typed into on the cell (suggestions, the caret). */
   editorHooks?: EditorHooks
+  /** A ⌘-click (Ctrl on Windows) on a cell that isn't being pointed at for a formula. True when it opened something. */
+  onOpenCell?: (row: number, col: number) => boolean
   /** The cell under the pointer (`null` when it's on none, or pressed), and where cells are in the window. */
   onHoverCell?: (cell: [number, number] | null, box?: (r0: number, c0: number, r1: number, c1: number) => { left: number; top: number; bottom: number }) => void
   /** Opens the filter menu for a header cell, under its button. Without it no buttons show. */
@@ -261,6 +263,7 @@ export const Grid = memo(function Grid({
   editorHooks,
   onFilter,
   onHoverCell,
+  onOpenCell,
   charts = [],
   selectedChart = null,
   onSelectChart,
@@ -491,6 +494,7 @@ export const Grid = memo(function Grid({
       onEdit(engine.cell?.input ?? '')
       return
     }
+    if ((isMac ? e.metaKey : e.ctrlKey) && !e.shiftKey && onOpenCell?.(...at)) return
     if (e.shiftKey) select(st.anchor, at)
     else select(at, at)
     drag.current = { kind: 'cells', from: e.shiftKey ? st.anchor : at }
@@ -1168,7 +1172,7 @@ export const Grid = memo(function Grid({
   return (
     <>
     <Outline engine={engine} sheet={sheet} g={g} z={z} pinned={[pinR, pinC]} scroller={scroller} view={{ r0, r1, c0, c1 }} />
-    <div className={`sg-scroller ${usePainting(engine, !engine.readOnly)}`} dir={g.rtl ? 'rtl' : 'ltr'} style={outlineW || outlineH ? { insetInlineStart: outlineW, top: outlineH } : undefined} ref={scroller} onMouseMove={onHoverCell && engine.commentsOf(sheet).length ? hover : undefined} onMouseLeave={() => onHoverCell?.(null)} onScroll={() => onHoverCell?.(null)} onContextMenu={(e) => {
+    <div className={`sg-scroller ${usePainting(engine, !engine.readOnly)}`} dir={g.rtl ? 'rtl' : 'ltr'} style={outlineW || outlineH ? { insetInlineStart: outlineW, top: outlineH } : undefined} ref={scroller} onMouseMove={onHoverCell && hover} onMouseLeave={() => onHoverCell?.(null)} onScroll={() => onHoverCell?.(null)} onContextMenu={(e) => {
       // The cell being typed in keeps the web view's menu, with its spelling corrections.
       if ((e.target as Element).closest('.sg-editor')) return
       e.preventDefault()

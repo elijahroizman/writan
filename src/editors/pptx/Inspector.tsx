@@ -25,7 +25,6 @@ import {
   Group,
   Image as ImageIcon,
   Italic,
-  Link,
   List,
   Palette,
   Pencil,
@@ -56,6 +55,7 @@ import type { ReactNode } from 'react'
 import { memo, useEffect, useState } from 'react'
 import { useCollab } from '../../collab/state'
 import { Act, ActGrid, BlockRow, Count, FormatPainter, InspectorBlocks, Tools } from '../blocks'
+import { UrlField } from '../UrlField'
 import { AltTextSection } from '../AltText'
 import { CheckSection } from '../../check/CheckSection'
 import type { MenuEntry } from '../../components/ui'
@@ -434,41 +434,6 @@ const PresentSection = memo(function PresentSection({ hasSlides, onPresent }: { 
     </Section>
   )
 })
-
-function UrlField({ placeholder, submitLabel, initial = '', autoFocus = false, onSubmit, onClear }: { placeholder: string; submitLabel: string; initial?: string; autoFocus?: boolean; onSubmit: (url: string) => void; onClear?: () => void }) {
-  const [value, setValue] = useState(initial)
-  const [busy, setBusy] = useState(false)
-  useEffect(() => setValue(initial), [initial])
-  const submit = async () => {
-    if (!value.trim()) return
-    setBusy(true)
-    try {
-      await onSubmit(value.trim())
-    } finally {
-      setBusy(false)
-    }
-  }
-  return (
-    <div className="url-field">
-      <TextField
-        icon={<Link size={13} className="faint" />}
-        value={value}
-        placeholder={placeholder}
-        autoFocus={autoFocus}
-        onChange={(e) => setValue(e.currentTarget.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') void submit()
-        }}
-      />
-      <div className="row">
-        <Button variant="primary" disabled={!value.trim() || busy} onClick={() => void submit()}>
-          {busy ? 'Adding…' : submitLabel}
-        </Button>
-        {onClear && initial && <Button onClick={onClear}>Remove</Button>}
-      </div>
-    </div>
-  )
-}
 
 /** Looks offered for tables: the deck's own accent first, when it has one. */
 export function tableLooks(deck: Deck): TableLook[] {
