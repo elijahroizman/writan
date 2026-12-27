@@ -95,7 +95,7 @@ fn look(linked: bool) -> FormatPatch {
 }
 
 impl SheetsView {
-    fn link_els(&self, sheet: usize) -> impl Iterator<Item = (Range, &Element)> {
+    pub(super) fn link_els(&self, sheet: usize) -> impl Iterator<Item = (Range, &Element)> {
         let root = self.sheets().get(sheet).and_then(|s| s.origin.get());
         let list = root.and_then(|r| r.child(ns::X, "hyperlinks")).into_iter().flat_map(Element::elements);
         list.filter(|e| e.local == "hyperlink").filter_map(|e| Some((Range::parse(e.attr("ref")?)?, e)))
@@ -223,9 +223,24 @@ impl SheetsView {
         self.record(steps, before);
     }
 
-    /// Links the cells of `range` to `address`, as [`LinkView`] has it, or takes their links off. `tip` is what
-    /// it says when the pointer rests on it, or none to leave that.
-    pub fn set_link(&mut self, sheet: usize, range: Range, address: Option<&str>, tip: Option<&str>) -> Result<(), String> {
+    /// What the link of a cell says when the pointer rests on it, or nothing of its own.
+    pub fn set_link_tip(&mut self, sheet: usize, at: CellRef, tip: &str) {
+        let Some(was) = self.link_els(sheet).find(|(r, _)| r.contains(at)).map(|(_, e)| e.clone()) else { return };
+        let mut now = was.clone();
+        now.remove_attr("", "tooltip");
+        // As long as Excel lets it be.
+        let tip: String = tip.trim().chars().take(255).collect();
+        if !tip.is_empty() {
+            now.set_attr("", "tooltip", tip);
+        }
+        let before = self.sel;
+        let step = self.followed(&[], &[RuleMove { sheet, place: Place::Link, at: None, from: vec![was], to: vec![now], set: true }]);
+        self.changed(Some(sheet));
+        self.record(vec![step], before);
+    }
+
+    /// Links the cells of `range` to `address`, as [`LinkView`] has it, or takes their links off.
+    pub fn set_link(&mut self, sheet: usize, range: Range, address: Option<&str>) -> Result<(), String> {
         if self.kind == Kind::Csv {
             return Err("CSV files hold only cells. Save as an Excel workbook to add links.".into());
         }
@@ -258,12 +273,6 @@ impl SheetsView {
                 _ => Element { prefix: None, ..Element::new(ns::X, "hyperlink") }.with_attr("", "ref", range.to_string()),
             };
             point_to(&mut link, address);
-            match tip.map(str::trim) {
-                Some("") => _ = link.remove_attr("", "tooltip"),
-                // As long as Excel lets it be.
-                Some(tip) => link.set_attr("", "tooltip", tip.chars().take(255).collect::<String>()),
-                None => {}
-            }
             to.push(link);
             if empty {
                 self.set_input(sheet, range.start, address.trim_start_matches('#').trim_start_matches("mailto:"));

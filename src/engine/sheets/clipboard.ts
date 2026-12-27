@@ -41,9 +41,9 @@ export function rememberCut(from: Cuttable, id: string) {
   cut = { from, id }
 }
 
-/** Cut cells pasted in another workbook take their links and comments away from where they were. */
-export function pastedIn(into: object, spreadsheet: string | null) {
-  if (!cut || cut.from === into || !spreadsheet?.includes(cut.id)) return
+/** Cut cells were pasted in another workbook with their links and comments, which leave where they were. */
+export function cutWent(id: string) {
+  if (cut?.id !== id) return
   cut.from.run({ cmd: 'cutWent', moveId: cut.id })
   cut = null
 }
