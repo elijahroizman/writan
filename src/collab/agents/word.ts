@@ -3,6 +3,7 @@
 // lists and tables, and put in, resize and crop pictures. Edits answer with the paragraphs as
 // they are once everyone has the change.
 
+import type { AltText } from '../../engine/alt'
 import type { StyleAnswer, StyleDraft, StyleLook, StyleOption, WordEngine } from '../../engine/word/engine'
 import { ID, idsOf } from './ids'
 import { ALT, altArg, altNow, type Answer, type Args, bool, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, HIGHLIGHTS, int, need, num, paraRef, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
@@ -209,6 +210,17 @@ const nextTo = (a: number[], b: number[]) => sameList(a, b) && b[b.length - 1] =
 
 const shown = (t: string) => t.replace(/￼/g, '[picture]').replace(/\f/g, '[page break]')
 
+/** A paragraph's text, with the alt text of what's in it. */
+function described(e: WordEngine, p: Para): string {
+  if (!p.text.includes('￼')) return shown(p.text)
+  const alts = JSON.parse(e.doc.altTexts(Uint32Array.from(p.path))) as (AltText | null)[]
+  let k = 0
+  return shown(p.text.replace(/￼/g, () => {
+    const alt = altNow(alts[k++] ?? undefined)
+    return alt ? `[picture, ${alt}]` : '￼'
+  }))
+}
+
 /** `[7 #k3f9x2]`, or `[7]` for an empty paragraph. */
 const label = (n: number, id: string | null | undefined) => (id ? `[${n} ${id}]` : `[${n}]`)
 
@@ -226,7 +238,7 @@ function lines(e: WordEngine, from: number, to: number, history?: History): stri
     // A table cell's paragraph says which cell: (in a table, row 2, column 3).
     const where = p.path.length >= 4 ? ` (in a table, row ${p.path[p.path.length - 3] + 1}, column ${p.path[p.path.length - 2] + 1})` : p.path.length > 1 ? ' (in a table)' : ''
     const by = p.text.trim() ? history?.label(i) : null
-    out.push(`${label(i, ids[i - 1])}${style ? ` (${style})` : ''}${where}${by ? ` {by ${by}}` : ''} ${p.startsPage ? '[page break]' : ''}${shown(p.text)}`)
+    out.push(`${label(i, ids[i - 1])}${style ? ` (${style})` : ''}${where}${by ? ` {by ${by}}` : ''} ${p.startsPage ? '[page break]' : ''}${described(e, p)}`)
   }
   return out
 }
@@ -611,7 +623,7 @@ function fillTable(e: WordEngine, table: number[], cells: unknown[][], r0 = 0, c
 }
 
 
-/** The nth picture in a paragraph, selected, as the editor's state sees it. */
+/** Selects the nth picture or other object in a paragraph. */
 function selectObject(e: WordEngine, n: number, which: number) {
   const p = para(paragraphsOf(e), n)
   let at = -1
@@ -621,8 +633,11 @@ function selectObject(e: WordEngine, n: number, which: number) {
   }
   if (at < 0) throw new ToolError(which === 1 ? `Paragraph ${n} has no picture.` : `Paragraph ${n} has fewer than ${which} pictures.`)
   select(e, [p.path, at], [p.path, at + 1])
+  e.doc.pickDrawing()
+  e.refresh()
 }
 
+/** The nth picture in a paragraph, selected, as the editor's state sees it. */
 function selectPicture(e: WordEngine, n: number, which: number) {
   selectObject(e, n, which)
   const img = e.state.image
@@ -1170,6 +1185,7 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
       const which = int(args, 'picture') ?? 1
       selectObject(e, n, which)
       const alt = altArg(args, e.state.alt)
+      if (alt?.decorative && !e.state.decorates) throw new ToolError('That’s a shape from an older Word, which can’t be marked decorative. Give it alt_text.')
       const shaped = ['width', 'height', 'left', 'top', 'right', 'bottom', 'reset'].some((k) => args[k] !== undefined)
       return grouped(e, () => {
         const answer = alt && !shaped ? { text: 'Done.', after: () => pictureNow(e, n, which) } : shapePicture(e, args, n, which, selectPicture(e, n, which))
@@ -1188,6 +1204,10 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
       const now = paragraphsOf(e)
       const after = need(at('after', false, now), what)
       if (after < 0 || after > now.length) throw new ToolError(`after is a paragraph number from 0 to ${now.length}.`)
+      const n = after + 1
+      const w = num(args, 'width')
+      const h = num(args, 'height')
+      const alt = altArg(args, { text: '', decorative: false })
       grouped(e, () => {
         if (after === 0) {
           select(e, [para(now, 1).path, 0])
@@ -1200,21 +1220,14 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
         }
         e.doc.insertImage(pic.bytes, pic.type, pic.width, pic.height)
         e.refresh()
-      })
-      const n = after + 1
-      const w = num(args, 'width')
-      const h = num(args, 'height')
-      if (w !== undefined || h !== undefined) {
         const img = selectPicture(e, n, 1)
-        const ww = w !== undefined ? w * EMU : (img.widthEmu * (h! * EMU)) / img.heightEmu
-        const hh = h !== undefined ? h * EMU : (img.heightEmu * (w! * EMU)) / img.widthEmu
-        e.run({ cmd: 'imageSize', widthEmu: Math.round(ww), heightEmu: Math.round(hh) })
-      }
-      const alt = altArg(args, { text: '', decorative: false })
-      if (alt) {
-        selectPicture(e, n, 1)
-        e.run({ cmd: 'altText', alt })
-      }
+        if (w !== undefined || h !== undefined) {
+          const ww = w !== undefined ? w * EMU : (img.widthEmu * (h! * EMU)) / img.heightEmu
+          const hh = h !== undefined ? h * EMU : (img.heightEmu * (w! * EMU)) / img.widthEmu
+          e.run({ cmd: 'imageSize', widthEmu: Math.round(ww), heightEmu: Math.round(hh) })
+        }
+        if (alt) e.run({ cmd: 'altText', alt })
+      })
       return { text: `Put the picture in as paragraph ${n}.`, after: () => pictureNow(e, n, 1) }
     }
   }
@@ -1276,7 +1289,9 @@ function shapePicture(e: WordEngine, args: Args, n: number, which: number, img: 
 
 function pictureNow(e: WordEngine, n: number, which: number): string {
   try {
-    const img = selectPicture(e, n, which)
+    selectObject(e, n, which)
+    const img = e.state.image
+    if (!img) return `\nThe drawing in paragraph ${n}: ${altNow(e.state.alt) || 'no alt text'}.`
     const c = img.crop
     const cropped = [c.left && `${Math.round(c.left)}% left`, c.top && `${Math.round(c.top)}% top`, c.right && `${Math.round(c.right)}% right`, c.bottom && `${Math.round(c.bottom)}% bottom`].filter(Boolean)
     return `\nThe picture in paragraph ${n} is now ${Math.round(img.widthEmu / EMU)} × ${Math.round(img.heightEmu / EMU)} pixels${cropped.length ? `, cropped ${cropped.join(', ')}` : ''}${altNow(e.state.alt) && `, ${altNow(e.state.alt)}`}.`

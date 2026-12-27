@@ -72,6 +72,19 @@ pub fn patch(props: &mut Element, description: Option<&str>, decorative: bool) {
     }
 }
 
+/// Puts alt text on a Word drawing (`wp:inline`, `wp:anchor`). A picture can say it in its own
+/// properties too, which then goes along.
+pub fn patch_drawing(drawing: &mut Element, description: Option<&str>, decorative: bool) {
+    if let Some(props) = drawing.child_mut(ns::WP, "docPr") {
+        patch(props, description, decorative);
+    }
+    let picture = [(ns::A, "graphic"), (ns::A, "graphicData"), (ns::PIC, "pic"), (ns::PIC, "nvPicPr"), (ns::PIC, "cNvPr")];
+    let props = picture.iter().try_fold(drawing, |el, (ns, local)| el.child_mut(ns, local));
+    if let Some(props) = props.filter(|p| !AltText::read(p).is_none()) {
+        patch(props, description, decorative);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -705,6 +705,18 @@ impl WordDoc {
         json(&out)
     }
 
+    /// The alt text of each object (U+FFFC) in a paragraph's text, or null for one that can't have any.
+    #[wasm_bindgen(js_name = altTexts)]
+    pub fn alt_texts(&self, path: Vec<u32>) -> String {
+        json(&self.view.alt_texts(&office_engine::pos::Path(path)))
+    }
+
+    /// Takes a selected anchor for the drawing it holds, as a click on the drawing does.
+    #[wasm_bindgen(js_name = pickDrawing)]
+    pub fn pick_drawing(&mut self) {
+        self.view.pick_selected();
+    }
+
     /// Peeks what changed in the body since `ackSpellDelta()` was last called:
     /// `{ kind: "clean" | "full", blockCount }` or
     /// `{ kind: "blocks", first, end, oldEnd, delta, blockCount, paragraphs: [[path, text], ...] }`.

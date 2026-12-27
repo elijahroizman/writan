@@ -913,18 +913,39 @@ fn alt_text_is_written_as_word_writes_it() {
 
     // Word can say it in the picture too, which then goes along.
     let mark = r#"<a:extLst><a:ext uri="{C183D7F6-B498-43B3-948B-1728B52AA6E4}"><adec:decorative xmlns:adec="http://schemas.microsoft.com/office/drawing/2017/decorative" val="1"/></a:ext></a:extLst>"#;
-    let picture =
-        PICTURE.replace("<pic:pic>", &format!(r#"<pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="P">{mark}</pic:cNvPr></pic:nvPicPr>"#));
-    let inline = format!(
-        r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="95250" cy="95250"/><wp:docPr id="1" name="P">{mark}</wp:docPr><a:graphic>{picture}</a:graphic></wp:inline></w:drawing></w:r></w:p>"#
-    );
-    let (mut v, _) = open(&inline, "");
+    let picture = |props: &str| PICTURE.replace("<pic:pic>", &format!("<pic:pic><pic:nvPicPr>{props}</pic:nvPicPr>"));
+    let marked = picture(&format!(r#"<pic:cNvPr id="1" name="P">{mark}</pic:cNvPr>"#));
+    let floating = anchored(OVER, &at(("column", 20), ("paragraph", 100)), (200, 200), &marked);
+    let inline = |docpr: &str, picture: &str| {
+        format!(
+            r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="95250" cy="95250"/>{docpr}<a:graphic>{picture}</a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+        )
+    };
+    let docpr = format!(r#"<wp:docPr id="1" name="P">{mark}</wp:docPr>"#);
     // An object takes three bytes in the text.
-    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
-    assert_eq!(v.alt_text(), Some(alt("", true)));
-    v.set_alt_text(&alt("A dog", false));
-    let xml = body(&mut v);
-    assert!(!xml.contains("decorative") && xml.contains(r#"descr="A dog""#), "{xml}");
+    let whole = Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) };
+    for source in [inline(&docpr, &marked), floating.replace("<a:graphic>", &format!("{docpr}<a:graphic>"))] {
+        let (mut v, _) = open(&source, "");
+        v.set_selection(whole.clone());
+        v.pick_selected();
+        assert_eq!((v.alt_text(), v.alt_texts(&Path::top(0))), (Some(alt("", true)), vec![Some(alt("", true))]));
+        v.set_alt_text(&alt("A dog", false));
+        let xml = body(&mut v);
+        assert!(!xml.contains("decorative") && xml.contains(r#"descr="A dog""#), "{xml}");
+    }
+    // What only the picture says stays until its alt text changes.
+    let (mut v, _) = open(&inline(r#"<wp:docPr id="1" name="P"/>"#, &picture(r#"<pic:cNvPr id="1" name="P" descr="Old words"/>"#)), "");
+    v.set_selection(whole.clone());
+    v.set_image_size(95_250, 190_500);
+    assert!(body(&mut v).contains("Old words"));
+
+    // A shape from an older Word has no way to be decorative.
+    let (mut v, _) = open(&format!("<w:p><w:r>{OLD}</w:r></w:p>"), "");
+    v.set_selection(whole);
+    v.pick_selected();
+    v.set_alt_text(&alt("A box", false));
+    v.set_alt_text(&alt("", true));
+    assert!(!v.state().decorates && v.alt_text() == Some(alt("A box", false)));
 }
 
 /// Selects the drawing in the first paragraph that has one.
