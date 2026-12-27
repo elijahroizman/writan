@@ -21,7 +21,7 @@ use crate::opc::{
 };
 use crate::units::Emu;
 use crate::xml::{
-    ns::{self, A, AC, P, P15, P188, PC},
+    ns::{self, A, AC, P, P15, P188, P223, P228, PC},
     Element, Node, XmlDoc,
 };
 use crate::Result;
@@ -45,7 +45,10 @@ const NO_ID: &str = "{00000000-0000-0000-0000-000000000000}";
 /// EMUs in the older kind's units, of which an inch has 576.
 const OLD_UNIT: f64 = 1587.5;
 /// What's said about a comment only in the list.
-const OWN: [&str; 7] = ["by", "initials", "user", "provider", "old", "dt", "bias"];
+const OWN: [&str; 8] = ["by", "initials", "user", "provider", "old", "dt", "bias", "to"];
+/// The extension reactions are in. Microsoft's published lists leave its id out, so the one a presentation has is
+/// used when it has some ([`react`]). One PowerPoint doesn't know it passes over.
+const REACTIONS_EXT: &str = "{57CB4572-C831-44C2-8A1C-0ADB6CCDFE69}";
 
 // ---- the list ----
 
@@ -189,6 +192,165 @@ pub fn set_resolved(comment: &mut Element, on: bool) {
     if on {
         comment.set_attr("", "status", "resolved");
     }
+    tidy(comment);
+}
+
+/// Has what's said about a comment in one order, whichever change came first to a copy.
+fn tidy(comment: &mut Element) {
+    comment.attrs.sort_by(|a, b| a.local.cmp(&b.local));
+}
+
+// ---- reactions ----
+
+fn exts(post: &Element) -> impl Iterator<Item = &Element> {
+    post.child(P188, "extLst").into_iter().flat_map(Element::elements)
+}
+
+/// Each kind of reaction to a comment or reply, an emoji, and who reacted so.
+pub fn reactions(post: &Element) -> Vec<(String, Vec<String>)> {
+    let all = exts(post).filter_map(|e| e.child(P223, "reactions")).flat_map(|r| r.children_named(P223, "rxn"));
+    let who = |r: &Element| r.children_named(P223, "instance").map(|i| author(i).to_string()).collect::<Vec<_>>();
+    all.map(|r| (r.attr("type").unwrap_or_default().to_string(), who(r))).filter(|(_, who)| !who.is_empty()).collect()
+}
+
+/// The id of the extension with a post's reactions.
+pub fn reactions_id(post: &Element) -> Option<&str> {
+    exts(post).find(|e| e.child(P223, "reactions").is_some())?.attr("uri")
+}
+
+/// Someone who does something with a comment, and when.
+pub struct Doer<'a> {
+    pub name: &'a str,
+    /// What the presentation knows them by.
+    pub id: &'a str,
+    /// In UTC.
+    pub at: &'a str,
+}
+
+/// Adds or takes back someone's reaction. `uri` is the id of the extension the presentation has others in.
+pub fn react(post: &mut Element, emoji: &str, who: &Doer, on: bool, uri: Option<&str>) {
+    let mut list = post.child(P188, "extLst").cloned().unwrap_or_else(|| Element::new(P188, "extLst"));
+    if !list.elements().any(|e| e.child(P223, "reactions").is_some()) {
+        let ext = Element::new(P, "ext").with_attr("", "uri", uri.unwrap_or(REACTIONS_EXT));
+        list.push(ext.with_child(Element::new(P223, "reactions")));
+    }
+    let Some(all) = list.elements_mut().find_map(|e| e.child_mut(P223, "reactions")) else { return };
+    let of = |n: &Node, emoji: &str| matches!(n, Node::Element(e) if e.is(P223, "rxn") && e.attr("type") == Some(emoji));
+    if on && !all.children.iter().any(|n| of(n, emoji)) {
+        all.push(Element::new(P223, "rxn").with_attr("", "type", emoji));
+    }
+    for r in all.elements_mut().filter(|r| r.attr("type") == Some(emoji)) {
+        r.children.retain(|n| !matches!(n, Node::Element(i) if author(i) == who.name));
+        if on {
+            let one = Element::new(P223, "instance").with_attr("", "time", who.at.trim_end_matches('Z')).with_attr("", "authorId", who.id);
+            r.push(one.with_attr("", "by", who.name));
+        }
+    }
+    all.children.retain(|n| !matches!(n, Node::Element(r) if r.is(P223, "rxn") && r.elements().next().is_none()));
+    // In the order they were made, whoever's come first to a copy.
+    let when = |n: &Node| match n {
+        Node::Element(i) if i.is(P223, "instance") => (i.attr("time").map(str::to_string), i.attr("authorId").map(str::to_string)),
+        _ => (None, None),
+    };
+    for r in all.elements_mut() {
+        r.children.sort_by_key(when);
+    }
+    all.children.sort_by_key(|n| match n {
+        Node::Element(r) => (r.children.first().map(when), r.attr("type").map(str::to_string)),
+        _ => (None, None),
+    });
+    if all.elements().next().is_none() {
+        list.children.retain(|n| !matches!(n, Node::Element(e) if e.child(P223, "reactions").is_some()));
+    }
+    post.remove_children(P188, "extLst");
+    if list.elements().next().is_some() {
+        post.place(list, PARTS);
+    }
+}
+
+// ---- tasks ----
+
+/// A comment that's a task: who it's for, by when, and whether it's done.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Task {
+    pub to: Vec<String>,
+    /// A day, `2027-01-31`.
+    pub due: Option<String>,
+    pub done: bool,
+}
+
+pub fn task(comment: &Element) -> Option<Task> {
+    let to: Vec<String> = comment.attr("to").unwrap_or_default().split('\n').filter(|n| !n.is_empty()).map(str::to_string).collect();
+    let due = comment.attr("dueDate").and_then(|d| d.get(..10)).map(str::to_string);
+    // As a percentage: `100%`, or in thousandths of one.
+    let part = comment.attr("complete").unwrap_or_default();
+    let done = match part.strip_suffix('%') {
+        Some(n) => n.parse::<f64>().unwrap_or(0.0) >= 100.0,
+        None => part.parse::<f64>().unwrap_or(0.0) >= 100_000.0,
+    };
+    (!to.is_empty() || due.is_some() || done).then_some(Task { to, due, done })
+}
+
+/// Makes a comment a task, changes the one it is, or with None has it be only a comment. `ids` are what the
+/// presentation knows those it's for by. When PowerPoint keeps a history of the task, that says so too.
+pub fn set_task(comment: &mut Element, task: Option<&Task>, ids: &[String], who: &Doer) {
+    let was = self::task(comment).unwrap_or_default();
+    let now = task.cloned().unwrap_or_default();
+    for name in ["to", "assignedTo", "complete", "dueDate"] {
+        comment.remove_attr("", name);
+    }
+    if !now.to.is_empty() {
+        comment.set_attr("", "to", now.to.join("\n"));
+        comment.set_attr("", "assignedTo", ids.join(" "));
+    }
+    if let Some(due) = &now.due {
+        comment.set_attr("", "dueDate", format!("{due}T00:00:00.000"));
+    }
+    if now.done {
+        comment.set_attr("", "complete", "100%");
+    }
+    if task.is_none() {
+        comment.remove_attr("", "startDate");
+    }
+    tidy(comment);
+    let mut events = Vec::new();
+    let event = |local: &str| Element::new(P228, local);
+    if was.to != now.to {
+        if now.to.is_empty() || !was.to.is_empty() {
+            events.push(event("unasgnAll"));
+        }
+        events.extend(ids.iter().map(|id| event("asgn").with_attr("", "authorId", id)));
+    }
+    if was.due != now.due {
+        let day = now.due.as_ref().map(|d| format!("{d}T00:00:00.000"));
+        events.push(day.into_iter().fold(event("date"), |e, d| e.with_attr("", "stDt", &d).with_attr("", "endDt", d)));
+    }
+    if was.done != now.done {
+        events.push(event("pcntCmplt").with_attr("", "val", if now.done { "100%" } else { "0%" }));
+    }
+    let id = id(comment).to_string();
+    let details = comment.child_mut(P188, "extLst").and_then(|l| l.elements_mut().find_map(|e| e.child_mut(P228, "taskDetails")));
+    let Some(history) = details.and_then(|d| d.child_mut(P228, "history")) else { return };
+    for what in events {
+        let n = history.elements().count();
+        let el = event("event").with_attr("", "time", who.at.trim_end_matches('Z'));
+        let el = el.with_attr("", "id", id_of(&format!("{id} {} {n}", who.at)));
+        let el = el.with_child(event("atrbtn").with_attr("", "authorId", who.id));
+        history.push(el.with_child(event("anchr").with_child(event("comment").with_attr("", "id", &id))).with_child(what));
+    }
+}
+
+/// What a presentation knows someone by, from what's in `slides`: a comment, a reaction or a task of theirs.
+pub fn person(slides: &[Slide], name: &str) -> String {
+    fn find(el: &Element, name: &str) -> Option<String> {
+        if el.attr("by") == Some(name) {
+            return el.attr("authorId").map(str::to_string);
+        }
+        let of = el.attr("to").and_then(|to| to.split('\n').position(|n| n == name));
+        let of = of.and_then(|i| el.attr("assignedTo")?.split_whitespace().nth(i));
+        of.map(str::to_string).or_else(|| el.elements().find_map(|e| find(e, name)))
+    }
+    slides.iter().flat_map(list).find_map(|c| find(c, name)).unwrap_or_else(|| id_of(&clean(name)))
 }
 
 // ---- what it's on ----
@@ -373,11 +535,12 @@ fn merge_one(was: &Element, now: &Element, live: &Element) -> Element {
             (_, None) => _ = out.remove_attr("", name),
         }
     }
+    tidy(&mut out);
     let same = |a: Option<&Element>, b: Option<&Element>| match (a, b) {
         (Some(a), Some(b)) => a.same_content(b),
         (a, b) => a.is_none() && b.is_none(),
     };
-    for name in ["pos", "txBody", "extLst"] {
+    for name in ["pos", "txBody"] {
         if !same(was.child(P188, name), now.child(P188, name)) {
             out.remove_children(P188, name);
             if let Some(new) = now.child(P188, name) {
@@ -385,6 +548,7 @@ fn merge_one(was: &Element, now: &Element, live: &Element) -> Element {
             }
         }
     }
+    merge_exts(was, now, &mut out);
     if !same(anchor_el(was), anchor_el(now)) {
         out.children.retain(|n| !matches!(n, Node::Element(e) if PARTS[0].contains(&e.local.as_str())));
         if let Some(new) = anchor_el(now) {
@@ -396,7 +560,7 @@ fn merge_one(was: &Element, now: &Element, live: &Element) -> Element {
             None => remove_reply(&mut out, id(r)),
             Some(n) if !n.same_content(r) => {
                 if let Some(there) = find_mut(&mut out, id(r)) {
-                    *there = n.clone();
+                    *there = merge_one(r, n, there);
                 }
             }
             _ => {}
@@ -411,6 +575,53 @@ fn merge_one(was: &Element, now: &Element, live: &Element) -> Element {
         }
     }
     out
+}
+
+/// Gives `out` what changed between `was` and `now` in a post's extensions: each reaction on its own, and the
+/// others each as a whole.
+fn merge_exts(was: &Element, now: &Element, out: &mut Element) {
+    let list = |el: &Element| el.child(P188, "extLst").cloned().unwrap_or_else(|| Element::new(P188, "extLst"));
+    let (w, n) = (list(was), list(now));
+    if w.same_content(&n) {
+        return;
+    }
+    let (reacted, had) = (each_reaction(now), each_reaction(was));
+    for (emoji, i) in reacted.iter().filter(|r| !had.iter().any(|h| same_reaction(h, r))) {
+        let who = Doer { name: author(i), id: i.attr("authorId").unwrap_or_default(), at: i.attr("time").unwrap_or_default() };
+        react(out, emoji, &who, true, reactions_id(now));
+    }
+    for (emoji, i) in had.iter().filter(|h| !reacted.iter().any(|r| same_reaction(h, r))) {
+        react(out, emoji, &Doer { name: author(i), id: "", at: "" }, false, None);
+    }
+    let mut merged = list(out);
+    let other = |e: &&Element| e.child(P223, "reactions").is_none();
+    let of = |l: &Element, uri: Option<&str>| l.elements().filter(other).find(|e| e.attr("uri") == uri).cloned();
+    let mut uris: Vec<Option<&str>> = w.elements().chain(n.elements()).filter(other).map(|e| e.attr("uri")).collect();
+    uris.sort_unstable();
+    uris.dedup();
+    for uri in uris {
+        let (a, b) = (of(&w, uri), of(&n, uri));
+        if a.as_ref().zip(b.as_ref()).is_some_and(|(a, b)| a.same_content(b)) {
+            continue;
+        }
+        merged.children.retain(|c| !matches!(c, Node::Element(e) if other(&e) && e.attr("uri") == uri));
+        if let Some(b) = b {
+            merged.push(b);
+        }
+    }
+    out.remove_children(P188, "extLst");
+    if merged.elements().next().is_some() {
+        out.place(merged, PARTS);
+    }
+}
+
+fn each_reaction(post: &Element) -> Vec<(&str, &Element)> {
+    let all = exts(post).filter_map(|e| e.child(P223, "reactions")).flat_map(|r| r.children_named(P223, "rxn"));
+    all.flat_map(|r| r.children_named(P223, "instance").map(move |i| (r.attr("type").unwrap_or_default(), i))).collect()
+}
+
+fn same_reaction(a: &(&str, &Element), b: &(&str, &Element)) -> bool {
+    a.0 == b.0 && author(a.1) == author(b.1)
 }
 
 /// The comments of a slide two people changed at once: `live` has the first one's changes, and `was` to
@@ -500,12 +711,30 @@ pub fn read(pkg: &Package, part: &str) -> Vec<Element> {
                     post.set_attr("", own, who.and_then(|w| w.attr(name)).unwrap_or_default());
                 }
             };
+            let named = |id: &str| person(Some(id)).and_then(|w| w.attr("name")).unwrap_or_default().to_string();
+            // Who it's for, and who reacted.
+            let to: Vec<String> = cm.attr("assignedTo").unwrap_or_default().split_whitespace().map(named).collect();
             sign(&mut cm);
             cm.child_mut(P188, REPLIES).into_iter().flat_map(|l| l.elements_mut()).for_each(sign);
+            if to.iter().any(|n| !n.is_empty()) {
+                cm.set_attr("", "to", to.join("\n"));
+            }
+            each_instance(&mut cm, &mut |i| {
+                let name = named(i.attr("authorId").unwrap_or_default());
+                i.set_attr("", "by", name);
+            });
             out.push(cm);
         }
     }
     out
+}
+
+/// Everyone's reactions to a comment and its replies.
+fn each_instance(el: &mut Element, f: &mut dyn FnMut(&mut Element)) {
+    if el.is(P223, "instance") {
+        return f(el);
+    }
+    el.elements_mut().filter(|e| !e.is(P188, "txBody")).for_each(|e| each_instance(e, f));
 }
 
 fn read_old(pkg: &Package, root: &Element) -> Vec<Element> {
@@ -617,7 +846,8 @@ pub(super) fn write(pkg: &mut Package, main: &str, slides: &[Saved]) -> Result<(
     let older = had.iter().any(|(_, p)| p.iter().any(|p| p.2)) && !had.iter().any(|(_, p)| p.iter().any(|p| !p.2));
     let fits = |c: &Element| {
         let plain = |a: &str| matches!(a, "id" | "authorId" | "created" | "status") || OWN.contains(&a);
-        !resolved(c) && anchor(c) == Anchor::default() && c.attrs.iter().all(|a| plain(&a.local))
+        let bare = std::iter::once(c).chain(replies(c)).all(|p| p.child(P188, "extLst").is_none());
+        !resolved(c) && anchor(c) == Anchor::default() && bare && c.attrs.iter().all(|a| plain(&a.local) && a.local != "to")
     };
     if older && slides.iter().flat_map(|s| list(s.slide)).all(fits) {
         return write_older(pkg, main, &changed);
@@ -692,6 +922,7 @@ fn write_newer(pkg: &mut Package, main: &str, s: &Saved) -> Result<()> {
         let own = |post: &mut Element| post.attrs.retain(|a| !OWN.contains(&a.local.as_str()));
         own(cm);
         cm.child_mut(P188, REPLIES).into_iter().flat_map(|l| l.elements_mut()).for_each(own);
+        each_instance(cm, &mut |i| _ = i.remove_attr("", "by"));
         if anchor_el(cm).is_none() {
             cm.place(on_slide(), PARTS);
         }
@@ -746,6 +977,21 @@ fn sign(pkg: &mut Package, main: &str, comments: &[Element]) -> Result<()> {
         let el = Element::new(P188, "author").with_attr("", "id", id).with_attr("", "name", name);
         let el = el.with_attr("", "initials", own("initials", &initials(name))).with_attr("", "userId", own("user", name));
         xml.root.push(el.with_attr("", "providerId", own("provider", "None")));
+    }
+    // Those who only reacted, or have something to do.
+    let mut others: Vec<(String, String)> = Vec::new();
+    for c in comments {
+        let ids = c.attr("assignedTo").unwrap_or_default().split_whitespace();
+        others.extend(ids.zip(c.attr("to").unwrap_or_default().split('\n')).map(|(id, name)| (id.into(), name.into())));
+        let reacted = all_posts(std::slice::from_ref(c)).flat_map(each_reaction).map(|(_, i)| i);
+        others.extend(reacted.map(|i| (i.attr("authorId").unwrap_or_default().into(), author(i).into())));
+    }
+    for (id, name) in others {
+        if known.insert(id.clone()) {
+            let el = Element::new(P188, "author").with_attr("", "id", id).with_attr("", "name", &name);
+            let el = el.with_attr("", "initials", initials(&name)).with_attr("", "userId", name);
+            xml.root.push(el.with_attr("", "providerId", "None"));
+        }
     }
     if known.len() == count {
         return Ok(());
