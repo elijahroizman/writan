@@ -222,7 +222,7 @@ fn every_change_is_saved_as_excel_has_it_and_undone() {
         let threads = text(&pkg, "xl/threadedComments/threadedComment1.xml");
         assert!(threads.contains(r#"done="1"><text>Is this right, @Ana?</text><mentions><mention "#), "{threads}");
         assert!(
-            threads.contains(&format!(r#"dT="2026-12-27T09:30:00.00" personId="{{"#))
+            threads.contains(r#"dT="2026-12-27T09:30:00.00" personId="{"#)
                 && threads.contains(&format!(r#"id="{}" parentId="{ANA}""#, id(1)))
         );
         let notes = text(&pkg, "xl/comments1.xml");
