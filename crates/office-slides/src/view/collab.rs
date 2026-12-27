@@ -725,8 +725,16 @@ impl Shared for SlidesView {
         // Slides are found by their part, wherever they are.
         self.history.others_changed();
         for step in others {
-            if let SStep::Resize { change, before, after, exact } = step {
-                self.history.each_step(&mut |s| s.resize(*change, exact.then_some((&**before, &**after))));
+            match step {
+                SStep::Resize { change, before, after, exact } => {
+                    self.history.each_step(&mut |s| s.resize(*change, exact.then_some((&**before, &**after))));
+                }
+                SStep::Slide { before, after, .. } if after.part.is_some() => {
+                    for f in after.frames.iter().filter(|f| kind_of(f).is_some_and(|k| !has_footer(before, k))) {
+                        self.history.each_step(&mut |s| s.over_footer(&after.part, f));
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -773,6 +781,22 @@ impl Shared for SlidesView {
                     }
                 }
             }
+        }
+    }
+}
+
+fn has_footer(slide: &Slide, kind: &str) -> bool {
+    slide.frames.iter().any(|f| kind_of(f) == Some(kind))
+}
+
+impl SStep {
+    /// Someone added a footer to a slide just before this step did, so it changed theirs. Undoing it
+    /// leaves that.
+    fn over_footer(&mut self, part: &Option<String>, theirs: &Frame) {
+        let (SStep::Slide { before, after, .. }, Some(kind)) = (self, kind_of(theirs)) else { return };
+        let added = |was: &Slide, now: &Slide| now.part == *part && !has_footer(was, kind) && has_footer(now, kind);
+        if added(before, after) {
+            before.frames.push(theirs.clone());
         }
     }
 }
@@ -1787,6 +1811,65 @@ mod tests {
         for v in &room.views {
             assert_eq!((v.first_number(), v.on_titles(), sized(v).0), (1, true, 12_192_000));
         }
+    }
+
+    #[test]
+    fn undoing_a_footer_leaves_the_one_someone_added_just_before() {
+        let mut room = Room::new(&[&["One"]], 2);
+        show(&mut room.views[0], 0, json!({ "footer": "Mine" }));
+        show(&mut room.views[1], 0, json!({ "footer": "Yours" }));
+        at_once(&mut room, 0);
+        assert_eq!(room.agree(), ["One\nYours"]);
+        assert!(room.views[1].undo());
+        room.sync();
+        assert_eq!(room.agree(), ["One\nMine"]);
+        assert!(room.views[1].redo());
+        room.sync();
+        assert_eq!(room.agree(), ["One\nYours"]);
+    }
+
+    #[test]
+    fn undoing_an_agents_slide_size_leaves_others_footers_and_undo_alone() {
+        let mut room = with_agent(&[&["Title", "Subtitle"], &["Two"]]);
+        narrower(&mut room.views[1]);
+        write(&mut room.views[1], 0, 0, "Agent Title");
+        room.sync();
+        type_in(&mut room.views[0], 0, 2, 11, "!");
+        room.views[0].end_edit();
+        room.sync();
+        show(&mut room.views[0], 0, json!({ "number": true }));
+        room.sync();
+        assert!(undo_agent(&mut room).0 > 0);
+        for v in &room.views {
+            let s = &v.slides()[0];
+            assert_eq!(sized(v).0, 12_192_000);
+            assert!(crate::resolve_xfrm(&v.doc, s, s.frames.last().unwrap()).is_some());
+        }
+        assert_eq!(room.agree()[0].split('\n').next(), Some("Title!"));
+        // The undo of the agent's, the number, and then the typing.
+        for _ in 0..3 {
+            assert!(room.views[0].undo());
+        }
+        room.sync();
+        assert!(!room.agree()[0].contains('!'), "{:?}", room.agree());
+    }
+
+    #[test]
+    fn undoing_a_slide_size_restores_small_text_beside_what_someone_changed() {
+        let mut room = Room::new(&[&["Small", "Body"]], 2);
+        let size = |v: &SlidesView| v.slides()[0].frames[0].paragraphs()[0].runs().next().unwrap().props.size.unwrap().points();
+        room.views[0].select_frames(vec![2]);
+        room.views[0].text_style(&serde_json::from_value(json!({ "fontSize": 8 })).unwrap());
+        room.sync();
+        assert!(room.views[0].set_size(914_400, 914_400, false));
+        room.sync();
+        assert_eq!(size(&room.views[1]), 1.0);
+        write(&mut room.views[1], 0, 1, "Changed");
+        room.send(1);
+        assert!(room.views[0].undo());
+        room.sync();
+        assert_eq!(room.agree(), ["Small\nChanged"]);
+        assert_eq!(size(&room.views[1]), 8.0);
     }
 
     /// 16:9 to 4:3.

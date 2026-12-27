@@ -62,9 +62,10 @@ fn sent<T: Serialize + ?Sized>(x: &T) -> serde_json::Value {
     v
 }
 
-/// Whether two values are the same, origins included (the model's own equality leaves them out).
+/// Whether two values are the same, origins included. The model's own equality leaves those out, and
+/// takes markup it doesn't read for other markup when a copy sent it, with its namespaces declared.
 pub fn same<T: Serialize + PartialEq + ?Sized>(a: &T, b: &T) -> bool {
-    a == b && sent(a) == sent(b)
+    sent(a) == sent(b)
 }
 
 /// The value both sides end up with: the side that changed it, or `None` when both did,

@@ -28,8 +28,8 @@ struct Decks {
     notes: BTreeMap<String, (Vec<Paragraph>, Vec<Paragraph>)>,
     named: usize,
     kept: usize,
-    /// The change of slide size agents made, which `without` is without, and the deck before it.
-    size: Option<(Change, Arc<Deck>)>,
+    /// The change of slide size agents made, which `without` is without, and the deck before and after it.
+    size: Option<(Change, Arc<Deck>, Arc<Deck>)>,
     /// The presentation's settings that changed, by name: now, and without the agent's changes.
     settings: BTreeMap<String, (Option<String>, Option<String>)>,
 }
@@ -158,13 +158,13 @@ impl Decks {
                 without.clone_from(after);
             }
         }
-        if let SStep::Resize { change, before, .. } = step {
+        if let SStep::Resize { change, before, after, .. } = step {
             if agent {
-                let (first, deck) = self.size.take().unwrap_or((*change, before.clone()));
-                self.size = Some((Change { from: first.from, ..*change }, deck));
+                let (first, deck, _) = self.size.take().unwrap_or((*change, before.clone(), after.clone()));
+                self.size = Some((Change { from: first.from, ..*change }, deck, after.clone()));
             } else {
                 // The size someone picked after an agent did is the one it has.
-                let from = self.size.take().map_or(change.from, |(first, _)| first.from);
+                let from = self.size.take().map_or(change.from, |(first, ..)| first.from);
                 let change = Change { from, ..*change };
                 self.without.iter_mut().for_each(|s| *s = change.slide(s));
             }
@@ -196,7 +196,7 @@ impl Decks {
         }
         if !agent && !matches!(step, SStep::Resize { .. }) {
             // In the size `without` has.
-            let back = self.size.as_ref().map(|(change, _)| change.back());
+            let back = self.size.as_ref().map(|(change, ..)| change.back());
             let sized = |slides: &[Slide]| match &back {
                 Some(change) => slides.iter().map(|s| change.slide(s)).collect(),
                 None => slides.to_vec(),
@@ -296,8 +296,8 @@ impl SlidesView {
         let mut out = Vec::new();
         // The size first, and then what's still different.
         let mut live = self.slides().to_vec();
-        if let Some((change, deck)) = size.filter(|(change, _)| change.from != change.to) {
-            let step = self.size_without(change, &deck, &without);
+        if let Some((change, was, made)) = size.filter(|(change, ..)| change.from != change.to) {
+            let step = self.size_without(change, &was, &made, &without);
             if let SStep::Resize { after, .. } = &step {
                 live = after.slides.clone();
                 now.iter_mut().zip(&live).for_each(|(n, s)| *n = Slide { part: n.part.take(), ..s.clone() });

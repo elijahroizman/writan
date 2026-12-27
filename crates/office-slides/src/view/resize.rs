@@ -95,14 +95,15 @@ impl Change {
     }
 
     /// A slide someone changed (`live`, resized already) while another copy put it back to `to` from
-    /// `base`. A frame that's in `to` only for not having rounded isn't a change.
+    /// `base`. A frame they changed too, that's in `to` only for not having rounded, isn't a change.
     fn merged(self, base: &Slide, live: &Slide, to: &Slide) -> Option<Slide> {
         let (was, again) = (self.slide(base), self.back().slide(to));
         let mut to = to.clone();
         for f in &mut to.frames {
             let find = |s: &Slide| s.frames.iter().find(|x| x.id == f.id).cloned();
             if let (Some(b), Some(a), Some(w)) = (find(base), find(&again), find(&was)) {
-                if merge::same(&a, &b) {
+                let theirs = find(live).is_none_or(|l| !merge::same(&l, &w));
+                if theirs && merge::same(&a, &b) {
                     *f = w;
                 }
             }
@@ -116,9 +117,12 @@ impl Change {
         let mut out = self.slide(slide);
         let of = |d: &Deck| d.slides.iter().find(|s| s.part.is_some() && s.part == slide.part).cloned();
         let Some((was, now)) = exact.and_then(|(was, now)| of(was).zip(of(now))) else { return out };
+        // Not one it changed more than the size of, as undoing an agent's changes does.
+        let again = self.back().slide(&now);
         for (f, out) in slide.frames.iter().zip(&mut out.frames) {
             let find = |s: &Slide| s.frames.iter().find(|x| x.id == f.id).cloned();
-            if let Some(new) = find(&was).filter(|w| merge::same(w, f)).and(find(&now)) {
+            let only_size = |w: &Frame| merge::same(w, f) && find(&again).is_some_and(|a| merge::same(&a, w));
+            if let Some(new) = find(&was).filter(only_size).and(find(&now)) {
                 *out = new;
             }
         }
@@ -576,17 +580,13 @@ impl SlidesView {
         (out, other)
     }
 
-    /// The step that takes back an agent's change of size: to the deck `was`, with `slides` where it
+    /// The step that takes back an agent's change of size from `was` to `made`, with `slides` where it
     /// has them.
-    pub(super) fn size_without(&self, change: Change, was: &Deck, slides: &[Slide]) -> SStep {
+    pub(super) fn size_without(&self, change: Change, was: &Deck, made: &Deck, slides: &[Slide]) -> SStep {
         let back = change.back();
-        let (before, mut after) = self.resized(back);
-        after.text = was.text.clone();
-        for (part, xml) in &mut after.templates {
-            if let Some((_, old)) = was.templates.iter().find(|(p, _)| p == part) {
-                *xml = old.clone();
-            }
-        }
+        // The layouts as they were, unless they've changed since.
+        let (mut after, _) = self.deck_back(back, made, was);
+        let before = self.deck_now();
         for s in &mut after.slides {
             if let Some(old) = slides.iter().find(|x| s.part.is_some() && x.part == s.part) {
                 *s = old.clone();
