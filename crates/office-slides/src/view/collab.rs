@@ -378,6 +378,19 @@ impl SlidesView {
         // The slide was another size when this was made, so it's resized as the slide has been.
         let resized = super::resize::resized(since);
         let resize = |slide: Slide| resized.iter().fold(slide, |s, change| change.slide(&s));
+        // A footer this copy added and took away again, where someone else added one first: theirs stays.
+        let leave = |base: &Slide, mut slide: Slide| {
+            let steps = || since.into_iter().flatten();
+            for (_, theirs) in steps().filter(|(own, _)| !own) {
+                let over = steps().filter(|(own, _)| *own).find_map(|(_, s)| s.footer_over(theirs));
+                if let Some(f) =
+                    over.filter(|f| kind_of(f).is_some_and(|k| slide.part == base.part && has_footer(base, k) && !has_footer(&slide, k)))
+                {
+                    slide.frames.push(f);
+                }
+            }
+            slide
+        };
         // Found where it was, unless another copy changed only its markup first (which the
         // fingerprint leaves out): then it merges below like any other change.
         let marked = |at: usize| {
@@ -398,7 +411,7 @@ impl SlidesView {
         let (at, after) = match self.slide_at(index, before).filter(|&at| !marked(at)) {
             Some(at) => {
                 let live = &self.slides()[at];
-                (at, resize(take_content(live, &step["after"])?))
+                (at, resize(leave(live, take_content(live, &step["after"])?)))
             }
             // Someone changed it first: what it was is among the steps this one's moved past.
             None => {
@@ -429,7 +442,7 @@ impl SlidesView {
                     true => index,
                 };
                 let at = self.slide_of(&base, index)?;
-                let theirs: Slide = resize(take_content(&base, &step["after"])?);
+                let theirs: Slide = resize(leave(&base, take_content(&base, &step["after"])?));
                 let base = resize(base);
                 (at, merge_slide(&base, &self.slides()[at], &theirs, false)?)
             }
@@ -721,7 +734,7 @@ impl Shared for SlidesView {
         }
     }
 
-    fn history_past(&mut self, others: &[SStep], _own: &[SStep], _was: &[SStep]) {
+    fn history_past(&mut self, others: &[SStep], _own: &[SStep], was: &[SStep]) {
         // Slides are found by their part, wherever they are.
         self.history.others_changed();
         for step in others {
@@ -729,9 +742,14 @@ impl Shared for SlidesView {
                 SStep::Resize { change, before, after, exact } => {
                     self.history.each_step(&mut |s| s.resize(*change, exact.then_some((&**before, &**after))));
                 }
-                SStep::Slide { before, after, .. } if after.part.is_some() => {
-                    for f in after.frames.iter().filter(|f| kind_of(f).is_some_and(|k| !has_footer(before, k))) {
-                        self.history.each_step(&mut |s| s.over_footer(&after.part, f));
+                // Their footer, added just before this copy's of the same kind, is what undo leaves.
+                SStep::Slide { .. } => {
+                    for own in was {
+                        let Some(f) = own.footer_over(step) else { continue };
+                        let steps = self.history.to_undo().rev().flat_map(|steps| steps.iter_mut().rev());
+                        if let Some(SStep::Slide { before, .. }) = steps.into_iter().find(|s| s.footer_over(step).is_some()) {
+                            before.frames.push(f);
+                        }
                     }
                 }
                 _ => {}
@@ -790,14 +808,11 @@ fn has_footer(slide: &Slide, kind: &str) -> bool {
 }
 
 impl SStep {
-    /// Someone added a footer to a slide just before this step did, so it changed theirs. Undoing it
-    /// leaves that.
-    fn over_footer(&mut self, part: &Option<String>, theirs: &Frame) {
-        let (SStep::Slide { before, after, .. }, Some(kind)) = (self, kind_of(theirs)) else { return };
-        let added = |was: &Slide, now: &Slide| now.part == *part && !has_footer(was, kind) && has_footer(now, kind);
-        if added(before, after) {
-            before.frames.push(theirs.clone());
-        }
+    /// The footer `theirs` added to a slide, when this adds one of the same kind there.
+    fn footer_over(&self, theirs: &SStep) -> Option<Frame> {
+        let (SStep::Slide { before, after, .. }, SStep::Slide { before: b, after: a, .. }) = (self, theirs) else { return None };
+        let new = |f: &&Frame| kind_of(f).is_some_and(|k| !has_footer(b, k) && !has_footer(before, k) && has_footer(after, k));
+        a.frames.iter().find(new).filter(|_| a.part.is_some() && a.part == after.part).cloned()
     }
 }
 
@@ -1829,6 +1844,35 @@ mod tests {
     }
 
     #[test]
+    fn a_footer_undone_before_someone_elses_arrives_leaves_theirs() {
+        let mut room = Room::new(&[&["One"]], 2);
+        show(&mut room.views[0], 0, json!({ "footer": "Mine" }));
+        show(&mut room.views[1], 0, json!({ "footer": "Yours" }));
+        room.send(0);
+        room.send(1);
+        assert!(room.views[1].undo());
+        room.views[1].collab_stage();
+        room.sync();
+        assert_eq!(room.agree(), ["One\nMine"]);
+        assert_eq!(designs(&room.views[0]), designs(&room.views[1]));
+    }
+
+    #[test]
+    fn a_footer_someone_took_away_and_brought_back_is_still_undone() {
+        let mut room = Room::new(&[&["One"]], 2);
+        show(&mut room.views[0], 0, json!({ "footer": "Mine" }));
+        room.sync();
+        show(&mut room.views[1], 0, json!({ "footer": null }));
+        room.sync();
+        assert!(room.views[1].undo());
+        room.sync();
+        assert_eq!(room.agree(), ["One\nMine"]);
+        assert!(room.views[0].undo());
+        room.sync();
+        assert_eq!(room.agree(), ["One"]);
+    }
+
+    #[test]
     fn undoing_an_agents_slide_size_leaves_others_footers_and_undo_alone() {
         let mut room = with_agent(&[&["Title", "Subtitle"], &["Two"]]);
         narrower(&mut room.views[1]);
@@ -1838,6 +1882,9 @@ mod tests {
         room.views[0].end_edit();
         room.sync();
         show(&mut room.views[0], 0, json!({ "number": true }));
+        room.sync();
+        // And once more, with the number's place there.
+        assert!(room.views[1].set_size(6_858_000, 9_144_000, false));
         room.sync();
         assert!(undo_agent(&mut room).0 > 0);
         for v in &room.views {

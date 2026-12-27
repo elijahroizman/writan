@@ -160,7 +160,11 @@ impl Decks {
         }
         if let SStep::Resize { change, before, after, .. } = step {
             if agent {
-                let (first, deck, _) = self.size.take().unwrap_or((*change, before.clone(), after.clone()));
+                let (first, deck) = match self.size.take() {
+                    // Layouts someone changed since the last one aren't put back as they were.
+                    Some((first, deck, made)) => (first, Arc::new(deck.unchanged(&made, before))),
+                    None => (*change, before.clone()),
+                };
                 self.size = Some((Change { from: first.from, ..*change }, deck, after.clone()));
             } else {
                 // The size someone picked after an agent did is the one it has.
