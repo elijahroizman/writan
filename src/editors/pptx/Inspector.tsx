@@ -218,7 +218,7 @@ export function Inspector({
                       <Trash2 size={15} />
                     </IconButton>
                   </Tools>
-                  <BackgroundFields engine={engine} indexes={selectedSlides} />
+                  <BackgroundFields key={selectedSlides.join()} engine={engine} indexes={selectedSlides} />
                 </Section>
               ) : slide ? (
                 <Section title="Slide" actions={<span className="block-count">{`${activeIndex + 1} of ${slides.length}`}</span>}>
@@ -246,7 +246,7 @@ export function Inspector({
                       <Trash2 size={15} />
                     </IconButton>
                   </Tools>
-                  <BackgroundFields engine={engine} indexes={selectedSlides} />
+                  <BackgroundFields key={activeIndex} engine={engine} indexes={selectedSlides} />
                 </Section>
               ) : null
             ) : null,
@@ -467,21 +467,31 @@ const BACKGROUNDS = [
 
 /** What's behind everything, and a way back to what it would have. */
 function BackgroundFields({ engine, indexes, fixed }: { engine: SlidesEngine; indexes: number[]; fixed?: boolean }) {
-  const { own, color, fill, master } = engine.background(indexes[0])
-  const set = (fill: Background | null) => engine.run({ cmd: 'background', indexes, fill })
+  const { own, color, fill: now, master } = engine.background(indexes[0])
+  // A picture was asked for, and isn't chosen yet: a web page may open its file chooser only on a click.
+  const [choosing, setChoosing] = useState(false)
+  const set = (fill: Background | null) => {
+    setChoosing(false)
+    engine.run({ cmd: 'background', indexes, fill })
+  }
+  const fill: Background | null = choosing ? { kind: 'picture', media: '' } : now
   // The color to go on with as another kind.
-  const shown = (fill?.kind === 'gradient' ? fill.from : fill?.kind === 'pattern' ? fill.back : color) ?? '#FFFFFF'
+  const shown = (now?.kind === 'gradient' ? now.from : now?.kind === 'pattern' ? now.back : color) ?? '#FFFFFF'
   const pick = async () => {
     const [file] = await pickImages({ multiple: false })
     if (!file) return
     const { bytes, type } = await loadImage(file, engine)
+    setChoosing(false)
     engine.backgroundPicture(indexes, bytes, type)
   }
   const change = (kind: string) => {
     if (kind === 'color') set({ kind, hex: shown })
     else if (kind === 'gradient') set({ kind, from: shown, to: engine.themeAt(indexes[0]).colors.accent1, angle: 90 })
     else if (kind === 'pattern') set({ kind, preset: 'pct20', fore: engine.themeAt(indexes[0]).colors.accent1, back: shown })
-    else void pick()
+    else {
+      setChoosing(true)
+      void pick()
+    }
   }
   return (
     <>
@@ -554,7 +564,7 @@ function LayoutSection({ engine, design }: { engine: SlidesEngine; design: Desig
           </IconButton>
         </Tools>
       )}
-      <BackgroundFields engine={engine} indexes={[index]} fixed={master} />
+      <BackgroundFields key={index} engine={engine} indexes={[index]} fixed={master} />
       <ActGrid columns={1}>
         <Act icon={<Plus size={15} />} label="New layout" onClick={() => engine.run({ cmd: 'addLayout', index, copy: false })} />
         {master && <Act icon={<Plus size={15} />} label="New master" onClick={() => addMaster(engine)} />}
