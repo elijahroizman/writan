@@ -141,7 +141,7 @@ fn changes_are_tracked_and_shared() {
     select(&mut v, 0, 0);
     // Nothing to change is no change.
     set(&mut v, json!({ "tabs": [], "shading": "", "borders": [{ "side": "top", "line": "none" }] }));
-    assert!(!ppr(&mut v, 0).contains("pPrChange"));
+    assert!(!ppr(&mut v, 0).contains("pPrChange") && !v.state_now().can_undo);
     set(&mut v, json!({ "keepNext": true }));
     let marked = ppr(&mut v, 0);
     assert!(marked.starts_with("<w:pPr><w:keepNext/><w:pPrChange ") && marked.ends_with("<w:pPr/></w:pPrChange></w:pPr>"), "{marked}");

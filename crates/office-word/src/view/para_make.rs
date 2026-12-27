@@ -294,7 +294,7 @@ impl WordView {
     pub fn set_para_format(&mut self, want: &ParaFormat) {
         let mut paras = self.selected_paras();
         let shared = want.tabs.as_ref().and_then(|_| self.para_format().tabs).unwrap_or_default();
-        let mut styles = Vec::new();
+        let (mut styles, mut changed) = (Vec::new(), false);
         for p in &mut paras {
             let styled = self.styled_format(p, &mut styles);
             let now = own_format(p, styled, self.doc.theme.as_ref());
@@ -317,7 +317,11 @@ impl WordView {
                 root.children.insert(0, Node::Element(ppr));
             }
             p.origin = Origin::new(root);
+            changed = true;
         }
-        self.put_selected(paras);
+        // Nor is it one to undo.
+        if changed {
+            self.put_selected(paras);
+        }
     }
 }
