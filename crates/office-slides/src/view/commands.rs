@@ -615,7 +615,7 @@ impl SlidesView {
     pub fn apply_layout(&mut self, layout: &str) {
         let active = self.sel.active;
         let Some(mut after) = self.slides().get(active).filter(|s| s.layout.as_deref() != Some(layout)).cloned() else { return };
-        self.to_layout(&mut after, active, layout);
+        self.put_on_layout(&mut after, active, layout);
         self.change_slide(active, None, |s| *s = after);
     }
 

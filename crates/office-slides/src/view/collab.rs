@@ -382,11 +382,12 @@ impl SlidesView {
         let leave = |base: &Slide, mut slide: Slide| {
             let steps = || since.into_iter().flatten();
             for (_, theirs) in steps().filter(|(own, _)| !own) {
-                let over = steps().filter(|(own, _)| *own).find_map(|(_, s)| s.footer_over(theirs));
-                if let Some(f) =
-                    over.filter(|f| kind_of(f).is_some_and(|k| slide.part == base.part && has_footer(base, k) && !has_footer(&slide, k)))
-                {
-                    slide.frames.push(f);
+                let here = matches!(theirs, SStep::Slide { after, .. } if after.part == base.part);
+                let over = steps().filter(|(own, _)| here && *own).map(|(_, s)| s.footers_over(theirs)).find(|over| !over.is_empty());
+                for f in over.into_iter().flatten() {
+                    if kind_of(&f).is_some_and(|k| has_footer(base, k) && !has_footer(&slide, k)) {
+                        slide.frames.push(f);
+                    }
                 }
             }
             slide
@@ -742,13 +743,23 @@ impl Shared for SlidesView {
                 SStep::Resize { change, before, after, exact } => {
                     self.history.each_step(&mut |s| s.resize(*change, exact.then_some((&**before, &**after))));
                 }
-                // Their footer, added just before this copy's of the same kind, is what undo leaves.
+                // Their footers, added just before this copy's of the same kinds, are what undo leaves,
+                // or redo when this copy's came back by undoing.
                 SStep::Slide { .. } => {
                     for own in was {
-                        let Some(f) = own.footer_over(step) else { continue };
-                        let steps = self.history.to_undo().rev().flat_map(|steps| steps.iter_mut().rev());
-                        if let Some(SStep::Slide { before, .. }) = steps.into_iter().find(|s| s.footer_over(step).is_some()) {
-                            before.frames.push(f);
+                        let theirs = own.footers_over(step);
+                        if theirs.is_empty() {
+                            continue;
+                        }
+                        let back = own.inverse();
+                        let redo = self.history.to_redo().rev().flat_map(|steps| steps.iter_mut()).find(|s| s.does(&back));
+                        if let Some(SStep::Slide { after, .. }) = redo {
+                            after.frames.extend(theirs);
+                            continue;
+                        }
+                        let undo = self.history.to_undo().rev().flat_map(|steps| steps.iter_mut().rev()).find(|s| s.does(own));
+                        if let Some(SStep::Slide { before, .. }) = undo {
+                            before.frames.extend(theirs);
                         }
                     }
                 }
@@ -808,11 +819,20 @@ fn has_footer(slide: &Slide, kind: &str) -> bool {
 }
 
 impl SStep {
-    /// The footer `theirs` added to a slide, when this adds one of the same kind there.
-    fn footer_over(&self, theirs: &SStep) -> Option<Frame> {
-        let (SStep::Slide { before, after, .. }, SStep::Slide { before: b, after: a, .. }) = (self, theirs) else { return None };
+    /// The footers `theirs` added to a slide of the kinds this adds there too.
+    fn footers_over(&self, theirs: &SStep) -> Vec<Frame> {
+        let (SStep::Slide { before, after, .. }, SStep::Slide { before: b, after: a, .. }) = (self, theirs) else { return Vec::new() };
+        if a.part.is_none() || a.part != after.part {
+            return Vec::new();
+        }
         let new = |f: &&Frame| kind_of(f).is_some_and(|k| !has_footer(b, k) && !has_footer(before, k) && has_footer(after, k));
-        a.frames.iter().find(new).filter(|_| a.part.is_some() && a.part == after.part).cloned()
+        a.frames.iter().filter(new).cloned().collect()
+    }
+
+    /// Whether this makes the same change to the same slide as `other`.
+    fn does(&self, other: &SStep) -> bool {
+        let (SStep::Slide { before, after, .. }, SStep::Slide { before: b, after: a, .. }) = (self, other) else { return false };
+        before.part == b.part && merge::same(before, b) && merge::same(after, a)
     }
 }
 
@@ -1831,16 +1851,16 @@ mod tests {
     #[test]
     fn undoing_a_footer_leaves_the_one_someone_added_just_before() {
         let mut room = Room::new(&[&["One"]], 2);
-        show(&mut room.views[0], 0, json!({ "footer": "Mine" }));
-        show(&mut room.views[1], 0, json!({ "footer": "Yours" }));
+        show(&mut room.views[0], 0, json!({ "footer": "Mine", "date": { "text": "Monday" } }));
+        show(&mut room.views[1], 0, json!({ "footer": "Yours", "date": { "text": "Friday" } }));
         at_once(&mut room, 0);
-        assert_eq!(room.agree(), ["One\nYours"]);
+        assert_eq!(room.agree(), ["One\nFriday\nYours"]);
         assert!(room.views[1].undo());
         room.sync();
-        assert_eq!(room.agree(), ["One\nMine"]);
+        assert_eq!(room.agree(), ["One\nMonday\nMine"]);
         assert!(room.views[1].redo());
         room.sync();
-        assert_eq!(room.agree(), ["One\nYours"]);
+        assert_eq!(room.agree(), ["One\nFriday\nYours"]);
     }
 
     #[test]
