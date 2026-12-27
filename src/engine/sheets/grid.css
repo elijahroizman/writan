@@ -264,6 +264,14 @@
   text-rendering: geometricPrecision;
 }
 
+/* Where someone has a new page start. */
+.sg-break {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  border: 0 dashed color-mix(in srgb, var(--accent, #4f8cff) 75%, transparent);
+}
+
 .sg-sel {
   position: absolute;
   background: color-mix(in srgb, var(--accent, #4f8cff) 12%, transparent);

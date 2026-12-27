@@ -75,6 +75,7 @@ export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]>
     { id: 'conditional', label: 'Conditional formatting' },
     { id: 'validation', label: 'Data validation' },
     { id: 'rows-columns', label: 'Rows and columns' },
+    { id: 'page-setup', label: 'Page setup' },
     { id: 'sheet', label: 'Sheet' },
     { id: 'check', label: 'Check' },
     { id: 'file', label: 'File' },
