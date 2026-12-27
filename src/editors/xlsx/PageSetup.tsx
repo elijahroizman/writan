@@ -1,13 +1,17 @@
-import { PanelBottom, SeparatorHorizontal } from 'lucide-react'
+import { Baseline, Bold, Italic, PanelBottom, SeparatorHorizontal, Strikethrough, Subscript, Superscript, Underline } from 'lucide-react'
 import { memo, useEffect, useRef, useState } from 'react'
 import type React from 'react'
-import { Act, ActGrid, BlockRow } from '../blocks'
-import { Button, Checkbox, Modal, NumberField, Section, Segmented, SelectField, Switch, TextField } from '../../components/ui'
+import { Act, ActGrid, BlockRow, ColorButton } from '../blocks'
+import { Button, Checkbox, IconButton, Modal, NumberField, Section, Segmented, SelectField, Switch, TextField } from '../../components/ui'
 import { useEngineSelector } from '../../engine/selector'
 import type { SheetsEngine } from '../../engine/sheets/engine'
-import { HEADER_FIELDS, joinSections, sectionsOf, sectionText, withText, type Sections } from '../../engine/sheets/headerCodes'
-import { lineText, type CommentsAs, type ErrorsAs, type PagePatch, type PageSetup } from '../../engine/sheets/pages'
+import { HEADER_FIELDS, joinSections, sectionsOf, sectionText, type HeaderLook, type Sections } from '../../engine/sheets/headerCodes'
+import { lineText, type CommentsAs, type ErrorsAs, type HeaderPicture, type PagePatch, type PageSetup } from '../../engine/sheets/pages'
 import { pageEnds, paperKnown, printedSetup } from '../../engine/sheets/setPage'
+import { toPngOrJpeg } from '../../lib/images/decode'
+import { shrinkPicture } from '../../lib/pictures'
+import { pickImages } from '../../lib/platform'
+import { HeaderText, type HeaderTextHandle } from './HeaderText'
 
 /** Changes the open sheet's page setup. Says why when it can't. */
 export type SetPage = (patch: PagePatch) => string | null
@@ -219,38 +223,71 @@ const PAGES = [
 const storedTexts = ({ texts }: PageSetup, of: (typeof PAGES)[number]['of']) => (of === 'usual' ? texts.usual : texts.kept[of === 'first' ? 0 : 1])
 const PLACES = ['Left', 'Center', 'Right']
 
+const FONTS = ['Arial', 'Calibri', 'Cambria', 'Courier New', 'Georgia', 'Times New Roman', 'Verdana']
+/** The largest a new picture starts out, in points: a logo, not a page. */
+const PICTURE_ROOM = [180, 60]
+
+/** Reads a picture, no bigger than print needs, as a kind Excel opens. */
+async function loadPicture(file: File) {
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  const type = file.type || file.name
+  const made = await shrinkPicture(bytes, type, 1500, 1500).catch(() => null)
+  return made && /png|jpeg|gif|bmp|tiff|emf|wmf/.test(made.type) ? made : toPngOrJpeg(bytes, type).catch(() => null)
+}
+
+/** A picture in a header, with its bytes when it's new. */
+type Picture = HeaderPicture & { bytes?: Uint8Array; type?: string }
+
 /** The headers and footers of a sheet, each in three parts. */
-export function HeaderDialog({ setup, name, setPage, onClose }: { setup: PageSetup; name: string; setPage: SetPage; onClose: () => void }) {
+export function HeaderDialog({ engine, setup, name, setPage, onClose }: { engine: SheetsEngine; setup: PageSetup; name: string; setPage: SetPage; onClose: () => void }) {
   const [first, setFirst] = useState(!!setup.texts.first)
   const [even, setEven] = useState(!!setup.texts.even)
   const [page, setPageKind] = useState<(typeof PAGES)[number]['of']>('usual')
   const [texts, setTexts] = useState(() => Object.fromEntries(PAGES.map(({ of }) => [of, storedTexts(setup, of).map(sectionsOf)])) as Record<string, Sections[]>)
+  const [pictures, setPictures] = useState<Record<string, Picture>>(setup.texts.pictures)
   const [edges, setEdges] = useState<[number, number]>([inches(setup.margins[4]), inches(setup.margins[5])])
   const [note, setNote] = useState<string | null>(null)
-  /** Where the next field goes: the text last typed in. */
-  const last = useRef<{ row: number; place: number; el: HTMLTextAreaElement } | null>(null)
+  const [normal] = useState(() => engine.normalFont())
+  const fields = useRef<Record<string, HeaderTextHandle | null>>({})
+  /** The part last typed in, which the buttons change, and how its text looks there. */
+  const [at, setAt] = useState<[row: number, place: number]>([0, 1])
+  const [look, setLook] = useState<HeaderLook>({})
+  const field = () => fields.current[at.join()]
 
-  const put = (row: number, place: number, text: string) =>
-    setTexts((all) => ({ ...all, [page]: all[page].map((s, r) => (r === row ? (s.map((t, p) => (p === place ? withText(t, text) : t)) as Sections) : s)) }))
-  const insert = (field: string) => {
-    const at = last.current
-    const [row, place] = at ? [at.row, at.place] : [0, 1]
-    const el = at?.el.isConnected ? at.el : document.querySelector<HTMLTextAreaElement>('.header-dialog textarea[data-at="0,1"]')!
-    const [from, to] = [el.selectionStart, el.selectionEnd]
-    put(row, place, `${el.value.slice(0, from)}&[${field}]${el.value.slice(to)}`)
-    requestAnimationFrame(() => {
-      el.focus()
-      el.selectionStart = el.selectionEnd = from + field.length + 3
-    })
+  const put = (row: number, place: number, codes: string) =>
+    setTexts((all) => ({ ...all, [page]: all[page].map((s, r) => (r === row ? (s.map((t, p) => (p === place ? codes : t)) as Sections) : s)) }))
+  const format = (patch: HeaderLook) => field()?.format((l) => ({ ...l, ...patch }))
+  const placeOf = (of: string, row: number, place: number) => `${'LCR'[place]}${row ? 'F' : 'H'}${of === 'usual' ? '' : of.toUpperCase()}`
+  const hasPicture = (codes: string) => sectionText(codes).includes('&[Picture]')
+  const addPicture = async () => {
+    const file = (await pickImages())[0]
+    if (!file) return
+    const made = await loadPicture(file)
+    if (!made) return setNote('Writan can’t read that picture.')
+    const natural = [made.width * 0.75, made.height * 0.75]
+    const fits = Math.min(1, PICTURE_ROOM[0] / natural[0], PICTURE_ROOM[1] / natural[1])
+    setNote(null)
+    setPictures((all) => ({ ...all, [placeOf(page, ...at)]: { media: '', width: natural[0] * fits, height: natural[1] * fits, bytes: made.bytes, type: made.type } }))
+    if (!hasPicture(texts[page][at[0]][at[1]])) field()?.insert('&[Picture]')
   }
   const save = () => {
-    const patch: PagePatch = { texts: {}, margins: {} }
+    const patch: PagePatch = { texts: {}, margins: {}, pictures: {} }
     for (const { of, header, footer } of PAGES) {
       const was = storedTexts(setup, of)
       for (const [i, key] of [header, footer].entries()) {
         const now = joinSections(texts[of][i])
         // One that says the same is left as the file has it.
         if (now !== joinSections(sectionsOf(was[i]))) patch.texts![key] = now
+        for (const [p, codes] of texts[of][i].entries()) {
+          const place = placeOf(of, i, p)
+          const [old, picture] = [setup.texts.pictures[place], pictures[place]]
+          if (!hasPicture(codes)) {
+            if (old) patch.pictures![place] = null
+          } else if (picture && picture !== old) {
+            const media = picture.bytes ? engine.doc.addHeaderPicture(picture.type!, picture.bytes) : picture.media
+            patch.pictures![place] = { media, width: picture.width, height: picture.height }
+          }
+        }
       }
     }
     if (first !== !!setup.texts.first) patch.differentFirst = first
@@ -262,54 +299,96 @@ export function HeaderDialog({ setup, name, setPage, onClose }: { setup: PageSet
     else onClose()
   }
   const kinds = [{ value: 'usual' as const, label: even ? 'Odd pages' : first ? 'Other pages' : 'All pages' }, ...(first ? [{ value: 'first' as const, label: 'First page' }] : []), ...(even ? [{ value: 'even' as const, label: 'Even pages' }] : [])]
+  const show = (kind: (typeof PAGES)[number]['of']) => {
+    setPageKind(kind)
+    setAt([0, 1])
+    setLook({})
+  }
   const toggle = (kind: 'first' | 'even', on: boolean) => {
     ;(kind === 'first' ? setFirst : setEven)(on)
-    setPageKind(on ? kind : 'usual')
-    last.current = null
+    show(on ? kind : 'usual')
   }
+  const own = pictures[placeOf(page, ...at)]
+  const picture = own && hasPicture(texts[page][at[0]][at[1]]) ? own : null
+  /** Both ways at once, as a picture keeps its shape. */
+  const resize = (side: 'width' | 'height', length: number) => {
+    if (!picture || !(length > 0)) return
+    const by = (length * 72) / picture[side]
+    setPictures((all) => ({ ...all, [placeOf(page, ...at)]: { ...picture, width: picture.width * by, height: picture.height * by } }))
+  }
+  // What's selected in the text stays so while its look changes.
+  const keep = (e: React.MouseEvent) => e.preventDefault()
+  const font = look.font ?? normal.name
   return (
     <Modal onClose={onClose} closeOnEscape layer="dialog">
       <div className="sort-dialog header-dialog" role="dialog" aria-modal="true" aria-label="Header and footer" onKeyDown={(e: React.KeyboardEvent) => e.key !== 'Escape' && e.key !== 'Tab' && e.stopPropagation()}>
         <h2>Header and footer of {name}</h2>
-        {kinds.length > 1 && (
-          <Segmented
-            value={page}
-            options={kinds}
-            onChange={(v) => {
-              last.current = null
-              setPageKind(v)
-            }}
-          />
-        )}
+        {kinds.length > 1 && <Segmented value={page} options={kinds} onChange={show} />}
+        <div className="header-look">
+          <SelectField value={font} options={[...new Set([font, normal.name, ...FONTS])].map((f) => ({ value: f, label: f }))} onChange={(f) => format({ font: f === normal.name ? undefined : f })} />
+          <NumberField label={<span className="sr-label">Font size</span>} value={look.size ?? normal.size} step={1} min={1} max={409} onCommit={(v) => format({ size: Math.round(v) === normal.size ? undefined : Math.round(v) })} />
+          <div className="header-tools" onMouseDown={keep}>
+            <IconButton label="Bold" active={!!look.bold} onClick={() => format({ bold: !look.bold })}>
+              <Bold size={15} />
+            </IconButton>
+            <IconButton label="Italic" active={!!look.italic} onClick={() => format({ italic: !look.italic })}>
+              <Italic size={15} />
+            </IconButton>
+            <IconButton label="Underline" active={!!look.underline} onClick={() => format({ underline: look.underline ? undefined : 'single' })}>
+              <Underline size={15} />
+            </IconButton>
+            <IconButton label="Strikethrough" active={!!look.strike} onClick={() => format({ strike: !look.strike })}>
+              <Strikethrough size={15} />
+            </IconButton>
+            <IconButton label="Superscript" active={look.vert === 'super'} onClick={() => format({ vert: look.vert === 'super' ? undefined : 'super' })}>
+              <Superscript size={15} />
+            </IconButton>
+            <IconButton label="Subscript" active={look.vert === 'sub'} onClick={() => format({ vert: look.vert === 'sub' ? undefined : 'sub' })}>
+              <Subscript size={15} />
+            </IconButton>
+          </div>
+          <ColorButton value={look.color?.length === 6 && !/[+-]/.test(look.color) ? `#${look.color}` : null} label="Text color" icon={<Baseline size={15} />} onChange={(hex) => format({ color: hex.replace('#', '').slice(0, 6).toUpperCase() })} />
+        </div>
         {['Header', 'Footer'].map((label, row) => (
           <div className="header-row" key={label}>
             <span className="field-caption">{label}</span>
             <div className="header-parts">
               {PLACES.map((place, p) => (
-                <label className="field header-part" key={`${page}-${place}`}>
-                  <textarea
-                    rows={2}
-                    data-at={`${row},${p}`}
-                    aria-label={`${label}, ${place.toLowerCase()}`}
+                <div className="field header-part" key={`${page}-${place}`}>
+                  <HeaderText
+                    codes={texts[page][row][p]}
+                    normal={normal.size}
+                    label={`${label}, ${place.toLowerCase()}`}
                     placeholder={place}
-                    spellCheck={false}
-                    value={sectionText(texts[page][row][p])}
-                    onFocus={(e) => (last.current = { row, place: p, el: e.currentTarget })}
-                    onChange={(e) => put(row, p, e.currentTarget.value)}
+                    handle={(h) => void (fields.current[`${row},${p}`] = h)}
+                    onChange={(codes) => put(row, p, codes)}
+                    onSelect={(l) => {
+                      setAt([row, p])
+                      setLook(l)
+                    }}
                   />
-                </label>
+                </div>
               ))}
             </div>
           </div>
         ))}
-        <div className="header-fields" role="group" aria-label="Insert">
+        <div className="header-fields" role="group" aria-label="Insert" onMouseDown={keep}>
           {HEADER_FIELDS.map((f) => (
-            // The text being typed keeps the caret.
-            <Button key={f.name} onMouseDown={(e) => e.preventDefault()} onClick={() => insert(f.name)}>
+            <Button key={f.name} onClick={() => field()?.insert(`&[${f.name}]`)}>
               {f.label}
             </Button>
           ))}
+          <Button onClick={() => void addPicture()}>Picture…</Button>
         </div>
+        {picture && (
+          <>
+            <span className="field-caption">Picture, inches</span>
+            <div className="grid-2">
+              <NumberField label="W" value={inches(picture.width)} precision={2} step={0.25} min={0.05} max={48} onCommit={(v) => resize('width', v)} />
+              <NumberField label="H" value={inches(picture.height)} precision={2} step={0.25} min={0.05} max={48} onCommit={(v) => resize('height', v)} />
+            </div>
+          </>
+        )}
         <div className="header-options">
           <Checkbox checked={first} onChange={(on) => toggle('first', on)} label="Different first page" />
           <Checkbox checked={even} onChange={(on) => toggle('even', on)} label="Different odd and even pages" />

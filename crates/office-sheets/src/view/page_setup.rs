@@ -928,6 +928,12 @@ impl SheetsView {
         out
     }
 
+    /// The font of the workbook's normal text, and its size in points.
+    pub fn normal_font(&self) -> (String, f64) {
+        let font = crate::excel(&self.doc).and_then(|x| x.styles.normal_font());
+        (font.and_then(|f| f.name.clone()).unwrap_or_else(|| "Calibri".into()), font.and_then(|f| f.size).unwrap_or(super::DEFAULT_PT))
+    }
+
     /// The style of the workbook's normal text.
     pub fn normal_style(&mut self) -> u32 {
         let font = crate::excel(&self.doc).and_then(|x| x.styles.normal_font()).cloned().unwrap_or_default();

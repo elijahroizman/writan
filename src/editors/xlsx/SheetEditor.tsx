@@ -1340,6 +1340,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       )}
       {headers && (
         <HeaderDialog
+          engine={engine}
           setup={headers}
           name={engine.sheets[sheet]?.name ?? ''}
           setPage={setPage}

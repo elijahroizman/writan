@@ -5,6 +5,13 @@ import { columnName } from '../../lib/columnName'
 import type { PaintItem } from '../paint'
 import type { Geometry, PrintRange } from './engine'
 
+/** A picture in a header or footer, its size in points. */
+export interface HeaderPicture {
+  media: string
+  width: number
+  height: number
+}
+
 /** What prints for a formula's error. */
 export type ErrorsAs = 'shown' | 'blank' | 'dashes' | 'notAvailable'
 /** Where comments print: nowhere, on pages after the sheet's, or for notes that always show, where they are. */
@@ -54,6 +61,8 @@ export interface PageSetup {
     even: [string, string] | null
     /** The first page's and even pages' as the file has them, on or not. */
     kept: [[string, string], [string, string]]
+    /** The pictures in them, by the place each is in: `LH` for the usual header's left, `CFEVEN` for the middle of even pages' footer. */
+    pictures: Record<string, HeaderPicture>
     ownSize: boolean
     ownMargins: boolean
   }
@@ -90,6 +99,8 @@ export interface PagePatch {
   noBreaks?: boolean
   /** By their names in the file (`oddHeader`), in Excel's codes. */
   texts?: Record<string, string>
+  /** Pictures in them, by their places, or null for none. */
+  pictures?: Record<string, HeaderPicture | null>
   differentFirst?: boolean
   differentEven?: boolean
 }
