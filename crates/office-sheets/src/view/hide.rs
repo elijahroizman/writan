@@ -41,14 +41,17 @@ impl SheetsView {
         if self.sheets().get(sheet).is_none() {
             return Err("That sheet is gone".into());
         }
-        let grid = self.grid(sheet);
+        self.grid(sheet);
+        let grid = &self.grids[&sheet];
         let count = if rows { grid.rows } else { grid.cols };
         let (mut from, mut to) = (*lines.start(), (*lines.end()).min(count.saturating_sub(1)));
         if from > to {
             return Ok(());
         }
         if !hide {
-            let gone = |i: u32| if rows { grid.height(i) <= 0.0 } else { grid.width(i) <= 0.0 };
+            // What a filter leaves out is the filter's to show.
+            let filtered = if rows { self.filtered_out(sheet, 0..=count.saturating_sub(1)) } else { Default::default() };
+            let gone = |i: u32| if rows { grid.height(i) <= 0.0 && !filtered.contains(&i) } else { grid.width(i) <= 0.0 };
             if !(from..=to).any(gone) {
                 from = (0..from).rev().take_while(|&i| gone(i)).last().unwrap_or(from);
                 to = (to + 1..count).take_while(|&i| gone(i)).last().unwrap_or(to);
@@ -81,8 +84,10 @@ impl SheetsView {
             let before = s.rows.binary_search_by_key(&row, |r| r.index).ok().map(|i| s.rows[i].origin.clone());
             let mut el = before.as_ref().and_then(Origin::get).cloned().unwrap_or_else(|| Element::new(ns::X, "row"));
             set(&mut el, "ht", "customHeight", hide);
+            // A row that says nothing and holds nothing isn't there.
+            let holds = s.rows.binary_search_by_key(&row, |r| r.index).is_ok_and(|i| !s.rows[i].cells.is_empty());
             let bare = el.attrs.is_empty() && el.children.is_empty();
-            let after = Some(if bare { Origin::default() } else { Origin::new(el) });
+            let after = if bare { holds.then(Origin::default) } else { Some(Origin::new(el)) };
             apply_row_origin(s, row, after.as_ref());
             CStep::RowOrigin { sheet, row, before, after }
         };
@@ -93,7 +98,8 @@ impl SheetsView {
         let unit = CharWidth::of(&self.doc);
         let Some(s) = self.sheets().get(sheet) else { return Vec::new() };
         let (before_origin, size) = (s.origin.clone(), s.size);
-        let mut root = before_origin.get().cloned().unwrap_or_else(super::rules::new_worksheet);
+        let old = before_origin.get().cloned().unwrap_or_else(super::rules::new_worksheet);
+        let mut root = old.clone();
         let usual = office_core::model::format_number(lines::default_chars(Some(&root), unit));
         lines::edit_columns(&mut root, unit, from, to, |c| {
             set(c, "width", "customWidth", hide);
@@ -102,7 +108,7 @@ impl SheetsView {
                 c.set_attr("", "width", usual.clone());
             }
         });
-        if before_origin.get() == Some(&root) {
+        if old == root {
             return Vec::new();
         }
         let after_origin = Origin::new(root);
@@ -153,7 +159,8 @@ mod tests {
         v.redo();
         v.redo();
         // Showing brings back the sizes they had, and leaves nothing behind.
-        v.hide_lines(0, true, 0..=9, false).unwrap();
+        v.hide_lines(0, true, 14..=15, true).unwrap();
+        v.hide_lines(0, true, 0..=20, false).unwrap();
         v.hide_lines(0, false, 0..=9, false).unwrap();
         assert_eq!((hidden(&mut v), v.grid(0).width(2)), ((vec![], vec![]), 200.0));
         assert_eq!(saved(&mut v), before);
@@ -194,7 +201,8 @@ mod tests {
         v.toggle_filter(0, range).unwrap();
         v.set_filter(0, CellRef::new(0, 0), &["3".to_string()], None).unwrap();
         v.hide_lines(0, true, 12..=12, true).unwrap();
-        v.hide_lines(0, true, 0..=20, false).unwrap();
+        // Beside it, past a row that's the filter's.
+        v.hide_lines(0, true, 2..=11, false).unwrap();
         assert_eq!(hidden(&mut v).0, [2]);
     }
 
@@ -203,6 +211,15 @@ mod tests {
         let mut v = book();
         v.set_column_width(0, 1, Some(120.0));
         v.hide_lines(0, false, 3..=5, true).unwrap();
+        // One put in among hidden ones shows, and one between two alike is as wide as they are.
+        v.shift_cols(0, 4, 1);
+        assert_eq!(hidden(&mut v).1, [3, 5, 6]);
+        v.undo();
+        v.set_column_width(0, 2, Some(120.0));
+        v.shift_cols(0, 2, 1);
+        assert_eq!((1..4).map(|c| v.grid(0).width(c)).collect::<Vec<_>>(), [120.0; 3]);
+        v.undo();
+        v.undo();
         v.shift_cols(0, 0, 2);
         assert_eq!((v.grid(0).width(3), hidden(&mut v).1), (120.0, vec![5, 6, 7]));
         v.shift_cols(0, 3, -3);

@@ -812,14 +812,14 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     const sheet = engine.state.sheet
     const g = engine.geometryOf(sheet)
     if (engine.state.csv) return []
+    const [allRows, allCols] = [r0 === 0 && r1 === g.info.rows - 1, c0 === 0 && c1 === g.info.cols - 1]
     const items = (rows: boolean, from: number, to: number): MenuEntry[] => {
       const what = rows ? 'rows' : 'columns'
       return [
-        { label: `Hide ${what}`, icon: <EyeOff size={14} />, onSelect: () => tell(`Can’t hide these ${what}`, { cmd: 'hideLines', sheet, rows, from, to, hide: true }) },
+        { label: `Hide ${what}`, icon: <EyeOff size={14} />, disabled: rows ? allRows : allCols, onSelect: () => tell(`Can’t hide these ${what}`, { cmd: 'hideLines', sheet, rows, from, to, hide: true }) },
         { label: `Show hidden ${what}`, icon: <Eye size={14} />, disabled: !g.hidesAny(rows, from, to), onSelect: () => run({ cmd: 'hideLines', sheet, rows, from, to, hide: false }) },
       ]
     }
-    const [allRows, allCols] = [r0 === 0 && r1 === g.info.rows - 1, c0 === 0 && c1 === g.info.cols - 1]
     return [...(allCols ? items(true, r0, r1) : []), ...(allRows ? items(false, c0, c1) : [])]
   }
 
@@ -1703,7 +1703,8 @@ const HideLinesActs = memo(function HideLinesActs({ engine, onRun }: { engine: S
   if (csv) return null
   const hide = (rows: boolean, hide: boolean) => {
     const { r0, c0, r1, c1 } = engine.range
-    onRun({ cmd: 'hideLines', sheet: engine.state.sheet, rows, from: rows ? r0 : c0, to: rows ? r1 : c1, hide })
+    const out = onRun({ cmd: 'hideLines', sheet: engine.state.sheet, rows, from: rows ? r0 : c0, to: rows ? r1 : c1, hide }) as { error?: string } | null
+    if (out?.error) void showDialog({ kind: 'info', title: 'Can’t hide these rows', message: out.error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
   }
   return (
     <>

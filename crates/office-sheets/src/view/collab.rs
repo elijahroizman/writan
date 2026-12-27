@@ -4295,7 +4295,11 @@ mod tests {
             let s = &v.sheets()[0];
             let cells: Vec<_> = s.rows.iter().flat_map(|r| r.cells.iter().map(|c| (r.index, c.col, c.value.clone()))).collect();
             let heights: Vec<_> = (0..12).map(|r| crate::row_height(&v.doc, 0, r)).collect();
-            let widths: Vec<_> = (0..12).map(|c| crate::column_width(&v.doc, 0, c)).collect();
+            let hides = |e: &Element| e.attr("hidden") == Some("1");
+            let n = |c: &Element, k: &str| c.attr(k).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+            let cols: Vec<&Element> = s.origin.get().and_then(|o| o.child(ns::X, "cols")).into_iter().flat_map(Element::elements).collect();
+            let hidden = |c: u32| cols.iter().any(|e| hides(e) && (n(e, "min")..=n(e, "max")).contains(&(c + 1)));
+            let widths: Vec<_> = (0..12).map(|c| (crate::column_width(&v.doc, 0, c), hidden(c))).collect();
             let mut merges: Vec<_> = s.merges.iter().map(Range::to_string).collect();
             merges.sort();
             let rules = s.origin.get().into_iter().flat_map(|o| o.elements()).filter(|e| e.local == "conditionalFormatting");
@@ -4303,7 +4307,7 @@ mod tests {
             (cells.into_iter().filter(|c| c.2 != Value::Empty).collect::<Vec<_>>(), heights, widths, merges, rules)
         };
         // Items 2 and 3 are gone. What someone does then, and the same where nothing went.
-        let kept: [(&str, Edit, Edit); 8] = [
+        let kept: [(&str, Edit, Edit); 9] = [
             (
                 "a height below",
                 |v, _| v.set_row_height(0, 2, Some(60.0)),
@@ -4319,6 +4323,14 @@ mod tests {
                 "a width",
                 |v, _| v.set_column_width(0, 2, Some(200.0)),
                 |v, rows| v.set_column_width(0, if rows { 2 } else { 4 }, Some(200.0)),
+            ),
+            (
+                "columns hidden on both sides",
+                |v, _| v.hide_lines(0, false, 0..=1, true).unwrap(),
+                |v, rows| {
+                    v.hide_lines(0, false, 0..=0, true).unwrap();
+                    v.hide_lines(0, false, if rows { 1..=1 } else { 3..=3 }, true).unwrap();
+                },
             ),
             ("a merge below", |v, rows| merge(v, rows, "A3:B3"), |v, rows| merge(v, rows, "A5:B5")),
             ("a merge across", |v, rows| merge(v, rows, "D1:D2"), |v, rows| merge(v, rows, "D1:D4")),

@@ -1176,8 +1176,8 @@ export const Grid = memo(function Grid({
             {pinR > 0 && pane('top', g.width * z, pinH, { r0: 0, r1: pinR, c0, c1 })}
             {pinC > 0 && pane('left', pinW, g.height * z, { r0, r1, c0: 0, c1: pinC })}
             {pinR > 0 && pinC > 0 && pane('topleft', pinW, pinH, { r0: 0, r1: pinR, c0: 0, c1: pinC })}
-            {pinC > 0 && <div className="sg-colheads" style={{ width: pinW }}>{Array.from({ length: pinC }, (_, c) => colHead(c))}</div>}
-            {pinR > 0 && <div className="sg-rowheads" style={{ height: pinH }}>{Array.from({ length: pinR }, (_, r) => rowHead(r))}</div>}
+            {pinC > 0 && <div className="sg-colheads" style={{ width: pinW }}>{Array.from({ length: pinC }, (_, c) => g.x(c + 1) > g.x(c) && colHead(c))}</div>}
+            {pinR > 0 && <div className="sg-rowheads" style={{ height: pinH }}>{Array.from({ length: pinR }, (_, r) => g.y(r + 1) > g.y(r) && rowHead(r))}</div>}
           </div>
         )}
         <textarea
