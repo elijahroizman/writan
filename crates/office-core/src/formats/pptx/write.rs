@@ -356,6 +356,10 @@ fn write_slide(slide: &Slide, part: &str, out: &mut Out, removed_jumps: &std::co
         .and_then(|id| id.parse().ok())
         .unwrap_or(1);
     let mut ids = FrameIds::new(&slide.frames, root_id);
+    if let Some(bg) = c_sld.child_mut(ns::P, "bg") {
+        ctx.pictures(out, bg)?;
+    }
+    let tree = c_sld.child_or_insert(ns::P, "spTree");
     let mut shapes = Vec::new();
     for frame in &slide.frames {
         if let Some(mut el) = write_frame(frame, &mut ctx, out, &mut ids)? {

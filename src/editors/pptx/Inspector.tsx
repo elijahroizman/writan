@@ -56,7 +56,8 @@ import type { ReactNode } from 'react'
 import { memo, useEffect, useMemo, useState } from 'react'
 import { useCollab } from '../../collab/state'
 import { useEngineSelector } from '../../engine/selector'
-import { showError } from '../../lib/platform'
+import { loadImage } from './loadImage'
+import { pickImages, showError } from '../../lib/platform'
 import { Act, ActGrid, BlockRow, Count, FormatPainter, InspectorBlocks, NamedColors, Tools } from '../blocks'
 import { UrlField } from '../UrlField'
 import { AltTextSection } from '../AltText'
@@ -74,7 +75,7 @@ import { TABLE_LOOKS, isTable, themeLook } from './table'
 import { DIRECTIONS, TRANSITIONS, changeTransition } from './transitions'
 import { parseVideoLink } from './video'
 import type { Deck, Element, Transition } from './types'
-import type { ChartInfo, DesignInfo, Footers, ShapeLook, SlidesEngine, TextLook } from '../../engine/slides/engine'
+import type { Background, ChartInfo, DesignInfo, Footers, ShapeLook, SlidesEngine, TextLook } from '../../engine/slides/engine'
 import { DESIGNS } from '../../engine/slides/engine'
 import { DATE_FIELDS, dateField } from '../../engine/dates'
 import { languages } from '../../lib/region'
@@ -217,6 +218,7 @@ export function Inspector({
                       <Trash2 size={15} />
                     </IconButton>
                   </Tools>
+                  <BackgroundFields engine={engine} indexes={selectedSlides} />
                 </Section>
               ) : slide ? (
                 <Section title="Slide" actions={<span className="block-count">{`${activeIndex + 1} of ${slides.length}`}</span>}>
@@ -244,7 +246,7 @@ export function Inspector({
                       <Trash2 size={15} />
                     </IconButton>
                   </Tools>
-                  <Background engine={engine} index={activeIndex} />
+                  <BackgroundFields engine={engine} indexes={selectedSlides} />
                 </Section>
               ) : null
             ) : null,
@@ -446,19 +448,77 @@ const ThemeSection = memo(function ThemeSection({ engine, index }: { engine: Sli
   )
 })
 
-/** The color behind everything, and a way back to the one it would have. */
-function Background({ engine, index, fixed }: { engine: SlidesEngine; index: number; fixed?: boolean }) {
-  const { own, color } = engine.background(index)
-  const set = (hex: string | null) => engine.run({ cmd: 'background', indexes: [index], hex })
-  const field = <ColorField value={color} label="Background" onChange={(hex) => set(`#${hex}`)} />
-  if (fixed) return field
+/** PowerPoint's patterns, in its order and by its names. */
+const PATTERNS = Object.entries({
+  pct5: '5%', pct10: '10%', pct20: '20%', pct25: '25%', pct30: '30%', pct40: '40%', pct50: '50%', pct60: '60%', pct70: '70%', pct75: '75%', pct80: '80%', pct90: '90%',
+  ltDnDiag: 'Light downward diagonal', ltUpDiag: 'Light upward diagonal', dkDnDiag: 'Dark downward diagonal', dkUpDiag: 'Dark upward diagonal', wdDnDiag: 'Wide downward diagonal', wdUpDiag: 'Wide upward diagonal',
+  ltVert: 'Light vertical', ltHorz: 'Light horizontal', narVert: 'Narrow vertical', narHorz: 'Narrow horizontal', dkVert: 'Dark vertical', dkHorz: 'Dark horizontal',
+  dashDnDiag: 'Dashed downward diagonal', dashUpDiag: 'Dashed upward diagonal', dashHorz: 'Dashed horizontal', dashVert: 'Dashed vertical',
+  smConfetti: 'Small confetti', lgConfetti: 'Large confetti', zigZag: 'Zigzag', wave: 'Wave', diagBrick: 'Diagonal brick', horzBrick: 'Horizontal brick', weave: 'Weave', plaid: 'Plaid', divot: 'Divot',
+  dotGrid: 'Dotted grid', dotDmnd: 'Dotted diamond', shingle: 'Shingle', trellis: 'Trellis', sphere: 'Sphere', smGrid: 'Small grid', lgGrid: 'Large grid', smCheck: 'Small checkerboard', lgCheck: 'Large checkerboard', openDmnd: 'Outlined diamond', solidDmnd: 'Solid diamond',
+}).map(([value, label]) => ({ value, label }))
+
+const BACKGROUNDS = [
+  { value: 'color', label: 'Color' },
+  { value: 'gradient', label: 'Gradient' },
+  { value: 'pattern', label: 'Pattern' },
+  { value: 'picture', label: 'Picture' },
+]
+
+/** What's behind everything, and a way back to what it would have. */
+function BackgroundFields({ engine, indexes, fixed }: { engine: SlidesEngine; indexes: number[]; fixed?: boolean }) {
+  const { own, color, fill, master } = engine.background(indexes[0])
+  const set = (fill: Background | null) => engine.run({ cmd: 'background', indexes, fill })
+  // The color to go on with as another kind.
+  const shown = (fill?.kind === 'gradient' ? fill.from : fill?.kind === 'pattern' ? fill.back : color) ?? '#FFFFFF'
+  const pick = async () => {
+    const [file] = await pickImages({ multiple: false })
+    if (!file) return
+    const { bytes, type } = await loadImage(file, engine)
+    engine.backgroundPicture(indexes, bytes, type)
+  }
+  const change = (kind: string) => {
+    if (kind === 'color') set({ kind, hex: shown })
+    else if (kind === 'gradient') set({ kind, from: shown, to: engine.themeAt(indexes[0]).colors.accent1, angle: 90 })
+    else if (kind === 'pattern') set({ kind, preset: 'pct20', fore: engine.themeAt(indexes[0]).colors.accent1, back: shown })
+    else void pick()
+  }
   return (
-    <div className="docx-color-row">
-      {field}
-      <Button disabled={!own} title="Use the background it would have" onClick={() => set(null)}>
-        Reset
-      </Button>
-    </div>
+    <>
+      <div className="docx-color-row">
+        <SelectField label="Background" value={fill?.kind ?? null} placeholder="Theme" options={BACKGROUNDS} onChange={change} />
+        {!fixed && (
+          <Button disabled={!own} title="Use the background it would have" onClick={() => set(null)}>
+            Reset
+          </Button>
+        )}
+      </div>
+      {(!fill || fill.kind === 'color') && <ColorField value={color} label="Background color" onChange={(hex) => set({ kind: 'color', hex: `#${hex}` })} />}
+      {fill?.kind === 'gradient' && (
+        <>
+          <div className="grid-2">
+            <ColorField value={fill.from} label="From" onChange={(hex) => set({ ...fill, from: `#${hex}` })} />
+            <ColorField value={fill.to} label="To" onChange={(hex) => set({ ...fill, to: `#${hex}` })} />
+          </div>
+          <NumberField label="∠" value={Math.round(fill.angle)} suffix="°" onCommit={(angle) => set({ ...fill, angle })} />
+        </>
+      )}
+      {fill?.kind === 'pattern' && (
+        <>
+          <SelectField value={fill.preset} options={PATTERNS} onChange={(preset) => set({ ...fill, preset })} />
+          <div className="grid-2">
+            <ColorField value={fill.fore} label="Lines" onChange={(hex) => set({ ...fill, fore: `#${hex}` })} />
+            <ColorField value={fill.back} label="Behind them" onChange={(hex) => set({ ...fill, back: `#${hex}` })} />
+          </div>
+        </>
+      )}
+      {fill?.kind === 'picture' && (
+        <ActGrid columns={1}>
+          <Act icon={<ImageIcon size={15} />} label="Choose picture" onClick={() => void pick()} />
+        </ActGrid>
+      )}
+      {!fixed && <BlockRow end={<Switch label="Master’s shapes" checked={master} onChange={(show) => engine.run({ cmd: 'masterShapes', indexes, show })} />}>Master’s shapes</BlockRow>}
+    </>
   )
 }
 
@@ -494,7 +554,7 @@ function LayoutSection({ engine, design }: { engine: SlidesEngine; design: Desig
           </IconButton>
         </Tools>
       )}
-      <Background engine={engine} index={index} fixed={master} />
+      <BackgroundFields engine={engine} indexes={[index]} fixed={master} />
       <ActGrid columns={1}>
         <Act icon={<Plus size={15} />} label="New layout" onClick={() => engine.run({ cmd: 'addLayout', index, copy: false })} />
         {master && <Act icon={<Plus size={15} />} label="New master" onClick={() => addMaster(engine)} />}

@@ -97,6 +97,23 @@ export interface DesignInfo {
   revision: number
 }
 
+/** What's behind everything on a slide, with colors as `#RRGGBB`. */
+export type Background =
+  | { kind: 'color'; hex: string }
+  | { kind: 'gradient'; from: string; to: string; angle: number }
+  | { kind: 'pattern'; preset: string; fore: string; back: string }
+  | { kind: 'picture'; media: string }
+
+export interface Behind {
+  /** Whether it has a background of its own, and not its layout's or master's. */
+  own: boolean
+  /** The color it shows, or about what it comes to. */
+  color: string | null
+  fill: Background | null
+  /** Whether the master's shapes show on it. */
+  master: boolean
+}
+
 export interface LayoutInfo {
   path: string
   name: string
@@ -525,10 +542,14 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     return this.state.active >= DESIGNS
   }
 
-  /** Whether a slide, layout or master has a background of its own, and the color it shows. */
-  background(index: number): { own: boolean; color: string | null } {
-    const [own, color] = JSON.parse(this.doc.background(index)) as [boolean, string | null]
-    return { own, color }
+  /** What a slide, layout or master shows behind everything. */
+  background(index: number): Behind {
+    return (JSON.parse(this.doc.background(index)) as Behind | null) ?? { own: false, color: null, fill: null, master: true }
+  }
+
+  backgroundPicture(indexes: number[], bytes: Uint8Array, contentType: string) {
+    this.doc.backgroundPicture(Uint32Array.from(indexes), bytes, contentType)
+    this.refresh()
   }
 
   /** Keep only the last chart the inspector requested. */

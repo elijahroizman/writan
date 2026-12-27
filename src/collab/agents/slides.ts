@@ -1064,7 +1064,7 @@ export async function slidesTool(e: SlidesEngine, name: string, args: Args, loca
       grouped(e, () => {
         e.run({ cmd: 'setActive', index: i })
         if (layout) e.run({ cmd: 'applyLayout', layout: layout.path })
-        if (background !== undefined) e.run({ cmd: 'background', indexes: [i], hex: background })
+        if (background !== undefined) e.run({ cmd: 'background', indexes: [i], fill: background && { kind: 'color', hex: background } })
         if (hidden !== undefined && hidden !== e.slides[i].hidden) e.run({ cmd: 'toggleHidden', indexes: [i] })
         if (notes !== undefined) e.run({ cmd: 'notes', index: i, text: notes })
         if (to !== undefined && to !== i) {

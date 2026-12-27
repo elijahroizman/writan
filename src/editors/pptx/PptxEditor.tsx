@@ -39,7 +39,6 @@ import type { Element, SlideInfo } from '../../engine/slides/engine'
 import { DESIGNS, SlidesEngine } from '../../engine/slides/engine'
 import { slidesPdfSnapshot } from '../../engine/slides/pdf'
 import { SlideCanvas, SLIDES_CLIPBOARD, toggleText } from '../../engine/slides/SlideCanvas'
-import { shrinkPicture } from '../../lib/pictures'
 import { editPicture } from '../../lib/editPicture'
 import { usePinchZoom } from '../../lib/pinch'
 import { missingPicture, pasteFailed } from '../../lib/pastePicture'
@@ -59,6 +58,7 @@ import { painterActions } from '../blocks'
 import type { Restack } from './arrange'
 import { DesignStrip } from './DesignStrip'
 import { addMaster, canGroup, Inspector, lastMaster, placeOfLayout } from './Inspector'
+import { loadImage } from './loadImage'
 import { NotesPane } from './Notes'
 import type { Audience } from './audience'
 import { openAudience } from './audience'
@@ -1161,17 +1161,6 @@ const ZOOM_STEPS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2
 function isTextTarget(target: EventTarget | null) {
   const el = target instanceof HTMLElement ? target : null
   return !!el && !el.closest('[data-engine-input]') && (el.isContentEditable || !!el.closest('input, textarea, select'))
-}
-
-/**
- * Read an image for the slide. One far bigger than the slide could ever show (a phone photo,
- * a Retina screenshot) is scaled down to twice the slide's size, which keeps the slide, its
- * thumbnail and the saved file quick. Smaller ones are kept byte for byte.
- */
-async function loadImage(file: File, deck: { width: number; height: number }) {
-  const bytes = new Uint8Array(await file.arrayBuffer())
-  const type = file.type || 'image/png'
-  return (await shrinkPicture(bytes, type, deck.width * 2, deck.height * 2)) ?? { bytes, type, width: 400, height: 300 }
 }
 
 /** Render every visible slide into the print root, a page each, turned as the slides are, then print. */
