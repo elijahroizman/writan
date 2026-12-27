@@ -920,20 +920,6 @@ pub(crate) struct Known<'a> {
     pub(crate) across: Option<&'a FxHashMap<CellKey, Vec<usize>>>,
 }
 
-/// The formulas in a circular reference among `keys`, worked out without keeping any result, and
-/// those that keep their stored result in one ([`SubsetEval::held`]).
-pub(crate) fn evaluate_parsed(
-    doc: &Document,
-    now: Option<f64>,
-    formulas: &FxHashMap<CellKey, Rc<Expr>>,
-    keys: &[CellKey],
-    circular: &[(usize, CellRef)],
-    tables_cached: Option<&[Table]>,
-) -> (Vec<(usize, CellRef)>, Vec<CellKey>) {
-    let ev = evaluate_subset(doc, now, formulas, keys, Known { tables: tables_cached, keep_stored: true, circular, ..Known::default() });
-    (ev.circular, ev.held)
-}
-
 /// Evaluates `keys` using `formulas`, as `known` says.
 pub(crate) fn evaluate_subset(
     doc: &Document,
@@ -1066,6 +1052,8 @@ pub(crate) fn evaluate_subset(
     let mut kept = Vec::new();
     let results = keys
         .iter()
+        // A formula in a cell that one entered with Ctrl+Shift+Enter fills shows that one's result there.
+        .filter(|k| arrays.children.is_empty() || arrays.children.get(k).is_none_or(|a| arrays.anchors[a].1))
         .filter_map(|k| {
             if circular.contains(k) && holds(&book, k) {
                 kept.push(*k);

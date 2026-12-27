@@ -1902,11 +1902,12 @@ impl CompiledCriterion {
         Some(&self.operand)
     }
 
+    /// Whether a cell meets it. An empty one isn't 0, nor text a wildcard finds.
     pub(crate) fn matches(&self, v: &V) -> bool {
         if let Some((pattern_lower, has_wildcard, ascii)) = &self.text_lower {
             let s = match v {
                 V::Text(s) => s.as_ref(),
-                V::Empty => "",
+                V::Empty if !has_wildcard => "",
                 _ => return self.op == "<>",
             };
             let m = if !has_wildcard {
@@ -1921,7 +1922,7 @@ impl CompiledCriterion {
             return if self.op == "=" { m } else { !m };
         }
         match (&self.operand, v) {
-            (V::Num(_), V::Num(_) | V::Empty) | (V::Bool(_), V::Bool(_)) | (V::Text(_), V::Text(_)) => match compare(v, &self.operand) {
+            (V::Num(_), V::Num(_)) | (V::Bool(_), V::Bool(_)) | (V::Text(_), V::Text(_)) => match compare(v, &self.operand) {
                 Ok(o) => match self.op {
                     "=" => o.is_eq(),
                     "<>" => o.is_ne(),
@@ -2944,6 +2945,8 @@ fn call_function(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                         }) {
                             let visited = res?;
                             if empty_matches {
+                                // A whole column has a sheet's height of cells, not only its used rows.
+                                let (_, r0, r1, c0, c1) = full_bounds(r);
                                 let total = (r1 - r0 + 1) as u64 * (c1 - c0 + 1) as u64;
                                 count += total.saturating_sub(visited);
                             }
@@ -3994,8 +3997,20 @@ fn conditional_aggregate(name: &str, args: &[Expr], book: &mut Context<'_>) -> R
         .chain(pairs.iter().map(|pair| &pair[0]))
         .map(|a| single_ref(a, book).filter(|r| r.end.is_some()))
         .collect::<Option<Vec<_>>>();
+    // The empty cells of whole columns past the used rows.
+    let mut unused = 0;
     if let Some(ranges) = ranges {
+        // Whole columns are only as long as each other, however few of their rows are used.
+        let size = |r: &Reference| {
+            let (_, r0, r1, c0, c1) = full_bounds(r);
+            (r1 - r0 + 1, c1 - c0 + 1)
+        };
+        let whole = size(&ranges[0]);
+        if ranges.iter().any(|r| size(r) != whole) {
+            return Err("#VALUE!");
+        }
         let (vs, vr0, vr1, vc0, vc1) = ref_bounds(&ranges[0], book)?;
+        unused = (u64::from(whole.0) * u64::from(whole.1)).saturating_sub((vr1 - vr0 + 1) as u64 * (vc1 - vc0 + 1) as u64);
         let shape = (vr1 - vr0, vc1 - vc0);
         let mut cond_refs = Vec::with_capacity(pairs.len());
         let mut criteria = Vec::with_capacity(pairs.len());
@@ -4116,6 +4131,12 @@ fn conditional_aggregate(name: &str, args: &[Expr], book: &mut Context<'_>) -> R
     }
     let mut count = 0;
     let mut ns = Vec::new();
+    if unused > 0 && conditions.iter().all(|(_, criterion)| criterion.matches(&V::Empty)) {
+        count = unused;
+        if name == "MINIFS" || name == "MAXIFS" {
+            ns.push(0.0);
+        }
+    }
     for (r, row) in values.iter().enumerate() {
         for (c, value) in row.iter().enumerate() {
             if conditions.iter().all(|(g, criterion)| criterion.matches(&g[r][c])) {
@@ -4534,7 +4555,8 @@ mod tests {
             ("MAXIFS(A1:A5,B1:B5,\"apple\")", 4.0),
             ("MINIFS(A1:A5,B1:B5,\"apple\")", 1.0),
             ("MAXIFS(A1:A5,B1:B5,\"missing\")", 0.0),
-            ("COUNTIFS(Z1:Z3,0)", 3.0),
+            ("COUNTIFS(Z1:Z3,0)", 0.0),
+            ("COUNTIFS(Z1:Z3,\"\")", 3.0),
             ("MINIFS(A1:A6,B1:B6,\"\")", 0.0),
             ("MINIFS({-3,-1},{1,1},1)", -3.0),
             ("IFS(FALSE,1/0,TRUE,7,TRUE,9)", 7.0),
