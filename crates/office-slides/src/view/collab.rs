@@ -1666,6 +1666,119 @@ mod tests {
         });
     }
 
+    /// Whatever an agent does to layouts, masters, themes, the slide size and which layout slides are on,
+    /// undoing it gives back what was, and undoing that brings it all back.
+    #[test]
+    fn random_redesigns_by_an_agent_are_undone() {
+        let standard = super::super::tests::standard();
+        each_case(TestNet::rounds(60), |round| {
+            let mut host = office_engine::measure::FixedMeasurer::default();
+            let mut seed = (u64::from(round) + 7).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+            let mut next = |n: usize| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed % n.max(1) as u64) as usize
+            };
+            let mut room = with_agent(&[&["One", "Body"], &["Two", ""], &["Three", "More"]]);
+            room.views.iter_mut().for_each(|v| v.load_designs());
+            let v = &mut room.views[0];
+            assert!(v.new_master(&standard).unwrap() && v.add_layout(DESIGNS + 1, true) && v.add_layout(DESIGNS + 1, false));
+            room.sync();
+            let looks = |v: &SlidesView| {
+                let themes: Vec<_> = crate::ppt(&v.doc).unwrap().templates.iter().map(|t| (t.part.clone(), t.theme.clone())).collect();
+                (designs(v), themes, v.slide_size(), v.slides().to_vec())
+            };
+            let before = looks(&room.views[0]);
+            let mut theirs: Vec<(String, u32)> = Vec::new();
+            let has = |v: &SlidesView, part: &str, id| {
+                v.design_index(part).and_then(|at| v.slide(DESIGNS + at)).is_some_and(|s| s.frames.iter().any(|f| f.id == id))
+            };
+            for _ in 0..1 + next(12) {
+                let v = &mut room.views[1];
+                let list = v.design_infos();
+                let pick = |n: usize| list[n].index;
+                let at = pick(next(list.len()));
+                match next(11) {
+                    0 | 1 => {
+                        v.set_active(at);
+                        v.insert_shape("rect");
+                    }
+                    2 => {
+                        v.set_active(at);
+                        if let Some(id) = v.slide(at).unwrap().frames.last().map(|f| f.id) {
+                            v.move_frames(&mut host, &[id], 10.0, 5.0);
+                        }
+                    }
+                    3 => _ = v.add_layout(at, next(2) == 0),
+                    4 => _ = v.delete_layout(at),
+                    5 => v.move_layout(at, next(5)),
+                    6 => _ = v.copy_master(DESIGNS),
+                    7 => _ = v.delete_master(at) || v.move_master(at, next(3)),
+                    8 => _ = v.set_theme_color(at, ["accent1", "accent2"][next(2)], ["#FF0000", "#00FF00"][next(2)]),
+                    9 => {
+                        let (w, h) = [(9_144_000, 6_858_000), (12_192_000, 6_858_000), (6_096_000, 3_429_000)][next(3)];
+                        v.set_size(w, h, next(2) == 0);
+                    }
+                    _ => {
+                        let layouts: Vec<_> = list.iter().filter(|d| !d.master).map(|d| d.id.clone()).collect();
+                        v.set_active(next(3));
+                        v.apply_layout(&layouts[next(layouts.len())]);
+                    }
+                }
+                // Someone else works on them too, every other time.
+                if round % 2 == 1 && next(3) == 0 {
+                    let v = &mut room.views[0];
+                    let at = DESIGNS + next(v.design_infos().len());
+                    match next(4) {
+                        0 => theirs.push((v.slide(at).unwrap().part.clone().unwrap(), {
+                            v.set_active(at);
+                            v.insert_shape("star5")
+                        })),
+                        1 => _ = v.set_theme_color(at, "accent1", "#0000FF"),
+                        2 => _ = v.add_layout(at, true),
+                        _ => _ = v.delete_layout(at),
+                    }
+                }
+                room.sync();
+            }
+            room.agree();
+            let after = looks(&room.views[0]);
+            let was: Vec<_> = theirs.iter().filter(|(p, id)| has(&room.views[0], p, *id)).cloned().collect();
+            let (changed, kept) = undo_agent(&mut room);
+            // But for a list's ids, and roundings in what was resized and back.
+            let near = |a: &str, b: &str| {
+                let parts = |s: &str| -> Vec<String> {
+                    let ids = |t: &&str| !(t.starts_with("p:sldLayoutId ") || t.starts_with("p:sldMasterId "));
+                    s.split('<').filter(ids).flat_map(|t| t.split('"')).map(str::to_string).collect()
+                };
+                let number = |s: &str| s.parse::<i64>().ok();
+                let close = |a: &String, b: &String| a == b || number(a).zip(number(b)).is_some_and(|(a, b)| (a - b).abs() <= 4);
+                let (a, b) = (parts(a), parts(b));
+                a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| close(a, b))
+            };
+            let same = |a: &(Vec<String>, _, _, Vec<Slide>), b: &(Vec<String>, _, _, Vec<Slide>)| {
+                let alike = a.0.len() == b.0.len() && a.0.iter().zip(&b.0).all(|(a, b)| near(a, b));
+                alike && (&a.1, a.2) == (&b.1, b.2) && merge::same(&a.3, &b.3)
+            };
+            for v in &room.views {
+                assert!(same(&looks(v), &looks(&room.views[0])), "round {round}: not the same");
+                assert!(was.iter().all(|(p, id)| has(v, p, *id)), "round {round}: a person's work is gone");
+                if round % 2 == 0 {
+                    assert!(kept == 0 && same(&looks(v), &before), "round {round}: not as it was");
+                }
+            }
+            if changed > 0 {
+                assert!(room.views[0].undo(), "round {round}");
+                room.sync();
+                room.agree();
+                for v in &room.views {
+                    assert!(same(&looks(v), &after), "round {round}: not brought back");
+                }
+            }
+        });
+    }
+
     /// Three copies on connections of their own speeds type in text boxes and notes, move shapes
     /// and slides, and undo: they always end up the same, markup and all.
     #[test]
@@ -2330,6 +2443,46 @@ mod tests {
             assert_eq!(designs(&room.views[1]), before, "{resize}");
             assert!(room.views.iter().all(|v| v.slides()[1].layout.as_deref() == Some(used.as_str())), "{resize}");
         }
+    }
+
+    #[test]
+    fn undoing_an_agents_layouts_keeps_their_order_both_ways() {
+        let list = |v: &SlidesView| v.design_infos().into_iter().map(|d| d.id).collect::<Vec<_>>();
+        // Moved and then deleted: back where it was at first.
+        let mut room = with_agent(&[&["One"], &["Two"]]);
+        room.views.iter_mut().for_each(|v| v.load_designs());
+        for _ in 0..3 {
+            assert!(room.views[0].add_layout(DESIGNS + 1, true));
+        }
+        assert!(room.views[0].copy_master(DESIGNS));
+        let added = room.views[0].sel.active;
+        assert!(room.views[0].move_master(added, 0));
+        room.sync();
+        let before = list(&room.views[0]);
+        let unused = room.views[1].design_infos().into_iter().filter(|d| !d.master && d.slides == 0).map(|d| d.index).next().unwrap();
+        let v = &mut room.views[1];
+        let part = v.slide(unused).unwrap().part.clone().unwrap();
+        v.move_layout(unused, 3);
+        let at = v.design_index(&part).unwrap();
+        assert!(v.delete_layout(DESIGNS + at) && v.move_master(DESIGNS, 1));
+        room.sync();
+        assert!(undo_agent(&mut room).0 > 0);
+        assert_eq!(list(&room.views[0]), before);
+        // A copied master with a color of its own, undone and brought back.
+        room.views[1].copy_master(DESIGNS);
+        let new = room.views[1].sel.active;
+        assert!(room.views[1].set_theme_color(new, "accent1", "#FF0000"));
+        room.sync();
+        let (after, look) = (list(&room.views[0]), designs(&room.views[0]));
+        let from = 0;
+        assert!(room.views[0].collab_undo("c1", from, false).changed > 0);
+        room.sync();
+        assert!(room.views[0].undo());
+        room.sync();
+        room.agree();
+        assert_eq!(list(&room.views[0]), after);
+        assert_eq!(designs(&room.views[0]), look);
+        assert_eq!(room.views[1].theme_at(new).unwrap().scheme_color("accent1").unwrap().hex(), "FF0000");
     }
 
     #[test]
