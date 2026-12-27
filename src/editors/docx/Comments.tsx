@@ -2,7 +2,7 @@ import type { CommentEditor as Editor, HighlightRange } from '../../engine/word/
 import { Check, MessageSquarePlus, RotateCcw, Trash2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Button, IconButton, Section } from '../../components/ui'
+import { Button, IconButton, Section, TextArea } from '../../components/ui'
 import { Count } from '../blocks'
 import { askName } from '../../state/name'
 import { withKeys } from '../../state/shortcuts'
@@ -964,10 +964,8 @@ function Composer({ placeholder, submitLabel, onSubmit, onCancel, autoFocus }: {
   }
   return (
     <div className="comment-composer" onClick={(e) => e.stopPropagation()}>
-      <textarea
-        className="comment-input"
+      <TextArea
         value={text}
-        rows={2}
         placeholder={placeholder}
         autoFocus={autoFocus}
         onChange={(e) => setText(e.currentTarget.value)}

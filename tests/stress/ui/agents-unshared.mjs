@@ -5,6 +5,7 @@
 // Shares through a relay of its own with MCP on (startRelay in harness.mjs), built first with:
 //   cd src-tauri && cargo build -p collab-relay
 // SHOTS=dir saves screenshots.
+import JSZip from 'jszip'
 import { launch, start, check, done, giveName, startRelay, AGENTS } from './harness.mjs'
 
 const relay = await startRelay(AGENTS)
@@ -61,6 +62,17 @@ async function mcpClient(agent, clientName) {
       return { text: plain(raw), raw, error: !!r.result.isError }
     },
   }
+}
+
+const DOT = 'iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAFUlEQVR42mNk+M9Qz0AEYBxVSF+FAAhKDveksOjmAAAAAElFTkSuQmCC'
+
+/** A document with a floating box in its first paragraph. */
+function drawing() {
+  const zip = new JSZip()
+  zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+  zip.file('_rels/.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+  zip.file('word/document.xml', '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><w:body><w:p><w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>1905000</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>190500</wp:posOffset></wp:positionV><wp:extent cx="952500" cy="476250"/><wp:wrapNone/><wp:docPr id="1" name="Box 1" descr="An old box"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="952500" cy="476250"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r><w:r><w:t>Words</w:t></w:r></w:p></w:body></w:document>')
+  return zip.generateAsync({ type: 'base64' })
 }
 
 const share = (page) => page.evaluate(() => window.__collab.useCollab.getState()[window.__workspace.useWorkspace.getState().activeId] ?? null)
@@ -180,6 +192,20 @@ try {
   check('the tab in front stays in front', (await a.page.evaluate(() => window.__workspace.useWorkspace.getState().activeId)) === front)
   await codex.call('leave_document', { document: hidden })
 
+  // A drawing that floats, from a file: agents read, change and clear its alt text.
+  const drawn = await a.page.evaluate((b64) => window.__workspace.useWorkspace.getState().openUnsaved(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)), 'Drawn.docx'), await drawing())
+  await a.page.locator('.view[data-active="true"] .docx-pages').getByText('Words').waitFor()
+  const readDrawn = async () => (await codex.call('read_document', { document: drawn })).text
+  const first = await readDrawn()
+  check('read_document gives a drawing’s alt text', first.includes('[picture, alt text “An old box”]Words'), first)
+  const boxed = await codex.call('edit_picture', { document: drawn, paragraph: 1, alt_text: 'A box of tea', reset: false })
+  check('edit_picture gives a floating drawing alt text', !boxed.error && boxed.text.includes('alt text “A box of tea”') && (await readDrawn()).includes('[picture, alt text “A box of tea”]'), boxed.text)
+  const plainBox = await codex.call('edit_picture', { document: drawn, paragraph: 1, decorative: true })
+  check('…and marks it decorative', !plainBox.error && (await readDrawn()).includes('[picture, decorative]'), plainBox.text)
+  const before = await readDrawn()
+  const both = await codex.call('add_picture', { document: drawn, after: 1, data: DOT, alt_text: 'A dot', decorative: true })
+  check('add_picture refuses alt text on something decorative, and adds nothing', both.error && (await readDrawn()) === before, both.text)
+  await codex.call('leave_document', { document: drawn })
 } catch (err) {
   check('the run finished', false, String(err?.stack ?? err))
 }

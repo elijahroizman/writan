@@ -63,6 +63,9 @@ pub struct Element {
     pub link_tag: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub math_tag: Option<String>,
+    /// Left out for one that can't have any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alt: Option<office_core::drawing::AltText>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<office_core::model::Link>,
     pub x: f64,
@@ -286,6 +289,7 @@ fn element(d: &mut Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map, part: Optio
         name: f.name.clone(),
         link_tag: f.description.as_deref().filter(|t| t.starts_with(super::EXCEL_LINK_PREFIX)).map(str::to_string),
         math_tag: super::commands::frame_math_tag(f).map(str::to_string),
+        alt: super::commands::alt_text(f),
         link: f.link.clone(),
         x: r2(b.x),
         y: r2(b.y),

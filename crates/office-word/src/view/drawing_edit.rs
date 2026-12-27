@@ -4,6 +4,8 @@
 //! in the text is, with a note of it in [`WordView::picked`]. Without that note the same selection is
 //! text that happens to hold an anchor, and deleting it leaves the drawing: its anchor doesn't show.
 
+use office_core::drawing::{alt, AltText};
+use office_core::formats::dml::set_opt;
 use office_core::model::{Block, Inline, MediaData, Paragraph};
 use office_core::xml::{ns, Element, Node};
 use office_engine::edit::{self, Splice};
@@ -123,6 +125,27 @@ pub(super) fn at_mut<'a>(mut el: &'a mut Element, at: &[usize]) -> Option<&'a mu
         el = e;
     }
     Some(el)
+}
+
+fn at<'a>(mut el: &'a Element, at: &[usize]) -> Option<&'a Element> {
+    for &k in at {
+        let Some(Node::Element(e)) = el.children.get(k) else { return None };
+        el = e;
+    }
+    Some(el)
+}
+
+fn drawing_alt(el: &Element) -> AltText {
+    match el.child(ns::WP, "docPr") {
+        Some(props) => AltText::read(props),
+        None => AltText::new(el.attr("alt"), false),
+    }
+}
+
+/// Alt text, unless it's a tag that says what Writan made the object from.
+fn shown(alt: AltText) -> Option<AltText> {
+    let own = [super::EXCEL_LINK_PREFIX, super::LATEX_MATH_PREFIX].iter().any(|tag| alt.text.starts_with(tag));
+    (!own).then_some(alt)
 }
 
 /// What to change about a drawing: how far it is from what it's placed from, across and down, and its
@@ -268,8 +291,8 @@ impl WordView {
         self.picked = Some(id);
     }
 
-    /// Selects the drawing whose anchor is all that's selected, after undo has put one back.
-    pub(super) fn pick_selected(&mut self) {
+    /// Selects the drawing whose anchor is all that's selected: after undo has put one back, or for an agent.
+    pub fn pick_selected(&mut self) {
         let (from, to) = self.sel.ordered();
         let p = pos::para(self.blocks(self.story), &from.path).filter(|_| from.path == to.path);
         let found = p.and_then(|p| raw_at(p, from.offset)).filter(|(_, xml)| drawings::count(xml) > 0).map(|(i, _)| i);
@@ -443,6 +466,71 @@ impl WordView {
             }
         }) {
             self.record(vec![s], None, kind);
+        }
+    }
+
+    /// Whether what's selected can be marked decorative: not a shape from before Word 2010 on its own.
+    pub fn can_be_decorative(&self) -> bool {
+        self.selected_image().is_some() || self.picked_element().is_some_and(|el| el.in_ns(ns::WP))
+    }
+
+    fn picked_element(&self) -> Option<&Element> {
+        let id = self.selected_drawing()?;
+        let Inline::Raw { xml } = &pos::para(self.blocks(self.story), &id.path)?.content[id.inline] else { return None };
+        at(xml, &places_in(xml).into_iter().nth(id.nth)?.at)
+    }
+
+    /// The selected picture's or drawing's alt text. `None` with neither selected, and for one whose
+    /// description says what Writan made it from: a linked chart, an equation.
+    pub fn alt_text(&self) -> Option<AltText> {
+        let alt = match self.selected_image() {
+            Some((_, _, img)) => AltText::new(img.description.as_deref(), img.decorative),
+            None => drawing_alt(self.picked_element()?),
+        };
+        shown(alt)
+    }
+
+    /// What each object in a paragraph of the body, a U+FFFC in its text, has for alt text, for agents.
+    pub fn alt_texts(&self, path: &pos::Path) -> Vec<Option<AltText>> {
+        let Some(p) = pos::para(self.body(), path) else { return Vec::new() };
+        let of = |inline: &Inline| match inline {
+            Inline::Image(img) => vec![shown(AltText::new(img.description.as_deref(), img.decorative))],
+            Inline::Raw { xml } => {
+                let el = places_in(xml).into_iter().next().and_then(|place| at(xml, &place.at));
+                vec![el.and_then(|el| shown(drawing_alt(el)))]
+            }
+            Inline::Text(run) => run.text.matches(text::OBJECT).map(|_| None).collect(),
+            Inline::Break { .. } => Vec::new(),
+        };
+        p.content.iter().flat_map(of).collect()
+    }
+
+    pub fn set_alt_text(&mut self, alt: &AltText) {
+        if self.alt_text().is_none() || alt.decorative && !self.can_be_decorative() {
+            return;
+        }
+        let description = alt.description();
+        if self.selected_image().is_some() {
+            return self.change_image(&|img| {
+                img.description = description.clone();
+                img.decorative = alt.decorative;
+            });
+        }
+        let Some(id) = self.selected_drawing() else { return };
+        let root = self.blocks_mut(self.story);
+        let splice = edit::change_para(root, &id.path, |p| {
+            let Some(Inline::Raw { xml }) = p.content.get_mut(id.inline) else { return };
+            let Some(place) = places_in(xml).into_iter().nth(id.nth) else { return };
+            for path in [Some(place.at), place.twin].into_iter().flatten() {
+                match at_mut(xml, &path) {
+                    Some(el) if el.in_ns(ns::WP) => alt::patch_drawing(el, description.as_deref(), alt.decorative),
+                    Some(el) => set_opt(el, "alt", description.clone()),
+                    None => {}
+                }
+            }
+        });
+        if let Some(s) = splice {
+            self.record(vec![s], None, None);
         }
     }
 

@@ -1,6 +1,8 @@
 // What every kind of document's tools share: the errors an agent can act on, reading
 // arguments, and what a tool answers with.
 
+import type { AltText } from '../../engine/alt'
+
 export class ToolError extends Error {}
 
 export type Args = Record<string, unknown>
@@ -32,6 +34,25 @@ export const doc = { type: 'string', description: 'From list_documents.' }
 
 /** A Word paragraph, by number or id. */
 export const paraRef = (what: string) => ({ type: ['integer', 'string'], description: `${what}. A number, or an id like "#k3f9x2".` })
+
+/** What a picture, shape or chart is described as. */
+export const ALT = {
+  alt_text: { type: 'string', description: 'Describes it to someone who can’t see it. "" removes it.' },
+  decorative: { type: 'boolean', description: 'Only decoration, so it has no alt text.' },
+}
+
+/** The alt text `ALT`'s arguments ask for, or undefined if they don't. `now` is what it has, when it can have any. */
+export function altArg(args: Args, now: AltText | undefined): AltText | undefined {
+  const text = str(args, 'alt_text')
+  const decorative = bool(args, 'decorative')
+  if (text === undefined && decorative === undefined) return undefined
+  if (!now) throw new ToolError('That can’t have alt text: it’s an equation, or linked to a workbook.')
+  if (decorative && text?.trim()) throw new ToolError('Something decorative has no alt text. Give alt_text or decorative.')
+  return { text: decorative ? '' : (text ?? now.text), decorative: decorative ?? false }
+}
+
+/** How the tools say what alt text something has. */
+export const altNow = (alt: AltText | undefined) => (alt?.decorative ? 'decorative' : alt?.text ? `alt text “${alt.text}”` : '')
 
 /** Where a shape goes on a slide. */
 export const BOX = {

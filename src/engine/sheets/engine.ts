@@ -7,6 +7,7 @@ import { inCurrentFormat } from '../import/client'
 import { expectKind, loadEngine, timer, type Engines } from '../load'
 import { loadOnDemand, sendOnDemandIfWanted, stopWaiting } from '../onDemand'
 import { BASE_FONTS } from '../preload'
+import type { AltText } from '../alt'
 import type { PaintItem, PaintStyle } from '../paint'
 import type { SheetClipboard } from './clipboard'
 import type { HeaderPart, PageFields, PageSetup } from './pages'
@@ -411,6 +412,7 @@ export interface ChartView {
   /** The value axis's title (a scatter chart's y axis). */
   valTitle: string | null
   legend: LegendPosition | null
+  alt: AltText
   x: number
   y: number
   w: number

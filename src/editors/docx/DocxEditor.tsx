@@ -51,6 +51,7 @@ import { CropOverlay } from '../../components/CropOverlay'
 import { CanvasBar, FindBar, UndoRedoButtons, Workbench, ZoomControls, PageColorsButton } from '../../components/Workbench'
 import { Button, IconButton, NumberField, Section, Segmented, SelectField, TableSizePicker } from '../../components/ui'
 import { Act, ActGrid, ColorDots, FormatPainter, InspectorBlocks, painterActions, TEXT_COLORS, Tools } from '../blocks'
+import { AltTextSection, finishAltText } from '../AltText'
 import { CheckSection } from '../../check/CheckSection'
 import type { CommentEditor } from '../../engine/word/comments'
 import { commentEditor } from '../../engine/word/comments'
@@ -333,6 +334,8 @@ function DocxWorkbench({
   useEffect(
     () =>
       registerEditor(tab.id, {
+        prepareSave: finishAltText,
+        commitPending: async () => finishAltText(),
         getRevision: () => `${editorRef.current?.editRevision}:${comments.getEditVersion()}`,
         wordPdfSnapshot: () => editorRef.current?.withFonts(() => wordPdfSnapshot(editorRef.current)),
         getBytes: async () => {
@@ -808,6 +811,8 @@ function Inspector({
   const mathTag = useEditorState((s) => s.mathTag)
   const indents = useParaIndents()
   const letters = useEditorValueCommand('text.spacing')
+  const alt = useEditorState((s) => s.alt)
+  const decorates = useEditorState((s) => s.decorates)
 
   const alignment = alignCenter.isActive ? 'center' : alignRight.isActive ? 'right' : alignJustify.isActive ? 'justify' : alignLeft.isActive ? 'left' : null
   const alignCommands = { left: alignLeft, center: alignCenter, right: alignRight, justify: alignJustify }
@@ -1035,7 +1040,12 @@ function Inspector({
         ),
         'header-footer': headerFooter?.editing && <HeaderFooterSection position={headerFooter.editing} />,
         equation: <MathInspectorSection mathTag={mathTag} onEdit={onEditMathModal} />,
-        image: <ImageSection onCrop={onCrop} onEdit={onEditImage} />,
+        image: (
+          <>
+            <ImageSection onCrop={onCrop} onEdit={onEditImage} />
+            {alt && <AltTextSection alt={alt} decorates={decorates} onChange={(alt) => editor?.run({ cmd: 'altText', alt })} />}
+          </>
+        ),
         table: <TableSection />,
         comments: (
           <CommentsSection store={comments} editor={host} canAdd={hasSelection}>

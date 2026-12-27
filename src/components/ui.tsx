@@ -4,7 +4,7 @@
 // light and dark palettes), which themes override.
 
 import { ChevronDown, FileText } from 'lucide-react'
-import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, InputHTMLAttributes, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
+import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, InputHTMLAttributes, TextareaHTMLAttributes, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { DocKind } from '../lib/kinds'
@@ -784,6 +784,11 @@ export function TextField({ icon, label, className = '', ...rest }: InputHTMLAtt
       <input spellCheck={false} {...rest} />
     </label>
   )
+}
+
+/** A box for a few lines of text, in the field style. */
+export function TextArea({ className = '', ...rest }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  return <textarea className={`text-area ${className}`} rows={2} {...rest} />
 }
 
 /**

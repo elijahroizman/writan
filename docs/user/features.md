@@ -55,6 +55,10 @@ The inspector's Paragraph section sets a Word paragraph's indents, like Word's P
 
 A new table in a Word document starts in the font and size of the text around it, and a new header or footer in the ones most of the text has.
 
+## Alt text
+
+Select a picture, shape, chart or group and describe it under **Alt text** in the sidebar, for people who can't see it. Turn on **Decorative** for something that's only there for its looks, so screen readers pass over it. In Word that works for pictures and anything drawn, in PowerPoint for everything on a slide, tables too, and in Excel for charts. Alt text from Office shows there, and Office shows Writan's.
+
 ## Format painter
 
 Select something whose formatting you like and click the brush in the sidebar (under **Text** in Word and PowerPoint, and **Cells** in Excel), then select what should look the same. Double-click the brush to keep painting until you click it again or press Esc. ⌥⌘C and ⌥⌘V (Ctrl+Alt+C and Ctrl+Alt+V on Windows and Linux) copy and paste formatting without the brush, as often as you like. Both work between documents of the same kind, and each time is one change to undo.

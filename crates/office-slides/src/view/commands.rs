@@ -1271,6 +1271,7 @@ impl SlidesView {
                 id: gid,
                 name: format!("Group {gid}"),
                 description: None,
+                decorative: false,
                 hidden: false,
                 shape: office_core::drawing::ShapeProps {
                     xfrm: Some(Xfrm { x: rect.0, y: rect.1, width: rect.2, height: rect.3, child: Some(rect), ..Default::default() }),
@@ -1425,6 +1426,19 @@ impl SlidesView {
         });
     }
 
+    /// A frame's alt text. One whose description says what Writan made it from, a linked object or an
+    /// equation, keeps that.
+    pub fn set_alt_text(&mut self, id: u32, alt: &office_core::drawing::AltText) {
+        self.change_slide(self.sel.active, None, |s| {
+            let Some(f) = find_frame_mut(&mut s.frames, id).filter(|f| alt_text(f).is_some()) else { return };
+            f.description = alt.description();
+            f.decorative = alt.decorative;
+            if let FrameContent::Picture { image } = &mut f.content {
+                (image.description, image.decorative) = (f.description.clone(), f.decorative);
+            }
+        });
+    }
+
     /// Bullets (`bullet`) or numbers (`numbered`) on the selected frames' paragraphs, or off when
     /// they already have them.
     pub fn toggle_bullets(&mut self, kind: &str) {
@@ -1575,6 +1589,7 @@ impl SlidesView {
             id: 0,
             name: String::new(),
             description: None,
+            decorative: false,
             hidden: false,
             shape: office_core::drawing::ShapeProps {
                 xfrm: Some(Xfrm {
@@ -1977,6 +1992,7 @@ impl SlidesView {
             id: 0,
             name: "Equation".into(),
             description: Some(tag.into()),
+            decorative: false,
             hidden: false,
             shape: office_core::drawing::ShapeProps { xfrm: Some(xf), preset: Some("rect".into()), ..Default::default() },
             placeholder: None,
@@ -3146,13 +3162,32 @@ pub(super) fn in_groups(mut b: Boxed, groups: &[Boxed]) -> Boxed {
 
 /// A frame not yet in the deck, which takes its id when it's inserted.
 fn new_frame(name: String, description: Option<String>, shape: office_core::drawing::ShapeProps, content: FrameContent) -> Frame {
-    Frame { id: 0, name, description, hidden: false, shape, placeholder: None, link: None, content, origin: Origin::default() }
+    Frame {
+        id: 0,
+        name,
+        description,
+        decorative: false,
+        hidden: false,
+        shape,
+        placeholder: None,
+        link: None,
+        content,
+        origin: Origin::default(),
+    }
 }
 
 /// A picture of the media `media`, sized and placed by `xf`.
 fn picture_content(media: String, xf: &Xfrm) -> FrameContent {
     FrameContent::Picture {
-        image: Image { media, width: xf.width, height: xf.height, name: String::new(), description: None, origin: Origin::default() },
+        image: Image {
+            media,
+            width: xf.width,
+            height: xf.height,
+            name: String::new(),
+            description: None,
+            decorative: false,
+            origin: Origin::default(),
+        },
     }
 }
 
@@ -3613,6 +3648,12 @@ pub(crate) fn paint_math(tag: &str, w: f64, h: f64) -> Vec<display::Item> {
             ink: true,
         })
         .collect()
+}
+
+/// A frame's alt text, unless its description is a tag of Writan's.
+pub(crate) fn alt_text(f: &Frame) -> Option<office_core::drawing::AltText> {
+    let own = |d: &str| d.starts_with(EXCEL_LINK_PREFIX) || d.starts_with(LATEX_MATH_PREFIX);
+    (!f.description.as_deref().is_some_and(own)).then(|| office_core::drawing::AltText::new(f.description.as_deref(), f.decorative))
 }
 
 /// Returns the `writan:latex:...` tag on `f` only when its OMML text fingerprint (if recorded)
