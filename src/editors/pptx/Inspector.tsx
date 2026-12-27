@@ -25,6 +25,7 @@ import {
   Group,
   Image as ImageIcon,
   Italic,
+  LayoutTemplate,
   Link,
   List,
   Palette,
@@ -70,7 +71,8 @@ import { TABLE_LOOKS, isTable, themeLook } from './table'
 import { DIRECTIONS, TRANSITIONS, changeTransition } from './transitions'
 import { parseVideoLink } from './video'
 import type { Deck, Element, Transition } from './types'
-import type { ChartInfo, Footers, ShapeLook, SlidesEngine, TextLook } from '../../engine/slides/engine'
+import type { ChartInfo, DesignInfo, Footers, ShapeLook, SlidesEngine, TextLook } from '../../engine/slides/engine'
+import { DESIGNS } from '../../engine/slides/engine'
 import { DATE_FIELDS, dateField } from '../../engine/dates'
 import { languages } from '../../lib/region'
 import { LinkedExcelSection } from '../../links/LinkedExcelSection'
@@ -115,6 +117,7 @@ export function Inspector({
   onOpenExcelSource,
   onOpenMathModal,
   onEditMathModal,
+  onEditLayouts,
 }: {
   deck: Deck
   tabId: string
@@ -137,11 +140,13 @@ export function Inspector({
   onOpenExcelSource: (link: ExcelLink) => void
   onOpenMathModal: () => void
   onEditMathModal: (id: string) => void
+  onEditLayouts: () => void
 }) {
   const { engine, slides, activeIndex, selectedSlides } = deck
   const el = deck.selectedElement
   const count = deck.selectedIds.length
   const slide = slides[activeIndex]
+  const design = engine.designs[activeIndex - DESIGNS]
   const chart = count === 1 && el?.type === 'chart' ? engine.chartInfo(activeIndex, Number(el.id)) : null
 
   const update = (patch: Partial<Element>) => el && engine.run({ cmd: 'setBox', id: Number(el.id), x: patch.x ?? el.x, y: patch.y ?? el.y, w: patch.width ?? el.width, h: patch.height ?? el.height, rot: patch.rotation ?? el.rotation })
@@ -160,6 +165,7 @@ export function Inspector({
               onNewSlide={onNewSlide}
               onOpenExcelModal={onOpenExcelModal}
               onOpenMathModal={onOpenMathModal}
+              design={design}
             />
           ),
           equation: count === 1 && el ? <MathInspectorSection mathTag={el.mathTag} onEdit={() => onEditMathModal(el.id)} /> : null,
@@ -190,7 +196,9 @@ export function Inspector({
           link: count === 1 && el ? <LinkSection engine={engine} elId={el.id} url={el.link?.url} onPlayVideo={onPlayVideo} /> : null,
           slide:
             count === 0 && !el ? (
-              selectedSlides.length > 1 ? (
+              design ? (
+                <LayoutSection engine={engine} design={design} />
+              ) : selectedSlides.length > 1 ? (
                 <Section title="Slides" actions={<Count n={selectedSlides.length} />}>
                   <Tools>
                     <IconButton label="Duplicate" onClick={() => engine.run({ cmd: 'duplicateSlides', indexes: selectedSlides })}>
@@ -230,20 +238,21 @@ export function Inspector({
                       <Trash2 size={15} />
                     </IconButton>
                   </Tools>
+                  <Background engine={engine} index={activeIndex} />
                 </Section>
               ) : null
             ) : null,
           transition:
             count === 0 && !el ? (
-              selectedSlides.length > 1 ? (
+              design ? null : selectedSlides.length > 1 ? (
                 <TransitionSection deck={deck} indexes={selectedSlides} />
               ) : slide ? (
                 <TransitionSection deck={deck} indexes={[activeIndex]} />
               ) : null
             ) : null,
           footers: count === 0 && !el && slide ? <FooterSection deck={deck} indexes={selectedSlides} /> : null,
-          design: <DesignSection engine={engine} tabId={tabId} />,
-          size: count === 0 && !el ? <SizeSection engine={engine} width={engine.width} height={engine.height} /> : null,
+          design: <DesignSection engine={engine} tabId={tabId} onEditLayouts={design ? null : onEditLayouts} />,
+          size: count === 0 && !el && !design ? <SizeSection engine={engine} width={engine.width} height={engine.height} /> : null,
           'linked-excel': (
             <LinkedExcelInspectorSection
               excelLinks={excelLinks}
@@ -252,8 +261,8 @@ export function Inspector({
               onOpenExcelSource={onOpenExcelSource}
             />
           ),
-          present: <PresentSection hasSlides={slides.length > 0} onPresent={onPresent} />,
-          check: <CheckSection doc={{ kind: 'pptx', engine }} />,
+          present: design ? null : <PresentSection hasSlides={slides.length > 0} onPresent={onPresent} />,
+          check: design ? null : <CheckSection doc={{ kind: 'pptx', engine }} />,
         }}
       />
     </>
@@ -268,8 +277,11 @@ const InsertSection = memo(function InsertSection({
   onNewSlide,
   onOpenExcelModal,
   onOpenMathModal,
+  design,
 }: {
   engine: SlidesEngine
+  /** The layout or master shown, if it isn't a slide. */
+  design?: DesignInfo
   onInsertImage: () => void
   onInsertTable: (rows: number, cols: number) => void
   onInsertVideo: (url: string) => Promise<boolean>
@@ -278,6 +290,7 @@ const InsertSection = memo(function InsertSection({
   onOpenMathModal: () => void
 }) {
   const [shapeMenu, setShapeMenu] = useState<{ x: number; y: number } | null>(null)
+  const [placeholderMenu, setPlaceholderMenu] = useState<{ x: number; y: number } | null>(null)
   const [videoOpen, setVideoOpen] = useState(false)
   const [tableOpen, setTableOpen] = useState(false)
   return (
@@ -300,17 +313,31 @@ const InsertSection = memo(function InsertSection({
           <Act icon={<FileSpreadsheet size={15} />} label="Excel" title="Link a live range or chart from an open Excel workbook" onMouseDown={(e) => e.preventDefault()} onClick={onOpenExcelModal} />
           <Act icon={<Video size={15} />} label="Video" active={videoOpen} onMouseDown={(e) => e.preventDefault()} onClick={() => setVideoOpen(!videoOpen)} />
           <Act icon={<Sigma size={15} />} label="Equation" title={withKeys('Insert LaTeX math', 'pptx.math')} onMouseDown={(e) => e.preventDefault()} onClick={onOpenMathModal} />
-          <Act
-            icon={<Plus size={15} />}
-            label="Slide"
-            title="New slide"
-            aria-haspopup="menu"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={(e) => {
-              const r = e.currentTarget.getBoundingClientRect()
-              onNewSlide({ x: r.left, y: r.bottom + 4 })
-            }}
-          />
+          {!design && (
+            <Act
+              icon={<Plus size={15} />}
+              label="Slide"
+              title="New slide"
+              aria-haspopup="menu"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect()
+                onNewSlide({ x: r.left, y: r.bottom + 4 })
+              }}
+            />
+          )}
+          {design && !design.master && (
+            <Act
+              icon={<LayoutTemplate size={15} />}
+              label="Placeholder"
+              aria-haspopup="menu"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect()
+                setPlaceholderMenu({ x: r.left, y: r.bottom + 4 })
+              }}
+            />
+          )}
         </ActGrid>
         {tableOpen && (
           <TableSizePicker
@@ -332,6 +359,17 @@ const InsertSection = memo(function InsertSection({
           />
         )}
       </Section>
+      {placeholderMenu && design && (
+        <PopoverMenu
+          anchor={placeholderMenu}
+          onClose={() => setPlaceholderMenu(null)}
+          items={PLACEHOLDERS.map<MenuEntry>(({ kind, label }) => ({
+            label,
+            disabled: kind === 'title' && design.placeholders.some((p) => p === 'title' || p === 'ctrTitle'),
+            onSelect: () => engine.run({ cmd: 'insertPlaceholder', kind }),
+          }))}
+        />
+      )}
       {shapeMenu && (
         <PopoverMenu
           anchor={shapeMenu}
@@ -349,7 +387,71 @@ const InsertSection = memo(function InsertSection({
   )
 })
 
-const DesignSection = memo(function DesignSection({ engine, tabId }: { engine: SlidesEngine; tabId: string }) {
+/** Where a layout is among its master's, and how many those are. */
+export function placeOfLayout(engine: SlidesEngine, index: number) {
+  const at = index - DESIGNS
+  const master = engine.designs.findLastIndex((d, i) => d.master && i <= at)
+  const next = engine.designs.findIndex((d, i) => d.master && i > master)
+  return { at: at - master - 1, count: (next < 0 ? engine.designs.length : next) - master - 1 }
+}
+
+/** The color behind everything, and a way back to the one it would have. */
+function Background({ engine, index, fixed }: { engine: SlidesEngine; index: number; fixed?: boolean }) {
+  const { own, color } = engine.background(index)
+  const set = (hex: string | null) => engine.run({ cmd: 'background', indexes: [index], hex })
+  return (
+    <div className="docx-color-row">
+      <ColorField value={color} label="Background" onChange={(hex) => set(`#${hex}`)} />
+      {!fixed && (
+        <Button disabled={!own} title="Use the background it would have" onClick={() => set(null)}>
+          Reset
+        </Button>
+      )}
+    </div>
+  )
+}
+
+/** The layout or master being edited. */
+function LayoutSection({ engine, design }: { engine: SlidesEngine; design: DesignInfo }) {
+  const { index, master, name, slides } = design
+  const { at, count } = placeOfLayout(engine, index)
+  return (
+    <Section title={master ? 'Master' : 'Layout'} actions={<span className="block-count">{slides === 1 ? '1 slide' : `${slides} slides`}</span>}>
+      {!master && <TextEntry label="Layout name" value={name} commit={(name) => name && engine.run({ cmd: 'renameDesign', index, name })} />}
+      {!master && (
+        <Tools>
+          <IconButton label="Duplicate" onClick={() => engine.run({ cmd: 'addLayout', index, copy: true })}>
+            <Copy size={15} />
+          </IconButton>
+          <IconButton label="Move up" disabled={at === 0} onClick={() => engine.run({ cmd: 'moveLayout', index, to: at - 1 })}>
+            <ArrowUpToLine size={15} />
+          </IconButton>
+          <IconButton label="Move down" disabled={at >= count - 1} onClick={() => engine.run({ cmd: 'moveLayout', index, to: at + 1 })}>
+            <ArrowDownToLine size={15} />
+          </IconButton>
+          <IconButton label={slides ? 'Slides use this layout' : 'Delete'} disabled={slides > 0 || count < 2} onClick={() => engine.run({ cmd: 'deleteLayout', index })}>
+            <Trash2 size={15} />
+          </IconButton>
+        </Tools>
+      )}
+      <Background engine={engine} index={index} fixed={master} />
+      <ActGrid columns={1}>
+        <Act icon={<Plus size={15} />} label="New layout" onClick={() => engine.run({ cmd: 'addLayout', index, copy: false })} />
+      </ActGrid>
+    </Section>
+  )
+}
+
+const PLACEHOLDERS = [
+  { kind: 'title', label: 'Title' },
+  { kind: 'body', label: 'Text' },
+  { kind: 'obj', label: 'Content' },
+  { kind: 'pic', label: 'Picture' },
+  { kind: 'tbl', label: 'Table' },
+  { kind: 'chart', label: 'Chart' },
+]
+
+const DesignSection = memo(function DesignSection({ engine, tabId, onEditLayouts }: { engine: SlidesEngine; tabId: string; onEditLayouts: (() => void) | null }) {
   const [themeMenu, setThemeMenu] = useState<{ x: number; y: number; opener: HTMLButtonElement } | null>(null)
   const [themeError, setThemeError] = useState(false)
   const shared = useCollab((s) => Boolean(s[tabId]))
@@ -371,6 +473,7 @@ const DesignSection = memo(function DesignSection({ engine, tabId }: { engine: S
             setThemeMenu({ x: r.right, y: r.bottom + 4, opener: e.currentTarget })
           }}
         />
+        {onEditLayouts && <Act icon={<LayoutTemplate size={15} />} label="Edit layouts" onClick={onEditLayouts} />}
       </ActGrid>
       {themeMenu && (
         <PopoverMenu

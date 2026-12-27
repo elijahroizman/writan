@@ -80,6 +80,22 @@ export interface SectionInfo {
   count: number
 }
 
+/** Where layouts and masters start among the indexes of what's drawn and edited (`DESIGNS` in the engine). */
+export const DESIGNS = 1 << 20
+
+/** A layout or master being edited as a slide. */
+export interface DesignInfo {
+  id: string
+  index: number
+  name: string
+  master: boolean
+  /** How many slides are on it. */
+  slides: number
+  /** The kinds of placeholder it has. */
+  placeholders: string[]
+  revision: number
+}
+
 export interface LayoutInfo {
   path: string
   name: string
@@ -232,6 +248,8 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   footersOnTitles = true
   slides: SlideInfo[] = []
   layouts: LayoutInfo[] = []
+  /** The layouts and masters, each master before its layouts, once they've been opened for editing. */
+  designs: DesignInfo[] = []
   /** The sections in order, each with the next `count` slides; none in most decks. */
   sections: SectionInfo[] = []
   theme: { name: string; heading: string; body: string; colors: Record<string, string> }
@@ -246,6 +264,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   private sectionsJson = '[]'
   private elementsJson = ''
   private layoutsJson = ''
+  private designsJson = '[]'
   private themeJson = ''
   private inspectedChart?: { slide: number; id: number; revision: number; theme: number; info: ChartInfo | null }
   private lastVersions = [-1, -1, -1, -1, -1]
@@ -409,6 +428,15 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
         this.layouts = JSON.parse(layouts)
       }
     }
+    // Which slides are on them too.
+    if (lVer !== plVer || (sVer !== psVer && this.designs.length > 0)) {
+      const designs = this.doc.designs()
+      if (designs !== this.designsJson) {
+        this.designsJson = designs
+        this.designs = JSON.parse(designs)
+        this.slidesVersion++
+      }
+    }
     if (sVer !== psVer) {
       const sections = this.doc.sections()
       if (sections !== this.sectionsJson) {
@@ -422,7 +450,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
         this.slides = JSON.parse(slides)
         this.slidesVersion++
         if (this.drawn.size > 0) {
-          const live = new Set(this.slides.map((s) => s.id))
+          const live = new Set([...this.slides, ...this.designs].map((s) => s.id))
           for (const id of this.drawn.keys()) {
             if (!live.has(id)) this.drawn.delete(id)
           }
@@ -462,9 +490,25 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     this.notify(true)
   }
 
+  /** The slide, layout or master at an index. */
+  slideAt(index: number): SlideInfo | DesignInfo | undefined {
+    return index < DESIGNS ? this.slides[index] : this.designs[index - DESIGNS]
+  }
+
+  /** Whether a layout or master is shown, and not a slide. */
+  get onDesigns() {
+    return this.state.active >= DESIGNS
+  }
+
+  /** Whether a slide, layout or master has a background of its own, and the color it shows. */
+  background(index: number): { own: boolean; color: string | null } {
+    const [own, color] = JSON.parse(this.doc.background(index)) as [boolean, string | null]
+    return { own, color }
+  }
+
   /** Keep only the last chart the inspector requested. */
   chartInfo(slide: number, id: number): ChartInfo | null {
-    const revision = this.slides[slide]?.revision
+    const revision = this.slideAt(slide)?.revision
     if (this.disposed || revision == null) return null
     const theme = this.lastVersions[0]
     const hit = this.inspectedChart
@@ -476,7 +520,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
 
   /** A slide drawn, as HTML in slide pixels; kept until the slide changes. */
   html(index: number): string {
-    const info = this.slides[index]
+    const info = this.slideAt(index)
     if (!info) return ''
     const hit = this.drawn.get(info.id)
     if (hit && hit.revision === info.revision) {
@@ -507,7 +551,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
    * has), for `pixels` screen pixels per slide pixel: the editor's, unless it's for a slideshow.
    */
   preparePhotos(index: number, pixels = this.photos.editorPixels) {
-    const info = this.slides[index]
+    const info = this.slideAt(index)
     const hit = info && this.drawn.get(info.id)
     if (hit && hit.revision === info.revision) this.photos.prepare(hit.html, pixels)
   }
@@ -521,7 +565,8 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     const html = this.html(index)
     const dark = darkPage()
     if (!dark) return { html, paper: null }
-    const hit = this.slides[index] && this.drawn.get(this.slides[index].id)
+    const info = this.slideAt(index)
+    const hit = info && this.drawn.get(info.id)
     if (hit?.screen && hit.screen.key === dark.key && hit.screen.from === html) return hit.screen
     const paper = slidePaper(html)
     const screen = { key: dark.key, from: html, html: paper ? darkHtml(html, dark, 'ink', (id) => (hit?.mediaIds.add(id), this.media.beside(id))) : html, paper }
@@ -531,7 +576,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
 
   /** Builds HTML from an already-painted display list and stores it in the slide cache. */
   cacheHtml(index: number, items: PaintItem[], expected?: { id: string; revision: number }): string {
-    const info = this.slides[index]
+    const info = this.slideAt(index)
     const mediaIds = new Set<string>()
     const html = this.media.withPinned(() =>
       itemsHtml(items, this.styles, (id) => {

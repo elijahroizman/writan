@@ -249,6 +249,16 @@ impl SlidesView {
 
     // ---- commands ----
 
+    /// Shows the layout of the slide shown, for editing.
+    pub fn edit_designs(&mut self) -> bool {
+        self.end_edit();
+        self.load_designs();
+        let layout = self.shown().and_then(|s| s.layout.clone());
+        let Some(at) = layout.and_then(|l| self.design_index(&l)).filter(|_| self.sel.active < DESIGNS) else { return false };
+        self.set_active(DESIGNS + at);
+        true
+    }
+
     pub fn rename_design(&mut self, index: usize, name: &str) {
         self.change_design(index, None, |s| s.name = Some(name.to_string()).filter(|n| !n.is_empty()));
     }
@@ -327,6 +337,12 @@ impl SlidesView {
             p
         }));
         let place = super::commands::xfrm_of(&super::Boxed { x: w * 0.25, y: h * 0.3, w: w * 0.5, h: h * 0.4, ..Default::default() });
+        // What a picture goes in has no bullet.
+        let plain = Element::new(ns::A, "lvl1pPr").with_attr("", "marL", "0").with_attr("", "indent", "0");
+        let list = Element::new(ns::A, "lstStyle").with_child(plain.with_child(Element::new(ns::A, "buNone")));
+        let bulleted = matches!(kind, "title" | "body" | "obj");
+        let body = Element::new(ns::P, "txBody").with_child(Element::new(ns::A, "bodyPr")).with_child(list);
+        let origin = if bulleted { Origin::default() } else { Origin::new(body) };
         let title = kind == "title";
         let name = if title { "Title 1".to_string() } else { format!("{name} {}", id.saturating_sub(1)) };
         let frame = Frame {
@@ -338,7 +354,7 @@ impl SlidesView {
             shape: office_core::drawing::ShapeProps { xfrm: (!title).then_some(place), ..Default::default() },
             placeholder: Some(Ph { kind: (kind != "obj").then(|| kind.to_string()), index: index_in }),
             link: None,
-            content: FrameContent::Shape { text: Some(TextBody { paragraphs, origin: Origin::default() }), connector: false },
+            content: FrameContent::Shape { text: Some(TextBody { paragraphs, origin }), connector: false },
         };
         self.end_edit();
         self.sel.frames.clear();
