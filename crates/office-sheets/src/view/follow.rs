@@ -505,6 +505,10 @@ impl SheetsView {
         let said = |v: &SheetsView| (crate::names(&v.doc).to_vec(), v.doc.origin.clone());
         let before = (markup(self), said(self));
         let (names, rules) = self.follow(names, rules, false);
+        // A comment goes back to just what it was on its own, and its sheet's markup can be long.
+        if names.is_empty() && rules.iter().all(RuleMove::is_comment) {
+            return CStep::Follow { names, rules, whole: Whole::default() };
+        }
         let sheets = before.0.into_iter().zip(markup(self)).enumerate();
         let whole = Whole {
             sheets: sheets.filter(|(_, (a, b))| a.id() != b.id()).map(|(i, (a, b))| (i, a, b)).collect(),
