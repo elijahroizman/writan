@@ -74,7 +74,7 @@ impl WordView {
                 let mut r = img.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "r"));
                 if r.descendant(ns::PIC, "spPr").is_none() {
                     // It waits there until the picture is saved, as a crop does.
-                    r.push(Element::new(ns::PIC, "spPr"));
+                    office_core::formats::docx::object_in_mut(&mut r).push(Element::new(ns::PIC, "spPr"));
                 }
                 if let Some(props) = super::commands::find_mut(&mut r, ns::PIC, "spPr") {
                     let mut pic = Element::new(ns::PIC, "pic").with_child(std::mem::replace(props, Element::new(ns::PIC, "spPr")));

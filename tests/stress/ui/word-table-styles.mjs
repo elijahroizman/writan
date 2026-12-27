@@ -49,9 +49,9 @@ try {
   check('Word’s styles are there to pick', (await looks.getByRole('button').count()) === 105 && (await fills()).includes('rgb(68, 114, 196)'), await fills())
   check('and go in the file as Word has them', /<w:tblStylePr w:type="firstRow">.*?w:fill="4472C4" w:themeFill="accent1"/s.test(await style('Grid Table 4 Accent 1')), await style('Grid Table 4 Accent 1'))
   await shot('table-picked')
-  await section.getByLabel('Header row').uncheck()
+  await section.getByLabel('Header row', { exact: true }).uncheck()
   check('a part’s look can be off', !(await fills()).includes('rgb(68, 114, 196)') && /<w:tblLook [^>]*w:firstRow="0"/.test(await part('document')), await fills())
-  await section.getByLabel('Header row').check()
+  await section.getByLabel('Header row', { exact: true }).check()
 
   // One's own, from this one.
   await menu('New table style…')

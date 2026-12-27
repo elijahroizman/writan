@@ -143,6 +143,12 @@ pub struct TableState {
     /// Its style, by id, and what it's called.
     pub style: Option<String>,
     pub style_name: Option<String>,
+    /// How wide the selected columns are, in twips, if that's the same for all of them.
+    pub column_width: Option<i64>,
+    /// Its first row repeats on each page.
+    pub header_rows: bool,
+    /// More than one cell is selected.
+    pub cells: bool,
     /// Which parts have the look its style gives them: the first and last row and column, and banded rows and columns.
     pub look: std::collections::BTreeMap<&'static str, bool>,
 }
@@ -323,11 +329,21 @@ impl WordView {
             }
         }
         if let Some((_, _, _, t)) = self.table_at_caret() {
+            let selected = self.cells_selected();
             let style = t.style.clone().or_else(|| self.extras.default_table.clone());
             let named = style.as_ref().and_then(|id| word(&self.doc)?.styles.get(id)).map(|s| display_name(&s.name));
             st.table = Some(TableState {
                 rows: t.rows.len(),
                 columns: t.columns.len().max(t.rows.first().map(|r| r.cells.len()).unwrap_or(0)),
+                column_width: {
+                    let one = self.table_at_caret().map_or(0, |(_, _, c, _)| c as usize);
+                    let (first, last) = selected.as_ref().map_or((one, one), |s| s.1[1]);
+                    let mut widths = t.columns.iter().take(last + 1).skip(first).map(|w| w.twips());
+                    // (Twips and pixels round differently: a hair's difference is none.)
+                    widths.next().filter(|a| widths.all(|b| (a - b).abs() <= 2))
+                },
+                header_rows: t.rows.first().is_some_and(|r| r.header),
+                cells: selected.is_some(),
                 style,
                 style_name: named,
                 look: super::resolve::table_flags(t).into(),

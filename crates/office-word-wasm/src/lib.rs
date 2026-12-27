@@ -147,6 +147,10 @@ commands! {
     SaveTableStyle {
         draft: serde_json::Value,
     },
+    /// Merges or splits a table's cells, or changes its columns' widths or header rows.
+    TableCells {
+        set: serde_json::Value,
+    },
     /// Puts the caret's table in a style, or turns the look of one of its parts on or off.
     TableLook {
         #[serde(default)]
@@ -742,6 +746,12 @@ impl WordDoc {
         self.view.table_at(page, x, y)
     }
 
+    /// The line at the side of a table's columns within `near` pixels of a point on a page (a `TableEdge`), as JSON.
+    #[wasm_bindgen(js_name = tableEdgeAt)]
+    pub fn table_edge_at(&self, page: usize, x: f64, y: f64, near: f64) -> Option<String> {
+        self.view.table_edge_at(page, x, y, near).map(|e| json(&e))
+    }
+
     /// Whether a point on a page is in its header (`header`) or footer (`footer`) area.
     #[wasm_bindgen(js_name = headerFooterAt)]
     pub fn header_footer_at(&self, page: usize, y: f64) -> Option<String> {
@@ -773,6 +783,12 @@ impl WordDoc {
     #[wasm_bindgen(js_name = altTexts)]
     pub fn alt_texts(&self, path: Vec<u32>) -> String {
         json(&self.view.alt_texts(&office_engine::pos::Path(path)))
+    }
+
+    /// How wide the columns of the table a paragraph is in are, in twips.
+    #[wasm_bindgen(js_name = tableColumns)]
+    pub fn table_columns(&self, path: Vec<u32>) -> String {
+        json(&self.view.table_columns(&office_engine::pos::Path(path)))
     }
 
     /// The alt text of the table a paragraph is in, if it can have any.
@@ -1040,6 +1056,7 @@ impl WordDoc {
             Cmd::SaveList { draft } => out = serde_json::json!(on_demand::save_list(v, &draft)),
             Cmd::RestartList { at } => out = serde_json::json!(on_demand::restart_list(v, at)),
             Cmd::SaveTableStyle { draft } => out = styled(on_demand::save_table_style(v, &draft)),
+            Cmd::TableCells { set } => out = serde_json::json!(on_demand::change_cells(v, &mut m, &set)),
             Cmd::TableLook { style, part, on } => {
                 out = serde_json::json!(on_demand::set_table_look(v, style.as_deref(), part.as_deref().map(|p| (p, on))))
             }

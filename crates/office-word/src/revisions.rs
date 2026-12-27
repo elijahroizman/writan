@@ -6,7 +6,7 @@
 //! formatting. Accepting keeps the new and drops the marks; rejecting puts the old back.
 
 use crate::view::StoryId;
-use office_core::formats::docx::{read_inlines_in, read_para_props, read_run_props};
+use office_core::formats::docx::{cell_width, read_inlines_in, read_para_props, read_run_props, CELL_MARKS, SET_ASIDE};
 use office_core::model::{Block, Change, Document, Inline, Origin, Paragraph, Table};
 use office_core::xml::{ns, Element, Node};
 use office_core::Result;
@@ -25,6 +25,10 @@ pub enum RevisionKind {
     Paragraph,
     /// A table row inserted or deleted.
     Row,
+    /// Table columns inserted or deleted.
+    Column,
+    /// Table cells merged, split, inserted or deleted.
+    Cells,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -102,6 +106,14 @@ struct Found {
     revision: Revision,
     place: Option<Place>,
     run: bool,
+    /// What makes it up, for one to a table that's in several places.
+    group: Option<crate::cells::Group>,
+}
+
+impl Found {
+    fn mark(revision: Revision, place: Option<Place>) -> Found {
+        Found { revision, place, run: false, group: None }
+    }
 }
 
 /// Every revision in the document's body, in order.
@@ -132,7 +144,7 @@ fn collect_in(blocks: &[Block]) -> Vec<Found> {
 fn push_marks(el: &Element, top: bool, place: Option<Place>, out: &mut Vec<Found>) {
     let mut found = Vec::new();
     find_marks(el, &mut found, top);
-    out.extend(found.into_iter().map(|revision| Found { revision, place: place.clone(), run: false }));
+    out.extend(found.into_iter().map(|revision| Found::mark(revision, place.clone())));
 }
 
 /// The first paragraph at or inside `blocks[i]`, for placing a table's revisions.
@@ -160,13 +172,14 @@ fn list_blocks(blocks: &[Block], prefix: &mut Vec<u32>, out: &mut Vec<Found>) {
         match b {
             Block::Paragraph(p) => list_paragraph(p, prefix, out),
             Block::Table(t) => {
-                let table_place = {
-                    let mut place = prefix.clone();
-                    place.extend([0, 0]);
-                    t.rows.first().and_then(|r| r.cells.first()).and_then(|c| first_para_place(&c.blocks, &place))
-                };
-                if let Some(o) = t.origin.get() {
-                    push_marks(o, false, table_place.clone(), out);
+                let start = out.len();
+                for g in crate::cells::groups(t) {
+                    let (r, c) = g.at;
+                    let cell = t.rows.get(r).and_then(|row| row.cells.get(c));
+                    let place = cell.and_then(|cell| first_para_place(&cell.blocks, &[prefix.as_slice(), &[r as u32, c as u32]].concat()));
+                    let Change { id, author, date } = g.change.clone();
+                    let revision = Revision { id, kind: g.kind, author, date, text: g.text.into() };
+                    out.push(Found { group: Some(g), ..Found::mark(revision, place) });
                 }
                 for (r, row) in t.rows.iter().enumerate() {
                     let row_place = {
@@ -179,20 +192,24 @@ fn list_blocks(blocks: &[Block], prefix: &mut Vec<u32>, out: &mut Vec<Found>) {
                             for m in trpr.elements().filter(|e| e.is(ns::W, "ins") || e.is(ns::W, "del")) {
                                 let mut revision = revision(m, RevisionKind::Row);
                                 revision.text = if m.is(ns::W, "ins") { "Inserted" } else { "Deleted" }.into();
-                                out.push(Found { revision, place: row_place.clone(), run: false });
+                                let group = crate::cells::row_group(row, m, (r, 0));
+                                out.push(Found { group, ..Found::mark(revision, row_place.clone()) });
                             }
                         }
-                        push_marks(o, false, row_place.clone(), out);
                     }
                     for (c, cell) in row.cells.iter().enumerate() {
                         prefix.extend([r as u32, c as u32]);
-                        if let Some(o) = cell.origin.get() {
-                            push_marks(o, false, first_para_place(&cell.blocks, prefix), out);
-                        }
                         list_blocks(&cell.blocks, prefix, out);
                         prefix.truncate(prefix.len() - 2);
                     }
                 }
+                // The text a merge moved goes with the merge.
+                let mut found = out.split_off(start);
+                let part = |f: &Found, r: &Revision| f.group.as_ref().is_some_and(|g| g.has(&r.id, &r.author, r.date.as_deref()));
+                let whole: Vec<bool> = found.iter().map(|f| f.group.is_some() || !found.iter().any(|g| part(g, &f.revision))).collect();
+                let mut whole = whole.into_iter();
+                found.retain(|_| whole.next() == Some(true));
+                out.append(&mut found);
             }
             Block::Raw { xml, .. } => push_marks(xml, true, None, out),
         }
@@ -200,13 +217,27 @@ fn list_blocks(blocks: &[Block], prefix: &mut Vec<u32>, out: &mut Vec<Found>) {
     }
 }
 
+fn object_origin(i: &Inline) -> Option<&Element> {
+    match i {
+        Inline::Image(img) => img.origin.get(),
+        Inline::Break { origin, .. } => origin.get(),
+        _ => None,
+    }
+}
+
+/// The markup that says a picture or a break was deleted.
 pub(crate) fn object_deletion(i: &Inline) -> Option<&Element> {
-    let origin = match i {
-        Inline::Image(img) => &img.origin,
-        Inline::Break { origin, .. } => origin,
-        _ => return None,
-    };
-    origin.get().filter(|o| o.is(ns::W, "del"))
+    let origin = object_origin(i)?;
+    if origin.is(ns::W, "del") {
+        Some(origin)
+    } else {
+        origin.child(ns::W, "del")
+    }
+}
+
+/// The markup that says one was inserted.
+pub(crate) fn object_insertion(i: &Inline) -> Option<&Element> {
+    object_origin(i).filter(|o| o.is(ns::W, "ins"))
 }
 
 fn list_paragraph(p: &Paragraph, path: &[u32], out: &mut Vec<Found>) {
@@ -215,7 +246,7 @@ fn list_paragraph(p: &Paragraph, path: &[u32], out: &mut Vec<Found>) {
     if let Some(ppr) = p.origin.get().and_then(|o| o.child(ns::W, "pPr")) {
         if let Some(rpr) = ppr.child(ns::W, "rPr") {
             for m in rpr.elements().filter(|e| e.is(ns::W, "ins") || e.is(ns::W, "del")) {
-                out.push(Found { revision: revision(m, RevisionKind::Paragraph), place: place(len, len), run: false });
+                out.push(Found::mark(revision(m, RevisionKind::Paragraph), place(len, len)));
             }
         }
         push_marks(ppr, false, place(0, len), out);
@@ -231,7 +262,7 @@ fn list_paragraph(p: &Paragraph, path: &[u32], out: &mut Vec<Found>) {
                 push_marks(xml, true, place(at, at + n), out);
                 let mut inside = Vec::new();
                 in_boxes(xml, &mut |content| box_marks(content, "", &mut inside));
-                out.extend(inside.into_iter().map(|revision| Found { revision, place: place(at, at + n), run: false }));
+                out.extend(inside.into_iter().map(|revision| Found::mark(revision, place(at, at + n))));
             }
             Inline::Text(r) => {
                 for (slot, kind, change) in
@@ -261,6 +292,7 @@ fn list_paragraph(p: &Paragraph, path: &[u32], out: &mut Vec<Found>) {
                                 },
                                 place: place(at, at + n),
                                 run: true,
+                                group: None,
                             });
                         }
                     }
@@ -271,15 +303,15 @@ fn list_paragraph(p: &Paragraph, path: &[u32], out: &mut Vec<Found>) {
             }
             _ => {
                 open = [None, None];
-                if let Some(del) = object_deletion(i) {
-                    let mut revision = revision(del, RevisionKind::Deletion);
-                    revision.text = match i {
-                        Inline::Image(_) => "Picture",
-                        Inline::Break { kind: office_core::model::BreakKind::Page, .. } => "Page break",
-                        _ => "Column break",
+                let what = match i {
+                    Inline::Image(_) => "Picture",
+                    Inline::Break { kind: office_core::model::BreakKind::Page, .. } => "Page break",
+                    _ => "Column break",
+                };
+                for (el, kind) in [(object_insertion(i), RevisionKind::Insertion), (object_deletion(i), RevisionKind::Deletion)] {
+                    if let Some(el) = el {
+                        out.push(Found::mark(Revision { text: what.into(), ..revision(el, kind) }, place(at, at + n)));
                     }
-                    .into();
-                    out.push(Found { revision, place: place(at, at + n), run: false });
                 }
             }
         }
@@ -378,7 +410,7 @@ fn find_marks(el: &Element, out: &mut Vec<Revision>, top: bool) {
     }
 }
 
-const HIDDEN: &str = "writanHidden";
+const HIDDEN: &str = SET_ASIDE;
 
 /// Resolve a story in its own part, so restored links and pictures use that part's relationships.
 ///
@@ -391,7 +423,7 @@ pub(crate) fn resolve_in(doc: &mut Document, story: StoryId, blocks: &mut Vec<Bl
     let mut count = 0;
     let mut saved = Saved::new();
     if let Some(index) = index {
-        let Some(Found { revision, run, .. }) = collect_in(blocks).into_iter().nth(index) else { return Ok(0) };
+        let Some(Found { revision, run, group, .. }) = collect_in(blocks).into_iter().nth(index) else { return Ok(0) };
         if run {
             let change = Change { id: revision.id, author: revision.author, date: revision.date };
             let deleted = revision.kind == RevisionKind::Deletion;
@@ -407,7 +439,12 @@ pub(crate) fn resolve_in(doc: &mut Document, story: StoryId, blocks: &mut Vec<Bl
         } else {
             None
         };
-        let target = Target { revision: &revision, moves };
+        if let Some(g) = &group {
+            for (deleted, change) in &g.runs {
+                for_each_para(blocks, &mut |p| count += resolve_runs(p, accept, Some((*deleted, change))));
+            }
+        }
+        let target = Target { revision: &revision, moves, group: group.map(|g| g.marks) };
         let mut found = false;
         retag_blocks(blocks, &target, &mut found, &mut saved);
         if !found {
@@ -523,6 +560,7 @@ fn join_runs(p: &mut Paragraph) {
 struct Target<'a> {
     revision: &'a Revision,
     moves: Option<Vec<(String, String)>>,
+    group: Option<Vec<(String, Change)>>,
 }
 
 impl Target<'_> {
@@ -531,10 +569,13 @@ impl Target<'_> {
         if let Some(moves) = &self.moves {
             return moves.iter().any(|(tag, n)| el.is(ns::W, tag) && id == Some(n));
         }
-        kind_of(el).is_some()
-            && id == Some(&self.revision.id)
-            && el.attr_ns(ns::W, "author").unwrap_or("") == self.revision.author
-            && el.attr_ns(ns::W, "date") == self.revision.date.as_deref()
+        let is = |id_: &str, author: &str, date: Option<&str>| {
+            id == Some(id_) && el.attr_ns(ns::W, "author").unwrap_or("") == author && el.attr_ns(ns::W, "date") == date
+        };
+        if let Some(group) = &self.group {
+            return group.iter().any(|(tag, c)| el.is(ns::W, tag) && is(&c.id, &c.author, c.date.as_deref()));
+        }
+        kind_of(el).is_some() && is(&self.revision.id, &self.revision.author, self.revision.date.as_deref())
     }
 }
 
@@ -621,7 +662,8 @@ fn retag_origin(origin: &mut Origin, target: &Target, found: &mut bool, saved: &
 
 fn retag_xml(el: &mut Element, target: &Target, found: &mut bool) {
     let move_range = matches!(el.local.as_str(), "moveFromRangeStart" | "moveFromRangeEnd" | "moveToRangeStart" | "moveToRangeEnd");
-    if kind_of(el).is_some() || move_range {
+    let cell = el.in_ns(ns::W) && CELL_MARKS.contains(&&*el.local);
+    if kind_of(el).is_some() || move_range || cell {
         if target.is(el) {
             *found = true;
         } else {
@@ -715,6 +757,14 @@ fn restore_blocks(blocks: &mut [Block], saved: &mut Saved) {
     }
 }
 
+/// Which change in some blocks is the merge that made the cell at `at` in the table at `table`.
+pub(crate) fn merge_at(blocks: &[Block], table: &[u32], at: (u32, u32)) -> Option<usize> {
+    let cell = [table, &[at.0, at.1]].concat();
+    collect_in(blocks)
+        .iter()
+        .position(|f| f.group.is_some() && f.revision.text == "Merged" && f.place.as_ref().is_some_and(|p| p.path.starts_with(&cell)))
+}
+
 /// Accepts (`true`) or rejects (`false`) every tracked change in the body.
 pub fn resolve_all(doc: &mut Document, accept: bool) -> Result<usize> {
     let office_core::model::Body::Flow { blocks } = &mut doc.body else { return Ok(0) };
@@ -742,6 +792,7 @@ fn resolve_blocks(doc: &mut Document, part: &str, blocks: &mut Vec<Block>, accep
     let mut i = 0;
     while i < blocks.len() {
         if let Block::Paragraph(p) = &mut blocks[i] {
+            let broken = matches!(&p.content[..], [Inline::Break { .. }]);
             resolve_paragraph(doc, part, p, accept, count)?;
             // A paragraph mark that goes (deleted and accepted, inserted and rejected) joins
             // the paragraph to the next, which gives the joined one its formatting.
@@ -751,7 +802,10 @@ fn resolve_blocks(doc: &mut Document, part: &str, blocks: &mut Vec<Block>, accep
             if goes && matches!(blocks.get(i + 1), Some(Block::Paragraph(_))) {
                 let Block::Paragraph(mut p) = blocks.remove(i) else { unreachable!() };
                 if let Block::Paragraph(n) = &mut blocks[i] {
-                    if ins && !accept && !del && p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "rPr", "ins"])).is_some() {
+                    // (A page break put in before a paragraph is in one of its own, which goes without a trace.)
+                    if broken {
+                        n.content.splice(0..0, p.content);
+                    } else if ins && !accept && !del && p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "rPr", "ins"])).is_some() {
                         // An inserted paragraph mark rejected: the paragraph it was added
                         // to (a heading Enter was pressed after) keeps its properties, and
                         // takes the next one's mark changes, being its end now.
@@ -859,13 +913,14 @@ fn resolve_paragraph(doc: &mut Document, part: &str, p: &mut Paragraph, accept: 
     let mut out = Vec::with_capacity(p.content.len());
     for inline in std::mem::take(&mut p.content) {
         match inline {
-            mut i if object_deletion(&i).is_some() => {
-                *count += 1;
-                if !accept {
-                    let run = object_deletion(&i).unwrap().child(ns::W, "r").cloned().map(Origin::new).unwrap_or_default();
+            mut i if object_deletion(&i).or(object_insertion(&i)).is_some() => {
+                let (ins, del) = (object_insertion(&i).is_some(), object_deletion(&i).is_some());
+                *count += ins as usize + del as usize;
+                if !(ins && !accept || del && accept) {
+                    let left = object_origin(&i).and_then(settled).map(Origin::new).unwrap_or_default();
                     match &mut i {
-                        Inline::Break { origin, .. } => *origin = run,
-                        Inline::Image(img) => img.origin = run,
+                        Inline::Break { origin, .. } => *origin = left,
+                        Inline::Image(img) => img.origin = left,
                         _ => unreachable!(),
                     }
                     out.push(i);
@@ -899,6 +954,19 @@ fn resolve_paragraph(doc: &mut Document, part: &str, p: &mut Paragraph, accept: 
     }
     p.content = out;
     Ok(())
+}
+
+/// A picture's or break's run without the changes around it, but for those that aren't being settled.
+fn settled(el: &Element) -> Option<Element> {
+    let aside = el.local.strip_prefix(HIDDEN);
+    if !el.in_ns(ns::W) || !matches!(aside.unwrap_or(&el.local), "ins" | "del") {
+        return Some(el.clone());
+    }
+    let inside = el.elements().next().and_then(settled);
+    if aside.is_none() {
+        return inside;
+    }
+    Some(Element { children: inside.into_iter().map(Node::Element).collect(), ..el.clone() })
 }
 
 /// Deleted text as text again: `w:delText` back to `w:t`, `w:delInstrText` to `w:instrText`.
@@ -954,7 +1022,15 @@ fn resolve_properties(origin: &mut Origin, property: &str, accept: bool, count: 
         None
     } else {
         let old = change.child(ns::W, property).cloned().unwrap_or_else(|| Element::new(ns::W, property));
+        // Changes to the row or cell itself aren't part of how it looked: they're settled, or not, on their own.
+        let own = |e: &Element| {
+            let name = e.local.strip_prefix(HIDDEN).unwrap_or(&e.local);
+            e.in_ns(ns::W) && (CELL_MARKS.contains(&name) || matches!(name, "ins" | "del"))
+        };
+        let marks: Vec<Element> = props.elements().filter(|e| own(e)).cloned().collect();
         *props = old.clone();
+        props.children.retain(|n| !matches!(n, Node::Element(e) if own(e)));
+        props.children.extend(marks.into_iter().map(Node::Element));
         Some(old)
     };
     *origin = Origin::new(shell);
@@ -965,9 +1041,14 @@ fn resolve_table(doc: &mut Document, part: &str, t: &mut Table, accept: bool, co
     if let Some(old) = resolve_properties(&mut t.origin, "tblPr", accept, count) {
         t.style = old.child(ns::W, "tblStyle").and_then(office_core::formats::docx::val).map(str::to_string);
     }
+    // With changes to the cells themselves, they're worked on as the file has them.
+    let marked = crate::cells::any_marks(t);
+    let mut parts = if marked { crate::cells::take_apart(t) } else { t.rows.iter().map(|_| Vec::new()).collect() };
+    let mut resized = false;
     let mut kept = Vec::new();
+    let mut kept_parts = Vec::new();
     let mut original_indices = Vec::new();
-    for (index, mut row) in std::mem::take(&mut t.rows).into_iter().enumerate() {
+    for (index, (mut row, mut cells)) in std::mem::take(&mut t.rows).into_iter().zip(parts.drain(..)).enumerate() {
         if let Some(props) = row.origin.get().and_then(|o| o.child(ns::W, "trPr")) {
             let ins = props.child(ns::W, "ins").is_some();
             let del = props.child(ns::W, "del").is_some();
@@ -990,14 +1071,36 @@ fn resolve_table(doc: &mut Document, part: &str, t: &mut Table, accept: bool, co
                 .child(ns::W, "tblHeader")
                 .is_some_and(|e| office_core::formats::docx::val(e).and_then(office_core::units::parse_bool).unwrap_or(true));
         }
-        for cell in &mut row.cells {
+        for cell in row.cells.iter_mut().chain(cells.iter_mut().map(|p| &mut p.cell)) {
+            let width = crate::cells::props(cell).and_then(cell_width);
             if let Some(old) = resolve_properties(&mut cell.origin, "tcPr", accept, count) {
+                resized |= width != cell_width(&old);
                 cell.fill = old.child(ns::W, "shd").and_then(office_core::formats::docx::read_shading);
             }
             resolve_blocks(doc, part, &mut cell.blocks, accept, count)?;
         }
         original_indices.push(index);
         kept.push(row);
+        kept_parts.push(cells);
+    }
+    if marked {
+        let merged = crate::cells::resolve(&mut kept_parts, &mut t.columns, accept, count);
+        for r in (0..kept.len()).rev().filter(|&r| merged[r]) {
+            if kept_parts[r].iter().all(|p| p.goes_on) {
+                kept.remove(r);
+                kept_parts.remove(r);
+            }
+        }
+        if t.columns.is_empty() {
+            return Ok(());
+        }
+        t.rows = kept;
+        crate::cells::put_together(t, kept_parts);
+        if resized {
+            crate::cells::widths_from_cells(t);
+        }
+        crate::cells::say_widths(t, false);
+        return Ok(());
     }
     // Count surviving rows in each original span, including deletions in the middle.
     // A row span that reached into a removed row stops where the rows end.
@@ -1009,6 +1112,9 @@ fn resolve_table(doc: &mut Document, part: &str, t: &mut Table, accept: bool, co
         }
     }
     t.rows = kept;
+    if resized {
+        crate::cells::widths_from_cells(t);
+    }
     // And a cell its removed owner covered is a cell of its own again.
     for r in 0..t.rows.len() {
         for c in 0..t.rows[r].cells.len() {
@@ -1025,7 +1131,8 @@ fn resolve_table(doc: &mut Document, part: &str, t: &mut Table, accept: bool, co
 pub(crate) fn unique_ids(root: &mut Element) -> bool {
     fn is_revision(e: &Element) -> bool {
         e.in_ns(ns::W)
-            && (matches!(e.local.as_str(), "ins" | "del" | "moveFrom" | "moveTo" | "cellIns" | "cellDel" | "cellMerge")
+            && (matches!(e.local.as_str(), "ins" | "del" | "moveFrom" | "moveTo")
+                || CELL_MARKS.contains(&&*e.local)
                 || e.local.ends_with("Change"))
     }
     // New ids go past every id in the part, move ranges' and bookmarks' included, and skip any

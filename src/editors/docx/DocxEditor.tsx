@@ -101,6 +101,7 @@ import { useCollab } from '../../collab/state'
 import { followSharedEdits } from '../../lib/partHistory'
 import { CommentPeek, CommentStore, CommentsSection } from './Comments'
 import { askName, personName, useName } from '../../state/name'
+import { TableCells } from './TableCells'
 import { TableStyles } from './TableStyles'
 import { TrackedChanges, TRACKING_NEEDS_NAME } from './TrackedChanges'
 import { IndentFields, LetterSpacing, TWIPS_PER_INCH } from './fields'
@@ -1302,7 +1303,7 @@ function ImageSection({ onCrop, onEdit }: { onCrop: () => void; onEdit: () => vo
 
 const CELL_FILLS = ['FFFFFF', 'F2F2F2', 'D9D9D9', 'DCE6F2', 'DFF0D8', 'FCF3CF', 'F8D7DA', '1F2937']
 
-/** Shown while the caret is in a table: add and remove rows and columns, shading and borders. */
+/** Shown while the caret is in a table: its style, rows, columns, cells, shading and borders. */
 function TableSection() {
   const editor = useDocxEditor()
   const table = useEditorState((s) => s.table)
@@ -1329,6 +1330,7 @@ function TableSection() {
         {button('insertColumnRight', 'Insert column right', <ArrowRightToLine size={15} />)}
         {button('deleteColumn', 'Delete column', <Minus size={15} />)}
       </Tools>
+      <TableCells table={table} />
       <div className="color-dots" role="group" aria-label="Cell shading">
         {CELL_FILLS.map((c) => (
           <button

@@ -2,6 +2,7 @@
 //! page setup, headers and footers, find and replace, undo.
 
 use office_core::drawing::{Color, ColorBase, Rgb};
+use office_core::formats::docx::cell_mark;
 use office_core::model::{Block, Body, Cell, Image, Inline, Link, Origin, Paragraph, Row, RunProps, Strike, Table};
 use office_core::units::{Emu, FontSize, Percent};
 use office_core::xml::{ns, Element};
@@ -12,7 +13,7 @@ use office_engine::measure::Measurer;
 use office_engine::para::{self, Ctx, LineEnd};
 use office_engine::pos::{self, Path, Pos, Press, Selection};
 use office_engine::text;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::resolve::emu_px;
 use super::{StoryId, WStep, WordView};
@@ -92,6 +93,24 @@ pub enum Move {
     DocEnd,
     PageUp,
     PageDown,
+}
+
+/// A line at the side of a table's columns, in pixels on its page.
+#[derive(Clone, Debug, Serialize)]
+pub struct TableEdge {
+    /// The table's path.
+    pub table: Vec<u32>,
+    /// Which line, from 0 before the first column.
+    pub edge: usize,
+    /// How wide the columns show.
+    pub widths: Vec<f64>,
+    /// How far from the text's edge the table starts.
+    pub indent: f64,
+    /// Its columns go from the right.
+    pub rtl: bool,
+    pub x: f64,
+    pub top: f64,
+    pub bottom: f64,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -175,7 +194,8 @@ impl WordView {
         let Some(at) = self.hit(host, page, x, y) else { return false };
         if extend {
             let anchor = self.sel.anchor.clone();
-            self.set_selection(Selection { anchor, focus: at });
+            let sel = pos::whole_cells(self.blocks(self.story), Selection { anchor, focus: at });
+            self.set_selection(sel);
             return true;
         }
         let blocks = self.blocks(self.story);
@@ -278,7 +298,9 @@ impl WordView {
     pub fn drag(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) {
         if let Some(at) = self.hit(host, page, x, y) {
             let text = pos::para(self.blocks(self.story), &at.path).map(|p| text::flat(p).text).unwrap_or_default();
-            self.sel = Press::drag(&mut self.pressed, &self.sel, at, &text);
+            let sel = Press::drag(&mut self.pressed, &self.sel, at, &text);
+            self.sel = pos::whole_cells(self.blocks(self.story), sel);
+            Press::settle(&mut self.pressed, &self.sel);
             self.caret_near = None;
             self.pending = None;
         }
@@ -344,6 +366,9 @@ impl WordView {
             (Move::WordRight, true) => Move::WordLeft,
             (m, _) => m,
         };
+        if extend && self.extend_cells(m) {
+            return;
+        }
         let collapse = !extend && !self.sel.is_collapsed();
         let goal = self.goal_x;
         let target = match m {
@@ -401,11 +426,44 @@ impl WordView {
         self.apply_move(target, extend);
     }
 
+    /// Moves the end of a selection of cells to the next one over. False when it isn't one, or goes on out of the table.
+    fn extend_cells(&mut self, m: Move) -> bool {
+        let Some((table, _)) = self.cells_selected() else { return false };
+        let blocks = self.blocks(self.story);
+        let Some(Block::Table(t)) = pos::blocks_at(blocks, table.container()).and_then(|b| b.get(table.block() as usize)) else {
+            return false;
+        };
+        let n = table.0.len();
+        let (r, c) = (self.sel.focus.path.0[n] as usize, self.sel.focus.path.0[n + 1] as usize);
+        let cell = &t.rows[r].cells[c];
+        let to = match m {
+            Move::Left | Move::WordLeft => c.checked_sub(1).map(|c| (r, c)),
+            Move::Right | Move::WordRight => Some((r, c + cell.col_span.max(1) as usize)),
+            Move::Up => r.checked_sub(1).map(|r| (r, c)),
+            Move::Down => Some((r + cell.row_span.max(1) as usize, c)),
+            _ => return false,
+        };
+        let Some((r, c)) = to.and_then(|(r, c)| t.owner(r, c)) else { return !matches!(m, Move::Up | Move::Down) };
+        let cell = [&table.0[..], &[r as u32, c as u32]].concat();
+        let Some(first) = pos::first_para_from(blocks, &cell, 0) else { return true };
+        let back = self.sel.anchor.path.0.starts_with(&cell);
+        // Back in the cell it started in, that whole one is selected.
+        let at = if back && self.sel.anchor.offset == 0 && self.sel.anchor.path == first {
+            let last = pos::last_para_upto(blocks, &cell, u32::MAX - 1).unwrap_or(first);
+            let len = pos::para(blocks, &last).map_or(0, text::len);
+            Pos::new(last, len)
+        } else {
+            Pos::new(first, 0)
+        };
+        self.apply_move(at, true);
+        true
+    }
+
     fn apply_move(&mut self, target: Pos, extend: bool) {
         let forward = target > self.sel.focus;
         let target = self.off_field(target, forward);
         let anchor = if extend { self.sel.anchor.clone() } else { target.clone() };
-        self.sel = Selection { anchor, focus: target };
+        self.sel = pos::whole_cells(self.blocks(self.story), Selection { anchor, focus: target });
         self.pending = None;
         self.goal_x = None;
         self.caret_near = None;
@@ -957,9 +1015,32 @@ impl WordView {
         e
     }
 
+    /// Empties some of a table's cells. The caret goes in the first.
+    fn empty_cells(&mut self, table: Path, rows: (usize, usize), cols: (usize, usize)) -> Edit {
+        let blocks = self.blocks(self.story);
+        let Some(Block::Table(t)) = pos::blocks_at(blocks, table.container()).and_then(|b| b.get(table.block() as usize)) else {
+            return Edit::default();
+        };
+        let mut t = t.clone();
+        for row in &mut t.rows[rows.0..=rows.1] {
+            for cell in row.cells.iter_mut().take(cols.1 + 1).skip(cols.0).filter(|c| !c.covered) {
+                let first = cell.blocks.iter().find_map(|b| if let Block::Paragraph(p) = b { Some(p) } else { None });
+                let first = first.cloned().unwrap_or_default();
+                cell.blocks = vec![Block::Paragraph(Paragraph { content: Vec::new(), ..first })];
+            }
+        }
+        let at = [&table.0[..], &[rows.0 as u32, cols.0 as u32, 0]].concat();
+        let root = self.blocks_mut(self.story);
+        let s = edit::replace(root, table.container(), table.block(), 1, vec![Block::Table(t)]);
+        Edit { splices: vec![s], selection: Some(Selection::caret(Pos::new(Path(at), 0))) }
+    }
+
     /// Deletes `sel` in the current story as it is, floating drawings anchored in it too, but not
     /// a note's own mark. Not tracked.
     pub(super) fn delete_exactly(&mut self, sel: &Selection) -> Edit {
+        if let Some([(table, r0, c0), (_, r1, c1)]) = pos::cells_between(self.blocks(self.story), &sel.anchor.path, &sel.focus.path) {
+            return self.empty_cells(Path(table), (r0, r1), (c0, c1));
+        }
         let marks = self.own_marks();
         if marks.is_empty() || sel.is_collapsed() {
             let root = self.blocks_mut(self.story);
@@ -1051,6 +1132,13 @@ impl WordView {
         }
         let sel = self.sel.clone();
         if !sel.is_collapsed() {
+            // Backspace takes a whole table that's selected, and Delete what's in it, as in Word.
+            if let Some((_, _, _, t)) = self.table_at_caret().filter(|_| !forward) {
+                let all = [(0, t.rows.len() - 1), (0, t.columns.len().max(1) - 1)];
+                if self.cells_selected().is_some_and(|(_, cells)| cells == all) {
+                    return self.table_op(TableOp::Delete);
+                }
+            }
             let e = self.delete_sel_to(&sel, forward);
             self.apply_nonempty(e, None);
             return;
@@ -1222,11 +1310,13 @@ impl WordView {
         if before_text && !in_cell {
             // The break goes in a plain paragraph before this one, which would otherwise leave an
             // empty heading or a list number with it.
-            // Like the break, that paragraph isn't tracked: rejecting its mark would join the
-            // heading to it and take the heading's style away.
             let root = self.blocks_mut(self.story);
             let mark = pos::para(root, &at.path).and_then(|p| p.mark.clone());
-            let p = Paragraph { content: vec![page_break()], mark, ..Default::default() };
+            let mut p = Paragraph { content: vec![page_break()], mark, ..Default::default() };
+            if self.tracking() {
+                self.mark_new_paragraph(&mut p);
+            }
+            let root = self.blocks_mut(self.story);
             let s = edit::replace(root, at.path.container(), at.path.block(), 0, vec![Block::Paragraph(p)]);
             self.record(vec![s], Some(Selection::caret(Pos::new(at.path.sibling(at.path.block() + 1), 0))), None);
         } else {
@@ -1764,9 +1854,34 @@ impl WordView {
 
     /// The selection as plain text and as model blocks (JSON) for pasting back into Writan.
     pub fn copy(&self) -> (String, String) {
-        let mut blocks = self.copied_drawing().unwrap_or_else(|| edit::copy(self.blocks(self.story), &self.sel));
+        let mut blocks = self.copied_drawing().unwrap_or_else(|| self.copied());
         Self::without_changes(&mut blocks);
         self.clip(blocks)
+    }
+
+    /// What's selected, as blocks: of a table, the cells.
+    fn copied(&self) -> Vec<Block> {
+        let mut blocks = edit::copy(self.blocks(self.story), &self.sel);
+        if let (Some((_, [rows, cols])), [Block::Table(t)]) = (self.cells_selected(), &mut blocks[..]) {
+            let mut parts = crate::cells::take_apart(t);
+            for (r, row) in parts.iter_mut().enumerate().take(rows.1 + 1).skip(rows.0) {
+                let mut c = 0;
+                row.retain_mut(|p| {
+                    p.goes_on &= r > rows.0;
+                    let at = c;
+                    c += p.span;
+                    (cols.0..=cols.1).contains(&at)
+                });
+            }
+            parts.truncate(rows.1 + 1);
+            parts.drain(..rows.0);
+            t.rows.truncate(rows.1 + 1);
+            t.rows.drain(..rows.0);
+            t.columns.truncate(cols.1 + 1);
+            t.columns.drain(..cols.0.min(t.columns.len()));
+            crate::cells::put_together(t, parts);
+        }
+        blocks
     }
 
     fn clip(&self, mut blocks: Vec<Block>) -> (String, String) {
@@ -1783,7 +1898,7 @@ impl WordView {
             self.delete_drawing(id);
             return out;
         }
-        let mut blocks = edit::copy(self.blocks(self.story), &self.sel);
+        let mut blocks = self.copied();
         Self::without_changes(&mut blocks);
         // Cutting leaves floating drawings where they are: a paste would have them twice.
         super::drawings::drop_floating(&mut blocks);
@@ -2249,14 +2364,58 @@ impl WordView {
         }
     }
 
-    /// How wide the table at `path` can get without sticking out of the text more than it does.
-    fn table_room(&self, path: &Path, t: &Table) -> Emu {
+    /// How wide the text beside a table is, from where the table starts.
+    pub(super) fn text_beside(&self, path: &Path, t: &Table) -> Emu {
         let body = (self.story == StoryId::Body).then(|| self.sections.iter().find(|s| path.0[0] >= s.first && path.0[0] <= s.last));
         let section = body.flatten().or(self.pages.get(self.story_page).and_then(|p| self.sections.get(p.section)));
         let text = section.map_or(Emu::from_inches(6.5), |s| s.section.column_boxes().iter().map(|c| c.1).min().unwrap_or_default());
         let indent = t.origin.get().and_then(|o| o.path(ns::W, &["tblPr", "tblInd"])?.attr_ns(ns::W, "w")?.parse::<i64>().ok());
+        Emu(text.0 - Emu::from_twips(indent.unwrap_or(0)).0)
+    }
+
+    /// How wide the table at `path` can get without sticking out of the text more than it does.
+    fn table_room(&self, path: &Path, t: &Table) -> Emu {
         let now: i64 = t.columns.iter().map(|c| c.0).sum();
-        Emu((text.0 - Emu::from_twips(indent.unwrap_or(0)).0).max(now))
+        Emu(self.text_beside(path, t).0.max(now))
+    }
+
+    /// The line at the side of a table's columns within `near` of a point on a page, to drag: which table, and what
+    /// [`TableEdge`] says. Only in the document's own text.
+    pub fn table_edge_at(&self, page: usize, x: f64, y: f64, near: f64) -> Option<TableEdge> {
+        if self.story != StoryId::Body {
+            return None;
+        }
+        let p = self.pages.get(page)?.part_at(x, y);
+        if y < p.body_y || y >= p.body_y + p.bottom - p.top {
+            return None;
+        }
+        let flow = &self.sections.get(p.section)?.flow;
+        let (t, (left, top), edge) = flow.table_edge_at(x - p.body_x, y - p.body_y + p.top, near, (p.top, p.bottom))?;
+        // Where a table that floats is comes from its place on the page.
+        if edge == 0 && (t.anchor.is_some() || t.rtl) {
+            return None;
+        }
+        let (wide, at) = (t.cols.last().copied()?, *t.cols.get(edge)?);
+        let across = if t.rtl { wide - at } else { at };
+        Some(TableEdge {
+            table: t.path.0.clone(),
+            edge,
+            widths: t.cols.windows(2).map(|c| c[1] - c[0]).collect(),
+            indent: t.x,
+            rtl: t.rtl,
+            x: p.body_x + left + across,
+            top: p.body_y + (top.max(p.top) - p.top),
+            bottom: p.body_y + ((top + t.height).min(p.bottom) - p.top),
+        })
+    }
+
+    /// The cells the selection is over when it's over more than one of a table's: the table, and which rows and which
+    /// columns, from the first to the last. A cell that's partly in it is all in it.
+    pub(super) fn cells_selected(&self) -> Option<(Path, [(usize, usize); 2])> {
+        let (from, to) = self.sel.ordered();
+        let blocks = self.blocks(self.story);
+        let [a, b] = pos::cells_between(blocks, &from.path, &to.path)?;
+        Some((Path(a.0), [(a.1, b.1), (a.2, b.2)]))
     }
 
     /// Changes the caret's table.
@@ -2291,6 +2450,17 @@ impl WordView {
                                 *cell = Cell { covered: true, ..Default::default() };
                             }
                         }
+                    }
+                }
+                // Where a column is being put in or taken out, so is the new row's cell in it.
+                for (cell, like) in new.cells.iter_mut().zip(&t.rows[row].cells).filter(|(new, _)| !new.covered) {
+                    let Some(mark) = ["cellIns", "cellDel"].iter().find_map(|m| cell_mark(like, m, false)) else { continue };
+                    if !like.covered {
+                        let width = crate::cells::props(like).and_then(|p| p.child(ns::W, "tcW")).cloned();
+                        crate::cells::change_props(cell, |pr| {
+                            pr.children.extend(width.map(office_core::xml::Node::Element));
+                            pr.place(mark.clone(), crate::styles::CELL)
+                        });
                     }
                 }
                 if self.tracking() {
@@ -2347,8 +2517,14 @@ impl WordView {
                     }
                 }
                 fit_columns(&mut t, room);
+                crate::cells::say_widths(&mut t, false);
+                if self.tracking() {
+                    self.mark_table_at(&before, &mut t, &|_, c| if c == at { None } else { Some(c - usize::from(c > at)) });
+                    self.mark_cells(t.rows.iter_mut().filter_map(|r| r.cells.get_mut(at)).filter(|c| !c.covered), "cellIns");
+                }
                 caret = (row, at);
             }
+            TableOp::DeleteColumn if self.tracking() && self.mark_column(&mut t, col) => {}
             TableOp::DeleteColumn => {
                 if t.columns.len() <= 1 {
                     return self.table_op(TableOp::Delete);
@@ -2374,6 +2550,7 @@ impl WordView {
                 if col < t.columns.len() {
                     t.columns.remove(col);
                 }
+                crate::cells::say_widths(&mut t, false);
                 caret = (row, col.min(t.columns.len() - 1));
             }
             TableOp::Fill(color) => {
@@ -2457,9 +2634,8 @@ impl WordView {
     /// cell and the focus's, or the caret's cell.
     fn selected_cells(&self) -> Vec<(usize, usize)> {
         let Some((table, row, col, t)) = self.table_at_caret() else { return Vec::new() };
-        let other = self.sel.anchor.path.cell().filter(|(tp, _, _)| *tp == table).map(|(_, r, c)| (r, c)).unwrap_or((row, col));
-        let (r0, r1) = (row.min(other.0) as usize, row.max(other.0) as usize);
-        let (c0, c1) = (col.min(other.1) as usize, col.max(other.1) as usize);
+        let one = [(row as usize, row as usize), (col as usize, col as usize)];
+        let [(r0, r1), (c0, c1)] = self.cells_selected().filter(|s| s.0 == table).map_or(one, |s| s.1);
         let mut out = Vec::new();
         let row_end = r1.min(t.rows.len().saturating_sub(1)) + 1;
         for (r, row) in t.rows.iter().enumerate().take(row_end).skip(r0) {
@@ -2554,7 +2730,7 @@ impl WordView {
             // A picture put in here has no XML of its own until it's saved: its crop waits in a
             // bare `pic:blipFill`, which the writer carries into the picture it makes.
             if find_mut(&mut r, ns::PIC, "blipFill").is_none() {
-                r.push(Element::new(ns::PIC, "blipFill"));
+                office_core::formats::docx::object_in_mut(&mut r).push(Element::new(ns::PIC, "blipFill"));
             }
             if let Some(fill) = find_mut(&mut r, ns::PIC, "blipFill") {
                 office_core::formats::dml::write_src_rect(fill, crop.map(|v| v / 100.0));
@@ -3139,29 +3315,17 @@ pub(super) fn only_look(r: &RunProps) -> RunProps {
 }
 
 /// The font and size set on the text a table cell starts with, for a new cell beside it.
-fn cell_look(cell: &Cell) -> Option<Box<RunProps>> {
+pub(super) fn cell_look(cell: &Cell) -> Option<Box<RunProps>> {
     let Some(Block::Paragraph(p)) = cell.blocks.first() else { return None };
     let look = only_look(&text::props_at(p, 0));
     (!look.is_empty()).then(|| Box::new(look))
 }
 
-/// Narrows a table's columns alike to fit in `room`, and the widths its cells have in the file.
+/// Narrows a table's columns alike to fit in `room`.
 fn fit_columns(t: &mut Table, room: Emu) {
     let total: i64 = t.columns.iter().map(|c| c.0).sum();
     if total > room.0 {
         t.columns.iter_mut().for_each(|c| c.0 = (c.0 as f64 * room.0 as f64 / total as f64) as i64);
-        for (r, c) in (0..t.rows.len()).flat_map(|r| (0..t.rows[r].cells.len()).map(move |c| (r, c))).collect::<Vec<_>>() {
-            let Some(mut tc) = t.rows[r].cells[c].origin.get().cloned() else { continue };
-            // One merged with the cell above is as wide as that one.
-            let (or, oc) = t.owner(r, c).unwrap_or((r, c));
-            let span = t.rows[or].cells[oc].col_span.max(1) as usize;
-            let width: i64 = t.columns.iter().skip(c).take(span).map(|w| w.twips()).sum();
-            let Some(tcw) = tc.child_mut(ns::W, "tcPr").and_then(|p| p.child_mut(ns::W, "tcW")) else { continue };
-            if tcw.attr_ns(ns::W, "type") == Some("dxa") {
-                tcw.set_attr(ns::W, "w", width.to_string());
-                t.rows[r].cells[c].origin = Origin::new(tc);
-            }
-        }
     }
 }
 
