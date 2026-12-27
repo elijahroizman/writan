@@ -499,11 +499,11 @@ pub fn list_labels(doc: &Document) -> Vec<Option<String>> {
 
 /// Makes a new list and returns its id, for [`set_list`].
 pub fn add_list(doc: &mut Document, kind: ListKind) -> String {
-    add_list_from(doc, kind, None)
+    add_list_from(doc, kind, None).1.to_string()
 }
 
-/// The same, with the first id at or after `from` that's free.
-pub(crate) fn add_list_from(doc: &mut Document, kind: ListKind, from: Option<u32>) -> String {
+/// The same, with the first ids free from the ones in `from`; returns the definition's and the list's.
+pub(crate) fn add_list_from(doc: &mut Document, kind: ListKind, from: Option<(u32, u32)>) -> (u32, u32) {
     let w = word_mut(doc);
     let xml = w.numbering_xml.get_or_insert_with(numbering::empty);
     let id = numbering::add_list(xml, kind, from);

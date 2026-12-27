@@ -34,8 +34,10 @@ export function ListDialog({ editor, styles, onClose }: { editor: WordEngine; st
     set({ text: to.before + to.numbers + to.after })
   }
   const setFormat = (format: string) => {
-    if ((format === 'bullet') === bullet) return set({ format })
-    set({ format, text: format === 'bullet' ? '•' : `%${at + 1}.` })
+    // A bullet, no number and a number each have a label of their own to start from, as in the engine.
+    const kind = (f?: string) => (f === 'bullet' || f === 'none' ? f : '')
+    if (kind(format) === kind(level.format)) return set({ format })
+    set({ format, text: { bullet: '•', none: '', '': `%${at + 1}.` }[kind(format)] })
   }
   // A style is at one level.
   const link = (style: string) => setChanges((all) => all.map((l, i) => (i === at ? { ...l, style } : style && levels[i].style === style ? { ...l, style: '' } : l)))
@@ -52,7 +54,7 @@ export function ListDialog({ editor, styles, onClose }: { editor: WordEngine; st
         aria-labelledby="list-title"
         onSubmit={(e) => {
           e.preventDefault()
-          editor.run({ cmd: 'saveList', draft: { levels: changes } })
+          editor.run({ cmd: 'saveList', draft: { new: !look, levels: changes } })
           onClose()
         }}
       >

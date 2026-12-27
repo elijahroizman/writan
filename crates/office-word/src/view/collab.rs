@@ -924,7 +924,9 @@ impl Shared for WordView {
                 let has = word(&self.doc).is_some_and(|w| w.numbering.levels(id).is_some());
                 if !has {
                     let kind = if kind == "numbers" { ListKind::Numbers } else { ListKind::Bullets };
-                    crate::add_list_from(&mut self.doc, kind, id.parse().ok());
+                    // The definition's id goes along, as steps that change it name it. Older journals have neither step nor id.
+                    let abs = e["abstract"].as_u64().and_then(|a| u32::try_from(a).ok());
+                    crate::add_list_from(&mut self.doc, kind, abs.zip(id.parse().ok()));
                     changed = true;
                 }
             }

@@ -719,7 +719,7 @@ function editList(e: WordEngine, paras: Para[], args: Args, at: At, history?: Hi
       numberAt: inches(l, 'number_inches'),
       textAt: inches(l, 'text_inches'),
       after: l.followed_by === undefined ? undefined : oneOf(l.followed_by, ['tab', 'space', 'nothing'], 'followed_by'),
-      style: style === undefined ? undefined : ['', 'none'].includes(style.toLowerCase()) ? '' : styleOf(e, style).styleId,
+      style: style === undefined ? undefined : ['', 'none'].includes(style.toLowerCase()) ? '' : styleId(e, style),
     }
   })
   if (levels && levels.length > 9) throw new ToolError('A list has 9 levels.')
@@ -731,7 +731,9 @@ function editList(e: WordEngine, paras: Para[], args: Args, at: At, history?: Hi
     if (levels) {
       select(e, [first.path, 0], [last.path, last.text.length])
       const given = (l: LevelDraft) => Object.fromEntries(Object.entries(l).filter(([, v]) => v !== undefined))
-      e.run({ cmd: 'saveList', draft: { new: makes, levels: makes ? PRESETS[0].levels.map((l, i) => ({ ...l, ...given(levels[i] ?? {}) })) : levels } })
+      // Another kind of number comes with its own label.
+      const over = (l: LevelDraft, own: LevelDraft) => ({ ...l, ...(own.format ? { text: undefined } : {}), ...given(own) })
+      e.run({ cmd: 'saveList', draft: { new: makes, levels: makes ? PRESETS[0].levels.map((l, i) => over(l, levels[i] ?? {})) : levels } })
     }
     for (let n = from; level !== undefined && n <= to; n++) {
       const now = look(paras[n - 1])

@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{StoryId, WordView};
 use crate::numbering::{definition, read_level, FORMATS};
+use crate::styles::LEVEL;
 use crate::{list_step_id, style_markup, word, ListKind};
 
 /// The list the caret is in.
@@ -59,20 +60,6 @@ pub struct LevelDraft {
     pub style: Option<String>,
 }
 
-const LEVEL: &[&[&str]] = &[
-    &["start"],
-    &["numFmt"],
-    &["lvlRestart"],
-    &["pStyle"],
-    &["isLgl"],
-    &["suff"],
-    &["lvlText"],
-    &["lvlPicBulletId"],
-    &["legacy"],
-    &["lvlJc"],
-    &["pPr"],
-    &["rPr"],
-];
 /// As far as Word lets a number be from the margin, 22 inches.
 const FARTHEST: i64 = 31_680;
 
@@ -95,17 +82,27 @@ fn change(lvl: &mut Element, set: &LevelDraft) {
         lvl.place(w("start", &n.min(32_767).to_string()), LEVEL);
     }
     let was = read_level(lvl, 0);
+    // As it's written: a symbol font's bullet isn't the character it shows.
+    let raw = lvl.child(ns::W, "lvlText").and_then(val).unwrap_or_default().to_string();
     let bullet = set.format.as_deref().unwrap_or(&was.format) == "bullet";
-    if let Some(format) = set.format.as_deref().filter(|f| matches!(*f, "bullet" | "none") || FORMATS.contains(f)) {
+    if let Some(format) = set.format.as_deref().filter(|f| FORMATS.contains(f)) {
         // Newer Words' own formats are in here.
         lvl.children.retain(|n| !matches!(n, Node::Element(e) if e.local == "AlternateContent"));
         lvl.place(w("numFmt", format), LEVEL);
     }
-    if let Some(text) = &set.text {
+    // A bullet, no number and a number each have a label of their own.
+    let kind = |f: &str| [f == "bullet", f == "none"];
+    let level = lvl.attr_ns(ns::W, "ilvl").and_then(|v| v.parse::<u8>().ok()).unwrap_or(0);
+    let text = set.text.clone().or_else(|| match set.format.as_deref().filter(|f| kind(f) != kind(&was.format))? {
+        "bullet" => Some("•".into()),
+        "none" => Some(String::new()),
+        _ => Some(format!("%{}.", level.min(8) + 1)),
+    });
+    if let Some(text) = &text {
         lvl.place(w("lvlText", &text.chars().filter(|c| !c.is_control()).take(100).collect::<String>()), LEVEL);
     }
     // A bullet's font is for its own character, and not for a number after it.
-    if bullet != (was.format == "bullet") || bullet && set.text.as_ref().is_some_and(|t| *t != was.text) {
+    if bullet != (was.format == "bullet") || bullet && text.as_ref().is_some_and(|t| *t != raw) {
         lvl.clear(ns::W, &["lvlPicBulletId"]);
         let mut rpr = lvl.child(ns::W, "rPr").cloned().unwrap_or_else(|| Element::new(ns::W, "rPr"));
         rpr.clear(ns::W, &["rFonts"]);
@@ -147,7 +144,8 @@ fn change(lvl: &mut Element, set: &LevelDraft) {
         }
     }
     let (number, text) = places(lvl);
-    let to = (set.number_at.unwrap_or(number).clamp(0, FARTHEST), set.text_at.unwrap_or(text).clamp(0, FARTHEST));
+    let placed = |set: Option<i64>, now: i64| set.map_or(now, |v| v.clamp(0, FARTHEST));
+    let to = (placed(set.number_at, number), placed(set.text_at, text));
     if to != (number, text) {
         let mut ppr = lvl.child(ns::W, "pPr").cloned().unwrap_or_else(|| Element::new(ns::W, "pPr"));
         // Older Words' stop where the text started.
@@ -181,7 +179,9 @@ impl WordView {
             return None;
         }
         let p = pos::para(self.blocks(StoryId::Body), &self.sel.ordered().0.path)?;
-        crate::list_of(&self.doc, p).filter(|(n, _)| n != "0" && word(&self.doc).is_some_and(|w| w.numbering.levels(n).is_some()))
+        let (num, level) = crate::list_of(&self.doc, p).filter(|(n, _)| n != "0")?;
+        word(&self.doc)?.numbering.levels(&num)?;
+        Some((num, level.min(8)))
     }
 
     /// A list's own markup, and the definition's it uses.
@@ -270,20 +270,33 @@ impl WordView {
         let was = word(&self.doc).and_then(|w| w.numbering.levels(num)).map(<[_]>::to_vec).unwrap_or_default();
         let mut links = Vec::new();
         for (i, set) in levels.iter().enumerate().take(9) {
+            if *set == LevelDraft::default() {
+                continue;
+            }
             let own = list.elements_mut().find(|e| at_level(e, i));
             let mut set = set.clone();
             if let Some(own) = own {
                 // A list that starts elsewhere than its definition says so itself.
-                if let Some(start) = own.child_mut(ns::W, "startOverride").filter(|_| set.start.is_some()) {
-                    start.set_attr(ns::W, "val", set.start.take().unwrap_or(1).to_string());
-                }
+                let own_start = own.child_mut(ns::W, "startOverride").zip(set.start).map(|(el, n)| {
+                    el.set_attr(ns::W, "val", n.min(32_767).to_string());
+                });
                 if let Some(lvl) = own.child_mut(ns::W, "lvl") {
                     change(lvl, &set);
                     set = LevelDraft { style: set.style, ..LevelDraft::default() };
+                } else if own_start.is_some() {
+                    set.start = None;
                 }
             }
             if abs.elements().all(|e| !at_level(e, i)) {
-                abs.push(Element::new(ns::W, "lvl").with_attr(ns::W, "ilvl", i.to_string()));
+                // Word starts one that doesn't say at 0.
+                let new = Element::new(ns::W, "lvl").with_attr(ns::W, "ilvl", i.to_string());
+                abs.push(new.with_child(w("start", "1")).with_child(w("numFmt", "decimal")).with_child(w("lvlJc", "left")));
+            }
+            // It has levels of its own now, whatever style it named for them.
+            abs.clear(ns::W, &["numStyleLink"]);
+            // Word shows only the first level of one that says it has no more.
+            if let Some(kind) = abs.child_mut(ns::W, "multiLevelType").filter(|k| i > 0 && val(k) == Some("singleLevel")) {
+                kind.set_attr(ns::W, "val", "multilevel");
             }
             if let Some(lvl) = abs.elements_mut().find(|e| at_level(e, i)) {
                 change(lvl, &set);
@@ -292,10 +305,16 @@ impl WordView {
                 links.push((i, was.get(i).and_then(|l| l.paragraph_style.clone()).unwrap_or_default(), style));
             }
         }
-        // Word shows only the first level of one that says it has no more.
-        if let Some(kind) = abs.child_mut(ns::W, "multiLevelType").filter(|k| val(k) == Some("singleLevel")) {
-            kind.set_attr(ns::W, "val", "multilevel");
+        // A style is at one level of one list.
+        let linked: Vec<&str> = links.iter().map(|(_, _, to)| to.as_str()).filter(|to| !to.is_empty()).collect();
+        for lvl in abs.elements_mut().chain(list.elements_mut().flat_map(Element::elements_mut)) {
+            let at = lvl.attr_ns(ns::W, "ilvl").and_then(|v| v.parse::<usize>().ok());
+            let style = lvl.child(ns::W, "pStyle").and_then(val).unwrap_or_default();
+            if linked.contains(&style) && !links.iter().any(|(i, _, to)| Some(*i) == at && to == style) {
+                lvl.clear(ns::W, &["pStyle"]);
+            }
         }
+        self.unlink_styles(&linked, Some(&abs));
         // The styles first: a level names one that's there.
         for (_, _, to) in links.iter().filter(|(_, _, to)| !to.is_empty()) {
             self.add_style(to);
@@ -311,6 +330,23 @@ impl WordView {
         }
         for (i, _, to) in links.iter().filter(|(_, _, to)| !to.is_empty()) {
             self.number_style(to, num, Some(*i));
+        }
+    }
+
+    /// Takes styles off the levels they're linked to, in every definition but `keep`.
+    pub(super) fn unlink_styles(&mut self, ids: &[&str], keep: Option<&Element>) {
+        let Some(xml) = word(&self.doc).and_then(|w| w.numbering_xml.as_ref()) else { return };
+        let linked = |l: &Element| l.child(ns::W, "pStyle").and_then(val).is_some_and(|s| ids.contains(&s));
+        let keep = keep.and_then(list_step_id);
+        let mut to = Vec::new();
+        for a in xml.root.children_named(ns::W, "abstractNum").filter(|a| a.elements().any(linked)) {
+            let Some(id) = list_step_id(a).filter(|id| Some(id) != keep.as_ref()) else { continue };
+            let mut a = a.clone();
+            a.elements_mut().filter(|l| linked(l)).for_each(|l| l.clear(ns::W, &["pStyle"]));
+            to.push((id, a));
+        }
+        for (id, a) in to {
+            self.change_style(&id, Some(a));
         }
     }
 
