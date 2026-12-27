@@ -190,6 +190,7 @@ export const SHEETS_TOOLS: Tool[] = [
         headings: { type: 'boolean', description: 'Print the column letters and row numbers.' },
         black_and_white: { type: 'boolean' },
         draft: { type: 'boolean', description: 'Print without pictures and charts.' },
+        show_page_ends: { type: 'boolean', description: 'Draw lines on the sheet where pages end, for a person who has printed it or changed its page setup.' },
         errors: { type: 'string', enum: Object.keys(ERRORS), description: 'What prints for a formula’s error.' },
         comments: { type: 'string', enum: Object.keys(COMMENTS), description: 'Where comments print: on pages at the end, or on the sheet for notes that always show.' },
         center_horizontally: { type: 'boolean' },
@@ -546,7 +547,7 @@ function pagePatch(now: PageSetup, args: Args, normal: number): PagePatch {
     }
     patch.texts = { ...patch.texts, [i ? 'oddFooter' : 'oddHeader']: joinSections(parts) }
   }
-  for (const [arg, key] of [['gridlines', 'gridlines'], ['headings', 'headings'], ['center_horizontally', 'centerAcross'], ['center_vertically', 'centerDown'], ['black_and_white', 'blackAndWhite'], ['draft', 'draft']] as const) {
+  for (const [arg, key] of [['gridlines', 'gridlines'], ['headings', 'headings'], ['center_horizontally', 'centerAcross'], ['center_vertically', 'centerDown'], ['black_and_white', 'blackAndWhite'], ['draft', 'draft'], ['show_page_ends', 'showBreaks']] as const) {
     const v = bool(args, arg)
     if (v !== undefined) patch[key] = v
   }
@@ -575,6 +576,7 @@ function describePage(name: string, p: PageSetup): string {
   }
   const on = [p.gridlines && 'gridlines', p.headings && 'headings', p.centered[0] && 'centered across', p.centered[1] && 'centered down', p.blackAndWhite && 'black and white', p.draft && 'no pictures or charts', p.comments === 'atEnd' && 'comments at the end', p.comments === 'onSheet' && 'the notes that always show', p.errors !== 'shown' && `errors as ${{ blank: 'blanks', dashes: '--', notAvailable: '#N/A' }[p.errors]}`].filter(Boolean)
   if (on.length) out.push(`With ${on.join(', ')}.`)
+  if (!p.showBreaks) out.push('The sheet doesn’t show where pages end.')
   return out.join('\n')
 }
 
