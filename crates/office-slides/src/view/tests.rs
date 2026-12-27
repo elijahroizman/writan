@@ -2683,3 +2683,94 @@ fn a_charts_text_goes_with_the_slide_size() {
     assert!(v.undo() && v.undo());
     assert_eq!(sizes(&mut v), was);
 }
+
+#[test]
+fn a_chart_on_a_layout_is_edited_pasted_and_undone() {
+    let deck = chart_deck(&format!("<c:barChart>{CHART_SERIES}</c:barChart>"), false);
+    let mut from = SlidesView::open(&deck).unwrap();
+    from.select_frames(vec![20]);
+    let copied = from.copy_frames();
+    // From another presentation.
+    let mut v = themed();
+    let before = v.save().unwrap();
+    let at = design(&v, "Quote");
+    v.set_active(at);
+    assert!(v.paste_frames(&copied));
+    let id = v.slide(at).unwrap().frames.last().unwrap().id;
+    let edit = |series, point, value: &str| office_core::model::ChartEdit {
+        field: office_core::model::ChartField::Value,
+        series,
+        point,
+        value: value.into(),
+    };
+    let first = |v: &SlidesView| serde_json::to_value(v.chart_info(at, id).unwrap()).unwrap()["series"][0]["values"][0].as_f64().unwrap();
+    assert_eq!(first(&v), 95.0);
+    assert!(v.edit_chart(id, edit(0, 0, "42")) && v.edit_chart(id, edit(0, 0, "43")));
+    let charts = |b: &[u8]| {
+        let pkg = office_core::opc::Package::read(b).unwrap();
+        pkg.part_names().filter(|p| !p.contains("_rels") && (p.contains("/charts/") || p.contains("/embeddings/"))).count()
+    };
+    let saved = v.save().unwrap();
+    // The chart as it is now and its workbook, and none it was on the way.
+    assert_eq!(charts(&saved), 2);
+    let mut again = SlidesView::open(&saved).unwrap();
+    again.load_designs();
+    assert_eq!(first(&again), 43.0);
+    again.set_active(at);
+    assert!(again.edit_chart(id, edit(0, 0, "44")));
+    again.move_frames(&mut FixedMeasurer::default(), &[id], 5.0, 5.0);
+    assert_eq!(
+        first(
+            &SlidesView::open(&again.save().unwrap())
+                .map(|mut v| {
+                    v.load_designs();
+                    v
+                })
+                .unwrap()
+        ),
+        44.0
+    );
+    assert!(again.undo() && again.undo());
+    assert_eq!(first(&again), 43.0);
+    assert_eq!(charts(&again.save().unwrap()), 2);
+    // Its text goes with the slide size, and back.
+    let text = |v: &mut SlidesView| {
+        let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+        let part = pkg.part_names().find(|p| p.contains("/charts/design-") && p.ends_with(".xml")).unwrap().to_string();
+        assert_eq!(charts(&pkg.to_bytes().unwrap()), 2);
+        let root = pkg.xml(&part).unwrap().root;
+        root.child(ns::C, "txPr").and_then(|t| t.descendant(ns::A, "defRPr")).and_then(|d| d.attr("sz")).map(str::to_string)
+    };
+    let size = v.slide_size();
+    assert_eq!(text(&mut v), None);
+    assert!(v.set_size(size.width.0 / 2, size.height.0 / 2, false));
+    assert_eq!((text(&mut v).as_deref(), first(&v)), (Some("500"), 43.0));
+    assert!(v.undo());
+    assert_eq!((text(&mut v), first(&v)), (None, 43.0));
+    assert!(v.undo() && v.undo());
+    assert_eq!(first(&v), 95.0);
+    assert!(v.undo());
+    assert_eq!(charts(&v.save().unwrap()), 0);
+    assert_eq!(design_parts(&v.save().unwrap()).len(), design_parts(&before).len());
+}
+
+#[test]
+fn pictures_and_links_on_layouts_are_replaced_like_a_slides() {
+    let mut v = themed();
+    let at = design(&v, "Quote");
+    v.set_active(at);
+    v.insert_image(vec![1], "image/png", 10.0, 10.0, "One");
+    let media = |v: &SlidesView| match &v.slide(at).unwrap().frames.last().unwrap().content {
+        FrameContent::Picture { image } => image.media.clone(),
+        _ => panic!(),
+    };
+    let new = v.replace_media(&media(&v), vec![2], "image/png", None).unwrap();
+    assert_eq!(media(&v), new);
+    let id = v.insert_linked_image("writan:excel-link:x", vec![3], "image/png", 100.0, 50.0, "Chart");
+    assert_eq!(v.linked_tags().iter().filter(|t| t.0 == at && t.1 == id).count(), 1);
+    assert!(v.update_linked_image("writan:excel-link:x", vec![4], "image/png"));
+    // Found again though nobody has opened the layouts yet.
+    assert_eq!(SlidesView::open(&v.save().unwrap()).unwrap().linked_tags().iter().map(|t| t.0).collect::<Vec<_>>(), [at]);
+    assert!(v.clear_link_tag("writan:excel-link:x"));
+    assert!(v.linked_tags().is_empty());
+}

@@ -558,8 +558,6 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
 
   // A picture, in the Images editor; saving there puts it back on every slide that shows it, as one change.
   const editImage = (id: string) => {
-    // One on a layout can't be put back from there.
-    if (engine.onDesigns) return false
     const el = engine.elements.find((x) => x.id === id)
     const bytes = el?.type === 'image' && el.media && !el.linkTag && !el.mathTag ? engine.doc.media(el.media) : undefined
     if (!el?.media || !bytes) return false

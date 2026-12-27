@@ -388,7 +388,7 @@ impl SlidesDoc {
 
     /// JSON array of `{ slide, frameId, tag }` for every linked Excel frame in the deck.
     #[wasm_bindgen(js_name = linkedTags)]
-    pub fn linked_tags(&self) -> String {
+    pub fn linked_tags(&mut self) -> String {
         let items: Vec<_> = self
             .view
             .linked_tags()

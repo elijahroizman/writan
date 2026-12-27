@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use office_core::drawing::{Color, Fill, Theme};
+use office_core::formats::common::name_by_bytes;
 use office_core::model::{Body, Frame, FrameContent, Origin, Placeholder, RunProps, Slide, SlideSize};
 use office_core::opc::{content_types::types, names, rels::kind, Package};
 use office_core::xml::{ns, Element};
@@ -63,6 +64,23 @@ impl SlidesView {
         let mut copied = HashMap::new();
         let parts = parts.iter().map(|p| copy_part(&donor, p, package, &folder, (1.0, 1.0), &mut copied).ok()).collect::<Option<_>>()?;
         Some(((before, after), parts))
+    }
+
+    /// Adds the parts [`carry_parts`] packed for a chart on a layout, named by their bytes as a layout's own
+    /// are: saving drops them once nothing shows them. `None` while sharing, as for a slide's.
+    pub(super) fn adopt_parts(&mut self, parts: &[String], carried: &[u8]) -> Option<Vec<String>> {
+        if self.replica.is_some() {
+            return None;
+        }
+        let donor = Package::read(carried).ok()?;
+        let mut package = self.doc.package.clone()?;
+        let parts = parts.iter().map(|p| copy_by_bytes(&donor, &format!("{CARRIED}/{p}"), &mut package)).collect::<Option<_>>()?;
+        self.doc.package = Some(package);
+        // A recovery copy hasn't got them.
+        if let Some(j) = &mut self.journal {
+            j.invalidate();
+        }
+        Some(parts)
     }
 
     pub fn theme_names() -> Vec<&'static str> {
@@ -515,6 +533,25 @@ fn copy_part(
     }
     target.put_rels(&dest, &rels);
     Ok(dest)
+}
+
+/// Copies a part and what it points at, each named by its bytes, and gives its new name.
+fn copy_by_bytes(source: &Package, part: &str, target: &mut Package) -> Option<String> {
+    let folder = |part: &str| if part.ends_with(".xml") { "ppt/charts" } else { "ppt/embeddings" };
+    let mut rels = source.rels(part).ok()?;
+    for rel in rels.0.iter_mut() {
+        if let Some(next) = source.target(part, rel) {
+            rel.target = names::relative(&format!("{}/part", folder(part)), &copy_by_bytes(source, &next, target)?);
+        }
+    }
+    let bytes = source.part(part).ok()?;
+    let targets: Vec<&str> = rels.0.iter().map(|r| r.target.as_str()).collect();
+    let name = name_by_bytes(folder(part), &[bytes, targets.join(" ").as_bytes()], &names::extension(part));
+    target.put(&name, bytes.to_vec(), source.content_type(part)?);
+    if !rels.0.is_empty() {
+        target.put_rels(&name, &rels);
+    }
+    Some(name)
 }
 
 fn scale_art(el: &mut Element, (sx, sy): (f64, f64)) {
