@@ -183,6 +183,8 @@ fn write_items<F>(
                     "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset" | "outset" | "none" | "hidden" => Some(*dash),
                     _ => dashes(dash).is_empty().then_some("solid"),
                 };
+                // CSS draws a double line thinner than this as one.
+                let w = &if border == Some("double") { w.max(3.0) } else { *w };
                 if let Some(dash) = border.filter(|_| (*y1 - *y2).abs() < 0.01) {
                     let at = [x1.min(*x2), *y1 - *w / 2.0, (*x2 - *x1).abs(), *w];
                     put(out, "<div class=\"ln-h\" style=\"left:~px;top:~px;width:~px;border-top:~px ^ ^\"></div>", &at, &[dash, color]);
@@ -893,7 +895,7 @@ mod tests {
         let line = |y2: f64, w: f64, dash| Item::Line { x1: 0.0, y1: 0.0, x2: 9.0, y2, color: "#000".into(), w, dash };
         // Slanted, as a level "dashed" or "dotted" one is a border.
         let mut items: Vec<_> = presets.map(|dash| line(9.0, 1.33, dash)).into();
-        items.extend([line(0.0, 6.0, "dash"), line(0.0, 6.0, "dashed")]);
+        items.extend([line(0.0, 6.0, "dash"), line(0.0, 6.0, "dashed"), line(0.0, 2.0, "double")]);
         let (mut measure, mut host) = (Measure::new(), crate::measure::FixedMeasurer::default());
         let html = render_items_html(&items, "w0_", &Styles::default(), &mut measure, &mut host, &mut |_| None);
         // As tests/properties/frontend.test.mjs has them from paint.ts.
@@ -915,6 +917,7 @@ mod tests {
         "<svg class=\"pa\"><line x1=\"0\" y1=\"0\" x2=\"9\" y2=\"9\" stroke=\"#000\" stroke-width=\"1.33\" stroke-dasharray=\"1.33 1.33\"/></svg>",
         "<svg class=\"pa\"><line x1=\"0\" y1=\"0\" x2=\"9\" y2=\"0\" stroke=\"#000\" stroke-width=\"6\" stroke-dasharray=\"24 18\"/></svg>",
         "<div class=\"ln-h\" style=\"left:0px;top:-3px;width:9px;border-top:6px dashed #000\"></div>",
+        "<div class=\"ln-h\" style=\"left:0px;top:-1.5px;width:9px;border-top:3px double #000\"></div>",
     );
 
     const BOX_MADE: &str = concat!(
