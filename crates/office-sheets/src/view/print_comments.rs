@@ -199,6 +199,14 @@ impl SheetsView {
             }
             let mut items: Vec<Item> =
                 fill_of(&look.fill).map(|fill| Item::Rect { x: 0.0, y: 0.0, w: r(w), h: r(h), fill: Some(fill) }).into_iter().collect();
+            items.extend(look.picture.and_then(|(media, tiled)| {
+                let (x, y, bytes) = (0.0, 0.0, self.media(&media)?.0);
+                let (w, h) = (r(w), r(h));
+                Some(match office_slides::view::picture_size(&bytes).filter(|_| tiled) {
+                    Some((tw, th)) => Item::Tile { x, y, w, h, media, tx: 0.0, ty: 0.0, tw, th },
+                    None => Item::Image { x, y, w, h, media, crop: None, id: None },
+                })
+            }));
             let flow = self.lay_out(host, &pieces, (w - 8.0).max(1.0));
             self.draw(host, &flow, 4.0, 2.0, &mut items);
             out.push(Item::Group { x: r(left), y: r(y), w: r(w), h: r(h), rot: 0.0, fh: false, fv: false, clip: true, id: None, items });
