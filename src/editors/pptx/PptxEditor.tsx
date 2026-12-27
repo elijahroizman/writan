@@ -1002,6 +1002,10 @@ const DeckInspector = memo(function DeckInspector({
         restack: e.state.restack,
         layouts: e.layouts,
         theme: e.theme,
+        width: e.width,
+        height: e.height,
+        firstNumber: e.firstNumber,
+        footersOnTitles: e.footersOnTitles,
       }
     },
     null,

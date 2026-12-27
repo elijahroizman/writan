@@ -14,6 +14,7 @@ use office_engine::merge::{self, same};
 use office_engine::trail::{Undoes, Undone};
 
 use super::collab::merge_slide;
+use super::resize::{Change, Deck};
 use super::{SStep, SlidesView};
 
 /// Starts the stand-in part names of slides without one, which only this module sees.
@@ -27,6 +28,8 @@ struct Decks {
     notes: BTreeMap<String, (Vec<Paragraph>, Vec<Paragraph>)>,
     named: usize,
     kept: usize,
+    /// The change of slide size agents made, which `without` is without, and the deck before it.
+    size: Option<(Change, Arc<Deck>)>,
 }
 
 fn part(s: &Slide) -> &str {
@@ -97,7 +100,14 @@ fn apply(slides: &mut Vec<Slide>, step: &SStep, undo: bool) -> Option<()> {
                 s.part = if undo { None } else { part.clone() };
             }
         }
-        SStep::Design { .. } => {}
+        SStep::Resize { before, after, .. } => {
+            let (from, to) = if undo { (after, before) } else { (before, after) };
+            if *slides != from.slides {
+                return None;
+            }
+            *slides = to.slides.clone();
+        }
+        SStep::Design { .. } | SStep::Setting { .. } => {}
     }
     Some(())
 }
@@ -139,6 +149,17 @@ impl Decks {
             *now = after.clone();
             return Some(());
         }
+        if let SStep::Resize { change, before, .. } = step {
+            if agent {
+                let (first, deck) = self.size.take().unwrap_or((*change, before.clone()));
+                self.size = Some((Change { from: first.from, ..*change }, deck));
+            } else {
+                // The size someone picked after an agent did is the one it has.
+                let from = self.size.take().map_or(change.from, |(first, _)| first.from);
+                let change = Change { from, ..*change };
+                self.without.iter_mut().for_each(|s| *s = change.slide(s));
+            }
+        }
         let was = self.now.clone();
         let mut next: Vec<Slide> = was.iter().cloned().map(bare).collect();
         apply(&mut next, step, false)?;
@@ -147,7 +168,7 @@ impl Decks {
         let mut free: Vec<usize> = (0..was.len()).filter(|&i| part(&was[i]).starts_with(NO_PART)).collect();
         for (i, s) in next.iter_mut().enumerate().filter(|(_, s)| s.part.is_none()) {
             let at = match step {
-                SStep::Slide { .. } | SStep::SetHidden { .. } => free.iter().position(|&k| k == i),
+                SStep::Slide { .. } | SStep::SetHidden { .. } | SStep::Resize { .. } => free.iter().position(|&k| k == i),
                 _ => free.iter().position(|&k| bare(was[k].clone()) == *s),
             };
             if let Some(at) = at {
@@ -164,7 +185,14 @@ impl Decks {
                 None => self.name(),
             };
         }
-        if !agent {
+        if !agent && !matches!(step, SStep::Resize { .. }) {
+            // In the size `without` has.
+            let back = self.size.as_ref().map(|(change, _)| change.back());
+            let sized = |slides: &[Slide]| match &back {
+                Some(change) => slides.iter().map(|s| change.slide(s)).collect(),
+                None => slides.to_vec(),
+            };
+            let (was, next) = (sized(&was), sized(&next));
             let merged =
                 |prefer: bool| merge::keyed(&was, &self.without, &next, |s| s.part.clone(), |b, o, t| merge_slide(b, o, t, prefer), prefer);
             self.without = match merged(false) {
@@ -232,7 +260,7 @@ impl SlidesView {
         for (_, s) in steps.iter().rev() {
             apply(&mut start, s, true)?;
         }
-        let mut decks = Decks { now: Vec::new(), without: Vec::new(), notes: BTreeMap::new(), named: 0, kept: 0 };
+        let mut decks = Decks { now: Vec::new(), without: Vec::new(), notes: BTreeMap::new(), named: 0, kept: 0, size: None };
         for mut s in start {
             if s.part.is_none() {
                 s.part = decks.name();
@@ -243,21 +271,31 @@ impl SlidesView {
         for (agent, s) in &steps {
             decks.step(s, *agent)?;
         }
-        let Decks { now, mut without, notes, kept, .. } = decks;
+        let Decks { mut now, mut without, notes, kept, size, .. } = decks;
         // A deck keeps at least one slide.
         if without.is_empty() {
             without.push(Slide { frames: Vec::new(), ..now.first()?.clone() });
         }
         let mut out = Vec::new();
+        // The size first, and then what's still different.
+        let mut live = self.slides().to_vec();
+        if let Some((change, deck)) = size.filter(|(change, _)| change.from != change.to) {
+            let step = self.size_without(change, &deck, &without);
+            if let SStep::Resize { after, .. } = &step {
+                live = after.slides.clone();
+                now.iter_mut().zip(&live).for_each(|(n, s)| *n = Slide { part: n.part.take(), ..s.clone() });
+            }
+            out.push(step);
+        }
         if now.iter().map(part).eq(without.iter().map(part)) {
             for (index, (n, w)) in now.iter().zip(&without).enumerate() {
                 if !same(n, w) {
-                    let before = Box::new(self.slides().get(index)?.clone());
+                    let before = Box::new(live.get(index)?.clone());
                     out.push(SStep::Slide { index, before, after: Box::new(bare(w.clone())) });
                 }
             }
         } else {
-            out.push(SStep::Deck { before: self.slides().to_vec(), after: without.iter().cloned().map(bare).collect() });
+            out.push(SStep::Deck { before: live, after: without.iter().cloned().map(bare).collect() });
         }
         for (key, (now, was)) in notes {
             let Some(index) = without.iter().position(|s| part(s) == key) else { continue };

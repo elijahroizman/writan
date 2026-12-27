@@ -1953,3 +1953,153 @@ fn a_shape_with_an_equation_that_cant_be_read_shows_its_picture() {
     assert_eq!(boxes(&mut v, 2, 10.0), [(952500, 3800000), (952500, 3810000)], "only another shape moved");
     assert_eq!(boxes(&mut v, 7, 10.0), [(1047750, 3800000), (1047750, 3810000)]);
 }
+
+/// A slide's frames, each with its box in EMUs and its first text's size in points.
+fn laid_out(v: &SlidesView, slide: usize) -> Vec<([i64; 4], Option<f64>)> {
+    let s = &v.slides()[slide];
+    s.frames
+        .iter()
+        .map(|f| {
+            let r = crate::resolve(&v.doc, s, f);
+            let x = r.xfrm.unwrap_or_default();
+            let size = r.paragraphs.first().and_then(|p| p.1.first()).and_then(|r| r.size).map(|s| s.points());
+            ([x.x.0, x.y.0, x.width.0, x.height.0], size)
+        })
+        .collect()
+}
+
+#[test]
+fn slides_made_smaller_look_as_powerpoint_makes_them() {
+    let mut v = SlidesView::open(&deck(&[&["One"]])).unwrap();
+    v.set_active(0);
+    v.insert_table(2, 2);
+    let before = laid_out(&v, 0);
+    let original = v.save().unwrap();
+    // 13.33 inches wide to 10, still 16:9: all of it three quarters as big.
+    assert!(v.set_size(9_144_000, 5_143_500, false));
+    let small = laid_out(&v, 0);
+    assert_eq!(small[0], ([685_800, 685_800, 4_114_800, 685_800], Some(13.5)));
+    let saved = v.save().unwrap();
+    let pkg = office_core::opc::Package::read(&saved).unwrap();
+    let text = |part: &str| String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
+    let pres = text("ppt/presentation.xml");
+    assert!(pres.contains(r#"<p:sldSz cx="9144000" cy="5143500" type="screen16x9"/>"#), "{pres}");
+    assert!(pres.contains(r#"sz="1350""#));
+    let slide = text("ppt/slides/slide1.xml");
+    for says in [r#"lIns="68580" tIns="34290" rIns="68580" bIns="34290""#, r#"marL="68580""#] {
+        assert!(slide.contains(says), "{says} in {slide}");
+    }
+    assert!(text("ppt/slideMasters/slideMaster1.xml").contains(r#"sz="3300""#));
+    assert_eq!(laid_out(&SlidesView::open(&saved).unwrap(), 0), small);
+    assert!(v.undo());
+    assert_eq!(laid_out(&v, 0), before);
+    let same = |a: &[u8], b: &[u8], part: &str| {
+        let xml = |b: &[u8]| office_core::opc::Package::read(b).unwrap().xml(part).unwrap().root;
+        xml(a).same_content(&xml(b))
+    };
+    let undone = v.save().unwrap();
+    for part in ["ppt/presentation.xml", "ppt/slides/slide1.xml", "ppt/slideMasters/slideMaster1.xml", "ppt/slideLayouts/slideLayout1.xml"]
+    {
+        assert!(same(&original, &undone, part), "{part}");
+    }
+    assert!(v.redo());
+    assert_eq!(laid_out(&v, 0), small);
+}
+
+#[test]
+fn slides_fit_or_fill_another_shape() {
+    let resized = |fill| {
+        let mut v = SlidesView::open(&deck(&[&["One"]])).unwrap();
+        assert!(v.set_size(9_144_000, 6_858_000, fill));
+        laid_out(&v, 0)[0]
+    };
+    // Fitting: as wide as before in proportion, and centered from top to bottom.
+    assert_eq!(resized(false), ([685_800, 685_800 + 857_250, 4_114_800, 685_800], Some(13.5)));
+    // Filling: the same size, and centered from side to side.
+    assert_eq!(resized(true), ([914_400 - 1_524_000, 914_400, 5_486_400, 914_400], Some(18.0)));
+}
+
+#[test]
+fn placeholders_stretch_with_the_slide_and_their_layout() {
+    let mut v = SlidesView::blank();
+    assert!(v.apply_theme("Harbor").unwrap());
+    let layout = crate::layout(&v.doc, "Title and Content").unwrap().part.clone();
+    v.add_slide(1, Some(&layout));
+    let i = v.sel.active;
+    let before = laid_out(&v, i);
+    // A title with a place of its own, the one its layout gives it.
+    let place = crate::resolve_xfrm(&v.doc, &v.slides()[i], &v.slides()[i].frames[0]);
+    v.change_slide(i, None, |s| s.frames[0].shape.xfrm = place);
+    v.set_size(9_144_000, 6_858_000, false);
+    let after = laid_out(&v, i);
+    let near = |a: i64, b: f64| (a as f64 - b).abs() <= 1.0;
+    for ((a, size), (b, now)) in before.iter().zip(&after) {
+        assert!(near(b[0], a[0] as f64 * 0.75) && near(b[2], a[2] as f64 * 0.75), "{a:?} {b:?}");
+        assert_eq!((a[1], a[3]), (b[1], b[3]));
+        assert_eq!(size.map(|s| s * 0.75), *now);
+    }
+}
+
+fn show(json: serde_json::Value) -> Footers {
+    serde_json::from_value(json).unwrap()
+}
+
+#[test]
+fn footers_are_placeholders_with_a_place_on_the_layout() {
+    use serde_json::json;
+    let mut v = SlidesView::blank();
+    let all = json!({ "number": true, "date": { "format": "datetime1", "text": "1/2/2026", "lang": "en-US" }, "footer": "Draft" });
+    v.set_footers(&[1], &show(all));
+    let info = |v: &SlidesView, i: usize| v.slide_infos()[i].footers.clone();
+    assert!(info(&v, 1).number && !info(&v, 0).number);
+    let saved = v.save().unwrap();
+    let pkg = office_core::opc::Package::read(&saved).unwrap();
+    let part = v.slides()[1].part.clone().unwrap();
+    let slide = String::from_utf8(pkg.part(&part).unwrap().to_vec()).unwrap();
+    for says in [
+        r#"<p:ph type="sldNum" sz="quarter" idx="12"/>"#,
+        r#"type="slidenum"><a:rPr/><a:t>2</a:t>"#,
+        r#"<p:ph type="dt" sz="half" idx="10"/>"#,
+        r#"type="datetime1"><a:rPr lang="en-US"/><a:t>1/2/2026</a:t>"#,
+        r#"<p:ph type="ftr" sz="quarter" idx="11"/>"#,
+    ] {
+        assert!(slide.contains(says), "{says} in {slide}");
+    }
+    let mut again = SlidesView::open(&saved).unwrap();
+    assert_eq!(info(&again, 1), info(&v, 1));
+    let n = again.slides()[1].frames.len();
+    for (at, size) in &laid_out(&again, 1)[n - 3..] {
+        assert!(at[1] > 6_000_000 && at[2] > 2_000_000, "{at:?}");
+        assert_eq!(*size, Some(12.0));
+    }
+    // It counts from the number the first slide has, and shows it.
+    again.set_first_number(5);
+    let drawn = texts(&again.paint(&mut FixedMeasurer::default(), 1).items);
+    assert!(drawn.iter().any(|t| t == "6"), "{drawn:?}");
+    // A change keeps how it looks, and takes only what's asked for away.
+    again.set_footers(&[1], &show(json!({ "footer": "Final", "date": null })));
+    assert_eq!((info(&again, 1).footer.as_deref(), info(&again, 1).date, info(&again, 1).number), (Some("Final"), None, true));
+    assert!(again.undo());
+    assert_eq!(info(&again, 1), info(&v, 1));
+}
+
+#[test]
+fn new_slides_get_the_footers_all_others_have_and_title_slides_can_go_without() {
+    use serde_json::json;
+    let mut v = SlidesView::blank();
+    v.set_title_footers(false);
+    v.set_footers(&[1], &show(json!({ "number": true, "footer": "Draft" })));
+    let info = |v: &SlidesView| v.slide_infos().iter().map(|s| (s.footers.number, s.footers.footer.is_some())).collect::<Vec<_>>();
+    v.add_slide(1, None);
+    v.add_template(2, "title");
+    assert_eq!(info(&v), [(false, false), (true, true), (true, true), (false, false)]);
+    v.set_title_footers(true);
+    assert_eq!(info(&v), [(true, true); 4]);
+    assert!(v.undo());
+    assert_eq!(info(&v), [(false, false), (true, true), (true, true), (false, false)]);
+    v.set_footers(&[2], &show(json!({ "footer": null })));
+    v.add_slide(2, None);
+    assert_eq!(info(&v)[3], (true, false), "only what every slide shows");
+    let saved = SlidesView::open(&v.save().unwrap()).unwrap();
+    assert!(!saved.on_titles());
+}

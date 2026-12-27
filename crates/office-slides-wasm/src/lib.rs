@@ -59,6 +59,10 @@ enum Cmd {
     ApplyLayout { layout: String },
     ApplyTheme { name: String },
     Notes { index: usize, text: String },
+    SlideSize { width: i64, height: i64, fill: bool },
+    Footers { indexes: Vec<usize>, show: office_slides::view::Footers },
+    FootersOnTitles { on: bool },
+    FirstNumber { number: u32 },
     Transition { indexes: Vec<usize>, transition: Option<office_slides::Transition> },
     BeginEdit { id: u32, x: Option<f64>, y: Option<f64> },
     EndEdit,
@@ -98,10 +102,12 @@ impl SlidesDoc {
         Ok(SlidesDoc { view, host, matches: Vec::new(), query: String::new() })
     }
 
-    /// `{ width, height }` of a slide, in pixels.
-    pub fn size(&self) -> String {
+    /// `{ width, height, firstNumber, footersOnTitles }`: a slide's size in pixels, the first one's
+    /// number, and whether title slides show footers. Read again with the theme.
+    pub fn setup(&self) -> String {
         let (w, h) = self.view.size();
-        json(&serde_json::json!({ "width": w, "height": h }))
+        let (first, titles) = (self.view.first_number(), self.view.on_titles());
+        json(&serde_json::json!({ "width": w, "height": h, "firstNumber": first, "footersOnTitles": titles }))
     }
 
     /// Every slide: id, hidden, layout, notes, transition, revision.
@@ -426,6 +432,10 @@ impl SlidesDoc {
             Cmd::ApplyLayout { layout } => v.apply_layout(&layout),
             Cmd::ApplyTheme { name } => out = serde_json::json!(v.apply_theme(&name).map_err(err)?),
             Cmd::Notes { index, text } => v.set_notes(index, &text),
+            Cmd::SlideSize { width, height, fill } => out = serde_json::json!(v.set_size(width, height, fill)),
+            Cmd::Footers { indexes, show } => v.set_footers(&indexes, &show),
+            Cmd::FootersOnTitles { on } => v.set_title_footers(on),
+            Cmd::FirstNumber { number } => v.set_first_number(number),
             Cmd::Transition { indexes, transition } => v.set_transition(&indexes, transition),
             Cmd::BeginEdit { id, x, y } => out = serde_json::json!(v.begin_edit(&mut m, id, x.zip(y))),
             Cmd::EndEdit => v.end_edit(),
