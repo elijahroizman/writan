@@ -130,6 +130,10 @@ commands! {
     SaveStyle {
         draft: serde_json::Value,
     },
+    /// Tab stops, borders, shading and what keeps the selected paragraphs together.
+    ParaFormat {
+        set: serde_json::Value,
+    },
     /// The space between letters, in twentieths of a point.
     Spacing {
         value: i64,
@@ -607,6 +611,13 @@ impl WordDoc {
         on_demand::style_info(&self.view, draft)
     }
 
+    /// The selected paragraphs' tab stops, borders, shading and what keeps them together (a `ParaFormat`), as
+    /// JSON, or nothing when the code for it isn't here.
+    #[wasm_bindgen(js_name = paraFormat)]
+    pub fn para_format(&self) -> Option<String> {
+        on_demand::para_format(&self.view)
+    }
+
     /// What Enter gives after each paragraph style, as `{ styleId: nextStyleId }`.
     #[wasm_bindgen(js_name = styleNexts)]
     pub fn style_nexts(&self) -> String {
@@ -966,6 +977,7 @@ impl WordDoc {
             Cmd::Direction { rtl } => v.set_direction(rtl),
             Cmd::Style { id } => v.set_style(&id),
             Cmd::SaveStyle { draft } => out = styled(on_demand::save_style(v, &draft)),
+            Cmd::ParaFormat { set } => out = serde_json::json!(on_demand::set_para_format(v, &set)),
             Cmd::Spacing { value } => v.set_spacing(value),
             Cmd::LineSpacing { value } => v.line_spacing(value),
             Cmd::List { kind } => v.list(match kind.as_str() {

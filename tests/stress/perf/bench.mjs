@@ -444,7 +444,24 @@ try {
       return { tenMovesMs: median(moves), formatAllMs: median(formats), undoAllMs: median(undos) }
     })
     const mainThread = summarizeMainThread({ total: await finishProbe(page) })
-    console.log(JSON.stringify({ type, file, appMs, ...stats, mainThread, errors: logs, failures }, null, 2))
+    // A border, shading and a tab stop on every paragraph, and undone. Main can't before this is in.
+    const borderAllMs = await page.evaluate(async () => {
+      const editor = window.__docxEditor
+      if (typeof editor.doc.paraFormat !== 'function') return null
+      await editor.loadCommands()
+      const times = []
+      for (let i = 0; i < 5; i++) {
+        const start = performance.now()
+        editor.run({ cmd: 'paraFormat', set: { shading: 'DDEBF7', borders: [{ side: 'left', line: 'single', size: 8, color: 'auto' }], tabs: [{ at: 2880, kind: 'left', leader: 'none' }] } })
+        editor.doc.paraFormat()
+        times.push(performance.now() - start)
+        if (JSON.parse(editor.doc.paraFormat()).shading !== 'DDEBF7') throw Error('The paragraphs did not change')
+        editor.run({ cmd: 'undo' })
+        await new Promise((r) => requestAnimationFrame(() => setTimeout(r)))
+      }
+      return times.sort((x, y) => x - y)[2]
+    })
+    console.log(JSON.stringify({ type, file, appMs, ...stats, borderAllMs, mainThread, errors: logs, failures }, null, 2))
   } else if (type === 'docx-agent') {
     // An AI agent working in a shared document the person also types in: its changes as the
     // relay sends them, applied to the person's copy, which keeps them to undo.
@@ -628,7 +645,7 @@ try {
     await resetProbe(page)
     const stats = await page.evaluate(async () => {
       const editor = window.__docxEditor
-      await editor.loadStyles?.()
+      await editor.loadCommands?.()
       const frame = () => new Promise((r) => requestAnimationFrame(r))
       const middle = async (n, step) => {
         const times = []
