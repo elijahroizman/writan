@@ -106,11 +106,14 @@ export async function saveOcrCopy(name: string, bytes: Uint8Array, near: string 
 
 // Export helpers live in convertMeta.ts and are re-exported above.
 
-function fileNameForTab(tab: DocTab): string {
+export function fileNameForTab(tab: DocTab): string {
   if (tab.path && !tab.path.startsWith('browser:')) return platform.basename(tab.path)
   const ext = KINDS[tab.kind]?.extensions[0] ?? tab.kind
   return `${tab.title}.${ext}`
 }
+
+/** The folder a tab's file is in, up to its last slash, for a sheet's header that says it. */
+export const folderOf = (tab: DocTab) => (tab.path?.startsWith('browser:') ? '' : (tab.path?.replace(/[^\\/]*$/, '') ?? ''))
 
 /** Reads the live bytes of an open tab (including unsaved edits if its editor is mounted). */
 export async function readTabBytes(tab: DocTab): Promise<Uint8Array> {
@@ -272,7 +275,7 @@ export async function tabToPdf(tab: DocTab, title?: string, signal?: AbortSignal
     const editor = getEditor(tab.id)
     if (editor?.exportSheetPdf) {
       editor.prepareSave?.()
-      const pdf = await editor.exportSheetPdf(fileNameForTab(tab), signal)
+      const pdf = await editor.exportSheetPdf(fileNameForTab(tab), folderOf(tab), signal)
       if (pdf) return pdf
     }
   }
@@ -304,7 +307,7 @@ export async function tabToPdf(tab: DocTab, title?: string, signal?: AbortSignal
       return await docxBytesToPdf(bytes, docTitle)
     case 'xlsx':
     case 'csv':
-      return await sheetBytesToPdf(bytes, fileNameForTab(tab), signal)
+      return await sheetBytesToPdf(bytes, fileNameForTab(tab), folderOf(tab), signal)
     case 'md':
     case 'txt':
       return await docxBytesToPdf(await noteToDocx(tab, bytes, signal), docTitle)
@@ -330,9 +333,9 @@ async function docxBytesToPdf(bytes: Uint8Array, title?: string): Promise<Uint8A
   return await exportWordToPdf(bytes, title)
 }
 
-async function sheetBytesToPdf(bytes: Uint8Array, name: string, signal?: AbortSignal): Promise<Uint8Array> {
+async function sheetBytesToPdf(bytes: Uint8Array, name: string, folder: string, signal?: AbortSignal): Promise<Uint8Array> {
   const { exportSheetsToPdf } = await import('./pdf/exporter')
-  return await exportSheetsToPdf(bytes, name, signal)
+  return await exportSheetsToPdf(bytes, name, folder, signal)
 }
 
 async function imageBytesToPdf(bytes: Uint8Array, name: string): Promise<Uint8Array> {

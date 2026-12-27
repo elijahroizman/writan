@@ -11,7 +11,7 @@ use pdf_writer::{
 
 use crate::color::{Color, Gradient, Shape};
 use crate::fonts::{FontSpec, FontStore, Fonts};
-use crate::model::{PaintItemInput, PaintStyleInput, PdfDocumentInput, PdfMetadata};
+use crate::model::{PaintItemInput, PaintStyleInput, PdfDocumentInput, PdfMetadata, SvgOverlayInput};
 use crate::svg_path::{self, Geometry, Matrix};
 use crate::{flate, image_pdf};
 
@@ -75,33 +75,53 @@ fn render_document_to_pdf_with<KM: Borrow<str>, VM: AsRef<[u8]>, KF: Borrow<str>
         .iter()
         .map(|s| ParsedStyle { font: FontSpec::parse(&s.font), color: Color::parse(&s.color).unwrap_or(Color::BLACK) })
         .collect();
-    for (index, page) in input.pages.iter().enumerate() {
+    // Packed cells come in the order they're drawn in.
+    let mut packed = 0..;
+    for page in &input.pages {
         let mut drawing = PageDrawing::new(page.width_pt, page.height_pt)?;
-        if ![page.scale_x, page.scale_y, page.offset_x_pt, page.offset_y_pt].iter().all(|v| v.is_finite() && v.abs() <= 1e12)
-            || page.scale_x <= 0.
-            || page.scale_y <= 0.
-        {
-            return Err("Invalid PDF page transform".into());
-        }
-        let transform = Matrix([page.scale_x, 0., 0., -page.scale_y, page.offset_x_pt, page.height_pt - page.offset_y_pt]);
-        transform.apply(&mut drawing.content);
-        if let Some(clip) = page.clip_rect_px {
-            valid_coords(clip)?;
-            clip_rect(&mut drawing.content, clip);
-        }
-        if let Some(bytes) = sheet_page(index)? {
-            engine.draw_sheet_page(&mut drawing, &bytes, &input.styles, &specs)?;
+        let body = Placed {
+            transform: [page.scale_x, page.scale_y, page.offset_x_pt, page.offset_y_pt],
+            clip: page.clip_rect_px,
+            cells: sheet_page(packed.next().unwrap_or(0))?,
+            items: &page.items,
+            svgs: &page.svgs,
+            front: &page.front,
+        };
+        if page.parts.is_empty() {
+            engine.draw_placed(&mut drawing, body, &input.styles, &specs)?;
         } else {
-            engine.draw_items(&mut drawing, &page.items, &input.styles, &specs, transform)?;
+            drawing.content.save_state();
+            engine.draw_placed(&mut drawing, body, &input.styles, &specs)?;
+            drawing.content.restore_state();
         }
-        for svg in &page.svgs {
-            valid_coords([svg.x_px, svg.y_px, svg.w_px, svg.h_px])?;
-            engine.draw_svg(&mut drawing, &svg.svg, [svg.x_px, svg.y_px, svg.w_px, svg.h_px], None)?;
+        for part in &page.parts {
+            let part = Placed {
+                transform: [part.scale_x, part.scale_y, part.offset_x_pt, part.offset_y_pt],
+                clip: part.clip_rect_px,
+                cells: if part.packed { sheet_page(packed.next().unwrap_or(0))? } else { None },
+                items: &part.items,
+                svgs: &part.svgs,
+                front: &part.front,
+            };
+            drawing.content.save_state();
+            engine.draw_placed(&mut drawing, part, &input.styles, &specs)?;
+            drawing.content.restore_state();
         }
-        engine.draw_items(&mut drawing, &page.front, &input.styles, &specs, transform)?;
         engine.add_page(drawing)?;
     }
     engine.finish(&input.metadata)
+}
+
+/// What's drawn on a page, or on a part of one, and where.
+struct Placed<'a> {
+    /// Its scale, and where its top left is on the page.
+    transform: [f64; 4],
+    clip: Option<[f64; 4]>,
+    /// Packed cells, instead of `items`.
+    cells: Option<Vec<u8>>,
+    items: &'a [PaintItemInput],
+    svgs: &'a [SvgOverlayInput],
+    front: &'a [PaintItemInput],
 }
 
 pub(crate) struct PageDrawing {
@@ -378,6 +398,34 @@ impl<'a> Engine<'a> {
     /// four f64 endpoints) and single-line cell records (style id, the clip's and text's seven
     /// f64, then the ASCII text), drawn through the same code as the equivalent display items,
     /// one record at a time -- no page-sized Vec of items.
+    fn draw_placed(
+        &mut self,
+        drawing: &mut PageDrawing,
+        placed: Placed<'_>,
+        styles: &[PaintStyleInput],
+        specs: &[ParsedStyle],
+    ) -> Result<(), String> {
+        let [scale_x, scale_y, x, y] = placed.transform;
+        if !placed.transform.iter().all(|v| v.is_finite() && v.abs() <= 1e12) || scale_x <= 0. || scale_y <= 0. {
+            return Err("Invalid PDF page transform".into());
+        }
+        let transform = Matrix([scale_x, 0., 0., -scale_y, x, drawing.height - y]);
+        transform.apply(&mut drawing.content);
+        if let Some(clip) = placed.clip {
+            valid_coords(clip)?;
+            clip_rect(&mut drawing.content, clip);
+        }
+        match placed.cells {
+            Some(bytes) => self.draw_sheet_page(drawing, &bytes, styles, specs)?,
+            None => self.draw_items(drawing, placed.items, styles, specs, transform)?,
+        }
+        for svg in placed.svgs {
+            valid_coords([svg.x_px, svg.y_px, svg.w_px, svg.h_px])?;
+            self.draw_svg(drawing, &svg.svg, [svg.x_px, svg.y_px, svg.w_px, svg.h_px], None)?;
+        }
+        self.draw_items(drawing, placed.front, styles, specs, transform)
+    }
+
     fn draw_sheet_page(
         &mut self,
         drawing: &mut PageDrawing,

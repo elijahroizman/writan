@@ -21,7 +21,7 @@ use crate::CellFormat;
 
 /// The ranges in a print area's formula (`'Q1, final'!$A$1:$F$20,'Q1, final'!$H:$J`), if it's
 /// `sheet`'s. Empty where any of it isn't a plain range, such as a formula that works the area out.
-fn parse_areas(formula: &str, sheet: &str) -> Vec<Range> {
+pub(super) fn parse_areas(formula: &str, sheet: &str) -> Vec<Range> {
     let mut quoted = false;
     let pieces = formula.trim_start_matches('=').split(|c| {
         quoted ^= c == '\'';
@@ -76,13 +76,20 @@ impl SheetsView {
     pub fn print_ranges(&mut self, host: &mut dyn Measurer, sheet: usize) -> Vec<PrintRange> {
         let Some(Shown { last, filled, text }) = self.shown(host, sheet) else { return Vec::new() };
         let print = |r: Range| PrintRange { range: r, filled: filled.clamp(r.start.col, r.end.col), text };
-        // By the sheet the area names: a name's own sheet number is where the sheet was when the file was opened.
-        let name = &self.sheets()[sheet].name;
-        let named = crate::names(&self.doc).iter().filter(|n| n.name.eq_ignore_ascii_case("_xlnm.Print_Area"));
-        let areas = named.map(|n| parse_areas(&n.formula, name)).find(|areas| !areas.is_empty()).unwrap_or_default();
-        let areas: Vec<Range> = areas
+        // A sheet that's set up for paper has the area's empty cells on it too, unless that's whole rows or columns.
+        let own = self.page_setup(sheet).own;
+        let grid = &self.grids[&sheet];
+        let end = |at: u32, last: u32, max: u32, count: u32| at.min(if own && at + 1 < max { count - 1 } else { last });
+        let areas: Vec<Range> = self
+            .own_ranges(sheet, "Print_Area")
             .into_iter()
-            .map(|a| Range { start: a.start, end: CellRef::new(a.end.row.min(last.row), a.end.col.min(last.col)) })
+            .map(|a| Range {
+                start: a.start,
+                end: CellRef::new(
+                    end(a.end.row, last.row, crate::MAX_ROWS, grid.rows),
+                    end(a.end.col, last.col, crate::MAX_COLS, grid.cols),
+                ),
+            })
             .filter(|a| a.start.row <= a.end.row && a.start.col <= a.end.col)
             .collect();
         if areas.is_empty() {
@@ -213,7 +220,14 @@ impl SheetsView {
 
     /// The cells of `rows` that show in `cols`, packed for the PDF writer, with the paint styles
     /// they use, or `None` where this sheet or page needs the full export path.
-    pub fn print_page(&mut self, host: &mut dyn Measurer, sheet: usize, rows: Span<u32>, cols: Span<u32>) -> Option<(Vec<u8>, Vec<u32>)> {
+    pub fn print_page(
+        &mut self,
+        host: &mut dyn Measurer,
+        sheet: usize,
+        rows: Span<u32>,
+        cols: Span<u32>,
+        gridlines: bool,
+    ) -> Option<(Vec<u8>, Vec<u32>)> {
         let (first, end) = (rows.start, rows.end);
         {
             let s = self.sheets().get(sheet)?;
@@ -227,7 +241,6 @@ impl SheetsView {
         if !self.cf_cache[&sheet].is_empty() {
             return None;
         }
-        let gridlines = self.show_gridlines(sheet);
         let mut bytes = Vec::new();
         let (all, left, right) = {
             let g = self.grid(sheet);
@@ -331,8 +344,8 @@ mod tests {
         let mut host = FixedMeasurer::default();
         let mut view = book();
         let revision = view.revision();
-        let (first, first_styles) = view.print_page(&mut host, 0, 0..20, 0..2).expect("first page");
-        let (last, _) = view.print_page(&mut host, 0, 20..40, 0..2).expect("last page");
+        let (first, first_styles) = view.print_page(&mut host, 0, 0..20, 0..2, true).expect("first page");
+        let (last, _) = view.print_page(&mut host, 0, 20..40, 0..2, true).expect("last page");
         assert!(first.starts_with(&u32::MAX.to_le_bytes()), "gridline records first");
         assert!(first.windows(6).any(|w| w == b"row 19"));
         assert!(!first.windows(6).any(|w| w == b"row 20"));
@@ -350,14 +363,14 @@ mod tests {
         let mut host = FixedMeasurer::default();
         let mut view = book();
         view.sheets_mut()[0].merges.push(Range { start: CellRef::new(0, 0), end: CellRef::new(1, 1) });
-        assert!(view.print_page(&mut host, 0, 0..20, 0..2).is_none(), "merged cells stay on the full path");
+        assert!(view.print_page(&mut host, 0, 0..20, 0..2, true).is_none(), "merged cells stay on the full path");
 
         let mut view = book();
         view.sheets_mut()[0].set(CellRef::new(0, 0), Value::Rich(vec![office_core::model::Run::default()].into()));
-        assert!(view.print_page(&mut host, 0, 0..20, 0..2).is_none(), "rich text stays on the full path");
+        assert!(view.print_page(&mut host, 0, 0..20, 0..2, true).is_none(), "rich text stays on the full path");
 
         let mut view = book();
         view.sheets_mut()[0].set(CellRef::new(0, 0), Value::Text("h\u{e9}llo".into()));
-        assert!(view.print_page(&mut host, 0, 0..20, 0..2).is_none(), "non-ASCII text stays on the full path");
+        assert!(view.print_page(&mut host, 0, 0..20, 0..2, true).is_none(), "non-ASCII text stays on the full path");
     }
 }

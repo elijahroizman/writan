@@ -284,3 +284,23 @@
   flex-direction: column;
   gap: 8px;
 }
+
+/* A sheet's pages, in the print root. */
+.sheet-print-part {
+  position: absolute;
+  /* Cells are laid out at their size on screen, which can be taller than the paper: without this,
+     the browser moves those past its end to the next sheet of paper before it scales them. */
+  contain: size;
+}
+
+.sheet-print-part.clip {
+  overflow: hidden;
+}
+
+@media print {
+  #print-root .sheet-print-page {
+    display: block;
+    position: relative;
+    overflow: hidden;
+  }
+}

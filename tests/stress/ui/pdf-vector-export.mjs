@@ -14,7 +14,6 @@ const presentationNs = office + '/presentationml/2006/main'
 const fixedDate = new Date(Date.UTC(2000, 0, 1))
 const letter = [612, 792]
 const wideSlide = [960, 540]
-const landscape = [792, 612]
 const jpeg = readFileSync(new URL('../../../crates/office-pdf/tests/fixtures/pixels.jpg', import.meta.url))
 // A 32x24 RGB PNG with a red-orange left half and a blue right half.
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACAAAAAYCAIAAAAUMWhjAAAAKUlEQVR4nGN44aNAErKpuEESYhi1YNSCUQtGLRi1YNSCUQtGLRgaFgAAUNNQPf/p/PoAAAAASUVORK5CYII=', 'base64')
@@ -179,7 +178,7 @@ function workbook(chartTitle = 'Workbook volume chart') {
   ])
 }
 
-/** A sheet of 80 short rows, which prints on three landscape pages. */
+/** A sheet of 80 short rows, which prints on two upright pages. */
 function tallWorkbook(resized = false) {
   const rows = Array.from({ length: 80 }, (_, i) =>
     `<row r="${i + 1}"${resized && i === 0 ? ' ht="60" customHeight="1"' : ''}><c r="A${i + 1}" t="inlineStr"><is><t>${tallLabel(i + 1)}</t></is></c></row>`).join('')
@@ -548,7 +547,7 @@ try {
     },
     {
       name: 'Excel rows split across pages are searchable on one page each', file: 'tall.xlsx', source: tallWorkbook(),
-      sizes: [landscape, landscape, landscape], expected: [[tallLabel(1)], [], [tallLabel(80)]],
+      sizes: [letter, letter], expected: [[tallLabel(1)], [tallLabel(80)]],
       check({ details }) {
         const pages = details.map(({ runs }) => runs.map(({ text }) => text).join('\n'))
         for (let n = 1; n <= 80; n++) {
@@ -569,7 +568,7 @@ try {
     },
     {
       name: 'Bundle Word, PowerPoint and Excel',
-      sizes: [letter, letter, wideSlide, wideSlide, landscape],
+      sizes: [letter, letter, wideSlide, wideSlide, letter],
       expected: [[wordFirst], [wordSecond], [slideLabels[0]], [slideLabels[1]], [sheetLabel]],
       imageCount: 1,
       async export() {
