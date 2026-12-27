@@ -121,6 +121,10 @@ pub trait Resolver {
     fn hide_row(&self, _row: &office_core::model::Row) -> bool {
         false
     }
+    /// The same for one cell.
+    fn hide_cell(&self, _cell: &office_core::model::Cell) -> bool {
+        false
+    }
     /// The box of a block that's in a frame (Word's `w:framePr`): for the first one there a table that
     /// floats, with all of them in its one cell ([`TableBox::framed`]), and for the others nothing.
     fn frame(&mut self, _ctx: &mut Ctx, _cache: &mut Cache, _path: &Path, _block: &Block, _width: f64) -> Option<BlockBox> {
@@ -959,7 +963,7 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
         exacts.push(exact);
         let mut row_h = min_h;
         for (c, cell) in row.cells.iter().enumerate() {
-            if cell.covered {
+            if cell.covered || resolver.hide_cell(cell) {
                 continue;
             }
             let cs = (cell.col_span.max(1) as usize).min(ncols.saturating_sub(c).max(1));
@@ -1349,6 +1353,51 @@ impl FlowLayout {
             }
             _ => None,
         }
+    }
+
+    /// The line at the side of a table's columns within `near` of (`x`, `y`), on the page showing `rows`: the table, where
+    /// its top left is, and which line, from 0 before the first column.
+    pub fn table_edge_at(&self, x: f64, y: f64, near: f64, rows: (f64, f64)) -> Option<(&TableBox, (f64, f64), usize)> {
+        let at = self.blocks.partition_point(|b| b.top_y() <= y + 0.01).checked_sub(1)?;
+        let floating = |t: &&TableBox| t.piece_in(rows).is_some_and(|(top, bottom)| (top..bottom).contains(&y));
+        let table = |i: usize| if let BlockBox::Table(t) = &self.blocks[i] { Some(t) } else { None };
+        let floats = self.floats.iter().filter_map(|&i| table(i)).filter(floating);
+        let under = table(at).filter(|t| t.anchor.is_none() && y < t.y + t.height);
+        floats.chain(under).find_map(|t| {
+            // (Part of it is laid out for a column of another width.)
+            if t.frame().is_some() || t.spliced {
+                return None;
+            }
+            let (dx, dy) = (x - t.x, y - t.y);
+            let mut edge = None;
+            t.for_each_cell_in_y_range(dy, dy + 0.1, |cell| {
+                let (inner_x, inner_y) = (cell.x + cell.look.margins[3], cell.y + cell.content_y);
+                if cell.look.turn == 0 && dx > cell.x + near && dx < cell.x + cell.width - near {
+                    let inside = cell.content.table_edge_at(dx - inner_x, dy - inner_y, near, (f64::MIN, f64::MAX));
+                    edge = edge.or(inside.map(|(inner, (ix, iy), i)| (inner, (t.x + inner_x + ix, t.y + inner_y + iy), i)));
+                    return;
+                }
+                let (start, end) = (cell.col as usize, (cell.col + cell.col_span) as usize);
+                let sides =
+                    if t.rtl { [(cell.x, end), (cell.x + cell.width, start)] } else { [(cell.x, start), (cell.x + cell.width, end)] };
+                let side = sides.iter().find(|(at, _)| (dx - at).abs() <= near);
+                edge = edge.or(side.map(|(_, i)| (t, (t.x, t.y), *i)));
+            });
+            edge
+        })
+    }
+
+    /// Where a cell of the table at `table` is in the flow. `None` for one in turned text.
+    pub fn cell_rect(&self, table: &Path, row: u32, col: u32) -> Option<Rect> {
+        let BlockBox::Table(t) = self.block_of(table)? else { return None };
+        if t.path == *table {
+            let cell = t.cell(row, col)?;
+            let (x, width) = cell.across(cell.y);
+            return Some((t.x + x, t.y + cell.y, width, cell.height));
+        }
+        let cell = self.cell_in(t, table).filter(|c| c.look.turn == 0)?;
+        let (x, y, w, h) = cell.content.cell_rect(table, row, col)?;
+        Some((t.x + cell.x + cell.look.margins[3] + x, t.y + cell.y + cell.content_y + y, w, h))
     }
 
     /// Where `rect` is drawn, one that [`Self::find`]'s box for `path` gives with the flow's top

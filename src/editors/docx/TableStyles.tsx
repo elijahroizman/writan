@@ -6,8 +6,8 @@ import { lazy, memo, Suspense, useState } from 'react'
 import { Button, Checkbox, IconButton, PopoverMenu } from '../../components/ui'
 import type { TablePart, TableState, TableStyleInfo } from '../../engine/word/engine'
 import { useDocxEditor } from '../../engine/word/react'
-import { showError } from '../../lib/platform'
 import { cellStyle, USUAL } from './tableLooks'
+import { useCommands } from './useCommands'
 
 const TableStyleDialog = lazy(() => import('./TableStyleDialog').then((m) => ({ default: m.TableStyleDialog })))
 
@@ -46,17 +46,7 @@ export function TableStyles({ table }: { table: TableState }) {
   const [dialog, setDialog] = useState<{ id: string | null } | null>(null)
   const current = styles?.find((s) => s.id === table.style)
   const read = () => setStyles(JSON.parse(editor?.doc.tableStyles() ?? '[]') as TableStyleInfo[])
-  // The code comes with the first use, and then only for the table the caret was in.
-  const ready = async (then: () => void) => {
-    if (!editor) return
-    const at = editor.doc.selection()
-    try {
-      await editor.loadCommands()
-    } catch {
-      return showError('Check your internet connection and try again.', 'Writan couldn’t load the table styles')
-    }
-    if (!editor.disposed && editor.doc.selection() === at) then()
-  }
+  const ready = useCommands('Writan couldn’t load the table styles')
   const run = (cmd: { cmd: string; [key: string]: unknown }) =>
     void ready(() => {
       editor?.run(cmd)

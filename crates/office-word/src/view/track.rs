@@ -8,8 +8,8 @@
 
 use std::collections::BTreeSet;
 
-use office_core::formats::docx::{patch_para_props, patch_run_props, PPR, RPR};
-use office_core::model::{Block, Change, Inline, Origin, Paragraph, Row, Run, Tracked};
+use office_core::formats::docx::{cell_mark, object_in, patch_para_props, patch_run_props, tcs, CELL_MARKS, PPR, RPR};
+use office_core::model::{Block, Cell, Change, Inline, Origin, Paragraph, Row, Run, Table, Tracked};
 use office_core::xml::{ns, Element, Node};
 use office_engine::edit::{self, Edit, Splice};
 use office_engine::pos::{self, Path, Pos, Selection};
@@ -262,7 +262,7 @@ impl Stretches {
 
 /// Marks the text between two offsets inserted by this author. Joining an insertion of theirs
 /// right before or after it, it takes that one's change, so typing a word is one change.
-fn insert_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) {
+pub(super) fn insert_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) {
     if a >= b {
         return;
     }
@@ -302,23 +302,68 @@ fn insert_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) {
                 s.breaks();
                 *xml = change_element("ins", &ids.take()).with_child(xml.clone());
             }
+            Inline::Image(office_core::model::Image { origin, .. }) | Inline::Break { origin, .. } => {
+                s.breaks();
+                mark_object(origin, "ins", ids);
+            }
             _ => s.breaks(),
         }
     }
     join_around(p, i, j);
 }
 
-/// Keep the object in the model so it retains its size, media and caret offsets.
-/// Its origin holds the deletion around the original run, if it had one.
-fn delete_object(origin: &mut Origin, ids: &mut ChangeIds) {
-    if origin.get().is_some_and(|o| o.is(ns::W, "del")) {
+/// Marks a picture or a break inserted (`ins`) or deleted (`del`). It stays in the model, so it retains its size,
+/// media and caret offsets, and its origin holds the change around the original run.
+fn mark_object(origin: &mut Origin, name: &str, ids: &mut ChangeIds) {
+    let had = origin.get();
+    let ins = had.filter(|o| o.is(ns::W, "ins"));
+    if had.is_some_and(|o| o.is(ns::W, name) || o.is(ns::W, "del")) || ins.is_some_and(|o| o.child(ns::W, "del").is_some()) {
         return;
     }
-    let mut del = change_element("del", &ids.take());
-    if let Some(run) = origin.get() {
-        del.push(run.clone());
+    let run = had.and_then(object_in).cloned().unwrap_or_else(|| Element::new(ns::W, "r"));
+    let mark = change_element(name, &ids.take()).with_child(run);
+    let marked = match ins {
+        // Someone else's: a deletion inside their insertion.
+        Some(ins) => Element { children: vec![Node::Element(mark)], ..ins.clone() },
+        None => mark,
+    };
+    *origin = Origin::new(marked);
+}
+
+/// Marks all the text in some blocks deleted, this author's own insertions too: it's been moved.
+pub(super) fn delete_all(blocks: &mut [Block], ids: &mut ChangeIds) {
+    let last = blocks.len().saturating_sub(1);
+    for (i, b) in blocks.iter_mut().enumerate() {
+        match b {
+            Block::Paragraph(p) => {
+                let mut s = Stretches { current: None };
+                for inline in &mut p.content {
+                    match inline {
+                        Inline::Text(r) if r.tracked.deleted.is_none() => r.tracked.deleted = Some(Box::new(s.change(ids))),
+                        Inline::Image(office_core::model::Image { origin, .. }) | Inline::Break { origin, .. } => {
+                            mark_object(origin, "del", ids);
+                        }
+                        Inline::Raw { xml } if !is_marker(xml) && can_wrap(xml) => *xml = wrap_deleted(xml, &ids.take()),
+                        _ => {}
+                    }
+                }
+                if i < last && mark_changes(p).1.is_none() {
+                    delete_mark(p, &ids.take());
+                }
+            }
+            Block::Table(t) => {
+                for row in &mut t.rows {
+                    let mut o = row.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "tr"));
+                    let pr = o.child_or_insert(ns::W, "trPr");
+                    if pr.child(ns::W, "del").is_none() {
+                        pr.place(change_element("del", &ids.take()), &[&["ins"], &["del"], &["trPrChange"]]);
+                    }
+                    row.origin = Origin::new(o);
+                }
+            }
+            Block::Raw { .. } => {}
+        }
     }
-    *origin = Origin::new(del);
 }
 
 /// Marks the selection deleted. Returns the bytes removed outright, such as
@@ -403,8 +448,12 @@ fn delete_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) -> i64
             }
             Inline::Image(office_core::model::Image { origin, .. }) | Inline::Break { origin, .. } => {
                 s.breaks();
-                delete_object(origin, ids);
-                false
+                // One this author put in goes, as their text does.
+                let own = origin.get().is_some_and(|o| o.is(ns::W, "ins") && o.child(ns::W, "del").is_none() && ids.own_mark(o));
+                if !own {
+                    mark_object(origin, "del", ids);
+                }
+                own
             }
             Inline::Raw { xml } => {
                 let kept = super::drawings::only_floating(xml);
@@ -522,87 +571,107 @@ fn has(ids: &[u64], id: &str) -> bool {
     id.parse().is_ok_and(|id| ids.binary_search(&id).is_ok())
 }
 
-/// Puts `name` on the changes with `ids` that nobody's name was there to sign, in markup.
-fn sign_markup(el: &mut Element, ids: &[u64], name: &str) -> bool {
-    let mut signed = false;
-    if el.attr_ns(ns::W, "author") == Some(ANONYMOUS) && el.attr_ns(ns::W, "id").is_some_and(|id| has(ids, id)) {
-        el.set_attr(ns::W, "author", name);
-        signed = true;
+/// What a change's author and date become, if it's one to restate.
+type Restate<'a> = &'a dyn Fn(&Change) -> Option<Change>;
+
+/// Restates the changes in markup.
+fn restate_markup(el: &mut Element, to: Restate) -> bool {
+    let mut restated = false;
+    if el.attr_ns(ns::W, "author").is_some() {
+        if let Some(c) = to(&crate::cells::change_of(el)) {
+            el.set_attr(ns::W, "author", c.author);
+            if let Some(date) = c.date {
+                el.set_attr(ns::W, "date", date);
+            }
+            restated = true;
+        }
     }
     for n in &mut el.children {
         if let Node::Element(e) = n {
-            signed |= sign_markup(e, ids, name);
+            restated |= restate_markup(e, to);
         }
     }
-    signed
+    restated
 }
 
-/// [`sign_markup`] in some blocks. An origin nothing was signed in stays the same one.
-fn sign_blocks(blocks: &mut [Block], ids: &[u64], name: &str) -> bool {
-    let origin = |o: &mut Origin| {
-        let Some(mut el) = o.get().cloned() else { return false };
-        let signed = sign_markup(&mut el, ids, name);
-        if signed {
-            *o = Origin::new(el);
-        }
-        signed
-    };
-    let mut signed = false;
+/// [`restate_markup`] in an origin, which stays the same one when there's nothing in it to restate.
+fn restate_origin(o: &mut Origin, to: Restate) -> bool {
+    let Some(mut el) = o.get().cloned() else { return false };
+    let restated = restate_markup(&mut el, to);
+    if restated {
+        *o = Origin::new(el);
+    }
+    restated
+}
+
+/// [`restate_markup`] in a table's cell.
+pub(super) fn restate_cell(cell: &mut Cell, to: Restate) -> bool {
+    restate_origin(&mut cell.origin, to) | restate_blocks(&mut cell.blocks, to)
+}
+
+/// [`restate_markup`] in some blocks.
+fn restate_blocks(blocks: &mut [Block], to: Restate) -> bool {
+    let mut restated = false;
     for b in blocks {
         match b {
             Block::Paragraph(p) => {
-                signed |= origin(&mut p.origin);
+                restated |= restate_origin(&mut p.origin, to);
                 for inline in &mut p.content {
-                    signed |= match inline {
+                    restated |= match inline {
                         Inline::Text(r) => {
-                            let mut any = origin(&mut r.origin);
+                            let mut any = restate_origin(&mut r.origin, to);
                             for c in [&mut r.tracked.inserted, &mut r.tracked.deleted].into_iter().flatten() {
-                                if c.author == ANONYMOUS && has(ids, &c.id) {
-                                    c.author = name.to_string();
+                                if let Some(new) = to(c) {
+                                    (c.author, c.date) = (new.author, new.date);
                                     any = true;
                                 }
                             }
                             any
                         }
-                        Inline::Raw { xml } => sign_markup(xml, ids, name),
-                        Inline::Break { origin: o, .. } => origin(o),
-                        Inline::Image(img) => origin(&mut img.origin),
+                        Inline::Raw { xml } => restate_markup(xml, to),
+                        Inline::Break { origin: o, .. } => restate_origin(o, to),
+                        Inline::Image(img) => restate_origin(&mut img.origin, to),
                     };
                 }
             }
             Block::Table(t) => {
-                signed |= origin(&mut t.origin);
+                restated |= restate_origin(&mut t.origin, to);
                 for row in &mut t.rows {
-                    signed |= origin(&mut row.origin);
+                    restated |= restate_origin(&mut row.origin, to);
                     for cell in &mut row.cells {
-                        signed |= origin(&mut cell.origin) | sign_blocks(&mut cell.blocks, ids, name);
+                        restated |= restate_cell(cell, to);
                     }
                 }
             }
-            Block::Raw { xml, .. } => signed |= sign_markup(xml, ids, name),
+            Block::Raw { xml, .. } => restated |= restate_markup(xml, to),
         }
     }
-    signed
+    restated
+}
+
+/// Puts `name` on the changes with `ids` that nobody's name was there to sign.
+fn signed<'a>(ids: &'a [u64], name: &'a str) -> impl Fn(&Change) -> Option<Change> + 'a {
+    move |c| (c.author == ANONYMOUS && has(ids, &c.id)).then(|| Change { author: name.to_string(), ..c.clone() })
 }
 
 /// What signing the blocks in `container` replaces: a paragraph at a time, in a table's cells too,
 /// so it doesn't stand in the way of what others do beside them.
-fn signing(blocks: &[Block], container: &[u32], ids: &[u64], name: &str, out: &mut Vec<Splice>) {
+fn signing(blocks: &[Block], container: &[u32], sign: Restate, out: &mut Vec<Splice>) {
     for (i, b) in blocks.iter().enumerate() {
         if let Block::Table(t) = b {
             let mut rows = t.clone();
             rows.rows.iter_mut().for_each(|r| r.cells.iter_mut().for_each(|c| c.blocks.clear()));
-            if !sign_blocks(&mut [Block::Table(rows)], ids, name) {
+            if !restate_blocks(&mut [Block::Table(rows)], sign) {
                 for (r, row) in t.rows.iter().enumerate() {
                     for (c, cell) in row.cells.iter().enumerate() {
-                        signing(&cell.blocks, &[container, &[i as u32, r as u32, c as u32]].concat(), ids, name, out);
+                        signing(&cell.blocks, &[container, &[i as u32, r as u32, c as u32]].concat(), sign, out);
                     }
                 }
                 continue;
             }
         }
         let mut after = vec![b.clone()];
-        if sign_blocks(&mut after, ids, name) {
+        if restate_blocks(&mut after, sign) {
             out.push(Splice { container: container.to_vec(), index: i as u32, removed: vec![b.clone()], inserted: after, sides: None });
         }
     }
@@ -626,6 +695,7 @@ impl Ids {
     fn el(&mut self, e: &Element) {
         let revision = e.in_ns(ns::W)
             && (matches!(e.local.as_str(), "ins" | "del" | "moveFrom" | "moveTo")
+                || CELL_MARKS.contains(&&*e.local)
                 || e.local.ends_with("Change")
                 || e.local.ends_with("RangeStart"));
         if revision {
@@ -710,15 +780,15 @@ impl WordView {
         let mut steps = Vec::new();
         for story in self.stories() {
             let mut splices = Vec::new();
-            signing(self.blocks(story), &[], &ids, &self.author, &mut splices);
+            signing(self.blocks(story), &[], &signed(&ids, &self.author), &mut splices);
             steps.extend(splices.into_iter().map(|s| super::WStep::Text(story, s)));
         }
         // It isn't a change of its own to undo: what undo and redo put back is signed too.
         let name = self.author.clone();
         let mut sign = |step: &mut super::WStep| {
             if let super::WStep::Text(_, s) = step {
-                sign_blocks(&mut s.removed, &ids, &name);
-                sign_blocks(&mut s.inserted, &ids, &name);
+                restate_blocks(&mut s.removed, &signed(&ids, &name));
+                restate_blocks(&mut s.inserted, &signed(&ids, &name));
             }
         };
         self.history.each_step(&mut sign);
@@ -872,8 +942,21 @@ impl WordView {
         after.origin = Origin::new(o);
     }
 
+    /// Marks all of a paragraph that's put in between others inserted, its mark too.
+    pub(super) fn mark_new_paragraph(&self, p: &mut Paragraph) {
+        let mut ids = self.change_ids();
+        insert_in_para(p, 0, text::len(p), &mut ids);
+        set_mark_change(p, Some(("ins", &ids.take())));
+        self.ids_used(ids);
+    }
+
     /// Marks a table whose look changed, and the cells whose own did, with how they were.
-    pub(super) fn mark_table(&self, before: &office_core::model::Table, after: &mut office_core::model::Table) {
+    pub(super) fn mark_table(&self, before: &Table, after: &mut Table) {
+        self.mark_table_at(before, after, &|_, c| Some(c));
+    }
+
+    /// [`Self::mark_table`] where columns moved: `was` says which one a cell was in before, by row, unless it's new.
+    pub(super) fn mark_table_at(&self, before: &Table, after: &mut Table, was: &dyn Fn(usize, usize) -> Option<usize>) {
         let mut ids = self.change_ids();
         // `said` is what the model has of the properties, which their markup may not have yet, and whether it changed.
         let mut mark = |was: &Origin, now: &mut Origin, [root, props, change]: [&str; 3], order, said: (&str, Option<Element>, bool)| {
@@ -889,13 +972,15 @@ impl WordView {
                 old.place(el, order);
             }
             let mut root = now.get().cloned().unwrap_or_else(|| Element::new(ns::W, root));
-            root.child_or_insert(ns::W, props).push(change_element(change, &ids.take()).with_child(old));
+            root.child_or_insert(ns::W, props).place(change_element(change, &ids.take()).with_child(old), order);
             *now = Origin::new(root);
         };
         let style = before.style.as_ref().map(|s| Element::new(ns::W, "tblStyle").with_attr(ns::W, "val", s));
         let style = ("tblStyle", style, before.style != after.style);
         mark(&before.origin, &mut after.origin, ["tbl", "tblPr", "tblPrChange"], styles::TABLE, style);
-        for (was, now) in before.rows.iter().flat_map(|r| &r.cells).zip(after.rows.iter_mut().flat_map(|r| &mut r.cells)) {
+        let cells = after.rows.iter_mut().enumerate().flat_map(|(r, row)| row.cells.iter_mut().enumerate().map(move |(c, x)| (r, c, x)));
+        for (r, c, now) in cells {
+            let Some(was) = was(r, c).and_then(|c| before.rows.get(r)?.cells.get(c)) else { continue };
             // As it was written, unless it's changed since it was read.
             let shd = was.origin.get().and_then(|o| o.path(ns::W, &["tcPr", "shd"]));
             let read = shd.filter(|s| office_core::formats::docx::read_shading(s) == was.fill).cloned();
@@ -909,6 +994,85 @@ impl WordView {
             mark(&was.origin, &mut now.origin, ["tc", "tcPr", "tcPrChange"], styles::CELL, fill);
         }
         self.ids_used(ids);
+    }
+
+    /// Marks a row whose height or place at the top of each page changed, with how it was.
+    pub(super) fn mark_row_look(&self, before: &Row, after: &mut Row) {
+        let had = after.origin.get().and_then(|o| o.path(ns::W, &["trPr", "trPrChange"])).is_some();
+        if !self.tracking() || had {
+            return;
+        }
+        let mut old = before.origin.get().and_then(|o| o.child(ns::W, "trPr")).cloned().unwrap_or_else(|| Element::new(ns::W, "trPr"));
+        old.clear(ns::W, &["ins", "del", "tblHeader"]);
+        if before.header {
+            old.push(Element::new(ns::W, "tblHeader"));
+        }
+        let mut ids = self.change_ids();
+        let mut o = after.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "tr"));
+        o.child_or_insert(ns::W, "trPr").push(change_element("trPrChange", &ids.take()).with_child(old));
+        self.ids_used(ids);
+        after.origin = Origin::new(o);
+    }
+
+    /// Marks a table's cells with one change: `cellIns` or `cellDel`.
+    pub(super) fn mark_cells<'a>(&self, cells: impl Iterator<Item = &'a mut Cell>, name: &str) {
+        let mut ids = self.change_ids();
+        let mark = change_element(name, &ids.take());
+        self.ids_used(ids);
+        for cell in cells {
+            crate::cells::change_props(cell, |pr| {
+                pr.clear(ns::W, &CELL_MARKS);
+                pr.place(mark.clone(), styles::CELL);
+            });
+        }
+    }
+
+    /// Whether a cell is new, by this author, and not accepted yet: taking it out again needs no mark.
+    pub(super) fn is_new_cell(&self, row: &Row, cell: &Cell) -> bool {
+        let of_row = row.origin.get().and_then(|o| o.path(ns::W, &["trPr", "ins"]));
+        cell_mark(cell, "cellIns", false).or(of_row).is_some_and(|m| self.change_ids().own_mark(m))
+    }
+
+    /// Marks a table's column deleted. Cells that are across others too only get narrower once that's accepted. False
+    /// when it's all this author's own insertion, which just goes.
+    pub(super) fn mark_column(&self, t: &mut Table, column: usize) -> bool {
+        let places: Vec<usize> =
+            (0..t.rows.len()).filter(|&r| tcs(t, r).iter().any(|tc| tc.col == column && tc.span == 1 && !tc.joined)).collect();
+        if places.is_empty() {
+            return true;
+        }
+        let own: Vec<bool> = t.rows.iter().map(|row| row.cells.get(column).is_some_and(|c| self.is_new_cell(row, c))).collect();
+        if places.iter().all(|&r| own[r]) {
+            return false;
+        }
+        if places.iter().any(|&r| own[r]) {
+            // The author's own among them go at once, and what's beside each gets its room.
+            let mut parts = crate::cells::take_apart(t);
+            for &r in places.iter().filter(|&&r| own[r]) {
+                let mut c = 0;
+                let before = |p: &&crate::cells::Part| {
+                    c += p.span;
+                    c <= column
+                };
+                let i = parts[r].iter().take_while(before).count();
+                if parts[r].len() > 1 {
+                    let gone = parts[r].remove(i);
+                    parts[r][i.saturating_sub(1)].span += gone.span;
+                }
+            }
+            crate::cells::put_together(t, parts);
+        }
+        let marked = |r: usize| cell_mark(&t.rows[r].cells[column], "cellDel", false).is_some();
+        let new: Vec<usize> = places.iter().copied().filter(|&r| !own[r] && !marked(r)).collect();
+        let cells = t.rows.iter_mut().enumerate().filter(|(r, _)| new.contains(r)).filter_map(|(_, row)| row.cells.get_mut(column));
+        self.mark_cells(cells, "cellDel");
+        // Its text too: some apps only go by that.
+        let mut ids = self.change_ids();
+        for &r in &new {
+            delete_all(&mut t.rows[r].cells[column].blocks, &mut ids);
+        }
+        self.ids_used(ids);
+        true
     }
 
     /// A drawing's markup marked deleted, or `None` when its author is the one who put it in.
@@ -957,8 +1121,8 @@ impl WordView {
         for (k, path) in paths.iter().enumerate().rev() {
             let Some(len) = pos::para(root, path).map(text::len) else { continue };
             let last = k + 1 == paths.len();
-            let a = if k == 0 { from.offset } else { 0 };
-            let b = if last { to.offset } else { len };
+            let a = if *path == from.path { from.offset } else { 0 };
+            let b = if *path == to.path { to.offset } else { len };
             // The mark between this paragraph and the next goes too, when they're neighbors.
             let next = (!last).then(|| paths[k + 1].clone()).filter(|n| *n == path.sibling(path.block() + 1));
             let mut join = false;
@@ -975,7 +1139,7 @@ impl WordView {
             }) {
                 splices.push(s);
             }
-            if last {
+            if *path == to.path {
                 end.offset = (i64::from(end.offset) - removed).max(0) as u32;
             }
             if let (true, Some(next)) = (join, next) {
@@ -1100,6 +1264,13 @@ impl WordView {
                             i => vec![i],
                         })
                         .collect();
+                    for i in &mut p.content {
+                        if let (Some(_), Inline::Image(office_core::model::Image { origin, .. }) | Inline::Break { origin, .. }) =
+                            (crate::revisions::object_insertion(i).cloned(), i)
+                        {
+                            *origin = origin.get().and_then(object_in).cloned().map(Origin::new).unwrap_or_default();
+                        }
+                    }
                     fn unformat(e: &mut Element) {
                         e.remove_children(ns::W, "rPrChange");
                         e.elements_mut().for_each(unformat);

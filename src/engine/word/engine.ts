@@ -137,6 +137,12 @@ export type TablePart = 'firstRow' | 'lastRow' | 'firstColumn' | 'lastColumn' | 
 export interface TableState {
   rows: number
   columns: number
+  /** How wide the selected columns are, in twips, or null when they differ. */
+  columnWidth: number | null
+  /** Its first row repeats on each page. */
+  headerRows: boolean
+  /** More than one cell is selected. */
+  cells: boolean
   /** Its style's id and name. */
   style: string | null
   styleName: string | null
@@ -281,7 +287,7 @@ export interface ParaIndents {
 /** A tracked change in the document. */
 export interface Revision {
   id: string
-  kind: 'insertion' | 'deletion' | 'movedFrom' | 'movedTo' | 'formatting' | 'paragraph' | 'row'
+  kind: 'insertion' | 'deletion' | 'movedFrom' | 'movedTo' | 'formatting' | 'paragraph' | 'row' | 'column' | 'cells'
   author: string
   date?: string
   text: string
@@ -649,12 +655,12 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     return this.revisionList.list
   }
 
-  /** Accepts or rejects every tracked change, as one undoable change; returns how many there were. */
+  /** Accepts or rejects every tracked change, as one undoable change; returns how many there were. Needs `loadCommands`. */
   resolveRevisions(accept: boolean): number {
     return this.run<number>({ cmd: 'resolveRevisions', accept })
   }
 
-  /** Accepts or rejects one tracked change, as one undoable change; returns how many marks went. */
+  /** Accepts or rejects one tracked change, as one undoable change; returns how many marks went. Needs `loadCommands`. */
   resolveRevision(index: number, accept: boolean): number {
     return this.run<number>({ cmd: 'resolveRevision', index, accept })
   }

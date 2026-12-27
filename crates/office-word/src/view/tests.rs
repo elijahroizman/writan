@@ -2238,9 +2238,7 @@ fn tracked_changes_made_before_theres_a_name_are_signed_when_it_comes() {
     v.set_selection(caret(0, 3));
     v.insert_text(" two");
     v.set_tracking(true);
-    v.insert_image(vec![0u8; 4], "image/png", 10.0, 10.0);
     assert!(!v.state().unsigned, "nothing tracked has been changed yet");
-    v.undo();
 
     // Bold text keeps its look, and undo and redo keep the name.
     v.set_selection(caret(0, 7));

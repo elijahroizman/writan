@@ -157,7 +157,7 @@ fn read_paragraph(p: &Element, rels: &PartRels, doc: &mut Document, preview: boo
                     content.push(Inline::Raw { xml: r.clone() });
                 }
             }
-        } else if let Some(object) = deleted_object(child, rels, doc) {
+        } else if let Some(object) = tracked_object(child, rels, doc) {
             content.push(object);
         } else if let Some(runs) = (child.is(ns::W, "ins") || child.is(ns::W, "del")).then(|| tracked_runs(child)).flatten() {
             for (r, tracked) in runs {
@@ -276,13 +276,10 @@ pub(super) fn run_matches_origin(r: &Element, run: &Run) -> bool {
     }
 }
 
-/// Keep a single deleted object editable at its original flat-text offset.
-/// Mixed deletions stay intact as raw markup.
-fn deleted_object(el: &Element, rels: &PartRels, doc: &mut Document) -> Option<Inline> {
-    if !el.is(ns::W, "del") || el.elements().count() != 1 {
-        return None;
-    }
-    let r = el.child(ns::W, "r")?;
+/// A picture or break that's all there is to a tracked change stays editable, at its own place in the text. Its
+/// origin is the change's markup. Changes with more in them stay intact as raw markup.
+fn tracked_object(el: &Element, rels: &PartRels, doc: &mut Document) -> Option<Inline> {
+    let r = super::write::object_in(el).filter(|r| !std::ptr::eq(*r, el))?;
     if let Some(pic) = inline_picture(r) {
         let mut image = read_inline_picture(r, pic, rels, doc)?;
         image.origin = Origin::new(el.clone());
@@ -453,6 +450,9 @@ fn read_table(tbl: &Element, rels: &PartRels, doc: &mut Document, preview: bool)
         let after = omitted("gridAfter");
         let mut cells = vec![Cell::default(); before];
         let mut cont = vec![false; before];
+        // The cell the ones after it can have been merged into by a tracked change: where it is, its properties, and
+        // how wide the ones it took in are so far, in twips.
+        let mut lead: (usize, Option<&Element>, i64) = (0, None, 0);
         for (i, tc) in slots::find(tr, "tc").into_iter().enumerate() {
             let tcpr = tc.child(ns::W, "tcPr");
             // Each grid slot under a span gets a cell. Word makes at most 63 columns, so spans
@@ -462,14 +462,28 @@ fn read_table(tbl: &Element, rels: &PartRels, doc: &mut Document, preview: bool)
             let span: u32 =
                 tcpr.and_then(|p| p.child(ns::W, "gridSpan")).and_then(val).and_then(|v| v.parse().ok()).unwrap_or(1).clamp(1, room);
             // vMerge="restart" starts a row span; a bare vMerge continues one.
-            let continued = tcpr.and_then(|p| p.child(ns::W, "vMerge")).is_some_and(|m| val(m) != Some("restart"));
+            let continued = tcpr.is_some_and(super::goes_on);
+            let gone = tcpr.and_then(|p| p.child(ns::W, "cellDel"));
+            let grown = lead.1.zip(gone).and_then(|(lead, gone)| super::cells::grown(lead, gone));
+            // (Each width was rounded.)
+            let joined = tcpr.and_then(super::cell_width).filter(|w| grown.is_some_and(|g| lead.2 + w <= g + 2));
+            if let Some(w) = joined {
+                lead.2 += w;
+                if !cells[lead.0].covered {
+                    cells[lead.0].col_span += span;
+                }
+            } else {
+                lead = (cells.len(), tcpr, 0);
+            }
+            let continued = continued && joined.is_none();
+            let covered = continued || joined.is_some();
             let fill = tcpr.and_then(|p| p.child(ns::W, "shd")).and_then(read_shading);
             cells.push(Cell {
                 blocks: read_blocks(tc, rels, doc, preview, |e| e.is(ns::W, "tcPr")),
                 // A covered cell's span is its owner's business.
-                col_span: if continued { 1 } else { span },
+                col_span: if covered { 1 } else { span },
                 row_span: 1,
-                covered: continued,
+                covered,
                 fill,
                 origin: slots::name(shell(tc, |c| !c.is(ns::W, "tcPr")), cell_slots.get(i)),
             });

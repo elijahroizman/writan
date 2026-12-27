@@ -6,7 +6,7 @@ use std::hash::Hash;
 use std::sync::Arc;
 
 use office_core::drawing::{Color, Rgb, Rgba, Theme};
-use office_core::formats::docx::{read_shading, val};
+use office_core::formats::docx::{cell_mark, read_shading, val};
 use office_core::model::{Align, Block, Cell, Document, Inline, LineSpacing, ParaProps, Paragraph, RunProps, Table};
 use office_core::symbols;
 use office_core::units::Emu;
@@ -1084,6 +1084,10 @@ impl Resolver for WordResolver<'_> {
         self.specs.hide_markup && row.origin.get().and_then(|o| o.path(ns::W, &["trPr", "del"])).is_some()
     }
 
+    fn hide_cell(&self, cell: &office_core::model::Cell) -> bool {
+        self.specs.hide_markup && cell_mark(cell, "cellDel", false).is_some()
+    }
+
     fn table(&mut self, path: &Path, t: &Table, width: f64) -> TableLook {
         // A table looks the same while its shape, style, markup and cells' markup and fills do.
         let mut h = super::fingerprint::Fnv::default();
@@ -1616,6 +1620,19 @@ impl WordResolver<'_> {
             .map(super::extras::twips_px)
             .unwrap_or(0.0);
         let mut columns: Vec<f64> = (0..ncols).map(|c| t.columns.get(c).map(|e| emu_px(*e)).unwrap_or(0.0)).collect();
+        if self.specs.hide_markup {
+            // A column that's deleted is as wide as nothing in it: only cells across others too are in it.
+            let deleted = |c: usize| {
+                let mut any = false;
+                let all = t.rows.iter().filter_map(|r| r.cells.get(c)).all(|cell| {
+                    let gone = self.hide_cell(cell);
+                    any |= gone && !cell.covered;
+                    gone || cell.covered || cell.col_span > 1
+                });
+                any && all
+            };
+            (0..ncols).filter(|&c| deleted(c)).for_each(|c| columns[c] = 0.0);
+        }
         let total: f64 = columns.iter().sum();
         let room = (width - indent).max(24.0);
         // A share of the text's width (`w:tblW w:type="pct"`, in fiftieths of a percent or as "80%").
@@ -1708,7 +1725,8 @@ impl WordResolver<'_> {
                         if let Some(own) = tc_pr.and_then(|p| p.child(ns::W, "tcBorders")) {
                             over(&mut borders, &mut own_lines, &Borders::read(own));
                         }
-                        let fill = cell_shading(cell, fill.as_ref()).map(|f| paint_color(theme, f).css());
+                        let changed = if self.specs.hide_markup { None } else { change_tint(row, c) };
+                        let fill = changed.or_else(|| cell_shading(cell, fill.as_ref()).map(|f| paint_color(theme, f).css()));
                         let mut margins = default_margins;
                         if let Some(m) = tc_pr.and_then(|p| p.child(ns::W, "tcMar")) {
                             let get = |names: &[&str]| {
@@ -1783,6 +1801,30 @@ impl WordResolver<'_> {
         let (indent, float) = placed.unwrap_or((indent, None));
         TableLook { columns, indent, cells, heights, whole, rtl, float }
     }
+}
+
+/// What a cell with a tracked change is shaded in, as Word does by default.
+fn change_tint(row: &office_core::model::Row, c: usize) -> Option<String> {
+    let cell = &row.cells[c];
+    let marked = |name: &str| cell_mark(cell, name, false);
+    let of_row = |name: &str| row.origin.get().and_then(|o| o.path(ns::W, &["trPr", name])).is_some();
+    let joined = || row.cells[c + 1..].iter().take(cell.col_span.max(1) as usize - 1).any(|x| cell_mark(x, "cellDel", false).is_some());
+    let color = if of_row("del") || marked("cellDel").is_some() {
+        "#fbe4e6"
+    } else if of_row("ins") || marked("cellIns").is_some() {
+        "#deebf7"
+    } else if let Some(merge) = marked("cellMerge") {
+        if merge.attr_ns(ns::W, "vMerge").is_some() {
+            "#fff6d6"
+        } else {
+            "#fde9d9"
+        }
+    } else if joined() {
+        "#fff6d6"
+    } else {
+        return None;
+    };
+    Some(color.into())
 }
 
 /// Whether `r` carries any complex-script override that could differ from its Latin properties.
