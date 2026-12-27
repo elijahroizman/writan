@@ -1075,6 +1075,8 @@ const HEADER_PICTURE = /&G/i
  * `folder` is where the file is, for headers that say.
  */
 export async function exportLiveSheetPdf(engine: SheetsEngine, name: string, folder: string, signal?: AbortSignal): Promise<Uint8Array | undefined> {
+  // What styles PivotTables can still be on its way, and draws them again when it comes.
+  if (engine.hasPivots()) await engine.loadCommands().catch(() => {})
   const revision = engine.revision
   const check = () => {
     signal?.throwIfAborted()

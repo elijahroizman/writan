@@ -730,6 +730,30 @@ impl SheetsDoc {
         }))
     }
 
+    /// Asks something of the workbook's pivot tables, or changes one: JSON both ways (see
+    /// `office_sheets::view::pivot::ask`). Empty while the module's second file isn't here.
+    pub fn pivot(&mut self, ask: &str) -> String {
+        self.view.pivot(&mut JsMeasurer(&self.host), ask)
+    }
+
+    /// Whether a range has some (1) or all (2) of a pivot table's cells, or none (0).
+    #[wasm_bindgen(js_name = pivotIn)]
+    pub fn pivot_in(&self, sheet: usize, r0: u32, c0: u32, r1: u32, c1: u32) -> u8 {
+        self.view.pivot_in(sheet, cells(r0, c0, r1, c1))
+    }
+
+    /// Whether inserting `n` rows or columns at `at`, or deleting them for less than 0, would split a pivot table.
+    #[wasm_bindgen(js_name = splitsPivot)]
+    pub fn splits_pivot(&self, sheet: usize, rows: bool, at: u32, n: i32) -> bool {
+        self.view.splits_pivot(sheet, rows, at, n.into())
+    }
+
+    /// Has everything drawn again: what draws some of it has loaded.
+    #[wasm_bindgen(js_name = drawAgain)]
+    pub fn draw_again(&mut self) {
+        self.view.draw_again();
+    }
+
     /// Goes up with every change.
     pub fn revision(&self) -> f64 {
         self.view.revision() as f64

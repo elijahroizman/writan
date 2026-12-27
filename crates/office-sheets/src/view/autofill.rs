@@ -110,6 +110,9 @@ impl SheetsView {
         };
         let system = crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default();
         let dest_range = destination_range(source, target, dir);
+        if self.pivot_in(sheet, dest_range) > 0 {
+            return false;
+        }
 
         // Read all source cells up front (expanding any shared formulas).
         let mut formulas = SheetFormulas::new(s);

@@ -1,7 +1,7 @@
 //! What a pivot table shows where, for GETPIVOTDATA. The table's cells are plain values, and its
 //! own part says which items each of its rows and columns is for.
 
-use office_core::model::{Body, CellRef, Document};
+use office_core::model::{Body, CellRef, Document, Range};
 use office_core::xml::{ns, Element};
 
 use crate::eval::{self, V};
@@ -12,6 +12,11 @@ struct Line {
     items: Vec<(usize, usize)>,
     value: usize,
     subtotal: bool,
+}
+
+/// Whether `root` is a pivot table's definition.
+pub(crate) fn is_pivot(root: &Element) -> bool {
+    root.is(ns::X, "pivotTableDefinition")
 }
 
 fn number(el: &Element, name: &str) -> Option<i64> {
@@ -56,6 +61,31 @@ fn item(e: &Element) -> V {
         "d" => eval::text_number(&v.replace('T', " ")).map_or(V::Empty, V::Num),
         _ => V::Text(v.into()),
     }
+}
+
+/// The cells a pivot table has: its own, and those of the filters over it.
+pub(crate) fn areas(root: &Element) -> Vec<Range> {
+    let Some(location) = root.child(ns::X, "location") else { return Vec::new() };
+    let Some(own) = crate::tables::range(location) else { return Vec::new() };
+    let count = |k: &str| number(location, k).and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+    let (rows, cols) = (count("rowPageCount"), count("colPageCount").max(1));
+    let top = own.start.row.checked_sub(rows + 1).filter(|_| rows > 0);
+    let over = top.map(|top| Range {
+        start: CellRef::new(top, own.start.col),
+        end: CellRef::new(top + rows - 1, (own.start.col + cols * 3 - 2).min(crate::MAX_COLS - 1)),
+    });
+    std::iter::once(own).chain(over).collect()
+}
+
+/// The cells of a sheet's pivot tables, each with those of the filters over it.
+pub(crate) fn on_sheet(doc: &Document, sheet: usize) -> Vec<Vec<Range>> {
+    let found = || {
+        let Body::Workbook { sheets } = &doc.body else { return None };
+        let pkg = doc.package.as_ref()?;
+        let parts = pkg.related(sheets.get(sheet)?.part.as_deref()?, "pivotTable").ok()?;
+        Some(parts.into_iter().filter_map(|(_, p)| Some(areas(&pkg.xml_shared(&p).ok()?.root))).filter(|a| !a.is_empty()).collect())
+    };
+    found().unwrap_or_default()
 }
 
 /// The cells of the pivot table over `at` that show `field` where each named field is the item

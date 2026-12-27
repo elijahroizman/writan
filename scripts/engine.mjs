@@ -350,8 +350,8 @@ const sheetsSplit = {
   output: 'office_sheets_on_demand.wasm',
   source: join(crates, 'office-sheets/src/view/on_demand.rs'),
   entries: 'office_sheets::view::on_demand::split::',
-  moved: ['office_slides::view::draw::', 'office_sheets::view::controls::', 'office_sheets::view::SheetsView>::read_look', 'office_sheets::view::SheetsView>::give_look', 'office_sheets::view::SheetsView>::paint_rest', 'office_sheets::view::SheetsView>::paint_rules', 'office_sheets::view::SheetsView>::copy_rules', 'office_engine::geometry::preset', 'office_engine::geometry::read_table', 'office_engine::geometry::Definition>::'],
-  data: [join(crates, 'office-engine/src/geometry/presets.dat')],
+  moved: ['office_slides::view::draw::', 'office_sheets::view::controls::', 'office_sheets::view::pivot::', 'office_sheets::view::SheetsView>::read_look', 'office_sheets::view::SheetsView>::give_look', 'office_sheets::view::SheetsView>::paint_rest', 'office_sheets::view::SheetsView>::paint_rules', 'office_sheets::view::SheetsView>::copy_rules', 'office_engine::geometry::preset', 'office_engine::geometry::read_table', 'office_engine::geometry::Definition>::'],
+  data: [join(crates, 'office-engine/src/geometry/presets.dat'), join(crates, 'office-sheets/src/view/pivot/styles.dat')],
 }
 const wordJobs = [makeJob('office-word-wasm', 'src/engine/wasm', [...sharedCrates, ...word], reset, { split: wordSplit })]
 const officeJobs = [

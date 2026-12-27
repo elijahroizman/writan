@@ -145,6 +145,9 @@ pub struct CellFormat {
     pub locked: bool,
     /// Hidden cells' formulas don't show once the sheet is protected.
     pub hidden: bool,
+    /// Whether Excel shows a pivot field's menu button in the cell.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pivot_button: bool,
 }
 
 impl Default for CellFormat {
@@ -164,6 +167,7 @@ impl Default for CellFormat {
             alignment: Alignment::default(),
             locked: true,
             hidden: false,
+            pivot_button: false,
         }
     }
 }
@@ -178,6 +182,7 @@ struct Xf {
     alignment: Alignment,
     locked: bool,
     hidden: bool,
+    pivot_button: bool,
 }
 
 /// Below this many entries, linear scan is faster and avoids hash-map allocation on tiny sheets.
@@ -567,6 +572,7 @@ fn read_xf(el: &Element) -> Xf {
             .unwrap_or_default(),
         locked: p.and_then(|p| p.attr("locked")).and_then(parse_bool).unwrap_or(true),
         hidden: p.and_then(|p| p.attr("hidden")).and_then(parse_bool).unwrap_or(false),
+        pivot_button: el.attr("pivotButton").and_then(parse_bool).unwrap_or(false),
     }
 }
 
@@ -660,6 +666,9 @@ fn write_xf(xf: &Xf) -> Element {
         .with_attr("", "fillId", xf.fill.to_string())
         .with_attr("", "borderId", xf.border.to_string())
         .with_attr("", "xfId", "0");
+    if xf.pivot_button {
+        el.set_attr("", "pivotButton", "1");
+    }
     for (k, on) in
         [("applyNumberFormat", xf.num_fmt != 0), ("applyFont", xf.font != 0), ("applyFill", xf.fill != 0), ("applyBorder", xf.border != 0)]
     {
@@ -776,7 +785,16 @@ impl StyleSheet {
         let mut root = x("styleSheet");
         root.declare(None, ns::X);
         let gray = Fill { pattern: "gray125".into(), ..Default::default() };
-        let xf = Xf { num_fmt: 0, font: 0, fill: 0, border: 0, alignment: Alignment::default(), locked: true, hidden: false };
+        let xf = Xf {
+            num_fmt: 0,
+            font: 0,
+            fill: 0,
+            border: 0,
+            alignment: Alignment::default(),
+            locked: true,
+            hidden: false,
+            pivot_button: false,
+        };
         let lists = [
             ("fonts", vec![write_font(&d.font)]),
             ("fills", vec![write_fill(&d.fill), write_fill(&gray)]),
@@ -816,6 +834,11 @@ impl StyleSheet {
         self.num_fmts.iter().map(|(_, code)| code.as_str())
     }
 
+    /// The workbook's own number formats, with the numbers it gives them.
+    pub(crate) fn own_formats(&self) -> &[(u32, String)] {
+        &self.num_fmts
+    }
+
     pub fn number_format(&self, id: u32) -> &str {
         let custom = if !self.num_fmt_by_id.is_empty() {
             self.num_fmt_by_id.get(&id).map(|&i| self.num_fmts[i].1.as_str())
@@ -823,6 +846,11 @@ impl StyleSheet {
             self.num_fmts.iter().find(|(i, _)| *i == id).map(|(_, c)| c.as_str())
         };
         custom.or_else(|| builtin(id)).unwrap_or("General")
+    }
+
+    /// The number of a cell style's number format.
+    pub(crate) fn format_id(&self, index: u32) -> u32 {
+        self.xfs.get(index as usize).map_or(0, |xf| xf.num_fmt)
     }
 
     /// The format code of style index `index`: [`StyleSheet::format`]'s, without the rest.
@@ -916,7 +944,13 @@ impl StyleSheet {
             alignment: xf.alignment.clone(),
             locked: xf.locked,
             hidden: xf.hidden,
+            pivot_button: xf.pivot_button,
         }
+    }
+
+    /// Whether two style indexes look the same, though they're not one.
+    pub(crate) fn same_format(&self, a: u32, b: u32) -> bool {
+        a == b || self.format(a) == self.format(b)
     }
 
     /// The style index for `format`: one that already says it, or a new one.
@@ -955,7 +989,16 @@ impl StyleSheet {
             write_border,
             &mut self.changed,
         );
-        let xf = Xf { num_fmt, font, fill, border, alignment: format.alignment.clone(), locked: format.locked, hidden: format.hidden };
+        let xf = Xf {
+            num_fmt,
+            font,
+            fill,
+            border,
+            alignment: format.alignment.clone(),
+            locked: format.locked,
+            hidden: format.hidden,
+            pivot_button: format.pivot_button,
+        };
         find_or_push(
             &mut self.xfs,
             &mut self.xf_index,
@@ -967,6 +1010,31 @@ impl StyleSheet {
             write_xf,
             &mut self.changed,
         ) as u32
+    }
+
+    /// The number of the number format `code`, for parts that name it by that. `shared`: one that comes
+    /// out the same on every copy, which can each have added others since sharing started.
+    pub(crate) fn number_format_id(&mut self, code: &str, shared: bool) -> u32 {
+        if !shared {
+            return self.find_or_add_num_fmt(code);
+        }
+        if let Some(id) = builtin_id(code).filter(|&id| self.number_format(id) == code) {
+            return id;
+        }
+        let mut id = 10_000 + (hash_str(code) % 50_000) as u32;
+        while self.num_fmts.iter().any(|(i, c)| *i == id && c != code) {
+            id += 1;
+        }
+        self.know_number_format(id, code);
+        id
+    }
+
+    /// Adds a number format under the number another copy gave it, unless that's taken.
+    pub(crate) fn know_number_format(&mut self, id: u32, code: &str) {
+        if id < 164 || self.num_fmts.iter().any(|(i, _)| *i == id) {
+            return;
+        }
+        self.push_num_fmt(id, code);
     }
 
     fn find_or_add_num_fmt(&mut self, code: &str) -> u32 {
@@ -1005,6 +1073,11 @@ impl StyleSheet {
                 candidate
             }
         };
+        self.push_num_fmt(id, code);
+        id
+    }
+
+    fn push_num_fmt(&mut self, id: u32, code: &str) {
         let new_idx = self.num_fmts.len();
         self.num_fmts.push((id, code.to_string()));
         self.max_num_fmt_id = self.max_num_fmt_id.max(id);
@@ -1025,7 +1098,6 @@ impl StyleSheet {
         list.push(x("numFmt").with_attr("", "numFmtId", id.to_string()).with_attr("", "formatCode", code));
         recount_cached(list, &mut self.xml_counts[0]);
         self.changed = true;
-        id
     }
 
     fn ensure_num_fmt_code_index(&mut self) {
@@ -1141,6 +1213,7 @@ mod tests {
             alignment: Alignment { horizontal: Some("right".into()), wrap: true, ..Default::default() },
             locked: false,
             hidden: false,
+            pivot_button: false,
         };
         let i = s.add(&money);
         assert_eq!(i, 1);
@@ -1201,6 +1274,7 @@ mod tests {
                     alignment: Alignment { horizontal: (i % 2 == 0).then(|| "right".into()), wrap: i % 7 == 0, ..Default::default() },
                     locked: i % 6 != 0,
                     hidden: i % 11 == 0,
+                    pivot_button: false,
                 };
                 let got = s.add(&fmt);
                 let expected = match linear_xfs.iter().position(|x| x == &fmt) {

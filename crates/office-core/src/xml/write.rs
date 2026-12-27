@@ -271,7 +271,7 @@ pub(crate) fn escape_text(t: &str, out: &mut String) {
     }
 }
 
-pub(crate) fn escape_attr(t: &str, out: &mut String) {
+pub fn escape_attr(t: &str, out: &mut String) {
     let bytes = t.as_bytes();
     let mut start = 0;
     for (i, &b) in bytes.iter().enumerate() {
