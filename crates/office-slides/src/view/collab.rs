@@ -1631,6 +1631,8 @@ mod tests {
                         v.set_active(at);
                         match v.slide(at).unwrap().frames.last().map(|f| f.id) {
                             Some(id) if next(2) == 0 => v.move_frames(&mut host, &[id], 10.0, next(9) as f64),
+                            Some(id) if next(3) == 0 => v.set_link(id, Some(&format!("https://{}.example/", next(3)))),
+                            Some(_) if next(3) == 0 => _ = v.insert_placeholder("body"),
                             _ => _ = v.insert_shape("rect"),
                         }
                         v.set_active(slide);
