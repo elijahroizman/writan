@@ -25,6 +25,7 @@ use office_engine::merge;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::designs::{LAYOUT_LIST, MASTER};
 use super::{art::ArtSet, SStep, SlidesView};
 use crate::Template;
 
@@ -74,8 +75,14 @@ impl Deck {
     /// The deck, only with the layouts nobody changed from `made` to `now`.
     pub(super) fn unchanged(&self, made: &Deck, now: &Deck) -> Deck {
         let find = |d: &Deck, part: &str| d.templates.iter().find(|(p, _)| p == part).map(|(_, xml)| xml.clone());
-        let kept = |part: &str| find(made, part).zip(find(now, part)).is_some_and(|(a, b)| same_markup(&a, &b));
+        let kept = |part: &str| find(made, part).zip(find(now, part)).is_some_and(|(a, b)| same_but_list(&a, &b));
         Deck { templates: self.templates.iter().filter(|(part, _)| kept(part)).cloned().collect(), ..self.clone() }
+    }
+
+    /// Whether the layouts, masters and default text are the same in both.
+    pub(super) fn same_designs(&self, other: &Deck) -> bool {
+        let mut pairs = self.templates.iter().zip(&other.templates);
+        self.text == other.text && pairs.all(|((_, a), (_, b))| Arc::ptr_eq(a, b) || same_markup(a, b))
     }
 
     /// The layout or master `part`, as a slide.
@@ -259,8 +266,8 @@ impl Change {
         let mut out = self.template(xml);
         let of = |d: &Deck| d.templates.iter().find(|(p, _)| p == part).map(|(_, xml)| xml.clone());
         let Some((was, now)) = exact.and_then(|(was, now)| of(was).zip(of(now))) else { return out };
-        if same_markup(&was, xml) {
-            return (*now).clone();
+        if same_but_list(&was, xml) {
+            return (*with_list(&now, xml)).clone();
         }
         let tree =
             |xml: &XmlDoc| xml.root.path(ns::P, &["cSld", "spTree"]).map(|t| t.elements().cloned().collect::<Vec<_>>()).unwrap_or_default();
@@ -484,6 +491,31 @@ fn same_markup(a: &XmlDoc, b: &XmlDoc) -> bool {
     a.root.same_content(&b.root)
 }
 
+/// Whether two are the same but for a master's list of layouts, which has nothing to do with its size.
+fn same_but_list(a: &XmlDoc, b: &XmlDoc) -> bool {
+    let bare = |xml: &XmlDoc| {
+        let mut root = xml.root.clone();
+        root.remove_children(ns::P, LAYOUT_LIST);
+        root
+    };
+    same_markup(a, b) || a.root.is(ns::P, "sldMaster") && bare(a).same_content(&bare(b))
+}
+
+/// `xml` with the list of layouts `of` has.
+fn with_list(xml: &Arc<XmlDoc>, of: &XmlDoc) -> Arc<XmlDoc> {
+    let list = |xml: &XmlDoc| xml.root.child(ns::P, LAYOUT_LIST).cloned();
+    let to = list(of);
+    if to == list(xml) {
+        return xml.clone();
+    }
+    let mut xml = (**xml).clone();
+    xml.root.remove_children(ns::P, LAYOUT_LIST);
+    if let Some(list) = to {
+        xml.root.place(list, MASTER);
+    }
+    Arc::new(xml)
+}
+
 impl SlidesView {
     pub(super) fn slide_size(&self) -> SlideSize {
         match &self.doc.body {
@@ -667,8 +699,8 @@ impl SlidesView {
         }
         for ((part, is), (_, to)) in live.templates.iter().zip(&mut out.templates) {
             let find = |d: &Deck| d.templates.iter().find(|(p, _)| p == part).map(|(_, xml)| xml.clone());
-            match find(from).filter(|was| Arc::ptr_eq(was, is) || same_markup(was, is)).and(find(now)) {
-                Some(xml) => *to = xml,
+            match find(from).filter(|was| Arc::ptr_eq(was, is) || same_but_list(was, is)).and(find(now)) {
+                Some(xml) => *to = with_list(&xml, is),
                 None => other = true,
             }
         }
@@ -815,6 +847,19 @@ impl SlidesView {
 }
 
 impl SStep {
+    /// Has a change of size make layouts, masters and the default text what they are in `view`.
+    pub(super) fn put_designs(&mut self, view: &SlidesView) {
+        let SStep::Resize { after, .. } = self else { return };
+        let (deck, after) = (view.deck_now(), Arc::make_mut(after));
+        for (part, xml) in &mut after.templates {
+            if let Some((_, was)) = deck.templates.iter().find(|(p, _)| p == part) {
+                *xml = with_list(was, xml);
+            }
+        }
+        after.text = deck.text;
+        after.charts.clear();
+    }
+
     /// Resizes what a step was before and after, past someone else's change of size, so that undo finds
     /// its slides as they are.
     pub(super) fn resize(&mut self, change: Change, exact: Option<(&Deck, &Deck)>) {

@@ -165,6 +165,24 @@ impl SlidesView {
         Back::Done(SStep::Theme { part: part.to_string(), key: key.to_string(), before: before.to_string(), after: after.to_string() })
     }
 
+    /// The steps that make the theme of the master `part` what it is in `view`.
+    pub(super) fn theme_steps(&self, view: &SlidesView, master: &str) -> Vec<SStep> {
+        let read = |v: &SlidesView| {
+            let pkg = v.doc.package.as_ref()?;
+            let part = theme_part(pkg, master)?;
+            Some((pkg.xml_shared(&part).ok()?, part))
+        };
+        let Some(((now, part), (was, _))) = read(self).zip(read(view)).filter(|((a, _), (b, _))| !Arc::ptr_eq(a, b)) else {
+            return Vec::new();
+        };
+        let keys = SLOTS.iter().copied().chain(FONTS.iter().map(|(k, _)| *k)).chain([NAME]);
+        let step = |key: &str| {
+            let (before, after) = theme_value(&now.root, key).zip(theme_value(&was.root, key)).filter(|(a, b)| a != b)?;
+            Some(SStep::Theme { part: part.clone(), key: key.to_string(), before, after })
+        };
+        keys.filter_map(step).collect()
+    }
+
     // ---- masters ----
 
     fn masters(&self) -> Vec<&Template> {
@@ -194,7 +212,7 @@ impl SlidesView {
         })
     }
 
-    fn layouts_of(&self, master: &str) -> Vec<LayoutPart> {
+    pub(super) fn layouts_of(&self, master: &str) -> Vec<LayoutPart> {
         let templates = crate::ppt(&self.doc).into_iter().flat_map(|p| &p.templates).enumerate();
         templates.filter(|(_, t)| t.master.as_deref() == Some(master)).filter_map(|(i, _)| self.layout_part(DESIGNS + i)).collect()
     }

@@ -103,7 +103,8 @@ const KINDS: [(&str, &str, &str); 6] = [
 
 /// The master's list of layouts, which is changed on its own and not with what's on the master.
 pub(super) const LAYOUT_LIST: &str = "sldLayoutIdLst";
-const MASTER: &[&[&str]] = &[&["cSld"], &["clrMap"], &[LAYOUT_LIST], &["transition"], &["timing"], &["hf"], &["txStyles"], &["extLst"]];
+pub(super) const MASTER: &[&[&str]] =
+    &[&["cSld"], &["clrMap"], &[LAYOUT_LIST], &["transition"], &["timing"], &["hf"], &["txStyles"], &["extLst"]];
 
 pub(super) fn origin_mut(slide: &mut Slide, f: impl FnOnce(&mut Element)) {
     let mut root = slide.origin.get().cloned().unwrap_or_else(|| Element::new(ns::P, "sld"));
@@ -301,7 +302,7 @@ impl SlidesView {
 
     /// A layout or master as it was in an older change, after someone's change of size: read from its
     /// markup, as the one in the deck is.
-    pub(super) fn resized_design(&mut self, slide: &Slide, change: Change, exact: Option<(&Deck, &Deck)>) -> Option<Slide> {
+    fn resized_design(&mut self, slide: &Slide, change: Change, exact: Option<(&Deck, &Deck)>) -> Option<Slide> {
         let part = slide.part.clone()?;
         let mut pkg = self.written_design(slide, &part)?;
         let old = pkg.xml_shared(&part).ok()?;
@@ -325,7 +326,7 @@ impl SlidesView {
 
     /// Puts the parts of layouts and masters that `steps` know and the package doesn't have in it, for reading
     /// what was done to them.
-    pub(super) fn put_gone_designs<'a>(&mut self, steps: impl Iterator<Item = &'a SStep>) {
+    fn put_gone_designs<'a>(&mut self, steps: impl Iterator<Item = &'a SStep>) {
         let Some(pkg) = &mut self.doc.package else { return };
         for s in steps {
             match s {
@@ -357,7 +358,7 @@ impl SlidesView {
     }
 
     /// Resizes what a change to layouts was before and after, past someone else's change of size.
-    fn resize_design_step(&mut self, step: &mut SStep, change: Change, exact: Option<(&Deck, &Deck)>) {
+    pub(super) fn resize_design_step(&mut self, step: &mut SStep, change: Change, exact: Option<(&Deck, &Deck)>) {
         match step {
             SStep::Template { before, after } => {
                 for s in [before, after] {
