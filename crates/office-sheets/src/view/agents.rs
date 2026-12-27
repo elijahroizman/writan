@@ -210,7 +210,9 @@ pub(super) fn put_rows_back((on, name): (usize, &str), base: &Sheet, now: &Sheet
     let columns = |origin: &Origin| match (origin.get(), here.iter().any(|s| !s.rows)) {
         (Some(root), true) => {
             let mut root = root.clone();
-            here.iter().filter(|s| !s.rows).for_each(|s| drop(super::commands::shift_columns(&mut root, s.at, s.n)));
+            for s in here.iter().filter(|s| !s.rows) {
+                super::commands::shift_columns(&mut root, s.at, s.n);
+            }
             Origin::new(root)
         }
         _ => origin.clone(),
