@@ -107,10 +107,15 @@ fn lay(under: &mut ParaFormat, over: &Element, theme: Option<&Theme>) {
         }
     }
     sort_by(tabs, |a, b| a.at.cmp(&b.at));
+    // In one order, wherever each comes from.
+    let mut was = under.borders.take().unwrap_or_default();
     let sides = under.borders.get_or_insert_default();
     for name in SIDES {
-        let Some(e) = border(over, name) else { continue };
-        sides.retain(|s| s.side != name);
+        let old = was.iter().position(|s| s.side == name).map(|i| was.remove(i));
+        let Some(e) = border(over, name) else {
+            sides.extend(old);
+            continue;
+        };
         let line = val(e).unwrap_or("single");
         if !matches!(line, "none" | "nil") {
             let size = e.attr_ns(ns::W, "sz").and_then(|v| v.parse().ok()).unwrap_or(4);
@@ -118,15 +123,9 @@ fn lay(under: &mut ParaFormat, over: &Element, theme: Option<&Theme>) {
             sides.push(Side { side: name.into(), line: line.into(), size, color });
         }
     }
-    // In one order, wherever each comes from.
-    sort_by(sides, |a, b| place_of(a).cmp(&place_of(b)));
     if let Some(shd) = over.child(ns::W, "shd") {
         under.shading = Some(fill(shd, theme));
     }
-}
-
-fn place_of(s: &Side) -> Option<usize> {
-    SIDES.iter().position(|n| *n == s.side)
 }
 
 /// A border's color, written one way.
@@ -177,7 +176,7 @@ fn change(ppr: &mut Element, want: &ParaFormat, now: &ParaFormat, styled: &ParaF
     if let Some(sides) = &want.borders {
         let mut all = ppr.child(ns::W, "pBdr").cloned().unwrap_or_else(|| Element::new(ns::W, "pBdr"));
         let find = |of: &ParaFormat, side: &str| of.borders.iter().flatten().find(|b| b.side == side).cloned();
-        for s in sides.iter().filter(|s| place_of(s).is_some()) {
+        for s in sides.iter().filter(|s| SIDES.contains(&s.side.as_str())) {
             let to = (!matches!(s.line.as_str(), "none" | "nil" | "")).then(|| Side {
                 size: s.size.clamp(2, 96),
                 color: side_color(&s.color),
