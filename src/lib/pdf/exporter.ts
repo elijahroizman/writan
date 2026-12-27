@@ -1100,7 +1100,7 @@ export async function exportLiveSheetPdf(engine: SheetsEngine, name: string, fol
     if (await fontsSettled()) return exportLiveSheetPdf(engine, name, folder, signal)
     if (!ranges.length) continue
     const setup = engine.pageSetup(i)
-    if (Object.values(setup.texts).some((pair) => Array.isArray(pair) && pair.some((t) => HEADER_PICTURE.test(t)))) return
+    if ([setup.texts.usual, setup.texts.first, setup.texts.even].some((pair) => pair?.some((t) => HEADER_PICTURE.test(t)))) return
     const layout = layoutSheet(g, ranges, setup, letter)
     if ((total += layout.pages.length) > 4096) return
     const printed: (typeof sheets)[number]['printed'] = []

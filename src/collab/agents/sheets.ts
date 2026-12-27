@@ -1,10 +1,13 @@
 // What an agent can do in a workbook: read cells with their formulas, and do what people do in
 // the editor: write and clear cells, format them, size columns and rows, insert and delete rows
-// and columns, merge cells, add, edit, move and delete charts, and add, rename, move and delete sheets. It can
+// and columns, merge cells, set up pages for printing, add, edit, move and delete charts, and add, rename, move and delete sheets. It can
 // also see a sheet the way people do — cells, pictures and charts — to check how things look.
 
 import { createElement } from 'react'
 import type { ChartView, SheetsEngine } from '../../engine/sheets/engine'
+import { joinSections, sectionsOf, sectionText, withText } from '../../engine/sheets/headerCodes'
+import { lineText, type PagePatch, type PageSetup } from '../../engine/sheets/pages'
+import { changePage, printedSetup } from '../../engine/sheets/setPage'
 import type { PaintItem, PaintStyle } from '../../engine/paint'
 import { columnName } from '../../lib/columnName'
 import { type Answer, type Args, bool, canvasPicture, doc, found, foundAnswer, grouped, hexColor, int, need, num, plural, str, type Tool, ToolError, whileOpen } from './common'
@@ -95,6 +98,35 @@ export const SHEETS_TOOLS: Tool[] = [
         width: { type: ['number', 'string'], description: 'Pixels, or "auto" for the default.' },
         rows: { type: 'string', description: 'Like "3:10".' },
         height: { type: ['number', 'string'], description: 'Pixels, or "auto" for the default.' },
+      },
+      required: ['document'],
+    },
+  },
+  {
+    name: 'page_setup',
+    description: 'Excel: changes how a sheet prints and exports to PDF, and returns its page setup. Give only what changes, or nothing to read it.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document: doc,
+        sheet,
+        paper: { type: 'string', enum: ['letter', 'legal', 'tabloid', 'a3', 'a4', 'a5'] },
+        orientation: { type: 'string', enum: ['portrait', 'landscape'] },
+        scale: { type: 'number', description: 'Percent, 10 to 400, instead of fitting to pages.' },
+        fit_wide: { type: 'integer', description: 'Shrink to fit this many pages across, or 0 for as many as it takes.' },
+        fit_tall: { type: 'integer', description: 'The same down.' },
+        margins: { type: 'object', additionalProperties: { type: 'number' }, description: 'In inches: left, right, top, bottom, header and footer.' },
+        print_area: { type: 'string', description: 'Like "A1:F40" or "A1:F40, H1:K9". "" prints the whole sheet.' },
+        repeat_rows: { type: 'string', description: 'Rows on every page, like "1:2". "" for none.' },
+        repeat_columns: { type: 'string', description: 'Columns on every page, like "A:A". "" for none.' },
+        row_breaks: { type: 'array', items: { type: 'integer' }, description: 'The rows that start a page, like [21, 41]. Replaces those there are.' },
+        column_breaks: { type: 'array', items: { type: 'string' }, description: 'The columns that start a page, like ["F"]. Replaces those there are.' },
+        header: { type: 'object', additionalProperties: { type: 'string' }, description: 'left, center and right, with &[Page], &[Pages], &[Date], &[Time], &[File], &[Path] and &[Tab] filled in. "" for none.' },
+        footer: { type: 'object', additionalProperties: { type: 'string' }, description: 'The same.' },
+        gridlines: { type: 'boolean' },
+        headings: { type: 'boolean', description: 'Print the column letters and row numbers.' },
+        center_horizontally: { type: 'boolean' },
+        center_vertically: { type: 'boolean' },
       },
       required: ['document'],
     },
@@ -289,6 +321,92 @@ const afterCells = (e: SheetsEngine, s: number, refs: [number, number][]) => () 
   return `\nNow: ${shown.join(' | ')}${refs.length > 40 ? ` (and ${refs.length - 40} more)` : ''}`
 }
 
+const PAPERS: Record<string, number> = { letter: 1, legal: 5, tabloid: 3, a3: 8, a4: 9, a5: 11 }
+
+/** What page_setup was asked to change. */
+function pagePatch(now: PageSetup, args: Args): PagePatch {
+  const patch: PagePatch = {}
+  const paper = str(args, 'paper')?.toLowerCase()
+  if (paper !== undefined) {
+    if (!(paper in PAPERS)) throw new ToolError(`paper is ${Object.keys(PAPERS).join(', ')}.`)
+    patch.paper = PAPERS[paper]
+  }
+  const orientation = str(args, 'orientation')
+  if (orientation !== undefined) {
+    if (!['portrait', 'landscape'].includes(orientation)) throw new ToolError('orientation is portrait or landscape.')
+    patch.landscape = orientation === 'landscape'
+  }
+  const scale = num(args, 'scale')
+  const [wide, tall] = [int(args, 'fit_wide'), int(args, 'fit_tall')]
+  if (scale !== undefined && (wide !== undefined || tall !== undefined)) throw new ToolError('Give scale, or fit_wide and fit_tall, not both.')
+  if (scale !== undefined) patch.scale = scale
+  if (wide !== undefined || tall !== undefined) {
+    const fit: [number, number] = [wide ?? now.fit?.[0] ?? 0, tall ?? now.fit?.[1] ?? 0]
+    if (fit.some((n) => n < 0)) throw new ToolError('fit_wide and fit_tall are 0 or more.')
+    patch.fit = fit
+  }
+  const margins = args.margins as Record<string, unknown> | undefined
+  if (margins && typeof margins === 'object') {
+    for (const [side, v] of Object.entries(margins)) {
+      if (!['left', 'right', 'top', 'bottom', 'header', 'footer'].includes(side) || typeof v !== 'number') throw new ToolError('margins has left, right, top, bottom, header or footer, each in inches.')
+      patch.margins = { ...patch.margins, [side]: v }
+    }
+  }
+  for (const [arg, key] of [['print_area', 'area'], ['repeat_rows', 'titleRows'], ['repeat_columns', 'titleCols']] as const) {
+    const v = str(args, arg)
+    if (v !== undefined) patch[key] = v
+  }
+  const breaks = (key: 'row_breaks' | 'column_breaks', was: number[], one: (v: unknown) => number): [number, boolean][] | undefined => {
+    const list = args[key]
+    if (list === undefined) return undefined
+    if (!Array.isArray(list)) throw new ToolError(`${key} is a list, like ${key === 'row_breaks' ? '[21, 41]' : '["F"]'}.`)
+    const at = list.map(one)
+    if (at.some((n) => !(n > 0))) throw new ToolError('The first row and column already start a page.')
+    return [...was.filter((n) => !at.includes(n)).map((n): [number, boolean] => [n, false]), ...at.map((n): [number, boolean] => [n, true])]
+  }
+  const rows = breaks('row_breaks', now.rowBreaks, (v) => Number(v) - 1)
+  if (rows?.length) patch.rowBreaks = rows
+  const cols = breaks('column_breaks', now.colBreaks, (v) => columnIndex(String(v)))
+  if (cols?.length) patch.colBreaks = cols
+  for (const [i, key] of (['header', 'footer'] as const).entries()) {
+    const given = args[key] as Record<string, unknown> | undefined
+    if (!given || typeof given !== 'object') continue
+    const parts = sectionsOf(now.texts.usual[i])
+    for (const [place, text] of Object.entries(given)) {
+      const at = ['left', 'center', 'right'].indexOf(place)
+      if (at < 0) throw new ToolError(`${key} has left, center or right.`)
+      parts[at] = withText(parts[at], String(text ?? ''))
+    }
+    patch.texts = { ...patch.texts, [i ? 'oddFooter' : 'oddHeader']: joinSections(parts) }
+  }
+  for (const [arg, key] of [['gridlines', 'gridlines'], ['headings', 'headings'], ['center_horizontally', 'centerAcross'], ['center_vertically', 'centerDown']] as const) {
+    const v = bool(args, arg)
+    if (v !== undefined) patch[key] = v
+  }
+  return patch
+}
+
+/** A sheet's page setup in a few lines. */
+function describePage(name: string, p: PageSetup): string {
+  const paper = Object.entries(PAPERS).find(([, code]) => code === p.paperCode)?.[0]
+  const pages = (n: number, way: string) => (n ? `${plural(n, 'page')} ${way}` : null)
+  const out = [`${name} prints on ${paper ?? 'custom'} paper, ${p.landscape ? 'landscape' : 'portrait'}, ${p.fit ? `fitted to ${[pages(p.fit[0], 'across'), pages(p.fit[1], 'down')].filter(Boolean).join(' and ') || 'any number of pages'}` : `at ${p.scale}%`}.`]
+  const inches = p.margins.map((pt) => Math.round((pt / 72) * 100) / 100)
+  out.push(`Margins in inches: left ${inches[0]}, right ${inches[1]}, top ${inches[2]}, bottom ${inches[3]}, header ${inches[4]}, footer ${inches[5]}.`)
+  if (p.area) out.push(`Print area: ${p.area}.`)
+  if (p.titleRows) out.push(`Rows on every page: ${lineText(p.titleRows, true)}.`)
+  if (p.titleCols) out.push(`Columns on every page: ${lineText(p.titleCols, false)}.`)
+  if (p.rowBreaks.length) out.push(`Pages start at rows ${p.rowBreaks.map((r) => r + 1).join(', ')}.`)
+  if (p.colBreaks.length) out.push(`Pages start at columns ${p.colBreaks.map(columnName).join(', ')}.`)
+  for (const [i, name] of ['Header', 'Footer'].entries()) {
+    const parts = sectionsOf(p.texts.usual[i]).map(sectionText)
+    if (parts.some(Boolean)) out.push(`${name}: ${parts.map((t, k) => t && `${['left', 'center', 'right'][k]} “${t}”`).filter(Boolean).join(', ')}.`)
+  }
+  const on = [p.gridlines && 'gridlines', p.headings && 'headings', p.centered[0] && 'centered across', p.centered[1] && 'centered down'].filter(Boolean)
+  if (on.length) out.push(`With ${on.join(', ')}.`)
+  return out.join('\n')
+}
+
 const ALIGN: Record<string, string> = { left: 'left', center: 'center', right: 'right', general: '' }
 
 export function sheetsTool(e: SheetsEngine, name: string, args: Args): Answer {
@@ -408,6 +526,16 @@ export function sheetsTool(e: SheetsEngine, name: string, args: Args): Answer {
         for (let r = a; r <= b; r++) e.run({ cmd: 'rowHeight', sheet: s, row: r, px: h })
       }
       return { text: `Set ${[cols && `columns ${cols}`, rows && `rows ${rows}`].filter(Boolean).join(' and ')}.` }
+    }
+    case 'page_setup': {
+      let printed = printedSetup(e, s)
+      const patch = pagePatch(printed, args)
+      if (Object.keys(patch).length) {
+        const why = changePage(e, s, patch, printed)
+        if (why) throw new ToolError(why)
+        printed = printedSetup(e, s)
+      }
+      return { text: describePage(e.sheets[s].name, printed) }
     }
     case 'insert_rows_columns': {
       const count = int(args, 'count') ?? 1

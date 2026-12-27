@@ -80,7 +80,7 @@ impl SheetsView {
         let own = self.page_setup(sheet).own;
         let grid = &self.grids[&sheet];
         let end = |at: u32, last: u32, max: u32, count: u32| at.min(if own && at + 1 < max { count - 1 } else { last });
-        let named = self.own_ranges(sheet, "Print_Area");
+        let named = self.own_ranges(sheet, super::page_setup::PRINT_AREA);
         if named.is_empty() {
             return vec![print(Range { start: CellRef::new(0, 0), end: last })];
         }
