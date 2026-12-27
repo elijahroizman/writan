@@ -5,6 +5,7 @@
 use office_core::drawing::{Rgb, Rgba};
 use office_core::model::{Baseline, RunProps, Strike};
 use office_core::symbols;
+use office_core::units::Emu;
 use serde::Serialize;
 
 use crate::display;
@@ -110,7 +111,7 @@ impl TextStyle {
             link: false,
             full_px,
             rtl: props.rtl == Some(true),
-            letter_spacing: 0.0,
+            letter_spacing: props.spacing.map_or(0.0, Emu::pixels),
             raise: 0.0,
             scale: 1.0,
             outline: false,

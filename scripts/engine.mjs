@@ -219,16 +219,16 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
     // tables and objects out of what draws every frame, and xlsx's fast_row (rows the byte
     // scanner can't read) out of read_rows, and the formula engine out of what opens every
     // document to convert it. In Word, each kind of chart stays out of chart::draw,
-    // which is 14 KB without them and 86 KB with. Enter, Find and the format painter stay out of
-    // Word's `command`, which runs on every key: the browser optimizes that as a whole once it's
-    // busy, and its size decides how much memory that takes. The painter stays out of PowerPoint's
-    // and Excel's for the same reason, and so does Excel's page setup. Binaryen needs the names to match these before -O3, then
-    // strips them with --strip-debug.
+    // which is 14 KB without them and 86 KB with. Enter, Find, the format painter, bold and the like,
+    // and updating fields stay out of Word's `command`, which runs on every key: the browser optimizes
+    // that as a whole once it's busy, and its size decides how much memory that takes. The painter
+    // stays out of PowerPoint's and Excel's for the same reason, and so does Excel's page setup.
+    // Binaryen needs the names to match these before -O3, then strips them with --strip-debug.
     // The functions most formulas use stay apart from the others, so a browser optimizes them sooner.
     const worksheetFunctions = ['call', 'text', 'other'].map((name) => `*::eval::${name}_function*`)
     const painter = ['View>::copy_format*', 'View>::paint_format*'].map((name) => `*${name}`)
     const noInline = {
-      'office-word-wasm': [...painter, '*::view::chart::*', '*::WordView>::enter*', '*::WordView>::find*'],
+      'office-word-wasm': [...painter, '*::view::chart::*', '*::WordView>::enter*', '*::WordView>::find*', '*::WordView>::toggle*', '*::WordView>::update_fields*'],
       'office-slides-wasm': [...painter, '*::pptx::chart::save*', '*::view::chart::draw*', '*::view::wordart::draw*', '*::view::draw::Drawer>::table*', '*::view::draw::Drawer>::raw*'],
       'office-sheets-wasm': [...painter, '*View>::set_page_setup*', '*::xlsx::read::fast_row*', ...worksheetFunctions],
       'office-convert-wasm': ['*::xlsx::read::fast_row*', '*::convert::recalculate_missing_formulas*', ...worksheetFunctions],
@@ -337,7 +337,7 @@ const wordSplit = {
   source: join(crates, 'office-word/src/view/on_demand.rs'),
   entries: 'office_word::view::on_demand::split::',
   // Code no other part of Word may call, so that it can't end up in both or only the first.
-  moved: ['office_slides::view::draw::', 'office_slides::view::chart::', 'office_word::view::drawings::Shapes>::shape', 'office_word::view::border_art::', 'office_word::view::vml::shown', 'office_core::formats::xlsx::numfmt::', 'office_math::tex::', 'office_math::layout::', 'office_math::mhchem::', 'office_math::symbols::', 'office_engine::geometry::preset', 'office_engine::geometry::read_table', 'office_engine::geometry::Definition>::'],
+  moved: ['office_slides::view::draw::', 'office_slides::view::chart::', 'office_word::view::drawings::Shapes>::shape', 'office_word::view::border_art::', 'office_word::view::vml::shown', 'office_word::view::WordView>::drafted', 'office_word::view::WordView>::restyle', 'office_word::view::WordView>::save_style', 'office_word::view::WordView>::delete_style', 'office_word::view::style_make::', 'office_core::formats::xlsx::numfmt::', 'office_math::tex::', 'office_math::layout::', 'office_math::mhchem::', 'office_math::symbols::', 'office_engine::geometry::preset', 'office_engine::geometry::read_table', 'office_engine::geometry::Definition>::'],
   // The preset shapes' outlines, 111 KB, which only the geometry functions above read, the
   // pictures page borders are made of, and LaTeX's names for symbols and colors.
   data: [

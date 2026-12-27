@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use office_core::model::{Block, Origin, Paragraph, Table};
+use office_core::sort::sort_by;
 use office_core::xml::{ns, Element};
 use office_engine::collab;
 use office_engine::edit::Splice;
@@ -20,7 +21,10 @@ use office_engine::trail::{Undoes, Undone};
 use serde_json::Value;
 
 use super::history::para_id;
+use super::style_edit::{base_of, take_all, uses, StyleStep};
 use super::{StoryId, WStep, WordView};
+use crate::styles;
+use crate::word;
 
 /// The most block pairs compared to find which blocks a change left in place.
 const MAX_PAIRS: usize = 1_000_000;
@@ -428,7 +432,98 @@ impl WordView {
             kept += stays;
             out.extend(back);
         }
+        kept += self.styles_without(&steps, &mut out);
         Some((out, kept))
+    }
+
+    /// Adds to `out` what puts the styles agents changed back as they'd be without that. Returns how many
+    /// stay, since people changed the same settings, or put something in a style an agent made.
+    fn styles_without(&self, steps: &[(bool, &WStep)], out: &mut Vec<WStep>) -> usize {
+        let of = |s: &WStep| if let WStep::Style(s) = s { Some(s.clone()) } else { None };
+        let changes: Vec<(bool, Box<StyleStep>)> = steps.iter().filter_map(|(agent, s)| Some((*agent, of(s)?))).collect();
+        let mut ids: Vec<&str> = changes.iter().filter(|(agent, _)| *agent).map(|(_, s)| s.id.as_str()).collect();
+        sort_by(&mut ids, Ord::cmp);
+        ids.dedup();
+        let mut kept = 0;
+        let mut back: Vec<StyleStep> = Vec::new();
+        for id in ids {
+            let mut its = changes.iter().filter(|(_, s)| s.id == id).peekable();
+            let Some(mut without) = its.peek().map(|(_, s)| s.before.clone()) else { continue };
+            let mut clear = true;
+            for (_, s) in its.filter(|(agent, _)| !agent) {
+                without = match (&s.before, &without, &s.after) {
+                    (was, now, to) if styles::same(was.as_ref(), now.as_ref()) => to.clone(),
+                    (Some(was), Some(now), Some(to)) => styles::merge(was, now, to, false),
+                    _ => None,
+                };
+                clear &= without.is_some() || s.after.is_none();
+            }
+            let now = crate::style_markup(&self.doc, id);
+            let (at, before) = now.map_or((u32::MAX as usize, None), |(at, el)| (at, Some(el)));
+            if styles::same(before.as_ref(), without.as_ref()) {
+                continue;
+            }
+            if clear {
+                back.push(StyleStep { id: id.to_string(), at, before, after: without });
+            } else {
+                kept += 1;
+            }
+        }
+        // One stays that something is in once the text is as it would be, or that another style is based on.
+        let Some(w) = word(&self.doc) else { return kept };
+        let needed = |id: &str, back: &[StyleStep]| {
+            let mut n: i64 = self.stories().map(|s| uses(self.blocks(s), id) as i64).sum();
+            for s in out.iter() {
+                if let WStep::Text(_, s) = s {
+                    n += uses(&s.inserted, id) as i64 - uses(&s.removed, id) as i64;
+                }
+            }
+            n > 0
+                || back.iter().any(|s| s.after.as_ref().is_some_and(|s| base_of(s) == Some(id)))
+                || w.styles.styles.iter().any(|s| s.based_on.as_deref() == Some(id) && !back.iter().any(|b| b.id == s.id))
+        };
+        // So does what an agent did to one whose base a person has deleted.
+        let stays = |s: &StyleStep, back: &[StyleStep]| match &s.after {
+            None => needed(&s.id, back),
+            Some(after) => {
+                base_of(after).is_some_and(|b| w.styles.get(b).is_none() && !back.iter().any(|o| o.id == b && o.after.is_some()))
+            }
+        };
+        let mut lacking = Vec::new();
+        while let Some(i) = back.iter().position(|s| stays(s, &back)) {
+            let s = back.remove(i);
+            kept += 1;
+            if s.before.is_none() {
+                lacking.push(s.id);
+            }
+        }
+        // Nothing goes in a style that isn't put back.
+        for step in out.iter_mut() {
+            if let WStep::Text(_, s) = step {
+                take_all(&mut s.inserted, &|id| lacking.iter().any(|l| l == id));
+            }
+        }
+        // Each goes after the change to what it'll be based on, so none is ever based on itself, and is taken out
+        // after what was based on it. What's put back or changed goes before the text, what's taken out after.
+        let mut puts = 0;
+        while !back.is_empty() {
+            let waits = |s: &StyleStep| {
+                back.iter().any(|o| match &s.after {
+                    // Through the styles between them that stay as they are.
+                    Some(after) => {
+                        let base = base_of(after).unwrap_or_default();
+                        o.id != s.id && o.after.is_some() && (base == o.id || w.styles.chain(base).iter().any(|b| b.id == o.id))
+                    }
+                    None => o.before.as_ref().is_some_and(|o| base_of(o) == Some(&s.id)),
+                })
+            };
+            let i = back.iter().position(|s| !waits(s)).unwrap_or(0);
+            let s = back.remove(i);
+            let at = if s.after.is_some() { puts } else { out.len() };
+            puts += usize::from(s.after.is_some());
+            out.insert(at, WStep::Style(Box::new(s)));
+        }
+        kept
     }
 
     /// Whether `back` would take a word out of a story that isn't one the agent put in.

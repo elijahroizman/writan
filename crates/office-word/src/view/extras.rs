@@ -81,14 +81,12 @@ pub struct ParaBorder {
 }
 
 /// What text has that the model leaves out, as a style or a run sets it: shading (`w:shd`), a
-/// border (`w:bdr`), the space between letters (`w:spacing`, in pixels), how far it's raised
-/// (`w:position`, in pixels), how wide its letters are (`w:w`, a share) and outlined letters
+/// border (`w:bdr`), how far it's raised (`w:position`, in pixels), how wide its letters are (`w:w`, a share) and outlined letters
 /// (`w:outline`), and Word's shadow and glow (`w14`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunExtras {
     pub shading: Option<Option<Color>>,
     pub border: Option<Border>,
-    pub spacing: Option<f64>,
     pub raise: Option<f64>,
     pub scale: Option<f64>,
     pub outline: Option<bool>,
@@ -173,8 +171,6 @@ impl RunExtras {
         RunExtras {
             shading: rpr.child(ns::W, "shd").map(read_shading),
             border: rpr.child(ns::W, "bdr").map(Border::read),
-            // Twentieths of a point.
-            spacing: number("spacing").map(|v| v / 15.0).filter(|v| v.is_finite()),
             // Half points.
             raise: number("position").map(|v| v * 2.0 / 3.0).filter(|v| v.is_finite()),
             // A percentage; Word allows 1 to 600.
@@ -193,7 +189,6 @@ impl RunExtras {
         if over.border.is_some() {
             self.border = over.border.clone();
         }
-        self.spacing = over.spacing.or(self.spacing);
         self.raise = over.raise.or(self.raise);
         self.scale = over.scale.or(self.scale);
         self.outline = over.outline.or(self.outline);
