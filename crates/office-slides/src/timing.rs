@@ -491,8 +491,11 @@ impl Timing {
                     });
                     let node = old.child(P, "cTn").expect("an effect is a node");
                     set_delay(fx.node_mut(), delay(node));
-                    if let Some(iterate) = node.child(P, "iterate") {
-                        fx.node_mut().place(iterate.clone(), NODE);
+                    // How its text goes, and what follows it: a sound, or a color once it's over.
+                    for name in ["iterate", "subTnLst"] {
+                        if let Some(kept) = node.child(P, name) {
+                            fx.node_mut().place(kept.clone(), NODE);
+                        }
                     }
                     for name in ["repeatCount", "grpId"] {
                         if let Some(v) = node.attr(name) {
