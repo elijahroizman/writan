@@ -295,7 +295,7 @@ impl SheetsView {
             }
         }
         let mut used = BTreeSet::new();
-        let page = self.paint_inner(host, sheet, rows, 0..all, false);
+        let page = self.paint_inner(host, sheet, rows, 0..all, false, Default::default());
         for item in &page.items {
             let Item::Group { x, y, w, h, rot: 0.0, fh: false, fv: false, clip: true, items, .. } = item else { return None };
             let [Item::Text { x: tx, y: ty, w: tw, s, text, ws: 0.0, rtl: false, link: None }] = items.as_slice() else { return None };

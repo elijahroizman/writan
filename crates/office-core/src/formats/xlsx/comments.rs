@@ -822,6 +822,16 @@ fn note_box(shape: &Element) -> Option<(CellRef, String)> {
     Some((at, shape.to_xml_string()))
 }
 
+/// Where the box of a note that always shows is: the columns and rows it starts and ends in, counted from its
+/// cell, each with how far into it in pixels.
+pub fn shown_box(note: &Element) -> Option<[i64; 8]> {
+    let mut shape = markup(note.attr("shape")?)?;
+    let style = super::drawings::style_of(&shape, "visibility") == Some("visible");
+    let shown = style || note_data(&shape)?.child(VML_EXCEL, "Visible").is_some_and(|v| !v.text().trim().eq_ignore_ascii_case("false"));
+    let anchor = anchor_of(&mut shape).filter(|_| shown)?;
+    numbers(&anchor.text())
+}
+
 /// Where a box goes from its cell, `at`, so that it's on the sheet, and as big as it was if there's room.
 fn on_sheet([a, b, c, d, e, f, g, h]: [i64; 8], at: CellRef) -> [i64; 8] {
     let (row, col) = (i64::from(at.row), i64::from(at.col));
