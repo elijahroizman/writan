@@ -52,6 +52,8 @@ pub struct RuleMove {
     pub(super) at: Option<usize>,
     pub(super) from: Vec<Element>,
     pub(super) to: Vec<Element>,
+    /// Someone linked these cells or took their link off, and no cells took it along.
+    pub(super) set: bool,
 }
 
 /// The markup and names a change to them was made on, and what it made of them. Taking it back while nothing else
@@ -91,7 +93,14 @@ impl RuleMove {
     /// Whether it's someone changing a comment, not cells taking one along.
     pub(super) fn is_comment_change(&self) -> bool {
         let at = |els: &[Element]| els.first().and_then(|e| e.attr("ref").map(str::to_string));
-        self.place == Place::Comment && !self.to.is_empty() && (self.from.is_empty() || at(&self.from) == at(&self.to))
+        self.is_comment() && !self.to.is_empty() && (self.from.is_empty() || at(&self.from) == at(&self.to))
+    }
+
+    /// The cells a link is on that weren't linked before.
+    fn newly_linked(&self, undo: bool) -> Vec<Range> {
+        let on = |els: &[Element]| els.iter().flat_map(|e| self.place.area(e)).collect::<Vec<_>>();
+        let (from, to) = if undo { (&self.to, &self.from) } else { (&self.from, &self.to) };
+        minus(&on(to), &on(from))
     }
 
     /// What was written in it, if anything was.
@@ -176,7 +185,7 @@ impl Place {
         Origin::new(root)
     }
 
-    fn area(self, e: &Element) -> Vec<Range> {
+    pub(super) fn area(self, e: &Element) -> Vec<Range> {
         let said = match self {
             Place::Link | Place::Comment => e.attr("ref").map(str::to_string),
             Place::Format | Place::Validation => e.attr("sqref").map(str::to_string),
@@ -271,6 +280,16 @@ impl Pieces {
         });
         self.fill(slot, i, to);
         Some(self.slots[..slot].iter().map(Vec::len).sum::<usize>() + i)
+    }
+
+    fn on_same_cells(&self, new: &[Element]) -> bool {
+        let there = |e: &Element| self.slots.iter().flatten().any(|(_, l)| l.attr("ref") == e.attr("ref"));
+        new.iter().any(there)
+    }
+
+    fn any_on(&self, cells: &[Range]) -> bool {
+        let there = |e: &Element| self.place.area(e).iter().any(|r| cells.iter().any(|c| super::commands::overlaps(r, c)));
+        !cells.is_empty() && self.slots.iter().flatten().any(|(_, e)| there(e))
     }
 
     fn with_id(&self, id: &str) -> Option<&Element> {
@@ -394,7 +413,7 @@ fn within(r: &Range, of: Range) -> Option<Range> {
     (out.start.row <= out.end.row && out.start.col <= out.end.col).then_some(out)
 }
 
-fn minus(area: &[Range], cut: &[Range]) -> Vec<Range> {
+pub(super) fn minus(area: &[Range], cut: &[Range]) -> Vec<Range> {
     cut.iter().fold(area.to_vec(), |left, cut| {
         let pieces = |r: Range| {
             let mut out = subtract(r, *cut);
@@ -439,7 +458,7 @@ impl SheetsView {
         };
         // Those on the cells first, so what they take the place of is known.
         let inside = |place: Place, e: &Element, area: &[Range]| -> Vec<Range> {
-            // A link's target is in a list of its sheet's own.
+            // One whose address the file doesn't have only has an id, from a list of its sheet's own.
             if place == Place::Link && from != to && e.attr_ns(ns::R, "id").is_some() {
                 return Vec::new();
             }
@@ -495,18 +514,18 @@ impl SheetsView {
                         if from == to {
                             now.push(moved);
                         } else {
-                            out.push(RuleMove { sheet: to, place, at: None, from: Vec::new(), to: vec![moved] });
+                            out.push(RuleMove { sheet: to, place, at: None, from: Vec::new(), to: vec![moved], set: false });
                         }
                     }
                     let changed = !matches!(now.as_slice(), [one] if one.to_xml_string() == e.to_xml_string());
                     if changed && !area.is_empty() {
-                        out.push(RuleMove { sheet: i, place, at: None, from: vec![e], to: now });
+                        out.push(RuleMove { sheet: i, place, at: None, from: vec![e], to: now, set: false });
                     }
                 }
             }
         }
-        // A comment that's replaced goes before the one that comes, or they'd be taken for two people's.
-        out.sort_by_key(|r| !(r.place == Place::Comment && r.to.is_empty()));
+        // A comment or link that's replaced goes before the one that comes, or they'd be taken for two people's.
+        out.sort_by_key(|r| !(matches!(r.place, Place::Comment | Place::Link) && r.to.is_empty()));
         out
     }
 
@@ -602,6 +621,9 @@ impl SheetsView {
                     merged = now;
                     (merged.0.as_slice(), merged.1.as_slice())
                 }
+                // Two people's on one cell: the first counts.
+                Place::Link if r.set && lists[i].1.any_on(&r.newly_linked(undo)) => continue,
+                Place::Link if from.is_empty() && lists[i].1.on_same_cells(to) => continue,
                 _ => (from.as_slice(), to.as_slice()),
             };
             if let Some(at) = lists[i].1.swap(r.at, from, to) {

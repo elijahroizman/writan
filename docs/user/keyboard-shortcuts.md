@@ -35,6 +35,8 @@ Shortcuts follow the characters your keyboard layout types. On a layout without 
 | Word: add a link to the selected text | ⇧⌘K (⌘K opens the command palette) |
 | Word, Excel: add comment | ⌥⌘A (Ctrl+Alt+M on Windows and Linux) |
 | Excel: add note | ⇧F2 |
+| Excel: add or edit a link | ⇧⌘K |
+| Excel: open a cell's link | ⌘-click (Ctrl+click on Windows and Linux) |
 | Word: open a link in the browser | ⌘-click (Ctrl+click on Windows and Linux) |
 | Word, PowerPoint: insert LaTeX math | ⌥= |
 | PowerPoint: new slide | ⇧⌘N (Ctrl+M on Windows and Linux) |

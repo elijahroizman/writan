@@ -4,12 +4,13 @@
 // also see a sheet the way people do — cells, pictures and charts — to check how things look.
 
 import { createElement } from 'react'
-import type { CellComment, CellCommentOp, ChartView, Group, SheetsEngine } from '../../engine/sheets/engine'
+import type { CellComment, CellCommentOp, CellLink, ChartView, Group, SheetsEngine } from '../../engine/sheets/engine'
 import { joinSections, sectionsOf, sectionText, withText } from '../../engine/sheets/headerCodes'
 import { lineText, type PagePatch, type PageSetup } from '../../engine/sheets/pages'
 import { changePage, printedSetup } from '../../engine/sheets/setPage'
 import type { PaintItem, PaintStyle } from '../../engine/paint'
 import { columnName } from '../../lib/columnName'
+import { addressFor } from '../../lib/linkAddress'
 import { ALT, altArg, altNow, type Answer, type Args, bool, canvasPicture, doc, found, foundAnswer, grouped, hexColor, int, need, num, plural, str, type Tool, ToolError, whileOpen } from './common'
 import { draw, drawOver, mark } from './picture'
 
@@ -58,6 +59,7 @@ export const SHEETS_TOOLS: Tool[] = [
         wrap: { type: 'boolean', description: 'Wrap text in the cell.' },
         number_format: { type: 'string', description: 'Like "$#,##0.00", "0%" or "yyyy-mm-dd".' },
         borders: { type: 'string', enum: ['all', 'outside', 'bottom', 'none'] },
+        link: { type: 'string', description: 'A web or email address, or a place like "#Sheet2!A1". "" for none.' },
         merge: { type: 'boolean', description: 'true merges, keeping the top-left value; false unmerges.' },
       },
       required: ['document', 'range'],
@@ -272,12 +274,13 @@ export function sheetIndex(e: SheetsEngine, name: string | undefined): number {
   return i
 }
 
-const cellOf = (e: SheetsEngine, s: number, r: number, c: number) => JSON.parse(e.doc.cell(s, r, c)) as { input: string; display: string; merged?: boolean }
+const cellOf = (e: SheetsEngine, s: number, r: number, c: number) => JSON.parse(e.doc.cell(s, r, c)) as { input: string; display: string; merged?: boolean; link?: CellLink }
 
 function cellText(e: SheetsEngine, s: number, r: number, c: number): string | null {
   const cell = cellOf(e, s, r, c)
   if (!cell.input) return null
-  return cell.input.startsWith('=') ? `${refName(r, c)}: ${cell.input} → ${cell.display}` : `${refName(r, c)}: ${cell.display}`
+  const link = cell.link && !cell.link.formula && cell.link.address !== cell.display ? ` (links to ${cell.link.address})` : ''
+  return cell.input.startsWith('=') ? `${refName(r, c)}: ${cell.input} → ${cell.display}${link}` : `${refName(r, c)}: ${cell.display}${link}`
 }
 
 const KIND_NAMES: Record<string, string> = { column: 'column', bar: 'bar', line: 'line', area: 'area', pie: 'pie', doughnut: 'doughnut', scatter: 'scatter', other: 'chart' }
@@ -581,7 +584,10 @@ export function sheetsTool(e: SheetsEngine, name: string, args: Args, author: st
       }
       const merge = bool(args, 'merge')
       const like = str(args, 'like')
-      if (!Object.keys(patch).length && merge === undefined && !like) throw new ToolError('Give what to change: like, bold, italic, underline, strikethrough, font, size, color, fill, align, vertical_align, wrap, number_format, borders or merge.')
+      const link = str(args, 'link')?.trim()
+      if (!Object.keys(patch).length && merge === undefined && !like && link === undefined) throw new ToolError('Give what to change: like, bold, italic, underline, strikethrough, font, size, color, fill, align, vertical_align, wrap, number_format, borders, link or merge.')
+      const address = link ? addressFor(link, e) : null
+      if (link && !address) throw new ToolError('link is a web or email address, a file beside the workbook, or a place like #Sheet2!A1.')
       const from = like ? rangeOf(like) : null
       // A block goes on whole, so one that doesn't fit would go past the range.
       if (from && ((r.r1 - r.r0 + 1) % (from.r1 - from.r0 + 1) || (r.c1 - r.c0 + 1) % (from.c1 - from.c0 + 1))) throw new ToolError('range has to hold a whole number of the blocks in like. Give one cell in like for all of range, or a range as big as like.')
@@ -590,6 +596,9 @@ export function sheetsTool(e: SheetsEngine, name: string, args: Args, author: st
           const look = e.run<string | null>({ cmd: 'copyFormat', sheet: s, range: from, exact: true })
           if (look) e.run({ cmd: 'paintFormat', sheet: s, range: r, look, exact: true })
         }
+        // Before the rest, as it gives the text a look of its own.
+        const refused = link === undefined ? null : e.setLink(address, s, r)
+        if (refused) throw new ToolError(refused)
         if (Object.keys(patch).length) e.run({ cmd: 'format', sheet: s, range: r, patch })
         if (merge !== undefined) {
           // The engine's merge is a toggle: it unmerges what the range touches, or else merges it.

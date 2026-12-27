@@ -1360,6 +1360,9 @@ def build_excel_workbook(pane='', product=None, num_rows=5000, accounting=False,
         sheet = sheet.replace('</worksheet>', '<drawing r:id="rId1"/><tableParts count="1"><tablePart r:id="rId2"/></tableParts></worksheet>')
         extra = slicers_parts(header, num_rows)
     if comments:
+        # And a link on every tenth order.
+        links = "".join(f'<hyperlink ref="I{i * 10 + 3}" r:id="rId{i + 10}"/>' for i in range(500))
+        sheet = sheet.replace('<pageMargins', f'<hyperlinks>{links}</hyperlinks><pageMargins')
         sheet = sheet.replace('</worksheet>', '<legacyDrawing r:id="rId1"/></worksheet>')
         extra = comments_parts()
     sst = f'{DECL}<sst xmlns="{X}" count="{uses}" uniqueCount="{len(strings)}">{"".join(strings)}</sst>'
@@ -1491,7 +1494,9 @@ def comments_parts():
             ("rId1", rel + "vmlDrawing", "../drawings/vmlDrawing1.vml"),
             ("rId2", rel + "comments", "../comments1.xml"),
             ("rId3", ms + "threadedComment", "../threadedComments/threadedComment1.xml"),
-        ])),
+        ]).replace("</Relationships>", "".join(
+            f'<Relationship Id="rId{i + 10}" Type="{rel}hyperlink" Target="https://example.com/orders/{i}" TargetMode="External"/>' for i in range(500)
+        ) + "</Relationships>")),
     ]
 
 

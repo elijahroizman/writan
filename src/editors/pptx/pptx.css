@@ -156,12 +156,6 @@
   color: var(--fg-faint);
 }
 
-.url-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
 .btn.active-chip {
   border-color: var(--accent);
   color: var(--accent);
