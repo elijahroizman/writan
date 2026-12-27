@@ -16,21 +16,29 @@ use crate::widths::CharWidth;
 /// The most rows hidden at once: each says so on its own in the file.
 const MAX_ROWS_AT_ONCE: u32 = 100_000;
 
+/// What a row's and a column's markup call its size, and that it's one someone gave it.
+pub(super) const SIZE_OF_ROW: (&str, &str) = ("ht", "customHeight");
+pub(super) const SIZE_OF_COLUMN: (&str, &str) = ("width", "customWidth");
+
+fn sized_to_nothing(el: &Element, size: &str) -> bool {
+    el.attr(size).and_then(|v| v.parse::<f64>().ok()) == Some(0.0)
+}
+
 /// Hides a row or column in its markup, or shows it. One can also be hidden by being given no size.
-fn set(el: &mut Element, size: &str, own_size: &str, hide: bool) {
+pub(super) fn set_hidden(el: &mut Element, (size, own_size): &(&str, &str), hide: bool) {
     if hide {
         el.set_attr("", "hidden", "1");
         return;
     }
     el.remove_attr("", "hidden");
-    if el.attr(size).and_then(|v| v.parse::<f64>().ok()) == Some(0.0) {
+    if sized_to_nothing(el, size) {
         el.remove_attr("", size);
         el.remove_attr("", own_size);
     }
 }
 
-fn is_hidden(el: &Element, size: &str) -> bool {
-    el.attr("hidden").and_then(parse_bool) == Some(true) || el.attr(size).and_then(|v| v.parse::<f64>().ok()) == Some(0.0)
+pub(super) fn is_hidden(el: &Element, (size, _): &(&str, &str)) -> bool {
+    el.attr("hidden").and_then(parse_bool) == Some(true) || sized_to_nothing(el, size)
 }
 
 impl SheetsView {
@@ -71,8 +79,8 @@ impl SheetsView {
             return Err("Hide up to 100,000 rows at a time.".into());
         }
         let filtered = if hide { Default::default() } else { self.filtered_out(sheet, rows.clone()) };
-        let Some(s) = self.sheets_mut().get_mut(sheet) else { return Ok(Vec::new()) };
-        let shows = |r: &office_core::model::SheetRow| !r.origin.get().is_some_and(|o| is_hidden(o, "ht"));
+        let Some(s) = self.sheets().get(sheet) else { return Ok(Vec::new()) };
+        let shows = |r: &office_core::model::SheetRow| !r.origin.get().is_some_and(|o| is_hidden(o, &SIZE_OF_ROW));
         let which: Vec<u32> = if hide {
             let hidden: std::collections::HashSet<u32> = s.rows.iter().filter(|r| !shows(r)).map(|r| r.index).collect();
             rows.filter(|r| !hidden.contains(r)).collect()
@@ -80,18 +88,33 @@ impl SheetsView {
             let found = s.rows.iter().filter(|r| rows.contains(&r.index) && !shows(r) && !filtered.contains(&r.index));
             found.map(|r| r.index).collect()
         };
+        Ok(self.edit_rows(sheet, which.into_iter(), |_, el| set_hidden(el, &SIZE_OF_ROW, hide)))
+    }
+
+    /// Changes the markup of rows through `edit`, as steps already done: none for one it leaves alone.
+    pub(super) fn edit_rows(
+        &mut self,
+        sheet: usize,
+        rows: impl Iterator<Item = u32>,
+        mut edit: impl FnMut(u32, &mut Element),
+    ) -> Vec<CStep> {
+        let Some(s) = self.sheets_mut().get_mut(sheet) else { return Vec::new() };
         let step = |row: u32| {
             let before = s.rows.binary_search_by_key(&row, |r| r.index).ok().map(|i| s.rows[i].origin.clone());
-            let mut el = before.as_ref().and_then(Origin::get).cloned().unwrap_or_else(|| Element::new(ns::X, "row"));
-            set(&mut el, "ht", "customHeight", hide);
+            let old = before.as_ref().and_then(Origin::get);
+            let mut el = old.cloned().unwrap_or_else(|| Element::new(ns::X, "row"));
+            edit(row, &mut el);
+            let bare = el.attrs.iter().all(|a| matches!(a.local.as_str(), "r" | "spans")) && el.children.is_empty();
+            if old.map_or(bare, |old| *old == el) {
+                return None;
+            }
             // A row that says nothing and holds nothing isn't there.
             let holds = s.rows.binary_search_by_key(&row, |r| r.index).is_ok_and(|i| !s.rows[i].cells.is_empty());
-            let bare = el.attrs.iter().all(|a| matches!(a.local.as_str(), "r" | "spans")) && el.children.is_empty();
             let after = if bare { holds.then(Origin::default) } else { Some(Origin::new(el)) };
             apply_row_origin(s, row, after.as_ref());
-            CStep::RowOrigin { sheet, row, before, after }
+            Some(CStep::RowOrigin { sheet, row, before, after })
         };
-        Ok(which.into_iter().map(step).collect())
+        rows.filter_map(step).collect()
     }
 
     fn hide_columns(&mut self, sheet: usize, from: u32, to: u32, hide: bool) -> Vec<CStep> {
@@ -102,7 +125,7 @@ impl SheetsView {
         let mut root = old.clone();
         let usual = office_core::model::format_number(lines::default_chars(Some(&root), unit));
         lines::edit_columns(&mut root, unit, from, to, |c| {
-            set(c, "width", "customWidth", hide);
+            set_hidden(c, &SIZE_OF_COLUMN, hide);
             // Excel asks for a width.
             if c.attr("width").is_none() {
                 c.set_attr("", "width", usual.clone());

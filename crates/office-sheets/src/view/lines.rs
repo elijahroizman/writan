@@ -157,6 +157,26 @@ pub(super) fn edit_columns(root: &mut Element, unit: CharWidth, c0: u32, c1: u32
     }
 }
 
+/// Puts the entries of columns beside each other that say the same back together.
+pub(super) fn join_columns(root: &mut Element) {
+    let Some(cols) = root.child_mut(ns::X, "cols") else { return };
+    let n = |c: &Element, k: &str| c.attr(k).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+    let mut out: Vec<Element> = Vec::new();
+    for c in cols.elements() {
+        let like = |last: &Element| {
+            n(last, "max") + 1 == n(c, "min") && {
+                let bounds = |e: &Element| e.clone().with_attr("", "min", "").with_attr("", "max", "");
+                bounds(last) == bounds(c)
+            }
+        };
+        match out.last_mut() {
+            Some(last) if like(last) => last.set_attr("", "max", n(c, "max").to_string()),
+            _ => out.push(c.clone()),
+        }
+    }
+    cols.children = out.into_iter().map(Node::Element).collect();
+}
+
 fn filled(c: &SheetCell) -> bool {
     !c.value.is_empty() || crate::cell_has_formula(c)
 }

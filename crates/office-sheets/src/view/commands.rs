@@ -1205,6 +1205,7 @@ impl SheetsView {
                 }
             }
         }
+        super::outline::fill(s, at, n);
         s.merges.retain_mut(|m| {
             let Some((a, b)) = shift_span(m.start.row, m.end.row, at, n, crate::MAX_ROWS) else {
                 return false;
