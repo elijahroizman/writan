@@ -121,6 +121,8 @@ const noPasswords = (main) => main.unlocks === null
 const noImport = (main) => main.converts === null
 // Or fill cells from one formula.
 const noArrays = (main) => main.arrays === false
+// Or print a workbook.
+const noSheetPrint = (main) => main.prints === null
 
 // `seconds` is how long CI takes to measure the scenario in Chromium and in WebKit, so --shard=k/n
 // packs shards that finish together. It only has to be roughly right: for a new scenario, copy one
@@ -206,6 +208,7 @@ const ALL_SCENARIOS = [
   { name: 'resized rows to PDF', type: 'xlsx-pdf-heights', seconds: [11, 11], metrics: [ms('exportMs', 20), bytes('outputBytes', 4096), ...mt, ...mem] },
   { name: '2,000-row workbook to PDF', type: 'xlsx-pdf', file: 'print-sheet.xlsx', seconds: [13, 14], metrics: [ms('exportMs', 30), ...mt, ...mem] },
   { name: '2,000-row workbook with accents to PDF', type: 'xlsx-pdf', file: 'print-accents-sheet.xlsx', seconds: [16, 16], metrics: [ms('exportMs', 30), ...mt, ...mem] },
+  { name: 'print a 2,000-row workbook', type: 'xlsx-print', file: 'print-sheet.xlsx', seconds: [10, 11], metrics: [ms('printMs', 30), ...(mem.length ? [{ ...mem[1], key: 'printPeakMb' }] : []), ...mt].map((m) => ({ ...m, mainCannot: noSheetPrint })) },
   { name: 'bank export CSV', type: 'xlsx', file: 'bank-export.csv', seconds: [9, 11], metrics: [ms('firstPaintMs', 18), ...typing, ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'Japanese CSV', type: 'xlsx', file: 'japanese-export.csv', seconds: [10, 11], metrics: [ms('firstPaintMs', 18), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'large CSV', type: 'xlsx', file: 'large-export.csv', seconds: [12, 16], metrics: [ms('firstPaintMs', 25), ...typing, ms('scrollMs', 20, 1.35), ms('saveMs', 15), ...mt, ...mem] },

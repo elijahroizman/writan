@@ -21,6 +21,7 @@ pub mod history;
 mod icons;
 pub(crate) mod lines;
 pub mod on_demand;
+pub mod page_setup;
 mod print;
 mod repeat;
 mod rich;
@@ -1334,9 +1335,9 @@ impl SheetsView {
         self.paint_inner(host, sheet, r0..r1, c0..c1, gridlines)
     }
 
-    /// [`SheetsView::paint`] with the gridlines chosen by the caller: the print path draws its
-    /// own page-spanning lines instead of the block's.
-    fn paint_inner(
+    /// [`SheetsView::paint`] with the gridlines chosen by the caller: paper has them only when the
+    /// sheet's page setup says so, and [`SheetsView::print_page`] draws its own, as long as the page.
+    pub fn paint_inner(
         &mut self,
         host: &mut dyn Measurer,
         sheet: usize,
