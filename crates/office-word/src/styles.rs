@@ -500,6 +500,9 @@ pub(crate) fn plain(mut el: Element) -> Element {
 /// part where a setting has several (the space before and after). `None` when both changed one of
 /// them, differently, unless `prefer` is set: then `theirs` counts.
 pub(crate) fn merge(base: &Element, ours: &Element, theirs: &Element, prefer: bool) -> Option<Element> {
+    if base.local == "sectPr" {
+        return crate::sections::merge(ours, base, theirs);
+    }
     let mut out = ours.clone();
     for a in base.attrs.iter().chain(&theirs.attrs) {
         let space = a.ns.as_deref().unwrap_or("");

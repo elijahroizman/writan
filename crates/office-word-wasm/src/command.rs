@@ -146,6 +146,8 @@ mod tests {
             json!({ "cmd": "altText", "alt": { "text": "A dog", "decorative": false } }),
             json!({ "cmd": "resetImageSize" }),
             json!({ "cmd": "pageSetup", "widthTwips": 12240, "heightTwips": 15840, "landscape": false, "top": 1440, "bottom": 1440, "left": 1440, "right": 1440 }),
+            json!({ "cmd": "pageSetup", "left": 720, "section": true }),
+            json!({ "cmd": "layout", "draft": { "change": "columns", "to": "section", "count": 2, "space": 720, "line": true } }),
             json!({ "cmd": "insertNote", "kind": "footnote" }),
             json!({ "cmd": "updateFields" }),
             json!({ "cmd": "insertContents" }),

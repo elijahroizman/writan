@@ -118,7 +118,7 @@ impl Found {
 
 /// Every revision in the document's body, in order.
 pub fn list(doc: &Document) -> Vec<Revision> {
-    collect(doc).into_iter().map(|f| f.revision).collect()
+    collect(doc).into_iter().map(|f| f.revision).chain(last_section(doc).and_then(section_change)).collect()
 }
 
 /// Every revision in some blocks, in order.
@@ -772,7 +772,35 @@ pub fn resolve_all(doc: &mut Document, accept: bool) -> Result<usize> {
     let mut taken = std::mem::take(blocks);
     let result = resolve_in(doc, StoryId::Body, &mut taken, None, accept);
     doc.body = office_core::model::Body::Flow { blocks: taken };
+    let last = last_section(doc).filter(|s| section_change(s).is_some()).cloned();
+    if let Some(mut sect) = last {
+        resolve_section(&mut sect, accept);
+        crate::put_style(doc, crate::SECTION, 0, Some(&sect));
+        return result.map(|n| n + 1);
+    }
     result
+}
+
+/// The settings of the document's last section, as they're kept.
+pub(crate) fn last_section(doc: &Document) -> Option<&Element> {
+    doc.origin.get()?.path(ns::W, &["body", "sectPr"])
+}
+
+/// The change to a section's settings, if one's tracked.
+pub(crate) fn section_change(sect: &Element) -> Option<Revision> {
+    sect.child(ns::W, "sectPrChange").map(|e| revision(e, RevisionKind::Formatting))
+}
+
+/// Accepts or rejects it. Which headers and footers a section has isn't tracked.
+pub(crate) fn resolve_section(sect: &mut Element, accept: bool) {
+    let old = sect.child(ns::W, "sectPrChange").and_then(|c| c.child(ns::W, "sectPr")).cloned();
+    match old {
+        Some(old) if !accept => {
+            sect.children.retain(|n| matches!(n, Node::Element(e) if e.local.ends_with("Reference")));
+            sect.children.extend(old.children);
+        }
+        _ => _ = sect.remove_children(ns::W, "sectPrChange"),
+    }
 }
 
 fn resolve_blocks(doc: &mut Document, part: &str, blocks: &mut Vec<Block>, accept: bool, count: &mut usize) -> Result<()> {
@@ -814,9 +842,10 @@ fn resolve_blocks(doc: &mut Document, part: &str, blocks: &mut Vec<Block>, accep
                         // changes (hidden ones too, while another change resolves) come along.
                         let mut o = p.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "p"));
                         let ppr = o.child_or_insert(ns::W, "pPr");
-                        ppr.clear(ns::W, &["rPr"]);
-                        if let Some(rpr) = n.origin.get().and_then(|o| o.path(ns::W, &["pPr", "rPr"])) {
-                            ppr.place(rpr.clone(), office_core::formats::docx::PPR);
+                        ppr.clear(ns::W, &["rPr", "sectPr"]);
+                        // (So is a section break: one that was put in with the mark goes.)
+                        for of_mark in ["rPr", "sectPr"].into_iter().filter_map(|k| n.origin.get()?.path(ns::W, &["pPr", k])) {
+                            ppr.place(of_mark.clone(), office_core::formats::docx::PPR);
                         }
                         p.origin = Origin::new(o);
                         p.mark = n.mark.clone();
@@ -910,6 +939,13 @@ fn resolve_paragraph(doc: &mut Document, part: &str, p: &mut Paragraph, accept: 
             p.props = read_para_props(ppr);
         }
         p.origin = Origin::new(o);
+    }
+    // The settings of the section it ends.
+    if let Some(sect) = p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "sectPr"])).filter(|s| section_change(s).is_some()) {
+        *count += 1;
+        let mut sect = sect.clone();
+        resolve_section(&mut sect, accept);
+        crate::view::set_section_end(p, Some(sect));
     }
     let mut out = Vec::with_capacity(p.content.len());
     for inline in std::mem::take(&mut p.content) {

@@ -189,6 +189,29 @@ pub struct StyleOption {
     pub based_on: Option<String>,
 }
 
+/// A section's columns of text.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Columns {
+    pub count: u32,
+    /// The space between columns that are alike.
+    pub space_twips: i64,
+    /// A line between them.
+    pub line: bool,
+    /// Each one's width and the space after it, when they aren't alike.
+    pub widths_twips: Vec<(i64, i64)>,
+}
+
+/// The header or footer being edited.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeaderState {
+    /// The pages it's on: `first`, `even` or `default`.
+    pub pages: &'static str,
+    /// It's the one of the section before. `None` in the first section, which has none before it.
+    pub linked: Option<bool>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageSetup {
@@ -196,6 +219,17 @@ pub struct PageSetup {
     pub page_height_twips: i64,
     pub orientation: &'static str,
     pub margins_twips: Margins,
+    /// Which section the caret is in, from 0, and how many there are.
+    pub section: usize,
+    pub sections: usize,
+    /// Where it starts, as [`Section::start`](crate::sections::Section::start) says it.
+    pub start: String,
+    pub columns: Columns,
+    /// The section's first page has its own header and footer, and the document's even pages have theirs.
+    pub first_page: bool,
+    pub even_pages: bool,
+    /// The header or footer being edited.
+    pub header: Option<HeaderState>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -492,6 +526,16 @@ impl WordView {
         out
     }
 
+    /// Which header or footer is being edited.
+    fn header_state(&self) -> Option<HeaderState> {
+        let kind = self.editing_header_footer()?;
+        let section = self.pages.get(self.story_page)?.section;
+        let pages = self.page_kind(self.story_page);
+        let s = &self.sections.get(section)?.section;
+        let own = if kind == crate::StoryKind::Header { &s.headers } else { &s.footers };
+        Some(HeaderState { pages, linked: (section > 0).then(|| !own.iter().any(|(ty, _)| ty == pages)) })
+    }
+
     pub fn page_setup_state(&self) -> PageSetup {
         let s = self.page_setup();
         let tw = |e: office_core::units::Emu| e.twips();
@@ -505,6 +549,18 @@ impl WordView {
                 left: tw(s.margin_left),
                 right: tw(s.margin_right),
             },
+            section: self.section_shown(),
+            sections: self.sections.len().max(1),
+            start: s.start.clone(),
+            columns: Columns {
+                count: s.columns,
+                space_twips: tw(s.column_space),
+                line: s.column_line,
+                widths_twips: s.column_widths.iter().map(|(w, space)| (tw(*w), tw(*space))).collect(),
+            },
+            first_page: s.title_page,
+            even_pages: self.extras.even_headers,
+            header: self.header_state(),
         }
     }
 

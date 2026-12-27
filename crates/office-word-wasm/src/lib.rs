@@ -260,6 +260,13 @@ commands! {
         bottom: Option<i64>,
         left: Option<i64>,
         right: Option<i64>,
+        /// Only the caret's section.
+        #[serde(default)]
+        section: bool,
+    },
+    /// Changes sections, columns, which headers there are, or the watermark, as a `LayoutDraft` says.
+    Layout {
+        draft: serde_json::Value,
     },
     InsertNote {
         kind: NoteKind,
@@ -678,6 +685,17 @@ impl WordDoc {
     #[wasm_bindgen(js_name = styleNexts)]
     pub fn style_nexts(&self) -> String {
         json(&self.view.style_nexts())
+    }
+
+    /// The document's watermark, as JSON, or null.
+    pub fn watermark(&self) -> Option<String> {
+        on_demand::watermark(&self.view)
+    }
+
+    /// Adds a picture for a watermark, and returns what it goes by.
+    #[wasm_bindgen(js_name = addWatermarkPicture)]
+    pub fn add_watermark_picture(&mut self, bytes: Vec<u8>, content_type: &str) -> Option<String> {
+        on_demand::add_watermark_picture(&mut self.view, bytes, content_type)
     }
 
     #[wasm_bindgen(js_name = pageSetup)]
@@ -1146,9 +1164,10 @@ impl WordDoc {
             }
             Cmd::AltText { alt } => v.set_alt_text(&alt),
             Cmd::ResetImageSize => v.reset_image_size(),
-            Cmd::PageSetup { width_twips, height_twips, landscape, top, bottom, left, right } => {
+            Cmd::Layout { draft } => out = serde_json::json!(on_demand::change_layout(v, &draft)),
+            Cmd::PageSetup { width_twips, height_twips, landscape, top, bottom, left, right, section } => {
                 use office_core::units::Emu;
-                v.set_page_setup(&move |s| {
+                v.set_page_setup(section, move |s| {
                     s.set_paper(width_twips.map(Emu::from_twips), height_twips.map(Emu::from_twips), landscape);
                     if let Some(t) = top {
                         s.margin_top = Emu::from_twips(t);
