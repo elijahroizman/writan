@@ -116,7 +116,7 @@ export function AnimationsSection({ engine, state, onState }: AnimatingProps & {
                   label={label}
                   title={r.trigger ? `${label}, on a click on ${nameOf(els.get(r.trigger))}` : label}
                   active={r === row}
-                  end={r.click ? <span className="block-count" title={`Click ${r.click}`}>{r.click}</span> : start === 'after' ? <Clock size={13} aria-label="After previous" /> : undefined}
+                  end={r.click ? <span className="block-count" title={`Click ${r.click}`}>{r.click}</span> : start === 'after' ? <span className="block-count" title="After previous"><Clock size={12} /></span> : undefined}
                   onPointerDown={(e) => drag.press(e, r)}
                   onClick={() => {
                     if (drag.moved()) return
