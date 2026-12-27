@@ -8,6 +8,7 @@ import type { ParaFormat, ParaSide, TabStop } from '../../engine/word/engine'
 import { useDocxEditor, useWordSelector } from '../../engine/word/react'
 import { showError } from '../../lib/platform'
 import { ColorDots, TEXT_COLORS, Tools } from '../blocks'
+import { LINES } from './borderLines'
 import { TWIPS_PER_INCH } from './fields'
 
 type Panel = 'borders' | 'tabs' | 'keep'
@@ -71,14 +72,8 @@ const SIDES: [ParaSide['side'], string, ReactNode][] = [
   ['right', 'Right border', <PanelRight size={15} key="r" />],
   ['between', 'Border between paragraphs', <Rows2 size={15} key="i" />],
 ]
+const NAMES = { top: 'Top', bottom: 'Bottom', left: 'Left', right: 'Right', between: 'Between' }
 const BOX = ['top', 'bottom', 'left', 'right'] as const
-
-const LINES = [
-  { value: 'single', label: 'Solid' },
-  { value: 'double', label: 'Double' },
-  { value: 'dashed', label: 'Dashed' },
-  { value: 'dotted', label: 'Dotted' },
-]
 
 /** Light colors that text stays readable on. */
 const SHADES = [
@@ -94,12 +89,18 @@ function Borders({ format, set, back }: { format: ParaFormat; set: (set: Partial
   const on = format.borders ?? []
   // What the next side gets: as the ones there, or as last chosen.
   const [last, setLast] = useState<Omit<ParaSide, 'side'>>({ line: 'single', size: 4, color: 'auto' })
-  const look = on[0] ? { line: on[0].line, size: on[0].size, color: on[0].color } : last
+  // Which side the line, width and color are for: one of them, or all.
+  const [picked, setPicked] = useState<ParaSide['side'] | null>(null)
+  const only = on.find((s) => s.side === picked)
+  const shown = only ?? on[0]
+  const look = shown ? { line: shown.line, size: shown.size, color: shown.color } : last
   const line = (by: Partial<typeof look>) => {
     const next = { ...look, ...by }
     setLast(next)
-    if (on.length) set({ borders: on.map(({ side }) => ({ ...next, side })) })
+    if (on.length) set({ borders: (only ? [only] : on).map(({ side, space }) => ({ ...next, side, space })) })
   }
+  // In the order the buttons have them.
+  const sides = SIDES.flatMap(([side]) => on.filter((s) => s.side === side))
   const has = (side: ParaSide['side']) => on.some((s) => s.side === side)
   const boxed = BOX.every(has)
   const put = (sides: readonly ParaSide['side'][], there: boolean) => set({ borders: sides.map((side) => ({ ...look, side, ...(there ? {} : { line: 'none' }) })) })
@@ -118,10 +119,28 @@ function Borders({ format, set, back }: { format: ParaFormat; set: (set: Partial
           <SquareDashed size={15} />
         </IconButton>
       </Tools>
-      <div className="grid-2">
-        <SelectField label="Line" value={look.line} options={LINES.some((l) => l.value === look.line) ? LINES : [...LINES, { value: look.line, label: 'Other' }]} onChange={(v) => line({ line: v })} onPicked={back} />
-        <NumberField label="Width" suffix="pt" value={look.size / 8} precision={2} step={0.25} min={0.25} max={12} onCommit={(v) => line({ size: Math.round(v * 8) })} onEnter={back} />
+      {sides.length > 1 && (
+        <SelectField
+          label="Side"
+          value={only?.side ?? 'all'}
+          options={[{ value: 'all', label: 'All' }, ...sides.map(({ side }) => ({ value: side, label: NAMES[side] }))]}
+          onChange={(side) => setPicked(side === 'all' ? null : (side as ParaSide['side']))}
+        />
+      )}
+      <div className="ed-font-row">
+        <SelectField label="Line" value={look.line} options={LINES.some((l) => l.value === look.line) ? LINES : [...LINES, { value: look.line, label: 'Other' }]} onChange={(v) => line({ line: v, size: Math.max(look.size, LINES.find((l) => l.value === v)?.size ?? 0) })} onPicked={back} />
+        <NumberField label={<span className="sr-label">Width in points</span>} value={look.size / 8} precision={2} step={0.25} min={0.25} max={12} onCommit={(v) => line({ size: Math.round(v * 8) })} onEnter={back} />
       </div>
+      {sides.length > 0 && (
+        <>
+          <span className="field-caption">Distance from text, points</span>
+          <div className="grid-2">
+            {sides.map((s) => (
+              <NumberField key={s.side} label={NAMES[s.side]} value={s.space ?? 0} min={0} max={31} onCommit={(space) => set({ borders: [{ ...s, space }] })} onEnter={back} />
+            ))}
+          </div>
+        </>
+      )}
       <ColorDots label="Border color" value={look.color === 'auto' ? '000000' : look.color} colors={TEXT_COLORS} onChange={(color) => line({ color })} />
       <span className="field-caption">Shading</span>
       <ColorDots label="Shading" value={format.shading} colors={SHADES} onChange={(shading) => set({ shading })}>

@@ -28,6 +28,24 @@ export function rememberCopy(from: object, data: SheetClipboard) {
 
 export function forgetCopy(from: object) {
   if (last?.from === from) last = null
+  if (cut?.from === from) cut = null
+}
+
+/** A workbook cells were cut from, and the cut's id, which is in what was copied. */
+let cut: { from: Cuttable; id: string } | null = null
+interface Cuttable {
+  run(cmd: { cmd: 'cutWent'; moveId: string }): unknown
+}
+
+export function rememberCut(from: Cuttable, id: string) {
+  cut = { from, id }
+}
+
+/** Cut cells were pasted in another workbook with their links and comments, which leave where they were. */
+export function cutWent(id: string) {
+  if (cut?.id !== id) return
+  cut.from.run({ cmd: 'cutWent', moveId: cut.id })
+  cut = null
 }
 
 /** The formulas and formats that go with `text`, if it's surely what was copied from a workbook

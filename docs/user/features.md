@@ -71,9 +71,9 @@ Select something whose formatting you like and click the brush in the sidebar (u
 
 The **Style** list at the top of a Word document's inspector puts the selected paragraphs in a style. **⋯** beside it makes and changes styles:
 
-- **New style…** starts with the selection's look and puts the selection in the new style. Pick **Paragraph** for whole paragraphs, or **Text** for words, whose style goes over their paragraph's. A style takes everything you don't change from the one it's based on.
+- **New style…** starts with the selection's look and puts the selection in the new style. Pick **Paragraph** for whole paragraphs, or **Text** for words, whose style goes over their paragraph's. A style made in a list takes its bullets or numbers along. A style takes everything you don't change from the one it's based on.
 - **Edit style…** changes the selection's style, one of Word's own too, and with it everything in that style.
-- **Update to match selection** gives the style the selection's look.
+- **Update to match selection** gives the style the selection's look, and the list it's in.
 - **Delete style** is for styles someone made. Their paragraphs go back to Normal.
 
 Undo takes each of these back. While a document is shared, two people can change one style at the same moment, and both changes count unless they're to the same setting. As in Word, Track Changes doesn't track changes to a style.
@@ -84,13 +84,17 @@ The **Multilevel list** button in a Word document's inspector numbers the select
 
 **1 Heading 1, 1.1 Heading 2** numbers a document's headings, so every heading gets its number from its style.
 
-**New list…**, or **Edit list…** in a list, sets each of the nine levels: its kind of number or bullet, the text before and after it, where it starts, whether it includes the levels above, and where the number and the text stand. **For style** numbers every paragraph in a style at that level. As in Word, Track Changes doesn't track how a list is numbered.
+**New list…**, or **Edit list…** in a list, sets each of the nine levels: its kind of number or bullet, the text before and after it, where it starts, whether it includes the levels above, the number's font, size and color, and where the number and the text stand. **Picture** uses a picture of yours as the bullet. **For style** numbers every paragraph in a style at that level. As in Word, Track Changes doesn't track how a list is numbered.
+
+Give the levels a name under **Name as a list style**, and the button's menu offers them for other paragraphs. Changing them in one place changes every list in that style. Clear the name to stop it being a style.
+
+In a numbered list the menu also has **Restart at 1**, **Set number…** to go on from any number, and **Continue previous list**.
 
 ## Borders, shading and tab stops in Word
 
 Three buttons at the end of **Paragraph** in a Word document's inspector open what the selected paragraphs have:
 
-- **Borders and shading** puts a line on any side of the paragraphs or between them, all of it in one line style, width and color, and a color behind them.
+- **Borders and shading** puts a line on any side of the paragraphs or between them, and a color behind them. The line can be any of Word's, such as double, dashed, wavy or thick and thin, and each side can have its own line, width and color, as far from the text as you like.
 - **Tab stops** lists where Tab goes, in inches from the margin. Each stop lines text up on its left, center, right or decimal point, and can fill the space before it with dots, dashes or a line.
 - **Keep together** keeps a paragraph on the same page as the next one, keeps its lines on one page, or starts it on a new page.
 
@@ -142,15 +146,17 @@ Right-click a slide and pick **Add section** to start one there, and type its na
 
 A cell can have a comment, which people can answer and resolve, or a note, the older kind with neither. A colored corner marks both: purple for a comment and red for a note. Rest the pointer on the cell to read it. **Comments** in the inspector lists all of the sheet's. Click one to go to its cell.
 
-To add one, pick a cell and press ⌥⌘A for a comment (Ctrl+Alt+M on Windows and Linux) or ⇧F2 for a note, or right-click the cell. Your name signs it. With its cell picked, you can answer a comment, change what you wrote, or change any note. Comments and notes go along when their cells are sorted, cut and pasted, or moved by new or deleted rows and columns, and undo takes back any change to them.
+To add one, pick a cell and press ⌥⌘A for a comment (Ctrl+Alt+M on Windows and Linux) or ⇧F2 for a note, or right-click the cell. Your name signs it. With its cell picked, you can answer a comment, change what you wrote, or change any note. Comments and notes go along when their cells are copied, sorted, cut and pasted, or moved by new or deleted rows and columns, and undo takes back any change to them. As in Excel, pasting cells replaces the comments and links where they go, and pasting only their values leaves those as they are.
 
 Files from Excel keep their comments, notes and the people who wrote them, and Excel shows yours the same way. Older versions of Excel show a comment as a note.
 
 ## Links in workbooks
 
-⌘-click a cell with a link (Ctrl+click on Windows and Linux) to open it. Rest the pointer on the cell first to see where it goes. A link can go to a web page, an email address, a place in the workbook such as `Sheet2!A1` or a name, or another file, which opens in a tab. A `HYPERLINK` formula's link opens too. Writan opens nothing else a file links to: not other apps, and not files on other computers.
+⌘-click a cell with a link (Ctrl+click on Windows and Linux) to open it. Rest the pointer on the cell first to see where it goes. A link can go to a web page, an email address, a place in the workbook such as `Sheet2!A1` or a name, or another file, which opens in a tab. For a place in another workbook, put it after the file's name: `Budget.xlsx#Sheet2!A1`. A `HYPERLINK` formula's link opens too. Writan opens nothing else a file links to: not other apps, and not files on other computers.
 
-To add a link, pick a cell and press ⇧⌘K (Ctrl+Shift+K), or right-click it. **Link** in the inspector changes or removes it. An empty cell gets the address as its text.
+To add a link, pick a cell and press ⇧⌘K (Ctrl+Shift+K), or right-click it. **Link** in the inspector changes or removes it, and **Tip** there is what shows when the pointer rests on the cell. An empty cell gets the address as its text.
+
+Typing or pasting a web or email address in a cell makes it a link. Undo takes the link off and leaves the text. Links go along when their cells are copied or moved, and emptying a cell takes its link off.
 
 ## Slide size
 

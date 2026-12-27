@@ -475,11 +475,10 @@ fn content_width(ctx: &mut Ctx, spec: &ParaSpec) -> f64 {
     (right - left).max(0.0)
 }
 
-/// A paragraph's or text's border as it's drawn, unless it's set to none. Word gives each line of
-/// a double border the width the file names.
+/// A border as it's drawn, unless it's set to none.
 pub(super) fn border_line(b: &Border) -> Option<BorderLine> {
     let style = b.style?;
-    let width = if style == "double" { b.width * 3.0 } else { b.width };
+    let width = office_engine::borders::width(style, b.width);
     let color = b.color.as_ref().map_or_else(|| "#000000".into(), |c| format!("#{}", c.to_ascii_lowercase()));
     Some(BorderLine { width, color, style })
 }
@@ -1459,13 +1458,14 @@ impl WordResolver<'_> {
             if let Some(l) = level {
                 props.overlay(&l.run);
                 // Bullets drawn from symbol fonts were turned into plain characters.
-                if props.font.as_deref().is_some_and(|f| symbols::text_font(f).is_some() || f == "Courier New") {
+                if l.bullet && props.font.as_deref().is_some_and(|f| symbols::text_font(f).is_some() || f == "Courier New") {
                     props.font = base_props.font;
                 }
             }
             props.underline = None;
             let (before, after) = level.map_or((0.0, Some('\t')), |l| (l.before, l.after));
-            Label { text: text.clone(), style: self.style(ctx, &props, false), before, after }
+            let picture = level.and_then(|l| l.picture.as_ref()).and_then(|id| self.extras.bullets.get(id)).cloned();
+            Label { text: text.clone(), style: self.style(ctx, &props, false), before, after, picture }
         });
         let rtl = resolved.rtl == Some(true);
         let display_math = display_math.filter(|_| !items.iter().any(|it| matches!(it.kind, ItemKind::Text(_) | ItemKind::Atomic { .. })));
@@ -1579,14 +1579,7 @@ impl WordResolver<'_> {
             style.margins[2].unwrap_or(0.0),
             style.margins[1].unwrap_or(7.2),
         ];
-        let line = |b: &Option<Border>| -> Option<BorderLine> {
-            let b = b.as_ref()?;
-            Some(BorderLine {
-                width: b.width,
-                color: b.color.as_ref().map(|c| format!("#{}", c.to_ascii_lowercase())).unwrap_or_else(|| "#000000".into()),
-                style: b.style?,
-            })
-        };
+        let line = |b: &Option<Border>| b.as_ref().and_then(border_line);
         let theme = self.theme();
         let rows = t.rows.len();
         let cells = t

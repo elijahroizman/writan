@@ -135,6 +135,19 @@ export interface StyleInfo {
 export interface ListLook {
   /** The caret's level, from 0. */
   level: number
+  /** The number of the caret's paragraph at its level. */
+  number: number
+  levels: LevelDraft[]
+  /** The list style that has these levels: its id and name. */
+  style: [id: string, name: string] | null
+  /** The document's pictures for bullets: each one's id, and its picture's. */
+  pictures: [id: string, media: string][]
+}
+
+/** A list style (`listStyles`), with enough of its levels to show what it's like. */
+export interface ListStyle {
+  id: string
+  name: string
   levels: LevelDraft[]
 }
 
@@ -158,6 +171,16 @@ export interface LevelDraft {
   restart?: boolean
   /** The style whose paragraphs are at this level, or '' for none. */
   style?: string
+  /** How the number looks. '' and 0 are as the paragraph's text. */
+  font?: string
+  /** Half-points. */
+  size?: number
+  bold?: boolean
+  italic?: boolean
+  /** RRGGBB. */
+  color?: string
+  /** The picture that's the bullet (`addBulletPicture`), or '' for none. */
+  picture?: string
 }
 
 /** The selected paragraphs' borders, tab stops and the like (`paraFormat`); null where they differ. To change some, only those. */
@@ -189,6 +212,8 @@ export interface ParaSide {
   size: number
   /** RRGGBB, or 'auto'. */
   color: string
+  /** Points from the text. Left out, it stays, or is Word's own. */
+  space?: number
 }
 
 /** What a command on a style answers. `name`: it can't be called that. */
