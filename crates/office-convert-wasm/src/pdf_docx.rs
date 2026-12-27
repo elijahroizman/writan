@@ -2780,6 +2780,7 @@ fn build_picture(item: &Item, media: String, n: usize, geometry: &Geometry) -> P
         height: Emu::from_points(h),
         name: format!("Picture {n}"),
         description: None,
+        decorative: false,
         origin: Origin::default(),
     };
     let mut paragraph = Paragraph { content: vec![Inline::Image(image)], ..Default::default() };

@@ -136,6 +136,7 @@ mod tests {
             json!({ "cmd": "nudgeDrawing", "dx": -1, "dy": 0 }),
             json!({ "cmd": "leaveTextBox" }),
             json!({ "cmd": "cropImage", "left": 0, "top": 1.5, "right": 0, "bottom": 10, "widthEmu": 914400, "heightEmu": 457200 }),
+            json!({ "cmd": "altText", "alt": { "text": "A dog", "decorative": false } }),
             json!({ "cmd": "resetImageSize" }),
             json!({ "cmd": "pageSetup", "widthTwips": 12240, "heightTwips": 15840, "landscape": false, "top": 1440, "bottom": 1440, "left": 1440, "right": 1440 }),
             json!({ "cmd": "insertNote", "kind": "footnote" }),

@@ -246,6 +246,7 @@ pub(crate) fn add_slide_in(doc: &mut Document, layout: &str, seed: Option<&str>)
             id: i as u32 + 2,
             name: p.name.clone(),
             description: None,
+            decorative: false,
             hidden: false,
             shape: Default::default(),
             placeholder: Some(Ph { kind: (p.kind != "obj").then(|| p.kind.clone()), index: p.index }),

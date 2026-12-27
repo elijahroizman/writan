@@ -2539,3 +2539,49 @@ fn a_masters_own_list_style_and_markup_take_what_is_set() {
     assert_eq!(xml.matches("spc=\"50\"").count(), 2, "{xml}");
     assert!(xml.contains("fontAlgn=\"base\""), "{xml}");
 }
+
+/// Alt text goes on every kind of object, a chart's in each version of it there is, and a slide with
+/// none changed stays as it was.
+#[test]
+fn alt_text_goes_on_every_kind_of_object() {
+    use office_core::drawing::AltText;
+    let alt = |text: &str, decorative| AltText { text: text.into(), decorative };
+    let part = "ppt/slides/slide1.xml";
+    let mut v = SlidesView::open(&chart_deck("<c:barChart/>", false)).unwrap();
+    v.insert_shape("rect");
+    v.insert_table(2, 2);
+    v.insert_image(vec![0u8; 4], "image/png", 10.0, 10.0, "p");
+    let mut host = FixedMeasurer::default();
+    let ids: Vec<u32> = v.slides()[0].frames.iter().map(|f| f.id).collect();
+    assert!(ids.len() >= 5);
+    for (i, id) in ids.iter().enumerate() {
+        v.set_alt_text(*id, &alt(&format!("Object {i}"), i == 1));
+    }
+    let bytes = v.save().unwrap();
+    let mut again = SlidesView::open(&bytes).unwrap();
+    let read = |v: &mut SlidesView, host: &mut FixedMeasurer| v.elements(host, 0).into_iter().map(|e| e.alt.unwrap()).collect::<Vec<_>>();
+    let want: Vec<AltText> = (0..ids.len()).map(|i| if i == 1 { alt("", true) } else { alt(&format!("Object {i}"), false) }).collect();
+    assert_eq!(read(&mut again, &mut host), want);
+    assert_eq!(read(&mut v, &mut host), want);
+    v.undo();
+    assert_eq!(read(&mut v, &mut host).last(), Some(&alt("", false)));
+    // Clearing takes the attribute out.
+    for id in &ids {
+        again.set_alt_text(*id, &alt("", false));
+    }
+    let pkg = office_core::opc::Package::read(&again.save().unwrap()).unwrap();
+    let xml = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
+    assert!(!xml.contains("descr=") && !xml.contains("decorative"), "{xml}");
+
+    // What Writan made an object from stays.
+    again.insert_math(
+        "writan:latex:{}",
+        "<m:oMath xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\"/>",
+        "x",
+        10.0,
+        10.0,
+    );
+    let math = again.slides()[0].frames.last().unwrap().id;
+    again.set_alt_text(math, &alt("gone", false));
+    assert_eq!(again.frame(math).unwrap().description.as_deref(), Some("writan:latex:{}"));
+}

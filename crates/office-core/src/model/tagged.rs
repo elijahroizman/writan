@@ -47,6 +47,7 @@ mod tests {
                 height: crate::units::Emu(2),
                 name: String::new(),
                 description: None,
+                decorative: false,
                 origin: Origin::default(),
             }),
             Inline::Raw { xml: Element::new(ns::W, "r") },

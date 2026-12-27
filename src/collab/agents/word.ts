@@ -3,9 +3,10 @@
 // lists and tables, and put in, resize and crop pictures. Edits answer with the paragraphs as
 // they are once everyone has the change.
 
+import type { AltText } from '../../engine/alt'
 import type { StyleAnswer, StyleDraft, StyleLook, StyleOption, WordEngine } from '../../engine/word/engine'
 import { ID, idsOf } from './ids'
-import { type Answer, type Args, bool, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, HIGHLIGHTS, int, need, num, paraRef, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
+import { ALT, altArg, altNow, type Answer, type Args, bool, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, HIGHLIGHTS, int, need, num, paraRef, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
 import { draw } from './picture'
 import { pictureBytes, pictureType, scaledPicture } from './pictures'
 
@@ -166,7 +167,7 @@ export const WORD_TOOLS: Tool[] = [
   {
     name: 'edit_picture',
     description:
-      'Word: resizes or crops a picture in paragraph `paragraph`, or resets it to its own size, uncropped.',
+      'Word: resizes or crops a picture in paragraph `paragraph`, resets it to its own size, uncropped, or sets its alt text.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -180,6 +181,7 @@ export const WORD_TOOLS: Tool[] = [
         right: { type: 'number', description: 'The share to crop.' },
         bottom: { type: 'number', description: 'The share to crop.' },
         reset: { type: 'boolean', description: 'Its own size, uncropped.' },
+        ...ALT,
       },
       required: ['document', 'paragraph'],
     },
@@ -208,6 +210,17 @@ const nextTo = (a: number[], b: number[]) => sameList(a, b) && b[b.length - 1] =
 
 const shown = (t: string) => t.replace(/￼/g, '[picture]').replace(/\f/g, '[page break]')
 
+/** A paragraph's text, with the alt text of what's in it. */
+function described(e: WordEngine, p: Para): string {
+  if (!p.text.includes('￼')) return shown(p.text)
+  const alts = JSON.parse(e.doc.altTexts(Uint32Array.from(p.path))) as (AltText | null)[]
+  let k = 0
+  return shown(p.text.replace(/￼/g, () => {
+    const alt = altNow(alts[k++] ?? undefined)
+    return alt ? `[picture, ${alt}]` : '￼'
+  }))
+}
+
 /** `[7 #k3f9x2]`, or `[7]` for an empty paragraph. */
 const label = (n: number, id: string | null | undefined) => (id ? `[${n} ${id}]` : `[${n}]`)
 
@@ -225,7 +238,7 @@ function lines(e: WordEngine, from: number, to: number, history?: History): stri
     // A table cell's paragraph says which cell: (in a table, row 2, column 3).
     const where = p.path.length >= 4 ? ` (in a table, row ${p.path[p.path.length - 3] + 1}, column ${p.path[p.path.length - 2] + 1})` : p.path.length > 1 ? ' (in a table)' : ''
     const by = p.text.trim() ? history?.label(i) : null
-    out.push(`${label(i, ids[i - 1])}${style ? ` (${style})` : ''}${where}${by ? ` {by ${by}}` : ''} ${p.startsPage ? '[page break]' : ''}${shown(p.text)}`)
+    out.push(`${label(i, ids[i - 1])}${style ? ` (${style})` : ''}${where}${by ? ` {by ${by}}` : ''} ${p.startsPage ? '[page break]' : ''}${described(e, p)}`)
   }
   return out
 }
@@ -610,8 +623,8 @@ function fillTable(e: WordEngine, table: number[], cells: unknown[][], r0 = 0, c
 }
 
 
-/** The nth picture in a paragraph, selected, as the editor's state sees it. */
-function selectPicture(e: WordEngine, n: number, which: number) {
+/** Selects the nth picture or other object in a paragraph. */
+function selectObject(e: WordEngine, n: number, which: number) {
   const p = para(paragraphsOf(e), n)
   let at = -1
   for (let k = 0; k < which; k++) {
@@ -620,6 +633,13 @@ function selectPicture(e: WordEngine, n: number, which: number) {
   }
   if (at < 0) throw new ToolError(which === 1 ? `Paragraph ${n} has no picture.` : `Paragraph ${n} has fewer than ${which} pictures.`)
   select(e, [p.path, at], [p.path, at + 1])
+  e.doc.pickDrawing()
+  e.refresh()
+}
+
+/** The nth picture in a paragraph, selected, as the editor's state sees it. */
+function selectPicture(e: WordEngine, n: number, which: number) {
+  selectObject(e, n, which)
   const img = e.state.image
   if (!img) throw new ToolError(`That picture in paragraph ${n} can’t be changed here.`)
   return img
@@ -1163,56 +1183,15 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
     case 'edit_picture': {
       const n = need(at('paragraph'), 'paragraph')
       const which = int(args, 'picture') ?? 1
-      const img = selectPicture(e, n, which)
-      if (args.reset === true) {
-        const c = img.crop
-        let uncropped = { w: img.widthEmu, h: img.heightEmu }
-        grouped(e, () => {
-          // Uncropped first, at the scale it shows now; then its own size where Writan knows it.
-          if (c.left || c.top || c.right || c.bottom) {
-            const w = img.widthEmu / Math.max(0.01, 1 - (c.left + c.right) / 100)
-            const h = img.heightEmu / Math.max(0.01, 1 - (c.top + c.bottom) / 100)
-            e.run({ cmd: 'cropImage', left: 0, top: 0, right: 0, bottom: 0, widthEmu: Math.round(w), heightEmu: Math.round(h) })
-            uncropped = { w: Math.round(w), h: Math.round(h) }
-          }
-          e.run({ cmd: 'resetImageSize' })
-        })
-        // Only a size that changed is known to be the picture's own (Writan can't read some kinds').
-        const now = e.state.image
-        const sized = now && (Math.abs(now.widthEmu - uncropped.w) > 1 || Math.abs(now.heightEmu - uncropped.h) > 1)
-        const text = sized ? 'Uncropped, and back to its own size.' : 'Uncropped. Its size is as below; give width or height to change it.'
-        return { text, after: () => pictureNow(e, n, which) }
-      }
-      const w0 = num(args, 'width')
-      const h0 = num(args, 'height')
-      const sides = ['left', 'top', 'right', 'bottom'].map((k) => num(args, k))
-      if (w0 === undefined && h0 === undefined && sides.every((v) => v === undefined)) throw new ToolError('Give width, height, left, top, right, bottom or reset.')
-      let w = img.widthEmu
-      let h = img.heightEmu
-      if (w0 !== undefined) w = w0 * EMU
-      if (h0 !== undefined) h = h0 * EMU
-      if (w0 !== undefined && h0 === undefined) h = (img.heightEmu * w) / img.widthEmu
-      if (h0 !== undefined && w0 === undefined) w = (img.widthEmu * h) / img.heightEmu
-      if (sides.every((v) => v === undefined)) {
-        if (!img.canResize) throw new ToolError('That picture can’t be resized here.')
-        e.run({ cmd: 'imageSize', widthEmu: Math.round(w), heightEmu: Math.round(h) })
-      } else {
-        if (!img.canCrop) throw new ToolError('That picture can’t be cropped here.')
-        const was = [img.crop.left, img.crop.top, img.crop.right, img.crop.bottom].map((v) => v / 100)
-        const crop = sides.map((v, i) => {
-          if (v !== undefined && (v < 0 || v >= 1)) throw new ToolError('left, top, right and bottom are shares of the picture, from 0 to under 1, like 0.1.')
-          return v ?? was[i]
-        })
-        if (crop[0] + crop[2] > 0.98 || crop[1] + crop[3] > 0.98) throw new ToolError('That would cut away the whole picture.')
-        // Unless a size is given, the picture keeps its scale and shows a different part of itself.
-        if (w0 === undefined && h0 === undefined) {
-          const full = [img.widthEmu / Math.max(0.01, 1 - was[0] - was[2]), img.heightEmu / Math.max(0.01, 1 - was[1] - was[3])]
-          w = full[0] * (1 - crop[0] - crop[2])
-          h = full[1] * (1 - crop[1] - crop[3])
-        }
-        e.run({ cmd: 'cropImage', left: crop[0] * 100, top: crop[1] * 100, right: crop[2] * 100, bottom: crop[3] * 100, widthEmu: Math.round(w), heightEmu: Math.round(h) })
-      }
-      return { text: 'Done.', after: () => pictureNow(e, n, which) }
+      selectObject(e, n, which)
+      const alt = altArg(args, e.state.alt)
+      if (alt?.decorative && !e.state.decorates) throw new ToolError('That’s a shape from an older Word, which can’t be marked decorative. Give it alt_text.')
+      const shaped = ['width', 'height', 'left', 'top', 'right', 'bottom'].some((k) => args[k] !== undefined) || args.reset === true
+      return grouped(e, () => {
+        const answer = alt && !shaped ? { text: 'Done.', after: () => pictureNow(e, n, which) } : shapePicture(e, args, n, which, selectPicture(e, n, which))
+        if (alt) e.run({ cmd: 'altText', alt })
+        return answer
+      })
     }
     case 'add_picture': {
       const what = 'after (the paragraph to put it after, by number or id; 0 for the start)'
@@ -1225,6 +1204,10 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
       const now = paragraphsOf(e)
       const after = need(at('after', false, now), what)
       if (after < 0 || after > now.length) throw new ToolError(`after is a paragraph number from 0 to ${now.length}.`)
+      const n = after + 1
+      const w = num(args, 'width')
+      const h = num(args, 'height')
+      const alt = altArg(args, { text: '', decorative: false })
       grouped(e, () => {
         if (after === 0) {
           select(e, [para(now, 1).path, 0])
@@ -1237,28 +1220,84 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
         }
         e.doc.insertImage(pic.bytes, pic.type, pic.width, pic.height)
         e.refresh()
+        if (w !== undefined || h !== undefined) {
+          const img = selectPicture(e, n, 1)
+          const ww = w !== undefined ? w * EMU : (img.widthEmu * (h! * EMU)) / img.heightEmu
+          const hh = h !== undefined ? h * EMU : (img.heightEmu * (w! * EMU)) / img.widthEmu
+          e.run({ cmd: 'imageSize', widthEmu: Math.round(ww), heightEmu: Math.round(hh) })
+        }
+        if (alt) {
+          selectPicture(e, n, 1)
+          e.run({ cmd: 'altText', alt })
+        }
       })
-      const n = after + 1
-      const w = num(args, 'width')
-      const h = num(args, 'height')
-      if (w !== undefined || h !== undefined) {
-        const img = selectPicture(e, n, 1)
-        const ww = w !== undefined ? w * EMU : (img.widthEmu * (h! * EMU)) / img.heightEmu
-        const hh = h !== undefined ? h * EMU : (img.heightEmu * (w! * EMU)) / img.widthEmu
-        e.run({ cmd: 'imageSize', widthEmu: Math.round(ww), heightEmu: Math.round(hh) })
-      }
       return { text: `Put the picture in as paragraph ${n}.`, after: () => pictureNow(e, n, 1) }
     }
   }
   throw new ToolError(`${name} isn’t for Word documents.`)
 }
 
+/** What edit_picture does to a selected picture's size and crop. */
+function shapePicture(e: WordEngine, args: Args, n: number, which: number, img: ReturnType<typeof selectPicture>): Answer {
+  if (args.reset === true) {
+    const c = img.crop
+    let uncropped = { w: img.widthEmu, h: img.heightEmu }
+    grouped(e, () => {
+      // Uncropped first, at the scale it shows now; then its own size where Writan knows it.
+      if (c.left || c.top || c.right || c.bottom) {
+        const w = img.widthEmu / Math.max(0.01, 1 - (c.left + c.right) / 100)
+        const h = img.heightEmu / Math.max(0.01, 1 - (c.top + c.bottom) / 100)
+        e.run({ cmd: 'cropImage', left: 0, top: 0, right: 0, bottom: 0, widthEmu: Math.round(w), heightEmu: Math.round(h) })
+        uncropped = { w: Math.round(w), h: Math.round(h) }
+      }
+      e.run({ cmd: 'resetImageSize' })
+    })
+    // Only a size that changed is known to be the picture's own (Writan can't read some kinds').
+    const now = e.state.image
+    const sized = now && (Math.abs(now.widthEmu - uncropped.w) > 1 || Math.abs(now.heightEmu - uncropped.h) > 1)
+    const text = sized ? 'Uncropped, and back to its own size.' : 'Uncropped. Its size is as below; give width or height to change it.'
+    return { text, after: () => pictureNow(e, n, which) }
+  }
+  const w0 = num(args, 'width')
+  const h0 = num(args, 'height')
+  const sides = ['left', 'top', 'right', 'bottom'].map((k) => num(args, k))
+  if (w0 === undefined && h0 === undefined && sides.every((v) => v === undefined)) throw new ToolError('Give width, height, left, top, right, bottom, reset, alt_text or decorative.')
+  let w = img.widthEmu
+  let h = img.heightEmu
+  if (w0 !== undefined) w = w0 * EMU
+  if (h0 !== undefined) h = h0 * EMU
+  if (w0 !== undefined && h0 === undefined) h = (img.heightEmu * w) / img.widthEmu
+  if (h0 !== undefined && w0 === undefined) w = (img.widthEmu * h) / img.heightEmu
+  if (sides.every((v) => v === undefined)) {
+    if (!img.canResize) throw new ToolError('That picture can’t be resized here.')
+    e.run({ cmd: 'imageSize', widthEmu: Math.round(w), heightEmu: Math.round(h) })
+  } else {
+    if (!img.canCrop) throw new ToolError('That picture can’t be cropped here.')
+    const was = [img.crop.left, img.crop.top, img.crop.right, img.crop.bottom].map((v) => v / 100)
+    const crop = sides.map((v, i) => {
+      if (v !== undefined && (v < 0 || v >= 1)) throw new ToolError('left, top, right and bottom are shares of the picture, from 0 to under 1, like 0.1.')
+      return v ?? was[i]
+    })
+    if (crop[0] + crop[2] > 0.98 || crop[1] + crop[3] > 0.98) throw new ToolError('That would cut away the whole picture.')
+    // Unless a size is given, the picture keeps its scale and shows a different part of itself.
+    if (w0 === undefined && h0 === undefined) {
+      const full = [img.widthEmu / Math.max(0.01, 1 - was[0] - was[2]), img.heightEmu / Math.max(0.01, 1 - was[1] - was[3])]
+      w = full[0] * (1 - crop[0] - crop[2])
+      h = full[1] * (1 - crop[1] - crop[3])
+    }
+    e.run({ cmd: 'cropImage', left: crop[0] * 100, top: crop[1] * 100, right: crop[2] * 100, bottom: crop[3] * 100, widthEmu: Math.round(w), heightEmu: Math.round(h) })
+  }
+  return { text: 'Done.', after: () => pictureNow(e, n, which) }
+}
+
 function pictureNow(e: WordEngine, n: number, which: number): string {
   try {
-    const img = selectPicture(e, n, which)
+    selectObject(e, n, which)
+    const img = e.state.image
+    if (!img) return `\nThe drawing in paragraph ${n}: ${altNow(e.state.alt) || 'no alt text'}.`
     const c = img.crop
     const cropped = [c.left && `${Math.round(c.left)}% left`, c.top && `${Math.round(c.top)}% top`, c.right && `${Math.round(c.right)}% right`, c.bottom && `${Math.round(c.bottom)}% bottom`].filter(Boolean)
-    return `\nThe picture in paragraph ${n} is now ${Math.round(img.widthEmu / EMU)} × ${Math.round(img.heightEmu / EMU)} pixels${cropped.length ? `, cropped ${cropped.join(', ')}` : ''}.`
+    return `\nThe picture in paragraph ${n} is now ${Math.round(img.widthEmu / EMU)} × ${Math.round(img.heightEmu / EMU)} pixels${cropped.length ? `, cropped ${cropped.join(', ')}` : ''}${altNow(e.state.alt) && `, ${altNow(e.state.alt)}`}.`
   } catch {
     return ''
   }

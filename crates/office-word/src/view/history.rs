@@ -173,8 +173,8 @@ pub fn para_hash(p: &Paragraph) -> u64 {
                 let _ = write!(out, "\u{3}{kind:?}");
             }
             // Where a picture's bytes are kept changes when it's saved; what it shows doesn't.
-            Inline::Image(Image { width, height, name, description, .. }) => {
-                let _ = write!(out, "\u{3}img{}x{}{name}{description:?}", width.0, height.0);
+            Inline::Image(Image { width, height, name, description, decorative, .. }) => {
+                let _ = write!(out, "\u{3}img{}x{}{name}{description:?}{decorative}", width.0, height.0);
             }
             // Fields, bookmarks and equations: what they say. Their ids can be renumbered.
             Inline::Raw { xml } => {

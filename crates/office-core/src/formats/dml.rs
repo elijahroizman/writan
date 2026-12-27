@@ -175,7 +175,7 @@ pub const PPR: &[&[&str]] = &[
 ];
 
 /// Sets an attribute, or removes it for `None`.
-pub(crate) fn set_opt(el: &mut Element, local: &str, value: Option<String>) {
+pub fn set_opt(el: &mut Element, local: &str, value: Option<String>) {
     match value {
         Some(v) => el.set_attr("", local, v),
         None => {
