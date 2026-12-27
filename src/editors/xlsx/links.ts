@@ -1,13 +1,10 @@
-// Links on cells: making one from what was typed, and opening one (lib/linkAddress.ts says what may be).
+// Opening a cell's link (lib/linkAddress.ts says what may be).
 
 import type { SheetsEngine } from '../../engine/sheets/engine'
 import { kindFromPath } from '../../lib/kinds'
-import { filePath, linkAddress, SCHEME } from '../../lib/linkAddress'
+import { filePath, SCHEME } from '../../lib/linkAddress'
 import { isTauri, openExternal, showMessage } from '../../lib/platform'
 import { useWorkspace } from '../../state/workspace'
-
-/** The address a link gets for what was typed, or null for one Writan wouldn't open. */
-export const addressFor = (typed: string, engine: SheetsEngine) => linkAddress(typed, (text) => engine.doc.findPlace(engine.state.sheet, text).length > 0)
 
 /** Opens a cell's link: a place in the workbook, a web page or an email, or a file in a tab. */
 export async function openCellLink(engine: SheetsEngine, address: string, book: string | null): Promise<void> {

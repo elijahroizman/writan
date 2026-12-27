@@ -1,6 +1,7 @@
 // What an address in a file's link means. A file can say anything there, so only web and email addresses
 // go to the system (`openExternal`), and only files Writan opens itself are opened, in a tab.
 
+import type { SheetsEngine } from '../engine/sheets/engine'
 import { kindFromPath } from './kinds'
 import { dirname, isWebLink, joinPath } from './platform'
 
@@ -20,6 +21,9 @@ export function linkAddress(typed: string, isPlace: (text: string) => boolean): 
   if (kindFromPath(text.split('#')[0]) && !HOST.test(text)) return text
   return `https://${text}`
 }
+
+/** The same for a link in a workbook. */
+export const addressFor = (typed: string, engine: SheetsEngine) => linkAddress(typed, (text) => engine.doc.findPlace(engine.state.sheet, text).length > 0)
 
 /**
  * The file a link names, from the folder of the workbook at `book`, or null when it isn't one to open.
