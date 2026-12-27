@@ -205,8 +205,9 @@ export const SLIDES_TOOLS: Tool[] = [
         data: {
           type: 'array',
           items: { type: 'array', items: { type: ['string', 'number', 'null'] } },
-          description: 'All of it, like [["", "North", "South"], ["Q1", 12, 9], ["Q2", 15, 11]]: the series’ names first, then a row for each category, or for a scatter chart each x.',
+          description: 'All of it, like [["", "North", "South"], ["Q1", 12, 9], ["Q2", 15, 11]]: the series’ names first, then a row for each category, or for a scatter or bubble chart each x.',
         },
+        sizes: { type: 'array', items: { type: 'array', items: { type: ['number', 'null'] } }, description: 'For a bubble chart, with data: a list of sizes for each series, a row each.' },
         kind: { type: 'string', enum: CHART_KINDS, description: 'Default column.' },
         grouping: { type: 'string', enum: Object.keys(CHART_GROUPINGS), description: 'percent stacks to 100%.' },
         title: { type: 'string', description: '"" removes it.' },
@@ -316,7 +317,11 @@ function chartLines(chart: ChartInfo, depth: number): string[] {
   const { kind, grouping, title, axes, legend, series } = chart
   const about = [kind ? `${grouping === 'stacked' ? 'stacked ' : grouping === 'percentStacked' ? '100% stacked ' : ''}${kind} chart` : 'chart', title && `titled “${title}”`, axes?.[0] && `x axis “${axes[0]}”`, axes?.[1] && `y axis “${axes[1]}”`, kind && `legend ${legend ?? 'none'}`]
   const { categories } = tableOf(chart)
-  const rows = categories.slice(0, 40).map((c, i) => [c, ...series.map((s) => s.values[i] ?? '')].join(' | '))
+  // The group a row is in, and a bubble's size, in brackets beside what they're about.
+  const own = new Set(series.map((s) => s.categories.join())).size > 1 && series.every((s) => s.numeric)
+  const group = (i: number) => (chart.groups ?? []).map((g) => `${g.slice(0, i + 1).findLast(Boolean) ?? ''} / `).join('')
+  const value = (s: ChartInfo['series'][number], i: number) => `${own ? `x ${s.categories[i] ?? ''}: ` : ''}${s.values[i] ?? ''}${s.sizes[i] ? ` (size ${s.sizes[i]})` : ''}`
+  const rows = categories.slice(0, 40).map((c, i) => [own ? i + 1 : group(i) + c, ...series.map((s) => value(s, i))].join(' | '))
   const pad = '  '.repeat(depth)
   return [`${pad}${about.filter(Boolean).join('; ')}`, `${pad}data: ${['', ...series.map((s) => s.name)].join(' | ')}`, ...rows.map((r) => `${pad}  ${r}`), ...(categories.length > 40 ? [`${pad}  and ${categories.length - 40} more rows`] : [])]
 }
@@ -336,6 +341,12 @@ function chartTable(given: unknown): Pick<ChartTable, 'categories' | 'series'> {
   return { categories: rows.map((row) => String(row[0] ?? '')), series }
 }
 
+function chartSizes(given: unknown, data: Pick<ChartTable, 'categories' | 'series'> | undefined): (number | null)[][] {
+  const fits = data && Array.isArray(given) && given.length === data.series.length && given.every((l) => Array.isArray(l) && l.length === data.categories.length && l.every((v) => v === null || (typeof v === 'number' && Number.isFinite(v))))
+  if (!fits) throw new ToolError('sizes goes with data, and is a list of numbers for each series, one for each row.')
+  return given as (number | null)[][]
+}
+
 function setChart(e: SlidesEngine, args: Args): Answer {
   const i = placeIndex(e, args.slide)
   const given = str(args, 'shape')
@@ -353,11 +364,15 @@ function setChart(e: SlidesEngine, args: Args): Answer {
   const was = given ? e.chartInfo(i, Number(findShape(e, i, given).el.id)) : null
   if (given && !was) throw new ToolError(`Shape "${given}" isn’t a chart.`)
   // All of it before anything changes, as what's done by then would stay.
+  if (was && !was.growsSeries && was.grows && (kind || grouping || (data && data.series.length !== was.series.length))) throw new ToolError(`A stock chart keeps its kind and its ${was.series.length} series. Its rows can change.`)
   if (was && !was.grows && (data || kind || grouping)) throw new ToolError('Writan can’t change this chart’s kind, or how much data it has.')
   if (was && !was.kind && !kind && legend) throw new ToolError('Writan can’t move this chart’s legend.')
   const to = kind ?? (was ? was.kind : 'column')
   const round = to === 'pie' || to === 'doughnut'
   if ((round || (was && !was.axes && !kind)) && (str(args, 'x_title') ?? str(args, 'y_title')) !== undefined) throw new ToolError('This kind of chart has no axes to title.')
+  const bubbles = was?.series.some((s) => s.sizes.length > 0)
+  const sizes = args.sizes === undefined ? undefined : chartSizes(args.sizes, data)
+  if (sizes && (!bubbles || kind)) throw new ToolError('Only a bubble chart has sizes.')
   const count = data?.series.length ?? was?.series.length ?? (round || to === 'scatter' ? 1 : 3)
   if (colors.length > count) throw new ToolError(`colors has ${colors.length}, and the chart has ${plural(count, 'series', 'series')}.`)
   for (const k of ['x', 'y']) num(args, k)
@@ -370,7 +385,15 @@ function setChart(e: SlidesEngine, args: Args): Answer {
     }
     const chart = e.chartInfo(i, Number(id))!
     if (data || (given && (kind || grouping))) {
-      edit('table', JSON.stringify({ ...tableOf(chart), ...data, ...(kind && { kind }), ...(grouping && { grouping: CHART_GROUPINGS[grouping] }) }))
+      const table = tableOf(chart)
+      // The first series and rows stay the ones they were, with their looks, sizes and groups.
+      const next = data && {
+        categories: data.categories,
+        groups: table.groups?.map((g) => data.categories.map((_, n) => g[n] ?? '')),
+        series: data.series.map((s, n) => ({ ...s, sizes: bubbles ? (sizes?.[n] ?? data.categories.map((_, m) => table.series[n]?.sizes?.[m] ?? 1)) : undefined })),
+        tracked: false,
+      }
+      edit('table', JSON.stringify({ ...table, ...next, ...(kind && { kind }), ...(grouping && { grouping: CHART_GROUPINGS[grouping] }) }))
     }
     // A new chart of one series is titled after it, as PowerPoint's are.
     const title = str(args, 'title') ?? (!given && data && chart.title ? data.series[0].name : undefined)

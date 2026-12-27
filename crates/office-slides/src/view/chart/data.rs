@@ -21,8 +21,12 @@ pub struct ChartInfo {
     legend: Option<LegendPosition>,
     /// Its axes' titles, when it has axes that can have them.
     axes: Option<[String; 2]>,
-    /// Whether rows and series can be added and taken out.
+    /// Whether rows can be added and taken out, and series too.
     grows: bool,
+    grows_series: bool,
+    /// What its categories are grouped in, the widest groups first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    groups: Vec<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -60,9 +64,15 @@ impl SlidesView {
         if edit.field == Table {
             // It says all the data, so changes to that just before it don't count any more. What came before
             // those is about the series there were then.
+            let mut table = pptx::chart_table::ChartTable::parse(&edit.value);
             while updated.last().is_some_and(|e| matches!(e.field, Table | Name | Category | Value | Size)) {
-                updated.pop();
+                let earlier = updated.pop().filter(|e| e.field == Table);
+                if let Some((table, earlier)) = table.as_mut().zip(earlier.and_then(|e| pptx::chart_table::ChartTable::parse(&e.value))) {
+                    table.after(&earlier);
+                }
             }
+            let Some(table) = table.and_then(|t| serde_json::to_string(&t).ok()) else { return false };
+            edit.value = table;
         }
         let from = updated.iter().rposition(|e| e.field == Table).map_or(0, |i| i + 1);
         let same = |e: &ChartEdit| (e.field, e.series, e.point) == (edit.field, edit.series, edit.point);
@@ -123,6 +133,8 @@ fn info(doc: &Document, paint: &Paint, part: Option<&str>, content: &FrameConten
         legend: None,
         axes: None,
         grows: false,
+        grows_series: false,
+        groups: Vec::new(),
     };
     let title = if root.in_ns(ns::CX) {
         let (chart, region) = extended(root)?;
@@ -155,6 +167,8 @@ fn info(doc: &Document, paint: &Paint, part: Option<&str>, content: &FrameConten
             out.axes = chart.kind.has_axes().then(|| [chart.cat_title.unwrap_or_default(), chart.val_title.unwrap_or_default()]);
             out.axes = out.axes.filter(|_| chart.kind != ChartKind::Other);
             out.grows = pptx::chart_table::grows(root);
+            out.grows_series = pptx::chart_table::grows_series(root);
+            out.groups = pptx::chart_table::groups(root);
         }
         let single_name = match series.as_slice() {
             [s] => Some(s.name.as_str()),
