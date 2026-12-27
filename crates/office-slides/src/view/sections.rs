@@ -85,22 +85,18 @@ pub(super) fn keep_sections(live: &[Slide], after: &mut [Slide], moved: &Value) 
     }
 }
 
-/// Leaves slides in the sections they were put in since `before`, whatever `after` says. Returns whether
-/// there were any.
-pub(super) fn keep_moved(live: &[Slide], before: &[Slide], after: &mut [Slide]) -> bool {
-    let mut kept = false;
+/// Leaves slides in the sections they were put in since `before`, whatever `after` says.
+pub(super) fn keep_moved(live: &[Slide], before: &[Slide], after: &mut [Slide]) {
     if !any(live) && !any(after) {
-        return kept;
+        return;
     }
     let (live, before) = (by_part(live), by_part(before));
     for s in after {
         let Some((now, was)) = s.part.as_deref().and_then(|p| Some((*live.get(p)?, *before.get(p)?))) else { continue };
         if now != was {
             s.section.clone_from(now);
-            kept = true;
         }
     }
-    kept
 }
 
 /// A GUID made from `seed`, marked as a random one (version 4).
@@ -127,10 +123,19 @@ impl SlidesView {
         crate::ppt(&self.doc).map_or(&[], |p| &p.sections)
     }
 
-    /// Whether slides in this order can each be in the section they say.
-    pub(super) fn in_sections(&self, slides: &[Slide]) -> bool {
+    /// Whether a slide that's new since `before`, or was put in its section since, can't be in it where
+    /// it is now.
+    pub(super) fn misplaces(&self, before: &[Slide]) -> bool {
         let list = self.section_list();
-        places(slides, list).iter().zip(slides).all(|(at, s)| s.section.is_none() || list.get(*at).map(|x| &x.id) == s.section.as_ref())
+        if list.is_empty() {
+            return false;
+        }
+        let was = by_part(before);
+        let out = |s: &Slide, at: usize| list.iter().position(|x| Some(&x.id) == s.section.as_ref()).is_some_and(|own| own != at);
+        places(self.slides(), list)
+            .into_iter()
+            .zip(self.slides())
+            .any(|(at, s)| out(s, at) && s.part.as_deref().and_then(|p| was.get(p)).is_none_or(|was| **was != s.section))
     }
 
     pub fn sections(&self) -> Vec<SectionInfo> {
