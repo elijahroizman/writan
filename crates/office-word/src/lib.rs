@@ -287,7 +287,17 @@ pub(crate) fn ensure_style(doc: &mut Document, id: &str) -> bool {
     if word(doc).is_some_and(|w| w.styles.get(id).is_some()) || styles::builtin(id).is_none() {
         return false;
     }
-    let mut sheet = word(doc)
+    let mut sheet = style_sheet(doc);
+    styles::add_missing(&mut sheet, &[id.to_string()]);
+    let w = word_mut(doc);
+    w.styles = Styles::parse(&sheet);
+    w.styles_xml = Some(sheet);
+    true
+}
+
+/// The style sheet's markup, for what [`Styles`] doesn't read.
+pub(crate) fn style_sheet(doc: &Document) -> XmlDoc {
+    word(doc)
         .and_then(|w| w.styles_xml.clone())
         .or_else(|| {
             let pkg = doc.package.as_ref()?;
@@ -295,12 +305,7 @@ pub(crate) fn ensure_style(doc: &mut Document, id: &str) -> bool {
             let (_, part) = pkg.related(&main, kind::STYLES).ok()?.into_iter().next()?;
             pkg.xml(&part).ok()
         })
-        .unwrap_or_else(default_styles);
-    styles::add_missing(&mut sheet, &[id.to_string()]);
-    let w = word_mut(doc);
-    w.styles = Styles::parse(&sheet);
-    w.styles_xml = Some(sheet);
-    true
+        .unwrap_or_else(default_styles)
 }
 
 fn blocks(doc: &Document) -> &[Block] {

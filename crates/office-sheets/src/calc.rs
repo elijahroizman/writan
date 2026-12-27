@@ -767,7 +767,17 @@ impl CalcEngine {
             self.kept.remove(&k);
         }
         let Some(keys) = &self.cycle_keys else { return Vec::new() };
-        let (circular, held) = crate::evaluate_parsed(doc, now, &self.parsed, keys, before, Some(&self.tables));
+        let blocked = self.shown_blocked(doc);
+        let known = crate::Known {
+            tables: Some(&self.tables),
+            keep_stored: true,
+            circular: before,
+            arrays: Some(&self.arrays),
+            places: true,
+            blocked: Some(&blocked),
+            ..crate::Known::default()
+        };
+        let crate::SubsetEval { circular, held, .. } = crate::evaluate_subset(doc, now, &self.parsed, keys, known);
         self.kept.extend(held.iter().copied());
         self.untouched.extend(held);
         circular
@@ -852,6 +862,7 @@ impl CalcEngine {
         self.refill(doc, &exact);
         let mut all_keys: Vec<CellKey> = self.parsed.keys().copied().collect();
         all_keys.sort_unstable();
+        self.make_room(doc, &all_keys);
         let known = crate::Known {
             tables: Some(&self.tables),
             arrays: Some(&self.arrays),
@@ -883,6 +894,7 @@ impl CalcEngine {
             all.dedup();
         }
         let keys = &all[..];
+        self.make_room(doc, keys);
         let subset: FxHashSet<CellKey> = keys.iter().copied().collect();
         let exact = self.holders(doc);
         let known = crate::Known {

@@ -260,7 +260,7 @@ fn workbook(d: &mut Dice, rows: std::ops::Range<u32>) -> (Document, u32) {
             }
         }
     }
-    if d.one_in(4) && d.1 {
+    if d.one_in(4) {
         // An array formula that fills five cells of a column the others read.
         let (col, row) = (d.below(DATA), 2 + d.below(last - 6));
         let c = LETTERS[col as usize] as char;
@@ -383,13 +383,29 @@ fn share(seed: u64) -> Steps {
     steps
 }
 
+/// Sets how much a pass may remember, until the test ends, also when it fails: with `--test-threads=1`
+/// the next one runs in the same thread.
+struct Limit;
+
+impl Limit {
+    fn set(limit: usize) -> Limit {
+        super::LIMIT.set(limit);
+        Limit
+    }
+}
+
+impl Drop for Limit {
+    fn drop(&mut self) {
+        super::LIMIT.set(crate::MAX_LOOKUP_ENTRIES);
+    }
+}
+
 fn same_as_plain(what: &str, seed: u64, play: impl Fn() -> Steps) {
     super::PLAIN.set(true);
-    super::LIMIT.set(crate::MAX_LOOKUP_ENTRIES);
     let plain = play();
     super::PLAIN.set(false);
     // A pass that goes over the limit panics.
-    super::LIMIT.set([crate::MAX_LOOKUP_ENTRIES, crate::MAX_LOOKUP_ENTRIES, 150, 40][seed as usize / 3 % 4]);
+    let _limit = Limit::set([crate::MAX_LOOKUP_ENTRIES, crate::MAX_LOOKUP_ENTRIES, 150, 40][seed as usize / 3 % 4]);
     for (i, ((step, got), (plain_step, want))) in play().iter().zip(&plain).enumerate() {
         assert_eq!(step, plain_step, "{what} {seed}, step {i}");
         if got != want {
@@ -409,17 +425,14 @@ fn remembered_ranges_give_the_same_bits() {
 }
 
 /// What an edit works out again is what working everything out gives. Leaves out what keeps results
-/// from before (functions Writan doesn't have, iteration), array formulas an edit types over, and
-/// workbooks with circular references, whose list depends on where the search starts.
+/// from before (functions Writan doesn't have, iteration), and workbooks with circular references, whose
+/// list depends on where the search starts.
 #[test]
 fn edits_leave_nothing_stale() {
     for seed in TestNet::rounds(150) {
         let mut d = Dice(u64::from(seed), false);
         let (mut doc, last) = workbook(&mut d, 8..40);
         crate::excel_mut(&mut doc).iterate = false;
-        // Whole columns run to the last used row, which no edit but moving rows changes then.
-        let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
-        sheets.iter_mut().for_each(|s| s.set(CellRef::new(last + 20, 30), Value::Number(1.0)));
         crate::recalculate(&mut doc, Some(46000.5));
         let mut v = SheetsView::from_document_with_now(doc, Kind::Sheets, Some(46000.5));
         for step in 0..8 {
@@ -441,6 +454,33 @@ fn edits_leave_nothing_stale() {
             }
         }
     }
+}
+
+/// An array entered with Ctrl+Shift+Enter fills cells that aren't there yet, as after a row goes in among
+/// them, before anything reads them, and shows its result in one with a formula of its own.
+#[test]
+fn what_reads_an_arrays_new_cells_has_them() {
+    let at = |s: &str| CellRef::parse(s).unwrap();
+    let mut doc = Document::new(Kind::Sheets);
+    let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
+    for (row, n) in [1.0, 2.0, 3.0].into_iter().enumerate() {
+        sheets[0].set(CellRef::new(row as u32, 2), Value::Number(n));
+    }
+    let cell = sheets[0].cell_mut(at("B2"));
+    cell.formula = Some(Box::new("C1:C3*2".into()));
+    let f = Element::new(ns::X, "f").with_attr("", "t", "array").with_attr("", "ref", "B2:B4");
+    cell.origin = Origin::new(Element::new(ns::X, "c").with_child(f));
+    // Before the array in the sheet, so worked out first.
+    sheets[0].cell_mut(at("A1")).formula = Some(Box::new("SUM(B1:B9)".into()));
+    let mut v = SheetsView::from_document_with_now(doc, Kind::Sheets, Some(46000.5));
+    let total = |v: &SheetsView| v.cell_info(0, at("A1")).display;
+    assert_eq!(total(&v), "12", "opened");
+    v.set_input(0, at("B3"), "=1+1");
+    assert_eq!((v.cell_info(0, at("B3")).display, total(&v)), ("4".into(), "12".into()), "typed in");
+    assert!(v.undo());
+    v.shift_rows(0, 2, 1);
+    // Its range stays, C1:C4 is what it doubles now, and the 6 that was in its last cell is in B5.
+    assert_eq!((v.cell_info(0, at("B3")).display, total(&v)), ("4".into(), "12".into()), "a row in");
 }
 
 /// Worked out by hand, for the code that reading a range and remembering it share.
@@ -502,7 +542,7 @@ fn remembered_ranges_give_shared_copies_the_same_bits() {
 #[test]
 fn a_range_whose_formulas_fill_the_room_stays_under_the_limit() {
     for (formula, value) in [("LARGE(B1:B4,1)", 249.0), ("MATCH(300,B1:B4,1)", 4.0)] {
-        super::LIMIT.set(25);
+        let _limit = Limit::set(25);
         let mut doc = Document::new(Kind::Sheets);
         let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
         let mut set = |at: String, formula: String| {
@@ -547,7 +587,7 @@ fn a_range_cut_short_is_not_remembered() {
 /// its index: it has to say so itself, as no later formula will.
 #[test]
 fn a_lookup_without_room_for_its_index_keeps_its_stored_result() {
-    super::LIMIT.set(0);
+    let _limit = Limit::set(0);
     let mut doc = Document::new(Kind::Sheets);
     let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
     for (row, formula) in ["WEIRD(1)", "MATCH(5,A1:A1,0)", "VLOOKUP(5,A1:B1,1,FALSE)"].into_iter().enumerate() {

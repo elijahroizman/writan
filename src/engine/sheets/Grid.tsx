@@ -7,6 +7,7 @@ import { usePlaces } from '../../collab/state'
 import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
 import { useFieldSpelling } from '../../lib/fieldSpelling'
 import { isMac } from '../../lib/platform'
+import { isPainting, paintSelection, usePainting } from '../painter'
 import { useEngineSelector } from '../selector'
 import { darkHtml, useDarkPage } from '../pageColors'
 import { ChartSvg } from './Chart'
@@ -469,7 +470,7 @@ export const Grid = memo(function Grid({
     onSelectChart?.(null)
     inputRef.current?.focus({ preventScroll: true })
     const at = cellAt(e)
-    if (e.detail >= 2) {
+    if (e.detail >= 2 && !isPainting(engine)) {
       select(at, at)
       onEdit(engine.cell?.input ?? '')
       return
@@ -678,6 +679,7 @@ export const Grid = memo(function Grid({
       const d = drag.current
       drag.current = null
       const { sheet: curSheet } = dragCtxRef.current
+      if (d?.kind === 'cells' || d?.kind === 'cols' || d?.kind === 'rows') paintSelection(engine)
       if (d?.kind === 'fill') {
         const target = fillTargetRef.current
         fillTargetRef.current = null
@@ -1146,7 +1148,7 @@ export const Grid = memo(function Grid({
   )
 
   return (
-    <div className="sg-scroller" dir={g.rtl ? 'rtl' : 'ltr'} ref={scroller} onContextMenu={(e) => {
+    <div className={`sg-scroller ${usePainting(engine, !engine.readOnly)}`} dir={g.rtl ? 'rtl' : 'ltr'} ref={scroller} onContextMenu={(e) => {
       // The cell being typed in keeps the web view's menu, with its spelling corrections.
       if ((e.target as Element).closest('.sg-editor')) return
       e.preventDefault()

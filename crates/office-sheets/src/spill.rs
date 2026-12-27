@@ -219,7 +219,7 @@ pub(crate) fn fold(s: &mut Sheet) {
 
 /// An array formula's markup where its cell is moved to: a dynamic one's starts anew, and the
 /// range one entered with Ctrl+Shift+Enter fills moves along. Any other cell needs none.
-pub(crate) fn moved(cell: &SheetCell, from: CellRef, to: CellRef) -> Origin {
+pub(crate) fn moved(cell: &SheetCell, to: CellRef) -> Origin {
     let Some(((_, f), text)) = array(cell).zip(cell.formula.as_deref()) else { return Origin::default() };
     if is_dynamic(cell) {
         let mark = cell.origin.get().and_then(|c| c.attr("cm")?.parse().ok()).unwrap_or(1);
@@ -229,8 +229,9 @@ pub(crate) fn moved(cell: &SheetCell, from: CellRef, to: CellRef) -> Origin {
         }
         return origin;
     }
-    let Some(range) = f.attr("ref").and_then(Range::parse).filter(|r| r.start == from) else { return Origin::default() };
-    let end = CellRef::new(to.row + range.end.row - from.row, to.col + range.end.col - from.col);
+    // Measured from its own start: in what undo or sharing holds, the range may have moved before the cell.
+    let Some(Range { start, end }) = f.attr("ref").and_then(Range::parse) else { return Origin::default() };
+    let end = CellRef::new(to.row + end.row - start.row, to.col + end.col - start.col);
     let f = Element::new(ns::X, "f").with_attr("", "t", "array").with_attr("", "ref", Range { start: to, end }.to_string());
     Origin::new(Element::new(ns::X, "c").with_child(f.with_text(text.as_str())))
 }
@@ -397,6 +398,17 @@ impl CalcEngine {
         &self.spills.blocked
     }
 
+    /// The arrays whose cells say something is in their way, for a workbook whose arrays haven't been put
+    /// in place yet: #SPILL!, or #VALUE! as a file has it.
+    pub(crate) fn shown_blocked(&self, doc: &Document) -> FxHashMap<CellKey, Rect> {
+        let shows = |k: &CellKey| {
+            let value = sheets_of(doc).get(k.0).map(|s| s.value(CellRef::new(k.1, k.2)));
+            matches!(value, Some(Value::Error(e)) if matches!(&**e, "#SPILL!" | "#VALUE!"))
+        };
+        let alone = |(k, (rect, dynamic)): &(&CellKey, &(Rect, bool))| *dynamic && *rect == (k.1, k.1, k.2, k.2) && shows(k);
+        self.arrays.anchors.iter().filter(alone).map(|(k, (rect, _))| (*k, *rect)).collect()
+    }
+
     /// The arrays that hold their results. What reads one can be worked out from its cells, as they
     /// show what it came to.
     pub(crate) fn holders(&self, doc: &Document) -> FxHashSet<CellKey> {
@@ -492,6 +504,20 @@ impl CalcEngine {
         out.append(&mut self.spills.again);
         out.retain(|k| !self.arrays.anchors.contains_key(k) || self.parsed.contains_key(k));
         out
+    }
+
+    /// Puts a cell wherever one of `keys`, sorted, entered with Ctrl+Shift+Enter fills one that isn't there, as after a
+    /// row went in among them: what reads a range only reads the cells there are.
+    pub(crate) fn make_room(&self, doc: &mut Document, keys: &[CellKey]) {
+        for (key, (rect, dynamic)) in &self.arrays.anchors {
+            if *dynamic || keys.binary_search(key).is_err() {
+                continue;
+            }
+            let Some(sheet) = sheets(doc).get_mut(key.0) else { continue };
+            for (_, r, c) in cells(key.0, *rect) {
+                sheet.cell_mut(CellRef::new(r, c));
+            }
+        }
     }
 
     /// The arrays that have to give way for the one at `key` to fill `rect`, or `None` if something

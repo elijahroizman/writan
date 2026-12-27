@@ -84,9 +84,9 @@ pub fn boundary(p: &mut Paragraph, offset: u32) -> usize {
     p.content.len()
 }
 
-/// The run formatting at `offset`: of the text before it, or after it at the paragraph's start,
-/// or the paragraph mark's in an empty paragraph. What typing there starts with.
-pub fn props_at(p: &Paragraph, offset: u32) -> RunProps {
+/// The run at `offset`: the one the text before it is in, or the text after it at the paragraph's
+/// start.
+pub fn run_at(p: &Paragraph, offset: u32) -> Option<&Run> {
     let mut at = 0;
     let mut before: Option<&Run> = None;
     let mut after: Option<&Run> = None;
@@ -102,7 +102,13 @@ pub fn props_at(p: &Paragraph, offset: u32) -> RunProps {
         }
         at += n;
     }
-    before.or(after).map(|r| r.props.clone()).or_else(|| p.mark.as_deref().cloned()).unwrap_or_default()
+    before.or(after)
+}
+
+/// The run formatting at `offset`: of the text before it, or after it at the paragraph's start,
+/// or the paragraph mark's in an empty paragraph. What typing there starts with.
+pub fn props_at(p: &Paragraph, offset: u32) -> RunProps {
+    run_at(p, offset).map(|r| r.props.clone()).or_else(|| p.mark.as_deref().cloned()).unwrap_or_default()
 }
 
 /// The link on the text before `offset`, if text typed there should join it: only inside a

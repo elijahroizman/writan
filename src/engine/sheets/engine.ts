@@ -526,6 +526,7 @@ function serialNow() {
 }
 
 export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
+  readonly kind = 'sheets'
   /** `veryHidden` ones are hidden so that Excel doesn't offer to show them. */
   sheets: { name: string; hidden: boolean; veryHidden?: boolean }[] = []
   state: SheetState = { sheet: 0, anchor: [0, 0], focus: [0, 0], canUndo: false, canRedo: false, dirty: false, csv: false, encoding: null, encodings: [], circular: [] }
@@ -577,6 +578,14 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
       }
       return e
     })
+  }
+
+  copyFormat() {
+    return this.run<string | null>({ cmd: 'copyFormat', sheet: this.state.sheet, range: this.range })
+  }
+
+  paintFormat(look: string) {
+    return this.run<boolean>({ cmd: 'paintFormat', sheet: this.state.sheet, range: this.range, look })
   }
 
   run<T = unknown>(cmd: Record<string, unknown> & { cmd: string }): T {
