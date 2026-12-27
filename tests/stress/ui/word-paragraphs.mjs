@@ -55,6 +55,12 @@ try {
   await shot('tabs')
   await section.getByRole('button', { name: 'Add tab stop' }).click()
   check('another goes half an inch on', (await ppr(0)).includes('w:pos="6480"'), await ppr(0))
+  const first = section.getByLabel('Position in inches').first()
+  await first.focus()
+  for (let i = 0; i < 3; i++) await first.press('ArrowUp')
+  await first.press('Enter')
+  check('the arrow keys move one past another', (await ppr(0)).includes('w:pos="6480"') && (await ppr(0)).includes('w:pos="6840"') && !(await ppr(0)).includes('w:pos="5760"'), await ppr(0))
+  await page.keyboard.press('ControlOrMeta+z')
   await section.getByRole('button', { name: 'Remove tab stop' }).last().click()
   check('and can be removed', !(await ppr(0)).includes('w:pos="6480"'), await ppr(0))
 

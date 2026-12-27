@@ -73,7 +73,7 @@ fn a_paragraph_takes_and_loses_each() {
 
     let none = |side: &str| json!({ "side": side, "line": "none" });
     set(&mut v, json!({ "tabs": [], "borders": [none("left"), none("top")], "shading": "", "keepNext": false }));
-    assert_eq!(ppr(&mut v, 0).replace("<w:pPr/>", ""), was.replace("<w:pPr/>", ""));
+    assert_eq!(ppr(&mut v, 0), was);
     v.undo();
     assert_eq!(format(&v), format(&again));
     v.undo();
@@ -90,7 +90,7 @@ fn what_the_style_says_is_turned_off_only_where_it_has_to_be() {
         (&json!(true), &json!("FFF2CC"), &json!("double"))
     );
     // The same again changes nothing.
-    set(&mut v, json!({ "keepNext": true, "tabs": styled["tabs"] }));
+    set(&mut v, json!({ "keepNext": true, "tabs": styled["tabs"], "borders": styled["borders"], "shading": styled["shading"] }));
     assert_eq!(ppr(&mut v, 1), r#"<w:pPr><w:pStyle w:val="Framed"/></w:pPr>"#);
     set(
         &mut v,
@@ -103,8 +103,20 @@ fn what_the_style_says_is_turned_off_only_where_it_has_to_be() {
             r#"<w:tabs><w:tab w:val="clear" w:pos="1440"/><w:tab w:val="left" w:pos="2880"/></w:tabs></w:pPr>"#
         )
     );
+    // Back as the style has it, it's the style's again.
+    let off = ppr(&mut v, 1);
+    set(&mut v, json!({ "keepNext": true, "tabs": styled["tabs"], "borders": styled["borders"], "shading": styled["shading"] }));
+    assert_eq!(ppr(&mut v, 1), r#"<w:pPr><w:pStyle w:val="Framed"/></w:pPr>"#);
+    v.undo();
+    assert_eq!(ppr(&mut v, 1), off);
     let now = format(&v);
     assert_eq!((&now["keepNext"], &now["shading"], &now["borders"]), (&json!(false), &json!(""), &json!([])));
+    // The same lines are the same, whichever of them the style has.
+    let lines = json!([{ "side": "top", "line": "single", "size": 4, "color": "2f5496" }, { "side": "bottom", "line": "single", "size": 4, "color": "auto" }]);
+    select(&mut v, 0, 1);
+    set(&mut v, json!({ "borders": lines }));
+    assert_eq!(format(&v)["borders"].as_array().map(Vec::len), Some(2));
+    v.undo();
     // Two that differ say so by saying nothing, and which stops they share.
     select(&mut v, 0, 1);
     let both = format(&v);
@@ -118,7 +130,7 @@ fn what_the_style_says_is_turned_off_only_where_it_has_to_be() {
     assert_eq!(format(&v)["tabs"].as_array().unwrap().iter().map(|t| t["at"].as_i64().unwrap()).collect::<Vec<_>>(), [2880, 4320, 9000]);
     select(&mut v, 0, 1);
     set(&mut v, json!({ "tabs": [] }));
-    assert_eq!([ppr(&mut v, 0).replace("<w:pPr/>", ""), ppr(&mut v, 1)], was);
+    assert_eq!([ppr(&mut v, 0), ppr(&mut v, 1)], was);
 }
 
 #[test]
@@ -127,6 +139,9 @@ fn changes_are_tracked_and_shared() {
     v.set_author("Ada");
     v.set_tracking(true);
     select(&mut v, 0, 0);
+    // Nothing to change is no change.
+    set(&mut v, json!({ "tabs": [], "shading": "", "borders": [{ "side": "top", "line": "none" }] }));
+    assert!(!ppr(&mut v, 0).contains("pPrChange"));
     set(&mut v, json!({ "keepNext": true }));
     let marked = ppr(&mut v, 0);
     assert!(marked.starts_with("<w:pPr><w:keepNext/><w:pPrChange ") && marked.ends_with("<w:pPr/></w:pPrChange></w:pPr>"), "{marked}");

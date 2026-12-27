@@ -1527,8 +1527,9 @@ impl WordView {
         if self.tracking() {
             for splice in &mut s {
                 let (Block::Paragraph(before), Block::Paragraph(after)) = (&splice.removed[0], &mut splice.inserted[0]) else { continue };
-                let markup = |p: &Paragraph| p.origin.get().and_then(|o| o.child(ns::W, "pPr")).cloned();
-                if before.props != after.props || !crate::styles::same(markup(before).as_ref(), markup(after).as_ref()) {
+                let (was, now) = (before.origin.get(), after.origin.get());
+                let [was, now] = [was, now].map(|o| o.and_then(|o| o.child(ns::W, "pPr")));
+                if before.props != after.props || !crate::styles::same(was, now) {
                     self.mark_paragraph(before, after);
                     splice.apply(self.blocks_mut(self.story));
                 }
