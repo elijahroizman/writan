@@ -142,10 +142,12 @@ pub(super) fn has_any(slide: &Slide) -> bool {
     comments::list(slide).next().is_some()
 }
 
-/// A slide's markup without its comments, for merging the rest.
+/// A slide's markup without its comments and animations, for merging the rest.
 pub(super) fn silent(slide: &Slide) -> Origin {
-    let Some(root) = slide.origin.get().filter(|_| has_any(slide)) else { return slide.origin.clone() };
+    let animated = |r: &&Element| r.child(ns::P, "timing").is_some();
+    let Some(root) = slide.origin.get().filter(|r| has_any(slide) || animated(r)) else { return slide.origin.clone() };
     let mut root = root.clone();
+    root.remove_children(ns::P, "timing");
     comments::put_list(&mut root, Vec::new());
     Origin::new(root)
 }
