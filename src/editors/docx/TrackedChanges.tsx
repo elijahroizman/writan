@@ -63,8 +63,9 @@ export function TrackedChanges() {
           Your changes are signed “Author”. <LinkButton onClick={() => void askName(TRACKING_NEEDS_NAME)}>Add your name</LinkButton>
         </Hint>
       )}
+      {/* The code that settles them loads as the pointer gets here, so it's there for the click. */}
       {changes.length > 0 && (
-        <>
+        <div style={{ display: 'contents' }} onMouseEnter={() => void editor.loadCommands().catch(() => {})}>
           <BlockRow end={<Switch label="Show markup" checked={markup} onChange={(show) => editor.showMarkup(show)} />}>Show markup</BlockRow>
           <div className="row">
             <Button style={{ flex: 1 }} onClick={() => resolve(true)} title="Keep every change and remove its mark">
@@ -96,7 +97,7 @@ export function TrackedChanges() {
           </ul>
           {unpaired && changes.includes(unpaired) && <Hint>Writan couldn't match both ends of this move. It remains unchanged.</Hint>}
           {changes.length > shown && <Button onClick={() => setShown(shown + SHOWN)}>Show {Math.min(SHOWN, changes.length - shown)} more</Button>}
-        </>
+        </div>
       )}
     </>
   )
