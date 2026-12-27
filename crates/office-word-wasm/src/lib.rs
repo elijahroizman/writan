@@ -102,6 +102,13 @@ commands! {
         name: String,
     },
     ClearFormatting,
+    /// How the selection looks, for `PaintFormat`; answers null when there's nothing to copy.
+    CopyFormat,
+    /// Makes the selection look so. `elsewhere`: it was copied in another document.
+    PaintFormat {
+        look: String,
+        elsewhere: bool,
+    },
     Align {
         to: String,
     },
@@ -914,6 +921,8 @@ impl WordDoc {
             Cmd::Color { hex } => v.set_color(&hex),
             Cmd::Highlight { name } => v.set_highlight(&name),
             Cmd::ClearFormatting => v.clear_formatting(),
+            Cmd::CopyFormat => out = serde_json::json!(v.copy_format()),
+            Cmd::PaintFormat { look, elsewhere } => out = serde_json::json!(v.paint_format(&look, elsewhere)),
             Cmd::Align { to } => v.align(&to),
             Cmd::Direction { rtl } => v.set_direction(rtl),
             Cmd::Style { id } => v.set_style(&id),

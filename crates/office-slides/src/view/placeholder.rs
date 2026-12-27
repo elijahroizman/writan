@@ -114,7 +114,7 @@ pub(super) fn grouped(slide: &Slide) -> bool {
 
 /// One element with everything `from` says, least specific first: a later one's attributes win, and
 /// its children replace those in the same slot of `order`.
-fn merged<'a>(name: &str, from: impl IntoIterator<Item = &'a Element>, order: &[&[&str]]) -> Element {
+pub(super) fn merged<'a>(name: &str, from: impl IntoIterator<Item = &'a Element>, order: &[&[&str]]) -> Element {
     let mut out = Element::new(ns::A, name);
     for el in from {
         for a in el.attrs.iter().filter(|a| a.ns.is_none()) {

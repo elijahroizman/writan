@@ -40,6 +40,7 @@ export const SHEETS_TOOLS: Tool[] = [
         document: doc,
         sheet,
         range,
+        like: { type: 'string', description: 'Cells on the sheet to copy all the formatting of, before the rest. A block of them repeats over `range`.' },
         bold: { type: 'boolean' },
         italic: { type: 'boolean' },
         underline: { type: 'boolean' },
@@ -359,7 +360,12 @@ export function sheetsTool(e: SheetsEngine, name: string, args: Args): Answer {
         patch.borders = borders
       }
       const merge = bool(args, 'merge')
-      if (!Object.keys(patch).length && merge === undefined) throw new ToolError('Give what to change: bold, italic, underline, strikethrough, font, size, color, fill, align, vertical_align, wrap, number_format, borders or merge.')
+      const like = str(args, 'like')
+      if (!Object.keys(patch).length && merge === undefined && !like) throw new ToolError('Give what to change: like, bold, italic, underline, strikethrough, font, size, color, fill, align, vertical_align, wrap, number_format, borders or merge.')
+      if (like) {
+        const look = e.run<string | null>({ cmd: 'copyFormat', sheet: s, range: rangeOf(like) })
+        if (look) e.run({ cmd: 'paintFormat', sheet: s, range: r, look })
+      }
       if (Object.keys(patch).length) e.run({ cmd: 'format', sheet: s, range: r, patch })
       if (merge !== undefined) {
         // The engine's merge is a toggle: it unmerges what the range touches, or else merges it.

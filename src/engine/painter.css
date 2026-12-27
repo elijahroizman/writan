@@ -1,0 +1,9 @@
+/* A brush, its bristles at the pointer's point. The page view is drawn in, so it's in both
+   black and white, to show on any color. */
+.painting,
+.painting * {
+  cursor:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' stroke-linecap='round' stroke-linejoin='round'%3E%3Cg fill='none' stroke='%23fff' stroke-width='4'%3E%3Cpath d='M9 13 19 3'/%3E%3Cpath d='M2 22c4 0 7-1 8-4 .6-2-1-4-3-4-3 0-3 3-5 8z'/%3E%3C/g%3E%3Cpath d='M9 13 19 3' stroke='%23000' stroke-width='2.5'/%3E%3Cpath d='M2 22c4 0 7-1 8-4 .6-2-1-4-3-4-3 0-3 3-5 8z' fill='%23000'/%3E%3C/svg%3E")
+      2 22,
+    copy !important;
+}

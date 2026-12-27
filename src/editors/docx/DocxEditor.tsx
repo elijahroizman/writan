@@ -49,7 +49,7 @@ import type { Rect } from '../../components/CropOverlay'
 import { CropOverlay } from '../../components/CropOverlay'
 import { CanvasBar, FindBar, UndoRedoButtons, Workbench, ZoomControls, PageColorsButton } from '../../components/Workbench'
 import { Button, IconButton, NumberField, Section, Segmented, SelectField, TableSizePicker } from '../../components/ui'
-import { Act, ActGrid, ColorDots, InspectorBlocks, TEXT_COLORS, Tools } from '../blocks'
+import { Act, ActGrid, ColorDots, FormatPainter, InspectorBlocks, painterActions, TEXT_COLORS, Tools } from '../blocks'
 import { CheckSection } from '../../check/CheckSection'
 import type { CommentEditor } from '../../engine/word/comments'
 import { commentEditor } from '../../engine/word/comments'
@@ -370,6 +370,7 @@ function DocxWorkbench({
         },
         print: () => printPages(editorRef.current),
         actions: {
+          ...painterActions(() => editorRef.current),
           'text.bold': () => runSlot(editorRef.current, 'text.bold'),
           'text.italic': () => runSlot(editorRef.current, 'text.italic'),
           'text.underline': () => runSlot(editorRef.current, 'text.underline'),
@@ -840,6 +841,7 @@ function Inspector({
               />
             </div>
             <Tools>
+              <FormatPainter engine={editor} />
               <CommandButton slot="text.bold" label={`Bold (${keyLabel('Mod+B')})`}>
                 <Bold size={15} />
               </CommandButton>

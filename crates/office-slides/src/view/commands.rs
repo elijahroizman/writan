@@ -901,7 +901,7 @@ impl SlidesView {
 
     /// Copies of a slide's frames `ids`, looking as they do there: a copy of a placeholder isn't one,
     /// so it has what it inherits written out.
-    fn copies(&self, slide: usize, ids: &[u32]) -> Vec<Frame> {
+    pub(super) fn copies(&self, slide: usize, ids: &[u32]) -> Vec<Frame> {
         let Some(s) = self.slides().get(slide) else { return Vec::new() };
         let mut frames: Vec<Frame> = s.frames.iter().filter(|f| ids.contains(&f.id)).cloned().collect();
         for f in &mut frames {
@@ -909,6 +909,20 @@ impl SlidesView {
             placeholder::write_out_members(&self.doc, &self.art, s, f);
         }
         frames
+    }
+
+    /// Names the pictures in a frame's markup by their media, not by `slide`'s relationships, so it
+    /// means the same anywhere in the deck. Gives those media.
+    pub(super) fn name_pictures_by_media(&self, slide: &Slide, f: &mut Frame) -> Vec<String> {
+        let mut found = Vec::new();
+        name_frame_pictures(f, &mut |id| {
+            let media = super::draw::related(self.doc.package.as_ref()?, slide.relationship_part()?, id)?;
+            self.media(&media)?;
+            self.media_type(&media)?;
+            found.push(media.clone());
+            Some(media_ref(&media))
+        });
+        found
     }
 
     /// The selected frames, for the clipboard (JSON).
@@ -957,13 +971,7 @@ impl SlidesView {
         let mut ids = BTreeSet::new();
         // Pictures in markup, as a shape's fill, are named by the slide's own relationships.
         for f in &mut frames {
-            name_frame_pictures(f, &mut |id| {
-                let media = super::draw::related(self.doc.package.as_ref()?, s.relationship_part()?, id)?;
-                self.media(&media)?;
-                self.media_type(&media)?;
-                ids.insert(media.clone());
-                Some(media_ref(&media))
-            });
+            ids.extend(self.name_pictures_by_media(s, f));
         }
         for f in &mut frames {
             for_each_picture(f, &mut |image| {
@@ -3166,7 +3174,7 @@ fn has_text(f: &Frame) -> bool {
     matches!(&f.content, FrameContent::Shape { text: Some(_), .. } | FrameContent::Table { .. })
 }
 
-fn frame_blocks(f: &Frame) -> Vec<Block> {
+pub(super) fn frame_blocks(f: &Frame) -> Vec<Block> {
     match &f.content {
         FrameContent::Shape { text: Some(body), .. } => body.paragraphs.iter().cloned().map(Block::Paragraph).collect(),
         FrameContent::Shape { text: None, .. } => vec![Block::Paragraph(Paragraph::default())],
@@ -3176,7 +3184,7 @@ fn frame_blocks(f: &Frame) -> Vec<Block> {
 }
 
 /// Runs `f` on a frame's text as engine blocks and puts the result back.
-fn with_frame_blocks(f: &mut Frame, edit: impl FnOnce(&mut Vec<Block>)) {
+pub(super) fn with_frame_blocks(f: &mut Frame, edit: impl FnOnce(&mut Vec<Block>)) {
     match &mut f.content {
         FrameContent::Shape { text, .. } => {
             let body = text.get_or_insert_with(|| TextBody { paragraphs: vec![Paragraph::default()], origin: Origin::default() });

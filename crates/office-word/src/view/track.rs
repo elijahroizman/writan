@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 use office_core::formats::docx::{patch_para_props, patch_run_props, PPR, RPR};
-use office_core::model::{Block, Change, Inline, Origin, Paragraph, Row, Tracked};
+use office_core::model::{Block, Change, Inline, Origin, Paragraph, Row, Run, Tracked};
 use office_core::xml::{ns, Element, Node};
 use office_engine::edit::{self, Edit, Splice};
 use office_engine::pos::{self, Path, Pos, Selection};
@@ -436,17 +436,19 @@ fn delete_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) -> i64
 /// Records a formatting change on each run of `new` whose formatting differs from what it was
 /// in `old` (the same paragraph before), keeping the old formatting in `w:rPrChange`. A run
 /// with a change recorded keeps the first; text this author inserted needs none. The paragraph
-/// mark keeps its formatting, which a change record there couldn't be rejected from.
-fn format_in_para(old: &Paragraph, new: &mut Paragraph, ids: &mut ChangeIds, theme: &office_core::drawing::Theme) -> bool {
+/// mark keeps its formatting, which a change record there couldn't be rejected from. Formatting only
+/// the markup has, which the model doesn't read, counts too: the format painter changes it.
+pub(super) fn format_in_para(old: &Paragraph, new: &mut Paragraph, ids: &mut ChangeIds, theme: &office_core::drawing::Theme) -> bool {
     let mut changed = false;
-    if new.mark != old.mark {
+    if new.mark != old.mark || marks_differ(old, new) {
         if text::len(new) > 0 {
             new.mark = old.mark.clone();
             changed = true;
         } else if new.origin.get().and_then(|o| o.path(ns::W, &["pPr", "rPr", "rPrChange"])).is_none() {
             // An empty paragraph shows its mark's formatting: that change is recorded there.
             let mut o = new.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "p"));
-            let had = o.path(ns::W, &["pPr", "rPr"]).cloned().unwrap_or_else(|| Element::new(ns::W, "rPr"));
+            let of = |o: &Element| o.path(ns::W, &["pPr", "rPr"]).cloned();
+            let had = old.origin.get().and_then(of).unwrap_or_else(|| Element::new(ns::W, "rPr"));
             let mut old_rpr = Element::new(ns::W, "rPr");
             old_rpr.children = had
                 .children
@@ -455,7 +457,7 @@ fn format_in_para(old: &Paragraph, new: &mut Paragraph, ids: &mut ChangeIds, the
                 .cloned()
                 .collect();
             patch_run_props(&old.mark.clone().unwrap_or_default(), &mut old_rpr, theme);
-            let mut now = had;
+            let mut now = of(&o).unwrap_or_else(|| Element::new(ns::W, "rPr"));
             patch_run_props(&new.mark.clone().unwrap_or_default(), &mut now, theme);
             now.place(change_element("rPrChange", &ids.take()).with_child(old_rpr), RPR);
             let ppr = o.child_or_insert(ns::W, "pPr");
@@ -469,12 +471,17 @@ fn format_in_para(old: &Paragraph, new: &mut Paragraph, ids: &mut ChangeIds, the
     for inline in &mut new.content {
         let n = text::inline_len(inline);
         if let Inline::Text(r) = inline {
-            let before = text::props_at(old, at + 1);
+            let was = text::run_at(old, at + 1);
+            let before = was.map(|r| r.props.clone()).or_else(|| old.mark.as_deref().cloned()).unwrap_or_default();
+            let markup = |r: Option<&Run>| r.and_then(|r| r.origin.get()).and_then(|o| o.child(ns::W, "rPr")).cloned();
+            let had = was.is_some_and(|w| w.origin.id() != r.origin.id()).then(|| markup(was));
+            let restyled = had.as_ref().is_some_and(|had| !same_look(had.as_ref(), markup(Some(r)).as_ref()));
             let own = r.tracked.inserted.as_ref().is_some_and(|c| ids.own(&c.author, &c.id));
             let has = r.origin.get().and_then(|o| o.path(ns::W, &["rPr", "rPrChange"])).is_some();
-            if n > 0 && before != r.props && !own && !has {
+            if n > 0 && (before != r.props || restyled) && !own && !has {
                 let mut o = r.origin.get().cloned().filter(|o| o.is(ns::W, "r")).unwrap_or_else(|| Element::new(ns::W, "r"));
-                let mut old_rpr = o.child(ns::W, "rPr").cloned().unwrap_or_else(|| Element::new(ns::W, "rPr"));
+                let had = had.unwrap_or_else(|| markup(Some(r)));
+                let mut old_rpr = had.unwrap_or_else(|| Element::new(ns::W, "rPr"));
                 patch_run_props(&before, &mut old_rpr, theme);
                 if o.child(ns::W, "rPr").is_none() {
                     o.children.insert(0, Node::Element(Element::new(ns::W, "rPr")));
@@ -490,6 +497,24 @@ fn format_in_para(old: &Paragraph, new: &mut Paragraph, ids: &mut ChangeIds, the
         at += n;
     }
     changed
+}
+
+/// Whether two runs' properties say the same.
+fn same_look(a: Option<&Element>, b: Option<&Element>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.same_content(b),
+        (a, b) => a.or(b).is_none_or(|e| e.elements().next().is_none()),
+    }
+}
+
+/// Whether the markup of two paragraphs' marks says something else, their tracked changes aside.
+fn marks_differ(old: &Paragraph, new: &Paragraph) -> bool {
+    let look = |p: &Paragraph| {
+        let mut rpr = p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "rPr"])).cloned()?;
+        rpr.clear(ns::W, &["ins", "del", "moveFrom", "moveTo"]);
+        Some(rpr)
+    };
+    old.origin.id() != new.origin.id() && !same_look(look(old).as_ref(), look(new).as_ref())
 }
 
 /// Whether a change's id is one of `ids`, which new ones always go at the end of.
