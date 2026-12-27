@@ -14,6 +14,9 @@ const shot = (name) => shots && page.screenshot({ path: join(shots, `${name}.png
 const menu = async (item) => {
   await page.getByRole('button', { name: 'Multilevel list' }).click()
   await page.getByRole('menuitem', { name: item }).waitFor()
+  // An item waits for the code that numbers lists, and does nothing if the selection moved in the
+  // meantime, as the next step's select() would on a slow runner.
+  await page.evaluate(() => window.__docxEditor.loadCommands())
   await shot('list-menu')
   await page.getByRole('menuitem', { name: item }).click()
 }
