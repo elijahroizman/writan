@@ -190,6 +190,17 @@ impl SheetsView {
     }
 
     pub(super) fn record(&mut self, mut steps: Vec<CStep>, before: SheetSel) {
+        // A row made for a cell that has to say it's hidden does so before the cell goes in, and after it's out.
+        for (sheet, row, hidden) in std::mem::take(&mut self.hidden_rows) {
+            let has = |s: &CStep| matches!(s, CStep::Cells { sheet: on, cells } if *on == sheet && cells.iter().any(|c| c.0.row == row));
+            let Some(at) = steps.iter().position(has) else { continue };
+            match at.checked_sub(1).map(|i| &mut steps[i]) {
+                Some(CStep::Rows { sheet: on, rows }) if *on == sheet && rows.last().is_some_and(|r| r.0 < row) => {
+                    rows.push((row, None, Some(hidden)));
+                }
+                _ => steps.insert(at, CStep::Rows { sheet, rows: vec![(row, None, Some(hidden))] }),
+            }
+        }
         let mut plan = CalcPlan::default();
         for s in &steps {
             self.update_calc_for_step(s, false, false, &mut plan);
@@ -393,7 +404,10 @@ impl SheetsView {
             let made = rest && !there(self);
             f(self, at);
             if made && there(self) {
-                hide_made(&mut self.sheets_mut()[sheet], at.row);
+                // It was hidden while the file didn't mention it, and still is.
+                let hidden = Origin::new(Element::new(ns::X, "row").with_attr("", "hidden", "1"));
+                apply_row_origin(&mut self.sheets_mut()[sheet], at.row, Some(&hidden));
+                self.hidden_rows.push((sheet, at.row, hidden));
             }
             let mut new = self.sheets().get(sheet).and_then(|s| s.cell(at)).cloned();
             // What an array put in a cell is its own there, and a value anywhere else.
@@ -1163,9 +1177,7 @@ impl SheetsView {
         let runs = runs.into_iter().rev().map(|(a, b)| super::Shift { sheet, rows: true, at: a, n: -(i64::from(b - a) + 1), with: 0 });
         let sel = self.sel;
         let Some((mut main, companions)) = self.shift_now_steps(&runs.collect::<Vec<_>>(), true) else { return };
-        if let CStep::Book { moved: Some(lines), .. } = &mut main {
-            lines[0].with = companions.len() as i32;
-        }
+        goes_with(&mut main, companions.len());
         self.changed(None);
         self.record(std::iter::once(main).chain(companions).collect(), sel);
     }
@@ -2047,7 +2059,7 @@ pub(super) fn put_cells_batch(s: &mut Sheet, cells: &[CellChange], undo: bool) {
         rows,
         |index, changes, row| {
             let keep = rest && row.is_some();
-            let mut row = row.unwrap_or_else(|| SheetRow { index, origin: super::hide::made_row(rest), ..Default::default() });
+            let mut row = row.unwrap_or_else(|| SheetRow { index, ..Default::default() });
             let columns = changes.chunk_by(|a, b| a.0.col == b.0.col).map(|col| (col[0].0.col, col.last().unwrap().1));
             patch_sorted(&mut row.cells, |c| c.col, columns, |_, target, _| target.clone());
             (keep || !row.cells.is_empty() || row.origin.get().is_some()).then_some(row)
@@ -2096,23 +2108,18 @@ fn patch_sorted<T: Default, C>(
     }
 }
 
-/// Hides a row just made for a cell, on a sheet that hides those its file doesn't mention.
-fn hide_made(s: &mut Sheet, row: u32) {
-    if let Ok(i) = s.rows.binary_search_by_key(&row, |r| r.index) {
-        s.rows[i].origin = super::hide::made_row(true);
+/// Says how many of the steps after one that inserts or deletes rows go with it.
+pub(super) fn goes_with(main: &mut CStep, n: usize) {
+    if let CStep::Book { shift, moved, .. } = main {
+        let first = moved.iter_mut().flatten().next();
+        shift.iter_mut().chain(first).for_each(|s| s.with = n as i32);
     }
 }
 
 /// Puts a cell back as it was (or removes it).
 pub(crate) fn put_cell(s: &mut Sheet, at: CellRef, cell: Option<SheetCell>) {
     match cell {
-        Some(c) => {
-            let made = s.rows.binary_search_by_key(&at.row, |r| r.index).is_err() && super::hide::rest_hidden(s);
-            *s.cell_mut(at) = c;
-            if made {
-                hide_made(s, at.row);
-            }
-        }
+        Some(c) => *s.cell_mut(at) = c,
         None => {
             if let Ok(i) = s.rows.binary_search_by_key(&at.row, |r| r.index) {
                 s.rows[i].cells.retain(|c| c.col != at.col);

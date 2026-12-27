@@ -263,6 +263,9 @@ impl SheetsView {
                 steps.extend(self.summarize(sheet, rows, *first));
             }
             let (from, to) = if rows { (area.start.row, area.end.row) } else { (area.start.col, area.end.col) };
+            // And what they add up outside it.
+            let spans = found.iter().flat_map(|f| &f.1);
+            let (from, to) = spans.fold((from, to), |(from, to), &(a, b)| (from.min(a), to.max(b)));
             steps.extend(self.outline_steps(sheet, rows, |now, _| {
                 loosen(now, |i| (from..=to).contains(&i));
                 for (a, b) in found.into_iter().flat_map(|f| f.1) {
@@ -675,6 +678,11 @@ mod tests {
         assert_eq!((shown(&mut v, true).as_str(), shown(&mut v, false).as_str(), hidden(&mut v)), ("", "", vec![]));
         v.auto_outline(0, Some(Range::parse("A2:D4").unwrap())).unwrap();
         assert_eq!(shown(&mut v, true), "1:1-2");
+        // Selecting only a total groups what it adds up, once.
+        for _ in 0..2 {
+            v.auto_outline(0, Some(Range::parse("A4:D4").unwrap())).unwrap();
+            assert_eq!(shown(&mut v, true), "1:1-2");
+        }
         // With the totals over what they add up, it says so.
         let mut v = SheetsView::blank(Kind::Sheets);
         put(
