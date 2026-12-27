@@ -198,7 +198,7 @@ try {
   const readDrawn = async () => (await codex.call('read_document', { document: drawn })).text
   const first = await readDrawn()
   check('read_document gives a drawing’s alt text', first.includes('[picture, alt text “An old box”]Words'), first)
-  const boxed = await codex.call('edit_picture', { document: drawn, paragraph: 1, alt_text: 'A box of tea' })
+  const boxed = await codex.call('edit_picture', { document: drawn, paragraph: 1, alt_text: 'A box of tea', reset: false })
   check('edit_picture gives a floating drawing alt text', !boxed.error && boxed.text.includes('alt text “A box of tea”') && (await readDrawn()).includes('[picture, alt text “A box of tea”]'), boxed.text)
   const plainBox = await codex.call('edit_picture', { document: drawn, paragraph: 1, decorative: true })
   check('…and marks it decorative', !plainBox.error && (await readDrawn()).includes('[picture, decorative]'), plainBox.text)

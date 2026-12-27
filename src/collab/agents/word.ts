@@ -1186,7 +1186,7 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
       selectObject(e, n, which)
       const alt = altArg(args, e.state.alt)
       if (alt?.decorative && !e.state.decorates) throw new ToolError('That’s a shape from an older Word, which can’t be marked decorative. Give it alt_text.')
-      const shaped = ['width', 'height', 'left', 'top', 'right', 'bottom', 'reset'].some((k) => args[k] !== undefined)
+      const shaped = ['width', 'height', 'left', 'top', 'right', 'bottom'].some((k) => args[k] !== undefined) || args.reset === true
       return grouped(e, () => {
         const answer = alt && !shaped ? { text: 'Done.', after: () => pictureNow(e, n, which) } : shapePicture(e, args, n, which, selectPicture(e, n, which))
         if (alt) e.run({ cmd: 'altText', alt })
