@@ -130,6 +130,8 @@ const noArrays = (main) => main.arrays === false
 // Or show the comments on cells.
 const noComments = (main) => main.comments === null
 const noCopies = (main) => main.copyMs === null
+// Or add subtotals to a list.
+const noSubtotals = (main) => main.subtotals === null
 // Or print a workbook.
 const noSheetPrint = (main) => main.prints === null
 
@@ -199,6 +201,7 @@ const ALL_SCENARIOS = [
   { name: "others' rows in a shared, filtered workbook", type: 'xlsx-receive', seconds: [20, 18], metrics: [ms('rowMedianMs', 4), ms('shownRowsMs', 20), ...mt, ...mem] },
   { name: 'undo and redo a 20,000-row paste', type: 'xlsx-undo', seconds: [8, 10], metrics: [ms('pasteMs', 8), ms('undoMs', 5), ms('redoMs', 5), ...mt, ...mem] },
   { name: 'sort, filter, copy and paste a 5,000-row list', type: 'xlsx-list', seconds: [14, 12], metrics: [ms('sortMs', 10), ms('filterMs', 4), ms('selectMs', 2), ms('copyMs', 10), ms('pasteMs', 10), ms('columnFormatMs', 5), ...mt, ...mem] },
+  { name: 'hide, fold and add up a 5,000-row list', type: 'xlsx-outline', seconds: [12, 12], metrics: [ms('hideMs', 10), ms('foldMs', 10), { ...ms('subtotalMs', 15), mainCannot: noSubtotals }, ...mt, ...mem] },
   { name: 'type beside charts of a 5,000-row list', type: 'xlsx-charts', seconds: [25, 21], metrics: [ms('editMs', 3), ms('filteredEditMs', 3), ...mt, ...mem] },
   { name: 'type beside the slicers of a 5,000-row table', type: 'xlsx-slicers', seconds: [19, 18], metrics: [{ ...ms('editMs', 3), mainCannot: noSlicers }, { ...ms('filterMs', 6), mainCannot: noSlicers }, ...mt, ...mem] },
   { name: 'type, add rows, comment and copy in a list with 400 comments and 500 links', type: 'xlsx-comments', seconds: [12, 12], metrics: [ms('editMs', 3), ms('rowMs', 6), ms('saveMs', 20), { ...ms('addMs', 6), mainCannot: noComments }, { ...ms('commentSaveMs', 30), mainCannot: noComments }, { ...ms('copyMs', 30), mainCannot: noCopies }, ...(mem.length ? [{ ...mem[1], key: 'commentsPeakMb', mainCannot: noComments }] : []), ...mt] },

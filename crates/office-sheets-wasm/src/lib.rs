@@ -7,6 +7,7 @@ use office_core::model::{CellRef, Kind, Range};
 use office_sheets::eval::DateOrder;
 use office_sheets::rules::{RuleSpec, ValidationSpec};
 use office_sheets::view::page_setup::PagePatch;
+use office_sheets::view::subtotal::Subtotals;
 use office_sheets::view::{on_demand, ChartPatch, CommentOp, Condition, FormatPatch, Found, PasteKind, SheetsView, SortKey};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
@@ -132,6 +133,27 @@ enum Cmd {
         sheet: usize,
         rows: bool,
         level: u8,
+    },
+    AutoOutline {
+        sheet: usize,
+        range: Option<R>,
+    },
+    ClearOutline {
+        sheet: usize,
+    },
+    SetSummary {
+        sheet: usize,
+        rows: bool,
+        first: bool,
+    },
+    Subtotal {
+        sheet: usize,
+        range: R,
+        how: Subtotals,
+    },
+    RemoveSubtotals {
+        sheet: usize,
+        range: R,
     },
     Freeze {
         sheet: usize,
@@ -633,6 +655,15 @@ impl SheetsDoc {
         }
     }
 
+    /// The list around a range that subtotals would go in: `{ range, header, columns, there, above }`, or `{ error }`.
+    #[wasm_bindgen(js_name = subtotalPlan)]
+    pub fn subtotal_plan(&self, sheet: usize, r0: u32, c0: u32, r1: u32, c1: u32) -> String {
+        match self.view.subtotal_plan(sheet, cells(r0, c0, r1, c1)) {
+            Ok(plan) => json(&plan),
+            Err(e) => json(&serde_json::json!({ "error": e })),
+        }
+    }
+
     /// Why typing `text` into a cell would be refused by its data validation, as
     /// `{ style, title, message }`, or `null` when it's taken.
     pub fn validate(&self, sheet: usize, row: u32, col: u32, text: &str, in_place: bool) -> String {
@@ -765,6 +796,11 @@ impl SheetsDoc {
             Cmd::GroupLines { sheet, rows, from, to, group } => out = refused(v.group_lines(sheet, rows, from..=to, group)),
             Cmd::FoldGroup { sheet, rows, level, start, fold } => out = refused(v.fold_group(sheet, rows, level, start, fold)),
             Cmd::ShowLevels { sheet, rows, level } => out = refused(v.show_levels(sheet, rows, level)),
+            Cmd::AutoOutline { sheet, range } => out = refused(v.auto_outline(sheet, range.map(|r| r.range()))),
+            Cmd::ClearOutline { sheet } => out = refused(v.clear_outline(sheet)),
+            Cmd::SetSummary { sheet, rows, first } => out = refused(v.set_summary(sheet, rows, first)),
+            Cmd::Subtotal { sheet, range, how } => out = refused(v.subtotal(sheet, range.range(), &how)),
+            Cmd::RemoveSubtotals { sheet, range } => out = refused(v.remove_subtotals(sheet, range.range())),
             Cmd::Freeze { sheet, rows, cols } => out = refused(v.freeze(sheet, rows, cols)),
             Cmd::SheetSize { sheet, rows, cols } => v.set_sheet_size(sheet, rows, cols),
             Cmd::PageSetup { sheet, patch } => out = refused(v.set_page_setup(sheet, &patch)),
