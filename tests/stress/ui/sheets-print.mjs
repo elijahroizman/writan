@@ -18,7 +18,9 @@ try {
     e.run({ cmd: 'addSheet' })
     fill(1, 'b', 90, 16)
     e.run({ cmd: 'addSheet' })
-    fill(2, 'c', 30, 4)
+    fill(2, 'd', 30, 5)
+    e.run({ cmd: 'addSheet' })
+    fill(3, 'c', 30, 4)
     return [...e.save()]
   })
   const zip = await JSZip.loadAsync(new Uint8Array(saved))
@@ -32,12 +34,12 @@ try {
   // A4 across, at 80%, with a break after row 20 and one after column E, and row 1 and column A on each page.
   await patch('xl/worksheets/sheet1.xml', (xml) => setup(xml, '', '<pageSetup paperSize="9" scale="80" orientation="landscape"/><headerFooter><oddHeader>&amp;L&amp;A&amp;R&amp;"Arial,Bold"Budget</oddHeader><oddFooter>&amp;CPage &amp;P of &amp;N</oddFooter></headerFooter><rowBreaks count="1" manualBreakCount="1"><brk id="20" max="16383" man="1"/></rowBreaks><colBreaks count="1" manualBreakCount="1"><brk id="5" max="1048575" man="1"/></colBreaks>'))
   await patch('xl/worksheets/sheet2.xml', (xml) => setup(xml, '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>', '<pageSetup orientation="portrait" fitToHeight="0"/>'))
-  await patch('xl/workbook.xml', (xml) => xml.replace(/<definedNames>[^]*<\/definedNames>|(?=<calcPr)|(?=<\/workbook>)/, '<definedNames><definedName name="_xlnm.Print_Titles" localSheetId="0">Sheet1!$A:$A,Sheet1!$1:$1</definedName></definedNames>'))
+  await patch('xl/workbook.xml', (xml) => xml.replace(/<definedNames>[^]*<\/definedNames>|(?=<calcPr)|(?=<\/workbook>)/, '<definedNames><definedName name="_xlnm.Print_Titles" localSheetId="0">Sheet1!$A:$A,Sheet1!$1:$1</definedName><definedName name="_xlnm.Print_Area" localSheetId="2">Sheet3!$A$1:$B$30,Sheet3!$D$1:$E$5</definedName></definedNames>'))
   mkdirSync(TMP, { recursive: true })
   const path = join(TMP, 'page-setup.xlsx')
   writeFileSync(path, await zip.generateAsync({ type: 'nodebuffer' }))
   await open(page, path)
-  await page.waitForFunction(() => window.__sheets?.sheets.length === 3 && window.__sheets.pageSetup(0).own)
+  await page.waitForFunction(() => window.__sheets?.sheets.length === 4 && window.__sheets.pageSetup(0).own)
 
   /** The size and text of each page of a PDF. */
   const read = (bytes) => page.evaluate(async (bytes) => {
@@ -91,10 +93,11 @@ try {
   const count = first('PDF', pdf, pdf.length)
   const second = pdf.filter((p) => cells(p, 'b').length)
   check('PDF: a sheet that fits its width is one page wide, upright', second.length === 2 && second.every((p) => p.size === '612x792') && cells(second[0], 'b').includes('b0_15'), second.map((p) => `${p.size} ${cells(p, 'b').length}`).join())
+  check('PDF: each print area is on a page of its own', pdf.filter((p) => cells(p, 'd').length).map((p) => cells(p, 'd').length).join() === '60,10')
   check('PDF: one with no page setup has it all', cells(pdf.at(-1), 'c').length === 120)
 
   // An accent takes the other way to a PDF, which must come out the same.
-  await page.evaluate(() => window.__sheets.run({ cmd: 'input', sheet: 2, row: 40, col: 0, text: 'é' }))
+  await page.evaluate(() => window.__sheets.run({ cmd: 'input', sheet: 3, row: 40, col: 0, text: 'é' }))
   const other = await exported()
   check('PDF: the same on the slower way', other.length === pdf.length && other.slice(0, -1).every((p, i) => p.size === pdf[i].size && p.words.toSorted().join() === pdf[i].words.toSorted().join()))
 

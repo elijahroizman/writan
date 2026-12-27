@@ -1980,6 +1980,11 @@ button.section-title:hover {
     max-height: 100vh;
     display: block;
   }
+  /* One in a page is as big as the page says, cropped ones more than their box. */
+  #print-root .im img {
+    max-width: none;
+    max-height: none;
+  }
 }
 
 /* ───────────────────────── Switch & checkbox ───────────────────────── */

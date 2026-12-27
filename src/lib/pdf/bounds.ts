@@ -205,6 +205,11 @@ export function hasInk(items: readonly PdfPaintItem[], [x0, y0, x1, y1]: Box): b
   const inner: Box = [x0 + 2, y0 + 2, x1 - 2, y1 - 2]
   return items.some((item) => {
     if (item.t === 'text') return true
+    // A cell's clip goes on over the empty cells beside it, which its text may not reach.
+    if (item.t === 'group' && item.clip && !item.rot && item.items.every((p) => p.t === 'text')) {
+      const [left, right, lean] = [item.x, item.x + item.w, item.h * 0.25]
+      return item.items.some((p) => p.t === 'text' && overlapsBox([Math.max(left, left + p.x - lean), item.y, Math.min(right, left + p.x + p.w + lean), item.y + item.h], inner))
+    }
     if (item.t === 'line' && item.color === GRIDLINE) return false
     if (item.t === 'rect' && (!item.fill || item.fill === '#ffffff')) return false
     return overlapsBox(itemBounds(item), inner)
