@@ -538,18 +538,18 @@ export function sheetsTool(e: SheetsEngine, name: string, args: Args): Answer {
         if (n < 0 || n > 2000) throw new ToolError(`${k} is from 0 to 2000 pixels.`)
         return n
       }
-      if (cols) {
-        const [a, b] = span(cols, false)
-        const w = sized('width') ? px('width') : undefined
-        if (w !== undefined) for (let c = a; c <= b; c++) e.run({ cmd: 'columnWidth', sheet: s, col: c, px: w })
-        if (hidden !== undefined) hide(false, [a, b])
-      }
-      if (rows) {
-        const [a, b] = span(rows, true)
-        const h = sized('height') ? px('height') : undefined
-        if (h !== undefined) for (let r = a; r <= b; r++) e.run({ cmd: 'rowHeight', sheet: s, row: r, px: h })
-        if (hidden !== undefined) hide(true, [a, b])
-      }
+      // All of it is read before any of it is done.
+      const wide = cols ? { at: span(cols, false), size: sized('width') ? px('width') : undefined } : null
+      const tall = rows ? { at: span(rows, true), size: sized('height') ? px('height') : undefined } : null
+      if (hidden && tall && tall.at[1] - tall.at[0] >= 100_000) throw new ToolError('Hide up to 100,000 rows at a time.')
+      grouped(e, () => {
+        for (const [part, isRows] of [[wide, false], [tall, true]] as const) {
+          if (!part) continue
+          const { at: [from, to], size } = part
+          if (size !== undefined) for (let i = from; i <= to; i++) e.run(isRows ? { cmd: 'rowHeight', sheet: s, row: i, px: size } : { cmd: 'columnWidth', sheet: s, col: i, px: size })
+          if (hidden !== undefined) hide(isRows, part.at)
+        }
+      })
       return { text: `${hidden === undefined ? 'Set' : hidden ? 'Hid' : 'Showed'} ${[cols && `columns ${cols}`, rows && `rows ${rows}`].filter(Boolean).join(' and ')}.` }
     }
     case 'page_setup': {
@@ -777,12 +777,14 @@ export async function viewSheet(e: SheetsEngine, args: Args, type: 'image/jpeg' 
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
     for (let c = cells.c0; c <= cells.c1; c++) {
+      if (g.x(c + 1) <= g.x(c)) continue
       ctx.fillStyle = '#d4d4d4'
       if (c > cells.c0) ctx.fillRect(g.left(g.x(c), 0) - 0.5, area.y, 1, HEAD_H)
       ctx.fillStyle = '#6b6b6b'
       ctx.fillText(columnName(c), g.left((g.x(c) + g.x(c + 1)) / 2, 0), area.y + HEAD_H / 2 + 0.5)
     }
     for (let r = cells.r0; r <= cells.r1; r++) {
+      if (g.y(r + 1) <= g.y(r)) continue
       ctx.fillStyle = '#d4d4d4'
       if (r > cells.r0) ctx.fillRect(rows, g.y(r) - 0.5, HEAD_W, 1)
       ctx.fillStyle = '#6b6b6b'
