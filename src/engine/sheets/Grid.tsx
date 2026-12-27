@@ -1,7 +1,7 @@
 // The spreadsheet grid: cells drawn by the engine a block at a time as the view scrolls, column
 // letters and row numbers that stay in view, the selection, and typing into cells.
 
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { PeerBox, together } from '../../collab/cursors'
 import { usePlaces } from '../../collab/state'
 import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
@@ -16,6 +16,7 @@ import { columnName, HEAD_H, HEAD_W } from './engine'
 import { Outline, outlineRoom } from './Outline'
 import { EXCEL_LINK_CLIPBOARD, selectionToA1 } from '../../links/excelLinks'
 import { copiedWith, rememberCopy, rememberCut, type SheetClipboard } from './clipboard'
+import { type NoteDrag, SheetNotes } from './SheetNotes'
 import './grid.css'
 
 // A short vertical buffer limits layout work on jumps. Small scrolls can
@@ -289,6 +290,7 @@ export const Grid = memo(function Grid({
   const [filling, setFilling] = useState(false)
   // A chart being moved or resized: its box so far, in grid pixels.
   const [chartDrag, setChartDrag] = useState<{ index: number; box: Box } | null>(null)
+  const [noteDrag, setNoteDrag] = useState<NoteDrag>(null)
   const chartBox = useRef<Box | null>(null)
   const chartRefs = useRef<(HTMLDivElement | null)[]>([])
   const [resize, setResize] = useState<{ kind: 'col' | 'row'; index: number; size: number } | null>(null)
@@ -461,7 +463,7 @@ export const Grid = memo(function Grid({
   }
   const hover = (e: React.MouseEvent) => {
     const on = e.target as Element
-    if (e.buttons || !on.closest('.sg-body, .sg-pane') || on.closest('.sg-chart, .sg-dropdown')) return onHoverCell?.(null)
+    if (e.buttons || !on.closest('.sg-body, .sg-pane') || on.closest('.sg-chart, .sg-note, .sg-dropdown')) return onHoverCell?.(null)
     const [x, y] = pointAt(e)
     onHoverCell?.([g.rowAt(y), g.colAt(x)], (r0, c0, r1, c1) => {
       const width = (g.x(c1 + 1) - g.x(c0)) * z
@@ -987,6 +989,9 @@ export const Grid = memo(function Grid({
   const partOf = (r: number, c: number): Part => `${r < pinR ? 'top' : ''}${c < pinC ? 'left' : ''}`
   const reaches = (b: { x: number; y: number }, part: Part) => (!part.includes('top') || b.y * z < pinH) && (!part.includes('left') || b.x * z < pinW)
   const pictures = engine.picturesOf(sheet)
+  const comments = engine.commentsOf(sheet)
+  const notes = useMemo(() => comments.filter((c) => c.look?.shown), [comments])
+  const noteOn = notes.find((c) => range.r0 >= c.row && range.r1 <= c.end[0] && range.c0 >= c.col && range.c1 <= c.end[1])?.id ?? null
   const picturesIn = (part: Part, front: boolean) =>
     pictures.some((p) => p.front === front && (!part || reaches(p, part))) && <GridPictures pictures={pictures} front={front} engine={engine} z={z} dark={dark} />
   const filterButtons = (view: CellRange) =>
@@ -1100,6 +1105,20 @@ export const Grid = memo(function Grid({
         )
       })}
       {picturesIn(part, true)}
+      {notes.length > 0 && (
+        <SheetNotes
+          engine={engine}
+          notes={notes}
+          g={g}
+          z={z}
+          active={noteOn}
+          drag={noteDrag}
+          reaches={(b) => reaches(b, part) && (!!part || (b.y < g.y(view.r1) && b.y + b.h > g.y(view.r0)))}
+          onDrag={setNoteDrag}
+          onPick={(c) => select([c.row, c.col], [c.row, c.col], false)}
+          onMenu={(x, y) => onContextMenu?.(x, y)}
+        />
+      )}
       {resize && (
         <div
           className="sg-resize-guide"

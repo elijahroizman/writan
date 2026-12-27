@@ -244,6 +244,7 @@
 .sg-cells > *,
 .sg-shape > *,
 .sg-chart > *,
+.sg-note > *,
 .sg-prompt > * {
   direction: ltr;
 }
@@ -648,4 +649,40 @@
 }
 .sg-dropdown-list li:hover {
   background: var(--hover, #e8f0fe);
+}
+
+/* A note that always shows, as Excel draws it. */
+.sg-note {
+  position: absolute;
+  z-index: 2;
+  outline: 1px solid rgba(0, 0, 0, 0.6);
+  box-shadow: 1px 2px 4px rgba(0, 0, 0, 0.2);
+  color: #000;
+  cursor: move;
+  touch-action: none;
+}
+.sg-note.on {
+  outline-color: var(--accent, #4f8cff);
+}
+.sg-note-text {
+  position: absolute;
+  left: 0;
+  top: 0;
+  box-sizing: border-box;
+  padding: 2px 4px;
+  overflow: hidden;
+  transform-origin: 0 0;
+  font: 12px/15px Tahoma, Verdana, sans-serif;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sg-note-line {
+  position: absolute;
+  z-index: 2;
+  overflow: visible;
+  pointer-events: none;
+}
+.sg-note-line line {
+  stroke: rgba(0, 0, 0, 0.6);
+  stroke-width: 1;
 }

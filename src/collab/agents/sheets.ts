@@ -18,7 +18,7 @@ const sheet = { type: 'string', description: 'Default: the first sheet.' }
 const range = { type: 'string', description: 'Cells like B3, or a range like A1:F40.' }
 const chart = { type: 'integer', description: 'As read_document numbers them.' }
 const CHART_KINDS = ['column', 'bar', 'line', 'area', 'pie', 'doughnut', 'scatter']
-const COMMENT_ACTIONS = ['add', 'add_note', 'reply', 'edit', 'resolve', 'reopen', 'delete']
+const COMMENT_ACTIONS = ['add', 'add_note', 'reply', 'edit', 'resolve', 'reopen', 'delete', 'show', 'hide']
 const SUBTOTALS = { sum: 9, count: 3, average: 1, max: 4, min: 5, product: 6, count_numbers: 2, stdev: 7, stdevp: 8, var: 10, varp: 11 }
 const sheetName = { type: 'string', description: '1 to 31 characters, without \\ / ? * [ ] or :.' }
 
@@ -116,7 +116,7 @@ export const SHEETS_TOOLS: Tool[] = [
         document: doc,
         sheet,
         cell: { type: 'string', description: 'Like "B3".' },
-        action: { type: 'string', enum: COMMENT_ACTIONS, description: 'Default add. add_note adds the older kind, which can’t be answered.' },
+        action: { type: 'string', enum: COMMENT_ACTIONS, description: 'Default add. add_note adds the older kind, which can’t be answered. show and hide say whether a note always shows.' },
         text: { type: 'string', description: 'For add, add_note, reply and edit, which changes a note or your own last comment.' },
       },
       required: ['document', 'cell'],
@@ -349,7 +349,7 @@ export function chartAt(e: SheetsEngine, s: number, n: number | undefined): Char
 /** A cell's comment as one line, or more when it has them. */
 function describeComment(c: CellComment): string {
   const said = [c, ...c.replies].map((p) => `${p.author || 'Someone'}: ${p.text}`)
-  return `- ${refName(c.row, c.col)}${c.note ? ' (note)' : c.resolved ? ' (resolved)' : ''} ${said.join(' / ')}`
+  return `- ${refName(c.row, c.col)}${c.note ? (c.look?.shown ? ' (note, always shows)' : ' (note)') : c.resolved ? ' (resolved)' : ''} ${said.join(' / ')}`
 }
 
 function commentCell(e: SheetsEngine, s: number, args: Args, author: string): Answer {
@@ -371,6 +371,7 @@ function commentCell(e: SheetsEngine, s: number, args: Args, author: string): An
     if (!own) throw new ToolError(`None of the comments on ${cell} is yours. Reply instead.`)
     op = { do: 'edit', on: on.id, post: own.id === on.id ? undefined : own.id, text }
   } else if (action === 'delete') op = { do: 'delete', on: on.id }
+  else if (action === 'show' || action === 'hide') op = { do: 'show', on: on.id, shown: action === 'show' }
   else op = { do: 'resolve', on: on.id, resolved: action === 'resolve' }
   const error = e.comment(s, op)
   if (error) throw new ToolError(error)
