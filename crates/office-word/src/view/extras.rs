@@ -534,14 +534,24 @@ pub struct LevelLook {
     /// has them.
     pub before: f64,
     pub after: Option<char>,
-    /// The picture that's the bullet, by its id among [`Extras::bullets`].
+    /// Whether it's a bullet, and the picture that is one, by its id among [`Extras::bullets`].
+    pub bullet: bool,
     pub picture: Option<String>,
 }
 
 impl Default for LevelLook {
     fn default() -> Self {
         let run = office_core::model::RunProps::default();
-        LevelLook { indent_start: None, first_line: None, tabs: Vec::new(), run, before: 0.0, after: Some('\t'), picture: None }
+        LevelLook {
+            indent_start: None,
+            first_line: None,
+            tabs: Vec::new(),
+            run,
+            before: 0.0,
+            after: Some('\t'),
+            bullet: false,
+            picture: None,
+        }
     }
 }
 
@@ -690,6 +700,7 @@ impl Extras {
                         _ => 0.0,
                     },
                     after: crate::numbering::follows(l),
+                    bullet: l.child(ns::W, "numFmt").and_then(val) == Some("bullet"),
                     picture: l.child(ns::W, "lvlPicBulletId").and_then(val).map(str::to_string),
                 }
             };

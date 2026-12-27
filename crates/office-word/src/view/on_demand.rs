@@ -154,12 +154,6 @@ on_demand! {
         serde_json::to_string(&view.list_styles()).ok()
     }
 
-    /// The pictures it has for bullets, as JSON.
-    fn read_bullets(view: &WordView) -> Option<String>, else None;
-    {
-        serde_json::to_string(&view.bullet_pictures()).ok()
-    }
-
     /// Starts the caret's list again from a number, or goes on from the one before. Says whether it could.
     fn renumber_list(view: &mut WordView, at: Option<u32>) -> bool, else false;
     {
@@ -213,10 +207,6 @@ pub fn save_list(view: &mut WordView, draft: &Value) -> bool {
 
 pub fn list_styles(view: &WordView) -> Option<String> {
     read_list_styles(view)
-}
-
-pub fn bullet_pictures(view: &WordView) -> Option<String> {
-    read_bullets(view)
 }
 
 pub fn restart_list(view: &mut WordView, at: Option<u32>) -> bool {

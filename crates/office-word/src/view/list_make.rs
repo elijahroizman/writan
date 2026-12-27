@@ -343,13 +343,18 @@ impl WordView {
             }
         });
         let levels = levels.collect();
-        let style = abs.child(ns::W, "styleLink").and_then(val).and_then(|id| w.styles.get(id));
         let caret = pos::para(self.blocks(StoryId::Body), &self.sel.ordered().0.path)?;
         let all = crate::paragraphs(&self.doc);
         let places = w.numbering.places(all.iter().map(|p| crate::list_of(&self.doc, p)));
         let here = all.iter().position(|p| std::ptr::eq(*p, caret)).and_then(|i| places.into_iter().nth(i)?);
         let number = here.map_or(1, |p| p.counts[level as usize]);
-        Some(ListLook { level, number, levels, style: style.map(|s| (s.id.clone(), s.name.clone())), pictures: self.bullet_pictures() })
+        Some(ListLook { level, number, levels, style: self.list_style_of(&abs), pictures: self.bullet_pictures() })
+    }
+
+    /// The list style a definition is, by its id, and its name.
+    fn list_style_of(&self, abs: &Element) -> Option<(String, String)> {
+        let id = abs.child(ns::W, "styleLink").and_then(val)?;
+        word(&self.doc)?.styles.get(id).map(|s| (s.id.clone(), s.name.clone()))
     }
 
     /// The document's pictures for bullets: each one's id, and the picture's.
@@ -384,18 +389,22 @@ impl WordView {
         if let Some(id) = &draft.style {
             let num =
                 word(&self.doc).and_then(|w| w.styles.get(id)).filter(|s| s.kind == StyleKind::Numbering).and_then(|s| s.num_id.clone());
-            self.put_in_list(num.as_deref());
-            return num.is_some();
+            // Someone may have deleted it by now.
+            let there = num.as_deref().and_then(|n| self.list_markup(n)).is_some();
+            if there {
+                self.put_in_list(num.as_deref());
+            }
+            return there;
         }
         // Word tells its styles apart by name, so a name it can't have changes nothing.
         let named = draft.name.as_ref().map(|n| n.trim().to_string());
-        let own = self.list_look().filter(|_| !draft.new).and_then(|l| l.style);
+        let there = self.caret_list().filter(|_| !draft.new);
+        let own = there.as_ref().filter(|_| named.is_some()).and_then(|(num, _)| self.list_style_of(&self.list_markup(num)?.1));
         if let Some(name) = named.as_ref().filter(|n| !n.is_empty() && own.as_ref().is_none_or(|o| o.1 != **n)) {
             if !self.can_be_called(name, own.as_ref().map(|o| o.0.as_str())) {
                 return false;
             }
         }
-        let there = self.caret_list().filter(|_| !draft.new);
         self.begin_group();
         let num = match &there {
             Some((num, _)) => num.clone(),
@@ -510,6 +519,11 @@ impl WordView {
                 let id = crate::numbering::free_id(&xml.root, "num", "numId", self.first_id()).to_string();
                 list.set_attr(ns::W, "numId", &id);
                 let i = level as usize;
+                // The levels above go on as they were, though they started somewhere themselves.
+                for own in list.elements_mut().filter(|e| (0..i).any(|above| at_level(e, above))) {
+                    own.clear(ns::W, &["startOverride"]);
+                }
+                list.children.retain(|n| !matches!(n, Node::Element(e) if e.is(ns::W, "lvlOverride") && e.elements().next().is_none()));
                 if list.elements().all(|e| !at_level(e, i)) {
                     list.push(Element::new(ns::W, "lvlOverride").with_attr(ns::W, "ilvl", i.to_string()));
                 }

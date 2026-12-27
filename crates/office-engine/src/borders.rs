@@ -84,12 +84,19 @@ pub fn draw(b: &BorderLine, (x1, y1, x2, y2): (f64, f64, f64, f64), side: Out, c
             let half = (stroke * 4.0).max(3.0);
             let (x, y, len) = if level { (x1, y1 + at, x2 - x1) } else { (x1 + at, y1, y2 - y1) };
             let mut d = String::from("M0 0");
-            for i in 0..(len / half).floor() as usize {
-                let up = if i % 2 == 0 { -2.0 * high } else { 2.0 * high };
+            // The last is only as long as what's left, and as much lower.
+            let mut at = 0.0;
+            for turn in [-2.0, 2.0].into_iter().cycle() {
+                let long = half.min(len - at);
+                if long < 0.05 {
+                    break;
+                }
+                let up = turn * high * long / half;
                 let _ = match level {
-                    true => write!(d, "q{} {} {} 0", r(half / 2.0), r(up), r(half)),
-                    false => write!(d, "q{} {} 0 {}", r(up), r(half / 2.0), r(half)),
+                    true => write!(d, "q{} {} {} 0", r(long / 2.0), r(up), r(long)),
+                    false => write!(d, "q{} {} 0 {}", r(up), r(long / 2.0), r(long)),
                 };
+                at += long;
             }
             out.push(Item::Path {
                 x: r(x),
@@ -179,6 +186,11 @@ mod tests {
         assert_eq!(side("double", 2.0 / 3.0, Out::Back).iter().map(|l| (l.1, l.3)).collect::<Vec<_>>(), [(9.0, 1.0), (11.0, 1.0)]);
         assert_eq!(side("outset", 4.0, Out::Back)[0].4, "#aaaaaa");
         assert_eq!(side("outset", 4.0, Out::On)[0].4, "#000000");
+        // A wave longer than the side still reaches its end.
+        let mut wave = Vec::new();
+        let b = BorderLine { width: width("wave", 16.0), color: "#000000".into(), style: "wave" };
+        draw(&b, (0.0, 0.0, 0.0, 20.0), Out::Back, [true; 2], &mut wave);
+        assert!(matches!(wave.as_slice(), [Item::Path { d, .. }] if d.ends_with(" 20")), "{wave:?}");
         // Stripes stay within the line.
         let mut striped = Vec::new();
         let b = BorderLine { width: 4.0, color: "#000000".into(), style: "dashDotStroked" };
