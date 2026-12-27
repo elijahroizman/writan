@@ -1645,8 +1645,7 @@ impl WordView {
 
     /// Makes a list, under an id unique among the copies when shared, and returns the id.
     pub(super) fn new_list(&mut self, kind: ListKind) -> String {
-        // Each copy from a place of its own, far from the others', and all in what fits 16 bits.
-        let from = self.replica.as_ref().map(|r| 1000 + r.tag().bytes().fold(0, |n, b| (n * 31 + b as u64) * 7919 % 30_011) as u32);
+        let from = self.first_id();
         let (abs, id) = crate::add_list_from(&mut self.doc, kind, from.map(|f| (f, f)));
         let id = id.to_string();
         let kind = if kind == ListKind::Numbers { "numbers" } else { "bullets" };
@@ -1655,6 +1654,12 @@ impl WordView {
         self.reread_extras();
         self.story_cache.clear();
         id
+    }
+
+    /// Where this copy's ids for lists and what they use start when the document is shared: each copy from a
+    /// place of its own, far from the others', and all in what fits 16 bits.
+    pub(super) fn first_id(&self) -> Option<u32> {
+        self.replica.as_ref().map(|r| 1000 + r.tag().bytes().fold(0, |n, b| (n * 31 + b as u64) * 7919 % 30_011) as u32)
     }
 
     /// Puts the selected paragraphs in a list, each at the level it's at, or takes them out of theirs.
@@ -1677,7 +1682,7 @@ impl WordView {
 
     /// Puts the paragraph at `path` in the current story in a list (or takes it out), as one
     /// recorded step, so undo and the people editing with you get its new markup too.
-    fn set_list_at(&mut self, path: &Path, list: Option<(&str, u8)>) {
+    pub(super) fn set_list_at(&mut self, path: &Path, list: Option<(&str, u8)>) {
         let base = crate::list_paragraph_base(&self.doc);
         let story = self.story;
         let Some(before) = pos::para(self.blocks(story), path).cloned() else { return };

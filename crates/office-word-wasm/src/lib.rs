@@ -138,6 +138,11 @@ commands! {
     SaveList {
         draft: serde_json::Value,
     },
+    /// Starts the caret's list again from `at` here, or without it goes on from the list before.
+    RestartList {
+        #[serde(default)]
+        at: Option<u32>,
+    },
     /// The space between letters, in twentieths of a point.
     Spacing {
         value: i64,
@@ -628,6 +633,18 @@ impl WordDoc {
         on_demand::list_look(&self.view)
     }
 
+    /// The document's list styles, as JSON, or nothing when the code isn't here.
+    #[wasm_bindgen(js_name = listStyles)]
+    pub fn list_styles(&self) -> Option<String> {
+        on_demand::list_styles(&self.view)
+    }
+
+    /// Adds a picture for bullets, and returns its id for `saveList`.
+    #[wasm_bindgen(js_name = addBulletPicture)]
+    pub fn add_bullet_picture(&mut self, bytes: Vec<u8>, content_type: &str) -> Option<String> {
+        on_demand::add_bullet_picture(&mut self.view, bytes, content_type)
+    }
+
     /// What Enter gives after each paragraph style, as `{ styleId: nextStyleId }`.
     #[wasm_bindgen(js_name = styleNexts)]
     pub fn style_nexts(&self) -> String {
@@ -996,6 +1013,7 @@ impl WordDoc {
             Cmd::SaveStyle { draft } => out = styled(on_demand::save_style(v, &draft)),
             Cmd::ParaFormat { set } => out = serde_json::json!(on_demand::set_para_format(v, &set)),
             Cmd::SaveList { draft } => out = serde_json::json!(on_demand::save_list(v, &draft)),
+            Cmd::RestartList { at } => out = serde_json::json!(on_demand::restart_list(v, at)),
             Cmd::Spacing { value } => v.set_spacing(value),
             Cmd::LineSpacing { value } => v.line_spacing(value),
             Cmd::List { kind } => v.list(match kind.as_str() {

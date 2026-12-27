@@ -55,6 +55,8 @@ pub struct Side {
     pub size: i64,
     /// `RRGGBB`, or `auto`.
     pub color: String,
+    /// Points between it and the text. Left out, it stays as it was, or is as Word puts one.
+    pub space: Option<i64>,
 }
 
 const SIDES: [&str; 5] = ["top", "left", "bottom", "right", "between"];
@@ -120,7 +122,8 @@ fn lay(under: &mut ParaFormat, over: &Element, theme: Option<&Theme>) {
         if !matches!(line, "none" | "nil") {
             let size = e.attr_ns(ns::W, "sz").and_then(|v| v.parse().ok()).unwrap_or(4);
             let color = side_color(e.attr_ns(ns::W, "color").unwrap_or("auto"));
-            sides.push(Side { side: name.into(), line: line.into(), size, color });
+            let space = e.attr_ns(ns::W, "space").and_then(|v| v.parse().ok()).unwrap_or(0);
+            sides.push(Side { side: name.into(), line: line.into(), size, color, space: Some(space) });
         }
     }
     if let Some(shd) = over.child(ns::W, "shd") {
@@ -177,23 +180,24 @@ fn change(ppr: &mut Element, want: &ParaFormat, now: &ParaFormat, styled: &ParaF
         let mut all = ppr.child(ns::W, "pBdr").cloned().unwrap_or_else(|| Element::new(ns::W, "pBdr"));
         let find = |of: &ParaFormat, side: &str| of.borders.iter().flatten().find(|b| b.side == side).cloned();
         for s in sides.iter().filter(|s| SIDES.contains(&s.side.as_str())) {
+            let (was, styled) = (find(now, &s.side), find(styled, &s.side));
+            let beside = matches!(s.side.as_str(), "left" | "right");
+            let there = was.as_ref().or(styled.as_ref()).and_then(|b| b.space);
             let to = (!matches!(s.line.as_str(), "none" | "nil" | "")).then(|| Side {
                 size: s.size.clamp(2, 96),
                 color: side_color(&s.color),
+                // Word's own distances, and as far as it goes.
+                space: Some(s.space.or(there).unwrap_or(if beside { 4 } else { 1 }).clamp(0, 31)),
                 ..s.clone()
             });
-            if to == find(now, &s.side) {
+            if to == was {
                 continue;
             }
-            // As far from the text as it was, or as Word puts one.
-            let beside = matches!(s.side.as_str(), "left" | "right");
-            let space = border(ppr, &s.side).and_then(|e| e.attr_ns(ns::W, "space"));
-            let space = space.unwrap_or(if beside { "4" } else { "1" }).to_string();
             all.clear(ns::W, &[&s.side]);
             if beside {
                 all.clear(ns::W, &[if s.side == "left" { "start" } else { "end" }]);
             }
-            if to == find(styled, &s.side) {
+            if to == styled {
                 continue;
             }
             all.place(
@@ -201,7 +205,7 @@ fn change(ppr: &mut Element, want: &ParaFormat, now: &ParaFormat, styled: &ParaF
                     None => w(&s.side, "nil"),
                     Some(to) => w(&s.side, &to.line)
                         .with_attr(ns::W, "sz", to.size.to_string())
-                        .with_attr(ns::W, "space", space)
+                        .with_attr(ns::W, "space", to.space.unwrap_or(0).to_string())
                         .with_attr(ns::W, "color", to.color),
                 },
                 PBDR,

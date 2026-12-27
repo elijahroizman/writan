@@ -3,8 +3,8 @@
 //! steps ([`StyleStep`]) that need none of it to be undone, sent, merged and recovered.
 
 use office_core::drawing::{Color, Rgb};
-use office_core::formats::docx::{patch_para_props, patch_run_props, read_para_props, read_run_props, PPR, RPR};
-use office_core::model::{Align, Inline, LineSpacing, ParaProps, Paragraph, Run, RunProps, Strike};
+use office_core::formats::docx::{patch_para_props, patch_run_props, read_para_props, read_run_props, val, PPR, RPR};
+use office_core::model::{Align, Inline, LineSpacing, Origin, ParaProps, Paragraph, Run, RunProps, Strike};
 use office_core::sort::sort_by;
 use office_core::units::{Emu, FontSize, Percent};
 use office_core::xml::{ns, Element, Node};
@@ -421,7 +421,7 @@ impl WordView {
 
     /// Whether a style can be called `name`: Word tells its styles apart by name, whatever the case, and
     /// uses some characters for itself.
-    fn can_be_called(&self, name: &str, id: Option<&str>) -> bool {
+    pub(super) fn can_be_called(&self, name: &str, id: Option<&str>) -> bool {
         let name = name.trim();
         let Some(w) = word(&self.doc) else { return false };
         let words_own = |n: &str| {
@@ -448,6 +448,10 @@ impl WordView {
         }
         let id = el.attr_ns(ns::W, "styleId").ok_or("missing")?.to_string();
         let character = el.attr_ns(ns::W, "type") == Some("character");
+        // The list the selection was put in goes along, or that it was taken out of its style's.
+        let number = |p: &Paragraph| p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "numPr", "numId"]).and_then(val)).is_some();
+        let list = taken.as_ref().filter(|_| !character).and_then(|_| self.paragraph()).filter(|p| number(p));
+        let list = list.and_then(|p| crate::list_of(&self.doc, p));
         self.begin_group();
         self.change_style_and_link(&id, el);
         if let Some(taken) = taken {
@@ -456,6 +460,19 @@ impl WordView {
             } else {
                 self.style_paragraphs(&id, &taken, &draft.look, draft.take == Some(Take::Look));
             }
+        }
+        if let Some(list) = list {
+            self.style_takes_list(&id, list.clone());
+            let mut paras = self.selected_paras();
+            for p in &mut paras {
+                let same = p.props.style.as_deref() == Some(&id) && number(p) && crate::list_of(&self.doc, p).as_ref() == Some(&list);
+                if let Some(mut own) = p.origin.get().filter(|_| same).cloned() {
+                    own.child_or_insert(ns::W, "pPr").clear(ns::W, &["numPr"]);
+                    p.origin = Origin::new(own);
+                    p.props.level = None;
+                }
+            }
+            self.put_selected(paras);
         }
         self.end_group();
         Ok(id)
@@ -661,7 +678,7 @@ fn value(name: &str, v: &str) -> Element {
 }
 
 /// An id for a new style, made from its name as Word makes one.
-fn new_id(styles: &Styles, name: &str) -> String {
+pub(super) fn new_id(styles: &Styles, name: &str) -> String {
     let id: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).take(200).collect();
     let id = if id.is_empty() { "Style".to_string() } else { id };
     let free = |id: &String| styles.get(id).is_none() && styles::builtin(id).is_none();

@@ -406,8 +406,9 @@ pub(crate) const LEVEL: &[&[&str]] = &[
     &["pPr"],
     &["rPr"],
 ];
-const DEFINITION: &[&[&str]] = &[&["nsid"], &["multiLevelType"], &["tmpl"], &["name"], &["styleLink"], &["numStyleLink"], &["lvl"]];
-const OVERRIDE: &[&[&str]] = &[&["startOverride"], &["lvl"]];
+pub(crate) const DEFINITION: &[&[&str]] =
+    &[&["nsid"], &["multiLevelType"], &["tmpl"], &["name"], &["styleLink"], &["numStyleLink"], &["lvl"]];
+pub(crate) const OVERRIDE: &[&[&str]] = &[&["startOverride"], &["lvl"]];
 
 /// Puts a child of a `w:style` in its place, or takes its formatting out when there's none.
 pub(crate) fn place(style: &mut Element, child: Element) {
