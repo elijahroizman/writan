@@ -573,6 +573,12 @@ fn pictures(bytes: &[u8], sheet: &str) -> Vec<Vec<u8>> {
 fn copied_notes_keep_their_pictures() {
     let mut v = with_picture();
     let origin = v.sheets()[0].origin.get().unwrap().to_xml_string();
+    // It prints behind the text of one that shows.
+    let on = v.comments(0)[0].first.id.clone();
+    v.comment(0, &CommentOp::Show { on, shown: true }).unwrap();
+    let printed = serde_json::to_string(&v.shown_notes(&mut office_engine::measure::FixedMeasurer::default(), 0)).unwrap();
+    assert!(printed.find("xl/media/image1.png").unwrap() < printed.find("Look").unwrap(), "{printed}");
+    assert!(v.undo());
     let bytes = v.save().unwrap();
     assert_eq!(SheetsView::open(&bytes, "Book.xlsx").unwrap().sheets()[0].origin.get().unwrap().to_xml_string(), origin);
     let (text, cells) = v.copy(0, range("B2"), None);
