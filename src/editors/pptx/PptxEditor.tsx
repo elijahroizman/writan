@@ -655,7 +655,9 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     ),
     [engine, animating],
   )
-  const animated = useEngineSelector(engine, (e) => !!e.slides[e.state.active]?.animated, false)
+  const { animated, at: activeSlide } = useEngineSelector(engine, (e) => ({ animated: !!e.slides[e.state.active]?.animated, at: e.state.active }), { animated: false, at: 0 })
+  // What was being done was on the slide before.
+  useEffect(() => setAnimating(NOT_ANIMATING), [activeSlide])
 
   // ── Right-click on the slide: the canvas picks what was clicked; the menu is ours.
   const objectMenu = (x: number, y: number) => {

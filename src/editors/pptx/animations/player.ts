@@ -197,6 +197,8 @@ interface Painted {
   attribute: string
   property: string
   base: Rgb
+  /** Its own inline style for it. */
+  drawn: string
 }
 
 /** The spans of a drawing's text, itself when it's a word or letter of it. */
@@ -215,7 +217,7 @@ function paintedParts(root: HTMLElement): Painted[] {
     const style = view.getComputedStyle(el)
     const add = (attribute: string, property: string, text: string) => {
       const base = rgb(text)
-      if (base && text !== 'rgba(0, 0, 0, 0)') out.push({ el, attribute, property, base })
+      if (base && text !== 'rgba(0, 0, 0, 0)') out.push({ el, attribute, property, base, drawn: (el.style as unknown as Record<string, string>)[property] })
     }
     if (el.localName === 'span') add('style.color', 'color', style.color)
     else if (el.localName === 'path') {
@@ -267,10 +269,9 @@ function slideBox(el: HTMLElement): Box {
   return { x, y, w: el.offsetWidth, h: el.offsetHeight }
 }
 
-/** The transform each frame is drawn with, before anything plays on it. */
-const drawnWith = new WeakMap<HTMLElement, string>()
-
 interface Actor {
+  /** What of the slide it is, or is a piece of. */
+  id: string
   el: HTMLElement
   base: string
   home: Look
@@ -289,7 +290,7 @@ function dress(actor: Actor, stage: Stage) {
   actor.painted ??= paintedParts(el)
   for (const p of actor.painted) {
     const tints = look.tints[p.attribute]
-    ;(p.el.style as unknown as Record<string, string>)[p.property] = tints ? tinted(p.base, tints) : ''
+    ;(p.el.style as unknown as Record<string, string>)[p.property] = tints ? tinted(p.base, tints) : p.drawn
   }
   for (const [name, css] of Object.entries(TEXT)) {
     const put = look.text[name] === undefined ? null : css(look.text[name])
@@ -345,14 +346,16 @@ export function showSteps(root: HTMLElement, steps: readonly AnimationStep[], do
   const actors = new Map<string, Actor>()
   const cast = (id: string, el: HTMLElement) => {
     if (!wanted.has(id)) return
-    if (!drawnWith.has(el)) drawnWith.set(el, el.style.transform)
     const home = first(slideBox(el), stage, true)
-    actors.set(id, { el, base: drawnWith.get(el)!, home, look: { ...home, visible: !hidden.has(id) }, painted: null })
+    actors.set(id, { id, el, base: el.style.transform, home, look: { ...home, visible: !hidden.has(id) }, painted: null })
   }
   root.querySelectorAll<HTMLElement>('.slide-surface > [data-id]').forEach((el) => {
     cast(el.dataset.id!, el)
     el.querySelectorAll<HTMLElement>('[data-id^="p"]').forEach((p) => cast(`${el.dataset.id}/${p.dataset.id}`, p))
   })
+  // Everything these styles are changed on, as it was drawn: the same drawing is used for the next step.
+  const styles = [...actors.values()].flatMap(({ el }) => [el, ...el.querySelectorAll<HTMLElement | SVGElement>('span, svg.pa path, .rc')].map((e) => [e, e.getAttribute('style')] as const))
+  const undress = () => styles.forEach(([e, style]) => (style === null ? e.removeAttribute('style') : e.setAttribute('style', style)))
   const before = play && done > 0 ? done - 1 : done
   const put = (effects: readonly PlayedEffect[]) => {
     for (const e of effects) {
@@ -364,7 +367,7 @@ export function showSteps(root: HTMLElement, steps: readonly AnimationStep[], do
   const playing = play && done > 0 ? steps[done - 1] : undefined
   if (!playing) {
     actors.forEach((a) => dress(a, stage))
-    return () => {}
+    return undress
   }
   const animations: Animation[] = []
   const loops: Animation[] = []
@@ -390,7 +393,11 @@ export function showSteps(root: HTMLElement, steps: readonly AnimationStep[], do
         offsets.push(1)
       }
       const timing: KeyframeAnimationOptions = { duration: length, delay: from, fill: 'forwards', iterations: again ? Infinity : 1 }
-      const animate = (what: Element, frames: Keyframe[]) => (again ? loops : animations).push(what.animate(frames, timing))
+      const animate = (what: Element, frames: Keyframe[]) => {
+        const animation = what.animate(frames, timing)
+        animation.id = actor.id
+        ;(again ? loops : animations).push(animation)
+      }
       // While it plays, its frames say whether it shows.
       animate(el, looks.map((look, i) => ({ offset: offsets[i], ...css(look, home, base, stage) })))
       if (looks.some((l) => Object.keys(l.tints).length)) {
@@ -417,7 +424,7 @@ export function showSteps(root: HTMLElement, steps: readonly AnimationStep[], do
     if (settled > begins || !forever.length) run(begins, Math.max(1, settled - begins), false)
     if (forever.length) run(settled, Math.max(1, ...forever.map((e) => e.duration)), true)
   }
-  const whole: (() => void)[] = []
+  const whole = new Map<string, () => void>()
   for (const [id, actor] of actors) {
     const effects = playing.effects.filter((e) => e.target === id)
     const [some] = effects.filter((e) => e.pieces)
@@ -428,7 +435,7 @@ export function showSteps(root: HTMLElement, steps: readonly AnimationStep[], do
       continue
     }
     // Each word or letter plays all that's in pieces; the shape round them the rest, and when it shows.
-    whole.push(cut.restore)
+    whole.set(id, cut.restore)
     const { by, backwards, spread } = some.pieces!
     const visible = actor.look.visible
     const all = effects.filter((e) => e.pieces?.by === by)
@@ -437,7 +444,7 @@ export function showSteps(root: HTMLElement, steps: readonly AnimationStep[], do
     cut.pieces.forEach((el, i) => {
       const home = first(slideBox(el), stage, true)
       const at = cut.pieces.length > 1 ? ((backwards ? cut.pieces.length - 1 - i : i) * spread) / (cut.pieces.length - 1) : 0
-      perform({ el, base: '', home, look: { ...home, visible }, painted: null }, all.map((e) => ({ ...e, at: e.at + at, pieces: undefined })))
+      perform({ id, el, base: '', home, look: { ...home, visible }, painted: null }, all.map((e) => ({ ...e, at: e.at + at, pieces: undefined })))
     })
   }
   let stopped = false
@@ -445,11 +452,10 @@ export function showSteps(root: HTMLElement, steps: readonly AnimationStep[], do
     .then(() => {
       if (stopped) return
       put(playing.effects.filter((e) => e.repeat !== 0))
-      whole.forEach((restore) => restore())
-      actors.forEach((a, id) => {
-        if (!playing.effects.some((e) => e.target === id && e.repeat === 0)) dress(a, stage)
-      })
-      animations.forEach((a) => a.cancel())
+      const over = [...actors].filter(([id]) => !playing.effects.some((e) => e.target === id && e.repeat === 0))
+      over.forEach(([id]) => whole.get(id)?.())
+      animations.forEach((a) => over.some(([id]) => id === a.id) && a.cancel())
+      over.forEach(([, a]) => dress(a, stage))
       finished?.()
     })
     .catch(() => {})
@@ -457,5 +463,6 @@ export function showSteps(root: HTMLElement, steps: readonly AnimationStep[], do
     stopped = true
     whole.forEach((restore) => restore())
     animations.concat(loops).forEach((a) => a.cancel())
+    undress()
   }
 }

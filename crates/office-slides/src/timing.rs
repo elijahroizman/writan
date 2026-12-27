@@ -606,7 +606,7 @@ impl Timing {
         let same = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
         let tail = a.iter().rev().zip(b.iter().rev()).take(rest - same).take_while(|(x, y)| x == y).count();
         // The paragraph someone splits or joins is the one before those that come or go.
-        let head = if b.len() > a.len() { (a.len() - tail).max(same.min(a.len())) } else { same.max(1).min(b.len()) };
+        let head = if b.len() > a.len() { (a.len() - tail).max(same.min(a.len())) } else { b.len() - tail };
         let new_place = |i: usize| -> Option<u32> {
             if i < head.min(b.len()) {
                 Some(i as u32)

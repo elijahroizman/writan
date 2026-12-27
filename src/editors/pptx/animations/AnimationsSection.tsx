@@ -35,8 +35,7 @@ export function AnimationsSection({ engine, state, onState }: AnimatingProps & {
   useEffect(() => {
     const before = was.current
     was.current = { index, list }
-    if (before.index !== index) onState({ picked: [], drawing: null })
-    else if (before.list !== list && state.picked.length && !mine.current) onState({ picked: placesAfter(before.list, list, state.picked) })
+    if (before.index === index && before.list !== list && state.picked.length && !mine.current) onState({ picked: placesAfter(before.list, list, state.picked) })
     mine.current = false
   })
   const mine = useRef(false)
@@ -63,11 +62,7 @@ export function AnimationsSection({ engine, state, onState }: AnimatingProps & {
   /** Animates what's selected: the first on a click, the others with it. */
   const add = (cls: EffectClass) => {
     const markup = markupOf(kindsOf(cls).find((k) => k.preset === USUAL[cls])!)
-    const made: EffectPlace[] = []
-    change([], frames.map((id, i) => (places) => {
-      made.push(...places)
-      return { do: 'add', frame: Number(id), markup, start: i ? 'with' : 'click' }
-    }), true)
+    change([], frames.map((id, i) => () => ({ do: 'add', frame: Number(id), markup, start: i ? 'with' : 'click' })), true)
   }
 
   const move = (r: Row, to: number) => change(r.places, [(on) => ({ do: 'move', on, to })])

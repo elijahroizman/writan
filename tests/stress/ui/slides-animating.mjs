@@ -177,6 +177,42 @@ try {
     const el = [...document.querySelectorAll('.present .slide-surface')].at(-1).querySelector(`:scope > [data-id="${window.__star}"]`)
     return [new DOMMatrix(getComputedStyle(el).transform).e / window.__slides.width, new DOMMatrix(getComputedStyle(el).transform).f / window.__slides.height]
   })
+  // Colors and text by letter leave the drawing as it was when they're gone back over or removed.
+  await page.keyboard.press('Escape')
+  await page.locator('.present').waitFor({ state: 'detached' })
+  await page.evaluate(() => {
+    const e = window.__slides
+    e.animate(0, { do: 'remove', on: [[0, 0]] })
+    const target = '<p:tgtEl><p:spTgt/></p:tgtEl>'
+    const color = `<p:cTn xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" presetID="3" presetClass="emph" presetSubtype="2" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:animClr clrSpc="rgb" dir="cw"><p:cBhvr><p:cTn dur="200" fill="hold"/>${target}<p:attrNameLst><p:attrName>style.color</p:attrName></p:attrNameLst></p:cBhvr><p:to><a:srgbClr val="FF0000"/></p:to></p:animClr></p:childTnLst></p:cTn>`
+    e.animate(0, { do: 'add', frame: 2, markup: color })
+    const [place] = e.animate(0, { do: 'add', frame: 2, markup: color.replace('FF0000', '00FF00') }).places
+    e.animate(0, { do: 'set', on: [place], repeat: 0, pieces: 'letters' })
+    const w = window.__workspace
+    w.getEditor(w.useWorkspace.getState().activeId).actions['pptx.present-start']()
+  })
+  await page.locator('.present .slide-surface').first().waitFor()
+  const title = () => page.evaluate(() => {
+    const el = [...document.querySelectorAll('.present .slide-surface')].at(-1).querySelector(':scope > [data-id="2"]')
+    return { html: el.outerHTML, color: getComputedStyle(el.querySelector('span')).color, letters: el.querySelectorAll('span span').length, going: el.getAnimations({ subtree: true }).filter((a) => a.playState === 'running').length }
+  })
+  const plain = await title()
+  await page.keyboard.press('ArrowRight')
+  await page.waitForTimeout(500)
+  const red = await title()
+  await page.keyboard.press('ArrowRight')
+  await page.waitForTimeout(1500)
+  const looping = await title()
+  check('letters go on until the next click', red.color === 'rgb(255, 0, 0)' && looping.letters === 17 && looping.going >= 17, JSON.stringify([red.color, looping.letters, looping.going]))
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.press('ArrowLeft')
+  await page.waitForTimeout(200)
+  check('going back leaves the drawing as it was', (await title()).html === plain.html, (await title()).html)
+  await page.keyboard.press('ArrowRight')
+  await page.waitForTimeout(400)
+  await page.evaluate(() => window.__slides.animate(0, { do: 'remove', on: [[0, 0], [0, 1]] }))
+  await page.waitForTimeout(200)
+  check('and so does taking the animations away', (await title()).html === plain.html, (await title()).html)
   check('the slideshow plays a motion path, and leaves the shape at its end', Math.abs(moved[0] - 0.2) < 0.001 && Math.abs(moved[1] + 0.1) < 0.001, moved.join())
 } finally {
   await done(browser, logs)
