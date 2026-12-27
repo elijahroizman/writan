@@ -12,7 +12,7 @@ use office_core::formats::{
     xlsx::chart::CHART_TYPE,
 };
 use office_core::model::{
-    Align, Block, Body, Cell, Frame, FrameContent, Image, Inline, Origin, Paragraph, Row, RunProps, Slide, Strike, Table, TextBody,
+    Align, Block, Cell, Frame, FrameContent, Image, Inline, Origin, Paragraph, Row, RunProps, Slide, Strike, Table, TextBody,
 };
 use office_core::units::{Angle, Emu, FontSize};
 use office_core::xml::{ns, Element};
@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 
 use super::draw::{Boxed, Drawer, Map};
 use super::placeholder;
-use super::text::TextFlow;
+use super::text::{TextFlow, LVL_NAMES};
 use super::{find_frame, find_frame_mut, from_blocks, new_frame_id, text_blocks, Editing, SStep, Sel, SlidesView};
 
 pub(super) fn px_emu(v: f64) -> Emu {
@@ -184,6 +184,9 @@ impl SlidesView {
 
     /// Changes slide `index` through `f`, as one undo step.
     pub(crate) fn change_slide(&mut self, index: usize, kind: Option<&'static str>, f: impl FnOnce(&mut Slide)) {
+        if index >= super::DESIGNS {
+            return self.change_design(index, kind, f);
+        }
         let Some(before) = self.slides().get(index).cloned() else { return };
         let sel = self.sel.clone();
         let mut after = before.clone();
@@ -266,10 +269,19 @@ impl SlidesView {
             let sel = if undo { &mut e.before } else { &mut e.after };
             let changed = |s: &SStep| match s {
                 SStep::Slide { index, .. } | SStep::Notes { index, .. } => Some(*index),
+                SStep::Template { after, .. } => after.part.as_deref().and_then(|p| self.design_index(p)).map(|at| super::DESIGNS + at),
+                SStep::Layout { after: Some(l), .. } => self.design_index(&l.part).map(|at| super::DESIGNS + at),
+                // Gone: what took its place, or its master.
+                SStep::Layout { before: Some(l), after: None } => Some(self.sel.active)
+                    .filter(|&at| at >= super::DESIGNS && self.shown().is_some())
+                    .or_else(|| self.design_index(&l.master).map(|at| super::DESIGNS + at)),
                 _ => None,
             };
             if mixed && !done.iter().filter_map(changed).any(|i| i == sel.active) {
-                sel.active = done.iter().rev().find_map(changed).unwrap_or(sel.active);
+                // A layout before the slides that changed with it, if one was shown.
+                let near = |at: &usize| (*at >= super::DESIGNS) == (sel.active >= super::DESIGNS);
+                let found = done.iter().rev().filter_map(changed).find(near);
+                sel.active = found.or_else(|| done.iter().rev().find_map(changed)).unwrap_or(sel.active);
             }
             // What puts the slides back as they are now.
             if undo {
@@ -410,14 +422,20 @@ impl SlidesView {
                 let list = if undo { before } else { after };
                 self.put_sections(list, slides.iter().map(|(i, _, was, now)| (*i, if undo { was } else { now }.clone())));
             }
+            SStep::Template { before, after } => _ = self.put_design_slide(if undo { before } else { after }),
+            SStep::Layout { before, after } => {
+                let (from, to) = if undo { (after, before) } else { (before, after) };
+                self.put_layout(from.as_deref(), to.as_deref());
+            }
             SStep::Setting { name, before, after } => self.put_setting(name, if undo { before } else { after }.as_deref()),
         }
     }
 
     pub(crate) fn clamp_sel(&mut self) {
-        let n = self.slides().len();
-        self.sel.active = self.sel.active.min(n.saturating_sub(1));
-        let frames: Vec<u32> = self.slides().get(self.sel.active).map(|s| s.frames.iter().map(|f| f.id).collect()).unwrap_or_default();
+        if self.shown().is_none() {
+            self.sel.active = self.sel.active.min(self.slides().len().saturating_sub(1));
+        }
+        let frames: Vec<u32> = self.shown().map(|s| s.frames.iter().map(|f| f.id).collect()).unwrap_or_default();
         self.sel.frames.retain(|id| frames.contains(id));
         if self.sel.editing.as_ref().is_some_and(|e| !frames.contains(&e.frame)) {
             self.sel.editing = None;
@@ -447,7 +465,7 @@ impl SlidesView {
     // ---- slides ----
 
     pub fn set_active(&mut self, index: usize) {
-        if index < self.slides().len() && index != self.sel.active {
+        if index != self.sel.active && self.slide(index).is_some() {
             self.sel = Sel { active: index, frames: Vec::new(), editing: None };
             self.history.seal();
             self.elements_ver += 1;
@@ -684,8 +702,7 @@ impl SlidesView {
 
     fn drawer_boxes(&mut self, _host: &mut dyn Measurer, index: usize) -> Vec<(u32, Boxed)> {
         let SlidesView { doc, .. } = self;
-        let Body::Slides { slides, .. } = &doc.body else { return Vec::new() };
-        let Some(slide) = slides.get(index) else { return Vec::new() };
+        let Some(slide) = super::designs::slide_in(doc, index) else { return Vec::new() };
         let (tpl_layout, tpl_master) = crate::slide_templates(doc, slide);
         slide
             .frames
@@ -710,7 +727,7 @@ impl SlidesView {
     fn text_at(&mut self, host: &mut dyn Measurer, id: u32, x: f64, y: f64) -> bool {
         const SLACK: f64 = 3.0;
         {
-            let Some(slide) = self.slides().get(self.sel.active) else { return false };
+            let Some(slide) = self.shown() else { return false };
             let Some(f) = slide.frames.iter().find(|f| f.id == id) else { return false };
             // An equation is a drawing, and so is WordArt.
             if !has_text(f) || frame_math_tag(f).is_some() || self.is_bent(self.sel.active, id) {
@@ -931,7 +948,7 @@ impl SlidesView {
     /// Copies of a slide's frames `ids`, looking as they do there: a copy of a placeholder isn't one,
     /// so it has what it inherits written out.
     pub(super) fn copies(&self, slide: usize, ids: &[u32]) -> Vec<Frame> {
-        let Some(s) = self.slides().get(slide) else { return Vec::new() };
+        let Some(s) = self.slide(slide) else { return Vec::new() };
         let mut frames: Vec<Frame> = s.frames.iter().filter(|f| ids.contains(&f.id)).cloned().collect();
         for f in &mut frames {
             placeholder::write_out(&self.doc, &self.art, s, f);
@@ -956,7 +973,7 @@ impl SlidesView {
 
     /// The selected frames, for the clipboard (JSON).
     pub fn copy_frames(&self) -> String {
-        let Some(s) = self.slides().get(self.sel.active) else { return "[]".into() };
+        let Some(s) = self.shown() else { return "[]".into() };
         let mut frames = self.copies(self.sel.active, &self.sel.frames);
         let charts = (|| {
             let mut parts = Vec::new();
@@ -1037,12 +1054,14 @@ impl SlidesView {
         let FrameClipboard { mut frames, mut media, origins, charts } = clipboard;
         restore_origins(&mut frames, origins);
         let active = self.sel.active;
-        if frames.is_empty() || self.slides().get(active).is_none() {
+        if frames.is_empty() || self.slide(active).is_none() {
             return false;
         }
         let mut brought = None;
         let mut parts = match charts {
             Some(charts) if self.chart_clipboard_scope.get() == Some(&Some(charts.scope)) => charts.parts.into_iter(),
+            // Bringing parts reads the layouts again.
+            Some(_) if active >= super::DESIGNS => return false,
             Some(charts) => {
                 let Some((step, parts)) = self.bring_parts(&charts.parts, &charts.carried) else { return false };
                 brought = Some(step);
@@ -1094,7 +1113,7 @@ impl SlidesView {
             for_each_picture(f, &mut |image| image.media = remap[&image.media].clone());
             name_frame_pictures(f, &mut |id| Some(media_ref(remap.get(from_media_ref(id)?)?)));
         }
-        if let Some(slide) = self.slides().get(active) {
+        if let Some(slide) = self.slide(active) {
             for f in &mut frames {
                 if f.shape.xfrm.is_none() && f.placeholder.is_some() {
                     f.shape.xfrm = crate::resolve_xfrm(&self.doc, slide, f);
@@ -1153,7 +1172,7 @@ impl SlidesView {
 
     /// Whether a restack would change anything.
     pub fn can_restack(&self, how: &str) -> bool {
-        let Some(s) = self.slides().get(self.sel.active) else { return false };
+        let Some(s) = self.shown() else { return false };
         let ids = &self.sel.frames;
         if ids.is_empty() {
             return false;
@@ -1238,6 +1257,10 @@ impl SlidesView {
 
     /// Groups the selected frames.
     pub fn group(&mut self, host: &mut dyn Measurer) {
+        // A layout's placeholders have to stay its own.
+        if self.sel.active >= super::DESIGNS && self.sel.frames.iter().any(|id| self.frame(*id).is_some_and(|f| f.placeholder.is_some())) {
+            return;
+        }
         let boxes = self.selected_boxes(host);
         if boxes.len() < 2 {
             return;
@@ -1293,7 +1316,7 @@ impl SlidesView {
         let active = self.sel.active;
         // Where a placeholder's layout puts it, so one that's still there follows its layout again.
         let mut places = BTreeMap::new();
-        if let Some(s) = self.slides().get(active) {
+        if let Some(s) = self.slide(active) {
             if let Some(FrameContent::Group { frames }) = s.frames.iter().find(|f| f.id == id).map(|f| &f.content) {
                 for f in frames.iter().filter(|f| f.placeholder.is_some()) {
                     let mut bare = f.clone();
@@ -1451,15 +1474,19 @@ impl SlidesView {
                 Some(e) => vec![e.frame],
                 None => ids.clone(),
             };
-            for f in s.frames.iter_mut().filter(|f| targets.contains(&f.id)) {
+            // On a layout or master they're in the list styles.
+            let styles =
+                |f: &Frame| if active >= super::DESIGNS && targets.contains(&f.id) { super::designs::own_styles(s, f) } else { Vec::new() };
+            let styles: Vec<Vec<Element>> = s.frames.iter().map(styles).collect();
+            for (f, styles) in s.frames.iter_mut().zip(&styles).filter(|(f, _)| targets.contains(&f.id)) {
                 let mut all_on = true;
                 for_each_paragraph(f, &mut |q| {
-                    let has = q
-                        .origin
-                        .get()
-                        .and_then(|o| o.child(ns::A, "pPr"))
-                        .is_some_and(|p| p.child(ns::A, if numbered { "buAutoNum" } else { "buChar" }).is_some());
-                    all_on &= has;
+                    let level = LVL_NAMES[q.props.level.unwrap_or(0).min(8) as usize];
+                    let own = q.origin.get().and_then(|o| o.child(ns::A, "pPr"));
+                    let said = own.into_iter().chain(styles.iter().filter_map(|l| l.child(ns::A, level)));
+                    let marks = ["buNone", "buChar", "buAutoNum", "buBlip"];
+                    let mark = said.flat_map(|p| p.elements()).find(|e| marks.contains(&e.local.as_str()));
+                    all_on &= mark.is_some_and(|m| m.local.as_str() == if numbered { "buAutoNum" } else { "buChar" });
                 });
                 for_each_paragraph(f, &mut |q| set_bullet(q, if all_on { None } else { Some(numbered) }));
             }
@@ -1710,7 +1737,7 @@ impl SlidesView {
         let mut header_bottom: Option<f64> = None;
         let mut linked_spans: Vec<(f64, f64)> = Vec::new();
 
-        if let Some(slide) = self.slides().get(self.sel.active) {
+        if let Some(slide) = self.shown() {
             for f in &slide.frames {
                 if f.hidden {
                     continue;
@@ -1899,7 +1926,7 @@ impl SlidesView {
         }
         for slide in slides {
             let mut boxes = Vec::new();
-            if let (Some(_), Some(s)) = (reshape, self.slides().get(slide)) {
+            if let (Some(_), Some(s)) = (reshape, self.slide(slide)) {
                 let mut frames = Vec::new();
                 boxless(&s.frames, media, &mut frames);
                 boxes = frames.into_iter().filter_map(|f| crate::resolve_xfrm(&self.doc, s, f).map(|x| (f.id, x))).collect();
@@ -2007,7 +2034,7 @@ impl SlidesView {
     /// its center position. Accepts both OMML `<p:sp>` frames and legacy tagged `<p:pic>` frames.
     pub fn update_math(&mut self, id: u32, tag: &str, omml_xml: &str, fallback_text: &str, width: f64, height: f64) -> bool {
         let active = self.sel.active;
-        let Some(slide) = self.slides().get(active) else {
+        let Some(slide) = self.slide(active) else {
             return false;
         };
         let is_math_frame = find_frame(&slide.frames, id).is_some_and(|f| {
@@ -2144,7 +2171,7 @@ impl SlidesView {
     /// Starts editing a frame's text: at a point on the slide (or with all of it selected).
     pub fn begin_edit(&mut self, host: &mut dyn Measurer, id: u32, at: Option<(f64, f64)>) -> bool {
         let (blocks, is_table) = {
-            let Some(slide) = self.slides().get(self.sel.active) else { return false };
+            let Some(slide) = self.shown() else { return false };
             let Some(f) = slide.frames.iter().find(|f| f.id == id) else { return false };
             if !matches!(&f.content, FrameContent::Shape { .. } | FrameContent::Table { .. }) {
                 return false;
@@ -2187,8 +2214,7 @@ impl SlidesView {
         let active = self.sel.active;
         let caret = self.caret_para(active);
         let SlidesView { doc, art, tables, measure, styles, cache, graphics, .. } = self;
-        let Body::Slides { slides, .. } = &doc.body else { return None };
-        let slide = slides.get(active)?;
+        let slide = super::designs::slide_in(doc, active)?;
         let mut ctx = Ctx { host, measure, styles };
         let mut d = Drawer { doc, art, tables, ctx: &mut ctx, cache, graphics, caret };
         let mut groups = Vec::new();
@@ -2265,7 +2291,7 @@ impl SlidesView {
     /// The editing frame's text as blocks (a copy).
     fn editing_blocks(&self) -> Vec<Block> {
         let Some(e) = &self.sel.editing else { return Vec::new() };
-        self.slides().get(self.sel.active).and_then(|s| s.frames.iter().find(|f| f.id == e.frame)).map(frame_blocks).unwrap_or_default()
+        self.shown().and_then(|s| s.frames.iter().find(|f| f.id == e.frame)).map(frame_blocks).unwrap_or_default()
     }
 
     /// Runs a text edit on the editing frame's blocks, as an undo step (joining a run of typing).
@@ -2418,7 +2444,7 @@ impl SlidesView {
     pub fn move_caret(&mut self, host: &mut dyn Measurer, to: &str, extend: bool) {
         let Some(e) = self.sel.editing.clone() else { return };
         // The arrows go the way they point: down goes on along text that runs down the page.
-        let vertical = self.slides().get(self.sel.active).is_some_and(|s| {
+        let vertical = self.shown().is_some_and(|s| {
             let frame = s.frames.iter().find(|f| f.id == e.frame);
             frame.is_some_and(|f| super::text::cascade(&self.doc, &self.art, s, f).body().vertical != 0)
         });
@@ -2575,7 +2601,7 @@ impl SlidesView {
     /// A slide's id, the same on every copy: its part's name, or for a slide not saved yet,
     /// a name for this session.
     pub fn slide_id(&self, index: usize) -> Option<String> {
-        let s = self.slides().get(index)?;
+        let s = self.slide(index)?;
         Some(s.part.clone().unwrap_or_else(|| format!("new-{}", self.revisions.get(index).copied().unwrap_or(0))))
     }
 
@@ -2605,8 +2631,7 @@ impl SlidesView {
             .collect();
         let e = &presence["e"];
         let Some(frame) = e["frame"].as_u64().map(|n| n as u32) else { return out };
-        let Some(blocks) = self.slides().get(active).and_then(|s| s.frames.iter().find(|f| f.id == frame && has_text(f))).map(frame_blocks)
-        else {
+        let Some(blocks) = self.slide(active).and_then(|s| s.frames.iter().find(|f| f.id == frame && has_text(f))).map(frame_blocks) else {
             return out;
         };
         let end = |v: &Value| -> Option<Pos> {
@@ -2652,7 +2677,7 @@ impl SlidesView {
             }
         }
         let mut out = Vec::new();
-        if let Some(slide) = self.slides().get(self.sel.active) {
+        if let Some(slide) = self.shown() {
             collect(&slide.frames, &mut out);
         }
         out
@@ -2692,7 +2717,7 @@ impl SlidesView {
 
     /// Starts editing frame `id` with `sel` selected (a misspelled word, to replace it).
     pub fn select_text(&mut self, id: u32, sel: Selection) -> bool {
-        let Some(slide) = self.slides().get(self.sel.active) else { return false };
+        let Some(slide) = self.shown() else { return false };
         if !slide.frames.iter().any(|f| f.id == id && has_text(f)) {
             return false;
         }
@@ -2710,7 +2735,7 @@ impl SlidesView {
     pub fn replace_text(&mut self, id: u32, from: Pos, to: Pos, s: &str) -> bool {
         let active = self.sel.active;
         let fits = |blocks: &[Block], at: &Pos| pos::para(blocks, &at.path).is_some_and(|p| at.offset as usize <= text::flat(p).text.len());
-        let ok = self.slides().get(active).and_then(|sl| find_frame(&sl.frames, id)).is_some_and(|f| {
+        let ok = self.slide(active).and_then(|sl| find_frame(&sl.frames, id)).is_some_and(|f| {
             let blocks = frame_blocks(f);
             has_text(f) && fits(&blocks, &from) && fits(&blocks, &to)
         });
@@ -2792,7 +2817,7 @@ impl SlidesView {
 
     /// The frame with `id` on the active slide.
     pub fn frame(&self, id: u32) -> Option<&Frame> {
-        find_frame(&self.slides().get(self.sel.active)?.frames, id)
+        find_frame(&self.shown()?.frames, id)
     }
 }
 
@@ -3088,6 +3113,16 @@ fn names_parts_besides_media(el: &Element) -> bool {
 }
 
 /// Every picture in a frame, including pictures inside nested groups.
+/// The media a frame names, as pictures and in its markup.
+pub(super) fn named_media(f: &Frame, found: &mut Vec<String>) {
+    let mut f = f.clone();
+    for_each_picture(&mut f, &mut |image| found.push(image.media.clone()));
+    name_frame_pictures(&mut f, &mut |id| {
+        found.extend(from_media_ref(id).map(str::to_string));
+        None
+    });
+}
+
 pub(super) fn for_each_picture(f: &mut Frame, cb: &mut dyn FnMut(&mut Image)) {
     match &mut f.content {
         FrameContent::Picture { image } => cb(image),

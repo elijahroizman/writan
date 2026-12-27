@@ -33,10 +33,10 @@ import { CropOverlay } from '../../components/CropOverlay'
 import { finishAltText } from '../AltText'
 import { CanvasBar, FindBar, stepZoom, UndoRedoButtons, Workbench, ZoomControls, PageColorsButton } from '../../components/Workbench'
 import type { MenuEntry } from '../../components/ui'
-import { CenterState, IconButton, PopoverMenu, Section } from '../../components/ui'
+import { Button, CenterState, IconButton, PopoverMenu, Section } from '../../components/ui'
 import { useEngineSelector } from '../../engine/selector'
 import type { Element, SlideInfo } from '../../engine/slides/engine'
-import { SlidesEngine } from '../../engine/slides/engine'
+import { DESIGNS, SlidesEngine } from '../../engine/slides/engine'
 import { slidesPdfSnapshot } from '../../engine/slides/pdf'
 import { SlideCanvas, SLIDES_CLIPBOARD, toggleText } from '../../engine/slides/SlideCanvas'
 import { shrinkPicture } from '../../lib/pictures'
@@ -57,7 +57,8 @@ import type { LatexMathSpec } from '../../math/latexTag'
 import { encodeLatexTag, parseLatexTag } from '../../math/latexTag'
 import { painterActions } from '../blocks'
 import type { Restack } from './arrange'
-import { Inspector } from './Inspector'
+import { DesignStrip } from './DesignStrip'
+import { canGroup, Inspector, placeOfLayout } from './Inspector'
 import { NotesPane } from './Notes'
 import type { Audience } from './audience'
 import { openAudience } from './audience'
@@ -183,6 +184,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   presentingRef.current = presenting !== null
   const present = (from: number, presenter = false) => {
     if (presentingRef.current) return
+    if (from >= DESIGNS) from = Math.min(lastSlide.current, engine.slides.length - 1)
     endTextEditing(engine)
     // Here, in the click or key press that asked: web views refuse a window opened later.
     setPresenting({ from, presenter, audience: presenter ? openAudience(engine) : null })
@@ -273,7 +275,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   const playVideo = (id: string) => {
     const url = engine.elements.find((x) => x.id === id)?.link?.url
     const video = url ? parseVideoLink(url) : null
-    const slide = engine.slides[engine.state.active]?.id
+    const slide = engine.slideAt(engine.state.active)?.id
     if (!url || !video || video.provider === 'other' || !slide || engine.state.frames.join() !== id) return false
     setPlaying({ slide, id, url, embed: video.embedUrl })
     return true
@@ -285,7 +287,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         setPlaying(null)
         return
       }
-      const slideId = engine.slides[engine.state.active]?.id
+      const slideId = engine.slideAt(engine.state.active)?.id
       const ids = engine.state.frames
       const sel = ids.length === 1 ? (engine.elements.find((e) => e.id === ids[0]) ?? null) : null
       if (slideId !== playing.slide || sel?.id !== playing.id || sel.link?.url !== playing.url) {
@@ -477,6 +479,31 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     })
   }
 
+  // ── Layouts and masters, edited in place of the slides. Leaving goes back to the slide shown before.
+  const lastSlide = useRef(0)
+  const editLayouts = () => {
+    lastSlide.current = engine.state.active
+    engine.run({ cmd: 'editDesigns' })
+  }
+  const leaveLayouts = () => go(Math.min(lastSlide.current, engine.slides.length - 1))
+  const designMenu = (index: number, x: number, y: number) => {
+    const design = engine.designs[index - DESIGNS]
+    if (!design) return
+    const items: MenuEntry[] = [{ label: 'New layout', icon: <Plus size={14} />, onSelect: () => engine.run({ cmd: 'addLayout', index, copy: false }) }]
+    if (!design.master) {
+      const { at, count } = placeOfLayout(engine, index)
+      items.push(
+        { label: 'Duplicate layout', icon: <Copy size={14} />, onSelect: () => engine.run({ cmd: 'addLayout', index, copy: true }) },
+        ...(at > 0 ? [{ label: 'Move up', icon: <ArrowUp size={14} />, onSelect: () => engine.run({ cmd: 'moveLayout', index, to: at - 1 }) }] : []),
+        ...(at < count - 1 ? [{ label: 'Move down', icon: <ArrowDown size={14} />, onSelect: () => engine.run({ cmd: 'moveLayout', index, to: at + 1 }) }] : []),
+        { label: 'Delete layout', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, disabled: design.slides > 0 || count < 2, onSelect: () => engine.run({ cmd: 'deleteLayout', index }) },
+      )
+    }
+    setMenu({ x, y, items })
+  }
+  const designCb = useRef({ go, designMenu })
+  designCb.current = { go, designMenu }
+
   const sectionMenu = (at: number, x: number, y: number) => {
     const { id, count } = engine.sections[at]
     const last = engine.sections.length - 1
@@ -531,6 +558,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
 
   // A picture, in the Images editor; saving there puts it back on every slide that shows it, as one change.
   const editImage = (id: string) => {
+    // One on a layout can't be put back from there.
+    if (engine.onDesigns) return false
     const el = engine.elements.find((x) => x.id === id)
     const bytes = el?.type === 'image' && el.media && !el.linkTag && !el.mathTag ? engine.doc.media(el.media) : undefined
     if (!el?.media || !bytes) return false
@@ -577,7 +606,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     }
     items.push({ label: 'Duplicate', icon: <Copy size={14} />, shortcut: keysFor('pptx.duplicate'), onSelect: () => engine.run({ cmd: 'duplicate' }) })
     if (croppable(el, ids.length)) items.push({ label: 'Crop', icon: <Crop size={14} />, onSelect: startCrop })
-    if (ids.length > 1) items.push({ label: 'Group', icon: <Group size={14} />, shortcut: keysFor('pptx.group'), separatorBefore: true, onSelect: () => engine.run({ cmd: 'group' }) })
+    if (ids.length > 1) items.push({ label: 'Group', disabled: !canGroup(engine), icon: <Group size={14} />, shortcut: keysFor('pptx.group'), separatorBefore: true, onSelect: () => engine.run({ cmd: 'group' }) })
     else if (el?.type === 'group') items.push({ label: 'Ungroup', icon: <Ungroup size={14} />, shortcut: keysFor('pptx.ungroup'), separatorBefore: true, onSelect: () => engine.run({ cmd: 'ungroup' }) })
     const can = engine.state.restack
     const layer = (label: string, how: Restack, icon: React.ReactNode, first = false): MenuEntry => ({
@@ -704,12 +733,13 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
           'text.bold': () => textKey('b'),
           'text.italic': () => textKey('i'),
           'text.underline': () => textKey('u'),
-          'pptx.new-slide': () => engine.run({ cmd: 'addSlide', after: engine.state.active, layout: null }),
+          'pptx.new-slide': () => (engine.onDesigns ? false : void engine.run({ cmd: 'addSlide', after: engine.state.active, layout: null })),
           // With the keyboard in the slide list, it's the slides that are picked.
-          'pptx.duplicate': () =>
-            engine.state.frames.length && !document.activeElement?.closest('.slide-list')
-              ? engine.run({ cmd: 'duplicate' })
-              : engine.run({ cmd: 'duplicateSlides', indexes: currentSelectedSlides() }),
+          'pptx.duplicate': () => {
+            if (engine.state.frames.length && !document.activeElement?.closest('.slide-list')) engine.run({ cmd: 'duplicate' })
+            else if (engine.onDesigns) engine.run({ cmd: 'addLayout', index: engine.state.active, copy: true })
+            else engine.run({ cmd: 'duplicateSlides', indexes: currentSelectedSlides() })
+          },
           'pptx.group': () => {
             if (engine.state.frames.length > 1) engine.run({ cmd: 'group' })
           },
@@ -720,7 +750,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
           'pptx.forward': () => arrangeKey('forward'),
           'pptx.backward': () => arrangeKey('backward'),
           'pptx.back': () => arrangeKey('back'),
-          'pptx.notes': () => toggleNotesRef.current(),
+          'pptx.notes': () => (engine.onDesigns ? false : toggleNotesRef.current()),
           'pptx.present': () => present(engine.state.active),
           'pptx.present-start': () => present(0),
           'pptx.presenter': () => present(engine.state.active, true),
@@ -781,6 +811,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     onOpenExcelSource: openExcelSource,
     onOpenMathModal: () => openMathModal(),
     onEditMathModal: (id: string) => openMathModal(Number(id)),
+    onEditLayouts: editLayouts,
   }
   const inspectorCbRef = useRef(inspectorLatest)
   inspectorCbRef.current = inspectorLatest
@@ -800,6 +831,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       onOpenExcelSource: (link) => inspectorCbRef.current.onOpenExcelSource(link),
       onOpenMathModal: () => inspectorCbRef.current.onOpenMathModal(),
       onEditMathModal: (id) => inspectorCbRef.current.onEditMathModal(id),
+      onEditLayouts: () => inspectorCbRef.current.onEditLayouts(),
     }),
     [],
   )
@@ -822,7 +854,13 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     [],
   )
 
-  const left = (
+  const onDesigns = useEngineSelector(engine, (e) => e.onDesigns, false)
+  const strips = useMemo(() => ({ onSelect: (index: number) => designCb.current.go(index), onMenu: (index: number, x: number, y: number) => designCb.current.designMenu(index, x, y) }), [])
+  const left = onDesigns ? (
+    <Section title="Layouts" actions={<Button onClick={leaveLayouts}>Done</Button>}>
+      <LayoutSidebar engine={engine} {...strips} />
+    </Section>
+  ) : (
     <Section
       title="Slides"
       actions={
@@ -846,7 +884,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     <Workbench
       tab={tab}
       left={left}
-      leftFooter={hasSlides ? <DeckFooterCount engine={engine} /> : undefined}
+      leftFooter={hasSlides && !onDesigns ? <DeckFooterCount engine={engine} /> : undefined}
       right={<DeckInspector engine={engine} tabId={tab.id} picked={picked} excelLinks={excelLinks} callbacks={inspectorCb} />}
     >
       <div className={`deck-stage ${crop ? 'cropping' : ''}`} ref={stageRef}>
@@ -863,7 +901,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
           frameOverlay={frameOverlay}
         />
       </div>
-      {notesOpen && <DeckNotesPane engine={engine} finish={finishNotes} />}
+      {notesOpen && !onDesigns && <DeckNotesPane engine={engine} finish={finishNotes} />}
       <FindBar
         open={!!findOpen}
         replacing={findOpen === 'replace'}
@@ -932,6 +970,11 @@ const DeckSidebar = memo(function DeckSidebar({
   return <SlideStrip engine={engine} slides={snap.slides} sections={snap.sections} activeIndex={snap.activeIndex} selected={selectedSlides} renaming={renaming} {...callbacks} />
 })
 
+const LayoutSidebar = memo(function LayoutSidebar({ engine, ...callbacks }: Pick<ComponentProps<typeof DesignStrip>, 'engine' | 'onSelect' | 'onMenu'>) {
+  const snap = useEngineSelector(engine, (e) => ({ designs: e.designs, activeIndex: e.state.active }), null)!
+  return <DesignStrip engine={engine} {...snap} {...callbacks} />
+})
+
 const DeckFooterCount = memo(function DeckFooterCount({ engine }: { engine: SlidesEngine }) {
   const count = useEngineSelector(engine, (e) => e.slides.length, 0)
   return <span>{count === 1 ? '1 slide' : `${count} slides`}</span>
@@ -973,8 +1016,9 @@ const DeckCanvasBar = memo(function DeckCanvasBar({
     (e) => ({
       canUndo: e.state.canUndo,
       canRedo: e.state.canRedo,
-      activeIndex: e.state.active,
-      count: e.slides.length,
+      activeIndex: e.onDesigns ? e.state.active - DESIGNS : e.state.active,
+      count: e.onDesigns ? e.designs.length : e.slides.length,
+      first: e.onDesigns ? DESIGNS : 0,
     }),
     null,
   )!
@@ -983,13 +1027,13 @@ const DeckCanvasBar = memo(function DeckCanvasBar({
     <CanvasBar>
       <UndoRedoButtons canUndo={snap.canUndo} canRedo={snap.canRedo} onUndo={() => engine.run({ cmd: 'undo' })} onRedo={() => engine.run({ cmd: 'redo' })} />
       <span className="sep" />
-      <IconButton label="Previous slide" size="sm" disabled={snap.activeIndex === 0} onClick={() => callbacks.go(snap.activeIndex - 1)}>
+      <IconButton label={snap.first ? 'Previous layout' : 'Previous slide'} size="sm" disabled={snap.activeIndex === 0} onClick={() => callbacks.go(snap.first + snap.activeIndex - 1)}>
         <ChevronLeft size={14} />
       </IconButton>
       <span className="readout">
         {snap.activeIndex + 1} / {snap.count}
       </span>
-      <IconButton label="Next slide" size="sm" disabled={snap.activeIndex >= snap.count - 1} onClick={() => callbacks.go(snap.activeIndex + 1)}>
+      <IconButton label={snap.first ? 'Next layout' : 'Next slide'} size="sm" disabled={snap.activeIndex >= snap.count - 1} onClick={() => callbacks.go(snap.first + snap.activeIndex + 1)}>
         <ChevronRight size={14} />
       </IconButton>
       <span className="sep" />
@@ -1003,10 +1047,12 @@ const DeckCanvasBar = memo(function DeckCanvasBar({
         onReset={() => callbacks.zoomStep('fit')}
       />
       <span className="sep" />
-      <IconButton label={withKeys(notesOpen ? 'Hide speaker notes' : 'Show speaker notes', 'pptx.notes')} size="sm" active={notesOpen} onClick={callbacks.toggleNotes}>
-        <StickyNote size={14} />
-      </IconButton>
-      <IconButton label={withKeys('Present', 'pptx.present')} size="sm" onClick={() => callbacks.present(snap.activeIndex)}>
+      {!snap.first && (
+        <IconButton label={withKeys(notesOpen ? 'Hide speaker notes' : 'Show speaker notes', 'pptx.notes')} size="sm" active={notesOpen} onClick={callbacks.toggleNotes}>
+          <StickyNote size={14} />
+        </IconButton>
+      )}
+      <IconButton label={withKeys('Present', 'pptx.present')} size="sm" onClick={() => callbacks.present(snap.first + snap.activeIndex)}>
         <Play size={14} />
       </IconButton>
     </CanvasBar>
@@ -1028,6 +1074,7 @@ interface DeckInspectorCallbacks {
   onOpenExcelSource: (link: ExcelLink) => void
   onOpenMathModal: () => void
   onEditMathModal: (id: string) => void
+  onEditLayouts: () => void
 }
 
 const DeckInspector = memo(function DeckInspector({
@@ -1055,6 +1102,7 @@ const DeckInspector = memo(function DeckInspector({
         selectedIds: frames,
         restack: e.state.restack,
         layouts: e.layouts,
+        designs: e.designs,
         theme: e.theme,
         width: e.width,
         height: e.height,
@@ -1097,6 +1145,7 @@ const DeckInspector = memo(function DeckInspector({
       onOpenExcelSource={callbacks.onOpenExcelSource}
       onOpenMathModal={callbacks.onOpenMathModal}
       onEditMathModal={callbacks.onEditMathModal}
+      onEditLayouts={callbacks.onEditLayouts}
     />
   )
 })

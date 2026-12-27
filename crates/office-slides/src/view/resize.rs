@@ -52,6 +52,8 @@ pub struct Deck {
     text: Option<Element>,
     /// Each layout's and master's markup, by part.
     templates: Vec<(String, Arc<XmlDoc>)>,
+    /// They as slides, when that's what they were here, for taking the change back.
+    designs: Vec<Slide>,
     pub(super) slides: Vec<Slide>,
 }
 
@@ -61,6 +63,11 @@ impl Deck {
         let find = |d: &Deck, part: &str| d.templates.iter().find(|(p, _)| p == part).map(|(_, xml)| xml.clone());
         let kept = |part: &str| find(made, part).zip(find(now, part)).is_some_and(|(a, b)| same_markup(&a, &b));
         Deck { templates: self.templates.iter().filter(|(part, _)| kept(part)).cloned().collect(), ..self.clone() }
+    }
+
+    /// The layout or master `part`, as a slide.
+    pub(super) fn design(&self, part: &str) -> Option<&Slide> {
+        self.designs.iter().find(|s| s.part.as_deref() == Some(part))
     }
 
     pub(super) fn approx_bytes(&self) -> usize {
@@ -234,11 +241,32 @@ impl Change {
         Some(style)
     }
 
+    /// A layout's or master's markup of an older change's after this one, as [`Self::older`] has slides.
+    pub(super) fn older_template(&self, part: &str, xml: &XmlDoc, exact: Option<(&Deck, &Deck)>) -> XmlDoc {
+        let mut out = self.template(xml);
+        let of = |d: &Deck| d.templates.iter().find(|(p, _)| p == part).map(|(_, xml)| xml.clone());
+        let Some((was, now)) = exact.and_then(|(was, now)| of(was).zip(of(now))) else { return out };
+        if same_markup(&was, xml) {
+            return (*now).clone();
+        }
+        let tree =
+            |xml: &XmlDoc| xml.root.path(ns::P, &["cSld", "spTree"]).map(|t| t.elements().cloned().collect::<Vec<_>>()).unwrap_or_default();
+        let (old, was, now) = (tree(xml), tree(&was), tree(&now));
+        let shapes = out.root.child_mut(ns::P, "cSld").and_then(|c| c.child_mut(ns::P, "spTree"));
+        for (shape, old) in shapes.into_iter().flat_map(|t| t.elements_mut()).zip(&old) {
+            if let Some(new) = was.iter().position(|w| w.same_content(old)).filter(|_| was.len() == now.len()).map(|i| &now[i]) {
+                *shape = new.clone();
+            }
+        }
+        out
+    }
+
     fn deck(&self, deck: &Deck) -> Deck {
         Deck {
             size: self.to,
             text: self.text(deck.text.as_ref()),
             templates: deck.templates.iter().map(|(part, xml)| (part.clone(), Arc::new(self.template(xml)))).collect(),
+            designs: Vec::new(),
             slides: self.slides(&deck.slides),
         }
     }
@@ -458,6 +486,7 @@ impl SlidesView {
             size: self.slide_size(),
             text: self.doc.origin.get().and_then(|o| o.child(ns::P, "defaultTextStyle")).cloned(),
             templates: parts.filter_map(|part| pkg?.xml_shared(&part).ok().map(|xml| (part, xml))).collect(),
+            designs: pkg.and_then(|_| crate::ppt(&self.doc)).map(|p| p.designs.clone()).unwrap_or_default(),
             slides: self.slides().to_vec(),
         }
     }
@@ -511,6 +540,13 @@ impl SlidesView {
         }
         crate::ppt_mut(&mut self.doc).default_text = crate::templates::levels(deck.text.as_ref());
         self.put_templates(deck.templates.iter().map(|(part, xml)| (part, xml)));
+        for (part, slide) in deck.designs.iter().filter_map(|s| Some((s.part.as_deref()?, s))) {
+            if let Some(at) = self.design_index(part) {
+                if let Some(s) = crate::ppt_mut(&mut self.doc).designs.get_mut(at) {
+                    *s = slide.clone();
+                }
+            }
+        }
         // The page reads the size again with the theme.
         self.theme_ver += 1;
         self.touch_all();
@@ -525,27 +561,29 @@ impl SlidesView {
                     continue;
                 }
                 let kind = pkg.content_type(part).unwrap_or(types::PPTX_LAYOUT).to_string();
+                let Ok(was) = pkg.xml_shared(part) else { continue };
                 pkg.put_xml(part, xml, &kind);
-                changed.push(part.clone());
+                changed.push((part.clone(), was, xml.clone()));
             }
         }
         self.templates_changed(&changed);
     }
 
     /// Reads layouts and masters again whose markup changed.
-    pub(super) fn templates_changed(&mut self, parts: &[String]) {
+    pub(super) fn templates_changed(&mut self, parts: &[super::footers::Changed]) {
         if parts.is_empty() {
             return;
         }
         if let Some(pkg) = self.doc.package.clone() {
             for t in &mut crate::ppt_mut(&mut self.doc).templates {
-                if let Some(new) = parts.contains(&t.part).then(|| Template::read(&pkg, &t.part).ok()).flatten() {
+                if let Some(new) = parts.iter().any(|(part, ..)| *part == t.part).then(|| Template::read(&pkg, &t.part).ok()).flatten() {
                     *t = new;
                 }
             }
         }
         self.art = ArtSet::read(&self.doc);
         self.cache.clear();
+        self.designs_changed(parts);
     }
 
     /// The deck as `now`, where it's still as `from` says, and otherwise resized from what it is.
@@ -640,6 +678,8 @@ impl SlidesView {
 
     /// Someone who changed the size first beats a second one: resizing twice would do both.
     pub(super) fn take_resize(&mut self, step: &Value, since: Option<&[(bool, &SStep)]>) -> Option<SStep> {
+        // As slides on every copy, for changes to them made meanwhile to merge with.
+        self.load_designs();
         let change: Change = serde_json::from_value(step["change"].clone()).ok()?;
         let sides = [change.from.width.0, change.from.height.0, change.to.width.0, change.to.height.0];
         if self.slide_size() != change.from || sides.iter().any(|s| *s <= 0 || *s > *SIDE.end() * 4) {

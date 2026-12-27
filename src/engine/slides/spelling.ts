@@ -38,7 +38,7 @@ export function watchSlideSpelling(engine: SlidesEngine, show: (s: SlideSpelling
   let timer = 0
   let stopped = false
   let seen = ''
-  const current = () => engine.slides[engine.state.active]
+  const current = () => engine.slideAt(engine.state.active)
   const keyOf = () => {
     const s = current()
     return s ? `${s.id}:${s.revision}` : ''

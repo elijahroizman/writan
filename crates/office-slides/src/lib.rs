@@ -37,6 +37,8 @@ pub struct Decks;
 pub struct Ppt {
     /// Every master and layout, masters first.
     pub templates: Vec<Template>,
+    /// The layouts and masters as slides, in the order of `templates`, once one is edited.
+    pub(crate) designs: Vec<Slide>,
     /// Part path -> index in `templates`.
     template_idx: HashMap<String, usize>,
     /// The presentation's `defaultTextStyle`, for text outside placeholders.
@@ -94,8 +96,14 @@ impl Layer for Decks {
                 if !pkg.has(&master) {
                     continue;
                 }
-                let layouts: Vec<String> =
-                    pkg.related(&master, kind::SLIDE_LAYOUT)?.into_iter().map(|(_, l)| l).filter(|l| pkg.has(l)).collect();
+                // In the master's own order, with any it doesn't list last.
+                let xml = pkg.xml_shared(&master)?;
+                let ids = xml.root.child(ns::P, "sldLayoutIdLst").into_iter().flat_map(|l| l.elements());
+                let ids: Vec<&str> = ids.filter_map(|e| office_core::formats::common::rel_attr(e, "id")).collect();
+                let mut layouts = pkg.related(&master, kind::SLIDE_LAYOUT)?;
+                layouts.retain(|(_, l)| pkg.has(l));
+                layouts.sort_by_key(|(rel, _)| ids.iter().position(|id| *id == rel.id).unwrap_or(ids.len()));
+                let layouts: Vec<String> = layouts.into_iter().map(|(_, l)| l).collect();
                 ppt.templates.push(Template::read(pkg, &master)?);
                 for l in layouts {
                     ppt.templates.push(Template::read(pkg, &l)?);
@@ -131,8 +139,27 @@ impl Layer for Decks {
         if pkg.related(&main, kind::SLIDE_MASTER)?.iter().any(|(_, part)| part.to_ascii_lowercase().starts_with(DESIGN_DIR)) {
             prune_orphaned_design_parts(pkg)?;
         }
+        drop_unused_pictures(pkg)?;
         sections::write(pkg, slides(doc), &ppt.sections)
     }
+}
+
+/// Drops pictures put on a layout or master and taken off again, which undo could still have needed.
+fn drop_unused_pictures(pkg: &mut Package) -> Result<()> {
+    let ours: Vec<String> =
+        pkg.part_names().filter(|p| p.starts_with(office_core::formats::common::MEDIA_BY_BYTES)).map(str::to_string).collect();
+    if ours.is_empty() {
+        return Ok(());
+    }
+    let mut used = HashSet::new();
+    let parts: Vec<String> = pkg.part_names().filter(|p| p.ends_with(".xml")).map(str::to_string).collect();
+    for part in parts {
+        for rel in &pkg.rels_shared(&part)?.0 {
+            used.extend(pkg.target(&part, rel));
+        }
+    }
+    ours.iter().filter(|p| !used.contains(*p)).for_each(|p| pkg.remove(p));
+    Ok(())
 }
 
 fn prune_orphaned_design_parts(pkg: &mut Package) -> Result<()> {
@@ -273,6 +300,10 @@ pub struct Resolved {
 /// A slide's layout and master templates, resolved once for all frames on that slide.
 pub(crate) fn slide_templates<'a>(doc: &'a Document, slide: &Slide) -> (Option<&'a Template>, Option<&'a Template>) {
     let layout = template(doc, slide.layout.as_deref());
+    // A layout or master shown as a slide is on its master.
+    if layout.is_some_and(|l| l.layout_type.is_none()) {
+        return (None, layout);
+    }
     let master =
         template(doc, layout.and_then(|l| l.master.as_deref())).or_else(|| ppt(doc)?.templates.iter().find(|t| t.layout_type.is_none()));
     (layout, master)
@@ -420,8 +451,7 @@ pub struct SlideColorMap<'a> {
 
 impl<'a> SlideColorMap<'a> {
     pub fn new(doc: &'a Document, slide: &Slide) -> Self {
-        let layout = template(doc, slide.layout.as_deref());
-        let master = template(doc, layout.and_then(|l| l.master.as_deref()));
+        let (layout, master) = slide_templates(doc, slide);
         Self::with_templates(doc, slide, layout, master)
     }
 

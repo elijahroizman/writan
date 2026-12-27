@@ -19,6 +19,7 @@ import { useCaretBlink } from '../caretBlink'
 import { cursorFor, handlePlace, HANDLES, resized, turnedTo, type HandleName } from '../frame'
 import { usePhotos } from './photos'
 import type { Box, SlidesEngine } from './engine'
+import { DESIGNS } from './engine'
 import type { SlideSpelling } from './spelling'
 import { slideWordAt, watchSlideSpelling } from './spelling'
 import './slides.css'
@@ -72,7 +73,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
     engine,
     (e) => {
       const s = e.state
-      const slide = e.slides[s.active]
+      const slide = e.slideAt(s.active)
       const over = overlayId ? (e.elements.find((x) => x.id === overlayId) ?? null) : null
       return {
         active: s.active,
@@ -306,16 +307,16 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
   const onContext = (e: React.MouseEvent) => {
     e.preventDefault()
     const at = toSlide(e.clientX, e.clientY)
-    const word = spelling?.slide === engine.slides[st.active]?.id ? slideWordAt(spelling, at.x, at.y) : null
+    const word = spelling?.slide === engine.slideAt(st.active)?.id ? slideWordAt(spelling, at.x, at.y) : null
     if (word) {
       const { clientX: x, clientY: y } = e
       const anchor = [word.path, word.start]
       const focus = [word.path, word.end]
-      const slide = engine.slides[st.active]?.id
+      const slide = engine.slideAt(st.active)?.id
       // Only while the same whole word is still where it was: typing may have changed it since.
       const letter = (c: string | undefined) => !!c && /[\p{L}\p{M}\p{N}]/u.test(c)
       const stillThere = () =>
-        engine.slides[engine.state.active]?.id === slide &&
+        engine.slideAt(engine.state.active)?.id === slide &&
         (JSON.parse(engine.doc.slideText()) as { frame: string; path: number[]; text: string }[]).some(
           (t) =>
             t.frame === word.frame &&
@@ -387,8 +388,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
           if (!mod || e.altKey) return
           const k = e.key.toLowerCase()
           if (k === 'a') run({ cmd: 'selectAllText' })
-          else if (k === 'z') run({ cmd: e.shiftKey ? 'redo' : 'undo' })
-          else if (k === 'y' && !isMac) run({ cmd: 'redo' })
+          else if (undoKey(engine, e)) break
           else if (k === 'b' || k === 'i' || k === 'u') toggleText(engine, k)
           else return
         }
@@ -399,9 +399,11 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
     }
     // Objects.
     const nudge = e.shiftKey ? 10 : 1
-    const turn = slideKey(e, st.active, engine.slides.length, st.frames.length > 0)
+    // Through the slides, or the layouts and masters.
+    const [first, count] = engine.onDesigns ? [DESIGNS, engine.designs.length] : [0, engine.slides.length]
+    const turn = slideKey(e, st.active - first, count, st.frames.length > 0)
     if (turn !== null) {
-      if (turn >= 0 && turn < engine.slides.length && turn !== st.active) run({ cmd: 'setActive', index: turn })
+      if (turn >= 0 && turn < count && turn + first !== st.active) run({ cmd: 'setActive', index: turn + first })
       e.preventDefault()
       e.stopPropagation()
       return
@@ -437,9 +439,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
         if (!mod || e.altKey) return
         const k = e.key.toLowerCase()
         if (k === 'a') run({ cmd: 'selectFrames', ids: engine.elements.map((x) => Number(x.id)) })
-        else if (k === 'z') run({ cmd: e.shiftKey ? 'redo' : 'undo' })
-        else if (k === 'y' && !isMac) run({ cmd: 'redo' })
-        else return
+        else if (!undoKey(engine, e)) return
       }
     }
     e.preventDefault()
@@ -686,6 +686,15 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
     </div>
   )
 })
+
+/** Undoes or redoes if that's what the key does. */
+export function undoKey(engine: SlidesEngine, e: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey'>): boolean {
+  if (!(isMac ? e.metaKey : e.ctrlKey) || e.altKey) return false
+  const k = e.key.toLowerCase()
+  if (k !== 'z' && (k !== 'y' || isMac)) return false
+  engine.run({ cmd: k === 'y' || e.shiftKey ? 'redo' : 'undo' })
+  return true
+}
 
 /** ⌘B, ⌘I and ⌘U: turn the style on unless the frame's text already has it. */
 export function toggleText(engine: SlidesEngine, key: 'b' | 'i' | 'u') {

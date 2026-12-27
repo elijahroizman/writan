@@ -199,7 +199,7 @@ impl SlidesView {
     /// [`SlidesView::paint_format`]. `None` when nothing's selected that has a look to copy.
     pub fn copy_format(&self) -> Option<String> {
         let active = self.sel.active;
-        let slide = self.slides().get(active)?;
+        let slide = self.slide(active)?;
         let id = self.sel.editing.as_ref().map(|e| e.frame).or(self.sel.frames.first().copied())?;
         // What a placeholder inherits is written out in a copy of it.
         let mut top = self.copies(active, &[id]).pop()?;
@@ -269,7 +269,7 @@ impl SlidesView {
         let ink = read(&text["run"]).zip(read(&text["under"])).map(|(run, under)| Ink { run, under, para });
         let shape = read(&shape["props"]).map(|props| (props, read(&shape["style"]), shape["outline"] == true));
         let active = self.sel.active;
-        let Some(slide) = self.slides().get(active) else { return false };
+        let Some(slide) = self.slide(active) else { return false };
         let mut after = slide.clone();
 
         if let Some(e) = &self.sel.editing {

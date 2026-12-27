@@ -1,7 +1,7 @@
 use office_core::drawing::Xfrm;
 use office_core::model::{Body, Document, Frame, Paragraph, Slide};
 use office_core::units::Emu;
-use office_core::xml::ns;
+use office_core::xml::{ns, Element};
 use office_core::{Compiler, Kind};
 use office_engine::display::{texts, Item};
 use office_engine::measure::FixedMeasurer;
@@ -2284,6 +2284,262 @@ fn copies_of_slides_go_in_the_section_theyre_put_in() {
     assert_eq!(counts(&SlidesView::open(&v.save().unwrap()).unwrap()), [2, 0, 2]);
 }
 
+/// A themed deck, with its layouts read as slides.
+fn themed() -> SlidesView {
+    let mut v = SlidesView::blank();
+    v.apply_theme("Harbor").unwrap();
+    let mut v = SlidesView::open(&v.save().unwrap()).unwrap();
+    v.load_designs();
+    v
+}
+
+fn design(v: &SlidesView, name: &str) -> usize {
+    v.design_infos().into_iter().find(|d| d.name == name && !d.master || name == "master" && d.master).unwrap().index
+}
+
+/// Every layout's and master's markup, in order, and the masters' lists.
+fn design_parts(b: &[u8]) -> Vec<(String, String)> {
+    let pkg = office_core::opc::Package::read(b).unwrap();
+    let mut parts: Vec<String> =
+        pkg.part_names().filter(|p| p.contains("slideLayout") || p.contains("slideMaster")).map(str::to_string).collect();
+    parts.sort();
+    parts.into_iter().map(|p| (p.clone(), String::from_utf8_lossy(pkg.part(&p).unwrap()).into_owned())).collect()
+}
+
+#[test]
+fn formatting_on_a_master_reaches_the_slides_that_inherit_it() {
+    let mut v = themed();
+    let original = v.save().unwrap();
+    let size = |v: &SlidesView, slide: usize| laid_out(v, slide)[0].1;
+    let (first, second) = (size(&v, 0), size(&v, 1));
+    let master = design(&v, "master");
+    v.set_active(master);
+    let title =
+        v.slide(master).unwrap().frames.iter().find(|f| f.placeholder.as_ref().unwrap().kind.as_deref() == Some("title")).unwrap().id;
+    v.select_frames(vec![title]);
+    v.text_style(&serde_json::from_value(serde_json::json!({ "fontSize": 61, "underline": true })).unwrap());
+    // Harbor's layouts each say their own size, but not underlines.
+    let lined = |v: &SlidesView| crate::resolve(&v.doc, &v.slides()[1], &v.slides()[1].frames[0]).paragraphs[0].1[0].underline.is_some();
+    assert_eq!((size(&v, 0), size(&v, 1), lined(&v)), (first, second, true));
+    let bytes = v.save().unwrap();
+    let xml = design_parts(&bytes).into_iter().find(|(p, _)| p.contains("slideMaster") && !p.contains("rels")).unwrap().1;
+    let style = &xml[xml.find("<p:titleStyle").unwrap()..xml.find("</p:titleStyle>").unwrap()];
+    assert!(style.contains(r#"sz="6100""#) && style.contains(r#"u="sng""#), "{style}");
+    assert!(xml.contains("<p:sldLayoutIdLst>"));
+    assert!(lined(&SlidesView::open(&bytes).unwrap()));
+    // Typing in it changes only what it says there.
+    assert!(v.select_text(title, office_engine::pos::Selection::caret(Pos::new(Path::top(0), 0))));
+    v.insert_text("X");
+    assert!(lined(&v));
+    while v.undo() {}
+    assert!(!lined(&v));
+    for ((part, was), (_, now)) in design_parts(&original).iter().zip(design_parts(&v.save().unwrap())) {
+        let xml = |s: &str| office_core::xml::parse_element(&s[s.find("?>").map_or(0, |i| i + 2)..]).unwrap();
+        assert!(xml(was).same_content(&xml(&now)), "{part}\n{was}\n{now}");
+    }
+}
+
+#[test]
+fn a_layout_can_be_made_filled_and_used() {
+    let mut v = themed();
+    let names = |v: &SlidesView| crate::layouts(&v.doc).iter().map(|l| l.name.clone()).collect::<Vec<_>>();
+    let before = names(&v);
+    let quote = design(&v, "Quote");
+    assert!(v.add_layout(quote, false));
+    assert_eq!(v.sel.active, quote + 1);
+    assert_eq!(names(&v)[quote - DESIGNS], "Custom Layout");
+    v.rename_design(quote + 1, "Two & more");
+    v.insert_placeholder("body").unwrap();
+    v.insert_placeholder("pic").unwrap();
+    v.set_background(&[quote + 1], Some("#112233"));
+    let layout = v.slide(quote + 1).unwrap().part.clone().unwrap();
+    v.set_active(1);
+    v.add_slide(1, Some(&layout));
+    let slide = v.sel.active;
+    assert_eq!(v.slides()[slide].frames.len(), 3);
+    assert!(laid_out(&v, slide).iter().all(|(b, _)| b[2] > 0));
+    assert_eq!(v.background(slide), (false, Some("#112233".into())));
+    // Used, so it stays.
+    assert!(!v.delete_layout(quote + 1));
+    assert!(v.add_layout(quote + 1, true));
+    v.move_layout(quote + 2, 0);
+    let saved = v.save().unwrap();
+    let again = SlidesView::open(&saved).unwrap();
+    assert_eq!(names(&again), names(&v));
+    assert_eq!(names(&v)[0], "1_Two & more");
+    assert_eq!(laid_out(&again, slide), laid_out(&v, slide));
+    // PowerPoint wants every id in the lists to be another.
+    let pkg = office_core::opc::Package::read(&saved).unwrap();
+    let all = pkg.part_names().filter(|p| p.ends_with("presentation.xml") || p.contains("slideMaster") && !p.contains("rels"));
+    let ids: Vec<String> = all
+        .flat_map(|p| {
+            let root = pkg.xml(p).unwrap().root;
+            let lists = ["sldMasterIdLst", "sldLayoutIdLst"].map(|l| root.child(ns::P, l).cloned());
+            lists.into_iter().flatten().flat_map(|l| l.elements().map(|e| e.attr("id").unwrap().to_string()).collect::<Vec<_>>())
+        })
+        .collect();
+    assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), ids.len(), "{ids:?}");
+    assert!(v.delete_layout(DESIGNS + 1));
+    assert!(!names(&v).contains(&"1_Two & more".to_string()));
+    let done = names(&v);
+    while v.undo() {}
+    assert_eq!(names(&v), before);
+    while v.redo() {}
+    assert_eq!(names(&v), done);
+    assert_eq!(names(&SlidesView::open(&v.save().unwrap()).unwrap()), done);
+}
+
+#[test]
+fn a_picture_on_a_layout_is_in_the_file_once() {
+    let mut v = themed();
+    let at = design(&v, "Quote");
+    v.set_active(at);
+    let id = v.insert_image(vec![0x89, 0x50, 0x4E, 0x47, 1, 2, 3], "image/png", 10.0, 10.0, "Dot");
+    let mut host = FixedMeasurer::default();
+    for _ in 0..3 {
+        v.move_frames(&mut host, &[id], 3.0, 0.0);
+    }
+    let pictures = |v: &mut SlidesView| {
+        let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+        let part = v.slide(at).unwrap().part.clone().unwrap();
+        let rels = pkg.rels(&part).unwrap().0.iter().filter(|r| r.rel_type.ends_with("/image")).count();
+        (pkg.part_names().filter(|p| p.contains("/media/")).count(), rels)
+    };
+    assert_eq!(pictures(&mut v), (1, 1));
+    v.select_frames(vec![id]);
+    v.delete_frames();
+    assert_eq!(pictures(&mut v), (0, 0));
+    assert!(v.undo());
+    assert_eq!(pictures(&mut v), (1, 1));
+}
+
+#[test]
+fn what_a_deleted_placeholder_placed_stays_where_it_was() {
+    let mut v = themed();
+    let places = |v: &SlidesView| {
+        (0..v.slides().len()).map(|i| laid_out(v, i).into_iter().map(|(at, _)| at).collect::<Vec<_>>()).collect::<Vec<_>>()
+    };
+    let two = crate::layout(&v.doc, "Two Content").unwrap().part.clone();
+    v.add_slide(1, Some(&two));
+    let before = places(&v);
+    for name in ["Two Content", "master"] {
+        let at = design(&v, name);
+        v.set_active(at);
+        let ids = v.slide(at).unwrap().frames.iter().filter(|f| f.placeholder.is_some()).map(|f| f.id).collect();
+        v.select_frames(ids);
+        v.delete_frames();
+        assert_eq!(places(&v), before, "{name}");
+        assert_eq!(places(&SlidesView::open(&v.save().unwrap()).unwrap()), before, "{name}, saved");
+    }
+    assert!(v.undo() && v.undo());
+    assert!(v.slides()[2].frames.iter().all(|f| f.shape.xfrm.is_none()));
+    assert_eq!(places(&v), before);
+}
+
+#[test]
+fn layouts_are_there_after_a_crash() {
+    use office_engine::collab::JournalTake;
+    let mut v = themed();
+    let saved = v.save().unwrap();
+    v.recovery_start();
+    let quote = design(&v, "Quote");
+    v.add_layout(quote, true);
+    v.insert_image(vec![0x89, 0x50, 0x4E, 0x47, 1, 2, 3], "image/png", 10.0, 10.0, "Dot");
+    v.insert_placeholder("body");
+    let copied = design(&v, "1_Quote");
+    v.add_layout(copied, true);
+    v.move_layout(copied, 0);
+    let JournalTake::Delta(delta) = v.recovery_take() else { panic!("no delta") };
+    let mut copy = SlidesView::open(&saved).unwrap();
+    assert!(copy.recovery_apply(&serde_json::from_str(&delta.to_string()).unwrap()));
+    // Wherever each says its namespaces.
+    let markup = |v: &mut SlidesView| {
+        let parts = design_parts(&v.save().unwrap()).into_iter();
+        let bare = |(part, xml): (String, String)| {
+            let mut root = office_core::xml::parse_element(&xml[xml.find("?>").map_or(0, |i| i + 2)..]).unwrap();
+            commands::drop_ns_decls(&mut root);
+            (part, root.to_xml_string())
+        };
+        parts.map(bare).collect::<Vec<_>>()
+    };
+    for (a, b) in markup(&mut copy).into_iter().zip(markup(&mut v)) {
+        assert_eq!(a, b);
+    }
+}
+
+#[test]
+fn pictures_on_layouts_stay_themselves_after_reopening() {
+    use office_engine::collab::JournalTake;
+    let pictures = |b: &[u8]| {
+        let pkg = office_core::opc::Package::read(b).unwrap();
+        let mut all: Vec<Vec<u8>> = pkg.part_names().filter(|p| p.contains("/media/")).map(|p| pkg.part(p).unwrap().to_vec()).collect();
+        all.sort();
+        all
+    };
+    let (one, two) = (vec![0x89, 0x50, 0x4E, 0x47, 1], vec![0x89, 0x50, 0x4E, 0x47, 2]);
+    let mut v = themed();
+    v.set_active(design(&v, "Quote"));
+    v.insert_image(one.clone(), "image/png", 10.0, 10.0, "One");
+    let saved = v.save().unwrap();
+
+    let mut v = SlidesView::open(&saved).unwrap();
+    v.recovery_start();
+    v.load_designs();
+    v.set_active(design(&v, "Closing"));
+    v.insert_image(two.clone(), "image/png", 10.0, 10.0, "Two");
+    assert_eq!(pictures(&v.save().unwrap()), [one.clone(), two.clone()]);
+    // The one in the file already isn't kept again.
+    let JournalTake::Delta(delta) = v.recovery_take() else { panic!("no delta") };
+    let delta: serde_json::Value = serde_json::from_str(&delta.to_string()).unwrap();
+    assert_eq!(delta["media"].as_array().unwrap().iter().filter(|m| m["bytes"].is_string()).count(), 1);
+    let mut copy = SlidesView::open(&saved).unwrap();
+    assert!(copy.recovery_apply(&delta));
+    assert_eq!(pictures(&copy.save().unwrap()), [one, two]);
+}
+
+#[test]
+fn a_masters_own_list_style_and_markup_take_what_is_set() {
+    let mut pkg = office_core::opc::Package::read(&themed().save().unwrap()).unwrap();
+    let part = pkg.part_names().find(|p| p.contains("slideMasters/") && p.ends_with(".xml")).unwrap().to_string();
+    let mut xml = pkg.xml(&part).unwrap();
+    let tree = xml.root.child_mut(ns::P, "cSld").unwrap().child_mut(ns::P, "spTree").unwrap();
+    let is_title = |e: &Element| e.path(ns::P, &["nvSpPr", "nvPr", "ph"]).is_some_and(|p| p.attr("type") == Some("title"));
+    let title = tree.children.iter_mut().find_map(|n| match n {
+        office_core::xml::Node::Element(e) if is_title(e) => Some(e),
+        _ => None,
+    });
+    let body = title.unwrap().child_mut(ns::P, "txBody").unwrap();
+    let said = |name: &str| {
+        Element::new(ns::A, name).with_child(Element::new(ns::A, "defRPr").with_attr("", "sz", "3000").with_attr("", "spc", "50"))
+    };
+    body.remove_children(ns::A, "lstStyle");
+    body.children.insert(1, office_core::xml::Node::Element(Element::new(ns::A, "lstStyle").with_child(said("lvl1pPr"))));
+    let p = body.child_mut(ns::A, "p").unwrap();
+    p.remove_children(ns::A, "pPr");
+    p.children.insert(0, office_core::xml::Node::Element(said("pPr").with_attr("", "fontAlgn", "base")));
+    pkg.put_xml(&part, &xml, office_core::opc::content_types::types::PPTX_MASTER);
+
+    let mut v = SlidesView::open(&pkg.to_bytes().unwrap()).unwrap();
+    v.load_designs();
+    let at = design(&v, "master");
+    v.set_active(at);
+    let id =
+        v.slide(at).unwrap().frames.iter().find(|f| f.placeholder.as_ref().is_some_and(|p| p.kind.as_deref() == Some("title"))).unwrap().id;
+    v.select_frames(vec![id]);
+    v.text_style(&serde_json::from_value(serde_json::json!({ "fontSize": 28 })).unwrap());
+    let shown = |v: &SlidesView| {
+        let s = v.slide(at).unwrap();
+        let r = crate::resolve(&v.doc, s, s.frames.iter().find(|f| f.id == id).unwrap());
+        r.paragraphs[0].1[0].size.map(|s| s.points())
+    };
+    assert_eq!(shown(&v), Some(28.0));
+    let saved = v.save().unwrap();
+    let xml = String::from_utf8(office_core::opc::Package::read(&saved).unwrap().part(&part).unwrap().to_vec()).unwrap();
+    // What it doesn't know stays.
+    assert_eq!(xml.matches("spc=\"50\"").count(), 2, "{xml}");
+    assert!(xml.contains("fontAlgn=\"base\""), "{xml}");
+}
+
 /// Alt text goes on every kind of object, a chart's in each version of it there is, and a slide with
 /// none changed stays as it was.
 #[test]
@@ -2328,4 +2584,58 @@ fn alt_text_goes_on_every_kind_of_object() {
     let math = again.slides()[0].frames.last().unwrap().id;
     again.set_alt_text(math, &alt("gone", false));
     assert_eq!(again.frame(math).unwrap().description.as_deref(), Some("writan:latex:{}"));
+}
+
+#[test]
+fn layouts_changed_before_the_snapshot_are_there_after_a_crash() {
+    use office_engine::collab::JournalTake;
+    let mut v = themed();
+    let at = design(&v, "Quote");
+    v.set_active(at);
+    v.insert_shape("rect");
+    v.insert_placeholder("body");
+    v.insert_image(vec![0x89, 0x50, 0x4E, 0x47, 1], "image/png", 10.0, 10.0, "One");
+    let saved = v.save().unwrap();
+    v.recovery_start();
+    let mut copy = SlidesView::open(&saved).unwrap();
+    let id = v.slide(at).unwrap().frames.last().unwrap().id;
+    for step in 0..3 {
+        match step {
+            0 => v.move_frames(&mut FixedMeasurer::default(), &[id], 5.0, 5.0),
+            1 => v.rename_design(at, "Renamed"),
+            _ => assert!(v.undo() && v.undo() && v.undo()),
+        }
+        let JournalTake::Delta(delta) = v.recovery_take() else { panic!("no delta") };
+        assert!(copy.recovery_apply(&serde_json::from_str(&delta.to_string()).unwrap()), "{step}");
+        let shown = |v: &mut SlidesView| {
+            let v = SlidesView::open(&v.save().unwrap()).map(|mut v| {
+                v.load_designs();
+                v
+            });
+            v.unwrap().slide(at).unwrap().clone()
+        };
+        let (a, b) = (shown(&mut v), shown(&mut copy));
+        assert!(office_engine::merge::same(&a, &b), "{step}");
+    }
+}
+
+#[test]
+fn bullets_on_a_layout_turn_on_and_off() {
+    let mut v = themed();
+    for name in ["Two Content", "master"] {
+        let at = design(&v, name);
+        v.set_active(at);
+        let body = |f: &&Frame| crate::templates::family(f.placeholder.as_ref().and_then(|p| p.kind.as_deref()).unwrap_or("obj")) == "body";
+        let id = v.slide(at).unwrap().frames.iter().find(|f| f.placeholder.is_some() && body(f)).unwrap().id;
+        v.select_frames(vec![id]);
+        let numbers = |v: &SlidesView| {
+            let part = v.slide(at).unwrap().part.clone().unwrap();
+            v.doc.package.as_ref().unwrap().xml(&part).unwrap().root.to_xml_string().matches("<a:buAutoNum").count()
+        };
+        let before = numbers(&v);
+        v.toggle_bullets("numbered");
+        assert!(numbers(&v) > before, "{name}");
+        v.toggle_bullets("numbered");
+        assert_eq!(numbers(&v), before, "{name}");
+    }
 }
