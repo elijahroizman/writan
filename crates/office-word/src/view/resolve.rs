@@ -22,7 +22,7 @@ use super::style_ref;
 use crate::{list_of, word, StyleKind};
 
 /// What [`RunExtras`] reads from a run's own `w:rPr`.
-const RUN_EXTRAS: [&str; 6] = ["shd", "bdr", "spacing", "position", "w", "outline"];
+const RUN_EXTRAS: [&str; 5] = ["shd", "bdr", "position", "w", "outline"];
 
 pub fn emu_px(e: Emu) -> f64 {
     e.0 as f64 / 9525.0
@@ -249,20 +249,18 @@ impl<'a> WordResolver<'a> {
         let id = self.style(ctx, props, link);
         let shading = run.shading.as_ref().and_then(Option::as_ref).filter(|_| props.highlight.is_none());
         let frame = run.border.as_ref().and_then(border_line);
-        let RunExtras { spacing, raise, scale, outline, .. } = *run;
+        let RunExtras { raise, scale, outline, .. } = *run;
         // A glow is as strong at the letters as it can be, and a shadow without size or color is none.
         let effects = [run.glow.as_ref(), run.glow.as_ref(), run.shadow.as_ref()].into_iter().flatten();
         let shadows: Vec<Shadow> = effects
             .map(|e| Shadow { dx: e.x, dy: e.y, blur: e.blur, color: paint_color(self.theme(), &e.color) })
             .filter(|s| s.dx != 0.0 || s.dy != 0.0 || s.blur > 0.0)
             .collect();
-        let plain =
-            shadows.is_empty() && spacing.is_none_or(|v| v == 0.0) && raise.is_none_or(|v| v == 0.0) && scale.is_none_or(|v| v == 1.0);
+        let plain = shadows.is_empty() && raise.is_none_or(|v| v == 0.0) && scale.is_none_or(|v| v == 1.0);
         if shading.is_none() && frame.is_none() && plain && outline != Some(true) && run.art.is_none() {
             return id;
         }
         let mut s = ctx.styles.get(id).clone();
-        s.letter_spacing = spacing.unwrap_or(0.0);
         s.raise = raise.unwrap_or(0.0);
         s.scale = scale.unwrap_or(1.0);
         s.outline = outline == Some(true);

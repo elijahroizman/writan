@@ -186,6 +186,10 @@ pub struct RunProps {
     pub highlight: Option<Color>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline: Option<Baseline>,
+    /// Space added between letters, less than 0 to bring them together: Word's `w:spacing`.
+    /// (PowerPoint's `spc` stays in the run's markup.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spacing: Option<Emu>,
     /// A character style's id (Word's `w:rStyle`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<String>,
@@ -223,6 +227,7 @@ impl RunProps {
             color,
             highlight,
             baseline,
+            spacing,
             style,
             lang
         );

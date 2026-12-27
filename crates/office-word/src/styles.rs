@@ -5,9 +5,9 @@
 use std::collections::HashMap;
 
 use office_core::drawing::Theme;
-use office_core::formats::docx::{read_para_props, read_run_props, val};
+use office_core::formats::docx::{read_para_props, read_run_props, toggle, val, PPR, RPR};
 use office_core::model::{ParaProps, RunProps, Strike};
-use office_core::xml::{ns, word_markup, Element, XmlDoc};
+use office_core::xml::{ns, word_markup, Element, Node, XmlDoc};
 use serde::{Deserialize, Serialize};
 
 /// Word toggles not all represented in the shared run model yet. Kept here so style
@@ -89,6 +89,15 @@ pub struct Style {
     /// Shown in Word's style gallery.
     #[serde(default)]
     pub quick: bool,
+    /// Made by someone, not one of Word's own.
+    #[serde(default)]
+    pub custom: bool,
+    /// Kept out of Word's lists of styles.
+    #[serde(default)]
+    pub hidden: bool,
+    /// The style that's the same for text, or for paragraphs: changing one changes both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -137,6 +146,48 @@ impl Styles {
             }
         }
         Styles { styles, default_para, default_run, default_run_toggles, by_id, defaults: default_idxs }
+    }
+
+    /// These with one style as `markup` has it, new or changed.
+    pub(crate) fn with(&self, markup: &Element) -> Styles {
+        let mut out = self.clone();
+        let Some(style) = parse_style(markup) else { return out };
+        match out.by_id.get(&style.id) {
+            Some(&i) => out.styles[i] = style,
+            None => {
+                out.by_id.insert(style.id.clone(), out.styles.len());
+                out.styles.push(style);
+            }
+        }
+        out
+    }
+
+    /// What a style comes to: with the document's defaults for a paragraph's, and on its own for text's.
+    /// `None` is what one that isn't based on any starts from.
+    pub(crate) fn look(&self, id: Option<&str>, character: bool, theme: Option<&Theme>) -> (ParaProps, RunProps) {
+        let id = Some(id.unwrap_or_default().to_string());
+        if character {
+            let bare = Styles { default_run: RunProps::default(), default_run_toggles: RunToggles::default(), ..self.clone() };
+            let none = ParaProps { style: Some(String::new()), ..Default::default() };
+            let run = bare.resolve_run(&none, &RunProps { style: id, ..Default::default() }, theme);
+            return (ParaProps::default(), RunProps { style: None, ..run });
+        }
+        let para = ParaProps { style: id, ..Default::default() };
+        let run = self.resolve_run(&para, &RunProps::default(), theme);
+        (ParaProps { style: None, ..self.resolve_para(&para) }, run)
+    }
+
+    /// Whether there's such a style, or one of Word's own that's added once it's used.
+    pub(crate) fn has(&self, id: &str) -> bool {
+        self.get(id).is_some() || builtin(id).is_some()
+    }
+
+    /// The style after a paragraph in this one, if it's another and there. Word's own go on to Normal, which
+    /// has another id in files from Word in other languages.
+    pub(crate) fn next(&self, s: &Style) -> Option<String> {
+        let normal = |n: &String| n == "Normal" && self.get(n).is_none();
+        let next = if s.next.as_ref().is_some_and(normal) { self.default_of(StyleKind::Paragraph).map(|d| &d.id) } else { s.next.as_ref() };
+        next.filter(|n| **n != s.id && self.has(n)).cloned()
     }
 
     pub fn get(&self, id: &str) -> Option<&Style> {
@@ -305,7 +356,121 @@ fn parse_style(el: &Element) -> Option<Style> {
         run_toggles: el.child(ns::W, "rPr").map(RunToggles::read).unwrap_or_default(),
         num_id: ppr.and_then(|p| p.path(ns::W, &["numPr", "numId"])).and_then(val).map(str::to_string),
         quick: el.child(ns::W, "qFormat").is_some(),
+        custom: el.attr_ns(ns::W, "customStyle").and_then(office_core::units::parse_bool).unwrap_or(false),
+        hidden: ["semiHidden", "hidden"].iter().any(|k| toggle(el, k) == Some(true)),
+        link: child_val("link"),
     })
+}
+
+/// The children of `w:style`, in schema order.
+const STYLE: &[&[&str]] = &[
+    &["name"],
+    &["aliases"],
+    &["basedOn"],
+    &["next"],
+    &["link"],
+    &["autoRedefine"],
+    &["hidden"],
+    &["uiPriority"],
+    &["semiHidden"],
+    &["unhideWhenUsed"],
+    &["qFormat"],
+    &["locked"],
+    &["personal"],
+    &["personalCompose"],
+    &["personalReply"],
+    &["rsid"],
+    &["pPr"],
+    &["rPr"],
+    &["tblPr"],
+    &["trPr"],
+    &["tcPr"],
+    &["tblStylePr"],
+];
+
+/// The children of `w:pBdr`, in schema order.
+pub(crate) const PBDR: &[&[&str]] = &[&["top"], &["left", "start"], &["bottom"], &["right", "end"], &["between"], &["bar"]];
+
+/// Puts a child of a `w:style` in its place, or takes its formatting out when there's none.
+pub(crate) fn place(style: &mut Element, child: Element) {
+    if child.children.is_empty() && matches!(child.local.as_str(), "pPr" | "rPr") {
+        style.clear(ns::W, &[child.local.as_str()]);
+    } else {
+        style.place(child, STYLE);
+    }
+}
+
+/// Markup without the namespaces it declares, so a style is the same whether it was read from the
+/// file, made here or sent by another copy. Writing it declares what it needs.
+pub(crate) fn plain(mut el: Element) -> Element {
+    el.attrs.retain(|a| !a.is_ns_decl());
+    el.children = std::mem::take(&mut el.children)
+        .into_iter()
+        .filter(|n| !matches!(n, Node::Text(t) if t.trim().is_empty()))
+        .map(|n| if let Node::Element(e) = n { Node::Element(plain(e)) } else { n })
+        .collect();
+    el
+}
+
+/// Two changes to one style, each made from `base`, put together: setting by setting, and part by
+/// part where a setting has several (the space before and after). `None` when both changed one of
+/// them, differently, unless `prefer` is set: then `theirs` counts.
+pub(crate) fn merge(base: &Element, ours: &Element, theirs: &Element, prefer: bool) -> Option<Element> {
+    let mut out = ours.clone();
+    for a in base.attrs.iter().chain(&theirs.attrs) {
+        let space = a.ns.as_deref().unwrap_or("");
+        let [was, here, there] = [base, ours, theirs].map(|e| e.attr_ns(space, &a.local));
+        if there == was || there == here {
+            continue;
+        }
+        if here != was && !prefer {
+            return None;
+        }
+        match there {
+            Some(v) => out.set_attr(space, &a.local, v),
+            None => _ = out.remove_attr(space, &a.local),
+        }
+    }
+    let order = match base.local.as_str() {
+        "pPr" => PPR,
+        "rPr" => RPR,
+        "pBdr" => PBDR,
+        _ => STYLE,
+    };
+    for c in base.elements().chain(theirs.elements()) {
+        let space = c.ns.as_deref().unwrap_or(ns::W);
+        let [was, here, there] = [base, ours, theirs].map(|e| e.child(space, &c.local));
+        if same(there, was) || same(there, here) {
+            continue;
+        }
+        // Repeated children, such as tab stops, count as one setting.
+        let list = matches!(c.local.as_str(), "tabs" | "tblPr" | "tblStylePr");
+        let merged = if same(here, was) || (prefer && (list || there.is_none())) {
+            there.cloned()
+        } else if list {
+            return None;
+        } else {
+            let none = Element::new(space, &c.local);
+            let [was, here, there] = [was, here, there].map(|e| e.unwrap_or(&none));
+            Some(merge(was, here, there, prefer)?)
+        };
+        out.clear(space, &[&c.local]);
+        match merged {
+            Some(m) if m.in_ns(ns::W) => out.place(m, order),
+            // Newer Words' own settings go after the rest.
+            Some(m) => _ = out.push(m),
+            None => {}
+        }
+    }
+    Some(out)
+}
+
+/// Whether two versions of a style, or of something in one, say the same.
+pub(crate) fn same(a: Option<&Element>, b: Option<&Element>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.same_content(b),
+        (a, b) => a.is_none() && b.is_none(),
+    }
 }
 
 /// The styles Word has built in, as Word 2016 and later define them, for documents that use

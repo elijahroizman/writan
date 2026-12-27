@@ -5,6 +5,9 @@
 //! the way an index in a list moves when items are added before it. Two copies changing one
 //! paragraph at once both count where the changes merge ([`office_engine::merge::paragraph`]).
 //!
+//! A style's change goes as its markup before (by fingerprint) and after, and two to one style at once
+//! merge setting by setting (`styles::merge`).
+//!
 //! Some changes touch the layer's own tables, outside the undo steps: a new list's numbering,
 //! a built-in style first used, a new header or footer. They're sent along with the change as
 //! what to do again (`extra`), and doing it again is a no-op where it's been done. Comments go
@@ -13,7 +16,7 @@
 use std::collections::HashMap;
 
 use office_core::model::{Block, Body, Inline, Origin, Paragraph};
-use office_core::xml::parse_element;
+use office_core::xml::{ns, parse_element, Element};
 use office_engine::collab::{self, fingerprint, send_content, take_content, Back, Did, Lost, Replica, Shared, Stays, Told};
 use office_engine::display;
 use office_engine::edit::{Side, Splice};
@@ -26,7 +29,9 @@ use office_engine::trail::Trail;
 use serde_json::{json, Value};
 
 use super::history::para_id;
-use super::{to_page, Dirty, Overlay, StoryId, WStep, WordView};
+use super::style_edit::{base_of, take_all, uses, StyleStep};
+use super::{to_page, Overlay, StoryId, WStep, WordView};
+use crate::styles;
 use crate::{word, ListKind, NoteKind, StoryKind};
 
 /// How far undo looks for a splice's blocks around where they were, when they aren't there.
@@ -46,6 +51,9 @@ impl WStep {
                 },
             ),
             WStep::Origin { block, before, after } => WStep::Origin { block: *block, before: after.clone(), after: before.clone() },
+            WStep::Style(s) => {
+                WStep::Style(Box::new(StyleStep { id: s.id.clone(), at: s.at, before: s.after.clone(), after: s.before.clone() }))
+            }
             WStep::External(payload) => WStep::External(payload.clone()),
         }
     }
@@ -93,6 +101,10 @@ fn blocks_fingerprint(blocks: &[Block]) -> String {
     format!("{}{}", fingerprint(blocks), fingerprint(&changes))
 }
 
+fn style_fingerprint(style: &Option<Element>) -> String {
+    fingerprint(&style.as_ref().map(Element::to_xml_string))
+}
+
 fn origin_xml(o: &Origin) -> Value {
     o.get().map(|e| Value::String(e.to_xml_string())).unwrap_or(Value::Null)
 }
@@ -127,6 +139,7 @@ impl WordView {
     pub fn collab_receive(&mut self, op: &Value) -> bool {
         let comments = self.comments_now();
         let changed = collab::receive(self, op);
+        self.settle_pending();
         // Someone else's comment is a change to save, like their typing.
         let own = self.replica.as_ref().is_some_and(|r| op["client"] == r.client());
         self.others_changed |= self.comments_changed(comments) && !own;
@@ -500,7 +513,7 @@ impl WordView {
                 })
             });
             match base {
-                Some(base) => return self.merge_text(story, container, index, step, base),
+                Some(base) => return self.merge_text(story, container, index, step, base, since),
                 None if !fits(index) => return None,
                 None => {}
             }
@@ -514,7 +527,8 @@ impl WordView {
             (0..=NEAR).flat_map(|d| [index + d, index - d]).find(|&i| fits(i))?
         } as usize;
         let old = list[index..index + n].to_vec();
-        let inserted: Vec<Block> = take_content(&old, &step["after"])?;
+        let mut inserted: Vec<Block> = take_content(&old, &step["after"])?;
+        self.without_deleted(&mut inserted, since);
         // Two copies deleting a list's last blocks at once (each leaving one) would leave it empty.
         if inserted.is_empty() && n > 0 && n == list.len() {
             return None;
@@ -524,6 +538,21 @@ impl WordView {
         let removed: Vec<Block> = list.splice(index..index + n, inserted.iter().cloned()).collect();
         let s = Splice { container, index: index as u32, removed, inserted, sides: None };
         self.noted(story, s)
+    }
+
+    fn lacks_style(&self, id: &str) -> bool {
+        word(&self.doc).is_some_and(|w| !w.styles.has(id))
+    }
+
+    /// Takes the styles other copies deleted in `since` off text made without knowing it.
+    fn without_deleted(&self, blocks: &mut [Block], since: &[(bool, &WStep)]) {
+        let deletes = |s: &(bool, &WStep), id: &str| matches!(s, (false, WStep::Style(s)) if s.after.is_none() && s.id == id);
+        take_all(blocks, &|id| self.lacks_style(id) && since.iter().any(|s| deletes(s, id)));
+    }
+
+    /// Takes the styles that aren't there now off text undo puts back, unless what's there, `now`, says them.
+    fn without_missing(&self, blocks: &mut [Block], now: &[Block]) {
+        take_all(blocks, &|id| self.lacks_style(id) && uses(now, id) == 0);
     }
 
     /// Undoes or redoes with `s` in a story, whose blocks someone changed since: the two changes
@@ -540,7 +569,8 @@ impl WordView {
         }
         let Some(list) = pos::blocks_at(self.blocks(story), &container) else { return Back::Stays };
         let now = &list[at.clone()];
-        let Some(merged) = merge_blocks(&s.removed, now, &s.inserted) else { return Back::Stays };
+        let Some(mut merged) = merge_blocks(&s.removed, now, &s.inserted) else { return Back::Stays };
+        self.without_missing(&mut merged, now);
         if merge::same(now, &merged[..]) {
             return Back::Gone;
         }
@@ -568,19 +598,67 @@ impl WordView {
     /// Applies a step to one paragraph that another copy changed first, both changes merged:
     /// `base` is the paragraph both started from, and what's at `index` now is that paragraph
     /// with the other change.
-    fn merge_text(&mut self, story: StoryId, container: Vec<u32>, index: i64, step: &Value, base: Block) -> Option<WStep> {
+    fn merge_text(
+        &mut self,
+        story: StoryId,
+        container: Vec<u32>,
+        index: i64,
+        step: &Value,
+        base: Block,
+        since: &[(bool, &WStep)],
+    ) -> Option<WStep> {
         let index = usize::try_from(index).ok()?;
         let base = vec![base];
         let list = pos::blocks_at(self.blocks(story), &container)?;
         let ours = list.get(index)?.clone();
         let theirs: Vec<Block> = take_content(&base, &step["after"])?;
         let (Block::Paragraph(b), Block::Paragraph(o), [Block::Paragraph(t)]) = (&base[0], &ours, theirs.as_slice()) else { return None };
-        let merged = office_engine::merge::paragraph(b, o, t)?;
+        let mut merged = [Block::Paragraph(office_engine::merge::paragraph(b, o, t)?)];
+        self.without_deleted(&mut merged, since);
         let root = self.blocks_mut(story);
         let list = pos::blocks_at_mut(root, &container)?;
-        let removed: Vec<Block> = list.splice(index..index + 1, [Block::Paragraph(merged.clone())]).collect();
-        let s = Splice { container, index: index as u32, removed, inserted: vec![Block::Paragraph(merged)], sides: None };
+        let removed: Vec<Block> = list.splice(index..index + 1, merged.iter().cloned()).collect();
+        let s = Splice { container, index: index as u32, removed, inserted: merged.into(), sides: None };
         self.noted(story, s)
+    }
+
+    /// Changes a style as another copy did, merged with what others did to it at once. A style that
+    /// something is in by now stays.
+    fn take_style(&mut self, step: &Value, since: Option<&[(bool, &WStep)]>) -> Option<WStep> {
+        let id = step["id"].as_str()?;
+        let before = step["before"].as_str()?;
+        let mut after = match step["after"].as_str() {
+            Some(x) => Some(styles::plain(parse_element(x).ok().filter(|e| e.attr_ns(ns::W, "styleId") == Some(id))?)),
+            None => None,
+        };
+        let now = crate::style_markup(&self.doc, id);
+        let (at, now) = now.map_or((step["at"].as_u64()?.min(u32::MAX.into()) as usize, None), |(at, el)| (at, Some(el)));
+        let made = after.clone();
+        if style_fingerprint(&now) != before && !styles::same(now.as_ref(), after.as_ref()) {
+            // What both started from is among what was done to it since, or an earlier step of this change
+            // made it, before that merged.
+            let steps = since?.iter().filter_map(|(_, s)| if let WStep::Style(s) = s { Some(s) } else { None });
+            let known = steps.filter(|s| s.id == id).flat_map(|s| [&s.before, &s.after]).chain(&self.change_styles);
+            let base = known.into_iter().find(|e| style_fingerprint(e) == before)?;
+            after = Some(styles::merge(base.as_ref()?, now.as_ref()?, after.as_ref()?, false)?);
+        }
+        // What it's based on may have been deleted at once, or based on this.
+        let fits = match &after {
+            None => !self.style_used(id),
+            Some(after) => {
+                let sheet = &word(&self.doc)?.styles;
+                let base = base_of(after);
+                let there = base.is_none_or(|b| sheet.get(b).is_some()) || base == now.as_ref().and_then(base_of);
+                there && !sheet.chain(base.unwrap_or_default()).iter().any(|s| s.id == id)
+            }
+        };
+        if !fits {
+            return None;
+        }
+        let s = StyleStep { id: id.to_string(), at, before: now, after };
+        self.put_step(&s, false);
+        self.change_styles.push(made);
+        Some(WStep::Style(Box::new(s)))
     }
 
     fn take_origin(&mut self, step: &Value) -> Option<WStep> {
@@ -647,6 +725,13 @@ impl Shared for WordView {
                 "before": fingerprint(&origin_xml(before)),
                 "after": origin_xml(after),
             }),
+            WStep::Style(s) => json!({
+                "k": "style",
+                "id": s.id,
+                "at": s.at,
+                "before": style_fingerprint(&s.before),
+                "after": s.after.as_ref().map(Element::to_xml_string),
+            }),
             // Never sent: shared_made filters these out. Null is only a satisfier for exhaustive matching.
             WStep::External(_) => Value::Null,
         }
@@ -671,6 +756,7 @@ impl Shared for WordView {
                 s
             }
             "origin" => self.take_origin(step),
+            "style" => self.take_style(step, since),
             _ => None,
         };
         if s.is_some() {
@@ -689,10 +775,33 @@ impl Shared for WordView {
 
     fn take_back(&mut self, step: &WStep, whole: bool) -> Back<WStep> {
         let mut exact = self.send_step(step);
+        if let WStep::Style(s) = step {
+            let now = crate::style_markup(&self.doc, &s.id).map(|(_, el)| el);
+            if styles::same(now.as_ref(), s.after.as_ref()) {
+                return Back::Gone;
+            }
+            if !styles::same(now.as_ref(), s.before.as_ref()) {
+                // Someone changed it since: what they did stays.
+                let (false, Some(was), Some(now), Some(to)) = (whole, &s.before, &now, &s.after) else { return Back::Stays };
+                let Some(merged) = styles::merge(was, now, to, false) else { return Back::Stays };
+                if merged.same_content(now) {
+                    return Back::Gone;
+                }
+                exact["before"] = json!(style_fingerprint(&Some(now.clone())));
+                exact["after"] = json!(merged.to_xml_string());
+            }
+            return self.take_step(&exact, None).map_or(Back::Stays, Back::Done);
+        }
         let WStep::Text(story, s) = step else {
             return self.take_step(&exact, None).map_or(Back::Stays, Back::Done);
         };
         let story = *story;
+        // Not back into a style that's been deleted since.
+        let mut s = s.clone();
+        let Splice { removed, inserted, .. } = &mut s;
+        self.without_missing(inserted, removed);
+        let s = &s;
+        exact["after"] = send_content(&s.removed, &s.inserted);
         if merge::same(&s.removed[..], &s.inserted[..]) {
             return Back::Gone;
         }
@@ -723,7 +832,13 @@ impl Shared for WordView {
     }
 
     fn apart(&self, a: &WStep, b: &WStep) -> bool {
-        let (WStep::Text(sa, a), WStep::Text(sb, b)) = (a, b) else { return false };
+        let (WStep::Text(sa, a), WStep::Text(sb, b)) = (a, b) else {
+            return match (a, b) {
+                (WStep::Style(a), WStep::Style(b)) => a.id != b.id,
+                (WStep::Style(_), _) | (_, WStep::Style(_)) => true,
+                _ => false,
+            };
+        };
         let ids = |s: &Splice| s.removed.iter().chain(&s.inserted).map(|b| block_id(b).map(str::to_string)).collect::<Option<Vec<_>>>();
         sa != sb || matches!((ids(a), ids(b)), (Some(a), Some(b)) if !a.iter().any(|id| b.contains(id)))
     }
@@ -802,6 +917,7 @@ impl Shared for WordView {
 
     fn take_extra(&mut self, extra: &Value) {
         self.change = None;
+        self.change_styles.clear();
         let mut changed = false;
         for e in extra.as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
             if let (Some(id), Some(kind)) = (e["list"].as_str(), e["kind"].as_str()) {
@@ -856,20 +972,16 @@ impl Shared for WordView {
             // Only another copy's change does anything here: this copy's own was done already.
             self.others_changed = true;
             self.revisions_changed();
-            self.reread_extras();
-            self.specs.clear();
-            self.story_cache.clear();
-            self.dirty = Dirty::Full;
-            self.stale = true;
+            self.styles_changed();
         }
     }
 }
 
 /// The body paragraph a step edited, by Word paragraph id, and what it made of it: nothing for a step
-/// that isn't to text, and `None` for one that changed anything but one paragraph.
+/// that isn't to text, and `None` for one that changed a style or anything but one paragraph.
 #[allow(clippy::type_complexity)]
 fn edited(step: &WStep) -> Option<Option<(&str, &Paragraph)>> {
-    let WStep::Text(story, sp) = step else { return Some(None) };
+    let WStep::Text(story, sp) = step else { return if matches!(step, WStep::Style(_)) { None } else { Some(None) } };
     let (StoryId::Body, [Block::Paragraph(was)], [Block::Paragraph(mine)]) = (story, sp.removed.as_slice(), sp.inserted.as_slice()) else {
         return None;
     };
@@ -880,6 +992,11 @@ fn edited(step: &WStep) -> Option<Option<(&str, &Paragraph)>> {
 fn quote(l: &Lost<WStep>) -> Value {
     #[cfg(test)]
     tests::QUOTED.set(tests::QUOTED.get() + 1);
+    let style = |s: &WStep| if let WStep::Style(s) = s { s.after.clone().or(s.before.clone()) } else { None };
+    if let Some(style) = l.steps.iter().find_map(style) {
+        let name = style.child(ns::W, "name").and_then(|n| n.attr_ns(ns::W, "val")).unwrap_or_default();
+        return json!({ "id": l.id, "what": "style", "text": super::state::display_name(name) });
+    }
     let story = l.steps.iter().find_map(|s| match s {
         WStep::Text(st, _) => Some(*st),
         _ => None,

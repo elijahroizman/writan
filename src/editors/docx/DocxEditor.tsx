@@ -10,6 +10,7 @@ import {
   ArrowUpToLine,
   Asterisk,
   Bold,
+  CaseUpper,
   Crop,
   FileSpreadsheet,
   Grid2x2,
@@ -100,6 +101,8 @@ import { followSharedEdits } from '../../lib/partHistory'
 import { CommentPeek, CommentStore, CommentsSection } from './Comments'
 import { askName, personName, useName } from '../../state/name'
 import { TrackedChanges, TRACKING_NEEDS_NAME } from './TrackedChanges'
+import { IndentFields, LetterSpacing, TWIPS_PER_INCH } from './fields'
+import { sortStyles, StyleMenu } from './StyleMenu'
 import './docx.css'
 
 // The link popover; the page view shows it beside the pages.
@@ -803,20 +806,13 @@ function Inspector({
   const hasSelection = useHasSelectedText()
   const headerFooter = useHeaderFooterState()
   const mathTag = useEditorState((s) => s.mathTag)
+  const indents = useParaIndents()
+  const letters = useEditorValueCommand('text.spacing')
 
   const alignment = alignCenter.isActive ? 'center' : alignRight.isActive ? 'right' : alignJustify.isActive ? 'justify' : alignLeft.isActive ? 'left' : null
   const alignCommands = { left: alignLeft, center: alignCenter, right: alignRight, justify: alignJustify }
 
-  // Put the most useful styles first, the rest after.
-  const styleOptions = useMemo(() => {
-    const preferred = ['Normal', 'Title', 'Subtitle', 'Heading 1', 'Heading 2', 'Heading 3', 'Quote']
-    const sorted = [...style.options].sort((a, b) => {
-      const ia = preferred.indexOf(a.name)
-      const ib = preferred.indexOf(b.name)
-      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || a.name.localeCompare(b.name)
-    })
-    return sorted.map((o) => ({ value: o.styleId, label: o.name }))
-  }, [style.options])
+  const styleOptions = useMemo(() => sortStyles(style.options).map((o) => ({ value: o.styleId, label: o.name })), [style.options])
 
   return (
     <InspectorBlocks
@@ -824,7 +820,10 @@ function Inspector({
       blocks={{
         text: (
           <Section title="Text">
-            <SelectField value={style.value} options={styleOptions} onChange={style.setValue} onPicked={backToDocument} disabled={!style.isEnabled} placeholder="Style" />
+            <div className="ed-style-row">
+              <SelectField value={style.value} options={styleOptions} onChange={style.setValue} onPicked={backToDocument} disabled={!style.isEnabled} placeholder="Style" />
+              <StyleMenu value={style.value} options={style.options} />
+            </div>
             <div className="ed-font-row">
               <SelectField value={family.value} options={family.options.map((f) => ({ value: f, label: f }))} onChange={family.setValue} onPicked={backToDocument} disabled={!family.isEnabled} placeholder="Font" />
               <NumberField
@@ -853,6 +852,9 @@ function Inspector({
               </CommandButton>
               <CommandButton slot="text.strike" label="Strikethrough">
                 <Strikethrough size={15} />
+              </CommandButton>
+              <CommandButton slot="text.smallCaps" label="Small caps">
+                <CaseUpper size={15} />
               </CommandButton>
               <CommandButton slot="script.super" label="Superscript">
                 <Superscript size={15} />
@@ -894,6 +896,7 @@ function Inspector({
                 ))}
               </div>
             )}
+            <LetterSpacing value={letters.value} onCommit={letters.execute} onEnter={backToDocument} disabled={!letters.isEnabled} />
           </Section>
         ),
         paragraph: (
@@ -949,7 +952,7 @@ function Inspector({
               // Nothing set on the paragraph itself: it spaces lines as its style says.
               placeholder="From style"
             />
-            <IndentFields />
+            <IndentFields value={editor ? indents.value : null} set={indents.set} onEnter={backToDocument} />
           </Section>
         ),
         insert: (
@@ -1058,95 +1061,6 @@ function Inspector({
         ),
       }}
     />
-  )
-}
-
-const TWIPS_PER_INCH = 1440
-const TWIPS_PER_POINT = 20
-const HALF_INCH = TWIPS_PER_INCH / 2
-
-/** Indents in inches and spacing in points, as in Word's Paragraph dialog. */
-function IndentFields() {
-  const editor = useDocxEditor()
-  const { value, set } = useParaIndents()
-  const enabled = !!editor && !!value
-  const first = value?.firstLine ?? null
-  const kind = first === null ? null : first > 0 ? 'first' : first < 0 ? 'hanging' : 'none'
-  const back = () => editor?.focus()
-  const side = (label: string, key: 'left' | 'right') => {
-    const at = value?.[key] ?? null
-    return (
-      <NumberField
-        label={label}
-        value={at === null ? null : at / TWIPS_PER_INCH}
-        precision={2}
-        step={0.25}
-        min={-22}
-        max={22}
-        disabled={!enabled}
-        onCommit={(v) => set({ [key]: Math.round(v * TWIPS_PER_INCH) })}
-        onEnter={back}
-      />
-    )
-  }
-  const space = (label: string, key: 'before' | 'after') => {
-    const at = value?.[key] ?? null
-    return (
-      <NumberField
-        label={label}
-        value={at === null ? null : at / TWIPS_PER_POINT}
-        precision={1}
-        step={2}
-        min={0}
-        max={1584}
-        disabled={!enabled}
-        onCommit={(v) => set({ [key]: Math.round(v * TWIPS_PER_POINT) })}
-        onEnter={back}
-      />
-    )
-  }
-  return (
-    <>
-      <span className="field-caption">Indents, inches</span>
-      <div className="grid-2">
-        {side('Left', 'left')}
-        {side('Right', 'right')}
-      </div>
-      <div className="ed-font-row">
-        <SelectField
-          label="Special"
-          value={kind}
-          placeholder="Mixed"
-          disabled={!enabled}
-          options={[
-            { value: 'none', label: 'None' },
-            { value: 'first', label: 'First line' },
-            { value: 'hanging', label: 'Hanging' },
-          ]}
-          onChange={(k) => {
-            const by = Math.abs(first ?? 0) || HALF_INCH
-            if (k) set({ firstLine: k === 'none' ? 0 : k === 'first' ? by : -by })
-          }}
-          onPicked={back}
-        />
-        <NumberField
-          label={<span className="sr-label">Special indent by</span>}
-          value={first ? Math.abs(first) / TWIPS_PER_INCH : null}
-          precision={2}
-          step={0.25}
-          min={0}
-          max={22}
-          disabled={!enabled || !first}
-          onCommit={(v) => set({ firstLine: Math.round(v * TWIPS_PER_INCH) * (kind === 'hanging' ? -1 : 1) })}
-          onEnter={back}
-        />
-      </div>
-      <span className="field-caption">Space around paragraphs, points</span>
-      <div className="grid-2">
-        {space('Before', 'before')}
-        {space('After', 'after')}
-      </div>
-    </>
   )
 }
 
