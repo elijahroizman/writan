@@ -523,6 +523,20 @@ impl SheetsView {
         out
     }
 
+    /// Those of [`Self::filtered_out`] a filter leaves out by what's in them, and not the ones hidden some
+    /// other way while it's on. One Writan can't work out counts as leaving out all of them.
+    pub(super) fn left_out(&self, sheet: usize, rows: std::ops::RangeInclusive<u32>) -> HashSet<u32> {
+        let mut out = self.filtered_out(sheet, rows);
+        let Some(s) = self.sheets().get(sheet).filter(|_| !out.is_empty()) else { return out };
+        let filters: Vec<_> = find(&self.doc, s).iter().map(|f| (f.range, f.criteria())).collect();
+        let mut cells = Reader::new(&self.doc, s);
+        out.retain(|&row| {
+            let mut on = filters.iter().filter(|(r, _)| row > r.start.row && row <= r.end.row).flat_map(|(_, by)| by);
+            on.any(|(c, k)| k.passes(&cells.read(CellRef::new(row, *c))) != Some(true))
+        });
+        out
+    }
+
     /// What the filter menu shows for the header cell at `at`: the values in the rows the other
     /// columns leave in, as Excel lists them.
     pub fn filter_column(&self, sheet: usize, at: CellRef) -> Option<FilterColumn> {

@@ -8,6 +8,7 @@ import {
   AlignVerticalJustifyStart,
   Baseline,
   Grid2x2,
+  ListTree,
   PaintBucket,
   Snowflake,
   ClipboardPaste,
@@ -859,6 +860,26 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     focusCells()
   }
 
+  /** Putting rows or columns in a group, and taking them out of theirs. */
+  const groupItems = (rows: boolean, from: number, to: number): MenuEntry[] => {
+    const sheet = engine.state.sheet
+    const { info } = engine.geometryOf(sheet)
+    const what = rows ? 'rows' : 'columns'
+    const name = (i: number) => (rows ? String(i + 1) : columnName(i))
+    const which = from === to ? `${rows ? 'row' : 'column'} ${name(from)}` : `${what} ${name(from)} to ${name(to)}`
+    const inOne = (rows ? info.rowGroups : info.colGroups)?.some((x) => x.start <= to && x.end >= from)
+    const every = from === 0 && to === (rows ? info.rows : info.cols) - 1
+    return [
+      { label: `Group ${which}`, icon: <ListTree size={14} />, disabled: every, onSelect: () => tell(`Can’t group these ${what}`, { cmd: 'groupLines', sheet, rows, from, to, group: true }) },
+      { label: `Ungroup ${which}`, disabled: !inOne, onSelect: () => run({ cmd: 'groupLines', sheet, rows, from, to, group: false }) },
+    ]
+  }
+  const groupMenu = (x: number, y: number) => {
+    const { r0, c0, r1, c1 } = engine.range
+    const [group, ungroup] = groupItems(false, c0, c1)
+    setMenu({ x, y, items: [...groupItems(true, r0, r1), { ...group, separatorBefore: true }, ungroup] })
+  }
+
   /** Hiding and showing the rows or columns whose headings are selected. */
   const lineItems = (): MenuEntry[] => {
     const { r0, c0, r1, c1 } = engine.range
@@ -871,6 +892,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       return [
         { label: `Hide ${what}`, icon: <EyeOff size={14} />, disabled: rows ? allRows : allCols, onSelect: () => tell(`Can’t hide these ${what}`, { cmd: 'hideLines', sheet, rows, from, to, hide: true }) },
         { label: `Show hidden ${what}`, icon: <Eye size={14} />, disabled: !g.hidesAny(rows, from, to), onSelect: () => run({ cmd: 'hideLines', sheet, rows, from, to, hide: false }) },
+        ...groupItems(rows, from, to),
       ]
     }
     return [...(allCols ? items(true, r0, r1) : []), ...(allRows ? items(false, c0, c1) : [])]
@@ -924,6 +946,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     freezeMenu,
     setPage,
     breaksMenu,
+    groupMenu,
     sortFilter,
     openFilter,
     openSheet,
@@ -947,6 +970,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     freezeMenu,
     setPage,
     breaksMenu,
+    groupMenu,
     sortFilter,
     openFilter,
     openSheet,
@@ -1003,6 +1027,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       onOpenChartTypeMenu: (x: number, y: number) => actionsRef.current.chartTypeMenu(x, y),
       onOpenFreezeMenu: (x: number, y: number) => actionsRef.current.freezeMenu(x, y),
       setPage: ((patch) => actionsRef.current.setPage(patch)) satisfies SetPage,
+      onGroupMenu: (x: number, y: number) => actionsRef.current.groupMenu(x, y),
       onBreaksMenu: (x: number, y: number) => actionsRef.current.breaksMenu(x, y),
       onHeaders: () => setHeaders(engine.pageSetup(engine.state.sheet)),
       onOpenBordersMenu: (x: number, y: number) =>
@@ -1083,6 +1108,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
               onOpenFreezeMenu={stableInspector.onOpenFreezeMenu}
               setPage={stableInspector.setPage}
               onBreaksMenu={stableInspector.onBreaksMenu}
+              onGroupMenu={stableInspector.onGroupMenu}
               onHeaders={stableInspector.onHeaders}
               sortFilter={stableInspector.sortFilter}
               onOpenBordersMenu={stableInspector.onOpenBordersMenu}
@@ -1475,6 +1501,7 @@ const SheetInspector = memo(function SheetInspector({
   onOpenFreezeMenu,
   setPage,
   onBreaksMenu,
+  onGroupMenu,
   onHeaders,
   sortFilter,
   onOpenBordersMenu,
@@ -1490,6 +1517,7 @@ const SheetInspector = memo(function SheetInspector({
   onOpenFreezeMenu: (x: number, y: number) => void
   setPage: SetPage
   onBreaksMenu: (x: number, y: number) => void
+  onGroupMenu: (x: number, y: number) => void
   onHeaders: () => void
   sortFilter: SortFilterActions
   onOpenBordersMenu: (x: number, y: number) => void
@@ -1529,7 +1557,7 @@ const SheetInspector = memo(function SheetInspector({
         table: <TableSection engine={engine} onRun={onRun} />,
         conditional: <ConditionalSection engine={engine} onRun={onRun} />,
         validation: <ValidationSection engine={engine} onRun={onRun} />,
-        'rows-columns': <SheetGridSizeSection engine={engine} onRun={onRun} onOpenFreezeMenu={onOpenFreezeMenu} />,
+        'rows-columns': <SheetGridSizeSection engine={engine} onRun={onRun} onOpenFreezeMenu={onOpenFreezeMenu} onGroupMenu={onGroupMenu} />,
         'page-setup': !csv && <PageSetupSection engine={engine} setPage={setPage} onBreaksMenu={onBreaksMenu} onHeaders={onHeaders} />,
         sheet: csv ? <EncodingSection engine={engine} onRun={onRun} /> : <SheetMetaSection engine={engine} onRun={onRun} />,
         check: <CheckSection doc={{ kind: 'xlsx', engine }} />,
@@ -1704,10 +1732,12 @@ const SheetGridSizeSection = memo(function SheetGridSizeSection({
   engine,
   onRun,
   onOpenFreezeMenu,
+  onGroupMenu,
 }: {
   engine: SheetsEngine
   onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown
   onOpenFreezeMenu: (x: number, y: number) => void
+  onGroupMenu: (x: number, y: number) => void
 }) {
   const { rows, cols, frozen, csv } = useEngineSelector(
     engine,
@@ -1739,6 +1769,18 @@ const SheetGridSizeSection = memo(function SheetGridSizeSection({
             onOpenFreezeMenu(r.left, r.bottom + 4)
           }}
         />
+        {!csv && (
+          <Act
+            icon={<ListTree size={15} />}
+            label="Group"
+            title="Fold rows or columns away together"
+            aria-haspopup="menu"
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect()
+              onGroupMenu(r.left, r.bottom + 4)
+            }}
+          />
+        )}
       </ActGrid>
       <div className="grid-2">
         <NumberField label="Rows" value={rows} min={1} max={1048576} onCommit={(nextRows) => onRun({ cmd: 'sheetSize', sheet: engine.state.sheet, rows: nextRows, cols: engine.geometryOf(engine.state.sheet).info.cols })} />

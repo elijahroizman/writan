@@ -371,13 +371,15 @@ fn from_columns(says: &BTreeMap<u32, Element>) -> Element {
 /// Someone's change to columns, `base` to `theirs`, made to `ours` a column at a time.
 fn merge_columns(base: Option<&Element>, ours: Option<&Element>, theirs: Option<&Element>, kept: &mut usize) -> Option<Element> {
     let (b, mut o, t) = (by_column(base), by_column(ours), by_column(theirs));
+    // Nothing else is in one, and its prefix can differ between copies.
+    let same = |a: Option<&Element>, b: Option<&Element>| a.map(|c| &c.attrs) == b.map(|c| &c.attrs);
     let mut clash = false;
     for i in b.keys().chain(t.keys()).copied().collect::<BTreeSet<_>>() {
         let (was, now) = (b.get(&i), t.get(&i));
-        if was == now || o.get(&i) == now {
+        if same(was, now) || same(o.get(&i), now) {
             continue;
         }
-        clash |= o.get(&i) != was;
+        clash |= !same(o.get(&i), was);
         match now {
             Some(c) => _ = o.insert(i, c.clone()),
             None => _ = o.remove(&i),

@@ -4,7 +4,7 @@
 // also see a sheet the way people do — cells, pictures and charts — to check how things look.
 
 import { createElement } from 'react'
-import type { CellComment, CellCommentOp, ChartView, SheetsEngine } from '../../engine/sheets/engine'
+import type { CellComment, CellCommentOp, ChartView, Group, SheetsEngine } from '../../engine/sheets/engine'
 import { joinSections, sectionsOf, sectionText, withText } from '../../engine/sheets/headerCodes'
 import { lineText, type PagePatch, type PageSetup } from '../../engine/sheets/pages'
 import { changePage, printedSetup } from '../../engine/sheets/setPage'
@@ -117,6 +117,22 @@ export const SHEETS_TOOLS: Tool[] = [
         text: { type: 'string', description: 'For add, add_note, reply and edit, which changes a note or your own last comment.' },
       },
       required: ['document', 'cell'],
+    },
+  },
+  {
+    name: 'group_rows_columns',
+    description: 'Excel: groups rows or columns, so they fold away together, or ungroups them. A group can hold others, up to 7 deep.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document: doc,
+        sheet,
+        rows: { type: 'string', description: 'Like "3:10".' },
+        columns: { type: 'string', description: 'Like "B:D".' },
+        group: { type: 'boolean', description: 'true puts them in a new group, false takes them out of their innermost one.' },
+        folded: { type: 'boolean', description: 'Folds the group they’re in, or opens it.' },
+      },
+      required: ['document'],
     },
   },
   {
@@ -242,6 +258,13 @@ function span(text: string, rows: boolean): [number, number] {
   return [Math.min(x, y), Math.max(x, y)]
 }
 
+/** `at`, or an error when the sheet ends before it does. */
+function inSheet(e: SheetsEngine, s: number, at: [number, number], rows: boolean): [number, number] {
+  const last = e.geometryOf(s).info[rows ? 'rows' : 'cols'] - 1
+  if (at[1] > last) throw new ToolError(`The sheet ends at ${rows ? `row ${last + 1}` : `column ${columnName(last)}`}.`)
+  return at
+}
+
 export function sheetIndex(e: SheetsEngine, name: string | undefined): number {
   if (name === undefined) return e.sheets.findIndex((s) => !s.hidden)
   const i = e.sheets.findIndex((s) => s.name.toLowerCase() === name.toLowerCase())
@@ -320,6 +343,11 @@ function commentCell(e: SheetsEngine, s: number, args: Args, author: string): An
   return { text: action === 'delete' ? `Deleted the ${on?.note ? 'note' : 'comment'} on ${cell}.` : 'Done.', after }
 }
 
+const groupList = (groups: Group[], rows: boolean) => {
+  const name = (i: number) => (rows ? String(i + 1) : columnName(i))
+  return groups.slice(0, 40).map((g) => `${name(g.start)}:${name(g.end)}${g.folded ? ' (folded)' : ''}`).join(', ')
+}
+
 export function readSheets(e: SheetsEngine, args: Args): string {
   const s = sheetIndex(e, str(args, 'sheet'))
   const g = e.geometryOf(s).info
@@ -350,6 +378,8 @@ export function readSheets(e: SheetsEngine, args: Args): string {
   const [rowsOff, colsOff] = [hidden(g.heights, (i) => String(i + 1)), hidden(g.widths, columnName)]
   if (rowsOff) out.push(`Hidden rows: ${rowsOff}.`)
   if (colsOff) out.push(`Hidden columns: ${colsOff}.`)
+  if (g.rowGroups) out.push(`Groups of rows: ${groupList(g.rowGroups, true)}.`)
+  if (g.colGroups) out.push(`Groups of columns: ${groupList(g.colGroups, false)}.`)
   const comments = e.commentsOf(s).filter((c) => c.end[0] >= r0 && c.row <= r1 && c.end[1] >= c0 && c.col <= c1)
   if (comments.length) out.push('', 'Comments:', ...comments.map(describeComment))
   const charts = e.chartsOf(s)
@@ -597,6 +627,7 @@ export function sheetsTool(e: SheetsEngine, name: string, args: Args, author: st
       // All of it is read before any of it is done.
       const wide = cols ? { at: span(cols, false), size: sized('width') ? px('width') : undefined } : null
       const tall = rows ? { at: span(rows, true), size: sized('height') ? px('height') : undefined } : null
+      if (hidden !== undefined) for (const [part, isRows] of [[wide, false], [tall, true]] as const) if (part) inSheet(e, s, part.at, isRows)
       if (hidden && tall && tall.at[1] - tall.at[0] >= 100_000) throw new ToolError('Hide up to 100,000 rows at a time.')
       grouped(e, () => {
         for (const [part, isRows] of [[wide, false], [tall, true]] as const) {
@@ -607,6 +638,32 @@ export function sheetsTool(e: SheetsEngine, name: string, args: Args, author: st
         }
       })
       return { text: `${hidden === undefined ? 'Set' : hidden ? 'Hid' : 'Showed'} ${[cols && `columns ${cols}`, rows && `rows ${rows}`].filter(Boolean).join(' and ')}.` }
+    }
+    case 'group_rows_columns': {
+      const [rowText, colText] = [str(args, 'rows'), str(args, 'columns')]
+      if ((rowText === undefined) === (colText === undefined)) throw new ToolError('Give rows (like "3:10") or columns (like "B:D"), not both.')
+      const rows = rowText !== undefined
+      const [from, to] = inSheet(e, s, span((rowText ?? colText)!, rows), rows)
+      const [group, folded] = [bool(args, 'group'), bool(args, 'folded')]
+      if (group === undefined && folded === undefined) throw new ToolError('Give group, folded or both.')
+      const run = (cmd: Record<string, unknown> & { cmd: string }) => {
+        const out = e.run<{ error?: string } | null>({ ...cmd, sheet: s, rows })
+        if (out?.error) throw new ToolError(out.error)
+      }
+      if (group === false && folded !== undefined) throw new ToolError('Ungroup them first, then fold the group they’re still in.')
+      grouped(e, () => {
+        if (group !== undefined) run({ cmd: 'groupLines', from, to, group })
+        if (folded === undefined) return
+        const { info } = e.geometryOf(s)
+        // The innermost one with all of them.
+        const around = (rows ? info.rowGroups : info.colGroups)?.filter((g) => g.start <= from && g.end >= to) ?? []
+        const inner = around.sort((a, b) => b.level - a.level)[0]
+        if (!inner) throw new ToolError(`Those ${rows ? 'rows' : 'columns'} aren’t in a group.`)
+        if (inner.folded !== folded) run({ cmd: 'foldGroup', level: inner.level, start: inner.start, fold: folded })
+      })
+      const { info } = e.geometryOf(s)
+      const groups = (rows ? info.rowGroups : info.colGroups) ?? []
+      return { text: groups.length ? `Groups of ${rows ? 'rows' : 'columns'} now: ${groupList(groups, rows)}.` : `No ${rows ? 'rows' : 'columns'} are grouped now.` }
     }
     case 'page_setup': {
       let printed = printedSetup(e, s)
