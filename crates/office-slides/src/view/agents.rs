@@ -356,6 +356,19 @@ impl SlidesView {
             decks.step(s, *agent)?;
         }
         let Decks { mut now, mut without, notes, mut kept, size, settings, sections, added, .. } = decks;
+        // A slide whose layout someone deleted since stays on the one it's on.
+        let mut deleted = HashSet::new();
+        for (_, s) in steps.iter().filter(|(agent, _)| !agent) {
+            match s {
+                SStep::Layout { before: Some(l), after: None } => _ = deleted.insert(l.part.as_str()),
+                SStep::Layout { before: None, after: Some(l) } => _ = deleted.remove(l.part.as_str()),
+                _ => {}
+            }
+        }
+        for s in without.iter_mut().filter(|s| s.layout.as_deref().is_some_and(|l| deleted.contains(l) && self.design_index(l).is_none())) {
+            let was = now.iter().find(|n| n.part == s.part).and_then(|n| n.layout.clone());
+            self.on_layout(s, was.as_deref());
+        }
         // What layouts, masters and themes would be, when the agent changed any.
         let agents = |(agent, s): &(bool, &SStep)| *agent && of_designs(s) && !matches!(s, SStep::Place { .. });
         let designs = steps.iter().any(agents).then(|| self.view_without(&steps, &without, &mut kept));
@@ -378,12 +391,6 @@ impl SlidesView {
                     s.section = (*now).clone();
                 }
             }
-        }
-        // A slide whose layout someone deleted since stays on the one it's on.
-        let there = |l: &str| self.design_index(l).is_some() || designs.as_ref().is_some_and(|v| v.design_index(l).is_some());
-        for s in without.iter_mut().filter(|s| s.layout.as_deref().is_some_and(|l| !there(l))) {
-            let was = now.iter().find(|n| n.part == s.part).and_then(|n| n.layout.clone());
-            self.on_layout(s, was.as_deref());
         }
         let mut out = Vec::new();
         // The size first, and then what's still different.
@@ -440,34 +447,31 @@ impl SlidesView {
         Some((out, kept))
     }
 
-    /// The layouts and masters the agent added that have to stay: someone changed one, or a slide is on it.
+    /// The layouts and masters the agent added that have to stay: someone changed one, or a slide is on it. It
+    /// can have deleted them since.
     fn staying(&self, steps: &[(bool, &SStep)], without: &[Slide]) -> HashSet<String> {
-        let (mut added, mut theirs, mut themes) = (HashSet::new(), HashSet::new(), HashSet::new());
+        let (mut layouts, mut masters) = (Vec::new(), HashMap::new());
+        let (mut theirs, mut themes) = (HashSet::new(), HashSet::new());
         for (agent, s) in steps {
             match s {
-                SStep::Layout { before: None, after: Some(l) } if *agent => _ = added.insert(l.part.as_str()),
-                SStep::Master { before: None, after: Some(m) } if *agent => _ = added.insert(m.part.as_str()),
+                SStep::Layout { before: None, after: Some(l) } if *agent => layouts.push((&l.part, &l.master)),
+                SStep::Master { before: None, after: Some(m) } if *agent => _ = masters.insert(&m.part, &m.theme.0),
                 _ if *agent => {}
-                SStep::Theme { part, .. } => _ = themes.insert(part.clone()),
-                SStep::Template { after, .. } => theirs.extend(after.part.as_deref()),
-                SStep::Master { before, after } => theirs.extend(before.iter().chain(after).map(|m| m.part.as_str())),
+                SStep::Theme { part, .. } => _ = themes.insert(part),
+                SStep::Template { after, .. } => theirs.extend(&after.part),
+                SStep::Master { before, after } => theirs.extend(before.iter().chain(after).map(|m| &m.part)),
                 // One they added keeps its master.
-                SStep::Layout { before, after } => theirs.extend(before.iter().chain(after).flat_map(|l| [l.part.as_str(), &l.master])),
+                SStep::Layout { before, after } => theirs.extend(before.iter().chain(after).flat_map(|l| [&l.part, &l.master])),
                 _ => {}
             }
         }
-        theirs.extend(without.iter().filter_map(|s| s.layout.as_deref()));
-        let mut stay = HashSet::new();
-        for (master, layouts) in self.design_order() {
-            let themed = self.theme_of(&master).is_some_and(|t| themes.contains(&t));
-            // One they made their own keeps its layouts, for slides to go on.
-            let own = added.contains(master.as_str()) && (themed || theirs.contains(master.as_str()));
-            let of: Vec<String> =
-                layouts.into_iter().filter(|l| added.contains(l.as_str()) && (own || theirs.contains(l.as_str()))).collect();
-            if added.contains(master.as_str()) && (own || !of.is_empty()) {
-                stay.insert(master);
-            }
-            stay.extend(of);
+        theirs.extend(without.iter().filter_map(|s| s.layout.as_ref()));
+        // A master they made their own keeps its layouts, for slides to go on.
+        let own = |master: &String| masters.get(master).is_some_and(|theme| theirs.contains(master) || themes.contains(theme));
+        let mut stay: HashSet<String> = masters.keys().filter(|m| own(m)).map(|m| m.to_string()).collect();
+        for (layout, master) in layouts.into_iter().filter(|(l, m)| theirs.contains(l) || own(m)) {
+            stay.insert(layout.clone());
+            stay.extend(masters.contains_key(master).then(|| master.clone()));
         }
         stay
     }

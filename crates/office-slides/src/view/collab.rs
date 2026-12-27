@@ -1690,6 +1690,7 @@ mod tests {
                 (designs(v), themes, v.slide_size(), v.slides().to_vec())
             };
             let before = looks(&room.views[0]);
+            let mut deleted = HashSet::new();
             let (mut theirs, mut agents) = (Vec::<(String, u32)>::new(), Vec::<(String, u32)>::new());
             let has = |v: &SlidesView, part: &str, id| {
                 v.design_index(part).and_then(|at| v.slide(DESIGNS + at)).is_some_and(|s| s.frames.iter().any(|f| f.id == id))
@@ -1737,14 +1738,20 @@ mod tests {
                         })),
                         1 => _ = v.set_theme_color(at, "accent1", "#0000FF"),
                         2 => _ = v.add_layout(at, true),
-                        _ => _ = v.delete_layout(at),
+                        _ => {
+                            let part = v.slide(at).unwrap().part.clone().unwrap();
+                            if v.delete_layout(at) {
+                                deleted.insert(part);
+                            }
+                        }
                     }
                 }
                 room.sync();
             }
             room.agree();
             let after = looks(&room.views[0]);
-            let was: Vec<_> = theirs.iter().filter(|(p, id)| has(&room.views[0], p, *id)).cloned().collect();
+            // Even what the agent deleted since.
+            let was: Vec<_> = theirs.iter().filter(|(p, _)| !deleted.contains(p)).cloned().collect();
             let (changed, kept) = undo_agent(&mut room);
             // But for a list's ids, and roundings in what was resized and back.
             let near = |a: &str, b: &str| {
@@ -1763,6 +1770,8 @@ mod tests {
             };
             for v in &room.views {
                 assert!(same(&looks(v), &looks(&room.views[0])), "round {round}: not the same");
+                let there = |s: &Slide| s.layout.as_deref().is_some_and(|l| v.design_index(l).is_some());
+                assert!(v.slides().iter().all(there), "round {round}: a slide's layout is gone");
                 assert!(was.iter().all(|(p, id)| has(v, p, *id)), "round {round}: a person's work is gone");
                 assert!(!agents.iter().any(|(p, id)| has(v, p, *id)), "round {round}: the agent's work is left");
                 if round % 2 == 0 {
@@ -2443,6 +2452,47 @@ mod tests {
             assert_eq!(designs(&room.views[0]), before, "{resize}");
             assert_eq!(designs(&room.views[1]), before, "{resize}");
             assert!(room.views.iter().all(|v| v.slides()[1].layout.as_deref() == Some(used.as_str())), "{resize}");
+        }
+    }
+
+    #[test]
+    fn slides_and_work_on_an_agents_layouts_outlive_a_cleanup() {
+        // A slide the agent moved to its own layout, once someone deletes the one it was on.
+        let mut room = with_agent(&[&["One"], &["Two"]]);
+        room.views.iter_mut().for_each(|v| v.load_designs());
+        assert!(room.views[0].add_layout(DESIGNS + 1, true));
+        let old = room.views[0].slide(DESIGNS + 2).unwrap().part.clone().unwrap();
+        room.views[0].set_active(0);
+        room.views[0].apply_layout(&old);
+        room.sync();
+        let v = &mut room.views[1];
+        assert!(v.add_layout(DESIGNS + 1, false));
+        let new = v.slide(v.sel.active).unwrap().part.clone().unwrap();
+        v.set_active(0);
+        v.apply_layout(&new);
+        room.sync();
+        let at = room.views[0].design_index(&old).unwrap();
+        assert!(room.views[0].delete_layout(DESIGNS + at));
+        room.sync();
+        undo_agent(&mut room);
+        for v in &room.views {
+            let layout = v.slides()[0].layout.clone().unwrap();
+            assert!(v.design_index(&layout).is_some(), "{layout}");
+        }
+        assert_eq!(designs(&room.views[0]), designs(&room.views[1]));
+        // Someone's shape on a layout the agent added, and then deleted.
+        let mut room = with_agent(&[&["One"], &["Two"]]);
+        room.views.iter_mut().for_each(|v| v.load_designs());
+        assert!(room.views[1].add_layout(DESIGNS + 1, true));
+        room.sync();
+        room.views[0].set_active(DESIGNS + 2);
+        let star = room.views[0].insert_shape("star5");
+        room.sync();
+        assert!(room.views[1].delete_layout(DESIGNS + 2));
+        room.sync();
+        undo_agent(&mut room);
+        for v in &room.views {
+            assert!(v.slide(DESIGNS + 2).is_some_and(|s| s.frames.iter().any(|f| f.id == star)));
         }
     }
 
