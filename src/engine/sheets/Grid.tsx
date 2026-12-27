@@ -15,7 +15,7 @@ import type { ChartView, Geometry, GridCell, GridNode, PictureView, SheetsEngine
 import { columnName, HEAD_H, HEAD_W } from './engine'
 import { Outline, outlineRoom } from './Outline'
 import { EXCEL_LINK_CLIPBOARD, selectionToA1 } from '../../links/excelLinks'
-import { copiedWith, rememberCopy, type SheetClipboard } from './clipboard'
+import { copiedWith, rememberCopy, rememberCut, type SheetClipboard } from './clipboard'
 import './grid.css'
 
 // A short vertical buffer limits layout work on jumps. Small scrolls can
@@ -884,6 +884,7 @@ export const Grid = memo(function Grid({
     if (moveId) {
       // WebKit can send two cut events for one keypress. Both must write the pre-cut data.
       if (gesture) gesture.data = data
+      rememberCut(engine, moveId)
       engine.run({ cmd: 'cut', sheet, range: rr, moveId })
     }
   }

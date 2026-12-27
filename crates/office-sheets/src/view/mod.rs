@@ -5,6 +5,7 @@
 
 mod agents;
 mod autofill;
+mod carried;
 mod charts;
 mod collab;
 pub(crate) mod commands;
