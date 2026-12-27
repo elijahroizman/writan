@@ -1,13 +1,13 @@
 // Sorting and filtering: the inspector's block, the menu a filter's header button opens, and the
 // dialog for sorting by several columns.
 
-import { ArrowDownAZ, ArrowDownZA, ArrowUpDown, Funnel, FunnelX, Plus, RotateCw, Search, Trash2 } from 'lucide-react'
+import { ArrowDownAZ, ArrowDownZA, ArrowUpDown, Funnel, FunnelX, Plus, RotateCw, Search, Sigma, Trash2 } from 'lucide-react'
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Act, ActGrid } from '../blocks'
 import { Button, Checkbox, IconButton, Modal, Section, SelectField, TextField } from '../../components/ui'
 import { useEngineSelector } from '../../engine/selector'
-import type { FilterColumn, FilterCondition, SheetsEngine, SortPlan } from '../../engine/sheets/engine'
+import type { FilterColumn, FilterCondition, SheetsEngine, SortPlan, SubtotalPlan, Subtotals } from '../../engine/sheets/engine'
 import { columnName } from '../../engine/sheets/engine'
 
 export interface SortKey {
@@ -20,6 +20,7 @@ export interface SortFilterActions {
   /** Sorts the selection, or the filter whose header row is `row`. */
   sort: (keys: SortKey[], how?: { header?: boolean; row?: number }) => void
   openSort: () => void
+  openSubtotals: () => void
   toggleFilter: () => void
   clearFilter: (row: number, col: number) => void
   reapplyFilter: (row: number, col: number) => void
@@ -53,6 +54,7 @@ export const SortFilterSection = memo(function SortFilterSection({ engine, actio
           title={csv ? 'CSV files hold only cells. Save as an Excel workbook to filter.' : on ? 'Take the filter buttons away and show every row' : 'Put filter buttons on the first row of these cells'}
           onClick={actions.toggleFilter}
         />
+        <Act icon={<Sigma size={15} />} label="Subtotals…" disabled={csv} title={csv ? 'CSV files hold only cells. Save as an Excel workbook to add subtotals.' : 'Add up a list by the values in one of its columns'} onClick={actions.openSubtotals} />
         {active && <Act icon={<FunnelX size={15} />} label="Show all" title="Clear every column’s filter" onClick={() => actions.clearFilter(row, col)} />}
         {active && <Act icon={<RotateCw size={15} />} label="Reapply" title="Filter again after changing cells" onClick={() => actions.reapplyFilter(row, col)} />}
       </ActGrid>
@@ -218,6 +220,58 @@ export function SortDialog({ plan, col, onSort, onClose }: { plan: SortPlan; col
         <div className="filter-buttons">
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" onClick={() => onSort(keys, header)}>Sort</Button>
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
+/** What each SUBTOTAL function is called, as it numbers them. */
+export const SUBTOTAL_FUNCTIONS: [number, string][] = [
+  [9, 'Sum'],
+  [3, 'Count'],
+  [1, 'Average'],
+  [4, 'Max'],
+  [5, 'Min'],
+  [6, 'Product'],
+  [2, 'Count numbers'],
+  [7, 'Standard deviation of a sample'],
+  [8, 'Standard deviation'],
+  [10, 'Variance of a sample'],
+  [11, 'Variance'],
+]
+
+/** Adding subtotals to a list, or taking them out. */
+export function SubtotalDialog({ plan, col, onAdd, onRemove, onClose }: { plan: SubtotalPlan; col: number; onAdd: (how: Subtotals) => void; onRemove: () => void; onClose: () => void }) {
+  const [header, setHeader] = useState(plan.header)
+  const [by, setBy] = useState(plan.columns.some(([c]) => c === col) ? col : plan.columns[0][0])
+  const [fn, setFn] = useState(9)
+  const [columns, setColumns] = useState<number[]>(() => plan.columns.filter(([c, , number]) => number && c !== by).slice(-1).map(([c]) => c))
+  const [replace, setReplace] = useState(true)
+  const [breaks, setBreaks] = useState(false)
+  const [below, setBelow] = useState(!plan.above)
+  const name = (c: number, text: string) => (header && text.trim() ? text : `Column ${columnName(c)}`)
+  return (
+    <Modal onClose={onClose} closeOnEscape layer="dialog">
+      <div className="sort-dialog" role="dialog" aria-modal="true" aria-label="Subtotals" onKeyDown={(e) => e.key !== 'Escape' && e.key !== 'Tab' && e.stopPropagation()}>
+        <h2>Subtotals in {plan.range}</h2>
+        <div className="subtotal-how">
+          <SelectField label="For each" value={String(by)} options={plan.columns.map(([c, text]) => ({ value: String(c), label: name(c, text) }))} onChange={(v) => setBy(Number(v))} />
+          <SelectField label="Show the" value={String(fn)} options={SUBTOTAL_FUNCTIONS.map(([n, label]) => ({ value: String(n), label }))} onChange={(v) => setFn(Number(v))} />
+        </div>
+        <div className="filter-values" role="group" aria-label="Columns to add up">
+          {plan.columns.map(([c, text]) => (
+            <Checkbox key={c} checked={columns.includes(c)} onChange={(on) => setColumns(on ? [...columns, c] : columns.filter((x) => x !== c))} label={<span className="filter-value">{name(c, text)}</span>} />
+          ))}
+        </div>
+        <Checkbox checked={header} onChange={setHeader} label="The first row is a header" />
+        {plan.there && <Checkbox checked={replace} onChange={setReplace} label="Replace the subtotals there now" />}
+        <Checkbox checked={below} onChange={setBelow} label="Put totals below their rows" />
+        <Checkbox checked={breaks} onChange={setBreaks} label="Start each group on a new page" />
+        <div className="filter-buttons">
+          {plan.there && <Button onClick={onRemove}>Remove all</Button>}
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={!columns.length} onClick={() => onAdd({ by, function: fn, columns, header, replace: plan.there && replace, breaks, above: !below })}>Add subtotals</Button>
         </div>
       </div>
     </Modal>

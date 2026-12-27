@@ -414,6 +414,13 @@ try {
   check('and reading says so', /Groups of rows: 6:8 \(folded\)\./.test(outlined), outlined)
   const apart = await codex.call('group_rows_columns', { document: book, rows: '6:8', group: false })
   check('and takes them apart', !apart.error && /No rows are grouped/.test(apart.text), apart.text)
+  await codex.call('write_cells', { document: book, cells: { T1: 'Region', U1: 'Sold', T2: 'East', U2: '1', T3: 'East', U3: '2', T4: 'West', U4: '3' } })
+  const totalled = await codex.call('subtotals', { document: book, cell: 'T1', by: 'T', columns: ['U'] })
+  check('subtotals adds up a list', !totalled.error && /The list is T1:U7 now/.test(totalled.text), totalled.text)
+  const summed = (await codex.call('read_document', { document: book, range: 'T1:U7' })).text
+  check('and reading shows them', /East Total/.test(summed) && /Grand Total/.test(summed) && /Groups of rows: 2:6, 2:3, 5:5/.test(summed), summed)
+  const removed = await codex.call('subtotals', { document: book, cell: 'T1', remove: true })
+  check('and takes them out', !removed.error && /T1:U4/.test(removed.text), removed.text)
   const paged = await codex.call('page_setup', { document: book, orientation: 'landscape', fit_wide: 1, print_area: 'A1:B9', repeat_rows: '1', row_breaks: [5], footer: { center: 'Page &[Page]' } })
   check('page_setup changes how a sheet prints', !paged.error && /landscape, fitted to 1 page across/.test(paged.text) && /Print area: A1:B9/.test(paged.text), paged.text)
   const setup = await settled(() => a.page.evaluate(() => window.__sheets.pageSetup(0)), (s) => s.landscape)
