@@ -1475,7 +1475,8 @@ impl SlidesView {
                 None => ids.clone(),
             };
             // On a layout or master they're in the list styles.
-            let styles = |f: &Frame| if active >= super::DESIGNS { super::designs::own_styles(s, f) } else { Vec::new() };
+            let styles =
+                |f: &Frame| if active >= super::DESIGNS && targets.contains(&f.id) { super::designs::own_styles(s, f) } else { Vec::new() };
             let styles: Vec<Vec<Element>> = s.frames.iter().map(styles).collect();
             for (f, styles) in s.frames.iter_mut().zip(&styles).filter(|(f, _)| targets.contains(&f.id)) {
                 let mut all_on = true;

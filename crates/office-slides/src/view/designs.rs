@@ -284,8 +284,34 @@ impl SlidesView {
         Some(out)
     }
 
+    /// A layout as it was added, as a slide.
+    fn added_design(&mut self, l: &LayoutPart) -> Option<Slide> {
+        if let Some(slide) = &l.slide {
+            return Some((**slide).clone());
+        }
+        let mut pkg = self.doc.package.clone()?;
+        put_part(&mut pkg, l)?;
+        self.read_design_in(&pkg, &l.part, Some(&l.master))
+    }
+
+    /// Resizes this copy's older changes to layouts past someone else's change of size. Those deleted since
+    /// are put back meanwhile, for the changes made to them before.
+    pub(super) fn resize_design_history(&mut self, change: Change, exact: Option<(&Deck, &Deck)>) {
+        let package = self.doc.package.clone();
+        let mut history = std::mem::take(&mut self.history);
+        history.each_step(&mut |s| {
+            let (SStep::Layout { before: Some(l), after: None } | SStep::Layout { before: None, after: Some(l) }) = s else { return };
+            if let Some(pkg) = self.doc.package.as_mut().filter(|pkg| !pkg.has(&l.part)) {
+                put_part(pkg, l);
+            }
+        });
+        history.each_step(&mut |s| self.resize_design_step(s, change, exact));
+        self.history = history;
+        self.doc.package = package;
+    }
+
     /// Resizes what a change to layouts was before and after, past someone else's change of size.
-    pub(super) fn resize_design_step(&mut self, step: &mut SStep, change: Change, exact: Option<(&Deck, &Deck)>) {
+    fn resize_design_step(&mut self, step: &mut SStep, change: Change, exact: Option<(&Deck, &Deck)>) {
         match step {
             SStep::Template { before, after } => {
                 for s in [before, after] {
@@ -721,6 +747,7 @@ impl SlidesView {
         let since = since.unwrap_or_default();
         let own = since.iter().rev().find_map(|(own, s)| match s {
             SStep::Template { after, .. } if *own => Some(&**after).filter(|s| is(s)).cloned(),
+            SStep::Layout { after: Some(l), .. } if *own && l.part == part => self.added_design(l).filter(|s| is(s)),
             _ => None,
         });
         let base = own.or_else(|| {
@@ -893,7 +920,8 @@ fn list_at(pkg: &mut Package, l: &LayoutPart, rid: Option<String>) -> Option<()>
     Some(())
 }
 
-fn add_to(pkg: &mut Package, l: &LayoutPart) -> Option<()> {
+/// Puts a layout's own part in, which the master's list doesn't have yet.
+fn put_part(pkg: &mut Package, l: &LayoutPart) -> Option<()> {
     pkg.put_xml(&l.part, &l.xml, types::PPTX_LAYOUT);
     let mut rels = office_core::opc::rels::Relationships::default();
     for (id, kind, target, external) in &l.rels {
@@ -902,6 +930,11 @@ fn add_to(pkg: &mut Package, l: &LayoutPart) -> Option<()> {
     }
     pkg.put_rels(&l.part, &rels);
     pkg.relate(&l.part, kind::SLIDE_MASTER, &l.master).ok()?;
+    Some(())
+}
+
+fn add_to(pkg: &mut Package, l: &LayoutPart) -> Option<()> {
+    put_part(pkg, l)?;
     let mut rid = pkg.relate(&l.master, kind::SLIDE_LAYOUT, &l.part).ok()?;
     let mut rels = pkg.rels(&l.master).ok()?;
     if let Some((_, had)) = l.ids.as_ref().filter(|(_, had)| rels.get(had).is_none()) {
