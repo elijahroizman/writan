@@ -811,6 +811,11 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     return out
   }
 
+  /** The font of the workbook's normal text, and its size in points. */
+  normalFont(): { name: string; size: number } {
+    return JSON.parse(this.doc.normalFont()) as { name: string; size: number }
+  }
+
   /** What's on each page of a sheet's comments, listed `width` by `height` pixels. */
   commentPages(sheet: number, width: number, height: number, measure: Pick<typeof host, 'width' | 'metrics'>): PaintItem[][] {
     const out = JSON.parse(this.doc.commentPages(sheet, width, height, measure)) as PaintItem[][]

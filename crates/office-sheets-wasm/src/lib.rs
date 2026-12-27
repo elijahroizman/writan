@@ -409,6 +409,13 @@ impl SheetsDoc {
         Ok(json(&self.view.header_items(&mut JsMeasurer(host), sheet, place, &fields, width)))
     }
 
+    /// The font of the workbook's normal text: `{ name, size }`.
+    #[wasm_bindgen(js_name = normalFont)]
+    pub fn normal_font(&self) -> String {
+        let (name, size) = self.view.normal_font();
+        json(&serde_json::json!({ "name": name, "size": size }))
+    }
+
     /// Adds a picture for a header or footer, and gives the id a page setup names it by.
     #[wasm_bindgen(js_name = addHeaderPicture)]
     pub fn add_header_picture(&mut self, content_type: &str, bytes: &[u8]) -> String {
