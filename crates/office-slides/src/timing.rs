@@ -133,6 +133,34 @@ impl Fx {
         walk(&mut self.el, f);
     }
 
+    /// Whether its text plays a word or a letter at a time, and the milliseconds from one to the next.
+    fn pieces(&self) -> Option<(Pieces, f64)> {
+        let iterate = self.node().child(P, "iterate")?;
+        let by = match iterate.attr("type") {
+            Some("lt") => Pieces::Letters,
+            Some("wd") => Pieces::Words,
+            _ => return None,
+        };
+        let val = |name: &str| iterate.child(P, name)?.attr("val")?.trim_end_matches('%').parse::<f64>().ok();
+        let gap = val("tmAbs").or_else(|| Some(val("tmPct")? / 100_000.0 * f64::from(self.length()))).unwrap_or(0.0);
+        Some((by, gap.clamp(0.0, 600_000.0)))
+    }
+
+    /// How much longer it takes than one word or letter of its text does.
+    fn spread(&self, frames: &[Frame]) -> u32 {
+        let Some((by, gap)) = self.pieces() else { return 0 };
+        let Some(frame) = self.frame().and_then(|id| frames.iter().find(|f| f.id == id)) else { return 0 };
+        let (from, to) = self.paragraphs().map_or((0, usize::MAX), |(a, b)| (a as usize, b as usize));
+        let texts = frame.paragraphs().into_iter().enumerate().filter(|(i, _)| (from..=to).contains(i)).map(|(_, p)| p.plain_text());
+        let count: usize = texts
+            .map(|t| match by {
+                Pieces::Words => t.split_whitespace().count(),
+                _ => t.chars().filter(|c| !c.is_whitespace()).count(),
+            })
+            .sum();
+        (gap * count.saturating_sub(1) as f64).round() as u32
+    }
+
     fn put_on(&mut self, frame: u32, paragraph: Option<u32>) {
         self.each_target(&mut |t| {
             t.set_attr("", "spid", frame.to_string());
@@ -150,6 +178,22 @@ impl Fx {
 
     fn length(&self) -> u32 {
         children(self.node()).filter_map(ctn).map(ends).max().unwrap_or_else(|| number(self.node(), "dur").unwrap_or(0))
+    }
+
+    fn set_pieces(&mut self, by: Option<Pieces>, gap: Option<f64>) {
+        let was = self.pieces();
+        let length = f64::from(self.length().max(1));
+        let percent = gap.or_else(|| was.map(|(_, gap)| gap / length * 100.0)).unwrap_or(10.0);
+        let kind = match by.or(was.map(|(by, _)| by)) {
+            Some(Pieces::Letters) => "lt",
+            Some(Pieces::Words) => "wd",
+            _ => {
+                self.node_mut().remove_children(P, "iterate");
+                return;
+            }
+        };
+        let share = p("tmPct").with_attr("", "val", ((percent.clamp(0.0, 1000.0) * 1000.0).round() as u32).to_string());
+        self.node_mut().place(p("iterate").with_attr("", "type", kind).with_child(share), NODE);
     }
 
     /// Runs what it does in `ms`, all of it as much slower or faster.
@@ -171,6 +215,15 @@ impl Fx {
     }
 }
 
+/// How much of a text an effect plays on at a time.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Pieces {
+    Whole,
+    Words,
+    Letters,
+}
+
 /// What an effect is, for the page.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -187,11 +240,24 @@ pub struct FxView {
     pub duration_ms: u32,
     /// How many times it plays, 0 for until the next click.
     pub repeat: f64,
+    /// Set when its text plays a word or a letter at a time, with how much of one's time passes before the
+    /// next starts, in percent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pieces: Option<Pieces>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gap: Option<f64>,
+    /// How much longer all of them take than one.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub spread_ms: u32,
     /// Where a motion path goes, as `p:animMotion` says it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     /// Its `p:cTn`, for playing it.
     pub markup: String,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -202,8 +268,9 @@ pub struct SequenceView {
 }
 
 impl Fx {
-    fn view(&self) -> FxView {
+    fn view(&self, frames: &[Frame]) -> FxView {
         let node = self.node();
+        let pieces = self.pieces();
         let motion = node.descendant(P, "animMotion");
         FxView {
             frame: self.frame().map(|f| f.to_string()),
@@ -218,6 +285,9 @@ impl Fx {
                 Some("indefinite") => 0.0,
                 n => n.and_then(|n| n.parse::<f64>().ok()).map_or(1.0, |n| n / 1000.0),
             },
+            pieces: pieces.map(|(by, _)| by),
+            gap: pieces.map(|(_, gap)| (gap / f64::from(self.length().max(1)) * 10_000.0).round() / 100.0),
+            spread_ms: self.spread(frames),
             path: motion.and_then(|m| m.attr("path")).map(str::to_string),
             markup: node.to_xml_string(),
         }
@@ -256,6 +326,11 @@ pub enum Op {
         duration_ms: Option<u32>,
         #[serde(default)]
         repeat: Option<f64>,
+        /// How much of the text at a time, with the `gap` between them in percent of how long one takes.
+        #[serde(default)]
+        pieces: Option<Pieces>,
+        #[serde(default)]
+        gap: Option<f64>,
         #[serde(default)]
         path: Option<String>,
     },
@@ -310,9 +385,11 @@ impl Timing {
         out
     }
 
-    pub fn views(&self) -> Vec<SequenceView> {
-        let view =
-            |s: &Sequence| SequenceView { trigger: s.trigger.map(|t| t.to_string()), effects: s.effects.iter().map(Fx::view).collect() };
+    pub fn views(&self, frames: &[Frame]) -> Vec<SequenceView> {
+        let view = |s: &Sequence| SequenceView {
+            trigger: s.trigger.map(|t| t.to_string()),
+            effects: s.effects.iter().map(|e| e.view(frames)).collect(),
+        };
         self.sequences.iter().map(view).collect()
     }
 
@@ -334,7 +411,7 @@ impl Timing {
         }
         let mut sequences: Vec<Sequence> = self.sequences.iter().filter(|s| !s.effects.is_empty()).cloned().collect();
         let builds = group_builds(&mut sequences, timing.child(P, "bldLst"), frames);
-        let made: Vec<Node> = sequences.into_iter().map(|s| Node::Element(s.write())).collect();
+        let made: Vec<Node> = sequences.into_iter().map(|s| Node::Element(s.write(frames))).collect();
         let root = timing.child_mut(P, "tnLst")?.child_mut(P, "par")?.child_mut(P, "cTn")?;
         if root.child(P, "childTnLst").is_none() {
             root.place(p("childTnLst"), NODE);
@@ -414,6 +491,9 @@ impl Timing {
                     });
                     let node = old.child(P, "cTn").expect("an effect is a node");
                     set_delay(fx.node_mut(), delay(node));
+                    if let Some(iterate) = node.child(P, "iterate") {
+                        fx.node_mut().place(iterate.clone(), NODE);
+                    }
                     for name in ["repeatCount", "grpId"] {
                         if let Some(v) = node.attr(name) {
                             fx.node_mut().set_attr("", name, v);
@@ -422,7 +502,7 @@ impl Timing {
                 }
                 Ok(on.clone())
             }
-            Op::Set { on, start, delay_ms, duration_ms, repeat, path } => {
+            Op::Set { on, start, delay_ms, duration_ms, repeat, pieces, gap, path } => {
                 for &place in on {
                     let fx = self.at(place)?;
                     if let Some(start) = start {
@@ -439,6 +519,9 @@ impl Timing {
                         Some(n) if *n == 1.0 => _ = fx.node_mut().remove_attr("", "repeatCount"),
                         Some(n) => fx.node_mut().set_attr("", "repeatCount", ((n.min(1000.0) * 1000.0).round() as u32).to_string()),
                         None => {}
+                    }
+                    if pieces.is_some() || gap.is_some() {
+                        fx.set_pieces(*pieces, *gap);
                     }
                     if let Some(path) = path {
                         set_path(&mut fx.el, path)?;
@@ -629,7 +712,7 @@ impl Sequence {
 
     /// Its `p:seq`: a node for what each click starts, in that one for what starts together, and in that the
     /// effects.
-    fn write(self) -> Element {
+    fn write(self, frames: &[Frame]) -> Element {
         let trigger = self.trigger;
         let mut seq = self.shell.unwrap_or_else(|| new_sequence(trigger));
         let mut steps: Vec<Element> = Vec::new();
@@ -657,7 +740,8 @@ impl Sequence {
             steps.push(hold(conds, inner));
         }
         for (i, mut fx) in self.effects.into_iter().enumerate() {
-            let ends = delay(fx.node()).saturating_add((f64::from(fx.length()) * fx.times()).round() as u32);
+            let ends =
+                delay(fx.node()).saturating_add((f64::from(fx.length().saturating_add(fx.spread(frames))) * fx.times()).round() as u32);
             // Only a click starts what a shape's click does.
             let start = if i == 0 && trigger.is_some() { Start::Click } else { fx.start };
             if start == Start::Click || i == 0 {

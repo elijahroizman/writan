@@ -14,6 +14,8 @@ export interface PlayedEffect {
   /** How many times it plays, 0 for until the next click. */
   repeat: number
   motion: Motion
+  /** Its text's words or letters play one after another, from the first to the last in `spread` milliseconds more. */
+  pieces?: { by: 'words' | 'letters'; spread: number; backwards: boolean }
 }
 
 /** What one click plays; `auto` steps play by themselves after the one before. */
@@ -34,12 +36,14 @@ export interface SlideSteps {
 export const NO_STEPS: AnimationStep[] = []
 export const NOTHING: SlideSteps = { main: NO_STEPS, triggered: NO_STEPS }
 
-const lasts = (e: SlideEffect) => e.durationMs * (e.repeat || 1)
+const lasts = (e: SlideEffect) => (e.durationMs + (e.spreadMs ?? 0)) * (e.repeat || 1)
+/** How long an effect takes, all of its text. */
+export const lastsPlayed = (e: PlayedEffect) => (e.duration + (e.pieces?.spread ?? 0)) * (e.repeat || 1)
 
 function played(e: SlideEffect, at: number): PlayedEffect[] {
   if (!e.frame || !['entr', 'exit', 'emph', 'path'].includes(e.class)) return []
   const motion = readEffect(e.markup)
-  const one = { class: e.class, at: at + e.delayMs, duration: e.durationMs * (motion.reverses ? 2 : 1), repeat: e.repeat, motion }
+  const one = { class: e.class, at: at + e.delayMs, duration: e.durationMs * (motion.reverses ? 2 : 1), repeat: e.repeat, motion, pieces: e.pieces && { by: e.pieces, spread: e.spreadMs ?? 0, backwards: /<p:iterate[^>]*backwards="(1|true)"/.test(e.markup) } }
   if (!e.paragraphs) return [{ ...one, target: e.frame }]
   const [from, to] = e.paragraphs
   return Array.from({ length: Math.min(1000, to - from + 1) }, (_, i) => ({ ...one, target: `${e.frame}/p${from + i}` }))
@@ -69,7 +73,7 @@ export function slideSteps(sequences: readonly AnimationSequence[]): SlideSteps 
 
 /** How long a step takes, from its start to its last effect's end. */
 export function stepDuration(step: AnimationStep | undefined): number {
-  return Math.max(0, ...(step?.effects ?? []).map((e) => e.at + e.duration * (e.repeat || 1)))
+  return Math.max(0, ...(step?.effects ?? []).map((e) => e.at + lastsPlayed(e)))
 }
 
 /** The steps that play by themselves when the slide comes up, before the first click. */

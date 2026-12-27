@@ -123,7 +123,7 @@ function effect(cls: EffectClass, preset: number, subtype: number, does: string,
 const FROM: Record<string, string> = { 8: 'left', 2: 'right', 1: 'top', 4: 'bottom', 9: 'top left', 3: 'top right', 12: 'bottom left', 6: 'bottom right' }
 const directions = (word: string, list: number[]): EffectKind['choices'] => ({ label: 'Direction', options: list.map((n) => ({ value: String(n), label: `${word} ${FROM[n]}` })) })
 const options = (label: string, all: Record<string, string>, order: string[] = Object.keys(all)): EffectKind['choices'] => ({ label, options: order.map((v) => ({ value: v, label: all[v] })) })
-const LINES = options('Direction', { 10: 'Horizontal', 5: 'Vertical' })
+const LINES = options('Direction', { 10: 'Horizontal', 5: 'Vertical' }, ['10', '5'])
 const INWARD = options('Direction', { 16: 'In', 32: 'Out' }, ['32', '16'])
 const SIDES = [4, 8, 2, 1]
 
@@ -133,8 +133,8 @@ interface Both {
   names: [string, string]
   ms: number
   choices?: (out: boolean) => EffectKind['choices']
-  /** What it moves, and the filter it shows through. */
-  does: (subtype: number) => { goes?: Going[]; filter?: string }
+  /** What it moves, and the filter it shows through. An exit does it backwards. */
+  does: (subtype: number, out: boolean) => { goes?: Going[]; filter?: string }
 }
 
 const same = (choices: EffectKind['choices']) => () => choices
@@ -147,8 +147,10 @@ const OFF = ['0-#ppt_w/2', '1+#ppt_w/2', '0-#ppt_h/2', '1+#ppt_h/2']
 const EDGE = ['#ppt_x-#ppt_w/2', '#ppt_x+#ppt_w/2', '#ppt_y-#ppt_h/2', '#ppt_y+#ppt_h/2']
 const grows = (w: string, h = w.replaceAll('_w', '_h')) => [goes('ppt_w', w, '#ppt_w'), goes('ppt_h', h, '#ppt_h')]
 const SPINS = '#ppt_w*sin(2.5*pi*$)'
-const TURNS: Record<number, string> = { 9: 'downRight', 3: 'downLeft', 12: 'upRight', 6: 'upLeft' }
+const TURNS: Record<number, string> = { 9: 'upLeft', 3: 'upRight', 12: 'downLeft', 6: 'downRight' }
 const WIPES: Record<number, string> = { 1: 'up', 4: 'down', 8: 'left', 2: 'right' }
+// In, as an exit, is out as an entrance.
+const ZOOMED: Record<number, string> = { 16: '0', 272: '2/3*#ppt_w', 32: '4*#ppt_w', 288: '4/3*#ppt_w' }
 const ZOOMS: Record<string, string> = { 16: 'In', 272: 'In slightly', 32: 'Out', 288: 'Out slightly' }
 
 const BOTH: Both[] = [
@@ -159,7 +161,7 @@ const BOTH: Both[] = [
   { preset: 22, names: ['Wipe', 'Wipe'], ms: 500, choices: () => directions('From', SIDES), does: (n) => ({ filter: `wipe(${WIPES[n]})` }) },
   { preset: 16, names: ['Split', 'Split'], ms: 500, choices: same(options('Direction', { 21: 'Vertical in', 37: 'Vertical out', 26: 'Horizontal in', 42: 'Horizontal out' })), does: (n) => ({ filter: `barn(${{ 21: 'inVertical', 26: 'inHorizontal', 37: 'outVertical', 42: 'outHorizontal' }[n]})` }) },
   { preset: 53, names: ['Zoom', 'Zoom'], ms: 500, does: () => ({ goes: grows('0', '0'), filter: 'fade' }) },
-  { preset: 23, names: ['Basic zoom', 'Basic zoom'], ms: 500, choices: same(options('Direction', ZOOMS, ['16', '272', '32', '288'])), does: (n) => ({ goes: grows({ 16: '0', 272: '2/3*#ppt_w', 32: '4*#ppt_w', 288: '4/3*#ppt_w' }[n]!) }) },
+  { preset: 23, names: ['Basic zoom', 'Basic zoom'], ms: 500, choices: same(options('Direction', ZOOMS, ['16', '272', '32', '288'])), does: (n, out) => ({ goes: grows(ZOOMED[n + (out ? (n % 32 ? 16 : -16) : 0)]) }) },
   { preset: 31, names: ['Grow and turn', 'Shrink and turn'], ms: 1000, does: () => ({ goes: [...grows('0', '0'), goes('style.rotation', '90', '0')], filter: 'fade' }) },
   { preset: 45, names: ['Swivel', 'Swivel'], ms: 2000, does: () => ({ filter: 'fade', goes: [goes('ppt_w', '0', '1', { formula: SPINS }), goes('ppt_h', '#ppt_h', '#ppt_h')] }) },
   { preset: 37, names: ['Rise up', 'Sink down'], ms: 1000, does: () => ({ filter: 'fade', goes: [goes('ppt_x', '#ppt_x', '#ppt_x'), goes('ppt_y', '#ppt_y+1', '#ppt_y-.03', { at: 0, for: 0.9, speeds: [0, 1] }), goes('ppt_y', '#ppt_y-.03', '#ppt_y', { at: 0.9, for: 0.1, speeds: [1, 0] })] }) },
@@ -175,13 +177,16 @@ const BOTH: Both[] = [
   { preset: 3, names: ['Blinds', 'Blinds'], ms: 500, choices: same(LINES), does: (n) => ({ filter: `blinds(${n === 5 ? 'vertical' : 'horizontal'})` }) },
   { preset: 14, names: ['Random bars', 'Random bars'], ms: 500, choices: same(LINES), does: (n) => ({ filter: `randombar(${n === 5 ? 'vertical' : 'horizontal'})` }) },
   { preset: 5, names: ['Checkerboard', 'Checkerboard'], ms: 500, choices: same(options('Direction', { 10: 'Across', 5: 'Down' }, ['10', '5'])), does: (n) => ({ filter: `checkerboard(${n === 5 ? 'down' : 'across'})` }) },
-  { preset: 18, names: ['Strips', 'Strips'], ms: 500, choices: () => directions('From', [9, 3, 12, 6]), does: (n) => ({ filter: `strips(${TURNS[n]})` }) },
+  { preset: 18, names: ['Strips', 'Strips'], ms: 500, choices: (out) => directions(out ? 'From' : 'To', [12, 6, 9, 3]), does: (n) => ({ filter: `strips(${TURNS[n]})` }) },
   { preset: 9, names: ['Dissolve in', 'Dissolve out'], ms: 500, does: () => ({ filter: 'dissolve' }) },
 ]
 
 /** Falling in, lower with each bounce. */
 function bounces(ms: number, out: boolean): string {
   const at = (v: number) => (v * ms) / 2000
+  const squashes = [[out ? 620 : 650, 60_000], [1312, 80_000], [1642, 90_000], [1808, 95_000]]
+    .map(([start, to]) => squash(to, { at: at(start), ms: at(26) }) + squash(100_000, { at: at(start + 26), ms: at(166), more: ' decel="50000"' }))
+    .join('')
   const slow = '0,0; 0.125,0.2665; 0.25,0.4; 0.375,0.465; 0.5,0.5; 0.625,0.535; 0.75,0.6; 0.875,0.7335; 1,1'
   const falls: [number, number, number, string][] = [
     [0, 664, 3, '0.0,0.0; 0.25,0.07; 0.50,0.2; 0.75,0.467; 1.0,1.0'],
@@ -196,13 +201,12 @@ function bounces(ms: number, out: boolean): string {
     const down = falls.map(([start, dur, part, warp], i) =>
       goes('ppt_y', '0', i ? '1' : '0.5', { at: start / 2000, for: dur / 2000, warp: i ? warp : undefined, formula: `ppt_y${i ? '-' : '+'}sin(pi*$)/${part}` }))
     const away = [goes('ppt_x', 'ppt_x', 'ppt_x+0.25', { at: 0, for: 0.911 }), ...down, goes('ppt_y', 'ppt_y', 'ppt_y+ppt_h', { at: 0.91, for: 0.09, speeds: [0.5, 0] })]
-    return filter('wipe(down)', { at: at(1820), ms: at(180) }, true) + away.map((g) => anim(g, ms)).join('')
+    return filter('wipe(down)', { at: at(1820), ms: at(180) }, true) + away.map((g) => anim(g, ms)).join('') + squashes
   }
-  const squashes: [number, number][] = [[650, 60_000], [1312, 80_000], [1642, 90_000], [1808, 95_000]]
   return (
     filter('wipe(down)', { at: 0, ms: at(580) }) +
     [x, ...y].map((g) => anim(g, ms)).join('') +
-    squashes.map(([start, to]) => squash(to, { at: at(start), ms: at(26) }) + squash(100_000, { at: at(start + 26), ms: at(166), more: ' decel="50000"' })).join('')
+    squashes
   )
 }
 
@@ -212,7 +216,7 @@ const hides = (ms: number) => set({ at: Math.max(0, Math.round(ms) - 1), ms: 1 }
 const entrances = BOTH.map((b): EffectKind => ({
   class: 'entr', preset: b.preset, label: b.names[0], ms: b.ms, choices: b.choices?.(false),
   make: ({ choice, ms }) => {
-    const { goes = [], filter: name } = b.does(Number(choice))
+    const { goes = [], filter: name } = b.does(Number(choice), false)
     return effect('entr', b.preset, Number(choice), shows + goes.map((g) => anim(g, ms)).join('') + (name ? filter(name, { ms }) : ''))
   },
 }))
@@ -220,7 +224,7 @@ const entrances = BOTH.map((b): EffectKind => ({
 const exits = BOTH.map((b): EffectKind => ({
   class: 'exit', preset: b.preset, label: b.names[1], ms: b.ms, choices: b.choices?.(true),
   make: ({ choice, ms }) => {
-    const { goes = [], filter: name } = b.does(Number(choice))
+    const { goes = [], filter: name } = b.does(Number(choice), true)
     return effect('exit', b.preset, Number(choice), goes.map((g) => anim(backwards(g), ms)).join('') + (name ? filter(name, { ms }, true) : '') + hides(ms))
   },
 }))

@@ -5,7 +5,7 @@ import { fromHsl, resolved, toHsl, type Palette, type Rgb } from './colors'
 import type { Behavior, Timed } from './markup'
 import { along, readPath } from './motionPath'
 import { reveal, type Shown } from './reveal'
-import { hiddenFirst, type AnimationStep, type PlayedEffect } from './steps'
+import { hiddenFirst, lastsPlayed, type AnimationStep, type PlayedEffect } from './steps'
 
 /** The slide being played: its size in pixels, and its theme's colors. */
 export interface Stage {
@@ -199,6 +199,9 @@ interface Painted {
   base: Rgb
 }
 
+/** The spans of a drawing's text, itself when it's a word or letter of it. */
+const spansOf = (el: HTMLElement) => (el.localName === 'span' ? [el] : [...el.querySelectorAll<HTMLElement>('span')])
+
 function paintedParts(root: HTMLElement): Painted[] {
   const out: Painted[] = []
   const rgb = (text: string): Rgb | null => {
@@ -207,7 +210,7 @@ function paintedParts(root: HTMLElement): Painted[] {
   }
   const view = root.ownerDocument.defaultView ?? window
   // A chart, a picture and a table keep their own.
-  for (const el of root.querySelectorAll<HTMLElement | SVGElement>('span, svg.pa path, .rc')) {
+  for (const el of [...spansOf(root), ...root.querySelectorAll<HTMLElement | SVGElement>('svg.pa path, .rc')]) {
     if (el.closest('[data-id="chart"], .im')) continue
     const style = view.getComputedStyle(el)
     const add = (attribute: string, property: string, text: string) => {
@@ -290,8 +293,43 @@ function dress(actor: Actor, stage: Stage) {
   }
   for (const [name, css] of Object.entries(TEXT)) {
     const put = look.text[name] === undefined ? null : css(look.text[name])
-    if (put) el.querySelectorAll<HTMLElement>('span').forEach((s) => ((s.style as unknown as Record<string, string>)[put[0]] = put[1]))
+    if (put) spansOf(el).forEach((s) => ((s.style as unknown as Record<string, string>)[put[0]] = put[1]))
   }
+}
+
+/** Hides a shape at `at`. */
+const hiding = (target: string, at: number): PlayedEffect => {
+  const time = { delay: 0, duration: 1, accelerate: 0, decelerate: 0, reverses: false, repeat: 1, holds: true, warp: null }
+  return { target, class: 'exit', at, duration: 1, repeat: 1, motion: { ...time, behaviors: [{ ...time, does: 'set', attribute: 'style.visibility', to: 'hidden' }] } }
+}
+
+/** More of a text's letters than this play a word at a time. */
+const MOST_PIECES = 400
+/** Scripts whose letters are written joined. */
+const JOINED = /[\p{Script=Arabic}\p{Script=Syriac}\p{Script=Mongolian}\p{Script=Devanagari}\p{Script=Bengali}]/u
+
+/** A shape cut up into what's drawn round its text and each word or letter of that, until `restore`. */
+function piecesOf(el: HTMLElement, by: 'words' | 'letters'): { pieces: HTMLElement[]; restore: () => void } | null {
+  const spans = [...el.querySelectorAll<HTMLElement>('span')].filter((s) => !s.childElementCount && s.textContent?.trim() && !s.closest('.im, [data-id="chart"]'))
+  if (!spans.length) return null
+  const long = spans.reduce((n, s) => n + s.textContent!.length, 0) > MOST_PIECES
+  const pieces: HTMLElement[] = []
+  const texts = spans.map((s) => s.textContent!)
+  spans.forEach((span, i) => {
+    const words = texts[i].split(/(\s+)/)
+    const parts = words.flatMap((w) => (by === 'words' || long || JOINED.test(w) || !w.trim() ? [w] : [...new Intl.Segmenter().segment(w)].map((g) => g.segment)))
+    span.replaceChildren(
+      ...parts.filter(Boolean).map((part) => {
+        if (!part.trim()) return part
+        const piece = span.ownerDocument.createElement('span')
+        piece.style.display = 'inline-block'
+        piece.textContent = part
+        pieces.push(piece)
+        return piece
+      }),
+    )
+  })
+  return { pieces, restore: () => spans.forEach((span, i) => (span.textContent = texts[i])) }
 }
 
 /** The most keyframes for one shape in one step. */
@@ -330,12 +368,7 @@ export function showSteps(root: HTMLElement, steps: readonly AnimationStep[], do
   }
   const animations: Animation[] = []
   const loops: Animation[] = []
-  for (const [id, actor] of actors) {
-    const effects = playing.effects.filter((e) => e.target === id)
-    if (!effects.length) {
-      dress(actor, stage)
-      continue
-    }
+  const perform = (actor: Actor, effects: readonly PlayedEffect[]) => {
     const { el, base, home } = actor
     const start = actor.look
     const at = (t: number) =>
@@ -345,6 +378,7 @@ export function showSteps(root: HTMLElement, steps: readonly AnimationStep[], do
         return after(e, look, home, stage)
       }, start)
     dress(actor, stage)
+    if (!effects.length) return
     /** Plays from `from` for `length`, once or again and again. */
     const run = (from: number, length: number, again: boolean) => {
       const n = Math.max(2, Math.min(MOST_FRAMES, Math.ceil(length / 16)))
@@ -369,7 +403,7 @@ export function showSteps(root: HTMLElement, steps: readonly AnimationStep[], do
         const put = looks.map((l) => (l.text[name] === undefined ? null : TEXT[name](l.text[name])))
         const [property, value] = put.find(Boolean) ?? []
         if (!property) continue
-        el.querySelectorAll<HTMLElement>('span').forEach((s) => {
+        spansOf(el).forEach((s) => {
           const own = (s.ownerDocument.defaultView ?? window).getComputedStyle(s) as unknown as Record<string, string>
           animate(s, put.map((v, i) => ({ offset: offsets[i], easing: 'steps(1)', [property]: v ? value : own[property] })))
         })
@@ -379,14 +413,39 @@ export function showSteps(root: HTMLElement, steps: readonly AnimationStep[], do
     const forever = effects.filter((e) => e.repeat === 0)
     // What goes on until the next click does so once the rest is over.
     const settled = Math.max(...once.map((e) => e.at + e.duration * e.repeat), ...forever.map((e) => e.at))
-    if (settled > 0 || !forever.length) run(0, Math.max(1, settled), false)
+    const begins = Math.min(...effects.map((e) => e.at))
+    if (settled > begins || !forever.length) run(begins, Math.max(1, settled - begins), false)
     if (forever.length) run(settled, Math.max(1, ...forever.map((e) => e.duration)), true)
+  }
+  const whole: (() => void)[] = []
+  for (const [id, actor] of actors) {
+    const effects = playing.effects.filter((e) => e.target === id)
+    const [some] = effects.filter((e) => e.pieces)
+    const cut = some && piecesOf(actor.el, some.pieces!.by)
+    if (!cut) {
+      if (effects.length) perform(actor, effects)
+      else dress(actor, stage)
+      continue
+    }
+    // Each word or letter plays all that's in pieces; the shape round them the rest, and when it shows.
+    whole.push(cut.restore)
+    const { by, backwards, spread } = some.pieces!
+    const visible = actor.look.visible
+    const all = effects.filter((e) => e.pieces?.by === by)
+    const out = all.every((e) => e.class === 'exit') ? Math.max(...all.map((e) => e.at + lastsPlayed(e))) : null
+    perform({ ...actor, look: { ...actor.look, visible: true } }, [...effects.filter((e) => !all.includes(e)), ...(out ? [hiding(id, out)] : [])])
+    cut.pieces.forEach((el, i) => {
+      const home = first(slideBox(el), stage, true)
+      const at = cut.pieces.length > 1 ? ((backwards ? cut.pieces.length - 1 - i : i) * spread) / (cut.pieces.length - 1) : 0
+      perform({ el, base: '', home, look: { ...home, visible }, painted: null }, all.map((e) => ({ ...e, at: e.at + at, pieces: undefined })))
+    })
   }
   let stopped = false
   Promise.all(animations.map((a) => a.finished))
     .then(() => {
       if (stopped) return
       put(playing.effects.filter((e) => e.repeat !== 0))
+      whole.forEach((restore) => restore())
       actors.forEach((a, id) => {
         if (!playing.effects.some((e) => e.target === id && e.repeat === 0)) dress(a, stage)
       })
@@ -396,6 +455,7 @@ export function showSteps(root: HTMLElement, steps: readonly AnimationStep[], do
     .catch(() => {})
   return () => {
     stopped = true
+    whole.forEach((restore) => restore())
     animations.concat(loops).forEach((a) => a.cancel())
   }
 }

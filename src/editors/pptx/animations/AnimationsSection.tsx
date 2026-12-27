@@ -234,6 +234,15 @@ function EffectFields({ engine, row, els, change, onDraw }: {
       {(paragraphs > 1 || effect.paragraphs) && (
         <BlockRow end={<Switch label="By paragraph" checked={!!effect.paragraphs} onChange={(each) => change(places, [(on) => ({ do: 'paragraphs', on, each })], true)} />}>By paragraph</BlockRow>
       )}
+      {text && !instant && !effect.path && (
+        <SelectField
+          label="Text"
+          value={effect.pieces ?? 'whole'}
+          options={[{ value: 'whole', label: 'All at once' }, { value: 'words', label: 'By word' }, { value: 'letters', label: 'By letter' }]}
+          onChange={(pieces) => change(places, [(on) => ({ do: 'set', on, pieces: pieces as 'whole' | 'words' | 'letters' })], true)}
+        />
+      )}
+      {effect.pieces && <NumberField label={effect.pieces === 'words' ? 'Between words' : 'Between letters'} suffix="%" step={5} min={0} max={1000} value={effect.gap ?? 0} onCommit={(gap) => set({ gap })} />}
       {effect.path && (
         <ActGrid columns={1}>
           <Act icon={<ArrowLeftRight size={15} />} label="Reverse path" onClick={() => change(places, [(on) => ({ do: 'set', on, path: writePath(reversedPath(readPath(effect.path!))) })], true)} />

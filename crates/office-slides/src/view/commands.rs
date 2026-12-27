@@ -718,7 +718,7 @@ impl SlidesView {
 
     /// A slide's animations.
     pub fn animations(&self, index: usize) -> Vec<crate::timing::SequenceView> {
-        self.slides().get(index).map(|s| Timing::of(s).views()).unwrap_or_default()
+        self.slides().get(index).map(|s| Timing::of(s).views(&s.frames)).unwrap_or_default()
     }
 
     /// Changes a slide's animations, and answers where those it was about are now.

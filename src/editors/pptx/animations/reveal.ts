@@ -116,11 +116,12 @@ export function reveal(filter: string, share: number, out: boolean): Shown {
       const n = 12
       const stairs = Array.from({ length: n }, (_, i) => {
         // `downLeft` starts at the top right.
-        const w = Math.max(0, Math.min(1, p * 2 - i / n))
+        const w = Math.max(0, Math.min(1, (out ? 1 - p : p) * 2 - i / n))
         const y = up ? 1 - (i + 1) / n : i / n
         return right ? rect(1 - w, y, 1, y + 1 / n) : rect(0, y, w, y + 1 / n)
       })
-      return clip(stairs.filter((s) => s[1][0] > s[0][0]))
+      // These go out the way they came in.
+      return { clip: clipped(stairs.filter((s) => s[1][0] > s[0][0])) }
     }
     default:
       return { opacity: out ? 1 - p : p }

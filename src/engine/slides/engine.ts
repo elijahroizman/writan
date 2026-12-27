@@ -41,6 +41,11 @@ export interface SlideEffect {
   durationMs: number
   /** How many times it plays, 0 for until the next click. */
   repeat: number
+  /** Set when its text plays a word or a letter at a time, each starting `gap` percent of its length after the one
+   *  before, so all of it takes `spreadMs` more. */
+  pieces?: 'words' | 'letters'
+  gap?: number
+  spreadMs?: number
   /** Where a motion path goes. */
   path?: string
   /** What it does, as PowerPoint writes it: a `p:cTn`. */
@@ -60,7 +65,7 @@ export type EffectPlace = [sequence: number, at: number]
 export type AnimationOp =
   | { do: 'add'; frame: number; paragraphs?: boolean; markup: string; start?: SlideEffect['start']; trigger?: number; at?: number }
   | { do: 'replace'; on: EffectPlace[]; markup: string }
-  | { do: 'set'; on: EffectPlace[]; start?: SlideEffect['start']; delayMs?: number; durationMs?: number; repeat?: number; path?: string }
+  | { do: 'set'; on: EffectPlace[]; start?: SlideEffect['start']; delayMs?: number; durationMs?: number; repeat?: number; pieces?: 'whole' | 'words' | 'letters'; gap?: number; path?: string }
   | { do: 'paragraphs'; on: EffectPlace[]; each: boolean }
   | { do: 'move'; on: EffectPlace[]; to: number }
   | { do: 'trigger'; on: EffectPlace[]; trigger: number | null }
