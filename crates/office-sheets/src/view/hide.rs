@@ -58,7 +58,7 @@ impl SheetsView {
         }
         if !hide {
             // What a filter leaves out is the filter's to show.
-            let filtered = if rows { self.filtered_out(sheet, 0..=count.saturating_sub(1)) } else { Default::default() };
+            let filtered = if rows { self.left_out(sheet, 0..=count.saturating_sub(1)) } else { Default::default() };
             let gone = |i: u32| if rows { grid.height(i) <= 0.0 && !filtered.contains(&i) } else { grid.width(i) <= 0.0 };
             if !(from..=to).any(gone) {
                 from = (0..from).rev().take_while(|&i| gone(i)).last().unwrap_or(from);
@@ -78,7 +78,7 @@ impl SheetsView {
         if hide && rows.end() - rows.start() >= MAX_ROWS_AT_ONCE {
             return Err("Hide up to 100,000 rows at a time.".into());
         }
-        let filtered = if hide { Default::default() } else { self.filtered_out(sheet, rows.clone()) };
+        let filtered = if hide { Default::default() } else { self.left_out(sheet, rows.clone()) };
         let Some(s) = self.sheets().get(sheet) else { return Ok(Vec::new()) };
         let shows = |r: &office_core::model::SheetRow| !r.origin.get().is_some_and(|o| is_hidden(o, &SIZE_OF_ROW));
         let which: Vec<u32> = if hide {
@@ -227,6 +227,10 @@ mod tests {
         v.hide_lines(0, true, 12..=12, true).unwrap();
         // Beside it, past a row that's the filter's.
         v.hide_lines(0, true, 2..=11, false).unwrap();
+        assert_eq!(hidden(&mut v).0, [2]);
+        // One hidden by hand among those it leaves in shows again.
+        v.hide_lines(0, true, 4..=5, true).unwrap();
+        v.hide_lines(0, true, 1..=8, false).unwrap();
         assert_eq!(hidden(&mut v).0, [2]);
     }
 
