@@ -2232,6 +2232,46 @@ mod tests {
     }
 
     #[test]
+    fn undoing_an_agents_layouts_and_theme_leaves_what_others_did() {
+        let mut room = with_agent(&[&["One"], &["Two"]]);
+        room.views.iter_mut().for_each(|v| v.load_designs());
+        assert!(room.views[0].add_layout(DESIGNS + 1, true));
+        room.sync();
+        let before = designs(&room.views[0]);
+        let theme = room.views[0].theme_at(0).cloned();
+        // The agent's: a shape on a layout, two more layouts, a master, and colors.
+        let v = &mut room.views[1];
+        v.set_active(DESIGNS + 1);
+        v.insert_shape("rect");
+        assert!(v.add_layout(DESIGNS + 1, true) && v.add_layout(DESIGNS + 1, true) && v.copy_master(DESIGNS));
+        assert!(v.set_theme_color(0, "accent1", "#FF0000") && v.set_theme_color(0, "accent2", "#00FF00"));
+        room.sync();
+        assert!(undo_agent(&mut room).0 > 0);
+        room.agree();
+        assert_eq!(designs(&room.views[0]), before);
+        assert_eq!(room.views[0].theme_at(0).cloned(), theme);
+        // Undone and brought back, it's all there again, and then someone builds on it.
+        assert!(room.views[0].undo());
+        room.sync();
+        room.agree();
+        assert_ne!(designs(&room.views[0]), before);
+        let mut room = with_agent(&[&["One"], &["Two"]]);
+        room.views.iter_mut().for_each(|v| v.load_designs());
+        assert!(room.views[1].add_layout(DESIGNS + 1, true) && room.views[1].set_theme_color(0, "accent1", "#FF0000"));
+        room.sync();
+        let layout = room.views[0].slide(DESIGNS + 2).unwrap().part.clone().unwrap();
+        room.views[0].set_active(0);
+        room.views[0].apply_layout(&layout);
+        room.views[0].set_theme_color(0, "accent1", "#0000FF");
+        room.sync();
+        undo_agent(&mut room);
+        room.agree();
+        assert_eq!(room.views[0].slides()[0].layout.as_deref(), Some(layout.as_str()));
+        assert!(room.views[0].design_index(&layout).is_some());
+        assert_eq!(room.views[0].theme_at(0).unwrap().scheme_color("accent1").unwrap().hex(), "0000FF");
+    }
+
+    #[test]
     fn a_change_to_a_layout_that_lost_is_put_back() {
         let mut room = with_layouts();
         let mut host = office_engine::measure::FixedMeasurer::default();
