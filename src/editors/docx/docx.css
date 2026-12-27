@@ -266,3 +266,48 @@
   min-height: 0;
   overflow-y: auto;
 }
+
+/* The table style's name, which opens the ones there are. */
+.ed-style-row > .btn {
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.ed-style-row .btn-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ed-table-looks {
+  max-height: 230px;
+  padding: 1px 10px 1px 1px;
+  overflow-y: auto;
+}
+
+/* A table as it looks in a style. Documents are on white paper in dark mode too, unless pages are dark. */
+.ed-table-picture {
+  width: 100%;
+  height: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  background: #fff;
+}
+
+.ed-table-picture td {
+  padding: 0;
+}
+
+/* Rows with nothing in them would share the height unevenly. */
+.ed-table-picture:not(.large) tr {
+  height: 25%;
+}
+
+.ed-table-picture.large {
+  height: auto;
+}
+
+.ed-table-picture.large td {
+  padding: 3px 6px;
+  font-size: 11px;
+  line-height: 14px;
+}

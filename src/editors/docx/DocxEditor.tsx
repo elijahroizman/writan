@@ -101,6 +101,7 @@ import { useCollab } from '../../collab/state'
 import { followSharedEdits } from '../../lib/partHistory'
 import { CommentPeek, CommentStore, CommentsSection } from './Comments'
 import { askName, personName, useName } from '../../state/name'
+import { TableStyles } from './TableStyles'
 import { TrackedChanges, TRACKING_NEEDS_NAME } from './TrackedChanges'
 import { IndentFields, LetterSpacing, TWIPS_PER_INCH } from './fields'
 import { ListMenu } from './ListMenu'
@@ -1317,6 +1318,7 @@ function TableSection() {
   )
   return (
     <Section title="Table" actions={<span className="block-count">{`${table.rows} × ${table.columns}`}</span>}>
+      <TableStyles table={table} />
       <Tools label="Rows">
         {button('insertRowAbove', 'Insert row above', <ArrowUpToLine size={15} />)}
         {button('insertRowBelow', 'Insert row below', <ArrowDownToLine size={15} />)}

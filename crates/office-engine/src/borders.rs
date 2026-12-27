@@ -73,9 +73,12 @@ fn light(color: &str) -> String {
     }
 }
 
+/// A line's start and end: x, y, x, y.
+pub type Ends = (f64, f64, f64, f64);
+
 /// Draws one side of a box, from one corner to the next through the middle of the border. `corners` says whether
 /// the sides it meets at its start and end have borders too, whose lines then meet this one's.
-pub fn draw(b: &BorderLine, (x1, y1, x2, y2): (f64, f64, f64, f64), side: Out, corners: [bool; 2], out: &mut Vec<Item>) {
+pub fn draw(b: &BorderLine, (x1, y1, x2, y2): Ends, side: Out, corners: [bool; 2], out: &mut Vec<Item>) {
     let level = (y1 - y2).abs() < 0.01;
     if matches!(b.style, "wave" | "doubleWave") {
         let (stroke, apart) = if b.style == "wave" { (b.width / 4.0, 0.0) } else { (b.width / 7.0, b.width * 3.0 / 7.0) };

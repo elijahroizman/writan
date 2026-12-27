@@ -3,6 +3,8 @@
 //! turns them into DOM, so text stays real text (selectable by assistive tech, crisp at any
 //! zoom), and the engine never touches the DOM.
 
+use std::collections::HashMap;
+
 use office_core::model::{Block, Image, Inline};
 use office_core::sort::sort_by;
 use serde::Serialize;
@@ -597,6 +599,8 @@ pub fn texts(items: &[Item]) -> Vec<String> {
 pub fn paint_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, rows: (f64, f64), sink: &mut Sink) {
     let tx = x + t.x;
     let ty = y + t.y;
+    // Each border, from where to where, and which side of its cell it is.
+    let mut lines: Vec<(&BorderLine, borders::Ends, Out)> = Vec::new();
     t.for_each_cell_in_y_range(rows.0 - t.y, rows.1 - t.y, |cell| {
         let top = t.y + cell.y;
         let bottom = top + cell.height;
@@ -653,25 +657,49 @@ pub fn paint_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, rows: (f64, f64)
             let inner_rows = (rows.0 - (t.y + cell.y + cell.content_y), rows.1 - (t.y + cell.y + cell.content_y));
             paint_flow(ctx, &cell.content, inner_x, inner_y, inner_rows, sink);
         }
-        let [bt, br, bb, bl] = &cell.look.borders;
         let (x0, x1) = (cx, cx + width);
         let (y0, y1) = (ty + vis_top, ty + vis_bottom);
-        let mut line = |b: &Option<BorderLine>, x1: f64, y1: f64, x2: f64, y2: f64, side: Out| {
-            if let Some(b) = b {
-                borders::draw(b, (x1, y1, x2, y2), side, [false; 2], sink.out);
+        // Beside each row and column it's over, so cells that meet have the same stretches of line. A border cut by a
+        // page break is drawn at the cut too, as Word does.
+        let (r0, c0, down, over) = (cell.row as usize, cell.col as usize, cell.row_span.max(1) as usize, cell.col_span.max(1) as usize);
+        for (side, line) in cell.look.borders.iter().enumerate() {
+            let split = cell.look.splits.iter().find(|s| s.0 == side).map(|s| &s.1);
+            let out = if matches!(side, 0 | 3) { Out::Back } else { Out::On };
+            for k in 0..if side % 2 == 0 { over } else { down } {
+                let Some(b) = split.and_then(|s| s.get(k)).unwrap_or(line) else { continue };
+                if side % 2 == 1 {
+                    let (from, to) = match t.rows.get(r0 + k).filter(|_| down > 1) {
+                        Some(row) => (y0.max(ty + row.y), y1.min(ty + row.y + row.height)),
+                        None => (y0, y1),
+                    };
+                    if to > from {
+                        let x = if side == 1 { x1 } else { x0 };
+                        lines.push((b, (x, from, x, to), out));
+                    }
+                } else {
+                    // (It can be narrower in another column of the page.)
+                    let col = |i: usize| t.cols.get(i).or(t.cols.last()).copied().unwrap_or(0.0);
+                    let all = (col(c0 + over) - col(c0)).max(0.01);
+                    let grid = |k: usize| if t.rtl { col(c0 + over) - col(c0 + over - k) } else { col(c0 + k) - col(c0) };
+                    let y = if side == 0 { y0 } else { y1 };
+                    lines.push((b, (x0 + grid(k) * width / all, y, x0 + grid(k + 1) * width / all, y), out));
+                }
             }
-        };
-        // A border cut by a page break is drawn at the cut too, as Word does.
-        line(bt, x0, y0, x1, y0, Out::Back);
-        line(br, x1, y0, x1, y1, Out::On);
-        line(bb, x0, y1, x1, y1, Out::On);
-        line(bl, x0, y0, x0, y1, Out::Back);
+        }
         // Of a diagonal, the part between the page's cuts.
         for (b, from, to) in [(&cell.look.diagonals[0], x0, x1), (&cell.look.diagonals[1], x1, x0)] {
             let at = |y: f64| from + (to - from) * (y - cy) / cell.height.max(0.01);
-            line(b, at(y0), y0, at(y1), y1, Out::Back);
+            lines.extend(b.as_ref().map(|b| (b, (at(y0), y0, at(y1), y1), Out::Back)));
         }
     });
+    // Over every cell's fill, which would cover half of the line beside it. Two cells that share one have it once.
+    let mut drawn: HashMap<[i64; 4], &BorderLine> = HashMap::new();
+    for (b, at, side) in lines {
+        let key = [at.0, at.1, at.2, at.3].map(|v| (v * 100.0).round() as i64);
+        if drawn.insert(key, b) != Some(b) {
+            borders::draw(b, at, side, [false; 2], sink.out);
+        }
+    }
 }
 
 /// A rectangle on screen: (x, y, width, height).
