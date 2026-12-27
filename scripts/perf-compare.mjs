@@ -125,6 +125,8 @@ const noStyles = (main) => main.changeMs === null
 const noBorders = (main) => main.borderAllMs === null
 // Or change how its lists number their levels.
 const noLists = (main) => main.relistMs === null
+// Or put a table in a style.
+const noTableStyles = (main) => main.tableStyleMs === null
 // Or fill cells from one formula.
 const noArrays = (main) => main.arrays === false
 // Or show the comments on cells.
@@ -161,6 +163,7 @@ const ALL_SCENARIOS = [
   { name: 'Word document with SmartArt', type: 'docx', file: 'smartart-document.docx', seconds: [10, 18], metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'Word document with a chart', type: 'docx', file: 'chart-document.docx', seconds: [9, 16], metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'Word table in a long report', type: 'docx-table', seconds: [9, 12], metrics: [ms('tabMs', 8), ms('enterMs', 8), ...mem] },
+  { name: 'Word table put in a style', type: 'docx-table-style', seconds: [9, 12], metrics: [{ ...ms('tableStyleMs', 10), mainCannot: noTableStyles }] },
   { name: 'normal Word document, frames while typing, moving the caret and scrolling', type: 'docx-frames', file: 'normal-document.docx', seconds: [14, 40], metrics: [ms('typeFrameMs', 3), ms('caretFrameMs', 3), ms('scrollFrameMs', 3), ...mt, ...mem] },
   { name: 'Word document with comments', type: 'docx-comments', file: 'comments-document.docx', seconds: [38, 67], metrics: [ms('firstPaintMs', 18), ms('commentsReadyMs', 20), ...typing, ms('relocateMs', 15), ms('saveMs', 15), ...mt, ...mem] },
   { name: 'annotated Word report with notes and marks', type: 'docx-annotated', file: 'annotated-report.docx', seconds: [13, 30], metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ms('caretMovesMs', 10), ms('caretMoveMedianMs', 1), ms('typingMedianMs', 1), ms('enterMedianMs', 2, 1.35), ms('noteMarkMedianMs', 8), ms('findMs', 10), ms('scrollMs', 25, 1.35), ...mt, ...mem] },

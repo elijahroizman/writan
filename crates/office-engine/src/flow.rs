@@ -66,6 +66,9 @@ pub struct CellLook {
     pub fill: Option<String>,
     /// Top, right, bottom, left.
     pub borders: [Option<BorderLine>; 4],
+    /// The sides of a cell over several rows or columns whose line isn't the same all along: which one, and the line
+    /// beside each of those rows or columns.
+    pub splits: Vec<(usize, Vec<Option<BorderLine>>)>,
     /// Lines across the cell: from its top left corner, and from its top right.
     pub diagonals: [Option<BorderLine>; 2],
     /// Top, right, bottom, left padding.
@@ -286,6 +289,8 @@ pub struct TableBox {
     pub y: f64,
     /// Grid lines' x, from the table's left: one more than there are columns.
     pub cols: Vec<f64>,
+    /// Its columns go from the right.
+    pub rtl: bool,
     pub rows: Vec<RowBox>,
     pub cells: Vec<CellBox>,
     /// Start offset in `cells` for each row (length `rows.len() + 1`). Cells starting on row `r`
@@ -492,6 +497,7 @@ impl TableBox {
             path,
             x: if float.x_on_paper { 0.0 } else { float.x },
             y: 0.0,
+            rtl: false,
             cols: vec![0.0, width],
             rows: vec![row],
             cells: vec![cell],
@@ -962,6 +968,14 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
             if look.rtl {
                 cl.margins.swap(1, 3);
                 cl.borders.swap(1, 3);
+                for (side, along) in &mut cl.splits {
+                    if *side % 2 == 1 {
+                        *side = 4 - *side;
+                    }
+                    if *side % 2 == 0 {
+                        along.reverse();
+                    }
+                }
             }
             let width = cols[(c + cs).min(ncols)] - cols[c];
             let inner = (width - cl.margins[1] - cl.margins[3]).max(1.0);
@@ -1070,6 +1084,7 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
         cell.content_y = cell_content_y(cell.height, need, &cell.look);
     }
     TableBox {
+        rtl: look.rtl,
         path: path.clone(),
         x: look.indent,
         y,
