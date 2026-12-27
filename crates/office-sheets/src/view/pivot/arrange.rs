@@ -263,13 +263,18 @@ impl Sums<'_> {
             (own, None) => own,
             (None, more) => more,
             (Some(Err(e)), _) | (_, Some(Err(e))) => Some(Err(e)),
-            (Some(Ok(a)), Some(Ok(b))) => Some(Ok(match fun {
-                Fun::Max => a.max(b),
-                Fun::Min => a.min(b),
-                Fun::Product => a * b,
-                _ => a + b,
-            })),
+            (Some(Ok(a)), Some(Ok(b))) => Some(Ok(join(fun, a, b))),
         }
+    }
+}
+
+/// What two values that are worked out already come to together.
+fn join(fun: Fun, a: f64, b: f64) -> f64 {
+    match fun {
+        Fun::Max => a.max(b),
+        Fun::Min => a.min(b),
+        Fun::Product => a * b,
+        _ => a + b,
     }
 }
 
@@ -529,9 +534,9 @@ impl Work<'_> {
                         let mut b = *beside;
                         loop {
                             let into = extra.entry(if on_rows { (a, b) } else { (b, a) }).or_insert_with(|| vec![None; outs.len()]);
-                            for (into, out) in into.iter_mut().zip(&outs) {
+                            for ((into, out), v) in into.iter_mut().zip(&outs).zip(&self.def.values) {
                                 *into = match (*into, *out) {
-                                    (Some(Ok(x)), Some(Ok(y))) => Some(Ok(x + y)),
+                                    (Some(Ok(x)), Some(Ok(y))) => Some(Ok(join(v.fun, x, y))),
                                     (Some(Err(e)), _) | (_, Some(Err(e))) => Some(Err(e)),
                                     (x, y) => x.or(y),
                                 };

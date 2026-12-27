@@ -456,10 +456,13 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       const { r0, c0, r1, c1 } = engine.range
       const at = `${quoteSheet(engine.sheets[engine.state.sheet]?.name ?? '')}!`
       const source = engine.cell?.table?.name ?? `${at}${a1([r0, c0], [r1, c1])}`
-      // The place one's in now, for moving it.
-      const view = engine.pivotAt()
       void engine.loadCommands().then(
-        () => setPivotDialog({ dialog, view, source: dialog.kind === 'create' ? engine.pivotSource(source) : source, place: `${at}${view?.range.split(':')[0] ?? a1([r0, c0], [r0, c0])}` }),
+        () => {
+          if (engine.disposed) return
+          // The place one's in now, for moving it.
+          const view = engine.pivotAt()
+          setPivotDialog({ dialog, view, source: dialog.kind === 'create' ? engine.pivotSource(source) : source, place: `${at}${view?.range.split(':')[0] ?? a1([r0, c0], [r0, c0])}` })
+        },
         () => say('Can’t open that', 'Check your internet connection and try again.'),
       )
     },

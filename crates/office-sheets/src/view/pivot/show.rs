@@ -325,14 +325,18 @@ impl SheetsView {
         let shown = def.fields.get(field)?;
         let blank = Words::default().blank;
         let only = def.pages.iter().find(|p| p.field == field).and_then(|p| p.item);
-        // What's before and after a range's groups shows only once something is in it.
-        let ends = cache.fields.get(field).and_then(|f| f.group.as_ref()).filter(|g| !g.items.is_empty() && g.discrete().is_none());
-        let ends = ends.map(|g| g.items.len() as u32 - 1);
+        // What's before and after a range's groups shows only with something in it.
+        let range = cache.fields.get(field).and_then(|f| f.group.as_ref()).filter(|g| !g.items.is_empty() && g.discrete().is_none());
+        let ends = range.map(|g| {
+            let used = |at: u32| cache.fields[g.base].items.iter().any(|v| g.place(v, cache.system) == at);
+            let last = g.items.len() as u32 - 1;
+            [0, last].map(|at| (at, used(at)))
+        });
         let made = cache.calculated_items();
         let formula = |at: u32| made.iter().find(|(f, i, _)| (*f, *i) == (field, at)).map(|m| m.2.clone());
         let entries = shown.entries.iter().enumerate().filter_map(|(i, e)| {
             let Entry::Value { at, hidden, folded, missing: false, .. } = e else { return None };
-            if ends.is_some_and(|last| *at == 0 || *at == last) {
+            if !hidden && ends.is_some_and(|ends| ends.contains(&(*at, false))) {
                 return None;
             }
             let i = i as u32;
@@ -480,7 +484,8 @@ fn here(def: &Def, at: CellRef) -> Here {
         let top = start.row.saturating_sub(rows + 1);
         let page = at.row.checked_sub(top).filter(|r| *r < rows).and_then(|r| {
             let column = at.col.checked_sub(start.col)? / 3;
-            def.pages.get(if def.on("pageOverThenDown", false) { column } else { column * rows + r } as usize)
+            let across = (def.pages.len() as u32).div_ceil(rows);
+            def.pages.get(if def.on("pageOverThenDown", false) { r * across + column } else { column * rows + r } as usize)
         });
         return page.map_or(Here { kind: "none", ..Default::default() }, |p| field(p.field as i64));
     }

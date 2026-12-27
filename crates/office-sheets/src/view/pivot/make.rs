@@ -60,8 +60,7 @@ impl SheetsView {
         let (on, range, text) = self.pivot_list_of(sheet, source)?;
         for part in self.pivot_parts(on) {
             let there = self.doc.package.as_ref().and_then(|p| p.xml_shared(&part).ok());
-            let there = there.and_then(|x| x.root.child(ns::X, "location").and_then(crate::tables::range));
-            if there.is_some_and(|r| crate::view::commands::overlaps(&r, &range)) {
+            if there.is_some_and(|x| crate::pivots::areas(&x.root).iter().any(|r| crate::view::commands::overlaps(r, &range))) {
                 return Err("That’s a PivotTable already. Pick the list it’s made from.".into());
             }
         }
@@ -258,7 +257,7 @@ impl SheetsView {
         let overlaps = |r: Range| crate::view::commands::overlaps(&r, &area);
         for part in self.pivot_parts(sheet) {
             let there = self.doc.package.as_ref().and_then(|p| p.xml_shared(&part).ok());
-            if there.is_some_and(|x| x.root.child(ns::X, "location").and_then(crate::tables::range).is_some_and(overlaps)) {
+            if there.is_some_and(|x| crate::pivots::areas(&x.root).into_iter().any(overlaps)) {
                 return Err("It would overlap another PivotTable".into());
             }
         }

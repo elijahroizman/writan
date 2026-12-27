@@ -351,12 +351,23 @@ impl SheetsView {
         done: &[(usize, usize, CellRef, Layout)],
         over: bool,
     ) -> Result<(), String> {
-        let area = |at: CellRef, l: &Layout| Range { start: at, end: CellRef::new(at.row + l.height - 1, at.col + l.width - 1) };
-        let new = area(at, l);
-        let overlaps = crate::view::commands::overlaps;
+        // The table, and the filters over it.
+        let areas = |at: CellRef, l: &Layout| {
+            let own = Range { start: at, end: CellRef::new(at.row + l.height - 1, at.col + l.width - 1) };
+            let pages = write::page_cells(l, at);
+            let bounds = |r: Range, c: &CellRef| Range {
+                start: CellRef::new(r.start.row.min(c.row), r.start.col.min(c.col)),
+                end: CellRef::new(r.end.row.max(c.row), r.end.col.max(c.col)),
+            };
+            let over = pages.first().map(|c| pages.iter().fold(Range { start: *c, end: *c }, bounds));
+            std::iter::once(own).chain(over).collect::<Vec<Range>>()
+        };
+        let all = areas(at, l);
+        let new = all[0];
+        let overlaps = |r: &Range| all.iter().any(|own| crate::view::commands::overlaps(r, own));
         let another = |name: &str| Err(format!("It would overlap another PivotTable, {name}. Move one of them first."));
         for (j, on, at, l) in done.iter().filter(|d| d.0 != i) {
-            if *on == sheet && overlaps(&area(*at, l), &new) {
+            if *on == sheet && areas(*at, l).iter().any(overlaps) {
                 return another(&open.tables[*j].def.name);
             }
         }
@@ -366,13 +377,12 @@ impl SheetsView {
                 continue;
             }
             let Some(xml) = pkg.and_then(|p| p.xml_shared(&part).ok()) else { continue };
-            let there = xml.root.child(ns::X, "location").and_then(crate::tables::range);
-            if there.is_some_and(|r| overlaps(&r, &new)) {
+            if crate::pivots::areas(&xml.root).iter().any(overlaps) {
                 return another(xml.root.attr("name").unwrap_or_default());
             }
         }
         for table in self.tables(sheet) {
-            if Range::parse(&table.range).is_some_and(|r| overlaps(&r, &new)) {
+            if Range::parse(&table.range).is_some_and(|r| overlaps(&r)) {
                 return Err(format!("It would overlap the table {}", table.name));
             }
         }

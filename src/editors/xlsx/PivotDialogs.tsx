@@ -149,7 +149,7 @@ function Value({ engine, view, value, onChange, onClose }: PivotDialogProps & { 
       <SelectField label="Show" value={show} options={SHOW_AS} onChange={setShow} />
       {how?.base && (
         <div className="subtotal-how">
-          <SelectField label="Along" value={baseField === undefined ? null : String(baseField)} placeholder="Add a row or column" options={placed.map((f) => ({ value: String(f), label: view.fields[f].name }))} onChange={(f) => setBaseField(Number(f))} />
+          <SelectField label="Along" value={baseField === undefined ? null : String(baseField)} placeholder="Add a row or column" options={placed.map((f) => ({ value: String(f), label: view.fields[f].name }))} onChange={(f) => (setBaseField(Number(f)), setBaseItem('previous'))} />
           {how.item && (
             <SelectField label="Item" value={baseItem} options={[{ value: 'previous', label: 'The one before' }, { value: 'next', label: 'The one after' }, ...items.map((i) => ({ value: String(i.item), label: i.label }))]} onChange={setBaseItem} />
           )}

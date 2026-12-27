@@ -265,9 +265,12 @@ impl Cache {
         let mut put = |at: usize, column: &mut Column, kind: &str, v: &str| match column {
             Column::Shared(places) if kind == "x" => places.push(v.parse().unwrap_or(0)),
             Column::Shared(places) => {
-                let items = &mut fields[own[at]].items;
-                let known = known[at].get_or_insert_with(|| places_of(items));
-                places.push(place_of(items, known, Item::parse(kind, v, system)));
+                let field = &mut fields[own[at]];
+                let known = known[at].get_or_insert_with(|| places_of(&field.items));
+                let listed = field.items.len();
+                places.push(place_of(&mut field.items, known, Item::parse(kind, v, system)));
+                // Its list has to have it once the records are written with places in that.
+                field.changed |= field.items.len() > listed;
             }
             Column::Own(values) => values.push(Item::parse(kind, v, system)),
             Column::None => {}
