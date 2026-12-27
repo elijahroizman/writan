@@ -300,4 +300,30 @@ fn a_rule_goes_to_a_workbook_that_has_every_sheet_it_names() {
     assert!(goes(&mut v, "=Rates!A1>1"));
     assert!(!goes(&mut v, "=Rates!A1>Old!A1"));
     assert!(goes(&mut v, "=A1=\"!\""));
+
+    // Of two in one element, only the one that names it stays behind.
+    let xml = format!(
+        r#"<worksheet xmlns="{}"><sheetData/><conditionalFormatting sqref="A1"><cfRule type="expression" priority="1"><formula>Old!A1</formula></cfRule><cfRule type="expression" priority="2"><formula>A1&gt;1</formula></cfRule></conditionalFormatting></worksheet>"#,
+        office_core::xml::ns::X
+    );
+    v.sheets_mut()[0].origin = office_core::model::Origin::new(office_core::xml::parse_element(&xml).unwrap());
+    let look = v.copy_format(0, range("A1"), false).unwrap();
+    let mut other = SheetsView::blank(Kind::Sheets);
+    other.paint_format(0, range("B2"), &look, false);
+    assert_eq!(rules(&other), ["expression =B2>1 B2"]);
+}
+
+#[test]
+fn a_row_doesnt_go_on_a_column() {
+    let mut v = book();
+    v.set_row_height(0, 6, Some(50.0));
+    let g = v.grid(0);
+    let (rows, last) = (g.rows, CellRef::column_name(g.cols - 1));
+    let before = v.save().unwrap();
+    let look = v.copy_format(0, range(&format!("A7:{last}7")), false).unwrap();
+    assert!(!v.paint_format(0, range(&format!("D1:D{rows}")), &look, false));
+    assert_eq!(v.save().unwrap(), before);
+    // All of the sheet takes it on every row it has.
+    assert!(v.paint_format(0, range(&format!("A1:{last}{rows}")), &look, false));
+    assert_eq!(crate::row_height(&v.doc, 0, 3), crate::row_height(&v.doc, 0, 6));
 }
