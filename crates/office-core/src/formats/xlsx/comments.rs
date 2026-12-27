@@ -332,7 +332,7 @@ fn find(pkg: &Package, part: &str, root: &Element) -> Result<Option<Found>> {
     let mut by_id: HashMap<String, usize> = HashMap::new();
     let people = people(pkg);
     for (_, part) in pkg.related(part, kind::THREADED_COMMENT)? {
-        let Ok(doc) = pkg.xml_shared(&part) else { continue };
+        let Ok(doc) = pkg.xml(&part) else { continue };
         for c in doc.root.children_named(THREADED, "threadedComment") {
             let id = c.attr("id").unwrap_or_default().to_uppercase();
             let person = c.attr("personId").unwrap_or_default();
@@ -362,7 +362,7 @@ fn find(pkg: &Package, part: &str, root: &Element) -> Result<Option<Found>> {
     let mut list = x(LIST);
     let mut ids = HashSet::new();
     for (_, part) in pkg.related(part, kind::COMMENTS)? {
-        let Ok(doc) = pkg.xml_shared(&part) else { continue };
+        let Ok(doc) = pkg.xml(&part) else { continue };
         let authors: Vec<String> =
             doc.root.child(ns::X, "authors").into_iter().flat_map(|a| a.children_named(ns::X, "author")).map(Element::text).collect();
         let comments = doc.root.child(ns::X, "commentList").into_iter().flat_map(|l| l.children_named(ns::X, "comment"));
@@ -408,7 +408,7 @@ fn find(pkg: &Package, part: &str, root: &Element) -> Result<Option<Found>> {
         return Ok(None);
     }
     let mut boxes_only = false;
-    if let Some(drawing) = legacy(pkg, part, root)?.and_then(|(_, part)| read_vml(pkg, &part)) {
+    if let Some(drawing) = legacy(pkg, part, root)?.and_then(|(_, part)| pkg.xml(&part).ok()) {
         let normal = normal_box();
         let mut boxes: HashMap<CellRef, String> = HashMap::new();
         for shape in drawing.root.elements() {
@@ -429,7 +429,7 @@ fn find(pkg: &Package, part: &str, root: &Element) -> Result<Option<Found>> {
 /// Everyone in the workbook who has written in a thread: their names by id.
 fn people(pkg: &Package) -> HashMap<String, String> {
     let parts = pkg.main_part().and_then(|main| pkg.related(&main, kind::PERSON)).unwrap_or_default();
-    let docs = parts.iter().filter_map(|(_, part)| pkg.xml_shared(part).ok());
+    let docs = parts.iter().filter_map(|(_, part)| pkg.xml(part).ok());
     docs.flat_map(|doc| {
         let person = |p: &Element| Some((p.attr("id")?.to_uppercase(), p.attr("displayName")?.to_string()));
         doc.root.children_named(THREADED, "person").filter_map(person).collect::<Vec<_>>()
@@ -443,14 +443,6 @@ fn legacy(pkg: &Package, part: &str, root: &Element) -> Result<Option<(String, S
     let (own, headers) = (id("legacyDrawing"), id("legacyDrawingHF"));
     let mut all = pkg.related(part, kind::VML_DRAWING)?.into_iter().map(|(r, p)| (r.id, p));
     Ok(all.find(|(r, _)| own.map_or(headers != Some(r.as_str()), |own| own == r)))
-}
-
-/// Excel writes `<br>` in some, which isn't XML.
-fn read_vml(pkg: &Package, part: &str) -> Option<XmlDoc> {
-    pkg.xml(part).ok().or_else(|| {
-        let text = String::from_utf8_lossy(pkg.part(part).ok()?).replace("<br>", "<br/>");
-        crate::xml::parse(text.as_bytes()).ok()
-    })
 }
 
 fn note_data(shape: &Element) -> Option<&Element> {
@@ -735,7 +727,7 @@ fn blocks(doc: &XmlDoc) -> Vec<u32> {
 fn write_boxes(comments: &[Element], there: Option<(String, String)>, sheet: &str, pkg: &mut Package) -> Result<Option<String>> {
     let mut doc = there
         .as_ref()
-        .and_then(|(_, part)| read_vml(pkg, part))
+        .and_then(|(_, part)| pkg.xml(part).ok())
         .unwrap_or_else(|| XmlDoc { declaration: None, ..XmlDoc::new(parse_element(DRAWING).unwrap_or_else(|e| unreachable!("{e}"))) });
     doc.root.children.retain(|n| !matches!(n, Node::Element(e) if note_data(e).is_some()));
     if comments.is_empty() && !doc.root.elements().any(is_other) {
@@ -747,7 +739,7 @@ fn write_boxes(comments: &[Element], there: Option<(String, String)>, sheet: &st
     }
     let own = there.as_ref().map(|t| t.1.clone());
     let others: Vec<String> = pkg.part_names().filter(|n| n.ends_with(".vml") && Some(*n) != own.as_deref()).map(str::to_string).collect();
-    let taken: HashSet<u32> = others.iter().filter_map(|p| read_vml(pkg, p)).flat_map(|d| blocks(&d)).collect();
+    let taken: HashSet<u32> = others.iter().filter_map(|p| pkg.xml(p).ok()).flat_map(|d| blocks(&d)).collect();
     let mut mine: Vec<u32> = if own.is_some() { blocks(&doc) } else { Vec::new() };
     let mut free = (1..).filter(|b| !taken.contains(b));
     if mine.is_empty() {
