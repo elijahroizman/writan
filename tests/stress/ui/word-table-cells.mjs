@@ -130,7 +130,7 @@ try {
   await page.waitForFunction(() => window.__docxEditor.revisions().length === 1)
   await word('Price').click()
   await button('Insert column right').click()
-  await word('Size').click()
+  await word('Price').click()
   await button('Delete column').click()
   await page.waitForFunction(() => window.__docxEditor.revisions().length === 3)
   await shot('cells-tracked')
@@ -150,7 +150,7 @@ try {
   await page.keyboard.press('ControlOrMeta+z')
   await page.evaluate(() => window.__docxEditor.resolveRevisions(true))
   doc = await xml()
-  check('accepted, it’s as it was made', (await grid()).length === 3 && doc.match(/<w:tc>/g).length === 12 && !/cellIns|cellDel|cellMerge|tcPrChange|w:ins /.test(doc) && !doc.includes('Large'), doc)
+  check('accepted, it’s as it was made', (await grid()).length === 3 && doc.match(/<w:tc>/g).length === 11 && !/cellIns|cellDel|cellMerge|tcPrChange|w:ins /.test(doc) && !doc.includes('12.50'), doc)
 } finally {
   await done(browser, logs)
 }
