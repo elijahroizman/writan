@@ -41,6 +41,14 @@ try {
   await canvas.focus()
   let before = await count()
 
+  // In the slide list, what they did is undone from there too.
+  await page.getByRole('listbox', { name: 'Slides' }).focus()
+  await page.keyboard.press('Control+d')
+  const copied = (await count()).slides
+  await page.keyboard.press('Control+z')
+  check('a slide copied in the slide list is undone there', copied === before.slides + 1 && (await count()).slides === before.slides)
+  await run({ cmd: 'setActive', index: 2 })
+
   // They leave text that's being typed alone, on the slide and in the notes.
   await run({ cmd: 'insertTextBox' })
   await canvas.focus()

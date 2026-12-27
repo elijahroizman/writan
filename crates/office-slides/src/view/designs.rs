@@ -410,6 +410,8 @@ impl SlidesView {
         let body = Element::new(ns::P, "txBody").with_child(Element::new(ns::A, "bodyPr")).with_child(list);
         let origin = if bulleted { Origin::default() } else { Origin::new(body) };
         let title = kind == "title";
+        let master = crate::template(&self.doc, self.shown().and_then(|s| s.layout.as_deref()));
+        let placed = title && master.and_then(|m| m.matching("title", None)).is_some_and(|p| p.xfrm.is_some());
         let name = if title { "Title 1".to_string() } else { format!("{name} {}", id.saturating_sub(1)) };
         let frame = Frame {
             id,
@@ -417,7 +419,7 @@ impl SlidesView {
             name,
             description: None,
             hidden: false,
-            shape: office_core::drawing::ShapeProps { xfrm: (!title).then_some(place), ..Default::default() },
+            shape: office_core::drawing::ShapeProps { xfrm: (!placed).then_some(place), ..Default::default() },
             placeholder: Some(Ph { kind: (kind != "obj").then(|| kind.to_string()), index: index_in }),
             link: None,
             content: FrameContent::Shape { text: Some(TextBody { paragraphs, origin }), connector: false },
@@ -880,18 +882,32 @@ fn to_styles(before: &Slide, after: &mut Slide, master: bool) {
             continue;
         }
         let apply = |list: &mut Element| {
-            for (name, style) in found {
+            for (name, style) in &found {
                 put_style(list, name, style);
             }
         };
         match shared.filter(|_| master) {
-            Some(style) => origin_mut(after, |root| {
-                let mut styles = root.child(ns::P, "txStyles").cloned().unwrap_or_else(|| Element::new(ns::P, "txStyles"));
-                let mut list = styles.child(ns::P, style).cloned().unwrap_or_else(|| Element::new(ns::P, style));
-                apply(&mut list);
-                styles.place(list, &[&["titleStyle"], &["bodyStyle"], &["otherStyle"], &["extLst"]]);
-                root.place(styles, MASTER);
-            }),
+            Some(style) => {
+                // Its own list style wins over the master's text styles.
+                let own = body.origin.get().and_then(|o| o.child(ns::A, "lstStyle"));
+                if let Some(mut list) = own.filter(|l| found.iter().any(|(name, _)| l.child(ns::A, name).is_some())).cloned() {
+                    for (name, style) in &found {
+                        if list.child(ns::A, name).is_some() {
+                            put_style(&mut list, name, style);
+                        }
+                    }
+                    let mut origin = body.origin.get().cloned().unwrap();
+                    origin.place(list, &[&["bodyPr"], &["lstStyle"]]);
+                    body.origin = Origin::new(origin);
+                }
+                origin_mut(after, |root| {
+                    let mut styles = root.child(ns::P, "txStyles").cloned().unwrap_or_else(|| Element::new(ns::P, "txStyles"));
+                    let mut list = styles.child(ns::P, style).cloned().unwrap_or_else(|| Element::new(ns::P, style));
+                    apply(&mut list);
+                    styles.place(list, &[&["titleStyle"], &["bodyStyle"], &["otherStyle"], &["extLst"]]);
+                    root.place(styles, MASTER);
+                })
+            }
             None => {
                 let mut origin = body.origin.get().cloned().unwrap_or_else(|| Element::new(ns::P, "txBody"));
                 if origin.child(ns::A, "bodyPr").is_none() {
@@ -909,8 +925,8 @@ fn to_styles(before: &Slide, after: &mut Slide, master: bool) {
 
 struct Style {
     para: ParaProps,
-    /// Bullets and the like, which the model doesn't read.
-    markup: Vec<Element>,
+    /// The paragraph's own markup, for the bullets and the like that the model doesn't read.
+    markup: Element,
     run: RunProps,
 }
 
@@ -918,21 +934,28 @@ struct Style {
 fn take_style(p: &mut Paragraph) -> Option<Style> {
     let level = p.props.level.take();
     let para = std::mem::replace(&mut p.props, ParaProps { level, ..Default::default() });
-    let mut markup = Vec::new();
+    let mut markup = Element::new(ns::A, "pPr");
+    let mut def = None;
     if let Some(mut origin) = p.origin.get().filter(|o| o.child(ns::A, "pPr").is_some()).cloned() {
         let ppr = origin.child_mut(ns::A, "pPr").unwrap();
-        markup = ppr.elements().filter(|e| e.local.starts_with("bu") || e.local.as_str() == "tabLst").cloned().collect();
+        markup = ppr.clone();
+        markup.remove_children(ns::A, "defRPr");
+        markup.remove_attr("", "lvl");
+        def = ppr.child(ns::A, "defRPr").cloned();
         ppr.children.clear();
         ppr.attrs.retain(|a| a.local.as_str() == "lvl");
         p.origin = Origin::new(origin);
     }
     let mut run = RunProps::default();
+    // Text formatting said here wins over the list style's, so what's set now goes from it.
+    let mut said = def.as_ref().map(read_run_props).unwrap_or_default();
     macro_rules! shared {
         ($($field:ident),*) => {$(
             let all: Vec<_> = p.content.iter().filter_map(|i| if let Inline::Text(r) = i { Some(&r.props.$field) } else { None }).collect();
             let value = all.first().map(|v| (*v).clone()).or_else(|| p.mark.as_ref().map(|m| m.$field.clone())).flatten();
             if value.is_some() && all.iter().all(|v| **v == value) {
                 run.$field = value;
+                said.$field = None;
                 p.content.iter_mut().for_each(|i| if let Inline::Text(r) = i { r.props.$field = None });
                 if let Some(m) = &mut p.mark {
                     m.$field = None;
@@ -941,11 +964,16 @@ fn take_style(p: &mut Paragraph) -> Option<Style> {
         )*};
     }
     shared!(font, font_east_asian, font_complex, size, bold, italic, underline, strike, caps, small_caps, color, baseline);
-    let none = para.is_empty() && markup.is_empty() && run == RunProps::default();
+    if let Some((mut def, mut origin)) = def.zip(p.origin.get().cloned()) {
+        patch_run_props(&said, &mut def);
+        origin.child_or_insert(ns::A, "pPr").place(def, PPR);
+        p.origin = Origin::new(origin);
+    }
+    let none = para.is_empty() && markup.children.is_empty() && markup.attrs.is_empty() && run == RunProps::default();
     (!none).then_some(Style { para, markup, run })
 }
 
-fn put_style(list: &mut Element, level: &str, style: Style) {
+fn put_style(list: &mut Element, level: &str, style: &Style) {
     const LEVELS: &[&[&str]] = &[
         &["defPPr"],
         &["lvl1pPr"],
@@ -963,10 +991,13 @@ fn put_style(list: &mut Element, level: &str, style: Style) {
     let mut para = read_para_props(&el);
     para.overlay(&style.para);
     para.level = None;
-    patch_para_props(&para, &mut el);
-    for m in style.markup {
-        el.place(m, PPR);
+    for a in &style.markup.attrs {
+        el.set_attr(a.ns.as_deref().unwrap_or(""), &a.local, &*a.value);
     }
+    for m in style.markup.elements() {
+        el.place(m.clone(), PPR);
+    }
+    patch_para_props(&para, &mut el);
     let mut def = el.child(ns::A, "defRPr").cloned().unwrap_or_else(|| Element::new(ns::A, "defRPr"));
     let mut run = read_run_props(&def);
     run.overlay(&style.run);

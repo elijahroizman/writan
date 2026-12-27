@@ -388,8 +388,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
           if (!mod || e.altKey) return
           const k = e.key.toLowerCase()
           if (k === 'a') run({ cmd: 'selectAllText' })
-          else if (k === 'z') run({ cmd: e.shiftKey ? 'redo' : 'undo' })
-          else if (k === 'y' && !isMac) run({ cmd: 'redo' })
+          else if (undoKey(engine, e)) break
           else if (k === 'b' || k === 'i' || k === 'u') toggleText(engine, k)
           else return
         }
@@ -440,9 +439,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
         if (!mod || e.altKey) return
         const k = e.key.toLowerCase()
         if (k === 'a') run({ cmd: 'selectFrames', ids: engine.elements.map((x) => Number(x.id)) })
-        else if (k === 'z') run({ cmd: e.shiftKey ? 'redo' : 'undo' })
-        else if (k === 'y' && !isMac) run({ cmd: 'redo' })
-        else return
+        else if (!undoKey(engine, e)) return
       }
     }
     e.preventDefault()
@@ -689,6 +686,15 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
     </div>
   )
 })
+
+/** Undoes or redoes if that's what the key does. */
+export function undoKey(engine: SlidesEngine, e: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey'>): boolean {
+  if (!(isMac ? e.metaKey : e.ctrlKey) || e.altKey) return false
+  const k = e.key.toLowerCase()
+  if (k !== 'z' && (k !== 'y' || isMac)) return false
+  engine.run({ cmd: k === 'y' || e.shiftKey ? 'redo' : 'undo' })
+  return true
+}
 
 /** ⌘B, ⌘I and ⌘U: turn the style on unless the frame's text already has it. */
 export function toggleText(engine: SlidesEngine, key: 'b' | 'i' | 'u') {

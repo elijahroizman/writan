@@ -253,7 +253,7 @@ export function Inspector({
           footers: count === 0 && !el && slide ? <FooterSection deck={deck} indexes={selectedSlides} /> : null,
           design: <DesignSection engine={engine} tabId={tabId} onEditLayouts={design ? null : onEditLayouts} />,
           size: count === 0 && !el && !design ? <SizeSection engine={engine} width={engine.width} height={engine.height} /> : null,
-          'linked-excel': (
+          'linked-excel': design ? null : (
             <LinkedExcelInspectorSection
               excelLinks={excelLinks}
               activeTag={el?.linkTag}

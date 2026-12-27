@@ -728,10 +728,11 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
           'text.underline': () => textKey('u'),
           'pptx.new-slide': () => (engine.onDesigns ? false : void engine.run({ cmd: 'addSlide', after: engine.state.active, layout: null })),
           // With the keyboard in the slide list, it's the slides that are picked.
-          'pptx.duplicate': () =>
-            engine.state.frames.length && !document.activeElement?.closest('.slide-list')
-              ? engine.run({ cmd: 'duplicate' })
-              : engine.run({ cmd: 'duplicateSlides', indexes: currentSelectedSlides() }),
+          'pptx.duplicate': () => {
+            if (engine.state.frames.length && !document.activeElement?.closest('.slide-list')) engine.run({ cmd: 'duplicate' })
+            else if (engine.onDesigns) engine.run({ cmd: 'addLayout', index: engine.state.active, copy: true })
+            else engine.run({ cmd: 'duplicateSlides', indexes: currentSelectedSlides() })
+          },
           'pptx.group': () => {
             if (engine.state.frames.length > 1) engine.run({ cmd: 'group' })
           },
@@ -742,7 +743,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
           'pptx.forward': () => arrangeKey('forward'),
           'pptx.backward': () => arrangeKey('backward'),
           'pptx.back': () => arrangeKey('back'),
-          'pptx.notes': () => toggleNotesRef.current(),
+          'pptx.notes': () => (engine.onDesigns ? false : toggleNotesRef.current()),
           'pptx.present': () => present(engine.state.active),
           'pptx.present-start': () => present(0),
           'pptx.presenter': () => present(engine.state.active, true),

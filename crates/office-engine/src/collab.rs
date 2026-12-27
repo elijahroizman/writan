@@ -1350,7 +1350,10 @@ fn send_media(doc: &Document, known: &mut HashSet<String>) -> Value {
         if known.contains(&m.id) {
             continue;
         }
-        if let Ok(bytes) = doc.media_bytes(&m.id) {
+        // Every copy has the file's own pictures, though it may not have read that part of it yet.
+        if matches!(m.data, MediaData::InPackage) {
+            out.push(json!({ "id": m.id, "type": m.content_type }));
+        } else if let Ok(bytes) = doc.media_bytes(&m.id) {
             out.push(json!({ "id": m.id, "type": m.content_type, "bytes": base64(&bytes) }));
         }
         known.insert(m.id.clone());
@@ -1360,16 +1363,15 @@ fn send_media(doc: &Document, known: &mut HashSet<String>) -> Value {
 
 fn take_media(doc: &mut Document, sent: &Value, known: &mut HashSet<String>) {
     for m in sent.as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
-        let (Some(id), Some(kind), Some(bytes)) = (m["id"].as_str(), m["type"].as_str(), m["bytes"].as_str().and_then(unbase64)) else {
-            continue;
+        let (Some(id), Some(kind)) = (m["id"].as_str(), m["type"].as_str()) else { continue };
+        let data = match m["bytes"].as_str() {
+            Some(bytes) => unbase64(bytes).map(|b| MediaData::Bytes(b.into())),
+            None => doc.package.as_ref().is_some_and(|p| p.has(id)).then_some(MediaData::InPackage),
         };
+        let Some(data) = data else { continue };
         known.insert(id.to_string());
         if doc.media(id).is_none() {
-            doc.media.push(office_core::model::Media {
-                id: id.to_string(),
-                content_type: kind.to_string(),
-                data: MediaData::Bytes(bytes.into()),
-            });
+            doc.media.push(office_core::model::Media { id: id.to_string(), content_type: kind.to_string(), data });
         }
     }
 }

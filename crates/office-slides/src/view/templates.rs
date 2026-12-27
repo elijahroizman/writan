@@ -246,7 +246,7 @@ impl SlidesView {
 
     /// The color a slide's background is filled with: white when nothing sets one, None for a picture or a gradient.
     pub(super) fn background_color(&self, at: usize) -> Option<Color> {
-        let slide = self.slides().get(at)?;
+        let slide = self.slide(at)?;
         let (layout, master) = self.art.chain(slide.layout.as_deref());
         let (bg, _) = super::draw::background_of(slide, layout, master);
         if bg.is_none() {

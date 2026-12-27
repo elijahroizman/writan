@@ -8,6 +8,7 @@ import { isMac } from '../../lib/platform'
 import { transitionLabel } from './transitions'
 import { webKit } from '../../engine/host'
 import type { SectionInfo, SlideInfo, SlidesEngine } from '../../engine/slides/engine'
+import { undoKey } from '../../engine/slides/SlideCanvas'
 import { SlideImage } from '../../engine/slides/SlideImage'
 
 /** How a click picks slides: on its own, added to or taken from the picked ones, or a run from the last pick. */
@@ -443,7 +444,7 @@ export const SlideStrip = memo(function SlideStrip({
           const to = rows[row]
           const next = to && 'slide' in to ? to.slide : -1
           if (next >= 0) onSelect(next, e.shiftKey ? 'range' : 'only')
-        } else return
+        } else if (!undoKey(engine, e)) return
         // The slide editor listens on the window; these keys are the sidebar's.
         e.preventDefault()
         e.stopPropagation()
