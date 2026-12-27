@@ -409,6 +409,24 @@ impl SheetsDoc {
         Ok(json(&self.view.header_items(&mut JsMeasurer(host), sheet, place, &fields, width)))
     }
 
+    /// A sheet's comments as they're listed after its pages, `width` by `height` pixels each: the items of each page.
+    #[wasm_bindgen(js_name = commentPages)]
+    pub fn comment_pages(&mut self, sheet: usize, width: f64, height: f64, host: &Host) -> String {
+        json(&self.view.comment_pages(&mut JsMeasurer(host), sheet, width, height))
+    }
+
+    /// The notes that always show, as items in the sheet's pixels.
+    #[wasm_bindgen(js_name = shownNotes)]
+    pub fn shown_notes(&mut self, sheet: usize, host: &Host) -> String {
+        json(&self.view.shown_notes(&mut JsMeasurer(host), sheet))
+    }
+
+    /// A paint style like `style`, in black.
+    #[wasm_bindgen(js_name = blackStyle)]
+    pub fn black_style(&mut self, style: u32) -> u32 {
+        self.view.black_style(style)
+    }
+
     /// The paint style of the workbook's normal text.
     #[wasm_bindgen(js_name = normalStyle)]
     pub fn normal_style(&mut self) -> u32 {
@@ -458,7 +476,7 @@ impl SheetsDoc {
 
     /// Draws rows `r0..r1`, columns `c0..c1` of a sheet: `{ items, styles }` in grid pixels, with the
     /// lines between cells or without, or as the sheet shows them.
-    pub fn paint(&mut self, sheet: usize, r0: u32, r1: u32, c0: u32, c1: u32, gridlines: Option<bool>) -> String {
+    pub fn paint(&mut self, sheet: usize, r0: u32, r1: u32, c0: u32, c1: u32, gridlines: Option<bool>, errors: Option<String>) -> String {
         #[derive(serde::Serialize)]
         struct PaintOut<'a> {
             items: &'a [office_engine::display::Item],
@@ -466,7 +484,10 @@ impl SheetsDoc {
         }
         let mut m = JsMeasurer(&self.host);
         let p = match gridlines {
-            Some(on) => self.view.paint_inner(&mut m, sheet, r0..r1, c0..c1, on),
+            Some(on) => {
+                let errors = errors.and_then(|e| serde_json::from_value(e.into()).ok()).unwrap_or_default();
+                self.view.paint_inner(&mut m, sheet, r0..r1, c0..c1, on, errors)
+            }
             None => self.view.paint(&mut m, sheet, r0, r1, c0, c1),
         };
         let styles = self.view.new_styles();

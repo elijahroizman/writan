@@ -37,6 +37,58 @@ const MM: f64 = INCH / 25.4;
 /// Left, right, top, bottom, header and footer, in inches, as Excel has them in a new sheet.
 const MARGINS: [(&str, f64); 6] = [("left", 0.7), ("right", 0.7), ("top", 0.75), ("bottom", 0.75), ("header", 0.3), ("footer", 0.3)];
 
+/// What prints for a formula's error.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ErrorsAs {
+    #[default]
+    Shown,
+    Blank,
+    Dashes,
+    NotAvailable,
+}
+
+impl ErrorsAs {
+    /// As the file says it.
+    const NAMES: [(ErrorsAs, &str); 4] =
+        [(ErrorsAs::Shown, "displayed"), (ErrorsAs::Blank, "blank"), (ErrorsAs::Dashes, "dash"), (ErrorsAs::NotAvailable, "NA")];
+
+    /// What's in the cell instead. None for the error itself.
+    pub(super) fn text(self) -> Option<&'static str> {
+        match self {
+            ErrorsAs::Shown => None,
+            ErrorsAs::Blank => Some(""),
+            ErrorsAs::Dashes => Some("--"),
+            ErrorsAs::NotAvailable => Some("#N/A"),
+        }
+    }
+}
+
+/// Where a sheet's comments print.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CommentsAs {
+    #[default]
+    None,
+    /// On pages of their own, after the sheet's.
+    AtEnd,
+    /// The notes that always show, where they are.
+    OnSheet,
+}
+
+impl CommentsAs {
+    const NAMES: [(CommentsAs, &str); 3] = [(CommentsAs::None, "none"), (CommentsAs::AtEnd, "atEnd"), (CommentsAs::OnSheet, "asDisplayed")];
+}
+
+/// What a file's name for something stands for, and the other way round.
+fn named<T: Copy + Default>(names: &[(T, &str)], name: Option<&str>) -> T {
+    names.iter().find(|n| Some(n.1) == name).map(|n| n.0).unwrap_or_default()
+}
+
+fn name_of<T: Copy + Default + PartialEq>(names: &[(T, &'static str)], value: T) -> Option<String> {
+    names.iter().find(|n| n.0 == value).filter(|_| value != T::default()).map(|n| n.1.to_string())
+}
+
 /// How a sheet goes on paper. Lengths are in points.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -64,6 +116,13 @@ pub struct PageSetup {
     pub gridlines: bool,
     /// The column letters and row numbers.
     pub headings: bool,
+    pub black_and_white: bool,
+    /// Without pictures and charts.
+    pub draft: bool,
+    pub errors: ErrorsAs,
+    pub comments: CommentsAs,
+    /// The sheet shows where its pages end of themselves.
+    pub show_breaks: bool,
     /// The rows and columns repeated on each page, the end excluded.
     pub title_rows: Option<[u32; 2]>,
     pub title_cols: Option<[u32; 2]>,
@@ -96,6 +155,11 @@ pub struct PagePatch {
     pub center_down: Option<bool>,
     pub gridlines: Option<bool>,
     pub headings: Option<bool>,
+    pub black_and_white: Option<bool>,
+    pub draft: Option<bool>,
+    pub errors: Option<ErrorsAs>,
+    pub comments: Option<CommentsAs>,
+    pub show_breaks: Option<bool>,
     /// Ranges such as `A1:F40, H1:H9`, rows such as `1:2` and columns such as `A:B`. Empty for none.
     pub area: Option<String>,
     pub title_rows: Option<String>,
@@ -400,13 +464,19 @@ impl PagePatch {
     }
 
     fn write_setup(&self, root: &mut Element) -> Result<(), String> {
-        if let Some(fits) = self.fit.map(|_| true).or(self.scale.map(|_| false)) {
+        let fits = self.fit.map(|_| true).or(self.scale.map(|_| false));
+        if fits.is_some() || self.show_breaks.is_some() {
             let mut props = root.child(ns::X, "sheetPr").cloned().unwrap_or_else(|| Element::new(ns::X, "sheetPr"));
             let mut setup = props.child(ns::X, "pageSetUpPr").cloned().unwrap_or_else(|| Element::new(ns::X, "pageSetUpPr"));
-            if fits {
-                setup.set_attr("", "fitToPage", "1");
-            } else {
-                setup.remove_attr("", "fitToPage");
+            // Showing the breaks is usual, and fitting isn't.
+            for (name, value) in
+                [("fitToPage", fits.map(|on| on.then_some("1"))), ("autoPageBreaks", self.show_breaks.map(|on| (!on).then_some("0")))]
+            {
+                match value {
+                    Some(Some(v)) => setup.set_attr("", name, v),
+                    Some(None) => _ = setup.remove_attr("", name),
+                    None => {}
+                }
             }
             props.remove_children(ns::X, "pageSetUpPr");
             if !setup.attrs.is_empty() {
@@ -419,7 +489,8 @@ impl PagePatch {
             }
         }
         let any = self.paper.is_some() || self.landscape.is_some() || self.scale.is_some() || self.fit.is_some();
-        if !any && self.over_then_down.is_none() && self.first_page.is_none() {
+        let looks = self.black_and_white.is_some() || self.draft.is_some() || self.errors.is_some() || self.comments.is_some();
+        if !any && !looks && self.over_then_down.is_none() && self.first_page.is_none() {
             return Ok(());
         }
         let mut el = root.child(ns::X, "pageSetup").cloned().unwrap_or_else(|| Element::new(ns::X, "pageSetup"));
@@ -465,11 +536,26 @@ impl PagePatch {
             set("firstPageNumber", (first != 0).then(|| first.to_string()));
             set("useFirstPageNumber", (first != 0).then(|| "1".into()));
         }
+        for (name, on) in [("blackAndWhite", self.black_and_white), ("draft", self.draft)] {
+            if let Some(on) = on {
+                set(name, on.then(|| "1".into()));
+            }
+        }
+        if let Some(errors) = self.errors {
+            set("errors", name_of(&ErrorsAs::NAMES, errors));
+        }
+        if let Some(comments) = self.comments {
+            set("cellComments", name_of(&CommentsAs::NAMES, comments));
+        }
         if self.paper.is_some() || self.landscape.is_some() {
             // The printer's own settings say which paper it had.
             el.remove_attr(ns::R, "id");
         }
-        root.place(el, WORKSHEET);
+        if el.attrs.is_empty() {
+            root.remove_children(ns::X, "pageSetup");
+        } else {
+            root.place(el, WORKSHEET);
+        }
         Ok(())
     }
 
@@ -585,14 +671,17 @@ impl SheetsView {
         let empty = Element::new(ns::X, "worksheet");
         let root = self.sheets().get(sheet).and_then(|s: &Sheet| s.origin.get()).unwrap_or(&empty);
         let element = root.child(ns::X, "pageSetup");
-        // One that only numbers or orders the pages doesn't say what's on them.
-        let numbers = |name: &str| matches!(name, "pageOrder" | "firstPageNumber" | "useFirstPageNumber");
+        // One that only numbers or orders the pages, or says how things on them look, doesn't say how large they are.
+        const NOT_SIZE: [&str; 7] =
+            ["pageOrder", "firstPageNumber", "useFirstPageNumber", "blackAndWhite", "draft", "errors", "cellComments"];
+        let numbers = |name: &str| NOT_SIZE.contains(&name);
         let setup = element.filter(|e| e.attrs.iter().any(|a| !numbers(&a.local)));
         let text = |k: &str| element.and_then(|e| e.attr(k));
         let n = |k: &str| text(k).and_then(|v| v.parse::<i64>().ok());
-        let fits =
-            root.child(ns::X, "sheetPr").and_then(|p| p.child(ns::X, "pageSetUpPr")).and_then(|p| p.attr("fitToPage")).and_then(parse_bool)
-                == Some(true);
+        let props = root.child(ns::X, "sheetPr").and_then(|p| p.child(ns::X, "pageSetUpPr"));
+        let flag = |k: &str| props.and_then(|p| p.attr(k)).and_then(parse_bool);
+        let fits = flag("fitToPage") == Some(true);
+        let on = |k: &str| text(k).and_then(parse_bool) == Some(true);
         let pages = |k: &str| n(k).map_or(1, |v| v.clamp(0, 32_767) as u32);
         let size = |k: &str| text(k).and_then(length);
         let margins = root.child(ns::X, "pageMargins");
@@ -629,6 +718,11 @@ impl SheetsView {
             // A CSV file can't say, and has no borders to tell its cells apart.
             gridlines: csv || option("gridLines") == Some(true) && option("gridLinesSet") != Some(false),
             headings: option("headings") == Some(true),
+            black_and_white: on("blackAndWhite"),
+            draft: on("draft"),
+            errors: named(&ErrorsAs::NAMES, text("errors")),
+            comments: named(&CommentsAs::NAMES, text("cellComments")),
+            show_breaks: flag("autoPageBreaks") != Some(false),
             title_rows: rows.map(|r| [r.start.row, r.end.row + 1]),
             title_cols: cols.map(|r| [r.start.col, r.end.col + 1]),
             row_breaks,
