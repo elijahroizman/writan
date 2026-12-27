@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use office_core::model::{CellRef, Chart, Document, Origin, Range, Sheet, SheetCell};
-use office_core::xml::{Element, Node};
+use office_core::xml::{ns, Element, Node};
 use office_engine::collab;
 use office_engine::merge::same;
 use office_engine::trail::{Undoes, Undone};
@@ -206,7 +206,16 @@ pub(super) fn put_rows_back((on, name): (usize, &str), base: &Sheet, now: &Sheet
     }
     let mut out = to.clone();
     let mut kept = 0;
-    out.origin = merge_markup(&base.origin, &to.origin, &now.origin, &mut kept);
+    // Columns where they are once those that went are back.
+    let columns = |origin: &Origin| match (origin.get(), here.iter().any(|s| !s.rows)) {
+        (Some(root), true) => {
+            let mut root = root.clone();
+            here.iter().filter(|s| !s.rows).for_each(|s| drop(super::commands::shift_columns(&mut root, s.at, s.n)));
+            Origin::new(root)
+        }
+        _ => origin.clone(),
+    };
+    out.origin = merge_markup(&columns(&base.origin), &to.origin, &columns(&now.origin), &mut kept);
     if kept > 0 {
         return None;
     }
@@ -329,7 +338,54 @@ pub(super) fn same_sheet(a: &Sheet, b: &Sheet) -> bool {
         && different_cells(a, b).is_empty()
 }
 
-/// A person's change to a sheet's markup, `base` to `theirs`, made to `ours`: column widths,
+/// What a sheet's markup says of each of its columns, and the markup that says it.
+fn by_column(cols: Option<&Element>) -> BTreeMap<u32, Element> {
+    let n = |c: &Element, k: &str| c.attr(k).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+    let mut out = BTreeMap::new();
+    for c in cols.into_iter().flat_map(|c| c.children_named(ns::X, "col")) {
+        let mut says = c.clone();
+        says.remove_attr("", "min");
+        says.remove_attr("", "max");
+        out.extend((n(c, "min").max(1)..=n(c, "max").min(crate::MAX_COLS)).map(|i| (i, says.clone())));
+    }
+    out
+}
+
+fn from_columns(says: &BTreeMap<u32, Element>) -> Element {
+    let mut out: Vec<(u32, u32, &Element)> = Vec::new();
+    for (&i, c) in says {
+        match out.last_mut() {
+            Some((_, last, like)) if *last + 1 == i && *like == c => *last = i,
+            _ => out.push((i, i, c)),
+        }
+    }
+    let mut cols = Element::new(ns::X, "cols");
+    for (min, max, c) in out {
+        cols.push(c.clone().with_attr("", "min", min.to_string()).with_attr("", "max", max.to_string()));
+    }
+    cols
+}
+
+/// Someone's change to columns, `base` to `theirs`, made to `ours` a column at a time.
+fn merge_columns(base: Option<&Element>, ours: Option<&Element>, theirs: Option<&Element>, kept: &mut usize) -> Option<Element> {
+    let (b, mut o, t) = (by_column(base), by_column(ours), by_column(theirs));
+    let mut clash = false;
+    for i in b.keys().chain(t.keys()).copied().collect::<BTreeSet<_>>() {
+        let (was, now) = (b.get(&i), t.get(&i));
+        if was == now || o.get(&i) == now {
+            continue;
+        }
+        clash |= o.get(&i) != was;
+        match now {
+            Some(c) => _ = o.insert(i, c.clone()),
+            None => _ = o.remove(&i),
+        }
+    }
+    *kept += usize::from(clash);
+    (!o.is_empty()).then(|| from_columns(&o))
+}
+
+/// A person's change to a sheet's markup, `base` to `theirs`, made to `ours`: columns one by one, and
 /// conditional formatting and the like each as a whole. `kept` counts those that hold something of
 /// the agent's too.
 pub(super) fn merge_markup(base: &Origin, ours: &Origin, theirs: &Origin, kept: &mut usize) -> Origin {
@@ -357,12 +413,16 @@ pub(super) fn merge_markup(base: &Origin, ours: &Origin, theirs: &Origin, kept: 
     out.attrs = t.attrs.clone();
     let order = kinds(t);
     for kind in order.iter().cloned().chain(base.get().map(kinds).unwrap_or_default()).collect::<BTreeSet<_>>() {
-        let (b, o, t) = (of(base.get(), &kind), of(Some(&out), &kind), of(Some(t), &kind));
+        let (b, o, mut t) = (of(base.get(), &kind), of(Some(&out), &kind), of(Some(t), &kind));
         if text(&b) == text(&t) || text(&o) == text(&t) {
             continue;
         }
         if text(&b) != text(&o) {
-            *kept += 1;
+            if kind == "cols" {
+                t = merge_columns(b.first(), o.first(), t.first(), kept).into_iter().collect();
+            } else {
+                *kept += 1;
+            }
         }
         let is = |n: &Node, kind: &str| matches!(n, Node::Element(e) if *e.local == *kind);
         // Where the agent's were, or else after what comes before them in the person's.

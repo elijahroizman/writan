@@ -2731,6 +2731,7 @@ fn shift_rules(s: &mut Sheet, target: &str, local: bool, axis: Axis, at: u32, n:
         }
         changed = true;
     }
+    changed |= local && !rows && shift_columns(&mut root, at, n);
     changed |= local && shift_breaks(&mut root, if rows { "rowBreaks" } else { "colBreaks" }, at, n, max);
     for el in root.elements_mut().filter(|e| matches!(e.local.as_str(), "conditionalFormatting" | "dataValidations" | "extLst")) {
         walk(el, &sqref, &rebase, &formula, (0, 0));
@@ -2743,6 +2744,25 @@ fn shift_rules(s: &mut Sheet, target: &str, local: bool, axis: Axis, at: u32, n:
         crate::rules::prune_ext(&mut root);
         s.origin = office_core::model::Origin::new(root);
     }
+}
+
+/// Moves the columns' widths, formats and the like with them. One put in between two alike is like them.
+pub(super) fn shift_columns(root: &mut office_core::xml::Element, at: u32, n: i64) -> bool {
+    use office_core::xml::Node;
+    let Some(cols) = root.child_mut(ns::X, "cols") else { return false };
+    cols.children.retain_mut(|node| {
+        let Node::Element(col) = node else { return true };
+        let line = |k: &str| col.attr(k).and_then(|v| v.parse::<u32>().ok()).and_then(|v| v.checked_sub(1));
+        let (Some(a), Some(b)) = (line("min"), line("max")) else { return true };
+        let Some((a, b)) = shift_span(a, b, at, n, crate::MAX_COLS) else { return false };
+        col.set_attr("", "min", (a + 1).to_string());
+        col.set_attr("", "max", (b + 1).to_string());
+        true
+    });
+    if cols.elements().next().is_none() {
+        root.remove_children(ns::X, "cols");
+    }
+    true
 }
 
 /// Moves the page breaks in `list` with the rows or columns they come before. One before a deleted

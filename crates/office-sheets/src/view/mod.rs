@@ -17,6 +17,7 @@ mod find;
 mod follow;
 mod freeze;
 mod gridlines;
+mod hide;
 pub mod history;
 mod icons;
 pub(crate) mod lines;
