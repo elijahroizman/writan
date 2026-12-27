@@ -2,12 +2,15 @@
 //! [`office_engine::on_demand`]). Most of it is PowerPoint's. A chart grouped with shapes isn't drawn
 //! here, but by itself, from the cells. The format painter is here too, which few open a workbook for.
 
+use std::sync::Arc;
+
 use office_core::formats::diagram::as_slide_shape;
 use office_core::formats::xlsx::drawings;
-use office_core::model::{Document, Range, SheetPicture};
+use office_core::model::{Document, Range, Sheet, SheetPicture};
 use office_core::units::Emu;
-use office_core::xml::{ns, Element, Node};
+use office_core::xml::{ns, Element, Node, XmlDoc};
 use office_engine::display::Item;
+use office_engine::measure::Measurer;
 use office_engine::on_demand;
 use office_engine::para::Ctx;
 use office_slides::view::Graphics;
@@ -16,6 +19,7 @@ pub use office_engine::on_demand::{arrived, is_here, wanted};
 
 use super::controls;
 use super::slicers::{self, Labels};
+use super::table_look::PivotLook;
 use super::SheetsView;
 
 /// EMUs in a pixel at 96 dpi.
@@ -36,13 +40,46 @@ on_demand! {
         view.read_look(sheet, range, exact)
     }
 
+    /// Asks something of the pivot tables, or changes one (see `pivot::ask`).
+    fn ask_pivots(view: &mut SheetsView, host: &mut dyn Measurer, ask: &str) -> String, else String::new();
+    {
+        crate::view::pivot::ask::answer(view, host, ask)
+    }
+
+    /// How the styles of a sheet's pivot tables draw them, for one that has any.
+    fn styled_pivots(doc: &Document, roots: &[Arc<XmlDoc>]) -> Vec<PivotLook>, else Vec::new();
+    {
+        roots.iter().filter_map(|x| crate::view::pivot::look::read(doc, &x.root)).flatten().collect()
+    }
+
     fn give_look(view: &mut SheetsView, sheet: usize, at: Range, look: &str, exact: bool) -> bool, else false;
     {
         view.give_look(sheet, at, look, exact)
     }
 }
 
+/// The looks of a sheet's pivot tables. A sheet without any never asks for the code.
+pub(super) fn pivot_looks(doc: &Document, s: &Sheet) -> Vec<PivotLook> {
+    let parts = || {
+        let pkg = doc.package.as_ref()?;
+        let parts = pkg.related(s.part.as_deref()?, "pivotTable").ok().filter(|p| !p.is_empty())?;
+        Some(parts.iter().filter_map(|(_, p)| pkg.xml_shared(p).ok()).collect::<Vec<_>>())
+    };
+    parts().map_or_else(Vec::new, |roots| styled_pivots(doc, &roots))
+}
+
 impl SheetsView {
+    /// Lets go of what was worked out for drawing, as more of what draws has loaded.
+    pub fn draw_again(&mut self) {
+        self.changed(None);
+    }
+
+    /// Asks something of the workbook's pivot tables, or changes one: JSON both ways (see `pivot::ask`).
+    /// Empty while the code that answers hasn't loaded.
+    pub fn pivot(&mut self, host: &mut dyn Measurer, ask: &str) -> String {
+        ask_pivots(self, host, ask)
+    }
+
     /// How the cells of `range` look (JSON), for [`SheetsView::paint_format`]. `exact`: just those
     /// cells, also where they're all of a column or a row.
     pub fn copy_format(&mut self, sheet: usize, range: Range, exact: bool) -> Option<String> {

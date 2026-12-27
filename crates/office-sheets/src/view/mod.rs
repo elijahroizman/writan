@@ -29,13 +29,14 @@ pub mod on_demand;
 pub mod outline;
 pub mod page_setup;
 mod painter;
+pub mod pivot;
 mod print;
 mod print_comments;
 mod repeat;
 mod rich;
 mod rules;
 mod slicers;
-mod sort;
+pub(crate) mod sort;
 mod sparks;
 pub mod subtotal;
 mod table_look;
@@ -530,6 +531,8 @@ pub struct Grid {
     pub(crate) row_axis: SparseAxis,
     #[serde(skip)]
     tables: Vec<table_look::TableLook>,
+    #[serde(skip)]
+    pivots: Vec<table_look::PivotLook>,
     #[serde(skip)]
     sparks: Vec<sparks::Sparks>,
 }
@@ -1401,6 +1404,7 @@ impl SheetsView {
             row_breaks: origin.map_or(Vec::new(), |o| page_setup::breaks(o, "rowBreaks", rows)),
             col_breaks: origin.map_or(Vec::new(), |o| page_setup::breaks(o, "colBreaks", cols)),
             tables: table_look::read(&self.doc, s),
+            pivots: on_demand::pivot_looks(&self.doc, s),
             sparks,
             col_axis,
             row_axis,
@@ -1562,16 +1566,17 @@ impl SheetsView {
             }
         }
         // And a table's empty cells, which have its stripes and lines.
-        if !grid.tables.is_empty() {
+        let styled = grid.tables.iter().map(|t| &t.range).chain(grid.pivots.iter().map(|p| &p.range));
+        if !grid.tables.is_empty() || !grid.pivots.is_empty() {
             let have: std::collections::HashSet<CellRef> = cells.iter().map(|(at, _, _)| *at).collect();
-            for t in &grid.tables {
-                for row in (t.range.start.row.max(r0)..r1.min(t.range.end.row + 1)).filter(|&row| grid.height(row) > 0.0) {
-                    let cols = t.range.start.col.max(c0)..c1.min(t.range.end.col + 1);
+            for range in styled {
+                for row in (range.start.row.max(r0)..r1.min(range.end.row + 1)).filter(|&row| grid.height(row) > 0.0) {
+                    let cols = range.start.col.max(c0)..c1.min(range.end.col + 1);
                     cells.extend(cols.map(|col| CellRef::new(row, col)).filter(|at| !have.contains(at)).map(|at| (at, None, None)));
                 }
             }
         }
-        let plain = if grid.tables.is_empty() { None } else { excel_opt.map(|x| x.styles.format(0)) };
+        let plain = if grid.tables.is_empty() && grid.pivots.is_empty() { None } else { excel_opt.map(|x| x.styles.format(0)) };
         // Stripes skip hidden rows. A row's cells come one after another, so its count is kept.
         let any_hidden = plain.is_some() && grid.heights.iter().any(|h| h.1 <= 0.0);
         let counted = std::cell::Cell::new((u32::MAX, 0, 0));
@@ -1628,11 +1633,13 @@ impl SheetsView {
                 Some(c) => c.style.unwrap_or(0),
                 None => line_styles.get(&at).copied().unwrap_or(0),
             };
-            let place = plain.as_ref().and_then(|_| table_look::place(&grid.tables, at, hidden));
+            let place = plain
+                .as_ref()
+                .and_then(|_| table_look::place(&grid.tables, at, hidden).or_else(|| table_look::pivot_place(&grid.pivots, at)));
             let cached = style_cache.entry((raw_style_idx, place)).or_insert_with(|| {
                 let mut fmt = excel_opt.map(|x| x.styles.format(raw_style_idx)).unwrap_or_default();
                 if let Some((place, plain)) = place.zip(plain.as_ref()) {
-                    place.under(&grid.tables, &mut fmt, plain);
+                    place.under(&grid.tables, &grid.pivots, &mut fmt, plain);
                 }
                 let fill = fills::read(doc, &fmt);
                 let style_id = style_of(doc, styles, measure, &fmt);
@@ -1800,6 +1807,8 @@ impl SheetsView {
             let ratio = cached.ratio;
             // An indent is from the side the text is at. An icon stays at the left.
             let indent = if align == "right" && f.alignment.horizontal.is_none() { 0.0 } else { f64::from(f.alignment.indent) * 9.0 };
+            let indent =
+                if grid.pivots.is_empty() || align == "right" { indent } else { indent + table_look::button_room(&grid.pivots, at).0 };
             let (taken_left, taken_right) = if align == "right" { (icon_room, indent) } else { (indent + icon_room, 0.0) };
             let taken = taken_left + taken_right;
             let fits = |w: f64| w <= cw - taken;

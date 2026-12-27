@@ -20,6 +20,12 @@ pub(crate) fn parts(pkg: &Package, sheet: &Sheet) -> Vec<(String, String)> {
         .collect()
 }
 
+/// [`parts`], and those of the pivot tables on the sheet: every part that says where on it something is.
+pub(crate) fn placed(pkg: &Package, sheet: &Sheet) -> Vec<String> {
+    let pivots = sheet.part.as_deref().and_then(|p| pkg.related(p, "pivotTable").ok()).unwrap_or_default();
+    parts(pkg, sheet).into_iter().map(|(_, part)| part).chain(pivots.into_iter().map(|(_, part)| part)).collect()
+}
+
 pub(crate) fn range(el: &Element) -> Option<Range> {
     Range::parse(el.attr("ref")?).filter(|r| r.end.row < MAX_ROWS && r.end.col < MAX_COLS)
 }

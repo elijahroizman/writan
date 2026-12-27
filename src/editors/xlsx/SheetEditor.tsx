@@ -44,6 +44,13 @@ import {
   Unlink,
   WrapText,
   History,
+  RefreshCw,
+  TableProperties,
+  Settings2,
+  ListPlus,
+  ListMinus,
+  Group as GroupIcon,
+  Ungroup,
 } from 'lucide-react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
@@ -75,6 +82,8 @@ import { FormulaHelp } from './FormulaHelp'
 import { LinkSection } from './LinkPanel'
 import { openCellLink } from './links'
 import { HeaderDialog, PageEndsWatch, PageSetupSection, type PageEnds, type SetPage } from './PageSetup'
+import { NUMBER_FORMATS } from './numberFormats'
+import type { PivotActions, PivotDialog } from './PivotPanel'
 import { ConditionalSection, TableSection, ValidationSection } from './RulesPanel'
 import { FilterMenu, SortDialog, SortFilterSection, SubtotalDialog, type SortFilterActions } from './SortFilter'
 import { registerEditor, useWorkspace } from '../../state/workspace'
@@ -86,7 +95,13 @@ import { useShared } from '../../collab/useShared'
 import { PeerDots } from '../../collab/cursors'
 import { keyLabel } from '../../lib/keys'
 import { shortcutLabel } from '../../state/shortcuts'
-import { keepTyped, usePlaces } from '../../collab/state'
+import { keepTyped, useCollab, usePlaces } from '../../collab/state'
+import { IN_PIVOT, type PivotMark, type PivotOp, type PivotRefusal, type PivotView } from '../../engine/sheets/pivot'
+import { preloadable } from '../../lib/preloadable'
+
+const PivotPanel = preloadable(() => import('./PivotPanel'))
+const PivotDialogs = preloadable(() => import('./PivotDialogs'))
+const PivotFilter = preloadable(() => import('./PivotFilter'))
 
 /** A cell being typed in: what's typed so far, and what the cell said before. */
 interface Draft {
@@ -104,20 +119,6 @@ interface Draft {
 /** Whether one change to a text left some of it. With neither end left, or one new letter, it was all replaced. */
 const keepsAnEnd = (was: string, now: string) => now !== '' && ((now.length > 1 && was[0] === now[0]) || was.at(-1) === now.at(-1))
 
-const NUMBER_FORMATS = [
-  { value: 'General', label: 'General' },
-  { value: '0', label: 'Number (1234)' },
-  { value: '#,##0.00', label: 'Number (1,234.00)' },
-  { value: '"$"#,##0.00', label: 'Currency ($1,234.00)' },
-  { value: '0%', label: 'Percent (12%)' },
-  { value: '0.00%', label: 'Percent (12.34%)' },
-  { value: 'yyyy-mm-dd', label: 'Date (2026-01-31)' },
-  { value: 'm/d/yyyy', label: 'Date (1/31/2026)' },
-  { value: 'mmm d, yyyy', label: 'Date (Jan 31, 2026)' },
-  { value: 'h:mm AM/PM', label: 'Time (9:30 AM)' },
-  { value: '0.00E+00', label: 'Scientific (1.23E+03)' },
-  { value: '@', label: 'Text' },
-]
 const NO_MATCHES = new Uint32Array(0)
 const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2]
 const CHART_KINDS: { kind: ChartKind; label: string; icon: React.ReactNode }[] = [
@@ -157,6 +158,8 @@ export default function SheetEditor({ tab, active }: EditorProps) {
         if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) Object.assign(window, { __sheets: e })
         useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId)
         setEngine(e)
+        // A copy of what someone else shares has it from them.
+        if (useCollab.getState()[tab.id]?.role !== 'guest') void e.refreshOnOpen().catch(() => {})
         documentReady(tab.id)
       })
       .catch((e) => {
@@ -364,6 +367,12 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     const d = draft.current
     const [r, c] = d ? [d.row, d.col] : engine.state.focus
     const targetSheet = d?.sheet ?? engine.state.sheet
+    if (d && text !== d.original && !d.gone && engine.pivotIn(targetSheet, { r0: r, c0: c, r1: r, c1: c })) {
+      endDraft()
+      setEditing(null)
+      pointer.current = null
+      return renameInPivot(targetSheet, r, c, text)
+    }
     endDraft()
     setEditing(null)
     pointer.current = null
@@ -398,6 +407,161 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       })
     }
   }
+
+  // ── PivotTables
+  const [pivotDialog, setPivotDialog] = useState<{ dialog: PivotDialog; view: PivotView | null; source: string; place: string } | null>(null)
+  const [pivotMenu, setPivotMenu] = useState<{ mark: PivotMark; anchor: { x: number; y: number } } | null>(null)
+  const say = (title: string, message: string) => void showDialog({ kind: 'info', title, message, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
+  /** Runs what the engine can refuse, asking first when it would write over cells. */
+  const askPivot = async <T,>(title: string, run: (over: boolean) => T | PivotRefusal | null): Promise<T | null> => {
+    try {
+      await engine.loadCommands()
+    } catch {
+      say(title, 'Check your internet connection and try again.')
+      return null
+    }
+    if (engine.disposed) return null
+    flushDraft()
+    let out = run(false)
+    if (out && typeof out === 'object' && 'error' in out && out.over) {
+      const answer = await showDialog({ kind: 'warning', title: 'Replace these cells?', message: 'The PivotTable needs cells that have something in them.', buttons: [{ label: 'Cancel', value: 'no' }, { label: 'Replace', value: 'yes', primary: true }], cancelValue: 'no' })
+      if (answer !== 'yes' || engine.disposed) return null
+      out = run(true)
+    }
+    if (out && typeof out === 'object' && 'error' in out) {
+      say(title, out.error)
+      return null
+    }
+    return out as T | null
+  }
+  const pivots: PivotActions = {
+    change: (view, ...ops) =>
+      void askPivot('Can’t change the PivotTable', (over) => {
+        if (ops.length === 1) return engine.changePivot(view.sheet, view.name, ops[0], over)
+        engine.run({ cmd: 'beginGroup' })
+        let out: PivotRefusal | null = null
+        for (const op of ops) if (!out) out = engine.changePivot(view.sheet, view.name, op, over)
+        engine.run({ cmd: 'endGroup' })
+        // Some of it alone isn't what anyone asked for.
+        if (out && engine.state.canUndo && ops.length > 1) engine.run({ cmd: 'undo' })
+        return out
+      }),
+    refreshAll: () =>
+      void askPivot<{ left: [string, string][] }>('Can’t refresh', (over) => engine.refreshPivots(over)).then((done) => {
+        if (done?.left.length) say('Some PivotTables weren’t refreshed', done.left.map(([name, why]) => `${name}: ${why}`).join('\n'))
+      }),
+    open: (dialog) => {
+      flushDraft()
+      const { r0, c0, r1, c1 } = engine.range
+      const at = `${quoteSheet(engine.sheets[engine.state.sheet]?.name ?? '')}!`
+      const source = engine.cell?.table?.name ?? `${at}${a1([r0, c0], [r1, c1])}`
+      // The place one's in now, for moving it.
+      const view = engine.pivotAt()
+      void engine.loadCommands().then(
+        () => setPivotDialog({ dialog, view, source: dialog.kind === 'create' ? engine.pivotSource(source) : source, place: `${at}${view?.range.split(':')[0] ?? a1([r0, c0], [r0, c0])}` }),
+        () => say('Can’t open that', 'Check your internet connection and try again.'),
+      )
+    },
+  }
+  /** A cell typed as `Sheet1!G3`, or null after saying that it isn't one. */
+  const pivotCell = (text: string): [number, number, number] | null => {
+    const [sheet, r0, c0] = engine.doc.findPlace(engine.state.sheet, text)
+    if (sheet === undefined) say('Can’t put it there', `${text} isn’t a cell in this workbook.`)
+    return sheet === undefined ? null : [sheet, r0, c0]
+  }
+  /** What's typed over a label renames what it's for. The rest of a PivotTable is worked out. */
+  const renameInPivot = (sheet: number, row: number, col: number, text: string) => {
+    const view = engine.pivotAt(sheet, [row, col])
+    const here = view?.here
+    const ops: PivotOp[] =
+      here?.kind === 'item' ? [{ do: 'renameItem', field: here.field, item: here.item, name: text }]
+      : here?.kind === 'name' ? [{ do: 'setValue', value: here.value, patch: { name: text } }]
+      : here?.kind === 'field' && here.field! >= 0 && view?.options.form !== 'compact' ? [{ do: 'setField', field: here.field, patch: { name: text } }]
+      : []
+    if (view && ops.length && text.trim()) pivots.change(view, ...ops)
+    else say('Can’t change this cell', IN_PIVOT)
+  }
+  const openPivotMenu = (mark: PivotMark, button: DOMRect) => {
+    flushDraft()
+    setPivotMenu({ mark, anchor: { x: button.left, y: button.bottom + 4 } })
+  }
+  const foldPivot = (mark: PivotMark) => {
+    const view = mark.fold && engine.pivotNamed(engine.state.sheet, mark.table)
+    if (view) pivots.change(view, { do: 'fold', field: mark.fold![0], item: mark.fold![1], folded: !mark.fold![2] })
+  }
+  /** Lists what a value sums up on a sheet of its own. */
+  const pivotDetails = (sheet: number, row: number, col: number) => void askPivot('Can’t show details', () => engine.pivotDetails(sheet, row, col))
+  /** A double-click on a PivotTable's value shows what's in it, and on an item folds it. True when it did something. */
+  const openInPivot = (row: number, col: number) => {
+    const sheet = engine.state.sheet
+    if (!engine.pivotIn(sheet, { r0: row, c0: col, r1: row, c1: col })) return false
+    const view = engine.pivotAt(sheet, [row, col])
+    const here = view?.here
+    if (here?.kind === 'value') pivotDetails(sheet, row, col)
+    else if (view && here?.folded !== undefined) pivots.change(view, { do: 'fold', field: here.field, item: here.item, folded: !here.folded })
+    else return false
+    return true
+  }
+  /** Sorts by what's selected: a field by its names, or the items a value is for by that value. */
+  const sortPivot = (view: PivotView, down: boolean) => {
+    const here = view.here
+    const field = here?.of ? here.of[0] : here?.field
+    if (field === undefined || field < 0 || here?.kind === 'name') say('Can’t sort by this cell', 'Select one of the PivotTable’s labels or values.')
+    else pivots.change(view, here?.of ? { do: 'sort', field, down, by: here.value, at: here.of[1] } : { do: 'sort', field, down })
+  }
+  /** The items of one field in the selected cells, to group. */
+  const pivotPicked = (view: PivotView) => {
+    const { r0, c0, r1, c1 } = engine.range
+    const picked = new Set<number>()
+    if (view.here?.kind !== 'item' || (r1 - r0 + 1) * (c1 - c0 + 1) > 2000) return []
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const here = engine.pivotAt(view.sheet, [r, c])?.here
+        if (here?.kind === 'item' && here.field === view.here.field) picked.add(here.item!)
+      }
+    }
+    return [...picked]
+  }
+  const pivotItems = (): MenuEntry[] => {
+    const view = engine.pivotAt()
+    if (!view || view.locked) return []
+    const { kind, field, item, value, folded } = view.here ?? { kind: 'none' as const }
+    const f = field !== undefined && field >= 0 ? view.fields[field] : null
+    const picked = pivotPicked(view)
+    const change = (...ops: PivotOp[]) => pivots.change(view, ...ops)
+    const { focus: [row, col] } = engine.state
+    const items: MenuEntry[] = [{ label: 'Refresh PivotTable', icon: <RefreshCw size={14} />, disabled: !view.live, onSelect: () => change({ do: 'refresh' }) }]
+    if (kind === 'value') items.push({ label: 'Show details', icon: <TableProperties size={14} />, onSelect: () => pivotDetails(view.sheet, row, col) })
+    if (value !== undefined) items.push({ label: 'Value settings…', icon: <Settings2 size={14} />, onSelect: () => pivots.open({ kind: 'value', value }) })
+    if (f) items.push({ label: 'Field settings…', icon: <Settings2 size={14} />, onSelect: () => pivots.open({ kind: 'field', field: field! }) })
+    if (folded !== undefined) {
+      items.push(
+        { label: folded ? 'Expand' : 'Collapse', icon: folded ? <ListPlus size={14} /> : <ListMinus size={14} />, onSelect: () => change({ do: 'fold', field, item, folded: !folded }) },
+        { label: folded ? 'Expand all' : 'Collapse all', onSelect: () => change({ do: 'fold', field, item: null, folded: !folded }) },
+      )
+    }
+    if (kind === 'item' && f) {
+      const shown = engine.pivotItems(view.sheet, view.name, field!).filter((i) => i.on)
+      const at = shown.findIndex((i) => i.item === item)
+      const [before, after] = [shown[at - 1], shown[at + 1]]
+      const across = f.area === 'columns'
+      items.push(
+        { label: across ? 'Move left' : 'Move up', separatorBefore: true, disabled: at < 1, onSelect: () => change({ do: 'moveItem', field, item, to: before.item }) },
+        { label: across ? 'Move right' : 'Move down', disabled: at < 0 || !after, onSelect: () => change({ do: 'moveItem', field, item, to: after.item }) },
+      )
+    }
+    if (picked.length > 1) items.push({ label: 'Group these items', icon: <GroupIcon size={14} />, onSelect: () => change({ do: 'group', field, by: { of: 'items', items: picked } }) })
+    else if (f && kind === 'item' && (f.numeric || f.dates || (f.groups && f.groups.of !== 'items'))) items.push({ label: 'Group…', icon: <GroupIcon size={14} />, onSelect: () => pivots.open({ kind: 'group', field: field! }) })
+    if (f?.groups) items.push({ label: 'Ungroup', icon: <Ungroup size={14} />, onSelect: () => change({ do: 'ungroup', field, items: f.groups?.of === 'items' ? picked : null }) })
+    return items
+  }
+  useEffect(() => {
+    engine.onRefused = (why) => say('Can’t do that here', why)
+    return () => {
+      engine.onRefused = null
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [engine])
 
   useLayoutEffect(() => {
     const p = pendingCaret.current
@@ -725,6 +889,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const focusCells = () => gridRef.current?.querySelector<HTMLElement>('.sg-input')?.focus({ preventScroll: true })
   const sortFilter: SortFilterActions = {
     sort: (keys, { header, row }: { header?: boolean; row?: number } = {}) => {
+      const pivot = row === undefined && engine.pivotAt()
+      if (pivot) return sortPivot(pivot, keys[0].desc)
       const { r0, r1, c0, c1 } = engine.range
       const inside = keys.every((k) => k.col >= c0 && k.col <= c1)
       const range = row !== undefined ? { r0: row, c0: keys[0].col, r1: row, c1: keys[0].col } : inside ? { r0, c0, r1, c1 } : { r0, c0: keys[0].col, r1, c1: keys[0].col }
@@ -994,11 +1160,13 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     const range = engine.range
     const sheet = engine.state.sheet
     const cell = engine.cell
+    const pivot = pivotItems()
     setMenu({
       x,
       y,
       items: [
-        { label: 'Cut', icon: <Scissors size={14} />, shortcut: keyLabel('Mod+X'), onSelect: () => copyCells('cut') },
+        ...pivot,
+        { label: 'Cut', icon: <Scissors size={14} />, shortcut: keyLabel('Mod+X'), separatorBefore: pivot.length > 0, onSelect: () => copyCells('cut') },
         { label: 'Copy', icon: <Copy size={14} />, shortcut: keyLabel('Mod+C'), onSelect: () => copyCells('copy') },
         { label: 'Paste', icon: <ClipboardPaste size={14} />, shortcut: keyLabel('Mod+V'), onSelect: () => void pasteCells(false) },
         { label: 'Paste values', icon: <ClipboardPaste size={14} />, shortcut: keyLabel('Mod+Shift+V'), onSelect: () => void pasteCells(true) },
@@ -1052,6 +1220,10 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     openLink,
     askLink,
     setLink,
+    pivots,
+    openPivotMenu,
+    foldPivot,
+    openInPivot,
   })
   actionsRef.current = {
     edit,
@@ -1079,6 +1251,10 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     openLink,
     askLink,
     setLink,
+    pivots,
+    openPivotMenu,
+    foldPivot,
+    openInPivot,
   }
   const stableGrid = useMemo(
     () => ({
@@ -1094,6 +1270,9 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       } satisfies EditorHooks,
       onChartMenu: (index: number, x: number, y: number) => actionsRef.current.chartMenu(index, x, y),
       onFilter: (row: number, col: number, button: DOMRect) => actionsRef.current.openFilter(row, col, button),
+      onPivotMenu: (mark: PivotMark, button: DOMRect) => actionsRef.current.openPivotMenu(mark, button),
+      onPivotFold: (mark: PivotMark) => actionsRef.current.foldPivot(mark),
+      onOpenPivot: (row: number, col: number) => actionsRef.current.openInPivot(row, col),
     }),
     [],
   )
@@ -1151,6 +1330,14 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       } satisfies SortFilterActions,
     }),
     [engine, format, run],
+  )
+  const stablePivots = useMemo(
+    (): PivotActions => ({
+      change: (view, ...ops) => actionsRef.current.pivots.change(view, ...ops),
+      refreshAll: () => actionsRef.current.pivots.refreshAll(),
+      open: (dialog) => actionsRef.current.pivots.open(dialog),
+    }),
+    [],
   )
   const stableComments = useMemo(
     (): CommentActions => ({
@@ -1222,6 +1409,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
               onGroupMenu={stableInspector.onGroupMenu}
               onHeaders={stableInspector.onHeaders}
               sortFilter={stableInspector.sortFilter}
+              pivots={stablePivots}
               onOpenBordersMenu={stableInspector.onOpenBordersMenu}
               draftComment={draftComment}
               noteAsked={noteAsked}
@@ -1263,6 +1451,9 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             onSelectChart={setChartSel}
             onChartMenu={stableGrid.onChartMenu}
             onFilter={stableGrid.onFilter}
+            onPivotMenu={stableGrid.onPivotMenu}
+            onPivotFold={stableGrid.onPivotFold}
+            onOpenPivot={stableGrid.onOpenPivot}
             onHoverCell={hoverCell}
             ends={paged && pageEnds?.sheet === sheet ? pageEnds : null}
             onOpenCell={stableLinks.openCell}
@@ -1300,6 +1491,37 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           actions={stableInspector.sortFilter}
           onClose={() => {
             setFilterMenu(null)
+            focusCells()
+          }}
+        />
+      )}
+      {pivotMenu && (
+        <PivotFilter
+          engine={engine}
+          mark={pivotMenu.mark}
+          anchor={pivotMenu.anchor}
+          actions={stablePivots}
+          onClose={() => {
+            setPivotMenu(null)
+            focusCells()
+          }}
+        />
+      )}
+      {pivotDialog && (
+        <PivotDialogs
+          engine={engine}
+          {...pivotDialog}
+          onChange={(...ops) => pivotDialog.view && pivots.change(pivotDialog.view, ...ops)}
+          onCreate={(source, place) => {
+            const to = place === null ? null : pivotCell(place)
+            if (place === null || to) void askPivot('Can’t make a PivotTable', (over) => engine.createPivot(source, to, over))
+          }}
+          onMove={(place) => {
+            const to = pivotCell(place)
+            if (to && pivotDialog.view) pivots.change(pivotDialog.view, { do: 'move', sheet: to[0], row: to[1], col: to[2] })
+          }}
+          onClose={() => {
+            setPivotDialog(null)
             focusCells()
           }}
         />
@@ -1642,6 +1864,7 @@ const SheetInspector = memo(function SheetInspector({
   onGroupMenu,
   onHeaders,
   sortFilter,
+  pivots,
   onOpenBordersMenu,
   draftComment,
   noteAsked,
@@ -1661,6 +1884,7 @@ const SheetInspector = memo(function SheetInspector({
   onGroupMenu: (x: number, y: number) => void
   onHeaders: () => void
   sortFilter: SortFilterActions
+  pivots: PivotActions
   onOpenBordersMenu: (x: number, y: number) => void
   draftComment: DraftComment | null
   noteAsked: { id: string } | null
@@ -1669,10 +1893,12 @@ const SheetInspector = memo(function SheetInspector({
   links: { open: (link: { address: string }) => void; set: (typed: string | null) => void }
 }) {
   const csv = useEngineSelector(engine, (e) => e.state.csv, false)
+  const inPivot = useEngineSelector(engine, (e) => !!e.pivotAt(), false)
   return (
     <InspectorBlocks
       kind="xlsx"
       blocks={{
+        pivot: inPivot && <PivotPanel engine={engine} actions={pivots} />,
         cells: (
           <CellNumberFormatSection engine={engine} onFormat={onFormat}>
             <CellTextSection engine={engine} onFormat={onFormat} />
@@ -1699,7 +1925,7 @@ const SheetInspector = memo(function SheetInspector({
             {chartNote && !csv && <p className="ed-empty">{chartNote}</p>}
           </Section>
         ),
-        table: <TableSection engine={engine} onRun={onRun} />,
+        table: <TableSection engine={engine} onRun={onRun} onPivot={() => pivots.open({ kind: 'create' })} />,
         conditional: <ConditionalSection engine={engine} onRun={onRun} />,
         validation: <ValidationSection engine={engine} onRun={onRun} />,
         'rows-columns': <SheetGridSizeSection engine={engine} onRun={onRun} onOpenFreezeMenu={onOpenFreezeMenu} onGroupMenu={onGroupMenu} />,

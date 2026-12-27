@@ -99,6 +99,7 @@ const all = [
   ['tests/stress/ui/sheets-links.mjs', 3],
   ['tests/stress/ui/sheets-notes.mjs', 4],
   ['tests/stress/ui/sheets-sort-filter.mjs', 3],
+  ['tests/stress/ui/sheets-pivot.mjs', 5],
   ['tests/stress/ui/sheets-find.mjs', 3],
   ['tests/stress/ui/sheets-print.mjs', 3],
   ['tests/stress/ui/sheets-page-setup.mjs', 3],

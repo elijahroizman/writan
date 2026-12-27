@@ -206,6 +206,10 @@
   width: 260px;
 }
 
+.filter-head {
+  padding: 4px 2px 6px;
+}
+
 .filter-body {
   display: flex;
   flex-direction: column;
@@ -390,4 +394,75 @@
     position: relative;
     overflow: hidden;
   }
+}
+
+/* A PivotTable's fields, and the areas they go in. */
+.pivot-fields {
+  display: flex;
+  flex-direction: column;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.pivot-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  flex: none;
+  padding-inline-start: 8px;
+  touch-action: none;
+}
+
+.pivot-area {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-sm);
+}
+
+.pivot-area.over {
+  background: var(--accent-soft);
+}
+
+.pivot-area-name {
+  padding: 4px 8px 2px;
+  color: var(--fg-faint);
+  font-size: 12px;
+}
+
+.pivot-area .act {
+  touch-action: none;
+}
+
+.pivot-area .act.dragging {
+  opacity: 0.4;
+}
+
+.pivot-area .act.before {
+  box-shadow: 0 -2px 0 var(--accent);
+}
+
+.pivot-drop {
+  height: 2px;
+  background: var(--accent);
+}
+
+/* What's being dragged, beside the pointer. */
+.pivot-ghost {
+  position: fixed;
+  z-index: 60;
+  max-width: 220px;
+  padding: 4px 8px;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--raised);
+  box-shadow: var(--shadow-pop);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.pivot-dialog {
+  width: 420px;
+  align-items: stretch;
 }

@@ -66,6 +66,7 @@ export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]>
     { id: 'check', label: 'Check' },
   ],
   xlsx: [
+    { id: 'pivot', label: 'PivotTable', when: 'With a PivotTable selected' },
     { id: 'cells', label: 'Cells' },
     { id: 'alignment', label: 'Alignment' },
     { id: 'comments', label: 'Comments' },
@@ -126,9 +127,10 @@ export function validateSidebar(kind: SidebarKind, raw: unknown): SidebarConfig 
       }
     }
   }
-  for (const id of defaults) {
-    if (!seen.has(id)) order.push(id)
-  }
+  // One that's new since goes after the one it's after by default.
+  defaults.forEach((id, i) => {
+    if (!seen.has(id)) order.splice(i ? order.indexOf(defaults[i - 1]) + 1 : 0, 0, id)
+  })
   const hiddenSeen = new Set<string>()
   const hidden: string[] = []
   if (Array.isArray(raw.hidden)) {

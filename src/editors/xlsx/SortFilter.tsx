@@ -3,6 +3,7 @@
 
 import { ArrowDownAZ, ArrowDownZA, ArrowUpDown, Funnel, FunnelX, Plus, RotateCw, Search, Sigma, Trash2 } from 'lucide-react'
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Act, ActGrid } from '../blocks'
 import { Button, Checkbox, IconButton, Modal, Section, SelectField, TextField } from '../../components/ui'
@@ -62,10 +63,10 @@ export const SortFilterSection = memo(function SortFilterSection({ engine, actio
   )
 })
 
-const CONDITIONS = [
+const CONDITIONS: FilterChoice[] = [
   { value: '', label: 'Any value' },
-  { value: 'equals', label: 'Is' },
-  { value: 'notEqual', label: 'Is not' },
+  { value: 'equals', label: 'Is', blank: true },
+  { value: 'notEqual', label: 'Is not', blank: true },
   { value: 'contains', label: 'Contains' },
   { value: 'notContains', label: 'Doesn’t contain' },
   { value: 'beginsWith', label: 'Begins with' },
@@ -74,7 +75,7 @@ const CONDITIONS = [
   { value: 'greaterThanOrEqual', label: 'At least, or from' },
   { value: 'lessThan', label: 'Less than, or before' },
   { value: 'lessThanOrEqual', label: 'At most, or until' },
-  { value: 'between', label: 'Between' },
+  { value: 'between', label: 'Between', values: 2 },
 ]
 /** The values listed at once. The rest are found by searching. */
 const LISTED = 500
@@ -82,29 +83,80 @@ const LISTED = 500
 /** The menu under a filter's header button: sort by the column, or pick what it shows. */
 export function FilterMenu({ engine, row, col, anchor, actions, onClose }: { engine: SheetsEngine; row: number; col: number; anchor: { x: number; y: number }; actions: SortFilterActions; onClose: () => void }) {
   const [info] = useState<FilterColumn | null>(() => engine.filterColumn(engine.state.sheet, row, col))
-  const [condition, setCondition] = useState<FilterCondition>(info?.condition ?? { op: '', value: '', value2: '' })
+  useEffect(() => {
+    if (!info) onClose()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [info])
+  if (!info) return null
+  return (
+    <FilterBox
+      title={info.header.trim() || `column ${columnName(col)}`}
+      anchor={anchor}
+      items={info.items}
+      numeric={info.numeric}
+      active={info.active}
+      clear="Clear this column’s filter"
+      note={info.other ? 'This column has a kind of filter Writan can’t change, such as one by color. What you pick here replaces it.' : undefined}
+      conditions={CONDITIONS}
+      condition={info.condition}
+      onSort={(desc) => actions.sort([{ col, desc }], { row })}
+      onClear={() => actions.setFilter(row, col, [], null)}
+      onPick={(off) => actions.setFilter(row, col, off, null)}
+      onCondition={(condition) => actions.setFilter(row, col, [], condition)}
+      onClose={onClose}
+    />
+  )
+}
+
+/** A condition to filter by. `values` is how many it needs typed, 1 unless it says; `blank` ones can be empty. */
+export interface FilterChoice {
+  value: string
+  label: string
+  values?: 0 | 1 | 2
+  blank?: boolean
+  /** It goes by what the items come to in one of `measures`. */
+  measured?: boolean
+}
+
+/** What a filter's menu has, whatever it filters. */
+export function FilterBox({ title, anchor, head, items, numeric, active, clear, note, conditions, condition: now, measures, onSort, onClear, onPick, onCondition, onClose }: {
+  title: string
+  anchor: { x: number; y: number }
+  /** What goes over the rest. */
+  head?: ReactNode
+  items: { label: string; on: boolean }[]
+  numeric: boolean
+  active: boolean
+  clear: string
+  note?: string
+  conditions: FilterChoice[]
+  condition: (FilterCondition & { measure?: number }) | null
+  measures?: { value: string; label: string }[]
+  onSort: (desc: boolean) => void
+  onClear: () => void
+  /** Leaves these out. */
+  onPick: (off: string[]) => void
+  onCondition: (condition: FilterCondition & { measure: number }) => void
+  onClose: () => void
+}) {
+  const [condition, setCondition] = useState({ op: '', value: '', value2: '', ...now, measure: now?.measure ?? 0 })
   const [query, setQuery] = useState('')
-  const [picked, setPicked] = useState(() => new Set(info?.items.filter((i) => i.on).map((i) => i.label)))
+  const [picked, setPicked] = useState(() => new Set(items.filter((i) => i.on).map((i) => i.label)))
   const box = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState(anchor)
   useLayoutEffect(() => {
     const r = box.current!.getBoundingClientRect()
     setPos({ x: Math.max(8, Math.min(anchor.x, window.innerWidth - r.width - 8)), y: Math.max(8, Math.min(anchor.y, window.innerHeight - r.height - 8)) })
   }, [anchor, condition.op])
-  useEffect(() => {
-    if (!info) onClose()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [info])
-  if (!info) return null
 
   const q = query.trim().toLowerCase()
   const name = (label: string) => label || '(Blanks)'
-  const found = q ? info.items.filter((i) => name(i.label).toLowerCase().includes(q)) : info.items
+  const found = q ? items.filter((i) => name(i.label).toLowerCase().includes(q)) : items
   const search = (text: string) => {
     setQuery(text)
     // As in Excel: searching picks what it finds, and clearing it picks everything again.
     const t = text.trim().toLowerCase()
-    setPicked(new Set(info.items.filter((i) => !t || name(i.label).toLowerCase().includes(t)).map((i) => i.label)))
+    setPicked(new Set(items.filter((i) => !t || name(i.label).toLowerCase().includes(t)).map((i) => i.label)))
   }
   const toggle = (labels: string[], on: boolean) =>
     setPicked((p) => {
@@ -116,18 +168,19 @@ export function FilterMenu({ engine, row, col, anchor, actions, onClose }: { eng
       return next
     })
   const any = found.some((i) => picked.has(i.label))
-  const ready = condition.op ? condition.op === 'equals' || condition.op === 'notEqual' || !!condition.value.trim() && (condition.op !== 'between' || !!condition.value2.trim()) : any
+  const choice = conditions.find((c) => c.value === condition.op)
+  const values = choice?.values ?? 1
+  const ready = condition.op ? choice?.blank || ((!values || !!condition.value.trim()) && (values < 2 || !!condition.value2.trim())) : any
   const apply = () => {
     if (!ready) return
     onClose()
-    if (condition.op) actions.setFilter(row, col, [], condition)
-    else actions.setFilter(row, col, info.items.filter((i) => !picked.has(i.label)).map((i) => i.label), null)
+    if (condition.op) onCondition(condition)
+    else onPick(items.filter((i) => !picked.has(i.label)).map((i) => i.label))
   }
   const act = (f: () => void) => () => {
     onClose()
     f()
   }
-  const header = info.header.trim() || `column ${columnName(col)}`
   return createPortal(
     <>
       <div className="menu-backdrop" onMouseDown={onClose} onContextMenu={(e) => (e.preventDefault(), onClose())} />
@@ -135,7 +188,7 @@ export function FilterMenu({ engine, row, col, anchor, actions, onClose }: { eng
         ref={box}
         className="menu filter-menu"
         role="dialog"
-        aria-label={`Filter ${header}`}
+        aria-label={`Filter ${title}`}
         style={{ left: pos.x, top: pos.y }}
         onKeyDown={(e) => {
           e.stopPropagation()
@@ -143,25 +196,27 @@ export function FilterMenu({ engine, row, col, anchor, actions, onClose }: { eng
           else if (e.key === 'Enter' && (e.target as Element).matches('input:not([type="checkbox"])')) apply()
         }}
       >
-        <button type="button" className="menu-item" onClick={act(() => actions.sort([{ col, desc: false }], { row }))}>
+        {head && <div className="filter-head">{head}</div>}
+        <button type="button" className="menu-item" onClick={act(() => onSort(false))}>
           <ArrowDownAZ size={14} />
-          <span className="label">{info.numeric ? 'Sort smallest to largest' : 'Sort A to Z'}</span>
+          <span className="label">{numeric ? 'Sort smallest to largest' : 'Sort A to Z'}</span>
         </button>
-        <button type="button" className="menu-item" onClick={act(() => actions.sort([{ col, desc: true }], { row }))}>
+        <button type="button" className="menu-item" onClick={act(() => onSort(true))}>
           <ArrowDownZA size={14} />
-          <span className="label">{info.numeric ? 'Sort largest to smallest' : 'Sort Z to A'}</span>
+          <span className="label">{numeric ? 'Sort largest to smallest' : 'Sort Z to A'}</span>
         </button>
-        <button type="button" className="menu-item" disabled={!info.active} onClick={act(() => actions.setFilter(row, col, [], null))}>
+        <button type="button" className="menu-item" disabled={!active} onClick={act(onClear)}>
           <FunnelX size={14} />
-          <span className="label">Clear this column’s filter</span>
+          <span className="label">{clear}</span>
         </button>
         <div className="filter-body">
-          {info.other && <p className="ed-empty">This column has a kind of filter Writan can’t change, such as one by color. What you pick here replaces it.</p>}
-          <SelectField label="Show" value={condition.op} options={CONDITIONS} onChange={(op) => setCondition((c) => ({ ...c, op }))} />
+          {note && <p className="ed-empty">{note}</p>}
+          <SelectField label="Show" value={condition.op} options={conditions} onChange={(op) => setCondition((c) => ({ ...c, op }))} />
           {condition.op ? (
             <>
-              <TextField autoFocus aria-label="Value" placeholder={condition.op === 'between' ? 'From' : 'Value'} value={condition.value} onChange={(e) => setCondition({ ...condition, value: e.currentTarget.value })} />
-              {condition.op === 'between' && <TextField aria-label="Second value" placeholder="To" value={condition.value2} onChange={(e) => setCondition({ ...condition, value2: e.currentTarget.value })} />}
+              {choice?.measured && <SelectField label="By" value={String(condition.measure)} options={measures ?? []} onChange={(v) => setCondition({ ...condition, measure: Number(v) })} />}
+              {values > 0 && <TextField autoFocus aria-label="Value" placeholder={values > 1 ? 'From' : 'Value'} value={condition.value} onChange={(e) => setCondition({ ...condition, value: e.currentTarget.value })} />}
+              {values > 1 && <TextField aria-label="Second value" placeholder="To" value={condition.value2} onChange={(e) => setCondition({ ...condition, value2: e.currentTarget.value })} />}
             </>
           ) : (
             <>

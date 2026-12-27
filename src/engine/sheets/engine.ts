@@ -11,6 +11,7 @@ import type { AltText } from '../alt'
 import type { PaintItem, PaintStyle } from '../paint'
 import { cutWent, type SheetClipboard } from './clipboard'
 import type { HeaderPart, PageFields, PageSetup } from './pages'
+import { IN_PIVOT, type PivotItem, type PivotMark, type PivotOp, type PivotRefusal, type PivotStyle, type PivotView } from './pivot'
 import type { SheetsDoc } from '../wasm/office_sheets_wasm'
 
 /** A clipped, single-span cell, or one escaped decoration or rich group. */
@@ -667,6 +668,10 @@ function serialNow() {
   return (d.getTime() - d.getTimezoneOffset() * 60_000) / 86_400_000 + 25569
 }
 
+/** The commands whose callers say why they didn't run. */
+const SAYS_WHY = new Set(['sort', 'toggleFilter', 'createTable', 'subtotal', 'autoOutline'])
+const WHOLE = { r0: 0, c0: 0, r1: 1_048_575, c1: 16_383 }
+
 export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   readonly kind = 'sheets'
   /** `veryHidden` ones are hidden so that Excel doesn't offer to show them. */
@@ -747,6 +752,12 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     // A version in the history can be looked around, not changed.
     if (this.readOnly && cmd.cmd !== 'select') return null as T
     const isU32 = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 0xffff_ffff
+    if (cmd.cmd === 'clear' && this.clearsPivots(cmd)) return null as T
+    const refused = this.pivotRefuses(cmd)
+    if (refused) {
+      if (!SAYS_WHY.has(cmd.cmd)) this.onRefused?.(refused)
+      return { error: refused } as T
+    }
     if (cmd.cmd === 'input' && isU32(cmd.sheet) && isU32(cmd.row) && isU32(cmd.col) && typeof cmd.text === 'string' && !/[\uD800-\uDFFF]/.test(cmd.text)) {
       this.doc.inputCell(cmd.sheet, cmd.row, cmd.col, cmd.text, cmd.inPlace === true)
       this.refresh()
@@ -793,6 +804,8 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     if (hit && hit.revision === this.gridRevision) return hit.g
     const g = new Geometry(JSON.parse(this.doc.grid(sheet)))
     this.geometry.set(sheet, { revision: this.gridRevision, g })
+    // Its PivotTables' styles are drawn by code that loads on demand.
+    if (!this.module.hasOnDemand() && this.module.onDemandWanted()) this.wantShapes()
     return g
   }
 
@@ -881,17 +894,174 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     if (this.disposed) return
     this.pictureCache.clear()
     this.mediaVersion++
-    this.notify()
+    this.relay(() => {
+      this.doc.drawAgain()
+      this.refresh()
+    })
+  }
+
+  // ── PivotTables
+  /** Hears why a command wasn't run, to say it. */
+  onRefused: ((why: string) => void) | null = null
+  private pivotHere: { key: string; view: PivotView | null } = { key: '', view: null }
+  private marks = new Map<number, { revision: number; marks: PivotMark[] }>()
+
+  /** Asks about the PivotTables. Null while the code that answers hasn't loaded (`loadCommands`). */
+  private askPivots<T>(ask: { ask: string; [key: string]: unknown }): T | null {
+    if (!this.module.hasOnDemand()) return null
+    const out = this.doc.pivot(JSON.stringify(ask))
+    return out ? (JSON.parse(out) as T) : null
+  }
+
+  /** Whether a range has some (1) or all (2) of a PivotTable's cells, or none (0). */
+  pivotIn(sheet: number, { r0, c0, r1, c1 }: { r0: number; c0: number; r1: number; c1: number }) {
+    return this.doc.pivotIn(sheet, r0, c0, r1, c1)
+  }
+
+  hasPivots() {
+    return this.sheets.some((_, i) => this.pivotIn(i, WHOLE) > 0)
+  }
+
+  /** The PivotTable a cell is in, the active one unless it says. */
+  pivotAt(sheet = this.state.sheet, [row, col] = this.state.focus): PivotView | null {
+    const key = [this.revision, sheet, row, col, this.module.hasOnDemand()].join()
+    if (this.pivotHere.key !== key) {
+      const on = this.doc.pivotIn(sheet, row, col, row, col) > 0
+      this.pivotHere = { key, view: on ? this.askPivots<PivotView>({ ask: 'at', sheet, row, col }) : null }
+    }
+    return this.pivotHere.view
+  }
+
+  /** The PivotTable called `name` on a sheet. */
+  pivotNamed(sheet: number, name: string) {
+    return this.askPivots<PivotView>({ ask: 'view', sheet, name })
+  }
+
+  /** A sheet's PivotTables: their names and ranges. */
+  pivotsOf(sheet: number) {
+    return this.askPivots<[name: string, range: string][]>({ ask: 'list', sheet }) ?? []
+  }
+
+  pivotItems(sheet: number, name: string, field: number) {
+    return this.askPivots<PivotItem[]>({ ask: 'items', sheet, name, field }) ?? []
+  }
+
+  pivotStyles() {
+    return this.askPivots<PivotStyle[]>({ ask: 'styles' }) ?? []
+  }
+
+  /** The buttons on a sheet's PivotTables, worked out once per change. */
+  pivotMarks(sheet: number): PivotMark[] {
+    const hit = this.marks.get(sheet)
+    if (hit && hit.revision === this.revision) return hit.marks
+    const any = this.pivotIn(sheet, WHOLE) > 0
+    const marks = any ? this.askPivots<PivotMark[]>({ ask: 'marks', sheet }) : []
+    if (marks) this.marks.set(sheet, { revision: this.revision, marks })
+    return marks ?? []
+  }
+
+  private pivotDo<T>(ask: { ask: string; [key: string]: unknown }): T | PivotRefusal | null {
+    if (this.readOnly) return null
+    if (!this.module.hasOnDemand()) return { error: 'Check your connection and try again.' }
+    const out = this.askPivots<T | PivotRefusal>(ask)
+    this.refresh()
+    return out
+  }
+
+  /** Changes a PivotTable, or says why it can't. */
+  changePivot(sheet: number, name: string, op: PivotOp, over = false) {
+    return this.pivotDo<never>({ ask: 'change', sheet, name, op, over })
+  }
+
+  /** The list a range is in, or the range itself, as someone would type it. */
+  pivotSource(source: string, sheet = this.state.sheet) {
+    const out = this.askPivots<string | PivotRefusal>({ ask: 'source', sheet, source })
+    return typeof out === 'string' ? out : source
+  }
+
+  /** Makes a PivotTable of a range, a table or a name, on a new sheet or at a cell. */
+  createPivot(source: string, to: [sheet: number, row: number, col: number] | null, over = false, sheet = this.state.sheet) {
+    return this.pivotDo<{ sheet: number; name: string }>({ ask: 'create', sheet, source, to, over })
+  }
+
+  /** Refreshes them all. Gives the names of those that can't be, each with why. */
+  refreshPivots(over = false) {
+    return this.pivotDo<{ left: [name: string, why: string][] }>({ ask: 'refreshAll', over })
+  }
+
+  /** Refreshes those that ask for it when their workbook opens. Changes nothing where the data is as it was. */
+  async refreshOnOpen() {
+    if (this.readOnly || !this.hasPivots()) return
+    await this.loadCommands()
+    if (!this.disposed) this.pivotDo({ ask: 'refreshAll', opening: true })
+  }
+
+  /** Lists what a cell of a PivotTable sums up on a new sheet. */
+  pivotDetails(sheet: number, row: number, col: number) {
+    return this.pivotDo<{ sheet: number }>({ ask: 'details', sheet, row, col })
+  }
+
+  /** Clearing all of a PivotTable takes it away, as in Excel, with the cells around it cleared too. */
+  private clearsPivots(cmd: Record<string, unknown>) {
+    const sheet = cmd.sheet as number
+    const range = cmd.range as { r0: number; c0: number; r1: number; c1: number }
+    if (this.pivotIn(sheet, range) !== 2 || !this.module.hasOnDemand()) return false
+    this.doc.command('{"cmd":"beginGroup"}')
+    for (const [name, at] of this.pivotsOf(sheet)) {
+      const r = rangeOf(at)
+      if (r && r.r0 >= range.r0 && r.r1 <= range.r1 && r.c0 >= range.c0 && r.c1 <= range.c1) this.askPivots({ ask: 'change', sheet, name, op: { do: 'delete' } })
+    }
+    this.doc.command(JSON.stringify(cmd))
+    this.doc.command('{"cmd":"endGroup"}')
+    this.refresh()
+    return true
+  }
+
+  /** Why a command can't be run where a PivotTable is, or null. */
+  private pivotRefuses(cmd: Record<string, unknown> & { cmd: string }): string | null {
+    const sheet = cmd.sheet as number
+    type R = { r0: number; c0: number; r1: number; c1: number }
+    const touches = (r: R) => this.doc.pivotIn(sheet, Math.min(r.r0, r.r1), Math.min(r.c0, r.c1), Math.max(r.r0, r.r1), Math.max(r.c0, r.c1))
+    const splits = (rows: boolean, at: number, n: number) => this.doc.splitsPivot(sheet, rows, at, n)
+    switch (cmd.cmd) {
+      case 'input': {
+        const { row, col } = cmd as unknown as { row: number; col: number }
+        return touches({ r0: row, c0: col, r1: row, c1: col }) ? IN_PIVOT : null
+      }
+      case 'clear':
+        return touches(cmd.range as R) ? IN_PIVOT : null
+      case 'cut':
+      case 'merge':
+      case 'sort':
+      case 'toggleFilter':
+      case 'createTable':
+      case 'subtotal':
+      case 'autoOutline':
+        return cmd.range && touches(cmd.range as R) ? IN_PIVOT : null
+      case 'autofill':
+        return touches(cmd.target as R) ? IN_PIVOT : null
+      case 'shiftRows':
+        return splits(true, cmd.at as number, cmd.n as number) ? IN_PIVOT : null
+      case 'shiftCols':
+        return splits(false, cmd.at as number, cmd.n as number) ? IN_PIVOT : null
+      case 'deleteVisibleRows':
+        return splits(true, cmd.from as number, (cmd.from as number) - (cmd.to as number) - 1) ? IN_PIVOT : null
+      default:
+        return null
+    }
   }
 
   /** A sheet's pictures, shapes and controls as display lists, back to front, for a PDF or a picture of
    * the sheet, where they're drawn (`Geometry.left`). Waits for the code that draws them, and fails if
    * it can't be had, or with `anyway` leaves the shapes out. */
   async paintPictures(sheet: number, anyway = false): Promise<{ view: PictureView; item: PaintItem }[]> {
-    if (this.picturesOf(sheet).some((p) => !p.media)) {
+    const drawn = this.picturesOf(sheet).some((p) => !p.media)
+    if (drawn || (!this.module.hasOnDemand() && this.pivotIn(sheet, WHOLE))) {
       await loadOnDemand('sheets', this.module).catch((err: unknown) => {
-        if (!anyway) throw new Error('Something in this workbook couldn’t be drawn. Check your connection and try again.', { cause: err })
+        if (drawn && !anyway) throw new Error('Something in this workbook couldn’t be drawn. Check your connection and try again.', { cause: err })
       })
+      // Its cells can have been drawn before the style of the PivotTables in it was here.
+      if (!this.disposed) this.doc.drawAgain()
     }
     if (this.disposed) throw new Error('The document closed.')
     const views = this.picturesOf(sheet)
@@ -932,6 +1102,13 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   /** Pastes over a range, the selected cells unless it says. `values` leaves formulas and formats behind. */
   paste(data: SheetClipboard, values = false, { r0, c0, r1, c1 } = this.range, sheet = this.state.sheet) {
     if (this.readOnly) return
+    if (this.pivotIn(sheet, WHOLE)) {
+      // As many cells as were copied, or as the text has lines and tabs.
+      const copied = rangeOf(/"source":"([A-Z0-9:]+)"/.exec(data.spreadsheet ?? '')?.[1] ?? '')
+      const lines = data.text.split('\n')
+      const size = copied ? { rows: copied.r1 - copied.r0 + 1, cols: copied.c1 - copied.c0 + 1 } : { rows: lines.length, cols: lines.reduce((n, l) => Math.max(n, l.split('\t').length), 1) }
+      if (this.pivotIn(sheet, { r0, c0, r1: Math.max(r1, r0 + size.rows - 1), c1: Math.max(c1, c0 + size.cols - 1) })) return this.onRefused?.(IN_PIVOT)
+    }
     const went = this.doc.pasteCells(sheet, r0, c0, r1, c1, data.text, data.spreadsheet ?? undefined, values)
     this.refresh()
     if (went) cutWent(went)
@@ -1049,6 +1226,14 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     const { sheet, anchor, focus } = this.state
     return JSON.stringify({ sheet: this.sheets[sheet]?.name ?? null, a: anchor, f: focus })
   }
+}
+
+/** `A1:B5` as rows and columns from 0. */
+function rangeOf(a1: string) {
+  const m = /^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/.exec(a1)
+  if (!m) return null
+  const col = (s: string) => [...s].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1
+  return { r0: Number(m[2]) - 1, c0: col(m[1]), r1: Number(m[4] ?? m[2]) - 1, c1: col(m[3] ?? m[1]) }
 }
 
 export { columnName } from '../../lib/columnName'
