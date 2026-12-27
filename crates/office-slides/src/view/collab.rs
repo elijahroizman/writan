@@ -26,7 +26,7 @@ use office_engine::trail::Trail;
 use serde_json::{json, Value};
 
 use super::footers::kind_of;
-use super::{SStep, Sel, SlidesView};
+use super::{SStep, Sel, SlidesView, DESIGNS};
 
 impl SStep {
     /// The step that takes the change back.
@@ -478,7 +478,11 @@ impl SlidesView {
         match step {
             SStep::Deck { before, after } => {
                 let live = self.slides();
-                match merge_deck(before, live, after, false) {
+                let merged = merge_deck(before, live, after, false).map(|mut merged| {
+                    merged.iter_mut().for_each(|s| self.on_layout(s, None));
+                    merged
+                });
+                match merged {
                     // Someone else took out the slides it would.
                     Some(merged) if merge::same(&merged[..], live) && before.iter().any(|b| !after.iter().any(|a| a.part == b.part)) => {
                         Back::Stays
@@ -634,7 +638,8 @@ impl SlidesView {
 
 impl Shared for SlidesView {
     type Step = SStep;
-    type Mark = Sel;
+    /// What's picked, and the part of the layout or master it's on.
+    type Mark = (Sel, Option<String>);
 
     fn replica(&mut self) -> &mut Option<Replica<SStep>> {
         &mut self.replica
@@ -820,12 +825,12 @@ impl Shared for SlidesView {
         self.apply(step, true);
     }
 
-    fn mark(&self) -> Sel {
-        self.sel.clone()
+    fn mark(&self) -> Self::Mark {
+        let part = self.shown().filter(|_| self.sel.active >= DESIGNS).and_then(|s| s.part.clone());
+        (self.sel.clone(), part)
     }
 
-    fn restore(&mut self, mark: Sel, through: &[SStep]) {
-        let mut sel = mark;
+    fn restore(&mut self, (mut sel, design): Self::Mark, through: &[SStep]) {
         for step in through {
             // Keep the selection on the same slide when slides were added or removed before it.
             if let SStep::Deck { before, after } = step {
@@ -833,6 +838,13 @@ impl Shared for SlidesView {
                     sel.active =
                         after.iter().position(|s| if was.part.is_some() { s.part == was.part } else { s == was }).unwrap_or(sel.active);
                 }
+            }
+        }
+        // The same layout, wherever it is now. If it's gone, what took its place is shown.
+        if sel.active >= DESIGNS {
+            match design.and_then(|part| self.design_index(&part)).filter(|at| self.slide(DESIGNS + at).is_some()) {
+                Some(at) => sel.active = DESIGNS + at,
+                None => sel = self.sel.clone(),
             }
         }
         self.sel = sel;
@@ -2067,6 +2079,58 @@ mod tests {
         assert!(!room.views[0].undo());
         room.sync();
         assert!(room.views.iter().all(|v| named(v) == "A 2, Theirs 2"));
+    }
+
+    #[test]
+    fn a_layout_stays_shown_as_others_change_the_list() {
+        let mut room = Room::new(&[&["One"], &["Two"]], 2);
+        for v in &mut room.views {
+            v.load_designs();
+        }
+        assert!(room.views[1].add_layout(DESIGNS + 1, true) && room.views[1].add_layout(DESIGNS + 2, true));
+        room.sync();
+        let shown = |v: &SlidesView| v.shown().and_then(|s| s.part.clone());
+        room.views[0].set_active(DESIGNS + 2);
+        let part = shown(&room.views[0]);
+        room.views[1].move_layout(DESIGNS + 2, 0);
+        room.sync();
+        assert_eq!((room.views[0].sel.active, shown(&room.views[0])), (DESIGNS + 1, part.clone()));
+        room.views[0].insert_shape("rect");
+        room.sync();
+        room.views[1].move_layout(DESIGNS + 1, 2);
+        room.sync();
+        room.views[0].set_active(DESIGNS + 1);
+        assert!(room.views[0].undo());
+        assert_eq!(shown(&room.views[0]), part);
+        // Deleted, another one is shown, with nothing in it picked.
+        room.sync();
+        let at = room.views[1].design_index(part.as_deref().unwrap()).unwrap();
+        assert!(room.views[1].delete_layout(DESIGNS + at));
+        room.sync();
+        let v = &room.views[0];
+        assert!(v.sel.active >= DESIGNS && v.shown().is_some() && v.sel.frames.is_empty());
+    }
+
+    #[test]
+    fn a_slide_brought_back_isnt_on_a_layout_deleted_since() {
+        let mut room = Room::new(&[&["One"], &["Two"], &["Three"]], 2);
+        assert!(room.views[0].add_layout(DESIGNS + 1, true));
+        let part = room.views[0].slide(DESIGNS + 2).unwrap().part.clone().unwrap();
+        room.views[0].set_active(2);
+        room.views[0].apply_layout(&part);
+        room.sync();
+        room.views[0].delete_slides(&[2]);
+        room.sync();
+        room.views[1].set_active(0);
+        room.views[1].insert_shape("rect");
+        assert!(room.views[1].delete_layout(DESIGNS + 2));
+        room.sync();
+        assert!(room.views[0].undo());
+        let there = |v: &SlidesView| crate::template(&v.doc, v.slides()[2].layout.as_deref()).is_some();
+        assert!(there(&room.views[0]));
+        room.sync();
+        room.agree();
+        assert!(room.views.iter().all(there));
     }
 
     #[test]

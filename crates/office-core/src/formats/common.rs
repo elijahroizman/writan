@@ -131,16 +131,16 @@ pub struct Out<'a> {
     pub same: bool,
     media: std::collections::HashMap<String, String>,
     media_folder: &'static str,
-    /// Names new media by their ids, for a part that's written over and over: it finds them there.
-    pub by_id: bool,
+    /// Names new media by their bytes, for a part that's written over and over: it finds them there.
+    pub by_bytes: bool,
 }
 
-/// What new media's parts start with when they're named by their ids ([`Out::by_id`]).
-pub const MEDIA_BY_ID: &str = "ppt/media/design-";
+/// What new media's parts start with when they're named by their bytes ([`Out::by_bytes`]).
+pub const MEDIA_BY_BYTES: &str = "ppt/media/design-";
 
 impl<'a> Out<'a> {
     pub fn new(doc: &'a Document, pkg: Package, same: bool, media_folder: &'static str) -> Out<'a> {
-        Out { doc, pkg, same, media: Default::default(), media_folder, by_id: false }
+        Out { doc, pkg, same, media: Default::default(), media_folder, by_bytes: false }
     }
 
     /// The part holding media `id` in the package being written, copying or adding it if needed.
@@ -154,12 +154,15 @@ impl<'a> Out<'a> {
         } else {
             let ext = crate::opc::content_types::types::extension_for(&m.content_type).unwrap_or_else(|| crate::opc::names::extension(id));
             let ext = if ext.is_empty() { "bin".to_string() } else { ext };
-            let part = match self.by_id {
-                true => format!("{MEDIA_BY_ID}{}.{ext}", id.replace(|c: char| !c.is_ascii_alphanumeric(), "-")),
-                false => self.pkg.unused_name(&format!("{}/image{{}}.{ext}", self.media_folder)),
+            let bytes = self.doc.media_bytes(id)?;
+            let part = if self.by_bytes {
+                let mut hash = std::hash::DefaultHasher::new();
+                std::hash::Hasher::write(&mut hash, &bytes);
+                format!("{MEDIA_BY_BYTES}{:016x}.{ext}", std::hash::Hasher::finish(&hash))
+            } else {
+                self.pkg.unused_name(&format!("{}/image{{}}.{ext}", self.media_folder))
             };
-            if !(self.by_id && self.pkg.has(&part)) {
-                let bytes = self.doc.media_bytes(id)?;
+            if !(self.by_bytes && self.pkg.has(&part)) {
                 self.pkg.put(&part, bytes.to_vec(), &m.content_type);
             }
             part

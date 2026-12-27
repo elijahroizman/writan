@@ -269,6 +269,8 @@ impl SlidesView {
             let sel = if undo { &mut e.before } else { &mut e.after };
             let changed = |s: &SStep| match s {
                 SStep::Slide { index, .. } | SStep::Notes { index, .. } => Some(*index),
+                SStep::Template { after, .. } => after.part.as_deref().and_then(|p| self.design_index(p)).map(|at| super::DESIGNS + at),
+                SStep::Layout { after, .. } => after.as_ref().and_then(|l| self.design_index(&l.part)).map(|at| super::DESIGNS + at),
                 _ => None,
             };
             if mixed && !done.iter().filter_map(changed).any(|i| i == sel.active) {
@@ -652,7 +654,7 @@ impl SlidesView {
     /// Puts the active slide on another layout.
     pub fn apply_layout(&mut self, layout: &str) {
         let active = self.sel.active;
-        let Some(mut after) = self.slide(active).filter(|s| s.layout.as_deref() != Some(layout)).cloned() else { return };
+        let Some(mut after) = self.slides().get(active).filter(|s| s.layout.as_deref() != Some(layout)).cloned() else { return };
         self.put_on_layout(&mut after, active, layout);
         self.change_slide(active, None, |s| *s = after);
     }
@@ -1051,6 +1053,8 @@ impl SlidesView {
         let mut brought = None;
         let mut parts = match charts {
             Some(charts) if self.chart_clipboard_scope.get() == Some(&Some(charts.scope)) => charts.parts.into_iter(),
+            // Bringing parts reads the layouts again.
+            Some(_) if active >= super::DESIGNS => return false,
             Some(charts) => {
                 let Some((step, parts)) = self.bring_parts(&charts.parts, &charts.carried) else { return false };
                 brought = Some(step);

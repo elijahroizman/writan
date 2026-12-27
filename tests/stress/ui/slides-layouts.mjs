@@ -36,6 +36,13 @@ try {
   await strip.press('ArrowDown')
   check('the arrow keys go through them', (await strip.locator('.slide-item.active .design-name').innerText()).trim() === 'Title Slide')
 
+  const before = await strip.locator('.slide-item').count()
+  await strip.press('Control+d')
+  check('Ctrl+D copies the layout', (await strip.locator('.slide-item').count()) === before + 1)
+  await page.keyboard.press('Control+z')
+  check('and undo takes it away', (await strip.locator('.slide-item').count()) === before)
+  await strip.locator('.slide-item').nth(2).click()
+
   // The master, for all of them.
   await strip.getByRole('option').first().click()
   const master = await page.evaluate(() => window.__slides.elements.find((e) => e.placeholder === 'title'))

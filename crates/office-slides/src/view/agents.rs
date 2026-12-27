@@ -268,13 +268,13 @@ impl SlidesView {
         if changed > 0 && !dry {
             let undoes = Undoes { clients: clients.to_string(), from };
             collab::undoing(self, Some(undoes.clone()), |v| {
-                let sel = v.sel.clone();
+                let (sel, mark) = (v.sel.clone(), v.mark());
                 v.release_caret_bullet();
                 for step in &steps {
                     v.apply(step, false);
                 }
                 v.slides_meta_ver += 1;
-                v.restore(sel.clone(), &steps);
+                v.restore(mark, &steps);
                 v.record(steps, sel, None);
                 v.sync_caret();
             });

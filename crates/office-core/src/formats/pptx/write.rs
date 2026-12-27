@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::drawing::Theme;
-use crate::formats::common::{main_type, origin_as, put_if_changed, rel_attr, Out, PartCtx, MEDIA_BY_ID};
+use crate::formats::common::{main_type, origin_as, put_if_changed, rel_attr, Out, PartCtx, MEDIA_BY_BYTES};
 use crate::formats::dml::{write_paragraph, write_text_body};
 use crate::model::{Block, Body, Document, Frame, FrameContent, Image, Kind, MediaData, Placeholder, Slide, SlideSize, Table};
 use crate::opc::content_types::types;
@@ -251,16 +251,15 @@ fn first_layout(pkg: &Package, main: &str) -> Result<Option<String>> {
 pub fn write_template(doc: &Document, slide: &Slide, part: &str) -> Result<Package> {
     let pkg = doc.package.clone().ok_or_else(|| Error::MissingPart(part.into()))?;
     let mut out = Out::new(doc, pkg, true, "ppt/media");
-    out.by_id = true;
+    out.by_bytes = true;
     write_slide(slide, part, &mut out, &HashSet::new())?;
     let mut pkg = out.pkg;
     // Pictures added here that it doesn't show any more.
     let mut rels = pkg.rels(part)?;
     let xml = pkg.xml_shared(part)?;
-    let ours = |pkg: &Package, r: &crate::opc::rels::Relationship| pkg.target(part, r).filter(|t| t.starts_with(MEDIA_BY_ID));
-    let gone: Vec<String> = rels.0.iter().filter(|r| !names(&xml.root, &r.id)).filter_map(|r| ours(&pkg, r)).collect();
-    if !gone.is_empty() {
-        rels.0.retain(|r| ours(&pkg, r).is_none_or(|t| !gone.contains(&t)));
+    let all = rels.0.len();
+    rels.0.retain(|r| names(&xml.root, &r.id) || !pkg.target(part, r).is_some_and(|t| t.starts_with(MEDIA_BY_BYTES)));
+    if rels.0.len() != all {
         pkg.put_rels(part, &rels);
     }
     Ok(pkg)

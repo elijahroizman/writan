@@ -1,7 +1,7 @@
 use office_core::drawing::Xfrm;
 use office_core::model::{Body, Document, Frame, Paragraph, Slide};
 use office_core::units::Emu;
-use office_core::xml::ns;
+use office_core::xml::{ns, Element};
 use office_core::{Compiler, Kind};
 use office_engine::display::{texts, Item};
 use office_engine::measure::FixedMeasurer;
@@ -2465,4 +2465,77 @@ fn layouts_are_there_after_a_crash() {
     for (a, b) in markup(&mut copy).into_iter().zip(markup(&mut v)) {
         assert_eq!(a, b);
     }
+}
+
+#[test]
+fn pictures_on_layouts_stay_themselves_after_reopening() {
+    use office_engine::collab::JournalTake;
+    let pictures = |b: &[u8]| {
+        let pkg = office_core::opc::Package::read(b).unwrap();
+        let mut all: Vec<Vec<u8>> = pkg.part_names().filter(|p| p.contains("/media/")).map(|p| pkg.part(p).unwrap().to_vec()).collect();
+        all.sort();
+        all
+    };
+    let (one, two) = (vec![0x89, 0x50, 0x4E, 0x47, 1], vec![0x89, 0x50, 0x4E, 0x47, 2]);
+    let mut v = themed();
+    v.set_active(design(&v, "Quote"));
+    v.insert_image(one.clone(), "image/png", 10.0, 10.0, "One");
+    let saved = v.save().unwrap();
+
+    let mut v = SlidesView::open(&saved).unwrap();
+    v.recovery_start();
+    v.load_designs();
+    v.set_active(design(&v, "Closing"));
+    v.insert_image(two.clone(), "image/png", 10.0, 10.0, "Two");
+    assert_eq!(pictures(&v.save().unwrap()), [one.clone(), two.clone()]);
+    // The one in the file already isn't kept again.
+    let JournalTake::Delta(delta) = v.recovery_take() else { panic!("no delta") };
+    let delta: serde_json::Value = serde_json::from_str(&delta.to_string()).unwrap();
+    assert_eq!(delta["media"].as_array().unwrap().iter().filter(|m| m["bytes"].is_string()).count(), 1);
+    let mut copy = SlidesView::open(&saved).unwrap();
+    assert!(copy.recovery_apply(&delta));
+    assert_eq!(pictures(&copy.save().unwrap()), [one, two]);
+}
+
+#[test]
+fn a_masters_own_list_style_and_markup_take_what_is_set() {
+    let mut pkg = office_core::opc::Package::read(&themed().save().unwrap()).unwrap();
+    let part = pkg.part_names().find(|p| p.contains("slideMasters/") && p.ends_with(".xml")).unwrap().to_string();
+    let mut xml = pkg.xml(&part).unwrap();
+    let tree = xml.root.child_mut(ns::P, "cSld").unwrap().child_mut(ns::P, "spTree").unwrap();
+    let is_title = |e: &Element| e.path(ns::P, &["nvSpPr", "nvPr", "ph"]).is_some_and(|p| p.attr("type") == Some("title"));
+    let title = tree.children.iter_mut().find_map(|n| match n {
+        office_core::xml::Node::Element(e) if is_title(e) => Some(e),
+        _ => None,
+    });
+    let body = title.unwrap().child_mut(ns::P, "txBody").unwrap();
+    let said = |name: &str| {
+        Element::new(ns::A, name).with_child(Element::new(ns::A, "defRPr").with_attr("", "sz", "3000").with_attr("", "spc", "50"))
+    };
+    body.remove_children(ns::A, "lstStyle");
+    body.children.insert(1, office_core::xml::Node::Element(Element::new(ns::A, "lstStyle").with_child(said("lvl1pPr"))));
+    let p = body.child_mut(ns::A, "p").unwrap();
+    p.remove_children(ns::A, "pPr");
+    p.children.insert(0, office_core::xml::Node::Element(said("pPr").with_attr("", "fontAlgn", "base")));
+    pkg.put_xml(&part, &xml, office_core::opc::content_types::types::PPTX_MASTER);
+
+    let mut v = SlidesView::open(&pkg.to_bytes().unwrap()).unwrap();
+    v.load_designs();
+    let at = design(&v, "master");
+    v.set_active(at);
+    let id =
+        v.slide(at).unwrap().frames.iter().find(|f| f.placeholder.as_ref().is_some_and(|p| p.kind.as_deref() == Some("title"))).unwrap().id;
+    v.select_frames(vec![id]);
+    v.text_style(&serde_json::from_value(serde_json::json!({ "fontSize": 28 })).unwrap());
+    let shown = |v: &SlidesView| {
+        let s = v.slide(at).unwrap();
+        let r = crate::resolve(&v.doc, s, s.frames.iter().find(|f| f.id == id).unwrap());
+        r.paragraphs[0].1[0].size.map(|s| s.points())
+    };
+    assert_eq!(shown(&v), Some(28.0));
+    let saved = v.save().unwrap();
+    let xml = String::from_utf8(office_core::opc::Package::read(&saved).unwrap().part(&part).unwrap().to_vec()).unwrap();
+    // What it doesn't know stays.
+    assert_eq!(xml.matches("spc=\"50\"").count(), 2, "{xml}");
+    assert!(xml.contains("fontAlgn=\"base\""), "{xml}");
 }

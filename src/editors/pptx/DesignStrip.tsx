@@ -1,6 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { panelWidth } from '../../components/Workbench'
 import type { DesignInfo, SlidesEngine } from '../../engine/slides/engine'
+import { undoKey } from '../../engine/slides/SlideCanvas'
 import { SlideImage } from '../../engine/slides/SlideImage'
 
 /** Left sidebar while layouts are edited: each master, and its layouts set in under it. */
@@ -36,9 +37,9 @@ export const DesignStrip = memo(function DesignStrip({
       tabIndex={0}
       onKeyDown={(e) => {
         const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key]
-        if (!step) return
-        const next = designs[designs.findIndex((d) => d.index === activeIndex) + step]
+        const next = step && designs[designs.findIndex((d) => d.index === activeIndex) + step]
         if (next) onSelect(next.index)
+        else if (!step && !undoKey(engine, e)) return
         // The slide editor listens on the window; these keys are the sidebar's.
         e.preventDefault()
         e.stopPropagation()

@@ -147,7 +147,7 @@ impl Layer for Decks {
 /// Drops pictures put on a layout or master and taken off again, which undo could still have needed.
 fn drop_unused_pictures(pkg: &mut Package) -> Result<()> {
     let ours: Vec<String> =
-        pkg.part_names().filter(|p| p.starts_with(office_core::formats::common::MEDIA_BY_ID)).map(str::to_string).collect();
+        pkg.part_names().filter(|p| p.starts_with(office_core::formats::common::MEDIA_BY_BYTES)).map(str::to_string).collect();
     if ours.is_empty() {
         return Ok(());
     }
