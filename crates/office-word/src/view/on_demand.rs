@@ -20,7 +20,7 @@ use super::border_art;
 use super::drawings::Shapes;
 use super::resolve::resolved_latex_spec;
 use super::vml;
-use super::{CellsDraft, ListDraft, ParaFormat, StyleDraft, TableStyleDraft, WordView};
+use super::{CellsDraft, ListDraft, ParaFormat, StoryId, StyleDraft, TableOp, TableStyleDraft, WordView};
 
 on_demand! {
     /// The shapes of the SmartArt diagram `data`, which sits in `part`.
@@ -203,6 +203,18 @@ on_demand! {
     fn dress_table(view: &mut WordView, style: Option<&str>, flag: Option<(&str, bool)>) -> bool, else false;
     {
         style.is_none_or(|id| view.set_table_style(id)) && flag.is_none_or(|(name, on)| view.set_table_flag(name, on))
+    }
+
+    /// Accepts or rejects one tracked change of a story, or all there are. Says how many went.
+    fn settle_changes(view: &mut WordView, only: Option<(StoryId, usize)>, accept: bool) -> usize, else 0;
+    {
+        view.review(only, accept)
+    }
+
+    /// Changes the caret's table, but for the changes the keyboard makes too.
+    fn change_table(view: &mut WordView, op: TableOp) -> (), else ();
+    {
+        view.change_table(op)
     }
 
     /// Merges or splits cells, sets columns' widths or says which rows are the table's headers, as `draft` (a

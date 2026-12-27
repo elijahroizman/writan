@@ -5,6 +5,7 @@ import { BlockRow, Count } from '../blocks'
 import type { Revision } from '../../engine/word/engine'
 import { useDocxEditor, useWordSelector } from '../../engine/word/react'
 import { askName, personName, useName } from '../../state/name'
+import { useCommands } from './useCommands'
 
 const NONE: Revision[] = []
 const SHOWN = 50
@@ -35,15 +36,19 @@ export function TrackedChanges() {
   const name = useName((s) => s.name)
   const [shown, setShown] = useState(SHOWN)
   const [unpaired, setUnpaired] = useState<Revision>()
+  const ready = useCommands('Writan couldn’t accept or reject the change')
   if (!editor) return null
   const resolve = (accept: boolean, index?: number) => {
     setUnpaired(undefined)
-    if (index === undefined) editor.resolveRevisions(accept)
-    else if (editor.resolveRevision(index, accept) === 0) {
-      const change = changes[index]
-      if (change.kind === 'movedFrom' || change.kind === 'movedTo') setUnpaired(change)
-    }
-    editor.focus()
+    const change = index === undefined ? undefined : changes[index]
+    void ready(() => {
+      if (index === undefined || !change) editor.resolveRevisions(accept)
+      // (Someone else's change can have come in while the code loaded.)
+      else if (editor.revisions()[index]?.id === change.id && editor.resolveRevision(index, accept) === 0) {
+        if (change.kind === 'movedFrom' || change.kind === 'movedTo') setUnpaired(change)
+      }
+      editor.focus()
+    })
   }
   const go = (index: number) => {
     if (editor.selectRevision(index)) editor.focus()

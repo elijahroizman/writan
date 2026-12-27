@@ -194,7 +194,7 @@ impl WordView {
             self.mark_table(&t, &mut to);
         }
         let (r, c) = self.table_at_caret().filter(|at| at.0 == path).map_or((0, 0), |(_, r, c, _)| (r as usize, c as usize));
-        self.replace_table(path, to, (r, c), true);
+        self.put_resized(path, to, (r, c), true);
         true
     }
 
@@ -333,7 +333,7 @@ impl WordView {
             }
         }
         put_together(&mut t, parts);
-        self.replace_table(path, t, (rows.0, cols.0), false);
+        self.put_resized(path, t, (rows.0, cols.0), false);
         true
     }
 
@@ -668,7 +668,7 @@ impl WordView {
             self.ids_used(ids);
         }
         put_together(&mut t, parts);
-        self.replace_table(path, t, (r, c), true);
+        self.put_resized(path, t, (r, c), true);
         true
     }
 }

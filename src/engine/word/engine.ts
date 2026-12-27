@@ -655,12 +655,12 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     return this.revisionList.list
   }
 
-  /** Accepts or rejects every tracked change, as one undoable change; returns how many there were. */
+  /** Accepts or rejects every tracked change, as one undoable change; returns how many there were. Needs `loadCommands`. */
   resolveRevisions(accept: boolean): number {
     return this.run<number>({ cmd: 'resolveRevisions', accept })
   }
 
-  /** Accepts or rejects one tracked change, as one undoable change; returns how many marks went. */
+  /** Accepts or rejects one tracked change, as one undoable change; returns how many marks went. Needs `loadCommands`. */
   resolveRevision(index: number, accept: boolean): number {
     return this.run<number>({ cmd: 'resolveRevision', index, accept })
   }
