@@ -6,7 +6,7 @@
 import { createElement } from 'react'
 import type { CellComment, CellCommentOp, CellLink, ChartView, Group, SheetsEngine, TableView } from '../../engine/sheets/engine'
 import { joinSections, sectionsOf, sectionText, withText } from '../../engine/sheets/headerCodes'
-import { lineText, type PagePatch, type PageSetup } from '../../engine/sheets/pages'
+import { type CommentsAs, type ErrorsAs, lineText, type PagePatch, type PageSetup } from '../../engine/sheets/pages'
 import { changePage, printedSetup } from '../../engine/sheets/setPage'
 import type { PaintItem, PaintStyle } from '../../engine/paint'
 import { columnName } from '../../lib/columnName'
@@ -20,6 +20,8 @@ const chart = { type: 'integer', description: 'As read_document numbers them.' }
 const CHART_KINDS = ['column', 'bar', 'line', 'area', 'pie', 'doughnut', 'scatter']
 const COMMENT_ACTIONS = ['add', 'add_note', 'reply', 'edit', 'resolve', 'reopen', 'delete', 'show', 'hide']
 const SUBTOTALS = { sum: 9, count: 3, average: 1, max: 4, min: 5, product: 6, count_numbers: 2, stdev: 7, stdevp: 8, var: 10, varp: 11 }
+const ERRORS: Record<string, ErrorsAs> = { shown: 'shown', blank: 'blank', dashes: 'dashes', na: 'notAvailable' }
+const COMMENTS: Record<string, CommentsAs> = { none: 'none', at_end: 'atEnd', on_sheet: 'onSheet' }
 const sheetName = { type: 'string', description: '1 to 31 characters, without \\ / ? * [ ] or :.' }
 
 export const SHEETS_TOOLS: Tool[] = [
@@ -184,6 +186,10 @@ export const SHEETS_TOOLS: Tool[] = [
         footer: { type: 'object', additionalProperties: { type: 'string' }, description: 'The same.' },
         gridlines: { type: 'boolean' },
         headings: { type: 'boolean', description: 'Print the column letters and row numbers.' },
+        black_and_white: { type: 'boolean' },
+        draft: { type: 'boolean', description: 'Print without pictures and charts.' },
+        errors: { type: 'string', enum: Object.keys(ERRORS), description: 'What prints for a formula’s error.' },
+        comments: { type: 'string', enum: Object.keys(COMMENTS), description: 'Where comments print: on pages at the end, or on the sheet for notes that always show.' },
         center_horizontally: { type: 'boolean' },
         center_vertically: { type: 'boolean' },
       },
@@ -467,6 +473,10 @@ const afterCells = (e: SheetsEngine, s: number, refs: [number, number][]) => () 
 const PAPERS: Record<string, number> = { letter: 1, legal: 5, tabloid: 3, a3: 8, a4: 9, a5: 11 }
 
 /** What page_setup was asked to change. */
+const fail = (why: string): never => {
+  throw new ToolError(why)
+}
+
 function pagePatch(now: PageSetup, args: Args): PagePatch {
   const patch: PagePatch = {}
   const paper = str(args, 'paper')?.toLowerCase()
@@ -522,10 +532,14 @@ function pagePatch(now: PageSetup, args: Args): PagePatch {
     }
     patch.texts = { ...patch.texts, [i ? 'oddFooter' : 'oddHeader']: joinSections(parts) }
   }
-  for (const [arg, key] of [['gridlines', 'gridlines'], ['headings', 'headings'], ['center_horizontally', 'centerAcross'], ['center_vertically', 'centerDown']] as const) {
+  for (const [arg, key] of [['gridlines', 'gridlines'], ['headings', 'headings'], ['center_horizontally', 'centerAcross'], ['center_vertically', 'centerDown'], ['black_and_white', 'blackAndWhite'], ['draft', 'draft']] as const) {
     const v = bool(args, arg)
     if (v !== undefined) patch[key] = v
   }
+  const errors = str(args, 'errors')
+  if (errors !== undefined) patch.errors = ERRORS[errors] ?? fail(`errors is ${Object.keys(ERRORS).join(', ')}.`)
+  const comments = str(args, 'comments')
+  if (comments !== undefined) patch.comments = COMMENTS[comments] ?? fail(`comments is ${Object.keys(COMMENTS).join(', ')}.`)
   return patch
 }
 
@@ -545,7 +559,7 @@ function describePage(name: string, p: PageSetup): string {
     const parts = sectionsOf(p.texts.usual[i]).map(sectionText)
     if (parts.some(Boolean)) out.push(`${name}: ${parts.map((t, k) => t && `${['left', 'center', 'right'][k]} “${t}”`).filter(Boolean).join(', ')}.`)
   }
-  const on = [p.gridlines && 'gridlines', p.headings && 'headings', p.centered[0] && 'centered across', p.centered[1] && 'centered down'].filter(Boolean)
+  const on = [p.gridlines && 'gridlines', p.headings && 'headings', p.centered[0] && 'centered across', p.centered[1] && 'centered down', p.blackAndWhite && 'black and white', p.draft && 'no pictures or charts', p.comments === 'atEnd' && 'comments at the end', p.comments === 'onSheet' && 'the notes that always show', p.errors !== 'shown' && `errors as ${{ blank: 'blanks', dashes: '--', notAvailable: '#N/A' }[p.errors]}`].filter(Boolean)
   if (on.length) out.push(`With ${on.join(', ')}.`)
   return out.join('\n')
 }

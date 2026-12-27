@@ -19,7 +19,7 @@ import type { PdfPaintItem } from './bounds'
 import { pdfEngineClient } from './client'
 import { EffectPictures } from './effects'
 import { loadFontsForDocument, loadFontsForOcrLayers } from './fonts'
-import { chartSvgs, drawPages, pageFields, pageFurniture, settleFonts, upToDate } from './sheetPages'
+import { commentPages, drawPages, pageFields, pageFurniture, printedCharts, printedOver, settleFonts, upToDate } from './sheetPages'
 
 const PX_TO_PT = 72 / 96
 /**
@@ -1101,6 +1101,7 @@ export async function exportLiveSheetPdf(engine: SheetsEngine, name: string, fol
     if (!ranges.length) continue
     const setup = engine.pageSetup(i)
     if ([setup.texts.usual, setup.texts.first, setup.texts.even].some((pair) => pair?.some((t) => HEADER_PICTURE.test(t)))) return
+    if (setup.blackAndWhite || setup.errors !== 'shown' || setup.comments !== 'none') return
     const layout = layoutSheet(g, ranges, setup, letter)
     if ((total += layout.pages.length) > 4096) return
     const printed: (typeof sheets)[number]['printed'] = []
@@ -1195,7 +1196,7 @@ async function drawSheetsPdf(bytes: Uint8Array, name: string, folder: string, si
       return prepareTextOverlays(items, engine.styles, ctx, extraMedia, overlayCache, signal)
     }
     // Each page's parts as JSON, made as soon as they're drawn: a big workbook's pages together would stop the window.
-    const sheets: { index: number; setup: PageSetup; name: string; count: number; layout: SheetLayout; printed: { page: SheetPage; body: string; parts: string[] }[] }[] = []
+    const sheets: { index: number; setup: PageSetup; name: string; count: number; layout: SheetLayout; printed: { page: SheetPage | null; body: string; parts: string[] }[] }[] = []
     let lastYield = performance.now()
 
     for (const { s, i: sheetIdx } of visible) {
@@ -1204,15 +1205,15 @@ async function drawSheetsPdf(bytes: Uint8Array, name: string, folder: string, si
       await settleFonts()
       if (!ranges.length) continue
       const g = engine.geometryOf(sheetIdx)
-      const pictures = await engine.paintPictures(sheetIdx)
+      const setup = engine.pageSetup(sheetIdx)
+      const pictures = printedOver(engine, sheetIdx, setup, await engine.paintPictures(sheetIdx))
       await settleFonts()
       // The sheet's own pictures and shapes, and charts drawn as pictures: they go over the cells.
-      const ready = (front: boolean) => prepare(effects.replace(pictures.filter((p) => p.view.front === front).map((p) => p.item)))
-      const over = await ready(false)
-      const front = await ready(true)
+      const over = await prepare(effects.replace(pictures.over))
+      const front = await prepare(effects.replace(pictures.front))
 
       const charts: Array<{ chart: ChartView; svg: string }> = []
-      const drawn = await chartSvgs(engine.chartsOf(sheetIdx).map((c): ChartView => ({ ...c, x: g.left(c.x, c.w) })))
+      const drawn = await printedCharts(engine, sheetIdx, setup)
       if (drawn.length) ctx.hasSvg = true
       for (const { chart: c, svg } of drawn) {
         const labels = svgText(svg)
@@ -1232,7 +1233,6 @@ async function drawSheetsPdf(bytes: Uint8Array, name: string, folder: string, si
         ctx.texts.push(labels)
       }
 
-      const setup = engine.pageSetup(sheetIdx)
       const layout = layoutSheet(g, ranges, setup, letter)
       const printed: (typeof sheets)[number]['printed'] = []
       for await (const { page, parts } of drawPages(engine, sheetIdx, setup, layout, { over, charts, front }, prepare, signal)) {
@@ -1246,7 +1246,8 @@ async function drawSheetsPdf(bytes: Uint8Array, name: string, folder: string, si
         }
       }
       if (!printed.length) continue
-      printed.sort((a, b) => a.page.index - b.page.index)
+      printed.sort((a, b) => a.page!.index - b.page!.index)
+      for (const part of commentPages(engine, sheetIdx, setup, layout)) printed.push({ page: null, body: JSON.stringify(pdfPart(part, await prepare(part.items), [], [], false)), parts: [] })
       sheets.push({ index: sheetIdx, setup, name: s.name, count: printed.length, layout, printed })
     }
 

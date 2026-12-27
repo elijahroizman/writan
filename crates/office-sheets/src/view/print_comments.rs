@@ -86,7 +86,7 @@ impl SheetsView {
                     let to = match flow.blocks.first() {
                         Some(BlockBox::Para(p)) => {
                             let ends = p.layout.lines.iter().map(|l| l.top + l.height);
-                            ends.filter(|end| *end > from && y + end - from <= height).last()
+                            ends.rev().find(|end| *end > from && y + end - from <= height)
                         }
                         _ => None,
                     };

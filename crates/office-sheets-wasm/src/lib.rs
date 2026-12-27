@@ -476,6 +476,7 @@ impl SheetsDoc {
 
     /// Draws rows `r0..r1`, columns `c0..c1` of a sheet: `{ items, styles }` in grid pixels, with the
     /// lines between cells or without, or as the sheet shows them.
+    #[allow(clippy::too_many_arguments)]
     pub fn paint(&mut self, sheet: usize, r0: u32, r1: u32, c0: u32, c1: u32, gridlines: Option<bool>, errors: Option<String>) -> String {
         #[derive(serde::Serialize)]
         struct PaintOut<'a> {

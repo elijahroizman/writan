@@ -74,7 +74,7 @@ import { FONTS } from './fonts'
 import { FormulaHelp } from './FormulaHelp'
 import { LinkSection } from './LinkPanel'
 import { openCellLink } from './links'
-import { HeaderDialog, PageSetupSection, type SetPage } from './PageSetup'
+import { HeaderDialog, PageEndsWatch, PageSetupSection, type PageEnds, type SetPage } from './PageSetup'
 import { ConditionalSection, TableSection, ValidationSection } from './RulesPanel'
 import { FilterMenu, SortDialog, SortFilterSection, SubtotalDialog, type SortFilterActions } from './SortFilter'
 import { registerEditor, useWorkspace } from '../../state/workspace'
@@ -649,6 +649,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           finishDraft()
           const { printSheet } = await import('./print')
           await printSheet(engine, useWorkspace.getState().tabs.find((t) => t.id === tab.id) ?? tab)
+          setPaged(true)
         },
         preview: async () => (await import('../../lib/previews/draw')).sheetPreview(engine),
         busy: () => draft.current !== null,
@@ -881,13 +882,18 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     })
 
   // ── Page setup
+  // As in Excel, where pages end shows once someone has printed or changed something about them.
+  const [paged, setPaged] = useState(false)
+  const [pageEnds, setPageEnds] = useState<PageEnds | null>(null)
   const setPage: SetPage = (patch) => {
     flushDraft()
+    setPaged(true)
     return changePage(engine, engine.state.sheet, patch)
   }
   const breaksMenu = (x: number, y: number) => {
     const { r0, c0 } = engine.range
-    const { rowBreaks, colBreaks } = engine.pageSetup(engine.state.sheet)
+    const { rowBreaks, colBreaks, showBreaks } = engine.pageSetup(engine.state.sheet)
+    const shown = paged && showBreaks
     const row = rowBreaks.includes(r0)
     const col = colBreaks.includes(c0)
     setMenu({
@@ -897,6 +903,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         { label: row ? `Remove the break above row ${r0 + 1}` : `Break above row ${r0 + 1}`, disabled: !r0, onSelect: () => setPage({ rowBreaks: [[r0, !row]] }) },
         { label: col ? `Remove the break left of column ${columnName(c0)}` : `Break left of column ${columnName(c0)}`, disabled: !c0, onSelect: () => setPage({ colBreaks: [[c0, !col]] }) },
         { label: 'Remove all page breaks', separatorBefore: true, disabled: !rowBreaks.length && !colBreaks.length, onSelect: () => setPage({ noBreaks: true }) },
+        { label: shown ? 'Hide where pages end' : 'Show where pages end', onSelect: () => (showBreaks === shown ? setPage({ showBreaks: !shown }) : setPaged(true)) },
       ],
     })
   }
@@ -1255,6 +1262,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             onChartMenu={stableGrid.onChartMenu}
             onFilter={stableGrid.onFilter}
             onHoverCell={hoverCell}
+            ends={paged && pageEnds?.sheet === sheet ? pageEnds : null}
             onOpenCell={stableLinks.openCell}
             workbookSource={workbookSource}
           />
@@ -1309,6 +1317,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           }}
         />
       )}
+      {paged && !engine.state.csv && <PageEndsWatch engine={engine} onChange={setPageEnds} />}
       {subtotalPlan && (
         <SubtotalDialog
           plan={subtotalPlan.plan}

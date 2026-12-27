@@ -50,6 +50,8 @@ interface Props {
   /** A ⌘-click (Ctrl on Windows) on a cell that isn't being pointed at for a formula. True when it opened something. */
   onOpenCell?: (row: number, col: number) => boolean
   /** The cell under the pointer (`null` when it's on none, or pressed), and where cells are in the window. */
+  /** The rows and columns its pages end before of themselves. */
+  ends?: { rows: number[]; cols: number[] } | null
   onHoverCell?: (cell: [number, number] | null, box?: (r0: number, c0: number, r1: number, c1: number) => { left: number; top: number; bottom: number }) => void
   /** Opens the filter menu for a header cell, under its button. Without it no buttons show. */
   onFilter?: (row: number, col: number, button: DOMRect) => void
@@ -263,6 +265,7 @@ export const Grid = memo(function Grid({
   refBoxes = [],
   editorHooks,
   onFilter,
+  ends,
   onHoverCell,
   onOpenCell,
   charts = [],
@@ -1029,6 +1032,8 @@ export const Grid = memo(function Grid({
   const marks = (part: Part, view: CellRange) => (
     <>
       {filters.length > 0 && filterButtons(view)}
+      {ends?.rows.map((r) => r >= view.r0 && r <= view.r1 && <div key={`page${r}`} className="sg-break own" style={{ insetInlineStart: 0, top: g.y(r) * z - 1, width: g.width * z, borderTopWidth: 1 }} />)}
+      {ends?.cols.map((c) => c >= view.c0 && c <= view.c1 && <div key={`page-${c}`} className="sg-break own" style={{ insetInlineStart: g.x(c) * z - 1, top: 0, height: g.height * z, borderInlineStartWidth: 1 }} />)}
       {g.info.rowBreaks?.map((r) => r >= view.r0 && r <= view.r1 && <div key={`row${r}`} className="sg-break" style={{ insetInlineStart: 0, top: g.y(r) * z - 1, width: g.width * z, borderTopWidth: 1.5 }} />)}
       {g.info.colBreaks?.map((c) => c >= view.c0 && c <= view.c1 && <div key={`col${c}`} className="sg-break" style={{ insetInlineStart: g.x(c) * z - 1, top: 0, height: g.height * z, borderInlineStartWidth: 1.5 }} />)}
       <div className="sg-sel" style={{ insetInlineStart: selX, top: selY, width: selW, height: selH }} />
