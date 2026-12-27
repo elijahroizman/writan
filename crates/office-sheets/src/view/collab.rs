@@ -6360,6 +6360,22 @@ mod tests {
             room.agree();
             assert!(heights(&mut room.views[1]).iter().all(|h| *h > 0.0), "{first} first");
         }
+        // One someone else wrote in too stays hidden once it's undone.
+        let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
+        v.set_input(0, at("A1"), "x");
+        let end = v.grid(0).rows - 1;
+        v.hide_lines(0, true, 10..=end, true).unwrap();
+        let mut room = Room::new(&v.save().unwrap(), 2);
+        room.views[0].set_input(0, at("A31"), "mine");
+        room.sync();
+        room.views[1].set_input(0, at("B31"), "theirs");
+        room.sync();
+        assert!(room.views[0].undo());
+        room.sync();
+        room.agree();
+        for v in &mut room.views {
+            assert_eq!((says(v, "A31"), says(v, "B31"), v.grid(0).height(30)), (String::new(), "theirs".into(), 0.0));
+        }
     }
 
     #[test]

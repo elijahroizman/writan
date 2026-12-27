@@ -96,7 +96,8 @@ impl SheetsView {
         let plan = self.sort_plan(sheet, range).map_err(|_| "Select a cell in a list first.".to_string())?;
         let mut cells = Range::parse(&plan.range).ok_or("Select a cell in a list first.")?;
         // A filter's list ends before the totals under it.
-        while self.subtotal_in(sheet, cells, cells.end.row + 1).is_some() {
+        let filtered = self.filter_at(sheet, range.start).is_some();
+        while filtered && self.subtotal_in(sheet, cells, cells.end.row + 1).is_some() {
             cells.end.row += 1;
         }
         Ok((cells, plan.header))
@@ -113,8 +114,9 @@ impl SheetsView {
             // One about its own row is a value in the list.
             let others = |a: &Expr| match a {
                 Expr::Ref(r) if r.sheet.is_none() => {
-                    let (a, b) = (r.start.row, r.end.map_or(r.start.row, |e| e.row));
-                    a.zip(b).is_some_and(|(a, b)| a >= list.start.row && !(a..=b).contains(&row))
+                    let ends = r.start.row.zip(r.end.map_or(r.start.row, |e| e.row));
+                    let ends = ends.map(|(a, b)| (a.min(b), a.max(b)));
+                    ends.is_some_and(|(a, b)| a >= list.start.row && b <= list.end.row && !(a..=b).contains(&row))
                 }
                 _ => false,
             };
@@ -503,6 +505,13 @@ mod tests {
         v.remove_subtotals(0, at()).unwrap();
         assert_eq!(look(&mut v), before);
         assert!(v.remove_subtotals(0, at()).is_err());
+        // Nor is a total under a list one of the list's when it's about something else, or about its own row.
+        let mut v = book();
+        v.set_input(0, CellRef::new(6, 2), "=SUBTOTAL(9,C8:C12)");
+        v.set_input(0, CellRef::new(5, 2), "=SUBTOTAL(2,A6:A2)");
+        let before = look(&mut v);
+        assert!(v.remove_subtotals(0, Range::parse("A1:C6").unwrap()).is_err());
+        assert_eq!(look(&mut v), before);
     }
 
     #[test]

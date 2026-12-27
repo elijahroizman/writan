@@ -2162,13 +2162,15 @@ pub(crate) fn apply_row_origin(s: &mut Sheet, row: u32, target: Option<&Origin>)
 /// [`apply_row_origin`] for many rows at once.
 pub(super) fn put_rows(s: &mut Sheet, rows: &[super::RowChange], undo: bool) {
     let targets = rows.iter().map(|(row, was, is)| (*row, if undo { was } else { is }));
+    // One that goes but has someone else's cells stays, as hidden as it was without being mentioned.
+    let hidden = super::hide::rest_hidden(s).then(|| Origin::new(Element::new(ns::X, "row").with_attr("", "hidden", "1")));
     patch_sorted(
         &mut s.rows,
         |row| row.index,
         targets,
         |index, target, row| {
             let mut row = row.or_else(|| target.is_some().then(|| SheetRow { index, ..Default::default() }))?;
-            row.origin = target.clone().unwrap_or_default();
+            row.origin = target.clone().or_else(|| hidden.clone()).unwrap_or_default();
             (target.is_some() || !row.cells.is_empty()).then_some(row)
         },
     );
