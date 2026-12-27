@@ -747,7 +747,8 @@ impl Shared for SlidesView {
         super::sections::keep_moved(self.slides(), before, &mut to);
         let step = SStep::Deck { before: before.clone(), after: to };
         let sent = self.send_step(&step);
-        let misplaced = self.misplaces(before);
+        // Moving a whole section puts the list in order in a step of its own.
+        let fits = self.in_sections(self.slides()) && self.in_sections(after);
         let back = match self.take_step(&sent, None) {
             Some(done) => Back::Done(done),
             None if whole => Back::Stays,
@@ -755,7 +756,7 @@ impl Shared for SlidesView {
         };
         match back {
             // The slides can't be in this order and in the sections others have given them.
-            Back::Done(done) if !misplaced && self.misplaces(before) => {
+            Back::Done(done) if fits && !self.in_sections(self.slides()) => {
                 self.revert_step(&done);
                 Back::Stays
             }
@@ -2064,7 +2065,17 @@ mod tests {
         // So it's B that's undone, and its slide goes to the one before.
         assert_eq!(room.agree(), ["One", "Two", "Four", "Three"]);
         assert_eq!(is(&room.views[1]), "A 2, C 2");
-        // The same for a section started on a slide added since.
+        // The same for one that would take the slides after it along.
+        let mut room = one_section();
+        room.views[0].move_slide(0, 3);
+        room.sync();
+        room.views[1].add_section(3, Some("B"));
+        room.sync();
+        room.views[0].undo();
+        room.sync();
+        assert_eq!(room.agree(), ["Two", "Three", "Four", "One"]);
+        assert_eq!(is(&room.views[1]), "A 3, B 1");
+        // And for a section started on a slide added since.
         let mut room = one_section();
         room.views[0].add_section(2, Some("B"));
         let a = section_id(&room.views[0], "A");
@@ -2102,6 +2113,10 @@ mod tests {
         room.sync();
         assert_eq!(room.agree(), ["One", "Two", "Three", "Four"]);
         assert_eq!(is(&room.views[1]), "Theirs 3, B 1");
+        assert!(room.views[0].redo());
+        room.sync();
+        assert_eq!(room.agree(), ["Four", "One", "Two", "Three"]);
+        assert_eq!(is(&room.views[1]), "B 1, Theirs 3");
     }
 
     #[test]

@@ -123,19 +123,11 @@ impl SlidesView {
         crate::ppt(&self.doc).map_or(&[], |p| &p.sections)
     }
 
-    /// Whether a slide that's new since `before`, or was put in its section since, can't be in it where
-    /// it is now.
-    pub(super) fn misplaces(&self, before: &[Slide]) -> bool {
+    /// Whether slides in this order can each be in the section they say. One that's gone doesn't count.
+    pub(super) fn in_sections(&self, slides: &[Slide]) -> bool {
         let list = self.section_list();
-        if list.is_empty() {
-            return false;
-        }
-        let was = by_part(before);
-        let out = |s: &Slide, at: usize| list.iter().position(|x| Some(&x.id) == s.section.as_ref()).is_some_and(|own| own != at);
-        places(self.slides(), list)
-            .into_iter()
-            .zip(self.slides())
-            .any(|(at, s)| out(s, at) && s.part.as_deref().and_then(|p| was.get(p)).is_none_or(|was| **was != s.section))
+        let own = |s: &Slide| list.iter().position(|x| Some(&x.id) == s.section.as_ref());
+        list.is_empty() || places(slides, list).into_iter().zip(slides).all(|(at, s)| own(s).is_none_or(|own| own == at))
     }
 
     pub fn sections(&self) -> Vec<SectionInfo> {
