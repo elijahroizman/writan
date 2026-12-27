@@ -134,3 +134,121 @@ fn painting_goes_to_the_others() {
     assert_eq!(format(&room.views[1], "F400"), format(&room.views[1], "B2"));
     assert_eq!(room.views[0].cell_info(0, cell("D2")).input, "typed");
 }
+
+/// The sheet's rules as `kind formula on cells`, in the order they count.
+fn rules(v: &SheetsView) -> Vec<String> {
+    v.conditional_rules(0).iter().map(|r| format!("{} {} {}", r.spec.kind, r.spec.value1, r.spec.range)).collect()
+}
+
+fn rule(kind: &str, value: &str, on: &str) -> crate::rules::RuleSpec {
+    let colors = if kind == "colorScale" { vec!["F8696B".into(), "63BE7B".into()] } else { Vec::new() };
+    crate::rules::RuleSpec {
+        kind: kind.into(),
+        operator: "greaterThan".into(),
+        value1: value.into(),
+        range: on.into(),
+        fill: colors.is_empty().then(|| "FFC7CE".into()),
+        colors,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn conditional_formatting_goes_along_and_takes_the_place_of_what_was_there() {
+    let mut v = book();
+    v.set_conditional(0, None, &rule("expression", "=B2>A$1", "B2:B3")).unwrap();
+    v.set_conditional(0, None, &rule("colorScale", "", "D1:D9")).unwrap();
+    // The same rule covers the new cells, and what was on them goes.
+    paint(&mut v, "B2", "D2:D4");
+    assert_eq!(rules(&v), ["colorScale  D1 D5:D9", "expression =B2>A$1 B2:B3 D2:D4"]);
+    paint(&mut v, "B2", "D2:D4");
+    assert_eq!(rules(&v).len(), 2, "again changes nothing");
+    v.undo();
+    assert_eq!(rules(&v), ["colorScale  D1:D9", "expression =B2>A$1 B2:B3"]);
+    // Rows scaled one at a time each have a scale of their own, after the others.
+    paint(&mut v, "D1:D9", "F1");
+    paint(&mut v, "D1:D9", "H1:I9");
+    assert_eq!(rules(&v), ["colorScale  D1:D9", "expression =B2>A$1 B2:B3", "colorScale  F1:F9", "colorScale  H1:I9"]);
+    // From a cell with none, there's none left.
+    paint(&mut v, "A9", "A1:I9");
+    assert!(rules(&v).is_empty());
+
+    // On another sheet and in another workbook its references are to the cells beside it there.
+    let mut v = book();
+    v.set_conditional(0, None, &rule("expression", "=B2>A$1", "B2:B3")).unwrap();
+    let look = v.copy_format(0, range("A2:B3"), false).unwrap();
+    let mut other = SheetsView::blank(Kind::Sheets);
+    other.set_conditional(0, None, &crate::rules::RuleSpec { fill: Some("00FF00".into()), ..rule("cellIs", "1", "Z1") }).unwrap();
+    assert!(other.paint_format(0, range("D7:E10"), &look, false));
+    let again = SheetsView::open(&other.save().unwrap(), "a.xlsx").unwrap();
+    assert_eq!(rules(&again)[1], "expression =E7>D$1 E7:E10");
+    assert_eq!(again.conditional_rules(0)[1].spec.fill.as_deref(), Some("FFC7CE"));
+}
+
+#[test]
+fn a_data_bar_and_its_other_half_go_along_with_an_id_of_their_own() {
+    let mut v = book();
+    let x14 = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
+    let xml = format!(
+        r#"<worksheet xmlns="{x}" xmlns:x14="{x14}"><sheetData/><conditionalFormatting sqref="B2:B3"><cfRule type="dataBar" priority="1"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar><extLst><ext uri="{{B025F937-C7B1-47D3-B67F-A62EFF666E3E}}"><x14:id>{{11111111-1111-4111-8111-111111111111}}</x14:id></ext></extLst></cfRule></conditionalFormatting><extLst><ext uri="{{78C0D931-6437-407d-A8EE-F0AAD7539E65}}"><x14:conditionalFormattings><x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:cfRule type="dataBar" id="{{11111111-1111-4111-8111-111111111111}}"><x14:dataBar gradient="0"/></x14:cfRule><xm:sqref>B2:B3</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst></worksheet>"#,
+        x = office_core::xml::ns::X
+    );
+    v.sheets_mut()[0].origin = office_core::model::Origin::new(office_core::xml::parse_element(&xml).unwrap());
+    paint(&mut v, "B2:B3", "D2");
+    let after = v.sheets()[0].origin.get().unwrap().to_xml_string();
+    assert_eq!(v.conditional_rules(0).len(), 2, "{after}");
+    let ids: Vec<&str> = after.split("<x14:id").skip(1).map(|s| &s[s.find('>').unwrap() + 1..][..38]).collect();
+    assert_ne!(ids[0], ids[1]);
+    assert!(ids.iter().all(|id| after.contains(&format!(r#"id="{id}""#))), "{after}");
+    assert!(after.contains(">D2:D3</xm:sqref>"), "{after}");
+}
+
+#[test]
+fn merged_cells_go_along_and_keep_whats_under_them() {
+    let mut v = book();
+    v.toggle_merge(0, range("A5:B5"));
+    for at in ["D5", "E5", "D6"] {
+        v.set_input(0, cell(at), at);
+    }
+    let merges = |v: &SheetsView| v.sheets()[0].merges.iter().map(Range::to_string).collect::<Vec<_>>();
+    // One click takes the whole block, and as in Excel the cells keep what's in them.
+    paint(&mut v, "A5:B5", "D5");
+    assert_eq!(merges(&v), ["A5:B5", "D5:E5"]);
+    assert_eq!(v.sheets()[0].value(cell("E5")), &Value::Text("E5".into()));
+    // Row after row.
+    paint(&mut v, "A5:B5", "D6:E8");
+    assert_eq!(merges(&v), ["A5:B5", "D5:E5", "D6:E6", "D7:E7", "D8:E8"]);
+    // Cells that aren't merged take merged ones apart.
+    paint(&mut v, "A1", "D5:E8");
+    assert_eq!(merges(&v), ["A5:B5"]);
+    v.undo();
+    assert_eq!(merges(&v).len(), 5);
+    // An agent that copies one cell's look leaves them alone.
+    let look = v.copy_format(0, range("A1"), true).unwrap();
+    v.paint_format(0, range("D5:E8"), &look, true);
+    assert_eq!(merges(&v).len(), 5);
+    // Not into a table, which can't have any.
+    v.create_table(0, range("A1:B3")).unwrap();
+    paint(&mut v, "A5:B5", "A2");
+    assert_eq!(merges(&v).len(), 5);
+}
+
+#[test]
+fn whole_columns_and_rows_take_their_size_along() {
+    let mut v = book();
+    v.set_column_width(0, 0, Some(200.0));
+    v.set_row_height(0, 1, Some(50.0));
+    v.toggle_merge(0, range("A5:B5"));
+    v.set_conditional(0, None, &rule("cellIs", "9", "A1:A1048576")).unwrap();
+    paint(&mut v, "A1:B1048576", "D1:E1048576");
+    let width = |v: &SheetsView, c| crate::column_width(&v.doc, 0, c);
+    assert_eq!((width(&v, 3), width(&v, 4)), (width(&v, 0), None));
+    assert!(v.sheets()[0].merges.contains(&range("D5:E5")));
+    assert_eq!(rules(&v), ["cellIs 9 A1:A1048576 D1:D1048576"]);
+    paint(&mut v, "A2:XFD2", "A7:XFD8");
+    let height = |v: &SheetsView, r| crate::row_height(&v.doc, 0, r);
+    assert_eq!((height(&v, 6), height(&v, 7)), (height(&v, 1), height(&v, 1)));
+    v.undo();
+    v.undo();
+    assert_eq!((width(&v, 3), height(&v, 6), v.sheets()[0].merges.len()), (None, None, 1));
+}
