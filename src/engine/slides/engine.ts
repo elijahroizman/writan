@@ -1,6 +1,7 @@
 // A presentation open in the engine: the WebAssembly document, its slides and their drawings
 // (kept per slide until the slide changes), the selection, and what the inspector reads.
 
+import { DESIGNS } from './designs'
 import type { AltText } from '../alt'
 import { host, preloadFonts } from '../host'
 import { OfficeEngineBase, openHeldEngine } from '../base'
@@ -14,6 +15,8 @@ import { SlidePhotos } from './photos'
 import { SmallPictures } from './thumbs'
 import { giveMathFont, sendMathFontIfWanted } from '../../math/mathFont'
 import type { SlidesDoc } from '../wasm/office_slides_wasm'
+
+export { DESIGNS }
 
 export interface Transition {
   kind: string
@@ -81,8 +84,6 @@ export interface SectionInfo {
   count: number
 }
 
-/** Where layouts and masters start among the indexes of what's drawn and edited (`DESIGNS` in the engine). */
-export const DESIGNS = 1 << 20
 
 /** A layout or master being edited as a slide. */
 export interface DesignInfo {
