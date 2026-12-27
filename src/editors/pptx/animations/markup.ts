@@ -24,7 +24,8 @@ export interface Timed {
 export type Behavior = Timed &
   (
     | { does: 'set'; attribute: string; to: string }
-    | { does: 'number'; attribute: string; adds: boolean; steps: { at: number; value: Calc; formula: Calc | null }[]; by: Calc | null; jumps: boolean }
+    | { does: 'blink'; steps: { at: number; visible: boolean }[] }
+    | { does: 'number'; attribute: string; follows: boolean; adds: boolean; steps: { at: number; value: Calc; formula: Calc | null }[]; by: Calc | null; jumps: boolean }
     | { does: 'show'; filter: string; out: boolean }
     | { does: 'scale'; from: [number, number] | null; to: [number, number] | null; by: [number, number] | null }
     | { does: 'turn'; from: number | null; to: number | null; by: number | null }
@@ -76,11 +77,14 @@ function behavior(el: Element): Behavior | null {
       return { ...time, does: 'set', attribute, to: said(child(el, 'to')) }
     case 'anim': {
       const list = [...(child(el, 'tavLst')?.children ?? [])]
+      if (attribute === 'style.visibility') return { ...time, does: 'blink', steps: list.map((t) => ({ at: num(t.getAttribute('tm')) / 100_000, visible: said(child(t, 'val')) !== 'hidden' })) }
       const steps = list.map((t) => ({ at: num(t.getAttribute('tm')) / 100_000, value: calculation(said(child(t, 'val'))), formula: t.getAttribute('fmla') ? calculation(t.getAttribute('fmla')!) : null }))
       const [from, to, by] = ['from', 'to', 'by'].map((n) => (attr(n) == null ? null : calculation(attr(n)!)))
       if (!steps.length && to) steps.push({ at: 0, value: from ?? calculation(attribute), formula: null }, { at: 1, value: to, formula: null })
       const additive = common?.getAttribute('additive')
-      return { ...time, does: 'number', attribute, adds: additive === 'sum' || (!steps.length && !!by), steps, by: steps.length ? null : by, jumps: attr('calcmode') === 'discrete' }
+      // `ppt_y` is where the shape is when this starts, `#ppt_y` where it's drawn.
+      const follows = time.delay > 0 && list.some((t) => /(^|[^#])ppt_/.test(said(child(t, 'val')) + ' ' + (t.getAttribute('fmla') ?? '')))
+      return { ...time, does: 'number', attribute, follows, adds: additive === 'sum' || (!steps.length && !!by), steps, by: steps.length ? null : by, jumps: attr('calcmode') === 'discrete' }
     }
     case 'animEffect': {
       const filter = attr('filter') ?? ''

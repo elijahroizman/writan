@@ -61,6 +61,7 @@ export type AnimationOp =
   | { do: 'add'; frame: number; paragraphs?: boolean; markup: string; start?: SlideEffect['start']; trigger?: number; at?: number }
   | { do: 'replace'; on: EffectPlace[]; markup: string }
   | { do: 'set'; on: EffectPlace[]; start?: SlideEffect['start']; delayMs?: number; durationMs?: number; repeat?: number; path?: string }
+  | { do: 'paragraphs'; on: EffectPlace[]; each: boolean }
   | { do: 'move'; on: EffectPlace[]; to: number }
   | { do: 'trigger'; on: EffectPlace[]; trigger: number | null }
   | { do: 'remove'; on: EffectPlace[] }

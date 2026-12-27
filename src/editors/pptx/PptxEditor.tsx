@@ -52,6 +52,7 @@ import { documentFailed, documentReady } from '../../lib/analytics/documents'
 import { LinkExcelModal } from '../../links/LinkExcelModal'
 import type { ExcelLink, LinkedDocumentTarget } from '../../links/excelLinks'
 import { findOpenWorkbook, useExcelLinks } from '../../links/excelLinks'
+const AnimationsOverlay = lazy(() => import('./animations/AnimationsOverlay').then((m) => ({ default: m.AnimationsOverlay })))
 const LatexMathModal = lazy(() => import('../../math/LatexMathModal').then((m) => ({ default: m.LatexMathModal })))
 
 import type { LatexMathSpec } from '../../math/latexTag'
@@ -59,6 +60,7 @@ import { encodeLatexTag, parseLatexTag } from '../../math/latexTag'
 import { painterActions } from '../blocks'
 import { keepTyped } from '../../collab/state'
 import type { Restack } from './arrange'
+import { NOT_ANIMATING, type Animating } from './animations/rows'
 import type { CommentActions, DraftComment } from './CommentsPanel'
 import { DesignStrip } from './DesignStrip'
 import { addMaster, canGroup, Inspector, masterCount, placeOfLayout, placeOfMaster } from './Inspector'
@@ -642,6 +644,19 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     [pickedComment],
   )
 
+  // ── Animations: the inspector lists them, and they play and have their paths on the slide.
+  const [animatingNow, setAnimating] = useState<Animating>(NOT_ANIMATING)
+  const animating = useMemo(() => ({ state: animatingNow, onState: (change: Partial<Animating>) => setAnimating((was) => ({ ...was, ...change })) }), [animatingNow])
+  const overSlide = useCallback(
+    (at: { left: number; top: number; px: number }) => (
+      <Suspense fallback={null}>
+        <AnimationsOverlay engine={engine} at={at} {...animating} />
+      </Suspense>
+    ),
+    [engine, animating],
+  )
+  const animated = useEngineSelector(engine, (e) => !!e.slides[e.state.active]?.animated, false)
+
   // ── Right-click on the slide: the canvas picks what was clicked; the menu is ours.
   const objectMenu = (x: number, y: number) => {
     const ids = engine.state.frames
@@ -963,7 +978,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       tab={tab}
       left={left}
       leftFooter={hasSlides && !onDesigns ? <DeckFooterCount engine={engine} /> : undefined}
-      right={<DeckInspector engine={engine} tabId={tab.id} picked={picked} excelLinks={excelLinks} callbacks={inspectorCb} comments={inspectorComments} />}
+      right={<DeckInspector engine={engine} tabId={tab.id} picked={picked} excelLinks={excelLinks} callbacks={inspectorCb} comments={inspectorComments} animating={animating} />}
     >
       <div className={`deck-stage ${crop ? 'cropping' : ''}`} ref={stageRef}>
         <SlideCanvas
@@ -978,6 +993,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
           onOpenFrame={canvasCb.onOpenFrame}
           frameOverlay={frameOverlay}
           comments={onDesigns ? undefined : commentMarks}
+          over={!onDesigns && (animated || animatingNow.drawing) ? overSlide : undefined}
         />
       </div>
       {notesOpen && !onDesigns && <DeckNotesPane engine={engine} finish={finishNotes} />}
@@ -1163,6 +1179,7 @@ const DeckInspector = memo(function DeckInspector({
   excelLinks,
   callbacks,
   comments,
+  animating,
 }: {
   engine: SlidesEngine
   tabId: string
@@ -1170,6 +1187,7 @@ const DeckInspector = memo(function DeckInspector({
   excelLinks: ReturnType<typeof useExcelLinks>
   callbacks: DeckInspectorCallbacks
   comments: ComponentProps<typeof Inspector>['comments']
+  animating: ComponentProps<typeof Inspector>['animating']
 }) {
   const snap = useEngineSelector(
     engine,
@@ -1230,6 +1248,7 @@ const DeckInspector = memo(function DeckInspector({
       onEditMathModal={callbacks.onEditMathModal}
       onEditLayouts={callbacks.onEditLayouts}
       comments={comments}
+      animating={animating}
     />
   )
 })
