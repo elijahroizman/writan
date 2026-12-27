@@ -1690,8 +1690,10 @@ mod tests {
                 (designs(v), themes, v.slide_size(), v.slides().to_vec())
             };
             let before = looks(&room.views[0]);
-            let mut deleted = HashSet::new();
+            let mut deleted = HashSet::<String>::new();
             let (mut theirs, mut agents) = (Vec::<(String, u32)>::new(), Vec::<(String, u32)>::new());
+            // The masters of layouts someone worked on: deleting one takes along those the agent deleted.
+            let mut masters = HashMap::new();
             let has = |v: &SlidesView, part: &str, id| {
                 v.design_index(part).and_then(|at| v.slide(DESIGNS + at)).is_some_and(|s| s.frames.iter().any(|f| f.id == id))
             };
@@ -1731,11 +1733,20 @@ mod tests {
                 if round % 2 == 1 && next(3) == 0 {
                     let v = &mut room.views[0];
                     let at = DESIGNS + next(v.design_infos().len());
-                    match next(4) {
-                        0 => theirs.push((v.slide(at).unwrap().part.clone().unwrap(), {
+                    match next(5) {
+                        4 => {
+                            let mut parts: Vec<_> = v.slide(at).unwrap().part.clone().into_iter().collect();
+                            parts.extend(v.layouts_of(&parts[0]).into_iter().map(|l| l.part));
+                            if v.delete_master(at) {
+                                deleted.extend(parts);
+                            }
+                        }
+                        0 => {
+                            let part = v.slide(at).unwrap().part.clone().unwrap();
+                            masters.extend(v.layout_part(at).map(|l| (part.clone(), l.master)));
                             v.set_active(at);
-                            v.insert_shape("star5")
-                        })),
+                            theirs.push((part, v.insert_shape("star5")));
+                        }
                         1 => _ = v.set_theme_color(at, "accent1", "#0000FF"),
                         2 => _ = v.add_layout(at, true),
                         _ => {
@@ -1751,7 +1762,8 @@ mod tests {
             room.agree();
             let after = looks(&room.views[0]);
             // Even what the agent deleted since.
-            let was: Vec<_> = theirs.iter().filter(|(p, _)| !deleted.contains(p)).cloned().collect();
+            let gone = |p: &String| deleted.contains(p) || masters.get(p).is_some_and(|m| deleted.contains(m));
+            let was: Vec<_> = theirs.iter().filter(|(p, _)| !gone(p)).cloned().collect();
             let (changed, kept) = undo_agent(&mut room);
             // But for a list's ids, and roundings in what was resized and back.
             let near = |a: &str, b: &str| {
@@ -2480,6 +2492,37 @@ mod tests {
             assert!(v.design_index(&layout).is_some(), "{layout}");
         }
         assert_eq!(designs(&room.views[0]), designs(&room.views[1]));
+        // Or its master, which takes along a layout the agent had deleted.
+        let mut room = with_agent(&[&["One"], &["Two"]]);
+        room.views.iter_mut().for_each(|v| v.load_designs());
+        assert!(room.views[0].copy_master(DESIGNS));
+        let master = room.views[0].slide(room.views[0].sel.active).unwrap().part.clone().unwrap();
+        let at = DESIGNS + room.views[0].design_index(&master).unwrap() + 1;
+        assert!(room.views[0].add_layout(at, true));
+        let old = room.views[0].layouts_of(&master)[0].part.clone();
+        room.views[0].set_active(0);
+        room.views[0].apply_layout(&old);
+        room.sync();
+        let v = &mut room.views[1];
+        assert!(v.add_layout(DESIGNS + 1, false));
+        let new = v.slide(v.sel.active).unwrap().part.clone().unwrap();
+        v.set_active(0);
+        v.apply_layout(&new);
+        assert!(v.delete_layout(DESIGNS + v.design_index(&old).unwrap()));
+        room.sync();
+        let at = room.views[0].design_index(&master).unwrap();
+        assert!(room.views[0].delete_master(DESIGNS + at));
+        room.sync();
+        // Right away, not only once the others' copies have it.
+        room.views[0].collab_undo("c1", 0, false);
+        assert_eq!(room.views[0].slides()[0].layout.as_ref(), Some(&new));
+        room.sync();
+        room.agree();
+        for v in &room.views {
+            assert_eq!(v.slides()[0].layout.as_ref(), Some(&new));
+            assert!(v.design_index(&new).is_some());
+            assert!(v.design_index(&master).is_none() && v.design_index(&old).is_none());
+        }
         // Someone's shape on a layout the agent added, and then deleted.
         let mut room = with_agent(&[&["One"], &["Two"]]);
         room.views.iter_mut().for_each(|v| v.load_designs());

@@ -362,7 +362,17 @@ impl SlidesView {
             match s {
                 SStep::Layout { before: Some(l), after: None } => _ = deleted.insert(l.part.as_str()),
                 SStep::Layout { before: None, after: Some(l) } => _ = deleted.remove(l.part.as_str()),
+                SStep::Master { before: Some(m), after: None } => _ = deleted.insert(m.part.as_str()),
+                SStep::Master { before: None, after: Some(m) } => _ = deleted.remove(m.part.as_str()),
                 _ => {}
+            }
+        }
+        // A master takes along the layouts the agent deleted from it.
+        for (_, s) in &steps {
+            if let SStep::Layout { before: Some(l), after: None } = s {
+                if deleted.contains(l.master.as_str()) {
+                    deleted.insert(&l.part);
+                }
             }
         }
         for s in without.iter_mut().filter(|s| s.layout.as_deref().is_some_and(|l| deleted.contains(l) && self.design_index(l).is_none())) {
