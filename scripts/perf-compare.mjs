@@ -121,6 +121,8 @@ const noPasswords = (main) => main.unlocks === null
 const noImport = (main) => main.converts === null
 // Or change a Word document's styles.
 const noStyles = (main) => main.changeMs === null
+// Or put borders and shading on its paragraphs.
+const noBorders = (main) => main.borderAllMs === null
 // Or fill cells from one formula.
 const noArrays = (main) => main.arrays === false
 // Or print a workbook.
@@ -157,7 +159,7 @@ const ALL_SCENARIOS = [
   { name: 'annotated Word report with notes and marks', type: 'docx-annotated', file: 'annotated-report.docx', seconds: [13, 30], metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ms('caretMovesMs', 10), ms('caretMoveMedianMs', 1), ms('typingMedianMs', 1), ms('enterMedianMs', 2, 1.35), ms('noteMarkMedianMs', 8), ms('findMs', 10), ms('scrollMs', 25, 1.35), ...mt, ...mem] },
   { name: 'Word tracked changes list, typing and caret moves', type: 'docx-revisions', file: 'tracked-report.docx', seconds: [15, 21], metrics: [ms('fullLayoutMs', 25), ms('caretMoveMedianMs', 1), ms('typingMedianMs', 1), ms('typingP95Ms', 2, 1.35), ms('trackedKeyMedianMs', 1), { key: 'revisionsCalls', unit: 'calls', ratio: 1, floor: 0, subtleRatio: 1, subtleFloor: 0 }, ...mt, ...mem] },
   { name: 'long Word document with the tracked changes list', type: 'docx-revisions', file: 'large-document.docx', seconds: [12, 19], metrics: [ms('fullLayoutMs', 30), ms('caretMoveMedianMs', 1), ms('typingMedianMs', 1), ms('typingP95Ms', 2, 1.35), ms('trackedKeyMedianMs', 1), { key: 'revisionsCalls', unit: 'calls', ratio: 1, floor: 0, subtleRatio: 1, subtleFloor: 0 }, ...mt, ...mem] },
-  { name: 'Word paragraph formatting, one paragraph and all', type: 'docx-paragraphs', seconds: [12, 37], metrics: [ms('tenMovesMs', 2), ms('formatAllMs', 10), ms('undoAllMs', 10), ...mt, ...mem] },
+  { name: 'Word paragraph formatting, one paragraph and all', type: 'docx-paragraphs', seconds: [12, 37], metrics: [ms('tenMovesMs', 2), ms('formatAllMs', 10), ms('undoAllMs', 10), { ...ms('borderAllMs', 10), mainCannot: noBorders }, ...mt, ...mem] },
   { name: 'normal Word document, putting text in styles and changing one', type: 'docx-styles', file: 'normal-document.docx', seconds: [8, 14], metrics: [ms('applyMs', 2), { ...ms('changeMs', 10), mainCannot: noStyles }, ...mt, ...mem] },
   { name: 'AI agent editing a shared Word document', type: 'docx-agent', file: 'normal-document.docx', seconds: [10, 12], metrics: [ms('receiveMs', 25), ms('receiveMedianMs', 1), ms('receiveP90Ms', 2, 1.35), ...mt, ...mem] },
   { name: 'Word numbered contract, a clause put in at the top', type: 'docx-clauses', seconds: [9, 15], metrics: [ms('renumberMedianMs', 4), ...mt, ...mem] },

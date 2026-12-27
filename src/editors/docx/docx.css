@@ -350,6 +350,25 @@
   gap: 4px;
 }
 
+/* A tab stop: where it is, how it lines text up, what fills it. */
+.ed-tab-row {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1.25fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Their labels are for screen readers, and take no room. */
+.ed-tab-row > .field {
+  gap: 0;
+}
+
+.ed-tab-row .field-label {
+  width: 0;
+  margin: 0;
+  padding: 0;
+}
+
 /* A style's settings scroll in a low window, between its title and its buttons. */
 .style-dialog {
   max-height: calc(100vh - 48px);

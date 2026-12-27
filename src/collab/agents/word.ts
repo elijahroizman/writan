@@ -4,7 +4,7 @@
 // they are once everyone has the change.
 
 import type { AltText } from '../../engine/alt'
-import type { StyleAnswer, StyleDraft, StyleLook, StyleOption, WordEngine } from '../../engine/word/engine'
+import type { ParaFormat, ParaSide, StyleAnswer, StyleDraft, StyleLook, StyleOption, WordEngine } from '../../engine/word/engine'
 import { ID, idsOf } from './ids'
 import { ALT, altArg, altNow, type Answer, type Args, bool, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, HIGHLIGHTS, int, need, num, paraRef, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
 import { draw } from './picture'
@@ -39,6 +39,11 @@ export const WORD_FORMAT = {
   letter_spacing: { type: 'number', description: 'Word: points between letters, less than 0 to tighten.' },
   line_spacing: { type: 'number', description: 'Word: a multiple, like 1.15.' },
 }
+
+const SIDES = ['top', 'bottom', 'left', 'right', 'between'] as const
+const LINES = ['single', 'double', 'dashed', 'dotted']
+const TAB_KINDS = ['left', 'center', 'right', 'decimal']
+const LEADERS = ['none', 'dot', 'hyphen', 'underscore']
 
 export const WORD_TOOLS: Tool[] = [
   {
@@ -139,6 +144,37 @@ export const WORD_TOOLS: Tool[] = [
         page: { type: 'integer', description: 'A page that has it, when the first page or a section has its own. Default 1.' },
       },
       required: ['document', 'which', 'text'],
+    },
+  },
+  {
+    name: 'format_paragraphs',
+    description:
+      'Word: borders, shading, tab stops and page breaks of paragraphs `from` to `to`. Give only what changes, or nothing to read what they have. The rest of their formatting is in format_text.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document: doc,
+        from: paraRef('The first'),
+        to: paraRef('Default: `from`'),
+        borders: { type: 'array', items: { type: 'string', enum: SIDES }, description: 'The sides with a line; [] for none. “between” is between paragraphs with the same borders.' },
+        border_line: { type: 'string', enum: LINES },
+        border_width: { type: 'number', description: 'In points, 0.25 to 12.' },
+        border_color: { type: 'string', description: 'Like "#2F5496".' },
+        shading: { type: 'string', description: 'The color behind them, like "#FFF2CC", or "none".' },
+        tab_stops: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { inches: { type: 'number' }, align: { type: 'string', enum: TAB_KINDS }, leader: { type: 'string', enum: LEADERS } },
+            required: ['inches'],
+          },
+          description: 'All of them, from the left margin, like [{"inches": 6.5, "align": "right", "leader": "dot"}]; [] for none.',
+        },
+        keep_with_next: { type: 'boolean', description: 'On the same page as the paragraph after.' },
+        keep_lines_together: { type: 'boolean', description: 'All on one page.' },
+        page_break_before: { type: 'boolean', description: 'Starts on a new page.' },
+      },
+      required: ['document', 'from'],
     },
   },
   {
@@ -534,6 +570,94 @@ function formatWord(e: WordEngine, args: Args, at: At, history?: History): Answe
     }
   })
   return { text: `Formatted ${plural(count, 'match', 'matches')}: ${looks(e)}.`, after: afterParas(e, fromN, toN, history) }
+}
+
+const oneOf = (v: unknown, all: readonly string[], what: string) => {
+  if (!all.includes(v as string)) throw new ToolError(`${what} is one of ${all.join(', ')}.`)
+  return v as string
+}
+
+/** A list an agent gives, which some send as its text. */
+function listOf(args: Args, k: string): unknown[] | undefined {
+  let v = args[k]
+  try {
+    if (typeof v === 'string') v = JSON.parse(v)
+  } catch {
+    // Not a list, then.
+  }
+  if (v !== undefined && !Array.isArray(v)) throw new ToolError(`${k} is a list.`)
+  return v as unknown[] | undefined
+}
+
+/** What the selected paragraphs have of what format_paragraphs sets. */
+function paraLooks(f: ParaFormat): string {
+  const mixed = f.tabsDiffer || [f.borders, f.shading, f.keepNext, f.keepLines, f.pageBreakBefore].includes(null)
+  const bits = [
+    ...(f.borders ?? []).map((b) => `${b.side === 'between' ? 'a line between them' : `${b.side} border`} ${b.line} ${b.size / 8}pt${b.color === 'auto' ? '' : ` ${b.color}`}`),
+    f.shading && `shaded ${f.shading}`,
+    f.tabs?.length && `tab stops at ${f.tabs.map((t) => `${+(t.at / 1440).toFixed(2)}in ${t.kind}${t.leader === 'none' ? '' : ` with ${t.leader} leader`}`).join(', ')}`,
+    f.keepNext && 'kept with the next',
+    f.keepLines && 'lines kept together',
+    f.pageBreakBefore && 'on a new page',
+    mixed && 'the rest differs between them',
+  ]
+  return bits.filter(Boolean).join('; ') || 'no borders, shading or tab stops'
+}
+
+/** Borders, shading, tab stops and what keeps paragraphs together. */
+function formatParagraphs(e: WordEngine, paras: Para[], args: Args, at: At, history?: History): Answer {
+  const from = need(at('from'), 'from (the first paragraph)')
+  const to = at('to') ?? from
+  const [first, last] = [para(paras, from), para(paras, to)]
+  if (to < from) throw new ToolError('to comes before from.')
+  const read = () => {
+    select(e, [first.path, 0], [last.path, last.text.length])
+    return JSON.parse(e.doc.paraFormat() ?? '{}') as ParaFormat
+  }
+  const now = read()
+
+  const set: Partial<ParaFormat> = {}
+  const sides = listOf(args, 'borders')?.map((s) => oneOf(s, SIDES, 'A border') as ParaSide['side'])
+  const line = str(args, 'border_line')
+  const width = num(args, 'border_width')
+  const color = str(args, 'border_color')
+  if (width !== undefined && (width < 0.25 || width > 12)) throw new ToolError('border_width is 0.25 to 12 points.')
+  const look = {
+    ...(line === undefined ? {} : { line: oneOf(line, LINES, 'border_line') }),
+    ...(width === undefined ? {} : { size: Math.round(width * 8) }),
+    ...(color === undefined ? {} : { color: hexColor(color, 'border_color').toUpperCase() }),
+  }
+  if (sides || Object.keys(look).length) {
+    const there = now.borders ?? []
+    if (!sides && !there.length) throw new ToolError('Give borders too: the sides to put the line on.')
+    const like = there[0] ?? { line: 'single', size: 4, color: 'auto' }
+    const on = sides ?? there.map((b) => b.side)
+    set.borders = SIDES.map((side) => ({ ...like, ...there.find((b) => b.side === side), ...look, side, ...(on.includes(side) ? {} : { line: 'none' }) }))
+  }
+  const shading = str(args, 'shading')
+  if (shading !== undefined) set.shading = ['', 'none'].includes(shading.trim().toLowerCase()) ? '' : hexColor(shading, 'shading').toUpperCase()
+  const tabs = listOf(args, 'tab_stops')?.map((t) => {
+    const stop = (t && typeof t === 'object' ? t : { inches: t }) as Args
+    const inches = need(num(stop, 'inches'), 'each tab stop’s inches')
+    if (Math.abs(inches) > 22) throw new ToolError('A tab stop is at most 22 inches from the margin.')
+    return { at: Math.round(inches * 1440), kind: oneOf(stop.align ?? 'left', TAB_KINDS, 'A tab stop’s align'), leader: oneOf(stop.leader ?? 'none', LEADERS, 'A tab stop’s leader') }
+  })
+  set.keepNext = bool(args, 'keep_with_next')
+  set.keepLines = bool(args, 'keep_lines_together')
+  set.pageBreakBefore = bool(args, 'page_break_before')
+
+  const which = from === to ? `Paragraph ${from}` : `Paragraphs ${from}–${to}`
+  if (!tabs && Object.values(set).every((v) => v === undefined)) return { text: `${which}: ${paraLooks(now)}.` }
+  grouped(e, () => {
+    e.run({ cmd: 'paraFormat', set })
+    // One at a time: together, each would keep the stops the others don't have.
+    for (let n = from; tabs && n <= to; n++) {
+      const p = paras[n - 1]
+      select(e, [p.path, 0], [p.path, p.text.length])
+      e.run({ cmd: 'paraFormat', set: { tabs } })
+    }
+  })
+  return { text: `${which} now: ${paraLooks(read())}.`, after: afterParas(e, from, to, history) }
 }
 
 /** Makes a style, or changes or deletes one. */
@@ -983,7 +1107,7 @@ export class History {
 }
 
 export async function wordTool(e: WordEngine, name: string, args: Args, local: boolean, history?: History): Promise<Answer> {
-  if (name === 'edit_style') await e.loadStyles()
+  if (name === 'edit_style' || name === 'format_paragraphs') await whileOpen(e, e.loadCommands())
   const paras = paragraphsOf(e)
   // What an id that changed since is now, for the answer.
   const notes: string[] = []
@@ -1097,6 +1221,8 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
     }
     case 'format_text':
       return formatWord(e, args, at, history)
+    case 'format_paragraphs':
+      return formatParagraphs(e, paras, args, at, history)
     case 'edit_style':
       return editStyle(e, args, at)
     case 'insert_table': {
