@@ -231,7 +231,7 @@ pub(super) fn put_rows_back((on, name): (usize, &str), base: &Sheet, now: &Sheet
                     }
                     // The cells an array says it fills are where it goes.
                     if crate::spill::is_array(c) {
-                        c.origin = crate::spill::moved(c, at, at_back);
+                        c.origin = crate::spill::moved(c, at_back);
                     }
                 }
             }

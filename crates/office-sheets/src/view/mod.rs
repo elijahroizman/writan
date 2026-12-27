@@ -22,6 +22,7 @@ mod icons;
 pub(crate) mod lines;
 pub mod on_demand;
 pub mod page_setup;
+mod painter;
 mod print;
 mod repeat;
 mod rich;
@@ -2382,6 +2383,8 @@ fn borders_of(doc: &Document, f: &CellFormat, mirrored: bool, x: f64, y: f64, w:
     }
 }
 
+#[cfg(test)]
+mod painter_tests;
 #[cfg(test)]
 mod shape_tests;
 #[cfg(test)]

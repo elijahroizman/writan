@@ -219,16 +219,18 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
     // tables and objects out of what draws every frame, and xlsx's fast_row (rows the byte
     // scanner can't read) out of read_rows, and the formula engine out of what opens every
     // document to convert it. In Word, each kind of chart stays out of chart::draw,
-    // which is 14 KB without them and 86 KB with. Enter and Find stay out of Word's `command`, which
-    // runs on every key: the browser optimizes that as a whole once it's busy, and its size decides
-    // how much memory that takes. Binaryen needs the names to match these before
-    // -O3, then strips them with --strip-debug.
+    // which is 14 KB without them and 86 KB with. Enter, Find and the format painter stay out of
+    // Word's `command`, which runs on every key: the browser optimizes that as a whole once it's
+    // busy, and its size decides how much memory that takes. The painter stays out of PowerPoint's
+    // and Excel's for the same reason. Binaryen needs the names to match these before -O3, then
+    // strips them with --strip-debug.
     // The functions most formulas use stay apart from the others, so a browser optimizes them sooner.
     const worksheetFunctions = ['call', 'text', 'other'].map((name) => `*::eval::${name}_function*`)
+    const painter = ['View>::copy_format*', 'View>::paint_format*'].map((name) => `*${name}`)
     const noInline = {
-      'office-word-wasm': ['*::view::chart::*', '*::WordView>::enter*', '*::WordView>::find*'],
-      'office-slides-wasm': ['*::pptx::chart::save*', '*::view::chart::draw*', '*::view::wordart::draw*', '*::view::draw::Drawer>::table*', '*::view::draw::Drawer>::raw*'],
-      'office-sheets-wasm': ['*::xlsx::read::fast_row*', ...worksheetFunctions],
+      'office-word-wasm': [...painter, '*::view::chart::*', '*::WordView>::enter*', '*::WordView>::find*'],
+      'office-slides-wasm': [...painter, '*::pptx::chart::save*', '*::view::chart::draw*', '*::view::wordart::draw*', '*::view::draw::Drawer>::table*', '*::view::draw::Drawer>::raw*'],
+      'office-sheets-wasm': [...painter, '*::xlsx::read::fast_row*', ...worksheetFunctions],
       'office-convert-wasm': ['*::xlsx::read::fast_row*', '*::convert::recalculate_missing_formulas*', ...worksheetFunctions],
     }[job.pkg] ?? []
     // The split goes by names too, and by calls to the functions it splits at.

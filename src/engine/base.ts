@@ -3,6 +3,7 @@
 
 import { onFontsChanged, withFonts } from './host'
 import { holdEngine, type EngineKind } from './load'
+import type { Painted } from './painter'
 import { MediaCache, StyleSheet } from './paint'
 
 export interface WasmDocBase {
@@ -29,7 +30,8 @@ export interface EngineBaseOptions {
   onFonts: () => void
 }
 
-export abstract class OfficeEngineBase<TDoc extends WasmDocBase> {
+export abstract class OfficeEngineBase<TDoc extends WasmDocBase> implements Painted {
+  abstract readonly kind: EngineKind
   /** Set while the document is shared (collab/session.ts): hears about every change, to send it. */
   collab: { changed(): void } | null = null
   /** Set for a tab's document (collab/useShared.ts): hears when undo found nothing to take back. */
@@ -133,6 +135,9 @@ export abstract class OfficeEngineBase<TDoc extends WasmDocBase> {
       return read()
     })
   }
+
+  abstract copyFormat(): string | null
+  abstract paintFormat(look: string, elsewhere: boolean): boolean
 
   protected onBeforeFontRefresh() {}
 
