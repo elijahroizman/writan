@@ -1220,13 +1220,16 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
         }
         e.doc.insertImage(pic.bytes, pic.type, pic.width, pic.height)
         e.refresh()
-        const img = selectPicture(e, n, 1)
         if (w !== undefined || h !== undefined) {
+          const img = selectPicture(e, n, 1)
           const ww = w !== undefined ? w * EMU : (img.widthEmu * (h! * EMU)) / img.heightEmu
           const hh = h !== undefined ? h * EMU : (img.heightEmu * (w! * EMU)) / img.widthEmu
           e.run({ cmd: 'imageSize', widthEmu: Math.round(ww), heightEmu: Math.round(hh) })
         }
-        if (alt) e.run({ cmd: 'altText', alt })
+        if (alt) {
+          selectPicture(e, n, 1)
+          e.run({ cmd: 'altText', alt })
+        }
       })
       return { text: `Put the picture in as paragraph ${n}.`, after: () => pictureNow(e, n, 1) }
     }
