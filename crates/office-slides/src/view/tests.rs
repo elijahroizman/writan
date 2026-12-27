@@ -2585,3 +2585,57 @@ fn alt_text_goes_on_every_kind_of_object() {
     again.set_alt_text(math, &alt("gone", false));
     assert_eq!(again.frame(math).unwrap().description.as_deref(), Some("writan:latex:{}"));
 }
+
+#[test]
+fn layouts_changed_before_the_snapshot_are_there_after_a_crash() {
+    use office_engine::collab::JournalTake;
+    let mut v = themed();
+    let at = design(&v, "Quote");
+    v.set_active(at);
+    v.insert_shape("rect");
+    v.insert_placeholder("body");
+    v.insert_image(vec![0x89, 0x50, 0x4E, 0x47, 1], "image/png", 10.0, 10.0, "One");
+    let saved = v.save().unwrap();
+    v.recovery_start();
+    let mut copy = SlidesView::open(&saved).unwrap();
+    let id = v.slide(at).unwrap().frames.last().unwrap().id;
+    for step in 0..3 {
+        match step {
+            0 => v.move_frames(&mut FixedMeasurer::default(), &[id], 5.0, 5.0),
+            1 => v.rename_design(at, "Renamed"),
+            _ => assert!(v.undo() && v.undo() && v.undo()),
+        }
+        let JournalTake::Delta(delta) = v.recovery_take() else { panic!("no delta") };
+        assert!(copy.recovery_apply(&serde_json::from_str(&delta.to_string()).unwrap()), "{step}");
+        let shown = |v: &mut SlidesView| {
+            let v = SlidesView::open(&v.save().unwrap()).map(|mut v| {
+                v.load_designs();
+                v
+            });
+            v.unwrap().slide(at).unwrap().clone()
+        };
+        let (a, b) = (shown(&mut v), shown(&mut copy));
+        assert!(office_engine::merge::same(&a, &b), "{step}");
+    }
+}
+
+#[test]
+fn bullets_on_a_layout_turn_on_and_off() {
+    let mut v = themed();
+    for name in ["Two Content", "master"] {
+        let at = design(&v, name);
+        v.set_active(at);
+        let body = |f: &&Frame| crate::templates::family(f.placeholder.as_ref().and_then(|p| p.kind.as_deref()).unwrap_or("obj")) == "body";
+        let id = v.slide(at).unwrap().frames.iter().find(|f| f.placeholder.is_some() && body(f)).unwrap().id;
+        v.select_frames(vec![id]);
+        let numbers = |v: &SlidesView| {
+            let part = v.slide(at).unwrap().part.clone().unwrap();
+            v.doc.package.as_ref().unwrap().xml(&part).unwrap().root.to_xml_string().matches("<a:buAutoNum").count()
+        };
+        let before = numbers(&v);
+        v.toggle_bullets("numbered");
+        assert!(numbers(&v) > before, "{name}");
+        v.toggle_bullets("numbered");
+        assert_eq!(numbers(&v), before, "{name}");
+    }
+}
