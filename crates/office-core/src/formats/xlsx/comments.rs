@@ -558,7 +558,12 @@ pub(super) fn write(sheet: &Sheet, part: &str, own: bool, new_people: &mut Peopl
         }
     }
     let has_drawing = root.child(ns::X, "legacyDrawing").is_some();
-    let was = if own { find(pkg, part, root)?.map(|f| f.list) } else { None };
+    // Another copy's sheet doesn't say what was read.
+    let was = match sheet.read_origin.get().filter(|_| own) {
+        Some(read) => read.child(ns::X, LIST).cloned(),
+        None if own => find(pkg, part, root)?.map(|f| f.list),
+        None => None,
+    };
     if match (&was, live) {
         (Some(was), Some(live)) => was.same_content(live),
         (was, live) => was.is_none() && live.is_none(),

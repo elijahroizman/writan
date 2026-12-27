@@ -1596,13 +1596,15 @@ try {
       for (let i = 0; i < 30; i++) edits.push(await run({ cmd: 'input', sheet: 0, row: 10 + i, col: 4, text: String(1000 + i) }))
       const rows = []
       for (let i = 0; i < 8; i++) rows.push(await run(i % 2 ? { cmd: 'undo' } : { cmd: 'shiftRows', sheet: 0, at: 5, n: 1 }))
+      const save = await probe.measure(() => e.save().length)
       const adds = []
       for (let i = 0; comments !== null && i < 20; i++) adds.push(await probe.measure(() => {
         const error = e.comment(0, { do: 'add', row: 3 + i * 10, col: 0, note: i % 2 === 0, author: 'Cy', text: 'Checked' })
         if (error) throw Error(error)
       }))
-      const save = await probe.measure(() => e.save().length)
-      return { comments, editMs: middle(edits), rowMs: middle(rows), addMs: adds.length ? middle(adds) : null, saveMs: save.ms, phases: Object.fromEntries([...edits, ...rows, ...adds, save].map((r, i) => [`step${i}`, r.mainThread])) }
+      // With their parts written, which builds from before never do. So it isn't in the main thread's times.
+      const written = comments === null ? null : (await probe.measure(() => e.save().length)).ms
+      return { comments, editMs: middle(edits), rowMs: middle(rows), saveMs: save.ms, addMs: adds.length ? middle(adds) : null, commentSaveMs: written, phases: Object.fromEntries([...edits, ...rows, save].map((r, i) => [`step${i}`, r.mainThread])) }
     })
     if (stats.comments !== null && stats.comments !== 400) throw new Error(`${stats.comments} comments, not 400`)
     const { phases, ...rest } = stats
