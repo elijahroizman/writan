@@ -7,13 +7,12 @@
 
 use office_core::drawing::shape::SP_PR;
 use office_core::drawing::{Color, ShapeProps};
-use office_core::formats::common::names_parts;
 use office_core::formats::dml::{patch_para_props, patch_run_props, read_para_props, read_run_props, PPR, RPR};
 use office_core::formats::pptx::TC_PR;
 use office_core::model::{Block, Cell, Frame, FrameContent, Origin, Paragraph, Row, Run, Slide, Table};
 use office_core::units::parse_bool;
 use office_core::xml::{ns, Element, Node};
-use office_engine::painter::{keep, read, settle, whole_cells, Kind};
+use office_engine::painter::{drop_parts, keep, read, settle, whole_cells, Kind, ShapeLook};
 use office_engine::para;
 use office_engine::pos::{self, Path, Pos};
 use office_engine::text as run_text;
@@ -32,10 +31,6 @@ const RUN_ATTRS: &[&str] = &["lang", "altLang", "dirty", "err", "noProof", "norm
 const LIST: &[&str] =
     &["buClrTx", "buClr", "buSzTx", "buSzPct", "buSzPts", "buFontTx", "buFont", "buNone", "buAutoNum", "buChar", "buBlip"];
 const LIST_ATTRS: &[&str] = &["lvl", "marL", "indent"];
-/// A shape's place and outline are its own.
-const SHAPE_KEEPS: &[&str] = &["xfrm", "custGeom", "prstGeom", "extLst"];
-/// What a line or a picture has of a shape's look.
-const OUTLINE: &[&str] = &["ln", "effectLst", "effectDag"];
 const SHAPE: &[&[&str]] = &[&["nvSpPr", "nvCxnSpPr", "nvPicPr"], &["blipFill"], &["spPr"], &["style"], &["txBody"], &["extLst"]];
 
 const RUN: Kind = Kind {
@@ -142,11 +137,6 @@ fn keep_attrs(el: &mut Element, from: &Element, names: &[&str]) {
             el.set_attr("", name, v);
         }
     }
-}
-
-/// Takes away the children that name pictures or other parts, which another deck doesn't have.
-fn drop_parts(el: &mut Element) {
-    el.children.retain(|n| !matches!(n, Node::Element(e) if names_parts(e)));
 }
 
 fn is_fill(e: &Element) -> bool {
@@ -278,7 +268,7 @@ impl SlidesView {
                 _ => None,
             };
             let text = first.map(|(p, cell)| self.text_look(slide, f, p, 0, cell, true));
-            let shape = shape_look(f);
+            let shape = shape_markup(f).and_then(|el| ShapeLook::of(&el, outline_only(f))).map(|l| l.to_json());
             if shape.is_none() && text.is_none() {
                 return None;
             }
@@ -319,7 +309,6 @@ impl SlidesView {
         let read = |xml: &Value| {
             let mut el = read(xml.as_str()?)?;
             if elsewhere {
-                el.elements_mut().filter(|e| e.is(ns::A, "ln")).for_each(drop_parts);
                 drop_parts(&mut el);
             }
             Some(el)
@@ -336,7 +325,7 @@ impl SlidesView {
             looks: look["table"]["looks"].as_array().into_iter().flatten().map(|l| (read_cell(&l["cell"]), read_ink(&l["text"]))).collect(),
             cells: serde_json::from_value(look["table"]["cells"].clone()).unwrap_or_default(),
         });
-        let shape = read(&shape["props"]).map(|props| (props, read(&shape["style"]), shape["outline"] == true));
+        let shape = ShapeLook::read(shape, &read);
         let active = self.sel.active;
         let Some(slide) = self.slide(active) else { return false };
         let mut after = slide.clone();
@@ -463,8 +452,8 @@ impl SlidesView {
         if let FrameContent::Group { frames } = &mut f.content {
             return frames.iter_mut().for_each(|f| self.paint_frame(slide, f, looks));
         }
-        if let Some((props, style, outline)) = &looks.shape {
-            paint_shape(f, props, style.as_ref(), *outline);
+        if let Some(look) = &looks.shape {
+            paint_shape(f, look);
         }
         if let FrameContent::Table { table } = &mut f.content {
             if let Some(look) = &looks.table {
@@ -542,8 +531,7 @@ impl SlidesView {
 
 /// What there is to paint on a frame.
 struct Looks {
-    /// Its `p:spPr`, its style, and whether it's only an outline's.
-    shape: Option<(Element, Option<Element>, bool)>,
+    shape: Option<ShapeLook>,
     ink: Option<Ink>,
     cell: Option<(Element, Element)>,
     table: Option<TableLook>,
@@ -675,56 +663,12 @@ fn shape_markup(f: &Frame) -> Option<Element> {
     Some(el)
 }
 
-/// Its `p:spPr`, without [`SHAPE_KEEPS`], and its style. `outline`: it's a line or a picture, which only
-/// an outline and effects are copied from.
-fn shape_look(f: &Frame) -> Option<Value> {
-    let el = shape_markup(f)?;
-    let mut props = el.child(ns::P, "spPr")?.clone();
-    props.clear(ns::A, SHAPE_KEEPS);
-    // How much of a color picture shows (`bwMode`) is about printing.
-    props.attrs.clear();
-    let style = el.child(ns::P, "style").map(Element::to_xml_string);
-    Some(json!({ "props": props.to_xml_string(), "style": style, "outline": outline_only(f) }))
-}
-
-fn paint_shape(f: &mut Frame, look: &Element, style: Option<&Element>, outline: bool) {
+fn paint_shape(f: &mut Frame, look: &ShapeLook) {
     let Some(mut el) = shape_markup(f) else { return };
     let was = el.clone();
-    let outline = outline || outline_only(f);
-    let Some(own) = el.child_mut(ns::P, "spPr") else { return };
-    let takes = |e: &Element| !SHAPE_KEEPS.contains(&e.local.as_str()) && (!outline || OUTLINE.contains(&e.local.as_str()));
-    own.children.retain(|n| !matches!(n, Node::Element(e) if takes(e)));
-    for e in look.elements().filter(|e| takes(e)) {
-        own.place(e.clone(), SP_PR);
-    }
-    // What the shape would have of its own style or its layout, where the copied one has nothing.
-    let none = |own: &mut Element, names: &[&str], off: Element| {
-        if !own.elements().any(|e| names.contains(&e.local.as_str())) {
-            own.place(off, SP_PR);
-        }
-    };
-    let no_fill = || Element::new(ns::A, "noFill");
-    if style.is_none() {
-        if !outline {
-            none(own, SP_PR[2], no_fill());
-        }
-        none(own, &["ln"], Element::new(ns::A, "ln").with_child(no_fill()));
-        none(own, &["effectLst", "effectDag"], Element::new(ns::A, "effectLst"));
-    }
-    f.shape = ShapeProps::parse(own);
-    match style {
-        // A line's and a shape's style each say how the other would be filled.
-        Some(s) if !outline => el.place(s.clone(), SHAPE),
-        Some(s) => {
-            let mut mixed = el.child(ns::P, "style").cloned().unwrap_or_else(|| s.clone());
-            for name in ["lnRef", "effectRef"] {
-                if let Some(e) = s.child(ns::A, name) {
-                    mixed.place(e.clone(), &[&["lnRef"], &["fillRef"], &["effectRef"], &["fontRef"]]);
-                }
-            }
-            el.place(mixed, SHAPE);
-        }
-        None => {}
+    look.paint(&mut el, outline_only(f), SHAPE);
+    if let Some(props) = el.child(ns::P, "spPr") {
+        f.shape = ShapeProps::parse(props);
     }
     if !el.same_content(&was) {
         f.origin = Origin::new(el);

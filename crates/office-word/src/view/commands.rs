@@ -3200,7 +3200,7 @@ fn step_char(blocks: &[Block], at: &Pos, forward: bool) -> Pos {
     }
 }
 
-fn find_mut<'a>(el: &'a mut Element, ns_: &str, local: &str) -> Option<&'a mut Element> {
+pub(super) fn find_mut<'a>(el: &'a mut Element, ns_: &str, local: &str) -> Option<&'a mut Element> {
     if el.is(ns_, local) {
         return Some(el);
     }

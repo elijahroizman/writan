@@ -1020,3 +1020,105 @@ fn pick_first(v: &mut WordView) -> bool {
     v.pick(DrawingId { path: Path::top(block), inline, nth: 0 });
     true
 }
+
+/// Paints the first drawing of `to` with what's copied from the first of `from`, and gives its paragraph.
+fn painted(from: &str, to: &str) -> (WordView, String) {
+    let (mut v, _) = open(from, "");
+    assert!(pick_first(&mut v));
+    let look = v.copy_format().unwrap();
+    let (mut v, _) = open(to, "");
+    let was = body(&mut v);
+    assert!(pick_first(&mut v));
+    assert!(v.paint_format(&look, true));
+    let xml = body(&mut v);
+    assert!(v.selected_drawing().is_some());
+    v.undo();
+    assert_eq!(body(&mut v), was);
+    v.redo();
+    (v, xml)
+}
+
+/// A shape with this look.
+fn looking(props: &str, style: &str) -> String {
+    text_box(20, 100).replace(BOX, &format!(r#"<a:prstGeom prst="rect"/>{props}"#)).replace("</wps:spPr>", &format!("</wps:spPr>{style}"))
+}
+
+const LOOKS: &str = r#"<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="112233"/></a:gs><a:gs pos="100000"><a:srgbClr val="445566"/></a:gs></a:gsLst><a:lin ang="5400000"/></a:gradFill><a:ln w="38100"><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill><a:prstDash val="dash"/></a:ln><a:effectLst><a:outerShdw dist="25400" dir="0"><a:srgbClr val="FF0000"/></a:outerShdw></a:effectLst>"#;
+
+#[test]
+fn the_painter_gives_a_shape_anothers_look_in_both_of_its_versions() {
+    let (_, xml) = painted(&looking(LOOKS, ""), &both(&looking(r#"<a:solidFill><a:srgbClr val="999999"/></a:solidFill>"#, "")));
+    let (new, old) = xml.split_once("<mc:Fallback>").unwrap();
+    assert!(new.contains(LOOKS) && !new.contains("999999") && new.contains("Boxed"), "{new}");
+    for part in [
+        r##"fillcolor="#112233""##,
+        r##"color2="#445566""##,
+        r#"type="gradient""#,
+        r##"strokecolor="#00ff00""##,
+        r#"strokeweight="3pt""#,
+        r#"dashstyle="dash""#,
+        r#"offset="2pt,0pt""#,
+        "margin-left:15pt",
+        "Boxed",
+    ] {
+        assert!(old.contains(part), "{part}: {old}");
+    }
+    // What a theme's style gives goes along as that, and as colors for older Words.
+    let style = r#"<wps:style><a:lnRef idx="1"><a:schemeClr val="accent1"/></a:lnRef><a:fillRef idx="1"><a:srgbClr val="ABCDEF"/></a:fillRef><a:effectRef idx="0"/><a:fontRef idx="minor"/></wps:style>"#;
+    let (_, xml) = painted(&looking("", style), &both(&looking("", "")));
+    assert!(xml.contains(r#"<a:fillRef idx="1"><a:srgbClr val="ABCDEF"/>"#) && xml.contains(r##"fillcolor="#abcdef""##), "{xml}");
+}
+
+#[test]
+fn the_painter_reaches_old_shapes_groups_and_pictures() {
+    let old = format!("<w:p><w:r>{OLD}</w:r></w:p>").replace("<v:rect ", r##"<v:rect fillcolor="#ff8800" strokeweight="2pt" "##);
+    // From an old shape, on a new one and back.
+    let (_, xml) = painted(&old, &looking("", ""));
+    assert!(xml.contains(r#"<a:solidFill><a:srgbClr val="FF8800"/></a:solidFill><a:ln w="25400">"#), "{xml}");
+    let (mut v, xml) = painted(&looking(LOOKS, ""), &old);
+    assert!(xml.contains(r##"fillcolor="#112233""##) && !xml.contains("ff8800"), "{xml}");
+    assert!(pick_first(&mut v) && v.copy_format().unwrap().contains("445566"));
+    // Every shape in a group; a picture has no fill to take.
+    let shape = |id: u8| format!(r#"<wps:wsp><wps:cNvPr id="{id}" name="S"/><wps:cNvSpPr/><wps:spPr/><wps:bodyPr/></wps:wsp>"#);
+    let group = |inner: &str| {
+        let data = format!(
+            r#"<a:graphicData uri="g"><wpg:wgp xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wpg:grpSpPr/>{inner}</wpg:wgp></a:graphicData>"#
+        );
+        anchored(OVER, &at(("column", 20), ("paragraph", 100)), (200, 200), &data)
+    };
+    let (_, xml) = painted(&looking(LOOKS, ""), &group(&(shape(1) + &shape(2))));
+    assert_eq!(xml.matches("112233").count(), 2, "{xml}");
+    let floating =
+        anchored(OVER, &at(("column", 20), ("paragraph", 100)), (200, 200), &PICTURE.replace("</pic:pic>", "<pic:spPr/></pic:pic>"));
+    let (_, xml) = painted(&looking(LOOKS, ""), &floating);
+    assert!(xml.contains("00FF00") && !xml.contains("112233") && xml.contains("r:embed"), "{xml}");
+}
+
+#[test]
+fn a_picture_in_the_text_takes_a_line_and_shows_it() {
+    let (mut v, _) = open(&looking(LOOKS, ""), "");
+    pick_first(&mut v);
+    let look = v.copy_format().unwrap();
+    // One just put in, before it has markup of its own, and the same one from the file.
+    let (mut v, mut host) = open(&para(""), "");
+    v.insert_image(vec![0u8; 4], "image/png", 40.0, 30.0);
+    let whole = Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) };
+    v.set_selection(whole.clone());
+    let plain = v.copy_format().unwrap();
+    assert!(v.paint_format(&look, false));
+    let line = r#"<a:ln w="38100"><a:solidFill><a:srgbClr val="00FF00"/>"#;
+    let xml = body(&mut v);
+    assert!(xml.contains(line) && xml.contains(r#"<a:prstGeom prst="rect">"#) && !xml.contains("112233"), "{xml}");
+    let shows = |v: &mut WordView, host: &mut FixedMeasurer| {
+        serde_json::to_string(&v.paint(host, 0).items).unwrap().to_lowercase().contains("#00ff00")
+    };
+    assert!(shows(&mut v, &mut host));
+    let mut again = WordView::open(&v.save().unwrap()).unwrap();
+    assert!(shows(&mut again, &mut host));
+    again.set_selection(whole);
+    assert!(again.paint_format(&plain, true));
+    assert!(!body(&mut again).contains("00FF00") && !shows(&mut again, &mut host));
+    // Text isn't a drawing, nor the other way round.
+    again.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
+    assert!(!again.paint_format(&look, false));
+}
