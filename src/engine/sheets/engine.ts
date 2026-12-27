@@ -24,6 +24,8 @@ export interface GridInfo {
   content: [number, number]
   defaultWidth: number
   defaultHeight: number
+  /** Rows with no size in `heights` are hidden, not as high as usual. */
+  restHidden?: boolean
   widths: [number, number][]
   heights: [number, number][]
   /** How many rows at the top and columns at the left are frozen. */
@@ -251,9 +253,9 @@ export class Geometry {
   /** Whether any row is hidden, by hand or by a filter. */
   readonly hiddenRows: boolean
   constructor(readonly info: GridInfo) {
-    this.hiddenRows = info.heights.some((h) => h[1] === 0)
+    this.hiddenRows = !!info.restHidden || info.heights.some((h) => h[1] === 0)
     this.colAxis = new SparseAxis(info.cols, info.defaultWidth, info.widths)
-    this.rowAxis = new SparseAxis(info.rows, info.defaultHeight, info.heights)
+    this.rowAxis = new SparseAxis(info.rows, info.restHidden ? 0 : info.defaultHeight, info.heights)
   }
   get width() {
     return this.colAxis.total
@@ -301,6 +303,10 @@ export class Geometry {
   /** Whether any of these rows or columns, or one right beside them, is hidden by hand: rows a filter
    * leaves out are the filter's. */
   hidesAny(rows: boolean, from: number, to: number) {
+    if (rows && this.info.restHidden) {
+      const [a, b] = [Math.max(0, from - 1), Math.min(this.info.rows - 1, to + 1)]
+      if (this.info.heights.filter(([i]) => i >= a && i <= b).length <= b - a) return true
+    }
     const filtered = (r: number) => this.info.filters?.some((f) => f.active.length > 0 && r > f.row && r <= f.r1)
     return (rows ? this.info.heights : this.info.widths).some(([i, size]) => size === 0 && i >= from - 1 && i <= to + 1 && !(rows && filtered(i)))
   }

@@ -392,6 +392,7 @@ export function readSheets(e: SheetsEngine, args: Args): string {
   }
   const [rowsOff, colsOff] = [hidden(g.heights, (i) => String(i + 1)), hidden(g.widths, columnName)]
   if (rowsOff) out.push(`Hidden rows: ${rowsOff}.`)
+  if (g.restHidden) out.push(`Rows without content are hidden too, and every row after ${1 + (g.heights.findLast((h) => h[1] > 0)?.[0] ?? -1)}.`)
   if (colsOff) out.push(`Hidden columns: ${colsOff}.`)
   if (g.rowGroups) out.push(`Groups of rows: ${groupList(g.rowGroups, true)}.`)
   if (g.colGroups) out.push(`Groups of columns: ${groupList(g.colGroups, false)}.`)
@@ -651,7 +652,6 @@ export function sheetsTool(e: SheetsEngine, name: string, args: Args, author: st
       const wide = cols ? { at: span(cols, false), size: sized('width') ? px('width') : undefined } : null
       const tall = rows ? { at: span(rows, true), size: sized('height') ? px('height') : undefined } : null
       if (hidden !== undefined) for (const [part, isRows] of [[wide, false], [tall, true]] as const) if (part) inSheet(e, s, part.at, isRows)
-      if (hidden && tall && tall.at[1] - tall.at[0] >= 100_000) throw new ToolError('Hide up to 100,000 rows at a time.')
       grouped(e, () => {
         for (const [part, isRows] of [[wide, false], [tall, true]] as const) {
           if (!part) continue

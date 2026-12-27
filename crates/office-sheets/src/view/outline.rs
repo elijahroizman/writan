@@ -12,7 +12,7 @@ use office_core::units::parse_bool;
 use office_core::xml::{ns, Element};
 use serde::Serialize;
 
-use super::hide::{is_hidden, set_hidden, MAX_ROWS_AT_ONCE, SIZE_OF_COLUMN, SIZE_OF_ROW};
+use super::hide::{is_hidden, set_hidden, SIZE_OF_COLUMN, SIZE_OF_ROW};
 use super::{lines, CStep, SheetsView};
 use crate::widths::CharWidth;
 
@@ -117,7 +117,8 @@ pub(super) fn fill(s: &mut Sheet, at: u32, n: i64) {
     let below = u32::try_from(i64::from(at) + n).unwrap_or(u32::MAX);
     let Some(level) = of(s, above).min(of(s, below)).filter(|&l| l > 0) else { return };
     let el = Origin::new(Element::new(ns::X, "row").with_attr("", "outlineLevel", level.to_string()));
-    (at..below).for_each(|row| super::commands::apply_row_origin(s, row, Some(&el)));
+    let new: Vec<_> = (at..below).map(|row| (row, None, Some(el.clone()))).collect();
+    super::commands::put_rows(s, &new, false);
 }
 
 /// Says how deep each sheet's groups go, which Excel makes room for them by, and gives back the markup of
@@ -156,9 +157,6 @@ impl SheetsView {
         // All of them would leave nothing to fold them with.
         if from > to || group && from == 0 && to + 1 >= count {
             return Err(format!("Select the {} to group first.", if rows { "rows" } else { "columns" }));
-        }
-        if group && rows && to - from >= MAX_ROWS_AT_ONCE {
-            return Err("Group up to 100,000 rows at a time.".into());
         }
         self.change_outline(sheet, rows, |now, _| {
             if group {

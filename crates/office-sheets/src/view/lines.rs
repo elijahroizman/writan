@@ -276,6 +276,9 @@ impl SheetsView {
                 let old = s.rows.binary_search_by_key(&row, |r| r.index).ok().map(|i| s.rows[i].origin.clone());
                 let style = restyle(self, old.as_ref().and_then(row_style).unwrap_or(if cols { 0 } else { base }));
                 let mut el = old.as_ref().and_then(Origin::get).cloned().unwrap_or_else(|| Element::new(ns::X, "row"));
+                if old.is_none() && super::hide::rest_hidden(&self.sheets()[sheet]) {
+                    el.set_attr("", "hidden", "1");
+                }
                 el.set_attr("", "s", style.to_string());
                 el.set_attr("", "customFormat", "1");
                 changes.push((row, old, Some(Origin::new(el))));
