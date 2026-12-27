@@ -2,7 +2,8 @@
 //! conditional formatting and data validation. As in Excel, those take the place of the ones where the cells
 //! go, also when the copied cells have none.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
 use office_core::formats::xlsx::{comments, links::TARGET};
 use office_core::model::{CellRef, Range};
@@ -46,14 +47,14 @@ fn plain(link: &Element) -> Element {
 }
 
 /// It on other cells, with its formulas about those.
-fn on_cells(place: Place, e: &Element, area: &[Range]) -> Element {
+pub(super) fn on_cells(place: Place, e: &Element, area: &[Range]) -> Element {
     let by = apart(&place.area(e), area);
     place.covering(e, area, &|f| shifted(f, by))
 }
 
 /// Ranges that touch, as one. The leftmost is first: other apps take a rule's formulas to be about that one, and
 /// Excel about the first.
-fn joined(mut area: Vec<Range>) -> Vec<Range> {
+pub(super) fn joined(mut area: Vec<Range>) -> Vec<Range> {
     area.sort_by_key(|r| (r.start.col, r.end.col, r.start.row));
     area.dedup_by(|b, a| {
         let below = (a.start.col, a.end.col) == (b.start.col, b.end.col) && b.start.row <= a.end.row + 1;
@@ -127,8 +128,8 @@ impl SheetsView {
         let styles = crate::excel(&self.doc).map(|x| &x.styles);
         each_rule(&mut e, &mut |rule| {
             let Some(i) = rule.attr("dxfId").and_then(|i| i.parse().ok()) else { return };
-            match styles.and_then(|s| s.dxf(i)) {
-                Some(look) => rule.set_attr("", "dxfId", format!("#{}", crate::styles::write_dxf(look).to_xml_string())),
+            match styles.and_then(|s| s.dxf_markup(i)) {
+                Some(look) => rule.set_attr("", "dxfId", format!("#{}", look.to_xml_string())),
                 None => _ = rule.remove_attr("", "dxfId"),
             }
         });
@@ -173,14 +174,14 @@ impl SheetsView {
         let root = origin.get();
         let rule = |place: Place, from: Vec<Element>, to: Vec<Element>| RuleMove { sheet, place, at: None, from, to, set: false };
         let mut rules = Vec::new();
+        let mut arriving: Vec<(Place, Element)> = Vec::new();
         // The last of the rules on the sheet, as copied ones go after those.
         let ranks = |e: &Element| e.elements().filter_map(|r| r.attr("priority")?.parse::<u32>().ok()).max();
         let mut last =
             root.map_or(0, |r| [Place::Format, Place::ExtFormat].iter().flat_map(|p| p.all(r)).filter_map(ranks).max().unwrap_or(0));
         for &place in places {
-            let mut new: Vec<&(Place, Vec<Range>, &Element)> = put.iter().filter(|p| p.0 == place && is_rule(place)).take(MAX).collect();
-            new.sort_by_key(|p| ranks(p.2));
-            let mut new: Vec<_> = new.into_iter().map(|p| (self.rule_says(place, p.2), &p.1, p.2)).collect();
+            let new = put.iter().filter(|p| p.0 == place && is_rule(place)).take(MAX);
+            let mut new: Vec<_> = new.map(|p| (self.rule_says(place, p.2), &p.1, p.2)).collect();
             for e in root.map_or(Vec::new(), |root| place.all(root)) {
                 let area = place.area(e);
                 let gone = area.iter().any(|r| parts.iter().any(|p| overlaps(r, p)));
@@ -207,22 +208,51 @@ impl SheetsView {
                 };
                 rules.push(rule(place, vec![e.clone()], to));
             }
-            for (_, on, e) in new {
-                let on = joined(on.clone());
-                let mut copy = on_cells(place, e, &on);
+            came += new.len();
+            arriving.extend(new.into_iter().map(|(_, on, e)| {
+                let mut copy = on_cells(place, e, &joined(on.clone()));
                 copy.attrs.retain(|a| !a.is_ns_decl() && a.local != "uid");
-                let first = on[0].start;
-                each_id(&mut copy, &|id| comments::id_from(&format!("{id} {sheet} {first}")));
-                each_rule(&mut copy, &mut |rule| {
-                    if rule.attr("priority").is_some() {
-                        last += 1;
-                        rule.set_attr("", "priority", last.to_string());
-                    }
-                });
-                let real = self.real_origin(place.alone(&[copy]));
-                rules.push(rule(place, Vec::new(), real.get().map_or(Vec::new(), |r| place.all(r).into_iter().cloned().collect())));
-                came += 1;
+                (place, copy)
+            }));
+        }
+        // Copied rules go after the sheet's own, in the order they had among themselves.
+        let mut order: Vec<(u32, usize, usize)> = Vec::new();
+        for (i, (_, e)) in arriving.iter().enumerate() {
+            let rank = |(n, r): (usize, &Element)| Some((r.attr("priority")?.parse().ok()?, i, n));
+            order.extend(e.elements().filter(|r| r.local == "cfRule").enumerate().filter_map(rank));
+        }
+        order.sort_unstable();
+        for (_, i, n) in order {
+            if let Some(rule) = arriving[i].1.elements_mut().filter(|r| r.local == "cfRule").nth(n) {
+                last += 1;
+                rule.set_attr("", "priority", last.to_string());
             }
+        }
+        // Both halves of one get the same new id, which no other rule on the sheet has.
+        let ids = RefCell::new((HashSet::new(), HashMap::<String, String>::new()));
+        if let (false, Some(root)) = (arriving.is_empty(), root) {
+            for e in [Place::Format, Place::ExtFormat].iter().flat_map(|p| p.all(root)) {
+                each_id(&mut e.clone(), &|id| {
+                    ids.borrow_mut().0.insert(id.to_string());
+                    id.to_string()
+                });
+            }
+        }
+        for (place, mut copy) in arriving {
+            let first = place.area(&copy).first().map_or(String::new(), |r| r.start.to_string());
+            each_id(&mut copy, &|was| {
+                let (taken, new) = &mut *ids.borrow_mut();
+                let made = |n: usize| comments::id_from(&format!("{was} {sheet} {first} {n}"));
+                new.entry(was.to_string())
+                    .or_insert_with(|| {
+                        let id = (0..).map(made).find(|id| !taken.contains(id)).unwrap_or_default();
+                        taken.insert(id.clone());
+                        id
+                    })
+                    .clone()
+            });
+            let real = self.real_origin(place.alone(&[copy]));
+            rules.push(rule(place, Vec::new(), real.get().map_or(Vec::new(), |r| place.all(r).into_iter().cloned().collect())));
         }
         if put.iter().any(|p| p.0 == Place::Comment) {
             let people = self.doc.package.as_ref().map(comments::people).unwrap_or_default();
