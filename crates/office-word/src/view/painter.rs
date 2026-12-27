@@ -140,7 +140,7 @@ impl WordView {
         out
     }
 
-    fn theme(&self) -> office_core::drawing::Theme {
+    pub(super) fn theme(&self) -> office_core::drawing::Theme {
         self.doc.theme.clone().unwrap_or_else(office_core::drawing::Theme::office)
     }
 

@@ -24,6 +24,8 @@ mod painter;
 pub mod parts;
 mod resolve;
 mod state;
+mod style_edit;
+mod style_make;
 mod style_ref;
 mod toc;
 mod track;
@@ -56,6 +58,7 @@ use extras::Extras;
 pub use fields::FieldsUpdated;
 use resolve::{emu_px, PageFields, WordResolver};
 pub use state::*;
+pub use style_make::{StyleDraft, StyleInfo, StyleLook, Take};
 
 /// Which story the caret is in.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -80,6 +83,8 @@ pub enum WStep {
         before: office_core::model::Origin,
         after: office_core::model::Origin,
     },
+    /// A style added, changed or taken out.
+    Style(Box<style_edit::StyleStep>),
     /// A change owned by the host rather than the document model (Word comments). The payload is
     /// opaque here; the host applies its inverse when undo returns it. These steps never sync.
     External(String),
@@ -108,6 +113,7 @@ impl Step for WStep {
                     let est = |o: &office_core::model::Origin| o.0.as_ref().map_or(0, |el| 128 + el.children.len() * 64);
                     est(before) + est(after)
                 }
+                WStep::Style(s) => [&s.before, &s.after].into_iter().flatten().map(|e| e.approx_bytes()).sum(),
                 WStep::External(payload) => payload.capacity(),
             }
     }
@@ -368,6 +374,8 @@ pub struct WordView {
     pub(crate) spell_dirty: SpellDirty,
     /// The change being recorded deleted what was at the caret (`collab`).
     pub(crate) cut_at_caret: bool,
+    /// Goes up whenever the styles change, so the page knows to list them again.
+    pub(crate) styles_version: u32,
     /// How often blocks have been put in, for knowing when what wasn't there may be again (`collab`).
     pub(crate) blocks_put_in: u64,
     /// The body was handed out for changing and no change was recorded: lay it all out again.
@@ -388,6 +396,8 @@ pub struct WordView {
     /// While a change is taken: for each of the others' steps it goes past, where the blocks it replaced are
     /// for the change's next step (see `collab`).
     pub(crate) change: Option<Vec<collab::Frame>>,
+    /// The styles as the steps of that change so far made them, before merging with others' changes.
+    pub(crate) change_styles: Vec<Option<office_core::xml::Element>>,
     /// The changes made since an agent's first, to undo the agent's (see `agents`).
     pub(crate) trail: Option<office_engine::trail::Trail<WStep>>,
     /// What the last undo or redo left as it is, since someone else changed it after.
@@ -925,6 +935,8 @@ impl WordView {
             goal_x: None,
             caret_near: None,
             style_index: Default::default(),
+            styles_version: 0,
+            change_styles: Vec::new(),
             picked: None,
             open: None,
             box_places: Vec::new(),
@@ -3387,6 +3399,8 @@ mod layout_tests;
 mod painter_tests;
 #[cfg(test)]
 mod rows_tests;
+#[cfg(test)]
+mod style_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

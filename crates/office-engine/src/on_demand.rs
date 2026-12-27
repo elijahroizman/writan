@@ -8,9 +8,9 @@
 //! checks first. A closure passed as `&dyn Fn` stays in the first file, with all it calls, so this
 //! code shouldn't have any that call much.
 //!
-//! Only layout and drawing belong here. What a command, undo, a save or someone else's edit does
-//! to the document must never depend on what has loaded: people editing together would end up with
-//! different documents.
+//! What undo, a save or someone else's edit does to the document must never depend on what has loaded:
+//! people editing together would end up with different documents. So only layout and drawing belong
+//! here, and commands that do nothing at all until it's here, whose steps need none of it.
 
 use std::cell::Cell;
 

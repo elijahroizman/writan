@@ -21,7 +21,7 @@ pub mod view;
 use office_core::formats::docx::{default_styles, val};
 use office_core::model::{Block, Body, Document, Inline, Kind, Origin, ParaProps, Paragraph, Run, RunProps};
 use office_core::opc::{content_types::types, rels::kind, Package};
-use office_core::xml::{ns, Element, XmlDoc};
+use office_core::xml::{ns, Element, Node, XmlDoc};
 use office_core::{Layer, Result};
 
 pub use numbering::{ListKind, Numbering};
@@ -287,25 +287,80 @@ pub(crate) fn ensure_style(doc: &mut Document, id: &str) -> bool {
     if word(doc).is_some_and(|w| w.styles.get(id).is_some()) || styles::builtin(id).is_none() {
         return false;
     }
-    let mut sheet = style_sheet(doc);
+    let mut sheet = take_style_sheet(doc);
     styles::add_missing(&mut sheet, &[id.to_string()]);
-    let w = word_mut(doc);
-    w.styles = Styles::parse(&sheet);
-    w.styles_xml = Some(sheet);
+    set_style_sheet(doc, sheet);
     true
+}
+
+/// The style sheet as the file has it, or a new document's.
+fn read_style_sheet(doc: &Document) -> std::sync::Arc<XmlDoc> {
+    let read = || {
+        let pkg = doc.package.as_ref()?;
+        let (_, part) = pkg.related(&pkg.main_part().ok()?, kind::STYLES).ok()?.into_iter().next()?;
+        pkg.xml_shared(&part).ok()
+    };
+    read().unwrap_or_else(|| default_styles().into())
 }
 
 /// The style sheet's markup, for what [`Styles`] doesn't read.
 pub(crate) fn style_sheet(doc: &Document) -> XmlDoc {
-    word(doc)
-        .and_then(|w| w.styles_xml.clone())
-        .or_else(|| {
-            let pkg = doc.package.as_ref()?;
-            let main = pkg.main_part().ok()?;
-            let (_, part) = pkg.related(&main, kind::STYLES).ok()?.into_iter().next()?;
-            pkg.xml(&part).ok()
-        })
-        .unwrap_or_else(default_styles)
+    word(doc).and_then(|w| w.styles_xml.clone()).unwrap_or_else(|| (*read_style_sheet(doc)).clone())
+}
+
+/// The style sheet as it's now, for changing.
+fn take_style_sheet(doc: &mut Document) -> XmlDoc {
+    let edited = doc.extensions.get_mut::<Word>().and_then(|w| w.styles_xml.take());
+    edited.unwrap_or_else(|| (*read_style_sheet(doc)).clone())
+}
+
+fn set_style_sheet(doc: &mut Document, sheet: XmlDoc) {
+    let w = word_mut(doc);
+    w.styles = Styles::parse(&sheet);
+    w.styles_xml = Some(sheet);
+}
+
+fn style_place(sheet: &XmlDoc, id: &str) -> Option<usize> {
+    sheet
+        .root
+        .children
+        .iter()
+        .position(|n| matches!(n, Node::Element(e) if e.is(ns::W, "style") && e.attr_ns(ns::W, "styleId") == Some(id)))
+}
+
+/// A style's markup, and where it is in the style sheet.
+pub(crate) fn style_markup(doc: &Document, id: &str) -> Option<(usize, Element)> {
+    let w = word(doc)?;
+    w.styles.get(id)?;
+    let read;
+    let sheet = match &w.styles_xml {
+        Some(sheet) => sheet,
+        None => {
+            read = read_style_sheet(doc);
+            &*read
+        }
+    };
+    let at = style_place(sheet, id)?;
+    if let Node::Element(e) = &sheet.root.children[at] {
+        Some((at, styles::plain(e.clone())))
+    } else {
+        None
+    }
+}
+
+/// Puts a style in the style sheet as `markup` has it, or takes it out. A new one goes at `at`, or
+/// at the end.
+pub(crate) fn put_style(doc: &mut Document, id: &str, at: usize, markup: Option<&Element>) {
+    let mut sheet = take_style_sheet(doc);
+    let there = style_place(&sheet, id);
+    let list = &mut sheet.root.children;
+    match (there, markup) {
+        (Some(i), Some(m)) => list[i] = Node::Element(m.clone()),
+        (Some(i), None) => drop(list.remove(i)),
+        (None, Some(m)) => list.insert(at.min(list.len()), Node::Element(m.clone())),
+        (None, None) => {}
+    }
+    set_style_sheet(doc, sheet);
 }
 
 fn blocks(doc: &Document) -> &[Block] {

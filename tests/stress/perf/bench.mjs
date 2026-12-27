@@ -617,6 +617,41 @@ try {
     })
     const mainThread = summarizeMainThread({ total: await finishProbe(page) })
     console.log(JSON.stringify({ type, file, appMs, ...stats, mainThread, errors: logs, failures }, null, 2))
+  } else if (type === 'docx-styles') {
+    // Putting a paragraph in a style, and changing the style most of the document is in, which lays
+    // all of it out again.
+    const file = target ?? `${root}generated/normal-document.docx`
+    await open(page, file)
+    await page.waitForFunction(() => window.__docxEditor && !window.__docxEditor.progressive)
+    await page.waitForSelector('.docx-page-content span', { timeout: 30000 })
+    await page.waitForTimeout(1000)
+    await resetProbe(page)
+    const stats = await page.evaluate(async () => {
+      const editor = window.__docxEditor
+      await editor.loadStyles?.()
+      const frame = () => new Promise((r) => requestAnimationFrame(r))
+      const middle = async (n, step) => {
+        const times = []
+        for (let i = 0; i < n; i++) {
+          const start = performance.now()
+          step(i)
+          times.push(performance.now() - start)
+          await frame()
+        }
+        return times.sort((a, b) => a - b)[n >> 1]
+      }
+      editor.run({ cmd: 'move', to: 'docStart', extend: false })
+      // The first use of a built-in style adds it.
+      for (const id of ['Heading2', 'Quote']) editor.run({ cmd: 'style', id })
+      const applyMs = await middle(30, (i) => editor.run({ cmd: 'style', id: ['Heading2', 'Quote'][i % 2] }))
+      // Main can't change a style before this is in.
+      const changes = typeof editor.doc.styleInfo === 'function'
+      const changeMs = changes ? await middle(20, (i) => editor.run({ cmd: 'saveStyle', draft: { id: 'Normal', look: { size: 20 + (i % 3) } } })) : null
+      if (changes && JSON.parse(editor.doc.styleInfo('{"id":"Normal"}')).look.size !== 21) throw Error('The style did not change')
+      return { applyMs, changeMs }
+    })
+    const mainThread = summarizeMainThread({ total: await finishProbe(page) })
+    console.log(JSON.stringify({ type, file, appMs, ...stats, mainThread, errors: logs, failures }, null, 2))
   } else if (type === 'docx-columns') {
     // A document in two columns of text, of one width or two: opening it, typing at the top of the
     // first column and of a second one, and moving the caret up and down across where one column

@@ -362,3 +362,23 @@
 .revision.movedFrom .revision-text {
   text-decoration: line-through;
 }
+
+/* The Style list with its menu. */
+.ed-style-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+}
+
+/* A style's settings scroll in a low window, between its title and its buttons. */
+.style-dialog {
+  max-height: calc(100vh - 48px);
+}
+
+.style-fields {
+  display: grid;
+  gap: 8px;
+  min-height: 0;
+  overflow-y: auto;
+}

@@ -108,6 +108,8 @@ mod tests {
             json!({ "cmd": "align", "to": "center" }),
             json!({ "cmd": "direction", "rtl": true }),
             json!({ "cmd": "style", "id": "Heading1" }),
+            json!({ "cmd": "saveStyle", "draft": { "id": "Heading1", "basedOn": "", "take": "look", "look": { "bold": false, "spacing": 20, "indents": { "left": 720 } } } }),
+            json!({ "cmd": "spacing", "value": -10 }),
             json!({ "cmd": "lineSpacing", "value": 1.5 }),
             json!({ "cmd": "list", "kind": "bullet" }),
             json!({ "cmd": "indent", "delta": -1 }),
