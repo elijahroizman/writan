@@ -482,6 +482,11 @@ pub struct Grid {
     /// The sheet's filters: their header cells and rows.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub filters: Vec<FilterView>,
+    /// The rows and columns someone has start a new page.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub row_breaks: Vec<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub col_breaks: Vec<u32>,
     #[serde(skip)]
     pub(crate) col_axis: SparseAxis,
     #[serde(skip)]
@@ -1319,6 +1324,8 @@ impl SheetsView {
             frozen,
             rtl: view_flag(s, "rightToLeft").unwrap_or(false),
             filters: filter::views(&self.doc, s),
+            row_breaks: origin.map_or(Vec::new(), |o| page_setup::breaks(o, "rowBreaks", rows)),
+            col_breaks: origin.map_or(Vec::new(), |o| page_setup::breaks(o, "colBreaks", cols)),
             tables: table_look::read(&self.doc, s),
             sparks,
             col_axis,

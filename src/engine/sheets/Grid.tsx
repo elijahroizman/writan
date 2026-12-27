@@ -1002,6 +1002,8 @@ export const Grid = memo(function Grid({
   const marks = (part: Part, view: CellRange) => (
     <>
       {filters.length > 0 && filterButtons(view)}
+      {g.info.rowBreaks?.map((r) => r >= view.r0 && r <= view.r1 && <div key={`row${r}`} className="sg-break" style={{ insetInlineStart: 0, top: g.y(r) * z - 1, width: g.width * z, borderTopWidth: 1.5 }} />)}
+      {g.info.colBreaks?.map((c) => c >= view.c0 && c <= view.c1 && <div key={`col${c}`} className="sg-break" style={{ insetInlineStart: g.x(c) * z - 1, top: 0, height: g.height * z, borderInlineStartWidth: 1.5 }} />)}
       <div className="sg-sel" style={{ insetInlineStart: selX, top: selY, width: selW, height: selH }} />
       <div className="sg-cur" style={{ insetInlineStart: curX, top: curY, width: curW, height: curH }} />
       {fillTarget && (
