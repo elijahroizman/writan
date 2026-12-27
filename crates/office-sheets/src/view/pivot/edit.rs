@@ -817,7 +817,7 @@ impl SheetsView {
             GroupBy::Items { .. } => Vec::new(),
             GroupBy::Dates { units, start, end, step } => {
                 let day = |t: &Option<String>| match t.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-                    Some(t) => crate::eval::text_number(t).map(|n| Some(n.floor())).ok_or(format!("{t} isn’t a date")),
+                    Some(t) => crate::eval::parse_date_text(t, system).map(|n| Some(n.floor())).ok_or(format!("{t} isn’t a date")),
                     None => Ok(None),
                 };
                 let (start, end) = (day(start)?, day(end)?);
@@ -1129,10 +1129,8 @@ fn set_field(open: &mut Open, field: usize, p: &FieldPatch) -> Done {
         for f in Fun::ALL {
             set_opt(e, f.flag(), functions.contains(&f).then(|| "1".into()));
         }
-        set_opt(e, "defaultSubtotal", (!subtotals || !functions.is_empty()).then(|| "0".into()));
-        if subtotals && !functions.is_empty() {
-            e.remove_attr("", "defaultSubtotal");
-        }
+        // Excel leaves it out beside functions of its own.
+        set_opt(e, "defaultSubtotal", (!subtotals).then(|| "0".into()));
     }
     let mut flag = |k: &str, v: Option<bool>, or: bool| {
         if let Some(v) = v {

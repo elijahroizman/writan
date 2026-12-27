@@ -143,8 +143,7 @@ impl Group {
         if n < s.start {
             return 0;
         }
-        // A day someone typed as the end is in it. One that follows the source is the day after.
-        if if s.unit.is_none() { n > s.end } else { n.floor() >= s.end + f64::from(u8::from(!s.auto.1)) } {
+        if if s.unit.is_none() { n > s.end } else { n.floor() >= s.until() } {
             return last;
         }
         let at = match s.unit {
@@ -222,7 +221,16 @@ impl Group {
 
 impl Span {
     fn steps(&self) -> f64 {
-        ((self.end - self.start) / self.step - 1e-9).ceil().max(1.0)
+        ((self.until() - self.start) / self.step - 1e-9).ceil().max(1.0)
+    }
+
+    /// Where it ends: for dates, the day after the last. A day someone typed as the end is in it.
+    fn until(&self) -> f64 {
+        if self.unit.is_some() && !self.auto.1 {
+            self.end + 1.0
+        } else {
+            self.end
+        }
     }
 
     fn first_year(&self, system: DateSystem) -> i32 {
@@ -263,7 +271,7 @@ impl Span {
             "days" if self.step > 1.0 => {
                 for i in 0..self.steps() as u64 {
                     let from = self.start + i as f64 * self.step;
-                    out.push(text(format!("{} - {}", day(from), day((from + self.step - 1.0).min(self.end - 1.0).max(from)))));
+                    out.push(text(format!("{} - {}", day(from), day((from + self.step - 1.0).min(self.until() - 1.0).max(from)))));
                 }
             }
             "days" => {
@@ -275,8 +283,7 @@ impl Span {
             "months" => out.extend(MONTHS.iter().map(|m| text((*m).into()))),
             "quarters" => out.extend((1..=4).map(|q| text(format!("Qtr{q}")))),
             _ => {
-                let end = if self.auto.1 { self.end - 1.0 } else { self.end };
-                let last = dates::from_serial(end.max(self.start), system).map_or(1900, |d| d.year);
+                let last = dates::from_serial((self.until() - 1.0).max(self.start), system).map_or(1900, |d| d.year);
                 out.extend((self.first_year(system)..=last).map(|y| text(y.to_string())));
             }
         }

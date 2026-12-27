@@ -248,6 +248,10 @@ impl SheetsView {
         if end.saturating_add(made) >= crate::MAX_ROWS {
             return Err("The sheet has no room for more rows.".into());
         }
+        // Rows go in and out all the way across.
+        if crate::pivots::on_sheet(&self.doc, sheet).iter().flatten().any(|r| r.start.row <= list.end.row && r.end.row >= first) {
+            return Err("A PivotTable is in these rows. Move it first.".into());
+        }
         let row_of = |i: usize| first + i as u32;
         // Those that go, and then those that come, each from the bottom so the ones above stay where they are.
         let kept: std::collections::HashSet<u32> =

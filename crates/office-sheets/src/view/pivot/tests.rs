@@ -697,3 +697,55 @@ fn formulas_that_read_it_follow() {
     change(&mut v, json!({ "do": "sort", "field": 0, "down": true }));
     assert_eq!(read(&v), ["920", "180"]);
 }
+
+#[test]
+fn it_stays_out_of_what_is_over_it_and_nothing_fills_into_it() {
+    let mut v = sales();
+    // Another one, right over the first, whose own filter would go into it.
+    change(&mut v, json!({ "do": "move", "sheet": 0, "row": 30, "col": 0 }));
+    ask(&mut v, json!({ "ask": "create", "sheet": 1, "source": "A1", "to": [0, 11, 0] }));
+    let filter = json!({ "do": "place", "field": 4, "area": "filters" });
+    let why = ask(&mut v, json!({ "ask": "change", "sheet": 0, "name": "PivotTable1", "op": filter, "over": true }));
+    assert!(why["error"].as_str().unwrap().contains("overlap another PivotTable"), "{why}");
+    // A fill from the cell over it, down beside a longer list, and subtotals of a list beside it.
+    let mut v = sales();
+    put(&mut v, "rows", 0);
+    v.set_input(0, CellRef::new(1, 0), "1");
+    for r in 0..9 {
+        v.set_input(0, CellRef::new(r, 5), if r == 0 { "Kind" } else { ["a", "b"][r as usize % 2] });
+        v.set_input(0, CellRef::new(r, 6), if r == 0 { "Sold" } else { "1" });
+    }
+    let was = shown(&v, 0);
+    let over = CellRef::new(1, 0);
+    assert!(!v.autofill(0, Range { start: over, end: over }, Range { start: over, end: CellRef::new(8, 0) }));
+    let how = crate::view::subtotal::Subtotals { by: 5, columns: vec![6], function: 9, ..Default::default() };
+    let list = CellRef::new(2, 5);
+    assert!(v.subtotal(0, Range { start: list, end: list }, &how).unwrap_err().contains("PivotTable"));
+    assert_eq!(shown(&v, 0), was);
+}
+
+#[test]
+fn a_calculated_item_and_typed_ends_of_groups_count_right() {
+    let mut v = sales();
+    put(&mut v, "rows", 0);
+    put(&mut v, "columns", 1);
+    put(&mut v, "values", 3);
+    change(&mut v, json!({ "do": "setValue", "value": 0, "patch": { "function": "max" } }));
+    change(&mut v, json!({ "do": "calculateItem", "field": 0, "name": "Both", "formula": "=North+South" }));
+    // Ink, Paper and Pens: 60, 70 and 300, whose largest is 300.
+    assert!(shown(&v, 0).contains(&"Both|60|70|300|300".to_string()), "{:?}", shown(&v, 0));
+    let mut v = sales();
+    put(&mut v, "rows", 2);
+    put(&mut v, "values", 3);
+    let by = json!({ "of": "dates", "units": ["days"], "start": "2026-01-15", "end": "2026-02-19", "step": 7 });
+    change(&mut v, json!({ "do": "group", "field": 2, "by": by }));
+    // The last of its groups starts on the day it ends.
+    v.set_input(1, CellRef::new(2, 2), "2026-02-19");
+    change(&mut v, json!({ "do": "refresh" }));
+    let rows = shown(&v, 0);
+    assert!(rows.contains(&"2/19/2026 - 2/19/2026|50".to_string()), "{rows:?}");
+    assert!(rows.contains(&">2/19/2026|70".to_string()), "{rows:?}");
+    // What's out of the groups can be left out too.
+    let items = ask(&mut v, json!({ "ask": "items", "sheet": 0, "name": "PivotTable1", "field": 2 })).to_string();
+    assert!(items.contains("<1/15/2026") && items.contains(">2/19/2026"), "{items}");
+}
