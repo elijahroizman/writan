@@ -269,9 +269,6 @@ fn label(levels: &[Level], level: usize, counts: &[u32; 9]) -> String {
     if own.format == "bullet" {
         return bullet(&own.text);
     }
-    if own.format == "none" {
-        return String::new();
-    }
     let mut label = own.text.clone();
     for l in 0..=level {
         label = label.replace(&format!("%{}", l + 1), &format_number(counts[l], shown_format(own, &levels[l])));
@@ -778,11 +775,11 @@ pub enum ListKind {
 }
 
 /// Adds a list definition and a num for it to `numbering`, as Word's own bullet and number buttons
-/// do, with the first ids free from `from` if that's given; returns the new numId.
-pub fn add_list(numbering: &mut XmlDoc, kind: ListKind, from: Option<u32>) -> String {
+/// do, and returns the new `abstractNumId` and `numId`: the first free from the ones in `from`, if it's given.
+pub fn add_list(numbering: &mut XmlDoc, kind: ListKind, from: Option<(u32, u32)>) -> (u32, u32) {
     let root = &mut numbering.root;
     // Past the highest id in use, or the first free one when that's as high as ids go.
-    let next = |local: &str, attr: &str| {
+    let next = |local: &str, attr: &str, from: Option<u32>| {
         let used: std::collections::HashSet<u32> =
             root.children_named(ns::W, local).filter_map(|e| e.attr_ns(ns::W, attr)?.parse::<u32>().ok()).collect();
         if let Some(id) = from.and_then(|from| (from..u32::MAX).find(|i| !used.contains(i))) {
@@ -794,7 +791,7 @@ pub fn add_list(numbering: &mut XmlDoc, kind: ListKind, from: Option<u32>) -> St
             Some(m) => m.checked_add(1).unwrap_or_else(|| (first..u32::MAX).find(|i| !used.contains(i)).unwrap_or(u32::MAX)),
         }
     };
-    let (abs_id, num_id) = (next("abstractNum", "abstractNumId"), next("num", "numId"));
+    let (abs_id, num_id) = (next("abstractNum", "abstractNumId", from.map(|f| f.0)), next("num", "numId", from.map(|f| f.1)));
     let w = |local: &str, attrs: &[(&str, &str)]| attrs.iter().fold(Element::new(ns::W, local), |el, (k, v)| el.with_attr(ns::W, k, *v));
     let mut abs =
         w("abstractNum", &[("abstractNumId", &abs_id.to_string())]).with_child(w("multiLevelType", &[("val", "hybridMultilevel")]));
@@ -824,7 +821,7 @@ pub fn add_list(numbering: &mut XmlDoc, kind: ListKind, from: Option<u32>) -> St
         .unwrap_or(root.children.len());
     root.children.insert(at, office_core::xml::Node::Element(abs));
     root.push(w("num", &[("numId", &num_id.to_string())]).with_child(w("abstractNumId", &[("val", &abs_id.to_string())])));
-    num_id.to_string()
+    (abs_id, num_id)
 }
 
 /// An empty `numbering.xml`.
@@ -841,8 +838,8 @@ mod tests {
     #[test]
     fn counts_like_word() {
         let mut doc = empty();
-        let numbers = add_list(&mut doc, ListKind::Numbers, None);
-        let bullets = add_list(&mut doc, ListKind::Bullets, None);
+        let numbers = add_list(&mut doc, ListKind::Numbers, None).1.to_string();
+        let bullets = add_list(&mut doc, ListKind::Bullets, None).1.to_string();
         let n = Numbering::parse(&office_core::xml::parse(&doc.to_bytes()).unwrap());
         let p = |id: &str, l: u8| Some((id.to_string(), l));
         let labels = n.labels([

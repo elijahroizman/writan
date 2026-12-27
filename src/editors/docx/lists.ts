@@ -73,6 +73,8 @@ export function sample(levels: LevelDraft[], at: number): string {
 
 /** A label in its parts: what's before its numbers, the numbers, and what's after. */
 export function parts(text: string): { before: string; numbers: string; after: string } {
+  // Only text: there's no number for some of it to come after.
+  if (!/%[1-9]/.test(text)) return { before: text, numbers: '', after: '' }
   const [, before = '', numbers = '', after = ''] = /^(.*?)((?:%[1-9].*)?%[1-9])?((?:(?!%[1-9]).)*)$/s.exec(text) ?? []
   return { before, numbers, after }
 }

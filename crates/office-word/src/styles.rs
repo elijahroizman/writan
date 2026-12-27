@@ -391,6 +391,24 @@ const STYLE: &[&[&str]] = &[
 /// The children of `w:pBdr`, in schema order.
 pub(crate) const PBDR: &[&[&str]] = &[&["top"], &["left", "start"], &["bottom"], &["right", "end"], &["between"], &["bar"]];
 
+/// What's in a level of a list, in order.
+pub(crate) const LEVEL: &[&[&str]] = &[
+    &["start"],
+    &["numFmt"],
+    &["lvlRestart"],
+    &["pStyle"],
+    &["isLgl"],
+    &["suff"],
+    &["lvlText"],
+    &["lvlPicBulletId"],
+    &["legacy"],
+    &["lvlJc"],
+    &["pPr"],
+    &["rPr"],
+];
+const DEFINITION: &[&[&str]] = &[&["nsid"], &["multiLevelType"], &["tmpl"], &["name"], &["styleLink"], &["numStyleLink"], &["lvl"]];
+const OVERRIDE: &[&[&str]] = &[&["startOverride"], &["lvl"]];
+
 /// Puts a child of a `w:style` in its place, or takes its formatting out when there's none.
 pub(crate) fn place(style: &mut Element, child: Element) {
     if child.children.is_empty() && matches!(child.local.as_str(), "pPr" | "rPr") {
@@ -435,6 +453,9 @@ pub(crate) fn merge(base: &Element, ours: &Element, theirs: &Element, prefer: bo
         "pPr" => PPR,
         "rPr" => RPR,
         "pBdr" => PBDR,
+        "lvl" => LEVEL,
+        "abstractNum" => DEFINITION,
+        "lvlOverride" => OVERRIDE,
         _ => STYLE,
     };
     for c in base.elements().chain(theirs.elements()) {
@@ -457,7 +478,22 @@ pub(crate) fn merge(base: &Element, ours: &Element, theirs: &Element, prefer: bo
             let [was, here, there] = [was, here, there].map(|e| e.unwrap_or(&none));
             Some(merge(was, here, there, prefer)?)
         };
-        out.children.retain(|n| !matches!(n, Node::Element(e) if like(&e)));
+        if level.is_some() {
+            // Each where it was, or before the next level.
+            let at = |f: &dyn Fn(&Element) -> bool| out.children.iter().position(|n| matches!(n, Node::Element(e) if f(e)));
+            let number = |e: &Element| e.attr_ns(ns::W, "ilvl").and_then(|v| v.parse::<u8>().ok());
+            match (merged, at(&|e| like(&e))) {
+                (Some(m), Some(i)) => out.children[i] = Node::Element(m),
+                (None, Some(i)) => _ = out.children.remove(i),
+                (Some(m), None) => {
+                    let i = at(&|e| number(e) > number(&m)).unwrap_or(out.children.len());
+                    out.children.insert(i, Node::Element(m));
+                }
+                (None, None) => {}
+            }
+            continue;
+        }
+        out.clear(space, &[&c.local]);
         match merged {
             Some(m) if m.in_ns(ns::W) => out.place(m, order),
             // Newer Words' own settings go after the rest.

@@ -505,6 +505,7 @@ impl WordView {
             }
             self.change_style(&s.id, Some(el));
         }
+        self.unlink_styles(&ids, None);
         for id in ids {
             self.change_style(id, None);
         }

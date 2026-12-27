@@ -1647,9 +1647,10 @@ impl WordView {
     pub(super) fn new_list(&mut self, kind: ListKind) -> String {
         // Each copy from a place of its own, far from the others', and all in what fits 16 bits.
         let from = self.replica.as_ref().map(|r| 1000 + r.tag().bytes().fold(0, |n, b| (n * 31 + b as u64) * 7919 % 30_011) as u32);
-        let id = crate::add_list_from(&mut self.doc, kind, from);
+        let (abs, id) = crate::add_list_from(&mut self.doc, kind, from.map(|f| (f, f)));
+        let id = id.to_string();
         let kind = if kind == ListKind::Numbers { "numbers" } else { "bullets" };
-        self.shared_extra(serde_json::json!({ "list": id, "kind": kind }));
+        self.shared_extra(serde_json::json!({ "list": id, "abstract": abs, "kind": kind }));
         // The new list's indents are in the numbering part.
         self.reread_extras();
         self.story_cache.clear();

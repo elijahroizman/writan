@@ -2,7 +2,7 @@
 
 use office_core::opc::Package;
 use office_core::xml::Element;
-use office_engine::collab::{TestNet, TestRoom};
+use office_engine::collab::{self, TestNet, TestRoom};
 use office_engine::testing::each_case;
 use serde_json::{json, Value};
 
@@ -114,6 +114,11 @@ fn headings_are_numbered_by_their_styles() {
     v.undo();
     v.undo();
     assert_eq!(labels(&v), ["1", "1.1", ""]);
+    // Moved to another level, the style leaves the one it was at.
+    select(&mut v, 0, 0);
+    save(&mut v, json!({ "levels": [{}, {}, { "style": "Heading2" }] }));
+    assert_eq!(labels(&v), ["1", "1.1.1", ""]);
+    v.undo();
     // Unlinked, its paragraphs aren't in the list.
     select(&mut v, 0, 0);
     save(&mut v, json!({ "levels": [{}, { "style": "" }] }));
@@ -138,6 +143,53 @@ fn a_list_that_has_levels_of_its_own_changes_there() {
     assert_eq!(labels(&v), ["b)", "c)"]);
     v.undo();
     assert_eq!(labels(&v), ["IV)", "V)"]);
+}
+
+/// The document `v` saves, with `from` in its numbering made `to`.
+fn renumbered(v: &mut WordView, from: &str, to: &str) -> WordView {
+    let mut pkg = Package::read(&v.save().unwrap()).unwrap();
+    let xml = String::from_utf8(pkg.part("word/numbering.xml").unwrap().to_vec()).unwrap();
+    assert!(xml.contains(from), "{xml}");
+    pkg.replace("word/numbering.xml", xml.replacen(from, to, 1).into_bytes()).unwrap();
+    WordView::open(&pkg.to_bytes().unwrap()).unwrap()
+}
+
+#[test]
+fn what_a_level_has_stays_unless_its_changed() {
+    let mut v = WordView::open(&open(&["One"])).unwrap();
+    select(&mut v, 0, 0);
+    v.list(Some(ListKind::Bullets));
+    // Word's own bullet is another character in a font of its own, and can hang in the margin.
+    let mut v = renumbered(&mut v, r#"w:val="•""#, "w:val=\"\u{F0B7}\"");
+    let mut v = renumbered(&mut v, r#"w:ascii="Calibri" w:hAnsi="Calibri""#, r#"w:ascii="Symbol" w:hAnsi="Symbol""#);
+    let mut v = renumbered(&mut v, r#"w:left="720" w:hanging="360""#, r#"w:left="0" w:hanging="360""#);
+    select(&mut v, 0, 0);
+    let level = |v: &mut WordView| plain(part(v, "word/numbering.xml").path(ns::W, &["abstractNum", "lvl"]).unwrap());
+    save(&mut v, json!({ "levels": [{ "after": "space" }] }));
+    assert!(level(&mut v).contains("Symbol") && level(&mut v).contains(r#"w:left="0" w:hanging="360""#), "{}", level(&mut v));
+    save(&mut v, json!({ "levels": [{ "text": "•" }] }));
+    assert!(!level(&mut v).contains("Symbol"), "{}", level(&mut v));
+    // A list of one level gets no more of them than it's given.
+    let one = r#"<w:abstractNum w:abstractNumId="9"><w:multiLevelType w:val="singleLevel"/><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="9"/></w:num><w:num w:numId="7">"#;
+    let mut v = renumbered(&mut v, r#"<w:num w:numId="1">"#, one);
+    select(&mut v, 0, 0);
+    save(&mut v, json!({ "levels": [{ "text": "%1)" }, {}] }));
+    let abs = |v: &mut WordView| plain(part(v, "word/numbering.xml").children_named(ns::W, "abstractNum").last().unwrap());
+    assert!(abs(&mut v).contains("singleLevel") && abs(&mut v).matches("<w:lvl ").count() == 1, "{}", abs(&mut v));
+}
+
+#[test]
+fn a_new_list_is_recovered() {
+    let b = open(&["One", "Two"]);
+    let mut v = WordView::open(&b).unwrap();
+    v.recovery_start();
+    select(&mut v, 0, 1);
+    save(&mut v, json!({ "levels": legal() }));
+    save(&mut v, json!({ "levels": [{ "format": "upperRoman" }] }));
+    let mut again = WordView::open(&b).unwrap();
+    let collab::JournalTake::Delta(op) = v.recovery_take() else { panic!() };
+    assert!(again.recovery_apply(&op));
+    assert_eq!((labels(&again), again.list_look().is_some()), (labels(&v), true));
 }
 
 #[test]
@@ -172,6 +224,11 @@ fn two_people_can_change_a_list_at_once() {
     room.sync();
     for v in &room.views {
         assert_eq!(labels(v), ["I)", "II)", "•", "•"]);
+    }
+    for v in &mut room.views {
+        for lvl in part(v, "word/numbering.xml").children_named(ns::W, "abstractNum").flat_map(|a| a.children_named(ns::W, "lvl")) {
+            assert!(lvl.children_in_order(crate::styles::LEVEL), "{}", plain(lvl));
+        }
     }
     assert_eq!(room.views[0].list_look(), {
         select(&mut room.views[1], 0, 1);
