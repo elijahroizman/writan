@@ -12,8 +12,8 @@ import { isMac, isTauri } from '../lib/platform'
  * key presses (lib/keys.ts and the matching below) and shows the keys (`keyLabel`).
  */
 
-/** Where a shortcut works: everywhere, in one kind of editor, or in both documents and presentations. */
-export type Scope = 'app' | 'docx' | 'pptx' | 'text'
+/** Where a shortcut works: everywhere, in one kind of editor, in both documents and presentations, or in those and workbooks. */
+export type Scope = 'app' | 'docx' | 'pptx' | 'xlsx' | 'text' | 'office'
 
 export interface ShortcutDef {
   id: string
@@ -116,6 +116,12 @@ const DEFAULTS: ShortcutDef[] = [
   { id: 'text.italic', label: 'Italic', group: 'Text (documents and presentations)', scope: 'text', keys: 'Mod+I', builtIn: true },
   { id: 'text.underline', label: 'Underline', group: 'Text (documents and presentations)', scope: 'text', keys: 'Mod+U', builtIn: true },
 
+  // ── Formatting, in documents, presentations and workbooks
+  // Word's own keys since it gave ⇧⌘V to pasting only the text, which it does here too.
+  { id: 'format.copy', label: 'Copy formatting', group: 'Formatting (documents, workbooks and presentations)', scope: 'office', keys: 'Mod+Alt+C' },
+  { id: 'format.paste', label: 'Paste formatting', group: 'Formatting (documents, workbooks and presentations)', scope: 'office', keys: 'Mod+Alt+V' },
+  { id: 'format.painter', label: 'Format painter', group: 'Formatting (documents, workbooks and presentations)', scope: 'office', keys: '' },
+
   // ── Documents (.docx)
   // The engine's own key for a link is ⌘K, which opens the command palette instead.
   { id: 'docx.link', label: 'Link', group: 'Document', scope: 'docx', keys: 'Mod+Shift+K', builtIn: true, engineKeys: 'Mod+K' },
@@ -157,8 +163,21 @@ const BY_ID = new Map(SHORTCUTS.map((s) => [s.id, s]))
 
 /** Whether two scopes can see the same key press. */
 export function scopesOverlap(a: Scope, b: Scope) {
-  return a === b || a === 'app' || b === 'app' || a === 'text' || b === 'text'
+  return a === b || KINDS[a].some((kind) => KINDS[b].includes(kind))
 }
+
+/** The kinds of document a scope is for. */
+const KINDS: Record<Scope, string[]> = {
+  app: ['docx', 'pptx', 'xlsx'],
+  office: ['docx', 'pptx', 'xlsx'],
+  text: ['docx', 'pptx'],
+  docx: ['docx'],
+  pptx: ['pptx'],
+  xlsx: ['xlsx'],
+}
+
+/** The scope of the document in a tab of this kind, if it has shortcuts of its own. */
+export const scopeOf = (kind: string | undefined): Scope | null => (kind === 'docx' || kind === 'pptx' || kind === 'xlsx' ? kind : null)
 
 // ── Saved changes
 

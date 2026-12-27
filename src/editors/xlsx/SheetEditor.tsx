@@ -40,7 +40,7 @@ import {
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
 import { CanvasBar, FindBar, stepZoom, UndoRedoButtons, Workbench, ZoomControls, PageColorsButton } from '../../components/Workbench'
-import { Act, ActGrid, ColorButton, InspectorBlocks, Tools } from '../blocks'
+import { Act, ActGrid, ColorButton, FormatPainter, InspectorBlocks, painterActions, Tools } from '../blocks'
 import { CheckSection } from '../../check/CheckSection'
 import type { MenuEntry } from '../../components/ui'
 import { Button, CenterState, ColorField, IconButton, NumberField, PopoverMenu, Section, Segmented, SelectField, TextField } from '../../components/ui'
@@ -650,6 +650,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         replace: () => setFindOpen('replace'),
         zoom: (dir) => zoomStep(dir),
         actions: {
+          ...painterActions(() => (draft.current ? null : engine)),
           'text.bold': () => void engine.run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, visible: true, patch: { bold: !engine.cell?.bold } }),
           'text.italic': () => void engine.run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, visible: true, patch: { italic: !engine.cell?.italic } }),
           'text.underline': () => void engine.run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, visible: true, patch: { underline: !engine.cell?.underline } }),
@@ -1445,8 +1446,9 @@ const CellTextSection = memo(function CellTextSection({
       strike: !!e.cell?.strike,
       color: e.cell?.color ?? null,
       fill: e.cell?.fill ?? null,
+      csv: e.state.csv,
     }),
-    { font: 'Calibri', size: 11, bold: false, italic: false, underline: false, strike: false, color: null as string | null, fill: null as string | null },
+    { font: 'Calibri', size: 11, bold: false, italic: false, underline: false, strike: false, color: null as string | null, fill: null as string | null, csv: false },
   )
   const fontOptions = useMemo(
     () => [...new Set([...(t.font ? [t.font] : []), ...FONTS])].map((f) => ({ value: f, label: f })),
@@ -1459,6 +1461,7 @@ const CellTextSection = memo(function CellTextSection({
         <NumberField label={<span className="sr-label">Font size</span>} value={t.size} precision={1} step={1} min={1} max={409} onCommit={(v) => onFormat({ size: v })} />
       </div>
       <Tools>
+        <FormatPainter engine={engine} disabled={t.csv} />
         <IconButton label={`Bold (${keyLabel('Mod+B')})`} active={t.bold} onClick={() => onFormat({ bold: !t.bold })}>
           <Bold size={15} />
         </IconButton>

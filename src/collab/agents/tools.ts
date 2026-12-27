@@ -355,6 +355,7 @@ const SHARED_TOOLS: Tool[] = [
         from: { type: ['integer', 'string'], description: 'Word: a number or an id like "#k3f9x2"; required. PowerPoint: a number within the shape.' },
         to: { type: ['integer', 'string'], description: 'Default: `from`.' },
         find: { type: 'string', description: 'Only this text, each time it occurs.' },
+        like: { type: ['integer', 'string'], description: 'Word: a paragraph to copy all the formatting of, before the rest.' },
         ...TEXT_FORMAT,
         style: { type: 'string', description: 'Word: like "Heading 1" or "Normal".' },
         highlight: { type: 'string', enum: HIGHLIGHTS, description: 'Word.' },
