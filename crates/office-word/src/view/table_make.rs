@@ -242,15 +242,20 @@ impl WordView {
             .or_else(|| crate::styles::builtin(id).map(plain).filter(is_table))
     }
 
-    fn info_of(&self, el: &Element, used: bool) -> Option<TableStyleInfo> {
-        let theme = self.theme();
-        let mut parts: BTreeMap<String, PartDraft> = BTreeMap::new();
+    /// A style, and the ones it's based on in turn.
+    fn table_chain(&self, el: &Element) -> Vec<Element> {
         let mut chain = vec![el.clone()];
         while let Some(base) = chain.last().and_then(|e| super::style_edit::base_of(e)).filter(|_| chain.len() < 20) {
             let Some((_, base)) = style_markup(&self.doc, base) else { break };
             chain.push(base);
         }
-        for s in chain.iter().rev() {
+        chain
+    }
+
+    fn info_of(&self, el: &Element, used: bool) -> Option<TableStyleInfo> {
+        let theme = self.theme();
+        let mut parts: BTreeMap<String, PartDraft> = BTreeMap::new();
+        for s in self.table_chain(el).iter().rev() {
             lay(parts.entry("wholeTable".into()).or_default(), s, &theme);
             for part in s.children_named(ns::W, "tblStylePr") {
                 let Some(kind) = part.attr_ns(ns::W, "type").filter(|k| PARTS.contains(k)) else { continue };
@@ -319,11 +324,10 @@ impl WordView {
             let there = el.children.iter().position(is);
             if kind == "wholeTable" {
                 change(&mut el, set, true);
-                // Some files say the same again as a part, which goes over it.
-                if let Some(Node::Element(part)) = el.children.iter_mut().find(|n| is(n)) {
-                    change(part, set, false);
+                // Some files say the same again as a part, which goes over it, from the styles it's based on too.
+                if there.is_none() && !self.table_chain(&el).iter().any(|s| s.children.iter().any(is)) {
+                    continue;
                 }
-                continue;
             }
             let at = there.unwrap_or_else(|| {
                 el.push(Element::new(ns::W, "tblStylePr").with_attr(ns::W, "type", kind));

@@ -308,3 +308,48 @@ fn a_part_says_what_it_has_over_the_whole_table() {
     made(&mut v, json!({ "id": id, "parts": { "wholeTable": { "fill": "E2EFDA" } } })).unwrap();
     assert_eq!(looks(&mut v)[1][1].0.as_deref(), Some("#e2efda"));
 }
+
+#[test]
+fn a_merged_cell_has_the_line_of_each_cell_it_meets() {
+    let mut v = open();
+    // The header is one cell, and the cells under it have lines of their own.
+    let cell = |span: u32, tc: &str| {
+        format!(
+            r#"<w:tc><w:tcPr>{}{tc}</w:tcPr><w:p/></w:tc>"#,
+            if span > 1 { format!(r#"<w:gridSpan w:val="{span}"/>"#) } else { String::new() }
+        )
+    };
+    let top =
+        |line: &str, color: &str| format!(r#"<w:tcBorders><w:top w:val="{line}" w:sz="8" w:space="0" w:color="{color}"/></w:tcBorders>"#);
+    let doc = part(&mut v, "word/document.xml");
+    let rows = format!(
+        "<w:tr>{}</w:tr><w:tr>{}{}{}</w:tr></w:tbl>",
+        cell(3, ""),
+        cell(1, &top("dashed", "C00000")),
+        cell(1, &top("nil", "auto")),
+        cell(1, &top("single", "2F5496"))
+    );
+    let old = &doc[doc.find("<w:tr").unwrap()..doc.find("</w:tbl>").unwrap() + 8];
+    for rtl in ["", "<w:bidiVisual/>"] {
+        let mut v = with(&mut v, "word/document.xml", old, &rows);
+        let mut v = with(&mut v, "word/document.xml", "<w:tblW ", &format!("{rtl}<w:tblW "));
+        let mut host = FixedMeasurer::default();
+        let mut lines: Vec<(f64, f64, String, String)> = v
+            .paint(&mut host, 0)
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Line { x1, y1, x2, y2, color, dash, .. } if y1 == y2 => Some((*y1, x1.min(*x2), dash.to_string(), color.clone())),
+                _ => None,
+            })
+            .collect();
+        lines.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        // Between the two rows each stretch has one line: the cell's own, or where it has none the table's.
+        let between: Vec<_> = lines[3..6].iter().map(|l| (l.2.as_str(), l.3.as_str())).collect();
+        let mut want = [("dashed", "#c00000"), ("solid", "#000000"), ("solid", "#2f5496")];
+        if !rtl.is_empty() {
+            want.reverse();
+        }
+        assert_eq!((between.as_slice(), lines.len()), (want.as_slice(), 9), "{lines:?}");
+    }
+}

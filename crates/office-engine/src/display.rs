@@ -657,17 +657,35 @@ pub fn paint_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, rows: (f64, f64)
             let inner_rows = (rows.0 - (t.y + cell.y + cell.content_y), rows.1 - (t.y + cell.y + cell.content_y));
             paint_flow(ctx, &cell.content, inner_x, inner_y, inner_rows, sink);
         }
-        let [bt, br, bb, bl] = &cell.look.borders;
         let (x0, x1) = (cx, cx + width);
         let (y0, y1) = (ty + vis_top, ty + vis_bottom);
-        // A border cut by a page break is drawn at the cut too, as Word does.
-        let sides = [
-            (bt, (x0, y0, x1, y0), Out::Back),
-            (br, (x1, y0, x1, y1), Out::On),
-            (bb, (x0, y1, x1, y1), Out::On),
-            (bl, (x0, y0, x0, y1), Out::Back),
-        ];
-        lines.extend(sides.into_iter().filter_map(|(b, at, side)| Some((b.as_ref()?, at, side))));
+        // Beside each row and column it's over, so cells that meet have the same stretches of line. A border cut by a
+        // page break is drawn at the cut too, as Word does.
+        let (r0, c0, down, over) = (cell.row as usize, cell.col as usize, cell.row_span.max(1) as usize, cell.col_span.max(1) as usize);
+        for (side, line) in cell.look.borders.iter().enumerate() {
+            let split = cell.look.splits.iter().find(|s| s.0 == side).map(|s| &s.1);
+            let out = if matches!(side, 0 | 3) { Out::Back } else { Out::On };
+            for k in 0..if side % 2 == 0 { over } else { down } {
+                let Some(b) = split.and_then(|s| s.get(k)).unwrap_or(line) else { continue };
+                if side % 2 == 1 {
+                    let (from, to) = match t.rows.get(r0 + k).filter(|_| down > 1) {
+                        Some(row) => (y0.max(ty + row.y), y1.min(ty + row.y + row.height)),
+                        None => (y0, y1),
+                    };
+                    if to > from {
+                        let x = if side == 1 { x1 } else { x0 };
+                        lines.push((b, (x, from, x, to), out));
+                    }
+                } else {
+                    // (It can be narrower in another column of the page.)
+                    let col = |i: usize| t.cols.get(i).or(t.cols.last()).copied().unwrap_or(0.0);
+                    let all = (col(c0 + over) - col(c0)).max(0.01);
+                    let grid = |k: usize| if t.rtl { col(c0 + over) - col(c0 + over - k) } else { col(c0 + k) - col(c0) };
+                    let y = if side == 0 { y0 } else { y1 };
+                    lines.push((b, (x0 + grid(k) * width / all, y, x0 + grid(k + 1) * width / all, y), out));
+                }
+            }
+        }
         // Of a diagonal, the part between the page's cuts.
         for (b, from, to) in [(&cell.look.diagonals[0], x0, x1), (&cell.look.diagonals[1], x1, x0)] {
             let at = |y: f64| from + (to - from) * (y - cy) / cell.height.max(0.01);
