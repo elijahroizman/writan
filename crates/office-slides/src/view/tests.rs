@@ -42,7 +42,7 @@ pub(super) fn deck(texts: &[&[&str]]) -> Vec<u8> {
 const CHART_PART: &str = "ppt/charts/chart1.xml";
 const CHART_BOOK: &str = "ppt/embeddings/data.xlsx";
 
-fn chart_deck(groups: &str, external: bool) -> Vec<u8> {
+pub(super) fn chart_deck(groups: &str, external: bool) -> Vec<u8> {
     chart_deck_with_properties(groups, external, "")
 }
 
@@ -87,7 +87,7 @@ fn chart_deck_with_properties(groups: &str, external: bool, properties: &str) ->
     pkg.to_bytes().unwrap()
 }
 
-const CHART_SERIES: &str = r#"<c:ser>
+pub(super) const CHART_SERIES: &str = r#"<c:ser>
     <c:idx val="0"/><c:order val="0"/>
     <c:spPr><a:solidFill><a:srgbClr val="4472C4"/></a:solidFill></c:spPr>
     <c:dPt><c:idx val="2"/><c:spPr><a:solidFill><a:schemeClr val="bg1"><a:lumMod val="85000"/></a:schemeClr></a:solidFill></c:spPr></c:dPt>
@@ -2782,7 +2782,7 @@ fn pictures_and_links_on_layouts_are_replaced_like_a_slides() {
 }
 
 /// The ids in the lists of masters and layouts, and every relationship's target.
-fn lists(b: &[u8]) -> (Vec<String>, Vec<String>) {
+pub(super) fn lists(b: &[u8]) -> (Vec<String>, Vec<String>) {
     let pkg = office_core::opc::Package::read(b).unwrap();
     let all = pkg.part_names().filter(|p| p.ends_with("presentation.xml") || p.contains("slideMasters/") && !p.contains("rels"));
     let mut ids = Vec::new();
