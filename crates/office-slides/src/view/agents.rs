@@ -9,11 +9,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use office_core::model::{Paragraph, Slide};
-use office_engine::collab::{self, Shared};
+use office_engine::collab::{self, Back, Shared};
 use office_engine::merge::{self, same};
 use office_engine::trail::{Undoes, Undone};
 
 use super::collab::merge_slide;
+use super::designs::LayoutPart;
+use super::masters::MasterPart;
 use super::resize::{Change, Deck};
 use super::{SStep, SlidesView};
 use crate::sections::Section;
@@ -37,6 +39,36 @@ struct Decks {
     sections: Option<(Vec<Section>, Vec<Section>)>,
     /// The sections agents added.
     added: HashSet<String>,
+}
+
+/// The moves that put `now` in the order `want` has, `(what, to)`. What `want` doesn't know keeps its place.
+fn moves(mut now: Vec<String>, want: &[String]) -> Vec<(String, usize)> {
+    let mut to: Vec<String> = want.iter().filter(|w| now.contains(w)).cloned().collect();
+    for (i, extra) in now.iter().enumerate().filter(|(_, n)| !want.contains(n)) {
+        to.insert(i.min(to.len()), extra.clone());
+    }
+    let mut out = Vec::new();
+    for (i, part) in to.into_iter().enumerate() {
+        if now[i] != part {
+            now.retain(|n| *n != part);
+            now.insert(i, part.clone());
+            out.push((part, i));
+        }
+    }
+    out
+}
+
+/// Whether a step is about layouts, masters, themes or their size.
+fn of_designs(s: &SStep) -> bool {
+    matches!(
+        s,
+        SStep::Template { .. }
+            | SStep::Layout { .. }
+            | SStep::Master { .. }
+            | SStep::Theme { .. }
+            | SStep::Place { .. }
+            | SStep::Resize { .. }
+    )
 }
 
 fn part(s: &Slide) -> &str {
@@ -119,7 +151,13 @@ fn apply(slides: &mut Vec<Slide>, step: &SStep, undo: bool) -> Option<()> {
                 slides.get_mut(*i)?.section.clone_from(if undo { was } else { now });
             }
         }
-        SStep::Design { .. } | SStep::Place { .. } | SStep::Template { .. } | SStep::Layout { .. } | SStep::Setting { .. } => {}
+        SStep::Design { .. }
+        | SStep::Place { .. }
+        | SStep::Template { .. }
+        | SStep::Layout { .. }
+        | SStep::Master { .. }
+        | SStep::Theme { .. }
+        | SStep::Setting { .. } => {}
     }
     Some(())
 }
@@ -263,15 +301,17 @@ impl SlidesView {
     /// the agent's.
     pub fn collab_undo(&mut self, clients: &str, from: u64, dry: bool) -> Undone {
         let trail = collab::trail_since(self, clients, from);
-        let (steps, kept) = self.without(&trail).unwrap_or_default();
+        let (mut steps, kept) = self.without(&trail).unwrap_or_default();
         let changed = steps.len();
         if changed > 0 && !dry {
             let undoes = Undoes { clients: clients.to_string(), from };
             collab::undoing(self, Some(undoes.clone()), |v| {
                 let (sel, mark) = (v.sel.clone(), v.mark());
                 v.release_caret_bullet();
-                for step in &steps {
+                for step in &mut steps {
+                    v.freshen(step);
                     v.apply(step, false);
+                    v.settle(step);
                 }
                 v.slides_meta_ver += 1;
                 v.restore(mark, &steps);
@@ -316,6 +356,32 @@ impl SlidesView {
             decks.step(s, *agent)?;
         }
         let Decks { mut now, mut without, notes, mut kept, size, settings, sections, added, .. } = decks;
+        // A slide whose layout someone deleted since stays on the one it's on.
+        let mut deleted = HashSet::new();
+        for (_, s) in steps.iter().filter(|(agent, _)| !agent) {
+            match s {
+                SStep::Layout { before: Some(l), after: None } => _ = deleted.insert(l.part.as_str()),
+                SStep::Layout { before: None, after: Some(l) } => _ = deleted.remove(l.part.as_str()),
+                SStep::Master { before: Some(m), after: None } => _ = deleted.insert(m.part.as_str()),
+                SStep::Master { before: None, after: Some(m) } => _ = deleted.remove(m.part.as_str()),
+                _ => {}
+            }
+        }
+        // A master takes along the layouts the agent deleted from it.
+        for (_, s) in &steps {
+            if let SStep::Layout { before: Some(l), after: None } = s {
+                if deleted.contains(l.master.as_str()) {
+                    deleted.insert(&l.part);
+                }
+            }
+        }
+        for s in without.iter_mut().filter(|s| s.layout.as_deref().is_some_and(|l| deleted.contains(l) && self.design_index(l).is_none())) {
+            let was = now.iter().find(|n| n.part == s.part).and_then(|n| n.layout.clone());
+            self.on_layout(s, was.as_deref());
+        }
+        // What layouts, masters and themes would be, when the agent changed any.
+        let agents = |(agent, s): &(bool, &SStep)| *agent && of_designs(s) && !matches!(s, SStep::Place { .. });
+        let designs = steps.iter().any(agents).then(|| self.view_without(&steps, &without, &mut kept));
         // A deck keeps at least one slide.
         if without.is_empty() {
             without.push(Slide { frames: Vec::new(), ..now.first()?.clone() });
@@ -339,14 +405,24 @@ impl SlidesView {
         let mut out = Vec::new();
         // The size first, and then what's still different.
         let mut live = self.slides().to_vec();
-        if let Some((change, was, made)) = size.filter(|(change, ..)| change.from != change.to) {
-            let step = self.size_without(change, &was, &made, &without);
-            if let SStep::Resize { after, .. } = &step {
-                live = after.slides.clone();
-                now.iter_mut().zip(&live).for_each(|(n, s)| *n = Slide { part: n.part.take(), ..s.clone() });
+        if let Some((change, was, made)) = size {
+            let mut step = self.size_without(change, &was, &made, &without);
+            if let Some(view) = &designs {
+                step.put_designs(view);
             }
-            out.push(step);
+            // Changed and changed back, the size is as it was, but layouts' text needn't be.
+            if let SStep::Resize { change, before, after, .. } = &step {
+                if change.from != change.to || !before.same_designs(after) {
+                    live = after.slides.clone();
+                    now.iter_mut().zip(&live).for_each(|(n, s)| *n = Slide { part: n.part.take(), ..s.clone() });
+                    out.push(step);
+                }
+            }
         }
+        let resized = !out.is_empty();
+        // Layouts come back before the slides that go on them again, and go once none is.
+        let (back, after) = designs.map(|view| self.designs_without(&view, resized)).unwrap_or_default();
+        out.extend(back);
         if now.iter().map(part).eq(without.iter().map(part)) {
             for (index, (n, w)) in now.iter().zip(&without).enumerate() {
                 let w = Slide { section: n.section.clone(), ..w.clone() };
@@ -377,6 +453,251 @@ impl SlidesView {
                 out.push(SStep::Setting { name, before: now, after: was });
             }
         }
+        out.extend(after);
         Some((out, kept))
     }
+
+    /// The layouts and masters the agent added that have to stay: someone changed one, or a slide is on it. It
+    /// can have deleted them since.
+    fn staying(&self, steps: &[(bool, &SStep)], without: &[Slide]) -> HashSet<String> {
+        let (mut layouts, mut masters) = (Vec::new(), HashMap::new());
+        let (mut theirs, mut themes) = (HashSet::new(), HashSet::new());
+        for (agent, s) in steps {
+            match s {
+                SStep::Layout { before: None, after: Some(l) } if *agent => layouts.push((&l.part, &l.master)),
+                SStep::Master { before: None, after: Some(m) } if *agent => _ = masters.insert(&m.part, &m.theme.0),
+                _ if *agent => {}
+                SStep::Theme { part, .. } => _ = themes.insert(part),
+                SStep::Template { after, .. } => theirs.extend(&after.part),
+                SStep::Master { before, after } => theirs.extend(before.iter().chain(after).map(|m| &m.part)),
+                // One they added keeps its master.
+                SStep::Layout { before, after } => theirs.extend(before.iter().chain(after).flat_map(|l| [&l.part, &l.master])),
+                _ => {}
+            }
+        }
+        theirs.extend(without.iter().filter_map(|s| s.layout.as_ref()));
+        // A master they made their own keeps its layouts, for slides to go on.
+        let own = |master: &String| masters.get(master).is_some_and(|theme| theirs.contains(master) || themes.contains(theme));
+        let mut stay: HashSet<String> = masters.keys().filter(|m| own(m)).map(|m| m.to_string()).collect();
+        for (layout, master) in layouts.into_iter().filter(|(l, m)| theirs.contains(l) || own(m)) {
+            stay.insert(layout.clone());
+            stay.extend(masters.contains_key(master).then(|| master.clone()));
+        }
+        stay
+    }
+
+    /// A copy of the deck taken back to before the agent's changes, and then with everyone else's to layouts,
+    /// masters, themes and the size, for what those would be without the agent. What it added that has to stay is
+    /// there as it was added.
+    fn view_without(&self, steps: &[(bool, &SStep)], without: &[Slide], kept: &mut usize) -> SlidesView {
+        let stay = self.staying(steps, without);
+        *kept += stay.len();
+        let stays = |s: &SStep| match s {
+            SStep::Layout { before: None, after: Some(l) } => stay.contains(&l.part),
+            SStep::Master { before: None, after: Some(m) } => stay.contains(&m.part),
+            _ => false,
+        };
+        let mut view = SlidesView::from_document(self.doc.clone());
+        view.design_revisions = vec![0; self.design_revisions.len()];
+        steps.iter().rev().for_each(|(_, s)| view.apply(s, true));
+        // The size it has here and the one it had then, when an agent changed that.
+        let mut apart: Option<Change> = None;
+        for (agent, s) in steps.iter().filter(|(_, s)| of_designs(s)) {
+            if let SStep::Resize { change, .. } = s {
+                apart = agent.then(|| Change { from: view.slide_size(), ..*change });
+            }
+            // What was made in the agent's size is resized to this one.
+            let theirs = !agent || stays(s);
+            let mut step = (*s).clone();
+            if let Some(change) = apart.filter(|_| theirs) {
+                view.resize_design_step(&mut step, change.back(), None);
+            }
+            let s = &step;
+            match s {
+                // A place for footers stays, as when a person's is undone: someone may use it by now.
+                SStep::Place { layout, kind, .. } => view.place_footer(layout, kind),
+                _ if !theirs => {}
+                SStep::Resize { change, .. } => {
+                    if let Some(step) = view.resize_to(change.to, change.fill) {
+                        view.apply(&step, false);
+                    }
+                }
+                // Of a layout both changed, theirs counts where the two can't be told apart.
+                SStep::Template { after, .. } => {
+                    if matches!(view.take_back(s, false), Back::Stays) && view.put_design_slide(after) {
+                        *kept += 1;
+                    }
+                }
+                SStep::Theme { part, key, after, .. } => _ = view.put_theme(part, key, after),
+                SStep::Layout { before, after } => {
+                    let there = |view: &SlidesView, l: &LayoutPart| view.layout_part(super::DESIGNS + view.design_index(&l.part)?);
+                    let now = before.as_ref().and_then(|l| there(&view, l));
+                    let master = after.as_ref().is_none_or(|l| view.design_index(&l.master).is_some());
+                    if now.is_some() == before.is_some() && master {
+                        let to = after.as_deref().map(|to| match &now {
+                            Some(now) => LayoutPart { at: to.at, ..now.clone() },
+                            None => LayoutPart { slide: None, ..to.clone() },
+                        });
+                        view.put_layout(now.as_ref(), to.as_ref());
+                    }
+                }
+                SStep::Master { before, after } => {
+                    let there = |view: &SlidesView, m: &MasterPart| view.master_part(super::DESIGNS + view.design_index(&m.part)?);
+                    let now = before.as_ref().and_then(|m| there(&view, m));
+                    if now.is_some() == before.is_some() {
+                        // Those the agent deleted go with it.
+                        if let Some(m) = before.as_ref().filter(|_| after.is_none()) {
+                            for l in view.layouts_of(&m.part).iter().rev() {
+                                view.put_layout(Some(l), None);
+                            }
+                        }
+                        let to = after.as_deref().map(|to| match &now {
+                            Some(now) => MasterPart { at: to.at, ..now.clone() },
+                            None => MasterPart { slide: None, ..to.clone() },
+                        });
+                        view.put_master(now.as_ref(), to.as_ref());
+                    }
+                }
+                _ => {}
+            }
+        }
+        view.load_designs();
+        view
+    }
+
+    fn templates(&self) -> impl Iterator<Item = &crate::Template> {
+        crate::ppt(&self.doc).into_iter().flat_map(|p| &p.templates)
+    }
+
+    fn design_order(&self) -> Order {
+        let mut order = Order::new();
+        for t in self.templates() {
+            match (&t.layout_type, order.last_mut()) {
+                (Some(_), Some((_, list))) => list.push(t.part.clone()),
+                _ => order.push((t.part.clone(), Vec::new())),
+            }
+        }
+        order
+    }
+
+    /// Makes what a step to a layout, master or list of them starts from what there is now, as the steps before
+    /// it left it: undoing this goes back to that.
+    fn freshen(&self, step: &mut SStep) {
+        let at = |part: &str| self.design_index(part).map(|at| super::DESIGNS + at);
+        match step {
+            SStep::Template { before, .. } => {
+                if let Some(now) = before.part.as_deref().and_then(at).and_then(|at| self.slide(at)) {
+                    **before = now.clone();
+                }
+            }
+            SStep::Layout { before: Some(before), after } => {
+                let Some(now) = at(&before.part).and_then(|at| self.layout_part(at)) else { return };
+                if let Some(after) = after {
+                    **after = LayoutPart { at: after.at, ..now.clone() };
+                }
+                **before = now;
+            }
+            SStep::Master { before: Some(before), after } => {
+                let Some(now) = at(&before.part).and_then(|at| self.master_part(at)) else { return };
+                if let Some(after) = after {
+                    **after = MasterPart { at: after.at, ..now.clone() };
+                }
+                **before = now;
+            }
+            _ => {}
+        }
+    }
+
+    /// Notes where a layout or master that was put back is, which can be before the place it had.
+    fn settle(&self, step: &mut SStep) {
+        let at = |part: &str| self.design_index(part).map(|at| super::DESIGNS + at);
+        match step {
+            SStep::Layout { before: None, after: Some(l) } => {
+                if let Some(now) = at(&l.part).and_then(|at| self.layout_part(at)) {
+                    l.at = now.at;
+                }
+            }
+            SStep::Master { before: None, after: Some(m) } => {
+                if let Some(now) = at(&m.part).and_then(|at| self.master_part(at)) {
+                    m.at = now.at;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Takes layouts, masters and themes back to what they are in `view`. The ones the agent deleted come back
+    /// first, and the rest is for after the slides are changed. After a change of size, those it has are as in
+    /// `view` already.
+    fn designs_without(&self, view: &SlidesView, resized: bool) -> (Vec<SStep>, Vec<SStep>) {
+        let (now, was) = (self.design_order(), view.design_order());
+        let has = |order: &Order, p: &str| order.iter().any(|(m, list)| m == p || list.iter().any(|l| l == p));
+        let (mut back, mut change, mut gone) = (Vec::new(), Vec::new(), Vec::new());
+        let mut order = now.clone();
+        for (at, (master, layouts)) in was.iter().enumerate() {
+            if !has(&now, master) {
+                let m = view.design_index(master).and_then(|i| view.master_part(super::DESIGNS + i));
+                back.extend(m.map(|m| SStep::Master { before: None, after: Some(Box::new(MasterPart { slide: None, ..m })) }));
+                order.insert(at.min(order.len()), (master.clone(), Vec::new()));
+            }
+            for l in layouts.iter().filter(|l| !has(&now, l)) {
+                let l = view.design_index(l).and_then(|i| view.layout_part(super::DESIGNS + i));
+                if let Some((l, (_, list))) = l.zip(order.iter_mut().find(|(m, _)| m == master)) {
+                    let at = l.at.min(list.len());
+                    list.insert(at, l.part.clone());
+                    back.push(SStep::Layout { before: None, after: Some(Box::new(LayoutPart { at, slide: None, ..l })) });
+                }
+            }
+        }
+        let part = |v: &SlidesView, p: &str| v.design_index(p).map(|i| super::DESIGNS + i);
+        for (master, layouts) in &now {
+            let layouts = layouts.iter().filter(|l| !has(&was, l)).filter_map(|l| self.layout_part(part(self, l)?));
+            gone.extend(layouts.map(|l| SStep::Layout { before: Some(Box::new(l)), after: None }));
+            let master = part(self, master).filter(|_| !has(&was, master)).and_then(|at| self.master_part(at));
+            gone.extend(master.map(|m| SStep::Master { before: Some(Box::new(m)), after: None }));
+        }
+        // What's on those that are in both, and their themes.
+        for t in view.templates().filter(|t| has(&now, &t.part)) {
+            let of = |v: &SlidesView| v.design_index(&t.part).and_then(|i| v.slide(super::DESIGNS + i)).cloned();
+            if let Some((a, b)) = of(self).zip(of(view)).filter(|(a, b)| !resized && !same(a, b)) {
+                change.push(SStep::Template { before: Box::new(a), after: Box::new(b) });
+            }
+        }
+        // Two masters can have one theme.
+        let mut seen = HashSet::new();
+        for (master, _) in now.iter().filter(|(m, _)| has(&was, m)) {
+            if self.theme_of(master).is_some_and(|theme| seen.insert(theme)) {
+                change.extend(self.theme_steps(view, master));
+            }
+        }
+        for s in back.iter().chain(&gone) {
+            let SStep::Layout { before: Some(l), .. } = s else { continue };
+            order.iter_mut().for_each(|(_, list)| list.retain(|p| *p != l.part));
+        }
+        order.retain(|(m, _)| !gone.iter().any(|s| matches!(s, SStep::Master { before: Some(g), .. } if g.part == *m)));
+        // And in the order they were.
+        let names = |order: &Order| order.iter().map(|(m, _)| m.clone()).collect::<Vec<_>>();
+        for (master, at) in moves(names(&order), &names(&was)) {
+            let find = |v: &SlidesView| v.master_part(part(v, &master)?);
+            if let Some(m) = find(self).or_else(|| find(view)) {
+                let to = MasterPart { at, ..m.clone() };
+                gone.push(SStep::Master { before: Some(Box::new(m)), after: Some(Box::new(to)) });
+            }
+        }
+        for (master, layouts) in order {
+            let Some((_, want)) = was.iter().find(|(m, _)| *m == master) else { continue };
+            for (layout, at) in moves(layouts, want) {
+                let find = |v: &SlidesView| v.layout_part(part(v, &layout)?);
+                if let Some(l) = find(self).or_else(|| find(view)) {
+                    let to = LayoutPart { at, ..l.clone() };
+                    gone.push(SStep::Layout { before: Some(Box::new(l)), after: Some(Box::new(to)) });
+                }
+            }
+        }
+        change.extend(gone);
+        (back, change)
+    }
 }
+
+/// The masters in order, each with its layouts.
+type Order = Vec<(String, Vec<String>)>;

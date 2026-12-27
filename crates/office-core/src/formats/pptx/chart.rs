@@ -1,8 +1,16 @@
 //! A slide owns its chart edits. Patch only the edited fields of the original Office part.
 //! The embedded sheet and the chart's cached points must agree when PowerPoint refreshes it.
-use crate::formats::{common::Out, xlsx};
+use crate::formats::{
+    common::{name_by_bytes, Out},
+    xlsx,
+};
 use crate::model::{parse_ref, Body, CellRef, ChartEdit, ChartField, Frame, FrameContent, Value};
-use crate::opc::{names, Package};
+use crate::opc::{
+    content_types::types,
+    names,
+    rels::{Relationship, Relationships},
+    Package,
+};
 use crate::xml::{
     ns::{self, A, C, CX},
     Element, Node, XmlDoc,
@@ -245,6 +253,10 @@ fn patch(root: &mut Element, edits: &[ChartEdit]) -> Option<Vec<CellChange>> {
         if edit.point >= 100_000 || edit.series >= 256 || edit.value.len() > 32767 {
             return None;
         }
+        if edit.field == TextScale {
+            scale_text(root, ns, edit.value.parse().ok().filter(|k: &f64| k.is_finite() && *k > 0.0)?);
+            continue;
+        }
         let chart = root.child_mut(ns, "chart")?;
         if edit.field == Title {
             title(chart, ns, &edit.value);
@@ -328,6 +340,49 @@ fn patch(root: &mut Element, edits: &[ChartEdit]) -> Option<Vec<CellChange>> {
     Some(cells)
 }
 
+/// Makes a chart's text `k` times as big. What sets no size is as big as the whole chart's, which is
+/// 10 points when that sets none either.
+fn scale_text(root: &mut Element, ns: &str, k: f64) {
+    fn scale(el: &mut Element, k: f64) {
+        if el.in_ns(A) && matches!(el.local.as_str(), "rPr" | "defRPr" | "endParaRPr") {
+            for (name, range) in [("sz", 100.0..=400_000.0), ("spc", -400_000.0..=400_000.0)] {
+                if let Some(v) = el.attr(name).and_then(|v| v.parse::<f64>().ok()) {
+                    el.set_attr("", name, ((v * k).round().clamp(*range.start(), *range.end()) as i64).to_string());
+                }
+            }
+        }
+        el.elements_mut().for_each(|e| scale(e, k));
+    }
+    scale(root, k);
+    let mut text = root.child(ns, "txPr").cloned().unwrap_or_else(|| Element::new(ns, "txPr"));
+    for name in ["bodyPr", "lstStyle"] {
+        text.place(text.child(A, name).cloned().unwrap_or_else(|| Element::new(A, name)), TEXT);
+    }
+    let p = text.child_or_insert(A, "p");
+    if p.child(A, "pPr").is_none() {
+        p.children.insert(0, Node::Element(Element::new(A, "pPr")));
+    }
+    let def = p.child_mut(A, "pPr").unwrap().child_or_insert(A, "defRPr");
+    if def.attr("sz").is_none() {
+        def.set_attr("", "sz", ((1000.0 * k).round().clamp(100.0, 400_000.0) as i64).to_string());
+    }
+    let after: &[&str] = if ns == CX {
+        &["clrMapOvr", "fmtOvrs", "printSettings", "extLst"]
+    } else {
+        &["externalData", "printSettings", "userShapes", "extLst"]
+    };
+    root.place(text, &[&["chart"], &["spPr"], &["txPr"], after]);
+}
+
+const TEXT: &[&[&str]] = &[&["bodyPr"], &["lstStyle"], &["p"]];
+
+/// Whether a layout or master shows the chart `source`.
+fn on_layout(pkg: &Package, source: &str) -> bool {
+    let design = |p: &&str| pkg.content_type(p).is_some_and(|t| t == types::PPTX_LAYOUT || t == types::PPTX_MASTER);
+    let points = |p: &str| pkg.rels_shared(p).is_ok_and(|rels| rels.0.iter().any(|r| pkg.target(p, r).as_deref() == Some(source)));
+    pkg.part_names().filter(design).any(points)
+}
+
 fn uses(frames: &[Frame], pkg: &Package, slide: Option<&str>, target: &str) -> usize {
     frames
         .iter()
@@ -341,13 +396,87 @@ fn uses(frames: &[Frame], pkg: &Package, slide: Option<&str>, target: &str) -> u
         .sum()
 }
 
+/// A chart's workbook with `cells` changed.
+fn changed_book(pkg: &Package, book: &str, cells: Vec<CellChange>) -> Result<Vec<u8>> {
+    if cells.is_empty() || !book.to_lowercase().ends_with(".xlsx") && !book.to_lowercase().ends_with(".xlsm") {
+        return Ok(pkg.part(book)?.to_vec());
+    }
+    let mut doc = xlsx::read(Package::read_arc(pkg.part_arc(book)?)?)?;
+    if let Body::Workbook { sheets } = &mut doc.body {
+        for change in cells {
+            if let Some(sheet) = sheets.iter_mut().find(|s| s.name.eq_ignore_ascii_case(&change.sheet)) {
+                let c = sheet.cell_mut(change.at);
+                c.formula = None;
+                c.value = change.value;
+            }
+        }
+    }
+    xlsx::write(&doc)?.to_bytes()
+}
+
+/// Saves a layout's chart as a part of its own, named by its bytes, so the one it's from stays for undo and
+/// everyone's copy has the same.
+fn save_beside(out: &mut Out, source: &str, xml: &XmlDoc, mut rels: Relationships, cells: Vec<CellChange>) -> Result<String> {
+    let folder = names::folder(source);
+    let data =
+        xml.root.descendant(C, "externalData").or_else(|| xml.root.descendant(CX, "externalData")).and_then(|e| e.attr_ns(ns::R, "id"));
+    let own = |r: &&mut Relationship| Some(r.id.as_str()) == data && r.is("package") && !r.external;
+    if let Some(rel) = rels.0.iter_mut().find(own).filter(|_| !cells.is_empty()) {
+        let book = names::resolve(source, &rel.target);
+        if out.pkg.has(&book) {
+            let kind = out.pkg.content_type(&book).unwrap_or_default().to_string();
+            let bytes = changed_book(&out.pkg, &book, cells)?;
+            let new = name_by_bytes(names::folder(&book), &[&bytes], &names::extension(&book));
+            rel.target = names::relative(&format!("{folder}/chart.xml"), &new);
+            out.pkg.put(&new, bytes, &kind);
+        }
+    }
+    let new = NewChart::new(&out.pkg, source, xml, rels);
+    new.put(&mut out.pkg);
+    Ok(new.part)
+}
+
+/// A chart's part named by its bytes, to put in a package.
+#[derive(Clone, Debug)]
+pub struct NewChart {
+    pub part: String,
+    bytes: Vec<u8>,
+    kind: String,
+    rels: Relationships,
+}
+
+impl NewChart {
+    fn new(pkg: &Package, source: &str, xml: &XmlDoc, rels: Relationships) -> NewChart {
+        let bytes = xml.to_bytes();
+        let targets: Vec<&str> = rels.0.iter().map(|r| r.target.as_str()).collect();
+        let part = name_by_bytes(names::folder(source), &[&bytes, targets.join(" ").as_bytes()], "xml");
+        NewChart { part, bytes, kind: pkg.content_type(source).unwrap_or(xlsx::chart::CHART_TYPE).to_string(), rels }
+    }
+
+    /// The chart `source` with its text `k` times as big.
+    pub fn scaled(pkg: &Package, source: &str, k: f64) -> Option<NewChart> {
+        let edit = ChartEdit { field: ChartField::TextScale, series: 0, point: 0, value: k.to_string() };
+        Some(NewChart::new(pkg, source, &*edited(pkg, source, &[edit])?, pkg.rels(source).ok()?))
+    }
+
+    pub fn put(&self, pkg: &mut Package) {
+        if !pkg.has(&self.part) {
+            pkg.put(&self.part, self.bytes.clone(), &self.kind);
+            pkg.put_rels(&self.part, &self.rels);
+        }
+    }
+}
+
 pub(super) fn save(out: &mut Out, source: &str, edits: &[ChartEdit]) -> Result<String> {
     let pkg = out.doc.package.as_ref().ok_or_else(|| Error::MissingPart(source.into()))?;
     let Body::Slides { slides, .. } = &out.doc.body else { unreachable!() };
-    let shared = slides.iter().map(|s| uses(&s.frames, pkg, s.relationship_part(), source)).sum::<usize>() > 1;
+    let shared = slides.iter().map(|s| uses(&s.frames, pkg, s.relationship_part(), source)).sum::<usize>() > 1 || on_layout(pkg, source);
     let mut xml = pkg.xml(source)?;
     let cells = patch(&mut xml.root, edits).ok_or_else(|| Error::Invalid("invalid chart edit".into()))?;
     let mut rels = pkg.rels(source)?;
+    if out.by_bytes {
+        return save_beside(out, source, &xml, rels, cells);
+    }
     let target = if shared { out.pkg.unused_name(&format!("{}/chart{{}}.xml", names::folder(source))) } else { source.to_owned() };
     let data =
         xml.root.descendant(C, "externalData").or_else(|| xml.root.descendant(CX, "externalData")).and_then(|e| e.attr_ns(ns::R, "id"));
@@ -359,21 +488,7 @@ pub(super) fn save(out: &mut Out, source: &str, edits: &[ChartEdit]) -> Result<S
                 .filter(|&p| p != source && p.ends_with(".xml") && names::folder(p) == names::folder(source))
                 .any(|p| pkg.related(p, "package").is_ok_and(|rels| rels.iter().any(|(_, t)| t == &book)));
         if pkg.has(&book) && (copy_book || !cells.is_empty()) {
-            let bytes = if cells.is_empty() || !book.to_lowercase().ends_with(".xlsx") && !book.to_lowercase().ends_with(".xlsm") {
-                pkg.part(&book)?.to_vec()
-            } else {
-                let mut doc = xlsx::read(Package::read_arc(pkg.part_arc(&book)?)?)?;
-                if let Body::Workbook { sheets } = &mut doc.body {
-                    for change in cells {
-                        if let Some(sheet) = sheets.iter_mut().find(|s| s.name.eq_ignore_ascii_case(&change.sheet)) {
-                            let c = sheet.cell_mut(change.at);
-                            c.formula = None;
-                            c.value = change.value;
-                        }
-                    }
-                }
-                xlsx::write(&doc)?.to_bytes()?
-            };
+            let bytes = changed_book(pkg, &book, cells)?;
             if copy_book {
                 let ext = book.rsplit_once('.').map_or("xlsx", |(_, ext)| ext);
                 let new = out.pkg.unused_name(&format!("ppt/embeddings/chart{{}}.{ext}"));

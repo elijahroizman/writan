@@ -198,6 +198,27 @@ try {
   const untinted = await codex.call('edit_slide', { document: deck, slide: n, background: 'none' })
   check('and takes it off', !untinted.error && !untinted.text.includes('background'), untinted.text)
 
+  // Layouts, masters and themes: the shape tools take a layout by name.
+  {
+    const design = await codex.call('read_document', { document: deck })
+    const plainLayout = /Layouts: ([^,.]+)/.exec(design.text)[1]
+    check('read_document lists the masters and their themes', /Masters: “.+” \(.+ headings, .+ text, .*accent1 #/.test(design.text), design.text.slice(0, 400))
+    const made = await codex.call('edit_layout', { document: deck, layout: plainLayout, add: 'copy', name: 'Agent layout', background: '#E8EEF4', placeholder: 'pic' })
+    check('edit_layout copies one and changes it', !made.error && made.text.includes('Layout “Agent layout”'), made.text)
+    const onIt = await codex.call('add_shape', { document: deck, slide: 'Agent layout', kind: 'rectangle', x: 10, y: 10, width: 50, height: 50 })
+    check('add_shape puts one on a layout', !onIt.error && onIt.text.includes('on layout “Agent layout”'), onIt.text)
+    const seen = await codex.call('view_document', { document: deck, slide: 'Agent layout' })
+    check('view_document shows a layout', !seen.error && seen.images.length === 1 && seen.text.startsWith('Layout “Agent layout”'), seen.text.slice(0, 200))
+    const themed = await codex.call('edit_theme', { document: deck, colors: { accent1: '#C0392B' }, heading_font: 'Georgia' })
+    check('edit_theme changes colors and fonts', !themed.error && themed.text.includes('accent1 #C0392B') && themed.text.includes('Georgia headings'), themed.text.slice(0, 400))
+    const newMaster = await codex.call('edit_layout', { document: deck, layout: 'Agent layout', add: 'master', name: 'Agent master' })
+    check('edit_layout adds a master', !newMaster.error && newMaster.text.includes('Master “Agent master”'), newMaster.text.slice(0, 300))
+    const removed = await codex.call('edit_layout', { document: deck, layout: 'Agent master', delete: true })
+    check('and deletes it', !removed.error && !(await codex.call('read_document', { document: deck })).text.includes('Agent master'), removed.text)
+    const wrong = await codex.call('add_shape', { document: deck, slide: 'No such layout', kind: 'oval' })
+    check('a layout that isn’t there is refused with those that are', wrong.error && wrong.text.includes('Agent layout'), wrong.text.slice(0, 200))
+  }
+
   // The slide number, date and footer, and the slide size.
   const feet = await codex.call('set_footers', { document: deck, slide: n, number: true, footer: 'Agent footer' })
   check('set_footers shows them on a slide', !feet.error && feet.text.includes('Agent footer') && feet.text.includes('sldNum placeholder'), feet.text)

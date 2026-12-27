@@ -39,7 +39,6 @@ import type { Element, SlideInfo } from '../../engine/slides/engine'
 import { DESIGNS, SlidesEngine } from '../../engine/slides/engine'
 import { slidesPdfSnapshot } from '../../engine/slides/pdf'
 import { SlideCanvas, SLIDES_CLIPBOARD, toggleText } from '../../engine/slides/SlideCanvas'
-import { shrinkPicture } from '../../lib/pictures'
 import { editPicture } from '../../lib/editPicture'
 import { usePinchZoom } from '../../lib/pinch'
 import { missingPicture, pasteFailed } from '../../lib/pastePicture'
@@ -58,7 +57,8 @@ import { encodeLatexTag, parseLatexTag } from '../../math/latexTag'
 import { painterActions } from '../blocks'
 import type { Restack } from './arrange'
 import { DesignStrip } from './DesignStrip'
-import { canGroup, Inspector, placeOfLayout } from './Inspector'
+import { addMaster, canGroup, Inspector, masterCount, placeOfLayout, placeOfMaster } from './Inspector'
+import { loadImage } from './loadImage'
 import { NotesPane } from './Notes'
 import type { Audience } from './audience'
 import { openAudience } from './audience'
@@ -490,7 +490,15 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     const design = engine.designs[index - DESIGNS]
     if (!design) return
     const items: MenuEntry[] = [{ label: 'New layout', icon: <Plus size={14} />, onSelect: () => engine.run({ cmd: 'addLayout', index, copy: false }) }]
-    if (!design.master) {
+    if (design.master) {
+      items.push(
+        { label: 'New master', icon: <Plus size={14} />, onSelect: () => addMaster(engine) },
+        { label: 'Duplicate master', icon: <Copy size={14} />, onSelect: () => engine.run({ cmd: 'copyMaster', index }) },
+        ...(placeOfMaster(engine, index) > 0 ? [{ label: 'Move up', icon: <ArrowUp size={14} />, onSelect: () => engine.run({ cmd: 'moveMaster', index, to: placeOfMaster(engine, index) - 1 }) }] : []),
+        ...(placeOfMaster(engine, index) < masterCount(engine) - 1 ? [{ label: 'Move down', icon: <ArrowDown size={14} />, onSelect: () => engine.run({ cmd: 'moveMaster', index, to: placeOfMaster(engine, index) + 1 }) }] : []),
+        { label: 'Delete master', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, disabled: design.slides > 0 || masterCount(engine) < 2, onSelect: () => engine.run({ cmd: 'deleteMaster', index }) },
+      )
+    } else {
       const { at, count } = placeOfLayout(engine, index)
       items.push(
         { label: 'Duplicate layout', icon: <Copy size={14} />, onSelect: () => engine.run({ cmd: 'addLayout', index, copy: true }) },
@@ -558,8 +566,6 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
 
   // A picture, in the Images editor; saving there puts it back on every slide that shows it, as one change.
   const editImage = (id: string) => {
-    // One on a layout can't be put back from there.
-    if (engine.onDesigns) return false
     const el = engine.elements.find((x) => x.id === id)
     const bytes = el?.type === 'image' && el.media && !el.linkTag && !el.mathTag ? engine.doc.media(el.media) : undefined
     if (!el?.media || !bytes) return false
@@ -1157,17 +1163,6 @@ const ZOOM_STEPS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2
 function isTextTarget(target: EventTarget | null) {
   const el = target instanceof HTMLElement ? target : null
   return !!el && !el.closest('[data-engine-input]') && (el.isContentEditable || !!el.closest('input, textarea, select'))
-}
-
-/**
- * Read an image for the slide. One far bigger than the slide could ever show (a phone photo,
- * a Retina screenshot) is scaled down to twice the slide's size, which keeps the slide, its
- * thumbnail and the saved file quick. Smaller ones are kept byte for byte.
- */
-async function loadImage(file: File, deck: { width: number; height: number }) {
-  const bytes = new Uint8Array(await file.arrayBuffer())
-  const type = file.type || 'image/png'
-  return (await shrinkPicture(bytes, type, deck.width * 2, deck.height * 2)) ?? { bytes, type, width: 400, height: 300 }
 }
 
 /** Render every visible slide into the print root, a page each, turned as the slides are, then print. */

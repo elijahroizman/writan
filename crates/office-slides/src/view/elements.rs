@@ -141,7 +141,7 @@ impl SlidesView {
                 id: s.part.clone().unwrap_or_else(|| format!("new-{}", self.revisions.get(i).copied().unwrap_or(0))),
                 hidden: s.hidden,
                 layout: s.layout.clone(),
-                layout_name: crate::template(&self.doc, s.layout.as_deref()).map(|t| t.name.clone()),
+                layout_name: crate::template(&self.doc, s.layout.as_deref()).map(|t| self.layout_title(t)),
                 notes: crate::notes_text(&self.doc, i),
                 title: self.is_title(s),
                 footers: super::footers::shown(s),
@@ -156,12 +156,22 @@ impl SlidesView {
     pub fn layout_infos(&self) -> Vec<LayoutInfo> {
         crate::layouts(&self.doc)
             .into_iter()
-            .map(|t| LayoutInfo {
-                path: t.part.clone(),
-                name: if t.name.is_empty() { t.layout_type.clone().unwrap_or_default() } else { t.name.clone() },
-                kind: t.layout_type.clone(),
-            })
+            .map(|t| LayoutInfo { path: t.part.clone(), name: self.layout_title(t), kind: t.layout_type.clone() })
             .collect()
+    }
+
+    /// A layout's name, and its master's too when another master has one of the same name.
+    fn layout_title(&self, t: &crate::Template) -> String {
+        let name = |t: &crate::Template| if t.name.is_empty() { t.layout_type.clone().unwrap_or_default() } else { t.name.clone() };
+        let own = name(t);
+        let master = |t: &crate::Template| crate::template(&self.doc, t.master.as_deref());
+        if !crate::layouts(&self.doc).iter().any(|o| o.master != t.master && name(o) == own) {
+            return own;
+        }
+        match master(t).and_then(|m| m.theme.as_ref()).filter(|theme| !theme.name.is_empty()) {
+            Some(theme) => format!("{own} ({})", theme.name),
+            None => own,
+        }
     }
 
     /// The slide's frames as the inspector sees them.

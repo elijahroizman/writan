@@ -1,6 +1,7 @@
 // A presentation open in the engine: the WebAssembly document, its slides and their drawings
 // (kept per slide until the slide changes), the selection, and what the inspector reads.
 
+import { DESIGNS } from './designs'
 import type { AltText } from '../alt'
 import { host, preloadFonts } from '../host'
 import { OfficeEngineBase, openHeldEngine } from '../base'
@@ -14,6 +15,8 @@ import { SlidePhotos } from './photos'
 import { SmallPictures } from './thumbs'
 import { giveMathFont, sendMathFontIfWanted } from '../../math/mathFont'
 import type { SlidesDoc } from '../wasm/office_slides_wasm'
+
+export { DESIGNS }
 
 export interface Transition {
   kind: string
@@ -81,8 +84,6 @@ export interface SectionInfo {
   count: number
 }
 
-/** Where layouts and masters start among the indexes of what's drawn and edited (`DESIGNS` in the engine). */
-export const DESIGNS = 1 << 20
 
 /** A layout or master being edited as a slide. */
 export interface DesignInfo {
@@ -95,6 +96,23 @@ export interface DesignInfo {
   /** The kinds of placeholder it has. */
   placeholders: string[]
   revision: number
+}
+
+/** What's behind everything on a slide, with colors as `#RRGGBB`. */
+export type Background =
+  | { kind: 'color'; hex: string }
+  | { kind: 'gradient'; from: string; to: string; angle: number }
+  | { kind: 'pattern'; preset: string; fore: string; back: string }
+  | { kind: 'picture'; media: string }
+
+export interface Behind {
+  /** Whether it has a background of its own, and not its layout's or master's. */
+  own: boolean
+  /** The color it shows, or about what it comes to. */
+  color: string | null
+  fill: Background | null
+  /** Whether the master's shapes show on it. */
+  master: boolean
 }
 
 export interface LayoutInfo {
@@ -377,6 +395,14 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     }
   }
 
+  /** Adds a plain master with its layouts, and shows it. */
+  async newMaster(): Promise<void> {
+    const bytes = await fetchThemeBytes('Standard')
+    if (this.disposed) return
+    this.doc.newMaster(bytes)
+    this.refresh()
+  }
+
   /** Pastes shapes from `copyFrames`, or says why they can't be. */
   async pasteFrames(json: string) {
     if (this.run<boolean>({ cmd: 'pasteFrames', json })) return
@@ -507,15 +533,24 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     return index < DESIGNS ? this.slides[index] : this.designs[index - DESIGNS]
   }
 
+  /** The theme what's at an index is on. */
+  themeAt(index: number): SlidesEngine['theme'] {
+    return JSON.parse(this.doc.themeAt(index)) as SlidesEngine['theme']
+  }
+
   /** Whether a layout or master is shown, and not a slide. */
   get onDesigns() {
     return this.state.active >= DESIGNS
   }
 
-  /** Whether a slide, layout or master has a background of its own, and the color it shows. */
-  background(index: number): { own: boolean; color: string | null } {
-    const [own, color] = JSON.parse(this.doc.background(index)) as [boolean, string | null]
-    return { own, color }
+  /** What a slide, layout or master shows behind everything. */
+  background(index: number): Behind {
+    return (JSON.parse(this.doc.background(index)) as Behind | null) ?? { own: false, color: null, fill: null, master: true }
+  }
+
+  backgroundPicture(indexes: number[], bytes: Uint8Array, contentType: string) {
+    this.doc.backgroundPicture(Uint32Array.from(indexes), bytes, contentType)
+    this.refresh()
   }
 
   /** Keep only the last chart the inspector requested. */

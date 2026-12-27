@@ -65,6 +65,10 @@ impl SStep {
             },
             SStep::Template { before, after } => SStep::Template { before: after.clone(), after: before.clone() },
             SStep::Layout { before, after } => SStep::Layout { before: after.clone(), after: before.clone() },
+            SStep::Master { before, after } => SStep::Master { before: after.clone(), after: before.clone() },
+            SStep::Theme { part, key, before, after } => {
+                SStep::Theme { part: part.clone(), key: key.clone(), before: after.clone(), after: before.clone() }
+            }
             SStep::Setting { name, before, after } => SStep::Setting { name: name.clone(), before: after.clone(), after: before.clone() },
         }
     }
@@ -125,7 +129,7 @@ impl SlidesView {
                 Some(SStep::Slide { index, before, .. }) => ("slide", self.lost_slide(before, *index, &at)),
                 Some(SStep::Notes { index, part, named, .. }) => ("notes", self.notes_slide(part, *named, *index, &at)),
                 Some(SStep::Resize { .. }) => ("size", None),
-                Some(SStep::Template { .. } | SStep::Layout { .. }) => ("layout", None),
+                Some(SStep::Template { .. } | SStep::Layout { .. } | SStep::Master { .. } | SStep::Theme { .. }) => ("layout", None),
                 _ => ("slides", None),
             };
             json!({ "id": l.id, "what": what, "slide": slide.map(|i| i + 1), "restore": self.put_back(l).is_some() })
@@ -190,6 +194,9 @@ impl SlidesView {
                 (Some(SStep::Deck { after: last, .. }), SStep::Deck { before, after }) if merge::same(last, before) => {
                     *last = after.clone();
                 }
+                (Some(SStep::Template { after: last, .. }), SStep::Template { before, after }) if merge::same(&**last, &**before) => {
+                    *last = after.clone();
+                }
                 _ => steps.push(step.clone()),
             }
         }
@@ -217,6 +224,20 @@ impl SlidesView {
                     let merged = merge_deck(before, &live, after, true)?;
                     SStep::Deck { before: live, after: merged }
                 }
+                SStep::Template { before, after } => {
+                    let live = self.slide(DESIGNS + self.design_index(before.part.as_deref()?)?)?.clone();
+                    let merged = merge_slide(before, &live, after, true)?;
+                    SStep::Template { before: Box::new(live), after: Box::new(merged) }
+                }
+                // Moving or deleting it as it is now.
+                SStep::Layout { before: Some(l), after } => {
+                    let now = self.layout_part(DESIGNS + self.design_index(&l.part)?)?;
+                    if after.is_none() && !self.can_delete(&now) {
+                        return None;
+                    }
+                    let after = after.as_ref().map(|to| Box::new(super::designs::LayoutPart { at: to.at, ..now.clone() }));
+                    SStep::Layout { before: Some(Box::new(now)), after }
+                }
                 _ => return None,
             });
         }
@@ -233,19 +254,54 @@ impl SlidesView {
             return;
         }
         self.journal = Some(collab::Journal::new(&self.doc));
+        let added = |m: &office_core::model::Media| matches!(m.data, office_core::model::MediaData::Bytes(_)).then(|| m.id.clone());
+        self.snapshot_media = self.doc.media.iter().filter_map(added).collect();
+    }
+
+    /// Whether a layout has a chart that was edited, or that's in a part named by its bytes.
+    fn edits_a_chart(&self, layout: &Slide) -> bool {
+        fn any(frames: &[Frame], is: &dyn Fn(&Frame) -> bool) -> bool {
+            frames.iter().any(|f| is(f) || matches!(&f.content, FrameContent::Group { frames } if any(frames, is)))
+        }
+        any(&layout.frames, &|f| {
+            let FrameContent::Raw { xml, chart_part, edits } = &f.content else { return false };
+            let part = || office_core::formats::pptx::chart_target(self.doc.package.as_ref()?, layout.part.as_deref()?, xml);
+            !edits.is_empty() || chart_part.clone().or_else(part).is_some_and(|p| office_core::formats::common::named_by_bytes(&p))
+        })
+    }
+
+    /// Whether `slide` shows a picture added since the file was opened that the snapshot has: it's by another
+    /// name there, so the slide isn't quite the same.
+    fn renamed_in_snapshot(&self, slide: &Slide) -> bool {
+        if self.snapshot_media.is_empty() {
+            return false;
+        }
+        let mut named = Vec::new();
+        slide.frames.iter().for_each(|f| super::commands::named_media(f, &mut named));
+        named.extend(super::background::picture(slide));
+        named.iter().any(|id| self.snapshot_media.contains(id))
     }
 
     pub fn recovery_take(&mut self) -> collab::JournalTake {
         // Layouts and masters are kept whole, with the pictures they name.
-        let mut named = Vec::new();
+        let (mut named, mut lacks) = (Vec::new(), false);
         for step in self.journal.iter().flat_map(|j| j.steps()) {
-            if let SStep::Template { after, .. } = step {
-                after.frames.iter().for_each(|f| super::commands::named_media(f, &mut named));
-            }
+            let after = match step {
+                SStep::Template { after, .. } => after,
+                SStep::Slide { before, after, .. } if self.renamed_in_snapshot(before) || self.renamed_in_snapshot(after) => after,
+                _ => continue,
+            };
+            // A chart as it was before its edits can be gone from the snapshot, which keeps the one shown.
+            lacks |= matches!(step, SStep::Template { .. }) && self.edits_a_chart(after);
+            after.frames.iter().for_each(|f| super::commands::named_media(f, &mut named));
+            named.extend(super::background::picture(after));
         }
         named.retain(|id| self.doc.media(id).is_some_and(|m| matches!(m.data, office_core::model::MediaData::Bytes(_))));
         if let Some(j) = &mut self.journal {
             named.iter().for_each(|id| j.resend(id));
+            if lacks {
+                j.invalidate();
+            }
         }
         self.taking_recovery = true;
         let taken = collab::journal_take(self);
@@ -396,6 +452,10 @@ impl SlidesView {
 
     fn take_slide(&mut self, step: &Value, since: Option<&[(bool, &SStep)]>) -> Option<SStep> {
         let index = step["index"].as_u64()? as usize;
+        if let Some(whole) = step.get("whole") {
+            let after = take_content(&(), whole)?;
+            return (index < self.slides().len()).then(|| self.put_slide(index, after));
+        }
         let before = step["before"].as_str()?;
         // The slide was another size when this was made, so it's resized as the slide has been.
         let resized = super::resize::resized(since);
@@ -674,6 +734,12 @@ impl Shared for SlidesView {
 
     fn send_step(&self, step: &SStep) -> Value {
         match step {
+            // Replayed one after another, a slide is where it was.
+            SStep::Slide { index, before, after }
+                if self.taking_recovery && (self.renamed_in_snapshot(before) || self.renamed_in_snapshot(after)) =>
+            {
+                json!({ "k": "slide", "index": index, "whole": send_content(&(), after) })
+            }
             SStep::Slide { index, before, after } => json!({
                 "k": "slide",
                 "index": index,
@@ -683,6 +749,7 @@ impl Shared for SlidesView {
             // A slide gets a part when it's saved, so a saved copy wouldn't find these by theirs. Shared,
             // each has one.
             SStep::Deck { before, .. } if before.iter().any(|s| s.part.is_none()) => Value::Null,
+            SStep::Deck { before, .. } if self.taking_recovery && before.iter().any(|s| self.renamed_in_snapshot(s)) => Value::Null,
             SStep::Deck { before, after } => json!({
                 "k": "deck",
                 "before": fingerprint(before),
@@ -701,6 +768,8 @@ impl Shared for SlidesView {
             SStep::Sections { before, after, slides } => Self::send_sections(before, after, slides),
             SStep::Template { before, after } => self.send_template(before, after),
             SStep::Layout { before, after } => Self::send_layout(before, after),
+            SStep::Master { before, after } => Self::send_master(before, after),
+            SStep::Theme { part, key, after, .. } => json!({ "k": "theme", "part": part, "key": key, "after": after }),
             SStep::Setting { name, before, after } => json!({ "k": "setting", "name": name, "before": before, "after": after }),
             SStep::Design { .. }
             | SStep::InsertSlides { .. }
@@ -720,6 +789,8 @@ impl Shared for SlidesView {
             "sections" => self.take_sections(step),
             "template" => self.take_template(step, since),
             "layout" => self.take_layout(step, since),
+            "master" => self.take_master(step, since),
+            "theme" => self.take_theme(step),
             "setting" => self.take_setting(step),
             _ => None,
         }
@@ -761,6 +832,8 @@ impl Shared for SlidesView {
             SStep::Sections { before, after, slides } => return self.sections_back(before, after, slides, whole),
             SStep::Template { before, after } => return self.template_back(before, after, whole),
             SStep::Layout { before, after } => return self.layout_back(before, after, whole),
+            SStep::Master { before, after } => return self.master_back(before, after),
+            SStep::Theme { part, key, before, after } => return self.theme_back(part, key, before, after),
             SStep::Setting { name, before, .. } if self.setting(name) != before.as_deref() => return Back::Stays,
             _ => {}
         }
@@ -1593,10 +1666,146 @@ mod tests {
         });
     }
 
+    /// Whatever an agent does to layouts, masters, themes, the slide size and which layout slides are on,
+    /// undoing it gives back what was, and undoing that brings it all back.
+    #[test]
+    fn random_redesigns_by_an_agent_are_undone() {
+        let standard = super::super::tests::standard();
+        each_case(TestNet::rounds(60), |round| {
+            let mut host = office_engine::measure::FixedMeasurer::default();
+            let mut seed = (u64::from(round) + 7).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+            let mut next = |n: usize| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed % n.max(1) as u64) as usize
+            };
+            let mut room = with_agent(&[&["One", "Body"], &["Two", ""], &["Three", "More"]]);
+            room.views.iter_mut().for_each(|v| v.load_designs());
+            let v = &mut room.views[0];
+            assert!(v.new_master(&standard).unwrap() && v.add_layout(DESIGNS + 1, true) && v.add_layout(DESIGNS + 1, false));
+            room.sync();
+            let looks = |v: &SlidesView| {
+                let themes: Vec<_> = crate::ppt(&v.doc).unwrap().templates.iter().map(|t| (t.part.clone(), t.theme.clone())).collect();
+                (designs(v), themes, v.slide_size(), v.slides().to_vec())
+            };
+            let before = looks(&room.views[0]);
+            let mut deleted = HashSet::<String>::new();
+            let (mut theirs, mut agents) = (Vec::<(String, u32)>::new(), Vec::<(String, u32)>::new());
+            // The masters of layouts someone worked on: deleting one takes along those the agent deleted.
+            let mut masters = HashMap::new();
+            let has = |v: &SlidesView, part: &str, id| {
+                v.design_index(part).and_then(|at| v.slide(DESIGNS + at)).is_some_and(|s| s.frames.iter().any(|f| f.id == id))
+            };
+            for _ in 0..1 + next(12) {
+                let v = &mut room.views[1];
+                let list = v.design_infos();
+                let pick = |n: usize| list[n].index;
+                let at = pick(next(list.len()));
+                match next(11) {
+                    0 | 1 => {
+                        v.set_active(at);
+                        agents.push((v.slide(at).unwrap().part.clone().unwrap(), v.insert_shape("rect")));
+                    }
+                    2 => {
+                        v.set_active(at);
+                        if let Some(id) = v.slide(at).unwrap().frames.last().map(|f| f.id) {
+                            v.move_frames(&mut host, &[id], 10.0, 5.0);
+                        }
+                    }
+                    3 => _ = v.add_layout(at, next(2) == 0),
+                    4 => _ = v.delete_layout(at),
+                    5 => v.move_layout(at, next(5)),
+                    6 => _ = v.copy_master(DESIGNS),
+                    7 => _ = v.delete_master(at) || v.move_master(at, next(3)),
+                    8 => _ = v.set_theme_color(at, ["accent1", "accent2"][next(2)], ["#FF0000", "#00FF00"][next(2)]),
+                    9 => {
+                        let (w, h) = [(9_144_000, 6_858_000), (12_192_000, 6_858_000), (6_096_000, 3_429_000)][next(3)];
+                        v.set_size(w, h, next(2) == 0);
+                    }
+                    _ => {
+                        let layouts: Vec<_> = list.iter().filter(|d| !d.master).map(|d| d.id.clone()).collect();
+                        v.set_active(next(3));
+                        v.apply_layout(&layouts[next(layouts.len())]);
+                    }
+                }
+                // Someone else works on them too, every other time.
+                if round % 2 == 1 && next(3) == 0 {
+                    let v = &mut room.views[0];
+                    let at = DESIGNS + next(v.design_infos().len());
+                    match next(5) {
+                        4 => {
+                            let mut parts: Vec<_> = v.slide(at).unwrap().part.clone().into_iter().collect();
+                            parts.extend(v.layouts_of(&parts[0]).into_iter().map(|l| l.part));
+                            if v.delete_master(at) {
+                                deleted.extend(parts);
+                            }
+                        }
+                        0 => {
+                            let part = v.slide(at).unwrap().part.clone().unwrap();
+                            masters.extend(v.layout_part(at).map(|l| (part.clone(), l.master)));
+                            v.set_active(at);
+                            theirs.push((part, v.insert_shape("star5")));
+                        }
+                        1 => _ = v.set_theme_color(at, "accent1", "#0000FF"),
+                        2 => _ = v.add_layout(at, true),
+                        _ => {
+                            let part = v.slide(at).unwrap().part.clone().unwrap();
+                            if v.delete_layout(at) {
+                                deleted.insert(part);
+                            }
+                        }
+                    }
+                }
+                room.sync();
+            }
+            room.agree();
+            let after = looks(&room.views[0]);
+            // Even what the agent deleted since.
+            let gone = |p: &String| deleted.contains(p) || masters.get(p).is_some_and(|m| deleted.contains(m));
+            let was: Vec<_> = theirs.iter().filter(|(p, _)| !gone(p)).cloned().collect();
+            let (changed, kept) = undo_agent(&mut room);
+            // But for a list's ids, and roundings in what was resized and back.
+            let near = |a: &str, b: &str| {
+                let parts = |s: &str| -> Vec<String> {
+                    let ids = |t: &&str| !(t.starts_with("p:sldLayoutId ") || t.starts_with("p:sldMasterId "));
+                    s.split('<').filter(ids).flat_map(|t| t.split('"')).map(str::to_string).collect()
+                };
+                let number = |s: &str| s.parse::<i64>().ok();
+                let close = |a: &String, b: &String| a == b || number(a).zip(number(b)).is_some_and(|(a, b)| (a - b).abs() <= 4);
+                let (a, b) = (parts(a), parts(b));
+                a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| close(a, b))
+            };
+            let same = |a: &(Vec<String>, _, _, Vec<Slide>), b: &(Vec<String>, _, _, Vec<Slide>)| {
+                let alike = a.0.len() == b.0.len() && a.0.iter().zip(&b.0).all(|(a, b)| near(a, b));
+                alike && (&a.1, a.2) == (&b.1, b.2) && merge::same(&a.3, &b.3)
+            };
+            for v in &room.views {
+                assert!(same(&looks(v), &looks(&room.views[0])), "round {round}: not the same");
+                let there = |s: &Slide| s.layout.as_deref().is_some_and(|l| v.design_index(l).is_some());
+                assert!(v.slides().iter().all(there), "round {round}: a slide's layout is gone");
+                assert!(was.iter().all(|(p, id)| has(v, p, *id)), "round {round}: a person's work is gone");
+                assert!(!agents.iter().any(|(p, id)| has(v, p, *id)), "round {round}: the agent's work is left");
+                if round % 2 == 0 {
+                    assert!(kept == 0 && same(&looks(v), &before), "round {round}: not as it was");
+                }
+            }
+            if changed > 0 {
+                assert!(room.views[0].undo(), "round {round}");
+                room.sync();
+                room.agree();
+                for v in &room.views {
+                    assert!(same(&looks(v), &after), "round {round}: not brought back");
+                }
+            }
+        });
+    }
+
     /// Three copies on connections of their own speeds type in text boxes and notes, move shapes
     /// and slides, and undo: they always end up the same, markup and all.
     #[test]
     fn random_edits_on_slow_connections_converge() {
+        let standard = super::super::tests::standard();
         each_case(TestNet::rounds(60), |round| {
             let mut host = office_engine::measure::FixedMeasurer::default();
             let mut seed = (u64::from(round) + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
@@ -1641,7 +1850,19 @@ mod tests {
                         v.load_designs();
                         let list: Vec<_> = v.design_infos().into_iter().filter(|d| !d.master).collect();
                         let at = list[next(list.len() as u64) as usize].index;
-                        match next(3) {
+                        match next(6) {
+                            3 => _ = v.set_theme_color(at, "accent1", ["#FF0000", "#00FF00", "#0000FF"][next(3) as usize]),
+                            4 if v.design_infos().len() < 16 => {
+                                _ = if next(2) == 0 { v.copy_master(DESIGNS) } else { v.new_master(&standard).unwrap() }
+                            }
+                            5 => {
+                                let masters: Vec<_> = v.design_infos().into_iter().filter(|d| d.master).collect();
+                                let at = masters[next(masters.len() as u64) as usize].index;
+                                match next(2) {
+                                    0 => v.move_master(at, next(masters.len() as u64) as usize),
+                                    _ => v.delete_master(at),
+                                };
+                            }
                             0 if list.len() > 1 => _ = v.delete_layout(at),
                             1 => v.move_layout(at, next(list.len() as u64) as usize),
                             _ if list.len() < 5 => _ = v.add_layout(at, next(2) == 0),
@@ -1715,6 +1936,8 @@ mod tests {
                 assert!(merge::same(v.slides(), room.views[0].slides()), "round {round}");
                 assert_eq!(v.slide_size(), room.views[0].slide_size(), "round {round}");
                 assert_eq!(designs(v), designs(&room.views[0]), "round {round}");
+                let themes = |v: &SlidesView| crate::ppt(&v.doc).unwrap().templates.iter().map(|t| t.theme.clone()).collect::<Vec<_>>();
+                assert_eq!(themes(v), themes(&room.views[0]), "round {round}");
                 assert_eq!(v.section_list(), room.views[0].section_list(), "round {round}");
             }
             assert!(room.views.iter().all(|v| !v.collab_pending()), "round {round}");
@@ -2137,6 +2360,319 @@ mod tests {
     }
 
     #[test]
+    fn masters_and_themes_changed_at_once() {
+        for first in [0, 1] {
+            let mut room = with_layouts();
+            // A color and a font each keep theirs; of one color, the last counts.
+            assert!(room.views[0].set_theme_color(0, "accent1", "#FF0000") && room.views[1].set_theme_font(0, "body", "Georgia"));
+            assert!(room.views[0].set_theme_color(0, "accent2", "#111111") && room.views[1].set_theme_color(0, "accent2", "#222222"));
+            at_once(&mut room, first);
+            let theme = |v: &SlidesView| v.theme_at(0).unwrap().clone();
+            assert_eq!(theme(&room.views[0]), theme(&room.views[1]));
+            assert_eq!(theme(&room.views[0]).fonts.minor.latin, "Georgia");
+            assert_eq!(theme(&room.views[0]).scheme_color("accent2").unwrap().hex(), ["222222", "111111"][first]);
+            // Two masters at once, one of them with a slide put on it as it's deleted.
+            assert!(room.views[0].new_master(&super::super::tests::standard()).unwrap() && room.views[1].copy_master(DESIGNS));
+            at_once(&mut room, first);
+            let masters = |v: &SlidesView| v.design_infos().into_iter().filter(|d| d.master).collect::<Vec<_>>();
+            assert_eq!(masters(&room.views[0]).len(), 3);
+            let last = masters(&room.views[0])[2].index;
+            let layout = room.views[0].slide(last + 1).unwrap().part.clone().unwrap();
+            room.views[0].set_active(0);
+            room.views[0].apply_layout(&layout);
+            assert!(room.views[1].delete_master(last));
+            at_once(&mut room, first);
+            assert!(room.views.iter().all(|v| crate::template(&v.doc, v.slides()[0].layout.as_deref()).is_some()), "{first}");
+            assert_eq!(masters(&room.views[0]).len(), if first == 0 { 3 } else { 2 });
+        }
+    }
+
+    #[test]
+    fn undoing_an_agents_layouts_and_theme_leaves_what_others_did() {
+        let mut room = with_agent(&[&["One"], &["Two"]]);
+        room.views.iter_mut().for_each(|v| v.load_designs());
+        assert!(room.views[0].add_layout(DESIGNS + 1, true));
+        room.sync();
+        let before = designs(&room.views[0]);
+        let theme = room.views[0].theme_at(0).cloned();
+        // The agent's: a shape on a layout, two more layouts, a master, and colors.
+        let v = &mut room.views[1];
+        v.set_active(DESIGNS + 1);
+        v.insert_shape("rect");
+        assert!(v.add_layout(DESIGNS + 1, true) && v.add_layout(DESIGNS + 1, true) && v.copy_master(DESIGNS));
+        assert!(v.set_theme_color(0, "accent1", "#FF0000") && v.set_theme_color(0, "accent2", "#00FF00"));
+        room.sync();
+        assert!(undo_agent(&mut room).0 > 0);
+        room.agree();
+        assert_eq!(designs(&room.views[0]), before);
+        assert_eq!(room.views[0].theme_at(0).cloned(), theme);
+        // Undone and brought back, it's all there again, and then someone builds on it.
+        assert!(room.views[0].undo());
+        room.sync();
+        room.agree();
+        assert_ne!(designs(&room.views[0]), before);
+        let mut room = with_agent(&[&["One"], &["Two"]]);
+        room.views.iter_mut().for_each(|v| v.load_designs());
+        assert!(room.views[1].add_layout(DESIGNS + 1, true) && room.views[1].set_theme_color(0, "accent1", "#FF0000"));
+        room.sync();
+        let layout = room.views[0].slide(DESIGNS + 2).unwrap().part.clone().unwrap();
+        room.views[0].set_active(0);
+        room.views[0].apply_layout(&layout);
+        room.views[0].set_theme_color(0, "accent1", "#0000FF");
+        room.sync();
+        undo_agent(&mut room);
+        room.agree();
+        assert_eq!(room.views[0].slides()[0].layout.as_deref(), Some(layout.as_str()));
+        assert!(room.views[0].design_index(&layout).is_some());
+        assert_eq!(room.views[0].theme_at(0).unwrap().scheme_color("accent1").unwrap().hex(), "0000FF");
+    }
+
+    #[test]
+    fn undoing_an_agents_redesign_takes_all_of_it_back() {
+        // On a layout before and after a change of size, a draft thrown away, and a layout deleted once its slide
+        // is on another.
+        for resize in [false, true] {
+            let mut room = with_agent(&[&["One"], &["Two"]]);
+            room.views.iter_mut().for_each(|v| v.load_designs());
+            assert!(room.views[0].add_layout(DESIGNS + 1, true) && room.views[0].add_layout(DESIGNS + 1, true));
+            let used = room.views[0].slide(DESIGNS + 2).unwrap().part.clone().unwrap();
+            room.views[0].set_active(1);
+            room.views[0].apply_layout(&used);
+            room.sync();
+            let before = designs(&room.views[0]);
+            let first = room.views[0].slide(DESIGNS + 1).unwrap().part.clone().unwrap();
+            let v = &mut room.views[1];
+            v.set_active(DESIGNS + 1);
+            v.insert_shape("rect");
+            if resize {
+                assert!(v.set_size(6_096_000, 3_429_000, false));
+            }
+            v.set_active(DESIGNS + 1);
+            v.insert_shape("ellipse");
+            assert!(v.add_layout(DESIGNS + 1, true));
+            let draft = v.sel.active;
+            assert!(v.delete_layout(draft) && v.copy_master(DESIGNS));
+            let master = v.sel.active;
+            assert!(v.delete_master(master));
+            v.set_active(1);
+            v.apply_layout(&first);
+            let at = v.design_index(&used).unwrap();
+            assert!(v.delete_layout(DESIGNS + at));
+            room.sync();
+            let (changed, kept) = undo_agent(&mut room);
+            assert!(changed > 0 && kept == 0, "{changed} {kept}");
+            assert_eq!(designs(&room.views[0]), before, "{resize}");
+            assert_eq!(designs(&room.views[1]), before, "{resize}");
+            assert!(room.views.iter().all(|v| v.slides()[1].layout.as_deref() == Some(used.as_str())), "{resize}");
+        }
+    }
+
+    #[test]
+    fn slides_and_work_on_an_agents_layouts_outlive_a_cleanup() {
+        // A slide the agent moved to its own layout, once someone deletes the one it was on.
+        let mut room = with_agent(&[&["One"], &["Two"]]);
+        room.views.iter_mut().for_each(|v| v.load_designs());
+        assert!(room.views[0].add_layout(DESIGNS + 1, true));
+        let old = room.views[0].slide(DESIGNS + 2).unwrap().part.clone().unwrap();
+        room.views[0].set_active(0);
+        room.views[0].apply_layout(&old);
+        room.sync();
+        let v = &mut room.views[1];
+        assert!(v.add_layout(DESIGNS + 1, false));
+        let new = v.slide(v.sel.active).unwrap().part.clone().unwrap();
+        v.set_active(0);
+        v.apply_layout(&new);
+        room.sync();
+        let at = room.views[0].design_index(&old).unwrap();
+        assert!(room.views[0].delete_layout(DESIGNS + at));
+        room.sync();
+        undo_agent(&mut room);
+        for v in &room.views {
+            let layout = v.slides()[0].layout.clone().unwrap();
+            assert!(v.design_index(&layout).is_some(), "{layout}");
+        }
+        assert_eq!(designs(&room.views[0]), designs(&room.views[1]));
+        // Or its master, which takes along a layout the agent had deleted.
+        let mut room = with_agent(&[&["One"], &["Two"]]);
+        room.views.iter_mut().for_each(|v| v.load_designs());
+        assert!(room.views[0].copy_master(DESIGNS));
+        let master = room.views[0].slide(room.views[0].sel.active).unwrap().part.clone().unwrap();
+        let at = DESIGNS + room.views[0].design_index(&master).unwrap() + 1;
+        assert!(room.views[0].add_layout(at, true));
+        let old = room.views[0].layouts_of(&master)[0].part.clone();
+        room.views[0].set_active(0);
+        room.views[0].apply_layout(&old);
+        room.sync();
+        let v = &mut room.views[1];
+        assert!(v.add_layout(DESIGNS + 1, false));
+        let new = v.slide(v.sel.active).unwrap().part.clone().unwrap();
+        v.set_active(0);
+        v.apply_layout(&new);
+        assert!(v.delete_layout(DESIGNS + v.design_index(&old).unwrap()));
+        room.sync();
+        let at = room.views[0].design_index(&master).unwrap();
+        assert!(room.views[0].delete_master(DESIGNS + at));
+        room.sync();
+        // Right away, not only once the others' copies have it.
+        room.views[0].collab_undo("c1", 0, false);
+        assert_eq!(room.views[0].slides()[0].layout.as_ref(), Some(&new));
+        room.sync();
+        room.agree();
+        for v in &room.views {
+            assert_eq!(v.slides()[0].layout.as_ref(), Some(&new));
+            assert!(v.design_index(&new).is_some());
+            assert!(v.design_index(&master).is_none() && v.design_index(&old).is_none());
+        }
+        // Someone's shape on a layout the agent added, and then deleted.
+        let mut room = with_agent(&[&["One"], &["Two"]]);
+        room.views.iter_mut().for_each(|v| v.load_designs());
+        assert!(room.views[1].add_layout(DESIGNS + 1, true));
+        room.sync();
+        room.views[0].set_active(DESIGNS + 2);
+        let star = room.views[0].insert_shape("star5");
+        room.sync();
+        assert!(room.views[1].delete_layout(DESIGNS + 2));
+        room.sync();
+        undo_agent(&mut room);
+        for v in &room.views {
+            assert!(v.slide(DESIGNS + 2).is_some_and(|s| s.frames.iter().any(|f| f.id == star)));
+        }
+    }
+
+    #[test]
+    fn a_chart_on_an_agents_layout_outlives_its_change_of_size() {
+        use super::super::tests::{chart_deck, lists, CHART_SERIES};
+        let sized = r#"<c:legend><c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz="1400"/></a:pPr></a:p></c:txPr></c:legend>"#;
+        let deck = chart_deck(&format!("<c:barChart>{CHART_SERIES}</c:barChart>{sized}"), false);
+        let mut room = Room(collab::TestRoom::from_views((0..2).map(|_| SlidesView::open(&deck).unwrap()).collect()));
+        room.views[0].collab_watch("c1");
+        room.views.iter_mut().for_each(|v| v.load_designs());
+        let v = &mut room.views[1];
+        let size = v.slide_size();
+        assert!(v.set_size(size.width.0 / 2, size.height.0 / 2, false) && v.add_layout(DESIGNS + 1, true));
+        let at = v.sel.active;
+        room.sync();
+        let v = &mut room.views[0];
+        v.set_active(0);
+        v.select_frames(vec![20]);
+        let copied = v.copy_frames();
+        v.set_active(at);
+        assert!(v.paste_frames(&copied));
+        room.sync();
+        undo_agent(&mut room);
+        for v in &mut room.views {
+            assert_eq!(v.slide_size(), size);
+            let id = v.slide(at).unwrap().frames.last().unwrap().id;
+            assert!(v.chart_info(at, id).is_some());
+            assert_eq!(lists(&v.save().unwrap()).1, Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn what_someone_builds_on_an_agents_design_stays() {
+        let mut room = with_agent(&[&["One"], &["Two"]]);
+        room.views.iter_mut().for_each(|v| v.load_designs());
+        let v = &mut room.views[1];
+        assert!(v.copy_master(DESIGNS));
+        let master = v.sel.active;
+        assert!(v.set_theme_color(master, "accent2", "#00FF00"));
+        room.sync();
+        room.views[0].rename_master(master, "Mine");
+        room.views[0].set_theme_color(master, "accent1", "#FF0000");
+        room.views[0].set_active(master + 1);
+        let star = room.views[0].insert_shape("star5");
+        room.sync();
+        room.views[1].set_active(master + 1);
+        let rect = room.views[1].insert_shape("rect");
+        room.sync();
+        assert!(undo_agent(&mut room).1 > 0);
+        for v in &room.views {
+            let theme = v.theme_at(master).unwrap();
+            assert_eq!((theme.name.as_str(), theme.scheme_color("accent1").unwrap().hex().as_str()), ("Mine", "FF0000"));
+            assert_ne!(theme.scheme_color("accent2").unwrap().hex(), "00FF00");
+            let ids: Vec<u32> = v.slide(master + 1).unwrap().frames.iter().map(|f| f.id).collect();
+            assert!(ids.contains(&star) && !ids.contains(&rect));
+        }
+    }
+
+    #[test]
+    fn undoing_an_agents_layouts_keeps_their_order_both_ways() {
+        let list = |v: &SlidesView| v.design_infos().into_iter().map(|d| d.id).collect::<Vec<_>>();
+        // Moved and then deleted: back where it was at first.
+        let mut room = with_agent(&[&["One"], &["Two"]]);
+        room.views.iter_mut().for_each(|v| v.load_designs());
+        for _ in 0..3 {
+            assert!(room.views[0].add_layout(DESIGNS + 1, true));
+        }
+        assert!(room.views[0].copy_master(DESIGNS));
+        let added = room.views[0].sel.active;
+        assert!(room.views[0].move_master(added, 0));
+        room.sync();
+        let before = list(&room.views[0]);
+        let unused = room.views[1].design_infos().into_iter().filter(|d| !d.master && d.slides == 0).map(|d| d.index).next().unwrap();
+        let v = &mut room.views[1];
+        let part = v.slide(unused).unwrap().part.clone().unwrap();
+        v.move_layout(unused, 3);
+        let at = v.design_index(&part).unwrap();
+        assert!(v.delete_layout(DESIGNS + at) && v.move_master(DESIGNS, 1));
+        room.sync();
+        assert!(undo_agent(&mut room).0 > 0);
+        assert_eq!(list(&room.views[0]), before);
+        // A copied master with a color of its own, undone and brought back.
+        room.views[1].copy_master(DESIGNS);
+        let new = room.views[1].sel.active;
+        assert!(room.views[1].set_theme_color(new, "accent1", "#FF0000"));
+        room.sync();
+        let (after, look) = (list(&room.views[0]), designs(&room.views[0]));
+        let from = 0;
+        assert!(room.views[0].collab_undo("c1", from, false).changed > 0);
+        room.sync();
+        assert!(room.views[0].undo());
+        room.sync();
+        room.agree();
+        assert_eq!(list(&room.views[0]), after);
+        assert_eq!(designs(&room.views[0]), look);
+        assert_eq!(room.views[1].theme_at(new).unwrap().scheme_color("accent1").unwrap().hex(), "FF0000");
+    }
+
+    #[test]
+    fn a_master_someone_is_changing_isnt_deleted() {
+        for theme in [false, true] {
+            let mut room = with_layouts();
+            assert!(room.views[0].copy_master(DESIGNS));
+            room.sync();
+            let master = room.views[0].sel.active;
+            match theme {
+                true => assert!(room.views[0].set_theme_color(master, "accent1", "#FF0000")),
+                false => _ = room.views[0].insert_shape("rect"),
+            }
+            assert!(room.views[1].delete_master(master));
+            at_once(&mut room, 0);
+            assert!(room.views.iter().all(|v| v.slide(master).is_some()));
+            assert_eq!(room.views[1].collab_lost().as_array().unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_change_to_a_layout_that_lost_is_put_back() {
+        let mut room = with_layouts();
+        let mut host = office_engine::measure::FixedMeasurer::default();
+        let shape = room.views[0].insert_shape("ellipse");
+        room.sync();
+        room.views[0].move_frames(&mut host, &[shape], 10.0, 0.0);
+        room.views[1].move_frames(&mut host, &[shape], 90.0, 0.0);
+        at_once(&mut room, 0);
+        let x =
+            |v: &SlidesView| v.slide(DESIGNS + 2).unwrap().frames.iter().find(|f| f.id == shape).unwrap().shape.xfrm.as_ref().unwrap().x;
+        let theirs = x(&room.views[1]);
+        let lost = room.views[1].collab_lost();
+        assert!(room.views[1].collab_restore(lost[0]["id"].as_u64().unwrap()), "{lost}");
+        room.sync();
+        assert_ne!(x(&room.views[0]), theirs);
+        assert_eq!(x(&room.views[0]), x(&room.views[1]));
+    }
+
+    #[test]
     fn a_layout_someone_is_changing_isnt_deleted() {
         for first in [0, 1] {
             let mut room = with_layouts();
@@ -2146,6 +2682,14 @@ mod tests {
             // Whoever comes second hears of it.
             assert_eq!(room.views[1 - first].collab_lost().as_array().unwrap().len(), 1, "{first}");
             assert_eq!(room.views[0].slide(DESIGNS + 2).is_some(), first == 0);
+            // Put back, a deletion is made after all.
+            if first == 0 {
+                let lost = &room.views[1].collab_lost()[0];
+                assert_eq!((&lost["what"], &lost["restore"]), (&json!("layout"), &json!(true)));
+                assert!(room.views[1].collab_restore(lost["id"].as_u64().unwrap()));
+                room.sync();
+                assert!(room.views.iter().all(|v| v.slide(DESIGNS + 2).is_none()));
+            }
         }
     }
 

@@ -6,6 +6,7 @@
 mod agents;
 mod art;
 mod autofit;
+mod background;
 mod blip;
 mod chart;
 mod collab;
@@ -21,6 +22,7 @@ mod graphics;
 mod heads;
 pub mod history;
 mod letters;
+mod masters;
 pub(crate) mod math;
 mod outline;
 mod painter;
@@ -48,6 +50,7 @@ use office_engine::pos::{Press, Selection};
 use serde::Serialize;
 
 use crate::Decks;
+pub use background::Background;
 pub use chart::data::ChartInfo;
 pub use commands::{LinkedCell, RangeBoxes, TextOverlay, TextPatch, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
 pub use designs::DESIGNS;
@@ -155,6 +158,18 @@ pub enum SStep {
     Layout {
         before: Option<Box<designs::LayoutPart>>,
         after: Option<Box<designs::LayoutPart>>,
+    },
+    /// A master was added or deleted, without its layouts.
+    Master {
+        before: Option<Box<masters::MasterPart>>,
+        after: Option<Box<masters::MasterPart>>,
+    },
+    /// One color or font of a theme changed, or its name.
+    Theme {
+        part: String,
+        key: String,
+        before: String,
+        after: String,
     },
     /// An attribute of the presentation's changed ([`footers::SETTINGS`]).
     Setting {
@@ -313,6 +328,10 @@ impl Step for SStep {
                 SStep::Setting { .. } => 0,
                 SStep::Template { before, after } => approx_slide_bytes(before) + approx_slide_bytes(after),
                 SStep::Layout { before, after } => [before, after].into_iter().flatten().map(|l| l.xml.root.approx_bytes()).sum(),
+                SStep::Master { before, after } => {
+                    [before, after].into_iter().flatten().map(|m| m.xml.root.approx_bytes() + m.theme.1.root.approx_bytes()).sum()
+                }
+                SStep::Theme { before, after, .. } => before.len() + after.len(),
                 SStep::Sections { before, after, slides } => (before.len() + after.len() + slides.len()) * 128,
             }
     }
@@ -363,6 +382,8 @@ pub struct SlidesView {
     pub(crate) journal: Option<office_engine::collab::Journal<SStep>>,
     /// Whether changes are being written for crash recovery, not for others.
     pub(super) taking_recovery: bool,
+    /// Pictures added since the file was opened that the last recovery snapshot has.
+    pub(super) snapshot_media: std::collections::HashSet<String>,
     /// Frames whose text or size changed since [`Self::fit_text`] last ran: the slide, and the ids of
     /// the groups each is in and its own.
     pub(crate) to_fit: Vec<(usize, Vec<u32>)>,
@@ -439,6 +460,7 @@ impl SlidesView {
             undo_stays: Default::default(),
             journal: None,
             taking_recovery: false,
+            snapshot_media: Default::default(),
             collab_extra: Vec::new(),
             design_revisions: Vec::new(),
             placed: Vec::new(),

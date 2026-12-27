@@ -4,13 +4,15 @@
 // answers with the shape or slide as it is once everyone has the change.
 
 import { dateField } from '../../engine/dates'
+import { DESIGNS } from '../../engine/slides/designs'
 import type { Element, Footers, SlidesEngine } from '../../engine/slides/engine'
 import { ALT, altArg, altNow, type Answer, type Args, bool, BOX, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, int, need, num, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
 import { boxesLike } from '../../check/titles'
 import { draw, type Mark, naturalSize } from './picture'
 import { pictureBytes, pictureType, scaledPicture } from './pictures'
 
-const slide = { type: 'integer', description: 'From 1.' }
+const slide = { type: ['integer', 'string'], description: 'From 1, or the name of a layout or master.' }
+const number = { type: 'integer', description: 'From 1.' }
 const shape = { type: 'string', description: 'Its id, like "4".' }
 const shapes = { type: 'array', items: { type: 'string' }, description: 'Ids, like ["4", "7"].' }
 const fill = { type: 'string', description: 'Like "#1F4E79", or "none".' }
@@ -48,7 +50,7 @@ export const SLIDES_TOOLS: Tool[] = [
       type: 'object',
       properties: {
         document: doc,
-        slide,
+        slide: number,
         layout: { type: 'string', description: 'As read_document lists them.' },
         background: { type: 'string', description: 'Like "#1F4E79", or "none" for its layout’s.' },
         hidden: { type: 'boolean', description: 'Skipped in the slideshow.' },
@@ -61,7 +63,7 @@ export const SLIDES_TOOLS: Tool[] = [
   {
     name: 'delete_slide',
     description: 'PowerPoint: deletes a slide.',
-    inputSchema: { type: 'object', properties: { document: doc, slide }, required: ['document', 'slide'] },
+    inputSchema: { type: 'object', properties: { document: doc, slide: number }, required: ['document', 'slide'] },
   },
   {
     name: 'edit_section',
@@ -108,6 +110,40 @@ export const SLIDES_TOOLS: Tool[] = [
         scale: { type: 'string', enum: ['fit', 'fill'], description: 'fit (the default) keeps everything on the slide. fill keeps it larger, and some may run past the edges.' },
       },
       required: ['document', 'width', 'height'],
+    },
+  },
+  {
+    name: 'edit_layout',
+    description:
+      'PowerPoint: changes a layout or master, for every slide on it, or adds, copies or deletes one. The shape tools change what’s on it: give its name as their `slide`. Text formatting set there is what slides get.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document: doc,
+        layout: { type: 'string', description: 'The name of a layout or master, as read_document lists them. A new layout goes after it.' },
+        add: { type: 'string', enum: ['layout', 'master', 'copy'], description: 'Adds one first, which the rest is for.' },
+        name: { type: 'string', description: 'Its new name.' },
+        background: { type: 'string', description: 'Like "#1F4E79", or "none" for its master’s.' },
+        placeholder: { type: 'string', enum: ['title', 'body', 'obj', 'pic', 'tbl', 'chart'], description: 'Adds a place for this on a layout. obj takes anything.' },
+        to: { type: 'integer', description: 'Its new place, from 1: a layout’s among its master’s, a master’s among the masters.' },
+        delete: { type: 'boolean', description: 'Only one no slide is on.' },
+      },
+      required: ['document', 'layout'],
+    },
+  },
+  {
+    name: 'edit_theme',
+    description: 'PowerPoint: changes the colors and fonts of a theme, for everything that uses them. Give only what changes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document: doc,
+        master: { type: 'string', description: 'The master it’s for. Default: the first.' },
+        colors: { type: 'object', description: 'By slot: dk1 (text), lt1 (background), dk2, lt2, accent1 to accent6, hlink, folHlink. Like {"accent1": "#1F4E79"}.', additionalProperties: { type: 'string' } },
+        heading_font: { type: 'string' },
+        body_font: { type: 'string' },
+      },
+      required: ['document'],
     },
   },
   {
@@ -200,7 +236,7 @@ export const SLIDES_TOOLS: Tool[] = [
     description: 'PowerPoint: copies shapes to `to_slide`, or onto the same slide, and returns the copies’ ids.',
     inputSchema: {
       type: 'object',
-      properties: { document: doc, slide, shapes, to_slide: { type: 'integer', description: 'Default: the same slide.' } },
+      properties: { document: doc, slide, shapes, to_slide: { ...slide, description: 'Default: the same slide.' } },
       required: ['document', 'slide', 'shapes'],
     },
   },
@@ -259,10 +295,50 @@ export function shapeLine(el: Element, depth = 1): string {
   return bits.join('')
 }
 
+/** What a place is called: a slide by its number, a layout or master by its name. */
+function placeName(e: SlidesEngine, i: number): string {
+  if (i < DESIGNS) return `slide ${i + 1}`
+  const design = e.designs[i - DESIGNS]
+  return `${design?.master ? 'master' : 'layout'} “${layoutTitle(e, i)}”`
+}
+
+/** A layout's name as they're listed, with its master's when two have the same one. */
+const layoutTitle = (e: SlidesEngine, i: number) => {
+  const design = e.designs[i - DESIGNS]
+  return e.layouts.find((l) => l.path === design?.id)?.name ?? design?.name ?? ''
+}
+
+/** The slide a number is, or the layout or master a name is. */
+function placeIndex(e: SlidesEngine, given: unknown): number {
+  const n = Number(given)
+  if (typeof given !== 'string' || !given.trim() || !Number.isNaN(n)) return slideIndex(e, given === undefined || Number.isNaN(n) ? undefined : Math.trunc(n))
+  e.run({ cmd: 'loadDesigns' })
+  const is = (name: string) => name.toLowerCase() === given.trim().toLowerCase()
+  const found = e.designs.find((d) => !d.master && is(layoutTitle(e, d.index))) ?? e.designs.find((d) => is(d.name))
+  if (!found) throw new ToolError(`No layout or master “${given}”. ${designLine(e)}`)
+  return found.index
+}
+
+/** The layouts, and each master with its theme's fonts and colors. */
+function designLine(e: SlidesEngine): string {
+  e.run({ cmd: 'loadDesigns' })
+  const masters = e.designs.filter((d) => d.master).map((d) => {
+    const { heading, body, colors } = e.themeAt(d.index)
+    return `“${d.name}” (${heading} headings, ${body} text, ${Object.entries(colors).map(([slot, hex]) => `${slot} ${hex}`).join(', ')})`
+  })
+  return `Layouts: ${e.layouts.map((l) => l.name).join(', ')}. Masters: ${masters.join('; ')}.`
+}
+
 function slideLines(e: SlidesEngine, i: number): string[] {
+  if (i >= DESIGNS) return placeLines(e, i, placeName(e, i).replace(/^./, (c) => c.toUpperCase()), '')
   const s = e.slides[i]
   const { own, color } = e.background(i)
-  const out = [`Slide ${i + 1}${s.layoutName ? ` (layout ${s.layoutName})` : ''}${own && color ? ` (background ${color})` : ''}${s.hidden ? ' (hidden)' : ''}`]
+  return placeLines(e, i, `Slide ${i + 1}${s.layoutName ? ` (layout ${s.layoutName})` : ''}${own && color ? ` (background ${color})` : ''}${s.hidden ? ' (hidden)' : ''}`, s.notes)
+}
+
+/** `head`, each shape under it, and the notes. */
+function placeLines(e: SlidesEngine, i: number, head: string, notes: string): string[] {
+  const out = [head]
   const walk = (els: Element[], depth: number) => {
     for (const el of els) {
       out.push(shapeLine(el, depth))
@@ -270,7 +346,7 @@ function slideLines(e: SlidesEngine, i: number): string[] {
     }
   }
   walk(elementsOf(e, i), 1)
-  if (s.notes) out.push(`  notes: ${s.notes.replace(/\n/g, ' / ')}`)
+  if (notes) out.push(`  notes: ${notes.replace(/\n/g, ' / ')}`)
   return out
 }
 
@@ -285,16 +361,16 @@ function sectionLines(e: SlidesEngine): string[] {
 }
 
 export function readSlides(e: SlidesEngine, args: Args): string {
-  const one = int(args, 'slide')
-  if (one !== undefined) slideIndex(e, one)
+  const one = args.slide === undefined ? undefined : placeIndex(e, args.slide)
+  if (one !== undefined && one >= DESIGNS) return slideLines(e, one).join('\n')
   const out = [
-    `${plural(e.slides.length, 'slide')}, each ${r(e.width)} × ${r(e.height)} pixels (96 to an inch). Layouts: ${e.layouts.map((l) => l.name).join(', ')}.`,
+    `${plural(e.slides.length, 'slide')}, each ${r(e.width)} × ${r(e.height)} pixels (96 to an inch). ${designLine(e)}`,
     'Shapes are listed back to front: a later one covers an earlier one where they overlap. view_document shows a slide as a picture.',
   ]
   const sections = sectionLines(e)
   if (sections.length) out.push('', 'Sections:', ...sections)
   e.slides.forEach((_, i) => {
-    if (one !== undefined && one !== i + 1) return
+    if (one !== undefined && one !== i) return
     out.push('', ...slideLines(e, i))
   })
   return out.join('\n')
@@ -382,7 +458,7 @@ function surroundings(e: SlidesEngine, i: number, el: Element): string {
 const afterShape = (e: SlidesEngine, i: number, id: string, surround = false) => () => {
   if (i >= e.slides.length) return ''
   const hit = findHit(e, i, id)
-  if (!hit) return `\nShape "${id}" isn’t on slide ${i + 1} any more; someone else changed it. Read the slide again.`
+  if (!hit) return `\nShape "${id}" isn’t on ${placeName(e, i)} any more; someone else changed it. Read the slide again.`
   const order = elementsOf(e, i).map((el) => el.id)
   const at = order.indexOf(id)
   const layer = surround && at >= 0 ? `\nIt’s ${at + 1} of ${order.length} from the back.` : ''
@@ -402,7 +478,7 @@ function findHit(e: SlidesEngine, i: number, id: string): Element | null {
 /** A slide as a picture, each shape outlined with its id; or just one shape, closer up. */
 /** `type` is the picture's: JPEG for agents, PNG for `writan render`, which can make it up to `widest` pixels wide. */
 export async function viewSlide(e: SlidesEngine, args: Args, type: 'image/jpeg' | 'image/png' = 'image/jpeg', widest = 2000): Promise<Answer> {
-  const i = slideIndex(e, int(args, 'slide'))
+  const i = placeIndex(e, args.slide)
   const labels = args.labels !== false
   const els = elementsOf(e, i)
   const marks: Mark[] = []
@@ -430,7 +506,7 @@ export async function viewSlide(e: SlidesEngine, args: Args, type: 'image/jpeg' 
   const { width: w, height: h } = canvas
   const picture = await canvasPicture(canvas, type)
   const text = [
-    `Slide ${i + 1}${id ? `, shape "${id}"` : ''}, ${w} × ${h} (the slide is ${r(e.width)} × ${r(e.height)} pixels).${labels ? ' Each shape is outlined in pink with its id.' : ''}`,
+    `${placeName(e, i).replace(/^./, (c) => c.toUpperCase())}${id ? `, shape "${id}"` : ''}, ${w} × ${h} (the slide is ${r(e.width)} × ${r(e.height)} pixels).${labels ? ' Each shape is outlined in pink with its id.' : ''}`,
     ...slideLines(e, i).slice(1),
   ].join('\n')
   return { text, pictures: [picture] }
@@ -561,7 +637,7 @@ const textsOf = (e: SlidesEngine, id: string) => (JSON.parse(e.doc.slideText()) 
 function formatText(e: SlidesEngine, args: Args): Answer {
   const wordOnly = ['style', 'highlight', 'list', 'line_spacing'].filter((k) => args[k] !== undefined)
   if (wordOnly.length) throw new ToolError(`${wordOnly.join(', ')} ${wordOnly.length === 1 ? 'is' : 'are'} for Word documents. In a presentation, format_text sets font, size, bold, italic, underline, strikethrough, color and align.`)
-  const i = slideIndex(e, int(args, 'slide'))
+  const i = placeIndex(e, args.slide)
   const id = need(str(args, 'shape'), 'the shape')
   e.run({ cmd: 'setActive', index: i })
   const el = topShape(e, i, id, 'format')
@@ -607,7 +683,7 @@ function formatText(e: SlidesEngine, args: Args): Answer {
 }
 
 async function cropPicture(e: SlidesEngine, args: Args): Promise<Answer> {
-  let i = slideIndex(e, int(args, 'slide'))
+  let i = placeIndex(e, args.slide)
   const id = need(str(args, 'shape'), 'the shape')
   e.run({ cmd: 'setActive', index: i })
   const el = topShape(e, i, id, 'crop')
@@ -621,7 +697,7 @@ async function cropPicture(e: SlidesEngine, args: Args): Promise<Answer> {
     const size = await whileOpen(e, naturalSize(e.media, el.media))
     if (!size) throw new ToolError('Writan can’t read that picture’s size, so it can’t fit it. Give left, top, right and bottom instead.')
     // Another call may have made another slide active meanwhile, or someone changed this one.
-    i = slideIndex(e, int(args, 'slide'))
+    i = placeIndex(e, args.slide)
     e.run({ cmd: 'setActive', index: i })
     const now = topShape(e, i, id, 'crop')
     if (now.media !== el.media || now.x !== x || now.y !== y || now.width !== w || now.height !== h) throw new ToolError('Someone changed that picture meanwhile. Read the slide again.')
@@ -709,7 +785,7 @@ function planFormat(e: SlidesEngine, id: string, el: Element, args: Args): (() =
 
 /** edit_shape: everything given, checked before anything changes, as one change. */
 function editShape(e: SlidesEngine, args: Args): Answer {
-  const i = slideIndex(e, int(args, 'slide'))
+  const i = placeIndex(e, args.slide)
   const id = need(str(args, 'shape'), 'the shape')
   e.run({ cmd: 'setActive', index: i })
   const el = topShape(e, i, id, 'change')
@@ -735,7 +811,7 @@ function editShape(e: SlidesEngine, args: Args): Answer {
 }
 
 function addShape(e: SlidesEngine, args: Args): Answer {
-  const i = slideIndex(e, int(args, 'slide'))
+  const i = placeIndex(e, args.slide)
   const kind = need(str(args, 'kind'), 'the kind').trim().toLowerCase()
   const text = str(args, 'text')
   e.run({ cmd: 'setActive', index: i })
@@ -772,18 +848,18 @@ function addShape(e: SlidesEngine, args: Args): Answer {
     if (lineHex !== undefined) e.run({ cmd: 'line', hex: lineHex, width: lineHex === null ? 0 : null })
     return id
   })
-  return { text: `Added shape "${id}" on slide ${i + 1}.`, after: afterShape(e, i, id, true) }
+  return { text: `Added shape "${id}" on ${placeName(e, i)}.`, after: afterShape(e, i, id, true) }
 }
 
 async function addPicture(e: SlidesEngine, args: Args, local: boolean): Promise<Answer> {
-  slideIndex(e, int(args, 'slide'))
+  placeIndex(e, args.slide)
   checkSize(args)
   const got = await whileOpen(e, pictureBytes(args, local))
   const type = pictureType(got.bytes)
   if (!type) throw new ToolError('That isn’t a picture Writan can put on a slide.')
   const pic = await whileOpen(e, scaledPicture(got.bytes, type, e.width * 2, e.height * 2))
   // The slide is found once the picture has loaded, as when any edit starts.
-  const i = slideIndex(e, int(args, 'slide'))
+  const i = placeIndex(e, args.slide)
   e.run({ cmd: 'setActive', index: i })
   const alt = altArg(args, { text: '', decorative: false })
   const id = grouped(e, () => {
@@ -800,11 +876,11 @@ async function addPicture(e: SlidesEngine, args: Args, local: boolean): Promise<
     pick(e, [id])
     return id
   })
-  return { text: `Added picture "${id}" on slide ${i + 1}.`, after: afterShape(e, i, id, true) }
+  return { text: `Added picture "${id}" on ${placeName(e, i)}.`, after: afterShape(e, i, id, true) }
 }
 
 function setTableText(e: SlidesEngine, args: Args): Answer {
-  const i = slideIndex(e, int(args, 'slide'))
+  const i = placeIndex(e, args.slide)
   const id = need(str(args, 'shape'), 'the shape')
   e.run({ cmd: 'setActive', index: i })
   const el = topShape(e, i, id, 'write in')
@@ -903,11 +979,72 @@ function setSlideSize(e: SlidesEngine, args: Args): Answer {
   return { text: changed ? 'Done.' : 'They’re that size already.', after: () => `\nSlides are ${r(e.width)} × ${r(e.height)} pixels now. Look at them with view_document, since what’s on them moved.` }
 }
 
+async function editLayout(e: SlidesEngine, args: Args): Promise<Answer> {
+  let i = placeIndex(e, need(str(args, 'layout'), 'the layout'))
+  if (i < DESIGNS) throw new ToolError('Give a layout’s or master’s name, not a slide’s number.')
+  const add = str(args, 'add')
+  const name = str(args, 'name')
+  const background = colorArg(args, 'background', 'background')
+  const placeholder = str(args, 'placeholder')
+  const to = int(args, 'to')
+  if (bool(args, 'delete')) {
+    const { master, slides } = e.designs[i - DESIGNS]
+    const what = placeName(e, i)
+    if (slides) throw new ToolError(`${plural(slides, 'slide')} ${slides === 1 ? 'is' : 'are'} on ${what}. Put ${slides === 1 ? 'it' : 'them'} on another first, with edit_slide.`)
+    if (!e.run<boolean>({ cmd: master ? 'deleteMaster' : 'deleteLayout', index: i })) throw new ToolError(`${what} can’t be deleted: it’s the only one.`)
+    return { text: `Deleted ${what}.` }
+  }
+  if ([add, name, background, placeholder, to].every((v) => v === undefined)) throw new ToolError('Give what to change: add, name, background, placeholder, to or delete.')
+  if (add === 'master') await whileOpen(e, e.newMaster())
+  const done = () => {
+    if (add === 'master') i = e.state.active
+    else if (add) {
+      const { master } = e.designs[i - DESIGNS]
+      e.run(add === 'copy' && master ? { cmd: 'copyMaster', index: i } : { cmd: 'addLayout', index: i, copy: add === 'copy' })
+      i = e.state.active
+    }
+    const { master } = e.designs[i - DESIGNS]
+    if (master && placeholder !== undefined) throw new ToolError('Only a layout takes a placeholder.')
+    if (name) e.run({ cmd: 'renameDesign', index: i, name })
+    if (background !== undefined) e.run({ cmd: 'background', indexes: [i], fill: background && { kind: 'color', hex: background } })
+    if (placeholder) {
+      e.run({ cmd: 'setActive', index: i })
+      if (e.run({ cmd: 'insertPlaceholder', kind: placeholder }) == null) throw new ToolError(placeholder === 'title' ? 'It has a title already.' : `There’s no placeholder “${placeholder}”.`)
+    }
+    if (to !== undefined) {
+      const id = e.designs[i - DESIGNS].id
+      e.run({ cmd: master ? 'moveMaster' : 'moveLayout', index: i, to: Math.max(0, to - 1) })
+      i = e.designs.find((d) => d.id === id)?.index ?? i
+    }
+  }
+  grouped(e, done)
+  return { text: 'Done.', after: () => (e.designs[i - DESIGNS] ? `\n${slideLines(e, i).join('\n')}` : '') }
+}
+
+const SLOTS = ['dk1', 'lt1', 'dk2', 'lt2', 'accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6', 'hlink', 'folHlink']
+
+function editTheme(e: SlidesEngine, args: Args): Answer {
+  e.run({ cmd: 'loadDesigns' })
+  const master = str(args, 'master')
+  const index = master ? placeIndex(e, master) : (e.designs.find((d) => d.master)?.index ?? 0)
+  const colors = Object.entries((args.colors ?? {}) as Record<string, unknown>).map(([slot, hex]) => {
+    if (!SLOTS.includes(slot)) throw new ToolError(`There’s no color “${slot}”. They are ${SLOTS.join(', ')}.`)
+    return { slot, hex: hexColor(String(hex), slot) }
+  })
+  const fonts = [['heading', str(args, 'heading_font')], ['body', str(args, 'body_font')]].filter(([, name]) => name)
+  if (!colors.length && !fonts.length) throw new ToolError('Give what to change: colors, heading_font or body_font.')
+  grouped(e, () => {
+    for (const c of colors) e.run({ cmd: 'themeColor', index, ...c })
+    for (const [which, name] of fonts) e.run({ cmd: 'themeFont', index, which, name })
+  })
+  return { text: 'Done.', after: () => `\n${designLine(e)}` }
+}
+
 /** Runs a PowerPoint tool; `local` says whether the agent is on this computer. */
 export async function slidesTool(e: SlidesEngine, name: string, args: Args, local: boolean): Promise<Answer> {
   switch (name) {
     case 'set_shape_text': {
-      const i = slideIndex(e, int(args, 'slide'))
+      const i = placeIndex(e, args.slide)
       const id = need(str(args, 'shape'), 'the shape')
       e.run({ cmd: 'setActive', index: i })
       topShape(e, i, id, 'write in')
@@ -924,6 +1061,10 @@ export async function slidesTool(e: SlidesEngine, name: string, args: Args, loca
       return addShape(e, args)
     case 'edit_section':
       return editSection(e, args)
+    case 'edit_layout':
+      return editLayout(e, args)
+    case 'edit_theme':
+      return editTheme(e, args)
     case 'set_footers':
       return setFooters(e, args)
     case 'set_slide_size':
@@ -933,7 +1074,7 @@ export async function slidesTool(e: SlidesEngine, name: string, args: Args, loca
     case 'set_table_text':
       return setTableText(e, args)
     case 'delete_shapes': {
-      const i = slideIndex(e, int(args, 'slide'))
+      const i = placeIndex(e, args.slide)
       const ids = shapeIds(args)
       e.run({ cmd: 'setActive', index: i })
       for (const id of ids) topShape(e, i, id, 'delete')
@@ -942,9 +1083,9 @@ export async function slidesTool(e: SlidesEngine, name: string, args: Args, loca
       return { text: `Deleted ${plural(ids.length, 'shape')}.` }
     }
     case 'copy_shapes': {
-      const i = slideIndex(e, int(args, 'slide'))
+      const i = placeIndex(e, args.slide)
       const ids = shapeIds(args)
-      const to = int(args, 'to_slide') === undefined ? i : slideIndex(e, int(args, 'to_slide'))
+      const to = args.to_slide === undefined ? i : placeIndex(e, args.to_slide)
       e.run({ cmd: 'setActive', index: i })
       for (const id of ids) topShape(e, i, id, 'copy')
       const made = grouped(e, () => {
@@ -959,12 +1100,12 @@ export async function slidesTool(e: SlidesEngine, name: string, args: Args, loca
         return [...e.state.frames]
       })
       return {
-        text: `Copied to slide ${to + 1} as ${made.map((m) => `"${m}"`).join(', ')}.`,
+        text: `Copied to ${placeName(e, to)} as ${made.map((m) => `"${m}"`).join(', ')}.`,
         after: () => made.map((m) => afterShape(e, to, m, true)()).join(''),
       }
     }
     case 'group_shapes': {
-      const i = slideIndex(e, int(args, 'slide'))
+      const i = placeIndex(e, args.slide)
       const ids = shapeIds(args)
       e.run({ cmd: 'setActive', index: i })
       for (const id of ids) topShape(e, i, id, 'group')
@@ -975,7 +1116,7 @@ export async function slidesTool(e: SlidesEngine, name: string, args: Args, loca
       return { text: `Grouped as shape "${id}".`, after: afterShape(e, i, id) }
     }
     case 'ungroup_shapes': {
-      const i = slideIndex(e, int(args, 'slide'))
+      const i = placeIndex(e, args.slide)
       const id = need(str(args, 'group'), 'the group')
       e.run({ cmd: 'setActive', index: i })
       if (topShape(e, i, id, 'ungroup').type !== 'group') throw new ToolError(`Shape "${id}" isn’t a group.`)
@@ -1064,7 +1205,7 @@ export async function slidesTool(e: SlidesEngine, name: string, args: Args, loca
       grouped(e, () => {
         e.run({ cmd: 'setActive', index: i })
         if (layout) e.run({ cmd: 'applyLayout', layout: layout.path })
-        if (background !== undefined) e.run({ cmd: 'background', indexes: [i], hex: background })
+        if (background !== undefined) e.run({ cmd: 'background', indexes: [i], fill: background && { kind: 'color', hex: background } })
         if (hidden !== undefined && hidden !== e.slides[i].hidden) e.run({ cmd: 'toggleHidden', indexes: [i] })
         if (notes !== undefined) e.run({ cmd: 'notes', index: i, text: notes })
         if (to !== undefined && to !== i) {
@@ -1084,6 +1225,7 @@ export async function slidesTool(e: SlidesEngine, name: string, args: Args, loca
 export interface SlidesSnapshot {
   size: string
   sections: string
+  design: string
   slides: { id: string; revision: number; shapes: Map<string, string>; order: string[]; notes: string }[]
 }
 
@@ -1091,6 +1233,7 @@ export function snapshotSlides(e: SlidesEngine): SlidesSnapshot {
   return {
     size: `${r(e.width)} × ${r(e.height)}`,
     sections: sectionLines(e).join('\n'),
+    design: designLine(e),
     slides: e.slides.map((s, i) => {
       const shapes = new Map<string, string>()
       const walk = (els: Element[]) => {
@@ -1113,6 +1256,7 @@ export function slidesChanges(a: SlidesSnapshot, b: SlidesSnapshot): string {
   const after = new Set(b.slides.map((s) => s.id))
   for (const [id, { i }] of before) if (!after.has(id)) out.push(`Slide ${i + 1} (as it was numbered) was deleted.`)
   if (a.size !== b.size) out.push(`The slides are ${b.size} pixels now, ${a.size} before, and what’s on them was scaled.`)
+  if (a.design !== b.design) out.push(`The layouts or themes changed. ${b.design}`)
   if (a.sections !== b.sections) out.push(b.sections ? `The sections are now:\n${b.sections}` : 'There are no sections any more.')
   if (a.slides.length !== b.slides.length) out.push(`There are ${plural(b.slides.length, 'slide')} now, ${a.slides.length} before.`)
   b.slides.forEach((s, i) => {

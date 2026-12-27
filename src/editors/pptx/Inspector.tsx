@@ -53,9 +53,12 @@ import {
   Video,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { memo, useEffect, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import { useCollab } from '../../collab/state'
-import { Act, ActGrid, BlockRow, Count, FormatPainter, InspectorBlocks, Tools } from '../blocks'
+import { useEngineSelector } from '../../engine/selector'
+import { loadImage } from './loadImage'
+import { pickImages, showError } from '../../lib/platform'
+import { Act, ActGrid, BlockRow, Count, FormatPainter, InspectorBlocks, NamedColors, Tools } from '../blocks'
 import { UrlField } from '../UrlField'
 import { AltTextSection } from '../AltText'
 import { CheckSection } from '../../check/CheckSection'
@@ -72,7 +75,7 @@ import { TABLE_LOOKS, isTable, themeLook } from './table'
 import { DIRECTIONS, TRANSITIONS, changeTransition } from './transitions'
 import { parseVideoLink } from './video'
 import type { Deck, Element, Transition } from './types'
-import type { ChartInfo, DesignInfo, Footers, ShapeLook, SlidesEngine, TextLook } from '../../engine/slides/engine'
+import type { Background, ChartInfo, DesignInfo, Footers, ShapeLook, SlidesEngine, TextLook } from '../../engine/slides/engine'
 import { DESIGNS } from '../../engine/slides/engine'
 import { DATE_FIELDS, dateField } from '../../engine/dates'
 import { languages } from '../../lib/region'
@@ -215,6 +218,7 @@ export function Inspector({
                       <Trash2 size={15} />
                     </IconButton>
                   </Tools>
+                  <BackgroundFields key={selectedSlides.join()} engine={engine} indexes={selectedSlides} />
                 </Section>
               ) : slide ? (
                 <Section title="Slide" actions={<span className="block-count">{`${activeIndex + 1} of ${slides.length}`}</span>}>
@@ -242,7 +246,7 @@ export function Inspector({
                       <Trash2 size={15} />
                     </IconButton>
                   </Tools>
-                  <Background engine={engine} index={activeIndex} />
+                  <BackgroundFields key={activeIndex} engine={engine} indexes={selectedSlides} />
                 </Section>
               ) : null
             ) : null,
@@ -255,9 +259,14 @@ export function Inspector({
               ) : null
             ) : null,
           footers: count === 0 && !el && slide ? <FooterSection deck={deck} indexes={selectedSlides} /> : null,
-          design: <DesignSection engine={engine} tabId={tabId} onEditLayouts={design ? null : onEditLayouts} />,
+          design: (
+            <>
+              <DesignSection engine={engine} tabId={tabId} onEditLayouts={design ? null : onEditLayouts} />
+              {count === 0 && !el && <ThemeSection engine={engine} index={activeIndex} />}
+            </>
+          ),
           size: count === 0 && !el && !design ? <SizeSection engine={engine} width={engine.width} height={engine.height} /> : null,
-          'linked-excel': design ? null : (
+          'linked-excel': (
             <LinkedExcelInspectorSection
               excelLinks={excelLinks}
               activeTag={el?.linkTag}
@@ -314,7 +323,7 @@ const InsertSection = memo(function InsertSection({
           />
           <Act icon={<Table size={15} />} label="Table" active={tableOpen} onMouseDown={(e) => e.preventDefault()} onClick={() => setTableOpen(!tableOpen)} />
           <Act icon={<ImageIcon size={15} />} label="Image" onMouseDown={(e) => e.preventDefault()} onClick={onInsertImage} />
-          <Act icon={<FileSpreadsheet size={15} />} label="Excel" disabled={!!design} title="Link a live range or chart from an open Excel workbook" onMouseDown={(e) => e.preventDefault()} onClick={onOpenExcelModal} />
+          <Act icon={<FileSpreadsheet size={15} />} label="Excel" title="Link a live range or chart from an open Excel workbook" onMouseDown={(e) => e.preventDefault()} onClick={onOpenExcelModal} />
           <Act icon={<Video size={15} />} label="Video" active={videoOpen} onMouseDown={(e) => e.preventDefault()} onClick={() => setVideoOpen(!videoOpen)} />
           <Act icon={<Sigma size={15} />} label="Equation" title={withKeys('Insert LaTeX math', 'pptx.math')} onMouseDown={(e) => e.preventDefault()} onClick={onOpenMathModal} />
           {!design && (
@@ -402,19 +411,125 @@ export function placeOfLayout(engine: SlidesEngine, index: number) {
   return { at: at - master - 1, count: (next < 0 ? engine.designs.length : next) - master - 1 }
 }
 
-/** The color behind everything, and a way back to the one it would have. */
-function Background({ engine, index, fixed }: { engine: SlidesEngine; index: number; fixed?: boolean }) {
-  const { own, color } = engine.background(index)
-  const set = (hex: string | null) => engine.run({ cmd: 'background', indexes: [index], hex })
-  const field = <ColorField value={color} label="Background" onChange={(hex) => set(`#${hex}`)} />
-  if (fixed) return field
+/** Where a master is among them, and how many there are. */
+export const placeOfMaster = (engine: SlidesEngine, index: number) => engine.designs.filter((d) => d.master && d.index < index).length
+export const masterCount = (engine: SlidesEngine) => engine.designs.filter((d) => d.master).length
+
+export const addMaster = (engine: SlidesEngine) => void engine.newMaster().catch(() => showError('The files for it couldn’t be read.', 'Couldn’t add a master'))
+
+const THEME_COLORS = [
+  { key: 'dk1', name: 'Text 1' },
+  { key: 'lt1', name: 'Background 1' },
+  { key: 'dk2', name: 'Text 2' },
+  { key: 'lt2', name: 'Background 2' },
+  ...[1, 2, 3, 4, 5, 6].map((n) => ({ key: `accent${n}`, name: `Accent ${n}` })),
+  { key: 'hlink', name: 'Link' },
+  { key: 'folHlink', name: 'Followed link' },
+]
+
+/** The colors and fonts of the theme a slide, layout or master is on, for every slide on it. */
+const ThemeSection = memo(function ThemeSection({ engine, index }: { engine: SlidesEngine; index: number }) {
+  const json = useEngineSelector(engine, (e) => (e.slideAt(index) ? e.doc.themeAt(index) : ''), '')
+  const theme = useMemo(() => (json ? (JSON.parse(json) as SlidesEngine['theme']) : null), [json])
+  if (!theme) return null
+  const font = (which: 'heading' | 'body', label: string) => (
+    <SelectField
+      value={theme[which] || null}
+      label={label}
+      options={Array.from(new Set([theme.heading, theme.body, ...FONTS].filter(Boolean))).map((f) => ({ value: f, label: f }))}
+      onChange={(name) => engine.run({ cmd: 'themeFont', index, which, name })}
+    />
+  )
   return (
-    <div className="docx-color-row">
-      {field}
-      <Button disabled={!own} title="Use the background it would have" onClick={() => set(null)}>
-        Reset
-      </Button>
-    </div>
+    <Section title="Theme colors and fonts" collapsible defaultOpen={false}>
+      <NamedColors label="Theme colors" colors={THEME_COLORS.map((c) => ({ ...c, hex: theme.colors[c.key] }))} onChange={(slot, hex) => engine.run({ cmd: 'themeColor', index, slot, hex })} />
+      {font('heading', 'Headings')}
+      {font('body', 'Body')}
+    </Section>
+  )
+})
+
+/** PowerPoint's patterns, in its order and by its names. */
+const PATTERNS = Object.entries({
+  pct5: '5%', pct10: '10%', pct20: '20%', pct25: '25%', pct30: '30%', pct40: '40%', pct50: '50%', pct60: '60%', pct70: '70%', pct75: '75%', pct80: '80%', pct90: '90%',
+  ltDnDiag: 'Light downward diagonal', ltUpDiag: 'Light upward diagonal', dkDnDiag: 'Dark downward diagonal', dkUpDiag: 'Dark upward diagonal', wdDnDiag: 'Wide downward diagonal', wdUpDiag: 'Wide upward diagonal',
+  ltVert: 'Light vertical', ltHorz: 'Light horizontal', narVert: 'Narrow vertical', narHorz: 'Narrow horizontal', dkVert: 'Dark vertical', dkHorz: 'Dark horizontal',
+  dashDnDiag: 'Dashed downward diagonal', dashUpDiag: 'Dashed upward diagonal', dashHorz: 'Dashed horizontal', dashVert: 'Dashed vertical',
+  smConfetti: 'Small confetti', lgConfetti: 'Large confetti', zigZag: 'Zigzag', wave: 'Wave', diagBrick: 'Diagonal brick', horzBrick: 'Horizontal brick', weave: 'Weave', plaid: 'Plaid', divot: 'Divot',
+  dotGrid: 'Dotted grid', dotDmnd: 'Dotted diamond', shingle: 'Shingle', trellis: 'Trellis', sphere: 'Sphere', smGrid: 'Small grid', lgGrid: 'Large grid', smCheck: 'Small checkerboard', lgCheck: 'Large checkerboard', openDmnd: 'Outlined diamond', solidDmnd: 'Solid diamond',
+}).map(([value, label]) => ({ value, label }))
+
+const BACKGROUNDS = [
+  { value: 'color', label: 'Color' },
+  { value: 'gradient', label: 'Gradient' },
+  { value: 'pattern', label: 'Pattern' },
+  { value: 'picture', label: 'Picture' },
+]
+
+/** What's behind everything, and a way back to what it would have. */
+function BackgroundFields({ engine, indexes, fixed }: { engine: SlidesEngine; indexes: number[]; fixed?: boolean }) {
+  const { own, color, fill: now, master } = engine.background(indexes[0])
+  // A picture was asked for, and isn't chosen yet: a web page may open its file chooser only on a click.
+  const [choosing, setChoosing] = useState(false)
+  const set = (fill: Background | null) => {
+    setChoosing(false)
+    engine.run({ cmd: 'background', indexes, fill })
+  }
+  const fill: Background | null = choosing ? { kind: 'picture', media: '' } : now
+  // The color to go on with as another kind.
+  const shown = (now?.kind === 'gradient' ? now.from : now?.kind === 'pattern' ? now.back : color) ?? '#FFFFFF'
+  const pick = async () => {
+    const [file] = await pickImages({ multiple: false })
+    if (!file) return
+    const { bytes, type } = await loadImage(file, engine)
+    setChoosing(false)
+    engine.backgroundPicture(indexes, bytes, type)
+  }
+  const change = (kind: string) => {
+    if (kind === 'color') set({ kind, hex: shown })
+    else if (kind === 'gradient') set({ kind, from: shown, to: engine.themeAt(indexes[0]).colors.accent1, angle: 90 })
+    else if (kind === 'pattern') set({ kind, preset: 'pct20', fore: engine.themeAt(indexes[0]).colors.accent1, back: shown })
+    else {
+      setChoosing(true)
+      void pick()
+    }
+  }
+  return (
+    <>
+      <div className="docx-color-row">
+        <SelectField label="Background" value={fill?.kind ?? null} placeholder="Theme" options={BACKGROUNDS} onChange={change} />
+        {!fixed && (
+          <Button disabled={!own} title="Use the background it would have" onClick={() => set(null)}>
+            Reset
+          </Button>
+        )}
+      </div>
+      {(!fill || fill.kind === 'color') && <ColorField value={color} label="Background color" onChange={(hex) => set({ kind: 'color', hex: `#${hex}` })} />}
+      {fill?.kind === 'gradient' && (
+        <>
+          <div className="grid-2">
+            <ColorField value={fill.from} label="From" onChange={(hex) => set({ ...fill, from: `#${hex}` })} />
+            <ColorField value={fill.to} label="To" onChange={(hex) => set({ ...fill, to: `#${hex}` })} />
+          </div>
+          <NumberField label="∠" value={Math.round(fill.angle)} suffix="°" onCommit={(angle) => set({ ...fill, angle })} />
+        </>
+      )}
+      {fill?.kind === 'pattern' && (
+        <>
+          <SelectField value={fill.preset} options={PATTERNS} onChange={(preset) => set({ ...fill, preset })} />
+          <div className="grid-2">
+            <ColorField value={fill.fore} label="Lines" onChange={(hex) => set({ ...fill, fore: `#${hex}` })} />
+            <ColorField value={fill.back} label="Behind them" onChange={(hex) => set({ ...fill, back: `#${hex}` })} />
+          </div>
+        </>
+      )}
+      {fill?.kind === 'picture' && (
+        <ActGrid columns={1}>
+          <Act icon={<ImageIcon size={15} />} label="Choose picture" onClick={() => void pick()} />
+        </ActGrid>
+      )}
+      {!fixed && <BlockRow end={<Switch label="Master’s shapes" checked={master} onChange={(show) => engine.run({ cmd: 'masterShapes', indexes, show })} />}>Master’s shapes</BlockRow>}
+    </>
   )
 }
 
@@ -424,8 +539,23 @@ function LayoutSection({ engine, design }: { engine: SlidesEngine; design: Desig
   const { at, count } = placeOfLayout(engine, index)
   return (
     <Section title={master ? 'Master' : 'Layout'} actions={<span className="block-count">{slides === 1 ? '1 slide' : `${slides} slides`}</span>}>
-      {!master && <TextEntry label="Layout name" value={name} commit={(name) => name && engine.run({ cmd: 'renameDesign', index, name })} />}
-      {!master && (
+      <TextEntry label={master ? 'Master name' : 'Layout name'} value={name} commit={(name) => name && engine.run({ cmd: 'renameDesign', index, name })} />
+      {master ? (
+        <Tools>
+          <IconButton label="Duplicate" onClick={() => engine.run({ cmd: 'copyMaster', index })}>
+            <Copy size={15} />
+          </IconButton>
+          <IconButton label="Move up" disabled={placeOfMaster(engine, index) === 0} onClick={() => engine.run({ cmd: 'moveMaster', index, to: placeOfMaster(engine, index) - 1 })}>
+            <ArrowUpToLine size={15} />
+          </IconButton>
+          <IconButton label="Move down" disabled={placeOfMaster(engine, index) >= masterCount(engine) - 1} onClick={() => engine.run({ cmd: 'moveMaster', index, to: placeOfMaster(engine, index) + 1 })}>
+            <ArrowDownToLine size={15} />
+          </IconButton>
+          <IconButton label={slides ? 'Slides use this master' : 'Delete'} disabled={slides > 0 || masterCount(engine) < 2} onClick={() => engine.run({ cmd: 'deleteMaster', index })}>
+            <Trash2 size={15} />
+          </IconButton>
+        </Tools>
+      ) : (
         <Tools>
           <IconButton label="Duplicate" onClick={() => engine.run({ cmd: 'addLayout', index, copy: true })}>
             <Copy size={15} />
@@ -441,9 +571,10 @@ function LayoutSection({ engine, design }: { engine: SlidesEngine; design: Desig
           </IconButton>
         </Tools>
       )}
-      <Background engine={engine} index={index} fixed={master} />
+      <BackgroundFields key={index} engine={engine} indexes={[index]} fixed={master} />
       <ActGrid columns={1}>
         <Act icon={<Plus size={15} />} label="New layout" onClick={() => engine.run({ cmd: 'addLayout', index, copy: false })} />
+        {master && <Act icon={<Plus size={15} />} label="New master" onClick={() => addMaster(engine)} />}
       </ActGrid>
     </Section>
   )
@@ -740,7 +871,7 @@ function ArrangeSection({
       <LayerButtons onArrange={onArrange} canArrange={canArrange} />
       <ActGrid>
         {el.type === 'image' && <Act icon={<Crop size={15} />} label="Crop" disabled={!onCrop} title={onCrop ? 'Crop' : 'A rotated or flipped picture can’t be cropped here'} onClick={() => onCrop?.()} />}
-        {el.type === 'image' && el.media && !el.linkTag && !el.mathTag && <Act icon={<Pencil size={15} />} label="Edit" disabled={deck.engine.onDesigns} title="Edit in the Images editor" onClick={() => onEdit(el.id)} />}
+        {el.type === 'image' && el.media && !el.linkTag && !el.mathTag && <Act icon={<Pencil size={15} />} label="Edit" title="Edit in the Images editor" onClick={() => onEdit(el.id)} />}
         {el.type === 'group' && <Act icon={<Ungroup size={15} />} label="Ungroup" onClick={() => engine.run({ cmd: 'ungroup' })} title={withKeys('Ungroup', 'pptx.ungroup')} />}
         <Act icon={<Copy size={15} />} label="Duplicate" onClick={() => engine.run({ cmd: 'duplicate' })} title={withKeys('Duplicate', 'pptx.duplicate')} />
         <Act icon={<Trash2 size={15} />} label="Delete" onClick={() => engine.run({ cmd: 'delete' })} />

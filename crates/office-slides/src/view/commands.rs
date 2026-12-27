@@ -427,6 +427,11 @@ impl SlidesView {
                 let (from, to) = if undo { (after, before) } else { (before, after) };
                 self.put_layout(from.as_deref(), to.as_deref());
             }
+            SStep::Master { before, after } => {
+                let (from, to) = if undo { (after, before) } else { (before, after) };
+                self.put_master(from.as_deref(), to.as_deref());
+            }
+            SStep::Theme { part, key, before, after } => _ = self.put_theme(part, key, if undo { before } else { after }),
             SStep::Setting { name, before, after } => self.put_setting(name, if undo { before } else { after }.as_deref()),
         }
     }
@@ -1060,8 +1065,10 @@ impl SlidesView {
         let mut brought = None;
         let mut parts = match charts {
             Some(charts) if self.chart_clipboard_scope.get() == Some(&Some(charts.scope)) => charts.parts.into_iter(),
-            // Bringing parts reads the layouts again.
-            Some(_) if active >= super::DESIGNS => return false,
+            Some(charts) if active >= super::DESIGNS => {
+                let Some(parts) = self.adopt_parts(&charts.parts, &charts.carried) else { return false };
+                parts.into_iter()
+            }
             Some(charts) => {
                 let Some((step, parts)) = self.bring_parts(&charts.parts, &charts.carried) else { return false };
                 brought = Some(step);
@@ -1807,12 +1814,7 @@ impl SlidesView {
         if rows.is_empty() {
             return false;
         }
-        let matching_slides: Vec<usize> = self
-            .slides()
-            .iter()
-            .enumerate()
-            .filter_map(|(si, s)| has_linked_frame(&s.frames, tag, |f| matches!(f.content, FrameContent::Table { .. })).then_some(si))
-            .collect();
+        let matching_slides = self.showing(|s| has_linked_frame(&s.frames, tag, |f| matches!(f.content, FrameContent::Table { .. })));
         if matching_slides.is_empty() {
             return false;
         }
@@ -1863,7 +1865,7 @@ impl SlidesView {
     /// too), as one change that undo takes back whole. `reshape`, the new height over width when
     /// the picture's shape changed (cropped or turned in the image editor): each frame keeps its
     /// width, takes that height and loses its crop, which was made on the old shape. Returns the
-    /// new picture's media id, or `None` if no slide shows `media`.
+    /// new picture's media id, or `None` if no slide or layout shows `media`.
     pub fn replace_media(
         &mut self,
         media: &str,
@@ -1914,7 +1916,7 @@ impl SlidesView {
                 }
             }
         }
-        let slides: Vec<usize> = self.slides().iter().enumerate().filter_map(|(i, s)| shows(&s.frames, media).then_some(i)).collect();
+        let slides = self.showing(|s| shows(&s.frames, media));
         if slides.is_empty() {
             return None;
         }
@@ -1941,12 +1943,7 @@ impl SlidesView {
 
     /// Replaces the image bytes of every picture frame carrying `tag` in place (including inside groups), preserving position and size.
     pub fn update_linked_image(&mut self, tag: &str, bytes: impl Into<std::sync::Arc<[u8]>>, content_type: &str) -> bool {
-        let matching_slides: Vec<usize> = self
-            .slides()
-            .iter()
-            .enumerate()
-            .filter_map(|(si, s)| has_linked_frame(&s.frames, tag, |f| matches!(f.content, FrameContent::Picture { .. })).then_some(si))
-            .collect();
+        let matching_slides = self.showing(|s| has_linked_frame(&s.frames, tag, |f| matches!(f.content, FrameContent::Picture { .. })));
         if matching_slides.is_empty() {
             return false;
         }
@@ -1970,8 +1967,7 @@ impl SlidesView {
 
     /// Clears `tag` from every frame carrying it (including inside groups) without deleting the frames.
     pub fn clear_link_tag(&mut self, tag: &str) -> bool {
-        let matching_slides: Vec<usize> =
-            self.slides().iter().enumerate().filter_map(|(si, s)| has_linked_frame(&s.frames, tag, |_| true).then_some(si)).collect();
+        let matching_slides = self.showing(|s| has_linked_frame(&s.frames, tag, |_| true));
         if matching_slides.is_empty() {
             return false;
         }
@@ -1992,9 +1988,14 @@ impl SlidesView {
     }
 
     /// Every `(slide_index, frame_id, tag)` for linked Excel frames in the deck, including grouped frames.
-    pub fn linked_tags(&self) -> Vec<(usize, u32, String)> {
+    pub fn linked_tags(&mut self) -> Vec<(usize, u32, String)> {
+        // Layouts are read as slides only once they're needed, as for one with a link on it.
         let mut out = Vec::new();
-        for (si, s) in self.slides().iter().enumerate() {
+        self.art.parts.values().for_each(|a| collect_linked_tags_in_frames(&a.frames, 0, &mut out));
+        if !std::mem::take(&mut out).is_empty() {
+            self.load_designs();
+        }
+        for (si, s) in self.all_slides() {
             collect_linked_tags_in_frames(&s.frames, si, &mut out);
         }
         out
