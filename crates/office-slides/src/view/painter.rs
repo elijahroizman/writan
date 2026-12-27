@@ -13,7 +13,7 @@ use office_core::formats::pptx::TC_PR;
 use office_core::model::{Block, Cell, Frame, FrameContent, Origin, Paragraph, Row, Run, Slide, Table};
 use office_core::units::parse_bool;
 use office_core::xml::{ns, Element, Node};
-use office_engine::painter::{keep, read, settle, Kind};
+use office_engine::painter::{keep, read, settle, whole_cells, Kind};
 use office_engine::para;
 use office_engine::pos::{self, Path, Pos};
 use office_engine::text as run_text;
@@ -568,19 +568,6 @@ fn like(i: usize, of: usize, n: usize, first: usize, last: usize) -> Option<usiz
     }
     let between = n.checked_sub(first + last).filter(|b| *b > 0);
     between.map(|b| first + (i - first) % b).or(n.checked_sub(1))
-}
-
-/// Whether a selection has all of the cells it's in.
-fn whole_cells(blocks: &[Block], from: &Pos, to: &Pos) -> bool {
-    let (a, b) = (from.path.cell(), to.path.cell());
-    let end = |p: &Pos| pos::para(blocks, &p.path).is_some_and(|x| p.offset == run_text::len(x));
-    let inside = |other: Option<Path>, p: &Pos| other.is_some_and(|o| o.cell() == p.path.cell());
-    a.is_some()
-        && (a != b
-            || from.offset == 0
-                && end(to)
-                && !inside(pos::prev_para(blocks, &from.path), from)
-                && !inside(pos::next_para(blocks, &to.path), to))
 }
 
 /// Gives a cell its `a:tcPr`.

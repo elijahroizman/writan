@@ -3,7 +3,11 @@
 //! where it inherits something else, it has to say the difference. Both are markup, so a property the
 //! model doesn't know goes along like any other.
 
+use office_core::model::Block;
 use office_core::xml::{parse_element, Element, Node};
+
+use crate::pos::{self, Path, Pos};
+use crate::text;
 
 /// How one kind of properties element is put together.
 pub struct Kind<'a> {
@@ -59,4 +63,17 @@ pub fn read(xml: &str) -> Option<Element> {
     let mut el = parse_element(xml).ok()?;
     el.attrs.retain(|a| !a.is_ns_decl());
     Some(el)
+}
+
+/// Whether a selection has all of the cells it's in.
+pub fn whole_cells(blocks: &[Block], from: &Pos, to: &Pos) -> bool {
+    let (a, b) = (from.path.cell(), to.path.cell());
+    let end = |p: &Pos| pos::para(blocks, &p.path).is_some_and(|x| p.offset == text::len(x));
+    let inside = |other: Option<Path>, p: &Pos| other.is_some_and(|o| o.cell() == p.path.cell());
+    a.is_some()
+        && (a != b
+            || from.offset == 0
+                && end(to)
+                && !inside(pos::prev_para(blocks, &from.path), from)
+                && !inside(pos::next_para(blocks, &to.path), to))
 }

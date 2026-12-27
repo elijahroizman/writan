@@ -22,6 +22,7 @@ pub(crate) mod notes;
 pub mod on_demand;
 mod paginate;
 mod painter;
+mod painter_cells;
 mod para_make;
 pub mod parts;
 mod resolve;
