@@ -212,7 +212,7 @@ impl SheetsView {
             }
         };
         let list = |e: Option<Element>| e.into_iter().collect::<Vec<_>>();
-        let rule = RuleMove { sheet, place: Place::Comment, at: None, from: list(from), to: list(to) };
+        let rule = RuleMove { sheet, place: Place::Comment, at: None, from: list(from), to: list(to), set: false };
         let before = self.sel;
         let step = self.followed(&[], &[rule]);
         if !matches!(&step, super::CStep::Follow { rules, .. } if rules.is_empty()) {

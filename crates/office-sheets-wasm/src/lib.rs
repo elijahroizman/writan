@@ -95,6 +95,7 @@ enum Cmd {
     CreateTable { sheet: usize, range: R },
     RenameTable { name: String, to: String },
     Comment { sheet: usize, op: CommentOp },
+    SetLink { sheet: usize, range: R, address: Option<String> },
 }
 
 fn date_order(order: &str) -> DateOrder {
@@ -307,6 +308,14 @@ impl SheetsDoc {
     #[wasm_bindgen(js_name = newComments)]
     pub fn new_comments(&mut self, sheet: usize) -> Option<String> {
         self.view.new_comments(sheet).map(|c| json(&c))
+    }
+
+    /// Where in the workbook `place` is, such as `Sheet2!A1` or a name, for a link on `sheet`:
+    /// `[sheet, r0, c0, r1, c1]`, or empty when there's no such place.
+    #[wasm_bindgen(js_name = findPlace)]
+    pub fn find_place(&self, sheet: usize, place: &str) -> Vec<u32> {
+        let found = self.view.find_place(sheet, place);
+        found.map_or_else(Vec::new, |(s, r)| vec![s as u32, r.start.row, r.start.col, r.end.row, r.end.col])
     }
 
     /// A comment is being written for a cell, followed until [`Self::draft_ended`].
@@ -590,6 +599,7 @@ impl SheetsDoc {
                     Err(e) => serde_json::json!({ "error": e }),
                 }
             }
+            Cmd::SetLink { sheet, range, address } => out = refused(v.set_link(sheet, range.range(), address.as_deref())),
             Cmd::Comment { sheet, op } => out = refused(v.comment(sheet, &op)),
             Cmd::RenameTable { name, to } => out = refused(v.rename_table(&name, &to)),
             Cmd::ReplaceAll { text } => {
