@@ -63,6 +63,13 @@ enum Cmd {
     ToggleHidden { indexes: Vec<usize> },
     ApplyLayout { layout: String },
     ApplyTheme { name: String },
+    EditDesigns,
+    RenameDesign { index: usize, name: String },
+    InsertPlaceholder { kind: String },
+    AddLayout { index: usize, copy: bool },
+    MoveLayout { index: usize, to: usize },
+    DeleteLayout { index: usize },
+    Background { indexes: Vec<usize>, hex: Option<String> },
     Notes { index: usize, text: String },
     SlideSize { width: i64, height: i64, fill: bool },
     Footers { indexes: Vec<usize>, show: office_slides::view::Footers },
@@ -165,6 +172,18 @@ impl SlidesDoc {
 
     pub fn layouts(&self) -> String {
         json(&self.view.layout_infos())
+    }
+
+    /// The layouts and masters to edit, each master before its layouts: empty until `editDesigns`.
+    /// They're drawn and edited as slides are, by their `index`.
+    pub fn designs(&self) -> String {
+        json(&self.view.design_infos())
+    }
+
+    /// `[own, color]`: whether a slide, layout or master has a background of its own, and what color
+    /// it shows.
+    pub fn background(&self, index: usize) -> String {
+        json(&self.view.background(index))
     }
 
     /// Draws a slide: `{ width, height, items, styles }` (styles: paint styles not sent before).
@@ -446,6 +465,13 @@ impl SlidesDoc {
             Cmd::ToggleHidden { indexes } => v.toggle_hidden(&indexes),
             Cmd::ApplyLayout { layout } => v.apply_layout(&layout),
             Cmd::ApplyTheme { name } => out = serde_json::json!(v.apply_theme(&name).map_err(err)?),
+            Cmd::EditDesigns => out = serde_json::json!(v.edit_designs()),
+            Cmd::RenameDesign { index, name } => v.rename_design(index, &name),
+            Cmd::InsertPlaceholder { kind } => out = serde_json::json!(v.insert_placeholder(&kind).map(|id| id.to_string())),
+            Cmd::AddLayout { index, copy } => out = serde_json::json!(v.add_layout(index, copy)),
+            Cmd::MoveLayout { index, to } => v.move_layout(index, to),
+            Cmd::DeleteLayout { index } => out = serde_json::json!(v.delete_layout(index)),
+            Cmd::Background { indexes, hex } => v.set_background(&indexes, hex.as_deref()),
             Cmd::Notes { index, text } => v.set_notes(index, &text),
             Cmd::SlideSize { width, height, fill } => out = serde_json::json!(v.set_size(width, height, fill)),
             Cmd::Footers { indexes, show } => v.set_footers(&indexes, &show),

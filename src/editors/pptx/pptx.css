@@ -120,6 +120,35 @@
   color: var(--fg);
 }
 
+/* Layouts, each with its name under it, set in from their master. */
+.design-list .slide-item {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 4px 2px 4px 22px;
+}
+
+.design-list .slide-item.master {
+  padding-left: 2px;
+}
+
+.design-list .slide-thumb {
+  flex: none;
+}
+
+.design-name {
+  overflow: hidden;
+  color: var(--fg-faint);
+  font-size: 12px;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slide-item.active .design-name {
+  color: var(--fg);
+}
+
 .slide-thumb {
   flex: 1;
   min-width: 0;
