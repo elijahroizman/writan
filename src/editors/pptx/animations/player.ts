@@ -1,6 +1,7 @@
 // Plays a slide's animations on its drawing. What each shape looks like at a moment is worked out from the
 // behaviors of its effects so far (markup.ts), and handed to the browser as keyframes.
 
+import { fromHsl, resolved, toHsl, type Palette, type Rgb } from './colors'
 import type { Behavior, Timed } from './markup'
 import { along, readPath } from './motionPath'
 import { reveal, type Shown } from './reveal'
@@ -10,11 +11,10 @@ import { hiddenFirst, type AnimationStep, type PlayedEffect } from './steps'
 export interface Stage {
   width: number
   height: number
-  theme: { colors: Record<string, string> }
+  theme: Palette
 }
 
 interface Box { x: number; y: number; w: number; h: number }
-type Rgb = [number, number, number]
 type Tint = { to: Rgb | null; by: { space: 'rgb' | 'hsl'; parts: [number, number, number] } | null; share: number }
 
 /** How something looks: its middle and size as shares of the slide, and the rest beside how it's drawn. */
@@ -79,6 +79,9 @@ function apply(b: Behavior, p: number, look: Look, was: Look, home: Look, stage:
       else if (b.attribute === 'style.opacity') look.opacity = Number(b.to) || 0
       else if (b.attribute.startsWith('style.')) look.text[b.attribute] = b.to
       break
+    case 'blink':
+      look.visible = b.steps.findLast((s) => s.at <= p)?.visible ?? look.visible
+      break
     case 'number': {
       const names = { '#ppt_x': home.x, '#ppt_y': home.y, '#ppt_w': home.w, '#ppt_h': home.h, '#ppt_r': 0, ppt_x: was.x, ppt_y: was.y, ppt_w: was.w, ppt_h: was.h, ppt_r: was.turn, r: was.turn, xshear: was.shear }
       let v: number
@@ -103,18 +106,20 @@ function apply(b: Behavior, p: number, look: Look, was: Look, home: Look, stage:
       break
     }
     case 'show': {
-      const shown = reveal(b.filter, b.out ? 1 - p : p)
+      const shown = reveal(b.filter, p, b.out)
       look.shown = { ...look.shown, ...shown, opacity: (look.shown.opacity ?? 1) * (shown.opacity ?? 1) }
       break
     }
     case 'scale': {
-      const from = b.from ?? [1, 1]
-      const to = b.to ?? (b.by ? [from[0] * b.by[0], from[1] * b.by[1]] : from)
-      look.scale = [0, 1].map((i) => look.scale[i] * mix(from[i], to[i], p)) as [number, number]
+      // To a size, from the one it is; or by some, on top of what else does.
+      const { by, to } = b
+      const from = b.from ?? look.scale
+      look.scale = [0, 1].map((i) => (to ? mix(from[i], to[i], p) : look.scale[i] * mix(1, by?.[i] ?? 1, p))) as [number, number]
       break
     }
     case 'turn':
-      look.turn += b.by != null ? (b.from ?? 0) + b.by * p : mix(b.from ?? 0, b.to ?? 0, p)
+      if (b.to != null) look.turn = mix(b.from ?? look.turn, b.to, p)
+      else look.turn += (b.from ?? 0) + (b.by ?? 0) * p
       break
     case 'move': {
       const [dx, dy] = place(b.path, stage.width / stage.height)(p)
@@ -124,7 +129,7 @@ function apply(b: Behavior, p: number, look: Look, was: Look, home: Look, stage:
     }
     case 'color': {
       const key = b.attribute.toLowerCase()
-      const tint = { to: b.to ? colorOf(b.to, stage) : null, by: b.by, share: p }
+      const tint = { to: b.to ? resolved(b.to, stage.theme) : null, by: b.by, share: p }
       look.tints[key] = [...(look.tints[key] ?? []), tint]
     }
   }
@@ -151,10 +156,17 @@ function during({ motion, duration }: PlayedEffect, t: number, was: Look, home: 
   if (cycle > 0) own = eased(Math.min(1, own / cycle), motion.accelerate, motion.decelerate) * cycle
   const look: Look = { ...was, shown: { ...was.shown }, tints: { ...was.tints }, text: { ...was.text } }
   if (over && !motion.holds && !motion.behaviors.some((b) => b.holds)) return look
-  for (const b of motion.behaviors) {
-    const p = progress(b, own)
-    if (p !== null) apply(b, p, look, was, home, stage)
+  const run = (b: Behavior, time: number, on: Look) => {
+    const p = progress(b, time)
+    if (p !== null) apply(b, p, on, b.does === 'number' && b.follows ? before(b) : was, home, stage)
   }
+  /** How it looked when `b` started. */
+  const before = (b: Behavior): Look => {
+    const then = { ...was }
+    for (const other of motion.behaviors) if (other.does === 'number' && other.delay < b.delay) run(other, b.delay, then)
+    return then
+  }
+  for (const b of motion.behaviors) run(b, own, look)
   return look
 }
 
@@ -164,51 +176,6 @@ function after(e: PlayedEffect, was: Look, home: Look, stage: Stage): Look {
 }
 
 // ── Colors
-
-const THEME: Record<string, string> = { tx1: 'dk1', bg1: 'lt1', tx2: 'dk2', bg2: 'lt2' }
-
-function hex(text: string): Rgb | null {
-  const m = /^#?([0-9a-f]{6})$/i.exec(text)
-  return m ? ([0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16)) as Rgb) : null
-}
-
-function colorOf(el: Element, stage: Stage): Rgb | null {
-  const val = el.getAttribute('val') ?? ''
-  const base = el.localName === 'schemeClr' ? hex(stage.theme.colors[THEME[val] ?? val] ?? '') : hex(val)
-  if (!base) return null
-  let [h, s, l] = toHsl(base)
-  for (const c of el.children) {
-    const v = Number(c.getAttribute('val')) / 100_000
-    if (c.localName === 'lumMod') l *= v
-    else if (c.localName === 'lumOff') l += v
-    else if (c.localName === 'satMod') s *= v
-    else if (c.localName === 'shade') l *= v
-    else if (c.localName === 'tint') l = 1 - (1 - l) * v
-  }
-  return el.children.length ? fromHsl([h, s, l]) : base
-}
-
-function toHsl([r, g, b]: Rgb): [number, number, number] {
-  const [x, y, z] = [r / 255, g / 255, b / 255]
-  const [max, min] = [Math.max(x, y, z), Math.min(x, y, z)]
-  const l = (max + min) / 2
-  const d = max - min
-  if (!d) return [0, 0, l]
-  const s = d / (1 - Math.abs(2 * l - 1))
-  const h = max === x ? ((y - z) / d + 6) % 6 : max === y ? (z - x) / d + 2 : (x - y) / d + 4
-  return [h * 60, s, l]
-}
-
-function fromHsl([h, s, l]: [number, number, number]): Rgb {
-  const clamp = (v: number) => Math.max(0, Math.min(1, v))
-  ;[s, l] = [clamp(s), clamp(l)]
-  const a = s * Math.min(l, 1 - l)
-  const f = (n: number) => {
-    const k = (n + (((h % 360) + 360) % 360) / 30) % 12
-    return Math.round(255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))))
-  }
-  return [f(0), f(8), f(4)]
-}
 
 function tinted(base: Rgb, tints: readonly Tint[]): string {
   let c = base

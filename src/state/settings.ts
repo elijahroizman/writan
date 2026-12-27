@@ -56,6 +56,7 @@ export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]>
     { id: 'object', label: 'Object', when: 'With an object selected' },
     { id: 'link', label: 'Link', when: 'With one object selected' },
     { id: 'comments', label: 'Comments' },
+    { id: 'animations', label: 'Animations', when: 'With an object selected, or on an animated slide' },
     { id: 'slide', label: 'Slide', when: 'With nothing selected' },
     { id: 'transition', label: 'Transition', when: 'With nothing selected' },
     { id: 'footers', label: 'Footers', when: 'With nothing selected' },

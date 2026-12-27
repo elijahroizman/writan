@@ -259,6 +259,11 @@ pub enum Op {
         #[serde(default)]
         path: Option<String>,
     },
+    /// Has effects be on a shape as a whole, or one like the first on `each` of its paragraphs.
+    Paragraphs {
+        on: Vec<Place>,
+        each: bool,
+    },
     /// Moves effects to place `to` among the others of the sequence.
     Move {
         on: Vec<Place>,
@@ -440,6 +445,23 @@ impl Timing {
                     }
                 }
                 Ok(on.clone())
+            }
+            Op::Paragraphs { on, each } => {
+                let &(s, at) = on.iter().min().ok_or(GONE)?;
+                let first = self.at((s, at))?.clone();
+                let frame = first.frame().ok_or("That animation isn’t on a shape")?;
+                let count = if *each { paragraph_count(there(frame)?) } else { 0 };
+                self.take(on)?;
+                let put = |paragraph: Option<u32>| {
+                    let mut fx = first.clone();
+                    fx.each_target(&mut |t| t.children.clear());
+                    fx.put_on(frame, paragraph);
+                    fx
+                };
+                let made: Vec<Fx> = if count == 0 { vec![put(None)] } else { (0..count).map(|i| put(Some(i))).collect() };
+                let n = made.len();
+                self.sequences[s].effects.splice(at..at, made);
+                Ok((at..at + n).map(|i| (s, i)).collect())
             }
             Op::Move { on, to } => {
                 let s = on.first().ok_or(GONE)?.0;

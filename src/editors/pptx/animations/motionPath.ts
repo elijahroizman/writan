@@ -89,3 +89,77 @@ export function along(path: Path, aspect: number): (share: number) => Point {
     return [0, 1].map((n) => points[i - 1][n] + (points[i][n] - points[i - 1][n]) * k) as Point
   }
 }
+
+/** The same way back, starting where it ended. */
+export function reversedPath({ from, legs, closed }: Path): Path {
+  const points = [from, ...legs.map((l) => l.to)]
+  const back = legs.map((l, i): Leg => ({ to: points[i], curve: l.curve && [l.curve[1], l.curve[0]] })).reverse()
+  return { from: points[points.length - 1], legs: back, closed }
+}
+
+const shift = ([x, y]: Point, [dx, dy]: Point): Point => [x + dx, y + dy]
+
+/** The whole path somewhere else. */
+export const movedPath = ({ from, legs, closed }: Path, by: Point): Path => ({
+  from: shift(from, by),
+  legs: legs.map((l) => ({ to: shift(l.to, by), curve: l.curve && [shift(l.curve[0], by), shift(l.curve[1], by)] })),
+  closed,
+})
+
+/** With point `i` moved (0 is where it starts), its curves' handles beside it too. On a closed path the first is also the last. */
+export function movedPoint(path: Path, i: number, by: Point): Path {
+  const legs = path.legs.map((l) => ({ ...l }))
+  const move = (n: number) => {
+    const [into, out] = [legs[n - 1], legs[n]]
+    if (into) legs[n - 1] = { to: shift(into.to, by), curve: into.curve && [into.curve[0], shift(into.curve[1], by)] }
+    if (out?.curve) legs[n] = { ...legs[n], curve: [shift(out.curve[0], by), legs[n].curve![1]] }
+  }
+  const last = legs.length
+  move(i)
+  if (path.closed && (i === 0 || i === last)) move(i === 0 ? last : 0)
+  const start = i === 0 || (path.closed && i === last)
+  return { ...path, from: start ? shift(path.from, by) : path.from, legs }
+}
+
+/** With one of a curve's two handles moved. */
+export function movedHandle(path: Path, leg: number, which: 0 | 1, by: Point): Path {
+  return { ...path, legs: path.legs.map((l, n) => (n === leg && l.curve ? { ...l, curve: l.curve.map((c, w) => (w === which ? shift(c, by) : c)) as [Point, Point] } : l)) }
+}
+
+/** With a point more, halfway along a leg. */
+export function splitLeg(path: Path, leg: number): Path {
+  const from = leg ? path.legs[leg - 1].to : path.from
+  const { to, curve } = path.legs[leg]
+  const half = (a: Point, b: Point): Point => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
+  let two: Leg[]
+  if (curve) {
+    const [a, b, c] = [half(from, curve[0]), half(curve[0], curve[1]), half(curve[1], to)]
+    const [d, e] = [half(a, b), half(b, c)]
+    two = [{ to: half(d, e), curve: [a, d] }, { to, curve: [e, c] }]
+  } else two = [{ to: half(from, to) }, { to }]
+  return { ...path, legs: path.legs.toSpliced(leg, 1, ...two) }
+}
+
+/** Without point `i`, which isn't its first. */
+export function withoutPoint(path: Path, i: number): Path {
+  if (path.legs.length < 2 || i < 1) return path
+  const legs = path.legs.slice()
+  const next = legs[i]
+  const gone = legs[i - 1]
+  if (next) legs[i] = { to: next.to, curve: next.curve && [gone.curve?.[0] ?? next.curve[0], next.curve[1]] }
+  legs.splice(i - 1, 1)
+  return { ...path, legs }
+}
+
+/** The points of a line drawn by hand that matter, no further than `off` from the others. */
+export function simplified(points: readonly Point[], off: number): Point[] {
+  if (points.length < 3) return points.slice()
+  const [a, z] = [points[0], points[points.length - 1]]
+  const long = Math.hypot(z[0] - a[0], z[1] - a[1])
+  let [at, far] = [0, off]
+  points.forEach((p, i) => {
+    const d = long ? Math.abs((z[0] - a[0]) * (a[1] - p[1]) - (a[0] - p[0]) * (z[1] - a[1])) / long : Math.hypot(p[0] - a[0], p[1] - a[1])
+    if (d > far) [at, far] = [i, d]
+  })
+  return at ? [...simplified(points.slice(0, at + 1), off).slice(0, -1), ...simplified(points.slice(at), off)] : [a, z]
+}
