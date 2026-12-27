@@ -230,6 +230,10 @@ try {
   const salesId = /Added chart "(\d+)"/.exec(sales.text)?.[1]
   const grown = await codex.call('set_slide_chart', { document: deck, slide: n, shape: salesId, kind: 'column', grouping: 'stacked', data: [['', 'Lunch'], ['Mon', 12], ['Tue', 15], ['Wed', 9]], colors: ['#1F4E79'] })
   const badData = await codex.call('set_slide_chart', { document: deck, slide: n, data: [['', 'Lunch'], ['Mon', 'many']] })
+  const chartsOnSlide = () => a.page.evaluate((i) => JSON.parse(window.__slides.doc.elements(i)).filter((el) => el.type === 'chart').length, n - 1)
+  const noAxes = await codex.call('set_slide_chart', { document: deck, slide: n, kind: 'pie', x_title: 'Day' })
+  const manyColors = await codex.call('set_slide_chart', { document: deck, slide: n, shape: salesId, kind: 'pie', colors: ['#111111', '#222222'] })
+  check('set_slide_chart changes nothing when it can’t do all of it', noAxes.error && manyColors.error && (await chartsOnSlide()) === 1, `${noAxes.text}\n${manyColors.text}`)
   const chartNow = await settled(() => a.page.evaluate(([i, id]) => window.__slides.chartInfo(i, Number(id)), [n - 1, salesId]), (c) => c?.kind === 'column')
   const chartRead = (await codex.call('read_document', { document: deck, slide: n })).text
   check('set_slide_chart adds a chart and changes its data and kind', !sales.error && /Mon \| 12 \| 30/.test(sales.text) && !grown.error && badData.error && /isn’t a number/.test(badData.text) && chartNow.series.length === 1 && chartNow.series[0].color.toUpperCase() === '#1F4E79' && chartNow.title === 'Dishes' && /stacked column chart; titled “Dishes”/.test(chartRead) && /Wed \| 9/.test(chartRead), `${sales.text}\n${grown.text}\n${badData.text}\n${JSON.stringify(chartNow)}`)

@@ -66,6 +66,7 @@ fn a_new_chart_is_drawn_changed_and_saved_with_its_workbook() {
     let drawn = serde_json::to_string(&v.paint(&mut host, 0).items).unwrap();
     assert!(drawn.contains("Category 4") && drawn.contains("Series 3"));
     edit(&mut v, id, ChartField::Value, 1, 2, "9.5");
+    edit(&mut v, id, ChartField::Value, 2, 0, "");
     edit(&mut v, id, ChartField::Name, 0, 0, "North & South");
     edit(&mut v, id, ChartField::Title, 0, 0, "Sales");
     edit(&mut v, id, ChartField::Legend, 0, 0, "right");
@@ -76,6 +77,7 @@ fn a_new_chart_is_drawn_changed_and_saved_with_its_workbook() {
     assert!(xml.contains("<c:f>Sheet1!$C$2:$C$5</c:f>") && xml.contains("<c:f>Sheet1!$A$2:$A$5</c:f>"), "{xml}");
     assert!(xml.contains(r#"<c:externalData r:id="rId1"><c:autoUpdate val="0"/></c:externalData></c:chartSpace>"#), "{xml}");
     assert_eq!(cells[0], ["", "North & South", "Series 2", "Series 3", ""]);
+    assert_eq!(cells[1], ["Category 1", "#4.3", "#2.4", "", ""], "a value taken out before it's saved");
     assert_eq!(cells[3], ["Category 3", "#3.5", "#9.5", "#3", ""]);
     let again = SlidesView::open(&bytes).unwrap();
     assert_eq!(data(&again, id), data(&v, id));

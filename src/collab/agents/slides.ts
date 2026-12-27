@@ -348,7 +348,17 @@ function setChart(e: SlidesEngine, args: Args): Answer {
   const data = args.data === undefined ? undefined : chartTable(args.data)
   const colors = (Array.isArray(args.colors) ? args.colors : []).map((c) => (c === null ? null : hexColor(String(c), 'A color')))
   checkSize(args)
-  if (given && !e.chartInfo(i, Number(findShape(e, i, given).el.id))) throw new ToolError(`Shape "${given}" isn’t a chart.`)
+  const was = given ? e.chartInfo(i, Number(findShape(e, i, given).el.id)) : null
+  if (given && !was) throw new ToolError(`Shape "${given}" isn’t a chart.`)
+  // All of it before anything changes, as what's done by then would stay.
+  if (was && !was.grows && (data || kind || grouping)) throw new ToolError('Writan can’t change this chart’s kind, or how much data it has.')
+  if (was && !was.kind && !kind && legend) throw new ToolError('Writan can’t move this chart’s legend.')
+  const to = kind ?? (was ? was.kind : 'column')
+  const round = to === 'pie' || to === 'doughnut'
+  if ((round || (was && !was.axes && !kind)) && (str(args, 'x_title') ?? str(args, 'y_title')) !== undefined) throw new ToolError('This kind of chart has no axes to title.')
+  const count = data?.series.length ?? was?.series.length ?? (round || to === 'scatter' ? 1 : 3)
+  if (colors.length > count) throw new ToolError(`colors has ${colors.length}, and the chart has ${plural(count, 'series', 'series')}.`)
+  for (const k of ['x', 'y']) num(args, k)
   e.run({ cmd: 'setActive', index: i })
   let id = given
   grouped(e, () => {
