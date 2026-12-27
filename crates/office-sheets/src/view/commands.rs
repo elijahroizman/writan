@@ -2782,7 +2782,7 @@ pub(super) fn shift_columns(root: &mut office_core::xml::Element, at: u32, n: i6
 }
 
 /// Gives `n` columns just put in at `at` the width and format of those beside them, where they're the same on
-/// both sides.
+/// both sides, and puts them in the groups both are in.
 fn fill_columns(root: &mut office_core::xml::Element, at: u32, n: i64) {
     use office_core::xml::{Element, Node};
     let Some(cols) = root.child_mut(ns::X, "cols").filter(|_| n > 0 && at > 0) else { return };
@@ -2790,23 +2790,32 @@ fn fill_columns(root: &mut office_core::xml::Element, at: u32, n: i64) {
     let (first, last) = (i64::from(at) + 1, i64::from(at) + n);
     let bound = |c: &Element, k: &str| c.attr(k).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
     let place = |i: i64| cols.elements().position(|c| (bound(c, "min")..=bound(c, "max")).contains(&i));
-    let (Some(left), Some(right)) = (place(first - 1), place(last + 1)) else { return };
-    let looks = |i: usize| {
-        let c = cols.elements().nth(i)?;
-        let mut like = Element::new(ns::X, "col");
-        for name in ["width", "customWidth", "style"] {
-            if let Some(v) = c.attr(name) {
-                like.set_attr("", name, v);
+    let (Some(before), Some(after)) = (place(first - 1), place(last + 1)) else { return };
+    let (Some(left), Some(right)) = (cols.elements().nth(before), cols.elements().nth(after)) else { return };
+    let mut new = Element::new(ns::X, "col").with_attr("", "min", first.to_string()).with_attr("", "max", last.to_string());
+    let looks = ["width", "customWidth", "style"];
+    // The usual width is written down for a hidden one, which is nothing to pass on, and nor is being dragged shut.
+    let shut = |c: &Element| c.attr("width").and_then(|w| w.parse::<f64>().ok()) == Some(0.0);
+    let own = !shut(left) && (left.attr("customWidth").is_some() || left.attr("style").is_some());
+    if own && looks.iter().all(|k| left.attr(k) == right.attr(k)) {
+        for name in looks {
+            if let Some(v) = left.attr(name) {
+                new.set_attr("", name, v);
             }
         }
-        Some(like)
-    };
-    // The usual width is written down for a hidden one, which is nothing to pass on, and nor is being dragged shut.
-    let shut = |l: &Element| l.attr("width").and_then(|w| w.parse::<f64>().ok()) == Some(0.0);
-    let own = |l: &Element| !shut(l) && (l.attr("customWidth").is_some() || l.attr("style").is_some());
-    let Some(like) = looks(left).filter(|l| own(l) && looks(right).as_ref() == Some(l)) else { return };
-    let new = like.with_attr("", "min", first.to_string()).with_attr("", "max", last.to_string());
-    cols.children.insert(right, Node::Element(new));
+    }
+    let level = super::outline::level(left).min(super::outline::level(right));
+    if level > 0 {
+        new.set_attr("", "outlineLevel", level.to_string());
+        // Excel asks for a width.
+        let wide = [left, right].into_iter().find(|c| !shut(c)).and_then(|c| c.attr("width"));
+        if let Some(w) = wide.filter(|_| new.attr("width").is_none()) {
+            new.set_attr("", "width", w);
+        }
+    }
+    if new.attrs.len() > 2 {
+        cols.children.insert(after, Node::Element(new));
+    }
 }
 
 /// Moves the page breaks in `list` with the rows or columns they come before. One before a deleted

@@ -13,6 +13,7 @@ import { darkHtml, useDarkPage } from '../pageColors'
 import { ChartSvg } from './Chart'
 import type { ChartView, Geometry, GridCell, GridNode, PictureView, SheetsEngine } from './engine'
 import { columnName, HEAD_H, HEAD_W } from './engine'
+import { Outline, outlineRoom } from './Outline'
 import { EXCEL_LINK_CLIPBOARD, selectionToA1 } from '../../links/excelLinks'
 import { copiedWith, rememberCopy, type SheetClipboard } from './clipboard'
 import './grid.css'
@@ -354,6 +355,7 @@ export const Grid = memo(function Grid({
     }
   }, [])
 
+  const [outlineW, outlineH] = outlineRoom(g)
   // Frozen rows and columns stay put over the rest, which starts below and right of them.
   const [pinR, pinC] = g.pinned(view.w, view.h, z)
   const pinW = g.x(pinC) * z
@@ -1164,7 +1166,9 @@ export const Grid = memo(function Grid({
   )
 
   return (
-    <div className={`sg-scroller ${usePainting(engine, !engine.readOnly)}`} dir={g.rtl ? 'rtl' : 'ltr'} ref={scroller} onMouseMove={onHoverCell && engine.commentsOf(sheet).length ? hover : undefined} onMouseLeave={() => onHoverCell?.(null)} onScroll={() => onHoverCell?.(null)} onContextMenu={(e) => {
+    <>
+    <Outline engine={engine} sheet={sheet} g={g} z={z} pinned={[pinR, pinC]} scroller={scroller} view={{ r0, r1, c0, c1 }} />
+    <div className={`sg-scroller ${usePainting(engine, !engine.readOnly)}`} dir={g.rtl ? 'rtl' : 'ltr'} style={outlineW || outlineH ? { insetInlineStart: outlineW, top: outlineH } : undefined} ref={scroller} onMouseMove={onHoverCell && engine.commentsOf(sheet).length ? hover : undefined} onMouseLeave={() => onHoverCell?.(null)} onScroll={() => onHoverCell?.(null)} onContextMenu={(e) => {
       // The cell being typed in keeps the web view's menu, with its spelling corrections.
       if ((e.target as Element).closest('.sg-editor')) return
       e.preventDefault()
@@ -1215,6 +1219,7 @@ export const Grid = memo(function Grid({
         />
       </div>
     </div>
+    </>
   )
 })
 
