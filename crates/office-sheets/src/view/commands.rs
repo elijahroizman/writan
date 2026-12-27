@@ -2731,6 +2731,10 @@ fn shift_rules(s: &mut Sheet, target: &str, local: bool, axis: Axis, at: u32, n:
         }
         changed = true;
     }
+    if local && !rows && shift_columns(&mut root, at, n) {
+        fill_columns(&mut root, at, n);
+        changed = true;
+    }
     changed |= local && shift_breaks(&mut root, if rows { "rowBreaks" } else { "colBreaks" }, at, n, max);
     for el in root.elements_mut().filter(|e| matches!(e.local.as_str(), "conditionalFormatting" | "dataValidations" | "extLst")) {
         walk(el, &sqref, &rebase, &formula, (0, 0));
@@ -2743,6 +2747,61 @@ fn shift_rules(s: &mut Sheet, target: &str, local: bool, axis: Axis, at: u32, n:
         crate::rules::prune_ext(&mut root);
         s.origin = office_core::model::Origin::new(root);
     }
+}
+
+/// Moves the columns' widths, formats and the like with them. New ones say nothing of their own, however the
+/// file bundles those around them.
+pub(super) fn shift_columns(root: &mut office_core::xml::Element, at: u32, n: i64) -> bool {
+    use office_core::xml::{Element, Node};
+    let Some(cols) = root.child_mut(ns::X, "cols") else { return false };
+    let span = |col: &Element, a: u32, b: u32| {
+        let moved = shift_span(a, b, at, n, crate::MAX_COLS)?;
+        Some(Node::Element(col.clone().with_attr("", "min", (moved.0 + 1).to_string()).with_attr("", "max", (moved.1 + 1).to_string())))
+    };
+    let mut out = Vec::new();
+    for node in std::mem::take(&mut cols.children) {
+        let Node::Element(col) = &node else { continue };
+        let line = |k: &str| col.attr(k).and_then(|v| v.parse::<u32>().ok()).and_then(|v| v.checked_sub(1));
+        let (Some(a), Some(b)) = (line("min"), line("max")) else { continue };
+        if n > 0 && a < at && at <= b {
+            out.extend([span(col, a, at - 1), span(col, at, b)].into_iter().flatten());
+        } else {
+            out.extend(span(col, a, b));
+        }
+    }
+    cols.children = out;
+    if cols.children.is_empty() {
+        root.remove_children(ns::X, "cols");
+    }
+    true
+}
+
+/// Gives `n` columns just put in at `at` the width and format of those beside them, where they're the same on
+/// both sides.
+fn fill_columns(root: &mut office_core::xml::Element, at: u32, n: i64) {
+    use office_core::xml::{Element, Node};
+    let Some(cols) = root.child_mut(ns::X, "cols").filter(|_| n > 0 && at > 0) else { return };
+    // As the file counts them, from 1.
+    let (first, last) = (i64::from(at) + 1, i64::from(at) + n);
+    let bound = |c: &Element, k: &str| c.attr(k).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+    let place = |i: i64| cols.elements().position(|c| (bound(c, "min")..=bound(c, "max")).contains(&i));
+    let (Some(left), Some(right)) = (place(first - 1), place(last + 1)) else { return };
+    let looks = |i: usize| {
+        let c = cols.elements().nth(i)?;
+        let mut like = Element::new(ns::X, "col");
+        for name in ["width", "customWidth", "style"] {
+            if let Some(v) = c.attr(name) {
+                like.set_attr("", name, v);
+            }
+        }
+        Some(like)
+    };
+    // The usual width is written down for a hidden one, which is nothing to pass on, and nor is being dragged shut.
+    let shut = |l: &Element| l.attr("width").and_then(|w| w.parse::<f64>().ok()) == Some(0.0);
+    let own = |l: &Element| !shut(l) && (l.attr("customWidth").is_some() || l.attr("style").is_some());
+    let Some(like) = looks(left).filter(|l| own(l) && looks(right).as_ref() == Some(l)) else { return };
+    let new = like.with_attr("", "min", first.to_string()).with_attr("", "max", last.to_string());
+    cols.children.insert(right, Node::Element(new));
 }
 
 /// Moves the page breaks in `list` with the rows or columns they come before. One before a deleted

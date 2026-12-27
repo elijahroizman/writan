@@ -88,7 +88,7 @@ export const SHEETS_TOOLS: Tool[] = [
   },
   {
     name: 'resize_rows_columns',
-    description: 'Excel: sets column widths and row heights, in pixels.',
+    description: 'Excel: sets column widths and row heights, in pixels, and hides or shows columns and rows.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -98,6 +98,7 @@ export const SHEETS_TOOLS: Tool[] = [
         width: { type: ['number', 'string'], description: 'Pixels, or "auto" for the default.' },
         rows: { type: 'string', description: 'Like "3:10".' },
         height: { type: ['number', 'string'], description: 'Pixels, or "auto" for the default.' },
+        hidden: { type: 'boolean', description: 'true hides the columns and rows given, false shows them.' },
       },
       required: ['document'],
     },
@@ -284,6 +285,19 @@ export function readSheets(e: SheetsEngine, args: Args): string {
     if (cells.length) out.push(cells.join(' | '))
   }
   if (out.length === 1) out.push('(empty)')
+  const hidden = (sizes: [number, number][], name: (i: number) => string) => {
+    const runs: [number, number][] = []
+    for (const [i, size] of sizes) {
+      if (size !== 0) continue
+      const last = runs.at(-1)
+      if (last && last[1] === i - 1) last[1] = i
+      else runs.push([i, i])
+    }
+    return runs.slice(0, 20).map(([a, b]) => `${name(a)}:${name(b)}`).join(', ') + (runs.length > 20 ? ' and more' : '')
+  }
+  const [rowsOff, colsOff] = [hidden(g.heights, (i) => String(i + 1)), hidden(g.widths, columnName)]
+  if (rowsOff) out.push(`Hidden rows: ${rowsOff}.`)
+  if (colsOff) out.push(`Hidden columns: ${colsOff}.`)
   const charts = e.chartsOf(s)
   if (charts.length) out.push('', 'Charts:', ...charts.map((c, i) => `- ${describeChart(c, i + 1)}`))
   return out.join('\n')
@@ -508,7 +522,14 @@ export function sheetsTool(e: SheetsEngine, name: string, args: Args): Answer {
     case 'resize_rows_columns': {
       const cols = str(args, 'columns')
       const rows = str(args, 'rows')
-      if (!cols && !rows) throw new ToolError('Give columns (like "B:D") with width, or rows (like "3:10") with height.')
+      if (!cols && !rows) throw new ToolError('Give columns (like "B:D") with width, or rows (like "3:10") with height, or hidden with either.')
+      const hidden = bool(args, 'hidden')
+      const hide = (rows: boolean, [from, to]: [number, number]) => {
+        const out = e.run<{ error?: string } | null>({ cmd: 'hideLines', sheet: s, rows, from, to, hide: hidden })
+        if (out?.error) throw new ToolError(out.error)
+      }
+      // Hiding needs no size.
+      const sized = (k: string) => hidden === undefined || args[k] !== undefined
       const px = (k: string) => {
         const v = args[k]
         if (v === 'auto') return null
@@ -517,17 +538,19 @@ export function sheetsTool(e: SheetsEngine, name: string, args: Args): Answer {
         if (n < 0 || n > 2000) throw new ToolError(`${k} is from 0 to 2000 pixels.`)
         return n
       }
-      if (cols) {
-        const [a, b] = span(cols, false)
-        const w = px('width')
-        for (let c = a; c <= b; c++) e.run({ cmd: 'columnWidth', sheet: s, col: c, px: w })
-      }
-      if (rows) {
-        const [a, b] = span(rows, true)
-        const h = px('height')
-        for (let r = a; r <= b; r++) e.run({ cmd: 'rowHeight', sheet: s, row: r, px: h })
-      }
-      return { text: `Set ${[cols && `columns ${cols}`, rows && `rows ${rows}`].filter(Boolean).join(' and ')}.` }
+      // All of it is read before any of it is done.
+      const wide = cols ? { at: span(cols, false), size: sized('width') ? px('width') : undefined } : null
+      const tall = rows ? { at: span(rows, true), size: sized('height') ? px('height') : undefined } : null
+      if (hidden && tall && tall.at[1] - tall.at[0] >= 100_000) throw new ToolError('Hide up to 100,000 rows at a time.')
+      grouped(e, () => {
+        for (const [part, isRows] of [[wide, false], [tall, true]] as const) {
+          if (!part) continue
+          const { at: [from, to], size } = part
+          if (size !== undefined) for (let i = from; i <= to; i++) e.run(isRows ? { cmd: 'rowHeight', sheet: s, row: i, px: size } : { cmd: 'columnWidth', sheet: s, col: i, px: size })
+          if (hidden !== undefined) hide(isRows, part.at)
+        }
+      })
+      return { text: `${hidden === undefined ? 'Set' : hidden ? 'Hid' : 'Showed'} ${[cols && `columns ${cols}`, rows && `rows ${rows}`].filter(Boolean).join(' and ')}.` }
     }
     case 'page_setup': {
       let printed = printedSetup(e, s)
@@ -754,12 +777,14 @@ export async function viewSheet(e: SheetsEngine, args: Args, type: 'image/jpeg' 
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
     for (let c = cells.c0; c <= cells.c1; c++) {
+      if (g.x(c + 1) <= g.x(c)) continue
       ctx.fillStyle = '#d4d4d4'
       if (c > cells.c0) ctx.fillRect(g.left(g.x(c), 0) - 0.5, area.y, 1, HEAD_H)
       ctx.fillStyle = '#6b6b6b'
       ctx.fillText(columnName(c), g.left((g.x(c) + g.x(c + 1)) / 2, 0), area.y + HEAD_H / 2 + 0.5)
     }
     for (let r = cells.r0; r <= cells.r1; r++) {
+      if (g.y(r + 1) <= g.y(r)) continue
       ctx.fillStyle = '#d4d4d4'
       if (r > cells.r0) ctx.fillRect(rows, g.y(r) - 0.5, HEAD_W, 1)
       ctx.fillStyle = '#6b6b6b'
