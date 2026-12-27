@@ -23,6 +23,7 @@ pub mod history;
 mod icons;
 pub(crate) mod lines;
 pub mod on_demand;
+pub mod outline;
 pub mod page_setup;
 mod painter;
 mod print;
@@ -490,6 +491,16 @@ pub struct Grid {
     pub row_breaks: Vec<u32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub col_breaks: Vec<u32>,
+    /// Groups of rows and of columns, outer ones before those in them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub row_groups: Vec<outline::Group>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub col_groups: Vec<outline::Group>,
+    /// The rows and the columns that sum groups up are before them, not after.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub summary_above: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub summary_left: bool,
     #[serde(skip)]
     pub(crate) col_axis: SparseAxis,
     #[serde(skip)]
@@ -864,7 +875,10 @@ impl SheetsView {
         if self.kind == Kind::Csv {
             crate::write_csv(&self.doc)
         } else {
-            compiler.write_as::<Xlsx>(&self.doc)
+            let was = outline::say_depths(self.sheets_mut());
+            let out = compiler.write_as::<Xlsx>(&self.doc);
+            was.into_iter().for_each(|(i, origin)| self.sheets_mut()[i].origin = origin);
+            out
         }
     }
 
@@ -1324,7 +1338,12 @@ impl SheetsView {
         let heights = normalize_custom_sizes(heights, rows);
         let col_axis = SparseAxis::from_sorted_unique(cols, default_width, &widths);
         let row_axis = SparseAxis::from_sorted_unique(rows, default_height, &heights);
+        let ((row_groups, summary_above), (col_groups, summary_left)) = (outline::read(s, true), outline::read(s, false));
         Grid {
+            row_groups,
+            col_groups,
+            summary_above,
+            summary_left,
             rows,
             cols,
             content,
