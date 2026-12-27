@@ -99,10 +99,12 @@ try {
   check('the keyboard is back in the cells', await page.evaluate(() => document.activeElement?.classList.contains('sg-input')))
   await page.mouse.click(...(await cell(6, 0)))
   await page.keyboard.press('Control+Alt+M')
-  await page.getByPlaceholder('Add a comment').waitFor()
+  await page.getByPlaceholder('Add a comment').fill('Half a thought')
   await page.mouse.click(...(await cell(1, 0)), { button: 'right' })
   await page.getByRole('menuitem', { name: 'Add note' }).click()
   check('adding on another cell goes on there', (await active.locator('.comment-quote').first().textContent()) === 'A2')
+  await page.keyboard.type('.')
+  check('with what was written, and the keyboard', (await page.getByPlaceholder('Add a note').inputValue()) === 'Half a thought.', await page.getByPlaceholder('Add a note').inputValue())
   await page.getByPlaceholder('Add a note').fill('Everything on the trip')
   await page.getByRole('button', { name: 'Add note', exact: true }).click()
   const all = ['A2 · Note: Everything on the trip', 'B3 x: Is this the final number? / Finance says yes / Thanks, all', 'A4 · Note: From the March invoice', 'B5: Book by Friday']
