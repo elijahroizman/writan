@@ -1,6 +1,6 @@
 //! Formulas that fill more cells than their own: typing, resizing, blocking, undoing, moving and
 //! saving them.
-use office_core::model::{CellRef, Kind, Range};
+use office_core::model::{CellRef, Kind, Range, Spilled, Value};
 use office_core::opc::Package;
 use office_sheets::view::SheetsView;
 
@@ -944,6 +944,25 @@ fn groups_in_groups_have_subtotals_unless_told() {
     check(&[], &cases);
 }
 
+/// OFFSET and INDEX read as far as the array's first value would say, which takes in their own cell,
+/// only until it's known that something is in the array's way.
+#[test]
+fn what_reads_as_far_as_a_blocked_array_says_isnt_circular() {
+    for formula in ["=SUM(OFFSET(A1,0,0,A2,1))", "=SUM(A1:INDEX(A1:A20,A2))"] {
+        let mut v = book(&[("A2", "=SEQUENCE(3,1,9)"), ("A3", "x"), ("A5", formula), ("B5", "=A5")]);
+        let wanted = "#SPILL! .|x .|. .|#SPILL! #SPILL!";
+        assert_eq!(shown(&v, "A2:B5"), wanted, "{formula}");
+        let mut back = SheetsView::open_with_now(&v.save().unwrap(), "x.xlsx", Some(46000.0)).unwrap();
+        assert_eq!(shown(&back, "A2:B5"), wanted, "{formula}, opened");
+        // Once nothing is in its way, they are.
+        set(&mut back, &[("A3", "")]);
+        assert_eq!(back.circular().first(), Some(&(0, at("A5"))), "{formula}, unblocked");
+        v.doc_mut();
+        v.set_now(46001.0);
+        assert_eq!((shown(&v, "A2:B5").as_str(), v.circular()), (wanted, &[][..]), "{formula}, worked out again");
+    }
+}
+
 /// Every cell with something in it: where, what it shows and what typing it again would be.
 fn everything(v: &SheetsView) -> Vec<((usize, CellRef), String, String)> {
     let cells = (0..v.sheets().len()).flat_map(|s| (0..22).flat_map(move |r| (0..14).map(move |c| (s, CellRef::new(r, c)))));
@@ -954,6 +973,16 @@ fn everything(v: &SheetsView) -> Vec<((usize, CellRef), String, String)> {
         |(at, info)| if info.input.starts_with('=') { (at, info.display, info.input) } else { (at, name(info.display), name(info.input)) },
     )
     .collect()
+}
+
+/// Whether an error with no name in files was pasted as a value: a formula that reads it shows another
+/// one once it's saved.
+fn unnamed_values(v: &SheetsView) -> bool {
+    let mut cells = v.sheets().iter().flat_map(|s| &s.rows).flat_map(|r| &r.cells);
+    cells.any(|c| {
+        let own = c.formula.is_none() && c.spilled == Spilled::No;
+        own && matches!(&c.value, Value::Error(e) if matches!(&**e, "#SPILL!" | "#CALC!"))
+    })
 }
 
 /// Whatever is done around arrays, undoing and redoing it, opening the file again and working all of
@@ -1045,18 +1074,22 @@ fn random_edits_around_arrays_hold() {
             }
             done.push(format!("{kind} {cell} {text} {range:?} {to:?}"));
             let after = everything(&v);
-            let bytes = v.save().unwrap();
-            let mut back = SheetsView::open_with_now(&bytes, "x.xlsx", Some(46000.0)).unwrap();
-            assert_eq!(everything(&back), after, "round {round}, opened again: {done:#?}");
-            back.doc_mut();
-            back.set_now(46001.0);
-            assert_eq!(everything(&back), after, "round {round}, worked out again: {done:#?}");
             if after != before {
                 assert!(v.undo());
                 assert_eq!(everything(&v), before, "round {round}, undone: {done:#?}");
                 assert!(v.redo());
                 assert_eq!(everything(&v), after, "round {round}, redone: {done:#?}");
             }
+            if unnamed_values(&v) {
+                assert!(v.undo());
+                continue;
+            }
+            let bytes = v.save().unwrap();
+            let mut back = SheetsView::open_with_now(&bytes, "x.xlsx", Some(46000.0)).unwrap();
+            assert_eq!(everything(&back), after, "round {round}, opened again: {done:#?}");
+            back.doc_mut();
+            back.set_now(46001.0);
+            assert_eq!(everything(&back), after, "round {round}, worked out again: {done:#?}");
         }
     }
 }

@@ -1177,12 +1177,11 @@ impl SheetsView {
         }
         for r in &mut s.rows {
             if r.index >= at && (n > 0 || i64::from(r.index) >= i64::from(at).saturating_sub(n)) {
-                let from = r.index;
                 r.index = i64::from(r.index).saturating_add(n).clamp(0, i64::from(crate::MAX_ROWS - 1)) as u32;
                 r.origin = clear_attr(&r.origin, "r");
                 for c in &mut r.cells {
                     if c.origin.get().is_some() {
-                        c.origin = crate::spill::moved(c, CellRef::new(from, c.col), CellRef::new(r.index, c.col));
+                        c.origin = crate::spill::moved(c, CellRef::new(r.index, c.col));
                     }
                 }
             }
@@ -1256,10 +1255,9 @@ impl SheetsView {
             }
             for c in &mut r.cells {
                 if c.col >= at {
-                    let from = c.col;
                     c.col = i64::from(c.col).saturating_add(n).clamp(0, i64::from(crate::MAX_COLS - 1)) as u32;
                     if c.origin.get().is_some() {
-                        c.origin = crate::spill::moved(c, CellRef::new(r.index, from), CellRef::new(r.index, c.col));
+                        c.origin = crate::spill::moved(c, CellRef::new(r.index, c.col));
                     }
                 }
             }

@@ -706,6 +706,8 @@ impl SheetsView {
     /// none when nothing of the entry is left to take back. `made` is the entry as it was made.
     /// What stays because someone else changed it since is noted (`undo_stays`).
     pub(crate) fn shared_replay(&mut self, mut steps: Vec<CStep>, made: &[CStep], whole: bool, mixed: bool) -> Vec<CStep> {
+        // It holds the sheets as they were, and nothing it did is left to take back.
+        steps.retain(|s| !moves_none(s));
         main_first(&mut steps);
         let (mut done, mut stays) = (Vec::new(), true);
         if !mixed || self.refit(&mut steps, made, whole) {
@@ -1416,7 +1418,7 @@ impl SheetsView {
                 let text = |c: &Option<SheetCell>| c.as_ref().and_then(|c| c.formula.clone());
                 if from != at || text(made) != text(new) {
                     if let Some(c) = new {
-                        c.origin = crate::spill::moved(c, *from, *at);
+                        c.origin = crate::spill::moved(c, *at);
                     }
                 }
             }
@@ -2584,6 +2586,13 @@ fn moves_places(step: &CStep) -> bool {
     matches!(step, Sheet { .. } | Book { .. } | InsertSheet { .. } | RemoveSheet { .. } | MoveSheet { .. })
 }
 
+/// Whether none of the rows or columns a step in the history put in are left: the change was lost, or
+/// others deleted them.
+fn moves_none(step: &CStep) -> bool {
+    let (CStep::Sheet { moved: Some(lines), .. } | CStep::Book { moved: Some(lines), .. }) = step else { return false };
+    !lines.is_empty() && lines.iter().all(|s| s.n == 0)
+}
+
 /// Whether two steps change the same thing.
 fn same_place(a: &CStep, b: &CStep) -> bool {
     std::mem::discriminant(a) == std::mem::discriminant(b)
@@ -2739,7 +2748,7 @@ impl Moved {
                         if let Some(to) = to {
                             // An array's markup has its text, and the cells it fills.
                             for c in old.iter_mut().chain(new.iter_mut()).filter(|c| crate::spill::is_array(c)) {
-                                c.origin = crate::spill::moved(c, *at, to);
+                                c.origin = crate::spill::moved(c, to);
                             }
                             *at = to;
                             old.iter_mut().chain(new).for_each(|c| c.col = to.col);
@@ -3628,6 +3637,38 @@ mod tests {
         }
     }
 
+    /// One entered with Ctrl+Shift+Enter. Its range has moved already in what history has of its cell.
+    #[test]
+    fn an_array_stays_one_when_its_cell_changes_as_a_row_above_goes() {
+        let mut doc = SheetsView::blank(office_core::model::Kind::Sheets);
+        for row in 1..=9 {
+            doc.set_input(0, at(&format!("A{row}")), &row.to_string());
+            doc.set_input(0, at(&format!("B{row}")), "2");
+        }
+        doc.set_input(0, at("G15"), "=SUM(A1:A9)");
+        let bytes = doc.save().unwrap();
+        let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
+        let sheet = String::from_utf8(part(&bytes, "xl/worksheets/sheet1.xml")).unwrap();
+        let array = |cell: &str| format!("<f t=\"array\" ref=\"{cell}\">SUM(A1:A9*B1:B9)</f>");
+        assert!(sheet.contains("<f>SUM(A1:A9)</f>"));
+        pkg.replace("xl/worksheets/sheet1.xml", sheet.replace("<f>SUM(A1:A9)</f>", &array("G15")).into_bytes()).unwrap();
+        let bytes = pkg.to_bytes().unwrap();
+        for order in [[0, 1], [1, 0]] {
+            let mut room = Room::new(&bytes, 2);
+            let g15 = Range { start: at("G15"), end: at("G15") };
+            room.views[1].format(0, g15, &FormatPatch { bold: Some(true), ..Default::default() });
+            room.views[0].shift_rows(0, 11, -1);
+            order.into_iter().for_each(|i| room.send(i));
+            room.sync();
+            room.agree();
+            for v in &mut room.views {
+                assert_eq!(v.cell_info(0, at("G14")).display, "90", "{order:?}");
+                let sheet = String::from_utf8(part(&v.save().unwrap(), "xl/worksheets/sheet1.xml")).unwrap();
+                assert!(sheet.contains(&array("G14")), "{order:?}: {sheet}");
+            }
+        }
+    }
+
     /// Values pasted over the array that showed them are everyone's.
     #[test]
     fn values_pasted_over_an_array_are_on_every_copy() {
@@ -4404,6 +4445,16 @@ mod tests {
             }
             _ => unreachable!("{kind}"),
         }
+    }
+
+    /// The row and number of each item down column A. Not a formula that shows one: that shows
+    /// something else once what it reads changes, or it's undone.
+    fn items_in(v: &SheetsView) -> Vec<(u32, u32)> {
+        let item = |c: &SheetCell| match &c.value {
+            Value::Text(t) if c.col == 0 && c.formula.is_none() && !c.spilled.yes() => t.strip_prefix("item")?.parse().ok(),
+            _ => None,
+        };
+        v.sheets()[0].rows.iter().filter_map(|r| Some((r.index, item(r.cells.first()?)?))).collect()
     }
 
     /// Each thing [`put_on_item`] put somewhere: what it's on and the item it's for. A reference to
@@ -5651,6 +5702,37 @@ mod tests {
         }
     }
 
+    /// A row put in with a change that was dropped, as someone typed in another row it deleted: undoing it
+    /// put the sheets back as they were before, over what they have now.
+    #[test]
+    fn undoing_a_row_that_was_lost_changes_nothing() {
+        for far in [false, true] {
+            let mut room = items();
+            if far {
+                // Then the step holds the whole workbook.
+                room.views[0].add_sheet();
+                put_on_item(&mut room.views[0], "far rule", 4, 5);
+                room.sync();
+            }
+            room.views[1].shift_rows(0, 1, 1);
+            room.views[1].shift_rows(0, 7, -1);
+            room.views[0].set_input(0, at("F7"), "theirs");
+            room.send(0);
+            room.send(1);
+            room.sync();
+            assert_eq!(room.views[1].collab_lost().as_array().unwrap().len(), 1, "far {far}");
+            room.views[0].shift_rows(0, 0, 1);
+            room.sync();
+            let before = room.agree();
+            assert_eq!(says(&room.views[1], "A3"), "item2");
+            assert!(!room.views[1].undo(), "far {far}");
+            assert_eq!(room.views[1].undo_stays(), Stays::Nothing, "far {far}");
+            assert!(!room.views[1].redo(), "far {far}");
+            room.sync();
+            assert_eq!(room.agree(), before, "far {far}");
+        }
+    }
+
     /// Two people type words and formulas, and insert and delete rows, columns and sheets: undoing
     /// all that one did leaves what the other typed in their own cells, each beside its own item, and
     /// every copy the same.
@@ -5688,19 +5770,12 @@ mod tests {
                     }
                     13 if who == 0 => v.set_row_height(sheet, next(9), Some(77.0)),
                     14 if who == 0 && v.sheets().len() > 1 => {
-                        let of: Vec<(u32, String)> = v.sheets()[0]
-                            .rows
-                            .iter()
-                            .filter_map(|r| match r.cells.first().map(|c| (c.col, &c.value)) {
-                                Some((0, Value::Text(t))) if t.starts_with("item") => Some((r.index, t.to_string())),
-                                _ => None,
-                            })
-                            .collect();
-                        if let Some((row, item)) = of.get(next(of.len().max(1) as u32) as usize) {
+                        let of = items_in(v);
+                        if let Some((row, n)) = of.get(next(of.len().max(1) as u32) as usize) {
                             // Often over one that's there, which the other's rows have moved.
                             let row_to = 20 + next(3);
                             v.set_input(1, CellRef::new(row_to, 7), &format!("=Sheet1!A{}", row + 1));
-                            v.set_input(1, CellRef::new(row_to, 8), &format!("is {item}"));
+                            v.set_input(1, CellRef::new(row_to, 8), &format!("is item{n}"));
                         }
                     }
                     0 => v.shift_rows(sheet, next(6), 1 + i64::from(next(2))),
@@ -6213,12 +6288,7 @@ mod tests {
                         11 => v.paste(sheet, Range { start: cell, end: cell }, "p\tq\nr\ts", None),
                         // What's on an item says which.
                         12..=17 => {
-                            let s = &v.sheets()[0];
-                            let rows = s.rows.iter().filter_map(|r| match r.cells.first().map(|c| (c.col, &c.value)) {
-                                Some((0, Value::Text(t))) => Some((r.index, t.strip_prefix("item")?.parse().ok()?)),
-                                _ => None,
-                            });
-                            let items: Vec<(u32, u32)> = rows.collect();
+                            let items = items_in(v);
                             if let Some((row, n)) = items.get(next(items.len().max(1) as u32) as usize) {
                                 let kind = KINDS[next(KINDS.len() as u32) as usize];
                                 // Each on its own sheet still.
