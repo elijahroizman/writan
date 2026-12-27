@@ -233,9 +233,10 @@ impl SlidesView {
         let look = if self.sel.editing.is_some() {
             let blocks = frame_blocks(f);
             let (from, to) = self.text_reach(&blocks)?;
+            let caret = self.sel.editing.as_ref()?.sel.is_collapsed();
             let at = if from == to { from.offset } else { from.offset + 1 };
             let p = pos::para(&blocks, &from.path)?;
-            let paras = from == to || (from.offset == 0 && (from.path != to.path || to.offset == run_text::len(p)));
+            let paras = caret || (from.offset == 0 && (from.path != to.path || to.offset == run_text::len(p)));
             Look { shape: None, text: Some(self.text_look(slide, f, p, at, cell_of(&from.path), paras)) }
         } else {
             let first = match &f.content {
@@ -310,19 +311,20 @@ impl SlidesView {
             let was = f.clone();
             let blocks = frame_blocks(&was);
             let Some((from, to)) = self.text_reach(&blocks) else { return false };
+            let caret = e.sel.is_collapsed();
             let mut pending = None;
             with_frame_blocks(f, |blocks| {
                 for path in pos::paras_between(blocks, &from.path, &to.path) {
                     let Some(p) = pos::para_mut(blocks, &path) else { continue };
                     let len = run_text::len(p);
                     let (mut a, mut b) = (if path == from.path { from.offset } else { 0 }, if path == to.path { to.offset } else { len });
-                    if from == to {
+                    if caret {
                         (a, b) = para::word_at(&run_text::flat(p).text, from.offset);
                     }
-                    let reach = if from == to || (a == 0 && b == len) { Reach::Para(a, b) } else { Reach::Text(a, b) };
+                    let reach = if caret || (a == 0 && b == len) { Reach::Para(a, b) } else { Reach::Text(a, b) };
                     let rpr = self.paint_para(slide, &was, p, cell_of(&path), ink, reach);
                     // No word at the caret: what's typed there looks so.
-                    if from == to && a == b && len > 0 {
+                    if caret && a == b && len > 0 {
                         pending = Some(read_run_props(&rpr));
                     }
                 }

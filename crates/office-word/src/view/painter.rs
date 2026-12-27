@@ -128,8 +128,9 @@ fn settle_fonts(rpr: &mut Element, here: &Element, there: &Element) {
 }
 
 impl WordView {
-    /// Where the selection starts and ends, without a paragraph it only touches the start of.
-    fn reach(&self) -> (Pos, Pos) {
+    /// Where the selection starts and ends, without a paragraph it only touches the start of, and
+    /// whether it's a caret.
+    fn reach(&self) -> (Pos, Pos, bool) {
         let blocks = self.blocks(self.story);
         let (from, mut to) = self.sel.ordered();
         // A selection that ends where a paragraph starts has none of that one.
@@ -139,7 +140,7 @@ impl WordView {
                 to = Pos::new(path, end);
             }
         }
-        (from, to)
+        (from, to, self.sel.is_collapsed())
     }
 
     /// The `w:rPr` a paragraph and a run get from their styles and the document's defaults.
@@ -176,7 +177,7 @@ impl WordView {
         if self.picked.is_some() {
             return None;
         }
-        let (from, to) = self.reach();
+        let (from, to, caret) = self.reach();
         let p = pos::para(self.blocks(self.story), &from.path)?;
         // The first selected letter, or the one before the caret.
         let at = if from == to { from.offset } else { from.offset + 1 };
@@ -192,7 +193,7 @@ impl WordView {
         let sheet = crate::style_sheet(&self.doc);
         let char_style = run.child(ns::W, "rStyle").and_then(val).map(str::to_string);
         let under = self.inherited(&Sheet::of(&sheet), p.props.style.as_deref(), char_style.as_deref());
-        let whole = from == to || (from.offset == 0 && (from.path != to.path || to.offset == text::len(p)));
+        let whole = caret || (from.offset == 0 && (from.path != to.path || to.offset == text::len(p)));
         let para = whole.then(|| {
             let mut ppr = para_markup(p);
             keep(&mut ppr, None, PARA_KEEPS, PPR);
@@ -212,8 +213,14 @@ impl WordView {
         if self.picked.is_some() {
             return false;
         }
-        let (from, to) = self.reach();
-        let ppr = look.para.as_deref().and_then(read);
+        let (from, to, caret) = self.reach();
+        // Part of a paragraph takes only the text's look.
+        let whole =
+            |path: &pos::Path, len: u32| caret || ((*path != from.path || from.offset == 0) && (*path != to.path || to.offset == len));
+        let blocks = self.blocks(self.story);
+        let paths = pos::paras_between(blocks, &from.path, &to.path);
+        let any = paths.iter().any(|path| pos::para(blocks, path).is_some_and(|p| whole(path, text::len(p))));
+        let ppr = look.para.as_deref().filter(|_| any).and_then(read);
         let mut styled = true;
         let ppr = ppr.map(|mut ppr| {
             if elsewhere {
@@ -254,15 +261,14 @@ impl WordView {
 
         let blocks = self.blocks(self.story);
         let mut changed: Vec<(pos::Path, Paragraph, Paragraph)> = Vec::new();
-        for path in pos::paras_between(blocks, &from.path, &to.path) {
+        for path in paths {
             let Some(before) = pos::para(blocks, &path) else { continue };
             let len = text::len(before);
             let (mut a, mut b) = (if path == from.path { from.offset } else { 0 }, if path == to.path { to.offset } else { len });
-            if from == to {
+            if caret {
                 (a, b) = para::word_at(&text::flat(before).text, from.offset);
             }
-            // Part of a paragraph takes only the text's look.
-            let whole = from == to || (a == 0 && b == len);
+            let whole = whole(&path, len);
             let mut p = before.clone();
             if let Some(ppr) = ppr.as_ref().filter(|_| whole) {
                 let mut new = ppr.clone();
@@ -276,7 +282,7 @@ impl WordView {
             text::change_runs(&mut p, a, b, &|r| paint_run(r, &rpr, &theme));
             // The mark goes with a paragraph's end, and is all an empty paragraph shows. A change to
             // it can't be tracked where there's text.
-            if len == 0 || (from != to && whole && !self.tracking()) {
+            if len == 0 || (!caret && whole && !self.tracking()) {
                 let was = mark_markup(before, &theme);
                 let mut new = rpr.clone();
                 keep(&mut new, Some(&was), RUN_KEEPS, RPR);
@@ -292,7 +298,7 @@ impl WordView {
             }
         }
         // A caret with no word at it: what's typed there looks so.
-        if from == to {
+        if caret {
             if let Some(p) = pos::para(blocks, &from.path) {
                 let (a, b) = para::word_at(&text::flat(p).text, from.offset);
                 if a == b && text::len(p) > 0 {
