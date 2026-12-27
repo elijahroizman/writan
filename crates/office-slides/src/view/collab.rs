@@ -1690,7 +1690,7 @@ mod tests {
                 (designs(v), themes, v.slide_size(), v.slides().to_vec())
             };
             let before = looks(&room.views[0]);
-            let mut theirs: Vec<(String, u32)> = Vec::new();
+            let (mut theirs, mut agents) = (Vec::<(String, u32)>::new(), Vec::<(String, u32)>::new());
             let has = |v: &SlidesView, part: &str, id| {
                 v.design_index(part).and_then(|at| v.slide(DESIGNS + at)).is_some_and(|s| s.frames.iter().any(|f| f.id == id))
             };
@@ -1702,7 +1702,7 @@ mod tests {
                 match next(11) {
                     0 | 1 => {
                         v.set_active(at);
-                        v.insert_shape("rect");
+                        agents.push((v.slide(at).unwrap().part.clone().unwrap(), v.insert_shape("rect")));
                     }
                     2 => {
                         v.set_active(at);
@@ -1764,6 +1764,7 @@ mod tests {
             for v in &room.views {
                 assert!(same(&looks(v), &looks(&room.views[0])), "round {round}: not the same");
                 assert!(was.iter().all(|(p, id)| has(v, p, *id)), "round {round}: a person's work is gone");
+                assert!(!agents.iter().any(|(p, id)| has(v, p, *id)), "round {round}: the agent's work is left");
                 if round % 2 == 0 {
                     assert!(kept == 0 && same(&looks(v), &before), "round {round}: not as it was");
                 }
@@ -2442,6 +2443,62 @@ mod tests {
             assert_eq!(designs(&room.views[0]), before, "{resize}");
             assert_eq!(designs(&room.views[1]), before, "{resize}");
             assert!(room.views.iter().all(|v| v.slides()[1].layout.as_deref() == Some(used.as_str())), "{resize}");
+        }
+    }
+
+    #[test]
+    fn a_chart_on_an_agents_layout_outlives_its_change_of_size() {
+        use super::super::tests::{chart_deck, lists, CHART_SERIES};
+        let sized = r#"<c:legend><c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz="1400"/></a:pPr></a:p></c:txPr></c:legend>"#;
+        let deck = chart_deck(&format!("<c:barChart>{CHART_SERIES}</c:barChart>{sized}"), false);
+        let mut room = Room(collab::TestRoom::from_views((0..2).map(|_| SlidesView::open(&deck).unwrap()).collect()));
+        room.views[0].collab_watch("c1");
+        room.views.iter_mut().for_each(|v| v.load_designs());
+        let v = &mut room.views[1];
+        let size = v.slide_size();
+        assert!(v.set_size(size.width.0 / 2, size.height.0 / 2, false) && v.add_layout(DESIGNS + 1, true));
+        let at = v.sel.active;
+        room.sync();
+        let v = &mut room.views[0];
+        v.set_active(0);
+        v.select_frames(vec![20]);
+        let copied = v.copy_frames();
+        v.set_active(at);
+        assert!(v.paste_frames(&copied));
+        room.sync();
+        undo_agent(&mut room);
+        for v in &mut room.views {
+            assert_eq!(v.slide_size(), size);
+            let id = v.slide(at).unwrap().frames.last().unwrap().id;
+            assert!(v.chart_info(at, id).is_some());
+            assert_eq!(lists(&v.save().unwrap()).1, Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn what_someone_builds_on_an_agents_design_stays() {
+        let mut room = with_agent(&[&["One"], &["Two"]]);
+        room.views.iter_mut().for_each(|v| v.load_designs());
+        let v = &mut room.views[1];
+        assert!(v.copy_master(DESIGNS));
+        let master = v.sel.active;
+        assert!(v.set_theme_color(master, "accent2", "#00FF00"));
+        room.sync();
+        room.views[0].rename_master(master, "Mine");
+        room.views[0].set_theme_color(master, "accent1", "#FF0000");
+        room.views[0].set_active(master + 1);
+        let star = room.views[0].insert_shape("star5");
+        room.sync();
+        room.views[1].set_active(master + 1);
+        let rect = room.views[1].insert_shape("rect");
+        room.sync();
+        assert!(undo_agent(&mut room).1 > 0);
+        for v in &room.views {
+            let theme = v.theme_at(master).unwrap();
+            assert_eq!((theme.name.as_str(), theme.scheme_color("accent1").unwrap().hex().as_str()), ("Mine", "FF0000"));
+            assert_ne!(theme.scheme_color("accent2").unwrap().hex(), "00FF00");
+            let ids: Vec<u32> = v.slide(master + 1).unwrap().frames.iter().map(|f| f.id).collect();
+            assert!(ids.contains(&star) && !ids.contains(&rect));
         }
     }
 

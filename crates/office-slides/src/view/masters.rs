@@ -165,6 +165,11 @@ impl SlidesView {
         Back::Done(SStep::Theme { part: part.to_string(), key: key.to_string(), before: before.to_string(), after: after.to_string() })
     }
 
+    /// The part of the master `part`'s theme.
+    pub(super) fn theme_of(&self, master: &str) -> Option<String> {
+        theme_part(self.doc.package.as_ref()?, master)
+    }
+
     /// The steps that make the theme of the master `part` what it is in `view`.
     pub(super) fn theme_steps(&self, view: &SlidesView, master: &str) -> Vec<SStep> {
         let read = |v: &SlidesView| {

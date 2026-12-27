@@ -857,7 +857,8 @@ impl SStep {
             }
         }
         after.text = deck.text;
-        after.charts.clear();
+        // The others still name the charts made for them.
+        after.charts.retain(|c| !deck.templates.iter().any(|(p, _)| *p == c.layout));
     }
 
     /// Resizes what a step was before and after, past someone else's change of size, so that undo finds
