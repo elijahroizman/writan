@@ -165,6 +165,10 @@ fn conditional_formatting_goes_along_and_takes_the_place_of_what_was_there() {
     assert_eq!(rules(&v).len(), 2, "again changes nothing");
     v.undo();
     assert_eq!(rules(&v), ["colorScale  D1:D9", "expression =B2>A$1 B2:B3"]);
+    // Above where it starts, it's a rule of its own, so its references can't be read two ways.
+    paint(&mut v, "B3", "F1");
+    assert_eq!(rules(&v)[2], "expression =F1>E$1 F1");
+    v.undo();
     // Rows scaled one at a time each have a scale of their own, after the others.
     paint(&mut v, "D1:D9", "F1");
     paint(&mut v, "D1:D9", "H1:I9");

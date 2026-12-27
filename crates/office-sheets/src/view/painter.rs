@@ -284,7 +284,12 @@ impl SheetsView {
             if alone {
                 let first = &area[..1];
                 let new = plain(&put(rule.place, &e, first));
-                let same = there.iter_mut().find(|t| {
+                // Its first cell, which references count from, stays the top left of all of them.
+                let after = |t: &There| {
+                    let at = t.now.first().map(|r| r.start);
+                    at.is_none_or(|at| t.now.iter().chain(&area).all(|r| r.start.row >= at.row && r.start.col >= at.col))
+                };
+                let same = there.iter_mut().filter(|t| after(t)).find(|t| {
                     let by = apart(&t.area, first);
                     t.place == rule.place && plain(&t.place.covering(&t.was, first, &|f| shifted(f, by))).same_content(&new)
                 });
