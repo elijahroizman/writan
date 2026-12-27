@@ -24,6 +24,7 @@ import { pageWindow } from './pageWindow'
 import { useDarkPage } from '../pageColors'
 import { useCaretBlink } from '../caretBlink'
 import { usePageShadow } from './pageShadow'
+import { paintSelection, usePainting } from '../painter'
 import { cursorFor, handlePlace, HANDLES, resized, turnedTo, type FrameBox, type HandleName } from '../frame'
 
 /** Space above the first page and between pages, before zoom. */
@@ -508,6 +509,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
         if (Math.abs(w - r.w) > 100) run({ cmd: 'imageSize', widthEmu: Math.round(w), heightEmu: Math.round(w * r.ratio) }, false)
         else setTick((t) => t + 1)
       }
+      if (drag.current) paintSelection(engine)
       drag.current = null
     }
     window.addEventListener('mousemove', move)
@@ -775,7 +777,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
   }, [places, engine, engine.revision, sizes])
 
   return (
-    <div className="docx-content-mount" ref={mountRef} data-page-colors={dark ? '' : undefined} style={{ height, minWidth: width }} onMouseDown={(e) => {
+    <div className={`docx-content-mount ${usePainting(engine)}`} ref={mountRef} data-page-colors={dark ? '' : undefined} style={{ height, minWidth: width }} onMouseDown={(e) => {
         lastChangeTip.hide()
         onMouseDown(e)
       }} onMouseOver={onMouseOver} onMouseMove={(e) => {

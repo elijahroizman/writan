@@ -391,7 +391,7 @@ function applyFormat(e: WordEngine, args: Args, toggles = true) {
 }
 
 function checkFormat(args: Args) {
-  const keys = ['style', 'font', 'size', 'bold', 'italic', 'underline', 'strikethrough', 'color', 'highlight', 'align', 'list', 'line_spacing']
+  const keys = ['like', 'style', 'font', 'size', 'bold', 'italic', 'underline', 'strikethrough', 'color', 'highlight', 'align', 'list', 'line_spacing']
   if (!keys.some((k) => args[k] !== undefined)) throw new ToolError(`Give what to change: ${keys.join(', ')}.`)
   const size = num(args, 'size')
   if (size !== undefined && (size < 1 || size > 1638)) throw new ToolError('Give a font size in points, from 1 to 1638.')
@@ -417,8 +417,17 @@ function formatWord(e: WordEngine, args: Args, at: At, history?: History): Answe
   const find = str(args, 'find')
   const styleName = str(args, 'style')
   const style = styleName ? styleId(e, styleName) : null
+  const likeN = at('like')
+  const like = likeN === undefined ? null : para(paras, likeN)
+  // Another paragraph's formatting goes on before the rest: with the paragraph's, or with `find` only the text's.
+  let copied: string | null = null
+  const paint = () => void (copied && e.paintFormat(copied, false))
   // A style goes on whole paragraphs, before the formatting that goes over it.
   const restyle = () => {
+    if (like) {
+      select(e, [like.path, 0], [like.path, like.text.length])
+      copied = e.copyFormat()
+    }
     if (!style) return
     select(e, [from.path, 0], [to.path, to.text.length])
     e.run({ cmd: 'style', id: style })
@@ -427,6 +436,7 @@ function formatWord(e: WordEngine, args: Args, at: At, history?: History): Answe
     grouped(e, () => {
       restyle()
       select(e, [from.path, 0], [to.path, to.text.length])
+      paint()
       applyFormat(e, args, false)
       // Bold and the like a paragraph at a time: turning one off across paragraphs of different
       // styles would follow only the first one's style.
@@ -451,6 +461,7 @@ function formatWord(e: WordEngine, args: Args, at: At, history?: History): Answe
       const low = p.text.toLowerCase()
       for (let at = low.indexOf(q); at >= 0; at = low.indexOf(q, at + q.length)) {
         select(e, [p.path, at], [p.path, at + q.length])
+        paint()
         applyFormat(e, args)
         count++
       }

@@ -4,8 +4,7 @@
 // can't eat Save or Close Tab. TanStack Hotkeys matches the keys (`pressed` in state/shortcuts.ts),
 // and it never matches a key an input method is composing.
 
-import type { Scope } from './shortcuts'
-import { engineRuns, keysFor, mayBeShortcut, movedBuiltIn, playsWhileTyping, pressed, pressedShortcut, shortcutFor } from './shortcuts'
+import { engineRuns, keysFor, mayBeShortcut, movedBuiltIn, playsWhileTyping, pressed, pressedShortcut, scopeOf, shortcutFor } from './shortcuts'
 import { parseHotkey } from '@tanstack/react-hotkeys'
 import { KEY_PLATFORM } from '../lib/keys'
 import { getEditor, useWorkspace } from './workspace'
@@ -42,7 +41,7 @@ export function listenForShortcuts(o: ShortcutListener): () => void {
     }
     const tabId = o.tabId()
     const kind = useWorkspace.getState().tabs.find((t) => t.id === tabId)?.kind
-    const scope: Scope | null = kind === 'docx' || kind === 'pptx' ? kind : null
+    const scope = scopeOf(kind)
     const def = shortcutFor(e, scope)
     const stop = () => {
       e.preventDefault()
