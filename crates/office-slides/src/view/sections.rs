@@ -85,6 +85,39 @@ pub(super) fn keep_sections(live: &[Slide], after: &mut [Slide], moved: &Value) 
     }
 }
 
+/// Leaves slides in the sections they were put in since `before`, whatever `after` says.
+pub(super) fn keep_moved(live: &[Slide], before: &[Slide], after: &mut [Slide]) {
+    if !any(live) && !any(after) {
+        return;
+    }
+    let (live, before) = (by_part(live), by_part(before));
+    for s in after {
+        let Some((now, was)) = s.part.as_deref().and_then(|p| Some((*live.get(p)?, *before.get(p)?))) else { continue };
+        if now != was {
+            s.section.clone_from(now);
+        }
+    }
+}
+
+/// A GUID made from `seed`, marked as a random one (version 4).
+fn guid(seed: &str) -> String {
+    let half = |salt: &str| {
+        let mut h = office_engine::Fnv::default();
+        h.write_bytes(salt.as_bytes());
+        h.write_bytes(seed.as_bytes());
+        h.0
+    };
+    let (a, b) = (half("a"), half("b"));
+    format!(
+        "{{{:08X}-{:04X}-4{:03X}-{:04X}-{:012X}}}",
+        a >> 32,
+        a >> 16 & 0xffff,
+        a & 0xfff,
+        b >> 48 & 0x3fff | 0x8000,
+        b & 0xffff_ffff_ffff
+    )
+}
+
 impl SlidesView {
     pub(super) fn section_list(&self) -> &[Section] {
         crate::ppt(&self.doc).map_or(&[], |p| &p.sections)
@@ -132,33 +165,17 @@ impl SlidesView {
         self.record(vec![step], sel, None);
     }
 
-    /// A GUID no section has. A new default section's is the same on every copy, for two people adding
-    /// the first sections at once.
-    fn section_id(&self, default: bool) -> String {
-        let part = self.slides().first().and_then(|s| s.part.clone()).unwrap_or_default();
+    /// The id of the section for the slides before the first one added: the same on every copy, for two
+    /// people adding the first sections at once.
+    fn default_id(&self) -> String {
+        guid(&format!("default {}", self.slides().first().and_then(|s| s.part.as_deref()).unwrap_or_default()))
+    }
+
+    /// An id no section has.
+    fn new_section_id(&self) -> String {
         let by = self.replica.as_ref().map(|r| r.tag()).unwrap_or_default();
-        (0u32..)
-            .map(|n| {
-                let seed = if default { format!("default {part} {n}") } else { format!("{by} {part} {} {n}", self.next_revision) };
-                let half = |salt: &str| {
-                    let mut h = office_engine::Fnv::default();
-                    h.write_bytes(salt.as_bytes());
-                    h.write_bytes(seed.as_bytes());
-                    h.0
-                };
-                let (a, b) = (half("a"), half("b"));
-                // Marked as a random one (version 4).
-                format!(
-                    "{{{:08X}-{:04X}-4{:03X}-{:04X}-{:012X}}}",
-                    a >> 32,
-                    a >> 16 & 0xffff,
-                    a & 0xfff,
-                    b >> 48 & 0x3fff | 0x8000,
-                    b & 0xffff_ffff_ffff
-                )
-            })
-            .find(|id| !self.section_list().iter().any(|s| s.id == *id))
-            .unwrap()
+        let ids = (0u32..).map(|n| guid(&format!("{by} {} {n}", self.next_revision)));
+        ids.into_iter().find(|id| !self.section_list().iter().any(|s| s.id == *id)).unwrap()
     }
 
     /// Starts a section at a slide, which goes on to the end of the section it's in. The first section
@@ -171,11 +188,11 @@ impl SlidesView {
         let mut list = self.section_list().to_vec();
         let mut slides = Vec::new();
         if list.is_empty() && index > 0 {
-            let id = self.section_id(true);
+            let id = self.default_id();
             slides.extend((0..index).map(|i| (i, Some(id.clone()))));
             list.push(Section { id, name: "Default Section".into() });
         }
-        let id = self.section_id(false);
+        let id = self.new_section_id();
         let now = places(self.slides(), self.section_list());
         slides.extend((index..n).filter(|&i| now[i] == now[index]).map(|i| (i, Some(id.clone()))));
         let at = if list.is_empty() { 0 } else { now[index] + 1 };
@@ -270,15 +287,21 @@ impl SlidesView {
         for (at, to, _) in &slides {
             starts.entry(to.clone()).and_modify(|i| *i = (*i).min(*at)).or_insert(*at);
         }
+        // One someone named goes before the one that's only for the slides left over.
+        let default = Some(self.default_id()).filter(|_| base.is_empty());
         slides.retain(|(at, to, from)| {
             let now = &self.slides()[*at].section;
             let both = now != from && new(now) && new(to);
-            !both || self.slides().iter().position(|s| s.section == *now).is_none_or(|start| start <= starts[to])
+            let start = |start: usize| start < starts[to] || start == starts[to] && *to != default;
+            !both || self.slides().iter().position(|s| s.section == *now).is_none_or(start)
         });
-        let list = merged(&base, live, &theirs);
+        let mut list = merged(&base, live, &theirs);
         let mut after = self.slides().to_vec();
         slides.iter().for_each(|(at, to, _)| after[*at].section.clone_from(to));
-        let step = self.section_step(in_order(list, &after), slides.into_iter().map(|(at, to, _)| (at, to)));
+        list.retain(|s| default.as_ref() != Some(&s.id) || after.iter().any(|x| x.section == default));
+        // Sections that only changed places or names go before the slides do.
+        let list = if slides.is_empty() { list } else { in_order(list, &after) };
+        let step = self.section_step(list, slides.into_iter().map(|(at, to, _)| (at, to)));
         self.apply(&step, false);
         Some(step)
     }
@@ -309,7 +332,14 @@ impl SlidesView {
         }
         let mut now = self.slides().to_vec();
         moved.iter().for_each(|(at, to)| now[*at].section.clone_from(to));
-        let step = self.section_step(if others { in_order(list, &now) } else { after.to_vec() }, moved);
+        let step = self.section_step(
+            match others {
+                true if slides.is_empty() => list,
+                true => in_order(list, &now),
+                false => after.to_vec(),
+            },
+            moved,
+        );
         match &step {
             SStep::Sections { before, after, slides } if before == after && slides.is_empty() => {
                 return if others { Back::Stays } else { Back::Gone };

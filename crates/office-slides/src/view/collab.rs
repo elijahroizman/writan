@@ -734,6 +734,16 @@ impl Shared for SlidesView {
             SStep::Setting { name, before, .. } if self.setting(name) != before.as_deref() => return Back::Stays,
             _ => {}
         }
+        // A slide someone put in another section since stays in it.
+        let kept = match step {
+            SStep::Deck { before, after } => {
+                let mut after = after.clone();
+                super::sections::keep_moved(self.slides(), before, &mut after);
+                Some(SStep::Deck { before: before.clone(), after })
+            }
+            _ => None,
+        };
+        let step = kept.as_ref().unwrap_or(step);
         let sent = self.send_step(step);
         match self.take_step(&sent, None) {
             Some(done) => Back::Done(done),
@@ -2012,6 +2022,63 @@ mod tests {
         assert!(!room.views[0].undo());
         room.sync();
         assert!(room.views.iter().all(|v| named(v) == "A 2, Theirs 2"));
+    }
+
+    #[test]
+    fn undoing_a_move_leaves_the_sections_others_changed_since() {
+        let is = |v: &SlidesView| sections(v).iter().map(|(n, c)| format!("{n} {c}")).collect::<Vec<_>>().join(", ");
+        // A slide moved into a section, where someone then starts another.
+        let mut room = one_section();
+        room.views[0].add_section(2, Some("B"));
+        let a = section_id(&room.views[0], "A");
+        room.views[0].move_slide_to(2, 2, Some(&a));
+        room.sync();
+        room.views[1].add_section(2, Some("C"));
+        room.sync();
+        assert_eq!(is(&room.views[0]), "A 2, C 1, B 1");
+        room.views[0].undo();
+        room.sync();
+        room.agree();
+        assert_eq!(is(&room.views[1]), "A 2, C 1, B 1");
+        // A section moved, and another renamed.
+        let mut room = one_section();
+        room.views[0].add_section(3, Some("B"));
+        let (a, b) = (section_id(&room.views[0], "A"), section_id(&room.views[0], "B"));
+        room.views[0].move_section(&b, 0);
+        room.sync();
+        room.views[1].rename_section(&a, "Theirs");
+        room.sync();
+        assert!(room.views[0].undo());
+        room.sync();
+        assert_eq!(room.agree(), ["One", "Two", "Three", "Four"]);
+        assert_eq!(is(&room.views[1]), "Theirs 3, B 1");
+    }
+
+    #[test]
+    fn undoing_an_agents_removed_section_puts_its_slides_back() {
+        let mut room = one_section();
+        room.views[0].add_section(2, Some("B"));
+        room.sync();
+        room.views[0].collab_watch("c1");
+        let (a, b) = (section_id(&room.views[1], "A"), section_id(&room.views[1], "B"));
+        room.views[1].rename_section(&a, "Agent");
+        room.views[1].remove_section(&b, false);
+        room.sync();
+        assert_eq!(undo_agent(&mut room).1, 0);
+        assert_eq!(sections(&room.views[1]), [("A".to_string(), 2), ("B".to_string(), 2)]);
+    }
+
+    #[test]
+    fn the_first_sections_started_at_once_both_keep_their_slides() {
+        for first in [0, 1] {
+            let mut room = Room::new(&[&["One"], &["Two"], &["Three"], &["Four"]], 2);
+            room.views[0].add_section(0, Some("A"));
+            room.views[1].add_section(3, Some("B"));
+            at_once(&mut room, first);
+            for v in &room.views {
+                assert_eq!(sections(v), [("A".to_string(), 3), ("B".to_string(), 1)], "first: {first}");
+            }
+        }
     }
 
     #[test]

@@ -171,7 +171,7 @@ impl Decks {
         if let SStep::Sections { before, after, .. } = step {
             let (now, without) = self.sections.get_or_insert_with(|| (before.clone(), before.clone()));
             if agent {
-                self.added.extend(after.iter().filter(|s| !now.contains(s)).map(|s| s.id.clone()));
+                self.added.extend(after.iter().map(|s| s.id.clone()).filter(|id| !now.iter().any(|s| s.id == *id)));
             } else {
                 *without = super::sections::merged(now, without, after);
             }
