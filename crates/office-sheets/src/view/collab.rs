@@ -6315,6 +6315,54 @@ mod tests {
     }
 
     #[test]
+    fn one_group_of_subtotals_moves_the_names_under_it() {
+        for first in [0, 1] {
+            let mut room = named_items(2);
+            let how = crate::view::subtotal::Subtotals { by: 2, function: 3, columns: vec![3], header: Some(false), ..Default::default() };
+            (0..3).for_each(|r| {
+                room.views[0].set_input(0, CellRef::new(r, 2), "same");
+                room.views[0].set_input(0, CellRef::new(r, 3), "1");
+            });
+            room.sync();
+            let named = |v: &SheetsView| crate::names(&v.doc).iter().map(|n| n.formula.clone()).collect::<Vec<_>>();
+            let was = named(&room.views[0]);
+            room.views[0].subtotal(0, Range::parse("C1").unwrap(), &how).unwrap();
+            assert_ne!(named(&room.views[0]), was);
+            room.views[1].set_input(0, at("H1"), "theirs");
+            room.send(first);
+            room.send(1 - first);
+            room.sync();
+            room.agree();
+            for v in &room.views {
+                assert_eq!((v.collab_lost(), says(v, "H1")), (json!([]), "theirs".into()), "{first} first");
+            }
+        }
+    }
+
+    #[test]
+    fn writing_in_a_hidden_row_meets_someone_showing_them() {
+        for first in [0, 1] {
+            let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
+            (0..5).for_each(|r| v.set_input(0, CellRef::new(r, 0), "x"));
+            let end = v.grid(0).rows - 1;
+            v.hide_lines(0, true, 10..=end, true).unwrap();
+            let mut room = Room::new(&v.save().unwrap(), 2);
+            room.views[0].set_input(0, at("A31"), "mine");
+            room.views[1].hide_lines(0, true, 0..=end, false).unwrap();
+            room.send(first);
+            room.send(1 - first);
+            room.sync();
+            room.agree();
+            let heights = |v: &mut SheetsView| (0..40).map(|r| v.grid(0).height(r)).collect::<Vec<_>>();
+            assert_eq!(heights(&mut room.views[0]), heights(&mut room.views[1]), "{first} first");
+            assert!(room.views[0].undo());
+            room.sync();
+            room.agree();
+            assert!(heights(&mut room.views[1]).iter().all(|h| *h > 0.0), "{first} first");
+        }
+    }
+
+    #[test]
     fn an_agents_subtotals_and_groups_come_out_around_a_persons_edits() {
         let how = crate::view::subtotal::Subtotals { function: 9, columns: vec![2], breaks: true, ..Default::default() };
         for theirs in [None, Some(("C4", "C5", "x7")), Some(("B20", "B23", "x"))] {

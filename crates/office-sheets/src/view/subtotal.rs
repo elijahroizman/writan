@@ -94,22 +94,34 @@ impl SheetsView {
             return Err("A table can’t have subtotals between its rows.".into());
         }
         let plan = self.sort_plan(sheet, range).map_err(|_| "Select a cell in a list first.".to_string())?;
-        let cells = Range::parse(&plan.range).ok_or("Select a cell in a list first.")?;
+        let mut cells = Range::parse(&plan.range).ok_or("Select a cell in a list first.")?;
+        // A filter's list ends before the totals under it.
+        while self.subtotal_in(sheet, cells, cells.end.row + 1).is_some() {
+            cells.end.row += 1;
+        }
         Ok((cells, plan.header))
     }
 
-    /// The function a row of a list has in a subtotal, when it's one.
+    /// The function a row of a list has in a subtotal of others, when it's one.
     fn subtotal_in(&self, sheet: usize, list: Range, row: u32) -> Option<u8> {
         let s = self.sheets().get(sheet)?;
         let cells = &s.rows[s.rows.binary_search_by_key(&row, |r| r.index).ok()?].cells;
         cells.iter().filter(|c| (list.start.col..=list.end.col).contains(&c.col) && crate::cell_has_formula(c)).find_map(|c| {
             let text = crate::formula(&self.doc, sheet, CellRef::new(row, c.col))?;
             // Only a formula that's nothing else.
-            match crate::formula::parse(&text).ok()? {
-                Expr::Call(ref name, ref args) if name == "SUBTOTAL" => match args.first() {
-                    Some(Expr::Number(n)) => Some((*n as u32 % 100) as u8),
-                    _ => Some(0),
-                },
+            let Expr::Call(ref name, ref args) = crate::formula::parse(&text).ok()? else { return None };
+            // One about its own row is a value in the list.
+            let others = |a: &Expr| match a {
+                Expr::Ref(r) if r.sheet.is_none() => {
+                    let (a, b) = (r.start.row, r.end.map_or(r.start.row, |e| e.row));
+                    a.zip(b).is_some_and(|(a, b)| a >= list.start.row && !(a..=b).contains(&row))
+                }
+                _ => false,
+            };
+            match args.as_slice() {
+                [Expr::Number(n), about @ ..] if name == "SUBTOTAL" && !about.is_empty() && about.iter().all(others) => {
+                    Some((*n as u32 % 100) as u8)
+                }
                 _ => None,
             }
         })
@@ -269,9 +281,7 @@ impl SheetsView {
         let mut steps = Vec::new();
         for shifts in [gone, new] {
             if let Some((mut main, companions)) = self.shift_now_steps(&shifts, true) {
-                if let CStep::Book { moved: Some(moved), .. } = &mut main {
-                    moved[0].with = companions.len() as i32;
-                }
+                super::commands::goes_with(&mut main, companions.len());
                 steps.push(main);
                 steps.extend(companions);
             }
@@ -476,6 +486,23 @@ mod tests {
         assert_eq!(look(&mut v), before);
         v.redo();
         assert_eq!(look(&mut v), now);
+    }
+
+    #[test]
+    fn a_filtered_list_with_formulas_of_its_own_keeps_its_rows() {
+        let mut v = book();
+        v.set_input(0, CellRef::new(0, 3), "Shown");
+        (1..6).for_each(|r| v.set_input(0, CellRef::new(r, 3), &format!("=SUBTOTAL(103,A{})", r + 1)));
+        v.toggle_filter(0, Range::parse("A1:D6").unwrap()).unwrap();
+        let (before, sum) = (look(&mut v), Subtotals { function: 9, columns: vec![2], replace: true, ..Default::default() });
+        v.subtotal(0, at(), &sum).unwrap();
+        let now = look(&mut v);
+        assert_eq!(v.subtotal_plan(0, at()).unwrap().range, "A1:D9");
+        v.subtotal(0, at(), &sum).unwrap();
+        assert_eq!(look(&mut v), now);
+        v.remove_subtotals(0, at()).unwrap();
+        assert_eq!(look(&mut v), before);
+        assert!(v.remove_subtotals(0, at()).is_err());
     }
 
     #[test]

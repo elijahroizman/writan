@@ -600,6 +600,8 @@ pub struct SheetsView {
     pub(crate) cf_cache: HashMap<usize, crate::conditional::Rules>,
     /// What NOW() and TODAY() give: a serial number.
     pub(crate) now: Option<f64>,
+    /// Rows made for cells where the file hides those it doesn't mention, until they're recorded.
+    hidden_rows: Vec<(usize, u32, office_core::model::Origin)>,
     pending_cut: Option<commands::PendingCut>,
     /// The markup and merged cells whose comments the page has.
     comments_sent: Option<(usize, office_core::model::Origin, Vec<Range>)>,
@@ -779,6 +781,7 @@ impl SheetsView {
             revision: 1,
             grid_revision: 1,
             cf_cache: HashMap::new(),
+            hidden_rows: Vec::new(),
             pending_cut: None,
             comments_sent: None,
             now: None,
