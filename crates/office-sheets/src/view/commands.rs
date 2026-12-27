@@ -2796,8 +2796,9 @@ fn fill_columns(root: &mut office_core::xml::Element, at: u32, n: i64) {
         }
         Some(like)
     };
-    // The usual width is written down for a hidden one, which is nothing to pass on.
-    let own = |l: &Element| l.attr("customWidth").is_some() || l.attr("style").is_some();
+    // The usual width is written down for a hidden one, which is nothing to pass on, and nor is being dragged shut.
+    let shut = |l: &Element| l.attr("width").and_then(|w| w.parse::<f64>().ok()) == Some(0.0);
+    let own = |l: &Element| !shut(l) && (l.attr("customWidth").is_some() || l.attr("style").is_some());
     let Some(like) = looks(left).filter(|l| own(l) && looks(right).as_ref() == Some(l)) else { return };
     let new = like.with_attr("", "min", first.to_string()).with_attr("", "max", last.to_string());
     cols.children.insert(right, Node::Element(new));
