@@ -232,25 +232,27 @@ impl WordView {
         let Some(p) = pos::para(blocks, &from.path) else { return st };
         // Formatting: the runs the selection covers, resolved through styles. A toggle is on
         // only if it's on for all of them.
-        let resolve = |para: &office_core::model::Paragraph, direct: &RunProps| match word(&self.doc) {
-            Some(w) => w.styles.resolve_run(&para.props, direct, self.doc.theme.as_ref()),
+        let in_table = |path: &pos::Path| super::resolve::table_run(&self.extras, blocks, path);
+        let resolve = |table: &Option<RunProps>, para: &office_core::model::Paragraph, direct: &RunProps| match word(&self.doc) {
+            Some(w) => w.styles.resolve_run_in(table.as_ref(), &para.props, direct, self.doc.theme.as_ref()),
             None => direct.clone(),
         };
         let mut runs: Vec<RunProps> = Vec::new();
         if self.sel.is_collapsed() {
             let direct = self.pending.clone().unwrap_or_else(|| text::props_at(p, from.offset));
-            runs.push(resolve(p, &direct));
+            runs.push(resolve(&in_table(&from.path), p, &direct));
         } else {
             for path in pos::paras_between(blocks, &from.path, &to.path) {
                 let Some(q) = pos::para(blocks, &path) else { continue };
                 let a = if path == from.path { from.offset } else { 0 };
                 let b = if path == to.path { to.offset } else { text::len(q) };
                 let flat = text::flat(q);
+                let table = in_table(&path);
                 for (i, inline) in q.content.iter().enumerate() {
                     let (s, e) = flat.spans[i];
                     if let Inline::Text(r) = inline {
                         if e > a && s < b {
-                            runs.push(resolve(q, &r.props));
+                            runs.push(resolve(&table, q, &r.props));
                         }
                     }
                 }
@@ -259,7 +261,7 @@ impl WordView {
                 }
             }
             if runs.is_empty() {
-                runs.push(resolve(p, &text::props_at(p, from.offset)));
+                runs.push(resolve(&in_table(&from.path), p, &text::props_at(p, from.offset)));
             }
         }
         // Right-to-left runs show Word's complex-script formatting, as Word's toolbar does.

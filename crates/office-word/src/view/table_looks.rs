@@ -311,17 +311,21 @@ pub(super) fn style(name: &str, theme: &Theme, base: Option<&str>) -> Option<Ele
             bands(&mut set, pale);
         }
     }
-    let based = base.map_or_else(String::new, |b| format!(r#"<w:basedOn w:val="{b}"/>"#));
     let priority = [40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 46, 47, 48, 49, 50, 51, 52][at];
     let wrap = |name: &str, s: &str| if s.is_empty() { String::new() } else { format!("<w:{name}>{s}</w:{name}>") };
-    Some(word_markup(&format!(
-        r#"<w:style w:type="table" w:styleId="{}"><w:name w:val="{name}"/>{based}<w:uiPriority w:val="{priority}"/><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>{}<w:tblPr><w:tblStyleRowBandSize w:val="1"/><w:tblStyleColBandSize w:val="1"/>{}</w:tblPr>{}{}</w:style>"#,
+    let mut el = word_markup(&format!(
+        r#"<w:style w:type="table" w:styleId="{}"><w:name w:val="{name}"/><w:uiPriority w:val="{priority}"/><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>{}<w:tblPr><w:tblStyleRowBandSize w:val="1"/><w:tblStyleColBandSize w:val="1"/>{}</w:tblPr>{}{}</w:style>"#,
         id_of(name),
         wrap("rPr", &run),
         wrap("tblBorders", &table),
         wrap("tcPr", &shade),
         parts.concat()
-    )))
+    ));
+    // (An id is whatever the file has.)
+    if let Some(base) = base {
+        crate::styles::place(&mut el, Element::new(ns::W, "basedOn").with_attr(ns::W, "val", base));
+    }
+    Some(el)
 }
 
 /// Whether `el` is a table style.

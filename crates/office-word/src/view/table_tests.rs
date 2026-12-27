@@ -126,7 +126,7 @@ fn a_style_someone_makes_is_changed_and_deleted() {
     let seen = looks(&mut v);
     assert_eq!((seen[0][1].0.as_deref(), seen[1][1].0.as_deref()), (None, Some("#f2f2f2")));
     let xml = part(&mut v, "word/styles.xml");
-    assert!(xml.contains(r#"<w:name w:val="Prices"/>"#) && xml.contains(r#"w:val="Georgia""#) || xml.contains("Georgia"), "{xml}");
+    assert!(xml.contains(r#"<w:name w:val="Prices"/>"#) && xml.contains(r#"w:ascii="Georgia""#), "{xml}");
 
     made(&mut v, json!({ "id": id, "delete": true })).unwrap();
     assert_eq!(v.state().table.unwrap().style.as_deref(), Some("TableGrid"));
@@ -238,4 +238,73 @@ fn random_changes_to_table_styles_converge() {
         let used = v.blocks(StoryId::Body).iter().find_map(|b| if let Block::Table(t) = b { t.style.clone() } else { None });
         assert!(used.is_none_or(|id| word(&v.doc).unwrap().styles.has(&id)), "round {round}");
     });
+}
+
+/// The document `v` saves, with `from` in one of its parts made `to`.
+fn with(v: &mut WordView, name: &str, from: &str, to: &str) -> WordView {
+    let mut pkg = Package::read(&v.save().unwrap()).unwrap();
+    let xml = String::from_utf8(pkg.part(name).unwrap().to_vec()).unwrap();
+    assert!(xml.contains(from), "{xml}");
+    pkg.replace(name, xml.replacen(from, to, 1).into_bytes()).unwrap();
+    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+    at(&mut v);
+    v
+}
+
+#[test]
+fn a_new_table_keeps_its_style_when_a_change_to_its_look_is_rejected() {
+    let mut doc = office_core::model::Document::new(office_core::Kind::Word);
+    doc.body = Body::Flow { blocks: vec![Block::Paragraph(Paragraph::text("Before"))] };
+    let mut v = WordView::open(&Compiler::new().with_layer(Words).write(&doc, office_core::Kind::Word).unwrap()).unwrap();
+    v.insert_table(2, 2);
+    v.set_author("Ada");
+    v.set_tracking(true);
+    at(&mut v);
+    assert!(v.set_table_flag("lastRow", true));
+    v.resolve_revisions(false);
+    at(&mut v);
+    let table = v.state().table.unwrap();
+    assert_eq!((table.style.as_deref(), table.look["lastRow"]), (Some("TableGrid"), false));
+}
+
+#[test]
+fn text_in_a_table_goes_by_its_style_first() {
+    let mut v = open();
+    at(&mut v);
+    v.insert_text("Dish");
+    assert!(v.set_table_style("GridTable4"));
+    v.set_selection(Selection { anchor: Pos::new(v.sel.focus.path.clone(), 0), focus: Pos::new(v.sel.focus.path.clone(), 4) });
+    // The header is bold without being made so, and can be made not to be.
+    assert!(v.state().bold);
+    v.toggle(Toggle::Bold);
+    assert!(!v.state().bold);
+    v.toggle(Toggle::Bold);
+    assert!(v.state().bold);
+}
+
+#[test]
+fn a_part_says_what_it_has_over_the_whole_table() {
+    let mut v = open();
+    at(&mut v);
+    let line = |side: &str, size: u32, color: &str| json!({ "side": side, "line": "single", "size": size, "color": color });
+    let parts = json!({
+        "wholeTable": { "fill": "FFF2CC", "borders": [line("insideH", 24, "000000"), line("insideV", 4, "000000")] },
+        "firstRow": { "fill": "", "borders": [line("bottom", 4, "C00000")] },
+    });
+    let id = made(&mut v, json!({ "name": "Menu", "parts": parts })).unwrap();
+    let mut v = WordView::open(&v.save().unwrap()).unwrap();
+    let seen = looks(&mut v);
+    // No shading is a header's own, and so is its line, though the table's is wider.
+    assert_eq!((seen[0][1].0.as_deref(), seen[1][1].0.as_deref()), (None, Some("#fff2cc")));
+    assert_eq!((seen[1][1].1.as_deref(), seen[2][1].1.as_deref()), (Some("solid #c00000"), Some("solid #000000")));
+    // Some files say the whole table's look as a part too, and a change is to that as well.
+    let mut v = with(
+        &mut v,
+        "word/styles.xml",
+        r#"<w:tblStylePr w:type="firstRow">"#,
+        r#"<w:tblStylePr w:type="wholeTable"><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="DDEBF7"/></w:tcPr></w:tblStylePr><w:tblStylePr w:type="firstRow">"#,
+    );
+    assert_eq!(looks(&mut v)[1][1].0.as_deref(), Some("#ddebf7"));
+    made(&mut v, json!({ "id": id, "parts": { "wholeTable": { "fill": "E2EFDA" } } })).unwrap();
+    assert_eq!(looks(&mut v)[1][1].0.as_deref(), Some("#e2efda"));
 }

@@ -6,7 +6,7 @@ use std::hash::Hash;
 use std::sync::Arc;
 
 use office_core::drawing::{Color, Rgb, Rgba, Theme};
-use office_core::formats::docx::val;
+use office_core::formats::docx::{read_shading, val};
 use office_core::model::{Align, Block, Document, Inline, LineSpacing, ParaProps, Paragraph, RunProps, Table};
 use office_core::symbols;
 use office_core::units::Emu;
@@ -323,48 +323,14 @@ impl<'a> WordResolver<'a> {
 
     /// The run formatting text has in this paragraph, styles and table style included.
     fn run_props_with(&self, p: &Paragraph, direct: &RunProps, cell_override: Option<&RunProps>) -> RunProps {
-        let mut r = match word(self.doc) {
+        match word(self.doc) {
             // Word marks contents entries as links and shows them as the contents' style has them.
             Some(w) if direct.style.as_deref().is_some_and(|s| w.styles.is_named(s, "hyperlink")) && w.styles.is_contents(&p.props) => {
-                w.styles.resolve_run(&p.props, &RunProps { style: None, ..direct.clone() }, self.theme())
+                w.styles.resolve_run_in(cell_override, &p.props, &RunProps { style: None, ..direct.clone() }, self.theme())
             }
-            Some(w) => w.styles.resolve_run(&p.props, direct, self.theme()),
+            Some(w) => w.styles.resolve_run_in(cell_override, &p.props, direct, self.theme()),
             None => direct.clone(),
-        };
-        if let (Some(table), Some(w)) = (cell_override, word(self.doc)) {
-            // Under the styles of the paragraph and the text, and over the document's defaults.
-            let mut own = RunProps::default();
-            let para = p.props.style.as_deref().or_else(|| w.styles.default_of(crate::StyleKind::Paragraph).map(|s| s.id.as_str()));
-            for id in [para, direct.style.as_deref()].into_iter().flatten() {
-                w.styles.chain(id).iter().for_each(|s| own.overlay(&s.run));
-            }
-            own.overlay(direct);
-            macro_rules! under {
-                ($($f:ident),*) => { $( if own.$f.is_none() && table.$f.is_some() { r.$f = table.$f.clone(); } )* };
-            }
-            under!(font, font_east_asian, font_complex, size, size_complex, bold, bold_complex, italic, italic_complex);
-            under!(underline, strike, caps, small_caps, color, spacing);
         }
-        r
-    }
-
-    /// How the style of the table around `path` has text look in its cell, or `None` when it says nothing.
-    fn cell_run_override(&mut self, path: &Path) -> Option<RunProps> {
-        let (table_path, row, col) = path.cell()?;
-        let Block::Table(t) = blocks_at(self.story, table_path.container())?.get(table_path.block() as usize)? else { return None };
-        let key = (t.origin.id(), t.style.clone());
-        if !self.specs.table_styles.contains_key(&key) {
-            let look = self.table_style(t);
-            self.specs.table_styles.insert(key.clone(), look);
-        }
-        let look = &self.specs.table_styles[&key];
-        let mut run = look.run.clone();
-        if look.parts.values().any(|p| p.run != RunProps::default()) {
-            for part in cell_parts(t, look.bands, row as usize, col as usize).iter().rev().filter_map(|p| look.parts.get(p.name)) {
-                run.overlay(&part.run);
-            }
-        }
-        (run != RunProps::default()).then_some(run)
     }
 
     /// The color of the innermost shaded table cell around the paragraph at `path`.
@@ -382,7 +348,7 @@ impl<'a> WordResolver<'a> {
                 let look = &self.specs.table_styles[&key];
                 let parts = cell_parts(t, look.bands, row as usize, col as usize);
                 let part = parts.iter().find_map(|p| look.parts.get(p.name)?.shading.as_ref());
-                part.or(look.shading.as_ref()).and_then(|c| Rgb::parse(c))
+                part.or(look.shading.as_ref()).and_then(Option::as_ref).map(|c| paint_color(self.theme(), c).rgb)
             };
             if let Some(fill) = fill.or_else(from_style) {
                 return Some(fill);
@@ -461,6 +427,61 @@ pub(super) fn drop_cap(p: &Paragraph) -> Option<DropCap> {
     Some(DropCap { margin, lines, gap })
 }
 
+/// Which of two cells' lines shows where they meet, as Word picks: one a cell has of its own over the table's,
+/// then the wider, then the darker.
+fn heavier<'a>(a: (&'a Option<BorderLine>, bool), b: (&'a Option<BorderLine>, bool)) -> Option<&'a BorderLine> {
+    let (Some(x), Some(y)) = (a.0, b.0) else { return a.0.as_ref().or(b.0.as_ref()) };
+    let light = |l: &BorderLine| l.color.get(1..7).and_then(Rgb::parse).map_or(0, |c| u32::from(c.0) + u32::from(c.1) + u32::from(c.2));
+    let second = b.1.cmp(&a.1).then(y.width.total_cmp(&x.width)).then(light(x).cmp(&light(y))).is_gt();
+    Some(if second { y } else { x })
+}
+
+/// Gives cells that meet the same line there. `own` says for each cell in turn which sides it has a line of its own for.
+fn settle_borders(t: &Table, cells: &mut [Vec<CellLook>], own: &[[bool; 4]]) {
+    // The table's own lines are the same on both sides.
+    if !own.iter().flatten().any(|o| *o) {
+        return;
+    }
+    let mut starts = vec![0];
+    for row in cells.iter() {
+        starts.push(starts[starts.len() - 1] + row.len());
+    }
+    let at = |r: usize, c: usize| {
+        let cell = t.rows.get(r)?.cells.get(c)?;
+        if cell.covered {
+            t.owner(r, c)
+        } else {
+            Some((r, c))
+        }
+    };
+    // For each side of a cell, the line it has beside each cell it meets there, and which side of that it is.
+    type Side = (usize, usize, usize);
+    let mut met: HashMap<Side, Vec<(Option<BorderLine>, Side)>> = HashMap::new();
+    for (r, row) in t.rows.iter().enumerate() {
+        for (c, cell) in row.cells.iter().enumerate().filter(|(_, cell)| !cell.covered) {
+            let (down, across) = (cell.row_span.max(1) as usize, cell.col_span.max(1) as usize);
+            let right = (r..r + down).filter_map(|r| at(r, c + across)).map(|(r, c)| (1, (r, c, 3)));
+            let below = (c..c + across).filter_map(|c| at(r + down, c)).map(|(r, c)| (2, (r, c, 0)));
+            let mut last = None;
+            for (side, other) in right.chain(below).filter(|m| last.replace(*m) != Some(*m)) {
+                let line = |(r, c, side): Side| (&cells[r][c].borders[side], own[starts[r] + c][side]);
+                let won = heavier(line((r, c, side)), line(other)).cloned();
+                met.entry((r, c, side)).or_default().push((won.clone(), other));
+                met.entry(other).or_default().push((won, (r, c, side)));
+            }
+        }
+    }
+    let one = |side: &Side| met[side].windows(2).all(|w| w[0].0 == w[1].0);
+    for ((r, c, side), beside) in &met {
+        if one(&(*r, *c, *side)) {
+            cells[*r][*c].borders[*side].clone_from(&beside[0].0);
+        } else if beside.iter().all(|(_, other)| one(other)) {
+            // Beside several cells with lines that differ, theirs are drawn.
+            cells[*r][*c].borders[*side] = None;
+        }
+    }
+}
+
 /// How wide a paragraph's longest line is, without wrapping.
 fn content_width(ctx: &mut Ctx, spec: &ParaSpec) -> f64 {
     let layout = para::layout(ctx, &ParaSpec { beside: None, ..spec.copy() }, 1e5);
@@ -499,6 +520,21 @@ pub(super) fn resolve_para(doc: &Document, extras: &Extras, story: &[Block], pat
     out.line_spacing = own.line_spacing.or(table.line_spacing).or(out.line_spacing);
     out.align = own.align.or(table.align).or(out.align);
     out
+}
+
+/// How the style of the table around `path` has text look in its cell, or `None` when it says nothing.
+pub(super) fn table_run(extras: &Extras, story: &[Block], path: &Path) -> Option<RunProps> {
+    let (table_path, row, col) = path.cell()?;
+    let Block::Table(t) = blocks_at(story, table_path.container())?.get(table_path.block() as usize)? else { return None };
+    let look = extras.table_styles.get(t.style.as_deref().or(extras.default_table.as_deref())?)?;
+    let none = RunProps::default();
+    let mut run = look.run.clone();
+    if look.parts.values().any(|p| p.run != none) {
+        for part in cell_parts(t, look.bands, row as usize, col as usize).iter().rev().filter_map(|p| look.parts.get(p.name)) {
+            run.overlay(&part.run);
+        }
+    }
+    (run != none).then_some(run)
 }
 
 /// What the style of the table around `path` sets for its paragraphs, if anything.
@@ -1140,7 +1176,7 @@ impl WordResolver<'_> {
             extras.overlay(&super::extras::ParaExtras { tabs: l.tabs.clone(), ..Default::default() });
         }
 
-        let cell_override = self.cell_run_override(path);
+        let cell_override = table_run(self.extras, self.story, path);
         let behind = match extras.shading.as_ref().and_then(Option::as_ref) {
             Some(c) => Some(paint_color(self.theme(), c).rgb),
             None => self.cell_fill(path),
@@ -1608,9 +1644,16 @@ impl WordResolver<'_> {
             style.margins[1].unwrap_or(7.2),
         ];
         let line = |b: &Option<Border>| b.as_ref().and_then(border_line);
+        let over = |under: &mut Borders, own: &mut [bool; 4], b: &Borders| {
+            under.overlay(b);
+            for (own, side) in own.iter_mut().zip([&b.top, &b.right, &b.bottom, &b.left]) {
+                *own |= side.is_some();
+            }
+        };
         let theme = self.theme();
         let rows = t.rows.len();
-        let cells = t
+        let mut own = Vec::new();
+        let mut cells: Vec<Vec<CellLook>> = t
             .rows
             .iter()
             .enumerate()
@@ -1631,19 +1674,25 @@ impl WordResolver<'_> {
                             ..Default::default()
                         };
                         let mut fill = style.shading.clone();
+                        // Which sides the cell has a line of its own for, over the table's: top, right, bottom and left.
+                        let mut own_lines = [false; 4];
                         let mut placed = style.valign;
                         for p in cell_parts(t, style.bands, r, c).iter().rev() {
                             if let Some(part) = style.parts.get(p.name) {
                                 let (b, [top, right, bottom, left]) = (&part.borders, p.edges);
-                                borders.overlay(&Borders {
-                                    top: if top { b.top.clone() } else { b.inside_h.clone() },
-                                    right: if right { b.right.clone() } else { b.inside_v.clone() },
-                                    bottom: if bottom { b.bottom.clone() } else { b.inside_h.clone() },
-                                    left: if left { b.left.clone() } else { b.inside_v.clone() },
-                                    down: b.down.clone(),
-                                    up: b.up.clone(),
-                                    ..Default::default()
-                                });
+                                over(
+                                    &mut borders,
+                                    &mut own_lines,
+                                    &Borders {
+                                        top: if top { b.top.clone() } else { b.inside_h.clone() },
+                                        right: if right { b.right.clone() } else { b.inside_v.clone() },
+                                        bottom: if bottom { b.bottom.clone() } else { b.inside_h.clone() },
+                                        left: if left { b.left.clone() } else { b.inside_v.clone() },
+                                        down: b.down.clone(),
+                                        up: b.up.clone(),
+                                        ..Default::default()
+                                    },
+                                );
                                 placed = part.valign.or(placed);
                                 if part.shading.is_some() {
                                     fill = part.shading.clone();
@@ -1651,13 +1700,17 @@ impl WordResolver<'_> {
                             }
                         }
                         if let Some(own) = tc_pr.and_then(|p| p.child(ns::W, "tcBorders")) {
-                            borders.overlay(&Borders::read(own));
+                            over(&mut borders, &mut own_lines, &Borders::read(own));
                         }
                         let fill = cell
                             .fill
                             .as_ref()
-                            .map(|f| paint_color(theme, f).css())
-                            .or_else(|| fill.map(|f| format!("#{}", f.to_ascii_lowercase())));
+                            .or_else(|| {
+                                // A cell can say it has none, too.
+                                let clear = tc_pr.and_then(|p| p.child(ns::W, "shd")).is_some_and(|s| read_shading(s).is_none());
+                                fill.as_ref().and_then(Option::as_ref).filter(|_| !clear)
+                            })
+                            .map(|f| paint_color(theme, f).css());
                         let mut margins = default_margins;
                         if let Some(m) = tc_pr.and_then(|p| p.child(ns::W, "tcMar")) {
                             let get = |names: &[&str]| {
@@ -1682,6 +1735,7 @@ impl WordResolver<'_> {
                             }
                         }
                         let valign = super::extras::valign(tc_pr).or(placed).unwrap_or(0);
+                        own.push(own_lines);
                         CellLook {
                             fill,
                             borders: [line(&borders.top), line(&borders.right), line(&borders.bottom), line(&borders.left)],
@@ -1699,6 +1753,7 @@ impl WordResolver<'_> {
                     .collect()
             })
             .collect();
+        settle_borders(t, &mut cells, &own);
         let heights = t
             .rows
             .iter()

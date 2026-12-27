@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use office_core::drawing::{Color, ColorBase};
+use office_core::drawing::Color;
 use office_core::formats::docx::{read_para_props, read_run_props, read_shading, toggle, val};
 use office_core::model::{ParaProps, RunProps};
 use office_core::sort::sort_by;
@@ -418,7 +418,8 @@ impl Borders {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TableLookStyle {
     pub borders: Borders,
-    pub shading: Option<String>,
+    /// What's behind the cells: `Some(None)` where it says there's nothing.
+    pub shading: Option<Option<Color>>,
     /// Cell margins: top, left, bottom, right (pixels).
     pub margins: [Option<f64>; 4],
     /// The paragraph settings the cells' text starts from, and how the text looks.
@@ -434,7 +435,7 @@ pub struct TableLookStyle {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PartLook {
-    pub shading: Option<String>,
+    pub shading: Option<Option<Color>>,
     pub borders: Borders,
     pub para: ParaProps,
     pub run: RunProps,
@@ -448,13 +449,6 @@ pub fn valign(tc: Option<&Element>) -> Option<u8> {
         "bottom" => 2,
         _ => 0,
     })
-}
-
-fn shading(el: Option<&Element>) -> Option<String> {
-    match read_shading(el?)?.base {
-        ColorBase::Rgb { value } => Some(value.hex()),
-        _ => None,
-    }
 }
 
 fn margins(el: &Element) -> [Option<f64>; 4] {
@@ -473,7 +467,7 @@ impl TableLookStyle {
         }
         if let Some(style) = style {
             if let Some(tc) = style.child(ns::W, "tcPr") {
-                out.shading = shading(tc.child(ns::W, "shd")).or(out.shading.take());
+                out.shading = tc.child(ns::W, "shd").map(read_shading).or(out.shading.take());
                 out.valign = valign(Some(tc));
             }
             out.para = style.child(ns::W, "pPr").map(read_para_props).unwrap_or_default();
@@ -484,7 +478,7 @@ impl TableLookStyle {
                 out.parts.insert(
                     kind.to_string(),
                     PartLook {
-                        shading: shading(tc.and_then(|t| t.child(ns::W, "shd"))),
+                        shading: tc.and_then(|t| t.child(ns::W, "shd")).map(read_shading),
                         borders: tc.and_then(|t| t.child(ns::W, "tcBorders")).map(Borders::read).unwrap_or_default(),
                         para: part.child(ns::W, "pPr").map(read_para_props).unwrap_or_default(),
                         run: part.child(ns::W, "rPr").map(read_run_props).unwrap_or_default(),
@@ -500,9 +494,7 @@ impl TableLookStyle {
         if let Some(b) = p.child(ns::W, "tblBorders") {
             self.borders.overlay(&Borders::read(b));
         }
-        if let Some(s) = shading(p.child(ns::W, "shd")) {
-            self.shading = Some(s);
-        }
+        self.shading = p.child(ns::W, "shd").map(read_shading).or(self.shading.take());
         for (band, name) in self.bands.iter_mut().zip(["tblStyleRowBandSize", "tblStyleColBandSize"]) {
             *band = p.child(ns::W, name).and_then(val).and_then(|v| v.parse().ok()).or(*band);
         }

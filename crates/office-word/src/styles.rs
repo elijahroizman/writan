@@ -246,6 +246,12 @@ impl Styles {
         self.resolve_run_with_toggles(para, direct, None, theme).props
     }
 
+    /// The same in a table, whose style has text look like `table`: over the document's defaults, and under the
+    /// styles of the paragraph and the text.
+    pub fn resolve_run_in(&self, table: Option<&RunProps>, para: &ParaProps, direct: &RunProps, theme: Option<&Theme>) -> RunProps {
+        self.resolve_run_over(table, para, direct, None, theme).props
+    }
+
     /// Full Word run formatting, including toggles awaiting fields in the shared model.
     /// `direct_xml` is the run's raw w:rPr for those additional direct properties.
     pub fn resolve_run_with_toggles(
@@ -255,9 +261,26 @@ impl Styles {
         direct_xml: Option<&Element>,
         theme: Option<&Theme>,
     ) -> ResolvedRun {
+        self.resolve_run_over(None, para, direct, direct_xml, theme)
+    }
+
+    fn resolve_run_over(
+        &self,
+        table: Option<&RunProps>,
+        para: &ParaProps,
+        direct: &RunProps,
+        direct_xml: Option<&Element>,
+        theme: Option<&Theme>,
+    ) -> ResolvedRun {
         let para_style = para.style.as_deref().or_else(|| self.default_of(StyleKind::Paragraph).map(|s| s.id.as_str()));
         let mut r = self.default_run.clone();
         let mut toggles = self.default_run_toggles.clone();
+        if let Some(table) = table {
+            r.overlay(table);
+            if table.strike.is_some() {
+                (toggles.strike, toggles.double_strike) = (None, None);
+            }
+        }
         if toggles.strike.is_none() && toggles.double_strike.is_none() {
             match r.strike {
                 Some(Strike::Single) => toggles.strike = Some(true),
