@@ -91,7 +91,7 @@ fn border<'a>(ppr: &'a Element, side: &str) -> Option<&'a Element> {
     all.child(ns::W, side).or_else(|| all.child(ns::W, strict))
 }
 
-fn fill(shd: &Element, theme: Option<&Theme>) -> String {
+pub(super) fn fill(shd: &Element, theme: Option<&Theme>) -> String {
     read_shading(shd).map_or_else(String::new, |c| paint_color(theme, &c).rgb.hex())
 }
 
@@ -132,7 +132,7 @@ fn lay(under: &mut ParaFormat, over: &Element, theme: Option<&Theme>) {
 }
 
 /// A border's color, written one way.
-fn side_color(c: &str) -> String {
+pub(super) fn side_color(c: &str) -> String {
     if c.is_empty() || c.eq_ignore_ascii_case("auto") {
         "auto".into()
     } else {

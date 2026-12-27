@@ -4,7 +4,7 @@
 // they are once everyone has the change.
 
 import type { AltText } from '../../engine/alt'
-import type { LevelDraft, ListLook, ListStyle, ParaFormat, ParaSide, StyleAnswer, StyleDraft, StyleLook, StyleOption, WordEngine } from '../../engine/word/engine'
+import type { LevelDraft, ListLook, ListStyle, TablePart, TablePartLook, TableStyleDraft, TableStyleInfo, ParaFormat, ParaSide, StyleAnswer, StyleDraft, StyleLook, StyleOption, WordEngine } from '../../engine/word/engine'
 import { LINES } from '../../editors/docx/borderLines'
 import { FORMATS as NUMBERS, PRESETS, sample } from '../../editors/docx/lists'
 import { ID, idsOf } from './ids'
@@ -43,6 +43,32 @@ export const WORD_FORMAT = {
 }
 
 const SIDES = ['top', 'bottom', 'left', 'right', 'between'] as const
+/** A table's borders and parts, by an agent's names for them. */
+const TABLE_SIDES = ['top', 'bottom', 'left', 'right', 'between_rows', 'between_columns']
+const TABLE_PARTS: Record<string, string> = {
+  whole_table: 'wholeTable',
+  header_row: 'firstRow',
+  total_row: 'lastRow',
+  first_column: 'firstCol',
+  last_column: 'lastCol',
+  odd_rows: 'band1Horz',
+  even_rows: 'band2Horz',
+  odd_columns: 'band1Vert',
+  even_columns: 'band2Vert',
+  top_left_cell: 'nwCell',
+  top_right_cell: 'neCell',
+  bottom_left_cell: 'swCell',
+  bottom_right_cell: 'seCell',
+}
+/** Which parts of a table have the look its style gives them. */
+const TABLE_FLAGS: Record<string, [TablePart, string]> = {
+  header_row: ['firstRow', 'Whether the first row looks like a header.'],
+  total_row: ['lastRow', 'Whether the last row looks like a total.'],
+  first_column: ['firstColumn', 'Whether the first column stands out.'],
+  last_column: ['lastColumn', 'Whether the last column stands out.'],
+  banded_rows: ['bandedRows', 'Whether every other row is shaded.'],
+  banded_columns: ['bandedColumns', 'Whether every other column is.'],
+}
 const TAB_KINDS = ['left', 'center', 'right', 'decimal']
 const LEADERS = ['none', 'dot', 'hyphen', 'underscore']
 
@@ -114,7 +140,7 @@ export const WORD_TOOLS: Tool[] = [
   {
     name: 'edit_table',
     description:
-      'Word: changes the table that paragraph `paragraph` is in: adds or deletes a row or column at its cell, sets borders, fills the cell, deletes the table, or sets its alt text.',
+      'Word: changes the table that paragraph `paragraph` is in: adds or deletes a row or column at its cell, sets borders, fills the cell, deletes the table, sets its alt text, or puts it in a style. With only `paragraph`, says which style it’s in.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -123,8 +149,47 @@ export const WORD_TOOLS: Tool[] = [
         action: { type: 'string', enum: Object.keys(TABLE_ACTIONS) },
         color: { type: 'string', description: 'For fill: like "#DDEBF7", or "none".' },
         alt_text: ALT.alt_text,
+        style: { type: 'string', description: 'A table style: the document’s or one of Word’s, like "Grid Table 4 Accent 1", "List Table 3 Accent 2" or "Plain Table 1".' },
+        ...Object.fromEntries(Object.entries(TABLE_FLAGS).map(([k, [, description]]) => [k, { type: 'boolean', description }])),
       },
       required: ['document', 'paragraph'],
+    },
+  },
+  {
+    name: 'edit_table_style',
+    description:
+      'Word: changes the table style `name`, and with it every table in it, or makes one from the table that `paragraph` is in and puts the table in it. Give only what changes. edit_table puts other tables in it.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document: doc,
+        name: { type: 'string', description: 'Like "Price list" or "Grid Table 4 Accent 1".' },
+        paragraph: paraRef('For a new one: a paragraph in the table it’s for'),
+        parts: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              part: { type: 'string', enum: Object.keys(TABLE_PARTS) },
+              fill: { type: 'string', description: 'Like "#1F3864", or "none".' },
+              color: { type: 'string', description: 'Of the text, or "none" for its own.' },
+              font: { type: 'string' },
+              size: { type: 'number', description: 'In points.' },
+              bold: { type: 'boolean' },
+              italic: { type: 'boolean' },
+              align: { type: 'string', enum: ['left', 'center', 'right', 'justify'] },
+              borders: { type: 'array', items: { type: 'string', enum: TABLE_SIDES }, description: 'The sides with a line; [] for none.' },
+              border_line: { type: 'string', enum: LINES.map((l) => l.value) },
+              border_width: { type: 'number', description: 'In points, 0.25 to 12.' },
+              border_color: { type: 'string' },
+            },
+            required: ['part'],
+          },
+        },
+        new_name: { type: 'string', description: 'Not for Word’s own styles.' },
+        delete: { type: 'boolean', description: 'Its tables go in the one it’s based on. Not for Word’s own styles.' },
+      },
+      required: ['document', 'name'],
     },
   },
   {
@@ -821,6 +886,73 @@ function editList(e: WordEngine, paras: Para[], args: Args, at: At, pictures: Bu
   return { text: `Paragraph ${from} ${says}.`, after: levels || applies || goesOn || name !== undefined || number !== undefined || level !== undefined ? afterParas(e, from, to, history) : undefined }
 }
 
+const tableStyles = (e: WordEngine) => JSON.parse(e.doc.tableStyles() ?? '[]') as TableStyleInfo[]
+const tableStyleNamed = (e: WordEngine, name: string) => {
+  const want = name.trim().toLowerCase()
+  return tableStyles(e).find((s) => s.name.toLowerCase() === want || s.id.toLowerCase() === want.replace(/ /g, ''))
+}
+
+/** Makes a table style, or changes or deletes one. */
+function editTableStyle(e: WordEngine, paras: Para[], args: Args, at: At): Answer {
+  const name = need(str(args, 'name')?.trim() || undefined, 'the style’s name')
+  const known = tableStyleNamed(e, name)
+  if (bool(args, 'delete')) {
+    if (!known) throw new ToolError(`No table style “${name}”.`)
+    if (!known.custom) throw new ToolError(`“${known.name}” is one of Word’s own styles, which stay.`)
+    e.run({ cmd: 'saveTableStyle', draft: { id: known.id, delete: true } })
+    return { text: `Deleted the table style “${known.name}”.` }
+  }
+  const newName = str(args, 'new_name')?.trim()
+  if (newName && known && !known.custom) throw new ToolError(`“${known.name}” is one of Word’s own styles, which keep their names.`)
+  const parts: NonNullable<TableStyleDraft['parts']> = {}
+  for (const v of listOf(args, 'parts') ?? []) {
+    const l = (v && typeof v === 'object' ? v : {}) as Args
+    const part = TABLE_PARTS[oneOf(l.part, Object.keys(TABLE_PARTS), 'part')]
+    const colorOf = (k: string) => {
+      const c = str(l, k)
+      return c === undefined ? undefined : ['', 'none'].includes(c.toLowerCase()) ? '' : hexColor(c, k).toUpperCase()
+    }
+    const [size, width, line] = [num(l, 'size'), num(l, 'border_width'), str(l, 'border_line')]
+    if (size !== undefined && (size < 1 || size > 1638)) throw new ToolError('size is 1 to 1638 points.')
+    if (width !== undefined && (width < 0.25 || width > 12)) throw new ToolError('border_width is 0.25 to 12 points.')
+    const look: TablePartLook = {
+      fill: colorOf('fill'),
+      color: colorOf('color'),
+      font: str(l, 'font'),
+      size: size === undefined ? undefined : Math.round(size * 2),
+      bold: bool(l, 'bold'),
+      italic: bool(l, 'italic'),
+      align: str(l, 'align') === undefined ? undefined : (oneOf(l.align, ['left', 'center', 'right', 'justify'], 'align') as TablePartLook['align']),
+    }
+    const wanted = listOf(l, 'borders')?.map((b) => oneOf(b, TABLE_SIDES, 'A border'))
+    const there = (known?.parts[part]?.borders ?? []).filter((b) => b.line !== 'none')
+    if (wanted || line !== undefined || width !== undefined || str(l, 'border_color') !== undefined) {
+      if (line !== undefined) oneOf(line, LINES.map((x) => x.value), 'border_line')
+      const as = (b?: { line: string; size: number; color: string }) => ({
+        line: line ?? b?.line ?? 'single',
+        size: width === undefined ? Math.max(b?.size ?? 4, LINES.find((x) => x.value === line)?.size ?? 0) : Math.round(width * 8),
+        color: colorOf('border_color') || b?.color || 'auto',
+      })
+      if (wanted) {
+        const words: Record<string, string> = { between_rows: 'insideH', between_columns: 'insideV' }
+        const on = wanted.map((b) => words[b] ?? b)
+        look.borders = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((side) => ({ ...as(there[0]), side, ...(on.includes(side) ? {} : { line: 'none' }) }))
+      } else if (there.length) look.borders = there.map((b) => ({ side: b.side, ...as(b) }))
+      else throw new ToolError('Give borders too: the sides to put the line on.')
+    }
+    parts[part] = { ...parts[part], ...look }
+  }
+  const draft: TableStyleDraft = { ...(known ? { id: known.id, ...(newName ? { name: newName } : {}) } : { name: newName ?? name }), parts }
+  if (!known) {
+    const p = para(paras, need(at('paragraph'), 'paragraph, one in the table the new style is for'))
+    if (p.path.length < 4) throw new ToolError('That paragraph isn’t in a table.')
+    select(e, [p.path, 0])
+  }
+  const done = e.run<StyleAnswer>({ cmd: 'saveTableStyle', draft })
+  if (done.error !== undefined) throw new ToolError(`A table style can’t be called “${draft.name ?? name}”: another style has that name, or it has a comma, semicolon, brace or backslash in it.`)
+  return { text: known ? `Changed the table style “${newName ?? known.name}”. Every table in it follows.` : `Made the table style “${draft.name}”, and the table is in it.` }
+}
+
 /** Makes a style, or changes or deletes one. */
 function editStyle(e: WordEngine, args: Args, at: At): Answer {
   checkLook(args)
@@ -1272,7 +1404,7 @@ export class History {
 }
 
 export async function wordTool(e: WordEngine, name: string, args: Args, local: boolean, history?: History): Promise<Answer> {
-  if (name === 'edit_style' || name === 'format_paragraphs' || name === 'edit_list') await whileOpen(e, e.loadCommands())
+  if (name === 'edit_style' || name === 'format_paragraphs' || name === 'edit_list' || name === 'edit_table' || name === 'edit_table_style') await whileOpen(e, e.loadCommands())
   // Before the paragraphs are looked up: others may change the document while a picture comes.
   const bullets = name === 'edit_list' ? await bulletPictures(e, args, local) : []
   const paras = paragraphsOf(e)
@@ -1392,6 +1524,8 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
       return formatParagraphs(e, paras, args, at, history)
     case 'edit_list':
       return editList(e, paras, args, at, bullets, history)
+    case 'edit_table_style':
+      return editTableStyle(e, paras, args, at)
     case 'edit_style':
       return editStyle(e, args, at)
     case 'insert_table': {
@@ -1421,17 +1555,29 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
       const p = para(paras, n)
       if (p.path.length < 4) throw new ToolError(`Paragraph ${n} isn’t in a table.`)
       const alt = altArg({ alt_text: args.alt_text }, tableAlt(e, p) ?? undefined)
-      const action = alt ? str(args, 'action') : need(str(args, 'action'), 'the action, or alt_text')
+      const action = str(args, 'action')
       const op = action && TABLE_ACTIONS[action]
       if (action && !op) throw new ToolError(`action is one of ${Object.keys(TABLE_ACTIONS).join(', ')}.`)
       const color = str(args, 'color')
       if (op === 'fill' && !color) throw new ToolError('Give the fill color, like "#DDEBF7", or "none".')
+      const wanted = str(args, 'style')
+      const style = wanted === undefined ? undefined : tableStyleNamed(e, wanted)
+      if (wanted !== undefined && !style)
+        throw new ToolError(`No table style “${wanted}”. The document has: ${tableStyles(e).filter((s) => s.used).map((s) => s.name).join(', ')}. Word’s own are Table Grid Light, Plain Table 1 to 5, and Grid Table and List Table 1 Light, 2, 3, 4, 5 Dark, 6 Colorful and 7 Colorful, each also with Accent 1 to 6 after it.`)
+      const flags = Object.entries(TABLE_FLAGS).flatMap(([k, [part]]) => (bool(args, k) === undefined ? [] : [[part, bool(args, k)!] as const]))
       const fill = op === 'fill' && color!.toLowerCase() !== 'none' ? hexColor(color!, 'The color') : null
       select(e, [p.path, 0])
       grouped(e, () => {
+        if (style) e.run({ cmd: 'tableLook', style: style.id })
+        for (const [part, on] of flags) e.run({ cmd: 'tableLook', part, on })
         if (alt) e.run({ cmd: 'altText', alt })
         if (op) e.run({ cmd: 'table', op, color: fill })
       })
+      if (!op) {
+        const { styleName, look } = e.state.table!
+        const on = Object.entries(TABLE_FLAGS).filter(([, [part]]) => look[part]).map(([k]) => k.replace('_', ' '))
+        return { text: `${alt ? 'Done. ' : ''}The table is in the style “${styleName ?? 'none'}”, with a look for its ${on.join(', ') || 'cells alone'}.` }
+      }
       return { text: 'Done.', after: () => `\n${plural(paragraphsOf(e).length, 'paragraph')} now. Read the document again for their numbers.` }
     }
     case 'insert_page_break': {

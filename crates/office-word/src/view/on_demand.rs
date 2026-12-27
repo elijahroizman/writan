@@ -19,7 +19,7 @@ use super::border_art;
 use super::drawings::Shapes;
 use super::resolve::resolved_latex_spec;
 use super::vml;
-use super::{ListDraft, ParaFormat, StyleDraft, WordView};
+use super::{ListDraft, ParaFormat, StyleDraft, TableStyleDraft, WordView};
 
 on_demand! {
     /// The shapes of the SmartArt diagram `data`, which sits in `part`.
@@ -166,6 +166,33 @@ on_demand! {
         view.add_bullet_picture(bytes, kind)
     }
 
+    /// The table styles there are to pick, as JSON.
+    fn read_table_styles(view: &WordView) -> Option<String>, else None;
+    {
+        serde_json::to_string(&view.table_styles()).ok()
+    }
+
+    /// What `draft` (a [`TableStyleDraft`]) would make, as JSON.
+    fn draft_table_style(view: &WordView, draft: &str) -> Option<String>, else None;
+    {
+        let draft: Value = serde_json::from_str(draft).ok()?;
+        let draft: TableStyleDraft = serde_json::from_value(draft).ok()?;
+        serde_json::to_string(&view.table_style_info(&draft)?).ok()
+    }
+
+    /// Makes, changes or deletes a table style: its id, or why not.
+    fn make_table_style(view: &mut WordView, draft: &Value) -> Result<String, &'static str>, else Err("loading");
+    {
+        let draft: TableStyleDraft = serde_json::from_value(draft.clone()).map_err(|_| "missing")?;
+        view.save_table_style(&draft)
+    }
+
+    /// Puts the caret's table in a style, or turns one of its parts' looks on or off.
+    fn dress_table(view: &mut WordView, style: Option<&str>, flag: Option<(&str, bool)>) -> bool, else false;
+    {
+        style.is_none_or(|id| view.set_table_style(id)) && flag.is_none_or(|(name, on)| view.set_table_flag(name, on))
+    }
+
     /// Takes the math font. The app sends it once this code is here.
     fn math_font(bytes: Vec<u8>) -> bool, else false;
     {
@@ -215,6 +242,23 @@ pub fn restart_list(view: &mut WordView, at: Option<u32>) -> bool {
 
 pub fn add_bullet_picture(view: &mut WordView, bytes: Vec<u8>, kind: &str) -> Option<String> {
     add_bullet(view, bytes, kind)
+}
+
+/// The same for table styles.
+pub fn table_styles(view: &WordView) -> Option<String> {
+    read_table_styles(view)
+}
+
+pub fn table_style_info(view: &WordView, draft: &str) -> Option<String> {
+    draft_table_style(view, draft)
+}
+
+pub fn save_table_style(view: &mut WordView, draft: &Value) -> Result<String, &'static str> {
+    make_table_style(view, draft)
+}
+
+pub fn set_table_look(view: &mut WordView, style: Option<&str>, flag: Option<(&str, bool)>) -> bool {
+    dress_table(view, style, flag)
 }
 
 /// A quiet box where something is that isn't drawn, or not yet.
