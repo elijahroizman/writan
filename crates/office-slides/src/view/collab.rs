@@ -25,6 +25,7 @@ use office_engine::merge;
 use office_engine::trail::Trail;
 use serde_json::{json, Value};
 
+use super::comments;
 use super::footers::kind_of;
 use super::{SStep, Sel, SlidesView, DESIGNS};
 
@@ -1024,13 +1025,13 @@ fn moved(index: usize, since: &[&SStep]) -> Option<usize> {
     Some(i)
 }
 
-/// Merges two changes to one slide. Its own settings merge as a whole and its frames by id,
-/// each frame as a whole except the text in a shape, which merges paragraph by paragraph. Frames
+/// Merges two changes to one slide. Its own settings merge as a whole, its comments one by one, and its
+/// frames by id, each frame as a whole except the text in a shape, which merges paragraph by paragraph. Frames
 /// both copies added under the same id stay apart: theirs gets a new id.
 pub(crate) fn merge_slide(base: &Slide, ours: &Slide, theirs: &Slide, prefer: bool) -> Option<Slide> {
     // Moved to another section, whatever else changed.
     let section = if theirs.section == base.section { &ours.section } else { &theirs.section };
-    let bare = |s: &Slide| Slide { frames: Vec::new(), section: section.clone(), ..s.clone() };
+    let bare = |s: &Slide| Slide { frames: Vec::new(), section: section.clone(), origin: comments::silent(s), ..s.clone() };
     let meta = merge::pick(&bare(base), &bare(ours), &bare(theirs), prefer)?;
     let mut theirs_frames = apart(base, ours, theirs);
     let mut ours_frames = ours.frames.clone();
@@ -1043,7 +1044,9 @@ pub(crate) fn merge_slide(base: &Slide, ours: &Slide, theirs: &Slide, prefer: bo
         }
     }
     let frames = merge::keyed(&base.frames, &ours_frames, &theirs_frames, |f| f.id, |b, o, t| merge_frame(b, o, t, prefer), prefer)?;
-    Some(Slide { frames, ..meta })
+    let mut slide = Slide { frames, ..meta };
+    comments::merged(base, ours, theirs, &mut slide);
+    Some(slide)
 }
 
 /// Theirs' frames, with a new id for each one added under an id ours also added a frame under.

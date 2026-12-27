@@ -11,6 +11,7 @@ mod blip;
 mod chart;
 mod collab;
 mod commands;
+mod comments;
 mod design;
 mod designs;
 mod draw;
@@ -54,6 +55,7 @@ pub use background::Background;
 pub use blip::size as picture_size;
 pub use chart::data::ChartInfo;
 pub use commands::{LinkedCell, RangeBoxes, TextOverlay, TextPatch, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
+pub use comments::{CommentOp, CommentView};
 pub use designs::DESIGNS;
 pub use draw::{paint_chart, paint_diagram, paint_drawing, paint_shape, Boxed, ShapeArt};
 pub use elements::{Element, SlideInfo};
@@ -226,6 +228,9 @@ fn changed_frame(was: &Slide, now: &Slide) -> Option<usize> {
     let i = was.frames.iter().zip(&now.frames).position(|(a, b)| a != b)?;
     let mut rest = now.clone();
     rest.frames[i] = was.frames[i].clone();
+    if rest.origin.id() != was.origin.id() && comments::only_followed(was, now) {
+        rest.origin = was.origin.clone();
+    }
     (was.frames[i].id == now.frames[i].id && rest.fingerprint() == was.fingerprint()).then_some(i)
 }
 

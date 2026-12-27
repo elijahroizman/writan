@@ -28,6 +28,7 @@ enum Cmd {
     SelectFrames { ids: Vec<u32> },
     SelectIn { x0: f64, y0: f64, x1: f64, y1: f64, additive: bool },
     MoveFrames { ids: Vec<u32>, dx: f64, dy: f64 },
+    Comment { index: usize, op: office_slides::view::CommentOp },
     EditChart { id: u32, edit: office_core::model::ChartEdit },
     SetBox { id: u32, x: f64, y: f64, w: f64, h: f64, rot: f64 },
     Flip { horizontal: bool },
@@ -279,6 +280,20 @@ impl SlidesDoc {
         json(&self.view.elements(&mut m, index))
     }
 
+    /// What a comment added now would be on, `{ frame, range, quote }`: the words selected, or else the shape
+    /// picked, or the slide.
+    #[wasm_bindgen(js_name = commentTarget)]
+    pub fn comment_target(&self) -> String {
+        json(&self.view.comment_target())
+    }
+
+    /// Where the words with comments on the active slide are, as `textRanges` gives them: `range` is the
+    /// comment's place in the slide's list.
+    #[wasm_bindgen(js_name = commentedWords)]
+    pub fn commented_words(&mut self) -> String {
+        json(&self.view.commented_words(&mut JsMeasurer(&self.host)))
+    }
+
     #[wasm_bindgen(js_name = chartInfo)]
     pub fn chart_info(&self, slide: usize, id: u32) -> String {
         json(&self.view.chart_info(slide, id))
@@ -459,6 +474,11 @@ impl SlidesDoc {
             Cmd::SelectFrames { ids } => v.select_frames(ids),
             Cmd::SelectIn { x0, y0, x1, y1, additive } => v.select_in(&mut m, x0, y0, x1, y1, additive),
             Cmd::MoveFrames { ids, dx, dy } => v.move_frames(&mut m, &ids, dx, dy),
+            Cmd::Comment { index, op } => {
+                if let Err(error) = v.comment(index, &op) {
+                    out = serde_json::json!({ "error": error });
+                }
+            }
             Cmd::EditChart { id, edit } => out = serde_json::json!(v.edit_chart(id, edit)),
             Cmd::SetBox { id, x, y, w, h, rot } => v.set_box(&mut m, id, Boxed { x, y, w, h, rot, ..Default::default() }),
             Cmd::Crop { id, left, top, right, bottom, x, y, w, h } => {

@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use super::comments::Saved;
 use crate::drawing::{alt, AltText, Theme};
 use crate::formats::common::{main_type, named_by_bytes, origin_as, put_if_changed, rel_attr, Out, PartCtx};
 use crate::formats::dml::{write_paragraph, write_text_body};
@@ -60,8 +61,10 @@ pub fn write(doc: &Document) -> Result<Package> {
         if same && kept.contains(part.as_str()) {
             continue;
         }
-        for (_, notes) in out.pkg.related(&part, kind::NOTES_SLIDE)? {
-            out.pkg.remove(&notes);
+        for kind in [kind::NOTES_SLIDE, kind::COMMENTS] {
+            for (_, own) in out.pkg.related(&part, kind)? {
+                out.pkg.remove(&own);
+            }
         }
         out.pkg.remove(&part);
         gone.insert(part);
@@ -84,6 +87,7 @@ pub fn write(doc: &Document) -> Result<Package> {
     let mut list = Element::new(ns::P, "sldIdLst");
     let mut layout = first_layout(&out.pkg, &main)?;
     let mut written: HashSet<String> = HashSet::new();
+    let mut saved = Vec::with_capacity(slides.len());
     // Names new slides ask for, which a new slide before them mustn't take.
     let requested: HashSet<&str> = slides.iter().filter_map(|s| s.part.as_deref()).filter(|p| !out.pkg.has(p)).collect();
     // If any in-package media was replaced in memory under the same id, slides must rewrite to emit it.
@@ -180,9 +184,9 @@ pub fn write(doc: &Document) -> Result<Package> {
             write_slide(slide, &part, &mut out, &removed_jumps)?;
         }
         let rid = pres_ctx.relate(kind::SLIDE, &part);
-        written.insert(part);
+        written.insert(part.clone());
         let existing = old_ids_by_rid.get(rid.as_str()).cloned();
-        list.push(if let Some(existing) = existing {
+        let entry = if let Some(existing) = existing {
             existing
         } else {
             while used_ids.contains(&next_id) {
@@ -194,7 +198,9 @@ pub fn write(doc: &Document) -> Result<Package> {
             let id = next_id;
             used_ids.insert(id);
             Element::new(ns::P, "sldId").with_attr("", "id", id.to_string()).with_attr(ns::R, "id", rid.clone())
-        });
+        };
+        saved.push(Saved { part, id: entry.attr("id").unwrap_or_default().to_string(), slide });
+        list.push(entry);
     }
     if slides.is_empty() {
         pres.root.remove_children(ns::P, "sldIdLst");
@@ -222,6 +228,7 @@ pub fn write(doc: &Document) -> Result<Package> {
     let main_type = main_type(&out.pkg, &main, types::PPTX_MAIN);
     put_if_changed(&mut out.pkg, &main, pres, &main_type)?;
     pres_ctx.finish(&mut out.pkg);
+    super::comments::write(&mut out.pkg, &main, &saved)?;
     doc.properties.write(&mut out.pkg)?;
     Ok(out.pkg)
 }
@@ -332,6 +339,7 @@ fn write_slide(slide: &Slide, part: &str, out: &mut Out, removed_jumps: &std::co
     let mut ctx = PartCtx::load(&out.pkg, part)?;
     let kinds = ["sld", "sldLayout", "sldMaster"];
     let mut root = kinds.iter().find_map(|kind| origin_as(&slide.origin, ns::P, kind)).unwrap_or_else(new_slide);
+    super::comments::put_list(&mut root, Vec::new());
     if slide.hidden {
         root.set_attr("", "show", "0");
     } else {
