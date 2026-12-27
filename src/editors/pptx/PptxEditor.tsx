@@ -54,6 +54,7 @@ const LatexMathModal = lazy(() => import('../../math/LatexMathModal').then((m) =
 
 import type { LatexMathSpec } from '../../math/latexTag'
 import { encodeLatexTag, parseLatexTag } from '../../math/latexTag'
+import { painterActions } from '../blocks'
 import type { Restack } from './arrange'
 import { DesignStrip } from './DesignStrip'
 import { Inspector, placeOfLayout } from './Inspector'
@@ -719,6 +720,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         zoom: (dir) => zoomStep(dir),
         objectKeysOff: () => !!engine.state.editing || presentingRef.current,
         actions: {
+          ...painterActions(() => engine),
           'text.bold': () => textKey('b'),
           'text.italic': () => textKey('i'),
           'text.underline': () => textKey('u'),

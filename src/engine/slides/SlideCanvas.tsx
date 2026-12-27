@@ -12,6 +12,7 @@ import { PopoverMenu } from '../../components/ui'
 import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
 import { isMac } from '../../lib/platform'
 import { spellingMenu } from '../../lib/spelling'
+import { isPainting, paintSelection, usePainter, usePainting } from '../painter'
 import { useEngineSelector } from '../selector'
 import { useDarkPage } from '../pageColors'
 import { useCaretBlink } from '../caretBlink'
@@ -51,6 +52,9 @@ type Drag =
   | { kind: 'rotate'; box: Box; rot: number }
   | { kind: 'marquee'; x0: number; y0: number; x1: number; y1: number; additive: boolean }
   | { kind: 'text'; x0: number; y0: number; moved: boolean }
+
+/** Whether the format painter has a shape's look, not only text's. */
+const paintsShapes = () => !!JSON.parse(usePainter.getState().copied.slides?.look ?? '{}').shape
 
 export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 40, active, onContextMenu, viewportRef, wrapperRef, onPixelScale, onOpenFrame, frameOverlay }: Props) {
   const viewport = useRef<HTMLDivElement | null>(null)
@@ -199,11 +203,21 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
     const additive = e.shiftKey || (isMac ? e.metaKey : e.ctrlKey)
     if (st.editing) {
       const inEditing = engine.doc.frameAt(p.x, p.y) === st.editing
-      if (inEditing) {
+      if (inEditing && !(isPainting(engine) && paintsShapes())) {
         run({ cmd: 'textClick', x: p.x, y: p.y, extend: e.shiftKey, count: e.detail })
         setDrag({ kind: 'text', x0: p.x, y0: p.y, moved: false })
         return
       }
+    }
+    if (isPainting(engine)) {
+      // Text's formatting goes on what's dragged over in a shape, or the word clicked there, and a
+      // shape's on the whole shape, or on all that a drag on the slide goes around.
+      const hit = run<string | null>({ cmd: 'press', x: p.x, y: p.y, additive: false })
+      const text = !!hit && !paintsShapes() && run<boolean>({ cmd: 'beginEdit', id: Number(hit), x: p.x, y: p.y })
+      if (text) setDrag({ kind: 'text', x0: p.x, y0: p.y, moved: false })
+      else if (hit) paintSelection(engine)
+      else setDrag({ kind: 'marquee', x0: p.x, y0: p.y, x1: p.x, y1: p.y, additive: false })
+      return
     }
     const hit = run<string | null>({ cmd: 'press', x: p.x, y: p.y, additive })
     if (hit && e.detail >= 2) {
@@ -278,6 +292,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
         const p = toSlide(e.clientX, e.clientY)
         run({ cmd: 'textDrag', x: p.x, y: p.y })
       }
+      if (d.kind === 'marquee' || d.kind === 'text') paintSelection(engine)
     }
     window.addEventListener('mousemove', move)
     window.addEventListener('mouseup', up)
@@ -533,7 +548,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
 
   return (
     <div
-      className="sc-viewport"
+      className={`sc-viewport ${usePainting(engine, active)}`}
       ref={(el) => {
         viewport.current = el
         if (viewportRef) viewportRef.current = el

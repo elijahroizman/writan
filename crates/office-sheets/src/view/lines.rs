@@ -157,7 +157,7 @@ fn filled(c: &SheetCell) -> bool {
 
 impl SheetsView {
     /// Whether a range is every row of its columns, or every column of its rows.
-    fn whole_lines(&mut self, sheet: usize, range: Range) -> Option<bool> {
+    pub(super) fn whole_lines(&mut self, sheet: usize, range: Range) -> Option<bool> {
         let g = self.grid(sheet);
         if range.start.row == 0 && range.end.row + 1 >= g.rows {
             Some(true)

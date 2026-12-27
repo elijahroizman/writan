@@ -77,6 +77,7 @@ import {
   Ungroup,
   Users,
   X,
+  Paintbrush,
   ZoomIn,
   ZoomOut,
   TableOfContents,
@@ -92,8 +93,7 @@ import { usePalette, sourceItems, type PaletteItem } from '../state/modals'
 import { enabledKinds } from '../state/latex'
 import type { SettingsPage } from '../state/settings'
 import { useSettings } from '../state/settings'
-import type { Scope } from '../state/shortcuts'
-import { SHORTCUTS, keysFor } from '../state/shortcuts'
+import { SHORTCUTS, keysFor, scopeOf, scopesOverlap } from '../state/shortcuts'
 import { getEditor, HOME_TAB_ID, useWorkspace } from '../state/workspace'
 import { orbBackground } from '../lib/themes'
 import { allThemes, useAppearance } from '../state/appearance'
@@ -179,6 +179,9 @@ const COMMAND_ICONS: Record<string, LucideIcon> = {
   'view-write': Code,
   'view-cycle': BookOpen,
   'text.bold': Bold,
+  'format.copy': Paintbrush,
+  'format.paste': Paintbrush,
+  'format.painter': Paintbrush,
   'text.italic': Italic,
   'text.underline': Underline,
   'docx.link': Link,
@@ -299,7 +302,7 @@ const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 function commandItems(): PaletteItem[] {
   const ws = useWorkspace.getState()
   const tab = ws.tabs.find((t) => t.id === ws.activeId)
-  const scope: Scope | null = tab?.kind === 'docx' || tab?.kind === 'pptx' ? tab.kind : null
+  const scope = scopeOf(tab?.kind)
   const editor = getEditor(ws.activeId)
   const items: PaletteItem[] = []
   // The document's own commands are listed under its name.
@@ -340,7 +343,7 @@ function commandItems(): PaletteItem[] {
       continue
     }
     // Editor commands, for the kind of document in front of you.
-    const fits = def.scope === 'text' ? scope !== null : def.scope === scope
+    const fits = !!scope && scopesOverlap(def.scope, scope)
     const action = editor?.actions?.[def.id]
     if (!fits || !action) continue
     items.push({ id: `cmd:${def.id}`, label: sentence(def.label), group: 'Commands', section: docSection, icon: commandIcon(def.id), keys, keywords, run: () => void action() })

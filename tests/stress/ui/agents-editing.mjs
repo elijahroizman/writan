@@ -144,6 +144,10 @@ try {
   const isFormatted = (style) => style?.fontSize === 54 && !!style.bold && style.fontFamily === 'Georgia'
   const hostStyle = await settled(async () => (await hostShape(n, title))?.textStyle, isFormatted)
   check('the host gets the formatting', isFormatted(hostStyle), JSON.stringify(hostStyle))
+  await codex.call('edit_shape', { document: deck, slide: n, shape: tb, like: title })
+  const likeStyle = await settled(async () => (await hostShape(n, tb))?.textStyle, isFormatted)
+  check('edit_shape copies another shape’s look with `like`', isFormatted(likeStyle), JSON.stringify(likeStyle))
+  await codex.call('undo', { document: deck })
   const hostLines = await settled(async () => (await hostShape(n, tb))?.text, (text) => text === 'Pad thai\nGreen curry')
   check('the host gets both lines', hostLines === 'Pad thai\nGreen curry', hostLines)
 
@@ -227,6 +231,9 @@ try {
   const dish = await codex.call('format_text', { document: docId, from: 2, find: 'dish', italic: false })
   check('bold false unbolds paragraphs that are partly bold', !boldWord.error && /bold/.test(boldWord.text.split('\n')[0]) && !unbold.error && !dish.error && !/bold/.test(dish.text.split('\n')[0]), `${boldWord.text}\n${dish.text}`)
   const heading = await codex.call('format_text', { document: docId, from: 1, italic: false })
+  const alike = await codex.call('format_text', { document: docId, from: 2, like: 1, style: 'Heading 2' })
+  await codex.call('undo', { document: docId })
+  check('format_text copies a paragraph’s formatting with `like`, under a style given with it', !alike.error && /Heading ?2/.test(alike.text.split('\n')[0]), alike.text)
   check('…and every paragraph in the range', !heading.error && !/bold/.test(heading.text.split('\n')[0]), heading.text)
   await codex.call('format_text', { document: docId, from: 1, bold: true })
   await codex.call('insert_paragraphs', { document: docId, after: 2, text: 'Pad thai\nGreen curry' })
@@ -274,6 +281,14 @@ try {
   const isBold = (cell) => JSON.stringify(cell).includes('true')
   const bold = await settled(() => a.page.evaluate(() => JSON.parse(window.__sheets.doc.cell(0, 0, 0))), isBold)
   check('the host gets the format', isBold(bold), JSON.stringify(bold))
+  // Another cell's format, with a change of its own, is one edit, and never goes past the range.
+  const outside = await codex.call('format_cells', { document: book, range: 'D1', like: 'A1:B2' })
+  await codex.call('format_cells', { document: book, range: 'D1:E1', like: 'A1', bold: false })
+  const d1 = () => a.page.evaluate(() => JSON.parse(window.__sheets.doc.cell(0, 0, 3)))
+  const copied = await settled(d1, (c) => c.fill === 'DDEBF7' && !c.bold)
+  await codex.call('undo', { document: book })
+  const plain = await settled(d1, (c) => !c.fill)
+  check('format_cells copies a format with `like`, as one edit within the range', outside.error && copied.fill === 'DDEBF7' && !copied.bold && !plain.fill, `${outside.text}\n${JSON.stringify([copied, plain])}`)
   const ins = await codex.call('insert_rows_columns', { document: book, row: 2 })
   const moved4 = (await codex.call('read_document', { document: book })).text
   check('insert_rows_columns inserts a row, and formulas follow', !ins.error && /B5: =SUM\(B3:B4\)/.test(moved4), moved4)

@@ -185,6 +185,7 @@ async function sendMathFont(engine: typeof import('../wasm/office_word_wasm'), c
 }
 
 export class WordEngine extends OfficeEngineBase<WordDoc> {
+  readonly kind = 'word'
   /** Every page's size, in pixels. */
   sizes: [number, number][] = []
   state: WordState = EMPTY_STATE
@@ -330,6 +331,14 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     if (external.length) this.externalSteps?.(external, cmd.cmd as 'undo' | 'redo')
     this.ran(cmd.cmd, out)
     return out
+  }
+
+  copyFormat() {
+    return this.run<string | null>({ cmd: 'copyFormat' })
+  }
+
+  paintFormat(look: string, elsewhere: boolean) {
+    return this.run<boolean>({ cmd: 'paintFormat', look, elsewhere })
   }
 
   /** Does something to a comment the engine keeps. Answers its id, or null when it isn't there any more. */

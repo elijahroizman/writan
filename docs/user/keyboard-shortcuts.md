@@ -30,6 +30,8 @@ Shortcuts follow the characters your keyboard layout types. On a layout without 
 | Focus mode (Esc also leaves it) / typewriter scrolling | ⌘. / ⌥⌘T |
 | Light / dark appearance | ⇧⌘L |
 | Change theme | ⌃⌘T (Ctrl+Alt+A on Windows and Linux) |
+| Word, PowerPoint, Excel: copy formatting / paste formatting | ⌥⌘C / ⌥⌘V |
+| Word, PowerPoint, Excel: turn off the format painter | Esc |
 | Word: add a link to the selected text | ⇧⌘K (⌘K opens the command palette) |
 | Word: add comment | ⌥⌘A (Ctrl+Alt+M on Windows and Linux) |
 | Word: open a link in the browser | ⌘-click (Ctrl+click on Windows and Linux) |

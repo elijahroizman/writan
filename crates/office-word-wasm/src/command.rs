@@ -103,6 +103,8 @@ mod tests {
             json!({ "cmd": "color", "hex": "C00000" }),
             json!({ "cmd": "highlight", "name": "yellow" }),
             json!({ "cmd": "clearFormatting" }),
+            json!({ "cmd": "copyFormat" }),
+            json!({ "cmd": "paintFormat", "look": "{}", "elsewhere": false }),
             json!({ "cmd": "align", "to": "center" }),
             json!({ "cmd": "direction", "rtl": true }),
             json!({ "cmd": "style", "id": "Heading1" }),
