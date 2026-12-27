@@ -1,5 +1,6 @@
 //! Word's drawing that only some documents need (see [`office_engine::on_demand`]): every start
-//! downloads Word's module when a recent file is a Word document.
+//! downloads Word's module when a recent file is a Word document. Making styles is here too, which few
+//! documents need either.
 
 use std::rc::Rc;
 
@@ -12,11 +13,13 @@ use office_engine::on_demand;
 pub use office_engine::on_demand::{arrived, is_here, wanted};
 use office_engine::para::Ctx;
 use office_slides::view::{Boxed, Graphics, ShapeArt};
+use serde_json::Value;
 
 use super::border_art;
 use super::drawings::Shapes;
 use super::resolve::resolved_latex_spec;
 use super::vml;
+use super::{StyleDraft, WordView};
 
 on_demand! {
     /// The shapes of the SmartArt diagram `data`, which sits in `part`.
@@ -98,6 +101,26 @@ on_demand! {
         Some((office_math::omml::to_tex(&math), math.display))
     }
 
+    /// Makes, changes or deletes a style as `draft` (a [`StyleDraft`]) says: its id, or why not. The page loads this
+    /// before it asks, and until it's here nothing is done.
+    fn make_style(view: &mut WordView, draft: &Value) -> Result<String, &'static str>, else Err("loading");
+    {
+        let draft: StyleDraft = serde_json::from_value(draft.clone()).map_err(|_| "missing")?;
+        match &draft.id {
+            Some(id) if draft.delete => view.delete_style(id).map(|()| id.clone()),
+            _ => view.save_style(&draft),
+        }
+    }
+
+    /// What `draft` would make, as JSON.
+    fn draft_style(view: &WordView, draft: &str) -> Option<String>, else None;
+    {
+        // By way of a value, as above, or there'd be code for both ways.
+        let draft: Value = serde_json::from_str(draft).ok()?;
+        let draft: StyleDraft = serde_json::from_value(draft).ok()?;
+        serde_json::to_string(&view.style_info(&draft)?).ok()
+    }
+
     /// Takes the math font. The app sends it once this code is here.
     fn math_font(bytes: Vec<u8>) -> bool, else false;
     {
@@ -108,6 +131,15 @@ on_demand! {
 /// For the app, which has the font's bytes.
 pub fn set_math_font(bytes: Vec<u8>) -> bool {
     math_font(bytes)
+}
+
+/// The commands on styles, for the app, which loads this file before it sends one.
+pub fn save_style(view: &mut WordView, draft: &Value) -> Result<String, &'static str> {
+    make_style(view, draft)
+}
+
+pub fn style_info(view: &WordView, draft: &str) -> Option<String> {
+    draft_style(view, draft)
 }
 
 /// A quiet box where something is that isn't drawn, or not yet.

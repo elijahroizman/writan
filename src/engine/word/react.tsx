@@ -7,7 +7,7 @@ import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef,
 import { CenterState } from '../../components/ui'
 import { pickImages } from '../../lib/platform'
 import { useEngineSelector } from '../selector'
-import type { ParaIndents, WordEngine, WordState } from './engine'
+import type { ParaIndents, StyleOption, WordEngine, WordState } from './engine'
 import { WordEngine as Engine } from './engine'
 import { insertImageFile, Pages } from './Pages'
 import './pages.css'
@@ -506,6 +506,7 @@ type Slot =
   | 'text.italic'
   | 'text.underline'
   | 'text.strike'
+  | 'text.smallCaps'
   | 'script.super'
   | 'script.sub'
   | 'format.clear'
@@ -541,6 +542,8 @@ export function slotCommand(engine: WordEngine | null, slot: Slot) {
       return { isActive: !!s?.underline, isEnabled: !!s, execute: run({ cmd: 'toggle', what: 'underline' }) }
     case 'text.strike':
       return { isActive: !!s?.strike, isEnabled: !!s, execute: run({ cmd: 'toggle', what: 'strike' }) }
+    case 'text.smallCaps':
+      return { isActive: !!s?.smallCaps, isEnabled: !!s, execute: run({ cmd: 'toggle', what: 'smallCaps' }) }
     case 'script.super':
       return { isActive: !!s?.superscript, isEnabled: !!s, execute: run({ cmd: 'toggle', what: 'superscript' }) }
     case 'script.sub':
@@ -581,7 +584,7 @@ export function useEditorCommand(slot: Slot) {
   return slotCommand(engine, slot)
 }
 
-const LINE_SPACINGS = [1, 1.15, 1.5, 2]
+export const LINE_SPACINGS = [1, 1.15, 1.5, 2]
 
 interface ValueCommand<T> {
   value: T | null
@@ -590,14 +593,16 @@ interface ValueCommand<T> {
   execute: (v: T) => void
 }
 
-export function useEditorValueCommand(slot: 'font.size' | 'list.lineSpacing'): ValueCommand<number>
+export function useEditorValueCommand(slot: 'font.size' | 'text.spacing' | 'list.lineSpacing'): ValueCommand<number>
 export function useEditorValueCommand(slot: 'text.color' | 'text.highlight'): ValueCommand<string>
-export function useEditorValueCommand(slot: 'font.size' | 'text.color' | 'text.highlight' | 'list.lineSpacing'): ValueCommand<number> | ValueCommand<string> {
+export function useEditorValueCommand(slot: 'font.size' | 'text.spacing' | 'text.color' | 'text.highlight' | 'list.lineSpacing'): ValueCommand<number> | ValueCommand<string> {
   const engine = useDocxEditor()
   const value = useWordSelector((e): number | string | null => {
     switch (slot) {
       case 'font.size':
         return e.state.size
+      case 'text.spacing':
+        return e.state.spacing
       case 'list.lineSpacing':
         return e.state.lineSpacing
       case 'text.color':
@@ -610,6 +615,8 @@ export function useEditorValueCommand(slot: 'font.size' | 'text.color' | 'text.h
   switch (slot) {
     case 'font.size':
       return { value: value as number | null, isEnabled, options: [], execute: (v: number) => void engine?.run({ cmd: 'size', halfPoints: v }) }
+    case 'text.spacing':
+      return { value: value as number | null, isEnabled, options: [], execute: (v: number) => void engine?.run({ cmd: 'spacing', value: v }) }
     case 'list.lineSpacing':
       return { value: value as number | null, isEnabled, options: LINE_SPACINGS, execute: (v: number) => void engine?.run({ cmd: 'lineSpacing', value: v }) }
     case 'text.color': {
@@ -621,11 +628,13 @@ export function useEditorValueCommand(slot: 'font.size' | 'text.color' | 'text.h
   }
 }
 
+/** The selection's style, the text's own over its paragraph's as in Word's list, and the ones to choose from. */
 export function useParagraphStyle() {
   const engine = useDocxEditor()
-  const style = useWordSelector((e) => e.state.style, null)
-  const options = useMemo(() => (engine ? (JSON.parse(engine.doc.styleOptions()) as { styleId: string; name: string }[]) : []), [engine])
-  return { value: style, options, isEnabled: !!engine, setValue: (id: string) => engine?.run({ cmd: 'style', id }) }
+  const value = useWordSelector((e) => e.state.textStyle ?? e.state.style, null)
+  const version = useWordSelector((e) => `${e.state.stylesVersion} ${e.state.style}`, '')
+  const options = useMemo(() => (engine ? (JSON.parse(engine.doc.styleOptions()) as StyleOption[]) : []), [engine, version])
+  return { value, options, isEnabled: !!engine, setValue: (id: string) => engine?.run({ cmd: 'style', id }) }
 }
 
 /** The selected paragraphs' indents and spacing, and a way to set some of them. */

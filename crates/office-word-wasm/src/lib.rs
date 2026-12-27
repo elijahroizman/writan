@@ -23,6 +23,14 @@ pub struct WordDoc {
     progressive: bool,
 }
 
+/// What a command on a style answers: `{ id }`, or why not in `error`.
+fn styled(done: Result<String, &str>) -> serde_json::Value {
+    match done {
+        Ok(id) => serde_json::json!({ "id": id }),
+        Err(why) => serde_json::json!({ "error": why }),
+    }
+}
+
 /// A paragraph for `insertParagraphs`: its text, and its style id if it has one of its own.
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(Debug))]
@@ -117,6 +125,14 @@ commands! {
     },
     Style {
         id: String,
+    },
+    /// Makes a style of the selection's look, or changes or deletes one.
+    SaveStyle {
+        draft: serde_json::Value,
+    },
+    /// The space between letters, in twentieths of a point.
+    Spacing {
+        value: i64,
     },
     LineSpacing {
         value: f64,
@@ -580,6 +596,13 @@ impl WordDoc {
         json(&self.view.style_options())
     }
 
+    /// What a style `draft` (a `StyleDraft`) makes would be like, as JSON, or nothing when it can't be made
+    /// or its code isn't here (`hasOnDemand`).
+    #[wasm_bindgen(js_name = styleInfo)]
+    pub fn style_info(&self, draft: &str) -> Option<String> {
+        on_demand::style_info(&self.view, draft)
+    }
+
     /// What Enter gives after each paragraph style, as `{ styleId: nextStyleId }`.
     #[wasm_bindgen(js_name = styleNexts)]
     pub fn style_nexts(&self) -> String {
@@ -926,6 +949,8 @@ impl WordDoc {
             Cmd::Align { to } => v.align(&to),
             Cmd::Direction { rtl } => v.set_direction(rtl),
             Cmd::Style { id } => v.set_style(&id),
+            Cmd::SaveStyle { draft } => out = styled(on_demand::save_style(v, &draft)),
+            Cmd::Spacing { value } => v.set_spacing(value),
             Cmd::LineSpacing { value } => v.line_spacing(value),
             Cmd::List { kind } => v.list(match kind.as_str() {
                 "bullet" => Some(ListKind::Bullets),

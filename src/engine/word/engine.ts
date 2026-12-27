@@ -19,13 +19,20 @@ export interface WordState {
   italic: boolean
   underline: boolean
   strike: boolean
+  smallCaps: boolean
   superscript: boolean
   subscript: boolean
   font: string | null
   size: number | null
+  /** Space between letters, in twentieths of a point. */
+  spacing: number | null
   color: string | null
   highlight: string | null
   style: string | null
+  /** The text's own style, over its paragraph's. */
+  textStyle: string | null
+  /** Goes up whenever the styles change. */
+  stylesVersion: number
   align: 'left' | 'center' | 'right' | 'justify' | null
   /** The paragraph runs right to left. */
   rtl: boolean
@@ -65,6 +72,62 @@ export interface WordState {
   markup: boolean
   page: { current: number; total: number }
 }
+
+/** A style to choose from. */
+export interface StyleOption {
+  styleId: string
+  name: string
+  /** For text, not paragraphs. */
+  character?: boolean
+  /** Made by someone, not one of Word's own. */
+  custom?: boolean
+  basedOn?: string
+}
+
+/** How a style looks; null where neither it nor what it's based on says. */
+export interface StyleLook {
+  font: string | null
+  /** Half-points. */
+  size: number | null
+  bold: boolean | null
+  italic: boolean | null
+  underline: boolean | null
+  strike: boolean | null
+  smallCaps: boolean | null
+  color: string | null
+  spacing: number | null
+  align: 'left' | 'center' | 'right' | 'justify' | null
+  lineSpacing: number | null
+  indents: ParaIndents
+}
+
+/** What to make of a style (`saveStyle`, `styleInfo`): a new one, with the selection's look, without an `id`. */
+export interface StyleDraft {
+  id?: string
+  name?: string
+  character?: boolean
+  /** Take the style `id` out instead: one that someone made. */
+  delete?: boolean
+  /** What to take over from the selection: nothing, its look, or its look and the selected text too. A new style takes all, one that's there nothing. */
+  take?: 'nothing' | 'look' | 'all'
+  /** '' for none. */
+  basedOn?: string
+  /** '' for the same style. */
+  next?: string
+  look?: Partial<Omit<StyleLook, 'indents'>> & { indents?: Partial<ParaIndents> }
+}
+
+export interface StyleInfo {
+  name: string
+  character: boolean
+  custom: boolean
+  basedOn: string | null
+  next: string | null
+  look: StyleLook
+}
+
+/** What a command on a style answers. `name`: it can't be called that. */
+export type StyleAnswer = { id: string; error?: undefined } | { error: 'name' | 'missing' | 'loading' }
 
 export interface ParaIndents {
   /** From the page's margins to the edges of the text (the first line's, with a hanging indent). */
@@ -149,13 +212,17 @@ const EMPTY_STATE: WordState = {
   italic: false,
   underline: false,
   strike: false,
+  smallCaps: false,
   superscript: false,
   subscript: false,
   font: null,
   size: null,
+  spacing: null,
   color: null,
   highlight: null,
   style: null,
+  textStyle: null,
+  stylesVersion: 0,
   align: null,
   rtl: false,
   list: null,
@@ -290,6 +357,17 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
       t('drawing code')
       return e
     })
+  }
+
+  /** Loads the code that makes and changes styles (engine/onDemand.ts), which `saveStyle` and `styleInfo` need. */
+  loadStyles(): Promise<void> {
+    return loadOnDemand('word', this.module)
+  }
+
+  /** What a style would be like, or null when it can't be made. */
+  styleInfo(draft: StyleDraft): StyleInfo | null {
+    const info = this.doc.styleInfo(JSON.stringify(draft))
+    return info ? (JSON.parse(info) as StyleInfo) : null
   }
 
   subscribeVisiblePage = (f: () => void) => {

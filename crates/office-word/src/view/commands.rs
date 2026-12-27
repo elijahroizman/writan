@@ -101,6 +101,7 @@ pub enum Toggle {
     Italic,
     Underline,
     Strike,
+    SmallCaps,
     Superscript,
     Subscript,
 }
@@ -698,6 +699,7 @@ impl WordView {
         self.settle_box();
         self.sel = self.clamp(caret.map_or_else(|| to.1.clone(), Selection::caret));
         self.pick_selected();
+        self.settle_pending();
         self.stale = true;
         Some(true)
     }
@@ -706,6 +708,7 @@ impl WordView {
         match step {
             WStep::Text(story, s) => s.undo(self.blocks_mut(*story)),
             WStep::Origin { block, before, .. } => self.set_origin(*block, before.clone()),
+            WStep::Style(s) => self.put_step(s, true),
             WStep::External(_) => {}
         }
     }
@@ -714,6 +717,7 @@ impl WordView {
         match step {
             WStep::Text(story, s) => s.apply(self.blocks_mut(*story)),
             WStep::Origin { block, after, .. } => self.set_origin(*block, after.clone()),
+            WStep::Style(s) => self.put_step(s, false),
             WStep::External(_) => {}
         }
     }
@@ -732,7 +736,7 @@ impl WordView {
                 self.dirty = super::Dirty::Full;
                 self.revisions_changed();
             }
-            WStep::External(_) => {}
+            WStep::Style(_) | WStep::External(_) => {}
         }
     }
 
@@ -1139,11 +1143,9 @@ impl WordView {
                 let mut next = props.clone();
                 if at_end && !in_list {
                     if let (Some(styles), Some(id)) = (&styles, &props.style) {
-                        if let Some(n) = styles.get(id).and_then(|s| s.next.clone()) {
-                            if n != *id {
-                                next.style = Some(n);
-                                next.level = None;
-                            }
+                        if let Some(n) = styles.get(id).and_then(|s| styles.next(s)) {
+                            next.style = Some(n);
+                            next.level = None;
                         }
                     }
                 }
@@ -1319,7 +1321,7 @@ impl WordView {
     }
 
     /// Records formatting splices, with the changes marked when tracking is on.
-    fn record_formatting(&mut self, mut s: Vec<Splice>) {
+    pub(super) fn record_formatting(&mut self, mut s: Vec<Splice>) {
         if self.tracking() {
             let marked = self.mark_formatted(&s);
             s.extend(marked);
@@ -1334,56 +1336,62 @@ impl WordView {
             Toggle::Italic => state.italic,
             Toggle::Underline => state.underline,
             Toggle::Strike => state.strike,
+            Toggle::SmallCaps => state.small_caps,
             Toggle::Superscript => state.superscript,
             Toggle::Subscript => state.subscript,
         };
         // Turning something off that a style turns on needs an explicit "off".
-        let styled = self.styled_props();
+        let styled = self.styled_looks();
+        let off = |f: &dyn Fn(&RunProps) -> bool| styled.iter().any(f).then_some(false);
+        let set = |f: &dyn Fn(&RunProps) -> bool| if on { Some(true) } else { off(f) };
+        let bold = set(&|s| s.bold.or(s.bold_complex) == Some(true));
+        let italic = set(&|s| s.italic.or(s.italic_complex) == Some(true));
+        let underline = set(&|s| s.underline.as_deref().is_some_and(|u| u != "none"));
+        let strike = set(&|s| s.strike.is_some_and(|s| s != Strike::None));
+        let (small_caps, no_caps) = (set(&|s| s.small_caps == Some(true)), off(&|s| s.caps == Some(true)));
         self.format(&move |r: &mut RunProps| match t {
             // Word sets complex-script bold and italic with the others.
-            Toggle::Bold => {
-                r.bold = if on {
-                    Some(true)
-                } else if styled.bold.or(styled.bold_complex) == Some(true) {
-                    Some(false)
-                } else {
-                    None
-                };
-                r.bold_complex = r.bold;
-            }
-            Toggle::Italic => {
-                r.italic = if on {
-                    Some(true)
-                } else if styled.italic.or(styled.italic_complex) == Some(true) {
-                    Some(false)
-                } else {
-                    None
-                };
-                r.italic_complex = r.italic;
-            }
-            Toggle::Underline => {
-                r.underline = if on {
-                    Some("single".into())
-                } else if styled.underline.as_deref().is_some_and(|u| u != "none") {
-                    Some("none".into())
-                } else {
-                    None
+            Toggle::Bold => (r.bold, r.bold_complex) = (bold, bold),
+            Toggle::Italic => (r.italic, r.italic_complex) = (italic, italic),
+            Toggle::Underline => r.underline = underline.map(|on| if on { "single" } else { "none" }.into()),
+            Toggle::Strike => r.strike = strike.map(|on| if on { Strike::Single } else { Strike::None }),
+            Toggle::SmallCaps => {
+                r.small_caps = small_caps;
+                // Capitals hide small ones.
+                if on {
+                    r.caps = no_caps;
                 }
             }
-            Toggle::Strike => r.strike = if on { Some(Strike::Single) } else { None },
             Toggle::Superscript => r.baseline = if on { Some(office_core::model::Baseline::Superscript) } else { None },
             Toggle::Subscript => r.baseline = if on { Some(office_core::model::Baseline::Subscript) } else { None },
         });
     }
 
-    /// What the paragraph's style alone makes the selected text look like.
-    fn styled_props(&self) -> RunProps {
+    /// What the styles alone make the selected text look like, once for each pair of a paragraph's and the
+    /// text's own.
+    fn styled_looks(&self) -> Vec<RunProps> {
+        let Some(w) = word(&self.doc) else { return Vec::new() };
         let blocks = self.blocks(self.story);
-        let Some(p) = pos::para(blocks, &self.sel.start().path) else { return RunProps::default() };
-        match word(&self.doc) {
-            Some(w) => w.styles.resolve_run(&p.props, &RunProps::default(), self.doc.theme.as_ref()),
-            None => RunProps::default(),
+        let (from, to) = self.sel.ordered();
+        let mut seen: Vec<(Option<String>, Option<String>)> = Vec::new();
+        let mut looks = Vec::new();
+        for path in pos::paras_between(blocks, &from.path, &to.path) {
+            let Some(p) = pos::para(blocks, &path) else { continue };
+            let typed = self.sel.is_collapsed().then(|| self.pending.clone().unwrap_or_else(|| text::props_at(p, from.offset)));
+            let mut runs: Vec<&Option<String>> = vec![&None];
+            match &typed {
+                Some(typed) => runs.push(&typed.style),
+                None => p.runs().map(|r| &r.props).chain(p.mark.as_deref()).for_each(|r| runs.push(&r.style)),
+            }
+            for style in runs {
+                if !seen.iter().any(|(para, text)| *para == p.props.style && text == style) {
+                    seen.push((p.props.style.clone(), style.clone()));
+                    let own = RunProps { style: style.clone(), ..Default::default() };
+                    looks.push(w.styles.resolve_run(&p.props, &own, self.doc.theme.as_ref()));
+                }
+            }
         }
+        looks
     }
 
     /// The font and size of the text at the caret, or of most of the document's text when the
@@ -1485,6 +1493,14 @@ impl WordView {
         });
     }
 
+    /// The space between letters, in twentieths of a point, less than 0 to bring them together.
+    pub fn set_spacing(&mut self, twips: i64) {
+        let spacing = Emu::from_twips(twips.clamp(-super::style_edit::MOST_SPACING, super::style_edit::MOST_SPACING));
+        // Left to the styles where they all say the same.
+        let styled = self.styled_looks().iter().all(|s| s.spacing.unwrap_or(Emu(0)) == spacing);
+        self.format(&move |r| r.spacing = (!styled).then_some(spacing));
+    }
+
     /// `RRGGBB`, or `auto` for the automatic color.
     pub fn set_color(&mut self, hex: &str) {
         let c = Rgb::parse(hex).map(Color::rgb);
@@ -1504,7 +1520,7 @@ impl WordView {
         });
     }
 
-    fn para_change(&mut self, f: &dyn Fn(&mut Paragraph)) {
+    pub(super) fn para_change(&mut self, f: &dyn Fn(&mut Paragraph)) {
         let sel = self.sel.clone();
         let root = self.blocks_mut(self.story);
         let mut s = edit::format_paras(root, &sel, f);
@@ -1524,21 +1540,8 @@ impl WordView {
     /// Word's left and right are the start and end, so a right-to-left paragraph aligned right
     /// is aligned to its start ("left").
     pub fn align(&mut self, a: &str) {
-        use office_core::model::Align;
-        let align = match a {
-            "center" => Align::Center,
-            "right" => Align::Right,
-            "justify" => Align::Justify,
-            _ => Align::Left,
-        };
         let rtl = self.rtl_resolver();
-        self.para_change(&move |p| {
-            p.props.align = Some(match (align, rtl(&p.props)) {
-                (Align::Left, true) => Align::Right,
-                (Align::Right, true) => Align::Left,
-                (a, _) => a,
-            })
-        });
+        self.para_change(&move |p| p.props.align = Some(align_from(a, rtl(&p.props))));
     }
 
     /// Makes the selected paragraphs right to left (Word's `w:bidi`), or left to right.
@@ -1564,9 +1567,13 @@ impl WordView {
         }
     }
 
+    /// Puts the selected paragraphs in a style, or the selected text in one for text.
     pub fn set_style(&mut self, id: &str) {
         self.add_style(id);
         let id = id.to_string();
+        if word(&self.doc).and_then(|w| w.styles.get(&id)).is_some_and(|s| s.kind == crate::StyleKind::Character) {
+            return self.format(&move |r| r.style = Some(id.clone()));
+        }
         self.para_change(&move |p| p.props.style = Some(id.clone()));
     }
 
@@ -1574,10 +1581,7 @@ impl WordView {
     pub(super) fn add_style(&mut self, id: &str) {
         if crate::ensure_style(&mut self.doc, id) {
             self.shared_extra(serde_json::json!({ "style": id }));
-            self.reread_extras();
-            self.specs.clear();
-            self.story_cache.clear();
-            self.dirty = super::Dirty::Full;
+            self.styles_changed();
         }
     }
 
@@ -1590,30 +1594,9 @@ impl WordView {
     /// Sets the selected paragraphs' indents and spacing; `None` leaves one as it is. A hanging
     /// indent moves the lines after the first in, so the first keeps its place.
     pub fn set_indents(&mut self, set: super::ParaIndents<Option<i64>>) {
-        // Word's own limit, 22 inches.
-        const MOST: i64 = 31_680;
-        let within = |v: Option<i64>, least: i64| v.map(|v| v.clamp(least, MOST));
-        let (left, right, first_line) = (within(set.left, -MOST), within(set.right, -MOST), within(set.first_line, -MOST));
         self.change_props(&|view, p| {
-            let now = view.indents_of(None, p);
-            let (start, end, now_start) = if view.is_rtl(&p.props) { (right, left, now.right) } else { (left, right, now.left) };
             let mut props = p.props.clone();
-            if start.is_some() || first_line.is_some() {
-                let first = first_line.unwrap_or(now.first_line);
-                props.indent_start = Some(Emu::from_twips(start.unwrap_or(now_start) - first.min(0)));
-                if first_line.is_some() {
-                    props.indent_first_line = Some(Emu::from_twips(first));
-                }
-            }
-            if let Some(end) = end {
-                props.indent_end = Some(Emu::from_twips(end));
-            }
-            if let Some(before) = within(set.before, 0) {
-                props.space_before = Some(Emu::from_twips(before));
-            }
-            if let Some(after) = within(set.after, 0) {
-                props.space_after = Some(Emu::from_twips(after));
-            }
+            set.set(view.indents_of(None, p), view.is_rtl(&p.props), &mut props);
             props
         });
     }
@@ -3118,6 +3101,17 @@ pub enum BorderScope {
     All,
     Outside,
     None,
+}
+
+/// An alignment by its name, as on the page. A right-to-left paragraph's right is where it starts.
+pub(super) fn align_from(name: &str, rtl: bool) -> office_core::model::Align {
+    use office_core::model::Align;
+    match (name, rtl) {
+        ("center", _) => Align::Center,
+        ("justify", _) => Align::Justify,
+        ("right", false) | ("left", true) => Align::Right,
+        _ => Align::Left,
+    }
 }
 
 /// The font and size of `r`, and nothing else.

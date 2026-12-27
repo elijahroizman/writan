@@ -3,7 +3,7 @@
 
 use office_core::drawing::ColorBase;
 use office_core::formats::docx::val;
-use office_core::model::{Baseline, Inline, LineSpacing, RunProps, Strike};
+use office_core::model::{Baseline, Inline, LineSpacing, ParaProps, RunProps, Strike};
 use office_core::units::Emu;
 use office_core::xml::ns;
 use office_engine::pos;
@@ -21,16 +21,23 @@ pub struct WordState {
     pub italic: bool,
     pub underline: bool,
     pub strike: bool,
+    pub small_caps: bool,
     pub superscript: bool,
     pub subscript: bool,
     pub font: Option<String>,
     /// Half-points.
     pub size: Option<u32>,
+    /// Space between letters, in twentieths of a point.
+    pub spacing: Option<i64>,
     /// `RRGGBB`.
     pub color: Option<String>,
     /// Word's highlight name.
     pub highlight: Option<String>,
     pub style: Option<String>,
+    /// The text's own style, over its paragraph's.
+    pub text_style: Option<String>,
+    /// Goes up whenever the styles change.
+    pub styles_version: u32,
     /// As on the page: a right-to-left paragraph aligned to its start is `right`.
     pub align: Option<&'static str>,
     /// The paragraph is right to left.
@@ -86,6 +93,43 @@ pub struct ParaIndents<T> {
     pub after: T,
 }
 
+impl ParaIndents<i64> {
+    /// What a paragraph's properties, with its style's and list's filled in, come to.
+    pub(crate) fn of(p: &ParaProps) -> Self {
+        let tw = |e: Option<Emu>| e.map_or(0, |e| e.twips());
+        let (start, end) = (tw(p.indent_start) + tw(p.indent_first_line).min(0), tw(p.indent_end));
+        let (left, right) = if p.rtl == Some(true) { (end, start) } else { (start, end) };
+        ParaIndents { left, right, first_line: tw(p.indent_first_line), before: tw(p.space_before), after: tw(p.space_after) }
+    }
+}
+
+impl ParaIndents<Option<i64>> {
+    /// Sets these on a paragraph's own properties; `now` is what it has altogether.
+    pub(crate) fn set(&self, now: ParaIndents<i64>, rtl: bool, props: &mut ParaProps) {
+        // Word's own limit, 22 inches.
+        const MOST: i64 = 31_680;
+        let within = |v: Option<i64>, least: i64| v.map(|v| v.clamp(least, MOST));
+        let (left, right, first_line) = (within(self.left, -MOST), within(self.right, -MOST), within(self.first_line, -MOST));
+        let (start, end, now_start) = if rtl { (right, left, now.right) } else { (left, right, now.left) };
+        if start.is_some() || first_line.is_some() {
+            let first = first_line.unwrap_or(now.first_line);
+            props.indent_start = Some(Emu::from_twips(start.unwrap_or(now_start) - first.min(0)));
+            if first_line.is_some() {
+                props.indent_first_line = Some(Emu::from_twips(first));
+            }
+        }
+        if let Some(end) = end {
+            props.indent_end = Some(Emu::from_twips(end));
+        }
+        if let Some(before) = within(self.before, 0) {
+            props.space_before = Some(Emu::from_twips(before));
+        }
+        if let Some(after) = within(self.after, 0) {
+            props.space_after = Some(Emu::from_twips(after));
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TableState {
@@ -119,6 +163,14 @@ pub struct CropState {
 pub struct StyleOption {
     pub style_id: String,
     pub name: String,
+    /// A style for text, not paragraphs.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub character: bool,
+    /// Made by someone, not one of Word's own.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub custom: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub based_on: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -210,6 +262,7 @@ impl WordView {
         st.italic = all(&|r| r.italic == Some(true));
         st.underline = all(&|r| r.underline.as_deref().is_some_and(|u| u != "none"));
         st.strike = all(&|r| r.strike.is_some_and(|s| s != Strike::None));
+        st.small_caps = all(&|r| r.small_caps == Some(true) && r.caps != Some(true));
         st.superscript = all(&|r| r.baseline == Some(Baseline::Superscript));
         st.subscript = all(&|r| r.baseline == Some(Baseline::Subscript));
         let same = |f: &dyn Fn(&RunProps) -> Option<String>| {
@@ -220,6 +273,9 @@ impl WordView {
         st.size = same(&|r| r.size.map(|s| s.half_points().to_string()))
             .and_then(|s| s.parse().ok())
             .or_else(|| runs[0].size.is_none().then_some(20));
+        st.spacing = same(&|r| Some(r.spacing.map_or(0, Emu::twips).to_string())).and_then(|s| s.parse().ok());
+        st.text_style = same(&|r| r.style.clone()).filter(|id| word(&self.doc).is_some_and(|w| w.styles.get(id).is_some()));
+        st.styles_version = self.styles_version;
         st.color = same(&|r| r.color.as_ref().map(|c| super::resolve::paint_color(self.doc.theme.as_ref(), c).rgb.hex()));
         st.highlight = same(&|r| {
             r.highlight.as_ref().map(|c| match &c.base {
@@ -299,10 +355,7 @@ impl WordView {
         // The same order as laying it out (resolve.rs): its own, its list level's, its style's.
         let start = p.props.indent_start.or(level.and_then(|l| l.indent_start)).or(r.indent_start);
         let first_line = p.props.indent_first_line.or(level.and_then(|l| l.first_line)).or(r.indent_first_line);
-        let tw = |e: Option<Emu>| e.map_or(0, |e| e.twips());
-        let (start, end) = (tw(start) + tw(first_line).min(0), tw(r.indent_end));
-        let (left, right) = if r.rtl == Some(true) { (end, start) } else { (start, end) };
-        ParaIndents { left, right, first_line: tw(first_line), before: tw(r.space_before), after: tw(r.space_after) }
+        ParaIndents::of(&ParaProps { indent_start: start, indent_first_line: first_line, ..r })
     }
 
     fn indents_between(&self, from: &pos::Path, to: &pos::Path) -> ParaIndents<Option<i64>> {
@@ -336,8 +389,7 @@ impl WordView {
     pub fn para_style(&self, p: &office_core::model::Paragraph) -> (Option<String>, Option<String>) {
         let (Some(w), Some(id)) = (word(&self.doc), p.props.style.as_ref()) else { return (None, None) };
         let Some(s) = w.styles.get(id) else { return (Some(id.clone()), None) };
-        let next = s.next.clone().filter(|n| n != id);
-        (if s.default { None } else { Some(display_name(&s.name)) }, next)
+        (if s.default { None } else { Some(display_name(&s.name)) }, w.styles.next(s))
     }
 
     /// Whether a paragraph starts a new page by its own or its style's settings ("Page break before").
@@ -348,17 +400,24 @@ impl WordView {
         self.extras.para(style, own).page_break_before == Some(true)
     }
 
-    /// Paragraph styles to offer: the document's quick styles and the ones in use, with Word's
-    /// common built-in styles.
+    /// Styles to offer: the document's quick styles, the ones people made and the caret's, with Word's
+    /// common built-in styles. A style that's the text half of a paragraph's isn't one of its own.
     pub fn style_options(&self) -> Vec<StyleOption> {
         let Some(w) = word(&self.doc) else { return Vec::new() };
-        let mut out: Vec<StyleOption> = w
-            .styles
-            .styles
-            .iter()
-            .filter(|s| s.kind == StyleKind::Paragraph && (s.quick || s.default))
-            .map(|s| StyleOption { style_id: s.id.clone(), name: display_name(&s.name) })
-            .collect();
+        let here = pos::para(self.blocks(self.story), &self.sel.focus.path).and_then(|p| p.props.style.as_deref());
+        let offered = |s: &&crate::Style| match s.kind {
+            StyleKind::Paragraph => (!s.hidden && (s.quick || s.custom)) || s.default || here == Some(s.id.as_str()),
+            StyleKind::Character => !s.hidden && (s.quick || s.custom) && !s.default && s.link.is_none(),
+            _ => false,
+        };
+        let option = |s: &crate::Style| StyleOption {
+            style_id: s.id.clone(),
+            name: display_name(&s.name),
+            character: s.kind == StyleKind::Character,
+            custom: s.custom,
+            based_on: s.based_on.clone(),
+        };
+        let mut out: Vec<StyleOption> = w.styles.styles.iter().filter(offered).map(option).collect();
         for (id, name) in [
             ("Normal", "Normal"),
             ("Title", "Title"),
@@ -369,7 +428,7 @@ impl WordView {
             ("Quote", "Quote"),
         ] {
             if !out.iter().any(|o| o.style_id == id || o.name == name) {
-                out.push(StyleOption { style_id: id.into(), name: name.into() });
+                out.push(StyleOption { style_id: id.into(), name: name.into(), character: false, custom: false, based_on: None });
             }
         }
         out
@@ -381,8 +440,8 @@ impl WordView {
         let Some(w) = word(&self.doc) else { return BTreeMap::new() };
         let mut out = BTreeMap::new();
         for s in w.styles.styles.iter().filter(|s| s.kind == StyleKind::Paragraph) {
-            if let Some(next) = &s.next {
-                out.insert(s.id.clone(), next.clone());
+            if let Some(next) = w.styles.next(s) {
+                out.insert(s.id.clone(), next);
             }
         }
         for o in self.style_options() {
@@ -487,7 +546,7 @@ impl WordView {
 }
 
 /// Word's style names as its menus show them ("heading 1" is "Heading 1").
-fn display_name(name: &str) -> String {
+pub(super) fn display_name(name: &str) -> String {
     let mut c = name.chars();
     match c.next() {
         Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
