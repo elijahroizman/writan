@@ -956,7 +956,7 @@ fn alt_text_is_written_as_word_writes_it() {
         let (mut v, _) = open(&source, "");
         v.set_selection(whole.clone());
         v.pick_selected();
-        assert_eq!((v.alt_text(), v.alt_texts(&Path::top(0))), (Some(alt("", true)), vec![Some(alt("", true))]));
+        assert_eq!((v.alt_text(), v.alt_texts(&Path::top(0))), (Some(alt("", true)), vec![vec![Some(alt("", true))]]));
         v.set_alt_text(&alt("A dog", false));
         let xml = body(&mut v);
         assert!(!xml.contains("decorative") && xml.contains(r#"descr="A dog""#), "{xml}");
@@ -974,6 +974,40 @@ fn alt_text_is_written_as_word_writes_it() {
     v.set_alt_text(&alt("A box", false));
     v.set_alt_text(&alt("", true));
     assert!(!v.state().decorates && v.alt_text() == Some(alt("A box", false)));
+}
+
+#[test]
+fn alt_text_goes_on_tables_and_on_each_drawing_of_a_run() {
+    use office_core::drawing::AltText;
+    let alt = |text: &str| AltText { text: text.into(), decorative: false };
+    let table = r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/><w:tblCaption w:val="Old title"/></w:tblPr><w:tblGrid><w:gridCol w:w="1200"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+    let (mut v, _) = open(&(table.to_string() + &para("after")), "");
+    let was = body(&mut v);
+    let cell = Path(vec![0, 0, 0, 0]);
+    v.set_selection(Selection::caret(Pos::new(cell.clone(), 2)));
+    assert_eq!((v.alt_text(), v.state().decorates), (Some(alt("")), false));
+    v.set_alt_text(&alt(" What it costs "));
+    assert!(body(&mut v).contains(r#"<w:tblCaption w:val="Old title"/><w:tblDescription w:val="What it costs"/></w:tblPr>"#));
+    assert_eq!(v.selection().focus, Pos::new(cell.clone(), 2));
+    assert_eq!(WordView::open(&v.save().unwrap()).unwrap().table_alt_text(&cell), Some(alt("What it costs")));
+    v.set_alt_text(&alt(""));
+    assert_eq!(body(&mut v), was);
+    v.undo();
+    assert_eq!(v.alt_text(), Some(alt("What it costs")));
+    v.set_selection(Selection::caret(Pos::new(Path::top(1), 0)));
+    assert_eq!(v.alt_text(), None);
+
+    let inner = |s: String| s[s.find("<w:drawing>").unwrap()..s.find("</w:drawing>").unwrap() + "</w:drawing>".len()].to_string();
+    let named = |id: u8| {
+        inner(text_box(20 * id as i64, 100)).replace("<wp:wrapNone/>", &format!(r#"<wp:wrapNone/><wp:docPr id="{id}" name="Box"/>"#))
+    };
+    let (mut v, _) = open(&format!("<w:p><w:r>{}{}</w:r></w:p>", named(1), named(2)), "");
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+    v.pick_anchored(1);
+    v.set_alt_text(&alt("The second"));
+    assert_eq!(v.alt_texts(&Path::top(0)), [[Some(alt("")), Some(alt("The second"))]]);
+    v.pick_anchored(2);
+    assert_eq!(v.alt_text(), None, "there's no third");
 }
 
 /// Selects the drawing in the first paragraph that has one.
