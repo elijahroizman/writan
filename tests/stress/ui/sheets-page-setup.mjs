@@ -53,7 +53,7 @@ try {
   await breaks('Break above row 21')
   await breaks('Break left of column E')
   const cut = await setup()
-  check('page breaks are put in', cut.rowBreaks.join() === '20' && cut.colBreaks.join() === '4' && (await view.locator('.sg-body .sg-break').count()) === 2, JSON.stringify([cut.rowBreaks, cut.colBreaks]))
+  check('page breaks are put in', cut.rowBreaks.join() === '20' && cut.colBreaks.join() === '4' && (await view.locator('.sg-body .sg-break:not(.own)').count()) === 2, JSON.stringify([cut.rowBreaks, cut.colBreaks]))
 
   // Headers and footers, with a field put in at the caret.
   await section.getByRole('button', { name: 'Header and footer…' }).click()
