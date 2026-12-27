@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use office_core::formats::docx::val;
 use office_core::symbols;
-use office_core::xml::{ns, Element, XmlDoc};
+use office_core::xml::{ns, Element, Node, XmlDoc};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -33,6 +33,9 @@ pub struct Level {
     /// What comes between the number and the text: a tab, a space or nothing (`w:suff`).
     #[serde(default)]
     pub after: Option<char>,
+    /// The picture that's the bullet, by its `w:numPicBulletId`.
+    #[serde(default)]
+    pub picture: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -302,6 +305,7 @@ fn default_level(i: u8) -> Level {
         near: false,
         legal: false,
         after: Some('\t'),
+        picture: None,
     }
 }
 
@@ -328,6 +332,7 @@ pub(crate) fn read_level(l: &Element, i: u8) -> Level {
         near: l.elements().any(|e| e.local == "AlternateContent"),
         legal: l.child(ns::W, "isLgl").is_some_and(crate::on_off),
         after: follows(l),
+        picture: child("lvlPicBulletId").map(str::to_string),
     }
 }
 
@@ -778,20 +783,8 @@ pub enum ListKind {
 /// do, and returns the new `abstractNumId` and `numId`: the first free from the ones in `from`, if it's given.
 pub fn add_list(numbering: &mut XmlDoc, kind: ListKind, from: Option<(u32, u32)>) -> (u32, u32) {
     let root = &mut numbering.root;
-    // Past the highest id in use, or the first free one when that's as high as ids go.
-    let next = |local: &str, attr: &str, from: Option<u32>| {
-        let used: std::collections::HashSet<u32> =
-            root.children_named(ns::W, local).filter_map(|e| e.attr_ns(ns::W, attr)?.parse::<u32>().ok()).collect();
-        if let Some(id) = from.and_then(|from| (from..u32::MAX).find(|i| !used.contains(i))) {
-            return id;
-        }
-        let first = if local == "num" { 1 } else { 0 };
-        match used.iter().max() {
-            None => first,
-            Some(m) => m.checked_add(1).unwrap_or_else(|| (first..u32::MAX).find(|i| !used.contains(i)).unwrap_or(u32::MAX)),
-        }
-    };
-    let (abs_id, num_id) = (next("abstractNum", "abstractNumId", from.map(|f| f.0)), next("num", "numId", from.map(|f| f.1)));
+    let abs_id = free_id(root, "abstractNum", "abstractNumId", from.map(|f| f.0));
+    let num_id = free_id(root, "num", "numId", from.map(|f| f.1));
     let w = |local: &str, attrs: &[(&str, &str)]| attrs.iter().fold(Element::new(ns::W, local), |el, (k, v)| el.with_attr(ns::W, k, *v));
     let mut abs =
         w("abstractNum", &[("abstractNumId", &abs_id.to_string())]).with_child(w("multiLevelType", &[("val", "hybridMultilevel")]));
@@ -820,8 +813,47 @@ pub fn add_list(numbering: &mut XmlDoc, kind: ListKind, from: Option<(u32, u32)>
         .position(|n| matches!(n, office_core::xml::Node::Element(e) if e.is(ns::W, "num")))
         .unwrap_or(root.children.len());
     root.children.insert(at, office_core::xml::Node::Element(abs));
-    root.push(w("num", &[("numId", &num_id.to_string())]).with_child(w("abstractNumId", &[("val", &abs_id.to_string())])));
+    add(numbering, w("num", &[("numId", &num_id.to_string())]).with_child(w("abstractNumId", &[("val", &abs_id.to_string())])));
     (abs_id, num_id)
+}
+
+/// Adds a list (`w:num`) or a picture for bullets (`w:numPicBullet`), after the others of its kind, unless one has
+/// its id. Says whether it did.
+pub(crate) fn add(numbering: &mut XmlDoc, el: Element) -> bool {
+    let Some(id) = id_of(&el) else { return false };
+    let all = &mut numbering.root.children;
+    let same = |n: &Node| matches!(n, Node::Element(e) if e.is(ns::W, &el.local));
+    if all.iter().any(|n| matches!(n, Node::Element(e) if same(n) && id_of(e) == Some(id))) {
+        return false;
+    }
+    // Pictures come first of all, and lists after the definitions.
+    let last = all.iter().rposition(|n| same(n) || el.local == "num" && matches!(n, Node::Element(e) if e.is(ns::W, "abstractNum")));
+    all.insert(last.map_or(0, |i| i + 1), Node::Element(el.clone()));
+    true
+}
+
+fn id_of(el: &Element) -> Option<&str> {
+    let name = match el.local.as_str() {
+        "num" => "numId",
+        "numPicBullet" => "numPicBulletId",
+        _ => return None,
+    };
+    el.attr_ns(ns::W, name)
+}
+
+/// The first id from `from`, or past the highest there is, that nothing called `local` has as its `attr`.
+pub(crate) fn free_id(root: &Element, local: &str, attr: &str, from: Option<u32>) -> u32 {
+    let used: std::collections::HashSet<u32> =
+        root.children_named(ns::W, local).filter_map(|e| e.attr_ns(ns::W, attr)?.parse::<u32>().ok()).collect();
+    if let Some(id) = from.and_then(|from| (from..u32::MAX).find(|i| !used.contains(i))) {
+        return id;
+    }
+    let first = if local == "num" { 1 } else { 0 };
+    match used.iter().max() {
+        None => first,
+        // The first free one when that's as high as ids go.
+        Some(m) => m.checked_add(1).unwrap_or_else(|| (first..u32::MAX).find(|i| !used.contains(i)).unwrap_or(u32::MAX)),
+    }
 }
 
 /// An empty `numbering.xml`.

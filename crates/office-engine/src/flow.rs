@@ -37,7 +37,7 @@ pub struct Keep {
 pub struct BorderLine {
     pub width: f64,
     pub color: String,
-    /// `solid`, `double`, `dashed`, `dotted`.
+    /// `solid`, `dashed`, `dotted`, one of DrawingML's dashes, or Word's name for one `borders` draws.
     pub style: &'static str,
 }
 
