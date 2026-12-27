@@ -398,7 +398,7 @@ impl SlidesView {
     fn put_new_layout(&mut self, layout: LayoutPart) -> bool {
         self.end_edit();
         let sel = self.sel.clone();
-        let step = SStep::Layout { before: None, after: Some(layout) };
+        let step = SStep::Layout { before: None, after: Some(Box::new(layout)) };
         self.apply(&step, false);
         if let SStep::Layout { after: Some(l), .. } = &step {
             if let Some(at) = self.design_index(&l.part) {
@@ -418,7 +418,7 @@ impl SlidesView {
         }
         self.end_edit();
         let sel = self.sel.clone();
-        let step = SStep::Layout { before: Some(layout), after: None };
+        let step = SStep::Layout { before: Some(Box::new(layout)), after: None };
         self.apply(&step, false);
         self.record(vec![step], sel, None);
         true
@@ -436,7 +436,7 @@ impl SlidesView {
         let Some(before) = self.layout_part(index).filter(|l| l.at != to) else { return };
         let after = LayoutPart { at: to, ..before.clone() };
         let sel = self.sel.clone();
-        let step = SStep::Layout { before: Some(before), after: Some(after) };
+        let step = SStep::Layout { before: Some(Box::new(before)), after: Some(Box::new(after)) };
         self.apply(&step, false);
         self.record(vec![step], sel, None);
     }
@@ -621,9 +621,9 @@ impl SlidesView {
         }
     }
 
-    pub(super) fn send_layout(before: &Option<LayoutPart>, after: &Option<LayoutPart>) -> Value {
+    pub(super) fn send_layout(before: &Option<Box<LayoutPart>>, after: &Option<Box<LayoutPart>>) -> Value {
         let send = |l: &LayoutPart| json!([l.part, l.master, l.at, l.xml.root.to_xml_string(), l.rels, l.ids]);
-        json!({ "k": "layout", "before": before.as_ref().map(|l| json!([l.part])), "after": after.as_ref().map(send) })
+        json!({ "k": "layout", "before": before.as_deref().map(|l| json!([l.part])), "after": after.as_deref().map(send) })
     }
 
     pub(super) fn take_layout(&mut self, step: &Value) -> Option<SStep> {
@@ -656,11 +656,11 @@ impl SlidesView {
             (None, Some(l)) if self.design_index(&l.part).is_some() => return None,
             _ => {}
         }
-        self.put_layout(before.as_ref(), after.as_ref()).then_some(SStep::Layout { before, after })
+        self.put_layout(before.as_ref(), after.as_ref()).then(|| SStep::Layout { before: before.map(Box::new), after: after.map(Box::new) })
     }
 
     /// Undoes or redoes a change to the list of layouts. One someone changed or uses since stays.
-    pub(super) fn layout_back(&mut self, before: &Option<LayoutPart>, after: &Option<LayoutPart>, whole: bool) -> Back<SStep> {
+    pub(super) fn layout_back(&mut self, before: &Option<Box<LayoutPart>>, after: &Option<Box<LayoutPart>>, whole: bool) -> Back<SStep> {
         self.load_designs();
         let now = before.as_ref().and_then(|l| self.design_index(&l.part)).and_then(|at| self.layout_part(DESIGNS + at));
         let same = match (before, &now) {
@@ -671,7 +671,7 @@ impl SlidesView {
         if !same {
             return Back::Stays;
         }
-        self.layout_step(now, after.clone().map(|l| LayoutPart { slide: None, ..l })).map_or(Back::Stays, Back::Done)
+        self.layout_step(now, after.as_deref().cloned().map(|l| LayoutPart { slide: None, ..l })).map_or(Back::Stays, Back::Done)
     }
 }
 

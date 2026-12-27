@@ -416,7 +416,7 @@ impl SlidesView {
             SStep::Template { before, after } => _ = self.put_design_slide(if undo { before } else { after }),
             SStep::Layout { before, after } => {
                 let (from, to) = if undo { (after, before) } else { (before, after) };
-                self.put_layout(from.as_ref(), to.as_ref());
+                self.put_layout(from.as_deref(), to.as_deref());
             }
             SStep::Setting { name, before, after } => self.put_setting(name, if undo { before } else { after }.as_deref()),
         }

@@ -153,8 +153,8 @@ pub enum SStep {
     },
     /// A layout was added, moved or deleted.
     Layout {
-        before: Option<designs::LayoutPart>,
-        after: Option<designs::LayoutPart>,
+        before: Option<Box<designs::LayoutPart>>,
+        after: Option<Box<designs::LayoutPart>>,
     },
     /// An attribute of the presentation's changed ([`footers::SETTINGS`]).
     Setting {
