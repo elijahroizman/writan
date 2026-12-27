@@ -36,8 +36,10 @@ export function ListDialog({ editor, styles, onClose }: { editor: WordEngine; st
   const setFormat = (format: string) => {
     // A bullet, no number and a number each have a label of their own to start from, as in the engine.
     const kind = (f?: string) => (f === 'bullet' || f === 'none' ? f : '')
-    if (kind(format) === kind(level.format)) return set({ format })
-    set({ format, text: { bullet: '•', none: '', '': `%${at + 1}.` }[kind(format)] })
+    // Digits whatever the format would hide the one picked.
+    const legal = !!level.legal && format.startsWith('decimal')
+    if (kind(format) === kind(level.format) && level.text) return set({ format, legal })
+    set({ format, legal, text: { bullet: '•', none: '', '': `%${at + 1}.` }[kind(format)] })
   }
   // A style is at one level.
   const link = (style: string) => setChanges((all) => all.map((l, i) => (i === at ? { ...l, style } : style && levels[i].style === style ? { ...l, style: '' } : l)))

@@ -157,7 +157,7 @@ impl Numbering {
             if first_use {
                 for (l, start) in overrides {
                     if (*l as usize) < 9 {
-                        c[*l as usize] = Some(if (*l as usize) < level { *start } else { start.saturating_sub(1) });
+                        c[*l as usize] = ((*l as usize) < level).then_some(*start);
                     }
                 }
             }
