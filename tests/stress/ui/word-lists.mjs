@@ -88,6 +88,24 @@ try {
   check('a reopened file has the levels', await dialog.getByRole('button', { name: 'Level 2: (c)' }).isVisible())
   await dialog.getByRole('button', { name: 'Cancel' }).click()
 
+  // A list of one level, as older Words write them: what's typed on another goes around its number.
+  const zip = await JSZip.loadAsync(await saved())
+  const one = (await zip.file('word/numbering.xml').async('string')).replace(/(<w:abstractNum [^>]*>).*?(<w:lvl w:ilvl="0".*?<\/w:lvl>).*?<\/w:abstractNum>/s, '$1<w:multiLevelType w:val="singleLevel"/>$2</w:abstractNum>')
+  zip.file('word/numbering.xml', one)
+  const single = join(TMP, 'single.docx')
+  writeFileSync(single, await zip.generateAsync({ type: 'nodebuffer' }))
+  await page.evaluate(() => void (window.__before = window.__docxEditor))
+  await open(page, [single])
+  await page.waitForFunction(() => window.__docxEditor && window.__docxEditor !== window.__before && window.__docxEditor.state.page.total)
+  await page.locator('.docx-page:visible').first().waitFor()
+  await select(0)
+  await menu('Edit list…')
+  await dialog.getByRole('button', { name: /^Level 2/ }).click()
+  await dialog.getByLabel('Before', { exact: true }).pressSequentially('No. ')
+  check('text on a level without a label goes around its number', await dialog.getByRole('button', { name: 'Level 2: No. 1' }).isVisible(), await dialog.getByRole('button', { name: /^Level 2/ }).getAttribute('aria-label'))
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  check('and is saved so', /<w:lvl w:ilvl="1".*?<w:lvlText w:val="No\. %2"\/>/s.test(await part('numbering')), await part('numbering'))
+
   // Headings.
   await select(3)
   await menu(/Heading 1/)
