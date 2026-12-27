@@ -117,6 +117,26 @@ try {
   await box.fill('Check the March invoice twice')
   await page.keyboard.press('Control+Enter')
   check('and keeps its formatting', JSON.stringify(await settled(async () => (await note.locator('span').evaluateAll((all) => all.filter((s) => s.style.fontStyle === 'italic').map((s) => s.textContent))), (b) => b.length === 1)) === '["March"]' && (await note.textContent()).endsWith('twice'), await note.textContent())
+
+  // A picture behind a note, which a copy of its cell keeps.
+  const { png } = await page.evaluate(async () => {
+    const c = Object.assign(document.createElement('canvas'), { width: 4, height: 4 })
+    c.getContext('2d').fillRect(0, 0, 4, 4)
+    return { png: [...new Uint8Array(await (await new Promise((r) => c.toBlob(r))).arrayBuffer())] }
+  })
+  const pictured = await JSZip.loadAsync(new Uint8Array(bytes))
+  pictured.file('xl/media/image9.png', new Uint8Array(png))
+  pictured.file('xl/drawings/_rels/vmlDrawing1.vml.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image9.png"/></Relationships>')
+  pictured.file('xl/drawings/vmlDrawing1.vml', vml.replace('<v:fill color2="#ffffe1"/>', '<v:fill color2="#ffffe1" o:relid="rId1" type="frame"/>'))
+  const types = await pictured.file('[Content_Types].xml').async('string')
+  pictured.file('[Content_Types].xml', types.includes('Extension="png"') ? types : types.replace('<Default ', '<Default Extension="png" ContentType="image/png"/><Default '))
+  await page.evaluate((bytes) => window.__fake.files.set('/out/Pictured.xlsx', Object.assign(new Uint8Array(bytes), { mtime: 1 })), [...(await pictured.generateAsync({ type: 'uint8array' }))])
+  await open(page, ['/out/Pictured.xlsx'])
+  await page.waitForFunction(() => window.__sheets?.commentsOf(0).some((c) => c.look?.picture))
+  await page.evaluate(() => { const e = window.__sheets; e.paste(e.copy(0, { r0: 8, c0: 0, r1: 8, c1: 0 }), false, { r0: 12, c0: 4, r1: 12, c1: 4 }, 0) })
+  const drawn = () => view.locator('.sg-note-text').evaluateAll((all) => all.filter((n) => n.style.backgroundImage.startsWith('url("blob:')).length)
+  check('a note’s picture shows, also on a copy', (await settled(drawn, (n) => n === 2)) === 2, String(await drawn()))
+  if (shots) await shot(page, `${shots}/picture.png`)
 } finally {
   await done(browser, logs)
 }

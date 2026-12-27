@@ -751,6 +751,12 @@ impl SheetsDoc {
         js_sys::Array::of2(&text.into(), &clipboard)
     }
 
+    /// Says which folder the workbook is in, for the links on copied cells that count from there.
+    #[wasm_bindgen(js_name = setFolder)]
+    pub fn set_folder(&mut self, folder: Option<String>) {
+        self.view.folder = folder;
+    }
+
     /// Pastes what [`Self::copy_cells`] gave, or text from elsewhere. Gives the id of a cut from another workbook
     /// that took its links and comments along.
     #[wasm_bindgen(js_name = pasteCells)]

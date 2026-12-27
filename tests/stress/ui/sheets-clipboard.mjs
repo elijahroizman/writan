@@ -65,6 +65,16 @@ try {
     (await cell(0, 5)).input === "='New totals'!D3" && (await cell(0, 5)).display === '22')
   await input(2, 2, '15', 1)
   check('new inputs recalculate the moved formula and its dependent', (await cell(2, 3, 1)).display === '32' && (await cell(0, 5)).display === '32')
+
+  // Merged cells, picked by their first.
+  await input(19, 0, 'Title')
+  await run({ cmd: 'merge', range: { r0: 19, c0: 0, r1: 19, c1: 2 } })
+  await select(19, 0)
+  await key('c')
+  await select(22, 1)
+  await key('v')
+  const joined = await cell(22, 1)
+  check('merged cells are merged where they go', joined.merged && joined.input === 'Title' && (await cell(22, 3)).merged === true, JSON.stringify([joined.merged, joined.input]))
 } finally {
   await done(browser, logs)
 }
