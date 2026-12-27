@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::drawing::{alt, AltText, Theme};
-use crate::formats::common::{main_type, origin_as, put_if_changed, rel_attr, Out, PartCtx, MEDIA_BY_BYTES};
+use crate::formats::common::{main_type, named_by_bytes, origin_as, put_if_changed, rel_attr, Out, PartCtx};
 use crate::formats::dml::{write_paragraph, write_text_body};
 use crate::model::{Block, Body, Document, Frame, FrameContent, Image, Kind, MediaData, Placeholder, Slide, SlideSize, Table};
 use crate::opc::content_types::types;
@@ -256,15 +256,43 @@ pub fn write_template(doc: &Document, slide: &Slide, part: &str) -> Result<Packa
     write_slide(slide, part, &mut out, &HashSet::new())?;
     let mut pkg = out.pkg;
     name_relationships(&mut pkg, part, &had)?;
-    // Pictures added here that it doesn't show any more.
-    let mut rels = pkg.rels(part)?;
-    let xml = pkg.xml_shared(part)?;
-    let all = rels.0.len();
-    rels.0.retain(|r| names(&xml.root, &r.id) || !pkg.target(part, r).is_some_and(|t| t.starts_with(MEDIA_BY_BYTES)));
-    if rels.0.len() != all {
-        pkg.put_rels(part, &rels);
-    }
     Ok(pkg)
+}
+
+/// Drops what [`write_template`] added for the layouts and masters `templates` that they don't show any more:
+/// undo could still have needed it.
+pub fn drop_unused(pkg: &mut Package, templates: &[String]) -> Result<()> {
+    if !pkg.part_names().any(named_by_bytes) {
+        return Ok(());
+    }
+    for part in templates {
+        let mut rels = pkg.rels(part)?;
+        let xml = pkg.xml_shared(part)?;
+        let all = rels.0.len();
+        rels.0.retain(|r| names(&xml.root, &r.id) || !pkg.target(part, r).is_some_and(|t| named_by_bytes(&t)));
+        if rels.0.len() != all {
+            pkg.put_rels(part, &rels);
+        }
+    }
+    // A chart takes its workbook along.
+    loop {
+        let mut used = HashSet::new();
+        for part in pkg.part_names() {
+            used.extend(pkg.rels_shared(part)?.0.iter().filter_map(|rel| pkg.target(part, rel)));
+        }
+        let gone: Vec<String> = pkg.part_names().filter(|p| named_by_bytes(p) && !used.contains(*p)).map(str::to_string).collect();
+        if gone.is_empty() {
+            return Ok(());
+        }
+        gone.iter().for_each(|p| pkg.remove(p));
+    }
+}
+
+/// The id a layout's new relationship gets, from what it's to.
+pub fn relationship_id(kind: &str, target: &str) -> String {
+    let mut hash = std::hash::DefaultHasher::new();
+    std::hash::Hasher::write(&mut hash, format!("{kind} {target}").as_bytes());
+    format!("rIdD{:x}", std::hash::Hasher::finish(&hash))
 }
 
 /// Names a part's new relationships after what they're to, so that people editing at once give each the
@@ -273,9 +301,7 @@ fn name_relationships(pkg: &mut Package, part: &str, had: &crate::opc::rels::Rel
     let mut rels = pkg.rels(part)?;
     let mut renamed = Vec::new();
     for r in rels.0.iter_mut().filter(|r| had.get(&r.id).is_none()) {
-        let mut hash = std::hash::DefaultHasher::new();
-        std::hash::Hasher::write(&mut hash, format!("{} {}", r.rel_type, r.target).as_bytes());
-        let id = format!("rIdD{:x}", std::hash::Hasher::finish(&hash));
+        let id = relationship_id(&r.rel_type, &r.target);
         renamed.push((std::mem::replace(&mut r.id, id.clone()), id));
     }
     if renamed.is_empty() {
@@ -330,6 +356,10 @@ fn write_slide(slide: &Slide, part: &str, out: &mut Out, removed_jumps: &std::co
         .and_then(|id| id.parse().ok())
         .unwrap_or(1);
     let mut ids = FrameIds::new(&slide.frames, root_id);
+    if let Some(bg) = c_sld.child_mut(ns::P, "bg") {
+        ctx.pictures(out, bg)?;
+    }
+    let tree = c_sld.child_or_insert(ns::P, "spTree");
     let mut shapes = Vec::new();
     for frame in &slide.frames {
         if let Some(mut el) = write_frame(frame, &mut ctx, out, &mut ids)? {

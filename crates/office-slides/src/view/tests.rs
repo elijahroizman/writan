@@ -42,7 +42,7 @@ pub(super) fn deck(texts: &[&[&str]]) -> Vec<u8> {
 const CHART_PART: &str = "ppt/charts/chart1.xml";
 const CHART_BOOK: &str = "ppt/embeddings/data.xlsx";
 
-fn chart_deck(groups: &str, external: bool) -> Vec<u8> {
+pub(super) fn chart_deck(groups: &str, external: bool) -> Vec<u8> {
     chart_deck_with_properties(groups, external, "")
 }
 
@@ -87,7 +87,7 @@ fn chart_deck_with_properties(groups: &str, external: bool, properties: &str) ->
     pkg.to_bytes().unwrap()
 }
 
-const CHART_SERIES: &str = r#"<c:ser>
+pub(super) const CHART_SERIES: &str = r#"<c:ser>
     <c:idx val="0"/><c:order val="0"/>
     <c:spPr><a:solidFill><a:srgbClr val="4472C4"/></a:solidFill></c:spPr>
     <c:dPt><c:idx val="2"/><c:spPr><a:solidFill><a:schemeClr val="bg1"><a:lumMod val="85000"/></a:schemeClr></a:solidFill></c:spPr></c:dPt>
@@ -2284,6 +2284,11 @@ fn copies_of_slides_go_in_the_section_theyre_put_in() {
     assert_eq!(counts(&SlidesView::open(&v.save().unwrap()).unwrap()), [2, 0, 2]);
 }
 
+/// The theme new masters are made from.
+pub(super) fn standard() -> Vec<u8> {
+    std::fs::read(format!("{}/assets/themes/Standard.pptx", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
 /// A themed deck, with its layouts read as slides.
 fn themed() -> SlidesView {
     let mut v = SlidesView::blank();
@@ -2351,14 +2356,15 @@ fn a_layout_can_be_made_filled_and_used() {
     v.rename_design(quote + 1, "Two & more");
     v.insert_placeholder("body").unwrap();
     v.insert_placeholder("pic").unwrap();
-    v.set_background(&[quote + 1], Some("#112233"));
+    v.set_background(&[quote + 1], Some(&Background::Color { hex: "#112233".into() }));
     let layout = v.slide(quote + 1).unwrap().part.clone().unwrap();
     v.set_active(1);
     v.add_slide(1, Some(&layout));
     let slide = v.sel.active;
     assert_eq!(v.slides()[slide].frames.len(), 3);
     assert!(laid_out(&v, slide).iter().all(|(b, _)| b[2] > 0));
-    assert_eq!(v.background(slide), (false, Some("#112233".into())));
+    let shown = serde_json::to_value(v.background(slide).unwrap()).unwrap();
+    assert_eq!((&shown["own"], &shown["color"]), (&serde_json::json!(false), &serde_json::json!("#112233")));
     // Used, so it stays.
     assert!(!v.delete_layout(quote + 1));
     assert!(v.add_layout(quote + 1, true));
@@ -2638,4 +2644,377 @@ fn bullets_on_a_layout_turn_on_and_off() {
         v.toggle_bullets("numbered");
         assert_eq!(numbers(&v), before, "{name}");
     }
+}
+
+#[test]
+fn a_charts_text_goes_with_the_slide_size() {
+    let title = r#"<c:legend><c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz="1400"/></a:pPr></a:p></c:txPr></c:legend>"#;
+    let deck = chart_deck_with_properties(&format!("<c:barChart>{CHART_SERIES}</c:barChart>"), false, title);
+    let mut v = SlidesView::open(&deck).unwrap();
+    let sizes = |v: &mut SlidesView| {
+        let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+        let root = pkg.xml(CHART_PART).unwrap().root;
+        let order: Vec<String> = root.elements().map(|e| e.local.to_string()).collect();
+        let whole = root.child(ns::C, "txPr").and_then(|t| t.descendant(ns::A, "defRPr")).and_then(|d| d.attr("sz")).map(str::to_string);
+        let legend =
+            root.descendant(ns::C, "legend").and_then(|t| t.descendant(ns::A, "defRPr")).and_then(|d| d.attr("sz")).unwrap().to_string();
+        (whole, legend, order)
+    };
+    let widest = |v: &mut SlidesView| {
+        fn walk(items: &[Item], out: &mut f64) {
+            for i in items {
+                match i {
+                    Item::Text { text, w, .. } if text == "April" => *out = w.max(*out),
+                    Item::Group { items, .. } => walk(items, out),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = 0.0;
+        walk(&v.paint(&mut FixedMeasurer::default(), 0).items, &mut out);
+        out
+    };
+    let (was, drawn) = (sizes(&mut v), widest(&mut v));
+    assert_eq!((was.0.as_deref(), was.1.as_str()), (None, "1400"));
+    let size = v.slide_size();
+    assert!(v.set_size(size.width.0 / 2, size.height.0 / 2, false));
+    let now = sizes(&mut v);
+    assert_eq!((now.0.as_deref(), now.1.as_str()), (Some("500"), "700"));
+    // Where the schema wants it.
+    assert_eq!(now.2, ["clrMapOvr", "chart", "txPr", "externalData"]);
+    assert!((widest(&mut v) - drawn / 2.0).abs() < 0.6, "{} {drawn}", widest(&mut v));
+    // Twice as big again is as it was.
+    assert!(v.set_size(size.width.0, size.height.0, false));
+    assert_eq!(sizes(&mut v).1, "1400");
+    assert!(v.undo() && v.undo());
+    assert_eq!(sizes(&mut v), was);
+}
+
+#[test]
+fn a_chart_on_a_layout_is_edited_pasted_and_undone() {
+    let deck = chart_deck(&format!("<c:barChart>{CHART_SERIES}</c:barChart>"), false);
+    let mut from = SlidesView::open(&deck).unwrap();
+    from.select_frames(vec![20]);
+    let copied = from.copy_frames();
+    // From another presentation.
+    let mut v = themed();
+    let before = v.save().unwrap();
+    let at = design(&v, "Quote");
+    v.set_active(at);
+    assert!(v.paste_frames(&copied));
+    let id = v.slide(at).unwrap().frames.last().unwrap().id;
+    let edit = |series, point, value: &str| office_core::model::ChartEdit {
+        field: office_core::model::ChartField::Value,
+        series,
+        point,
+        value: value.into(),
+    };
+    let first = |v: &SlidesView| serde_json::to_value(v.chart_info(at, id).unwrap()).unwrap()["series"][0]["values"][0].as_f64().unwrap();
+    assert_eq!(first(&v), 95.0);
+    assert!(v.edit_chart(id, edit(0, 0, "42")) && v.edit_chart(id, edit(0, 0, "43")));
+    let charts = |b: &[u8]| {
+        let pkg = office_core::opc::Package::read(b).unwrap();
+        pkg.part_names().filter(|p| !p.contains("_rels") && (p.contains("/charts/") || p.contains("/embeddings/"))).count()
+    };
+    let saved = v.save().unwrap();
+    // The chart as it is now and its workbook, and none it was on the way.
+    assert_eq!(charts(&saved), 2);
+    let mut again = SlidesView::open(&saved).unwrap();
+    again.load_designs();
+    assert_eq!(first(&again), 43.0);
+    again.set_active(at);
+    assert!(again.edit_chart(id, edit(0, 0, "44")));
+    again.move_frames(&mut FixedMeasurer::default(), &[id], 5.0, 5.0);
+    assert_eq!(
+        first(
+            &SlidesView::open(&again.save().unwrap())
+                .map(|mut v| {
+                    v.load_designs();
+                    v
+                })
+                .unwrap()
+        ),
+        44.0
+    );
+    assert!(again.undo() && again.undo());
+    assert_eq!(first(&again), 43.0);
+    assert_eq!(charts(&again.save().unwrap()), 2);
+    // Its text goes with the slide size, and back.
+    let text = |v: &mut SlidesView| {
+        let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+        let part = pkg.part_names().find(|p| p.contains("/charts/design-") && p.ends_with(".xml")).unwrap().to_string();
+        assert_eq!(charts(&pkg.to_bytes().unwrap()), 2);
+        let root = pkg.xml(&part).unwrap().root;
+        root.child(ns::C, "txPr").and_then(|t| t.descendant(ns::A, "defRPr")).and_then(|d| d.attr("sz")).map(str::to_string)
+    };
+    let size = v.slide_size();
+    assert_eq!(text(&mut v), None);
+    assert!(v.set_size(size.width.0 / 2, size.height.0 / 2, false));
+    assert_eq!((text(&mut v).as_deref(), first(&v)), (Some("500"), 43.0));
+    assert!(v.undo());
+    assert_eq!((text(&mut v), first(&v)), (None, 43.0));
+    assert!(v.undo() && v.undo());
+    assert_eq!(first(&v), 95.0);
+    assert!(v.undo());
+    assert_eq!(charts(&v.save().unwrap()), 0);
+    assert_eq!(design_parts(&v.save().unwrap()).len(), design_parts(&before).len());
+}
+
+#[test]
+fn pictures_and_links_on_layouts_are_replaced_like_a_slides() {
+    let mut v = themed();
+    let at = design(&v, "Quote");
+    v.set_active(at);
+    v.insert_image(vec![1], "image/png", 10.0, 10.0, "One");
+    let media = |v: &SlidesView| match &v.slide(at).unwrap().frames.last().unwrap().content {
+        FrameContent::Picture { image } => image.media.clone(),
+        _ => panic!(),
+    };
+    let new = v.replace_media(&media(&v), vec![2], "image/png", None).unwrap();
+    assert_eq!(media(&v), new);
+    let id = v.insert_linked_image("writan:excel-link:x", vec![3], "image/png", 100.0, 50.0, "Chart");
+    assert_eq!(v.linked_tags().iter().filter(|t| t.0 == at && t.1 == id).count(), 1);
+    assert!(v.update_linked_image("writan:excel-link:x", vec![4], "image/png"));
+    // Found again though nobody has opened the layouts yet.
+    assert_eq!(SlidesView::open(&v.save().unwrap()).unwrap().linked_tags().iter().map(|t| t.0).collect::<Vec<_>>(), [at]);
+    assert!(v.clear_link_tag("writan:excel-link:x"));
+    assert!(v.linked_tags().is_empty());
+}
+
+/// The ids in the lists of masters and layouts, and every relationship's target.
+pub(super) fn lists(b: &[u8]) -> (Vec<String>, Vec<String>) {
+    let pkg = office_core::opc::Package::read(b).unwrap();
+    let all = pkg.part_names().filter(|p| p.ends_with("presentation.xml") || p.contains("slideMasters/") && !p.contains("rels"));
+    let mut ids = Vec::new();
+    for p in all {
+        let root = pkg.xml(p).unwrap().root;
+        for list in ["sldMasterIdLst", "sldLayoutIdLst"] {
+            ids.extend(root.child(ns::P, list).into_iter().flat_map(|l| l.elements()).map(|e| e.attr("id").unwrap().to_string()));
+        }
+    }
+    let mut missing = Vec::new();
+    for p in pkg.part_names().filter(|p| !p.ends_with(".rels")) {
+        missing.extend(pkg.rels(p).unwrap().0.iter().filter(|r| !r.external).filter_map(|r| {
+            let to = office_core::opc::names::resolve(p, &r.target);
+            (!pkg.has(&to)).then(|| format!("{p}: {to}"))
+        }));
+    }
+    (ids, missing)
+}
+
+#[test]
+fn masters_are_added_copied_named_and_deleted() {
+    let mut v = themed();
+    let before = v.save().unwrap();
+    let masters = |v: &SlidesView| v.design_infos().into_iter().filter(|d| d.master).map(|d| d.name).collect::<Vec<_>>();
+    let first = design(&v, "master");
+    assert!(!v.delete_master(first), "the only one stays");
+    assert!(v.new_master(&standard()).unwrap());
+    let new = v.sel.active;
+    assert!(v.design_infos()[new - DESIGNS].master);
+    let layout = v.slide(new + 1).unwrap().part.clone().unwrap();
+    assert!(v.copy_master(first));
+    let copy = v.sel.active;
+    assert_eq!(masters(&v), ["Harbor", "Standard", "1_Harbor"]);
+    assert!(v.move_master(copy, 0));
+    assert_eq!((masters(&v), v.sel.active), (vec!["1_Harbor".to_string(), "Harbor".into(), "Standard".into()], DESIGNS));
+    let mut moved = SlidesView::open(&v.save().unwrap()).unwrap();
+    assert_eq!(moved.doc.theme.as_ref().unwrap().name, "1_Harbor");
+    moved.load_designs();
+    assert_eq!(masters(&moved), ["1_Harbor", "Harbor", "Standard"]);
+    assert!(v.undo());
+    assert_eq!((masters(&v), v.sel.active), (vec!["Harbor".to_string(), "Standard".into(), "1_Harbor".into()], copy));
+    v.rename_design(copy, "Mine");
+    // A slide on one of them is on its theme, and keeps it from being deleted.
+    v.set_active(1);
+    v.add_slide(1, Some(&layout));
+    assert!(v.set_theme_color(2, "accent1", "#123456") && v.set_theme_font(2, "heading", "Georgia"));
+    assert!(!v.delete_master(new));
+    let saved = v.save().unwrap();
+    let (ids, missing) = lists(&saved);
+    let unique: std::collections::HashSet<_> = ids.iter().collect();
+    assert_eq!((unique.len(), missing), (ids.len(), Vec::<String>::new()));
+    let mut again = SlidesView::open(&saved).unwrap();
+    again.load_designs();
+    assert_eq!(masters(&again), ["Harbor", "Standard", "Mine"]);
+    let look = |v: &SlidesView, at| {
+        (v.theme_at(at).unwrap().scheme_color("accent1").unwrap().hex(), v.theme_at(at).unwrap().fonts.major.latin.clone())
+    };
+    assert_eq!(look(&again, 2), ("123456".into(), "Georgia".into()));
+    assert_ne!(look(&again, 1), look(&again, 2));
+    // The first one can go too, once nothing is on it: the deck's theme is then the next one's.
+    for slide in [0, 1] {
+        again.set_active(slide);
+        again.apply_layout(&layout);
+    }
+    assert!(again.delete_master(DESIGNS));
+    assert_eq!(again.doc.theme.as_ref().unwrap().name, "Standard");
+    let opened = SlidesView::open(&again.save().unwrap()).unwrap();
+    assert_eq!(opened.doc.theme.as_ref().unwrap().name, "Standard");
+    assert_eq!(lists(&again.save().unwrap()).1, Vec::<String>::new());
+    while again.undo() {}
+    assert_eq!(design_parts(&again.save().unwrap()).len(), design_parts(&saved).len());
+    assert_eq!(masters(&again), ["Harbor", "Standard", "Mine"]);
+    while v.undo() {}
+    let names = |b: &[u8]| {
+        let mut all: Vec<String> = office_core::opc::Package::read(b).unwrap().part_names().map(str::to_string).collect();
+        all.sort();
+        all
+    };
+    assert_eq!(names(&v.save().unwrap()), names(&before));
+    assert_eq!(v.doc.theme.as_ref().unwrap().name, "Harbor");
+}
+
+#[test]
+fn masters_and_themes_are_there_after_a_crash() {
+    use office_engine::collab::JournalTake;
+    let mut v = themed();
+    let saved = v.save().unwrap();
+    v.recovery_start();
+    v.new_master(&standard()).unwrap();
+    let new = v.sel.active;
+    v.set_theme_color(new, "accent2", "#00FF00");
+    v.insert_shape("rect");
+    let JournalTake::Delta(delta) = v.recovery_take() else { panic!("no delta") };
+    let mut copy = SlidesView::open(&saved).unwrap();
+    assert!(copy.recovery_apply(&serde_json::from_str(&delta.to_string()).unwrap()));
+    assert_eq!(copy.theme_at(new).unwrap(), v.theme_at(new).unwrap());
+    assert_eq!(copy.slide(new).unwrap().frames.len(), v.slide(new).unwrap().frames.len());
+}
+
+#[test]
+fn backgrounds_of_every_kind_are_set_saved_and_undone() {
+    let mut v = themed();
+    let at = design(&v, "Two Content");
+    v.set_active(1);
+    let pictures = |b: &[u8]| office_core::opc::Package::read(b).unwrap().part_names().filter(|p| p.contains("/media/")).count();
+    let kinds = [
+        Background::Color { hex: "#112233".into() },
+        Background::Gradient { from: "#FF0000".into(), to: "#0000FF".into(), angle: 90.0 },
+        Background::Pattern { preset: "wave".into(), fore: "#000000".into(), back: "#FFFF00".into() },
+    ];
+    let fill = |v: &SlidesView, at| {
+        serde_json::from_value::<Option<Background>>(serde_json::to_value(v.background(at).unwrap()).unwrap()["fill"].clone()).unwrap()
+    };
+    for index in [1, at] {
+        let was = fill(&v, index);
+        for kind in &kinds {
+            v.set_background(&[index], Some(kind));
+            let mut again = SlidesView::open(&v.save().unwrap()).unwrap();
+            again.load_designs();
+            assert_eq!((fill(&v, index), fill(&again, index)), (Some(kind.clone()), Some(kind.clone())));
+        }
+        v.set_background_picture(&[index], vec![0x89, 0x50, 0x4E, 0x47, 9], "image/png");
+        let saved = v.save().unwrap();
+        assert_eq!(pictures(&saved), 1);
+        let mut again = SlidesView::open(&saved).unwrap();
+        again.load_designs();
+        assert!(matches!(fill(&again, index), Some(Background::Picture { .. })));
+        assert_eq!(lists(&saved).1, Vec::<String>::new());
+        v.show_master_shapes(&[index], false);
+        assert_eq!(serde_json::to_value(v.background(index).unwrap()).unwrap()["master"], serde_json::json!(false));
+        for _ in 0..5 {
+            assert!(v.undo());
+        }
+        assert_eq!(fill(&v, index), was);
+    }
+    // Not one that doesn't exist.
+    v.set_background(&[1], Some(&Background::Pattern { preset: "nope".into(), fore: "#000000".into(), back: "#ffffff".into() }));
+    v.set_background(&[1], Some(&Background::Picture { media: "nope".into() }));
+    assert!(!v.can_undo());
+}
+
+#[test]
+fn slides_with_a_new_picture_are_there_after_a_crash() {
+    use office_engine::collab::JournalTake;
+    let mut v = themed();
+    v.set_active(1);
+    let id = v.insert_image(vec![0x89, 0x50, 0x4E, 0x47, 1], "image/png", 10.0, 10.0, "One");
+    v.set_background_picture(&[0], vec![0x89, 0x50, 0x4E, 0x47, 2], "image/png");
+    let saved = v.save().unwrap();
+    v.recovery_start();
+    let mut copy = SlidesView::open(&saved).unwrap();
+    for step in 0..4 {
+        match step {
+            0 => v.move_frames(&mut FixedMeasurer::default(), &[id], 5.0, 5.0),
+            1 => _ = v.insert_shape("rect"),
+            2 => v.show_master_shapes(&[0], false),
+            _ => assert!(v.undo() && v.undo() && v.undo()),
+        }
+        let JournalTake::Delta(delta) = v.recovery_take() else { panic!("no delta") };
+        // Each picture goes along once.
+        let bytes = delta["media"].as_array().unwrap().iter().filter(|m| m["bytes"].is_string()).count();
+        assert_eq!(bytes, usize::from(step == 0 || step == 2), "{step}");
+        assert!(copy.recovery_apply(&serde_json::from_str(&delta.to_string()).unwrap()), "{step}");
+        assert_eq!(copy.slides()[1].frames.len(), v.slides()[1].frames.len(), "{step}");
+        assert_eq!(serde_json::to_value(copy.background(0)).unwrap()["master"], serde_json::to_value(v.background(0)).unwrap()["master"]);
+    }
+    let pictures = |v: &mut SlidesView| {
+        let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+        let mut all: Vec<_> = pkg.part_names().filter(|p| p.contains("/media/")).map(|p| pkg.part(p).unwrap().to_vec()).collect();
+        all.sort();
+        all
+    };
+    let mine = pictures(&mut v);
+    assert!(mine.iter().all(|p| pictures(&mut copy).contains(p)));
+}
+
+#[test]
+fn a_chart_on_a_slide_and_a_layout_is_two() {
+    use office_core::model::{ChartEdit, ChartField};
+    use office_engine::collab::JournalTake;
+    let mut v = SlidesView::open(&chart_deck(&format!("<c:barChart>{CHART_SERIES}</c:barChart>"), false)).unwrap();
+    v.select_frames(vec![20]);
+    let copied = v.copy_frames();
+    v.load_designs();
+    let at = v.design_infos().into_iter().find(|d| !d.master).unwrap().index;
+    v.set_active(at);
+    assert!(v.paste_frames(&copied));
+    let id = v.slide(at).unwrap().frames.last().unwrap().id;
+    let first =
+        |v: &SlidesView, at, id| serde_json::to_value(v.chart_info(at, id).unwrap()).unwrap()["series"][0]["values"][0].as_f64().unwrap();
+    let edit = |value: &str| ChartEdit { field: ChartField::Value, series: 0, point: 0, value: value.into() };
+    v.set_active(0);
+    assert!(v.edit_chart(20, edit("7")));
+    let open = |b: &[u8]| {
+        let mut v = SlidesView::open(b).unwrap();
+        v.load_designs();
+        v
+    };
+    let again = open(&v.save().unwrap());
+    assert_eq!((first(&again, 0, 20), first(&again, at, id)), (7.0, 95.0));
+    // Edited there too, and moved after a snapshot: a delta couldn't bring the chart it was.
+    v.set_active(at);
+    assert!(v.edit_chart(id, edit("8")));
+    let _ = v.save().unwrap();
+    v.recovery_start();
+    v.move_frames(&mut FixedMeasurer::default(), &[id], 5.0, 5.0);
+    assert!(matches!(v.recovery_take(), JournalTake::Invalidated));
+    let again = open(&v.save().unwrap());
+    assert_eq!((first(&again, 0, 20), first(&again, at, id)), (7.0, 8.0));
+}
+
+#[test]
+fn a_theme_two_masters_share_stays_when_one_goes() {
+    let mut v = themed();
+    let at = design(&v, "master");
+    assert!(v.copy_master(at));
+    let saved = v.save().unwrap();
+    // As an imported file can have it: both on the first one's.
+    let mut pkg = office_core::opc::Package::read(&saved).unwrap();
+    let masters: Vec<String> =
+        pkg.part_names().filter(|p| p.contains("slideMasters/") && p.ends_with(".xml")).map(str::to_string).collect();
+    let theme = pkg.related(&masters[0], "theme").unwrap()[0].1.clone();
+    let mut rels = pkg.rels(&masters[1]).unwrap();
+    rels.0.iter_mut().filter(|r| r.is("theme")).for_each(|r| r.target = office_core::opc::names::relative(&masters[1], &theme));
+    pkg.put_rels(&masters[1], &rels);
+    let mut v = SlidesView::open(&pkg.to_bytes().unwrap()).unwrap();
+    v.load_designs();
+    let unused = v.design_infos().into_iter().rfind(|d| d.master && d.slides == 0).unwrap().index;
+    assert!(v.delete_master(unused));
+    assert_eq!(lists(&v.save().unwrap()).1, Vec::<String>::new());
+    assert!(v.set_theme_color(0, "accent1", "#123456"));
+    assert!(v.undo() && v.undo());
+    assert_eq!(v.design_infos().iter().filter(|d| d.master).count(), 2);
+    assert_eq!(lists(&v.save().unwrap()).1, Vec::<String>::new());
 }

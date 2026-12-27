@@ -12,9 +12,12 @@
 use std::sync::Arc;
 
 use office_core::drawing::Xfrm;
-use office_core::formats::pptx::PRESENTATION;
-use office_core::model::{Block, Frame, FrameContent, Inline, LineSpacing, Origin, Paragraph, RunProps, Slide, SlideSize, Table, TextBody};
+use office_core::formats::pptx::{chart::NewChart, chart_part, relationship_id, PRESENTATION};
+use office_core::model::{
+    Block, ChartEdit, ChartField, Frame, FrameContent, Inline, LineSpacing, Origin, Paragraph, RunProps, Slide, SlideSize, Table, TextBody,
+};
 use office_core::opc::content_types::types;
+use office_core::opc::rels::{kind, Relationship};
 use office_core::units::{Emu, FontSize};
 use office_core::xml::{ns, Element, XmlDoc};
 use office_engine::collab::{fingerprint, send_content, take_content};
@@ -22,6 +25,7 @@ use office_engine::merge;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::designs::{LAYOUT_LIST, MASTER};
 use super::{art::ArtSet, SStep, SlidesView};
 use crate::Template;
 
@@ -54,15 +58,31 @@ pub struct Deck {
     templates: Vec<(String, Arc<XmlDoc>)>,
     /// They as slides, when that's what they were here, for taking the change back.
     designs: Vec<Slide>,
+    /// Charts on layouts and masters with their text resized, which `templates` name.
+    charts: Vec<LayoutChart>,
     pub(super) slides: Vec<Slide>,
+}
+
+/// A layout's chart in a part of its own, and the layout's relationship to it.
+#[derive(Clone, Debug)]
+struct LayoutChart {
+    layout: String,
+    rel: Relationship,
+    chart: NewChart,
 }
 
 impl Deck {
     /// The deck, only with the layouts nobody changed from `made` to `now`.
     pub(super) fn unchanged(&self, made: &Deck, now: &Deck) -> Deck {
         let find = |d: &Deck, part: &str| d.templates.iter().find(|(p, _)| p == part).map(|(_, xml)| xml.clone());
-        let kept = |part: &str| find(made, part).zip(find(now, part)).is_some_and(|(a, b)| same_markup(&a, &b));
+        let kept = |part: &str| find(made, part).zip(find(now, part)).is_some_and(|(a, b)| same_but_list(&a, &b));
         Deck { templates: self.templates.iter().filter(|(part, _)| kept(part)).cloned().collect(), ..self.clone() }
+    }
+
+    /// Whether the layouts, masters and default text are the same in both.
+    pub(super) fn same_designs(&self, other: &Deck) -> bool {
+        let mut pairs = self.templates.iter().zip(&other.templates);
+        self.text == other.text && pairs.all(|((_, a), (_, b))| Arc::ptr_eq(a, b) || same_markup(a, b))
     }
 
     /// The layout or master `part`, as a slide.
@@ -246,8 +266,8 @@ impl Change {
         let mut out = self.template(xml);
         let of = |d: &Deck| d.templates.iter().find(|(p, _)| p == part).map(|(_, xml)| xml.clone());
         let Some((was, now)) = exact.and_then(|(was, now)| of(was).zip(of(now))) else { return out };
-        if same_markup(&was, xml) {
-            return (*now).clone();
+        if same_but_list(&was, xml) {
+            return (*with_list(&now, xml)).clone();
         }
         let tree =
             |xml: &XmlDoc| xml.root.path(ns::P, &["cSld", "spTree"]).map(|t| t.elements().cloned().collect::<Vec<_>>()).unwrap_or_default();
@@ -267,6 +287,7 @@ impl Change {
             text: self.text(deck.text.as_ref()),
             templates: deck.templates.iter().map(|(part, xml)| (part.clone(), Arc::new(self.template(xml)))).collect(),
             designs: Vec::new(),
+            charts: Vec::new(),
             slides: self.slides(&deck.slides),
         }
     }
@@ -316,7 +337,22 @@ fn scale_frame(f: &mut Frame, k: f64) {
         FrameContent::Table { table } => scale_table(table, k),
         FrameContent::Group { frames } => frames.iter_mut().for_each(|f| scale_frame(f, k)),
         // Its box is the frame's, and the writer moves what's in it along.
-        FrameContent::Raw { .. } => {}
+        FrameContent::Raw { xml, edits, .. } => {
+            if office_core::formats::pptx::chart_element(xml).is_some() {
+                scale_chart(edits, k);
+            }
+        }
+    }
+}
+
+/// A chart's text is in a part of its own, so how much bigger it is is one of the frame's edits to it.
+fn scale_chart(edits: &mut Vec<ChartEdit>, k: f64) {
+    let is = |e: &ChartEdit| e.field == ChartField::TextScale;
+    let had = edits.iter().find(|e| is(e)).and_then(|e| e.value.parse::<f64>().ok()).unwrap_or(1.0);
+    edits.retain(|e| !is(e));
+    let now = had * k;
+    if (now - 1.0).abs() > 1e-6 {
+        edits.push(ChartEdit { field: ChartField::TextScale, series: 0, point: 0, value: format!("{now:.9}") });
     }
 }
 
@@ -455,6 +491,31 @@ fn same_markup(a: &XmlDoc, b: &XmlDoc) -> bool {
     a.root.same_content(&b.root)
 }
 
+/// Whether two are the same but for a master's list of layouts, which has nothing to do with its size.
+fn same_but_list(a: &XmlDoc, b: &XmlDoc) -> bool {
+    let bare = |xml: &XmlDoc| {
+        let mut root = xml.root.clone();
+        root.remove_children(ns::P, LAYOUT_LIST);
+        root
+    };
+    same_markup(a, b) || a.root.is(ns::P, "sldMaster") && bare(a).same_content(&bare(b))
+}
+
+/// `xml` with the list of layouts `of` has.
+fn with_list(xml: &Arc<XmlDoc>, of: &XmlDoc) -> Arc<XmlDoc> {
+    let list = |xml: &XmlDoc| xml.root.child(ns::P, LAYOUT_LIST).cloned();
+    let to = list(of);
+    if to == list(xml) {
+        return xml.clone();
+    }
+    let mut xml = (**xml).clone();
+    xml.root.remove_children(ns::P, LAYOUT_LIST);
+    if let Some(list) = to {
+        xml.root.place(list, MASTER);
+    }
+    Arc::new(xml)
+}
+
 impl SlidesView {
     pub(super) fn slide_size(&self) -> SlideSize {
         match &self.doc.body {
@@ -487,6 +548,7 @@ impl SlidesView {
             text: self.doc.origin.get().and_then(|o| o.child(ns::P, "defaultTextStyle")).cloned(),
             templates: parts.filter_map(|part| pkg?.xml_shared(&part).ok().map(|xml| (part, xml))).collect(),
             designs: pkg.and_then(|_| crate::ppt(&self.doc)).map(|p| p.designs.clone()).unwrap_or_default(),
+            charts: Vec::new(),
             slides: self.slides().to_vec(),
         }
     }
@@ -496,7 +558,8 @@ impl SlidesView {
         let before = self.deck_now();
         let (x, y) = change.stretch();
         if x == y {
-            let after = change.deck(&before);
+            let mut after = change.deck(&before);
+            self.resize_layout_charts(&mut after, change);
             return (before, after);
         }
         // A picture that's where its layout puts it would be stretched along, so it gets its own place.
@@ -507,7 +570,38 @@ impl SlidesView {
                 f.shape.xfrm = crate::resolve_xfrm(&self.doc, &was, f);
             }
         }
-        (before, change.deck(&placed))
+        let mut after = change.deck(&placed);
+        self.resize_layout_charts(&mut after, change);
+        (before, after)
+    }
+
+    /// Gives layouts' charts parts with their text resized. A slide's keep that with their other changes
+    /// ([`scale_chart`]).
+    fn resize_layout_charts(&self, deck: &mut Deck, change: Change) {
+        let Some(pkg) = self.doc.package.as_ref().filter(|_| change.scale() != 1.0) else { return };
+        fn each(el: &mut Element, cb: &mut dyn FnMut(&mut Element)) {
+            if (el.in_ns(ns::C) || el.in_ns(ns::CX)) && el.local.as_str() == "chart" {
+                cb(el);
+            }
+            el.elements_mut().for_each(|e| each(e, cb));
+        }
+        let mut charts = Vec::new();
+        for (layout, xml) in &mut deck.templates {
+            let has = pkg.rels_shared(layout).is_ok_and(|rels| rels.0.iter().any(|r| r.is(kind::CHART) || r.is("chartEx")));
+            if !has {
+                continue;
+            }
+            each(&mut Arc::make_mut(xml).root, &mut |el| {
+                let Some(source) = chart_part(pkg, layout, el) else { return };
+                let had = el.attr_ns(ns::R, "id").and_then(|id| pkg.rels_shared(layout).ok()?.get(id).cloned());
+                let Some((had, chart)) = had.zip(NewChart::scaled(pkg, &source, change.scale())) else { return };
+                let target = office_core::opc::names::relative(layout, &chart.part);
+                let rel = Relationship { id: relationship_id(&had.rel_type, &target), target, ..had };
+                el.set_attr(ns::R, "id", &rel.id);
+                charts.push(LayoutChart { layout: layout.clone(), rel, chart });
+            });
+        }
+        deck.charts = charts;
     }
 
     /// Resizes the deck as it is now.
@@ -539,6 +633,15 @@ impl SlidesView {
             self.doc.origin = Origin::new(pres);
         }
         crate::ppt_mut(&mut self.doc).default_text = crate::templates::levels(deck.text.as_ref());
+        if let Some(pkg) = &mut self.doc.package {
+            for c in &deck.charts {
+                c.chart.put(pkg);
+                if let Ok(mut rels) = pkg.rels(&c.layout) {
+                    rels.add_as(c.rel.clone());
+                    pkg.put_rels(&c.layout, &rels);
+                }
+            }
+        }
         self.put_templates(deck.templates.iter().map(|(part, xml)| (part, xml)));
         for (part, slide) in deck.designs.iter().filter_map(|s| Some((s.part.as_deref()?, s))) {
             if let Some(at) = self.design_index(part) {
@@ -596,8 +699,8 @@ impl SlidesView {
         }
         for ((part, is), (_, to)) in live.templates.iter().zip(&mut out.templates) {
             let find = |d: &Deck| d.templates.iter().find(|(p, _)| p == part).map(|(_, xml)| xml.clone());
-            match find(from).filter(|was| Arc::ptr_eq(was, is) || same_markup(was, is)).and(find(now)) {
-                Some(xml) => *to = xml,
+            match find(from).filter(|was| Arc::ptr_eq(was, is) || same_but_list(was, is)).and(find(now)) {
+                Some(xml) => *to = with_list(&xml, is),
                 None => other = true,
             }
         }
@@ -659,6 +762,10 @@ impl SlidesView {
     /// Resizing as it's sent: only what to do. Undoing one sends what it was too, since resizing back
     /// rounds.
     pub(super) fn send_resize(&self, change: &Change, before: &Deck, after: &Deck, exact: bool) -> Value {
+        // A saved copy has only the charts layouts show, not the ones this goes back to.
+        if self.taking_recovery && exact && !(before.charts.is_empty() && after.charts.is_empty()) {
+            return Value::Null;
+        }
         let mut out = json!({ "k": "resize", "change": change });
         if exact {
             let markup = |xml: &XmlDoc| xml.root.to_xml_string();
@@ -740,6 +847,20 @@ impl SlidesView {
 }
 
 impl SStep {
+    /// Has a change of size make layouts, masters and the default text what they are in `view`.
+    pub(super) fn put_designs(&mut self, view: &SlidesView) {
+        let SStep::Resize { after, .. } = self else { return };
+        let (deck, after) = (view.deck_now(), Arc::make_mut(after));
+        for (part, xml) in &mut after.templates {
+            if let Some((_, was)) = deck.templates.iter().find(|(p, _)| p == part) {
+                *xml = with_list(was, xml);
+            }
+        }
+        after.text = deck.text;
+        // The others still name the charts made for them.
+        after.charts.retain(|c| !deck.templates.iter().any(|(p, _)| *p == c.layout));
+    }
+
     /// Resizes what a step was before and after, past someone else's change of size, so that undo finds
     /// its slides as they are.
     pub(super) fn resize(&mut self, change: Change, exact: Option<(&Deck, &Deck)>) {

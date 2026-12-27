@@ -70,6 +70,17 @@ const NOTES_MASTER: &str = "application/vnd.openxmlformats-officedocument.presen
 const P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
 const DESIGN_DIR: &str = "ppt/writan-design/";
 
+/// The masters or layouts `part` points at, in the order of its `list`, with any it doesn't list last.
+fn listed(pkg: &Package, part: &str, list: &str, kind: &str) -> Result<Vec<String>> {
+    let xml = pkg.xml_shared(part)?;
+    let ids = xml.root.child(ns::P, list).into_iter().flat_map(|l| l.elements());
+    let ids: Vec<&str> = ids.filter_map(|e| office_core::formats::common::rel_attr(e, "id")).collect();
+    let mut related = pkg.related(part, kind)?;
+    related.retain(|(_, to)| pkg.has(to));
+    related.sort_by_key(|(rel, _)| ids.iter().position(|id| *id == rel.id).unwrap_or(ids.len()));
+    Ok(related.into_iter().map(|(_, to)| to).collect())
+}
+
 impl Layer for Decks {
     fn name(&self) -> &'static str {
         "PowerPoint"
@@ -92,18 +103,8 @@ impl Layer for Decks {
         };
         if let Some(pkg) = &doc.package {
             let main = pkg.main_part()?;
-            for (_, master) in pkg.related(&main, kind::SLIDE_MASTER)? {
-                if !pkg.has(&master) {
-                    continue;
-                }
-                // In the master's own order, with any it doesn't list last.
-                let xml = pkg.xml_shared(&master)?;
-                let ids = xml.root.child(ns::P, "sldLayoutIdLst").into_iter().flat_map(|l| l.elements());
-                let ids: Vec<&str> = ids.filter_map(|e| office_core::formats::common::rel_attr(e, "id")).collect();
-                let mut layouts = pkg.related(&master, kind::SLIDE_LAYOUT)?;
-                layouts.retain(|(_, l)| pkg.has(l));
-                layouts.sort_by_key(|(rel, _)| ids.iter().position(|id| *id == rel.id).unwrap_or(ids.len()));
-                let layouts: Vec<String> = layouts.into_iter().map(|(_, l)| l).collect();
+            for master in listed(pkg, &main, "sldMasterIdLst", kind::SLIDE_MASTER)? {
+                let layouts = listed(pkg, &master, "sldLayoutIdLst", kind::SLIDE_LAYOUT)?;
                 ppt.templates.push(Template::read(pkg, &master)?);
                 for l in layouts {
                     ppt.templates.push(Template::read(pkg, &l)?);
@@ -139,27 +140,10 @@ impl Layer for Decks {
         if pkg.related(&main, kind::SLIDE_MASTER)?.iter().any(|(_, part)| part.to_ascii_lowercase().starts_with(DESIGN_DIR)) {
             prune_orphaned_design_parts(pkg)?;
         }
-        drop_unused_pictures(pkg)?;
+        let templates: Vec<String> = ppt.templates.iter().map(|t| t.part.clone()).filter(|p| pkg.has(p)).collect();
+        office_core::formats::pptx::drop_unused(pkg, &templates)?;
         sections::write(pkg, slides(doc), &ppt.sections)
     }
-}
-
-/// Drops pictures put on a layout or master and taken off again, which undo could still have needed.
-fn drop_unused_pictures(pkg: &mut Package) -> Result<()> {
-    let ours: Vec<String> =
-        pkg.part_names().filter(|p| p.starts_with(office_core::formats::common::MEDIA_BY_BYTES)).map(str::to_string).collect();
-    if ours.is_empty() {
-        return Ok(());
-    }
-    let mut used = HashSet::new();
-    let parts: Vec<String> = pkg.part_names().filter(|p| p.ends_with(".xml")).map(str::to_string).collect();
-    for part in parts {
-        for rel in &pkg.rels_shared(&part)?.0 {
-            used.extend(pkg.target(&part, rel));
-        }
-    }
-    ours.iter().filter(|p| !used.contains(*p)).for_each(|p| pkg.remove(p));
-    Ok(())
 }
 
 fn prune_orphaned_design_parts(pkg: &mut Package) -> Result<()> {
