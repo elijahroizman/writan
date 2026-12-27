@@ -9,20 +9,20 @@ import { hasInk, itemsOnPage, overlapsBox, type PdfPaintItem } from './bounds'
 /** Cells drawn at once, so a big sheet leaves the window time to answer. */
 const PAINT_CELLS = 20_000
 
-/** A font arrived, so what's drawn so far is out of date: start over. */
-export class FontsArrived extends Error {}
+/** What's drawn so far is out of date, such as when a font arrived: start over. */
+export class OutOfDate extends Error {}
 
 export async function settleFonts() {
-  if (await fontsSettled()) throw new FontsArrived()
+  if (await fontsSettled()) throw new OutOfDate()
 }
 
-/** Runs `draw`, again whenever a font it needed arrives. */
-export async function withSettledFonts<T>(draw: () => Promise<T>): Promise<T> {
+/** Runs `draw`, again whenever what it drew is out of date. */
+export async function upToDate<T>(draw: () => Promise<T>): Promise<T> {
   for (;;) {
     try {
       return await draw()
     } catch (err) {
-      if (!(err instanceof FontsArrived)) throw err
+      if (!(err instanceof OutOfDate)) throw err
     }
   }
 }

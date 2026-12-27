@@ -19,7 +19,7 @@ import type { PdfPaintItem } from './bounds'
 import { pdfEngineClient } from './client'
 import { EffectPictures } from './effects'
 import { loadFontsForDocument, loadFontsForOcrLayers } from './fonts'
-import { chartSvgs, drawPages, pageFields, pageFurniture, settleFonts, withSettledFonts } from './sheetPages'
+import { chartSvgs, drawPages, pageFields, pageFurniture, settleFonts, upToDate } from './sheetPages'
 
 const PX_TO_PT = 72 / 96
 /**
@@ -1170,7 +1170,7 @@ export async function exportLiveSheetPdf(engine: SheetsEngine, name: string, fol
 }
 
 export async function exportSheetsToPdf(bytes: Uint8Array, name: string, folder = '', signal?: AbortSignal): Promise<Uint8Array> {
-  return withSettledFonts(() => drawSheetsPdf(bytes, name, folder, signal))
+  return upToDate(() => drawSheetsPdf(bytes, name, folder, signal))
 }
 
 async function drawSheetsPdf(bytes: Uint8Array, name: string, folder: string, signal?: AbortSignal): Promise<Uint8Array> {
