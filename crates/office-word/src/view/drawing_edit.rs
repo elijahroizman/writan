@@ -490,9 +490,9 @@ impl WordView {
         shown(alt)
     }
 
-    /// What each object in a paragraph, a U+FFFC in its text, has for alt text, for agents.
+    /// What each object in a paragraph of the body, a U+FFFC in its text, has for alt text, for agents.
     pub fn alt_texts(&self, path: &pos::Path) -> Vec<Option<AltText>> {
-        let Some(p) = pos::para(self.blocks(self.story), path) else { return Vec::new() };
+        let Some(p) = pos::para(self.body(), path) else { return Vec::new() };
         let of = |inline: &Inline| match inline {
             Inline::Image(img) => vec![shown(AltText::new(img.description.as_deref(), img.decorative))],
             Inline::Raw { xml } => {

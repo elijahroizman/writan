@@ -53,7 +53,10 @@ export function AltTextSection({ alt, open = true, decorates = true, onChange }:
           timer.current = window.setTimeout(() => latest.current(), PAUSE)
         }}
         // Clicking elsewhere takes the keyboard before it selects something else.
-        onBlur={commit}
+        onBlur={() => {
+          commit()
+          if (!typed.current.trim()) setDraft('')
+        }}
       />
       {decorates && <BlockRow end={<Switch label="Decorative" checked={alt.decorative} onChange={(decorative) => onChange({ text: '', decorative })} />}>Decorative</BlockRow>}
     </Section>
