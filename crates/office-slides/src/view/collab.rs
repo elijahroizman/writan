@@ -245,6 +245,7 @@ impl SlidesView {
         for step in self.journal.iter().flat_map(|j| j.steps()) {
             if let SStep::Template { after, .. } = step {
                 after.frames.iter().for_each(|f| super::commands::named_media(f, &mut named));
+                named.extend(super::background::picture(after));
             }
         }
         named.retain(|id| self.doc.media(id).is_some_and(|m| matches!(m.data, office_core::model::MediaData::Bytes(_))));

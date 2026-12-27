@@ -2356,14 +2356,15 @@ fn a_layout_can_be_made_filled_and_used() {
     v.rename_design(quote + 1, "Two & more");
     v.insert_placeholder("body").unwrap();
     v.insert_placeholder("pic").unwrap();
-    v.set_background(&[quote + 1], Some("#112233"));
+    v.set_background(&[quote + 1], Some(&Background::Color { hex: "#112233".into() }));
     let layout = v.slide(quote + 1).unwrap().part.clone().unwrap();
     v.set_active(1);
     v.add_slide(1, Some(&layout));
     let slide = v.sel.active;
     assert_eq!(v.slides()[slide].frames.len(), 3);
     assert!(laid_out(&v, slide).iter().all(|(b, _)| b[2] > 0));
-    assert_eq!(v.background(slide), (false, Some("#112233".into())));
+    let shown = serde_json::to_value(v.background(slide).unwrap()).unwrap();
+    assert_eq!((&shown["own"], &shown["color"]), (&serde_json::json!(false), &serde_json::json!("#112233")));
     // Used, so it stays.
     assert!(!v.delete_layout(quote + 1));
     assert!(v.add_layout(quote + 1, true));
@@ -2871,4 +2872,46 @@ fn masters_and_themes_are_there_after_a_crash() {
     assert!(copy.recovery_apply(&serde_json::from_str(&delta.to_string()).unwrap()));
     assert_eq!(copy.theme_at(new).unwrap(), v.theme_at(new).unwrap());
     assert_eq!(copy.slide(new).unwrap().frames.len(), v.slide(new).unwrap().frames.len());
+}
+
+#[test]
+fn backgrounds_of_every_kind_are_set_saved_and_undone() {
+    let mut v = themed();
+    let at = design(&v, "Quote");
+    v.set_active(1);
+    let pictures = |b: &[u8]| office_core::opc::Package::read(b).unwrap().part_names().filter(|p| p.contains("/media/")).count();
+    let kinds = [
+        Background::Color { hex: "#112233".into() },
+        Background::Gradient { from: "#FF0000".into(), to: "#0000FF".into(), angle: 90.0 },
+        Background::Pattern { preset: "wave".into(), fore: "#000000".into(), back: "#FFFF00".into() },
+    ];
+    let fill = |v: &SlidesView, at| {
+        serde_json::from_value::<Option<Background>>(serde_json::to_value(v.background(at).unwrap()).unwrap()["fill"].clone()).unwrap()
+    };
+    for index in [1, at] {
+        let was = fill(&v, index);
+        for kind in &kinds {
+            v.set_background(&[index], Some(kind));
+            let mut again = SlidesView::open(&v.save().unwrap()).unwrap();
+            again.load_designs();
+            assert_eq!((fill(&v, index), fill(&again, index)), (Some(kind.clone()), Some(kind.clone())));
+        }
+        v.set_background_picture(&[index], vec![0x89, 0x50, 0x4E, 0x47, 9], "image/png");
+        let saved = v.save().unwrap();
+        assert_eq!(pictures(&saved), 1);
+        let mut again = SlidesView::open(&saved).unwrap();
+        again.load_designs();
+        assert!(matches!(fill(&again, index), Some(Background::Picture { .. })));
+        assert_eq!(lists(&saved).1, Vec::<String>::new());
+        v.show_master_shapes(&[index], false);
+        assert_eq!(serde_json::to_value(v.background(index).unwrap()).unwrap()["master"], serde_json::json!(false));
+        for _ in 0..5 {
+            assert!(v.undo());
+        }
+        assert_eq!(fill(&v, index), was);
+    }
+    // Not one that doesn't exist.
+    v.set_background(&[1], Some(&Background::Pattern { preset: "nope".into(), fore: "#000000".into(), back: "#ffffff".into() }));
+    v.set_background(&[1], Some(&Background::Picture { media: "nope".into() }));
+    assert!(!v.can_undo());
 }

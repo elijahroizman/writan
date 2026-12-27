@@ -8,6 +8,11 @@ use super::fills::{themed, Area};
 use super::outline::text;
 use super::text::Paint;
 
+/// The patterns there are.
+pub(super) fn names() -> impl Iterator<Item = &'static str> {
+    PATTERNS.iter().map(|(name, _)| *name)
+}
+
 /// DrawingML's patterns, a byte for each row and its highest bit at the left. They're the hatches of
 /// Windows' GDI+, which Office draws them with, as gowemf (MIT, Miguel Eduardo Gil Biraud,
 /// https://github.com/mgilbir/gowemf) measured them there.

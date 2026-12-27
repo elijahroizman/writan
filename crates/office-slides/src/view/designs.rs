@@ -11,7 +11,6 @@
 
 use std::sync::Arc;
 
-use office_core::drawing::Fill;
 use office_core::formats::dml::{patch_para_props, patch_run_props, read_para_props, read_run_props, PPR};
 use office_core::formats::pptx::{read_template, write_template};
 use office_core::model::{
@@ -105,9 +104,8 @@ const KINDS: [(&str, &str, &str); 6] = [
 /// The master's list of layouts, which is changed on its own and not with what's on the master.
 pub(super) const LAYOUT_LIST: &str = "sldLayoutIdLst";
 const MASTER: &[&[&str]] = &[&["cSld"], &["clrMap"], &[LAYOUT_LIST], &["transition"], &["timing"], &["hf"], &["txStyles"], &["extLst"]];
-const BACKGROUND: &[&[&str]] = &[&["bg"], &["spTree"], &["custDataLst"], &["controls"], &["extLst"]];
 
-fn origin_mut(slide: &mut Slide, f: impl FnOnce(&mut Element)) {
+pub(super) fn origin_mut(slide: &mut Slide, f: impl FnOnce(&mut Element)) {
     let mut root = slide.origin.get().cloned().unwrap_or_else(|| Element::new(ns::P, "sld"));
     f(&mut root);
     slide.origin = Origin::new(root);
@@ -444,49 +442,6 @@ impl SlidesView {
             return;
         }
         self.change_design(index, None, |s| s.name = Some(name.to_string()).filter(|n| !n.is_empty()));
-    }
-
-    /// Fills the background of a slide, a layout or a master, or for `None`, lets it have the one it's on.
-    pub fn set_background(&mut self, indexes: &[usize], hex: Option<&str>) {
-        let color = match hex {
-            Some(h) => match office_core::drawing::Rgb::parse(h.trim_start_matches('#')) {
-                Some(rgb) => Some(office_core::drawing::Color::rgb(rgb)),
-                None => return,
-            },
-            None => None,
-        };
-        let change = |s: &mut Slide| {
-            let fill = color.clone().map(|color| {
-                let fill = Fill::Solid { color }.to_xml();
-                Element::new(ns::P, "bg")
-                    .with_child(Element::new(ns::P, "bgPr").with_child(fill).with_child(Element::new(ns::A, "effectLst")))
-            });
-            origin_mut(s, |root| {
-                let c = root.child_or_insert(ns::P, "cSld");
-                c.remove_children(ns::P, "bg");
-                if let Some(fill) = fill {
-                    c.place(fill, BACKGROUND);
-                }
-            });
-        };
-        self.begin_group();
-        for &i in indexes {
-            // A master has to have one.
-            if hex.is_none() && self.slide(i).is_some_and(|s| i >= DESIGNS && s.part == s.layout) {
-                continue;
-            }
-            self.change_slide(i, None, change);
-        }
-        self.end_group();
-    }
-
-    /// Whether the slide at `index` has a background of its own, and the color it shows.
-    pub fn background(&self, index: usize) -> (bool, Option<String>) {
-        let Some(slide) = self.slide(index) else { return (false, None) };
-        let own = slide.origin.get().and_then(|o| o.path(ns::P, &["cSld", "bg"])).is_some();
-        let (layout, master) = self.art.chain(slide.layout.as_deref());
-        let (bg, _) = super::draw::background_of(slide, layout, master);
-        (own, super::draw::background(&super::text::Paint::new(&self.doc, slide), bg))
     }
 
     /// Gives the layout shown a placeholder, and returns its id. A title goes where the master has it.

@@ -76,7 +76,8 @@ enum Cmd {
     ThemeFont { index: usize, which: String, name: String },
     MoveLayout { index: usize, to: usize },
     DeleteLayout { index: usize },
-    Background { indexes: Vec<usize>, hex: Option<String> },
+    Background { indexes: Vec<usize>, fill: Option<office_slides::view::Background> },
+    MasterShapes { indexes: Vec<usize>, show: bool },
     Notes { index: usize, text: String },
     SlideSize { width: i64, height: i64, fill: bool },
     Footers { indexes: Vec<usize>, show: office_slides::view::Footers },
@@ -181,6 +182,12 @@ impl SlidesDoc {
         self.view.new_master(&bytes.to_vec()).map_err(err)
     }
 
+    /// Gives slides, layouts or masters a picture behind everything.
+    #[wasm_bindgen(js_name = backgroundPicture)]
+    pub fn background_picture(&mut self, indexes: Vec<usize>, bytes: &js_sys::Uint8Array, content_type: &str) {
+        self.view.set_background_picture(&indexes, shared_bytes(bytes), content_type);
+    }
+
     /// Monotonic version counters: `[theme_ver, layouts_ver, slides_meta_ver, elements_ver, slides_rev_ver]`.
     pub fn versions(&self) -> String {
         json(&self.view.versions())
@@ -203,8 +210,7 @@ impl SlidesDoc {
         json(&self.view.design_infos())
     }
 
-    /// `[own, color]`: whether a slide, layout or master has a background of its own, and what color
-    /// it shows.
+    /// What a slide, layout or master shows behind everything, or `null`.
     pub fn background(&self, index: usize) -> String {
         json(&self.view.background(index))
     }
@@ -501,7 +507,8 @@ impl SlidesDoc {
             Cmd::ThemeFont { index, which, name } => out = serde_json::json!(v.set_theme_font(index, &which, &name)),
             Cmd::MoveLayout { index, to } => v.move_layout(index, to),
             Cmd::DeleteLayout { index } => out = serde_json::json!(v.delete_layout(index)),
-            Cmd::Background { indexes, hex } => v.set_background(&indexes, hex.as_deref()),
+            Cmd::Background { indexes, fill } => v.set_background(&indexes, fill.as_ref()),
+            Cmd::MasterShapes { indexes, show } => v.show_master_shapes(&indexes, show),
             Cmd::Notes { index, text } => v.set_notes(index, &text),
             Cmd::SlideSize { width, height, fill } => out = serde_json::json!(v.set_size(width, height, fill)),
             Cmd::Footers { indexes, show } => v.set_footers(&indexes, &show),

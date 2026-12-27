@@ -6,6 +6,7 @@
 mod agents;
 mod art;
 mod autofit;
+mod background;
 mod blip;
 mod chart;
 mod collab;
@@ -49,6 +50,7 @@ use office_engine::pos::{Press, Selection};
 use serde::Serialize;
 
 use crate::Decks;
+pub use background::Background;
 pub use chart::data::ChartInfo;
 pub use commands::{LinkedCell, RangeBoxes, TextOverlay, TextPatch, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
 pub use designs::DESIGNS;
