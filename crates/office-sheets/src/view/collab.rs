@@ -24,9 +24,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use office_core::formats::xlsx::comments;
+use office_core::formats::xlsx::{comments, header_pictures};
 use office_core::model::{CellRef, Chart, Document, Origin, Range, Sheet, SheetCell, SheetPicture, SheetRow};
-use office_core::xml::{ns, Element, XmlDoc};
+use office_core::xml::{ns, Element, Node, XmlDoc};
 use office_engine::collab::Lost;
 use office_engine::collab::{self, fingerprint, send_content, take_content, Back, Replica, Shared, Stays};
 use office_engine::trail::Trail;
@@ -1018,10 +1018,25 @@ impl SheetsView {
         }
     }
 
+    /// Without what saving decides, which a crash log's sheet doesn't say until it's read from the saved file.
     fn sheet_meta_fingerprint(&self, origin: &Origin, size: Option<(u32, u32)>) -> String {
         let sent = self.sent_origin(origin);
-        let xml = sent.get().map(|e| e.to_xml_string());
+        let xml = sent.get().map(|e| {
+            let mut e = e.clone();
+            e.children.retain(|n| !matches!(n, Node::Element(c) if by_saving(c)));
+            // What Writan keeps there comes in the order it was made, or read.
+            let own = |n: &Node| matches!(n, Node::Element(c) if [comments::LIST, header_pictures::LIST].contains(&c.local.as_str()));
+            let (mut lists, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut e.children).into_iter().partition(own);
+            lists.sort_by_key(|n| matches!(n, Node::Element(c) if c.local == *header_pictures::LIST));
+            e.children = rest.into_iter().chain(lists).collect();
+            e.to_xml_string()
+        });
         fingerprint(&(size, xml))
+    }
+
+    /// [`Self::sheet_meta_fingerprint`] with all of it, as crash logs up to Writan 1.1 have it.
+    fn old_sheet_meta_fingerprint(&self, origin: &Origin, size: Option<(u32, u32)>) -> String {
+        fingerprint(&(size, self.sent_origin(origin).get().map(|e| e.to_xml_string())))
     }
 
     fn row_origin_fingerprint(&self, origin: Option<&Origin>) -> String {
@@ -1504,12 +1519,12 @@ impl SheetsView {
             after_size: None,
         };
         let check = step["before"].as_str()?;
-        let is = |v: &SheetsView, s: &CStep| matches!(s, CStep::SheetMeta { before_origin, before_size, .. } if v.sheet_meta_fingerprint(before_origin, *before_size) == check);
+        let is = |v: &SheetsView, s: &CStep| matches!(s, CStep::SheetMeta { before_origin, before_size, .. } if v.sheet_meta_fingerprint(before_origin, *before_size) == check || v.old_sheet_meta_fingerprint(before_origin, *before_size) == check);
         self.take_markup(made, since, after, is, |v, mut was| {
             let CStep::SheetMeta { before_origin, after_origin, before_size, after_size, .. } = &mut was else { return None };
             let old = SentSheetMeta { size: *before_size, origin: v.sent_origin(before_origin) };
             let sent: SentSheetMeta = take_content(&old, &step["after"])?;
-            *after_origin = v.real_origin(sent.origin);
+            *after_origin = keep_saved(before_origin, v.real_origin(sent.origin));
             *after_size = sent.size;
             Some(was)
         })
@@ -2432,6 +2447,29 @@ fn past_each(moves: &[Moved], after: Option<&[Moved]>, step: CStep) -> CStep {
         Some(after) => from_to(past_all(moves, step.clone()), past_all(after, step)),
         None => past_all(moves, step),
     }
+}
+
+/// Whether saving decides what an element of a sheet says: the cells it has, the parts with its drawings, and
+/// the usual margins when it had none.
+fn by_saving(e: &Element) -> bool {
+    match e.local.as_str() {
+        "dimension" | "drawing" | "legacyDrawing" => true,
+        "pageMargins" => super::page_setup::usual_margins(e),
+        _ => false,
+    }
+}
+
+/// A sheet's new markup with what its last save decided, which is in `live`.
+fn keep_saved(live: &Origin, new: Origin) -> Origin {
+    let (Some(old), Some(root)) = (live.get(), new.get()) else { return new };
+    let mut out = root.clone();
+    for e in old.elements().filter(|e| by_saving(e)) {
+        let there = root.elements().find(|c| c.local == e.local);
+        if there.is_none_or(by_saving) {
+            out.place(e.clone(), crate::rules::WORKSHEET);
+        }
+    }
+    Origin::new(out)
 }
 
 /// A change to a sheet's markup made to `live`, where others have changed other columns, or another part of it.
@@ -6346,6 +6384,56 @@ mod tests {
             for v in &room.views {
                 assert_eq!((v.collab_lost(), says(v, "H1")), (json!([]), "theirs".into()), "{first} first");
             }
+        }
+    }
+
+    /// Two people who change a sheet's page setup at once each keep what they changed, in the file's order.
+    #[test]
+    fn page_setup_options_changed_at_once_all_stay() {
+        use crate::view::page_setup::{ErrorsAs, HeaderPicture, PagePatch};
+        let patch = |json: &str| serde_json::from_str::<PagePatch>(json).unwrap();
+        for first in [0, 1] {
+            let mut room = items();
+            let media = room.views[0].add_header_picture("image/png", b"a picture");
+            let picture = |place: &str, on: bool| {
+                let new = on.then(|| HeaderPicture { media: media.clone(), width: 72.0, height: 36.0 });
+                [(place.to_string(), new)].into()
+            };
+            room.views[0].set_page_setup(0, &PagePatch { pictures: picture("LH", true), ..Default::default() }).unwrap();
+            room.sync();
+            let mut now = [
+                patch(r#"{"draft":true,"margins":{"left":1},"texts":{"oddFooter":"&CFoot"},"rowBreaks":[[2,true]]}"#),
+                patch(r#"{"blackAndWhite":true,"margins":{"top":2},"texts":{"oddHeader":"&CHead"},"showBreaks":false,"gridlines":true}"#),
+            ];
+            now[0].pictures = picture("LH", false);
+            now[1].pictures = picture("RF", true);
+            for i in [first, 1 - first] {
+                room.views[i].set_page_setup(0, &now[i]).unwrap();
+                room.send(i);
+            }
+            room.sync();
+            room.agree();
+            for v in &mut room.views {
+                assert_eq!(v.collab_lost(), json!([]));
+                let root = v.sheets()[0].origin.get().unwrap();
+                assert!(root.children_in_order(crate::rules::WORKSHEET), "{}", root.to_xml_string());
+                let texts = root.child(ns::X, "headerFooter").unwrap().elements().map(|e| e.local.to_string()).collect::<Vec<_>>();
+                assert_eq!(texts, ["oddHeader", "oddFooter"]);
+                let again = SheetsView::open(&v.save().unwrap(), "b.xlsx").unwrap();
+                for v in [&*v, &again] {
+                    let p = v.page_setup(0);
+                    assert!(p.draft && p.black_and_white && p.gridlines && !p.show_breaks && p.row_breaks == [2], "{p:?}");
+                    assert_eq!((p.margins[0], p.margins[2]), (72.0, 144.0));
+                    assert_eq!(p.texts.usual, ["&CHead", "&CFoot"]);
+                    assert_eq!(p.texts.pictures.keys().collect::<Vec<_>>(), ["RF"]);
+                }
+            }
+            // The same option can only be one of them.
+            room.views[0].set_page_setup(0, &patch(r#"{"errors":"blank"}"#)).unwrap();
+            room.views[1].set_page_setup(0, &patch(r#"{"errors":"dashes","draft":false}"#)).unwrap();
+            room.sync();
+            room.agree();
+            assert_ne!(room.views[0].page_setup(0).errors, ErrorsAs::Shown);
         }
     }
 

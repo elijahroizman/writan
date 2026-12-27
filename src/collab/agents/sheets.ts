@@ -184,7 +184,7 @@ export const SHEETS_TOOLS: Tool[] = [
         repeat_columns: { type: 'string', description: 'Columns on every page, like "A:A". "" for none.' },
         row_breaks: { type: 'array', items: { type: 'integer' }, description: 'The rows that start a page, like [21, 41]. Replaces those there are.' },
         column_breaks: { type: 'array', items: { type: 'string' }, description: 'The columns that start a page, like ["F"]. Replaces those there are.' },
-        header: { type: 'object', additionalProperties: true, description: 'left, center and right, with &[Page], &[Pages], &[Date], &[Time], &[File], &[Path] and &[Tab] filled in. "" for none. For text that looks different, a list of parts, like [{ "text": "Sales", "bold": true, "italic": true, "underline": true, "size": 14, "font": "Arial", "color": "#C00000" }]. add_picture puts pictures in.' },
+        header: { type: 'object', additionalProperties: true, description: 'left, center and right, with &[Page], &[Pages], &[Date], &[Time], &[File], &[Path] and &[Tab] filled in. "" for none. For text that looks different, a list of parts, like [{ "text": "Sales", "bold": true, "italic": true, "underline": true, "strikethrough": true, "superscript": true, "size": 14, "font": "Arial", "color": "#C00000" }], or subscript. add_picture puts pictures in.' },
         footer: { type: 'object', additionalProperties: true, description: 'The same.' },
         gridlines: { type: 'boolean' },
         headings: { type: 'boolean', description: 'Print the column letters and row numbers.' },
@@ -487,7 +487,7 @@ function headerCodes(was: string, given: unknown, normal: number): string {
     const color = part?.color === undefined ? undefined : hexColor(String(part.color), 'color').replace('#', '').toUpperCase()
     const size = part?.size === undefined ? undefined : Math.round(Number(part.size))
     if (size !== undefined && !(size >= 1 && size <= 409)) throw new ToolError('size is from 1 to 409 points.')
-    return { text: String(part?.text ?? ''), look: { font: part?.font ? String(part.font) : undefined, size, bold: !!part?.bold, italic: !!part?.italic, underline: part?.underline ? 'single' : undefined, strike: !!part?.strikethrough, color } }
+    return { text: String(part?.text ?? ''), look: { font: part?.font ? String(part.font) : undefined, size, bold: !!part?.bold, italic: !!part?.italic, underline: part?.underline ? 'single' : undefined, strike: !!part?.strikethrough, vert: part?.superscript ? 'super' : part?.subscript ? 'sub' : undefined, color } }
   })
   return codesOf(runs, normal)
 }
@@ -544,6 +544,8 @@ function pagePatch(now: PageSetup, args: Args, normal: number): PagePatch {
       const at = ['left', 'center', 'right'].indexOf(place)
       if (at < 0) throw new ToolError(`${key} has left, center or right.`)
       parts[at] = headerCodes(parts[at], text, normal)
+      const picture = `${'LCR'[at]}${'HF'[i]}`
+      if (now.texts.pictures[picture] && !sectionText(parts[at]).includes('&[Picture]')) patch.pictures = { ...patch.pictures, [picture]: null }
     }
     patch.texts = { ...patch.texts, [i ? 'oddFooter' : 'oddHeader']: joinSections(parts) }
   }
