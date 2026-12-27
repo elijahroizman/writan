@@ -127,7 +127,7 @@ pub(super) fn at_mut<'a>(mut el: &'a mut Element, at: &[usize]) -> Option<&'a mu
     Some(el)
 }
 
-fn at<'a>(mut el: &'a Element, at: &[usize]) -> Option<&'a Element> {
+pub(super) fn at<'a>(mut el: &'a Element, at: &[usize]) -> Option<&'a Element> {
     for &k in at {
         let Some(Node::Element(e)) = el.children.get(k) else { return None };
         el = e;

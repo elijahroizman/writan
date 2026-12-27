@@ -9,7 +9,7 @@ use office_core::model::{Block, Origin, ParaProps, Paragraph, Run, RunProps};
 use office_core::units::parse_bool;
 use office_core::xml::{ns, Element, XmlDoc};
 use office_engine::edit;
-use office_engine::painter::{keep, read, settle, whole_cells, Kind};
+use office_engine::painter::{drop_parts, keep, read, settle, whole_cells, Kind, ShapeLook};
 use office_engine::para;
 use office_engine::pos::{self, Pos};
 use office_engine::text;
@@ -146,11 +146,12 @@ impl WordView {
         self.doc.theme.clone().unwrap_or_else(office_core::drawing::Theme::office)
     }
 
-    /// How the text at the selection looks (JSON), for [`WordView::paint_format`]. `None` where a
-    /// drawing is selected.
+    /// How the text at the selection, or the selected drawing or picture, looks (JSON), for
+    /// [`WordView::paint_format`]. `None` for a drawing without a look to copy, such as a chart.
     pub fn copy_format(&self) -> Option<String> {
-        if self.picked.is_some() {
-            return None;
+        if self.selected_drawing().is_some() || self.selected_image().is_some() {
+            let (look, part) = self.copy_shape()?;
+            return Some(json!({ "shape": look.to_json(), "part": part }).to_string());
         }
         let (from, to, caret) = self.reach();
         let p = pos::para(self.blocks(self.story), &from.path)?;
@@ -191,11 +192,19 @@ impl WordView {
     /// copied. `elsewhere`: from another document, whose lists aren't here and styles may not be.
     pub fn paint_format(&mut self, look: &str, elsewhere: bool) -> bool {
         let Ok(look) = serde_json::from_str::<Value>(look) else { return false };
+        if self.selected_drawing().is_some() || !look["shape"].is_null() {
+            let same = !elsewhere && self.same_part(look["part"].as_str());
+            let shape = ShapeLook::read(&look["shape"], &|xml| {
+                let mut el = read(xml.as_str()?)?;
+                if !same {
+                    drop_parts(&mut el);
+                }
+                Some(el)
+            });
+            return shape.is_some_and(|shape| self.paint_shape(&shape));
+        }
         let part = |name: &str| look[name].as_str().and_then(read);
         let (Some(mut own), Some(under)) = (part("run"), part("under")) else { return false };
-        if self.picked.is_some() {
-            return false;
-        }
         let (from, to, caret) = self.reach();
         // Part of a paragraph takes only the text's look.
         let whole =

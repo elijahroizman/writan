@@ -3,8 +3,11 @@
 //! where it inherits something else, it has to say the difference. Both are markup, so a property the
 //! model doesn't know goes along like any other.
 
+use office_core::drawing::shape::SP_PR;
+use office_core::formats::common::names_parts;
 use office_core::model::Block;
-use office_core::xml::{parse_element, Element, Node};
+use office_core::xml::{ns, parse_element, Element, Node};
+use serde_json::{json, Value};
 
 use crate::pos::{self, Path, Pos};
 use crate::text;
@@ -60,8 +63,12 @@ pub fn keep(el: &mut Element, from: Option<&Element>, names: &[&str], order: &[&
 
 /// Reads markup copied as text, without the namespaces it had to declare on its own.
 pub fn read(xml: &str) -> Option<Element> {
+    fn bare(el: &mut Element) {
+        el.attrs.retain(|a| !a.is_ns_decl());
+        el.elements_mut().for_each(bare);
+    }
     let mut el = parse_element(xml).ok()?;
-    el.attrs.retain(|a| !a.is_ns_decl());
+    bare(&mut el);
     Some(el)
 }
 
@@ -76,4 +83,80 @@ pub fn whole_cells(blocks: &[Block], from: &Pos, to: &Pos) -> bool {
                 && end(to)
                 && !inside(pos::prev_para(blocks, &from.path), from)
                 && !inside(pos::next_para(blocks, &to.path), to))
+}
+
+/// Takes away the children that name pictures or other parts, which another document doesn't have.
+pub fn drop_parts(el: &mut Element) {
+    el.elements_mut().filter(|e| e.is(ns::A, "ln")).for_each(drop_parts);
+    el.children.retain(|n| !matches!(n, Node::Element(e) if names_parts(e)));
+}
+
+/// A shape's place and outline are its own.
+const SHAPE_KEEPS: &[&str] = &["xfrm", "custGeom", "prstGeom", "extLst"];
+/// What a line or a picture has of a shape's look.
+const OUTLINE: &[&str] = &["ln", "effectLst", "effectDag"];
+
+/// How a shape looks: its `spPr`, without its place and outline, and its `style`.
+pub struct ShapeLook {
+    pub props: Element,
+    pub style: Option<Element>,
+    /// It's a line or a picture, which only an outline and effects are copied from.
+    pub outline: bool,
+}
+
+impl ShapeLook {
+    pub fn of(el: &Element, outline: bool) -> Option<ShapeLook> {
+        let mut props = el.child_local("spPr")?.clone();
+        props.clear(ns::A, SHAPE_KEEPS);
+        // How much of a color picture shows (`bwMode`) is about printing.
+        props.attrs.clear();
+        Some(ShapeLook { props, style: el.child_local("style").cloned(), outline })
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({ "props": self.props.to_xml_string(), "style": self.style.as_ref().map(Element::to_xml_string), "outline": self.outline })
+    }
+
+    /// Reads one from what [`ShapeLook::to_json`] makes, each piece of markup through `read`.
+    pub fn read(look: &Value, read: &dyn Fn(&Value) -> Option<Element>) -> Option<ShapeLook> {
+        Some(ShapeLook { props: read(&look["props"])?, style: read(&look["style"]), outline: look["outline"] == true })
+    }
+
+    /// Gives a shape this look. `outline`: it's a line or a picture. `order` is its children's.
+    pub fn paint(&self, el: &mut Element, outline: bool, order: &[&[&str]]) {
+        let outline = outline || self.outline;
+        let Some(own) = el.elements_mut().find(|e| e.local == "spPr") else { return };
+        let takes = |e: &Element| !SHAPE_KEEPS.contains(&e.local.as_str()) && (!outline || OUTLINE.contains(&e.local.as_str()));
+        own.children.retain(|n| !matches!(n, Node::Element(e) if takes(e)));
+        for e in self.props.elements().filter(|e| takes(e)) {
+            own.place(e.clone(), SP_PR);
+        }
+        // What the shape would have of its own style or its layout, where the copied one has nothing.
+        let none = |own: &mut Element, names: &[&str], off: Element| {
+            if !own.elements().any(|e| names.contains(&e.local.as_str())) {
+                own.place(off, SP_PR);
+            }
+        };
+        let no_fill = || Element::new(ns::A, "noFill");
+        if self.style.is_none() {
+            if !outline {
+                none(own, SP_PR[2], no_fill());
+            }
+            none(own, &["ln"], Element::new(ns::A, "ln").with_child(no_fill()));
+            none(own, &["effectLst", "effectDag"], Element::new(ns::A, "effectLst"));
+        }
+        let Some(style) = &self.style else { return };
+        // A line's and a shape's style each say how the other would be filled.
+        let mut style = style.clone();
+        if outline {
+            let mut mixed = el.child_local("style").cloned().unwrap_or_else(|| style.clone());
+            for name in ["lnRef", "effectRef"] {
+                if let Some(e) = style.child(ns::A, name) {
+                    mixed.place(e.clone(), &[&["lnRef"], &["fillRef"], &["effectRef"], &["fontRef"]]);
+                }
+            }
+            style = mixed;
+        }
+        el.place(style, order);
+    }
 }
