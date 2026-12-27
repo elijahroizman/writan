@@ -332,20 +332,21 @@ fn style_place(sheet: &XmlDoc, id: &str) -> Option<usize> {
 pub(crate) fn style_markup(doc: &Document, id: &str) -> Option<(usize, Element)> {
     let w = word(doc)?;
     w.styles.get(id)?;
-    let read;
-    let sheet = match &w.styles_xml {
-        Some(sheet) => sheet,
-        None => {
-            read = read_style_sheet(doc);
-            &*read
-        }
-    };
+    let read = w.styles_xml.is_none().then(|| read_style_sheet(doc));
+    let sheet = w.styles_xml.as_ref().or(read.as_deref())?;
     let at = style_place(sheet, id)?;
     if let Node::Element(e) = &sheet.root.children[at] {
         Some((at, styles::plain(e.clone())))
     } else {
         None
     }
+}
+
+/// What the document's defaults say of paragraphs.
+pub(crate) fn para_defaults(doc: &Document) -> Option<Element> {
+    let w = word(doc)?;
+    let read = w.styles_xml.is_none().then(|| read_style_sheet(doc));
+    w.styles_xml.as_ref().or(read.as_deref())?.root.path(ns::W, &["docDefaults", "pPrDefault", "pPr"]).cloned()
 }
 
 /// Puts a style in the style sheet as `markup` has it, or takes it out. A new one goes at `at`, or
