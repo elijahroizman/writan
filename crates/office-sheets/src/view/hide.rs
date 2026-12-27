@@ -47,6 +47,16 @@ pub(super) fn rest_hidden(s: &Sheet) -> bool {
     format.and_then(|f| f.attr("zeroHeight")).and_then(parse_bool) == Some(true)
 }
 
+/// The markup of a row made for a cell: none, or that it's hidden, as it was while the file didn't mention it.
+pub(super) fn made_row(rest_hidden: bool) -> Origin {
+    let hidden = || Origin::new(Element::new(ns::X, "row").with_attr("", "hidden", "1"));
+    if rest_hidden {
+        hidden()
+    } else {
+        Origin::default()
+    }
+}
+
 /// The usual height of a sheet's rows, as its markup says it.
 fn usual_height(s: &Sheet) -> String {
     let format = s.origin.get().and_then(|o| o.child(ns::X, "sheetFormatPr"));
@@ -353,6 +363,10 @@ mod tests {
         v.shift_rows(0, 5, 2);
         assert_eq!(shown(&mut v), (0..15).collect::<Vec<_>>());
         v.undo();
+        v.undo();
+        // One after them stays hidden when something's written in it.
+        v.set_input(0, office_core::model::CellRef::new(30, 0), "x");
+        assert_eq!(shown(&mut v), (0..13).collect::<Vec<_>>());
         v.undo();
         // One among them hides and shows, and so does one after them.
         v.hide_lines(0, true, 11..=12, true).unwrap();

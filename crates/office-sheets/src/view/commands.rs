@@ -386,9 +386,15 @@ impl SheetsView {
 
     pub(super) fn cell_changes(&mut self, sheet: usize, cells: &[CellRef], mut f: impl FnMut(&mut SheetsView, CellRef)) -> Option<CStep> {
         let mut steps = Vec::with_capacity(cells.len());
+        let rest = self.sheets().get(sheet).is_some_and(super::hide::rest_hidden);
         for &at in cells {
             let old = self.sheets().get(sheet).and_then(|s| s.cell(at)).cloned();
+            let there = |v: &SheetsView| v.sheets().get(sheet).is_some_and(|s| s.rows.binary_search_by_key(&at.row, |r| r.index).is_ok());
+            let made = rest && !there(self);
             f(self, at);
+            if made && there(self) {
+                hide_made(&mut self.sheets_mut()[sheet], at.row);
+            }
             let mut new = self.sheets().get(sheet).and_then(|s| s.cell(at)).cloned();
             // What an array put in a cell is its own there, and a value anywhere else.
             let own = old.as_ref().is_some_and(|o| o.spilled.yes());
@@ -2034,14 +2040,14 @@ pub(super) fn put_cells_batch(s: &mut Sheet, cells: &[CellChange], undo: bool) {
     }
     let rows = edits.chunk_by(|a, b| a.0.row == b.0.row).map(|row| (row[0].0.row, row));
     // An empty row is only there to show.
-    let keep = super::hide::rest_hidden(s);
+    let rest = super::hide::rest_hidden(s);
     patch_sorted(
         &mut s.rows,
         |row| row.index,
         rows,
         |index, changes, row| {
-            let keep = keep && row.is_some();
-            let mut row = row.unwrap_or_else(|| SheetRow { index, ..Default::default() });
+            let keep = rest && row.is_some();
+            let mut row = row.unwrap_or_else(|| SheetRow { index, origin: super::hide::made_row(rest), ..Default::default() });
             let columns = changes.chunk_by(|a, b| a.0.col == b.0.col).map(|col| (col[0].0.col, col.last().unwrap().1));
             patch_sorted(&mut row.cells, |c| c.col, columns, |_, target, _| target.clone());
             (keep || !row.cells.is_empty() || row.origin.get().is_some()).then_some(row)
@@ -2090,10 +2096,23 @@ fn patch_sorted<T: Default, C>(
     }
 }
 
+/// Hides a row just made for a cell, on a sheet that hides those its file doesn't mention.
+fn hide_made(s: &mut Sheet, row: u32) {
+    if let Ok(i) = s.rows.binary_search_by_key(&row, |r| r.index) {
+        s.rows[i].origin = super::hide::made_row(true);
+    }
+}
+
 /// Puts a cell back as it was (or removes it).
 pub(crate) fn put_cell(s: &mut Sheet, at: CellRef, cell: Option<SheetCell>) {
     match cell {
-        Some(c) => *s.cell_mut(at) = c,
+        Some(c) => {
+            let made = s.rows.binary_search_by_key(&at.row, |r| r.index).is_err() && super::hide::rest_hidden(s);
+            *s.cell_mut(at) = c;
+            if made {
+                hide_made(s, at.row);
+            }
+        }
         None => {
             if let Ok(i) = s.rows.binary_search_by_key(&at.row, |r| r.index) {
                 s.rows[i].cells.retain(|c| c.col != at.col);
