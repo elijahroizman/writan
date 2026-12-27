@@ -37,6 +37,54 @@ struct Decks {
     sections: Option<(Vec<Section>, Vec<Section>)>,
     /// The sections agents added.
     added: HashSet<String>,
+    designs: Designs,
+}
+
+/// What happened to layouts, masters and themes.
+#[derive(Default)]
+struct Designs {
+    /// Those that changed, by part: now, and without the agent's changes.
+    slides: BTreeMap<String, (Slide, Slide)>,
+    /// A theme's colors and fonts that changed, by its part and which: now, and without the agent's changes.
+    themes: BTreeMap<(String, String), (String, String)>,
+    /// The agent's adding, moving and deleting of layouts and masters.
+    lists: Vec<SStep>,
+    /// The ones someone else changed.
+    theirs: HashSet<String>,
+    kept: usize,
+}
+
+impl Designs {
+    fn step(&mut self, step: &SStep, agent: bool) {
+        match step {
+            SStep::Template { before, after } => {
+                let Some(part) = after.part.clone() else { return };
+                let (now, without) = self.slides.entry(part.clone()).or_insert_with(|| ((**before).clone(), (**before).clone()));
+                if !agent {
+                    self.theirs.insert(part);
+                    *without = merge_slide(before, without, after, false).unwrap_or_else(|| {
+                        self.kept += 1;
+                        (**after).clone()
+                    });
+                }
+                *now = (**after).clone();
+            }
+            SStep::Theme { part, key, before, after } => {
+                let key = (part.clone(), key.clone());
+                let (now, without) = self.themes.entry(key).or_insert_with(|| (before.clone(), before.clone()));
+                now.clone_from(after);
+                if !agent {
+                    without.clone_from(after);
+                }
+            }
+            SStep::Layout { .. } | SStep::Master { .. } if agent => self.lists.push(step.clone()),
+            SStep::Layout { before, after } => {
+                // One they added keeps its master.
+                self.theirs.extend(before.iter().chain(after).flat_map(|l| [l.part.clone(), l.master.clone()]));
+            }
+            _ => {}
+        }
+    }
 }
 
 fn part(s: &Slide) -> &str {
@@ -138,6 +186,7 @@ impl Decks {
 
     /// Goes through one step, the agent's or someone else's.
     fn step(&mut self, step: &SStep, agent: bool) -> Option<()> {
+        self.designs.step(step, agent);
         if let SStep::Notes { index, before, after, part: to, .. } = step {
             let key = part(self.now.get(*index)?).to_string();
             let key = match to {
@@ -310,6 +359,7 @@ impl SlidesView {
             settings: BTreeMap::new(),
             sections: None,
             added: HashSet::new(),
+            designs: Designs::default(),
         };
         for mut s in start {
             if s.part.is_none() {
@@ -321,7 +371,8 @@ impl SlidesView {
         for (agent, s) in &steps {
             decks.step(s, *agent)?;
         }
-        let Decks { mut now, mut without, notes, mut kept, size, settings, sections, added, .. } = decks;
+        let Decks { mut now, mut without, notes, mut kept, size, settings, sections, added, designs, .. } = decks;
+        let resized = size.is_some();
         // A deck keeps at least one slide.
         if without.is_empty() {
             without.push(Slide { frames: Vec::new(), ..now.first()?.clone() });
@@ -383,6 +434,52 @@ impl SlidesView {
                 out.push(SStep::Setting { name, before: now, after: was });
             }
         }
+        kept += designs.kept;
+        self.designs_without(designs, &without, resized, &mut out, &mut kept);
         Some((out, kept))
+    }
+
+    /// The steps that take back what an agent did to layouts, masters and themes, after those that make the
+    /// slides `without`. What someone else changed or uses since stays.
+    fn designs_without(&self, designs: Designs, without: &[Slide], resized: bool, out: &mut Vec<SStep>, kept: &mut usize) {
+        for ((part, key), (now, was)) in designs.themes {
+            if now != was {
+                out.push(SStep::Theme { part, key, before: now, after: was });
+            }
+        }
+        // The layouts it added are deleted, and those it deleted come back.
+        let used = |l: &str| designs.theirs.contains(l) || without.iter().any(|s| s.layout.as_deref() == Some(l));
+        let (mut lists, mut gone, mut stays) = (Vec::new(), HashSet::new(), HashSet::new());
+        for step in designs.lists.iter().rev() {
+            let back = step.inverse();
+            let (part, master) = match &back {
+                SStep::Layout { before: Some(l), .. } | SStep::Layout { after: Some(l), .. } => (l.part.clone(), Some(l.master.clone())),
+                SStep::Master { before: Some(m), .. } | SStep::Master { after: Some(m), .. } => (m.part.clone(), None),
+                _ => continue,
+            };
+            let there = self.design_index(&part).is_some() && !gone.contains(&part);
+            let fits = match &back {
+                SStep::Layout { after: None, .. } | SStep::Master { after: None, .. } => there && !used(&part) && !stays.contains(&part),
+                SStep::Layout { before: None, .. } | SStep::Master { before: None, .. } => !there,
+                _ => there,
+            };
+            if !fits {
+                *kept += usize::from(there);
+                stays.extend(master);
+                continue;
+            }
+            if matches!(&back, SStep::Layout { after: None, .. } | SStep::Master { after: None, .. }) {
+                gone.insert(part);
+            }
+            lists.push(back);
+        }
+        // A change of size put the others back with it.
+        for (part, (now, was)) in designs.slides.into_iter().filter(|(part, _)| !resized && !gone.contains(part)) {
+            let live = self.design_index(&part).and_then(|at| self.slide(super::DESIGNS + at));
+            if let Some(live) = live.filter(|_| !same(&now, &was)) {
+                out.push(SStep::Template { before: Box::new(live.clone()), after: Box::new(was) });
+            }
+        }
+        out.extend(lists);
     }
 }
