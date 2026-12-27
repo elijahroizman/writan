@@ -26,7 +26,7 @@ const { compareVersions, versionFromTag, tagFromVersion, nightlyDate } = await l
 const { webAlias, webLink, WEB_DOMAIN } = await load('collab/webLink.ts')
 const { mergeFigureRows, overlaps, unionBox } = await load('editors/pdf/engine/boxes.ts')
 const layout = await load('editors/pdf/viewer/layout.ts')
-const { hiddenAfter, stepBack, leadingAutoSteps, stepDuration } = await load('editors/pptx/animations.ts')
+const { hiddenAfter, stepBack, leadingAutoSteps, stepDuration } = await load('editors/pptx/animations/steps.ts')
 const { fold, pageText, searchPageText } = await load('editors/pdf/ocr.ts')
 const { decodeText, encodeText } = await load('lib/textdecode.ts')
 const { TextFile } = await load('lib/textcodec.ts')
@@ -237,9 +237,9 @@ property('the Word page window settles after one move', tuple(int(1, 500), int(0
   assert.ok(next[0] <= Math.max(0, first - keep) && next[1] >= Math.min(count - 1, last + keep))
 })
 
-// ── editors/pptx/animations.ts
+// ── editors/pptx/animations/steps.ts
 
-const effect = record({ frame: int(0, 4), class: elements(['entr', 'exit', 'emph', 'path']), preset: int(0, 30), subtype: int(0, 8), delayMs: int(0, 5000), durationMs: int(0, 5000), paragraph: oneOf(constant(undefined), int(0, 2)) })
+const effect = record({ target: elements(['1', '2', '3/p0', '3/p1', '4']), class: elements(['entr', 'exit', 'emph', 'path']), at: int(0, 5000), duration: int(0, 5000), repeat: elements([0, 0.5, 1, 3]) })
 const steps = array(record({ auto: bool(), effects: array(effect, 4) }), 8)
 const done = oneOf(int(-3, 12), elements([NaN, Infinity, -Infinity, 2.5, 1e9]))
 
@@ -252,7 +252,7 @@ property('animation steps never throw, whatever has played', tuple(steps, done),
     assert.equal(ss[back].auto, false)
   }
   const hidden = hiddenAfter(ss, Number.isFinite(d) ? d : 0)
-  const targets = new Set(ss.flatMap((s) => s.effects).map((e) => (e.paragraph == null ? String(e.frame) : `${e.frame}/p${e.paragraph}`)))
+  const targets = new Set(ss.flatMap((s) => s.effects).map((e) => e.target))
   for (const t of hidden) assert.ok(targets.has(t))
   for (const s of [...ss, undefined]) {
     const ms = stepDuration(s)
