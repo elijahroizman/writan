@@ -4,7 +4,7 @@
 //! one makes its text blue and underlined, and a place it goes to doesn't move with rows or columns.
 
 use office_core::formats::xlsx::links::TARGET;
-use office_core::model::{CellRef, Kind, Range};
+use office_core::model::{CellRef, Kind, Range, Value};
 use office_core::xml::{ns, Element};
 use serde::Serialize;
 
@@ -57,6 +57,43 @@ fn point_to(link: &mut Element, address: &str) {
     }
 }
 
+/// The way `HYPERLINK` says a place in a workbook, `[Book.xlsx]Sheet1!A1` or `'[Book.xlsx]My sheet'!A1`, as
+/// a link does: `Book.xlsx#'My sheet'!A1`.
+fn in_book(to: &str) -> Option<String> {
+    let (quote, rest) = match to.strip_prefix("'[") {
+        Some(rest) => ("'", rest),
+        None => ("", to.strip_prefix('[')?),
+    };
+    let (book, place) = rest.split_once(']')?;
+    Some(format!("{book}#{quote}{place}"))
+}
+
+/// The address of a cell's text that's a web or email address and nothing more, as Excel tells them.
+fn typed_address(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.len() > 2_083 || text.contains(|c: char| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let after = |start: &str| text.get(..start.len()).filter(|s| s.eq_ignore_ascii_case(start)).map(|_| &text[start.len()..]);
+    let named = |host: &str| host.starts_with(char::is_alphanumeric);
+    if ["https://", "http://", "mailto:"].iter().any(|s| after(s).is_some_and(named)) {
+        return Some(text.to_string());
+    }
+    if after("www.").is_some_and(|rest| named(rest) && rest.contains('.')) {
+        return Some(format!("https://{text}"));
+    }
+    let (who, host) = text.split_once('@')?;
+    let plain = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || ".-_+'&".contains(c));
+    let parts = || host.split('.');
+    let mail = plain(who) && plain(host) && parts().count() > 1 && parts().all(|p| !p.is_empty()) && !host.contains(['_', '+', '\'', '&']);
+    mail.then(|| format!("mailto:{text}"))
+}
+
+/// The look of a cell with a link, or without one again.
+fn look(linked: bool) -> FormatPatch {
+    FormatPatch { color: Some(if linked { COLOR.into() } else { String::new() }), underline: Some(linked), ..Default::default() }
+}
+
 impl SheetsView {
     fn link_els(&self, sheet: usize) -> impl Iterator<Item = (Range, &Element)> {
         let root = self.sheets().get(sheet).and_then(|s| s.origin.get());
@@ -105,7 +142,7 @@ impl SheetsView {
             V::Text(to) => to.trim().to_string(),
             _ => return None,
         };
-        // This workbook's own name in front of a place, `[Book.xlsx]Sheet1!A1`, isn't told from another's.
+        let to = in_book(&to).unwrap_or(to);
         (!to.is_empty() && !to.starts_with('[')).then_some(LinkView { address: to, tip: None, formula: true })
     }
 
@@ -136,8 +173,59 @@ impl SheetsView {
         }
     }
 
-    /// Links the cells of `range` to `address`, as [`LinkView`] has it, or takes their links off.
-    pub fn set_link(&mut self, sheet: usize, range: Range, address: Option<&str>) -> Result<(), String> {
+    /// Links those of `cells` that say a web or email address to it. A change of its own, so that undo
+    /// takes only the links off.
+    pub fn link_typed(&mut self, sheet: usize, cells: &[CellRef]) {
+        const MOST: usize = 5_000;
+        let Some(s) = self.sheets().get(sheet).filter(|_| self.kind != Kind::Csv) else { return };
+        let mut new: std::collections::BTreeMap<CellRef, String> = Default::default();
+        for &at in cells {
+            if let (Value::Text(text), false) = (s.value(at), s.cell(at).is_some_and(crate::cell_has_formula)) {
+                new.extend(typed_address(text).map(|to| (at, to)));
+            }
+        }
+        // Nobody follows each link of a list that long, and they'd make the workbook slow.
+        if new.is_empty() || new.len() > MOST {
+            return;
+        }
+        let one = |at: CellRef| Range { start: at, end: at };
+        let mut from = Vec::new();
+        let mut to = Vec::new();
+        for (r, e) in self.link_els(sheet) {
+            let on: Vec<Range> = match r.start == r.end {
+                true => new.get_key_value(&r.start).map(|(&at, _)| one(at)).into_iter().collect(),
+                false => new.keys().filter(|&&at| r.contains(at)).map(|&at| one(at)).collect(),
+            };
+            if let [only] = on.as_slice() {
+                if r == *only && address(e) == new.get(&r.start).cloned() {
+                    new.remove(&r.start);
+                    continue;
+                }
+            }
+            if !on.is_empty() {
+                to.extend(minus(&[r], &on).iter().map(|left| e.clone().with_attr("", "ref", left.to_string())));
+                from.push(e.clone());
+            }
+        }
+        if new.is_empty() {
+            return;
+        }
+        for (at, address) in &new {
+            let mut link = Element { prefix: None, ..Element::new(ns::X, "hyperlink") }.with_attr("", "ref", at.to_string());
+            point_to(&mut link, address);
+            to.push(link);
+        }
+        let before = self.sel;
+        let cells: Vec<CellRef> = new.into_keys().collect();
+        let mut steps: Vec<CStep> = self.format_steps(sheet, one(cells[0]), &cells, &look(true)).into_iter().collect();
+        steps.push(self.followed(&[], &[RuleMove { sheet, place: Place::Link, at: None, from, to, set: true }]));
+        self.changed(Some(sheet));
+        self.record(steps, before);
+    }
+
+    /// Links the cells of `range` to `address`, as [`LinkView`] has it, or takes their links off. `tip` is what
+    /// it says when the pointer rests on it, or none to leave that.
+    pub fn set_link(&mut self, sheet: usize, range: Range, address: Option<&str>, tip: Option<&str>) -> Result<(), String> {
         if self.kind == Kind::Csv {
             return Err("CSV files hold only cells. Save as an Excel workbook to add links.".into());
         }
@@ -170,6 +258,12 @@ impl SheetsView {
                 _ => Element { prefix: None, ..Element::new(ns::X, "hyperlink") }.with_attr("", "ref", range.to_string()),
             };
             point_to(&mut link, address);
+            match tip.map(str::trim) {
+                Some("") => _ = link.remove_attr("", "tooltip"),
+                // As long as Excel lets it be.
+                Some(tip) => link.set_attr("", "tooltip", tip.chars().take(255).collect::<String>()),
+                None => {}
+            }
             to.push(link);
             if empty {
                 self.set_input(sheet, range.start, address.trim_start_matches('#').trim_start_matches("mailto:"));
@@ -178,11 +272,6 @@ impl SheetsView {
         for (r, e) in &there {
             to.extend(minus(&[*r], &[range]).iter().map(|left| e.clone().with_attr("", "ref", left.to_string())));
         }
-        let look = FormatPatch {
-            color: Some(if address.is_some() { COLOR.into() } else { String::new() }),
-            underline: Some(address.is_some()),
-            ..Default::default()
-        };
         let cells: Vec<CellRef> = if address.is_some() {
             super::commands::all_cells(range, 20_000)
         } else {
@@ -193,7 +282,7 @@ impl SheetsView {
             };
             existing_cells(self.sheets().get(sheet), range).into_iter().filter(blue).collect()
         };
-        let mut steps: Vec<CStep> = self.format_steps(sheet, range, &cells, &look).into_iter().collect();
+        let mut steps: Vec<CStep> = self.format_steps(sheet, range, &cells, &look(address.is_some())).into_iter().collect();
         if !there.is_empty() || !to.is_empty() {
             let rule = RuleMove { sheet, place: Place::Link, at: None, from: there.into_iter().map(|t| t.1).collect(), to, set: true };
             steps.push(self.followed(&[], &[rule]));

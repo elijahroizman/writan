@@ -56,7 +56,7 @@ fn says(v: &SheetsView, sheet: usize) -> Vec<String> {
 }
 
 fn set(v: &mut SheetsView, range: &str, address: Option<&str>) {
-    v.set_link(0, Range::parse(range).unwrap(), address).unwrap();
+    v.set_link(0, Range::parse(range).unwrap(), address, None).unwrap();
 }
 
 const ALL: [&str; 4] =
@@ -151,8 +151,8 @@ fn formulas_and_places_are_found() {
     assert_eq!(link("D3"), None);
     assert_eq!(link("D4"), Some(("https://example.com/4".into(), true)));
     // Linking cells doesn't cover up a formula's link, wherever in them it is.
-    assert!(v.set_link(0, Range::parse("C1:D2").unwrap(), Some("https://over.example")).unwrap_err().starts_with("D1’s"));
-    assert!(v.set_link(0, Range::parse("E1").unwrap(), Some("https://over.example")).unwrap_err().starts_with("E1’s"));
+    assert!(v.set_link(0, Range::parse("C1:D2").unwrap(), Some("https://over.example"), None).unwrap_err().starts_with("D1’s"));
+    assert!(v.set_link(0, Range::parse("E1").unwrap(), Some("https://over.example"), None).unwrap_err().starts_with("E1’s"));
     let mut table = open(&from_excel());
     for (cell, text) in [("F1", "Page"), ("F2", "one"), ("F3", "two"), ("G1", "Link")] {
         table.set_input(0, at(cell), text);
@@ -228,5 +228,61 @@ fn two_people_changing_the_same_links() {
             let told: Vec<_> = room.views.iter().map(|v| v.collab_lost().as_array().unwrap().len()).collect();
             assert_eq!((told[first], told[1 - first]), (0, lost), "{one:?} {other:?}, {first} first");
         }
+    }
+}
+
+#[test]
+fn typed_addresses_become_links() {
+    let mut v = open(&from_excel());
+    let typed = |text: &str| typed_address(text);
+    for (text, to) in [
+        ("https://example.com/a", "https://example.com/a"),
+        ("HTTP://Example.com", "HTTP://Example.com"),
+        (" www.example.com ", "https://www.example.com"),
+        ("ana.b+c@example.co.uk", "mailto:ana.b+c@example.co.uk"),
+        ("mailto:ana@example.com", "mailto:ana@example.com"),
+    ] {
+        assert_eq!(typed(text).as_deref(), Some(to));
+    }
+    for text in [
+        "see https://example.com",
+        "example.com",
+        "www.x",
+        "https://",
+        "a@b",
+        "@user",
+        "ana@example..com",
+        "file:///a.xlsx",
+        "\\\\s\\a",
+        "1@2 3",
+    ] {
+        assert_eq!(typed(text), None, "{text}");
+    }
+    v.set_input(0, at("C1"), "www.example.com");
+    v.link_typed(0, &[at("C1")]);
+    let link = |v: &SheetsView, cell: &str| v.link_at(0, at(cell)).map(|l| l.address);
+    assert_eq!(link(&v, "C1").as_deref(), Some("https://www.example.com"));
+    // Undo takes the link and its look off, and leaves the text.
+    assert!(v.undo());
+    let info = v.cell_info(0, at("C1"));
+    assert_eq!((link(&v, "C1"), info.input.as_str(), info.underline), (None, "www.example.com", false));
+    // Text from elsewhere, over a cell whose link is on others too.
+    v.paste(0, Range::parse("A4").unwrap(), "x\tana@example.com\nhttps://b.example\t=1", None);
+    assert_eq!(
+        ["A4", "A5", "A6", "B4"].map(|c| link(&v, c).unwrap()),
+        ["#Sheet2!B2", "https://b.example", "#Sheet2!B2", "mailto:ana@example.com"]
+    );
+    assert!(v.undo());
+    assert_eq!((link(&v, "A5").as_deref(), v.cell_info(0, at("A5")).input.as_str()), (Some("#Sheet2!B2"), "https://b.example"));
+}
+
+#[test]
+fn hyperlinks_name_places_in_other_workbooks() {
+    let mut v = open(&from_excel());
+    for (says, to) in
+        [("[Other.xlsx]Sheet1!A1", "Other.xlsx#Sheet1!A1"), ("'[C:\\Work\\Other.xlsx]My sheet'!B2", "C:\\Work\\Other.xlsx#'My sheet'!B2")]
+    {
+        v.set_input(0, at("D1"), &format!(r#"=HYPERLINK("{says}","Go")"#));
+        assert_eq!(v.link_at(0, at("D1")).unwrap().address, to);
     }
 }

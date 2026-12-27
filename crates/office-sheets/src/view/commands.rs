@@ -13,6 +13,7 @@ use office_engine::collab::{self, Stays};
 use serde::{Deserialize, Serialize};
 
 use super::charts::RefMove;
+use super::follow::{within, Place};
 use super::{CStep, SheetSel, SheetsView};
 use crate::formula::{MovedRange, RefPart, Reference};
 use crate::{format_of, set_format, DateSystem, DefinedName};
@@ -60,6 +61,9 @@ pub struct ClipboardRange {
     formats: Vec<crate::CellFormat>,
     /// Whether the formats go with the cells. A CSV file's don't.
     styled: bool,
+    /// Their links and comments, as markup.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    carried: Vec<String>,
 }
 
 /// A copied cell: its column, its format's place in the list, and what it holds.
@@ -77,9 +81,9 @@ pub enum PasteKind {
 }
 
 pub(super) struct PendingCut {
-    id: String,
-    sheet: String,
-    source: Range,
+    pub(super) id: String,
+    pub(super) sheet: String,
+    pub(super) source: Range,
 }
 
 /// What a copied cell holds. As JSON a number, text, TRUE, FALSE and a blank are themselves, a
@@ -1006,13 +1010,21 @@ impl SheetsView {
     /// Clears the values (and formulas) in a range, keeping formatting.
     pub fn clear(&mut self, sheet: usize, range: Range) {
         let cells = existing_cells(self.sheets().get(sheet), range);
-        self.change_cells(sheet, &cells, |v, at| v.clear_cell(sheet, at));
+        self.clear_cells(sheet, &cells, &[range]);
+    }
+
+    /// Their links go too, as in Excel, and their comments stay.
+    fn clear_cells(&mut self, sheet: usize, cells: &[CellRef], parts: &[Range]) {
+        self.begin_group();
+        self.change_cells(sheet, cells, |v, at| v.clear_cell(sheet, at));
+        self.carry(sheet, parts, false, &[]);
+        self.end_group();
     }
 
     /// [`Self::clear`] for the selection: the rows a filter hides stay as they are.
     pub fn clear_visible(&mut self, sheet: usize, range: Range) {
         let cells = self.visible(sheet, range, existing_cells(self.sheets().get(sheet), range));
-        self.change_cells(sheet, &cells, |v, at| v.clear_cell(sheet, at));
+        self.clear_cells(sheet, &cells, &self.visible_parts(sheet, range));
     }
 
     fn clear_cell(&mut self, sheet: usize, at: CellRef) {
@@ -1590,6 +1602,7 @@ impl SheetsView {
             rows: copied,
             formats,
             styled: !csv,
+            carried: if csv { Vec::new() } else { self.carried(sheet, range, &out, &closed) },
         });
         (text, clipboard)
     }
@@ -1639,6 +1652,7 @@ impl SheetsView {
             let (r, c) = if single { (0, 0) } else { (dest.row - at.start.row, dest.col - at.start.col) };
             v.put_input(sheet, dest, rows[r as usize][c as usize]);
         });
+        self.link_typed(sheet, &cells);
     }
 
     fn paste_clipboard(&mut self, sheet: usize, at: Range, mut clipboard: ClipboardRange, kind: PasteKind) {
@@ -1695,6 +1709,8 @@ impl SheetsView {
             }
         }
         let clipboard = clipboard;
+        let mut carried = super::carried::read(&clipboard.carried);
+        carried.retain(|(_, on, _)| within(on, source) == Some(*on));
         // The copied cell that goes to `dest`, and where it was.
         let copied = |dest: CellRef| {
             let src = CellRef::new(
@@ -1803,7 +1819,30 @@ impl SheetsView {
             }
         };
         let Some(dependents) = dependents else {
+            self.begin_group();
             self.change_cells(sheet, &cells, paste);
+            if styled {
+                let last = cells.last().map_or(at.start.row, |c| c.row);
+                let parts =
+                    if single { self.visible_parts(sheet, Range { end: CellRef::new(last, at.end.col), ..at }) } else { vec![tiled] };
+                let mut put = Vec::new();
+                for (place, on, e) in &carried {
+                    match (single, place) {
+                        (true, Place::Comment) => put.extend(cells.iter().map(|&c| (*place, Range { start: c, end: c }, e))),
+                        (true, _) => put.extend(parts.iter().map(|&p| (*place, p, e))),
+                        (false, _) => {
+                            for (r, c) in (0..down).flat_map(|r| (0..across).map(move |c| (r, c))) {
+                                let (row, col) = (at.start.row + r * source.rows(), at.start.col + c * source.cols());
+                                let to = |c: CellRef| CellRef::new(row + (c.row - source.start.row), col + (c.col - source.start.col));
+                                let there = Range { start: to(on.start), end: to(on.end) };
+                                put.extend(within(&there, tiled).map(|there| (*place, there, e)));
+                            }
+                        }
+                    }
+                }
+                self.carry(sheet, &parts, true, &put);
+            }
+            self.end_group();
             return;
         };
         self.pending_cut = None;
