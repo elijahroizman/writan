@@ -3426,7 +3426,7 @@ try {
       if (pages.length < 2 || !pages[pages.length - 1].textContent.includes(String(rows * 97 + 20))) throw new Error('The printed pages lost the last cell')
       return { prints: true, printMs: phase.ms, pages: pages.length, mainThread: phase.mainThread }
     }).finally(() => clearInterval(sampler))
-    console.log(JSON.stringify({ type, file, appMs, ...stats, ...(printPeakMb ? { printPeakMb } : {}), mainThread: summarizeMainThread({ print: stats.mainThread ?? [] }), errors: logs, failures }, null, 2))
+    console.log(JSON.stringify({ type, file, appMs, ...stats, ...(printPeakMb ? { printPeakMb } : {}), mainThread: stats.mainThread ? summarizeMainThread({ print: stats.mainThread }) : null, errors: logs, failures }, null, 2))
   } else if (type === 'xlsx-markdown') {
     const file = target ?? `${root}generated/normal-sheet.xlsx`
     await open(page, file)

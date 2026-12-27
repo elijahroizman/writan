@@ -4,7 +4,8 @@ import { layoutSheet, type PagePart, type SheetPage } from '../../engine/sheets/
 import { printHost } from '../../engine/host'
 import { fileNameForTab, folderOf } from '../../lib/convert'
 import { showDialog } from '../../lib/dialogs'
-import { chartSvgs, drawPages, pageFields, pageFurniture, settleFonts, withSettledFonts } from '../../lib/pdf/sheetPages'
+import { yieldToMain } from '../../lib/images/mediaClient'
+import { chartSvgs, drawPages, OutOfDate, pageFields, pageFurniture, settleFonts, upToDate } from '../../lib/pdf/sheetPages'
 import { schedulePrintCleanup } from '../../lib/print'
 import { letterPaper } from '../../lib/region'
 import type { DocTab } from '../../state/workspace'
@@ -13,7 +14,9 @@ import type { DocTab } from '../../state/workspace'
 export async function printSheet(engine: SheetsEngine, tab: DocTab) {
   const { sheet } = engine.state
   const letter = await letterPaper()
-  const drawn = await engine.media.withPinnedAsync(() => withSettledFonts(() => sheetHtml(engine, sheet, letter, fileNameForTab(tab), folderOf(tab))))
+  // Someone typing all the while would have it start over for good, so after a few times it goes on without a pause.
+  let tries = 0
+  const drawn = await engine.media.withPinnedAsync(() => upToDate(() => sheetHtml(engine, sheet, letter, fileNameForTab(tab), folderOf(tab), tries++ < 3)))
   // The tab closed meanwhile: its document is gone.
   if (engine.disposed) return
   if (!drawn) {
@@ -27,8 +30,19 @@ export async function printSheet(engine: SheetsEngine, tab: DocTab) {
   window.print()
 }
 
-async function sheetHtml(engine: SheetsEngine, sheet: number, letter: boolean, file: string, folder: string) {
+async function sheetHtml(engine: SheetsEngine, sheet: number, letter: boolean, file: string, folder: string, pause: boolean) {
   if (engine.disposed) return null
+  const { revision } = engine
+  let lastYield = performance.now()
+  /** Leaves the window time to answer, and starts over when someone changed the workbook meanwhile. */
+  const breathe = async () => {
+    if (!pause) return
+    if (performance.now() - lastYield > 10) {
+      await yieldToMain()
+      lastYield = performance.now()
+    }
+    if (!engine.disposed && engine.revision !== revision) throw new OutOfDate()
+  }
   const ranges = engine.printRanges(sheet, printHost)
   await settleFonts()
   if (engine.disposed || !ranges.length) return null
@@ -57,12 +71,18 @@ async function sheetHtml(engine: SheetsEngine, sheet: number, letter: boolean, f
       return place(part, true, html(items as PaintItem[]) + drawings.join('') + html(front as PaintItem[]))
     })
     printed.push({ page, html: cells.join('') })
+    await breathe()
     if (engine.disposed) return null
   }
   if (!printed.length) return null
   printed.sort((a, b) => a.page.index - b.page.index)
   const [fields] = pageFields([{ setup, name: engine.sheets[sheet].name, count: printed.length }], file, folder)
-  const furniture = printed.map(({ page }, nth) => pageFurniture(engine, sheet, setup, layout, page, nth, fields[nth]))
+  const furniture: ReturnType<typeof pageFurniture>[] = []
+  for (const [nth, { page }] of printed.entries()) {
+    furniture.push(pageFurniture(engine, sheet, setup, layout, page, nth, fields[nth]))
+    await breathe()
+    if (engine.disposed) return null
+  }
   await settleFonts()
   await engine.media.loadAll(furniture.flat().flatMap((part) => part.items))
   if (engine.disposed) return null
