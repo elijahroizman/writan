@@ -188,7 +188,8 @@ export function editPivot(e: SheetsEngine, args: Args): Answer {
   }
 
   let gone = false
-  grouped(e, () => {
+  const before = e.editRevision
+  const work = () => {
     if (source) {
       const made = said(e.createPivot(source, to ? place(to) : null, over))
       if (!made) throw new ToolError('Couldn’t make it.')
@@ -272,7 +273,14 @@ export function editPivot(e: SheetsEngine, args: Args): Answer {
     }
     for (const [arg, key] of [['total_row', 'grandRows'], ['total_column', 'grandColumns']] as const) if (bool(args, arg) !== undefined) patch[key] = bool(args, arg)
     if (Object.keys(patch).length) change({ do: 'setOptions', patch })
-  })
+  }
+  try {
+    grouped(e, work)
+  } catch (err) {
+    // None of it, so the agent can put it right and ask again.
+    if (e.editRevision !== before) e.run({ cmd: 'undo' })
+    throw err
+  }
   if (gone) return { text: `Deleted ${at.name}. Its data is still there.` }
   const [r0, c0] = place(view().range.split(':')[0].includes('!') ? view().range.split(':')[0] : `'${e.sheets[at.s].name.replaceAll("'", "''")}'!${view().range.split(':')[0]}`).slice(1)
   e.run({ cmd: 'select', sheet: at.s, anchor: [r0, c0], focus: [r0, c0] })
