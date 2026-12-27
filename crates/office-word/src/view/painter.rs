@@ -4,8 +4,6 @@
 //! goes along whether or not the model reads it. As in Word, a selection within a paragraph copies
 //! how its text looks, and a caret or a whole paragraph the paragraph's formatting and style too.
 
-use std::collections::HashMap;
-
 use office_core::formats::docx::{patch_para_props, patch_run_props, read_para_props, read_run_props, val, PPR, RPR};
 use office_core::model::{Block, Origin, ParaProps, Paragraph, Run, RunProps};
 use office_core::units::parse_bool;
@@ -15,7 +13,7 @@ use office_engine::painter::{keep, read, settle, Kind};
 use office_engine::para;
 use office_engine::pos::{self, Pos};
 use office_engine::text;
-use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 use super::WordView;
 use crate::styles::StyleKind;
@@ -55,76 +53,49 @@ fn off(name: &str) -> Option<Element> {
     Some(Element::new(ns::W, name).with_attr(ns::W, "val", v))
 }
 
-/// A copied format, as the page keeps it.
-#[derive(Serialize, Deserialize)]
-struct Look {
-    /// The run's `w:rPr`.
-    run: String,
-    /// What that adds to: everything the text inherits, in one `w:rPr`.
-    under: String,
-    /// The paragraph's `w:pPr`, when its formatting goes along.
-    para: Option<String>,
-    /// How the paragraph shows, for a document that doesn't have its style.
-    shown: ParaProps,
-}
-
 fn on(e: &Element) -> bool {
     val(e).and_then(parse_bool).unwrap_or(true)
 }
 
-/// The `w:rPr` of each style in a style sheet.
-struct Sheet<'a> {
-    defaults: Option<&'a Element>,
-    styles: HashMap<&'a str, &'a Element>,
-}
+/// A font for each kind of letter, by name or as one of the theme's.
+const FONTS: [[&str; 2]; 4] = [["ascii", "asciiTheme"], ["hAnsi", "hAnsiTheme"], ["eastAsia", "eastAsiaTheme"], ["cs", "cstheme"]];
 
-impl<'a> Sheet<'a> {
-    fn of(doc: &'a XmlDoc) -> Sheet<'a> {
-        let styles = doc.root.children_named(ns::W, "style");
-        Sheet {
-            defaults: doc.root.path(ns::W, &["docDefaults", "rPrDefault", "rPr"]),
-            styles: styles.filter_map(|s| Some((s.attr_ns(ns::W, "styleId")?, s.child(ns::W, "rPr")?))).collect(),
+/// The fonts one `w:rPr` says that `takes` picks, put in another: from what's said there and here.
+fn give_fonts(to: &mut Element, from: &Element, takes: &dyn Fn([&str; 2], &Element) -> bool) {
+    let Some(from) = from.child(ns::W, "rFonts") else { return };
+    let mut fonts = to.child(ns::W, "rFonts").cloned().unwrap_or_else(|| Element::new(ns::W, "rFonts"));
+    for pair in FONTS {
+        if !says(from, pair) || !takes(pair, &fonts) {
+            continue;
+        }
+        for name in pair {
+            fonts.remove_attr(ns::W, name);
+            if let Some(v) = from.attr_ns(ns::W, name) {
+                fonts.set_attr(ns::W, name, v);
+            }
         }
     }
+    if !fonts.attrs.is_empty() {
+        to.place(fonts, RPR);
+    }
+}
+
+fn says(fonts: &Element, pair: [&str; 2]) -> bool {
+    pair.iter().any(|name| fonts.attr_ns(ns::W, name).is_some())
 }
 
 /// Lays `over` on `under`. `how` says whether a toggle is on, from what it is under and over.
 fn lay(under: &mut Element, over: &Element, how: fn(bool, bool) -> bool) {
-    let mut fonts = read_run_props(under);
-    let set = read_run_props(over);
-    fonts.overlay(&RunProps { font: set.font, font_east_asian: set.font_east_asian, font_complex: set.font_complex, ..Default::default() });
     for e in over.elements().filter(|e| e.in_ns(ns::W) && !e.is(ns::W, "rFonts")) {
         let name = e.local.as_str();
+        let mut e = e.clone();
         if TOGGLES.contains(&name) {
-            let v = how(under.child(ns::W, name).is_some_and(on), on(e));
-            under.place(Element::new(ns::W, name).with_attr(ns::W, "val", if v { "1" } else { "0" }), RPR);
-        } else {
-            under.place(e.clone(), RPR);
+            let v = how(under.child(ns::W, name).is_some_and(on), on(&e));
+            e.set_attr(ns::W, "val", if v { "1" } else { "0" });
         }
+        under.place(e, RPR);
     }
-    // A font can be the theme's or have a name, whichever is said last.
-    let fonts =
-        RunProps { font: fonts.font, font_east_asian: fonts.font_east_asian, font_complex: fonts.font_complex, ..Default::default() };
-    under.clear(ns::W, &["rFonts"]);
-    let mut said = Element::new(ns::W, "rPr");
-    patch_run_props(&fonts, &mut said, &office_core::drawing::Theme::office());
-    if let Some(f) = said.child(ns::W, "rFonts") {
-        under.place(f.clone(), RPR);
-    }
-}
-
-/// `own` with each font it doesn't name itself, where what it inherits here and there isn't the same.
-fn settle_fonts(rpr: &mut Element, here: &Element, there: &Element) {
-    let (mut own, here, there) = (read_run_props(rpr), read_run_props(here), read_run_props(there));
-    let settled = |own: &mut Option<String>, here: Option<String>, there: Option<String>| {
-        if own.is_none() && here != there {
-            *own = here;
-        }
-    };
-    settled(&mut own.font, here.font, there.font);
-    settled(&mut own.font_east_asian, here.font_east_asian, there.font_east_asian);
-    settled(&mut own.font_complex, here.font_complex, there.font_complex);
-    patch_run_props(&own, rpr, &office_core::drawing::Theme::office());
+    give_fonts(under, over, &|_, _| true);
 }
 
 impl WordView {
@@ -144,14 +115,16 @@ impl WordView {
     }
 
     /// The `w:rPr` a paragraph and a run get from their styles and the document's defaults.
-    fn inherited(&self, sheet: &Sheet, para: Option<&str>, run: Option<&str>) -> Element {
-        let mut out = sheet.defaults.cloned().unwrap_or_else(|| Element::new(ns::W, "rPr"));
+    fn inherited(&self, sheet: &XmlDoc, para: Option<&str>, run: Option<&str>) -> Element {
+        let defaults = sheet.root.path(ns::W, &["docDefaults", "rPrDefault", "rPr"]);
+        let mut out = defaults.cloned().unwrap_or_else(|| Element::new(ns::W, "rPr"));
         let Some(w) = word(&self.doc) else { return out };
         let para = para.or_else(|| w.styles.default_of(StyleKind::Paragraph).map(|s| s.id.as_str()));
         for id in [para, run].into_iter().flatten() {
             let mut own = Element::new(ns::W, "rPr");
             for s in w.styles.chain(id) {
-                if let Some(rpr) = sheet.styles.get(s.id.as_str()) {
+                let style = sheet.root.elements().find(|e| e.is(ns::W, "style") && e.attr_ns(ns::W, "styleId") == Some(s.id.as_str()));
+                if let Some(rpr) = style.and_then(|e| e.child(ns::W, "rPr")) {
                     // As `Styles::resolve_run` has it: between a style and the one it's based on, on
                     // over on is off too.
                     lay(&mut own, rpr, |was, v| v && !was);
@@ -192,24 +165,28 @@ impl WordView {
         keep(&mut run, None, RUN_KEEPS, RPR);
         let sheet = crate::style_sheet(&self.doc);
         let char_style = run.child(ns::W, "rStyle").and_then(val).map(str::to_string);
-        let under = self.inherited(&Sheet::of(&sheet), p.props.style.as_deref(), char_style.as_deref());
+        let under = self.inherited(&sheet, p.props.style.as_deref(), char_style.as_deref());
         let whole = caret || (from.offset == 0 && (from.path != to.path || to.offset == text::len(p)));
         let para = whole.then(|| {
             let mut ppr = para_markup(p);
             keep(&mut ppr, None, PARA_KEEPS, PPR);
             ppr.to_xml_string()
         });
-        let shown = crate::resolved_para(&self.doc, p);
-        let look = Look { run: run.to_xml_string(), under: under.to_xml_string(), para, shown };
-        serde_json::to_string(&look).ok()
+        // How the paragraph shows, for a document that doesn't have its style.
+        let mut shown = Element::new(ns::W, "pPr");
+        patch_para_props(&ParaProps { style: None, level: None, ..crate::resolved_para(&self.doc, p) }, &mut shown);
+        Some(
+            json!({ "run": run.to_xml_string(), "under": under.to_xml_string(), "para": para, "shown": shown.to_xml_string() }).to_string(),
+        )
     }
 
     /// Makes the selected text, or the word at the caret, look as copied, as one change. A whole
     /// paragraph, and the one the caret is in, takes the copied paragraph's formatting too, if it was
     /// copied. `elsewhere`: from another document, whose lists aren't here and styles may not be.
     pub fn paint_format(&mut self, look: &str, elsewhere: bool) -> bool {
-        let Ok(look) = serde_json::from_str::<Look>(look) else { return false };
-        let (Some(own), Some(under)) = (read(&look.run), read(&look.under)) else { return false };
+        let Ok(look) = serde_json::from_str::<Value>(look) else { return false };
+        let part = |name: &str| look[name].as_str().and_then(read);
+        let (Some(mut own), Some(under)) = (part("run"), part("under")) else { return false };
         if self.picked.is_some() {
             return false;
         }
@@ -220,17 +197,17 @@ impl WordView {
         let blocks = self.blocks(self.story);
         let paths = pos::paras_between(blocks, &from.path, &to.path);
         let any = paths.iter().any(|path| pos::para(blocks, path).is_some_and(|p| whole(path, text::len(p))));
-        let ppr = look.para.as_deref().filter(|_| any).and_then(read);
-        let mut styled = true;
+        let ppr = if any { part("para") } else { None };
         let ppr = ppr.map(|mut ppr| {
             if elsewhere {
                 ppr.clear(ns::W, &["numPr"]);
                 if let Some(id) = ppr.child(ns::W, "pStyle").and_then(val).map(str::to_string) {
                     self.add_style(&id);
-                    styled = word(&self.doc).is_some_and(|w| w.styles.get(&id).is_some());
-                }
-                if !styled {
-                    patch_para_props(&ParaProps { style: None, level: None, ..look.shown.clone() }, &mut ppr);
+                    if word(&self.doc).is_none_or(|w| w.styles.get(&id).is_none()) {
+                        if let Some(shown) = part("shown") {
+                            patch_para_props(&read_para_props(&shown), &mut ppr);
+                        }
+                    }
                 }
             }
             ppr
@@ -238,25 +215,28 @@ impl WordView {
 
         let theme = self.theme();
         let has_style = |id: &str| word(&self.doc).is_some_and(|w| w.styles.get(id).is_some());
-        let mut own = own;
         if !own.child(ns::W, "rStyle").and_then(val).is_some_and(has_style) {
             own.clear(ns::W, &["rStyle"]);
         }
         let char_style = own.child(ns::W, "rStyle").and_then(val).map(str::to_string);
         let sheet = crate::style_sheet(&self.doc);
-        let sheet = Sheet::of(&sheet);
         // What a run says in a paragraph of a style.
-        let mut looks: HashMap<Option<String>, Element> = HashMap::new();
+        let mut last: Option<(Option<String>, Element)> = None;
         let mut look_in = |style: Option<&str>| {
-            looks
-                .entry(style.map(str::to_string))
-                .or_insert_with(|| {
-                    let there = self.inherited(&sheet, style, char_style.as_deref());
-                    let mut rpr = settle(&own, &under, &there, &RUN);
-                    settle_fonts(&mut rpr, &under, &there);
-                    rpr
-                })
-                .clone()
+            if let Some((_, rpr)) = last.as_ref().filter(|(s, _)| s.as_deref() == style) {
+                return rpr.clone();
+            }
+            let there = self.inherited(&sheet, style, char_style.as_deref());
+            let mut rpr = settle(&own, &under, &there, &RUN);
+            // Each font it doesn't name itself, where the one inherited isn't the same.
+            let fonts = there.child(ns::W, "rFonts");
+            give_fonts(&mut rpr, &under, &|pair, own| {
+                let from = under.child(ns::W, "rFonts");
+                !says(own, pair)
+                    && pair.iter().any(|name| from.and_then(|f| f.attr_ns(ns::W, name)) != fonts.and_then(|f| f.attr_ns(ns::W, name)))
+            });
+            last = Some((style.map(str::to_string), rpr.clone()));
+            rpr
         };
 
         let blocks = self.blocks(self.story);
