@@ -1,10 +1,11 @@
 import { Baseline, Bold, PaintBucket, Pencil, Plus, Table2, Trash2 } from 'lucide-react'
 import { memo, useState } from 'react'
 import type React from 'react'
+import { AltTextSection } from '../AltText'
 import { Act, ActGrid, ColorButton, Tools } from '../blocks'
 import { Button, Checkbox, ColorField, IconButton, Section, Segmented, SelectField, TextField } from '../../components/ui'
 import { useEngineSelector } from '../../engine/selector'
-import type { RuleSpec, RuleView, SheetsEngine, ValidationSpec } from '../../engine/sheets/engine'
+import type { RuleSpec, RuleView, SheetsEngine, TableView, ValidationSpec } from '../../engine/sheets/engine'
 import { columnName } from '../../engine/sheets/engine'
 
 type Run = (cmd: Record<string, unknown> & { cmd: string }) => unknown
@@ -48,7 +49,7 @@ export const TableSection = memo(function TableSection({ engine, onRun }: { engi
   const { table, csv, sheet } = useEngineSelector(
     engine,
     (e) => ({ table: e.cell?.table ?? null, csv: e.state.csv, sheet: e.state.sheet }),
-    { table: null as { name: string; range: string } | null, csv: false, sheet: 0 },
+    { table: null as TableView | null, csv: false, sheet: 0 },
   )
   const [note, setNote] = useState<string | null>(null)
   const rename = (input: HTMLInputElement) => {
@@ -62,30 +63,33 @@ export const TableSection = memo(function TableSection({ engine, onRun }: { engi
     if (why) input.value = table.name
   }
   return (
-    <Section title="Table" actions={table && <span className="block-count">{table.range}</span>}>
-      {table ? (
-        <TextField
-          key={table.name}
-          label="Name"
-          defaultValue={table.name}
-          aria-label="Table name"
-          spellCheck={false}
-          onKeyDown={(e) => keepKeys(e)}
-          onBlur={(e) => rename(e.currentTarget)}
-        />
-      ) : (
-        <ActGrid columns={1}>
-          <Act
-            icon={<Table2 size={15} />}
-            label="Make table"
-            disabled={csv}
-            title={csv ? 'CSV files hold only cells. Save as an Excel workbook to make a table.' : 'The first row becomes the headers'}
-            onClick={() => setNote(refusal(onRun({ cmd: 'createTable', sheet, range: engine.range })))}
+    <>
+      <Section title="Table" actions={table && <span className="block-count">{table.range}</span>}>
+        {table ? (
+          <TextField
+            key={table.name}
+            label="Name"
+            defaultValue={table.name}
+            aria-label="Table name"
+            spellCheck={false}
+            onKeyDown={(e) => keepKeys(e)}
+            onBlur={(e) => rename(e.currentTarget)}
           />
-        </ActGrid>
-      )}
-      {note && <p className="ed-empty">{note}</p>}
-    </Section>
+        ) : (
+          <ActGrid columns={1}>
+            <Act
+              icon={<Table2 size={15} />}
+              label="Make table"
+              disabled={csv}
+              title={csv ? 'CSV files hold only cells. Save as an Excel workbook to make a table.' : 'The first row becomes the headers'}
+              onClick={() => setNote(refusal(onRun({ cmd: 'createTable', sheet, range: engine.range })))}
+            />
+          </ActGrid>
+        )}
+        {note && <p className="ed-empty">{note}</p>}
+      </Section>
+      {table && <AltTextSection key={table.range} alt={table.alt} open={false} decorates={false} onChange={(alt) => onRun({ cmd: 'tableAltText', name: table.name, alt })} />}
+    </>
   )
 })
 

@@ -815,6 +815,8 @@ function Inspector({
   const letters = useEditorValueCommand('text.spacing')
   const alt = useEditorState((s) => s.alt)
   const decorates = useEditorState((s) => s.decorates)
+  const ofTable = useEditorState((s) => !s.image && !s.drawing)
+  const altText = alt && <AltTextSection alt={alt} open={!ofTable} decorates={decorates} onChange={(alt) => editor?.run({ cmd: 'altText', alt })} />
 
   const alignment = alignCenter.isActive ? 'center' : alignRight.isActive ? 'right' : alignJustify.isActive ? 'justify' : alignLeft.isActive ? 'left' : null
   const alignCommands = { left: alignLeft, center: alignCenter, right: alignRight, justify: alignJustify }
@@ -1047,10 +1049,15 @@ function Inspector({
         image: (
           <>
             <ImageSection onCrop={onCrop} onEdit={onEditImage} />
-            {alt && <AltTextSection alt={alt} decorates={decorates} onChange={(alt) => editor?.run({ cmd: 'altText', alt })} />}
+            {!ofTable && altText}
           </>
         ),
-        table: <TableSection />,
+        table: (
+          <>
+            <TableSection />
+            {ofTable && altText}
+          </>
+        ),
         comments: (
           <CommentsSection store={comments} editor={host} canAdd={hasSelection}>
             <TrackedChanges />

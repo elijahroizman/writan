@@ -3,13 +3,15 @@
 //! Rules live in the sheet's markup, so changing one records the sheet. A new rule's format
 //! goes into the style sheet's differential formats first. A table is a part of its own,
 //! related from its sheet, so making one records the new part, the sheet's relationships and
-//! the sheet; renaming one records its part and every formula that names it.
+//! the sheet; renaming one records its part and every formula that names it, and describing one
+//! only its part.
 
+use office_core::drawing::AltText;
 use office_core::model::{CellRef, Kind, Origin, Range, Value};
 use office_core::opc::content_types::types;
 use office_core::opc::names::rels_part;
 use office_core::opc::Package;
-use office_core::xml::{ns, Element, XmlDoc};
+use office_core::xml::{ns, Element, Node, XmlDoc};
 use serde::Serialize;
 
 use super::commands::{rewrite_formula_nodes, set_formula_markup};
@@ -26,6 +28,8 @@ const PIVOT_TYPE: &str = "application/vnd.openxmlformats-officedocument.spreadsh
 pub struct TableView {
     pub name: String,
     pub range: String,
+    /// The description in its Alternative Text. A table can't be decorative.
+    pub alt: AltText,
 }
 
 /// Puts a part back as `bytes`: none removes it, and a part the package hasn't got is added.
@@ -45,6 +49,32 @@ pub(crate) fn put_part(pkg: &mut Package, name: &str, bytes: &[u8]) {
             types::XML
         };
         pkg.put(name, bytes.to_vec(), media);
+    }
+}
+
+const X14: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
+/// The extension Excel 2010 and later keep a table's alternative text in.
+const TABLE_ALT: &str = "{504A1905-F514-4f6f-8877-14C23A59335A}";
+
+/// Puts a description in a table's part, or takes it out. Its title there stays.
+fn describe(table: &mut Element, description: Option<String>) {
+    let mut list = table.child(ns::X, "extLst").cloned().unwrap_or_else(|| Element::new(ns::X, "extLst"));
+    let is_alt = |e: &Element| e.attr("uri").is_some_and(|uri| uri.eq_ignore_ascii_case(TABLE_ALT));
+    let mut alt = list.elements().find(|e| is_alt(e)).and_then(|e| e.child(X14, "table")).cloned().unwrap_or_else(|| {
+        let mut alt = Element::new(X14, "table");
+        alt.prefix = Some("x14".into());
+        alt
+    });
+    office_core::formats::dml::set_opt(&mut alt, "altTextSummary", description);
+    list.children.retain(|n| !matches!(n, Node::Element(e) if is_alt(e)));
+    if alt.attr("altText").or(alt.attr("altTextSummary")).is_some() {
+        let mut ext = Element::new(ns::X, "ext").with_attr("", "uri", TABLE_ALT);
+        ext.declare(Some("x14"), X14);
+        list.push(ext.with_child(alt));
+    }
+    table.remove_children(ns::X, "extLst");
+    if list.elements().next().is_some() {
+        table.push(list);
     }
 }
 
@@ -146,13 +176,46 @@ impl SheetsView {
 
     /// The table the cell at `at` is in.
     pub fn table_at(&self, sheet: usize, at: CellRef) -> Option<TableView> {
-        let pkg = self.doc.package.as_ref()?;
-        let s = self.sheets().get(sheet)?;
-        tables::parts(pkg, s).into_iter().find_map(|(_, part)| {
-            let xml = pkg.xml_shared(&part).ok()?;
-            let range = tables::range(&xml.root).filter(|r| r.contains(at))?;
-            Some(TableView { name: xml.root.attr("displayName")?.to_string(), range: range.to_string() })
+        self.find_tables(sheet, Some(at)).next()
+    }
+
+    /// A sheet's tables.
+    pub fn tables(&self, sheet: usize) -> Vec<TableView> {
+        self.find_tables(sheet, None).collect()
+    }
+
+    fn find_tables(&self, sheet: usize, at: Option<CellRef>) -> impl Iterator<Item = TableView> + '_ {
+        let pkg = self.doc.package.as_ref();
+        let parts = pkg.zip(self.sheets().get(sheet)).map(|(pkg, s)| tables::parts(pkg, s)).unwrap_or_default();
+        parts.into_iter().filter_map(move |(_, part)| {
+            let xml = pkg?.xml_shared(&part).ok()?;
+            let range = tables::range(&xml.root).filter(|r| at.is_none_or(|at| r.contains(at)))?;
+            let alt = xml.root.descendant(X14, "table").and_then(|t| t.attr("altTextSummary"));
+            Some(TableView { name: xml.root.attr("displayName")?.to_string(), range: range.to_string(), alt: AltText::new(alt, false) })
         })
+    }
+
+    /// Describes the table called `name`, or takes its description away.
+    pub fn set_alt_text(&mut self, name: &str, alt: &AltText) -> Result<(), String> {
+        self.editable_rules()?;
+        let gone = "That table is gone";
+        let pkg = self.doc.package.as_ref().ok_or(gone)?;
+        let is_it = |part: &String| pkg.xml_shared(part).is_ok_and(|x| x.root.attr("displayName").is_some_and(|n| same_name(n, name)));
+        let part = self.sheets().iter().flat_map(|s| tables::parts(pkg, s)).map(|(_, part)| part).find(is_it).ok_or(gone)?;
+        let sel = self.sel;
+        let pkg = self.doc.package.as_mut().ok_or(gone)?;
+        let mut xml = pkg.xml(&part).map_err(|e| e.to_string())?;
+        let was = xml.root.clone();
+        describe(&mut xml.root, alt.description());
+        if xml.root == was {
+            return Ok(());
+        }
+        let before = pkg.part(&part).map_err(|e| e.to_string())?.to_vec();
+        let after = xml.to_bytes();
+        put_part(pkg, &part, &after);
+        self.changed(None);
+        self.record(vec![CStep::Part { name: part, before, after }], sel);
+        Ok(())
     }
 
     /// The block of filled cells around `at`, as Excel picks it for a table: cells touching,
@@ -595,7 +658,10 @@ mod tests {
         }
         // One cell stands for the block around it. The formula header becomes text.
         assert_eq!(v.create_table(0, range("A2")).unwrap(), "Table1");
-        assert_eq!(v.cell_info(0, at("B3")).table, Some(TableView { name: "Table1".into(), range: "A1:C3".into() }));
+        assert_eq!(
+            v.cell_info(0, at("B3")).table,
+            Some(TableView { name: "Table1".into(), range: "A1:C3".into(), alt: AltText::default() })
+        );
         assert_eq!(v.cell_info(0, at("C1")).input, "2");
         assert!(v.create_table(0, range("B2:D4")).is_err(), "tables can't overlap");
         v.set_input(0, at("E1"), "=SUM(Table1[Amount])");
@@ -625,6 +691,24 @@ mod tests {
         back.undo();
         back.undo();
         assert_eq!(back.cell_info(0, at("E1")).input, "=SUM(Table1[Amount])");
+        // Its alt text is where Excel has it, beside a title Excel gave it, and goes with undo.
+        let alt = |text: &str| AltText::new(Some(text), false);
+        let was = back.save().unwrap();
+        let list = |inner: &str| format!(r#"<extLst><ext uri="{TABLE_ALT}" xmlns:x14="{X14}">{inner}</ext></extLst></table>"#);
+        back.set_alt_text("table1", &alt(" What pens cost ")).unwrap();
+        assert_eq!(back.tables(0)[0].alt, alt("What pens cost"));
+        let xml = part(&back.save().unwrap(), "xl/tables/table1.xml");
+        assert!(xml.ends_with(&list(r#"<x14:table altTextSummary="What pens cost"/>"#)), "{xml}");
+        let mut pkg = Package::read(&back.save().unwrap()).unwrap();
+        pkg.replace("xl/tables/table1.xml", xml.replace("<x14:table ", r#"<x14:table altText="Pens" "#).into_bytes()).unwrap();
+        let mut titled = SheetsView::open(&pkg.to_bytes().unwrap(), "table.xlsx").unwrap();
+        titled.set_alt_text("Table1", &AltText::default()).unwrap();
+        assert!(part(&titled.save().unwrap(), "xl/tables/table1.xml").ends_with(&list(r#"<x14:table altText="Pens"/>"#)));
+        back.set_alt_text("Table1", &AltText::default()).unwrap();
+        assert_eq!(part(&back.save().unwrap(), "xl/tables/table1.xml"), part(&was, "xl/tables/table1.xml"));
+        back.undo();
+        assert_eq!(back.tables(0)[0].alt, alt("What pens cost"));
+        back.undo();
         // A second table gets the next name and id.
         back.set_input(0, at("G1"), "Item");
         back.set_input(0, at("G2"), "x");

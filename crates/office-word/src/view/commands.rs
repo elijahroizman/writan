@@ -2442,7 +2442,7 @@ impl WordView {
         self.record(vec![s], Some(Selection::caret(caret)), None);
     }
 
-    fn replace_table(&mut self, path: Path, t: Table, caret: (usize, usize), keep: bool) {
+    pub(super) fn replace_table(&mut self, path: Path, t: Table, caret: (usize, usize), keep: bool) {
         let caret = t.owner(caret.0, caret.1).unwrap_or(caret);
         let root = self.blocks_mut(self.story);
         let s = edit::replace(root, path.container(), path.block(), 1, vec![Block::Table(t)]);
@@ -3296,6 +3296,20 @@ pub(crate) fn table_link_tag(table: &Table) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Sets a table's description, or removes it for `None`.
+pub(super) fn describe_table(table: &mut Table, description: Option<&str>) {
+    let mut tbl = table.origin.get().filter(|o| o.is(ns::W, "tbl")).cloned().unwrap_or_else(office_core::formats::docx::plain_table);
+    if tbl.child(ns::W, "tblPr").is_none() {
+        tbl.children.insert(0, office_core::xml::Node::Element(Element::new(ns::W, "tblPr")));
+    }
+    let pr = tbl.child_or_insert(ns::W, "tblPr");
+    match description {
+        Some(d) => pr.place(Element::new(ns::W, "tblDescription").with_attr(ns::W, "val", d), &[&["tblDescription"], &["tblPrChange"]]),
+        None => pr.clear(ns::W, &["tblDescription"]),
+    }
+    table.origin = Origin::new(tbl);
+}
+
 fn build_linked_table(tag: &str, rows: &[Vec<LinkedCell>], width: Emu) -> Table {
     let row_count = rows.len().clamp(1, 200);
     let col_count = rows.iter().map(Vec::len).max().unwrap_or(1).clamp(1, 63);
@@ -3336,12 +3350,7 @@ fn build_linked_table(tag: &str, rows: &[Vec<LinkedCell>], width: Emu) -> Table 
 
 fn strip_link_tag_in_table(table: &mut Table, tag: &str) {
     if table_link_tag(table).as_deref() == Some(tag) {
-        if let Some(mut tbl_el) = table.origin.get().cloned() {
-            if let Some(pr) = tbl_el.child_mut(ns::W, "tblPr") {
-                pr.children.retain(|n| !matches!(n, office_core::xml::Node::Element(e) if e.is(ns::W, "tblDescription")));
-            }
-            table.origin = Origin::new(tbl_el);
-        }
+        describe_table(table, None);
     }
     for row in &mut table.rows {
         for cell in &mut row.cells {
