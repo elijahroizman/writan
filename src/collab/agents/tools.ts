@@ -22,7 +22,7 @@ import { AGENTS, type Agent, type OtherAgent } from './identity'
 import { describeSheetsPlace, findInSheets, readSheets, replaceInSheets, SHEETS_TOOLS, sheetsTool, viewSheet } from './sheets'
 import { findInSlides, readSlides, SLIDES_TOOLS, slidesChanges, slidesTool, snapshotSlides, viewSlide } from './slides'
 import { runThemeTool, THEME_TOOLS } from './theme'
-import { findInWord, History, readWord, snapshotWord, viewPage, WORD_TOOLS, wordChanges, wordTool } from './word'
+import { findInWord, History, readWord, snapshotWord, viewPage, WORD_FORMAT, WORD_TOOLS, wordChanges, wordTool } from './word'
 
 export { ToolError } from './common'
 
@@ -357,10 +357,10 @@ const SHARED_TOOLS: Tool[] = [
         find: { type: 'string', description: 'Only this text, each time it occurs.' },
         like: { type: ['integer', 'string'], description: 'Word: a paragraph to copy all the formatting of, before the rest.' },
         ...TEXT_FORMAT,
-        style: { type: 'string', description: 'Word: like "Heading 1" or "Normal".' },
+        style: { type: 'string', description: 'Word: like "Heading 1" or "Normal". One for words goes on `find`.' },
         highlight: { type: 'string', enum: HIGHLIGHTS, description: 'Word.' },
         list: { type: 'string', enum: ['bullet', 'numbered', 'none'], description: 'Word.' },
-        line_spacing: { type: 'number', description: 'Word: a multiple, like 1.15.' },
+        ...WORD_FORMAT,
       },
       required: ['document'],
     },

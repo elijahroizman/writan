@@ -159,6 +159,7 @@ pub fn read_run_props(rpr: &Element) -> RunProps {
             "subscript" => Some(Baseline::Subscript),
             _ => None,
         }),
+        spacing: rpr.child(ns::W, "spacing").and_then(val).and_then(|v| Emu::parse(v, Emu::PER_TWIP)),
         style: rpr.child(ns::W, "rStyle").and_then(val).map(str::to_string),
         lang: rpr.child(ns::W, "lang").and_then(val).map(str::to_string),
     }
@@ -464,6 +465,12 @@ pub fn patch_run_props(props: &RunProps, rpr: &mut Element, theme: &crate::drawi
             None => rpr.clear(ns::W, &["vertAlign"]),
         }
     }
+    if props.spacing != old.spacing {
+        match props.spacing {
+            Some(s) => rpr.place(w_val("spacing", s.twips().to_string()), RPR),
+            None => rpr.clear(ns::W, &["spacing"]),
+        }
+    }
     if props.lang != old.lang {
         match &props.lang {
             Some(l) => {
@@ -648,6 +655,7 @@ mod write_tests {
             color: Some(Color::scheme("accent1").with("lumMod", 74_902)),
             highlight: Some(Color::rgb(Rgb(255, 255, 0))),
             baseline: Some(Baseline::Superscript),
+            spacing: Some(Emu::from_twips(-15)),
             style: Some("Strong".into()),
             lang: Some("en-GB".into()),
             ..Default::default()
@@ -660,7 +668,23 @@ mod write_tests {
         let names: Vec<&str> = rpr.elements().map(|e| e.local.as_str()).collect();
         assert_eq!(
             names,
-            ["rStyle", "rFonts", "b", "bCs", "i", "iCs", "dstrike", "color", "sz", "szCs", "highlight", "u", "vertAlign", "lang"]
+            [
+                "rStyle",
+                "rFonts",
+                "b",
+                "bCs",
+                "i",
+                "iCs",
+                "dstrike",
+                "color",
+                "spacing",
+                "sz",
+                "szCs",
+                "highlight",
+                "u",
+                "vertAlign",
+                "lang"
+            ]
         );
         assert_eq!(rpr.child(ns::W, "color").unwrap().attr_ns(ns::W, "themeShade"), Some("BF"));
 
