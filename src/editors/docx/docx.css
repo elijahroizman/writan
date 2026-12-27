@@ -240,6 +240,18 @@
   max-height: calc(100vh - 48px);
 }
 
+/* A list's levels beside the picked one's settings. */
+.list-dialog {
+  width: min(560px, calc(100% - 32px));
+}
+
+.list-columns {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr);
+  gap: 16px;
+  min-height: 0;
+}
+
 .style-fields {
   display: grid;
   gap: 8px;

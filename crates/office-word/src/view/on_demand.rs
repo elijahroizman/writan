@@ -19,7 +19,7 @@ use super::border_art;
 use super::drawings::Shapes;
 use super::resolve::resolved_latex_spec;
 use super::vml;
-use super::{ParaFormat, StyleDraft, WordView};
+use super::{ListDraft, ParaFormat, StyleDraft, WordView};
 
 on_demand! {
     /// The shapes of the SmartArt diagram `data`, which sits in `part`.
@@ -135,6 +135,19 @@ on_demand! {
         true
     }
 
+    /// The list the caret is in (a [`ListLook`](super::list_make::ListLook)), as JSON.
+    fn read_list(view: &WordView) -> Option<String>, else None;
+    {
+        serde_json::to_string(&view.list_look()?).ok()
+    }
+
+    /// Changes it, or makes one, as `draft` (a [`ListDraft`]) says. Says whether it could.
+    fn change_list(view: &mut WordView, draft: &Value) -> bool, else false;
+    {
+        let Ok(draft) = serde_json::from_value::<ListDraft>(draft.clone()) else { return false };
+        view.save_list(&draft)
+    }
+
     /// Takes the math font. The app sends it once this code is here.
     fn math_font(bytes: Vec<u8>) -> bool, else false;
     {
@@ -163,6 +176,15 @@ pub fn para_format(view: &WordView) -> Option<String> {
 
 pub fn set_para_format(view: &mut WordView, set: &Value) -> bool {
     change_paragraphs(view, set)
+}
+
+/// The same for the levels of the list the caret is in.
+pub fn list_look(view: &WordView) -> Option<String> {
+    read_list(view)
+}
+
+pub fn save_list(view: &mut WordView, draft: &Value) -> bool {
+    change_list(view, draft)
 }
 
 /// A quiet box where something is that isn't drawn, or not yet.

@@ -383,7 +383,7 @@ fn leaving_lists_resets_indent_and_is_undoable() {
             assert_eq!(crate::list_labels(&v.doc), vec![None]);
             assert_eq!(normal.props.indent_start, None);
             assert_eq!(normal.props.indent_first_line, None);
-            assert_eq!(normal.props.style, None);
+            assert_eq!(normal.props.style.as_deref(), Some("Normal"));
             v.undo();
             let restored = pos::para(v.blocks(StoryId::Body), &path).unwrap();
             assert_eq!(restored.props, listed.props);
