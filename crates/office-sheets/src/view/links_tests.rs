@@ -143,10 +143,21 @@ fn formulas_and_places_are_found() {
     v.set_input(0, at("D1"), r#"=HYPERLINK("https://example.com/"&B1,"Go")"#);
     v.set_input(0, at("D2"), r##"=HYPERLINK("#Sheet2!A1")"##);
     v.set_input(0, at("D3"), "=1+1");
+    v.set_input(0, at("D4"), r#"=HYPERLINK("https://example.com/"&ROW(),"Go")"#);
     let link = |cell: &str| v.cell_info(0, at(cell)).link.map(|l| (l.address, l.formula));
     assert_eq!(link("D1"), Some(("https://example.com/4".into(), true)));
     assert_eq!(link("D2"), Some(("#Sheet2!A1".into(), true)));
     assert_eq!(link("D3"), None);
+    assert_eq!(link("D4"), Some(("https://example.com/4".into(), true)));
+    // Linking cells doesn't cover up a formula's link, wherever in them it is.
+    assert!(v.set_link(0, Range::parse("C1:D2").unwrap(), Some("https://over.example")).unwrap_err().starts_with("D1’s"));
+    let mut table = open(&from_excel());
+    for (cell, text) in [("F1", "Page"), ("F2", "one"), ("F3", "two"), ("G1", "Link")] {
+        table.set_input(0, at(cell), text);
+    }
+    table.create_table(0, Range::parse("F1:G3").unwrap()).unwrap();
+    table.set_input(0, at("G3"), r#"=HYPERLINK("https://example.com/"&[@Page],"Go")"#);
+    assert_eq!(table.cell_info(0, at("G3")).link.unwrap().address, "https://example.com/two");
     let place = |text: &str| v.find_place(0, text).map(|(s, r)| (s, r.to_string()));
     assert_eq!(place("Sheet2!$B$2"), Some((1, "B2".into())));
     assert_eq!(place("#'Sheet2'!A1:C3"), Some((1, "A1:C3".into())));
@@ -177,5 +188,41 @@ fn links_are_shared() {
         room.send(0);
         room.sync();
         assert!(says(&room.views[0], 0).contains(&"A4 https://changed.example".to_string()), "{:?}", says(&room.views[0], 0));
+    }
+}
+
+#[test]
+fn two_people_changing_the_same_links() {
+    let bytes = from_excel();
+    let (hers, mine) = (Some("https://hers.example"), Some("https://mine.example"));
+    // What each of them does, and how many are told their change is lost when each is first.
+    type Change = (&'static str, Option<&'static str>);
+    let cases: [(Change, Change, usize); 6] = [
+        (("C1:C3", hers), ("C2", mine), 1),
+        (("A1", hers), ("A1", None), 1),
+        (("A4:A6", hers), ("A5", mine), 1),
+        (("A4:A6", hers), ("A5", None), 1),
+        (("A1", None), ("A1", None), 0),
+        (("A5", None), ("A5", None), 0),
+    ];
+    for (one, other, lost) in cases {
+        for first in [0, 1] {
+            let mut room = TestRoom::from_views((0..2).map(|_| open(&bytes)).collect());
+            let mut alone = open(&bytes);
+            let changes = [one, other];
+            set(&mut alone, changes[first].0, changes[first].1);
+            for (view, (range, address)) in room.views.iter_mut().zip(changes) {
+                set(view, range, address);
+            }
+            room.send(first);
+            room.send(1 - first);
+            room.sync();
+            for v in &room.views {
+                assert_eq!(says(v, 0), says(&alone, 0), "{one:?} {other:?}, {first} first");
+                assert_eq!(v.cell_info(0, at("A1")).underline, alone.cell_info(0, at("A1")).underline);
+            }
+            let told: Vec<_> = room.views.iter().map(|v| v.collab_lost().as_array().unwrap().len()).collect();
+            assert_eq!((told[first], told[1 - first]), (0, lost), "{one:?} {other:?}, {first} first");
+        }
     }
 }

@@ -22,7 +22,8 @@ export async function openCellLink(engine: SheetsEngine, address: string, book: 
   }
   const file = SCHEME.test(address) && !/^(file:|[a-z]:[\\/])/i.test(address) ? null : filePath(address, book)
   if (!file || !kindFromPath(file)) return openExternal(address)
-  if (!isTauri || !book || book.startsWith('browser:')) {
+  const beside = !/^([a-z]:)?[\\/]/i.test(file)
+  if (!isTauri || (beside && (!book || book.startsWith('browser:')))) {
     await showMessage(isTauri ? 'It’s a file beside this workbook. Save the workbook first, so Writan knows where to look.' : 'It’s a file on a computer, which the browser can’t open.', 'Can’t open the link')
     return
   }
