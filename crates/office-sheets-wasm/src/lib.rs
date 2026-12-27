@@ -48,7 +48,7 @@ enum Cmd {
     BeginGroup,
     EndGroup,
     CopyFormat { sheet: usize, range: R, exact: Option<bool> },
-    PaintFormat { sheet: usize, range: R, look: String },
+    PaintFormat { sheet: usize, range: R, look: String, exact: Option<bool> },
     ColumnWidth { sheet: usize, col: u32, px: Option<f64> },
     RowHeight { sheet: usize, row: u32, px: Option<f64> },
     ShiftRows { sheet: usize, at: u32, n: i64 },
@@ -487,7 +487,9 @@ impl SheetsDoc {
             Cmd::BeginGroup => v.begin_group(),
             Cmd::EndGroup => v.end_group(),
             Cmd::CopyFormat { sheet, range, exact } => out = serde_json::json!(v.copy_format(sheet, range.range(), exact == Some(true))),
-            Cmd::PaintFormat { sheet, range, look } => out = serde_json::json!(v.paint_format(sheet, range.range(), &look)),
+            Cmd::PaintFormat { sheet, range, look, exact } => {
+                out = serde_json::json!(v.paint_format(sheet, range.range(), &look, exact == Some(true)))
+            }
             Cmd::ColumnWidth { sheet, col, px } => v.set_column_width(sheet, col, px),
             Cmd::RowHeight { sheet, row, px } => v.set_row_height(sheet, row, px),
             Cmd::ShiftRows { sheet, at, n } => v.shift_rows(sheet, at, n),
