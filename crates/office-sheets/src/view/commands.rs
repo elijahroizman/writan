@@ -1514,7 +1514,7 @@ impl SheetsView {
         self.pending_cut.as_ref().filter(|cut| self.sheets().get(sheet).is_some_and(|s| s.name == cut.sheet))
     }
 
-    fn cancel_cut_on_sheet(&mut self, sheet: usize) {
+    pub(super) fn cancel_cut_on_sheet(&mut self, sheet: usize) {
         if self.cut_on_sheet(sheet).is_some() {
             self.pending_cut = None;
         }

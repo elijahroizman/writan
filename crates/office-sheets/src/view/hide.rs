@@ -53,8 +53,9 @@ fn usual_height(s: &Sheet) -> String {
     format.and_then(|f| f.attr("defaultRowHeight")).unwrap_or("15").to_string()
 }
 
-fn says_nothing(row: &Element) -> bool {
-    row.attrs.iter().all(|a| matches!(a.local.as_str(), "r" | "spans")) && row.children.is_empty()
+/// Whether a row's markup says no more than where it is. Sending it can leave namespaces behind.
+pub(super) fn says_nothing(row: &Element) -> bool {
+    row.attrs.iter().all(|a| a.is_ns_decl() || a.ns.is_none() && matches!(a.local.as_str(), "r" | "spans")) && row.children.is_empty()
 }
 
 /// Shows `n` rows just put in at `at` of a sheet that hides what its file doesn't mention, if those beside them show.

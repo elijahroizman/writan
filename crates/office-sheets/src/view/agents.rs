@@ -131,7 +131,7 @@ pub(super) fn same_origin(a: &Origin, b: &Origin) -> bool {
 /// [`same_origin`] for rows, whose markup can also say where they are.
 pub(super) fn same_row(a: &Origin, b: &Origin) -> bool {
     let bare = |o: &Origin| super::commands::clear_attr(&super::commands::clear_attr(o, "r"), "spans").get().cloned();
-    let says = |e: Option<Element>| e.filter(|e| !e.attrs.is_empty() || !e.children.is_empty()).map(|e| e.to_xml_string());
+    let says = |e: Option<Element>| e.filter(|e| !super::hide::says_nothing(e)).map(|e| e.to_xml_string());
     same_origin(a, b) || says(bare(a)) == says(bare(b))
 }
 

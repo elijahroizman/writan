@@ -35,6 +35,7 @@ mod rules;
 mod slicers;
 mod sort;
 mod sparks;
+pub mod subtotal;
 mod table_look;
 mod turned;
 
