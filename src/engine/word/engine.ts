@@ -55,7 +55,7 @@ export interface WordState {
     rotationDegrees: number
     media: string
   } | null
-  /** The alt text of the picture or drawing that's selected. */
+  /** The alt text of the picture or drawing that's selected, or of the table the caret is in. */
   alt?: AltText
   /** It can be marked decorative. */
   decorates: boolean

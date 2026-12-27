@@ -2442,7 +2442,7 @@ impl WordView {
         self.record(vec![s], Some(Selection::caret(caret)), None);
     }
 
-    fn replace_table(&mut self, path: Path, t: Table, caret: (usize, usize), keep: bool) {
+    pub(super) fn replace_table(&mut self, path: Path, t: Table, caret: (usize, usize), keep: bool) {
         let caret = t.owner(caret.0, caret.1).unwrap_or(caret);
         let root = self.blocks_mut(self.story);
         let s = edit::replace(root, path.container(), path.block(), 1, vec![Block::Table(t)]);
@@ -3294,6 +3294,17 @@ pub(crate) fn table_link_tag(table: &Table) -> Option<String> {
         .and_then(|o| o.path(ns::W, &["tblPr", "tblDescription"]))
         .and_then(|e| e.attr_ns(ns::W, "val").or_else(|| e.attr("val")))
         .map(str::to_string)
+}
+
+/// Sets a table's description, or removes it for `None`.
+pub(super) fn describe_table(table: &mut Table, description: Option<&str>) {
+    let mut tbl = table.origin.get().filter(|o| o.is(ns::W, "tbl")).cloned().unwrap_or_else(office_core::formats::docx::plain_table);
+    let pr = tbl.child_or_insert(ns::W, "tblPr");
+    match description {
+        Some(d) => pr.place(Element::new(ns::W, "tblDescription").with_attr(ns::W, "val", d), &[&["tblDescription"], &["tblPrChange"]]),
+        None => pr.clear(ns::W, &["tblDescription"]),
+    }
+    table.origin = Origin::new(tbl);
 }
 
 fn build_linked_table(tag: &str, rows: &[Vec<LinkedCell>], width: Emu) -> Table {

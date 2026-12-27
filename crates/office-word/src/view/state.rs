@@ -58,7 +58,7 @@ pub struct WordState {
     pub image: Option<ImageState>,
     /// A drawing is selected.
     pub drawing: bool,
-    /// The alt text of the picture or drawing that's selected.
+    /// The alt text of the picture or drawing that's selected, or of the table the caret is in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alt: Option<office_core::drawing::AltText>,
     /// It can be marked decorative.
