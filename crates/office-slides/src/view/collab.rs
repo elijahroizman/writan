@@ -734,23 +734,32 @@ impl Shared for SlidesView {
             SStep::Setting { name, before, .. } if self.setting(name) != before.as_deref() => return Back::Stays,
             _ => {}
         }
-        // A slide someone put in another section since stays in it.
-        let kept = match step {
-            SStep::Deck { before, after } => {
-                let mut after = after.clone();
-                if super::sections::keep_moved(self.slides(), before, &mut after) && !self.in_sections(&after) {
-                    return Back::Stays;
-                }
-                Some(SStep::Deck { before: before.clone(), after })
-            }
-            _ => None,
+        let SStep::Deck { before, after } = step else {
+            let sent = self.send_step(step);
+            return match self.take_step(&sent, None) {
+                Some(done) => Back::Done(done),
+                None if whole => Back::Stays,
+                None => self.merge_back(step),
+            };
         };
-        let step = kept.as_ref().unwrap_or(step);
-        let sent = self.send_step(step);
-        match self.take_step(&sent, None) {
+        // A slide someone put in another section since stays in it.
+        let mut to = after.clone();
+        super::sections::keep_moved(self.slides(), before, &mut to);
+        let step = SStep::Deck { before: before.clone(), after: to };
+        let sent = self.send_step(&step);
+        let misplaced = self.misplaces(before);
+        let back = match self.take_step(&sent, None) {
             Some(done) => Back::Done(done),
             None if whole => Back::Stays,
-            None => self.merge_back(step),
+            None => self.merge_back(&step),
+        };
+        match back {
+            // The slides can't be in this order and in the sections others have given them.
+            Back::Done(done) if !misplaced && self.misplaces(before) => {
+                self.revert_step(&done);
+                Back::Stays
+            }
+            back => back,
         }
     }
 
@@ -2055,6 +2064,32 @@ mod tests {
         // So it's B that's undone, and its slide goes to the one before.
         assert_eq!(room.agree(), ["One", "Two", "Four", "Three"]);
         assert_eq!(is(&room.views[1]), "A 2, C 2");
+        // The same for a section started on a slide added since.
+        let mut room = one_section();
+        room.views[0].add_section(2, Some("B"));
+        let a = section_id(&room.views[0], "A");
+        room.views[0].move_slide_to(3, 2, Some(&a));
+        room.sync();
+        room.views[1].duplicate_slides(&[2]);
+        room.views[1].add_section(3, Some("C"));
+        room.sync();
+        assert_eq!(is(&room.views[0]), "A 3, C 1, B 1");
+        room.views[0].undo();
+        room.sync();
+        room.agree();
+        assert!(is(&room.views[1]).contains("C 2"), "{}", is(&room.views[1]));
+        // A deleted slide comes back though its section is gone.
+        let mut room = one_section();
+        room.views[0].add_section(2, Some("B"));
+        room.views[0].delete_slides(&[3]);
+        room.sync();
+        let b = section_id(&room.views[1], "B");
+        room.views[1].remove_section(&b, false);
+        room.sync();
+        assert!(room.views[0].undo());
+        room.sync();
+        assert_eq!(room.agree(), ["One", "Two", "Three", "Four"]);
+        assert_eq!(is(&room.views[1]), "A 4");
         // A section moved, and another renamed.
         let mut room = one_section();
         room.views[0].add_section(3, Some("B"));
