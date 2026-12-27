@@ -54,7 +54,7 @@ import { CheckSection } from '../../check/CheckSection'
 import type { MenuEntry } from '../../components/ui'
 import { Button, CenterState, ColorField, IconButton, NumberField, PopoverMenu, Section, Segmented, SelectField, TextField } from '../../components/ui'
 import { useEngineSelector } from '../../engine/selector'
-import type { ChartKind, ChartView, SelectionStats, SortPlan } from '../../engine/sheets/engine'
+import type { ChartKind, ChartView, SelectionStats, SortPlan, SubtotalPlan } from '../../engine/sheets/engine'
 import { forgetCopy, readClipboard } from '../../engine/sheets/clipboard'
 import { columnName, SheetsEngine } from '../../engine/sheets/engine'
 import { a1, callAt, canPointAt, nameAt, quoteSheet, REF_COLORS, refsIn } from '../../engine/sheets/formula'
@@ -75,7 +75,7 @@ import { LinkSection } from './LinkPanel'
 import { openCellLink } from './links'
 import { HeaderDialog, PageSetupSection, type SetPage } from './PageSetup'
 import { ConditionalSection, TableSection, ValidationSection } from './RulesPanel'
-import { FilterMenu, SortDialog, SortFilterSection, type SortFilterActions } from './SortFilter'
+import { FilterMenu, SortDialog, SortFilterSection, SubtotalDialog, type SortFilterActions } from './SortFilter'
 import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
 import { registerOpenWorkbook, updateOpenWorkbookMeta } from '../../links/excelLinks'
@@ -202,6 +202,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const [filterMenu, setFilterMenu] = useState<{ row: number; col: number; anchor: { x: number; y: number } } | null>(null)
   const [headers, setHeaders] = useState<PageSetup | null>(null)
   const [sortPlan, setSortPlan] = useState<{ plan: SortPlan; col: number } | null>(null)
+  const [subtotalPlan, setSubtotalPlan] = useState<{ plan: SubtotalPlan; col: number } | null>(null)
   const [renamingSheet, setRenamingSheet] = useState<number | null>(null)
   const restoreSheetFocus = useRef<number | null>(null)
   const [findOpen, setFindOpen] = useState<false | 'find' | 'replace'>(false)
@@ -732,6 +733,12 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       if ('error' in plan) void showDialog({ kind: 'info', title: 'Can’t sort these cells', message: plan.error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
       else setSortPlan({ plan, col: engine.state.anchor[1] })
     },
+    openSubtotals: () => {
+      flushDraft()
+      const plan = engine.subtotalPlan()
+      if ('error' in plan) void showDialog({ kind: 'info', title: 'Can’t add subtotals here', message: plan.error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
+      else setSubtotalPlan({ plan, col: engine.state.anchor[1] })
+    },
     toggleFilter: () => tell('Can’t filter these cells', { cmd: 'toggleFilter', sheet: engine.state.sheet, range: engine.range }),
     clearFilter: (row, col) => tell('Can’t clear the filter', { cmd: 'clearFilter', sheet: engine.state.sheet, row, col }),
     reapplyFilter: (row, col) => tell('Can’t filter again', { cmd: 'reapplyFilter', sheet: engine.state.sheet, row, col }),
@@ -929,7 +936,22 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const groupMenu = (x: number, y: number) => {
     const { r0, c0, r1, c1 } = engine.range
     const [group, ungroup] = groupItems(false, c0, c1)
-    setMenu({ x, y, items: [...groupItems(true, r0, r1), { ...group, separatorBefore: true }, ungroup] })
+    const sheet = engine.state.sheet
+    const { summaryAbove, summaryLeft, rowGroups, colGroups } = engine.geometryOf(sheet).info
+    const range = r0 === r1 && c0 === c1 ? null : engine.range
+    setMenu({
+      x,
+      y,
+      items: [
+        ...groupItems(true, r0, r1),
+        { ...group, separatorBefore: true },
+        ungroup,
+        { label: 'Auto outline', separatorBefore: true, onSelect: () => tell('Can’t make an outline', { cmd: 'autoOutline', sheet, range }) },
+        { label: 'Clear outline', disabled: !rowGroups && !colGroups, onSelect: () => run({ cmd: 'clearOutline', sheet }) },
+        { label: summaryAbove ? 'Put total rows below' : 'Put total rows above', separatorBefore: true, onSelect: () => run({ cmd: 'setSummary', sheet, rows: true, first: !summaryAbove }) },
+        { label: summaryLeft ? 'Put total columns on the right' : 'Put total columns on the left', onSelect: () => run({ cmd: 'setSummary', sheet, rows: false, first: !summaryLeft }) },
+      ],
+    })
   }
 
   /** Hiding and showing the rows or columns whose headings are selected. */
@@ -1103,6 +1125,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       sortFilter: {
         sort: (keys, how) => actionsRef.current.sortFilter.sort(keys, how),
         openSort: () => actionsRef.current.sortFilter.openSort(),
+        openSubtotals: () => actionsRef.current.sortFilter.openSubtotals(),
         toggleFilter: () => actionsRef.current.sortFilter.toggleFilter(),
         clearFilter: (row, col) => actionsRef.current.sortFilter.clearFilter(row, col),
         reapplyFilter: (row, col) => actionsRef.current.sortFilter.reapplyFilter(row, col),
@@ -1273,6 +1296,26 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             setSortPlan(null)
             focusCells()
             sortFilter.sort(keys, { header })
+          }}
+        />
+      )}
+      {subtotalPlan && (
+        <SubtotalDialog
+          plan={subtotalPlan.plan}
+          col={subtotalPlan.col}
+          onClose={() => {
+            setSubtotalPlan(null)
+            focusCells()
+          }}
+          onAdd={(how) => {
+            setSubtotalPlan(null)
+            focusCells()
+            tell('Can’t add subtotals here', { cmd: 'subtotal', sheet: engine.state.sheet, range: engine.range, how })
+          }}
+          onRemove={() => {
+            setSubtotalPlan(null)
+            focusCells()
+            tell('Can’t remove subtotals here', { cmd: 'removeSubtotals', sheet: engine.state.sheet, range: engine.range })
           }}
         />
       )}

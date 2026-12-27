@@ -127,37 +127,40 @@ fn styles<'a>(v: &WordView, sheet: &'a XmlDoc, t: &Table) -> Vec<&'a Element> {
     chain.iter().filter_map(|s| find(&s.id)).collect()
 }
 
-/// The parts of a table's style that are for one cell, the least important first.
-fn parts<'a>(styles: &[&'a Element], t: &Table, r: usize, c: usize) -> Vec<&'a Element> {
-    let names = cell_parts(t, r, c);
-    let of = |name: &&str| {
-        let name = name.to_string();
-        styles.iter().flat_map(move |s| {
-            let name = name.clone();
-            s.children_named(ns::W, "tblStylePr").filter(move |p| p.attr_ns(ns::W, "type") == Some(name.as_str())).collect::<Vec<_>>()
-        })
-    };
-    names.iter().rev().flat_map(of).collect()
+/// The parts of a table's style that are for one cell, the least important first, and which of the cell's
+/// sides are the part's own: top, right, bottom and left.
+fn parts<'a>(v: &WordView, styles: &[&'a Element], t: &Table, r: usize, c: usize) -> Vec<(&'a Element, [bool; 4])> {
+    let id = t.style.as_deref().or(v.extras.default_table.as_deref());
+    let bands = id.and_then(|id| v.extras.table_styles.get(id)).map_or([None; 2], |look| look.bands);
+    let mut out = Vec::new();
+    for part in cell_parts(t, bands, r, c).iter().rev() {
+        for s in styles {
+            let own = s.children_named(ns::W, "tblStylePr").filter(|p| p.attr_ns(ns::W, "type") == Some(part.name));
+            out.extend(own.map(|p| (p, part.edges)));
+        }
+    }
+    out
 }
 
 /// What a cell gets from its table and the table's style, as [`flat`] has it.
-fn inherited(styles: &[&Element], t: &Table, r: usize, c: usize) -> Element {
+fn inherited(v: &WordView, styles: &[&Element], t: &Table, r: usize, c: usize) -> Element {
     let mut out = Element::new(ns::W, "tcPr");
     let Some(cell) = t.rows.get(r).and_then(|row| row.cells.get(c)) else { return out };
     let ncols = t.columns.len().max(t.rows.iter().map(|r| r.cells.len()).max().unwrap_or(0));
     let last = (r + cell.row_span.max(1) as usize >= t.rows.len(), c + cell.col_span.max(1) as usize >= ncols);
+    let sides = |out: &mut Element, b: &Element, edges: [bool; 4]| {
+        let named = [("top", "top", "insideH"), ("right", "end", "insideV"), ("bottom", "bottom", "insideH"), ("left", "start", "insideV")];
+        for ((side, strict, inside), edge) in named.into_iter().zip(edges) {
+            let outer = || b.child(ns::W, side).or_else(|| b.child(ns::W, strict));
+            if let Some(e) = if edge { outer() } else { b.child(ns::W, inside) } {
+                put_side(out, "tcBorders", e, side);
+            }
+        }
+    };
     let whole = |out: &mut Element, pr: Option<&Element>| {
         let Some(pr) = pr else { return };
         if let Some(b) = pr.child(ns::W, "tblBorders") {
-            let edges =
-                [("top", "insideH", r == 0), ("bottom", "insideH", last.0), ("left", "insideV", c == 0), ("right", "insideV", last.1)];
-            for (side, inside, edge) in edges {
-                let strict = if side == "left" { "start" } else { "end" };
-                let outer = || b.child(ns::W, side).or_else(|| b.child(ns::W, strict).filter(|_| matches!(side, "left" | "right")));
-                if let Some(e) = if edge { outer() } else { b.child(ns::W, inside) } {
-                    put_side(out, "tcBorders", e, side);
-                }
-            }
+            sides(out, b, [r == 0, last.1, last.0, c == 0]);
         }
         for side in pr.child(ns::W, "tblCellMar").into_iter().flat_map(Element::elements) {
             put_side(out, "tcMar", side, &side.local);
@@ -176,8 +179,16 @@ fn inherited(styles: &[&Element], t: &Table, r: usize, c: usize) -> Element {
         lay(&mut out, s.child(ns::W, "tcPr"));
     }
     whole(&mut out, t.origin.get().and_then(|o| o.child(ns::W, "tblPr")));
-    for part in parts(styles, t, r, c) {
-        lay(&mut out, part.child(ns::W, "tcPr"));
+    for (part, edges) in parts(v, styles, t, r, c) {
+        let Some(mut pr) = part.child(ns::W, "tcPr").cloned() else { continue };
+        if let Some(b) = pr.child(ns::W, "tcBorders").cloned() {
+            sides(&mut out, &b, edges);
+            for name in ["tl2br", "tr2bl"] {
+                b.child(ns::W, name).into_iter().for_each(|e| put_side(&mut out, "tcBorders", e, name));
+            }
+            pr.clear(ns::W, &["tcBorders"]);
+        }
+        lay(&mut out, Some(&pr));
     }
     // One that says it has none has none.
     let none = |e: &Element| e.local.starts_with("tcBorders") && matches!(e.attr_ns(ns::W, "val"), Some("nil" | "none"));
@@ -198,14 +209,15 @@ impl WordView {
     pub(super) fn table_ink(&self, sheet: &XmlDoc, path: &Path) -> Vec<Element> {
         let Some((_, r, c, t)) = self.table_of(path) else { return Vec::new() };
         let styles = styles(self, sheet, t);
-        styles.iter().copied().chain(parts(&styles, t, r, c)).filter_map(|s| s.child(ns::W, "rPr").cloned()).collect()
+        let parts = parts(self, &styles, t, r, c).into_iter().map(|p| p.0);
+        styles.iter().copied().chain(parts).filter_map(|s| s.child(ns::W, "rPr").cloned()).collect()
     }
 
     /// How the cell around `path` looks: what it says itself, and what it inherits.
     pub(super) fn cell_look(&self, sheet: &XmlDoc, path: &Path) -> Option<(Element, Element)> {
         let (_, r, c, t) = self.table_of(path)?;
         let own = flat(&markup(t.rows.get(r)?.cells.get(c)?, &self.theme()));
-        Some((own, inherited(&styles(self, sheet, t), t, r, c)))
+        Some((own, inherited(self, &styles(self, sheet, t), t, r, c)))
     }
 
     /// Gives the cells around `paths` a copied look, and what's beside them the same line between them.
@@ -227,7 +239,7 @@ impl WordView {
             let mut now = was.clone();
             for &(r, c) in &cells {
                 let Some(cell) = now.rows.get_mut(r).and_then(|row| row.cells.get_mut(c)).filter(|c| !c.covered) else { continue };
-                let under_it = inherited(&styles, &was, r, c);
+                let under_it = inherited(self, &styles, &was, r, c);
                 let look = settle(own, under, &under_it, &CELL);
                 self.put_cell(cell, |pr| with_look(pr, &look), &theme);
                 let (down, across) = (cell.row_span.max(1) as usize, cell.col_span.max(1) as usize);

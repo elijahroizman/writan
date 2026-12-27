@@ -35,6 +35,7 @@ mod rules;
 mod slicers;
 mod sort;
 mod sparks;
+pub mod subtotal;
 mod table_look;
 mod turned;
 
@@ -87,6 +88,9 @@ impl SheetSel {
     }
 }
 
+/// A row, and its XML metadata as it was and became. `None`: no row, unless it holds cells.
+pub type RowChange = (u32, Option<office_core::model::Origin>, Option<office_core::model::Origin>);
+
 /// One change, for undo.
 #[derive(Clone, Debug)]
 pub enum CStep {
@@ -100,8 +104,8 @@ pub enum CStep {
         before_size: Option<(u32, u32)>,
         after_size: Option<(u32, u32)>,
     },
-    /// One row's XML metadata (height, hidden). `None` means the row did not exist.
-    RowOrigin { sheet: usize, row: u32, before: Option<office_core::model::Origin>, after: Option<office_core::model::Origin> },
+    /// Rows' XML metadata (height, hidden, group), from the top.
+    Rows { sheet: usize, rows: Vec<RowChange> },
     /// A sheet's merged ranges (any cleared cells go in a companion `Cells` step).
     Merges { sheet: usize, before: Vec<Range>, after: Vec<Range> },
     /// A sheet inserted at `index` (e.g. `add_sheet`, or the inverse of `RemoveSheet`).
@@ -235,8 +239,19 @@ impl Step for CStep {
                         approx_origin_bytes(before_origin) + approx_origin_bytes(after_origin)
                     }
                 }
-                CStep::RowOrigin { before, after, .. } => {
-                    before.as_ref().map_or(0, approx_origin_bytes) + after.as_ref().map_or(0, approx_origin_bytes)
+                CStep::Rows { rows, .. } => {
+                    // Many rows can share one's markup.
+                    let mut last = (0, 0);
+                    let mut own = |o: &Option<office_core::model::Origin>, side: usize| {
+                        let Some(o) = o else { return 0 };
+                        let seen = if side == 0 { &mut last.0 } else { &mut last.1 };
+                        if std::mem::replace(seen, o.id()) == o.id() {
+                            0
+                        } else {
+                            approx_origin_bytes(o)
+                        }
+                    };
+                    std::mem::size_of_val(rows.as_slice()) + rows.iter().map(|(_, a, b)| own(a, 0) + own(b, 1)).sum::<usize>()
                 }
                 CStep::Merges { before, after, .. } => std::mem::size_of_val(before.as_slice()) + std::mem::size_of_val(after.as_slice()),
                 CStep::InsertSheet { sheet, .. } | CStep::RemoveSheet { sheet, .. } => approx_sheet_bytes(sheet),
@@ -476,6 +491,9 @@ pub struct Grid {
     pub content: (u32, u32),
     pub default_width: f64,
     pub default_height: f64,
+    /// Rows with no size in `heights` are hidden, not as high as usual.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rest_hidden: bool,
     /// Columns with their own width: (column, pixels).
     pub widths: Vec<(u32, f64)>,
     /// Rows with their own height: (row, pixels).
@@ -582,6 +600,8 @@ pub struct SheetsView {
     pub(crate) cf_cache: HashMap<usize, crate::conditional::Rules>,
     /// What NOW() and TODAY() give: a serial number.
     pub(crate) now: Option<f64>,
+    /// Rows made for cells where the file hides those it doesn't mention, until they're recorded.
+    hidden_rows: Vec<(usize, u32, office_core::model::Origin)>,
     pending_cut: Option<commands::PendingCut>,
     /// The markup and merged cells whose comments the page has.
     comments_sent: Option<(usize, office_core::model::Origin, Vec<Range>)>,
@@ -764,6 +784,7 @@ impl SheetsView {
             revision: 1,
             grid_revision: 1,
             cf_cache: HashMap::new(),
+            hidden_rows: Vec::new(),
             pending_cut: None,
             comments_sent: None,
             now: None,
@@ -1039,7 +1060,7 @@ impl SheetsView {
                 self.has_formulas = true;
             }
             CStep::SheetMeta { .. }
-            | CStep::RowOrigin { .. }
+            | CStep::Rows { .. }
             | CStep::Merges { .. }
             | CStep::MoveSheet { .. }
             | CStep::HideSheet { .. }
@@ -1331,7 +1352,15 @@ impl SheetsView {
             }
         }
         let mut heights = Vec::new();
+        let rest_hidden = hide::rest_hidden(s);
         for row in &s.rows {
+            if rest_hidden {
+                let o = row.origin.get();
+                let height = o.and_then(|o| o.attr("ht")).and_then(|v| v.parse::<f64>().ok()).filter(|h| h.is_finite() && *h >= 0.0);
+                let shows = !o.is_some_and(|o| hide::is_hidden(o, &hide::SIZE_OF_ROW));
+                heights.push((row.index, if shows { height.map_or(default_height, |h| (h * 96.0 / 72.0).round()) } else { 0.0 }));
+                continue;
+            }
             let Some(o) = row.origin.get() else { continue };
             if o.attr("hidden").and_then(office_core::units::parse_bool).unwrap_or(false) {
                 heights.push((row.index, 0.0));
@@ -1346,7 +1375,7 @@ impl SheetsView {
         let widths = normalize_custom_sizes(widths, cols);
         let heights = normalize_custom_sizes(heights, rows);
         let col_axis = SparseAxis::from_sorted_unique(cols, default_width, &widths);
-        let row_axis = SparseAxis::from_sorted_unique(rows, default_height, &heights);
+        let row_axis = SparseAxis::from_sorted_unique(rows, if rest_hidden { 0.0 } else { default_height }, &heights);
         let ((row_groups, summary_above), (col_groups, summary_left)) = (outline::read(s, true), outline::read(s, false));
         Grid {
             row_groups,
@@ -1358,6 +1387,7 @@ impl SheetsView {
             content,
             default_width,
             default_height,
+            rest_hidden,
             widths,
             heights,
             frozen,

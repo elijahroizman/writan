@@ -744,7 +744,7 @@ impl SheetsView {
         f.el = el.unwrap_or_else(|| x("autoFilter"));
         steps.extend(self.hide_rows(sheet, &f, &old, self.filter_rows(sheet, &f)));
         // Writan doesn't work out the functions that read only what a filter shows.
-        if self.has_formulas && steps.iter().any(|s| matches!(s, CStep::RowOrigin { .. })) && self.reads_visible_rows() {
+        if self.has_formulas && steps.iter().any(|s| matches!(s, CStep::Rows { .. })) && self.reads_visible_rows() {
             crate::excel_mut(&mut self.doc).recalc_on_open = true;
         }
         if !steps.is_empty() {
@@ -863,7 +863,12 @@ impl SheetsView {
             }
         }
         let Some(s) = self.sheets_mut().get_mut(sheet) else { return Vec::new() };
-        changes.into_iter().map(|(row, hide)| set_hidden(s, sheet, row, hide)).collect()
+        let rows: Vec<_> = changes.into_iter().map(|(row, hide)| set_hidden(s, row, hide)).collect();
+        if rows.is_empty() {
+            return Vec::new();
+        }
+        super::commands::put_rows(s, &rows, false);
+        vec![CStep::Rows { sheet, rows }]
     }
 
     /// The sheet's filters that leave rows out.
@@ -930,8 +935,8 @@ impl SheetsView {
     }
 }
 
-/// Hides or shows a row, as a step already done.
-fn set_hidden(s: &mut Sheet, sheet: usize, row: u32, hide: bool) -> CStep {
+/// A row hidden or shown.
+fn set_hidden(s: &Sheet, row: u32, hide: bool) -> super::RowChange {
     let before = s.rows.binary_search_by_key(&row, |r| r.index).ok().map(|i| s.rows[i].origin.clone());
     let mut el = before.as_ref().and_then(Origin::get).cloned().unwrap_or_else(|| x("row"));
     if hide {
@@ -940,9 +945,7 @@ fn set_hidden(s: &mut Sheet, sheet: usize, row: u32, hide: bool) -> CStep {
         el.remove_attr("", "hidden");
     }
     let bare = el.attrs.is_empty() && el.children.is_empty();
-    let after = Some(if bare { Origin::default() } else { Origin::new(el) });
-    super::commands::apply_row_origin(s, row, after.as_ref());
-    CStep::RowOrigin { sheet, row, before, after }
+    (row, before, Some(if bare { Origin::default() } else { Origin::new(el) }))
 }
 
 /// The hidden name Excel keeps for a sheet's filter, for sheets whose filter is new or moved.

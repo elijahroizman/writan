@@ -361,7 +361,7 @@ fn set_flags(root: &mut Element, name: &str, attrs: &[(&str, Option<Option<Strin
 
 impl PagePatch {
     /// Makes the change in a sheet's markup.
-    fn write(&self, root: &mut Element) -> Result<(), String> {
+    pub(super) fn write(&self, root: &mut Element) -> Result<(), String> {
         let on = |v: Option<bool>| v.map(|on| on.then(|| "1".to_string()));
         // `gridLinesSet` can say the lines don't count after all.
         let set = (self.gridlines == Some(true)).then_some(None);
