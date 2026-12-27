@@ -14,7 +14,7 @@ use crate::xml::{ns, Element, Node};
 use crate::Result;
 
 pub const VML: &str = "urn:schemas-microsoft-com:vml";
-pub(super) const VML_OFFICE: &str = "urn:schemas-microsoft-com:office:office";
+pub const VML_OFFICE: &str = "urn:schemas-microsoft-com:office:office";
 /// What Excel adds to a VML shape: which control it is, its state and where it sits.
 pub const VML_EXCEL: &str = "urn:schemas-microsoft-com:office:excel";
 /// Where Excel 2010 names the control a hidden shape stands for.

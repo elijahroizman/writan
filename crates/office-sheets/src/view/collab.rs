@@ -1387,7 +1387,10 @@ impl SheetsView {
             None => self.names_step(),
         };
         if !same_before(&step, &live) {
-            step = with_returned(&made, step, &live, &moves)?;
+            step = match markup_beside(&step, &live) {
+                Some(step) => step,
+                None => with_returned(&made, step, &live, &moves)?,
+            };
         }
         // It has to be all that's changed here, and leave something of the change.
         let still = same_before(&step, &live) && (moves.is_empty() || !same_before(&step, &step.inverse()));
@@ -1538,17 +1541,8 @@ impl SheetsView {
 
     /// A change to a sheet's markup, around what others changed in it since: other columns, or another part.
     fn around_others(&self, step: &CStep) -> CStep {
-        let mut step = step.clone();
-        if let CStep::SheetMeta { sheet, before_origin, after_origin, before_size, .. } = &mut step {
-            if let Some(live) = self.sheets().get(*sheet).filter(|s| s.size == *before_size) {
-                let mut kept = 0;
-                let merged = super::agents::merge_markup(before_origin, &live.origin, after_origin, &mut kept);
-                if kept == 0 {
-                    (*before_origin, *after_origin) = (live.origin.clone(), merged);
-                }
-            }
-        }
-        step
+        let live = step_sheet(step).filter(|_| matches!(step, CStep::SheetMeta { .. })).and_then(|i| self.sheets().get(i));
+        live.and_then(|s| markup_beside(step, &seen(step, s))).unwrap_or_else(|| step.clone())
     }
 
     /// What a sent change to a row's markup makes of it, where it was `was`. The outer `None` when it can't be.
@@ -2438,6 +2432,22 @@ fn past_each(moves: &[Moved], after: Option<&[Moved]>, step: CStep) -> CStep {
         Some(after) => from_to(past_all(moves, step.clone()), past_all(after, step)),
         None => past_all(moves, step),
     }
+}
+
+/// A change to a sheet's markup made to `live`, where others have changed other columns, or another part of it.
+/// `None` when it's something else, or they changed the same.
+fn markup_beside(step: &CStep, live: &CStep) -> Option<CStep> {
+    let CStep::SheetMeta { sheet, before_origin, after_origin, before_size, after_size } = step else { return None };
+    let CStep::SheetMeta { before_origin: now, before_size: size, .. } = live else { return None };
+    let mut kept = 0;
+    let merged = super::agents::merge_markup(before_origin, now, after_origin, &mut kept);
+    (kept == 0 && size == before_size).then(|| CStep::SheetMeta {
+        sheet: *sheet,
+        before_origin: now.clone(),
+        after_origin: merged,
+        before_size: *before_size,
+        after_size: *after_size,
+    })
 }
 
 /// `step`, which is `made` past `moves`, where deleted rows or columns brought back more than it knew of,
@@ -6336,6 +6346,30 @@ mod tests {
             for v in &room.views {
                 assert_eq!((v.collab_lost(), says(v, "H1")), (json!([]), "theirs".into()), "{first} first");
             }
+        }
+    }
+
+    #[test]
+    fn a_picture_in_a_header_reaches_every_copy() {
+        use crate::view::page_setup::{HeaderPicture, PagePatch};
+        let mut room = items();
+        let media = room.views[0].add_header_picture("image/png", b"a picture");
+        let picture = HeaderPicture { media: media.clone(), width: 72.0, height: 36.0 };
+        let patch = PagePatch {
+            texts: [("oddHeader".to_string(), "&C&G".to_string())].into(),
+            pictures: [("CH".to_string(), Some(picture.clone()))].into(),
+            ..Default::default()
+        };
+        room.views[0].set_page_setup(0, &patch).unwrap();
+        room.views[1].set_column_width(0, 2, Some(150.0));
+        room.sync();
+        room.agree();
+        for v in &mut room.views {
+            assert_eq!(v.collab_lost(), json!([]));
+            assert_eq!(v.page_setup(0).texts.pictures.get("CH"), Some(&picture));
+            assert_eq!(&*v.media(&media).unwrap().0, b"a picture");
+            let again = SheetsView::open(&v.save().unwrap(), "b.xlsx").unwrap();
+            assert_eq!(again.page_setup(0).texts.pictures.get("CH"), Some(&picture));
         }
     }
 

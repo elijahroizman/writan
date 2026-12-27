@@ -409,6 +409,12 @@ impl SheetsDoc {
         Ok(json(&self.view.header_items(&mut JsMeasurer(host), sheet, place, &fields, width)))
     }
 
+    /// Adds a picture for a header or footer, and gives the id a page setup names it by.
+    #[wasm_bindgen(js_name = addHeaderPicture)]
+    pub fn add_header_picture(&mut self, content_type: &str, bytes: &[u8]) -> String {
+        self.view.add_header_picture(content_type, bytes)
+    }
+
     /// A sheet's comments as they're listed after its pages, `width` by `height` pixels each: the items of each page.
     #[wasm_bindgen(js_name = commentPages)]
     pub fn comment_pages(&mut self, sheet: usize, width: f64, height: f64, host: &Host) -> String {
