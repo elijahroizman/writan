@@ -116,8 +116,8 @@ function PageFields({ engine, setPage, onBreaksMenu, onHeaders }: { engine: Shee
       </div>
       {fit ? (
         <div className="grid-2">
-          <NumberField label="Wide" value={fit[0] || null} min={0} max={32767} onCommit={(v) => change({ fit: [v, fit[1]] })} />
-          <NumberField label="Tall" value={fit[1] || null} min={0} max={32767} onCommit={(v) => change({ fit: [fit[0], v] })} />
+          <NumberField label="Wide" value={fit[0] || null} min={0} max={32767} onCommit={(v) => change({ fit: [Math.round(v), fit[1]] })} />
+          <NumberField label="Tall" value={fit[1] || null} min={0} max={32767} onCommit={(v) => change({ fit: [fit[0], Math.round(v)] })} />
         </div>
       ) : (
         <NumberField label="Scale" value={setup.scale} suffix="%" min={10} max={400} step={5} onCommit={(v) => change({ scale: v })} />
@@ -161,7 +161,7 @@ function PageFields({ engine, setPage, onBreaksMenu, onHeaders }: { engine: Shee
         ]}
         onChange={(v) => change({ overThenDown: v === 'over' })}
       />
-      <NumberField label="First page number" value={setup.firstPage} min={0} max={32767} onCommit={(v) => change({ firstPage: v })} />
+      <NumberField label="First page number" value={setup.firstPage} min={0} max={32767} onCommit={(v) => change({ firstPage: Math.round(v) })} />
       {note && <p className="ed-empty" role="alert">{note}</p>}
     </>
   )
@@ -172,6 +172,8 @@ const PAGES = [
   { of: 'first', header: 'firstHeader', footer: 'firstFooter' },
   { of: 'even', header: 'evenHeader', footer: 'evenFooter' },
 ] as const
+/** What the file has for a page's header and footer, though it may be off. */
+const storedTexts = ({ texts }: PageSetup, of: (typeof PAGES)[number]['of']) => (of === 'usual' ? texts.usual : texts.kept[of === 'first' ? 0 : 1])
 const PLACES = ['Left', 'Center', 'Right']
 
 /** The headers and footers of a sheet, each in three parts. */
@@ -179,7 +181,7 @@ export function HeaderDialog({ setup, name, setPage, onClose }: { setup: PageSet
   const [first, setFirst] = useState(!!setup.texts.first)
   const [even, setEven] = useState(!!setup.texts.even)
   const [page, setPageKind] = useState<(typeof PAGES)[number]['of']>('usual')
-  const [texts, setTexts] = useState(() => Object.fromEntries(PAGES.map(({ of }) => [of, (setup.texts[of] ?? ['', '']).map(sectionsOf)])) as Record<string, Sections[]>)
+  const [texts, setTexts] = useState(() => Object.fromEntries(PAGES.map(({ of }) => [of, storedTexts(setup, of).map(sectionsOf)])) as Record<string, Sections[]>)
   const [edges, setEdges] = useState<[number, number]>([inches(setup.margins[4]), inches(setup.margins[5])])
   const [note, setNote] = useState<string | null>(null)
   /** Where the next field goes: the text last typed in. */
@@ -201,7 +203,7 @@ export function HeaderDialog({ setup, name, setPage, onClose }: { setup: PageSet
   const save = () => {
     const patch: PagePatch = { texts: {}, margins: {} }
     for (const { of, header, footer } of PAGES) {
-      const was = setup.texts[of] ?? ['', '']
+      const was = storedTexts(setup, of)
       for (const [i, key] of [header, footer].entries()) {
         const now = joinSections(texts[of][i])
         // One that says the same is left as the file has it.

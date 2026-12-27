@@ -40,6 +40,8 @@ export interface PageSetup {
     usual: [string, string]
     first: [string, string] | null
     even: [string, string] | null
+    /** The first page's and even pages' as the file has them, on or not. */
+    kept: [[string, string], [string, string]]
     ownSize: boolean
     ownMargins: boolean
   }
@@ -296,9 +298,11 @@ export function cellParts(g: Geometry, setup: PageSetup, layout: SheetLayout, pa
 /** `setup` as it prints: a sheet that doesn't say on which paper and how large has what's worked out for it. */
 export function asPrinted(g: Geometry, ranges: PrintRange[], setup: PageSetup, letter: boolean): PageSetup {
   const layout = layoutSheet(g, ranges, setup, letter)
-  const percent = Math.round((layout.scale / PX_TO_PT) * 100)
+  // Down, so that what fits across a page still does.
+  const percent = Math.floor((layout.scale / PX_TO_PT) * 100 + 1e-6)
+  const across = new Set(layout.pages.map((p) => p.col.first)).size
   if (setup.own) return { ...setup, percent }
-  return { ...setup, paperCode: letter ? 1 : 9, landscape: layout.width > layout.height, scale: 100, fit: percent < 100 ? [1, 0] : null, percent }
+  return { ...setup, paperCode: letter ? 1 : 9, landscape: layout.width > layout.height, scale: percent, fit: percent < 100 && across <= 1 ? [1, 0] : null, percent }
 }
 
 /** What to change in a sheet that prints as `printed`, for `patch` to change only what it says. */
@@ -310,7 +314,7 @@ export function fullPatch(printed: PageSetup, patch: PagePatch): PagePatch {
   if (printed.own ? !unfit : !sizes && !unfit && !across) return patch
   const now: PagePatch = printed.own ? {} : { paper: printed.paperCode!, landscape: printed.landscape }
   if (unfit) now.scale = Math.min(100, Math.max(10, printed.percent ?? 100))
-  else if (!printed.own && patch.scale === undefined) Object.assign(now, printed.fit ? { fit: printed.fit } : { scale: 100 })
+  else if (!printed.own && patch.scale === undefined) Object.assign(now, printed.fit ? { fit: printed.fit } : { scale: Math.max(10, printed.scale) })
   return { ...now, ...patch }
 }
 

@@ -1375,8 +1375,12 @@ impl SheetsView {
 
     pub fn add_sheet(&mut self) {
         let n = self.sheets().len();
-        let name =
-            (n + 1..).map(|k| format!("Sheet{k}")).find(|name| !self.sheets().iter().any(|s| s.name.eq_ignore_ascii_case(name))).unwrap();
+        // What a deleted sheet printed stays with its name, for undo.
+        let left = |title: &str| crate::names(&self.doc).iter().any(|n| super::page_setup::is_left(&n.name, &n.formula, title));
+        let name = (n + 1..)
+            .map(|k| format!("Sheet{k}"))
+            .find(|name| !self.sheets().iter().any(|s| s.name.eq_ignore_ascii_case(name)) && !left(name))
+            .unwrap();
         let before = self.sel;
         let sheet = Sheet::new(name);
         self.sheets_mut().push(sheet.clone());
@@ -1407,7 +1411,13 @@ impl SheetsView {
             steps.extend(rename_sheet_references(i, s, &rename));
         }
         steps.extend(rename_package_references(&mut self.doc, &rename));
-        steps.extend(self.rewrite_names(|_, f| rename.formula(f).unwrap_or_else(|| f.to_string())));
+        steps.extend(self.rewrite_names(|n, f| {
+            // What a deleted sheet of that name printed isn't what this one does.
+            if super::page_setup::is_left(n, f, &name) {
+                return "#REF!".into();
+            }
+            rename.formula(f).unwrap_or_else(|| f.to_string())
+        }));
         self.sheets_mut()[sheet].name = name.clone();
         let with = steps.len() as i32;
         steps.insert(0, CStep::RenameSheet { sheet, before: old, after: name, with });

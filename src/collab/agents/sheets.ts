@@ -6,7 +6,7 @@
 import { createElement } from 'react'
 import type { ChartView, SheetsEngine } from '../../engine/sheets/engine'
 import { joinSections, sectionsOf, sectionText, withText } from '../../engine/sheets/headerCodes'
-import { lineText, type PagePatch } from '../../engine/sheets/pages'
+import { lineText, type PagePatch, type PageSetup } from '../../engine/sheets/pages'
 import { changePage, printedSetup } from '../../engine/sheets/setPage'
 import type { PaintItem, PaintStyle } from '../../engine/paint'
 import { columnName } from '../../lib/columnName'
@@ -324,9 +324,8 @@ const afterCells = (e: SheetsEngine, s: number, refs: [number, number][]) => () 
 const PAPERS: Record<string, number> = { letter: 1, legal: 5, tabloid: 3, a3: 8, a4: 9, a5: 11 }
 
 /** What page_setup was asked to change. */
-function pagePatch(e: SheetsEngine, s: number, args: Args): PagePatch {
+function pagePatch(now: PageSetup, args: Args): PagePatch {
   const patch: PagePatch = {}
-  const now = printedSetup(e, s)
   const paper = str(args, 'paper')?.toLowerCase()
   if (paper !== undefined) {
     if (!(paper in PAPERS)) throw new ToolError(`paper is ${Object.keys(PAPERS).join(', ')}.`)
@@ -388,11 +387,10 @@ function pagePatch(e: SheetsEngine, s: number, args: Args): PagePatch {
 }
 
 /** A sheet's page setup in a few lines. */
-function describePage(e: SheetsEngine, s: number): string {
-  const p = printedSetup(e, s)
+function describePage(name: string, p: PageSetup): string {
   const paper = Object.entries(PAPERS).find(([, code]) => code === p.paperCode)?.[0]
   const pages = (n: number, way: string) => (n ? `${plural(n, 'page')} ${way}` : null)
-  const out = [`${e.sheets[s].name} prints on ${paper ?? 'custom'} paper, ${p.landscape ? 'landscape' : 'portrait'}, ${p.fit ? `fitted to ${[pages(p.fit[0], 'across'), pages(p.fit[1], 'down')].filter(Boolean).join(' and ') || 'any number of pages'}` : `at ${p.scale}%`}.`]
+  const out = [`${name} prints on ${paper ?? 'custom'} paper, ${p.landscape ? 'landscape' : 'portrait'}, ${p.fit ? `fitted to ${[pages(p.fit[0], 'across'), pages(p.fit[1], 'down')].filter(Boolean).join(' and ') || 'any number of pages'}` : `at ${p.scale}%`}.`]
   const inches = p.margins.map((pt) => Math.round((pt / 72) * 100) / 100)
   out.push(`Margins in inches: left ${inches[0]}, right ${inches[1]}, top ${inches[2]}, bottom ${inches[3]}, header ${inches[4]}, footer ${inches[5]}.`)
   if (p.area) out.push(`Print area: ${p.area}.`)
@@ -530,12 +528,14 @@ export function sheetsTool(e: SheetsEngine, name: string, args: Args): Answer {
       return { text: `Set ${[cols && `columns ${cols}`, rows && `rows ${rows}`].filter(Boolean).join(' and ')}.` }
     }
     case 'page_setup': {
-      const patch = pagePatch(e, s, args)
+      let printed = printedSetup(e, s)
+      const patch = pagePatch(printed, args)
       if (Object.keys(patch).length) {
-        const why = changePage(e, s, patch)
+        const why = changePage(e, s, patch, printed)
         if (why) throw new ToolError(why)
+        printed = printedSetup(e, s)
       }
-      return { text: describePage(e, s) }
+      return { text: describePage(e.sheets[s].name, printed) }
     }
     case 'insert_rows_columns': {
       const count = int(args, 'count') ?? 1
