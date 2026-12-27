@@ -191,6 +191,30 @@ pub(crate) fn take_over(next: &mut Element, gone: &Element) {
             put(next, slot(r), Some(r.clone()));
         }
     }
+    // So does what a tracked change to it goes back to, or one to the section that's gone.
+    let mut before = gone.clone();
+    with_old(&mut before.clone(), |old| before = old.clone());
+    let changed = |sect: &Element| sect.elements().find(|e| e.local.ends_with("sectPrChange")).cloned();
+    if let (None, Some(mut change)) = (changed(next), changed(gone)) {
+        if let Some(old) = change.child_mut(ns::W, "sectPr") {
+            *old = next.clone();
+            old.children.retain(|n| !matches!(n, Node::Element(e) if e.local.ends_with("Reference")));
+        }
+        next.push(change);
+    }
+    with_old(next, |old| start_as(old, &before));
+    start_as(next, gone);
+}
+
+/// Changes what a tracked change to a section's settings goes back to, if there's one.
+pub(crate) fn with_old(sect: &mut Element, f: impl FnOnce(&mut Element)) {
+    // (By the end of its name, which it has while another change is accepted or rejected.)
+    if let Some(old) = sect.elements_mut().find(|e| e.local.ends_with("sectPrChange")).and_then(|c| c.child_mut(ns::W, "sectPr")) {
+        f(old);
+    }
+}
+
+fn start_as(next: &mut Element, gone: &Element) {
     put(next, ("type", ""), gone.child(ns::W, "type").cloned());
     let first = gone.child(ns::W, "pgNumType").and_then(|n| n.attr_ns(ns::W, "start"));
     if let Some(first) = first {

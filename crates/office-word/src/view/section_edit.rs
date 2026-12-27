@@ -18,7 +18,7 @@ use crate::sections::{self, slot};
 use crate::{style_markup, StoryKind, SECTION};
 
 /// The section break a paragraph ends with.
-pub(super) fn section_end(p: &Paragraph) -> Option<&Element> {
+pub(crate) fn section_end(p: &Paragraph) -> Option<&Element> {
     p.origin.get()?.path(ns::W, &["pPr", "sectPr"])
 }
 
@@ -151,8 +151,7 @@ impl WordView {
     }
 
     /// What the sections whose breaks `splices` took out of the body said for the one after them goes into that one.
-    /// `settled` is for when all tracked changes were accepted or rejected with them, theirs too.
-    pub(super) fn keep_sections(&mut self, splices: &[Splice], settled: Option<bool>) -> Vec<WStep> {
+    pub(super) fn keep_sections(&mut self, splices: &[Splice]) -> Vec<WStep> {
         let top = || splices.iter().filter(|s| s.container.is_empty());
         if !top().any(|s| s.removed.iter().any(|b| ends_section(b).is_some())) {
             return Vec::new();
@@ -171,24 +170,9 @@ impl WordView {
                     }
                 });
             } else {
-                // Paragraphs that were joined end as the last of them did, so of breaks that say the same that's it.
-                let mut left = before.len();
-                for (end, place) in was[from..to].iter().rev().flatten() {
-                    let is = |b: &Option<(&Element, _)>| {
-                        b.as_ref().is_some_and(|(e, _)| match settled {
-                            Some(accept) => {
-                                let mut e = (*e).clone();
-                                crate::revisions::resolve_section(&mut e, accept);
-                                e.same_content(end)
-                            }
-                            None => e.same_content(end),
-                        })
-                    };
-                    let there = before[..left].iter().rposition(is).or_else(|| before[..left].iter().rposition(Option::is_some));
-                    let Some(b) = there.and_then(|i| before[i].as_mut()) else { break };
-                    b.1 = *place;
-                    left = there.unwrap_or_default();
-                }
+                // Paragraphs that were joined end as the last of them did.
+                let kept = was[from..to].iter().rev().flatten().map(|w| w.1);
+                before.iter_mut().rev().flatten().zip(kept).for_each(|(b, now)| b.1 = now);
             }
             was.splice(from..to, before);
         }
@@ -210,12 +194,8 @@ impl WordView {
         let mut steps = Vec::new();
         while let Some(place) = lost.first().map(|l| l.0) {
             let mut to = self.settings_at(place);
-            while let Some((_, mut gone)) = lost.first().filter(|l| l.0 == place).cloned() {
-                if let Some(accept) = settled {
-                    crate::revisions::resolve_section(&mut gone, accept);
-                }
-                sections::take_over(&mut to, &gone);
-                lost.remove(0);
+            while lost.first().is_some_and(|l| l.0 == place) {
+                sections::take_over(&mut to, &lost.remove(0).1);
             }
             steps.extend(self.section_step(place, to));
         }

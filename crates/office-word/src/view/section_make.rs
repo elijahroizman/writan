@@ -214,11 +214,15 @@ impl WordView {
         let whole = self.settings_at(place);
         let mut rest = whole.clone();
         rest.children.retain(|n| !matches!(n, office_core::xml::Node::Element(e) if e.local.ends_with("Reference")));
-        set_start(&mut rest, start);
-        if let Some(mut numbers) = rest.child(ns::W, "pgNumType").cloned() {
-            numbers.remove_attr(ns::W, "start");
-            sections::put(&mut rest, ("pgNumType", ""), Some(numbers).filter(|n| !n.attrs.is_empty()));
-        }
+        let starts = |sect: &mut Element| {
+            set_start(sect, start);
+            if let Some(mut numbers) = sect.child(ns::W, "pgNumType").cloned() {
+                numbers.remove_attr(ns::W, "start");
+                sections::put(sect, ("pgNumType", ""), Some(numbers).filter(|n| !n.attrs.is_empty()));
+            }
+        };
+        starts(&mut rest);
+        sections::with_old(&mut rest, starts);
         let step = self.section_step(place, rest);
         self.record_steps(step.into_iter().collect());
         whole

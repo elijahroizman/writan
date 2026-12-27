@@ -539,7 +539,7 @@ impl WordView {
             self.note_revisions(s);
         }
         self.revisions_unchecked = false;
-        let sections = if story == StoryId::Body { self.keep_sections(&splices, None) } else { Vec::new() };
+        let sections = if story == StoryId::Body { self.keep_sections(&splices) } else { Vec::new() };
         let mut steps: Vec<WStep> = splices.into_iter().map(|s| WStep::Text(story, s)).collect();
         steps.extend(sections);
         self.shared_made(&steps);
@@ -2157,6 +2157,7 @@ impl WordView {
         let mut count = 0;
         let mut steps = Vec::new();
         let mut section = None;
+        let mut breaks = (Vec::new(), None);
         for story in self.stories() {
             if only.is_some_and(|(s, _)| s != story) {
                 continue;
@@ -2176,12 +2177,16 @@ impl WordView {
             let last = blocks.iter().rposition(review_candidate).unwrap();
             let end = (last + 2).min(blocks.len());
             let mut after = blocks[start..end].to_vec();
-            let Ok(n) = crate::revisions::resolve_in(&mut self.doc, story, &mut after, only, accept) else { return 0 };
-            if n == 0 {
+            let Ok(done) = crate::revisions::resolve_in(&mut self.doc, story, &mut after, only, accept) else { return 0 };
+            if done.count == 0 {
                 continue;
             }
-            count += n;
+            count += done.count;
             let before = self.blocks(story);
+            if !done.breaks.is_empty() {
+                let next = before[end..].iter().position(|b| ends_section(b).is_some());
+                breaks = (done.breaks, next.map(|i| start + after.len() + i));
+            }
             // Only paragraphs were left out of the working copy.
             if start == 0 && end == before.len() && !after.iter().any(|b| matches!(b, Block::Paragraph(_))) {
                 after.push(Block::Paragraph(Paragraph::default()));
@@ -2192,8 +2197,8 @@ impl WordView {
             }
             steps.extend(changes.into_iter().map(|s| WStep::Text(story, s)));
         }
-        let last = section.and_then(|sect| self.section_step(None, sect));
-        if !steps.is_empty() || last.is_some() {
+        let mut sections = section.and_then(|sect| self.section_step(None, sect)).into_iter().collect::<Vec<_>>();
+        if !steps.is_empty() || !sections.is_empty() {
             let before = (self.story, self.sel.clone());
             for step in &mut steps {
                 self.redo_step(step);
@@ -2202,10 +2207,13 @@ impl WordView {
                 }
                 self.note_step(step, false);
             }
-            let body: Vec<Splice> =
-                steps.iter().filter_map(|s| if let WStep::Text(StoryId::Body, s) = s { Some(s.clone()) } else { None }).collect();
-            steps.extend(last);
-            steps.extend(self.keep_sections(&body, only.is_none().then_some(accept)));
+            let (gone, next) = breaks;
+            if !gone.is_empty() {
+                let mut to = self.settings_at(next);
+                gone.iter().rev().for_each(|gone| crate::sections::take_over(&mut to, gone));
+                sections.extend(self.section_step(next, to));
+            }
+            steps.append(&mut sections);
             self.unrecorded = false;
             // Resolving can change the document's other parts too (see `resolve_in`).
             self.revisions_unchecked = false;

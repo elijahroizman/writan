@@ -70,7 +70,7 @@ pub use fields::FieldsUpdated;
 pub use list_make::{LevelDraft, ListDraft, ListLook};
 pub use para_make::{ParaFormat, Side, TabStop};
 use resolve::{emu_px, PageFields, WordResolver};
-pub(crate) use section_edit::set_section_end;
+pub(crate) use section_edit::{section_end, set_section_end};
 pub use section_make::{LayoutDraft, Scope};
 pub use state::*;
 pub use style_make::{StyleDraft, StyleInfo, StyleLook, Take};
