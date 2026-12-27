@@ -70,6 +70,7 @@ import { usePinchZoom } from '../../lib/pinch'
 import { addressFor } from '../../lib/linkAddress'
 import { isMac } from '../../lib/platform'
 import { commentAt, CommentsSection, useCellPeek, type CommentActions, type DraftComment } from './CommentsPanel'
+import { FONTS } from './fonts'
 import { FormulaHelp } from './FormulaHelp'
 import { LinkSection } from './LinkPanel'
 import { openCellLink } from './links'
@@ -117,7 +118,6 @@ const NUMBER_FORMATS = [
   { value: '0.00E+00', label: 'Scientific (1.23E+03)' },
   { value: '@', label: 'Text' },
 ]
-const FONTS = ['Calibri', 'Arial', 'Helvetica', 'Times New Roman', 'Courier New', 'Georgia', 'Verdana', 'Aptos']
 const NO_MATCHES = new Uint32Array(0)
 const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2]
 const CHART_KINDS: { kind: ChartKind; label: string; icon: React.ReactNode }[] = [
@@ -751,6 +751,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
 
   // ── Comments
   const [draftComment, setDraftComment] = useState<DraftComment | null>(null)
+  /** The note someone asked to edit, new each time. */
+  const [noteAsked, setNoteAsked] = useState<{ id: string } | null>(null)
   const rightOpen = useWorkspace((s) => s.rightOpen.xlsx)
   const comments: CommentActions = {
     add: (note) => {
@@ -760,7 +762,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       // They're written in the inspector, which shows what's on the cell already too.
       if (!rightOpen) useWorkspace.getState().toggleRight('xlsx', tab.id)
       setChartSel(null)
-      if (commentAt(engine)) return
+      const there = commentAt(engine)
+      if (there) return setNoteAsked(there.note ? { id: there.id } : null)
       engine.doc.draftStarted(sheet, row, col)
       setDraftComment({ note })
     },
@@ -790,7 +793,13 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       ]
     }
     return [
-      { label: on.note ? 'Show note' : 'Show comment', icon: <MessageSquareText size={14} />, separatorBefore: true, onSelect: () => comments.add(on.note) },
+      { label: on.note ? 'Edit note' : 'Show comment', icon: on.note ? <Pencil size={14} /> : <MessageSquareText size={14} />, separatorBefore: true, onSelect: () => comments.add(on.note) },
+      ...(on.look
+        ? [
+            { label: on.look.shown ? 'Hide note' : 'Always show note', icon: on.look.shown ? <EyeOff size={14} /> : <Eye size={14} />, onSelect: () => comments.run({ do: 'show', on: on.id, shown: !on.look?.shown }) },
+            { label: 'Convert to comment', icon: <MessageSquareText size={14} />, onSelect: () => comments.run({ do: 'convert', on: on.id }) },
+          ]
+        : []),
       { label: on.note ? 'Delete note' : 'Delete comment', icon: <Trash2 size={14} />, onSelect: () => comments.run({ do: 'delete', on: on.id }) },
     ]
   }
@@ -1206,6 +1215,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
               sortFilter={stableInspector.sortFilter}
               onOpenBordersMenu={stableInspector.onOpenBordersMenu}
               draftComment={draftComment}
+              noteAsked={noteAsked}
               comments={stableComments}
               linkAsked={linkAsked}
               links={stableLinks}
@@ -1622,6 +1632,7 @@ const SheetInspector = memo(function SheetInspector({
   sortFilter,
   onOpenBordersMenu,
   draftComment,
+  noteAsked,
   comments,
   linkAsked,
   links,
@@ -1640,6 +1651,7 @@ const SheetInspector = memo(function SheetInspector({
   sortFilter: SortFilterActions
   onOpenBordersMenu: (x: number, y: number) => void
   draftComment: DraftComment | null
+  noteAsked: { id: string } | null
   comments: CommentActions
   linkAsked: number
   links: { open: (link: { address: string }) => void; set: (typed: string | null) => void }
@@ -1655,7 +1667,7 @@ const SheetInspector = memo(function SheetInspector({
           </CellNumberFormatSection>
         ),
         alignment: <CellAlignSection engine={engine} onFormat={onFormat} onRun={onRun} onOpenBordersMenu={onOpenBordersMenu} />,
-        comments: <CommentsSection engine={engine} draft={draftComment} actions={comments} />,
+        comments: <CommentsSection engine={engine} draft={draftComment} editing={noteAsked} actions={comments} />,
         link: <LinkSection engine={engine} asked={linkAsked} onOpen={links.open} onSet={links.set} />,
         'sort-filter': <SortFilterSection engine={engine} actions={sortFilter} />,
         chart: (

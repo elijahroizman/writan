@@ -39,6 +39,8 @@ const INSTEAD: &str = "[Threaded comment]\n\nYour version of Excel allows you to
 
 /// The box Excel gives a new note, from its cell.
 const BOX: &str = r##"<v:shape xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" type="#_x0000_t202" style="position:absolute;margin-left:59.25pt;margin-top:1.5pt;width:108pt;height:59.25pt;z-index:1;visibility:hidden" fillcolor="#ffffe1" o:insetmode="auto"><v:fill color2="#ffffe1"/><v:shadow color="black" obscured="t"/><v:path o:connecttype="none"/><v:textbox style="mso-direction-alt:auto"><div style="text-align:left"/></v:textbox><x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>1, 15, 0, 2, 3, 15, 4, 1</x:Anchor><x:AutoFill>False</x:AutoFill></x:ClientData></v:shape>"##;
+/// Where that is, as [`NoteBox`] has it.
+const USUAL_ANCHOR: [i64; 8] = [1, 15, 0, 2, 3, 15, 4, 1];
 const DRAWING: &str = r##"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="1"/></o:shapelayout></xml>"##;
 const BOX_TYPE: &str = r##"<v:shapetype xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600r21600,l21600,xe"><v:stroke joinstyle="miter"/><v:path gradientshapeok="t" o:connecttype="rect"/></v:shapetype>"##;
 
@@ -282,6 +284,29 @@ pub fn merge(was: &Element, now: &Element, live: &Element) -> Element {
     if live.same_content(was) {
         return now.clone();
     }
+    let on = |c: &Element, place: &Element| c.clone().with_attr("", "ref", place.attr("ref").unwrap_or_default());
+    // Where it is now, unless this change is what moves it.
+    let place = if was.attr("ref") == now.attr("ref") { live } else { now };
+    match (is_note(was), is_note(now), is_note(live)) {
+        (true, false, true) => {
+            let at = posts(now).next().and_then(|p| p.attr("at")).unwrap_or_default();
+            return to_thread(live, at).unwrap_or_else(|| live.clone());
+        }
+        // Made a comment and back again: what was said since would have no place in the note.
+        (false, true, false) => return if live.same_content(&on(was, live)) { on(now, place) } else { live.clone() },
+        // Someone made it a comment meanwhile, so the note's new text is that one's.
+        (true, true, false) => {
+            let mut out = on(live, place);
+            if let Some(first) = out.elements_mut().find(|e| e.local == *POST).filter(|_| said(was) != said(now)) {
+                say(first, &said(now));
+            }
+            return out;
+        }
+        // Someone made it a note again, not knowing of this.
+        (false, false, true) => return on(now, place),
+        (a, b, _) if a != b => return live.clone(),
+        _ => {}
+    }
     let mut out = live.clone();
     for name in ORDER {
         match (was.attr(name), now.attr(name)) {
@@ -290,8 +315,22 @@ pub fn merge(was: &Element, now: &Element, live: &Element) -> Element {
             (_, None) => _ = out.remove_attr("", name),
         }
     }
-    if own_text(was) != own_text(now) {
-        set_own_text(&mut out, &own_text(now));
+    let (old, new, there) = (own_text(was), own_text(now), own_text(live));
+    // One changed the text and the other its look: the look goes on the text as it is now.
+    let look = |of: &Element, text: &str, now: &str| with_text(markup(of.attr("rich")?)?, text, now);
+    if old != new {
+        set_own_text(&mut out, &new);
+        if old == there && live.attr("rich") != was.attr("rich") {
+            match look(live, &there, &new) {
+                Some(rich) => out.set_attr("", "rich", rich.to_xml_string()),
+                None => _ = out.remove_attr("", "rich"),
+            }
+        }
+    } else if old != there && now.attr("rich") != was.attr("rich") {
+        match look(now, &new, &there) {
+            Some(rich) => out.set_attr("", "rich", rich.to_xml_string()),
+            None => _ = out.remove_attr("", "rich"),
+        }
     }
     let id = |p: &Element| p.attr("id").map(str::to_string);
     for post in posts(was) {
@@ -344,6 +383,254 @@ pub fn merge_folded(was: &Element, now: Option<&Element>, live: &Element) -> Opt
         Some(out)
     };
     Some(merge(&bare(Some(was))?, &bare(now)?, live))
+}
+
+// ---- how a note looks ----
+
+/// A change to how some of a note's text looks. An empty color is the usual one.
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NoteLook {
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub underline: Option<bool>,
+    pub strike: Option<bool>,
+    pub font: Option<String>,
+    pub size: Option<f64>,
+    pub color: Option<String>,
+}
+
+/// How a note's box is shown.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoteBox {
+    /// Also when the pointer isn't on its cell.
+    pub shown: bool,
+    /// From its cell: the column and row of its first corner with how far in it is, in pixels, and those of
+    /// its last (`x:Anchor`).
+    pub anchor: [i64; 8],
+    /// As VML says it.
+    pub fill: String,
+}
+
+fn shape_of(note: &Element) -> Option<Element> {
+    note.attr("shape").and_then(markup).or_else(|| markup(BOX))
+}
+
+/// Keeps a box, unless it's as every new one is, which is what one without says.
+fn keep_shape(note: &mut Element, shape: &Element) {
+    let text = shape.to_xml_string();
+    if text == normal_box() {
+        note.remove_attr("", "shape");
+    } else {
+        note.set_attr("", "shape", text);
+    }
+    in_order(note);
+}
+
+pub fn note_box_of(note: &Element) -> Option<NoteBox> {
+    // Most don't show, and a sheet can have many, so those are told without reading all their markup.
+    let hidden = |anchor: [i64; 8], fill: &str| Some(NoteBox { shown: false, anchor, fill: fill.into() });
+    let Some(text) = note.attr("shape") else {
+        // As in `BOX`.
+        return hidden(USUAL_ANCHOR, "#ffffe1");
+    };
+    if !text.contains("Visible") && !text.contains("filled=") {
+        let part = |from: &str, to: char| text.split_once(from)?.1.split(to).next();
+        if let (Some(anchor), Some(fill)) = (part("Anchor>", '<').and_then(numbers), part(" fillcolor=\"", '"')) {
+            return hidden(anchor, fill);
+        }
+    }
+    let mut shape = shape_of(note)?;
+    let shown =
+        shape.child(VML_EXCEL, "ClientData")?.child(VML_EXCEL, "Visible").is_some_and(|v| parse_bool(v.text().trim()) != Some(false));
+    let filled = shape.attr("filled").and_then(|v| parse_bool(v).or(Some(v == "t"))) != Some(false);
+    let fill = if filled { shape.attr("fillcolor").unwrap_or("#ffffff").to_string() } else { "none".into() };
+    Some(NoteBox { shown, anchor: anchor_of(&mut shape).and_then(|a| numbers(&a.text())).unwrap_or(USUAL_ANCHOR), fill })
+}
+
+/// Shows a note all the time, or only while the pointer rests on its cell.
+pub fn set_shown(note: &mut Element, shown: bool) {
+    let Some(mut shape) = shape_of(note) else { return };
+    let style = shape.attr("style").unwrap_or_default();
+    let (was, now) = if shown { ("hidden", "visible") } else { ("visible", "hidden") };
+    let style = match style.contains("visibility:") {
+        true => style.replace(&format!("visibility:{was}"), &format!("visibility:{now}")),
+        false => format!("{}visibility:{now}", if style.is_empty() || style.ends_with(';') { style.into() } else { format!("{style};") }),
+    };
+    shape.set_attr("", "style", style);
+    if let Some(data) = shape.child_mut(VML_EXCEL, "ClientData") {
+        data.remove_children(VML_EXCEL, "Visible");
+        if shown {
+            data.push(Element { prefix: Some("x".into()), ..Element::new(VML_EXCEL, "Visible") });
+        }
+    }
+    keep_shape(note, &shape);
+}
+
+/// Moves a note's box, or makes it another size.
+pub fn set_anchor(note: &mut Element, anchor: [i64; 8]) {
+    let Some(at) = cell(note) else { return };
+    let Some(mut shape) = shape_of(note) else { return };
+    let [a, b, c, d, e, f, g, h] = anchor.map(|n| n.clamp(-1_048_576, 1_048_576));
+    let now = on_sheet([a, b.max(0), c, d.max(0), e.max(a), f.max(0), g.max(c), h.max(0)], at);
+    if anchor_of(&mut shape).is_none_or(|a| numbers(&a.text()).is_none()) {
+        // One that says only in its style where it is.
+        let Some(data) = shape.child_mut(VML_EXCEL, "ClientData") else { return };
+        data.remove_children(VML_EXCEL, "Anchor");
+        let after = data
+            .children
+            .iter()
+            .rposition(|n| matches!(n, Node::Element(e) if matches!(e.local.as_str(), "MoveWithCells" | "SizeWithCells")));
+        let anchor = Element { prefix: Some("x".into()), ..Element::new(VML_EXCEL, "Anchor") };
+        data.children.insert(after.map_or(0, |i| i + 1), Node::Element(anchor.with_text(USUAL_ANCHOR.map(|n| n.to_string()).join(", "))));
+    }
+    move_anchor(&mut shape, |_| now);
+    keep_shape(note, &shape);
+}
+
+/// Fills a note's box with a color, `RRGGBB`.
+pub fn set_fill(note: &mut Element, rgb: &str) {
+    let Some(mut shape) = shape_of(note) else { return };
+    let color = format!("#{}", rgb.trim_start_matches('#').to_lowercase());
+    shape.remove_attr("", "filled");
+    shape.set_attr("", "fillcolor", &color);
+    if let Some(fill) = shape.child_mut(VML, "fill") {
+        fill.attrs.retain(|a| a.is_ns_decl());
+        fill.set_attr("", "color2", color);
+    }
+    keep_shape(note, &shape);
+}
+
+/// A note's text in parts, each with how it looks, from the name Excel puts first on. The number is how
+/// many of its bytes that name takes.
+pub fn note_runs(note: &Element) -> (Vec<crate::model::Run>, usize) {
+    let text = own_text(note);
+    let before = before_said(note, &text);
+    let runs = match note.attr("rich").and_then(markup).map(|r| read_string(&r)) {
+        Some(crate::model::Value::Rich(runs)) => runs.to_vec(),
+        _ => vec![crate::model::Run { text, ..Default::default() }],
+    };
+    (runs, before)
+}
+
+/// How many bytes of a note's text the name before it takes, when all of it looks as Excel makes a note: the
+/// name in bold and nothing else about it. That's most of them, and it's told without reading the markup.
+pub fn usual_text(note: &Element) -> Option<usize> {
+    let text = own_text(note);
+    let before = before_said(note, &text);
+    let Some(rich) = note.attr("rich") else { return (before == 0).then_some(0) };
+    for (i, run) in rich.split("<r>").skip(1).enumerate() {
+        let mut look = run.split_once("<rPr>")?.1.split_once("</rPr>")?.0.to_string();
+        for usual in [r#"<sz val="9"/>"#, r#"<color indexed="81"/>"#, r#"<rFont val="Tahoma"/>"#, r#"<family val="2"/>"#] {
+            look = look.replacen(usual, "", 1);
+        }
+        // The name ends its part, or there's bold text after it.
+        let named = i == 0 && before > 0;
+        if look != if named { "<b/>" } else { "" } || named && (!run.ends_with(":</t></r>") || run.matches(':').count() > 1) {
+            return None;
+        }
+    }
+    Some(before)
+}
+
+/// What a note's text looks like when nothing says.
+fn usual_look() -> Element {
+    let mut look = x("rPr");
+    for (name, attr, val) in [("sz", "val", "9"), ("color", "indexed", "81"), ("rFont", "val", "Tahoma"), ("family", "val", "2")] {
+        look.push(x(name).with_attr("", attr, val));
+    }
+    look
+}
+
+fn change_look(look: &mut Element, to: &NoteLook) {
+    for (name, on) in [("strike", to.strike), ("u", to.underline), ("i", to.italic), ("b", to.bold)] {
+        if let Some(on) = on {
+            look.remove_children(ns::X, name);
+            if on {
+                look.children.insert(0, Node::Element(x(name)));
+            }
+        }
+    }
+    let mut set = |name: &str, attr: &str, val: String| {
+        let new = Node::Element(x(name).with_attr("", attr, val));
+        match look.children.iter_mut().find(|n| matches!(n, Node::Element(e) if e.local == *name)) {
+            Some(was) => *was = new,
+            None => look.children.push(new),
+        }
+    };
+    if let Some(size) = to.size {
+        set("sz", "val", size.clamp(1.0, 409.0).to_string());
+    }
+    match to.color.as_deref().map(|c| c.trim_start_matches('#')) {
+        Some("") => set("color", "indexed", "81".into()),
+        Some(rgb) => set("color", "rgb", format!("FF{}", rgb.to_uppercase())),
+        None => {}
+    }
+    if let Some(font) = &to.font {
+        set("rFont", "val", font.clone());
+        // What kind of font and letters the one before had.
+        for name in ["family", "charset", "scheme"] {
+            look.remove_children(ns::X, name);
+        }
+    }
+}
+
+/// Changes how a note's text looks from byte `from` to `to`.
+pub fn format_note(note: &mut Element, from: usize, to: usize, look: &NoteLook) {
+    let mut rich = note.attr("rich").and_then(markup).filter(|r| r.elements().any(|e| e.local == "r")).unwrap_or_else(|| {
+        let run = x("r").with_child(usual_look()).with_child(text_el(&own_text(note)));
+        x("text").with_child(run)
+    });
+    let mut at = 0;
+    let mut out: Vec<Node> = Vec::new();
+    for node in std::mem::take(&mut rich.children) {
+        let run = match node {
+            Node::Element(run) if run.local == "r" => run,
+            // Phonetic text says where in the runs it goes.
+            other => {
+                out.push(other);
+                continue;
+            }
+        };
+        let text = super::props::unescape(&run.child(ns::X, "t").map(Element::text).unwrap_or_default());
+        let (start, end) = (at, at + text.len());
+        at = end;
+        let (a, b) = (from.clamp(start, end) - start, to.clamp(start, end) - start);
+        for (part, changes) in [(0..a, false), (a..b, true), (b..text.len(), false)] {
+            let Some(said) = text.get(part).filter(|t| !t.is_empty()) else { continue };
+            let mut run = run.clone();
+            if let Some(t) = run.child_mut(ns::X, "t") {
+                *t = text_el(said);
+            }
+            if changes {
+                if run.child(ns::X, "rPr").is_none() {
+                    run.children.insert(0, Node::Element(usual_look()));
+                }
+                if let Some(rpr) = run.child_mut(ns::X, "rPr") {
+                    change_look(rpr, look);
+                }
+            }
+            // One that looks like the one before goes on with it.
+            let before = out.last_mut().and_then(|n| if let Node::Element(e) = n { Some(e) } else { None });
+            let alike = |a: &Element, b: &Element| match (a.child(ns::X, "rPr"), b.child(ns::X, "rPr")) {
+                (Some(a), Some(b)) => a.same_content(b),
+                (a, b) => a.is_none() && b.is_none(),
+            };
+            match before.filter(|b| b.local == "r" && alike(b, &run)).and_then(|b| b.child_mut(ns::X, "t")) {
+                Some(t) => *t = text_el(&format!("{}{said}", super::props::unescape(&t.text()))),
+                None => out.push(Node::Element(run)),
+            }
+        }
+    }
+    rich.children = out;
+    note.set_attr("", "rich", rich.to_xml_string());
+    in_order(note);
+}
+
+/// A note as a comment, which people can answer.
+pub fn to_thread(note: &Element, at: &str) -> Option<Element> {
+    let author = note.attr("author").unwrap_or_default();
+    Some(new_thread(cell(note)?, new_post(note.attr("id")?, author, at, &said(note))))
 }
 
 // ---- reading ----

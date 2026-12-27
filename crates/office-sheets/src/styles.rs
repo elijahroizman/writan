@@ -850,6 +850,40 @@ impl StyleSheet {
         )
     }
 
+    /// The markup of differential format `index`, with what [`Dxf`] doesn't have too.
+    pub(crate) fn dxf_markup(&self, index: usize) -> Option<&Element> {
+        self.doc.root.child(ns::X, "dxfs")?.children_named(ns::X, "dxf").nth(index)
+    }
+
+    /// The index of a differential format with just this markup: one there is, or a new one.
+    pub(crate) fn add_dxf_markup(&mut self, el: &Element) -> usize {
+        let mut el = el.clone();
+        el.attrs.retain(|a| !a.is_ns_decl());
+        let there = |s: &Self, el: &Element| {
+            s.doc.root.child(ns::X, "dxfs").and_then(|l| l.children_named(ns::X, "dxf").position(|d| d.same_content(el)))
+        };
+        if let Some(i) = there(self, &el) {
+            return i;
+        }
+        // Another workbook's number of its number format can be another's here.
+        if let Some(code) = el.child(ns::X, "numFmt").and_then(format_code).map(str::to_string) {
+            let id = self.find_or_add_num_fmt(&code);
+            if let Some(n) = el.child_mut(ns::X, "numFmt") {
+                n.set_attr("", "numFmtId", id.to_string());
+            }
+            if let Some(i) = there(self, &el) {
+                return i;
+            }
+        }
+        self.dxfs.push(read_dxf(&el));
+        self.dxf_index = DedupIndex::default();
+        let l = list_mut(&mut self.doc.root, "dxfs");
+        l.children.push(Node::Element(el));
+        recount_cached(l, &mut self.xml_counts[5]);
+        self.changed = true;
+        self.dxfs.len() - 1
+    }
+
     /// The font of the Normal style, which column widths are measured in. A style sheet that names
     /// no such style has it first.
     pub(crate) fn normal_font(&self) -> Option<&Font> {
