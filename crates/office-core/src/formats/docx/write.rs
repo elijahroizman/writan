@@ -1,7 +1,7 @@
 use super::props::{patch_para_props, patch_run_props, read_run_props, read_shading, val, PPR};
 use super::read::run_matches_origin;
 use super::slots;
-use crate::drawing::{alt, Theme};
+use crate::drawing::{alt, AltText, Theme};
 use crate::formats::common::{main_type, names_parts, origin_as, put_if_changed, Out, PartCtx};
 use crate::model::{Block, Body, BreakKind, Change, Document, Image, Inline, Kind, Link, Paragraph, Run, Table, Tracked};
 use crate::opc::content_types::types;
@@ -405,8 +405,8 @@ fn write_image(image: &Image, origin: Option<&Element>, ctx: &mut Ctx) -> Result
             }
             // The picture says it again.
             let picture = [(ns::A, "graphic"), (ns::A, "graphicData"), (ns::PIC, "pic"), (ns::PIC, "nvPicPr"), (ns::PIC, "cNvPr")];
-            if let Some(pr) = descend(inline, &picture).filter(|pr| pr.attr("descr").is_some()) {
-                crate::formats::dml::set_opt(pr, "descr", image.description.clone());
+            if let Some(pr) = descend(inline, &picture).filter(|pr| !AltText::read(pr).is_none()) {
+                alt::patch(pr, image.description.as_deref(), image.decorative);
             }
             if let Some(ext) = descend(
                 inline,

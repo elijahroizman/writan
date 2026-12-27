@@ -910,6 +910,21 @@ fn alt_text_is_written_as_word_writes_it() {
         again.set_alt_text(&alt("Two dogs", false));
         assert!(body(&mut again).contains(r#"descr="Two dogs""#));
     }
+
+    // Word can say it in the picture too, which then goes along.
+    let mark = r#"<a:extLst><a:ext uri="{C183D7F6-B498-43B3-948B-1728B52AA6E4}"><adec:decorative xmlns:adec="http://schemas.microsoft.com/office/drawing/2017/decorative" val="1"/></a:ext></a:extLst>"#;
+    let picture =
+        PICTURE.replace("<pic:pic>", &format!(r#"<pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="P">{mark}</pic:cNvPr></pic:nvPicPr>"#));
+    let inline = format!(
+        r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="95250" cy="95250"/><wp:docPr id="1" name="P">{mark}</wp:docPr><a:graphic>{picture}</a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+    );
+    let (mut v, _) = open(&inline, "");
+    // An object takes three bytes in the text.
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+    assert_eq!(v.alt_text(), Some(alt("", true)));
+    v.set_alt_text(&alt("A dog", false));
+    let xml = body(&mut v);
+    assert!(!xml.contains("decorative") && xml.contains(r#"descr="A dog""#), "{xml}");
 }
 
 /// Selects the drawing in the first paragraph that has one.
