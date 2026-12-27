@@ -1630,32 +1630,46 @@ impl WordView {
             (k, _) => k,
         };
         let blocks = self.blocks(StoryId::Body);
-        let (from, to) = self.sel.ordered();
-        let paths = pos::paras_between(blocks, &from.path, &to.path);
+        let from = self.sel.ordered().0;
         // A new list goes on from the list just before, when it's the same kind.
         let prev = kind
             .and_then(|_| pos::prev_para(blocks, &from.path))
             .and_then(|pp| pos::para(blocks, &pp))
             .and_then(|p| crate::list_of(&self.doc, p));
-        let num = kind.map(|k| {
-            match prev {
-                Some((n, _)) if n != "0" && self.list_kind(&n) == Some(k) => n,
-                _ => {
-                    let id = crate::add_list(&mut self.doc, k);
-                    let kind = if k == ListKind::Numbers { "numbers" } else { "bullets" };
-                    self.shared_extra(serde_json::json!({ "list": id, "kind": kind }));
-                    // The new list's indents are in the numbering part.
-                    self.reread_extras();
-                    self.story_cache.clear();
-                    id
-                }
-            }
+        let num = kind.map(|k| match prev {
+            Some((n, _)) if n != "0" && self.list_kind(&n) == Some(k) => n,
+            _ => self.new_list(k),
         });
+        self.put_in_list(num.as_deref());
+    }
+
+    /// Makes a list, under an id unique among the copies when shared, and returns the id.
+    pub(super) fn new_list(&mut self, kind: ListKind) -> String {
+        // Each copy from a place of its own, far from the others', and all in what fits 16 bits.
+        let from = self.replica.as_ref().map(|r| 1000 + r.tag().bytes().fold(0, |n, b| (n * 31 + b as u64) * 7919 % 30_011) as u32);
+        let (abs, id) = crate::add_list_from(&mut self.doc, kind, from.map(|f| (f, f)));
+        let id = id.to_string();
+        let kind = if kind == ListKind::Numbers { "numbers" } else { "bullets" };
+        self.shared_extra(serde_json::json!({ "list": id, "abstract": abs, "kind": kind }));
+        // The new list's indents are in the numbering part.
+        self.reread_extras();
+        self.story_cache.clear();
+        id
+    }
+
+    /// Puts the selected paragraphs in a list, each at the level it's at, or takes them out of theirs.
+    pub(super) fn put_in_list(&mut self, num: Option<&str>) {
+        let (from, to) = self.sel.ordered();
+        let paths = pos::paras_between(self.blocks(StoryId::Body), &from.path, &to.path);
+        // The style paragraphs without one get, which looks as it will once it's saved.
+        if num.is_some() {
+            self.add_style("ListParagraph");
+        }
         // Lists change paragraphs' markup (numPr), which the layer writes into their origins.
         self.begin_group();
         for path in paths {
             let Some(level) = pos::para(self.blocks(StoryId::Body), &path).map(|p| p.props.level.unwrap_or(0)) else { continue };
-            self.set_list_at(&path, num.as_deref().map(|n| (n, level)));
+            self.set_list_at(&path, num.map(|n| (n, level)));
         }
         self.end_group();
         self.stale = true;

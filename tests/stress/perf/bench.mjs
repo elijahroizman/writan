@@ -546,7 +546,24 @@ try {
       return { renumberMedianMs: runs[runs.length >> 1], updateFieldsMs }
     })
     const mainThread = summarizeMainThread({ total: await finishProbe(page) })
-    console.log(JSON.stringify({ type, file, appMs, ...stats, mainThread, errors: logs, failures }, null, 2))
+    // Its list numbered another way, and back. Main can't before this is in.
+    const relistMs = await page.evaluate(async () => {
+      const editor = window.__docxEditor
+      if (typeof editor.doc.listLook !== 'function') return null
+      await editor.loadCommands()
+      const times = []
+      for (let i = 0; i < 5; i++) {
+        editor.run({ cmd: 'select', anchor: [[0], 0], focus: [[0], 0] })
+        const start = performance.now()
+        editor.run({ cmd: 'saveList', draft: { levels: [{ format: 'upperRoman', text: '%1)' }] } })
+        times.push(performance.now() - start)
+        if (JSON.parse(editor.doc.listLook()).levels[0].text !== '%1)') throw Error('The list did not change')
+        editor.run({ cmd: 'undo' })
+        await new Promise((r) => requestAnimationFrame(() => setTimeout(r)))
+      }
+      return times.sort((a, b) => a - b)[2]
+    })
+    console.log(JSON.stringify({ type, file, appMs, ...stats, relistMs, mainThread, errors: logs, failures }, null, 2))
   } else if (type === 'docx-guest') {
     // A guest typing in a shared document, with the relay some way off: how fast what's typed
     // gets to it, and what each key costs here. RTT_MS is the round trip.

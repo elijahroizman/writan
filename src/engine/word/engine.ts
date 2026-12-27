@@ -131,6 +131,35 @@ export interface StyleInfo {
   look: StyleLook
 }
 
+/** The list the caret is in (`listLook`). */
+export interface ListLook {
+  /** The caret's level, from 0. */
+  level: number
+  levels: LevelDraft[]
+}
+
+/** One of a list's nine levels, or what to change of it (`saveList`). */
+export interface LevelDraft {
+  /** Word's name for the numbers, like `decimal`; `bullet` or `none`. */
+  format?: string
+  /** The label, with `%1` for the first level's number, or the bullet. */
+  text?: string
+  start?: number
+  /** Where the number and the text start, in twentieths of a point from the margin. */
+  numberAt?: number
+  textAt?: number
+  /** Which side of the number is there: `left`, `center` or `right`. */
+  align?: string
+  /** `tab`, `space` or `nothing`. */
+  after?: string
+  /** The numbers of the levels above are digits here. */
+  legal?: boolean
+  /** Starts again after a level above. */
+  restart?: boolean
+  /** The style whose paragraphs are at this level, or '' for none. */
+  style?: string
+}
+
 /** The selected paragraphs' borders, tab stops and the like (`paraFormat`); null where they differ. To change some, only those. */
 export interface ParaFormat {
   keepNext: boolean | null
