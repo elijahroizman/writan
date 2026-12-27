@@ -875,7 +875,10 @@ impl SheetsView {
         if self.kind == Kind::Csv {
             crate::write_csv(&self.doc)
         } else {
-            compiler.write_as::<Xlsx>(&self.doc)
+            let was = outline::say_depths(self.sheets_mut());
+            let out = compiler.write_as::<Xlsx>(&self.doc);
+            was.into_iter().for_each(|(i, origin)| self.sheets_mut()[i].origin = origin);
+            out
         }
     }
 

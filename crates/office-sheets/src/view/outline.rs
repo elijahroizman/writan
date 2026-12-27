@@ -12,7 +12,7 @@ use office_core::units::parse_bool;
 use office_core::xml::{ns, Element};
 use serde::Serialize;
 
-use super::hide::{is_hidden, set_hidden, SIZE_OF_COLUMN, SIZE_OF_ROW};
+use super::hide::{is_hidden, set_hidden, MAX_ROWS_AT_ONCE, SIZE_OF_COLUMN, SIZE_OF_ROW};
 use super::{lines, CStep, SheetsView};
 use crate::widths::CharWidth;
 
@@ -33,18 +33,19 @@ impl Group {
         self.start..=self.end
     }
 
-    /// The line that sums it up. None before the first.
-    fn summary(&self, before: bool) -> Option<u32> {
+    /// The line that sums it up. None before the first or past the last there can be.
+    fn summary(&self, rows: bool, before: bool) -> Option<u32> {
+        let max = if rows { crate::MAX_ROWS } else { crate::MAX_COLS };
         if before {
             self.start.checked_sub(1)
         } else {
-            Some(self.end + 1)
+            Some(self.end + 1).filter(|&i| i < max)
         }
     }
 }
 
 /// What the markup says of the lines that are in a group or sum one up.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Line {
     level: u8,
     hidden: bool,
@@ -119,6 +120,34 @@ pub(super) fn fill(s: &mut Sheet, at: u32, n: i64) {
     (at..below).for_each(|row| super::commands::apply_row_origin(s, row, Some(&el)));
 }
 
+/// Says how deep each sheet's groups go, which Excel makes room for them by, and gives back the markup of
+/// those it changed. It's only for the file: rows someone else deletes would change it under an edit.
+pub(super) fn say_depths(sheets: &mut [Sheet]) -> Vec<(usize, Origin)> {
+    let mut was = Vec::new();
+    for (i, s) in sheets.iter_mut().enumerate() {
+        let format = s.origin.get().and_then(|r| r.child(ns::X, "sheetFormatPr"));
+        let depths = [("outlineLevelRow", true), ("outlineLevelCol", false)].map(|(name, rows)| {
+            let said = format.and_then(|f| f.attr(name)).and_then(|v| v.parse::<u8>().ok()).unwrap_or(0);
+            (name, said, lines_of(s, rows).values().map(|l| l.level).max().unwrap_or(0))
+        });
+        if depths.iter().all(|(_, said, is)| said == is) {
+            continue;
+        }
+        // Excel asks for the height.
+        let mut el = format.cloned().unwrap_or_else(|| Element::new(ns::X, "sheetFormatPr").with_attr("", "defaultRowHeight", "15"));
+        for (name, _, is) in depths {
+            match is {
+                0 => _ = el.remove_attr("", name),
+                n => el.set_attr("", name, n.to_string()),
+            }
+        }
+        let mut root = s.origin.get().cloned().unwrap_or_else(super::rules::new_worksheet);
+        root.place(el, crate::rules::WORKSHEET);
+        was.push((i, std::mem::replace(&mut s.origin, Origin::new(root))));
+    }
+    was
+}
+
 impl SheetsView {
     /// Puts rows or columns in a group, or takes them out of their innermost one.
     pub fn group_lines(&mut self, sheet: usize, rows: bool, which: RangeInclusive<u32>, group: bool) -> Result<(), String> {
@@ -127,6 +156,9 @@ impl SheetsView {
         // All of them would leave nothing to fold them with.
         if from > to || group && from == 0 && to + 1 >= count {
             return Err(format!("Select the {} to group first.", if rows { "rows" } else { "columns" }));
+        }
+        if group && rows && to - from >= MAX_ROWS_AT_ONCE {
+            return Err("Group up to 100,000 rows at a time.".into());
         }
         self.change_outline(sheet, rows, |now, _| {
             let was = now.clone();
@@ -141,8 +173,9 @@ impl SheetsView {
                     l.level += 1;
                 } else if l.level > 0 {
                     l.level -= 1;
-                    // One that was folded away shows, unless a group it's still in is folded.
-                    l.hidden &= folded.iter().any(|g| g.level <= l.level && g.lines().contains(&i));
+                    // One that was folded away with it shows, unless a group it's still in is folded.
+                    let mut around = folded.iter().filter(|g| g.lines().contains(&i));
+                    l.hidden &= !around.clone().any(|g| g.level == l.level + 1) || around.any(|g| g.level <= l.level);
                 }
             }
             Ok(())
@@ -154,14 +187,15 @@ impl SheetsView {
         self.change_outline(sheet, rows, |now, first| {
             let all = groups(now);
             let Some(group) = all.iter().find(|g| g.level == level && g.start == start) else { return Err("That group is gone.".into()) };
-            // Those in it that stay folded: their summary says so.
-            let inside = all.iter().filter(|g| g.level > level && group.lines().contains(&g.start));
-            let says = |g: &&Group| g.summary(first).and_then(|i| now.get(&i)).is_some_and(|l| l.collapsed);
+            // Those in it that stay folded: their summary says so, where it's not this one's too.
+            let own = group.summary(rows, first);
+            let inside = all.iter().filter(|g| g.level > level && group.lines().contains(&g.start) && g.summary(rows, first) != own);
+            let says = |g: &&Group| g.summary(rows, first).and_then(|i| now.get(&i)).is_some_and(|l| l.collapsed);
             let still: Vec<Group> = inside.filter(says).copied().collect();
             for i in group.lines() {
                 now.entry(i).or_default().hidden = fold || still.iter().any(|g| g.lines().contains(&i));
             }
-            if let Some(i) = group.summary(first) {
+            if let Some(i) = own {
                 now.entry(i).or_default().collapsed = fold;
             }
             Ok(())
@@ -172,7 +206,7 @@ impl SheetsView {
     pub fn show_levels(&mut self, sheet: usize, rows: bool, level: u8) -> Result<(), String> {
         self.change_outline(sheet, rows, |now, first| {
             for g in groups(now) {
-                if let Some(i) = g.summary(first) {
+                if let Some(i) = g.summary(rows, first) {
                     now.entry(i).or_default().collapsed = g.level >= level;
                 }
             }
@@ -205,7 +239,7 @@ impl SheetsView {
         let mut now = was.clone();
         f(&mut now, first)?;
         // A line only says a group beside it is folded while there is one.
-        let ends: HashSet<u32> = groups(&now).iter().filter(|g| g.folded).filter_map(|g| g.summary(first)).collect();
+        let ends: HashSet<u32> = groups(&now).iter().filter(|g| g.folded).filter_map(|g| g.summary(rows, first)).collect();
         now.iter_mut().for_each(|(i, l)| l.collapsed &= ends.contains(i));
         let changed: BTreeSet<u32> = now.keys().chain(was.keys()).copied().collect();
         let filtered = match (rows, changed.first(), changed.last()) {
@@ -234,24 +268,38 @@ impl SheetsView {
         };
 
         let before_sel = self.sel;
-        let unit = CharWidth::of(&self.doc);
-        let (before_origin, size) = (self.sheets()[sheet].origin.clone(), self.sheets()[sheet].size);
-        let mut root = before_origin.get().cloned().unwrap_or_else(super::rules::new_worksheet);
         let mut steps = Vec::new();
         if rows {
             steps = self.edit_rows(sheet, changed.iter().copied(), |i, el| edit(i, el, &SIZE_OF_ROW));
         } else {
+            let unit = CharWidth::of(&self.doc);
+            let (before_origin, size) = (self.sheets()[sheet].origin.clone(), self.sheets()[sheet].size);
+            let old = before_origin.get().cloned().unwrap_or_else(super::rules::new_worksheet);
+            let mut root = old.clone();
+            let usual = office_core::model::format_number(lines::default_chars(Some(&root), unit));
+            let mut runs: Vec<(Line, u32, u32)> = Vec::new();
             for &i in &changed {
-                lines::edit_columns(&mut root, unit, i, i, |c| edit(i, c, &SIZE_OF_COLUMN));
+                let l = now.get(&i).copied().unwrap_or_default();
+                match runs.last_mut() {
+                    Some((like, _, to)) if *like == l && *to + 1 == i => *to = i,
+                    _ => runs.push((l, i, i)),
+                }
+            }
+            for (_, from, to) in runs {
+                lines::edit_columns(&mut root, unit, from, to, |c| {
+                    edit(from, c, &SIZE_OF_COLUMN);
+                    // Excel asks for a width.
+                    if c.attr("width").is_none() {
+                        c.set_attr("", "width", usual.clone());
+                    }
+                });
             }
             lines::join_columns(&mut root);
-        }
-        let deepest = now.values().map(|l| l.level).max().unwrap_or(0);
-        set_deepest(&mut root, if rows { "outlineLevelRow" } else { "outlineLevelCol" }, deepest);
-        if before_origin.get() != Some(&root) {
-            let after_origin = Origin::new(root);
-            self.sheets_mut()[sheet].origin = after_origin.clone();
-            steps.push(CStep::SheetMeta { sheet, before_origin, after_origin, before_size: size, after_size: size });
+            if old != root {
+                let after_origin = Origin::new(root);
+                self.sheets_mut()[sheet].origin = after_origin.clone();
+                steps.push(CStep::SheetMeta { sheet, before_origin, after_origin, before_size: size, after_size: size });
+            }
         }
         if !steps.is_empty() {
             self.changed(Some(sheet));
@@ -259,21 +307,6 @@ impl SheetsView {
         }
         Ok(())
     }
-}
-
-/// Says how deep a sheet's groups go, which Excel makes room for them by.
-fn set_deepest(root: &mut Element, name: &str, level: u8) {
-    let old = root.child(ns::X, "sheetFormatPr");
-    if old.is_none() && level == 0 {
-        return;
-    }
-    // Excel asks for the height.
-    let mut el = old.cloned().unwrap_or_else(|| Element::new(ns::X, "sheetFormatPr").with_attr("", "defaultRowHeight", "15"));
-    match level {
-        0 => _ = el.remove_attr("", name),
-        n => el.set_attr("", name, n.to_string()),
-    }
-    root.place(el, crate::rules::WORKSHEET);
 }
 
 #[cfg(test)]
@@ -339,6 +372,20 @@ mod tests {
     }
 
     #[test]
+    fn groups_that_share_a_summary_open_together() {
+        let mut v = book();
+        v.group_lines(0, true, 1..=8, true).unwrap();
+        v.group_lines(0, true, 5..=8, true).unwrap();
+        v.fold_group(0, true, 1, 1, true).unwrap();
+        v.fold_group(0, true, 1, 1, false).unwrap();
+        assert_eq!((shown(&mut v, true).as_str(), hidden(&mut v)), ("1:1-8 2:5-8", vec![]));
+        // One hidden by hand stays so when the open group it's in goes.
+        v.hide_lines(0, true, 6..=6, true).unwrap();
+        v.group_lines(0, true, 1..=8, false).unwrap();
+        assert_eq!((shown(&mut v, true).as_str(), hidden(&mut v)), ("1:5-8", vec![6]));
+    }
+
+    #[test]
     fn columns_group_the_same_way_and_undo_in_one_step() {
         let mut v = book();
         v.set_column_width(0, 2, Some(200.0));
@@ -364,13 +411,19 @@ mod tests {
         assert_eq!(shown(&mut v, true), "1:3-8", "one above it isn't");
         v.shift_rows(0, 3, -6);
         assert_eq!(shown(&mut v, true), "");
+        assert!(!saved(&mut v).contains("outlineLevel"));
         for _ in 0..3 {
             v.undo();
         }
         assert_eq!(shown(&mut v, true), "1:2-5");
         v.group_lines(0, false, 1..=2, true).unwrap();
+        v.set_column_width(0, 1, Some(0.0));
         v.shift_cols(0, 2, 1);
         assert_eq!(shown(&mut v, false), "1:1-3");
+        v.fold_group(0, false, 1, 1, true).unwrap();
+        v.fold_group(0, false, 1, 1, false).unwrap();
+        let xml = saved(&mut v);
+        assert!(xml.matches("<col ").count() == xml.matches(" width=").count(), "{xml}");
     }
 
     #[test]

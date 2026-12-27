@@ -5979,7 +5979,8 @@ mod tests {
     fn rows_group_or_fold_though_someone_deleted_one() {
         type Edit = fn(&mut SheetsView);
         type Groups = &'static [(u8, u32, u32, bool)];
-        let cases: [(Edit, Groups); 2] = [
+        let cases: [(Edit, Groups); 3] = [
+            (|v| v.set_column_width(0, 3, Some(200.0)), &[(1, 1, 3, false)]),
             (|v| v.group_lines(0, true, 2..=3, true).unwrap(), &[(1, 1, 3, false), (2, 2, 2, false)]),
             (|v| v.fold_group(0, true, 1, 1, true).unwrap(), &[(1, 1, 3, true)]),
         ];

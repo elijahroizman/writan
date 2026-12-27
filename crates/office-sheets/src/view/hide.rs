@@ -13,8 +13,8 @@ use super::commands::apply_row_origin;
 use super::{lines, CStep, SheetsView};
 use crate::widths::CharWidth;
 
-/// The most rows hidden at once: each says so on its own in the file.
-const MAX_ROWS_AT_ONCE: u32 = 100_000;
+/// The most rows hidden or grouped at once: each says so on its own in the file.
+pub(super) const MAX_ROWS_AT_ONCE: u32 = 100_000;
 
 /// What a row's and a column's markup call its size, and that it's one someone gave it.
 pub(super) const SIZE_OF_ROW: (&str, &str) = ("ht", "customHeight");
