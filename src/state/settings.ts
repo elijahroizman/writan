@@ -55,6 +55,7 @@ export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]>
     { id: 'fill', label: 'Fill & line', when: 'With a shape or text box selected' },
     { id: 'object', label: 'Object', when: 'With an object selected' },
     { id: 'link', label: 'Link', when: 'With one object selected' },
+    { id: 'comments', label: 'Comments' },
     { id: 'slide', label: 'Slide', when: 'With nothing selected' },
     { id: 'transition', label: 'Transition', when: 'With nothing selected' },
     { id: 'footers', label: 'Footers', when: 'With nothing selected' },

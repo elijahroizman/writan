@@ -27,6 +27,7 @@ pub mod kind {
     pub const COMMENTS: &str = "comments";
     pub const THREADED_COMMENT: &str = "threadedComment";
     pub const PERSON: &str = "person";
+    pub const AUTHORS: &str = "authors";
 
     /// The full transitional URI for a type.
     pub fn uri(kind: &str) -> String {
@@ -34,6 +35,7 @@ pub mod kind {
             CORE_PROPERTIES => "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties".into(),
             THUMBNAIL => "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail".into(),
             THREADED_COMMENT | PERSON => format!("http://schemas.microsoft.com/office/2017/10/relationships/{kind}"),
+            AUTHORS => "http://schemas.microsoft.com/office/2018/10/relationships/authors".into(),
             _ => format!("http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}"),
         }
     }

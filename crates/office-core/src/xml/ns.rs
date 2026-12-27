@@ -21,6 +21,12 @@ pub const M: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 /// Whether a link keeps its text's own color.
 pub const HLINK_COLOR: &str = "http://schemas.microsoft.com/office/drawing/2018/hyperlinkcolor";
 pub const A14: &str = "http://schemas.microsoft.com/office/drawing/2010/main";
+/// PowerPoint's comments since 2021, and what they name slides, shapes and text with.
+pub const P188: &str = "http://schemas.microsoft.com/office/powerpoint/2018/8/main";
+pub const PC: &str = "http://schemas.microsoft.com/office/powerpoint/2013/main/command";
+pub const AC: &str = "http://schemas.microsoft.com/office/drawing/2013/main/command";
+/// PowerPoint 2013's additions: which of the older comments one answers.
+pub const P15: &str = "http://schemas.microsoft.com/office/powerpoint/2012/main";
 /// SmartArt's data, layout, colors and style parts.
 pub const DGM: &str = "http://schemas.openxmlformats.org/drawingml/2006/diagram";
 /// The drawing Office caches for a SmartArt diagram.
@@ -57,6 +63,10 @@ pub fn prefix_for(uri: &str) -> Option<&'static str> {
         M => "m",
         A14 => "a14",
         HLINK_COLOR => "ahyp",
+        P188 => "p188",
+        PC => "pc",
+        AC => "ac",
+        P15 => "p15",
         W14 => "w14",
         MC => "mc",
         CP => "cp",

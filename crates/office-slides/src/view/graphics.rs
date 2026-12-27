@@ -52,7 +52,7 @@ impl Graphics {
     pub(super) fn is_chart(&mut self, doc: &Document, part: Option<&str>, content: &FrameContent) -> bool {
         let FrameContent::Raw { xml, chart_part, edits } = content else { return false };
         let Some(pkg) = doc.package.as_ref() else { return false };
-        let Some(target) = chart_part.clone().or_else(|| pptx::chart_target(pkg, part?, xml)) else { return false };
+        let Some(target) = pptx::chart_source(pkg, part, xml, chart_part.as_deref()) else { return false };
         let id = key((&target, edits));
         if let Some((_, valid)) = self.kinds.iter().find(|(k, _)| *k == id) {
             return *valid;

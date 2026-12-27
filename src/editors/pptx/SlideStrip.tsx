@@ -1,4 +1,4 @@
-import { ChevronDown, Sparkles } from 'lucide-react'
+import { ChevronDown, MessageSquare, Sparkles } from 'lucide-react'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { PeerDots } from '../../collab/cursors'
 import { usePlaces } from '../../collab/state'
@@ -410,6 +410,11 @@ export const SlideStrip = memo(function SlideStrip({
               <Sparkles size={10} />
             </span>
           )}
+          {!!openComments(slide) && (
+            <span className="slide-transition-mark" title={openComments(slide) === 1 ? '1 comment' : `${openComments(slide)} comments`}>
+              <MessageSquare size={10} />
+            </span>
+          )}
           <PeerDots peers={peers} />
         </span>
         <div className={kept ? 'slide-thumb kept' : 'slide-thumb'}>
@@ -474,5 +479,8 @@ function SectionName({ name, onDone }: { name: string; onDone: (name: string | n
     />
   )
 }
+
+/** How many comments on a slide aren't resolved. */
+const openComments = (slide: SlideInfo) => slide.comments?.filter((c) => !c.resolved).length ?? 0
 
 const EMPTY_PEERS: never[] = []

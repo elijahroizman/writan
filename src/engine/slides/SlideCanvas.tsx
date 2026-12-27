@@ -18,7 +18,8 @@ import { useDarkPage } from '../pageColors'
 import { useCaretBlink } from '../caretBlink'
 import { cursorFor, handlePlace, HANDLES, resized, turnedTo, type HandleName } from '../frame'
 import { usePhotos } from './photos'
-import type { Box, SlidesEngine } from './engine'
+import type { Box, Element, SlideComment, SlidesEngine } from './engine'
+import { CommentMarks, type CommentMarksProps } from './CommentMarks'
 import { DESIGNS } from './engine'
 import type { SlideSpelling } from './spelling'
 import { slideWordAt, watchSlideSpelling } from './spelling'
@@ -44,7 +45,12 @@ interface Props {
   onOpenFrame?: (id: string) => boolean
   /** Something shown over one of the slide's frames, such as its video playing. */
   frameOverlay?: { id: string; node: ReactNode } | null
+  /** What the marks of the slide's comments do. Without it there are none. */
+  comments?: CommentMarksProps
 }
+
+const NO_COMMENTS: SlideComment[] = []
+const NO_ELEMENTS: Element[] = []
 
 type Drag =
   | { kind: 'move'; ids: string[]; x0: number; y0: number; dx: number; dy: number; moved: boolean }
@@ -59,7 +65,7 @@ const paintsShapes = () => {
   return !!(shape || table)
 }
 
-export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 40, active, onContextMenu, viewportRef, wrapperRef, onPixelScale, onOpenFrame, frameOverlay }: Props) {
+export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 40, active, onContextMenu, viewportRef, wrapperRef, onPixelScale, onOpenFrame, frameOverlay, comments }: Props) {
   const viewport = useRef<HTMLDivElement | null>(null)
   const slideRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -87,6 +93,9 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
         editing: s.editing,
         boxes: s.boxes,
         text: s.text,
+        comments: (slide && 'comments' in slide && slide.comments) || NO_COMMENTS,
+        // Only for where their marks go.
+        elements: slide && 'comments' in slide && slide.comments ? e.elements : NO_ELEMENTS,
         overFrame: over ? { x: over.x, y: over.y, width: over.width, height: over.height, rotation: over.rotation } : null,
       }
     },
@@ -635,6 +644,9 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
             <div className="sc-marquee" style={{ left: Math.min(drag.x0, drag.x1), top: Math.min(drag.y0, drag.y1), width: Math.abs(drag.x1 - drag.x0), height: Math.abs(drag.y1 - drag.y0) }} />
           )}
         </div>
+        {comments && canvasState.slideId && canvasState.comments.length > 0 && (
+          <CommentMarks {...comments} engine={engine} slide={canvasState.slideId} list={canvasState.comments} elements={canvasState.elements} px={px} left={left} top={top} revision={slideRev} />
+        )}
         {frameOverlay && overFrame && (
           <div className="sc-frame-overlay" style={{ left: left + overFrame.x * px, top: top + overFrame.y * px, width: overFrame.width * px, height: overFrame.height * px, rotate: `${overFrame.rotation}deg` }}>
             {frameOverlay.node}

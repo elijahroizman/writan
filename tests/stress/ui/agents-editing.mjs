@@ -220,6 +220,24 @@ try {
   }
 
   // The slide number, date and footer, and the slide size.
+  const said = await codex.call('comment_slide', { document: deck, slide: n, shape: title, words: 'menu', text: 'Which day?' })
+  const answered = await codex.call('comment_slide', { document: deck, slide: n, action: 'reply', comment: 1, text: 'Friday' })
+  const missing = await codex.call('comment_slide', { document: deck, slide: n, shape: title, words: 'dinner', text: 'No' })
+  const closed = await codex.call('comment_slide', { document: deck, slide: n, action: 'resolve', comment: 1 })
+  const seen = await settled(() => a.page.evaluate((i) => window.__slides.slides[i].comments ?? [], n - 1), (c) => c[0]?.resolved)
+  check('comment_slide comments on words, answers and resolves, and everyone sees it', !said.error && !answered.error && missing.error && /comment 1 on shape "\d+" “menu” \(resolved\) Codex: Which day\? → Codex: Friday/.test(closed.text) && seen[0].quote === 'menu' && seen[0].replies.length === 1, `${said.text}\n${missing.text}\n${closed.text}\n${JSON.stringify(seen)}`)
+  const sales = await codex.call('set_slide_chart', { document: deck, slide: n, kind: 'line', title: 'Dishes', legend: 'right', data: [['', 'Lunch', 'Dinner'], ['Mon', 12, 30], ['Tue', 15, null]], x: 700, y: 60, width: 400, height: 300 })
+  const salesId = /Added chart "(\d+)"/.exec(sales.text)?.[1]
+  const grown = await codex.call('set_slide_chart', { document: deck, slide: n, shape: salesId, kind: 'column', grouping: 'stacked', data: [['', 'Lunch'], ['Mon', 12], ['Tue', 15], ['Wed', 9]], colors: ['#1F4E79'] })
+  const badData = await codex.call('set_slide_chart', { document: deck, slide: n, data: [['', 'Lunch'], ['Mon', 'many']] })
+  const chartsOnSlide = () => a.page.evaluate((i) => JSON.parse(window.__slides.doc.elements(i)).filter((el) => el.type === 'chart').length, n - 1)
+  const noAxes = await codex.call('set_slide_chart', { document: deck, slide: n, kind: 'pie', x_title: 'Day' })
+  const manyColors = await codex.call('set_slide_chart', { document: deck, slide: n, shape: salesId, kind: 'pie', colors: ['#111111', '#222222'] })
+  check('set_slide_chart changes nothing when it can’t do all of it', noAxes.error && manyColors.error && (await chartsOnSlide()) === 1, `${noAxes.text}\n${manyColors.text}`)
+  const chartNow = await settled(() => a.page.evaluate(([i, id]) => window.__slides.chartInfo(i, Number(id)), [n - 1, salesId]), (c) => c?.kind === 'column')
+  const chartRead = (await codex.call('read_document', { document: deck, slide: n })).text
+  check('set_slide_chart adds a chart and changes its data and kind', !sales.error && /Mon \| 12 \| 30/.test(sales.text) && !grown.error && badData.error && /isn’t a number/.test(badData.text) && chartNow.series.length === 1 && chartNow.series[0].color.toUpperCase() === '#1F4E79' && chartNow.title === 'Dishes' && /stacked column chart; titled “Dishes”/.test(chartRead) && /Wed \| 9/.test(chartRead), `${sales.text}\n${grown.text}\n${badData.text}\n${JSON.stringify(chartNow)}`)
+  await codex.call('delete_shapes', { document: deck, slide: n, shapes: [salesId] })
   const feet = await codex.call('set_footers', { document: deck, slide: n, number: true, footer: 'Agent footer' })
   check('set_footers shows them on a slide', !feet.error && feet.text.includes('Agent footer') && feet.text.includes('sldNum placeholder'), feet.text)
   const section = await codex.call('edit_section', { document: deck, before: 2, name: 'Results' })

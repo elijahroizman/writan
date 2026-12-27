@@ -5,9 +5,10 @@
 
 import { dateField } from '../../engine/dates'
 import { DESIGNS } from '../../engine/slides/designs'
-import type { Element, Footers, SlidesEngine } from '../../engine/slides/engine'
+import type { ChartGrouping, ChartInfo, ChartKind, ChartTable, Element, Footers, SlideComment, SlideCommentOp, SlidesEngine } from '../../engine/slides/engine'
 import { ALT, altArg, altNow, type Answer, type Args, bool, BOX, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, int, need, num, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
 import { boxesLike } from '../../check/titles'
+import { tableOf } from '../../editors/pptx/chartKinds'
 import { draw, type Mark, naturalSize } from './picture'
 import { pictureBytes, pictureType, scaledPicture } from './pictures'
 
@@ -24,6 +25,11 @@ const cropSides = {
   bottom: { type: 'number', description: 'The share to crop.' },
 }
 const box = { x: BOX.x, y: BOX.y, width: BOX.width, height: BOX.height }
+
+const CHART_KINDS: ChartKind[] = ['column', 'bar', 'line', 'area', 'pie', 'doughnut', 'scatter']
+const CHART_GROUPINGS: Record<string, ChartGrouping> = { standard: 'standard', stacked: 'stacked', percent: 'percentStacked' }
+const LEGENDS = ['none', 'right', 'bottom', 'top', 'left']
+const COMMENT_ACTIONS = ['add', 'reply', 'edit', 'resolve', 'reopen', 'delete']
 
 export const SLIDES_TOOLS: Tool[] = [
   {
@@ -64,6 +70,23 @@ export const SLIDES_TOOLS: Tool[] = [
     name: 'delete_slide',
     description: 'PowerPoint: deletes a slide.',
     inputSchema: { type: 'object', properties: { document: doc, slide: number }, required: ['document', 'slide'] },
+  },
+  {
+    name: 'comment_slide',
+    description: 'PowerPoint: adds a comment to a slide, a shape or some of its words, or answers, changes, resolves or deletes one. read_document lists them.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document: doc,
+        slide: number,
+        action: { type: 'string', enum: COMMENT_ACTIONS, description: 'Default add.' },
+        comment: { type: 'integer', description: 'Its number on the slide, from 1. Not for add.' },
+        shape: { type: 'string', description: 'For add: the shape it’s on. Default: the slide.' },
+        words: { type: 'string', description: 'For add: the words in the shape it’s on.' },
+        text: { type: 'string', description: 'For add, reply and edit, which changes your own last one in the thread.' },
+      },
+      required: ['document', 'slide'],
+    },
   },
   {
     name: 'edit_section',
@@ -168,6 +191,33 @@ export const SLIDES_TOOLS: Tool[] = [
     },
   },
   {
+    name: 'set_slide_chart',
+    description:
+      'PowerPoint: adds a chart with its own data to a slide and returns its id, or changes the chart `shape`. Give only what changes. read_document shows a chart’s data.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document: doc,
+        slide,
+        shape: { type: 'string', description: 'The chart to change. Leave it out to add one.' },
+        data: {
+          type: 'array',
+          items: { type: 'array', items: { type: ['string', 'number', 'null'] } },
+          description: 'All of it, like [["", "North", "South"], ["Q1", 12, 9], ["Q2", 15, 11]]: the series’ names first, then a row for each category, or for a scatter chart each x.',
+        },
+        kind: { type: 'string', enum: CHART_KINDS, description: 'Default column.' },
+        grouping: { type: 'string', enum: Object.keys(CHART_GROUPINGS), description: 'percent stacks to 100%.' },
+        title: { type: 'string', description: '"" removes it.' },
+        x_title: { type: 'string', description: 'The category axis’s. "" removes it.' },
+        y_title: { type: 'string', description: 'The value axis’s. "" removes it.' },
+        legend: { type: 'string', enum: LEGENDS, description: 'Where it goes.' },
+        colors: { type: 'array', items: { type: ['string', 'null'] }, description: 'Per series, like "#4472C4"; null to leave it.' },
+        ...box,
+      },
+      required: ['document', 'slide'],
+    },
+  },
+  {
     name: 'set_shape_text',
     description: 'PowerPoint: replaces a shape’s text, keeping its formatting.',
     inputSchema: { type: 'object', properties: { document: doc, slide, shape, text: { type: 'string', description: 'One paragraph per line.' } }, required: ['document', 'slide', 'shape', 'text'] },
@@ -259,6 +309,86 @@ export const SLIDES_TOOLS: Tool[] = [
 
 // ── Reading
 
+/** A chart's kind, titles and data, as read_document shows them. */
+function chartLines(chart: ChartInfo, depth: number): string[] {
+  const { kind, grouping, title, axes, legend, series } = chart
+  const about = [kind ? `${grouping === 'stacked' ? 'stacked ' : grouping === 'percentStacked' ? '100% stacked ' : ''}${kind} chart` : 'chart', title && `titled “${title}”`, axes?.[0] && `x axis “${axes[0]}”`, axes?.[1] && `y axis “${axes[1]}”`, kind && `legend ${legend ?? 'none'}`]
+  const { categories } = tableOf(chart)
+  const rows = categories.slice(0, 40).map((c, i) => [c, ...series.map((s) => s.values[i] ?? '')].join(' | '))
+  const pad = '  '.repeat(depth)
+  return [`${pad}${about.filter(Boolean).join('; ')}`, `${pad}data: ${['', ...series.map((s) => s.name)].join(' | ')}`, ...rows.map((r) => `${pad}  ${r}`), ...(categories.length > 40 ? [`${pad}  and ${categories.length - 40} more rows`] : [])]
+}
+
+function chartTable(given: unknown): Pick<ChartTable, 'categories' | 'series'> {
+  if (!Array.isArray(given) || given.length < 2 || !given.every(Array.isArray)) throw new ToolError('data is a list of rows: the series’ names, then at least one row with a category and its values.')
+  const [head, ...rows] = given as unknown[][]
+  const width = Math.max(...given.map((row: unknown[]) => row.length))
+  if (width < 2) throw new ToolError('data needs at least one series beside the categories.')
+  const value = (v: unknown, row: number) => {
+    if (v === null || v === undefined || v === '') return null
+    const n = Number(v)
+    if (!Number.isFinite(n)) throw new ToolError(`“${String(v)}” in row ${row + 2} of data isn’t a number.`)
+    return n
+  }
+  const series = Array.from({ length: width - 1 }, (_, i) => ({ name: String(head[i + 1] ?? `Series ${i + 1}`), values: rows.map((row, n) => value(row[i + 1], n)) }))
+  return { categories: rows.map((row) => String(row[0] ?? '')), series }
+}
+
+function setChart(e: SlidesEngine, args: Args): Answer {
+  const i = placeIndex(e, args.slide)
+  const given = str(args, 'shape')
+  const one = <T extends string>(name: string, all: readonly T[]) => {
+    const v = str(args, name)
+    if (v !== undefined && !all.includes(v as T)) throw new ToolError(`${name} is ${all.join(', ')}.`)
+    return v as T | undefined
+  }
+  const kind = one('kind', CHART_KINDS)
+  const grouping = one('grouping', Object.keys(CHART_GROUPINGS))
+  const legend = one('legend', LEGENDS)
+  const data = args.data === undefined ? undefined : chartTable(args.data)
+  const colors = (Array.isArray(args.colors) ? args.colors : []).map((c) => (c === null ? null : hexColor(String(c), 'A color')))
+  checkSize(args)
+  const was = given ? e.chartInfo(i, Number(findShape(e, i, given).el.id)) : null
+  if (given && !was) throw new ToolError(`Shape "${given}" isn’t a chart.`)
+  // All of it before anything changes, as what's done by then would stay.
+  if (was && !was.grows && (data || kind || grouping)) throw new ToolError('Writan can’t change this chart’s kind, or how much data it has.')
+  if (was && !was.kind && !kind && legend) throw new ToolError('Writan can’t move this chart’s legend.')
+  const to = kind ?? (was ? was.kind : 'column')
+  const round = to === 'pie' || to === 'doughnut'
+  if ((round || (was && !was.axes && !kind)) && (str(args, 'x_title') ?? str(args, 'y_title')) !== undefined) throw new ToolError('This kind of chart has no axes to title.')
+  const count = data?.series.length ?? was?.series.length ?? (round || to === 'scatter' ? 1 : 3)
+  if (colors.length > count) throw new ToolError(`colors has ${colors.length}, and the chart has ${plural(count, 'series', 'series')}.`)
+  for (const k of ['x', 'y']) num(args, k)
+  e.run({ cmd: 'setActive', index: i })
+  let id = given
+  grouped(e, () => {
+    id ??= e.run<string>({ cmd: 'insertChart', kind: kind ?? 'column', grouping: grouping && CHART_GROUPINGS[grouping] })
+    const edit = (field: string, value: string, series = 0) => {
+      if (!e.run<boolean>({ cmd: 'editChart', id: Number(id), edit: { field, value, series } })) throw new ToolError(`Writan can’t change this chart’s ${field === 'table' ? 'kind or how much data it has' : field}.`)
+    }
+    const chart = e.chartInfo(i, Number(id))!
+    if (data || (given && (kind || grouping))) {
+      edit('table', JSON.stringify({ ...tableOf(chart), ...data, ...(kind && { kind }), ...(grouping && { grouping: CHART_GROUPINGS[grouping] }) }))
+    }
+    // A new chart of one series is titled after it, as PowerPoint's are.
+    const title = str(args, 'title') ?? (!given && data && chart.title ? data.series[0].name : undefined)
+    if (title !== undefined) edit('title', title)
+    const [x, y] = [str(args, 'x_title'), str(args, 'y_title')]
+    if (x !== undefined) edit('categoryTitle', x)
+    if (y !== undefined) edit('valueTitle', y)
+    if (legend) edit('legend', legend)
+    colors.forEach((hex, n) => hex && edit('color', hex, n))
+    const el = findShape(e, i, id).el
+    const b = boxFrom(args, el, false)
+    if ([args.x, args.y, args.width, args.height].some((v) => v !== undefined)) e.run({ cmd: 'setBox', id: Number(id), x: b.x, y: b.y, w: b.w, h: b.h, rot: el.rotation })
+  })
+  const after = () => {
+    const chart = i < e.slides.length || i >= DESIGNS ? e.chartInfo(i, Number(id)) : null
+    return `${afterShape(e, i, id!, true)()}${chart ? `\n${chartLines(chart, 1).join('\n')}` : ''}`
+  }
+  return { text: given ? 'Changed the chart.' : `Added chart "${id}".`, after }
+}
+
 const elementsOf = (e: SlidesEngine, i: number) => JSON.parse(e.doc.elements(i)) as Element[]
 
 const r = (v: number) => Math.round(v)
@@ -333,7 +463,56 @@ function slideLines(e: SlidesEngine, i: number): string[] {
   if (i >= DESIGNS) return placeLines(e, i, placeName(e, i).replace(/^./, (c) => c.toUpperCase()), '')
   const s = e.slides[i]
   const { own, color } = e.background(i)
-  return placeLines(e, i, `Slide ${i + 1}${s.layoutName ? ` (layout ${s.layoutName})` : ''}${own && color ? ` (background ${color})` : ''}${s.hidden ? ' (hidden)' : ''}`, s.notes)
+  const lines = placeLines(e, i, `Slide ${i + 1}${s.layoutName ? ` (layout ${s.layoutName})` : ''}${own && color ? ` (background ${color})` : ''}${s.hidden ? ' (hidden)' : ''}`, s.notes)
+  return [...lines, ...commentLines(s.comments)]
+}
+
+/** A slide's comments, each with its number, what it's on and its replies. */
+const commentLines = (comments: SlideComment[] = []) => comments.map((c, n) => `  - ${describeComment(c, n)}`)
+
+function describeComment(c: SlideComment, n: number): string {
+  const said = [c, ...c.replies].map((p) => `${p.author || 'Someone'}: ${p.text.replace(/\n/g, ' / ')}`)
+  const on = c.frame ? ` on shape "${c.frame}"${c.lost ? ' (what it was on is gone)' : c.range ? ` “${clip(c.quote.replace(/\n/g, ' / '), 100)}”` : ''}` : ''
+  return `comment ${n + 1}${on}${c.resolved ? ' (resolved)' : ''} ${said.join(' → ')}`
+}
+
+function commentSlide(e: SlidesEngine, i: number, args: Args, author: string): Answer {
+  const action = str(args, 'action') ?? 'add'
+  if (!COMMENT_ACTIONS.includes(action)) throw new ToolError(`action is ${COMMENT_ACTIONS.join(', ')}.`)
+  const text = action === 'add' || action === 'reply' || action === 'edit' ? need(str(args, 'text'), 'the text') : ''
+  const comments = () => e.slides[i]?.comments ?? []
+  let op: SlideCommentOp
+  let id: string | undefined
+  if (action === 'add') {
+    const shape = str(args, 'shape')
+    const words = str(args, 'words')
+    const el = shape === undefined ? undefined : findShape(e, i, shape).el
+    if (words !== undefined && !el) throw new ToolError('Give the shape the words are in.')
+    if (words !== undefined && !(el!.type === 'text' || el!.type === 'shape')) throw new ToolError('Only a text box’s or shape’s words can have a comment. Leave out words to put it on the whole shape.')
+    if (words && !el!.text.includes(words)) throw new ToolError(`Shape "${shape}" doesn’t say “${words}”. It says: ${clip(el!.text, 300)}`)
+    op = { do: 'add', target: { frame: el?.id, range: words ? [0, 0] : undefined, quote: words ?? '' }, author, text }
+  } else {
+    const n = int(args, 'comment')
+    const on = n === undefined ? undefined : comments()[n - 1]
+    if (!on) throw new ToolError(comments().length ? `Give comment, 1 to ${comments().length}:\n${commentLines(comments()).join('\n')}` : `Slide ${i + 1} has no comments.`)
+    id = on.id
+    if (action === 'reply') op = { do: 'reply', on: on.id, author, text }
+    else if (action === 'edit') {
+      const own = [on, ...on.replies].findLast((p) => p.author === author)
+      if (!own) throw new ToolError('None of that thread is yours. Reply instead.')
+      op = { do: 'edit', on: on.id, post: own.id === on.id ? undefined : own.id, text }
+    } else if (action === 'delete') op = { do: 'delete', on: on.id }
+    else op = { do: 'resolve', on: on.id, resolved: action === 'resolve' }
+  }
+  const before = new Set(comments().map((c) => c.id))
+  const error = e.comment(i, op)
+  if (error) throw new ToolError(error)
+  id ??= comments().find((c) => !before.has(c.id))?.id
+  const after = () => {
+    const n = comments().findIndex((c) => c.id === id)
+    return n < 0 ? '' : `\nNow: ${describeComment(comments()[n], n)}`
+  }
+  return { text: action === 'delete' ? 'Deleted the comment.' : 'Done.', after }
 }
 
 /** `head`, each shape under it, and the notes. */
@@ -342,6 +521,8 @@ function placeLines(e: SlidesEngine, i: number, head: string, notes: string): st
   const walk = (els: Element[], depth: number) => {
     for (const el of els) {
       out.push(shapeLine(el, depth))
+      const chart = el.type === 'chart' && e.chartInfo(i, Number(el.id))
+      if (chart) out.push(...chartLines(chart, depth + 1))
       if (el.children) walk(el.children, depth + 1)
     }
   }
@@ -1041,7 +1222,7 @@ function editTheme(e: SlidesEngine, args: Args): Answer {
 }
 
 /** Runs a PowerPoint tool; `local` says whether the agent is on this computer. */
-export async function slidesTool(e: SlidesEngine, name: string, args: Args, local: boolean): Promise<Answer> {
+export async function slidesTool(e: SlidesEngine, name: string, args: Args, local: boolean, author: string): Promise<Answer> {
   switch (name) {
     case 'set_shape_text': {
       const i = placeIndex(e, args.slide)
@@ -1185,6 +1366,10 @@ export async function slidesTool(e: SlidesEngine, name: string, args: Args, loca
       const n = after + 2
       return { text: `Added slide ${n}.`, after: () => (n <= e.slides.length ? `\n${slideLines(e, n - 1).join('\n')}` : '') }
     }
+    case 'set_slide_chart':
+      return setChart(e, args)
+    case 'comment_slide':
+      return commentSlide(e, slideIndex(e, int(args, 'slide')), args, author)
     case 'delete_slide': {
       const i = slideIndex(e, int(args, 'slide'))
       if (e.slides.length === 1) throw new ToolError('That’s the only slide; a presentation needs one.')
@@ -1226,7 +1411,7 @@ export interface SlidesSnapshot {
   size: string
   sections: string
   design: string
-  slides: { id: string; revision: number; shapes: Map<string, string>; order: string[]; notes: string }[]
+  slides: { id: string; revision: number; shapes: Map<string, string>; order: string[]; notes: string; comments: string }[]
 }
 
 export function snapshotSlides(e: SlidesEngine): SlidesSnapshot {
@@ -1244,7 +1429,7 @@ export function snapshotSlides(e: SlidesEngine): SlidesSnapshot {
       }
       const els = elementsOf(e, i)
       walk(els)
-      return { id: s.id, revision: s.revision, shapes, order: els.map((el) => el.id), notes: s.notes }
+      return { id: s.id, revision: s.revision, shapes, order: els.map((el) => el.id), notes: s.notes, comments: commentLines(s.comments).join('\n') }
     }),
   }
 }
@@ -1265,7 +1450,7 @@ export function slidesChanges(a: SlidesSnapshot, b: SlidesSnapshot): string {
       out.push(`Slide ${i + 1} is new.`)
       return
     }
-    if (old.s.revision === s.revision && old.s.notes === s.notes) return
+    if (old.s.revision === s.revision && old.s.notes === s.notes && old.s.comments === s.comments) return
     const lines: string[] = []
     for (const [sid, line] of s.shapes) {
       const was = old.s.shapes.get(sid)
@@ -1274,6 +1459,7 @@ export function slidesChanges(a: SlidesSnapshot, b: SlidesSnapshot): string {
     }
     for (const [sid, line] of old.s.shapes) if (!s.shapes.has(sid)) lines.push(`  - deleted ${line}`)
     if (old.s.notes !== s.notes) lines.push(`  notes now: ${clip(s.notes, 300) || '(none)'}`)
+    if (old.s.comments !== s.comments) lines.push(`  comments now: ${s.comments ? `\n${s.comments}` : '(none)'}`)
     const kept = s.order.filter((sid) => old.s.order.includes(sid))
     if (kept.join() !== old.s.order.filter((sid) => s.order.includes(sid)).join()) lines.push(`  restacked, back to front now: ${s.order.map((sid) => `"${sid}"`).join(', ')}`)
     if (old.i !== i) out.push(`Slide ${old.i + 1} moved to ${i + 1}.`)

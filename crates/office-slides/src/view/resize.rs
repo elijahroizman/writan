@@ -125,7 +125,9 @@ impl Change {
             let kind = f.placeholder.as_ref().and_then(|p| p.kind.as_deref()).unwrap_or("obj");
             holds_text(f) && (!drawn || matches!(crate::templates::family(kind), "title" | "other"))
         };
-        Slide { frames: slide.frames.iter().map(|f| self.frame(f, stretches(f))).collect(), ..slide.clone() }
+        let mut out = Slide { frames: slide.frames.iter().map(|f| self.frame(f, stretches(f))).collect(), ..slide.clone() };
+        super::comments::resize(&mut out, self.stretch(), self.scale());
+        out
     }
 
     /// A slide someone changed (`live`, resized already) while another copy put it back to `to` from

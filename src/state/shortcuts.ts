@@ -154,6 +154,7 @@ const DEFAULTS: ShortcutDef[] = [
   { id: 'pptx.forward', label: 'Bring forward', group: 'Presentation', scope: 'pptx', keys: 'Mod+Alt+Shift+F' },
   { id: 'pptx.backward', label: 'Send backward', group: 'Presentation', scope: 'pptx', keys: 'Mod+Alt+Shift+B' },
   { id: 'pptx.back', label: 'Send to back', group: 'Presentation', scope: 'pptx', keys: 'Mod+Shift+B' },
+  { id: 'pptx.comment', label: 'Add comment', group: 'Presentation', scope: 'pptx', keys: isMac ? 'Mod+Alt+A' : 'Mod+Alt+M' },
   { id: 'pptx.notes', label: 'Show or hide speaker notes', group: 'Presentation', scope: 'pptx', keys: '' },
   // F5 and Shift+F5 are PowerPoint's.
   { id: 'pptx.present', label: 'Play from this slide', group: 'Presentation', scope: 'pptx', keys: 'Mod+Enter', alternates: ['Shift+F5'], objectKeys: true, startsShow: true },
