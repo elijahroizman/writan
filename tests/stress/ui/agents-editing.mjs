@@ -441,6 +441,8 @@ try {
   check('…and one undo takes that back', /A6: Soup \| B6: 3 \| C6: 1 \| D6: 4/.test(await pivotText()), await pivotText())
   const noField = await codex.call('edit_pivot_table', { document: book, name: 'Sold', rows: ['Dishes'] })
   check('it says which fields there are', noField.error && /Fields: Dish, Day, Sold/.test(noField.text), noField.text)
+  const half = await codex.call('edit_pivot_table', { document: book, source: 'Sheet1!A60:C64', name: 'Half', rows: ['Dish'], columns: ['Nothing'] })
+  check('…and leaves nothing of a request it can’t finish', half.error && !/Half/.test((await codex.call('read_document', { document: book })).text) && !/Sheet3/.test(half.text), half.text)
   const noPivot = await codex.call('edit_pivot_table', { document: book, name: 'Sold', delete: true })
   check('…and deletes it', !noPivot.error && !/PivotTables:/.test(await pivotText()), noPivot.text)
   await codex.call('delete_sheet', { document: book, sheet: pivotOn })

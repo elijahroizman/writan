@@ -438,12 +438,13 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     change: (view, ...ops) =>
       void askPivot('Can’t change the PivotTable', (over) => {
         if (ops.length === 1) return engine.changePivot(view.sheet, view.name, ops[0], over)
+        const before = engine.editRevision
         engine.run({ cmd: 'beginGroup' })
         let out: PivotRefusal | null = null
         for (const op of ops) if (!out) out = engine.changePivot(view.sheet, view.name, op, over)
         engine.run({ cmd: 'endGroup' })
-        // Some of it alone isn't what anyone asked for.
-        if (out && engine.state.canUndo && ops.length > 1) engine.run({ cmd: 'undo' })
+        // Some of it alone isn't what anyone asked for. With none of it done, undo would take back something else.
+        if (out && engine.editRevision !== before) engine.run({ cmd: 'undo' })
         return out
       }),
     refreshAll: () =>

@@ -17,7 +17,8 @@ export default function PivotFilter({ engine, mark, anchor, actions, onClose }: 
   const items = engine.pivotItems(view.sheet, view.name, field)
   const change = (...ops: { do: string; [key: string]: unknown }[]) => actions.change(view, ...ops)
   const now = f.filter
-  const placed = f.area === 'rows' || f.area === 'columns'
+  // One over the table has nothing to put in order.
+  const byValue = (f.area === 'rows' || f.area === 'columns') && view.values.length > 0
   const by = sortBy ?? f.sort?.by ?? null
   const fields = mark.fields ?? []
   return (
@@ -25,14 +26,14 @@ export default function PivotFilter({ engine, mark, anchor, actions, onClose }: 
       key={field}
       title={f.name}
       anchor={anchor}
-      head={
+      head={(fields.length > 1 || byValue) && (
         <>
           {fields.length > 1 && <SelectField label="Field" value={String(field)} options={fields.map((i) => ({ value: String(i), label: view.fields[i].name }))} onChange={(v) => (setField(Number(v)), setSortBy(undefined))} />}
-          {placed && view.values.length > 0 && <SelectField label="Sort by" value={by === null ? '' : String(by)} options={[{ value: '', label: f.name }, ...view.values.map((v, i) => ({ value: String(i), label: v.name }))]} onChange={(v) => setSortBy(v ? Number(v) : null)} />}
+          {byValue && <SelectField label="Sort by" value={by === null ? '' : String(by)} options={[{ value: '', label: f.name }, ...view.values.map((v, i) => ({ value: String(i), label: v.name }))]} onChange={(v) => setSortBy(v ? Number(v) : null)} />}
         </>
-      }
+      )}
       items={items}
-      numeric={((f.numeric || f.dates) && !f.groups) || (placed && by !== null)}
+      numeric={((f.numeric || f.dates) && !f.groups) || (byValue && by !== null)}
       active={f.filtered}
       clear="Clear this field’s filter"
       conditions={filterChoices(view, f)}

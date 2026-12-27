@@ -922,9 +922,14 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     return this.sheets.some((_, i) => this.pivotIn(i, WHOLE) > 0)
   }
 
+  /** Goes up with every change that can be one to a PivotTable, unlike typing in a cell. */
+  private get pivotRevision() {
+    return this.doc.gridRevision()
+  }
+
   /** The PivotTable a cell is in, the active one unless it says. */
   pivotAt(sheet = this.state.sheet, [row, col] = this.state.focus): PivotView | null {
-    const key = [this.revision, sheet, row, col, this.module.hasOnDemand()].join()
+    const key = [this.pivotRevision, sheet, row, col, this.module.hasOnDemand()].join()
     if (this.pivotHere.key !== key) {
       const on = this.doc.pivotIn(sheet, row, col, row, col) > 0
       this.pivotHere = { key, view: on ? this.askPivots<PivotView>({ ask: 'at', sheet, row, col }) : null }
@@ -953,10 +958,11 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   /** The buttons on a sheet's PivotTables, worked out once per change. */
   pivotMarks(sheet: number): PivotMark[] {
     const hit = this.marks.get(sheet)
-    if (hit && hit.revision === this.revision) return hit.marks
+    const revision = this.pivotRevision
+    if (hit && hit.revision === revision) return hit.marks
     const any = this.pivotIn(sheet, WHOLE) > 0
     const marks = any ? this.askPivots<PivotMark[]>({ ask: 'marks', sheet }) : []
-    if (marks) this.marks.set(sheet, { revision: this.revision, marks })
+    if (marks) this.marks.set(sheet, { revision, marks })
     return marks ?? []
   }
 
