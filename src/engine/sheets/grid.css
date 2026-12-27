@@ -273,6 +273,84 @@
   text-rendering: geometricPrecision;
 }
 
+/* Groups of rows and columns, beside the headings. */
+.sg-strip,
+.sg-levels {
+  position: absolute;
+  background: var(--raised);
+}
+
+.sg-strip {
+  overflow: hidden;
+}
+
+.sg-strip.edge {
+  z-index: 1;
+  background: var(--line);
+}
+
+.sg-strip i,
+.sg-strip button {
+  position: absolute;
+  box-sizing: border-box;
+}
+
+/* A line along the group, with an end at the side away from its button. */
+.sg-strip i {
+  pointer-events: none;
+  border: 0 solid var(--fg-faint);
+  border-inline-start-width: 1px;
+  border-top-width: 1px;
+}
+
+.sg-strip i.before {
+  border-top-width: 0;
+  border-bottom-width: 1px;
+}
+
+.sg-strip.cols i.before {
+  border-top-width: 1px;
+  border-bottom-width: 0;
+  border-inline-start-width: 0;
+  border-inline-end-width: 1px;
+}
+
+.sg-strip button,
+.sg-levels button {
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--raised);
+  color: var(--fg-muted);
+}
+
+.sg-strip button:hover,
+.sg-levels button:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.sg-strip svg {
+  display: block;
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+}
+
+.sg-levels {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.sg-levels button {
+  width: 13px;
+  height: 13px;
+  font: 9px/1 var(--font-ui);
+}
+
 /* Where someone has a new page start. */
 .sg-break {
   position: absolute;

@@ -51,9 +51,13 @@ struct Line {
     collapsed: bool,
 }
 
+/// How deep in groups a row or column is, by its markup.
+pub(super) fn level(el: &Element) -> u8 {
+    el.attr("outlineLevel").and_then(|v| v.parse::<u8>().ok()).unwrap_or(0).min(MAX_LEVEL)
+}
+
 fn line(el: &Element, size: &(&str, &str)) -> Line {
-    let level = el.attr("outlineLevel").and_then(|v| v.parse::<u8>().ok()).unwrap_or(0).min(MAX_LEVEL);
-    Line { level, hidden: is_hidden(el, size), collapsed: el.attr("collapsed").and_then(parse_bool) == Some(true) }
+    Line { level: level(el), hidden: is_hidden(el, size), collapsed: el.attr("collapsed").and_then(parse_bool) == Some(true) }
 }
 
 fn lines_of(s: &Sheet, rows: bool) -> BTreeMap<u32, Line> {
@@ -105,12 +109,12 @@ pub(super) fn read(s: &Sheet, rows: bool) -> (Vec<Group>, bool) {
 /// Puts `n` rows just inserted at `at` in the groups the rows on both sides of them are in.
 pub(super) fn fill(s: &mut Sheet, at: u32, n: i64) {
     let Some(above) = at.checked_sub(1).filter(|_| n > 0) else { return };
-    let level = |s: &Sheet, row: u32| {
+    let of = |s: &Sheet, row: u32| {
         let i = s.rows.binary_search_by_key(&row, |r| r.index).ok()?;
-        s.rows[i].origin.get().map(|el| line(el, &SIZE_OF_ROW).level)
+        s.rows[i].origin.get().map(level)
     };
     let below = u32::try_from(i64::from(at) + n).unwrap_or(u32::MAX);
-    let Some(level) = level(s, above).min(level(s, below)).filter(|&l| l > 0) else { return };
+    let Some(level) = of(s, above).min(of(s, below)).filter(|&l| l > 0) else { return };
     let el = Origin::new(Element::new(ns::X, "row").with_attr("", "outlineLevel", level.to_string()));
     (at..below).for_each(|row| super::commands::apply_row_origin(s, row, Some(&el)));
 }

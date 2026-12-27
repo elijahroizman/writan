@@ -120,6 +120,22 @@ export const SHEETS_TOOLS: Tool[] = [
     },
   },
   {
+    name: 'group_rows_columns',
+    description: 'Excel: groups rows or columns, so they fold away together, or ungroups them. A group can hold others, up to 7 deep.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document: doc,
+        sheet,
+        rows: { type: 'string', description: 'Like "3:10".' },
+        columns: { type: 'string', description: 'Like "B:D".' },
+        group: { type: 'boolean', description: 'true puts them in a new group, false takes them out of their innermost one.' },
+        folded: { type: 'boolean', description: 'Folds the group they’re in, or opens it.' },
+      },
+      required: ['document'],
+    },
+  },
+  {
     name: 'page_setup',
     description: 'Excel: changes how a sheet prints and exports to PDF, and returns its page setup. Give only what changes, or nothing to read it.',
     inputSchema: {
@@ -607,6 +623,31 @@ export function sheetsTool(e: SheetsEngine, name: string, args: Args, author: st
         }
       })
       return { text: `${hidden === undefined ? 'Set' : hidden ? 'Hid' : 'Showed'} ${[cols && `columns ${cols}`, rows && `rows ${rows}`].filter(Boolean).join(' and ')}.` }
+    }
+    case 'group_rows_columns': {
+      const [rowText, colText] = [str(args, 'rows'), str(args, 'columns')]
+      if ((rowText === undefined) === (colText === undefined)) throw new ToolError('Give rows (like "3:10") or columns (like "B:D"), not both.')
+      const rows = rowText !== undefined
+      const [from, to] = span((rowText ?? colText)!, rows)
+      const [group, folded] = [bool(args, 'group'), bool(args, 'folded')]
+      if (group === undefined && folded === undefined) throw new ToolError('Give group, folded or both.')
+      const run = (cmd: Record<string, unknown> & { cmd: string }) => {
+        const out = e.run<{ error?: string } | null>({ ...cmd, sheet: s, rows })
+        if (out?.error) throw new ToolError(out.error)
+      }
+      if (group !== undefined) run({ cmd: 'groupLines', from, to, group })
+      if (folded !== undefined) {
+        const { info } = e.geometryOf(s)
+        // The innermost one with all of them.
+        const around = (rows ? info.rowGroups : info.colGroups)?.filter((g) => g.start <= from && g.end >= to) ?? []
+        const inner = around.sort((a, b) => b.level - a.level)[0]
+        if (!inner) throw new ToolError(`Those ${rows ? 'rows' : 'columns'} aren’t in a group.`)
+        if (inner.folded !== folded) run({ cmd: 'foldGroup', level: inner.level, start: inner.start, fold: folded })
+      }
+      const { info } = e.geometryOf(s)
+      const name = (i: number) => (rows ? String(i + 1) : columnName(i))
+      const groups = (rows ? info.rowGroups : info.colGroups) ?? []
+      return { text: groups.length ? `Groups of ${rows ? 'rows' : 'columns'} now: ${groups.slice(0, 40).map((g) => `${name(g.start)}:${name(g.end)}${g.folded ? ' (folded)' : ''}`).join(', ')}.` : `No ${rows ? 'rows' : 'columns'} are grouped now.` }
     }
     case 'page_setup': {
       let printed = printedSetup(e, s)
