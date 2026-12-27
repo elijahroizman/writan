@@ -268,6 +268,7 @@ impl Layer for Sheets {
         }
         write_sizes(doc, package)?;
         write_filter_names(doc, package)?;
+        write_print_names(doc, package)?;
         spill::write_mark(doc, package)?;
         // Excel saves errors newer than its file format as #VALUE!, and so does Writan, so it has to
         // work those out to show them.
@@ -394,6 +395,21 @@ fn write_filter_names(doc: &Document, pkg: &mut Package) -> Result<()> {
     let main = pkg.main_part()?;
     let mut workbook = pkg.xml(&main)?;
     if view::filter::write_names(doc, &mut workbook.root) {
+        let media =
+            pkg.content_type(&main).unwrap_or("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml").to_string();
+        pkg.put_xml(&main, &workbook, &media);
+    }
+    Ok(())
+}
+
+/// Names what each sheet prints and repeats in the workbook, for what was set here.
+fn write_print_names(doc: &Document, pkg: &mut Package) -> Result<()> {
+    if !names(doc).iter().any(|n| n.name.get(..12).is_some_and(|p| p.eq_ignore_ascii_case("_xlnm.Print_"))) {
+        return Ok(());
+    }
+    let main = pkg.main_part()?;
+    let mut workbook = pkg.xml(&main)?;
+    if view::page_setup::write_print_names(doc, &mut workbook.root) {
         let media =
             pkg.content_type(&main).unwrap_or("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml").to_string();
         pkg.put_xml(&main, &workbook, &media);
