@@ -55,6 +55,11 @@ export const CommentsSection = memo(function CommentsSection({ engine, draft, ac
   const name = useName((s) => s.name)
   const [all, setAll] = useState(false)
   useEffect(() => setAll(false), [sheet])
+  // Adding on another cell takes along what's written so far, and the keyboard goes back to it.
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (draft) box.current?.querySelector('textarea')?.focus()
+  }, [draft])
   const open = list.filter((c) => !c.resolved).length
   const taken = list.some((c) => covers(c, row, col))
   const [on, r, c] = at.split(',').map(Number)
@@ -79,7 +84,7 @@ export const CommentsSection = memo(function CommentsSection({ engine, draft, ac
       }
     >
       {draft && (
-        <div className="comment active">
+        <div className="comment active" ref={box}>
           <div className={`comment-quote ${at ? '' : 'lost'}`}>{at ? `${on === sheet ? '' : `${quoteSheet(engine.sheets[on]?.name ?? '')}!`}${cellName(r, c)}` : 'Deleted cell'}</div>
           <Composer autoFocus placeholder={draft.note ? 'Add a note' : 'Add a comment'} submitLabel={draft.note ? 'Add note' : 'Comment'} onSubmit={actions.post} onCancel={actions.cancel} />
         </div>
@@ -138,8 +143,13 @@ export function useCellPeek(engine: SheetsEngine) {
   showing.current = !!peek
   // The cell isn't under the pointer any more, or its comment is gone.
   const { sheet } = engine.state
-  const gone = !!peek && !engine.commentsOf(sheet).some((c) => c.id === peek.id)
-  useEffect(() => hover(null), [hover, sheet, engine.gridRevision, gone])
-  const thread = peek ? engine.commentsOf(engine.state.sheet).find((c) => c.id === peek.id) : undefined
+  const thread = peek ? engine.commentsOf(sheet).find((c) => c.id === peek.id) : undefined
+  const cell = thread && [thread.row, thread.col, ...thread.end].join()
+  const was = useRef(cell)
+  useEffect(() => {
+    if (was.current && was.current !== cell) hover(null)
+    was.current = cell
+  }, [hover, cell])
+  useEffect(() => hover(null), [hover, sheet, engine.gridRevision])
   return { hover, card: peek && thread ? <PeekCard thread={thread} at={peek.at} /> : null }
 }
