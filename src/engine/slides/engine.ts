@@ -73,6 +73,13 @@ export interface SlideInfo {
   revision: number
 }
 
+/** A section of slides: the next `count` in the deck. */
+export interface SectionInfo {
+  id: string
+  name: string
+  count: number
+}
+
 export interface LayoutInfo {
   path: string
   name: string
@@ -225,6 +232,8 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   footersOnTitles = true
   slides: SlideInfo[] = []
   layouts: LayoutInfo[] = []
+  /** The sections in order, each with the next `count` slides; none in most decks. */
+  sections: SectionInfo[] = []
   theme: { name: string; heading: string; body: string; colors: Record<string, string> }
   readonly themes: string[]
   state: DeckState = { active: 0, frames: [], editing: null, canUndo: false, canRedo: false, dirty: false, boxes: [], text: null, restack: [] }
@@ -234,6 +243,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   slidesVersion = 0
   /** The JSON the slides and elements were last parsed from: unchanged ones keep their objects. */
   private slidesJson = ''
+  private sectionsJson = '[]'
   private elementsJson = ''
   private layoutsJson = ''
   private themeJson = ''
@@ -400,6 +410,12 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
       }
     }
     if (sVer !== psVer) {
+      const sections = this.doc.sections()
+      if (sections !== this.sectionsJson) {
+        this.sectionsJson = sections
+        this.sections = JSON.parse(sections)
+        this.slidesVersion++
+      }
       const slides = this.doc.slides()
       if (slides !== this.slidesJson) {
         this.slidesJson = slides

@@ -2147,3 +2147,81 @@ fn text_never_gets_smaller_than_a_file_can_say() {
         }
     }
 }
+
+const SECTIONS: &str = r#"<p:extLst xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:ext uri="{521415D9-36F7-43E2-AB2F-B90AF26B5E84}"><p14:sectionLst xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main"><p14:section name="Intro" id="{A6E1BB0C-3B1A-4C52-9C5F-0A3C6F3B1D01}"><p14:sldIdLst><p14:sldId id="256"/><p14:sldId id="257"/></p14:sldIdLst></p14:section><p14:section name="Empty" id="{A6E1BB0C-3B1A-4C52-9C5F-0A3C6F3B1D02}"><p14:sldIdLst/></p14:section><p14:section name="Rest" id="{A6E1BB0C-3B1A-4C52-9C5F-0A3C6F3B1D03}"><p14:sldIdLst><p14:sldId id="258"/></p14:sldIdLst></p14:section></p14:sectionLst></p:ext><p:ext uri="{EFAFB233-063F-42B5-8137-9DF3F51BA10A}"><p15:sldGuideLst xmlns:p15="http://schemas.microsoft.com/office/powerpoint/2012/main"/></p:ext></p:extLst>"#;
+
+/// Three slides in PowerPoint's sections: two in the first, none in the second, one in the third.
+fn sectioned() -> Vec<u8> {
+    let mut pkg = office_core::opc::Package::read(&deck(&[&["One"], &["Two"], &["Three"]])).unwrap();
+    let main = pkg.main_part().unwrap();
+    let mut pres = pkg.xml(&main).unwrap();
+    pres.root.push(office_core::xml::parse_element(SECTIONS).unwrap());
+    let kind = pkg.content_type(&main).unwrap().to_string();
+    pkg.put_xml(&main, &pres, &kind);
+    pkg.to_bytes().unwrap()
+}
+
+#[test]
+fn sections_go_with_their_slides_and_save_as_powerpoint_has_them() {
+    let list = |v: &SlidesView| v.sections().into_iter().map(|s| (s.name, s.count)).collect::<Vec<_>>();
+    let is = |list: &[(&str, usize)]| list.iter().map(|(n, c)| (n.to_string(), *c)).collect::<Vec<_>>();
+    let pres =
+        |b: &[u8]| String::from_utf8(office_core::opc::Package::read(b).unwrap().part("ppt/presentation.xml").unwrap().to_vec()).unwrap();
+    let original = sectioned();
+    let mut v = SlidesView::open(&original).unwrap();
+    assert_eq!(list(&v), is(&[("Intro", 2), ("Empty", 0), ("Rest", 1)]));
+    assert_eq!(pres(&v.save().unwrap()), pres(&original));
+
+    let texts = |v: &SlidesView| {
+        v.slides().iter().map(|s| s.frames.first().map_or(String::new(), |f| f.paragraphs()[0].plain_text())).collect::<Vec<_>>()
+    };
+    v.duplicate_slides(&[1]);
+    v.add_slide(3, None);
+    assert_eq!(list(&v), is(&[("Intro", 3), ("Empty", 0), ("Rest", 2)]));
+    let id = |v: &SlidesView, name: &str| v.sections().into_iter().find(|s| s.name == name).unwrap().id;
+    // Into the empty one, without changing places.
+    let empty = id(&v, "Empty");
+    v.move_slide_to(2, 2, Some(&empty));
+    assert_eq!(list(&v), is(&[("Intro", 2), ("Empty", 1), ("Rest", 2)]));
+    let intro = id(&v, "Intro");
+    v.move_section(&intro, 2);
+    assert_eq!(list(&v), is(&[("Empty", 1), ("Rest", 2), ("Intro", 2)]));
+    assert_eq!(texts(&v), ["Two", "Three", "", "One", "Two"]);
+    let added = v.add_section(1, Some("More")).unwrap();
+    assert_eq!(list(&v), is(&[("Empty", 1), ("Rest", 0), ("More", 2), ("Intro", 2)]));
+    v.rename_section(&added, "A & B");
+    let bytes = v.save().unwrap();
+    let again = SlidesView::open(&bytes).unwrap();
+    assert_eq!(list(&again), list(&v));
+    let xml = pres(&bytes);
+    assert!(xml.contains(r#"<p14:section name="A &amp; B" id="{"#), "{xml}");
+    assert!(xml.contains("sldGuideLst") && xml.find("sectionLst") < xml.find("sldGuideLst"));
+    // Every slide is in one section, in order.
+    let ids = |s: &str| s.split("sldId ").skip(1).map(|s| s.split('"').nth(1).unwrap().to_string()).collect::<Vec<_>>();
+    let (slides, sections) = xml.split_at(xml.find("<p14:sectionLst").unwrap());
+    assert_eq!(ids(slides), ids(sections));
+
+    v.remove_section(&added, true);
+    assert_eq!(list(&v), is(&[("Empty", 1), ("Rest", 0), ("Intro", 2)]));
+    let first = id(&v, "Empty");
+    v.remove_section(&first, false);
+    assert_eq!(list(&v), is(&[("Rest", 1), ("Intro", 2)]));
+    v.remove_all_sections();
+    assert!(!pres(&v.save().unwrap()).contains("sectionLst"));
+    while v.undo() {}
+    assert_eq!(list(&v), is(&[("Intro", 2), ("Empty", 0), ("Rest", 1)]));
+    assert_eq!(pres(&v.save().unwrap()), pres(&original));
+    while v.redo() {}
+    assert!(v.sections().is_empty());
+}
+
+#[test]
+fn the_first_section_leaves_the_slides_before_it_in_one() {
+    let mut v = SlidesView::open(&deck(&[&["One"], &["Two"], &["Three"]])).unwrap();
+    v.add_section(1, None);
+    let list = |v: &SlidesView| v.sections().into_iter().map(|s| (s.name, s.count)).collect::<Vec<_>>();
+    assert_eq!(list(&v), [("Default Section".to_string(), 1), ("Untitled Section".to_string(), 2)]);
+    assert!(v.undo());
+    assert!(v.sections().is_empty());
+    assert_eq!(list(&v), []);
+}

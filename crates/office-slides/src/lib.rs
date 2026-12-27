@@ -10,6 +10,7 @@
 //!
 //! Add [`Decks`] to a compiler to have it read and write all this.
 
+pub mod sections;
 pub mod templates;
 pub mod view;
 
@@ -40,6 +41,8 @@ pub struct Ppt {
     template_idx: HashMap<String, usize>,
     /// The presentation's `defaultTextStyle`, for text outside placeholders.
     pub default_text: Levels,
+    /// The presentation's sections, in order.
+    pub sections: Vec<sections::Section>,
     /// Speaker notes by slide part.
     notes: Vec<(String, Vec<Paragraph>)>,
     /// Slide part -> index in `notes`.
@@ -81,6 +84,7 @@ impl Layer for Decks {
 
     fn after_read(&self, doc: &mut Document) -> Result<()> {
         let mut ppt = Ppt {
+            sections: sections::read(doc)?,
             default_text: templates::levels(doc.origin.get().and_then(|o| o.child(ns::P, "defaultTextStyle"))),
             ..Default::default()
         };
@@ -127,7 +131,7 @@ impl Layer for Decks {
         if pkg.related(&main, kind::SLIDE_MASTER)?.iter().any(|(_, part)| part.to_ascii_lowercase().starts_with(DESIGN_DIR)) {
             prune_orphaned_design_parts(pkg)?;
         }
-        Ok(())
+        sections::write(pkg, slides(doc), &ppt.sections)
     }
 }
 

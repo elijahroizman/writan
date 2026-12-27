@@ -379,6 +379,7 @@ impl SlidesView {
         let before = self.replica.is_some().then(|| self.slides().to_vec());
         let sel = self.sel.clone();
         let mut slide = Slide { frames: b.frames, part, layout, origin: Origin::new(origin), ..Default::default() };
+        slide.section = self.section_at(after.min(self.slides().len().saturating_sub(1)));
         self.add_footers(&mut slide, to);
         let recorded = before.is_none().then(|| slide.clone());
         self.slides_mut().insert(to, slide);
