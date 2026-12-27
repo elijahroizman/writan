@@ -358,6 +358,8 @@ try {
   check('and shows them', !/Hidden columns/.test((await codex.call('read_document', { document: book })).text))
   const bundled = await codex.call('group_rows_columns', { document: book, rows: '6:8', group: true, folded: true })
   check('group_rows_columns groups rows and folds them', !bundled.error && /now: 6:8 \(folded\)/.test(bundled.text), bundled.text)
+  const outlined = (await codex.call('read_document', { document: book })).text
+  check('and reading says so', /Groups of rows: 6:8 \(folded\)\./.test(outlined), outlined)
   const apart = await codex.call('group_rows_columns', { document: book, rows: '6:8', group: false })
   check('and takes them apart', !apart.error && /No rows are grouped/.test(apart.text), apart.text)
   const paged = await codex.call('page_setup', { document: book, orientation: 'landscape', fit_wide: 1, print_area: 'A1:B9', repeat_rows: '1', row_breaks: [5], footer: { center: 'Page &[Page]' } })

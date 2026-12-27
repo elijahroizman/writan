@@ -33,7 +33,7 @@ export function Outline({ engine, sheet, g, z, pinned, scroller, view }: {
     if (!groups.length) return null
     const [pin, from, to] = rows ? [pinned[0], view.r0, view.r1] : [pinned[1], view.c0, view.c1]
     const pos = (i: number) => (rows ? g.y(i) : g.x(i)) * z
-    const props = { groups, rows, before: !!(rows ? summaryAbove : summaryLeft), pos, onFold: (group: Group) => engine.run({ cmd: 'foldGroup', sheet, rows, level: group.level, start: group.start, fold: !group.folded }) }
+    const props = { groups, rows, rtl: g.rtl, readOnly: engine.readOnly, count: rows ? g.info.rows : g.info.cols, before: !!(rows ? summaryAbove : summaryLeft), pos, onFold: (group: Group) => engine.run({ cmd: 'foldGroup', sheet, rows, level: group.level, start: group.start, fold: !group.folded }) }
     const fixed = pos(pin)
     const head = rows ? HEAD_H + height : HEAD_W + width
     const area = (start: number, size?: number): React.CSSProperties =>
@@ -48,6 +48,7 @@ export function Outline({ engine, sheet, g, z, pinned, scroller, view }: {
               key={i}
               type="button"
               tabIndex={-1}
+              disabled={engine.readOnly}
               aria-label={`Show ${i + 1} ${i ? 'levels' : 'level'} of ${rows ? 'rows' : 'columns'}`}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => engine.run({ cmd: 'showLevels', sheet, rows, level: i + 1 })}
@@ -71,9 +72,13 @@ export function Outline({ engine, sheet, g, z, pinned, scroller, view }: {
   )
 }
 
-function Strip({ groups, rows, before, pos, onFold, style, from, to, offset, scroller }: {
+function Strip({ groups, rows, rtl, readOnly, count, before, pos, onFold, style, from, to, offset, scroller }: {
   groups: Group[]
   rows: boolean
+  rtl: boolean
+  readOnly: boolean
+  /** How many rows or columns the sheet shows. */
+  count: number
   /** The line that sums a group up is before it. */
   before: boolean
   pos: (line: number) => number
@@ -91,13 +96,13 @@ function Strip({ groups, rows, before, pos, onFold, style, from, to, offset, scr
     const el = scroller?.current
     const follow = () => {
       const by = el ? (rows ? el.scrollTop : el.scrollLeft) : 0
-      const start = rows || getComputedStyle(inner.current!).direction === 'ltr' ? offset : -offset
+      const start = rows || !rtl ? offset : -offset
       inner.current!.style.transform = rows ? `translateY(${-by - start}px)` : `translateX(${-by - start}px)`
     }
     follow()
     el?.addEventListener('scroll', follow, { passive: true })
     return () => el?.removeEventListener('scroll', follow)
-  }, [scroller, rows, offset])
+  }, [scroller, rows, rtl, offset])
   const place = (across: number, along: number, size: [number, number]): React.CSSProperties =>
     rows ? { insetInlineStart: across, top: along, width: size[0], height: size[1] } : { top: across, insetInlineStart: along, height: size[0], width: size[1] }
   const name = (i: number) => (rows ? String(i + 1) : columnName(i))
@@ -110,18 +115,20 @@ function Strip({ groups, rows, before, pos, onFold, style, from, to, offset, scr
           const across = (level - 1) * LEVEL + 2
           const summary = before ? start - 1 : end + 1
           const [a, b] = [pos(start), pos(end + 1)]
-          // The button is on the line that sums it up, or at its start when it has none.
-          const [s0, s1] = summary < 0 ? [a, a] : [pos(summary), pos(summary + 1)]
+          // The button is on the line that sums it up, or at that end of the group when the sheet has none there.
+          const none = summary < 0 || summary >= count
+          const [s0, s1] = [pos(summary), pos(summary + 1)]
+          const middle = !none ? (s0 + s1) / 2 : before ? a + LEVEL / 2 : b - LEVEL / 2
           // One in a folded group is folded away with it, and so is its button.
-          const shows = s1 > s0 || (summary < 0 && !folded)
-          const middle = summary < 0 ? a + LEVEL / 2 : (s0 + s1) / 2
+          const shows = none ? !groups.some((g) => g.folded && g.level < level && g.start <= start && g.end >= end) : s1 > s0
           return (
             <span key={`${level}:${start}`}>
               {!folded && <i className={before ? 'before' : ''} style={place(across + LEVEL / 2 - 1, before ? Math.min(a, middle) : a + 2, [7, before ? b - Math.min(a, middle) - 2 : Math.max(0, middle - a - 2)])} />}
-              {(shows || summary < 0) && (
+              {shows && (
                 <button
                   type="button"
                   tabIndex={-1}
+                  disabled={readOnly}
                   aria-label={`${folded ? 'Open' : 'Fold'} ${rows ? 'rows' : 'columns'} ${name(start)} to ${name(end)}`}
                   aria-expanded={!folded}
                   style={place(across + 1, middle - 6, [12, 12])}

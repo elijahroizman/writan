@@ -4,7 +4,7 @@
 // also see a sheet the way people do — cells, pictures and charts — to check how things look.
 
 import { createElement } from 'react'
-import type { CellComment, CellCommentOp, ChartView, SheetsEngine } from '../../engine/sheets/engine'
+import type { CellComment, CellCommentOp, ChartView, Group, SheetsEngine } from '../../engine/sheets/engine'
 import { joinSections, sectionsOf, sectionText, withText } from '../../engine/sheets/headerCodes'
 import { lineText, type PagePatch, type PageSetup } from '../../engine/sheets/pages'
 import { changePage, printedSetup } from '../../engine/sheets/setPage'
@@ -336,6 +336,11 @@ function commentCell(e: SheetsEngine, s: number, args: Args, author: string): An
   return { text: action === 'delete' ? `Deleted the ${on?.note ? 'note' : 'comment'} on ${cell}.` : 'Done.', after }
 }
 
+const groupList = (groups: Group[], rows: boolean) => {
+  const name = (i: number) => (rows ? String(i + 1) : columnName(i))
+  return groups.slice(0, 40).map((g) => `${name(g.start)}:${name(g.end)}${g.folded ? ' (folded)' : ''}`).join(', ')
+}
+
 export function readSheets(e: SheetsEngine, args: Args): string {
   const s = sheetIndex(e, str(args, 'sheet'))
   const g = e.geometryOf(s).info
@@ -368,6 +373,10 @@ export function readSheets(e: SheetsEngine, args: Args): string {
   if (colsOff) out.push(`Hidden columns: ${colsOff}.`)
   const comments = e.commentsOf(s).filter((c) => c.end[0] >= r0 && c.row <= r1 && c.end[1] >= c0 && c.col <= c1)
   if (comments.length) out.push('', 'Comments:', ...comments.map(describeComment))
+}
+
+  if (g.rowGroups) out.push(`Groups of rows: ${groupList(g.rowGroups, true)}.`)
+  if (g.colGroups) out.push(`Groups of columns: ${groupList(g.colGroups, false)}.`)
   const charts = e.chartsOf(s)
   if (charts.length) out.push('', 'Charts:', ...charts.map((c, i) => `- ${describeChart(c, i + 1)}`))
   return out.join('\n')
@@ -628,7 +637,8 @@ export function sheetsTool(e: SheetsEngine, name: string, args: Args, author: st
       const [rowText, colText] = [str(args, 'rows'), str(args, 'columns')]
       if ((rowText === undefined) === (colText === undefined)) throw new ToolError('Give rows (like "3:10") or columns (like "B:D"), not both.')
       const rows = rowText !== undefined
-      const [from, to] = span((rowText ?? colText)!, rows)
+      const [from, end] = span((rowText ?? colText)!, rows)
+      const to = Math.min(end, e.geometryOf(s).info[rows ? 'rows' : 'cols'] - 1)
       const [group, folded] = [bool(args, 'group'), bool(args, 'folded')]
       if (group === undefined && folded === undefined) throw new ToolError('Give group, folded or both.')
       const run = (cmd: Record<string, unknown> & { cmd: string }) => {
@@ -647,9 +657,8 @@ export function sheetsTool(e: SheetsEngine, name: string, args: Args, author: st
         if (inner.folded !== folded) run({ cmd: 'foldGroup', level: inner.level, start: inner.start, fold: folded })
       })
       const { info } = e.geometryOf(s)
-      const name = (i: number) => (rows ? String(i + 1) : columnName(i))
       const groups = (rows ? info.rowGroups : info.colGroups) ?? []
-      return { text: groups.length ? `Groups of ${rows ? 'rows' : 'columns'} now: ${groups.slice(0, 40).map((g) => `${name(g.start)}:${name(g.end)}${g.folded ? ' (folded)' : ''}`).join(', ')}.` : `No ${rows ? 'rows' : 'columns'} are grouped now.` }
+      return { text: groups.length ? `Groups of ${rows ? 'rows' : 'columns'} now: ${groupList(groups, rows)}.` : `No ${rows ? 'rows' : 'columns'} are grouped now.` }
     }
     case 'page_setup': {
       let printed = printedSetup(e, s)

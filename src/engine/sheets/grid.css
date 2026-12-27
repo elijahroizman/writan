@@ -324,8 +324,8 @@
   color: var(--fg-muted);
 }
 
-.sg-strip button:hover,
-.sg-levels button:hover {
+.sg-strip button:hover:not(:disabled),
+.sg-levels button:hover:not(:disabled) {
   background: var(--hover);
   color: var(--fg);
 }
