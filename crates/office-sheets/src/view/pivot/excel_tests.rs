@@ -1,6 +1,6 @@
 //! Works out pivot tables Excel wrote, from their caches, and compares them with what Excel saved.
-//! `WRITAN_PIVOTS=<folder> cargo test -p office-sheets pivots_excel_wrote -- --ignored --nocapture`
-//! goes through every workbook in a folder.
+//! `WRITAN_PIVOTS=<folder> cargo test -p office-sheets pivots_ -- --nocapture`
+//! goes through every workbook in a folder and says what differs. Without a folder it does nothing.
 
 use office_core::model::{CellRef, SheetCell, Value};
 use office_core::opc::Package;
@@ -124,10 +124,9 @@ fn check(path: &std::path::Path, totals: &mut (usize, usize, usize)) {
     }
 }
 
-/// Every workbook under `WRITAN_PIVOTS`, once each.
+/// Every workbook under `WRITAN_PIVOTS`, once each. None without it.
 fn each_workbook(mut check: impl FnMut(&std::path::Path)) {
-    let folder = std::env::var("WRITAN_PIVOTS").expect("WRITAN_PIVOTS is a folder");
-    let mut folders = vec![std::path::PathBuf::from(folder)];
+    let mut folders: Vec<std::path::PathBuf> = std::env::var_os("WRITAN_PIVOTS").map(Into::into).into_iter().collect();
     let mut seen = std::collections::HashSet::new();
     while let Some(folder) = folders.pop() {
         let mut entries: Vec<_> = std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()).collect();
@@ -146,7 +145,6 @@ fn each_workbook(mut check: impl FnMut(&std::path::Path)) {
 }
 
 #[test]
-#[ignore = "needs a folder of workbooks from Excel"]
 fn pivots_excel_wrote() {
     let mut totals = (0, 0, 0);
     each_workbook(|path| check(path, &mut totals));
@@ -155,7 +153,6 @@ fn pivots_excel_wrote() {
 
 /// Changing nothing about a table Excel wrote, and refreshing it, should write what's there already.
 #[test]
-#[ignore = "needs a folder of workbooks from Excel"]
 fn pivots_stay_as_excel_wrote_them() {
     use super::edit::{Options, PivotOp};
     use crate::view::CStep;
