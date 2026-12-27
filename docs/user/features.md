@@ -167,7 +167,9 @@ To put a picture in a Markdown note, copy it and paste it (⌘V, or Ctrl+V on Wi
 
 Word documents, presentations, workbooks and Markdown notes export as vector PDFs. Their text can be selected and searched, their fonts are embedded (the document's own font where the computer has it, see [Fonts](#fonts)), equations and charts stay sharp at any zoom, and web and `mailto:` links work.
 
-A workbook prints on landscape pages, sheet by sheet: a sheet's print area if it has one, or else everything up to the last cell that shows something. Columns shrink to fit across one page, as long as most of the text stays at 4.5 points or more. A sheet wider than that goes on over more pages, all the rows of the first columns and then the next ones. Pages with nothing on them are left out.
+**File › Print…** (⌘P) prints the open sheet of a workbook, and a PDF has all the sheets that show. Both follow each sheet's page setup: paper size and direction, margins, scale or how many pages to fit on, page breaks, the rows and columns repeated on each page, page order, gridlines, row and column headings, and headers and footers with their page numbers, dates and pictures. A sheet prints its print area if it has one, or else everything up to the last cell that shows something. Pages with nothing on them are left out.
+
+A sheet with no page setup, and a CSV file, goes on upright pages if its columns fit across one, and otherwise on pages turned on their side, where they shrink to fit as long as most of the text stays at 4.5 points or more. A sheet wider than that goes on over more pages, all the rows of the first columns and then the next ones.
 
 A Markdown note goes through Word first, for **Export as PDF** and for **Convert File… › Word**. Its front matter becomes a table of its properties at the top, as the Read view shows it. `---` becomes a thin rule, a code block a shaded box in a monospace font, and a task a checkbox. Pictures in the note's folder and `data:` pictures are put in at their size, no wider than the page.
 

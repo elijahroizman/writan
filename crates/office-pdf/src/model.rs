@@ -25,6 +25,30 @@ pub struct PdfPageInput {
     /// What's drawn over the SVGs.
     #[serde(default)]
     pub front: Vec<PaintItemInput>,
+    /// Drawings elsewhere on the page, each with a place and scale of its own: a sheet's repeated rows
+    /// and columns, its header and its footer.
+    #[serde(default)]
+    pub parts: Vec<PdfPartInput>,
+}
+
+/// Part of a page, as a page of its own would have it.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfPartInput {
+    pub scale_x: f64,
+    pub scale_y: f64,
+    pub offset_x_pt: f64,
+    pub offset_y_pt: f64,
+    pub clip_rect_px: Option<[f64; 4]>,
+    /// Its cells come packed, after those of the page itself and the parts before it.
+    #[serde(default)]
+    pub packed: bool,
+    #[serde(default)]
+    pub items: Vec<PaintItemInput>,
+    #[serde(default)]
+    pub svgs: Vec<SvgOverlayInput>,
+    #[serde(default)]
+    pub front: Vec<PaintItemInput>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

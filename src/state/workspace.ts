@@ -193,7 +193,7 @@ export interface EditorHandle {
   /** Markdown from live values, for Copy as Markdown; `undefined` defers to the conversion worker. */
   exportMarkdown?(): Uint8Array | undefined
   /** PDF export from the live document; `undefined` defers to the save-and-convert path. */
-  exportSheetPdf?(name: string, signal?: AbortSignal): Promise<Uint8Array | undefined>
+  exportSheetPdf?(name: string, folder: string, signal?: AbortSignal): Promise<Uint8Array | undefined>
   /** Password used to unlock an encrypted PDF, if any. */
   getPassword?: () => string
   /** Which of a PDF's layers are switched, by object number: true for shown. */

@@ -151,6 +151,27 @@ impl SheetsDoc {
         json(&ranges.iter().map(row).collect::<Vec<_>>())
     }
 
+    /// How a sheet goes on paper (see `PageSetup`).
+    #[wasm_bindgen(js_name = pageSetup)]
+    pub fn page_setup(&self, sheet: usize) -> String {
+        json(&self.view.page_setup(sheet))
+    }
+
+    /// A page's header or footer, `width` pixels across: `{ height, items }`. `place` is a
+    /// `HeaderPlace` and `fields` are `PageFields`, as JSON.
+    #[wasm_bindgen(js_name = headerItems)]
+    pub fn header_items(&mut self, sheet: usize, place: &str, fields: &str, width: f64, host: &Host) -> Result<String, JsError> {
+        let place = serde_json::from_str(place).map_err(err)?;
+        let fields = serde_json::from_str(fields).map_err(err)?;
+        Ok(json(&self.view.header_items(&mut JsMeasurer(host), sheet, place, &fields, width)))
+    }
+
+    /// The paint style of the workbook's normal text.
+    #[wasm_bindgen(js_name = normalStyle)]
+    pub fn normal_style(&mut self) -> u32 {
+        self.view.normal_style()
+    }
+
     #[wasm_bindgen(js_name = canPrintPages)]
     pub fn can_print_pages(&self) -> bool {
         self.view.can_print_pages()
@@ -160,9 +181,10 @@ impl SheetsDoc {
     /// `[bytes, styleIds]`, or `undefined` where the full export path is needed. Measured with the print host so bulk
     /// measurement doesn't evict the editor's widths.
     #[wasm_bindgen(js_name = printPage)]
-    pub fn print_page(&mut self, sheet: usize, r0: u32, r1: u32, c0: u32, c1: u32, host: &Host) -> Option<js_sys::Array> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn print_page(&mut self, sheet: usize, r0: u32, r1: u32, c0: u32, c1: u32, gridlines: bool, host: &Host) -> Option<js_sys::Array> {
         let mut m = JsMeasurer(host);
-        let (bytes, used) = self.view.print_page(&mut m, sheet, r0..r1, c0..c1)?;
+        let (bytes, used) = self.view.print_page(&mut m, sheet, r0..r1, c0..c1, gridlines)?;
         let out = js_sys::Array::new();
         out.push(&byte_array(&bytes));
         out.push(&js_sys::Uint32Array::from(used.as_slice()));
@@ -191,15 +213,19 @@ impl SheetsDoc {
         json(self.view.grid(sheet))
     }
 
-    /// Draws rows `r0..r1`, columns `c0..c1` of a sheet: `{ items, styles }` in grid pixels.
-    pub fn paint(&mut self, sheet: usize, r0: u32, r1: u32, c0: u32, c1: u32) -> String {
+    /// Draws rows `r0..r1`, columns `c0..c1` of a sheet: `{ items, styles }` in grid pixels, with the
+    /// lines between cells or without, or as the sheet shows them.
+    pub fn paint(&mut self, sheet: usize, r0: u32, r1: u32, c0: u32, c1: u32, gridlines: Option<bool>) -> String {
         #[derive(serde::Serialize)]
         struct PaintOut<'a> {
             items: &'a [office_engine::display::Item],
             styles: &'a [office_engine::style::PaintStyle],
         }
         let mut m = JsMeasurer(&self.host);
-        let p = self.view.paint(&mut m, sheet, r0, r1, c0, c1);
+        let p = match gridlines {
+            Some(on) => self.view.paint_inner(&mut m, sheet, r0..r1, c0..c1, on),
+            None => self.view.paint(&mut m, sheet, r0, r1, c0, c1),
+        };
         let styles = self.view.new_styles();
         json(&PaintOut { items: &p.items, styles: &styles })
     }

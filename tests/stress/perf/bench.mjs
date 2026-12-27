@@ -3409,6 +3409,24 @@ try {
       }
     }, type === 'xlsx-pdf-heights')
     console.log(JSON.stringify({ type, file, appMs, ...stats, mainThread: summarizeMainThread({ export: stats.mainThread }), errors: logs, failures }, null, 2))
+  } else if (type === 'xlsx-print') {
+    const file = target ?? `${root}generated/print-sheet.xlsx`
+    await open(page, file)
+    await page.waitForSelector('.sg-cells > *', { timeout: 30000 })
+    let printPeakMb = 0
+    const sampler = process.platform === 'linux' ? setInterval(() => (printPeakMb = Math.max(printPeakMb, pageMemoryMb())), 50) : null
+    const stats = await page.evaluate(async () => {
+      const { useWorkspace, getEditor } = window.__workspace
+      const editor = getEditor(useWorkspace.getState().activeId)
+      if (!editor.print) return { prints: null }
+      const rows = window.__sheets.geometryOf(0).info.content[0]
+      window.print = () => {}
+      const phase = await window.__perfProbe.measure(() => editor.print())
+      const pages = document.querySelectorAll('#print-root .print-page')
+      if (pages.length < 2 || !pages[pages.length - 1].textContent.includes(String(rows * 97 + 20))) throw new Error('The printed pages lost the last cell')
+      return { prints: true, printMs: phase.ms, pages: pages.length, mainThread: phase.mainThread }
+    }).finally(() => clearInterval(sampler))
+    console.log(JSON.stringify({ type, file, appMs, ...stats, ...(printPeakMb ? { printPeakMb } : {}), mainThread: stats.mainThread ? summarizeMainThread({ print: stats.mainThread }) : null, errors: logs, failures }, null, 2))
   } else if (type === 'xlsx-markdown') {
     const file = target ?? `${root}generated/normal-sheet.xlsx`
     await open(page, file)
