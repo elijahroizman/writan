@@ -1,14 +1,16 @@
-import { MessageSquarePlus } from 'lucide-react'
+import { MessageSquarePlus, StickyNote } from 'lucide-react'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { IconButton, Section } from '../../components/ui'
 import { useEngineSelector } from '../../engine/selector'
 import type { CellComment, CellCommentOp, SheetsEngine } from '../../engine/sheets/engine'
 import { columnName } from '../../engine/sheets/engine'
 import { quoteSheet } from '../../engine/sheets/formula'
+import { NoteText } from '../../engine/sheets/noteLook'
 import { useName } from '../../state/name'
 import { withKeys } from '../../state/shortcuts'
 import { Act, ActGrid, Count } from '../blocks'
 import { CommentCard, Composer, PeekCard, type PeekBox, type Post } from '../comments'
+import { NoteTools } from './NoteTools'
 
 /** More cards than this push the sections under them out of reach. The rest show once asked for. */
 const MOST = 20
@@ -38,7 +40,7 @@ export interface CommentActions {
 }
 
 /** The inspector's Comments section: add one on the picked cell, and every comment and note on the sheet. */
-export const CommentsSection = memo(function CommentsSection({ engine, draft, actions }: { engine: SheetsEngine; draft: DraftComment | null; actions: CommentActions }) {
+export const CommentsSection = memo(function CommentsSection({ engine, draft, editing, actions }: { engine: SheetsEngine; draft: DraftComment | null; editing: { id: string } | null; actions: CommentActions }) {
   const { list, sheet, row, col, csv, at } = useEngineSelector(
     engine,
     (e) => ({
@@ -63,6 +65,8 @@ export const CommentsSection = memo(function CommentsSection({ engine, draft, ac
   const open = list.filter((c) => !c.resolved).length
   const taken = list.some((c) => covers(c, row, col))
   const [on, r, c] = at.split(',').map(Number)
+  const notes = list.filter((c) => c.note)
+  const allShown = notes.every((c) => c.look?.shown)
   const shown = all || list.length <= MOST ? list : list.filter((c, i) => i < MOST || covers(c, row, col))
   return (
     <Section
@@ -90,8 +94,13 @@ export const CommentsSection = memo(function CommentsSection({ engine, draft, ac
         </div>
       )}
       {shown.map((c) => (
-        <CellCard key={c.id} engine={engine} comment={c} active={covers(c, row, col)} name={name} actions={actions} />
+        <CellCard key={c.id} engine={engine} comment={c} active={covers(c, row, col)} name={name} editing={editing?.id === c.id ? editing : null} actions={actions} />
       ))}
+      {notes.length > 1 && (
+        <ActGrid columns={1}>
+          <Act icon={<StickyNote size={15} />} label={allShown ? 'Hide all notes' : 'Show all notes'} onClick={() => actions.run({ do: 'showAll', shown: !allShown })} />
+        </ActGrid>
+      )}
       {shown.length < list.length && (
         <ActGrid columns={1}>
           <Act icon={null} label={`Show ${list.length - shown.length} more`} onClick={() => setAll(true)} />
@@ -101,7 +110,7 @@ export const CommentsSection = memo(function CommentsSection({ engine, draft, ac
   )
 })
 
-const CellCard = memo(function CellCard({ engine, comment: c, active, name, actions }: { engine: SheetsEngine; comment: CellComment; active: boolean; name: string; actions: CommentActions }) {
+const CellCard = memo(function CellCard({ engine, comment: c, active, name, editing, actions }: { engine: SheetsEngine; comment: CellComment; active: boolean; name: string; editing: object | null; actions: CommentActions }) {
   const cell = cellName(c.row, c.col)
   return (
     <CommentCard
@@ -116,6 +125,9 @@ const CellCard = memo(function CellCard({ engine, comment: c, active, name, acti
       onEdit={(text, post) => actions.run({ do: 'edit', on: c.id, post, text })}
       // As in Excel: anyone changes a note, and only who wrote it a comment.
       canEdit={(post: Post) => c.note || post.author === name}
+      text={c.look?.runs && <NoteText note={c} />}
+      tools={c.look && !engine.readOnly && <NoteTools note={c} run={actions.run} />}
+      editing={editing}
     />
   )
 })
@@ -133,7 +145,8 @@ export function useCellPeek(engine: SheetsEngine) {
       if ((c?.id ?? null) === over.current) return
       over.current = c?.id ?? null
       window.clearTimeout(timer.current)
-      if (!c || !box) return setPeek(null)
+      // One that always shows is there already.
+      if (!c || !box || c.look?.shown) return setPeek(null)
       const at = box(c.row, c.col, ...c.end)
       // From one to the next, it follows at once.
       timer.current = window.setTimeout(() => setPeek({ id: c.id, at }), showing.current ? 0 : 350)
@@ -151,5 +164,5 @@ export function useCellPeek(engine: SheetsEngine) {
     was.current = cell
   }, [hover, cell])
   useEffect(() => hover(null), [hover, sheet, engine.gridRevision])
-  return { hover, card: peek && thread ? <PeekCard thread={thread} at={peek.at} /> : null }
+  return { hover, card: peek && thread ? <PeekCard thread={thread} at={peek.at} text={thread.look?.runs && <NoteText note={thread} />} /> : null }
 }
