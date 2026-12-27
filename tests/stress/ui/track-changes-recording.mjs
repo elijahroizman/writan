@@ -89,14 +89,18 @@ check('the saved file reopens with tracking on', await editor(() => window.__doc
 const reopened = (await items()).join('|')
 check('the reopened file lists all eight changes', (await items()).length === 8 && reopened.includes('InsertedAda by email') && reopened.includes('DeletedAdafinal '), reopened)
 
-// ── Undo, then accepting a recorded change
+// ── Undo, then accepting a recorded change (the code for it loads with the first)
+const left = async (n) => {
+  for (let i = 0; i < 50 && (await items()).length !== n; i++) await page.waitForTimeout(100)
+  return (await items()).length === n
+}
 await editor(() => window.__docxEditor.focus())
 await page.getByRole('button', { name: 'Reject deleted change' }).nth(0).click()
-check('rejecting Bob’s deletion leaves seven', (await items()).length === 7)
+check('rejecting Bob’s deletion leaves seven', await left(7))
 await page.keyboard.press(undoKey)
-check('undo brings it back', (await items()).length === 8)
+check('undo brings it back', await left(8))
 const accept = page.locator('.revision', { hasText: 'by email' }).getByRole('button', { name: 'Accept inserted change' })
 await accept.click()
-check('accepting Ada’s insertion leaves the text without its mark', (await items()).length === 7 && (await spans(' by email').count()) >= 1 && !(await style(' by email', 'textDecorationLine')).includes('underline'))
+check('accepting Ada’s insertion leaves the text without its mark', (await left(7)) && (await spans(' by email').count()) >= 1 && !(await style(' by email', 'textDecorationLine')).includes('underline'))
 
 await done(browser, logs)
