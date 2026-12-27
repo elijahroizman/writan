@@ -28,15 +28,20 @@ import {
   ChartPie,
   ChartScatter,
   Donut,
+  ExternalLink,
   Italic,
+  Link,
   Merge,
   MessageSquarePlus,
   MessageSquareText,
   Minus,
+  Pencil,
   Plus,
+  StickyNote,
   Strikethrough,
   Trash2,
   Underline,
+  Unlink,
   WrapText,
   History,
 } from 'lucide-react'
@@ -62,8 +67,12 @@ import { Grid } from '../../engine/sheets/Grid'
 import { showDialog } from '../../lib/dialogs'
 import { useFieldSpelling } from '../../lib/fieldSpelling'
 import { usePinchZoom } from '../../lib/pinch'
+import { addressFor } from '../../lib/linkAddress'
+import { isMac } from '../../lib/platform'
 import { commentAt, CommentsSection, useCellPeek, type CommentActions, type DraftComment } from './CommentsPanel'
 import { FormulaHelp } from './FormulaHelp'
+import { LinkSection } from './LinkPanel'
+import { openCellLink } from './links'
 import { HeaderDialog, PageSetupSection, type SetPage } from './PageSetup'
 import { ConditionalSection, TableSection, ValidationSection } from './RulesPanel'
 import { FilterMenu, SortDialog, SortFilterSection, type SortFilterActions } from './SortFilter'
@@ -668,6 +677,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           'text.bold': () => void engine.run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, visible: true, patch: { bold: !engine.cell?.bold } }),
           'text.italic': () => void engine.run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, visible: true, patch: { italic: !engine.cell?.italic } }),
           'xlsx.comment': () => actionsRef.current.comments.add(false),
+          'xlsx.link': () => actionsRef.current.askLink(),
           'xlsx.note': () => actionsRef.current.comments.add(true),
           'text.underline': () => void engine.run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, visible: true, patch: { underline: !engine.cell?.underline } }),
         },
@@ -769,15 +779,57 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     if (!on) {
       return [
         { label: 'Add comment', icon: <MessageSquarePlus size={14} />, shortcut: shortcutLabel('xlsx.comment'), separatorBefore: true, onSelect: () => comments.add(false) },
-        { label: 'Add note', shortcut: shortcutLabel('xlsx.note'), onSelect: () => comments.add(true) },
+        { label: 'Add note', icon: <StickyNote size={14} />, shortcut: shortcutLabel('xlsx.note'), onSelect: () => comments.add(true) },
       ]
     }
     return [
       { label: on.note ? 'Show note' : 'Show comment', icon: <MessageSquareText size={14} />, separatorBefore: true, onSelect: () => comments.add(on.note) },
-      { label: on.note ? 'Delete note' : 'Delete comment', onSelect: () => comments.run({ do: 'delete', on: on.id }) },
+      { label: on.note ? 'Delete note' : 'Delete comment', icon: <Trash2 size={14} />, onSelect: () => comments.run({ do: 'delete', on: on.id }) },
     ]
   }
   const peek = useCellPeek(engine)
+
+  // ── Links
+  const [linkAsked, setLinkAsked] = useState(0)
+  const openLink = (address: string) => void openCellLink(engine, address, useWorkspace.getState().tabs.find((t) => t.id === tab.id)?.path ?? null)
+  const askLink = () => {
+    flushDraft()
+    if (engine.state.csv) return
+    if (!rightOpen) useWorkspace.getState().toggleRight('xlsx', tab.id)
+    setChartSel(null)
+    setLinkAsked((n) => n + 1)
+  }
+  const setLink = (typed: string | null) => {
+    flushDraft()
+    const address = typed && addressFor(typed, engine)
+    const error = typed && !address ? 'Writan opens web pages, email addresses, places in the workbook and files it can edit.' : engine.setLink(address || null)
+    if (error) void showDialog({ kind: 'info', title: 'Can’t link to that', message: error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
+    else focusCells()
+  }
+  const linkItems = (): MenuEntry[] => {
+    const link = engine.cell?.link
+    if (!link) return [{ label: 'Add link', icon: <Link size={14} />, separatorBefore: true, shortcut: shortcutLabel('xlsx.link'), onSelect: askLink }]
+    return [
+      { label: 'Open link', icon: <ExternalLink size={14} />, separatorBefore: true, onSelect: () => openLink(link.address) },
+      ...(link.formula ? [] : [{ label: 'Edit link', icon: <Pencil size={14} />, shortcut: shortcutLabel('xlsx.link'), onSelect: askLink }, { label: 'Remove link', icon: <Unlink size={14} />, onSelect: () => setLink(null) }]),
+    ]
+  }
+  /** Says where the link under the pointer goes, before anyone opens it. */
+  const linkUnder = useRef('')
+  const hoverCell = useCallback(
+    (cell: [number, number] | null, box?: Parameters<typeof peek.hover>[1]) => {
+      peek.hover(cell, box)
+      const at = cell ? `${engine.state.sheet}:${cell.join()}:${engine.revision}` : ''
+      if (at === linkUnder.current) return
+      linkUnder.current = at
+      const link = cell && engine.linkAt(engine.state.sheet, cell[0], cell[1])
+      const el = gridRef.current
+      if (!el) return
+      if (link) el.title = `${link.tip ? `${link.tip}\n` : ''}${link.address}\n${isMac ? '⌘-click' : 'Ctrl+click'} to open`
+      else el.removeAttribute('title')
+    },
+    [engine, peek.hover],
+  )
 
   /** Freezes the first `rows` rows and `cols` columns, or says why that wouldn't work. */
   const freeze = (rows: number, cols: number) => {
@@ -918,7 +970,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         { label: cell?.merged ? 'Unmerge' : 'Merge cells', icon: <Merge size={14} />, separatorBefore: true, onSelect: () => run({ cmd: 'merge', sheet, range }) },
         ...(engine.state.csv ? [] : [isFrozen() ? { label: 'Unfreeze panes', icon: <Snowflake size={14} />, onSelect: () => freeze(0, 0) } : { ...freezeItem(), icon: <Snowflake size={14} /> }]),
         ...(engine.state.csv ? [] : [{ label: 'Insert chart…', icon: <ChartColumn size={14} />, separatorBefore: true, onSelect: () => setTimeout(() => chartTypeMenu(x, y)) }]),
-        ...(engine.state.csv ? [] : commentItems()),
+        ...(engine.state.csv ? [] : [...commentItems(), ...linkItems()]),
         {
           label: 'History',
           icon: <History size={14} />,
@@ -957,6 +1009,9 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     zoomStep,
     setChart,
     comments,
+    openLink,
+    askLink,
+    setLink,
   })
   actionsRef.current = {
     edit,
@@ -981,6 +1036,9 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     zoomStep,
     setChart,
     comments,
+    openLink,
+    askLink,
+    setLink,
   }
   const stableGrid = useMemo(
     () => ({
@@ -1062,6 +1120,18 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     }),
     [],
   )
+  const stableLinks = useMemo(
+    () => ({
+      open: (link: { address: string }) => actionsRef.current.openLink(link.address),
+      set: (typed: string | null) => actionsRef.current.setLink(typed),
+      openCell: (row: number, col: number) => {
+        const link = engine.linkAt(engine.state.sheet, row, col)
+        if (link) actionsRef.current.openLink(link.address)
+        return !!link
+      },
+    }),
+    [engine],
+  )
   const stableZoomStep = useCallback((dir: 'in' | 'out' | 'fit' | 'reset') => actionsRef.current.zoomStep(dir), [])
   const workbookSource = useMemo(() => ({ tabId: tab.id, name: tab.title, path: tab.path }), [tab.id, tab.title, tab.path])
 
@@ -1114,6 +1184,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
               onOpenBordersMenu={stableInspector.onOpenBordersMenu}
               draftComment={draftComment}
               comments={stableComments}
+              linkAsked={linkAsked}
+              links={stableLinks}
             />
           </div>
         )
@@ -1149,7 +1221,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             onSelectChart={setChartSel}
             onChartMenu={stableGrid.onChartMenu}
             onFilter={stableGrid.onFilter}
-            onHoverCell={peek.hover}
+            onHoverCell={hoverCell}
+            onOpenCell={stableLinks.openCell}
             workbookSource={workbookSource}
           />
         </div>
@@ -1507,6 +1580,8 @@ const SheetInspector = memo(function SheetInspector({
   onOpenBordersMenu,
   draftComment,
   comments,
+  linkAsked,
+  links,
 }: {
   engine: SheetsEngine
   path: string | null
@@ -1523,6 +1598,8 @@ const SheetInspector = memo(function SheetInspector({
   onOpenBordersMenu: (x: number, y: number) => void
   draftComment: DraftComment | null
   comments: CommentActions
+  linkAsked: number
+  links: { open: (link: { address: string }) => void; set: (typed: string | null) => void }
 }) {
   const csv = useEngineSelector(engine, (e) => e.state.csv, false)
   return (
@@ -1536,6 +1613,7 @@ const SheetInspector = memo(function SheetInspector({
         ),
         alignment: <CellAlignSection engine={engine} onFormat={onFormat} onRun={onRun} onOpenBordersMenu={onOpenBordersMenu} />,
         comments: <CommentsSection engine={engine} draft={draftComment} actions={comments} />,
+        link: <LinkSection engine={engine} asked={linkAsked} onOpen={links.open} onSet={links.set} />,
         'sort-filter': <SortFilterSection engine={engine} actions={sortFilter} />,
         chart: (
           <Section title="Chart">

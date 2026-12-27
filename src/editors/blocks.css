@@ -293,3 +293,9 @@
 .ed-pair.end-wide {
   grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
 }
+
+.url-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}

@@ -7,6 +7,7 @@ mod chart_look;
 pub mod comments;
 pub mod dates;
 pub mod drawings;
+pub mod links;
 mod names;
 pub mod numfmt;
 pub mod props;
