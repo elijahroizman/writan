@@ -301,6 +301,8 @@ function lines(e: WordEngine, from: number, to: number, history?: History): stri
   const paras = paragraphsOf(e)
   const ids = idsOf(paras.map((p) => p.text))
   const headings = JSON.parse(e.doc.outline()) as { text: string; depth: number; path: number[] }[]
+  const inTable = (p: Para) => (p.path.length >= 4 ? p.path.slice(0, -3).join() : '')
+  const tables = new Set(paras.slice(0, Math.max(0, from - 1)).map(inTable))
   const out: string[] = []
   for (let i = Math.max(1, from); i <= Math.min(paras.length, to); i++) {
     const p = paras[i - 1]
@@ -310,8 +312,9 @@ function lines(e: WordEngine, from: number, to: number, history?: History): stri
     const style = p.style ?? (h ? `Heading ${h.depth + 1}` : null)
     // A table cell's paragraph says which cell: (in a table, row 2, column 3).
     const cell = p.path.slice(-3)
-    // The table's first paragraph says what the table's alt text is.
-    const alt = p.path.length >= 4 && cell.every((x) => x === 0) ? altNow(tableAlt(e, p) ?? undefined) : ''
+    // A table's first paragraph says what the table's alt text is.
+    const alt = inTable(p) && !tables.has(inTable(p)) ? altNow(tableAlt(e, p) ?? undefined) : ''
+    tables.add(inTable(p))
     const where = p.path.length >= 4 ? ` (in a table, row ${cell[0] + 1}, column ${cell[1] + 1})${alt ? ` (the table’s ${alt})` : ''}` : p.path.length > 1 ? ' (in a table)' : ''
     const by = p.text.trim() ? history?.label(i) : null
     out.push(`${label(i, ids[i - 1])}${style ? ` (${style})` : ''}${where}${by ? ` {by ${by}}` : ''} ${p.startsPage ? '[page break]' : ''}${described(e, p)}`)
