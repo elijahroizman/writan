@@ -534,9 +534,7 @@ fn write_frame(frame: &Frame, ctx: &mut PartCtx, out: &mut Out, ids: &mut FrameI
             let edited = if edits.is_empty() {
                 None
             } else {
-                let source = chart_part
-                    .clone()
-                    .or_else(|| super::chart_target(&out.pkg, &ctx.part, xml))
+                let source = super::chart_source(&out.pkg, Some(&ctx.part), xml, chart_part.as_deref())
                     .ok_or_else(|| Error::Invalid("missing chart relationship".into()))?;
                 Some(super::chart::save(out, &source, edits)?)
             };
@@ -555,6 +553,7 @@ fn write_frame(frame: &Frame, ctx: &mut PartCtx, out: &mut Out, ids: &mut FrameI
                 } else {
                     ctx.relate(kind::CHART, part)
                 };
+                chart.remove_attr("", super::UNSAVED);
                 chart.set_attr(ns::R, "id", rid);
                 patch_nv(super::graphic_frame_mut(&mut el).unwrap(), "nvGraphicFramePr", frame, id);
             }

@@ -357,7 +357,7 @@ fn solid_name(parent: &Element) -> Option<String> {
 
 /// The color a series is seen by: its fill's, or its outline's when it has no fill. A line's own, or
 /// its markers' when there's no line.
-fn series_color(s: &Element, g: &Element) -> Option<String> {
+pub(crate) fn series_color(s: &Element, g: &Element) -> Option<String> {
     let part = |path: &[&str]| place(s, path);
     if draws_lines(g) {
         let markers = || {
@@ -631,6 +631,38 @@ fn set_words(root: &mut Element, source: &ChartSource, chart: &Chart) {
             set_title(axis, now.as_deref(), &before, "1000", upright);
         }
     }
+}
+
+/// Moves a chart's legend, adds one or takes it out.
+pub(crate) fn put_legend(space: &mut Element, at: Option<LegendPosition>) {
+    let Some(at) = at else {
+        space.remove_children(ns::C, "legend");
+        return;
+    };
+    let Some(legend) = space.child_mut(ns::C, "legend") else {
+        let after = insert_after(space, &["plotArea"]);
+        return space.children.insert(after, Node::Element(new_legend(at)));
+    };
+    legend.remove_children(ns::C, "layout");
+    legend.remove_children(ns::C, "legendPos");
+    legend.children.insert(0, Node::Element(cv("legendPos", legend_code(at))));
+}
+
+/// Names one of the axes a chart's first group plots on: the values', or the other. Without `text` it has no
+/// title. `None` when there's no such axis.
+pub(crate) fn put_axis_title(plot: &mut Element, values: bool, text: &str) -> Option<()> {
+    let group = plot.elements().find(|e| e.in_ns(ns::C) && e.local.ends_with("Chart"))?;
+    let kind = group_kind(group).0;
+    let ids: Vec<String> = group.children_named(ns::C, "axId").filter_map(|a| a.attr("val")).map(str::to_string).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let ours = |e: &Element| {
+        matches!(e.local.as_str(), "catAx" | "valAx" | "dateAx") && e.in_ns(ns::C) && names_values(e, kind, &ids) == Some(values)
+    };
+    let axis = plot.elements_mut().find(|e| ours(e))?;
+    let upright = matches!(val(axis, "axPos"), Some("l" | "r"));
+    let before = ["axId", "scaling", "delete", "axPos", "majorGridlines", "minorGridlines"];
+    set_title(axis, Some(text).filter(|t| !t.trim().is_empty()), &before, "1000", upright);
+    Some(())
 }
 
 /// Gives the series whose colors aren't as read their new ones: [`SeriesLook::recolor`] in the part.

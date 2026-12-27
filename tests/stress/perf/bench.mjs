@@ -2237,6 +2237,38 @@ try {
       return { exportMs: phase.ms, outputBytes: phase.result.length, mainThread: phase.mainThread }
     })
     console.log(JSON.stringify({ type, file, appMs, ...stats, mainThread: summarizeMainThread({ export: stats.mainThread }), errors: logs, failures }, null, 2))
+  } else if (type === 'pptx-comments') {
+    // Typing in front of words with comments, on a deck with five comments on each slide, and saving it.
+    await open(page, target ?? `${root}generated/normal-deck.pptx`)
+    await page.waitForFunction(() => window.__slides, null, { timeout: 60000 })
+    const stats = await page.evaluate(async () => {
+      const e = window.__slides
+      const probe = window.__perfProbe
+      const middle = (runs) => runs.map((r) => r.ms).sort((a, b) => a - b)[Math.floor(runs.length / 2)]
+      // Builds from before slides had comments type without them.
+      const can = !!e.comment
+      const adds = []
+      const words = e.slides.map((_, i) => JSON.parse(e.doc.elements(i)).find((el) => el.type === 'text' && el.text.length > 6))
+      for (let i = 0; can && i < e.slides.length; i++) {
+        for (let n = 0; n < 5; n++) {
+          const target = words[i] ? { frame: words[i].id, range: [n, 3], quote: words[i].text.slice(n, n + 3) } : { quote: '' }
+          adds.push(await probe.measure(() => {
+            const error = e.comment(i, { do: 'add', target, author: 'Cy', text: 'Is this right?' })
+            if (error) throw Error(error)
+          }))
+        }
+      }
+      const at = words.findIndex(Boolean)
+      e.run({ cmd: 'setActive', index: at })
+      e.run({ cmd: 'selectText', id: Number(words[at].id), anchor: [[0], 0], focus: [[0], 0] })
+      const keys = []
+      for (let i = 0; i < 60; i++) keys.push(await probe.measure(() => e.run({ cmd: 'insertText', text: 'a' })))
+      const save = await probe.measure(() => e.save().length)
+      return { comments: can ? e.slides.reduce((n, s) => n + (s.comments?.length ?? 0), 0) : null, slides: e.slides.length, typeMs: middle(keys), addMs: can ? middle(adds) : null, saveMs: save.ms, phases: { type: keys.at(-1).mainThread, save: save.mainThread } }
+    })
+    if (stats.comments !== null && stats.comments !== stats.slides * 5) throw new Error(`${stats.comments} comments on ${stats.slides} slides`)
+    const { phases, ...rest } = stats
+    console.log(JSON.stringify({ type, appMs, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }))
   } else if (type === 'pptx-charts') {
     await open(page, `${root}generated/chart-slide.pptx`)
     await page.waitForSelector('.sc-stage [data-id=chart]')

@@ -1181,6 +1181,8 @@ const DeckInspector = memo(function DeckInspector({
         activeIndex: e.state.active,
         elements: e.elements,
         selectedIds: frames,
+        // Its data isn't in the elements, so a change to only that shows too.
+        chart: frames.length === 1 && e.elements.some((el) => el.id === frames[0] && el.type === 'chart') ? e.chartInfo(e.state.active, Number(frames[0])) : null,
         restack: e.state.restack,
         layouts: e.layouts,
         designs: e.designs,

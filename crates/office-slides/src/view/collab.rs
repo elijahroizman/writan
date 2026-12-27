@@ -266,8 +266,9 @@ impl SlidesView {
         }
         any(&layout.frames, &|f| {
             let FrameContent::Raw { xml, chart_part, edits } = &f.content else { return false };
-            let part = || office_core::formats::pptx::chart_target(self.doc.package.as_ref()?, layout.part.as_deref()?, xml);
-            !edits.is_empty() || chart_part.clone().or_else(part).is_some_and(|p| office_core::formats::common::named_by_bytes(&p))
+            let pkg = self.doc.package.as_ref();
+            let part = pkg.and_then(|p| office_core::formats::pptx::chart_source(p, layout.part.as_deref(), xml, chart_part.as_deref()));
+            !edits.is_empty() || part.is_some_and(|p| office_core::formats::common::named_by_bytes(&p))
         })
     }
 

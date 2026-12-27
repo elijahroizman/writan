@@ -11,9 +11,18 @@ use office_core::opc::Package;
 use serde::Serialize;
 
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ChartInfo {
     title: String,
     series: Vec<Series>,
+    /// What kind of chart it is, when it's only one and one Writan makes.
+    kind: Option<ChartKind>,
+    grouping: ChartGrouping,
+    legend: Option<LegendPosition>,
+    /// Its axes' titles, when it has axes that can have them.
+    axes: Option<[String; 2]>,
+    /// Whether rows and series can be added and taken out.
+    grows: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -40,19 +49,30 @@ impl SlidesView {
         let Some(slide) = self.shown() else { return false };
         let Some(FrameContent::Raw { xml, chart_part, edits }) = find_frame(&slide.frames, id).map(|f| &f.content) else { return false };
         let Some(pkg) = self.doc.package.as_ref() else { return false };
-        let Some(part) = chart_part.clone().or_else(|| pptx::chart_target(pkg, slide.relationship_part()?, xml)) else { return false };
-        if edit.field == Title {
+        let Some(part) = pptx::chart_source(pkg, slide.relationship_part(), xml, chart_part.as_deref()) else { return false };
+        if matches!(edit.field, Title | Legend | CategoryTitle | ValueTitle | Table) {
             edit.series = 0;
         }
-        if matches!(edit.field, Title | Name | Color) {
+        if !matches!(edit.field, PointColor | Category | Value | Size) {
             edit.point = 0;
         }
-        if pptx::chart::edited(pkg, &part, std::slice::from_ref(&edit)).is_none() {
+        let mut updated = edits.clone();
+        if edit.field == Table {
+            // It says all the data, so changes to that just before it don't count any more. What came before
+            // those is about the series there were then.
+            while updated.last().is_some_and(|e| matches!(e.field, Table | Name | Category | Value | Size)) {
+                updated.pop();
+            }
+        }
+        let from = updated.iter().rposition(|e| e.field == Table).map_or(0, |i| i + 1);
+        let same = |e: &ChartEdit| (e.field, e.series, e.point) == (edit.field, edit.series, edit.point);
+        if let Some(i) = updated.iter().skip(from).position(same) {
+            updated.remove(from + i);
+        }
+        updated.push(edit);
+        if pptx::chart::edited(pkg, &part, &updated).is_none() {
             return false;
         }
-        let mut updated = edits.clone();
-        updated.retain(|e| (e.field, e.series, e.point) != (edit.field, edit.series, edit.point));
-        updated.push(edit);
         self.change_slide(self.sel.active, None, |slide| {
             if let Some(FrameContent::Raw { edits, .. }) = find_frame_mut(&mut slide.frames, id).map(|f| &mut f.content) {
                 *edits = updated;
@@ -69,7 +89,7 @@ pub(super) fn sizes(s: &Element) -> Vec<String> {
 fn info(doc: &Document, paint: &Paint, part: Option<&str>, content: &FrameContent) -> Option<ChartInfo> {
     let FrameContent::Raw { xml, chart_part, edits } = content else { return None };
     let pkg = doc.package.as_ref()?;
-    let target = chart_part.clone().or_else(|| pptx::chart_target(pkg, part?, xml))?;
+    let target = pptx::chart_source(pkg, part, xml, chart_part.as_deref())?;
     let xml = pptx::chart::edited(pkg, &target, edits)?;
     let root = &xml.root;
     let theme = theme(pkg, &target, paint);
@@ -95,6 +115,15 @@ fn info(doc: &Document, paint: &Paint, part: Option<&str>, content: &FrameConten
             colors: points,
         });
     };
+    let mut out = ChartInfo {
+        title: String::new(),
+        series: Vec::new(),
+        kind: None,
+        grouping: ChartGrouping::Standard,
+        legend: None,
+        axes: None,
+        grows: false,
+    };
     let title = if root.in_ns(ns::CX) {
         let (chart, region) = extended(root)?;
         let colors = SeriesColors::new(region, &|c| paint.color(c), paint.theme(), true);
@@ -119,13 +148,21 @@ fn info(doc: &Document, paint: &Paint, part: Option<&str>, content: &FrameConten
                 push(read_series(s), &colors, display[i], numeric, sizes(s));
             }
         }
+        if let Some(chart) = read_chart(root) {
+            let one = pptx::chart_table::kind(root);
+            (out.kind, out.grouping) = one.map_or((None, ChartGrouping::Standard), |(k, g)| (Some(k), g));
+            out.legend = chart.legend;
+            out.axes = chart.kind.has_axes().then(|| [chart.cat_title.unwrap_or_default(), chart.val_title.unwrap_or_default()]);
+            out.axes = out.axes.filter(|_| chart.kind != ChartKind::Other);
+            out.grows = pptx::chart_table::grows(root);
+        }
         let single_name = match series.as_slice() {
             [s] => Some(s.name.as_str()),
             _ => None,
         };
         office_core::formats::xlsx::chart::chart_title(root.child(ns::C, "chart")?, single_name)
     };
-    (!series.is_empty()).then_some(ChartInfo { title: title.unwrap_or_default(), series })
+    (!series.is_empty()).then_some(ChartInfo { title: title.unwrap_or_default(), series, ..out })
 }
 
 /// The slide's theme as the chart's own `themeOverride` part changes it, if it has one.
