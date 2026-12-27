@@ -67,6 +67,8 @@ impl WordView {
 
     /// Gives the selected drawing or picture a copied look. False with neither selected.
     pub(super) fn paint_shape(&mut self, look: &ShapeLook) -> bool {
+        // A picture's markup has no place for a style.
+        let on_picture = look.spelled_out(&self.theme());
         if self.selected_image().is_some() {
             self.change_image(&|img| {
                 let mut r = img.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "r"));
@@ -76,7 +78,7 @@ impl WordView {
                 }
                 if let Some(props) = super::commands::find_mut(&mut r, ns::PIC, "spPr") {
                     let mut pic = Element::new(ns::PIC, "pic").with_child(std::mem::replace(props, Element::new(ns::PIC, "spPr")));
-                    look.paint(&mut pic, true, SHAPE);
+                    on_picture.paint(&mut pic, true, SHAPE);
                     *props = pic.child(ns::PIC, "spPr").cloned().unwrap_or_else(|| Element::new(ns::PIC, "spPr"));
                     img.origin = Origin::new(r);
                 }
@@ -93,6 +95,7 @@ impl WordView {
             for path in [Some(place.at), place.twin].into_iter().flatten() {
                 match at_mut(xml, &path) {
                     Some(el) if el.in_ns(ns::WP) => each(el, &mut |shape| {
+                        let look = if shape.local == "pic" { &on_picture } else { look };
                         let outline = outline_only(shape);
                         look.paint(shape, outline, SHAPE);
                     }),

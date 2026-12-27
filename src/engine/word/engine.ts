@@ -450,6 +450,10 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     })
   }
 
+  get selectionKey() {
+    return String(this.doc.selection())
+  }
+
   get commandsHere() {
     return !!this.module.hasOnDemand()
   }

@@ -227,14 +227,16 @@ impl WordView {
             let mut now = was.clone();
             for &(r, c) in &cells {
                 let Some(cell) = now.rows.get_mut(r).and_then(|row| row.cells.get_mut(c)).filter(|c| !c.covered) else { continue };
-                let look = settle(own, under, &inherited(&styles, &was, r, c), &CELL);
+                let under_it = inherited(&styles, &was, r, c);
+                let look = settle(own, under, &under_it, &CELL);
                 self.put_cell(cell, |pr| with_look(pr, &look), &theme);
                 let (down, across) = (cell.row_span.max(1) as usize, cell.col_span.max(1) as usize);
                 let beside = (r..r + down).flat_map(|r| [(r, c.checked_sub(1), "left", "right"), (r, Some(c + across), "right", "left")]);
                 let above =
                     (c..c + across).flat_map(|c| [(r.wrapping_sub(1), Some(c), "top", "bottom"), (r + down, Some(c), "bottom", "top")]);
                 for (r, c, mine, theirs) in beside.chain(above) {
-                    let Some(line) = look.elements().find(|e| e.local.strip_prefix("tcBorders.") == Some(mine)) else { continue };
+                    let side =
+                        |look: &Element, side: &str| look.elements().find(|e| e.local.strip_prefix("tcBorders.") == Some(side)).cloned();
                     let Some((r, c)) = c.filter(|&c| was.rows.get(r).is_some_and(|row| c < row.cells.len())).and_then(|c| {
                         if was.rows[r].cells[c].covered {
                             was.owner(r, c)
@@ -245,9 +247,16 @@ impl WordView {
                         continue;
                     };
                     let facing = |pr: Element| {
-                        let mut look = flat(&pr);
-                        put_side(&mut look, "tcBorders", line, theirs);
-                        with_look(pr, &look)
+                        let mut next = flat(&pr);
+                        // One it only inherits is only in the way of a line that's said here.
+                        let Some(line) = side(&look, mine).or_else(|| {
+                            side(&next, theirs)?;
+                            side(&under_it, mine).or_else(|| off("tcBorders.top"))
+                        }) else {
+                            return pr;
+                        };
+                        put_side(&mut next, "tcBorders", &line, theirs);
+                        with_look(pr, &next)
                     };
                     self.put_cell(&mut now.rows[r].cells[c], facing, &theme);
                 }

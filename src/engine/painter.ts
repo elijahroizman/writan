@@ -15,6 +15,8 @@ export interface Painted {
   readonly disposed: boolean
   /** Whether the painter's code is here. Word's and Excel's loads the first time it's used. */
   readonly commandsHere: boolean
+  /** What's selected, to tell whether it still is. */
+  readonly selectionKey: string
   loadCommands(): Promise<void>
   /** How the selection looks, for `paintFormat`; null when there's nothing there to copy. */
   copyFormat(): string | null
@@ -37,11 +39,16 @@ interface PainterState {
 
 export const usePainter = create<PainterState>(() => ({ copied: {}, painting: null }))
 
-/** Does something with the painter, at once or as soon as its code is here. */
+let asked = 0
+
+/** Does something with the painter, at once or as soon as its code is here. By then something else may be
+ * selected, or something else asked for; then it does nothing. */
 function withCode(engine: Painted, act: () => boolean): boolean {
+  const mine = ++asked
   if (engine.commandsHere) return act()
+  const at = engine.selectionKey
   void engine.loadCommands().then(
-    () => void (engine.disposed || act()),
+    () => void (!engine.disposed && mine === asked && engine.selectionKey === at && act()),
     () => showError('Check your internet connection and try again.', 'Writan couldn’t load the format painter'),
   )
   return true
@@ -72,7 +79,10 @@ export function startPainting(engine: Painted, until: 'once' | 'off'): boolean {
   })
 }
 
-export const stopPainting = () => usePainter.setState({ painting: null })
+export function stopPainting() {
+  asked++
+  usePainter.setState({ painting: null })
+}
 
 export const isPainting = (engine: Painted) => usePainter.getState().painting?.kind === engine.kind
 

@@ -387,13 +387,17 @@ impl SlidesView {
             put_cell(cell, settle(own, under, &there, &CELL));
             let (down, across) = (cell.row_span.max(1) as usize, cell.col_span.max(1) as usize);
             let now = table_style::cell_markup(cell);
+            let none = || Element::new(ns::A, "ln").with_child(Element::new(ns::A, "noFill"));
             let beside = (r..r + down).flat_map(|r| [(r, c.checked_sub(1), "lnL", "lnR"), (r, Some(c + across), "lnR", "lnL")]);
             let above = (c..c + across).flat_map(|c| [(r.wrapping_sub(1), Some(c), "lnT", "lnB"), (r + down, Some(c), "lnB", "lnT")]);
             for (r, c, mine, theirs) in beside.chain(above) {
-                let Some(ln) = now.child(ns::A, mine) else { continue };
                 let Some(next) = c.and_then(|c| table.rows.get_mut(r)?.cells.get_mut(c)) else { continue };
                 let mut pr = table_style::cell_markup(next);
-                pr.place(Element { local: theirs.into(), ..ln.clone() }, TC_PR);
+                // One it only inherits is only in the way of a line that's said here.
+                let own = now.child(ns::A, mine).cloned();
+                let instead = || pr.child(ns::A, theirs).map(|_| there.child(ns::A, mine).cloned().unwrap_or_else(none));
+                let Some(ln) = own.or_else(instead) else { continue };
+                pr.place(Element { local: theirs.into(), ..ln }, TC_PR);
                 put_cell(next, pr);
             }
         }
