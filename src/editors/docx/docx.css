@@ -221,27 +221,6 @@
   gap: 6px;
 }
 
-.comment-input {
-  width: 100%;
-  min-height: 52px;
-  padding: 6px 8px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  background: var(--field);
-  color: var(--fg);
-  font: inherit;
-  font-size: 13px;
-  line-height: 1.4;
-  resize: vertical;
-  outline: none;
-  user-select: text;
-  -webkit-user-select: text;
-}
-
-.comment-input:focus {
-  border-color: var(--accent);
-}
-
 /* A comment shown while the pointer rests on its text. */
 .comment-peek {
   position: fixed;

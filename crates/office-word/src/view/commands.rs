@@ -2487,6 +2487,7 @@ impl WordView {
             height: Emu::from_pixels(height * k),
             name,
             description,
+            decorative: false,
             origin: Origin::default(),
         };
         let sel = self.sel.clone();
@@ -2510,7 +2511,7 @@ impl WordView {
         }
     }
 
-    fn change_image(&mut self, f: &dyn Fn(&mut Image)) {
+    pub(super) fn change_image(&mut self, f: &dyn Fn(&mut Image)) {
         let Some((path, i, _)) = self.selected_image() else { return };
         let root = self.blocks_mut(self.story);
         if let Some(s) = edit::change_para(root, &path, |p| {

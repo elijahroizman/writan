@@ -10,7 +10,7 @@ import { lineText, type PagePatch, type PageSetup } from '../../engine/sheets/pa
 import { changePage, printedSetup } from '../../engine/sheets/setPage'
 import type { PaintItem, PaintStyle } from '../../engine/paint'
 import { columnName } from '../../lib/columnName'
-import { type Answer, type Args, bool, canvasPicture, doc, found, foundAnswer, grouped, hexColor, int, need, num, plural, str, type Tool, ToolError, whileOpen } from './common'
+import { ALT, altArg, altNow, type Answer, type Args, bool, canvasPicture, doc, found, foundAnswer, grouped, hexColor, int, need, num, plural, str, type Tool, ToolError, whileOpen } from './common'
 import { draw, drawOver, mark } from './picture'
 
 const sheet = { type: 'string', description: 'Default: the first sheet.' }
@@ -138,7 +138,7 @@ export const SHEETS_TOOLS: Tool[] = [
   },
   {
     name: 'edit_chart',
-    description: 'Excel: changes a chart’s titles, kind, stacking, legend, data, colors or position. Give only what changes.',
+    description: 'Excel: changes a chart’s titles, kind, stacking, legend, data, colors, position or alt text. Give only what changes.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -157,6 +157,7 @@ export const SHEETS_TOOLS: Tool[] = [
         y: { type: 'number', description: 'In pixels.' },
         width: { type: 'number', description: 'In pixels.' },
         height: { type: 'number', description: 'In pixels.' },
+        ...ALT,
       },
       required: ['document', 'chart'],
     },
@@ -252,6 +253,7 @@ function describeChart(c: ChartView, n: number): string {
   if (x) parts.push(`x axis “${x}”`)
   if (y) parts.push(`y axis “${y}”`)
   parts.push(c.legend ? `legend ${c.legend}` : 'no legend')
+  if (altNow(c.alt)) parts.push(altNow(c.alt))
   if (c.series.length) parts.push(`series ${c.series.map((s, i) => `${s.name || `${i + 1}`}${s.color ? ` #${s.color.replace('#', '')}` : ''}`).join(', ')}`)
   return parts.join(', ')
 }
@@ -607,8 +609,10 @@ export function sheetsTool(e: SheetsEngine, name: string, args: Args): Answer {
       }
       const place = (['x', 'y', 'width', 'height'] as const).map((k) => num(args, k))
       if (place.some((v) => v !== undefined && v < 0)) throw new ToolError('x, y, width and height are 0 or more pixels.')
+      const alt = altArg(args, c.alt)
+      if (alt) patch.alt = alt
       const moving = place.some((v) => v !== undefined)
-      if (!Object.keys(patch).length && !moving) throw new ToolError('Give what to change: title, x_title, y_title, kind, grouping, legend, range, colors, x, y, width or height.')
+      if (!Object.keys(patch).length && !moving) throw new ToolError('Give what to change: title, x_title, y_title, kind, grouping, legend, range, colors, x, y, width, height, alt_text or decorative.')
       if (Object.keys(patch).length) e.run({ cmd: 'setChart', sheet: s, index: i - 1, patch })
       if (moving) {
         const [x, y, w, h] = place

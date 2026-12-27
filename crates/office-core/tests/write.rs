@@ -147,6 +147,7 @@ fn edits_touch_only_what_changed() {
             height: Emu(1000),
             name: "Dot".into(),
             description: None,
+            decorative: false,
             origin: Default::default(),
         })],
         ..Default::default()

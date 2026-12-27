@@ -420,6 +420,7 @@ fn read_inline_picture(r: &Element, inline: &Element, rels: &PartRels, doc: &mut
         height: size("cy"),
         name: doc_pr.and_then(|d| d.attr("name")).unwrap_or("").to_string(),
         description: doc_pr.and_then(|d| d.attr("descr")).map(str::to_string),
+        decorative: doc_pr.is_some_and(crate::drawing::alt::is_decorative),
         origin: Origin::new(r.clone()),
     })
 }

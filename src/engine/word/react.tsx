@@ -429,10 +429,10 @@ export function useWordSelector<T>(pick: (engine: WordEngine) => T, fallback: T)
   return useEngineSelector(engine, pick, fallback)
 }
 
-export function useEditorState<T>(pick: (s: { page: WordState['page'] | null; selection: number; image: WordState['image']; table: WordState['table']; mathTag: WordState['mathTag'] }) => T): T {
+export function useEditorState<T>(pick: (s: { page: WordState['page'] | null; selection: number; image: WordState['image']; table: WordState['table']; mathTag: WordState['mathTag']; alt: WordState['alt'] }) => T): T {
   return useWordSelector(
-    (e) => pick({ page: e.state.page, selection: e.tick, image: e.state.image, table: e.state.table, mathTag: e.state.mathTag }),
-    pick({ page: null, selection: 0, image: null, table: null, mathTag: undefined }),
+    (e) => pick({ page: e.state.page, selection: e.tick, image: e.state.image, table: e.state.table, mathTag: e.state.mathTag, alt: e.state.alt }),
+    pick({ page: null, selection: 0, image: null, table: null, mathTag: undefined, alt: undefined }),
   )
 }
 
