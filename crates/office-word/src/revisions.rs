@@ -366,7 +366,7 @@ fn resolve_boxes(doc: &mut Document, part: &str, el: &mut Element, accept: bool,
         }
         let mut blocks = office_core::formats::docx::read_blocks_in(doc, part, el)?;
         for_each_para(&mut blocks, &mut |p| *count += resolve_runs(p, accept, None));
-        resolve_blocks(doc, part, &mut blocks, accept, count)?;
+        resolve_blocks(doc, part, &mut blocks, accept, count, &mut Vec::new())?;
         if let Some(mut pkg) = doc.package.clone() {
             let written = office_core::formats::docx::write_blocks(doc, &mut pkg, part, &blocks)?;
             el.children = written.into_iter().map(Node::Element).collect();
@@ -419,22 +419,32 @@ const HIDDEN: &str = SET_ASIDE;
 /// paragraph mark or table row keeps exactly the same structural rules), then restores the
 /// names it hid. Valid Word files have unique ids; a duplicate id resolves together, as one
 /// change split across several places.
-pub(crate) fn resolve_in(doc: &mut Document, story: StoryId, blocks: &mut Vec<Block>, index: Option<usize>, accept: bool) -> Result<usize> {
+/// What came of it.
+#[derive(Default)]
+pub(crate) struct Resolved {
+    pub count: usize,
+    /// The section breaks that went after the last one in the blocks, in order: the section that ends next goes on
+    /// with what they said (see [`crate::sections::take_over`]).
+    pub breaks: Vec<Element>,
+}
+
+pub(crate) fn resolve_in(doc: &mut Document, story: StoryId, blocks: &mut Vec<Block>, index: Option<usize>, accept: bool) -> Result<Resolved> {
     let mut count = 0;
+    let mut breaks = Vec::new();
     let mut saved = Saved::new();
     if let Some(index) = index {
-        let Some(Found { revision, run, group, .. }) = collect_in(blocks).into_iter().nth(index) else { return Ok(0) };
+        let Some(Found { revision, run, group, .. }) = collect_in(blocks).into_iter().nth(index) else { return Ok(Resolved::default()) };
         if run {
             let change = Change { id: revision.id, author: revision.author, date: revision.date };
             let deleted = revision.kind == RevisionKind::Deletion;
             for_each_para(blocks, &mut |p| count += resolve_runs(p, accept, Some((deleted, &change))));
-            return Ok(count.min(1));
+            return Ok(Resolved { count: count.min(1), ..Default::default() });
         }
         if revision.id.is_empty() {
-            return Ok(0);
+            return Ok(Resolved::default());
         }
         let moves = if matches!(revision.kind, RevisionKind::MovedFrom | RevisionKind::MovedTo) {
-            let Some(pair) = move_pair(blocks, &revision) else { return Ok(0) };
+            let Some(pair) = move_pair(blocks, &revision) else { return Ok(Resolved::default()) };
             Some(pair)
         } else {
             None
@@ -449,7 +459,7 @@ pub(crate) fn resolve_in(doc: &mut Document, story: StoryId, blocks: &mut Vec<Bl
         retag_blocks(blocks, &target, &mut found, &mut saved);
         if !found {
             restore_blocks(blocks, &mut saved);
-            return Ok(0);
+            return Ok(Resolved::default());
         }
     } else {
         for_each_para(blocks, &mut |p| count += resolve_runs(p, accept, None));
@@ -466,11 +476,11 @@ pub(crate) fn resolve_in(doc: &mut Document, story: StoryId, blocks: &mut Vec<Bl
         }
         StoryId::Box(_) => None,
     };
-    let result = if let Some(part) = part { resolve_blocks(doc, &part, blocks, accept, &mut count) } else { Ok(()) };
+    let result = if let Some(part) = part { resolve_blocks(doc, &part, blocks, accept, &mut count, &mut breaks) } else { Ok(()) };
     if index.is_some() {
         restore_blocks(blocks, &mut saved);
     }
-    result.map(|_| count)
+    result.map(|_| Resolved { count, breaks })
 }
 
 /// Calls `f` on every paragraph in `blocks`, tables' included. (Not as `dyn`: what a closure like that calls can't
@@ -772,13 +782,16 @@ pub fn resolve_all(doc: &mut Document, accept: bool) -> Result<usize> {
     let mut taken = std::mem::take(blocks);
     let result = resolve_in(doc, StoryId::Body, &mut taken, None, accept);
     doc.body = office_core::model::Body::Flow { blocks: taken };
-    let last = last_section(doc).filter(|s| section_change(s).is_some()).cloned();
-    if let Some(mut sect) = last {
-        resolve_section(&mut sect, accept);
-        crate::put_style(doc, crate::SECTION, 0, Some(&sect));
-        return result.map(|n| n + 1);
+    let Resolved { mut count, breaks } = result?;
+    let mut last = last_section(doc).cloned().unwrap_or_else(|| Element::new(ns::W, "sectPr"));
+    let changed = section_change(&last).is_some();
+    if changed || !breaks.is_empty() {
+        resolve_section(&mut last, accept);
+        breaks.iter().rev().for_each(|gone| crate::sections::take_over(&mut last, gone));
+        crate::put_style(doc, crate::SECTION, 0, Some(&last));
+        count += usize::from(changed);
     }
-    result
+    Ok(count)
 }
 
 /// The settings of the document's last section, as they're kept.
@@ -803,7 +816,14 @@ pub(crate) fn resolve_section(sect: &mut Element, accept: bool) {
     }
 }
 
-fn resolve_blocks(doc: &mut Document, part: &str, blocks: &mut Vec<Block>, accept: bool, count: &mut usize) -> Result<()> {
+fn resolve_blocks(
+    doc: &mut Document,
+    part: &str,
+    blocks: &mut Vec<Block>,
+    accept: bool,
+    count: &mut usize,
+    breaks: &mut Vec<Element>,
+) -> Result<()> {
     // A rejected table can separate two halves of a split paragraph.
     // Remove empty tables and range boundaries before joining paragraphs.
     for b in blocks.iter_mut() {
@@ -830,6 +850,7 @@ fn resolve_blocks(doc: &mut Document, part: &str, blocks: &mut Vec<Block>, accep
             *count += ins as usize + del as usize;
             if goes && matches!(blocks.get(i + 1), Some(Block::Paragraph(_))) {
                 let Block::Paragraph(mut p) = blocks.remove(i) else { unreachable!() };
+                breaks.extend(crate::view::section_end(&p).cloned());
                 if let Block::Paragraph(n) = &mut blocks[i] {
                     // (A page break put in before a paragraph is in one of its own, which goes without a trace.)
                     if broken {
@@ -861,6 +882,10 @@ fn resolve_blocks(doc: &mut Document, part: &str, blocks: &mut Vec<Block>, accep
             }
             if let Block::Paragraph(p) = &mut blocks[i] {
                 strip_mark(p);
+                if let Some(mut end) = crate::view::section_end(p).filter(|_| !breaks.is_empty()).cloned() {
+                    breaks.drain(..).rev().for_each(|gone| crate::sections::take_over(&mut end, &gone));
+                    crate::view::set_section_end(p, Some(end));
+                }
             }
         }
         i += 1;
@@ -1128,7 +1153,7 @@ fn resolve_table_cells(doc: &mut Document, part: &str, t: &mut Table, accept: bo
                 resized |= width != cell_width(&old);
                 cell.fill = old.child(ns::W, "shd").and_then(office_core::formats::docx::read_shading);
             }
-            resolve_blocks(doc, part, &mut cell.blocks, accept, count)?;
+            resolve_blocks(doc, part, &mut cell.blocks, accept, count, &mut Vec::new())?;
         }
         original_indices.push(index);
         kept.push(row);
