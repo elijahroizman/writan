@@ -6,8 +6,8 @@ pub mod chart;
 mod read;
 mod write;
 
-pub use read::{diagram_frames, read, read_part_frames, read_single_slide, shape_frame};
-pub use write::{write, PRESENTATION};
+pub use read::{diagram_frames, read, read_part_frames, read_single_slide, read_template, shape_frame};
+pub use write::{write, write_template, PRESENTATION};
 
 use crate::drawing::Xfrm;
 use crate::opc::{rels::kind, Package};

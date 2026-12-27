@@ -195,7 +195,8 @@ impl Drawer<'_, '_, '_> {
             && layout.is_none_or(|l| l.show_master);
         let mut art_items = Vec::new();
         if show_master {
-            if let Some(m) = master {
+            // A master shown as a slide has its own shapes.
+            if let Some(m) = master.filter(|m| slide.part.as_deref() != Some(m.part.as_str())) {
                 for f in &m.frames {
                     self.frame::<false>(&sctx, Some(m.part.as_str()), f, Map::IDENTITY, None, &mut art_items);
                 }

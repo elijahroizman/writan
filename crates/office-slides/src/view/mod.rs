@@ -11,6 +11,7 @@ mod chart;
 mod collab;
 mod commands;
 mod design;
+mod designs;
 mod draw;
 mod effects;
 mod elements;
@@ -49,6 +50,7 @@ use serde::Serialize;
 use crate::Decks;
 pub use chart::data::ChartInfo;
 pub use commands::{LinkedCell, RangeBoxes, TextOverlay, TextPatch, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
+pub use designs::DESIGNS;
 pub use draw::{paint_chart, paint_diagram, paint_drawing, paint_shape, Boxed, ShapeArt};
 pub use elements::{Element, SlideInfo};
 pub use footers::{DateShown, Footers};
@@ -143,6 +145,16 @@ pub enum SStep {
         before: Vec<crate::sections::Section>,
         after: Vec<crate::sections::Section>,
         slides: Vec<sections::Moved>,
+    },
+    /// What's on a layout or master changed.
+    Template {
+        before: Box<Slide>,
+        after: Box<Slide>,
+    },
+    /// A layout was added, moved or deleted.
+    Layout {
+        before: Option<Box<designs::LayoutPart>>,
+        after: Option<Box<designs::LayoutPart>>,
     },
     /// An attribute of the presentation's changed ([`footers::SETTINGS`]).
     Setting {
@@ -251,6 +263,10 @@ impl Step for SStep {
                 *after = a2.clone();
                 true
             }
+            (SStep::Template { after, .. }, SStep::Template { before: b2, after: a2 }) if after.part == b2.part && **after == **b2 => {
+                *after = a2.clone();
+                true
+            }
             _ => false,
         }
     }
@@ -295,6 +311,8 @@ impl Step for SStep {
                 SStep::Resize { before, after, .. } => before.approx_bytes() + after.approx_bytes(),
                 SStep::Place { parts, .. } => parts.iter().map(|(_, a, b)| a.root.approx_bytes() + b.root.approx_bytes()).sum(),
                 SStep::Setting { .. } => 0,
+                SStep::Template { before, after } => approx_slide_bytes(before) + approx_slide_bytes(after),
+                SStep::Layout { before, after } => [before, after].into_iter().flatten().map(|l| l.xml.root.approx_bytes()).sum(),
                 SStep::Sections { before, after, slides } => (before.len() + after.len() + slides.len()) * 128,
             }
     }
@@ -343,11 +361,15 @@ pub struct SlidesView {
     /// What the last undo or redo left as it is, since someone else changed it after.
     pub(crate) undo_stays: office_engine::collab::Stays,
     pub(crate) journal: Option<office_engine::collab::Journal<SStep>>,
+    /// Whether changes are being written for crash recovery, not for others.
+    pub(super) taking_recovery: bool,
     /// Frames whose text or size changed since [`Self::fit_text`] last ran: the slide, and the ids of
     /// the groups each is in and its own.
     pub(crate) to_fit: Vec<(usize, Vec<u32>)>,
     /// Changes to the layer's own tables (copied notes) to send with the next shared change.
     pub(crate) collab_extra: Vec<serde_json::Value>,
+    /// The layouts' and masters' revisions as slides (see [`designs`]).
+    pub(crate) design_revisions: Vec<u64>,
     /// Layouts' new places for footers, to go with the change being made.
     pub(crate) placed: Vec<SStep>,
 }
@@ -416,7 +438,9 @@ impl SlidesView {
             trail: None,
             undo_stays: Default::default(),
             journal: None,
+            taking_recovery: false,
             collab_extra: Vec::new(),
+            design_revisions: Vec::new(),
             placed: Vec::new(),
             to_fit: Vec::new(),
         }
@@ -490,6 +514,9 @@ impl SlidesView {
     /// Notes that slide `index`'s drawn content changed (does not force full-deck metadata
     /// serialization unless the slide has no part name and synthesizes its id from its revision).
     pub(crate) fn touch(&mut self, index: usize) {
+        if let Some(at) = index.checked_sub(DESIGNS) {
+            return self.redraw_design(at);
+        }
         if let Some(r) = self.revisions.get_mut(index) {
             *r = self.next_revision;
             self.next_revision += 1;
@@ -548,7 +575,7 @@ impl SlidesView {
     }
 
     fn is_word_art(&self, slide: usize, id: u32) -> bool {
-        let found = self.slides().get(slide).and_then(|s| Some((s, find_frame(&s.frames, id)?)));
+        let found = self.slide(slide).and_then(|s| Some((s, find_frame(&s.frames, id)?)));
         found.is_some_and(|(s, f)| wordart::of(&text::cascade(&self.doc, &self.art, s, f).bodies).is_some())
     }
 
@@ -594,7 +621,7 @@ impl SlidesView {
             self.flat_shown = flat;
         }
         let now = self.caret_para(active).filter(|&(id, i)| {
-            self.slides().get(active).and_then(|s| find_frame(&s.frames, id)).is_some_and(|f| match &f.content {
+            self.slide(active).and_then(|s| find_frame(&s.frames, id)).is_some_and(|f| match &f.content {
                 FrameContent::Shape { text: Some(body), .. } => {
                     body.paragraphs.get(i as usize).is_some_and(|p| office_engine::text::flat(p).text.trim().is_empty())
                 }
@@ -623,10 +650,7 @@ impl SlidesView {
     fn paint_with_caret(&mut self, host: &mut dyn Measurer, index: usize, caret: Option<(u32, u32)>) -> SlidePaint {
         let (w, h) = self.size();
         let SlidesView { doc, art, tables, measure, styles, cache, graphics, .. } = self;
-        let Body::Slides { slides, .. } = &doc.body else {
-            return SlidePaint { width: w, height: h, items: Vec::new() };
-        };
-        let Some(slide) = slides.get(index) else { return SlidePaint { width: w, height: h, items: Vec::new() } };
+        let Some(slide) = designs::slide_in(doc, index) else { return SlidePaint { width: w, height: h, items: Vec::new() } };
         let mut items = Vec::new();
         let mut ctx = Ctx { host, measure, styles };
         let mut d = draw::Drawer { doc, art, tables, ctx: &mut ctx, cache, graphics, caret };

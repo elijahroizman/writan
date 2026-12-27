@@ -43,13 +43,14 @@ export const SLIDES_TOOLS: Tool[] = [
   },
   {
     name: 'edit_slide',
-    description: 'PowerPoint: changes a slide’s layout, whether the slideshow skips it, its notes, or its position. Give only what changes.',
+    description: 'PowerPoint: changes a slide’s layout, background color, whether the slideshow skips it, its notes, or its position. Give only what changes.',
     inputSchema: {
       type: 'object',
       properties: {
         document: doc,
         slide,
         layout: { type: 'string', description: 'As read_document lists them.' },
+        background: { type: 'string', description: 'Like "#1F4E79", or "none" for its layout’s.' },
         hidden: { type: 'boolean', description: 'Skipped in the slideshow.' },
         notes: { type: 'string', description: 'Replaces the speaker notes.' },
         to: { type: 'integer', description: 'Its new number.' },
@@ -260,7 +261,8 @@ export function shapeLine(el: Element, depth = 1): string {
 
 function slideLines(e: SlidesEngine, i: number): string[] {
   const s = e.slides[i]
-  const out = [`Slide ${i + 1}${s.layoutName ? ` (layout ${s.layoutName})` : ''}${s.hidden ? ' (hidden)' : ''}`]
+  const { own, color } = e.background(i)
+  const out = [`Slide ${i + 1}${s.layoutName ? ` (layout ${s.layoutName})` : ''}${own && color ? ` (background ${color})` : ''}${s.hidden ? ' (hidden)' : ''}`]
   const walk = (els: Element[], depth: number) => {
     for (const el of els) {
       out.push(shapeLine(el, depth))
@@ -1051,15 +1053,18 @@ export async function slidesTool(e: SlidesEngine, name: string, args: Args, loca
     case 'edit_slide': {
       let i = slideIndex(e, int(args, 'slide'))
       const layoutName = str(args, 'layout')
+      const background = colorArg(args, 'background', 'background')
       const hidden = bool(args, 'hidden')
       const notes = str(args, 'notes')
       const to = int(args, 'to') === undefined ? undefined : slideIndex(e, int(args, 'to'))
-      if (layoutName === undefined && hidden === undefined && notes === undefined && to === undefined) throw new ToolError('Give what to change: layout, hidden, notes or to.')
+      if (layoutName === undefined && background === undefined && hidden === undefined && notes === undefined && to === undefined)
+        throw new ToolError('Give what to change: layout, background, hidden, notes or to.')
       const layout = layoutName ? e.layouts.find((l) => l.name.toLowerCase() === layoutName.toLowerCase()) : null
       if (layoutName && !layout) throw new ToolError(`No layout “${layoutName}”. Layouts: ${e.layouts.map((l) => l.name).join(', ')}.`)
       grouped(e, () => {
         e.run({ cmd: 'setActive', index: i })
         if (layout) e.run({ cmd: 'applyLayout', layout: layout.path })
+        if (background !== undefined) e.run({ cmd: 'background', indexes: [i], hex: background })
         if (hidden !== undefined && hidden !== e.slides[i].hidden) e.run({ cmd: 'toggleHidden', indexes: [i] })
         if (notes !== undefined) e.run({ cmd: 'notes', index: i, text: notes })
         if (to !== undefined && to !== i) {

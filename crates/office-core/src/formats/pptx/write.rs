@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::drawing::{alt, AltText, Theme};
-use crate::formats::common::{main_type, origin_as, put_if_changed, rel_attr, Out, PartCtx};
+use crate::formats::common::{main_type, origin_as, put_if_changed, rel_attr, Out, PartCtx, MEDIA_BY_BYTES};
 use crate::formats::dml::{write_paragraph, write_text_body};
 use crate::model::{Block, Body, Document, Frame, FrameContent, Image, Kind, MediaData, Placeholder, Slide, SlideSize, Table};
 use crate::opc::content_types::types;
@@ -247,9 +247,65 @@ fn first_layout(pkg: &Package, main: &str) -> Result<Option<String>> {
     Ok(None)
 }
 
+/// The document's package with a layout or master, read by [`super::read_template`], as `slide` has it now.
+pub fn write_template(doc: &Document, slide: &Slide, part: &str) -> Result<Package> {
+    let pkg = doc.package.clone().ok_or_else(|| Error::MissingPart(part.into()))?;
+    let mut out = Out::new(doc, pkg, true, "ppt/media");
+    out.by_bytes = true;
+    let had = out.pkg.rels(part)?;
+    write_slide(slide, part, &mut out, &HashSet::new())?;
+    let mut pkg = out.pkg;
+    name_relationships(&mut pkg, part, &had)?;
+    // Pictures added here that it doesn't show any more.
+    let mut rels = pkg.rels(part)?;
+    let xml = pkg.xml_shared(part)?;
+    let all = rels.0.len();
+    rels.0.retain(|r| names(&xml.root, &r.id) || !pkg.target(part, r).is_some_and(|t| t.starts_with(MEDIA_BY_BYTES)));
+    if rels.0.len() != all {
+        pkg.put_rels(part, &rels);
+    }
+    Ok(pkg)
+}
+
+/// Names a part's new relationships after what they're to, so that people editing at once give each the
+/// same name in whatever order their changes come.
+fn name_relationships(pkg: &mut Package, part: &str, had: &crate::opc::rels::Relationships) -> Result<()> {
+    let mut rels = pkg.rels(part)?;
+    let mut renamed = Vec::new();
+    for r in rels.0.iter_mut().filter(|r| had.get(&r.id).is_none()) {
+        let mut hash = std::hash::DefaultHasher::new();
+        std::hash::Hasher::write(&mut hash, format!("{} {}", r.rel_type, r.target).as_bytes());
+        let id = format!("rIdD{:x}", std::hash::Hasher::finish(&hash));
+        renamed.push((std::mem::replace(&mut r.id, id.clone()), id));
+    }
+    if renamed.is_empty() {
+        return Ok(());
+    }
+    fn rename(el: &mut Element, renamed: &[(String, String)]) {
+        for a in el.attrs.iter_mut().filter(|a| a.ns.as_deref().is_some_and(|n| ns::same(n, ns::R))) {
+            if let Some((_, to)) = renamed.iter().find(|(from, _)| a.value == *from) {
+                a.value = to.as_str().into();
+            }
+        }
+        el.elements_mut().for_each(|e| rename(e, renamed));
+    }
+    let mut xml = pkg.xml(part)?;
+    rename(&mut xml.root, &renamed);
+    let kind = pkg.content_type(part).unwrap_or(types::PPTX_LAYOUT).to_string();
+    pkg.put_xml(part, &xml, &kind);
+    pkg.put_rels(part, &rels);
+    Ok(())
+}
+
+/// Whether something under `el` names the relationship `id`.
+fn names(el: &Element, id: &str) -> bool {
+    el.attrs.iter().any(|a| a.value == id && a.ns.as_deref().is_some_and(|n| ns::same(n, ns::R))) || el.elements().any(|e| names(e, id))
+}
+
 fn write_slide(slide: &Slide, part: &str, out: &mut Out, removed_jumps: &std::collections::HashSet<String>) -> Result<()> {
     let mut ctx = PartCtx::load(&out.pkg, part)?;
-    let mut root = origin_as(&slide.origin, ns::P, "sld").unwrap_or_else(new_slide);
+    let kinds = ["sld", "sldLayout", "sldMaster"];
+    let mut root = kinds.iter().find_map(|kind| origin_as(&slide.origin, ns::P, kind)).unwrap_or_else(new_slide);
     if slide.hidden {
         root.set_attr("", "show", "0");
     } else {
@@ -291,9 +347,27 @@ fn write_slide(slide: &Slide, part: &str, out: &mut Out, removed_jumps: &std::co
     if !removed_jumps.is_empty() {
         remove_jumps(&mut root, removed_jumps);
     }
+    if out.by_bytes {
+        let said: Vec<_> = root.attrs.iter().filter(|a| a.is_ns_decl()).cloned().collect();
+        root.elements_mut().for_each(|e| drop_repeated_namespaces(e, &said));
+    }
     let doc = XmlDoc::new(root);
     ctx.finish(&mut out.pkg);
-    put_if_changed(&mut out.pkg, part, doc, types::PPTX_SLIDE)
+    let kind = out.pkg.content_type(part).unwrap_or(types::PPTX_SLIDE).to_string();
+    put_if_changed(&mut out.pkg, part, doc, &kind)
+}
+
+/// Leaves out the namespaces `el` declares just as they are around it, `said`. Markup that came from
+/// someone else says them again, and layouts are compared by their markup.
+fn drop_repeated_namespaces(el: &mut Element, said: &[crate::xml::Attr]) {
+    el.attrs.retain(|a| !a.is_ns_decl() || !said.contains(a));
+    let own: Vec<_> = el.attrs.iter().filter(|a| a.is_ns_decl()).cloned().collect();
+    if own.is_empty() {
+        return el.elements_mut().for_each(|e| drop_repeated_namespaces(e, said));
+    }
+    let around = said.iter().filter(|a| !own.iter().any(|o| (&o.prefix, &o.local) == (&a.prefix, &a.local)));
+    let said: Vec<_> = around.chain(&own).cloned().collect();
+    el.elements_mut().for_each(|e| drop_repeated_namespaces(e, &said));
 }
 
 fn remove_jumps(el: &mut Element, ids: &std::collections::HashSet<String>) {

@@ -120,6 +120,52 @@
   color: var(--fg);
 }
 
+/* Layouts, each with its name under it, set in from their master. */
+.design-list .slide-item {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 4px 2px 4px 22px;
+}
+
+.design-list .slide-item.master {
+  padding-left: 2px;
+}
+
+.design-list .slide-thumb {
+  flex: none;
+}
+
+/* Done stays in reach however far down the layouts are scrolled. */
+.section:has(.design-list) > .section-header {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  box-sizing: border-box;
+  height: 36px;
+  margin: -6px -6px 0;
+  padding: 6px 8px 4px 12px;
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: var(--block);
+}
+
+.design-list .slide-item {
+  scroll-margin-top: 36px;
+}
+
+.design-name {
+  overflow: hidden;
+  color: var(--fg-faint);
+  font-size: 12px;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slide-item.active .design-name {
+  color: var(--fg);
+}
+
 .slide-thumb {
   flex: 1;
   min-width: 0;

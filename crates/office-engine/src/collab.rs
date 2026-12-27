@@ -1095,6 +1095,8 @@ pub struct Journal<S> {
     outbox: Vec<S>,
     extra: Vec<Value>,
     media: HashSet<String>,
+    /// Pictures the snapshot has under another name, sent again (see [`Self::resend`]).
+    resent: HashSet<String>,
     invalidated: bool,
 }
 
@@ -1110,7 +1112,21 @@ pub enum JournalTake {
 
 impl<S: Step> Journal<S> {
     pub fn new(doc: &Document) -> Self {
-        Self { outbox: Vec::new(), extra: Vec::new(), media: doc.media.iter().map(|m| m.id.clone()).collect(), invalidated: false }
+        let media = doc.media.iter().map(|m| m.id.clone()).collect();
+        Self { outbox: Vec::new(), extra: Vec::new(), media, resent: HashSet::new(), invalidated: false }
+    }
+
+    /// The steps recorded since the last take.
+    pub fn steps(&self) -> &[S] {
+        &self.outbox
+    }
+
+    /// Has the next delta bring picture `id`, once: the snapshot names one added since the file was opened
+    /// after its part.
+    pub fn resend(&mut self, id: &str) {
+        if self.resent.insert(id.to_string()) {
+            self.media.remove(id);
+        }
     }
 
     pub fn made(&mut self, steps: impl IntoIterator<Item = S>) {
@@ -1350,7 +1366,10 @@ fn send_media(doc: &Document, known: &mut HashSet<String>) -> Value {
         if known.contains(&m.id) {
             continue;
         }
-        if let Ok(bytes) = doc.media_bytes(&m.id) {
+        // Every copy has the file's own pictures, and gets the parts that changes add with those.
+        if matches!(m.data, MediaData::InPackage) {
+            out.push(json!({ "id": m.id, "type": m.content_type }));
+        } else if let Ok(bytes) = doc.media_bytes(&m.id) {
             out.push(json!({ "id": m.id, "type": m.content_type, "bytes": base64(&bytes) }));
         }
         known.insert(m.id.clone());
@@ -1360,17 +1379,19 @@ fn send_media(doc: &Document, known: &mut HashSet<String>) -> Value {
 
 fn take_media(doc: &mut Document, sent: &Value, known: &mut HashSet<String>) {
     for m in sent.as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
-        let (Some(id), Some(kind), Some(bytes)) = (m["id"].as_str(), m["type"].as_str(), m["bytes"].as_str().and_then(unbase64)) else {
+        let (Some(id), Some(kind)) = (m["id"].as_str(), m["type"].as_str()) else { continue };
+        if doc.media(id).is_some() {
+            known.insert(id.to_string());
             continue;
-        };
-        known.insert(id.to_string());
-        if doc.media(id).is_none() {
-            doc.media.push(office_core::model::Media {
-                id: id.to_string(),
-                content_type: kind.to_string(),
-                data: MediaData::Bytes(bytes.into()),
-            });
         }
+        let data = match m["bytes"].as_str() {
+            Some(bytes) => unbase64(bytes).map(|b| MediaData::Bytes(b.into())),
+            // Its part can still be on its way, in this change or one after it.
+            None => Some(MediaData::InPackage),
+        };
+        let Some(data) = data else { continue };
+        known.insert(id.to_string());
+        doc.media.push(office_core::model::Media { id: id.to_string(), content_type: kind.to_string(), data });
     }
 }
 

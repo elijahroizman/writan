@@ -185,11 +185,17 @@ impl SlidesView {
     /// Notes the frames whose text a change here changed, for [`Self::fit_text`].
     pub(super) fn note_retyped(&mut self, steps: &[SStep]) {
         for s in steps {
-            if let SStep::Slide { index, before, after } = s {
-                let mut paths = Vec::new();
-                retyped(&before.frames, &after.frames, &[], &mut paths);
-                self.to_fit.extend(paths.into_iter().map(|p| (*index, p)));
-            }
+            let (index, before, after) = match s {
+                SStep::Slide { index, before, after } => (*index, before, after),
+                SStep::Template { before, after } => {
+                    let Some(at) = after.part.as_deref().and_then(|p| self.design_index(p)) else { continue };
+                    (super::DESIGNS + at, before, after)
+                }
+                _ => continue,
+            };
+            let mut paths = Vec::new();
+            retyped(&before.frames, &after.frames, &[], &mut paths);
+            self.to_fit.extend(paths.into_iter().map(|p| (index, p)));
         }
     }
 
@@ -205,7 +211,7 @@ impl SlidesView {
         }
         let index = self.sel.active;
         let mut paths = Vec::new();
-        if let Some(f) = self.slides().get(index).and_then(|s| s.frames.iter().find(|f| f.id == id)) {
+        if let Some(f) = self.slide(index).and_then(|s| s.frames.iter().find(|f| f.id == id)) {
             collect(f, &[], &mut paths);
         }
         self.to_fit.extend(paths.into_iter().map(|p| (index, p)));
@@ -216,15 +222,19 @@ impl SlidesView {
     pub fn fit_text(&mut self, host: &mut dyn Measurer) {
         for (index, path) in std::mem::take(&mut self.to_fit) {
             let Some(places) = self.fitted_places(host, index, &path) else { continue };
-            let before = self.slides()[index].clone();
-            let frames = &mut self.slides_mut()[index].frames;
+            let Some(before) = self.slide(index).cloned() else { continue };
+            let mut after = before.clone();
             for (depth, x) in places {
-                if let Some(f) = follow_mut(frames, &path[..depth]) {
+                if let Some(f) = follow_mut(&mut after.frames, &path[..depth]) {
                     f.shape.xfrm = Some(x);
                 }
             }
-            self.touch(index);
-            let step = SStep::Slide { index, before: Box::new(before), after: Box::new(self.slides()[index].clone()) };
+            let (before, after) = (Box::new(before), Box::new(after));
+            let step = match index < super::DESIGNS {
+                true => SStep::Slide { index, before, after },
+                false => SStep::Template { before, after },
+            };
+            self.apply(&step, false);
             self.shared_made(std::slice::from_ref(&step));
             self.history.join(vec![step]);
         }
@@ -234,7 +244,7 @@ impl SlidesView {
     /// with how much of `path` names it. `None` when it fits already.
     fn fitted_places(&mut self, host: &mut dyn Measurer, index: usize, path: &[u32]) -> Option<Vec<(usize, Xfrm)>> {
         let SlidesView { doc, art, tables, measure, styles, cache, graphics, .. } = self;
-        let slide = super::slides_of(doc).get(index)?;
+        let slide = super::designs::slide_in(doc, index)?;
         let (groups, f) = follow(&slide.frames, path)?;
         let mut ctx = Ctx { host, measure, styles };
         let mut d = Drawer { doc, art, tables, ctx: &mut ctx, cache, graphics, caret: None };
