@@ -49,6 +49,10 @@ pub struct Slide {
     /// without one goes on the layout of the slide before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<String>,
+    /// The id of the section it's in, which the PowerPoint layer reads and writes. It isn't in the
+    /// slide's own part.
+    #[serde(default, skip_serializing_if = "crate::model::wire::off")]
+    pub section: Option<String>,
     #[serde(default, skip_serializing_if = "crate::model::wire::off", with = "crate::model::wire::origin")]
     pub origin: Origin,
     /// [`Slide::fingerprint`] as read, so saving can leave an untouched slide's part alone

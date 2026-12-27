@@ -26,6 +26,7 @@ mod painter;
 mod pattern;
 mod placeholder;
 mod resize;
+mod sections;
 mod table_style;
 mod templates;
 mod text;
@@ -136,6 +137,12 @@ pub enum SStep {
         kind: String,
         parts: Arc<Vec<footers::Changed>>,
         back: bool,
+    },
+    /// The list of sections changed, or which one some slides are in.
+    Sections {
+        before: Vec<crate::sections::Section>,
+        after: Vec<crate::sections::Section>,
+        slides: Vec<sections::Moved>,
     },
     /// An attribute of the presentation's changed ([`footers::SETTINGS`]).
     Setting {
@@ -288,6 +295,7 @@ impl Step for SStep {
                 SStep::Resize { before, after, .. } => before.approx_bytes() + after.approx_bytes(),
                 SStep::Place { parts, .. } => parts.iter().map(|(_, a, b)| a.root.approx_bytes() + b.root.approx_bytes()).sum(),
                 SStep::Setting { .. } => 0,
+                SStep::Sections { before, after, slides } => (before.len() + after.len() + slides.len()) * 128,
             }
     }
 }
