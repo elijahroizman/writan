@@ -4,9 +4,9 @@
 
 use std::collections::HashMap;
 
-use office_core::drawing::{Color, ColorBase};
-use office_core::formats::docx::{read_para_props, read_shading, toggle, val};
-use office_core::model::ParaProps;
+use office_core::drawing::Color;
+use office_core::formats::docx::{read_para_props, read_run_props, read_shading, toggle, val};
+use office_core::model::{ParaProps, RunProps};
 use office_core::sort::sort_by;
 use office_core::units::{parse_bool, Emu};
 use office_core::xml::{ns, Element, XmlDoc};
@@ -418,38 +418,37 @@ impl Borders {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TableLookStyle {
     pub borders: Borders,
-    pub shading: Option<String>,
+    /// What's behind the cells: `Some(None)` where it says there's nothing.
+    pub shading: Option<Option<Color>>,
     /// Cell margins: top, left, bottom, right (pixels).
     pub margins: [Option<f64>; 4],
-    /// The paragraph settings the cells' text starts from.
+    /// The paragraph settings the cells' text starts from, and how the text looks.
     pub para: ParaProps,
+    pub run: RunProps,
+    /// Where text is in a cell from top to bottom: 0, 1 or 2.
+    pub valign: Option<u8>,
+    /// How many rows and columns each band has, when it isn't one.
+    pub bands: [Option<u32>; 2],
     /// Conditional parts: `firstRow`, `lastRow`, `firstCol`, `lastCol`, `band1Horz`, `band1Vert`…
     pub parts: HashMap<String, PartLook>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PartLook {
-    pub shading: Option<String>,
+    pub shading: Option<Option<Color>>,
     pub borders: Borders,
     pub para: ParaProps,
-    pub bold: Option<bool>,
-    /// `RRGGBB`, or a theme color left to the resolver.
-    pub color: Option<office_core::drawing::Color>,
+    pub run: RunProps,
+    pub valign: Option<u8>,
 }
 
-/// A `w:color`: a theme color if it names one, else its RGB value; `auto` is no color.
-fn word_color(el: &Element) -> Option<office_core::drawing::Color> {
-    if let Some(theme) = el.attr_ns(ns::W, "themeColor") {
-        return Some(office_core::drawing::Color::scheme(theme));
-    }
-    office_core::drawing::Rgb::parse(el.attr_ns(ns::W, "val")?).map(office_core::drawing::Color::rgb)
-}
-
-fn shading(el: Option<&Element>) -> Option<String> {
-    match read_shading(el?)?.base {
-        ColorBase::Rgb { value } => Some(value.hex()),
-        _ => None,
-    }
+/// Where a cell's properties put its text from top to bottom.
+pub fn valign(tc: Option<&Element>) -> Option<u8> {
+    Some(match tc?.child(ns::W, "vAlign").and_then(val)? {
+        "center" => 1,
+        "bottom" => 2,
+        _ => 0,
+    })
 }
 
 fn margins(el: &Element) -> [Option<f64>; 4] {
@@ -468,21 +467,22 @@ impl TableLookStyle {
         }
         if let Some(style) = style {
             if let Some(tc) = style.child(ns::W, "tcPr") {
-                out.shading = shading(tc.child(ns::W, "shd")).or(out.shading.take());
+                out.shading = tc.child(ns::W, "shd").map(read_shading).or(out.shading.take());
+                out.valign = valign(Some(tc));
             }
             out.para = style.child(ns::W, "pPr").map(read_para_props).unwrap_or_default();
+            out.run = style.child(ns::W, "rPr").map(read_run_props).unwrap_or_default();
             for part in style.children_named(ns::W, "tblStylePr") {
                 let Some(kind) = part.attr_ns(ns::W, "type") else { continue };
                 let tc = part.child(ns::W, "tcPr");
-                let rpr = part.child(ns::W, "rPr");
                 out.parts.insert(
                     kind.to_string(),
                     PartLook {
-                        shading: shading(tc.and_then(|t| t.child(ns::W, "shd"))),
+                        shading: tc.and_then(|t| t.child(ns::W, "shd")).map(read_shading),
                         borders: tc.and_then(|t| t.child(ns::W, "tcBorders")).map(Borders::read).unwrap_or_default(),
                         para: part.child(ns::W, "pPr").map(read_para_props).unwrap_or_default(),
-                        bold: rpr.and_then(|r| r.child(ns::W, "b")).map(|b| b.attr_ns(ns::W, "val").and_then(parse_bool).unwrap_or(true)),
-                        color: rpr.and_then(|r| r.child(ns::W, "color")).and_then(word_color),
+                        run: part.child(ns::W, "rPr").map(read_run_props).unwrap_or_default(),
+                        valign: valign(tc),
                     },
                 );
             }
@@ -494,8 +494,9 @@ impl TableLookStyle {
         if let Some(b) = p.child(ns::W, "tblBorders") {
             self.borders.overlay(&Borders::read(b));
         }
-        if let Some(s) = shading(p.child(ns::W, "shd")) {
-            self.shading = Some(s);
+        self.shading = p.child(ns::W, "shd").map(read_shading).or(self.shading.take());
+        for (band, name) in self.bands.iter_mut().zip(["tblStyleRowBandSize", "tblStyleColBandSize"]) {
+            *band = p.child(ns::W, name).and_then(val).and_then(|v| v.parse().ok()).or(*band);
         }
         if let Some(m) = p.child(ns::W, "tblCellMar") {
             for (a, b) in self.margins.iter_mut().zip(margins(m)) {
@@ -517,8 +518,19 @@ impl TableLookStyle {
             }
         }
         self.para.overlay(&over.para);
+        self.run.overlay(&over.run);
+        self.valign = over.valign.or(self.valign);
+        for (a, b) in self.bands.iter_mut().zip(over.bands) {
+            *a = b.or(*a);
+        }
+        // A part takes what it doesn't say from the same part of the style it's based on.
         for (k, v) in &over.parts {
-            self.parts.insert(k.clone(), v.clone());
+            let part = self.parts.entry(k.clone()).or_default();
+            part.shading = v.shading.clone().or(part.shading.take());
+            part.borders.overlay(&v.borders);
+            part.para.overlay(&v.para);
+            part.run.overlay(&v.run);
+            part.valign = v.valign.or(part.valign);
         }
     }
 }

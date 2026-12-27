@@ -31,6 +31,8 @@ mod state;
 mod style_edit;
 mod style_make;
 mod style_ref;
+mod table_looks;
+mod table_make;
 mod toc;
 mod track;
 mod units;
@@ -66,6 +68,7 @@ pub use para_make::{ParaFormat, Side, TabStop};
 use resolve::{emu_px, PageFields, WordResolver};
 pub use state::*;
 pub use style_make::{StyleDraft, StyleInfo, StyleLook, Take};
+pub use table_make::{PartDraft, TableStyleDraft, TableStyleInfo};
 
 /// Which story the caret is in.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -3445,6 +3448,8 @@ mod para_tests;
 mod rows_tests;
 #[cfg(test)]
 mod style_tests;
+#[cfg(test)]
+mod table_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

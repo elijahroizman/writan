@@ -190,6 +190,17 @@ impl SheetsView {
     }
 
     pub(super) fn record(&mut self, mut steps: Vec<CStep>, before: SheetSel) {
+        // A row made for a cell that has to say it's hidden does so before the cell goes in, and after it's out.
+        for (sheet, row, hidden) in std::mem::take(&mut self.hidden_rows) {
+            let has = |s: &CStep| matches!(s, CStep::Cells { sheet: on, cells } if *on == sheet && cells.iter().any(|c| c.0.row == row));
+            let Some(at) = steps.iter().position(has) else { continue };
+            match at.checked_sub(1).map(|i| &mut steps[i]) {
+                Some(CStep::Rows { sheet: on, rows }) if *on == sheet && rows.last().is_some_and(|r| r.0 < row) => {
+                    rows.push((row, None, Some(hidden)));
+                }
+                _ => steps.insert(at, CStep::Rows { sheet, rows: vec![(row, None, Some(hidden))] }),
+            }
+        }
         let mut plan = CalcPlan::default();
         for s in &steps {
             self.update_calc_for_step(s, false, false, &mut plan);
@@ -261,9 +272,10 @@ impl SheetsView {
                 }
             }
             // A row hidden or shown changes what SUBTOTAL leaves out.
-            CStep::RowOrigin { before, after, .. } => {
+            CStep::Rows { rows, .. } => {
                 let hidden = |o: &Option<Origin>| o.as_ref().and_then(Origin::get).and_then(|o| o.attr("hidden")).is_some_and(|h| h != "0");
-                if let Some(calc) = self.calc.as_ref().filter(|c| c.reads_hidden_rows() && hidden(before) != hidden(after)) {
+                let changes = || rows.iter().any(|(_, was, is)| hidden(was) != hidden(is));
+                if let Some(calc) = self.calc.as_ref().filter(|c| c.reads_hidden_rows() && changes()) {
                     plan.changed_cells.extend(calc.hidden_row_readers());
                     plan.incremental |= !plan.changed_cells.is_empty();
                 }
@@ -385,9 +397,18 @@ impl SheetsView {
 
     pub(super) fn cell_changes(&mut self, sheet: usize, cells: &[CellRef], mut f: impl FnMut(&mut SheetsView, CellRef)) -> Option<CStep> {
         let mut steps = Vec::with_capacity(cells.len());
+        let rest = self.sheets().get(sheet).is_some_and(super::hide::rest_hidden);
         for &at in cells {
             let old = self.sheets().get(sheet).and_then(|s| s.cell(at)).cloned();
+            let there = |v: &SheetsView| v.sheets().get(sheet).is_some_and(|s| s.rows.binary_search_by_key(&at.row, |r| r.index).is_ok());
+            let made = rest && !there(self);
             f(self, at);
+            if made && there(self) {
+                // It was hidden while the file didn't mention it, and still is.
+                let hidden = Origin::new(Element::new(ns::X, "row").with_attr("", "hidden", "1"));
+                apply_row_origin(&mut self.sheets_mut()[sheet], at.row, Some(&hidden));
+                self.hidden_rows.push((sheet, at.row, hidden));
+            }
             let mut new = self.sheets().get(sheet).and_then(|s| s.cell(at)).cloned();
             // What an array put in a cell is its own there, and a value anywhere else.
             let own = old.as_ref().is_some_and(|o| o.spilled.yes());
@@ -759,9 +780,9 @@ impl SheetsView {
                     s.size = if undo { *before_size } else { *after_size };
                 }
             }
-            CStep::RowOrigin { sheet, row, before, after } => {
+            CStep::Rows { sheet, rows } => {
                 if let Some(s) = self.sheets_mut().get_mut(*sheet) {
-                    apply_row_origin(s, *row, if undo { before.as_ref() } else { after.as_ref() });
+                    put_rows(s, rows, undo);
                 }
             }
             CStep::Merges { sheet, before, after } => {
@@ -1140,7 +1161,7 @@ impl SheetsView {
             return;
         }
         self.changed(Some(sheet));
-        self.record(vec![CStep::RowOrigin { sheet, row, before, after }], before_sel);
+        self.record(vec![CStep::Rows { sheet, rows: vec![(row, before, after)] }], before_sel);
     }
 
     /// Deletes the rows of `rows` a filter shows, as one change.
@@ -1156,9 +1177,7 @@ impl SheetsView {
         let runs = runs.into_iter().rev().map(|(a, b)| super::Shift { sheet, rows: true, at: a, n: -(i64::from(b - a) + 1), with: 0 });
         let sel = self.sel;
         let Some((mut main, companions)) = self.shift_now_steps(&runs.collect::<Vec<_>>(), true) else { return };
-        if let CStep::Book { moved: Some(lines), .. } = &mut main {
-            lines[0].with = companions.len() as i32;
-        }
+        goes_with(&mut main, companions.len());
         self.changed(None);
         self.record(std::iter::once(main).chain(companions).collect(), sel);
     }
@@ -1222,6 +1241,7 @@ impl SheetsView {
             }
         }
         super::outline::fill(s, at, n);
+        super::hide::show_new(s, at, n);
         s.merges.retain_mut(|m| {
             let Some((a, b)) = shift_span(m.start.row, m.end.row, at, n, crate::MAX_ROWS) else {
                 return false;
@@ -1302,7 +1322,8 @@ impl SheetsView {
             r.origin = clear_attr(&r.origin, "spans");
         }
         // A row left with nothing goes, as it does when its last cell is taken out (`put_cell`).
-        s.rows.retain(|r| !r.cells.is_empty() || r.origin.get().is_some());
+        let keep = super::hide::rest_hidden(s);
+        s.rows.retain(|r| keep || !r.cells.is_empty() || r.origin.get().is_some());
         s.merges.retain_mut(|m| {
             let Some((a, b)) = shift_span(m.start.col, m.end.col, at, n, crate::MAX_COLS) else {
                 return false;
@@ -1511,7 +1532,7 @@ impl SheetsView {
         self.pending_cut.as_ref().filter(|cut| self.sheets().get(sheet).is_some_and(|s| s.name == cut.sheet))
     }
 
-    fn cancel_cut_on_sheet(&mut self, sheet: usize) {
+    pub(super) fn cancel_cut_on_sheet(&mut self, sheet: usize) {
         if self.cut_on_sheet(sheet).is_some() {
             self.pending_cut = None;
         }
@@ -1968,7 +1989,7 @@ fn step_changes_values(step: &CStep) -> bool {
         | CStep::Part { .. } => true,
         CStep::Follow { names, .. } => !names.is_empty(),
         CStep::SheetMeta { .. }
-        | CStep::RowOrigin { .. }
+        | CStep::Rows { .. }
         | CStep::Merges { .. }
         | CStep::MoveSheet { .. }
         | CStep::HideSheet { .. }
@@ -2030,15 +2051,18 @@ pub(super) fn put_cells_batch(s: &mut Sheet, cells: &[CellChange], undo: bool) {
         edits.sort_by_key(|e| e.0);
     }
     let rows = edits.chunk_by(|a, b| a.0.row == b.0.row).map(|row| (row[0].0.row, row));
+    // An empty row is only there to show.
+    let rest = super::hide::rest_hidden(s);
     patch_sorted(
         &mut s.rows,
         |row| row.index,
         rows,
         |index, changes, row| {
+            let keep = rest && row.is_some();
             let mut row = row.unwrap_or_else(|| SheetRow { index, ..Default::default() });
             let columns = changes.chunk_by(|a, b| a.0.col == b.0.col).map(|col| (col[0].0.col, col.last().unwrap().1));
             patch_sorted(&mut row.cells, |c| c.col, columns, |_, target, _| target.clone());
-            (!row.cells.is_empty() || row.origin.get().is_some()).then_some(row)
+            (keep || !row.cells.is_empty() || row.origin.get().is_some()).then_some(row)
         },
     );
 }
@@ -2084,6 +2108,14 @@ fn patch_sorted<T: Default, C>(
     }
 }
 
+/// Says how many of the steps after one that inserts or deletes rows go with it.
+pub(super) fn goes_with(main: &mut CStep, n: usize) {
+    if let CStep::Book { shift, moved, .. } = main {
+        let first = moved.iter_mut().flatten().next();
+        shift.iter_mut().chain(first).for_each(|s| s.with = n as i32);
+    }
+}
+
 /// Puts a cell back as it was (or removes it).
 pub(crate) fn put_cell(s: &mut Sheet, at: CellRef, cell: Option<SheetCell>) {
     match cell {
@@ -2093,7 +2125,7 @@ pub(crate) fn put_cell(s: &mut Sheet, at: CellRef, cell: Option<SheetCell>) {
                 s.rows[i].cells.retain(|c| c.col != at.col);
                 // A row made for the cell goes with it, so taking a change back leaves the sheet
                 // as it was. A row read from the file keeps its markup (its height).
-                if s.rows[i].cells.is_empty() && s.rows[i].origin.get().is_none() {
+                if s.rows[i].cells.is_empty() && s.rows[i].origin.get().is_none() && !super::hide::rest_hidden(s) {
                     s.rows.remove(i);
                 }
             }
@@ -2125,6 +2157,23 @@ pub(crate) fn apply_row_origin(s: &mut Sheet, row: u32, target: Option<&Origin>)
             }
         }
     }
+}
+
+/// [`apply_row_origin`] for many rows at once.
+pub(super) fn put_rows(s: &mut Sheet, rows: &[super::RowChange], undo: bool) {
+    let targets = rows.iter().map(|(row, was, is)| (*row, if undo { was } else { is }));
+    // One that goes but has someone else's cells stays, as hidden as it was without being mentioned.
+    let hidden = super::hide::rest_hidden(s).then(|| Origin::new(Element::new(ns::X, "row").with_attr("", "hidden", "1")));
+    patch_sorted(
+        &mut s.rows,
+        |row| row.index,
+        targets,
+        |index, target, row| {
+            let mut row = row.or_else(|| target.is_some().then(|| SheetRow { index, ..Default::default() }))?;
+            row.origin = target.clone().or_else(|| hidden.clone()).unwrap_or_default();
+            (target.is_some() || !row.cells.is_empty()).then_some(row)
+        },
+    );
 }
 
 /// The cell at `at`, made with its row's or column's format if it isn't there, as typing in
@@ -2209,6 +2258,7 @@ pub(crate) fn overlaps(a: &Range, b: &Range) -> bool {
 
 pub(super) fn clear_attr(o: &office_core::model::Origin, k: &str) -> office_core::model::Origin {
     match o.get() {
+        Some(el) if el.attr(k).is_none() => o.clone(),
         Some(el) => {
             let mut el = el.clone();
             el.remove_attr("", k);

@@ -344,6 +344,26 @@ fn a_cell_takes_anothers_look_with_what_its_table_gives_it() {
 }
 
 #[test]
+fn a_part_of_a_table_gives_its_cells_its_own_sides() {
+    // Only the header's outside has a line, so its first cell has none on the right.
+    let mut v = with_banner(&(table(BANNER, [""; 4]) + &table("", [""; 4])));
+    let mut pkg = Package::read(&v.save().unwrap()).unwrap();
+    let sheet = String::from_utf8(pkg.part("word/styles.xml").unwrap().to_vec()).unwrap();
+    let red = ["top", "left", "bottom", "right"].map(|s| format!(r#"<w:{s} w:val="single" w:sz="24" w:color="FF0000"/>"#)).concat();
+    let sides = format!(r#"<w:tcPr><w:tcBorders>{red}<w:insideV w:val="nil"/></w:tcBorders><w:shd"#);
+    assert!(sheet.contains("<w:tcPr><w:shd"));
+    pkg.replace("word/styles.xml", sheet.replace("<w:tcPr><w:shd", &sides).into_bytes()).unwrap();
+    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+    at_cell(&mut v, 0, (0, 0), 0, 5);
+    let look = v.copy_format().unwrap();
+    at_cell(&mut v, 2, (0, 0), 0, 5);
+    v.paint_format(&look, false);
+    let painted = &cells(&mut v)[4];
+    assert_eq!(painted.matches("FF0000").count(), 3, "{painted}");
+    assert!(!painted.contains("<w:right w:val=\"single\""), "{painted}");
+}
+
+#[test]
 fn a_painted_cells_side_replaces_what_the_next_cell_says_about_it() {
     let red = r#"<w:tcBorders><w:left w:val="single" w:sz="24" w:color="FF0000"/><w:right w:val="single" w:sz="24" w:color="FF0000"/></w:tcBorders>"#;
     let mut v = doc(&table("", ["", red, "", ""]));

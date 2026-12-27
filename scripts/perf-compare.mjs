@@ -125,11 +125,15 @@ const noStyles = (main) => main.changeMs === null
 const noBorders = (main) => main.borderAllMs === null
 // Or change how its lists number their levels.
 const noLists = (main) => main.relistMs === null
+// Or put a table in a style.
+const noTableStyles = (main) => main.tableStyleMs === null
 // Or fill cells from one formula.
 const noArrays = (main) => main.arrays === false
 // Or show the comments on cells.
 const noComments = (main) => main.comments === null
 const noCopies = (main) => main.copyMs === null
+// Or add subtotals to a list.
+const noSubtotals = (main) => main.subtotals === null
 // Or print a workbook.
 const noSheetPrint = (main) => main.prints === null
 
@@ -159,6 +163,7 @@ const ALL_SCENARIOS = [
   { name: 'Word document with SmartArt', type: 'docx', file: 'smartart-document.docx', seconds: [10, 18], metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'Word document with a chart', type: 'docx', file: 'chart-document.docx', seconds: [9, 16], metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ...typing, ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'Word table in a long report', type: 'docx-table', seconds: [9, 12], metrics: [ms('tabMs', 8), ms('enterMs', 8), ...mem] },
+  { name: 'Word table put in a style', type: 'docx-table-style', seconds: [9, 12], metrics: [{ ...ms('tableStyleMs', 10), mainCannot: noTableStyles }] },
   { name: 'normal Word document, frames while typing, moving the caret and scrolling', type: 'docx-frames', file: 'normal-document.docx', seconds: [14, 40], metrics: [ms('typeFrameMs', 3), ms('caretFrameMs', 3), ms('scrollFrameMs', 3), ...mt, ...mem] },
   { name: 'Word document with comments', type: 'docx-comments', file: 'comments-document.docx', seconds: [38, 67], metrics: [ms('firstPaintMs', 18), ms('commentsReadyMs', 20), ...typing, ms('relocateMs', 15), ms('saveMs', 15), ...mt, ...mem] },
   { name: 'annotated Word report with notes and marks', type: 'docx-annotated', file: 'annotated-report.docx', seconds: [13, 30], metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ms('caretMovesMs', 10), ms('caretMoveMedianMs', 1), ms('typingMedianMs', 1), ms('enterMedianMs', 2, 1.35), ms('noteMarkMedianMs', 8), ms('findMs', 10), ms('scrollMs', 25, 1.35), ...mt, ...mem] },
@@ -199,6 +204,8 @@ const ALL_SCENARIOS = [
   { name: "others' rows in a shared, filtered workbook", type: 'xlsx-receive', seconds: [20, 18], metrics: [ms('rowMedianMs', 4), ms('shownRowsMs', 20), ...mt, ...mem] },
   { name: 'undo and redo a 20,000-row paste', type: 'xlsx-undo', seconds: [8, 10], metrics: [ms('pasteMs', 8), ms('undoMs', 5), ms('redoMs', 5), ...mt, ...mem] },
   { name: 'sort, filter, copy and paste a 5,000-row list', type: 'xlsx-list', seconds: [14, 12], metrics: [ms('sortMs', 10), ms('filterMs', 4), ms('selectMs', 2), ms('copyMs', 10), ms('pasteMs', 10), ms('columnFormatMs', 5), ...mt, ...mem] },
+  { name: 'hide and fold a 5,000-row list', type: 'xlsx-outline', seconds: [11, 11], metrics: [ms('hideMs', 10), ms('foldMs', 10), ...mt, ...mem] },
+  { name: 'add subtotals to a 5,000-row list', type: 'xlsx-subtotals', seconds: [11, 11], metrics: [ms('subtotalMs', 15), ms('undoMs', 10), ...(mem.length ? [{ ...mem[1], key: 'subtotalsPeakMb' }] : []), ...mt].map((m) => ({ ...m, mainCannot: noSubtotals })) },
   { name: 'type beside charts of a 5,000-row list', type: 'xlsx-charts', seconds: [25, 21], metrics: [ms('editMs', 3), ms('filteredEditMs', 3), ...mt, ...mem] },
   { name: 'type beside the slicers of a 5,000-row table', type: 'xlsx-slicers', seconds: [19, 18], metrics: [{ ...ms('editMs', 3), mainCannot: noSlicers }, { ...ms('filterMs', 6), mainCannot: noSlicers }, ...mt, ...mem] },
   { name: 'type, add rows, comment and copy in a list with 400 comments and 500 links', type: 'xlsx-comments', seconds: [12, 12], metrics: [ms('editMs', 3), ms('rowMs', 6), ms('saveMs', 20), { ...ms('addMs', 6), mainCannot: noComments }, { ...ms('commentSaveMs', 30), mainCannot: noComments }, { ...ms('copyMs', 30), mainCannot: noCopies }, ...(mem.length ? [{ ...mem[1], key: 'commentsPeakMb', mainCannot: noComments }] : []), ...mt] },
