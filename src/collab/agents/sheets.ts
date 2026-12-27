@@ -635,15 +635,17 @@ export function sheetsTool(e: SheetsEngine, name: string, args: Args, author: st
         const out = e.run<{ error?: string } | null>({ ...cmd, sheet: s, rows })
         if (out?.error) throw new ToolError(out.error)
       }
-      if (group !== undefined) run({ cmd: 'groupLines', from, to, group })
-      if (folded !== undefined) {
+      if (group === false && folded !== undefined) throw new ToolError('Ungroup them first, then fold the group they’re still in.')
+      grouped(e, () => {
+        if (group !== undefined) run({ cmd: 'groupLines', from, to, group })
+        if (folded === undefined) return
         const { info } = e.geometryOf(s)
         // The innermost one with all of them.
         const around = (rows ? info.rowGroups : info.colGroups)?.filter((g) => g.start <= from && g.end >= to) ?? []
         const inner = around.sort((a, b) => b.level - a.level)[0]
         if (!inner) throw new ToolError(`Those ${rows ? 'rows' : 'columns'} aren’t in a group.`)
         if (inner.folded !== folded) run({ cmd: 'foldGroup', level: inner.level, start: inner.start, fold: folded })
-      }
+      })
       const { info } = e.geometryOf(s)
       const name = (i: number) => (rows ? String(i + 1) : columnName(i))
       const groups = (rows ? info.rowGroups : info.colGroups) ?? []
