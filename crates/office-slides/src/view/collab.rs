@@ -738,7 +738,9 @@ impl Shared for SlidesView {
         let kept = match step {
             SStep::Deck { before, after } => {
                 let mut after = after.clone();
-                super::sections::keep_moved(self.slides(), before, &mut after);
+                if super::sections::keep_moved(self.slides(), before, &mut after) && !self.in_sections(&after) {
+                    return Back::Stays;
+                }
                 Some(SStep::Deck { before: before.clone(), after })
             }
             _ => None,
@@ -2040,6 +2042,19 @@ mod tests {
         room.sync();
         room.agree();
         assert_eq!(is(&room.views[1]), "A 2, C 1, B 1");
+        // One moved past others, which can't go back and stay in the new section.
+        let mut room = one_section();
+        room.views[0].add_section(2, Some("B"));
+        let a = section_id(&room.views[0], "A");
+        room.views[0].move_slide_to(3, 2, Some(&a));
+        room.sync();
+        room.views[1].add_section(2, Some("C"));
+        room.sync();
+        room.views[0].undo();
+        room.sync();
+        // So it's B that's undone, and its slide goes to the one before.
+        assert_eq!(room.agree(), ["One", "Two", "Four", "Three"]);
+        assert_eq!(is(&room.views[1]), "A 2, C 2");
         // A section moved, and another renamed.
         let mut room = one_section();
         room.views[0].add_section(3, Some("B"));
