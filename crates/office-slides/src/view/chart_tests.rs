@@ -26,9 +26,10 @@ fn data(v: &SlidesView, id: u32) -> Json {
 }
 
 fn table(kind: Option<ChartKind>, categories: &[&str], series: &[(&str, &[Option<f64>])]) -> String {
-    let series = series.iter().map(|(name, values)| TableSeries { name: name.to_string(), values: values.to_vec() }).collect();
+    let series =
+        series.iter().map(|(name, values)| TableSeries { name: name.to_string(), values: values.to_vec(), ..Default::default() }).collect();
     let categories = categories.iter().map(|c| c.to_string()).collect();
-    serde_json::to_string(&ChartTable { kind, grouping: ChartGrouping::Standard, categories, series }).unwrap()
+    serde_json::to_string(&ChartTable { kind, categories, series, ..Default::default() }).unwrap()
 }
 
 fn set(v: &mut SlidesView, id: u32, table: String) {
@@ -257,4 +258,292 @@ fn a_new_chart_is_shared_and_recovered() {
     let JournalTake::Delta(log) = v.recovery_take() else { panic!("a log") };
     assert!(crashed.recovery_apply(&log));
     assert_eq!(data(&reopen(&mut crashed), id), data(&v, id));
+}
+
+/// A deck with a chart as another app saved it: what its `c:plotArea` holds, and its workbook's cells.
+fn made(plot: &str, cells: &[&[&str]]) -> (SlidesView, u32) {
+    let mut v = SlidesView::blank();
+    let id = v.insert_chart(ChartKind::Column, ChartGrouping::Standard);
+    let mut pkg = Package::read(&v.save().unwrap()).unwrap();
+    let part = pkg.part_names().find(|p| p.starts_with("ppt/charts/chart")).unwrap().to_string();
+    let (_, book) = pkg.related(&part, "package").unwrap().remove(0);
+    let mut doc = xlsx::read(Package::read_arc(pkg.part_arc(&book).unwrap()).unwrap()).unwrap();
+    let Body::Workbook { sheets } = &mut doc.body else { panic!() };
+    for (r, c) in (0..5).flat_map(|r| (0..4).map(move |c| (r, c))) {
+        sheets[0].cell_mut(CellRef::new(r, c)).value = Value::Empty;
+    }
+    for (r, line) in cells.iter().enumerate() {
+        for (c, text) in line.iter().enumerate().filter(|(_, t)| !t.is_empty()) {
+            let value = text.parse().map_or_else(|_| Value::Text((*text).into()), Value::Number);
+            sheets[0].cell_mut(CellRef::new(r as u32, c as u32)).value = value;
+        }
+    }
+    pkg.replace(&book, xlsx::write(&doc).unwrap().to_bytes().unwrap()).unwrap();
+    let xml = String::from_utf8(pkg.part(&part).unwrap().to_vec()).unwrap();
+    let (from, to) = (xml.find("<c:plotArea>").unwrap() + 12, xml.find("</c:plotArea>").unwrap());
+    pkg.replace(&part, format!("{}{plot}{}", &xml[..from], &xml[to..]).into_bytes()).unwrap();
+    (SlidesView::open(&pkg.to_bytes().unwrap()).unwrap(), id)
+}
+
+/// A `c:cat`, `c:val` or the like, with what it refers to and says.
+fn part(name: &str, f: &str, points: &[&str]) -> String {
+    let kind = if points.iter().all(|p| p.parse::<f64>().is_ok()) { "num" } else { "str" };
+    let points: String = points.iter().enumerate().map(|(i, p)| format!(r#"<c:pt idx="{i}"><c:v>{p}</c:v></c:pt>"#)).collect();
+    let count = points.matches("<c:pt ").count();
+    format!(
+        r#"<c:{name}><c:{kind}Ref><c:f>{f}</c:f><c:{kind}Cache><c:ptCount val="{count}"/>{points}</c:{kind}Cache></c:{kind}Ref></c:{name}>"#
+    )
+}
+
+fn ser(i: usize, inner: &[String]) -> String {
+    format!(r#"<c:ser><c:idx val="{i}"/><c:order val="{i}"/>{}</c:ser>"#, inner.concat())
+}
+
+const AXES: &str = r#"<c:axId val="1"/><c:axId val="2"/>"#;
+
+/// The chart's data as the page has it, for changing some of it.
+fn table_of(v: &SlidesView, id: u32) -> ChartTable {
+    let info = info(v, id);
+    let texts = |v: &Json| v.as_array().unwrap().iter().map(|t| t.as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let series = info["series"].as_array().unwrap();
+    let own = series.iter().any(|s| s["categories"] != series[0]["categories"]);
+    let one = |(i, s): (usize, &Json)| TableSeries {
+        name: s["name"].as_str().unwrap().into(),
+        values: s["values"].as_array().unwrap().iter().map(Json::as_f64).collect(),
+        x: own.then(|| texts(&s["categories"])),
+        sizes: Some(texts(&s["sizes"])).filter(|s| !s.is_empty()).map(|s| s.iter().map(|t| t.parse().ok()).collect()),
+        from: Some(i),
+    };
+    let groups = info["groups"].as_array().map(|g| g.iter().map(texts).collect()).unwrap_or_default();
+    ChartTable {
+        categories: texts(&series[0]["categories"]),
+        groups,
+        series: series.iter().enumerate().map(one).collect(),
+        tracked: true,
+        ..Default::default()
+    }
+}
+
+fn put(v: &mut SlidesView, id: u32, table: &ChartTable) {
+    set(v, id, serde_json::to_string(table).unwrap());
+}
+
+/// Adds a row at the end, with `category` and a value for each series.
+fn add_row(table: &mut ChartTable, category: &str, values: &[f64]) {
+    table.categories.push(category.into());
+    for g in &mut table.groups {
+        g.push(String::new());
+    }
+    for (s, v) in table.series.iter_mut().zip(values) {
+        s.values.push(Some(*v));
+        s.x.iter_mut().for_each(|x| x.push(category.into()));
+        s.sizes.iter_mut().for_each(|x| x.push(Some(2.0)));
+    }
+}
+
+#[test]
+fn bubbles_grow_with_their_sizes() {
+    let bubble = |i, c: [&str; 3], y: &[&str], size: &[&str]| {
+        let at = |c: &str| format!("Sheet1!${c}$2:${c}$3");
+        let name = part("tx", &format!("Sheet1!${}$1", c[1]), &[if i == 0 { "North" } else { "South" }]);
+        ser(
+            i,
+            &[
+                name,
+                part("xVal", &at(c[0]), &["1", "2"]),
+                part("yVal", &at(c[1]), y),
+                part("bubbleSize", &at(c[2]), size),
+                r#"<c:bubble3D val="0"/>"#.into(),
+            ],
+        )
+    };
+    let both = bubble(0, ["A", "B", "C"], &["5", "6"], &["10", "20"]) + &bubble(1, ["A", "D", "E"], &["7", "8"], &["30", "40"]);
+    let plot = format!(r#"<c:layout/><c:bubbleChart><c:varyColors val="0"/>{both}<c:bubbleScale val="100"/>{AXES}</c:bubbleChart>"#);
+    let (mut v, id) = made(&plot, &[&["X", "North", "Size", "South", "Size"], &["1", "5", "10", "7", "30"], &["2", "6", "20", "8", "40"]]);
+    assert_eq!((&info(&v, id)["grows"], &info(&v, id)["growsSeries"]), (&json!(true), &json!(true)));
+    let mut t = table_of(&v, id);
+    add_row(&mut t, "3", &[9., 9.]);
+    t.series.push(TableSeries { name: "East".into(), values: vec![Some(1.); 3], sizes: Some(vec![Some(5.); 3]), ..Default::default() });
+    put(&mut v, id, &t);
+    let (xml, cells, _) = saved(&v.save().unwrap());
+    assert!(xml.contains("<c:f>Sheet1!$G$2:$G$4</c:f>") && xml.contains("<c:f>Sheet1!$F$1</c:f>"), "{xml}");
+    assert_eq!(xml.matches(r#"</c:bubbleSize><c:bubble3D val="0"/></c:ser>"#).count(), 3, "{xml}");
+    assert_eq!(cells[3], ["#3", "#9", "#2", "#9", "#2"]);
+    let mut v = reopen(&mut v);
+    assert_eq!(info(&v, id)["series"][2]["sizes"], json!(["5", "5", "5"]));
+    // The first series and row taken out: what's left moves up, and keeps its look.
+    edit(&mut v, id, ChartField::Color, 1, 0, "#123456");
+    let mut t = table_of(&v, id);
+    t.series.remove(0);
+    t.categories.remove(0);
+    t.rows = Some(vec![Some(1), Some(2)]);
+    for s in &mut t.series {
+        s.values.remove(0);
+        s.sizes.as_mut().unwrap().remove(0);
+    }
+    put(&mut v, id, &t);
+    assert_eq!(info(&v, id)["series"][0]["color"], "#123456");
+    let (_, cells, _) = saved(&v.save().unwrap());
+    assert_eq!(
+        cells[..4],
+        [["X", "South", "Size", "East", "Size"], ["#2", "#8", "#40", "#1", "#5"], ["#3", "#9", "#2", "#1", "#5"], [""; 5]]
+    );
+}
+
+#[test]
+fn a_stock_chart_takes_rows_but_no_series() {
+    let one = |i: usize, c: char, name: &str| {
+        ser(
+            i,
+            &[
+                part("tx", &format!("Sheet1!${c}$1"), &[name]),
+                part("cat", "Sheet1!$A$2:$A$3", &["Mon", "Tue"]),
+                part("val", &format!("Sheet1!${c}$2:${c}$3"), &["5", "6"]),
+            ],
+        )
+    };
+    let all = one(0, 'B', "High") + &one(1, 'C', "Low") + &one(2, 'D', "Close");
+    let plot = format!("<c:layout/><c:stockChart>{all}<c:hiLowLines/>{AXES}</c:stockChart>");
+    let (mut v, id) = made(&plot, &[&["", "High", "Low", "Close"], &["Mon", "5", "5", "5"], &["Tue", "6", "6", "6"]]);
+    assert_eq!((&info(&v, id)["grows"], &info(&v, id)["growsSeries"]), (&json!(true), &json!(false)));
+    let mut t = table_of(&v, id);
+    add_row(&mut t, "Wed", &[9., 7., 8.]);
+    put(&mut v, id, &t);
+    let (xml, cells, _) = saved(&v.save().unwrap());
+    assert!(xml.contains("<c:hiLowLines/>") && xml.contains("<c:f>Sheet1!$D$2:$D$4</c:f>"), "{xml}");
+    assert_eq!(cells[3], ["Wed", "#9", "#7", "#8", ""]);
+    t.series.pop();
+    let edit = ChartEdit { field: ChartField::Table, series: 0, point: 0, value: serde_json::to_string(&t).unwrap() };
+    assert!(!v.edit_chart(id, edit));
+}
+
+#[test]
+fn grouped_categories_keep_their_groups() {
+    let level = |points: &[(usize, &str)]| {
+        let points: String = points.iter().map(|(i, t)| format!(r#"<c:pt idx="{i}"><c:v>{t}</c:v></c:pt>"#)).collect();
+        format!("<c:lvl>{points}</c:lvl>")
+    };
+    let levels = level(&[(0, "Jan"), (1, "Feb"), (2, "Apr")]) + &level(&[(0, "Q1"), (2, "Q2")]);
+    let cat = format!(
+        r#"<c:cat><c:multiLvlStrRef><c:f>Sheet1!$A$2:$B$4</c:f><c:multiLvlStrCache><c:ptCount val="3"/>{levels}</c:multiLvlStrCache></c:multiLvlStrRef></c:cat>"#
+    );
+    let all = ser(0, &[part("tx", "Sheet1!$C$1", &["Sales"]), cat, part("val", "Sheet1!$C$2:$C$4", &["1", "2", "3"])]);
+    let plot = format!(r#"<c:layout/><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>{all}{AXES}</c:barChart>"#);
+    let (mut v, id) = made(&plot, &[&["", "", "Sales"], &["Q1", "Jan", "1"], &["", "Feb", "2"], &["Q2", "Apr", "3"]]);
+    assert_eq!(info(&v, id)["groups"], json!([["Q1", "", "Q2"]]));
+    let mut t = table_of(&v, id);
+    add_row(&mut t, "Jul", &[4.]);
+    t.groups[0][3] = "Q3".into();
+    t.series.push(TableSeries { name: "Costs".into(), values: vec![Some(1.); 4], ..Default::default() });
+    put(&mut v, id, &t);
+    let (xml, cells, _) = saved(&v.save().unwrap());
+    assert!(xml.contains("<c:f>Sheet1!$A$2:$B$5</c:f>") && xml.contains(r#"<c:pt idx="3"><c:v>Q3</c:v></c:pt></c:lvl>"#), "{xml}");
+    assert_eq!(cells[0], ["", "", "Sales", "Costs", ""]);
+    assert_eq!(cells[4], ["Q3", "Jul", "#4", "#1", ""]);
+    let again = reopen(&mut v);
+    assert_eq!((info(&again, id), &info(&again, id)["groups"]), (info(&v, id), &json!([["Q1", "", "Q2", "Q3"]])));
+    // As points, only the narrowest is left beside them.
+    t.kind = Some(ChartKind::Scatter);
+    put(&mut v, id, &t);
+    assert!(saved(&v.save().unwrap()).0.contains("<c:xVal><c:numRef><c:f>Sheet1!$B$2:$B$5</c:f>"));
+}
+
+#[test]
+fn series_in_rows_and_in_two_kinds_grow_in_place() {
+    let one = |i: usize, name: &str, values: &[&str]| {
+        let r = i + 2;
+        ser(
+            i,
+            &[
+                part("tx", &format!("Sheet1!$A${r}"), &[name]),
+                part("cat", "Sheet1!$B$1:$C$1", &["Jan", "Feb"]),
+                part("val", &format!("Sheet1!$B${r}:$C${r}"), values),
+            ],
+        )
+    };
+    let bars =
+        format!(r#"<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>{}{AXES}</c:barChart>"#, one(0, "Sales", &["1", "2"]));
+    let line = format!(r#"<c:lineChart><c:grouping val="standard"/>{}{AXES}</c:lineChart>"#, one(1, "Goal", &["3", "4"]));
+    let (mut v, id) = made(&format!("<c:layout/>{bars}{line}"), &[&["", "Jan", "Feb"], &["Sales", "1", "2"], &["Goal", "3", "4"]]);
+    assert_eq!(info(&v, id)["grows"], true);
+    let mut t = table_of(&v, id);
+    add_row(&mut t, "Mar", &[5., 6.]);
+    t.series.push(TableSeries { name: "Hope".into(), values: vec![Some(7.); 3], ..Default::default() });
+    put(&mut v, id, &t);
+    let (xml, cells, _) = saved(&v.save().unwrap());
+    assert!(xml.contains("<c:f>Sheet1!$B$4:$D$4</c:f>") && xml.contains("<c:barChart>") && xml.contains("<c:lineChart>"), "{xml}");
+    assert_eq!(
+        cells[..4],
+        [["", "Jan", "Feb", "Mar", ""], ["Sales", "#1", "#2", "#5", ""], ["Goal", "#3", "#4", "#6", ""], ["Hope", "#7", "#7", "#7", ""]]
+    );
+    // Without its bars, only a line is left.
+    let mut v = reopen(&mut v);
+    let mut t = table_of(&v, id);
+    t.series.remove(0);
+    put(&mut v, id, &t);
+    let xml = saved(&v.save().unwrap()).0;
+    assert!(!xml.contains("<c:barChart>") && xml.matches("<c:ser>").count() == 2, "{xml}");
+    assert_eq!(info(&v, id)["series"][0]["name"], "Goal");
+}
+
+#[test]
+fn data_all_over_the_place_goes_on_a_sheet_of_its_own() {
+    let a =
+        [part("tx", "Sheet1!$A$1", &["One"]), part("xVal", "Sheet1!$A$2:$A$3", &["1", "2"]), part("yVal", "Sheet1!$B$2:$B$3", &["5", "6"])];
+    let b = [
+        part("tx", "Sheet1!$A$7", &["Two"]),
+        part("xVal", "Sheet1!$A$8:$A$10", &["7", "8", "9"]),
+        part("yVal", "Sheet1!$C$8:$C$10", &["1", "2", "3"]),
+    ];
+    let plot =
+        format!(r#"<c:layout/><c:scatterChart><c:scatterStyle val="lineMarker"/>{}{}{AXES}</c:scatterChart>"#, ser(0, &a), ser(1, &b));
+    let (mut v, id) = made(&plot, &[&["One"], &["1", "5"], &["2", "6"]]);
+    assert_eq!(info(&v, id)["grows"], true);
+    let t = |v: &SlidesView| {
+        let mut t = table_of(v, id);
+        let rows = t.series.iter().map(|s| s.values.len()).max().unwrap();
+        for s in &mut t.series {
+            s.values.resize(rows, None);
+            s.x.as_mut().unwrap().resize(rows, String::new());
+        }
+        t.categories.resize(rows, String::new());
+        t
+    };
+    let mut first = t(&v);
+    add_row(&mut first, "4", &[7., 8.]);
+    put(&mut v, id, &first);
+    let (xml, cells, book) = saved(&v.save().unwrap());
+    assert!(xml.contains("<c:f>'Chart data'!$C$2:$C$5</c:f>"), "{xml}");
+    assert_eq!(cells[1][..2], ["#1", "#5"], "what was there stays");
+    let doc = xlsx::read(book).unwrap();
+    let Body::Workbook { sheets } = &doc.body else { panic!() };
+    assert_eq!((sheets[1].name.as_str(), sheets[1].value(CellRef::new(4, 3))), ("Chart data", &Value::Number(8.0)));
+    // And from then on it grows there.
+    let mut v = reopen(&mut v);
+    let mut again = t(&v);
+    add_row(&mut again, "5", &[9., 9.]);
+    put(&mut v, id, &again);
+    assert!(saved(&v.save().unwrap()).0.contains("<c:f>'Chart data'!$D$2:$D$6</c:f>"));
+}
+
+#[test]
+fn a_series_keeps_its_look_through_one_change_after_another() {
+    let mut v = SlidesView::blank();
+    let id = v.insert_chart(ChartKind::Column, ChartGrouping::Standard);
+    let mut v = reopen(&mut v);
+    edit(&mut v, id, ChartField::Color, 2, 0, "#123456");
+    edit(&mut v, id, ChartField::PointColor, 2, 3, "#654321");
+    // Two series and two rows go, one at a time, with nothing saved between.
+    for _ in 0..2 {
+        let mut t = table_of(&v, id);
+        t.series.remove(0);
+        t.categories.remove(0);
+        t.series.iter_mut().for_each(|s| _ = s.values.remove(0));
+        t.rows = Some((1..=t.categories.len()).map(Some).collect());
+        put(&mut v, id, &t);
+    }
+    let now = info(&v, id);
+    assert_eq!((&now["series"][0]["name"], &now["series"][0]["color"]), (&json!("Series 3"), &json!("#123456")));
+    assert_eq!(now["series"][0]["colors"][1], "#654321");
+    assert_eq!(info(&reopen(&mut v), id), now);
 }

@@ -206,9 +206,16 @@ export type ChartGrouping = 'standard' | 'stacked' | 'percentStacked'
 export interface ChartTable {
   kind?: ChartKind
   grouping: ChartGrouping
-  /** Or the x values of a scatter chart. */
+  /** Or the x values of a scatter or bubble chart, when its series share them. */
   categories: string[]
-  series: { name: string; values: (number | null)[] }[]
+  /** What the categories are grouped in, the widest groups first, each said on its first row. */
+  groups?: string[][]
+  /** `x` is there when each series has its own, and `sizes` for bubbles. `from`: which series of the chart it was. */
+  series: { name: string; values: (number | null)[]; x?: string[]; sizes?: (number | null)[]; from?: number }[]
+  /** Which row of the chart each was, when that changes. */
+  rows?: (number | null)[]
+  /** Whether the series say which ones they were. Otherwise they're the same ones, in order. */
+  tracked?: boolean
 }
 
 export interface ChartInfo {
@@ -219,8 +226,11 @@ export interface ChartInfo {
   legend: 'right' | 'bottom' | 'top' | 'left' | null
   /** The titles of its category and value axes, if it has those. */
   axes: [string, string] | null
-  /** Whether rows and series can be added and taken out. */
+  /** Whether rows can be added and taken out, and series too. */
   grows: boolean
+  growsSeries: boolean
+  /** What its categories are grouped in, the widest groups first. */
+  groups?: string[][]
   series: {
     name: string
     color: string
