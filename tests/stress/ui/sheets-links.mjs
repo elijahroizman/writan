@@ -164,6 +164,25 @@ try {
   const there = await settled(() => where('/work/plans/Other.xlsx'), (w) => w === 'true 1:3,2')
   check('a link opens another workbook at its place', there === 'true 1:3,2', there)
 
+  // Copied from one folder to another, a link goes on naming the same file.
+  await page.evaluate(() => (window.__other = window.__sheets))
+  await page.evaluate(() => {
+    const { tabs, activate } = window.__workspace.useWorkspace.getState()
+    activate(tabs.find((t) => t.path === '/work/Budget.xlsx').id)
+  })
+  await view.locator('.sg-input').waitFor({ state: 'attached' })
+  await click(6, 0)
+  await page.keyboard.press('Control+C')
+  await page.evaluate(() => {
+    const { tabs, activate } = window.__workspace.useWorkspace.getState()
+    activate(tabs.find((t) => t.path === '/work/plans/Other.xlsx').id)
+  })
+  await page.evaluate(() => window.__other.run({ cmd: 'select', sheet: 0, anchor: [8, 1], focus: [8, 1] }))
+  await page.waitForTimeout(100)
+  await page.keyboard.press('Control+V')
+  const brought = await settled(() => page.evaluate(() => window.__other.linkAt(0, 8, 1)?.address), (a) => !!a)
+  check('a copied link names the same file from its new folder', brought === 'Other.xlsx#Sheet2!C4', brought)
+
   // From a workbook that was never saved, only a file's whole path says where it is.
   await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('xlsx'))
   await page.waitForFunction(() => window.__sheets?.sheets.length === 1)

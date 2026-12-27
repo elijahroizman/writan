@@ -7,6 +7,7 @@
 //! only its part.
 
 use office_core::drawing::AltText;
+use office_core::formats::xlsx::comments::NOTE_PICTURES;
 use office_core::model::{CellRef, Kind, Origin, Range, Value};
 use office_core::opc::content_types::types;
 use office_core::opc::names::rels_part;
@@ -35,7 +36,10 @@ pub struct TableView {
 /// Puts a part back as `bytes`: none removes it, and a part the package hasn't got is added.
 pub(crate) fn put_part(pkg: &mut Package, name: &str, bytes: &[u8]) {
     if bytes.is_empty() {
-        pkg.remove(name);
+        // Another note can have that picture. One that none has isn't saved.
+        if !name.starts_with(NOTE_PICTURES) {
+            pkg.remove(name);
+        }
     } else if pkg.has(name) {
         let _ = pkg.replace(name, bytes.to_vec());
     } else {
@@ -45,6 +49,8 @@ pub(crate) fn put_part(pkg: &mut Package, name: &str, bytes: &[u8]) {
             TABLE_TYPE
         } else if name.starts_with("xl/worksheets/") {
             types::XLSX_SHEET
+        } else if let Some(picture) = name.strip_prefix(NOTE_PICTURES).and_then(|n| types::for_extension(n.rsplit_once('.')?.1)) {
+            picture
         } else {
             types::XML
         };

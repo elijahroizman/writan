@@ -6,6 +6,7 @@
 mod agents;
 mod autofill;
 mod carried;
+mod carried_sparks;
 mod charts;
 mod collab;
 pub(crate) mod commands;
@@ -604,6 +605,8 @@ pub struct SheetsView {
     /// Rows made for cells where the file hides those it doesn't mention, until they're recorded.
     hidden_rows: Vec<(usize, u32, office_core::model::Origin)>,
     pending_cut: Option<commands::PendingCut>,
+    /// The folder the workbook is in, which its links to files count from.
+    pub folder: Option<String>,
     /// The markup and merged cells whose comments the page has.
     comments_sent: Option<(usize, office_core::model::Origin, Vec<Range>)>,
     /// The formulas in a circular reference, as of the last recalculation.
@@ -787,6 +790,7 @@ impl SheetsView {
             cf_cache: HashMap::new(),
             hidden_rows: Vec::new(),
             pending_cut: None,
+            folder: None,
             comments_sent: None,
             now: None,
             circular: Vec::new(),

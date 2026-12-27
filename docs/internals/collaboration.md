@@ -52,6 +52,8 @@ A link's web, email or file address is in the sheet's relationships in a file, a
 
 Copied cells carry their links, comments, conditional formatting and data validation in the clipboard (`crates/office-sheets/src/view/carried.rs`). A paste takes off the ones where they go and adds copies, each a change of its own. A rule that's on the sheet already goes on more cells instead. A copied comment's id is made from the first one's and where it goes, so two people pasting the same one there at once make one, and a copied link goes only on cells that have none by then.
 
+A picture behind a note is named in its markup by the part it's in (`media:…`), and a copy to another workbook brings the picture as a `CStep::Part` named by what's in it. That one isn't taken away again by undo, as someone else's note can have it too. Saving leaves out the ones no note has. Merged cells that two people change at once each count, unless they overlap (`merges_beside`).
+
 ### Undo while sharing
 
 A copy's undo history holds its own changes as it made them. `step_back` in each layer's `commands.rs` undoes the last through `collab::replay`: each step's inverse (`Shared::inverse`) is applied where its content is now (`Shared::take_back`), and what comes out is a new change of this copy's, which goes to the others. If the content is just as the step left it, it goes back whole. If not, the inverse merges with it as two changes at once do: what the step made is the base, what's there now is one side, and what was there before is the other.

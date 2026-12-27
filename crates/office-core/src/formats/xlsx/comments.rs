@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::drawings::{VML, VML_EXCEL, VML_OFFICE};
 use super::props::{escape, read_string};
-use crate::formats::common::rel_attr;
+use crate::formats::common::{from_media_ref, media_ref, rel_attr};
 use crate::model::{CellRef, Sheet};
 use crate::opc::{rels::kind, Package};
 use crate::units::parse_bool;
@@ -143,10 +143,7 @@ pub fn copied(comment: &Element, at: CellRef, known: &dyn Fn(&str) -> bool, new_
     out.set_attr("", "ref", at.to_string());
     let id = new_id(out.attr("id").unwrap_or_default());
     out.set_attr("", "id", &id);
-    // A picture in its box is in a list of its sheet's own.
-    if out.attr("shape").is_some_and(|s| s.contains("relid")) {
-        out.remove_attr("", "shape");
-    }
+    drop_lost_picture(&mut out);
     for (i, post) in out.elements_mut().filter(|e| e.local == *POST).enumerate() {
         let own = if i == 0 { id.clone() } else { new_id(post.attr("id").unwrap_or_default()) };
         post.set_attr("", "id", own);
@@ -164,6 +161,52 @@ pub fn copied(comment: &Element, at: CellRef, known: &dyn Fn(&str) -> bool, new_
         }
     }
     out
+}
+
+/// The part a note's box has its picture from.
+pub fn picture(note: &Element) -> Option<&str> {
+    from_media_ref(note.attr("shape")?.split_once(" o:relid=\"")?.1.split('"').next()?)
+}
+
+/// Has a note's box take its picture from another part.
+pub fn set_picture(note: &mut Element, part: &str) {
+    if let Some(shape) = picture(note).map(media_ref).and_then(|was| Some(note.attr("shape")?.replace(&was, &media_ref(part)))) {
+        note.set_attr("", "shape", shape);
+    }
+}
+
+/// A box whose picture wasn't found when it was read has only a number for it, from a list of its sheet's own.
+/// Anywhere else that's another's, so it goes.
+pub fn drop_lost_picture(note: &mut Element) {
+    if note.attr("shape").is_some_and(|s| s.contains("relid=")) && picture(note).is_none() {
+        note.remove_attr("", "shape");
+    }
+}
+
+/// Changes what a box says its picture is, or takes that away.
+fn name_picture(shape: &mut Element, name: &mut dyn FnMut(&str) -> Option<String>) {
+    if let Some(id) = shape.attr_ns(VML_OFFICE, "relid") {
+        match name(id) {
+            Some(id) => shape.set_attr(VML_OFFICE, "relid", id),
+            None => _ = shape.remove_attr(VML_OFFICE, "relid"),
+        }
+    }
+    shape.elements_mut().for_each(|e| name_picture(e, name));
+}
+
+/// Where pictures for notes from another workbook go. They stay until the workbook is saved, whatever is undone,
+/// as someone else's note can have the same one.
+pub const NOTE_PICTURES: &str = "xl/media/note-";
+
+/// Takes out the pictures no note has.
+pub(super) fn drop_unused_pictures(pkg: &mut Package) {
+    let all: Vec<String> = pkg.part_names().filter(|n| n.starts_with(NOTE_PICTURES)).map(str::to_string).collect();
+    if all.is_empty() {
+        return;
+    }
+    let drawings: Vec<String> = pkg.part_names().filter(|n| n.ends_with(".vml")).map(str::to_string).collect();
+    let used: HashSet<String> = drawings.iter().filter_map(|d| pkg.related(d, kind::IMAGE).ok()).flatten().map(|(_, part)| part).collect();
+    all.iter().filter(|n| !used.contains(*n)).for_each(|n| pkg.remove(n));
 }
 
 /// An id made from `text`, a GUID in braces as Excel's are.
@@ -736,11 +779,14 @@ fn find(pkg: &Package, part: &str, root: &Element) -> Result<Option<Found>> {
         return Ok(None);
     }
     let mut boxes_only = false;
-    if let Some(drawing) = legacy(pkg, part, root)?.and_then(|(_, part)| pkg.xml(&part).ok()) {
+    if let Some((drawing, from)) = legacy(pkg, part, root)?.and_then(|(_, part)| Some((pkg.xml(&part).ok()?, part))) {
         let normal = normal_box();
+        let images: HashMap<String, String> = pkg.related(&from, kind::IMAGE)?.into_iter().map(|(r, part)| (r.id, part)).collect();
+        // By their parts, as a note can go to another sheet.
+        let named = |id: &str| Some(images.get(id).filter(|p| pkg.has(p)).map_or_else(|| id.to_string(), |part| media_ref(part)));
         let mut boxes: HashMap<CellRef, String> = HashMap::new();
         for shape in drawing.root.elements() {
-            if let Some((at, text)) = note_box(shape) {
+            if let Some((at, text)) = note_box(shape, &mut &named) {
                 boxes.insert(at, text);
             }
         }
@@ -807,12 +853,13 @@ fn move_anchor(shape: &mut Element, by: impl Fn([i64; 8]) -> [i64; 8]) {
 }
 
 /// A note's box, by the cell it's for: placed from there, and without its ids.
-fn note_box(shape: &Element) -> Option<(CellRef, String)> {
+fn note_box(shape: &Element, named: &mut dyn FnMut(&str) -> Option<String>) -> Option<(CellRef, String)> {
     let data = note_data(shape)?;
     let number = |name: &str| data.child(VML_EXCEL, name)?.text().trim().parse::<u32>().ok();
     let at = CellRef::new(number("Row")?, number("Column")?);
     let mut shape = shape.clone();
     tidy(&mut shape);
+    name_picture(&mut shape, named);
     shape.attrs.retain(|a| !a.is_ns_decl() && !matches!(a.local.as_str(), "id" | "spid"));
     let data = shape.child_mut(VML_EXCEL, "ClientData")?;
     data.remove_children(VML_EXCEL, "Row");
@@ -1085,6 +1132,7 @@ fn write_boxes(comments: &[Element], there: Option<(String, String)>, sheet: &st
         let at = at.unwrap_or(doc.root.children.len());
         doc.root.children.splice(at..at, markup(BOX_TYPE).map(Node::Element));
     }
+    let part = own.unwrap_or_else(|| pkg.unused_name("xl/drawings/vmlDrawing{}.vml"));
     let (mut block, mut next) = (0, 1);
     for c in comments {
         let Some(at) = cell(c) else { continue };
@@ -1103,6 +1151,10 @@ fn write_boxes(comments: &[Element], there: Option<(String, String)>, sheet: &st
             }
         };
         shape.set_attr("", "id", format!("_x0000_s{id}"));
+        name_picture(&mut shape, &mut |id| match from_media_ref(id) {
+            Some(media) => pkg.has(media).then(|| pkg.relate(&part, kind::IMAGE, media).ok()).flatten(),
+            None => Some(id.to_string()),
+        });
         let (row, col) = (i64::from(at.row), i64::from(at.col));
         move_anchor(&mut shape, |n| {
             let [a, b, c, d, e, f, g, h] = on_sheet(n, at);
@@ -1120,8 +1172,17 @@ fn write_boxes(comments: &[Element], there: Option<(String, String)>, sheet: &st
     if let Some(map) = doc.root.child_mut(VML_OFFICE, "shapelayout").and_then(|l| l.child_mut(VML_OFFICE, "idmap")) {
         map.set_attr("", "data", mine.iter().map(u32::to_string).collect::<Vec<_>>().join(","));
     }
-    let part = own.unwrap_or_else(|| pkg.unused_name("xl/drawings/vmlDrawing{}.vml"));
     let media = pkg.content_type(&part).unwrap_or(VML_TYPE).to_string();
     pkg.put_xml(&part, &doc, &media);
+    // The pictures of notes that are gone.
+    fn names(e: &Element, id: &str) -> bool {
+        e.attrs.iter().any(|a| a.value == id) || e.elements().any(|e| names(e, id))
+    }
+    let mut rels = pkg.rels(&part)?;
+    let was = rels.0.len();
+    rels.0.retain(|r| !r.is(kind::IMAGE) || names(&doc.root, &r.id));
+    if rels.0.len() != was {
+        pkg.put_rels(&part, &rels);
+    }
     pkg.relate(sheet, kind::VML_DRAWING, &part).map(Some)
 }

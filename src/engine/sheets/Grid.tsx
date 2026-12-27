@@ -1114,6 +1114,7 @@ export const Grid = memo(function Grid({
         <SheetNotes
           engine={engine}
           notes={notes}
+          mediaVersion={engine.mediaVersion}
           g={g}
           z={z}
           active={noteOn}
