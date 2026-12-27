@@ -4,7 +4,8 @@
 // they are once everyone has the change.
 
 import type { AltText } from '../../engine/alt'
-import type { ParaFormat, ParaSide, StyleAnswer, StyleDraft, StyleLook, StyleOption, WordEngine } from '../../engine/word/engine'
+import type { LevelDraft, ListLook, ParaFormat, ParaSide, StyleAnswer, StyleDraft, StyleLook, StyleOption, WordEngine } from '../../engine/word/engine'
+import { FORMATS as NUMBERS, PRESETS, sample } from '../../editors/docx/lists'
 import { ID, idsOf } from './ids'
 import { ALT, altArg, altNow, type Answer, type Args, bool, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, HIGHLIGHTS, int, need, num, paraRef, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
 import { draw } from './picture'
@@ -173,6 +174,38 @@ export const WORD_TOOLS: Tool[] = [
         keep_with_next: { type: 'boolean', description: 'On the same page as the paragraph after.' },
         keep_lines_together: { type: 'boolean', description: 'All on one page.' },
         page_break_before: { type: 'boolean', description: 'Starts on a new page.' },
+      },
+      required: ['document', 'from'],
+    },
+  },
+  {
+    name: 'edit_list',
+    description:
+      'Word: changes how the list paragraph `from` is in numbers its levels, everywhere in the document, or puts paragraphs `from` to `to` in a new list numbered so. With neither `levels` nor `level`, says how it is. For a plain list, use format_text.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document: doc,
+        from: paraRef('The first'),
+        to: paraRef('Default: `from`'),
+        new: { type: 'boolean', description: 'A new list, though `from` is in one.' },
+        levels: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              number: { type: 'string', enum: NUMBERS.map((f) => f.value) },
+              text: { type: 'string', description: 'The label, with %1 for the first level’s number, or the bullet.' },
+              start: { type: 'integer' },
+              number_inches: { type: 'number', description: 'Where the number is, from the margin.' },
+              text_inches: { type: 'number', description: 'Where the text starts.' },
+              followed_by: { type: 'string', enum: ['tab', 'space', 'nothing'] },
+              style: { type: 'string', description: 'Numbers every paragraph in this style, like "Heading 1", or "none".' },
+            },
+          },
+          description: 'From the first; {} leaves one as it is. Like [{"number": "decimal", "text": "%1."}, {"number": "decimal", "text": "%1.%2."}].',
+        },
+        level: { type: 'integer', description: 'Puts the paragraphs at this level, 1 to 9.' },
       },
       required: ['document', 'from'],
     },
@@ -660,6 +693,59 @@ function formatParagraphs(e: WordEngine, paras: Para[], args: Args, at: At, hist
   return { text: `${which} now: ${paraLooks(read())}.`, after: afterParas(e, from, to, history) }
 }
 
+/** How a list numbers its levels, and which level paragraphs are at. */
+function editList(e: WordEngine, paras: Para[], args: Args, at: At, history?: History): Answer {
+  const from = need(at('from'), 'from (the first paragraph)')
+  const to = at('to') ?? from
+  const [first, last] = [para(paras, from), para(paras, to)]
+  if (to < from) throw new ToolError('to comes before from.')
+  const look = (p: Para) => {
+    select(e, [p.path, 0])
+    return JSON.parse(e.doc.listLook() ?? 'null') as ListLook | null
+  }
+  const inches = (l: Args, k: string) => {
+    const v = num(l, k)
+    if (v !== undefined && (v < 0 || v > 22)) throw new ToolError(`${k} is 0 to 22.`)
+    return v === undefined ? undefined : Math.round(v * 1440)
+  }
+  const levels = listOf(args, 'levels')?.map((v): LevelDraft => {
+    const l = (v && typeof v === 'object' ? v : {}) as Args
+    const [number, style, start] = [str(l, 'number'), str(l, 'style'), int(l, 'start')]
+    if (start !== undefined && (start < 0 || start > 32767)) throw new ToolError('start is 0 to 32767.')
+    return {
+      format: number === undefined ? undefined : oneOf(number, NUMBERS.map((f) => f.value), 'number'),
+      text: str(l, 'text'),
+      start,
+      numberAt: inches(l, 'number_inches'),
+      textAt: inches(l, 'text_inches'),
+      after: l.followed_by === undefined ? undefined : oneOf(l.followed_by, ['tab', 'space', 'nothing'], 'followed_by'),
+      style: style === undefined ? undefined : ['', 'none'].includes(style.toLowerCase()) ? '' : styleId(e, style),
+    }
+  })
+  if (levels && levels.length > 9) throw new ToolError('A list has 9 levels.')
+  const level = int(args, 'level')
+  if (level !== undefined && (level < 1 || level > 9)) throw new ToolError('level is 1 to 9.')
+  const makes = !!levels && (!look(first) || bool(args, 'new') === true)
+  if (!levels && !look(first)) throw new ToolError(`Paragraph ${from} isn’t in a list. Give levels to put it in one.`)
+  grouped(e, () => {
+    if (levels) {
+      select(e, [first.path, 0], [last.path, last.text.length])
+      const given = (l: LevelDraft) => Object.fromEntries(Object.entries(l).filter(([, v]) => v !== undefined))
+      // Another kind of number comes with its own label.
+      const over = (l: LevelDraft, own: LevelDraft) => ({ ...l, ...(own.format ? { text: undefined } : {}), ...given(own) })
+      e.run({ cmd: 'saveList', draft: { new: makes, levels: makes ? PRESETS[0].levels.map((l, i) => over(l, levels[i] ?? {})) : levels } })
+    }
+    for (let n = from; level !== undefined && n <= to; n++) {
+      const now = look(paras[n - 1])
+      const by = now ? level - 1 - now.level : 0
+      for (let i = 0; i < Math.abs(by); i++) e.run({ cmd: 'indent', delta: Math.sign(by) })
+    }
+  })
+  const now = look(first)
+  const says = now ? `is at level ${now.level + 1} of a list whose levels start ${now.levels.map((_, i) => `“${sample(now.levels, i)}”`).join(', ')}` : 'isn’t in a list now'
+  return { text: `Paragraph ${from} ${says}.`, after: levels || level !== undefined ? afterParas(e, from, to, history) : undefined }
+}
+
 /** Makes a style, or changes or deletes one. */
 function editStyle(e: WordEngine, args: Args, at: At): Answer {
   checkLook(args)
@@ -1107,7 +1193,7 @@ export class History {
 }
 
 export async function wordTool(e: WordEngine, name: string, args: Args, local: boolean, history?: History): Promise<Answer> {
-  if (name === 'edit_style' || name === 'format_paragraphs') await whileOpen(e, e.loadCommands())
+  if (name === 'edit_style' || name === 'format_paragraphs' || name === 'edit_list') await whileOpen(e, e.loadCommands())
   const paras = paragraphsOf(e)
   // What an id that changed since is now, for the answer.
   const notes: string[] = []
@@ -1223,6 +1309,8 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
       return formatWord(e, args, at, history)
     case 'format_paragraphs':
       return formatParagraphs(e, paras, args, at, history)
+    case 'edit_list':
+      return editList(e, paras, args, at, history)
     case 'edit_style':
       return editStyle(e, args, at)
     case 'insert_table': {

@@ -505,6 +505,7 @@ impl WordView {
             }
             self.change_style(&s.id, Some(el));
         }
+        self.unlink_styles(&ids, &[]);
         for id in ids {
             self.change_style(id, None);
         }
@@ -531,7 +532,7 @@ impl WordView {
     }
 
     /// Changes, adds or takes out one style, as a step in the undo history.
-    fn change_style(&mut self, id: &str, after: Option<Element>) {
+    pub(super) fn change_style(&mut self, id: &str, after: Option<Element>) {
         let (at, before) = style_markup(&self.doc, id).map_or((u32::MAX as usize, None), |(at, el)| (at, Some(el)));
         let after = after.map(plain);
         if styles::same(before.as_ref(), after.as_ref()) {

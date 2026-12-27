@@ -136,6 +136,7 @@ const all = [
   ['tests/stress/ui/reload.mjs', 2],
   ['tests/stress/ui/word-styles.mjs', 2],
   ['tests/stress/ui/word-paragraphs.mjs', 2],
+  ['tests/stress/ui/word-lists.mjs', 2],
   ['tests/stress/ui/word-page-size.mjs', 1],
   ['tests/stress/ui/sheets-shapes.mjs', 1],
   ['tests/stress/ui/updater-linux.mjs', 1],

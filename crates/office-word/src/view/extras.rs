@@ -500,12 +500,23 @@ impl TableLookStyle {
 }
 
 /// A list level's indent and label formatting (`w:lvl/w:pPr`, `w:lvl/w:rPr`).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LevelLook {
     pub indent_start: Option<Emu>,
     pub first_line: Option<Emu>,
     pub tabs: Vec<(Tab, bool)>,
     pub run: office_core::model::RunProps,
+    /// How much of the number is before where it's put, and what follows it, as a [`Label`](office_engine::para::Label)
+    /// has them.
+    pub before: f64,
+    pub after: Option<char>,
+}
+
+impl Default for LevelLook {
+    fn default() -> Self {
+        let run = office_core::model::RunProps::default();
+        LevelLook { indent_start: None, first_line: None, tabs: Vec::new(), run, before: 0.0, after: Some('\t') }
+    }
 }
 
 /// Everything above, for one document.
@@ -645,6 +656,12 @@ impl Extras {
                     first_line: tw("firstLine").or_else(|| tw("hanging").map(|h| Emu(-h.0))),
                     tabs: ppr.map(|p| ParaExtras::read(p).tabs).unwrap_or_default(),
                     run: l.child(ns::W, "rPr").map(office_core::formats::docx::read_run_props).unwrap_or_default(),
+                    before: match l.child(ns::W, "lvlJc").and_then(val) {
+                        Some("right" | "end") => 1.0,
+                        Some("center") => 0.5,
+                        _ => 0.0,
+                    },
+                    after: crate::numbering::follows(l),
                 }
             };
             let mut abstracts: HashMap<&str, Vec<LevelLook>> = HashMap::new();
