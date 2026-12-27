@@ -175,6 +175,10 @@ extern "C" {
     #[wasm_bindgen(method)]
     fn colored(this: &Host, font: &str, text: &str) -> Vec<String>;
 
+    /// Today's date or the time, as Office's field `kind` shows it in the language `lang`.
+    #[wasm_bindgen(method)]
+    fn date(this: &Host, kind: &str, lang: &str) -> Option<String>;
+
     /// Whether the page draws a box's own shadow fast. It does if this isn't there.
     #[wasm_bindgen(method, getter, js_name = boxShadows)]
     fn box_shadows(this: &Host) -> Option<bool>;
@@ -203,6 +207,10 @@ impl Measurer for JsMeasurer<'_> {
 
     fn colored(&mut self, font: &Font, text: &str) -> Vec<String> {
         self.0.colored(&font.css(), text)
+    }
+
+    fn date(&self, kind: &str, lang: &str) -> Option<String> {
+        self.0.date(kind, lang)
     }
 
     fn monotonic_ascii(&self) -> bool {

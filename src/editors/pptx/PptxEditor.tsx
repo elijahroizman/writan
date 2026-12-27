@@ -1002,6 +1002,10 @@ const DeckInspector = memo(function DeckInspector({
         restack: e.state.restack,
         layouts: e.layouts,
         theme: e.theme,
+        width: e.width,
+        height: e.height,
+        firstNumber: e.firstNumber,
+        footersOnTitles: e.footersOnTitles,
       }
     },
     null,
@@ -1063,7 +1067,7 @@ async function loadImage(file: File, deck: { width: number; height: number }) {
   return (await shrinkPicture(bytes, type, deck.width * 2, deck.height * 2)) ?? { bytes, type, width: 400, height: 300 }
 }
 
-/** Render every visible slide into the print root at landscape page size, then print. */
+/** Render every visible slide into the print root, a page each, turned as the slides are, then print. */
 async function printSlides(engine: SlidesEngine) {
   endTextEditing(engine)
   await engine.outlined()
@@ -1091,11 +1095,14 @@ async function printSlides(engine: SlidesEngine) {
   })
   if (!pages) return
   const root = document.getElementById('print-root')!
-  root.innerHTML = '<style>@page { size: landscape; margin: 0.4in; }</style>'
+  const portrait = engine.height > engine.width
+  root.innerHTML = `<style>@page { size: ${portrait ? 'portrait' : 'landscape'}; margin: 0.4in; }</style>`
   const host = document.createElement('div')
   root.appendChild(host)
-  const width = 10 * 96 // fits Letter and A4 landscape inside the margins
-  const scale = width / engine.width
+  // Fits Letter and A4 inside the margins.
+  const [long, short] = [10 * 96, 7.4 * 96]
+  const scale = Math.min((portrait ? short : long) / engine.width, (portrait ? long : short) / engine.height)
+  const width = engine.width * scale
   const reactRoot = createRoot(host)
   reactRoot.render(
     <>

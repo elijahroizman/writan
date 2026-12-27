@@ -104,6 +104,11 @@ pub struct SlideInfo {
     pub layout: Option<String>,
     pub layout_name: Option<String>,
     pub notes: String,
+    /// A title slide, which footers can be kept off.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub title: bool,
+    /// The slide number, date and footer it shows.
+    pub footers: super::footers::Shown,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transition: Option<crate::Transition>,
     /// What the slideshow animates on the slide, one step per click.
@@ -135,6 +140,8 @@ impl SlidesView {
                 layout: s.layout.clone(),
                 layout_name: crate::template(&self.doc, s.layout.as_deref()).map(|t| t.name.clone()),
                 notes: crate::notes_text(&self.doc, i),
+                title: self.is_title(s),
+                footers: super::footers::shown(s),
                 transition: crate::transition(s).filter(|t| !t.kind.is_empty() || !t.on_click || t.after_ms.is_some()),
                 animations: crate::animation_steps(s),
                 triggered_animations: crate::interactive_animation_steps(s),

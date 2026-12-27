@@ -758,6 +758,11 @@ fn para_spec(
                     if let Some(n) = paint.slide_number().filter(|_| xml.attr("type") == Some("slidenum")) {
                         shown = n.to_string();
                     }
+                    // A date that keeps up with the calendar.
+                    if let Some(kind) = xml.attr("type").filter(|t| t.starts_with("datetime")) {
+                        let lang = xml.child(ns::A, "rPr").and_then(|r| r.attr("lang")).unwrap_or_default();
+                        shown = ctx.host.date(kind, lang).unwrap_or(shown);
+                    }
                 }
                 if shown.is_empty() {
                     items.push(Item { start, end, kind: ItemKind::Hidden });

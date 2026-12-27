@@ -55,11 +55,11 @@ import {
 import type { ReactNode } from 'react'
 import { memo, useEffect, useState } from 'react'
 import { useCollab } from '../../collab/state'
-import { Act, ActGrid, Count, InspectorBlocks, Tools } from '../blocks'
+import { Act, ActGrid, BlockRow, Count, InspectorBlocks, Tools } from '../blocks'
 import { CheckSection } from '../../check/CheckSection'
 import type { MenuEntry } from '../../components/ui'
 import { withKeys } from '../../state/shortcuts'
-import { Button, ColorField, IconButton, normalizeHex, NumberField, PopoverMenu, Section, Segmented, SelectField, TableSizePicker, TextField } from '../../components/ui'
+import { Button, ColorField, IconButton, normalizeHex, NumberField, PopoverMenu, Section, Segmented, SelectField, Switch, TableSizePicker, TextField } from '../../components/ui'
 import { selectorEqual } from '../../engine/selector'
 import type { Restack } from './arrange'
 import { pickedShapes, pickedText } from './arrange'
@@ -70,7 +70,9 @@ import { TABLE_LOOKS, isTable, themeLook } from './table'
 import { DIRECTIONS, TRANSITIONS, changeTransition } from './transitions'
 import { parseVideoLink } from './video'
 import type { Deck, Element, Transition } from './types'
-import type { ChartInfo, ShapeLook, SlidesEngine, TextLook } from '../../engine/slides/engine'
+import type { ChartInfo, Footers, ShapeLook, SlidesEngine, TextLook } from '../../engine/slides/engine'
+import { DATE_FIELDS, dateField } from '../../engine/dates'
+import { languages } from '../../lib/region'
 import { LinkedExcelSection } from '../../links/LinkedExcelSection'
 import type { ExcelLink, ExcelLinksController } from '../../links/excelLinks'
 import { MathInspectorSection } from '../../math/MathInspectorSection'
@@ -239,7 +241,9 @@ export function Inspector({
                 <TransitionSection deck={deck} indexes={[activeIndex]} />
               ) : null
             ) : null,
+          footers: count === 0 && !el && slide ? <FooterSection deck={deck} indexes={selectedSlides} /> : null,
           design: <DesignSection engine={engine} tabId={tabId} />,
+          size: count === 0 && !el ? <SizeSection engine={engine} width={engine.width} height={engine.height} /> : null,
           'linked-excel': (
             <LinkedExcelInspectorSection
               excelLinks={excelLinks}
@@ -846,6 +850,123 @@ function GroupFillSection({ deck }: { deck: Deck }) {
   )
 }
 
+/** The slide number, date and footer on the picked slides. */
+function FooterSection({ deck, indexes }: { deck: Deck; indexes: readonly number[] }) {
+  const { engine, slides } = deck
+  const picked = indexes.map((i) => slides[i]).filter(Boolean)
+  const first = picked[0]
+  if (!first) return null
+  const { date, footer } = first.footers
+  const show = (what: Partial<Footers>, on: readonly number[] = indexes) => engine.run({ cmd: 'footers', indexes: [...on], show: what })
+  const lang = date?.lang ?? languages()[0] ?? 'en-US'
+  const today = (format: string) => ({ format, text: dateField(format, lang) ?? '', lang })
+  const format = date?.format === 'datetimeFigureOut' ? 'datetime1' : (date?.format ?? 'fixed')
+  const numbered = picked.every((s) => s.footers.number)
+  const dated = picked.every((s) => s.footers.date)
+  return (
+    <Section title="Footers">
+      <BlockRow end={<Switch label="Slide number" checked={numbered} onChange={(number) => show({ number })} />}>Slide number</BlockRow>
+      {numbered && <NumberField label="First slide" value={engine.firstNumber} min={0} max={9999} onCommit={(number) => engine.run({ cmd: 'firstNumber', number: Math.round(number) })} />}
+      <BlockRow end={<Switch label="Date" checked={dated} onChange={(on) => show({ date: on ? today('datetime1') : null })} />}>Date</BlockRow>
+      {dated && date && (
+        <SelectField
+          value={format}
+          options={[...DATE_FIELDS.map((f) => ({ value: f, label: dateField(f, lang) ?? f })), { value: 'fixed', label: 'Fixed date' }]}
+          onChange={(f) => show({ date: f === 'fixed' ? { format: null, text: dateField(format, lang) ?? date.text } : today(f) })}
+        />
+      )}
+      {dated && date && format === 'fixed' && <TextEntry label="Date text" value={date.text} commit={(text) => show({ date: { format: null, text } })} />}
+      <TextEntry label="Footer text" caption="Footer" value={picked.every((s) => s.footers.footer === footer) ? (footer ?? '') : ''} commit={(text) => show({ footer: text || null })} />
+      <BlockRow end={<Switch label="On title slides" checked={engine.footersOnTitles} onChange={(on) => engine.run({ cmd: 'footersOnTitles', on })} />}>On title slides</BlockRow>
+      <ActGrid columns={1}>
+        <Act
+          icon={<Copy size={15} />}
+          label="Use on every slide"
+          disabled={slides.length < 2}
+          onClick={() => show(first.footers, slides.flatMap((s, i) => (s.title && !engine.footersOnTitles ? [] : [i])))}
+        />
+      </ActGrid>
+    </Section>
+  )
+}
+
+const EMU_PER_PIXEL = 9525
+const PIXELS_PER_INCH = 96
+/** PowerPoint's sizes, in pixels, the long side first. */
+const SLIDE_SIZES = [
+  { value: 'wide', label: 'Widescreen (16:9)', long: 1280, short: 720 },
+  { value: 'standard', label: 'Standard (4:3)', long: 960, short: 720 },
+  { value: 'screen16x9', label: 'On-screen (16:9)', long: 960, short: 540 },
+  { value: 'screen16x10', label: 'On-screen (16:10)', long: 960, short: 600 },
+  { value: 'a4', label: 'A4', long: 1040, short: 720 },
+  { value: 'a3', label: 'A3', long: 1344, short: 1008 },
+]
+const nearly = (a: number, b: number) => Math.abs(a - b) < 0.5
+
+/** Changes the slides' size, after asking what to do with what's on them when it could go either way. */
+async function resizeSlides(engine: SlidesEngine, width: number, height: number) {
+  const [x, y] = [width / engine.width, height / engine.height]
+  let fill = false
+  if ((x < 1 || y < 1) && Math.abs(x - y) > 0.001) {
+    const { showDialog } = await import('../../lib/dialogs')
+    const answer = await showDialog({
+      kind: 'info',
+      title: 'Scale what’s on the slides?',
+      message: 'Fit makes it smaller, so all of it stays on the slide. Fill keeps it larger, and some may run past the edges.',
+      buttons: [
+        { label: 'Cancel', value: 'cancel' },
+        { label: 'Fill', value: 'fill' },
+        { label: 'Fit', value: 'fit', primary: true },
+      ],
+      cancelValue: 'cancel',
+    })
+    if (answer === 'cancel' || engine.disposed) return
+    fill = answer === 'fill'
+  }
+  engine.run({ cmd: 'slideSize', width: Math.round(width * EMU_PER_PIXEL), height: Math.round(height * EMU_PER_PIXEL), fill })
+}
+
+const SizeSection = memo(function SizeSection({ engine, width, height }: { engine: SlidesEngine; width: number; height: number }) {
+  // A size being typed, until it's used: both sides change the slides at once.
+  const [draft, setDraft] = useState<{ width: number; height: number } | null>(null)
+  useEffect(() => setDraft(null), [width, height])
+  const [long, short] = [Math.max(width, height), Math.min(width, height)]
+  const inches = (v: number) => v / PIXELS_PER_INCH
+  const shown = (v: number) => String(Number(inches(v).toFixed(2)))
+  const portrait = height > width
+  const turned = (l: number, s: number, up: boolean) => void resizeSlides(engine, up ? s : l, up ? l : s)
+  return (
+    <Section title="Slide size" collapsible defaultOpen={false} actions={<span className="block-count">{`${shown(width)} × ${shown(height)} in`}</span>}>
+      <SelectField
+        value={SLIDE_SIZES.find((s) => nearly(s.long, long) && nearly(s.short, short))?.value ?? null}
+        placeholder="Custom"
+        options={SLIDE_SIZES}
+        onChange={(v) => {
+          const size = SLIDE_SIZES.find((s) => s.value === v)
+          if (size) turned(size.long, size.short, portrait)
+        }}
+      />
+      <Segmented
+        value={portrait ? 'portrait' : 'landscape'}
+        onChange={(o) => (o === 'portrait') !== portrait && turned(long, short, o === 'portrait')}
+        options={[
+          { value: 'portrait', label: 'Portrait' },
+          { value: 'landscape', label: 'Landscape' },
+        ]}
+      />
+      <div className="grid-2">
+        <NumberField label="W" suffix="in" value={inches(draft?.width ?? width)} precision={2} step={0.25} min={1} max={56} onCommit={(v) => setDraft({ height, ...draft, width: v * PIXELS_PER_INCH })} />
+        <NumberField label="H" suffix="in" value={inches(draft?.height ?? height)} precision={2} step={0.25} min={1} max={56} onCommit={(v) => setDraft({ width, ...draft, height: v * PIXELS_PER_INCH })} />
+      </div>
+      {draft && (
+        <Button variant="primary" onClick={() => void resizeSlides(engine, draft.width, draft.height)}>
+          Resize slides
+        </Button>
+      )}
+    </Section>
+  )
+})
+
 /** Transition into the picked slides, with a preview played from the slide before. */
 function TransitionSection({ deck, indexes }: { deck: Deck; indexes: readonly number[] }) {
   const { engine, slides } = deck
@@ -948,7 +1069,7 @@ function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: number;
   const bubbles = current.sizes.length > 0
   return (
     <Section title="Chart">
-      <ChartField label="Chart title" value={chart.title} commit={(value) => edit('title', value)} />
+      <TextEntry label="Chart title" value={chart.title} commit={(value) => edit('title', value)} />
       {chart.series.length > 1 && (
         <SelectField
           label="Series"
@@ -958,7 +1079,7 @@ function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: number;
         />
       )}
       <div className="grid-2" key={series}>
-        <ChartField label="Series name" value={current.name} commit={(value) => edit('name', value)} />
+        <TextEntry label="Series name" value={current.name} commit={(value) => edit('name', value)} />
         <ColorField label="Series color" value={current.color} onChange={(hex) => edit('color', hex)} />
       </div>
       {pages > 1 && (
@@ -984,10 +1105,10 @@ function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: number;
           return (
             <div key={i} className="row">
               {i < current.categories.length ? (
-                <ChartField label={`Category ${i + 1}`} numeric={current.numeric} value={current.categories[i]} commit={(text) => edit('category', text, i)} />
+                <TextEntry label={`Category ${i + 1}`} numeric={current.numeric} value={current.categories[i]} commit={(text) => edit('category', text, i)} />
               ) : <span>{i + 1}</span>}
-              <ChartField label={`Value ${i + 1}`} numeric value={String(v ?? '')} commit={(text) => edit('value', text, i)} />
-              {bubbles && <ChartField label={`Size ${i + 1}`} numeric value={current.sizes[i] ?? ''} commit={(text) => edit('size', text, i)} />}
+              <TextEntry label={`Value ${i + 1}`} numeric value={String(v ?? '')} commit={(text) => edit('value', text, i)} />
+              {bubbles && <TextEntry label={`Size ${i + 1}`} numeric value={current.sizes[i] ?? ''} commit={(text) => edit('size', text, i)} />}
               {current.colors[i] && (
                 <input className="pptx-point-color" type="color" aria-label={`Point ${i + 1} color`} value={current.colors[i]} onChange={(e) => edit('pointColor', e.currentTarget.value, i)} />
               )}
@@ -999,13 +1120,15 @@ function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: number;
   )
 }
 
-function ChartField({ label, value, numeric, commit }: { label: string; value: string; numeric?: boolean; commit: (text: string) => void }) {
+/** A text field that commits on Enter or when it's left. A `caption` shows in it, before the text. */
+function TextEntry({ label, caption, value, numeric, commit }: { label: string; caption?: string; value: string; numeric?: boolean; commit: (text: string) => void }) {
   const [draft, setDraft] = useState(value)
   useEffect(() => setDraft(value), [value])
   return (
     <TextField
       aria-label={label}
-      placeholder={numeric ? '' : label}
+      label={caption}
+      placeholder={numeric || caption ? '' : label}
       value={draft}
       inputMode={numeric ? 'decimal' : undefined}
       onChange={(e) => setDraft(e.currentTarget.value)}

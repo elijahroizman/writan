@@ -3,6 +3,7 @@
 // is told to measure again (onFontsChanged).
 
 import './fonts/fonts.css'
+import { dateField } from './dates'
 
 const canvas: OffscreenCanvas | HTMLCanvasElement = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(1, 1) : document.createElement('canvas')
 const ctx = canvas.getContext('2d') as OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D
@@ -260,6 +261,8 @@ export const host = {
     setBounded(metricsCache, font, v, MAX_META_CACHE)
     return v
   },
+  /** Today's date or the time, as Office's field `kind` shows it in `lang`. */
+  date: (kind: string, lang: string): string | undefined => dateField(kind, lang),
   /** `text` in parts: every second one is emoji that `font` shows in colors of their own. */
   colored(font: string, text: string): string[] {
     const parts: string[] = []

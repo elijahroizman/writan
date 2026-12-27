@@ -44,12 +44,29 @@ export interface AnimationStep {
   trigger?: number
 }
 
+/** The date on a slide: today's, as a field of type `format` shows it, or only `text`. */
+export interface SlideDate {
+  format: string | null
+  text: string
+  lang?: string
+}
+
+/** The slide number, date and footer a slide shows. */
+export interface Footers {
+  number: boolean
+  date: SlideDate | null
+  footer: string | null
+}
+
 export interface SlideInfo {
   id: string
   hidden: boolean
   layout: string | null
   layoutName: string | null
   notes: string
+  /** A title slide, which footers can be kept off. */
+  title?: boolean
+  footers: Footers
   transition?: Transition
   animations?: AnimationStep[]
   triggeredAnimations?: AnimationStep[]
@@ -152,6 +169,14 @@ export interface DeckState {
   restack: string[]
 }
 
+/** What a deck sets for all its slides, besides its theme. */
+interface Setup {
+  width: number
+  height: number
+  firstNumber: number
+  footersOnTitles: boolean
+}
+
 const themeBytesCache = new Map<string, Uint8Array>()
 const themeLoads = new Map<string, Promise<Uint8Array>>()
 const MAX_DRAWN_SLIDES = 256
@@ -194,6 +219,10 @@ function fetchThemeBytes(name: string): Promise<Uint8Array> {
 export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   width = 1280
   height = 720
+  /** The first slide's number. */
+  firstNumber = 1
+  /** Whether title slides show the slide number, date and footer. */
+  footersOnTitles = true
   slides: SlideInfo[] = []
   layouts: LayoutInfo[] = []
   theme: { name: string; heading: string; body: string; colors: Record<string, string> }
@@ -232,7 +261,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     doc: SlidesDoc,
     release: () => void,
     private readonly module: typeof import('../wasm/office_slides_wasm'),
-    meta: { size: { width: number; height: number }; themeJson: string; theme: SlidesEngine['theme']; themes: string[] },
+    meta: { setup: Setup; themeJson: string; theme: SlidesEngine['theme']; themes: string[] },
   ) {
     super(doc, release, 'p', {
       onLateMedia: () => {
@@ -259,8 +288,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
         this.refresh()
       },
     })
-    this.width = meta.size.width
-    this.height = meta.size.height
+    Object.assign(this, meta.setup)
     this.themeJson = meta.themeJson
     this.theme = meta.theme
     this.themes = meta.themes
@@ -294,13 +322,13 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
       const [engine] = await Promise.all([engineReady, fontsReady])
       const doc = trackDoc(new engine.SlidesDoc(bytes ?? new Uint8Array(), host))
       // Read initial metadata before super() registers font listeners and a stylesheet.
-      const size = JSON.parse(doc.size()) as { width: number; height: number }
+      const setup = JSON.parse(doc.setup()) as Setup
       const themeJson = doc.theme()
       const theme = JSON.parse(themeJson) as SlidesEngine['theme']
       const themes = JSON.parse(doc.themes()) as string[]
       // Equations are drawn with the math font, so a deck with any gets it before its first paint.
       if (doc.hasMath()) await giveMathFont(engine).catch(() => {})
-      const e = track(new SlidesEngine(doc, release, engine, { size, themeJson, theme, themes }))
+      const e = track(new SlidesEngine(doc, release, engine, { setup, themeJson, theme, themes }))
       // WordArt is drawn from its letters' outlines, so a deck with any gets them before its first
       // paint, unless their worker is busy (with a long export).
       const outlined = e.outlined()
@@ -357,6 +385,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     const [ptVer, plVer, psVer, peVer, prVer] = this.lastVersions
     if (tVer !== ptVer) {
       this.inspectedChart = undefined
+      Object.assign(this, JSON.parse(this.doc.setup()) as Setup)
       const theme = this.doc.theme()
       if (theme !== this.themeJson) {
         this.themeJson = theme

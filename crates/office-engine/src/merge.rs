@@ -17,6 +17,13 @@ use office_core::model::{Inline, Origin, Paragraph, Run};
 use office_core::xml::{ns, Attr, Element, Node};
 use serde::Serialize;
 
+/// Takes out namespace declarations, which writing puts back where they're needed: markup that came
+/// from another copy has them elsewhere than its own.
+fn drop_declarations(e: &mut Element) {
+    e.attrs.retain(|a| !a.is_ns_decl());
+    e.elements_mut().for_each(drop_declarations);
+}
+
 /// An origin's markup, for comparing, without the Word paragraph ids each copy may give at a
 /// different time (they aren't content).
 fn origin_text(o: &Origin) -> Option<String> {
@@ -24,7 +31,7 @@ fn origin_text(o: &Origin) -> Option<String> {
         let mut e = e.clone();
         e.remove_attr(ns::W14, "paraId");
         e.remove_attr(ns::W14, "textId");
-        e.attrs.retain(|a| !(a.is_ns_decl() && ns::same(&a.value, ns::W14)));
+        drop_declarations(&mut e);
         e.to_xml_string()
     })
 }
@@ -55,9 +62,10 @@ fn sent<T: Serialize + ?Sized>(x: &T) -> serde_json::Value {
     v
 }
 
-/// Whether two values are the same, origins included (the model's own equality leaves them out).
+/// Whether two values are the same, origins included. The model's own equality leaves those out, and
+/// takes markup it doesn't read for other markup when a copy sent it, with its namespaces declared.
 pub fn same<T: Serialize + PartialEq + ?Sized>(a: &T, b: &T) -> bool {
-    a == b && sent(a) == sent(b)
+    sent(a) == sent(b)
 }
 
 /// The value both sides end up with: the side that changed it, or `None` when both did,
