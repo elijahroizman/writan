@@ -61,7 +61,7 @@ import { Grid } from '../../engine/sheets/Grid'
 import { showDialog } from '../../lib/dialogs'
 import { useFieldSpelling } from '../../lib/fieldSpelling'
 import { usePinchZoom } from '../../lib/pinch'
-import { commentAt, CommentsSection, useCellPeek, type CommentActions } from './CommentsPanel'
+import { commentAt, CommentsSection, useCellPeek, type CommentActions, type DraftComment } from './CommentsPanel'
 import { FormulaHelp } from './FormulaHelp'
 import { HeaderDialog, PageSetupSection, type SetPage } from './PageSetup'
 import { ConditionalSection, TableSection, ValidationSection } from './RulesPanel'
@@ -732,7 +732,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   }
 
   // ── Comments
-  const [draftComment, setDraftComment] = useState<'comment' | 'note' | null>(null)
+  const [draftComment, setDraftComment] = useState<DraftComment | null>(null)
   const rightOpen = useWorkspace((s) => s.rightOpen.xlsx)
   const comments: CommentActions = {
     add: (note) => {
@@ -744,7 +744,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       setChartSel(null)
       if (commentAt(engine)) return
       engine.doc.draftStarted(sheet, row, col)
-      setDraftComment(note ? 'note' : 'comment')
+      setDraftComment({ note })
     },
     run: (op) => {
       const error = engine.comment(engine.state.sheet, op)
@@ -754,7 +754,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       const [on, row, col] = engine.doc.draftCell()
       comments.cancel()
       if (on === undefined) return keepTyped(tab.id, text)
-      const error = engine.comment(on, { do: 'add', row, col, note: draftComment === 'note', author, text })
+      const error = engine.comment(on, { do: 'add', row, col, note: !!draftComment?.note, author, text })
       if (error) void showDialog({ kind: 'info', title: 'Can’t add the comment', message: error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
     },
     cancel: () => {
@@ -1493,7 +1493,7 @@ const SheetInspector = memo(function SheetInspector({
   onHeaders: () => void
   sortFilter: SortFilterActions
   onOpenBordersMenu: (x: number, y: number) => void
-  draftComment: 'comment' | 'note' | null
+  draftComment: DraftComment | null
   comments: CommentActions
 }) {
   const csv = useEngineSelector(engine, (e) => e.state.csv, false)

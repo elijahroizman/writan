@@ -266,6 +266,10 @@ impl Pieces {
         Some(self.slots[..slot].iter().map(Vec::len).sum::<usize>() + i)
     }
 
+    fn with_id(&self, id: &str) -> Option<&Element> {
+        self.slots.iter().flatten().map(|(_, e)| e).find(|e| e.attr("id") == Some(id))
+    }
+
     /// A change to a comment, as it is for the one that's there now: someone may have replied to it, resolved
     /// it or moved it since. `None` when there's nothing left to do.
     fn comment(&self, from: &[Element], to: &[Element]) -> Option<(Vec<Element>, Vec<Element>)> {
@@ -281,7 +285,7 @@ impl Pieces {
             }
             None => (Vec::new(), vec![now.clone()]),
         };
-        let live = all().find(|e| e.attr("id") == Some(id));
+        let live = self.with_id(id);
         if let (Some(was), None) = (was, live) {
             if let Some((live, merged)) = all().find_map(|e| Some((e, comments::merge_folded(was, now, e)?))) {
                 return (merged.to_xml_string() != live.to_xml_string()).then(|| (vec![live.clone()], vec![merged]));
@@ -552,6 +556,15 @@ impl SheetsView {
         }
         // Back from the last, so each is where it was among the others.
         let rules: Vec<&RuleMove> = if undo { rules.iter().rev().collect() } else { rules.iter().collect() };
+        // Comments on their way from one sheet to another, as they are where they were: someone may have
+        // answered or changed one since. `None` for one that's not there any more.
+        let mut on_the_way: HashMap<String, Option<Element>> = HashMap::new();
+        let id = |els: &[Element]| els.first()?.attr("id").map(str::to_string);
+        let arrives = |r: &&RuleMove| {
+            let (from, to) = if undo { (&r.to, &r.from) } else { (&r.from, &r.to) };
+            (r.is_comment() && from.is_empty()).then(|| Some((id(to)?, to[0].clone()))).flatten()
+        };
+        let mut arriving: HashMap<String, Element> = rules.iter().filter_map(|r| arrives(&r)).collect();
         // Each sheet's markup is read and written once, however much of it follows.
         let mut lists: Vec<(usize, Pieces, bool)> = Vec::new();
         for r in rules {
@@ -569,7 +582,16 @@ impl SheetsView {
             let merged;
             let (from, to) = match r.place {
                 Place::Comment => {
-                    let Some(now) = lists[i].1.comment(from, to) else { continue };
+                    let now = if let Some(to) = id(from).filter(|_| to.is_empty()).and_then(|id| arriving.remove(&id)) {
+                        let live = id(from).and_then(|id| lists[i].1.with_id(&id)).cloned();
+                        on_the_way.extend(id(from).map(|id| (id, live.as_ref().map(|live| comments::merge(&from[0], &to, live)))));
+                        live.map(|live| (vec![live], Vec::new()))
+                    } else if let Some(now) = id(to).filter(|_| from.is_empty()).and_then(|id| on_the_way.remove(&id)) {
+                        now.and_then(|now| lists[i].1.comment(&[], &[now]))
+                    } else {
+                        lists[i].1.comment(from, to)
+                    };
+                    let Some(now) = now else { continue };
                     merged = now;
                     (merged.0.as_slice(), merged.1.as_slice())
                 }
@@ -593,6 +615,18 @@ impl SheetsView {
             self.sheets_mut()[sheet].origin = Origin::new(root);
         }
         done
+    }
+}
+
+/// Takes changes to comments to the sheets those went to with `others`, someone's cut and paste.
+pub(super) fn to_their_sheets(rules: &mut [RuleMove], others: &[RuleMove]) {
+    let id = |els: &[Element]| els.first().and_then(|e| e.attr("id")).map(str::to_string);
+    let one = |r: &&RuleMove| r.is_comment();
+    for went in others.iter().filter(one).filter(|r| r.to.is_empty()) {
+        let came = others.iter().filter(one).find(|r| r.from.is_empty() && id(&r.to) == id(&went.from));
+        for r in rules.iter_mut().filter(|r| r.is_comment() && r.sheet == went.sheet && id(&r.from) == id(&went.from)) {
+            r.sheet = came.map_or(r.sheet, |came| came.sheet);
+        }
     }
 }
 

@@ -108,6 +108,14 @@ impl SheetsView {
         root.and_then(|r| r.child(ns::X, LIST)).into_iter().flat_map(Element::elements).filter(|e| e.local == *EACH)
     }
 
+    /// Whether the comment a change is about is there, with what the change wrote in it.
+    pub(super) fn comment_says(&self, change: &RuleMove) -> bool {
+        let id = change.to.first().and_then(|e| e.attr("id"));
+        let there = self.comment_els(change.sheet).find(|e| e.attr("id") == id);
+        let has = |c: &Element, text: &str| comments::said(c) == text || comments::posts(c).any(|p| comments::said(p) == text);
+        there.is_some_and(|c| change.comment_text().is_none_or(|text| has(c, &text)))
+    }
+
     /// A sheet's comments, by row and column.
     pub fn comments(&self, sheet: usize) -> Vec<CommentView> {
         let mut out: Vec<CommentView> = self.comment_els(sheet).filter_map(CommentView::read).collect();

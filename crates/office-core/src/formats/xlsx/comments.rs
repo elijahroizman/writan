@@ -133,10 +133,13 @@ pub fn new_post(id: &str, author: &str, at: &str, text: &str) -> Element {
     el
 }
 
+fn hash(text: &str, seed: u64) -> u64 {
+    text.bytes().fold(seed, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
 /// The id of someone who isn't signed in to anything: the same for a name in every copy.
 fn person_id(name: &str) -> String {
-    let hash = |seed: u64| name.bytes().fold(seed, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
-    let (a, b) = (hash(0xcbf2_9ce4_8422_2325), hash(0x9ae1_6a3b_2f90_404f));
+    let (a, b) = (hash(name, 0xcbf2_9ce4_8422_2325), hash(name, 0x9ae1_6a3b_2f90_404f));
     format!("{{{:08X}-{:04X}-4{:03X}-8{:03X}-{:012X}}}", a >> 32, a >> 16 & 0xffff, a & 0xfff, b >> 52, b & 0xffff_ffff_ffff)
 }
 
@@ -160,16 +163,17 @@ pub fn say(el: &mut Element, text: &str) {
     if now == was {
         return;
     }
-    let rich = el.attr("rich").and_then(markup).map(|r| with_text(r, &was, &now).to_xml_string());
-    if let Some(rich) = rich {
-        el.set_attr("", "rich", rich);
+    match el.attr("rich").and_then(markup).map(|r| with_text(r, &was, &now)) {
+        Some(Some(rich)) => el.set_attr("", "rich", rich.to_xml_string()),
+        _ => _ = el.remove_attr("", "rich"),
     }
     // Whom it mentions, and where in the text.
     el.remove_attr("", "extra");
     set_own_text(el, &now);
 }
 
-fn with_text(mut rich: Element, was: &str, now: &str) -> Element {
+/// `None` when it has no runs for the text to go in.
+fn with_text(mut rich: Element, was: &str, now: &str) -> Option<Element> {
     let same = |a: &mut dyn Iterator<Item = (char, char)>| a.take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum::<usize>();
     let start = same(&mut was.chars().zip(now.chars()));
     let end = same(&mut was[start..].chars().rev().zip(now[start..].chars().rev()));
@@ -192,7 +196,7 @@ fn with_text(mut rich: Element, was: &str, now: &str) -> Element {
     }
     // One that says nothing any more.
     rich.children.retain(|n| !matches!(n, Node::Element(e) if e.local == "r" && e.text().is_empty()));
-    rich
+    (read_string(&rich).display() == now).then_some(rich)
 }
 
 fn text_el(text: &str) -> Element {
@@ -377,8 +381,12 @@ fn find(pkg: &Package, part: &str, root: &Element) -> Result<Option<Found>> {
             }
             let text = c.child(ns::X, "text");
             let own = c.attr_ns(REVISION, "uid").map(str::to_uppercase).filter(|id| !ids.contains(id));
-            // As Excel numbers those that had none.
-            let id = own.unwrap_or_else(|| format!("{{00000000-0006-0000-0000-0000{}}}", hex((i as u32 + 1).to_le_bytes())));
+            // Older versions and other apps give none. This one is the same each time it's read, and no other
+            // sheet's, since a note can be moved there.
+            let id = own.unwrap_or_else(|| {
+                let made = |n: usize| format!("{{{:08X}-0006-0000-0000-{:012X}}}", hash(&part, 0xcbf2_9ce4_8422_2325) as u32, n);
+                (i + 1..).map(made).find(|id| !ids.contains(id)).unwrap_or_default()
+            });
             let mut el = x(EACH).with_attr("", "ref", at.to_string()).with_attr("", "id", &id);
             ids.insert(id);
             el.set_attr("", "note", "1");
@@ -416,10 +424,6 @@ fn find(pkg: &Package, part: &str, root: &Element) -> Result<Option<Found>> {
         boxes_only = !drawing.root.elements().any(is_other);
     }
     Ok(Some(Found { list, boxes_only }))
-}
-
-fn hex(bytes: [u8; 4]) -> String {
-    bytes.iter().map(|b| format!("{b:02X}")).collect()
 }
 
 /// Everyone in the workbook who has written in a thread: their names by id.
@@ -543,8 +547,9 @@ pub(super) fn take(root: &mut Element) {
 pub(super) type People = Vec<(String, String)>;
 
 /// Writes the comments of a sheet that goes in `part`, if they changed since they were read from there
-/// (`own`). Gives the relationship of its legacy drawing, when the sheet's markup doesn't have it.
-pub(super) fn write(sheet: &Sheet, part: &str, own: bool, new_people: &mut People, pkg: &mut Package) -> Result<Option<String>> {
+/// (`own`). Gives the relationship of the legacy drawing the sheet's markup has to name now, or that it has
+/// none, when that's not what it says.
+pub(super) fn write(sheet: &Sheet, part: &str, own: bool, new_people: &mut People, pkg: &mut Package) -> Result<Option<Option<String>>> {
     let empty = x("worksheet");
     let root = sheet.origin.get().unwrap_or(&empty);
     let live = root.child(ns::X, LIST).filter(|l| l.elements().next().is_some());
@@ -553,7 +558,8 @@ pub(super) fn write(sheet: &Sheet, part: &str, own: bool, new_people: &mut Peopl
         let mut rels = pkg.rels(part)?;
         let shared = |r: &crate::opc::Relationship| r.is(kind::COMMENTS) || r.is(kind::THREADED_COMMENT);
         if rels.0.iter().any(shared) {
-            rels.0.retain(|r| !shared(r) && !r.is(kind::VML_DRAWING));
+            let boxes = legacy(pkg, part, root)?.map(|l| l.0);
+            rels.0.retain(|r| !shared(r) && Some(&r.id) != boxes.as_ref());
             pkg.put_rels(part, &rels);
         }
     }
@@ -568,7 +574,7 @@ pub(super) fn write(sheet: &Sheet, part: &str, own: bool, new_people: &mut Peopl
         (Some(was), Some(live)) => was.same_content(live),
         (was, live) => was.is_none() && live.is_none(),
     } {
-        return Ok(if live.is_some() && !has_drawing { legacy(pkg, part, root)?.map(|l| l.0) } else { None });
+        return Ok(if live.is_some() && !has_drawing { legacy(pkg, part, root)?.map(|l| Some(l.0)) } else { None });
     }
     let mut comments: Vec<Element> = Vec::new();
     let mut place: HashMap<CellRef, usize> = HashMap::new();
@@ -589,12 +595,13 @@ pub(super) fn write(sheet: &Sheet, part: &str, own: bool, new_people: &mut Peopl
     put_part(pkg, part, kind::THREADED_COMMENT, "xl/threadedComments/threadedComment{}.xml", THREADED_TYPE, threaded)?;
     for post in threads().flat_map(posts) {
         let (id, name) = (post.attr("person").unwrap_or_default(), post.attr("by").unwrap_or_default());
-        if !name.is_empty() && !new_people.iter().any(|p| p.0 == id) {
+        if !id.is_empty() && !new_people.iter().any(|p| p.0.eq_ignore_ascii_case(id)) {
             new_people.push((id.to_string(), name.to_string()));
         }
     }
     let drawing = write_boxes(&comments, legacy(pkg, part, root)?, part, pkg)?;
-    Ok(drawing.filter(|_| !has_drawing))
+    let said = root.child(ns::X, "legacyDrawing").and_then(|d| rel_attr(d, "id"));
+    Ok((said != drawing.as_deref()).then_some(drawing))
 }
 
 /// Writes the one part of its kind a sheet has, or takes it away. A second, which only broken files have, goes.

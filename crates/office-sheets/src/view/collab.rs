@@ -1962,7 +1962,9 @@ impl SheetsView {
         let CStep::Follow { names, rules, .. } = past_all(&self.moves(since), following(names, rules)) else { return None };
         let done = self.followed(&names, &rules);
         let nothing = matches!(&done, CStep::Follow { rules, .. } if rules.is_empty());
-        (!(comment && nothing)).then_some(done)
+        // Unless someone did the same.
+        let as_meant = || rules.first().is_some_and(|r| self.comment_says(r));
+        (!(comment && nothing) || as_meant()).then_some(done)
     }
 
     fn take_names(&mut self, step: &Value, since: &[(bool, &CStep)], after: Option<&[Moved]>) -> Option<CStep> {
@@ -3026,6 +3028,10 @@ impl Followed for Arc<(Vec<NameMove>, Vec<RuleMove>)> {
                     crate::excel_mut(&mut doc).names = names.0.clone();
                     **names = followed_in(doc, &(self.0.clone(), Vec::new()), |v| (crate::names(&v.doc).to_vec(), v.doc.origin.clone()));
                 }
+                self
+            }
+            CStep::Follow { rules, .. } => {
+                follow::to_their_sheets(rules, &self.1);
                 self
             }
             _ => {

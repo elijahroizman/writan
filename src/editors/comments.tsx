@@ -27,13 +27,13 @@ export interface PostThread extends Post {
 /** What the pointer rests on, in the window. */
 export type PeekBox = { left: number; top: number; bottom: number }
 
-/** A box to write a comment or reply in, or to change one (`initial`). ⌘↩ posts it, Escape cancels. */
-export function Composer({ placeholder, submitLabel, initial = '', onSubmit, onCancel, autoFocus }: { placeholder: string; submitLabel: string; initial?: string; onSubmit: (text: string, author: string) => void; onCancel?: () => void; autoFocus?: boolean }) {
-  const [text, setText] = useState(initial)
+/** A box to write a comment or reply in, or to change one (`initial`), which nobody has to sign. ⌘↩ posts it, Escape cancels. */
+export function Composer({ placeholder, submitLabel, initial, onSubmit, onCancel, autoFocus }: { placeholder: string; submitLabel: string; initial?: string; onSubmit: (text: string, author: string) => void; onCancel?: () => void; autoFocus?: boolean }) {
+  const [text, setText] = useState(initial ?? '')
   const submit = async () => {
     if (!text.trim()) return
-    const name = await askName('Your comments are signed with it.')
-    if (!name) return
+    const name = initial === undefined ? await askName('Your comments are signed with it.') : ''
+    if (name === null) return
     onSubmit(text, name)
     setText('')
   }

@@ -880,7 +880,9 @@ impl Walk {
                 }
                 CStep::Names { .. } if agent => self.names_changed = true,
                 // An agent's comments stay when its changes are undone, as in Word.
-                CStep::Follow { names, rules, .. } if agent && !matches!(rules.as_slice(), [r] if r.is_comment()) => {
+                CStep::Follow { names, rules, .. }
+                    if agent && !matches!(rules.as_slice(), [r] if r.is_comment() && (r.to.is_empty() || r.is_comment_change())) =>
+                {
                     self.names_changed |= !names.is_empty();
                 }
                 // A person's cut and paste moved what these say.

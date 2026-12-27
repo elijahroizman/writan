@@ -295,7 +295,8 @@ function commentCell(e: SheetsEngine, s: number, args: Args, author: string): An
   const { r0: row, c0: col } = rangeOf(cell)
   const action = str(args, 'action') ?? 'add'
   if (!COMMENT_ACTIONS.includes(action)) throw new ToolError(`action is ${COMMENT_ACTIONS.join(', ')}.`)
-  const on = e.commentsOf(s).find((c) => row >= c.row && row <= c.end[0] && col >= c.col && col <= c.end[1])
+  const there = () => e.commentsOf(s).find((c) => row >= c.row && row <= c.end[0] && col >= c.col && col <= c.end[1])
+  const on = there()
   const adds = action === 'add' || action === 'add_note'
   const text = adds || action === 'reply' || action === 'edit' ? need(str(args, 'text'), 'the text') : ''
   if (adds && on) throw new ToolError(on.note ? `${cell} already has a note. Edit or delete it.` : `${cell} already has a comment. Reply to it.`)
@@ -313,7 +314,7 @@ function commentCell(e: SheetsEngine, s: number, args: Args, author: string): An
   if (error) throw new ToolError(error)
   selectRange(e, s, { r0: row, c0: col, r1: row, c1: col })
   const after = () => {
-    const now = e.commentsOf(s).find((c) => c.row === (on?.row ?? row) && c.col === (on?.col ?? col))
+    const now = there()
     return now ? `\nNow: ${describeComment(now).slice(2)}` : ''
   }
   return { text: action === 'delete' ? `Deleted the ${on?.note ? 'note' : 'comment'} on ${cell}.` : 'Done.', after }
