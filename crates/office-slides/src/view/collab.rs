@@ -2102,6 +2102,20 @@ mod tests {
         room.views[0].set_active(DESIGNS + 1);
         assert!(room.views[0].undo());
         assert_eq!(shown(&room.views[0]), part);
+        // One made here, undone after another was deleted: still a layout.
+        let last = room.views[0].design_infos().last().unwrap().index;
+        room.views[0].set_active(last);
+        assert!(room.views[0].add_layout(last, true));
+        room.sync();
+        let other = |d: &&super::super::designs::DesignInfo| !d.master && d.slides == 0 && d.index < last && Some(&d.id) != part.as_ref();
+        let other = room.views[1].design_infos().iter().find(other).unwrap().index;
+        assert!(room.views[1].delete_layout(other));
+        room.sync();
+        assert!(room.views[0].undo());
+        assert!(room.views[0].sel.active >= DESIGNS && room.views[0].shown().is_some());
+        room.sync();
+        let at = room.views[0].design_index(part.as_deref().unwrap()).unwrap();
+        room.views[0].set_active(DESIGNS + at);
         // Deleted, another one is shown, with nothing in it picked.
         room.sync();
         let at = room.views[1].design_index(part.as_deref().unwrap()).unwrap();

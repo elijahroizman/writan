@@ -1022,6 +1022,8 @@ fn joined<S>((mut back, steps): (Vec<S>, Vec<S>)) -> Vec<S> {
 fn apply<V: Shared>(v: &mut V, body: &Value, media: &mut HashSet<String>, since: Option<&[(bool, &V::Step)]>) -> Option<Vec<V::Step>> {
     take_media(v.doc(), &body["media"], media);
     v.take_extra(&body["extra"]);
+    // Again, for the pictures whose parts came with that, or come with the steps.
+    take_media(v.doc(), &body["media"], media);
     let mut done = Vec::new();
     for s in body["steps"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
         match v.take_step(s, since) {
@@ -1043,6 +1045,7 @@ fn apply<V: Shared>(v: &mut V, body: &Value, media: &mut HashSet<String>, since:
             return None;
         }
     }
+    take_media(v.doc(), &body["media"], media);
     Some(done)
 }
 
@@ -1364,15 +1367,17 @@ fn send_media(doc: &Document, known: &mut HashSet<String>) -> Value {
 fn take_media(doc: &mut Document, sent: &Value, known: &mut HashSet<String>) {
     for m in sent.as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
         let (Some(id), Some(kind)) = (m["id"].as_str(), m["type"].as_str()) else { continue };
+        if doc.media(id).is_some() {
+            known.insert(id.to_string());
+            continue;
+        }
         let data = match m["bytes"].as_str() {
             Some(bytes) => unbase64(bytes).map(|b| MediaData::Bytes(b.into())),
             None => doc.package.as_ref().is_some_and(|p| p.has(id)).then_some(MediaData::InPackage),
         };
         let Some(data) = data else { continue };
         known.insert(id.to_string());
-        if doc.media(id).is_none() {
-            doc.media.push(office_core::model::Media { id: id.to_string(), content_type: kind.to_string(), data });
-        }
+        doc.media.push(office_core::model::Media { id: id.to_string(), content_type: kind.to_string(), data });
     }
 }
 
