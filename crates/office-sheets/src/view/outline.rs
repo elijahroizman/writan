@@ -240,7 +240,7 @@ impl SheetsView {
         now.iter_mut().for_each(|(i, l)| l.collapsed &= ends.contains(i));
         let changed: BTreeSet<u32> = now.keys().chain(was.keys()).copied().collect();
         let filtered = match (rows, changed.first(), changed.last()) {
-            (true, Some(&a), Some(&b)) => self.filtered_out(sheet, a..=b),
+            (true, Some(&a), Some(&b)) => self.left_out(sheet, a..=b),
             _ => HashSet::new(),
         };
         let edit = |i: u32, el: &mut Element, size: &(&str, &str)| {
@@ -257,9 +257,8 @@ impl SheetsView {
                     true => el.set_attr("", "collapsed", "1"),
                 }
             }
-            // One in no group before or after is hidden for its own reasons, and so is one a filter hides.
-            let grouped = old.level > 0 || new.level > 0;
-            if grouped && old.hidden != new.hidden && (new.hidden || !filtered.contains(&i)) {
+            // One that wasn't in a group is hidden for its own reasons, and so is one a filter hides.
+            if old.level > 0 && old.hidden != new.hidden && (new.hidden || !filtered.contains(&i)) {
                 set_hidden(el, size, new.hidden);
             }
         };
@@ -444,6 +443,10 @@ mod tests {
         v.group_lines(0, true, 2..=5, true).unwrap();
         v.fold_group(0, true, 1, 2, true).unwrap();
         v.fold_group(0, true, 1, 2, false).unwrap();
-        assert!(hidden(&mut v).contains(&3) && hidden(&mut v).contains(&20));
+        assert_eq!(hidden(&mut v), [3, 20]);
+        v.group_lines(0, true, 19..=21, true).unwrap();
+        v.hide_lines(0, false, 2..=2, true).unwrap();
+        v.group_lines(0, false, 1..=3, true).unwrap();
+        assert_eq!((hidden(&mut v), v.grid(0).width(2)), (vec![3, 20], 0.0));
     }
 }
