@@ -248,7 +248,7 @@ impl SheetsView {
                     }
                     cell.spilled = Default::default();
                     if shared || !csv {
-                        cell.origin = crate::spill::moved(&cell, at, CellRef::new(dest, c.col));
+                        cell.origin = crate::spill::moved(&cell, CellRef::new(dest, c.col));
                     }
                     next.insert(CellRef::new(dest, c.col), Some(cell));
                     if dest != row.index {
