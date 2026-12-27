@@ -667,8 +667,14 @@ impl<'a> Shapes<'a> {
 
     fn picture(&mut self, ctx: &mut Ctx, part: &str, pic: &Element, w: f64, h: f64) -> Option<Vec<Item>> {
         let pkg = self.doc.package.as_ref()?;
-        let id = pic.descendant(ns::A, "blip")?.attr_ns(ns::R, "embed")?;
-        let media = pkg.target(part, pkg.rels_shared(part).ok()?.get(id)?)?;
+        let blip = pic.descendant(ns::A, "blip")?;
+        let media = pkg.target(part, pkg.rels_shared(part).ok()?.get(blip.attr_ns(ns::R, "embed")?)?)?;
+        // Lighter, or with less contrast: a watermark is. The page makes that one from the picture (see its `pictureOf`).
+        let light = |k: &str| Some(blip.child(ns::A, "lum")?.attr(k)?.parse::<f64>().ok()? / 1000.0).filter(|v| v.abs() <= 100.0);
+        let media = match (light("bright").unwrap_or(0.0), light("contrast").unwrap_or(0.0)) {
+            (0.0, 0.0) => media,
+            (bright, contrast) => format!("recolor:lum,{},{}|{media}", display::r(bright), display::r(contrast)),
+        };
         let picture = Item::Image {
             x: 0.0,
             y: 0.0,

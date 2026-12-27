@@ -1440,7 +1440,7 @@ impl Cutter<'_> {
 }
 
 /// Header and footer story indexes for each kind a section has: (`default`, `first`, `even`).
-fn section_stories(doc: &Document, section: &Section, kind: StoryKind) -> Vec<(String, usize)> {
+pub(super) fn section_stories(doc: &Document, section: &Section, kind: StoryKind) -> Vec<(String, usize)> {
     let Some(w) = word(doc) else { return Vec::new() };
     let Some(pkg) = &doc.package else { return Vec::new() };
     let Ok(main) = pkg.main_part() else { return Vec::new() };

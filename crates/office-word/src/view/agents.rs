@@ -408,8 +408,7 @@ impl WordView {
     /// changes left it.
     fn without(&self, trail: &[(bool, Arc<Vec<WStep>>)]) -> Option<(Vec<WStep>, usize)> {
         let steps: Vec<(bool, &WStep)> = trail.iter().flat_map(|(agent, steps)| steps.iter().map(|s| (*agent, s))).collect();
-        // Only the stories the agent touched. Agents have no tool that changes a section's settings,
-        // so those steps are only gone through for what's in the paragraphs that hold them.
+        // Only the stories the agent touched.
         let mut ids: Vec<StoryId> = Vec::new();
         for (agent, s) in &steps {
             if let WStep::Text(id, _) = s {
@@ -580,11 +579,6 @@ impl WordView {
                     }
                     s.undo(&mut blocks);
                 }
-                WStep::Origin { block: Some(b), before, .. } if id == StoryId::Body => {
-                    if let Block::Paragraph(p) = blocks.get_mut(*b as usize)? {
-                        p.origin = before.clone();
-                    }
-                }
                 _ => {}
             }
         }
@@ -592,12 +586,6 @@ impl WordView {
         for (agent, s) in steps {
             match s {
                 WStep::Text(st, s) if *st == id => story.splice(s, *agent)?,
-                WStep::Origin { block: Some(b), after, .. } if id == StoryId::Body => {
-                    let slot = story.slot(*b as usize);
-                    let Some(Block::Paragraph(p)) = story.slots.get(slot).and_then(|s| s.now.as_deref()) else { continue };
-                    let new = Paragraph { origin: after.clone(), ..p.clone() };
-                    story.change(slot, Block::Paragraph(new), *agent);
-                }
                 _ => {}
             }
         }

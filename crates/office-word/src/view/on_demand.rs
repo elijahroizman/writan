@@ -20,7 +20,7 @@ use super::border_art;
 use super::drawings::Shapes;
 use super::resolve::resolved_latex_spec;
 use super::vml;
-use super::{CellsDraft, ListDraft, ParaFormat, StoryId, StyleDraft, TableOp, TableStyleDraft, WordView};
+use super::{CellsDraft, LayoutDraft, ListDraft, ParaFormat, StoryId, StyleDraft, TableOp, TableStyleDraft, WordView};
 
 on_demand! {
     /// The shapes of the SmartArt diagram `data`, which sits in `part`.
@@ -225,6 +225,26 @@ on_demand! {
         view.change_cells(host, &draft)
     }
 
+    /// Changes sections, their columns and headers, or the watermark, as `draft` (a [`LayoutDraft`]) says. Says whether
+    /// it could.
+    fn edit_layout(view: &mut WordView, draft: &Value) -> bool, else false;
+    {
+        let Ok(draft) = serde_json::from_value::<LayoutDraft>(draft.clone()) else { return false };
+        view.save_layout(&draft)
+    }
+
+    /// The document's watermark (a [`WatermarkDraft`](super::WatermarkDraft)), as JSON.
+    fn read_watermark(view: &WordView) -> Option<String>, else None;
+    {
+        serde_json::to_string(&view.watermark()?).ok()
+    }
+
+    /// Adds a picture for a watermark, and says what it goes by.
+    fn add_mark(view: &mut WordView, bytes: Vec<u8>, kind: &str) -> Option<String>, else None;
+    {
+        view.add_watermark_picture(bytes, kind)
+    }
+
     /// Takes the math font. The app sends it once this code is here.
     fn math_font(bytes: Vec<u8>) -> bool, else false;
     {
@@ -310,6 +330,19 @@ pub fn set_table_look(view: &mut WordView, style: Option<&str>, flag: Option<(&s
 
 pub fn change_cells(view: &mut WordView, host: &mut dyn Measurer, draft: &Value) -> bool {
     edit_cells(view, host, draft)
+}
+
+/// The same for sections, columns, headers and watermarks.
+pub fn change_layout(view: &mut WordView, draft: &Value) -> bool {
+    edit_layout(view, draft)
+}
+
+pub fn watermark(view: &WordView) -> Option<String> {
+    read_watermark(view)
+}
+
+pub fn add_watermark_picture(view: &mut WordView, bytes: Vec<u8>, kind: &str) -> Option<String> {
+    add_mark(view, bytes, kind)
 }
 
 /// A quiet box where something is that isn't drawn, or not yet.
