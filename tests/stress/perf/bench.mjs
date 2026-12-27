@@ -1557,37 +1557,56 @@ try {
     const { phases, ...rest } = stats
     console.log(JSON.stringify({ type, appMs, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }, null, 2))
   } else if (type === 'xlsx-outline') {
-    // Hiding, grouping and folding most of a 5,000-row list, then subtotals for a column of it.
+    // Hiding, grouping and folding most of a 5,000-row list.
     await open(page, target ?? `${root}generated/excel-sheet.xlsx`)
     await page.waitForFunction(() => window.__sheets)
     const stats = await page.evaluate(async () => {
       const e = window.__sheets
       const probe = window.__perfProbe
-      const ok = (out) => {
+      const run = (cmd) => {
+        const out = e.run({ sheet: 0, rows: true, ...cmd })
         if (out?.error) throw Error(out.error)
       }
-      const run = (cmd) => ok(e.run({ sheet: 0, ...cmd }))
       const hide = await probe.measure(() => {
-        run({ cmd: 'hideLines', rows: true, from: 1, to: 4900, hide: true })
-        run({ cmd: 'hideLines', rows: true, from: 1, to: 4900, hide: false })
+        run({ cmd: 'hideLines', from: 1, to: 4900, hide: true })
+        run({ cmd: 'hideLines', from: 1, to: 4900, hide: false })
       })
       const fold = await probe.measure(() => {
-        run({ cmd: 'groupLines', rows: true, from: 1, to: 4900, group: true })
-        run({ cmd: 'foldGroup', rows: true, level: 1, start: 1, fold: true })
+        run({ cmd: 'groupLines', from: 1, to: 4900, group: true })
+        run({ cmd: 'foldGroup', level: 1, start: 1, fold: true })
         e.run({ cmd: 'undo' })
         e.run({ cmd: 'undo' })
       })
       if (e.geometryOf(0).info.rowGroups) throw Error('Undoing left a group')
-      // A build without them has nothing to time.
-      if (!e.subtotalPlan) return { hideMs: hide.ms, foldMs: fold.ms, subtotals: null, phases: { hide: hide.mainThread, fold: fold.mainThread } }
-      const range = { r0: 1, c0: 1, r1: 1, c1: 1 }
-      run({ cmd: 'sort', range, keys: [{ col: 1 }] })
-      const subtotal = await probe.measure(() => run({ cmd: 'subtotal', range, how: { by: 1, function: 9, columns: [5] } }))
-      if (!(e.geometryOf(0).info.rowGroups?.length > 2)) throw Error('No groups came with the subtotals')
-      return { hideMs: hide.ms, foldMs: fold.ms, subtotalMs: subtotal.ms, phases: { hide: hide.mainThread, fold: fold.mainThread, subtotal: subtotal.mainThread } }
+      return { hideMs: hide.ms, foldMs: fold.ms, phases: { hide: hide.mainThread, fold: fold.mainThread } }
     })
     const { phases, ...rest } = stats
     console.log(JSON.stringify({ type, appMs, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }, null, 2))
+  } else if (type === 'xlsx-subtotals') {
+    // Subtotals for a column of a sorted 5,000-row list, and undoing them.
+    await open(page, target ?? `${root}generated/excel-sheet.xlsx`)
+    await page.waitForFunction(() => window.__sheets)
+    let subtotalsPeakMb = 0
+    const sampler = process.platform === 'linux' ? setInterval(() => (subtotalsPeakMb = Math.max(subtotalsPeakMb, pageMemoryMb())), 50) : null
+    const stats = await page.evaluate(async () => {
+      const e = window.__sheets
+      // A build without them has nothing to time.
+      if (!e.subtotalPlan) return { subtotals: null }
+      const run = (cmd) => {
+        const out = e.run({ sheet: 0, ...cmd })
+        if (out?.error) throw Error(out.error)
+      }
+      const range = { r0: 1, c0: 1, r1: 1, c1: 1 }
+      run({ cmd: 'sort', range, keys: [{ col: 1 }] })
+      await new Promise((r) => setTimeout(r, 200))
+      const add = await window.__perfProbe.measure(() => run({ cmd: 'subtotal', range, how: { by: 1, function: 9, columns: [5] } }))
+      if (!(e.geometryOf(0).info.rowGroups?.length > 2)) throw Error('No groups came with the subtotals')
+      const undo = await window.__perfProbe.measure(() => e.run({ cmd: 'undo' }))
+      if (e.geometryOf(0).info.rowGroups) throw Error('Undoing left a group')
+      return { subtotals: true, subtotalMs: add.ms, undoMs: undo.ms, phases: { add: add.mainThread, undo: undo.mainThread } }
+    }).finally(() => clearInterval(sampler))
+    const { phases, ...rest } = stats
+    console.log(JSON.stringify({ type, appMs, ...rest, ...(phases && subtotalsPeakMb ? { subtotalsPeakMb } : {}), mainThread: phases ? summarizeMainThread(phases) : null, errors: logs, failures }, null, 2))
   } else if (type === 'xlsx-charts') {
     // Typing beside charts of a 5,000-row list, which are worked out again after each edit, with every row showing and with some filtered out.
     await open(page, target ?? `${root}generated/excel-sheet.xlsx`)
