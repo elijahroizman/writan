@@ -811,6 +811,27 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     return out
   }
 
+  /** What's on each page of a sheet's comments, listed `width` by `height` pixels. */
+  commentPages(sheet: number, width: number, height: number, measure: Pick<typeof host, 'width' | 'metrics'>): PaintItem[][] {
+    const out = JSON.parse(this.doc.commentPages(sheet, width, height, measure)) as PaintItem[][]
+    this.takeStyles()
+    return out
+  }
+
+  /** The notes that always show, in the sheet's pixels. */
+  shownNotes(sheet: number, measure: Pick<typeof host, 'width' | 'metrics'>): PaintItem[] {
+    const out = JSON.parse(this.doc.shownNotes(sheet, measure)) as PaintItem[]
+    this.takeStyles()
+    return out
+  }
+
+  /** A style like `style`, in black. */
+  blackStyle(style: number): number {
+    const id = this.doc.blackStyle(style)
+    this.takeStyles()
+    return id
+  }
+
   /** The style of the workbook's normal text, for the headings on paper. */
   normalStyle(): number {
     const id = this.doc.normalStyle()

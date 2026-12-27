@@ -102,6 +102,7 @@ const all = [
   ['tests/stress/ui/sheets-find.mjs', 3],
   ['tests/stress/ui/sheets-print.mjs', 3],
   ['tests/stress/ui/sheets-page-setup.mjs', 3],
+  ['tests/stress/ui/sheets-print-options.mjs', 3],
   ['tests/stress/ui/sheets-hide.mjs', 2],
   ['tests/stress/ui/sheets-group.mjs', 2],
   ['tests/stress/ui/sheets-subtotals.mjs', 2],

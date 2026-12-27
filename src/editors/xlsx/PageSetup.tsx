@@ -6,8 +6,8 @@ import { Button, Checkbox, Modal, NumberField, Section, Segmented, SelectField, 
 import { useEngineSelector } from '../../engine/selector'
 import type { SheetsEngine } from '../../engine/sheets/engine'
 import { HEADER_FIELDS, joinSections, sectionsOf, sectionText, withText, type Sections } from '../../engine/sheets/headerCodes'
-import { lineText, type PagePatch, type PageSetup } from '../../engine/sheets/pages'
-import { paperKnown, printedSetup } from '../../engine/sheets/setPage'
+import { lineText, type CommentsAs, type ErrorsAs, type PagePatch, type PageSetup } from '../../engine/sheets/pages'
+import { pageEnds, paperKnown, printedSetup } from '../../engine/sheets/setPage'
 
 /** Changes the open sheet's page setup. Says why when it can't. */
 export type SetPage = (patch: PagePatch) => string | null
@@ -36,7 +36,46 @@ const MARGINS = [
   ['R', 'right', 1],
 ] as const
 
+const ERRORS: { value: ErrorsAs; label: string }[] = [
+  { value: 'shown', label: 'As shown' },
+  { value: 'blank', label: 'Blank' },
+  { value: 'dashes', label: '--' },
+  { value: 'notAvailable', label: '#N/A' },
+]
+const COMMENTS: { value: CommentsAs; label: string }[] = [
+  { value: 'none', label: 'None' },
+  { value: 'atEnd', label: 'At end of sheet' },
+  { value: 'onSheet', label: 'Notes that always show' },
+]
+
 const inches = (pt: number) => pt / 72
+
+export interface PageEnds {
+  sheet: number
+  rows: number[]
+  cols: number[]
+}
+
+/** Works out where the open sheet's pages end, again after each change to it, once nothing has changed for a while. */
+export function PageEndsWatch({ engine, onChange }: { engine: SheetsEngine; onChange: (ends: PageEnds | null) => void }) {
+  const { sheet, revision } = useEngineSelector(engine, (e) => ({ sheet: e.state.sheet, revision: e.revision }), { sheet: 0, revision: 0 })
+  // It looks at all of a sheet's cells, so the longer that takes, the less often.
+  const took = useRef(0)
+  useEffect(() => {
+    let timer = 0
+    void paperKnown.then(() => {
+      timer = window.setTimeout(() => {
+        if (engine.disposed) return
+        const start = performance.now()
+        const ends = pageEnds(engine, sheet)
+        took.current = performance.now() - start
+        onChange(ends && { sheet, ...ends })
+      }, Math.max(200, took.current * 10))
+    })
+    return () => clearTimeout(timer)
+  }, [engine, sheet, revision, onChange])
+  return null
+}
 
 export const PageSetupSection = memo(function PageSetupSection(props: { engine: SheetsEngine; setPage: SetPage; onBreaksMenu: (x: number, y: number) => void; onHeaders: () => void }) {
   return (
@@ -149,9 +188,13 @@ function PageFields({ engine, setPage, onBreaksMenu, onHeaders }: { engine: Shee
       <div>
         {flag('Gridlines', setup.gridlines, (gridlines) => ({ gridlines }))}
         {flag('Row and column headings', setup.headings, (headings) => ({ headings }))}
+        {flag('Black and white', setup.blackAndWhite, (blackAndWhite) => ({ blackAndWhite }))}
+        {flag('Draft quality', setup.draft, (draft) => ({ draft }))}
         {flag('Center across the page', setup.centered[0], (centerAcross) => ({ centerAcross }))}
         {flag('Center down the page', setup.centered[1], (centerDown) => ({ centerDown }))}
       </div>
+      <SelectField label="Comments" value={setup.comments} options={COMMENTS} onChange={(comments) => change({ comments: comments as CommentsAs })} />
+      <SelectField label="Errors" value={setup.errors} options={ERRORS} onChange={(errors) => change({ errors: errors as ErrorsAs })} />
       <SelectField
         label="Order"
         value={setup.overThenDown ? 'over' : 'down'}
