@@ -30,7 +30,8 @@ export function ListDialog({ editor, styles, onClose }: { editor: WordEngine; st
 
   const set = (by: LevelDraft) => setChanges((all) => all.map((l, i) => (i === at ? { ...l, ...by } : l)))
   const write = (by: Partial<ReturnType<typeof parts>>) => {
-    const to = { before, numbers, after, ...by }
+    // What's written on a level that has no label yet goes around its number.
+    const to = { before, numbers: numbers || (level.text || level.format === 'none' ? '' : `%${at + 1}`), after, ...by }
     set({ text: to.before + to.numbers + to.after })
   }
   const setFormat = (format: string) => {
