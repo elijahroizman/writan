@@ -181,9 +181,60 @@ impl SlidesView {
             return;
         }
         let sel = self.sel.clone();
-        if self.put_design_slide(&after) {
-            self.record(vec![SStep::Template { before: Box::new(before), after: Box::new(after) }], sel, kind);
+        // What only had its place from a placeholder that's going keeps it.
+        let mut steps = self.keep_places(&before, &after, master);
+        for step in &steps {
+            self.apply(step, false);
         }
+        if self.put_design_slide(&after) {
+            steps.push(SStep::Template { before: Box::new(before), after: Box::new(after) });
+        }
+        self.record(steps, sel, kind);
+    }
+
+    /// The steps that write out the place of everything on slides and layouts that `after` hasn't got a
+    /// placeholder for any more.
+    fn keep_places(&self, before: &Slide, after: &Slide, master: bool) -> Vec<SStep> {
+        let gone = |b: &&Frame| b.placeholder.is_some() && !after.frames.iter().any(|a| a.id == b.id && a.placeholder.is_some());
+        let gone: Vec<Ph> = before.frames.iter().filter(gone).filter_map(|f| f.placeholder.clone()).collect();
+        let (Some(part), false) = (before.part.as_deref(), gone.is_empty()) else { return Vec::new() };
+        let Some(template) = crate::template(&self.doc, Some(part)) else { return Vec::new() };
+        // Whether a frame's place comes from one of those.
+        let loses = |s: &Slide, f: &Frame| {
+            let Some(ph) = f.placeholder.as_ref().filter(|_| f.shape.xfrm.is_none()) else { return false };
+            let kind = ph.kind.as_deref().unwrap_or("obj");
+            let (layout, _) = crate::slide_templates(&self.doc, s);
+            let from_layout = layout.and_then(|l| l.matching(kind, ph.index));
+            let found = match master {
+                true if from_layout.is_some_and(|p| p.xfrm.is_some()) => None,
+                true => template.matching(from_layout.map_or(kind, |p| p.kind.as_str()), None),
+                false => from_layout,
+            };
+            let is = |g: &Ph| found.is_some_and(|p| g.kind.as_deref().unwrap_or("obj") == p.kind && (master || g.index == p.index));
+            gone.iter().any(is)
+        };
+        let kept = |s: &Slide| {
+            let mut out = s.clone();
+            for f in out.frames.iter_mut().filter(|f| loses(s, f)) {
+                f.shape.xfrm = crate::resolve_xfrm(&self.doc, s, f);
+            }
+            (out != *s).then(|| (Box::new(s.clone()), Box::new(out)))
+        };
+        let on = |s: &Slide| match master {
+            true => crate::template(&self.doc, s.layout.as_deref()).is_some_and(|l| l.master.as_deref() == Some(part)),
+            false => s.layout.as_deref() == Some(part),
+        };
+        let slides = self.slides().iter().enumerate().filter(|(_, s)| on(s));
+        let mut steps: Vec<SStep> =
+            slides.filter_map(|(index, s)| kept(s).map(|(before, after)| SStep::Slide { index, before, after })).collect();
+        if master {
+            let layouts = crate::ppt(&self.doc)
+                .into_iter()
+                .flat_map(|p| &p.designs)
+                .filter(|s| s.part != s.layout && s.layout.as_deref() == Some(part));
+            steps.extend(layouts.filter_map(|s| kept(s).map(|(before, after)| SStep::Template { before, after })));
+        }
+        steps
     }
 
     /// Makes a layout or master what `slide` says, in the package and for the slides on it.
@@ -220,6 +271,16 @@ impl SlidesView {
         }
         self.art.read_part(&self.doc, &part);
         self.cache.clear();
+    }
+
+    /// The layout or master at `at` is drawn otherwise, as while its text is edited.
+    pub(super) fn redraw_design(&mut self, at: usize) {
+        let next = self.next();
+        if let Some(r) = self.design_revisions.get_mut(at) {
+            *r = next;
+        }
+        self.layouts_ver += 1;
+        self.elements_ver += 1;
     }
 
     /// The layout or master at `at` changed, and what's on it.

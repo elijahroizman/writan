@@ -511,6 +511,9 @@ impl SlidesView {
     /// Notes that slide `index`'s drawn content changed (does not force full-deck metadata
     /// serialization unless the slide has no part name and synthesizes its id from its revision).
     pub(crate) fn touch(&mut self, index: usize) {
+        if let Some(at) = index.checked_sub(DESIGNS) {
+            return self.redraw_design(at);
+        }
         if let Some(r) = self.revisions.get_mut(index) {
             *r = self.next_revision;
             self.next_revision += 1;

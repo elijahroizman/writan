@@ -2388,3 +2388,81 @@ fn a_layout_can_be_made_filled_and_used() {
     assert_eq!(names(&v), done);
     assert_eq!(names(&SlidesView::open(&v.save().unwrap()).unwrap()), done);
 }
+
+#[test]
+fn a_picture_on_a_layout_is_in_the_file_once() {
+    let mut v = themed();
+    let at = design(&v, "Quote");
+    v.set_active(at);
+    let id = v.insert_image(vec![0x89, 0x50, 0x4E, 0x47, 1, 2, 3], "image/png", 10.0, 10.0, "Dot");
+    let mut host = FixedMeasurer::default();
+    for _ in 0..3 {
+        v.move_frames(&mut host, &[id], 3.0, 0.0);
+    }
+    let pictures = |v: &mut SlidesView| {
+        let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+        let part = v.slide(at).unwrap().part.clone().unwrap();
+        let rels = pkg.rels(&part).unwrap().0.iter().filter(|r| r.rel_type.ends_with("/image")).count();
+        (pkg.part_names().filter(|p| p.contains("/media/")).count(), rels)
+    };
+    assert_eq!(pictures(&mut v), (1, 1));
+    v.select_frames(vec![id]);
+    v.delete_frames();
+    assert_eq!(pictures(&mut v), (0, 0));
+    assert!(v.undo());
+    assert_eq!(pictures(&mut v), (1, 1));
+}
+
+#[test]
+fn what_a_deleted_placeholder_placed_stays_where_it_was() {
+    let mut v = themed();
+    let places = |v: &SlidesView| {
+        (0..v.slides().len()).map(|i| laid_out(v, i).into_iter().map(|(at, _)| at).collect::<Vec<_>>()).collect::<Vec<_>>()
+    };
+    let two = crate::layout(&v.doc, "Two Content").unwrap().part.clone();
+    v.add_slide(1, Some(&two));
+    let before = places(&v);
+    for name in ["Two Content", "master"] {
+        let at = design(&v, name);
+        v.set_active(at);
+        let ids = v.slide(at).unwrap().frames.iter().filter(|f| f.placeholder.is_some()).map(|f| f.id).collect();
+        v.select_frames(ids);
+        v.delete_frames();
+        assert_eq!(places(&v), before, "{name}");
+        assert_eq!(places(&SlidesView::open(&v.save().unwrap()).unwrap()), before, "{name}, saved");
+    }
+    assert!(v.undo() && v.undo());
+    assert!(v.slides()[2].frames.iter().all(|f| f.shape.xfrm.is_none()));
+    assert_eq!(places(&v), before);
+}
+
+#[test]
+fn layouts_are_there_after_a_crash() {
+    use office_engine::collab::JournalTake;
+    let mut v = themed();
+    let saved = v.save().unwrap();
+    v.recovery_start();
+    let quote = design(&v, "Quote");
+    v.add_layout(quote, true);
+    v.insert_image(vec![0x89, 0x50, 0x4E, 0x47, 1, 2, 3], "image/png", 10.0, 10.0, "Dot");
+    v.insert_placeholder("body");
+    let copied = design(&v, "1_Quote");
+    v.add_layout(copied, true);
+    v.move_layout(copied, 0);
+    let JournalTake::Delta(delta) = v.recovery_take() else { panic!("no delta") };
+    let mut copy = SlidesView::open(&saved).unwrap();
+    assert!(copy.recovery_apply(&serde_json::from_str(&delta.to_string()).unwrap()));
+    // Wherever each says its namespaces.
+    let markup = |v: &mut SlidesView| {
+        let parts = design_parts(&v.save().unwrap()).into_iter();
+        let bare = |(part, xml): (String, String)| {
+            let mut root = office_core::xml::parse_element(&xml[xml.find("?>").map_or(0, |i| i + 2)..]).unwrap();
+            commands::drop_ns_decls(&mut root);
+            (part, root.to_xml_string())
+        };
+        parts.map(bare).collect::<Vec<_>>()
+    };
+    for (a, b) in markup(&mut copy).into_iter().zip(markup(&mut v)) {
+        assert_eq!(a, b);
+    }
+}

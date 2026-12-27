@@ -57,7 +57,7 @@ import { encodeLatexTag, parseLatexTag } from '../../math/latexTag'
 import { painterActions } from '../blocks'
 import type { Restack } from './arrange'
 import { DesignStrip } from './DesignStrip'
-import { Inspector, placeOfLayout } from './Inspector'
+import { canGroup, Inspector, placeOfLayout } from './Inspector'
 import { NotesPane } from './Notes'
 import type { Audience } from './audience'
 import { openAudience } from './audience'
@@ -557,6 +557,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
 
   // A picture, in the Images editor; saving there puts it back on every slide that shows it, as one change.
   const editImage = (id: string) => {
+    // One on a layout can't be put back from there.
+    if (engine.onDesigns) return false
     const el = engine.elements.find((x) => x.id === id)
     const bytes = el?.type === 'image' && el.media && !el.linkTag && !el.mathTag ? engine.doc.media(el.media) : undefined
     if (!el?.media || !bytes) return false
@@ -603,7 +605,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     }
     items.push({ label: 'Duplicate', icon: <Copy size={14} />, shortcut: keysFor('pptx.duplicate'), onSelect: () => engine.run({ cmd: 'duplicate' }) })
     if (croppable(el, ids.length)) items.push({ label: 'Crop', icon: <Crop size={14} />, onSelect: startCrop })
-    if (ids.length > 1) items.push({ label: 'Group', icon: <Group size={14} />, shortcut: keysFor('pptx.group'), separatorBefore: true, onSelect: () => engine.run({ cmd: 'group' }) })
+    if (ids.length > 1) items.push({ label: 'Group', disabled: !canGroup(engine), icon: <Group size={14} />, shortcut: keysFor('pptx.group'), separatorBefore: true, onSelect: () => engine.run({ cmd: 'group' }) })
     else if (el?.type === 'group') items.push({ label: 'Ungroup', icon: <Ungroup size={14} />, shortcut: keysFor('pptx.ungroup'), separatorBefore: true, onSelect: () => engine.run({ cmd: 'ungroup' }) })
     const can = engine.state.restack
     const layer = (label: string, how: Restack, icon: React.ReactNode, first = false): MenuEntry => ({

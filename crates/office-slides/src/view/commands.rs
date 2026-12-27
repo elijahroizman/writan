@@ -1246,6 +1246,10 @@ impl SlidesView {
 
     /// Groups the selected frames.
     pub fn group(&mut self, host: &mut dyn Measurer) {
+        // A layout's placeholders have to stay its own.
+        if self.sel.active >= super::DESIGNS && self.sel.frames.iter().any(|id| self.frame(*id).is_some_and(|f| f.placeholder.is_some())) {
+            return;
+        }
         let boxes = self.selected_boxes(host);
         if boxes.len() < 2 {
             return;

@@ -28,7 +28,22 @@ export const DesignStrip = memo(function DesignStrip({
     list.current?.querySelector('.slide-item.active')?.scrollIntoView({ block: 'nearest' })
   }, [activeIndex])
   return (
-    <div className="slide-list design-list" ref={list} role="listbox" aria-label="Layouts" tabIndex={0}>
+    <div
+      className="slide-list design-list"
+      ref={list}
+      role="listbox"
+      aria-label="Layouts"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key]
+        if (!step) return
+        const next = designs[designs.findIndex((d) => d.index === activeIndex) + step]
+        if (next) onSelect(next.index)
+        // The slide editor listens on the window; these keys are the sidebar's.
+        e.preventDefault()
+        e.stopPropagation()
+      }}
+    >
       {designs.map((d) => (
         <div
           key={d.id}
