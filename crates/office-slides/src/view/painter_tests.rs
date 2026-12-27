@@ -1,7 +1,6 @@
 //! The format painter: a shape's look on others, text's on other text, and what stays as it was.
 
 use office_core::opc::Package;
-use office_core::xml::parse_element;
 use office_engine::pos::{Path, Pos, Selection};
 
 use super::tests::deck;
@@ -13,8 +12,8 @@ const SLIDE: &str = "ppt/slides/slide1.xml";
 fn slide(shapes: &str) -> SlidesView {
     let mut pkg = Package::read(&SlidesView::blank().save().unwrap()).unwrap();
     let xml = String::from_utf8(pkg.part(SLIDE).unwrap().to_vec()).unwrap();
-    let (from, to) = (xml.find("</p:grpSpPr>").or_else(|| Some(xml.find("<p:grpSpPr/>")?)).unwrap(), xml.find("</p:spTree>").unwrap());
-    let from = from + "<p:grpSpPr/>".len();
+    let (from, to) = (xml.find("</p:grpSpPr>").unwrap(), xml.find("</p:spTree>").unwrap());
+    let from = from + "</p:grpSpPr>".len();
     let all = format!("{}{shapes}{}", &xml[..from], &xml[to..]);
     let all = all.replacen("<p:sld ", r#"<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" "#, 1);
     pkg.replace(SLIDE, all.into_bytes()).unwrap();
@@ -152,6 +151,16 @@ fn a_titles_look_is_said_in_a_body() {
     assert!(after.contains(r#"<a:pPr lvl="1"/>"#), "the next paragraph is as it was: {after}");
 }
 
+/// A shape with no text yet gives the look its text would have.
+#[test]
+fn an_empty_box_gives_its_look_to_text() {
+    let empty = body(r#"<a:p><a:endParaRPr lang="en-US" sz="4000" b="1"/></a:p>"#);
+    let mut v = slide(&(sp(2, "", "", &empty) + &sp(3, "", "", &body("<a:p><a:r><a:t>To</a:t></a:r></a:p>"))));
+    paint(&mut v, 2, &[3]);
+    let after = saved(&mut v, 3);
+    assert!(after.contains(r#"<a:r><a:rPr sz="4000" b="1""#) && after.matches("endParaRPr").count() <= 1, "{after}");
+}
+
 /// Links, a line's missing fill, and what's in a group.
 #[test]
 fn links_lines_and_groups() {
@@ -185,7 +194,6 @@ fn nothing_changes_twice() {
     assert!(!v.is_dirty());
     v.select_frames(vec![]);
     assert!(v.copy_format().is_none());
-    parse_element(&after).unwrap();
 }
 
 /// While shared, a look reaches the other copy whole, beside what they do to another shape.

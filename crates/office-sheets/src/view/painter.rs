@@ -72,16 +72,21 @@ impl SheetsView {
         {
             return false;
         }
-        let whole = |i: usize| FormatPatch { whole: Some(look.formats[i].clone()), ..Default::default() };
+        let whole = |i: usize| FormatPatch { whole: Some(Box::new(look.formats[i].clone())), ..Default::default() };
         let first = look.cells[0];
         if look.cells.iter().chain(lines).all(|&i| i == first) && (look.lines.is_none() || self.whole_lines(sheet, at).is_some()) {
             // A block that looks the same all over goes on as much as a block does.
             let at = if look.lines.is_none() && at.start == at.end { self.reaching(at, look.rows, look.cols) } else { at };
-            self.format_visible(sheet, at, &whole(first));
+            if self.whole_lines(sheet, at).is_some() {
+                self.format_visible(sheet, at, &whole(first));
+            } else {
+                let cells = self.visible(sheet, at, all_cells(at, MAX_TILED as usize));
+                self.format_cells(sheet, at, cells, &whole(first));
+            }
             return true;
         }
         let mut at = at;
-        self.history.begin_group(self.sel);
+        self.begin_group();
         if let Some((cols, lines)) = &look.lines {
             // Whole columns go on whole columns, from the one picked.
             let g = self.grid(sheet);
@@ -139,7 +144,7 @@ impl SheetsView {
                 self.format_cells(sheet, on, cells, patch);
             }
         }
-        self.history.end_group();
+        self.end_group();
         true
     }
 

@@ -127,16 +127,9 @@ fn settle_fonts(rpr: &mut Element, here: &Element, there: &Element) {
     patch_run_props(&own, rpr, &office_core::drawing::Theme::office());
 }
 
-/// What a selection covers of the paragraphs it's in.
-struct Reach {
-    from: Pos,
-    to: Pos,
-    /// Whole paragraphs, or a caret: their formatting counts, not only their text's.
-    paras: bool,
-}
-
 impl WordView {
-    fn reach(&self) -> Reach {
+    /// Where the selection starts and ends, without a paragraph it only touches the start of.
+    fn reach(&self) -> (Pos, Pos) {
         let blocks = self.blocks(self.story);
         let (from, mut to) = self.sel.ordered();
         // A selection that ends where a paragraph starts has none of that one.
@@ -146,8 +139,7 @@ impl WordView {
                 to = Pos::new(path, end);
             }
         }
-        let whole = from.offset == 0 && pos::para(blocks, &to.path).is_some_and(|p| to.offset == text::len(p));
-        Reach { paras: from == to || from.path != to.path || whole, from, to }
+        (from, to)
     }
 
     /// The `w:rPr` a paragraph and a run get from their styles and the document's defaults.
@@ -184,10 +176,10 @@ impl WordView {
         if self.picked.is_some() {
             return None;
         }
-        let reach = self.reach();
-        let p = pos::para(self.blocks(self.story), &reach.from.path)?;
+        let (from, to) = self.reach();
+        let p = pos::para(self.blocks(self.story), &from.path)?;
         // The first selected letter, or the one before the caret.
-        let at = if reach.from == reach.to { reach.from.offset } else { reach.from.offset + 1 };
+        let at = if from == to { from.offset } else { from.offset + 1 };
         let theme = self.theme();
         let mut run = match text::run_at(p, at) {
             Some(r) => run_markup(r, &theme),
@@ -200,7 +192,8 @@ impl WordView {
         let sheet = crate::style_sheet(&self.doc);
         let char_style = run.child(ns::W, "rStyle").and_then(val).map(str::to_string);
         let under = self.inherited(&Sheet::of(&sheet), p.props.style.as_deref(), char_style.as_deref());
-        let para = reach.paras.then(|| {
+        let whole = from == to || (from.offset == 0 && (from.path != to.path || to.offset == text::len(p)));
+        let para = whole.then(|| {
             let mut ppr = para_markup(p);
             keep(&mut ppr, None, PARA_KEEPS, PPR);
             ppr.to_xml_string()
@@ -219,8 +212,8 @@ impl WordView {
         if self.picked.is_some() {
             return false;
         }
-        let Reach { from, to, paras } = self.reach();
-        let ppr = look.para.as_deref().filter(|_| paras).and_then(read);
+        let (from, to) = self.reach();
+        let ppr = look.para.as_deref().and_then(read);
         let mut styled = true;
         let ppr = ppr.map(|mut ppr| {
             if elsewhere {
@@ -245,16 +238,12 @@ impl WordView {
         let char_style = own.child(ns::W, "rStyle").and_then(val).map(str::to_string);
         let sheet = crate::style_sheet(&self.doc);
         let sheet = Sheet::of(&sheet);
-        // What a run says in a paragraph of a style. Where the copied style goes along, it says only
-        // what it did there.
+        // What a run says in a paragraph of a style.
         let mut looks: HashMap<Option<String>, Element> = HashMap::new();
         let mut look_in = |style: Option<&str>| {
             looks
                 .entry(style.map(str::to_string))
                 .or_insert_with(|| {
-                    if ppr.is_some() && styled {
-                        return own.clone();
-                    }
                     let there = self.inherited(&sheet, style, char_style.as_deref());
                     let mut rpr = settle(&own, &under, &there, &RUN);
                     settle_fonts(&mut rpr, &under, &there);
@@ -272,8 +261,10 @@ impl WordView {
             if from == to {
                 (a, b) = para::word_at(&text::flat(before).text, from.offset);
             }
+            // Part of a paragraph takes only the text's look.
+            let whole = from == to || (a == 0 && b == len);
             let mut p = before.clone();
-            if let Some(ppr) = &ppr {
+            if let Some(ppr) = ppr.as_ref().filter(|_| whole) {
                 let mut new = ppr.clone();
                 keep(&mut new, before.origin.get().and_then(|o| o.child(ns::W, "pPr")), PARA_KEEPS, PPR);
                 if !new.same_content(&para_markup(before)) {
@@ -285,7 +276,7 @@ impl WordView {
             text::change_runs(&mut p, a, b, &|r| paint_run(r, &rpr, &theme));
             // The mark goes with a paragraph's end, and is all an empty paragraph shows. A change to
             // it can't be tracked where there's text.
-            if len == 0 || (from != to && paras && !self.tracking()) {
+            if len == 0 || (from != to && whole && !self.tracking()) {
                 let was = mark_markup(before, &theme);
                 let mut new = rpr.clone();
                 keep(&mut new, Some(&was), RUN_KEEPS, RPR);
@@ -313,7 +304,7 @@ impl WordView {
         let mut splices = Vec::new();
         for (path, before, mut p) in changed {
             if self.tracking() {
-                if ppr.is_some() && !same_para(&before, &p) {
+                if !same_para(&before, &p) {
                     self.mark_paragraph(&before, &mut p);
                 }
                 let mut ids = self.change_ids();

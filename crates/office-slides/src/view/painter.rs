@@ -207,8 +207,9 @@ impl SlidesView {
         (run, para)
     }
 
-    /// What the selection covers of the text being edited, as `(from, to, whole paragraphs)`.
-    fn text_reach(&self, blocks: &[Block]) -> Option<(Pos, Pos, bool)> {
+    /// Where the selection in the text being edited starts and ends, without a paragraph it only
+    /// touches the start of.
+    fn text_reach(&self, blocks: &[Block]) -> Option<(Pos, Pos)> {
         let (from, mut to) = self.sel.editing.as_ref()?.sel.ordered();
         if from.path != to.path && to.offset == 0 {
             if let Some(path) = pos::prev_para(blocks, &to.path) {
@@ -216,9 +217,7 @@ impl SlidesView {
                 to = Pos::new(path, end);
             }
         }
-        let whole = from.offset == 0 && pos::para(blocks, &to.path).is_some_and(|p| to.offset == run_text::len(p));
-        let paras = from == to || from.path != to.path || whole;
-        Some((from, to, paras))
+        Some((from, to))
     }
 
     /// How the selected shape, or the text being edited, looks (JSON), for
@@ -233,9 +232,10 @@ impl SlidesView {
         let f = first_look(&top)?;
         let look = if self.sel.editing.is_some() {
             let blocks = frame_blocks(f);
-            let (from, to, paras) = self.text_reach(&blocks)?;
+            let (from, to) = self.text_reach(&blocks)?;
             let at = if from == to { from.offset } else { from.offset + 1 };
             let p = pos::para(&blocks, &from.path)?;
+            let paras = from == to || (from.offset == 0 && (from.path != to.path || to.offset == run_text::len(p)));
             Look { shape: None, text: Some(self.text_look(slide, f, p, at, cell_of(&from.path), paras)) }
         } else {
             let first = match &f.content {
@@ -263,6 +263,7 @@ impl SlidesView {
         if let Some(pending) = &self.pending {
             patch_run_props(pending, &mut run);
         }
+        run.local = "rPr".into();
         run.clear(ns::A, RUN_KEEPS);
         drop_attrs(&mut run, RUN_ATTRS);
         let (under, para_under) = self.under(slide, f, p, cell);
@@ -308,7 +309,7 @@ impl SlidesView {
             let (Some(ink), Some(f)) = (&ink, after.frames.iter_mut().find(|f| f.id == e.frame)) else { return false };
             let was = f.clone();
             let blocks = frame_blocks(&was);
-            let Some((from, to, paras)) = self.text_reach(&blocks) else { return false };
+            let Some((from, to)) = self.text_reach(&blocks) else { return false };
             let mut pending = None;
             with_frame_blocks(f, |blocks| {
                 for path in pos::paras_between(blocks, &from.path, &to.path) {
@@ -318,7 +319,7 @@ impl SlidesView {
                     if from == to {
                         (a, b) = para::word_at(&run_text::flat(p).text, from.offset);
                     }
-                    let reach = if paras { Reach::Para(a, b) } else { Reach::Text(a, b) };
+                    let reach = if from == to || (a == 0 && b == len) { Reach::Para(a, b) } else { Reach::Text(a, b) };
                     let rpr = self.paint_para(slide, &was, p, cell_of(&path), ink, reach);
                     // No word at the caret: what's typed there looks so.
                     if from == to && a == b && len > 0 {

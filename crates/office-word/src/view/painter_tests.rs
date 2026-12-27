@@ -136,6 +136,23 @@ fn text_looks_the_same_under_another_style() {
     assert_eq!(looks(&v, 1, 0).bold, looks(&v, 0, 0).bold);
 }
 
+/// Across paragraphs, only those selected whole take the paragraph's formatting.
+#[test]
+fn a_paragraph_selected_in_part_stays_as_it_is() {
+    let p = |text| format!("<w:p>{}</w:p>", run("", text));
+    let mut v = doc(&format!("<w:p>{HEAD}{}</w:p>{}{}{}", run("", "Title"), p("one two"), p("whole"), p("three four")));
+    select(&mut v, 0, 0, 5);
+    let look = v.copy_format().unwrap();
+    v.set_selection(Selection { anchor: Pos::new(Path::top(1), 4), focus: Pos::new(Path::top(3), 5) });
+    assert!(v.paint_format(&look, false));
+    let after = saved(&mut v);
+    assert_eq!([1, 2, 3].map(|i: usize| after[i].contains("Heading1")), [false, true, false]);
+    assert!(after[1].contains(r#"<w:sz w:val="32"/>"#) && after[3].contains(r#"<w:sz w:val="32"/>"#));
+    // Copied from part of one to part of another, it's only the text's.
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 2), focus: Pos::new(Path::top(1), 2) });
+    assert!(v.copy_format().unwrap().contains(r#""para":null"#));
+}
+
 /// Painting what's there already isn't a change.
 #[test]
 fn the_same_formatting_again_changes_nothing() {
