@@ -3191,7 +3191,7 @@ fn step_char(blocks: &[Block], at: &Pos, forward: bool) -> Pos {
     }
 }
 
-fn find_mut<'a>(el: &'a mut Element, ns_: &str, local: &str) -> Option<&'a mut Element> {
+pub(super) fn find_mut<'a>(el: &'a mut Element, ns_: &str, local: &str) -> Option<&'a mut Element> {
     if el.is(ns_, local) {
         return Some(el);
     }
@@ -3204,7 +3204,7 @@ fn find_mut<'a>(el: &'a mut Element, ns_: &str, local: &str) -> Option<&'a mut E
 }
 
 /// The children of `w:tcPr`, in schema order.
-const TC_PR: &[&[&str]] = &[
+pub(super) const TC_PR: &[&[&str]] = &[
     &["cnfStyle"],
     &["tcW"],
     &["gridSpan"],

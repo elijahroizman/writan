@@ -373,6 +373,8 @@ export interface CellInfo {
   valign: string | null
   wrap: boolean
   merged: boolean
+  /** The last row and column of the merged cells it's the first of. */
+  reaches?: [number, number]
   /** The cell's data validation: the list it offers and its input message. */
   validation?: { list: string[] | null; promptTitle: string | null; prompt: string | null }
   /** The same rule as the inspector edits it. */
@@ -716,6 +718,19 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
       }
       return e
     })
+  }
+
+  get selectionKey() {
+    return JSON.stringify([this.state.sheet, this.range])
+  }
+
+  get commandsHere() {
+    return !!this.module.hasOnDemand()
+  }
+
+  /** Loads the format painter's code. */
+  loadCommands(): Promise<void> {
+    return loadOnDemand('sheets', this.module)
   }
 
   copyFormat() {

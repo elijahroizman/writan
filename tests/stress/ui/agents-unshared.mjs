@@ -203,6 +203,8 @@ try {
   check('edit_picture gives a floating drawing alt text', !boxed.error && boxed.text.includes('alt text “A box of tea”') && (await readDrawn()).includes('[picture, alt text “A box of tea”]'), boxed.text)
   const second = await codex.call('edit_picture', { document: drawn, paragraph: 1, picture: 2, alt_text: 'A lid' })
   check('…and another anchored with it its own', !second.error && (await readDrawn()).includes('[picture, alt text “A box of tea”][picture, alt text “A lid”]Words'), second.text)
+  const alike = await codex.call('edit_picture', { document: drawn, paragraph: 1, picture: 2, like: 1 })
+  check('…and the look of another', !alike.error, alike.text)
   const plainBox = await codex.call('edit_picture', { document: drawn, paragraph: 1, decorative: true })
   check('…and marks it decorative', !plainBox.error && (await readDrawn()).includes('[picture, decorative]'), plainBox.text)
   const before = await readDrawn()

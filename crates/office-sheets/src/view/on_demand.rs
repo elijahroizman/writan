@@ -1,10 +1,10 @@
 //! Drawing that only sheets with text boxes, shapes, slicers or controls need (see
 //! [`office_engine::on_demand`]). Most of it is PowerPoint's. A chart grouped with shapes isn't drawn
-//! here, but by itself, from the cells.
+//! here, but by itself, from the cells. The format painter is here too, which few open a workbook for.
 
 use office_core::formats::diagram::as_slide_shape;
 use office_core::formats::xlsx::drawings;
-use office_core::model::{Document, SheetPicture};
+use office_core::model::{Document, Range, SheetPicture};
 use office_core::units::Emu;
 use office_core::xml::{ns, Element, Node};
 use office_engine::display::Item;
@@ -16,6 +16,7 @@ pub use office_engine::on_demand::{arrived, is_here, wanted};
 
 use super::controls;
 use super::slicers::{self, Labels};
+use super::SheetsView;
 
 /// EMUs in a pixel at 96 dpi.
 const EMU_PX: f64 = 9525.0;
@@ -27,6 +28,33 @@ on_demand! {
     ) -> Vec<Item>, else Vec::new();
     {
         paint(doc, ctx, drawn, labels, sheet, picture, size).unwrap_or_default()
+    }
+
+    /// What the format painter copies, and painting it.
+    fn read_look(view: &mut SheetsView, sheet: usize, range: Range, exact: bool) -> Option<String>, else None;
+    {
+        view.read_look(sheet, range, exact)
+    }
+
+    fn give_look(view: &mut SheetsView, sheet: usize, at: Range, look: &str, exact: bool) -> bool, else false;
+    {
+        view.give_look(sheet, at, look, exact)
+    }
+}
+
+impl SheetsView {
+    /// How the cells of `range` look (JSON), for [`SheetsView::paint_format`]. `exact`: just those
+    /// cells, also where they're all of a column or a row.
+    pub fn copy_format(&mut self, sheet: usize, range: Range, exact: bool) -> Option<String> {
+        read_look(self, sheet, range, exact)
+    }
+
+    /// Makes the cells of `at` look as copied, as one change. One cell's look goes on all of them, and
+    /// a block's as a paste puts a block: once from the first cell, or over and over in a selection
+    /// that's a whole number of blocks. Rows a filter hides stay as they are.
+    /// `exact`: a block repeats to the end of `at`, also past the cells in use of a whole column.
+    pub fn paint_format(&mut self, sheet: usize, at: Range, look: &str, exact: bool) -> bool {
+        give_look(self, sheet, at, look, exact)
     }
 }
 

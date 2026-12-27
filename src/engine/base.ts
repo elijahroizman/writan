@@ -136,6 +136,21 @@ export abstract class OfficeEngineBase<TDoc extends WasmDocBase> implements Pain
     })
   }
 
+  /** Whether the code of the commands that load on demand is here (engine/onDemand.ts). */
+  get commandsHere(): boolean {
+    return true
+  }
+
+  loadCommands(): Promise<void> {
+    return Promise.resolve()
+  }
+
+  /** What's selected, as something to compare. */
+  get selectionKey(): string {
+    return ''
+  }
+
+  /** Null, and `paintFormat` false, while `commandsHere` is false. */
   abstract copyFormat(): string | null
   abstract paintFormat(look: string, elsewhere: boolean): boolean
 

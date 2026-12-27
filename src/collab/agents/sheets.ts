@@ -46,7 +46,7 @@ export const SHEETS_TOOLS: Tool[] = [
         document: doc,
         sheet,
         range,
-        like: { type: 'string', description: 'Cells on the sheet to copy all the formatting of, before the rest. A block of them repeats over `range`.' },
+        like: { type: 'string', description: 'Cells on the sheet to copy all the formatting of, conditional formatting too, before the rest. A block of them repeats over `range`, with its merged cells.' },
         bold: { type: 'boolean' },
         italic: { type: 'boolean' },
         underline: { type: 'boolean' },

@@ -579,14 +579,14 @@ pub(super) fn table_flags(t: &Table) -> [(&'static str, bool); 6] {
 
 /// A part of a table that its style has a look for, and which of a cell's sides are the part's own: its top,
 /// right, bottom and left. The others are inside the part.
-struct Part {
-    name: &'static str,
-    edges: [bool; 4],
+pub(super) struct Part {
+    pub name: &'static str,
+    pub edges: [bool; 4],
 }
 
 /// Which conditional parts of a table style apply to a cell, from most to least specific, as
 /// the table's `w:tblLook` turns them on.
-fn cell_parts(t: &Table, bands: [Option<u32>; 2], row: usize, col: usize) -> Vec<Part> {
+pub(super) fn cell_parts(t: &Table, bands: [Option<u32>; 2], row: usize, col: usize) -> Vec<Part> {
     let [first_row, last_row, first_col, last_col, h_band, v_band] = table_flags(t).map(|f| f.1);
     let rows = t.rows.len();
     let cols = t.columns.len().max(1);

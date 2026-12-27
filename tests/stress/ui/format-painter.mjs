@@ -50,7 +50,9 @@ try {
 
   const target = await at(1, 6, 11)
   await pick(0, 0, 4)
+  check('Word: the painter’s code isn’t loaded until it’s wanted', await page.evaluate(() => !window.__docxEditor.commandsHere))
   await brush.click()
+  await page.waitForFunction(() => window.__docxEditor.commandsHere)
   check('Word: the brush is on after a click', await on())
   await page.mouse.dblclick(target.x, target.y)
   const [painted, beside] = [await looks(1, 7), await looks(1, 1)]
@@ -69,6 +71,23 @@ try {
   check('Word: both paragraphs are centered headings, and Escape turned it off', !(await on()) && paras.every((p) => p.style === 'Heading1' && p.align === 'center'), JSON.stringify(paras))
   await word({ cmd: 'undo' })
   check('Word: one undo takes back one', (await looks(2, 1)).style !== 'Heading1' && (await looks(1, 1)).style === 'Heading1')
+
+  // A table's cell takes the shading and lines of one clicked from.
+  await pick(2, 24, 24)
+  await word({ cmd: 'enter' })
+  await word({ cmd: 'insertTable', rows: 2, cols: 2 })
+  const path = await page.evaluate(() => JSON.parse(window.__docxEditor.doc.paragraphs()).find((p) => p.path.length === 4).path)
+  const caret = async (r, c) => word({ cmd: 'select', anchor: [[path[0], r, c, 0], 0], focus: [[path[0], r, c, 0], 0] })
+  await caret(1, 1)
+  const [cp, cx, cy] = await page.evaluate(() => window.__docxEditor.overlay.caret)
+  await caret(0, 0)
+  await word({ cmd: 'table', op: 'fill', color: 'DDEBF7' })
+  await brush.click()
+  const onCell = await page.evaluate(([p, x, y]) => window.__docxEditor.toClient(p, x + 10, y + 5), [cp, cx, cy])
+  await page.mouse.click(onCell.x, onCell.y)
+  await caret(1, 1)
+  const shaded = await page.evaluate(() => JSON.parse(window.__docxEditor.copyFormat()).cell[0])
+  check('Word: a cell clicked takes the shading', shaded.includes('DDEBF7') && !(await on()), shaded)
 
   // The keys, on another document too.
   await pick(0, 0, 4)
@@ -116,6 +135,16 @@ try {
   check('Excel: while painting, a double-click paints and doesn’t edit', (await on()) && (await cell(1, 1)).display === '$8.00' && (await view.locator('.sg-editor').count()) === 0)
   await brush.click()
   check('Excel: a click on the brush turns it off', !(await on()))
+  // Merged cells and conditional formatting go along.
+  await sheet({ cmd: 'merge', range: { r0: 4, c0: 0, r1: 4, c1: 1 } })
+  await sheet({ cmd: 'setConditional', rule: { range: 'A5:B5', kind: 'cellIs', operator: 'greaterThan', value1: '3', fill: 'FFC7CE' } })
+  const merged = await cellAt(4, 0)
+  await page.mouse.click(merged.x, merged.y)
+  await brush.click()
+  const d7 = await cellAt(6, 3)
+  await page.mouse.click(d7.x, d7.y)
+  const rules = await page.evaluate(() => JSON.parse(window.__sheets.doc.conditionalRules(0)).map((r) => r.range))
+  check('Excel: merged cells and conditional formatting go along', (await cell(6, 3)).merged === true && rules.length === 1 && rules[0] === 'A5:B5 D7:E7', JSON.stringify([await cell(6, 3), rules]))
 
   // ── PowerPoint
   await open('pptx')
@@ -151,6 +180,23 @@ try {
   await deck({ cmd: 'undo' })
   s = await el(b)
   check('PowerPoint: one undo takes it back', !s.textStyle.bold && !s.shapeStyle.fillColor?.toUpperCase().endsWith('C00000'), JSON.stringify(s))
+  // A table takes another's style, and a cell another's fill.
+  const tables = []
+  for (const y of [420, 560]) {
+    tables.push(Number(await deck({ cmd: 'insertTable', rows: 2, cols: 2 })))
+    await deck({ cmd: 'setBox', id: tables.at(-1), x: 60, y, w: 400, h: 80, rot: 0 })
+  }
+  const table = (id) => page.evaluate((id) => window.__slides.elements.find((x) => x.id === String(id)).table, id)
+  await deck({ cmd: 'selectFrames', ids: [tables[0]] })
+  await deck({ cmd: 'table', op: 'style', value: '{073A0DAA-6AF3-43AB-8588-CEC1D06C72B9}' })
+  await deck({ cmd: 'table', op: 'banded', value: null })
+  await brush.click()
+  const onTable = await slideAt(62, 562)
+  await page.mouse.click(onTable.x, onTable.y)
+  const [t1, t2] = [await table(tables[0]), await table(tables[1])]
+  check('PowerPoint: a table takes another’s style', JSON.stringify(t1) === JSON.stringify(t2) && !(await on()), JSON.stringify([t1, t2]))
+  await deck({ cmd: 'selectFrames', ids: tables })
+  await deck({ cmd: 'delete' })
   // Everything a drag on the slide goes around.
   await deck({ cmd: 'selectFrames', ids: [Number(a)] })
   await brush.click()
