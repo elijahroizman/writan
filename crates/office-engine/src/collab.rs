@@ -1022,8 +1022,6 @@ fn joined<S>((mut back, steps): (Vec<S>, Vec<S>)) -> Vec<S> {
 fn apply<V: Shared>(v: &mut V, body: &Value, media: &mut HashSet<String>, since: Option<&[(bool, &V::Step)]>) -> Option<Vec<V::Step>> {
     take_media(v.doc(), &body["media"], media);
     v.take_extra(&body["extra"]);
-    // Again, for the pictures whose parts came with that, or come with the steps.
-    take_media(v.doc(), &body["media"], media);
     let mut done = Vec::new();
     for s in body["steps"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
         match v.take_step(s, since) {
@@ -1045,7 +1043,6 @@ fn apply<V: Shared>(v: &mut V, body: &Value, media: &mut HashSet<String>, since:
             return None;
         }
     }
-    take_media(v.doc(), &body["media"], media);
     Some(done)
 }
 
@@ -1353,7 +1350,7 @@ fn send_media(doc: &Document, known: &mut HashSet<String>) -> Value {
         if known.contains(&m.id) {
             continue;
         }
-        // Every copy has the file's own pictures, though it may not have read that part of it yet.
+        // Every copy has the file's own pictures, and gets the parts that changes add with those.
         if matches!(m.data, MediaData::InPackage) {
             out.push(json!({ "id": m.id, "type": m.content_type }));
         } else if let Ok(bytes) = doc.media_bytes(&m.id) {
@@ -1373,7 +1370,8 @@ fn take_media(doc: &mut Document, sent: &Value, known: &mut HashSet<String>) {
         }
         let data = match m["bytes"].as_str() {
             Some(bytes) => unbase64(bytes).map(|b| MediaData::Bytes(b.into())),
-            None => doc.package.as_ref().is_some_and(|p| p.has(id)).then_some(MediaData::InPackage),
+            // Its part can still be on its way, in this change or one after it.
+            None => Some(MediaData::InPackage),
         };
         let Some(data) = data else { continue };
         known.insert(id.to_string());

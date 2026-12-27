@@ -537,6 +537,13 @@ fn share(body: &str, header: &str) -> office_engine::collab::TestRoom<WordView> 
 fn a_picture_copied_out_of_a_box_reaches_everyone() {
     let mut room = share(&(para("First") + &both(&text_box(20, 100)) + &para("Last")), &para("Header"));
     let mut host = FixedMeasurer::default();
+    // Two changes wait as it's put in, and the first of them goes before it.
+    for (at, text) in [(0, "a"), (2, "b")] {
+        let v = &mut room.views[0];
+        v.set_selection(Selection::caret(Pos::new(Path::top(at), 0)));
+        v.insert_text(text);
+        room.send(0);
+    }
     let v = &mut room.views[0];
     click_text(v, &mut host, "Boxed");
     v.insert_image(vec![7, 7], "image/png", 10.0, 10.0);
