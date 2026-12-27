@@ -144,7 +144,7 @@ export function codesOf(runs: HeaderRun[], normal: number): string {
     if (!now.shadow !== !look.shadow) out += '&H'
     if (now.color !== look.color) out += `&K${look.color ?? '01+000'}`
     const sized = now.size !== look.size
-    if (sized) out += `&${look.size ?? normal}`
+    if (sized) out += `&${Math.round(look.size ?? normal)}`
     // A number right after a size would be part of it, so the font comes between.
     if (now.font !== look.font || !now.bold !== !look.bold || !now.italic !== !look.italic || (sized && /^\d/.test(text))) {
       out += `&"${look.font ?? '-'},${[look.bold && 'Bold', look.italic && 'Italic'].filter(Boolean).join(' ') || 'Regular'}"`
