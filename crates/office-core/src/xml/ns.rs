@@ -9,6 +9,8 @@ pub const P: &str = "http://schemas.openxmlformats.org/presentationml/2006/main"
 pub const X: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 pub const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 pub const PIC: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+/// VML, the drawing markup of older Words, which Word still writes for a picture that is a bullet.
+pub const VML: &str = "urn:schemas-microsoft-com:vml";
 pub const WP: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
 pub const XDR: &str = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
 pub const CX: &str = "http://schemas.microsoft.com/office/drawing/2014/chartex";

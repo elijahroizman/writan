@@ -506,18 +506,33 @@ impl WordView {
         // Each goes after the change to what it'll be based on, so none is ever based on itself, and is taken out
         // after what was based on it. What's put back or changed goes before the text, what's taken out after.
         let mut puts = 0;
+        // Styles that are based on nothing for now, since each of a ring waits for the next.
+        let mut loose: Vec<String> = Vec::new();
         while !back.is_empty() {
             let waits = |s: &StyleStep| {
                 back.iter().any(|o| match &s.after {
                     // Through the styles between them that stay as they are.
                     Some(after) => {
                         let base = base_of(after).unwrap_or_default();
-                        o.id != s.id && o.after.is_some() && (base == o.id || w.styles.chain(base).iter().any(|b| b.id == o.id))
+                        o.id != s.id
+                            && o.after.is_some()
+                            && !loose.contains(&o.id)
+                            && (base == o.id || w.styles.chain(base).iter().any(|b| b.id == o.id))
                     }
                     None => o.before.as_ref().is_some_and(|o| base_of(o) == Some(&s.id)),
                 })
             };
-            let i = back.iter().position(|s| !waits(s)).unwrap_or(0);
+            let Some(i) = back.iter().position(|s| !waits(s)) else {
+                // One is taken off its base first, and put on its new one in its turn.
+                let ring = back.iter_mut().find(|s| s.after.is_some() && s.before.is_some() && !loose.contains(&s.id));
+                let Some((s, mut off)) = ring.and_then(|s| s.after.clone().map(|a| (s, a))) else { break };
+                off.clear(ns::W, &["basedOn"]);
+                out.insert(puts, WStep::Style(Box::new(StyleStep { after: Some(off.clone()), ..s.clone() })));
+                puts += 1;
+                loose.push(s.id.clone());
+                s.before = Some(off);
+                continue;
+            };
             let s = back.remove(i);
             let at = if s.after.is_some() { puts } else { out.len() };
             puts += usize::from(s.after.is_some());

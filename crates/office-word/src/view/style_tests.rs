@@ -585,6 +585,41 @@ fn an_agents_styles_go_and_come_back_in_order() {
 }
 
 #[test]
+fn an_agents_rearranging_goes_back_however_the_styles_were_based() {
+    const IDS: [&str; 3] = ["One", "Two", "Three"];
+    // What each of the three is based on, by number, or 3 for Normal; and whether that goes round.
+    let bases = |n: usize| [n % 4, n / 4 % 4, n / 16];
+    let round = |b: [usize; 3]| (0..3).any(|i| b[i] == i || b[i] < 3 && (b[b[i]] == i || b[b[i]] < 3 && b[b[b[i]]] == i));
+    let all: Vec<_> = (0..64).map(bases).filter(|b| !round(*b)).collect();
+    assert_eq!(all.len(), 16);
+    let based = |v: &mut WordView, bases: [usize; 3]| {
+        for id in IDS {
+            v.save_style(&draft(json!({ "id": id, "basedOn": "Normal" }))).unwrap();
+        }
+        // One whose base is on nothing else to come goes first; any order works from Normal.
+        for (i, id) in IDS.into_iter().enumerate() {
+            v.save_style(&draft(json!({ "id": id, "basedOn": IDS.get(bases[i]).unwrap_or(&"Normal") }))).unwrap();
+        }
+    };
+    each_case((0..all.len() * all.len()).collect::<Vec<_>>(), |n| {
+        let mut room = room(2);
+        for id in IDS {
+            room.views[0].save_style(&draft(json!({ "name": id, "take": "nothing" }))).unwrap();
+        }
+        based(&mut room.views[0], all[n / all.len()]);
+        room.sync();
+        room.views[0].collab_watch("c1");
+        let was = sheet(&mut room.views[0]);
+        based(&mut room.views[1], all[n % all.len()]);
+        room.sync();
+        room.views[0].collab_undo("c1", 0, false);
+        room.sync();
+        assert_eq!(sheet(&mut room.views[0]), was);
+        agree(&mut room);
+    });
+}
+
+#[test]
 fn undo_goes_by_the_styles_there_are_now() {
     // Back to a style someone deleted since: only out of the one it's in.
     let mut room = room(2);

@@ -267,7 +267,7 @@ fn random_changes_to_lists_converge() {
                 let style = ["", "Heading1", "Heading2"][n as usize / 3 % 3];
                 json!({ "format": format, "text": text, "start": n % 5, "textAt": 360 * (n % 4), "style": style })
             };
-            match next(8) {
+            match next(12) {
                 0 => v.list(Some([ListKind::Bullets, ListKind::Numbers][next(2) as usize])),
                 1..=3 => {
                     let mut set = level(next(60));
@@ -282,6 +282,17 @@ fn random_changes_to_lists_converge() {
                 4 => v.indent(1),
                 5 => _ = v.undo(),
                 6 => _ = v.redo(),
+                7 => _ = v.restart_list([None, Some(1), Some(4)][next(3) as usize]),
+                8 => _ = v.save_style(&serde_json::from_value(json!({ "id": "Heading1", "take": "look" })).unwrap()),
+                9 => {
+                    let name = ["", "Clauses", "Points"][next(3) as usize];
+                    v.save_list(&serde_json::from_value(json!({ "name": name })).unwrap());
+                }
+                10 => {
+                    if let Some(s) = v.list_styles().first() {
+                        save(v, json!({ "style": s.id }));
+                    }
+                }
                 _ => room.sync(),
             }
         }
@@ -302,4 +313,173 @@ fn random_changes_to_lists_converge() {
             }
         }
     });
+}
+
+#[test]
+fn a_list_starts_again_and_goes_on() {
+    let mut v = WordView::open(&open(&["One", "Two", "Under", "Three", "Text", "Four"])).unwrap();
+    select(&mut v, 0, 3);
+    save(&mut v, json!({ "levels": legal() }));
+    select(&mut v, 2, 2);
+    v.indent(1);
+    select(&mut v, 5, 5);
+    v.list(Some(ListKind::Numbers));
+    assert_eq!(labels(&v), ["1", "2", "2.1", "3", "", "1."]);
+    // From the second on, at 5. What was before stays, and so does the list after.
+    select(&mut v, 1, 1);
+    assert_eq!(v.list_look().unwrap().number, 2);
+    assert!(v.restart_list(Some(5)));
+    assert_eq!(labels(&v), ["1", "5", "5.1", "6", "", "1."]);
+    let mut again = WordView::open(&v.save().unwrap()).unwrap();
+    assert_eq!(labels(&again), labels(&v));
+    // On from the one before again, and the last list from it too.
+    select(&mut again, 1, 1);
+    assert!(again.restart_list(None));
+    assert_eq!(labels(&again), ["1", "2", "2.1", "3", "", "1."]);
+    select(&mut again, 5, 5);
+    assert!(again.restart_list(None));
+    assert_eq!(labels(&again), ["1", "2", "2.1", "3", "", "4"]);
+    v.undo();
+    assert_eq!(labels(&v), ["1", "2", "2.1", "3", "", "1."]);
+    // There's nothing for the first to go on from.
+    select(&mut v, 0, 0);
+    assert!(!v.restart_list(None));
+}
+
+#[test]
+fn a_style_takes_the_list_its_paragraph_is_in() {
+    let mut v = WordView::open(&open(&["One", "Two", "Three"])).unwrap();
+    select(&mut v, 0, 1);
+    save(&mut v, json!({ "levels": legal() }));
+    select(&mut v, 1, 1);
+    v.indent(1);
+    let style = |v: &mut WordView, draft: Value| v.save_style(&serde_json::from_value(draft).unwrap()).unwrap();
+    let id = style(&mut v, json!({ "name": "Sub clause" }));
+    assert_eq!(labels(&v), ["1", "1.1", ""]);
+    let doc = plain(&part(&mut v, "word/document.xml"));
+    assert_eq!(doc.matches("numPr>").count(), 2, "only the first has a list of its own now: {doc}");
+    // Another paragraph in the style is in the list.
+    select(&mut v, 2, 2);
+    v.set_style(&id);
+    assert_eq!(labels(&v), ["1", "1.1", "1.2"]);
+    // Taken out of it, the style can be too.
+    v.list(None);
+    assert_eq!(labels(&v), ["1", "1.1", ""]);
+    style(&mut v, json!({ "id": id, "take": "look" }));
+    assert_eq!(labels(&v), ["1", "", ""]);
+    let mut again = WordView::open(&v.save().unwrap()).unwrap();
+    assert_eq!(labels(&again), ["1", "", ""]);
+    v.undo();
+    assert_eq!(labels(&v), ["1", "1.1", ""]);
+    // And one of Word's own styles takes over a list its paragraph was put in.
+    select(&mut again, 2, 2);
+    again.set_style("Heading1");
+    again.list(Some(ListKind::Bullets));
+    style(&mut again, json!({ "id": "Heading1", "take": "look" }));
+    select(&mut again, 1, 1);
+    again.set_style("Heading1");
+    assert_eq!(labels(&again), ["1", "•", "•"]);
+}
+
+#[test]
+fn a_number_has_a_look_of_its_own() {
+    let mut v = WordView::open(&open(&["One"])).unwrap();
+    select(&mut v, 0, 0);
+    save(
+        &mut v,
+        json!({ "levels": [{ "format": "decimal", "text": "%1.", "font": "Georgia", "size": 28, "bold": true, "italic": false, "color": "C00000" }] }),
+    );
+    let rpr = |v: &mut WordView| {
+        let root = part(v, "word/numbering.xml");
+        root.children_named(ns::W, "abstractNum").last().and_then(|a| a.path(ns::W, &["lvl", "rPr"])).map(plain).unwrap_or_default()
+    };
+    assert_eq!(
+        rpr(&mut v),
+        r#"<w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia" w:cs="Georgia"/><w:b/><w:bCs/><w:i w:val="0"/><w:iCs w:val="0"/><w:color w:val="C00000"/><w:sz w:val="28"/><w:szCs w:val="28"/></w:rPr>"#
+    );
+    let first = v.list_look().unwrap().levels.swap_remove(0);
+    assert_eq!(
+        (first.font.as_deref(), first.size, first.bold, first.color.as_deref()),
+        (Some("Georgia"), Some(28), Some(true), Some("C00000"))
+    );
+    save(&mut v, json!({ "levels": [{ "font": "", "size": 0, "color": "" }] }));
+    assert_eq!(rpr(&mut v), r#"<w:rPr><w:b/><w:bCs/><w:i w:val="0"/><w:iCs w:val="0"/></w:rPr>"#);
+}
+
+/// A PNG twice as wide as high, as far as its size says.
+fn png() -> Vec<u8> {
+    let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    b.extend([0, 0, 0, 8, 0, 0, 0, 4, 8, 6, 0, 0, 0]);
+    b
+}
+
+#[test]
+fn a_picture_is_a_bullet() {
+    let b = open(&["One", "Two"]);
+    let mut room: TestRoom<WordView> = TestRoom::from_views((0..2).map(|_| WordView::open(&b).unwrap()).collect());
+    let v = &mut room.views[0];
+    select(v, 0, 1);
+    let id = v.add_bullet_picture(png(), "image/png").unwrap();
+    assert_eq!(v.add_bullet_picture(png(), "image/png"), Some(id.clone()), "the same one once");
+    save(v, json!({ "levels": [{ "picture": id }] }));
+    room.sync();
+    for v in &mut room.views {
+        select(v, 0, 0);
+        let look = v.list_look().unwrap();
+        assert_eq!((look.levels[0].format.as_deref(), look.levels[0].picture.as_deref()), (Some("bullet"), Some(id.as_str())));
+        // Saved, opened again and drawn.
+        let mut again = WordView::open(&v.save().unwrap()).unwrap();
+        select(&mut again, 0, 0);
+        let look = again.list_look().unwrap();
+        let media = look.pictures[0].1.clone();
+        assert_eq!(again.doc.package.as_ref().unwrap().part(&media).unwrap(), png());
+        let mut host = office_engine::measure::FixedMeasurer::default();
+        again.layout(&mut host);
+        let drawn = again.paint(&mut host, 0).items;
+        let image = drawn.iter().find_map(|i| if let Item::Image { w, h, media: m, .. } = i { Some((*w, *h, m.clone())) } else { None });
+        let (w, h, m) = image.expect("the picture is drawn");
+        assert!(m == media && (w - 2.0 * h).abs() < 0.02 && h > 10.0, "{w} {h} {m}");
+    }
+    // A bullet of text instead leaves none.
+    let v = &mut room.views[0];
+    save(v, json!({ "levels": [{ "text": "–" }] }));
+    assert!(!plain(&part(v, "word/numbering.xml")).contains("lvlPicBulletId"));
+    assert_eq!(labels(v), ["–", "–"]);
+}
+
+#[test]
+fn levels_with_a_name_are_a_list_style() {
+    let mut v = WordView::open(&open(&["One", "Two", "Three"])).unwrap();
+    select(&mut v, 0, 0);
+    save(&mut v, json!({ "levels": legal(), "name": "Clauses" }));
+    let styles = v.list_styles();
+    assert_eq!((styles.len(), styles[0].name.as_str()), (1, "Clauses"));
+    let id = styles[0].id.clone();
+    let mut v = WordView::open(&v.save().unwrap()).unwrap();
+    assert!(plain(&part(&mut v, "word/numbering.xml")).contains(&format!(r#"<w:styleLink w:val="{id}"/>"#)));
+    // Another paragraph goes in it, and a change to it is a change to both.
+    select(&mut v, 2, 2);
+    save(&mut v, json!({ "style": id }));
+    save(&mut v, json!({ "levels": [{ "text": "%1)" }], "name": "Terms" }));
+    assert_eq!(labels(&v), ["1)", "", "2)"]);
+    assert_eq!(v.list_styles()[0].name, "Terms");
+    assert_eq!(v.list_look().unwrap().style, Some((id.clone(), "Terms".into())));
+    // A name another style has isn't free.
+    assert!(!v.save_list(&serde_json::from_value(json!({ "levels": [{ "text": "x" }], "name": "Normal" })).unwrap()));
+    assert_eq!(labels(&v), ["1)", "", "2)"]);
+    // A list that has its levels from the style keeps them when it's no style any more.
+    let num = r#"<w:abstractNum w:abstractNumId="77"><w:multiLevelType w:val="multilevel"/><w:numStyleLink w:val="ID"/></w:abstractNum><w:num w:numId="1">"#;
+    let list = crate::list_of(&v.doc, pos::para(v.blocks(StoryId::Body), &Path::top(0)).unwrap()).unwrap().0;
+    let own = format!(r#"<w:num w:numId="{list}">"#);
+    let extra = num.replace("ID", &id).replace(r#"<w:num w:numId="1">"#, "")
+        + r#"<w:num w:numId="88"><w:abstractNumId w:val="77"/></w:num>"#
+        + &own;
+    let mut v = renumbered(&mut v, &own, &extra);
+    select(&mut v, 0, 0);
+    save(&mut v, json!({ "name": "" }));
+    assert!(v.list_styles().is_empty());
+    let levels = word(&v.doc).unwrap().numbering.levels("88").unwrap()[0].text.clone();
+    assert_eq!((labels(&v)[2].as_str(), levels.as_str()), ("2)", "%1)"));
+    v.undo();
+    assert_eq!(v.list_styles().len(), 1);
 }

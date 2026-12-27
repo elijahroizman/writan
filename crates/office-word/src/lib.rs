@@ -512,6 +512,27 @@ pub(crate) fn add_list_from(doc: &mut Document, kind: ListKind, from: Option<(u3
     id
 }
 
+/// Adds a list or a picture for bullets as its markup has it, unless there's one by its id.
+pub(crate) fn add_numbering(doc: &mut Document, el: Element) -> bool {
+    let w = word_mut(doc);
+    let xml = w.numbering_xml.get_or_insert_with(numbering::empty);
+    if !numbering::add(xml, styles::plain(el)) {
+        return false;
+    }
+    w.numbering = Numbering::parse(xml);
+    w.numbering_changed = true;
+    true
+}
+
+/// The part lists are in, or will be.
+pub(crate) fn numbering_part(doc: &Document) -> String {
+    let there = || {
+        let pkg = doc.package.as_ref()?;
+        Some(pkg.related(&pkg.main_part().ok()?, kind::NUMBERING).ok()?.into_iter().next()?.1)
+    };
+    there().unwrap_or_else(|| "word/numbering.xml".to_string())
+}
+
 /// Puts body block `index` (a paragraph) in list `num_id` at `level`, or takes it out of any
 /// list for `None`.
 pub fn set_list(doc: &mut Document, index: usize, list: Option<(&str, u8)>) {

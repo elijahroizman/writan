@@ -348,7 +348,7 @@ fn pieces(ctx: &mut Ctx, flow: &TextFlow, outlines: &mut Outlines) -> Option<(Ve
             for f in &l.frags {
                 let (s, text) = match &f.kind {
                     FragKind::Text(s) => (*s, p.spec.text[f.start as usize..f.end as usize].trim_end_matches(['\n', '\u{b}'])),
-                    FragKind::Atomic { text, style, .. } | FragKind::Label { text, style } => (*style, text.as_str()),
+                    FragKind::Atomic { text, style, .. } | FragKind::Label { text, style, .. } => (*style, text.as_str()),
                     _ => continue,
                 };
                 if text.trim().is_empty() {

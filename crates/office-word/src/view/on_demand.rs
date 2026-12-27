@@ -148,6 +148,30 @@ on_demand! {
         view.save_list(&draft)
     }
 
+    /// The document's list styles, as JSON.
+    fn read_list_styles(view: &WordView) -> Option<String>, else None;
+    {
+        serde_json::to_string(&view.list_styles()).ok()
+    }
+
+    /// The pictures it has for bullets, as JSON.
+    fn read_bullets(view: &WordView) -> Option<String>, else None;
+    {
+        serde_json::to_string(&view.bullet_pictures()).ok()
+    }
+
+    /// Starts the caret's list again from a number, or goes on from the one before. Says whether it could.
+    fn renumber_list(view: &mut WordView, at: Option<u32>) -> bool, else false;
+    {
+        view.restart_list(at)
+    }
+
+    /// Adds a picture for bullets, and says its id.
+    fn add_bullet(view: &mut WordView, bytes: Vec<u8>, kind: &str) -> Option<String>, else None;
+    {
+        view.add_bullet_picture(bytes, kind)
+    }
+
     /// Takes the math font. The app sends it once this code is here.
     fn math_font(bytes: Vec<u8>) -> bool, else false;
     {
@@ -185,6 +209,22 @@ pub fn list_look(view: &WordView) -> Option<String> {
 
 pub fn save_list(view: &mut WordView, draft: &Value) -> bool {
     change_list(view, draft)
+}
+
+pub fn list_styles(view: &WordView) -> Option<String> {
+    read_list_styles(view)
+}
+
+pub fn bullet_pictures(view: &WordView) -> Option<String> {
+    read_bullets(view)
+}
+
+pub fn restart_list(view: &mut WordView, at: Option<u32>) -> bool {
+    renumber_list(view, at)
+}
+
+pub fn add_bullet_picture(view: &mut WordView, bytes: Vec<u8>, kind: &str) -> Option<String> {
+    add_bullet(view, bytes, kind)
 }
 
 /// A quiet box where something is that isn't drawn, or not yet.

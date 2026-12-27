@@ -218,6 +218,8 @@ pub struct Label {
     pub before: f64,
     /// What's between it and the text: a tab, a space or nothing.
     pub after: Option<char>,
+    /// A picture instead of the text, as high as the text's size, and how many times as wide as high it is.
+    pub picture: Option<(String, f64)>,
 }
 
 /// One side of a [`ParaFrame`]: its line, and the gap between the line and the text.
@@ -467,7 +469,10 @@ impl ParaSpec {
         for t in &self.tabs {
             (t.pos.to_bits(), t.kind, t.leader).hash(&mut h);
         }
-        self.label.as_ref().map(|l| (&l.text, l.style, l.before.to_bits(), l.after)).hash(&mut h);
+        self.label
+            .as_ref()
+            .map(|l| (&l.text, l.style, l.before.to_bits(), l.after, l.picture.as_ref().map(|p| (&p.0, p.1.to_bits()))))
+            .hash(&mut h);
         for f in self.drawings.iter().chain(&self.on_paper) {
             (f.at, f.top.to_bits(), f.bottom.to_bits(), f.left.to_bits(), f.right.to_bits(), f.from_line).hash(&mut h);
             for b in f.outline.iter().flat_map(|o| o.iter()) {
@@ -525,6 +530,8 @@ pub enum FragKind {
     Label {
         text: String,
         style: StyleId,
+        /// The picture drawn instead of the text.
+        picture: Option<String>,
     },
 }
 
@@ -1492,14 +1499,21 @@ impl Builder<'_, '_, '_> {
             if let Some(label) = &self.spec.label {
                 // The label hangs at the first line's indent; the text starts at the next stop after
                 // it, the paragraph's indent or a tab stop (Word's tab after the number).
-                let w = self.ctx.width(label.style, &label.text);
+                let w = match &label.picture {
+                    Some((_, ratio)) => self.ctx.styles.get(label.style).font.px() * ratio,
+                    None => self.ctx.width(label.style, &label.text),
+                };
                 let at = self.x - w * label.before;
                 self.frags.push(Frag {
                     x: at,
                     width: w,
                     start: 0,
                     end: 0,
-                    kind: FragKind::Label { text: label.text.clone(), style: label.style },
+                    kind: FragKind::Label {
+                        text: label.text.clone(),
+                        style: label.style,
+                        picture: label.picture.as_ref().map(|p| p.0.clone()),
+                    },
                     space: 0.0,
                     rtl: false,
                 });
@@ -2585,17 +2599,17 @@ mod tests {
         let mut spec = ParaSpec::plain("item", s);
         spec.indent_start = 24.0;
         spec.first_line = -24.0;
-        spec.label = Some(Label { text: "1.".into(), style: s, before: 0.0, after: Some('\t') });
+        spec.label = Some(Label { text: "1.".into(), style: s, before: 0.0, after: Some('\t'), picture: None });
         let l = layout(&mut ctx, &spec, 500.0);
         assert_eq!(l.lines[0].frags[0].x, 0.0);
         assert_eq!(l.lines[0].frags[1].x, 24.0);
 
         // Right-aligned, it ends where a left-aligned one starts, and a space after it is no tab.
-        spec.label = Some(Label { text: "1.".into(), style: s, before: 1.0, after: Some(' ') });
+        spec.label = Some(Label { text: "1.".into(), style: s, before: 1.0, after: Some(' '), picture: None });
         let (x, w) = (ctx.width(s, " "), ctx.width(s, "1."));
         let l = layout(&mut ctx, &spec, 500.0);
         assert_eq!((l.lines[0].frags[0].x, l.lines[0].frags[1].x), (-w, x));
-        spec.label = Some(Label { text: "1.".into(), style: s, before: 0.0, after: Some('\t') });
+        spec.label = Some(Label { text: "1.".into(), style: s, before: 0.0, after: Some('\t'), picture: None });
 
         // A stop between the label and the indent comes first.
         spec.tabs = vec![Tab { pos: 18.0, kind: TabKind::Left, leader: None }];
