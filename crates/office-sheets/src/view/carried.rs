@@ -228,7 +228,9 @@ impl SheetsView {
                 rule.set_attr("", "priority", last.to_string());
             }
         }
-        // Both halves of one get the same new id, which no other rule on the sheet has.
+        // Both halves of one get the same new id, which no other rule on the sheet has, nor one someone else is
+        // putting there now.
+        let who = self.replica.as_ref().map_or(String::new(), |r| r.client().to_string());
         let ids = RefCell::new((HashSet::new(), HashMap::<String, String>::new()));
         if let (false, Some(root)) = (arriving.is_empty(), root) {
             for e in [Place::Format, Place::ExtFormat].iter().flat_map(|p| p.all(root)) {
@@ -242,7 +244,7 @@ impl SheetsView {
             let first = place.area(&copy).first().map_or(String::new(), |r| r.start.to_string());
             each_id(&mut copy, &|was| {
                 let (taken, new) = &mut *ids.borrow_mut();
-                let made = |n: usize| comments::id_from(&format!("{was} {sheet} {first} {n}"));
+                let made = |n: usize| comments::id_from(&format!("{was} {who} {sheet} {first} {n}"));
                 new.entry(was.to_string())
                     .or_insert_with(|| {
                         let id = (0..).map(made).find(|id| !taken.contains(id)).unwrap_or_default();

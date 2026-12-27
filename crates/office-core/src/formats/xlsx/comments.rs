@@ -279,24 +279,26 @@ pub fn merge(was: &Element, now: &Element, live: &Element) -> Element {
     if live.same_content(was) {
         return now.clone();
     }
-    let here = |c: &Element| c.clone().with_attr("", "ref", live.attr("ref").unwrap_or_default());
+    let on = |c: &Element, place: &Element| c.clone().with_attr("", "ref", place.attr("ref").unwrap_or_default());
+    // Where it is now, unless this change is what moves it.
+    let place = if was.attr("ref") == now.attr("ref") { live } else { now };
     match (is_note(was), is_note(now), is_note(live)) {
         (true, false, true) => {
             let at = posts(now).next().and_then(|p| p.attr("at")).unwrap_or_default();
             return to_thread(live, at).unwrap_or_else(|| live.clone());
         }
         // Made a comment and back again: what was said since would have no place in the note.
-        (false, true, false) => return if live.same_content(&here(was)) { here(now) } else { live.clone() },
+        (false, true, false) => return if live.same_content(&on(was, live)) { on(now, place) } else { live.clone() },
         // Someone made it a comment meanwhile, so the note's new text is that one's.
         (true, true, false) => {
-            let mut out = live.clone();
+            let mut out = on(live, place);
             if let Some(first) = out.elements_mut().find(|e| e.local == *POST).filter(|_| said(was) != said(now)) {
                 say(first, &said(now));
             }
             return out;
         }
         // Someone made it a note again, not knowing of this.
-        (false, false, true) => return here(now),
+        (false, false, true) => return on(now, place),
         (a, b, _) if a != b => return live.clone(),
         _ => {}
     }

@@ -722,6 +722,20 @@ fn a_note_made_a_comment_keeps_what_others_say() {
             (vec!["B2: Ana check that".into()], vec!["B2: Ana check that".into()]),
             "{first}"
         );
+        // Its cell cut and pasted meanwhile.
+        let mut r = room();
+        r.views[0].comment(0, &convert).unwrap();
+        let v = &mut r.views[1];
+        let source = Range::parse("B2").unwrap();
+        let (text, cells) = v.copy(0, source, Some("cut"));
+        v.cut(0, source, "cut".into());
+        v.paste(0, Range::parse("D4").unwrap(), &text, cells);
+        r.send(first);
+        r.send(1 - first);
+        r.sync();
+        for v in &r.views {
+            assert_eq!(says(v, 0), ["D4: Ana check this"], "{first} first");
+        }
     }
 }
 
