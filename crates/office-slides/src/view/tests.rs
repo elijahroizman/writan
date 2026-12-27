@@ -2818,8 +2818,10 @@ fn masters_are_added_copied_named_and_deleted() {
     assert_eq!(masters(&v), ["Harbor", "Standard", "1_Harbor"]);
     assert!(v.move_master(copy, 0));
     assert_eq!((masters(&v), v.sel.active), (vec!["1_Harbor".to_string(), "Harbor".into(), "Standard".into()], DESIGNS));
-    let moved = SlidesView::open(&v.save().unwrap()).unwrap();
+    let mut moved = SlidesView::open(&v.save().unwrap()).unwrap();
     assert_eq!(moved.doc.theme.as_ref().unwrap().name, "1_Harbor");
+    moved.load_designs();
+    assert_eq!(masters(&moved), ["1_Harbor", "Harbor", "Standard"]);
     assert!(v.undo());
     assert_eq!((masters(&v), v.sel.active), (vec!["Harbor".to_string(), "Standard".into(), "1_Harbor".into()], copy));
     v.rename_design(copy, "Mine");
@@ -2955,4 +2957,64 @@ fn slides_with_a_new_picture_are_there_after_a_crash() {
     };
     let mine = pictures(&mut v);
     assert!(mine.iter().all(|p| pictures(&mut copy).contains(p)));
+}
+
+#[test]
+fn a_chart_on_a_slide_and_a_layout_is_two() {
+    use office_core::model::{ChartEdit, ChartField};
+    use office_engine::collab::JournalTake;
+    let mut v = SlidesView::open(&chart_deck(&format!("<c:barChart>{CHART_SERIES}</c:barChart>"), false)).unwrap();
+    v.select_frames(vec![20]);
+    let copied = v.copy_frames();
+    v.load_designs();
+    let at = v.design_infos().into_iter().find(|d| !d.master).unwrap().index;
+    v.set_active(at);
+    assert!(v.paste_frames(&copied));
+    let id = v.slide(at).unwrap().frames.last().unwrap().id;
+    let first =
+        |v: &SlidesView, at, id| serde_json::to_value(v.chart_info(at, id).unwrap()).unwrap()["series"][0]["values"][0].as_f64().unwrap();
+    let edit = |value: &str| ChartEdit { field: ChartField::Value, series: 0, point: 0, value: value.into() };
+    v.set_active(0);
+    assert!(v.edit_chart(20, edit("7")));
+    let open = |b: &[u8]| {
+        let mut v = SlidesView::open(b).unwrap();
+        v.load_designs();
+        v
+    };
+    let again = open(&v.save().unwrap());
+    assert_eq!((first(&again, 0, 20), first(&again, at, id)), (7.0, 95.0));
+    // Edited there too, and moved after a snapshot: a delta couldn't bring the chart it was.
+    v.set_active(at);
+    assert!(v.edit_chart(id, edit("8")));
+    let _ = v.save().unwrap();
+    v.recovery_start();
+    v.move_frames(&mut FixedMeasurer::default(), &[id], 5.0, 5.0);
+    assert!(matches!(v.recovery_take(), JournalTake::Invalidated));
+    let again = open(&v.save().unwrap());
+    assert_eq!((first(&again, 0, 20), first(&again, at, id)), (7.0, 8.0));
+}
+
+#[test]
+fn a_theme_two_masters_share_stays_when_one_goes() {
+    let mut v = themed();
+    let at = design(&v, "master");
+    assert!(v.copy_master(at));
+    let saved = v.save().unwrap();
+    // As an imported file can have it: both on the first one's.
+    let mut pkg = office_core::opc::Package::read(&saved).unwrap();
+    let masters: Vec<String> =
+        pkg.part_names().filter(|p| p.contains("slideMasters/") && p.ends_with(".xml")).map(str::to_string).collect();
+    let theme = pkg.related(&masters[0], "theme").unwrap()[0].1.clone();
+    let mut rels = pkg.rels(&masters[1]).unwrap();
+    rels.0.iter_mut().filter(|r| r.is("theme")).for_each(|r| r.target = office_core::opc::names::relative(&masters[1], &theme));
+    pkg.put_rels(&masters[1], &rels);
+    let mut v = SlidesView::open(&pkg.to_bytes().unwrap()).unwrap();
+    v.load_designs();
+    let unused = v.design_infos().into_iter().rfind(|d| d.master && d.slides == 0).unwrap().index;
+    assert!(v.delete_master(unused));
+    assert_eq!(lists(&v.save().unwrap()).1, Vec::<String>::new());
+    assert!(v.set_theme_color(0, "accent1", "#123456"));
+    assert!(v.undo() && v.undo());
+    assert_eq!(v.design_infos().iter().filter(|d| d.master).count(), 2);
+    assert_eq!(lists(&v.save().unwrap()).1, Vec::<String>::new());
 }

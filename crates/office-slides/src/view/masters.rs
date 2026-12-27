@@ -346,6 +346,15 @@ impl SlidesView {
         let a = &step["after"];
         if let Some(part) = step["before"].as_str() {
             let now = self.master_part(DESIGNS + self.design_index(part)?)?;
+            // One that someone changed meanwhile isn't deleted, or their work would go with it.
+            let changed = |s: &SStep| match s {
+                SStep::Template { after, .. } => after.part.as_deref() == Some(part),
+                SStep::Theme { part, .. } => *part == now.theme.0,
+                _ => false,
+            };
+            if a.is_null() && since.into_iter().flatten().any(|(own, s)| !own && changed(s)) {
+                return None;
+            }
             // Among those there are now.
             let at = a[1].as_u64().map(|at| (at as usize).min(self.masters().len() - 1));
             let after = at.map(|at| MasterPart { at, ..now.clone() });
@@ -371,7 +380,7 @@ impl SlidesView {
         match (&before, &after) {
             // Someone gave it a layout, or deleted the others.
             (Some(m), None) if !self.layouts_of(&m.part).is_empty() || self.masters().len() < 2 => return None,
-            (None, Some(m)) if has(&m.part) || has(&m.theme.0) => return None,
+            (None, Some(m)) if has(&m.part) => return None,
             _ => {}
         }
         self.put_master(before.as_ref(), after.as_ref()).then(|| SStep::Master { before: before.map(Box::new), after: after.map(Box::new) })
@@ -415,8 +424,11 @@ pub(super) fn taken_ids(pkg: &Package) -> Option<Vec<u32>> {
 fn put_in(pkg: &mut Package, pres: &mut Element, m: &MasterPart) -> Option<()> {
     let main = pkg.main_part().ok()?;
     let (theme, xml, rels) = &m.theme;
-    pkg.put_xml(theme, xml, types::THEME);
-    put_rels(pkg, theme, rels);
+    // Another master can have the same one.
+    if !pkg.has(theme) {
+        pkg.put_xml(theme, xml, types::THEME);
+        put_rels(pkg, theme, rels);
+    }
     pkg.put_xml(&m.part, &m.xml, types::PPTX_MASTER);
     put_rels(pkg, &m.part, &m.rels);
     pkg.relate(&m.part, kind::THEME, theme).ok()?;
@@ -446,7 +458,11 @@ fn take_out(pkg: &mut Package, pres: &mut Element, m: &MasterPart) -> Option<()>
     list_masters(pkg, pres, &main, &mut |list| {
         list.children.retain(|n| !matches!(n, Node::Element(e) if e.attr_ns(ns::R, "id") == Some(rid.as_str())));
     })?;
-    pkg.remove(&m.theme.0);
+    let used =
+        |p: &str| pkg.rels_shared(p).is_ok_and(|rels| rels.0.iter().any(|r| pkg.target(p, r).as_deref() == Some(m.theme.0.as_str())));
+    if !pkg.part_names().any(used) {
+        pkg.remove(&m.theme.0);
+    }
     Some(())
 }
 

@@ -258,6 +258,18 @@ impl SlidesView {
         self.snapshot_media = self.doc.media.iter().filter_map(added).collect();
     }
 
+    /// Whether a layout has a chart that was edited, or that's in a part named by its bytes.
+    fn edits_a_chart(&self, layout: &Slide) -> bool {
+        fn any(frames: &[Frame], is: &dyn Fn(&Frame) -> bool) -> bool {
+            frames.iter().any(|f| is(f) || matches!(&f.content, FrameContent::Group { frames } if any(frames, is)))
+        }
+        any(&layout.frames, &|f| {
+            let FrameContent::Raw { xml, chart_part, edits } = &f.content else { return false };
+            let part = || office_core::formats::pptx::chart_target(self.doc.package.as_ref()?, layout.part.as_deref()?, xml);
+            !edits.is_empty() || chart_part.clone().or_else(part).is_some_and(|p| office_core::formats::common::named_by_bytes(&p))
+        })
+    }
+
     /// Whether `slide` shows a picture added since the file was opened that the snapshot has: it's by another
     /// name there, so the slide isn't quite the same.
     fn renamed_in_snapshot(&self, slide: &Slide) -> bool {
@@ -272,19 +284,24 @@ impl SlidesView {
 
     pub fn recovery_take(&mut self) -> collab::JournalTake {
         // Layouts and masters are kept whole, with the pictures they name.
-        let mut named = Vec::new();
+        let (mut named, mut lacks) = (Vec::new(), false);
         for step in self.journal.iter().flat_map(|j| j.steps()) {
             let after = match step {
                 SStep::Template { after, .. } => after,
                 SStep::Slide { before, after, .. } if self.renamed_in_snapshot(before) || self.renamed_in_snapshot(after) => after,
                 _ => continue,
             };
+            // A chart as it was before its edits can be gone from the snapshot, which keeps the one shown.
+            lacks |= matches!(step, SStep::Template { .. }) && self.edits_a_chart(after);
             after.frames.iter().for_each(|f| super::commands::named_media(f, &mut named));
             named.extend(super::background::picture(after));
         }
         named.retain(|id| self.doc.media(id).is_some_and(|m| matches!(m.data, office_core::model::MediaData::Bytes(_))));
         if let Some(j) = &mut self.journal {
             named.iter().for_each(|id| j.resend(id));
+            if lacks {
+                j.invalidate();
+            }
         }
         self.taking_recovery = true;
         let taken = collab::journal_take(self);
@@ -2273,6 +2290,64 @@ mod tests {
         assert_eq!(room.views[0].slides()[0].layout.as_deref(), Some(layout.as_str()));
         assert!(room.views[0].design_index(&layout).is_some());
         assert_eq!(room.views[0].theme_at(0).unwrap().scheme_color("accent1").unwrap().hex(), "0000FF");
+    }
+
+    #[test]
+    fn undoing_an_agents_redesign_takes_all_of_it_back() {
+        // On a layout before and after a change of size, a draft thrown away, and a layout deleted once its slide
+        // is on another.
+        for resize in [false, true] {
+            let mut room = with_agent(&[&["One"], &["Two"]]);
+            room.views.iter_mut().for_each(|v| v.load_designs());
+            assert!(room.views[0].add_layout(DESIGNS + 1, true) && room.views[0].add_layout(DESIGNS + 1, true));
+            let used = room.views[0].slide(DESIGNS + 2).unwrap().part.clone().unwrap();
+            room.views[0].set_active(1);
+            room.views[0].apply_layout(&used);
+            room.sync();
+            let before = designs(&room.views[0]);
+            let first = room.views[0].slide(DESIGNS + 1).unwrap().part.clone().unwrap();
+            let v = &mut room.views[1];
+            v.set_active(DESIGNS + 1);
+            v.insert_shape("rect");
+            if resize {
+                assert!(v.set_size(6_096_000, 3_429_000, false));
+            }
+            v.set_active(DESIGNS + 1);
+            v.insert_shape("ellipse");
+            assert!(v.add_layout(DESIGNS + 1, true));
+            let draft = v.sel.active;
+            assert!(v.delete_layout(draft) && v.copy_master(DESIGNS));
+            let master = v.sel.active;
+            assert!(v.delete_master(master));
+            v.set_active(1);
+            v.apply_layout(&first);
+            let at = v.design_index(&used).unwrap();
+            assert!(v.delete_layout(DESIGNS + at));
+            room.sync();
+            let (changed, kept) = undo_agent(&mut room);
+            assert!(changed > 0 && kept == 0, "{changed} {kept}");
+            assert_eq!(designs(&room.views[0]), before, "{resize}");
+            assert_eq!(designs(&room.views[1]), before, "{resize}");
+            assert!(room.views.iter().all(|v| v.slides()[1].layout.as_deref() == Some(used.as_str())), "{resize}");
+        }
+    }
+
+    #[test]
+    fn a_master_someone_is_changing_isnt_deleted() {
+        for theme in [false, true] {
+            let mut room = with_layouts();
+            assert!(room.views[0].copy_master(DESIGNS));
+            room.sync();
+            let master = room.views[0].sel.active;
+            match theme {
+                true => assert!(room.views[0].set_theme_color(master, "accent1", "#FF0000")),
+                false => _ = room.views[0].insert_shape("rect"),
+            }
+            assert!(room.views[1].delete_master(master));
+            at_once(&mut room, 0);
+            assert!(room.views.iter().all(|v| v.slide(master).is_some()));
+            assert_eq!(room.views[1].collab_lost().as_array().unwrap().len(), 1);
+        }
     }
 
     #[test]

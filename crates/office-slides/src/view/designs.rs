@@ -301,7 +301,7 @@ impl SlidesView {
 
     /// A layout or master as it was in an older change, after someone's change of size: read from its
     /// markup, as the one in the deck is.
-    fn resized_design(&mut self, slide: &Slide, change: Change, exact: Option<(&Deck, &Deck)>) -> Option<Slide> {
+    pub(super) fn resized_design(&mut self, slide: &Slide, change: Change, exact: Option<(&Deck, &Deck)>) -> Option<Slide> {
         let part = slide.part.clone()?;
         let mut pkg = self.written_design(slide, &part)?;
         let old = pkg.xml_shared(&part).ok()?;
@@ -323,24 +323,34 @@ impl SlidesView {
         self.read_design_in(&pkg, &l.part, Some(&l.master))
     }
 
+    /// Puts the parts of layouts and masters that `steps` know and the package doesn't have in it, for reading
+    /// what was done to them.
+    pub(super) fn put_gone_designs<'a>(&mut self, steps: impl Iterator<Item = &'a SStep>) {
+        let Some(pkg) = &mut self.doc.package else { return };
+        for s in steps {
+            match s {
+                SStep::Layout { before, after } => {
+                    if let Some(l) = before.iter().chain(after).find(|l| !pkg.has(&l.part)) {
+                        put_part(pkg, l);
+                    }
+                }
+                SStep::Master { before, after } => {
+                    if let Some(m) = before.iter().chain(after).find(|m| !pkg.has(&m.part)) {
+                        pkg.put_xml(&m.part, &m.xml, types::PPTX_MASTER);
+                        put_rels(pkg, &m.part, &m.rels);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Resizes this copy's older changes to layouts past someone else's change of size. Those deleted since
     /// are put back meanwhile, for the changes made to them before.
     pub(super) fn resize_design_history(&mut self, change: Change, exact: Option<(&Deck, &Deck)>) {
         let package = self.doc.package.clone();
         let mut history = std::mem::take(&mut self.history);
-        history.each_step(&mut |s| {
-            let (SStep::Layout { before: Some(l), after: None } | SStep::Layout { before: None, after: Some(l) }) = s else { return };
-            if let Some(pkg) = self.doc.package.as_mut().filter(|pkg| !pkg.has(&l.part)) {
-                put_part(pkg, l);
-            }
-        });
-        history.each_step(&mut |s| {
-            let (SStep::Master { before: Some(m), .. } | SStep::Master { after: Some(m), .. }) = s else { return };
-            if let Some(pkg) = self.doc.package.as_mut().filter(|pkg| !pkg.has(&m.part)) {
-                pkg.put_xml(&m.part, &m.xml, types::PPTX_MASTER);
-                put_rels(pkg, &m.part, &m.rels);
-            }
-        });
+        history.each_step(&mut |s| self.put_gone_designs(std::iter::once(&*s)));
         history.each_step(&mut |s| self.resize_design_step(s, change, exact));
         self.history = history;
         self.doc.package = package;
