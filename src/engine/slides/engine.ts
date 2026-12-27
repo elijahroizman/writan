@@ -635,19 +635,19 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     this.refresh()
   }
 
-  private animated = new Map<string, { version: number; list: AnimationSequence[] }>()
+  private animated = new Map<string, { revision: number; list: AnimationSequence[] }>()
 
   /** A slide's animations: the slide's own clicks' first, then each shape's. */
   animations(index: number): AnimationSequence[] {
     const slide = this.slides[index]
     if (!slide?.animated || this.disposed) return NO_ANIMATIONS
     const hit = this.animated.get(slide.id)
-    if (hit?.version === this.slidesVersion) return hit.list
+    if (hit?.revision === slide.revision) return hit.list
     const list = JSON.parse(this.doc.animations(index)) as AnimationSequence[]
     // The same ones stay the same objects, so what's playing isn't started again.
     const same = hit && JSON.stringify(hit.list) === JSON.stringify(list) ? hit.list : list
     if (this.animated.size >= 32) this.animated.delete(this.animated.keys().next().value!)
-    this.animated.set(slide.id, { version: this.slidesVersion, list: same })
+    this.animated.set(slide.id, { revision: slide.revision, list: same })
     return same
   }
 

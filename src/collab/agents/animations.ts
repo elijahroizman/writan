@@ -142,6 +142,7 @@ export function animateSlide(e: SlidesEngine, i: number, args: Args): Answer {
   const pieces = str(args, 'text') as 'whole' | 'words' | 'letters' | undefined
   if (pieces !== undefined && !['whole', 'words', 'letters'].includes(pieces)) throw new ToolError('text is whole, words or letters.')
   const each = bool(args, 'by_paragraph')
+  if (row && each !== undefined && each !== !!row.effect.paragraphs) shapeId('by_paragraph', row.effect.frame ?? '')
   const to = int(args, 'to')
   const frame = action === 'add' ? shapeId('shape', need(str(args, 'shape'), 'the shape')) : 0
 

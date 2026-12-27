@@ -250,6 +250,15 @@ fn paragraphs_play_one_by_one_and_stay_with_their_text() {
     at(&mut v, 4, 0);
     v.backspace(false);
     assert_eq!(on(&v), ["2p0", "2p3"]);
+    // The first one deleted takes its own along, not the next one's.
+    let ms = v.animations(0)[0].effects[1].duration_ms + 200;
+    let set =
+        Op::Set { on: vec![(0, 1)], start: None, delay_ms: None, duration_ms: Some(ms), repeat: None, pieces: None, gap: None, path: None };
+    v.animate(0, &set).unwrap();
+    v.set_active(0);
+    assert!(v.select_text(2, Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(1), 0) }));
+    v.backspace(false);
+    assert_eq!(told(&v), [format!("2p2 entr Click 0+{ms}")]);
 }
 
 #[test]
