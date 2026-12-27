@@ -5,7 +5,7 @@
 //! once do ([`merge_slide`]): slides by part, shapes by id. A shape a person changed after the
 //! agent did stays as the person left it when the two can't be told apart.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use office_core::model::{Paragraph, Slide};
@@ -35,6 +35,8 @@ struct Decks {
     settings: BTreeMap<String, (Option<String>, Option<String>)>,
     /// The sections, when they changed: now, and without the agent's changes.
     sections: Option<(Vec<Section>, Vec<Section>)>,
+    /// The sections agents added.
+    added: HashSet<String>,
 }
 
 fn part(s: &Slide) -> &str {
@@ -168,7 +170,9 @@ impl Decks {
         }
         if let SStep::Sections { before, after, .. } = step {
             let (now, without) = self.sections.get_or_insert_with(|| (before.clone(), before.clone()));
-            if !agent {
+            if agent {
+                self.added.extend(after.iter().filter(|s| !now.contains(s)).map(|s| s.id.clone()));
+            } else {
                 *without = super::sections::merged(now, without, after);
             }
             now.clone_from(after);
@@ -299,6 +303,7 @@ impl SlidesView {
             size: None,
             settings: BTreeMap::new(),
             sections: None,
+            added: HashSet::new(),
         };
         for mut s in start {
             if s.part.is_none() {
@@ -310,10 +315,26 @@ impl SlidesView {
         for (agent, s) in &steps {
             decks.step(s, *agent)?;
         }
-        let Decks { mut now, mut without, notes, kept, size, settings, sections, .. } = decks;
+        let Decks { mut now, mut without, notes, mut kept, size, settings, sections, added, .. } = decks;
         // A deck keeps at least one slide.
         if without.is_empty() {
             without.push(Slide { frames: Vec::new(), ..now.first()?.clone() });
+        }
+        // An agent's section that stays, since someone changed it, keeps its slides. Every slide has to be in
+        // one, so if there were none before the agent's, they all stay.
+        let mut sections = sections;
+        if let Some((mine, list)) = &mut sections {
+            if !list.is_empty() && without.iter().any(|s| s.section.is_none()) {
+                list.clone_from(mine);
+            }
+            let stays: HashSet<&str> = list.iter().map(|s| s.id.as_str()).filter(|id| added.contains(*id)).collect();
+            kept += usize::from(!stays.is_empty());
+            let mine: HashMap<&str, &Option<String>> = now.iter().map(|s| (part(s), &s.section)).collect();
+            for s in &mut without {
+                if let Some(now) = mine.get(part(s)).filter(|now| now.as_deref().is_some_and(|id| stays.contains(id))) {
+                    s.section = (*now).clone();
+                }
+            }
         }
         let mut out = Vec::new();
         // The size first, and then what's still different.

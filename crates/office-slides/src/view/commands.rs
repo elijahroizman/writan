@@ -284,8 +284,8 @@ impl SlidesView {
             for step in e.steps.iter().rev() {
                 self.apply(step, true);
             }
-            self.journal_made(e.steps.iter().rev().map(SStep::inverse));
             let steps: Vec<SStep> = e.steps.iter().rev().flat_map(SStep::taken_back).collect();
+            self.journal_made(steps.iter().cloned());
             collab::undoing(self, e.undoes, |v| collab::made_alone(v, &steps));
         } else {
             for step in &e.steps {
@@ -506,12 +506,14 @@ impl SlidesView {
         self.release_caret_bullet();
         let before = self.replica.is_some().then(|| self.slides().to_vec());
         let sel = self.sel.clone();
+        let section = self.section_at(last);
         let copies: Vec<Slide> = {
             let slides = self.slides();
             idx.iter()
                 .zip(parts)
                 .map(|(&i, part)| Slide {
                     part,
+                    section: section.clone(),
                     relationship_source: slides[i].relationship_part().map(str::to_owned),
                     ..slides[i].clone()
                 })

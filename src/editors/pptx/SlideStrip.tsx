@@ -437,6 +437,7 @@ export const SlideStrip = memo(function SlideStrip({
           const step = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1
           // Past headings, and slides folded away.
           let row = rowOf(activeIndex)
+          if (row < 0) row = rows.findLastIndex((r) => !('slide' in r) && r.start <= activeIndex)
           do row += step
           while (rows[row] && !('slide' in rows[row]))
           const to = rows[row]
