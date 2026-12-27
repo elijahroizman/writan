@@ -450,9 +450,9 @@ fn read_table(tbl: &Element, rels: &PartRels, doc: &mut Document, preview: bool)
         let after = omitted("gridAfter");
         let mut cells = vec![Cell::default(); before];
         let mut cont = vec![false; before];
-        // The cell the ones after it can have been merged into by a tracked change, and how much wider that made it,
-        // in twips: as much as they're wide.
-        let mut lead = (0, 0);
+        // The cell the ones after it can have been merged into by a tracked change: where it is, its properties, and
+        // how wide the ones it took in are so far, in twips.
+        let mut lead: (usize, Option<&Element>, i64) = (0, None, 0);
         for (i, tc) in slots::find(tr, "tc").into_iter().enumerate() {
             let tcpr = tc.child(ns::W, "tcPr");
             // Each grid slot under a span gets a cell. Word makes at most 63 columns, so spans
@@ -463,16 +463,17 @@ fn read_table(tbl: &Element, rels: &PartRels, doc: &mut Document, preview: bool)
                 tcpr.and_then(|p| p.child(ns::W, "gridSpan")).and_then(val).and_then(|v| v.parse().ok()).unwrap_or(1).clamp(1, room);
             // vMerge="restart" starts a row span; a bare vMerge continues one.
             let continued = tcpr.is_some_and(super::goes_on);
-            let gone = tcpr.filter(|p| lead.1 > 0 && p.child(ns::W, "cellDel").is_some()).and_then(super::cell_width);
+            let gone = tcpr.and_then(|p| p.child(ns::W, "cellDel"));
+            let grown = lead.1.zip(gone).and_then(|(lead, gone)| super::cells::grown(lead, gone));
             // (Each width was rounded.)
-            let joined = gone.filter(|w| *w <= lead.1 + 2);
+            let joined = tcpr.and_then(super::cell_width).filter(|w| grown.is_some_and(|g| lead.2 + w <= g + 2));
             if let Some(w) = joined {
-                lead.1 -= w;
+                lead.2 += w;
                 if !cells[lead.0].covered {
                     cells[lead.0].col_span += span;
                 }
             } else {
-                lead = (cells.len(), tcpr.map_or(0, super::cells::grown));
+                lead = (cells.len(), tcpr, 0);
             }
             let continued = continued && joined.is_none();
             let covered = continued || joined.is_some();

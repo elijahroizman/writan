@@ -2418,8 +2418,31 @@ impl WordView {
         Some((Path(a.0), [(a.1, b.1), (a.2, b.2)]))
     }
 
+    /// Rejects the merge that made a cell, if that isn't accepted yet.
+    pub(super) fn take_back_merge(&mut self, table: &Path, cell: (u32, u32)) -> bool {
+        let Some(i) = crate::revisions::merge_at(self.blocks(self.story), &table.0, cell) else { return false };
+        let before = self.stories().take_while(|s| *s != self.story);
+        let before: usize = before.map(|s| crate::revisions::list_in(self.blocks(s)).len()).sum();
+        self.resolve_revision(before + i, false) > 0
+    }
+
     /// Changes the caret's table.
     pub fn table_op(&mut self, op: TableOp) {
+        let Some((path, row, col, t)) = self.table_at_caret() else { return };
+        if matches!(op, TableOp::DeleteColumn) && self.tracking() {
+            // A cell can't be marked merged and deleted, so one that's merged for now comes apart first.
+            let merged = |r: &usize| cell_mark(&t.rows[*r].cells[col as usize], "cellMerge", false).is_some();
+            let first = (0..t.rows.len()).filter(merged).find_map(|r| t.owner(r, col as usize));
+            if let Some((r, c)) = first {
+                self.begin_group();
+                if self.take_back_merge(&path, (r as u32, c as u32)) {
+                    self.set_selection(Selection::caret(Pos::new(Path([&path.0[..], &[row, col, 0]].concat()), 0)));
+                    self.table_op(op);
+                    return self.end_group();
+                }
+                self.end_group();
+            }
+        }
         let Some((path, row, col, t)) = self.table_at_caret() else { return };
         if matches!(op, TableOp::Delete) && !self.tracking() {
             return self.delete_table(&path);
@@ -2529,6 +2552,7 @@ impl WordView {
                 if t.columns.len() <= 1 {
                     return self.table_op(TableOp::Delete);
                 }
+                let before = t.clone();
                 for r in 0..t.rows.len() {
                     if col >= t.rows[r].cells.len() {
                         continue;
@@ -2551,6 +2575,9 @@ impl WordView {
                     t.columns.remove(col);
                 }
                 crate::cells::say_widths(&mut t, false);
+                if self.tracking() {
+                    self.mark_table_at(&before, &mut t, &|_, c| Some(c + usize::from(c >= col)));
+                }
                 caret = (row, col.min(t.columns.len() - 1));
             }
             TableOp::Fill(color) => {
@@ -2617,6 +2644,21 @@ impl WordView {
 
     pub(super) fn replace_table(&mut self, path: Path, t: Table, caret: (usize, usize), keep: bool) {
         let caret = t.owner(caret.0, caret.1).unwrap_or(caret);
+        let mut t = t;
+        if self.tracking() {
+            let was = pos::blocks_at(self.blocks(self.story), path.container()).and_then(|b| b.get(path.block() as usize));
+            if let Some(Block::Table(was)) = was {
+                let mut ids = self.change_ids();
+                let mut used = false;
+                crate::cells::keep_grid(was, &mut t, || {
+                    used = true;
+                    ids.take()
+                });
+                if used {
+                    self.ids_used(ids);
+                }
+            }
+        }
         let root = self.blocks_mut(self.story);
         let s = edit::replace(root, path.container(), path.block(), 1, vec![Block::Table(t)]);
         let mut c = path.0.clone();

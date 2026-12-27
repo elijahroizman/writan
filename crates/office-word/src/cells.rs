@@ -1,7 +1,7 @@
 //! Tables' cells: taken apart into the ones the file has and put together again, and the tracked changes to them
 //! (see `tcs` in office-core for what those look like).
 
-use office_core::formats::docx::{cell_mark, cell_width, goes_on, tcs, Tc, CELL_MARKS};
+use office_core::formats::docx::{cell_mark, cell_width, goes_on, tcs, Tc, CELL_MARKS, SET_ASIDE};
 use office_core::model::{Block, Cell, Change, Inline, Origin, Paragraph, Row, Table};
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
@@ -94,6 +94,20 @@ pub(crate) fn drop_columns(rows: &mut Parts, columns: &mut Vec<Emu>) {
     }
 }
 
+/// [`drop_columns`] for a table whose rows went, with the ones that split its columns up.
+pub(crate) fn trim_columns(t: &mut Table) {
+    let mut starts = vec![t.rows.is_empty(); t.columns.len()];
+    for tc in (0..t.rows.len()).flat_map(|r| tcs(t, r)) {
+        starts.iter_mut().skip(tc.col).take(1).for_each(|s| *s = true);
+    }
+    if starts.iter().skip(1).all(|s| *s) {
+        return;
+    }
+    let mut rows = take_apart(t);
+    drop_columns(&mut rows, &mut t.columns);
+    put_together(t, rows);
+}
+
 /// Takes a column out of the cell that's across it.
 fn narrow(row: &mut [Part], column: usize) {
     let mut c = 0;
@@ -103,6 +117,27 @@ fn narrow(row: &mut [Part], column: usize) {
     }) {
         part.span -= 1;
     }
+}
+
+/// Takes out some of a row's cells, whose room goes to the one before each, or after it at the start of `within`.
+/// Says where the ones that are left are.
+pub(crate) fn absorb(row: &mut Vec<Part>, within: std::ops::Range<usize>, goes: &mut dyn FnMut(&Part) -> bool) -> std::ops::Range<usize> {
+    let rest = row.split_off(within.end);
+    let some = row.split_off(within.start);
+    let mut room = 0;
+    for mut part in some {
+        if !goes(&part) {
+            part.span += std::mem::take(&mut room);
+            row.push(part);
+        } else if row.len() > within.start {
+            row.last_mut().unwrap().span += part.span;
+        } else {
+            room += part.span;
+        }
+    }
+    let end = row.len();
+    row.extend(rest);
+    within.start..end
 }
 
 /// Changes a cell's own properties.
@@ -258,6 +293,59 @@ pub(crate) fn widths_from_cells(t: &mut Table) {
     }
 }
 
+/// Notes how wide the columns were before the first tracked change to them, as Word does (`w:tblGridChange`).
+pub(crate) fn keep_grid(before: &Table, after: &mut Table, id: impl FnOnce() -> Change) {
+    let kept = after.origin.get().and_then(|o| o.path(ns::W, &["tblGrid", "tblGridChange"])).is_some();
+    if kept || before.columns == after.columns {
+        return;
+    }
+    let mut was = Element::new(ns::W, "tblGrid");
+    for c in &before.columns {
+        was.push(Element::new(ns::W, "gridCol").with_attr(ns::W, "w", c.twips().to_string()));
+    }
+    let change = Element::new(ns::W, "tblGridChange").with_attr(ns::W, "id", id().id).with_child(was);
+    let mut root = after.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "tbl"));
+    if root.child(ns::W, "tblGrid").is_none() {
+        root.place(Element::new(ns::W, "tblGrid"), &[&["tblPr"], &["tblGrid"], &["tr"]]);
+    }
+    root.child_or_insert(ns::W, "tblGrid").push(change);
+    after.origin = Origin::new(root);
+}
+
+/// Once the last change to a table is rejected, its columns are as wide as they were. (After one is accepted, what was
+/// kept isn't what the rest go back to.)
+pub(crate) fn settle_grid(t: &mut Table, accept: bool, settled: bool) {
+    let kept = t.origin.get().and_then(|o| o.path(ns::W, &["tblGrid", "tblGridChange"]));
+    let Some(kept) = kept.filter(|_| settled) else { return };
+    let changed = |o: &Origin, props: &str| {
+        o.get().and_then(|o| o.child(ns::W, props)).is_some_and(|pr| {
+            pr.elements().any(|e| {
+                let name = e.local.strip_prefix(SET_ASIDE).unwrap_or(&e.local);
+                CELL_MARKS.contains(&name) || matches!(name, "ins" | "del" | "tblPrChange" | "trPrChange" | "tcPrChange")
+            })
+        })
+    };
+    let left = changed(&t.origin, "tblPr")
+        || t.rows.iter().any(|r| changed(&r.origin, "trPr") || r.cells.iter().any(|c| changed(&c.origin, "tcPr")));
+    if left && !accept {
+        return;
+    }
+    let was: Vec<Emu> = kept
+        .child(ns::W, "tblGrid")
+        .into_iter()
+        .flat_map(Element::elements)
+        .filter_map(|c| c.attr_ns(ns::W, "w")?.parse().ok())
+        .map(Emu::from_twips)
+        .collect();
+    let mut root = t.origin.get().cloned().unwrap();
+    root.child_or_insert(ns::W, "tblGrid").clear(ns::W, &["tblGridChange"]);
+    t.origin = Origin::new(root);
+    if !accept && was.len() == t.columns.len() {
+        t.columns = was;
+        say_widths(t, false);
+    }
+}
+
 /// Changes to a table that count as one.
 pub(crate) struct Group {
     pub kind: RevisionKind,
@@ -271,7 +359,7 @@ pub(crate) struct Group {
     pub at: (usize, usize),
 }
 
-fn change_of(el: &Element) -> Change {
+pub(crate) fn change_of(el: &Element) -> Change {
     Change {
         id: el.attr_ns(ns::W, "id").unwrap_or("").to_string(),
         author: el.attr_ns(ns::W, "author").unwrap_or("").to_string(),
@@ -279,7 +367,7 @@ fn change_of(el: &Element) -> Change {
     }
 }
 
-fn together(a: &Change, b: &Change) -> bool {
+pub(crate) fn together(a: &Change, b: &Change) -> bool {
     a.author == b.author && a.date == b.date
 }
 
@@ -488,6 +576,11 @@ fn put_in_or_out(t: &Table, looks: &mut Vec<(Element, (usize, usize))>, out: &mu
             g.kind = RevisionKind::Column;
         } else if split || narrower {
             g.text = "Split";
+            // The rows it made are part of it.
+            for row in &t.rows {
+                let mark = row.origin.get().and_then(|o| o.path(ns::W, &["trPr", "ins"]));
+                mark.filter(|m| together(&change_of(m), &g.change)).into_iter().for_each(|m| g.add(m));
+            }
         }
     }
 }

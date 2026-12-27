@@ -1038,11 +1038,25 @@ fn resolve_properties(origin: &mut Origin, property: &str, accept: bool, count: 
 }
 
 fn resolve_table(doc: &mut Document, part: &str, t: &mut Table, accept: bool, count: &mut usize) -> Result<()> {
+    // (The text in it isn't about how wide it is.)
+    let own = |t: &Table| !crate::cells::groups(t).is_empty() || t.rows.iter().any(|r| r.origin.get().is_some_and(row_marked));
+    let settled = own(t);
+    resolve_table_cells(doc, part, t, accept, count)?;
+    crate::cells::settle_grid(t, accept, settled);
+    Ok(())
+}
+
+fn row_marked(row: &Element) -> bool {
+    row.child(ns::W, "trPr").is_some_and(|p| p.child(ns::W, "ins").is_some() || p.child(ns::W, "del").is_some())
+}
+
+fn resolve_table_cells(doc: &mut Document, part: &str, t: &mut Table, accept: bool, count: &mut usize) -> Result<()> {
     if let Some(old) = resolve_properties(&mut t.origin, "tblPr", accept, count) {
         t.style = old.child(ns::W, "tblStyle").and_then(office_core::formats::docx::val).map(str::to_string);
     }
     // With changes to the cells themselves, they're worked on as the file has them.
     let marked = crate::cells::any_marks(t);
+    let all = t.rows.len();
     let mut parts = if marked { crate::cells::take_apart(t) } else { t.rows.iter().map(|_| Vec::new()).collect() };
     let mut resized = false;
     let mut kept = Vec::new();
@@ -1111,6 +1125,7 @@ fn resolve_table(doc: &mut Document, part: &str, t: &mut Table, accept: bool, co
             kept[r].cells[c].row_span = span;
         }
     }
+    let fewer = kept.len() < all;
     t.rows = kept;
     if resized {
         crate::cells::widths_from_cells(t);
@@ -1122,6 +1137,9 @@ fn resolve_table(doc: &mut Document, part: &str, t: &mut Table, accept: bool, co
                 t.rows[r].cells[c].covered = false;
             }
         }
+    }
+    if fewer {
+        crate::cells::trim_columns(t);
     }
     Ok(())
 }

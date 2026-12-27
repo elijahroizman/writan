@@ -393,7 +393,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
     if (line) {
       const commands = engine.loadCommands()
       commands.catch(() => {})
-      if (e.detail === 2 && line.edge > 0) void commands.then(() => run({ cmd: 'tableCells', set: { table: line.table, contents: true, column: line.edge - 1 } }, false), tableFailed)
+      if (e.detail === 2 && line.edge > 0) void commands.then(() => engine.disposed || run({ cmd: 'tableCells', set: { table: line.table, contents: true, column: line.edge - 1 } }, false), tableFailed)
       else setEdge({ ...line, startX: e.clientX, by: 0, alone: false })
       return
     }
