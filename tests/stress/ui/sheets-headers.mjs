@@ -21,6 +21,7 @@ try {
   }
   await view.getByRole('button', { name: 'Page setup' }).click()
 
+  await page.evaluate(() => window.__sheets.run({ cmd: 'pageSetup', sheet: 0, patch: { texts: { oddFooter: '&L&O&HOld' } } }))
   await open()
   const center = dialog.getByLabel('Header, center')
   await center.click()
@@ -35,6 +36,9 @@ try {
   await page.keyboard.press('Enter')
   await tool('Page number').click()
   await page.keyboard.type(' of 9')
+  await dialog.getByLabel('Footer, left').click()
+  await page.keyboard.press('End')
+  await page.keyboard.type(' one')
   const left = dialog.getByLabel('Header, left')
   await left.click()
   await page.evaluate((bytes) => {
@@ -50,6 +54,7 @@ try {
   await close()
   const made = await setup()
   check('it’s all in Excel’s codes', made.usual[0] === '&L&G&C&U&"-,Bold"Sales&U&"-,Regular" report\n&P of 9', JSON.stringify(made.usual[0]))
+  check('codes it doesn’t show stay', made.usual[1] === '&L&O&HOld one', JSON.stringify(made.usual[1]))
   check('the picture keeps its shape', made.pictures.LH?.width === 72 && made.pictures.LH.height === 36, JSON.stringify(made.pictures))
 
   const zip = await JSZip.loadAsync(new Uint8Array(await page.evaluate(() => [...window.__sheets.save()])))

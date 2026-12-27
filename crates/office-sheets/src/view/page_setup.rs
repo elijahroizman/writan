@@ -406,6 +406,11 @@ fn ranges_text(ranges: &[Range]) -> String {
     ranges.iter().map(one).collect::<Vec<_>>().join(", ")
 }
 
+/// Whether a sheet's margins are those it gets when it has none.
+pub(super) fn usual_margins(el: &Element) -> bool {
+    el.attrs.len() == MARGINS.len() && MARGINS.iter().all(|(name, usual)| el.attr(name).and_then(|v| v.parse().ok()) == Some(*usual))
+}
+
 /// Sets an attribute, or takes it away for None. Without any left, the element goes too.
 fn set_flags(root: &mut Element, name: &str, attrs: &[(&str, Option<Option<String>>)]) {
     if attrs.iter().all(|(_, v)| v.is_none()) {
@@ -869,7 +874,7 @@ impl SheetsView {
         fields: &PageFields,
         width: f64,
     ) -> HeaderPaint {
-        let texts = self.page_setup(sheet).texts;
+        let PageSetup { texts, draft, .. } = self.page_setup(sheet);
         let pair = match which.of {
             HeaderOf::First => texts.first,
             HeaderOf::Even => texts.even,
@@ -878,7 +883,7 @@ impl SheetsView {
         let text = &pair.unwrap_or(texts.usual)[usize::from(which.footer)];
         let normal = crate::excel(&self.doc).and_then(|x| x.styles.normal_font()).cloned().unwrap_or_default();
         let pieces = read_codes(text, &normal, fields);
-        let pictures = if pieces.iter().flatten().any(|p| p.picture) { self.header_pictures(sheet) } else { Vec::new() };
+        let pictures = if !draft && pieces.iter().flatten().any(|p| p.picture) { self.header_pictures(sheet) } else { Vec::new() };
         let mut placed: Vec<(f64, Vec<Item>)> = Vec::new();
         for (i, section) in pieces.iter().enumerate().filter(|(_, s)| !s.is_empty()) {
             let mut items = Vec::new();
@@ -1371,6 +1376,10 @@ mod tests {
     /// A picture's smallest bytes that say what it is.
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0";
 
+    fn pkg_of(bytes: &[u8]) -> office_core::opc::Package {
+        office_core::opc::Package::read(bytes).unwrap()
+    }
+
     fn put(view: &mut SheetsView, place: &str, picture: Option<HeaderPicture>) {
         let texts = [("oddHeader".to_string(), if picture.is_some() { "&L&G &A".to_string() } else { "&L&A".into() })].into();
         view.set_page_setup(0, &PagePatch { texts, pictures: [(place.to_string(), picture)].into(), ..Default::default() }).unwrap();
@@ -1384,12 +1393,12 @@ mod tests {
         let media = view.add_header_picture("image/png", PNG);
         let logo = HeaderPicture { media: media.clone(), width: 90.0, height: 30.5 };
         put(&mut view, "LH", Some(logo.clone()));
-        let markup = |v: &SheetsView| v.sheets()[0].origin.get().unwrap().to_xml_string();
+        let list = |v: &SheetsView| v.sheets()[0].origin.get().unwrap().child(ns::X, header_pictures::LIST).unwrap().to_xml_string();
         let bytes = view.save().unwrap();
         let mut again = SheetsView::open(&bytes, "b.xlsx").unwrap();
         assert_eq!(again.page_setup(0).texts.pictures, [("LH".to_string(), logo.clone())].into());
         assert_eq!(&*again.media(&media).unwrap().0, PNG);
-        assert!(!markup(&view).contains("shape=") && markup(&again).contains("shape="));
+        assert_eq!(list(&view), list(&again));
         // It's drawn where it says, and one no one touched is written as it was.
         let mut paint = again.header_items(
             &mut office_engine::measure::FixedMeasurer::default(),
@@ -1400,8 +1409,15 @@ mod tests {
         );
         let Some(Item::Group { items, .. }) = paint.items.pop() else { panic!("a section") };
         assert!(matches!(&items[0], Item::Image { w, media: m, .. } if *w == 120.0 && *m == media));
-        let pkg = |b: &[u8]| office_core::opc::Package::read(b).unwrap();
-        let vml = |b: &[u8]| pkg(b).part("xl/drawings/vmlDrawing1.vml").map(<[u8]>::to_vec).ok();
+        // Draft quality leaves it out, and the room it takes.
+        let height = paint.height;
+        again.set_page_setup(0, &patch(r#"{"draft":true}"#)).unwrap();
+        let place = HeaderPlace { of: HeaderOf::Usual, footer: false };
+        assert!(
+            again.header_items(&mut office_engine::measure::FixedMeasurer::default(), 0, place, &fields(), 600.0).height < height - 30.0
+        );
+        again.undo();
+        let vml = |b: &[u8]| pkg_of(b).part("xl/drawings/vmlDrawing1.vml").map(<[u8]>::to_vec).ok();
         again.set_input(0, office_core::model::CellRef::new(1, 0), "y");
         assert_eq!(vml(&again.save().unwrap()), vml(&bytes));
         // Larger, and in a second place: the picture is in the file once.
@@ -1410,13 +1426,45 @@ mod tests {
         let both = again.save().unwrap();
         let pictures = SheetsView::open(&both, "b.xlsx").unwrap().page_setup(0).texts.pictures;
         assert_eq!((pictures["LH"].width, pictures.len()), (180.0, 2));
-        assert_eq!(pkg(&both).part_names().filter(|p| p.starts_with("xl/media/")).count(), 1);
+        assert_eq!(pkg_of(&both).part_names().filter(|p| p.starts_with("xl/media/")).count(), 1);
         put(&mut again, "LH", None);
         put(&mut again, "CF", None);
-        let none = pkg(&again.save().unwrap());
-        assert!(!none.part_names().any(|p| p.contains("vmlDrawing")), "{:?}", none.part_names().collect::<Vec<_>>());
+        let none = pkg_of(&again.save().unwrap());
+        assert!(!none.part_names().any(|p| p.contains("vmlDrawing") || p.contains("media")), "{:?}", none.part_names().collect::<Vec<_>>());
         assert!(!String::from_utf8(none.part("xl/worksheets/sheet1.xml").unwrap().to_vec()).unwrap().contains("legacyDrawingHF"));
         view.undo();
         assert_eq!(view.save().unwrap().len(), bare.len());
+    }
+
+    /// Changes made after a save are still there after a crash, which goes on from the saved file.
+    #[test]
+    fn a_crash_after_saving_keeps_what_came_next() {
+        use crate::view::CommentOp;
+        use office_core::model::CellRef;
+        let mut view = SheetsView::blank(Kind::Sheets);
+        view.set_input(0, CellRef::new(40, 6), "5");
+        view.set_column_width(0, 2, Some(150.0));
+        let media = view.add_header_picture("image/png", PNG);
+        put(&mut view, "LH", Some(HeaderPicture { media, width: 90.0, height: 30.55 }));
+        let id = "{00000000-0000-0000-0000-000000000001}".to_string();
+        let date = "2026-12-27T09:00:00.00Z".to_string();
+        view.comment(0, &CommentOp::Add { row: 2, col: 1, note: true, id, author: "Cy".into(), date, text: "note".into() }).unwrap();
+        view.add_chart(0, Range { start: CellRef::new(40, 6), end: CellRef::new(40, 6) }, office_core::model::ChartKind::Column);
+        for round in 0..2u32 {
+            let mut crashed = SheetsView::open(&view.save().unwrap(), "b.xlsx").unwrap();
+            view.recovery_start();
+            view.set_page_setup(0, &patch(&format!(r#"{{"margins":{{"left":{}}}}}"#, round + 2))).unwrap();
+            view.set_column_width(0, 3, Some(90.0 + f64::from(round) * 20.0));
+            view.hide_lines(0, true, 5 + round * 9..=6 + round * 9, true).unwrap();
+            let office_engine::collab::JournalTake::Delta(log) = view.recovery_take() else { panic!("a log") };
+            assert!(crashed.recovery_apply(&log));
+            assert_eq!(crashed.page_setup(0), view.page_setup(0));
+            let mut again = SheetsView::open(&crashed.save().unwrap(), "b.xlsx").unwrap();
+            assert_eq!((again.page_setup(0), again.comments(0).len(), again.charts(0).len()), (view.page_setup(0), 1, 1));
+            let parts = |bytes: &[u8]| pkg_of(bytes).part_names().map(str::to_string).collect::<Vec<_>>();
+            assert_eq!(parts(&crashed.save().unwrap()), parts(&view.save().unwrap()));
+            // Then without the picture.
+            put(&mut view, "LH", None);
+        }
     }
 }

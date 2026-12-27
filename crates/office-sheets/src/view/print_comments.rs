@@ -4,13 +4,15 @@ use std::sync::Arc;
 
 use office_core::formats::xlsx::comments;
 use office_core::model::CellRef;
+use office_core::xml::Element;
 use office_engine::display::{self, r, Item, NoObjects, Sink};
 use office_engine::flow::{BlockBox, FlowLayout, Keep, ParaBox};
 use office_engine::measure::Measurer;
 use office_engine::para::{Ctx, ParaSpec};
 use office_engine::pos::Path;
 
-use super::{style_of, SheetsView};
+use super::page_setup::CommentsAs;
+use super::{style_of, Grid, SheetsView};
 use crate::{CellFormat, Font};
 
 /// Between two comments, in pixels.
@@ -18,7 +20,24 @@ const GAP: f64 = 14.0;
 /// The size of a note's text where its box doesn't say, in points.
 const NOTE_PT: f64 = 9.0;
 
+/// Where a note's box is, from where it is from its cell.
+fn note_box(grid: &Grid, at: CellRef, [c0, x0, r0, y0, c1, x1, r1, y1]: [i64; 8]) -> (f64, f64, f64, f64) {
+    let place = |from: u32, by: i64| (i64::from(from) + by).clamp(0, i64::from(u32::MAX)) as u32;
+    let (left, right) = (grid.x(place(at.col, c0)) + x0 as f64, grid.x(place(at.col, c1)) + x1 as f64);
+    let (top, bottom) = (grid.y(place(at.row, r0)) + y0 as f64, grid.y(place(at.row, r1)) + y1 as f64);
+    (left, top, (right - left).max(8.0), (bottom - top).max(8.0))
+}
+
 impl SheetsView {
+    /// Where the notes that print on the sheet are, if they do.
+    pub(super) fn printed_notes(&self, sheet: usize, grid: &Grid) -> Vec<(f64, f64, f64, f64)> {
+        if self.page_setup(sheet).comments != CommentsAs::OnSheet {
+            return Vec::new();
+        }
+        let place = |c: &Element| Some(note_box(grid, comments::cell(c)?, comments::shown_box(c)?));
+        self.comment_els(sheet).filter_map(place).collect()
+    }
+
     /// Lays out text, some of it bold, `width` pixels across.
     fn lay_out(&mut self, host: &mut dyn Measurer, pieces: &[(&str, bool)], font: &Font, width: f64) -> FlowLayout {
         let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
@@ -132,11 +151,8 @@ impl SheetsView {
         let normal = crate::excel(&self.doc).and_then(|x| x.styles.normal_font()).cloned().unwrap_or_default();
         let font = Font { size: Some(NOTE_PT), ..normal };
         let mut out = Vec::new();
-        for (at, [c0, x0, r0, y0, c1, x1, r1, y1], text) in shown {
-            let place = |from: u32, by: i64| (i64::from(from) + by).clamp(0, i64::from(u32::MAX)) as u32;
-            let (left, right) = (grid.x(place(at.col, c0)) + x0 as f64, grid.x(place(at.col, c1)) + x1 as f64);
-            let (top, bottom) = (grid.y(place(at.row, r0)) + y0 as f64, grid.y(place(at.row, r1)) + y1 as f64);
-            let (w, h) = ((right - left).max(8.0), (bottom - top).max(8.0));
+        for (at, place, text) in shown {
+            let (left, top, w, h) = note_box(&grid, at, place);
             let x = if grid.rtl { grid.x(grid.cols) - left - w } else { left };
             let mut items = vec![Item::Rect { x: 0.0, y: 0.0, w: r(w), h: r(h), fill: Some("#ffffe1".into()) }];
             let flow = self.lay_out(host, &[(&text, false)], &font, (w - 8.0).max(1.0));
@@ -170,7 +186,7 @@ mod tests {
     use office_core::model::Kind;
     use office_engine::measure::FixedMeasurer;
 
-    use super::super::page_setup::{CommentsAs, ErrorsAs, PagePatch};
+    use super::super::page_setup::{ErrorsAs, PagePatch};
     use super::super::CommentOp;
     use super::*;
 
@@ -207,6 +223,25 @@ mod tests {
         note(&mut v, 0, &"word ".repeat(2000));
         let pages = v.comment_pages(&mut FixedMeasurer::default(), 0, 400.0, 300.0);
         assert!(pages.len() > 3 && pages.iter().flatten().all(|i| low(i) <= 300.5));
+    }
+
+    #[test]
+    fn a_note_beside_the_last_cell_prints_whole() {
+        let mut v = SheetsView::blank(Kind::Sheets);
+        v.set_input(0, CellRef::new(0, 0), "x");
+        note(&mut v, 0, "beside it");
+        let mut pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+        let name = pkg.part_names().find(|n| n.ends_with(".vml")).unwrap().to_string();
+        let shown = String::from_utf8(pkg.part(&name).unwrap().to_vec()).unwrap().replace("visibility:hidden", "visibility:visible");
+        pkg.replace(&name, shown.into_bytes()).unwrap();
+        let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "b.xlsx").unwrap();
+        let host = &mut FixedMeasurer::default();
+        assert_eq!(v.print_ranges(host, 0)[0].range.end, CellRef::new(0, 0));
+        v.set_page_setup(0, &PagePatch { comments: Some(CommentsAs::OnSheet), ..Default::default() }).unwrap();
+        let end = v.print_ranges(host, 0)[0].range.end;
+        let Item::Group { x, y, w, h, .. } = v.shown_notes(host, 0).remove(0) else { panic!("a note") };
+        let grid = v.grid(0);
+        assert!(grid.x(end.col + 1) >= x + w - 1.0 && grid.y(end.row + 1) >= y + h - 1.0, "{end:?}");
     }
 
     #[test]

@@ -19,7 +19,7 @@ use crate::Result;
 pub const LIST: &str = "headerPictures";
 pub const EACH: &str = "picture";
 /// What names the drawing in a sheet's markup.
-const DRAWING: &str = "legacyDrawingHF";
+pub const DRAWING: &str = "legacyDrawingHF";
 /// The relationship of a drawing Writan makes.
 const RELATIONSHIP: &str = "rIdHeaderPictures";
 const VML_TYPE: &str = "application/vnd.openxmlformats-officedocument.vmlDrawing";
@@ -61,6 +61,13 @@ fn points(text: &str) -> Option<f64> {
     Some(n * unit)
 }
 
+/// [`SHAPE`] as it's kept, without its own size and picture.
+fn usual_shape() -> Option<Element> {
+    let mut shape = parse_element(SHAPE).ok()?;
+    shape.attrs.retain(|a| !a.is_ns_decl() && a.local != "style");
+    Some(shape)
+}
+
 /// The pictures of the sheet in `part`, whose markup is `root`, with the part of each one's bytes.
 fn find(pkg: &Package, part: &str, root: &Element) -> Option<Vec<(Element, String)>> {
     let id = root.child(ns::X, DRAWING)?.attr_ns(ns::R, "id")?;
@@ -78,7 +85,10 @@ fn find(pkg: &Package, part: &str, root: &Element) -> Option<Vec<(Element, Strin
         let image = kept.child_mut(VML, "imagedata")?;
         image.remove_attr(VML_OFFICE, "relid");
         kept.children.retain(|n| !matches!(n, Node::Text(t) if t.trim().is_empty()));
-        el.set_attr("", "shape", kept.to_xml_string());
+        // One Writan made says nothing more, as before it was saved.
+        if !usual_shape().is_some_and(|usual| usual.same_content(&kept)) {
+            el.set_attr("", "shape", kept.to_xml_string());
+        }
         Some((el, media.clone()))
     });
     Some(shapes.collect()).filter(|s: &Vec<_>| !s.is_empty())
@@ -106,14 +116,19 @@ pub fn set(root: &mut Element, place: &str, new: Option<Element>, order: &[&[&st
     list.children.retain(|n| !matches!(n, Node::Element(e) if e.attr("place").is_some_and(|p| p.eq_ignore_ascii_case(place))));
     list.children.extend(new.map(Node::Element));
     root.remove_children(ns::X, LIST);
-    if list.children.is_empty() {
+    root.push(list);
+    settle(root, order);
+}
+
+/// Has a sheet's markup name a drawing if it has pictures for one, and only then.
+pub fn settle(root: &mut Element, order: &[&[&str]]) {
+    let Some(list) = root.child(ns::X, LIST) else { return };
+    if list.elements().next().is_none() {
+        root.remove_children(ns::X, LIST);
         root.remove_children(ns::X, DRAWING);
-        return;
-    }
-    if root.child(ns::X, DRAWING).is_none() {
+    } else if root.child(ns::X, DRAWING).is_none() {
         root.place(x(DRAWING).with_attr(ns::R, "id", RELATIONSHIP), order);
     }
-    root.push(list);
 }
 
 /// Takes the pictures out of a sheet's markup, which is about to be written.
@@ -141,15 +156,31 @@ pub(super) fn write(doc: &Document, sheet: &Sheet, part: &str, own: bool, pkg: &
     if same && (there || live.is_none()) {
         return Ok(());
     }
+    let mut images = Vec::new();
     if there {
         let old = rels.get(&id).and_then(|r| pkg.target(part, r));
         rels.remove(&id);
         pkg.put_rels(part, &rels);
         if let Some(old) = old.filter(|_| own) {
+            images.extend(pkg.related(&old, kind::IMAGE)?.into_iter().map(|(_, image)| image));
             pkg.remove(&old);
         }
     }
-    let Some(live) = live else { return Ok(()) };
+    if let Some(live) = live {
+        write_drawing(doc, live, part, &id, pkg)?;
+    }
+    // Pictures nothing shows any more go with it.
+    let sources: Vec<String> = if images.is_empty() { Vec::new() } else { pkg.part_names().map(str::to_string).collect() };
+    for source in &sources {
+        let rels = pkg.rels_shared(source)?;
+        images.retain(|image| !rels.0.iter().any(|r| !r.external && pkg.target(source, r).as_ref() == Some(image)));
+    }
+    images.iter().for_each(|image| pkg.remove(image));
+    Ok(())
+}
+
+/// Writes the drawing of the pictures in `live`, and relates it to the sheet in `part` as `id`.
+fn write_drawing(doc: &Document, live: &Element, part: &str, id: &str, pkg: &mut Package) -> Result<()> {
     let bad = |m: &str| crate::Error::Invalid(m.into());
     let drawing = pkg.unused_name("xl/drawings/vmlDrawing{}.vml");
     let mut out = parse_element(EMPTY).map_err(|_| bad("the header drawing"))?;
@@ -191,7 +222,7 @@ pub(super) fn write(doc: &Document, sheet: &Sheet, part: &str, own: bool, pkg: &
     pkg.put_xml(&drawing, &XmlDoc::new(out), VML_TYPE);
     let made = pkg.relate(part, kind::VML_DRAWING, &drawing)?;
     let mut rels = pkg.rels(part)?;
-    rels.0.iter_mut().filter(|r| r.id == made).for_each(|r| r.id.clone_from(&id));
+    rels.0.iter_mut().filter(|r| r.id == made).for_each(|r| r.id = id.to_string());
     pkg.put_rels(part, &rels);
     Ok(())
 }
