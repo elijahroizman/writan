@@ -119,6 +119,8 @@ pub struct HeaderTexts {
     /// Those of the first page, and of even ones, where they have their own.
     pub first: Option<[String; 2]>,
     pub even: Option<[String; 2]>,
+    /// The first page's and even pages' as the file has them, on or not.
+    pub kept: [[String; 2]; 2],
     /// They don't shrink with the sheet, or don't line up with its margins.
     pub own_size: bool,
     pub own_margins: bool,
@@ -250,6 +252,7 @@ fn texts(root: &Element) -> HeaderTexts {
         usual: pair("oddHeader", "oddFooter"),
         first: (on("differentFirst") == Some(true)).then(|| pair("firstHeader", "firstFooter")),
         even: (on("differentOddEven") == Some(true)).then(|| pair("evenHeader", "evenFooter")),
+        kept: [pair("firstHeader", "firstFooter"), pair("evenHeader", "evenFooter")],
         own_size: on("scaleWithDoc") == Some(false),
         own_margins: on("alignWithMargins") == Some(false),
     }
@@ -259,8 +262,36 @@ fn is_own_name(n: &DefinedName, name: &str) -> bool {
     n.name.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("_xlnm.")) && n.name[6..].eq_ignore_ascii_case(name)
 }
 
-fn names_like(name: String, sheet: Option<usize>, hidden: bool) -> DefinedName {
-    DefinedName { name, sheet, formula: String::new(), hidden }
+/// Which sheet of the file as it was opened a sheet is: a name's own sheet number is one of those.
+fn place_when_opened(doc: &Document, sheet: usize) -> Option<usize> {
+    let office_core::model::Body::Workbook { sheets } = &doc.body else { return None };
+    let part = sheets.get(sheet)?.part.as_ref()?;
+    let pkg = doc.package.as_ref()?;
+    let main = pkg.main_part().ok()?;
+    let rels = pkg.rels_shared(&main).ok()?;
+    let is = |e: &Element| e.attr_ns(ns::R, "id").and_then(|id| pkg.target(&main, rels.get(id)?)).as_ref() == Some(part);
+    doc.origin.get()?.child(ns::X, "sheets")?.children_named(ns::X, "sheet").position(is)
+}
+
+/// Where a sheet's name of Excel's own (`Print_Area`) is among the workbook's. The file says whose each is,
+/// whatever became of the cells it stood for; one set since is whose cells it names.
+fn own_name(doc: &Document, sheet: usize, name: &str) -> Option<usize> {
+    let office_core::model::Body::Workbook { sheets } = &doc.body else { return None };
+    let (title, place) = (&sheets.get(sheet)?.name, place_when_opened(doc, sheet));
+    let all = || crate::names(doc).iter().enumerate().filter(|(_, n)| is_own_name(n, name));
+    let of_file = all().find(|(_, n)| place.is_some() && n.sheet == place);
+    of_file.or_else(|| all().find(|(_, n)| names_cells_of(n, title))).map(|(i, _)| i)
+}
+
+fn names_cells_of(n: &DefinedName, title: &str) -> bool {
+    !parse_areas(&n.formula, title).is_empty()
+}
+
+/// Whether what a sheet called `title` prints is still among the names, though there may be no such sheet:
+/// a new one must not take it over.
+pub(super) fn is_left(n: &str, formula: &str, title: &str) -> bool {
+    let n = DefinedName { name: n.into(), sheet: None, formula: formula.into(), hidden: false };
+    [PRINT_AREA, PRINT_TITLES].iter().any(|name| is_own_name(&n, name)) && names_cells_of(&n, title)
 }
 
 /// Whole rows, or whole columns.
@@ -498,7 +529,9 @@ impl PagePatch {
             Element::new(ns::X, name).with_attr("", "count", at.len().to_string()).with_attr("", "manualBreakCount", at.len().to_string());
         for n in at {
             let id = n.to_string();
-            let same = old.as_ref().and_then(|l| l.children_named(ns::X, "brk").find(|b| b.attr("id") == Some(&id))).cloned();
+            // One Excel put there itself is someone's now.
+            let same = old.as_ref().and_then(|l| l.children_named(ns::X, "brk").find(|b| b.attr("id") == Some(&id)));
+            let same = same.map(|b| b.clone().with_attr("", "man", "1"));
             list.push(same.unwrap_or_else(|| {
                 Element::new(ns::X, "brk").with_attr("", "id", id).with_attr("", "max", (across - 1).to_string()).with_attr("", "man", "1")
             }));
@@ -515,7 +548,7 @@ pub(crate) fn write_print_names(doc: &Document, workbook: &mut Element) -> bool 
     let mut changed = false;
     for (i, s) in sheets.iter().enumerate() {
         for name in [PRINT_AREA, PRINT_TITLES] {
-            let Some(own) = crate::names(doc).iter().find(|n| is_own_name(n, name) && !parse_areas(&n.formula, &s.name).is_empty()) else {
+            let Some(own) = own_name(doc, i, name).map(|at| &crate::names(doc)[at]).filter(|n| names_cells_of(n, &s.name)) else {
                 continue;
             };
             let place = i.to_string();
@@ -542,18 +575,19 @@ pub(crate) fn write_print_names(doc: &Document, workbook: &mut Element) -> bool 
 impl SheetsView {
     /// A sheet's name of Excel's own (`Print_Area`), as the parts of the sheet it stands for.
     pub(super) fn own_ranges(&self, sheet: usize, name: &str) -> Vec<Range> {
-        let Some(s) = self.sheets().get(sheet) else { return Vec::new() };
-        // By the sheet the area names: a name's own sheet number is where the sheet was when the file was opened.
-        let named = crate::names(&self.doc).iter().filter(|n| is_own_name(n, name));
-        named.map(|n| parse_areas(&n.formula, &s.name)).find(|areas| !areas.is_empty()).unwrap_or_default()
+        let own = own_name(&self.doc, sheet, name).map(|i| &crate::names(&self.doc)[i]);
+        own.map(|n| parse_areas(&n.formula, &self.sheets()[sheet].name)).unwrap_or_default()
     }
 
     /// How a sheet goes on paper.
     pub fn page_setup(&self, sheet: usize) -> PageSetup {
         let empty = Element::new(ns::X, "worksheet");
         let root = self.sheets().get(sheet).and_then(|s: &Sheet| s.origin.get()).unwrap_or(&empty);
-        let setup = root.child(ns::X, "pageSetup");
-        let text = |k: &str| setup.and_then(|e| e.attr(k));
+        let element = root.child(ns::X, "pageSetup");
+        // One that only numbers or orders the pages doesn't say what's on them.
+        let numbers = |name: &str| matches!(name, "pageOrder" | "firstPageNumber" | "useFirstPageNumber");
+        let setup = element.filter(|e| e.attrs.iter().any(|a| !numbers(&a.local)));
+        let text = |k: &str| element.and_then(|e| e.attr(k));
         let n = |k: &str| text(k).and_then(|v| v.parse::<i64>().ok());
         let fits =
             root.child(ns::X, "sheetPr").and_then(|p| p.child(ns::X, "pageSetUpPr")).and_then(|p| p.attr("fitToPage")).and_then(parse_bool)
@@ -617,10 +651,17 @@ impl SheetsView {
         };
         // The names first, as they're what can be typed wrong.
         let area = patch.area.as_deref().map(|text| {
-            let ranges =
-                if text.trim().is_empty() { Vec::new() } else { crate::rules::parse_ranges(text).ok_or("Type cells like A1:F40.")? };
             let abs = |c: office_core::model::CellRef| format!("${}${}", office_core::model::CellRef::column_name(c.col), c.row + 1);
-            Ok::<_, &str>(ranges.iter().map(|r| format!("{name}!{}:{}", abs(r.start), abs(r.end))).collect::<Vec<_>>().join(","))
+            let one = |part: &str| match (parse_lines(part, true), parse_lines(part, false)) {
+                (Ok(Some(rows)), _) if part.contains(':') => Ok(whole(&rows, true)),
+                (_, Ok(Some(cols))) if part.contains(':') => Ok(whole(&cols, false)),
+                _ => {
+                    let ranges = crate::rules::parse_ranges(part).ok_or("Type cells like A1:F40.")?;
+                    Ok(ranges.iter().map(|r| format!("{name}!{}:{}", abs(r.start), abs(r.end))).collect::<Vec<_>>().join(","))
+                }
+            };
+            let parts = text.split([',', ';']).filter(|p| !p.trim().is_empty());
+            Ok::<_, &str>(parts.map(one).collect::<Result<Vec<_>, &str>>()?.join(","))
         });
         let area = area.transpose()?;
         let mut titles = None;
@@ -660,44 +701,42 @@ impl SheetsView {
     /// puts new ones in the file.
     fn set_own_names(&mut self, sheet: usize, new: &[(&str, Option<String>)]) -> Option<CStep> {
         let before = (crate::names(&self.doc).to_vec(), self.doc.origin.clone());
-        let mut names = before.0.clone();
-        let mut gone: Vec<(String, String)> = Vec::new();
-        let title = self.sheets()[sheet].name.clone();
         for (name, formula) in new {
             let Some(formula) = formula else { continue };
-            let own = format!("_xlnm.{name}");
-            let at = names.iter().position(|n| is_own_name(n, name) && !parse_areas(&n.formula, &title).is_empty());
-            match at {
-                Some(i) if names[i].formula.trim_start_matches('=') == formula => {}
-                Some(i) => {
-                    let old = names.remove(i);
-                    gone.push((old.name.clone(), old.formula));
-                    if !formula.is_empty() {
-                        names.insert(i, DefinedName { formula: formula.clone(), ..names_like(old.name, old.sheet, old.hidden) });
-                    }
+            let Some(at) = own_name(&self.doc, sheet, name) else {
+                if !formula.is_empty() {
+                    let own = DefinedName { name: format!("_xlnm.{name}"), sheet: None, formula: formula.clone(), hidden: false };
+                    crate::excel_mut(&mut self.doc).names.push(own);
                 }
-                None if formula.is_empty() => {}
-                None => names.push(DefinedName { formula: formula.clone(), ..names_like(own, Some(sheet), false) }),
+                continue;
+            };
+            let old = crate::names(&self.doc)[at].clone();
+            if old.formula.trim_start_matches('=') == formula {
+                continue;
             }
-        }
-        if names == before.0 {
-            return None;
-        }
-        // The file's own markup of one that changed would say what it did.
-        if let Some(workbook) = self.doc.origin.get().filter(|_| !gone.is_empty()) {
+            let names = &mut crate::excel_mut(&mut self.doc).names;
+            if formula.is_empty() {
+                names.remove(at);
+            } else {
+                names[at].formula.clone_from(formula);
+            }
+            // One the file has is changed where it is, with what else the file says about it.
+            let (Some(scope), Some(workbook)) = (old.sheet.map(|i| i.to_string()), self.doc.origin.get()) else { continue };
             let mut workbook = workbook.clone();
-            if let Some(list) = workbook.child_mut(ns::X, "definedNames") {
-                list.children.retain(
-                    |n| !matches!(n, Node::Element(e) if gone.iter().any(|(name, f)| e.attr("name") == Some(name) && e.text() == *f)),
-                );
-                if list.elements().next().is_none() {
-                    workbook.remove_children(ns::X, "definedNames");
-                }
+            let Some(list) = workbook.child_mut(ns::X, "definedNames") else { continue };
+            let is = |e: &Element| e.attr("name") == Some(&old.name) && e.attr("localSheetId") == Some(&scope);
+            if formula.is_empty() {
+                list.children.retain(|n| !matches!(n, Node::Element(e) if is(e)));
+            } else {
+                list.elements_mut().filter(|e| is(e)).for_each(|e| e.children = vec![Node::Text(formula.clone())]);
+            }
+            if list.elements().next().is_none() {
+                workbook.remove_children(ns::X, "definedNames");
             }
             self.doc.origin = Origin::new(workbook);
         }
-        crate::excel_mut(&mut self.doc).names = names.clone();
-        Some(CStep::Names { before: Box::new(before), after: Box::new((names, self.doc.origin.clone())) })
+        let after = (crate::names(&self.doc).to_vec(), self.doc.origin.clone());
+        (after.0 != before.0).then(|| CStep::Names { before: Box::new(before), after: Box::new(after) })
     }
 
     /// Lays out a header or footer in Excel's codes, `width` across, with its last line at the bottom
@@ -1111,11 +1150,51 @@ mod tests {
             assert_eq!((v.page_setup(0).area, v.page_setup(0).title_rows), ("A7:B11".to_string(), Some([2, 3])));
             assert_eq!(v.page_setup(1).area, "C1:C2");
         }
+        // One whose cells are gone is still that sheet's, and gives way to a new one.
+        again.shift_rows(0, 0, -20);
+        assert_eq!((again.page_setup(0).area, again.page_setup(0).title_rows), (String::new(), None));
+        again.set_page_setup(0, &patch(r#"{"area":"B:C, 4:5, A2"}"#)).unwrap();
+        let reopened = SheetsView::open(&again.save().unwrap(), "b.xlsx").unwrap();
+        assert_eq!(reopened.page_setup(0).area, "B:C, 4:5, A2");
         // A file's own names are changed where they are, not added again.
         again.set_page_setup(0, &patch(r#"{"area":"A1"}"#)).unwrap();
         let (_, workbook) = saved(&mut again);
         assert_eq!(workbook.matches("Print_Area").count(), 2, "{workbook}");
         assert!(workbook.contains(r#"localSheetId="0">'It''s new'!$A$1:$A$1<"#), "{workbook}");
+    }
+
+    #[test]
+    fn a_new_sheet_doesnt_print_as_a_deleted_one_did() {
+        let mut view = SheetsView::blank(Kind::Sheets);
+        view.add_sheet();
+        view.set_page_setup(1, &patch(r#"{"area":"A1:B2"}"#)).unwrap();
+        view.delete_sheet(1);
+        view.add_sheet();
+        assert_eq!(view.page_setup(1).area, "");
+        view.rename_sheet(1, "Sheet2");
+        assert_eq!((view.sheets()[1].name.as_str(), view.page_setup(1).area.as_str()), ("Sheet2", ""));
+        assert!(!saved(&mut view).1.contains("Print_Area"));
+        for _ in 0..3 {
+            view.undo();
+        }
+        assert_eq!(view.page_setup(1).area, "A1:B2", "undoing the deletion brings it back");
+    }
+
+    #[test]
+    fn page_order_alone_leaves_the_size_to_writan() {
+        let mut view = SheetsView::blank(Kind::Sheets);
+        view.set_page_setup(0, &patch(r#"{"overThenDown":true,"firstPage":3}"#)).unwrap();
+        let setup = view.page_setup(0);
+        assert_eq!((setup.own, setup.paper, setup.over_then_down, setup.first_page), (false, None, true, Some(3)));
+        view.set_page_setup(0, &patch(r#"{"paper":9}"#)).unwrap();
+        assert!(view.page_setup(0).own);
+    }
+
+    #[test]
+    fn a_break_excel_made_becomes_someones() {
+        let mut view = with_markup(r#"<rowBreaks count="1"><brk id="40" max="16383"/></rowBreaks>"#);
+        view.set_page_setup(0, &patch(r#"{"rowBreaks":[[40,true]]}"#)).unwrap();
+        assert_eq!(view.page_setup(0).row_breaks, [40]);
     }
 
     #[test]

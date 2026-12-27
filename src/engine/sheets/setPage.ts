@@ -16,7 +16,7 @@ export function printedSetup(engine: SheetsEngine, sheet: number): PageSetup {
 }
 
 /** Changes what `patch` says and nothing else about how a sheet prints. Says why when it can't. */
-export function changePage(engine: SheetsEngine, sheet: number, patch: PagePatch): string | null {
-  const out = engine.run<{ error?: string } | null>({ cmd: 'pageSetup', sheet, patch: fullPatch(printedSetup(engine, sheet), patch) })
+export function changePage(engine: SheetsEngine, sheet: number, patch: PagePatch, printed = printedSetup(engine, sheet)): string | null {
+  const out = engine.run<{ error?: string } | null>({ cmd: 'pageSetup', sheet, patch: fullPatch(printed, patch) })
   return out?.error ?? null
 }
