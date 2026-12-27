@@ -95,6 +95,7 @@ const all = [
   ['tests/stress/ui/join-words.mjs', 3],
   ['tests/stress/ui/frontend.mjs', 3],
   ['tests/stress/ui/office-paste-picture.mjs', 3],
+  ['tests/stress/ui/sheets-comments.mjs', 3],
   ['tests/stress/ui/sheets-sort-filter.mjs', 3],
   ['tests/stress/ui/sheets-find.mjs', 3],
   ['tests/stress/ui/sheets-print.mjs', 3],

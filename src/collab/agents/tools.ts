@@ -594,7 +594,7 @@ async function runOn(session: AgentSession, copy: Copy, engine: Engine, name: st
           ? await wordTool(engine as WordEngine, name, args, local, copy.history)
           : copy.kind === 'pptx'
             ? await slidesTool(engine as SlidesEngine, name, args, local)
-            : sheetsTool(engine as SheetsEngine, name, args)
+            : sheetsTool(engine as SheetsEngine, name, args, session.who.name)
     }
   }
   // What changed is this agent's, in the change after the last it has.

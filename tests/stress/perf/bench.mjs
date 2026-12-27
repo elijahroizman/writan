@@ -1578,6 +1578,35 @@ try {
     })
     const { phases, ...rest } = stats
     console.log(JSON.stringify({ type, appMs, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }))
+  } else if (type === 'xlsx-comments') {
+    // Typing and new rows in a 5,000-row list with 400 comments and notes, and adding more.
+    await open(page, target ?? `${root}generated/comments-sheet.xlsx`)
+    await page.waitForSelector('.sg-cells > *', { timeout: 60000 })
+    const stats = await page.evaluate(async () => {
+      const e = window.__sheets
+      const probe = window.__perfProbe
+      const middle = (runs) => runs.map((r) => r.ms).sort((a, b) => a - b)[Math.floor(runs.length / 2)]
+      const run = (cmd) => probe.measure(() => {
+        const out = e.run(cmd)
+        if (out?.error) throw Error(out.error)
+      })
+      // Builds from before comments were shown have none.
+      const comments = e.commentsOf?.(0).length ?? null
+      const edits = []
+      for (let i = 0; i < 30; i++) edits.push(await run({ cmd: 'input', sheet: 0, row: 10 + i, col: 4, text: String(1000 + i) }))
+      const rows = []
+      for (let i = 0; i < 8; i++) rows.push(await run(i % 2 ? { cmd: 'undo' } : { cmd: 'shiftRows', sheet: 0, at: 5, n: 1 }))
+      const adds = []
+      for (let i = 0; comments !== null && i < 20; i++) adds.push(await probe.measure(() => {
+        const error = e.comment(0, { do: 'add', row: 3 + i * 10, col: 0, note: i % 2 === 0, author: 'Cy', text: 'Checked' })
+        if (error) throw Error(error)
+      }))
+      const save = await probe.measure(() => e.save().length)
+      return { comments, editMs: middle(edits), rowMs: middle(rows), addMs: adds.length ? middle(adds) : null, saveMs: save.ms, phases: Object.fromEntries([...edits, ...rows, ...adds, save].map((r, i) => [`step${i}`, r.mainThread])) }
+    })
+    if (stats.comments !== null && stats.comments !== 400) throw new Error(`${stats.comments} comments, not 400`)
+    const { phases, ...rest } = stats
+    console.log(JSON.stringify({ type, appMs, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }))
   } else if (type === 'xlsx-groups') {
     await open(page, `${root}generated/groups.xlsx`)
     await page.waitForSelector('.sg-cells > *', { timeout: 60000 })

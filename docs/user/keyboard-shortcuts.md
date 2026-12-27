@@ -33,7 +33,8 @@ Shortcuts follow the characters your keyboard layout types. On a layout without 
 | Word, PowerPoint, Excel: copy formatting / paste formatting | ⌥⌘C / ⌥⌘V |
 | Word, PowerPoint, Excel: turn off the format painter | Esc |
 | Word: add a link to the selected text | ⇧⌘K (⌘K opens the command palette) |
-| Word: add comment | ⌥⌘A (Ctrl+Alt+M on Windows and Linux) |
+| Word, Excel: add comment | ⌥⌘A (Ctrl+Alt+M on Windows and Linux) |
+| Excel: add note | ⇧F2 |
 | Word: open a link in the browser | ⌘-click (Ctrl+click on Windows and Linux) |
 | Word, PowerPoint: insert LaTeX math | ⌥= |
 | PowerPoint: new slide | ⇧⌘N (Ctrl+M on Windows and Linux) |

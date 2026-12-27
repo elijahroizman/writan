@@ -5,6 +5,7 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
+use office_core::formats::xlsx::comments;
 use office_core::model::{CellRef, Kind, Origin, Range, SheetCell, Value};
 use office_core::xml::{ns, Element};
 use serde::{Deserialize, Serialize};
@@ -283,12 +284,13 @@ impl SheetsView {
         Ok(())
     }
 
-    /// Moves the links on sorted cells with them.
+    /// Moves the links and comments on sorted cells with them.
     fn move_links(&mut self, sheet: usize, data: Range, to: &HashMap<u32, u32>) -> Option<CStep> {
         let s = self.sheets_mut().get_mut(sheet)?;
-        let mut root = s.origin.get().filter(|r| r.child(ns::X, "hyperlinks").is_some())?.clone();
+        let list = |e: &Element| e.is(ns::X, "hyperlinks") || e.is(ns::X, comments::LIST);
+        let mut root = s.origin.get().filter(|r| r.elements().any(list))?.clone();
         let mut moved = false;
-        for link in root.child_mut(ns::X, "hyperlinks")?.elements_mut() {
+        for link in root.elements_mut().filter(|e| list(e)).flat_map(Element::elements_mut) {
             let Some(r) = tables::range(link).filter(|r| r.start == r.end && data.contains(r.start)) else { continue };
             if let Some(&row) = to.get(&r.start.row) {
                 link.set_attr("", "ref", CellRef::new(row, r.start.col).to_string());

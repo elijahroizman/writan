@@ -29,6 +29,8 @@ import {
   Donut,
   Italic,
   Merge,
+  MessageSquarePlus,
+  MessageSquareText,
   Minus,
   Plus,
   Strikethrough,
@@ -59,6 +61,7 @@ import { Grid } from '../../engine/sheets/Grid'
 import { showDialog } from '../../lib/dialogs'
 import { useFieldSpelling } from '../../lib/fieldSpelling'
 import { usePinchZoom } from '../../lib/pinch'
+import { commentAt, CommentsSection, useCellPeek, type CommentActions } from './CommentsPanel'
 import { FormulaHelp } from './FormulaHelp'
 import { HeaderDialog, PageSetupSection, type SetPage } from './PageSetup'
 import { ConditionalSection, TableSection, ValidationSection } from './RulesPanel'
@@ -71,6 +74,7 @@ import { showPartHistory } from '../../state/partHistory'
 import { useShared } from '../../collab/useShared'
 import { PeerDots } from '../../collab/cursors'
 import { keyLabel } from '../../lib/keys'
+import { shortcutLabel } from '../../state/shortcuts'
 import { keepTyped, usePlaces } from '../../collab/state'
 
 /** A cell being typed in: what's typed so far, and what the cell said before. */
@@ -662,6 +666,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           ...painterActions(() => (draft.current ? null : engine)),
           'text.bold': () => void engine.run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, visible: true, patch: { bold: !engine.cell?.bold } }),
           'text.italic': () => void engine.run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, visible: true, patch: { italic: !engine.cell?.italic } }),
+          'xlsx.comment': () => actionsRef.current.comments.add(false),
+          'xlsx.note': () => actionsRef.current.comments.add(true),
           'text.underline': () => void engine.run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, visible: true, patch: { underline: !engine.cell?.underline } }),
         },
       }),
@@ -724,6 +730,53 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     flushDraft()
     setFilterMenu({ row, col, anchor: { x: button.left, y: button.bottom + 4 } })
   }
+
+  // ── Comments
+  const [draftComment, setDraftComment] = useState<'comment' | 'note' | null>(null)
+  const rightOpen = useWorkspace((s) => s.rightOpen.xlsx)
+  const comments: CommentActions = {
+    add: (note) => {
+      flushDraft()
+      const { sheet, focus: [row, col], csv } = engine.state
+      if (csv) return
+      // They're written in the inspector, which shows what's on the cell already too.
+      if (!rightOpen) useWorkspace.getState().toggleRight('xlsx', tab.id)
+      setChartSel(null)
+      if (commentAt(engine)) return
+      engine.doc.draftStarted(sheet, row, col)
+      setDraftComment(note ? 'note' : 'comment')
+    },
+    run: (op) => {
+      const error = engine.comment(engine.state.sheet, op)
+      if (error) void showDialog({ kind: 'info', title: 'Can’t change the comment', message: error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
+    },
+    post: (text, author) => {
+      const [on, row, col] = engine.doc.draftCell()
+      comments.cancel()
+      if (on === undefined) return keepTyped(tab.id, text)
+      const error = engine.comment(on, { do: 'add', row, col, note: draftComment === 'note', author, text })
+      if (error) void showDialog({ kind: 'info', title: 'Can’t add the comment', message: error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
+    },
+    cancel: () => {
+      engine.doc.draftEnded()
+      setDraftComment(null)
+      focusCells()
+    },
+  }
+  const commentItems = (): MenuEntry[] => {
+    const on = commentAt(engine)
+    if (!on) {
+      return [
+        { label: 'Add comment', icon: <MessageSquarePlus size={14} />, shortcut: shortcutLabel('xlsx.comment'), separatorBefore: true, onSelect: () => comments.add(false) },
+        { label: 'Add note', shortcut: shortcutLabel('xlsx.note'), onSelect: () => comments.add(true) },
+      ]
+    }
+    return [
+      { label: on.note ? 'Show note' : 'Show comment', icon: <MessageSquareText size={14} />, separatorBefore: true, onSelect: () => comments.add(on.note) },
+      { label: on.note ? 'Delete note' : 'Delete comment', onSelect: () => comments.run({ do: 'delete', on: on.id }) },
+    ]
+  }
+  const peek = useCellPeek(engine)
 
   /** Freezes the first `rows` rows and `cols` columns, or says why that wouldn't work. */
   const freeze = (rows: number, cols: number) => {
@@ -843,6 +896,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         { label: cell?.merged ? 'Unmerge' : 'Merge cells', icon: <Merge size={14} />, separatorBefore: true, onSelect: () => run({ cmd: 'merge', sheet, range }) },
         ...(engine.state.csv ? [] : [isFrozen() ? { label: 'Unfreeze panes', icon: <Snowflake size={14} />, onSelect: () => freeze(0, 0) } : { ...freezeItem(), icon: <Snowflake size={14} /> }]),
         ...(engine.state.csv ? [] : [{ label: 'Insert chart…', icon: <ChartColumn size={14} />, separatorBefore: true, onSelect: () => setTimeout(() => chartTypeMenu(x, y)) }]),
+        ...(engine.state.csv ? [] : commentItems()),
         {
           label: 'History',
           icon: <History size={14} />,
@@ -879,6 +933,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     assistKey,
     zoomStep,
     setChart,
+    comments,
   })
   actionsRef.current = {
     edit,
@@ -901,6 +956,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     assistKey,
     zoomStep,
     setChart,
+    comments,
   }
   const stableGrid = useMemo(
     () => ({
@@ -972,6 +1028,15 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     }),
     [engine, format, run],
   )
+  const stableComments = useMemo(
+    (): CommentActions => ({
+      add: (note) => actionsRef.current.comments.add(note),
+      run: (op) => actionsRef.current.comments.run(op),
+      post: (text, author) => actionsRef.current.comments.post(text, author),
+      cancel: () => actionsRef.current.comments.cancel(),
+    }),
+    [],
+  )
   const stableZoomStep = useCallback((dir: 'in' | 'out' | 'fit' | 'reset') => actionsRef.current.zoomStep(dir), [])
   const workbookSource = useMemo(() => ({ tabId: tab.id, name: tab.title, path: tab.path }), [tab.id, tab.title, tab.path])
 
@@ -1021,6 +1086,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
               onHeaders={stableInspector.onHeaders}
               sortFilter={stableInspector.sortFilter}
               onOpenBordersMenu={stableInspector.onOpenBordersMenu}
+              draftComment={draftComment}
+              comments={stableComments}
             />
           </div>
         )
@@ -1056,6 +1123,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             onSelectChart={setChartSel}
             onChartMenu={stableGrid.onChartMenu}
             onFilter={stableGrid.onFilter}
+            onHoverCell={peek.hover}
             workbookSource={workbookSource}
           />
         </div>
@@ -1120,6 +1188,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           }}
         />
       )}
+      {!menu && active && peek.card}
       {menu && <PopoverMenu anchor={menu} items={menu.items} onClose={() => setMenu(null)} />}
       {editing !== null && active && editorEl.current?.isConnected && (suggestions.length > 0 || callFn) && (
         <FormulaHelp
@@ -1409,6 +1478,8 @@ const SheetInspector = memo(function SheetInspector({
   onHeaders,
   sortFilter,
   onOpenBordersMenu,
+  draftComment,
+  comments,
 }: {
   engine: SheetsEngine
   path: string | null
@@ -1422,6 +1493,8 @@ const SheetInspector = memo(function SheetInspector({
   onHeaders: () => void
   sortFilter: SortFilterActions
   onOpenBordersMenu: (x: number, y: number) => void
+  draftComment: 'comment' | 'note' | null
+  comments: CommentActions
 }) {
   const csv = useEngineSelector(engine, (e) => e.state.csv, false)
   return (
@@ -1434,6 +1507,7 @@ const SheetInspector = memo(function SheetInspector({
           </CellNumberFormatSection>
         ),
         alignment: <CellAlignSection engine={engine} onFormat={onFormat} onRun={onRun} onOpenBordersMenu={onOpenBordersMenu} />,
+        comments: <CommentsSection engine={engine} draft={draftComment} actions={comments} />,
         'sort-filter': <SortFilterSection engine={engine} actions={sortFilter} />,
         chart: (
           <Section title="Chart">

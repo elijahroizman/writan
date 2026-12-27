@@ -138,6 +138,11 @@ const DEFAULTS: ShortcutDef[] = [
   { id: 'docx.track-changes', label: 'Track changes', group: 'Document', scope: 'docx', keys: '' },
   { id: 'docx.markup', label: 'Show tracked changes markup', group: 'Document', scope: 'docx', keys: '' },
 
+  // ── Workbooks (.xlsx)
+  // Excel's own is Ctrl+Shift+F2, which needs Fn on many keyboards, so it's Word's here too.
+  { id: 'xlsx.comment', label: 'Add comment', group: 'Workbook', scope: 'xlsx', keys: isMac ? 'Mod+Alt+A' : 'Mod+Alt+M' },
+  { id: 'xlsx.note', label: 'Add note', group: 'Workbook', scope: 'xlsx', keys: 'Shift+F2' },
+
   // ── Presentations (.pptx)
   // PowerPoint's keys. ⌘M on a Mac minimizes the window, as in every app.
   { id: 'pptx.new-slide', label: 'New slide', group: 'Presentation', scope: 'pptx', keys: isMac ? 'Mod+Shift+N' : 'Mod+M', objectKeys: true },
