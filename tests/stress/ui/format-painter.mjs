@@ -138,7 +138,8 @@ try {
   // Merged cells and conditional formatting go along.
   await sheet({ cmd: 'merge', range: { r0: 4, c0: 0, r1: 4, c1: 1 } })
   await sheet({ cmd: 'setConditional', rule: { range: 'A5:B5', kind: 'cellIs', operator: 'greaterThan', value1: '3', fill: 'FFC7CE' } })
-  await sheet({ cmd: 'select', anchor: [4, 0], focus: [4, 1] })
+  const merged = await cellAt(4, 0)
+  await page.mouse.click(merged.x, merged.y)
   await brush.click()
   const d7 = await cellAt(6, 3)
   await page.mouse.click(d7.x, d7.y)
