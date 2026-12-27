@@ -139,6 +139,31 @@
   mix-blend-mode: multiply;
 }
 
+/* What comments are on, and their marks (CommentMarks.tsx). */
+.sc-commented {
+  position: absolute;
+  background: rgba(245, 184, 0, 0.28);
+}
+
+.sc-commented.picked {
+  background: rgba(245, 184, 0, 0.5);
+}
+
+.sc-comment {
+  position: absolute;
+  padding: 0;
+  border: 0;
+  background: var(--raised);
+  box-shadow: var(--shadow-pop);
+  font-family: var(--font-ui);
+  touch-action: none;
+}
+
+.sc-comment:hover,
+.sc-comment.picked {
+  outline: 2px solid var(--accent);
+}
+
 .sc-caret {
   position: absolute;
   width: 1.5px;

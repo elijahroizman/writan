@@ -3,6 +3,7 @@
 //! layer.
 
 pub mod chart;
+pub mod comments;
 mod read;
 mod write;
 

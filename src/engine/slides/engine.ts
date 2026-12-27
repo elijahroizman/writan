@@ -62,6 +62,41 @@ export interface Footers {
   footer: string | null
 }
 
+/** A comment on a slide, or a reply (`comments::PostView` in Rust). */
+export interface SlidePost {
+  id: string
+  author: string
+  /** Without a zone when the file doesn't say which it's in. */
+  date: string
+  text: string
+}
+
+export interface SlideComment extends SlidePost {
+  replies: SlidePost[]
+  resolved: boolean
+  /** The shape it's on, and where in its text if it's on some of it. None for one on the slide. */
+  frame?: string
+  range?: [number, number]
+  /** The words it's on, or what's in the shape. */
+  quote: string
+  /** Those words or the shape are gone. */
+  lost: boolean
+  /** Where its mark was put, in slide pixels from the corner of what it's on. */
+  at?: [number, number]
+}
+
+/** What a new comment is on: some words, a shape or the slide. */
+export type CommentTarget = Pick<SlideComment, 'frame' | 'range' | 'quote'>
+
+/** What to do with a comment (`comments::CommentOp` in Rust). `on` is a comment's id, and `post` a reply's. */
+export type SlideCommentOp =
+  | { do: 'add'; target: CommentTarget; author: string; text: string }
+  | { do: 'reply'; on: string; author: string; text: string }
+  | { do: 'edit'; on: string; post?: string; text: string }
+  | { do: 'resolve'; on: string; resolved: boolean }
+  | { do: 'delete'; on: string; post?: string }
+  | { do: 'place'; on: string; x: number; y: number }
+
 export interface SlideInfo {
   id: string
   hidden: boolean
@@ -74,6 +109,8 @@ export interface SlideInfo {
   transition?: Transition
   animations?: AnimationStep[]
   triggeredAnimations?: AnimationStep[]
+  /** Oldest first. */
+  comments?: SlideComment[]
   revision: number
 }
 
@@ -551,6 +588,23 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   backgroundPicture(indexes: number[], bytes: Uint8Array, contentType: string) {
     this.doc.backgroundPicture(Uint32Array.from(indexes), bytes, contentType)
     this.refresh()
+  }
+
+  /** Changes a slide's comments, or says why it can't. */
+  comment(index: number, op: SlideCommentOp): string | null {
+    // PowerPoint's ids and times.
+    const made = op.do === 'add' || op.do === 'reply' ? { id: `{${crypto.randomUUID().toUpperCase()}}`, date: new Date().toISOString() } : {}
+    return this.run<{ error?: string } | null>({ cmd: 'comment', index, op: { ...op, ...made } })?.error ?? null
+  }
+
+  /** What a comment added now would be on. */
+  commentTarget(): CommentTarget {
+    return JSON.parse(this.doc.commentTarget()) as CommentTarget
+  }
+
+  /** Where the words with comments on the active slide are. */
+  commentedWords(): (Box & { rects: [comment: number, x: number, y: number, w: number, h: number][] })[] {
+    return JSON.parse(this.doc.commentedWords())
   }
 
   /** Keep only the last chart the inspector requested. */

@@ -120,6 +120,8 @@ pub struct SlideInfo {
     /// What clicks on their trigger shapes animate.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub triggered_animations: Vec<crate::AnimationStep>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<super::CommentView>,
     pub revision: u64,
 }
 
@@ -148,6 +150,7 @@ impl SlidesView {
                 transition: crate::transition(s).filter(|t| !t.kind.is_empty() || !t.on_click || t.after_ms.is_some()),
                 animations: crate::animation_steps(s),
                 triggered_animations: crate::interactive_animation_steps(s),
+                comments: super::comments::views(s),
                 revision: self.revisions.get(i).copied().unwrap_or(0),
             })
             .collect()

@@ -24,6 +24,7 @@ import {
   Trash2,
   Ungroup,
   History,
+  MessageSquarePlus,
 } from 'lucide-react'
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type MutableRefObject } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -42,6 +43,7 @@ import { SlideCanvas, SLIDES_CLIPBOARD, toggleText } from '../../engine/slides/S
 import { editPicture } from '../../lib/editPicture'
 import { usePinchZoom } from '../../lib/pinch'
 import { missingPicture, pasteFailed } from '../../lib/pastePicture'
+import { showDialog } from '../../lib/dialogs'
 import * as platform from '../../lib/platform'
 import { keysFor, withKeys } from '../../state/shortcuts'
 import { SHORT_WINDOW, useTileFit } from '../../state/tileFit'
@@ -55,7 +57,9 @@ const LatexMathModal = lazy(() => import('../../math/LatexMathModal').then((m) =
 import type { LatexMathSpec } from '../../math/latexTag'
 import { encodeLatexTag, parseLatexTag } from '../../math/latexTag'
 import { painterActions } from '../blocks'
+import { keepTyped } from '../../collab/state'
 import type { Restack } from './arrange'
+import type { CommentActions, DraftComment } from './CommentsPanel'
 import { DesignStrip } from './DesignStrip'
 import { addMaster, canGroup, Inspector, masterCount, placeOfLayout, placeOfMaster } from './Inspector'
 import { loadImage } from './loadImage'
@@ -578,6 +582,66 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     return playVideo(id) || editImage(id)
   }
 
+  // ── Comments. They're written and shown in the inspector.
+  const [draftComment, setDraftComment] = useState<DraftComment | null>(null)
+  const [pickedComment, setPickedComment] = useState<string | null>(null)
+  const showInspector = () => {
+    const { rightOpen, toggleRight } = useWorkspace.getState()
+    if (!rightOpen.pptx) toggleRight('pptx', tab.id)
+  }
+  const commentFailed = (error: string | null) => {
+    if (error) void showDialog({ kind: 'info', title: 'Can’t change the comment', message: error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
+  }
+  const comments: CommentActions = {
+    add: () => {
+      const slide = engine.slides[engine.state.active]
+      if (!slide) return
+      showInspector()
+      setPickedComment(null)
+      setDraftComment({ slide: slide.id, target: engine.commentTarget() })
+    },
+    pick: (id) => {
+      setPickedComment(id)
+      const on = engine.slides[engine.state.active]?.comments?.find((c) => c.id === id)?.frame
+      // Only a shape of its own can be selected, not one in a group.
+      if (on && !engine.state.editing && engine.elements.some((el) => el.id === on)) engine.run({ cmd: 'selectFrames', ids: [Number(on)] })
+    },
+    run: (op) => commentFailed(engine.comment(engine.state.active, op)),
+    post: (text, author) => {
+      const at = draftComment ? engine.slides.findIndex((s) => s.id === draftComment.slide) : -1
+      setDraftComment(null)
+      if (at < 0 || !draftComment) return keepTyped(tab.id, text)
+      const before = new Set(engine.slides[at].comments?.map((c) => c.id))
+      commentFailed(engine.comment(at, { do: 'add', target: draftComment.target, author, text }))
+      setPickedComment(engine.slides[at]?.comments?.find((c) => !before.has(c.id))?.id ?? null)
+    },
+    cancel: () => setDraftComment(null),
+  }
+  const commentsRef = useRef(comments)
+  commentsRef.current = comments
+  const commentActions = useMemo<CommentActions>(
+    () => ({
+      add: () => commentsRef.current.add(),
+      pick: (id) => commentsRef.current.pick(id),
+      run: (op) => commentsRef.current.run(op),
+      post: (text, author) => commentsRef.current.post(text, author),
+      cancel: () => commentsRef.current.cancel(),
+    }),
+    [],
+  )
+  const commentMarks = useMemo(
+    () => ({
+      picked: pickedComment,
+      onPick: (id: string) => {
+        showInspector()
+        commentsRef.current.pick(id)
+      },
+      onMove: (id: string, x: number, y: number) => commentsRef.current.run({ do: 'place', on: id, x, y }),
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [pickedComment],
+  )
+
   // ── Right-click on the slide: the canvas picks what was clicked; the menu is ours.
   const objectMenu = (x: number, y: number) => {
     const ids = engine.state.frames
@@ -602,7 +666,11 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       )
     }
     if (copied.current) items.push({ label: 'Paste', icon: <ClipboardPaste size={14} />, shortcut: 'Mod+V', onSelect: () => void engine.pasteFrames(copied.current!) })
+    const comment: MenuEntry[] = engine.onDesigns
+      ? []
+      : [{ label: 'Add comment', icon: <MessageSquarePlus size={14} />, shortcut: keysFor('pptx.comment'), separatorBefore: items.length > 0 || ids.length > 0, onSelect: () => comments.add() }]
     if (!ids.length) {
+      items.push(...comment)
       if (items.length) setMenu({ x, y, items })
       return
     }
@@ -628,6 +696,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       layer('Bring Forward', 'forward', <MoveUp size={14} />),
       layer('Send Backward', 'backward', <MoveDown size={14} />),
       layer('Send to Back', 'back', <SendToBack size={14} />),
+      ...comment,
       { label: 'Delete', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, onSelect: () => engine.run({ cmd: 'delete' }) },
     )
     setMenu({ x, y, items })
@@ -756,6 +825,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
           'pptx.forward': () => arrangeKey('forward'),
           'pptx.backward': () => arrangeKey('backward'),
           'pptx.back': () => arrangeKey('back'),
+          'pptx.comment': () => (engine.onDesigns ? false : commentsRef.current.add()),
           'pptx.notes': () => (engine.onDesigns ? false : toggleNotesRef.current()),
           'pptx.present': () => present(engine.state.active),
           'pptx.present-start': () => present(0),
@@ -801,6 +871,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     () => (shownVideo ? { id: shownVideo.id, node: <VideoFrame embed={shownVideo.embed} style={{}} onClose={() => setPlaying(null)} /> } : null),
     [shownVideo],
   )
+
+  const inspectorComments = useMemo(() => ({ draft: draftComment, picked: pickedComment, actions: commentActions }), [draftComment, pickedComment, commentActions])
 
   const inspectorLatest = {
     onInsertImage: () => void insertImage(),
@@ -891,7 +963,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       tab={tab}
       left={left}
       leftFooter={hasSlides && !onDesigns ? <DeckFooterCount engine={engine} /> : undefined}
-      right={<DeckInspector engine={engine} tabId={tab.id} picked={picked} excelLinks={excelLinks} callbacks={inspectorCb} />}
+      right={<DeckInspector engine={engine} tabId={tab.id} picked={picked} excelLinks={excelLinks} callbacks={inspectorCb} comments={inspectorComments} />}
     >
       <div className={`deck-stage ${crop ? 'cropping' : ''}`} ref={stageRef}>
         <SlideCanvas
@@ -905,6 +977,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
           onPixelScale={onPixelScale}
           onOpenFrame={canvasCb.onOpenFrame}
           frameOverlay={frameOverlay}
+          comments={onDesigns ? undefined : commentMarks}
         />
       </div>
       {notesOpen && !onDesigns && <DeckNotesPane engine={engine} finish={finishNotes} />}
@@ -1089,12 +1162,14 @@ const DeckInspector = memo(function DeckInspector({
   picked,
   excelLinks,
   callbacks,
+  comments,
 }: {
   engine: SlidesEngine
   tabId: string
   picked: readonly string[]
   excelLinks: ReturnType<typeof useExcelLinks>
   callbacks: DeckInspectorCallbacks
+  comments: ComponentProps<typeof Inspector>['comments']
 }) {
   const snap = useEngineSelector(
     engine,
@@ -1152,6 +1227,7 @@ const DeckInspector = memo(function DeckInspector({
       onOpenMathModal={callbacks.onOpenMathModal}
       onEditMathModal={callbacks.onEditMathModal}
       onEditLayouts={callbacks.onEditLayouts}
+      comments={comments}
     />
   )
 })

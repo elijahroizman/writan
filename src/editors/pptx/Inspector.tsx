@@ -53,7 +53,7 @@ import {
   Video,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState, type ComponentProps } from 'react'
 import { useCollab } from '../../collab/state'
 import { useEngineSelector } from '../../engine/selector'
 import { loadImage } from './loadImage'
@@ -82,6 +82,7 @@ import { languages } from '../../lib/region'
 import { LinkedExcelSection } from '../../links/LinkedExcelSection'
 import type { ExcelLink, ExcelLinksController } from '../../links/excelLinks'
 import { MathInspectorSection } from '../../math/MathInspectorSection'
+import { CommentsSection } from './CommentsPanel'
 import { hasText } from './types'
 
 type TextStyle = Partial<TextLook>
@@ -122,6 +123,7 @@ export function Inspector({
   onOpenMathModal,
   onEditMathModal,
   onEditLayouts,
+  comments,
 }: {
   deck: Deck
   tabId: string
@@ -145,6 +147,7 @@ export function Inspector({
   onOpenMathModal: () => void
   onEditMathModal: (id: string) => void
   onEditLayouts: () => void
+  comments: Omit<ComponentProps<typeof CommentsSection>, 'engine'>
 }) {
   const { engine, slides, activeIndex, selectedSlides } = deck
   const el = deck.selectedElement
@@ -201,6 +204,7 @@ export function Inspector({
               </>
             ) : null,
           link: count === 1 && el ? <LinkSection engine={engine} elId={el.id} url={el.link?.url} onPlayVideo={onPlayVideo} /> : null,
+          comments: design ? null : <CommentsSection engine={engine} {...comments} />,
           slide:
             count === 0 && !el ? (
               design ? (

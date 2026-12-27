@@ -5,7 +5,7 @@
 
 import { dateField } from '../../engine/dates'
 import { DESIGNS } from '../../engine/slides/designs'
-import type { Element, Footers, SlidesEngine } from '../../engine/slides/engine'
+import type { Element, Footers, SlideComment, SlideCommentOp, SlidesEngine } from '../../engine/slides/engine'
 import { ALT, altArg, altNow, type Answer, type Args, bool, BOX, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, int, need, num, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
 import { boxesLike } from '../../check/titles'
 import { draw, type Mark, naturalSize } from './picture'
@@ -24,6 +24,8 @@ const cropSides = {
   bottom: { type: 'number', description: 'The share to crop.' },
 }
 const box = { x: BOX.x, y: BOX.y, width: BOX.width, height: BOX.height }
+
+const COMMENT_ACTIONS = ['add', 'reply', 'edit', 'resolve', 'reopen', 'delete']
 
 export const SLIDES_TOOLS: Tool[] = [
   {
@@ -64,6 +66,23 @@ export const SLIDES_TOOLS: Tool[] = [
     name: 'delete_slide',
     description: 'PowerPoint: deletes a slide.',
     inputSchema: { type: 'object', properties: { document: doc, slide: number }, required: ['document', 'slide'] },
+  },
+  {
+    name: 'comment_slide',
+    description: 'PowerPoint: adds a comment to a slide, a shape or some of its words, or answers, changes, resolves or deletes one. read_document lists them.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document: doc,
+        slide: number,
+        action: { type: 'string', enum: COMMENT_ACTIONS, description: 'Default add.' },
+        comment: { type: 'integer', description: 'Its number on the slide, from 1. Not for add.' },
+        shape: { type: 'string', description: 'For add: the shape it’s on. Default: the slide.' },
+        words: { type: 'string', description: 'For add: the words in the shape it’s on.' },
+        text: { type: 'string', description: 'For add, reply and edit, which changes your own last one in the thread.' },
+      },
+      required: ['document', 'slide'],
+    },
   },
   {
     name: 'edit_section',
@@ -333,7 +352,56 @@ function slideLines(e: SlidesEngine, i: number): string[] {
   if (i >= DESIGNS) return placeLines(e, i, placeName(e, i).replace(/^./, (c) => c.toUpperCase()), '')
   const s = e.slides[i]
   const { own, color } = e.background(i)
-  return placeLines(e, i, `Slide ${i + 1}${s.layoutName ? ` (layout ${s.layoutName})` : ''}${own && color ? ` (background ${color})` : ''}${s.hidden ? ' (hidden)' : ''}`, s.notes)
+  const lines = placeLines(e, i, `Slide ${i + 1}${s.layoutName ? ` (layout ${s.layoutName})` : ''}${own && color ? ` (background ${color})` : ''}${s.hidden ? ' (hidden)' : ''}`, s.notes)
+  return [...lines, ...commentLines(s.comments)]
+}
+
+/** A slide's comments, each with its number, what it's on and its replies. */
+const commentLines = (comments: SlideComment[] = []) => comments.map((c, n) => `  - ${describeComment(c, n)}`)
+
+function describeComment(c: SlideComment, n: number): string {
+  const said = [c, ...c.replies].map((p) => `${p.author || 'Someone'}: ${p.text.replace(/\n/g, ' / ')}`)
+  const on = c.frame ? ` on shape "${c.frame}"${c.lost ? ' (what it was on is gone)' : c.range ? ` “${clip(c.quote.replace(/\n/g, ' / '), 100)}”` : ''}` : ''
+  return `comment ${n + 1}${on}${c.resolved ? ' (resolved)' : ''} ${said.join(' → ')}`
+}
+
+function commentSlide(e: SlidesEngine, i: number, args: Args, author: string): Answer {
+  const action = str(args, 'action') ?? 'add'
+  if (!COMMENT_ACTIONS.includes(action)) throw new ToolError(`action is ${COMMENT_ACTIONS.join(', ')}.`)
+  const text = action === 'add' || action === 'reply' || action === 'edit' ? need(str(args, 'text'), 'the text') : ''
+  const comments = () => e.slides[i]?.comments ?? []
+  let op: SlideCommentOp
+  let id: string | undefined
+  if (action === 'add') {
+    const shape = str(args, 'shape')
+    const words = str(args, 'words')
+    const el = shape === undefined ? undefined : findShape(e, i, shape).el
+    if (words !== undefined && !el) throw new ToolError('Give the shape the words are in.')
+    if (words !== undefined && !(el!.type === 'text' || el!.type === 'shape')) throw new ToolError('Only a text box’s or shape’s words can have a comment. Leave out words to put it on the whole shape.')
+    if (words && !el!.text.includes(words)) throw new ToolError(`Shape "${shape}" doesn’t say “${words}”. It says: ${clip(el!.text, 300)}`)
+    op = { do: 'add', target: { frame: el?.id, range: words ? [0, 0] : undefined, quote: words ?? '' }, author, text }
+  } else {
+    const n = int(args, 'comment')
+    const on = n === undefined ? undefined : comments()[n - 1]
+    if (!on) throw new ToolError(comments().length ? `Give comment, 1 to ${comments().length}:\n${commentLines(comments()).join('\n')}` : `Slide ${i + 1} has no comments.`)
+    id = on.id
+    if (action === 'reply') op = { do: 'reply', on: on.id, author, text }
+    else if (action === 'edit') {
+      const own = [on, ...on.replies].findLast((p) => p.author === author)
+      if (!own) throw new ToolError('None of that thread is yours. Reply instead.')
+      op = { do: 'edit', on: on.id, post: own.id === on.id ? undefined : own.id, text }
+    } else if (action === 'delete') op = { do: 'delete', on: on.id }
+    else op = { do: 'resolve', on: on.id, resolved: action === 'resolve' }
+  }
+  const before = new Set(comments().map((c) => c.id))
+  const error = e.comment(i, op)
+  if (error) throw new ToolError(error)
+  id ??= comments().find((c) => !before.has(c.id))?.id
+  const after = () => {
+    const n = comments().findIndex((c) => c.id === id)
+    return n < 0 ? '' : `\nNow: ${describeComment(comments()[n], n)}`
+  }
+  return { text: action === 'delete' ? 'Deleted the comment.' : 'Done.', after }
 }
 
 /** `head`, each shape under it, and the notes. */
@@ -1041,7 +1109,7 @@ function editTheme(e: SlidesEngine, args: Args): Answer {
 }
 
 /** Runs a PowerPoint tool; `local` says whether the agent is on this computer. */
-export async function slidesTool(e: SlidesEngine, name: string, args: Args, local: boolean): Promise<Answer> {
+export async function slidesTool(e: SlidesEngine, name: string, args: Args, local: boolean, author: string): Promise<Answer> {
   switch (name) {
     case 'set_shape_text': {
       const i = placeIndex(e, args.slide)
@@ -1185,6 +1253,8 @@ export async function slidesTool(e: SlidesEngine, name: string, args: Args, loca
       const n = after + 2
       return { text: `Added slide ${n}.`, after: () => (n <= e.slides.length ? `\n${slideLines(e, n - 1).join('\n')}` : '') }
     }
+    case 'comment_slide':
+      return commentSlide(e, slideIndex(e, int(args, 'slide')), args, author)
     case 'delete_slide': {
       const i = slideIndex(e, int(args, 'slide'))
       if (e.slides.length === 1) throw new ToolError('That’s the only slide; a presentation needs one.')
@@ -1226,7 +1296,7 @@ export interface SlidesSnapshot {
   size: string
   sections: string
   design: string
-  slides: { id: string; revision: number; shapes: Map<string, string>; order: string[]; notes: string }[]
+  slides: { id: string; revision: number; shapes: Map<string, string>; order: string[]; notes: string; comments: string }[]
 }
 
 export function snapshotSlides(e: SlidesEngine): SlidesSnapshot {
@@ -1244,7 +1314,7 @@ export function snapshotSlides(e: SlidesEngine): SlidesSnapshot {
       }
       const els = elementsOf(e, i)
       walk(els)
-      return { id: s.id, revision: s.revision, shapes, order: els.map((el) => el.id), notes: s.notes }
+      return { id: s.id, revision: s.revision, shapes, order: els.map((el) => el.id), notes: s.notes, comments: commentLines(s.comments).join('\n') }
     }),
   }
 }
@@ -1265,7 +1335,7 @@ export function slidesChanges(a: SlidesSnapshot, b: SlidesSnapshot): string {
       out.push(`Slide ${i + 1} is new.`)
       return
     }
-    if (old.s.revision === s.revision && old.s.notes === s.notes) return
+    if (old.s.revision === s.revision && old.s.notes === s.notes && old.s.comments === s.comments) return
     const lines: string[] = []
     for (const [sid, line] of s.shapes) {
       const was = old.s.shapes.get(sid)
@@ -1274,6 +1344,7 @@ export function slidesChanges(a: SlidesSnapshot, b: SlidesSnapshot): string {
     }
     for (const [sid, line] of old.s.shapes) if (!s.shapes.has(sid)) lines.push(`  - deleted ${line}`)
     if (old.s.notes !== s.notes) lines.push(`  notes now: ${clip(s.notes, 300) || '(none)'}`)
+    if (old.s.comments !== s.comments) lines.push(`  comments now: ${s.comments ? `\n${s.comments}` : '(none)'}`)
     const kept = s.order.filter((sid) => old.s.order.includes(sid))
     if (kept.join() !== old.s.order.filter((sid) => s.order.includes(sid)).join()) lines.push(`  restacked, back to front now: ${s.order.map((sid) => `"${sid}"`).join(', ')}`)
     if (old.i !== i) out.push(`Slide ${old.i + 1} moved to ${i + 1}.`)

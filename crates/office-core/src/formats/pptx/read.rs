@@ -115,6 +115,7 @@ fn read_slide(pkg: &Package, part: &str, doc: &mut Document) -> Result<Slide> {
         let kept = shell(tree, |e| !is_tree_props(e));
         *tree = kept.get().unwrap().clone();
     }
+    super::comments::put_list(&mut origin, super::comments::read(pkg, part));
     let mut slide = Slide {
         frames,
         name: c_sld.and_then(|c| c.attr("name")).filter(|n| !n.is_empty()).map(str::to_string),

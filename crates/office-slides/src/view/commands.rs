@@ -8,7 +8,10 @@ use office_core::formats::common::{from_media_ref, media_ref, name_pictures};
 use office_core::formats::{
     common::names_parts,
     dml::{keep_link_color, PPR},
-    pptx,
+    pptx::{
+        self,
+        comments::{follow_text, without},
+    },
     xlsx::chart::CHART_TYPE,
 };
 use office_core::model::{
@@ -191,6 +194,7 @@ impl SlidesView {
         let sel = self.sel.clone();
         let mut after = before.clone();
         f(&mut after);
+        follow_text(&before, &mut after);
         // Origins never make two slides unequal, so a change only to a frame's XML (a crop that
         // keeps the picture's box) shows as a new origin.
         if after == before && after.origin.id() == before.origin.id() && same_origins(&after.frames, &before.frames) {
@@ -538,6 +542,8 @@ impl SlidesView {
                     part,
                     section: section.clone(),
                     relationship_source: slides[i].relationship_part().map(str::to_owned),
+                    // Its comments stay where they were made, as in PowerPoint.
+                    origin: slides[i].origin.get().map(|o| Origin::new(without(o))).unwrap_or_default(),
                     ..slides[i].clone()
                 })
                 .collect()
@@ -3435,6 +3441,7 @@ pub(crate) fn slide_meta_changed(a: &Slide, b: &Slide) -> bool {
         || a.layout != b.layout
         || a.section != b.section
         || a.origin.id() != b.origin.id()
+        || super::comments::has_any(b) && a.frames != b.frames
         || (a.origin.get().and_then(|o| o.child(ns::P, "timing")).is_some() && a.frames.len() != b.frames.len())
         || super::footers::shown(a) != super::footers::shown(b)
 }
