@@ -284,8 +284,8 @@ try {
   const d1 = () => a.page.evaluate(() => JSON.parse(window.__sheets.doc.cell(0, 0, 3)))
   const copied = await settled(d1, (c) => c.fill === 'DDEBF7' && !c.bold)
   await codex.call('undo', { document: book })
-  const back = await settled(d1, (c) => !c.fill)
-  check('format_cells copies a format with `like`, as one edit within the range', outside.error && copied.fill === 'DDEBF7' && !copied.bold && !back.fill, `${outside.text}\n${JSON.stringify([copied, back])}`)
+  const plain = await settled(d1, (c) => !c.fill)
+  check('format_cells copies a format with `like`, as one edit within the range', outside.error && copied.fill === 'DDEBF7' && !copied.bold && !plain.fill, `${outside.text}\n${JSON.stringify([copied, plain])}`)
   const ins = await codex.call('insert_rows_columns', { document: book, row: 2 })
   const moved4 = (await codex.call('read_document', { document: book })).text
   check('insert_rows_columns inserts a row, and formulas follow', !ins.error && /B5: =SUM\(B3:B4\)/.test(moved4), moved4)
