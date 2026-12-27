@@ -134,11 +134,29 @@ export function ColorDots({
           onClick={() => onChange(c.hex)}
         />
       ))}
-      <label className={`color-dot custom ${hex && !preset ? 'on' : ''}`} title={hex && !preset ? `#${hex}` : 'Other color'} style={hex && !preset ? { background: `#${hex}` } : undefined}>
-        <input type="color" aria-label={`${label}: other color`} disabled={disabled} value={`#${hex ?? '000000'}`} onChange={(e) => onChange(e.currentTarget.value.slice(1).toUpperCase())} />
-      </label>
+      <PickDot value={hex} shown={!!hex && !preset} title={hex && !preset ? `#${hex}` : 'Other color'} label={`${label}: other color`} disabled={disabled} onChange={onChange} />
       <span className="grow" />
       {children}
+    </div>
+  )
+}
+
+/** A color dot that opens the color picker. */
+function PickDot({ value, shown, picked = shown, title, label, disabled, onChange }: { value: string | null; shown: boolean; picked?: boolean; title: string; label: string; disabled?: boolean; onChange: (hex: string) => void }) {
+  return (
+    <label className={`color-dot custom ${picked ? 'on' : ''}`} title={title} style={shown ? { background: `#${value}` } : undefined}>
+      <input type="color" aria-label={label} disabled={disabled} value={`#${value ?? '000000'}`} onChange={(e) => onChange(e.currentTarget.value.slice(1).toUpperCase())} />
+    </label>
+  )
+}
+
+/** Dots for a set of named colors, each opening the color picker. */
+export function NamedColors({ label, colors, onChange }: { label: string; colors: { key: string; name: string; hex: string }[]; onChange: (key: string, hex: string) => void }) {
+  return (
+    <div className="color-dots named" role="group" aria-label={label}>
+      {colors.map((c) => (
+        <PickDot key={c.key} value={normalizeHex(c.hex)} shown picked={false} title={c.name} label={c.name} onChange={(hex) => onChange(c.key, hex)} />
+      ))}
     </div>
   )
 }
