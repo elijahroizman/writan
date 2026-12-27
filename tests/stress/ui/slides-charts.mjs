@@ -1,7 +1,7 @@
 // New charts on slides: every kind, their data (typed, added to, pasted from a spreadsheet), titles and legend,
 // and that what's saved has a workbook PowerPoint can edit. SHOTS=dir saves screenshots.
 import JSZip from 'jszip'
-import { launch, start, check, done, shot } from './harness.mjs'
+import { launch, start, open, check, done, shot } from './harness.mjs'
 
 const shots = process.env.SHOTS
 const { browser, page, logs } = await launch()
@@ -88,6 +88,65 @@ try {
     await page.waitForTimeout(200)
     await shot(page, `${shots}/charts.png`)
   }
+
+  // A bubble chart with two series, and a chart with grouped categories, as other apps save them.
+  const other = async (name, plot, cells) => {
+    await page.evaluate(() => {
+      window.__was = window.__slides
+      window.__workspace.useWorkspace.getState().newDocument('pptx')
+    })
+    await page.waitForFunction(() => window.__slides !== window.__was && window.__slides?.slides.length === 2)
+    const saved = await page.evaluate(() => {
+      const e = window.__slides
+      e.run({ cmd: 'insertChart', kind: 'column', grouping: 'standard' })
+      return [...e.save()]
+    })
+    const zip = await JSZip.loadAsync(new Uint8Array(saved))
+    const part = Object.keys(zip.files).find((n) => /^ppt\/charts\/chart[^/]*\.xml$/.test(n))
+    const xml = await zip.file(part).async('string')
+    zip.file(part, xml.replace(/<c:plotArea>.*<\/c:plotArea>/s, () => `<c:plotArea>${plot}</c:plotArea>`))
+    const book = Object.keys(zip.files).find((n) => /^ppt\/embeddings\/.*\.xlsx$/.test(n))
+    const inner = await JSZip.loadAsync(await zip.file(book).async('uint8array'))
+    const cell = (v, at) => (v === '' ? '' : typeof v === 'number' ? `<c r="${at}"><v>${v}</v></c>` : `<c r="${at}" t="inlineStr"><is><t>${v}</t></is></c>`)
+    const rows = cells.map((row, r) => `<row r="${r + 1}">${row.map((v, c) => cell(v, `${'ABCDE'[c]}${r + 1}`)).join('')}</row>`).join('')
+    const sheet = 'xl/worksheets/sheet1.xml'
+    inner.file(sheet, (await inner.file(sheet).async('string')).replace(/<sheetData>.*<\/sheetData>/s, () => `<sheetData>${rows}</sheetData>`))
+    zip.file(book, await inner.generateAsync({ type: 'uint8array' }))
+    const made = [...(await zip.generateAsync({ type: 'uint8array' }))]
+    await page.evaluate(([name, bytes]) => {
+      window.__was = window.__slides
+      window.__fake.files.set(`/out/${name}`, Object.assign(new Uint8Array(bytes), { mtime: 1 }))
+    }, [name, made])
+    await open(page, [`/out/${name}`])
+    await page.waitForFunction(() => window.__slides !== window.__was && window.__slides?.elements.some((el) => el.type === 'chart'))
+    await page.evaluate(() => {
+      const e = window.__slides
+      e.run({ cmd: 'selectFrames', ids: [Number(e.elements.find((el) => el.type === 'chart').id)] })
+    })
+  }
+  const num = (tag, f, v) => `<c:${tag}><c:numRef><c:f>Sheet1!${f}</c:f><c:numCache><c:ptCount val="${v.length}"/>${v.map((x, i) => `<c:pt idx="${i}"><c:v>${x}</c:v></c:pt>`).join('')}</c:numCache></c:numRef></c:${tag}>`
+  const tx = (f, v) => `<c:tx><c:strRef><c:f>Sheet1!${f}</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>${v}</c:v></c:pt></c:strCache></c:strRef></c:tx>`
+  const ids = '<c:axId val="1"/><c:axId val="2"/>'
+  const axis = (kind, id, side) => `<c:${kind}><c:axId val="${id}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="${side}"/><c:crossAx val="${3 - id}"/></c:${kind}>`
+  const bubble = (i, name, y, size) => `<c:ser><c:idx val="${i}"/><c:order val="${i}"/>${tx(`$${y}$1`, name)}${num('xVal', '$A$2:$A$3', [1, 2])}${num('yVal', `$${y}$2:$${y}$3`, [5 + i, 6 + i])}${num('bubbleSize', `$${size}$2:$${size}$3`, [10, 20])}</c:ser>`
+  await other('Bubbles.pptx', `<c:layout/><c:bubbleChart><c:varyColors val="0"/>${bubble(0, 'North', 'B', 'C')}${bubble(1, 'South', 'D', 'E')}${ids}</c:bubbleChart>${axis('valAx', 1, 'b')}${axis('valAx', 2, 'l')}`, [['X', 'North', 'Size', 'South', 'Size'], [1, 5, 10, 6, 10], [2, 6, 20, 7, 20]])
+  await section.getByRole('button', { name: 'Add row' }).click()
+  await type('Category 3', '3')
+  await type('Value 3', '7')
+  await type('Size 3', '30')
+  await section.getByRole('button', { name: 'Add series' }).click()
+  await until('bubbles take rows and series, with sizes', chart, (c) => c.series.length === 3 && c.series[0].values.join() === '5,6,7' && c.series[0].sizes.join() === '10,20,30' && c.series[1].categories.join() === '1,2,3' && c.series[2].sizes.join() === '1,1,1')
+  if (shots) await shot(page, `${shots}/bubbles.png`)
+
+  const level = (all) => `<c:lvl>${all.map((t, i) => (t ? `<c:pt idx="${i}"><c:v>${t}</c:v></c:pt>` : '')).join('')}</c:lvl>`
+  const grouped = `<c:cat><c:multiLvlStrRef><c:f>Sheet1!$A$2:$B$4</c:f><c:multiLvlStrCache><c:ptCount val="3"/>${level(['Jan', 'Feb', 'Apr'])}${level(['Q1', '', 'Q2'])}</c:multiLvlStrCache></c:multiLvlStrRef></c:cat>`
+  await other('Groups.pptx', `<c:layout/><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/>${tx('$C$1', 'Sales')}${grouped}${num('val', '$C$2:$C$4', [1, 2, 3])}</c:ser>${ids}</c:barChart>${axis('catAx', 1, 'b')}${axis('valAx', 2, 'l')}`, [['', '', 'Sales'], ['Q1', 'Jan', 1], ['', 'Feb', 2], ['Q2', 'Apr', 3]])
+  await section.getByRole('button', { name: 'Add row' }).click()
+  await type('Group 4', 'Q3')
+  await type('Category 4', 'Jul')
+  await section.getByRole('button', { name: 'Delete row 1', exact: true }).click()
+  await until('grouped categories take rows, with their groups', chart, (c) => JSON.stringify(c.groups) === '[["Q1","Q2","Q3"]]' && c.series[0].categories.join() === 'Feb,Apr,Jul')
+  if (shots) await shot(page, `${shots}/groups.png`)
 } finally {
   await done(browser, logs)
 }
