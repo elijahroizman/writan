@@ -22,6 +22,8 @@ use crate::tables;
 
 /// A table's part's media type.
 pub(crate) const TABLE_TYPE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml";
+const PIVOT_TABLE_TYPE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml";
+const PIVOT_RECORDS_TYPE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml";
 const PIVOT_TYPE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml";
 
 /// A table, as the inspector shows it.
@@ -49,6 +51,12 @@ pub(crate) fn put_part(pkg: &mut Package, name: &str, bytes: &[u8]) {
             TABLE_TYPE
         } else if name.starts_with("xl/worksheets/") {
             types::XLSX_SHEET
+        } else if name.starts_with("xl/pivotTables/") {
+            PIVOT_TABLE_TYPE
+        } else if name.starts_with("xl/pivotCache/pivotCacheRecords") {
+            PIVOT_RECORDS_TYPE
+        } else if name.starts_with("xl/pivotCache/") {
+            PIVOT_TYPE
         } else if let Some(picture) = name.strip_prefix(NOTE_PICTURES).and_then(|n| types::for_extension(n.rsplit_once('.')?.1)) {
             picture
         } else {

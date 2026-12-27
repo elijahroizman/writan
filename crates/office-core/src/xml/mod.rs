@@ -12,6 +12,8 @@ mod parse;
 pub mod stream;
 pub(crate) mod write;
 
+pub use write::escape_attr;
+
 use std::borrow::Borrow;
 use std::fmt;
 use std::ops::Deref;

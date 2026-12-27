@@ -30,10 +30,66 @@ enum Part {
 
 /// What a style gives one part: its format, and the lines between the part's own cells.
 #[derive(Clone, Debug, Default)]
-struct Look {
-    dxf: Dxf,
-    vertical: BorderSide,
-    horizontal: BorderSide,
+pub(super) struct Look {
+    pub dxf: Dxf,
+    pub vertical: BorderSide,
+    pub horizontal: BorderSide,
+}
+
+/// How a pivot table, or the filters over one, looks: which kind each of its rows and columns is, and
+/// the look where two kinds meet. `pivot::look` works it out.
+#[derive(Clone, Debug)]
+pub(super) struct PivotLook {
+    pub range: Range,
+    pub rows: Vec<u16>,
+    pub cols: Vec<u16>,
+    /// How many kinds of columns there are.
+    pub across: usize,
+    pub looks: Vec<CellFormat>,
+    /// The labels that make room for a button that folds an item, in order. Those beside them do too, so
+    /// that they stay lined up.
+    pub folds: Vec<CellRef>,
+    /// The labels with the button of a field's menu.
+    pub menus: Vec<CellRef>,
+}
+
+/// The room a button takes: one that folds an item, and one that opens a menu.
+const FOLD_ROOM: f64 = 15.0;
+const MENU_ROOM: f64 = 17.0;
+
+/// The room that buttons take at the start and the end of a cell.
+pub(super) fn button_room(pivots: &[PivotLook], at: CellRef) -> (f64, f64) {
+    let has = |of: &dyn Fn(&PivotLook) -> &Vec<CellRef>| {
+        pivots.iter().any(|p| of(p).binary_search_by_key(&(at.row, at.col), |c| (c.row, c.col)).is_ok())
+    };
+    (if has(&|p| &p.folds) { FOLD_ROOM } else { 0.0 }, if has(&|p| &p.menus) { MENU_ROOM } else { 0.0 })
+}
+
+impl PivotLook {
+    fn index(&self, at: CellRef) -> Option<usize> {
+        if !self.range.contains(at) {
+            return None;
+        }
+        let row = *self.rows.get((at.row - self.range.start.row) as usize)?;
+        let col = *self.cols.get((at.col - self.range.start.col) as usize)?;
+        Some(usize::from(row) * self.across + usize::from(col))
+    }
+
+    #[cfg(test)]
+    pub fn at(&self, at: CellRef) -> Option<&CellFormat> {
+        self.looks.get(self.index(at)?)
+    }
+}
+
+/// The place of a cell in one of the pivot tables, told from one in a table by having no parts.
+pub(super) fn pivot_place(pivots: &[PivotLook], at: CellRef) -> Option<Place> {
+    let find = |(table, p): (usize, &PivotLook)| Some(Place { table, parts: 0, edges: p.index(at)? as u64 });
+    pivots.iter().enumerate().find_map(find)
+}
+
+/// Whether a pivot table's style makes a cell bold.
+pub(super) fn pivot_bold(pivots: &[PivotLook], at: CellRef) -> bool {
+    pivots.iter().find_map(|p| p.looks.get(p.index(at)?)).is_some_and(|l| l.font.bold)
 }
 
 #[derive(Clone, Debug)]
@@ -127,17 +183,22 @@ fn own(styles: &StyleSheet, name: &str) -> Option<Style> {
             _ => continue,
         };
         let Some(dxf) = e.attr("dxfId").and_then(|i| i.parse::<usize>().ok()).and_then(|i| dxfs.get(i)) else { continue };
-        let border = dxf.child(ns::X, "border");
-        let side = |local: &str| {
-            border.and_then(|b| b.child(ns::X, local)).map_or_else(BorderSide::default, |s| BorderSide {
-                style: s.attr("style").filter(|s| *s != "none").map(str::to_string),
-                color: s.child(ns::X, "color").and_then(read_color),
-            })
-        };
-        parts.push((part, Look { dxf: read_dxf(dxf), vertical: side("vertical"), horizontal: side("horizontal") }));
+        parts.push((part, part_look(dxf)));
     }
     parts.sort_by_key(|(p, _)| *p as u8);
     Some((parts, rows, columns))
+}
+
+/// What one of the style sheet's differential formats gives a part.
+pub(super) fn part_look(dxf: &Element) -> Look {
+    let border = dxf.child(ns::X, "border");
+    let side = |local: &str| {
+        border.and_then(|b| b.child(ns::X, local)).map_or_else(BorderSide::default, |s| BorderSide {
+            style: s.attr("style").filter(|s| *s != "none").map(str::to_string),
+            color: s.child(ns::X, "color").and_then(read_color),
+        })
+    };
+    Look { dxf: read_dxf(dxf), vertical: side("vertical"), horizontal: side("horizontal") }
 }
 
 /// A color made this many percent lighter, or darker for less than 0.
@@ -424,7 +485,13 @@ pub(super) fn place(tables: &[TableLook], at: CellRef, hidden: impl Fn(u32, u32)
 impl Place {
     /// Puts the table's look under what the cell says for itself. `plain` is the workbook's usual
     /// format: a cell that only repeats it hasn't asked for anything.
-    pub fn under(self, tables: &[TableLook], f: &mut CellFormat, plain: &CellFormat) {
+    pub fn under(self, tables: &[TableLook], pivots: &[PivotLook], f: &mut CellFormat, plain: &CellFormat) {
+        if self.parts == 0 {
+            if let Some(look) = pivots.get(self.table).and_then(|p| p.looks.get(self.edges as usize)) {
+                put_under(look.clone(), f, plain);
+            }
+            return;
+        }
         let Some(t) = tables.get(self.table) else { return };
         let mut look = CellFormat { font: crate::styles::Font::default(), ..CellFormat::default() };
         look.fill = Fill { pattern: "none".into(), ..Default::default() };
@@ -447,6 +514,13 @@ impl Place {
             }
             dxf.apply(&mut look);
         }
+        put_under(look, f, plain);
+    }
+}
+
+/// Fills in what a cell doesn't say for itself.
+fn put_under(look: CellFormat, f: &mut CellFormat, plain: &CellFormat) {
+    {
         if f.fill.is_none() {
             f.fill = look.fill;
         }

@@ -483,6 +483,11 @@
   color: #fff;
 }
 
+/* It folds an item of a PivotTable. */
+.sg-filter.fold {
+  border-radius: 2px;
+}
+
 .sg-filter svg {
   width: 72%;
   height: 72%;

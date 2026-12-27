@@ -434,7 +434,7 @@ fn write_full_calc(pkg: &mut Package) -> Result<()> {
 }
 
 /// The children of `workbook`, in schema order.
-const WORKBOOK_ORDER: &[&[&str]] = &[
+pub(crate) const WORKBOOK_ORDER: &[&[&str]] = &[
     &["fileVersion"],
     &["fileSharing"],
     &["workbookPr"],

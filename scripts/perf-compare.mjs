@@ -115,6 +115,8 @@ const noBoxes = (main) => main.inBox === null
 const noTextCopy = (main) => main.textCopy === null
 // Or draw a table's slicers.
 const noSlicers = (main) => main.slicers === 0
+// Or change PivotTables.
+const noPivots = (main) => main.changeMs === null
 // Or open and save files protected with a password.
 const noPasswords = (main) => main.unlocks === null
 // Or open another app's files.
@@ -207,6 +209,7 @@ const ALL_SCENARIOS = [
   { name: 'hide and fold a 5,000-row list', type: 'xlsx-outline', seconds: [11, 11], metrics: [ms('hideMs', 10), ms('foldMs', 10), ...mt, ...mem] },
   { name: 'add subtotals to a 5,000-row list', type: 'xlsx-subtotals', seconds: [11, 11], metrics: [ms('subtotalMs', 15), ms('undoMs', 10), ...(mem.length ? [{ ...mem[1], key: 'subtotalsPeakMb' }] : []), ...mt].map((m) => ({ ...m, mainCannot: noSubtotals })) },
   { name: 'type beside charts of a 5,000-row list', type: 'xlsx-charts', seconds: [25, 21], metrics: [ms('editMs', 3), ms('filteredEditMs', 3), ...mt, ...mem] },
+  { name: 'pivot a 5,000-row list', type: 'xlsx-pivot', seconds: [24, 22], metrics: [ms('editMs', 3), { ...ms('changeMs', 10), mainCannot: noPivots }, { ...ms('refreshMs', 15), mainCannot: noPivots }] },
   { name: 'type beside the slicers of a 5,000-row table', type: 'xlsx-slicers', seconds: [19, 18], metrics: [{ ...ms('editMs', 3), mainCannot: noSlicers }, { ...ms('filterMs', 6), mainCannot: noSlicers }, ...mt, ...mem] },
   { name: 'type, add rows, comment and copy in a list with 400 comments and 500 links', type: 'xlsx-comments', seconds: [12, 12], metrics: [ms('editMs', 3), ms('rowMs', 6), ms('saveMs', 20), { ...ms('addMs', 6), mainCannot: noComments }, { ...ms('commentSaveMs', 30), mainCannot: noComments }, { ...ms('copyMs', 30), mainCannot: noCopies }, ...(mem.length ? [{ ...mem[1], key: 'commentsPeakMb', mainCannot: noComments }] : []), ...mt] },
   { name: 'formulas that fill cells beside a list', type: 'xlsx-arrays', seconds: [9, 10], metrics: [ms('typeMs', 15), ms('editMs', 4), ...(mem.length ? [{ ...mem[1], key: 'arraysPeakMb' }] : []), ...mt].map((m) => ({ ...m, mainCannot: noArrays })) },

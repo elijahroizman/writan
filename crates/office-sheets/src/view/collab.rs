@@ -891,7 +891,7 @@ impl SheetsView {
                     .package
                     .as_ref()
                     .zip(self.sheets().get(sheet))
-                    .is_some_and(|(pkg, s)| !crate::tables::parts(pkg, s).is_empty());
+                    .is_some_and(|(pkg, s)| !crate::tables::placed(pkg, s).is_empty());
         };
         let outside = self.moved_outside(s);
         // Only one that still says what the change made it say goes back with it.
@@ -2144,7 +2144,7 @@ impl SheetsView {
     fn tables_on(&self, by: &Moved) -> Vec<String> {
         let Some(pkg) = &self.doc.package else { return Vec::new() };
         let on = self.sheets().iter().enumerate().filter(|(i, _)| by.lines_on(Some(*i)));
-        on.flat_map(|(_, s)| crate::tables::parts(pkg, s)).map(|(_, part)| part).collect()
+        on.flat_map(|(_, s)| crate::tables::placed(pkg, s)).collect()
     }
 
     fn take_part(&mut self, step: &Value, since: &[(bool, &CStep)], then: Option<&[Moved]>) -> Option<CStep> {
@@ -2173,7 +2173,19 @@ impl SheetsView {
             return None;
         }
         super::rules::put_part(self.doc.package.as_mut()?, &name, &after);
+        for (id, code) in Vec::<(u32, String)>::deserialize(&step["formats"]).unwrap_or_default() {
+            crate::excel_mut(&mut self.doc).styles.know_number_format(id, &code);
+        }
         Some(CStep::Part { name, before, after })
+    }
+
+    /// The workbook's own number formats that a pivot table's part names, with their numbers.
+    fn formats_in(&self, name: &str, part: &[u8]) -> Vec<(u32, &str)> {
+        let styles = crate::excel(&self.doc).map(|x| &x.styles).filter(|_| name.starts_with("xl/pivot") && !name.contains("Records"));
+        let text = std::str::from_utf8(part).unwrap_or_default();
+        let ids = text.split("numFmtId=\"").skip(1).filter_map(|t| t.split('"').next()?.parse::<u32>().ok());
+        let ids: std::collections::BTreeSet<u32> = ids.filter(|id| *id >= 164).collect();
+        ids.into_iter().filter_map(|id| Some((id, styles?.number_format(id)))).collect()
     }
 
     /// `made`, what a change from before `moves` made of the table in the part `name`, as it is after
@@ -2192,7 +2204,7 @@ impl SheetsView {
         let table = |part: &[u8]| office_core::xml::parse(part).ok();
         let pkg = self.doc.package.as_ref()?;
         // The sheet it's on, as each of `moves` has it.
-        let last = self.sheets().iter().position(|s| crate::tables::parts(pkg, s).iter().any(|(_, part)| part == name))?;
+        let last = self.sheets().iter().position(|s| crate::tables::placed(pkg, s).iter().any(|part| part == name))?;
         let (moves, then) = (with_sheets(moves, last), with_sheets(then, last));
         let moved = |mut xml: XmlDoc, by: &Moved, on: usize| {
             match by {
@@ -2229,7 +2241,7 @@ impl SheetsView {
 }
 
 fn is_table(part: &[u8]) -> bool {
-    office_core::xml::parse(part).is_ok_and(|xml| xml.root.is(ns::X, "table"))
+    office_core::xml::parse(part).is_ok_and(|xml| xml.root.is(ns::X, "table") || crate::pivots::is_pivot(&xml.root))
 }
 
 /// Whether making the table in the part `name` what it is in `after` brings back a column that `live`
@@ -3554,12 +3566,20 @@ impl Shared for SheetsView {
                     &SentNames { names: after.0.iter().map(sent_name).collect(), origin: after.1.clone() },
                 ),
             }),
-            CStep::Part { name, before, after } => json!({
-                "k": "part",
-                "name": name,
-                "before": fingerprint(&collab::base64(before)),
-                "after": collab::base64(after),
-            }),
+            CStep::Part { name, before, after } => {
+                let mut sent = json!({
+                    "k": "part",
+                    "name": name,
+                    "before": fingerprint(&collab::base64(before)),
+                    "after": collab::base64(after),
+                });
+                // A pivot table names number formats as this copy's style sheet does.
+                let formats = self.formats_in(name, after);
+                if !formats.is_empty() {
+                    sent["formats"] = json!(formats);
+                }
+                sent
+            }
             // Never sent: see its description.
             CStep::Results(_) => Value::Null,
         }

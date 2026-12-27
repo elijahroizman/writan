@@ -1686,6 +1686,45 @@ try {
     })
     const { phases, ...rest } = stats
     console.log(JSON.stringify({ type, appMs, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }))
+  } else if (type === 'xlsx-pivot') {
+    // Making a PivotTable of a 5,000-row list, changing and refreshing it, and typing in the list after.
+    await open(page, target ?? `${root}generated/excel-sheet.xlsx`)
+    await page.waitForFunction(() => window.__sheets)
+    const stats = await page.evaluate(async () => {
+      const e = window.__sheets
+      const probe = window.__perfProbe
+      const middle = (runs) => runs.map((r) => r.ms).sort((a, b) => a - b)[Math.floor(runs.length / 2)]
+      // Builds before PivotTables could be changed only type.
+      const can = !!e.createPivot
+      const did = (out) => {
+        if (out?.error) throw Error(out.error)
+        return out
+      }
+      const changes = []
+      const refreshes = []
+      if (can) {
+        await e.loadCommands()
+        const { sheet, name } = did(e.createPivot('A1', null))
+        const change = (op) => probe.measure(() => did(e.changePivot(sheet, name, op)))
+        const place = (field, area) => change({ do: 'place', field, area })
+        for (const op of [[1, 'rows'], [2, 'rows'], [6, 'values']]) await place(...op)
+        for (let i = 0; i < 4; i++) {
+          changes.push(await place(3, 'columns'))
+          changes.push(await change({ do: 'group', field: 3, by: { of: 'dates', units: ['months'] } }))
+          changes.push(await change({ do: 'sort', field: 2, down: i % 2 === 0, by: 0 }))
+          changes.push(await change({ do: 'ungroup', field: 3 }))
+          changes.push(await change({ do: 'remove', field: 3 }))
+          e.run({ cmd: 'input', sheet: e.sheets.findIndex((s) => s.name === 'Sales'), row: 5 + i, col: 4, text: String(100 + i) })
+          refreshes.push(await change({ do: 'refresh' }))
+        }
+      }
+      const sales = e.sheets.findIndex((s) => s.name === 'Sales')
+      const edits = []
+      for (let i = 0; i < 25; i++) edits.push(await probe.measure(() => e.run({ cmd: 'input', sheet: sales, row: 10 + i, col: 4, text: String(1000 + i) })))
+      return { editMs: middle(edits), changeMs: can ? middle(changes) : null, refreshMs: can ? middle(refreshes) : null, phases: Object.fromEntries([...changes, ...refreshes, ...edits].map((r, i) => [`step${i}`, r.mainThread])) }
+    })
+    const { phases, ...rest } = stats
+    console.log(JSON.stringify({ type, appMs, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }))
   } else if (type === 'xlsx-comments') {
     // Typing and new rows in a 5,000-row list with 400 comments and notes and 500 links, and adding more comments.
     await open(page, target ?? `${root}generated/comments-sheet.xlsx`)

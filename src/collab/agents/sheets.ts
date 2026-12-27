@@ -1,6 +1,6 @@
 // What an agent can do in a workbook: read cells with their formulas, and do what people do in
 // the editor: write and clear cells, format them, size columns and rows, insert and delete rows
-// and columns, merge cells, comment on them, set up pages for printing, add, edit, move and delete charts, and add, rename, move and delete sheets. It can
+// and columns, merge cells, comment on them, set up pages for printing, make and change PivotTables, add, edit, move and delete charts, and add, rename, move and delete sheets. It can
 // also see a sheet the way people do — cells, pictures and charts — to check how things look.
 
 import { createElement } from 'react'
@@ -13,6 +13,7 @@ import { columnName } from '../../lib/columnName'
 import { addressFor } from '../../lib/linkAddress'
 import { ALT, altArg, altNow, type Answer, type Args, bool, canvasPicture, doc, found, foundAnswer, grouped, hexColor, int, need, num, plural, str, type Tool, ToolError, whileOpen } from './common'
 import { draw, drawOver, mark } from './picture'
+import { describePivots, editPivot, PIVOT_TOOL } from './pivots'
 import { pictureBytes, pictureType, scaledPicture } from './pictures'
 import { toPngOrJpeg } from '../../lib/images/decode'
 
@@ -244,6 +245,7 @@ export const SHEETS_TOOLS: Tool[] = [
       required: ['document', 'table'],
     },
   },
+  PIVOT_TOOL,
   {
     name: 'add_sheet',
     description: 'Excel: adds a sheet at the end.',
@@ -434,6 +436,8 @@ export function readSheets(e: SheetsEngine, args: Args): string {
   if (comments.length) out.push('', 'Comments:', ...comments.map(describeComment))
   const tables = JSON.parse(e.doc.tables(s)) as TableView[]
   if (tables.length) out.push('', 'Tables:', ...tables.map((t) => `- ${describeTable(t)}`))
+  const pivots = describePivots(e, s)
+  if (pivots.length) out.push('', 'PivotTables:', ...pivots.map((p) => `- ${p}`))
   const charts = e.chartsOf(s)
   if (charts.length) out.push('', 'Charts:', ...charts.map((c, i) => `- ${describeChart(c, i + 1)}`))
   return out.join('\n')
@@ -585,6 +589,20 @@ function describePage(name: string, p: PageSetup): string {
 const ALIGN: Record<string, string> = { left: 'left', center: 'center', right: 'right', general: '' }
 
 export function sheetsTool(e: SheetsEngine, name: string, args: Args, author: string): Answer {
+  // What the engine won't do in a PivotTable is an answer for the agent, not a dialog for whoever is at the screen.
+  const told = e.onRefused
+  e.onRefused = () => {
+    throw new ToolError('Those cells are part of a PivotTable, which works them out. Change it with edit_pivot_table.')
+  }
+  try {
+    return runTool(e, name, args, author)
+  } finally {
+    e.onRefused = told
+  }
+}
+
+function runTool(e: SheetsEngine, name: string, args: Args, author: string): Answer {
+  if (name === 'edit_pivot_table') return editPivot(e, args)
   if (name === 'add_sheet' || name === 'edit_sheet' || name === 'delete_sheet') return editSheet(e, name, args)
   const s = sheetIndex(e, str(args, 'sheet'))
   switch (name) {
@@ -989,12 +1007,14 @@ export async function viewSheet(e: SheetsEngine, args: Args, type: 'image/jpeg' 
   /** The shapes over the charts. */
   const front: PaintItem[] = []
   if (cells) {
+    // First, as it brings the code that styles a PivotTable's cells too.
+    const pictures = await e.paintPictures(s, true)
     items.push(...await whileOpen(e, e.withFonts(() => {
       const painted = JSON.parse(e.doc.paint(s, cells.r0, cells.r1 + 1, cells.c0, cells.c1 + 1)) as { items: PaintItem[]; styles: PaintStyle[] }
       e.styles.add(painted.styles)
       return painted.items
     })))
-    for (const { view: p, item } of await e.paintPictures(s, true)) if (overlap(view, drawn(p))) (p.front ? front : items).push(item)
+    for (const { view: p, item } of pictures) if (overlap(view, drawn(p))) (p.front ? front : items).push(item)
   }
 
   // Column letters and row numbers sit in strips around the cells.

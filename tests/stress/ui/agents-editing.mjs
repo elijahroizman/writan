@@ -429,6 +429,30 @@ try {
   const tables = await settled(() => a.page.evaluate(() => JSON.parse(window.__sheets.doc.tables(0))), ([t]) => t.name === 'Dishes')
   check('edit_sheet_table renames a table and gives it alt text', !named.error && /Dishes, A41:B42, alt text “What dishes cost”/.test(named.text) && tables[0].alt.text === 'What dishes cost', named.text)
   check('…and read_document lists it', (await codex.call('read_document', { document: book })).text.includes('Tables:\n- Dishes, A41:B42, alt text “What dishes cost”'))
+  // A PivotTable, on a sheet of its own.
+  const orders = [['Dish', 'Day', 'Sold'], ['Curry', 'Mon', 4], ['Curry', 'Tue', 6], ['Soup', 'Mon', 3], ['Soup', 'Tue', 1]]
+  await codex.call('write_cells', { document: book, cells: Object.fromEntries(orders.flatMap((row, r) => row.map((v, c) => [`${'ABC'[c]}${60 + r}`, String(v)]))) })
+  const pivot = await codex.call('edit_pivot_table', { document: book, source: 'Sheet1!A60:C64', name: 'Sold', rows: ['Dish'], columns: ['Day'], values: [{ field: 'Sold', name: 'Total' }], sort: { field: 'Dish', order: 'descending', by: 'Total' }, style: 'PivotStyleMedium2' })
+  const pivotOn = /on ([^:]+): Sold/.exec(pivot.text)?.[1]
+  check('edit_pivot_table makes a PivotTable', !pivot.error && /rows Dish; columns Day; values “Total” \(sum of Sold\)/.test(pivot.text), pivot.text)
+  const pivotText = async () => (await codex.call('read_document', { document: book, sheet: pivotOn })).text
+  const made = await pivotText()
+  check('…which read_document shows, worked out', /A5: Curry \| B5: 4 \| C5: 6 \| D5: 10/.test(made) && /PivotTables:\n- Sold, A3:D7, of Sheet1!A60:C64/.test(made), made)
+  const shownPivot = await settled(() => a.page.evaluate(() => { const e = window.__sheets; const s = e.sheets.findIndex((_, i) => e.doc.pivotIn(i, 0, 0, 99, 99) > 0); return s < 0 ? '' : JSON.parse(e.doc.cell(s, 4, 3)).display }), (v) => v === '10')
+  check('…and the host has it', shownPivot === '10', shownPivot)
+  const over = await codex.call('write_cells', { document: book, sheet: pivotOn, cells: { B5: '9' } })
+  check('its cells can’t be typed over', over.error && /edit_pivot_table/.test(over.text), over.text)
+  await codex.call('edit_pivot_table', { document: book, name: 'Sold', show_items: { Day: ['Tue'] }, form: 'tabular' })
+  check('edit_pivot_table changes it', /A6: Soup \| B6: 1 \| C6: 1/.test(await pivotText()), await pivotText())
+  await codex.call('undo', { document: book })
+  check('…and one undo takes that back', /A6: Soup \| B6: 3 \| C6: 1 \| D6: 4/.test(await pivotText()), await pivotText())
+  const noField = await codex.call('edit_pivot_table', { document: book, name: 'Sold', rows: ['Dishes'] })
+  check('it says which fields there are', noField.error && /Fields: Dish, Day, Sold/.test(noField.text), noField.text)
+  const half = await codex.call('edit_pivot_table', { document: book, source: 'Sheet1!A60:C64', name: 'Half', rows: ['Dish'], columns: ['Nothing'] })
+  check('…and leaves nothing of a request it can’t finish', half.error && !/Half/.test((await codex.call('read_document', { document: book })).text) && !/Sheet3/.test(half.text), half.text)
+  const noPivot = await codex.call('edit_pivot_table', { document: book, name: 'Sold', delete: true })
+  check('…and deletes it', !noPivot.error && !/PivotTables:/.test(await pivotText()), noPivot.text)
+  await codex.call('delete_sheet', { document: book, sheet: pivotOn })
   const plainChart = await codex.call('edit_chart', { document: book, chart: 1, decorative: true })
   check('edit_chart marks a chart decorative', !plainChart.error && /, decorative/.test(plainChart.text), plainChart.text)
   const isChanged = (c) => c.title === 'Prices' && c.cat === 'Dish' && c.val === 'Price' && c.legend === 'bottom' && c.color === '#E5007E'

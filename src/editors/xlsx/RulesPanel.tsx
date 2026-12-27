@@ -1,4 +1,4 @@
-import { Baseline, Bold, PaintBucket, Pencil, Plus, Table2, Trash2 } from 'lucide-react'
+import { Baseline, Bold, PaintBucket, Pencil, Plus, Sheet, Table2, Trash2 } from 'lucide-react'
 import { memo, useState } from 'react'
 import type React from 'react'
 import { AltTextSection } from '../AltText'
@@ -45,7 +45,7 @@ function rangesOf(text: string) {
 
 /* ───────────── Tables ───────────── */
 
-export const TableSection = memo(function TableSection({ engine, onRun }: { engine: SheetsEngine; onRun: Run }) {
+export const TableSection = memo(function TableSection({ engine, onRun, onPivot }: { engine: SheetsEngine; onRun: Run; onPivot: () => void }) {
   const { table, csv, sheet } = useEngineSelector(
     engine,
     (e) => ({ table: e.cell?.table ?? null, csv: e.state.csv, sheet: e.state.sheet }),
@@ -75,8 +75,9 @@ export const TableSection = memo(function TableSection({ engine, onRun }: { engi
             onKeyDown={(e) => keepKeys(e)}
             onBlur={(e) => rename(e.currentTarget)}
           />
-        ) : (
-          <ActGrid columns={1}>
+        ) : null}
+        <ActGrid columns={1}>
+          {!table && (
             <Act
               icon={<Table2 size={15} />}
               label="Make table"
@@ -84,8 +85,9 @@ export const TableSection = memo(function TableSection({ engine, onRun }: { engi
               title={csv ? 'CSV files hold only cells. Save as an Excel workbook to make a table.' : 'The first row becomes the headers'}
               onClick={() => setNote(refusal(onRun({ cmd: 'createTable', sheet, range: engine.range })))}
             />
-          </ActGrid>
-        )}
+          )}
+          <Act icon={<Sheet size={15} />} label="Make PivotTable…" disabled={csv} title={csv ? 'CSV files hold only cells. Save as an Excel workbook to make a PivotTable.' : 'Sum a list up by the values in its columns'} onClick={onPivot} />
+        </ActGrid>
         {note && <p className="ed-empty">{note}</p>}
       </Section>
       {table && <AltTextSection key={table.range} alt={table.alt} open={false} decorates={false} onChange={(alt) => onRun({ cmd: 'tableAltText', name: table.name, alt })} />}
