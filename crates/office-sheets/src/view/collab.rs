@@ -24,6 +24,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use office_core::formats::xlsx::comments;
 use office_core::model::{CellRef, Chart, Document, Origin, Range, Sheet, SheetCell, SheetPicture, SheetRow};
 use office_core::xml::{ns, Element, XmlDoc};
 use office_engine::collab::Lost;
@@ -468,6 +469,9 @@ impl SheetsView {
                 | CStep::HideSheet { sheet: i, .. }
                 | CStep::Charts { sheet: i, .. }, ..] => {
                     json!({ "id": l.id, "what": "sheet", "sheet": sheet(*i), "restore": false })
+                }
+                [CStep::Follow { rules, .. }] if matches!(rules.as_slice(), [r] if r.is_comment_change()) => {
+                    json!({ "id": l.id, "what": "comment", "sheet": sheet(rules[0].sheet), "restore": false, "text": rules[0].comment_text() })
                 }
                 _ => json!({ "id": l.id, "what": "sheet", "sheet": null, "restore": false }),
             }
@@ -1100,6 +1104,8 @@ impl SheetsView {
     /// A sheet's markup with each newer `dxfId` as the format it names, which every copy reads alike.
     fn sent_origin(&self, origin: &Origin) -> Origin {
         let origin = &self.sent_columns(origin);
+        // A crash log goes on from the saved file.
+        let origin = &origin.get().and_then(comments::as_saved).map_or_else(|| origin.clone(), Origin::new);
         let Some(root) = origin.get() else { return origin.clone() };
         let newer = |e: &Element| e.attr("dxfId").and_then(|v| v.parse::<usize>().ok()).filter(|&i| i >= self.shared_dxfs);
         let rules = || root.children_named(ns::X, "conditionalFormatting").flat_map(|cf| cf.children_named(ns::X, "cfRule"));
@@ -1951,8 +1957,14 @@ impl SheetsView {
             };
             rules.push(RuleMove { sheet: r.sheet, place: r.place, at: r.at, from: these(r.from)?, to: these(r.to)? });
         }
+        // On its own, a change to a comment that's gone, or whose cell is, is lost. Its author is told.
+        let comment = names.is_empty() && matches!(rules.as_slice(), [one] if one.is_comment_change());
         let CStep::Follow { names, rules, .. } = past_all(&self.moves(since), following(names, rules)) else { return None };
-        Some(self.followed(&names, &rules))
+        let done = self.followed(&names, &rules);
+        let nothing = matches!(&done, CStep::Follow { rules, .. } if rules.is_empty());
+        // Unless someone did the same.
+        let as_meant = || rules.first().is_some_and(|r| self.comment_says(r));
+        (!(comment && nothing) || as_meant()).then_some(done)
     }
 
     fn take_names(&mut self, step: &Value, since: &[(bool, &CStep)], after: Option<&[Moved]>) -> Option<CStep> {
@@ -2091,8 +2103,16 @@ pub(super) fn pushes_off(sheet: &Sheet, s: Shift) -> bool {
     }) || sheet.merges.iter().any(|m| off(if s.rows { m.end.row } else { m.end.col }))
 }
 
+/// Where a cell is once something moved, if it's still there.
+fn place_past((sheet, at): (usize, Option<CellRef>), by: &Moved) -> (usize, Option<CellRef>) {
+    let mut step = CStep::Cells { sheet, cells: at.map(|at| (at, None, None)).into_iter().collect() };
+    by.clone().past(&mut step, true);
+    let CStep::Cells { sheet, cells } = step else { return (sheet, at) };
+    (sheet, cells.first().map(|c| c.0).filter(|_| sheet != usize::MAX))
+}
+
 impl SheetsView {
-    /// Moves the selection, and the cell being typed in, past someone else's rows and columns.
+    /// Moves the selection, and the cells being typed in or commented on, past someone else's rows and columns.
     fn move_places(&mut self, by: &Moved) {
         if let Moved::Cells(s, name) = by {
             if self.sheets().get(self.sel.sheet).is_some_and(|sheet| sheet.name == *name) {
@@ -2105,17 +2125,23 @@ impl SheetsView {
                 (self.sel.anchor, self.sel.focus) = (to(self.sel.anchor), to(self.sel.focus));
             }
         }
+        self.comment_at = self.comment_at.map(|at| place_past(at, by));
         let Some(e) = &mut self.typing else { return };
-        let mut at = CStep::Cells { sheet: e.sheet, cells: e.at.map(|at| (at, None, None)).into_iter().collect() };
         if let Moved::Cells(s, name) = by {
             e.moves.push((*s, name.clone(), s.sheet == e.sheet));
         }
-        by.clone().past(&mut at, true);
-        if let CStep::Cells { sheet, cells } = at {
-            e.sheet = sheet;
-            e.at = cells.first().map(|c| c.0).filter(|_| sheet != usize::MAX);
-        }
+        (e.sheet, e.at) = place_past((e.sheet, e.at), by);
         e.moved = true;
+    }
+
+    /// Moves the cell a comment is being written for past this copy's own changes.
+    pub(super) fn draft_past(&mut self, steps: &[CStep]) {
+        if let Some(mut at) = self.comment_at {
+            for by in steps.iter().flat_map(Moved::of) {
+                at = place_past(at, &by);
+            }
+            self.comment_at = Some(at);
+        }
     }
 
     /// The person started typing in a cell. Until [`Self::typing_ended`], it's followed past others'
@@ -2391,7 +2417,7 @@ fn lines_past(mut by: Shift, lines: &mut [Shift], done: bool) -> Option<Shift> {
 
 /// A sheet, as it is once rows or columns are inserted in or deleted from the one called `name`:
 /// itself (`local`) or another.
-fn moved_sheet(sheet: Sheet, s: Shift, name: &str, local: bool) -> Sheet {
+pub(super) fn moved_sheet(sheet: Sheet, s: Shift, name: &str, local: bool) -> Sheet {
     let own = Sheet { name: name.to_string(), ..Default::default() };
     let kept = sheet.name.clone();
     // Its name only has to tell it from the other.
@@ -3002,6 +3028,10 @@ impl Followed for Arc<(Vec<NameMove>, Vec<RuleMove>)> {
                     crate::excel_mut(&mut doc).names = names.0.clone();
                     **names = followed_in(doc, &(self.0.clone(), Vec::new()), |v| (crate::names(&v.doc).to_vec(), v.doc.origin.clone()));
                 }
+                self
+            }
+            CStep::Follow { rules, .. } => {
+                follow::to_their_sheets(rules, &self.1);
                 self
             }
             _ => {

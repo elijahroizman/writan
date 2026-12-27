@@ -231,7 +231,7 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
     const noInline = {
       'office-word-wasm': [...rare, '*::view::chart::*', '*::WordView>::enter*', '*::WordView>::find*', '*::WordView>::toggle*', '*::WordView>::update_fields*'],
       'office-slides-wasm': [...rare, '*::pptx::chart::save*', '*::view::chart::draw*', '*::view::wordart::draw*', '*::view::draw::Drawer>::table*', '*::view::draw::Drawer>::raw*'],
-      'office-sheets-wasm': [...rare, '*View>::set_page_setup*', '*View>::hide_lines*', '*::xlsx::read::fast_row*', ...worksheetFunctions],
+      'office-sheets-wasm': [...rare, '*SheetsView>::comment', '*SheetsView>::comment::*', '*View>::set_page_setup*', '*View>::hide_lines*', '*::xlsx::read::fast_row*', ...worksheetFunctions],
       'office-convert-wasm': ['*::xlsx::read::fast_row*', '*::convert::recalculate_missing_formulas*', ...worksheetFunctions],
     }[job.pkg] ?? []
     // The split goes by names too, and by calls to the functions it splits at.

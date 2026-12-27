@@ -360,6 +360,34 @@ export interface RuleView extends RuleSpec {
   editable: boolean
 }
 
+/** One comment, reply or note (`comments::PostView` in Rust). */
+export interface CellPost {
+  id: string
+  author: string
+  /** Empty for a note, which has no date. */
+  date: string
+  text: string
+}
+
+/** What's on a cell: a comment with its replies, or a note, the older kind that has none. */
+export interface CellComment extends CellPost {
+  row: number
+  col: number
+  /** The last row and column of the merged cells it's on, or its own. */
+  end: [number, number]
+  note: boolean
+  resolved: boolean
+  replies: CellPost[]
+}
+
+/** What to do with a comment (`comments::CommentOp` in Rust). `on` is a comment's id, and `post` a reply's. */
+export type CellCommentOp =
+  | { do: 'add'; row: number; col: number; note: boolean; author: string; text: string }
+  | { do: 'reply'; on: string; author: string; text: string }
+  | { do: 'edit'; on: string; post?: string; text: string }
+  | { do: 'resolve'; on: string; resolved: boolean }
+  | { do: 'delete'; on: string; post?: string }
+
 /** Data validation as the inspector edits it (`rules::ValidationSpec` in Rust). */
 export interface ValidationSpec {
   range: string
@@ -801,6 +829,26 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     const rules = JSON.parse(this.doc.conditionalRules(sheet)) as RuleView[]
     this.ruleCache.set(sheet, { revision: this.revision, rules })
     return rules
+  }
+
+  /** The last sheet asked for, as the engine only says what's new. */
+  private comments: { sheet: number; revision: number; list: CellComment[] } = { sheet: -1, revision: -1, list: [] }
+
+  /** A sheet's comments and notes, by row and column. */
+  commentsOf(sheet: number): CellComment[] {
+    const last = this.comments
+    if (last.sheet === sheet && last.revision === this.revision) return last.list
+    const fresh = this.doc.newComments(sheet)
+    const list = fresh === undefined && last.sheet === sheet ? last.list : (JSON.parse(fresh ?? '[]') as CellComment[])
+    this.comments = { sheet, revision: this.revision, list }
+    return list
+  }
+
+  /** Changes a comment, or says why it can't. */
+  comment(sheet: number, op: CellCommentOp): string | null {
+    // Excel's ids and times.
+    const made = op.do === 'add' || op.do === 'reply' ? { id: `{${crypto.randomUUID().toUpperCase()}}`, date: new Date().toISOString().replace(/\dZ$/, '') } : {}
+    return this.run<{ error?: string } | null>({ cmd: 'comment', sheet, op: { ...op, ...made } })?.error ?? null
   }
 
   /** A sheet's charts, worked out once per change. */

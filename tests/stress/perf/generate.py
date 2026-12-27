@@ -1280,7 +1280,7 @@ with open(os.path.join(out, "formula-workbook.xlsx"), "wb") as f:
     f.write(build_formula_workbook())
 
 
-def build_excel_workbook(pane='', product=None, num_rows=5000, accounting=False, names=False, shapes=False, slicers=False):
+def build_excel_workbook(pane='', product=None, num_rows=5000, accounting=False, names=False, shapes=False, slicers=False, comments=False):
     """A sales list the way Excel saves one: every row has spans and x14ac:dyDescent, some a
     height or a style, the text (about 9,000 strings) is in a shared string table with rich and
     phonetic entries, and a shared formula fills a column."""
@@ -1359,6 +1359,9 @@ def build_excel_workbook(pane='', product=None, num_rows=5000, accounting=False,
     if slicers:
         sheet = sheet.replace('</worksheet>', '<drawing r:id="rId1"/><tableParts count="1"><tablePart r:id="rId2"/></tableParts></worksheet>')
         extra = slicers_parts(header, num_rows)
+    if comments:
+        sheet = sheet.replace('</worksheet>', '<legacyDrawing r:id="rId1"/></worksheet>')
+        extra = comments_parts()
     sst = f'{DECL}<sst xmlns="{X}" count="{uses}" uniqueCount="{len(strings)}">{"".join(strings)}</sst>'
     styles = (
         f'{DECL}<styleSheet xmlns="{X}" xmlns:mc="{mc}" mc:Ignorable="x14ac" xmlns:x14ac="{x14ac}">'
@@ -1390,6 +1393,10 @@ def build_excel_workbook(pane='', product=None, num_rows=5000, accounting=False,
                *((f"/xl/slicerCaches/slicerCache{i}.xml", "application/vnd.ms-excel.slicerCache+xml") for i in (1, 2)),
                ("/xl/pivotCache/pivotCacheDefinition1.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml"),
                ] if slicers else []),
+            *([("/xl/drawings/vmlDrawing1.vml", "application/vnd.openxmlformats-officedocument.vmlDrawing"),
+               ("/xl/comments1.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml"),
+               ("/xl/threadedComments/threadedComment1.xml", "application/vnd.ms-excel.threadedcomments+xml"),
+               ("/xl/persons/person.xml", "application/vnd.ms-excel.person+xml")] if comments else []),
         ])),
         ("_rels/.rels", rels([("rId1", OD, "xl/workbook.xml")])),
         ("xl/workbook.xml", f'{DECL}<workbook xmlns="{X}" xmlns:r="{R}"><sheets><sheet name="Sales" sheetId="1" r:id="rId1"/></sheets>{defined}</workbook>'),
@@ -1400,6 +1407,7 @@ def build_excel_workbook(pane='', product=None, num_rows=5000, accounting=False,
             *([("rId4", "http://schemas.microsoft.com/office/2007/relationships/slicerCache", "slicerCaches/slicerCache1.xml"),
                ("rId5", "http://schemas.microsoft.com/office/2007/relationships/slicerCache", "slicerCaches/slicerCache2.xml"),
                ("rId6", rel + "pivotCacheDefinition", "pivotCache/pivotCacheDefinition1.xml")] if slicers else []),
+            *([("rId4", "http://schemas.microsoft.com/office/2017/10/relationships/person", "persons/person.xml")] if comments else []),
         ])),
         ("xl/worksheets/sheet1.xml", sheet),
         ("xl/sharedStrings.xml", sst),
@@ -1440,6 +1448,49 @@ def shapes_parts():
         ("xl/worksheets/_rels/sheet1.xml.rels", rels([
             ("rId1", rel + "drawing", "../drawings/drawing1.xml"),
             ("rId2", rel + "vmlDrawing", "../drawings/vmlDrawing1.vml"),
+        ])),
+    ]
+
+
+def comments_parts():
+    """300 notes and 100 comments with a reply, on every tenth row, as Excel saves them."""
+    tc = "http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments"
+    ms = "http://schemas.microsoft.com/office/2017/10/relationships/"
+    rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+    person = "{97249AF3-29DC-004D-97DD-C4B015019060}"
+    notes, threads, boxes, authors = [], [], [], ["<author>Ana Lee</author>"]
+    look = '<sz val="9"/><color indexed="81"/><rFont val="Tahoma"/><family val="2"/>'
+    for i in range(400):
+        row, col = i * 10 + 2, 8 if i % 4 else 5
+        cell = f"{'ABCDEFGHI'[col]}{row}"
+        uid = f"{{{i:08X}-9CE5-524A-8B08-C4942360C466}}"
+        if i % 4:
+            text = (f'<r><rPr><b/>{look}</rPr><t>Ana Lee:</t></r><r><rPr>{look}</rPr>'
+                    f'<t xml:space="preserve">\nOrder {i} was checked against the invoice.</t></r>')
+            notes.append(f'<comment ref="{cell}" authorId="0" shapeId="0"><text>{text}</text></comment>')
+        else:
+            authors.append(f"<author>tc={uid}</author>")
+            notes.append(f'<comment ref="{cell}" authorId="{len(authors) - 1}" shapeId="0"><text><t>[Threaded comment]</t></text></comment>')
+            for n, said in enumerate(("Is this price still right?", "Yes, until March.")):
+                own = f"{{{i:08X}-9CE5-524A-8B08-C4942360C467}}" if n else uid
+                parent = f' parentId="{uid}"' if n else ""
+                threads.append(f'<threadedComment ref="{cell}" dT="2026-01-05T10:5{n}:58.70" personId="{person}" id="{own}"{parent}><text>{said}</text></threadedComment>')
+        boxes.append(
+            f'<v:shape id="_x0000_s{1025 + i}" type="#_x0000_t202" style="position:absolute;margin-left:59pt;margin-top:1pt;width:108pt;height:59pt;visibility:hidden" '
+            'fillcolor="#ffffe1" o:insetmode="auto"><v:fill color2="#ffffe1"/><v:shadow color="black" obscured="t"/><v:path o:connecttype="none"/>'
+            '<v:textbox style="mso-direction-alt:auto"><div style="text-align:left"></div></v:textbox><x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/>'
+            f'<x:Anchor>{col + 1}, 15, {row - 2}, 10, {col + 3}, 15, {row + 2}, 9</x:Anchor><x:AutoFill>False</x:AutoFill><x:Row>{row - 1}</x:Row><x:Column>{col}</x:Column></x:ClientData></v:shape>'
+        )
+    return [
+        ("xl/comments1.xml", f'{DECL}<comments xmlns="{X}"><authors>{"".join(authors)}</authors><commentList>{"".join(notes)}</commentList></comments>'),
+        ("xl/threadedComments/threadedComment1.xml", f'{DECL}<ThreadedComments xmlns="{tc}">{"".join(threads)}</ThreadedComments>'),
+        ("xl/persons/person.xml", f'{DECL}<personList xmlns="{tc}"><person displayName="Ana Lee" id="{person}" userId="Ana Lee" providerId="None"/></personList>'),
+        ("xl/drawings/vmlDrawing1.vml", '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" '
+         f'xmlns:x="urn:schemas-microsoft-com:office:excel">{"".join(boxes)}</xml>'),
+        ("xl/worksheets/_rels/sheet1.xml.rels", rels([
+            ("rId1", rel + "vmlDrawing", "../drawings/vmlDrawing1.vml"),
+            ("rId2", rel + "comments", "../comments1.xml"),
+            ("rId3", ms + "threadedComment", "../threadedComments/threadedComment1.xml"),
         ])),
     ]
 
@@ -1506,6 +1557,8 @@ with open(os.path.join(out, "accounting-sheet.xlsx"), "wb") as f:
 with open(os.path.join(out, "shapes-sheet.xlsx"), "wb") as f:
     f.write(build_excel_workbook(shapes=True))
 # The same as a table, with slicers beside it.
+with open(os.path.join(out, "comments-sheet.xlsx"), "wb") as f:
+    f.write(build_excel_workbook(comments=True))
 with open(os.path.join(out, "slicers-sheet.xlsx"), "wb") as f:
     f.write(build_excel_workbook(slicers=True))
 # Filtered to one product, with a name for each column: its 100 shown rows are 100 separate runs.

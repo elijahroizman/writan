@@ -5,6 +5,8 @@
 // keeps the threads itself: it reads them from the file, follows each one's text by paragraph and
 // offset while the document changes, and writes the markers and comment parts into the saved file.
 
+import { initialsOf } from '../../lib/initials'
+
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
 const W14 = 'http://schemas.microsoft.com/office/word/2010/wordml'
 const W15 = 'http://schemas.microsoft.com/office/word/2012/wordml'
@@ -53,11 +55,6 @@ const serialize = (doc: Document) =>
 
 const els = (root: Document | Element, name: string, ns = W) => Array.from(root.getElementsByTagNameNS(ns, name))
 const attr = (el: Element, name: string, ns = W) => el.getAttributeNS(ns, name) ?? ''
-
-export function initialsOf(name: string) {
-  const parts = name.trim().split(/\s+/).filter(Boolean)
-  return (parts.length > 1 ? parts[0][0] + parts[parts.length - 1][0] : (parts[0] ?? '?').slice(0, 2)).toUpperCase()
-}
 
 export function newParaId(taken: Set<string>) {
   // Word wants values below 0x80000000.

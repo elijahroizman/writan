@@ -1,4 +1,4 @@
-//! What's about cells, and follows them when they're cut and pasted: names, rules and links.
+//! What's about cells, and follows them when they're cut and pasted: names, rules, links and comments.
 //!
 //! Each is changed on its own, from what it said to what it says, and one that says something else by
 //! then stays as it is. So it never stands in the way of the cells: they're in the same change, and
@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 
+use office_core::formats::xlsx::comments;
 use office_core::model::{Origin, Range, Sheet};
 use office_core::xml::{ns, Element, Node};
 use serde::{Deserialize, Serialize};
@@ -33,12 +34,13 @@ pub(super) enum Place {
     Format,
     Validation,
     Link,
+    Comment,
     /// The 2010 extension's own list of each.
     ExtFormat,
     ExtValidation,
 }
 
-const PLACES: [Place; 5] = [Place::Format, Place::Validation, Place::Link, Place::ExtFormat, Place::ExtValidation];
+const PLACES: [Place; 6] = [Place::Format, Place::Validation, Place::Link, Place::Comment, Place::ExtFormat, Place::ExtValidation];
 
 /// Rules or links of a sheet that followed cells: the elements as they were and are. With none before,
 /// they came from another sheet.
@@ -82,6 +84,25 @@ impl RuleMove {
         RuleMove { from: self.to.clone(), to: self.from.clone(), ..*self }
     }
 
+    pub(super) fn is_comment(&self) -> bool {
+        self.place == Place::Comment
+    }
+
+    /// Whether it's someone changing a comment, not cells taking one along.
+    pub(super) fn is_comment_change(&self) -> bool {
+        let at = |els: &[Element]| els.first().and_then(|e| e.attr("ref").map(str::to_string));
+        self.place == Place::Comment && !self.to.is_empty() && (self.from.is_empty() || at(&self.from) == at(&self.to))
+    }
+
+    /// What was written in it, if anything was.
+    pub(super) fn comment_text(&self) -> Option<String> {
+        let now = self.to.first()?;
+        let own =
+            |c: &Element| if comments::is_note(c) { vec![comments::said(c)] } else { comments::posts(c).map(comments::said).collect() };
+        let was = self.from.first().map(own).unwrap_or_default();
+        own(now).into_iter().find(|text| !was.contains(text))
+    }
+
     /// Whether what it says now is about the sheet called `name`.
     pub(super) fn refers(&self, name: &str) -> bool {
         super::commands::sheet_origin_references_sheet(&self.place.alone(&self.to), name)
@@ -95,6 +116,7 @@ impl Place {
             Place::Format => (None, "conditionalFormatting", None),
             Place::Validation => (Some("dataValidations"), "dataValidation", None),
             Place::Link => (Some("hyperlinks"), "hyperlink", None),
+            Place::Comment => (Some(comments::LIST), comments::EACH, None),
             Place::ExtFormat => (Some("conditionalFormattings"), "conditionalFormatting", Some("{78C0D931-6437-407d-A8EE-F0AAD7539E65}")),
             Place::ExtValidation => (Some("dataValidations"), "dataValidation", Some("{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}")),
         }
@@ -122,7 +144,8 @@ impl Place {
         let (Some(list), _, ext) = self.names() else { return root };
         let Some(uri) = ext else {
             if root.child(ns::X, list).is_none() {
-                root.place(Element::new(ns::X, list), WORKSHEET);
+                // Without a prefix, as it's read from a file.
+                root.place(Element { prefix: None, ..Element::new(ns::X, list) }, WORKSHEET);
             }
             return root.child_mut(ns::X, list).expect("just made");
         };
@@ -155,7 +178,7 @@ impl Place {
 
     fn area(self, e: &Element) -> Vec<Range> {
         let said = match self {
-            Place::Link => e.attr("ref").map(str::to_string),
+            Place::Link | Place::Comment => e.attr("ref").map(str::to_string),
             Place::Format | Place::Validation => e.attr("sqref").map(str::to_string),
             Place::ExtFormat | Place::ExtValidation => e.elements().find(|c| c.local == "sqref").map(Element::text),
         };
@@ -166,7 +189,7 @@ impl Place {
     fn covering(self, e: &Element, area: &[Range], formula: &dyn Fn(&str) -> String) -> Element {
         let mut e = e.clone();
         match self {
-            Place::Link => e.set_attr("", "ref", sqref(area)),
+            Place::Link | Place::Comment => e.set_attr("", "ref", sqref(area)),
             Place::Format | Place::Validation => e.set_attr("", "sqref", sqref(area)),
             Place::ExtFormat | Place::ExtValidation => {
                 if let Some(at) = e.elements_mut().find(|c| c.local == "sqref") {
@@ -182,7 +205,7 @@ impl Place {
 /// The elements of one kind in a sheet's markup, taken out to change many of them.
 struct Pieces {
     place: Place,
-    /// What's where each of them was, in order, with its text.
+    /// What's where each of them was, in order, with its text, or a comment's id.
     slots: Vec<Vec<(String, Element)>>,
     /// Which slots may have an element with a text.
     texts: HashMap<String, Vec<usize>>,
@@ -198,8 +221,15 @@ impl Pieces {
         out
     }
 
+    fn key(&self, e: &Element) -> String {
+        match e.attr("id").filter(|_| self.place == Place::Comment) {
+            Some(id) => id.to_string(),
+            None => e.to_xml_string(),
+        }
+    }
+
     fn fill(&mut self, slot: usize, at: usize, these: &[Element]) {
-        let these: Vec<(String, Element)> = these.iter().map(|e| (e.to_xml_string(), e.clone())).collect();
+        let these: Vec<(String, Element)> = these.iter().map(|e| (self.key(e), e.clone())).collect();
         these.iter().for_each(|(text, _)| self.texts.entry(text.clone()).or_default().push(slot));
         self.slots[slot].splice(at..at, these);
     }
@@ -213,7 +243,7 @@ impl Pieces {
     /// Puts `to` in place of `from`, if that's all there still, or after `at` of its kind when there's no
     /// `from`. Gives after how many it did.
     fn swap(&mut self, at: Option<usize>, from: &[Element], to: &[Element]) -> Option<usize> {
-        let from: Vec<String> = from.iter().map(Element::to_xml_string).collect();
+        let from: Vec<String> = from.iter().map(|e| self.key(e)).collect();
         if from.is_empty() && to.is_empty() {
             return None;
         }
@@ -243,6 +273,45 @@ impl Pieces {
         Some(self.slots[..slot].iter().map(Vec::len).sum::<usize>() + i)
     }
 
+    fn with_id(&self, id: &str) -> Option<&Element> {
+        self.slots.iter().flatten().map(|(_, e)| e).find(|e| e.attr("id") == Some(id))
+    }
+
+    /// A change to a comment, as it is for the one that's there now: someone may have replied to it, resolved
+    /// it or moved it since. `None` when there's nothing left to do.
+    fn comment(&self, from: &[Element], to: &[Element]) -> Option<(Vec<Element>, Vec<Element>)> {
+        let (was, now) = (from.first(), to.first());
+        let id = was.or(now)?.attr("id")?;
+        let all = || self.slots.iter().flatten().map(|(_, e)| e);
+        // One cell has one comment, so what two people wrote in it at once goes in one.
+        let put_in = |now: &Element| match all().find(|e| e.attr("ref") == now.attr("ref")) {
+            Some(there) => {
+                let mut both = there.clone();
+                comments::fold(&mut both, now);
+                (vec![there.clone()], vec![both])
+            }
+            None => (Vec::new(), vec![now.clone()]),
+        };
+        let live = self.with_id(id);
+        if let (Some(was), None) = (was, live) {
+            if let Some((live, merged)) = all().find_map(|e| Some((e, comments::merge_folded(was, now, e)?))) {
+                return (merged.to_xml_string() != live.to_xml_string()).then(|| (vec![live.clone()], vec![merged]));
+            }
+        }
+        match (was, now, live) {
+            // One that someone has replied to since stays.
+            (Some(was), None, Some(live)) => (!comments::says_more(live, was)).then(|| (vec![live.clone()], Vec::new())),
+            (None, Some(now), None) => Some(put_in(now)),
+            // Someone deleted it, not knowing of the reply, so it comes back with it.
+            (Some(was), Some(now), None) => comments::says_more(now, was).then(|| put_in(now)),
+            (Some(was), Some(now), Some(live)) => {
+                let merged = comments::merge(was, now, live);
+                (merged.to_xml_string() != live.to_xml_string()).then(|| (vec![live.clone()], vec![merged]))
+            }
+            _ => None,
+        }
+    }
+
     /// Writes them back where they were.
     fn put(self, root: &mut Element) {
         let place = self.place;
@@ -270,7 +339,7 @@ impl Pieces {
                 list.set_attr("", "count", n.to_string());
             }
         }
-        if let (0, Some(name), Place::Validation | Place::Link) = (n, name, place) {
+        if let (0, Some(name), Place::Validation | Place::Link | Place::Comment) = (n, name, place) {
             root.remove_children(ns::X, name);
         }
         prune_ext(root);
@@ -354,9 +423,13 @@ impl SheetsView {
     /// along, and what other rules say about the cells says where they are now.
     pub(super) fn rules_following(&self, m: &MovedRange, from: usize, to: usize) -> Vec<RuleMove> {
         let mut out = Vec::new();
-        // Where validation and links came to, instead of what was there.
-        let mut taken: Vec<(bool, Range)> = Vec::new();
-        let instead = |p: Place| (!matches!(p, Place::Format | Place::ExtFormat)).then_some(p == Place::Link);
+        // Where validation, links and comments came to, instead of what was there.
+        let mut taken: Vec<(Place, Range)> = Vec::new();
+        let instead = |p: Place| match p {
+            Place::Format | Place::ExtFormat => None,
+            Place::Validation | Place::ExtValidation => Some(Place::Validation),
+            Place::Link | Place::Comment => Some(p),
+        };
         let there = |r: &Range| {
             let (rows, cols) = (r.start.row - m.source.start.row, r.start.col - m.source.start.col);
             let mut out = *r;
@@ -383,6 +456,8 @@ impl SheetsView {
                 }
             }
         }
+        // The cells there go, and what was said about them.
+        taken.push((Place::Comment, there(&m.source)));
         for (i, sheet) in self.sheets().iter().enumerate() {
             for place in PLACES {
                 for e in pieces(i, place) {
@@ -399,7 +474,7 @@ impl SheetsView {
                             follows(m, &f, &left, &sheet.name, &sheet.name).unwrap_or(f)
                         };
                         // A link can only be on one range.
-                        let areas = if place == Place::Link { left.chunks(1) } else { left.chunks(left.len()) };
+                        let areas = if matches!(place, Place::Link | Place::Comment) { left.chunks(1) } else { left.chunks(left.len()) };
                         now.extend(areas.map(|area| place.covering(&e, area, &formula)));
                     }
                     // The extension's half of a rule goes by an id only one can have.
@@ -412,6 +487,10 @@ impl SheetsView {
                         let mut moved = place.covering(&e, &on.iter().map(there).collect::<Vec<_>>(), &formula);
                         if !left.is_empty() && place == Place::Format {
                             moved.elements_mut().for_each(|rule| _ = rule.remove_children(ns::X, "extLst"));
+                        }
+                        // A picture in a note's box is in a list of its sheet's own.
+                        if from != to && moved.attr("shape").is_some_and(|s| s.contains("relid")) {
+                            moved.remove_attr("", "shape");
                         }
                         if from == to {
                             now.push(moved);
@@ -426,6 +505,8 @@ impl SheetsView {
                 }
             }
         }
+        // A comment that's replaced goes before the one that comes, or they'd be taken for two people's.
+        out.sort_by_key(|r| !(r.place == Place::Comment && r.to.is_empty()));
         out
     }
 
@@ -435,6 +516,10 @@ impl SheetsView {
         let said = |v: &SheetsView| (crate::names(&v.doc).to_vec(), v.doc.origin.clone());
         let before = (markup(self), said(self));
         let (names, rules) = self.follow(names, rules, false);
+        // A comment goes back to just what it was on its own, and its sheet's markup can be long.
+        if names.is_empty() && rules.iter().all(RuleMove::is_comment) {
+            return CStep::Follow { names, rules, whole: Whole::default() };
+        }
         let sheets = before.0.into_iter().zip(markup(self)).enumerate();
         let whole = Whole {
             sheets: sheets.filter(|(_, (a, b))| a.id() != b.id()).map(|(i, (a, b))| (i, a, b)).collect(),
@@ -478,6 +563,15 @@ impl SheetsView {
         }
         // Back from the last, so each is where it was among the others.
         let rules: Vec<&RuleMove> = if undo { rules.iter().rev().collect() } else { rules.iter().collect() };
+        // Comments on their way from one sheet to another, as they are where they were: someone may have
+        // answered or changed one since. `None` for one that's not there any more.
+        let mut on_the_way: HashMap<String, Option<Element>> = HashMap::new();
+        let id = |els: &[Element]| els.first()?.attr("id").map(str::to_string);
+        let arrives = |r: &RuleMove| {
+            let (from, to) = if undo { (&r.to, &r.from) } else { (&r.from, &r.to) };
+            (r.is_comment() && from.is_empty()).then(|| Some((id(to)?, to[0].clone()))).flatten()
+        };
+        let mut arriving: HashMap<String, Element> = rules.iter().filter_map(|r| arrives(r)).collect();
         // Each sheet's markup is read and written once, however much of it follows.
         let mut lists: Vec<(usize, Pieces, bool)> = Vec::new();
         for r in rules {
@@ -492,9 +586,28 @@ impl SheetsView {
                 }
                 (None, None) => continue,
             };
+            let merged;
+            let (from, to) = match r.place {
+                Place::Comment => {
+                    let now = if let Some(to) = id(from).filter(|_| to.is_empty()).and_then(|id| arriving.remove(&id)) {
+                        let live = id(from).and_then(|id| lists[i].1.with_id(&id)).cloned();
+                        on_the_way.extend(id(from).map(|id| (id, live.as_ref().map(|live| comments::merge(&from[0], &to, live)))));
+                        live.map(|live| (vec![live], Vec::new()))
+                    } else if let Some(now) = id(to).filter(|_| from.is_empty()).and_then(|id| on_the_way.remove(&id)) {
+                        now.and_then(|now| lists[i].1.comment(&[], &[now]))
+                    } else {
+                        lists[i].1.comment(from, to)
+                    };
+                    let Some(now) = now else { continue };
+                    merged = now;
+                    (merged.0.as_slice(), merged.1.as_slice())
+                }
+                _ => (from.as_slice(), to.as_slice()),
+            };
             if let Some(at) = lists[i].1.swap(r.at, from, to) {
                 lists[i].2 = true;
-                done.1.push(RuleMove { at: Some(at), ..r.clone() });
+                let (from, to) = if undo { (to, from) } else { (from, to) };
+                done.1.push(RuleMove { at: Some(at), from: from.to_vec(), to: to.to_vec(), ..*r });
             }
         }
         let mut roots: Vec<(usize, Element)> = Vec::new();
@@ -509,6 +622,23 @@ impl SheetsView {
             self.sheets_mut()[sheet].origin = Origin::new(root);
         }
         done
+    }
+}
+
+/// Takes changes to comments to the sheets and cells those went to with `others`, someone's cut and paste.
+pub(super) fn to_their_sheets(rules: &mut [RuleMove], others: &[RuleMove]) {
+    let of = |els: &[Element], name: &str| els.first().and_then(|e| e.attr(name)).map(str::to_string);
+    let one = |r: &&RuleMove| r.is_comment();
+    for went in others.iter().filter(one).filter(|r| r.to.is_empty()) {
+        let id = of(&went.from, "id");
+        let Some(came) = others.iter().filter(one).find(|r| r.from.is_empty() && of(&r.to, "id") == id) else { continue };
+        let (was, now) = (of(&went.from, "ref"), of(&came.to, "ref").unwrap_or_default());
+        for r in rules.iter_mut().filter(|r| r.is_comment() && r.sheet == went.sheet && of(&r.from, "id") == id) {
+            r.sheet = came.sheet;
+            for e in r.from.iter_mut().chain(&mut r.to).filter(|e| e.attr("ref") == was.as_deref()) {
+                e.set_attr("", "ref", now.clone());
+            }
+        }
     }
 }
 
