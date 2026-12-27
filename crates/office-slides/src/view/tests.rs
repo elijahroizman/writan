@@ -2774,3 +2774,96 @@ fn pictures_and_links_on_layouts_are_replaced_like_a_slides() {
     assert!(v.clear_link_tag("writan:excel-link:x"));
     assert!(v.linked_tags().is_empty());
 }
+
+/// The ids in the lists of masters and layouts, and every relationship's target.
+fn lists(b: &[u8]) -> (Vec<String>, Vec<String>) {
+    let pkg = office_core::opc::Package::read(b).unwrap();
+    let all = pkg.part_names().filter(|p| p.ends_with("presentation.xml") || p.contains("slideMasters/") && !p.contains("rels"));
+    let mut ids = Vec::new();
+    for p in all {
+        let root = pkg.xml(p).unwrap().root;
+        for list in ["sldMasterIdLst", "sldLayoutIdLst"] {
+            ids.extend(root.child(ns::P, list).into_iter().flat_map(|l| l.elements()).map(|e| e.attr("id").unwrap().to_string()));
+        }
+    }
+    let mut missing = Vec::new();
+    for p in pkg.part_names().filter(|p| !p.ends_with(".rels")) {
+        missing.extend(pkg.rels(p).unwrap().0.iter().filter(|r| !r.external).filter_map(|r| {
+            let to = office_core::opc::names::resolve(p, &r.target);
+            (!pkg.has(&to)).then(|| format!("{p}: {to}"))
+        }));
+    }
+    (ids, missing)
+}
+
+#[test]
+fn masters_are_added_copied_named_and_deleted() {
+    let mut v = themed();
+    let before = v.save().unwrap();
+    let masters = |v: &SlidesView| v.design_infos().into_iter().filter(|d| d.master).map(|d| d.name).collect::<Vec<_>>();
+    let first = design(&v, "master");
+    assert!(!v.delete_master(first), "the only one stays");
+    assert!(v.add_master(None));
+    let new = v.sel.active;
+    assert!(v.design_infos()[new - DESIGNS].master);
+    let layout = v.slide(new + 1).unwrap().part.clone().unwrap();
+    assert!(v.add_master(Some(first)));
+    let copy = v.sel.active;
+    assert_eq!(masters(&v), ["Harbor", "Office Theme", "1_Harbor"]);
+    v.rename_design(copy, "Mine");
+    // A slide on one of them is on its theme, and keeps it from being deleted.
+    v.set_active(1);
+    v.add_slide(1, Some(&layout));
+    assert!(v.set_theme_color(2, "accent1", "#123456") && v.set_theme_font(2, "heading", "Georgia"));
+    assert!(!v.delete_master(new));
+    let saved = v.save().unwrap();
+    let (ids, missing) = lists(&saved);
+    let unique: std::collections::HashSet<_> = ids.iter().collect();
+    assert_eq!((unique.len(), missing), (ids.len(), Vec::<String>::new()));
+    let mut again = SlidesView::open(&saved).unwrap();
+    again.load_designs();
+    assert_eq!(masters(&again), ["Harbor", "Office Theme", "Mine"]);
+    let look = |v: &SlidesView, at| {
+        (v.theme_at(at).unwrap().scheme_color("accent1").unwrap().hex(), v.theme_at(at).unwrap().fonts.major.latin.clone())
+    };
+    assert_eq!(look(&again, 2), ("123456".into(), "Georgia".into()));
+    assert_ne!(look(&again, 1), look(&again, 2));
+    // The first one can go too, once nothing is on it: the deck's theme is then the next one's.
+    for slide in [0, 1] {
+        again.set_active(slide);
+        again.apply_layout(&layout);
+    }
+    assert!(again.delete_master(DESIGNS));
+    assert_eq!(again.doc.theme.as_ref().unwrap().name, "Office Theme");
+    let opened = SlidesView::open(&again.save().unwrap()).unwrap();
+    assert_eq!(opened.doc.theme.as_ref().unwrap().name, "Office Theme");
+    assert_eq!(lists(&again.save().unwrap()).1, Vec::<String>::new());
+    while again.undo() {}
+    assert_eq!(design_parts(&again.save().unwrap()).len(), design_parts(&saved).len());
+    assert_eq!(masters(&again), ["Harbor", "Office Theme", "Mine"]);
+    while v.undo() {}
+    let names = |b: &[u8]| {
+        let mut all: Vec<String> = office_core::opc::Package::read(b).unwrap().part_names().map(str::to_string).collect();
+        all.sort();
+        all
+    };
+    assert_eq!(names(&v.save().unwrap()), names(&before));
+    assert_eq!(v.doc.theme.as_ref().unwrap().name, "Harbor");
+}
+
+#[test]
+fn masters_and_themes_are_there_after_a_crash() {
+    use office_engine::collab::JournalTake;
+    let mut v = themed();
+    let saved = v.save().unwrap();
+    v.recovery_start();
+    v.add_master(None);
+    let new = v.sel.active;
+    v.set_theme_color(new, "accent2", "#00FF00");
+    v.insert_shape("rect");
+    let JournalTake::Delta(delta) = v.recovery_take() else { panic!("no delta") };
+    let mut copy = SlidesView::open(&saved).unwrap();
+    assert!(copy.recovery_apply(&serde_json::from_str(&delta.to_string()).unwrap()));
+    assert_eq!(copy.theme_at(new).unwrap(), v.theme_at(new).unwrap());
+    assert_eq!(copy.slide(new).unwrap().frames.len(), v.slide(new).unwrap().frames.len());
+}

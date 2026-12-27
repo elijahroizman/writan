@@ -56,6 +56,26 @@ pub struct DesignInfo {
     pub revision: u64,
 }
 
+/// What a part points at: `(id, kind, target, external)`.
+pub type Rels = Vec<(String, String, String, bool)>;
+
+/// What `part` points at, but for the kinds in `except`.
+pub(super) fn rels_of(pkg: &Package, part: &str, except: &[&str]) -> Option<Rels> {
+    let target = |r: &office_core::opc::rels::Relationship| if r.external { Some(r.target.clone()) } else { pkg.target(part, r) };
+    let rels = pkg.rels(part).ok()?;
+    let kept = rels.0.iter().filter(|r| !except.iter().any(|kind| r.is(kind)));
+    Some(kept.filter_map(|r| Some((r.id.clone(), r.rel_type.clone(), target(r)?, r.external))).collect())
+}
+
+pub(super) fn put_rels(pkg: &mut Package, part: &str, of: &Rels) {
+    let mut rels = office_core::opc::rels::Relationships::default();
+    for (id, kind, target, external) in of {
+        let target = if *external { target.clone() } else { office_core::opc::names::relative(part, target) };
+        rels.0.push(office_core::opc::rels::Relationship { id: id.clone(), rel_type: kind.clone(), target, external: *external });
+    }
+    pkg.put_rels(part, &rels);
+}
+
 /// A layout's place among its master's, and what it's made of.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayoutPart {
@@ -64,8 +84,8 @@ pub struct LayoutPart {
     /// Its place in the master's list.
     pub at: usize,
     pub xml: Arc<XmlDoc>,
-    /// The parts it points at besides the master: `(id, kind, target, external)`.
-    pub rels: Vec<(String, String, String, bool)>,
+    /// The parts it points at besides the master.
+    pub rels: Rels,
     /// Its id in the master's list and the master's name for it, for putting it back.
     pub ids: Option<(String, String)>,
     /// As it was here as a slide, for taking a change back. Undo reads it from the markup, as others do.
@@ -83,7 +103,7 @@ const KINDS: [(&str, &str, &str); 6] = [
 ];
 
 /// The master's list of layouts, which is changed on its own and not with what's on the master.
-const LAYOUT_LIST: &str = "sldLayoutIdLst";
+pub(super) const LAYOUT_LIST: &str = "sldLayoutIdLst";
 const MASTER: &[&[&str]] = &[&["cSld"], &["clrMap"], &[LAYOUT_LIST], &["transition"], &["timing"], &["hf"], &["txStyles"], &["extLst"]];
 const BACKGROUND: &[&[&str]] = &[&["bg"], &["spTree"], &["custDataLst"], &["controls"], &["extLst"]];
 
@@ -134,7 +154,7 @@ impl SlidesView {
         self.next_revision
     }
 
-    fn read_design(&mut self, part: &str, master: Option<&str>) -> Option<Slide> {
+    pub(super) fn read_design(&mut self, part: &str, master: Option<&str>) -> Option<Slide> {
         let pkg = self.doc.package.clone()?;
         self.read_design_in(&pkg, part, master)
     }
@@ -175,7 +195,7 @@ impl SlidesView {
             id: t.part.clone(),
             index: DESIGNS + i,
             name: match (&t.layout_type, t.theme.as_ref()) {
-                (None, Some(theme)) if t.name.is_empty() => theme.name.clone(),
+                (None, Some(theme)) if !theme.name.is_empty() => theme.name.clone(),
                 _ => t.name.clone(),
             },
             master: t.layout_type.is_none(),
@@ -316,6 +336,13 @@ impl SlidesView {
                 put_part(pkg, l);
             }
         });
+        history.each_step(&mut |s| {
+            let (SStep::Master { before: Some(m), .. } | SStep::Master { after: Some(m), .. }) = s else { return };
+            if let Some(pkg) = self.doc.package.as_mut().filter(|pkg| !pkg.has(&m.part)) {
+                pkg.put_xml(&m.part, &m.xml, types::PPTX_MASTER);
+                put_rels(pkg, &m.part, &m.rels);
+            }
+        });
         history.each_step(&mut |s| self.resize_design_step(s, change, exact));
         self.history = history;
         self.doc.package = package;
@@ -335,6 +362,12 @@ impl SlidesView {
                 for l in [before, after].into_iter().flatten() {
                     l.xml = Arc::new(change.older_template(&l.part, &l.xml, exact));
                     l.slide = None;
+                }
+            }
+            SStep::Master { before, after } => {
+                for m in [before, after].into_iter().flatten() {
+                    m.xml = Arc::new(change.older_template(&m.part, &m.xml, exact));
+                    m.slide = None;
                 }
             }
             _ => {}
@@ -406,6 +439,10 @@ impl SlidesView {
     }
 
     pub fn rename_design(&mut self, index: usize, name: &str) {
+        if self.slide(index).is_some_and(|s| s.part == s.layout) {
+            self.rename_master(index, name);
+            return;
+        }
         self.change_design(index, None, |s| s.name = Some(name.to_string()).filter(|n| !n.is_empty()));
     }
 
@@ -564,7 +601,8 @@ impl SlidesView {
     pub fn delete_layout(&mut self, index: usize) -> bool {
         self.load_designs();
         let Some(layout) = self.layout_part(index) else { return false };
-        if !self.can_delete(&layout) {
+        let of_master = |t: &&Template| t.master.as_deref() == Some(&layout.master);
+        if !self.can_delete(&layout) || crate::layouts(&self.doc).into_iter().filter(of_master).count() < 2 {
             return false;
         }
         self.end_edit();
@@ -575,10 +613,9 @@ impl SlidesView {
         true
     }
 
+    /// No slide is on it, and there's another. (Its master can lose all of them, when it goes too.)
     fn can_delete(&self, layout: &LayoutPart) -> bool {
-        let used = self.slides().iter().any(|s| s.layout.as_deref() == Some(&layout.part));
-        let of_master = |t: &&Template| t.master.as_deref() == Some(&layout.master);
-        !used && crate::layouts(&self.doc).into_iter().filter(of_master).count() > 1
+        !self.slides().iter().any(|s| s.layout.as_deref() == Some(&layout.part)) && crate::layouts(&self.doc).len() > 1
     }
 
     /// Moves the layout at `index` to be its master's `to`th.
@@ -592,7 +629,7 @@ impl SlidesView {
         self.record(vec![step], sel, None);
     }
 
-    fn layout_name(&self) -> String {
+    pub(super) fn layout_name(&self) -> String {
         let has = |p: &str| self.doc.package.as_ref().is_some_and(|pkg| pkg.has(p));
         let seed = self.new_part_seed();
         let name = |n: u32| match &seed {
@@ -648,16 +685,13 @@ impl SlidesView {
     }
 
     /// The layout at `index`, as it is in the package.
-    fn layout_part(&self, index: usize) -> Option<LayoutPart> {
+    pub(super) fn layout_part(&self, index: usize) -> Option<LayoutPart> {
         let ppt = crate::ppt(&self.doc)?;
         let t = ppt.templates.get(index.checked_sub(DESIGNS)?).filter(|t| t.layout_type.is_some())?;
         let master = t.master.clone()?;
         let pkg = self.doc.package.as_ref()?;
         let at = ppt.templates.iter().filter(|x| x.master.as_ref() == Some(&master)).position(|x| x.part == t.part)?;
-        let rels = pkg.rels(&t.part).ok()?;
-        let target = |r: &office_core::opc::rels::Relationship| if r.external { Some(r.target.clone()) } else { pkg.target(&t.part, r) };
-        let rels = rels.0.iter().filter(|r| !r.is(kind::SLIDE_MASTER));
-        let rels = rels.filter_map(|r| Some((r.id.clone(), r.rel_type.clone(), target(r)?, r.external))).collect();
+        let rels = rels_of(pkg, &t.part, &[kind::SLIDE_MASTER])?;
         let rid = pkg.related(&master, kind::SLIDE_LAYOUT).ok()?.into_iter().find(|(_, p)| *p == t.part)?.0.id;
         let list = pkg.xml_shared(&master).ok()?;
         let entry = list
@@ -709,18 +743,50 @@ impl SlidesView {
             Some(l) => self.art.read_part(&self.doc, &l.part),
             None => _ = self.art.parts.remove(&layout.part),
         }
-        // The same one stays shown, or the one that takes its place.
         if let Some(active) = active {
-            let n = crate::ppt(&self.doc).map_or(0, |p| p.templates.len());
-            let at = self.design_index(&active).unwrap_or_else(|| old.unwrap_or(0).min(n.saturating_sub(1)));
-            if self.design_index(&active).is_none() {
-                self.sel = Sel::default();
-            }
-            self.sel.active = DESIGNS + at;
+            self.show_design(&active, old);
         }
         self.layouts_ver += 1;
         self.elements_ver += 1;
         true
+    }
+
+    /// The same one stays shown, or the one that takes the place it had, `old`.
+    pub(super) fn show_design(&mut self, active: &str, old: Option<usize>) {
+        let n = crate::ppt(&self.doc).map_or(0, |p| p.templates.len());
+        let at = self.design_index(active).unwrap_or_else(|| old.unwrap_or(0).min(n.saturating_sub(1)));
+        if self.design_index(active).is_none() {
+            self.sel = Sel::default();
+        }
+        self.sel.active = DESIGNS + at;
+    }
+
+    pub(super) fn insert_design(&mut self, at: usize, template: Template, slide: Slide) {
+        let revision = self.next();
+        let ppt = crate::ppt_mut(&mut self.doc);
+        ppt.templates.insert(at, template);
+        ppt.designs.insert(at, slide);
+        ppt.rebuild_indices();
+        self.design_revisions.insert(at, revision);
+        self.layouts_ver += 1;
+    }
+
+    pub(super) fn remove_design(&mut self, at: usize) {
+        let ppt = crate::ppt_mut(&mut self.doc);
+        let gone = ppt.templates.remove(at);
+        ppt.designs.remove(at);
+        ppt.rebuild_indices();
+        self.design_revisions.remove(at);
+        self.art.parts.remove(&gone.part);
+        self.layouts_ver += 1;
+    }
+
+    /// Every layout and master is drawn otherwise, as after a change of theme.
+    pub(super) fn touch_designs(&mut self) {
+        for i in 0..self.design_revisions.len() {
+            self.design_revisions[i] = self.next();
+        }
+        self.layouts_ver += 1;
     }
 
     // ---- sharing ----
@@ -901,19 +967,7 @@ fn list_at(pkg: &mut Package, l: &LayoutPart, rid: Option<String>) -> Option<()>
     let mut xml = pkg.xml(&l.master).ok()?;
     let new = rid.is_some();
     let rid = rid.or_else(|| Some(pkg.related(&l.master, kind::SLIDE_LAYOUT).ok()?.into_iter().find(|(_, p)| *p == l.part)?.0.id))?;
-    // Ids are one series for all masters and layouts.
-    let main = pkg.main_part().ok()?;
-    let mut taken = vec![2_147_483_647u32];
-    for (_, part) in pkg.related(&main, kind::SLIDE_MASTER).ok()? {
-        let master = pkg.xml_shared(&part).ok()?;
-        let ids =
-            master.root.child(ns::P, LAYOUT_LIST).into_iter().flat_map(|l| l.elements()).filter_map(|e| e.attr("id")?.parse::<u32>().ok());
-        taken.extend(ids);
-    }
-    let pres = pkg.xml_shared(&main).ok()?;
-    let ids =
-        pres.root.child(ns::P, "sldMasterIdLst").into_iter().flat_map(|l| l.elements()).filter_map(|e| e.attr("id")?.parse::<u32>().ok());
-    taken.extend(ids);
+    let taken = super::masters::taken_ids(pkg)?;
     let had = l.ids.as_ref().and_then(|(id, _)| id.parse().ok()).filter(|id| !taken.contains(id));
     let id = had.or_else(|| taken.iter().max()?.checked_add(1))?;
     let mut list = xml.root.child(ns::P, LAYOUT_LIST).cloned().unwrap_or_else(|| Element::new(ns::P, LAYOUT_LIST));
@@ -934,12 +988,7 @@ fn list_at(pkg: &mut Package, l: &LayoutPart, rid: Option<String>) -> Option<()>
 /// Puts a layout's own part in, which the master's list doesn't have yet.
 fn put_part(pkg: &mut Package, l: &LayoutPart) -> Option<()> {
     pkg.put_xml(&l.part, &l.xml, types::PPTX_LAYOUT);
-    let mut rels = office_core::opc::rels::Relationships::default();
-    for (id, kind, target, external) in &l.rels {
-        let target = if *external { target.clone() } else { office_core::opc::names::relative(&l.part, target) };
-        rels.0.push(office_core::opc::rels::Relationship { id: id.clone(), rel_type: kind.clone(), target, external: *external });
-    }
-    pkg.put_rels(&l.part, &rels);
+    put_rels(pkg, &l.part, &l.rels);
     pkg.relate(&l.part, kind::SLIDE_MASTER, &l.master).ok()?;
     Some(())
 }

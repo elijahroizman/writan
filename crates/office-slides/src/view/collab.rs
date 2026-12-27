@@ -65,6 +65,10 @@ impl SStep {
             },
             SStep::Template { before, after } => SStep::Template { before: after.clone(), after: before.clone() },
             SStep::Layout { before, after } => SStep::Layout { before: after.clone(), after: before.clone() },
+            SStep::Master { before, after } => SStep::Master { before: after.clone(), after: before.clone() },
+            SStep::Theme { part, key, before, after } => {
+                SStep::Theme { part: part.clone(), key: key.clone(), before: after.clone(), after: before.clone() }
+            }
             SStep::Setting { name, before, after } => SStep::Setting { name: name.clone(), before: after.clone(), after: before.clone() },
         }
     }
@@ -125,7 +129,7 @@ impl SlidesView {
                 Some(SStep::Slide { index, before, .. }) => ("slide", self.lost_slide(before, *index, &at)),
                 Some(SStep::Notes { index, part, named, .. }) => ("notes", self.notes_slide(part, *named, *index, &at)),
                 Some(SStep::Resize { .. }) => ("size", None),
-                Some(SStep::Template { .. } | SStep::Layout { .. }) => ("layout", None),
+                Some(SStep::Template { .. } | SStep::Layout { .. } | SStep::Master { .. } | SStep::Theme { .. }) => ("layout", None),
                 _ => ("slides", None),
             };
             json!({ "id": l.id, "what": what, "slide": slide.map(|i| i + 1), "restore": self.put_back(l).is_some() })
@@ -701,6 +705,8 @@ impl Shared for SlidesView {
             SStep::Sections { before, after, slides } => Self::send_sections(before, after, slides),
             SStep::Template { before, after } => self.send_template(before, after),
             SStep::Layout { before, after } => Self::send_layout(before, after),
+            SStep::Master { before, after } => Self::send_master(before, after),
+            SStep::Theme { part, key, after, .. } => json!({ "k": "theme", "part": part, "key": key, "after": after }),
             SStep::Setting { name, before, after } => json!({ "k": "setting", "name": name, "before": before, "after": after }),
             SStep::Design { .. }
             | SStep::InsertSlides { .. }
@@ -720,6 +726,8 @@ impl Shared for SlidesView {
             "sections" => self.take_sections(step),
             "template" => self.take_template(step, since),
             "layout" => self.take_layout(step, since),
+            "master" => self.take_master(step, since),
+            "theme" => self.take_theme(step),
             "setting" => self.take_setting(step),
             _ => None,
         }
@@ -761,6 +769,8 @@ impl Shared for SlidesView {
             SStep::Sections { before, after, slides } => return self.sections_back(before, after, slides, whole),
             SStep::Template { before, after } => return self.template_back(before, after, whole),
             SStep::Layout { before, after } => return self.layout_back(before, after, whole),
+            SStep::Master { before, after } => return self.master_back(before, after),
+            SStep::Theme { part, key, before, after } => return self.theme_back(part, key, before, after),
             SStep::Setting { name, before, .. } if self.setting(name) != before.as_deref() => return Back::Stays,
             _ => {}
         }
@@ -1641,7 +1651,13 @@ mod tests {
                         v.load_designs();
                         let list: Vec<_> = v.design_infos().into_iter().filter(|d| !d.master).collect();
                         let at = list[next(list.len() as u64) as usize].index;
-                        match next(3) {
+                        match next(6) {
+                            3 => _ = v.set_theme_color(at, "accent1", ["#FF0000", "#00FF00", "#0000FF"][next(3) as usize]),
+                            4 if v.design_infos().len() < 9 => _ = v.add_master((next(2) == 0).then_some(DESIGNS)),
+                            5 => {
+                                let masters: Vec<_> = v.design_infos().into_iter().filter(|d| d.master).collect();
+                                v.delete_master(masters[next(masters.len() as u64) as usize].index);
+                            }
                             0 if list.len() > 1 => _ = v.delete_layout(at),
                             1 => v.move_layout(at, next(list.len() as u64) as usize),
                             _ if list.len() < 5 => _ = v.add_layout(at, next(2) == 0),
@@ -1715,6 +1731,8 @@ mod tests {
                 assert!(merge::same(v.slides(), room.views[0].slides()), "round {round}");
                 assert_eq!(v.slide_size(), room.views[0].slide_size(), "round {round}");
                 assert_eq!(designs(v), designs(&room.views[0]), "round {round}");
+                let themes = |v: &SlidesView| crate::ppt(&v.doc).unwrap().templates.iter().map(|t| t.theme.clone()).collect::<Vec<_>>();
+                assert_eq!(themes(v), themes(&room.views[0]), "round {round}");
                 assert_eq!(v.section_list(), room.views[0].section_list(), "round {round}");
             }
             assert!(room.views.iter().all(|v| !v.collab_pending()), "round {round}");
@@ -2133,6 +2151,34 @@ mod tests {
             let slide = &v.slides()[2];
             let at: Vec<i64> = slide.frames.iter().rev().take(2).map(|f| crate::resolve_xfrm(&v.doc, slide, f).unwrap().x.0).collect();
             assert_ne!(at[0], at[1]);
+        }
+    }
+
+    #[test]
+    fn masters_and_themes_changed_at_once() {
+        for first in [0, 1] {
+            let mut room = with_layouts();
+            // A color and a font each keep theirs; of one color, the last counts.
+            assert!(room.views[0].set_theme_color(0, "accent1", "#FF0000") && room.views[1].set_theme_font(0, "body", "Georgia"));
+            assert!(room.views[0].set_theme_color(0, "accent2", "#111111") && room.views[1].set_theme_color(0, "accent2", "#222222"));
+            at_once(&mut room, first);
+            let theme = |v: &SlidesView| v.theme_at(0).unwrap().clone();
+            assert_eq!(theme(&room.views[0]), theme(&room.views[1]));
+            assert_eq!(theme(&room.views[0]).fonts.minor.latin, "Georgia");
+            assert_eq!(theme(&room.views[0]).scheme_color("accent2").unwrap().hex(), ["222222", "111111"][first]);
+            // Two masters at once, one of them with a slide put on it as it's deleted.
+            assert!(room.views[0].add_master(None) && room.views[1].add_master(Some(DESIGNS)));
+            at_once(&mut room, first);
+            let masters = |v: &SlidesView| v.design_infos().into_iter().filter(|d| d.master).collect::<Vec<_>>();
+            assert_eq!(masters(&room.views[0]).len(), 3);
+            let last = masters(&room.views[0])[2].index;
+            let layout = room.views[0].slide(last + 1).unwrap().part.clone().unwrap();
+            room.views[0].set_active(0);
+            room.views[0].apply_layout(&layout);
+            assert!(room.views[1].delete_master(last));
+            at_once(&mut room, first);
+            assert!(room.views.iter().all(|v| crate::template(&v.doc, v.slides()[0].layout.as_deref()).is_some()), "{first}");
+            assert_eq!(masters(&room.views[0]).len(), if first == 0 { 3 } else { 2 });
         }
     }
 
