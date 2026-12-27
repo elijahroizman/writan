@@ -1205,6 +1205,7 @@ impl SheetsView {
                 }
             }
         }
+        super::outline::fill(s, at, n);
         s.merges.retain_mut(|m| {
             let Some((a, b)) = shift_span(m.start.row, m.end.row, at, n, crate::MAX_ROWS) else {
                 return false;
@@ -1258,11 +1259,13 @@ impl SheetsView {
 
     /// Moves a sheet's own columns for [`Self::shift_cols`].
     fn shift_col_cells(&mut self, sheet: usize, at: u32, n: i64) {
+        let unit = crate::widths::CharWidth::of(&self.doc);
         let Some(s) = self.sheets_mut().get_mut(sheet) else { return };
         let name = s.name.clone();
         prepare_shift(s, &name, Axis::Col, at, n);
         super::charts::shift_charts(s, false, at, n, |f| adjust_formula(f, &name, Axis::Col, at, n));
         shift_rules(s, &name, true, Axis::Col, at, n);
+        fill_columns(s, unit, at, n);
         super::charts::shift_other_chart_refs(self.sheets_mut(), sheet, |f| adjust_formula(f, &name, Axis::Col, at, n));
         let Some(s) = self.sheets_mut().get_mut(sheet) else { return };
         for r in &mut s.rows {
@@ -2735,10 +2738,7 @@ fn shift_rules(s: &mut Sheet, target: &str, local: bool, axis: Axis, at: u32, n:
         }
         changed = true;
     }
-    if local && !rows && shift_columns(&mut root, at, n) {
-        fill_columns(&mut root, at, n);
-        changed = true;
-    }
+    changed |= local && !rows && shift_columns(&mut root, at, n);
     changed |= local && shift_breaks(&mut root, if rows { "rowBreaks" } else { "colBreaks" }, at, n, max);
     for el in root.elements_mut().filter(|e| matches!(e.local.as_str(), "conditionalFormatting" | "dataValidations" | "extLst")) {
         walk(el, &sqref, &rebase, &formula, (0, 0));
@@ -2781,31 +2781,47 @@ pub(super) fn shift_columns(root: &mut office_core::xml::Element, at: u32, n: i6
 }
 
 /// Gives `n` columns just put in at `at` the width and format of those beside them, where they're the same on
-/// both sides.
-fn fill_columns(root: &mut office_core::xml::Element, at: u32, n: i64) {
+/// both sides, and puts them in the groups both are in.
+fn fill_columns(s: &mut Sheet, unit: crate::widths::CharWidth, at: u32, n: i64) {
     use office_core::xml::{Element, Node};
-    let Some(cols) = root.child_mut(ns::X, "cols").filter(|_| n > 0 && at > 0) else { return };
+    if n <= 0 || at == 0 {
+        return;
+    }
+    let Some(cols) = s.origin.get().and_then(|o| o.child(ns::X, "cols")) else { return };
     // As the file counts them, from 1.
     let (first, last) = (i64::from(at) + 1, i64::from(at) + n);
     let bound = |c: &Element, k: &str| c.attr(k).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
-    let place = |i: i64| cols.elements().position(|c| (bound(c, "min")..=bound(c, "max")).contains(&i));
-    let (Some(left), Some(right)) = (place(first - 1), place(last + 1)) else { return };
-    let looks = |i: usize| {
-        let c = cols.elements().nth(i)?;
-        let mut like = Element::new(ns::X, "col");
-        for name in ["width", "customWidth", "style"] {
-            if let Some(v) = c.attr(name) {
-                like.set_attr("", name, v);
+    let has = |c: &Element, i: i64| (bound(c, "min")..=bound(c, "max")).contains(&i);
+    let Some(left) = cols.elements().find(|c| has(c, first - 1)) else { return };
+    let Some((after, right)) = cols.elements().enumerate().find(|(_, c)| has(c, last + 1)) else { return };
+    let mut new = Element::new(ns::X, "col").with_attr("", "min", first.to_string()).with_attr("", "max", last.to_string());
+    let looks = ["width", "customWidth", "style"];
+    // The usual width is written down for a hidden one, which is nothing to pass on, and nor is being dragged shut.
+    let shut = left.attr("width").and_then(|w| w.parse::<f64>().ok()) == Some(0.0);
+    let own = !shut && (left.attr("customWidth").is_some() || left.attr("style").is_some());
+    if own && looks.iter().all(|k| left.attr(k) == right.attr(k)) {
+        for name in looks {
+            if let Some(v) = left.attr(name) {
+                new.set_attr("", name, v);
             }
         }
-        Some(like)
-    };
-    // The usual width is written down for a hidden one, which is nothing to pass on, and nor is being dragged shut.
-    let shut = |l: &Element| l.attr("width").and_then(|w| w.parse::<f64>().ok()) == Some(0.0);
-    let own = |l: &Element| !shut(l) && (l.attr("customWidth").is_some() || l.attr("style").is_some());
-    let Some(like) = looks(left).filter(|l| own(l) && looks(right).as_ref() == Some(l)) else { return };
-    let new = like.with_attr("", "min", first.to_string()).with_attr("", "max", last.to_string());
-    cols.children.insert(right, Node::Element(new));
+    }
+    let level = super::outline::level(left).min(super::outline::level(right));
+    if level > 0 {
+        new.set_attr("", "outlineLevel", level.to_string());
+    }
+    if new.attrs.len() == 2 {
+        return;
+    }
+    // Excel asks for a width.
+    if new.attr("width").is_none() {
+        new.set_attr("", "width", office_core::model::format_number(super::lines::default_chars(s.origin.get(), unit)));
+    }
+    let Some(mut root) = s.origin.get().cloned() else { return };
+    if let Some(cols) = root.child_mut(ns::X, "cols") {
+        cols.children.insert(after, Node::Element(new));
+    }
+    s.origin = Origin::new(root);
 }
 
 /// Moves the page breaks in `list` with the rows or columns they come before. One before a deleted
