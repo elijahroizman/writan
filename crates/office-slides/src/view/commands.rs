@@ -270,11 +270,18 @@ impl SlidesView {
             let changed = |s: &SStep| match s {
                 SStep::Slide { index, .. } | SStep::Notes { index, .. } => Some(*index),
                 SStep::Template { after, .. } => after.part.as_deref().and_then(|p| self.design_index(p)).map(|at| super::DESIGNS + at),
-                SStep::Layout { after, .. } => after.as_ref().and_then(|l| self.design_index(&l.part)).map(|at| super::DESIGNS + at),
+                SStep::Layout { after: Some(l), .. } => self.design_index(&l.part).map(|at| super::DESIGNS + at),
+                // Gone: what took its place, or its master.
+                SStep::Layout { before: Some(l), after: None } => Some(self.sel.active)
+                    .filter(|&at| at >= super::DESIGNS && self.shown().is_some())
+                    .or_else(|| self.design_index(&l.master).map(|at| super::DESIGNS + at)),
                 _ => None,
             };
             if mixed && !done.iter().filter_map(changed).any(|i| i == sel.active) {
-                sel.active = done.iter().rev().find_map(changed).unwrap_or(sel.active);
+                // A layout before the slides that changed with it, if one was shown.
+                let near = |at: &usize| (*at >= super::DESIGNS) == (sel.active >= super::DESIGNS);
+                let found = done.iter().rev().filter_map(changed).find(near);
+                sel.active = found.or_else(|| done.iter().rev().find_map(changed)).unwrap_or(sel.active);
             }
             // What puts the slides back as they are now.
             if undo {
