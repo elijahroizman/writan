@@ -103,6 +103,7 @@ import { CommentPeek, CommentStore, CommentsSection } from './Comments'
 import { askName, personName, useName } from '../../state/name'
 import { TrackedChanges, TRACKING_NEEDS_NAME } from './TrackedChanges'
 import { IndentFields, LetterSpacing, TWIPS_PER_INCH } from './fields'
+import { ParagraphFormat } from './ParagraphFormat'
 import { sortStyles, StyleMenu } from './StyleMenu'
 import './docx.css'
 
@@ -958,6 +959,7 @@ function Inspector({
               placeholder="From style"
             />
             <IndentFields value={editor ? indents.value : null} set={indents.set} onEnter={backToDocument} />
+            <ParagraphFormat />
           </Section>
         ),
         insert: (
