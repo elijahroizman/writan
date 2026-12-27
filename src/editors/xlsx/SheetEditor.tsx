@@ -40,6 +40,7 @@ import {
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
 import { CanvasBar, FindBar, stepZoom, UndoRedoButtons, Workbench, ZoomControls, PageColorsButton } from '../../components/Workbench'
+import { AltTextSection, finishAltText } from '../AltText'
 import { Act, ActGrid, ColorButton, FormatPainter, InspectorBlocks, painterActions, Tools } from '../blocks'
 import { CheckSection } from '../../check/CheckSection'
 import type { MenuEntry } from '../../components/ui'
@@ -614,7 +615,11 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   useEffect(
     () =>
       registerEditor(tab.id, {
-        prepareSave: finishDraft,
+        prepareSave: () => {
+          finishDraft()
+          finishAltText()
+        },
+        commitPending: async () => finishAltText(),
         getRevision: () => engine.editRevision,
         getBytes: async () => { finishDraft(); return engine.save() },
         exportCsv: () => engine.doc.exportCsv(),
@@ -1764,62 +1769,65 @@ function ChartPanel({ chart, onChange, onDelete }: { chart: ChartView; onChange:
       kind="xlsx"
       blocks={{
         chart: (
-          <Section
-            title="Chart"
-            actions={
-              <IconButton label="Delete chart" size="sm" onClick={onDelete}>
-                <Trash2 size={14} />
-              </IconButton>
-            }
-          >
-            <Tools label="Chart type">
-              {CHART_KINDS.map((k) => (
-                <IconButton key={k.kind} label={k.label} active={chart.kind === k.kind} onClick={() => onChange({ kind: k.kind })}>
-                  {k.icon}
+          <>
+            <Section
+              title="Chart"
+              actions={
+                <IconButton label="Delete chart" size="sm" onClick={onDelete}>
+                  <Trash2 size={14} />
                 </IconButton>
-              ))}
-            </Tools>
-            {chart.kind === 'other' && <p className="ed-empty">This kind of chart isn’t drawn here. Picking a type replaces it.</p>}
-            {stackable && (
-              <Segmented
-                value={chart.grouping}
-                onChange={(g) => onChange({ grouping: g })}
-                options={[
-                  { value: 'standard', label: chart.kind === 'column' || chart.kind === 'bar' ? 'Side by side' : 'Overlapping' },
-                  { value: 'stacked', label: 'Stacked' },
-                  { value: 'percentStacked', label: '100%' },
-                ]}
-              />
-            )}
-            <TextField
-              key={chart.title ?? ''}
-              label="Title"
-              defaultValue={chart.title ?? ''}
-              placeholder="No title"
-              aria-label="Chart title"
-              onKeyDown={commitOnEnter}
-              onBlur={(e) => {
-                if (e.currentTarget.value.trim() !== (chart.title ?? '')) onChange({ title: e.currentTarget.value })
-              }}
-            />
-            <div className="ed-pair end-wide">
+              }
+            >
+              <Tools label="Chart type">
+                {CHART_KINDS.map((k) => (
+                  <IconButton key={k.kind} label={k.label} active={chart.kind === k.kind} onClick={() => onChange({ kind: k.kind })}>
+                    {k.icon}
+                  </IconButton>
+                ))}
+              </Tools>
+              {chart.kind === 'other' && <p className="ed-empty">This kind of chart isn’t drawn here. Picking a type replaces it.</p>}
+              {stackable && (
+                <Segmented
+                  value={chart.grouping}
+                  onChange={(g) => onChange({ grouping: g })}
+                  options={[
+                    { value: 'standard', label: chart.kind === 'column' || chart.kind === 'bar' ? 'Side by side' : 'Overlapping' },
+                    { value: 'stacked', label: 'Stacked' },
+                    { value: 'percentStacked', label: '100%' },
+                  ]}
+                />
+              )}
               <TextField
-                key={chart.range ?? ''}
-                label="Data"
-                defaultValue={chart.range ?? ''}
-                placeholder="A1:C7"
-                aria-label="Cells the chart plots"
-                title="The cells it plots. A first row and column of labels name the series and categories."
-                spellCheck={false}
+                key={chart.title ?? ''}
+                label="Title"
+                defaultValue={chart.title ?? ''}
+                placeholder="No title"
+                aria-label="Chart title"
                 onKeyDown={commitOnEnter}
                 onBlur={(e) => {
-                  const v = e.currentTarget.value.trim()
-                  if (v && v !== (chart.range ?? '')) onChange({ range: v })
+                  if (e.currentTarget.value.trim() !== (chart.title ?? '')) onChange({ title: e.currentTarget.value })
                 }}
               />
-              <SelectField value={chart.legend ?? 'none'} options={LEGENDS} onChange={(v) => onChange({ legend: v })} />
-            </div>
-          </Section>
+              <div className="ed-pair end-wide">
+                <TextField
+                  key={chart.range ?? ''}
+                  label="Data"
+                  defaultValue={chart.range ?? ''}
+                  placeholder="A1:C7"
+                  aria-label="Cells the chart plots"
+                  title="The cells it plots. A first row and column of labels name the series and categories."
+                  spellCheck={false}
+                  onKeyDown={commitOnEnter}
+                  onBlur={(e) => {
+                    const v = e.currentTarget.value.trim()
+                    if (v && v !== (chart.range ?? '')) onChange({ range: v })
+                  }}
+                />
+                <SelectField value={chart.legend ?? 'none'} options={LEGENDS} onChange={(v) => onChange({ legend: v })} />
+              </div>
+            </Section>
+            <AltTextSection alt={chart.alt} onChange={(alt) => onChange({ alt })} />
+          </>
         ),
         'chart-axes': !pie && chart.kind !== 'other' && (
           <Section title="Axis titles">

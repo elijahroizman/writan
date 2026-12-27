@@ -1,6 +1,7 @@
 // A presentation open in the engine: the WebAssembly document, its slides and their drawings
 // (kept per slide until the slide changes), the selection, and what the inspector reads.
 
+import type { AltText } from '../alt'
 import { host, preloadFonts } from '../host'
 import { OfficeEngineBase, openHeldEngine } from '../base'
 import { expectKind, loadEngine } from '../load'
@@ -124,6 +125,8 @@ export interface Element {
   name: string
   linkTag?: string
   mathTag?: string
+  /** Left out for one whose description says what Writan made it from: a linked object, an equation. */
+  alt?: AltText
   x: number
   y: number
   width: number

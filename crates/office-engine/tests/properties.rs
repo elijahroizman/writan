@@ -471,6 +471,7 @@ fn paragraph(parts: &[Part]) -> Paragraph {
                 height: Emu(1),
                 name: String::new(),
                 description: None,
+                decorative: false,
                 origin: Default::default(),
             }),
         })

@@ -1897,3 +1897,34 @@ fn targeted_cf_invalidation_keeps_parsed_rules_and_updates_affected_ranges_and_f
     assert!(v.undo());
     assert_eq!(cell_fill(&mut v, &mut host, 0, 2).as_deref(), Some("#808080"));
 }
+
+/// A chart's alt text is in its frame: the chart's own part stays as it was, byte for byte.
+#[test]
+fn a_charts_alt_text_leaves_its_part_alone() {
+    use super::charts::ChartPatch;
+    use office_core::drawing::AltText;
+    let source = include_bytes!("../../tests/poi-simple-monthly-budget.xlsx");
+    let mut v = SheetsView::open(source, "budget.xlsx").unwrap();
+    let sheet = v.sheets().iter().position(|s| !s.charts.is_empty()).unwrap();
+    let set = |v: &mut SheetsView, i: usize, text: &str, decorative| {
+        v.set_chart(sheet, i, &ChartPatch { alt: Some(AltText { text: text.into(), decorative }), ..Default::default() })
+    };
+    let drawings = |bytes: &[u8]| sheet_xml(bytes, "xl/drawings/drawing1.xml");
+    set(&mut v, 0, "Spending by month", false);
+    let bytes = v.save().unwrap();
+    assert!(drawings(&bytes).contains(r#"descr="Spending by month""#), "{}", drawings(&bytes));
+    assert_eq!(sheet_xml(&bytes, "xl/charts/chart1.xml"), sheet_xml(source, "xl/charts/chart1.xml"));
+    let mut again = SheetsView::open(&bytes, "budget.xlsx").unwrap();
+    assert_eq!(again.sheets()[sheet].charts[0].alt.text, "Spending by month");
+    set(&mut again, 0, "ignored", true);
+    let xml = drawings(&again.save().unwrap());
+    assert!(xml.contains("adec:decorative") && !xml.contains("Spending by month") && !xml.contains("ignored"), "{xml}");
+    assert!(again.undo());
+    assert_eq!(again.sheets()[sheet].charts[0].alt.text, "Spending by month");
+
+    // And on a chart made here.
+    let index = again.add_chart(sheet, Range::parse("A1:B4").unwrap(), office_core::model::ChartKind::Column).unwrap();
+    set(&mut again, index, "New", false);
+    let read = SheetsView::open(&again.save().unwrap(), "budget.xlsx").unwrap();
+    assert!(read.sheets()[sheet].charts.iter().any(|c| c.alt.text == "New"));
+}

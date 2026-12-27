@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use serde::{Deserialize, Serialize};
 
 use super::{CellRef, Range, Sheet, Value};
-use crate::drawing::{Color, ColorBase, Rgb};
+use crate::drawing::{AltText, Color, ColorBase, Rgb};
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -174,6 +174,9 @@ pub struct Chart {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legend: Option<LegendPosition>,
     pub series: Vec<ChartSeries>,
+    /// In its frame in the drawing, not in its part.
+    #[serde(default, skip_serializing_if = "AltText::is_none")]
+    pub alt: AltText,
     pub anchor: ChartAnchor,
     /// Where it was read from, if it was.
     #[serde(default, skip_serializing_if = "crate::model::wire::off")]
@@ -499,7 +502,7 @@ impl Chart {
 
     /// Whether it's exactly as read.
     pub fn untouched(&self) -> bool {
-        self.content_untouched() && self.source.as_ref().is_some_and(|s| s.read_as.anchor == self.anchor)
+        self.content_untouched() && self.source.as_ref().is_some_and(|s| s.read_as.anchor == self.anchor && s.read_as.alt == self.alt)
     }
 }
 

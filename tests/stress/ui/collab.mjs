@@ -6,6 +6,8 @@
 // SHOTS=dir saves screenshots.
 import { launch, start, check, done, giveName, settled, startRelay } from './harness.mjs'
 
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAFUlEQVR42mNk+M9Qz0AEYBxVSF+FAAhKDveksOjmAAAAAElFTkSuQmCC'
+
 const a = await launch({ tauri: false })
 const b = await launch({ tauri: false })
 const relay = await startRelay()
@@ -81,6 +83,23 @@ try {
   const undone = await settled(async () => [await bodyText(a.page), await bodyText(b.page)], ([x, y]) => x === y)
   check('undo takes back the guest’s typing everywhere', undone[0].includes('Ada again.') && undone[0] === undone[1], JSON.stringify(undone))
 
+  // Alt text the guest gives a picture the host put in.
+  await a.page.evaluate((png) => {
+    const e = window.__docxEditor
+    e.run({ cmd: 'select', anchor: [[1], 0], focus: [[1], 0] })
+    e.doc.insertImage(Uint8Array.from(atob(png), (c) => c.charCodeAt(0)), 'image/png', 40, 40)
+    e.refresh()
+  }, PNG)
+  const pictureAlt = (page) =>
+    page.evaluate(() => {
+      window.__docxEditor.run({ cmd: 'select', anchor: [[1], 0], focus: [[1], 1] })
+      return window.__docxEditor.state.alt
+    })
+  await settled(() => pictureAlt(b.page), (alt) => !!alt)
+  await b.page.evaluate(() => window.__docxEditor.run({ cmd: 'altText', alt: { text: 'A dot', decorative: false } }))
+  const wordAlt = await settled(() => pictureAlt(a.page), (alt) => alt?.text === 'A dot')
+  check('alt text the guest gives a picture reaches the host', wordAlt?.text === 'A dot', JSON.stringify(wordAlt))
+
   // The host stops; the guest's tab stays, with a bar that says so and offers to save a copy.
   await a.page.getByRole('button', { name: 'Shared on your network' }).click()
   await a.page.getByRole('button', { name: 'Stop sharing' }).click()
@@ -107,6 +126,13 @@ try {
   await a.page.waitForFunction((n) => window.__slides.slides.length === n + 1, before)
   check('a slide the guest adds shows up for the host', (await slidesOf(a.page)) === before + 1)
   await a.page.waitForFunction(() => window.__workspace.useWorkspace.getState().tabs.some((t) => t.kind === 'pptx' && t.dirty))
+  // One marks a shape decorative while the other describes the next one.
+  const mark = (page, n, alt) => page.evaluate(([n, alt]) => { const s = window.__slides; s.run({ cmd: 'setActive', index: 0 }); s.run({ cmd: 'altText', id: Number(s.elements[n].id), alt }) }, [n, alt])
+  await Promise.all([mark(b.page, 0, { text: '', decorative: true }), mark(a.page, 1, { text: 'Who it’s by', decorative: false })])
+  const deckAlts = (page) => page.evaluate(() => window.__slides.elements.slice(0, 2).map((e) => e.alt))
+  const marked = ([one, two]) => one.decorative && two.text === 'Who it’s by'
+  const both = await settled(async () => [await deckAlts(a.page), await deckAlts(b.page)], (xs) => xs.every(marked))
+  check('alt text both give at once is there for both', both.every(marked), JSON.stringify(both))
 
   // The host closes the shared tab: the guest is told, and its tab stays.
   const guestTabs = await b.page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.length)
@@ -132,6 +158,11 @@ try {
   await b.page.evaluate(() => window.__sheets.run({ cmd: 'input', sheet: 0, row: 1, col: 0, text: '=A1*21' }))
   await a.page.waitForFunction(() => JSON.parse(window.__sheets.doc.cell(0, 1, 0)).display === '42')
   check('a formula the guest types computes on the host', true)
+  await a.page.evaluate(() => window.__sheets.run({ cmd: 'addChart', sheet: 0, range: { r0: 0, c0: 0, r1: 1, c1: 0 }, kind: 'column' }))
+  await b.page.waitForFunction(() => window.__sheets.chartsOf(0).length === 1)
+  await b.page.evaluate(() => window.__sheets.run({ cmd: 'setChart', sheet: 0, index: 0, patch: { alt: { text: 'Two columns', decorative: false } } }))
+  const chartAlt = await settled(() => a.page.evaluate(() => window.__sheets.chartsOf(0)[0].alt), (alt) => alt.text === 'Two columns')
+  check('alt text the guest gives a chart reaches the host', chartAlt.text === 'Two columns', JSON.stringify(chartAlt))
 
   // A guest that closes its tab right after an edit isn't asked to save, and the edit still
   // reaches the host.

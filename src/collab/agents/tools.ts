@@ -13,7 +13,7 @@ import { onMachine } from '../../lib/remote'
 import { useWorkspace } from '../../state/workspace'
 import { lostDetail } from '../state'
 import { appliedSeq, attach, clientOf, comings, followAsAgent, inviteOf, keeperOf, leaveAsAgent, nameOf, onApplied, onComing, onOthersChange, openToAgents, SHAREABLE, useCollab, usePresence, type Lost, type Opened, type Peer } from '../session'
-import { type Answer, type Args, BOX, bool, doc, findTool, HIGHLIGHTS, need, num, paraRef, plural, str, TEXT_FORMAT, type Tool, ToolError } from './common'
+import { ALT, type Answer, type Args, BOX, bool, doc, findTool, HIGHLIGHTS, need, num, paraRef, plural, str, TEXT_FORMAT, type Tool, ToolError } from './common'
 import { CHECK_TOOLS, runCheckTool } from './check'
 import { viewOnScreen } from './screen'
 import { FILE_TOOLS, openDocument, saveDocument } from './files'
@@ -382,6 +382,7 @@ const SHARED_TOOLS: Tool[] = [
         width: { type: 'number', description: 'In pixels.' },
         height: { type: 'number', description: 'In pixels.' },
         name: { type: 'string', description: 'PowerPoint.' },
+        ...ALT,
       },
       required: ['document'],
     },

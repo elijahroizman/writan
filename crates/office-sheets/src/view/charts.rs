@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use office_core::drawing::Theme;
+use office_core::drawing::{AltText, Theme};
 use office_core::model::{
     make_ref, parse_ref, ref_cells, ref_numbers, AnchorPoint, AxisLook, Chart, ChartAnchor, ChartGrouping, ChartKind, ChartSeries,
     GroupLook, Ink, LegendPosition, Range, SeriesLook, Sheet, Value,
@@ -34,6 +34,7 @@ pub struct ChartView {
     /// The value axis's title (a scatter chart's y axis).
     pub val_title: Option<String>,
     pub legend: Option<LegendPosition>,
+    pub alt: AltText,
     /// Grid pixels.
     pub x: f64,
     pub y: f64,
@@ -301,6 +302,7 @@ pub struct ChartPatch {
     pub val_title: Option<String>,
     /// `none`, `right`, `bottom`, `top`, `left`.
     pub legend: Option<String>,
+    pub alt: Option<AltText>,
     /// New cells to plot, `A1:C7` or `Sheet2!A1:C7`.
     pub range: Option<String>,
     /// `RRGGBB` for one series, by index; empty for automatic.
@@ -660,6 +662,7 @@ impl SheetsView {
                     cat_title: c.cat_title.clone(),
                     val_title: c.val_title.clone(),
                     legend: c.legend,
+                    alt: c.alt.clone(),
                     x,
                     y,
                     w,
@@ -810,6 +813,9 @@ impl SheetsView {
         }
         if let Some(t) = &patch.val_title {
             chart.val_title = (!t.trim().is_empty()).then(|| t.trim().to_string());
+        }
+        if let Some(alt) = &patch.alt {
+            chart.alt = AltText::new(alt.description().as_deref(), alt.decorative);
         }
         if let Some(l) = &patch.legend {
             chart.legend = match l.as_str() {

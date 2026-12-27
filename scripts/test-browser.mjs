@@ -73,6 +73,7 @@ const all = [
   ['tests/stress/ui/track-changes-recording.mjs', 4],
   ['tests/stress/ui/word-drawings.mjs', 4],
   ['tests/stress/ui/format-painter.mjs', 4],
+  ['tests/stress/ui/alt-text.mjs', 3],
   ['tests/stress/ui/pdf-photo-pages.mjs', 4],
   ['tests/stress/ui/edit-picture.mjs', 4],
   ['tests/stress/ui/pdf-comments-odd.mjs', 4],
