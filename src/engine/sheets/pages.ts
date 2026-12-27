@@ -9,6 +9,8 @@ import type { Geometry, PrintRange } from './engine'
 export interface PageSetup {
   /** Whether the sheet says what size its pages are drawn at. */
   own: boolean
+  /** The paper's number in Excel's list, or null when it has none. */
+  paperCode: number | null
   /** The paper's width and height, upright, or null for the usual paper here. */
   paper: [number, number] | null
   landscape: boolean
@@ -29,6 +31,10 @@ export interface PageSetup {
   titleCols: [number, number] | null
   rowBreaks: number[]
   colBreaks: number[]
+  /** The cells to print, as someone types them, or empty for all there are. */
+  area: string
+  /** How large it prints, in percent, for one that's fitted to pages. Only `asPrinted` says. */
+  percent?: number
   texts: {
     /** Each a header and a footer. */
     usual: [string, string]
@@ -37,6 +43,36 @@ export interface PageSetup {
     ownSize: boolean
     ownMargins: boolean
   }
+}
+
+/** A change to a sheet's page setup (`page_setup::PagePatch` in Rust): what's in it changes. */
+export interface PagePatch {
+  paper?: number
+  landscape?: boolean
+  scale?: number
+  fit?: [number, number]
+  overThenDown?: boolean
+  /** 0 to go on from the sheet before. */
+  firstPage?: number
+  /** In inches. */
+  margins?: Partial<Record<'left' | 'right' | 'top' | 'bottom' | 'header' | 'footer', number>>
+  centerAcross?: boolean
+  centerDown?: boolean
+  gridlines?: boolean
+  headings?: boolean
+  /** As someone types them: `A1:F40, H1:H9`, `1:2`, `A:B`. Empty for none. */
+  area?: string
+  titleRows?: string
+  titleCols?: string
+  /** Rows and columns to start a page with, or not to any more. */
+  rowBreaks?: [number, boolean][]
+  colBreaks?: [number, boolean][]
+  /** Takes out every break someone made first. */
+  noBreaks?: boolean
+  /** By their names in the file (`oddHeader`), in Excel's codes. */
+  texts?: Record<string, string>
+  differentFirst?: boolean
+  differentEven?: boolean
 }
 
 /** The rows or columns `first..end` on one page, and the pixels of the sheet it shows of them. */
@@ -256,6 +292,31 @@ export function cellParts(g: Geometry, setup: PageSetup, layout: SheetLayout, pa
   if (titleRow && titleCol) parts.push(part(titleCol, titleRow, headW, headH))
   return parts
 }
+
+/** `setup` as it prints: a sheet that doesn't say on which paper and how large has what's worked out for it. */
+export function asPrinted(g: Geometry, ranges: PrintRange[], setup: PageSetup, letter: boolean): PageSetup {
+  const layout = layoutSheet(g, ranges, setup, letter)
+  const percent = Math.round((layout.scale / PX_TO_PT) * 100)
+  if (setup.own) return { ...setup, percent }
+  return { ...setup, paperCode: letter ? 1 : 9, landscape: layout.width > layout.height, scale: 100, fit: percent < 100 ? [1, 0] : null, percent }
+}
+
+/** What to change in a sheet that prints as `printed`, for `patch` to change only what it says. */
+export function fullPatch(printed: PageSetup, patch: PagePatch): PagePatch {
+  const sizes = patch.paper !== undefined || patch.landscape !== undefined || patch.scale !== undefined || patch.fit !== undefined
+  // A break doesn't count in a direction that's fitted to pages, so putting one in there ends that.
+  const [across, down] = [patch.colBreaks, patch.rowBreaks].map((list) => list?.some(([, on]) => on))
+  const unfit = !patch.fit && !!printed.fit && ((across && printed.fit[0] > 0) || (down && printed.fit[1] > 0))
+  if (printed.own ? !unfit : !sizes && !unfit && !across) return patch
+  const now: PagePatch = printed.own ? {} : { paper: printed.paperCode!, landscape: printed.landscape }
+  if (unfit) now.scale = Math.min(100, Math.max(10, printed.percent ?? 100))
+  else if (!printed.own && patch.scale === undefined) Object.assign(now, printed.fit ? { fit: printed.fit } : { scale: 100 })
+  return { ...now, ...patch }
+}
+
+/** Repeated rows or columns as someone types them: `1:2`, `A:A`. */
+export const lineText = (span: [number, number] | null, rows: boolean) =>
+  span ? (rows ? `${span[0] + 1}:${span[1]}` : `${columnName(span[0])}:${columnName(span[1] - 1)}`) : ''
 
 const size = (b: Band | null) => (b ? b.to - b.from : 0)
 

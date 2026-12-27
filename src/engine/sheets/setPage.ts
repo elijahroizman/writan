@@ -1,0 +1,22 @@
+// Changing a sheet's page setup, for the inspector and for AI agents.
+
+import { letterPaper } from '../../lib/region'
+import { printHost } from '../host'
+import type { SheetsEngine } from './engine'
+import { asPrinted, fullPatch, type PagePatch, type PageSetup } from './pages'
+
+/** Whether this computer's usual paper is US Letter, once `paperKnown` settles. */
+let letter = false
+export const paperKnown = letterPaper().then((is) => (letter = is))
+
+/** A sheet's page setup, with what it prints at where the file doesn't say. */
+export function printedSetup(engine: SheetsEngine, sheet: number): PageSetup {
+  const setup = engine.pageSetup(sheet)
+  return setup.own && !setup.fit ? setup : asPrinted(engine.geometryOf(sheet), engine.printRanges(sheet, printHost), setup, letter)
+}
+
+/** Changes what `patch` says and nothing else about how a sheet prints. Says why when it can't. */
+export function changePage(engine: SheetsEngine, sheet: number, patch: PagePatch): string | null {
+  const out = engine.run<{ error?: string } | null>({ cmd: 'pageSetup', sheet, patch: fullPatch(printedSetup(engine, sheet), patch) })
+  return out?.error ?? null
+}
