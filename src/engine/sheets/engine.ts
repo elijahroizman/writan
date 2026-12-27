@@ -24,6 +24,8 @@ export interface GridInfo {
   content: [number, number]
   defaultWidth: number
   defaultHeight: number
+  /** Rows with no size in `heights` are hidden, not as high as usual. */
+  restHidden?: boolean
   widths: [number, number][]
   heights: [number, number][]
   /** How many rows at the top and columns at the left are frozen. */
@@ -97,6 +99,29 @@ export interface SelectionStats {
   numbers: number
   sum: string | null
   average: string | null
+}
+
+/** The list subtotals would go in (`subtotal::SubtotalPlan` in Rust). */
+export interface SubtotalPlan {
+  range: string
+  header: boolean
+  /** Each column, what its first cell shows, and whether it holds numbers. */
+  columns: [number, string, boolean][]
+  /** It has some already. */
+  there: boolean
+  above: boolean
+}
+
+/** What to add subtotals with (`subtotal::Subtotals` in Rust). */
+export interface Subtotals {
+  by: number
+  /** As SUBTOTAL numbers it. */
+  function: number
+  columns: number[]
+  header?: boolean
+  replace?: boolean
+  breaks?: boolean
+  above?: boolean
 }
 
 /** What sorting a selection would sort (`sort::SortPlan` in Rust). */
@@ -251,9 +276,9 @@ export class Geometry {
   /** Whether any row is hidden, by hand or by a filter. */
   readonly hiddenRows: boolean
   constructor(readonly info: GridInfo) {
-    this.hiddenRows = info.heights.some((h) => h[1] === 0)
+    this.hiddenRows = !!info.restHidden || info.heights.some((h) => h[1] === 0)
     this.colAxis = new SparseAxis(info.cols, info.defaultWidth, info.widths)
-    this.rowAxis = new SparseAxis(info.rows, info.defaultHeight, info.heights)
+    this.rowAxis = new SparseAxis(info.rows, info.restHidden ? 0 : info.defaultHeight, info.heights)
   }
   get width() {
     return this.colAxis.total
@@ -301,6 +326,10 @@ export class Geometry {
   /** Whether any of these rows or columns, or one right beside them, is hidden by hand: rows a filter
    * leaves out are the filter's. */
   hidesAny(rows: boolean, from: number, to: number) {
+    if (rows && this.info.restHidden) {
+      const [a, b] = [Math.max(0, from - 1), Math.min(this.info.rows - 1, to + 1)]
+      if (this.info.heights.filter(([i]) => i >= a && i <= b).length <= b - a) return true
+    }
     const filtered = (r: number) => this.info.filters?.some((f) => f.active.length > 0 && r > f.row && r <= f.r1)
     return (rows ? this.info.heights : this.info.widths).some(([i, size]) => size === 0 && i >= from - 1 && i <= to + 1 && !(rows && filtered(i)))
   }
@@ -853,6 +882,11 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   sortPlan(): SortPlan | { error: string } {
     const { r0, c0, r1, c1 } = this.range
     return JSON.parse(this.doc.sortPlan(this.state.sheet, r0, c0, r1, c1)) as SortPlan | { error: string }
+  }
+
+  /** The list around the selection, for the subtotals dialog, or why there's none. */
+  subtotalPlan({ r0, c0, r1, c1 } = this.range, sheet = this.state.sheet): SubtotalPlan | { error: string } {
+    return JSON.parse(this.doc.subtotalPlan(sheet, r0, c0, r1, c1)) as SubtotalPlan | { error: string }
   }
 
   /** A sheet's conditional formatting rules, highest priority first, read once per change. */
