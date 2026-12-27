@@ -5,7 +5,7 @@
 
 import { createElement } from 'react'
 import type { CellComment, CellCommentOp, CellLink, ChartView, Group, SheetsEngine, TableView } from '../../engine/sheets/engine'
-import { joinSections, sectionsOf, sectionText, withText } from '../../engine/sheets/headerCodes'
+import { codesOf, type HeaderRun, joinSections, sectionsOf, sectionText, withText } from '../../engine/sheets/headerCodes'
 import { type CommentsAs, type ErrorsAs, lineText, type PagePatch, type PageSetup } from '../../engine/sheets/pages'
 import { changePage, printedSetup } from '../../engine/sheets/setPage'
 import type { PaintItem, PaintStyle } from '../../engine/paint'
@@ -13,6 +13,8 @@ import { columnName } from '../../lib/columnName'
 import { addressFor } from '../../lib/linkAddress'
 import { ALT, altArg, altNow, type Answer, type Args, bool, canvasPicture, doc, found, foundAnswer, grouped, hexColor, int, need, num, plural, str, type Tool, ToolError, whileOpen } from './common'
 import { draw, drawOver, mark } from './picture'
+import { pictureBytes, pictureType, scaledPicture } from './pictures'
+import { toPngOrJpeg } from '../../lib/images/decode'
 
 const sheet = { type: 'string', description: 'Default: the first sheet.' }
 const range = { type: 'string', description: 'Cells like B3, or a range like A1:F40.' }
@@ -182,8 +184,8 @@ export const SHEETS_TOOLS: Tool[] = [
         repeat_columns: { type: 'string', description: 'Columns on every page, like "A:A". "" for none.' },
         row_breaks: { type: 'array', items: { type: 'integer' }, description: 'The rows that start a page, like [21, 41]. Replaces those there are.' },
         column_breaks: { type: 'array', items: { type: 'string' }, description: 'The columns that start a page, like ["F"]. Replaces those there are.' },
-        header: { type: 'object', additionalProperties: { type: 'string' }, description: 'left, center and right, with &[Page], &[Pages], &[Date], &[Time], &[File], &[Path] and &[Tab] filled in. "" for none.' },
-        footer: { type: 'object', additionalProperties: { type: 'string' }, description: 'The same.' },
+        header: { type: 'object', additionalProperties: true, description: 'left, center and right, with &[Page], &[Pages], &[Date], &[Time], &[File], &[Path] and &[Tab] filled in. "" for none. For text that looks different, a list of parts, like [{ "text": "Sales", "bold": true, "italic": true, "underline": true, "size": 14, "font": "Arial", "color": "#C00000" }]. add_picture puts pictures in.' },
+        footer: { type: 'object', additionalProperties: true, description: 'The same.' },
         gridlines: { type: 'boolean' },
         headings: { type: 'boolean', description: 'Print the column letters and row numbers.' },
         black_and_white: { type: 'boolean' },
@@ -477,7 +479,19 @@ const fail = (why: string): never => {
   throw new ToolError(why)
 }
 
-function pagePatch(now: PageSetup, args: Args): PagePatch {
+/** Text in a header, or a list of parts that look different, in Excel's codes. */
+function headerCodes(was: string, given: unknown, normal: number): string {
+  if (!Array.isArray(given)) return withText(was, String(given ?? ''))
+  const runs = given.map((part: Record<string, unknown>): HeaderRun => {
+    const color = part?.color === undefined ? undefined : hexColor(String(part.color), 'color').replace('#', '').toUpperCase()
+    const size = part?.size === undefined ? undefined : Math.round(Number(part.size))
+    if (size !== undefined && !(size >= 1 && size <= 409)) throw new ToolError('size is from 1 to 409 points.')
+    return { text: String(part?.text ?? ''), look: { font: part?.font ? String(part.font) : undefined, size, bold: !!part?.bold, italic: !!part?.italic, underline: part?.underline ? 'single' : undefined, strike: !!part?.strikethrough, color } }
+  })
+  return codesOf(runs, normal)
+}
+
+function pagePatch(now: PageSetup, args: Args, normal: number): PagePatch {
   const patch: PagePatch = {}
   const paper = str(args, 'paper')?.toLowerCase()
   if (paper !== undefined) {
@@ -528,7 +542,7 @@ function pagePatch(now: PageSetup, args: Args): PagePatch {
     for (const [place, text] of Object.entries(given)) {
       const at = ['left', 'center', 'right'].indexOf(place)
       if (at < 0) throw new ToolError(`${key} has left, center or right.`)
-      parts[at] = withText(parts[at], String(text ?? ''))
+      parts[at] = headerCodes(parts[at], text, normal)
     }
     patch.texts = { ...patch.texts, [i ? 'oddFooter' : 'oddHeader']: joinSections(parts) }
   }
@@ -762,7 +776,7 @@ export function sheetsTool(e: SheetsEngine, name: string, args: Args, author: st
     }
     case 'page_setup': {
       let printed = printedSetup(e, s)
-      const patch = pagePatch(printed, args)
+      const patch = pagePatch(printed, args, e.normalFont().size)
       if (Object.keys(patch).length) {
         const why = changePage(e, s, patch, printed)
         if (why) throw new ToolError(why)
@@ -1061,4 +1075,32 @@ export function describeSheetsPlace(at: Record<string, unknown>): string {
   const a = refName(Math.min(ar, fr), Math.min(ac, fc))
   const b = refName(Math.max(ar, fr), Math.max(ac, fc))
   return `sheet ${at.sheet}, ${a === b ? a : `${a}:${b}`}`
+}
+
+export const HEADER_PLACES = ['header_left', 'header_center', 'header_right', 'footer_left', 'footer_center', 'footer_right']
+
+/** add_picture in a workbook: in the header or footer of a sheet's usual pages. */
+export async function addHeaderPicture(e: SheetsEngine, args: Args, local: boolean): Promise<Answer> {
+  const place = need(str(args, 'place'), 'place, the part of the header or footer it goes in. Workbooks take pictures only there')
+  const at = HEADER_PLACES.indexOf(place)
+  if (at < 0) throw new ToolError(`place is ${HEADER_PLACES.join(', ')}.`)
+  const got = await whileOpen(e, pictureBytes(args, local))
+  const type = pictureType(got.bytes)
+  if (!type) throw new ToolError('That isn’t a picture Writan can put in a workbook.')
+  let pic = await whileOpen(e, scaledPicture(got.bytes, type, 1500, 1500))
+  // Excel doesn't open the web's own kinds.
+  if (!/png|jpeg|gif|bmp|tiff|emf|wmf/.test(pic.type)) pic = await whileOpen(e, toPngOrJpeg(pic.bytes, pic.type))
+  const s = sheetIndex(e, str(args, 'sheet'))
+  const [w, h] = [num(args, 'width'), num(args, 'height')]
+  const scale = w === undefined && h === undefined ? Math.min(1, 240 / pic.width, 80 / pic.height) : undefined
+  const width = w ?? (h !== undefined ? (h * pic.width) / pic.height : pic.width * scale!)
+  const height = h ?? (w !== undefined ? (w * pic.height) / pic.width : pic.height * scale!)
+  const [row, part] = [Math.floor(at / 3), at % 3]
+  const { usual } = e.pageSetup(s).texts
+  const sections = sectionsOf(usual[row])
+  if (!sectionText(sections[part]).includes('&[Picture]')) sections[part] = `&G${sections[part]}`
+  const media = e.doc.addHeaderPicture(pic.type, pic.bytes)
+  const why = changePage(e, s, { texts: { [row ? 'oddFooter' : 'oddHeader']: joinSections(sections) }, pictures: { [`${'LCR'[part]}${'HF'[row]}`]: { media, width: width * 0.75, height: height * 0.75 } } })
+  if (why) throw new ToolError(why)
+  return { text: `Added the picture to the ${place.replace('_', ', ')} of “${e.sheets[s].name}”, ${Math.round(width)} × ${Math.round(height)} pixels.` }
 }
