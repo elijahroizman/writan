@@ -1,0 +1,233 @@
+//! Adding, naming, moving and removing sections (see [`crate::sections`]).
+
+use office_core::model::Slide;
+use office_engine::merge;
+use serde::Serialize;
+use serde_json::{json, Value};
+
+use super::{SStep, SlidesView};
+use crate::sections::{places, Section};
+
+/// A slide's move to another section: where it is, its part, and the section before and after.
+pub(super) type Moved = (usize, Option<String>, Option<String>, Option<String>);
+
+/// A section as the slide strip shows it: its slides are the next `count`.
+#[derive(Debug, Serialize)]
+pub struct SectionInfo {
+    pub id: String,
+    pub name: String,
+    pub count: usize,
+}
+
+/// Two people's changes to the list of sections. The second wins where both changed one.
+pub(super) fn merged(base: &[Section], ours: &[Section], theirs: &[Section]) -> Vec<Section> {
+    let one = |b: &Section, o: &Section, t: &Section| merge::pick(b, o, t, true);
+    merge::keyed(base, ours, theirs, |s| s.id.clone(), one, true).unwrap_or_else(|| theirs.to_vec())
+}
+
+/// The slides that `after` has in another section than `before`, by part.
+pub(super) fn moved_between(before: &[Slide], after: &[Slide]) -> Value {
+    let was = |s: &Slide| before.iter().find(|b| b.part.is_some() && b.part == s.part);
+    after.iter().filter(|s| was(s).is_some_and(|b| b.section != s.section)).map(|s| json!([s.part, s.section])).collect()
+}
+
+/// A change to the list of slides as it goes on `live`: slides stay in the sections they're in now, but
+/// for those the change moved.
+pub(super) fn keep_sections(live: &[Slide], after: &mut [Slide], moved: &Value) {
+    for s in after {
+        let to = moved.as_array().into_iter().flatten().find(|m| s.part.is_some() && m[0].as_str() == s.part.as_deref());
+        if let Some(to) = to {
+            s.section = to[1].as_str().map(str::to_string);
+        } else if let Some(now) = live.iter().find(|l| l.part.is_some() && l.part == s.part) {
+            s.section.clone_from(&now.section);
+        }
+    }
+}
+
+impl SlidesView {
+    pub(super) fn section_list(&self) -> &[Section] {
+        crate::ppt(&self.doc).map_or(&[], |p| &p.sections)
+    }
+
+    pub fn sections(&self) -> Vec<SectionInfo> {
+        let list = self.section_list();
+        let mut out: Vec<SectionInfo> = list.iter().map(|s| SectionInfo { id: s.id.clone(), name: s.name.clone(), count: 0 }).collect();
+        if !out.is_empty() {
+            places(self.slides(), list).into_iter().for_each(|at| out[at].count += 1);
+        }
+        out
+    }
+
+    /// The section the slide at `index` is in.
+    pub(super) fn section_at(&self, index: usize) -> Option<String> {
+        let list = self.section_list();
+        let at = *places(self.slides(), list).get(index)?;
+        list.get(at).map(|s| s.id.clone())
+    }
+
+    pub(super) fn put_sections(&mut self, list: &[Section], slides: impl Iterator<Item = (usize, Option<String>)>) {
+        crate::ppt_mut(&mut self.doc).sections = list.to_vec();
+        for (i, section) in slides {
+            if let Some(s) = self.slides_mut().get_mut(i) {
+                s.section = section;
+            }
+        }
+        self.slides_meta_ver += 1;
+    }
+
+    /// The step that makes the sections `after` and puts slides in others.
+    fn section_step(&self, after: Vec<Section>, slides: impl IntoIterator<Item = (usize, Option<String>)>) -> SStep {
+        let moved = slides.into_iter().filter_map(|(i, to)| {
+            let s = self.slides().get(i)?;
+            (s.section != to).then(|| (i, s.part.clone(), s.section.clone(), to))
+        });
+        SStep::Sections { slides: moved.collect(), before: self.section_list().to_vec(), after }
+    }
+
+    fn change_sections(&mut self, after: Vec<Section>, slides: Vec<(usize, Option<String>)>) {
+        let step = self.section_step(after, slides);
+        let sel = self.sel.clone();
+        self.apply(&step, false);
+        self.record(vec![step], sel, None);
+    }
+
+    /// A GUID no section has. A new default section's is the same on every copy, for two people adding
+    /// the first sections at once.
+    fn section_id(&self, default: bool) -> String {
+        let part = self.slides().first().and_then(|s| s.part.clone()).unwrap_or_default();
+        let by = self.replica.as_ref().map(|r| r.tag()).unwrap_or_default();
+        (0u32..)
+            .map(|n| {
+                let seed = if default { format!("default {part} {n}") } else { format!("{by} {part} {} {n}", self.next_revision) };
+                let half = |salt: &str| {
+                    let mut h = office_engine::Fnv::default();
+                    h.write_bytes(salt.as_bytes());
+                    h.write_bytes(seed.as_bytes());
+                    h.0
+                };
+                let (a, b) = (half("a"), half("b"));
+                // Marked as a random one (version 4).
+                format!(
+                    "{{{:08X}-{:04X}-4{:03X}-{:04X}-{:012X}}}",
+                    a >> 32,
+                    a >> 16 & 0xffff,
+                    a & 0xfff,
+                    b >> 48 & 0x3fff | 0x8000,
+                    b & 0xffff_ffff_ffff
+                )
+            })
+            .find(|id| !self.section_list().iter().any(|s| s.id == *id))
+            .unwrap()
+    }
+
+    /// Starts a section at a slide, which goes on to the end of the section it's in. The first section
+    /// added leaves the slides before it in one of their own, as PowerPoint does. Returns its id.
+    pub fn add_section(&mut self, index: usize, name: Option<&str>) -> Option<String> {
+        let n = self.slides().len();
+        if index >= n {
+            return None;
+        }
+        let mut list = self.section_list().to_vec();
+        let mut slides = Vec::new();
+        if list.is_empty() && index > 0 {
+            let id = self.section_id(true);
+            slides.extend((0..index).map(|i| (i, Some(id.clone()))));
+            list.push(Section { id, name: "Default Section".into() });
+        }
+        let id = self.section_id(false);
+        let now = places(self.slides(), self.section_list());
+        slides.extend((index..n).filter(|&i| now[i] == now[index]).map(|i| (i, Some(id.clone()))));
+        let at = if list.is_empty() { 0 } else { now[index] + 1 };
+        list.insert(at, Section { id: id.clone(), name: name.unwrap_or("Untitled Section").into() });
+        self.next_revision += 1;
+        self.change_sections(list, slides);
+        Some(id)
+    }
+
+    pub fn rename_section(&mut self, id: &str, name: &str) {
+        let mut list = self.section_list().to_vec();
+        if let Some(s) = list.iter_mut().find(|s| s.id == id && s.name != name) {
+            s.name = name.into();
+            self.change_sections(list, Vec::new());
+        }
+    }
+
+    /// Takes a section away. Its slides go to the one before it, or after it for the first, unless
+    /// they're deleted `with` it.
+    pub fn remove_section(&mut self, id: &str, with: bool) {
+        let Some(at) = self.section_list().iter().position(|s| s.id == id) else { return };
+        self.begin_group();
+        if with {
+            let now = places(self.slides(), self.section_list());
+            self.delete_slides(&(0..now.len()).filter(|&i| now[i] == at).collect::<Vec<_>>());
+        }
+        let mut list = self.section_list().to_vec();
+        let now = places(self.slides(), &list);
+        list.remove(at);
+        let to = list.get(at.saturating_sub(1)).map(|s| s.id.clone());
+        let slides = (0..now.len()).filter(|&i| now[i] == at).map(|i| (i, to.clone())).collect();
+        self.change_sections(list, slides);
+        self.end_group();
+    }
+
+    pub fn remove_all_sections(&mut self) {
+        if !self.section_list().is_empty() {
+            self.change_sections(Vec::new(), (0..self.slides().len()).map(|i| (i, None)).collect());
+        }
+    }
+
+    /// Moves a section, with its slides, to be the one at `to`.
+    pub fn move_section(&mut self, id: &str, to: usize) {
+        let mut list = self.section_list().to_vec();
+        let Some(from) = list.iter().position(|s| s.id == id).filter(|&from| from != to && to < list.len()) else { return };
+        let now = places(self.slides(), &list);
+        let s = list.remove(from);
+        list.insert(to, s);
+        self.release_caret_bullet();
+        let sel = self.sel.clone();
+        let before = self.slides().to_vec();
+        // In the sections' new order, each still in its own.
+        let mut order: Vec<usize> = (0..before.len()).collect();
+        let place = |at: usize| match at {
+            at if at == from => to,
+            at if from < at && at <= to => at - 1,
+            at if to <= at && at < from => at + 1,
+            at => at,
+        };
+        order.sort_by_key(|&i| place(now[i]));
+        let after = order.iter().map(|&i| Slide { section: Some(list[place(now[i])].id.clone()), ..before[i].clone() }).collect();
+        let slides = SStep::Deck { before, after };
+        self.apply(&slides, false);
+        let sections = self.section_step(list, []);
+        self.apply(&sections, false);
+        self.sel.active = order.iter().position(|&i| i == sel.active).unwrap_or(0);
+        self.record(vec![slides, sections], sel, None);
+    }
+
+    /// Someone's change to the sections.
+    pub(super) fn take_sections(&mut self, step: &Value) -> Option<SStep> {
+        let read = |v: &Value| serde_json::from_value::<Vec<Section>>(v.clone()).ok();
+        let (base, theirs) = (read(&step["before"])?, read(&step["after"])?);
+        let live = self.section_list();
+        let after = if live == base { theirs } else { merged(&base, live, &theirs) };
+        let slides: Vec<(usize, Option<String>)> = step["slides"]
+            .as_array()?
+            .iter()
+            .filter_map(|m| {
+                let at = match m[1].as_str() {
+                    Some(part) => self.slides().iter().position(|s| s.part.as_deref() == Some(part))?,
+                    None => m[0].as_u64()? as usize,
+                };
+                Some((at, m[2].as_str().map(str::to_string)))
+            })
+            .collect();
+        let step = self.section_step(after, slides);
+        self.apply(&step, false);
+        Some(step)
+    }
+
+    pub(super) fn send_sections(before: &[Section], after: &[Section], slides: &[Moved]) -> Value {
+        let slides: Vec<Value> = slides.iter().map(|(i, part, _, to)| json!([i, part, to])).collect();
+        json!({ "k": "sections", "before": before, "after": after, "slides": slides })
+    }
+}

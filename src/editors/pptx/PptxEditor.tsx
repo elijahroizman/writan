@@ -9,9 +9,12 @@ import {
   Copy,
   Crop,
   EyeOff,
+  FolderMinus,
+  FolderPlus,
   Group,
   MoveDown,
   MoveUp,
+  Pencil,
   Play,
   Plus,
   Scissors,
@@ -22,7 +25,7 @@ import {
   Ungroup,
   History,
 } from 'lucide-react'
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type MutableRefObject } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { EditorProps } from '../../App'
 import type { Rect } from '../../components/CropOverlay'
@@ -205,6 +208,14 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     }
     go(index)
   }
+  const pickSection = (start: number, count: number) => {
+    setPicked(engine.slides.slice(start, start + count).map((s) => s.id))
+    pickAnchor.current = start
+    go(start)
+  }
+  /** The section whose name is being typed in the strip. */
+  const [renaming, setRenaming] = useState<string | null>(null)
+  const addSection = (index: number) => setRenaming(engine.run<string | null>({ cmd: 'addSection', index }))
   const deleteSlides = (indexes: readonly number[]) => {
     if (!indexes.length) return
     setPicked([])
@@ -457,8 +468,39 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         { label: slides[index]?.hidden ? 'Show in slideshow' : 'Hide in slideshow', icon: <EyeOff size={14} />, onSelect: () => engine.run({ cmd: 'toggleHidden', indexes: [index] }) },
         ...(index > 0 ? [{ label: 'Move up', icon: <ArrowUp size={14} />, onSelect: () => engine.run({ cmd: 'moveSlide', from: index, to: index - 1 }) }] : []),
         ...(index < slides.length - 1 ? [{ label: 'Move down', icon: <ArrowDown size={14} />, onSelect: () => engine.run({ cmd: 'moveSlide', from: index, to: index + 1 }) }] : []),
-        { label: 'History', icon: <History size={14} />, separatorBefore: true, onSelect: () => slides[index] && showPartHistory(tab.id, { kind: 'slide', id: slides[index].id, number: index + 1 }) },
+        { label: 'Add section', icon: <FolderPlus size={14} />, separatorBefore: true, onSelect: () => addSection(index) },
+        { label: 'History', icon: <History size={14} />, onSelect: () => slides[index] && showPartHistory(tab.id, { kind: 'slide', id: slides[index].id, number: index + 1 }) },
         { label: 'Delete slide', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, onSelect: () => deleteSlides([index]) },
+      ],
+    })
+  }
+
+  const sectionMenu = (at: number, x: number, y: number) => {
+    const { id, count } = engine.sections[at]
+    const last = engine.sections.length - 1
+    setMenu({
+      x,
+      y,
+      items: [
+        { label: 'Rename section', icon: <Pencil size={14} />, onSelect: () => setRenaming(id) },
+        ...(at > 0 ? [{ label: 'Move up', icon: <ArrowUp size={14} />, onSelect: () => engine.run({ cmd: 'moveSection', id, to: at - 1 }) }] : []),
+        ...(at < last ? [{ label: 'Move down', icon: <ArrowDown size={14} />, onSelect: () => engine.run({ cmd: 'moveSection', id, to: at + 1 }) }] : []),
+        { label: 'Remove section', icon: <FolderMinus size={14} />, separatorBefore: true, onSelect: () => engine.run({ cmd: 'removeSection', id, slides: false }) },
+        ...(last > 0 ? [{ label: 'Remove all sections', icon: <FolderMinus size={14} />, onSelect: () => engine.run({ cmd: 'removeAllSections' }) }] : []),
+        ...(count
+          ? [
+              {
+                label: count === 1 ? 'Delete section and slide' : `Delete section and ${count} slides`,
+                icon: <Trash2 size={14} />,
+                danger: true,
+                separatorBefore: true,
+                onSelect: () => {
+                  setPicked([])
+                  engine.run({ cmd: 'removeSection', id, slides: true })
+                },
+              },
+            ]
+          : []),
       ],
     })
   }
@@ -682,12 +724,19 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   )
 
   // Stable callback bundles so memoized child panes only re-render when their own slice changes.
-  const stripRef = useRef({ pickSlide, slideMenu, deleteSelected: () => deleteSlides(currentSelectedSlides()) })
-  stripRef.current = { pickSlide, slideMenu, deleteSelected: () => deleteSlides(currentSelectedSlides()) }
+  const stripRef = useRef({ pickSlide, pickSection, slideMenu, sectionMenu, deleteSelected: () => deleteSlides(currentSelectedSlides()) })
+  stripRef.current = { pickSlide, pickSection, slideMenu, sectionMenu, deleteSelected: () => deleteSlides(currentSelectedSlides()) }
   const strip = useMemo(
     () => ({
       onSelect: (index: number, mode: PickMode) => stripRef.current.pickSlide(index, mode),
-      onMove: (from: number, to: number) => engine.run({ cmd: 'moveSlide', from, to }),
+      onSelectSection: (start: number, count: number) => stripRef.current.pickSection(start, count),
+      onMove: (from: number, to: number, section?: string) => engine.run({ cmd: 'moveSlide', from, to, section }),
+      onMoveSection: (id: string, to: number) => engine.run({ cmd: 'moveSection', id, to }),
+      onRename: (id: string, name: string | null) => {
+        setRenaming(null)
+        if (name) engine.run({ cmd: 'renameSection', id, name })
+      },
+      onSectionMenu: (at: number, x: number, y: number) => stripRef.current.sectionMenu(at, x, y),
       onMenu: (index: number, x: number, y: number) => stripRef.current.slideMenu(index, x, y),
       onDelete: () => stripRef.current.deleteSelected(),
     }),
@@ -780,7 +829,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         </IconButton>
       }
     >
-      <DeckSidebar engine={engine} picked={picked} onSelect={strip.onSelect} onMove={strip.onMove} onMenu={strip.onMenu} onDelete={strip.onDelete} />
+      <DeckSidebar engine={engine} picked={picked} renaming={renaming} callbacks={strip} />
     </Section>
   )
 
@@ -861,21 +910,17 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
 const DeckSidebar = memo(function DeckSidebar({
   engine,
   picked,
-  onSelect,
-  onMove,
-  onMenu,
-  onDelete,
+  renaming,
+  callbacks,
 }: {
   engine: SlidesEngine
   picked: readonly string[]
-  onSelect: (index: number, mode: PickMode) => void
-  onMove: (from: number, to: number) => void
-  onMenu: (index: number, x: number, y: number) => void
-  onDelete: () => void
+  renaming: string | null
+  callbacks: Pick<ComponentProps<typeof SlideStrip>, 'onSelect' | 'onSelectSection' | 'onMove' | 'onMoveSection' | 'onRename' | 'onMenu' | 'onSectionMenu' | 'onDelete'>
 }) {
-  const snap = useEngineSelector(engine, (e) => ({ slides: e.slides, activeIndex: e.state.active }), null)!
+  const snap = useEngineSelector(engine, (e) => ({ slides: e.slides, sections: e.sections, activeIndex: e.state.active }), null)!
   const selectedSlides = useMemo(() => computeSelectedSlides(picked, snap.slides, snap.activeIndex), [picked, snap.slides, snap.activeIndex])
-  return <SlideStrip engine={engine} slides={snap.slides} activeIndex={snap.activeIndex} selected={selectedSlides} onSelect={onSelect} onMove={onMove} onMenu={onMenu} onDelete={onDelete} />
+  return <SlideStrip engine={engine} slides={snap.slides} sections={snap.sections} activeIndex={snap.activeIndex} selected={selectedSlides} renaming={renaming} {...callbacks} />
 })
 
 const DeckFooterCount = memo(function DeckFooterCount({ engine }: { engine: SlidesEngine }) {

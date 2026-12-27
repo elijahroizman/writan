@@ -189,6 +189,9 @@ try {
   // The slide number, date and footer, and the slide size.
   const feet = await codex.call('set_footers', { document: deck, slide: n, number: true, footer: 'Agent footer' })
   check('set_footers shows them on a slide', !feet.error && feet.text.includes('Agent footer') && feet.text.includes('sldNum placeholder'), feet.text)
+  const section = await codex.call('edit_section', { document: deck, before: 2, name: 'Results' })
+  check('edit_section adds a section', !section.error && /2\. “Results”: slide/.test(section.text), section.text)
+  await waitFor(() => window.__slides.sections.length === 2)
   const sized = await codex.call('set_slide_size', { document: deck, width: 10, height: 7.5 })
   await waitFor(() => window.__slides.width === 960)
   check('set_slide_size resizes everyone’s slides', !sized.error && sized.text.includes('960 × 720'), sized.text)

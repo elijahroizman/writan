@@ -58,6 +58,11 @@ impl SStep {
                 parts: Arc::new(parts.iter().map(|(part, was, now)| (part.clone(), now.clone(), was.clone())).collect()),
                 back: !back,
             },
+            SStep::Sections { before, after, slides } => SStep::Sections {
+                before: after.clone(),
+                after: before.clone(),
+                slides: slides.iter().map(|(i, part, was, now)| (*i, part.clone(), now.clone(), was.clone())).collect(),
+            },
             SStep::Setting { name, before, after } => SStep::Setting { name: name.clone(), before: after.clone(), after: before.clone() },
         }
     }
@@ -452,8 +457,10 @@ impl SlidesView {
     }
 
     /// Makes slide `at` be `after`, as a step.
-    fn put_slide(&mut self, at: usize, after: Slide) -> SStep {
+    fn put_slide(&mut self, at: usize, mut after: Slide) -> SStep {
         let live = self.slides()[at].clone();
+        // Which section it's in is a change of its own ([`SStep::Sections`]).
+        after.section.clone_from(&live.section);
         if super::commands::slide_meta_changed(&live, &after) {
             self.slides_meta_ver += 1;
         }
@@ -579,6 +586,8 @@ impl SlidesView {
         if after.is_empty() {
             return None;
         }
+        let mut after = after;
+        super::sections::keep_sections(&before, &mut after, &step["sections"]);
         *self.slides_mut() = after.clone();
         self.touch_all();
         Some(SStep::Deck { before, after })
@@ -650,6 +659,7 @@ impl Shared for SlidesView {
             SStep::Deck { before, after } => json!({
                 "k": "deck",
                 "before": fingerprint(before),
+                "sections": super::sections::moved_between(before, after),
                 "after": send_content(before, after),
             }),
             SStep::Notes { index, before, after, part, named } => json!({
@@ -661,6 +671,7 @@ impl Shared for SlidesView {
             }),
             SStep::Resize { change, before, after, exact } => self.send_resize(change, before, after, *exact),
             SStep::Place { layout, kind, parts, back } => Self::send_place(layout, kind, parts, *back),
+            SStep::Sections { before, after, slides } => Self::send_sections(before, after, slides),
             SStep::Setting { name, before, after } => json!({ "k": "setting", "name": name, "before": before, "after": after }),
             SStep::Design { .. }
             | SStep::InsertSlides { .. }
@@ -677,6 +688,7 @@ impl Shared for SlidesView {
             "notes" => self.take_notes(step, since),
             "resize" => self.take_resize(step, since),
             "place" => self.take_place(step),
+            "sections" => self.take_sections(step),
             "setting" => self.take_setting(step),
             _ => None,
         }
@@ -878,7 +890,9 @@ fn moved(index: usize, since: &[&SStep]) -> Option<usize> {
 /// each frame as a whole except the text in a shape, which merges paragraph by paragraph. Frames
 /// both copies added under the same id stay apart: theirs gets a new id.
 pub(crate) fn merge_slide(base: &Slide, ours: &Slide, theirs: &Slide, prefer: bool) -> Option<Slide> {
-    let bare = |s: &Slide| Slide { frames: Vec::new(), ..s.clone() };
+    // Moved to another section, whatever else changed.
+    let section = if theirs.section == base.section { &ours.section } else { &theirs.section };
+    let bare = |s: &Slide| Slide { frames: Vec::new(), section: section.clone(), ..s.clone() };
     let meta = merge::pick(&bare(base), &bare(ours), &bare(theirs), prefer)?;
     let mut theirs_frames = apart(base, ours, theirs);
     let mut ours_frames = ours.frames.clone();
@@ -1538,12 +1552,23 @@ mod tests {
                 let slide = next(n) as usize;
                 let mut keys = 1;
                 let mut note = None;
-                match next(14) {
+                match next(16) {
                     0 => _ = v.undo(),
                     1 => _ = v.redo(),
                     12 => {
                         let (w, h) = [(9_144_000, 6_858_000), (12_192_000, 6_858_000), (6_858_000, 9_144_000)][next(3) as usize];
                         v.set_size(w, h, next(2) == 0);
+                    }
+                    14 => _ = v.add_section(slide, Some(&format!("s{round}"))),
+                    15 => {
+                        let list = v.sections();
+                        if let Some(s) = list.get(next(list.len() as u64) as usize) {
+                            match next(3) {
+                                0 => v.rename_section(&s.id, "renamed"),
+                                1 => v.move_section(&s.id, next(list.len() as u64) as usize),
+                                _ => v.remove_section(&s.id, false),
+                            }
+                        }
                     }
                     13 => {
                         let show = json!({ "number": next(3) > 0, "footer": format!("f{round}") });
@@ -1600,6 +1625,7 @@ mod tests {
                 assert!(merge::same(v.slides(), room.views[0].slides()), "round {round}");
                 assert_eq!(v.slide_size(), room.views[0].slide_size(), "round {round}");
                 assert_eq!(designs(v), designs(&room.views[0]), "round {round}");
+                assert_eq!(v.section_list(), room.views[0].section_list(), "round {round}");
             }
             assert!(room.views.iter().all(|v| !v.collab_pending()), "round {round}");
         });
@@ -1909,6 +1935,64 @@ mod tests {
         assert!(room.views[1].undo());
         room.sync();
         assert_eq!(room.agree(), ["One\nMine"]);
+    }
+
+    /// Each section's name and how many slides it has.
+    fn sections(v: &SlidesView) -> Vec<(String, usize)> {
+        v.sections().into_iter().map(|s| (s.name, s.count)).collect()
+    }
+
+    fn section_id(v: &SlidesView, name: &str) -> String {
+        v.sections().into_iter().find(|s| s.name == name).unwrap().id
+    }
+
+    #[test]
+    fn sections_and_slides_changed_at_once_both_count() {
+        let named = |list: &[(&str, usize)]| list.iter().map(|(n, c)| (n.to_string(), *c)).collect::<Vec<_>>();
+        for first in [0, 1] {
+            let mut room = Room::new(&[&["One"], &["Two"], &["Three"], &["Four"]], 2);
+            room.views[0].add_section(2, Some("End"));
+            type_in(&mut room.views[1], 2, 2, 5, "!");
+            at_once(&mut room, first);
+            assert_eq!(room.agree()[2], "Three!");
+            for v in &room.views {
+                assert_eq!(sections(v), named(&[("Default Section", 2), ("End", 2)]));
+            }
+            // A section moved while someone adds to it.
+            let end = section_id(&room.views[0], "End");
+            room.views[0].move_section(&end, 0);
+            room.views[1].duplicate_slides(&[3]);
+            at_once(&mut room, first);
+            for v in &room.views {
+                assert_eq!(sections(v), named(&[("End", 3), ("Default Section", 2)]));
+            }
+            assert_eq!(room.agree(), ["Three!", "Four", "Four", "One", "Two"]);
+            // One renamed while another is taken away, and undone.
+            room.views[0].rename_section(&end, "Start");
+            let default = section_id(&room.views[1], "Default Section");
+            room.views[1].remove_section(&default, false);
+            at_once(&mut room, first);
+            assert_eq!(sections(&room.views[0]), named(&[("Start", 5)]));
+            assert!(room.views[1].undo());
+            room.sync();
+            assert_eq!(sections(&room.views[0]), named(&[("Start", 3), ("Default Section", 2)]));
+        }
+    }
+
+    #[test]
+    fn undoing_an_agents_sections_keeps_a_slide_someone_added_to_them() {
+        let mut room = with_agent(&[&["One"], &["Two"], &["Three"]]);
+        room.views[1].add_section(1, Some("Agent"));
+        write(&mut room.views[1], 1, 0, "By the agent");
+        room.sync();
+        room.views[0].duplicate_slides(&[2]);
+        room.sync();
+        assert!(undo_agent(&mut room).0 > 0);
+        assert_eq!(room.agree(), ["One", "Two", "Three", "Three"]);
+        assert!(room.views.iter().all(|v| v.sections().is_empty()));
+        assert!(room.views[0].undo());
+        room.sync();
+        assert_eq!(sections(&room.views[1]), [("Default Section".to_string(), 1), ("Agent".to_string(), 3)]);
     }
 
     #[test]

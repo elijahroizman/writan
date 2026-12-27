@@ -16,6 +16,7 @@ use office_engine::trail::{Undoes, Undone};
 use super::collab::merge_slide;
 use super::resize::{Change, Deck};
 use super::{SStep, SlidesView};
+use crate::sections::Section;
 
 /// Starts the stand-in part names of slides without one, which only this module sees.
 const NO_PART: char = '\0';
@@ -32,6 +33,8 @@ struct Decks {
     size: Option<(Change, Arc<Deck>, Arc<Deck>)>,
     /// The presentation's settings that changed, by name: now, and without the agent's changes.
     settings: BTreeMap<String, (Option<String>, Option<String>)>,
+    /// The sections, when they changed: now, and without the agent's changes.
+    sections: Option<(Vec<Section>, Vec<Section>)>,
 }
 
 fn part(s: &Slide) -> &str {
@@ -109,6 +112,11 @@ fn apply(slides: &mut Vec<Slide>, step: &SStep, undo: bool) -> Option<()> {
             }
             *slides = to.slides.clone();
         }
+        SStep::Sections { slides: moved, .. } => {
+            for (i, _, was, now) in moved {
+                slides.get_mut(*i)?.section.clone_from(if undo { was } else { now });
+            }
+        }
         SStep::Design { .. } | SStep::Place { .. } | SStep::Setting { .. } => {}
     }
     Some(())
@@ -158,6 +166,13 @@ impl Decks {
                 without.clone_from(after);
             }
         }
+        if let SStep::Sections { before, after, .. } = step {
+            let (now, without) = self.sections.get_or_insert_with(|| (before.clone(), before.clone()));
+            if !agent {
+                *without = super::sections::merged(now, without, after);
+            }
+            now.clone_from(after);
+        }
         if let SStep::Resize { change, before, after, .. } = step {
             if agent {
                 let (first, deck) = match self.size.take() {
@@ -181,7 +196,9 @@ impl Decks {
         let mut free: Vec<usize> = (0..was.len()).filter(|&i| part(&was[i]).starts_with(NO_PART)).collect();
         for (i, s) in next.iter_mut().enumerate().filter(|(_, s)| s.part.is_none()) {
             let at = match step {
-                SStep::Slide { .. } | SStep::SetHidden { .. } | SStep::Resize { .. } => free.iter().position(|&k| k == i),
+                SStep::Slide { .. } | SStep::SetHidden { .. } | SStep::Resize { .. } | SStep::Sections { .. } => {
+                    free.iter().position(|&k| k == i)
+                }
                 _ => free.iter().position(|&k| bare(was[k].clone()) == *s),
             };
             if let Some(at) = at {
@@ -281,6 +298,7 @@ impl SlidesView {
             kept: 0,
             size: None,
             settings: BTreeMap::new(),
+            sections: None,
         };
         for mut s in start {
             if s.part.is_none() {
@@ -292,7 +310,7 @@ impl SlidesView {
         for (agent, s) in &steps {
             decks.step(s, *agent)?;
         }
-        let Decks { mut now, mut without, notes, kept, size, settings, .. } = decks;
+        let Decks { mut now, mut without, notes, kept, size, settings, sections, .. } = decks;
         // A deck keeps at least one slide.
         if without.is_empty() {
             without.push(Slide { frames: Vec::new(), ..now.first()?.clone() });
@@ -310,9 +328,10 @@ impl SlidesView {
         }
         if now.iter().map(part).eq(without.iter().map(part)) {
             for (index, (n, w)) in now.iter().zip(&without).enumerate() {
-                if !same(n, w) {
+                let w = Slide { section: n.section.clone(), ..w.clone() };
+                if !same(n, &w) {
                     let before = Box::new(live.get(index)?.clone());
-                    out.push(SStep::Slide { index, before, after: Box::new(bare(w.clone())) });
+                    out.push(SStep::Slide { index, before, after: Box::new(bare(w)) });
                 }
             }
         } else {
@@ -323,6 +342,14 @@ impl SlidesView {
             if !same(&now, &was) {
                 out.push(SStep::Notes { index, before: now, after: was, part: without[index].part.clone(), named: false });
             }
+        }
+        // A change to the list of slides has their sections in it.
+        let placed = now.iter().map(part).eq(without.iter().map(part));
+        let moved = now.iter().zip(&without).enumerate().filter(|(_, (n, w))| placed && n.section != w.section);
+        let moved: Vec<_> = moved.map(|(i, (n, w))| (i, bare(n.clone()).part, n.section.clone(), w.section.clone())).collect();
+        let (list, was) = sections.unwrap_or_else(|| (self.section_list().to_vec(), self.section_list().to_vec()));
+        if list != was || !moved.is_empty() {
+            out.push(SStep::Sections { before: list, after: was, slides: moved });
         }
         for (name, (now, was)) in settings {
             if now != was {
