@@ -402,6 +402,12 @@ impl SlidesView {
                 }
             }
         }
+        // What people and agents said to each other isn't undone.
+        for s in &mut without {
+            if let Some(now) = now.iter().find(|n| n.part == s.part) {
+                super::comments::keep(now, s);
+            }
+        }
         let mut out = Vec::new();
         // The size first, and then what's still different.
         let mut live = self.slides().to_vec();

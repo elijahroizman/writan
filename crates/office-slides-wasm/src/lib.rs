@@ -28,6 +28,7 @@ enum Cmd {
     SelectFrames { ids: Vec<u32> },
     SelectIn { x0: f64, y0: f64, x1: f64, y1: f64, additive: bool },
     MoveFrames { ids: Vec<u32>, dx: f64, dy: f64 },
+    Comment { index: usize, op: office_slides::view::CommentOp },
     EditChart { id: u32, edit: office_core::model::ChartEdit },
     SetBox { id: u32, x: f64, y: f64, w: f64, h: f64, rot: f64 },
     Flip { horizontal: bool },
@@ -52,6 +53,7 @@ enum Cmd {
     InsertTextBox,
     InsertShape { preset: String },
     InsertTable { rows: u32, cols: u32 },
+    InsertChart { kind: office_core::model::ChartKind, grouping: Option<office_core::model::ChartGrouping> },
     Table { op: String, value: Option<String> },
     AddSlide { after: usize, layout: Option<String> },
     AddTemplate { after: usize, template: String },
@@ -279,6 +281,20 @@ impl SlidesDoc {
         json(&self.view.elements(&mut m, index))
     }
 
+    /// What a comment added now would be on, `{ frame, range, quote }`: the words selected, or else the shape
+    /// picked, or the slide.
+    #[wasm_bindgen(js_name = commentTarget)]
+    pub fn comment_target(&self) -> String {
+        json(&self.view.comment_target())
+    }
+
+    /// Where the words with comments on the active slide are, as `textRanges` gives them: `range` is the
+    /// comment's place in the slide's list.
+    #[wasm_bindgen(js_name = commentedWords)]
+    pub fn commented_words(&mut self) -> String {
+        json(&self.view.commented_words(&mut JsMeasurer(&self.host)))
+    }
+
     #[wasm_bindgen(js_name = chartInfo)]
     pub fn chart_info(&self, slide: usize, id: u32) -> String {
         json(&self.view.chart_info(slide, id))
@@ -459,6 +475,11 @@ impl SlidesDoc {
             Cmd::SelectFrames { ids } => v.select_frames(ids),
             Cmd::SelectIn { x0, y0, x1, y1, additive } => v.select_in(&mut m, x0, y0, x1, y1, additive),
             Cmd::MoveFrames { ids, dx, dy } => v.move_frames(&mut m, &ids, dx, dy),
+            Cmd::Comment { index, op } => {
+                if let Err(error) = v.comment(index, &op) {
+                    out = serde_json::json!({ "error": error });
+                }
+            }
             Cmd::EditChart { id, edit } => out = serde_json::json!(v.edit_chart(id, edit)),
             Cmd::SetBox { id, x, y, w, h, rot } => v.set_box(&mut m, id, Boxed { x, y, w, h, rot, ..Default::default() }),
             Cmd::Crop { id, left, top, right, bottom, x, y, w, h } => {
@@ -485,6 +506,9 @@ impl SlidesDoc {
             Cmd::InsertTextBox => out = serde_json::json!(v.insert_text_box().to_string()),
             Cmd::InsertShape { preset } => out = serde_json::json!(v.insert_shape(&preset).to_string()),
             Cmd::InsertTable { rows, cols } => out = serde_json::json!(v.insert_table(rows, cols).to_string()),
+            Cmd::InsertChart { kind, grouping } => {
+                out = serde_json::json!(v.insert_chart(kind, grouping.unwrap_or_default()).to_string());
+            }
             Cmd::Table { op, value } => v.table_op(&op, value.as_deref()),
             Cmd::AddSlide { after, layout } => v.add_slide(after, layout.as_deref()),
             Cmd::AddTemplate { after, template } => v.add_template(after, &template),

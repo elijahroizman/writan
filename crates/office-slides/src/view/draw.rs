@@ -409,8 +409,8 @@ impl Drawer<'_, '_, '_> {
             FrameContent::Table { .. } | FrameContent::Raw { .. } if DIAGRAM => return,
             FrameContent::Table { table } => self.table(sctx, part, table, &b, &mut items),
             FrameContent::Raw { xml, chart_part, edits } => {
-                let target =
-                    chart_part.clone().or_else(|| office_core::formats::pptx::chart_target(self.doc.package.as_ref()?, part?, xml));
+                let pkg = self.doc.package.as_ref();
+                let target = pkg.and_then(|pkg| office_core::formats::pptx::chart_source(pkg, part, xml, chart_part.as_deref()));
                 if let Some(chart) = target.and_then(|target| {
                     let picture = xml.descendant(ns::A, "blip").is_some();
                     self.graphics.chart(sctx, &target, edits, picture, b, || {

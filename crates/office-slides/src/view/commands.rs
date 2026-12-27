@@ -8,11 +8,16 @@ use office_core::formats::common::{from_media_ref, media_ref, name_pictures};
 use office_core::formats::{
     common::names_parts,
     dml::{keep_link_color, PPR},
-    pptx,
+    pptx::{
+        self,
+        chart_table::ChartTable,
+        comments::{follow_text, without},
+    },
     xlsx::chart::CHART_TYPE,
 };
 use office_core::model::{
-    Align, Block, Cell, Frame, FrameContent, Image, Inline, Origin, Paragraph, Row, RunProps, Slide, Strike, Table, TextBody,
+    Align, Block, Cell, ChartEdit, ChartField, ChartGrouping, ChartKind, Frame, FrameContent, Image, Inline, Origin, Paragraph, Row,
+    RunProps, Slide, Strike, Table, TextBody,
 };
 use office_core::units::{Angle, Emu, FontSize};
 use office_core::xml::{ns, Element};
@@ -191,6 +196,7 @@ impl SlidesView {
         let sel = self.sel.clone();
         let mut after = before.clone();
         f(&mut after);
+        follow_text(&before, &mut after);
         // Origins never make two slides unequal, so a change only to a frame's XML (a crop that
         // keeps the picture's box) shows as a new origin.
         if after == before && after.origin.id() == before.origin.id() && same_origins(&after.frames, &before.frames) {
@@ -538,6 +544,8 @@ impl SlidesView {
                     part,
                     section: section.clone(),
                     relationship_source: slides[i].relationship_part().map(str::to_owned),
+                    // Its comments stay where they were made, as in PowerPoint.
+                    origin: slides[i].origin.get().map(|o| Origin::new(without(o))).unwrap_or_default(),
                     ..slides[i].clone()
                 })
                 .collect()
@@ -984,7 +992,11 @@ impl SlidesView {
             let mut parts = Vec::new();
             visit_clipboard_charts(&mut frames, &mut |xml, chart_part| {
                 let pkg = self.doc.package.as_ref()?;
-                let target = chart_part.take().or_else(|| pptx::chart_target(pkg, s.relationship_part()?, xml))?;
+                let target = pptx::chart_source(pkg, s.relationship_part(), xml, chart_part.take().as_deref())?;
+                // Its edits say all of it.
+                if target == pptx::chart::NEW {
+                    return Some(());
+                }
                 if pkg.content_type(&target) != Some(chart_type(xml)?) {
                     return None;
                 }
@@ -1078,6 +1090,9 @@ impl SlidesView {
         };
         let package = brought.as_ref().map_or(self.doc.package.as_ref(), |(_, after)| after.package());
         if visit_clipboard_charts(&mut frames, &mut |xml, chart_part| {
+            if pptx::is_new_chart(xml) {
+                return Some(());
+            }
             let target = parts.next()?;
             let pkg = package?;
             if names_parts(xml) || !pkg.has(&target) || pkg.content_type(&target) != Some(chart_type(xml)?) {
@@ -1703,6 +1718,29 @@ impl SlidesView {
             FrameContent::Table { table },
         );
         self.insert_frame(f)
+    }
+
+    /// A chart of some made-up data, to change, in the middle of the slide.
+    pub fn insert_chart(&mut self, kind: ChartKind, grouping: ChartGrouping) -> u32 {
+        let table = ChartTable::sample(kind, grouping);
+        self.insert_chart_of(&table)
+    }
+
+    /// A chart of `table`. 0 when there can't be one.
+    pub fn insert_chart_of(&mut self, table: &ChartTable) -> u32 {
+        let value = serde_json::to_string(table).unwrap_or_default();
+        let edits = vec![ChartEdit { field: ChartField::Table, series: 0, point: 0, value }];
+        let made = self.doc.package.as_ref().and_then(|pkg| pptx::chart::edited(pkg, pptx::chart::NEW, &edits));
+        if made.is_none() {
+            return 0;
+        }
+        let (w, h) = self.size();
+        // As big as PowerPoint makes one: two thirds of the slide.
+        let (bw, bh) = (w * 2.0 / 3.0, h * 0.79);
+        let xf = Xfrm { x: px_emu((w - bw) / 2.0), y: px_emu((h - bh) / 2.0), width: px_emu(bw), height: px_emu(bh), ..Default::default() };
+        let shape = office_core::drawing::ShapeProps { xfrm: Some(xf), ..Default::default() };
+        let content = FrameContent::Raw { xml: pptx::new_chart(), chart_part: None, edits };
+        self.insert_frame(new_frame("Chart".into(), None, shape, content))
     }
 
     // ---- linked Excel ranges & charts ----
@@ -3435,6 +3473,7 @@ pub(crate) fn slide_meta_changed(a: &Slide, b: &Slide) -> bool {
         || a.layout != b.layout
         || a.section != b.section
         || a.origin.id() != b.origin.id()
+        || super::comments::has_any(b) && a.frames != b.frames
         || (a.origin.get().and_then(|o| o.child(ns::P, "timing")).is_some() && a.frames.len() != b.frames.len())
         || super::footers::shown(a) != super::footers::shown(b)
 }

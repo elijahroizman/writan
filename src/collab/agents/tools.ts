@@ -292,7 +292,7 @@ const SHARED_TOOLS: Tool[] = [
   },
   {
     name: 'read_document',
-    description: 'Reads a document, joining it on the first call.\nWord: paragraphs as [number #id], with style and author. `from` and `to` read part; `since` returns only what changed after a version.\nPowerPoint: each slide’s layout, its shapes back to front with id, position, size, look and text, and its notes.\nExcel: a sheet’s cells with values and formulas, and its charts.',
+    description: 'Reads a document, joining it on the first call.\nWord: paragraphs as [number #id], with style and author. `from` and `to` read part; `since` returns only what changed after a version.\nPowerPoint: each slide’s layout, its shapes back to front with id, position, size, look and text, its notes and its comments.\nExcel: a sheet’s cells with values and formulas, and its charts.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -597,7 +597,7 @@ async function runOn(session: AgentSession, copy: Copy, engine: Engine, name: st
         copy.kind === 'docx'
           ? await wordTool(engine as WordEngine, name, args, local, copy.history)
           : copy.kind === 'pptx'
-            ? await slidesTool(engine as SlidesEngine, name, args, local)
+            ? await slidesTool(engine as SlidesEngine, name, args, local, session.who.name)
             : name === 'add_picture'
               ? await addHeaderPicture(engine as SheetsEngine, args, local)
               : sheetsTool(engine as SheetsEngine, name, args, session.who.name)

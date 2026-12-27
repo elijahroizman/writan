@@ -21,6 +21,12 @@ pub enum ChartField {
     Size,
     /// How many times bigger the chart's text is, as after a change of slide size.
     TextScale,
+    /// Where the legend goes: `right`, `bottom`, `top`, `left` or `none`.
+    Legend,
+    CategoryTitle,
+    ValueTitle,
+    /// All of its data, as the JSON of a `ChartTable`, and what kind of chart it is. It makes a new chart.
+    Table,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

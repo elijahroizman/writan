@@ -14,6 +14,7 @@ import {
   Bold,
   BringToFront,
   ChevronDown,
+  ChartColumn,
   Circle,
   Copy,
   Crop,
@@ -53,7 +54,7 @@ import {
   Video,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState, type ComponentProps } from 'react'
 import { useCollab } from '../../collab/state'
 import { useEngineSelector } from '../../engine/selector'
 import { loadImage } from './loadImage'
@@ -75,13 +76,15 @@ import { TABLE_LOOKS, isTable, themeLook } from './table'
 import { DIRECTIONS, TRANSITIONS, changeTransition } from './transitions'
 import { parseVideoLink } from './video'
 import type { Deck, Element, Transition } from './types'
-import type { Background, ChartInfo, DesignInfo, Footers, ShapeLook, SlidesEngine, TextLook } from '../../engine/slides/engine'
+import type { Background, ChartInfo, ChartTable, DesignInfo, Footers, ShapeLook, SlidesEngine, TextLook } from '../../engine/slides/engine'
 import { DESIGNS } from '../../engine/slides/engine'
 import { DATE_FIELDS, dateField } from '../../engine/dates'
 import { languages } from '../../lib/region'
 import { LinkedExcelSection } from '../../links/LinkedExcelSection'
 import type { ExcelLink, ExcelLinksController } from '../../links/excelLinks'
 import { MathInspectorSection } from '../../math/MathInspectorSection'
+import { CHART_KINDS, freshName, pasted, tableOf } from './chartKinds'
+import { CommentsSection } from './CommentsPanel'
 import { hasText } from './types'
 
 type TextStyle = Partial<TextLook>
@@ -122,6 +125,7 @@ export function Inspector({
   onOpenMathModal,
   onEditMathModal,
   onEditLayouts,
+  comments,
 }: {
   deck: Deck
   tabId: string
@@ -145,6 +149,7 @@ export function Inspector({
   onOpenMathModal: () => void
   onEditMathModal: (id: string) => void
   onEditLayouts: () => void
+  comments: Omit<ComponentProps<typeof CommentsSection>, 'engine'>
 }) {
   const { engine, slides, activeIndex, selectedSlides } = deck
   const el = deck.selectedElement
@@ -201,6 +206,7 @@ export function Inspector({
               </>
             ) : null,
           link: count === 1 && el ? <LinkSection engine={engine} elId={el.id} url={el.link?.url} onPlayVideo={onPlayVideo} /> : null,
+          comments: design ? null : <CommentsSection engine={engine} {...comments} />,
           slide:
             count === 0 && !el ? (
               design ? (
@@ -304,6 +310,7 @@ const InsertSection = memo(function InsertSection({
 }) {
   const [shapeMenu, setShapeMenu] = useState<{ x: number; y: number } | null>(null)
   const [placeholderMenu, setPlaceholderMenu] = useState<{ x: number; y: number } | null>(null)
+  const [chartMenu, setChartMenu] = useState<{ x: number; y: number } | null>(null)
   const [videoOpen, setVideoOpen] = useState(false)
   const [tableOpen, setTableOpen] = useState(false)
   return (
@@ -323,6 +330,16 @@ const InsertSection = memo(function InsertSection({
           />
           <Act icon={<Table size={15} />} label="Table" active={tableOpen} onMouseDown={(e) => e.preventDefault()} onClick={() => setTableOpen(!tableOpen)} />
           <Act icon={<ImageIcon size={15} />} label="Image" onMouseDown={(e) => e.preventDefault()} onClick={onInsertImage} />
+          <Act
+            icon={<ChartColumn size={15} />}
+            label="Chart"
+            aria-haspopup="menu"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect()
+              setChartMenu({ x: r.left, y: r.bottom + 4 })
+            }}
+          />
           <Act icon={<FileSpreadsheet size={15} />} label="Excel" title="Link a live range or chart from an open Excel workbook" onMouseDown={(e) => e.preventDefault()} onClick={onOpenExcelModal} />
           <Act icon={<Video size={15} />} label="Video" active={videoOpen} onMouseDown={(e) => e.preventDefault()} onClick={() => setVideoOpen(!videoOpen)} />
           <Act icon={<Sigma size={15} />} label="Equation" title={withKeys('Insert LaTeX math', 'pptx.math')} onMouseDown={(e) => e.preventDefault()} onClick={onOpenMathModal} />
@@ -381,6 +398,13 @@ const InsertSection = memo(function InsertSection({
             disabled: kind === 'title' && design.placeholders.some((p) => p === 'title' || p === 'ctrTitle'),
             onSelect: () => engine.run({ cmd: 'insertPlaceholder', kind }),
           }))}
+        />
+      )}
+      {chartMenu && (
+        <PopoverMenu
+          anchor={chartMenu}
+          onClose={() => setChartMenu(null)}
+          items={CHART_KINDS.map<MenuEntry>(({ kind, grouping, label }) => ({ label, onSelect: () => engine.run({ cmd: 'insertChart', kind, grouping }) }))}
         />
       )}
       {shapeMenu && (
@@ -1265,6 +1289,14 @@ function Swatches({ value, onPick }: { value: string | null; onPick: (hex: strin
   )
 }
 
+const LEGENDS = [
+  { value: 'none', label: 'None' },
+  { value: 'bottom', label: 'Bottom' },
+  { value: 'right', label: 'Right' },
+  { value: 'top', label: 'Top' },
+  { value: 'left', label: 'Left' },
+]
+
 function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: number; chart: ChartInfo }) {
   const [selected, setSelected] = useState(0)
   const series = Math.min(selected, chart.series.length - 1)
@@ -1274,11 +1306,37 @@ function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: number;
   const pages = Math.ceil(current.values.length / size)
   const start = Math.max(0, Math.min(page, pages - 1)) * size
   const edit = (field: string, value: string, point = 0) => engine.run({ cmd: 'editChart', id, edit: { series, field, value, point } })
+  const setTable = (change: (table: ChartTable) => ChartTable) => engine.run({ cmd: 'editChart', id, edit: { field: 'table', value: JSON.stringify(change(tableOf(chart))) } })
   const hasLabels = current.categories.length > 0
   const bubbles = current.sizes.length > 0
+  const kind = CHART_KINDS.findIndex((k) => k.kind === chart.kind && k.grouping === chart.grouping)
+  /** Cells copied from a spreadsheet go in from the one they're pasted in on. */
+  const paste = (row: number, column: number) => (e: React.ClipboardEvent) => {
+    const text = e.clipboardData.getData('text/plain')
+    if (!chart.grows || !/[\t\n]/.test(text.trim())) return
+    e.preventDefault()
+    const next = pasted(tableOf(chart), row, column, text)
+    if (next) setTable(() => next)
+    else void showError('Some of what was copied isn’t a number.', 'Couldn’t paste')
+  }
   return (
     <Section title="Chart">
+      {chart.grows && (
+        <SelectField
+          label="Type"
+          value={kind < 0 ? null : String(kind)}
+          options={CHART_KINDS.map((k, i) => ({ value: String(i), label: k.label }))}
+          onChange={(value) => setTable((table) => ({ ...table, kind: CHART_KINDS[Number(value)].kind, grouping: CHART_KINDS[Number(value)].grouping }))}
+        />
+      )}
       <TextEntry label="Chart title" value={chart.title} commit={(value) => edit('title', value)} />
+      {chart.axes && (
+        <div className="grid-2">
+          <TextEntry label={chart.kind === 'scatter' ? 'X axis title' : 'Category axis title'} value={chart.axes[0]} commit={(value) => edit('categoryTitle', value)} />
+          <TextEntry label={chart.kind === 'scatter' ? 'Y axis title' : 'Value axis title'} value={chart.axes[1]} commit={(value) => edit('valueTitle', value)} />
+        </div>
+      )}
+      {chart.kind && <SelectField label="Legend" value={chart.legend ?? 'none'} options={LEGENDS} onChange={(value) => edit('legend', value)} />}
       {chart.series.length > 1 && (
         <SelectField
           label="Series"
@@ -1288,9 +1346,22 @@ function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: number;
         />
       )}
       <div className="grid-2" key={series}>
-        <TextEntry label="Series name" value={current.name} commit={(value) => edit('name', value)} />
+        <TextEntry label="Series name" value={current.name} commit={(value) => edit('name', value)} onPaste={paste(-1, series)} />
         <ColorField label="Series color" value={current.color} onChange={(hex) => edit('color', hex)} />
       </div>
+      {chart.grows && (
+        <ActGrid>
+          <Act
+            icon={<Plus size={15} />}
+            label="Add series"
+            onClick={() => {
+              setTable((t) => ({ ...t, series: [...t.series, { name: freshName('Series', t.series.map((s) => s.name)), values: t.categories.map(() => null) }] }))
+              setSelected(chart.series.length)
+            }}
+          />
+          <Act icon={<Trash2 size={15} />} label="Delete series" disabled={chart.series.length < 2} onClick={() => setTable((t) => ({ ...t, series: t.series.filter((_, i) => i !== series) }))} />
+        </ActGrid>
+      )}
       {pages > 1 && (
         <SelectField
           label="Points"
@@ -1308,29 +1379,52 @@ function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: number;
           <span>{current.numeric ? 'Y' : 'Value'}</span>
           {bubbles && <span>Size</span>}
           {!!current.colors.length && <span className="pptx-point-color" />}
+          {chart.grows && <span className="pptx-point-delete" />}
         </div>
         {current.values.slice(start, start + size).map((v, index) => {
           const i = start + index
           return (
             <div key={i} className="row">
               {i < current.categories.length ? (
-                <TextEntry label={`Category ${i + 1}`} numeric={current.numeric} value={current.categories[i]} commit={(text) => edit('category', text, i)} />
+                <TextEntry label={`Category ${i + 1}`} numeric={current.numeric} value={current.categories[i]} commit={(text) => edit('category', text, i)} onPaste={paste(i, -1)} />
               ) : <span>{i + 1}</span>}
-              <TextEntry label={`Value ${i + 1}`} numeric value={String(v ?? '')} commit={(text) => edit('value', text, i)} />
+              <TextEntry label={`Value ${i + 1}`} numeric value={String(v ?? '')} commit={(text) => edit('value', text, i)} onPaste={paste(i, series)} />
               {bubbles && <TextEntry label={`Size ${i + 1}`} numeric value={current.sizes[i] ?? ''} commit={(text) => edit('size', text, i)} />}
               {current.colors[i] && (
                 <input className="pptx-point-color" type="color" aria-label={`Point ${i + 1} color`} value={current.colors[i]} onChange={(e) => edit('pointColor', e.currentTarget.value, i)} />
+              )}
+              {chart.grows && (
+                <IconButton
+                  label={`Delete row ${i + 1}`}
+                  size="sm"
+                  disabled={current.values.length < 2}
+                  onClick={() => setTable((t) => ({ ...t, categories: t.categories.filter((_, n) => n !== i), series: t.series.map((s) => ({ ...s, values: s.values.filter((_, n) => n !== i) })) }))}
+                >
+                  <Trash2 size={13} />
+                </IconButton>
               )}
             </div>
           )
         })}
       </div>
+      {chart.grows && (
+        <ActGrid columns={1}>
+          <Act
+            icon={<Plus size={15} />}
+            label="Add row"
+            onClick={() => {
+              setTable((t) => ({ ...t, categories: [...t.categories, t.kind === 'scatter' ? '' : freshName('Category', t.categories)], series: t.series.map((s) => ({ ...s, values: [...s.values, null] })) }))
+              setPage(Math.floor(current.values.length / size))
+            }}
+          />
+        </ActGrid>
+      )}
     </Section>
   )
 }
 
 /** A text field that commits on Enter or when it's left. A `caption` shows in it, before the text. */
-function TextEntry({ label, caption, value, numeric, commit }: { label: string; caption?: string; value: string; numeric?: boolean; commit: (text: string) => void }) {
+function TextEntry({ label, caption, value, numeric, commit, onPaste }: { label: string; caption?: string; value: string; numeric?: boolean; commit: (text: string) => void; onPaste?: (e: React.ClipboardEvent) => void }) {
   const [draft, setDraft] = useState(value)
   useEffect(() => setDraft(value), [value])
   return (
@@ -1340,6 +1434,7 @@ function TextEntry({ label, caption, value, numeric, commit }: { label: string; 
       placeholder={numeric || caption ? '' : label}
       value={draft}
       inputMode={numeric ? 'decimal' : undefined}
+      onPaste={onPaste}
       onChange={(e) => setDraft(e.currentTarget.value)}
       onKeyDown={(e) => {
         if (e.key === 'Escape') e.currentTarget.value = value
