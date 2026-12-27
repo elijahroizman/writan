@@ -1,0 +1,324 @@
+use office_core::drawing::Xfrm;
+use office_core::model::{Body, Document, Kind, Paragraph};
+use office_core::units::Emu;
+use office_core::Compiler;
+use office_engine::collab::{JournalTake, TestRoom};
+use office_engine::measure::FixedMeasurer;
+use office_engine::pos::{Path, Pos, Selection};
+
+use super::*;
+use crate::view::SlidesView;
+use crate::Decks;
+
+const NS: &str = r#"xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""#;
+
+/// As the page writes one: a fade that takes `ms`.
+fn fade(class: &str, ms: u32) -> String {
+    let t = "<p:tgtEl><p:spTgt/></p:tgtEl>";
+    let set = |at: u32, val: &str| {
+        format!(
+            r#"<p:set><p:cBhvr><p:cTn dur="1" fill="hold"><p:stCondLst><p:cond delay="{at}"/></p:stCondLst></p:cTn>{t}<p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr><p:to><p:strVal val="{val}"/></p:to></p:set>"#
+        )
+    };
+    let effect =
+        |dir: &str| format!(r#"<p:animEffect transition="{dir}" filter="fade"><p:cBhvr><p:cTn dur="{ms}"/>{t}</p:cBhvr></p:animEffect>"#);
+    let does = if class == "exit" { effect("out") + &set(ms - 1, "hidden") } else { set(0, "visible") + &effect("in") };
+    format!(
+        r#"<p:cTn {NS} presetID="10" presetClass="{class}" presetSubtype="0" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst>{does}</p:childTnLst></p:cTn>"#
+    )
+}
+
+/// A deck of slides with a text box for each of their texts, from id 2 on.
+fn open(texts: &[&[&str]]) -> SlidesView {
+    let mut doc = Document::new(Kind::Slides);
+    let at = |i: usize| Xfrm { y: Emu(914_400 * i as i64), width: Emu(4_572_000), height: Emu(457_200), ..Default::default() };
+    let frame = |(i, t): (usize, &&str)| Frame::text_box(i as u32 + 2, at(i), t.lines().map(Paragraph::text).collect());
+    let slides = texts.iter().map(|all| Slide { frames: all.iter().enumerate().map(frame).collect(), ..Default::default() }).collect();
+    doc.body = Body::Slides { size: Default::default(), slides };
+    SlidesView::open(&Compiler::new().with_layer(Decks).write(&doc, Kind::Slides).unwrap()).unwrap()
+}
+
+fn add(v: &mut SlidesView, frame: u32, start: Start) -> Place {
+    let op = Op::Add { frame, paragraphs: false, markup: fade("entr", 500), start, trigger: None, at: None };
+    v.animate(0, &op).unwrap()[0]
+}
+
+fn timing(v: &SlidesView) -> String {
+    v.slides()[0].origin.get().unwrap().child(P, "timing").map(Element::to_xml_string).unwrap_or_default()
+}
+
+/// Each effect: what it's on, how it starts, its delay and how long it takes.
+fn told(v: &SlidesView) -> Vec<String> {
+    let one = |t: &Option<String>, e: &FxView| {
+        let on = e.paragraphs.map(|(a, b)| if a == b { format!("p{a}") } else { format!("p{a}-{b}") }).unwrap_or_default();
+        let trigger = t.as_ref().map(|t| format!("on {t}: ")).unwrap_or_default();
+        format!("{trigger}{}{on} {} {:?} {}+{}", e.frame.as_deref().unwrap_or("?"), e.class, e.start, e.delay_ms, e.duration_ms)
+    };
+    v.animations(0).iter().flat_map(|s| s.effects.iter().map(|e| one(&s.trigger, e)).collect::<Vec<_>>()).collect()
+}
+
+fn reopen(v: &mut SlidesView) -> SlidesView {
+    SlidesView::open(&v.save().unwrap()).unwrap()
+}
+
+/// What PowerPoint 2016 wrote for a shape that grows on a click, and one that turns after it, half a second in.
+#[test]
+fn powerpoints_own_comes_back_as_it_was() {
+    let par = |id: u32, conds: &str, inner: &str| {
+        format!(
+            r#"<p:par><p:cTn id="{id}" fill="hold"><p:stCondLst>{conds}</p:stCondLst><p:childTnLst>{inner}</p:childTnLst></p:cTn></p:par>"#
+        )
+    };
+    let at = |d: &str| format!(r#"<p:cond delay="{d}"/>"#);
+    let grow = r#"<p:par><p:cTn id="5" presetID="6" presetClass="emph" presetSubtype="0" fill="hold" grpId="0" nodeType="clickEffect"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:animScale><p:cBhvr><p:cTn id="6" dur="2000" fill="hold"/><p:tgtEl><p:spTgt spid="2"/></p:tgtEl></p:cBhvr><p:by x="150000" y="150000"/></p:animScale></p:childTnLst></p:cTn></p:par>"#;
+    let spin = r#"<p:par><p:cTn id="8" presetID="8" presetClass="emph" presetSubtype="0" fill="hold" grpId="0" nodeType="afterEffect"><p:stCondLst><p:cond delay="500"/></p:stCondLst><p:childTnLst><p:animRot by="21600000"><p:cBhvr><p:cTn id="9" dur="500" fill="hold"/><p:tgtEl><p:spTgt spid="3"/></p:tgtEl><p:attrNameLst><p:attrName>r</p:attrName></p:attrNameLst></p:cBhvr></p:animRot></p:childTnLst></p:cTn></p:par>"#;
+    let click = par(3, &at("indefinite"), &(par(4, &at("0"), grow) + &par(7, &at("2000"), spin)));
+    let markup = format!(
+        r#"<p:timing {NS}><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst><p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst>{click}</p:childTnLst></p:cTn><p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst><p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst><p:bldLst><p:bldP spid="2" grpId="0" animBg="1"/><p:bldP spid="3" grpId="0"/></p:bldLst></p:timing>"#
+    );
+    let from = parse_element(&markup).unwrap();
+    let mut v = open(&[&["One", "Two"]]);
+    let frames = v.slides()[0].frames.clone();
+    let mut read = Timing::read(&from);
+    assert!(read.write(&frames).unwrap().same_content(&from));
+    // A change to one leaves the other's markup alone, and what comes after it later by as much.
+    read.change(
+        &Op::Set { on: vec![(0, 0)], start: None, delay_ms: Some(250), duration_ms: Some(3000), repeat: None, path: None },
+        &frames,
+    )
+    .unwrap();
+    let now = read.write(&frames).unwrap().to_xml_string();
+    assert!(now.contains(r#"<p:cond delay="3250"/>"#) && now.contains(r#"dur="3000""#), "{now}");
+    let new = add(&mut v, 2, Start::Click);
+    assert_eq!(new, (0, 0));
+    // A new list has the same nodes around it.
+    let made = v.slides()[0].origin.get().unwrap().child(P, "timing").unwrap().to_xml_string();
+    for part in [
+        r#"restart="never" nodeType="tmRoot""#,
+        r#"<p:seq concurrent="1" nextAc="seek">"#,
+        r#"nodeType="mainSeq""#,
+        r#"evt="onNext""#,
+        r#"<p:bldP spid="2" grpId="0"/>"#,
+    ] {
+        assert!(made.contains(part), "{part} in {made}");
+    }
+}
+
+#[test]
+fn effects_start_on_clicks_with_and_after_each_other() {
+    let mut v = open(&[&["One", "Two", "Three"]]);
+    add(&mut v, 2, Start::Click);
+    add(&mut v, 3, Start::With);
+    add(&mut v, 4, Start::After);
+    add(&mut v, 2, Start::Click);
+    let set = |on: Place, delay_ms, duration_ms| Op::Set { on: vec![on], start: None, delay_ms, duration_ms, repeat: None, path: None };
+    v.animate(0, &set((0, 1), Some(300), Some(1000))).unwrap();
+    let all = ["2 entr Click 0+500", "3 entr With 300+1000", "4 entr After 0+500", "2 entr Click 0+500"];
+    assert_eq!(told(&v), all);
+    let markup = timing(&v);
+    // The third waits for both before it.
+    assert!(markup.contains(r#"<p:cond delay="1300"/>"#), "{markup}");
+    assert_eq!(markup.matches(r#"<p:cond delay="indefinite"/>"#).count(), 2);
+    assert!(markup.contains(r#"<p:bldP spid="2" grpId="1"/>"#), "a second one on a shape has a number of its own: {markup}");
+    let mut v = reopen(&mut v);
+    assert_eq!(told(&v), all);
+    // Moved first, it starts with the slide.
+    v.animate(0, &Op::Move { on: vec![(0, 2)], to: 0 }).unwrap();
+    assert_eq!(told(&v)[0], "4 entr After 0+500");
+    assert!(
+        timing(&v).contains(r#"<p:cond delay="indefinite"/><p:cond evt="onBegin" delay="0"><p:tn val="2"/></p:cond>"#),
+        "{}",
+        timing(&v)
+    );
+    assert_eq!(told(&reopen(&mut v))[0], "4 entr After 0+500");
+    v.animate(0, &Op::Remove { on: vec![(0, 0), (0, 1), (0, 2), (0, 3)] }).unwrap();
+    assert_eq!(timing(&v), "");
+    assert!(v.undo());
+    assert_eq!(told(&v).len(), 4);
+}
+
+#[test]
+fn an_exit_hides_at_its_end_however_long_it_is() {
+    let mut v = open(&[&["One"]]);
+    let op = Op::Add { frame: 2, paragraphs: false, markup: fade("exit", 500), start: Start::Click, trigger: None, at: None };
+    v.animate(0, &op).unwrap();
+    v.animate(0, &Op::Set { on: vec![(0, 0)], start: None, delay_ms: None, duration_ms: Some(2000), repeat: Some(3.0), path: None })
+        .unwrap();
+    let markup = timing(&v);
+    assert!(
+        markup.contains(r#"dur="2000""#) && markup.contains(r#"<p:cond delay="1999"/>"#) && markup.contains(r#"dur="1" fill="hold""#),
+        "{markup}"
+    );
+    assert!(markup.contains(r#"repeatCount="3000""#));
+    assert_eq!(v.animations(0)[0].effects[0].repeat, 3.0);
+    // Another look keeps when and how often it plays.
+    v.animate(
+        0,
+        &Op::Set { on: vec![(0, 0)], start: Some(Start::After), delay_ms: Some(100), duration_ms: None, repeat: None, path: None },
+    )
+    .unwrap();
+    v.animate(0, &Op::Replace { on: vec![(0, 0)], markup: fade("entr", 700) }).unwrap();
+    assert_eq!(told(&v), ["2 entr After 100+700"]);
+    assert_eq!(v.animations(0)[0].effects[0].repeat, 3.0);
+}
+
+#[test]
+fn a_shapes_click_has_a_list_of_its_own() {
+    let mut v = open(&[&["Button", "One", "Two"]]);
+    add(&mut v, 3, Start::Click);
+    let op = Op::Add { frame: 4, paragraphs: false, markup: fade("entr", 500), start: Start::With, trigger: Some(2), at: None };
+    assert_eq!(v.animate(0, &op).unwrap(), [(1, 0)]);
+    assert_eq!(told(&reopen(&mut v)), ["3 entr Click 0+500", "on 2: 4 entr Click 0+500"]);
+    let markup = timing(&v);
+    assert!(
+        markup.contains(r#"nodeType="interactiveSeq"><p:stCondLst><p:cond evt="onClick" delay="0"><p:tgtEl><p:spTgt spid="2"/>"#),
+        "{markup}"
+    );
+    v.animate(0, &Op::Trigger { on: vec![(1, 0)], trigger: None }).unwrap();
+    assert_eq!(told(&v), ["3 entr Click 0+500", "4 entr Click 0+500"]);
+    assert!(v.undo());
+    // Without the button nothing can start it.
+    v.set_active(0);
+    v.select_frames(vec![2]);
+    v.delete_frames();
+    assert_eq!(told(&v), ["3 entr Click 0+500"]);
+    assert!(v.undo());
+    assert_eq!(told(&v).len(), 2);
+}
+
+#[test]
+fn paragraphs_play_one_by_one_and_stay_with_their_text() {
+    let mut v = open(&[&["One\nTwo\nThree"]]);
+    let op = Op::Add { frame: 2, paragraphs: true, markup: fade("entr", 500), start: Start::Click, trigger: None, at: None };
+    assert_eq!(v.animate(0, &op).unwrap().len(), 3);
+    assert!(timing(&v).contains(r#"<p:bldP spid="2" grpId="0" build="p"/>"#), "{}", timing(&v));
+    let at = |v: &mut SlidesView, p: u32, i: u32| {
+        v.set_active(0);
+        assert!(v.select_text(2, Selection::caret(Pos::new(Path::top(p), i))));
+    };
+    // A new paragraph after the first plays after it.
+    at(&mut v, 0, 3);
+    v.enter();
+    v.insert_text("Between");
+    let on = |v: &SlidesView| told(v).iter().map(|t| t.split(' ').next().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(on(&v), ["2p0", "2p1", "2p2", "2p3"]);
+    v.animate(0, &Op::Remove { on: vec![(0, 1)] }).unwrap();
+    // One put in before others moves theirs.
+    at(&mut v, 2, 0);
+    v.enter();
+    assert_eq!(on(&v), ["2p0", "2p3", "2p4"]);
+    // Joined to the one before, it goes.
+    at(&mut v, 4, 0);
+    v.backspace(false);
+    assert_eq!(on(&v), ["2p0", "2p3"]);
+}
+
+#[test]
+fn copies_are_animated_as_well() {
+    let mut v = open(&[&["One", "Two"], &["Else"]]);
+    add(&mut v, 2, Start::Click);
+    add(&mut v, 3, Start::With);
+    v.set_active(0);
+    v.select_frames(vec![3]);
+    v.duplicate_frames();
+    let copy = v.selection().frames[0];
+    assert_eq!(told(&v)[2], format!("{copy} entr With 0+500"));
+    v.select_frames(vec![2]);
+    let clipboard = v.copy_frames();
+    v.set_active(1);
+    assert!(v.paste_frames(&clipboard));
+    assert_eq!(v.animations(1)[0].effects.len(), 1);
+    v.duplicate_slides(&[0]);
+    assert_eq!(v.animations(1)[0].effects.len(), 3);
+    // Grouped, they can't move on their own.
+    let mut host = FixedMeasurer::default();
+    v.set_active(0);
+    v.select_frames(vec![2, 3]);
+    v.group(&mut host);
+    assert_eq!(told(&v), [format!("{copy} entr With 0+500")]);
+}
+
+#[test]
+fn what_is_not_an_animation_is_refused() {
+    let mut v = open(&[&["One"]]);
+    let add = |frame: u32, markup: String| Op::Add { frame, paragraphs: false, markup, start: Start::Click, trigger: None, at: None };
+    for bad in
+        ["", "<p:cTn/>", "x", &fade("mediacall", 5), &fade("entr", 5).replace("<p:spTgt/>", r#"<p:spTgt xmlns:r="urn:r" r:id="1"/>"#)]
+    {
+        assert!(v.animate(0, &add(2, bad.into())).is_err(), "{bad}");
+    }
+    assert!(v.animate(0, &add(9, fade("entr", 5))).is_err());
+    assert!(v.animate(0, &Op::Remove { on: vec![(0, 0)] }).is_err());
+    let line = r#"<p:cTn presetID="42" presetClass="path" fill="hold"><p:childTnLst><p:animMotion origin="layout" path="M 0 0 L 0 0.25" pathEditMode="relative" ptsTypes="AA"><p:cBhvr><p:cTn dur="2000" fill="hold"/><p:tgtEl><p:spTgt/></p:tgtEl></p:cBhvr><p:rCtr x="0" y="12500"/></p:animMotion></p:childTnLst></p:cTn>"#;
+    v.animate(0, &add(2, line.replacen("<p:cTn ", &format!("<p:cTn {NS} "), 1))).unwrap();
+    let path =
+        |path: &str| Op::Set { on: vec![(0, 0)], start: None, delay_ms: None, duration_ms: None, repeat: None, path: Some(path.into()) };
+    assert!(v.animate(0, &path("M 0 0 <x/>")).is_err() && v.animate(0, &path("")).is_err());
+    v.animate(0, &path("M 0 0 L 0.5 -1.5E-6 E")).unwrap();
+    assert_eq!(v.animations(0)[0].effects[0].path.as_deref(), Some("M 0 0 L 0.5 -1.5E-6 E"));
+    assert!(!timing(&v).contains("rCtr") && !timing(&v).contains("ptsTypes"));
+}
+
+fn room(first: impl FnOnce(&mut SlidesView)) -> TestRoom<SlidesView> {
+    let mut v = open(&[&["One", "Two", "Three"]]);
+    first(&mut v);
+    let bytes = v.save().unwrap();
+    TestRoom::from_views((0..2).map(|_| SlidesView::open(&bytes).unwrap()).collect())
+}
+
+fn agree(room: &mut TestRoom<SlidesView>) -> Vec<String> {
+    room.sync();
+    assert_eq!(told(&room.views[0]), told(&room.views[1]));
+    assert!(merge::same(&room.views[0].slides()[0], &room.views[1].slides()[0]));
+    told(&room.views[0])
+}
+
+#[test]
+fn two_people_animating_one_slide_both_count() {
+    let mut room = room(|v| _ = add(v, 2, Start::Click));
+    let [a, b] = room.views.as_mut_slice() else { panic!() };
+    add(a, 3, Start::Click);
+    a.set_background(&[0], Some(&crate::view::Background::Color { hex: "FF0000".into() }));
+    add(b, 4, Start::With);
+    b.animate(0, &Op::Set { on: vec![(0, 0)], start: None, delay_ms: Some(900), duration_ms: None, repeat: None, path: None }).unwrap();
+    assert_eq!(agree(&mut room), ["2 entr Click 900+500", "4 entr With 0+500", "3 entr Click 0+500"]);
+    assert!(room.views.iter().all(|v| v.collab_lost() == serde_json::json!([])));
+    // A shape one deletes takes along what the other had it do.
+    let [a, b] = room.views.as_mut_slice() else { panic!() };
+    a.set_active(0);
+    a.select_frames(vec![3]);
+    a.delete_frames();
+    b.animate(0, &Op::Set { on: vec![(0, 2)], start: None, delay_ms: Some(50), duration_ms: None, repeat: None, path: None }).unwrap();
+    assert_eq!(agree(&mut room).len(), 2);
+    assert_eq!(room.views[1].collab_lost(), serde_json::json!([]));
+    // Two delays for one: the first counts, and the second can be put back.
+    for (i, ms) in [(0, 10), (1, 20)] {
+        let op = Op::Set { on: vec![(0, 0)], start: None, delay_ms: Some(ms), duration_ms: None, repeat: None, path: None };
+        room.views[i].animate(0, &op).unwrap();
+    }
+    assert_eq!(agree(&mut room)[0], "2 entr Click 10+500");
+    let lost = room.views[1].collab_lost();
+    assert!(room.views[1].collab_restore(lost[0]["id"].as_u64().unwrap()));
+    assert_eq!(agree(&mut room)[0], "2 entr Click 20+500");
+}
+
+#[test]
+fn animations_are_recovered_and_an_agents_undone() {
+    let mut v = open(&[&["One", "Two"]]);
+    let mut crashed = reopen(&mut v);
+    v.recovery_start();
+    add(&mut v, 2, Start::Click);
+    add(&mut v, 3, Start::After);
+    let JournalTake::Delta(log) = v.recovery_take() else { panic!("a log") };
+    assert!(crashed.recovery_apply(&log));
+    assert_eq!(told(&reopen(&mut crashed)), told(&v));
+
+    let mut room = room(|_| {});
+    room.views[0].collab_watch("c1");
+    add(&mut room.views[1], 2, Start::Click);
+    room.sync();
+    add(&mut room.views[0], 3, Start::Click);
+    room.sync();
+    room.views[0].collab_undo("c1", 0, false);
+    assert_eq!(agree(&mut room), ["3 entr Click 0+500"]);
+}

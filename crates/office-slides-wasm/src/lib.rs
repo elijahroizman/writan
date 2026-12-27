@@ -87,6 +87,7 @@ enum Cmd {
     Footers { indexes: Vec<usize>, show: office_slides::view::Footers },
     FootersOnTitles { on: bool },
     FirstNumber { number: u32 },
+    Animate { index: usize, op: office_slides::timing::Op },
     Transition { indexes: Vec<usize>, transition: Option<office_slides::Transition> },
     BeginEdit { id: u32, x: Option<f64>, y: Option<f64> },
     EndEdit,
@@ -293,6 +294,12 @@ impl SlidesDoc {
     #[wasm_bindgen(js_name = commentedWords)]
     pub fn commented_words(&mut self) -> String {
         json(&self.view.commented_words(&mut JsMeasurer(&self.host)))
+    }
+
+    /// A slide's animations in the order they play, `[{ trigger, effects }]`: the slide's own clicks' first,
+    /// then what a click on each shape starts.
+    pub fn animations(&self, index: usize) -> String {
+        json(&self.view.animations(index))
     }
 
     #[wasm_bindgen(js_name = chartInfo)]
@@ -542,6 +549,12 @@ impl SlidesDoc {
             Cmd::Footers { indexes, show } => v.set_footers(&indexes, &show),
             Cmd::FootersOnTitles { on } => v.set_title_footers(on),
             Cmd::FirstNumber { number } => v.set_first_number(number),
+            Cmd::Animate { index, op } => {
+                out = match v.animate(index, &op) {
+                    Ok(places) => serde_json::json!({ "places": places }),
+                    Err(error) => serde_json::json!({ "error": error }),
+                };
+            }
             Cmd::Transition { indexes, transition } => v.set_transition(&indexes, transition),
             Cmd::BeginEdit { id, x, y } => out = serde_json::json!(v.begin_edit(&mut m, id, x.zip(y))),
             Cmd::EndEdit => v.end_edit(),
