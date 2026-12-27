@@ -2706,6 +2706,7 @@ fn shift_rules(s: &mut Sheet, target: &str, local: bool, axis: Axis, at: u32, n:
         }
         changed = true;
     }
+    changed |= local && shift_breaks(&mut root, if rows { "rowBreaks" } else { "colBreaks" }, at, n, max);
     for el in root.elements_mut().filter(|e| matches!(e.local.as_str(), "conditionalFormatting" | "dataValidations" | "extLst")) {
         walk(el, &sqref, &rebase, &formula, (0, 0));
         changed = true;
@@ -2717,6 +2718,33 @@ fn shift_rules(s: &mut Sheet, target: &str, local: bool, axis: Axis, at: u32, n:
         crate::rules::prune_ext(&mut root);
         s.origin = office_core::model::Origin::new(root);
     }
+}
+
+/// Moves the page breaks in `list` with the rows or columns they come before. One before a deleted
+/// row goes to the row that takes its place.
+fn shift_breaks(root: &mut office_core::xml::Element, list: &str, at: u32, n: i64, max: u32) -> bool {
+    use office_core::xml::Node;
+    let Some(breaks) = root.child_mut(ns::X, list) else { return false };
+    let mut seen = std::collections::HashSet::new();
+    breaks.children.retain_mut(|node| {
+        let Node::Element(brk) = node else { return true };
+        let Some(id) = brk.attr("id").and_then(|v| v.parse::<u32>().ok()) else { return true };
+        let to = if id < at { i64::from(id) } else { i64::from(id).saturating_add(n).max(i64::from(at)) };
+        if to != i64::from(id) {
+            brk.set_attr("", "id", to.to_string());
+        }
+        to > 0 && to < i64::from(max) && seen.insert(to)
+    });
+    let count = breaks.children_named(ns::X, "brk").count();
+    if count == 0 {
+        root.remove_children(ns::X, list);
+        return true;
+    }
+    let manual =
+        breaks.children_named(ns::X, "brk").filter(|b| b.attr("man").and_then(office_core::units::parse_bool) == Some(true)).count();
+    breaks.set_attr("", "count", count.to_string());
+    breaks.set_attr("", "manualBreakCount", manual.to_string());
+    true
 }
 
 /// A date as typed into a cell (`2026-01-31`, `1/31/2026` or `31.01.2026`), and the format it was typed in.

@@ -31,7 +31,8 @@ pub fn render_document_to_pdf(
 #[wasm_bindgen(js_name = renderSheetPages)]
 pub fn render_sheet_pages(doc_json: &str, pages: &js_sys::Array, font_pack: &js_sys::Uint8Array) -> Result<js_sys::Uint8Array, JsError> {
     let doc: PdfDocumentInput = serde_json::from_str(doc_json)?;
-    if pages.length() as usize != doc.pages.len() {
+    let packed = doc.pages.iter().map(|p| 1 + p.parts.iter().filter(|part| part.packed).count()).sum::<usize>();
+    if pages.length() as usize != packed {
         return Err(JsError::new("Sheet page count does not match the document"));
     }
     let out = {

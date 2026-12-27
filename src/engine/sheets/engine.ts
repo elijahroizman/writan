@@ -9,6 +9,7 @@ import { loadOnDemand, sendOnDemandIfWanted, stopWaiting } from '../onDemand'
 import { BASE_FONTS } from '../preload'
 import type { PaintItem, PaintStyle } from '../paint'
 import type { SheetClipboard } from './clipboard'
+import type { HeaderPart, PageFields, PageSetup } from './pages'
 import type { SheetsDoc } from '../wasm/office_sheets_wasm'
 
 /** A clipped, single-span cell, or one escaped decoration or rich group. */
@@ -634,6 +635,25 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   /** The parts of a sheet to print, each from a page of its own. None when it's empty. */
   printRanges(sheet: number, measure: Pick<typeof host, 'width' | 'metrics'>): PrintRange[] {
     return JSON.parse(this.doc.printRanges(sheet, measure)) as PrintRange[]
+  }
+
+  /** How a sheet goes on paper. */
+  pageSetup(sheet: number): PageSetup {
+    return JSON.parse(this.doc.pageSetup(sheet)) as PageSetup
+  }
+
+  /** Lays out a page's header or footer, `width` pixels across. */
+  headerItems(sheet: number, place: { of: 'usual' | 'first' | 'even'; footer: boolean }, fields: PageFields, width: number, measure: Pick<typeof host, 'width' | 'metrics'>) {
+    const out = JSON.parse(this.doc.headerItems(sheet, JSON.stringify(place), JSON.stringify(fields), width, measure)) as { height: number; items: HeaderPart['items'] }
+    this.takeStyles()
+    return out
+  }
+
+  /** The style of the workbook's normal text, for the headings on paper. */
+  normalStyle(): number {
+    const id = this.doc.normalStyle()
+    this.takeStyles()
+    return id
   }
 
   /** A sheet's pictures, placed once per change. */
