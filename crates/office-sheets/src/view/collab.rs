@@ -1173,8 +1173,8 @@ impl SheetsView {
         let mut root = root.clone();
         for cf in root.elements_mut().filter(|e| e.is(ns::X, "conditionalFormatting")) {
             for rule in cf.elements_mut().filter(|e| e.is(ns::X, "cfRule")) {
-                if let Some(d) = newer(rule).and_then(|i| styles?.dxf(i)) {
-                    rule.set_attr("", "dxfId", format!("#{}", crate::styles::write_dxf(d).to_xml_string()));
+                if let Some(d) = newer(rule).and_then(|i| styles?.dxf_markup(i)) {
+                    rule.set_attr("", "dxfId", format!("#{}", d.to_xml_string()));
                 }
             }
         }
@@ -1182,7 +1182,7 @@ impl SheetsView {
     }
 
     /// A sent sheet's markup in this copy's terms: each format sent whole finds or takes an index.
-    fn real_origin(&mut self, origin: Origin) -> Origin {
+    pub(super) fn real_origin(&mut self, origin: Origin) -> Origin {
         let origin = self.real_columns(origin);
         let Some(root) = origin.get() else { return origin };
         let sent = |e: &Element| e.attr("dxfId").is_some_and(|v| v.starts_with('#'));
@@ -1195,7 +1195,7 @@ impl SheetsView {
                 let Some(xml) = rule.attr("dxfId").and_then(|v| v.strip_prefix('#')).map(str::to_string) else { continue };
                 match office_core::xml::parse_element(&xml) {
                     Ok(el) => {
-                        let i = crate::excel_mut(&mut self.doc).styles.add_dxf(&crate::styles::read_dxf(&el));
+                        let i = crate::excel_mut(&mut self.doc).styles.add_dxf_markup(&el);
                         rule.set_attr("", "dxfId", i.to_string());
                     }
                     Err(_) => {

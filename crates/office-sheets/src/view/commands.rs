@@ -13,7 +13,7 @@ use office_engine::collab::{self, Stays};
 use serde::{Deserialize, Serialize};
 
 use super::charts::RefMove;
-use super::follow::{within, Place};
+use super::follow::{within, Place, PLACES};
 use super::{CStep, SheetSel, SheetsView};
 use crate::formula::{MovedRange, RefPart, Reference};
 use crate::{format_of, set_format, DateSystem, DefinedName};
@@ -61,9 +61,9 @@ pub struct ClipboardRange {
     formats: Vec<crate::CellFormat>,
     /// Whether the formats go with the cells. A CSV file's don't.
     styled: bool,
-    /// Their links and comments, as markup.
+    /// Their links, comments and rules, as a sheet's markup with only those.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    carried: Vec<String>,
+    carried: Vec<(Place, String)>,
 }
 
 /// A copied cell: its column, its format's place in the list, and what it holds.
@@ -1042,7 +1042,7 @@ impl SheetsView {
         let merges = self.sheets().get(sheet).map_or(&[][..], |s| &s.merges);
         let merged = merges.iter().filter(|m| parts.iter().any(|p| p.contains(m.start))).copied();
         let parts: Vec<Range> = parts.iter().copied().chain(merged).collect();
-        self.carry(sheet, &parts, false, &[]);
+        self.carry(sheet, &parts, &[Place::Link], &[]);
         self.end_group();
     }
 
@@ -1704,7 +1704,7 @@ impl SheetsView {
             Vec::new()
         };
         let mut carried = if styled { super::carried::read(&clipboard.carried) } else { Vec::new() };
-        carried.retain(|(_, on, _)| within(on, source) == Some(*on));
+        carried.retain(|(_, on, _)| on.iter().all(|r| within(r, source) == Some(*r)));
         let held = (clipboard.rows.iter().map(|r| r.1.len()).sum::<usize>() + carried.len()).max(1);
         // How many times the block goes down and across: once, unless the selection is a whole
         // number of blocks.
@@ -1859,23 +1859,28 @@ impl SheetsView {
                 let last = cells.last().map_or(at.start.row, |c| c.row);
                 let parts =
                     if single { self.visible_parts(sheet, Range { end: CellRef::new(last, at.end.col), ..at }) } else { vec![tiled] };
+                let tiles: Vec<(u32, u32)> = (0..down).flat_map(|r| (0..across).map(move |c| (r, c))).collect();
+                let there = |on: &Range, &(r, c): &(u32, u32)| {
+                    let (row, col) = (at.start.row + r * source.rows(), at.start.col + c * source.cols());
+                    let to = |c: CellRef| CellRef::new(row + (c.row - source.start.row), col + (c.col - source.start.col));
+                    within(&Range { start: to(on.start), end: to(on.end) }, tiled)
+                };
                 let mut put = Vec::new();
                 for (place, on, e) in &carried {
-                    match (single, place) {
-                        (true, Place::Comment) => put.extend(cells.iter().map(|&c| (*place, Range { start: c, end: c }, e))),
-                        (true, _) => put.extend(parts.iter().map(|&p| (*place, p, e))),
-                        (false, _) => {
-                            for (r, c) in (0..down).flat_map(|r| (0..across).map(move |c| (r, c))) {
-                                let (row, col) = (at.start.row + r * source.rows(), at.start.col + c * source.cols());
-                                let to = |c: CellRef| CellRef::new(row + (c.row - source.start.row), col + (c.col - source.start.col));
-                                let there = Range { start: to(on.start), end: to(on.end) };
-                                put.extend(within(&there, tiled).map(|there| (*place, there, e)));
-                            }
-                        }
+                    let on: Vec<Range> = match place {
+                        Place::Comment if single => cells.iter().map(|&c| Range { start: c, end: c }).collect(),
+                        _ if single => parts.clone(),
+                        _ => tiles.iter().flat_map(|tile| on.iter().filter_map(move |on| there(on, tile))).collect(),
+                    };
+                    match place {
+                        // Each cell has its own, and a rule can be on many at once.
+                        Place::Comment | Place::Link => put.extend(on.into_iter().map(|on| (*place, vec![on], e))),
+                        _ if !on.is_empty() => put.push((*place, on, e)),
+                        _ => {}
                     }
                 }
                 came = put.len() >= carried.len();
-                came &= self.carry(sheet, &parts, true, &put);
+                came &= self.carry(sheet, &parts, &PLACES, &put);
             }
             self.end_group();
             return clipboard.move_id.filter(|_| came);

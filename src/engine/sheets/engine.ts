@@ -439,6 +439,38 @@ export interface CellComment extends CellPost {
   note: boolean
   resolved: boolean
   replies: CellPost[]
+  /** How a note looks. */
+  look?: NoteLook
+}
+
+/** How a note's box and text look (`comments::NoteView` in Rust). */
+export interface NoteLook {
+  /** The box shows also when the pointer isn't on its cell. */
+  shown: boolean
+  /** From its cell, the column and row of the box's first corner and how far in those it is, and of its last:
+   * column, pixels, row, pixels, and the same again. */
+  anchor: number[]
+  /** A CSS color, or `none`. */
+  fill: string
+  /** What comes before the text: who wrote it, as Excel has it. */
+  before?: string
+  /** That and the text in parts that look different. None when they're as in every new note. */
+  runs?: NoteRun[]
+}
+
+export interface NoteRun extends NoteFormat {
+  text: string
+}
+
+/** How some of a note's text looks. An empty color is the usual one. */
+export interface NoteFormat {
+  bold?: boolean
+  italic?: boolean
+  underline?: boolean
+  strike?: boolean
+  font?: string
+  size?: number
+  color?: string
 }
 
 /** What to do with a comment (`comments::CommentOp` in Rust). `on` is a comment's id, and `post` a reply's. */
@@ -448,6 +480,12 @@ export type CellCommentOp =
   | { do: 'edit'; on: string; post?: string; text: string }
   | { do: 'resolve'; on: string; resolved: boolean }
   | { do: 'delete'; on: string; post?: string }
+  | { do: 'show'; on: string; shown: boolean }
+  | { do: 'showAll'; shown: boolean }
+  | { do: 'place'; on: string; anchor: number[] }
+  | { do: 'fill'; on: string; color: string }
+  | { do: 'format'; on: string; range?: [number, number]; look: NoteFormat }
+  | { do: 'convert'; on: string }
 
 /** Data validation as the inspector edits it (`rules::ValidationSpec` in Rust). */
 export interface ValidationSpec {
@@ -931,7 +969,7 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   /** Changes a comment, or says why it can't. */
   comment(sheet: number, op: CellCommentOp): string | null {
     // Excel's ids and times.
-    const made = op.do === 'add' || op.do === 'reply' ? { id: `{${crypto.randomUUID().toUpperCase()}}`, date: new Date().toISOString().replace(/\dZ$/, '') } : {}
+    const made = op.do === 'add' || op.do === 'reply' || op.do === 'convert' ? { id: `{${crypto.randomUUID().toUpperCase()}}`, date: new Date().toISOString().replace(/\dZ$/, '') } : {}
     return this.run<{ error?: string } | null>({ cmd: 'comment', sheet, op: { ...op, ...made } })?.error ?? null
   }
 
