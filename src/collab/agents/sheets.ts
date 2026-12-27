@@ -371,12 +371,10 @@ export function readSheets(e: SheetsEngine, args: Args): string {
   const [rowsOff, colsOff] = [hidden(g.heights, (i) => String(i + 1)), hidden(g.widths, columnName)]
   if (rowsOff) out.push(`Hidden rows: ${rowsOff}.`)
   if (colsOff) out.push(`Hidden columns: ${colsOff}.`)
-  const comments = e.commentsOf(s).filter((c) => c.end[0] >= r0 && c.row <= r1 && c.end[1] >= c0 && c.col <= c1)
-  if (comments.length) out.push('', 'Comments:', ...comments.map(describeComment))
-}
-
   if (g.rowGroups) out.push(`Groups of rows: ${groupList(g.rowGroups, true)}.`)
   if (g.colGroups) out.push(`Groups of columns: ${groupList(g.colGroups, false)}.`)
+  const comments = e.commentsOf(s).filter((c) => c.end[0] >= r0 && c.row <= r1 && c.end[1] >= c0 && c.col <= c1)
+  if (comments.length) out.push('', 'Comments:', ...comments.map(describeComment))
   const charts = e.chartsOf(s)
   if (charts.length) out.push('', 'Charts:', ...charts.map((c, i) => `- ${describeChart(c, i + 1)}`))
   return out.join('\n')
@@ -639,6 +637,7 @@ export function sheetsTool(e: SheetsEngine, name: string, args: Args, author: st
       const rows = rowText !== undefined
       const [from, end] = span((rowText ?? colText)!, rows)
       const to = Math.min(end, e.geometryOf(s).info[rows ? 'rows' : 'cols'] - 1)
+      if (from > to) throw new ToolError(`The sheet ends at ${rows ? `row ${to + 1}` : `column ${columnName(to)}`}.`)
       const [group, folded] = [bool(args, 'group'), bool(args, 'folded')]
       if (group === undefined && folded === undefined) throw new ToolError('Give group, folded or both.')
       const run = (cmd: Record<string, unknown> & { cmd: string }) => {
