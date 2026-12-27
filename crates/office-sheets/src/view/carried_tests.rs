@@ -329,3 +329,23 @@ fn two_people_put_one_rule_on_more_cells() {
         }
     }
 }
+
+#[test]
+fn rules_two_people_copy_to_one_cell_have_ids_of_their_own() {
+    let mut v = with_rules();
+    // Filled cells would conflict, and only one paste would count.
+    v.clear(0, range("A1:A4"));
+    v.add_sheet();
+    let bytes = v.save().unwrap();
+    let mut room = TestRoom::from_views((0..2).map(|_| SheetsView::open(&bytes, "Book.xlsx").unwrap()).collect());
+    for (v, from) in room.views.iter_mut().zip(["A1", "A1:A2"]) {
+        let (text, cells) = v.copy(0, range(from), None);
+        v.paste(1, range("C1"), &text, cells);
+    }
+    room.send(0);
+    room.send(1);
+    room.sync();
+    let root = room.views[0].sheets()[1].origin.get().unwrap();
+    let ids: Vec<&str> = Place::ExtFormat.all(root).iter().flat_map(|e| e.elements()).filter_map(|r| r.attr("id")).collect();
+    assert!(ids.len() == 2 && ids[0] != ids[1], "{ids:?}");
+}
