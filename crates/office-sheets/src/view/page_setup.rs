@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use office_core::drawing::Color;
-use office_core::formats::xlsx::drawings::VML;
+use office_core::formats::xlsx::header_pictures;
 use office_core::formats::xlsx::props::{escape, read_color, unescape};
 use office_core::model::{Document, Kind, Origin, Range, Sheet};
 use office_core::units::parse_bool;
@@ -25,7 +25,6 @@ use super::{style_of, CStep, SheetsView};
 use crate::rules::WORKSHEET;
 use crate::{CellFormat, DefinedName, Font, MAX_COLS, MAX_ROWS};
 
-const VML_OFFICE: &str = "urn:schemas-microsoft-com:office:office";
 /// Excel's own names for what a sheet prints and repeats on each page.
 pub(super) const PRINT_AREA: &str = "Print_Area";
 const PRINT_TITLES: &str = "Print_Titles";
@@ -171,6 +170,8 @@ pub struct PagePatch {
     pub no_breaks: bool,
     /// Headers and footers by their names in the file (`oddHeader`), in Excel's codes.
     pub texts: BTreeMap<String, String>,
+    /// Pictures in them, by their places. None for none.
+    pub pictures: BTreeMap<String, Option<HeaderPicture>>,
     pub different_first: Option<bool>,
     pub different_even: Option<bool>,
 }
@@ -185,6 +186,9 @@ pub struct HeaderTexts {
     pub even: Option<[String; 2]>,
     /// The first page's and even pages' as the file has them, on or not.
     pub kept: [[String; 2]; 2],
+    /// The pictures in them, by the place each is in: `LH` for the usual header's left, `CFEVEN` for the middle of
+    /// even pages' footer.
+    pub pictures: BTreeMap<String, HeaderPicture>,
     /// They don't shrink with the sheet, or don't line up with its margins.
     pub own_size: bool,
     pub own_margins: bool,
@@ -317,6 +321,7 @@ fn texts(root: &Element) -> HeaderTexts {
         first: (on("differentFirst") == Some(true)).then(|| pair("firstHeader", "firstFooter")),
         even: (on("differentOddEven") == Some(true)).then(|| pair("evenHeader", "evenFooter")),
         kept: [pair("firstHeader", "firstFooter"), pair("evenHeader", "evenFooter")],
+        pictures: pictures(root),
         own_size: on("scaleWithDoc") == Some(false),
         own_margins: on("alignWithMargins") == Some(false),
     }
@@ -560,6 +565,26 @@ impl PagePatch {
     }
 
     fn write_texts(&self, root: &mut Element) -> Result<(), String> {
+        for (place, picture) in &self.pictures {
+            let new = match picture {
+                Some(p) if !(p.width > 0.0 && p.height > 0.0 && p.width < 4000.0 && p.height < 4000.0) => {
+                    return Err("A picture in a header is up to 55 inches wide or tall.".into());
+                }
+                Some(p) => {
+                    let mut new = header_pictures::picture(place, &p.media, p.width, p.height);
+                    // What else the file says about the same picture stays.
+                    let old = root.child(ns::X, header_pictures::LIST).into_iter().flat_map(Element::elements);
+                    let old =
+                        old.filter(|o| o.attr("place").is_some_and(|a| a.eq_ignore_ascii_case(place)) && o.attr("media") == Some(&p.media));
+                    if let Some(shape) = old.filter_map(|o| o.attr("shape")).next() {
+                        new.set_attr("", "shape", shape);
+                    }
+                    Some(new)
+                }
+                None => None,
+            };
+            header_pictures::set(root, place, new, WORKSHEET);
+        }
         if self.texts.is_empty() && self.different_first.is_none() && self.different_even.is_none() {
             return Ok(());
         }
@@ -912,23 +937,41 @@ impl SheetsView {
     /// The pictures in a sheet's headers and footers, by the place each is in (`CH` for the header's
     /// middle), with their sizes in pixels.
     fn header_pictures(&self, sheet: usize) -> Vec<(String, String, [f64; 2])> {
-        let read = || {
-            let s = self.sheets().get(sheet)?;
-            let (pkg, part) = (self.doc.package.as_ref()?, s.part.as_ref()?);
-            let id = s.origin.get()?.child(ns::X, "legacyDrawingHF")?.attr_ns(ns::R, "id")?;
-            let (_, drawing) = pkg.related(part, "vmlDrawing").ok()?.into_iter().find(|(r, _)| r.id == id)?;
-            let doc = pkg.xml(&drawing).ok()?;
-            let images = pkg.related(&drawing, office_core::opc::rels::kind::IMAGE).ok()?;
-            let shapes = doc.root.elements().filter(|e| e.is(VML, "shape")).filter_map(|shape| {
-                let rel = shape.child(VML, "imagedata")?.attr_ns(VML_OFFICE, "relid")?;
-                let media = images.iter().find(|(r, _)| r.id == rel)?.1.clone();
-                let size = |k: &str| office_core::formats::xlsx::drawings::style_of(shape, k).and_then(length).map(|pt| pt * 96.0 / 72.0);
-                Some((shape.attr("id")?.to_string(), media, [size("width")?, size("height")?]))
-            });
-            Some(shapes.collect())
-        };
-        read().unwrap_or_default()
+        let root = self.sheets().get(sheet).and_then(|s| s.origin.get());
+        root.map(pictures)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(place, p)| (place, p.media, [p.width, p.height].map(|pt| pt * 96.0 / 72.0)))
+            .collect()
     }
+
+    /// Adds a picture for a header or footer, and gives the id that says which it is.
+    pub fn add_header_picture(&mut self, content_type: &str, bytes: &[u8]) -> String {
+        let id = header_pictures::id_of(bytes);
+        if self.doc.media(&id).is_none() {
+            let data = office_core::model::MediaData::Bytes(bytes.into());
+            self.doc.push_media(office_core::model::Media { id: id.clone(), content_type: content_type.to_string(), data });
+        }
+        id
+    }
+}
+
+/// A picture in a header or footer, its size in points.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HeaderPicture {
+    pub media: String,
+    pub width: f64,
+    pub height: f64,
+}
+
+fn pictures(root: &Element) -> BTreeMap<String, HeaderPicture> {
+    let list = root.child(ns::X, header_pictures::LIST).into_iter().flat_map(Element::elements);
+    list.filter_map(|p| {
+        let size = |k: &str| p.attr(k)?.parse::<f64>().ok();
+        let picture = HeaderPicture { media: p.attr("media")?.to_string(), width: size("width")?, height: size("height")? };
+        Some((p.attr("place")?.to_ascii_uppercase(), picture))
+    })
+    .collect()
 }
 
 /// Which of a sheet's headers and footers.
@@ -1317,5 +1360,57 @@ mod tests {
         assert_eq!((view.page_setup(0).col_breaks, rows(&view)), (vec![6], vec![10, 20]));
         view.shift_cols(0, 0, -6);
         assert!(view.page_setup(0).col_breaks.is_empty(), "a break before the first column is none");
+    }
+
+    /// A picture's smallest bytes that say what it is.
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0";
+
+    fn put(view: &mut SheetsView, place: &str, picture: Option<HeaderPicture>) {
+        let texts = [("oddHeader".to_string(), if picture.is_some() { "&L&G &A".to_string() } else { "&L&A".into() })].into();
+        view.set_page_setup(0, &PagePatch { texts, pictures: [(place.to_string(), picture)].into(), ..Default::default() }).unwrap();
+    }
+
+    #[test]
+    fn header_pictures_go_through_the_file_and_undo() {
+        let mut view = SheetsView::blank(Kind::Sheets);
+        view.set_input(0, office_core::model::CellRef::new(0, 0), "x");
+        let bare = view.save().unwrap();
+        let media = view.add_header_picture("image/png", PNG);
+        let logo = HeaderPicture { media: media.clone(), width: 90.0, height: 30.5 };
+        put(&mut view, "LH", Some(logo.clone()));
+        let markup = |v: &SheetsView| v.sheets()[0].origin.get().unwrap().to_xml_string();
+        let bytes = view.save().unwrap();
+        let mut again = SheetsView::open(&bytes, "b.xlsx").unwrap();
+        assert_eq!(again.page_setup(0).texts.pictures, [("LH".to_string(), logo.clone())].into());
+        assert_eq!(&*again.media(&media).unwrap().0, PNG);
+        assert!(!markup(&view).contains("shape=") && markup(&again).contains("shape="));
+        // It's drawn where it says, and one no one touched is written as it was.
+        let mut paint = again.header_items(
+            &mut office_engine::measure::FixedMeasurer::default(),
+            0,
+            HeaderPlace { of: HeaderOf::Usual, footer: false },
+            &fields(),
+            600.0,
+        );
+        let Some(Item::Group { items, .. }) = paint.items.pop() else { panic!("a section") };
+        assert!(matches!(&items[0], Item::Image { w, media: m, .. } if *w == 120.0 && *m == media));
+        let pkg = |b: &[u8]| office_core::opc::Package::read(b).unwrap();
+        let vml = |b: &[u8]| pkg(b).part("xl/drawings/vmlDrawing1.vml").map(<[u8]>::to_vec).ok();
+        again.set_input(0, office_core::model::CellRef::new(1, 0), "y");
+        assert_eq!(vml(&again.save().unwrap()), vml(&bytes));
+        // Larger, and in a second place: the picture is in the file once.
+        put(&mut again, "LH", Some(HeaderPicture { width: 180.0, ..logo.clone() }));
+        put(&mut again, "CF", Some(logo));
+        let both = again.save().unwrap();
+        let pictures = SheetsView::open(&both, "b.xlsx").unwrap().page_setup(0).texts.pictures;
+        assert_eq!((pictures["LH"].width, pictures.len()), (180.0, 2));
+        assert_eq!(pkg(&both).part_names().filter(|p| p.starts_with("xl/media/")).count(), 1);
+        put(&mut again, "LH", None);
+        put(&mut again, "CF", None);
+        let none = pkg(&again.save().unwrap());
+        assert!(!none.part_names().any(|p| p.contains("vmlDrawing")), "{:?}", none.part_names().collect::<Vec<_>>());
+        assert!(!String::from_utf8(none.part("xl/worksheets/sheet1.xml").unwrap().to_vec()).unwrap().contains("legacyDrawingHF"));
+        view.undo();
+        assert_eq!(view.save().unwrap().len(), bare.len());
     }
 }

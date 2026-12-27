@@ -447,13 +447,20 @@ impl SheetsView {
 
     /// A picture's bytes and media type, by part name.
     pub fn media(&self, part: &str) -> Option<(std::sync::Arc<[u8]>, Option<&str>)> {
+        // One for a header is in the document, not a part.
+        if let Some(office_core::model::Media { content_type, data: office_core::model::MediaData::Bytes(bytes), .. }) =
+            self.doc.media(part)
+        {
+            return Some((bytes.clone(), Some(content_type)));
+        }
         let pkg = self.doc.package.as_ref()?;
         Some((pkg.part_arc(part).ok()?, pkg.content_type(part)))
     }
 
     /// A picture's media type, without inflating its bytes.
     pub fn media_type(&self, part: &str) -> Option<&str> {
-        self.doc.package.as_ref()?.content_type(part)
+        let own = self.doc.media(part).map(|m| m.content_type.as_str());
+        own.or_else(|| self.doc.package.as_ref()?.content_type(part))
     }
 
     /// A sheet's charts as the app draws them.
