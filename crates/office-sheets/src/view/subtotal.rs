@@ -114,6 +114,10 @@ impl SheetsView {
             // One about its own row is a value in the list.
             let others = |a: &Expr| match a {
                 Expr::Ref(r) if r.sheet.is_none() => {
+                    // Which adds up its own column.
+                    if r.start.col != Some(c.col) || r.end.is_some_and(|e| e.col != Some(c.col)) {
+                        return false;
+                    }
                     let ends = r.start.row.zip(r.end.map_or(r.start.row, |e| e.row));
                     let ends = ends.map(|(a, b)| (a.min(b), a.max(b)));
                     ends.is_some_and(|(a, b)| a >= list.start.row && b <= list.end.row && !(a..=b).contains(&row))
@@ -508,10 +512,14 @@ mod tests {
         // Nor is a total under a list one of the list's when it's about something else, or about its own row.
         let mut v = book();
         v.set_input(0, CellRef::new(6, 2), "=SUBTOTAL(9,C8:C12)");
-        v.set_input(0, CellRef::new(5, 2), "=SUBTOTAL(2,A6:A2)");
+        v.set_input(0, CellRef::new(5, 2), "=SUBTOTAL(2,C6:C2)");
         let before = look(&mut v);
         assert!(v.remove_subtotals(0, Range::parse("A1:C6").unwrap()).is_err());
         assert_eq!(look(&mut v), before);
+        // Nor when a filter's list ends over one of another column.
+        v.set_input(0, CellRef::new(6, 2), "=SUBTOTAL(9,F2:F6)");
+        v.toggle_filter(0, Range::parse("A1:C6").unwrap()).unwrap();
+        assert!(v.remove_subtotals(0, at()).is_err());
     }
 
     #[test]
