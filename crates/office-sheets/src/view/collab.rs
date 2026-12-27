@@ -4278,6 +4278,7 @@ mod tests {
             }
             v.set_row_height(0, 1, Some(40.0));
             v.set_row_height(0, 4, Some(30.0));
+            v.set_column_width(0, 1, Some(150.0));
             // It goes and comes back with the rows.
             let rule = crate::rules::RuleSpec {
                 range: turned(rows, "A2:A3").to_string(),
@@ -4314,8 +4315,11 @@ mod tests {
                 |v, _| v.set_row_height(0, 7, Some(60.0)),
                 |v, rows| v.set_row_height(0, if rows { 9 } else { 7 }, Some(60.0)),
             ),
-            // Widths stay on their letters when columns go in or out.
-            ("a width", |v, _| v.set_column_width(0, 2, Some(200.0)), |v, _| v.set_column_width(0, 2, Some(200.0))),
+            (
+                "a width",
+                |v, _| v.set_column_width(0, 2, Some(200.0)),
+                |v, rows| v.set_column_width(0, if rows { 2 } else { 4 }, Some(200.0)),
+            ),
             ("a merge below", |v, rows| merge(v, rows, "A3:B3"), |v, rows| merge(v, rows, "A5:B5")),
             ("a merge across", |v, rows| merge(v, rows, "D1:D2"), |v, rows| merge(v, rows, "D1:D4")),
             ("a merge apart", |v, rows| merge(v, rows, "E1"), |v, rows| merge(v, rows, "E1")),

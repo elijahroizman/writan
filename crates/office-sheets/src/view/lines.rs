@@ -97,20 +97,26 @@ fn turned_width(f: &CellFormat, w: f64) -> f64 {
     }
 }
 
-/// Gives columns `c0..=c1` styles in a sheet's markup, splitting the entries that reach past them.
+/// Gives columns `c0..=c1` styles in a sheet's markup.
 fn set_column_styles(root: &mut Element, unit: CharWidth, c0: u32, c1: u32, mut restyle: impl FnMut(u32) -> u32) {
+    edit_columns(root, unit, c0, c1, |c| match restyle(c.attr("style").and_then(|v| v.parse().ok()).unwrap_or(0)) {
+        0 => {
+            c.remove_attr("", "style");
+        }
+        s => c.set_attr("", "style", s.to_string()),
+    });
+}
+
+/// Changes the markup of columns `c0..=c1`, a run of like ones at a time, splitting the entries that reach
+/// past them.
+pub(super) fn edit_columns(root: &mut Element, unit: CharWidth, c0: u32, c1: u32, mut edit: impl FnMut(&mut Element)) {
     let width = office_core::model::format_number(default_chars(Some(root), unit));
     let old = root.child(ns::X, "cols").cloned().unwrap_or_else(|| Element::new(ns::X, "cols"));
     let n = |c: &Element, k: &str| c.attr(k).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
     let span = |c: &Element, a: u32, b: u32| c.clone().with_attr("", "min", a.to_string()).with_attr("", "max", b.to_string());
     let (first, last) = (c0 + 1, c1 + 1);
     let mut styled = |mut c: Element| {
-        match restyle(n(&c, "style")) {
-            0 => {
-                c.remove_attr("", "style");
-            }
-            s => c.set_attr("", "style", s.to_string()),
-        }
+        edit(&mut c);
         c
     };
     let mut out: Vec<Element> = Vec::new();

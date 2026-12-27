@@ -806,6 +806,23 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     focusCells()
   }
 
+  /** Hiding and showing the rows or columns whose headings are selected. */
+  const lineItems = (): MenuEntry[] => {
+    const { r0, c0, r1, c1 } = engine.range
+    const sheet = engine.state.sheet
+    const g = engine.geometryOf(sheet)
+    if (engine.state.csv) return []
+    const items = (rows: boolean, from: number, to: number): MenuEntry[] => {
+      const what = rows ? 'rows' : 'columns'
+      return [
+        { label: `Hide ${what}`, icon: <EyeOff size={14} />, onSelect: () => tell(`Can’t hide these ${what}`, { cmd: 'hideLines', sheet, rows, from, to, hide: true }) },
+        { label: `Show hidden ${what}`, icon: <Eye size={14} />, disabled: !g.hidesAny(rows, from, to), onSelect: () => run({ cmd: 'hideLines', sheet, rows, from, to, hide: false }) },
+      ]
+    }
+    const [allRows, allCols] = [r0 === 0 && r1 === g.info.rows - 1, c0 === 0 && c1 === g.info.cols - 1]
+    return [...(allCols ? items(true, r0, r1) : []), ...(allRows ? items(false, c0, c1) : [])]
+  }
+
   const cellMenu = (x: number, y: number) => {
     const range = engine.range
     const sheet = engine.state.sheet
@@ -822,6 +839,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         { label: 'Insert column left', icon: <ArrowLeftToLine size={14} />, onSelect: () => run({ cmd: 'shiftCols', sheet, at: range.c0, n: 1 }) },
         { label: 'Delete rows', icon: <Minus size={14} />, separatorBefore: true, onSelect: () => run({ cmd: 'deleteVisibleRows', sheet, from: range.r0, to: range.r1 }) },
         { label: 'Delete columns', icon: <Minus size={14} />, onSelect: () => run({ cmd: 'shiftCols', sheet, at: range.c0, n: -(range.c1 - range.c0 + 1) }) },
+        ...lineItems(),
         { label: cell?.merged ? 'Unmerge' : 'Merge cells', icon: <Merge size={14} />, separatorBefore: true, onSelect: () => run({ cmd: 'merge', sheet, range }) },
         ...(engine.state.csv ? [] : [isFrozen() ? { label: 'Unfreeze panes', icon: <Snowflake size={14} />, onSelect: () => freeze(0, 0) } : { ...freezeItem(), icon: <Snowflake size={14} /> }]),
         ...(engine.state.csv ? [] : [{ label: 'Insert chart…', icon: <ChartColumn size={14} />, separatorBefore: true, onSelect: () => setTimeout(() => chartTypeMenu(x, y)) }]),
@@ -1633,6 +1651,7 @@ const SheetGridSizeSection = memo(function SheetGridSizeSection({
         <Act icon={<ArrowLeftToLine size={15} />} label="Column left" title="Insert column left" onClick={() => onRun({ cmd: 'shiftCols', sheet: engine.state.sheet, at: engine.range.c0, n: 1 })} />
         <Act icon={<ArrowRightToLine size={15} />} label="Column right" title="Insert column right" onClick={() => onRun({ cmd: 'shiftCols', sheet: engine.state.sheet, at: engine.range.c1 + 1, n: 1 })} />
         <DeleteLinesActs engine={engine} onRun={onRun} />
+        <HideLinesActs engine={engine} onRun={onRun} />
       </ActGrid>
       <ActGrid columns={1}>
         <Act
@@ -1666,6 +1685,36 @@ const DeleteLinesActs = memo(function DeleteLinesActs({ engine, onRun }: { engin
     <>
       <Act icon={<Minus size={15} />} label={manyRows ? 'Delete rows' : 'Delete row'} onClick={() => { const r = engine.range; onRun({ cmd: 'deleteVisibleRows', sheet: engine.state.sheet, from: r.r0, to: r.r1 }) }} />
       <Act icon={<Minus size={15} />} label={manyCols ? 'Delete columns' : 'Delete column'} onClick={() => { const r = engine.range; onRun({ cmd: 'shiftCols', sheet: engine.state.sheet, at: r.c0, n: -(r.c1 - r.c0 + 1) }) }} />
+    </>
+  )
+})
+
+/** Hiding the selection's rows or columns, and showing those hidden in it or right beside it. */
+const HideLinesActs = memo(function HideLinesActs({ engine, onRun }: { engine: SheetsEngine; onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown }) {
+  const { manyRows, manyCols, allRows, allCols, rows, cols, csv } = useEngineSelector(
+    engine,
+    (e) => {
+      const { r0, c0, r1, c1 } = e.range
+      const g = e.geometryOf(e.state.sheet)
+      return { manyRows: r1 > r0, manyCols: c1 > c0, allRows: r0 === 0 && r1 === g.info.rows - 1, allCols: c0 === 0 && c1 === g.info.cols - 1, rows: g.hidesAny(true, r0, r1), cols: g.hidesAny(false, c0, c1), csv: e.state.csv }
+    },
+    { manyRows: false, manyCols: false, allRows: false, allCols: false, rows: false, cols: false, csv: false },
+  )
+  if (csv) return null
+  const hide = (rows: boolean, hide: boolean) => {
+    const { r0, c0, r1, c1 } = engine.range
+    onRun({ cmd: 'hideLines', sheet: engine.state.sheet, rows, from: rows ? r0 : c0, to: rows ? r1 : c1, hide })
+  }
+  return (
+    <>
+      <Act icon={<EyeOff size={15} />} label={manyRows ? 'Hide rows' : 'Hide row'} disabled={allRows} onClick={() => hide(true, true)} />
+      <Act icon={<EyeOff size={15} />} label={manyCols ? 'Hide columns' : 'Hide column'} disabled={allCols} onClick={() => hide(false, true)} />
+      {(rows || cols) && (
+        <>
+          <Act icon={<Eye size={15} />} label="Show rows" title="Show the hidden rows" disabled={!rows} onClick={() => hide(true, false)} />
+          <Act icon={<Eye size={15} />} label="Show columns" title="Show the hidden columns" disabled={!cols} onClick={() => hide(false, false)} />
+        </>
+      )}
     </>
   )
 })

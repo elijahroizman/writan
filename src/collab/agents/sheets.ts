@@ -88,7 +88,7 @@ export const SHEETS_TOOLS: Tool[] = [
   },
   {
     name: 'resize_rows_columns',
-    description: 'Excel: sets column widths and row heights, in pixels.',
+    description: 'Excel: sets column widths and row heights, in pixels, and hides or shows columns and rows.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -98,6 +98,7 @@ export const SHEETS_TOOLS: Tool[] = [
         width: { type: ['number', 'string'], description: 'Pixels, or "auto" for the default.' },
         rows: { type: 'string', description: 'Like "3:10".' },
         height: { type: ['number', 'string'], description: 'Pixels, or "auto" for the default.' },
+        hidden: { type: 'boolean', description: 'true hides the columns and rows given, false shows them.' },
       },
       required: ['document'],
     },
@@ -284,6 +285,19 @@ export function readSheets(e: SheetsEngine, args: Args): string {
     if (cells.length) out.push(cells.join(' | '))
   }
   if (out.length === 1) out.push('(empty)')
+  const hidden = (sizes: [number, number][], name: (i: number) => string) => {
+    const runs: [number, number][] = []
+    for (const [i, size] of sizes) {
+      if (size !== 0) continue
+      const last = runs.at(-1)
+      if (last && last[1] === i - 1) last[1] = i
+      else runs.push([i, i])
+    }
+    return runs.slice(0, 20).map(([a, b]) => `${name(a)}:${name(b)}`).join(', ') + (runs.length > 20 ? ' and more' : '')
+  }
+  const [rowsOff, colsOff] = [hidden(g.heights, (i) => String(i + 1)), hidden(g.widths, columnName)]
+  if (rowsOff) out.push(`Hidden rows: ${rowsOff}.`)
+  if (colsOff) out.push(`Hidden columns: ${colsOff}.`)
   const charts = e.chartsOf(s)
   if (charts.length) out.push('', 'Charts:', ...charts.map((c, i) => `- ${describeChart(c, i + 1)}`))
   return out.join('\n')
@@ -508,7 +522,14 @@ export function sheetsTool(e: SheetsEngine, name: string, args: Args): Answer {
     case 'resize_rows_columns': {
       const cols = str(args, 'columns')
       const rows = str(args, 'rows')
-      if (!cols && !rows) throw new ToolError('Give columns (like "B:D") with width, or rows (like "3:10") with height.')
+      if (!cols && !rows) throw new ToolError('Give columns (like "B:D") with width, or rows (like "3:10") with height, or hidden with either.')
+      const hidden = bool(args, 'hidden')
+      const hide = (rows: boolean, [from, to]: [number, number]) => {
+        const out = e.run<{ error?: string } | null>({ cmd: 'hideLines', sheet: s, rows, from, to, hide: hidden })
+        if (out?.error) throw new ToolError(out.error)
+      }
+      // Hiding needs no size.
+      const sized = (k: string) => hidden === undefined || args[k] !== undefined
       const px = (k: string) => {
         const v = args[k]
         if (v === 'auto') return null
@@ -519,15 +540,17 @@ export function sheetsTool(e: SheetsEngine, name: string, args: Args): Answer {
       }
       if (cols) {
         const [a, b] = span(cols, false)
-        const w = px('width')
-        for (let c = a; c <= b; c++) e.run({ cmd: 'columnWidth', sheet: s, col: c, px: w })
+        const w = sized('width') ? px('width') : undefined
+        if (w !== undefined) for (let c = a; c <= b; c++) e.run({ cmd: 'columnWidth', sheet: s, col: c, px: w })
+        if (hidden !== undefined) hide(false, [a, b])
       }
       if (rows) {
         const [a, b] = span(rows, true)
-        const h = px('height')
-        for (let r = a; r <= b; r++) e.run({ cmd: 'rowHeight', sheet: s, row: r, px: h })
+        const h = sized('height') ? px('height') : undefined
+        if (h !== undefined) for (let r = a; r <= b; r++) e.run({ cmd: 'rowHeight', sheet: s, row: r, px: h })
+        if (hidden !== undefined) hide(true, [a, b])
       }
-      return { text: `Set ${[cols && `columns ${cols}`, rows && `rows ${rows}`].filter(Boolean).join(' and ')}.` }
+      return { text: `${hidden === undefined ? 'Set' : hidden ? 'Hid' : 'Showed'} ${[cols && `columns ${cols}`, rows && `rows ${rows}`].filter(Boolean).join(' and ')}.` }
     }
     case 'page_setup': {
       let printed = printedSetup(e, s)
