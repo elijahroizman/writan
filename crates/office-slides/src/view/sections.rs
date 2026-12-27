@@ -288,7 +288,7 @@ impl SlidesView {
             starts.entry(to.clone()).and_modify(|i| *i = (*i).min(*at)).or_insert(*at);
         }
         // One someone named goes before the one that's only for the slides left over.
-        let default = Some(self.default_id()).filter(|_| base.is_empty());
+        let default = base.is_empty().then(|| self.default_id());
         slides.retain(|(at, to, from)| {
             let now = &self.slides()[*at].section;
             let both = now != from && new(now) && new(to);
