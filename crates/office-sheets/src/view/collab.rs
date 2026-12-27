@@ -306,14 +306,15 @@ fn sent_lines(step: &Value, sheet: Option<usize>, sheets: usize) -> Lines {
 }
 
 /// Every insertion and deletion a sent step for the whole workbook made, in order, if that's all it did:
-/// one, or deletions of several rows on one sheet.
+/// one, deletions of several rows on one sheet, or any on one sheet when it's sent without what came of it.
 fn sent_shifts(step: &Value) -> Option<Vec<Shift>> {
     if let Some(s) = sent_shift(step) {
         return Some(vec![s]);
     }
     let lines = sent_lines(step, None, usize::MAX)?;
     let first = *lines.first()?;
-    lines.iter().all(|s| s.n < 0 && s.sheet == first.sheet && s.rows == first.rows).then_some(lines)
+    let all = step["after"].is_null();
+    lines.iter().all(|s| (all || s.n < 0) && s.sheet == first.sheet && s.rows == first.rows).then_some(lines)
 }
 
 /// Where a cell is after `shifts`, those of them on its sheet. `None` when one took it out.
@@ -333,6 +334,8 @@ fn main_first(steps: &mut [CStep]) {
     let at = |s: &CStep| match s {
         CStep::Sheet { shift: Some(s), .. } | CStep::Book { shift: Some(s), .. } => usize::try_from(-i64::from(s.with)).ok(),
         CStep::Sheet { moved: Some(lines), .. } => usize::try_from(-with_all(lines)).ok(),
+        // Several rows deleted, which put back would hold what was in them.
+        CStep::Book { shift: None, moved: Some(lines), .. } if lines.iter().all(|s| s.n < 0) => usize::try_from(-with_all(lines)).ok(),
         CStep::RenameSheet { with, .. } => usize::try_from(-i64::from(*with)).ok(),
         _ => None,
     };
@@ -352,10 +355,7 @@ fn main_first(steps: &mut [CStep]) {
 /// Some of the steps that go with rows or columns in `steps` may have had nothing left to do, and aren't
 /// `done`: those don't count any more, or the ones after would be taken for them.
 fn count_with(done: &mut [CStep], steps: &[CStep]) {
-    let with = |s: &CStep| match s {
-        CStep::Sheet { shift: Some(s), .. } | CStep::Book { shift: Some(s), .. } => usize::try_from(s.with).unwrap_or(0),
-        _ => 0,
-    };
+    let with = goes_with;
     let same = |a: &CStep, b: &CStep| match (a, b) {
         (CStep::Part { name: a, .. }, CStep::Part { name: b, .. }) => a == b,
         _ => same_place(a, b),
@@ -367,7 +367,18 @@ fn count_with(done: &mut [CStep], steps: &[CStep]) {
         if let CStep::Sheet { shift: Some(s), moved, .. } | CStep::Book { shift: Some(s), moved, .. } = &mut done[i] {
             s.with = left;
             *moved = Some(vec![*s]);
+        } else if let CStep::Book { moved: Some(lines), .. } = &mut done[i] {
+            lines.iter_mut().enumerate().for_each(|(i, s)| s.with = if i == 0 { left } else { 0 });
         }
+    }
+}
+
+/// How many steps after one go with the rows or columns it inserted or deleted.
+fn goes_with(step: &CStep) -> usize {
+    match step {
+        CStep::Sheet { shift: Some(s), .. } | CStep::Book { shift: Some(s), .. } => usize::try_from(s.with).unwrap_or(0),
+        CStep::Book { moved: Some(lines), .. } => usize::try_from(with_all(lines)).unwrap_or(0),
+        _ => 0,
     }
 }
 
@@ -719,6 +730,8 @@ impl SheetsView {
         if !mixed || self.refit(&mut steps, made, whole) {
             collab::Replayed { done, stays } = collab::replay(self, &steps, whole);
             count_with(&mut done, &steps);
+        } else if let Some(replayed) = self.replay_in_turn(steps, made, whole) {
+            collab::Replayed { done, stays } = replayed;
         }
         // Reject undoing or redoing a sheet rename if another peer introduced a reference to the
         // sheet's old name that this history entry did not rewrite.
@@ -732,6 +745,37 @@ impl SheetsView {
         }
         self.shared_made(&done);
         done
+    }
+
+    /// Undoes or redoes an entry that did more than insert or delete rows or columns, such as fill those it
+    /// put in: what comes before that goes first, and then it's made anew from what's left. `None`, with
+    /// nothing done, when that can't be.
+    fn replay_in_turn(&mut self, mut steps: Vec<CStep>, made: &[CStep], whole: bool) -> Option<collab::Replayed<CStep>> {
+        let is = |s: &CStep| matches!(s, CStep::Sheet { .. } | CStep::Book { .. });
+        if !steps.iter().position(is).is_some_and(|at| at > 0) {
+            return None;
+        }
+        let (mut done, mut stays) = (Vec::new(), false);
+        while !steps.is_empty() {
+            let mut rest = steps.split_off(steps.iter().position(is).unwrap_or(steps.len()));
+            let before = collab::replay(self, &steps, whole);
+            done.extend(before.done);
+            stays |= before.stays;
+            if rest.is_empty() {
+                break;
+            }
+            let after = rest.split_off((1 + goes_with(&rest[0])).min(rest.len()));
+            let fits = self.refit(&mut rest, made, whole);
+            let mut moved = if fits { collab::replay(self, &rest, whole) } else { collab::Replayed { done: Vec::new(), stays: true } };
+            count_with(&mut moved.done, &rest);
+            done.extend(moved.done);
+            if moved.stays {
+                done.iter().rev().for_each(|s| self.revert_step(s));
+                return None;
+            }
+            steps = after;
+        }
+        Some(collab::Replayed { done, stays })
     }
 
     /// Inserting or deleting rows or columns holds the whole sheet, or all of them, as it was. When
@@ -775,7 +819,7 @@ impl SheetsView {
         }
         let anew = match (own, shift) {
             _ if whole => None,
-            (Some(_), Some(s)) => self.shifted(s, false).and_then(|mut sheets| sheets.pop()),
+            (Some(_), Some(s)) => self.shifted(&[s], false).and_then(|mut sheets| sheets.pop()),
             // Deleted rows go back in with what was in them, and what someone changed since stays.
             (None, Some(s)) => super::agents::put_rows_back((sheet, &live.name), before, &live, after, &[s]),
             _ => None,
@@ -808,7 +852,8 @@ impl SheetsView {
         }
         let anew = match shift {
             _ if whole || *stale => None,
-            Some(s) => self.shifted(*s, true),
+            Some(s) => self.shifted(&[*s], true),
+            None if moved.iter().flatten().all(|s| s.n < 0) => self.shifted(&moved.clone().unwrap_or_default(), true),
             None => self.deleted_back(before, after, moved.as_deref().unwrap_or_default()),
         };
         let Some(after) = anew else { return false };
@@ -863,27 +908,30 @@ impl SheetsView {
             || !book && (outside.rules || outside.cells.iter().any(|&(i, at)| !covered(i, at)))
     }
 
-    /// A sheet, or the whole `book`, as it would be with rows or columns inserted or deleted now:
-    /// `None` when that would lose something in them, or anything that refers to them.
-    fn shifted(&mut self, s: Shift, book: bool) -> Option<Vec<Sheet>> {
-        let before = self.sheets().get(s.sheet)?;
+    /// A sheet, or the whole `book`, as it would be with rows or columns of it inserted or deleted now, one
+    /// after another: `None` when that would lose something in them, or anything that refers to them.
+    fn shifted(&mut self, lines: &[Shift], book: bool) -> Option<Vec<Sheet>> {
+        let on = lines.first()?.sheet;
+        let before = self.sheets().get(on)?;
         // Nor is anything pushed off the end.
         let content = |c: &SheetCell| crate::cell_has_formula(c) || !c.value.is_empty();
-        let over = |c: CellRef| s.cell_after(c).is_some_and(|c| c.row >= crate::MAX_ROWS || c.col >= crate::MAX_COLS);
+        let over = |c: CellRef| cell_past(lines, on, c).is_some_and(|c| c.row >= crate::MAX_ROWS || c.col >= crate::MAX_COLS);
         if before.rows.iter().any(|r| r.cells.iter().any(|c| content(c) && over(CellRef::new(r.index, c.col)))) {
             return None;
         }
-        if s.n == 0 || pushes_off(before, s) {
+        if lines.iter().any(|s| s.n == 0 || s.sheet != on || pushes_off(before, *s)) {
             return None;
         }
-        let all = if book { 0..self.sheets().len() } else { s.sheet..s.sheet + 1 };
+        let all = if book { 0..self.sheets().len() } else { on..on + 1 };
         let before = self.sheets()[all.clone()].to_vec();
-        let mut twice = |a: i64, b: i64| {
-            self.fold_arrays(s.sheet);
-            let mut once = |n: i64| {
-                self.shift_cells(s.sheet, s.rows, s.at, n);
-                if book {
-                    self.shift_other_sheets(Shift { n, ..s });
+        let mut twice = |a: &[Shift], b: &[Shift]| {
+            self.fold_arrays(on);
+            let mut once = |lines: &[Shift]| {
+                for s in lines {
+                    self.shift_cells(on, s.rows, s.at, s.n);
+                    if book {
+                        self.shift_other_sheets(*s);
+                    }
                 }
                 self.sheets()[all.clone()].to_vec()
             };
@@ -891,12 +939,13 @@ impl SheetsView {
             self.sheets_mut()[all.clone()].clone_from_slice(&before);
             made
         };
-        let (anew, back) = twice(s.n, -s.n);
-        if s.n < 0 {
+        let back = lines_back(lines);
+        let (anew, again) = twice(lines, &back);
+        if lines.iter().any(|s| s.n < 0) {
             // Put back in, they'd be empty: all the sheet has now has to be there again. Moving cells
             // changes how some are kept, so it's told against the sheet after moving them too.
-            let (_, same) = twice(-s.n, s.n);
-            if !back.iter().zip(&same).all(|(a, b)| super::agents::same_sheet(a, b)) {
+            let (_, same) = twice(&back, lines);
+            if !again.iter().zip(&same).all(|(a, b)| super::agents::same_sheet(a, b)) {
                 return None;
             }
         }
@@ -1066,7 +1115,7 @@ impl SheetsView {
         row.remove_attr("", "r");
         row.remove_attr("", "spans");
         self.sent_style(&mut row, "s");
-        if row.attrs.is_empty() && row.children.is_empty() {
+        if super::hide::says_nothing(&row) {
             return Origin::default();
         }
         Origin::new(row)
@@ -1828,7 +1877,7 @@ impl SheetsView {
     /// Inserts or deletes rows or columns others changed something around: anew, with all that
     /// refers to them, as it is now. The steps for what isn't in the sheets come after it, and take
     /// theirs from there ([`Self::take_companion`]). `None` when it would take something others did
-    /// along. `sent` is one after another on one sheet, several only to delete.
+    /// along. `sent` is one after another on one sheet: all of them deleted, or all put in.
     fn take_shift(&mut self, sent: Vec<Shift>, step: &Value, book: bool, since: &[(bool, &CStep)]) -> Option<CStep> {
         if !book && step["sheet"].as_u64()? != sent.first()?.sheet as u64 {
             return None;
@@ -1838,7 +1887,10 @@ impl SheetsView {
         // How many steps after it are its own. Before it, they've been applied already.
         let with = usize::try_from(with_all(&shifts)).ok()?;
         let content = |c: &SheetCell| crate::cell_has_formula(c) || !c.value.is_empty();
-        let over = |c: CellRef| first.cell_after(c).is_some_and(|c| c.row >= crate::MAX_ROWS || c.col >= crate::MAX_COLS);
+        if shifts.iter().any(|s| (s.n > 0) != (first.n > 0)) {
+            return None;
+        }
+        let over = |c: CellRef| cell_past(&shifts, first.sheet, c).is_some_and(|c| c.row >= crate::MAX_ROWS || c.col >= crate::MAX_COLS);
         let sheet = self.sheets().get(first.sheet)?;
         if first.n > 0
             && (sheet.rows.iter().any(|r| r.cells.iter().any(|c| content(c) && over(CellRef::new(r.index, c.col))))
@@ -1977,7 +2029,7 @@ impl SheetsView {
             return self.take_shift(sent_shifts(step)?, step, true, since);
         }
         if step["after"].is_null() {
-            return self.checks(self.sheets(), step).then(|| self.take_shift(vec![sent_shift(step)?], step, true, since))?;
+            return self.checks(self.sheets(), step).then(|| self.take_shift(sent_shifts(step)?, step, true, since))?;
         }
         let before = self.sheets().to_vec();
         if fingerprint(&self.checked_sheets(&before)) != step["before"].as_str()? {
@@ -2523,14 +2575,25 @@ fn goes_whole(live: &[Sheet], to: &[Sheet], s: Shift, book: bool) -> bool {
 /// Whether inserting or deleting those rows or columns is all it takes to make `after` of `before`. The
 /// steps that go with it come after it, or else they've been made and it can't be made anew.
 fn only_moves(before: &[Sheet], after: &[Sheet], s: Shift, book: bool) -> bool {
-    s.with >= 0
-        && before.len() == after.len()
-        && moved_sheets(before.to_vec(), s, book).iter().zip(after).all(|(a, b)| {
-            // Empty rows and cells too, as they're in what's checked before the next change.
-            let places =
-                |s: &Sheet| s.rows.iter().map(|r| (r.index, r.cells.iter().map(|c| c.col).collect())).collect::<Vec<(u32, Vec<u32>)>>();
-            super::agents::same_sheet(a, b) && places(a) == places(b)
-        })
+    s.with >= 0 && before.len() == after.len() && same_all(&moved_sheets(before.to_vec(), s, book), after)
+}
+
+/// [`only_moves`] for several rows or columns of one sheet, one after another.
+fn only_moves_all(before: &[Sheet], after: &[Sheet], lines: &[Shift]) -> bool {
+    let one = |s: &Shift| s.with >= 0 && s.n != 0 && (s.sheet, s.rows) == (lines[0].sheet, lines[0].rows);
+    before.len() == after.len()
+        && lines.iter().all(one)
+        && same_all(&lines.iter().fold(before.to_vec(), |sheets, s| moved_sheets(sheets, *s, true)), after)
+}
+
+/// Whether sheets hold the same in the same cells, empty ones too.
+fn same_all(a: &[Sheet], b: &[Sheet]) -> bool {
+    a.iter().zip(b).all(|(a, b)| {
+        // Empty rows and cells too, as they're in what's checked before the next change.
+        let places =
+            |s: &Sheet| s.rows.iter().map(|r| (r.index, r.cells.iter().map(|c| c.col).collect())).collect::<Vec<(u32, Vec<u32>)>>();
+        super::agents::same_sheet(a, b) && places(a) == places(b)
+    })
 }
 
 /// Someone's rows or columns that moved nothing in the sheet called `name` as a step in the history has
@@ -2754,7 +2817,7 @@ fn row_beside(was: &Option<Origin>, live: &Option<Origin>, is: &Option<Origin>) 
     let value = |e: &Element, a: &office_core::xml::Attr| e.attrs.iter().find(|b| same(a, b)).map(|b| b.value.clone());
     for a in was.attrs.iter().chain(is.attrs.iter().filter(|a| value(&was, a).is_none())) {
         // Where it is isn't something anyone changed.
-        let place = a.ns.is_none() && matches!(&*a.local, "r" | "spans");
+        let place = a.is_ns_decl() || a.ns.is_none() && matches!(&*a.local, "r" | "spans");
         let (old, new, now) = (value(&was, a), value(&is, a), value(&out, a));
         if place || old == new || now == new {
             continue;
@@ -2775,8 +2838,7 @@ fn row_beside(was: &Option<Origin>, live: &Option<Origin>, is: &Option<Origin>) 
         }
         out.children = is.children;
     }
-    let bare = out.attrs.iter().all(|a| a.ns.is_none() && matches!(&*a.local, "r" | "spans")) && out.children.is_empty();
-    Some((!bare).then(|| Origin::new(out)))
+    Some((!super::hide::says_nothing(&out)).then(|| Origin::new(out)))
 }
 
 /// Whether two steps of one kind start from the same.
@@ -2997,7 +3059,7 @@ impl Moved {
                     // Only new rows can be taken out where they are now: any others go in or out of the
                     // workbook as it was.
                     *shift = shift.and(lines.first().copied());
-                    *stale |= shift.is_none_or(|own| own.n < 0);
+                    *stale |= shift.map_or(lines.iter().any(|s| s.n < 0), |own| own.n < 0);
                     if by.n == 0 {
                         return None;
                     }
@@ -3356,6 +3418,11 @@ impl Shared for SheetsView {
             }
             CStep::Book { before, after, shift: Some(s), .. } if only_moves(before, after, *s, true) => {
                 json!({ "k": "book", "shift": s, "check": self.sheets_fingerprint(before) })
+            }
+            CStep::Book { before, after, shift: None, moved: Some(lines), .. }
+                if lines.len() > 1 && only_moves_all(before, after, lines) =>
+            {
+                json!({ "k": "book", "moved": lines, "check": self.sheets_fingerprint(before) })
             }
             CStep::Sheet { sheet, before, after, shift, moved } => json!({
                 "k": "sheet",
@@ -5777,7 +5844,8 @@ mod tests {
             let mut said = 0;
             for step in op["steps"].as_array_mut().unwrap().iter_mut().filter(|s| s["k"] == "sheet" || s["k"] == "book") {
                 said += usize::from(step["moved"].is_array());
-                if old {
+                // Those had what came of it.
+                if old && !step["after"].is_null() {
                     step.as_object_mut().unwrap().remove("moved");
                 }
             }
@@ -6189,6 +6257,56 @@ mod tests {
                     let groups: Vec<_> = v.grid(0).row_groups.iter().map(|g| (g.level, g.start, g.end, g.folded)).collect();
                     assert_eq!((groups.as_slice(), v.collab_lost()), (want, json!([])), "{what}, deletion first {deletion_first}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn subtotals_go_in_around_what_someone_does_meanwhile() {
+        type Edit = fn(&mut SheetsView);
+        let cases: [(&str, Edit, &str, &str); 5] = [
+            ("nothing", |_| {}, "A1", "Region"),
+            ("typed in the list", |v| v.set_input(0, at("C3"), "x7"), "C3", "x7"),
+            ("typed under it", |v| v.set_input(0, at("B20"), "x"), "B23", "x"),
+            ("put a row in over it", |v| v.shift_rows(0, 0, 1), "C5", "=SUBTOTAL(9,C3:C4)"),
+            ("wrote about it elsewhere", |v| v.set_input(1, at("A1"), "=Sheet1!C5"), "C8", "=SUBTOTAL(9,C2:C7)"),
+        ];
+        for (what, edit, cell, says_now) in cases {
+            for first in [0, 1] {
+                let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
+                let rows = ["Region|Item|Sold", "East|a|1", "East|b|2", "West|a|4", "West|b|5"];
+                for (r, row) in rows.iter().enumerate() {
+                    row.split('|').enumerate().for_each(|(c, text)| v.set_input(0, CellRef::new(r as u32, c as u32), text));
+                }
+                v.add_sheet();
+                let mut room = Room::new(&v.save().unwrap(), 2);
+                let how = crate::view::subtotal::Subtotals { function: 9, columns: vec![2], ..Default::default() };
+                room.views[0].subtotal(0, Range::parse("A2").unwrap(), &how).unwrap();
+                edit(&mut room.views[1]);
+                room.send(first);
+                room.send(1 - first);
+                room.sync();
+                room.agree();
+                for v in &mut room.views {
+                    assert_eq!(v.collab_lost(), json!([]), "{what}, {first} first");
+                    assert_eq!(says(v, cell), says_now, "{what}, {first} first");
+                    assert_eq!(v.grid(0).row_groups.len(), 3, "{what}, {first} first");
+                    if what.starts_with("wrote") {
+                        assert_eq!(crate::formula(&v.doc, 1, at("A1")).as_deref(), Some("Sheet1!C6"), "{first} first");
+                    }
+                }
+                // They come out again, and what someone did stays.
+                assert!(room.views[0].undo(), "{what}, {first} first");
+                room.sync();
+                room.agree();
+                let v = &mut room.views[1];
+                let top = u32::from(what.contains("over it"));
+                let list: Vec<_> = (0..5).map(|r| says(v, &CellRef::new(top + r, 0).to_string())).collect();
+                assert_eq!(
+                    (v.grid(0).row_groups.len(), list.join("|").as_str()),
+                    (0, "Region|East|East|West|West"),
+                    "{what}, {first} first"
+                );
             }
         }
     }
