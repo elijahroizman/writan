@@ -30,14 +30,14 @@ pub struct Series {
 impl SlidesView {
     /// Only the selected chart needs the inspector's series and point data.
     pub fn chart_info(&self, slide: usize, frame_id: u32) -> Option<ChartInfo> {
-        let slide = self.slides().get(slide)?;
+        let slide = self.slide(slide)?;
         let frame = find_frame(&slide.frames, frame_id)?;
         info(&self.doc, &Paint::new(&self.doc, slide), slide.relationship_part(), &frame.content)
     }
 
     pub fn edit_chart(&mut self, id: u32, mut edit: ChartEdit) -> bool {
         use office_core::model::ChartField::*;
-        let Some(slide) = self.slides().get(self.sel.active) else { return false };
+        let Some(slide) = self.shown() else { return false };
         let Some(FrameContent::Raw { xml, chart_part, edits }) = find_frame(&slide.frames, id).map(|f| &f.content) else { return false };
         let Some(pkg) = self.doc.package.as_ref() else { return false };
         let Some(part) = chart_part.clone().or_else(|| pptx::chart_target(pkg, slide.relationship_part()?, xml)) else { return false };

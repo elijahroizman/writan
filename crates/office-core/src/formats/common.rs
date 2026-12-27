@@ -131,12 +131,26 @@ pub struct Out<'a> {
     pub same: bool,
     media: std::collections::HashMap<String, String>,
     media_folder: &'static str,
-    /// Names new media by their bytes, for a part that's written over and over: it finds them there.
+    /// Names new pictures and edited charts by their bytes, for a part that's written over and over: it finds them there.
     pub by_bytes: bool,
 }
 
-/// What new media's parts start with when they're named by their bytes ([`Out::by_bytes`]).
-pub const MEDIA_BY_BYTES: &str = "ppt/media/design-";
+/// A new part's name when it's named by its bytes ([`Out::by_bytes`]).
+pub fn name_by_bytes(folder: &str, bytes: &[&[u8]], ext: &str) -> String {
+    let mut hash = std::hash::DefaultHasher::new();
+    bytes.iter().for_each(|b| std::hash::Hasher::write(&mut hash, b));
+    format!("{folder}/{BY_BYTES}{:016x}.{ext}", std::hash::Hasher::finish(&hash))
+}
+
+/// Whether [`name_by_bytes`] named `part`.
+pub fn named_by_bytes(part: &str) -> bool {
+    let file = part.rsplit('/').next().unwrap_or(part);
+    // Not its relationships, which go with it.
+    let hash = file.strip_prefix(BY_BYTES).and_then(|f| f.split_once('.')).filter(|(_, ext)| !ext.ends_with(".rels")).map(|(h, _)| h);
+    hash.is_some_and(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+const BY_BYTES: &str = "design-";
 
 impl<'a> Out<'a> {
     pub fn new(doc: &'a Document, pkg: Package, same: bool, media_folder: &'static str) -> Out<'a> {
@@ -156,9 +170,7 @@ impl<'a> Out<'a> {
             let ext = if ext.is_empty() { "bin".to_string() } else { ext };
             let bytes = self.doc.media_bytes(id)?;
             let part = if self.by_bytes {
-                let mut hash = std::hash::DefaultHasher::new();
-                std::hash::Hasher::write(&mut hash, &bytes);
-                format!("{MEDIA_BY_BYTES}{:016x}.{ext}", std::hash::Hasher::finish(&hash))
+                name_by_bytes(self.media_folder, &[&bytes], &ext)
             } else {
                 self.pkg.unused_name(&format!("{}/image{{}}.{ext}", self.media_folder))
             };

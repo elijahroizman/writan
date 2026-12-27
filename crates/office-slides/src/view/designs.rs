@@ -99,6 +99,17 @@ impl SlidesView {
         slide_in(&self.doc, index)
     }
 
+    /// Every slide, and the layouts and masters if they're read, with their indexes.
+    pub(super) fn all_slides(&self) -> impl Iterator<Item = (usize, &Slide)> {
+        let designs = crate::ppt(&self.doc).into_iter().flat_map(|p| &p.designs);
+        self.slides().iter().enumerate().chain(designs.enumerate().map(|(i, s)| (DESIGNS + i, s)))
+    }
+
+    /// The indexes of those `is` holds for.
+    pub(super) fn showing(&self, is: impl Fn(&Slide) -> bool) -> Vec<usize> {
+        self.all_slides().filter_map(|(i, s)| is(s).then_some(i)).collect()
+    }
+
     /// The one being shown.
     pub(super) fn shown(&self) -> Option<&Slide> {
         self.slide(self.sel.active)
