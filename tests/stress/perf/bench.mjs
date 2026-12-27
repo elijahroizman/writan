@@ -2247,6 +2247,12 @@ try {
       const middle = (runs) => runs.map((r) => r.ms).sort((a, b) => a - b)[Math.floor(runs.length / 2)]
       // Builds from before slides had comments type without them.
       const can = !!e.comment
+      // With a change on every slide, as comments are, so that what they add to a save shows beside it.
+      e.slides.forEach((_, i) => {
+        e.run({ cmd: 'setActive', index: i })
+        e.run({ cmd: 'moveFrames', ids: [Number(e.elements[0].id)], dx: 5, dy: 2 })
+      })
+      const save = await probe.measure(() => e.save().length)
       const adds = []
       const words = e.slides.map((_, i) => JSON.parse(e.doc.elements(i)).find((el) => (el.type === 'text' || el.type === 'shape') && el.text.length > 6))
       for (let i = 0; can && i < e.slides.length; i++) {
@@ -2263,8 +2269,8 @@ try {
       e.run({ cmd: 'selectText', id: Number(words[at].id), anchor: [[0], 0], focus: [[0], 0] })
       const keys = []
       for (let i = 0; i < 60; i++) keys.push(await probe.measure(() => e.run({ cmd: 'insertText', text: 'a' })))
-      const save = await probe.measure(() => e.save().length)
-      return { comments: can ? e.slides.reduce((n, s) => n + (s.comments?.length ?? 0), 0) : null, slides: e.slides.length, typeMs: middle(keys), addMs: can ? middle(adds) : null, saveMs: save.ms, phases: { type: keys.at(-1).mainThread, save: save.mainThread } }
+      const written = can ? await probe.measure(() => e.save().length) : null
+      return { comments: can ? e.slides.reduce((n, s) => n + (s.comments?.length ?? 0), 0) : null, slides: e.slides.length, typeMs: middle(keys), addMs: can ? middle(adds) : null, saveMs: save.ms, commentSaveMs: written?.ms ?? null, phases: { type: keys.at(-1).mainThread, save: save.mainThread } }
     })
     if (stats.comments !== null && stats.comments !== stats.slides * 5) throw new Error(`${stats.comments} comments on ${stats.slides} slides`)
     const { phases, ...rest } = stats
