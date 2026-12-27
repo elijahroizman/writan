@@ -131,6 +131,37 @@ export interface StyleInfo {
   look: StyleLook
 }
 
+/** The selected paragraphs' borders, tab stops and the like (`paraFormat`); null where they differ. To change some, only those. */
+export interface ParaFormat {
+  keepNext: boolean | null
+  keepLines: boolean | null
+  pageBreakBefore: boolean | null
+  /** The stops all of them have. Changing these leaves the ones only some have. */
+  tabs: TabStop[] | null
+  /** Whether some have others too. */
+  tabsDiffer?: boolean
+  /** The sides that have a line. To take one off, its `line` is 'none'. */
+  borders: ParaSide[] | null
+  /** RRGGBB, or '' for none. */
+  shading: string | null
+}
+
+export interface TabStop {
+  /** Twentieths of a point from the margin. */
+  at: number
+  kind: string
+  leader: string
+}
+
+export interface ParaSide {
+  side: 'top' | 'bottom' | 'left' | 'right' | 'between'
+  line: string
+  /** Eighths of a point. */
+  size: number
+  /** RRGGBB, or 'auto'. */
+  color: string
+}
+
 /** What a command on a style answers. `name`: it can't be called that. */
 export type StyleAnswer = { id: string; error?: undefined } | { error: 'name' | 'missing' | 'loading' }
 
@@ -366,7 +397,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   }
 
   /** Loads the code that makes and changes styles (engine/onDemand.ts), which `saveStyle` and `styleInfo` need. */
-  loadStyles(): Promise<void> {
+  loadCommands(): Promise<void> {
     return loadOnDemand('word', this.module)
   }
 

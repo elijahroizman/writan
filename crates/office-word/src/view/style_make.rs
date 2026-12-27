@@ -612,7 +612,7 @@ impl WordView {
         }
     }
 
-    fn selected_paras(&self) -> Vec<Paragraph> {
+    pub(super) fn selected_paras(&self) -> Vec<Paragraph> {
         let blocks = self.blocks(self.story);
         let (from, to) = self.sel.ordered();
         pos::paras_between(blocks, &from.path, &to.path).iter().filter_map(|path| pos::para(blocks, path)).cloned().collect()

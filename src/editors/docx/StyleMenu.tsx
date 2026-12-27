@@ -29,7 +29,7 @@ export function StyleMenu({ value, options }: { value: string | null; options: S
     if (!editor) return
     const at = editor.doc.selection()
     try {
-      await editor.loadStyles()
+      await editor.loadCommands()
     } catch {
       return showError('Check your internet connection and try again.', 'Writan couldn’t load what changes styles')
     }
@@ -48,7 +48,7 @@ export function StyleMenu({ value, options }: { value: string | null; options: S
         aria-haspopup="menu"
         aria-expanded={!!menu}
         onClick={(e) => {
-          void editor?.loadStyles().catch(() => {})
+          void editor?.loadCommands().catch(() => {})
           const rect = e.currentTarget.getBoundingClientRect()
           setMenu({ x: rect.right, y: rect.bottom + 4, align: 'end', opener: e.currentTarget })
         }}

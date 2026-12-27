@@ -183,6 +183,8 @@ fn write_items<F>(
                     "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset" | "outset" | "none" | "hidden" => Some(*dash),
                     _ => dashes(dash).is_empty().then_some("solid"),
                 };
+                // CSS draws a double line thinner than this as one.
+                let w = &if border == Some("double") { w.max(3.0) } else { *w };
                 if let Some(dash) = border.filter(|_| (*y1 - *y2).abs() < 0.01) {
                     let at = [x1.min(*x2), *y1 - *w / 2.0, (*x2 - *x1).abs(), *w];
                     put(out, "<div class=\"ln-h\" style=\"left:~px;top:~px;width:~px;border-top:~px ^ ^\"></div>", &at, &[dash, color]);

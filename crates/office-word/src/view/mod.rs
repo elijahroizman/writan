@@ -21,6 +21,7 @@ pub(crate) mod notes;
 pub mod on_demand;
 mod paginate;
 mod painter;
+mod para_make;
 pub mod parts;
 mod resolve;
 mod state;
@@ -56,6 +57,7 @@ pub use commands::{image_size, BorderScope, LinkedCell, Move, TableOp, Toggle, E
 pub use drawing_edit::{DrawingBox, DrawingId, DrawingKind};
 use extras::Extras;
 pub use fields::FieldsUpdated;
+pub use para_make::{ParaFormat, Side, TabStop};
 use resolve::{emu_px, PageFields, WordResolver};
 pub use state::*;
 pub use style_make::{StyleDraft, StyleInfo, StyleLook, Take};
@@ -3397,6 +3399,8 @@ mod frame_tests;
 mod layout_tests;
 #[cfg(test)]
 mod painter_tests;
+#[cfg(test)]
+mod para_tests;
 #[cfg(test)]
 mod rows_tests;
 #[cfg(test)]

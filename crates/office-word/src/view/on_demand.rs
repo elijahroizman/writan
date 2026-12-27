@@ -19,7 +19,7 @@ use super::border_art;
 use super::drawings::Shapes;
 use super::resolve::resolved_latex_spec;
 use super::vml;
-use super::{StyleDraft, WordView};
+use super::{ParaFormat, StyleDraft, WordView};
 
 on_demand! {
     /// The shapes of the SmartArt diagram `data`, which sits in `part`.
@@ -121,6 +121,20 @@ on_demand! {
         serde_json::to_string(&view.style_info(&draft)?).ok()
     }
 
+    /// How the selected paragraphs are besides indents and spacing (a [`ParaFormat`]), as JSON.
+    fn read_paragraphs(view: &WordView) -> Option<String>, else None;
+    {
+        serde_json::to_string(&view.para_format()).ok()
+    }
+
+    /// Changes that. Says whether it could.
+    fn change_paragraphs(view: &mut WordView, set: &Value) -> bool, else false;
+    {
+        let Ok(set) = serde_json::from_value::<ParaFormat>(set.clone()) else { return false };
+        view.set_para_format(&set);
+        true
+    }
+
     /// Takes the math font. The app sends it once this code is here.
     fn math_font(bytes: Vec<u8>) -> bool, else false;
     {
@@ -140,6 +154,15 @@ pub fn save_style(view: &mut WordView, draft: &Value) -> Result<String, &'static
 
 pub fn style_info(view: &WordView, draft: &str) -> Option<String> {
     draft_style(view, draft)
+}
+
+/// The same for tab stops, borders, shading and what keeps paragraphs together.
+pub fn para_format(view: &WordView) -> Option<String> {
+    read_paragraphs(view)
+}
+
+pub fn set_para_format(view: &mut WordView, set: &Value) -> bool {
+    change_paragraphs(view, set)
 }
 
 /// A quiet box where something is that isn't drawn, or not yet.
