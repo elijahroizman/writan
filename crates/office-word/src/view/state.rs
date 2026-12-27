@@ -140,6 +140,11 @@ impl ParaIndents<Option<i64>> {
 pub struct TableState {
     pub rows: usize,
     pub columns: usize,
+    /// Its style, by id, and what it's called.
+    pub style: Option<String>,
+    pub style_name: Option<String>,
+    /// Which parts have the look its style gives them: the first and last row and column, and banded rows and columns.
+    pub look: std::collections::BTreeMap<&'static str, bool>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -316,8 +321,15 @@ impl WordView {
             }
         }
         if let Some((_, _, _, t)) = self.table_at_caret() {
-            st.table =
-                Some(TableState { rows: t.rows.len(), columns: t.columns.len().max(t.rows.first().map(|r| r.cells.len()).unwrap_or(0)) });
+            let style = t.style.clone().or_else(|| self.extras.default_table.clone());
+            let named = style.as_ref().and_then(|id| word(&self.doc)?.styles.get(id)).map(|s| display_name(&s.name));
+            st.table = Some(TableState {
+                rows: t.rows.len(),
+                columns: t.columns.len().max(t.rows.first().map(|r| r.cells.len()).unwrap_or(0)),
+                style,
+                style_name: named,
+                look: super::resolve::table_flags(t).into(),
+            });
             st.link_tag = super::commands::table_link_tag(t).filter(|tag| tag.starts_with(super::EXCEL_LINK_PREFIX));
         }
         if let Some((_, _, tag)) = self.selected_math_raw() {

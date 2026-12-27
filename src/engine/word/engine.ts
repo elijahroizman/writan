@@ -45,7 +45,7 @@ export interface WordState {
   canRedo: boolean
   dirty: boolean
   hasSelection: boolean
-  table: { rows: number; columns: number } | null
+  table: TableState | null
   image: {
     widthEmu: number
     heightEmu: number
@@ -129,6 +129,55 @@ export interface StyleInfo {
   basedOn: string | null
   next: string | null
   look: StyleLook
+}
+
+/** The parts of a table its style can have looks for, that are on or off for each table (`tableLook`). */
+export type TablePart = 'firstRow' | 'lastRow' | 'firstColumn' | 'lastColumn' | 'bandedRows' | 'bandedColumns'
+
+export interface TableState {
+  rows: number
+  columns: number
+  /** Its style's id and name. */
+  style: string | null
+  styleName: string | null
+  look: Record<TablePart, boolean>
+}
+
+/** How a part of a table looks in a style, or what to change of it. What's left out, the style doesn't say, or stays. */
+export interface TablePartLook {
+  /** RRGGBB, or '' for none. */
+  fill?: string | null
+  /** The sides with a line, `insideH` and `insideV` too, or the sides to change. `none` turns one off, '' leaves it to the whole table. */
+  borders?: { side: string; line: string; size: number; color: string }[] | null
+  font?: string | null
+  /** Half-points. */
+  size?: number | null
+  bold?: boolean | null
+  italic?: boolean | null
+  /** RRGGBB, or '' for the text's own. */
+  color?: string | null
+  align?: 'left' | 'center' | 'right' | 'justify' | null
+  /** 0, 1 or 2 from the top. */
+  valign?: number | null
+}
+
+/** A table style (`tableStyles`, `tableStyleInfo`). Its parts go by Word's names: `wholeTable`, `firstRow`, `band1Horz`… */
+export interface TableStyleInfo {
+  id: string
+  name: string
+  /** Made by someone, so it can be renamed and deleted. */
+  custom: boolean
+  /** Whether the document has it, or it's one of Word's own that isn't in it yet. */
+  used: boolean
+  parts: Record<string, TablePartLook>
+}
+
+/** What to make of a table style (`saveTableStyle`, `tableStyleInfo`): a new one, from the caret's table, without an `id`. */
+export interface TableStyleDraft {
+  id?: string
+  name?: string
+  parts?: Record<string, TablePartLook>
+  delete?: boolean
 }
 
 /** The list the caret is in (`listLook`). */

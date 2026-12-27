@@ -143,6 +143,19 @@ commands! {
         #[serde(default)]
         at: Option<u32>,
     },
+    /// Makes, changes or deletes a table style.
+    SaveTableStyle {
+        draft: serde_json::Value,
+    },
+    /// Puts the caret's table in a style, or turns the look of one of its parts on or off.
+    TableLook {
+        #[serde(default)]
+        style: Option<String>,
+        #[serde(default)]
+        part: Option<String>,
+        #[serde(default)]
+        on: bool,
+    },
     /// The space between letters, in twentieths of a point.
     Spacing {
         value: i64,
@@ -639,6 +652,18 @@ impl WordDoc {
         on_demand::list_styles(&self.view)
     }
 
+    /// The table styles there are to pick, as JSON, or nothing when the code isn't here.
+    #[wasm_bindgen(js_name = tableStyles)]
+    pub fn table_styles(&self) -> Option<String> {
+        on_demand::table_styles(&self.view)
+    }
+
+    /// What a table style would be like as a draft in JSON says, as JSON.
+    #[wasm_bindgen(js_name = tableStyleInfo)]
+    pub fn table_style_info(&self, draft: &str) -> Option<String> {
+        on_demand::table_style_info(&self.view, draft)
+    }
+
     /// Adds a picture for bullets, and returns its id for `saveList`.
     #[wasm_bindgen(js_name = addBulletPicture)]
     pub fn add_bullet_picture(&mut self, bytes: Vec<u8>, content_type: &str) -> Option<String> {
@@ -1014,6 +1039,10 @@ impl WordDoc {
             Cmd::ParaFormat { set } => out = serde_json::json!(on_demand::set_para_format(v, &set)),
             Cmd::SaveList { draft } => out = serde_json::json!(on_demand::save_list(v, &draft)),
             Cmd::RestartList { at } => out = serde_json::json!(on_demand::restart_list(v, at)),
+            Cmd::SaveTableStyle { draft } => out = styled(on_demand::save_table_style(v, &draft)),
+            Cmd::TableLook { style, part, on } => {
+                out = serde_json::json!(on_demand::set_table_look(v, style.as_deref(), part.as_deref().map(|p| (p, on))))
+            }
             Cmd::Spacing { value } => v.set_spacing(value),
             Cmd::LineSpacing { value } => v.line_spacing(value),
             Cmd::List { kind } => v.list(match kind.as_str() {

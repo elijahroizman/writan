@@ -17,7 +17,7 @@ use office_engine::text;
 use serde_json::json;
 
 use super::{Dirty, StoryId, WordView};
-use crate::word;
+use crate::{styles, word};
 
 /// The author name used when the host hasn't said whose edits these are.
 const ANONYMOUS: &str = "Author";
@@ -870,6 +870,42 @@ impl WordView {
         o.child_or_insert(ns::W, "pPr").place(change_element("pPrChange", &ids.take()).with_child(old), PPR);
         self.ids_used(ids);
         after.origin = Origin::new(o);
+    }
+
+    /// Marks a table whose look changed, and the cells whose own did, with how they were.
+    pub(super) fn mark_table(&self, before: &office_core::model::Table, after: &mut office_core::model::Table) {
+        let mut ids = self.change_ids();
+        // `said` is what the model has of the properties, as it was, when that changed.
+        let mut mark = |was: &Origin, now: &mut Origin, [root, props, change]: [&str; 3], order, said: Option<(&str, Option<Element>)>| {
+            let old = was.get().and_then(|o| o.child(ns::W, props));
+            let new = now.get().and_then(|o| o.child(ns::W, props));
+            // Only the first change to one says how it was.
+            if styles::same(old, new) && said.is_none() || new.is_some_and(|n| n.child(ns::W, change).is_some()) {
+                return;
+            }
+            let mut old = old.cloned().unwrap_or_else(|| Element::new(ns::W, props));
+            if let Some((name, el)) = said {
+                old.clear(ns::W, &[name]);
+                if let Some(el) = el {
+                    old.place(el, order);
+                }
+            }
+            let mut root = now.get().cloned().unwrap_or_else(|| Element::new(ns::W, root));
+            root.child_or_insert(ns::W, props).push(change_element(change, &ids.take()).with_child(old));
+            *now = Origin::new(root);
+        };
+        let style = before.style.as_ref().map(|s| Element::new(ns::W, "tblStyle").with_attr(ns::W, "val", s));
+        let style = (before.style != after.style).then_some(("tblStyle", style));
+        mark(&before.origin, &mut after.origin, ["tbl", "tblPr", "tblPrChange"], styles::TABLE, style);
+        for (was, now) in before.rows.iter().flat_map(|r| &r.cells).zip(after.rows.iter_mut().flat_map(|r| &mut r.cells)) {
+            let fill = was.fill.as_ref().map(|c| {
+                let hex = super::resolve::paint_color(self.doc.theme.as_ref(), c).rgb.hex();
+                Element::new(ns::W, "shd").with_attr(ns::W, "val", "clear").with_attr(ns::W, "color", "auto").with_attr(ns::W, "fill", hex)
+            });
+            let fill = (was.fill != now.fill).then_some(("shd", fill));
+            mark(&was.origin, &mut now.origin, ["tc", "tcPr", "tcPrChange"], styles::CELL, fill);
+        }
+        self.ids_used(ids);
     }
 
     /// A drawing's markup marked deleted, or `None` when its author is the one who put it in.

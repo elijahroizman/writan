@@ -2210,27 +2210,17 @@ impl WordView {
             .map(|s| s.section.text_width())
             .unwrap_or(Emu::from_inches(6.27));
         let col = Emu(width.0 / cols as i64);
-        let border = |side: &str| {
-            Element::new(ns::W, side)
-                .with_attr(ns::W, "val", "single")
-                .with_attr(ns::W, "sz", "4")
-                .with_attr(ns::W, "space", "0")
-                .with_attr(ns::W, "color", "auto")
-        };
-        let mut borders = Element::new(ns::W, "tblBorders");
-        for side in ["top", "left", "bottom", "right", "insideH", "insideV"] {
-            borders.push(border(side));
-        }
+        // As Word makes one: its lines are its style's.
+        self.add_style("TableGrid");
         let tbl_pr = Element::new(ns::W, "tblPr")
             .with_child(Element::new(ns::W, "tblW").with_attr(ns::W, "w", "0").with_attr(ns::W, "type", "auto"))
-            .with_child(borders)
             .with_child(Element::new(ns::W, "tblLook").with_attr(ns::W, "val", "04A0"));
         // The cells start in the font of the text around the table.
         let mark = self.look_here();
         let table = Table {
             columns: vec![col; cols],
             rows: (0..rows).map(|_| Row { cells: (0..cols).map(|_| empty_cell(mark.clone())).collect(), ..Default::default() }).collect(),
-            style: None,
+            style: Some("TableGrid".into()),
             origin: Origin::new(Element::new(ns::W, "tbl").with_child(tbl_pr)),
         };
         let mut e = self.insert_blocks(vec![Block::Table(table)]);
