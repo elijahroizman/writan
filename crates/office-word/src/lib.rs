@@ -328,9 +328,36 @@ fn style_place(sheet: &XmlDoc, id: &str) -> Option<usize> {
         .position(|n| matches!(n, Node::Element(e) if e.is(ns::W, "style") && e.attr_ns(ns::W, "styleId") == Some(id)))
 }
 
-/// A style's markup, and where it is in the style sheet.
+/// What a list's id starts with where styles' ids go too: `\0abstractNum:3` is a definition, `\0num:5`
+/// a list that uses one. XML can't have the character, so no style has an id like it.
+const LIST: char = '\0';
+
+/// The name of a list's element and its id, from an id as [`LIST`] says.
+fn list_id(id: &str) -> Option<(&str, &str)> {
+    id.strip_prefix(LIST)?.split_once(':')
+}
+
+/// The id a list's element goes by among the styles.
+pub(crate) fn list_step_id(el: &Element) -> Option<String> {
+    let id = el.attr_ns(ns::W, &format!("{}Id", el.local))?;
+    Some(format!("{LIST}{}:{id}", el.local))
+}
+
+/// Whether `el` is the style or list `id` names.
+pub(crate) fn is_named(el: &Element, id: &str) -> bool {
+    match list_id(id) {
+        Some((local, _)) => el.is(ns::W, local) && list_step_id(el).as_deref() == Some(id),
+        None => el.is(ns::W, "style") && el.attr_ns(ns::W, "styleId") == Some(id),
+    }
+}
+
+/// The markup of a style, or of a list, and where it is among the others.
 pub(crate) fn style_markup(doc: &Document, id: &str) -> Option<(usize, Element)> {
     let w = word(doc)?;
+    if list_id(id).is_some() {
+        let mut all = w.numbering_xml.as_ref()?.root.children.iter().enumerate();
+        return all.find_map(|(i, n)| if let Node::Element(e) = n { is_named(e, id).then(|| (i, styles::plain(e.clone()))) } else { None });
+    }
     w.styles.get(id)?;
     let read = w.styles_xml.is_none().then(|| read_style_sheet(doc));
     let sheet = w.styles_xml.as_ref().or(read.as_deref())?;
@@ -351,7 +378,18 @@ pub(crate) fn para_defaults(doc: &Document) -> Option<Element> {
 
 /// Puts a style in the style sheet as `markup` has it, or takes it out. A new one goes at `at`, or
 /// at the end.
+///
+/// A list is only changed: [`add_list`] makes one, and nothing takes it out.
 pub(crate) fn put_style(doc: &mut Document, id: &str, at: usize, markup: Option<&Element>) {
+    if list_id(id).is_some() {
+        let (Some((at, _)), Some(to)) = (style_markup(doc, id), markup) else { return };
+        let w = word_mut(doc);
+        let Some(xml) = &mut w.numbering_xml else { return };
+        xml.root.children[at] = Node::Element(to.clone());
+        w.numbering = Numbering::parse(xml);
+        w.numbering_changed = true;
+        return;
+    }
     let mut sheet = take_style_sheet(doc);
     let there = style_place(&sheet, id);
     let list = &mut sheet.root.children;
@@ -461,9 +499,14 @@ pub fn list_labels(doc: &Document) -> Vec<Option<String>> {
 
 /// Makes a new list and returns its id, for [`set_list`].
 pub fn add_list(doc: &mut Document, kind: ListKind) -> String {
+    add_list_from(doc, kind, None)
+}
+
+/// The same, with the first id at or after `from` that's free.
+pub(crate) fn add_list_from(doc: &mut Document, kind: ListKind, from: Option<u32>) -> String {
     let w = word_mut(doc);
     let xml = w.numbering_xml.get_or_insert_with(numbering::empty);
-    let id = numbering::add_list(xml, kind);
+    let id = numbering::add_list(xml, kind, from);
     w.numbering = Numbering::parse(xml);
     w.numbering_changed = true;
     id

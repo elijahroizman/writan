@@ -439,7 +439,10 @@ pub(crate) fn merge(base: &Element, ours: &Element, theirs: &Element, prefer: bo
     };
     for c in base.elements().chain(theirs.elements()) {
         let space = c.ns.as_deref().unwrap_or(ns::W);
-        let [was, here, there] = [base, ours, theirs].map(|e| e.child(space, &c.local));
+        // A list's levels are each a setting of their own.
+        let level = c.attr_ns(ns::W, "ilvl");
+        let like = |e: &&Element| e.is(space, &c.local) && e.attr_ns(ns::W, "ilvl") == level;
+        let [was, here, there] = [base, ours, theirs].map(|e| e.elements().find(like));
         if same(there, was) || same(there, here) {
             continue;
         }
@@ -454,7 +457,7 @@ pub(crate) fn merge(base: &Element, ours: &Element, theirs: &Element, prefer: bo
             let [was, here, there] = [was, here, there].map(|e| e.unwrap_or(&none));
             Some(merge(was, here, there, prefer)?)
         };
-        out.clear(space, &[&c.local]);
+        out.children.retain(|n| !matches!(n, Node::Element(e) if like(&e)));
         match merged {
             Some(m) if m.in_ns(ns::W) => out.place(m, order),
             // Newer Words' own settings go after the rest.

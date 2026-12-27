@@ -308,7 +308,7 @@ fn default_level(i: u8) -> Level {
     }
 }
 
-fn read_level(l: &Element, i: u8) -> Level {
+pub(crate) fn read_level(l: &Element, i: u8) -> Level {
     let child = |local: &str| l.child(ns::W, local).and_then(val);
     let restart = match child("lvlRestart").and_then(|v| v.parse::<u8>().ok()) {
         Some(0) => None,
@@ -330,11 +330,16 @@ fn read_level(l: &Element, i: u8) -> Level {
         paragraph_style: child("pStyle").map(str::to_string),
         near: l.elements().any(|e| e.local == "AlternateContent"),
         legal: l.child(ns::W, "isLgl").is_some_and(crate::on_off),
-        after: match l.child(ns::W, "suff").and_then(val) {
-            Some("nothing") => None,
-            Some("space") => Some(' '),
-            _ => Some('\t'),
-        },
+        after: follows(l),
+    }
+}
+
+/// What comes between a level's number and the text.
+pub(crate) fn follows(l: &Element) -> Option<char> {
+    match l.child(ns::W, "suff").and_then(val) {
+        Some("nothing") => None,
+        Some("space") => Some(' '),
+        _ => Some('\t'),
     }
 }
 
@@ -772,14 +777,17 @@ pub enum ListKind {
     Numbers,
 }
 
-/// Adds a list definition and a num for it to `numbering` (made if `None`), as Word's own
-/// bullet and number buttons do; returns the new numId.
-pub fn add_list(numbering: &mut XmlDoc, kind: ListKind) -> String {
+/// Adds a list definition and a num for it to `numbering`, as Word's own bullet and number buttons
+/// do, with the first ids free from `from` if that's given; returns the new numId.
+pub fn add_list(numbering: &mut XmlDoc, kind: ListKind, from: Option<u32>) -> String {
     let root = &mut numbering.root;
     // Past the highest id in use, or the first free one when that's as high as ids go.
     let next = |local: &str, attr: &str| {
         let used: std::collections::HashSet<u32> =
             root.children_named(ns::W, local).filter_map(|e| e.attr_ns(ns::W, attr)?.parse::<u32>().ok()).collect();
+        if let Some(id) = from.and_then(|from| (from..u32::MAX).find(|i| !used.contains(i))) {
+            return id;
+        }
         let first = if local == "num" { 1 } else { 0 };
         match used.iter().max() {
             None => first,
@@ -796,12 +804,13 @@ pub fn add_list(numbering: &mut XmlDoc, kind: ListKind) -> String {
             ListKind::Numbers => (["decimal", "lowerLetter", "lowerRoman"][l as usize % 3], format!("%{}.", l + 1), false),
         };
         let left = (720 * (l + 1)).to_string();
+        let hanging = if format == "lowerRoman" { "180" } else { "360" };
         let mut lvl = w("lvl", &[("ilvl", &l.to_string())])
             .with_child(w("start", &[("val", "1")]))
             .with_child(w("numFmt", &[("val", format)]))
             .with_child(w("lvlText", &[("val", &text)]))
             .with_child(w("lvlJc", &[("val", if format == "lowerRoman" { "right" } else { "left" })]))
-            .with_child(Element::new(ns::W, "pPr").with_child(w("ind", &[("left", &left), ("hanging", "360")])));
+            .with_child(Element::new(ns::W, "pPr").with_child(w("ind", &[("left", &left), ("hanging", hanging)])));
         if font {
             lvl.push(Element::new(ns::W, "rPr").with_child(w("rFonts", &[("ascii", "Calibri"), ("hAnsi", "Calibri")])));
         }
@@ -832,8 +841,8 @@ mod tests {
     #[test]
     fn counts_like_word() {
         let mut doc = empty();
-        let numbers = add_list(&mut doc, ListKind::Numbers);
-        let bullets = add_list(&mut doc, ListKind::Bullets);
+        let numbers = add_list(&mut doc, ListKind::Numbers, None);
+        let bullets = add_list(&mut doc, ListKind::Bullets, None);
         let n = Numbering::parse(&office_core::xml::parse(&doc.to_bytes()).unwrap());
         let p = |id: &str, l: u8| Some((id.to_string(), l));
         let labels = n.labels([

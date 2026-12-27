@@ -103,6 +103,7 @@ import { CommentPeek, CommentStore, CommentsSection } from './Comments'
 import { askName, personName, useName } from '../../state/name'
 import { TrackedChanges, TRACKING_NEEDS_NAME } from './TrackedChanges'
 import { IndentFields, LetterSpacing, TWIPS_PER_INCH } from './fields'
+import { ListMenu } from './ListMenu'
 import { ParagraphFormat } from './ParagraphFormat'
 import { sortStyles, StyleMenu } from './StyleMenu'
 import './docx.css'
@@ -941,6 +942,7 @@ function Inspector({
               <CommandButton slot="list.numbered" label="Numbered list">
                 <ListOrdered size={15} />
               </CommandButton>
+              <ListMenu />
               <CommandButton slot="list.outdent" label="Decrease indent">
                 <IndentDecrease size={15} />
               </CommandButton>

@@ -799,7 +799,12 @@ fn para_spec(
         }
         props.underline = None;
         props.bold = None;
-        Some(Label { text: symbol_bullet(bullet.font.as_deref(), ch), style: style_of(ctx, &props, Link::No, None, bullet_look) })
+        Some(Label {
+            text: symbol_bullet(bullet.font.as_deref(), ch),
+            style: style_of(ctx, &props, Link::No, None, bullet_look),
+            before: 0.0,
+            after: None,
+        })
     } else if let Some((scheme, start)) = &bullet.auto {
         counters[level] = counters[level].saturating_add(1);
         let n = start.saturating_add(counters[level] - 1);
@@ -808,7 +813,7 @@ fn para_spec(
             props.color = Some(c.clone());
         }
         props.underline = None;
-        Some(Label { text: auto_number(n, scheme), style: style_of(ctx, &props, Link::No, None, bullet_look) })
+        Some(Label { text: auto_number(n, scheme), style: style_of(ctx, &props, Link::No, None, bullet_look), before: 0.0, after: None })
     } else {
         None
     };

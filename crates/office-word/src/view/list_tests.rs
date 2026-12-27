@@ -1,0 +1,238 @@
+//! Changing how lists number their levels.
+
+use office_core::opc::Package;
+use office_core::xml::Element;
+use office_engine::collab::{TestNet, TestRoom};
+use office_engine::testing::each_case;
+use serde_json::{json, Value};
+
+use super::*;
+use crate::ListKind;
+
+fn open(paras: &[&str]) -> Vec<u8> {
+    let mut doc = office_core::model::Document::new(office_core::Kind::Word);
+    doc.body = Body::Flow { blocks: paras.iter().map(|t| Block::Paragraph(Paragraph::text(*t))).collect() };
+    Compiler::new().with_layer(Words).write(&doc, office_core::Kind::Word).unwrap()
+}
+
+fn select(v: &mut WordView, from: u32, to: u32) {
+    v.set_selection(Selection { anchor: Pos::new(Path::top(from), 0), focus: Pos::new(Path::top(to), 1) });
+}
+
+fn save(v: &mut WordView, draft: Value) {
+    assert!(v.save_list(&serde_json::from_value(draft).unwrap()));
+}
+
+fn labels(v: &WordView) -> Vec<String> {
+    crate::list_labels(&v.doc).into_iter().map(Option::unwrap_or_default).collect()
+}
+
+fn part(v: &mut WordView, name: &str) -> Element {
+    Package::read(&v.save().unwrap()).unwrap().xml(name).unwrap().root.clone()
+}
+
+fn plain(e: &Element) -> String {
+    e.to_xml_string().replace(r#" xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#, "")
+}
+
+/// 1, 1.1, 1.1.1.
+fn legal() -> Value {
+    let text = |l: i64| (1..=l + 1).map(|n| format!("%{n}")).collect::<Vec<_>>().join(".");
+    json!((0..9).map(|l| json!({ "format": "decimal", "text": text(l), "numberAt": 0, "textAt": 360 + 144 * l })).collect::<Vec<_>>())
+}
+
+#[test]
+fn a_new_list_has_the_levels_asked_for() {
+    let mut v = WordView::open(&open(&["One", "Under", "Two", "After"])).unwrap();
+    select(&mut v, 0, 2);
+    save(&mut v, json!({ "levels": legal() }));
+    select(&mut v, 1, 1);
+    v.indent(1);
+    assert_eq!(labels(&v), ["1", "1.1", "2", ""]);
+    let look = v.list_look().unwrap();
+    assert_eq!((look.level, look.levels[1].text.as_deref(), look.levels[1].text_at), (1, Some("%1.%2"), Some(504)));
+
+    // One level changed: the rest of its markup stays, and so do the others.
+    let before = part(&mut v, "word/numbering.xml");
+    save(
+        &mut v,
+        json!({ "levels": [{}, { "format": "upperLetter", "text": "(%2)", "start": 3, "after": "space", "numberAt": 720, "textAt": 720, "restart": false }] }),
+    );
+    assert_eq!(labels(&v), ["1", "(C)", "2", ""]);
+    let after = part(&mut v, "word/numbering.xml");
+    let lvl = |root: &Element, l: usize| {
+        let abs = root.children_named(ns::W, "abstractNum").last().unwrap().clone();
+        let lvl = plain(abs.children_named(ns::W, "lvl").nth(l).unwrap());
+        lvl
+    };
+    assert_eq!(lvl(&before, 0), lvl(&after, 0));
+    assert_eq!(
+        lvl(&after, 1),
+        r#"<w:lvl w:ilvl="1"><w:start w:val="3"/><w:numFmt w:val="upperLetter"/><w:lvlRestart w:val="0"/><w:suff w:val="space"/><w:lvlText w:val="(%2)"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="0"/></w:pPr></w:lvl>"#
+    );
+    // Opened again, it says the same.
+    let mut again = WordView::open(&v.save().unwrap()).unwrap();
+    select(&mut again, 1, 1);
+    assert_eq!((labels(&again), again.list_look()), (labels(&v), v.list_look()));
+
+    v.undo();
+    assert_eq!(labels(&v), ["1", "1.1", "2", ""]);
+    assert_eq!(plain(&part(&mut v, "word/numbering.xml")), plain(&before));
+    v.undo();
+    v.undo();
+    assert_eq!(labels(&v), ["", "", "", ""]);
+    v.redo();
+    assert_eq!(labels(&v), ["1", "2", "3", ""]);
+}
+
+#[test]
+fn headings_are_numbered_by_their_styles() {
+    let mut v = WordView::open(&open(&["Start", "Middle", "Text"])).unwrap();
+    let mut levels = legal();
+    levels[0]["style"] = json!("Heading1");
+    levels[1]["style"] = json!("Heading2");
+    select(&mut v, 0, 0);
+    save(&mut v, json!({ "levels": levels }));
+    // The paragraph is the first heading, and one made one later is numbered too.
+    select(&mut v, 1, 1);
+    v.set_style("Heading2");
+    assert_eq!(labels(&v), ["1", "1.1", ""]);
+    let styles = part(&mut v, "word/styles.xml");
+    let style = |id: &str| {
+        let s = styles.children_named(ns::W, "style").find(|s| s.attr_ns(ns::W, "styleId") == Some(id)).unwrap();
+        plain(s.path(ns::W, &["pPr", "numPr"]).unwrap())
+    };
+    let num = v.list_look().map(|_| crate::list_of(&v.doc, pos::para(v.blocks(StoryId::Body), &Path::top(0)).unwrap()).unwrap().0).unwrap();
+    assert_eq!(style("Heading1"), format!(r#"<w:numPr><w:numId w:val="{num}"/></w:numPr>"#));
+    assert_eq!(style("Heading2"), format!(r#"<w:numPr><w:ilvl w:val="1"/><w:numId w:val="{num}"/></w:numPr>"#));
+    assert!(!plain(&part(&mut v, "word/document.xml")).contains("numPr"));
+    // One that was in a list of its own is a heading now, and in theirs.
+    select(&mut v, 2, 2);
+    v.list(Some(ListKind::Numbers));
+    save(&mut v, json!({ "new": true, "levels": levels }));
+    assert_eq!(labels(&v), ["1", "1.1", "2"]);
+    v.undo();
+    v.undo();
+    assert_eq!(labels(&v), ["1", "1.1", ""]);
+    // Unlinked, its paragraphs aren't in the list.
+    select(&mut v, 0, 0);
+    save(&mut v, json!({ "levels": [{}, { "style": "" }] }));
+    assert_eq!(labels(&v), ["1", "", ""]);
+    v.undo();
+    assert_eq!(labels(&v), ["1", "1.1", ""]);
+}
+
+#[test]
+fn a_list_that_has_levels_of_its_own_changes_there() {
+    let mut v = WordView::open(&open(&["One", "Two"])).unwrap();
+    select(&mut v, 0, 1);
+    v.list(Some(ListKind::Numbers));
+    let mut pkg = Package::read(&v.save().unwrap()).unwrap();
+    let xml = String::from_utf8(pkg.part("word/numbering.xml").unwrap().to_vec()).unwrap();
+    let own = r#"<w:lvlOverride w:ilvl="0"><w:startOverride w:val="4"/><w:lvl w:ilvl="0"><w:start w:val="4"/><w:numFmt w:val="upperRoman"/><w:lvlText w:val="%1)"/></w:lvl></w:lvlOverride></w:num>"#;
+    pkg.replace("word/numbering.xml", xml.replacen("</w:num>", own, 1).into_bytes()).unwrap();
+    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+    assert_eq!(labels(&v), ["IV)", "V)"]);
+    select(&mut v, 0, 0);
+    save(&mut v, json!({ "levels": [{ "format": "lowerLetter", "start": 2 }] }));
+    assert_eq!(labels(&v), ["b)", "c)"]);
+    v.undo();
+    assert_eq!(labels(&v), ["IV)", "V)"]);
+}
+
+#[test]
+fn a_bullet_takes_the_font_it_needs() {
+    let mut v = WordView::open(&open(&["One"])).unwrap();
+    select(&mut v, 0, 0);
+    save(&mut v, json!({ "levels": [{ "format": "bullet", "text": "–" }] }));
+    assert_eq!(labels(&v), ["–"]);
+    let fonts = |v: &mut WordView| plain(&part(v, "word/numbering.xml")).matches("rFonts").count();
+    assert_eq!(fonts(&mut v), 1);
+    save(&mut v, json!({ "levels": [{ "format": "decimal", "text": "%1." }] }));
+    assert_eq!((labels(&v), fonts(&mut v)), (vec!["1.".to_string()], 0));
+}
+
+#[test]
+fn two_people_can_change_a_list_at_once() {
+    let b = open(&["One", "Two", "Three", "Four"]);
+    let mut room: TestRoom<WordView> = TestRoom::from_views((0..2).map(|_| WordView::open(&b).unwrap()).collect());
+    // Each makes a list, and they're two lists.
+    select(&mut room.views[0], 0, 1);
+    save(&mut room.views[0], json!({ "levels": legal() }));
+    select(&mut room.views[1], 2, 3);
+    room.views[1].list(Some(ListKind::Bullets));
+    room.sync();
+    for v in &room.views {
+        assert_eq!(labels(v), ["1", "2", "•", "•"]);
+    }
+    // Two levels of one, or two settings of one level, both count.
+    select(&mut room.views[1], 0, 0);
+    save(&mut room.views[0], json!({ "levels": [{ "format": "upperRoman" }] }));
+    save(&mut room.views[1], json!({ "levels": [{ "text": "%1)" }, { "format": "lowerLetter" }] }));
+    room.sync();
+    for v in &room.views {
+        assert_eq!(labels(v), ["I)", "II)", "•", "•"]);
+    }
+    assert_eq!(room.views[0].list_look(), {
+        select(&mut room.views[1], 0, 1);
+        room.views[1].list_look()
+    });
+    // Undo takes back only one's own.
+    room.views[0].undo();
+    room.sync();
+    for v in &room.views {
+        assert_eq!(labels(v), ["1)", "2)", "•", "•"]);
+    }
+}
+
+#[test]
+fn random_changes_to_lists_converge() {
+    let b = open(&["One", "Two", "Three", "Four"]);
+    each_case(TestNet::rounds(60), |round| {
+        let mut next = layout_tests::random(round.into());
+        let mut room: TestRoom<WordView> = TestRoom::from_views((0..3).map(|_| WordView::open(&b).unwrap()).collect());
+        for _ in 0..30 {
+            let v = &mut room.views[next(3) as usize];
+            let from = next(4);
+            select(v, from, from + next(4 - from));
+            let level = |n: u32| {
+                let (format, text) = [("decimal", "%1."), ("upperRoman", "(%1)"), ("bullet", "–")][n as usize % 3];
+                let style = ["", "Heading1", "Heading2"][n as usize / 3 % 3];
+                json!({ "format": format, "text": text, "start": n % 5, "textAt": 360 * (n % 4), "style": style })
+            };
+            match next(8) {
+                0 => v.list(Some([ListKind::Bullets, ListKind::Numbers][next(2) as usize])),
+                1..=3 => {
+                    let mut set = level(next(60));
+                    // Often only one setting of it.
+                    if next(2) == 0 {
+                        let keep = ["format", "text", "start", "textAt", "style"][next(5) as usize];
+                        set.as_object_mut().unwrap().retain(|k, _| k == keep);
+                    }
+                    let levels = if next(3) == 0 { json!([{}, set]) } else { json!([set]) };
+                    save(v, json!({ "new": next(4) == 0, "levels": levels }));
+                }
+                4 => v.indent(1),
+                5 => _ = v.undo(),
+                6 => _ = v.redo(),
+                _ => room.sync(),
+            }
+        }
+        room.sync();
+        room.sync();
+        // Each copy has them in the order it heard of them.
+        let sorted = |root: Element| {
+            let mut all: Vec<String> = root.elements().map(plain).collect();
+            all.sort();
+            all
+        };
+        let of = |v: &mut WordView| [labels(v), sorted(part(v, "word/numbering.xml")), sorted(part(v, "word/styles.xml"))];
+        let first = of(&mut room.views[0]);
+        for v in &mut room.views[1..] {
+            for (a, b) in of(v).iter().zip(&first) {
+                let differ: Vec<_> = a.iter().zip(b).filter(|(a, b)| a != b).collect();
+                assert!(a.len() == b.len() && differ.is_empty(), "round {round}: {differ:?}");
+            }
+        }
+    });
+}
