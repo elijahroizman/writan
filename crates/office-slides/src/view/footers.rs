@@ -2,14 +2,17 @@
 //! its place and look from the slide's layout, and a slide without one doesn't show it: that's how
 //! PowerPoint has them, one slide at a time or on all.
 //!
-//! A layout without a place for one gets it here ([`SlidesView::add_footer_place`]), as the layout of a
-//! new deck has none. That shows nothing by itself, and isn't undone.
+//! A layout without a place for one gets it here ([`SStep::Place`]), as the layout of a new deck has none.
+//! That shows nothing by itself, so while a deck is shared, undoing the footers leaves it for whoever
+//! uses it since.
+
+use std::sync::Arc;
 
 use office_core::drawing::Xfrm;
 use office_core::model::{Frame, FrameContent, Inline, Origin, Placeholder as Ph, Run, Slide, TextBody};
 use office_core::opc::content_types::types;
 use office_core::units::{parse_bool, Emu};
-use office_core::xml::{ns, Element};
+use office_core::xml::{ns, Element, XmlDoc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -20,6 +23,9 @@ use super::{SStep, SlidesView};
 pub(super) const SETTINGS: [&str; 2] = [FIRST_NUMBER, ON_TITLES];
 const FIRST_NUMBER: &str = "firstSlideNum";
 const ON_TITLES: &str = "showSpecialPlsOnTitleSld";
+
+/// A layout or master that got a place for a footer: its part, and its markup before and after.
+pub(super) type Changed = (String, Arc<XmlDoc>, Arc<XmlDoc>);
 
 const DATE: &str = "dt";
 const FOOTER: &str = "ftr";
@@ -94,6 +100,14 @@ pub struct Shown {
     pub footer: Option<String>,
 }
 
+/// Footers' frame ids while shared start here, below everyone's own ([`super::new_frame_id`]).
+const SHARED_IDS: u32 = 0xfff0;
+
+/// The kind of footer a frame is, if it's one.
+pub(super) fn kind_of(f: &Frame) -> Option<&str> {
+    f.placeholder.as_ref()?.kind.as_deref().filter(|k| KINDS.iter().any(|x| x.ph == *k))
+}
+
 fn is_kind(f: &Frame, kind: &str) -> bool {
     f.placeholder.as_ref().is_some_and(|p| p.kind.as_deref() == Some(kind))
 }
@@ -139,7 +153,6 @@ fn with_text(f: &mut Frame, content: Inline) {
             xml.children.insert(0, office_core::xml::Node::Element(rpr));
             Inline::Raw { xml }
         }
-        (content, None) => content,
         (content, _) => content,
     };
     p.content = vec![content];
@@ -308,7 +321,10 @@ impl SlidesView {
         self.place_footer(&layout, kind);
         let template = crate::template(&self.doc, Some(&layout))?;
         let index = template.placeholders.iter().find(|p| p.kind == kind)?.index;
-        let id = super::new_frame_id(&slide.frames, self.frame_seed());
+        // While shared, the same on every copy: two people adding one at once add the same one.
+        let own = SHARED_IDS + KINDS.iter().position(|k| k.ph == kind)? as u32;
+        let free = self.replica.is_some() && super::find_frame(&slide.frames, own).is_none();
+        let id = if free { own } else { super::new_frame_id(&slide.frames, self.frame_seed()) };
         let mut ph = Element::new(ns::P, "ph").with_attr("", "type", kind).with_attr("", "sz", *size);
         if let Some(i) = index {
             ph.set_attr("", "idx", i.to_string());
@@ -372,9 +388,39 @@ impl SlidesView {
         }
     }
 
+    /// Puts a slide on another layout, with its footers in that one's places. Going to or from a title
+    /// slide's takes them off or brings them back, when title slides don't show them.
+    pub(super) fn to_layout(&mut self, slide: &mut Slide, at: usize, layout: &str) {
+        let hid = !self.on_titles() && self.is_title(slide);
+        super::templates::clear_starter(slide);
+        slide.layout = Some(layout.to_string());
+        if !self.on_titles() && self.is_title(slide) {
+            slide.frames.retain(|f| kind_of(f).is_none());
+        } else if hid && !slide.frames.iter().any(|f| kind_of(f).is_some()) {
+            self.add_footers(slide, at);
+        }
+        self.footers_to_layout(slide);
+    }
+
+    /// After a new theme, whose layouts can have no places for footers: the steps that keep them.
+    pub(super) fn keep_footers(&mut self) -> Vec<SStep> {
+        let mut steps = Vec::new();
+        for index in 0..self.slides().len() {
+            let before = self.slides()[index].clone();
+            let mut after = before.clone();
+            self.footers_to_layout(&mut after);
+            if after != before {
+                self.slides_mut()[index] = after.clone();
+                self.touch(index);
+                steps.push(SStep::Slide { index, before: Box::new(before), after: Box::new(after) });
+            }
+        }
+        steps
+    }
+
     /// Keeps a slide's footers in their places when it moves to another layout, which can number them
     /// otherwise.
-    pub(super) fn footers_to_layout(&mut self, slide: &mut Slide) {
+    fn footers_to_layout(&mut self, slide: &mut Slide) {
         let Some(layout) = slide.layout.clone() else { return };
         for Kind { ph: kind, .. } in KINDS {
             if !slide.frames.iter().any(|f| is_kind(f, kind)) {
@@ -392,60 +438,76 @@ impl SlidesView {
 
     // ---- places on layouts ----
 
-    /// Makes sure `layout` has a place for a footer of `kind`, and tells the other copies.
-    fn place_footer(&mut self, layout: &str, kind: &str) {
-        if self.add_footer_place(layout, kind) {
-            self.shared_extra(json!({ "place": layout, "kind": kind }));
+    /// Makes sure `layout` has a place for a footer of `kind`. A new one goes ahead of the change being
+    /// made, as part of it.
+    pub(super) fn place_footer(&mut self, layout: &str, kind: &str) {
+        let parts = self.add_footer_place(layout, kind);
+        if !parts.is_empty() {
+            self.placed.push(SStep::Place { layout: layout.to_string(), kind: kind.to_string(), parts: Arc::new(parts), back: false });
         }
     }
 
     /// Adds a place for a footer of `kind` to a layout, and to its master, unless they have one. Returns
-    /// whether the layout got one.
-    pub(super) fn add_footer_place(&mut self, layout: &str, kind: &str) -> bool {
-        let Some(place) = KINDS.iter().find(|k| k.ph == kind) else { return false };
-        let Some(template) = crate::template(&self.doc, Some(layout)).filter(|t| t.layout_type.is_some()) else { return false };
+    /// the parts that changed.
+    fn add_footer_place(&mut self, layout: &str, kind: &str) -> Vec<Changed> {
+        let Some(place) = KINDS.iter().find(|k| k.ph == kind) else { return Vec::new() };
+        let Some(template) = crate::template(&self.doc, Some(layout)).filter(|t| t.layout_type.is_some()) else { return Vec::new() };
         if template.placeholders.iter().any(|p| p.kind == kind) {
-            return false;
+            return Vec::new();
         }
         let master = template.master.clone();
         // An index no other placeholder of the layout has.
         let taken: Vec<u32> = template.placeholders.iter().filter_map(|p| p.index).collect();
         let index = std::iter::once(place.index).chain(13..).find(|i| !taken.contains(i)).unwrap_or(place.index);
-        let mut changed = Vec::new();
-        if let Some(master) = master {
-            let has = crate::template(&self.doc, Some(&master)).is_none_or(|t| t.placeholders.iter().any(|p| p.kind == kind));
-            if !has && self.add_place(&master, place, place.index - 8, true) {
-                changed.push(master);
-            }
+        let has = crate::template(&self.doc, master.as_deref()).is_none_or(|t| t.placeholders.iter().any(|p| p.kind == kind));
+        let mut parts = Vec::new();
+        if let Some(master) = master.filter(|_| !has) {
+            parts.extend(self.add_place(&master, place, place.index - 8, true));
         }
-        if !self.add_place(layout, place, index, false) {
-            return false;
-        }
-        changed.push(layout.to_string());
+        parts.extend(self.add_place(layout, place, index, false));
+        let changed: Vec<String> = parts.iter().map(|(part, ..)| part.clone()).collect();
         self.templates_changed(&changed);
-        let place = (layout.to_string(), kind.to_string());
-        if !self.footer_places.contains(&place) {
-            self.footer_places.push(place);
-        }
-        true
+        parts
     }
 
-    /// Puts back the places added here, after undoing something older took them away.
-    pub(super) fn add_footer_places_again(&mut self) {
-        for (layout, kind) in self.footer_places.clone() {
-            self.add_footer_place(&layout, &kind);
-        }
+    /// Someone's place for a footer, which the layout may have by now.
+    pub(super) fn take_place(&mut self, step: &Value) -> Option<SStep> {
+        let (layout, kind) = (step["layout"].as_str()?.to_string(), step["kind"].as_str()?.to_string());
+        let parts = match step["parts"].as_array() {
+            None => self.add_footer_place(&layout, &kind),
+            // Taken away again, by undoing it alone.
+            Some(parts) => {
+                let read = |p: &Value| {
+                    let part = p[0].as_str()?.to_string();
+                    let was = self.doc.package.as_ref()?.xml_shared(&part).ok()?;
+                    Some((part, was, Arc::new(XmlDoc::new(office_core::xml::parse_element(p[1].as_str()?).ok()?))))
+                };
+                let parts = parts.iter().map(read).collect::<Option<Vec<Changed>>>()?;
+                self.put_templates(parts.iter().map(|(part, _, xml)| (part, xml)));
+                parts
+            }
+        };
+        Some(SStep::Place { layout, kind, parts: Arc::new(parts), back: step["parts"].is_array() })
     }
 
-    fn add_place(&mut self, part: &str, place: &Kind, index: u32, master: bool) -> bool {
+    pub(super) fn send_place(layout: &str, kind: &str, parts: &[Changed], back: bool) -> Value {
+        let mut out = json!({ "k": "place", "layout": layout, "kind": kind });
+        if back {
+            out["parts"] = parts.iter().map(|(part, _, xml)| json!([part, xml.root.to_xml_string()])).collect();
+        }
+        out
+    }
+
+    fn add_place(&mut self, part: &str, place: &Kind, index: u32, master: bool) -> Option<Changed> {
         let Kind { ph: kind, name, size, field: field_kind, x, width, align, .. } = *place;
         let slide = self.slide_size();
         // PowerPoint has them at two thirds of the size of other text, 12 points.
         let default = crate::template(&self.doc, Some(part)).filter(|_| master).and_then(|t| t.other.first()?.1.size);
-        let points = default.map_or(1800, |s| s.0) * 2 / 3;
-        let Some(pkg) = &mut self.doc.package else { return false };
-        let Ok(mut xml) = pkg.xml(part) else { return false };
-        let Some(tree) = xml.root.child_mut(ns::P, "cSld").and_then(|c| c.child_mut(ns::P, "spTree")) else { return false };
+        let points = (default.map_or(1800, |s| s.0) * 2 / 3).max(100);
+        let pkg = self.doc.package.as_mut()?;
+        let was = pkg.xml_shared(part).ok()?;
+        let mut xml = (*was).clone();
+        let tree = xml.root.child_mut(ns::P, "cSld")?.child_mut(ns::P, "spTree")?;
         fn highest(el: &Element) -> u32 {
             let own = el.is(ns::P, "cNvPr").then(|| el.attr("id")?.parse().ok()).flatten().unwrap_or(1);
             el.elements().map(highest).fold(own, u32::max)
@@ -486,6 +548,6 @@ impl SlidesView {
         let at = tree.children.iter().position(|n| matches!(n, office_core::xml::Node::Element(e) if e.is(ns::P, "extLst")));
         tree.children.insert(at.unwrap_or(tree.children.len()), office_core::xml::Node::Element(sp));
         pkg.put_xml(part, &xml, if master { types::PPTX_MASTER } else { types::PPTX_LAYOUT });
-        true
+        Some((part.to_string(), was, pkg.xml_shared(part).ok()?))
     }
 }

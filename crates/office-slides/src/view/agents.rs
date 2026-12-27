@@ -30,6 +30,8 @@ struct Decks {
     kept: usize,
     /// The change of slide size agents made, which `without` is without, and the deck before it.
     size: Option<(Change, Arc<Deck>)>,
+    /// The presentation's settings that changed, by name: now, and without the agent's changes.
+    settings: BTreeMap<String, (Option<String>, Option<String>)>,
 }
 
 fn part(s: &Slide) -> &str {
@@ -107,7 +109,7 @@ fn apply(slides: &mut Vec<Slide>, step: &SStep, undo: bool) -> Option<()> {
             }
             *slides = to.slides.clone();
         }
-        SStep::Design { .. } | SStep::Setting { .. } => {}
+        SStep::Design { .. } | SStep::Place { .. } | SStep::Setting { .. } => {}
     }
     Some(())
 }
@@ -148,6 +150,13 @@ impl Decks {
             }
             *now = after.clone();
             return Some(());
+        }
+        if let SStep::Setting { name, before, after } = step {
+            let (now, without) = self.settings.entry(name.clone()).or_insert_with(|| (before.clone(), before.clone()));
+            now.clone_from(after);
+            if !agent {
+                without.clone_from(after);
+            }
         }
         if let SStep::Resize { change, before, .. } = step {
             if agent {
@@ -260,7 +269,15 @@ impl SlidesView {
         for (_, s) in steps.iter().rev() {
             apply(&mut start, s, true)?;
         }
-        let mut decks = Decks { now: Vec::new(), without: Vec::new(), notes: BTreeMap::new(), named: 0, kept: 0, size: None };
+        let mut decks = Decks {
+            now: Vec::new(),
+            without: Vec::new(),
+            notes: BTreeMap::new(),
+            named: 0,
+            kept: 0,
+            size: None,
+            settings: BTreeMap::new(),
+        };
         for mut s in start {
             if s.part.is_none() {
                 s.part = decks.name();
@@ -271,7 +288,7 @@ impl SlidesView {
         for (agent, s) in &steps {
             decks.step(s, *agent)?;
         }
-        let Decks { mut now, mut without, notes, kept, size, .. } = decks;
+        let Decks { mut now, mut without, notes, kept, size, settings, .. } = decks;
         // A deck keeps at least one slide.
         if without.is_empty() {
             without.push(Slide { frames: Vec::new(), ..now.first()?.clone() });
@@ -301,6 +318,11 @@ impl SlidesView {
             let Some(index) = without.iter().position(|s| part(s) == key) else { continue };
             if !same(&now, &was) {
                 out.push(SStep::Notes { index, before: now, after: was, part: without[index].part.clone(), named: false });
+            }
+        }
+        for (name, (now, was)) in settings {
+            if now != was {
+                out.push(SStep::Setting { name, before: now, after: was });
             }
         }
         Some((out, kept))

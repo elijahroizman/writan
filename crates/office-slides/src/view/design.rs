@@ -93,7 +93,6 @@ impl SlidesView {
         *self.slides_mut() = design.slides.clone();
         self.art = ArtSet::read(&self.doc);
         self.cache.clear();
-        self.add_footer_places_again();
         self.theme_ver += 1;
         self.layouts_ver += 1;
         self.touch_all();
@@ -246,6 +245,10 @@ impl SlidesView {
                         .position(|f| f.id == frame.id && f.name == frame.name)
                         .map(|index| (index as u32, &plain.frames[index]))
                 });
+                // Footers go to the new layout's places below.
+                if super::footers::kind_of(frame).is_some() {
+                    continue;
+                }
                 let ph = previous.placeholder.as_ref();
                 let target = if let Some(ph) = ph {
                     layout.matching(ph.kind.as_deref().unwrap_or("obj"), ph.index)
@@ -271,7 +274,10 @@ impl SlidesView {
         after.templates = std::iter::once(master).chain(layouts).collect();
         let sel = self.sel.clone();
         self.put_design(&after);
-        self.record(vec![SStep::Design { before: Box::new(before), after: Box::new(after) }], sel, None);
+        let mut steps = vec![SStep::Design { before: Box::new(before), after: Box::new(after) }];
+        steps.extend(self.keep_footers());
+        self.record(steps, sel, None);
+        self.to_fit.clear();
         Ok(true)
     }
 }

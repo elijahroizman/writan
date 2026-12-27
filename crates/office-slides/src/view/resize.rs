@@ -28,6 +28,9 @@ use crate::Template;
 /// PowerPoint's limits: 1 to 56 inches.
 const SIDE: std::ops::RangeInclusive<i64> = 914_400..=51_206_400;
 
+/// The smallest and largest text a file can say, in hundredths of a point.
+const SIZES: (i64, i64) = (100, 400_000);
+
 /// What a text box's margins are when it doesn't say.
 const INSETS: [(&str, i64); 4] = [("lIns", 91_440), ("tIns", 45_720), ("rIns", 91_440), ("bIns", 45_720)];
 const CELL_INSETS: [(&str, i64); 4] = [("marL", 91_440), ("marR", 91_440), ("marT", 45_720), ("marB", 45_720)];
@@ -89,6 +92,37 @@ impl Change {
             holds_text(f) && (!drawn || matches!(crate::templates::family(kind), "title" | "other"))
         };
         Slide { frames: slide.frames.iter().map(|f| self.frame(f, stretches(f))).collect(), ..slide.clone() }
+    }
+
+    /// A slide someone changed (`live`, resized already) while another copy put it back to `to` from
+    /// `base`. A frame that's in `to` only for not having rounded isn't a change.
+    fn merged(self, base: &Slide, live: &Slide, to: &Slide) -> Option<Slide> {
+        let (was, again) = (self.slide(base), self.back().slide(to));
+        let mut to = to.clone();
+        for f in &mut to.frames {
+            let find = |s: &Slide| s.frames.iter().find(|x| x.id == f.id).cloned();
+            if let (Some(b), Some(a), Some(w)) = (find(base), find(&again), find(&was)) {
+                if merge::same(&a, &b) {
+                    *f = w;
+                }
+            }
+        }
+        super::collab::merge_slide(&was, live, &to, false)
+    }
+
+    /// A slide of an older change's after this one. `exact` is the deck around a change that put back
+    /// what was, which has its frames as they are now.
+    fn older(&self, slide: &Slide, exact: Option<(&Deck, &Deck)>) -> Slide {
+        let mut out = self.slide(slide);
+        let of = |d: &Deck| d.slides.iter().find(|s| s.part.is_some() && s.part == slide.part).cloned();
+        let Some((was, now)) = exact.and_then(|(was, now)| of(was).zip(of(now))) else { return out };
+        for (f, out) in slide.frames.iter().zip(&mut out.frames) {
+            let find = |s: &Slide| s.frames.iter().find(|x| x.id == f.id).cloned();
+            if let Some(new) = find(&was).filter(|w| merge::same(w, f)).and(find(&now)) {
+                *out = new;
+            }
+        }
+        out
     }
 
     fn slides(&self, slides: &[Slide]) -> Vec<Slide> {
@@ -283,7 +317,7 @@ fn scale_table(table: &mut Table, k: f64) {
 }
 
 fn scale_paragraph(p: &mut Paragraph, k: f64) {
-    let size = |r: &mut RunProps| r.size = r.size.map(|s| FontSize((f64::from(s.0) * k).round() as u32));
+    let size = |r: &mut RunProps| r.size = r.size.map(|s| FontSize(by(Emu(s.0.into()), k).0.clamp(SIZES.0, SIZES.1) as u32));
     let props = &mut p.props;
     for v in [&mut props.indent_start, &mut props.indent_end, &mut props.indent_first_line, &mut props.space_before, &mut props.space_after]
     {
@@ -348,7 +382,9 @@ fn scale_markup(el: &mut Element, k: f64) -> bool {
         for name in names {
             // Strict files can give a length with its unit.
             let Some(v) = el.attr(name).and_then(|v| Emu::parse(v, 1)) else { continue };
-            el.set_attr("", name, by(v, k).0.to_string());
+            let v = by(v, k).0;
+            let size = *name == "sz" || el.local.as_str() == "buSzPts";
+            el.set_attr("", name, if size { v.clamp(SIZES.0, SIZES.1) } else { v }.to_string());
             changed = true;
         }
     }
@@ -463,9 +499,17 @@ impl SlidesView {
             self.doc.origin = Origin::new(pres);
         }
         crate::ppt_mut(&mut self.doc).default_text = crate::templates::levels(deck.text.as_ref());
+        self.put_templates(deck.templates.iter().map(|(part, xml)| (part, xml)));
+        // The page reads the size again with the theme.
+        self.theme_ver += 1;
+        self.touch_all();
+    }
+
+    /// Puts layouts' and masters' markup, where it isn't what they have.
+    pub(super) fn put_templates<'a>(&mut self, templates: impl Iterator<Item = (&'a String, &'a Arc<XmlDoc>)>) {
         let mut changed = Vec::new();
         if let Some(pkg) = &mut self.doc.package {
-            for (part, xml) in &deck.templates {
+            for (part, xml) in templates {
                 if !pkg.has(part) || pkg.xml_shared(part).is_ok_and(|now| Arc::ptr_eq(&now, xml) || same_markup(&now, xml)) {
                     continue;
                 }
@@ -475,10 +519,6 @@ impl SlidesView {
             }
         }
         self.templates_changed(&changed);
-        self.add_footer_places_again();
-        // The page reads the size again with the theme.
-        self.theme_ver += 1;
-        self.touch_all();
     }
 
     /// Reads layouts and masters again whose markup changed.
@@ -591,7 +631,7 @@ impl SlidesView {
     }
 
     /// Someone who changed the size first beats a second one: resizing twice would do both.
-    pub(super) fn take_resize(&mut self, step: &Value) -> Option<SStep> {
+    pub(super) fn take_resize(&mut self, step: &Value, since: Option<&[(bool, &SStep)]>) -> Option<SStep> {
         let change: Change = serde_json::from_value(step["change"].clone()).ok()?;
         let sides = [change.from.width.0, change.from.height.0, change.to.width.0, change.to.height.0];
         if self.slide_size() != change.from || sides.iter().any(|s| *s <= 0 || *s > *SIDE.end() * 4) {
@@ -618,13 +658,48 @@ impl SlidesView {
                 Some(part) => before.slides.iter().position(|x| x.part.as_deref() == Some(part)),
                 None => (before.slides.len() == slides.len()).then_some(i),
             };
-            let Some(at) = at.filter(|&at| s[1].as_str() == Some(fingerprint(&before.slides[at]).as_str())) else { continue };
-            if let Some(slide) = take_content(&before.slides[at], &s[2]) {
-                after.slides[at] = slide;
+            let Some(at) = at else { continue };
+            let live = &before.slides[at];
+            // What others did to the slide meanwhile merges with what this puts back.
+            let base = since.into_iter().flatten().filter(|(own, _)| !own).find_map(|(_, step)| {
+                let was: &[Slide] = match step {
+                    SStep::Slide { before, .. } => std::slice::from_ref(&**before),
+                    SStep::Deck { before, .. } => before,
+                    _ => &[],
+                };
+                was.iter().find(|x| x.part.is_some() && x.part == live.part && !merge::same(*x, live))
+            });
+            let is = |slide: &Slide| s[1].as_str() == Some(fingerprint(slide).as_str());
+            match base {
+                None if is(live) => {
+                    if let Some(slide) = take_content(live, &s[2]) {
+                        after.slides[at] = slide;
+                    }
+                }
+                Some(base) if is(base) => {
+                    if let Some(merged) = take_content(base, &s[2]).and_then(|slide| change.merged(base, &after.slides[at], &slide)) {
+                        after.slides[at] = merged;
+                    }
+                }
+                _ => {}
             }
         }
         self.put_deck(&after);
         Some(SStep::Resize { change, before: Arc::new(before), after: Arc::new(after), exact: true })
+    }
+}
+
+impl SStep {
+    /// Resizes what a step was before and after, past someone else's change of size, so that undo finds
+    /// its slides as they are.
+    pub(super) fn resize(&mut self, change: Change, exact: Option<(&Deck, &Deck)>) {
+        let one = |s: &mut Box<Slide>| **s = change.older(s, exact);
+        let all = |list: &mut Vec<Slide>| list.iter_mut().for_each(|s| *s = change.older(s, exact));
+        match self {
+            SStep::Slide { before, after, .. } => [before, after].into_iter().for_each(one),
+            SStep::Deck { before, after } => [before, after].into_iter().for_each(all),
+            _ => {}
+        }
     }
 }
 

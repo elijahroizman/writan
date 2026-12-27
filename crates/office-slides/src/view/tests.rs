@@ -2103,3 +2103,47 @@ fn new_slides_get_the_footers_all_others_have_and_title_slides_can_go_without() 
     let saved = SlidesView::open(&v.save().unwrap()).unwrap();
     assert!(!saved.on_titles());
 }
+
+#[test]
+fn footers_stay_footers_with_another_theme_or_layout() {
+    use serde_json::json;
+    let mut v = SlidesView::blank();
+    v.apply_theme("Harbor").unwrap();
+    v.set_footers(&[0, 1], &show(json!({ "number": true, "footer": "Draft" })));
+    v.set_title_footers(false);
+    let before = v.slide_infos()[1].footers.clone();
+    for theme in ["Default", "Grove"] {
+        v.apply_theme(theme).unwrap();
+        assert_eq!(v.slide_infos()[1].footers, before, "{theme}");
+        for f in &v.slides()[1].frames {
+            assert!(crate::resolve_xfrm(&v.doc, &v.slides()[1], f).is_some(), "{theme}: {}", f.name);
+        }
+    }
+    let layout = |v: &SlidesView, name| crate::layout(&v.doc, name).unwrap().part.clone();
+    v.set_active(1);
+    let title = layout(&v, "Title Slide");
+    v.apply_layout(&title);
+    assert!(!v.slide_infos()[1].footers.number);
+    // The only slide besides title slides says what the others have.
+    assert!(v.undo());
+    v.duplicate_slides(&[1]);
+    v.apply_layout(&title);
+    let content = layout(&v, "Title and Content");
+    v.apply_layout(&content);
+    assert_eq!(v.slide_infos()[2].footers, before);
+}
+
+#[test]
+fn text_never_gets_smaller_than_a_file_can_say() {
+    let mut v = SlidesView::blank();
+    v.set_footers(&[1], &show(serde_json::json!({ "number": true })));
+    v.set_size(914_400, 914_400, false);
+    let saved = v.save().unwrap();
+    let pkg = office_core::opc::Package::read(&saved).unwrap();
+    for part in pkg.part_names().filter(|p| p.ends_with(".xml")) {
+        let xml = String::from_utf8_lossy(pkg.part(part).unwrap()).into_owned();
+        for size in xml.split(" sz=\"").skip(1).filter_map(|s| s.split('"').next()?.parse::<i64>().ok()) {
+            assert!(size >= 100, "{part}: {size}");
+        }
+    }
+}
