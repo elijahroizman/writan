@@ -644,9 +644,9 @@ try {
       // The first use of a built-in style adds it.
       for (const id of ['Heading2', 'Quote']) editor.run({ cmd: 'style', id })
       const applyMs = await middle(30, (i) => editor.run({ cmd: 'style', id: ['Heading2', 'Quote'][i % 2] }))
-      // Main can't change a style before this is in.
+      // Main can't change a style before this is in. A few times, so its memory can still be compared.
       const changes = typeof editor.doc.styleInfo === 'function'
-      const changeMs = changes ? await middle(20, (i) => editor.run({ cmd: 'saveStyle', draft: { id: 'Normal', look: { size: 20 + (i % 3) } } })) : null
+      const changeMs = changes ? await middle(5, (i) => editor.run({ cmd: 'saveStyle', draft: { id: 'Normal', look: { size: 20 + (i % 3) } } })) : null
       if (changes && JSON.parse(editor.doc.styleInfo('{"id":"Normal"}')).look.size !== 21) throw Error('The style did not change')
       return { applyMs, changeMs }
     })
