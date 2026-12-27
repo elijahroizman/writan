@@ -106,12 +106,15 @@ export function ListDialog({ editor, styles, onClose }: { editor: WordEngine; st
     set({ format: 'bullet', picture: id })
   }
   const save = () => {
-    const levels = changes.map((l) => {
-      const chosen = media(l.picture)
-      return chosen && typeof chosen !== 'string' ? { ...l, picture: editor.doc.addBulletPicture(chosen.bytes, chosen.type) } : l
-    })
+    const chosen = changes.map((l) => media(l.picture)).map((m) => (typeof m === 'object' ? m : null))
+    const levels = changes.map((l, i) => (chosen[i] ? { ...l, picture: undefined } : l))
     const named = name.trim() !== (look?.style?.[1] ?? '')
-    return editor.run<boolean>({ cmd: 'saveList', draft: { new: !look, levels, ...(named ? { name } : {}) } })
+    editor.run({ cmd: 'beginGroup' })
+    const saved = editor.run<boolean>({ cmd: 'saveList', draft: { new: !look, levels, ...(named ? { name } : {}) } })
+    // New pictures go in the document only once the name is a good one, since they stay there.
+    if (saved && chosen.some(Boolean)) editor.run({ cmd: 'saveList', draft: { levels: chosen.map((p) => (p ? { picture: editor.doc.addBulletPicture(p.bytes, p.type) } : {})) } })
+    editor.run({ cmd: 'endGroup' })
+    return saved
   }
   const setFormat = (format: string) => {
     if (format === 'picture') return void (pictures.length ? set({ format: 'bullet', picture: pictures[0][0] }) : choosePicture())
