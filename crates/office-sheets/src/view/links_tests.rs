@@ -143,6 +143,7 @@ fn formulas_and_places_are_found() {
     v.set_input(0, at("D1"), r#"=HYPERLINK("https://example.com/"&B1,"Go")"#);
     v.set_input(0, at("D2"), r##"=HYPERLINK("#Sheet2!A1")"##);
     v.set_input(0, at("D3"), "=1+1");
+    v.set_input(0, at("E1"), r#"=HYPERLINK(E9,"Nowhere yet")"#);
     v.set_input(0, at("D4"), r#"=HYPERLINK("https://example.com/"&ROW(),"Go")"#);
     let link = |cell: &str| v.cell_info(0, at(cell)).link.map(|l| (l.address, l.formula));
     assert_eq!(link("D1"), Some(("https://example.com/4".into(), true)));
@@ -151,13 +152,16 @@ fn formulas_and_places_are_found() {
     assert_eq!(link("D4"), Some(("https://example.com/4".into(), true)));
     // Linking cells doesn't cover up a formula's link, wherever in them it is.
     assert!(v.set_link(0, Range::parse("C1:D2").unwrap(), Some("https://over.example")).unwrap_err().starts_with("D1’s"));
+    assert!(v.set_link(0, Range::parse("E1").unwrap(), Some("https://over.example")).unwrap_err().starts_with("E1’s"));
     let mut table = open(&from_excel());
     for (cell, text) in [("F1", "Page"), ("F2", "one"), ("F3", "two"), ("G1", "Link")] {
         table.set_input(0, at(cell), text);
     }
     table.create_table(0, Range::parse("F1:G3").unwrap()).unwrap();
-    table.set_input(0, at("G3"), r#"=HYPERLINK("https://example.com/"&[@Page],"Go")"#);
-    assert_eq!(table.cell_info(0, at("G3")).link.unwrap().address, "https://example.com/two");
+    table.set_input(0, at("G2"), r#"=HYPERLINK("https://example.com/"&[@Page],"Go")"#);
+    table.set_input(0, at("G3"), r#"=HYPERLINK([@Page],"Go")"#);
+    let link = |cell: &str| table.cell_info(0, at(cell)).link.unwrap().address;
+    assert_eq!((link("G2"), link("G3")), ("https://example.com/one".into(), "two".into()));
     let place = |text: &str| v.find_place(0, text).map(|(s, r)| (s, r.to_string()));
     assert_eq!(place("Sheet2!$B$2"), Some((1, "B2".into())));
     assert_eq!(place("#'Sheet2'!A1:C3"), Some((1, "A1:C3".into())));
