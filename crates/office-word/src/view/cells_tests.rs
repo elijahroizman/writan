@@ -213,8 +213,61 @@ fn columns_take_widths() {
     assert!(v.table_edge_at(page, x, y - rect.3, 4.0).is_none());
     v.set_selection(Selection::caret(Pos::new(Path(vec![1, 1, 2, 0]), 0)));
     // Nothing gets too narrow to put the caret in.
+    let before = widths(&v);
     change(&mut v, json!({ "width": 5 }));
-    assert_eq!(widths(&v)[2], 360);
+    assert_eq!(widths(&v), [before[0], before[1], 360], "only the caret's column");
+    // A file can leave the columns' widths out.
+    let Body::Flow { blocks } = &mut v.doc.body else { panic!() };
+    let Block::Table(t) = &mut blocks[1] else { panic!() };
+    t.columns.clear();
+    change(&mut v, json!({ "width": 2000 }));
+    assert_eq!(widths(&v)[2], 2000);
+}
+
+#[test]
+fn a_tracked_split_is_one_change_and_a_narrow_cell_splits_too() {
+    let mut v = open(2, 2);
+    track(&mut v);
+    v.set_selection(Selection::caret(Pos::new(Path(vec![1, 0, 0, 0]), 0)));
+    assert!(change(&mut v, json!({ "split": [2, 2] })));
+    let mut v = reopen(&mut v);
+    assert_eq!(listed(&v), [(RevisionKind::Cells, "Split".to_string())]);
+    assert!(v.resolve_revision(0, false) > 0);
+    assert_eq!((grid(&v), widths(&v), listed(&v).len()), (grid(&open(2, 2)), vec![1500, 1500], 0));
+    let mut v = open(1, 2);
+    v.set_selection(Selection::caret(Pos::new(Path(vec![1, 0, 0, 0]), 0)));
+    change(&mut v, json!({ "widths": [360, 3000] }));
+    assert!(change(&mut v, json!({ "split": [1, 6] })));
+    assert_eq!(widths(&v), [60, 60, 60, 60, 60, 60, 3000]);
+    check(&mut v);
+}
+
+#[test]
+fn a_column_deleted_beside_a_wider_one_isnt_merged_into_it() {
+    let mut v = open(2, 3);
+    track(&mut v);
+    select(&mut v, (0, 0), (0, 0));
+    assert!(change(&mut v, json!({ "widths": [2250, 750, 1500] })));
+    v.set_now("2026-12-01T10:05:00Z");
+    v.set_selection(Selection::caret(Pos::new(Path(vec![1, 0, 1, 0]), 0)));
+    v.table_op(TableOp::DeleteColumn);
+    let v = reopen(&mut v);
+    assert_eq!(grid(&v), grid(&open(2, 3)));
+    assert!(listed(&v).contains(&(RevisionKind::Column, "Deleted".to_string())));
+    // A merge into the wider one is still a merge.
+    let mut v = open(2, 3);
+    track(&mut v);
+    select(&mut v, (0, 0), (0, 0));
+    assert!(change(&mut v, json!({ "widths": [2250, 750, 1500] })));
+    v.set_now("2026-12-01T10:05:00Z");
+    merge(&mut v, (0, 0), (0, 1));
+    v.set_now("2026-12-01T10:10:00Z");
+    merge(&mut v, (0, 0), (0, 2));
+    let mut v = reopen(&mut v);
+    assert_eq!(grid(&v)[0], "00/01/02 1x3|·|·");
+    let merged = listed(&v).iter().position(|r| r.1 == "Merged").unwrap();
+    v.resolve_revision(merged, false);
+    assert_eq!(grid(&v), grid(&open(2, 3)));
 }
 
 #[test]
@@ -481,6 +534,47 @@ fn tracked_changes_to_cells_come_to_the_same_when_accepted_and_nothing_when_reje
         }
         assert_eq!((grid(&v), widths(&v)), before, "seed {seed}: {did} undone");
     });
+}
+
+#[test]
+fn tracked_changes_one_after_another_all_go_back() {
+    // A split whose cells were merged with others before either was accepted can leave an empty column.
+    let off = std::sync::atomic::AtomicUsize::new(0);
+    each_case(0..600u32, |round| {
+        let mut next = layout_tests::random(u64::from(round) + 3);
+        let mut v = open(1 + next(3) as usize, 1 + next(3) as usize);
+        let before = (grid(&v), widths(&v));
+        let first = reopen(&mut v);
+        track(&mut v);
+        let mut did = Vec::new();
+        for step in 0..4 {
+            v.set_now(&format!("2026-12-01T10:0{step}:00Z"));
+            did.push(act(&mut v, &mut |n| next(n.max(1))));
+            did.push(format!("{:?}", grid(&v)));
+            check(&mut v);
+            if next(2) == 0 {
+                v = reopen(&mut v);
+                v.set_author("Ada");
+            }
+        }
+        if next(2) == 0 {
+            v.resolve_revisions(false);
+        } else {
+            while !v.revisions().is_empty() {
+                let last = v.revisions().len() as u32;
+                assert!(v.resolve_revision(next(last) as usize, false) > 0, "round {round}: {did:#?}");
+            }
+        }
+        let text = |v: &WordView| {
+            let cells = table(v).rows.iter().flat_map(|r| &r.cells).filter(|c| !c.covered).map(Cell::plain_text);
+            cells.filter(|t| !t.is_empty()).collect::<Vec<_>>()
+        };
+        assert_eq!(text(&v), text(&first), "round {round}: {did:#?}");
+        if (grid(&v), widths(&v)) != before {
+            off.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+    assert!(off.into_inner() <= 3);
 }
 
 #[test]

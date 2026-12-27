@@ -3,8 +3,9 @@
 //!
 //! A merge someone tracked keeps the cells that went into it until it's accepted. One merged into the cell above has
 //! `w:cellMerge` where `w:vMerge` would be. One merged into the cell before it is marked deleted (`w:cellDel`), and
-//! that cell already has the width of them all, with its old one in a `w:tcPrChange`. The model has both kinds as
-//! covered cells that still hold what was in them.
+//! that cell already has the width of them all, with its old one in a
+//! `w:tcPrChange` by the same author at the same time. The model has both kinds as covered cells that still hold what was
+//! in them.
 
 use super::val;
 use crate::model::{Cell, Table};
@@ -48,10 +49,12 @@ pub fn cell_width(tc_pr: &Element) -> Option<i64> {
     w.attr_ns(ns::W, "w")?.parse().ok().filter(|w| *w > 0)
 }
 
-/// How much wider a tracked change made a cell.
-pub(super) fn grown(tc_pr: &Element) -> i64 {
-    let was = tc_pr.path(ns::W, &["tcPrChange", "tcPr"]).and_then(cell_width);
-    was.zip(cell_width(tc_pr)).map_or(0, |(was, now)| now - was)
+/// How much wider the tracked change in `lead`'s properties made it, if that's the change `gone` was made in, too.
+pub(super) fn grown(lead: &Element, gone: &Element) -> Option<i64> {
+    let change = lead.child(ns::W, "tcPrChange")?;
+    let same = |k: &str| change.attr_ns(ns::W, k) == gone.attr_ns(ns::W, k);
+    let was = change.child(ns::W, "tcPr").and_then(cell_width)?;
+    (same("author") && same("date")).then_some(cell_width(lead)? - was)
 }
 
 /// The cells the file has for row `r`, from the left.

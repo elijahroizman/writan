@@ -328,7 +328,7 @@ impl WordView {
                 st.list = Some(if bullet { "bullet" } else { "numbered" }.into());
             }
         }
-        if let Some((_, _, _, t)) = self.table_at_caret() {
+        if let Some((_, _, col, t)) = self.table_at_caret() {
             let selected = self.cells_selected();
             let style = t.style.clone().or_else(|| self.extras.default_table.clone());
             let named = style.as_ref().and_then(|id| word(&self.doc)?.styles.get(id)).map(|s| display_name(&s.name));
@@ -336,8 +336,7 @@ impl WordView {
                 rows: t.rows.len(),
                 columns: t.columns.len().max(t.rows.first().map(|r| r.cells.len()).unwrap_or(0)),
                 column_width: {
-                    let one = self.table_at_caret().map_or(0, |(_, _, c, _)| c as usize);
-                    let (first, last) = selected.as_ref().map_or((one, one), |s| s.1[1]);
+                    let (first, last) = selected.as_ref().map_or((col as usize, col as usize), |s| s.1[1]);
                     let mut widths = t.columns.iter().take(last + 1).skip(first).map(|w| w.twips());
                     // (Twips and pixels round differently: a hair's difference is none.)
                     widths.next().filter(|a| widths.all(|b| (a - b).abs() <= 2))

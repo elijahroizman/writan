@@ -571,87 +571,107 @@ fn has(ids: &[u64], id: &str) -> bool {
     id.parse().is_ok_and(|id| ids.binary_search(&id).is_ok())
 }
 
-/// Puts `name` on the changes with `ids` that nobody's name was there to sign, in markup.
-fn sign_markup(el: &mut Element, ids: &[u64], name: &str) -> bool {
-    let mut signed = false;
-    if el.attr_ns(ns::W, "author") == Some(ANONYMOUS) && el.attr_ns(ns::W, "id").is_some_and(|id| has(ids, id)) {
-        el.set_attr(ns::W, "author", name);
-        signed = true;
+/// What a change's author and date become, if it's one to restate.
+type Restate<'a> = &'a dyn Fn(&Change) -> Option<Change>;
+
+/// Restates the changes in markup.
+fn restate_markup(el: &mut Element, to: Restate) -> bool {
+    let mut restated = false;
+    if el.attr_ns(ns::W, "author").is_some() {
+        if let Some(c) = to(&crate::cells::change_of(el)) {
+            el.set_attr(ns::W, "author", c.author);
+            if let Some(date) = c.date {
+                el.set_attr(ns::W, "date", date);
+            }
+            restated = true;
+        }
     }
     for n in &mut el.children {
         if let Node::Element(e) = n {
-            signed |= sign_markup(e, ids, name);
+            restated |= restate_markup(e, to);
         }
     }
-    signed
+    restated
 }
 
-/// [`sign_markup`] in some blocks. An origin nothing was signed in stays the same one.
-fn sign_blocks(blocks: &mut [Block], ids: &[u64], name: &str) -> bool {
-    let origin = |o: &mut Origin| {
-        let Some(mut el) = o.get().cloned() else { return false };
-        let signed = sign_markup(&mut el, ids, name);
-        if signed {
-            *o = Origin::new(el);
-        }
-        signed
-    };
-    let mut signed = false;
+/// [`restate_markup`] in an origin, which stays the same one when there's nothing in it to restate.
+fn restate_origin(o: &mut Origin, to: Restate) -> bool {
+    let Some(mut el) = o.get().cloned() else { return false };
+    let restated = restate_markup(&mut el, to);
+    if restated {
+        *o = Origin::new(el);
+    }
+    restated
+}
+
+/// [`restate_markup`] in a table's cell.
+pub(super) fn restate_cell(cell: &mut Cell, to: Restate) -> bool {
+    restate_origin(&mut cell.origin, to) | restate_blocks(&mut cell.blocks, to)
+}
+
+/// [`restate_markup`] in some blocks.
+fn restate_blocks(blocks: &mut [Block], to: Restate) -> bool {
+    let mut restated = false;
     for b in blocks {
         match b {
             Block::Paragraph(p) => {
-                signed |= origin(&mut p.origin);
+                restated |= restate_origin(&mut p.origin, to);
                 for inline in &mut p.content {
-                    signed |= match inline {
+                    restated |= match inline {
                         Inline::Text(r) => {
-                            let mut any = origin(&mut r.origin);
+                            let mut any = restate_origin(&mut r.origin, to);
                             for c in [&mut r.tracked.inserted, &mut r.tracked.deleted].into_iter().flatten() {
-                                if c.author == ANONYMOUS && has(ids, &c.id) {
-                                    c.author = name.to_string();
+                                if let Some(new) = to(c) {
+                                    (c.author, c.date) = (new.author, new.date);
                                     any = true;
                                 }
                             }
                             any
                         }
-                        Inline::Raw { xml } => sign_markup(xml, ids, name),
-                        Inline::Break { origin: o, .. } => origin(o),
-                        Inline::Image(img) => origin(&mut img.origin),
+                        Inline::Raw { xml } => restate_markup(xml, to),
+                        Inline::Break { origin: o, .. } => restate_origin(o, to),
+                        Inline::Image(img) => restate_origin(&mut img.origin, to),
                     };
                 }
             }
             Block::Table(t) => {
-                signed |= origin(&mut t.origin);
+                restated |= restate_origin(&mut t.origin, to);
                 for row in &mut t.rows {
-                    signed |= origin(&mut row.origin);
+                    restated |= restate_origin(&mut row.origin, to);
                     for cell in &mut row.cells {
-                        signed |= origin(&mut cell.origin) | sign_blocks(&mut cell.blocks, ids, name);
+                        restated |= restate_cell(cell, to);
                     }
                 }
             }
-            Block::Raw { xml, .. } => signed |= sign_markup(xml, ids, name),
+            Block::Raw { xml, .. } => restated |= restate_markup(xml, to),
         }
     }
-    signed
+    restated
+}
+
+/// Puts `name` on the changes with `ids` that nobody's name was there to sign.
+fn signed<'a>(ids: &'a [u64], name: &'a str) -> impl Fn(&Change) -> Option<Change> + 'a {
+    move |c| (c.author == ANONYMOUS && has(ids, &c.id)).then(|| Change { author: name.to_string(), ..c.clone() })
 }
 
 /// What signing the blocks in `container` replaces: a paragraph at a time, in a table's cells too,
 /// so it doesn't stand in the way of what others do beside them.
-fn signing(blocks: &[Block], container: &[u32], ids: &[u64], name: &str, out: &mut Vec<Splice>) {
+fn signing(blocks: &[Block], container: &[u32], sign: Restate, out: &mut Vec<Splice>) {
     for (i, b) in blocks.iter().enumerate() {
         if let Block::Table(t) = b {
             let mut rows = t.clone();
             rows.rows.iter_mut().for_each(|r| r.cells.iter_mut().for_each(|c| c.blocks.clear()));
-            if !sign_blocks(&mut [Block::Table(rows)], ids, name) {
+            if !restate_blocks(&mut [Block::Table(rows)], sign) {
                 for (r, row) in t.rows.iter().enumerate() {
                     for (c, cell) in row.cells.iter().enumerate() {
-                        signing(&cell.blocks, &[container, &[i as u32, r as u32, c as u32]].concat(), ids, name, out);
+                        signing(&cell.blocks, &[container, &[i as u32, r as u32, c as u32]].concat(), sign, out);
                     }
                 }
                 continue;
             }
         }
         let mut after = vec![b.clone()];
-        if sign_blocks(&mut after, ids, name) {
+        if restate_blocks(&mut after, sign) {
             out.push(Splice { container: container.to_vec(), index: i as u32, removed: vec![b.clone()], inserted: after, sides: None });
         }
     }
@@ -760,15 +780,15 @@ impl WordView {
         let mut steps = Vec::new();
         for story in self.stories() {
             let mut splices = Vec::new();
-            signing(self.blocks(story), &[], &ids, &self.author, &mut splices);
+            signing(self.blocks(story), &[], &signed(&ids, &self.author), &mut splices);
             steps.extend(splices.into_iter().map(|s| super::WStep::Text(story, s)));
         }
         // It isn't a change of its own to undo: what undo and redo put back is signed too.
         let name = self.author.clone();
         let mut sign = |step: &mut super::WStep| {
             if let super::WStep::Text(_, s) = step {
-                sign_blocks(&mut s.removed, &ids, &name);
-                sign_blocks(&mut s.inserted, &ids, &name);
+                restate_blocks(&mut s.removed, &signed(&ids, &name));
+                restate_blocks(&mut s.inserted, &signed(&ids, &name));
             }
         };
         self.history.each_step(&mut sign);
@@ -1007,19 +1027,43 @@ impl WordView {
         }
     }
 
+    /// Whether a cell is new, by this author, and not accepted yet: taking it out again needs no mark.
+    pub(super) fn is_new_cell(&self, row: &Row, cell: &Cell) -> bool {
+        let of_row = row.origin.get().and_then(|o| o.path(ns::W, &["trPr", "ins"]));
+        cell_mark(cell, "cellIns", false).or(of_row).is_some_and(|m| self.change_ids().own_mark(m))
+    }
+
     /// Marks a table's column deleted. Cells that are across others too only get narrower once that's accepted. False
-    /// when there's nothing to mark, or it's all this author's own insertion, which just goes.
+    /// when it's all this author's own insertion, which just goes.
     pub(super) fn mark_column(&self, t: &mut Table, column: usize) -> bool {
-        let ids = self.change_ids();
-        let places: Vec<(usize, usize)> = (0..t.rows.len())
-            .filter(|&r| tcs(t, r).iter().any(|tc| tc.col == column && tc.span == 1 && !tc.joined))
-            .map(|r| (r, column))
-            .collect();
-        let mark = |t: &Table, (r, c): (usize, usize), name| cell_mark(&t.rows[r].cells[c], name, false).cloned();
-        if places.iter().all(|&at| mark(t, at, "cellIns").is_some_and(|m| ids.own_mark(&m))) {
+        let places: Vec<usize> =
+            (0..t.rows.len()).filter(|&r| tcs(t, r).iter().any(|tc| tc.col == column && tc.span == 1 && !tc.joined)).collect();
+        if places.is_empty() {
+            return true;
+        }
+        let own: Vec<bool> = t.rows.iter().map(|row| row.cells.get(column).is_some_and(|c| self.is_new_cell(row, c))).collect();
+        if places.iter().all(|&r| own[r]) {
             return false;
         }
-        let new: Vec<usize> = places.iter().filter(|&&at| mark(t, at, "cellDel").is_none()).map(|at| at.0).collect();
+        if places.iter().any(|&r| own[r]) {
+            // The author's own among them go at once, and what's beside each gets its room.
+            let mut parts = crate::cells::take_apart(t);
+            for &r in places.iter().filter(|&&r| own[r]) {
+                let mut c = 0;
+                let before = |p: &&crate::cells::Part| {
+                    c += p.span;
+                    c <= column
+                };
+                let i = parts[r].iter().take_while(before).count();
+                if parts[r].len() > 1 {
+                    let gone = parts[r].remove(i);
+                    parts[r][i.saturating_sub(1)].span += gone.span;
+                }
+            }
+            crate::cells::put_together(t, parts);
+        }
+        let marked = |r: usize| cell_mark(&t.rows[r].cells[column], "cellDel", false).is_some();
+        let new: Vec<usize> = places.iter().copied().filter(|&r| !own[r] && !marked(r)).collect();
         let cells = t.rows.iter_mut().enumerate().filter(|(r, _)| new.contains(r)).filter_map(|(_, row)| row.cells.get_mut(column));
         self.mark_cells(cells, "cellDel");
         // Its text too: some apps only go by that.

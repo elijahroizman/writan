@@ -1,8 +1,8 @@
 //! Merging and splitting a table's cells, its columns' widths and its header rows.
 //! Like `table_make`, the code loads on demand, and a change is an ordinary step that puts the table in place of the old one.
 
-use office_core::formats::docx::{tcs, CELL_MARKS};
-use office_core::model::{Block, Cell, Origin, Paragraph, Row, Table};
+use office_core::formats::docx::{cell_mark, cell_width, tcs, CELL_MARKS};
+use office_core::model::{Block, Cell, Change, Origin, Paragraph, Row, Table};
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
 use office_engine::flow::{self, BlockBox, Resolver};
@@ -12,9 +12,11 @@ use office_engine::pos::Path;
 use office_engine::text;
 use serde::Deserialize;
 
-use super::track::{change_element, delete_all, insert_in_para, set_mark_change};
+use super::track::{change_element, delete_all, insert_in_para, restate_cell, set_mark_change};
 use super::WordView;
-use crate::cells::{across, change_props, drop_columns, put_together, say_widths, set_width, take_apart, Part, Parts};
+use crate::cells::{
+    absorb, across, change_of, change_props, drop_columns, put_together, say_widths, set_width, take_apart, together, Part, Parts,
+};
 use crate::styles::{CELL, TABLE};
 
 /// The narrowest a column gets, in twips: Word's, which leaves room for a letter between the cells' margins.
@@ -104,20 +106,25 @@ impl WordView {
         if let Some((rows, cols)) = draft.split {
             return self.split_cell(rows as usize, cols as usize);
         }
-        let (path, t) = match &draft.table {
+        let (path, t, one) = match &draft.table {
             Some(path) => {
                 let path = Path(path.clone());
                 let blocks = office_engine::pos::blocks_at(self.blocks(self.story), path.container());
                 let Some(Block::Table(t)) = blocks.and_then(|b| b.get(path.block() as usize)) else { return false };
-                (path, t.clone())
+                (path, t.clone(), None)
             }
             None => {
-                let Some((path, _, _, t)) = self.table_at_caret() else { return false };
-                (path, t.clone())
+                let Some((path, r, c, t)) = self.table_at_caret() else { return false };
+                (path, t.clone(), Some((r as usize, c as usize)))
             }
         };
+        let t = self.with_grid(&path, t);
         let mut to = t.clone();
-        let [rows, cols] = self.cells_selected().filter(|_| draft.table.is_none()).map_or([(0, 0), (0, t.columns.len() - 1)], |s| s.1);
+        let [rows, cols] = match (self.cells_selected(), one) {
+            (Some((_, cells)), Some(_)) => cells,
+            (None, Some((r, c))) => [(r, r), (c, c)],
+            _ => [(0, 0), (0, t.columns.len() - 1)],
+        };
         let now: Vec<i64> = t.columns.iter().map(|c| c.twips()).collect();
         if let Some(widths) = draft.widths.as_ref().filter(|w| w.len() == now.len()) {
             set_widths(&mut to, widths);
@@ -191,6 +198,19 @@ impl WordView {
         true
     }
 
+    /// A table with a width for each of its columns, which some files leave to its cells, or out.
+    fn with_grid(&self, path: &Path, mut t: Table) -> Table {
+        let columns = t.columns.len().max(t.rows.iter().map(|r| r.cells.len()).max().unwrap_or(0)).max(1);
+        if t.columns.len() < columns || t.columns.iter().any(|c| c.0 <= 0) {
+            t.columns.resize(columns, Emu(0));
+            crate::cells::widths_from_cells(&mut t);
+            let left = self.text_beside(path, &t).twips() - across(&t.columns, 0, columns);
+            let none = t.columns.iter().filter(|c| c.0 <= 0).count().max(1) as i64;
+            t.columns.iter_mut().filter(|c| c.0 <= 0).for_each(|c| *c = Emu::from_twips((left / none).max(LEAST)));
+        }
+        t
+    }
+
     /// How wide each of a table's columns has to be for no line of its text to wrap, in twips. `None` for one that only
     /// has cells that are across others too.
     fn text_widths(&mut self, host: &mut dyn Measurer, path: &Path, t: &Table) -> Vec<Option<i64>> {
@@ -247,20 +267,32 @@ impl WordView {
         else {
             return false;
         };
-        let mut t = t.clone();
+        let mut t = self.with_grid(&path, t.clone());
         if t.owner(rows.0, cols.0).is_none_or(|o| t.owner(rows.1, cols.1) == Some(o)) {
             return false;
         }
         let tracked = self.tracking();
         let leads = |r: usize| tcs(&t, r).iter().map(|tc| !tc.goes_on && !tc.joined && t.rows[r].cells[tc.col].row_span > 1).collect();
         let tall: Vec<Vec<bool>> = (0..t.rows.len()).map(leads).collect();
+        if tracked {
+            self.take_in_merges(&mut t, rows, cols);
+        }
+        // Cells this author put in, which aren't accepted yet, need no mark to go: another one of theirs, or one that was
+        // there, takes their room.
+        let new: Vec<Vec<bool>> = (0..t.rows.len())
+            .map(|r| tcs(&t, r).iter().map(|tc| tracked && !tc.joined && self.is_new_cell(&t.rows[r], &t.rows[r].cells[tc.col])).collect())
+            .collect();
         let mut parts = take_apart(&mut t);
+        let lead = |parts: &Parts, r: usize| {
+            let at = inside(&parts[r], cols.0, cols.1);
+            at.clone().find(|&i| !new[r][i]).unwrap_or(at.start)
+        };
+        let leads: Vec<usize> = (0..parts.len()).map(|r| if (rows.0..=rows.1).contains(&r) { lead(&parts, r) } else { 0 }).collect();
         let mut moved = Vec::new();
         for (r, row) in parts.iter_mut().enumerate().take(rows.1 + 1).skip(rows.0) {
-            let first = usize::from(r == rows.0);
-            let at = inside(row, cols.0, cols.1);
-            for part in &mut row[at][first..] {
-                if !part.goes_on && !part.joined && !is_blank(&part.cell.blocks) {
+            for i in inside(row, cols.0, cols.1) {
+                let part = &row[i];
+                if (r > rows.0 || i != leads[r]) && !part.goes_on && !part.joined && !is_blank(&part.cell.blocks) {
                     moved.extend(part.cell.blocks.iter().cloned());
                 }
             }
@@ -273,7 +305,7 @@ impl WordView {
             self.paste_notes(&mut moved);
             self.paste_parts(&mut moved);
             self.settle_pasted(&mut moved);
-            self.mark_merge(&t.columns, &mut parts, &tall, rows, cols);
+            self.mark_merge(&t.columns, &mut parts, (&tall, &new, &leads), rows, cols);
         } else {
             for (r, row) in parts.iter_mut().enumerate().take(rows.1 + 1).skip(rows.0) {
                 let at = inside(row, cols.0, cols.1);
@@ -292,9 +324,9 @@ impl WordView {
         }
         let lead = inside(&parts[rows.0], cols.0, cols.1).start;
         self.add_moved(&mut parts[rows.0][lead].cell.blocks, moved, tracked);
+        // What only a merged cell is across is one column, and one row.
+        drop_columns(&mut parts, &mut t.columns);
         if !tracked {
-            // What only a merged cell is across is one column, and one row.
-            drop_columns(&mut parts, &mut t.columns);
             for r in (rows.0 + 1..=rows.1).rev().filter(|&r| parts[r].iter().all(|p| p.goes_on)).collect::<Vec<_>>() {
                 parts.remove(r);
                 t.rows.remove(r);
@@ -305,19 +337,64 @@ impl WordView {
         true
     }
 
+    /// Makes merges among some cells that aren't accepted yet part of the one that's made of them now: the cells they
+    /// took in are told by one change, and rejecting it takes back all the text that moved.
+    fn take_in_merges(&self, t: &mut Table, rows: (usize, usize), cols: (usize, usize)) {
+        let cells = || (rows.0..=rows.1).flat_map(|r| (cols.0..=cols.1).map(move |c| (r, c)));
+        let merge = |(r, c): (usize, usize)| {
+            let cell = &t.rows[r].cells[c];
+            let gone = || cell_mark(cell, "cellDel", false).filter(|_| tcs(t, r).iter().any(|tc| tc.col == c && tc.joined));
+            cell_mark(cell, "cellMerge", false).or_else(gone).map(change_of)
+        };
+        let earlier: Vec<Change> = cells().filter_map(merge).collect();
+        if earlier.is_empty() {
+            return;
+        }
+        let mut ids = self.change_ids();
+        let now = ids.take();
+        self.ids_used(ids);
+        let restate = |c: &Change| earlier.iter().any(|e| together(e, c)).then(|| Change { id: c.id.clone(), ..now.clone() });
+        for (r, c) in cells() {
+            restate_cell(&mut t.rows[r].cells[c], &restate);
+        }
+    }
+
     /// Marks a merge for review: every cell stays in the file, with its text marked as gone from it and what it was.
-    /// `tall` says which of the parts were the first of a cell over several rows.
-    fn mark_merge(&self, columns: &[Emu], parts: &mut Parts, tall: &[Vec<bool>], rows: (usize, usize), cols: (usize, usize)) {
+    /// Which of the parts were the first of a cell over several rows (`tall`), which just go (`new`), and which one of a
+    /// row's the others go into.
+    fn mark_merge(
+        &self,
+        columns: &[Emu],
+        parts: &mut Parts,
+        (tall, new, leads): (&[Vec<bool>], &[Vec<bool>], &[usize]),
+        rows: (usize, usize),
+        cols: (usize, usize),
+    ) {
         let mut ids = self.change_ids();
         for r in rows.0..=rows.1 {
             let at = inside(&parts[r], cols.0, cols.1);
-            let mut c = cols.0;
+            let stay: Vec<bool> = at.clone().map(|i| i == leads[r] || !new[r][i]).collect();
+            // What the ones that stay were before: how wide, and whether first of a cell over several rows.
+            let had: Vec<(i64, bool)> = at
+                .clone()
+                .filter(|&i| stay[i - at.start])
+                .map(|i| (across(columns, parts[r][..i].iter().map(|p| p.span).sum(), parts[r][i].span), tall[r][i]))
+                .collect();
+            let is_new = new[r][leads[r]];
+            let joined: i64 = had[1..].iter().map(|h| h.0).sum();
+            let mut left = stay.iter();
+            let alone = parts[r].len();
+            let at = absorb(&mut parts[r], at, &mut |_| left.next() == Some(&false));
+            let wider = at.len() > 1 || parts[r].len() < alone;
             for i in at.clone() {
                 let part = &mut parts[r][i];
-                let own = across(columns, c, part.span);
-                c += part.span;
-                let was = if part.goes_on { Some("cont") } else { tall[r][i].then_some("rest") };
-                if i > at.start || r > rows.0 {
+                let was = if part.goes_on { Some("cont") } else { had[i - at.start].1.then_some("rest") };
+                let own = had[i - at.start].0;
+                if i == at.start && is_new {
+                    if r > rows.0 {
+                        part.cell.blocks = blank();
+                    }
+                } else if i > at.start || r > rows.0 {
                     delete_all(&mut part.cell.blocks, &mut ids);
                 }
                 if i > at.start {
@@ -327,8 +404,10 @@ impl WordView {
                     (part.joined, part.goes_on) = (true, false);
                     let gone = change_element("cellDel", &ids.take());
                     change_props(&mut part.cell, |pr| {
+                        // What it was before a merge that isn't accepted either.
+                        let before = pr.child(ns::W, "cellMerge").map(|m| m.attr_ns(ns::W, "vMergeOrig").map(str::to_string));
                         pr.clear(ns::W, &["vMerge", "cellIns", "cellDel", "cellMerge"]);
-                        match was {
+                        match before.as_ref().map_or(was, |b| b.as_deref()) {
                             Some("cont") => pr.place(Element::new(ns::W, "vMerge"), CELL),
                             Some(_) => pr.place(w("vMerge", "restart"), CELL),
                             None => {}
@@ -338,21 +417,33 @@ impl WordView {
                     });
                     continue;
                 }
-                let now = if r > rows.0 { Some("cont") } else { (rows.1 > rows.0).then_some("rest") };
+                // A new cell goes when it's rejected, merged or not: only one that was there has something to say.
+                let below = (rows.0 + 1..=rows.1).any(|r| !new[r][leads[r]]);
+                let now = if is_new {
+                    was
+                } else if r > rows.0 {
+                    Some("cont")
+                } else {
+                    (below || was.is_some()).then_some("rest")
+                };
                 part.goes_on = r > rows.0;
-                let wider = at.len() > 1;
                 change_props(&mut part.cell, |pr| {
+                    if pr.child(ns::W, "tcW").is_none() {
+                        set_width(pr, own);
+                    }
                     if wider {
-                        if pr.child(ns::W, "tcPrChange").is_none() {
+                        // The cells merged into it are told by how much wider it got in the same change. A cell can say
+                        // only one change to how it looks, so an earlier one is part of this from here on.
+                        let whole = across(columns, cols.0, cols.1 - cols.0 + 1);
+                        let mut old = pr.path(ns::W, &["tcPrChange", "tcPr"]).cloned().unwrap_or_else(|| {
                             let mut old = pr.clone();
                             old.clear(ns::W, &CELL_MARKS);
-                            pr.place(change_element("tcPrChange", &ids.take()).with_child(old), CELL);
-                        }
-                        // The cells merged into it are told by how much wider it got.
-                        if let Some(old) = pr.child_mut(ns::W, "tcPrChange").and_then(|e| e.child_mut(ns::W, "tcPr")) {
-                            set_width(old, own);
-                        }
-                        set_width(pr, across(columns, cols.0, cols.1 - cols.0 + 1));
+                            old
+                        });
+                        let was = cell_width(&old).unwrap_or(own);
+                        set_width(&mut old, if joined > 0 { was.min(whole - joined) } else { was });
+                        pr.place(change_element("tcPrChange", &ids.take()).with_child(old), CELL);
+                        set_width(pr, whole);
                     }
                     if now != was {
                         let before = pr.child(ns::W, "cellMerge").map(|m| m.attr_ns(ns::W, "vMergeOrig").map(str::to_string));
@@ -432,18 +523,16 @@ impl WordView {
     fn split_cell(&mut self, rows: usize, cols: usize) -> bool {
         let Some((path, r, c, t)) = self.table_at_caret() else { return false };
         let (r, c) = (r as usize, c as usize);
-        let mut t = t.clone();
+        let mut t = self.with_grid(&path, t.clone());
         let (tall, wide) = (t.rows[r].cells[c].row_span.max(1) as usize, t.rows[r].cells[c].col_span.max(1) as usize);
         let (rows, cols) = (rows.clamp(1, 200), cols.clamp(1, MOST_COLUMNS));
         if rows * cols < 2 || t.columns.len() + cols.saturating_sub(wide) > MOST_COLUMNS {
             return false;
         }
         let tracked = self.tracking();
-        if let Some(i) = crate::revisions::merge_at(self.blocks(self.story), &path.0, (r as u32, c as u32)) {
-            // Splitting what's only merged for now takes the merge back.
-            let before = self.stories().take_while(|s| *s != self.story);
-            let before: usize = before.map(|s| crate::revisions::list_in(self.blocks(s)).len()).sum();
-            return self.resolve_revision(before + i, false) > 0;
+        // Splitting what's only merged for now takes the merge back.
+        if self.take_back_merge(&path, (r as u32, c as u32)) {
+            return true;
         }
         let look = super::commands::cell_look(&t.rows[r].cells[c]);
         let mut parts = take_apart(&mut t);
@@ -453,16 +542,21 @@ impl WordView {
             (0..=cols).map(|k| c + wide * k / cols).collect()
         } else {
             let whole = across(&t.columns, c, wide);
+            let each = whole / cols as i64;
+            if each < 20 {
+                return false;
+            }
+            // (A line that's all but there is the one.)
+            let near = (each / 4).min(60);
             let mut cuts = vec![c];
             for k in 1..cols {
                 let want = whole * k as i64 / cols as i64;
                 let (mut at, mut x) = (c, 0);
-                // (A line that's all but there is the one.)
-                while at + 1 < t.columns.len() && x + t.columns[at].twips() <= want + 60 {
+                while x + t.columns[at].twips() <= want + near {
                     x += t.columns[at].twips();
                     at += 1;
                 }
-                if want > x + 60 || cuts.last() == Some(&at) {
+                if want > x + near {
                     let rest = t.columns[at].twips() - (want - x);
                     t.columns[at] = Emu::from_twips(want - x);
                     t.columns.insert(at + 1, Emu::from_twips(rest));
@@ -494,7 +588,13 @@ impl WordView {
                     None => {
                         let mut cell =
                             Cell { blocks: blank(), fill: p.cell.fill.clone(), origin: p.cell.origin.clone(), ..Default::default() };
-                        change_props(&mut cell, |pr| pr.clear(ns::W, &["cellIns", "cellDel", "cellMerge", "tcPrChange", "vMerge"]));
+                        // (Of a column that's being put in or taken out, the new cell is part too.)
+                        change_props(&mut cell, |pr| {
+                            pr.clear(ns::W, &["cellMerge", "tcPrChange", "vMerge"]);
+                            if pr.child(ns::W, "tcW").is_none() {
+                                set_width(pr, across(&t.columns, below.iter().map(|p: &Part| p.span).sum(), p.span));
+                            }
+                        });
                         below.push(Part { goes_on: true, ..Part::new(cell, p.span) });
                     }
                 }
@@ -513,7 +613,8 @@ impl WordView {
         let starts: Vec<usize> = (0..rows).map(|k| r + if rows > tall { k } else { tall * k / rows }).collect();
         for (at, row) in parts.iter_mut().enumerate().take(r + height).skip(r) {
             let i = inside(row, c, c + whole - 1).start;
-            let (leads, there) = (starts.contains(&at), at < r + tall);
+            let own_row = t.rows[at].origin.get().and_then(|o| o.path(ns::W, &["trPr", "ins"])).is_some();
+            let (leads, there) = (starts.contains(&at), at < r + tall && !own_row);
             let mut plain = row[i].cell.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "tc"));
             plain.child_or_insert(ns::W, "tcPr").clear(ns::W, &["cellIns", "cellDel", "cellMerge", "tcPrChange", "vMerge", "gridSpan"]);
             let fill = row[i].cell.fill.clone();

@@ -2848,7 +2848,7 @@ fn changed_ranges(p: &Paragraph) -> Vec<(u32, u32)> {
         let hit = match inline {
             Inline::Text(r) => !r.tracked.is_empty() || r.origin.get().is_some_and(|o| o.path(ns::W, &["rPr", "rPrChange"]).is_some()),
             Inline::Raw { xml } => changed(xml),
-            _ => crate::revisions::object_deletion(inline).is_some(),
+            _ => crate::revisions::object_deletion(inline).or(crate::revisions::object_insertion(inline)).is_some(),
         };
         if hit {
             match out.last_mut() {
