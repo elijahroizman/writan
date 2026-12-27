@@ -358,6 +358,11 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
         self.undo.iter_mut().map(|e| &mut e.steps)
     }
 
+    /// The steps of each entry to redo, the next one last.
+    pub fn to_redo(&mut self) -> impl DoubleEndedIterator<Item = &mut Vec<S>> + ExactSizeIterator {
+        self.redo.iter_mut().map(|e| &mut e.steps)
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty() || self.group.as_ref().is_some_and(|g| !g.steps.is_empty())
     }

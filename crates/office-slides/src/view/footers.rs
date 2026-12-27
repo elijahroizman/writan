@@ -390,7 +390,7 @@ impl SlidesView {
 
     /// Puts a slide on another layout, with its footers in that one's places. Going to or from a title
     /// slide's takes them off or brings them back, when title slides don't show them.
-    pub(super) fn to_layout(&mut self, slide: &mut Slide, at: usize, layout: &str) {
+    pub(super) fn put_on_layout(&mut self, slide: &mut Slide, at: usize, layout: &str) {
         let hid = !self.on_titles() && self.is_title(slide);
         super::templates::clear_starter(slide);
         slide.layout = Some(layout.to_string());
