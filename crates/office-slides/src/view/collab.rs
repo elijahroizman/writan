@@ -810,12 +810,8 @@ impl Shared for SlidesView {
             match step {
                 SStep::Resize { change, before, after, exact } => {
                     let exact = exact.then_some((&**before, &**after));
-                    let mut history = std::mem::take(&mut self.history);
-                    history.each_step(&mut |s| {
-                        s.resize(*change, exact);
-                        self.resize_design_step(s, *change, exact);
-                    });
-                    self.history = history;
+                    self.history.each_step(&mut |s| s.resize(*change, exact));
+                    self.resize_design_history(*change, exact);
                 }
                 // Their footers, added just before this copy's of the same kinds, are what undo leaves,
                 // or redo when this copy's came back by undoing.
@@ -2181,6 +2177,35 @@ mod tests {
             let widths = |at: usize| v.slide(at).unwrap().frames.iter().filter_map(|f| f.shape.xfrm.as_ref()).map(|x| x.width.0).max();
             assert_eq!(widths(DESIGNS + 2), widths(DESIGNS + 1));
         }
+    }
+
+    #[test]
+    fn new_and_deleted_layouts_go_with_someone_elses_change_of_size() {
+        // The size is changed first, as a copy of a layout is on its way and a change to it waits.
+        let mut room = with_layouts();
+        room.views[0].insert_shape("rect");
+        room.sync();
+        assert!(room.views[1].set_size(6_096_000, 3_429_000, false));
+        room.send(1);
+        assert!(room.views[0].add_layout(DESIGNS + 2, true));
+        room.send(0);
+        room.views[0].insert_shape("ellipse");
+        at_once(&mut room, 0);
+        assert_eq!(room.views[0].collab_lost(), json!([]));
+        assert_eq!(room.views[1].slide(DESIGNS + 3).unwrap().frames.len(), room.views[1].slide(DESIGNS + 2).unwrap().frames.len() + 1);
+        // One changed and then deleted before it, and both undone after.
+        let mut room = with_layouts();
+        let was = designs(&room.views[0]);
+        room.views[0].insert_shape("rect");
+        assert!(room.views[0].delete_layout(DESIGNS + 2));
+        room.sync();
+        assert!(room.views[1].set_size(6_096_000, 3_429_000, false));
+        room.sync();
+        assert!(room.views[0].undo() && room.views[0].undo());
+        room.sync();
+        assert!(room.views[1].undo());
+        at_once(&mut room, 0);
+        assert_eq!(designs(&room.views[0]), was);
     }
 
     #[test]
