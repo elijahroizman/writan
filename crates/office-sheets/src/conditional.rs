@@ -1239,6 +1239,8 @@ pub(crate) struct Stored<'a> {
     now: Option<f64>,
     /// A value to read in place of what a cell on the formula's own sheet holds.
     pub(crate) instead: Option<(CellRef, Value)>,
+    /// The cell a formula is in, with the workbook's tables, when it's a cell's.
+    pub(crate) formula: Option<(CellRef, Vec<crate::tables::Table>)>,
 }
 
 impl<'a> Stored<'a> {
@@ -1266,6 +1268,7 @@ impl<'a> Stored<'a> {
             dates: x.map(|x| x.date_system).unwrap_or_default(),
             now,
             instead: None,
+            formula: None,
         }
     }
 
@@ -1297,6 +1300,14 @@ impl Book for Stored<'_> {
         let Some(home) = self.index(sheet) else { return Some(formula::Expr::Error("#REF!".into())) };
         let idx = crate::find_name(self.names, Some(home), name)?;
         self.parsed_names.get(idx)?.get_or_init(|| Some(crate::parse_formula(&self.names[idx].formula))).clone()
+    }
+    fn table(&self, reference: &formula::TableReference) -> Option<Result<Vec<formula::Reference>, &'static str>> {
+        let (at, tables) = self.formula.as_ref()?;
+        let here = Some((self.here, *at));
+        Some(crate::tables::Table::find(tables, reference.table.as_deref(), here)?.resolve(reference, here))
+    }
+    fn here(&self) -> Option<(u32, u32)> {
+        self.formula.as_ref().map(|(at, _)| (at.row, at.col))
     }
     fn date_system(&self) -> DateSystem {
         self.dates

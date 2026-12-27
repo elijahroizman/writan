@@ -2223,7 +2223,7 @@ pub(super) fn rename_sheet_references(sheet_index: usize, sheet: &mut Sheet, ren
                 }
             }
             "hyperlinks" => {
-                for link in e.elements_mut().filter(|e| e.is(ns::X, "hyperlink") && e.attr_ns(ns::R, "id").is_none()) {
+                for link in e.elements_mut().filter(|e| e.is(ns::X, "hyperlink") && super::links::in_workbook(e)) {
                     if let Some(next) = link.attr("location").and_then(|f| rename.formula(f)) {
                         link.set_attr("", "location", next);
                         changed = true;
@@ -2306,7 +2306,7 @@ pub(super) fn sheet_origin_references_sheet(origin: &Origin, sheet_name: &str) -
             }
             "hyperlinks"
                 if e.elements()
-                    .filter(|e| e.is(ns::X, "hyperlink") && e.attr_ns(ns::R, "id").is_none())
+                    .filter(|e| e.is(ns::X, "hyperlink") && super::links::in_workbook(e))
                     .any(|link| link.attr("location").is_some_and(|f| formula_references_sheet(f, sheet_name))) =>
             {
                 return true;
