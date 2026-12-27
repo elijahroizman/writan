@@ -218,6 +218,7 @@ fn merged_cells_go_along_and_keep_whats_under_them() {
     // One click takes the whole block, and as in Excel the cells keep what's in them.
     paint(&mut v, "A5:B5", "D5");
     assert_eq!(merges(&v), ["A5:B5", "D5:E5"]);
+    assert_eq!(v.selection().range(), range("D5:E5"));
     assert_eq!(v.sheets()[0].value(cell("E5")), &Value::Text("E5".into()));
     // Row after row.
     paint(&mut v, "A5:B5", "D6:E8");

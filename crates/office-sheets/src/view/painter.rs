@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use super::commands::{all_cells, overlaps, FormatPatch, MAX_TILED};
 use super::follow::{apart, minus, shifted, within, Place, RuleMove};
 use super::lines::style_at;
-use super::{CStep, SheetsView};
+use super::{CStep, SheetSel, SheetsView};
 use crate::styles::Dxf;
 use crate::CellFormat;
 
@@ -459,6 +459,10 @@ impl SheetsView {
         }
         if look.lines.is_none() {
             self.paint_rest(sheet, on, block, &look);
+        }
+        // What was painted is selected, as in Excel.
+        if !exact && look.lines.is_none() {
+            self.sel = SheetSel { sheet, anchor: (on.start.row, on.start.col), focus: (on.end.row, on.end.col) };
         }
         self.end_group();
         true
