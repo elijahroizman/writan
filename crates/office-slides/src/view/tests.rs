@@ -2223,5 +2223,63 @@ fn the_first_section_leaves_the_slides_before_it_in_one() {
     assert_eq!(list(&v), [("Default Section".to_string(), 1), ("Untitled Section".to_string(), 2)]);
     assert!(v.undo());
     assert!(v.sections().is_empty());
-    assert_eq!(list(&v), []);
+}
+
+/// A saved copy and the changes made since, as crash recovery keeps them: they make the same deck, or
+/// there's a new copy to make.
+#[test]
+fn recovery_has_sections_and_slides_as_they_were() {
+    use office_engine::collab::JournalTake;
+    let texts = |v: &SlidesView| {
+        v.slides()
+            .iter()
+            .map(|s| s.frames.iter().flat_map(|f| f.paragraphs()).map(|p| p.plain_text()).collect::<String>())
+            .collect::<Vec<_>>()
+    };
+    let list = |v: &SlidesView| v.sections().into_iter().map(|s| (s.name, s.count)).collect::<Vec<_>>();
+    type Edit = fn(&mut SlidesView);
+    let edits: [(Edit, Edit); 3] = [
+        (
+            |v| v.duplicate_slides(&[0]),
+            |v| {
+                let id = v.sections()[0].id.clone();
+                v.move_section(&id, 2);
+            },
+        ),
+        (
+            |v| {
+                let id = v.sections()[0].id.clone();
+                v.remove_section(&id, true);
+            },
+            |v| assert!(v.undo()),
+        ),
+        (|v| v.duplicate_slides(&[1]), |v| _ = v.add_section(2, Some("New"))),
+    ];
+    for (i, (before, after)) in edits.into_iter().enumerate() {
+        let mut v = SlidesView::open(&sectioned()).unwrap();
+        before(&mut v);
+        let saved = v.save().unwrap();
+        v.recovery_start();
+        after(&mut v);
+        let recovered = match v.recovery_take() {
+            JournalTake::Delta(delta) => {
+                let mut copy = SlidesView::open(&saved).unwrap();
+                assert!(copy.recovery_apply(&serde_json::from_str(&delta.to_string()).unwrap()), "{i}");
+                copy
+            }
+            JournalTake::Invalidated => SlidesView::open(&v.save().unwrap()).unwrap(),
+            JournalTake::Empty => panic!("{i}: nothing to recover"),
+        };
+        assert_eq!((texts(&recovered), list(&recovered)), (texts(&v), list(&v)), "{i}");
+    }
+}
+
+#[test]
+fn copies_of_slides_go_in_the_section_theyre_put_in() {
+    let mut v = SlidesView::open(&sectioned()).unwrap();
+    v.duplicate_slides(&[1, 2]);
+    v.delete_slides(&[2]);
+    let counts = |v: &SlidesView| v.sections().iter().map(|s| s.count).collect::<Vec<_>>();
+    assert_eq!(counts(&v), [2, 0, 2]);
+    assert_eq!(counts(&SlidesView::open(&v.save().unwrap()).unwrap()), [2, 0, 2]);
 }

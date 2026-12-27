@@ -596,7 +596,8 @@ impl SlidesView {
         let before = self.deck_now();
         for s in &mut after.slides {
             if let Some(old) = slides.iter().find(|x| s.part.is_some() && x.part == s.part) {
-                *s = old.clone();
+                // Its section is put back apart from it.
+                *s = Slide { section: s.section.take(), ..old.clone() };
             }
         }
         SStep::Resize { change: back, before: Arc::new(before), after: Arc::new(after), exact: true }
@@ -691,6 +692,8 @@ impl SlidesView {
                 _ => {}
             }
         }
+        // Slides stay in the sections they're in now.
+        after.slides.iter_mut().zip(&before.slides).for_each(|(s, now)| s.section.clone_from(&now.section));
         self.put_deck(&after);
         Some(SStep::Resize { change, before: Arc::new(before), after: Arc::new(after), exact: true })
     }

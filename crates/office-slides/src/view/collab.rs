@@ -656,6 +656,9 @@ impl Shared for SlidesView {
                 "before": fingerprint(&**before),
                 "after": send_content(&**before, &**after),
             }),
+            // A slide gets a part when it's saved, so a saved copy wouldn't find these by theirs. Shared,
+            // each has one.
+            SStep::Deck { before, .. } if before.iter().any(|s| s.part.is_none()) => Value::Null,
             SStep::Deck { before, after } => json!({
                 "k": "deck",
                 "before": fingerprint(before),
@@ -727,6 +730,7 @@ impl Shared for SlidesView {
             }
             // Someone may use it by now.
             SStep::Place { .. } => return Back::Gone,
+            SStep::Sections { before, after, slides } => return self.sections_back(before, after, slides, whole),
             SStep::Setting { name, before, .. } if self.setting(name) != before.as_deref() => return Back::Stays,
             _ => {}
         }
@@ -1977,6 +1981,75 @@ mod tests {
             room.sync();
             assert_eq!(sections(&room.views[0]), named(&[("Start", 3), ("Default Section", 2)]));
         }
+    }
+
+    /// Four slides, all in a section "A".
+    fn one_section() -> Room {
+        let mut room = Room::new(&[&["One"], &["Two"], &["Three"], &["Four"]], 2);
+        room.views[0].add_section(0, Some("A"));
+        room.sync();
+        room
+    }
+
+    #[test]
+    fn undoing_a_change_to_sections_leaves_what_others_did_since() {
+        let mut room = one_section();
+        let named = |v: &SlidesView| sections(v).iter().map(|(n, c)| format!("{n} {c}")).collect::<Vec<_>>().join(", ");
+        room.views[0].add_section(1, Some("B"));
+        room.sync();
+        room.views[1].add_section(2, Some("C"));
+        room.sync();
+        assert!(room.views[0].undo());
+        room.sync();
+        room.agree();
+        assert_eq!(named(&room.views[1]), "A 2, C 2");
+        let c = section_id(&room.views[0], "C");
+        room.views[0].rename_section(&c, "Mine");
+        room.sync();
+        room.views[1].rename_section(&c, "Theirs");
+        room.sync();
+        // Nothing of the renaming is left, and the first section stays for the slides that aren't in theirs.
+        assert!(!room.views[0].undo());
+        room.sync();
+        assert!(room.views.iter().all(|v| named(v) == "A 2, Theirs 2"));
+    }
+
+    #[test]
+    fn two_sections_started_at_once_both_keep_their_slides() {
+        for first in [0, 1] {
+            let mut room = one_section();
+            room.views[0].add_section(1, Some("B"));
+            room.views[1].add_section(2, Some("C"));
+            at_once(&mut room, first);
+            for v in &room.views {
+                assert_eq!(sections(v), [("A".to_string(), 1), ("B".to_string(), 1), ("C".to_string(), 2)], "first: {first}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_section_added_while_someone_undoes_a_slide_size_keeps_its_slides() {
+        for first in [0, 1] {
+            let mut room = Room::new(&[&["One"], &["Two"]], 2);
+            narrower(&mut room.views[0]);
+            room.sync();
+            assert!(room.views[0].undo());
+            room.views[1].add_section(1, Some("B"));
+            at_once(&mut room, first);
+            assert_eq!(sections(&room.views[0]), [("Default Section".to_string(), 1), ("B".to_string(), 1)]);
+        }
+    }
+
+    #[test]
+    fn an_agents_section_someone_renamed_keeps_its_slides() {
+        let mut room = with_agent(&[&["One"], &["Two"]]);
+        room.views[1].add_section(1, Some("Agent"));
+        room.sync();
+        let id = section_id(&room.views[0], "Agent");
+        room.views[0].rename_section(&id, "Ours");
+        room.sync();
+        let (_, kept) = undo_agent(&mut room);
+        assert_eq!((kept, sections(&room.views[1]).last().cloned()), (1, Some(("Ours".to_string(), 1))));
     }
 
     #[test]
