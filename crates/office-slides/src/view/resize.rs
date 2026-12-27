@@ -13,7 +13,9 @@ use std::sync::Arc;
 
 use office_core::drawing::Xfrm;
 use office_core::formats::pptx::PRESENTATION;
-use office_core::model::{Block, Frame, FrameContent, Inline, LineSpacing, Origin, Paragraph, RunProps, Slide, SlideSize, Table, TextBody};
+use office_core::model::{
+    Block, ChartEdit, ChartField, Frame, FrameContent, Inline, LineSpacing, Origin, Paragraph, RunProps, Slide, SlideSize, Table, TextBody,
+};
 use office_core::opc::content_types::types;
 use office_core::units::{Emu, FontSize};
 use office_core::xml::{ns, Element, XmlDoc};
@@ -316,7 +318,22 @@ fn scale_frame(f: &mut Frame, k: f64) {
         FrameContent::Table { table } => scale_table(table, k),
         FrameContent::Group { frames } => frames.iter_mut().for_each(|f| scale_frame(f, k)),
         // Its box is the frame's, and the writer moves what's in it along.
-        FrameContent::Raw { .. } => {}
+        FrameContent::Raw { xml, edits, .. } => {
+            if office_core::formats::pptx::chart_element(xml).is_some() {
+                scale_chart(edits, k);
+            }
+        }
+    }
+}
+
+/// A chart's text is in a part of its own, so how much bigger it is is one of the frame's edits to it.
+fn scale_chart(edits: &mut Vec<ChartEdit>, k: f64) {
+    let is = |e: &ChartEdit| e.field == ChartField::TextScale;
+    let had = edits.iter().find(|e| is(e)).and_then(|e| e.value.parse::<f64>().ok()).unwrap_or(1.0);
+    edits.retain(|e| !is(e));
+    let now = had * k;
+    if (now - 1.0).abs() > 1e-6 {
+        edits.push(ChartEdit { field: ChartField::TextScale, series: 0, point: 0, value: format!("{now:.9}") });
     }
 }
 
