@@ -245,6 +245,10 @@ fn patch(root: &mut Element, edits: &[ChartEdit]) -> Option<Vec<CellChange>> {
         if edit.point >= 100_000 || edit.series >= 256 || edit.value.len() > 32767 {
             return None;
         }
+        if edit.field == TextScale {
+            scale_text(root, ns, edit.value.parse().ok().filter(|k: &f64| k.is_finite() && *k > 0.0)?);
+            continue;
+        }
         let chart = root.child_mut(ns, "chart")?;
         if edit.field == Title {
             title(chart, ns, &edit.value);
@@ -327,6 +331,42 @@ fn patch(root: &mut Element, edits: &[ChartEdit]) -> Option<Vec<CellChange>> {
     }
     Some(cells)
 }
+
+/// Makes a chart's text `k` times as big. What sets no size is as big as the whole chart's, which is
+/// 10 points when that sets none either.
+fn scale_text(root: &mut Element, ns: &str, k: f64) {
+    fn scale(el: &mut Element, k: f64) {
+        if el.in_ns(A) && matches!(el.local.as_str(), "rPr" | "defRPr" | "endParaRPr") {
+            for (name, range) in [("sz", 100.0..=400_000.0), ("spc", -400_000.0..=400_000.0)] {
+                if let Some(v) = el.attr(name).and_then(|v| v.parse::<f64>().ok()) {
+                    el.set_attr("", name, ((v * k).round().clamp(*range.start(), *range.end()) as i64).to_string());
+                }
+            }
+        }
+        el.elements_mut().for_each(|e| scale(e, k));
+    }
+    scale(root, k);
+    let mut text = root.child(ns, "txPr").cloned().unwrap_or_else(|| Element::new(ns, "txPr"));
+    for name in ["bodyPr", "lstStyle"] {
+        text.place(text.child(A, name).cloned().unwrap_or_else(|| Element::new(A, name)), TEXT);
+    }
+    let p = text.child_or_insert(A, "p");
+    if p.child(A, "pPr").is_none() {
+        p.children.insert(0, Node::Element(Element::new(A, "pPr")));
+    }
+    let def = p.child_mut(A, "pPr").unwrap().child_or_insert(A, "defRPr");
+    if def.attr("sz").is_none() {
+        def.set_attr("", "sz", ((1000.0 * k).round().clamp(100.0, 400_000.0) as i64).to_string());
+    }
+    let after: &[&str] = if ns == CX {
+        &["clrMapOvr", "fmtOvrs", "printSettings", "extLst"]
+    } else {
+        &["externalData", "printSettings", "userShapes", "extLst"]
+    };
+    root.place(text, &[&["chart"], &["spPr"], &["txPr"], after]);
+}
+
+const TEXT: &[&[&str]] = &[&["bodyPr"], &["lstStyle"], &["p"]];
 
 fn uses(frames: &[Frame], pkg: &Package, slide: Option<&str>, target: &str) -> usize {
     frames

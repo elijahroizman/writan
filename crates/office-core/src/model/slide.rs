@@ -19,6 +19,8 @@ pub enum ChartField {
     Category,
     Value,
     Size,
+    /// How many times bigger the chart's text is, as after a change of slide size.
+    TextScale,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

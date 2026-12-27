@@ -2639,3 +2639,47 @@ fn bullets_on_a_layout_turn_on_and_off() {
         assert_eq!(numbers(&v), before, "{name}");
     }
 }
+
+#[test]
+fn a_charts_text_goes_with_the_slide_size() {
+    let title = r#"<c:legend><c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz="1400"/></a:pPr></a:p></c:txPr></c:legend>"#;
+    let deck = chart_deck_with_properties(&format!("<c:barChart>{CHART_SERIES}</c:barChart>"), false, title);
+    let mut v = SlidesView::open(&deck).unwrap();
+    let sizes = |v: &mut SlidesView| {
+        let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+        let root = pkg.xml(CHART_PART).unwrap().root;
+        let order: Vec<String> = root.elements().map(|e| e.local.to_string()).collect();
+        let whole = root.child(ns::C, "txPr").and_then(|t| t.descendant(ns::A, "defRPr")).and_then(|d| d.attr("sz")).map(str::to_string);
+        let legend =
+            root.descendant(ns::C, "legend").and_then(|t| t.descendant(ns::A, "defRPr")).and_then(|d| d.attr("sz")).unwrap().to_string();
+        (whole, legend, order)
+    };
+    let widest = |v: &mut SlidesView| {
+        fn walk(items: &[Item], out: &mut f64) {
+            for i in items {
+                match i {
+                    Item::Text { text, w, .. } if text == "April" => *out = w.max(*out),
+                    Item::Group { items, .. } => walk(items, out),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = 0.0;
+        walk(&v.paint(&mut FixedMeasurer::default(), 0).items, &mut out);
+        out
+    };
+    let (was, drawn) = (sizes(&mut v), widest(&mut v));
+    assert_eq!((was.0.as_deref(), was.1.as_str()), (None, "1400"));
+    let size = v.slide_size();
+    assert!(v.set_size(size.width.0 / 2, size.height.0 / 2, false));
+    let now = sizes(&mut v);
+    assert_eq!((now.0.as_deref(), now.1.as_str()), (Some("500"), "700"));
+    // Where the schema wants it.
+    assert_eq!(now.2, ["clrMapOvr", "chart", "txPr", "externalData"]);
+    assert!((widest(&mut v) - drawn / 2.0).abs() < 0.6, "{} {drawn}", widest(&mut v));
+    // Twice as big again is as it was.
+    assert!(v.set_size(size.width.0, size.height.0, false));
+    assert_eq!(sizes(&mut v).1, "1400");
+    assert!(v.undo() && v.undo());
+    assert_eq!(sizes(&mut v), was);
+}
