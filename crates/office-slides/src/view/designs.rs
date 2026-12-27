@@ -191,6 +191,11 @@ impl SlidesView {
         let Some(part) = slide.part.clone() else { return false };
         self.load_designs();
         let Some(at) = self.design_index(&part) else { return false };
+        // Never as something else than it is.
+        let now = self.doc.package.as_ref().and_then(|p| p.xml_shared(&part).ok()).map(|x| x.root.local.clone());
+        if slide.origin.get().map(|o| &o.local) != now.as_ref() {
+            return false;
+        }
         // With the list of layouts it has now.
         let mut whole = slide.clone();
         let list = self.doc.package.as_ref().and_then(|p| p.xml_shared(&part).ok()).and_then(|x| x.root.child(ns::P, LAYOUT_LIST).cloned());
@@ -593,11 +598,18 @@ impl SlidesView {
         let was = step["before"].as_str()?;
         let live = self.template_slide(part)?.clone();
         let is = |s: &Slide| s.part.as_deref() == Some(part) && fingerprint(s) == was;
-        // What it was is what someone else's change since started from, or what this copy's own came to.
-        let base = since.into_iter().flatten().find_map(|(own, s)| match s {
-            SStep::Template { before, .. } if !own => Some(&**before).filter(|s| is(s)),
+        // What it was is what this copy's own last change came to, or else what the first of someone
+        // else's since started from.
+        let since = since.unwrap_or_default();
+        let own = since.iter().rev().find_map(|(own, s)| match s {
             SStep::Template { after, .. } if *own => Some(&**after).filter(|s| is(s)),
             _ => None,
+        });
+        let base = own.or_else(|| {
+            since.iter().find_map(|(own, s)| match s {
+                SStep::Template { before, .. } if !own => Some(&**before).filter(|s| is(s)),
+                _ => None,
+            })
         });
         let after = match base.filter(|base| !merge::same(*base, &live)) {
             Some(base) => super::collab::merge_slide(base, &live, &take_content(base, &step["after"])?, false)?,
