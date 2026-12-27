@@ -14,7 +14,7 @@ fn open(paras: &[&str]) -> WordView {
     let mut doc = office_core::model::Document::new(office_core::Kind::Word);
     doc.body = Body::Flow { blocks: paras.iter().map(|t| Block::Paragraph(Paragraph::text(*t))).collect() };
     let mut v = WordView::open(&Compiler::new().with_layer(Words).write(&doc, office_core::Kind::Word).unwrap()).unwrap();
-    v.set_page_setup(false, |s| s.set_paper(Some(office_core::units::Emu::from_twips(12240)), Some(office_core::units::Emu::from_twips(15840)), None));
+    v.set_page_setup(&crate::PagePatch { width_twips: Some(12240), height_twips: Some(15840), ..Default::default() });
     reopen(&mut v)
 }
 
@@ -35,6 +35,10 @@ fn change(v: &mut WordView, draft: Value) -> bool {
     let done = v.save_layout(&serde_json::from_value(draft).unwrap());
     v.layout(&mut FixedMeasurer::default());
     done
+}
+
+fn landscape() -> crate::PagePatch {
+    crate::PagePatch { landscape: Some(true), ..Default::default() }
 }
 
 fn track(v: &mut WordView) {
@@ -183,7 +187,7 @@ fn deleting_text_over_breaks_keeps_what_the_next_section_said() {
         change(&mut v, json!({ "change": "break", "start": "oddPage" }));
     }
     caret(&mut v, 2, 0);
-    v.set_page_setup(true, |s| s.landscape = true);
+    change(&mut v, json!({ "change": "page", "to": "section", "page": { "landscape": true } }));
     assert_eq!(sections(&v), ["One ^Head", "Two (oddPage) ^Head", "Three (oddPage) landscape ^Head", "Four (oddPage) ^Head"]);
     v.set_selection(Selection { anchor: Pos::new(Path(vec![0]), 1), focus: Pos::new(Path(vec![2]), 2) });
     v.insert_text("-");
@@ -207,7 +211,7 @@ fn a_header_made_later_stays_when_what_came_before_is_undone() {
     let mut v = open(&["One", "Two"]);
     caret(&mut v, 1, 0);
     change(&mut v, json!({ "change": "break", "start": "nextPage" }));
-    v.set_page_setup(false, |s| s.landscape = true);
+    v.set_page_setup(&landscape());
     caret(&mut v, 0, 0);
     v.insert_text("x");
     head(&mut v, 0, StoryKind::Header, "Head");
@@ -253,13 +257,22 @@ fn columns_for_a_section_the_document_or_the_selected_text() {
     assert_eq!(sections(&v), ["One", "Two/Three (continuous)", "Four (continuous)"]);
     check(&mut v);
 
+    // One page on its side among the others.
+    let mut v = open(&["One", "Two", "Three"]);
+    caret(&mut v, 1, 1);
+    assert!(change(&mut v, json!({ "change": "page", "to": "text", "page": { "landscape": true } })));
+    assert_eq!(sections(&v), ["One", "Two landscape", "Three"]);
+    assert_eq!(v.pages.iter().map(|p| p.width > p.height).collect::<Vec<_>>(), [false, true, false]);
+    check(&mut v);
+
     // From the first paragraph to the last there's nothing to cut.
     let mut v = open(&["One", "Two"]);
     v.select_all();
     change(&mut v, json!({ "change": "columns", "to": "text", "count": 2 }));
     assert_eq!(sections(&v), ["One/Two 2 columns"]);
     caret(&mut v, 0, 1);
-    assert!(change(&mut v, json!({ "change": "columnBreak" })));
+    v.column_break();
+    v.layout(&mut FixedMeasurer::default());
     assert!(document(&mut v).to_xml_string().contains(r#"<w:br w:type="column"/>"#));
     assert_eq!((v.pages.len(), v.pages[0].more.len()), (1, 1));
 }
@@ -450,7 +463,7 @@ fn breaks_and_settings_are_tracked_as_word_does() {
     assert_eq!(sections(&v), ["One/ ^Head", "Two/Three (continuous) ^Head"]);
     // Columns and margins are changes to the section's formatting.
     assert!(change(&mut v, json!({ "change": "columns", "to": "all", "count": 2 })));
-    v.set_page_setup(false, |s| s.landscape = true);
+    v.set_page_setup(&landscape());
     assert_eq!(v.revisions().len(), 2);
     let mut back = reopen(&mut v);
     assert_eq!(back.revisions().len(), 2);
@@ -494,10 +507,11 @@ fn act(v: &mut WordView, next: &mut dyn FnMut(u32) -> u32) -> String {
         0..=2 => json!({ "change": "break", "start": start }),
         3 => json!({ "change": "removeBreak" }),
         4 => json!({ "change": "start", "start": start }),
-        5 | 6 => {
+        5 => {
             v.set_selection(Selection { anchor: at(v, a, n), focus: at(v, b, m) });
             json!({ "change": "columns", "to": to, "count": 1 + next(3) })
         }
+        6 => json!({ "change": "page", "to": to, "page": { "landscape": next(2) == 0 } }),
         7 => json!({ "change": "firstPage", "to": "section", "on": next(2) == 0 }),
         8 => json!({ "change": "evenPages", "on": next(2) == 0 }),
         9 => {

@@ -238,6 +238,25 @@ export interface LevelDraft {
   picture?: string
 }
 
+/** The words or picture behind the text of every page (`watermark`). */
+export interface Watermark {
+  text: string
+  font: string
+  /** In points; null is as big as fits. */
+  size: number | null
+  /** RRGGBB. */
+  color: string
+  diagonal: boolean
+  /** Half see-through. */
+  faded: boolean
+  /** What the picture goes by (`addWatermarkPicture`), or null for words. */
+  picture: string | null
+  /** A percentage of the picture's own size; null is as wide as the text. */
+  scale: number | null
+  /** Lightened, so the text in front of it can be read. */
+  washout: boolean
+}
+
 /** The selected paragraphs' borders, tab stops and the like (`paraFormat`); null where they differ. To change some, only those. */
 export interface ParaFormat {
   keepNext: boolean | null

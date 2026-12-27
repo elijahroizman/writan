@@ -1303,6 +1303,18 @@ impl WordView {
         self.end_group();
     }
 
+    /// A column break: what follows it starts the next column.
+    pub fn column_break(&mut self) {
+        if self.story != StoryId::Body {
+            return;
+        }
+        self.history.seal();
+        let sel = self.sel.clone();
+        let column = Inline::Break { kind: office_core::model::BreakKind::Column, origin: Default::default() };
+        let e = self.replace_sel(&sel, |root, at| edit::insert_inline(root, at, column));
+        self.apply_edit(e, None);
+    }
+
     /// Tab: the next cell in a table (a new row at the end), deeper in a list, or a tab character.
     pub fn tab(&mut self, shift: bool) {
         if self.selected_floating().is_some() {

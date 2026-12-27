@@ -4,11 +4,12 @@
 // they are once everyone has the change.
 
 import type { AltText } from '../../engine/alt'
-import type { LevelDraft, ListLook, ListStyle, TablePart, TablePartLook, TableStyleDraft, TableStyleInfo, ParaFormat, ParaSide, StyleAnswer, StyleDraft, StyleLook, StyleOption, WordEngine } from '../../engine/word/engine'
+import type { LevelDraft, ListLook, ListStyle, TablePart, TablePartLook, TableStyleDraft, TableStyleInfo, Watermark, ParaFormat, ParaSide, StyleAnswer, StyleDraft, StyleLook, StyleOption, WordEngine } from '../../engine/word/engine'
 import { LINES } from '../../editors/docx/borderLines'
 import { FORMATS as NUMBERS, PRESETS, sample } from '../../editors/docx/lists'
 import { ID, idsOf } from './ids'
 import { ALT, altArg, altNow, type Answer, type Args, bool, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, HIGHLIGHTS, int, need, num, paraRef, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
+import type { PageSetup } from '../../engine/word/react'
 import { draw } from './picture'
 import { pictureBytes, pictureType, scaledPicture } from './pictures'
 
@@ -30,6 +31,11 @@ const TABLE_ACTIONS: Record<string, string> = {
 }
 /** Those that change cells rather than rows and columns (`tableCells`). */
 const CELL_ACTIONS = new Set(['even', 'contents', 'fit'])
+
+const PAPER: Record<string, [number, number]> = { letter: [12240, 15840], a4: [11906, 16838], legal: [12240, 20160], a5: [8391, 11906] }
+const MARGINS = ['top', 'bottom', 'left', 'right'] as const
+/** Where a section can start, by an agent's names for it. */
+const STARTS: Record<string, string> = { new_page: 'nextPage', same_page: 'continuous', even_page: 'evenPage', odd_page: 'oddPage' }
 
 const NEW_PARAGRAPHS = {
   text: { type: 'string', description: 'One paragraph per line.' },
@@ -211,6 +217,54 @@ export const WORD_TOOLS: Tool[] = [
     inputSchema: { type: 'object', properties: { document: doc, before: paraRef('The one to start the page with') }, required: ['document', 'before'] },
   },
   {
+    name: 'edit_page_layout',
+    description:
+      'Word: changes paper, margins and columns, or starts a new section. For the whole document, or with only `from`, for the section paragraph `from` is in. With `from` and `to`, those paragraphs get a section of their own: on pages of their own for paper, orientation and margins, or on the same page for columns alone. Give only what changes, or nothing to read what it is.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document: doc,
+        from: paraRef('The first one'),
+        to: paraRef('The last one'),
+        paper: { type: 'string', enum: Object.keys(PAPER) },
+        orientation: { type: 'string', enum: ['portrait', 'landscape'] },
+        margins: { type: 'object', properties: Object.fromEntries(MARGINS.map((k) => [k, { type: 'number' }])), description: 'In inches.' },
+        columns: { type: 'integer', description: '1 to 45.' },
+        column_space: { type: 'number', description: 'Between columns, in inches.' },
+        column_widths: { type: 'array', items: { type: 'number' }, description: 'In inches, one for each column, for columns that aren’t alike.' },
+        column_line: { type: 'boolean', description: 'A line between columns.' },
+        section_break: { type: 'string', enum: Object.keys(STARTS), description: 'Starts a new section at paragraph `from`, or changes where its section starts.' },
+        remove_section_break: { type: 'boolean', description: 'Joins the section of `from` to the one before it.' },
+        column_break: { type: 'boolean', description: 'Starts a new column at `from`.' },
+        first_page_header: { type: 'boolean', description: 'Whether the first page has a header and footer of its own.' },
+        even_page_headers: { type: 'boolean', description: 'Whether even pages do, in the whole document.' },
+      },
+      required: ['document'],
+    },
+  },
+  {
+    name: 'set_watermark',
+    description: 'Word: puts words or a picture behind the text of every page, in place of the watermark there is. text: "" takes it out. With only `document`, says what it is.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document: doc,
+        text: { type: 'string', description: 'Like "DRAFT".' },
+        font: { type: 'string' },
+        size: { type: 'number', description: 'In points. Default as big as fits.' },
+        color: { type: 'string', description: 'Default "#C0C0C0".' },
+        diagonal: { type: 'boolean', description: 'Default true.' },
+        semitransparent: { type: 'boolean', description: 'Default true.' },
+        path: { type: 'string', description: 'Of a picture, for agents on this computer.' },
+        url: { type: 'string', description: 'The same.' },
+        data: { type: 'string', description: 'A picture as base64.' },
+        scale: { type: 'number', description: 'Of the picture, in percent. Default as wide as the text.' },
+        washout: { type: 'boolean', description: 'Lightens the picture. Default true.' },
+      },
+      required: ['document'],
+    },
+  },
+  {
     name: 'set_header_footer',
     description:
       'Word: sets the text of the header or footer at the top or bottom of every page, making it if there is none, and says what it replaced. {page} in the text is the page’s number and {pages} how many there are, like "Page {page} of {pages}".',
@@ -221,7 +275,7 @@ export const WORD_TOOLS: Tool[] = [
         which: { type: 'string', enum: ['header', 'footer'] },
         text: { type: 'string', description: 'One paragraph per line. "" empties it.' },
         align: { type: 'string', enum: ['left', 'center', 'right'] },
-        page: { type: 'integer', description: 'A page that has it, when the first page or a section has its own. Default 1.' },
+        page: { type: 'integer', description: 'A page that has it, when the first page, even pages or a section have their own (edit_page_layout). Default 1.' },
       },
       required: ['document', 'which', 'text'],
     },
@@ -802,10 +856,10 @@ function formatParagraphs(e: WordEngine, paras: Para[], args: Args, at: At, hist
   return { text: `${which} now: ${paraLooks(read())}.`, after: afterParas(e, from, to, history) }
 }
 
-/** The pictures an agent gives for bullets, opened: one for each level that has any. */
+/** The pictures an agent gives for bullets, opened: one for each level that has any. No bigger than `size` pixels. */
 type BulletPictures = ({ bytes: Uint8Array; type: string } | null)[]
 
-async function bulletPictures(e: WordEngine, args: Args, local: boolean): Promise<BulletPictures> {
+async function bulletPictures(e: WordEngine, args: Args, local: boolean, size = 256): Promise<BulletPictures> {
   const given = (listOf(args, 'levels') ?? []).map((l) => (l as Args | null)?.picture as Args | undefined)
   const out = []
   for (const g of given) {
@@ -815,8 +869,8 @@ async function bulletPictures(e: WordEngine, args: Args, local: boolean): Promis
     }
     const { bytes } = await whileOpen(e, pictureBytes(g, local))
     const type = pictureType(bytes)
-    if (!type) throw new ToolError('A bullet is a picture like PNG or JPEG.')
-    out.push(await whileOpen(e, scaledPicture(bytes, type, 256, 256)))
+    if (!type) throw new ToolError('Give a picture like PNG or JPEG.')
+    out.push(await whileOpen(e, scaledPicture(bytes, type, size, size)))
   }
   return out
 }
@@ -1449,19 +1503,92 @@ export class History {
   }
 }
 
+/** What edit_page_layout does. */
+function pageLayout(e: WordEngine, paras: Para[], at: At, args: Args): Answer {
+  const [from, to] = [at('from'), at('to')]
+  const start = args.section_break === undefined ? undefined : STARTS[oneOf(args.section_break, Object.keys(STARTS), 'section_break')]
+  const paper = args.paper === undefined ? undefined : PAPER[oneOf(args.paper, Object.keys(PAPER), 'paper')]
+  const orientation = args.orientation === undefined ? undefined : oneOf(args.orientation, ['portrait', 'landscape'], 'orientation')
+  const twips = (v: number) => Math.round(v * 1440)
+  const margins = (args.margins && typeof args.margins === 'object' ? args.margins : {}) as Args
+  const page: Record<string, number | boolean> = {}
+  if (paper) [page.widthTwips, page.heightTwips] = paper
+  if (orientation) page.landscape = orientation === 'landscape'
+  for (const side of MARGINS) {
+    const v = num(margins, side)
+    if (v !== undefined && (v < 0 || v > 22)) throw new ToolError('A margin is 0 to 22 inches.')
+    if (v !== undefined) page[side] = twips(v)
+  }
+  const widths = Array.isArray(args.column_widths) ? args.column_widths.map(Number) : undefined
+  if (widths?.some((w) => !(w >= 0.1 && w <= 22))) throw new ToolError('A column is 0.1 to 22 inches wide.')
+  const count = int(args, 'columns') ?? widths?.length
+  if (count !== undefined && (count < 1 || count > 45)) throw new ToolError('columns is 1 to 45.')
+  if (widths && widths.length !== count) throw new ToolError('Give a width for each column.')
+  const [space, line] = [num(args, 'column_space'), bool(args, 'column_line')]
+  const columns = count !== undefined || space !== undefined || line !== undefined
+  const [first, even] = [bool(args, 'first_page_header'), bool(args, 'even_page_headers')]
+  const [joins, breaks] = [bool(args, 'remove_section_break') === true, bool(args, 'column_break') === true]
+  if (from === undefined && (to !== undefined || start || joins || breaks)) throw new ToolError('Give from, the paragraph it’s at.')
+  const a = from === undefined ? undefined : para(paras, from)
+  const b = to === undefined ? undefined : para(paras, to)
+  if (from !== undefined && to !== undefined && to < from) throw new ToolError('to comes after from.')
+  const setup = () => JSON.parse(e.doc.pageSetup()) as PageSetup
+  const change = (draft: { change: string; [key: string]: unknown }, failed: string) => {
+    if (!e.run({ cmd: 'layout', draft })) throw new ToolError(failed)
+  }
+  if (a) select(e, [a.path, 0], b ? [b.path, b.text.length] : undefined)
+  const scope = b ? 'text' : a ? 'section' : 'all'
+  grouped(e, () => {
+    if (joins) change({ change: 'removeBreak' }, `Paragraph ${from} is in the first section, which has no break before it.`)
+    if (start) {
+      const place = JSON.parse(e.doc.selection()) as { anchor: [number[], number] }
+      const [now, before] = [setup(), a!.path[0]]
+      // Where a section starts already, only how it does changes.
+      if (before > 0) e.run({ cmd: 'select', anchor: [[before - 1], 0], focus: [[before - 1], 0] })
+      const starts = before > 0 && setup().section < now.section
+      e.run({ cmd: 'select', anchor: place.anchor, focus: place.anchor })
+      change(starts ? { change: 'start', start } : { change: 'break', start }, `Paragraph ${from} is in a table, which is all in one section. Give the paragraph above it.`)
+    }
+    if (Object.keys(page).length) change({ change: 'page', to: scope, page }, 'That can’t be changed here.')
+    if (columns) {
+      const now = setup().columns
+      const between = space === undefined ? now.spaceTwips : twips(space)
+      const own = widths?.map((w, i) => [twips(w), i < widths.length - 1 ? between : 0])
+      change({ change: 'columns', to: scope, count: count ?? now.count, space: between, ...(line === undefined ? {} : { line }), widths: own ?? (count === undefined && space === undefined ? now.widthsTwips : []) }, 'That can’t be changed here.')
+    }
+    if (first !== undefined) change({ change: 'firstPage', to: scope, on: first }, 'That can’t be changed here.')
+    if (even !== undefined) change({ change: 'evenPages', on: even }, 'That can’t be changed here.')
+    if (breaks) e.run({ cmd: 'columnBreak' })
+  })
+  const s = setup()
+  const inch = (t: number) => String(Math.round((t / 1440) * 100) / 100)
+  const starts = Object.entries(STARTS).find(([, v]) => v === s.start)?.[0].replace('_', ' ') ?? 'new column'
+  const c = s.columns
+  const says = [
+    `${s.sections > 1 ? `Section ${s.section + 1} of ${s.sections}${s.section ? `, which starts on ${starts === 'same page' ? 'the' : 'a'} ${starts},` : ''}` : 'The document'} is ${s.orientation}, ${inch(s.pageWidthTwips)} × ${inch(s.pageHeightTwips)} inches`,
+    `with margins of ${MARGINS.map((k) => `${inch(s.marginsTwips[k])} (${k})`).join(', ')}`,
+    c.count === 1 ? 'in one column' : `in ${c.count} columns${c.widthsTwips.length ? ` ${c.widthsTwips.map(([w]) => inch(w)).join(', ')} inches wide` : ` ${inch(c.spaceTwips)} inches apart`}${c.line ? ' with a line between them' : ''}`,
+  ]
+  const heads = [s.firstPage && 'its first page', s.evenPages && 'even pages'].filter(Boolean).join(' and ')
+  return {
+    text: `${says.join(', ')}.${heads ? ` There’s a header and footer of their own for ${heads}: set_header_footer sets them with page.` : ''}`,
+    after: () => (start || joins || b ? `\n${plural(paragraphsOf(e).length, 'paragraph')} now. Read the document again for their numbers.` : ''),
+  }
+}
+
 export async function wordTool(e: WordEngine, name: string, args: Args, local: boolean, history?: History): Promise<Answer> {
-  if (name === 'edit_style' || name === 'format_paragraphs' || name === 'edit_list' || name === 'edit_table' || name === 'edit_table_style') await whileOpen(e, e.loadCommands())
+  if (name === 'edit_style' || name === 'format_paragraphs' || name === 'edit_list' || name === 'edit_table' || name === 'edit_table_style' || name === 'edit_page_layout' || name === 'set_watermark') await whileOpen(e, e.loadCommands())
   // Before the paragraphs are looked up: others may change the document while a picture comes.
-  const bullets = name === 'edit_list' ? await bulletPictures(e, args, local) : []
+  const pictures = name === 'edit_list' ? await bulletPictures(e, args, local) : name === 'set_watermark' ? await bulletPictures(e, { levels: [{ picture: args.path || args.url || args.data ? args : undefined }] }, local, 2400) : []
   const paras = paragraphsOf(e)
   // What an id that changed since is now, for the answer.
   const notes: string[] = []
   const at: At = (k, strict = false, now = paras) => paraNumber(now, args, k, history, notes, strict)
-  const answer = await wordEdit(e, paras, at, name, args, local, bullets, history)
+  const answer = await wordEdit(e, paras, at, name, args, local, pictures, history)
   return notes.length ? { ...answer, text: `${[...new Set(notes)].join('\n')}\n${answer.text}` } : answer
 }
 
-async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args: Args, local: boolean, bullets: BulletPictures, history?: History): Promise<Answer> {
+async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args: Args, local: boolean, pictures: BulletPictures, history?: History): Promise<Answer> {
   switch (name) {
     case 'insert_paragraphs': {
       const after = afterOf(args, paras, at)
@@ -1569,7 +1696,7 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
     case 'format_paragraphs':
       return formatParagraphs(e, paras, args, at, history)
     case 'edit_list':
-      return editList(e, paras, args, at, bullets, history)
+      return editList(e, paras, args, at, pictures, history)
     case 'edit_table_style':
       return editTableStyle(e, paras, args, at)
     case 'edit_style':
@@ -1640,6 +1767,26 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
       e.run({ cmd: 'pageBreak' })
       return { text: `It starts page ${e.state.page.current}, and is paragraph ${n + 1} now: the break is a paragraph of its own before it.`, after: afterParas(e, n, n + 1, history) }
     }
+    case 'edit_page_layout':
+      return pageLayout(e, paras, at, args)
+    case 'set_watermark': {
+      const [picture] = pictures
+      const now = JSON.parse(e.doc.watermark() ?? 'null') as Watermark | null
+      const said = (w: Watermark | null) => (!w ? 'There’s no watermark' : w.picture ? 'The watermark is a picture' : `The watermark says “${clip(w.text)}”`)
+      const text = str(args, 'text')
+      if (!picture && text === undefined) {
+        if (['font', 'size', 'color', 'diagonal', 'semitransparent', 'scale', 'washout'].some((k) => args[k] !== undefined)) throw new ToolError('Give the watermark’s text or picture too.')
+        return { text: `${said(now)}.` }
+      }
+      const color = str(args, 'color')
+      const part = picture && e.doc.addWatermarkPicture(picture.bytes, picture.type)
+      const mark = picture
+        ? { picture: part, scale: num(args, 'scale') ?? null, washout: bool(args, 'washout') ?? true }
+        : { text, font: str(args, 'font') ?? 'Calibri', size: num(args, 'size') ?? null, color: color === undefined ? 'C0C0C0' : hexColor(color, 'color').toUpperCase(), diagonal: bool(args, 'diagonal') ?? true, faded: bool(args, 'semitransparent') ?? true }
+      if (picture && !part) throw new ToolError('That isn’t a picture Writan can put in a document.')
+      if (!e.run({ cmd: 'layout', draft: { change: 'watermark', mark: picture || text?.trim() ? mark : null } })) throw new ToolError('This document can’t have a watermark.')
+      return { text: picture || text?.trim() ? 'Done. view_document shows it.' : now ? 'Took the watermark out.' : 'There’s no watermark to take out.' }
+    }
     case 'set_header_footer': {
       const which = need(str(args, 'which'), 'which: header or footer')
       if (which !== 'header' && which !== 'footer') throw new ToolError('which is header or footer.')
@@ -1648,13 +1795,14 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
       const align = str(args, 'align')
       if (align !== undefined && !['left', 'center', 'right'].includes(align)) throw new ToolError('align is left, center or right.')
       const total = e.state.page.total
-      const page = int(args, 'page') ?? 1
+      const asked = int(args, 'page')
+      const page = asked ?? 1
       if (page < 1 || page > total) throw new ToolError(`There’s no page ${page}; the document has ${plural(total, 'page')}.`)
       const was = headerFooter(e, page, which)
       if (!text && was === null) return { text: `There’s no ${which} to empty.` }
-      // A page without one where others have one is a cover: setting it there would replace theirs.
-      const other = was === null ? Array.from({ length: total }, (_, i) => i + 1).find((n) => headerFooter(e, n, which) !== null) : undefined
-      if (other) throw new ToolError(`Page ${page} has no ${which} of its own, and page ${other} does. Give page: ${other} to change that one.`)
+      // A page without one where others have one is a cover, which may not be the one that's meant.
+      const other = was === null && asked === undefined ? Array.from({ length: total }, (_, i) => i + 1).find((n) => headerFooter(e, n, which) !== null) : undefined
+      if (other) throw new ToolError(`Page ${page} has no ${which} of its own, and page ${other} does. Give page: ${other} to change that one, or page: ${page} to give this page its own.`)
       try {
         if (e.run({ cmd: 'editHeaderFooter', page: page - 1, which }) !== true) throw new ToolError(`This document can’t have a ${which}.`)
         grouped(e, () => {
@@ -1673,10 +1821,7 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
         // The other tools work in the body.
         e.run({ cmd: 'exitHeaderFooter' })
       }
-      const from = text ? Array.from({ length: e.state.page.total }, (_, i) => i + 1).find((n) => headerFooter(e, n, which) !== null) : undefined
-      const none = 'this document’s first page has none of its own'
-      const hidden = !text ? '' : from === undefined ? ` No page shows it yet: ${none}. It will show from the second page on.` : from > page ? ` It shows from page ${from} on: ${none}.` : ''
-      return { text: `${text ? `Set the ${which}` : `Emptied the ${which}`}${was ? `, which said “${clip(was)}”` : ''}.${hidden}${text && from === undefined ? '' : ' view_document shows it.'}` }
+      return { text: `${text ? `Set the ${which}` : `Emptied the ${which}`}${was ? `, which said “${clip(was)}”` : ''}. view_document shows it.` }
     }
     case 'edit_picture': {
       const n = need(at('paragraph'), 'paragraph')
