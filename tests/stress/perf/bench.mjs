@@ -2248,7 +2248,7 @@ try {
       // Builds from before slides had comments type without them.
       const can = !!e.comment
       const adds = []
-      const words = e.slides.map((_, i) => JSON.parse(e.doc.elements(i)).find((el) => el.type === 'text' && el.text.length > 6))
+      const words = e.slides.map((_, i) => JSON.parse(e.doc.elements(i)).find((el) => (el.type === 'text' || el.type === 'shape') && el.text.length > 6))
       for (let i = 0; can && i < e.slides.length; i++) {
         for (let n = 0; n < 5; n++) {
           const target = words[i] ? { frame: words[i].id, range: [n, 3], quote: words[i].text.slice(n, n + 3) } : { quote: '' }
