@@ -131,6 +131,7 @@ const all = [
   ['tests/stress/native/pdf-page-select.mjs', 2],
   ['tests/stress/ui/pdf-close-focused-field.mjs', 2],
   ['tests/stress/ui/reload.mjs', 2],
+  ['tests/stress/ui/word-styles.mjs', 2],
   ['tests/stress/ui/word-page-size.mjs', 1],
   ['tests/stress/ui/sheets-shapes.mjs', 1],
   ['tests/stress/ui/updater-linux.mjs', 1],

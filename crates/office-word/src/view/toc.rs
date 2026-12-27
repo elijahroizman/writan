@@ -481,7 +481,7 @@ fn keep_partial(runs: &mut [(RunProps, String)]) {
     }
     if !runs.is_empty() {
         partial!(font, font_east_asian, font_complex, size, size_complex, bold, bold_complex, italic, italic_complex, underline);
-        partial!(strike, caps, small_caps, color, highlight, baseline, lang, rtl, style);
+        partial!(strike, caps, small_caps, color, highlight, baseline, spacing, lang, rtl, style);
     }
 }
 

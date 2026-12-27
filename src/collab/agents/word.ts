@@ -3,9 +3,9 @@
 // lists and tables, and put in, resize and crop pictures. Edits answer with the paragraphs as
 // they are once everyone has the change.
 
-import type { WordEngine } from '../../engine/word/engine'
+import type { StyleAnswer, StyleDraft, StyleLook, StyleOption, WordEngine } from '../../engine/word/engine'
 import { ID, idsOf } from './ids'
-import { type Answer, type Args, bool, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, HIGHLIGHTS, int, need, num, paraRef, plural, str, type Tool, ToolError, whileOpen } from './common'
+import { type Answer, type Args, bool, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, HIGHLIGHTS, int, need, num, paraRef, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
 import { draw } from './picture'
 import { pictureBytes, pictureType, scaledPicture } from './pictures'
 
@@ -30,6 +30,13 @@ const NEW_PARAGRAPHS = {
     items: { type: 'object', properties: { text: { type: 'string' }, style: { type: 'string' } }, required: ['text'] },
     description: 'Instead of text, like [{"text": "Results", "style": "Heading 1"}].',
   },
+}
+
+/** What Word's text and paragraphs have that slides' don't, for format_text and edit_style. */
+export const WORD_FORMAT = {
+  small_caps: { type: 'boolean', description: 'Word.' },
+  letter_spacing: { type: 'number', description: 'Word: points between letters, less than 0 to tighten.' },
+  line_spacing: { type: 'number', description: 'Word: a multiple, like 1.15.' },
 }
 
 export const WORD_TOOLS: Tool[] = [
@@ -131,6 +138,29 @@ export const WORD_TOOLS: Tool[] = [
         page: { type: 'integer', description: 'A page that has it, when the first page or a section has its own. Default 1.' },
       },
       required: ['document', 'which', 'text'],
+    },
+  },
+  {
+    name: 'edit_style',
+    description:
+      'Word: changes the style `name`, and with it everything in that style, or makes it if there is none. Give only what changes. format_text puts paragraphs or words in it.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document: doc,
+        name: { type: 'string', description: 'Like "Heading 2" or "Callout".' },
+        like: paraRef('Its look is this paragraph’s, which goes in it'),
+        ...TEXT_FORMAT,
+        ...WORD_FORMAT,
+        space_before: { type: 'number', description: 'In points.' },
+        space_after: { type: 'number', description: 'In points.' },
+        based_on: { type: 'string', description: 'A style. Default for a new one: Normal.' },
+        next: { type: 'string', description: 'The style of the paragraph Enter makes after it.' },
+        for_text: { type: 'boolean', description: 'A new style is for words, not paragraphs.' },
+        new_name: { type: 'string', description: 'Not for Word’s own styles.' },
+        delete: { type: 'boolean', description: 'Its paragraphs become Normal. Not for Word’s own styles.' },
+      },
+      required: ['document', 'name'],
     },
   },
   {
@@ -305,22 +335,28 @@ function select(e: WordEngine, a: [number[], number], f: [number[], number] = a)
   e.run({ cmd: 'select', anchor: a, focus: f })
 }
 
-interface StyleOption {
-  styleId?: string
-  style_id?: string
-  name: string
-}
-
 function styleOptions(e: WordEngine): StyleOption[] {
   return JSON.parse(e.doc.styleOptions()) as StyleOption[]
 }
 
-function styleId(e: WordEngine, name: string): string {
-  const options = styleOptions(e)
+function styleNamed(e: WordEngine, name: string): StyleOption | undefined {
   const want = name.trim().toLowerCase().replace(/\s+/g, ' ')
-  const hit = options.find((o) => o.name.toLowerCase() === want || (o.styleId ?? o.style_id ?? '').toLowerCase() === want.replace(/ /g, ''))
-  if (!hit) throw new ToolError(`No style “${name}”. Styles here: ${options.map((o) => o.name).join(', ')}.`)
-  return (hit.styleId ?? hit.style_id)!
+  const options = styleOptions(e)
+  // By id only when none has the name: a renamed style keeps the id it was made with.
+  return options.find((o) => o.name.toLowerCase() === want) ?? options.find((o) => o.styleId.toLowerCase() === want.replace(/ /g, ''))
+}
+
+function styleOf(e: WordEngine, name: string): StyleOption {
+  const hit = styleNamed(e, name)
+  if (!hit) throw new ToolError(`No style “${name}”. Styles here: ${styleOptions(e).map((o) => o.name).join(', ')}.`)
+  return hit
+}
+
+/** A style for paragraphs, by name. */
+function styleId(e: WordEngine, name: string): string {
+  const hit = styleOf(e, name)
+  if (hit.character) throw new ToolError(`“${hit.name}” is a style for words. Put them in it with format_text and find.`)
+  return hit.styleId
 }
 
 /** The answer after an edit: paragraphs `from` to `to` as they are now. */
@@ -341,6 +377,8 @@ function looks(e: WordEngine): string {
     s.italic && 'italic',
     s.underline && 'underlined',
     s.strike && 'struck through',
+    s.smallCaps && 'small caps',
+    s.spacing ? `letters ${s.spacing / 20}pt apart` : null,
     s.color && `color ${s.color}`,
     s.highlight && `highlighted ${s.highlight}`,
     s.align && s.align !== 'left' ? `aligned ${s.align}` : null,
@@ -354,7 +392,7 @@ function looks(e: WordEngine): string {
  * Sets a toggle (bold…) for the whole selection. The state says on only when all of it is, so
  * a mixed selection reads as off: turning it off turns it all on first, then all off.
  */
-function toggleTo(e: WordEngine, what: 'bold' | 'italic' | 'underline' | 'strike', on: boolean) {
+function toggleTo(e: WordEngine, what: 'bold' | 'italic' | 'underline' | 'strike' | 'smallCaps', on: boolean) {
   if (!e.state[what]) e.run({ cmd: 'toggle', what })
   if (!on) e.run({ cmd: 'toggle', what })
 }
@@ -371,6 +409,7 @@ function applyFormat(e: WordEngine, args: Args, toggles = true) {
     ['italic', 'italic'],
     ['underline', 'underline'],
     ['strikethrough', 'strike'],
+    ['small_caps', 'smallCaps'],
   ] as const) {
     const v = bool(args, k)
     if (v !== undefined && toggles) toggleTo(e, what, v)
@@ -379,6 +418,8 @@ function applyFormat(e: WordEngine, args: Args, toggles = true) {
   if (color) e.run({ cmd: 'color', hex: hexColor(color, 'The color') })
   const highlight = str(args, 'highlight')
   if (highlight) e.run({ cmd: 'highlight', name: HIGHLIGHTS.find((h) => h.toLowerCase() === highlight.toLowerCase()) ?? 'yellow' })
+  const letters = num(args, 'letter_spacing')
+  if (letters !== undefined) e.run({ cmd: 'spacing', value: Math.round(letters * 20) })
   const align = str(args, 'align')
   if (align) e.run({ cmd: 'align', to: align })
   const list = str(args, 'list')
@@ -390,13 +431,18 @@ function applyFormat(e: WordEngine, args: Args, toggles = true) {
   if (spacing !== undefined) e.run({ cmd: 'lineSpacing', value: spacing })
 }
 
-function checkFormat(args: Args) {
-  const keys = ['like', 'style', 'font', 'size', 'bold', 'italic', 'underline', 'strikethrough', 'color', 'highlight', 'align', 'list', 'line_spacing']
-  if (!keys.some((k) => args[k] !== undefined)) throw new ToolError(`Give what to change: ${keys.join(', ')}.`)
+/** What format_text and edit_style check alike. */
+function checkLook(args: Args) {
   const size = num(args, 'size')
   if (size !== undefined && (size < 1 || size > 1638)) throw new ToolError('Give a font size in points, from 1 to 1638.')
   const align = str(args, 'align')
   if (align && !['left', 'center', 'right', 'justify'].includes(align)) throw new ToolError('align is left, center, right or justify.')
+}
+
+function checkFormat(args: Args) {
+  const keys = ['like', 'style', 'font', 'size', 'bold', 'italic', 'underline', 'strikethrough', 'small_caps', 'letter_spacing', 'color', 'highlight', 'align', 'list', 'line_spacing']
+  if (!keys.some((k) => args[k] !== undefined)) throw new ToolError(`Give what to change: ${keys.join(', ')}.`)
+  checkLook(args)
   const list = str(args, 'list')
   if (list && !['bullet', 'numbered', 'none'].includes(list)) throw new ToolError('list is bullet, numbered or none.')
   const highlight = str(args, 'highlight')
@@ -416,7 +462,7 @@ function formatWord(e: WordEngine, args: Args, at: At, history?: History): Answe
   if (toN < fromN) throw new ToolError('to comes before from.')
   const find = str(args, 'find')
   const styleName = str(args, 'style')
-  const style = styleName ? styleId(e, styleName) : null
+  const style = styleName ? styleOf(e, styleName) : null
   const likeN = at('like')
   const like = likeN === undefined ? null : para(paras, likeN)
   // Another paragraph's formatting goes on before the rest: with the paragraph's, or with `find` only the text's.
@@ -428,11 +474,12 @@ function formatWord(e: WordEngine, args: Args, at: At, history?: History): Answe
     if (copied && find) copied = JSON.stringify({ ...JSON.parse(copied), para: null })
   }
   const paint = () => void (copied && e.paintFormat(copied, false))
-  // A style goes on whole paragraphs, before the formatting that goes over it.
+  // A style goes on whole paragraphs, before the formatting that goes over it. One for words goes on
+  // the words found.
   const restyle = () => {
-    if (!style) return
+    if (!style || (find && style.character)) return
     select(e, [from.path, 0], [to.path, to.text.length])
-    e.run({ cmd: 'style', id: style })
+    e.run({ cmd: 'style', id: style.styleId })
   }
   if (!find) {
     grouped(e, () => {
@@ -444,11 +491,11 @@ function formatWord(e: WordEngine, args: Args, at: At, history?: History): Answe
       applyFormat(e, args, false)
       // Bold and the like a paragraph at a time: turning one off across paragraphs of different
       // styles would follow only the first one's style.
-      const toggles = ['bold', 'italic', 'underline', 'strikethrough'].some((k) => args[k] !== undefined)
+      const toggles = ['bold', 'italic', 'underline', 'strikethrough', 'small_caps'].some((k) => args[k] !== undefined)
       for (let n = fromN; toggles && n <= toN; n++) {
         const p = paras[n - 1]
         select(e, [p.path, 0], [p.path, p.text.length])
-        applyFormat(e, { bold: args.bold, italic: args.italic, underline: args.underline, strikethrough: args.strikethrough })
+        applyFormat(e, { bold: args.bold, italic: args.italic, underline: args.underline, strikethrough: args.strikethrough, small_caps: args.small_caps })
       }
       select(e, [from.path, 0], [to.path, to.text.length])
     })
@@ -467,12 +514,85 @@ function formatWord(e: WordEngine, args: Args, at: At, history?: History): Answe
       for (let at = low.indexOf(q); at >= 0; at = low.indexOf(q, at + q.length)) {
         select(e, [p.path, at], [p.path, at + q.length])
         paint()
+        if (style?.character) e.run({ cmd: 'style', id: style.styleId })
         applyFormat(e, args)
         count++
       }
     }
   })
   return { text: `Formatted ${plural(count, 'match', 'matches')}: ${looks(e)}.`, after: afterParas(e, fromN, toN, history) }
+}
+
+/** Makes a style, or changes or deletes one. */
+function editStyle(e: WordEngine, args: Args, at: At): Answer {
+  checkLook(args)
+  const name = need(str(args, 'name')?.trim() || undefined, 'the style’s name')
+  const known = styleNamed(e, name)
+  if (bool(args, 'delete')) {
+    const { name, styleId, custom } = styleOf(e, args.name as string)
+    if (!custom) throw new ToolError(`“${name}” is one of Word’s own styles, which stay.`)
+    e.run({ cmd: 'saveStyle', draft: { id: styleId, delete: true } })
+    return { text: `Deleted the style “${name}”.` }
+  }
+  const newName = str(args, 'new_name')?.trim()
+  if (newName && known && !known.custom) throw new ToolError(`“${known.name}” is one of Word’s own styles, which keep their names.`)
+  const points = (k: string) => {
+    const v = num(args, k)
+    return v === undefined ? null : Math.round(v * 20)
+  }
+  const size = num(args, 'size')
+  const color = str(args, 'color')
+  const base = str(args, 'based_on')
+  const next = str(args, 'next')
+  const draft: StyleDraft = {
+    ...(known ? { id: known.styleId } : { character: bool(args, 'for_text') ?? false }),
+    ...(known ? (newName ? { name: newName } : {}) : { name: newName ?? name }),
+    basedOn: base === undefined ? undefined : styleOf(e, base).styleId,
+    next: next === undefined ? undefined : styleOf(e, next).styleId,
+    look: {
+      font: str(args, 'font'),
+      size: size === undefined ? undefined : Math.round(size * 2),
+      bold: bool(args, 'bold'),
+      italic: bool(args, 'italic'),
+      underline: bool(args, 'underline'),
+      strike: bool(args, 'strikethrough'),
+      smallCaps: bool(args, 'small_caps'),
+      color: color ? hexColor(color, 'The color') : undefined,
+      spacing: points('letter_spacing') ?? undefined,
+      align: str(args, 'align') as StyleLook['align'],
+      lineSpacing: num(args, 'line_spacing'),
+      indents: { before: points('space_before'), after: points('space_after') },
+    },
+  }
+  const like = at('like')
+  let id = ''
+  grouped(e, () => {
+    if (like !== undefined) {
+      const p = para(paragraphsOf(e), like)
+      select(e, [p.path, 0], [p.path, p.text.length])
+    }
+    const done = e.run<StyleAnswer>({ cmd: 'saveStyle', draft: { ...draft, take: like === undefined ? 'nothing' : 'all' } })
+    if (done.error === 'name') throw new ToolError(`A style can’t be called “${draft.name}”: another has that name, or it has a comma, semicolon, brace or backslash in it.`)
+    if (done.error !== undefined) throw new ToolError('That style can’t be changed so. A style is based on another of its kind, for paragraphs or for words, that isn’t based on it.')
+    id = done.id
+  })
+  const now = e.styleInfo({ id })!
+  const l = now.look
+  const bits = [
+    l.font,
+    l.size && `${l.size / 2}pt`,
+    l.bold && 'bold',
+    l.italic && 'italic',
+    l.underline && 'underlined',
+    l.strike && 'struck through',
+    l.smallCaps && 'small caps',
+    l.color && `color ${l.color}`,
+    l.spacing ? `letters ${l.spacing / 20}pt apart` : null,
+    l.align && l.align !== 'left' && `aligned ${l.align}`,
+    l.lineSpacing && !now.character && `line spacing ${l.lineSpacing}`,
+    l.indents.before !== null && `${l.indents.before / 20}pt before and ${(l.indents.after ?? 0) / 20}pt after`,
+  ]
+  return { text: `${known ? 'Changed' : 'Made'} the style “${now.name}”: ${bits.filter(Boolean).join(', ') || 'as the text around it'}.` }
 }
 
 /** Fills a table's cells from a grid, from cell (r0, c0). `table` is the table's path. */
@@ -843,6 +963,7 @@ export class History {
 }
 
 export async function wordTool(e: WordEngine, name: string, args: Args, local: boolean, history?: History): Promise<Answer> {
+  if (name === 'edit_style') await e.loadStyles()
   const paras = paragraphsOf(e)
   // What an id that changed since is now, for the answer.
   const notes: string[] = []
@@ -956,6 +1077,8 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
     }
     case 'format_text':
       return formatWord(e, args, at, history)
+    case 'edit_style':
+      return editStyle(e, args, at)
     case 'insert_table': {
       const after = afterOf(args, paras, at)
       const cells = Array.isArray(args.cells) ? (args.cells as unknown[]).map((r) => (Array.isArray(r) ? r : [r])) : null
