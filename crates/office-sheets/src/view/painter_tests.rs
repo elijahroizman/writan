@@ -194,17 +194,19 @@ fn a_data_bar_and_its_other_half_go_along_with_an_id_of_their_own() {
     let mut v = book();
     let x14 = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
     let xml = format!(
-        r#"<worksheet xmlns="{x}" xmlns:x14="{x14}"><sheetData/><conditionalFormatting sqref="B2:B3"><cfRule type="dataBar" priority="1"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar><extLst><ext uri="{{B025F937-C7B1-47D3-B67F-A62EFF666E3E}}"><x14:id>{{11111111-1111-4111-8111-111111111111}}</x14:id></ext></extLst></cfRule></conditionalFormatting><extLst><ext uri="{{78C0D931-6437-407d-A8EE-F0AAD7539E65}}"><x14:conditionalFormattings><x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:cfRule type="dataBar" id="{{11111111-1111-4111-8111-111111111111}}"><x14:dataBar gradient="0"/></x14:cfRule><xm:sqref>B2:B3</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst></worksheet>"#,
+        r#"<worksheet xmlns="{x}" xmlns:x14="{x14}"><sheetData/><conditionalFormatting sqref="B2:B3"><cfRule type="dataBar" priority="1"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar><extLst><ext uri="{{B025F937-C7B1-47D3-B67F-A62EFF666E3E}}"><x14:id>{{11111111-1111-4111-8111-111111111111}}</x14:id></ext></extLst></cfRule></conditionalFormatting><extLst><ext uri="{{78C0D931-6437-407d-A8EE-F0AAD7539E65}}"><x14:conditionalFormattings><x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:cfRule type="dataBar" id="{{11111111-1111-4111-8111-111111111111}}"><x14:dataBar gradient="0"/></x14:cfRule><x14:cfRule type="iconSet" priority="2" id="{{22222222-2222-4222-8222-222222222222}}"><x14:iconSet iconSet="3Stars"/></x14:cfRule><xm:sqref>B2:B3</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst></worksheet>"#,
         x = office_core::xml::ns::X
     );
     v.sheets_mut()[0].origin = office_core::model::Origin::new(office_core::xml::parse_element(&xml).unwrap());
     paint(&mut v, "B2:B3", "D2");
     let after = v.sheets()[0].origin.get().unwrap().to_xml_string();
-    assert_eq!(v.conditional_rules(0).len(), 2, "{after}");
+    assert_eq!(v.conditional_rules(0).len(), 4, "{after}");
     let ids: Vec<&str> = after.split("<x14:id").skip(1).map(|s| &s[s.find('>').unwrap() + 1..][..38]).collect();
     assert_ne!(ids[0], ids[1]);
     assert!(ids.iter().all(|id| after.contains(&format!(r#"id="{id}""#))), "{after}");
     assert!(after.contains(">D2:D3</xm:sqref>"), "{after}");
+    // So does the rule beside its other half.
+    assert_eq!((after.matches("3Stars").count(), after.matches("22222222-2222").count()), (2, 1), "{after}");
 }
 
 #[test]
