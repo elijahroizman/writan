@@ -1,6 +1,8 @@
 import type { ButtonHTMLAttributes, ReactNode } from 'react'
 import { Fragment } from 'react'
-import { normalizeHex } from '../components/ui'
+import { Paintbrush } from 'lucide-react'
+import { IconButton, normalizeHex } from '../components/ui'
+import { copyFormat, pasteFormat, startPainting, stopPainting, usePainter, type Painted } from '../engine/painter'
 import type { SidebarKind } from '../state/settings'
 import { useSettings } from '../state/settings'
 import './blocks.css'
@@ -50,6 +52,37 @@ export function Tools({ children, label }: { children: ReactNode; label?: string
       {children}
     </div>
   )
+}
+
+/** Copies the selection's formatting for the next one. A double-click keeps it on until it's clicked again or Escape. */
+export function FormatPainter({ engine, disabled }: { engine: Painted | null; disabled?: boolean }) {
+  const on = usePainter((s) => !!engine && s.painting?.kind === engine.kind)
+  return (
+    <IconButton
+      label="Format painter"
+      title="Format painter (double-click to keep it on)"
+      active={on}
+      disabled={!engine || disabled}
+      onMouseDown={(e) => e.preventDefault() /* keep the selection */}
+      onClick={(e) => {
+        if (!engine) return
+        if (e.detail === 2) startPainting(engine, 'off')
+        else if (on) stopPainting()
+        else startPainting(engine, 'once')
+      }}
+    >
+      <Paintbrush size={15} />
+    </IconButton>
+  )
+}
+
+/** What the painter's shortcuts do in an editor. */
+export function painterActions(engine: () => Painted | null) {
+  const over = (act: (engine: Painted) => boolean) => () => {
+    const e = engine()
+    return !!e && act(e)
+  }
+  return { 'format.copy': over(copyFormat), 'format.paste': over(pasteFormat), 'format.painter': over((e) => startPainting(e, 'once')) }
 }
 
 /** The gray count at the right of a block's head. */

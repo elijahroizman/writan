@@ -55,7 +55,7 @@ import {
 import type { ReactNode } from 'react'
 import { memo, useEffect, useState } from 'react'
 import { useCollab } from '../../collab/state'
-import { Act, ActGrid, BlockRow, Count, InspectorBlocks, Tools } from '../blocks'
+import { Act, ActGrid, BlockRow, Count, FormatPainter, InspectorBlocks, Tools } from '../blocks'
 import { CheckSection } from '../../check/CheckSection'
 import type { MenuEntry } from '../../components/ui'
 import { withKeys } from '../../state/shortcuts'
@@ -561,6 +561,7 @@ const TextSection = memo(
           <NumberField label={<span className="sr-label">Font size</span>} value={style.fontSize ?? null} precision={1} min={1} max={400} onCommit={(v) => set({ fontSize: v })} />
         </div>
         <div className="block-tools">
+          <FormatPainter engine={engine} />
           <IconButton label={withKeys('Bold', 'text.bold')} active={!!style.bold} onMouseDown={(e) => e.preventDefault()} onClick={() => set({ bold: !style.bold })}>
             <Bold size={15} />
           </IconButton>
@@ -651,6 +652,7 @@ function ArrangeSection({
         <NumberField label="H" value={el.height} min={1} onCommit={(height) => update(picture ? { height, width: Math.max(1, (el.width * height) / el.height) } : { height })} />
         <NumberField label="∠" value={el.rotation ?? 0} suffix="°" onCommit={(r) => update({ rotation: ((r % 360) + 360) % 360 })} />
         <div className="block-tools">
+          {(el.type === 'image' || el.type === 'connector' || el.type === 'table') && <FormatPainter engine={engine} />}
           <IconButton label="Flip horizontally" onClick={() => engine.run({ cmd: 'flip', horizontal: true })}>
             <FlipHorizontal2 size={15} />
           </IconButton>
@@ -801,6 +803,7 @@ function GroupTextSection({ deck }: { deck: Deck }) {
         <NumberField label={<span className="sr-label">Font size</span>} value={(shared('fontSize') as number | undefined) ?? null} precision={1} min={1} max={400} onCommit={(v) => set({ fontSize: v })} />
       </div>
       <div className="block-tools">
+        <FormatPainter engine={engine} />
         <IconButton label={withKeys('Bold', 'text.bold')} active={all('bold')} onClick={() => set({ bold: !all('bold') })}>
           <Bold size={15} />
         </IconButton>

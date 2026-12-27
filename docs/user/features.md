@@ -55,6 +55,14 @@ The inspector's Paragraph section sets a Word paragraph's indents, like Word's P
 
 A new table in a Word document starts in the font and size of the text around it, and a new header or footer in the ones most of the text has.
 
+## Format painter
+
+Select something whose formatting you like and click the brush in the sidebar (under **Text** in Word and PowerPoint, and **Cells** in Excel), then select what should look the same. Double-click the brush to keep painting until you click it again or press Esc. ⌥⌘C and ⌥⌘V (Ctrl+Alt+C and Ctrl+Alt+V on Windows and Linux) copy and paste formatting without the brush, as often as you like. Both work between documents of the same kind, and each time is one change to undo.
+
+- **Word:** with the caret in a paragraph, or a whole paragraph selected, its formatting, style and list go along with how its text looks. Part of a paragraph copies only how the text looks. Clicking a word gives it the text's look and its paragraph the paragraph's, and dragging over part of a paragraph changes only that text. With **Track changes** on, what changes is tracked.
+- **Excel:** cells take the number format, font, fill, borders and alignment of the ones you copied. A block repeats over a selection it fits a whole number of times, and whole rows and columns work too.
+- **PowerPoint:** a shape gives others its fill, outline, effects and text formatting. Drag on the slide to paint everything inside. Copied from text being edited, only the text's formatting goes along, onto the word you click or what you drag over.
+
 ## Right-to-left text
 
 Hebrew, Arabic and other right-to-left text runs right to left in Word documents and PowerPoint presentations, mixed with English and numbers the way Word shows it. Right-to-left paragraphs start at the right, with their indents, tabs and list numbers on that side, and a right-to-left table's first column is at the right. In Word, the two paragraph buttons next to the indents make a paragraph left to right or right to left, and typing Hebrew or Arabic into an empty paragraph makes it right to left. The arrow keys move the way the text runs. In Excel, a right-to-left sheet has column A at the right, on screen and in an exported PDF, and the arrow keys, column resizing and frozen columns go the way its columns do. Word's separate size, bold and italic for Hebrew and Arabic text (and its font for them) show as Word shows them.

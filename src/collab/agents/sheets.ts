@@ -7,7 +7,7 @@ import { createElement } from 'react'
 import type { ChartView, SheetsEngine } from '../../engine/sheets/engine'
 import type { PaintItem, PaintStyle } from '../../engine/paint'
 import { columnName } from '../../lib/columnName'
-import { type Answer, type Args, bool, canvasPicture, doc, found, foundAnswer, hexColor, int, need, num, plural, str, type Tool, ToolError, whileOpen } from './common'
+import { type Answer, type Args, bool, canvasPicture, doc, found, foundAnswer, grouped, hexColor, int, need, num, plural, str, type Tool, ToolError, whileOpen } from './common'
 import { draw, drawOver, mark } from './picture'
 
 const sheet = { type: 'string', description: 'Default: the first sheet.' }
@@ -40,6 +40,7 @@ export const SHEETS_TOOLS: Tool[] = [
         document: doc,
         sheet,
         range,
+        like: { type: 'string', description: 'Cells on the sheet to copy all the formatting of, before the rest. A block of them repeats over `range`.' },
         bold: { type: 'boolean' },
         italic: { type: 'boolean' },
         underline: { type: 'boolean' },
@@ -359,15 +360,25 @@ export function sheetsTool(e: SheetsEngine, name: string, args: Args): Answer {
         patch.borders = borders
       }
       const merge = bool(args, 'merge')
-      if (!Object.keys(patch).length && merge === undefined) throw new ToolError('Give what to change: bold, italic, underline, strikethrough, font, size, color, fill, align, vertical_align, wrap, number_format, borders or merge.')
-      if (Object.keys(patch).length) e.run({ cmd: 'format', sheet: s, range: r, patch })
-      if (merge !== undefined) {
-        // The engine's merge is a toggle: it unmerges what the range touches, or else merges it.
-        let touches = false
-        for (let row = r.r0; row <= r.r1 && !touches; row++) for (let c = r.c0; c <= r.c1 && !touches; c++) touches = cellOf(e, s, row, c).merged === true
-        if (touches) e.run({ cmd: 'merge', sheet: s, range: r })
-        if (merge && (r.r1 > r.r0 || r.c1 > r.c0)) e.run({ cmd: 'merge', sheet: s, range: r })
-      }
+      const like = str(args, 'like')
+      if (!Object.keys(patch).length && merge === undefined && !like) throw new ToolError('Give what to change: like, bold, italic, underline, strikethrough, font, size, color, fill, align, vertical_align, wrap, number_format, borders or merge.')
+      const from = like ? rangeOf(like) : null
+      // A block goes on whole, so one that doesn't fit would go past the range.
+      if (from && ((r.r1 - r.r0 + 1) % (from.r1 - from.r0 + 1) || (r.c1 - r.c0 + 1) % (from.c1 - from.c0 + 1))) throw new ToolError('range has to hold a whole number of the blocks in like. Give one cell in like for all of range, or a range as big as like.')
+      grouped(e, () => {
+        if (from) {
+          const look = e.run<string | null>({ cmd: 'copyFormat', sheet: s, range: from, exact: true })
+          if (look) e.run({ cmd: 'paintFormat', sheet: s, range: r, look, exact: true })
+        }
+        if (Object.keys(patch).length) e.run({ cmd: 'format', sheet: s, range: r, patch })
+        if (merge !== undefined) {
+          // The engine's merge is a toggle: it unmerges what the range touches, or else merges it.
+          let touches = false
+          for (let row = r.r0; row <= r.r1 && !touches; row++) for (let c = r.c0; c <= r.c1 && !touches; c++) touches = cellOf(e, s, row, c).merged === true
+          if (touches) e.run({ cmd: 'merge', sheet: s, range: r })
+          if (merge && (r.r1 > r.r0 || r.c1 > r.c0)) e.run({ cmd: 'merge', sheet: s, range: r })
+        }
+      })
       selectRange(e, s, r)
       // A number format changes what cells show, so the answer shows them.
       const refs: [number, number][] = []
