@@ -145,8 +145,9 @@ export function layoutSheet(g: Geometry, ranges: PrintRange[], setup: PageSetup,
   type Room = ReturnType<typeof content>
   // Titles that take most of a page would leave none for the rest.
   const title = (b: Band | null, max: number) => (b && b.to - b.from <= max * 0.75 ? b : null)
-  /** The pixels for cells beside the headings, which leave some whatever their size. */
-  const beside = (length: number, scale: number, head: number) => Math.max(length / scale - head, length / scale / 4)
+  /** The size of the headings, which leave some of a page for its cells however small it is. */
+  const heading = (length: number, scale: number, head: number) => Math.min(head, (length / scale) * 0.75)
+  const beside = (length: number, scale: number, head: number) => length / scale - heading(length, scale, head)
   const across = (room: Room, scale: number, r: PrintRange, end = r[3]) => {
     const max = beside(room.cw, scale, headW)
     return pageBands(x, r[1], end, max, setup.fit?.[0] ? NO_BREAKS : colBreaks, title(titles.col, max))
@@ -232,7 +233,7 @@ export function layoutSheet(g: Geometry, ranges: PrintRange[], setup: PageSetup,
       }
     }
   }
-  return { width: room.w, height: room.h, scale, headings: [headW, headH], pages }
+  return { width: room.w, height: room.h, scale, headings: [heading(room.cw, scale, headW), heading(room.ch, scale, headH)], pages }
 }
 
 /** The parts of a page with cells on them, its own first, then what's repeated on it. */
