@@ -104,6 +104,8 @@ export interface SheetLayout {
   scale: number
   /** How wide the row numbers beside the cells are and how tall the column letters above them, in pixels. */
   headings: [number, number]
+  /** How many pages its widest print area takes across. */
+  across: number
   pages: SheetPage[]
 }
 
@@ -248,6 +250,7 @@ export function layoutSheet(g: Geometry, ranges: PrintRange[], setup: PageSetup,
   }
 
   const pages: SheetPage[] = []
+  let widest = 0
   let scale = ranges.length ? scaleOf(ranges[0]) : PX_TO_PT
   if (setup.own && ranges.reduce((n, r) => n + across(room, scale, r).length * down(room, scale, r).length, 0) > MAX_PAGES) {
     colBreaks.clear()
@@ -256,6 +259,7 @@ export function layoutSheet(g: Geometry, ranges: PrintRange[], setup: PageSetup,
   for (const r of ranges) {
     const cols = across(room, scale, r)
     const rows = down(room, scale, r)
+    widest = Math.max(widest, cols.length)
     const titleCol = title(titles.col, beside(room.cw, scale, headW))
     const titleRow = title(titles.row, beside(room.ch, scale, headH))
     const start = pages.length
@@ -271,7 +275,7 @@ export function layoutSheet(g: Geometry, ranges: PrintRange[], setup: PageSetup,
       }
     }
   }
-  return { width: room.w, height: room.h, scale, headings: [heading(room.cw, scale, headW), heading(room.ch, scale, headH)], pages }
+  return { width: room.w, height: room.h, scale, headings: [heading(room.cw, scale, headW), heading(room.ch, scale, headH)], across: widest, pages }
 }
 
 /** The parts of a page with cells on them, its own first, then what's repeated on it. */
@@ -300,9 +304,8 @@ export function asPrinted(g: Geometry, ranges: PrintRange[], setup: PageSetup, l
   const layout = layoutSheet(g, ranges, setup, letter)
   // Down, so that what fits across a page still does.
   const percent = Math.floor((layout.scale / PX_TO_PT) * 100 + 1e-6)
-  const across = new Set(layout.pages.map((p) => p.col.first)).size
   if (setup.own) return { ...setup, percent }
-  return { ...setup, paperCode: letter ? 1 : 9, landscape: layout.width > layout.height, scale: percent, fit: percent < 100 && across <= 1 ? [1, 0] : null, percent }
+  return { ...setup, paperCode: letter ? 1 : 9, landscape: layout.width > layout.height, scale: percent, fit: percent < 100 && layout.across <= 1 ? [1, 0] : null, percent }
 }
 
 /** What to change in a sheet that prints as `printed`, for `patch` to change only what it says. */

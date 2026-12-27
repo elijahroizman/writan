@@ -280,7 +280,7 @@ fn own_name(doc: &Document, sheet: usize, name: &str) -> Option<usize> {
     let (title, place) = (&sheets.get(sheet)?.name, place_when_opened(doc, sheet));
     let all = || crate::names(doc).iter().enumerate().filter(|(_, n)| is_own_name(n, name));
     let of_file = all().find(|(_, n)| place.is_some() && n.sheet == place);
-    of_file.or_else(|| all().find(|(_, n)| names_cells_of(n, title))).map(|(i, _)| i)
+    of_file.or_else(|| all().find(|(_, n)| n.sheet.is_none() && names_cells_of(n, title))).map(|(i, _)| i)
 }
 
 fn names_cells_of(n: &DefinedName, title: &str) -> bool {
@@ -444,7 +444,8 @@ impl PagePatch {
             if !(10.0..=400.0).contains(&scale) {
                 return Err("The scale goes from 10% to 400%.".into());
             }
-            set("scale", Some(scale.round()).filter(|s| *s != 100.0).map(|s| s.to_string()));
+            // 100% too: without anything about its size, a sheet gets one from Writan.
+            set("scale", Some(scale.round().to_string()));
         }
         if let Some(fit) = self.fit {
             for (name, n) in ["fitToWidth", "fitToHeight"].into_iter().zip(fit) {
@@ -1150,6 +1151,11 @@ mod tests {
             assert_eq!((v.page_setup(0).area, v.page_setup(0).title_rows), ("A7:B11".to_string(), Some([2, 3])));
             assert_eq!(v.page_setup(1).area, "C1:C2");
         }
+        // One sheet's stays its own when another is given one, or its name is only written another way.
+        again.set_page_setup(1, &patch(r#"{"area":"D1"}"#)).unwrap();
+        again.rename_sheet(0, "IT'S NEW");
+        assert_eq!([again.page_setup(0).area, again.page_setup(1).area], ["A7:B11", "D1"]);
+        again.undo();
         // One whose cells are gone is still that sheet's, and gives way to a new one.
         again.shift_rows(0, 0, -20);
         assert_eq!((again.page_setup(0).area, again.page_setup(0).title_rows), (String::new(), None));
@@ -1188,6 +1194,9 @@ mod tests {
         assert_eq!((setup.own, setup.paper, setup.over_then_down, setup.first_page), (false, None, true, Some(3)));
         view.set_page_setup(0, &patch(r#"{"paper":9}"#)).unwrap();
         assert!(view.page_setup(0).own);
+        let mut view = with_markup(r#"<pageSetup scale="80"/>"#);
+        view.set_page_setup(0, &patch(r#"{"scale":100}"#)).unwrap();
+        assert!(view.page_setup(0).own, "100% is a size too");
     }
 
     #[test]

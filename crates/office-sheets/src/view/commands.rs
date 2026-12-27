@@ -1411,9 +1411,10 @@ impl SheetsView {
             steps.extend(rename_sheet_references(i, s, &rename));
         }
         steps.extend(rename_package_references(&mut self.doc, &rename));
+        let same = old.to_lowercase() == lower;
         steps.extend(self.rewrite_names(|n, f| {
             // What a deleted sheet of that name printed isn't what this one does.
-            if super::page_setup::is_left(n, f, &name) {
+            if !same && super::page_setup::is_left(n, f, &name) {
                 return "#REF!".into();
             }
             rename.formula(f).unwrap_or_else(|| f.to_string())
