@@ -13,6 +13,7 @@ use super::follow::{minus, Place, RuleMove};
 use super::{CStep, FormatPatch, SheetsView};
 use crate::eval::{self, V};
 use crate::formula::{self, Expr, Reference};
+use crate::tables::Table;
 
 /// The color of a link's text, as Office's theme has it.
 const COLOR: &str = "0563C1";
@@ -63,6 +64,13 @@ impl SheetsView {
         list.filter(|e| e.local == "hyperlink").filter_map(|e| Some((Range::parse(e.attr("ref")?)?, e)))
     }
 
+    /// Whether the cells a change is about have just the links it gives them.
+    pub(super) fn links_say(&self, change: &RuleMove) -> bool {
+        let cells: Vec<Range> = change.from.iter().chain(&change.to).flat_map(|e| change.place.area(e)).collect();
+        let there = self.link_els(change.sheet).filter(|(r, _)| cells.iter().any(|c| overlaps(r, c)));
+        there.map(|(_, e)| e.to_xml_string()).eq(change.to.iter().map(Element::to_xml_string))
+    }
+
     /// Where the cell at `at` links to.
     pub fn link_at(&self, sheet: usize, at: CellRef) -> Option<LinkView> {
         let own = |(_, e): (Range, &Element)| {
@@ -83,7 +91,10 @@ impl SheetsView {
         }
         let called = formula::parse(&text).ok()?;
         let Expr::Call(_, args) = &called else { return None };
-        let to = match eval::eval(args.first()?, &mut crate::conditional::Stored::new(&self.doc, sheet, self.now)) {
+        let mut book = crate::conditional::Stored::new(&self.doc, sheet, self.now);
+        let tables = self.doc.package.as_ref().filter(|_| text.contains('['));
+        book.formula = Some((at, tables.map(|pkg| Table::read(pkg, self.sheets())).unwrap_or_default()));
+        let to = match eval::eval(args.first()?, &mut book) {
             V::Text(to) => to.trim().to_string(),
             _ => return None,
         };
@@ -132,12 +143,15 @@ impl SheetsView {
         if address.is_some() && (whole(range) || u64::from(range.rows()) * u64::from(range.cols()) > 20_000) {
             return Err("That’s too many cells to link at once".into());
         }
-        if self.link_at(sheet, range.start).is_some_and(|l| l.formula) {
-            return Err("This cell’s link is its HYPERLINK formula. Change it there.".into());
-        }
         // A merged cell's is on all of it.
         let range = s.merges.iter().find(|m| m.contains(range.start) && range.start == range.end).copied().unwrap_or(range);
         let there: Vec<(Range, Element)> = self.link_els(sheet).filter(|(r, _)| overlaps(r, &range)).map(|(r, e)| (r, e.clone())).collect();
+        if address.is_some() || there.is_empty() {
+            let own = |at: &CellRef| !there.iter().any(|(r, _)| r.contains(*at)) && self.linked_by_formula(sheet, *at).is_some();
+            if let Some(at) = existing_cells(Some(s), range).into_iter().find(own) {
+                return Err(format!("{at}’s link is its HYPERLINK formula. Change it there."));
+            }
+        }
         let before = self.sel;
         let empty = s.value(range.start).is_empty() && !s.cell(range.start).is_some_and(crate::cell_has_formula);
         self.begin_group();
@@ -174,7 +188,7 @@ impl SheetsView {
         };
         let mut steps: Vec<CStep> = self.format_steps(sheet, range, &cells, &look).into_iter().collect();
         if !there.is_empty() || !to.is_empty() {
-            let rule = RuleMove { sheet, place: Place::Link, at: None, from: there.into_iter().map(|t| t.1).collect(), to };
+            let rule = RuleMove { sheet, place: Place::Link, at: None, from: there.into_iter().map(|t| t.1).collect(), to, set: true };
             steps.push(self.followed(&[], &[rule]));
         }
         if !steps.is_empty() {
