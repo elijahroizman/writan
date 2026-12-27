@@ -1,6 +1,6 @@
 //! Word's drawing that only some documents need (see [`office_engine::on_demand`]): every start
-//! downloads Word's module when a recent file is a Word document. Making styles is here too, which few
-//! documents need either.
+//! downloads Word's module when a recent file is a Word document. Making styles and the format painter
+//! are here too, which few documents need either.
 
 use std::rc::Rc;
 
@@ -166,6 +166,17 @@ on_demand! {
         view.add_bullet_picture(bytes, kind)
     }
 
+    /// What the format painter copies, and painting it.
+    fn read_look(view: &WordView) -> Option<String>, else None;
+    {
+        view.read_look()
+    }
+
+    fn give_look(view: &mut WordView, look: &str, elsewhere: bool) -> bool, else false;
+    {
+        view.give_look(look, elsewhere)
+    }
+
     /// The table styles there are to pick, as JSON.
     fn read_table_styles(view: &WordView) -> Option<String>, else None;
     {
@@ -203,6 +214,21 @@ on_demand! {
 /// For the app, which has the font's bytes.
 pub fn set_math_font(bytes: Vec<u8>) -> bool {
     math_font(bytes)
+}
+
+impl WordView {
+    /// How the text at the selection, or the selected drawing or picture, looks (JSON), for
+    /// [`WordView::paint_format`]. `None` for a drawing without a look to copy, such as a chart.
+    pub fn copy_format(&self) -> Option<String> {
+        read_look(self)
+    }
+
+    /// Makes the selected text, or the word at the caret, look as copied, as one change. A whole
+    /// paragraph, and the one the caret is in, takes the copied paragraph's formatting too, if it was
+    /// copied. `elsewhere`: from another document, whose lists aren't here and styles may not be.
+    pub fn paint_format(&mut self, look: &str, elsewhere: bool) -> bool {
+        give_look(self, look, elsewhere)
+    }
 }
 
 /// The commands on styles, for the app, which loads this file before it sends one.

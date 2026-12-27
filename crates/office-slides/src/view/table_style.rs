@@ -5,8 +5,9 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use office_core::drawing::{Color, Fill};
-use office_core::model::{Document, Table};
+use office_core::drawing::{Color, Fill, Rgb};
+use office_core::formats::pptx::TC_PR;
+use office_core::model::{Cell, Document, Table};
 use office_core::units::parse_bool;
 use office_core::xml::{ns, Element};
 use office_engine::flow::{BorderLine, CellLook, TableLook};
@@ -408,6 +409,66 @@ pub fn style_for<'a>(styles: &'a TableStyles, t: &Table) -> &'a TableStyle {
     named.unwrap_or_else(|| NONE.get_or_init(TableStyle::default))
 }
 
+/// Whether a deck can use a table style, its own or built in.
+pub fn known(styles: &TableStyles, id: &str) -> bool {
+    styles.styles.contains_key(id) || builtin(id).is_some()
+}
+
+/// A cell's own `a:tcPr`, with what the model says in it.
+pub fn cell_markup(cell: &Cell) -> Element {
+    let mut pr = cell.origin.get().and_then(|o| o.child(ns::A, "tcPr")).cloned().unwrap_or_else(|| Element::new(ns::A, "tcPr"));
+    if pr.child(ns::A, "solidFill").and_then(Color::in_drawingml) != cell.fill {
+        pr.clear(ns::A, TC_PR[7]);
+        if let Some(c) = &cell.fill {
+            pr.place(fill_xml(Some(c.clone())), TC_PR);
+        }
+    }
+    pr
+}
+
+/// What a cell gets from its table's style, as an `a:tcPr`.
+pub fn inherited(paint: &Paint, t: &Table, style: &TableStyle, r: usize, c: usize) -> Element {
+    let mut out = Element::new(ns::A, "tcPr");
+    let solid = |css: &str| fill_xml(Rgb::parse(css.trim_start_matches('#').get(..6).unwrap_or_default()).map(Color::rgb));
+    if let Some(behind) = background(paint, style) {
+        out.place(solid(&behind), TC_PR);
+    }
+    let Some(cell) = t.rows.get(r).and_then(|row| row.cells.get(c)) else { return out };
+    for name in parts_for(t, r, c) {
+        let Some(tc) = style.parts.get(name).and_then(|p| p.child(ns::A, "tcStyle")) else { continue };
+        if let Some(fill) = tc.child(ns::A, "fill").and_then(|f| f.elements().next()) {
+            out.place(fill.clone(), TC_PR);
+        }
+        for (side, local) in sides_of(t, tc, name, cell, r, c).into_iter().zip(["lnT", "lnR", "lnB", "lnL"]) {
+            let Some(side) = side else { continue };
+            let ln = side.child(ns::A, "ln").cloned().unwrap_or_else(|| match side_line(paint, side) {
+                Some(l) => {
+                    let ln = Element::new(ns::A, "ln").with_attr("", "w", ((l.width * 9525.0) as i64).to_string());
+                    ln.with_child(solid(&l.color))
+                }
+                None => Element::new(ns::A, "ln").with_child(fill_xml(None)),
+            });
+            out.place(Element { local: local.into(), ..ln }, TC_PR);
+        }
+    }
+    out
+}
+
+/// The borders a style's part gives a cell: top, right, bottom and left.
+fn sides_of<'a>(t: &Table, tc: &'a Element, part: &str, cell: &Cell, r: usize, c: usize) -> [Option<&'a Element>; 4] {
+    let ncols = t.columns.len().max(t.rows.iter().map(|r| r.cells.len()).max().unwrap_or(0)).max(1);
+    let last_row = r + cell.row_span.max(1) as usize >= t.rows.len();
+    let last_col = c + cell.col_span.max(1) as usize >= ncols;
+    let bdr = tc.child(ns::A, "tcBdr");
+    let side = |outer: &str, inner: &str, edge: bool| bdr.and_then(|b| b.child(ns::A, if edge { outer } else { inner }));
+    [
+        side("top", "insideH", r == 0 || part == "firstRow" || part == "lastRow"),
+        side("right", "insideV", last_col || part == "firstCol" || part == "lastCol"),
+        side("bottom", "insideH", last_row || part == "firstRow" || part == "lastRow"),
+        side("left", "insideV", c == 0 || part == "firstCol" || part == "lastCol"),
+    ]
+}
+
 /// Which parts apply to a cell, least to most important, as the table's flags turn them on.
 fn parts_for(t: &Table, row: usize, col: usize) -> Vec<&'static str> {
     let pr = t.origin.get().and_then(|o| o.child(ns::A, "tblPr"));
@@ -533,7 +594,6 @@ pub fn look(paint: &Paint, t: &Table, style: &TableStyle, width: f64, part: &str
     if columns.iter().sum::<f64>() <= 1.0 {
         columns = vec![width / ncols as f64; ncols];
     }
-    let rows = t.rows.len();
     let behind = background(paint, style);
     let cells = t
         .rows
@@ -554,25 +614,14 @@ pub fn look(paint: &Paint, t: &Table, style: &TableStyle, width: f64, part: &str
                         turn: 0,
                     };
                     let mut rich = None;
-                    let last_row = r + cell.row_span.max(1) as usize >= rows;
-                    let last_col = c + cell.col_span.max(1) as usize >= ncols;
                     for name in parts_for(t, r, c) {
                         let Some(tc) = style.parts.get(name).and_then(|p| p.child(ns::A, "tcStyle")) else { continue };
                         if let Some(f) = tc.child(ns::A, "fill").and_then(Fill::in_children) {
                             (look.fill, rich) = cell_fill(paint, &f, Owner::Part(part.to_string()));
                         }
-                        if let Some(bdr) = tc.child(ns::A, "tcBdr") {
-                            let side = |outer: &str, inner: &str, edge: bool| bdr.child(ns::A, if edge { outer } else { inner });
-                            let sides = [
-                                side("top", "insideH", r == 0 || name == "firstRow" || name == "lastRow"),
-                                side("right", "insideV", last_col || name == "firstCol" || name == "lastCol"),
-                                side("bottom", "insideH", last_row || name == "firstRow" || name == "lastRow"),
-                                side("left", "insideV", c == 0 || name == "firstCol" || name == "lastCol"),
-                            ];
-                            for (i, s) in sides.into_iter().enumerate() {
-                                if let Some(side) = s {
-                                    look.borders[i] = side_line(paint, side);
-                                }
+                        for (i, s) in sides_of(t, tc, name, cell, r, c).into_iter().enumerate() {
+                            if let Some(side) = s {
+                                look.borders[i] = side_line(paint, side);
                             }
                         }
                     }

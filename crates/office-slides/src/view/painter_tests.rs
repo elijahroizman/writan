@@ -219,3 +219,124 @@ fn a_look_goes_to_the_others() {
     room.sync();
     assert!(!saved(&mut room.views[1], 3).contains("a:glow") && saved(&mut room.views[1], 4).contains("ABCDEF"));
 }
+
+/// A table with this `a:tblPr`, whose cells each say their place and have the `a:tcPr` `look` gives.
+fn table(id: u32, (rows, cols): (usize, usize), props: &str, look: impl Fn(usize, usize) -> String) -> String {
+    let grid = r#"<a:gridCol w="900000"/>"#.repeat(cols);
+    let cell = |r, c| {
+        format!("<a:tc>{}{}</a:tc>", body(&format!("<a:p><a:r><a:t>{r}{c}</a:t></a:r></a:p>")).replace("p:txBody", "a:txBody"), look(r, c))
+    };
+    let row = |r| format!(r#"<a:tr h="370840">{}</a:tr>"#, (0..cols).map(|c| cell(r, c)).collect::<String>());
+    format!(
+        r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{id}" name="T{id}"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="{id}000000"/><a:ext cx="1800000" cy="741680"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl>{props}<a:tblGrid>{grid}</a:tblGrid>{}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#,
+        (0..rows).map(row).collect::<String>()
+    )
+}
+
+const MEDIUM: &str = "{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}";
+const PLAIN: &str = "{2D5ABB26-0587-4C30-8999-92F81FD0307C}";
+
+fn styled(flags: &str, id: &str) -> String {
+    format!(r#"<a:tblPr {flags}><a:tableStyleId>{id}</a:tableStyleId></a:tblPr>"#)
+}
+
+fn solid(hex: &str) -> String {
+    format!(r#"<a:tcPr marL="1000" anchor="ctr"><a:solidFill><a:srgbClr val="{hex}"/></a:solidFill></a:tcPr>"#)
+}
+
+/// Each cell's `a:tcPr`, a row at a time.
+fn cells(xml: &str) -> Vec<Vec<String>> {
+    let pr = |tc: &str| tc.find("<a:tcPr").map_or(String::new(), |i| tc[i..tc.find("</a:tc>").unwrap()].to_string());
+    xml.split("<a:tr ").skip(1).map(|tr| tr.split("<a:tc>").skip(1).map(pr).collect()).collect()
+}
+
+fn in_cell(v: &mut SlidesView, id: u32, (r, c): (u32, u32), from: u32, to: u32) {
+    v.select_frames(vec![id]);
+    let path = Path(vec![0, r, c, 0]);
+    assert!(v.select_text(id, Selection { anchor: Pos::new(path.clone(), from), focus: Pos::new(path, to) }));
+}
+
+#[test]
+fn a_table_takes_anothers_style_and_its_cells_looks() {
+    let from = table(2, (3, 2), &styled(r#"firstRow="1" bandRow="1""#, MEDIUM), |r, c| match (r, c) {
+        (0, _) => solid("111111"),
+        (1, 1) => solid("222222"),
+        _ => "<a:tcPr/>".into(),
+    });
+    let to = table(3, (6, 2), &styled(r#"rtl="1" bandCol="1""#, PLAIN), |_, _| solid("999999"));
+    let mut v = slide(&(from + &to));
+    let was = saved(&mut v, 3);
+    paint(&mut v, 2, &[3]);
+    let xml = saved(&mut v, 3);
+    assert!(xml.contains(MEDIUM) && !xml.contains(PLAIN), "{xml}");
+    let props = &xml[xml.find("<a:tblPr").unwrap()..xml.find("<a:tableStyleId").unwrap()];
+    assert!(props.contains(r#"firstRow="1""#) && props.contains(r#"rtl="1""#) && !props.contains("bandCol"), "{props}");
+    // The header goes on the header, and the rows under it over and over.
+    let cells = cells(&xml);
+    let has = |r: usize, c: usize| ["111111", "222222", "999999"].into_iter().find(|h| cells[r][c].contains(h));
+    assert_eq!((has(0, 0), has(0, 1)), (Some("111111"), Some("111111")));
+    assert_eq!((1..6).map(|r| has(r, 1)).collect::<Vec<_>>(), [Some("222222"), None, Some("222222"), None, Some("222222")]);
+    assert!((1..6).all(|r| has(r, 0).is_none()));
+    // What the style gives isn't written in the cells, or in their text.
+    assert!(!cells[2][0].contains("ln") && !xml.contains(r#" b="1""#), "{xml}");
+    assert!(v.undo());
+    assert_eq!(saved(&mut v, 3), was);
+}
+
+#[test]
+fn a_cell_takes_anothers_look_with_what_its_table_gives_it() {
+    let from = table(2, (2, 2), &styled(r#"firstRow="1""#, MEDIUM), |r, _| if r == 1 { solid("222222") } else { "<a:tcPr/>".into() });
+    let to = table(3, (2, 2), &styled("", PLAIN), |_, _| r#"<a:tcPr><a:lnL w="9525"><a:noFill/></a:lnL></a:tcPr>"#.into());
+    let mut v = slide(&(from + &to));
+    // A header's look comes from its style, so elsewhere it's written out.
+    in_cell(&mut v, 2, (0, 0), 0, 0);
+    let look = v.copy_format().unwrap();
+    in_cell(&mut v, 3, (1, 0), 0, 0);
+    assert!(v.paint_format(&look, false));
+    let after = cells(&saved(&mut v, 3));
+    assert!(after[1][0].contains(r#"<a:solidFill><a:schemeClr val="accent1"/></a:solidFill>"#), "{}", after[1][0]);
+    assert!(after[1][0].contains("<a:lnR") && after[1][1].contains("<a:lnL"), "{after:?}");
+    assert!(!after[0][1].contains("solidFill"), "only that one");
+    // Without a line, it takes away what the next one says about the side they share.
+    in_cell(&mut v, 3, (0, 1), 0, 0);
+    let bare = v.copy_format().unwrap();
+    in_cell(&mut v, 3, (1, 0), 0, 0);
+    v.paint_format(&bare, false);
+    let side = cells(&saved(&mut v, 3))[1][1].clone();
+    assert!(!side.contains("srgbClr") && !side.contains("schemeClr"), "{side}");
+    // Part of a cell's text is only text.
+    in_cell(&mut v, 2, (1, 0), 0, 1);
+    let look = v.copy_format().unwrap();
+    in_cell(&mut v, 3, (0, 1), 0, 0);
+    v.paint_format(&look, false);
+    assert!(!cells(&saved(&mut v, 3))[0][1].contains("222222"));
+    // All of it is the cell's, and goes on a whole table.
+    in_cell(&mut v, 2, (1, 0), 0, 2);
+    let look = v.copy_format().unwrap();
+    v.end_edit();
+    v.select_frames(vec![3]);
+    v.paint_format(&look, false);
+    assert!(cells(&saved(&mut v, 3)).iter().flatten().all(|c| c.contains("222222") && c.contains(r#"anchor="ctr""#)));
+}
+
+#[test]
+fn a_table_in_a_deck_without_the_style_still_looks_the_same() {
+    let own = "{11111111-2222-4333-8444-555555555555}";
+    let source = slide(&table(2, (2, 1), &styled(r#"firstRow="1""#, own), |_, _| "<a:tcPr/>".into())).save().unwrap();
+    let mut pkg = Package::read(&source).unwrap();
+    let styles = format!(
+        r#"<a:tblStyleLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" def="{own}"><a:tblStyle styleId="{own}" styleName="Ours"><a:firstRow><a:tcTxStyle b="on"/><a:tcStyle><a:tcBdr/><a:fill><a:solidFill><a:srgbClr val="ABCDEF"/></a:solidFill></a:fill></a:tcStyle></a:firstRow></a:tblStyle></a:tblStyleLst>"#
+    );
+    pkg.put("ppt/tableStyles.xml", styles.into_bytes(), "application/vnd.openxmlformats-officedocument.presentationml.tableStyles+xml");
+    let mut from = SlidesView::open(&pkg.to_bytes().unwrap()).unwrap();
+    from.select_frames(vec![2]);
+    let look = from.copy_format().unwrap();
+    let mut to = slide(&table(3, (2, 1), &styled("", PLAIN), |_, _| "<a:tcPr/>".into()));
+    to.select_frames(vec![3]);
+    assert!(to.paint_format(&look, true));
+    let xml = saved(&mut to, 3);
+    assert!(!xml.contains(own) && xml.contains(PLAIN));
+    let cells = cells(&xml);
+    assert!(cells[0][0].contains("ABCDEF") && !cells[1][0].contains("ABCDEF"), "{cells:?}");
+    assert_eq!(xml.matches(r#" b="1""#).count(), 2, "the header's text and its end: {xml}");
+}

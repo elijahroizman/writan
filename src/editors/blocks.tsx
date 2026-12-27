@@ -63,6 +63,7 @@ export function FormatPainter({ engine, disabled }: { engine: Painted | null; di
       title="Format painter (double-click to keep it on)"
       active={on}
       disabled={!engine || disabled}
+      onMouseEnter={() => void engine?.loadCommands().catch(() => {})}
       onMouseDown={(e) => e.preventDefault() /* keep the selection */}
       onClick={(e) => {
         if (!engine) return
