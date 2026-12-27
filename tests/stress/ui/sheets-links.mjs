@@ -99,6 +99,89 @@ try {
   await view.getByRole('button', { name: 'Update' }).click()
   check('a link is changed', (await link(1, 0)) === 'mailto:ben@example.com', await link(1, 0))
 
+  // What it says when the pointer rests on it.
+  await click(0, 0)
+  await view.getByLabel('Tip').fill('The site')
+  await page.keyboard.press('Enter')
+  const tip = await settled(() => page.evaluate(() => window.__sheets.linkAt(0, 0, 0)?.tip), (t) => !!t)
+  check('a link gets a tip', tip === 'The site' && (await link(0, 0)) === 'https://example.com/a', tip)
+  // Leaving the field for another cell saves it on its own.
+  await view.getByLabel('Tip').fill('Ours')
+  await click(1, 0)
+  const tips = await settled(() => page.evaluate(() => [0, 1].map((r) => window.__sheets.linkAt(0, r, 0)?.tip ?? '').join('|')), (t) => t === 'Ours|')
+  check('and keeps it when another cell is picked', tips === 'Ours|', tips)
+
+  // Typed and pasted addresses.
+  await click(4, 0)
+  await page.keyboard.type('www.example.org')
+  await page.keyboard.press('Enter')
+  check('a typed web address becomes a link', (await link(4, 0)) === 'https://www.example.org', await link(4, 0))
+  await page.keyboard.press('Control+Z')
+  const typed = () => page.evaluate(() => JSON.parse(window.__sheets.doc.cell(0, 4, 0)))
+  check('undo takes only the link off', (await link(4, 0)) === null && (await typed()).input === 'www.example.org' && !(await typed()).underline)
+  await page.keyboard.press('Control+Z')
+  check('and then the text', (await typed()).input === '')
+  await page.keyboard.press('Control+Shift+Z')
+  await page.keyboard.press('Control+Shift+Z')
+  await click(4, 0)
+  await page.keyboard.press('F2')
+  await page.keyboard.press('Control+A')
+  await page.keyboard.press('Backspace')
+  await page.keyboard.press('Enter')
+  check('emptying the cell takes it off', (await link(4, 0)) === null && (await typed()).input === '')
+  const paste = (text) =>
+    page.evaluate((text) => {
+      const data = new DataTransfer()
+      data.setData('text/plain', text)
+      document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+    }, text)
+  await click(4, 0)
+  await paste('see a@b.example\ncleo@example.org')
+  check('so does a pasted email address', (await link(5, 0)) === 'mailto:cleo@example.org' && (await link(4, 0)) === null)
+
+  // Copied cells take their links and notes along.
+  await page.evaluate(() => window.__sheets.run({ cmd: 'comment', sheet: 0, op: { do: 'add', row: 0, col: 0, note: true, id: '{9}', author: 'Ana', date: '', text: 'Ours' } }))
+  await click(0, 0)
+  await page.keyboard.press('Control+C')
+  await click(7, 2)
+  await page.keyboard.press('Control+V')
+  await settled(() => link(7, 2), (l) => !!l)
+  const notes = () => page.evaluate(() => window.__sheets.commentsOf(0).map((c) => `${c.row},${c.col} ${c.text}`).join('; '))
+  check('a copied cell keeps its link and note', (await link(7, 2)) === 'https://example.com/a' && (await notes()) === '0,0 Ours; 7,2 Ours', `${await link(7, 2)} ${await notes()}`)
+  await page.keyboard.press('Delete')
+  check('emptying a cell takes its link off, not its note', (await link(7, 2)) === null && (await notes()).includes('7,2 Ours'))
+
+  // A place in another workbook, opened and already open.
+  await page.evaluate((bytes) => window.__fake.files.set('/work/plans/Other.xlsx', Object.assign(new Uint8Array(bytes), { mtime: 1 })), bytes)
+  const where = (path) =>
+    page.evaluate((path) => {
+      const { tabs, activeId } = window.__workspace.useWorkspace.getState()
+      const s = window.__sheets?.state
+      return `${tabs.find((t) => t.id === activeId)?.path === path} ${s?.sheet}:${s?.focus}`
+    }, path)
+  await add(6, 0, 'plans/Other.xlsx#Sheet2!C4')
+  await openAt(6, 0)
+  const there = await settled(() => where('/work/plans/Other.xlsx'), (w) => w === 'true 1:3,2')
+  check('a link opens another workbook at its place', there === 'true 1:3,2', there)
+
+  // From a workbook that was never saved, only a file's whole path says where it is.
+  await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('xlsx'))
+  await page.waitForFunction(() => window.__sheets?.sheets.length === 1)
+  await add(0, 0, 'plans/My plan.md')
+  await openAt(0, 0)
+  check('a file beside a new workbook can’t be found', /Save the workbook first/.test((await settled(() => dialogText(page), (t) => !!t)) ?? ''))
+  await page.keyboard.press('Enter')
+  await settled(() => dialogText(page), (t) => !t)
+  await add(1, 0, '/work/plans/Other.xlsx#A7')
+  await openAt(1, 0)
+  const again = await settled(() => page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.find((t) => t.id === window.__workspace.useWorkspace.getState().activeId)?.path), (p) => p === '/work/plans/Other.xlsx')
+  check('one with its whole path opens', again === '/work/plans/Other.xlsx', again)
+  await page.evaluate(() => {
+    const { tabs, activate } = window.__workspace.useWorkspace.getState()
+    activate(tabs.find((t) => t.path === '/work/Budget.xlsx').id)
+  })
+  await page.waitForFunction(() => document.querySelector('.view[data-active="true"] .sheet-grid'))
+
   // A file beside the workbook, last, since it opens a tab.
   await add(0, 1, 'plans/My plan.md')
   await openAt(0, 1)

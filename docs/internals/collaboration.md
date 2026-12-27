@@ -50,6 +50,8 @@ A change of this copy's that's dropped is kept as lost (`Replica::lost`, at most
 
 A link's web, email or file address is in the sheet's relationships in a file, and in the link's own markup (`target`) while the workbook is open (`crates/office-core/src/formats/xlsx/links.rs`), so making one is a `CStep::Follow` too, and it can go to another sheet with its cells. Of two links made on one cell at once, the first counts.
 
+Copied cells carry their links and comments in the clipboard (`crates/office-sheets/src/view/carried.rs`). A paste takes off the ones where they go and adds copies, each a change of its own. A copied comment's id is made from the first one's and where it goes, so two people pasting the same one there at once make one, and a copied link goes only on cells that have none by then.
+
 ### Undo while sharing
 
 A copy's undo history holds its own changes as it made them. `step_back` in each layer's `commands.rs` undoes the last through `collab::replay`: each step's inverse (`Shared::inverse`) is applied where its content is now (`Shared::take_back`), and what comes out is a new change of this copy's, which goes to the others. If the content is just as the step left it, it goes back whole. If not, the inverse merges with it as two changes at once do: what the step made is the base, what's there now is one side, and what was there before is the other.

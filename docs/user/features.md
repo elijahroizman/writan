@@ -142,15 +142,17 @@ Right-click a slide and pick **Add section** to start one there, and type its na
 
 A cell can have a comment, which people can answer and resolve, or a note, the older kind with neither. A colored corner marks both: purple for a comment and red for a note. Rest the pointer on the cell to read it. **Comments** in the inspector lists all of the sheet's. Click one to go to its cell.
 
-To add one, pick a cell and press ⌥⌘A for a comment (Ctrl+Alt+M on Windows and Linux) or ⇧F2 for a note, or right-click the cell. Your name signs it. With its cell picked, you can answer a comment, change what you wrote, or change any note. Comments and notes go along when their cells are sorted, cut and pasted, or moved by new or deleted rows and columns, and undo takes back any change to them.
+To add one, pick a cell and press ⌥⌘A for a comment (Ctrl+Alt+M on Windows and Linux) or ⇧F2 for a note, or right-click the cell. Your name signs it. With its cell picked, you can answer a comment, change what you wrote, or change any note. Comments and notes go along when their cells are copied, sorted, cut and pasted, or moved by new or deleted rows and columns, and undo takes back any change to them. As in Excel, pasting cells replaces the comments and links where they go, and pasting only their values leaves those as they are.
 
 Files from Excel keep their comments, notes and the people who wrote them, and Excel shows yours the same way. Older versions of Excel show a comment as a note.
 
 ## Links in workbooks
 
-⌘-click a cell with a link (Ctrl+click on Windows and Linux) to open it. Rest the pointer on the cell first to see where it goes. A link can go to a web page, an email address, a place in the workbook such as `Sheet2!A1` or a name, or another file, which opens in a tab. A `HYPERLINK` formula's link opens too. Writan opens nothing else a file links to: not other apps, and not files on other computers.
+⌘-click a cell with a link (Ctrl+click on Windows and Linux) to open it. Rest the pointer on the cell first to see where it goes. A link can go to a web page, an email address, a place in the workbook such as `Sheet2!A1` or a name, or another file, which opens in a tab. For a place in another workbook, put it after the file's name: `Budget.xlsx#Sheet2!A1`. A `HYPERLINK` formula's link opens too. Writan opens nothing else a file links to: not other apps, and not files on other computers.
 
-To add a link, pick a cell and press ⇧⌘K (Ctrl+Shift+K), or right-click it. **Link** in the inspector changes or removes it. An empty cell gets the address as its text.
+To add a link, pick a cell and press ⇧⌘K (Ctrl+Shift+K), or right-click it. **Link** in the inspector changes or removes it, and **Tip** there is what shows when the pointer rests on the cell. An empty cell gets the address as its text.
+
+Typing or pasting a web or email address in a cell makes it a link. Undo takes the link off and leaves the text. Links go along when their cells are copied or moved, and emptying a cell takes its link off.
 
 ## Slide size
 

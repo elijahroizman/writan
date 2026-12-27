@@ -13,6 +13,7 @@ use office_engine::collab::{self, Stays};
 use serde::{Deserialize, Serialize};
 
 use super::charts::RefMove;
+use super::follow::{within, Place};
 use super::{CStep, SheetSel, SheetsView};
 use crate::formula::{MovedRange, RefPart, Reference};
 use crate::{format_of, set_format, DateSystem, DefinedName};
@@ -60,6 +61,9 @@ pub struct ClipboardRange {
     formats: Vec<crate::CellFormat>,
     /// Whether the formats go with the cells. A CSV file's don't.
     styled: bool,
+    /// Their links and comments, as markup.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    carried: Vec<String>,
 }
 
 /// A copied cell: its column, its format's place in the list, and what it holds.
@@ -77,9 +81,9 @@ pub enum PasteKind {
 }
 
 pub(super) struct PendingCut {
-    id: String,
-    sheet: String,
-    source: Range,
+    pub(super) id: String,
+    pub(super) sheet: String,
+    pub(super) source: Range,
 }
 
 /// What a copied cell holds. As JSON a number, text, TRUE, FALSE and a blank are themselves, a
@@ -1006,13 +1010,25 @@ impl SheetsView {
     /// Clears the values (and formulas) in a range, keeping formatting.
     pub fn clear(&mut self, sheet: usize, range: Range) {
         let cells = existing_cells(self.sheets().get(sheet), range);
-        self.change_cells(sheet, &cells, |v, at| v.clear_cell(sheet, at));
+        self.clear_cells(sheet, &cells, &[range]);
+    }
+
+    /// Their links go too, as in Excel, and their comments stay.
+    fn clear_cells(&mut self, sheet: usize, cells: &[CellRef], parts: &[Range]) {
+        self.begin_group();
+        self.change_cells(sheet, cells, |v, at| v.clear_cell(sheet, at));
+        // A merged cell's link is on all of it.
+        let merges = self.sheets().get(sheet).map_or(&[][..], |s| &s.merges);
+        let merged = merges.iter().filter(|m| parts.iter().any(|p| p.contains(m.start))).copied();
+        let parts: Vec<Range> = parts.iter().copied().chain(merged).collect();
+        self.carry(sheet, &parts, false, &[]);
+        self.end_group();
     }
 
     /// [`Self::clear`] for the selection: the rows a filter hides stay as they are.
     pub fn clear_visible(&mut self, sheet: usize, range: Range) {
         let cells = self.visible(sheet, range, existing_cells(self.sheets().get(sheet), range));
-        self.change_cells(sheet, &cells, |v, at| v.clear_cell(sheet, at));
+        self.clear_cells(sheet, &cells, &self.visible_parts(sheet, range));
     }
 
     fn clear_cell(&mut self, sheet: usize, at: CellRef) {
@@ -1523,6 +1539,10 @@ impl SheetsView {
                 formats.len() - 1
             })
         };
+        let shown = range.rows() - left_out.len() as u32;
+        if shown == 0 {
+            return (String::new(), None);
+        }
         let mut copied: Vec<(u32, Vec<ClipboardEntry>)> = Vec::new();
         let mut text = String::new();
         let rows = self.sheets().get(sheet).map_or(&[][..], |s| &s.rows);
@@ -1583,13 +1603,14 @@ impl SheetsView {
             }
         }
         let clipboard = (!csv || has_formula || move_id.is_some()).then(|| ClipboardRange {
-            source: Range { end: CellRef::new(closed(range.end.row).max(range.start.row), range.end.col), ..range },
+            source: Range { end: CellRef::new(range.start.row + shown - 1, range.end.col), ..range },
             cut: move_id.is_some(),
             move_id: move_id.map(str::to_string),
             date_1904: date_system == DateSystem::From1904,
             rows: copied,
             formats,
             styled: !csv,
+            carried: if csv { Vec::new() } else { self.carried(sheet, range, &out, &closed) },
         });
         (text, clipboard)
     }
@@ -1618,11 +1639,12 @@ impl SheetsView {
         self.paste_as(sheet, at, text, clipboard, PasteKind::All);
     }
 
-    pub fn paste_as(&mut self, sheet: usize, at: Range, text: &str, clipboard: Option<ClipboardRange>, kind: PasteKind) {
+    /// [`Self::paste`], of what `kind` says. Gives the id of a cut from another workbook whose links and comments
+    /// are here now ([`Self::cut_went`]).
+    pub fn paste_as(&mut self, sheet: usize, at: Range, text: &str, clipboard: Option<ClipboardRange>, kind: PasteKind) -> Option<String> {
         let at = self.in_use(sheet, at);
         if let Some(clipboard) = clipboard {
-            self.paste_clipboard(sheet, at, clipboard, kind);
-            return;
+            return self.paste_clipboard(sheet, at, clipboard, kind);
         }
         let rows: Vec<Vec<&str>> =
             text.trim_end_matches(['\n', '\r']).split('\n').map(|l| l.trim_end_matches('\r').split('\t').collect()).collect();
@@ -1639,9 +1661,13 @@ impl SheetsView {
             let (r, c) = if single { (0, 0) } else { (dest.row - at.start.row, dest.col - at.start.col) };
             v.put_input(sheet, dest, rows[r as usize][c as usize]);
         });
+        if kind == PasteKind::All {
+            self.link_typed(sheet, &cells);
+        }
+        None
     }
 
-    fn paste_clipboard(&mut self, sheet: usize, at: Range, mut clipboard: ClipboardRange, kind: PasteKind) {
+    fn paste_clipboard(&mut self, sheet: usize, at: Range, mut clipboard: ClipboardRange, kind: PasteKind) -> Option<String> {
         let source = clipboard.source;
         let values = kind == PasteKind::Values;
         let end = CellRef::new(
@@ -1656,7 +1682,9 @@ impl SheetsView {
         } else {
             Vec::new()
         };
-        let held = clipboard.rows.iter().map(|r| r.1.len()).sum::<usize>().max(1);
+        let mut carried = if styled { super::carried::read(&clipboard.carried) } else { Vec::new() };
+        carried.retain(|(_, on, _)| within(on, source) == Some(*on));
+        let held = (clipboard.rows.iter().map(|r| r.1.len()).sum::<usize>() + carried.len()).max(1);
         // How many times the block goes down and across: once, unless the selection is a whole
         // number of blocks.
         let times = |cells: u32, block: u32| if cells.is_multiple_of(block) { Some(cells / block) } else { (cells == 1).then_some(1) };
@@ -1677,7 +1705,7 @@ impl SheetsView {
             .as_ref()
             .filter(|cut| !values && clipboard.cut && clipboard.move_id.as_deref() == Some(cut.id.as_str()) && source == cut.source);
         if local_cut.is_some() && (end.row > 1_048_575 || end.col > 16_383 || sheet >= self.sheets().len()) {
-            return;
+            return None;
         }
         let moved = local_cut
             .and_then(|cut| Some(MovedRange { source, from_sheet: &cut.sheet, to: at.start, to_sheet: &self.sheets().get(sheet)?.name }));
@@ -1803,8 +1831,33 @@ impl SheetsView {
             }
         };
         let Some(dependents) = dependents else {
+            self.begin_group();
             self.change_cells(sheet, &cells, paste);
-            return;
+            let mut came = false;
+            if styled {
+                let last = cells.last().map_or(at.start.row, |c| c.row);
+                let parts =
+                    if single { self.visible_parts(sheet, Range { end: CellRef::new(last, at.end.col), ..at }) } else { vec![tiled] };
+                let mut put = Vec::new();
+                for (place, on, e) in &carried {
+                    match (single, place) {
+                        (true, Place::Comment) => put.extend(cells.iter().map(|&c| (*place, Range { start: c, end: c }, e))),
+                        (true, _) => put.extend(parts.iter().map(|&p| (*place, p, e))),
+                        (false, _) => {
+                            for (r, c) in (0..down).flat_map(|r| (0..across).map(move |c| (r, c))) {
+                                let (row, col) = (at.start.row + r * source.rows(), at.start.col + c * source.cols());
+                                let to = |c: CellRef| CellRef::new(row + (c.row - source.start.row), col + (c.col - source.start.col));
+                                let there = Range { start: to(on.start), end: to(on.end) };
+                                put.extend(within(&there, tiled).map(|there| (*place, there, e)));
+                            }
+                        }
+                    }
+                }
+                came = put.len() >= carried.len();
+                came &= self.carry(sheet, &parts, true, &put);
+            }
+            self.end_group();
+            return clipboard.move_id.filter(|_| came);
         };
         self.pending_cut = None;
         let before = self.sel;
@@ -1828,6 +1881,7 @@ impl SheetsView {
             self.changed(None);
             self.record(steps, before);
         }
+        None
     }
 
     // ---- find and replace ----
