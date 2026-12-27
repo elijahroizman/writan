@@ -2579,7 +2579,10 @@ fn only_moves(before: &[Sheet], after: &[Sheet], s: Shift, book: bool) -> bool {
 }
 
 /// [`only_moves`] for several rows or columns of one sheet, one after another.
-fn only_moves_all(before: &[Sheet], after: &[Sheet], lines: &[Shift]) -> bool {
+pub(super) fn only_moves_all(before: &[Sheet], after: &[Sheet], lines: &[Shift]) -> bool {
+    if lines.is_empty() {
+        return false;
+    }
     let one = |s: &Shift| s.with >= 0 && s.n != 0 && (s.sheet, s.rows) == (lines[0].sheet, lines[0].rows);
     before.len() == after.len()
         && lines.iter().all(one)
@@ -6307,6 +6310,41 @@ mod tests {
                     (0, "Region|East|East|West|West"),
                     "{what}, {first} first"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn an_agents_subtotals_and_groups_come_out_around_a_persons_edits() {
+        let how = crate::view::subtotal::Subtotals { function: 9, columns: vec![2], breaks: true, ..Default::default() };
+        for theirs in [None, Some(("C4", "C5", "x7")), Some(("B20", "B23", "x"))] {
+            let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
+            let rows = ["Region|Item|Sold", "East|a|1", "East|b|2", "West|a|4", "West|b|5"];
+            for (r, row) in rows.iter().enumerate() {
+                row.split('|').enumerate().for_each(|(c, text)| v.set_input(0, CellRef::new(r as u32, c as u32), text));
+            }
+            let mut room = Room::new(&v.save().unwrap(), 2);
+            room.views[1].collab_watch("c0");
+            let list = |v: &SheetsView| (0..5).map(|r| says(v, &CellRef::new(r, 0).to_string())).collect::<Vec<_>>().join("|");
+            let before = list(&room.views[0]);
+            room.views[0].subtotal(0, Range::parse("A2").unwrap(), &how).unwrap();
+            room.views[0].hide_lines(0, true, 10..=12, true).unwrap();
+            room.views[0].fold_group(0, true, 2, 4, true).unwrap();
+            room.sync();
+            if let Some((_, now, text)) = theirs {
+                room.views[1].set_input(0, at(now), text);
+                room.sync();
+            }
+            let undone = room.views[1].collab_undo("c0", 0, false);
+            assert_eq!(undone.kept, 0, "{theirs:?}");
+            room.sync();
+            room.agree();
+            for v in &mut room.views {
+                assert_eq!((list(v), v.grid(0).row_groups.len(), v.grid(0).heights.len()), (before.clone(), 0, 0), "{theirs:?}");
+                assert!(v.page_setup(0).row_breaks.is_empty());
+                if let Some((was, _, text)) = theirs {
+                    assert_eq!(says(v, was), text, "{theirs:?}");
+                }
             }
         }
     }

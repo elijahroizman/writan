@@ -960,6 +960,15 @@ impl Walk {
                             self.shift(id, *s);
                         }
                     }
+                    // Several rows, and nothing else.
+                    None if agent && moved.as_ref().is_some_and(|l| super::collab::only_moves_all(before, after, l)) => {
+                        let lines = moved.as_deref().unwrap_or_default();
+                        let id = id(self, lines.first().ok_or(Stays)?.sheet)?;
+                        if self.adopted.contains(&id) {
+                            return Err(Stays);
+                        }
+                        self.shifts.entry(id).or_default().extend_from_slice(lines);
+                    }
                     None if agent => {
                         self.unclear |= moved.as_ref().is_none_or(|lines| !lines.is_empty());
                         let was = std::mem::take(&mut self.now);
