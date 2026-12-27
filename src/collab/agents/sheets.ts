@@ -258,6 +258,13 @@ function span(text: string, rows: boolean): [number, number] {
   return [Math.min(x, y), Math.max(x, y)]
 }
 
+/** `at`, or an error when the sheet ends before it does. */
+function inSheet(e: SheetsEngine, s: number, at: [number, number], rows: boolean): [number, number] {
+  const last = e.geometryOf(s).info[rows ? 'rows' : 'cols'] - 1
+  if (at[1] > last) throw new ToolError(`The sheet ends at ${rows ? `row ${last + 1}` : `column ${columnName(last)}`}.`)
+  return at
+}
+
 export function sheetIndex(e: SheetsEngine, name: string | undefined): number {
   if (name === undefined) return e.sheets.findIndex((s) => !s.hidden)
   const i = e.sheets.findIndex((s) => s.name.toLowerCase() === name.toLowerCase())
@@ -620,6 +627,7 @@ export function sheetsTool(e: SheetsEngine, name: string, args: Args, author: st
       // All of it is read before any of it is done.
       const wide = cols ? { at: span(cols, false), size: sized('width') ? px('width') : undefined } : null
       const tall = rows ? { at: span(rows, true), size: sized('height') ? px('height') : undefined } : null
+      if (hidden !== undefined) for (const [part, isRows] of [[wide, false], [tall, true]] as const) if (part) inSheet(e, s, part.at, isRows)
       if (hidden && tall && tall.at[1] - tall.at[0] >= 100_000) throw new ToolError('Hide up to 100,000 rows at a time.')
       grouped(e, () => {
         for (const [part, isRows] of [[wide, false], [tall, true]] as const) {
@@ -635,9 +643,7 @@ export function sheetsTool(e: SheetsEngine, name: string, args: Args, author: st
       const [rowText, colText] = [str(args, 'rows'), str(args, 'columns')]
       if ((rowText === undefined) === (colText === undefined)) throw new ToolError('Give rows (like "3:10") or columns (like "B:D"), not both.')
       const rows = rowText !== undefined
-      const [from, end] = span((rowText ?? colText)!, rows)
-      const to = Math.min(end, e.geometryOf(s).info[rows ? 'rows' : 'cols'] - 1)
-      if (from > to) throw new ToolError(`The sheet ends at ${rows ? `row ${to + 1}` : `column ${columnName(to)}`}.`)
+      const [from, to] = inSheet(e, s, span((rowText ?? colText)!, rows), rows)
       const [group, folded] = [bool(args, 'group'), bool(args, 'folded')]
       if (group === undefined && folded === undefined) throw new ToolError('Give group, folded or both.')
       const run = (cmd: Record<string, unknown> & { cmd: string }) => {
