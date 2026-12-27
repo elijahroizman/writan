@@ -142,6 +142,11 @@ fn drawing_alt(el: &Element) -> AltText {
     }
 }
 
+/// What Word's Table Properties call its description. It can't be decorative.
+fn table_alt(t: &office_core::model::Table) -> AltText {
+    AltText::new(super::commands::table_link_tag(t).as_deref(), false)
+}
+
 /// Alt text, unless it's a tag that says what Writan made the object from.
 fn shown(alt: AltText) -> Option<AltText> {
     let own = [super::EXCEL_LINK_PREFIX, super::LATEX_MATH_PREFIX].iter().any(|tag| alt.text.starts_with(tag));
@@ -291,8 +296,16 @@ impl WordView {
         self.picked = Some(id);
     }
 
-    /// Selects the drawing whose anchor is all that's selected: after undo has put one back, or for an agent.
-    pub fn pick_selected(&mut self) {
+    /// Selects the `nth` of the drawings whose anchor is all that's selected, for an agent.
+    pub fn pick_anchored(&mut self, nth: usize) {
+        self.pick_selected();
+        if let Some(id) = &mut self.picked {
+            id.nth = nth;
+        }
+    }
+
+    /// Selects the drawing whose anchor is all that's selected, after undo has put one back.
+    pub(super) fn pick_selected(&mut self) {
         let (from, to) = self.sel.ordered();
         let p = pos::para(self.blocks(self.story), &from.path).filter(|_| from.path == to.path);
         let found = p.and_then(|p| raw_at(p, from.offset)).filter(|(_, xml)| drawings::count(xml) > 0).map(|(i, _)| i);
@@ -480,26 +493,40 @@ impl WordView {
         at(xml, &places_in(xml).into_iter().nth(id.nth)?.at)
     }
 
-    /// The selected picture's or drawing's alt text. `None` with neither selected, and for one whose
-    /// description says what Writan made it from: a linked chart, an equation.
+    /// The selected picture's or drawing's alt text, or else that of the table the caret is in. `None`
+    /// with none of them, and for one whose description says what Writan made it from: a linked chart,
+    /// an equation.
     pub fn alt_text(&self) -> Option<AltText> {
         let alt = match self.selected_image() {
             Some((_, _, img)) => AltText::new(img.description.as_deref(), img.decorative),
-            None => drawing_alt(self.picked_element()?),
+            None => match self.picked_element() {
+                Some(el) => drawing_alt(el),
+                None => table_alt(self.table_at_caret()?.3),
+            },
         };
         shown(alt)
     }
 
-    /// What each object in a paragraph of the body, a U+FFFC in its text, has for alt text, for agents.
-    pub fn alt_texts(&self, path: &pos::Path) -> Vec<Option<AltText>> {
+    /// The alt text of the table a paragraph of the body is in.
+    pub fn table_alt_text(&self, path: &pos::Path) -> Option<AltText> {
+        let (table, ..) = path.cell()?;
+        match pos::blocks_at(self.body(), table.container())?.get(table.block() as usize)? {
+            Block::Table(t) => shown(table_alt(t)),
+            _ => None,
+        }
+    }
+
+    /// For agents: the alt text of what's in each U+FFFC of a body paragraph's text. That's one thing,
+    /// or each of the drawings anchored together there.
+    pub fn alt_texts(&self, path: &pos::Path) -> Vec<Vec<Option<AltText>>> {
         let Some(p) = pos::para(self.body(), path) else { return Vec::new() };
         let of = |inline: &Inline| match inline {
-            Inline::Image(img) => vec![shown(AltText::new(img.description.as_deref(), img.decorative))],
-            Inline::Raw { xml } => {
-                let el = places_in(xml).into_iter().next().and_then(|place| at(xml, &place.at));
-                vec![el.and_then(|el| shown(drawing_alt(el)))]
-            }
-            Inline::Text(run) => run.text.matches(text::OBJECT).map(|_| None).collect(),
+            Inline::Image(img) => vec![vec![shown(AltText::new(img.description.as_deref(), img.decorative))]],
+            Inline::Raw { xml } => match places_in(xml) {
+                none if none.is_empty() => vec![vec![None]],
+                places => vec![places.iter().map(|place| at(xml, &place.at).and_then(|el| shown(drawing_alt(el)))).collect()],
+            },
+            Inline::Text(run) => run.text.matches(text::OBJECT).map(|_| vec![None]).collect(),
             Inline::Break { .. } => Vec::new(),
         };
         p.content.iter().flat_map(of).collect()
@@ -516,7 +543,12 @@ impl WordView {
                 img.decorative = alt.decorative;
             });
         }
-        let Some(id) = self.selected_drawing() else { return };
+        let Some(id) = self.selected_drawing() else {
+            let Some((path, row, col, t)) = self.table_at_caret() else { return };
+            let mut t = t.clone();
+            super::commands::describe_table(&mut t, description.as_deref());
+            return self.replace_table(path, t, (row as usize, col as usize), true);
+        };
         let root = self.blocks_mut(self.story);
         let splice = edit::change_para(root, &id.path, |p| {
             let Some(Inline::Raw { xml }) = p.content.get_mut(id.inline) else { return };
