@@ -72,6 +72,7 @@ const SIDES: [ParaSide['side'], string, ReactNode][] = [
   ['right', 'Right border', <PanelRight size={15} key="r" />],
   ['between', 'Border between paragraphs', <Rows2 size={15} key="i" />],
 ]
+const NAMES = { top: 'Top', bottom: 'Bottom', left: 'Left', right: 'Right', between: 'Between' }
 const BOX = ['top', 'bottom', 'left', 'right'] as const
 
 /** Light colors that text stays readable on. */
@@ -88,11 +89,15 @@ function Borders({ format, set, back }: { format: ParaFormat; set: (set: Partial
   const on = format.borders ?? []
   // What the next side gets: as the ones there, or as last chosen.
   const [last, setLast] = useState<Omit<ParaSide, 'side'>>({ line: 'single', size: 4, color: 'auto' })
-  const look = on[0] ? { line: on[0].line, size: on[0].size, color: on[0].color } : last
+  // Which side the line, width and color are for: one of them, or all.
+  const [picked, setPicked] = useState<ParaSide['side'] | null>(null)
+  const only = on.find((s) => s.side === picked)
+  const shown = only ?? on[0]
+  const look = shown ? { line: shown.line, size: shown.size, color: shown.color } : last
   const line = (by: Partial<typeof look>) => {
     const next = { ...look, ...by }
     setLast(next)
-    if (on.length) set({ borders: on.map(({ side, space }) => ({ ...next, side, space })) })
+    if (on.length) set({ borders: (only ? [only] : on).map(({ side, space }) => ({ ...next, side, space })) })
   }
   // In the order the buttons have them.
   const sides = SIDES.flatMap(([side]) => on.filter((s) => s.side === side))
@@ -114,6 +119,14 @@ function Borders({ format, set, back }: { format: ParaFormat; set: (set: Partial
           <SquareDashed size={15} />
         </IconButton>
       </Tools>
+      {sides.length > 1 && (
+        <SelectField
+          label="Side"
+          value={only?.side ?? 'all'}
+          options={[{ value: 'all', label: 'All' }, ...sides.map(({ side }) => ({ value: side, label: NAMES[side] }))]}
+          onChange={(side) => setPicked(side === 'all' ? null : (side as ParaSide['side']))}
+        />
+      )}
       <div className="ed-font-row">
         <SelectField label="Line" value={look.line} options={LINES.some((l) => l.value === look.line) ? LINES : [...LINES, { value: look.line, label: 'Other' }]} onChange={(v) => line({ line: v, size: Math.max(look.size, LINES.find((l) => l.value === v)?.size ?? 0) })} onPicked={back} />
         <NumberField label={<span className="sr-label">Width in points</span>} value={look.size / 8} precision={2} step={0.25} min={0.25} max={12} onCommit={(v) => line({ size: Math.round(v * 8) })} onEnter={back} />
@@ -123,7 +136,7 @@ function Borders({ format, set, back }: { format: ParaFormat; set: (set: Partial
           <span className="field-caption">Distance from text, points</span>
           <div className="grid-2">
             {sides.map((s) => (
-              <NumberField key={s.side} label={{ top: 'Top', bottom: 'Bottom', left: 'Left', right: 'Right', between: 'Between' }[s.side]} value={s.space ?? 0} min={0} max={31} onCommit={(space) => set({ borders: [{ ...s, space }] })} onEnter={back} />
+              <NumberField key={s.side} label={NAMES[s.side]} value={s.space ?? 0} min={0} max={31} onCommit={(space) => set({ borders: [{ ...s, space }] })} onEnter={back} />
             ))}
           </div>
         </>

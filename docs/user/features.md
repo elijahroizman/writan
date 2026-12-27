@@ -94,7 +94,7 @@ In a numbered list the menu also has **Restart at 1**, **Set number…** to go o
 
 Three buttons at the end of **Paragraph** in a Word document's inspector open what the selected paragraphs have:
 
-- **Borders and shading** puts a line on any side of the paragraphs or between them, and a color behind them. The line can be any of Word's, such as double, dashed, wavy or thick and thin, in one width and color, and each side as far from the text as you like.
+- **Borders and shading** puts a line on any side of the paragraphs or between them, and a color behind them. The line can be any of Word's, such as double, dashed, wavy or thick and thin, and each side can have its own line, width and color, as far from the text as you like.
 - **Tab stops** lists where Tab goes, in inches from the margin. Each stop lines text up on its left, center, right or decimal point, and can fill the space before it with dots, dashes or a line.
 - **Keep together** keeps a paragraph on the same page as the next one, keeps its lines on one page, or starts it on a new page.
 

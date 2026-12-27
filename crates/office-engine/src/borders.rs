@@ -78,7 +78,6 @@ fn light(color: &str) -> String {
 pub fn draw(b: &BorderLine, (x1, y1, x2, y2): (f64, f64, f64, f64), side: Out, corners: [bool; 2], out: &mut Vec<Item>) {
     let level = (y1 - y2).abs() < 0.01;
     if matches!(b.style, "wave" | "doubleWave") {
-        let from = out.len();
         let (stroke, apart) = if b.style == "wave" { (b.width / 4.0, 0.0) } else { (b.width / 7.0, b.width * 3.0 / 7.0) };
         let high = stroke * 1.5;
         for at in if apart > 0.0 { vec![-apart / 2.0, apart / 2.0] } else { vec![0.0] } {
@@ -103,7 +102,33 @@ pub fn draw(b: &BorderLine, (x1, y1, x2, y2): (f64, f64, f64, f64), side: Out, c
                 ink: false,
             });
         }
-        debug_assert!(out.len() > from);
+        return;
+    }
+    if b.style == "dashDotStroked" {
+        // A dash and a dot in turn, cut into slanted stripes.
+        let (w, start, end) = if level { (b.width, x1, x2) } else { (b.width, y1, y2) };
+        let (wide, step, lean) = (w * 0.35, w * 0.6, w * 0.5);
+        let mut d = String::new();
+        let mut from = 0.0;
+        for long in [3.2, 1.0].into_iter().cycle() {
+            if from >= end - start {
+                break;
+            }
+            let to = (from + long * w).min(end - start);
+            let mut at = from;
+            while at + wide + lean <= to + 0.01 {
+                let corners = [(at, w / 2.0), (at + wide, w / 2.0), (at + wide + lean, -w / 2.0), (at + lean, -w / 2.0)];
+                for (i, (along, across)) in corners.into_iter().enumerate() {
+                    let (x, y) = if level { (along, across) } else { (across, along) };
+                    let _ = write!(d, "{}{} {}", if i == 0 { 'M' } else { 'L' }, r(x), r(y));
+                }
+                d.push('Z');
+                at += step;
+            }
+            from = to + w;
+        }
+        let fill = Some(b.color.clone());
+        out.push(Item::Path { x: r(x1), y: r(y1), d, fill, stroke: None, sw: 0.0, dash: "solid", ink: false });
         return;
     }
     let line = |(x1, y1, x2, y2): (f64, f64, f64, f64), w: f64, color: String, dash: &'static str| Item::Line {
@@ -154,6 +179,13 @@ mod tests {
         assert_eq!(side("double", 2.0 / 3.0, Out::Back).iter().map(|l| (l.1, l.3)).collect::<Vec<_>>(), [(9.0, 1.0), (11.0, 1.0)]);
         assert_eq!(side("outset", 4.0, Out::Back)[0].4, "#aaaaaa");
         assert_eq!(side("outset", 4.0, Out::On)[0].4, "#000000");
+        // Stripes stay within the line.
+        let mut striped = Vec::new();
+        let b = BorderLine { width: 4.0, color: "#000000".into(), style: "dashDotStroked" };
+        draw(&b, (0.0, 10.0, 0.0, 60.0), Out::Back, [true; 2], &mut striped);
+        let [Item::Path { d, .. }] = striped.as_slice() else { panic!() };
+        let ends: Vec<f64> = d.split(['M', 'L', 'Z']).filter_map(|p| p.split_once(' ')?.1.parse().ok()).collect();
+        assert!(ends.len() >= 40 && ends.iter().all(|v| (0.0..=50.01).contains(v)), "{d}");
         for style in ["triple", "thinThickThinLargeGap", "thinThickThinMediumGap", "thinThickThinSmallGap"] {
             assert_eq!(side(style, 4.0, Out::Back).len(), 3);
         }
