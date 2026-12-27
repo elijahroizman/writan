@@ -1480,13 +1480,14 @@ impl SheetsView {
             by.clone().past(&mut now, true);
         }
         if gone(&now) {
-            // Someone deleted it, which does as well where it's only hidden or shown, as a filter does.
+            // Someone deleted it, which does as well where it's only hidden, shown, grouped or folded, as a filter does.
             let was = self.was(&made, &moves, since, |s| is(self, s))?;
             let CStep::RowOrigin { before, after, .. } = to(self, was)? else { return None };
             let row = |o: &Option<Origin>| o.as_ref().and_then(Origin::get).cloned().unwrap_or_else(|| Element::new(ns::X, "row"));
             let (before, after) = (row(&before), row(&after));
+            let own = ["hidden", "outlineLevel", "collapsed", "r", "spans"];
             let rest = |e: &Element| {
-                let kept = e.attrs.iter().filter(|a| !matches!(a.local.as_str(), "hidden" | "r" | "spans") && !a.is_ns_decl());
+                let kept = e.attrs.iter().filter(|a| !own.contains(&a.local.as_str()) && !a.is_ns_decl());
                 kept.map(|a| (a.local.clone(), a.value.clone())).collect::<Vec<_>>()
             };
             let same = before.children == after.children && rest(&before) == rest(&after);
@@ -5971,6 +5972,32 @@ mod tests {
         for v in &room.views {
             assert!(!v.sheets()[0].rows.iter().any(crate::view::filter::is_hidden));
             assert_eq!(v.collab_lost(), json!([]));
+        }
+    }
+
+    #[test]
+    fn rows_group_or_fold_though_someone_deleted_one() {
+        type Edit = fn(&mut SheetsView);
+        type Groups = &'static [(u8, u32, u32, bool)];
+        let cases: [(Edit, Groups); 2] = [
+            (|v| v.group_lines(0, true, 2..=3, true).unwrap(), &[(1, 1, 3, false), (2, 2, 2, false)]),
+            (|v| v.fold_group(0, true, 1, 1, true).unwrap(), &[(1, 1, 3, true)]),
+        ];
+        for (edit, want) in cases {
+            let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
+            (0..6).for_each(|r| v.set_input(0, CellRef::new(r, 0), &format!("item{}", r + 1)));
+            v.group_lines(0, true, 1..=4, true).unwrap();
+            let mut room = Room::new(&v.save().unwrap(), 2);
+            room.views[0].shift_rows(0, 2, -1);
+            edit(&mut room.views[1]);
+            room.send(0);
+            room.send(1);
+            room.sync();
+            room.agree();
+            for v in &mut room.views {
+                let groups: Vec<_> = v.grid(0).row_groups.iter().map(|g| (g.level, g.start, g.end, g.folded)).collect();
+                assert_eq!(groups, want);
+            }
         }
     }
 
