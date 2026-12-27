@@ -1919,6 +1919,9 @@ impl SheetsView {
                 let sparks: Vec<&Element> = sparks.iter().map(|s| &s.2).collect();
                 let to = |c: CellRef| -> Vec<CellRef> {
                     let on = Range { start: c, end: c };
+                    if !source.contains(c) {
+                        return Vec::new();
+                    }
                     if single {
                         cells.clone()
                     } else {

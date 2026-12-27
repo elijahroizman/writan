@@ -1174,5 +1174,15 @@ fn write_boxes(comments: &[Element], there: Option<(String, String)>, sheet: &st
     }
     let media = pkg.content_type(&part).unwrap_or(VML_TYPE).to_string();
     pkg.put_xml(&part, &doc, &media);
+    // The pictures of notes that are gone.
+    fn names(e: &Element, id: &str) -> bool {
+        e.attrs.iter().any(|a| a.value == id) || e.elements().any(|e| names(e, id))
+    }
+    let mut rels = pkg.rels(&part)?;
+    let was = rels.0.len();
+    rels.0.retain(|r| !r.is(kind::IMAGE) || names(&doc.root, &r.id));
+    if rels.0.len() != was {
+        pkg.put_rels(&part, &rels);
+    }
     pkg.relate(sheet, kind::VML_DRAWING, &part).map(Some)
 }

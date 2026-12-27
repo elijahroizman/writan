@@ -145,7 +145,11 @@ impl SheetsView {
                 }
                 if i == from && from != to {
                     let gone = with_sparks(g, &mut |at, f| if m.source.contains(at) { vec![(there(at), now(f))] } else { Vec::new() });
-                    out.extend(gone.map(|g| rule(to, Vec::new(), vec![g])));
+                    out.extend(gone.map(|mut g| {
+                        // The one left has its id.
+                        g.attrs.retain(|a| a.is_ns_decl() || a.local != "uid");
+                        rule(to, Vec::new(), vec![g])
+                    }));
                 }
                 out.push(rule(i, vec![g.clone()], left.into_iter().collect()));
             }
