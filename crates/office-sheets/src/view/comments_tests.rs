@@ -581,3 +581,110 @@ fn random_comments_agree() {
         assert_eq!(words(&back), words(&room.views[0]), "round {round}");
     });
 }
+
+/// Does something to a sheet's note and gives how it looks.
+fn note(v: &mut SheetsView, cell: &str, op: impl Fn(String) -> CommentOp) -> NoteView {
+    let find = |v: &SheetsView| v.comments(0).into_iter().find(|c| (c.row, c.col) == (at(cell).row, at(cell).col)).unwrap();
+    let id = find(v).first.id;
+    v.comment(0, &op(id)).unwrap();
+    find(v).look.unwrap()
+}
+
+fn new_note(v: &mut SheetsView, cell: &str, text: &str) {
+    let (row, col) = (at(cell).row, at(cell).col);
+    let id = format!("{{{cell}}}");
+    v.comment(0, &CommentOp::Add { row, col, note: true, id, author: "Ana".into(), date: String::new(), text: text.into() }).unwrap();
+}
+
+#[test]
+fn notes_always_show_or_not() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    new_note(&mut v, "B2", "Check");
+    new_note(&mut v, "B4", "This");
+    let plain = v.sheets()[0].origin.get().unwrap().to_xml_string();
+    // Told without reading its markup, which has to come to the same as reading it.
+    let new = Place::Comment.all(v.sheets()[0].origin.get().unwrap())[0].clone();
+    assert_eq!(comments::usual_text(&new), Some("Ana:\n".len()));
+    let normal = comments::note_box_of(&new);
+    let mut shape = new.clone();
+    comments::set_shown(&mut shape, true);
+    assert_eq!(comments::note_box_of(&shape).map(|b| comments::NoteBox { shown: false, ..b }), normal);
+    let look = note(&mut v, "B2", |on| CommentOp::Show { on, shown: true });
+    assert!(look.shown && look.fill == "#ffffe1" && look.before == "Ana:\n" && look.runs.is_empty());
+    let back = open(&v.save().unwrap());
+    let shows = |v: &SheetsView| v.comments(0).iter().map(|c| c.look.as_ref().unwrap().shown).collect::<Vec<_>>();
+    assert_eq!(shows(&back), [true, false]);
+    let pkg = Package::read(&v.save().unwrap()).unwrap();
+    let boxes = String::from_utf8(pkg.part("xl/drawings/vmlDrawing1.vml").unwrap().to_vec()).unwrap();
+    assert!(boxes.contains("visibility:visible") && boxes.contains("<x:Row>1</x:Row><x:Column>1</x:Column><x:Visible/>"), "{boxes}");
+    v.comment(0, &CommentOp::ShowAll { shown: true }).unwrap();
+    assert_eq!(shows(&v), [true, true]);
+    v.comment(0, &CommentOp::ShowAll { shown: false }).unwrap();
+    // As it was before any of it.
+    assert_eq!(v.sheets()[0].origin.get().unwrap().to_xml_string(), plain);
+    assert!(v.undo());
+    assert_eq!(shows(&v), [true, true]);
+    let look = note(&mut v, "B2", |on| CommentOp::Place { on, anchor: [2, 5, -3, 4, 4, 0, 5, 6] });
+    // No higher than the sheet goes.
+    assert_eq!(look.anchor, [2, 5, -1, 4, 4, 0, 7, 6]);
+    let look = note(&mut v, "B2", |on| CommentOp::Fill { on, color: "#DDEBF7".into() });
+    assert_eq!(look.fill, "#ddebf7");
+    let back = open(&v.save().unwrap());
+    assert_eq!(back.comments(0), v.comments(0));
+}
+
+#[test]
+fn some_of_a_notes_text_is_formatted() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    new_note(&mut v, "B2", "Ünï 😀 check this");
+    let bold = NoteLook { bold: Some(true), color: Some("#C00000".into()), ..Default::default() };
+    // From after the emoji, which JavaScript counts as two.
+    let look = note(&mut v, "B2", |on| CommentOp::Format { on, range: Some((7, 12)), look: bold.clone() });
+    let said = |l: &NoteView| l.runs.iter().map(|r| format!("{}{}", if r.bold { "*" } else { "" }, r.text)).collect::<Vec<_>>();
+    assert_eq!(said(&look), ["*Ana:", "\nÜnï 😀 ", "*check", " this"]);
+    assert_eq!(look.runs[2].color.as_deref(), Some("#C00000"));
+    // Changing the text keeps it, and so does a save.
+    let look = note(&mut v, "B2", |on| CommentOp::Edit { on, post: None, text: "Ünï 😀 check that".into() });
+    assert_eq!(said(&look), ["*Ana:", "\nÜnï 😀 ", "*check", " that"]);
+    let back = open(&v.save().unwrap());
+    assert_eq!(back.comments(0), v.comments(0));
+    // Back to the usual, in one part again.
+    let usual = NoteLook { bold: Some(false), color: Some(String::new()), ..Default::default() };
+    assert!(note(&mut v, "B2", |on| CommentOp::Format { on, range: Some((7, 12)), look: usual.clone() }).runs.is_empty());
+    let big = NoteLook { size: Some(14.0), font: Some("Arial".into()), ..Default::default() };
+    let look = note(&mut v, "B2", |on| CommentOp::Format { on, range: None, look: big.clone() });
+    assert!(look.runs.iter().all(|r| r.size == Some(14.0) && r.font.as_deref() == Some("Arial")) && look.runs.len() == 2);
+    note_becomes_a_comment(v);
+}
+
+fn note_becomes_a_comment(mut v: SheetsView) {
+    let id = v.comments(0)[0].first.id.clone();
+    v.comment(0, &CommentOp::Convert { on: id.clone(), date: "2026-01-02T03:04:05.00".into() }).unwrap();
+    assert_eq!(says(&v, 0), ["B2: Ana Ünï 😀 check that"]);
+    let back = open(&v.save().unwrap());
+    assert_eq!(back.comments(0), v.comments(0));
+    assert!(v.undo());
+    assert_eq!(says(&v, 0), ["B2!: Ana Ünï 😀 check that"]);
+}
+
+#[test]
+fn a_look_and_a_text_changed_at_once_both_stay() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    new_note(&mut v, "B2", "check this");
+    let bytes = v.save().unwrap();
+    for first in [0, 1] {
+        let mut room = office_engine::collab::TestRoom::from_views((0..2).map(|_| open(&bytes)).collect());
+        let bold = NoteLook { bold: Some(true), ..Default::default() };
+        note(&mut room.views[0], "B2", |on| CommentOp::Format { on, range: Some((0, 5)), look: bold.clone() });
+        note(&mut room.views[1], "B2", |on| CommentOp::Edit { on, post: None, text: "check that too".into() });
+        room.send(first);
+        room.send(1 - first);
+        room.sync();
+        for v in &mut room.views {
+            let look = v.comments(0)[0].look.clone().unwrap();
+            let runs: Vec<_> = look.runs.iter().map(|r| (r.text.as_str(), r.bold)).collect();
+            assert_eq!(runs, [("Ana:", true), ("\n", false), ("check", true), (" that too", false)], "{first} first");
+            assert_eq!(open(&v.save().unwrap()).comments(0), v.comments(0));
+        }
+    }
+}

@@ -97,6 +97,7 @@ const all = [
   ['tests/stress/ui/office-paste-picture.mjs', 3],
   ['tests/stress/ui/sheets-comments.mjs', 3],
   ['tests/stress/ui/sheets-links.mjs', 3],
+  ['tests/stress/ui/sheets-notes.mjs', 4],
   ['tests/stress/ui/sheets-sort-filter.mjs', 3],
   ['tests/stress/ui/sheets-find.mjs', 3],
   ['tests/stress/ui/sheets-print.mjs', 3],
