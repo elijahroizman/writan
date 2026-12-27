@@ -22,6 +22,7 @@ pub mod history;
 mod letters;
 pub(crate) mod math;
 mod outline;
+mod painter;
 mod pattern;
 mod placeholder;
 mod resize;
@@ -802,5 +803,7 @@ pub(crate) fn free_id(frames: &[Frame]) -> u32 {
 
 #[cfg(test)]
 mod look_tests;
+#[cfg(test)]
+mod painter_tests;
 #[cfg(test)]
 mod tests;

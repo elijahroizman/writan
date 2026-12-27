@@ -154,7 +154,7 @@ export const SLIDES_TOOLS: Tool[] = [
   {
     name: 'edit_shape',
     description:
-      'PowerPoint: moves, resizes, rotates, flips or restacks a shape, sets its fill and outline, or sets its slideshow link. Give only what changes. Returns where it is and what it overlaps.',
+      'PowerPoint: moves, resizes, rotates, flips or restacks a shape, sets its fill and outline or copies another shape’s look, or sets its slideshow link. Give only what changes. Returns where it is and what it overlaps.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -167,6 +167,7 @@ export const SLIDES_TOOLS: Tool[] = [
         flip_horizontal: { type: 'boolean', description: 'Mirrored left to right.' },
         flip_vertical: { type: 'boolean', description: 'Upside down.' },
         layer: { type: 'string', enum: ['front', 'forward', 'backward', 'back'], description: 'forward and backward move one step.' },
+        like: { type: 'string', description: 'A shape on the slide to copy the look of (fill, outline, effects and text), before the rest.' },
         fill,
         outline,
         outline_width: { type: 'number', description: 'In points.' },
@@ -710,9 +711,18 @@ function editShape(e: SlidesEngine, args: Args): Answer {
   const el = topShape(e, i, id, 'change')
   const move = planMove(e, id, el, args)
   const format = planFormat(e, id, el, args)
-  if (!move && !format) throw new ToolError('Give what to change: x, y, width, height, rotation, flip_horizontal, flip_vertical, layer, fill, outline, outline_width or link.')
+  const like = str(args, 'like')
+  if (like) topShape(e, i, like, 'copy the look of')
+  if (like) pick(e, [like])
+  const look = like && e.copyFormat()
+  if (like && !look) throw new ToolError(`Shape "${like}" has no look to copy.`)
+  if (!move && !format && !like) throw new ToolError('Give what to change: x, y, width, height, rotation, flip_horizontal, flip_vertical, layer, like, fill, outline, outline_width or link.')
   grouped(e, () => {
     move?.()
+    if (look) {
+      pick(e, [id])
+      e.paintFormat(look, false)
+    }
     format?.()
   })
   return { text: move ? 'Moved.' : 'Formatted.', after: afterShape(e, i, id, true) }

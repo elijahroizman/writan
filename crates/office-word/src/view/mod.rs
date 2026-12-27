@@ -20,6 +20,7 @@ pub mod math;
 pub(crate) mod notes;
 pub mod on_demand;
 mod paginate;
+mod painter;
 pub mod parts;
 mod resolve;
 mod state;
@@ -3382,6 +3383,8 @@ mod drawing_tests;
 mod frame_tests;
 #[cfg(test)]
 mod layout_tests;
+#[cfg(test)]
+mod painter_tests;
 #[cfg(test)]
 mod rows_tests;
 #[cfg(test)]

@@ -40,6 +40,9 @@ pub struct FormatPatch {
     pub number_format: Option<String>,
     /// `all`, `outside`, `bottom`, `none`.
     pub borders: Option<String>,
+    /// All of a format, from the format painter.
+    #[serde(skip)]
+    pub whole: Option<Box<crate::CellFormat>>,
 }
 
 /// The spreadsheet-only clipboard format, alongside the plain-text values for other apps.
@@ -168,6 +171,15 @@ impl SheetsView {
     }
 
     // ---- recording changes ----
+
+    /// Makes the changes until [`SheetsView::end_group`] one step to undo.
+    pub fn begin_group(&mut self) {
+        self.history.begin_group(self.sel);
+    }
+
+    pub fn end_group(&mut self) {
+        self.history.end_group();
+    }
 
     pub(super) fn record_step(&mut self, step: CStep, before: SheetSel) {
         self.record(vec![step], before);
@@ -1031,7 +1043,7 @@ impl SheetsView {
         self.format_cells(sheet, range, cells, patch);
     }
 
-    fn format_cells(&mut self, sheet: usize, range: Range, cells: Vec<CellRef>, patch: &FormatPatch) {
+    pub(super) fn format_cells(&mut self, sheet: usize, range: Range, cells: Vec<CellRef>, patch: &FormatPatch) {
         let before = self.sel;
         if let Some(step) = self.format_steps(sheet, range, &cells, patch) {
             self.cells_changed(sheet, &cells);
@@ -1043,7 +1055,11 @@ impl SheetsView {
     pub(super) fn format_steps(&mut self, sheet: usize, range: Range, cells: &[CellRef], p: &FormatPatch) -> Option<CStep> {
         let mut style_map: HashMap<u32, Option<u32>> = HashMap::new();
         let no_borders = p.borders.is_none();
-        let font = p.font.is_some() || p.size.is_some() || p.color.is_some() || [p.bold, p.italic, p.underline, p.strike] != [None; 4];
+        let font = p.whole.is_some()
+            || p.font.is_some()
+            || p.size.is_some()
+            || p.color.is_some()
+            || [p.bold, p.italic, p.underline, p.strike] != [None; 4];
         self.cell_changes(sheet, cells, |v, at| {
             // Formatting inside the cell would hide a change to the whole of it.
             if font {
@@ -1129,7 +1145,7 @@ impl SheetsView {
     }
 
     /// The cells of a range in rows a filter doesn't leave out.
-    fn visible(&self, sheet: usize, range: Range, mut cells: Vec<CellRef>) -> Vec<CellRef> {
+    pub(super) fn visible(&self, sheet: usize, range: Range, mut cells: Vec<CellRef>) -> Vec<CellRef> {
         let out = self.filtered_out(sheet, range.start.row..=range.end.row);
         if !out.is_empty() {
             cells.retain(|c| !out.contains(&c.row));
@@ -1177,12 +1193,11 @@ impl SheetsView {
         }
         for r in &mut s.rows {
             if r.index >= at && (n > 0 || i64::from(r.index) >= i64::from(at).saturating_sub(n)) {
-                let from = r.index;
                 r.index = i64::from(r.index).saturating_add(n).clamp(0, i64::from(crate::MAX_ROWS - 1)) as u32;
                 r.origin = clear_attr(&r.origin, "r");
                 for c in &mut r.cells {
                     if c.origin.get().is_some() {
-                        c.origin = crate::spill::moved(c, CellRef::new(from, c.col), CellRef::new(r.index, c.col));
+                        c.origin = crate::spill::moved(c, CellRef::new(r.index, c.col));
                     }
                 }
             }
@@ -1256,10 +1271,9 @@ impl SheetsView {
             }
             for c in &mut r.cells {
                 if c.col >= at {
-                    let from = c.col;
                     c.col = i64::from(c.col).saturating_add(n).clamp(0, i64::from(crate::MAX_COLS - 1)) as u32;
                     if c.origin.get().is_some() {
-                        c.origin = crate::spill::moved(c, CellRef::new(r.index, from), CellRef::new(r.index, c.col));
+                        c.origin = crate::spill::moved(c, CellRef::new(r.index, c.col));
                     }
                 }
             }
@@ -2052,7 +2066,7 @@ pub(crate) fn new_cell(s: &mut Sheet, at: CellRef) -> &mut SheetCell {
 }
 
 /// The most cells a repeated paste fills.
-const MAX_TILED: u64 = 200_000;
+pub(super) const MAX_TILED: u64 = 200_000;
 
 fn clipboard_bounds(mut range: Range) -> Range {
     range.end.row = range.end.row.min(range.start.row.saturating_add(100_000));
@@ -2105,7 +2119,7 @@ pub(super) fn existing_cells(s: Option<&Sheet>, range: Range) -> Vec<CellRef> {
 }
 
 /// Every cell in a range, up to `max` of them.
-fn all_cells(range: Range, max: usize) -> Vec<CellRef> {
+pub(super) fn all_cells(range: Range, max: usize) -> Vec<CellRef> {
     let mut out = Vec::new();
     for r in range.start.row..=range.end.row {
         for c in range.start.col..=range.end.col {
@@ -3327,6 +3341,9 @@ fn parse_ref(src: &str, at: usize, sheet: Option<String>) -> Option<(Reference, 
 
 /// Applies `patch` to the format of the cell at `at`. Outside borders go around `range`.
 pub(super) fn apply_patch(f: &mut crate::CellFormat, patch: &FormatPatch, at: CellRef, range: Range) {
+    if let Some(whole) = &patch.whole {
+        *f = (**whole).clone();
+    }
     if let Some(b) = patch.bold {
         f.font.bold = b;
     }

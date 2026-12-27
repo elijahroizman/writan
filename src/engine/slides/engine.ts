@@ -224,6 +224,7 @@ function fetchThemeBytes(name: string): Promise<Uint8Array> {
 }
 
 export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
+  readonly kind = 'slides'
   width = 1280
   height = 720
   /** The first slide's number. */
@@ -359,6 +360,14 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     if (this.run<boolean>({ cmd: 'pasteFrames', json })) return
     const { showError } = await import('../../lib/platform')
     await showError('A chart from another presentation can’t be pasted while you’re sharing this one.', 'Couldn’t paste')
+  }
+
+  copyFormat() {
+    return this.run<string | null>({ cmd: 'copyFormat' })
+  }
+
+  paintFormat(look: string, elsewhere: boolean) {
+    return this.run<boolean>({ cmd: 'paintFormat', look, elsewhere })
   }
 
   /** Runs a command; returns its result. */

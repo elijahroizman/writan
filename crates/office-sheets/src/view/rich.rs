@@ -123,6 +123,9 @@ pub(super) fn with_text(runs: &[Run], text: &str, in_place: bool) -> Option<Arc<
 pub(super) fn format(runs: &[Run], patch: &FormatPatch) -> Arc<[Run]> {
     let change = |run: &Run| {
         let mut run = run.clone();
+        if patch.whole.is_some() {
+            run.props = RunProps::default();
+        }
         // One that says nothing follows the cell.
         if run.props.is_empty() {
             return run;

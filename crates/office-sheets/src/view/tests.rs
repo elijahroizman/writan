@@ -929,12 +929,12 @@ fn sol_review_excel_regressions() {
         assert!(v.circular().is_empty(), "XLOOKUP fallback must not read unmatched B1: {:?}", v.circular());
     }
 
-    // Re-review #1: SUMIF with blank-matching criterion (0) must not read unmatched B1.
+    // Re-review #1: SUMIF with blank-matching criterion ("") must not read unmatched B1.
     {
         let mut v = SheetsView::blank(Kind::Sheets);
         v.set_input(0, CellRef::new(0, 0), "1");
         v.set_input(0, CellRef::new(1, 1), "7");
-        v.set_input(0, CellRef::new(0, 1), "=SUMIF(A1:A2,0,B1:B2)");
+        v.set_input(0, CellRef::new(0, 1), "=SUMIF(A1:A2,\"\",B1:B2)");
         assert_eq!(v.cell_info(0, CellRef::new(0, 1)).display, "7");
         assert!(v.circular().is_empty(), "SUMIF fallback must not read unmatched B1: {:?}", v.circular());
     }
