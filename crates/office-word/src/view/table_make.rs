@@ -206,11 +206,9 @@ fn change(el: &mut Element, set: &PartDraft, whole: bool) {
     if let Some(color) = &set.fill {
         tbl.clear(ns::W, &["shd"]);
         tc.clear(ns::W, &["shd"]);
-        // A part without one covers the table's.
-        if !color.is_empty() || !whole {
-            let color = if color.is_empty() { "auto" } else { color };
-            tc.place(w("shd", "clear").with_attr(ns::W, "color", "auto").with_attr(ns::W, "fill", color), CELL);
-        }
+        // None is said too, as what's under it may have one.
+        let color = if color.is_empty() { "auto" } else { color };
+        tc.place(w("shd", "clear").with_attr(ns::W, "color", "auto").with_attr(ns::W, "fill", color), CELL);
     }
     if let Some(v) = set.valign {
         tc.place(w("vAlign", ["top", "center", "bottom"][v.min(2) as usize]), CELL);
@@ -317,12 +315,17 @@ impl WordView {
             place(&mut el, w("name", name.trim()));
         }
         for (kind, set) in draft.parts.iter().filter(|(k, _)| PARTS.contains(&k.as_str())) {
+            let is = |n: &Node| matches!(n, Node::Element(e) if e.is(ns::W, "tblStylePr") && e.attr_ns(ns::W, "type") == Some(kind));
+            let there = el.children.iter().position(is);
             if kind == "wholeTable" {
                 change(&mut el, set, true);
+                // Some files say the same again as a part, which goes over it.
+                if let Some(Node::Element(part)) = el.children.iter_mut().find(|n| is(n)) {
+                    change(part, set, false);
+                }
                 continue;
             }
-            let is = |n: &Node| matches!(n, Node::Element(e) if e.is(ns::W, "tblStylePr") && e.attr_ns(ns::W, "type") == Some(kind));
-            let at = el.children.iter().position(is).unwrap_or_else(|| {
+            let at = there.unwrap_or_else(|| {
                 el.push(Element::new(ns::W, "tblStylePr").with_attr(ns::W, "type", kind));
                 el.children.len() - 1
             });

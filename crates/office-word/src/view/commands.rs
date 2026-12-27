@@ -1373,10 +1373,11 @@ impl WordView {
         let Some(w) = word(&self.doc) else { return Vec::new() };
         let blocks = self.blocks(self.story);
         let (from, to) = self.sel.ordered();
-        let mut seen: Vec<(Option<String>, Option<String>)> = Vec::new();
+        let mut seen: Vec<(Option<String>, Option<String>, Option<RunProps>)> = Vec::new();
         let mut looks = Vec::new();
         for path in pos::paras_between(blocks, &from.path, &to.path) {
             let Some(p) = pos::para(blocks, &path) else { continue };
+            let table = super::resolve::table_run(&self.extras, blocks, &path);
             let typed = self.sel.is_collapsed().then(|| self.pending.clone().unwrap_or_else(|| text::props_at(p, from.offset)));
             let mut runs: Vec<&Option<String>> = vec![&None];
             match &typed {
@@ -1384,10 +1385,10 @@ impl WordView {
                 None => p.runs().map(|r| &r.props).chain(p.mark.as_deref()).for_each(|r| runs.push(&r.style)),
             }
             for style in runs {
-                if !seen.iter().any(|(para, text)| *para == p.props.style && text == style) {
-                    seen.push((p.props.style.clone(), style.clone()));
+                if !seen.iter().any(|(para, text, t)| *para == p.props.style && text == style && *t == table) {
+                    seen.push((p.props.style.clone(), style.clone(), table.clone()));
                     let own = RunProps { style: style.clone(), ..Default::default() };
-                    looks.push(w.styles.resolve_run(&p.props, &own, self.doc.theme.as_ref()));
+                    looks.push(w.styles.resolve_run_in(table.as_ref(), &p.props, &own, self.doc.theme.as_ref()));
                 }
             }
         }

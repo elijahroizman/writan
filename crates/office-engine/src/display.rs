@@ -3,6 +3,8 @@
 //! turns them into DOM, so text stays real text (selectable by assistive tech, crisp at any
 //! zoom), and the engine never touches the DOM.
 
+use std::collections::HashMap;
+
 use office_core::model::{Block, Image, Inline};
 use office_core::sort::sort_by;
 use serde::Serialize;
@@ -672,10 +674,13 @@ pub fn paint_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, rows: (f64, f64)
             lines.extend(b.as_ref().map(|b| (b, (at(y0), y0, at(y1), y1), Out::Back)));
         }
     });
-    // Over every cell's fill, which would cover half of the line beside it, and the widest last where two meet.
-    sort_by(&mut lines, |a, b| a.0.width.total_cmp(&b.0.width));
+    // Over every cell's fill, which would cover half of the line beside it. Two cells that share one have it once.
+    let mut drawn: HashMap<[i64; 4], &BorderLine> = HashMap::new();
     for (b, at, side) in lines {
-        borders::draw(b, at, side, [false; 2], sink.out);
+        let key = [at.0, at.1, at.2, at.3].map(|v| (v * 100.0).round() as i64);
+        if drawn.insert(key, b) != Some(b) {
+            borders::draw(b, at, side, [false; 2], sink.out);
+        }
     }
 }
 

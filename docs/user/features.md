@@ -100,7 +100,7 @@ With the caret in a table, the button at the top of **Table** in a Word document
 - **Edit table style…** changes the table's style, one of Word's own too, and with it every table in that style.
 - **Delete table style** is for styles someone made. Their tables go in the one it was based on.
 
-Picking a style takes off the borders and shading set on the table or its cells by hand. With Track Changes on, that shows as a formatting change that can be rejected.
+Picking a style takes off the borders and shading set on the table or its cells by hand. With Track Changes on, that shows as a formatting change that can be rejected. As in Word, changing or deleting a style isn't tracked.
 
 ## Borders, shading and tab stops in Word
 

@@ -927,15 +927,18 @@ function editTableStyle(e: WordEngine, paras: Para[], args: Args, at: At): Answe
     const wanted = listOf(l, 'borders')?.map((b) => oneOf(b, TABLE_SIDES, 'A border'))
     const there = (known?.parts[part]?.borders ?? []).filter((b) => b.line !== 'none')
     if (wanted || line !== undefined || width !== undefined || str(l, 'border_color') !== undefined) {
-      const words: Record<string, string> = { between_rows: 'insideH', between_columns: 'insideV' }
-      const on = wanted?.map((b) => words[b] ?? b) ?? there.map((b) => b.side)
-      if (!on.length && !wanted) throw new ToolError('Give borders too: the sides to put the line on.')
-      const like = {
-        line: line === undefined ? (there[0]?.line ?? 'single') : oneOf(line, LINES.map((x) => x.value), 'border_line'),
-        size: width === undefined ? Math.max(there[0]?.size ?? 4, LINES.find((x) => x.value === line)?.size ?? 4) : Math.round(width * 8),
-        color: colorOf('border_color') || there[0]?.color || 'auto',
-      }
-      look.borders = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((side) => ({ ...like, side, ...(on.includes(side) ? {} : { line: 'none' }) }))
+      if (line !== undefined) oneOf(line, LINES.map((x) => x.value), 'border_line')
+      const as = (b?: { line: string; size: number; color: string }) => ({
+        line: line ?? b?.line ?? 'single',
+        size: width === undefined ? Math.max(b?.size ?? 4, LINES.find((x) => x.value === line)?.size ?? 4) : Math.round(width * 8),
+        color: colorOf('border_color') || b?.color || 'auto',
+      })
+      if (wanted) {
+        const words: Record<string, string> = { between_rows: 'insideH', between_columns: 'insideV' }
+        const on = wanted.map((b) => words[b] ?? b)
+        look.borders = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((side) => ({ ...as(there[0]), side, ...(on.includes(side) ? {} : { line: 'none' }) }))
+      } else if (there.length) look.borders = there.map((b) => ({ side: b.side, ...as(b) }))
+      else throw new ToolError('Give borders too: the sides to put the line on.')
     }
     parts[part] = { ...parts[part], ...look }
   }
