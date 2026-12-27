@@ -101,13 +101,14 @@ impl WordView {
 /// The most space Word puts between letters, in twentieths of a point.
 pub(super) const MOST_SPACING: i64 = 31_680;
 
-/// How many paragraphs in some blocks have a style, on them or on text in them.
+/// How many paragraphs and tables in some blocks have a style, on them or on text in them.
 pub(super) fn uses(blocks: &[Block], id: &str) -> usize {
     let mut n = 0;
     for b in blocks {
         match b {
             Block::Paragraph(p) => n += usize::from(styles_in(p).any(|s| s == id)),
             Block::Table(t) => {
+                n += usize::from(t.style.as_deref() == Some(id));
                 for row in &t.rows {
                     for cell in &row.cells {
                         n += uses(&cell.blocks, id);
@@ -137,6 +138,9 @@ pub(super) fn take_all(blocks: &mut [Block], gone: &dyn Fn(&str) -> bool) {
         match b {
             Block::Paragraph(p) => take_styles(p, gone),
             Block::Table(t) => {
+                if t.style.as_deref().is_some_and(gone) {
+                    t.style = None;
+                }
                 for row in &mut t.rows {
                     for cell in &mut row.cells {
                         take_all(&mut cell.blocks, gone);

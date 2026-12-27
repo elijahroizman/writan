@@ -212,7 +212,7 @@ impl<'a> WordResolver<'a> {
         p: &Paragraph,
         ruby: &Element,
         base: &RunProps,
-        cell: Option<&(Option<bool>, Option<Color>)>,
+        cell: Option<&RunProps>,
         inline: u32,
     ) -> Option<para::Ruby> {
         let rt = ruby.child(ns::W, "rt")?;
@@ -322,7 +322,7 @@ impl<'a> WordResolver<'a> {
     }
 
     /// The run formatting text has in this paragraph, styles and table style included.
-    fn run_props_with(&self, p: &Paragraph, direct: &RunProps, cell_override: Option<&(Option<bool>, Option<Color>)>) -> RunProps {
+    fn run_props_with(&self, p: &Paragraph, direct: &RunProps, cell_override: Option<&RunProps>) -> RunProps {
         let mut r = match word(self.doc) {
             // Word marks contents entries as links and shows them as the contents' style has them.
             Some(w) if direct.style.as_deref().is_some_and(|s| w.styles.is_named(s, "hyperlink")) && w.styles.is_contents(&p.props) => {
@@ -331,46 +331,40 @@ impl<'a> WordResolver<'a> {
             Some(w) => w.styles.resolve_run(&p.props, direct, self.theme()),
             None => direct.clone(),
         };
-        if let Some((bold, color)) = cell_override {
-            if bold.is_some() && direct.bold.is_none() {
-                r.bold = *bold;
+        if let (Some(table), Some(w)) = (cell_override, word(self.doc)) {
+            // Under the styles of the paragraph and the text, and over the document's defaults.
+            let mut own = RunProps::default();
+            let para = p.props.style.as_deref().or_else(|| w.styles.default_of(crate::StyleKind::Paragraph).map(|s| s.id.as_str()));
+            for id in [para, direct.style.as_deref()].into_iter().flatten() {
+                w.styles.chain(id).iter().for_each(|s| own.overlay(&s.run));
             }
-            if color.is_some() && direct.color.is_none() {
-                r.color = color.clone();
+            own.overlay(direct);
+            macro_rules! under {
+                ($($f:ident),*) => { $( if own.$f.is_none() && table.$f.is_some() { r.$f = table.$f.clone(); } )* };
             }
+            under!(font, font_east_asian, font_complex, size, size_complex, bold, bold_complex, italic, italic_complex);
+            under!(underline, strike, caps, small_caps, color, spacing);
         }
         r
     }
 
-    /// The bold/color override from conditional table-style parts (header row, banded row…) for
-    /// the cell holding `path`, or `None` when none applies.
-    fn cell_run_override(&mut self, path: &Path) -> Option<(Option<bool>, Option<Color>)> {
+    /// How the style of the table around `path` has text look in its cell, or `None` when it says nothing.
+    fn cell_run_override(&mut self, path: &Path) -> Option<RunProps> {
         let (table_path, row, col) = path.cell()?;
         let Block::Table(t) = blocks_at(self.story, table_path.container())?.get(table_path.block() as usize)? else { return None };
-        let origin_id = t.origin.id();
-        let style_id = t.style.clone();
-        if !self.specs.table_styles.contains_key(&(origin_id, style_id.clone())) {
-            let resolved = self.table_style(t);
-            self.specs.table_styles.insert((origin_id, style_id.clone()), resolved);
+        let key = (t.origin.id(), t.style.clone());
+        if !self.specs.table_styles.contains_key(&key) {
+            let look = self.table_style(t);
+            self.specs.table_styles.insert(key.clone(), look);
         }
-        let look = &self.specs.table_styles[&(origin_id, style_id)];
-        if look.parts.is_empty() {
-            return None;
-        }
-        let parts = cell_parts(t, row as usize, col as usize);
-        let mut bold: Option<bool> = None;
-        let mut color: Option<Color> = None;
-        for name in &parts {
-            if let Some(p) = look.parts.get(*name) {
-                if bold.is_none() {
-                    bold = p.bold;
-                }
-                if color.is_none() {
-                    color = p.color.clone();
-                }
+        let look = &self.specs.table_styles[&key];
+        let mut run = look.run.clone();
+        if look.parts.values().any(|p| p.run != RunProps::default()) {
+            for part in cell_parts(t, look.bands, row as usize, col as usize).iter().rev().filter_map(|p| look.parts.get(p.name)) {
+                run.overlay(&part.run);
             }
         }
-        (bold.is_some() || color.is_some()).then_some((bold, color))
+        (run != RunProps::default()).then_some(run)
     }
 
     /// The color of the innermost shaded table cell around the paragraph at `path`.
@@ -386,8 +380,8 @@ impl<'a> WordResolver<'a> {
                     self.specs.table_styles.insert(key.clone(), look);
                 }
                 let look = &self.specs.table_styles[&key];
-                let parts = cell_parts(t, row as usize, col as usize);
-                let part = parts.iter().find_map(|name| look.parts.get(*name)?.shading.as_ref());
+                let parts = cell_parts(t, look.bands, row as usize, col as usize);
+                let part = parts.iter().find_map(|p| look.parts.get(p.name)?.shading.as_ref());
                 part.or(look.shading.as_ref()).and_then(|c| Rgb::parse(c))
             };
             if let Some(fill) = fill.or_else(from_style) {
@@ -503,6 +497,7 @@ pub(super) fn resolve_para(doc: &Document, extras: &Extras, story: &[Block], pat
     out.space_before = own.space_before.or(table.space_before).or(out.space_before);
     out.space_after = own.space_after.or(table.space_after).or(out.space_after);
     out.line_spacing = own.line_spacing.or(table.line_spacing).or(out.line_spacing);
+    out.align = own.align.or(table.align).or(out.align);
     out
 }
 
@@ -513,16 +508,15 @@ fn table_para(extras: &Extras, story: &[Block], path: &Path) -> Option<ParaProps
     let look = extras.table_styles.get(t.style.as_deref().or(extras.default_table.as_deref())?)?;
     let mut para = look.para.clone();
     if look.parts.values().any(|p| !p.para.is_empty()) {
-        for part in cell_parts(t, row as usize, col as usize).iter().rev().filter_map(|name| look.parts.get(*name)) {
+        for part in cell_parts(t, look.bands, row as usize, col as usize).iter().rev().filter_map(|p| look.parts.get(p.name)) {
             para.overlay(&part.para);
         }
     }
     (!para.is_empty()).then_some(para)
 }
 
-/// Which conditional parts of a table style apply to a cell, from most to least specific, as
-/// the table's `w:tblLook` turns them on.
-fn cell_parts(t: &Table, row: usize, col: usize) -> Vec<&'static str> {
+/// Which parts of a table have the look its style gives them, as its `w:tblLook` turns them on.
+pub(super) fn table_flags(t: &Table) -> [(&'static str, bool); 6] {
     let look = t.origin.get().and_then(|o| o.path(ns::W, &["tblPr", "tblLook"]));
     let flag = |name: &str, bit: u32, default: bool| -> bool {
         let Some(l) = look else { return default };
@@ -531,35 +525,69 @@ fn cell_parts(t: &Table, row: usize, col: usize) -> Vec<&'static str> {
         }
         l.attr_ns(ns::W, "val").and_then(|v| u32::from_str_radix(v, 16).ok()).map(|v| v & bit != 0).unwrap_or(default)
     };
-    let first_row = flag("firstRow", 0x0020, true);
-    let last_row = flag("lastRow", 0x0040, false);
-    let first_col = flag("firstColumn", 0x0080, true);
-    let last_col = flag("lastColumn", 0x0100, false);
-    let h_band = !flag("noHBand", 0x0200, false);
-    let v_band = !flag("noVBand", 0x0400, true);
+    [
+        ("firstRow", flag("firstRow", 0x0020, true)),
+        ("lastRow", flag("lastRow", 0x0040, false)),
+        ("firstColumn", flag("firstColumn", 0x0080, true)),
+        ("lastColumn", flag("lastColumn", 0x0100, false)),
+        ("bandedRows", !flag("noHBand", 0x0200, false)),
+        ("bandedColumns", !flag("noVBand", 0x0400, true)),
+    ]
+}
+
+/// A part of a table that its style has a look for, and which of a cell's sides are the part's own: its top,
+/// right, bottom and left. The others are inside the part.
+struct Part {
+    name: &'static str,
+    edges: [bool; 4],
+}
+
+/// Which conditional parts of a table style apply to a cell, from most to least specific, as
+/// the table's `w:tblLook` turns them on.
+fn cell_parts(t: &Table, bands: [Option<u32>; 2], row: usize, col: usize) -> Vec<Part> {
+    let [first_row, last_row, first_col, last_col, h_band, v_band] = table_flags(t).map(|f| f.1);
     let rows = t.rows.len();
     let cols = t.columns.len().max(1);
-    let header_rows = if first_row { 1 } else { 0 };
+    let cell = t.rows.get(row).and_then(|r| r.cells.get(col));
+    let (down, across) = cell.map_or((1, 1), |c| (c.row_span.max(1) as usize, c.col_span.max(1) as usize));
+    let (last_r, last_c) = (row + down, col + across);
+    let top_row = first_row && row == 0;
+    let bottom_row = !top_row && last_row && last_r >= rows;
+    let left_col = first_col && col == 0;
+    let right_col = !left_col && last_col && last_c >= cols;
     let mut out = Vec::new();
-    if first_row && row == 0 {
-        out.push("firstRow");
-    } else if last_row && row + 1 == rows {
-        out.push("lastRow");
+    let mut part = |name, edges| out.push(Part { name, edges });
+    if (top_row || bottom_row) && (left_col || right_col) {
+        let name = match (top_row, left_col) {
+            (true, true) => "nwCell",
+            (true, false) => "neCell",
+            (false, true) => "swCell",
+            (false, false) => "seCell",
+        };
+        part(name, [true; 4]);
     }
-    if first_col && col == 0 {
-        out.push("firstCol");
-    } else if last_col && col + 1 == cols {
-        out.push("lastCol");
+    let whole = [row == 0, last_c >= cols, last_r >= rows, col == 0];
+    if top_row || bottom_row {
+        part(if top_row { "firstRow" } else { "lastRow" }, [true, whole[1], true, whole[3]]);
     }
-    if h_band && row >= header_rows {
-        out.push(if (row - header_rows).is_multiple_of(2) { "band1Horz" } else { "band2Horz" });
+    if left_col || right_col {
+        part(if left_col { "firstCol" } else { "lastCol" }, [whole[0], true, whole[2], true]);
     }
-    if v_band {
-        let first = if first_col { 1 } else { 0 };
-        if col >= first {
-            out.push(if (col - first).is_multiple_of(2) { "band1Vert" } else { "band2Vert" });
-        }
+    // Which band a row or column is in, and whether it's the band's first and last.
+    let band = |at: usize, end: usize, all: usize, skip: usize, size: Option<u32>| {
+        let size = size.unwrap_or(1).max(1) as usize;
+        let from = at.checked_sub(skip)?;
+        Some(((from / size).is_multiple_of(2), from.is_multiple_of(size), (end - skip).is_multiple_of(size) || end >= all))
+    };
+    // A total isn't one of the bands, and neither is the last column.
+    let (body, wide) = (rows - usize::from(last_row), cols - usize::from(last_col));
+    if let Some((odd, first, last)) = band(row, last_r, body, first_row.into(), bands[0]).filter(|_| h_band && !bottom_row) {
+        part(if odd { "band1Horz" } else { "band2Horz" }, [first, whole[1], last, whole[3]]);
     }
+    if let Some((odd, first, last)) = band(col, last_c, wide, first_col.into(), bands[1]).filter(|_| v_band && !right_col) {
+        part(if odd { "band1Vert" } else { "band2Vert" }, [whole[0], last, whole[2], first]);
+    }
+    part("wholeTable", whole);
     out
 }
 
@@ -1062,7 +1090,7 @@ impl WordResolver<'_> {
         ctx: &mut Ctx,
         p: &Paragraph,
         xml: &Element,
-        cell: Option<&(Option<bool>, Option<Color>)>,
+        cell: Option<&RunProps>,
         (at, inline): (u32, u32),
         items: &mut Vec<Item>,
     ) -> Option<ItemKind> {
@@ -1603,9 +1631,20 @@ impl WordResolver<'_> {
                             ..Default::default()
                         };
                         let mut fill = style.shading.clone();
-                        for name in cell_parts(t, r, c).iter().rev() {
-                            if let Some(part) = style.parts.get(*name) {
-                                borders.overlay(&part.borders);
+                        let mut placed = style.valign;
+                        for p in cell_parts(t, style.bands, r, c).iter().rev() {
+                            if let Some(part) = style.parts.get(p.name) {
+                                let (b, [top, right, bottom, left]) = (&part.borders, p.edges);
+                                borders.overlay(&Borders {
+                                    top: if top { b.top.clone() } else { b.inside_h.clone() },
+                                    right: if right { b.right.clone() } else { b.inside_v.clone() },
+                                    bottom: if bottom { b.bottom.clone() } else { b.inside_h.clone() },
+                                    left: if left { b.left.clone() } else { b.inside_v.clone() },
+                                    down: b.down.clone(),
+                                    up: b.up.clone(),
+                                    ..Default::default()
+                                });
+                                placed = part.valign.or(placed);
                                 if part.shading.is_some() {
                                     fill = part.shading.clone();
                                 }
@@ -1642,11 +1681,7 @@ impl WordResolver<'_> {
                                 margins[3] = v;
                             }
                         }
-                        let valign = match tc_pr.and_then(|p| p.child(ns::W, "vAlign")).and_then(val) {
-                            Some("center") => 1,
-                            Some("bottom") => 2,
-                            _ => 0,
-                        };
+                        let valign = super::extras::valign(tc_pr).or(placed).unwrap_or(0);
                         CellLook {
                             fill,
                             borders: [line(&borders.top), line(&borders.right), line(&borders.bottom), line(&borders.left)],

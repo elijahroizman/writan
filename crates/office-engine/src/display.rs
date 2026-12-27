@@ -597,6 +597,8 @@ pub fn texts(items: &[Item]) -> Vec<String> {
 pub fn paint_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, rows: (f64, f64), sink: &mut Sink) {
     let tx = x + t.x;
     let ty = y + t.y;
+    // Each border, from where to where, and which side of its cell it is.
+    let mut lines: Vec<(&BorderLine, borders::Ends, Out)> = Vec::new();
     t.for_each_cell_in_y_range(rows.0 - t.y, rows.1 - t.y, |cell| {
         let top = t.y + cell.y;
         let bottom = top + cell.height;
@@ -656,22 +658,25 @@ pub fn paint_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, rows: (f64, f64)
         let [bt, br, bb, bl] = &cell.look.borders;
         let (x0, x1) = (cx, cx + width);
         let (y0, y1) = (ty + vis_top, ty + vis_bottom);
-        let mut line = |b: &Option<BorderLine>, x1: f64, y1: f64, x2: f64, y2: f64, side: Out| {
-            if let Some(b) = b {
-                borders::draw(b, (x1, y1, x2, y2), side, [false; 2], sink.out);
-            }
-        };
         // A border cut by a page break is drawn at the cut too, as Word does.
-        line(bt, x0, y0, x1, y0, Out::Back);
-        line(br, x1, y0, x1, y1, Out::On);
-        line(bb, x0, y1, x1, y1, Out::On);
-        line(bl, x0, y0, x0, y1, Out::Back);
+        let sides = [
+            (bt, (x0, y0, x1, y0), Out::Back),
+            (br, (x1, y0, x1, y1), Out::On),
+            (bb, (x0, y1, x1, y1), Out::On),
+            (bl, (x0, y0, x0, y1), Out::Back),
+        ];
+        lines.extend(sides.into_iter().filter_map(|(b, at, side)| Some((b.as_ref()?, at, side))));
         // Of a diagonal, the part between the page's cuts.
         for (b, from, to) in [(&cell.look.diagonals[0], x0, x1), (&cell.look.diagonals[1], x1, x0)] {
             let at = |y: f64| from + (to - from) * (y - cy) / cell.height.max(0.01);
-            line(b, at(y0), y0, at(y1), y1, Out::Back);
+            lines.extend(b.as_ref().map(|b| (b, (at(y0), y0, at(y1), y1), Out::Back)));
         }
     });
+    // Over every cell's fill, which would cover half of the line beside it, and the widest last where two meet.
+    sort_by(&mut lines, |a, b| a.0.width.total_cmp(&b.0.width));
+    for (b, at, side) in lines {
+        borders::draw(b, at, side, [false; 2], sink.out);
+    }
 }
 
 /// A rectangle on screen: (x, y, width, height).

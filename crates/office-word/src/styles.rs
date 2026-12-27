@@ -363,7 +363,7 @@ fn parse_style(el: &Element) -> Option<Style> {
 }
 
 /// The children of `w:style`, in schema order.
-const STYLE: &[&[&str]] = &[
+pub(crate) const STYLE: &[&[&str]] = &[
     &["name"],
     &["aliases"],
     &["basedOn"],
@@ -406,6 +406,48 @@ pub(crate) const LEVEL: &[&[&str]] = &[
     &["pPr"],
     &["rPr"],
 ];
+/// The same of a table style's part, and of what it and a table say of the table and its cells.
+pub(crate) const PART: &[&[&str]] = &[&["pPr"], &["rPr"], &["tblPr"], &["trPr"], &["tcPr"]];
+pub(crate) const TABLE: &[&[&str]] = &[
+    &["tblStyle"],
+    &["tblpPr"],
+    &["tblOverlap"],
+    &["bidiVisual"],
+    &["tblStyleRowBandSize"],
+    &["tblStyleColBandSize"],
+    &["tblW"],
+    &["jc"],
+    &["tblCellSpacing"],
+    &["tblInd"],
+    &["tblBorders"],
+    &["shd"],
+    &["tblLayout"],
+    &["tblCellMar"],
+    &["tblLook"],
+    &["tblCaption"],
+    &["tblDescription"],
+    &["tblPrChange"],
+];
+pub(crate) const CELL: &[&[&str]] = &[
+    &["cnfStyle"],
+    &["tcW"],
+    &["gridSpan"],
+    &["hMerge"],
+    &["vMerge"],
+    &["tcBorders"],
+    &["shd"],
+    &["noWrap"],
+    &["tcMar"],
+    &["textDirection"],
+    &["tcFitText"],
+    &["vAlign"],
+    &["hideMark"],
+    &["cellIns", "cellDel", "cellMerge"],
+    &["tcPrChange"],
+];
+pub(crate) const TABLE_SIDES: &[&[&str]] = &[&["top"], &["left", "start"], &["bottom"], &["right", "end"], &["insideH"], &["insideV"]];
+pub(crate) const CELL_SIDES: &[&[&str]] =
+    &[&["top"], &["left", "start"], &["bottom"], &["right", "end"], &["insideH"], &["insideV"], &["tl2br"], &["tr2bl"]];
 pub(crate) const DEFINITION: &[&[&str]] =
     &[&["nsid"], &["multiLevelType"], &["tmpl"], &["name"], &["styleLink"], &["numStyleLink"], &["lvl"]];
 pub(crate) const OVERRIDE: &[&[&str]] = &[&["startOverride"], &["lvl"]];
@@ -457,19 +499,25 @@ pub(crate) fn merge(base: &Element, ours: &Element, theirs: &Element, prefer: bo
         "lvl" => LEVEL,
         "abstractNum" => DEFINITION,
         "lvlOverride" => OVERRIDE,
+        "tblStylePr" => PART,
+        "tblPr" => TABLE,
+        "tcPr" => CELL,
+        "tblBorders" => TABLE_SIDES,
+        "tcBorders" => CELL_SIDES,
         _ => STYLE,
     };
     for c in base.elements().chain(theirs.elements()) {
         let space = c.ns.as_deref().unwrap_or(ns::W);
-        // A list's levels are each a setting of their own.
-        let level = c.attr_ns(ns::W, "ilvl");
-        let like = |e: &&Element| e.is(space, &c.local) && e.attr_ns(ns::W, "ilvl") == level;
+        // A list's levels are each a setting of their own, and so are a table style's parts.
+        let key = if c.local == "tblStylePr" { "type" } else { "ilvl" };
+        let level = c.attr_ns(ns::W, key);
+        let like = |e: &&Element| e.is(space, &c.local) && e.attr_ns(ns::W, key) == level;
         let [was, here, there] = [base, ours, theirs].map(|e| e.elements().find(like));
         if same(there, was) || same(there, here) {
             continue;
         }
         // Repeated children, such as tab stops, count as one setting.
-        let list = matches!(c.local.as_str(), "tabs" | "tblPr" | "tblStylePr");
+        let list = c.local == "tabs";
         let merged = if same(here, was) || (prefer && (list || there.is_none())) {
             there.cloned()
         } else if list {
