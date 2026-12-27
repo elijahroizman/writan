@@ -134,6 +134,10 @@ commands! {
     ParaFormat {
         set: serde_json::Value,
     },
+    /// The levels of the list the caret is in, or of a new one for the selected paragraphs.
+    SaveList {
+        draft: serde_json::Value,
+    },
     /// The space between letters, in twentieths of a point.
     Spacing {
         value: i64,
@@ -618,6 +622,12 @@ impl WordDoc {
         on_demand::para_format(&self.view)
     }
 
+    /// The levels of the list the caret is in, as JSON, or nothing outside one or when the code isn't here.
+    #[wasm_bindgen(js_name = listLook)]
+    pub fn list_look(&self) -> Option<String> {
+        on_demand::list_look(&self.view)
+    }
+
     /// What Enter gives after each paragraph style, as `{ styleId: nextStyleId }`.
     #[wasm_bindgen(js_name = styleNexts)]
     pub fn style_nexts(&self) -> String {
@@ -978,6 +988,7 @@ impl WordDoc {
             Cmd::Style { id } => v.set_style(&id),
             Cmd::SaveStyle { draft } => out = styled(on_demand::save_style(v, &draft)),
             Cmd::ParaFormat { set } => out = serde_json::json!(on_demand::set_para_format(v, &set)),
+            Cmd::SaveList { draft } => out = serde_json::json!(on_demand::save_list(v, &draft)),
             Cmd::Spacing { value } => v.set_spacing(value),
             Cmd::LineSpacing { value } => v.line_spacing(value),
             Cmd::List { kind } => v.list(match kind.as_str() {

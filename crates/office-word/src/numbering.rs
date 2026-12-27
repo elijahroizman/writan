@@ -157,7 +157,7 @@ impl Numbering {
             if first_use {
                 for (l, start) in overrides {
                     if (*l as usize) < 9 {
-                        c[*l as usize] = Some(if (*l as usize) < level { *start } else { start.saturating_sub(1) });
+                        c[*l as usize] = ((*l as usize) < level).then_some(*start);
                     }
                 }
             }
@@ -269,9 +269,6 @@ fn label(levels: &[Level], level: usize, counts: &[u32; 9]) -> String {
     if own.format == "bullet" {
         return bullet(&own.text);
     }
-    if own.format == "none" {
-        return String::new();
-    }
     let mut label = own.text.clone();
     for l in 0..=level {
         label = label.replace(&format!("%{}", l + 1), &format_number(counts[l], shown_format(own, &levels[l])));
@@ -308,7 +305,7 @@ fn default_level(i: u8) -> Level {
     }
 }
 
-fn read_level(l: &Element, i: u8) -> Level {
+pub(crate) fn read_level(l: &Element, i: u8) -> Level {
     let child = |local: &str| l.child(ns::W, local).and_then(val);
     let restart = match child("lvlRestart").and_then(|v| v.parse::<u8>().ok()) {
         Some(0) => None,
@@ -330,11 +327,16 @@ fn read_level(l: &Element, i: u8) -> Level {
         paragraph_style: child("pStyle").map(str::to_string),
         near: l.elements().any(|e| e.local == "AlternateContent"),
         legal: l.child(ns::W, "isLgl").is_some_and(crate::on_off),
-        after: match l.child(ns::W, "suff").and_then(val) {
-            Some("nothing") => None,
-            Some("space") => Some(' '),
-            _ => Some('\t'),
-        },
+        after: follows(l),
+    }
+}
+
+/// What comes between a level's number and the text.
+pub(crate) fn follows(l: &Element) -> Option<char> {
+    match l.child(ns::W, "suff").and_then(val) {
+        Some("nothing") => None,
+        Some("space") => Some(' '),
+        _ => Some('\t'),
     }
 }
 
@@ -772,21 +774,24 @@ pub enum ListKind {
     Numbers,
 }
 
-/// Adds a list definition and a num for it to `numbering` (made if `None`), as Word's own
-/// bullet and number buttons do; returns the new numId.
-pub fn add_list(numbering: &mut XmlDoc, kind: ListKind) -> String {
+/// Adds a list definition and a num for it to `numbering`, as Word's own bullet and number buttons
+/// do, and returns the new `abstractNumId` and `numId`: the first free from the ones in `from`, if it's given.
+pub fn add_list(numbering: &mut XmlDoc, kind: ListKind, from: Option<(u32, u32)>) -> (u32, u32) {
     let root = &mut numbering.root;
     // Past the highest id in use, or the first free one when that's as high as ids go.
-    let next = |local: &str, attr: &str| {
+    let next = |local: &str, attr: &str, from: Option<u32>| {
         let used: std::collections::HashSet<u32> =
             root.children_named(ns::W, local).filter_map(|e| e.attr_ns(ns::W, attr)?.parse::<u32>().ok()).collect();
+        if let Some(id) = from.and_then(|from| (from..u32::MAX).find(|i| !used.contains(i))) {
+            return id;
+        }
         let first = if local == "num" { 1 } else { 0 };
         match used.iter().max() {
             None => first,
             Some(m) => m.checked_add(1).unwrap_or_else(|| (first..u32::MAX).find(|i| !used.contains(i)).unwrap_or(u32::MAX)),
         }
     };
-    let (abs_id, num_id) = (next("abstractNum", "abstractNumId"), next("num", "numId"));
+    let (abs_id, num_id) = (next("abstractNum", "abstractNumId", from.map(|f| f.0)), next("num", "numId", from.map(|f| f.1)));
     let w = |local: &str, attrs: &[(&str, &str)]| attrs.iter().fold(Element::new(ns::W, local), |el, (k, v)| el.with_attr(ns::W, k, *v));
     let mut abs =
         w("abstractNum", &[("abstractNumId", &abs_id.to_string())]).with_child(w("multiLevelType", &[("val", "hybridMultilevel")]));
@@ -796,12 +801,13 @@ pub fn add_list(numbering: &mut XmlDoc, kind: ListKind) -> String {
             ListKind::Numbers => (["decimal", "lowerLetter", "lowerRoman"][l as usize % 3], format!("%{}.", l + 1), false),
         };
         let left = (720 * (l + 1)).to_string();
+        let hanging = if format == "lowerRoman" { "180" } else { "360" };
         let mut lvl = w("lvl", &[("ilvl", &l.to_string())])
             .with_child(w("start", &[("val", "1")]))
             .with_child(w("numFmt", &[("val", format)]))
             .with_child(w("lvlText", &[("val", &text)]))
             .with_child(w("lvlJc", &[("val", if format == "lowerRoman" { "right" } else { "left" })]))
-            .with_child(Element::new(ns::W, "pPr").with_child(w("ind", &[("left", &left), ("hanging", "360")])));
+            .with_child(Element::new(ns::W, "pPr").with_child(w("ind", &[("left", &left), ("hanging", hanging)])));
         if font {
             lvl.push(Element::new(ns::W, "rPr").with_child(w("rFonts", &[("ascii", "Calibri"), ("hAnsi", "Calibri")])));
         }
@@ -815,7 +821,7 @@ pub fn add_list(numbering: &mut XmlDoc, kind: ListKind) -> String {
         .unwrap_or(root.children.len());
     root.children.insert(at, office_core::xml::Node::Element(abs));
     root.push(w("num", &[("numId", &num_id.to_string())]).with_child(w("abstractNumId", &[("val", &abs_id.to_string())])));
-    num_id.to_string()
+    (abs_id, num_id)
 }
 
 /// An empty `numbering.xml`.
@@ -832,8 +838,8 @@ mod tests {
     #[test]
     fn counts_like_word() {
         let mut doc = empty();
-        let numbers = add_list(&mut doc, ListKind::Numbers);
-        let bullets = add_list(&mut doc, ListKind::Bullets);
+        let numbers = add_list(&mut doc, ListKind::Numbers, None).1.to_string();
+        let bullets = add_list(&mut doc, ListKind::Bullets, None).1.to_string();
         let n = Numbering::parse(&office_core::xml::parse(&doc.to_bytes()).unwrap());
         let p = |id: &str, l: u8| Some((id.to_string(), l));
         let labels = n.labels([
