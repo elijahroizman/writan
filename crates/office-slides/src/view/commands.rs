@@ -213,11 +213,15 @@ impl SlidesView {
     /// Records a structural deck change: granular undo step locally, or `SStep::Deck` while
     /// collaborating so the collab wire protocol stays unchanged.
     pub(crate) fn record_deck_step(&mut self, before: Option<Vec<Slide>>, granular: SStep, sel: Sel) {
-        let step = match before {
-            Some(before) => SStep::Deck { before, after: self.slides().to_vec() },
+        self.record_deck_steps(before, vec![granular], sel);
+    }
+
+    fn record_deck_steps(&mut self, before: Option<Vec<Slide>>, granular: Vec<SStep>, sel: Sel) {
+        let steps = match before {
+            Some(before) => vec![SStep::Deck { before, after: self.slides().to_vec() }],
             None => granular,
         };
-        self.record(vec![step], sel, None);
+        self.record(steps, sel, None);
     }
 
     /// Undoes the last change made here that can be. One that can't, since someone else changed
@@ -280,8 +284,8 @@ impl SlidesView {
             for step in e.steps.iter().rev() {
                 self.apply(step, true);
             }
-            self.journal_made(e.steps.iter().rev().map(SStep::inverse));
             let steps: Vec<SStep> = e.steps.iter().rev().flat_map(SStep::taken_back).collect();
+            self.journal_made(steps.iter().cloned());
             collab::undoing(self, e.undoes, |v| collab::made_alone(v, &steps));
         } else {
             for step in &e.steps {
@@ -402,6 +406,10 @@ impl SlidesView {
             SStep::Place { parts, .. } => {
                 self.put_templates(parts.iter().map(|(part, was, now)| (part, if undo { was } else { now })));
             }
+            SStep::Sections { before, after, slides } => {
+                let list = if undo { before } else { after };
+                self.put_sections(list, slides.iter().map(|(i, _, was, now)| (*i, if undo { was } else { now }.clone())));
+            }
             SStep::Setting { name, before, after } => self.put_setting(name, if undo { before } else { after }.as_deref()),
         }
     }
@@ -468,6 +476,7 @@ impl SlidesView {
         let Some(i) = added else { return };
         let to = after.saturating_add(1).min(self.slides().len() - 1);
         let mut s = self.slides_mut().remove(i);
+        s.section = self.section_at(after.min(self.slides().len().saturating_sub(1)));
         self.add_footers(&mut s, to);
         let inserted = before.is_none().then(|| s.clone());
         self.slides_mut().insert(to, s);
@@ -497,12 +506,14 @@ impl SlidesView {
         self.release_caret_bullet();
         let before = self.replica.is_some().then(|| self.slides().to_vec());
         let sel = self.sel.clone();
+        let section = self.section_at(last);
         let copies: Vec<Slide> = {
             let slides = self.slides();
             idx.iter()
                 .zip(parts)
                 .map(|(&i, part)| Slide {
                     part,
+                    section: section.clone(),
                     relationship_source: slides[i].relationship_part().map(str::to_owned),
                     ..slides[i].clone()
                 })
@@ -565,14 +576,27 @@ impl SlidesView {
     }
 
     pub fn move_slide(&mut self, from: usize, to: usize) {
+        self.move_slide_to(from, to, None);
+    }
+
+    /// Moves a slide, into the section `section` or else the one that has the place it goes to.
+    pub fn move_slide_to(&mut self, from: usize, to: usize, section: Option<&str>) {
         let n = self.slides().len();
-        if from >= n || to >= n || from == to {
+        if from >= n || to >= n {
+            return;
+        }
+        let was = self.slides()[from].section.clone();
+        let section = section.map(str::to_string).filter(|id| self.section_list().iter().any(|s| s.id == *id));
+        let section = section.or_else(|| self.section_at(to));
+        if from == to && was == section {
             return;
         }
         self.release_caret_bullet();
         let before = self.replica.is_some().then(|| self.slides().to_vec());
         let sel = self.sel.clone();
-        let s = self.slides_mut().remove(from);
+        let mut s = self.slides_mut().remove(from);
+        s.section.clone_from(&section);
+        let part = s.part.clone();
         self.slides_mut().insert(to, s);
         if from < self.revisions.len() {
             let r = self.revisions.remove(from);
@@ -580,7 +604,12 @@ impl SlidesView {
         }
         self.bump_slidenums(from.min(to));
         self.sel.active = to;
-        self.record_deck_step(before, SStep::MoveSlide { from, to }, sel);
+        let mut steps = vec![SStep::MoveSlide { from, to }];
+        if was != section {
+            let list = self.section_list().to_vec();
+            steps.push(SStep::Sections { before: list.clone(), after: list, slides: vec![(to, part, was, section)] });
+        }
+        self.record_deck_steps(before, steps, sel);
     }
 
     pub fn toggle_hidden(&mut self, indexes: &[usize]) {
@@ -3333,6 +3362,7 @@ pub(crate) fn slide_meta_changed(a: &Slide, b: &Slide) -> bool {
     a.part != b.part
         || a.hidden != b.hidden
         || a.layout != b.layout
+        || a.section != b.section
         || a.origin.id() != b.origin.id()
         || (a.origin.get().and_then(|o| o.child(ns::P, "timing")).is_some() && a.frames.len() != b.frames.len())
         || super::footers::shown(a) != super::footers::shown(b)

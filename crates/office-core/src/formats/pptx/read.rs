@@ -114,6 +114,7 @@ fn read_slide(pkg: &Package, part: &str, doc: &mut Document) -> Result<Slide> {
         part: Some(part.to_string()),
         relationship_source: None,
         layout: rels.rels.first(crate::opc::rels::kind::SLIDE_LAYOUT).and_then(|r| pkg.target(part, r)),
+        section: None,
         origin: crate::model::Origin::new(origin),
         read_as: crate::model::Fingerprint::default(),
     };

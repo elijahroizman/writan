@@ -63,6 +63,22 @@ export const SLIDES_TOOLS: Tool[] = [
     inputSchema: { type: 'object', properties: { document: doc, slide }, required: ['document', 'slide'] },
   },
   {
+    name: 'edit_section',
+    description: 'PowerPoint: adds, renames, moves or removes a section of slides. Give `before` to add one, or `section` to change one that’s there.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document: doc,
+        before: { type: 'integer', description: 'Adds a section that starts at this slide.' },
+        section: { type: 'integer', description: 'Its number, from 1, as read_document lists them.' },
+        name: { type: 'string', description: 'Its new name.' },
+        to: { type: 'integer', description: 'Its new number. Its slides move with it.' },
+        remove: { type: 'string', enum: ['section', 'section and slides'], description: '"section" leaves its slides in the one before.' },
+      },
+      required: ['document'],
+    },
+  },
+  {
     name: 'set_footers',
     description: 'PowerPoint: shows, changes or takes away the slide number, date and footer text. Give only what changes.',
     inputSchema: {
@@ -254,6 +270,16 @@ function slideLines(e: SlidesEngine, i: number): string[] {
   return out
 }
 
+/** Each section and the slides it has. */
+function sectionLines(e: SlidesEngine): string[] {
+  let start = 0
+  return e.sections.map(({ name, count }, i) => {
+    const from = start + 1
+    start += count
+    return `  ${i + 1}. “${name}”: ${count === 0 ? 'no slides' : count === 1 ? `slide ${from}` : `slides ${from} to ${start}`}`
+  })
+}
+
 export function readSlides(e: SlidesEngine, args: Args): string {
   const one = int(args, 'slide')
   if (one !== undefined) slideIndex(e, one)
@@ -261,6 +287,8 @@ export function readSlides(e: SlidesEngine, args: Args): string {
     `${plural(e.slides.length, 'slide')}, each ${r(e.width)} × ${r(e.height)} pixels (96 to an inch). Layouts: ${e.layouts.map((l) => l.name).join(', ')}.`,
     'Shapes are listed back to front: a later one covers an earlier one where they overlap. view_document shows a slide as a picture.',
   ]
+  const sections = sectionLines(e)
+  if (sections.length) out.push('', 'Sections:', ...sections)
   e.slides.forEach((_, i) => {
     if (one !== undefined && one !== i + 1) return
     out.push('', ...slideLines(e, i))
@@ -806,6 +834,31 @@ function setTableText(e: SlidesEngine, args: Args): Answer {
   }
 }
 
+function editSection(e: SlidesEngine, args: Args): Answer {
+  const [before, n, name, to, remove] = [int(args, 'before'), int(args, 'section'), str(args, 'name')?.trim(), int(args, 'to'), str(args, 'remove')]
+  const after = () => (e.sections.length ? `\nSections now:\n${sectionLines(e).join('\n')}` : '\nThere are no sections now.')
+  if (before !== undefined) {
+    if (n !== undefined || to !== undefined || remove !== undefined) throw new ToolError('To add a section, give only before and name.')
+    e.run({ cmd: 'addSection', index: slideIndex(e, before), name: name || null })
+    return { text: 'Added.', after }
+  }
+  const section = n === undefined ? undefined : e.sections[n - 1]
+  if (!section) throw new ToolError(n === undefined ? 'Give section, or before to add one.' : `There’s no section ${n}; the presentation has ${e.sections.length}.`)
+  if (remove !== undefined) {
+    if (name || to !== undefined) throw new ToolError('Leave out name and to when removing a section.')
+    if (remove !== 'section' && remove !== 'section and slides') throw new ToolError('remove is "section" or "section and slides".')
+    e.run({ cmd: 'removeSection', id: section.id, slides: remove !== 'section' })
+    return { text: 'Removed.', after }
+  }
+  if (!name && to === undefined) throw new ToolError('Give name, to or remove.')
+  if (to !== undefined && (to < 1 || to > e.sections.length)) throw new ToolError(`to is from 1 to ${e.sections.length}.`)
+  grouped(e, () => {
+    if (name) e.run({ cmd: 'renameSection', id: section.id, name })
+    if (to !== undefined) e.run({ cmd: 'moveSection', id: section.id, to: to - 1 })
+  })
+  return { text: 'Done.', after }
+}
+
 function setFooters(e: SlidesEngine, args: Args): Answer {
   const one = int(args, 'slide')
   const only = one === undefined ? null : slideIndex(e, one)
@@ -861,6 +914,8 @@ export async function slidesTool(e: SlidesEngine, name: string, args: Args, loca
       return cropPicture(e, args)
     case 'add_shape':
       return addShape(e, args)
+    case 'edit_section':
+      return editSection(e, args)
     case 'set_footers':
       return setFooters(e, args)
     case 'set_slide_size':
@@ -1017,12 +1072,14 @@ export async function slidesTool(e: SlidesEngine, name: string, args: Args, loca
 
 export interface SlidesSnapshot {
   size: string
+  sections: string
   slides: { id: string; revision: number; shapes: Map<string, string>; order: string[]; notes: string }[]
 }
 
 export function snapshotSlides(e: SlidesEngine): SlidesSnapshot {
   return {
     size: `${r(e.width)} × ${r(e.height)}`,
+    sections: sectionLines(e).join('\n'),
     slides: e.slides.map((s, i) => {
       const shapes = new Map<string, string>()
       const walk = (els: Element[]) => {
@@ -1045,6 +1102,7 @@ export function slidesChanges(a: SlidesSnapshot, b: SlidesSnapshot): string {
   const after = new Set(b.slides.map((s) => s.id))
   for (const [id, { i }] of before) if (!after.has(id)) out.push(`Slide ${i + 1} (as it was numbered) was deleted.`)
   if (a.size !== b.size) out.push(`The slides are ${b.size} pixels now, ${a.size} before, and what’s on them was scaled.`)
+  if (a.sections !== b.sections) out.push(b.sections ? `The sections are now:\n${b.sections}` : 'There are no sections any more.')
   if (a.slides.length !== b.slides.length) out.push(`There are ${plural(b.slides.length, 'slide')} now, ${a.slides.length} before.`)
   b.slides.forEach((s, i) => {
     const old = before.get(s.id)

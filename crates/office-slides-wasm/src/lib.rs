@@ -56,7 +56,12 @@ enum Cmd {
     AddTemplate { after: usize, template: String },
     DuplicateSlides { indexes: Vec<usize> },
     DeleteSlides { indexes: Vec<usize> },
-    MoveSlide { from: usize, to: usize },
+    MoveSlide { from: usize, to: usize, section: Option<String> },
+    AddSection { index: usize, name: Option<String> },
+    RenameSection { id: String, name: String },
+    MoveSection { id: String, to: usize },
+    RemoveSection { id: String, slides: bool },
+    RemoveAllSections,
     ToggleHidden { indexes: Vec<usize> },
     ApplyLayout { layout: String },
     ApplyTheme { name: String },
@@ -115,6 +120,11 @@ impl SlidesDoc {
     /// Every slide: id, hidden, layout, notes, transition, revision.
     pub fn slides(&self) -> String {
         json(&self.view.slide_infos())
+    }
+
+    /// The sections in order, `[{ id, name, count }]`: each has the next `count` slides.
+    pub fn sections(&self) -> String {
+        json(&self.view.sections())
     }
 
     /// Whether a slide has an equation: the app sends the math font before drawing.
@@ -431,7 +441,12 @@ impl SlidesDoc {
             Cmd::AddTemplate { after, template } => v.add_template(after, &template),
             Cmd::DuplicateSlides { indexes } => v.duplicate_slides(&indexes),
             Cmd::DeleteSlides { indexes } => v.delete_slides(&indexes),
-            Cmd::MoveSlide { from, to } => v.move_slide(from, to),
+            Cmd::MoveSlide { from, to, section } => v.move_slide_to(from, to, section.as_deref()),
+            Cmd::AddSection { index, name } => out = serde_json::json!(v.add_section(index, name.as_deref())),
+            Cmd::RenameSection { id, name } => v.rename_section(&id, &name),
+            Cmd::MoveSection { id, to } => v.move_section(&id, to),
+            Cmd::RemoveSection { id, slides } => v.remove_section(&id, slides),
+            Cmd::RemoveAllSections => v.remove_all_sections(),
             Cmd::ToggleHidden { indexes } => v.toggle_hidden(&indexes),
             Cmd::ApplyLayout { layout } => v.apply_layout(&layout),
             Cmd::ApplyTheme { name } => out = serde_json::json!(v.apply_theme(&name).map_err(err)?),

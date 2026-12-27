@@ -165,6 +165,7 @@ impl SlidesView {
             hidden: old.hidden,
             layout: old.layout.filter(|l| self.doc.package.as_ref().is_some_and(|p| p.has(l))).or_else(|| now.layout.clone()),
             part: now.part.clone(),
+            section: now.section.clone(),
             relationship_source: now.relationship_source.clone(),
             origin: now.origin.clone(),
             read_as: now.read_as,
