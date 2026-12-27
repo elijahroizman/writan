@@ -175,6 +175,11 @@ fn hash(text: &str, seed: u64) -> u64 {
 
 /// The id of someone who isn't signed in to anything: the same for a name in every copy.
 fn person_id(name: &str) -> String {
+    id_of(name)
+}
+
+/// An id made from some text: the same for the same.
+pub fn id_of(name: &str) -> String {
     let (a, b) = (hash(name, 0xcbf2_9ce4_8422_2325), hash(name, 0x9ae1_6a3b_2f90_404f));
     format!("{{{:08X}-{:04X}-4{:03X}-8{:03X}-{:012X}}}", a >> 32, a >> 16 & 0xffff, a & 0xfff, b >> 52, b & 0xffff_ffff_ffff)
 }

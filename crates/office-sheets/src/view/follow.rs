@@ -378,12 +378,12 @@ fn each_formula(e: &mut Element, f: &dyn Fn(&str) -> String) {
 }
 
 /// How far the first of `to` is from the first of `from`, which a rule's relative references count from.
-fn apart(from: &[Range], to: &[Range]) -> (i64, i64) {
+pub(super) fn apart(from: &[Range], to: &[Range]) -> (i64, i64) {
     let (Some(a), Some(b)) = (from.first(), to.first()) else { return (0, 0) };
     (i64::from(b.start.row) - i64::from(a.start.row), i64::from(b.start.col) - i64::from(a.start.col))
 }
 
-fn shifted(f: &str, (rows, cols): (i64, i64)) -> String {
+pub(super) fn shifted(f: &str, (rows, cols): (i64, i64)) -> String {
     if (rows, cols) == (0, 0) {
         return f.to_string();
     }
