@@ -448,6 +448,23 @@ fn an_answer_in_a_deleted_row_is_told() {
     assert_eq!((lost["what"].as_str(), lost["text"].as_str(), lost["sheet"].as_str()), (Some("comment"), Some("Mine"), Some("Sheet1")));
 }
 
+/// The cell it came to is what counts for a reply then, not the one it left.
+#[test]
+fn an_answer_finds_a_comment_where_it_was_cut_to() {
+    for (deleted, there) in [(1, vec!["D3: Ana Is this right, @Ana? / Ana Yes / Cy Mine".to_string()]), (3, vec![])] {
+        let mut room = room(2);
+        cut(&mut room.views[0], "B2", 1, "D4");
+        room.views[0].shift_rows(1, deleted, -1);
+        reply(&mut room.views[1], ANA, 1, "Mine").unwrap();
+        room.send(0);
+        room.send(1);
+        room.sync();
+        assert_eq!(markup(&room.views[0]), markup(&room.views[1]));
+        assert_eq!(says(&room.views[0], 1), there, "row {deleted} deleted");
+        assert_eq!(room.views[1].collab_lost().as_array().unwrap().len(), usize::from(there.is_empty()));
+    }
+}
+
 #[test]
 fn resolving_it_at_once_isnt_lost() {
     let mut room = room(2);

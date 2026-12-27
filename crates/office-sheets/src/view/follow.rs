@@ -625,14 +625,19 @@ impl SheetsView {
     }
 }
 
-/// Takes changes to comments to the sheets those went to with `others`, someone's cut and paste.
+/// Takes changes to comments to the sheets and cells those went to with `others`, someone's cut and paste.
 pub(super) fn to_their_sheets(rules: &mut [RuleMove], others: &[RuleMove]) {
-    let id = |els: &[Element]| els.first().and_then(|e| e.attr("id")).map(str::to_string);
+    let of = |els: &[Element], name: &str| els.first().and_then(|e| e.attr(name)).map(str::to_string);
     let one = |r: &&RuleMove| r.is_comment();
     for went in others.iter().filter(one).filter(|r| r.to.is_empty()) {
-        let came = others.iter().filter(one).find(|r| r.from.is_empty() && id(&r.to) == id(&went.from));
-        for r in rules.iter_mut().filter(|r| r.is_comment() && r.sheet == went.sheet && id(&r.from) == id(&went.from)) {
-            r.sheet = came.map_or(r.sheet, |came| came.sheet);
+        let id = of(&went.from, "id");
+        let Some(came) = others.iter().filter(one).find(|r| r.from.is_empty() && of(&r.to, "id") == id) else { continue };
+        let (was, now) = (of(&went.from, "ref"), of(&came.to, "ref").unwrap_or_default());
+        for r in rules.iter_mut().filter(|r| r.is_comment() && r.sheet == went.sheet && of(&r.from, "id") == id) {
+            r.sheet = came.sheet;
+            for e in r.from.iter_mut().chain(&mut r.to).filter(|e| e.attr("ref") == was.as_deref()) {
+                e.set_attr("", "ref", now.clone());
+            }
         }
     }
 }
