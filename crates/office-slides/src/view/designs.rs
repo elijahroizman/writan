@@ -569,7 +569,7 @@ impl SlidesView {
     }
 
     /// No slide is on it, and there's another. (Its master can lose all of them, when it goes too.)
-    fn can_delete(&self, layout: &LayoutPart) -> bool {
+    pub(super) fn can_delete(&self, layout: &LayoutPart) -> bool {
         !self.slides().iter().any(|s| s.layout.as_deref() == Some(&layout.part)) && crate::layouts(&self.doc).len() > 1
     }
 

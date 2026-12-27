@@ -194,6 +194,9 @@ impl SlidesView {
                 (Some(SStep::Deck { after: last, .. }), SStep::Deck { before, after }) if merge::same(last, before) => {
                     *last = after.clone();
                 }
+                (Some(SStep::Template { after: last, .. }), SStep::Template { before, after }) if merge::same(&**last, &**before) => {
+                    *last = after.clone();
+                }
                 _ => steps.push(step.clone()),
             }
         }
@@ -221,6 +224,20 @@ impl SlidesView {
                     let merged = merge_deck(before, &live, after, true)?;
                     SStep::Deck { before: live, after: merged }
                 }
+                SStep::Template { before, after } => {
+                    let live = self.slide(DESIGNS + self.design_index(before.part.as_deref()?)?)?.clone();
+                    let merged = merge_slide(before, &live, after, true)?;
+                    SStep::Template { before: Box::new(live), after: Box::new(merged) }
+                }
+                // Moving or deleting it as it is now.
+                SStep::Layout { before: Some(l), after } => {
+                    let now = self.layout_part(DESIGNS + self.design_index(&l.part)?)?;
+                    if after.is_none() && !self.can_delete(&now) {
+                        return None;
+                    }
+                    let after = after.as_ref().map(|to| Box::new(super::designs::LayoutPart { at: to.at, ..now.clone() }));
+                    SStep::Layout { before: Some(Box::new(now)), after }
+                }
                 _ => return None,
             });
         }
@@ -237,16 +254,33 @@ impl SlidesView {
             return;
         }
         self.journal = Some(collab::Journal::new(&self.doc));
+        let added = |m: &office_core::model::Media| matches!(m.data, office_core::model::MediaData::Bytes(_)).then(|| m.id.clone());
+        self.snapshot_media = self.doc.media.iter().filter_map(added).collect();
+    }
+
+    /// Whether `slide` shows a picture added since the file was opened that the snapshot has: it's by another
+    /// name there, so the slide isn't quite the same.
+    fn renamed_in_snapshot(&self, slide: &Slide) -> bool {
+        if self.snapshot_media.is_empty() {
+            return false;
+        }
+        let mut named = Vec::new();
+        slide.frames.iter().for_each(|f| super::commands::named_media(f, &mut named));
+        named.extend(super::background::picture(slide));
+        named.iter().any(|id| self.snapshot_media.contains(id))
     }
 
     pub fn recovery_take(&mut self) -> collab::JournalTake {
         // Layouts and masters are kept whole, with the pictures they name.
         let mut named = Vec::new();
         for step in self.journal.iter().flat_map(|j| j.steps()) {
-            if let SStep::Template { after, .. } = step {
-                after.frames.iter().for_each(|f| super::commands::named_media(f, &mut named));
-                named.extend(super::background::picture(after));
-            }
+            let after = match step {
+                SStep::Template { after, .. } => after,
+                SStep::Slide { before, after, .. } if self.renamed_in_snapshot(before) || self.renamed_in_snapshot(after) => after,
+                _ => continue,
+            };
+            after.frames.iter().for_each(|f| super::commands::named_media(f, &mut named));
+            named.extend(super::background::picture(after));
         }
         named.retain(|id| self.doc.media(id).is_some_and(|m| matches!(m.data, office_core::model::MediaData::Bytes(_))));
         if let Some(j) = &mut self.journal {
@@ -401,6 +435,10 @@ impl SlidesView {
 
     fn take_slide(&mut self, step: &Value, since: Option<&[(bool, &SStep)]>) -> Option<SStep> {
         let index = step["index"].as_u64()? as usize;
+        if let Some(whole) = step.get("whole") {
+            let after = take_content(&(), whole)?;
+            return (index < self.slides().len()).then(|| self.put_slide(index, after));
+        }
         let before = step["before"].as_str()?;
         // The slide was another size when this was made, so it's resized as the slide has been.
         let resized = super::resize::resized(since);
@@ -679,6 +717,12 @@ impl Shared for SlidesView {
 
     fn send_step(&self, step: &SStep) -> Value {
         match step {
+            // Replayed one after another, a slide is where it was.
+            SStep::Slide { index, before, after }
+                if self.taking_recovery && (self.renamed_in_snapshot(before) || self.renamed_in_snapshot(after)) =>
+            {
+                json!({ "k": "slide", "index": index, "whole": send_content(&(), after) })
+            }
             SStep::Slide { index, before, after } => json!({
                 "k": "slide",
                 "index": index,
@@ -688,6 +732,7 @@ impl Shared for SlidesView {
             // A slide gets a part when it's saved, so a saved copy wouldn't find these by theirs. Shared,
             // each has one.
             SStep::Deck { before, .. } if before.iter().any(|s| s.part.is_none()) => Value::Null,
+            SStep::Deck { before, .. } if self.taking_recovery && before.iter().any(|s| self.renamed_in_snapshot(s)) => Value::Null,
             SStep::Deck { before, after } => json!({
                 "k": "deck",
                 "before": fingerprint(before),
@@ -2187,6 +2232,25 @@ mod tests {
     }
 
     #[test]
+    fn a_change_to_a_layout_that_lost_is_put_back() {
+        let mut room = with_layouts();
+        let mut host = office_engine::measure::FixedMeasurer::default();
+        let shape = room.views[0].insert_shape("ellipse");
+        room.sync();
+        room.views[0].move_frames(&mut host, &[shape], 10.0, 0.0);
+        room.views[1].move_frames(&mut host, &[shape], 90.0, 0.0);
+        at_once(&mut room, 0);
+        let x =
+            |v: &SlidesView| v.slide(DESIGNS + 2).unwrap().frames.iter().find(|f| f.id == shape).unwrap().shape.xfrm.as_ref().unwrap().x;
+        let theirs = x(&room.views[1]);
+        let lost = room.views[1].collab_lost();
+        assert!(room.views[1].collab_restore(lost[0]["id"].as_u64().unwrap()), "{lost}");
+        room.sync();
+        assert_ne!(x(&room.views[0]), theirs);
+        assert_eq!(x(&room.views[0]), x(&room.views[1]));
+    }
+
+    #[test]
     fn a_layout_someone_is_changing_isnt_deleted() {
         for first in [0, 1] {
             let mut room = with_layouts();
@@ -2196,6 +2260,14 @@ mod tests {
             // Whoever comes second hears of it.
             assert_eq!(room.views[1 - first].collab_lost().as_array().unwrap().len(), 1, "{first}");
             assert_eq!(room.views[0].slide(DESIGNS + 2).is_some(), first == 0);
+            // Put back, a deletion is made after all.
+            if first == 0 {
+                let lost = &room.views[1].collab_lost()[0];
+                assert_eq!((&lost["what"], &lost["restore"]), (&json!("layout"), &json!(true)));
+                assert!(room.views[1].collab_restore(lost["id"].as_u64().unwrap()));
+                room.sync();
+                assert!(room.views.iter().all(|v| v.slide(DESIGNS + 2).is_none()));
+            }
         }
     }
 
