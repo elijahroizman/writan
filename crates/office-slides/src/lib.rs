@@ -139,8 +139,27 @@ impl Layer for Decks {
         if pkg.related(&main, kind::SLIDE_MASTER)?.iter().any(|(_, part)| part.to_ascii_lowercase().starts_with(DESIGN_DIR)) {
             prune_orphaned_design_parts(pkg)?;
         }
+        drop_unused_pictures(pkg)?;
         sections::write(pkg, slides(doc), &ppt.sections)
     }
+}
+
+/// Drops pictures put on a layout or master and taken off again, which undo could still have needed.
+fn drop_unused_pictures(pkg: &mut Package) -> Result<()> {
+    let ours: Vec<String> =
+        pkg.part_names().filter(|p| p.starts_with(office_core::formats::common::MEDIA_BY_ID)).map(str::to_string).collect();
+    if ours.is_empty() {
+        return Ok(());
+    }
+    let mut used = HashSet::new();
+    let parts: Vec<String> = pkg.part_names().filter(|p| p.ends_with(".xml")).map(str::to_string).collect();
+    for part in parts {
+        for rel in &pkg.rels_shared(&part)?.0 {
+            used.extend(pkg.target(&part, rel));
+        }
+    }
+    ours.iter().filter(|p| !used.contains(*p)).for_each(|p| pkg.remove(p));
+    Ok(())
 }
 
 fn prune_orphaned_design_parts(pkg: &mut Package) -> Result<()> {

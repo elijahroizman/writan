@@ -33,6 +33,9 @@ try {
   check('and not other layouts’', (await title(0)).color !== '#c00000')
   await shot('layout-text')
 
+  await strip.press('ArrowDown')
+  check('the arrow keys go through them', (await strip.locator('.slide-item.active .design-name').innerText()).trim() === 'Title Slide')
+
   // The master, for all of them.
   await strip.getByRole('option').first().click()
   const master = await page.evaluate(() => window.__slides.elements.find((e) => e.placeholder === 'title'))

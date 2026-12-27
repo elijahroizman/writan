@@ -259,8 +259,7 @@ impl SlidesView {
     /// The theme's light or dark color, whichever reads better on `fill` (white on a dark
     /// accent, near-black on a yellow one), as the slide at `at` shows them.
     pub(super) fn ink_on(&self, at: usize, fill: &Color) -> &'static str {
-        let slides = self.slides();
-        let Some(slide) = slides.get(at.min(slides.len().saturating_sub(1))) else { return "lt1" };
+        let Some(slide) = self.slide(at).or_else(|| self.slides().last()) else { return "lt1" };
         let of = |c: &Color| luminance(crate::color(&self.doc, slide, c).rgb);
         let lum = |name: &str| of(&Color::scheme(name));
         let f = of(fill);
