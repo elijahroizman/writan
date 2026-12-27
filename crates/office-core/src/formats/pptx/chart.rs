@@ -510,9 +510,11 @@ fn fit_tables(pkg: &mut Package, sheet: &Sheet, region: Option<Range>) -> Result
 /// The workbook of a chart made here.
 fn new_book(changes: Changes) -> Result<Vec<u8>> {
     let mut sheet = Sheet { name: "Sheet1".into(), ..Default::default() };
-    for change in changes.cells.into_iter().filter(|c| c.value != Value::Empty) {
+    // One can be emptied after it said something.
+    for change in changes.cells {
         sheet.cell_mut(change.at).value = change.value;
     }
+    sheet.rows.iter_mut().for_each(|r| r.cells.retain(|c| c.value != Value::Empty));
     let mut doc = Document::new(Kind::Sheets);
     doc.body = Body::Workbook { sheets: vec![sheet] };
     xlsx::write(&doc)?.to_bytes()
