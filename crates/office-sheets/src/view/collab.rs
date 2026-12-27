@@ -1480,7 +1480,7 @@ impl SheetsView {
             let row = |o: &Option<Origin>| o.as_ref().and_then(Origin::get).cloned().unwrap_or_else(|| Element::new(ns::X, "row"));
             let (before, after) = (row(&before), row(&after));
             let rest = |e: &Element| {
-                let kept = e.attrs.iter().filter(|a| a.local != "hidden" && !a.is_ns_decl());
+                let kept = e.attrs.iter().filter(|a| !matches!(a.local.as_str(), "hidden" | "r" | "spans") && !a.is_ns_decl());
                 kept.map(|a| (a.local.clone(), a.value.clone())).collect::<Vec<_>>()
             };
             let same = before.children == after.children && rest(&before) == rest(&after);
@@ -5924,6 +5924,24 @@ mod tests {
 
     fn column_a(v: &SheetsView) -> String {
         (1..9).map(|r| says(v, &format!("A{r}"))).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("|")
+    }
+
+    #[test]
+    fn hidden_rows_show_though_someone_deleted_one() {
+        let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
+        (0..5).for_each(|r| v.set_input(0, CellRef::new(r, 0), &format!("item{}", r + 1)));
+        v.hide_lines(0, true, 1..=3, true).unwrap();
+        let mut room = Room::new(&v.save().unwrap(), 2);
+        room.views[0].shift_rows(0, 2, -1);
+        room.views[1].hide_lines(0, true, 0..=4, false).unwrap();
+        room.send(0);
+        room.send(1);
+        room.sync();
+        room.agree();
+        for v in &room.views {
+            assert!(!v.sheets()[0].rows.iter().any(crate::view::filter::is_hidden));
+            assert_eq!(v.collab_lost(), json!([]));
+        }
     }
 
     #[test]
