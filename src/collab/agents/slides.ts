@@ -5,9 +5,10 @@
 
 import { dateField } from '../../engine/dates'
 import { DESIGNS } from '../../engine/slides/designs'
-import type { Element, Footers, SlideComment, SlideCommentOp, SlidesEngine } from '../../engine/slides/engine'
+import type { ChartGrouping, ChartInfo, ChartKind, ChartTable, Element, Footers, SlideComment, SlideCommentOp, SlidesEngine } from '../../engine/slides/engine'
 import { ALT, altArg, altNow, type Answer, type Args, bool, BOX, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, int, need, num, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
 import { boxesLike } from '../../check/titles'
+import { tableOf } from '../../editors/pptx/chartKinds'
 import { draw, type Mark, naturalSize } from './picture'
 import { pictureBytes, pictureType, scaledPicture } from './pictures'
 
@@ -25,6 +26,9 @@ const cropSides = {
 }
 const box = { x: BOX.x, y: BOX.y, width: BOX.width, height: BOX.height }
 
+const CHART_KINDS: ChartKind[] = ['column', 'bar', 'line', 'area', 'pie', 'doughnut', 'scatter']
+const CHART_GROUPINGS: Record<string, ChartGrouping> = { standard: 'standard', stacked: 'stacked', percent: 'percentStacked' }
+const LEGENDS = ['none', 'right', 'bottom', 'top', 'left']
 const COMMENT_ACTIONS = ['add', 'reply', 'edit', 'resolve', 'reopen', 'delete']
 
 export const SLIDES_TOOLS: Tool[] = [
@@ -187,6 +191,33 @@ export const SLIDES_TOOLS: Tool[] = [
     },
   },
   {
+    name: 'set_slide_chart',
+    description:
+      'PowerPoint: adds a chart with its own data to a slide and returns its id, or changes the chart `shape`. Give only what changes. read_document shows a chart’s data.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document: doc,
+        slide,
+        shape: { type: 'string', description: 'The chart to change. Leave it out to add one.' },
+        data: {
+          type: 'array',
+          items: { type: 'array', items: { type: ['string', 'number', 'null'] } },
+          description: 'All of it, like [["", "North", "South"], ["Q1", 12, 9], ["Q2", 15, 11]]: the series’ names first, then a row for each category, or for a scatter chart each x.',
+        },
+        kind: { type: 'string', enum: CHART_KINDS, description: 'Default column.' },
+        grouping: { type: 'string', enum: Object.keys(CHART_GROUPINGS), description: 'percent stacks to 100%.' },
+        title: { type: 'string', description: '"" removes it.' },
+        x_title: { type: 'string', description: 'The category axis’s. "" removes it.' },
+        y_title: { type: 'string', description: 'The value axis’s. "" removes it.' },
+        legend: { type: 'string', enum: LEGENDS, description: 'Where it goes.' },
+        colors: { type: 'array', items: { type: ['string', 'null'] }, description: 'Per series, like "#4472C4"; null to leave it.' },
+        ...box,
+      },
+      required: ['document', 'slide'],
+    },
+  },
+  {
     name: 'set_shape_text',
     description: 'PowerPoint: replaces a shape’s text, keeping its formatting.',
     inputSchema: { type: 'object', properties: { document: doc, slide, shape, text: { type: 'string', description: 'One paragraph per line.' } }, required: ['document', 'slide', 'shape', 'text'] },
@@ -277,6 +308,76 @@ export const SLIDES_TOOLS: Tool[] = [
 ]
 
 // ── Reading
+
+/** A chart's kind, titles and data, as read_document shows them. */
+function chartLines(chart: ChartInfo, depth: number): string[] {
+  const { kind, grouping, title, axes, legend, series } = chart
+  const about = [kind ? `${grouping === 'stacked' ? 'stacked ' : grouping === 'percentStacked' ? '100% stacked ' : ''}${kind} chart` : 'chart', title && `titled “${title}”`, axes?.[0] && `x axis “${axes[0]}”`, axes?.[1] && `y axis “${axes[1]}”`, kind && `legend ${legend ?? 'none'}`]
+  const { categories } = tableOf(chart)
+  const rows = categories.slice(0, 40).map((c, i) => [c, ...series.map((s) => s.values[i] ?? '')].join(' | '))
+  const pad = '  '.repeat(depth)
+  return [`${pad}${about.filter(Boolean).join('; ')}`, `${pad}data: ${['', ...series.map((s) => s.name)].join(' | ')}`, ...rows.map((r) => `${pad}  ${r}`), ...(categories.length > 40 ? [`${pad}  and ${categories.length - 40} more rows`] : [])]
+}
+
+function chartTable(given: unknown): Pick<ChartTable, 'categories' | 'series'> {
+  if (!Array.isArray(given) || given.length < 2 || !given.every(Array.isArray)) throw new ToolError('data is a list of rows: the series’ names, then at least one row with a category and its values.')
+  const [head, ...rows] = given as unknown[][]
+  const width = Math.max(...given.map((row: unknown[]) => row.length))
+  if (width < 2) throw new ToolError('data needs at least one series beside the categories.')
+  const value = (v: unknown, row: number) => {
+    if (v === null || v === undefined || v === '') return null
+    const n = Number(v)
+    if (!Number.isFinite(n)) throw new ToolError(`“${String(v)}” in row ${row + 2} of data isn’t a number.`)
+    return n
+  }
+  const series = Array.from({ length: width - 1 }, (_, i) => ({ name: String(head[i + 1] ?? `Series ${i + 1}`), values: rows.map((row, n) => value(row[i + 1], n)) }))
+  return { categories: rows.map((row) => String(row[0] ?? '')), series }
+}
+
+function setChart(e: SlidesEngine, args: Args): Answer {
+  const i = placeIndex(e, args.slide)
+  const given = str(args, 'shape')
+  const one = <T extends string>(name: string, all: readonly T[]) => {
+    const v = str(args, name)
+    if (v !== undefined && !all.includes(v as T)) throw new ToolError(`${name} is ${all.join(', ')}.`)
+    return v as T | undefined
+  }
+  const kind = one('kind', CHART_KINDS)
+  const grouping = one('grouping', Object.keys(CHART_GROUPINGS))
+  const legend = one('legend', LEGENDS)
+  const data = args.data === undefined ? undefined : chartTable(args.data)
+  const colors = (Array.isArray(args.colors) ? args.colors : []).map((c) => (c === null ? null : hexColor(String(c), 'A color')))
+  checkSize(args)
+  if (given && !e.chartInfo(i, Number(findShape(e, i, given).el.id))) throw new ToolError(`Shape "${given}" isn’t a chart.`)
+  e.run({ cmd: 'setActive', index: i })
+  let id = given
+  grouped(e, () => {
+    id ??= e.run<string>({ cmd: 'insertChart', kind: kind ?? 'column', grouping: grouping && CHART_GROUPINGS[grouping] })
+    const edit = (field: string, value: string, series = 0) => {
+      if (!e.run<boolean>({ cmd: 'editChart', id: Number(id), edit: { field, value, series } })) throw new ToolError(`Writan can’t change this chart’s ${field === 'table' ? 'kind or how much data it has' : field}.`)
+    }
+    const chart = e.chartInfo(i, Number(id))!
+    if (data || (given && (kind || grouping))) {
+      edit('table', JSON.stringify({ ...tableOf(chart), ...data, ...(kind && { kind }), ...(grouping && { grouping: CHART_GROUPINGS[grouping] }) }))
+    }
+    // A new chart of one series is titled after it, as PowerPoint's are.
+    const title = str(args, 'title') ?? (!given && data && chart.title ? data.series[0].name : undefined)
+    if (title !== undefined) edit('title', title)
+    const [x, y] = [str(args, 'x_title'), str(args, 'y_title')]
+    if (x !== undefined) edit('categoryTitle', x)
+    if (y !== undefined) edit('valueTitle', y)
+    if (legend) edit('legend', legend)
+    colors.forEach((hex, n) => hex && edit('color', hex, n))
+    const el = findShape(e, i, id).el
+    const b = boxFrom(args, el, false)
+    if ([args.x, args.y, args.width, args.height].some((v) => v !== undefined)) e.run({ cmd: 'setBox', id: Number(id), x: b.x, y: b.y, w: b.w, h: b.h, rot: el.rotation })
+  })
+  const after = () => {
+    const chart = i < e.slides.length || i >= DESIGNS ? e.chartInfo(i, Number(id)) : null
+    return `${afterShape(e, i, id!, true)()}${chart ? `\n${chartLines(chart, 1).join('\n')}` : ''}`
+  }
+  return { text: given ? 'Changed the chart.' : `Added chart "${id}".`, after }
+}
 
 const elementsOf = (e: SlidesEngine, i: number) => JSON.parse(e.doc.elements(i)) as Element[]
 
@@ -410,6 +511,8 @@ function placeLines(e: SlidesEngine, i: number, head: string, notes: string): st
   const walk = (els: Element[], depth: number) => {
     for (const el of els) {
       out.push(shapeLine(el, depth))
+      const chart = el.type === 'chart' && e.chartInfo(i, Number(el.id))
+      if (chart) out.push(...chartLines(chart, depth + 1))
       if (el.children) walk(el.children, depth + 1)
     }
   }
@@ -1253,6 +1356,8 @@ export async function slidesTool(e: SlidesEngine, name: string, args: Args, loca
       const n = after + 2
       return { text: `Added slide ${n}.`, after: () => (n <= e.slides.length ? `\n${slideLines(e, n - 1).join('\n')}` : '') }
     }
+    case 'set_slide_chart':
+      return setChart(e, args)
     case 'comment_slide':
       return commentSlide(e, slideIndex(e, int(args, 'slide')), args, author)
     case 'delete_slide': {

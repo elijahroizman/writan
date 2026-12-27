@@ -143,6 +143,11 @@
 .sc-commented {
   position: absolute;
   background: rgba(245, 184, 0, 0.28);
+  mix-blend-mode: multiply;
+}
+
+[data-page-colors] .sc-commented {
+  mix-blend-mode: normal;
 }
 
 .sc-commented.picked {
@@ -154,7 +159,7 @@
   padding: 0;
   border: 0;
   background: var(--raised);
-  box-shadow: var(--shadow-pop);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
   font-family: var(--font-ui);
   touch-action: none;
 }

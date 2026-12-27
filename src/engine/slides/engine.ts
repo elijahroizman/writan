@@ -176,8 +176,28 @@ export interface ShapeLook {
   strokeWidth: number
 }
 
+export type ChartKind = 'column' | 'bar' | 'line' | 'area' | 'pie' | 'doughnut' | 'scatter'
+export type ChartGrouping = 'standard' | 'stacked' | 'percentStacked'
+
+/** All of a chart's data (`chart_table::ChartTable` in Rust). Without a kind it stays the one it is. */
+export interface ChartTable {
+  kind?: ChartKind
+  grouping: ChartGrouping
+  /** Or the x values of a scatter chart. */
+  categories: string[]
+  series: { name: string; values: (number | null)[] }[]
+}
+
 export interface ChartInfo {
   title: string
+  /** Null for a combination, and kinds Writan doesn't make. */
+  kind: ChartKind | null
+  grouping: ChartGrouping
+  legend: 'right' | 'bottom' | 'top' | 'left' | null
+  /** The titles of its category and value axes, if it has those. */
+  axes: [string, string] | null
+  /** Whether rows and series can be added and taken out. */
+  grows: boolean
   series: {
     name: string
     color: string

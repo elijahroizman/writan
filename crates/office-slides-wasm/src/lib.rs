@@ -53,6 +53,7 @@ enum Cmd {
     InsertTextBox,
     InsertShape { preset: String },
     InsertTable { rows: u32, cols: u32 },
+    InsertChart { kind: office_core::model::ChartKind, grouping: Option<office_core::model::ChartGrouping> },
     Table { op: String, value: Option<String> },
     AddSlide { after: usize, layout: Option<String> },
     AddTemplate { after: usize, template: String },
@@ -505,6 +506,9 @@ impl SlidesDoc {
             Cmd::InsertTextBox => out = serde_json::json!(v.insert_text_box().to_string()),
             Cmd::InsertShape { preset } => out = serde_json::json!(v.insert_shape(&preset).to_string()),
             Cmd::InsertTable { rows, cols } => out = serde_json::json!(v.insert_table(rows, cols).to_string()),
+            Cmd::InsertChart { kind, grouping } => {
+                out = serde_json::json!(v.insert_chart(kind, grouping.unwrap_or_default()).to_string());
+            }
             Cmd::Table { op, value } => v.table_op(&op, value.as_deref()),
             Cmd::AddSlide { after, layout } => v.add_slide(after, layout.as_deref()),
             Cmd::AddTemplate { after, template } => v.add_template(after, &template),

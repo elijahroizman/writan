@@ -3,6 +3,7 @@
 //! layer.
 
 pub mod chart;
+pub mod chart_table;
 pub mod comments;
 mod read;
 mod write;
@@ -76,6 +77,41 @@ fn equations(el: &Element) -> Vec<&Element> {
 /// Resolves a chart's slide-local id without following an external relationship.
 pub fn chart_target(pkg: &Package, slide_part: &str, frame: &Element) -> Option<String> {
     chart_part(pkg, slide_part, chart_element(frame)?)
+}
+
+/// A frame for a chart that isn't saved yet: its edits say all of it.
+pub fn new_chart() -> Element {
+    let locks = Element::new(ns::A, "graphicFrameLocks").with_attr("", "noGrp", "1");
+    let chart = Element::new(ns::C, "chart").with_attr("", UNSAVED, "1");
+    let data = Element::new(ns::A, "graphicData").with_attr("", "uri", ns::C).with_child(chart);
+    Element::new(ns::P, "graphicFrame")
+        .with_child(
+            Element::new(ns::P, "nvGraphicFramePr")
+                .with_child(Element::new(ns::P, "cNvPr"))
+                .with_child(Element::new(ns::P, "cNvGraphicFramePr").with_child(locks))
+                .with_child(Element::new(ns::P, "nvPr")),
+        )
+        .with_child(Element::new(ns::P, "xfrm"))
+        .with_child(Element::new(ns::A, "graphic").with_child(data))
+}
+
+/// On the reference of a chart that has no part yet.
+const UNSAVED: &str = "unsaved";
+
+pub fn is_new_chart(frame: &Element) -> bool {
+    chart_element(frame).is_some_and(|c| c.attr(UNSAVED).is_some())
+}
+
+/// The part a frame's chart is in: the one it was copied from, or its slide's. [`chart::NEW`] for one that
+/// has none yet.
+pub fn chart_source(pkg: &Package, slide_part: Option<&str>, frame: &Element, copied: Option<&str>) -> Option<String> {
+    if let Some(part) = copied {
+        return Some(part.to_string());
+    }
+    if is_new_chart(frame) {
+        return Some(chart::NEW.into());
+    }
+    chart_target(pkg, slide_part?, frame)
 }
 
 /// The part a chart reference (`c:chart`, `cx:chart`) in `source` points at.

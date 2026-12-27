@@ -854,6 +854,8 @@ pub(crate) fn free_id(frames: &[Frame]) -> u32 {
 }
 
 #[cfg(test)]
+mod chart_tests;
+#[cfg(test)]
 mod look_tests;
 #[cfg(test)]
 mod painter_tests;
