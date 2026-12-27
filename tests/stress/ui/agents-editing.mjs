@@ -190,6 +190,11 @@ try {
   check('delete_slide deletes it', !gone.error, gone.text)
   await waitFor((k) => window.__slides.slides.length === k, before)
 
+  const tinted = await codex.call('edit_slide', { document: deck, slide: n, background: '#E8EEF4' })
+  check('edit_slide sets a background', !tinted.error && /background #?E8EEF4/i.test(tinted.text), tinted.text)
+  const untinted = await codex.call('edit_slide', { document: deck, slide: n, background: 'none' })
+  check('and takes it off', !untinted.error && !untinted.text.includes('background'), untinted.text)
+
   // The slide number, date and footer, and the slide size.
   const feet = await codex.call('set_footers', { document: deck, slide: n, number: true, footer: 'Agent footer' })
   check('set_footers shows them on a slide', !feet.error && feet.text.includes('Agent footer') && feet.text.includes('sldNum placeholder'), feet.text)
