@@ -195,7 +195,7 @@ impl Place {
     }
 
     /// The element for `area`, with its formulas made anew by `formula`.
-    fn covering(self, e: &Element, area: &[Range], formula: &dyn Fn(&str) -> String) -> Element {
+    pub(super) fn covering(self, e: &Element, area: &[Range], formula: &dyn Fn(&str) -> String) -> Element {
         let mut e = e.clone();
         match self {
             Place::Link | Place::Comment => e.set_attr("", "ref", sqref(area)),
@@ -282,9 +282,9 @@ impl Pieces {
         Some(self.slots[..slot].iter().map(Vec::len).sum::<usize>() + i)
     }
 
-    fn on_same_cells(&self, new: &[Element]) -> bool {
-        let there = |e: &Element| self.slots.iter().flatten().any(|(_, l)| l.attr("ref") == e.attr("ref"));
-        new.iter().any(there)
+    /// The cells its elements are on.
+    fn cells(&self) -> Vec<Range> {
+        self.slots.iter().flatten().flat_map(|(_, e)| self.place.area(e)).collect()
     }
 
     fn any_on(&self, cells: &[Range]) -> bool {
@@ -293,7 +293,7 @@ impl Pieces {
     }
 
     fn with_id(&self, id: &str) -> Option<&Element> {
-        self.slots.iter().flatten().map(|(_, e)| e).find(|e| e.attr("id") == Some(id))
+        self.find(id).map(|(slot, i)| &self.slots[slot][i].1)
     }
 
     /// A change to a comment, as it is for the one that's there now: someone may have replied to it, resolved
@@ -406,7 +406,7 @@ fn follows(m: &MovedRange, f: &str, area: &[Range], home: &str, to: &str) -> Opt
     same.then_some(now)
 }
 
-fn within(r: &Range, of: Range) -> Option<Range> {
+pub(super) fn within(r: &Range, of: Range) -> Option<Range> {
     let mut out = *r;
     (out.start.row, out.start.col) = (r.start.row.max(of.start.row), r.start.col.max(of.start.col));
     (out.end.row, out.end.col) = (r.end.row.min(of.end.row), r.end.col.min(of.end.col));
@@ -476,7 +476,7 @@ impl SheetsView {
             }
         }
         // The cells there go, and what was said about them.
-        taken.push((Place::Comment, there(&m.source)));
+        taken.extend([Place::Comment, Place::Link].map(|p| (p, there(&m.source))));
         for (i, sheet) in self.sheets().iter().enumerate() {
             for place in PLACES {
                 for e in pieces(i, place) {
@@ -525,7 +525,11 @@ impl SheetsView {
             }
         }
         // A comment or link that's replaced goes before the one that comes, or they'd be taken for two people's.
-        out.sort_by_key(|r| !(matches!(r.place, Place::Comment | Place::Link) && r.to.is_empty()));
+        out.sort_by_key(|r| match r.place {
+            Place::Comment => !r.to.is_empty(),
+            Place::Link => r.from.is_empty(),
+            _ => true,
+        });
         out
     }
 
@@ -593,6 +597,8 @@ impl SheetsView {
         let mut arriving: HashMap<String, Element> = rules.iter().filter_map(|r| arrives(r)).collect();
         // Each sheet's markup is read and written once, however much of it follows.
         let mut lists: Vec<(usize, Pieces, bool)> = Vec::new();
+        // The cells that have links in the last of those one was put in.
+        let mut linked: Option<(usize, Vec<Range>)> = None;
         for r in rules {
             let (from, to) = if undo { (&r.to, &r.from) } else { (&r.from, &r.to) };
             let known = lists.iter().position(|(sheet, p, _)| (*sheet, p.place) == (r.sheet, r.place));
@@ -605,6 +611,9 @@ impl SheetsView {
                 }
                 (None, None) => continue,
             };
+            if r.place == Place::Link && !from.is_empty() {
+                linked = None;
+            }
             let merged;
             let (from, to) = match r.place {
                 Place::Comment => {
@@ -623,7 +632,22 @@ impl SheetsView {
                 }
                 // Two people's on one cell: the first counts.
                 Place::Link if r.set && lists[i].1.any_on(&r.newly_linked(undo)) => continue,
-                Place::Link if from.is_empty() && lists[i].1.on_same_cells(to) => continue,
+                Place::Link if from.is_empty() => {
+                    let linked = linked.get_or_insert_with(|| (i, lists[i].1.cells()));
+                    if linked.0 != i {
+                        *linked = (i, lists[i].1.cells());
+                    }
+                    let mut free = Vec::new();
+                    for e in to {
+                        let area = r.place.area(e);
+                        let on = linked.1.iter().filter(|l| area.iter().any(|a| super::commands::overlaps(l, a))).copied();
+                        let left = minus(&area, &on.collect::<Vec<_>>());
+                        free.extend(left.chunks(1).map(|area| r.place.covering(e, area, &str::to_string)));
+                        linked.1.extend(left);
+                    }
+                    merged = (Vec::new(), free);
+                    (&[][..], merged.1.as_slice())
+                }
                 _ => (from.as_slice(), to.as_slice()),
             };
             if let Some(at) = lists[i].1.swap(r.at, from, to) {

@@ -327,14 +327,38 @@ pub fn own_art(el: &Element) -> [Option<&str>; 3] {
     [el.attr_ns(ns::R, "id"), id(["topLeft", "bottomLeft"]), id(["topRight", "bottomRight"])]
 }
 
+/// The lines that are more than one, or that aren't straight, which `office_engine::borders` draws.
+const LINES: [&str; 18] = [
+    "dashDotStroked",
+    "double",
+    "triple",
+    "thinThickSmallGap",
+    "thickThinSmallGap",
+    "thinThickThinSmallGap",
+    "thinThickMediumGap",
+    "thickThinMediumGap",
+    "thinThickThinMediumGap",
+    "thinThickLargeGap",
+    "thickThinLargeGap",
+    "thinThickThinLargeGap",
+    "wave",
+    "doubleWave",
+    "threeDEmboss",
+    "threeDEngrave",
+    "outset",
+    "inset",
+];
+
 impl Border {
     pub fn read(el: &Element) -> Border {
         let style = match el.attr_ns(ns::W, "val").unwrap_or("single") {
             "nil" | "none" => None,
-            "double" | "triple" | "thinThickSmallGap" | "thickThinSmallGap" => Some("double"),
             "dotted" => Some("dotted"),
-            "dashed" | "dashSmallGap" | "dotDash" | "dotDotDash" => Some("dashed"),
-            _ => Some("solid"),
+            "dashed" => Some("dashed"),
+            "dashSmallGap" => Some("sysDash"),
+            "dotDash" => Some("sysDashDot"),
+            "dotDotDash" => Some("sysDashDotDot"),
+            name => LINES.into_iter().find(|l| *l == name).or(Some("solid")),
         };
         // Eighths of a point.
         let size = el.attr_ns(ns::W, "sz").and_then(|v| v.parse::<f64>().ok()).unwrap_or(4.0);
@@ -510,12 +534,24 @@ pub struct LevelLook {
     /// has them.
     pub before: f64,
     pub after: Option<char>,
+    /// Whether it's a bullet, and the picture that is one, by its id among [`Extras::bullets`].
+    pub bullet: bool,
+    pub picture: Option<String>,
 }
 
 impl Default for LevelLook {
     fn default() -> Self {
         let run = office_core::model::RunProps::default();
-        LevelLook { indent_start: None, first_line: None, tabs: Vec::new(), run, before: 0.0, after: Some('\t') }
+        LevelLook {
+            indent_start: None,
+            first_line: None,
+            tabs: Vec::new(),
+            run,
+            before: 0.0,
+            after: Some('\t'),
+            bullet: false,
+            picture: None,
+        }
     }
 }
 
@@ -548,6 +584,8 @@ pub struct Extras {
     /// Lines in tables sit on the line grid too (`w:adjustLineHeightInTable`).
     pub grid_in_tables: bool,
     /// The notes' numbers, in the order the text references them (notes.rs).
+    /// The document's pictures for bullets, by id: the part each is in, and how many times as wide as high it is.
+    pub bullets: HashMap<String, (String, f64)>,
     pub note_numbers: super::notes::NoteNumbers,
     /// The document's number formats for footnote and endnote marks (`w:numFmt`), when set.
     pub footnote_format: Option<String>,
@@ -662,6 +700,8 @@ impl Extras {
                         _ => 0.0,
                     },
                     after: crate::numbering::follows(l),
+                    bullet: l.child(ns::W, "numFmt").and_then(val) == Some("bullet"),
+                    picture: l.child(ns::W, "lvlPicBulletId").and_then(val).map(str::to_string),
                 }
             };
             let mut abstracts: HashMap<&str, Vec<LevelLook>> = HashMap::new();

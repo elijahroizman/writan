@@ -133,6 +133,42 @@ pub fn new_post(id: &str, author: &str, at: &str, text: &str) -> Element {
     el
 }
 
+/// A copy of a comment, for `at`. It's a comment of its own, so it gets a `new_id`, and so do its replies.
+/// Whom it mentions is left out unless the workbook has all of them (`known`), as Excel can't read it then.
+pub fn copied(comment: &Element, at: CellRef, known: &dyn Fn(&str) -> bool, new_id: &mut dyn FnMut(&str) -> String) -> Element {
+    let mut out = comment.clone();
+    out.attrs.retain(|a| !a.is_ns_decl());
+    out.set_attr("", "ref", at.to_string());
+    let id = new_id(out.attr("id").unwrap_or_default());
+    out.set_attr("", "id", &id);
+    // A picture in its box is in a list of its sheet's own.
+    if out.attr("shape").is_some_and(|s| s.contains("relid")) {
+        out.remove_attr("", "shape");
+    }
+    for (i, post) in out.elements_mut().filter(|e| e.local == *POST).enumerate() {
+        let own = if i == 0 { id.clone() } else { new_id(post.attr("id").unwrap_or_default()) };
+        post.set_attr("", "id", own);
+        let Some(mut extra) = post.attr("extra").and_then(|x| parse_element(&format!("<all>{x}</all>")).ok()) else { continue };
+        let mentions = |e: &Element| e.elements().filter_map(|m| m.attr("mentionpersonId")).all(|id| known(&id.to_uppercase()));
+        extra.children.retain(|n| matches!(n, Node::Element(e) if mentions(e)));
+        for mention in extra.elements_mut().flat_map(|e| e.elements_mut()) {
+            if let Some(id) = mention.attr("mentionId").map(&mut *new_id) {
+                mention.set_attr("", "mentionId", id);
+            }
+        }
+        match extra.elements().map(Element::to_xml_string).collect::<String>() {
+            left if left.is_empty() => _ = post.remove_attr("", "extra"),
+            left => post.set_attr("", "extra", left),
+        }
+    }
+    out
+}
+
+/// An id made from `text`, a GUID in braces as Excel's are.
+pub fn id_from(text: &str) -> String {
+    person_id(text)
+}
+
 fn hash(text: &str, seed: u64) -> u64 {
     text.bytes().fold(seed, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
@@ -427,7 +463,7 @@ fn find(pkg: &Package, part: &str, root: &Element) -> Result<Option<Found>> {
 }
 
 /// Everyone in the workbook who has written in a thread: their names by id.
-fn people(pkg: &Package) -> HashMap<String, String> {
+pub fn people(pkg: &Package) -> HashMap<String, String> {
     let parts = pkg.main_part().and_then(|main| pkg.related(&main, kind::PERSON)).unwrap_or_default();
     let docs = parts.iter().filter_map(|(_, part)| pkg.xml(part).ok());
     docs.flat_map(|doc| {

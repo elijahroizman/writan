@@ -40,6 +40,7 @@ use office_core::model::{Block, Body, Document, Inline, Paragraph};
 use office_core::sort::sort_by;
 use office_core::xml::ns;
 use office_core::{Compiler, Docx};
+use office_engine::borders::{self, Out};
 use office_engine::display::{self, Item, Objects};
 use office_engine::edit::Splice;
 use office_engine::floats as text_floats;
@@ -2275,8 +2276,9 @@ impl WordView {
         for (i, l) in lines.iter().enumerate().filter(|(i, _)| art[*i].as_ref().is_none_or(lined)) {
             let Some(l) = l else { continue };
             let (x1, y1, x2, y2) = if i % 2 == 0 { (x0, at[i], x1, at[i]) } else { (at[i], y0, at[i], y1) };
-            let r = display::r;
-            out.push(Item::Line { x1: r(x1), y1: r(y1), x2: r(x2), y2: r(y2), color: l.color.clone(), w: r(l.width), dash: l.style });
+            let side = if matches!(i, 0 | 3) { Out::Back } else { Out::On };
+            let corners = if i % 2 == 0 { [3, 1] } else { [0, 2] }.map(|i| lines[i].is_some());
+            borders::draw(l, (x1, y1, x2, y2), side, corners, &mut out);
         }
         Some((out, el.attr_ns(ns::W, "zOrder") != Some("back")))
     }
@@ -3380,11 +3382,32 @@ fn read_parts_extras(doc: &Document) -> Extras {
     let styles_shared = if edited_styles.is_none() { part(kind::STYLES) } else { None };
     let numbering_shared = if edited_numbering.is_none() { part(kind::NUMBERING) } else { None };
     let settings = part(kind::SETTINGS);
-    Extras::read(
-        edited_styles.as_ref().or(styles_shared.as_deref()),
-        edited_numbering.as_ref().or(numbering_shared.as_deref()),
-        settings.as_deref(),
-    )
+    let numbering = edited_numbering.as_ref().or(numbering_shared.as_deref());
+    let mut out = Extras::read(edited_styles.as_ref().or(styles_shared.as_deref()), numbering, settings.as_deref());
+    if let Some(root) = numbering.map(|n| &n.root).filter(|r| r.child(ns::W, "numPicBullet").is_some()) {
+        out.bullets = bullet_pictures(pkg, &crate::numbering_part(doc), root).unwrap_or_default();
+    }
+    out
+}
+
+/// The pictures a document has for bullets, as [`Extras::bullets`].
+fn bullet_pictures(
+    pkg: &office_core::opc::Package,
+    part: &str,
+    root: &office_core::xml::Element,
+) -> Option<std::collections::HashMap<String, (String, f64)>> {
+    let rels = pkg.rels_shared(part).ok()?;
+    let mut out = std::collections::HashMap::new();
+    for b in root.children_named(ns::W, "numPicBullet") {
+        let picture = b.descendant(ns::VML, "imagedata").and_then(|i| i.attr_ns(ns::R, "id"));
+        let rel = picture.or_else(|| b.descendant(ns::A, "blip").and_then(|i| i.attr_ns(ns::R, "embed"))).and_then(|id| rels.get(id));
+        if let (Some(id), Some(media)) = (b.attr_ns(ns::W, "numPicBulletId"), rel.and_then(|r| pkg.target(part, r))) {
+            let size = pkg.part(&media).ok().and_then(commands::image_size).filter(|s| s.0 > 0 && s.1 > 0);
+            let ratio = size.map_or(1.0, |s| f64::from(s.0) / f64::from(s.1));
+            out.insert(id.to_string(), (media, ratio.clamp(0.05, 20.0)));
+        }
+    }
+    Some(out)
 }
 
 #[cfg(test)]

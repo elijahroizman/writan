@@ -245,6 +245,14 @@
   width: min(560px, calc(100% - 32px));
 }
 
+/* A picture that's a bullet, as big as the text beside it. */
+.ed-bullet-picture {
+  display: block;
+  max-width: 100%;
+  height: 14px;
+  object-fit: contain;
+}
+
 .list-columns {
   display: grid;
   grid-template-columns: 180px minmax(0, 1fr);

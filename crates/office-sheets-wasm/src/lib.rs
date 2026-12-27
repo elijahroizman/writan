@@ -291,6 +291,20 @@ enum Cmd {
         range: R,
         address: Option<String>,
     },
+    LinkTyped {
+        sheet: usize,
+        row: u32,
+        col: u32,
+    },
+    CutWent {
+        move_id: String,
+    },
+    LinkTip {
+        sheet: usize,
+        row: u32,
+        col: u32,
+        tip: String,
+    },
 }
 
 fn date_order(order: &str) -> DateOrder {
@@ -671,15 +685,27 @@ impl SheetsDoc {
         js_sys::Array::of2(&text.into(), &clipboard)
     }
 
-    /// Pastes what [`Self::copy_cells`] gave, or text from elsewhere.
+    /// Pastes what [`Self::copy_cells`] gave, or text from elsewhere. Gives the id of a cut from another workbook
+    /// that took its links and comments along.
     #[wasm_bindgen(js_name = pasteCells)]
     #[allow(clippy::too_many_arguments)]
-    pub fn paste_cells(&mut self, sheet: usize, r0: u32, c0: u32, r1: u32, c1: u32, text: &str, clipboard: Option<String>, values: bool) {
+    pub fn paste_cells(
+        &mut self,
+        sheet: usize,
+        r0: u32,
+        c0: u32,
+        r1: u32,
+        c1: u32,
+        text: &str,
+        clipboard: Option<String>,
+        values: bool,
+    ) -> Option<String> {
         let clipboard = clipboard.as_deref().and_then(|data| serde_json::from_str(data).ok());
-        if clipboard.is_some() || !text.is_empty() {
-            let kind = if values { PasteKind::Values } else { PasteKind::All };
-            self.view.paste_as(sheet, cells(r0, c0, r1, c1), text, clipboard, kind);
+        if clipboard.is_none() && text.is_empty() {
+            return None;
         }
+        let kind = if values { PasteKind::Values } else { PasteKind::All };
+        self.view.paste_as(sheet, cells(r0, c0, r1, c1), text, clipboard, kind)
     }
 
     /// Evaluated display text and styling for a range (e.g. `A1:C5`) on `sheet`, for linked tables.
@@ -800,6 +826,9 @@ impl SheetsDoc {
                 }
             }
             Cmd::SetLink { sheet, range, address } => out = refused(v.set_link(sheet, range.range(), address.as_deref())),
+            Cmd::LinkTip { sheet, row, col, tip } => v.set_link_tip(sheet, CellRef::new(row, col), &tip),
+            Cmd::LinkTyped { sheet, row, col } => v.link_typed(sheet, &[CellRef::new(row, col)]),
+            Cmd::CutWent { move_id } => v.cut_went(&move_id),
             Cmd::Comment { sheet, op } => out = refused(v.comment(sheet, &op)),
             Cmd::RenameTable { name, to } => out = refused(v.rename_table(&name, &to)),
             Cmd::TableAltText { name, alt } => out = refused(v.set_alt_text(&name, &alt)),
