@@ -83,7 +83,8 @@ export const SheetNotes = memo(function SheetNotes({
     const bx = box.x > cx ? box.x : Math.min(cx, box.x + box.w)
     const by = Math.max(box.y, Math.min(cy, box.y + box.h))
     const line = { x: Math.min(cx, bx), y: Math.min(cy, by), w: Math.abs(bx - cx), h: Math.abs(by - cy) }
-    if (!reaches({ ...box, x: Math.min(box.x, line.x), y: Math.min(box.y, line.y) })) return null
+    const [x, y] = [Math.min(box.x, line.x), Math.min(box.y, line.y)]
+    if (!reaches({ x, y, w: Math.max(box.x + box.w, line.x + line.w) - x, h: Math.max(box.y + box.h, line.y + line.h) - y })) return null
     const falls = bx > cx === by > cy
     const on = active === c.id
     return (

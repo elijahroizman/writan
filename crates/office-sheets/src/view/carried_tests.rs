@@ -228,7 +228,8 @@ fn with_rules() -> SheetsView {
     pkg.replace(part, format!("{head}</sheetData>{bar}{}", rest.replace("</worksheet>", &format!("{ext}</worksheet>"))).into_bytes())
         .unwrap();
     let styles = String::from_utf8(pkg.part("xl/styles.xml").unwrap().to_vec()).unwrap();
-    let red = r#"<dxfs count="1"><dxf><font><color rgb="FFFF0000"/></font></dxf></dxfs>"#;
+    let red =
+        r#"<dxfs count="1"><dxf><font><color rgb="FFFF0000"/></font><numFmt numFmtId="170" formatCode="0.0&quot;kg&quot;"/></dxf></dxfs>"#;
     let styles = match styles.contains("<dxfs") {
         true => styles.replace(r#"<dxfs count="0"/>"#, red),
         false => styles.replace("</cellStyles>", &format!("</cellStyles>{red}")),
@@ -272,5 +273,59 @@ fn copied_cells_take_their_rules() {
     assert!(new != "{11111111-0000-4000-8000-000000000000}" && xml(&other, 0).matches(&new).count() == 2, "{}", xml(&other, 0));
     let look =
         Place::Format.all(other.sheets()[0].origin.get().unwrap())[0].elements().next().unwrap().attr("dxfId").unwrap().parse().unwrap();
-    assert!(crate::excel(&other.doc).unwrap().styles.dxf(look).is_some());
+    assert_eq!(crate::excel(&other.doc).unwrap().styles.dxf(look).unwrap().number_format.as_deref(), Some("0.0\"kg\""));
+}
+
+#[test]
+fn copied_rules_keep_their_order_and_have_ids_of_their_own() {
+    let mut v = with_rules();
+    // In one group with the first, but after the data bar.
+    let xml = v.sheets()[0].origin.get().unwrap().to_xml_string();
+    let third = r#"</formula></cfRule><cfRule type="duplicateValues" dxfId="0" priority="3"/></conditionalFormatting>"#;
+    let xml = xml.replacen("</formula></cfRule></conditionalFormatting>", third, 1);
+    v.sheets_mut()[0].origin = office_core::model::Origin::new(parse_element(&xml).unwrap());
+    v.add_sheet();
+    let paste = |v: &mut SheetsView, from: &str| {
+        let (text, cells) = v.copy(0, range(from), None);
+        v.paste(1, range("C1"), &text, cells);
+    };
+    paste(&mut v, "A1:A2");
+    let all = |v: &SheetsView, place: Place| -> Vec<Element> {
+        place.all(v.sheets()[1].origin.get().unwrap()).iter().flat_map(|e| e.elements().cloned()).filter(|r| r.local == "cfRule").collect()
+    };
+    let mut ranks: Vec<(u32, String)> = all(&v, Place::Format)
+        .iter()
+        .map(|r| (r.attr("priority").unwrap().parse().unwrap(), r.attr("type").unwrap().to_string()))
+        .collect();
+    ranks.sort_unstable();
+    assert_eq!(ranks, [(1, "expression".into()), (2, "dataBar".into()), (3, "duplicateValues".into())]);
+    // The first copy is left on the cell below.
+    paste(&mut v, "A1");
+    let ids: Vec<String> = all(&v, Place::ExtFormat).iter().map(|r| r.attr("id").unwrap().to_string()).collect();
+    assert!(ids.len() == 2 && ids[0] != ids[1], "{ids:?}");
+}
+
+#[test]
+fn two_people_put_one_rule_on_more_cells() {
+    let bytes = with_rules().save().unwrap();
+    for first in [0, 1] {
+        let mut room = TestRoom::from_views((0..2).map(|_| SheetsView::open(&bytes, "Book.xlsx").unwrap()).collect());
+        copy(&mut room.views[0], "A1", "C1");
+        copy(&mut room.views[1], "A1", "E1:E2");
+        room.send(first);
+        room.send(1 - first);
+        room.sync();
+        let all = |on: &str| {
+            [format!("ExtFormat {on}"), format!("Format {on}"), format!("Format {on} A1>B1"), format!("Validation {on} A1>$B$1")].to_vec()
+        };
+        for v in &room.views {
+            assert_eq!(rules(v, 0), all("A1:A4 C1 E1:E2"), "{first} first");
+        }
+        // Each takes back only their own.
+        assert!(room.views[0].undo());
+        room.sync();
+        for v in &room.views {
+            assert_eq!(rules(v, 0), all("A1:A4 E1:E2"), "{first} first");
+        }
+    }
 }

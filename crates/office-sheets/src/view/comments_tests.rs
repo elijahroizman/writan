@@ -688,3 +688,53 @@ fn a_look_and_a_text_changed_at_once_both_stay() {
         }
     }
 }
+
+#[test]
+fn a_note_made_a_comment_keeps_what_others_say() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    new_note(&mut v, "B2", "check this");
+    let bytes = v.save().unwrap();
+    let room = || office_engine::collab::TestRoom::from_views((0..2).map(|_| open(&bytes)).collect::<Vec<_>>());
+    let id = open(&bytes).comments(0)[0].first.id.clone();
+    let convert = CommentOp::Convert { on: id.clone(), date: "2026-01-02T03:04:05.00".into() };
+    // Taking it back would leave nowhere for the answer.
+    let mut r = room();
+    r.views[0].comment(0, &convert).unwrap();
+    r.sync();
+    let (author, date) = ("Ben".to_string(), "2026-01-02T03:05:05.00".to_string());
+    r.views[1].comment(0, &CommentOp::Reply { on: id.clone(), id: "{R}".into(), author, date, text: "Done".into() }).unwrap();
+    r.sync();
+    r.views[0].undo();
+    r.sync();
+    for v in &mut r.views {
+        assert_eq!(says(v, 0), ["B2: Ana check this / Ben Done"]);
+        assert_eq!(says(&open(&v.save().unwrap()), 0), says(v, 0));
+    }
+    for first in [0, 1] {
+        let mut r = room();
+        r.views[0].comment(0, &convert).unwrap();
+        r.views[1].comment(0, &CommentOp::Edit { on: id.clone(), post: None, text: "check that".into() }).unwrap();
+        r.send(first);
+        r.send(1 - first);
+        r.sync();
+        assert_eq!(
+            (says(&r.views[0], 0), says(&r.views[1], 0)),
+            (vec!["B2: Ana check that".into()], vec!["B2: Ana check that".into()]),
+            "{first}"
+        );
+    }
+}
+
+#[test]
+fn a_box_without_an_anchor_can_be_placed() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    new_note(&mut v, "B2", "check this");
+    let mut e = Place::Comment.all(v.sheets()[0].origin.get().unwrap())[0].clone();
+    comments::set_fill(&mut e, "FF0000");
+    let shape = e.attr("shape").unwrap().replace("<x:Anchor>1, 15, 0, 2, 3, 15, 4, 1</x:Anchor>", "");
+    assert!(!shape.contains("Anchor"));
+    e.set_attr("", "shape", shape);
+    assert_eq!(comments::note_box_of(&e).unwrap().anchor, [1, 15, 0, 2, 3, 15, 4, 1]);
+    comments::set_anchor(&mut e, [2, 0, 1, 0, 4, 0, 5, 0]);
+    assert_eq!(comments::note_box_of(&e).unwrap().anchor, [2, 0, 1, 0, 4, 0, 5, 0]);
+}

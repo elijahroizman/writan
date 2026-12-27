@@ -39,6 +39,8 @@ const INSTEAD: &str = "[Threaded comment]\n\nYour version of Excel allows you to
 
 /// The box Excel gives a new note, from its cell.
 const BOX: &str = r##"<v:shape xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" type="#_x0000_t202" style="position:absolute;margin-left:59.25pt;margin-top:1.5pt;width:108pt;height:59.25pt;z-index:1;visibility:hidden" fillcolor="#ffffe1" o:insetmode="auto"><v:fill color2="#ffffe1"/><v:shadow color="black" obscured="t"/><v:path o:connecttype="none"/><v:textbox style="mso-direction-alt:auto"><div style="text-align:left"/></v:textbox><x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>1, 15, 0, 2, 3, 15, 4, 1</x:Anchor><x:AutoFill>False</x:AutoFill></x:ClientData></v:shape>"##;
+/// Where that is, as [`NoteBox`] has it.
+const USUAL_ANCHOR: [i64; 8] = [1, 15, 0, 2, 3, 15, 4, 1];
 const DRAWING: &str = r##"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="1"/></o:shapelayout></xml>"##;
 const BOX_TYPE: &str = r##"<v:shapetype xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600r21600,l21600,xe"><v:stroke joinstyle="miter"/><v:path gradientshapeok="t" o:connecttype="rect"/></v:shapetype>"##;
 
@@ -277,6 +279,27 @@ pub fn merge(was: &Element, now: &Element, live: &Element) -> Element {
     if live.same_content(was) {
         return now.clone();
     }
+    let here = |c: &Element| c.clone().with_attr("", "ref", live.attr("ref").unwrap_or_default());
+    match (is_note(was), is_note(now), is_note(live)) {
+        (true, false, true) => {
+            let at = posts(now).next().and_then(|p| p.attr("at")).unwrap_or_default();
+            return to_thread(live, at).unwrap_or_else(|| live.clone());
+        }
+        // Made a comment and back again: what was said since would have no place in the note.
+        (false, true, false) => return if live.same_content(&here(was)) { here(now) } else { live.clone() },
+        // Someone made it a comment meanwhile, so the note's new text is that one's.
+        (true, true, false) => {
+            let mut out = live.clone();
+            if let Some(first) = out.elements_mut().find(|e| e.local == *POST).filter(|_| said(was) != said(now)) {
+                say(first, &said(now));
+            }
+            return out;
+        }
+        // Someone made it a note again, not knowing of this.
+        (false, false, true) => return here(now),
+        (a, b, _) if a != b => return live.clone(),
+        _ => {}
+    }
     let mut out = live.clone();
     for name in ORDER {
         match (was.attr(name), now.attr(name)) {
@@ -402,7 +425,7 @@ pub fn note_box_of(note: &Element) -> Option<NoteBox> {
     let hidden = |anchor: [i64; 8], fill: &str| Some(NoteBox { shown: false, anchor, fill: fill.into() });
     let Some(text) = note.attr("shape") else {
         // As in `BOX`.
-        return hidden([1, 15, 0, 2, 3, 15, 4, 1], "#ffffe1");
+        return hidden(USUAL_ANCHOR, "#ffffe1");
     };
     if !text.contains("Visible") && !text.contains("filled=") {
         let part = |from: &str, to: char| text.split_once(from)?.1.split(to).next();
@@ -415,7 +438,7 @@ pub fn note_box_of(note: &Element) -> Option<NoteBox> {
         shape.child(VML_EXCEL, "ClientData")?.child(VML_EXCEL, "Visible").is_some_and(|v| parse_bool(v.text().trim()) != Some(false));
     let filled = shape.attr("filled").and_then(|v| parse_bool(v).or(Some(v == "t"))) != Some(false);
     let fill = if filled { shape.attr("fillcolor").unwrap_or("#ffffff").to_string() } else { "none".into() };
-    Some(NoteBox { shown, anchor: numbers(&anchor_of(&mut shape)?.text())?, fill })
+    Some(NoteBox { shown, anchor: anchor_of(&mut shape).and_then(|a| numbers(&a.text())).unwrap_or(USUAL_ANCHOR), fill })
 }
 
 /// Shows a note all the time, or only while the pointer rests on its cell.
@@ -443,6 +466,17 @@ pub fn set_anchor(note: &mut Element, anchor: [i64; 8]) {
     let Some(mut shape) = shape_of(note) else { return };
     let [a, b, c, d, e, f, g, h] = anchor.map(|n| n.clamp(-1_048_576, 1_048_576));
     let now = on_sheet([a, b.max(0), c, d.max(0), e.max(a), f.max(0), g.max(c), h.max(0)], at);
+    if anchor_of(&mut shape).is_none_or(|a| numbers(&a.text()).is_none()) {
+        // One that says only in its style where it is.
+        let Some(data) = shape.child_mut(VML_EXCEL, "ClientData") else { return };
+        data.remove_children(VML_EXCEL, "Anchor");
+        let after = data
+            .children
+            .iter()
+            .rposition(|n| matches!(n, Node::Element(e) if matches!(e.local.as_str(), "MoveWithCells" | "SizeWithCells")));
+        let anchor = Element { prefix: Some("x".into()), ..Element::new(VML_EXCEL, "Anchor") };
+        data.children.insert(after.map_or(0, |i| i + 1), Node::Element(anchor.with_text(USUAL_ANCHOR.map(|n| n.to_string()).join(", "))));
+    }
     move_anchor(&mut shape, |_| now);
     keep_shape(note, &shape);
 }

@@ -86,6 +86,16 @@ try {
   check('also over frozen cells', (await view.locator('.sg-pane .sg-note').count()) > 0)
   await page.evaluate(() => window.__sheets.run({ cmd: 'freeze', sheet: 0, rows: 0, cols: 0 }))
 
+  // One far below its cell still shows where it is.
+  const scroll = (top) => view.locator('.sg-scroller').evaluate((el, top) => el.scrollTo(0, top), top)
+  const place = (anchor) => page.evaluate((anchor) => { const e = window.__sheets; e.comment(0, { do: 'place', on: e.commentsOf(0)[1].id, anchor }) }, anchor)
+  const [, { anchor: near }] = await looks()
+  await place([1, 0, 100, 0, 4, 0, 104, 0])
+  await scroll(2000)
+  check('a note shows far from its cell', (await settled(() => view.locator('.sg-note', { hasText: 'Total goes here' }).count(), (n) => n === 1)) === 1)
+  await scroll(0)
+  await place(near)
+
   // What's saved, and read again.
   const bytes = await page.evaluate(() => [...window.__sheets.save()])
   const zip = await JSZip.loadAsync(new Uint8Array(bytes))
