@@ -56,7 +56,7 @@ fn says(v: &SheetsView, sheet: usize) -> Vec<String> {
 }
 
 fn set(v: &mut SheetsView, range: &str, address: Option<&str>) {
-    v.set_link(0, Range::parse(range).unwrap(), address, None).unwrap();
+    v.set_link(0, Range::parse(range).unwrap(), address).unwrap();
 }
 
 const ALL: [&str; 4] =
@@ -151,8 +151,8 @@ fn formulas_and_places_are_found() {
     assert_eq!(link("D3"), None);
     assert_eq!(link("D4"), Some(("https://example.com/4".into(), true)));
     // Linking cells doesn't cover up a formula's link, wherever in them it is.
-    assert!(v.set_link(0, Range::parse("C1:D2").unwrap(), Some("https://over.example"), None).unwrap_err().starts_with("D1’s"));
-    assert!(v.set_link(0, Range::parse("E1").unwrap(), Some("https://over.example"), None).unwrap_err().starts_with("E1’s"));
+    assert!(v.set_link(0, Range::parse("C1:D2").unwrap(), Some("https://over.example")).unwrap_err().starts_with("D1’s"));
+    assert!(v.set_link(0, Range::parse("E1").unwrap(), Some("https://over.example")).unwrap_err().starts_with("E1’s"));
     let mut table = open(&from_excel());
     for (cell, text) in [("F1", "Page"), ("F2", "one"), ("F3", "two"), ("G1", "Link")] {
         table.set_input(0, at(cell), text);

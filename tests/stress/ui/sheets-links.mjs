@@ -105,6 +105,11 @@ try {
   await page.keyboard.press('Enter')
   const tip = await settled(() => page.evaluate(() => window.__sheets.linkAt(0, 0, 0)?.tip), (t) => !!t)
   check('a link gets a tip', tip === 'The site' && (await link(0, 0)) === 'https://example.com/a', tip)
+  // Leaving the field for another cell saves it on its own.
+  await view.getByLabel('Tip').fill('Ours')
+  await click(1, 0)
+  const tips = await settled(() => page.evaluate(() => [0, 1].map((r) => window.__sheets.linkAt(0, r, 0)?.tip ?? '').join('|')), (t) => t === 'Ours|')
+  check('and keeps it when another cell is picked', tips === 'Ours|', tips)
 
   // Typed and pasted addresses.
   await click(4, 0)
@@ -116,6 +121,14 @@ try {
   check('undo takes only the link off', (await link(4, 0)) === null && (await typed()).input === 'www.example.org' && !(await typed()).underline)
   await page.keyboard.press('Control+Z')
   check('and then the text', (await typed()).input === '')
+  await page.keyboard.press('Control+Shift+Z')
+  await page.keyboard.press('Control+Shift+Z')
+  await click(4, 0)
+  await page.keyboard.press('F2')
+  await page.keyboard.press('Control+A')
+  await page.keyboard.press('Backspace')
+  await page.keyboard.press('Enter')
+  check('emptying the cell takes it off', (await link(4, 0)) === null && (await typed()).input === '')
   const paste = (text) =>
     page.evaluate((text) => {
       const data = new DataTransfer()

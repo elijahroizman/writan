@@ -1124,7 +1124,6 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     () => ({
       open: (link: { address: string }) => actionsRef.current.openLink(link.address),
       set: (typed: string | null) => actionsRef.current.setLink(typed),
-      setTip: (link: { address: string }, tip: string) => void engine.setLink(link.address, undefined, undefined, tip),
       openCell: (row: number, col: number) => {
         const link = engine.linkAt(engine.state.sheet, row, col)
         if (link) actionsRef.current.openLink(link.address)
@@ -1600,7 +1599,7 @@ const SheetInspector = memo(function SheetInspector({
   draftComment: DraftComment | null
   comments: CommentActions
   linkAsked: number
-  links: { open: (link: { address: string }) => void; set: (typed: string | null) => void; setTip: (link: { address: string }, tip: string) => void }
+  links: { open: (link: { address: string }) => void; set: (typed: string | null) => void }
 }) {
   const csv = useEngineSelector(engine, (e) => e.state.csv, false)
   return (
@@ -1614,7 +1613,7 @@ const SheetInspector = memo(function SheetInspector({
         ),
         alignment: <CellAlignSection engine={engine} onFormat={onFormat} onRun={onRun} onOpenBordersMenu={onOpenBordersMenu} />,
         comments: <CommentsSection engine={engine} draft={draftComment} actions={comments} />,
-        link: <LinkSection engine={engine} asked={linkAsked} onOpen={links.open} onSet={links.set} onTip={links.setTip} />,
+        link: <LinkSection engine={engine} asked={linkAsked} onOpen={links.open} onSet={links.set} />,
         'sort-filter': <SortFilterSection engine={engine} actions={sortFilter} />,
         chart: (
           <Section title="Chart">

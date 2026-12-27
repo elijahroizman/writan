@@ -28,7 +28,8 @@ fn sheet() -> SheetsView {
     for (cell, text) in [("A1", "one"), ("A2", "two"), ("B1", "plain")] {
         v.set_input(0, at(cell), text);
     }
-    v.set_link(0, range("A1"), Some(LINK), Some("Tip")).unwrap();
+    v.set_link(0, range("A1"), Some(LINK)).unwrap();
+    v.set_link_tip(0, at("A1"), " Tip ");
     comment(&mut v, "A1", false, "{1}", "Why?");
     let reply = CommentOp::Reply {
         on: "{1}".into(),
@@ -89,7 +90,8 @@ fn a_paste_takes_the_place_of_what_was_there() {
     v.paste_as(0, range("A1"), &text, cells, PasteKind::Values);
     assert_eq!(says(&v, 0).len(), 3);
     v.paste_as(0, range("A1"), "text from elsewhere", None, PasteKind::All);
-    assert_eq!(says(&v, 0).len(), 3);
+    v.paste_as(0, range("A1"), "https://b.example", None, PasteKind::Values);
+    assert_eq!(says(&v, 0).iter().filter(|s| s.contains(LINK)).count(), 1);
     copy(&mut v, "B1", "A1");
     assert_eq!(says(&v, 0), ["A2 A note"]);
     assert!(v.undo());
@@ -111,7 +113,7 @@ fn one_cell_fills_many_and_a_block_repeats() {
     let new: Vec<String> = says(&v, 0).into_iter().filter(|s| s.starts_with('D')).collect();
     assert_eq!(new, ["D1 Why? So.", &format!("D1 {LINK}"), "D2 A note", "D3 Why? So.", &format!("D3 {LINK}"), "D4 A note"]);
     // Part of a link on several cells.
-    v.set_link(0, range("F1:F5"), Some("https://b.example"), None).unwrap();
+    v.set_link(0, range("F1:F5"), Some("https://b.example")).unwrap();
     copy(&mut v, "F4:F8", "H1");
     assert!(says(&v, 0).contains(&"H1:H2 https://b.example".to_string()));
 }
@@ -122,7 +124,7 @@ fn rows_a_filter_hides_leave_theirs() {
     for (r, text) in ["Head", "x", "y", "x", "x"].iter().enumerate() {
         v.set_input(0, CellRef::new(r as u32, 0), text);
     }
-    v.set_link(0, range("A2:A5"), Some("https://a.example"), None).unwrap();
+    v.set_link(0, range("A2:A5"), Some("https://a.example")).unwrap();
     comment(&mut v, "A3", true, "{1}", "hidden");
     comment(&mut v, "A4", true, "{2}", "shown");
     v.toggle_filter(0, range("A1:A5")).unwrap();
@@ -130,6 +132,11 @@ fn rows_a_filter_hides_leave_theirs() {
     copy(&mut v, "A1:A5", "C10");
     let new: Vec<String> = says(&v, 0).into_iter().filter(|s| s.starts_with('C')).collect();
     assert_eq!(new, ["C11:C13 https://a.example", "C12 shown"]);
+    // The last row is hidden, so the one below where the others go isn't part of it.
+    comment(&mut v, "E11", true, "{3}", "below");
+    copy(&mut v, "A2:A3", "E10");
+    assert!(says(&v, 0).contains(&"E11 below".to_string()));
+    assert!(v.copy(0, range("A3"), None).1.is_none());
     // Clearing leaves the hidden row's link, and every comment.
     v.clear_visible(0, range("A2:A5"));
     assert!(says(&v, 0).contains(&"A3 https://a.example".to_string()) && says(&v, 0).contains(&"A4 shown".to_string()));
@@ -143,8 +150,12 @@ fn cells_take_them_to_another_workbook() {
     // As it goes through the clipboard.
     let cells = cells.map(|c| serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap());
     from.cut(0, range("A1:A2"), "cut".into());
-    to.paste(0, range("B2"), &text, cells);
-    from.cut_went("cut");
+    // A CSV file has no place for them.
+    let mut csv = SheetsView::open(b"a,b", "a.csv").unwrap();
+    let again = from.copy(0, range("A1:A2"), Some("cut")).1;
+    assert_eq!(csv.paste_as(0, range("A1"), &text, again, PasteKind::All), None);
+    let went = to.paste_as(0, range("B2"), &text, cells, PasteKind::All);
+    from.cut_went(&went.unwrap());
     assert_eq!(says(&from, 0), Vec::<String>::new());
     let there = [format!("B2 {LINK}"), "B2 Why? So.".into(), "B3 A note".into()];
     let back = SheetsView::open(&to.save().unwrap(), "Book.xlsx").unwrap();
@@ -164,15 +175,14 @@ fn pasted_ones_are_shared() {
         copy(&mut room.views[0], "A1", "C1");
         copy(&mut room.views[1], "A1", "C1");
         copy(&mut room.views[0], "A1", "D1:D3");
-        room.views[1].set_link(0, range("D2"), Some("https://mine.example"), None).unwrap();
+        room.views[1].set_link(0, range("D2"), Some("https://mine.example")).unwrap();
         room.send(first);
         room.send(1 - first);
         room.sync();
         let (a, b) = (says(&room.views[0], 0), says(&room.views[1], 0));
         assert_eq!(a, b);
         assert_eq!(a.iter().filter(|s| s.starts_with("C1")).count(), 2, "{a:?}");
-        let on_d2: Vec<_> = room.views[0].link_at(0, at("D2")).into_iter().collect();
-        assert_eq!(on_d2.len(), 1, "{a:?}");
+        assert_eq!(room.views[0].link_els(0).filter(|(r, _)| r.contains(at("D2"))).count(), 1, "{a:?}");
         let reopened = SheetsView::open(&room.views[0].save().unwrap(), "Book.xlsx").unwrap();
         assert_eq!(says(&reopened, 0), a);
     }

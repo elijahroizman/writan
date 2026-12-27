@@ -9,7 +9,7 @@ import { loadOnDemand, sendOnDemandIfWanted, stopWaiting } from '../onDemand'
 import { BASE_FONTS } from '../preload'
 import type { AltText } from '../alt'
 import type { PaintItem, PaintStyle } from '../paint'
-import { pastedIn, type SheetClipboard } from './clipboard'
+import { cutWent, type SheetClipboard } from './clipboard'
 import type { HeaderPart, PageFields, PageSetup } from './pages'
 import type { SheetsDoc } from '../wasm/office_sheets_wasm'
 
@@ -822,9 +822,9 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   /** Pastes over a range, the selected cells unless it says. `values` leaves formulas and formats behind. */
   paste(data: SheetClipboard, values = false, { r0, c0, r1, c1 } = this.range, sheet = this.state.sheet) {
     if (this.readOnly) return
-    this.doc.pasteCells(sheet, r0, c0, r1, c1, data.text, data.spreadsheet ?? undefined, values)
+    const went = this.doc.pasteCells(sheet, r0, c0, r1, c1, data.text, data.spreadsheet ?? undefined, values)
     this.refresh()
-    if (!values) pastedIn(this, data.spreadsheet)
+    if (went) cutWent(went)
   }
 
   /** The count, sum and average of the selected cells. */
@@ -864,14 +864,15 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     return rules
   }
 
-  /** Links the selected cells to `address`, or takes their links off (null). Says why it can't. `tip` is what
-   * the link says when the pointer rests on it, which stays when it's left out. */
-  setLink(address: string | null, sheet = this.state.sheet, range = this.range, tip?: string): string | null {
-    return this.run<{ error?: string } | null>({ cmd: 'setLink', sheet, range, address, tip })?.error ?? null
+  /** Links the selected cells to `address`, or takes their links off (null). Says why it can't. */
+  setLink(address: string | null, sheet = this.state.sheet, range = this.range): string | null {
+    return this.run<{ error?: string } | null>({ cmd: 'setLink', sheet, range, address })?.error ?? null
   }
 
   /** Puts what a person typed in a cell. An address becomes a link, which undo takes off first. */
   type(sheet: number, row: number, col: number, text: string, inPlace?: boolean) {
+    // Its link goes too.
+    if (!text) return this.run<void>({ cmd: 'clear', sheet, range: { r0: row, c0: col, r1: row, c1: col } })
     this.run({ cmd: 'input', sheet, row, col, text, inPlace })
     if (!text.startsWith('=') && /@|^\s*(https?:|mailto:|www\.)/i.test(text)) this.run({ cmd: 'linkTyped', sheet, row, col })
   }
