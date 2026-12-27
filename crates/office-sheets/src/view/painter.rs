@@ -27,13 +27,14 @@ fn look_at(c: CellRef, start: CellRef, rows: u32, cols: u32) -> usize {
 }
 
 impl SheetsView {
-    /// How the cells of `range` look (JSON), for [`SheetsView::paint_format`].
-    pub fn copy_format(&mut self, sheet: usize, range: Range) -> Option<String> {
+    /// How the cells of `range` look (JSON), for [`SheetsView::paint_format`]. `exact`: just those
+    /// cells, also where they're all of a column or a row.
+    pub fn copy_format(&mut self, sheet: usize, range: Range, exact: bool) -> Option<String> {
         if self.kind == Kind::Csv || self.sheets().get(sheet).is_none() {
             return None;
         }
-        let whole = self.whole_lines(sheet, range);
-        let mut used = self.in_use(sheet, range);
+        let whole = self.whole_lines(sheet, range).filter(|_| !exact);
+        let mut used = if exact { range } else { self.in_use(sheet, range) };
         // A copy of more than this takes the first of them.
         used.end.col = used.end.col.min(used.start.col + 999);
         used.end.row = used.end.row.min(used.start.row + (MAX_TILED / u64::from(used.cols())) as u32 - 1);
@@ -77,12 +78,7 @@ impl SheetsView {
         if look.cells.iter().chain(lines).all(|&i| i == first) && (look.lines.is_none() || self.whole_lines(sheet, at).is_some()) {
             // A block that looks the same all over goes on as much as a block does.
             let at = if look.lines.is_none() && at.start == at.end { self.reaching(at, look.rows, look.cols) } else { at };
-            if self.whole_lines(sheet, at).is_some() {
-                self.format_visible(sheet, at, &whole(first));
-            } else {
-                let cells = self.visible(sheet, at, all_cells(at, MAX_TILED as usize));
-                self.format_cells(sheet, at, cells, &whole(first));
-            }
+            self.paint_all(sheet, at, &whole(first));
             return true;
         }
         let mut at = at;
@@ -106,7 +102,7 @@ impl SheetsView {
                     (line.start.row, line.end.row) = (at.start.row + i, at.start.row + i);
                 }
                 if line.end.row < crate::MAX_ROWS && line.end.col < crate::MAX_COLS {
-                    self.format_visible(sheet, line, &whole(lines[(i % n) as usize]));
+                    self.paint_all(sheet, line, &whole(lines[(i % n) as usize]));
                 }
             }
             // What was copied of their cells goes on once down (or across).
@@ -146,6 +142,16 @@ impl SheetsView {
         }
         self.end_group();
         true
+    }
+
+    /// Gives every cell of `at` one format, and whole columns or rows one of their own.
+    fn paint_all(&mut self, sheet: usize, at: Range, patch: &FormatPatch) {
+        if self.whole_lines(sheet, at).is_some() && self.filtered_out(sheet, at.start.row..=at.end.row).is_empty() {
+            return self.format(sheet, at, patch);
+        }
+        let at = self.in_use(sheet, at);
+        let cells = self.visible(sheet, at, all_cells(at, MAX_TILED as usize));
+        self.format_cells(sheet, at, cells, patch);
     }
 
     /// `rows` by `cols` cells from the first of `at`, as far as the sheet can go.

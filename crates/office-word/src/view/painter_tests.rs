@@ -148,6 +148,10 @@ fn a_paragraph_selected_in_part_stays_as_it_is() {
     let after = saved(&mut v);
     assert_eq!([1, 2, 3].map(|i: usize| after[i].contains("Heading1")), [false, true, false]);
     assert!(after[1].contains(r#"<w:sz w:val="32"/>"#) && after[3].contains(r#"<w:sz w:val="32"/>"#));
+    // Only the break between two paragraphs has no text, and neither of them whole.
+    v.set_selection(Selection { anchor: Pos::new(Path::top(1), 7), focus: Pos::new(Path::top(2), 0) });
+    assert!(v.paint_format(&look, false));
+    assert_eq!(saved(&mut v), after);
     // Copied from part of one to part of another, it's only the text's.
     v.set_selection(Selection { anchor: Pos::new(Path::top(0), 2), focus: Pos::new(Path::top(1), 2) });
     assert!(v.copy_format().unwrap().contains(r#""para":null"#));
@@ -175,6 +179,12 @@ fn links_stay_links_and_lists_go_along() {
     assert!(after[1].contains(r#"<w:numId w:val="3"/>"#) && after[1].contains(r#"<w:ilvl w:val="1"/>"#), "{}", after[1]);
     assert!(after[1].contains(r#"<w:rStyle w:val="Hyperlink"/>"#) && after[1].contains(r#"<w:sz w:val="40"/>"#));
     assert!(after[1].contains("w:hyperlink") && !after[1].split_once("w:hyperlink").unwrap().1.contains("00B050"));
+
+    // A style comes to another document only with a paragraph.
+    let mut other = doc(&format!("<w:p>{}</w:p>", run("", "some text")));
+    select(&mut other, 0, 0, 4);
+    assert!(other.paint_format(&look.replace("ListParagraph", "Quote"), true));
+    assert!(crate::word(&other.doc).unwrap().styles.get("Quote").is_none() && !saved(&mut other)[0].contains("pStyle"));
 
     // In another document that number could be any list, or none.
     let mut other = doc(&format!("<w:p>{}</w:p>", run("", "text")));

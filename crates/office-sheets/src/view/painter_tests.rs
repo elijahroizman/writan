@@ -36,7 +36,7 @@ fn format(v: &SheetsView, at: &str) -> crate::CellFormat {
 }
 
 fn paint(v: &mut SheetsView, from: &str, to: &str) {
-    let look = v.copy_format(0, range(from)).unwrap();
+    let look = v.copy_format(0, range(from), false).unwrap();
     assert!(v.paint_format(0, range(to), &look));
 }
 
@@ -91,6 +91,11 @@ fn whole_columns_take_the_columns_format_and_its_cells() {
     assert!(v.sheets()[0].rows.len() < 10, "no cell in every row");
     v.undo();
     assert!(!format(&v, "D500").font.italic);
+    // As cells, a whole column is a block like any other.
+    let look = v.copy_format(0, range(&whole("B", "B")), true).unwrap();
+    assert!(v.paint_format(0, range(&format!("H2:H{}", last + 1)), &look));
+    assert_eq!((format(&v, "H1"), format(&v, "H2")), (format(&v, "Z1"), format(&v, "B1")));
+    v.undo();
     // One cell's goes on whole columns too.
     paint(&mut v, "A1", &whole("F", "G"));
     assert_eq!(format(&v, "G700"), format(&v, "A1"));
@@ -105,7 +110,7 @@ fn formatting_inside_a_cell_gives_way() {
     paint(&mut v, "A1", "C1");
     let Value::Rich(runs) = &v.sheets()[0].cell(cell("C1")).unwrap().value else { panic!() };
     assert!(runs.iter().all(|r| r.props.is_empty()));
-    assert!(SheetsView::open(b"a,b\n", "a.csv").unwrap().copy_format(0, range("A1")).is_none());
+    assert!(SheetsView::open(b"a,b\n", "a.csv").unwrap().copy_format(0, range("A1"), false).is_none());
 }
 
 /// While shared, the formats reach the other copy, on cells and on whole columns.

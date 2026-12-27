@@ -367,7 +367,7 @@ export function sheetsTool(e: SheetsEngine, name: string, args: Args): Answer {
       if (from && ((r.r1 - r.r0 + 1) % (from.r1 - from.r0 + 1) || (r.c1 - r.c0 + 1) % (from.c1 - from.c0 + 1))) throw new ToolError('range has to hold a whole number of the blocks in like. Give one cell in like for all of range, or a range as big as like.')
       grouped(e, () => {
         if (from) {
-          const look = e.run<string | null>({ cmd: 'copyFormat', sheet: s, range: from })
+          const look = e.run<string | null>({ cmd: 'copyFormat', sheet: s, range: from, exact: true })
           if (look) e.run({ cmd: 'paintFormat', sheet: s, range: r, look })
         }
         if (Object.keys(patch).length) e.run({ cmd: 'format', sheet: s, range: r, patch })
