@@ -7,6 +7,6 @@ pub mod shape;
 pub mod theme;
 
 pub use alt::AltText;
-pub use color::{Color, ColorBase, Rgb, Rgba};
+pub use color::{preset_color, Color, ColorBase, Rgb, Rgba};
 pub use shape::{Fill, Line, ShapeProps, Xfrm};
 pub use theme::{FontScheme, FontSet, Theme};

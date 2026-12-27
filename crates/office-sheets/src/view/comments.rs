@@ -232,7 +232,7 @@ impl CommentView {
 }
 
 impl SheetsView {
-    fn comment_els(&self, sheet: usize) -> impl Iterator<Item = &Element> {
+    pub(super) fn comment_els(&self, sheet: usize) -> impl Iterator<Item = &Element> {
         let root = self.sheets().get(sheet).and_then(|s| s.origin.get());
         root.and_then(|r| r.child(ns::X, LIST)).into_iter().flat_map(Element::elements).filter(|e| e.local == *EACH)
     }
