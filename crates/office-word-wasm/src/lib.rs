@@ -200,6 +200,10 @@ commands! {
         height_emu: i64,
     },
     ResetImageSize,
+    /// The selected picture's or drawing's alt text.
+    AltText {
+        alt: office_core::drawing::AltText,
+    },
     /// Turns the selected drawing to this many degrees.
     TurnDrawing {
         rot: f64,
@@ -1034,6 +1038,7 @@ impl WordDoc {
             Cmd::CropImage { left, top, right, bottom, width_emu, height_emu } => {
                 v.crop_image([left, top, right, bottom], width_emu, height_emu)
             }
+            Cmd::AltText { alt } => v.set_alt_text(&alt),
             Cmd::ResetImageSize => v.reset_image_size(),
             Cmd::PageSetup { width_twips, height_twips, landscape, top, bottom, left, right } => {
                 use office_core::units::Emu;

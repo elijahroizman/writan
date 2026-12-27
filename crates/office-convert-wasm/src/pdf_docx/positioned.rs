@@ -53,6 +53,7 @@ pub(super) fn write(
                 height: Emu::from_points(page.height),
                 name: format!("Page {} artwork", index + 1),
                 description: None,
+                decorative: false,
                 origin: Origin::default(),
             }));
         }

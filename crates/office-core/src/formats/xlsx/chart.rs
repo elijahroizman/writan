@@ -9,7 +9,7 @@ use std::collections::HashSet;
 
 use super::chart_look::{read_look, strokes};
 use super::drawings;
-use crate::drawing::{Fill, Xfrm};
+use crate::drawing::{alt, AltText, Fill, Xfrm};
 use crate::formats::common::{rel_attr, PartRels};
 use crate::model::{
     format_number, ref_numbers, ref_texts, AnchorPoint, Chart, ChartAnchor, ChartGrouping, ChartKind, ChartSeries, ChartSource, Ink,
@@ -37,10 +37,11 @@ pub(super) fn read_charts(pkg: &Package, sheet_part: &str) -> Result<Vec<Chart>>
         let rels = PartRels::new(pkg, &drawing)?;
         for anchor in doc.root.elements() {
             let Some(at) = read_anchor(anchor) else { continue };
-            for (part, within) in charts_in(anchor, &rels) {
+            for (part, within, alt) in charts_in(anchor, &rels) {
                 let Ok(xml) = pkg.xml(&part) else { continue };
                 let Some(mut chart) = read_chart(&xml.root) else { continue };
                 chart.anchor = at;
+                chart.alt = alt;
                 chart.source = Some(ChartSource {
                     drawing: drawing.clone(),
                     part,
@@ -56,15 +57,12 @@ pub(super) fn read_charts(pkg: &Package, sheet_part: &str) -> Result<Vec<Chart>>
     Ok(out)
 }
 
-/// The chart parts an anchor shows, and where in its box each is when they're in a group.
-pub(super) fn charts_in(anchor: &Element, rels: &PartRels) -> Vec<(String, Option<[f64; 4]>)> {
-    fn visit(
-        el: &Element,
-        rels: &PartRels,
-        group: Option<&dyn Fn(Xfrm) -> [f64; 4]>,
-        depth: usize,
-        out: &mut Vec<(String, Option<[f64; 4]>)>,
-    ) {
+/// A chart part, its place in a group, and its alt text.
+type Shown = (String, Option<[f64; 4]>, AltText);
+
+/// The chart parts an anchor shows, where in its box each is when they're in a group, and its alt text.
+pub(super) fn charts_in(anchor: &Element, rels: &PartRels) -> Vec<Shown> {
+    fn visit(el: &Element, rels: &PartRels, group: Option<&dyn Fn(Xfrm) -> [f64; 4]>, depth: usize, out: &mut Vec<Shown>) {
         if depth > 32 {
             return;
         }
@@ -72,7 +70,8 @@ pub(super) fn charts_in(anchor: &Element, rels: &PartRels) -> Vec<(String, Optio
             let place = |x: Option<&Element>| group.and_then(|g| Some(g(Xfrm::parse(x?))).filter(|b| b.iter().all(|v| v.is_finite())));
             if e.is(ns::XDR, "graphicFrame") {
                 let part = frame_chart(e).and_then(|id| rels.part(id)).filter(|p| rels.pkg.has(p));
-                out.extend(part.map(|p| (p, place(e.child(ns::XDR, "xfrm")).filter(|b| b[2] > 0.0 && b[3] > 0.0))));
+                let alt = e.path(ns::XDR, &["nvGraphicFramePr", "cNvPr"]).map(AltText::read).unwrap_or_default();
+                out.extend(part.map(|p| (p, place(e.child(ns::XDR, "xfrm")).filter(|b| b[2] > 0.0 && b[3] > 0.0), alt)));
             } else if e.is(ns::XDR, "grpSp") {
                 let xfrm = e.path(ns::XDR, &["grpSpPr"]).and_then(|p| p.child(ns::A, "xfrm"));
                 let [left, top, width, height] = place(xfrm).unwrap_or([0.0, 0.0, 1.0, 1.0]);
@@ -97,6 +96,15 @@ pub(super) fn charts_in(anchor: &Element, rels: &PartRels) -> Vec<(String, Optio
 /// The relationship of the chart a frame shows.
 fn frame_chart(frame: &Element) -> Option<&str> {
     rel_attr(frame.descendant(ns::C, "chart")?, "id")
+}
+
+/// The non-visual properties of the frame whose chart's relationship `is` the one looked for.
+fn frame_props<'a>(el: &'a mut Element, is: &dyn Fn(&str) -> bool) -> Option<&'a mut Element> {
+    if el.is(ns::XDR, "graphicFrame") {
+        frame_chart(el).filter(|id| is(id))?;
+        return el.child_mut(ns::XDR, "nvGraphicFramePr")?.child_mut(ns::XDR, "cNvPr");
+    }
+    el.elements_mut().find_map(|e| frame_props(e, is))
 }
 
 /// Takes the frames of the charts with these relationships out of an anchor, wherever they're
@@ -217,7 +225,7 @@ pub fn read_chart(root: &Element) -> Option<Chart> {
             *slot = Some(t);
         }
     }
-    Some(Chart { kind, grouping, title, cat_title, val_title, legend, series, anchor: ChartAnchor::default(), source: None })
+    Some(Chart { kind, grouping, title, cat_title, val_title, legend, series, ..Default::default() })
 }
 
 pub(super) fn legend_position(chart: &Element) -> Option<LegendPosition> {
@@ -430,7 +438,7 @@ pub(super) fn write_charts(
     let shown: Vec<Vec<String>> = doc
         .root
         .elements()
-        .map(|a| if read_anchor(a).is_some() { charts_in(a, &rels).into_iter().map(|(p, _)| p).collect() } else { Vec::new() })
+        .map(|a| if read_anchor(a).is_some() { charts_in(a, &rels).into_iter().map(|(p, ..)| p).collect() } else { Vec::new() })
         .collect();
     drop(rels);
     let kept: HashSet<&str> =
@@ -510,6 +518,12 @@ pub(super) fn write_charts(
                 // The charts of a group all have its place.
                 if source.read_as.anchor != chart.anchor {
                     *anchor = anchor.take().map(|a| moved_anchor(a, &chart.anchor));
+                }
+                if let (Some(anchor), true) = (anchor, source.read_as.alt != chart.alt) {
+                    let rels = PartRels::new(pkg, &drawing)?;
+                    if let Some(props) = frame_props(anchor, &|id| rels.part(id).is_some_and(|p| p == source.part)) {
+                        alt::patch(props, chart.alt.description().as_deref(), chart.alt.decorative);
+                    }
                 }
             }
             None => {
@@ -841,17 +855,12 @@ fn new_anchor(chart: &Chart, rid: &str, id: u32) -> Element {
     let mut c = c;
     c.declare(Some("c"), ns::C);
     c.declare(Some("r"), ns::R);
+    let name = format!("Chart {}", id.saturating_sub(1));
+    let mut props = xdr("cNvPr").with_attr("", "id", id.to_string()).with_attr("", "name", name);
+    alt::patch(&mut props, chart.alt.description().as_deref(), chart.alt.decorative);
     let frame = xdr("graphicFrame")
         .with_attr("", "macro", "")
-        .with_child(
-            xdr("nvGraphicFramePr")
-                .with_child(xdr("cNvPr").with_attr("", "id", id.to_string()).with_attr(
-                    "",
-                    "name",
-                    format!("Chart {}", id.saturating_sub(1)),
-                ))
-                .with_child(xdr("cNvGraphicFramePr")),
-        )
+        .with_child(xdr("nvGraphicFramePr").with_child(props).with_child(xdr("cNvGraphicFramePr")))
         .with_child(
             xdr("xfrm")
                 .with_child(Element::new(ns::A, "off").with_attr("", "x", "0").with_attr("", "y", "0"))

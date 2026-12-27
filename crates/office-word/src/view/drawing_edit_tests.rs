@@ -865,3 +865,60 @@ fn text_an_agent_deleted_in_a_box_and_a_person_put_back_is_there_once() {
         assert!(xml.contains(">Boxed<"), "{xml}");
     }
 }
+
+/// Alt text is read, written and cleared on a drawing, in the version for older Words too, and on a
+/// picture in the text, and the rest of the file stays.
+#[test]
+fn alt_text_is_written_as_word_writes_it() {
+    use office_core::drawing::AltText;
+    let alt = |text: &str, decorative| AltText { text: text.into(), decorative };
+    let (mut v, _) = open(
+        &(para("First") + &both(&text_box(20, 100)) + &para("Last"))
+            .replace("<wp:wrapNone/>", r#"<wp:wrapNone/><wp:docPr id="7" name="Box 6"/>"#),
+        "",
+    );
+    assert_eq!(v.alt_text(), None, "text has none");
+    assert!(pick_first(&mut v));
+    let was = body(&mut v);
+    assert_eq!(v.alt_text(), Some(alt("", false)));
+    v.set_alt_text(&alt("  A box of tea ", false));
+    let xml = body(&mut v);
+    assert_eq!((xml.matches(r#"descr="A box of tea""#).count(), xml.matches(r#" alt="A box of tea""#).count()), (1, 1), "{xml}");
+    let mut again = WordView::open(&v.save().unwrap()).unwrap();
+    pick_first(&mut again);
+    assert_eq!(again.alt_text(), Some(alt("A box of tea", false)));
+    v.set_alt_text(&alt("A box of tea", true));
+    let xml = body(&mut v);
+    assert!(xml.contains("decorative") && !xml.contains("A box of tea"), "{xml}");
+    assert_eq!(v.alt_text(), Some(alt("", true)));
+    v.undo();
+    assert_eq!(v.alt_text(), Some(alt("A box of tea", false)));
+    v.set_alt_text(&alt("", false));
+    assert_eq!(body(&mut v), was, "cleared, it's as it was");
+
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
+    v.insert_image(vec![0u8; 4], "image/png", 10.0, 10.0);
+    let end = v.selection().focus.offset;
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), end) });
+    for want in [alt("", true), alt("A dog", false)] {
+        v.set_alt_text(&want);
+        assert_eq!(v.state().alt, Some(want.clone()));
+        let mut again = WordView::open(&v.save().unwrap()).unwrap();
+        again.set_selection(v.selection().clone());
+        assert_eq!(again.alt_text(), Some(want));
+        // One read from a file changes too.
+        again.set_alt_text(&alt("Two dogs", false));
+        assert!(body(&mut again).contains(r#"descr="Two dogs""#));
+    }
+}
+
+/// Selects the drawing in the first paragraph that has one.
+fn pick_first(v: &mut WordView) -> bool {
+    let at = |b: &Block| match b {
+        Block::Paragraph(p) => p.content.iter().position(|i| matches!(i, Inline::Raw { xml } if super::drawings::count(xml) > 0)),
+        _ => None,
+    };
+    let Some((block, inline)) = v.body().iter().enumerate().find_map(|(i, b)| Some((i as u32, at(b)?))) else { return false };
+    v.pick(DrawingId { path: Path::top(block), inline, nth: 0 });
+    true
+}

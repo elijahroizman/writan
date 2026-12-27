@@ -4,6 +4,8 @@
 //! in the text is, with a note of it in [`WordView::picked`]. Without that note the same selection is
 //! text that happens to hold an anchor, and deleting it leaves the drawing: its anchor doesn't show.
 
+use office_core::drawing::{alt, AltText};
+use office_core::formats::dml::set_opt;
 use office_core::model::{Block, Inline, MediaData, Paragraph};
 use office_core::xml::{ns, Element, Node};
 use office_engine::edit::{self, Splice};
@@ -120,6 +122,14 @@ pub(super) fn places_in(xml: &Element) -> Vec<Place> {
 pub(super) fn at_mut<'a>(mut el: &'a mut Element, at: &[usize]) -> Option<&'a mut Element> {
     for &k in at {
         let Some(Node::Element(e)) = el.children.get_mut(k) else { return None };
+        el = e;
+    }
+    Some(el)
+}
+
+fn at<'a>(mut el: &'a Element, at: &[usize]) -> Option<&'a Element> {
+    for &k in at {
+        let Some(Node::Element(e)) = el.children.get(k) else { return None };
         el = e;
     }
     Some(el)
@@ -443,6 +453,60 @@ impl WordView {
             }
         }) {
             self.record(vec![s], None, kind);
+        }
+    }
+
+    /// The selected picture's or drawing's alt text. `None` with neither selected, and for one whose
+    /// description says what Writan made it from: a linked chart, an equation.
+    pub fn alt_text(&self) -> Option<AltText> {
+        let alt = match self.selected_image() {
+            Some((_, _, img)) => AltText::new(img.description.as_deref(), img.decorative),
+            None => {
+                let id = self.selected_drawing()?;
+                let Inline::Raw { xml } = &pos::para(self.blocks(self.story), &id.path)?.content[id.inline] else { return None };
+                let place = places_in(xml).into_iter().nth(id.nth)?;
+                let el = at(xml, &place.at)?;
+                match el.child(ns::WP, "docPr") {
+                    Some(props) => AltText::read(props),
+                    None => AltText::new(el.attr("alt"), false),
+                }
+            }
+        };
+        let own = [super::EXCEL_LINK_PREFIX, super::LATEX_MATH_PREFIX].iter().any(|tag| alt.text.starts_with(tag));
+        (!own).then_some(alt)
+    }
+
+    pub fn set_alt_text(&mut self, alt: &AltText) {
+        if self.alt_text().is_none() {
+            return;
+        }
+        let description = alt.description();
+        if self.selected_image().is_some() {
+            return self.change_image(&|img| {
+                img.description = description.clone();
+                img.decorative = alt.decorative;
+            });
+        }
+        let Some(id) = self.selected_drawing() else { return };
+        let root = self.blocks_mut(self.story);
+        let splice = edit::change_para(root, &id.path, |p| {
+            let Some(Inline::Raw { xml }) = p.content.get_mut(id.inline) else { return };
+            let Some(place) = places_in(xml).into_iter().nth(id.nth) else { return };
+            for path in [Some(place.at), place.twin].into_iter().flatten() {
+                match at_mut(xml, &path) {
+                    Some(el) if el.in_ns(ns::WP) => {
+                        if let Some(props) = el.child_mut(ns::WP, "docPr") {
+                            alt::patch(props, description.as_deref(), alt.decorative);
+                        }
+                    }
+                    // An older Word's shape can't be marked decorative.
+                    Some(el) => set_opt(el, "alt", description.clone()),
+                    None => {}
+                }
+            }
+        });
+        if let Some(s) = splice {
+            self.record(vec![s], None, None);
         }
     }
 

@@ -56,6 +56,7 @@ import type { ReactNode } from 'react'
 import { memo, useEffect, useState } from 'react'
 import { useCollab } from '../../collab/state'
 import { Act, ActGrid, BlockRow, Count, FormatPainter, InspectorBlocks, Tools } from '../blocks'
+import { AltTextSection } from '../AltText'
 import { CheckSection } from '../../check/CheckSection'
 import type { MenuEntry } from '../../components/ui'
 import { withKeys } from '../../state/shortcuts'
@@ -185,7 +186,10 @@ export function Inspector({
             count > 1 ? (
               <MultiObjectsSection deck={deck} count={count} onArrange={onArrange} canArrange={canArrange} />
             ) : el ? (
-              <ArrangeSection deck={deck} el={el} update={update} onArrange={onArrange} canArrange={canArrange} onCrop={onCrop} onEdit={onEditImage} />
+              <>
+                <ArrangeSection deck={deck} el={el} update={update} onArrange={onArrange} canArrange={canArrange} onCrop={onCrop} onEdit={onEditImage} />
+                {el.alt && <AltTextSection key={`${activeIndex}:${el.id}`} alt={el.alt} open={el.type === 'image'} onChange={(alt) => engine.run({ cmd: 'altText', id: Number(el.id), alt })} />}
+              </>
             ) : null,
           link: count === 1 && el ? <LinkSection engine={engine} elId={el.id} url={el.link?.url} onPlayVideo={onPlayVideo} /> : null,
           slide:

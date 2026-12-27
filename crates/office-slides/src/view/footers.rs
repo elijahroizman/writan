@@ -333,6 +333,7 @@ impl SlidesView {
             id,
             name: format!("{name} {}", id.saturating_sub(1)),
             description: None,
+            decorative: false,
             hidden: false,
             shape: Default::default(),
             placeholder: Some(Ph { kind: Some(kind.to_string()), index }),

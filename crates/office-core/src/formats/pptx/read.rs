@@ -1,5 +1,5 @@
 use super::is_tree_props;
-use crate::drawing::{ShapeProps, Xfrm};
+use crate::drawing::{alt::is_decorative, ShapeProps, Xfrm};
 use crate::formats::common::{expect_root, read_theme, rel_attr, shell, PartRels};
 use crate::formats::dml::{read_paragraph, read_text_body};
 use crate::model::{Block, Body, Cell, Document, Frame, FrameContent, Image, Kind, Placeholder, Row, Slide, SlideSize, Table};
@@ -161,6 +161,7 @@ fn read_frame(el: &Element, rels: &PartRels, doc: &mut Document) -> Frame {
         id: c_nv.and_then(|c| c.attr("id")).and_then(|i| i.parse().ok()).unwrap_or(0),
         name: c_nv.and_then(|c| c.attr("name")).unwrap_or("").to_string(),
         description: c_nv.and_then(|c| c.attr("descr")).map(str::to_string),
+        decorative: c_nv.is_some_and(is_decorative),
         hidden: c_nv.and_then(|c| c.attr("hidden")).and_then(parse_bool).unwrap_or(false),
         shape: ShapeProps::default(),
         placeholder,
@@ -208,6 +209,7 @@ fn read_frame(el: &Element, rels: &PartRels, doc: &mut Document) -> Frame {
                     height: xfrm.height,
                     name: frame.name.clone(),
                     description: frame.description.clone(),
+                    decorative: frame.decorative,
                     origin: Default::default(),
                 },
             };

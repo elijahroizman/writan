@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::drawing::Theme;
+use crate::drawing::{alt, AltText, Theme};
 use crate::formats::common::{main_type, origin_as, put_if_changed, rel_attr, Out, PartCtx};
 use crate::formats::dml::{write_paragraph, write_text_body};
 use crate::model::{Block, Body, Document, Frame, FrameContent, Image, Kind, MediaData, Placeholder, Slide, SlideSize, Table};
@@ -460,6 +460,9 @@ fn write_frame(frame: &Frame, ctx: &mut PartCtx, out: &mut Out, ids: &mut FrameI
         }
         FrameContent::Raw { .. } => return Ok(None),
     };
+    if let FrameContent::Raw { .. } = &frame.content {
+        patch_alt(&mut el, frame);
+    }
     // Keep unknown action links and all attributes of unchanged hyperlinks intact.
     if let Some(nv) = el
         .children
@@ -477,6 +480,22 @@ fn write_frame(frame: &Frame, ctx: &mut PartCtx, out: &mut Out, ids: &mut FrameI
         el = wrap_equations(el, frame, id);
     }
     Ok(Some(el))
+}
+
+/// Puts alt text that changed on an object that's otherwise kept as it was, in each version of it
+/// there is.
+fn patch_alt(el: &mut Element, frame: &Frame) {
+    let was = el.descendant(ns::P, "cNvPr").map(AltText::read).unwrap_or_default();
+    if was == AltText::new(frame.description.as_deref(), frame.decorative) {
+        return;
+    }
+    if el.in_ns(ns::MC) {
+        return el.elements_mut().flat_map(Element::elements_mut).for_each(|version| patch_alt(version, frame));
+    }
+    let nv = el.elements_mut().find(|e| e.in_ns(ns::P) && e.local.starts_with("nv"));
+    if let Some(c) = nv.and_then(|nv| nv.child_mut(ns::P, "cNvPr")) {
+        alt::patch(c, frame.description.as_deref(), frame.decorative);
+    }
 }
 
 /// PowerPoint only opens a shape or table with an equation (`a14:m`) in its text when it's wrapped:
@@ -566,12 +585,7 @@ fn patch_nv(el: &mut Element, nv: &str, frame: &Frame, id: u32) {
     if c.attr("name") != Some(frame.name.as_str()) {
         c.set_attr("", "name", &frame.name);
     }
-    match &frame.description {
-        Some(d) => c.set_attr("", "descr", d),
-        None => {
-            c.remove_attr("", "descr");
-        }
-    }
+    alt::patch(c, frame.description.as_deref(), frame.decorative);
     let hidden = c.attr("hidden").and_then(crate::units::parse_bool).unwrap_or(false);
     if hidden != frame.hidden {
         if frame.hidden {

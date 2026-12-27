@@ -5,7 +5,7 @@
 
 import { dateField } from '../../engine/dates'
 import type { Element, Footers, SlidesEngine } from '../../engine/slides/engine'
-import { type Answer, type Args, bool, BOX, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, int, need, num, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
+import { ALT, altArg, altNow, type Answer, type Args, bool, BOX, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, int, need, num, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
 import { boxesLike } from '../../check/titles'
 import { draw, type Mark, naturalSize } from './picture'
 import { pictureBytes, pictureType, scaledPicture } from './pictures'
@@ -154,7 +154,7 @@ export const SLIDES_TOOLS: Tool[] = [
   {
     name: 'edit_shape',
     description:
-      'PowerPoint: moves, resizes, rotates, flips or restacks a shape, sets its fill and outline or copies another shape’s look, or sets its slideshow link. Give only what changes. Returns where it is and what it overlaps.',
+      'PowerPoint: moves, resizes, rotates, flips or restacks a shape, sets its fill and outline or copies another shape’s look, or sets its slideshow link or alt text. Give only what changes. Returns where it is and what it overlaps.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -172,6 +172,7 @@ export const SLIDES_TOOLS: Tool[] = [
         outline,
         outline_width: { type: 'number', description: 'In points.' },
         link: { type: 'string', description: 'A web address, or "" for none.' },
+        ...ALT,
       },
       required: ['document', 'slide', 'shape'],
     },
@@ -251,6 +252,7 @@ export function shapeLine(el: Element, depth = 1): string {
   }
   if (el.table) looks.push(`${el.table.rows} rows × ${el.table.columns} columns`)
   if (el.link?.url) looks.push(`links to ${el.link.url}`)
+  if (altNow(el.alt)) looks.push(altNow(el.alt))
   bits.push(`: ${looks.join('; ')}`)
   if (el.text) bits.push(` — “${el.text.replace(/\n/g, ' / ')}”`)
   return bits.join('')
@@ -716,7 +718,8 @@ function editShape(e: SlidesEngine, args: Args): Answer {
   if (like) pick(e, [like])
   const look = like && e.copyFormat()
   if (like && !look) throw new ToolError(`Shape "${like}" has no look to copy.`)
-  if (!move && !format && !like) throw new ToolError('Give what to change: x, y, width, height, rotation, flip_horizontal, flip_vertical, layer, like, fill, outline, outline_width or link.')
+  const alt = altArg(args, el.alt)
+  if (!move && !format && !like && !alt) throw new ToolError('Give what to change: x, y, width, height, rotation, flip_horizontal, flip_vertical, layer, like, fill, outline, outline_width, link, alt_text or decorative.')
   grouped(e, () => {
     move?.()
     if (look) {
@@ -724,6 +727,7 @@ function editShape(e: SlidesEngine, args: Args): Answer {
       e.paintFormat(look, false)
     }
     format?.()
+    if (alt) e.run({ cmd: 'altText', id: Number(id), alt })
   })
   return { text: move ? 'Moved.' : 'Formatted.', after: afterShape(e, i, id, true) }
 }
@@ -779,6 +783,7 @@ async function addPicture(e: SlidesEngine, args: Args, local: boolean): Promise<
   // The slide is found once the picture has loaded, as when any edit starts.
   const i = slideIndex(e, int(args, 'slide'))
   e.run({ cmd: 'setActive', index: i })
+  const alt = altArg(args, { text: '', decorative: false })
   const id = grouped(e, () => {
     const id = e.doc.insertImage(pic.bytes, pic.type, pic.width, pic.height, str(args, 'name') ?? got.name)
     e.refresh()
@@ -789,6 +794,7 @@ async function addPicture(e: SlidesEngine, args: Args, local: boolean): Promise<
       const y = num(args, 'y') ?? (e.height - b.h) / 2
       e.run({ cmd: 'setBox', id: Number(id), x, y, w: b.w, h: b.h, rot: 0 })
     }
+    if (alt) e.run({ cmd: 'altText', id: Number(id), alt })
     pick(e, [id])
     return id
   })

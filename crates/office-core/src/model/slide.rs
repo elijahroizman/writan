@@ -98,6 +98,9 @@ pub struct Frame {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// It's only decoration, so it has no alt text and screen readers pass over it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub decorative: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
     /// Position, size, outline, fill and line.
@@ -184,6 +187,7 @@ impl Frame {
             id,
             name: format!("TextBox {id}"),
             description: None,
+            decorative: false,
             hidden: false,
             shape: ShapeProps { xfrm: Some(xfrm), preset: Some("rect".into()), ..Default::default() },
             placeholder: None,
@@ -531,6 +535,7 @@ fn hash_frame(f: &Frame, h: &mut FxHash) {
     f.id.hash(h);
     f.name.hash(h);
     f.description.hash(h);
+    f.decorative.hash(h);
     f.hidden.hash(h);
     hash_shape(&f.shape, h);
     match &f.placeholder {
