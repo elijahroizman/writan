@@ -1,13 +1,13 @@
 //! How a Word paragraph or table looks: styles, lists, fields and pictures turned into what the
 //! engine lays out.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::Hash;
 use std::sync::Arc;
 
 use office_core::drawing::{Color, Rgb, Rgba, Theme};
 use office_core::formats::docx::{read_shading, val};
-use office_core::model::{Align, Block, Document, Inline, LineSpacing, ParaProps, Paragraph, RunProps, Table};
+use office_core::model::{Align, Block, Cell, Document, Inline, LineSpacing, ParaProps, Paragraph, RunProps, Table};
 use office_core::symbols;
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
@@ -338,20 +338,18 @@ impl<'a> WordResolver<'a> {
         let mut path = path.clone();
         while let Some((table_path, row, col)) = path.cell() {
             let Block::Table(t) = blocks_at(self.story, table_path.container())?.get(table_path.block() as usize)? else { return None };
-            let fill = t.rows.get(row as usize)?.cells.get(col as usize)?.fill.as_ref().map(|c| paint_color(self.theme(), c).rgb);
-            let from_style = || {
-                let key = (t.origin.id(), t.style.clone());
-                if !self.specs.table_styles.contains_key(&key) {
-                    let look = self.table_style(t);
-                    self.specs.table_styles.insert(key.clone(), look);
-                }
-                let look = &self.specs.table_styles[&key];
-                let parts = cell_parts(t, look.bands, row as usize, col as usize);
-                let part = parts.iter().find_map(|p| look.parts.get(p.name)?.shading.as_ref());
-                part.or(look.shading.as_ref()).and_then(Option::as_ref).map(|c| paint_color(self.theme(), c).rgb)
-            };
-            if let Some(fill) = fill.or_else(from_style) {
-                return Some(fill);
+            let cell = t.rows.get(row as usize)?.cells.get(col as usize)?;
+            let key = (t.origin.id(), t.style.clone());
+            if !self.specs.table_styles.contains_key(&key) {
+                let look = self.table_style(t);
+                self.specs.table_styles.insert(key.clone(), look);
+            }
+            let look = &self.specs.table_styles[&key];
+            let parts = cell_parts(t, look.bands, row as usize, col as usize);
+            let part = parts.iter().find_map(|p| look.parts.get(p.name)?.shading.as_ref());
+            let fill = cell_shading(cell, part.or(look.shading.as_ref())).map(|c| paint_color(self.theme(), c).rgb);
+            if fill.is_some() {
+                return fill;
             }
             path = table_path;
         }
@@ -427,6 +425,12 @@ pub(super) fn drop_cap(p: &Paragraph) -> Option<DropCap> {
     Some(DropCap { margin, lines, gap })
 }
 
+/// What's behind a cell: its own color, or its style's, unless it says it has none.
+fn cell_shading<'a>(cell: &'a Cell, style: Option<&'a Option<Color>>) -> Option<&'a Color> {
+    let own = || cell.origin.get().and_then(|o| o.path(ns::W, &["tcPr", "shd"]));
+    cell.fill.as_ref().or_else(|| style?.as_ref().filter(|_| own().is_none_or(|s| read_shading(s).is_some())))
+}
+
 /// Which of two cells' lines shows where they meet, as Word picks: one a cell has of its own over the table's,
 /// then the wider, then the darker.
 fn heavier<'a>(a: (&'a Option<BorderLine>, bool), b: (&'a Option<BorderLine>, bool)) -> Option<&'a BorderLine> {
@@ -454,30 +458,32 @@ fn settle_borders(t: &Table, cells: &mut [Vec<CellLook>], own: &[[bool; 4]]) {
             Some((r, c))
         }
     };
-    // For each side of a cell, the line it has beside each cell it meets there, and which side of that it is.
-    type Side = (usize, usize, usize);
-    let mut met: HashMap<Side, Vec<(Option<BorderLine>, Side)>> = HashMap::new();
+    // For each side of a cell, its line beside each row or column the cell is over.
+    let mut along: BTreeMap<(usize, usize, usize), Vec<Option<BorderLine>>> = BTreeMap::new();
     for (r, row) in t.rows.iter().enumerate() {
         for (c, cell) in row.cells.iter().enumerate().filter(|(_, cell)| !cell.covered) {
             let (down, across) = (cell.row_span.max(1) as usize, cell.col_span.max(1) as usize);
-            let right = (r..r + down).filter_map(|r| at(r, c + across)).map(|(r, c)| (1, (r, c, 3)));
-            let below = (c..c + across).filter_map(|c| at(r + down, c)).map(|(r, c)| (2, (r, c, 0)));
-            let mut last = None;
-            for (side, other) in right.chain(below).filter(|m| last.replace(*m) != Some(*m)) {
-                let line = |(r, c, side): Side| (&cells[r][c].borders[side], own[starts[r] + c][side]);
-                let won = heavier(line((r, c, side)), line(other)).cloned();
-                met.entry((r, c, side)).or_default().push((won.clone(), other));
-                met.entry(other).or_default().push((won, (r, c, side)));
+            let right = (0..down).filter_map(|k| at(r + k, c + across).map(|o| (k, 1, o, 3, r + k - o.0)));
+            let below = (0..across).filter_map(|k| at(r + down, c + k).map(|o| (k, 2, o, 0, c + k - o.1)));
+            for (k, side, other, theirs, their_k) in right.chain(below) {
+                let line = |(r, c): (usize, usize), side: usize| (&cells[r][c].borders[side], own[starts[r] + c][side]);
+                let won = heavier(line((r, c), side), line(other, theirs)).cloned();
+                for ((r, c), side, k) in [((r, c), side, k), (other, theirs, their_k)] {
+                    let cell = &t.rows[r].cells[c];
+                    let long = if side % 2 == 0 { cell.col_span } else { cell.row_span }.max(1) as usize;
+                    let all = along.entry((r, c, side)).or_insert_with(|| vec![cells[r][c].borders[side].clone(); long]);
+                    if let Some(at) = all.get_mut(k) {
+                        at.clone_from(&won);
+                    }
+                }
             }
         }
     }
-    let one = |side: &Side| met[side].windows(2).all(|w| w[0].0 == w[1].0);
-    for ((r, c, side), beside) in &met {
-        if one(&(*r, *c, *side)) {
-            cells[*r][*c].borders[*side].clone_from(&beside[0].0);
-        } else if beside.iter().all(|(_, other)| one(other)) {
-            // Beside several cells with lines that differ, theirs are drawn.
-            cells[*r][*c].borders[*side] = None;
+    for ((r, c, side), lines) in along {
+        if lines.windows(2).all(|w| w[0] == w[1]) {
+            cells[r][c].borders[side] = lines.into_iter().next().flatten();
+        } else {
+            cells[r][c].splits.push((side, lines));
         }
     }
 }
@@ -1702,15 +1708,7 @@ impl WordResolver<'_> {
                         if let Some(own) = tc_pr.and_then(|p| p.child(ns::W, "tcBorders")) {
                             over(&mut borders, &mut own_lines, &Borders::read(own));
                         }
-                        let fill = cell
-                            .fill
-                            .as_ref()
-                            .or_else(|| {
-                                // A cell can say it has none, too.
-                                let clear = tc_pr.and_then(|p| p.child(ns::W, "shd")).is_some_and(|s| read_shading(s).is_none());
-                                fill.as_ref().and_then(Option::as_ref).filter(|_| !clear)
-                            })
-                            .map(|f| paint_color(theme, f).css());
+                        let fill = cell_shading(cell, fill.as_ref()).map(|f| paint_color(theme, f).css());
                         let mut margins = default_margins;
                         if let Some(m) = tc_pr.and_then(|p| p.child(ns::W, "tcMar")) {
                             let get = |names: &[&str]| {
@@ -1738,6 +1736,7 @@ impl WordResolver<'_> {
                         own.push(own_lines);
                         CellLook {
                             fill,
+                            splits: Vec::new(),
                             borders: [line(&borders.top), line(&borders.right), line(&borders.bottom), line(&borders.left)],
                             diagonals: [line(&borders.down), line(&borders.up)],
                             margins,

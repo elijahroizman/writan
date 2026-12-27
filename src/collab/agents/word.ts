@@ -930,7 +930,7 @@ function editTableStyle(e: WordEngine, paras: Para[], args: Args, at: At): Answe
       if (line !== undefined) oneOf(line, LINES.map((x) => x.value), 'border_line')
       const as = (b?: { line: string; size: number; color: string }) => ({
         line: line ?? b?.line ?? 'single',
-        size: width === undefined ? Math.max(b?.size ?? 4, LINES.find((x) => x.value === line)?.size ?? 4) : Math.round(width * 8),
+        size: width === undefined ? Math.max(b?.size ?? 4, LINES.find((x) => x.value === line)?.size ?? 0) : Math.round(width * 8),
         color: colorOf('border_color') || b?.color || 'auto',
       })
       if (wanted) {
