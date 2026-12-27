@@ -184,6 +184,17 @@ pub(super) fn shown(slide: &Slide) -> Shown {
     }
 }
 
+/// How a layout's placeholder for a footer says its size, and its place.
+pub(super) fn place_of(kind: &str) -> Option<(&'static str, u32)> {
+    KINDS.iter().find(|k| k.ph == kind).map(|k| (k.size, k.index))
+}
+
+/// The field a layout's footer has in it as an example.
+pub(super) fn example(kind: &str) -> Option<Element> {
+    let k = KINDS.iter().find(|k| k.ph == kind && !k.field.is_empty())?;
+    Some(field(if kind == NUMBER { NUMBER_ID } else { DATE_ID }, k.field, if kind == NUMBER { "‹#›" } else { "" }, None))
+}
+
 impl SlidesView {
     /// Whether title slides show footers.
     pub fn on_titles(&self) -> bool {
@@ -465,8 +476,7 @@ impl SlidesView {
             parts.extend(self.add_place(&master, place, place.index - 8, true));
         }
         parts.extend(self.add_place(layout, place, index, false));
-        let changed: Vec<String> = parts.iter().map(|(part, ..)| part.clone()).collect();
-        self.templates_changed(&changed);
+        self.templates_changed(&parts);
         parts
     }
 
@@ -499,7 +509,7 @@ impl SlidesView {
     }
 
     fn add_place(&mut self, part: &str, place: &Kind, index: u32, master: bool) -> Option<Changed> {
-        let Kind { ph: kind, name, size, field: field_kind, x, width, align, .. } = *place;
+        let Kind { ph: kind, name, size, x, width, align, .. } = *place;
         let slide = self.slide_size();
         // PowerPoint has them at two thirds of the size of other text, 12 points.
         let default = crate::template(&self.doc, Some(part)).filter(|_| master).and_then(|t| t.other.first()?.1.size);
@@ -539,11 +549,9 @@ impl SlidesView {
             list.push(Element::new(ns::A, "lvl1pPr").with_attr("", "algn", align).with_child(look));
         }
         let mut p = Element::new(ns::A, "p");
-        match kind {
-            NUMBER => p.push(field(NUMBER_ID, field_kind, "‹#›", None)),
-            DATE => p.push(field(DATE_ID, field_kind, "", None)),
-            _ => &mut p,
-        };
+        if let Some(field) = example(kind) {
+            p.push(field);
+        }
         sp.push(Element::new(ns::P, "txBody").with_child(body).with_child(list).with_child(p));
         let at = tree.children.iter().position(|n| matches!(n, office_core::xml::Node::Element(e) if e.is(ns::P, "extLst")));
         tree.children.insert(at.unwrap_or(tree.children.len()), office_core::xml::Node::Element(sp));

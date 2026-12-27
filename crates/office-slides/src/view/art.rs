@@ -62,6 +62,15 @@ impl ArtSet {
         ArtSet { parts }
     }
 
+    /// Reads one layout or master again.
+    pub fn read_part(&mut self, doc: &Document, part: &str) {
+        let (Some(pkg), Some(t)) = (&doc.package, crate::template(doc, Some(part))) else { return };
+        if let Some(art) = read_art(pkg, part, &mut Document::new(Kind::Slides)) {
+            let art = Art { part: part.to_string(), master: t.master.clone(), is_layout: t.layout_type.is_some(), ..art };
+            self.parts.insert(part.to_string(), art);
+        }
+    }
+
     pub fn get(&self, part: Option<&str>) -> Option<&Art> {
         self.parts.get(part?)
     }
@@ -69,6 +78,9 @@ impl ArtSet {
     /// A slide's layout and master art.
     pub fn chain(&self, layout: Option<&str>) -> (Option<&Art>, Option<&Art>) {
         let l = self.get(layout);
+        if l.is_some_and(|l| !l.is_layout) {
+            return (None, l);
+        }
         let m = l.and_then(|l| self.get(l.master.as_deref())).or_else(|| self.parts.values().find(|a| !a.is_layout));
         (l, m)
     }

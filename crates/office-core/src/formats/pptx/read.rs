@@ -93,6 +93,14 @@ pub fn shape_frame(pkg: &Package, part: &str, shape: &Element) -> Option<Frame> 
     Some(read_frame(shape, &PartRels::new(pkg, part).ok()?, &mut Document::new(Kind::Slides)))
 }
 
+/// A layout or master as a slide, with every shape on it, for editing it as one.
+pub fn read_template(pkg: &Package, part: &str, doc: &mut Document) -> Result<Slide> {
+    let mut slide = read_slide(pkg, part, doc)?;
+    slide.layout = None;
+    slide.read_as = crate::model::Fingerprint::default();
+    Ok(slide)
+}
+
 fn read_slide(pkg: &Package, part: &str, doc: &mut Document) -> Result<Slide> {
     let xml = pkg.xml(part)?;
     let rels = PartRels::new(pkg, part)?;

@@ -52,6 +52,8 @@ pub struct Deck {
     text: Option<Element>,
     /// Each layout's and master's markup, by part.
     templates: Vec<(String, Arc<XmlDoc>)>,
+    /// They as slides, when that's what they were here, for taking the change back.
+    designs: Vec<Slide>,
     pub(super) slides: Vec<Slide>,
 }
 
@@ -239,6 +241,7 @@ impl Change {
             size: self.to,
             text: self.text(deck.text.as_ref()),
             templates: deck.templates.iter().map(|(part, xml)| (part.clone(), Arc::new(self.template(xml)))).collect(),
+            designs: Vec::new(),
             slides: self.slides(&deck.slides),
         }
     }
@@ -458,6 +461,7 @@ impl SlidesView {
             size: self.slide_size(),
             text: self.doc.origin.get().and_then(|o| o.child(ns::P, "defaultTextStyle")).cloned(),
             templates: parts.filter_map(|part| pkg?.xml_shared(&part).ok().map(|xml| (part, xml))).collect(),
+            designs: pkg.and_then(|_| crate::ppt(&self.doc)).map(|p| p.designs.clone()).unwrap_or_default(),
             slides: self.slides().to_vec(),
         }
     }
@@ -511,6 +515,13 @@ impl SlidesView {
         }
         crate::ppt_mut(&mut self.doc).default_text = crate::templates::levels(deck.text.as_ref());
         self.put_templates(deck.templates.iter().map(|(part, xml)| (part, xml)));
+        for (part, slide) in deck.designs.iter().filter_map(|s| Some((s.part.as_deref()?, s))) {
+            if let Some(at) = self.design_index(part) {
+                if let Some(s) = crate::ppt_mut(&mut self.doc).designs.get_mut(at) {
+                    *s = slide.clone();
+                }
+            }
+        }
         // The page reads the size again with the theme.
         self.theme_ver += 1;
         self.touch_all();
@@ -525,27 +536,29 @@ impl SlidesView {
                     continue;
                 }
                 let kind = pkg.content_type(part).unwrap_or(types::PPTX_LAYOUT).to_string();
+                let Ok(was) = pkg.xml_shared(part) else { continue };
                 pkg.put_xml(part, xml, &kind);
-                changed.push(part.clone());
+                changed.push((part.clone(), was, xml.clone()));
             }
         }
         self.templates_changed(&changed);
     }
 
     /// Reads layouts and masters again whose markup changed.
-    pub(super) fn templates_changed(&mut self, parts: &[String]) {
+    pub(super) fn templates_changed(&mut self, parts: &[super::footers::Changed]) {
         if parts.is_empty() {
             return;
         }
         if let Some(pkg) = self.doc.package.clone() {
             for t in &mut crate::ppt_mut(&mut self.doc).templates {
-                if let Some(new) = parts.contains(&t.part).then(|| Template::read(&pkg, &t.part).ok()).flatten() {
+                if let Some(new) = parts.iter().any(|(part, ..)| *part == t.part).then(|| Template::read(&pkg, &t.part).ok()).flatten() {
                     *t = new;
                 }
             }
         }
         self.art = ArtSet::read(&self.doc);
         self.cache.clear();
+        self.designs_changed(parts);
     }
 
     /// The deck as `now`, where it's still as `from` says, and otherwise resized from what it is.

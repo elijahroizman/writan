@@ -2283,3 +2283,108 @@ fn copies_of_slides_go_in_the_section_theyre_put_in() {
     assert_eq!(counts(&v), [2, 0, 2]);
     assert_eq!(counts(&SlidesView::open(&v.save().unwrap()).unwrap()), [2, 0, 2]);
 }
+
+/// A themed deck, with its layouts read as slides.
+fn themed() -> SlidesView {
+    let mut v = SlidesView::blank();
+    v.apply_theme("Harbor").unwrap();
+    let mut v = SlidesView::open(&v.save().unwrap()).unwrap();
+    v.load_designs();
+    v
+}
+
+fn design(v: &SlidesView, name: &str) -> usize {
+    v.design_infos().into_iter().find(|d| d.name == name && !d.master || name == "master" && d.master).unwrap().index
+}
+
+/// Every layout's and master's markup, in order, and the masters' lists.
+fn design_parts(b: &[u8]) -> Vec<(String, String)> {
+    let pkg = office_core::opc::Package::read(b).unwrap();
+    let mut parts: Vec<String> =
+        pkg.part_names().filter(|p| p.contains("slideLayout") || p.contains("slideMaster")).map(str::to_string).collect();
+    parts.sort();
+    parts.into_iter().map(|p| (p.clone(), String::from_utf8_lossy(pkg.part(&p).unwrap()).into_owned())).collect()
+}
+
+#[test]
+fn formatting_on_a_master_reaches_the_slides_that_inherit_it() {
+    let mut v = themed();
+    let original = v.save().unwrap();
+    let size = |v: &SlidesView, slide: usize| laid_out(v, slide)[0].1;
+    let (first, second) = (size(&v, 0), size(&v, 1));
+    let master = design(&v, "master");
+    v.set_active(master);
+    let title =
+        v.slide(master).unwrap().frames.iter().find(|f| f.placeholder.as_ref().unwrap().kind.as_deref() == Some("title")).unwrap().id;
+    v.select_frames(vec![title]);
+    v.text_style(&serde_json::from_value(serde_json::json!({ "fontSize": 61, "underline": true })).unwrap());
+    // Harbor's layouts each say their own size, but not underlines.
+    let lined = |v: &SlidesView| crate::resolve(&v.doc, &v.slides()[1], &v.slides()[1].frames[0]).paragraphs[0].1[0].underline.is_some();
+    assert_eq!((size(&v, 0), size(&v, 1), lined(&v)), (first, second, true));
+    let bytes = v.save().unwrap();
+    let xml = design_parts(&bytes).into_iter().find(|(p, _)| p.contains("slideMaster") && !p.contains("rels")).unwrap().1;
+    let style = &xml[xml.find("<p:titleStyle").unwrap()..xml.find("</p:titleStyle>").unwrap()];
+    assert!(style.contains(r#"sz="6100""#) && style.contains(r#"u="sng""#), "{style}");
+    assert!(xml.contains("<p:sldLayoutIdLst>"));
+    assert!(lined(&SlidesView::open(&bytes).unwrap()));
+    // Typing in it changes only what it says there.
+    assert!(v.select_text(title, office_engine::pos::Selection::caret(Pos::new(Path::top(0), 0))));
+    v.insert_text("X");
+    assert!(lined(&v));
+    while v.undo() {}
+    assert!(!lined(&v));
+    for ((part, was), (_, now)) in design_parts(&original).iter().zip(design_parts(&v.save().unwrap())) {
+        let xml = |s: &str| office_core::xml::parse_element(&s[s.find("?>").map_or(0, |i| i + 2)..]).unwrap();
+        assert!(xml(was).same_content(&xml(&now)), "{part}\n{was}\n{now}");
+    }
+}
+
+#[test]
+fn a_layout_can_be_made_filled_and_used() {
+    let mut v = themed();
+    let names = |v: &SlidesView| crate::layouts(&v.doc).iter().map(|l| l.name.clone()).collect::<Vec<_>>();
+    let before = names(&v);
+    let quote = design(&v, "Quote");
+    assert!(v.add_layout(quote, false));
+    assert_eq!(v.sel.active, quote + 1);
+    assert_eq!(names(&v)[quote - DESIGNS], "Custom Layout");
+    v.rename_design(quote + 1, "Two & more");
+    v.insert_placeholder("body").unwrap();
+    v.insert_placeholder("pic").unwrap();
+    v.set_background(&[quote + 1], Some("#112233"));
+    let layout = v.slide(quote + 1).unwrap().part.clone().unwrap();
+    v.set_active(1);
+    v.add_slide(1, Some(&layout));
+    let slide = v.sel.active;
+    assert_eq!(v.slides()[slide].frames.len(), 3);
+    assert!(laid_out(&v, slide).iter().all(|(b, _)| b[2] > 0));
+    assert_eq!(v.background(slide), (false, Some("#112233".into())));
+    // Used, so it stays.
+    assert!(!v.delete_layout(quote + 1));
+    assert!(v.add_layout(quote + 1, true));
+    v.move_layout(quote + 2, 0);
+    let saved = v.save().unwrap();
+    let again = SlidesView::open(&saved).unwrap();
+    assert_eq!(names(&again), names(&v));
+    assert_eq!(names(&v)[0], "1_Two & more");
+    assert_eq!(laid_out(&again, slide), laid_out(&v, slide));
+    // PowerPoint wants every id in the lists to be another.
+    let pkg = office_core::opc::Package::read(&saved).unwrap();
+    let all = pkg.part_names().filter(|p| p.ends_with("presentation.xml") || p.contains("slideMaster") && !p.contains("rels"));
+    let ids: Vec<String> = all
+        .flat_map(|p| {
+            let root = pkg.xml(p).unwrap().root;
+            let lists = ["sldMasterIdLst", "sldLayoutIdLst"].map(|l| root.child(ns::P, l).cloned());
+            lists.into_iter().flatten().flat_map(|l| l.elements().map(|e| e.attr("id").unwrap().to_string()).collect::<Vec<_>>())
+        })
+        .collect();
+    assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), ids.len(), "{ids:?}");
+    assert!(v.delete_layout(DESIGNS + 1));
+    assert!(!names(&v).contains(&"1_Two & more".to_string()));
+    let done = names(&v);
+    while v.undo() {}
+    assert_eq!(names(&v), before);
+    while v.redo() {}
+    assert_eq!(names(&v), done);
+    assert_eq!(names(&SlidesView::open(&v.save().unwrap()).unwrap()), done);
+}
