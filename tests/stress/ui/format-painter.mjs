@@ -50,7 +50,9 @@ try {
 
   const target = await at(1, 6, 11)
   await pick(0, 0, 4)
+  check('Word: the painter’s code isn’t loaded until it’s wanted', await page.evaluate(() => !window.__docxEditor.commandsHere))
   await brush.click()
+  await page.waitForFunction(() => window.__docxEditor.commandsHere)
   check('Word: the brush is on after a click', await on())
   await page.mouse.dblclick(target.x, target.y)
   const [painted, beside] = [await looks(1, 7), await looks(1, 1)]

@@ -450,7 +450,11 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     })
   }
 
-  /** Loads the code that makes and changes styles (engine/onDemand.ts), which `saveStyle` and `styleInfo` need. */
+  get commandsHere() {
+    return !!this.module.hasOnDemand()
+  }
+
+  /** Loads the code that makes and changes styles (engine/onDemand.ts), which `saveStyle` and `styleInfo` need, and the format painter's. */
   loadCommands(): Promise<void> {
     return loadOnDemand('word', this.module)
   }

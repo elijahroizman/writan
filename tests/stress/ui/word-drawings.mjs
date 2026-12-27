@@ -131,6 +131,7 @@ await page.locator('.view[data-active="true"] .docx-page').first().waitFor()
 await page.locator('.view[data-active="true"]').getByText('First box').waitFor()
 // The format painter, from one box to another with two clicks.
 const active = page.locator('.view[data-active="true"]')
+await page.evaluate(() => window.__docxEditor.loadCommands())
 const names = await page.evaluate(() => JSON.parse(window.__docxEditor.doc.paragraphs()).flatMap((p, i) => (p.text.includes('￼') ? [i] : [])))
 const look = (i) => page.evaluate((i) => {
   const e = window.__docxEditor

@@ -95,9 +95,8 @@ fn look_at(c: CellRef, start: CellRef, rows: u32, cols: u32) -> usize {
 }
 
 impl SheetsView {
-    /// How the cells of `range` look (JSON), for [`SheetsView::paint_format`]. `exact`: just those
-    /// cells, also where they're all of a column or a row.
-    pub fn copy_format(&mut self, sheet: usize, range: Range, exact: bool) -> Option<String> {
+    /// [`SheetsView::copy_format`], once its code is here.
+    pub(super) fn read_look(&mut self, sheet: usize, range: Range, exact: bool) -> Option<String> {
         if self.kind == Kind::Csv || self.sheets().get(sheet).is_none() {
             return None;
         }
@@ -353,11 +352,8 @@ impl SheetsView {
         any && !self.sheets().iter().any(|s| rule.refers(&s.name))
     }
 
-    /// Makes the cells of `at` look as copied, as one change. One cell's look goes on all of them, and
-    /// a block's as a paste puts a block: once from the first cell, or over and over in a selection
-    /// that's a whole number of blocks. Rows a filter hides stay as they are.
-    /// `exact`: a block repeats to the end of `at`, also past the cells in use of a whole column.
-    pub fn paint_format(&mut self, sheet: usize, at: Range, look: &str, exact: bool) -> bool {
+    /// [`SheetsView::paint_format`], once its code is here.
+    pub(super) fn give_look(&mut self, sheet: usize, at: Range, look: &str, exact: bool) -> bool {
         let Ok(look) = serde_json::from_str::<Look>(look) else { return false };
         let size = u64::from(look.rows) * u64::from(look.cols);
         let known = |i: &usize| *i < look.formats.len();
@@ -460,9 +456,9 @@ impl SheetsView {
         if look.lines.is_none() {
             self.paint_rest(sheet, on, block, &look);
         }
-        // What was painted is selected, as in Excel.
-        if !exact && look.lines.is_none() {
-            self.sel = SheetSel { sheet, anchor: (on.start.row, on.start.col), focus: (on.end.row, on.end.col) };
+        // What was painted is selected, from its first cell, as in Excel.
+        if !exact && look.lines.is_none() && self.sel.range() != on {
+            self.sel = SheetSel { sheet, anchor: (on.end.row, on.end.col), focus: (on.start.row, on.start.col) };
         }
         self.end_group();
         true
