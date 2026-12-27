@@ -410,7 +410,7 @@ fn read_border(el: &Element) -> Border {
 }
 
 /// What a differential format changes: only what it sets, laid over a cell's own format.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Dxf {
     pub number_format: Option<String>,
     pub bold: Option<bool>,

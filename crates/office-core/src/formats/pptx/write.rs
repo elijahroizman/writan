@@ -768,6 +768,20 @@ pub(crate) fn pictures_out_of_order(el: &Element) -> bool {
     el.elements().any(pictures_out_of_order)
 }
 
+/// The children of `a:tcPr`, in schema order.
+pub const TC_PR: &[&[&str]] = &[
+    &["lnL"],
+    &["lnR"],
+    &["lnT"],
+    &["lnB"],
+    &["lnTlToBr"],
+    &["lnBlToTr"],
+    &["cell3D"],
+    &["noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill"],
+    &["headers"],
+    &["extLst"],
+];
+
 fn write_table(table: &Table, ctx: &mut PartCtx) -> Element {
     let mut tbl = origin_as(&table.origin, ns::A, "tbl").unwrap_or_else(|| {
         let mut pr = Element::new(ns::A, "tblPr");
@@ -837,18 +851,6 @@ fn write_table(table: &Table, ctx: &mut PartCtx) -> Element {
             let fill_now = tc.child(ns::A, "tcPr").and_then(|p| p.child(ns::A, "solidFill")).and_then(crate::drawing::Color::in_drawingml);
             if fill_now != cell.fill {
                 let pr = tc.child_or_insert(ns::A, "tcPr");
-                const TC_PR: &[&[&str]] = &[
-                    &["lnL"],
-                    &["lnR"],
-                    &["lnT"],
-                    &["lnB"],
-                    &["lnTlToBr"],
-                    &["lnBlToTr"],
-                    &["cell3D"],
-                    &["noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill"],
-                    &["headers"],
-                    &["extLst"],
-                ];
                 match &cell.fill {
                     Some(color) => pr.place(Element::new(ns::A, "solidFill").with_child(color.to_drawingml()), TC_PR),
                     None => pr.clear(ns::A, TC_PR[7]),

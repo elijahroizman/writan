@@ -13,7 +13,7 @@ import { onMachine } from '../../lib/remote'
 import { useWorkspace } from '../../state/workspace'
 import { lostDetail } from '../state'
 import { appliedSeq, attach, clientOf, comings, followAsAgent, inviteOf, keeperOf, leaveAsAgent, nameOf, onApplied, onComing, onOthersChange, openToAgents, SHAREABLE, useCollab, usePresence, type Lost, type Opened, type Peer } from '../session'
-import { ALT, type Answer, type Args, BOX, bool, doc, findTool, HIGHLIGHTS, need, num, paraRef, plural, str, TEXT_FORMAT, type Tool, ToolError } from './common'
+import { ALT, type Answer, type Args, BOX, bool, doc, findTool, HIGHLIGHTS, need, num, paraRef, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
 import { CHECK_TOOLS, runCheckTool } from './check'
 import { viewOnScreen } from './screen'
 import { FILE_TOOLS, openDocument, saveDocument } from './files'
@@ -589,6 +589,8 @@ async function runOn(session: AgentSession, copy: Copy, engine: Engine, name: st
       if (copy.kind === 'xlsx' && (name === 'format_text' || name === 'add_picture')) throw new ToolError(name === 'format_text' ? 'In a workbook, use format_cells.' : 'add_picture works in Word documents and presentations, not workbooks.')
       const kind = KIND_OF.get(name)
       if (kind && !(kind === 'Word documents' ? copy.kind === 'docx' : kind === 'presentations' ? copy.kind === 'pptx' : copy.kind === 'xlsx')) throw new ToolError(`${name} is for ${kind}, and this is ${KIND_NAME[copy.kind]}.`)
+      // Copying a look is the format painter's, whose code may not be here yet.
+      if (args.like !== undefined) await whileOpen(engine, engine.loadCommands())
       answer =
         copy.kind === 'docx'
           ? await wordTool(engine as WordEngine, name, args, local, copy.history)

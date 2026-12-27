@@ -313,7 +313,7 @@ export const WORD_TOOLS: Tool[] = [
   {
     name: 'edit_picture',
     description:
-      'Word: resizes or crops a picture in paragraph `paragraph`, resets it to its own size, uncropped, or sets its alt text.',
+      'Word: resizes or crops a picture in paragraph `paragraph`, resets it to its own size, uncropped, copies another’s look to it, or sets its alt text.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -327,6 +327,8 @@ export const WORD_TOOLS: Tool[] = [
         right: { type: 'number', description: 'The share to crop.' },
         bottom: { type: 'number', description: 'The share to crop.' },
         reset: { type: 'boolean', description: 'Its own size, uncropped.' },
+        like: paraRef('Copies the fill, line and effects of the drawing or picture in this paragraph'),
+        like_picture: { type: 'integer', description: 'Which one in that paragraph. Default 1.' },
         ...ALT,
       },
       required: ['document', 'paragraph'],
@@ -1629,11 +1631,16 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
     case 'edit_picture': {
       const n = need(at('paragraph'), 'paragraph')
       const which = int(args, 'picture') ?? 1
+      const like = at('like')
+      if (like !== undefined) selectObject(e, like, int(args, 'like_picture') ?? 1)
+      const look = like === undefined ? null : e.copyFormat()
+      if (like !== undefined && !look) throw new ToolError(`What’s in paragraph ${like} has no look to copy.`)
       const alt = altArg(args, selectObject(e, n, which))
       if (alt?.decorative && !e.state.decorates) throw new ToolError('That’s a shape from an older Word, which can’t be marked decorative. Give it alt_text.')
       const shaped = ['width', 'height', 'left', 'top', 'right', 'bottom'].some((k) => args[k] !== undefined) || args.reset === true
       return grouped(e, () => {
-        const answer = alt && !shaped ? { text: 'Done.', after: () => pictureNow(e, n, which) } : shapePicture(e, args, n, which, selectPicture(e, n, which))
+        if (look && !e.paintFormat(look, false)) throw new ToolError(`What’s in paragraph ${n} can’t take that look.`)
+        const answer = (alt || look) && !shaped ? { text: 'Done.', after: () => pictureNow(e, n, which) } : shapePicture(e, args, n, which, selectPicture(e, n, which))
         if (alt) e.run({ cmd: 'altText', alt })
         return answer
       })
@@ -1706,7 +1713,7 @@ function shapePicture(e: WordEngine, args: Args, n: number, which: number, img: 
   const w0 = num(args, 'width')
   const h0 = num(args, 'height')
   const sides = ['left', 'top', 'right', 'bottom'].map((k) => num(args, k))
-  if (w0 === undefined && h0 === undefined && sides.every((v) => v === undefined)) throw new ToolError('Give width, height, left, top, right, bottom, reset, alt_text or decorative.')
+  if (w0 === undefined && h0 === undefined && sides.every((v) => v === undefined)) throw new ToolError('Give width, height, left, top, right, bottom, reset, like, alt_text or decorative.')
   let w = img.widthEmu
   let h = img.heightEmu
   if (w0 !== undefined) w = w0 * EMU

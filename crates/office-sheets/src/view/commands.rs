@@ -2370,7 +2370,7 @@ pub(super) fn rewrite_formula_nodes(
     changed
 }
 
-fn any_formula_node(el: &Element, check: &impl Fn(&str) -> bool, is_formula: impl Fn(&Element) -> bool + Copy) -> bool {
+pub(super) fn any_formula_node(el: &Element, check: &impl Fn(&str) -> bool, is_formula: impl Fn(&Element) -> bool + Copy) -> bool {
     if is_formula(el) && el.elements().next().is_none() {
         return check(&el.text());
     }
@@ -3354,6 +3354,32 @@ pub(super) fn adjust_formula_on(src: &str, sheet_name: &str, local: bool, axis: 
                 out.push(c);
                 i += c.len_utf8();
             }
+        }
+    }
+    out
+}
+
+/// The sheets a formula names. One of another workbook has that in brackets.
+pub(super) fn sheets_named(src: &str) -> Vec<String> {
+    let b = src.as_bytes();
+    let (mut out, mut i) = (Vec::new(), 0);
+    while i < b.len() {
+        let start = i;
+        if b[i] == b'"' {
+            i = quoted_end(src, i, b'"').unwrap_or(b.len());
+        } else if b[i] == b'[' {
+            i = crate::formula::bracket_end(b, i).unwrap_or(b.len());
+            if sheet_label(src, i).is_some_and(|(_, end)| b.get(end) == Some(&b'!')) {
+                out.push(src[start..i].to_string());
+            }
+        } else if let Some((name, end)) = sheet_label(src, i) {
+            i = end;
+            let error = start > 0 && b[start - 1] == b'#';
+            if b.get(i) == Some(&b'!') && !error {
+                out.extend(name.split(':').map(str::to_string));
+            }
+        } else {
+            i += src[i..].chars().next().map_or(1, char::len_utf8);
         }
     }
     out

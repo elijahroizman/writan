@@ -7,11 +7,12 @@
 
 use office_core::drawing::shape::SP_PR;
 use office_core::drawing::{Color, ShapeProps};
-use office_core::formats::common::names_parts;
 use office_core::formats::dml::{patch_para_props, patch_run_props, read_para_props, read_run_props, PPR, RPR};
-use office_core::model::{Block, Frame, FrameContent, Origin, Paragraph, Run, Slide};
+use office_core::formats::pptx::TC_PR;
+use office_core::model::{Block, Cell, Frame, FrameContent, Origin, Paragraph, Row, Run, Slide, Table};
+use office_core::units::parse_bool;
 use office_core::xml::{ns, Element, Node};
-use office_engine::painter::{keep, read, settle, Kind};
+use office_engine::painter::{drop_parts, keep, read, settle, whole_cells, Kind, ShapeLook};
 use office_engine::para;
 use office_engine::pos::{self, Path, Pos};
 use office_engine::text as run_text;
@@ -19,7 +20,8 @@ use serde_json::{json, Value};
 
 use super::commands::{frame_blocks, with_frame_blocks};
 use super::placeholder::merged;
-use super::text::{self, LVL_NAMES};
+use super::table_style;
+use super::text::{self, Paint, LVL_NAMES};
 use super::SlidesView;
 
 /// What a run keeps: its links, its language and what a spelling checker left.
@@ -29,10 +31,6 @@ const RUN_ATTRS: &[&str] = &["lang", "altLang", "dirty", "err", "noProof", "norm
 const LIST: &[&str] =
     &["buClrTx", "buClr", "buSzTx", "buSzPct", "buSzPts", "buFontTx", "buFont", "buNone", "buAutoNum", "buChar", "buBlip"];
 const LIST_ATTRS: &[&str] = &["lvl", "marL", "indent"];
-/// A shape's place and outline are its own.
-const SHAPE_KEEPS: &[&str] = &["xfrm", "custGeom", "prstGeom", "extLst"];
-/// What a line or a picture has of a shape's look.
-const OUTLINE: &[&str] = &["ln", "effectLst", "effectDag"];
 const SHAPE: &[&[&str]] = &[&["nvSpPr", "nvCxnSpPr", "nvPicPr"], &["blipFill"], &["spPr"], &["style"], &["txBody"], &["extLst"]];
 
 const RUN: Kind = Kind {
@@ -86,6 +84,22 @@ const PARA: Kind = Kind {
     },
 };
 
+/// What a cell keeps.
+const CELL_KEEPS: &[&str] = &["headers", "extLst"];
+
+const CELL: Kind = Kind {
+    order: TC_PR,
+    off_attr: |_| None,
+    off_child: |name| {
+        let none = Element::new(ns::A, "noFill");
+        Some(match name {
+            "cell3D" => return None,
+            ln if ln.starts_with("ln") => Element::new(ns::A, ln).with_child(none),
+            _ => none,
+        })
+    },
+};
+
 fn plain_ink() -> Element {
     Element::new(ns::A, "solidFill").with_child(Color::scheme("tx1").to_drawingml())
 }
@@ -125,11 +139,6 @@ fn keep_attrs(el: &mut Element, from: &Element, names: &[&str]) {
     }
 }
 
-/// Takes away the children that name pictures or other parts, which another deck doesn't have.
-fn drop_parts(el: &mut Element) {
-    el.children.retain(|n| !matches!(n, Node::Element(e) if names_parts(e)));
-}
-
 fn is_fill(e: &Element) -> bool {
     SP_PR[2].contains(&e.local.as_str())
 }
@@ -161,8 +170,8 @@ impl SlidesView {
         para.clear(ns::A, &["defRPr", "extLst"]);
         drop_attrs(&mut para, &["lvl"]);
         if let (Some(table), Some((row, col))) = (table, cell) {
-            let style = super::table_style::style_for(&self.tables, table);
-            let part = super::table_style::text_for(table, style, row as usize, col as usize);
+            let style = table_style::style_for(&self.tables, table);
+            let part = table_style::text_for(table, style, row as usize, col as usize);
             if let Some(b) = part.bold {
                 run.set_attr("", "b", if b { "1" } else { "0" });
             }
@@ -195,6 +204,36 @@ impl SlidesView {
         Some((from, to))
     }
 
+    /// A cell's own `a:tcPr`, and what it gets from its table's style.
+    fn cell_look(&self, paint: &Paint, table: &Table, r: usize, c: usize) -> Option<Value> {
+        let mut own = table_style::cell_markup(table.rows.get(r)?.cells.get(c)?);
+        own.clear(ns::A, CELL_KEEPS);
+        let under = table_style::inherited(paint, table, table_style::style_for(&self.tables, table), r, c);
+        Some(json!({ "own": own.to_xml_string(), "under": under.to_xml_string() }))
+    }
+
+    /// How a whole table looks: its style, and each cell and the start of its text.
+    fn table_look(&self, slide: &Slide, f: &Frame, table: &Table) -> Value {
+        let paint = Paint::new(&self.doc, slide);
+        let mut looks: Vec<Value> = Vec::new();
+        let mut cells: Vec<Vec<usize>> = Vec::new();
+        for (r, row) in table.rows.iter().enumerate() {
+            cells.push(Vec::new());
+            for (c, cell) in row.cells.iter().enumerate() {
+                let Some(Block::Paragraph(p)) = cell.blocks.first() else { continue };
+                let text = self.text_look(slide, f, p, 0, Some((r as u32, c as u32)), true);
+                let look = json!({ "cell": self.cell_look(&paint, table, r, c), "text": text });
+                let at = looks.iter().position(|l| *l == look).unwrap_or_else(|| {
+                    looks.push(look);
+                    looks.len() - 1
+                });
+                cells[r].push(at);
+            }
+        }
+        let pr = table.origin.get().and_then(|o| o.child(ns::A, "tblPr")).map(Element::to_xml_string);
+        json!({ "style": table.style, "props": pr, "looks": looks, "cells": cells })
+    }
+
     /// How the selected shape, or the text being edited, looks (JSON), for
     /// [`SlidesView::paint_format`]. `None` when nothing's selected that has a look to copy.
     pub fn copy_format(&self) -> Option<String> {
@@ -212,7 +251,13 @@ impl SlidesView {
             let at = if from == to { from.offset } else { from.offset + 1 };
             let p = pos::para(&blocks, &from.path)?;
             let paras = caret || (from.offset == 0 && (from.path != to.path || to.offset == run_text::len(p)));
-            json!({ "text": self.text_look(slide, f, p, at, cell_of(&from.path), paras) })
+            let cell = match (&f.content, cell_of(&from.path)) {
+                (FrameContent::Table { table }, Some((r, c))) if caret || whole_cells(&blocks, &from, &to) => {
+                    self.cell_look(&Paint::new(&self.doc, slide), table, r as usize, c as usize)
+                }
+                _ => None,
+            };
+            json!({ "text": self.text_look(slide, f, p, at, cell_of(&from.path), paras), "cell": cell })
         } else {
             let first = match &f.content {
                 FrameContent::Shape { text: Some(b), .. } => b.paragraphs.first().map(|p| (p, None)),
@@ -223,11 +268,16 @@ impl SlidesView {
                 _ => None,
             };
             let text = first.map(|(p, cell)| self.text_look(slide, f, p, 0, cell, true));
-            let shape = shape_look(f);
+            let shape = shape_markup(f).and_then(|el| ShapeLook::of(&el, outline_only(f))).map(|l| l.to_json());
             if shape.is_none() && text.is_none() {
                 return None;
             }
-            json!({ "shape": shape, "text": text })
+            let table = match &f.content {
+                FrameContent::Table { table } => Some(self.table_look(slide, f, table)),
+                _ => None,
+            };
+            let cell = table.as_ref().map(|t| t["looks"][0]["cell"].clone());
+            json!({ "shape": shape, "text": text, "table": table, "cell": cell })
         };
         Some(look.to_string())
     }
@@ -259,15 +309,23 @@ impl SlidesView {
         let read = |xml: &Value| {
             let mut el = read(xml.as_str()?)?;
             if elsewhere {
-                el.elements_mut().filter(|e| e.is(ns::A, "ln")).for_each(drop_parts);
                 drop_parts(&mut el);
             }
             Some(el)
         };
-        let (text, shape) = (&look["text"], &look["shape"]);
-        let para = read(&text["para"]).zip(read(&text["paraUnder"]));
-        let ink = read(&text["run"]).zip(read(&text["under"])).map(|(run, under)| Ink { run, under, para });
-        let shape = read(&shape["props"]).map(|props| (props, read(&shape["style"]), shape["outline"] == true));
+        let read_ink = |text: &Value| {
+            let para = read(&text["para"]).zip(read(&text["paraUnder"]));
+            read(&text["run"]).zip(read(&text["under"])).map(|(run, under)| Ink { run, under, para })
+        };
+        let read_cell = |cell: &Value| read(&cell["own"]).zip(read(&cell["under"]));
+        let (ink, cell, shape) = (read_ink(&look["text"]), read_cell(&look["cell"]), &look["shape"]);
+        let table = (!look["table"].is_null()).then(|| TableLook {
+            style: look["table"]["style"].as_str().map(str::to_string),
+            props: read(&look["table"]["props"]).unwrap_or_else(|| Element::new(ns::A, "tblPr")),
+            looks: look["table"]["looks"].as_array().into_iter().flatten().map(|l| (read_cell(&l["cell"]), read_ink(&l["text"]))).collect(),
+            cells: serde_json::from_value(look["table"]["cells"].clone()).unwrap_or_default(),
+        });
+        let shape = ShapeLook::read(shape, &read);
         let active = self.sel.active;
         let Some(slide) = self.slide(active) else { return false };
         let mut after = slide.clone();
@@ -279,6 +337,12 @@ impl SlidesView {
             let Some((from, to)) = self.text_reach(&blocks) else { return false };
             let caret = e.sel.is_collapsed();
             let mut pending = None;
+            let in_cells = caret || whole_cells(&blocks, &from, &to);
+            if let (Some(look), FrameContent::Table { table }, true) = (&cell, &mut f.content, in_cells) {
+                let mut cells: Vec<(u32, u32)> = pos::paras_between(&blocks, &from.path, &to.path).iter().filter_map(cell_of).collect();
+                cells.dedup();
+                self.paint_cells(slide, table, &cells, look);
+            }
             with_frame_blocks(f, |blocks| {
                 for path in pos::paras_between(blocks, &from.path, &to.path) {
                     let Some(p) = pos::para_mut(blocks, &path) else { continue };
@@ -303,21 +367,109 @@ impl SlidesView {
         }
 
         let ids = &self.sel.frames;
+        let looks = Looks { shape, ink, cell, table };
         for f in after.frames.iter_mut().filter(|f| ids.contains(&f.id)) {
-            self.paint_frame(slide, f, shape.as_ref(), ink.as_ref());
+            self.paint_frame(slide, f, &looks);
         }
         self.change_slide(active, None, |s| *s = after);
         true
     }
 
-    fn paint_frame(&self, slide: &Slide, f: &mut Frame, shape: Option<&(Element, Option<Element>, bool)>, ink: Option<&Ink>) {
+    /// Gives cells of a table the look of one, and what's beside them the same line between them.
+    fn paint_cells(&self, slide: &Slide, table: &mut Table, cells: &[(u32, u32)], (own, under): &CellLook) {
+        let paint = Paint::new(&self.doc, slide);
+        let was = table.clone();
+        let style = table_style::style_for(&self.tables, &was);
+        for &(r, c) in cells {
+            let (r, c) = (r as usize, c as usize);
+            let Some(cell) = table.rows.get_mut(r).and_then(|row| row.cells.get_mut(c)).filter(|c| !c.covered) else { continue };
+            let there = table_style::inherited(&paint, &was, style, r, c);
+            put_cell(cell, settle(own, under, &there, &CELL));
+            let (down, across) = (cell.row_span.max(1) as usize, cell.col_span.max(1) as usize);
+            let now = table_style::cell_markup(cell);
+            let none = || Element::new(ns::A, "ln").with_child(Element::new(ns::A, "noFill"));
+            let beside = (r..r + down).flat_map(|r| [(r, c.checked_sub(1), "lnL", "lnR"), (r, Some(c + across), "lnR", "lnL")]);
+            let above = (c..c + across).flat_map(|c| [(r.wrapping_sub(1), Some(c), "lnT", "lnB"), (r + down, Some(c), "lnB", "lnT")]);
+            for (r, c, mine, theirs) in beside.chain(above) {
+                let Some(next) = c.and_then(|c| table.rows.get_mut(r)?.cells.get_mut(c)) else { continue };
+                let mut pr = table_style::cell_markup(next);
+                // One it only inherits is only in the way of a line that's said here.
+                let own = now.child(ns::A, mine).cloned();
+                let instead = || pr.child(ns::A, theirs).map(|_| there.child(ns::A, mine).cloned().unwrap_or_else(none));
+                let Some(ln) = own.or_else(instead) else { continue };
+                pr.place(Element { local: theirs.into(), ..ln }, TC_PR);
+                put_cell(next, pr);
+            }
+        }
+    }
+
+    /// Makes a table look like another: its style, and cell for cell what they say themselves. Rows and
+    /// columns the other doesn't have take after those it has between its first and last ones.
+    fn paint_table(&self, slide: &Slide, f: &mut Frame, look: &TableLook) {
+        let FrameContent::Table { table } = &mut f.content else { return };
+        let mut origin = table.origin.get().cloned().unwrap_or_else(|| Element::new(ns::A, "tbl"));
+        let was = origin.child(ns::A, "tblPr").cloned().unwrap_or_else(|| Element::new(ns::A, "tblPr"));
+        let mut props = look.props.clone();
+        keep_attrs(&mut props, &was, &["rtl"]);
+        props.clear(ns::A, &["tableStyleId", "extLst"]);
+        if look.style.as_deref().is_none_or(|id| table_style::known(&self.tables, id)) {
+            table.style = look.style.clone();
+        }
+        if let Some(id) = &table.style {
+            props.push(Element::new(ns::A, "tableStyleId").with_text(id));
+        }
+        props.children.extend(was.child(ns::A, "extLst").cloned().map(Node::Element));
+        origin.place(props, &[&["tblPr"], &["tblGrid"], &["tr"]]);
+        table.origin = Origin::new(origin);
+
+        let on = |name: &str| usize::from(look.props.attr(name).and_then(parse_bool).unwrap_or(false));
+        let (rows, cols) = (table.rows.len(), table.columns.len());
+        let there = table.clone();
+        let paint = Paint::new(&self.doc, slide);
+        let style = table_style::style_for(&self.tables, &there);
+        let look_at = |r: usize, c: usize| {
+            let row = look.cells.get(like(r, rows, look.cells.len(), on("firstRow"), on("lastRow"))?)?;
+            look.looks.get(*row.get(like(c, cols, row.len(), on("firstCol"), on("lastCol"))?)?)
+        };
+        for (r, row) in table.rows.iter_mut().enumerate() {
+            for (c, cell) in row.cells.iter_mut().enumerate() {
+                if let Some((Some((own, under)), _)) = look_at(r, c) {
+                    put_cell(cell, settle(own, under, &table_style::inherited(&paint, &there, style, r, c), &CELL));
+                }
+            }
+        }
+        let was = f.clone();
+        let FrameContent::Table { table } = &mut f.content else { return };
+        for (r, row) in table.rows.iter_mut().enumerate() {
+            for (c, cell) in row.cells.iter_mut().enumerate() {
+                let Some((_, Some(ink))) = look_at(r, c) else { continue };
+                for b in &mut cell.blocks {
+                    if let Block::Paragraph(p) = b {
+                        self.paint_para(slide, &was, p, Some((r as u32, c as u32)), ink, Reach::Shape);
+                    }
+                }
+            }
+        }
+    }
+
+    fn paint_frame(&self, slide: &Slide, f: &mut Frame, looks: &Looks) {
         if let FrameContent::Group { frames } = &mut f.content {
-            return frames.iter_mut().for_each(|f| self.paint_frame(slide, f, shape, ink));
+            return frames.iter_mut().for_each(|f| self.paint_frame(slide, f, looks));
         }
-        if let Some((props, style, outline)) = shape {
-            paint_shape(f, props, style.as_ref(), *outline);
+        if let Some(look) = &looks.shape {
+            paint_shape(f, look);
         }
-        let Some(ink) = ink else { return };
+        if let FrameContent::Table { table } = &mut f.content {
+            if let Some(look) = &looks.table {
+                return self.paint_table(slide, f, look);
+            }
+            if let Some(cell) = &looks.cell {
+                let all = |(r, row): (usize, &Row)| (0..row.cells.len()).map(move |c| (r as u32, c as u32)).collect::<Vec<_>>();
+                let cells: Vec<_> = table.rows.iter().enumerate().flat_map(all).collect();
+                self.paint_cells(slide, table, &cells, cell);
+            }
+        }
+        let Some(ink) = &looks.ink else { return };
         let was = f.clone();
         match &mut f.content {
             FrameContent::Shape { text: Some(body), .. } => {
@@ -379,6 +531,51 @@ impl SlidesView {
         }
         rpr
     }
+}
+
+/// A cell's own `a:tcPr`, and what it inherited where it was copied.
+type CellLook = (Element, Element);
+
+/// What there is to paint on a frame.
+struct Looks {
+    shape: Option<ShapeLook>,
+    ink: Option<Ink>,
+    cell: Option<CellLook>,
+    table: Option<TableLook>,
+}
+
+/// A whole table's look: `looks` are its cells' and their text's, and `cells` says which goes where.
+struct TableLook {
+    style: Option<String>,
+    props: Element,
+    looks: Vec<(Option<CellLook>, Option<Ink>)>,
+    cells: Vec<Vec<usize>>,
+}
+
+/// Which of `n` copied rows or columns the one at `i` of `of` takes after. The first and the last are apart
+/// when the style has them so (1, else 0), and those between go over and over.
+fn like(i: usize, of: usize, n: usize, first: usize, last: usize) -> Option<usize> {
+    if i < first.min(n) {
+        return Some(i);
+    }
+    if last == 1 && i + 1 == of && n > first {
+        return Some(n - 1);
+    }
+    let between = n.checked_sub(first + last).filter(|b| *b > 0);
+    between.map(|b| first + (i - first) % b).or(n.checked_sub(1))
+}
+
+/// Gives a cell its `a:tcPr`.
+fn put_cell(cell: &mut Cell, mut pr: Element) {
+    let was = table_style::cell_markup(cell);
+    keep(&mut pr, Some(&was), CELL_KEEPS, TC_PR);
+    if pr.same_content(&was) {
+        return;
+    }
+    let mut o = cell.origin.get().cloned().unwrap_or_else(|| Element::new(ns::A, "tc"));
+    cell.fill = pr.child(ns::A, "solidFill").and_then(Color::in_drawingml);
+    o.place(pr, &[&["txBody"], &["tcPr"], &["extLst"]]);
+    cell.origin = Origin::new(o);
 }
 
 fn cell_of(path: &Path) -> Option<(u32, u32)> {
@@ -473,56 +670,12 @@ fn shape_markup(f: &Frame) -> Option<Element> {
     Some(el)
 }
 
-/// Its `p:spPr`, without [`SHAPE_KEEPS`], and its style. `outline`: it's a line or a picture, which only
-/// an outline and effects are copied from.
-fn shape_look(f: &Frame) -> Option<Value> {
-    let el = shape_markup(f)?;
-    let mut props = el.child(ns::P, "spPr")?.clone();
-    props.clear(ns::A, SHAPE_KEEPS);
-    // How much of a color picture shows (`bwMode`) is about printing.
-    props.attrs.clear();
-    let style = el.child(ns::P, "style").map(Element::to_xml_string);
-    Some(json!({ "props": props.to_xml_string(), "style": style, "outline": outline_only(f) }))
-}
-
-fn paint_shape(f: &mut Frame, look: &Element, style: Option<&Element>, outline: bool) {
+fn paint_shape(f: &mut Frame, look: &ShapeLook) {
     let Some(mut el) = shape_markup(f) else { return };
     let was = el.clone();
-    let outline = outline || outline_only(f);
-    let Some(own) = el.child_mut(ns::P, "spPr") else { return };
-    let takes = |e: &Element| !SHAPE_KEEPS.contains(&e.local.as_str()) && (!outline || OUTLINE.contains(&e.local.as_str()));
-    own.children.retain(|n| !matches!(n, Node::Element(e) if takes(e)));
-    for e in look.elements().filter(|e| takes(e)) {
-        own.place(e.clone(), SP_PR);
-    }
-    // What the shape would have of its own style or its layout, where the copied one has nothing.
-    let none = |own: &mut Element, names: &[&str], off: Element| {
-        if !own.elements().any(|e| names.contains(&e.local.as_str())) {
-            own.place(off, SP_PR);
-        }
-    };
-    let no_fill = || Element::new(ns::A, "noFill");
-    if style.is_none() {
-        if !outline {
-            none(own, SP_PR[2], no_fill());
-        }
-        none(own, &["ln"], Element::new(ns::A, "ln").with_child(no_fill()));
-        none(own, &["effectLst", "effectDag"], Element::new(ns::A, "effectLst"));
-    }
-    f.shape = ShapeProps::parse(own);
-    match style {
-        // A line's and a shape's style each say how the other would be filled.
-        Some(s) if !outline => el.place(s.clone(), SHAPE),
-        Some(s) => {
-            let mut mixed = el.child(ns::P, "style").cloned().unwrap_or_else(|| s.clone());
-            for name in ["lnRef", "effectRef"] {
-                if let Some(e) = s.child(ns::A, name) {
-                    mixed.place(e.clone(), &[&["lnRef"], &["fillRef"], &["effectRef"], &["fontRef"]]);
-                }
-            }
-            el.place(mixed, SHAPE);
-        }
-        None => {}
+    look.paint(&mut el, outline_only(f), SHAPE);
+    if let Some(props) = el.child(ns::P, "spPr") {
+        f.shape = ShapeProps::parse(props);
     }
     if !el.same_content(&was) {
         f.origin = Origin::new(el);

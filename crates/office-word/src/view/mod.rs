@@ -22,6 +22,8 @@ pub(crate) mod notes;
 pub mod on_demand;
 mod paginate;
 mod painter;
+mod painter_cells;
+mod painter_shapes;
 mod para_make;
 pub mod parts;
 mod resolve;
@@ -3195,7 +3197,18 @@ impl Objects for PageObjects<'_, '_> {
         }
         let Some(Inline::Image(img)) = p.content.get(inline as usize) else { return };
         let id = format!("{}:{}", para.0.iter().map(|n| n.to_string()).collect::<Vec<_>>().join("."), inline);
-        out.push(Item::Image { x, y, w, h, media: img.media.clone(), crop: image_crop(img), id: Some(id) });
+        let picture = |id| Item::Image { x, y, w, h, media: img.media.clone(), crop: image_crop(img), id };
+        let props = img.origin.get().and_then(|o| o.descendant(ns::PIC, "spPr")).filter(|p| drawings::framed(p));
+        let part = props.and_then(|_| self.part.clone().or_else(|| drawings::story_part(self.doc, self.story)));
+        out.push(match props.zip(part) {
+            // Its line and effects, as a picture beside the text has them.
+            Some((props, part)) => {
+                let picture = Item::Image { x: 0.0, y: 0.0, w, h, media: img.media.clone(), crop: image_crop(img), id: None };
+                let items = self.shapes.cut_out(ctx, &part, props, picture, (w, h), Default::default());
+                Item::Group { x, y, w, h, rot: 0.0, fh: false, fv: false, clip: false, id: Some(id), items }
+            }
+            None => picture(Some(id)),
+        });
     }
 
     fn preview_image(&mut self, img: &office_core::model::Image, (x, y, w, h): display::Rect, out: &mut Vec<Item>) {
