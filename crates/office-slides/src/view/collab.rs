@@ -1893,6 +1893,25 @@ mod tests {
     }
 
     #[test]
+    fn a_footer_added_again_by_redo_leaves_someone_elses_when_its_undone() {
+        let mut room = Room::new(&[&["One"]], 2);
+        show(&mut room.views[1], 0, json!({ "footer": "Yours" }));
+        room.sync();
+        show(&mut room.views[1], 0, json!({ "footer": null }));
+        room.sync();
+        assert!(room.views[1].undo() && room.views[1].undo());
+        room.sync();
+        assert_eq!(room.agree(), ["One"]);
+        show(&mut room.views[0], 0, json!({ "footer": "Mine" }));
+        assert!(room.views[1].redo());
+        at_once(&mut room, 0);
+        assert_eq!(room.agree(), ["One\nYours"]);
+        assert!(room.views[1].undo());
+        room.sync();
+        assert_eq!(room.agree(), ["One\nMine"]);
+    }
+
+    #[test]
     fn undoing_an_agents_slide_size_leaves_others_footers_and_undo_alone() {
         let mut room = with_agent(&[&["Title", "Subtitle"], &["Two"]]);
         narrower(&mut room.views[1]);

@@ -120,6 +120,8 @@ pub struct History<S, Sel> {
     /// Entries from before this version have other copies' changes after them (see
     /// [`History::others_changed`]).
     mixed: u64,
+    /// The last change was an undo.
+    undid: bool,
 }
 
 impl<S: Step, Sel: Clone> Default for History<S, Sel> {
@@ -136,6 +138,7 @@ impl<S: Step, Sel: Clone> Default for History<S, Sel> {
             max_bytes: DEFAULT_MAX_BYTES,
             undo_bytes: 0,
             mixed: 0,
+            undid: false,
         }
     }
 }
@@ -172,6 +175,7 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
         }
         // A new change: what was undone can't be redone on top of it.
         self.redo.clear();
+        self.undid = false;
         if let Some(group) = &mut self.group {
             push_steps(&mut group.steps, steps);
             group.after = after;
@@ -287,6 +291,7 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
     /// Notes what an undo came to: `steps`, in the order that makes the change again, are what
     /// redo has to do. With none, nothing was undone and there's nothing to redo.
     pub fn undone(&mut self, steps: Vec<S>) {
+        self.undid = true;
         if let Some(mut e) = self.redo.pop() {
             if !steps.is_empty() {
                 e.bytes = Entry::<S, Sel>::measure(&steps);
@@ -298,6 +303,7 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
 
     /// Notes what a redo came to: `steps`, as they were made again.
     pub fn redone(&mut self, steps: Vec<S>) {
+        self.undid = false;
         if let Some(mut e) = self.undo.pop_back() {
             self.undo_bytes = self.undo_bytes.saturating_sub(e.bytes);
             if !steps.is_empty() {
@@ -358,9 +364,9 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
         self.undo.iter_mut().map(|e| &mut e.steps)
     }
 
-    /// The steps of each entry to redo, the next one last.
-    pub fn to_redo(&mut self) -> impl DoubleEndedIterator<Item = &mut Vec<S>> + ExactSizeIterator {
-        self.redo.iter_mut().map(|e| &mut e.steps)
+    /// The steps of each entry to redo, the next one last: none unless the last change was an undo.
+    pub fn to_redo(&mut self) -> impl DoubleEndedIterator<Item = &mut Vec<S>> {
+        self.redo.iter_mut().filter(|_| self.undid).map(|e| &mut e.steps)
     }
 
     pub fn can_undo(&self) -> bool {
