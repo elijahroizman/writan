@@ -1596,7 +1596,7 @@ try {
     const { phases, ...rest } = stats
     console.log(JSON.stringify({ type, appMs, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }))
   } else if (type === 'xlsx-comments') {
-    // Typing and new rows in a 5,000-row list with 400 comments and notes, and adding more.
+    // Typing and new rows in a 5,000-row list with 400 comments and notes and 500 links, and adding more comments.
     await open(page, target ?? `${root}generated/comments-sheet.xlsx`)
     await page.waitForSelector('.sg-cells > *', { timeout: 60000 })
     // Under a name of its own, as builds from before comments were shown don't add any.

@@ -47,6 +47,8 @@ A change of this copy's that's dropped is kept as lost (`Replica::lost`, at most
 
 **Comments in Excel** (`crates/office-sheets/src/view/comments.rs`) aren't kept apart as Word's are. Each is an element in its sheet's markup, `<comments><comment ref="B2" id="…">`, that no file has there, so it goes past rows, cuts, sorting and undo as a link does, and a change to one is a `CStep::Follow` of its own. Two changes to the same one merge field by field and reply by reply (`Pieces::comment`). A reply to a deleted comment brings it back, a comment someone has replied to isn't deleted, and two comments on one cell become one thread. A change to a comment whose row is gone is lost, and its author is told. The file's parts are written only when a comment changed (`crates/office-core/src/formats/xlsx/comments.rs`).
 
+A link's web, email or file address is in the sheet's relationships in a file, and in the link's own markup (`target`) while the workbook is open (`crates/office-core/src/formats/xlsx/links.rs`), so making one is a `CStep::Follow` too, and it can go to another sheet with its cells. Of two links made on one cell at once, the first counts.
+
 ### Undo while sharing
 
 A copy's undo history holds its own changes as it made them. `step_back` in each layer's `commands.rs` undoes the last through `collab::replay`: each step's inverse (`Shared::inverse`) is applied where its content is now (`Shared::take_back`), and what comes out is a new change of this copy's, which goes to the others. If the content is just as the step left it, it goes back whole. If not, the inverse merges with it as two changes at once do: what the step made is the base, what's there now is one side, and what was there before is the other.

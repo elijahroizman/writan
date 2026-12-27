@@ -329,6 +329,10 @@ try {
   const resolved = await codex.call('comment_cell', { document: book, cell: 'B1', action: 'resolve' })
   const listed = (await codex.call('read_document', { document: book })).text
   check('comment_cell comments, answers and resolves, and everyone sees it', !noted.error && taken.error && /Now: B1 \(resolved\) Codex: Which year\? \/ Codex: Found it: 2026/.test(resolved.text) && listed.includes('- B1 (resolved) Codex: Which year?'), `${noted.text}\n${taken.text}\n${resolved.text}`)
+  const linked = await codex.call('format_cells', { document: book, range: 'A1', link: 'example.com/plan' })
+  const badLink = await codex.call('format_cells', { document: book, range: 'A1', link: 'javascript:alert(1)' })
+  const withLink = (await codex.call('read_document', { document: book })).text
+  check('format_cells links a cell, and only to what Writan opens', !linked.error && badLink.error && /A1: [^|]*\(links to https:\/\/example\.com\/plan\)/.test(withLink), `${linked.text}\n${badLink.text}\n${withLink.slice(0, 200)}`)
   const ins = await codex.call('insert_rows_columns', { document: book, row: 2 })
   const moved4 = (await codex.call('read_document', { document: book })).text
   check('insert_rows_columns inserts a row, and formulas follow', !ins.error && /B5: =SUM\(B3:B4\)/.test(moved4), moved4)

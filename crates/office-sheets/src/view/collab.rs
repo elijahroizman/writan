@@ -1973,13 +1973,13 @@ impl SheetsView {
             };
             rules.push(RuleMove { sheet: r.sheet, place: r.place, at: r.at, from: these(r.from)?, to: these(r.to)? });
         }
-        // On its own, a change to a comment that's gone, or whose cell is, is lost. Its author is told.
-        let comment = names.is_empty() && matches!(rules.as_slice(), [one] if one.is_comment_change());
+        // On its own, a change to a comment or link that's gone, or whose cell is, is lost. Its author is told.
+        let comment = names.is_empty() && matches!(rules.as_slice(), [one] if one.is_change());
         let CStep::Follow { names, rules, .. } = past_all(&self.moves(since), following(names, rules)) else { return None };
         let done = self.followed(&names, &rules);
         let nothing = matches!(&done, CStep::Follow { rules, .. } if rules.is_empty());
         // Unless someone did the same.
-        let as_meant = || rules.first().is_some_and(|r| self.comment_says(r));
+        let as_meant = || rules.first().is_some_and(|r| r.is_comment() && self.comment_says(r));
         (!(comment && nothing) || as_meant()).then_some(done)
     }
 

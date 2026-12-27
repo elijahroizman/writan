@@ -22,6 +22,7 @@ mod hide;
 pub mod history;
 mod icons;
 pub(crate) mod lines;
+mod links;
 pub mod on_demand;
 pub mod outline;
 pub mod page_setup;
@@ -64,6 +65,7 @@ use fills::CellFill;
 pub use filter::{Condition, FilterColumn, FilterItem, FilterView};
 pub use find::Found;
 pub use lines::Stats;
+pub use links::LinkView;
 pub use print::PrintRange;
 pub use rules::{valid_table_name, TableView};
 pub use sort::{SortKey, SortPlan};
@@ -659,6 +661,9 @@ pub struct CellInfo {
     /// The same rule as the inspector edits it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub validation_rule: Option<crate::rules::ValidationSpec>,
+    /// Where the cell links to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<LinkView>,
     /// The table the cell is in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub table: Option<TableView>,
@@ -2149,6 +2154,7 @@ impl SheetsView {
             validation_rule: rule.map(|v| v.spec(crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default())),
             table: self.table_at(sheet, at),
             kept: self.kept(sheet, at),
+            link: self.link_at(sheet, at),
         }
     }
 
