@@ -376,7 +376,7 @@ impl SlidesView {
     }
 
     /// Gives cells of a table the look of one, and what's beside them the same line between them.
-    fn paint_cells(&self, slide: &Slide, table: &mut Table, cells: &[(u32, u32)], (own, under): &(Element, Element)) {
+    fn paint_cells(&self, slide: &Slide, table: &mut Table, cells: &[(u32, u32)], (own, under): &CellLook) {
         let paint = Paint::new(&self.doc, slide);
         let was = table.clone();
         let style = table_style::style_for(&self.tables, &was);
@@ -529,11 +529,14 @@ impl SlidesView {
     }
 }
 
+/// A cell's own `a:tcPr`, and what it inherited where it was copied.
+type CellLook = (Element, Element);
+
 /// What there is to paint on a frame.
 struct Looks {
     shape: Option<ShapeLook>,
     ink: Option<Ink>,
-    cell: Option<(Element, Element)>,
+    cell: Option<CellLook>,
     table: Option<TableLook>,
 }
 
@@ -541,7 +544,7 @@ struct Looks {
 struct TableLook {
     style: Option<String>,
     props: Element,
-    looks: Vec<(Option<(Element, Element)>, Option<Ink>)>,
+    looks: Vec<(Option<CellLook>, Option<Ink>)>,
     cells: Vec<Vec<usize>>,
 }
 

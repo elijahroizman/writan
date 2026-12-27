@@ -53,8 +53,11 @@ type Drag =
   | { kind: 'marquee'; x0: number; y0: number; x1: number; y1: number; additive: boolean }
   | { kind: 'text'; x0: number; y0: number; moved: boolean }
 
-/** Whether the format painter has a shape's look, not only text's. */
-const paintsShapes = () => !!JSON.parse(usePainter.getState().copied.slides?.look ?? '{}').shape
+/** Whether the format painter has a shape's or a table's look, not only text's. */
+const paintsShapes = () => {
+  const { shape, table } = JSON.parse(usePainter.getState().copied.slides?.look ?? '{}')
+  return !!(shape || table)
+}
 
 export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 40, active, onContextMenu, viewportRef, wrapperRef, onPixelScale, onOpenFrame, frameOverlay }: Props) {
   const viewport = useRef<HTMLDivElement | null>(null)
