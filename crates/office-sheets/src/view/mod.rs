@@ -490,6 +490,9 @@ pub struct Grid {
     pub content: (u32, u32),
     pub default_width: f64,
     pub default_height: f64,
+    /// Rows with no size in `heights` are hidden, not as high as usual.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rest_hidden: bool,
     /// Columns with their own width: (column, pixels).
     pub widths: Vec<(u32, f64)>,
     /// Rows with their own height: (row, pixels).
@@ -1342,7 +1345,15 @@ impl SheetsView {
             }
         }
         let mut heights = Vec::new();
+        let rest_hidden = hide::rest_hidden(s);
         for row in &s.rows {
+            if rest_hidden {
+                let o = row.origin.get();
+                let height = o.and_then(|o| o.attr("ht")).and_then(|v| v.parse::<f64>().ok()).filter(|h| h.is_finite() && *h >= 0.0);
+                let shows = !o.is_some_and(|o| hide::is_hidden(o, &hide::SIZE_OF_ROW));
+                heights.push((row.index, if shows { height.map_or(default_height, |h| (h * 96.0 / 72.0).round()) } else { 0.0 }));
+                continue;
+            }
             let Some(o) = row.origin.get() else { continue };
             if o.attr("hidden").and_then(office_core::units::parse_bool).unwrap_or(false) {
                 heights.push((row.index, 0.0));
@@ -1357,7 +1368,7 @@ impl SheetsView {
         let widths = normalize_custom_sizes(widths, cols);
         let heights = normalize_custom_sizes(heights, rows);
         let col_axis = SparseAxis::from_sorted_unique(cols, default_width, &widths);
-        let row_axis = SparseAxis::from_sorted_unique(rows, default_height, &heights);
+        let row_axis = SparseAxis::from_sorted_unique(rows, if rest_hidden { 0.0 } else { default_height }, &heights);
         let ((row_groups, summary_above), (col_groups, summary_left)) = (outline::read(s, true), outline::read(s, false));
         Grid {
             row_groups,
@@ -1369,6 +1380,7 @@ impl SheetsView {
             content,
             default_width,
             default_height,
+            rest_hidden,
             widths,
             heights,
             frozen,

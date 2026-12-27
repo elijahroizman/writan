@@ -6148,30 +6148,72 @@ mod tests {
     }
 
     #[test]
-    fn rows_group_or_fold_though_someone_deleted_one() {
+    fn rows_group_and_fold_though_someone_deleted_one() {
         type Edit = fn(&mut SheetsView);
         type Groups = &'static [(u8, u32, u32, bool)];
-        let cases: [(Edit, Groups); 3] = [
-            (|v| v.set_column_width(0, 3, Some(200.0)), &[(1, 1, 3, false)]),
-            (|v| v.group_lines(0, true, 2..=3, true).unwrap(), &[(1, 1, 3, false), (2, 2, 2, false)]),
-            (|v| v.fold_group(0, true, 1, 1, true).unwrap(), &[(1, 1, 3, true)]),
+        let cases: [(&str, Edit, Groups); 5] = [
+            ("a width", |v| v.set_column_width(0, 3, Some(200.0)), &[(1, 1, 3, false)]),
+            ("grouped", |v| v.group_lines(0, true, 2..=3, true).unwrap(), &[(1, 1, 3, false), (2, 2, 2, false)]),
+            ("folded", |v| v.fold_group(0, true, 1, 1, true).unwrap(), &[(1, 1, 3, true)]),
+            (
+                "grouped, then folded",
+                |v| {
+                    v.group_lines(0, true, 2..=3, true).unwrap();
+                    v.fold_group(0, true, 2, 2, true).unwrap();
+                },
+                &[(1, 1, 3, false), (2, 2, 2, true)],
+            ),
+            (
+                "folded, opened and made taller",
+                |v| {
+                    v.fold_group(0, true, 1, 1, true).unwrap();
+                    v.fold_group(0, true, 1, 1, false).unwrap();
+                    v.set_row_height(0, 3, Some(50.0));
+                },
+                &[(1, 1, 3, false)],
+            ),
         ];
-        for (edit, want) in cases {
-            let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
-            (0..6).for_each(|r| v.set_input(0, CellRef::new(r, 0), &format!("item{}", r + 1)));
-            v.group_lines(0, true, 1..=4, true).unwrap();
-            let mut room = Room::new(&v.save().unwrap(), 2);
-            room.views[0].shift_rows(0, 2, -1);
-            edit(&mut room.views[1]);
-            room.send(0);
-            room.send(1);
-            room.sync();
-            room.agree();
-            for v in &mut room.views {
-                let groups: Vec<_> = v.grid(0).row_groups.iter().map(|g| (g.level, g.start, g.end, g.folded)).collect();
-                assert_eq!(groups, want);
+        for (what, edit, want) in cases {
+            for deletion_first in [true, false] {
+                let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
+                (0..6).for_each(|r| v.set_input(0, CellRef::new(r, 0), &format!("item{}", r + 1)));
+                v.group_lines(0, true, 1..=4, true).unwrap();
+                let mut room = Room::new(&v.save().unwrap(), 2);
+                room.views[0].shift_rows(0, 2, -1);
+                edit(&mut room.views[1]);
+                room.send(usize::from(!deletion_first));
+                room.send(usize::from(deletion_first));
+                room.sync();
+                room.agree();
+                for v in &mut room.views {
+                    let groups: Vec<_> = v.grid(0).row_groups.iter().map(|g| (g.level, g.start, g.end, g.folded)).collect();
+                    assert_eq!((groups.as_slice(), v.collab_lost()), (want, json!([])), "{what}, deletion first {deletion_first}");
+                }
             }
         }
+    }
+
+    #[test]
+    fn changes_to_the_same_rows_go_beside_each_other() {
+        let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
+        (0..6).for_each(|r| v.set_input(0, CellRef::new(r, 0), &format!("item{}", r + 1)));
+        let mut room = Room::new(&v.save().unwrap(), 2);
+        let look = |v: &SheetsView| (0..6).map(|r| crate::row_height(&v.doc, 0, r)).collect::<Vec<_>>();
+        room.views[0].hide_lines(0, true, 1..=3, true).unwrap();
+        room.views[1].set_row_height(0, 2, Some(80.0));
+        room.views[1].hide_lines(0, true, 3..=4, true).unwrap();
+        room.send(0);
+        room.send(1);
+        room.sync();
+        room.agree();
+        let hidden = |v: &mut SheetsView| v.grid(0).heights.iter().filter(|h| h.1 == 0.0).map(|h| h.0).collect::<Vec<_>>();
+        assert_eq!(hidden(&mut room.views[0]), [1, 2, 3, 4]);
+        assert_eq!(look(&room.views[0])[2], Some(60.0));
+        // Undoing shows the rows it hid, and leaves the height.
+        assert!(room.views[0].undo());
+        room.sync();
+        room.agree();
+        assert_eq!((hidden(&mut room.views[1]), look(&room.views[1])[2]), (vec![4], Some(60.0)));
     }
 
     #[test]

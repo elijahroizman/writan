@@ -1223,6 +1223,7 @@ impl SheetsView {
             }
         }
         super::outline::fill(s, at, n);
+        super::hide::show_new(s, at, n);
         s.merges.retain_mut(|m| {
             let Some((a, b)) = shift_span(m.start.row, m.end.row, at, n, crate::MAX_ROWS) else {
                 return false;
@@ -1303,7 +1304,8 @@ impl SheetsView {
             r.origin = clear_attr(&r.origin, "spans");
         }
         // A row left with nothing goes, as it does when its last cell is taken out (`put_cell`).
-        s.rows.retain(|r| !r.cells.is_empty() || r.origin.get().is_some());
+        let keep = super::hide::rest_hidden(s);
+        s.rows.retain(|r| keep || !r.cells.is_empty() || r.origin.get().is_some());
         s.merges.retain_mut(|m| {
             let Some((a, b)) = shift_span(m.start.col, m.end.col, at, n, crate::MAX_COLS) else {
                 return false;
@@ -2031,15 +2033,18 @@ pub(super) fn put_cells_batch(s: &mut Sheet, cells: &[CellChange], undo: bool) {
         edits.sort_by_key(|e| e.0);
     }
     let rows = edits.chunk_by(|a, b| a.0.row == b.0.row).map(|row| (row[0].0.row, row));
+    // An empty row is only there to show.
+    let keep = super::hide::rest_hidden(s);
     patch_sorted(
         &mut s.rows,
         |row| row.index,
         rows,
         |index, changes, row| {
+            let keep = keep && row.is_some();
             let mut row = row.unwrap_or_else(|| SheetRow { index, ..Default::default() });
             let columns = changes.chunk_by(|a, b| a.0.col == b.0.col).map(|col| (col[0].0.col, col.last().unwrap().1));
             patch_sorted(&mut row.cells, |c| c.col, columns, |_, target, _| target.clone());
-            (!row.cells.is_empty() || row.origin.get().is_some()).then_some(row)
+            (keep || !row.cells.is_empty() || row.origin.get().is_some()).then_some(row)
         },
     );
 }
@@ -2094,7 +2099,7 @@ pub(crate) fn put_cell(s: &mut Sheet, at: CellRef, cell: Option<SheetCell>) {
                 s.rows[i].cells.retain(|c| c.col != at.col);
                 // A row made for the cell goes with it, so taking a change back leaves the sheet
                 // as it was. A row read from the file keeps its markup (its height).
-                if s.rows[i].cells.is_empty() && s.rows[i].origin.get().is_none() {
+                if s.rows[i].cells.is_empty() && s.rows[i].origin.get().is_none() && !super::hide::rest_hidden(s) {
                     s.rows.remove(i);
                 }
             }
