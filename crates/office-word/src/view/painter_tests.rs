@@ -257,3 +257,105 @@ fn painting_goes_to_the_others_beside_their_typing() {
     let after = saved(&mut room.views[1]);
     assert!(!after[1].contains("w:position") && after[1].contains("four"), "{}", after[1]);
 }
+
+/// A two by two table in this style, whose cells have these `w:tcPr`s, a row at a time.
+fn table(tbl_pr: &str, cells: [&str; 4]) -> String {
+    let cell = |i: usize| format!("<w:tc><w:tcPr>{}</w:tcPr><w:p>{}</w:p></w:tc>", cells[i], run("", &format!("cell{i}")));
+    format!(
+        r#"<w:tbl><w:tblPr>{tbl_pr}</w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>{}{}</w:tr><w:tr>{}{}</w:tr></w:tbl><w:p/>"#,
+        cell(0),
+        cell(1),
+        cell(2),
+        cell(3)
+    )
+}
+
+/// A document with a table style whose header is white on navy, with lines around every cell.
+fn with_banner(body: &str) -> WordView {
+    let mut v = doc(body);
+    let mut pkg = Package::read(&v.save().unwrap()).unwrap();
+    let sheet = String::from_utf8(pkg.part("word/styles.xml").unwrap().to_vec()).unwrap();
+    let sides =
+        ["top", "left", "bottom", "right", "insideH", "insideV"].map(|s| format!(r#"<w:{s} w:val="single" w:sz="8" w:color="4472C4"/>"#));
+    let banner = format!(
+        r#"<w:style w:type="table" w:styleId="Banner"><w:name w:val="Banner"/><w:tblPr><w:tblBorders>{}</w:tblBorders><w:tblCellMar><w:left w:w="200" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblStylePr w:type="firstRow"><w:rPr><w:b/><w:color w:val="FFFFFF"/></w:rPr><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="1F3864"/></w:tcPr></w:tblStylePr></w:style></w:styles>"#,
+        sides.concat()
+    );
+    pkg.replace("word/styles.xml", sheet.replace("</w:styles>", &banner).into_bytes()).unwrap();
+    WordView::open(&pkg.to_bytes().unwrap()).unwrap()
+}
+
+const BANNER: &str =
+    r#"<w:tblStyle w:val="Banner"/><w:tblLook w:val="0020" w:firstRow="1" w:firstColumn="0" w:noHBand="1" w:noVBand="1"/>"#;
+
+fn at_cell(v: &mut WordView, table: u32, (r, c): (u32, u32), from: u32, to: u32) {
+    let path = Path(vec![table, r, c, 0]);
+    v.set_selection(Selection { anchor: Pos::new(path.clone(), from), focus: Pos::new(path, to) });
+}
+
+/// Each cell's `w:tcPr` as it's saved, table by table.
+fn cells(v: &mut WordView) -> Vec<String> {
+    let xml = String::from_utf8(Package::read(&v.save().unwrap()).unwrap().part("word/document.xml").unwrap().to_vec()).unwrap();
+    xml.split("<w:tc>").skip(1).map(|tc| tc[..tc.find("<w:p").unwrap()].to_string()).collect()
+}
+
+#[test]
+fn a_cell_takes_anothers_look_with_what_its_table_gives_it() {
+    let width = r#"<w:tcW w:w="2000" w:type="dxa"/>"#;
+    let green = format!(r#"{width}<w:shd w:val="clear" w:color="auto" w:fill="00FF00"/>"#);
+    let mut v = with_banner(&(table(BANNER, [width; 4]) + &table("", [width, width, width, &green])));
+    let was = cells(&mut v);
+    at_cell(&mut v, 0, (0, 0), 2, 2);
+    let look = v.copy_format().unwrap();
+    at_cell(&mut v, 2, (1, 0), 2, 2);
+    assert!(v.paint_format(&look, false));
+    // The table's style isn't on the other table, so its share is written out, beside the cell's width.
+    let now = cells(&mut v);
+    let painted = &now[6];
+    for part in
+        [width, r#"w:fill="1F3864""#, r#"<w:left w:val="single" w:sz="8" w:color="4472C4"/>"#, r#"<w:left w:w="200" w:type="dxa"/>"#]
+    {
+        assert!(painted.contains(part), "{part}: {painted}");
+    }
+    assert!(now[7].contains(r#"<w:left w:val="single" w:sz="8""#) && now[7].contains("00FF00"), "the line between them is one: {}", now[7]);
+    assert_eq!(now[..4], was[..4]);
+    let text = v.save().unwrap();
+    let text = String::from_utf8(Package::read(&text).unwrap().part("word/document.xml").unwrap().to_vec()).unwrap();
+    assert!(text.contains(r#"<w:b w:val="1"/><w:color w:val="FFFFFF"/></w:rPr><w:t>cell2"#), "{text}");
+    v.undo();
+    assert_eq!(cells(&mut v), was);
+    // In the same place of a table in the same style there's nothing to say.
+    at_cell(&mut v, 0, (0, 1), 0, 5);
+    assert!(v.paint_format(&look, false));
+    assert_eq!(cells(&mut v), was);
+    // A plain cell takes the color and lines off.
+    at_cell(&mut v, 2, (0, 0), 0, 5);
+    let plain = v.copy_format().unwrap();
+    at_cell(&mut v, 0, (0, 0), 0, 5);
+    v.paint_format(&plain, false);
+    let bare = &cells(&mut v)[0];
+    assert!(bare.contains(r#"w:fill="auto""#) && bare.contains(r#"<w:top w:val="nil"/>"#), "{bare}");
+    // Some of a cell's text is only text.
+    at_cell(&mut v, 2, (1, 1), 0, 2);
+    let part = v.copy_format().unwrap();
+    at_cell(&mut v, 2, (0, 0), 1, 1);
+    v.paint_format(&part, false);
+    assert!(!cells(&mut v)[4].contains("00FF00"));
+}
+
+#[test]
+fn painting_a_cell_is_tracked() {
+    let mut v = doc(&table("", [r#"<w:shd w:val="clear" w:color="auto" w:fill="00FF00"/>"#, "", "", ""]));
+    v.set_author("Me");
+    v.set_tracking(true);
+    let was = cells(&mut v);
+    at_cell(&mut v, 0, (0, 0), 0, 5);
+    let look = v.copy_format().unwrap();
+    at_cell(&mut v, 0, (1, 1), 0, 5);
+    v.paint_format(&look, false);
+    let now = &cells(&mut v)[3];
+    assert!(now.contains("00FF00") && now.contains(r#"<w:tcPrChange w:id=""#) && now.contains(r#"w:author="Me""#), "{now}");
+    v.set_tracking(false);
+    v.resolve_revisions(false);
+    assert_eq!(cells(&mut v)[3], was[3]);
+}

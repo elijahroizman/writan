@@ -47,7 +47,7 @@ fn is_marker(xml: &Element) -> bool {
 }
 
 /// A revision element for a change: `<w:ins w:id w:author w:date/>` and the like.
-fn change_element(local: &str, c: &Change) -> Element {
+pub(super) fn change_element(local: &str, c: &Change) -> Element {
     let mut el = Element::new(ns::W, local).with_attr(ns::W, "id", &c.id).with_attr(ns::W, "author", &c.author);
     if let Some(date) = &c.date {
         el.set_attr(ns::W, "date", date);

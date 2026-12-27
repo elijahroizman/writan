@@ -9,7 +9,7 @@ use office_core::model::{Block, Origin, ParaProps, Paragraph, Run, RunProps};
 use office_core::units::parse_bool;
 use office_core::xml::{ns, Element, XmlDoc};
 use office_engine::edit;
-use office_engine::painter::{keep, read, settle, Kind};
+use office_engine::painter::{keep, read, settle, whole_cells, Kind};
 use office_engine::para;
 use office_engine::pos::{self, Pos};
 use office_engine::text;
@@ -114,10 +114,12 @@ impl WordView {
         (from, to, self.sel.is_collapsed())
     }
 
-    /// The `w:rPr` a paragraph and a run get from their styles and the document's defaults.
-    fn inherited(&self, sheet: &XmlDoc, para: Option<&str>, run: Option<&str>) -> Element {
+    /// The `w:rPr` a paragraph and a run get from their styles, `table`'s (see [`Self::table_ink`]) and the
+    /// document's defaults.
+    fn inherited(&self, sheet: &XmlDoc, table: &[Element], para: Option<&str>, run: Option<&str>) -> Element {
         let defaults = sheet.root.path(ns::W, &["docDefaults", "rPrDefault", "rPr"]);
         let mut out = defaults.cloned().unwrap_or_else(|| Element::new(ns::W, "rPr"));
+        table.iter().for_each(|rpr| lay(&mut out, rpr, |_, v| v));
         let Some(w) = word(&self.doc) else { return out };
         let para = para.or_else(|| w.styles.default_of(StyleKind::Paragraph).map(|s| s.id.as_str()));
         for id in [para, run].into_iter().flatten() {
@@ -165,7 +167,8 @@ impl WordView {
         keep(&mut run, None, RUN_KEEPS, RPR);
         let sheet = crate::style_sheet(&self.doc);
         let char_style = run.child(ns::W, "rStyle").and_then(val).map(str::to_string);
-        let under = self.inherited(&sheet, p.props.style.as_deref(), char_style.as_deref());
+        let ink = self.table_ink(&sheet, &from.path);
+        let under = self.inherited(&sheet, &ink, p.props.style.as_deref(), char_style.as_deref());
         let whole = caret || (from.offset == 0 && (from.path != to.path || to.offset == text::len(p)));
         let para = whole.then(|| {
             let mut ppr = para_markup(p);
@@ -175,8 +178,11 @@ impl WordView {
         // How the paragraph shows, for a document that doesn't have its style.
         let mut shown = Element::new(ns::W, "pPr");
         patch_para_props(&ParaProps { style: None, level: None, ..crate::resolved_para(&self.doc, p) }, &mut shown);
+        let cell = (caret || whole_cells(self.blocks(self.story), &from, &to)).then(|| self.cell_look(&sheet, &from.path)).flatten();
+        let cell = cell.map(|(own, under)| [own.to_xml_string(), under.to_xml_string()]);
         Some(
-            json!({ "run": run.to_xml_string(), "under": under.to_xml_string(), "para": para, "shown": shown.to_xml_string() }).to_string(),
+            json!({ "run": run.to_xml_string(), "under": under.to_xml_string(), "para": para, "shown": shown.to_xml_string(), "cell": cell })
+                .to_string(),
         )
     }
 
@@ -221,12 +227,13 @@ impl WordView {
         let char_style = own.child(ns::W, "rStyle").and_then(val).map(str::to_string);
         let sheet = crate::style_sheet(&self.doc);
         // What a run says in a paragraph of a style.
-        let mut last: Option<(Option<String>, Element)> = None;
-        let mut look_in = |style: Option<&str>| {
-            if let Some((_, rpr)) = last.as_ref().filter(|(s, _)| s.as_deref() == style) {
+        let mut last: Option<(Option<String>, Vec<Element>, Element)> = None;
+        let mut look_in = |style: Option<&str>, path: &pos::Path| {
+            let ink = self.table_ink(&sheet, path);
+            if let Some((.., rpr)) = last.as_ref().filter(|(s, i, _)| s.as_deref() == style && *i == ink) {
                 return rpr.clone();
             }
-            let there = self.inherited(&sheet, style, char_style.as_deref());
+            let there = self.inherited(&sheet, &ink, style, char_style.as_deref());
             let mut rpr = settle(&own, &under, &there, &RUN);
             // Each font it doesn't name itself, where the one inherited isn't the same.
             let fonts = there.child(ns::W, "rFonts");
@@ -235,7 +242,7 @@ impl WordView {
                 !says(own, pair)
                     && pair.iter().any(|name| from.and_then(|f| f.attr_ns(ns::W, name)) != fonts.and_then(|f| f.attr_ns(ns::W, name)))
             });
-            last = Some((style.map(str::to_string), rpr.clone()));
+            last = Some((style.map(str::to_string), ink, rpr.clone()));
             rpr
         };
 
@@ -258,7 +265,7 @@ impl WordView {
                     put_properties(&mut p, new);
                 }
             }
-            let rpr = look_in(p.props.style.as_deref());
+            let rpr = look_in(p.props.style.as_deref(), &path);
             text::change_runs(&mut p, a, b, &|r| paint_run(r, &rpr, &theme));
             // The mark goes with a paragraph's end, and is all an empty paragraph shows. A change to
             // it can't be tracked where there's text.
@@ -283,9 +290,16 @@ impl WordView {
                 let (a, b) = para::word_at(&text::flat(p).text, from.offset);
                 if a == b && text::len(p) > 0 {
                     let style = ppr.as_ref().map_or(p.props.style.clone(), |p| read_para_props(p).style);
-                    self.pending = Some(read_run_props(&look_in(style.as_deref())));
+                    self.pending = Some(read_run_props(&look_in(style.as_deref(), &from.path)));
                 }
             }
+        }
+        let pending = self.pending.take();
+        self.begin_group();
+        let cell = |i: usize| look["cell"][i].as_str().and_then(read);
+        if let Some(cell) = cell(0).zip(cell(1)).filter(|_| caret || whole_cells(self.blocks(self.story), &from, &to)) {
+            let all = pos::paras_between(self.blocks(self.story), &from.path, &to.path);
+            self.paint_cells(&sheet, &all, &cell);
         }
         let mut splices = Vec::new();
         for (path, before, mut p) in changed {
@@ -301,10 +315,10 @@ impl WordView {
             splices.push(edit::replace(root, path.container(), path.block(), 1, vec![Block::Paragraph(p)]));
         }
         if !splices.is_empty() {
-            let pending = self.pending.take();
             self.record(splices, None, None);
-            self.pending = pending;
         }
+        self.end_group();
+        self.pending = pending;
         true
     }
 }

@@ -522,7 +522,7 @@ fn table_para(extras: &Extras, story: &[Block], path: &Path) -> Option<ParaProps
 
 /// Which conditional parts of a table style apply to a cell, from most to least specific, as
 /// the table's `w:tblLook` turns them on.
-fn cell_parts(t: &Table, row: usize, col: usize) -> Vec<&'static str> {
+pub(super) fn cell_parts(t: &Table, row: usize, col: usize) -> Vec<&'static str> {
     let look = t.origin.get().and_then(|o| o.path(ns::W, &["tblPr", "tblLook"]));
     let flag = |name: &str, bit: u32, default: bool| -> bool {
         let Some(l) = look else { return default };
