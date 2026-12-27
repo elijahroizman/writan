@@ -101,6 +101,7 @@ impl SheetsView {
             return None;
         }
         let whole = self.whole_lines(sheet, range).filter(|_| !exact);
+        let range = if exact || whole.is_some() { range } else { self.over_merged(sheet, range) };
         let sizes = match whole {
             Some(true) => {
                 let unit = crate::widths::CharWidth::of(&self.doc);
@@ -366,6 +367,7 @@ impl SheetsView {
         {
             return false;
         }
+        let at = if exact || self.whole_lines(sheet, at).is_some() { at } else { self.over_merged(sheet, at) };
         let whole = |i: usize| FormatPatch { whole: Some(Box::new(look.formats[i].clone())), ..Default::default() };
         let first = look.cells[0];
         let block = (look.rows, look.cols);
@@ -472,6 +474,21 @@ impl SheetsView {
         let at = self.in_use(sheet, at);
         let cells = self.visible(sheet, at, all_cells(at, MAX_TILED as usize));
         self.format_cells(sheet, at, cells, patch);
+    }
+
+    /// `range` with all of the merged cells it touches: a click on some selects only the first.
+    fn over_merged(&self, sheet: usize, mut range: Range) -> Range {
+        let Some(s) = self.sheets().get(sheet) else { return range };
+        loop {
+            let was = range;
+            for m in s.merges.iter().filter(|m| overlaps(m, &was)) {
+                range.start = CellRef::new(range.start.row.min(m.start.row), range.start.col.min(m.start.col));
+                range.end = CellRef::new(range.end.row.max(m.end.row), range.end.col.max(m.end.col));
+            }
+            if range == was {
+                return range;
+            }
+        }
     }
 
     /// `rows` by `cols` cells from the first of `at`, as far as the sheet can go.

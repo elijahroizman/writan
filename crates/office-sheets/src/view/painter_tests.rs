@@ -216,14 +216,17 @@ fn merged_cells_go_along_and_keep_whats_under_them() {
     }
     let merges = |v: &SheetsView| v.sheets()[0].merges.iter().map(Range::to_string).collect::<Vec<_>>();
     // One click takes the whole block, and as in Excel the cells keep what's in them.
-    paint(&mut v, "A5:B5", "D5");
+    paint(&mut v, "A5", "D5");
     assert_eq!(merges(&v), ["A5:B5", "D5:E5"]);
     assert_eq!(v.selection().range(), range("D5:E5"));
     assert_eq!(v.sheets()[0].value(cell("E5")), &Value::Text("E5".into()));
     // Row after row.
     paint(&mut v, "A5:B5", "D6:E8");
     assert_eq!(merges(&v), ["A5:B5", "D5:E5", "D6:E6", "D7:E7", "D8:E8"]);
-    // Cells that aren't merged take merged ones apart.
+    // Cells that aren't merged take merged ones apart, also from a click on them.
+    paint(&mut v, "A1", "D5");
+    assert_eq!((merges(&v).len(), format(&v, "E5")), (4, format(&v, "A1")));
+    v.undo();
     paint(&mut v, "A1", "D5:E8");
     assert_eq!(merges(&v), ["A5:B5"]);
     v.undo();

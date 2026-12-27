@@ -656,6 +656,9 @@ pub struct CellInfo {
     pub wrap: bool,
     /// Whether the cell is part of a merged range.
     pub merged: bool,
+    /// The last row and column of the merged cells it's the first of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reaches: Option<(u32, u32)>,
     /// The cell's data validation: its list and input message.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub validation: Option<crate::validation::ValidationInfo>,
@@ -2151,6 +2154,7 @@ impl SheetsView {
             valign: f.alignment.vertical.clone(),
             wrap: f.alignment.wrap,
             merged: s.is_some_and(|s| s.merges.iter().any(|m| m.contains(at))),
+            reaches: s.and_then(|s| s.merges.iter().find(|m| m.start == at)).map(|m| (m.end.row, m.end.col)),
             validation: rule.as_ref().map(|v| v.info(&self.doc, sheet, at, self.now)),
             validation_rule: rule.map(|v| v.spec(crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default())),
             table: self.table_at(sheet, at),

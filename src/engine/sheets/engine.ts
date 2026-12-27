@@ -344,6 +344,8 @@ export interface CellInfo {
   valign: string | null
   wrap: boolean
   merged: boolean
+  /** The last row and column of the merged cells it's the first of. */
+  reaches?: [number, number]
   /** The cell's data validation: the list it offers and its input message. */
   validation?: { list: string[] | null; promptTitle: string | null; prompt: string | null }
   /** The same rule as the inspector edits it. */
