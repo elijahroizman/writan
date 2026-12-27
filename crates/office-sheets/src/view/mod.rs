@@ -87,6 +87,9 @@ impl SheetSel {
     }
 }
 
+/// A row, and its XML metadata as it was and became. `None`: no row, unless it holds cells.
+pub type RowChange = (u32, Option<office_core::model::Origin>, Option<office_core::model::Origin>);
+
 /// One change, for undo.
 #[derive(Clone, Debug)]
 pub enum CStep {
@@ -100,8 +103,8 @@ pub enum CStep {
         before_size: Option<(u32, u32)>,
         after_size: Option<(u32, u32)>,
     },
-    /// One row's XML metadata (height, hidden). `None` means the row did not exist.
-    RowOrigin { sheet: usize, row: u32, before: Option<office_core::model::Origin>, after: Option<office_core::model::Origin> },
+    /// Rows' XML metadata (height, hidden, group), from the top.
+    Rows { sheet: usize, rows: Vec<RowChange> },
     /// A sheet's merged ranges (any cleared cells go in a companion `Cells` step).
     Merges { sheet: usize, before: Vec<Range>, after: Vec<Range> },
     /// A sheet inserted at `index` (e.g. `add_sheet`, or the inverse of `RemoveSheet`).
@@ -235,8 +238,19 @@ impl Step for CStep {
                         approx_origin_bytes(before_origin) + approx_origin_bytes(after_origin)
                     }
                 }
-                CStep::RowOrigin { before, after, .. } => {
-                    before.as_ref().map_or(0, approx_origin_bytes) + after.as_ref().map_or(0, approx_origin_bytes)
+                CStep::Rows { rows, .. } => {
+                    // Many rows can share one's markup.
+                    let mut last = (0, 0);
+                    let mut own = |o: &Option<office_core::model::Origin>, side: usize| {
+                        let Some(o) = o else { return 0 };
+                        let seen = if side == 0 { &mut last.0 } else { &mut last.1 };
+                        if std::mem::replace(seen, o.id()) == o.id() {
+                            0
+                        } else {
+                            approx_origin_bytes(o)
+                        }
+                    };
+                    std::mem::size_of_val(rows.as_slice()) + rows.iter().map(|(_, a, b)| own(a, 0) + own(b, 1)).sum::<usize>()
                 }
                 CStep::Merges { before, after, .. } => std::mem::size_of_val(before.as_slice()) + std::mem::size_of_val(after.as_slice()),
                 CStep::InsertSheet { sheet, .. } | CStep::RemoveSheet { sheet, .. } => approx_sheet_bytes(sheet),
@@ -1036,7 +1050,7 @@ impl SheetsView {
                 self.has_formulas = true;
             }
             CStep::SheetMeta { .. }
-            | CStep::RowOrigin { .. }
+            | CStep::Rows { .. }
             | CStep::Merges { .. }
             | CStep::MoveSheet { .. }
             | CStep::HideSheet { .. }

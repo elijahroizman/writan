@@ -9,7 +9,7 @@ use office_core::model::Origin;
 use office_core::units::parse_bool;
 use office_core::xml::{ns, Element};
 
-use super::commands::apply_row_origin;
+use super::commands::put_rows;
 use super::{lines, CStep, SheetsView};
 use crate::widths::CharWidth;
 
@@ -91,16 +91,20 @@ impl SheetsView {
         Ok(self.edit_rows(sheet, which.into_iter(), |_, el| set_hidden(el, &SIZE_OF_ROW, hide)))
     }
 
-    /// Changes the markup of rows through `edit`, as steps already done: none for one it leaves alone.
+    /// Changes the markup of `rows`, from the top, through `edit`, as a step already done: none when it leaves
+    /// them all alone.
     pub(super) fn edit_rows(
         &mut self,
         sheet: usize,
         rows: impl Iterator<Item = u32>,
         mut edit: impl FnMut(u32, &mut Element),
     ) -> Vec<CStep> {
-        let Some(s) = self.sheets_mut().get_mut(sheet) else { return Vec::new() };
-        let step = |row: u32| {
-            let before = s.rows.binary_search_by_key(&row, |r| r.index).ok().map(|i| s.rows[i].origin.clone());
+        let Some(s) = self.sheets().get(sheet) else { return Vec::new() };
+        // Many rows end up saying the same, and share it.
+        let mut last: Option<Origin> = None;
+        let change = |row: u32| {
+            let at = s.rows.binary_search_by_key(&row, |r| r.index).ok();
+            let before = at.map(|i| s.rows[i].origin.clone());
             let old = before.as_ref().and_then(Origin::get);
             let mut el = old.cloned().unwrap_or_else(|| Element::new(ns::X, "row"));
             edit(row, &mut el);
@@ -109,12 +113,24 @@ impl SheetsView {
                 return None;
             }
             // A row that says nothing and holds nothing isn't there.
-            let holds = s.rows.binary_search_by_key(&row, |r| r.index).is_ok_and(|i| !s.rows[i].cells.is_empty());
-            let after = if bare { holds.then(Origin::default) } else { Some(Origin::new(el)) };
-            apply_row_origin(s, row, after.as_ref());
-            Some(CStep::RowOrigin { sheet, row, before, after })
+            let after = if bare {
+                at.is_some_and(|i| !s.rows[i].cells.is_empty()).then(Origin::default)
+            } else {
+                // Where it is says that already.
+                el.remove_attr("", "r");
+                if last.as_ref().and_then(Origin::get) != Some(&el) {
+                    last = Some(Origin::new(el));
+                }
+                last.clone()
+            };
+            Some((row, before, after))
         };
-        rows.filter_map(step).collect()
+        let changes: Vec<_> = rows.filter_map(change).collect();
+        if changes.is_empty() {
+            return Vec::new();
+        }
+        put_rows(&mut self.sheets_mut()[sheet], &changes, false);
+        vec![CStep::Rows { sheet, rows: changes }]
     }
 
     fn hide_columns(&mut self, sheet: usize, from: u32, to: u32, hide: bool) -> Vec<CStep> {

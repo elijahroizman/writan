@@ -261,9 +261,10 @@ impl SheetsView {
                 }
             }
             // A row hidden or shown changes what SUBTOTAL leaves out.
-            CStep::RowOrigin { before, after, .. } => {
+            CStep::Rows { rows, .. } => {
                 let hidden = |o: &Option<Origin>| o.as_ref().and_then(Origin::get).and_then(|o| o.attr("hidden")).is_some_and(|h| h != "0");
-                if let Some(calc) = self.calc.as_ref().filter(|c| c.reads_hidden_rows() && hidden(before) != hidden(after)) {
+                let changes = || rows.iter().any(|(_, was, is)| hidden(was) != hidden(is));
+                if let Some(calc) = self.calc.as_ref().filter(|c| c.reads_hidden_rows() && changes()) {
                     plan.changed_cells.extend(calc.hidden_row_readers());
                     plan.incremental |= !plan.changed_cells.is_empty();
                 }
@@ -759,9 +760,9 @@ impl SheetsView {
                     s.size = if undo { *before_size } else { *after_size };
                 }
             }
-            CStep::RowOrigin { sheet, row, before, after } => {
+            CStep::Rows { sheet, rows } => {
                 if let Some(s) = self.sheets_mut().get_mut(*sheet) {
-                    apply_row_origin(s, *row, if undo { before.as_ref() } else { after.as_ref() });
+                    put_rows(s, rows, undo);
                 }
             }
             CStep::Merges { sheet, before, after } => {
@@ -1140,7 +1141,7 @@ impl SheetsView {
             return;
         }
         self.changed(Some(sheet));
-        self.record(vec![CStep::RowOrigin { sheet, row, before, after }], before_sel);
+        self.record(vec![CStep::Rows { sheet, rows: vec![(row, before, after)] }], before_sel);
     }
 
     /// Deletes the rows of `rows` a filter shows, as one change.
@@ -1968,7 +1969,7 @@ fn step_changes_values(step: &CStep) -> bool {
         | CStep::Part { .. } => true,
         CStep::Follow { names, .. } => !names.is_empty(),
         CStep::SheetMeta { .. }
-        | CStep::RowOrigin { .. }
+        | CStep::Rows { .. }
         | CStep::Merges { .. }
         | CStep::MoveSheet { .. }
         | CStep::HideSheet { .. }
@@ -2127,6 +2128,21 @@ pub(crate) fn apply_row_origin(s: &mut Sheet, row: u32, target: Option<&Origin>)
     }
 }
 
+/// [`apply_row_origin`] for many rows at once.
+pub(super) fn put_rows(s: &mut Sheet, rows: &[super::RowChange], undo: bool) {
+    let targets = rows.iter().map(|(row, was, is)| (*row, if undo { was } else { is }));
+    patch_sorted(
+        &mut s.rows,
+        |row| row.index,
+        targets,
+        |index, target, row| {
+            let mut row = row.or_else(|| target.is_some().then(|| SheetRow { index, ..Default::default() }))?;
+            row.origin = target.clone().unwrap_or_default();
+            (target.is_some() || !row.cells.is_empty()).then_some(row)
+        },
+    );
+}
+
 /// The cell at `at`, made with its row's or column's format if it isn't there, as typing in
 /// Excel makes it.
 pub(crate) fn new_cell(s: &mut Sheet, at: CellRef) -> &mut SheetCell {
@@ -2209,6 +2225,7 @@ pub(crate) fn overlaps(a: &Range, b: &Range) -> bool {
 
 pub(super) fn clear_attr(o: &office_core::model::Origin, k: &str) -> office_core::model::Origin {
     match o.get() {
+        Some(el) if el.attr(k).is_none() => o.clone(),
         Some(el) => {
             let mut el = el.clone();
             el.remove_attr("", k);

@@ -52,8 +52,8 @@ impl CStep {
                 before_size: *after_size,
                 after_size: *before_size,
             },
-            CStep::RowOrigin { sheet, row, before, after } => {
-                CStep::RowOrigin { sheet: *sheet, row: *row, before: after.clone(), after: before.clone() }
+            CStep::Rows { sheet, rows } => {
+                CStep::Rows { sheet: *sheet, rows: rows.iter().map(|(row, old, new)| (*row, new.clone(), old.clone())).collect() }
             }
             CStep::Merges { sheet, before, after } => CStep::Merges { sheet: *sheet, before: after.clone(), after: before.clone() },
             CStep::InsertSheet { index, sheet } => CStep::RemoveSheet { index: *index, sheet: Arc::clone(sheet) },
@@ -229,7 +229,7 @@ fn step_references_sheet(step: &CStep, sheet_name: &str) -> bool {
         CStep::Book { after, .. } => after.iter().any(|s| super::commands::sheet_references_sheet(s, sheet_name)),
         CStep::Names { after, .. } => after.0.iter().any(|n| super::commands::formula_references_sheet(&n.formula, sheet_name)),
         CStep::Part { after, .. } => super::commands::part_bytes_reference_sheet(after, sheet_name),
-        CStep::RowOrigin { .. }
+        CStep::Rows { .. }
         | CStep::Merges { .. }
         | CStep::ChartRefs { .. }
         | CStep::Follow { .. }
@@ -265,7 +265,7 @@ fn step_sheet(step: &CStep) -> Option<usize> {
     match step {
         CStep::Cells { sheet, .. }
         | CStep::SheetMeta { sheet, .. }
-        | CStep::RowOrigin { sheet, .. }
+        | CStep::Rows { sheet, .. }
         | CStep::Merges { sheet, .. }
         | CStep::Charts { sheet, .. }
         | CStep::ChartRefs { sheet, .. }
@@ -465,7 +465,7 @@ impl SheetsView {
                 }
                 [CStep::Sheet { sheet: i, .. }
                 | CStep::SheetMeta { sheet: i, .. }
-                | CStep::RowOrigin { sheet: i, .. }
+                | CStep::Rows { sheet: i, .. }
                 | CStep::Merges { sheet: i, .. }
                 | CStep::RenameSheet { sheet: i, .. }
                 | CStep::HideSheet { sheet: i, .. }
@@ -1054,16 +1054,22 @@ impl SheetsView {
         el.set_attr("", attr, i.to_string());
     }
 
+    /// A row's markup without where it is, which can be out of date and isn't something anyone changed.
     fn sent_row(&self, origin: &Origin) -> Origin {
         let newer = |v: &str| v.parse::<usize>().is_ok_and(|i| i >= self.shared_styles);
-        match origin.get().filter(|e| e.attr("s").is_some_and(newer)) {
-            Some(row) => {
-                let mut row = row.clone();
-                self.sent_style(&mut row, "s");
-                Origin::new(row)
-            }
-            None => origin.clone(),
+        let sent = |e: &&Element| e.attr("r").is_none() && e.attr("spans").is_none() && !e.attr("s").is_some_and(newer);
+        let Some(row) = origin.get() else { return origin.clone() };
+        if Some(row).filter(sent).is_some() {
+            return origin.clone();
         }
+        let mut row = row.clone();
+        row.remove_attr("", "r");
+        row.remove_attr("", "spans");
+        self.sent_style(&mut row, "s");
+        if row.attrs.is_empty() && row.children.is_empty() {
+            return Origin::default();
+        }
+        Origin::new(row)
     }
 
     fn real_row(&mut self, origin: Origin) -> Origin {
@@ -1457,6 +1463,30 @@ impl SheetsView {
         })
     }
 
+    /// Undoes or redoes a change to rows' markup, beside what others changed in them since.
+    fn rows_back(&mut self, sheet: usize, rows: &[super::RowChange]) -> Back<CStep> {
+        let Some(live) = self.sheets().get(sheet) else { return Back::Stays };
+        let (mut out, mut stays) = (Vec::new(), false);
+        for (row, was, is) in rows {
+            let now = row_markup(live, *row);
+            match row_beside(was, &now, is) {
+                Some(to) => out.push((*row, now, to)),
+                None => stays = true,
+            }
+        }
+        if out.is_empty() {
+            return if stays { Back::Stays } else { Back::Gone };
+        }
+        let done = CStep::Rows { sheet, rows: out };
+        self.apply(&done, false);
+        self.changed(None);
+        if stays {
+            Back::Part(done)
+        } else {
+            Back::Done(done)
+        }
+    }
+
     /// A change to a sheet's markup, around what others changed in it since: other columns, or another part.
     fn around_others(&self, step: &CStep) -> CStep {
         let mut step = step.clone();
@@ -1472,45 +1502,68 @@ impl SheetsView {
         step
     }
 
-    fn take_row_origin(&mut self, step: &Value, since: &[(bool, &CStep)]) -> Option<CStep> {
-        let row = u32::try_from(step["row"].as_u64()?).ok()?;
-        let made = CStep::RowOrigin { sheet: step["sheet"].as_u64()? as usize, row, before: None, after: None };
-        let check = step["before"].as_str()?;
-        let is =
-            |v: &SheetsView, s: &CStep| matches!(s, CStep::RowOrigin { before, .. } if v.row_origin_fingerprint(before.as_ref()) == check);
-        let to = |v: &mut SheetsView, mut was: CStep| {
-            let CStep::RowOrigin { before, after, .. } = &mut was else { return None };
-            let old = before.as_ref().map(|o| SentRowOrigin { origin: v.sent_row(o) });
-            let sent: Option<SentRowOrigin> = take_content(&old, &step["after"])?;
-            *after = sent.map(|r| v.real_row(r.origin));
-            Some(was)
-        };
+    /// What a sent change to a row's markup makes of it, where it was `was`. The outer `None` when it can't be.
+    fn real_row_after(&mut self, was: &Option<Origin>, sent: &Value) -> Option<Option<Origin>> {
+        let old = was.as_ref().map(|o| SentRowOrigin { origin: self.sent_row(o) });
+        let sent: Option<SentRowOrigin> = take_content(&old, sent)?;
+        Some(sent.map(|r| self.real_row(r.origin)))
+    }
+
+    /// One row's markup, as Writan 1.1 kept it for recovering after a crash: with where the row is.
+    fn take_old_row(&mut self, step: &Value) -> Option<CStep> {
+        let (sheet, row) = (step["sheet"].as_u64()? as usize, u32::try_from(step["row"].as_u64()?).ok()?);
+        let live = row_markup(self.sheets().get(sheet)?, row);
+        let old = live.as_ref().map(|o| {
+            let mut el = o.get().cloned();
+            el.iter_mut().for_each(|el| self.sent_style(el, "s"));
+            SentRowOrigin { origin: el.map_or_else(Origin::default, Origin::new) }
+        });
+        if fingerprint(&old.as_ref().and_then(|o| o.origin.get()).map(Element::to_xml_string)) != step["before"].as_str()? {
+            return None;
+        }
+        let sent: Option<SentRowOrigin> = take_content(&old, &step["after"])?;
+        let rows = vec![(row, live, sent.map(|r| self.real_row(r.origin)))];
+        super::commands::put_rows(self.sheets_mut().get_mut(sheet)?, &rows, false);
+        Some(CStep::Rows { sheet, rows })
+    }
+
+    /// Changes to rows' markup, each where its row is now and beside what someone else changed in it. A row
+    /// someone deleted needs none any more.
+    fn take_rows(&mut self, sheet: usize, runs: &[Value], since: &[(bool, &CStep)]) -> Option<CStep> {
         let moves = self.moves(since);
-        let gone = |s: &CStep| matches!(s, CStep::RowOrigin { row: u32::MAX, .. });
-        let mut now = made.clone();
-        for by in &moves {
-            // Rows that go in after it went may be it, back.
-            let back = matches!(by, Moved::Cells(s, _) if s.rows && s.n > 0) || matches!(by, Moved::Unclear(_));
-            if gone(&now) && back && by.lines_on(step_sheet(&now)) {
-                return None;
+        let to = moves.iter().fold(sheet, |i, by| by.sheet(i));
+        self.sheets().get(to)?;
+        let mut rows: Vec<super::RowChange> = Vec::new();
+        for run in runs {
+            let (first, n) = (run[0].as_u64()?, run[1].as_u64()?);
+            let end = u32::try_from(first.checked_add(n)?).ok().filter(|&end| end <= crate::MAX_ROWS)?;
+            let check = run[2].as_str()?;
+            // Rows one after another mostly share their markup.
+            let mut last: Option<(Option<usize>, Option<Option<Origin>>)> = None;
+            for made in first as u32..end {
+                let Some(row) = row_now(&moves, sheet, made)? else { continue };
+                let live = row_markup(&self.sheets()[to], row);
+                let id = live.as_ref().map(Origin::id);
+                if last.as_ref().is_none_or(|l| l.0 != id) {
+                    let fits = self.row_origin_fingerprint(live.as_ref()) == check;
+                    last = Some((id, if fits { Some(self.real_row_after(&live, &run[3])?) } else { None }));
+                }
+                let after = match last.as_ref().and_then(|l| l.1.clone()) {
+                    Some(after) => after,
+                    None => {
+                        let made = CStep::Rows { sheet, rows: vec![(made, None, None)] };
+                        let one = |s: CStep| if let CStep::Rows { rows, .. } = s { rows.into_iter().next() } else { None };
+                        let is = |s: &CStep| matches!(s, CStep::Rows { rows, .. } if matches!(rows.as_slice(), [r] if self.row_origin_fingerprint(r.1.as_ref()) == check));
+                        let was = one(self.was(&made, &moves, since, is)?)?.1;
+                        let after = self.real_row_after(&was, &run[3])?;
+                        row_beside(&was, &live, &after)?
+                    }
+                };
+                rows.push((row, live, after));
             }
-            by.clone().past(&mut now, true);
         }
-        if gone(&now) {
-            // Someone deleted it, which does as well where it's only hidden, shown, grouped or folded, as a filter does.
-            let was = self.was(&made, &moves, since, |s| is(self, s))?;
-            let CStep::RowOrigin { before, after, .. } = to(self, was)? else { return None };
-            let row = |o: &Option<Origin>| o.as_ref().and_then(Origin::get).cloned().unwrap_or_else(|| Element::new(ns::X, "row"));
-            let (before, after) = (row(&before), row(&after));
-            let own = ["hidden", "outlineLevel", "collapsed", "r", "spans"];
-            let rest = |e: &Element| {
-                let kept = e.attrs.iter().filter(|a| !own.contains(&a.local.as_str()) && !a.is_ns_decl());
-                kept.map(|a| (a.local.clone(), a.value.clone())).collect::<Vec<_>>()
-            };
-            let same = before.children == after.children && rest(&before) == rest(&after);
-            return same.then(|| CStep::Cells { sheet: 0, cells: Vec::new() });
-        }
-        self.take_markup(made, since, None, is, to)
+        super::commands::put_rows(self.sheets_mut().get_mut(to)?, &rows, false);
+        Some(CStep::Rows { sheet: to, rows })
     }
 
     fn take_merges(&mut self, step: &Value, since: &[(bool, &CStep)]) -> Option<CStep> {
@@ -1644,7 +1697,7 @@ impl SheetsView {
                         m.apply(&mut out.charts, true);
                     }
                 }
-                CStep::RowOrigin { row, before, .. } => super::commands::apply_row_origin(&mut out, row, before.as_ref()),
+                CStep::Rows { rows, .. } => super::commands::put_rows(&mut out, &rows, true),
                 CStep::SheetMeta { before_origin, before_size, .. } => (out.origin, out.size) = (before_origin, before_size),
                 CStep::Sheet { before, .. } => out = *before,
                 _ => {}
@@ -1864,8 +1917,9 @@ impl SheetsView {
             let gone = |c: CellRef| here.is_some_and(|i| cell_past(shifts, i, c).is_none());
             let lost = match &now {
                 CStep::Cells { cells, .. } => cells.iter().any(|c| c.2.is_some() && !emptied(c) && gone(c.0)),
-                CStep::RowOrigin { row, after, .. } => {
-                    shifts.iter().all(|s| s.rows) && after.is_some() && *row != u32::MAX && gone(CellRef::new(*row, 0))
+                CStep::Rows { rows, .. } => {
+                    let wrote = |(row, was, is): &super::RowChange| is.is_some() && !only_folds(was, is) && gone(CellRef::new(*row, 0));
+                    shifts.iter().all(|s| s.rows) && rows.iter().any(wrote)
                 }
                 _ => false,
             };
@@ -2308,7 +2362,7 @@ fn taken_past(moves: &[Moved], step: &CStep) -> Option<CStep> {
             a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
         }
         // What its markup says about where it is doesn't come back.
-        (CStep::RowOrigin { row, .. }, _) => row != u32::MAX,
+        (CStep::Rows { rows: a, .. }, CStep::Rows { rows: b, .. }) => a.len() == b.len(),
         // It holds the sheet as it was.
         (CStep::Sheet { .. }, _) => false,
         (a, b) => same_before(&a, b) && same_before(&a.inverse(), &b.inverse()),
@@ -2368,8 +2422,6 @@ fn with_returned(made: &CStep, mut step: CStep, live: &CStep, moves: &[Moved]) -
             }
             before_origin.clone_from(live);
         }
-        // Its markup says where it is again.
-        (CStep::RowOrigin { before, .. }, _, CStep::RowOrigin { before: live, .. }) => before.clone_from(live),
         _ => return None,
     }
     Some(step)
@@ -2531,9 +2583,11 @@ fn seen(place: &CStep, sheet: &Sheet) -> CStep {
             (*before_origin, *after_origin) = (sheet.origin.clone(), sheet.origin.clone());
             (*before_size, *after_size) = (sheet.size, sheet.size);
         }
-        CStep::RowOrigin { row, before, after, .. } => {
-            *before = sheet.rows.binary_search_by_key(row, |r| r.index).ok().map(|i| sheet.rows[i].origin.clone());
-            after.clone_from(before);
+        CStep::Rows { rows, .. } => {
+            for (row, before, after) in rows {
+                *before = row_markup(sheet, *row);
+                after.clone_from(before);
+            }
         }
         CStep::Merges { before, after, .. } => (*before, *after) = (sheet.merges.clone(), sheet.merges.clone()),
         CStep::Charts { before, after, .. } => (*before, *after) = (sheet.charts.clone(), sheet.charts.clone()),
@@ -2559,8 +2613,11 @@ fn with_values(place: &CStep, from: &CStep) -> CStep {
             (*before_origin, *after_origin) = (origin.clone(), origin.clone());
             (*before_size, *after_size) = (*size, *size);
         }
-        (CStep::RowOrigin { before, after, .. }, CStep::RowOrigin { before: from, .. }) => {
-            (*before, *after) = (from.clone(), from.clone());
+        (CStep::Rows { rows, .. }, CStep::Rows { rows: from, .. }) => {
+            for (row, before, after) in rows {
+                *before = from.binary_search_by_key(row, |r| r.0).ok().and_then(|i| from[i].1.clone());
+                after.clone_from(before);
+            }
         }
         (CStep::Merges { before, after, .. }, CStep::Merges { before: from, .. }) => (*before, *after) = (from.clone(), from.clone()),
         (CStep::Charts { before, after, .. }, CStep::Charts { before: from, .. }) => (*before, *after) = (from.clone(), from.clone()),
@@ -2575,6 +2632,9 @@ fn from_to(mut was: CStep, is: CStep) -> CStep {
     match (&mut was, is) {
         (CStep::Cells { cells, .. }, CStep::Cells { cells: is, .. }) if cells.len() == is.len() => {
             cells.iter_mut().zip(is).for_each(|(c, is)| c.2 = is.2);
+        }
+        (CStep::Rows { rows, .. }, CStep::Rows { rows: is, .. }) if rows.len() == is.len() => {
+            rows.iter_mut().zip(is).for_each(|(r, is)| r.2 = is.2);
         }
         (CStep::Names { after, .. }, CStep::Names { after: is, .. }) => *after = is,
         (CStep::Charts { after, .. }, CStep::Charts { after: is, .. }) => *after = is,
@@ -2638,11 +2698,85 @@ fn moves_none(step: &CStep) -> bool {
     !lines.is_empty() && lines.iter().all(|s| s.n == 0)
 }
 
-/// Whether two steps change the same thing.
-fn same_place(a: &CStep, b: &CStep) -> bool {
-    std::mem::discriminant(a) == std::mem::discriminant(b)
-        && step_sheet(a) == step_sheet(b)
-        && !matches!((a, b), (CStep::RowOrigin { row: a, .. }, CStep::RowOrigin { row: b, .. }) if a != b)
+/// Whether a step changes what `made` does.
+fn same_place(step: &CStep, made: &CStep) -> bool {
+    let rows = |a: &[super::RowChange], b: &[super::RowChange]| b.iter().all(|b| a.binary_search_by_key(&b.0, |a| a.0).is_ok());
+    std::mem::discriminant(step) == std::mem::discriminant(made)
+        && step_sheet(step) == step_sheet(made)
+        && !matches!((step, made), (CStep::Rows { rows: a, .. }, CStep::Rows { rows: b, .. }) if !rows(a, b))
+}
+
+/// A row's markup. `None`: no row.
+fn row_markup(s: &Sheet, row: u32) -> Option<Origin> {
+    s.rows.binary_search_by_key(&row, |r| r.index).ok().map(|i| s.rows[i].origin.clone())
+}
+
+/// Where a row of `sheet` is past `moves`: `Some(None)` when it's gone. `None` when that can't be told, as
+/// rows that go in after it went may be it, back.
+fn row_now(moves: &[Moved], mut sheet: usize, row: u32) -> Option<Option<u32>> {
+    let mut now = Some(row);
+    for by in moves {
+        if let Moved::Cells(s, _) = by {
+            if s.rows && s.sheet == sheet {
+                match now {
+                    Some(row) => now = s.cell_after(CellRef::new(row, 0)).map(|c| c.row),
+                    None if s.n > 0 => return None,
+                    None => {}
+                }
+            }
+        }
+        sheet = by.sheet(sheet);
+    }
+    Some(now)
+}
+
+/// Whether a change to a row's markup only hides or shows it, or changes its groups.
+fn only_folds(was: &Option<Origin>, is: &Option<Origin>) -> bool {
+    let own = ["hidden", "outlineLevel", "collapsed", "r", "spans"];
+    let rest = |o: &Option<Origin>| {
+        let el = o.as_ref().and_then(Origin::get);
+        let attrs = el.into_iter().flat_map(|e| &e.attrs).filter(|a| !own.contains(&&*a.local) && !a.is_ns_decl());
+        let attrs: Vec<_> = attrs.map(|a| (a.local.clone(), a.value.clone())).collect();
+        (attrs, el.map_or(0, |e| e.children.len()))
+    };
+    rest(was) == rest(is)
+}
+
+/// The change from `was` to `is` in a row's markup, made to `live`: what someone else changed beside it stays.
+/// The outer `None` when they changed the same.
+fn row_beside(was: &Option<Origin>, live: &Option<Origin>, is: &Option<Origin>) -> Option<Option<Origin>> {
+    let el = |o: &Option<Origin>| o.as_ref().and_then(Origin::get).cloned().unwrap_or_else(|| Element::new(ns::X, "row"));
+    if was.as_ref().map(Origin::id) == live.as_ref().map(Origin::id) {
+        return Some(is.clone());
+    }
+    let (was, mut out, is) = (el(was), el(live), el(is));
+    let same = |a: &office_core::xml::Attr, b: &office_core::xml::Attr| a.local == b.local && a.ns == b.ns;
+    let value = |e: &Element, a: &office_core::xml::Attr| e.attrs.iter().find(|b| same(a, b)).map(|b| b.value.clone());
+    for a in was.attrs.iter().chain(is.attrs.iter().filter(|a| value(&was, a).is_none())) {
+        // Where it is isn't something anyone changed.
+        let place = a.ns.is_none() && matches!(&*a.local, "r" | "spans");
+        let (old, new, now) = (value(&was, a), value(&is, a), value(&out, a));
+        if place || old == new || now == new {
+            continue;
+        }
+        if now != old {
+            return None;
+        }
+        match (new, out.attrs.iter().position(|b| same(a, b))) {
+            (Some(new), Some(i)) => out.attrs[i].value = new,
+            (Some(new), None) => out.attrs.push(office_core::xml::Attr { value: new, ..a.clone() }),
+            (None, Some(i)) => _ = out.attrs.remove(i),
+            (None, None) => {}
+        }
+    }
+    if was.children != is.children && out.children != is.children {
+        if out.children != was.children {
+            return None;
+        }
+        out.children = is.children;
+    }
+    let bare = out.attrs.iter().all(|a| a.ns.is_none() && matches!(&*a.local, "r" | "spans")) && out.children.is_empty();
+    Some((!bare).then(|| Origin::new(out)))
 }
 
 /// Whether two steps of one kind start from the same.
@@ -2652,10 +2786,12 @@ fn same_before(a: &CStep, b: &CStep) -> bool {
         (CStep::SheetMeta { before_origin: a, before_size: i, .. }, CStep::SheetMeta { before_origin: b, before_size: k, .. }) => {
             i == k && same_origin(a, b)
         }
-        (CStep::RowOrigin { before: a, .. }, CStep::RowOrigin { before: b, .. }) => match (a, b) {
-            (Some(a), Some(b)) => same_origin(a, b),
-            (a, b) => a.is_none() && b.is_none(),
-        },
+        (CStep::Rows { rows: a, .. }, CStep::Rows { rows: b, .. }) => {
+            let none = Origin::default();
+            let same =
+                |a: &Option<Origin>, b: &Option<Origin>| super::agents::same_row(a.as_ref().unwrap_or(&none), b.as_ref().unwrap_or(&none));
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.0 == b.0 && same(&a.1, &b.1))
+        }
         (CStep::Merges { before: a, .. }, CStep::Merges { before: b, .. }) => a == b,
         (CStep::Charts { before: a, .. }, CStep::Charts { before: b, .. }) => same_charts(a, b),
         (CStep::Names { before: a, .. }, CStep::Names { before: b, .. }) => a.0 == b.0 && same_origin(&a.1, &b.1),
@@ -2808,17 +2944,19 @@ impl Moved {
                 }
                 *sheet = self.sheet(*sheet);
             }
-            CStep::RowOrigin { sheet, row, before, after } => {
+            CStep::Rows { sheet, rows } => {
                 if let Moved::Cells(s, _) = &self {
-                    // One that's gone stays gone.
-                    if s.sheet == *sheet && *row != u32::MAX {
-                        let to = if s.rows { s.cell_after(CellRef::new(*row, 0)).map_or(u32::MAX, |c| c.row) } else { *row };
-                        // What its markup says about where it is goes, as it does in the sheet.
-                        let own = if s.rows { "r" } else { "spans" };
-                        if !s.rows || to != *row {
-                            before.iter_mut().chain(after).for_each(|o| *o = super::commands::clear_attr(o, own));
-                        }
-                        *row = to;
+                    if s.sheet == *sheet {
+                        rows.retain_mut(|(row, before, after)| {
+                            let to = if s.rows { s.cell_after(CellRef::new(*row, 0)).map(|c| c.row) } else { Some(*row) };
+                            // What its markup says about where it is goes, as it does in the sheet.
+                            let own = if s.rows { "r" } else { "spans" };
+                            if !s.rows || to != Some(*row) {
+                                before.iter_mut().chain(after).for_each(|o| *o = super::commands::clear_attr(o, own));
+                            }
+                            *row = to.unwrap_or(*row);
+                            to.is_some()
+                        });
                     }
                 }
                 *sheet = self.sheet(*sheet);
@@ -3160,16 +3298,27 @@ impl Shared for SheetsView {
                     "after": send_content(&old, &new),
                 })
             }
-            CStep::RowOrigin { sheet, row, before, after } => {
-                let old = before.as_ref().map(|o| SentRowOrigin { origin: self.sent_row(o) });
-                let new = after.as_ref().map(|o| SentRowOrigin { origin: self.sent_row(o) });
-                json!({
-                    "k": "rowOrigin",
-                    "sheet": sheet,
-                    "row": row,
-                    "before": self.row_origin_fingerprint(before.as_ref()),
-                    "after": send_content(&old, &new),
-                })
+            CStep::Rows { sheet, rows } => {
+                // Rows one after another that change alike go as one: the first, how many, and the change.
+                let mut runs: Vec<(u32, u32, String, Value)> = Vec::new();
+                let mut last = None;
+                for (row, before, after) in rows {
+                    let ids = (before.as_ref().map(Origin::id), after.as_ref().map(Origin::id));
+                    let change = match runs.last().filter(|_| last == Some(ids)) {
+                        Some((.., before, after)) => (before.clone(), after.clone()),
+                        None => {
+                            let old = before.as_ref().map(|o| SentRowOrigin { origin: self.sent_row(o) });
+                            let new = after.as_ref().map(|o| SentRowOrigin { origin: self.sent_row(o) });
+                            (self.row_origin_fingerprint(before.as_ref()), send_content(&old, &new))
+                        }
+                    };
+                    last = Some(ids);
+                    match runs.last_mut() {
+                        Some(run) if run.0 + run.1 == *row && run.2 == change.0 && run.3 == change.1 => run.1 += 1,
+                        _ => runs.push((*row, 1, change.0, change.1)),
+                    }
+                }
+                json!({ "k": "rows", "sheet": sheet, "rows": runs })
             }
             CStep::Merges { sheet, before, after } => json!({
                 "k": "merges",
@@ -3300,7 +3449,8 @@ impl Shared for SheetsView {
             _ if companions.is_some() => companions.and_then(|c| self.take_companion(step, c)),
             "cells" => self.take_cells(step, all, after),
             "sheetMeta" => self.take_sheet_meta(step, all, after),
-            "rowOrigin" => self.take_row_origin(step, all),
+            "rows" => self.take_rows(step["sheet"].as_u64()? as usize, step["rows"].as_array()?, all),
+            "rowOrigin" => self.take_old_row(step),
             "merges" => self.take_merges(step, all),
             "insertSheet" => self.take_insert_sheet(step, all),
             "removeSheet" => self.take_remove_sheet(step, since),
@@ -3342,6 +3492,9 @@ impl Shared for SheetsView {
     }
 
     fn take_back(&mut self, step: &CStep, whole: bool) -> Back<CStep> {
+        if let (CStep::Rows { sheet, rows }, false) = (step, whole) {
+            return self.rows_back(*sheet, rows);
+        }
         if matches!(step, CStep::Sheet { .. } | CStep::Book { .. }) {
             return self.sheets_back(step.clone()).map_or(Back::Stays, Back::Done);
         }
