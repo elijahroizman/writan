@@ -21,6 +21,7 @@ mod graphics;
 mod heads;
 pub mod history;
 mod letters;
+mod masters;
 pub(crate) mod math;
 mod outline;
 mod painter;
@@ -155,6 +156,18 @@ pub enum SStep {
     Layout {
         before: Option<Box<designs::LayoutPart>>,
         after: Option<Box<designs::LayoutPart>>,
+    },
+    /// A master was added or deleted, without its layouts.
+    Master {
+        before: Option<Box<masters::MasterPart>>,
+        after: Option<Box<masters::MasterPart>>,
+    },
+    /// One color or font of a theme changed, or its name.
+    Theme {
+        part: String,
+        key: String,
+        before: String,
+        after: String,
     },
     /// An attribute of the presentation's changed ([`footers::SETTINGS`]).
     Setting {
@@ -313,6 +326,10 @@ impl Step for SStep {
                 SStep::Setting { .. } => 0,
                 SStep::Template { before, after } => approx_slide_bytes(before) + approx_slide_bytes(after),
                 SStep::Layout { before, after } => [before, after].into_iter().flatten().map(|l| l.xml.root.approx_bytes()).sum(),
+                SStep::Master { before, after } => {
+                    [before, after].into_iter().flatten().map(|m| m.xml.root.approx_bytes() + m.theme.1.root.approx_bytes()).sum()
+                }
+                SStep::Theme { before, after, .. } => before.len() + after.len(),
                 SStep::Sections { before, after, slides } => (before.len() + after.len() + slides.len()) * 128,
             }
     }

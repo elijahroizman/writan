@@ -70,6 +70,10 @@ enum Cmd {
     RenameDesign { index: usize, name: String },
     InsertPlaceholder { kind: String },
     AddLayout { index: usize, copy: bool },
+    AddMaster { copy: Option<usize> },
+    DeleteMaster { index: usize },
+    ThemeColor { index: usize, slot: String, hex: String },
+    ThemeFont { index: usize, which: String, name: String },
     MoveLayout { index: usize, to: usize },
     DeleteLayout { index: usize },
     Background { indexes: Vec<usize>, hex: Option<String> },
@@ -142,7 +146,17 @@ impl SlidesDoc {
     }
 
     pub fn theme(&self) -> String {
-        let theme = self.view.doc.theme.clone().unwrap_or_else(office_core::drawing::Theme::office);
+        self.theme_json(self.view.doc.theme.clone())
+    }
+
+    /// The theme the slide, layout or master at `index` is on, as [`Self::theme`] gives the deck's.
+    #[wasm_bindgen(js_name = themeAt)]
+    pub fn theme_at(&self, index: usize) -> String {
+        self.theme_json(self.view.theme_at(index).cloned())
+    }
+
+    fn theme_json(&self, theme: Option<office_core::drawing::Theme>) -> String {
+        let theme = theme.unwrap_or_else(office_core::drawing::Theme::office);
         let colors: std::collections::BTreeMap<_, _> = office_core::drawing::theme::SLOTS
             .iter()
             .map(|slot| (*slot, format!("#{}", theme.scheme_color(slot).unwrap_or(office_core::drawing::Rgb::BLACK).hex())))
@@ -475,6 +489,10 @@ impl SlidesDoc {
             Cmd::RenameDesign { index, name } => v.rename_design(index, &name),
             Cmd::InsertPlaceholder { kind } => out = serde_json::json!(v.insert_placeholder(&kind).map(|id| id.to_string())),
             Cmd::AddLayout { index, copy } => out = serde_json::json!(v.add_layout(index, copy)),
+            Cmd::AddMaster { copy } => out = serde_json::json!(v.add_master(copy)),
+            Cmd::DeleteMaster { index } => out = serde_json::json!(v.delete_master(index)),
+            Cmd::ThemeColor { index, slot, hex } => out = serde_json::json!(v.set_theme_color(index, &slot, &hex)),
+            Cmd::ThemeFont { index, which, name } => out = serde_json::json!(v.set_theme_font(index, &which, &name)),
             Cmd::MoveLayout { index, to } => v.move_layout(index, to),
             Cmd::DeleteLayout { index } => out = serde_json::json!(v.delete_layout(index)),
             Cmd::Background { indexes, hex } => v.set_background(&indexes, hex.as_deref()),
