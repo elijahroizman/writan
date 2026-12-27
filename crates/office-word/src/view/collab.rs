@@ -930,6 +930,10 @@ impl Shared for WordView {
                     changed = true;
                 }
             }
+            // A list started again partway, or a picture for bullets.
+            if let Some(el) = e["numbering"].as_str().and_then(|x| parse_element(x).ok()) {
+                changed |= crate::add_numbering(&mut self.doc, el);
+            }
             if let (Some(id), Ok(kind), Ok(blocks)) = (
                 e["note"].as_str(),
                 serde_json::from_value::<NoteKind>(e["kind"].clone()),

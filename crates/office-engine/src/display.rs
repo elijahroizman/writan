@@ -7,6 +7,7 @@ use office_core::model::{Block, Image, Inline};
 use office_core::sort::sort_by;
 use serde::Serialize;
 
+use crate::borders::{self, Out};
 use crate::flow::{BlockBox, BorderLine, CellBox, FlowLayout, ParaBox, TableBox};
 use crate::para::{self, Ctx, FragKind, LineEnd, StyleId};
 
@@ -332,32 +333,36 @@ fn paint_frame(p: &ParaBox, next: Option<&BlockBox>, x: f64, y: f64, rows: (f64,
             out.push(Item::Rect { x: r(x0), y: r(y + from), w: r(x1 - x0), h: r(to - from), fill: Some(fill.clone()) });
         }
     }
-    let mut line = |b: &BorderLine, x1: f64, y1: f64, x2: f64, y2: f64| {
-        out.push(Item::Line { x1: r(x1), y1: r(y1), x2: r(x2), y2: r(y2), color: b.color.clone(), w: r(b.width), dash: b.style });
+    let beside = [start_side.is_some(), end_side.is_some()];
+    let over = over.as_ref().filter(|_| top >= rows.0 - 0.01);
+    let under = under.as_ref().filter(|_| end <= rows.1 + 0.01 && end > rows.0);
+    let mut line = |b: &BorderLine, x1: f64, y1: f64, x2: f64, y2: f64, side: Out| {
+        let corners = if y1 == y2 { beside } else { [over.is_some(), under.is_some()] };
+        borders::draw(b, (x1, y1, x2, y2), side, corners, out);
     };
-    if let Some(s) = over.as_ref().filter(|_| top >= rows.0 - 0.01) {
+    if let Some(s) = over {
         let at = y + top + s.line.width / 2.0;
-        line(&s.line, x0, at, x1, at);
+        line(&s.line, x0, at, x1, at, Out::Back);
     }
-    if let Some(s) = under.as_ref().filter(|_| end <= rows.1 + 0.01 && end > rows.0) {
+    if let Some(s) = under {
         let at = y + end - s.line.width / 2.0;
-        line(&s.line, x0, at, x1, at);
+        line(&s.line, x0, at, x1, at, Out::On);
     }
     if let Some(b) = &frame.closing {
         if top < rows.0 - 0.01 || (frame.joins_previous && top <= rows.0 + 0.01) {
-            line(b, x0, y + rows.0 - b.width / 2.0, x1, y + rows.0 - b.width / 2.0);
+            line(b, x0, y + rows.0 - b.width / 2.0, x1, y + rows.0 - b.width / 2.0, Out::Back);
         }
         if end > rows.1 + 0.01 || (frame.joins_next && joined >= rows.1 - 0.01) {
-            line(b, x0, y + rows.1 + b.width / 2.0, x1, y + rows.1 + b.width / 2.0);
+            line(b, x0, y + rows.1 + b.width / 2.0, x1, y + rows.1 + b.width / 2.0, Out::On);
         }
     }
     if let Some(s) = start_side {
         let at = x0 + s.line.width / 2.0;
-        line(&s.line, at, y + from, at, y + to);
+        line(&s.line, at, y + from, at, y + to, Out::Back);
     }
     if let Some(s) = end_side {
         let at = x1 - s.line.width / 2.0;
-        line(&s.line, at, y + from, at, y + to);
+        line(&s.line, at, y + from, at, y + to, Out::On);
     }
 }
 
@@ -388,8 +393,8 @@ fn paint_text_frames(ctx: &mut Ctx, line: &crate::para::Line, x: f64, baseline: 
             i += 1;
         }
         let (l, t, rt, b) = (r(x + x0), r(baseline - up), r(x + x1), r(baseline + down));
-        for (x1, y1, x2, y2) in [(l, t, rt, t), (rt, t, rt, b), (l, b, rt, b), (l, t, l, b)] {
-            out.push(Item::Line { x1, y1, x2, y2, color: border.color.clone(), w: r(border.width), dash: border.style });
+        for (at, side) in [((l, t, rt, t), Out::Back), ((rt, t, rt, b), Out::On), ((l, b, rt, b), Out::On), ((l, t, l, b), Out::Back)] {
+            borders::draw(&border, at, side, [true; 2], out);
         }
     }
 }
@@ -484,7 +489,19 @@ pub fn paint_line(ctx: &mut Ctx, p: &ParaBox, line: &crate::para::Line, x: f64, 
                 // The line around letters that have one in another color.
                 out.extend(line.map(|(s, text)| drawn(s, text, None)));
             }
-            FragKind::Label { text, style } => {
+            FragKind::Label { style, picture: Some(media), .. } => {
+                let h = ctx.styles.get(*style).font.px();
+                out.push(Item::Image {
+                    x: r(x + f.x),
+                    y: r(baseline - h),
+                    w: r(f.width),
+                    h: r(h),
+                    media: media.clone(),
+                    crop: None,
+                    id: None,
+                });
+            }
+            FragKind::Label { text, style, .. } => {
                 out.push(Item::Text {
                     x: r(x + f.x),
                     y: r(baseline),
@@ -639,28 +656,20 @@ pub fn paint_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, rows: (f64, f64)
         let [bt, br, bb, bl] = &cell.look.borders;
         let (x0, x1) = (cx, cx + width);
         let (y0, y1) = (ty + vis_top, ty + vis_bottom);
-        let mut line = |b: &Option<BorderLine>, x1: f64, y1: f64, x2: f64, y2: f64| {
+        let mut line = |b: &Option<BorderLine>, x1: f64, y1: f64, x2: f64, y2: f64, side: Out| {
             if let Some(b) = b {
-                sink.out.push(Item::Line {
-                    x1: r(x1),
-                    y1: r(y1),
-                    x2: r(x2),
-                    y2: r(y2),
-                    color: b.color.clone(),
-                    w: r(b.width),
-                    dash: b.style,
-                });
+                borders::draw(b, (x1, y1, x2, y2), side, [false; 2], sink.out);
             }
         };
         // A border cut by a page break is drawn at the cut too, as Word does.
-        line(bt, x0, y0, x1, y0);
-        line(br, x1, y0, x1, y1);
-        line(bb, x0, y1, x1, y1);
-        line(bl, x0, y0, x0, y1);
+        line(bt, x0, y0, x1, y0, Out::Back);
+        line(br, x1, y0, x1, y1, Out::On);
+        line(bb, x0, y1, x1, y1, Out::On);
+        line(bl, x0, y0, x0, y1, Out::Back);
         // Of a diagonal, the part between the page's cuts.
         for (b, from, to) in [(&cell.look.diagonals[0], x0, x1), (&cell.look.diagonals[1], x1, x0)] {
             let at = |y: f64| from + (to - from) * (y - cy) / cell.height.max(0.01);
-            line(b, at(y0), y0, at(y1), y1);
+            line(b, at(y0), y0, at(y1), y1, Out::Back);
         }
     });
 }

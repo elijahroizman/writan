@@ -11,6 +11,7 @@
 //!
 //! See `docs/internals/office-engine.md` for the design.
 
+pub mod borders;
 pub mod collab;
 pub mod cuts;
 pub mod display;

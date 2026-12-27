@@ -111,6 +111,8 @@ mod tests {
             json!({ "cmd": "saveStyle", "draft": { "id": "Heading1", "basedOn": "", "take": "look", "look": { "bold": false, "spacing": 20, "indents": { "left": 720 } } } }),
             json!({ "cmd": "paraFormat", "set": { "keepNext": true } }),
             json!({ "cmd": "saveList", "draft": { "new": true, "levels": [{ "format": "upperRoman", "text": "%1." }] } }),
+            json!({ "cmd": "restartList", "at": 3 }),
+            json!({ "cmd": "restartList" }),
             json!({ "cmd": "spacing", "value": -10 }),
             json!({ "cmd": "lineSpacing", "value": 1.5 }),
             json!({ "cmd": "list", "kind": "bullet" }),
