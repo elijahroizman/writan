@@ -17,6 +17,8 @@ const LABEL: Record<Revision['kind'], string> = {
   formatting: 'Formatted',
   paragraph: 'Paragraph mark',
   row: 'Table row',
+  column: 'Table columns',
+  cells: 'Table cells',
 }
 
 export const TRACKING_NEEDS_NAME = 'Your tracked changes are signed with it.'

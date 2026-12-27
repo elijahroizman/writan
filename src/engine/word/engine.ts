@@ -137,6 +137,12 @@ export type TablePart = 'firstRow' | 'lastRow' | 'firstColumn' | 'lastColumn' | 
 export interface TableState {
   rows: number
   columns: number
+  /** How wide the selected columns are, in twips, or null when they differ. */
+  columnWidth: number | null
+  /** Its first row repeats on each page. */
+  headerRows: boolean
+  /** More than one cell is selected. */
+  cells: boolean
   /** Its style's id and name. */
   style: string | null
   styleName: string | null
@@ -281,7 +287,7 @@ export interface ParaIndents {
 /** A tracked change in the document. */
 export interface Revision {
   id: string
-  kind: 'insertion' | 'deletion' | 'movedFrom' | 'movedTo' | 'formatting' | 'paragraph' | 'row'
+  kind: 'insertion' | 'deletion' | 'movedFrom' | 'movedTo' | 'formatting' | 'paragraph' | 'row' | 'column' | 'cells'
   author: string
   date?: string
   text: string

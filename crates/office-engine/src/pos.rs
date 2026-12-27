@@ -7,7 +7,7 @@
 
 use std::cmp::Ordering;
 
-use office_core::model::{Block, Paragraph};
+use office_core::model::{Block, Paragraph, Table};
 
 /// Where a paragraph is in a story.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -130,6 +130,13 @@ pub struct Press {
 impl Press {
     pub fn new(from: Selection, count: u32) -> Press {
         Press { now: from.clone(), from, count }
+    }
+
+    /// Notes what the layer made of the selection after a drag.
+    pub fn settle(press: &mut Option<Press>, sel: &Selection) {
+        if let Some(p) = press {
+            p.now = sel.clone();
+        }
     }
 
     /// The selection with the pointer dragged to `at`, in a paragraph reading `text`, when it was
@@ -319,9 +326,83 @@ pub fn prev_para(root: &[Block], path: &Path) -> Option<Path> {
     last_para_upto(root, table.container(), table.block() - 1).or_else(|| prev_para(root, &table))
 }
 
-/// Every paragraph from `from` to `to` (inclusive) in reading order.
+/// A table's cell: the table's path, and its row and column.
+pub type CellAt = (Vec<u32>, usize, usize);
+
+/// The table two paths are in, in different cells of it, and those cells' places in the paths.
+fn cells_apart<'a>(root: &'a [Block], a: &Path, b: &Path) -> Option<(usize, &'a Table)> {
+    let (a, b) = (&a.0, &b.0);
+    let mut n = 0;
+    while a.len() > n + 3 && b.len() > n + 3 && a[n] == b[n] {
+        if a[n + 1..n + 3] != b[n + 1..n + 3] {
+            let Block::Table(t) = blocks_at(root, &a[..n])?.get(a[n] as usize)? else { return None };
+            return Some((n, t));
+        }
+        n += 3;
+    }
+    None
+}
+
+/// The first and the last of the cells between two paths in different cells of one table: the corners of a rectangle,
+/// with all of any cell that's partly in it.
+pub fn cells_between(root: &[Block], a: &Path, b: &Path) -> Option<[CellAt; 2]> {
+    let (n, t) = cells_apart(root, a, b)?;
+    let (a, b) = (&a.0, &b.0);
+    let cell = |p: &[u32]| (p[n + 1] as usize, p[n + 2] as usize);
+    let (a_at, b_at) = (cell(a), cell(b));
+    let (mut r0, mut r1) = (a_at.0.min(b_at.0), a_at.0.max(b_at.0));
+    let (mut c0, mut c1) = (a_at.1.min(b_at.1), a_at.1.max(b_at.1));
+    loop {
+        let was = (r0, r1, c0, c1);
+        for r in was.0..=was.1 {
+            for c in was.2..=was.3 {
+                let Some((or, oc)) = t.owner(r, c) else { continue };
+                let owner = &t.rows[or].cells[oc];
+                (r0, c0) = (r0.min(or), c0.min(oc));
+                r1 = r1.max((or + owner.row_span.max(1) as usize - 1).min(t.rows.len() - 1));
+                c1 = c1.max((oc + owner.col_span.max(1) as usize - 1).min(t.rows[r].cells.len().max(1) - 1));
+            }
+        }
+        if was == (r0, r1, c0, c1) {
+            return Some([(a[..=n].to_vec(), r0, c0), (a[..=n].to_vec(), r1, c1)]);
+        }
+    }
+}
+
+/// `sel`, from the start of a cell to the end of one when it's between cells of a table.
+pub fn whole_cells(root: &[Block], sel: Selection) -> Selection {
+    let Some((n, _)) = cells_apart(root, &sel.anchor.path, &sel.focus.path) else { return sel };
+    let end = |p: &Pos, last: bool| {
+        let cell = &p.path.0[..n + 3];
+        let path = if last { last_para_upto(root, cell, u32::MAX - 1) } else { first_para_from(root, cell, 0) };
+        let path = path.unwrap_or_else(|| p.path.clone());
+        let offset = if last { para(root, &path).map_or(0, crate::text::len) } else { 0 };
+        Pos::new(path, offset)
+    };
+    let forward = sel.anchor < sel.focus;
+    Selection { anchor: end(&sel.anchor, !forward), focus: end(&sel.focus, forward) }
+}
+
+/// Every paragraph from `from` to `to` (inclusive) in reading order: in a table, those of the cells between them
+/// ([`cells_between`]).
 pub fn paras_between(root: &[Block], from: &Path, to: &Path) -> Vec<Path> {
     let mut out = Vec::new();
+    if let Some([(table, r0, c0), (_, r1, c1)]) = cells_between(root, from, to) {
+        let Some(Block::Table(t)) = blocks_at(root, &table[..table.len() - 1]).and_then(|b| b.get(table[table.len() - 1] as usize)) else {
+            return out;
+        };
+        for (r, row) in t.rows.iter().enumerate().take(r1 + 1).skip(r0) {
+            for c in (c0..=c1).filter(|&c| row.cells.get(c).is_some_and(|x| !x.covered)) {
+                let cell = [&table[..], &[r as u32, c as u32]].concat();
+                let mut at = first_para_from(root, &cell, 0);
+                while let Some(p) = at.filter(|p| p.0.starts_with(&cell)) {
+                    at = next_para(root, &p);
+                    out.push(p);
+                }
+            }
+        }
+        return out;
+    }
     let mut at = Some(from.clone());
     while let Some(p) = at {
         if &p > to {
@@ -347,7 +428,7 @@ pub fn story_end(root: &[Block]) -> Option<Pos> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use office_core::model::{Cell, Row, Table};
+    use office_core::model::{Cell, Row};
 
     fn p(t: &str) -> Block {
         Block::Paragraph(Paragraph::text(t))

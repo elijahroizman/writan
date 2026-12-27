@@ -354,6 +354,13 @@ try {
   const afterRow = (await codex.call('read_document', { document: docId })).text
   check('the new row reads back', /row 3, column 2\)/.test(afterRow), afterRow)
   check('…and the table’s alt text', afterRow.includes('(in a table, row 1, column 1) (the table’s alt text “What dishes cost”)'), afterRow)
+  const resized = await codex.call('edit_table', { document: docId, paragraph: cellPara, column_widths: [1.5, 2.5], repeat_header: true })
+  const sizes = await codex.call('edit_table', { document: docId, paragraph: cellPara })
+  check('edit_table sets column widths', !resized.error && /1\.5, 2\.5 inches wide/.test(sizes.text), `${resized.text}\n${sizes.text}`)
+  const merged = await codex.call('edit_table', { document: docId, paragraph: cellPara, merge_to: cellPara + 1 })
+  const alone = await codex.call('edit_table', { document: docId, paragraph: cellPara, merge_to: 1 })
+  check('…and merges cells of one table', !merged.error && !!alone.error && /isn’t in the same table/.test(alone.text), `${merged.text}\n${alone.text}`)
+  for (let i = 0; i < 2; i++) await codex.call('undo', { document: docId })
   await codex.call('add_picture', { document: docId, after: 2, data: await png(600, 300, '#27ae60', 'Basil'), width: 300 })
   await codex.call('edit_picture', { document: docId, paragraph: 3, width: 300 })
   await codex.call('edit_picture', { document: docId, paragraph: 3, right: 0.5 })

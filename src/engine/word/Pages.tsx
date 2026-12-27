@@ -7,7 +7,7 @@ import type { MenuEntry } from '../../components/ui'
 import { PopoverMenu } from '../../components/ui'
 import { shrinkPicture } from '../../lib/pictures'
 import { missingPicture, pasteFailed } from '../../lib/pastePicture'
-import { isMac, openExternal, showMessage } from '../../lib/platform'
+import { isMac, openExternal, showError, showMessage } from '../../lib/platform'
 import { keyLabel } from '../../lib/keys'
 import { spellingMenu } from '../../lib/spelling'
 import { dimming, useFocus } from '../../state/focus'
@@ -389,6 +389,14 @@ export function Pages({ engine, zoom, scroller }: Props) {
       else if (picked?.[6].floating) setDrawing({ grip: null, from: picked, startX: e.clientX, startY: e.clientY, page: picked[0], box: boxOf(picked), moved: false })
       return
     }
+    const line = e.shiftKey ? null : edgeAt(at)
+    if (line) {
+      const commands = engine.loadCommands()
+      commands.catch(() => {})
+      if (e.detail === 2 && line.edge > 0) void commands.then(() => run({ cmd: 'tableCells', set: { table: line.table, contents: true, column: line.edge - 1 } }, false), tableFailed)
+      else setEdge({ ...line, startX: e.clientX, by: 0, alone: false })
+      return
+    }
     const area = engine.doc.headerFooterAt(at.page, at.y)
     const note = engine.doc.noteAt(at.page, at.x, at.y) ?? null
     const editingNote = engine.state.note
@@ -405,6 +413,14 @@ export function Pages({ engine, zoom, scroller }: Props) {
     }
     run({ cmd: 'click', page: at.page, x: at.x, y: at.y, extend: e.shiftKey, count: e.detail }, false)
     drag.current = { page: at.page }
+  }
+  // A line between a table's columns being dragged, to change how wide they are.
+  const [edge, setEdge] = useState<EdgeDrag | null>(null)
+  const edgeRef = useRef(edge)
+  edgeRef.current = edge
+  const edgeAt = (at: { page: number; x: number; y: number }) => {
+    const hit = engine.doc.tableEdgeAt(at.page, at.x, at.y, 4 / zoom)
+    return hit ? { ...(JSON.parse(hit) as TableEdge), page: at.page } : null
   }
   // A drawing being dragged, or sized by one of its handles.
   const [drawing, setDrawing] = useState<DrawingDrag | null>(null)
@@ -465,7 +481,8 @@ export function Pages({ engine, zoom, scroller }: Props) {
         }
         return
       }
-      if (drawingRef.current) setDrawing(pointer.current.dragged(drawingRef.current, pt))
+      if (edgeRef.current) setEdge(moveEdge(edgeRef.current, (pt.clientX - edgeRef.current.startX) / zoom, pt.shiftKey))
+      else if (drawingRef.current) setDrawing(pointer.current.dragged(drawingRef.current, pt))
       else if (!drag.current) return
       else {
         const at = pagePoint(pt.clientX, pt.clientY)
@@ -480,7 +497,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
       }
     }
     const move = (e: MouseEvent) => {
-      if (!resize.current && !drawingRef.current && (!drag.current || !(e.buttons & 1))) return
+      if (!resize.current && !drawingRef.current && !edgeRef.current && (!drag.current || !(e.buttons & 1))) return
       pendingMove = { clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey }
       if (!moveRaf) moveRaf = requestAnimationFrame(flushMove)
     }
@@ -492,6 +509,14 @@ export function Pages({ engine, zoom, scroller }: Props) {
       }
       pendingMove = null
       const { zoom, run } = pointer.current
+      if (edgeRef.current) {
+        const moved = edgeRef.current
+        edgeRef.current = null
+        setEdge(null)
+        const set = edgeWidths(moved)
+        if (Math.abs(moved.by) >= 1) void engine.loadCommands().then(() => engine.disposed || run({ cmd: 'tableCells', set }, false), tableFailed)
+        return
+      }
       if (drawingRef.current) {
         const { grip, page, box, moved } = pointer.current.dragged(drawingRef.current, e)
         drawingRef.current = null
@@ -569,7 +594,9 @@ export function Pages({ engine, zoom, scroller }: Props) {
       const mount = mountRef.current
       if (!mount || engine.disposed) return
       const at = pagePoint(clientX, clientY)
-      mount.classList.toggle('over-drawing', engine.doc.overDrawing(at.page, at.x, at.y) === 1)
+      const drawing = engine.doc.overDrawing(at.page, at.x, at.y) === 1
+      mount.classList.toggle('over-drawing', drawing)
+      mount.classList.toggle('over-edge', !drawing && !!edgeAt(at))
     })
   }
   useEffect(() => () => cancelAnimationFrame(hover.current), [])
@@ -834,6 +861,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
           <div ref={caretRef} className="wp-caret" style={caretStyle(overlay.caret, overlay.caretW)} />
         )}
       </div>
+      {edge && sizes[edge.page] && <div className="wp-table-edge" style={place(edge.page, edge.x + (edge.rtl ? -edge.by : edge.by), edge.top, 0, edge.bottom - edge.top)} />}
       {overlay.image && sizes[overlay.image[0]] && (
         <div className="wp-image-frame" style={place(overlay.image[0], overlay.image[1], overlay.image[2], overlay.image[3], overlay.image[4])}>
           {['nw', 'ne', 'sw', 'se'].map((c) => (
@@ -892,6 +920,41 @@ export function Pages({ engine, zoom, scroller }: Props) {
     </div>
   )
 }
+
+/** A line at the side of a table's columns (`tableEdgeAt`): on its page, the table, and how wide its columns show. */
+interface TableEdge {
+  table: number[]
+  /** Which one, from 0 before the first column. */
+  edge: number
+  widths: number[]
+  indent: number
+  rtl: boolean
+  x: number
+  top: number
+  bottom: number
+}
+
+/** One being dragged: how far, the way the columns run. `alone`: only the column before it changes, and the table with it. */
+type EdgeDrag = TableEdge & { page: number; startX: number; by: number; alone: boolean }
+
+/** The least a column can be, as in the engine (`LEAST` in table_cells.rs), and twips to a pixel. */
+const LEAST_COLUMN = 24
+const TWIPS_PER_PX = 15
+
+function moveEdge(edge: EdgeDrag, dx: number, alone: boolean): EdgeDrag {
+  const [before, after] = [edge.widths[edge.edge - 1], edge.widths[edge.edge]]
+  const least = before === undefined ? -Infinity : LEAST_COLUMN - before
+  const most = after === undefined || (alone && edge.edge > 0) ? Infinity : after - LEAST_COLUMN
+  return { ...edge, alone, by: Math.max(Math.min(least, 0), Math.min(Math.max(most, 0), edge.rtl ? -dx : dx)) }
+}
+
+/** What to make of the table (`tableCells`) once it's let go. */
+function edgeWidths({ table, edge, widths, indent, by, alone }: EdgeDrag) {
+  const now = widths.map((w, i) => w + (i === edge - 1 ? by : i === edge && !(alone && edge > 0) ? -by : 0))
+  return { table, widths: now.map((w) => Math.round(w * TWIPS_PER_PX)), ...(edge === 0 ? { indent: Math.round((indent + by) * TWIPS_PER_PX) } : {}) }
+}
+
+const tableFailed = () => void showError('Check your internet connection and try again.', 'Writan couldn’t change the table')
 
 /** A drawing's frame while it's dragged (`grip` null), sized or turned: how it was, where the pointer went down,
  * and where the frame is now. */

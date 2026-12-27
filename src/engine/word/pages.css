@@ -236,6 +236,17 @@
   cursor: move;
 }
 
+/* Over the line between two of a table's columns, and where it's being dragged to. */
+.over-edge {
+  cursor: col-resize;
+}
+
+.wp-table-edge {
+  position: absolute;
+  border-left: 1px dashed var(--ws-accent, #4f8cff);
+  pointer-events: none;
+}
+
 /* The page a drawing is dragged from: it can be over the next one. */
 .docx-page.moving {
   overflow: visible;

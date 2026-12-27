@@ -516,6 +516,15 @@ impl WordView {
         }
     }
 
+    /// For agents: how wide the columns of the table the paragraph at `path` is in are, in twips.
+    pub fn table_columns(&self, path: &pos::Path) -> Vec<i64> {
+        let Some((table, ..)) = path.cell() else { return Vec::new() };
+        match pos::blocks_at(self.body(), table.container()).and_then(|b| b.get(table.block() as usize)) {
+            Some(Block::Table(t)) => t.columns.iter().map(|c| c.twips()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// For agents: the alt text of what's in each U+FFFC of a body paragraph's text. That's one thing,
     /// or each of the drawings anchored together there.
     pub fn alt_texts(&self, path: &pos::Path) -> Vec<Vec<Option<AltText>>> {

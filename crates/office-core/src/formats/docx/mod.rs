@@ -2,11 +2,13 @@
 //! footers, notes, comments and tracked changes stay in the package (and in raw nodes) for the
 //! Word layer.
 
+mod cells;
 mod props;
 mod read;
 mod slots;
 mod write;
 
+pub use cells::{cell_mark, cell_width, goes_on, tcs, Tc, CELL_MARKS, SET_ASIDE};
 pub use props::{patch_para_props, patch_run_props, read_para_props, read_run_props, read_shading, toggle, val, write_color, PPR, RPR};
 pub use read::{read, read_blocks_in, read_blocks_to_show, read_inlines_in};
-pub use write::{declare_para_ids, default_styles, plain_table, write, write_blocks};
+pub use write::{declare_para_ids, default_styles, object_in, object_in_mut, plain_table, write, write_blocks};
