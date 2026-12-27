@@ -344,7 +344,9 @@ impl WordView {
         let merge = |(r, c): (usize, usize)| {
             let cell = &t.rows[r].cells[c];
             let gone = || cell_mark(cell, "cellDel", false).filter(|_| tcs(t, r).iter().any(|tc| tc.col == c && tc.joined));
-            cell_mark(cell, "cellMerge", false).or_else(gone).map(change_of)
+            // (One without `vMerge` is a split.)
+            let merge = cell_mark(cell, "cellMerge", false).filter(|m| m.attr_ns(ns::W, "vMerge").is_some());
+            merge.or_else(gone).map(change_of)
         };
         let earlier: Vec<Change> = cells().filter_map(merge).collect();
         if earlier.is_empty() {
