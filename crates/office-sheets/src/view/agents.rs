@@ -10,8 +10,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use office_core::formats::xlsx::header_pictures;
 use office_core::model::{CellRef, Chart, Document, Origin, Range, Sheet, SheetCell};
-use office_core::xml::{ns, Element, Node};
+use office_core::xml::{ns, Attr, Element, Node};
 use office_engine::collab;
 use office_engine::merge::same;
 use office_engine::trail::{Undoes, Undone};
@@ -24,6 +25,7 @@ use super::commands::{
 };
 use super::follow::{NameMove, RuleMove};
 use super::{CStep, SheetsView, Shift};
+use crate::rules::WORKSHEET;
 
 /// A sheet, told apart from the others however it's renamed or moved.
 type Id = usize;
@@ -396,9 +398,72 @@ fn merge_columns(base: Option<&Element>, ours: Option<&Element>, theirs: Option<
     (!o.is_empty()).then(|| from_columns(&o))
 }
 
-/// A person's change to a sheet's markup, `base` to `theirs`, made to `ours`: columns one by one, and
-/// conditional formatting and the like each as a whole. `kept` counts those that hold something of
-/// the agent's too.
+/// Parts of a sheet's markup that say several things, each of them someone's own to change.
+const SEVERAL: [&str; 6] = ["sheetPr", "printOptions", "pageMargins", "pageSetup", "headerFooter", header_pictures::LIST];
+/// The order of what's in those.
+const INSIDE: &[&[&str]] = &[
+    &["tabColor"],
+    &["outlinePr"],
+    &["pageSetUpPr"],
+    &["oddHeader"],
+    &["oddFooter"],
+    &["evenHeader"],
+    &["evenFooter"],
+    &["firstHeader"],
+    &["firstFooter"],
+];
+
+/// A change to an element, `base` to `theirs`, made to `ours` an attribute and a child at a time. `None` when
+/// both changed the same one.
+fn merge_element(base: Option<&Element>, ours: &Element, theirs: Option<&Element>) -> Option<Element> {
+    let mut out = ours.clone();
+    let of = |e: Option<&Element>| e.map(|e| e.attrs.clone()).unwrap_or_default();
+    let (was, now) = (of(base), of(theirs));
+    for a in was.iter().chain(&now) {
+        let is = |b: &Attr| b.local == a.local && b.ns == a.ns;
+        let value = |list: &[Attr]| list.iter().find(|b| is(b)).map(|b| b.value.clone());
+        let (old, new, live) = (value(&was), value(&now), value(&out.attrs));
+        if old == new || live == new {
+            continue;
+        }
+        if live != old {
+            return None;
+        }
+        match (new, out.attrs.iter().position(is)) {
+            (Some(new), Some(i)) => out.attrs[i].value = new,
+            (Some(_), None) => out.attrs.extend(now.iter().find(|b| is(b)).cloned()),
+            (None, _) => out.attrs.retain(|b| !is(b)),
+        }
+    }
+    let same = |a: &Element, b: &Element| a.local == b.local && a.attr("place") == b.attr("place");
+    let find = |e: Option<&Element>, like: &Element| e?.elements().find(|c| same(c, like)).cloned();
+    let text = |e: &Option<Element>| e.as_ref().map(Element::to_xml_string);
+    for c in [base, theirs].into_iter().flatten().flat_map(Element::elements) {
+        let (old, mut new, live) = (find(base, c), find(theirs, c), find(Some(&out), c));
+        if text(&old) == text(&new) || text(&live) == text(&new) {
+            continue;
+        }
+        if text(&live) != text(&old) {
+            if !matches!(c.local.as_str(), "outlinePr" | "pageSetUpPr") {
+                return None;
+            }
+            let empty = Element::new(ns::X, c.local.as_str());
+            new = Some(merge_element(old.as_ref(), live.as_ref().unwrap_or(&empty), new.as_ref())?).filter(|e| !e.attrs.is_empty());
+        }
+        let at = out.children.iter().position(|n| matches!(n, Node::Element(e) if same(e, c)));
+        match (new, at) {
+            (Some(new), Some(i)) => out.children[i] = Node::Element(new),
+            (Some(new), None) => out.place(new, INSIDE),
+            (None, Some(i)) => _ = out.children.remove(i),
+            (None, None) => {}
+        }
+    }
+    Some(out)
+}
+
+/// A person's change to a sheet's markup, `base` to `theirs`, made to `ours`: columns one by one, page setup
+/// an option at a time, and conditional formatting and the like each as a whole. `kept` counts those that
+/// hold something of the agent's too.
 pub(super) fn merge_markup(base: &Origin, ours: &Origin, theirs: &Origin, kept: &mut usize) -> Origin {
     if same_origin(ours, base) || same_origin(ours, theirs) {
         return theirs.clone();
@@ -432,12 +497,21 @@ pub(super) fn merge_markup(base: &Origin, ours: &Origin, theirs: &Origin, kept: 
             if kind == "cols" {
                 t = merge_columns(b.first(), o.first(), t.first(), kept).into_iter().collect();
             } else {
-                *kept += 1;
+                let empty = Element::new(ns::X, kind.as_str());
+                let several = SEVERAL.contains(&kind.as_str());
+                match several.then(|| merge_element(b.first(), o.first().unwrap_or(&empty), t.first())).flatten() {
+                    Some(both) => t = Some(both).filter(|e| !e.attrs.is_empty() || e.elements().next().is_some()).into_iter().collect(),
+                    None => *kept += 1,
+                }
             }
         }
         let is = |n: &Node, kind: &str| matches!(n, Node::Element(e) if *e.local == *kind);
-        // Where the agent's were, or else after what comes before them in the person's.
-        let at = out.children.iter().position(|n| is(n, &kind)).unwrap_or_else(|| {
+        // Where the agent's were, or where a file has them, or else after what comes before them in the person's.
+        let slot = |kind: &str| WORKSHEET.iter().position(|names| names.contains(&kind));
+        let later = |n: &Node| matches!(n, Node::Element(e) if slot(&e.local) > slot(&kind));
+        let there = out.children.iter().position(|n| is(n, &kind));
+        let there = there.or_else(|| out.children.iter().position(later).filter(|_| slot(&kind).is_some()));
+        let at = there.unwrap_or_else(|| {
             let before = order.iter().take_while(|k| **k != kind);
             before.filter_map(|k| out.children.iter().rposition(|n| is(n, k))).max().map_or(0, |i| i + 1)
         });
@@ -445,6 +519,15 @@ pub(super) fn merge_markup(base: &Origin, ours: &Origin, theirs: &Origin, kept: 
         let at = at.min(out.children.len());
         out.children.splice(at..at, t.into_iter().map(Node::Element));
     }
+    if out.child(ns::X, header_pictures::LIST).is_none() && [o, t].iter().any(|e| e.child(ns::X, header_pictures::LIST).is_some()) {
+        out.push(Element::new(ns::X, header_pictures::LIST));
+    }
+    // One took out the last picture it had as the other put one in: they're in the same drawing.
+    if out.child(ns::X, header_pictures::LIST).is_some() && out.child(ns::X, header_pictures::DRAWING).is_none() {
+        let was = [Some(o), base.get(), Some(t)].into_iter().flatten().find_map(|e| e.child(ns::X, header_pictures::DRAWING));
+        was.into_iter().for_each(|d| out.place(d.clone(), WORKSHEET));
+    }
+    header_pictures::settle(&mut out, WORKSHEET);
     Origin::new(out)
 }
 

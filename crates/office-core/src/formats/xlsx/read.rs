@@ -49,7 +49,12 @@ pub fn read(pkg: Package) -> Result<Document> {
         if !pkg.has(&part) {
             continue;
         }
-        let mut sheet = read_sheet(&pkg, &part, &strings, &duplicate, &mut budget)?;
+        let (mut sheet, media) = read_sheet(&pkg, &part, &strings, &duplicate, &mut budget)?;
+        for m in media {
+            if doc.media(&m.id).is_none() {
+                doc.push_media(m);
+            }
+        }
         sheet.name = name;
         sheet.hidden = matches!(s.attr("state"), Some("hidden" | "veryHidden"));
         sheets.push(sheet);
@@ -182,7 +187,13 @@ fn fast_si(cur: &mut Cursor, empty: bool) -> Result<Option<Value>, String> {
 /// Reads a worksheet a row at a time, so a sheet with millions of cells never becomes one big
 /// tree. Rows and cells keep an origin only when they have markup the writer couldn't make
 /// again from the model (Excel's row attributes, a shared formula, rich inline strings).
-fn read_sheet(pkg: &Package, part: &str, strings: &[Value], duplicate: &[bool], budget: &mut TextBudget) -> Result<Sheet> {
+fn read_sheet(
+    pkg: &Package,
+    part: &str,
+    strings: &[Value],
+    duplicate: &[bool],
+    budget: &mut TextBudget,
+) -> Result<(Sheet, Vec<crate::model::Media>)> {
     let bad = |message: String| Error::Xml { part: part.to_string(), message };
     let bytes = pkg.xml_bytes_uncached(part)?;
     // Guessing where the cells end saves reading them twice; reading them checks the guess.
@@ -249,6 +260,7 @@ fn read_sheet(pkg: &Package, part: &str, strings: &[Value], duplicate: &[bool], 
     origin.remove_children(ns::X, "mergeCells");
     super::comments::read(pkg, part, &mut origin);
     super::links::read(pkg, part, &mut origin);
+    let media = super::header_pictures::read(pkg, part, &mut origin);
     let mut sheet = Sheet {
         name: String::new(),
         rows,
@@ -264,7 +276,7 @@ fn read_sheet(pkg: &Package, part: &str, strings: &[Value], duplicate: &[bool], 
     };
     sheet.read_as = Fingerprint(Some(sheet.fingerprint()));
     sheet.read_origin = sheet.origin.clone();
-    Ok(sheet)
+    Ok((sheet, media))
 }
 
 /// Whether a row has more than its number and column span hint: a height, a style, Excel's

@@ -19,7 +19,7 @@ import { viewOnScreen } from './screen'
 import { FILE_TOOLS, openDocument, saveDocument } from './files'
 import { FRONTEND_TOOL_NAMES, FRONTEND_TOOLS, runFrontendTool } from './frontend'
 import { AGENTS, type Agent, type OtherAgent } from './identity'
-import { describeSheetsPlace, findInSheets, readSheets, replaceInSheets, SHEETS_TOOLS, sheetsTool, viewSheet } from './sheets'
+import { addHeaderPicture, describeSheetsPlace, findInSheets, HEADER_PLACES, readSheets, replaceInSheets, SHEETS_TOOLS, sheetsTool, viewSheet } from './sheets'
 import { findInSlides, readSlides, SLIDES_TOOLS, slidesChanges, slidesTool, snapshotSlides, viewSlide } from './slides'
 import { runThemeTool, THEME_TOOLS } from './theme'
 import { findInWord, History, readWord, snapshotWord, viewPage, WORD_FORMAT, WORD_TOOLS, wordChanges, wordTool } from './word'
@@ -367,7 +367,7 @@ const SHARED_TOOLS: Tool[] = [
   },
   {
     name: 'add_picture',
-    description: 'Word and PowerPoint: adds a PNG, JPEG, GIF, WebP, SVG, HEIC, AVIF, TIFF, BMP, EMF or WMF from `path`, `url` or `data`. Giving only width or height keeps its proportions.\nWord: as its own paragraph after `after`.\nPowerPoint: on slide `slide`, in the middle unless x and y are given. Returns its id.',
+    description: 'Adds a PNG, JPEG, GIF, WebP, SVG, HEIC, AVIF, TIFF, BMP, EMF or WMF from `path`, `url` or `data`. Giving only width or height keeps its proportions.\nWord: as its own paragraph after `after`.\nPowerPoint: on slide `slide`, in the middle unless x and y are given. Returns its id.\nExcel: in a sheet’s header or footer, at `place`.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -382,6 +382,8 @@ const SHARED_TOOLS: Tool[] = [
         width: { type: 'number', description: 'In pixels.' },
         height: { type: 'number', description: 'In pixels.' },
         name: { type: 'string', description: 'PowerPoint.' },
+        sheet: { type: 'string', description: 'Excel. Default: the first sheet.' },
+        place: { type: 'string', enum: HEADER_PLACES, description: 'Excel.' },
         ...ALT,
       },
       required: ['document'],
@@ -586,7 +588,7 @@ async function runOn(session: AgentSession, copy: Copy, engine: Engine, name: st
       answer = { text: copy.kind === 'xlsx' ? replaceInSheets(engine as SheetsEngine, need(str(args, 'find'), 'find'), str(args, 'replace') ?? '') : replaceText(engine as WordEngine | SlidesEngine, need(str(args, 'find'), 'find'), str(args, 'replace') ?? '', bool(args, 'match_case') === true) }
       break
     default: {
-      if (copy.kind === 'xlsx' && (name === 'format_text' || name === 'add_picture')) throw new ToolError(name === 'format_text' ? 'In a workbook, use format_cells.' : 'add_picture works in Word documents and presentations, not workbooks.')
+      if (copy.kind === 'xlsx' && name === 'format_text') throw new ToolError('In a workbook, use format_cells.')
       const kind = KIND_OF.get(name)
       if (kind && !(kind === 'Word documents' ? copy.kind === 'docx' : kind === 'presentations' ? copy.kind === 'pptx' : copy.kind === 'xlsx')) throw new ToolError(`${name} is for ${kind}, and this is ${KIND_NAME[copy.kind]}.`)
       // Copying a look is the format painter's, whose code may not be here yet.
@@ -596,7 +598,9 @@ async function runOn(session: AgentSession, copy: Copy, engine: Engine, name: st
           ? await wordTool(engine as WordEngine, name, args, local, copy.history)
           : copy.kind === 'pptx'
             ? await slidesTool(engine as SlidesEngine, name, args, local)
-            : sheetsTool(engine as SheetsEngine, name, args, session.who.name)
+            : name === 'add_picture'
+              ? await addHeaderPicture(engine as SheetsEngine, args, local)
+              : sheetsTool(engine as SheetsEngine, name, args, session.who.name)
     }
   }
   // What changed is this agent's, in the change after the last it has.
