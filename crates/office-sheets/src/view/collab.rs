@@ -1182,7 +1182,7 @@ impl SheetsView {
     }
 
     /// A sent sheet's markup in this copy's terms: each format sent whole finds or takes an index.
-    fn real_origin(&mut self, origin: Origin) -> Origin {
+    pub(super) fn real_origin(&mut self, origin: Origin) -> Origin {
         let origin = self.real_columns(origin);
         let Some(root) = origin.get() else { return origin };
         let sent = |e: &Element| e.attr("dxfId").is_some_and(|v| v.starts_with('#'));

@@ -192,3 +192,85 @@ fn pasted_ones_are_shared() {
         assert_eq!(says(&reopened, 0), a);
     }
 }
+
+/// Each rule of a sheet with where it's on, and its formulas.
+fn rules(v: &SheetsView, sheet: usize) -> Vec<String> {
+    let Some(root) = v.sheets()[sheet].origin.get() else { return Vec::new() };
+    fn formulas(e: &Element, out: &mut Vec<String>) {
+        if matches!(e.local.as_str(), "formula" | "formula1" | "f") && e.elements().next().is_none() {
+            out.push(e.text());
+        }
+        e.elements().for_each(|e| formulas(e, out));
+    }
+    let one = |place: Place, e: &Element| {
+        let mut said: Vec<String> = place.area(e).iter().map(Range::to_string).collect();
+        formulas(e, &mut said);
+        format!("{place:?} {}", said.join(" "))
+    };
+    let mut out: Vec<String> =
+        PLACES.iter().filter(|p| is_rule(**p)).flat_map(|p| p.all(root).into_iter().map(|e| one(*p, e)).collect::<Vec<_>>()).collect();
+    out.sort();
+    out
+}
+
+/// `A1:A4` turns red above the cell beside it, takes only numbers above that, and has a data bar kept in both lists.
+fn with_rules() -> SheetsView {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    for r in 0..4 {
+        v.set_input(0, CellRef::new(r, 0), &format!("{}", r + 1));
+    }
+    let bar = r#"<conditionalFormatting sqref="A1:A4"><cfRule type="expression" dxfId="0" priority="1"><formula>A1&gt;B1</formula></cfRule></conditionalFormatting><conditionalFormatting sqref="A1:A4"><cfRule type="dataBar" priority="2"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar><extLst><ext xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" uri="{B025F937-C7B1-47D3-B67F-A62EFF666E3E}"><x14:id>{11111111-0000-4000-8000-000000000000}</x14:id></ext></extLst></cfRule></conditionalFormatting><dataValidations count="1"><dataValidation type="custom" showErrorMessage="1" sqref="A1:A4"><formula1>A1&gt;$B$1</formula1></dataValidation></dataValidations>"#;
+    let ext = r#"<extLst><ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:conditionalFormattings><x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:cfRule type="dataBar" id="{11111111-0000-4000-8000-000000000000}"><x14:dataBar gradient="0"><x14:cfvo type="autoMin"/><x14:cfvo type="autoMax"/></x14:dataBar></x14:cfRule><xm:sqref>A1:A4</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst>"#;
+    let mut pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+    let part = "xl/worksheets/sheet1.xml";
+    let xml = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
+    let (head, rest) = xml.split_once("</sheetData>").unwrap();
+    pkg.replace(part, format!("{head}</sheetData>{bar}{}", rest.replace("</worksheet>", &format!("{ext}</worksheet>"))).into_bytes())
+        .unwrap();
+    let styles = String::from_utf8(pkg.part("xl/styles.xml").unwrap().to_vec()).unwrap();
+    let red = r#"<dxfs count="1"><dxf><font><color rgb="FFFF0000"/></font></dxf></dxfs>"#;
+    let styles = match styles.contains("<dxfs") {
+        true => styles.replace(r#"<dxfs count="0"/>"#, red),
+        false => styles.replace("</cellStyles>", &format!("</cellStyles>{red}")),
+    };
+    pkg.replace("xl/styles.xml", styles.into_bytes()).unwrap();
+    SheetsView::open(&pkg.to_bytes().unwrap(), "Book.xlsx").unwrap()
+}
+
+#[test]
+fn copied_cells_take_their_rules() {
+    let mut v = with_rules();
+    let was = ["ExtFormat A1:A4", "Format A1:A4", "Format A1:A4 A1>B1", "Validation A1:A4 A1>$B$1"];
+    assert_eq!(rules(&v, 0), was);
+    // The same rule on more cells is still one.
+    copy(&mut v, "A1:A2", "A5");
+    assert_eq!(rules(&v, 0), was.map(|r| r.replace("A1:A4", "A1:A6")));
+    copy(&mut v, "A1:A2", "D1:D4");
+    assert_eq!(rules(&v, 0)[2..], ["Format A1:A6 D1:D4 A1>B1", "Validation A1:A6 D1:D4 A1>$B$1"]);
+    let back = SheetsView::open(&v.save().unwrap(), "Book.xlsx").unwrap();
+    assert_eq!(rules(&back, 0), rules(&v, 0));
+    // Cells without any take them off.
+    copy(&mut v, "H1", "A1");
+    assert_eq!(rules(&v, 0)[2..], ["Format A2:A6 D1:D4 A2>B2", "Validation A2:A6 D1:D4 A2>$B$1"]);
+    assert!(v.undo() && v.undo() && v.undo());
+    assert_eq!(rules(&v, 0), was);
+    // On another sheet, and in another workbook, with their format.
+    v.add_sheet();
+    let (text, cells) = v.copy(0, range("A2"), None);
+    v.paste(1, range("C3:C4"), &text, cells);
+    let there = ["ExtFormat C3:C4", "Format C3:C4", "Format C3:C4 C3>D3", "Validation C3:C4 C3>$B$1"];
+    assert_eq!(rules(&v, 1), there);
+    let mut other = SheetsView::blank(Kind::Sheets);
+    let (text, cells) = v.copy(0, range("A2"), None);
+    let cells = cells.map(|c| serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap());
+    other.paste(0, range("C3:C4"), &text, cells);
+    let other = SheetsView::open(&other.save().unwrap(), "Other.xlsx").unwrap();
+    assert_eq!(rules(&other, 0), there);
+    let xml = |v: &SheetsView, sheet: usize| v.sheets()[sheet].origin.get().unwrap().to_xml_string();
+    let id = |xml: &str| xml.split("<x14:id>").nth(1).unwrap()[..38].to_string();
+    let new = id(&xml(&other, 0));
+    assert!(new != "{11111111-0000-4000-8000-000000000000}" && xml(&other, 0).matches(&new).count() == 2, "{}", xml(&other, 0));
+    let look =
+        Place::Format.all(other.sheets()[0].origin.get().unwrap())[0].elements().next().unwrap().attr("dxfId").unwrap().parse().unwrap();
+    assert!(crate::excel(&other.doc).unwrap().styles.dxf(look).is_some());
+}
