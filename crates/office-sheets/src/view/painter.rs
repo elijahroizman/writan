@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use office_core::formats::xlsx::comments::id_of;
 use office_core::model::{CellRef, Kind, Range};
-use office_core::xml::{ns, Element};
+use office_core::xml::{ns, Element, Node};
 use office_engine::painter::read;
 use serde::{Deserialize, Serialize};
 
@@ -187,11 +187,11 @@ impl SheetsView {
         if let Some((cols, lines)) = &look.lines {
             let first = if *cols { on.start.col } else { on.start.row };
             let count = if *cols { on.cols() } else { on.rows() };
-            for i in (0..count).filter(|_| look.sizes.len() == lines.len()) {
+            for i in (0..count.min(10_000)).filter(|_| look.sizes.len() == lines.len()) {
                 let size = look.sizes[i as usize % lines.len()];
                 if *cols {
                     self.set_column_width(sheet, first + i, size);
-                } else if !hidden.contains(&(first + i)) {
+                } else if !hidden.contains(&(first + i)) && (size.is_some() || self.has_height(sheet, first + i)) {
                     self.set_row_height(sheet, first + i, size);
                 }
             }
@@ -228,6 +228,13 @@ impl SheetsView {
         self.paint_rules(sheet, on, &shown, block, &look.rules);
     }
 
+    /// Whether a row says how high it is. One that doesn't needn't be made to say so.
+    fn has_height(&self, sheet: usize, row: u32) -> bool {
+        let rows = self.sheets().get(sheet).map_or(&[][..], |s| &s.rows);
+        let own = rows.binary_search_by_key(&row, |r| r.index).ok().and_then(|i| rows[i].origin.get());
+        own.is_some_and(|o| o.attr("ht").is_some())
+    }
+
     /// Takes the conditional formatting there off `shown`, and puts the copied on. A rule about each cell by
     /// itself that's on the sheet already goes on those cells too, rather than being there twice.
     fn paint_rules(&mut self, sheet: usize, on: Range, shown: &[Range], block: (u32, u32), rules: &[LookRule]) {
@@ -258,7 +265,8 @@ impl SheetsView {
                 .flat_map(|r| repeated(r, block, on))
                 .flat_map(|r| shown.iter().filter_map(move |s| within(&r, *s)))
                 .collect();
-            if area.is_empty() || self.names_no_sheet(&e) {
+            e.children.retain(|n| !matches!(n, Node::Element(r) if r.local == "cfRule" && self.names_no_sheet(r)));
+            if area.is_empty() || cf_rules(&mut e).next().is_none() {
                 continue;
             }
             for r in cf_rules(&mut e) {
@@ -301,16 +309,22 @@ impl SheetsView {
             let mut new = put(rule.place, &e, &area);
             let mut twin = rule.twin.as_deref().and_then(read).map(|t| put(Place::ExtFormat, &t, &area));
             // The two halves of a data bar go by an id of their own.
+            let mut ids: Vec<String> = Vec::new();
             for r in cf_rules(&mut new) {
                 let Some(id) = r.elements_mut().flat_map(Element::elements_mut).flat_map(Element::elements_mut).find(|e| e.is(X14, "id"))
                 else {
                     continue;
                 };
                 let (was, now) = (id.text(), id_of(&format!("{}{:?}{}", id.text(), area, last.unwrap_or(0) + i as i64)));
-                id.children = vec![office_core::xml::Node::Text(now.clone())];
+                id.children = vec![Node::Text(now.clone())];
                 for t in twin.iter_mut().flat_map(cf_rules).filter(|t| t.attr("id") == Some(was.as_str())) {
                     t.set_attr("", "id", &now);
                 }
+                ids.push(now);
+            }
+            if let Some(t) = &mut twin {
+                t.children
+                    .retain(|n| !matches!(n, Node::Element(r) if r.local == "cfRule" && !ids.iter().any(|id| r.attr("id") == Some(id))));
             }
             for r in cf_rules(&mut new).filter(|_| rule.place == Place::ExtFormat) {
                 r.set_attr("", "id", id_of(&format!("{:?}{:?}{}", r.attr("id"), area, last.unwrap_or(0) + i as i64)));
@@ -364,7 +378,16 @@ impl SheetsView {
         {
             return false;
         }
-        let on_lines = self.whole_lines(sheet, at).filter(|_| !exact);
+        let mut on_lines = self.whole_lines(sheet, at).filter(|_| !exact);
+        if let (Some((cols, _)), Some(there)) = (&look.lines, on_lines) {
+            // Rows don't go on columns, or the other way round. All of the sheet is both.
+            let g = self.grid(sheet);
+            let all = at.start == CellRef::new(0, 0) && at.end.row + 1 >= g.rows && at.end.col + 1 >= g.cols;
+            if *cols != there && !all {
+                return false;
+            }
+            on_lines = Some(*cols);
+        }
         let at = if exact || on_lines.is_some() { at } else { self.over_merged(sheet, at) };
         let whole = |i: usize| FormatPatch { whole: Some(Box::new(look.formats[i].clone())), ..Default::default() };
         let first = look.cells[0];
