@@ -169,7 +169,12 @@ impl TextPatch {
 impl SlidesView {
     // ---- recording changes ----
 
-    pub(crate) fn record(&mut self, steps: Vec<SStep>, before: Sel, kind: Option<&'static str>) {
+    pub(crate) fn record(&mut self, mut steps: Vec<SStep>, before: Sel, kind: Option<&'static str>) {
+        if !self.placed.is_empty() {
+            // After a new theme, which the places are on.
+            let at = steps.iter().take_while(|s| matches!(s, SStep::Design { .. })).count();
+            steps.splice(at..at, std::mem::take(&mut self.placed));
+        }
         let after = self.sel.clone();
         self.shared_made(&steps);
         self.note_retyped(&steps);
@@ -394,6 +399,9 @@ impl SlidesView {
             }
             SStep::Design { before, after } => self.put_design(if undo { before } else { after }),
             SStep::Resize { before, after, .. } => self.put_deck(if undo { before } else { after }),
+            SStep::Place { parts, .. } => {
+                self.put_templates(parts.iter().map(|(part, was, now)| (part, if undo { was } else { now })));
+            }
             SStep::Setting { name, before, after } => self.put_setting(name, if undo { before } else { after }.as_deref()),
         }
     }
@@ -607,9 +615,7 @@ impl SlidesView {
     pub fn apply_layout(&mut self, layout: &str) {
         let active = self.sel.active;
         let Some(mut after) = self.slides().get(active).filter(|s| s.layout.as_deref() != Some(layout)).cloned() else { return };
-        super::templates::clear_starter(&mut after);
-        after.layout = Some(layout.to_string());
-        self.footers_to_layout(&mut after);
+        self.to_layout(&mut after, active, layout);
         self.change_slide(active, None, |s| *s = after);
     }
 

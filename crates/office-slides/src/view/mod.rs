@@ -129,6 +129,13 @@ pub enum SStep {
         /// It puts back what was, which `change` alone gets only close to.
         exact: bool,
     },
+    /// A layout got a place for a footer of `kind`, or with `back`, lost it again.
+    Place {
+        layout: String,
+        kind: String,
+        parts: Arc<Vec<footers::Changed>>,
+        back: bool,
+    },
     /// An attribute of the presentation's changed ([`footers::SETTINGS`]).
     Setting {
         name: String,
@@ -278,6 +285,7 @@ impl Step for SStep {
                 }
                 SStep::Design { before, after } => before.approx_bytes() + after.approx_bytes(),
                 SStep::Resize { before, after, .. } => before.approx_bytes() + after.approx_bytes(),
+                SStep::Place { parts, .. } => parts.iter().map(|(_, a, b)| a.root.approx_bytes() + b.root.approx_bytes()).sum(),
                 SStep::Setting { .. } => 0,
             }
     }
@@ -329,11 +337,10 @@ pub struct SlidesView {
     /// Frames whose text or size changed since [`Self::fit_text`] last ran: the slide, and the ids of
     /// the groups each is in and its own.
     pub(crate) to_fit: Vec<(usize, Vec<u32>)>,
-    /// Changes to the layer's own tables (copied notes, layouts' places for footers) to send with the
-    /// next shared change.
+    /// Changes to the layer's own tables (copied notes) to send with the next shared change.
     pub(crate) collab_extra: Vec<serde_json::Value>,
-    /// The layouts that got a place for a footer here, and its kind.
-    pub(crate) footer_places: Vec<(String, String)>,
+    /// Layouts' new places for footers, to go with the change being made.
+    pub(crate) placed: Vec<SStep>,
 }
 
 /// A slide drawn.
@@ -401,7 +408,7 @@ impl SlidesView {
             undo_stays: Default::default(),
             journal: None,
             collab_extra: Vec::new(),
-            footer_places: Vec::new(),
+            placed: Vec::new(),
             to_fit: Vec::new(),
         }
     }
