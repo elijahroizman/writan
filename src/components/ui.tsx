@@ -232,6 +232,7 @@ export function NumberField({
   disabled,
   min,
   max,
+  takesOnLeave,
 }: {
   label: ReactNode
   value: number | null
@@ -244,6 +245,8 @@ export function NumberField({
   disabled?: boolean
   min?: number
   max?: number
+  /** Takes what the arrow keys come to when the field is left, as it takes what's typed, not at each step. */
+  takesOnLeave?: boolean
 }) {
   const format = (v: number | null) => (v == null || Number.isNaN(v) ? '' : String(Number(v.toFixed(precision))))
   const formatted = format(value)
@@ -299,10 +302,11 @@ export function NumberField({
           } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
             e.preventDefault()
             const delta = (e.key === 'ArrowUp' ? step : -step) * (e.shiftKey ? 10 : 1)
-            const next = clamp((value ?? 0) + delta)
-            dirty.current = false
+            const from = takesOnLeave && dirty.current ? Number(e.currentTarget.value) || 0 : (value ?? 0)
+            const next = clamp(from + delta)
+            dirty.current = !!takesOnLeave
             setDraft(format(next))
-            onCommit(next)
+            if (!takesOnLeave) onCommit(next)
           }
         }}
       />

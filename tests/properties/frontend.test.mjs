@@ -1016,7 +1016,7 @@ test('a gradient that fills a line is ink on a dark page, a shape’s is a fill'
   // Dashes, slanted first, as a level "dashed" or "dotted" line is a border.
   const dashed = (y2, w, dash) => ({ t: 'line', x1: 0, y1: 0, x2: 9, y2, color: '#000', w, dash })
   const presets = ['dash', 'lgDash', 'dashDot', 'lgDashDot', 'lgDashDotDot', 'dot', 'sysDash', 'sysDot', 'sysDashDot', 'sysDashDotDot', 'dashed', 'dotted']
-  assert.equal(itemsHtml([...presets.map((dash) => dashed(9, 1.33, dash)), dashed(0, 6, 'dash'), dashed(0, 6, 'dashed')], {}, () => undefined), wanted('DASHED'))
+  assert.equal(itemsHtml([...presets.map((dash) => dashed(9, 1.33, dash)), dashed(0, 6, 'dash'), dashed(0, 6, 'dashed'), dashed(0, 2, 'double')], {}, () => undefined), wanted('DASHED'))
   // For WebKit, a box's shadow is a picture too.
   host.boxShadows = false
   const box = { ...at, x: 2, w: 90, h: 40.5, tint: '#abcdef', blur: 1.78, alpha: 0.4, round: [0.67, 8.67, 6.67], m: [1.02, 0, 0, 1, 3, 4], items: [] }

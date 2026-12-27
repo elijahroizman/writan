@@ -2,16 +2,18 @@
 //! with others on a page. They're in the paragraph's own markup, laid over its style's, and only what
 //! differs from the style is written. Like `style_make`, the code loads on demand.
 
-use office_core::formats::docx::{val, PPR};
+use office_core::drawing::Theme;
+use office_core::formats::docx::{read_shading, val, PPR};
 use office_core::model::{Origin, Paragraph};
 use office_core::sort::sort_by;
 use office_core::units::parse_bool;
-use office_core::xml::{ns, Element};
+use office_core::xml::{ns, Element, Node};
 use serde::{Deserialize, Serialize};
 
+use super::resolve::paint_color;
 use super::WordView;
 use crate::styles::PBDR;
-use crate::{style_markup, word, StyleKind};
+use crate::{para_defaults, style_markup, word, StyleKind};
 
 /// How the selected paragraphs are, or what to change. Of the selection, a setting that isn't the same in
 /// all of it is `None`.
@@ -87,12 +89,12 @@ fn border<'a>(ppr: &'a Element, side: &str) -> Option<&'a Element> {
     all.child(ns::W, side).or_else(|| all.child(ns::W, strict))
 }
 
-fn fill(shd: &Element) -> String {
-    office_core::formats::docx::read_shading(shd).map_or_else(String::new, |c| c.resolve(&|_| None).rgb.hex())
+fn fill(shd: &Element, theme: Option<&Theme>) -> String {
+    read_shading(shd).map_or_else(String::new, |c| paint_color(theme, &c).rgb.hex())
 }
 
 /// Lays `over`, a style's or a paragraph's `w:pPr`, on what's under it.
-fn lay(under: &mut ParaFormat, over: &Element) {
+fn lay(under: &mut ParaFormat, over: &Element, theme: Option<&Theme>) {
     let flag = |name: &str| over.child(ns::W, name).map(|e| val(e).and_then(parse_bool).unwrap_or(true));
     under.keep_next = flag("keepNext").or(under.keep_next);
     under.keep_lines = flag("keepLines").or(under.keep_lines);
@@ -112,17 +114,33 @@ fn lay(under: &mut ParaFormat, over: &Element) {
         let line = val(e).unwrap_or("single");
         if !matches!(line, "none" | "nil") {
             let size = e.attr_ns(ns::W, "sz").and_then(|v| v.parse().ok()).unwrap_or(4);
-            let color = e.attr_ns(ns::W, "color").unwrap_or("auto").to_string();
+            let color = side_color(e.attr_ns(ns::W, "color").unwrap_or("auto"));
             sides.push(Side { side: name.into(), line: line.into(), size, color });
         }
     }
+    // In one order, wherever each comes from.
+    sort_by(sides, |a, b| place_of(a).cmp(&place_of(b)));
     if let Some(shd) = over.child(ns::W, "shd") {
-        under.shading = Some(fill(shd));
+        under.shading = Some(fill(shd, theme));
     }
 }
 
-/// Changes a paragraph's `w:pPr` to be as `want` says, over a style that's as `styled` says.
-fn change(ppr: &mut Element, want: &ParaFormat, styled: &ParaFormat) {
+fn place_of(s: &Side) -> Option<usize> {
+    SIDES.iter().position(|n| *n == s.side)
+}
+
+/// A border's color, written one way.
+fn side_color(c: &str) -> String {
+    if c.is_empty() || c.eq_ignore_ascii_case("auto") {
+        "auto".into()
+    } else {
+        c.to_ascii_uppercase()
+    }
+}
+
+/// Changes a paragraph's `w:pPr` to be as `want` says, from how it is `now`, over a style that's as `styled`
+/// says.
+fn change(ppr: &mut Element, want: &ParaFormat, now: &ParaFormat, styled: &ParaFormat) {
     let w = |name: &str, v: &str| Element::new(ns::W, name).with_attr(ns::W, "val", v);
     let flags =
         [(want.keep_next, styled.keep_next), (want.keep_lines, styled.keep_lines), (want.page_break_before, styled.page_break_before)];
@@ -158,28 +176,37 @@ fn change(ppr: &mut Element, want: &ParaFormat, styled: &ParaFormat) {
     }
     if let Some(sides) = &want.borders {
         let mut all = ppr.child(ns::W, "pBdr").cloned().unwrap_or_else(|| Element::new(ns::W, "pBdr"));
-        for s in sides.iter().filter(|s| SIDES.contains(&s.side.as_str())) {
-            let was = border(ppr, &s.side);
-            let off = matches!(s.line.as_str(), "none" | "nil" | "");
-            let styled = styled.borders.iter().flatten().any(|b| b.side == s.side);
-            all.clear(
-                ns::W,
-                &[s.side.as_str(), if s.side == "left" { "start" } else { "end" }]
-                    [..if matches!(s.side.as_str(), "left" | "right") { 2 } else { 1 }],
-            );
-            if off && !styled {
+        let find = |of: &ParaFormat, side: &str| of.borders.iter().flatten().find(|b| b.side == side).cloned();
+        for s in sides.iter().filter(|s| place_of(s).is_some()) {
+            let to = (!matches!(s.line.as_str(), "none" | "nil" | "")).then(|| Side {
+                size: s.size.clamp(2, 96),
+                color: side_color(&s.color),
+                ..s.clone()
+            });
+            if to == find(now, &s.side) {
                 continue;
             }
-            let mut el = if off { w(&s.side, "nil") } else { w(&s.side, &s.line) };
-            if !off {
-                // As far from the text as it was, or as Word puts one.
-                let space = was.and_then(|e| e.attr_ns(ns::W, "space"));
-                let space = space.unwrap_or(if matches!(s.side.as_str(), "left" | "right") { "4" } else { "1" });
-                el.set_attr(ns::W, "sz", s.size.clamp(2, 96).to_string());
-                el.set_attr(ns::W, "space", space);
-                el.set_attr(ns::W, "color", if s.color.is_empty() { "auto" } else { &s.color });
+            // As far from the text as it was, or as Word puts one.
+            let beside = matches!(s.side.as_str(), "left" | "right");
+            let space = border(ppr, &s.side).and_then(|e| e.attr_ns(ns::W, "space"));
+            let space = space.unwrap_or(if beside { "4" } else { "1" }).to_string();
+            all.clear(ns::W, &[&s.side]);
+            if beside {
+                all.clear(ns::W, &[if s.side == "left" { "start" } else { "end" }]);
             }
-            all.place(el, PBDR);
+            if to == find(styled, &s.side) {
+                continue;
+            }
+            all.place(
+                match to {
+                    None => w(&s.side, "nil"),
+                    Some(to) => w(&s.side, &to.line)
+                        .with_attr(ns::W, "sz", to.size.to_string())
+                        .with_attr(ns::W, "space", space)
+                        .with_attr(ns::W, "color", to.color),
+                },
+                PBDR,
+            );
         }
         if all.elements().next().is_some() {
             ppr.place(all, PPR);
@@ -187,21 +214,21 @@ fn change(ppr: &mut Element, want: &ParaFormat, styled: &ParaFormat) {
             ppr.clear(ns::W, &["pBdr"]);
         }
     }
-    if let Some(color) = &want.shading {
-        if color.is_empty() && styled.shading.as_ref().is_none_or(String::is_empty) {
+    if let Some(color) = want.shading.as_ref().map(|c| c.to_ascii_uppercase()).filter(|c| now.shading.as_deref().unwrap_or("") != c) {
+        if styled.shading.as_deref().unwrap_or("") == color {
             ppr.clear(ns::W, &["shd"]);
         } else {
-            let fill = if color.is_empty() { "auto" } else { color };
+            let fill = if color.is_empty() { "auto" } else { &color };
             ppr.place(w("shd", "clear").with_attr(ns::W, "color", "auto").with_attr(ns::W, "fill", fill), PPR);
         }
     }
 }
 
 /// How a paragraph is, in a style that's as `styled` says.
-fn own_format(p: &Paragraph, styled: &ParaFormat) -> ParaFormat {
+fn own_format(p: &Paragraph, styled: &ParaFormat, theme: Option<&Theme>) -> ParaFormat {
     let mut out = styled.clone();
     if let Some(ppr) = p.origin.get().and_then(|o| o.child(ns::W, "pPr")) {
-        lay(&mut out, ppr);
+        lay(&mut out, ppr, theme);
     }
     out.tabs.get_or_insert_default();
     out.borders.get_or_insert_default();
@@ -209,15 +236,27 @@ fn own_format(p: &Paragraph, styled: &ParaFormat) -> ParaFormat {
 }
 
 impl WordView {
-    /// What a paragraph's style and the document's defaults say.
-    fn styled_format(&self, p: &Paragraph) -> ParaFormat {
+    /// What a paragraph's style and the document's defaults say, which `known` keeps for each style.
+    fn styled_format<'a>(&self, p: &Paragraph, known: &'a mut Vec<(Option<String>, ParaFormat)>) -> &'a ParaFormat {
+        let i = known.iter().position(|(id, _)| *id == p.props.style).unwrap_or_else(|| {
+            known.push((p.props.style.clone(), self.style_format(p)));
+            known.len() - 1
+        });
+        &known[i].1
+    }
+
+    fn style_format(&self, p: &Paragraph) -> ParaFormat {
         let mut out = ParaFormat::default();
         let Some(w) = word(&self.doc) else { return out };
+        let theme = self.doc.theme.as_ref();
+        if let Some(ppr) = para_defaults(&self.doc) {
+            lay(&mut out, &ppr, theme);
+        }
         let default = || w.styles.default_of(StyleKind::Paragraph).map(|s| s.id.as_str());
         for s in w.styles.chain(p.props.style.as_deref().or_else(default).unwrap_or_default()) {
             if let Some((_, el)) = style_markup(&self.doc, &s.id) {
                 if let Some(ppr) = el.child(ns::W, "pPr") {
-                    lay(&mut out, ppr);
+                    lay(&mut out, ppr, theme);
                 }
             }
         }
@@ -227,16 +266,10 @@ impl WordView {
     /// How the selected paragraphs are.
     pub fn para_format(&self) -> ParaFormat {
         let mut all: Option<ParaFormat> = None;
-        // Each style's, worked out once.
-        let mut styles: Vec<(Option<String>, ParaFormat)> = Vec::new();
+        let mut styles = Vec::new();
         // Enough of a long selection to tell.
         for p in self.selected_paras().iter().take(2000) {
-            let known = styles.iter().position(|(id, _)| *id == p.props.style);
-            let i = known.unwrap_or_else(|| {
-                styles.push((p.props.style.clone(), self.styled_format(p)));
-                styles.len() - 1
-            });
-            let mut one = own_format(p, &styles[i].1);
+            let mut one = own_format(p, self.styled_format(p, &mut styles), self.doc.theme.as_ref());
             one.keep_next.get_or_insert(false);
             one.keep_lines.get_or_insert(false);
             one.page_break_before.get_or_insert(false);
@@ -262,19 +295,28 @@ impl WordView {
     pub fn set_para_format(&mut self, want: &ParaFormat) {
         let mut paras = self.selected_paras();
         let shared = want.tabs.as_ref().and_then(|_| self.para_format().tabs).unwrap_or_default();
+        let mut styles = Vec::new();
         for p in &mut paras {
-            let styled = self.styled_format(p);
+            let styled = self.styled_format(p, &mut styles);
+            let now = own_format(p, styled, self.doc.theme.as_ref());
             let mut want = want.clone();
             if let Some(tabs) = &mut want.tabs {
-                let own = own_format(p, &styled).tabs.unwrap_or_default();
+                let own = now.tabs.iter().flatten().cloned();
                 let new = tabs.clone();
-                tabs.extend(own.into_iter().filter(|t| !shared.contains(t) && !new.iter().any(|n| n.at == t.at)));
+                tabs.extend(own.filter(|t| !shared.contains(t) && !new.iter().any(|n| n.at == t.at)));
+            }
+            let was = p.origin.get().and_then(|o| o.child(ns::W, "pPr")).cloned().unwrap_or_else(|| Element::new(ns::W, "pPr"));
+            let mut ppr = was.clone();
+            change(&mut ppr, &want, &now, styled);
+            // One that's so already stays as it was, and isn't a tracked change.
+            if ppr.same_content(&was) {
+                continue;
             }
             let mut root = p.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "p"));
-            if root.child(ns::W, "pPr").is_none() {
-                root.children.insert(0, office_core::xml::Node::Element(Element::new(ns::W, "pPr")));
+            root.clear(ns::W, &["pPr"]);
+            if ppr.elements().next().is_some() {
+                root.children.insert(0, Node::Element(ppr));
             }
-            change(root.child_or_insert(ns::W, "pPr"), &want, &styled);
             p.origin = Origin::new(root);
         }
         self.put_selected(paras);

@@ -379,12 +379,14 @@ export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUr
         const lengths = dashAttr(it.dash, it.w, '"')
         const border = !!css || !lengths
         const dash = css ?? 'solid'
+        // CSS draws a double line thinner than this as one.
+        const w = dash === 'double' ? Math.max(it.w, 3) : it.w
         if (border && Math.abs(it.y1 - it.y2) < 0.01) {
           const x = Math.min(it.x1, it.x2)
-          out += `<div class="ln-h" style="left:${n(x)}px;top:${n(it.y1 - it.w / 2)}px;width:${n(Math.abs(it.x2 - it.x1))}px;border-top:${n(it.w)}px ${dash} ${esc(it.color)}"></div>`
+          out += `<div class="ln-h" style="left:${n(x)}px;top:${n(it.y1 - w / 2)}px;width:${n(Math.abs(it.x2 - it.x1))}px;border-top:${n(w)}px ${dash} ${esc(it.color)}"></div>`
         } else if (border && Math.abs(it.x1 - it.x2) < 0.01) {
           const y = Math.min(it.y1, it.y2)
-          out += `<div class="ln-v" style="left:${n(it.x1 - it.w / 2)}px;top:${n(y)}px;height:${n(Math.abs(it.y2 - it.y1))}px;border-left:${n(it.w)}px ${dash} ${esc(it.color)}"></div>`
+          out += `<div class="ln-v" style="left:${n(it.x1 - w / 2)}px;top:${n(y)}px;height:${n(Math.abs(it.y2 - it.y1))}px;border-left:${n(w)}px ${dash} ${esc(it.color)}"></div>`
         } else {
           out += `<svg class="pa"><line x1="${n(it.x1)}" y1="${n(it.y1)}" x2="${n(it.x2)}" y2="${n(it.y2)}" stroke="${esc(it.color)}" stroke-width="${n(it.w)}"${lengths}/></svg>`
         }

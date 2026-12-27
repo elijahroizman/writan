@@ -147,7 +147,8 @@ const LEADERS = [
 ]
 
 function Tabs({ stops: all, differ, set, back }: { stops: TabStop[]; differ: boolean; set: (stops: TabStop[]) => void; back: () => void }) {
-  const change = (i: number, by: Partial<TabStop>) => set(all.map((t, k) => (k === i ? { ...t, ...by } : t)))
+  // One moved to where another is takes its place.
+  const change = (i: number, by: Partial<TabStop>) => set(all.flatMap((t, k) => (k === i ? { ...t, ...by } : t.at === by.at ? [] : t)))
   // Half an inch past the last, as the stops nobody set are.
   const next = Math.min(((all.at(-1)?.at ?? 0) + TWIPS_PER_INCH / 2) | 0, 22 * TWIPS_PER_INCH)
   // Rows go by their order: a stop's place is what's being typed.
@@ -156,7 +157,7 @@ function Tabs({ stops: all, differ, set, back }: { stops: TabStop[]; differ: boo
       <span className="field-caption">{differ ? 'Shared tab stops, inches' : 'Tab stops, inches'}</span>
       {all.map((t, i) => (
         <div className="ed-tab-row" key={i}>
-          <NumberField label={<span className="sr-label">Position in inches</span>} value={t.at / TWIPS_PER_INCH} precision={2} step={0.25} min={-22} max={22} onCommit={(v) => change(i, { at: Math.round(v * TWIPS_PER_INCH) })} onEnter={back} />
+          <NumberField label={<span className="sr-label">Position in inches</span>} value={t.at / TWIPS_PER_INCH} precision={2} step={0.25} min={-22} max={22} takesOnLeave onCommit={(v) => change(i, { at: Math.round(v * TWIPS_PER_INCH) })} onEnter={back} />
           <SelectField label={<span className="sr-label">Alignment</span>} value={t.kind} options={KINDS.some((k) => k.value === t.kind) ? KINDS : [...KINDS, { value: t.kind, label: t.kind === 'bar' ? 'Bar' : t.kind }]} onChange={(kind) => change(i, { kind })} onPicked={back} />
           <SelectField label={<span className="sr-label">Leader</span>} value={t.leader} options={LEADERS.some((l) => l.value === t.leader) ? LEADERS : [...LEADERS, { value: t.leader, label: 'Other' }]} onChange={(leader) => change(i, { leader })} onPicked={back} />
           <IconButton label="Remove tab stop" size="sm" onMouseDown={(e) => e.preventDefault()} onClick={() => set(all.filter((_, k) => k !== i))}>

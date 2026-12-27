@@ -649,7 +649,7 @@ function formatParagraphs(e: WordEngine, paras: Para[], args: Args, at: At, hist
   const which = from === to ? `Paragraph ${from}` : `Paragraphs ${from}–${to}`
   if (!tabs && Object.values(set).every((v) => v === undefined)) return { text: `${which}: ${paraLooks(now)}.` }
   grouped(e, () => {
-    e.run({ cmd: 'paraFormat', set })
+    if (Object.values(set).some((v) => v !== undefined)) e.run({ cmd: 'paraFormat', set })
     // One at a time: together, each would keep the stops the others don't have.
     for (let n = from; tabs && n <= to; n++) {
       const p = paras[n - 1]
