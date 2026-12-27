@@ -119,7 +119,7 @@ fn apply(slides: &mut Vec<Slide>, step: &SStep, undo: bool) -> Option<()> {
                 slides.get_mut(*i)?.section.clone_from(if undo { was } else { now });
             }
         }
-        SStep::Design { .. } | SStep::Place { .. } | SStep::Setting { .. } => {}
+        SStep::Design { .. } | SStep::Place { .. } | SStep::Template { .. } | SStep::Layout { .. } | SStep::Setting { .. } => {}
     }
     Some(())
 }

@@ -63,6 +63,8 @@ impl SStep {
                 after: before.clone(),
                 slides: slides.iter().map(|(i, part, was, now)| (*i, part.clone(), now.clone(), was.clone())).collect(),
             },
+            SStep::Template { before, after } => SStep::Template { before: after.clone(), after: before.clone() },
+            SStep::Layout { before, after } => SStep::Layout { before: after.clone(), after: before.clone() },
             SStep::Setting { name, before, after } => SStep::Setting { name: name.clone(), before: after.clone(), after: before.clone() },
         }
     }
@@ -461,6 +463,7 @@ impl SlidesView {
         let live = self.slides()[at].clone();
         // Which section it's in is a change of its own ([`SStep::Sections`]).
         after.section.clone_from(&live.section);
+        self.on_layout(&mut after, live.layout.as_deref());
         if super::commands::slide_meta_changed(&live, &after) {
             self.slides_meta_ver += 1;
         }
@@ -588,6 +591,7 @@ impl SlidesView {
         }
         let mut after = after;
         super::sections::keep_sections(&before, &mut after, &step["sections"]);
+        after.iter_mut().for_each(|s| self.on_layout(s, None));
         *self.slides_mut() = after.clone();
         self.touch_all();
         Some(SStep::Deck { before, after })
@@ -675,6 +679,8 @@ impl Shared for SlidesView {
             SStep::Resize { change, before, after, exact } => self.send_resize(change, before, after, *exact),
             SStep::Place { layout, kind, parts, back } => Self::send_place(layout, kind, parts, *back),
             SStep::Sections { before, after, slides } => Self::send_sections(before, after, slides),
+            SStep::Template { before, after } => Self::send_template(before, after),
+            SStep::Layout { before, after } => Self::send_layout(before, after),
             SStep::Setting { name, before, after } => json!({ "k": "setting", "name": name, "before": before, "after": after }),
             SStep::Design { .. }
             | SStep::InsertSlides { .. }
@@ -692,6 +698,8 @@ impl Shared for SlidesView {
             "resize" => self.take_resize(step, since),
             "place" => self.take_place(step),
             "sections" => self.take_sections(step),
+            "template" => self.take_template(step, since),
+            "layout" => self.take_layout(step),
             "setting" => self.take_setting(step),
             _ => None,
         }
@@ -731,6 +739,8 @@ impl Shared for SlidesView {
             // Someone may use it by now.
             SStep::Place { .. } => return Back::Gone,
             SStep::Sections { before, after, slides } => return self.sections_back(before, after, slides, whole),
+            SStep::Template { before, after } => return self.template_back(before, after, whole),
+            SStep::Layout { before, after } => return self.layout_back(before, after, whole),
             SStep::Setting { name, before, .. } if self.setting(name) != before.as_deref() => return Back::Stays,
             _ => {}
         }
@@ -1578,12 +1588,35 @@ mod tests {
                 let slide = next(n) as usize;
                 let mut keys = 1;
                 let mut note = None;
-                match next(16) {
+                match next(19) {
                     0 => _ = v.undo(),
                     1 => _ = v.redo(),
                     12 => {
                         let (w, h) = [(9_144_000, 6_858_000), (12_192_000, 6_858_000), (6_858_000, 9_144_000)][next(3) as usize];
                         v.set_size(w, h, next(2) == 0);
+                    }
+                    16 | 17 => {
+                        v.load_designs();
+                        let list = v.design_infos();
+                        let at = list[next(list.len() as u64) as usize].index;
+                        v.set_active(at);
+                        match v.slide(at).unwrap().frames.last().map(|f| f.id) {
+                            Some(id) if next(2) == 0 => v.move_frames(&mut host, &[id], 10.0, next(9) as f64),
+                            _ => _ = v.insert_shape("rect"),
+                        }
+                        v.set_active(slide);
+                    }
+                    18 => {
+                        v.load_designs();
+                        let list: Vec<_> = v.design_infos().into_iter().filter(|d| !d.master).collect();
+                        let at = list[next(list.len() as u64) as usize].index;
+                        match next(3) {
+                            0 if list.len() > 1 => _ = v.delete_layout(at),
+                            1 => v.move_layout(at, next(list.len() as u64) as usize),
+                            _ if list.len() < 5 => _ = v.add_layout(at, next(2) == 0),
+                            _ => {}
+                        }
+                        v.set_active(slide);
                     }
                     14 => _ = v.add_section(slide, Some(&format!("s{round}"))),
                     15 => {
@@ -2034,6 +2067,46 @@ mod tests {
         assert!(!room.views[0].undo());
         room.sync();
         assert!(room.views.iter().all(|v| named(v) == "A 2, Theirs 2"));
+    }
+
+    #[test]
+    fn layouts_changed_at_once_are_the_same_on_every_copy() {
+        let shape = |v: &mut SlidesView, at: usize| {
+            v.set_active(super::super::DESIGNS + at);
+            v.insert_shape("rect");
+        };
+        for first in [0, 1] {
+            let mut room = Room::new(&[&["One"], &["Two"]], 2);
+            for v in &mut room.views {
+                v.load_designs();
+            }
+            // On one layout, and a slide made on it.
+            shape(&mut room.views[0], 1);
+            shape(&mut room.views[1], 1);
+            at_once(&mut room, first);
+            assert_eq!(room.views[0].slide(super::super::DESIGNS + 1).unwrap().frames.len(), 2);
+            // A new one, as the master changes, and a footer needs a place.
+            assert!(room.views[0].add_layout(super::super::DESIGNS + 1, true));
+            shape(&mut room.views[1], 0);
+            at_once(&mut room, first);
+            show(&mut room.views[0], 0, json!({ "number": true }));
+            shape(&mut room.views[1], 2);
+            at_once(&mut room, first);
+            assert!(room.views[1].undo() && room.views[1].undo());
+            room.sync();
+            room.agree();
+            assert_eq!(designs(&room.views[0]), designs(&room.views[1]));
+            // Used by one as another deletes it: it stays.
+            let part = room.views[0].slide(super::super::DESIGNS + 2).unwrap().part.clone().unwrap();
+            room.views[0].set_active(0);
+            room.views[0].apply_layout(&part);
+            assert!(room.views[1].delete_layout(super::super::DESIGNS + 2));
+            room.send(first);
+            room.send(1 - first);
+            room.sync();
+            assert_eq!(designs(&room.views[0]), designs(&room.views[1]));
+            assert!(room.views.iter().all(|v| crate::template(&v.doc, v.slides()[0].layout.as_deref()).is_some()), "first: {first}");
+        }
     }
 
     #[test]

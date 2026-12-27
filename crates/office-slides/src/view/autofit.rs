@@ -205,7 +205,7 @@ impl SlidesView {
         }
         let index = self.sel.active;
         let mut paths = Vec::new();
-        if let Some(f) = self.slides().get(index).and_then(|s| s.frames.iter().find(|f| f.id == id)) {
+        if let Some(f) = self.slide(index).and_then(|s| s.frames.iter().find(|f| f.id == id)) {
             collect(f, &[], &mut paths);
         }
         self.to_fit.extend(paths.into_iter().map(|p| (index, p)));

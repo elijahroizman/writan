@@ -89,9 +89,13 @@ impl SlidesView {
         self.doc.theme = design.theme.clone();
         let ppt = crate::ppt_mut(&mut self.doc);
         ppt.templates = design.templates.clone();
+        ppt.designs.clear();
         ppt.rebuild_indices();
         *self.slides_mut() = design.slides.clone();
         self.art = ArtSet::read(&self.doc);
+        if self.sel.active >= super::DESIGNS {
+            self.sel = Default::default();
+        }
         self.cache.clear();
         self.theme_ver += 1;
         self.layouts_ver += 1;

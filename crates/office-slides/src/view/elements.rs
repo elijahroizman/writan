@@ -3,7 +3,7 @@
 //! transitions.
 
 use office_core::drawing::Fill;
-use office_core::model::{Body, Frame, FrameContent, Strike};
+use office_core::model::{Frame, FrameContent, Strike};
 use office_core::xml::ns;
 use serde::Serialize;
 
@@ -165,8 +165,7 @@ impl SlidesView {
     pub fn elements(&mut self, host: &mut dyn Measurer, index: usize) -> Vec<Element> {
         let caret = self.caret_para(index);
         let SlidesView { doc, art, tables, measure, styles, cache, graphics, .. } = self;
-        let Body::Slides { slides, .. } = &doc.body else { return Vec::new() };
-        let Some(slide) = slides.get(index) else { return Vec::new() };
+        let Some(slide) = super::designs::slide_in(doc, index) else { return Vec::new() };
         let mut ctx = Ctx { host, measure, styles };
         let mut d = Drawer { doc, art, tables, ctx: &mut ctx, cache, graphics, caret };
         let sctx = SlideCtx::new(doc, art, slide);

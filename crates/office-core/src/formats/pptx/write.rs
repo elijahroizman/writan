@@ -247,9 +247,18 @@ fn first_layout(pkg: &Package, main: &str) -> Result<Option<String>> {
     Ok(None)
 }
 
+/// The document's package with a layout or master, read by [`super::read_template`], as `slide` has it now.
+pub fn write_template(doc: &Document, slide: &Slide, part: &str) -> Result<Package> {
+    let pkg = doc.package.clone().ok_or_else(|| Error::MissingPart(part.into()))?;
+    let mut out = Out::new(doc, pkg, true, "ppt/media");
+    write_slide(slide, part, &mut out, &HashSet::new())?;
+    Ok(out.pkg)
+}
+
 fn write_slide(slide: &Slide, part: &str, out: &mut Out, removed_jumps: &std::collections::HashSet<String>) -> Result<()> {
     let mut ctx = PartCtx::load(&out.pkg, part)?;
-    let mut root = origin_as(&slide.origin, ns::P, "sld").unwrap_or_else(new_slide);
+    let kinds = ["sld", "sldLayout", "sldMaster"];
+    let mut root = kinds.iter().find_map(|kind| origin_as(&slide.origin, ns::P, kind)).unwrap_or_else(new_slide);
     if slide.hidden {
         root.set_attr("", "show", "0");
     } else {
@@ -293,7 +302,8 @@ fn write_slide(slide: &Slide, part: &str, out: &mut Out, removed_jumps: &std::co
     }
     let doc = XmlDoc::new(root);
     ctx.finish(&mut out.pkg);
-    put_if_changed(&mut out.pkg, part, doc, types::PPTX_SLIDE)
+    let kind = out.pkg.content_type(part).unwrap_or(types::PPTX_SLIDE).to_string();
+    put_if_changed(&mut out.pkg, part, doc, &kind)
 }
 
 fn remove_jumps(el: &mut Element, ids: &std::collections::HashSet<String>) {
