@@ -879,7 +879,10 @@ impl Walk {
                     self.names.insert(id, after.clone());
                 }
                 CStep::Names { .. } if agent => self.names_changed = true,
-                CStep::Follow { names, .. } if agent => self.names_changed |= !names.is_empty(),
+                // An agent's comments stay when its changes are undone, as in Word.
+                CStep::Follow { names, rules, .. } if agent && !matches!(rules.as_slice(), [r] if r.is_comment()) => {
+                    self.names_changed |= !names.is_empty();
+                }
                 // A person's cut and paste moved what these say.
                 CStep::Follow { names, rules, .. } => {
                     let said = |n: &NameMove| crate::names(&self.without.doc).iter().any(|d| d.name == n.name && d.formula == n.from);
@@ -894,6 +897,24 @@ impl Walk {
                     for r in rules {
                         let id = id(self, r.sheet)?;
                         if self.adopted.contains(&id) {
+                            continue;
+                        }
+                        if r.is_comment() {
+                            // Where its cell is without the agent's rows and columns.
+                            let shifts = super::collab::lines_back(self.shifts(id));
+                            let mut own = vec![r.clone()];
+                            super::follow::through(&mut own, |_, s| {
+                                shifts.iter().fold(s, |s, by| super::collab::moved_sheet(s, *by, "", true))
+                            });
+                            let done = self.sheet(id).is_some_and(|sheet| {
+                                own.iter_mut().for_each(|r| r.sheet = sheet);
+                                // With nothing left to do, someone replied to what's deleted, or it's in a row that isn't there.
+                                !own.is_empty() && !self.without.follow(&[], &own, false).1.is_empty()
+                            });
+                            // The agent's own goes with its rows.
+                            if !done && !agent {
+                                self.adopt.insert(id);
+                            }
                             continue;
                         }
                         let at = self.sheet(id).filter(|_| self.shifts(id).is_empty() && !about.iter().any(|s| r.refers(s)));

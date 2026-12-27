@@ -123,6 +123,8 @@ const noImport = (main) => main.converts === null
 const noStyles = (main) => main.changeMs === null
 // Or fill cells from one formula.
 const noArrays = (main) => main.arrays === false
+// Or show the comments on cells.
+const noComments = (main) => main.comments === null
 // Or print a workbook.
 const noSheetPrint = (main) => main.prints === null
 
@@ -194,6 +196,7 @@ const ALL_SCENARIOS = [
   { name: 'sort, filter, copy and paste a 5,000-row list', type: 'xlsx-list', seconds: [14, 12], metrics: [ms('sortMs', 10), ms('filterMs', 4), ms('selectMs', 2), ms('copyMs', 10), ms('pasteMs', 10), ms('columnFormatMs', 5), ...mt, ...mem] },
   { name: 'type beside charts of a 5,000-row list', type: 'xlsx-charts', seconds: [25, 21], metrics: [ms('editMs', 3), ms('filteredEditMs', 3), ...mt, ...mem] },
   { name: 'type beside the slicers of a 5,000-row table', type: 'xlsx-slicers', seconds: [19, 18], metrics: [{ ...ms('editMs', 3), mainCannot: noSlicers }, { ...ms('filterMs', 6), mainCannot: noSlicers }, ...mt, ...mem] },
+  { name: 'type, add rows and comment in a list with 400 comments', type: 'xlsx-comments', seconds: [12, 12], metrics: [ms('editMs', 3), ms('rowMs', 6), { ...ms('addMs', 6), mainCannot: noComments }, ms('saveMs', 20), ...mt, ...mem] },
   { name: 'formulas that fill cells beside a list', type: 'xlsx-arrays', seconds: [9, 10], metrics: [ms('typeMs', 15), ms('editMs', 4), ...(mem.length ? [{ ...mem[1], key: 'arraysPeakMb' }] : []), ...mt].map((m) => ({ ...m, mainCannot: noArrays })) },
   { name: 'look up and skip shared formulas during replacement', type: 'xlsx-groups', seconds: [11, 10], metrics: [ms('lookupMs', 4), ms('replaceMs', 5), ...mt, ...mem] },
   { name: '50,000 shared formulas', type: 'shared-xlsx', seconds: [9, 9], metrics: [ms('firstPaintMs', 20), ms('editMedianMs', 3), ...mt, ...mem] },

@@ -343,6 +343,7 @@ pub fn write(doc: &Document) -> Result<Package> {
     let mut written = HashSet::new();
     let mut list = old_list.clone().unwrap_or_else(|| Element::new(ns::X, "sheets"));
     let mut entries = Vec::new();
+    let mut people = Vec::new();
     for ((sheet, untouched), name) in sheets.iter().zip(untouched).zip(names) {
         let original = sheet.part.as_deref().filter(|p| same && out.pkg.has(p));
         let copy_of = original.filter(|p| written.contains(*p));
@@ -382,7 +383,8 @@ pub fn write(doc: &Document) -> Result<Package> {
                     strings.insert(loaded)
                 }
             };
-            write_sheet(sheet, &part, table, same, drawing, &controls, &mut out)?;
+            let notes = super::comments::write(sheet, &part, own, &mut people, &mut out.pkg)?;
+            write_sheet(sheet, &part, table, same, drawing, notes, &controls, &mut out)?;
         }
         written.insert(part.clone());
         let rid = ctx.relate(kind::WORKSHEET, &part);
@@ -409,6 +411,9 @@ pub fn write(doc: &Document) -> Result<Package> {
             crate::formats::dml::set_opt(&mut el, "state", sheet.hidden.then(|| "hidden".to_string()));
         }
         entries.push(el);
+    }
+    if let Some(part) = super::comments::write_people(people, &main, &mut out.pkg)? {
+        ctx.relate(kind::PERSON, &part);
     }
     // Chart sheets aren't in the model; they keep their places, and the worksheets fill the
     // worksheets' places in order (any more go at the end).
@@ -999,13 +1004,16 @@ fn write_follower(cell: &SheetCell, origin: &Element, row_1: &str, out: &mut Str
     true
 }
 
-/// `drawing`: the sheet's drawing changed, to this relationship id or to none.
+/// `drawing`: the sheet's drawing changed, to this relationship id or to none. `notes` is the one of its
+/// legacy drawing, when its comments need that.
+#[allow(clippy::too_many_arguments)]
 fn write_sheet(
     sheet: &Sheet,
     part: &str,
     strings: &mut Strings,
     same: bool,
     drawing: Option<Option<String>>,
+    notes: Option<String>,
     controls: &[(String, ChartAnchor)],
     out: &mut Out,
 ) -> Result<()> {
@@ -1042,6 +1050,10 @@ fn write_sheet(
             root.remove_children(ns::X, "drawing");
         }
         None => {}
+    }
+    super::comments::take(&mut root);
+    if let Some(rid) = notes {
+        root.place(Element::new(ns::X, "legacyDrawing").with_attr(ns::R, "id", rid), WORKSHEET);
     }
     if !controls.is_empty() {
         super::drawings::move_in_sheet(&mut root, controls);

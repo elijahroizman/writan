@@ -14,12 +14,11 @@ use crate::xml::{ns, Element, Node};
 use crate::Result;
 
 pub const VML: &str = "urn:schemas-microsoft-com:vml";
-const VML_OFFICE: &str = "urn:schemas-microsoft-com:office:office";
+pub(super) const VML_OFFICE: &str = "urn:schemas-microsoft-com:office:office";
 /// What Excel adds to a VML shape: which control it is, its state and where it sits.
 pub const VML_EXCEL: &str = "urn:schemas-microsoft-com:office:excel";
 /// Where Excel 2010 names the control a hidden shape stands for.
 const A14: &str = "http://schemas.microsoft.com/office/drawing/2010/main";
-const VML_DRAWING: &str = "vmlDrawing";
 const EMU_PX: i64 = 9525;
 
 /// The controls Writan draws (`x:ClientData ObjectType`), besides `Pict`, a picture of something else.
@@ -143,7 +142,7 @@ pub fn drawn_shape<'a>(drawing: &'a Element, source: &DrawingSource) -> Option<&
 // ---- controls and embedded objects ----
 
 fn read_controls(pkg: &Package, sheet_part: &str, out: &mut Vec<SheetPicture>) -> Result<()> {
-    for (_, part) in pkg.related(sheet_part, VML_DRAWING)? {
+    for (_, part) in pkg.related(sheet_part, kind::VML_DRAWING)? {
         // Most have only comments, which can be many. Those aren't drawn here.
         let Ok(bytes) = pkg.part_arc(&part) else { continue };
         const TYPE: &str = "ObjectType=\"";

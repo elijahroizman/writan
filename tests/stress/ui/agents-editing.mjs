@@ -312,6 +312,13 @@ try {
   await codex.call('undo', { document: book })
   const plain = await settled(d1, (c) => !c.fill)
   check('format_cells copies a format with `like`, as one edit within the range', outside.error && copied.fill === 'DDEBF7' && !copied.bold && !plain.fill, `${outside.text}\n${JSON.stringify([copied, plain])}`)
+  const noted = await codex.call('comment_cell', { document: book, cell: 'B1', text: 'Which year?' })
+  await a.page.locator('.view[data-active="true"] .comment', { hasText: 'Which year?' }).waitFor()
+  await codex.call('comment_cell', { document: book, cell: 'B1', action: 'reply', text: 'Found it: 2026' })
+  const taken = await codex.call('comment_cell', { document: book, cell: 'B1', text: 'Again' })
+  const resolved = await codex.call('comment_cell', { document: book, cell: 'B1', action: 'resolve' })
+  const listed = (await codex.call('read_document', { document: book })).text
+  check('comment_cell comments, answers and resolves, and everyone sees it', !noted.error && taken.error && /Now: B1 \(resolved\) Codex: Which year\? \/ Codex: Found it: 2026/.test(resolved.text) && listed.includes('- B1 (resolved) Codex: Which year?'), `${noted.text}\n${taken.text}\n${resolved.text}`)
   const ins = await codex.call('insert_rows_columns', { document: book, row: 2 })
   const moved4 = (await codex.call('read_document', { document: book })).text
   check('insert_rows_columns inserts a row, and formulas follow', !ins.error && /B5: =SUM\(B3:B4\)/.test(moved4), moved4)

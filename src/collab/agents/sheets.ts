@@ -1,10 +1,10 @@
 // What an agent can do in a workbook: read cells with their formulas, and do what people do in
 // the editor: write and clear cells, format them, size columns and rows, insert and delete rows
-// and columns, merge cells, set up pages for printing, add, edit, move and delete charts, and add, rename, move and delete sheets. It can
+// and columns, merge cells, comment on them, set up pages for printing, add, edit, move and delete charts, and add, rename, move and delete sheets. It can
 // also see a sheet the way people do — cells, pictures and charts — to check how things look.
 
 import { createElement } from 'react'
-import type { ChartView, SheetsEngine } from '../../engine/sheets/engine'
+import type { CellComment, CellCommentOp, ChartView, SheetsEngine } from '../../engine/sheets/engine'
 import { joinSections, sectionsOf, sectionText, withText } from '../../engine/sheets/headerCodes'
 import { lineText, type PagePatch, type PageSetup } from '../../engine/sheets/pages'
 import { changePage, printedSetup } from '../../engine/sheets/setPage'
@@ -17,6 +17,7 @@ const sheet = { type: 'string', description: 'Default: the first sheet.' }
 const range = { type: 'string', description: 'Cells like B3, or a range like A1:F40.' }
 const chart = { type: 'integer', description: 'As read_document numbers them.' }
 const CHART_KINDS = ['column', 'bar', 'line', 'area', 'pie', 'doughnut', 'scatter']
+const COMMENT_ACTIONS = ['add', 'add_note', 'reply', 'edit', 'resolve', 'reopen', 'delete']
 const sheetName = { type: 'string', description: '1 to 31 characters, without \\ / ? * [ ] or :.' }
 
 export const SHEETS_TOOLS: Tool[] = [
@@ -101,6 +102,21 @@ export const SHEETS_TOOLS: Tool[] = [
         hidden: { type: 'boolean', description: 'true hides the columns and rows given, false shows them.' },
       },
       required: ['document'],
+    },
+  },
+  {
+    name: 'comment_cell',
+    description: 'Excel: adds, answers, changes, resolves or deletes the comment on a cell. read_document lists them.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document: doc,
+        sheet,
+        cell: { type: 'string', description: 'Like "B3".' },
+        action: { type: 'string', enum: COMMENT_ACTIONS, description: 'Default add. add_note adds the older kind, which can’t be answered.' },
+        text: { type: 'string', description: 'For add, add_note, reply and edit, which changes a note or your own last comment.' },
+      },
+      required: ['document', 'cell'],
     },
   },
   {
@@ -268,6 +284,41 @@ export function chartAt(e: SheetsEngine, s: number, n: number | undefined): Char
   return charts[n - 1]
 }
 
+/** A cell's comment as one line, or more when it has them. */
+function describeComment(c: CellComment): string {
+  const said = [c, ...c.replies].map((p) => `${p.author || 'Someone'}: ${p.text}`)
+  return `- ${refName(c.row, c.col)}${c.note ? ' (note)' : c.resolved ? ' (resolved)' : ''} ${said.join(' / ')}`
+}
+
+function commentCell(e: SheetsEngine, s: number, args: Args, author: string): Answer {
+  const cell = need(str(args, 'cell'), 'the cell')
+  const { r0: row, c0: col } = rangeOf(cell)
+  const action = str(args, 'action') ?? 'add'
+  if (!COMMENT_ACTIONS.includes(action)) throw new ToolError(`action is ${COMMENT_ACTIONS.join(', ')}.`)
+  const on = e.commentsOf(s).find((c) => row >= c.row && row <= c.end[0] && col >= c.col && col <= c.end[1])
+  const adds = action === 'add' || action === 'add_note'
+  const text = adds || action === 'reply' || action === 'edit' ? need(str(args, 'text'), 'the text') : ''
+  if (adds && on) throw new ToolError(on.note ? `${cell} already has a note. Edit or delete it.` : `${cell} already has a comment. Reply to it.`)
+  if (!adds && !on) throw new ToolError(`${cell} has no comment.`)
+  let op: CellCommentOp
+  if (!on) op = { do: 'add', row, col, note: action === 'add_note', author, text }
+  else if (action === 'reply') op = { do: 'reply', on: on.id, author, text }
+  else if (action === 'edit') {
+    const own = on.note ? on : [on, ...on.replies].findLast((p) => p.author === author)
+    if (!own) throw new ToolError(`None of the comments on ${cell} is yours. Reply instead.`)
+    op = { do: 'edit', on: on.id, post: own.id === on.id ? undefined : own.id, text }
+  } else if (action === 'delete') op = { do: 'delete', on: on.id }
+  else op = { do: 'resolve', on: on.id, resolved: action === 'resolve' }
+  const error = e.comment(s, op)
+  if (error) throw new ToolError(error)
+  selectRange(e, s, { r0: row, c0: col, r1: row, c1: col })
+  const after = () => {
+    const now = e.commentsOf(s).find((c) => c.row === (on?.row ?? row) && c.col === (on?.col ?? col))
+    return now ? `\nNow: ${describeComment(now).slice(2)}` : ''
+  }
+  return { text: action === 'delete' ? `Deleted the ${on?.note ? 'note' : 'comment'} on ${cell}.` : 'Done.', after }
+}
+
 export function readSheets(e: SheetsEngine, args: Args): string {
   const s = sheetIndex(e, str(args, 'sheet'))
   const g = e.geometryOf(s).info
@@ -298,6 +349,8 @@ export function readSheets(e: SheetsEngine, args: Args): string {
   const [rowsOff, colsOff] = [hidden(g.heights, (i) => String(i + 1)), hidden(g.widths, columnName)]
   if (rowsOff) out.push(`Hidden rows: ${rowsOff}.`)
   if (colsOff) out.push(`Hidden columns: ${colsOff}.`)
+  const comments = e.commentsOf(s).filter((c) => c.end[0] >= r0 && c.row <= r1 && c.end[1] >= c0 && c.col <= c1)
+  if (comments.length) out.push('', 'Comments:', ...comments.map(describeComment))
   const charts = e.chartsOf(s)
   if (charts.length) out.push('', 'Charts:', ...charts.map((c, i) => `- ${describeChart(c, i + 1)}`))
   return out.join('\n')
@@ -425,10 +478,12 @@ function describePage(name: string, p: PageSetup): string {
 
 const ALIGN: Record<string, string> = { left: 'left', center: 'center', right: 'right', general: '' }
 
-export function sheetsTool(e: SheetsEngine, name: string, args: Args): Answer {
+export function sheetsTool(e: SheetsEngine, name: string, args: Args, author: string): Answer {
   if (name === 'add_sheet' || name === 'edit_sheet' || name === 'delete_sheet') return editSheet(e, name, args)
   const s = sheetIndex(e, str(args, 'sheet'))
   switch (name) {
+    case 'comment_cell':
+      return commentCell(e, s, args, author)
     case 'write_cells': {
       const clear = str(args, 'clear')
       const given = args.cells as Record<string, unknown> | undefined
