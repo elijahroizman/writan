@@ -1,14 +1,13 @@
 import type { CommentEditor as Editor, HighlightRange } from '../../engine/word/comments'
-import { Check, MessageSquarePlus, RotateCcw, Trash2 } from 'lucide-react'
+import { MessageSquarePlus } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Button, IconButton, Section, TextArea } from '../../components/ui'
+import { useSyncExternalStore } from 'react'
+import { IconButton, Section } from '../../components/ui'
 import { Count } from '../blocks'
-import { askName } from '../../state/name'
+import { CommentCard, Composer, PeekCard, type PeekBox } from '../comments'
 import { withKeys } from '../../state/shortcuts'
-import { when } from '../../lib/when'
 import type { Anchor, Note, Thread } from './commentXml'
-import { initialsOf, nearest, newParaId, readComments, writeComments } from './commentXml'
+import { nearest, newParaId, readComments, writeComments } from './commentXml'
 import type { CommentOp } from './sharedComments'
 import { numbered, sharedThreads } from './sharedComments'
 
@@ -952,124 +951,26 @@ export function useComments(store: CommentStore) {
   return store
 }
 
-/** A box to write a comment or reply in. ⌘↩ posts it, Escape cancels. */
-function Composer({ placeholder, submitLabel, onSubmit, onCancel, autoFocus }: { placeholder: string; submitLabel: string; onSubmit: (text: string, author: string) => void; onCancel?: () => void; autoFocus?: boolean }) {
-  const [text, setText] = useState('')
-  const submit = async () => {
-    if (!text.trim()) return
-    const name = await askName('Your comments are signed with it.')
-    if (!name) return
-    onSubmit(text, name)
-    setText('')
-  }
-  return (
-    <div className="comment-composer" onClick={(e) => e.stopPropagation()}>
-      <TextArea
-        value={text}
-        placeholder={placeholder}
-        autoFocus={autoFocus}
-        onChange={(e) => setText(e.currentTarget.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-            e.preventDefault()
-            void submit()
-          } else if (e.key === 'Escape' && onCancel) {
-            e.preventDefault()
-            onCancel()
-          }
-        }}
-      />
-      <div className="row">
-        <Button variant="primary" disabled={!text.trim()} onClick={() => void submit()}>
-          {submitLabel}
-        </Button>
-        {onCancel && <Button onClick={onCancel}>Cancel</Button>}
-      </div>
-    </div>
-  )
-}
-
-function NoteHead({ note, children }: { note: Note; children?: React.ReactNode }) {
-  return (
-    <div className="comment-head">
-      <span className="comment-avatar">{initialsOf(note.author)}</span>
-      <span className="comment-author" title={note.author}>
-        {note.author}
-      </span>
-      <span className="comment-when">{when(note.date)}</span>
-      {children}
-    </div>
-  )
-}
-
 function ThreadCard({ store, editor, thread }: { store: CommentStore; editor: Editor | null; thread: Thread }) {
-  const ref = useRef<HTMLDivElement>(null)
-  const active = store.active === thread.id
-  useEffect(() => {
-    if (active) ref.current?.scrollIntoView({ block: 'nearest' })
-  }, [active])
   return (
-    <div
-      ref={ref}
-      className={`comment ${active ? 'active' : ''} ${thread.resolved ? 'resolved' : ''}`}
-      onClick={() => store.focus(editor, thread.id, true)}
-    >
-      <NoteHead note={thread}>
-        <span className="comment-actions" onClick={(e) => e.stopPropagation()}>
-          {thread.resolved ? (
-            <IconButton label="Reopen" size="sm" onClick={() => store.resolve(editor, thread.id, false)}>
-              <RotateCcw size={13} />
-            </IconButton>
-          ) : (
-            <IconButton label="Resolve" size="sm" onClick={() => store.resolve(editor, thread.id, true)}>
-              <Check size={13} />
-            </IconButton>
-          )}
-          <IconButton label="Delete thread" size="sm" onClick={() => store.remove(editor, thread.id)}>
-            <Trash2 size={13} />
-          </IconButton>
-        </span>
-      </NoteHead>
-      {thread.anchor.text && <div className={`comment-quote ${store.lost.has(thread.id) ? 'lost' : ''}`}>{thread.anchor.text}</div>}
-      <div className="comment-text">{thread.text}</div>
-      {thread.replies.map((r) => (
-        <div key={r.id} className="comment-reply">
-          <NoteHead note={r}>
-            {active && (
-              <span className="comment-actions" onClick={(e) => e.stopPropagation()}>
-                <IconButton label="Delete reply" size="sm" onClick={() => store.remove(editor, thread.id, r.id)}>
-                  <Trash2 size={13} />
-                </IconButton>
-              </span>
-            )}
-          </NoteHead>
-          <div className="comment-text">{r.text}</div>
-        </div>
-      ))}
-      {active && !thread.resolved && <Composer placeholder="Reply" submitLabel="Reply" onSubmit={(text, author) => store.reply(editor, thread.id, text, author)} />}
-    </div>
+    <CommentCard
+      thread={thread}
+      active={store.active === thread.id}
+      quote={thread.anchor.text}
+      lost={store.lost.has(thread.id)}
+      onPick={() => store.focus(editor, thread.id, true)}
+      onResolve={(on) => store.resolve(editor, thread.id, on)}
+      onRemove={(replyId) => store.remove(editor, thread.id, replyId)}
+      onReply={(text, author) => store.reply(editor, thread.id, text, author)}
+    />
   )
 }
 
 /** A thread shown over its text while the pointer rests on it; `at` is the highlighted line box. */
-export function CommentPeek({ store, id, at }: { store: CommentStore; id: string; at: { left: number; top: number; bottom: number } }) {
+export function CommentPeek({ store, id, at }: { store: CommentStore; id: string; at: PeekBox }) {
   useComments(store)
   const thread = store.threads.find((t) => t.id === id)
-  if (!thread) return null
-  const replies = thread.replies.length
-  // Under the line, or above it near the bottom of the window.
-  const below = at.bottom + 180 < window.innerHeight
-  return (
-    <div
-      className="comment-peek"
-      role="tooltip"
-      style={{ left: Math.max(8, Math.min(at.left, window.innerWidth - 300)), ...(below ? { top: at.bottom + 6 } : { bottom: window.innerHeight - at.top + 6 }) }}
-    >
-      <NoteHead note={thread} />
-      <div className="comment-text">{thread.text}</div>
-      {replies > 0 && <div className="comment-peek-more">{replies === 1 ? '1 reply' : `${replies} replies`}</div>}
-    </div>
-  )
+  return thread ? <PeekCard thread={thread} at={at} /> : null
 }
 
 /** The inspector's Comments section: add one on the selected text, and every thread in the document. */

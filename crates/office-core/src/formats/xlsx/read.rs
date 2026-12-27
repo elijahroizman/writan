@@ -247,6 +247,7 @@ fn read_sheet(pkg: &Package, part: &str, strings: &[Value], duplicate: &[bool], 
     // The sheet without its cells and merges; columns, views, formatting rules and the rest stay.
     let mut origin = root.clone();
     origin.remove_children(ns::X, "mergeCells");
+    super::comments::read(pkg, part, &mut origin);
     let mut sheet = Sheet {
         name: String::new(),
         rows,

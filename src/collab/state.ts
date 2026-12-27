@@ -42,7 +42,7 @@ export interface CollabDoc {
  */
 export interface Lost {
   id: number
-  what: 'paragraph' | 'header' | 'note' | 'style' | 'slide' | 'notes' | 'slides' | 'size' | 'cells' | 'sheet'
+  what: 'paragraph' | 'header' | 'note' | 'style' | 'slide' | 'notes' | 'slides' | 'size' | 'cells' | 'sheet' | 'comment'
   /** Whether it can be put back (`collabRestore`). */
   restore: boolean
   text?: string
@@ -191,6 +191,8 @@ export function lostDetail(l: Lost): string {
       if (l.text) return `Someone deleted what your change to ${where}${l.sheet ? ` on ${l.sheet}` : ''} refers to at the same moment. You typed “${short(l.text)}”.`
       return `Someone changed ${where}${l.sheet ? ` on ${l.sheet}` : ''} at the same moment.`
     }
+    case 'comment':
+      return `Someone deleted that comment or its cell${l.sheet ? ` on ${l.sheet}` : ''} at the same moment.${short(l.text) ? ` You wrote “${short(l.text)}”.` : ''}`
     case 'sheet':
       return `Someone changed ${l.sheet ?? 'the workbook'} at the same moment.`
   }
