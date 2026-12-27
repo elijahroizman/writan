@@ -92,6 +92,17 @@ try {
   await reopen('__sheets', 'alt.xlsx')
   await page.waitForFunction(() => window.__sheets)
   check('Excel: it’s there after saving and reopening', (await page.evaluate(() => window.__sheets.chartsOf(0)[0]?.alt.text)) === 'A red square')
+  // Closing right after typing counts it as a change, so it's asked about.
+  await page.evaluate(() => {
+    window.__sheets.run({ cmd: 'markSaved' })
+    const ws = window.__workspace.useWorkspace.getState()
+    ws.markDirty(ws.activeId, false)
+  })
+  await view.locator('.sg-chart').first().click()
+  await box.fill('A blue square')
+  void page.evaluate(() => window.__workspace.useWorkspace.getState().closeTab()).catch(() => {})
+  await page.locator('[role=dialog], [role=alertdialog]').first().waitFor()
+  check('Excel: what’s typed just before closing is a change to save', (await page.evaluate(() => window.__sheets.chartsOf(0)[0].alt.text)) === 'A blue square')
 } finally {
   await done(browser, logs)
 }

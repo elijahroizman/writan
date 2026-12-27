@@ -57,6 +57,8 @@ export interface WordState {
   } | null
   /** The alt text of the picture or drawing that's selected. */
   alt?: AltText
+  /** It can be marked decorative. */
+  decorates: boolean
   /** A drawing is selected: a text box, a shape, or a picture that floats. */
   drawing: boolean
   /** The text of a box is being edited. */
@@ -238,6 +240,7 @@ const EMPTY_STATE: WordState = {
   table: null,
   image: null,
   drawing: false,
+  decorates: false,
   textBox: false,
   headerFooter: null,
   note: null,

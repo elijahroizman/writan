@@ -40,7 +40,7 @@ import {
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
 import { CanvasBar, FindBar, stepZoom, UndoRedoButtons, Workbench, ZoomControls, PageColorsButton } from '../../components/Workbench'
-import { AltTextSection } from '../AltText'
+import { AltTextSection, finishAltText } from '../AltText'
 import { Act, ActGrid, ColorButton, FormatPainter, InspectorBlocks, painterActions, Tools } from '../blocks'
 import { CheckSection } from '../../check/CheckSection'
 import type { MenuEntry } from '../../components/ui'
@@ -615,7 +615,11 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   useEffect(
     () =>
       registerEditor(tab.id, {
-        prepareSave: finishDraft,
+        prepareSave: () => {
+          finishDraft()
+          finishAltText()
+        },
+        commitPending: async () => finishAltText(),
         getRevision: () => engine.editRevision,
         getBytes: async () => { finishDraft(); return engine.save() },
         exportCsv: () => engine.doc.exportCsv(),

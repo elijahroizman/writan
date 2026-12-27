@@ -400,13 +400,9 @@ fn write_image(image: &Image, origin: Option<&Element>, ctx: &mut Ctx) -> Result
     if let Some(mut r) = origin.cloned() {
         if let Some(inline) = r.child_mut(ns::W, "drawing").and_then(|d| d.child_mut(ns::WP, "inline")) {
             size(inline.child_or_insert(ns::WP, "extent"));
-            if let Some(pr) = inline.child_mut(ns::WP, "docPr") {
-                alt::patch(pr, image.description.as_deref(), image.decorative);
-            }
-            // The picture says it again.
-            let picture = [(ns::A, "graphic"), (ns::A, "graphicData"), (ns::PIC, "pic"), (ns::PIC, "nvPicPr"), (ns::PIC, "cNvPr")];
-            if let Some(pr) = descend(inline, &picture).filter(|pr| !AltText::read(pr).is_none()) {
-                alt::patch(pr, image.description.as_deref(), image.decorative);
+            let was = inline.child(ns::WP, "docPr").map(AltText::read).unwrap_or_default();
+            if was != AltText::new(image.description.as_deref(), image.decorative) {
+                alt::patch_drawing(inline, image.description.as_deref(), image.decorative);
             }
             if let Some(ext) = descend(
                 inline,
