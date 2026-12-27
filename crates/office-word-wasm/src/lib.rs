@@ -726,16 +726,23 @@ impl WordDoc {
         json(&out)
     }
 
-    /// The alt text of each object (U+FFFC) in a paragraph's text, or null for one that can't have any.
+    /// The alt text of what's in each U+FFFC of a paragraph's text, a list for each: null for one that
+    /// can't have any.
     #[wasm_bindgen(js_name = altTexts)]
     pub fn alt_texts(&self, path: Vec<u32>) -> String {
         json(&self.view.alt_texts(&office_engine::pos::Path(path)))
     }
 
-    /// Takes a selected anchor for the drawing it holds, as a click on the drawing does.
+    /// The alt text of the table a paragraph is in, if it can have any.
+    #[wasm_bindgen(js_name = tableAltText)]
+    pub fn table_alt_text(&self, path: Vec<u32>) -> String {
+        json(&self.view.table_alt_text(&office_engine::pos::Path(path)))
+    }
+
+    /// Takes a selected anchor for the `nth` drawing it holds, as a click on the drawing does.
     #[wasm_bindgen(js_name = pickDrawing)]
-    pub fn pick_drawing(&mut self) {
-        self.view.pick_selected();
+    pub fn pick_drawing(&mut self, nth: usize) {
+        self.view.pick_anchored(nth);
     }
 
     /// Peeks what changed in the body since `ackSpellDelta()` was last called:

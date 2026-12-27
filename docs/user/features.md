@@ -57,7 +57,7 @@ A new table in a Word document starts in the font and size of the text around it
 
 ## Alt text
 
-Select a picture, shape, chart or group and describe it under **Alt text** in the sidebar, for people who can't see it. Turn on **Decorative** for something that's only there for its looks, so screen readers pass over it. In Word that works for pictures and anything drawn, in PowerPoint for everything on a slide, tables too, and in Excel for charts. Alt text from Office shows there, and Office shows Writan's.
+Select a picture, shape, chart, table or group and describe it under **Alt text** in the sidebar, for people who can't see it. Turn on **Decorative** for something that's only there for its looks, so screen readers pass over it. In Word that works for pictures and anything drawn, in PowerPoint for everything on a slide, and in Excel for charts. A table in Word or Excel has it too: put the cursor in one of its cells. (Only PowerPoint's can be decorative.) Alt text from Office shows there, and Office shows Writan's, as the description where it has a title too.
 
 ## Format painter
 

@@ -351,7 +351,7 @@ export interface CellInfo {
   /** Where the cell links to. */
   link?: CellLink
   /** The table the cell is in. */
-  table?: { name: string; range: string }
+  table?: TableView
   /** Its formula wasn't worked out again: it shows the result stored in the file. */
   kept?: boolean
 }
@@ -377,6 +377,13 @@ export interface RuleSpec {
   bold: boolean
   /** A color scale's colors, lowest first, or a data bar's one color. */
   colors: string[]
+}
+
+/** A table, by the name formulas call it. */
+export interface TableView {
+  name: string
+  range: string
+  alt: AltText
 }
 
 /** A rule on a sheet: `id` finds it again; `editable` is false for kinds Writan can only delete. */
