@@ -53,9 +53,11 @@ import {
   Video,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { memo, useEffect, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import { useCollab } from '../../collab/state'
-import { Act, ActGrid, BlockRow, Count, FormatPainter, InspectorBlocks, Tools } from '../blocks'
+import { useEngineSelector } from '../../engine/selector'
+import { showError } from '../../lib/platform'
+import { Act, ActGrid, BlockRow, Count, FormatPainter, InspectorBlocks, NamedColors, Tools } from '../blocks'
 import { UrlField } from '../UrlField'
 import { AltTextSection } from '../AltText'
 import { CheckSection } from '../../check/CheckSection'
@@ -255,7 +257,12 @@ export function Inspector({
               ) : null
             ) : null,
           footers: count === 0 && !el && slide ? <FooterSection deck={deck} indexes={selectedSlides} /> : null,
-          design: <DesignSection engine={engine} tabId={tabId} onEditLayouts={design ? null : onEditLayouts} />,
+          design: (
+            <>
+              <DesignSection engine={engine} tabId={tabId} onEditLayouts={design ? null : onEditLayouts} />
+              {count === 0 && !el && <ThemeSection engine={engine} index={activeIndex} />}
+            </>
+          ),
           size: count === 0 && !el && !design ? <SizeSection engine={engine} width={engine.width} height={engine.height} /> : null,
           'linked-excel': (
             <LinkedExcelInspectorSection
@@ -402,6 +409,43 @@ export function placeOfLayout(engine: SlidesEngine, index: number) {
   return { at: at - master - 1, count: (next < 0 ? engine.designs.length : next) - master - 1 }
 }
 
+/** Whether there's only one master, which has to stay. */
+export const lastMaster = (engine: SlidesEngine) => engine.designs.filter((d) => d.master).length < 2
+
+export const addMaster = (engine: SlidesEngine) => void engine.newMaster().catch(() => showError('The files for it couldn’t be read.', 'Couldn’t add a master'))
+
+const THEME_COLORS = [
+  { key: 'dk1', name: 'Text 1' },
+  { key: 'lt1', name: 'Background 1' },
+  { key: 'dk2', name: 'Text 2' },
+  { key: 'lt2', name: 'Background 2' },
+  ...[1, 2, 3, 4, 5, 6].map((n) => ({ key: `accent${n}`, name: `Accent ${n}` })),
+  { key: 'hlink', name: 'Link' },
+  { key: 'folHlink', name: 'Followed link' },
+]
+
+/** The colors and fonts of the theme a slide, layout or master is on, for every slide on it. */
+const ThemeSection = memo(function ThemeSection({ engine, index }: { engine: SlidesEngine; index: number }) {
+  const json = useEngineSelector(engine, (e) => (e.slideAt(index) ? e.doc.themeAt(index) : ''), '')
+  const theme = useMemo(() => (json ? (JSON.parse(json) as SlidesEngine['theme']) : null), [json])
+  if (!theme) return null
+  const font = (which: 'heading' | 'body', label: string) => (
+    <SelectField
+      value={theme[which] || null}
+      label={label}
+      options={Array.from(new Set([theme.heading, theme.body, ...FONTS].filter(Boolean))).map((f) => ({ value: f, label: f }))}
+      onChange={(name) => engine.run({ cmd: 'themeFont', index, which, name })}
+    />
+  )
+  return (
+    <Section title="Theme colors and fonts" collapsible defaultOpen={false}>
+      <NamedColors label="Theme colors" colors={THEME_COLORS.map((c) => ({ ...c, hex: theme.colors[c.key] }))} onChange={(slot, hex) => engine.run({ cmd: 'themeColor', index, slot, hex })} />
+      {font('heading', 'Headings')}
+      {font('body', 'Body')}
+    </Section>
+  )
+})
+
 /** The color behind everything, and a way back to the one it would have. */
 function Background({ engine, index, fixed }: { engine: SlidesEngine; index: number; fixed?: boolean }) {
   const { own, color } = engine.background(index)
@@ -424,8 +468,17 @@ function LayoutSection({ engine, design }: { engine: SlidesEngine; design: Desig
   const { at, count } = placeOfLayout(engine, index)
   return (
     <Section title={master ? 'Master' : 'Layout'} actions={<span className="block-count">{slides === 1 ? '1 slide' : `${slides} slides`}</span>}>
-      {!master && <TextEntry label="Layout name" value={name} commit={(name) => name && engine.run({ cmd: 'renameDesign', index, name })} />}
-      {!master && (
+      <TextEntry label={master ? 'Master name' : 'Layout name'} value={name} commit={(name) => name && engine.run({ cmd: 'renameDesign', index, name })} />
+      {master ? (
+        <Tools>
+          <IconButton label="Duplicate" onClick={() => engine.run({ cmd: 'copyMaster', index })}>
+            <Copy size={15} />
+          </IconButton>
+          <IconButton label={slides ? 'Slides use this master' : 'Delete'} disabled={slides > 0 || lastMaster(engine)} onClick={() => engine.run({ cmd: 'deleteMaster', index })}>
+            <Trash2 size={15} />
+          </IconButton>
+        </Tools>
+      ) : (
         <Tools>
           <IconButton label="Duplicate" onClick={() => engine.run({ cmd: 'addLayout', index, copy: true })}>
             <Copy size={15} />
@@ -444,6 +497,7 @@ function LayoutSection({ engine, design }: { engine: SlidesEngine; design: Desig
       <Background engine={engine} index={index} fixed={master} />
       <ActGrid columns={1}>
         <Act icon={<Plus size={15} />} label="New layout" onClick={() => engine.run({ cmd: 'addLayout', index, copy: false })} />
+        {master && <Act icon={<Plus size={15} />} label="New master" onClick={() => addMaster(engine)} />}
       </ActGrid>
     </Section>
   )

@@ -1607,6 +1607,7 @@ mod tests {
     /// and slides, and undo: they always end up the same, markup and all.
     #[test]
     fn random_edits_on_slow_connections_converge() {
+        let standard = super::super::tests::standard();
         each_case(TestNet::rounds(60), |round| {
             let mut host = office_engine::measure::FixedMeasurer::default();
             let mut seed = (u64::from(round) + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
@@ -1653,7 +1654,9 @@ mod tests {
                         let at = list[next(list.len() as u64) as usize].index;
                         match next(6) {
                             3 => _ = v.set_theme_color(at, "accent1", ["#FF0000", "#00FF00", "#0000FF"][next(3) as usize]),
-                            4 if v.design_infos().len() < 9 => _ = v.add_master((next(2) == 0).then_some(DESIGNS)),
+                            4 if v.design_infos().len() < 16 => {
+                                _ = if next(2) == 0 { v.copy_master(DESIGNS) } else { v.new_master(&standard).unwrap() }
+                            }
                             5 => {
                                 let masters: Vec<_> = v.design_infos().into_iter().filter(|d| d.master).collect();
                                 v.delete_master(masters[next(masters.len() as u64) as usize].index);
@@ -2167,7 +2170,7 @@ mod tests {
             assert_eq!(theme(&room.views[0]).fonts.minor.latin, "Georgia");
             assert_eq!(theme(&room.views[0]).scheme_color("accent2").unwrap().hex(), ["222222", "111111"][first]);
             // Two masters at once, one of them with a slide put on it as it's deleted.
-            assert!(room.views[0].add_master(None) && room.views[1].add_master(Some(DESIGNS)));
+            assert!(room.views[0].new_master(&super::super::tests::standard()).unwrap() && room.views[1].copy_master(DESIGNS));
             at_once(&mut room, first);
             let masters = |v: &SlidesView| v.design_infos().into_iter().filter(|d| d.master).collect::<Vec<_>>();
             assert_eq!(masters(&room.views[0]).len(), 3);

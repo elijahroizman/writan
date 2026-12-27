@@ -377,6 +377,14 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     }
   }
 
+  /** Adds a plain master with its layouts, and shows it. */
+  async newMaster(): Promise<void> {
+    const bytes = await fetchThemeBytes('Standard')
+    if (this.disposed) return
+    this.doc.newMaster(bytes)
+    this.refresh()
+  }
+
   /** Pastes shapes from `copyFrames`, or says why they can't be. */
   async pasteFrames(json: string) {
     if (this.run<boolean>({ cmd: 'pasteFrames', json })) return
@@ -505,6 +513,11 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   /** The slide, layout or master at an index. */
   slideAt(index: number): SlideInfo | DesignInfo | undefined {
     return index < DESIGNS ? this.slides[index] : this.designs[index - DESIGNS]
+  }
+
+  /** The theme what's at an index is on. */
+  themeAt(index: number): SlidesEngine['theme'] {
+    return JSON.parse(this.doc.themeAt(index)) as SlidesEngine['theme']
   }
 
   /** Whether a layout or master is shown, and not a slide. */

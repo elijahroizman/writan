@@ -210,26 +210,27 @@ impl SlidesView {
         (1..).map(name).find(|p| !has(p)).unwrap()
     }
 
-    /// Adds a master after the others: a copy of the one at `copy`, or PowerPoint's own with its layouts.
-    /// Shows it.
-    pub fn add_master(&mut self, copy: Option<usize>) -> bool {
+    /// Adds a copy of the master at `index` and its layouts after the others. Shows it.
+    pub fn copy_master(&mut self, index: usize) -> bool {
         self.load_designs();
-        let (from, layouts) = match copy {
-            Some(index) => {
-                let Some(m) = self.master_part(index) else { return false };
-                let layouts = self.layouts_of(&m.part);
-                (m, layouts)
-            }
-            None => {
-                let mut blank = SlidesView::blank();
-                let size = self.slide_size();
-                blank.set_size(size.width.0, size.height.0, false);
-                blank.load_designs();
-                let Some(m) = blank.master_part(DESIGNS) else { return false };
-                let layouts = blank.layouts_of(&m.part);
-                (m, layouts)
-            }
-        };
+        let Some(master) = self.master_part(index) else { return false };
+        let layouts = self.layouts_of(&master.part);
+        self.add_master(master, layouts)
+    }
+
+    /// Adds the master of the built-in theme `bytes` and its layouts after the others. Shows it.
+    pub fn new_master(&mut self, bytes: &[u8]) -> office_core::Result<bool> {
+        self.load_designs();
+        let mut theme = SlidesView::open(bytes)?;
+        let size = self.slide_size();
+        theme.set_size(size.width.0, size.height.0, false);
+        theme.load_designs();
+        let Some(master) = theme.master_part(DESIGNS) else { return Ok(false) };
+        let layouts = theme.layouts_of(&master.part);
+        Ok(self.add_master(master, layouts))
+    }
+
+    fn add_master(&mut self, from: MasterPart, layouts: Vec<LayoutPart>) -> bool {
         self.end_edit();
         let sel = self.sel.clone();
         let mut theme = (*from.theme.1).clone();

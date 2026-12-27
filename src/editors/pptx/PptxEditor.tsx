@@ -58,7 +58,7 @@ import { encodeLatexTag, parseLatexTag } from '../../math/latexTag'
 import { painterActions } from '../blocks'
 import type { Restack } from './arrange'
 import { DesignStrip } from './DesignStrip'
-import { canGroup, Inspector, placeOfLayout } from './Inspector'
+import { addMaster, canGroup, Inspector, lastMaster, placeOfLayout } from './Inspector'
 import { NotesPane } from './Notes'
 import type { Audience } from './audience'
 import { openAudience } from './audience'
@@ -490,7 +490,13 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     const design = engine.designs[index - DESIGNS]
     if (!design) return
     const items: MenuEntry[] = [{ label: 'New layout', icon: <Plus size={14} />, onSelect: () => engine.run({ cmd: 'addLayout', index, copy: false }) }]
-    if (!design.master) {
+    if (design.master) {
+      items.push(
+        { label: 'New master', icon: <Plus size={14} />, onSelect: () => addMaster(engine) },
+        { label: 'Duplicate master', icon: <Copy size={14} />, onSelect: () => engine.run({ cmd: 'copyMaster', index }) },
+        { label: 'Delete master', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, disabled: design.slides > 0 || lastMaster(engine), onSelect: () => engine.run({ cmd: 'deleteMaster', index }) },
+      )
+    } else {
       const { at, count } = placeOfLayout(engine, index)
       items.push(
         { label: 'Duplicate layout', icon: <Copy size={14} />, onSelect: () => engine.run({ cmd: 'addLayout', index, copy: true }) },

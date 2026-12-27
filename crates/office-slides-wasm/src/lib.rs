@@ -70,7 +70,7 @@ enum Cmd {
     RenameDesign { index: usize, name: String },
     InsertPlaceholder { kind: String },
     AddLayout { index: usize, copy: bool },
-    AddMaster { copy: Option<usize> },
+    CopyMaster { index: usize },
     DeleteMaster { index: usize },
     ThemeColor { index: usize, slot: String, hex: String },
     ThemeFont { index: usize, which: String, name: String },
@@ -173,6 +173,12 @@ impl SlidesDoc {
     #[wasm_bindgen(js_name = applyThemeBytes)]
     pub fn apply_theme_bytes(&mut self, name: &str, bytes: &js_sys::Uint8Array) -> Result<bool, JsError> {
         self.view.apply_theme_arc(name, shared_bytes(bytes)).map_err(err)
+    }
+
+    /// Adds the master of a built-in theme, with its layouts.
+    #[wasm_bindgen(js_name = newMaster)]
+    pub fn new_master(&mut self, bytes: &js_sys::Uint8Array) -> Result<bool, JsError> {
+        self.view.new_master(&bytes.to_vec()).map_err(err)
     }
 
     /// Monotonic version counters: `[theme_ver, layouts_ver, slides_meta_ver, elements_ver, slides_rev_ver]`.
@@ -489,7 +495,7 @@ impl SlidesDoc {
             Cmd::RenameDesign { index, name } => v.rename_design(index, &name),
             Cmd::InsertPlaceholder { kind } => out = serde_json::json!(v.insert_placeholder(&kind).map(|id| id.to_string())),
             Cmd::AddLayout { index, copy } => out = serde_json::json!(v.add_layout(index, copy)),
-            Cmd::AddMaster { copy } => out = serde_json::json!(v.add_master(copy)),
+            Cmd::CopyMaster { index } => out = serde_json::json!(v.copy_master(index)),
             Cmd::DeleteMaster { index } => out = serde_json::json!(v.delete_master(index)),
             Cmd::ThemeColor { index, slot, hex } => out = serde_json::json!(v.set_theme_color(index, &slot, &hex)),
             Cmd::ThemeFont { index, which, name } => out = serde_json::json!(v.set_theme_font(index, &which, &name)),

@@ -2284,6 +2284,11 @@ fn copies_of_slides_go_in_the_section_theyre_put_in() {
     assert_eq!(counts(&SlidesView::open(&v.save().unwrap()).unwrap()), [2, 0, 2]);
 }
 
+/// The theme new masters are made from.
+pub(super) fn standard() -> Vec<u8> {
+    std::fs::read(format!("{}/assets/themes/Standard.pptx", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
 /// A themed deck, with its layouts read as slides.
 fn themed() -> SlidesView {
     let mut v = SlidesView::blank();
@@ -2803,13 +2808,13 @@ fn masters_are_added_copied_named_and_deleted() {
     let masters = |v: &SlidesView| v.design_infos().into_iter().filter(|d| d.master).map(|d| d.name).collect::<Vec<_>>();
     let first = design(&v, "master");
     assert!(!v.delete_master(first), "the only one stays");
-    assert!(v.add_master(None));
+    assert!(v.new_master(&standard()).unwrap());
     let new = v.sel.active;
     assert!(v.design_infos()[new - DESIGNS].master);
     let layout = v.slide(new + 1).unwrap().part.clone().unwrap();
-    assert!(v.add_master(Some(first)));
+    assert!(v.copy_master(first));
     let copy = v.sel.active;
-    assert_eq!(masters(&v), ["Harbor", "Office Theme", "1_Harbor"]);
+    assert_eq!(masters(&v), ["Harbor", "Standard", "1_Harbor"]);
     v.rename_design(copy, "Mine");
     // A slide on one of them is on its theme, and keeps it from being deleted.
     v.set_active(1);
@@ -2822,7 +2827,7 @@ fn masters_are_added_copied_named_and_deleted() {
     assert_eq!((unique.len(), missing), (ids.len(), Vec::<String>::new()));
     let mut again = SlidesView::open(&saved).unwrap();
     again.load_designs();
-    assert_eq!(masters(&again), ["Harbor", "Office Theme", "Mine"]);
+    assert_eq!(masters(&again), ["Harbor", "Standard", "Mine"]);
     let look = |v: &SlidesView, at| {
         (v.theme_at(at).unwrap().scheme_color("accent1").unwrap().hex(), v.theme_at(at).unwrap().fonts.major.latin.clone())
     };
@@ -2834,13 +2839,13 @@ fn masters_are_added_copied_named_and_deleted() {
         again.apply_layout(&layout);
     }
     assert!(again.delete_master(DESIGNS));
-    assert_eq!(again.doc.theme.as_ref().unwrap().name, "Office Theme");
+    assert_eq!(again.doc.theme.as_ref().unwrap().name, "Standard");
     let opened = SlidesView::open(&again.save().unwrap()).unwrap();
-    assert_eq!(opened.doc.theme.as_ref().unwrap().name, "Office Theme");
+    assert_eq!(opened.doc.theme.as_ref().unwrap().name, "Standard");
     assert_eq!(lists(&again.save().unwrap()).1, Vec::<String>::new());
     while again.undo() {}
     assert_eq!(design_parts(&again.save().unwrap()).len(), design_parts(&saved).len());
-    assert_eq!(masters(&again), ["Harbor", "Office Theme", "Mine"]);
+    assert_eq!(masters(&again), ["Harbor", "Standard", "Mine"]);
     while v.undo() {}
     let names = |b: &[u8]| {
         let mut all: Vec<String> = office_core::opc::Package::read(b).unwrap().part_names().map(str::to_string).collect();
@@ -2857,7 +2862,7 @@ fn masters_and_themes_are_there_after_a_crash() {
     let mut v = themed();
     let saved = v.save().unwrap();
     v.recovery_start();
-    v.add_master(None);
+    v.new_master(&standard()).unwrap();
     let new = v.sel.active;
     v.set_theme_color(new, "accent2", "#00FF00");
     v.insert_shape("rect");
