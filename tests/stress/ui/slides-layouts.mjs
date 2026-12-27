@@ -57,6 +57,7 @@ try {
   await section('Layout').getByPlaceholder('Background').press('Enter')
   await page.waitForTimeout(200)
   await shot('new-layout')
+  check('Done stays in view', await page.getByRole('button', { name: 'Done', exact: true }).evaluate((el) => el.contains(document.elementFromPoint(el.getBoundingClientRect().x + 9, el.getBoundingClientRect().y + 9))))
   const names = await layouts()
   check('a new layout goes after the one it was made from', names[names.indexOf('Quote') + 1] === 'Side by side', names.join(', '))
 

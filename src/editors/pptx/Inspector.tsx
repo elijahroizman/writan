@@ -402,14 +402,14 @@ export function placeOfLayout(engine: SlidesEngine, index: number) {
 function Background({ engine, index, fixed }: { engine: SlidesEngine; index: number; fixed?: boolean }) {
   const { own, color } = engine.background(index)
   const set = (hex: string | null) => engine.run({ cmd: 'background', indexes: [index], hex })
+  const field = <ColorField value={color} label="Background" onChange={(hex) => set(`#${hex}`)} />
+  if (fixed) return field
   return (
     <div className="docx-color-row">
-      <ColorField value={color} label="Background" onChange={(hex) => set(`#${hex}`)} />
-      {!fixed && (
-        <Button disabled={!own} title="Use the background it would have" onClick={() => set(null)}>
-          Reset
-        </Button>
-      )}
+      {field}
+      <Button disabled={!own} title="Use the background it would have" onClick={() => set(null)}>
+        Reset
+      </Button>
     </div>
   )
 }
