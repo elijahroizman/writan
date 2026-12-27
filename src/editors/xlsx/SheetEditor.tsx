@@ -68,7 +68,7 @@ import { showDialog } from '../../lib/dialogs'
 import { useFieldSpelling } from '../../lib/fieldSpelling'
 import { usePinchZoom } from '../../lib/pinch'
 import { addressFor } from '../../lib/linkAddress'
-import { isMac } from '../../lib/platform'
+import { dirname, isMac } from '../../lib/platform'
 import { commentAt, CommentsSection, useCellPeek, type CommentActions, type DraftComment } from './CommentsPanel'
 import { FONTS } from './fonts'
 import { FormulaHelp } from './FormulaHelp'
@@ -247,6 +247,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   useEffect(() => {
     updateOpenWorkbookMeta(tab.id, tab.title, tab.path)
   }, [tab.id, tab.title, tab.path])
+  // Links to files beside the workbook go on naming the same ones when their cells are copied elsewhere.
+  useEffect(() => engine.doc.setFolder(tab.path && !tab.path.startsWith('browser:') ? dirname(tab.path) : undefined), [engine, tab.path])
 
   // A formula that comes to depend on itself gets a warning, as in Excel: once when the file
   // opens with one, and again whenever an edit makes a new one.

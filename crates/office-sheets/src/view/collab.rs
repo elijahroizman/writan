@@ -1625,6 +1625,34 @@ impl SheetsView {
     }
 
     fn take_merges(&mut self, step: &Value, since: &[(bool, &CStep)]) -> Option<CStep> {
+        self.take_same_merges(step, since).or_else(|| self.take_more_merges(step, since))
+    }
+
+    /// Cells merged or taken apart beside the ones someone else has changed since.
+    fn take_more_merges(&mut self, step: &Value, since: &[(bool, &CStep)]) -> Option<CStep> {
+        let made = CStep::Merges { sheet: step["sheet"].as_u64()? as usize, before: Vec::new(), after: Vec::new() };
+        let check = step["before"].as_str()?;
+        let moves = self.moves(since);
+        let CStep::Merges { sheet, before, .. } =
+            self.was(&made, &moves, since, |s| matches!(s, CStep::Merges { before, .. } if fingerprint(before) == check))?
+        else {
+            return None;
+        };
+        let after: Vec<Range> = serde_json::from_value(step["after"].clone()).ok()?;
+        let new = |was: &[Range], now: &[Range]| now.iter().filter(|m| !was.contains(m)).count();
+        let made = new(&before, &after);
+        let CStep::Merges { sheet, before: was, after: now } = past_all(&moves, CStep::Merges { sheet, before, after }) else {
+            return None;
+        };
+        let live = self.sheets().get(sheet)?.merges.clone();
+        // Someone can have deleted all but one of its cells.
+        let after = merges_beside(&was, &now, &live).filter(|_| new(&was, &now) == made)?;
+        let step = CStep::Merges { sheet, before: live, after };
+        self.apply(&step, false);
+        Some(step)
+    }
+
+    fn take_same_merges(&mut self, step: &Value, since: &[(bool, &CStep)]) -> Option<CStep> {
         let made = CStep::Merges { sheet: step["sheet"].as_u64()? as usize, before: Vec::new(), after: Vec::new() };
         let check = step["before"].as_str()?;
         let is = |_: &SheetsView, s: &CStep| matches!(s, CStep::Merges { before, .. } if fingerprint(before) == check);
@@ -2127,6 +2155,10 @@ impl SheetsView {
         let check = step["before"].as_str()?;
         let is = |part: &[u8]| fingerprint(&collab::base64(part)) == check;
         let mut after = collab::unbase64(step["after"].as_str()?)?;
+        if name.starts_with(comments::NOTE_PICTURES) && (after.is_empty() || before == after) {
+            // Named by what's in it, so someone else's note brought the same one.
+            return Some(CStep::Part { name, before: before.clone(), after: before });
+        }
         let moves = self.moves(since);
         if moves.is_empty() || before.is_empty() || after.is_empty() || !is_table(&before) {
             let then = then.unwrap_or_default();
@@ -2525,6 +2557,11 @@ fn with_returned(made: &CStep, mut step: CStep, live: &CStep, moves: &[Moved]) -
         _ => return None,
     }
     Some(step)
+}
+
+/// The merged cells of a sheet that has `live` ones, once `was` are made `now` where nobody has changed those.
+fn merges_beside(was: &[Range], now: &[Range], live: &[Range]) -> Option<Vec<Range>> {
+    super::agents::merges_back(was, now, live, Some, Some).filter(|_| now.iter().all(|m| m.start != m.end))
 }
 
 /// Leaves of `step` what says something else than it did before, moved past `back`, rows or columns put back
@@ -3612,6 +3649,17 @@ impl Shared for SheetsView {
     fn take_back(&mut self, step: &CStep, whole: bool) -> Back<CStep> {
         if let (CStep::Rows { sheet, rows }, false) = (step, whole) {
             return self.rows_back(*sheet, rows);
+        }
+        if let (CStep::Merges { sheet, before, after }, false) = (step, whole) {
+            let Some(live) = self.sheets().get(*sheet).map(|s| s.merges.clone()) else { return Back::Stays };
+            let Some(after) = merges_beside(before, after, &live) else { return Back::Stays };
+            if after == live {
+                return Back::Gone;
+            }
+            let done = CStep::Merges { sheet: *sheet, before: live, after };
+            self.apply(&done, false);
+            self.changed(Some(*sheet));
+            return Back::Done(done);
         }
         if matches!(step, CStep::Sheet { .. } | CStep::Book { .. }) {
             return self.sheets_back(step.clone()).map_or(Back::Stays, Back::Done);

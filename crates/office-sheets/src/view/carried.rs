@@ -9,9 +9,12 @@ use office_core::formats::xlsx::{comments, links::TARGET};
 use office_core::model::{CellRef, Range};
 use office_core::xml::{ns, parse_element, Element, Node};
 
-use super::commands::overlaps;
+use office_engine::collab::{self, fingerprint};
+use serde::{Deserialize, Serialize};
+
+use super::commands::{existing_cells, overlaps};
 use super::follow::{apart, minus, shifted, within, Place, RuleMove, PLACES};
-use super::SheetsView;
+use super::{CStep, SheetsView};
 
 /// How many comments, links or rules one paste makes.
 const MAX: usize = 5_000;
@@ -20,12 +23,22 @@ const X14: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main
 /// Something about some of the copied cells, and which.
 pub(super) type Carried = (Place, Vec<Range>, Element);
 
+/// A picture in a copied note's box.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Picture {
+    part: String,
+    is: String,
+    data: Option<String>,
+}
+
 /// Reads what [`SheetsView::carried`] wrote, which came by way of the clipboard.
 pub(super) fn read(carried: &[(Place, String)]) -> Vec<Carried> {
     let mut out = Vec::new();
     for (place, xml) in carried {
         let Ok(root) = parse_element(xml) else { continue };
-        out.extend(place.all(&root).into_iter().map(|e| (*place, place.area(e), e.clone())).filter(|c| !c.1.is_empty()));
+        out.extend(
+            place.all(&root).into_iter().map(|e| (*place, place.area(e), e.clone())).filter(|c| !c.1.is_empty() || *place == Place::Spark),
+        );
     }
     out
 }
@@ -119,7 +132,63 @@ impl SheetsView {
                 carried.extend(place.alone(&all).get().map(|root| (place, root.to_xml_string())));
             }
         }
+        let there = |at: CellRef| on(&Range { start: at, end: at }).map(|r| r.start);
+        let sparks = self.copied_sparks(sheet, &there);
+        if !sparks.is_empty() {
+            carried.extend(Place::Spark.alone(&sparks).get().map(|root| (Place::Spark, root.to_xml_string())));
+        }
         carried
+    }
+
+    /// The pictures of the notes among `carried`: the part each is, what tells it from another, and its bytes
+    /// unless they're many.
+    pub(super) fn carried_pictures(&self, carried: &[(Place, String)]) -> Vec<Picture> {
+        const MOST: usize = 4_000_000;
+        let Some(pkg) = &self.doc.package else { return Vec::new() };
+        let mut out: Vec<Picture> = Vec::new();
+        let mut left = MOST;
+        for (_, _, note) in read(carried).iter().filter(|c| c.0 == Place::Comment) {
+            let Some(part) = comments::picture(note).filter(|p| !out.iter().any(|o| o.part == *p)) else { continue };
+            let Ok(bytes) = pkg.part(part) else { continue };
+            let data = collab::base64(bytes);
+            let is = fingerprint(&data);
+            let data = (bytes.len() <= left).then_some(data);
+            left -= data.as_ref().map_or(0, |_| bytes.len());
+            out.push(Picture { part: part.to_string(), is, data });
+        }
+        out
+    }
+
+    /// Has the notes that come with cells show their pictures as this workbook has them, which it's given first
+    /// when they're from another.
+    pub(super) fn take_pictures(&mut self, pictures: &[Picture], carried: &mut [Carried]) {
+        for (_, _, note) in carried.iter_mut().filter(|c| c.0 == Place::Comment) {
+            // One the clipboard doesn't say anything about can name any part.
+            if comments::picture(note).is_some_and(|part| !pictures.iter().any(|p| p.part == part)) {
+                comments::set_picture(note, comments::NOTE_PICTURES);
+            }
+        }
+        for p in pictures {
+            let Some(pkg) = &self.doc.package else { return };
+            if pkg.part(&p.part).is_ok_and(|b| fingerprint(&collab::base64(b)) == p.is) {
+                continue;
+            }
+            let kind = p.part.rsplit_once('.').map(|(_, kind)| kind.to_lowercase());
+            let kind = kind.filter(|k| matches!(k.as_str(), "png" | "jpg" | "jpeg" | "gif" | "bmp" | "tif" | "tiff" | "emf" | "wmf"));
+            let bytes = p.data.as_deref().and_then(collab::unbase64).filter(|_| kind.is_some()).unwrap_or_default();
+            let name = format!("{}{}.{}", comments::NOTE_PICTURES, fingerprint(&collab::base64(&bytes)), kind.unwrap_or_default());
+            if !bytes.is_empty() && !pkg.has(&name) {
+                let before = self.sel;
+                if let Some(pkg) = &mut self.doc.package {
+                    super::rules::put_part(pkg, &name, &bytes);
+                }
+                self.record_step(CStep::Part { name: name.clone(), before: Vec::new(), after: bytes }, before);
+            }
+            // One that didn't come has a name no part has, so the note goes without.
+            for (_, _, note) in carried.iter_mut().filter(|c| c.0 == Place::Comment && comments::picture(&c.2) == Some(p.part.as_str())) {
+                comments::set_picture(note, &name);
+            }
+        }
     }
 
     /// A rule with its format as markup, as another workbook has a list of its own of those.
@@ -293,11 +362,63 @@ impl SheetsView {
         came == put.len()
     }
 
+    /// Merges the cells of `new`, and takes apart the ones that were merged on the cells of `parts`.
+    pub(super) fn merge_instead(&mut self, sheet: usize, parts: &[Range], new: Vec<Range>) -> Option<CStep> {
+        let before = self.sheets().get(sheet)?.merges.clone();
+        let key = |m: &Range| (m.start.row, m.start.col, m.end.row, m.end.col);
+        let (was, is): (HashSet<_>, HashSet<_>) = (before.iter().map(key).collect(), new.iter().map(key).collect());
+        let stays = |m: &&Range| is.contains(&key(m)) || !parts.iter().any(|s| overlaps(s, m));
+        let mut after: Vec<Range> = before.iter().filter(stays).copied().collect();
+        after.extend(new.into_iter().filter(|m| !was.contains(&key(m))));
+        if after == before {
+            return None;
+        }
+        self.sheets_mut()[sheet].merges.clone_from(&after);
+        Some(CStep::Merges { sheet, before, after })
+    }
+
+    /// Takes the formats off cells that were cut, but for the ones of `not`.
+    pub(super) fn plain_cells(&mut self, sheet: usize, cut: Range, not: Option<Range>) -> Option<CStep> {
+        let mut cells = existing_cells(self.sheets().get(sheet), cut);
+        cells.retain(|&at| !not.is_some_and(|r| r.contains(at)));
+        self.cell_changes(sheet, &cells, |v, at| v.sheets_mut()[sheet].cell_mut(at).style = None)
+    }
+
+    /// Those of `merges` that can be: a table has none, and no cell is in two.
+    pub(super) fn can_merge(&self, sheet: usize, mut merges: Vec<Range>) -> Vec<Range> {
+        if !merges.is_empty() {
+            let mut apart: Vec<Range> = Vec::new();
+            for m in merges {
+                let whole = m.start != m.end && m.start.row <= m.end.row && m.start.col <= m.end.col;
+                if whole && !apart.iter().any(|o| overlaps(o, &m)) {
+                    apart.push(m);
+                }
+            }
+            merges = apart;
+            let tables: Vec<Range> = self.tables(sheet).iter().filter_map(|t| Range::parse(&t.range)).collect();
+            merges.retain(|m| !tables.iter().any(|t| overlaps(t, m)));
+        }
+        merges
+    }
+
     /// Takes away what cut cells left where they were, once they were pasted in another workbook.
     pub fn cut_went(&mut self, id: &str) {
         let Some(cut) = self.pending_cut.take_if(|cut| cut.id == id) else { return };
         if let Some(sheet) = self.sheets().iter().position(|s| s.name == cut.sheet) {
+            self.begin_group();
             self.carry(sheet, &[cut.source], &PLACES, &[]);
+            let (rules, _) = self.sparks_instead(sheet, &[cut.source], &[], &|_| Vec::new());
+            let before = self.sel;
+            let mut steps: Vec<CStep> = self.merge_instead(sheet, &[cut.source], Vec::new()).into_iter().collect();
+            steps.extend(self.plain_cells(sheet, cut.source, None));
+            if !rules.is_empty() {
+                steps.push(self.followed(&[], &rules));
+            }
+            if !steps.is_empty() {
+                self.changed(Some(sheet));
+                self.record(steps, before);
+            }
+            self.end_group();
         }
     }
 }

@@ -51,6 +51,7 @@ use serde::Serialize;
 
 use crate::Decks;
 pub use background::Background;
+pub use blip::size as picture_size;
 pub use chart::data::ChartInfo;
 pub use commands::{LinkedCell, RangeBoxes, TextOverlay, TextPatch, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
 pub use designs::DESIGNS;

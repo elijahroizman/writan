@@ -1434,7 +1434,7 @@ pub(crate) fn write_part(p: &RefPart) -> String {
     s
 }
 
-fn write_sheet(name: &str) -> String {
+pub(crate) fn write_sheet(name: &str) -> String {
     format!("{}!", office_core::model::quote_sheet(name))
 }
 
