@@ -1863,23 +1863,16 @@ impl WordView {
     fn copied(&self) -> Vec<Block> {
         let mut blocks = edit::copy(self.blocks(self.story), &self.sel);
         if let (Some((_, [rows, cols])), [Block::Table(t)]) = (self.cells_selected(), &mut blocks[..]) {
-            let mut parts = crate::cells::take_apart(t);
-            for (r, row) in parts.iter_mut().enumerate().take(rows.1 + 1).skip(rows.0) {
-                let mut c = 0;
-                row.retain_mut(|p| {
-                    p.goes_on &= r > rows.0;
-                    let at = c;
-                    c += p.span;
-                    (cols.0..=cols.1).contains(&at)
-                });
-            }
-            parts.truncate(rows.1 + 1);
-            parts.drain(..rows.0);
-            t.rows.truncate(rows.1 + 1);
+            // (No cell reaches out of the block, so its rows and columns are cut out as they are.)
+            let cut = |n: usize, (_, to): (usize, usize)| (to + 1).min(n)..n;
+            t.rows.drain(cut(t.rows.len(), rows));
             t.rows.drain(..rows.0);
-            t.columns.truncate(cols.1 + 1);
+            t.columns.drain(cut(t.columns.len(), cols));
             t.columns.drain(..cols.0.min(t.columns.len()));
-            crate::cells::put_together(t, parts);
+            for row in &mut t.rows {
+                row.cells.drain(cut(row.cells.len(), cols));
+                row.cells.drain(..cols.0.min(row.cells.len()));
+            }
         }
         blocks
     }
@@ -2176,17 +2169,17 @@ impl WordView {
         self.revisions_seen = Some((self.revisions_version, now));
     }
 
-    /// Resolve every story as one undoable change.
+    /// Resolve every story as one undoable change. The code loads on demand.
     pub fn resolve_revisions(&mut self, accept: bool) -> usize {
-        self.review(None, accept)
+        super::on_demand::settle_changes(self, None, accept)
     }
 
     pub fn resolve_revision(&mut self, index: usize, accept: bool) -> usize {
         let Some((story, index, _)) = self.revision_at(index) else { return 0 };
-        self.review(Some((story, index)), accept)
+        super::on_demand::settle_changes(self, Some((story, index)), accept)
     }
 
-    fn review(&mut self, only: Option<(StoryId, usize)>, accept: bool) -> usize {
+    pub(super) fn review(&mut self, only: Option<(StoryId, usize)>, accept: bool) -> usize {
         let mut count = 0;
         let mut steps = Vec::new();
         for story in self.stories() {
@@ -2426,8 +2419,72 @@ impl WordView {
         self.resolve_revision(before + i, false) > 0
     }
 
-    /// Changes the caret's table.
+    /// Changes the caret's table. A new row and deleting it all are for Tab and Backspace too, so they're always here.
     pub fn table_op(&mut self, op: TableOp) {
+        match op {
+            TableOp::InsertRow { below } => self.insert_row(below),
+            TableOp::Delete => self.delete_caret_table(),
+            op => super::on_demand::change_table(self, op),
+        }
+    }
+
+    fn insert_row(&mut self, below: bool) {
+        let Some((path, row, col, t)) = self.table_at_caret() else { return };
+        let mut t = t.clone();
+        let (row, col) = (row as usize, col as usize);
+        let at = if below { row + t.rows[row].cells[col].row_span.max(1) as usize } else { row };
+        let cols = t.columns.len().max(t.rows[row].cells.len());
+        let mut new =
+            Row { cells: (0..cols).map(|c| empty_cell(t.rows[row].cells.get(c).and_then(cell_look))).collect(), ..Default::default() };
+        // Inside a cell spanning down, the new row is covered there and the span grows.
+        if at > 0 && at < t.rows.len() {
+            for (c, cell) in new.cells.iter_mut().enumerate() {
+                if t.rows[at].cells.get(c).is_some_and(|x| x.covered) {
+                    // Only a cell from a row above spans across the new row; one merged
+                    // across row `at` alone ends above it.
+                    if let Some((r0, c0)) = t.owner(at, c).filter(|&(r0, _)| r0 < at) {
+                        if c0 == c {
+                            t.rows[r0].cells[c0].row_span += 1;
+                        }
+                        *cell = Cell { covered: true, ..Default::default() };
+                    }
+                }
+            }
+        }
+        // Where a column is being put in or taken out, so is the new row's cell in it.
+        for (cell, like) in new.cells.iter_mut().zip(&t.rows[row].cells).filter(|(new, _)| !new.covered) {
+            let Some(mark) = ["cellIns", "cellDel"].iter().find_map(|m| cell_mark(like, m, false)) else { continue };
+            if !like.covered {
+                let width = crate::cells::props(like).and_then(|p| p.child(ns::W, "tcW")).cloned();
+                crate::cells::change_props(cell, |pr| {
+                    pr.children.extend(width.map(office_core::xml::Node::Element));
+                    pr.place(mark.clone(), crate::styles::CELL)
+                });
+            }
+        }
+        if self.tracking() {
+            self.mark_row(&mut new, true);
+        }
+        t.rows.insert(at, new);
+        self.replace_table(path, t, (at, col), false);
+    }
+
+    fn delete_caret_table(&mut self) {
+        let Some((path, row, col, t)) = self.table_at_caret() else { return };
+        if !self.tracking() {
+            return self.delete_table(&path);
+        }
+        let mut t = t.clone();
+        t.rows.retain_mut(|r| self.mark_row(r, false));
+        if t.rows.is_empty() {
+            return self.delete_table(&path);
+        }
+        let row = (row as usize).min(t.rows.len() - 1);
+        self.replace_table(path, t, (row, col as usize), false);
+    }
+
+    /// Does the rest of [`Self::table_op`].
+    pub(super) fn change_table(&mut self, op: TableOp) {
         let Some((path, row, col, t)) = self.table_at_caret() else { return };
         if matches!(op, TableOp::DeleteColumn) && self.tracking() {
             // A cell that's merged for now can't be marked deleted as well, so it comes apart first.
@@ -2448,54 +2505,12 @@ impl WordView {
             }
         }
         let Some((path, row, col, t)) = self.table_at_caret() else { return };
-        if matches!(op, TableOp::Delete) && !self.tracking() {
-            return self.delete_table(&path);
-        }
         let mut t = t.clone();
         let (row, col) = (row as usize, col as usize);
         let sel_cells = self.selected_cells();
         let keep = matches!(op, TableOp::Fill(_) | TableOp::Borders(_));
         let mut caret = (row, col);
         match op {
-            TableOp::InsertRow { below } => {
-                let at = if below { row + t.rows[row].cells[col].row_span.max(1) as usize } else { row };
-                let cols = t.columns.len().max(t.rows[row].cells.len());
-                let mut new = Row {
-                    cells: (0..cols).map(|c| empty_cell(t.rows[row].cells.get(c).and_then(cell_look))).collect(),
-                    ..Default::default()
-                };
-                // Inside a cell spanning down, the new row is covered there and the span grows.
-                if at > 0 && at < t.rows.len() {
-                    for (c, cell) in new.cells.iter_mut().enumerate() {
-                        if t.rows[at].cells.get(c).is_some_and(|x| x.covered) {
-                            // Only a cell from a row above spans across the new row; one merged
-                            // across row `at` alone ends above it.
-                            if let Some((r0, c0)) = t.owner(at, c).filter(|&(r0, _)| r0 < at) {
-                                if c0 == c {
-                                    t.rows[r0].cells[c0].row_span += 1;
-                                }
-                                *cell = Cell { covered: true, ..Default::default() };
-                            }
-                        }
-                    }
-                }
-                // Where a column is being put in or taken out, so is the new row's cell in it.
-                for (cell, like) in new.cells.iter_mut().zip(&t.rows[row].cells).filter(|(new, _)| !new.covered) {
-                    let Some(mark) = ["cellIns", "cellDel"].iter().find_map(|m| cell_mark(like, m, false)) else { continue };
-                    if !like.covered {
-                        let width = crate::cells::props(like).and_then(|p| p.child(ns::W, "tcW")).cloned();
-                        crate::cells::change_props(cell, |pr| {
-                            pr.children.extend(width.map(office_core::xml::Node::Element));
-                            pr.place(mark.clone(), crate::styles::CELL)
-                        });
-                    }
-                }
-                if self.tracking() {
-                    self.mark_row(&mut new, true);
-                }
-                t.rows.insert(at, new);
-                caret = (at, col);
-            }
             TableOp::DeleteRow if self.tracking() && self.mark_row(&mut t.rows[row], false) => {}
             TableOp::DeleteRow => {
                 if t.rows.len() <= 1 {
@@ -2620,15 +2635,9 @@ impl WordView {
                     set_cell_borders(cell, &sides);
                 }
             }
-            TableOp::Delete => {
-                t.rows.retain_mut(|r| self.mark_row(r, false));
-                if t.rows.is_empty() {
-                    return self.delete_table(&path);
-                }
-                caret.0 = caret.0.min(t.rows.len() - 1);
-            }
+            TableOp::InsertRow { .. } | TableOp::Delete => return self.table_op(op),
         }
-        self.replace_table(path, t, caret, keep);
+        self.put_resized(path, t, caret, keep);
     }
 
     fn delete_table(&mut self, path: &Path) {
@@ -2646,9 +2655,8 @@ impl WordView {
         self.record(vec![s], Some(Selection::caret(caret)), None);
     }
 
-    pub(super) fn replace_table(&mut self, path: Path, t: Table, caret: (usize, usize), keep: bool) {
-        let caret = t.owner(caret.0, caret.1).unwrap_or(caret);
-        let mut t = t;
+    /// [`Self::replace_table`] for one whose columns can have changed: with changes tracked, it notes how they were.
+    pub(super) fn put_resized(&mut self, path: Path, mut t: Table, caret: (usize, usize), keep: bool) {
         if self.tracking() {
             let was = pos::blocks_at(self.blocks(self.story), path.container()).and_then(|b| b.get(path.block() as usize));
             if let Some(Block::Table(was)) = was {
@@ -2663,6 +2671,11 @@ impl WordView {
                 }
             }
         }
+        self.replace_table(path, t, caret, keep);
+    }
+
+    pub(super) fn replace_table(&mut self, path: Path, t: Table, caret: (usize, usize), keep: bool) {
+        let caret = t.owner(caret.0, caret.1).unwrap_or(caret);
         let root = self.blocks_mut(self.story);
         let s = edit::replace(root, path.container(), path.block(), 1, vec![Block::Table(t)]);
         let mut c = path.0.clone();

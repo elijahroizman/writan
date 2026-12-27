@@ -103,6 +103,7 @@ import { CommentPeek, CommentStore, CommentsSection } from './Comments'
 import { askName, personName, useName } from '../../state/name'
 import { TableCells } from './TableCells'
 import { TableStyles } from './TableStyles'
+import { useCommands } from './useCommands'
 import { TrackedChanges, TRACKING_NEEDS_NAME } from './TrackedChanges'
 import { IndentFields, LetterSpacing, TWIPS_PER_INCH } from './fields'
 import { ListMenu } from './ListMenu'
@@ -1307,11 +1308,13 @@ const CELL_FILLS = ['FFFFFF', 'F2F2F2', 'D9D9D9', 'DCE6F2', 'DFF0D8', 'FCF3CF', 
 function TableSection() {
   const editor = useDocxEditor()
   const table = useEditorState((s) => s.table)
+  const ready = useCommands('Writan couldn’t change the table')
   if (!editor || !table) return null
-  const run = (op: string, color?: string | null) => {
-    editor.run({ cmd: 'table', op, color: color ?? null })
-    editor.focus()
-  }
+  const run = (op: string, color?: string | null) =>
+    void ready(() => {
+      editor.run({ cmd: 'table', op, color: color ?? null })
+      editor.focus()
+    })
   const button = (op: string, label: string, icon: ReactNode) => (
     <IconButton label={label} onMouseDown={(e) => e.preventDefault()} onClick={() => run(op)}>
       {icon}

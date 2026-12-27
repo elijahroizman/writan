@@ -473,8 +473,9 @@ pub(crate) fn resolve_in(doc: &mut Document, story: StoryId, blocks: &mut Vec<Bl
     result.map(|_| count)
 }
 
-/// Calls `f` on every paragraph in `blocks`, tables' included.
-fn for_each_para(blocks: &mut [Block], f: &mut dyn FnMut(&mut Paragraph)) {
+/// Calls `f` on every paragraph in `blocks`, tables' included. (Not as `dyn`: what a closure like that calls can't
+/// load on demand.)
+fn for_each_para<F: FnMut(&mut Paragraph)>(blocks: &mut [Block], f: &mut F) {
     for b in blocks {
         match b {
             Block::Paragraph(p) => f(p),
