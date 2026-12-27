@@ -89,6 +89,10 @@ fn change(lvl: &mut Element, set: &LevelDraft) {
         // Newer Words' own formats are in here.
         lvl.children.retain(|n| !matches!(n, Node::Element(e) if e.local == "AlternateContent"));
         lvl.place(w("numFmt", format), LEVEL);
+        // Digits whatever the format, which would hide the one picked.
+        if !matches!(format, "decimal" | "decimalZero") {
+            lvl.clear(ns::W, &["isLgl"]);
+        }
     }
     // A bullet, no number and a number each have a label of their own.
     let kind = |f: &str| [f == "bullet", f == "none"];
@@ -166,6 +170,20 @@ fn change(lvl: &mut Element, set: &LevelDraft) {
         ppr.place(ind, PPR);
         lvl.place(ppr, LEVEL);
     }
+}
+
+/// Takes styles off the levels in a definition, or in a list that has some of its own. Says whether any had one.
+fn unlink(el: &mut Element, ids: &[&str]) -> bool {
+    let mut any = false;
+    for c in el.elements_mut() {
+        if c.is(ns::W, "lvlOverride") {
+            any |= unlink(c, ids);
+        } else if c.child(ns::W, "pStyle").and_then(val).is_some_and(|s| ids.contains(&s)) {
+            c.clear(ns::W, &["pStyle"]);
+            any = true;
+        }
+    }
+    any
 }
 
 fn at_level(e: &Element, i: usize) -> bool {
@@ -290,7 +308,8 @@ impl WordView {
             if abs.elements().all(|e| !at_level(e, i)) {
                 // Word starts one that doesn't say at 0.
                 let new = Element::new(ns::W, "lvl").with_attr(ns::W, "ilvl", i.to_string());
-                abs.push(new.with_child(w("start", "1")).with_child(w("numFmt", "decimal")).with_child(w("lvlJc", "left")));
+                let new = new.with_child(w("start", "1")).with_child(w("numFmt", "decimal"));
+                abs.push(new.with_child(w("lvlText", &format!("%{}.", i + 1))).with_child(w("lvlJc", "left")));
             }
             // It has levels of its own now, whatever style it named for them.
             abs.clear(ns::W, &["numStyleLink"]);
@@ -314,7 +333,7 @@ impl WordView {
                 lvl.clear(ns::W, &["pStyle"]);
             }
         }
-        self.unlink_styles(&linked, Some(&abs));
+        self.unlink_styles(&linked, &[&abs, &list]);
         // The styles first: a level names one that's there.
         for (_, _, to) in links.iter().filter(|(_, _, to)| !to.is_empty()) {
             self.add_style(to);
@@ -333,20 +352,20 @@ impl WordView {
         }
     }
 
-    /// Takes styles off the levels they're linked to, in every definition but `keep`.
-    pub(super) fn unlink_styles(&mut self, ids: &[&str], keep: Option<&Element>) {
+    /// Takes styles off the levels they're linked to, in every list and definition but those in `keep`.
+    pub(super) fn unlink_styles(&mut self, ids: &[&str], keep: &[&Element]) {
         let Some(xml) = word(&self.doc).and_then(|w| w.numbering_xml.as_ref()) else { return };
-        let linked = |l: &Element| l.child(ns::W, "pStyle").and_then(val).is_some_and(|s| ids.contains(&s));
-        let keep = keep.and_then(list_step_id);
+        let keep: Vec<_> = keep.iter().map(|e| list_step_id(e)).collect();
         let mut to = Vec::new();
-        for a in xml.root.children_named(ns::W, "abstractNum").filter(|a| a.elements().any(linked)) {
-            let Some(id) = list_step_id(a).filter(|id| Some(id) != keep.as_ref()) else { continue };
-            let mut a = a.clone();
-            a.elements_mut().filter(|l| linked(l)).for_each(|l| l.clear(ns::W, &["pStyle"]));
-            to.push((id, a));
+        for el in xml.root.elements().filter(|e| e.is(ns::W, "abstractNum") || e.is(ns::W, "num")) {
+            let Some(id) = list_step_id(el).filter(|id| !keep.contains(&Some(id.clone()))) else { continue };
+            let mut el = el.clone();
+            if unlink(&mut el, ids) {
+                to.push((id, el));
+            }
         }
-        for (id, a) in to {
-            self.change_style(&id, Some(a));
+        for (id, el) in to {
+            self.change_style(&id, Some(el));
         }
     }
 

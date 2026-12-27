@@ -139,8 +139,15 @@ fn a_list_that_has_levels_of_its_own_changes_there() {
     let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
     assert_eq!(labels(&v), ["IV)", "V)"]);
     select(&mut v, 0, 0);
-    save(&mut v, json!({ "levels": [{ "format": "lowerLetter", "start": 2 }] }));
+    save(&mut v, json!({ "levels": [{ "format": "decimal", "start": 0 }] }));
+    assert_eq!(labels(&v), ["0)", "1)"]);
+    save(&mut v, json!({ "levels": [{ "format": "lowerLetter", "start": 2, "style": "Heading1" }] }));
     assert_eq!(labels(&v), ["b)", "c)"]);
+    // A style that goes to another list leaves a level of the list's own too.
+    save(&mut v, json!({ "new": true, "levels": [{ "style": "Heading1" }] }));
+    assert_eq!(plain(&part(&mut v, "word/numbering.xml")).matches("pStyle").count(), 1);
+    v.undo();
+    v.undo();
     v.undo();
     assert_eq!(labels(&v), ["IV)", "V)"]);
 }
@@ -176,6 +183,9 @@ fn what_a_level_has_stays_unless_its_changed() {
     save(&mut v, json!({ "levels": [{ "text": "%1)" }, {}] }));
     let abs = |v: &mut WordView| plain(part(v, "word/numbering.xml").children_named(ns::W, "abstractNum").last().unwrap());
     assert!(abs(&mut v).contains("singleLevel") && abs(&mut v).matches("<w:lvl ").count() == 1, "{}", abs(&mut v));
+    save(&mut v, json!({ "levels": [{}, { "format": "lowerLetter" }] }));
+    v.indent(1);
+    assert_eq!(labels(&v), ["a."]);
 }
 
 #[test]
