@@ -9,7 +9,7 @@ use office_engine::painter::ShapeLook;
 use office_engine::pos;
 
 use super::drawing_edit::{at, at_mut, places_in};
-use super::{drawings, vml, StoryId, WordView};
+use super::{drawings, on_demand, vml, StoryId, WordView};
 
 /// The children of a shape (`wps:wsp`) and of a picture (`pic:pic`), in schema order.
 const SHAPE: &[&[&str]] =
@@ -60,7 +60,7 @@ impl WordView {
         let el = at(xml, &place.at)?;
         let look = match el.in_ns(ns::WP) {
             true => first(content(el)?),
-            false => first(&vml::shown(el, at(xml, &place.at[..place.at.len() - 1])?)?),
+            false => first(&on_demand::old_shape(el, at(xml, &place.at[..place.at.len() - 1])?)),
         };
         Some((look?, part))
     }
