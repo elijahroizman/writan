@@ -161,22 +161,19 @@ impl SheetsView {
             return Err("Group up to 100,000 rows at a time.".into());
         }
         self.change_outline(sheet, rows, |now, _| {
-            let was = now.clone();
-            let at = |i: u32| was.get(&i).copied().unwrap_or_default();
-            if group && (from..=to).any(|i| at(i).level >= MAX_LEVEL) {
-                return Err(format!("Groups go {MAX_LEVEL} deep at most."));
-            }
-            let folded: Vec<Group> = groups(&was).into_iter().filter(|g| g.folded).collect();
-            for i in from..=to {
-                let l = now.entry(i).or_default();
-                if group {
-                    l.level += 1;
-                } else if l.level > 0 {
-                    l.level -= 1;
-                    // One that was folded away with it shows, unless a group it's still in is folded.
-                    let mut around = folded.iter().filter(|g| g.lines().contains(&i));
-                    l.hidden &= !around.clone().any(|g| g.level == l.level + 1) || around.any(|g| g.level <= l.level);
+            if group {
+                if now.range(from..=to).any(|(_, l)| l.level >= MAX_LEVEL) {
+                    return Err(format!("Groups go {MAX_LEVEL} deep at most."));
                 }
+                (from..=to).for_each(|i| now.entry(i).or_default().level += 1);
+                return Ok(());
+            }
+            let folded: Vec<Group> = groups(now).into_iter().filter(|g| g.folded).collect();
+            for (i, l) in now.range_mut(from..=to).filter(|(_, l)| l.level > 0) {
+                l.level -= 1;
+                // One that was folded away with it shows, unless a group it's still in is folded.
+                let mut around = folded.iter().filter(|g| g.lines().contains(i));
+                l.hidden &= !around.clone().any(|g| g.level == l.level + 1) || around.any(|g| g.level <= l.level);
             }
             Ok(())
         })
