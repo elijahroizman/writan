@@ -24,7 +24,12 @@ const TABLE_ACTIONS: Record<string, string> = {
   borders_none: 'bordersNone',
   fill: 'fill',
   delete_table: 'delete',
+  same_column_widths: 'even',
+  fit_columns_to_text: 'contents',
+  fit_to_page: 'fit',
 }
+/** Those that change cells rather than rows and columns (`tableCells`). */
+const CELL_ACTIONS = new Set(['even', 'contents', 'fit'])
 
 const NEW_PARAGRAPHS = {
   text: { type: 'string', description: 'One paragraph per line.' },
@@ -140,7 +145,7 @@ export const WORD_TOOLS: Tool[] = [
   {
     name: 'edit_table',
     description:
-      'Word: changes the table that paragraph `paragraph` is in: adds or deletes a row or column at its cell, sets borders, fills the cell, deletes the table, sets its alt text, or puts it in a style. With only `paragraph`, says which style it’s in.',
+      'Word: changes the table that paragraph `paragraph` is in: adds or deletes a row or column at its cell, merges cells, splits its cell, sets column widths, borders and fill, repeats the header row on each page, deletes the table, sets its alt text, or puts it in a style. With only `paragraph`, says its style and column widths.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -148,6 +153,14 @@ export const WORD_TOOLS: Tool[] = [
         paragraph: paraRef('A paragraph in the cell'),
         action: { type: 'string', enum: Object.keys(TABLE_ACTIONS) },
         color: { type: 'string', description: 'For fill: like "#DDEBF7", or "none".' },
+        merge_to: paraRef('Merges the cells from `paragraph`’s to this one’s, corner to corner'),
+        split: {
+          type: 'object',
+          properties: { rows: { type: 'integer' }, columns: { type: 'integer' } },
+          description: 'Splits the cell, like {"rows": 1, "columns": 2}. A merged one goes back to the cells it was with as many as it covers.',
+        },
+        column_widths: { type: 'array', items: { type: 'number' }, description: 'Every column’s width in inches, from the first.' },
+        repeat_header: { type: 'boolean', description: 'Repeats the first row at the top of each page the table is on.' },
         alt_text: ALT.alt_text,
         style: { type: 'string', description: 'A table style: the document’s or one of Word’s, like "Grid Table 4 Accent 1", "List Table 3 Accent 2" or "Plain Table 1".' },
         ...Object.fromEntries(Object.entries(TABLE_FLAGS).map(([k, [, description]]) => [k, { type: 'boolean', description }])),
@@ -1027,6 +1040,36 @@ function editStyle(e: WordEngine, args: Args, at: At): Answer {
   return { text: `${known ? 'Changed' : 'Made'} the style “${now.name}”: ${bits.filter(Boolean).join(', ') || 'as the text around it'}.` }
 }
 
+/** How wide the columns of the table a paragraph is in are, in inches. */
+const columnInches = (e: WordEngine, p: Para) => (JSON.parse(e.doc.tableColumns(Uint32Array.from(p.path))) as number[]).map((w) => Math.round((w / TWIPS_PER_INCH) * 100) / 100)
+
+/** What edit_table's arguments change of a table's cells, in order: the `tableCells` command's `set`, and for a merge the cell it goes to. */
+function cellChanges(e: WordEngine, paras: Para[], p: Para, args: Args, at: At): { set: object; to?: number[]; failed: string }[] {
+  const out: { set: object; to?: number[]; failed: string }[] = []
+  const widths = listOf(args, 'column_widths')
+  if (widths) {
+    const now = columnInches(e, p)
+    if (widths.length !== now.length || !widths.every((w) => typeof w === 'number' && w > 0 && w <= 22)) throw new ToolError(`Give a width in inches for each of its ${now.length} columns, which are ${now.join(', ')} now.`)
+    out.push({ set: { widths: (widths as number[]).map((w) => Math.round(w * TWIPS_PER_INCH)) }, failed: 'The columns couldn’t be made that wide.' })
+  }
+  const header = bool(args, 'repeat_header')
+  if (header !== undefined) out.push({ set: { headerRows: header }, failed: 'The header row couldn’t be changed.' })
+  const to = at('merge_to')
+  const split = args.split as Args | undefined
+  if (to !== undefined && split) throw new ToolError('Merge or split, one at a time.')
+  if (to !== undefined) {
+    const other = para(paras, to)
+    if (other.path.length < 4 || other.path.slice(0, -3).join() !== p.path.slice(0, -3).join()) throw new ToolError(`Paragraph ${to} isn’t in the same table.`)
+    out.push({ set: { merge: true }, to: other.path, failed: 'Those are one cell already. Give a paragraph in another cell for `merge_to`.' })
+  }
+  if (split) {
+    const [rows, columns] = [int(split, 'rows') ?? 1, int(split, 'columns') ?? 1]
+    if (rows < 1 || columns < 1 || rows * columns < 2) throw new ToolError('Split a cell into 2 or more, like {"rows": 1, "columns": 2}.')
+    out.push({ set: { split: [rows, columns] }, failed: 'The cell couldn’t be split that way: a table has 63 columns at most.' })
+  }
+  return out
+}
+
 /** Fills a table's cells from a grid, from cell (r0, c0). `table` is the table's path. */
 function fillTable(e: WordEngine, table: number[], cells: unknown[][], r0 = 0, c0 = 0) {
   cells.forEach((row, ri) =>
@@ -1069,6 +1112,7 @@ function selectPicture(e: WordEngine, n: number, which: number) {
 }
 
 const EMU = 9525
+const TWIPS_PER_INCH = 1440
 
 /** Where insert_paragraphs and insert_table go: after paragraph `after`, or the last. */
 function afterOf(args: Args, paras: Para[], at: At): number {
@@ -1568,17 +1612,23 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
         throw new ToolError(`No table style “${wanted}”. The document has: ${tableStyles(e).filter((s) => s.used).map((s) => s.name).join(', ')}. Word’s own are Table Grid Light, Plain Table 1 to 5, and Grid Table and List Table 1 Light, 2, 3, 4, 5 Dark, 6 Colorful and 7 Colorful, each also with Accent 1 to 6 after it.`)
       const flags = Object.entries(TABLE_FLAGS).flatMap(([k, [part]]) => (bool(args, k) === undefined ? [] : [[part, bool(args, k)!] as const]))
       const fill = op === 'fill' && color!.toLowerCase() !== 'none' ? hexColor(color!, 'The color') : null
+      const changes = cellChanges(e, paras, p, args, at)
       select(e, [p.path, 0])
       grouped(e, () => {
         if (style) e.run({ cmd: 'tableLook', style: style.id })
         for (const [part, on] of flags) e.run({ cmd: 'tableLook', part, on })
         if (alt) e.run({ cmd: 'altText', alt })
-        if (op) e.run({ cmd: 'table', op, color: fill })
+        for (const { set, to, failed } of changes) {
+          if (to) select(e, [p.path, 0], [to, 0])
+          if (!e.run<boolean>({ cmd: 'tableCells', set })) throw new ToolError(failed)
+        }
+        if (op && CELL_ACTIONS.has(op)) e.run({ cmd: 'tableCells', set: { [op]: true } })
+        else if (op) e.run({ cmd: 'table', op, color: fill })
       })
-      if (!op) {
+      if (!op && !changes.length) {
         const { styleName, look } = e.state.table!
         const on = Object.entries(TABLE_FLAGS).filter(([, [part]]) => look[part]).map(([k]) => k.replace('_', ' '))
-        return { text: `${alt ? 'Done. ' : ''}The table is in the style “${styleName ?? 'none'}”, with a look for its ${on.join(', ') || 'cells alone'}.` }
+        return { text: `${alt ? 'Done. ' : ''}The table is in the style “${styleName ?? 'none'}”, with a look for its ${on.join(', ') || 'cells alone'}. Its columns are ${columnInches(e, p).join(', ')} inches wide.` }
       }
       return { text: 'Done.', after: () => `\n${plural(paragraphsOf(e).length, 'paragraph')} now. Read the document again for their numbers.` }
     }

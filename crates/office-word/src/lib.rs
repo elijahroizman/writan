@@ -11,6 +11,7 @@
 //!
 //! Add [`Words`] to a compiler to have it read and write all this.
 
+mod cells;
 pub mod numbering;
 pub mod revisions;
 pub mod sections;

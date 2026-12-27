@@ -9,6 +9,7 @@ use office_core::model::{Block, Body, Document, Inline};
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
 use office_engine::display::{r, Item};
+use office_engine::measure::Measurer;
 use office_engine::on_demand;
 pub use office_engine::on_demand::{arrived, is_here, wanted};
 use office_engine::para::Ctx;
@@ -19,7 +20,7 @@ use super::border_art;
 use super::drawings::Shapes;
 use super::resolve::resolved_latex_spec;
 use super::vml;
-use super::{ListDraft, ParaFormat, StyleDraft, TableStyleDraft, WordView};
+use super::{CellsDraft, ListDraft, ParaFormat, StoryId, StyleDraft, TableOp, TableStyleDraft, WordView};
 
 on_demand! {
     /// The shapes of the SmartArt diagram `data`, which sits in `part`.
@@ -204,6 +205,26 @@ on_demand! {
         style.is_none_or(|id| view.set_table_style(id)) && flag.is_none_or(|(name, on)| view.set_table_flag(name, on))
     }
 
+    /// Accepts or rejects one tracked change of a story, or all there are. Says how many went.
+    fn settle_changes(view: &mut WordView, only: Option<(StoryId, usize)>, accept: bool) -> usize, else 0;
+    {
+        view.review(only, accept)
+    }
+
+    /// Changes the caret's table, but for the changes the keyboard makes too.
+    fn change_table(view: &mut WordView, op: TableOp) -> (), else ();
+    {
+        view.change_table(op)
+    }
+
+    /// Merges or splits cells, sets columns' widths or says which rows are the table's headers, as `draft` (a
+    /// [`CellsDraft`]) says. Says whether it could.
+    fn edit_cells(view: &mut WordView, host: &mut dyn Measurer, draft: &Value) -> bool, else false;
+    {
+        let Ok(draft) = serde_json::from_value::<CellsDraft>(draft.clone()) else { return false };
+        view.change_cells(host, &draft)
+    }
+
     /// Takes the math font. The app sends it once this code is here.
     fn math_font(bytes: Vec<u8>) -> bool, else false;
     {
@@ -285,6 +306,10 @@ pub fn save_table_style(view: &mut WordView, draft: &Value) -> Result<String, &'
 
 pub fn set_table_look(view: &mut WordView, style: Option<&str>, flag: Option<(&str, bool)>) -> bool {
     dress_table(view, style, flag)
+}
+
+pub fn change_cells(view: &mut WordView, host: &mut dyn Measurer, draft: &Value) -> bool {
+    edit_cells(view, host, draft)
 }
 
 /// A quiet box where something is that isn't drawn, or not yet.

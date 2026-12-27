@@ -380,15 +380,44 @@ fn write_run(run: &Run, ctx: &mut Ctx, parent: &mut Element) {
     parent.push(r);
 }
 
-/// A deleted picture or break keeps the revision around its run. Write the
+/// The run of a picture or break in a tracked change's markup, or `el` when it's in none. `None` when a change has
+/// anything else in it.
+pub fn object_in(el: &Element) -> Option<&Element> {
+    let mut at = el;
+    while at.in_ns(ns::W) && matches!(at.local.strip_prefix(super::SET_ASIDE).unwrap_or(&at.local), "ins" | "del") {
+        let mut inside = at.elements();
+        at = inside.next()?;
+        if inside.next().is_some() {
+            return None;
+        }
+    }
+    at.is(ns::W, "r").then_some(at)
+}
+
+/// [`object_in`] to change, or `el` when there's no run in it.
+pub fn object_in_mut(el: &mut Element) -> &mut Element {
+    let inside = el.in_ns(ns::W) && matches!(&*el.local, "ins" | "del") && el.elements().next().is_some();
+    if inside {
+        return object_in_mut(el.elements_mut().next().unwrap());
+    }
+    el
+}
+
+/// A picture or break that was inserted or deleted keeps the changes around its run. Write the
 /// current object even when it has never had a run or a media relationship.
 fn object_run(origin: Option<&Element>, write: impl FnOnce(Option<&Element>) -> Result<Element>) -> Result<Element> {
-    if let Some(del) = origin.filter(|o| o.is(ns::W, "del")) {
-        let mut wrapper = del.clone();
-        wrapper.children.clear();
-        return Ok(wrapper.with_child(write(del.child(ns::W, "r"))?));
+    let Some(change) = origin.filter(|o| o.is(ns::W, "ins") || o.is(ns::W, "del")) else {
+        return write(origin.filter(|o| o.is(ns::W, "r")));
+    };
+    let mut wrapper = change.clone();
+    wrapper.children.clear();
+    // Deleted by someone after someone else put it in: a change in a change.
+    if let Some(del) = change.child(ns::W, "del").filter(|_| change.local == "ins") {
+        let mut inner = del.clone();
+        inner.children.clear();
+        return Ok(wrapper.with_child(inner.with_child(write(del.child(ns::W, "r"))?)));
     }
-    write(origin.filter(|o| o.is(ns::W, "r")))
+    Ok(wrapper.with_child(write(change.child(ns::W, "r"))?))
 }
 
 fn write_image(image: &Image, origin: Option<&Element>, ctx: &mut Ctx) -> Result<Element> {
@@ -496,6 +525,9 @@ const TC_PR: &[&[&str]] = &[
     &["tcPrChange"],
 ];
 
+/// What a row's properties say of changes to it, which goes after the rest.
+const TR_PR: &[&[&str]] = &[&["gridBefore"], &["gridAfter"], &["trHeight"], &["tblHeader"], &["ins"], &["del"], &["trPrChange"]];
+
 /// The markup of a table that wasn't in a Word file: as wide as it needs, with a line around each cell.
 pub fn plain_table() -> Element {
     let border = |side: &str| {
@@ -554,13 +586,13 @@ fn write_table(table: &Table, ctx: &mut Ctx) -> Result<Element> {
             if height_now != row.height {
                 trpr.remove_children(ns::W, "trHeight");
                 if let Some(h) = row.height {
-                    trpr.push(Element::new(ns::W, "trHeight").with_attr(ns::W, "val", h.twips().to_string()));
+                    trpr.place(Element::new(ns::W, "trHeight").with_attr(ns::W, "val", h.twips().to_string()), TR_PR);
                 }
             }
             if header_now != row.header {
                 trpr.remove_children(ns::W, "tblHeader");
                 if row.header {
-                    trpr.push(Element::new(ns::W, "tblHeader"));
+                    trpr.place(Element::new(ns::W, "tblHeader"), TR_PR);
                 }
             }
             // trPr comes first in a row, after tblPrEx.
@@ -590,23 +622,16 @@ fn write_table(table: &Table, ctx: &mut Ctx) -> Result<Element> {
                 let pr = tr.child_or_insert(ns::W, "trPr");
                 pr.remove_children(ns::W, name);
                 if new > 0 {
-                    pr.push(Element::new(ns::W, name).with_attr(ns::W, "val", new.to_string()));
+                    pr.place(Element::new(ns::W, name).with_attr(ns::W, "val", new.to_string()), TR_PR);
                 }
             }
         }
         let mut cells = Vec::new();
-        let mut c = before;
         let end = row.cells.len().saturating_sub(after);
-        while c < end {
+        // Word stores no cell under a column span: `tcs` has none for what a cell to the left covers.
+        for at in super::tcs(table, r).into_iter().filter(|at| (before..end).contains(&at.col)) {
+            let (c, span) = (at.col, at.span as u32);
             let cell = &row.cells[c];
-            // Word stores no cell under a column span: skip what a cell to the left covers.
-            let (or, oc) = table.owner(r, c).unwrap_or((r, c));
-            if cell.covered && or == r {
-                c += 1;
-                continue;
-            }
-            let owner = &table.rows[or].cells[oc];
-            let span = if cell.covered { owner.col_span } else { cell.col_span };
             let mut tc =
                 origin_as(&cell.origin, ns::W, "tc").unwrap_or_else(|| {
                     let width: i64 = table.columns.iter().skip(c).take(span as usize).map(|w| w.twips()).sum();
@@ -624,16 +649,23 @@ fn write_table(table: &Table, ctx: &mut Ctx) -> Result<Element> {
                     tcpr.place(Element::new(ns::W, "gridSpan").with_attr(ns::W, "val", span.to_string()), TC_PR);
                 }
             }
-            let merge = if cell.covered {
+            let merge_now = match (tcpr.child(ns::W, "vMerge"), tcpr.child(ns::W, "cellMerge").and_then(|m| m.attr_ns(ns::W, "vMerge"))) {
+                (Some(m), _) => Some(Some("restart").filter(|v| val(m) == Some(*v))),
+                // A tracked merge says it by itself.
+                (None, merge) => merge.map(|m| (m == "rest").then_some("restart")),
+            };
+            let merge = if at.joined {
+                // What it was before the merge, for when that's rejected.
+                merge_now
+            } else if cell.covered {
                 Some(None)
             } else if cell.row_span > 1 {
                 Some(Some("restart"))
             } else {
                 None
             };
-            let merge_now = tcpr.child(ns::W, "vMerge").map(|m| val(m).filter(|v| *v == "restart"));
             if merge_now != merge {
-                tcpr.clear(ns::W, &["vMerge"]);
+                tcpr.clear(ns::W, &["vMerge", "cellMerge"]);
                 if let Some(v) = merge {
                     let mut m = Element::new(ns::W, "vMerge");
                     if let Some(v) = v {
@@ -667,7 +699,6 @@ fn write_table(table: &Table, ctx: &mut Ctx) -> Result<Element> {
             }
             tc.children.extend(blocks.into_iter().map(Node::Element));
             cells.push(tc);
-            c += span.max(1) as usize;
         }
         slots::fill(&mut tr, "tc", cells);
         rows.push(tr);

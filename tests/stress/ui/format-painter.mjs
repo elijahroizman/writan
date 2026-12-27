@@ -81,6 +81,7 @@ try {
   await caret(1, 1)
   const [cp, cx, cy] = await page.evaluate(() => window.__docxEditor.overlay.caret)
   await caret(0, 0)
+  await page.evaluate(() => window.__docxEditor.loadCommands())
   await word({ cmd: 'table', op: 'fill', color: 'DDEBF7' })
   await brush.click()
   const onCell = await page.evaluate(([p, x, y]) => window.__docxEditor.toClient(p, x + 10, y + 5), [cp, cx, cy])

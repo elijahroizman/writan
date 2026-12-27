@@ -31,6 +31,7 @@ mod state;
 mod style_edit;
 mod style_make;
 mod style_ref;
+mod table_cells;
 mod table_looks;
 mod table_make;
 mod toc;
@@ -59,7 +60,7 @@ use serde::Serialize;
 use crate::sections::Section;
 use crate::{word, StoryKind, Words};
 pub(crate) use commands::same_block;
-pub use commands::{image_size, BorderScope, LinkedCell, Move, TableOp, Toggle, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
+pub use commands::{image_size, BorderScope, LinkedCell, Move, TableEdge, TableOp, Toggle, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
 pub use drawing_edit::{DrawingBox, DrawingId, DrawingKind};
 use extras::Extras;
 pub use fields::FieldsUpdated;
@@ -68,6 +69,7 @@ pub use para_make::{ParaFormat, Side, TabStop};
 use resolve::{emu_px, PageFields, WordResolver};
 pub use state::*;
 pub use style_make::{StyleDraft, StyleInfo, StyleLook, Take};
+pub use table_cells::CellsDraft;
 pub use table_make::{PartDraft, TableStyleDraft, TableStyleInfo};
 
 /// Which story the caret is in.
@@ -2402,7 +2404,32 @@ impl WordView {
             }
         };
         let (from, to) = sel.ordered();
-        if !sel.is_collapsed() {
+        if let Some(cells) = pos::cells_between(blocks, &from.path, &to.path) {
+            if let Some(si) = section_of(&from.path) {
+                let flow = &sections[si].flow;
+                for (x, y, w, h) in cell_rects(blocks, flow, &cells) {
+                    let (first, px, py) = to_page(pages, sections, &from.path, si, x, y + 0.02);
+                    if !flow.floats.is_empty() {
+                        out.rects.push((first, px, py, w, h));
+                        continue;
+                    }
+                    // A cell can go on on the pages after.
+                    for (n, page) in pages.iter().enumerate().skip(first) {
+                        let mut more = false;
+                        for part in page.parts().filter(|p| p.section == si) {
+                            more |= part.bottom < y + h;
+                            let (top, bottom) = (y.max(part.top), (y + h).min(part.bottom));
+                            if bottom > top + 0.01 {
+                                out.rects.push((n, part.body_x + x, part.body_y + top - part.top, w, bottom - top));
+                            }
+                        }
+                        if !more {
+                            break;
+                        }
+                    }
+                }
+            }
+        } else if !sel.is_collapsed() {
             rects_for(&mut ctx, &from, &to, false, &mut out.rects);
         }
         let len = pos::para(blocks, &sel.focus.path).map(text::len).unwrap_or(0);
@@ -2600,7 +2627,10 @@ impl WordView {
         let (from, to) = sel.ordered();
         for &(page, slice, ox, oy) in &places {
             let shown = |y: f64, h: f64| y + h > oy + slice.top + 0.01 && y < oy + slice.bottom - 0.01;
-            if !sel.is_collapsed() {
+            if let Some(cells) = pos::cells_between(blocks, &from.path, &to.path) {
+                let cells = cell_rects(blocks, flow, &cells).into_iter().filter(|c| shown(oy + c.1, c.3));
+                out.rects.extend(cells.map(|(x, y, w, h)| (page, ox + x, oy + y, w, h)));
+            } else if !sel.is_collapsed() {
                 for path in pos::paras_between(blocks, &from.path, &to.path) {
                     let Some((pb, dx, dy)) = flow.find(&path) else { continue };
                     let len = pos::para(blocks, &path).map(text::len).unwrap_or(0);
@@ -2758,10 +2788,25 @@ impl WordView {
     }
 }
 
+/// Where some of a table's cells are in the flow it's in.
+fn cell_rects(blocks: &[Block], flow: &FlowLayout, [first, last]: &[pos::CellAt; 2]) -> Vec<display::Rect> {
+    let table = Path(first.0.clone());
+    let Some(Block::Table(t)) = pos::blocks_at(blocks, table.container()).and_then(|b| b.get(table.block() as usize)) else {
+        return Vec::new();
+    };
+    let cells = (first.1..=last.1).flat_map(|r| (first.2..=last.2).map(move |c| (r, c)));
+    cells
+        .filter(|&(r, c)| t.rows[r].cells.get(c).is_some_and(|x| !x.covered))
+        .filter_map(|(r, c)| flow.cell_rect(&table, r as u32, c as u32))
+        .collect()
+}
+
 /// The caret and the selection in a flow drawn with its top left at (`ox`, `oy`) on a page.
 fn flow_overlay(ctx: &mut Ctx, blocks: &[Block], flow: &FlowLayout, sel: &Selection, page: usize, (ox, oy): (f64, f64), out: &mut Overlay) {
     let (from, to) = sel.ordered();
-    if !sel.is_collapsed() {
+    if let Some(cells) = pos::cells_between(blocks, &from.path, &to.path) {
+        out.rects.extend(cell_rects(blocks, flow, &cells).into_iter().map(|(x, y, w, h)| (page, ox + x, oy + y, w, h)));
+    } else if !sel.is_collapsed() {
         for path in pos::paras_between(blocks, &from.path, &to.path) {
             let Some((pb, dx, dy)) = flow.find(&path) else { continue };
             let len = pos::para(blocks, &path).map(text::len).unwrap_or(0);
@@ -2803,7 +2848,7 @@ fn changed_ranges(p: &Paragraph) -> Vec<(u32, u32)> {
         let hit = match inline {
             Inline::Text(r) => !r.tracked.is_empty() || r.origin.get().is_some_and(|o| o.path(ns::W, &["rPr", "rPrChange"]).is_some()),
             Inline::Raw { xml } => changed(xml),
-            _ => crate::revisions::object_deletion(inline).is_some(),
+            _ => crate::revisions::object_deletion(inline).or(crate::revisions::object_insertion(inline)).is_some(),
         };
         if hit {
             match out.last_mut() {
@@ -2827,7 +2872,7 @@ fn change_bars(blocks: &[Block], flow: &FlowLayout, bar_x: f64, y: f64, rows: (f
         match b {
             BlockBox::Para(pb) => {
                 let Some(p) = pos::para(blocks, &pb.path) else { continue };
-                let changed_row = pb.path.cell().is_some_and(|(path, row, _)| {
+                let changed_row = pb.path.cell().is_some_and(|(path, row, col)| {
                     let Some(Block::Table(t)) = pos::blocks_at(blocks, path.container()).and_then(|b| b.get(path.block() as usize)) else {
                         return false;
                     };
@@ -2835,6 +2880,11 @@ fn change_bars(blocks: &[Block], flow: &FlowLayout, bar_x: f64, y: f64, rows: (f
                         .get(row as usize)
                         .and_then(|r| r.origin.get()?.child(ns::W, "trPr"))
                         .is_some_and(|pr| pr.child(ns::W, "ins").is_some() || pr.child(ns::W, "del").is_some())
+                        || t.rows.get(row as usize).and_then(|r| r.cells.get(col as usize)).is_some_and(|c| {
+                            office_core::formats::docx::CELL_MARKS
+                                .iter()
+                                .any(|m| office_core::formats::docx::cell_mark(c, m, false).is_some())
+                        })
                 });
                 let ranges = changed_ranges(p);
                 if !changed_row && ranges.is_empty() {
@@ -3426,6 +3476,8 @@ fn bullet_pictures(
     Some(out)
 }
 
+#[cfg(test)]
+mod cells_tests;
 #[cfg(test)]
 mod columns_tests;
 #[cfg(test)]

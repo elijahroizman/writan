@@ -115,6 +115,7 @@ mod tests {
             json!({ "cmd": "restartList" }),
             json!({ "cmd": "saveTableStyle", "draft": { "name": "Menu", "parts": { "firstRow": { "bold": true } } } }),
             json!({ "cmd": "tableLook", "style": "GridTable4", "part": "lastRow", "on": true }),
+            json!({ "cmd": "tableCells", "set": { "split": [1, 2] } }),
             json!({ "cmd": "spacing", "value": -10 }),
             json!({ "cmd": "lineSpacing", "value": 1.5 }),
             json!({ "cmd": "list", "kind": "bullet" }),
