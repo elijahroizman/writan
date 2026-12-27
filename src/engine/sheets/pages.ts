@@ -5,6 +5,18 @@ import { columnName } from '../../lib/columnName'
 import type { PaintItem } from '../paint'
 import type { Geometry, PrintRange } from './engine'
 
+/** A picture in a header or footer, its size in points. */
+export interface HeaderPicture {
+  media: string
+  width: number
+  height: number
+}
+
+/** What prints for a formula's error. */
+export type ErrorsAs = 'shown' | 'blank' | 'dashes' | 'notAvailable'
+/** Where comments print: nowhere, on pages after the sheet's, or for notes that always show, where they are. */
+export type CommentsAs = 'none' | 'atEnd' | 'onSheet'
+
 /** How a sheet goes on paper (`page_setup::PageSetup` in Rust). Lengths are in points. */
 export interface PageSetup {
   /** Whether the sheet says what size its pages are drawn at. */
@@ -26,6 +38,13 @@ export interface PageSetup {
   centered: [boolean, boolean]
   gridlines: boolean
   headings: boolean
+  blackAndWhite: boolean
+  /** Without pictures and charts. */
+  draft: boolean
+  errors: ErrorsAs
+  comments: CommentsAs
+  /** The sheet shows where its pages end of themselves. */
+  showBreaks: boolean
   /** The rows and columns repeated on each page, the end excluded. */
   titleRows: [number, number] | null
   titleCols: [number, number] | null
@@ -42,6 +61,8 @@ export interface PageSetup {
     even: [string, string] | null
     /** The first page's and even pages' as the file has them, on or not. */
     kept: [[string, string], [string, string]]
+    /** The pictures in them, by the place each is in: `LH` for the usual header's left, `CFEVEN` for the middle of even pages' footer. */
+    pictures: Record<string, HeaderPicture>
     ownSize: boolean
     ownMargins: boolean
   }
@@ -62,6 +83,11 @@ export interface PagePatch {
   centerDown?: boolean
   gridlines?: boolean
   headings?: boolean
+  blackAndWhite?: boolean
+  draft?: boolean
+  errors?: ErrorsAs
+  comments?: CommentsAs
+  showBreaks?: boolean
   /** As someone types them: `A1:F40, H1:H9`, `1:2`, `A:B`. Empty for none. */
   area?: string
   titleRows?: string
@@ -73,6 +99,8 @@ export interface PagePatch {
   noBreaks?: boolean
   /** By their names in the file (`oddHeader`), in Excel's codes. */
   texts?: Record<string, string>
+  /** Pictures in them, by their places, or null for none. */
+  pictures?: Record<string, HeaderPicture | null>
   differentFirst?: boolean
   differentEven?: boolean
 }
@@ -415,4 +443,25 @@ export function headerParts(
     parts.push({ scale, x: left, y, box: [0, 0, width, height], items })
   }
   return parts
+}
+
+/** The rows and columns pages of a sheet end before of themselves, not where someone put a break. */
+export function ownBreaks(layout: SheetLayout, setup: PageSetup, g: Geometry): { rows: number[]; cols: number[] } {
+  const ends = (bands: Iterable<Band>, own: number[], count: number) => {
+    const at = new Set<number>()
+    for (const b of bands) if (b.end < count) at.add(b.end)
+    for (const b of own) at.delete(b)
+    return [...at].sort((a, b) => a - b)
+  }
+  return {
+    rows: ends(layout.pages.map((p) => p.row), setup.rowBreaks, g.info.rows),
+    cols: ends(layout.pages.map((p) => p.col), setup.colBreaks, g.info.cols),
+  }
+}
+
+/** Where the list of a sheet's comments goes on a page, in its own pixels. */
+export function commentPart(setup: PageSetup, layout: SheetLayout): PagePart {
+  const [left, right, top, bottom] = setup.margins
+  const size = (length: number, taken: number) => Math.max(MIN_CONTENT, length - taken) / PX_TO_PT
+  return { scale: PX_TO_PT, x: left, y: top, box: [0, 0, size(layout.width, left + right), size(layout.height, top + bottom)] }
 }

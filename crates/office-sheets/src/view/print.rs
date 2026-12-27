@@ -137,7 +137,8 @@ impl SheetsView {
             .charts
             .iter()
             .map(|c| grid.chart_box(c))
-            .chain(s.pictures.iter().map(|p| grid.chart_rect(&super::charts::picture_anchor(s, p))));
+            .chain(s.pictures.iter().map(|p| grid.chart_rect(&super::charts::picture_anchor(s, p))))
+            .chain(self.printed_notes(sheet, grid));
         for (x, y, w, h) in boxes {
             reach(CellRef::new(grid.row_at(y + h - 1.0), grid.col_at(x + w - 1.0)));
         }
@@ -295,7 +296,7 @@ impl SheetsView {
             }
         }
         let mut used = BTreeSet::new();
-        let page = self.paint_inner(host, sheet, rows, 0..all, false);
+        let page = self.paint_inner(host, sheet, rows, 0..all, false, Default::default());
         for item in &page.items {
             let Item::Group { x, y, w, h, rot: 0.0, fh: false, fv: false, clip: true, items, .. } = item else { return None };
             let [Item::Text { x: tx, y: ty, w: tw, s, text, ws: 0.0, rtl: false, link: None }] = items.as_slice() else { return None };

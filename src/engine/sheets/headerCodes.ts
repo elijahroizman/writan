@@ -72,3 +72,85 @@ export function withText(section: string, text: string): string {
   // A number right after a size would be part of it.
   return text && lead + (/&\d+$/.test(lead) && /^\d/.test(codes) ? ' ' : '') + codes
 }
+
+/** How some of a header's text looks. What isn't there is as the workbook's normal text. */
+export interface HeaderLook {
+  font?: string
+  /** In points. */
+  size?: number
+  bold?: boolean
+  italic?: boolean
+  underline?: 'single' | 'double'
+  strike?: boolean
+  vert?: 'super' | 'sub'
+  /** Excel's old outline and shadow, which don't show but stay. */
+  outline?: boolean
+  shadow?: boolean
+  /** As the code has it: `FF0000`, or a theme's color and how much lighter or darker (`04+034`). */
+  color?: string
+}
+export interface HeaderRun {
+  /** With `&[Page]` for what's filled in. */
+  text: string
+  look: HeaderLook
+}
+
+export const sameLook = (a: HeaderLook, b: HeaderLook) => (['font', 'size', 'bold', 'italic', 'underline', 'strike', 'vert', 'outline', 'shadow', 'color'] as const).every((k) => (a[k] || undefined) === (b[k] || undefined))
+
+/** A section's text with how each part looks. */
+export function runsOf(section: string): HeaderRun[] {
+  const runs: HeaderRun[] = []
+  let look: HeaderLook = {}
+  for (let i = 0; i < section.length; ) {
+    const piece = next(section, i)
+    i += piece.length
+    if (!isFormat(piece)) {
+      const text = sectionText(piece)
+      const last = runs.at(-1)
+      if (last && sameLook(last.look, look)) last.text += text
+      else if (text) runs.push({ text, look })
+      continue
+    }
+    const code = piece[1].toUpperCase()
+    const toggle = <T,>(now: T | undefined, to: T) => (now === to ? undefined : to)
+    if (code === '"') {
+      const [font, style = ''] = piece.slice(2, -1).split(',')
+      look = { ...look, font: /^-?$/.test(font.trim()) ? undefined : font.trim(), bold: /bold/i.test(style), italic: /italic|oblique/i.test(style) }
+    } else if (/\d/.test(code)) look = { ...look, size: Number(piece.slice(1)) || undefined }
+    else if (code === 'K') look = { ...look, color: piece.length > 2 ? piece.slice(2).toUpperCase() : look.color }
+    else if (code === 'B') look = { ...look, bold: !look.bold }
+    else if (code === 'I') look = { ...look, italic: !look.italic }
+    else if (code === 'U' || code === 'E') look = { ...look, underline: toggle(look.underline, code === 'U' ? 'single' : 'double') }
+    else if (code === 'S') look = { ...look, strike: !look.strike }
+    else if (code === 'O') look = { ...look, outline: !look.outline }
+    else if (code === 'H') look = { ...look, shadow: !look.shadow }
+    else if (code === 'X' || code === 'Y') look = { ...look, vert: toggle(look.vert, code === 'X' ? 'super' : 'sub') }
+  }
+  return runs
+}
+
+/** The codes for text that looks so. `normal` is the size of the workbook's normal text. */
+export function codesOf(runs: HeaderRun[], normal: number): string {
+  let out = ''
+  let now: HeaderLook = {}
+  for (const { text, look } of runs) {
+    if (!text) continue
+    if (now.underline !== look.underline && now.underline) out += now.underline === 'single' ? '&U' : '&E'
+    if (now.vert !== look.vert && now.vert) out += now.vert === 'super' ? '&X' : '&Y'
+    if (now.underline !== look.underline && look.underline) out += look.underline === 'single' ? '&U' : '&E'
+    if (now.vert !== look.vert && look.vert) out += look.vert === 'super' ? '&X' : '&Y'
+    if (!now.strike !== !look.strike) out += '&S'
+    if (!now.outline !== !look.outline) out += '&O'
+    if (!now.shadow !== !look.shadow) out += '&H'
+    if (now.color !== look.color) out += `&K${look.color ?? '01+000'}`
+    const sized = now.size !== look.size
+    if (sized) out += `&${Math.round(look.size ?? normal)}`
+    // A number right after a size would be part of it, so the font comes between.
+    if (now.font !== look.font || !now.bold !== !look.bold || !now.italic !== !look.italic || (sized && /^\d/.test(text))) {
+      out += `&"${look.font ?? '-'},${[look.bold && 'Bold', look.italic && 'Italic'].filter(Boolean).join(' ') || 'Regular'}"`
+    }
+    out += withText('', text) || ''
+    now = look
+  }
+  return out
+}

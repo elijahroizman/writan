@@ -360,6 +360,12 @@
   border: 0 dashed color-mix(in srgb, var(--accent, #4f8cff) 75%, transparent);
 }
 
+/* Where a page ends of itself. */
+.sg-break.own {
+  border-style: dotted;
+  border-color: var(--fg-faint);
+}
+
 .sg-sel {
   position: absolute;
   background: color-mix(in srgb, var(--accent, #4f8cff) 12%, transparent);
