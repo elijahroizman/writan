@@ -94,6 +94,9 @@ export function CommentCard({
   onReply,
   onEdit,
   canEdit,
+  text,
+  tools,
+  editing: asked,
 }: {
   thread: PostThread
   active: boolean
@@ -109,6 +112,11 @@ export function CommentCard({
   onReply?: (text: string, author: string) => void
   onEdit?: (text: string, replyId?: string) => void
   canEdit?: (post: Post) => boolean
+  /** The comment's text when it's formatted, and what formats it. */
+  text?: ReactNode
+  tools?: ReactNode
+  /** Someone asked to change it. New each time. */
+  editing?: object | null
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const [editing, setEditing] = useState<string | null>(null)
@@ -116,6 +124,10 @@ export function CommentCard({
     if (active) ref.current?.scrollIntoView({ block: 'nearest' })
     else setEditing(null)
   }, [active])
+  useEffect(() => {
+    if (asked) setEditing(thread.id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [asked])
   const editButton = (post: Post) =>
     active && onEdit && canEdit?.(post) && editing !== post.id ? (
       <IconButton label="Edit" size="sm" onClick={() => setEditing(post.id)}>
@@ -136,7 +148,10 @@ export function CommentCard({
         onCancel={() => setEditing(null)}
       />
     ) : (
-      <div className="comment-text">{post.text}</div>
+      <>
+        <div className="comment-text">{(!replyId && text) || post.text}</div>
+        {!replyId && active && tools}
+      </>
     )
   return (
     <div ref={ref} className={`comment ${active ? 'active' : ''} ${thread.resolved ? 'resolved' : ''}`} onClick={onPick}>
@@ -179,7 +194,7 @@ export function CommentCard({
 }
 
 /** A thread shown over what it's on while the pointer rests there. */
-export function PeekCard({ thread, at }: { thread: PostThread; at: PeekBox }) {
+export function PeekCard({ thread, at, text }: { thread: PostThread; at: PeekBox; text?: ReactNode }) {
   const replies = thread.replies.length
   // Under it, or above it near the bottom of the window.
   const below = at.bottom + 180 < window.innerHeight
@@ -190,7 +205,7 @@ export function PeekCard({ thread, at }: { thread: PostThread; at: PeekBox }) {
       style={{ left: Math.max(8, Math.min(at.left, window.innerWidth - 300)), ...(below ? { top: at.bottom + 6 } : { bottom: window.innerHeight - at.top + 6 }) }}
     >
       <PostHead post={thread} />
-      <div className="comment-text">{thread.text}</div>
+      <div className="comment-text">{text ?? thread.text}</div>
       {replies > 0 && <div className="comment-peek-more">{replies === 1 ? '1 reply' : `${replies} replies`}</div>}
     </div>
   )

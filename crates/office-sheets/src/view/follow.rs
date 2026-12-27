@@ -7,10 +7,11 @@
 use std::collections::HashMap;
 
 use office_core::formats::xlsx::comments;
-use office_core::model::{Origin, Range, Sheet};
+use office_core::model::{CellRef, Origin, Range, Sheet};
 use office_core::xml::{ns, Element, Node};
 use serde::{Deserialize, Serialize};
 
+use super::carried::{joined, on_cells};
 use super::rules::new_worksheet;
 use super::{CStep, SheetsView};
 use crate::formula::MovedRange;
@@ -40,7 +41,8 @@ pub(super) enum Place {
     ExtValidation,
 }
 
-const PLACES: [Place; 6] = [Place::Format, Place::Validation, Place::Link, Place::Comment, Place::ExtFormat, Place::ExtValidation];
+pub(super) const PLACES: [Place; 6] =
+    [Place::Format, Place::Validation, Place::Link, Place::Comment, Place::ExtFormat, Place::ExtValidation];
 
 /// Rules or links of a sheet that followed cells: the elements as they were and are. With none before,
 /// they came from another sheet.
@@ -282,6 +284,39 @@ impl Pieces {
         Some(self.slots[..slot].iter().map(Vec::len).sum::<usize>() + i)
     }
 
+    /// A change to which cells a rule is on, as it is for the rule there now, when someone else has changed that
+    /// since. `None` when it's another change, or nobody has. A rule someone deleted stays that.
+    fn rule_now(&self, from: &[Element], to: &[Element]) -> Option<(Vec<Element>, Vec<Element>)> {
+        let [was] = from else { return None };
+        if matches!(self.place, Place::Link | Place::Comment) || self.find(&self.key(was)).is_some() {
+            return None;
+        }
+        // The same rule, whatever cells it's on: about a cell with room around it for what its formulas are about.
+        let cell = CellRef::new(crate::MAX_ROWS / 2, crate::MAX_COLS / 2);
+        let says = |e: &Element| on_cells(self.place, e, &[Range { start: cell, end: cell }]).to_xml_string();
+        let same = says(was);
+        if !to.iter().all(|e| says(e) == same) {
+            return None;
+        }
+        let (before, after) = (self.place.area(was), to.iter().flat_map(|e| self.place.area(e)).collect::<Vec<_>>());
+        let (gone, mut new) = (minus(&before, &after), minus(&after, &before));
+        let live: Vec<&Element> = self.slots.iter().flatten().map(|(_, e)| e).filter(|e| says(e) == same).collect();
+        for e in &live {
+            new = minus(&new, &self.place.area(e));
+        }
+        let mut now = (Vec::new(), Vec::new());
+        for e in live {
+            let area = self.place.area(e);
+            let mut left = minus(&area, &gone);
+            left.append(&mut new);
+            if left != area {
+                now.0.push(e.clone());
+                now.1.extend((!left.is_empty()).then(|| on_cells(self.place, e, &joined(left))));
+            }
+        }
+        Some(now)
+    }
+
     /// The cells its elements are on.
     fn cells(&self) -> Vec<Range> {
         self.slots.iter().flatten().flat_map(|(_, e)| self.place.area(e)).collect()
@@ -378,12 +413,12 @@ fn each_formula(e: &mut Element, f: &dyn Fn(&str) -> String) {
 }
 
 /// How far the first of `to` is from the first of `from`, which a rule's relative references count from.
-fn apart(from: &[Range], to: &[Range]) -> (i64, i64) {
+pub(super) fn apart(from: &[Range], to: &[Range]) -> (i64, i64) {
     let (Some(a), Some(b)) = (from.first(), to.first()) else { return (0, 0) };
     (i64::from(b.start.row) - i64::from(a.start.row), i64::from(b.start.col) - i64::from(a.start.col))
 }
 
-fn shifted(f: &str, (rows, cols): (i64, i64)) -> String {
+pub(super) fn shifted(f: &str, (rows, cols): (i64, i64)) -> String {
     if (rows, cols) == (0, 0) {
         return f.to_string();
     }
@@ -648,7 +683,13 @@ impl SheetsView {
                     merged = (Vec::new(), free);
                     (&[][..], merged.1.as_slice())
                 }
-                _ => (from.as_slice(), to.as_slice()),
+                _ => match lists[i].1.rule_now(from, to) {
+                    Some(now) => {
+                        merged = now;
+                        (merged.0.as_slice(), merged.1.as_slice())
+                    }
+                    None => (from.as_slice(), to.as_slice()),
+                },
             };
             if let Some(at) = lists[i].1.swap(r.at, from, to) {
                 lists[i].2 = true;
