@@ -10,7 +10,7 @@ use office_core::xml::{ns, Element};
 use office_engine::painter::read;
 use serde::{Deserialize, Serialize};
 
-use super::commands::{all_cells, overlaps, FormatPatch, MAX_TILED};
+use super::commands::{all_cells, any_formula_node, overlaps, sheets_named, FormatPatch, MAX_TILED};
 use super::follow::{apart, minus, shifted, within, Place, RuleMove};
 use super::lines::style_at;
 use super::{CStep, SheetSel, SheetsView};
@@ -258,7 +258,7 @@ impl SheetsView {
                 .flat_map(|r| repeated(r, block, on))
                 .flat_map(|r| shown.iter().filter_map(move |s| within(&r, *s)))
                 .collect();
-            if area.is_empty() || self.names_no_sheet(&rule.xml) {
+            if area.is_empty() || self.names_no_sheet(&e) {
                 continue;
             }
             for r in cf_rules(&mut e) {
@@ -344,13 +344,10 @@ impl SheetsView {
         }
     }
 
-    /// Whether a copied rule is about another sheet, and this workbook has none called that.
-    fn names_no_sheet(&self, xml: &str) -> bool {
-        let Some(e) = read(xml).filter(|_| xml.contains('!')) else { return false };
-        let rule = RuleMove { sheet: 0, place: Place::Format, at: None, from: Vec::new(), to: vec![e], set: false };
-        let shows = |e: &Element| e.local.starts_with('f') && e.text().contains('!');
-        let any = rule.to[0].elements().flat_map(Element::elements).any(|f| shows(f) || f.elements().any(shows));
-        any && !self.sheets().iter().any(|s| rule.refers(&s.name))
+    /// Whether a copied rule is about a sheet this workbook doesn't have.
+    fn names_no_sheet(&self, rule: &Element) -> bool {
+        let gone = |f: &str| sheets_named(f).iter().any(|name| !self.sheets().iter().any(|s| s.name.eq_ignore_ascii_case(name)));
+        any_formula_node(rule, &gone, |e| matches!(e.local.as_str(), "formula" | "f"))
     }
 
     /// [`SheetsView::paint_format`], once its code is here.
@@ -367,15 +364,13 @@ impl SheetsView {
         {
             return false;
         }
-        let at = if exact || self.whole_lines(sheet, at).is_some() { at } else { self.over_merged(sheet, at) };
+        let on_lines = self.whole_lines(sheet, at).filter(|_| !exact);
+        let at = if exact || on_lines.is_some() { at } else { self.over_merged(sheet, at) };
         let whole = |i: usize| FormatPatch { whole: Some(Box::new(look.formats[i].clone())), ..Default::default() };
         let first = look.cells[0];
         let block = (look.rows, look.cols);
         let has_merges = look.merges.as_ref().is_some_and(|m| !m.is_empty());
-        if !has_merges
-            && look.cells.iter().chain(lines).all(|&i| i == first)
-            && (look.lines.is_none() || self.whole_lines(sheet, at).is_some())
-        {
+        if !has_merges && look.cells.iter().chain(lines).all(|&i| i == first) && (look.lines.is_none() || on_lines.is_some()) {
             // A block that looks the same all over goes on as much as a block does.
             let at = if look.lines.is_none() && at.start == at.end { self.reaching(at, look.rows, look.cols) } else { at };
             let block = match &look.lines {
@@ -383,9 +378,19 @@ impl SheetsView {
                 Some((false, lines)) => (lines.len() as u32, crate::MAX_COLS),
                 None => block,
             };
+            // The grid ends before the sheet does.
+            let mut on = at;
+            match on_lines {
+                Some(true) => on.end.row = crate::MAX_ROWS - 1,
+                Some(false) => on.end.col = crate::MAX_COLS - 1,
+                None => {}
+            }
             self.begin_group();
-            self.paint_all(sheet, at, &whole(first));
-            self.paint_rest(sheet, at, block, &look);
+            self.paint_all(sheet, at, &whole(first), exact);
+            self.paint_rest(sheet, on, block, &look);
+            if !exact && on_lines.is_none() {
+                self.select_painted(sheet, on);
+            }
             self.end_group();
             return true;
         }
@@ -417,7 +422,7 @@ impl SheetsView {
                     (line.start.row, line.end.row) = (at.start.row + i, at.start.row + i);
                 }
                 if line.end.row < crate::MAX_ROWS && line.end.col < crate::MAX_COLS {
-                    self.paint_all(sheet, line, &whole(lines[(i % n) as usize]));
+                    self.paint_all(sheet, line, &whole(lines[(i % n) as usize]), exact);
                 }
             }
             // What was copied of their cells goes on once down (or across).
@@ -458,20 +463,26 @@ impl SheetsView {
         if look.lines.is_none() {
             self.paint_rest(sheet, on, block, &look);
         }
-        // What was painted is selected, from its first cell, as in Excel.
-        if !exact && look.lines.is_none() && self.sel.range() != on {
-            self.sel = SheetSel { sheet, anchor: (on.end.row, on.end.col), focus: (on.start.row, on.start.col) };
+        if !exact && look.lines.is_none() {
+            self.select_painted(sheet, on);
         }
         self.end_group();
         true
     }
 
-    /// Gives every cell of `at` one format, and whole columns or rows one of their own.
-    fn paint_all(&mut self, sheet: usize, at: Range, patch: &FormatPatch) {
-        if self.whole_lines(sheet, at).is_some() && self.filtered_out(sheet, at.start.row..=at.end.row).is_empty() {
+    /// Selects what was painted, from its first cell, as Excel does.
+    fn select_painted(&mut self, sheet: usize, on: Range) {
+        if self.sel.range() != on {
+            self.sel = SheetSel { sheet, anchor: (on.end.row, on.end.col), focus: (on.start.row, on.start.col) };
+        }
+    }
+
+    /// Gives every cell of `at` one format, and whole columns or rows one of their own. `exact`: only the cells.
+    fn paint_all(&mut self, sheet: usize, at: Range, patch: &FormatPatch, exact: bool) {
+        if !exact && self.whole_lines(sheet, at).is_some() && self.filtered_out(sheet, at.start.row..=at.end.row).is_empty() {
             return self.format(sheet, at, patch);
         }
-        let at = self.in_use(sheet, at);
+        let at = if exact { at } else { self.in_use(sheet, at) };
         let cells = self.visible(sheet, at, all_cells(at, MAX_TILED as usize));
         self.format_cells(sheet, at, cells, patch);
     }

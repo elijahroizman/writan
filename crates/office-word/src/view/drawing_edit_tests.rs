@@ -1109,6 +1109,9 @@ fn a_picture_in_the_text_takes_a_line_and_shows_it() {
     let line = r#"<a:ln w="38100"><a:solidFill><a:srgbClr val="00FF00"/>"#;
     let xml = body(&mut v);
     assert!(xml.contains(line) && xml.contains(r#"<a:prstGeom prst="rect">"#) && !xml.contains("112233"), "{xml}");
+    let shows_color = |v: &mut WordView, host: &mut FixedMeasurer, hex: &str| {
+        serde_json::to_string(&v.paint(host, 0).items).unwrap().to_lowercase().contains(hex)
+    };
     let shows = |v: &mut WordView, host: &mut FixedMeasurer| {
         serde_json::to_string(&v.paint(host, 0).items).unwrap().to_lowercase().contains("#00ff00")
     };
@@ -1118,6 +1121,16 @@ fn a_picture_in_the_text_takes_a_line_and_shows_it() {
     again.set_selection(whole);
     assert!(again.paint_format(&plain, true));
     assert!(!body(&mut again).contains("00FF00") && !shows(&mut again, &mut host));
+    // A line from the theme is spelled out: a picture's markup has no place for a style.
+    let style = r#"<wps:style><a:lnRef idx="2"><a:srgbClr val="ABCDEF"/></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"/><a:fontRef idx="minor"/></wps:style>"#;
+    let floating =
+        anchored(OVER, &at(("column", 20), ("paragraph", 100)), (200, 200), &PICTURE.replace("</pic:pic>", "<pic:spPr/></pic:pic>"));
+    let (_, xml) = painted(&looking("", style), &floating);
+    assert!(xml.contains(r#"<a:srgbClr val="ABCDEF"/>"#) && !xml.contains("lnRef") && !xml.contains("pic:style"), "{xml}");
+    let (mut v, _) = open(&looking("", style), "");
+    pick_first(&mut v);
+    let themed = v.copy_format().unwrap();
+    assert!(again.paint_format(&themed, false) && shows_color(&mut again, &mut host, "#abcdef"));
     // Text isn't a drawing, nor the other way round.
     again.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
     assert!(!again.paint_format(&look, false));

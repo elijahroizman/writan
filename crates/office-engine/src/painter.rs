@@ -3,7 +3,8 @@
 //! where it inherits something else, it has to say the difference. Both are markup, so a property the
 //! model doesn't know goes along like any other.
 
-use office_core::drawing::shape::SP_PR;
+use office_core::drawing::shape::{LN, SP_PR};
+use office_core::drawing::Theme;
 use office_core::formats::common::names_parts;
 use office_core::model::Block;
 use office_core::xml::{ns, parse_element, Element, Node};
@@ -96,6 +97,17 @@ const SHAPE_KEEPS: &[&str] = &["xfrm", "custGeom", "prstGeom", "extLst"];
 /// What a line or a picture has of a shape's look.
 const OUTLINE: &[&str] = &["ln", "effectLst", "effectDag"];
 
+/// Puts `color` where a theme's look has the color it's given (`phClr`), changed as it says there.
+fn recolor(el: &mut Element, color: &Element) {
+    if el.is(ns::A, "schemeClr") && el.attr("val") == Some("phClr") {
+        let changes = std::mem::take(&mut el.children);
+        *el = color.clone();
+        el.children.extend(changes);
+        return;
+    }
+    el.elements_mut().for_each(|e| recolor(e, color));
+}
+
 /// How a shape looks: its `spPr`, without its place and outline, and its `style`.
 pub struct ShapeLook {
     pub props: Element,
@@ -120,6 +132,34 @@ impl ShapeLook {
     /// Reads one from what [`ShapeLook::to_json`] makes, each piece of markup through `read`.
     pub fn read(look: &Value, read: &dyn Fn(&Value) -> Option<Element>) -> Option<ShapeLook> {
         Some(ShapeLook { props: read(&look["props"])?, style: read(&look["style"]), outline: look["outline"] == true })
+    }
+
+    /// The line and effects with what its style takes from the theme written out, for a picture in Word, which
+    /// can't have a style.
+    pub fn spelled_out(&self, theme: &Theme) -> ShapeLook {
+        let mut props = self.props.clone();
+        let named = |reference: &str, list: &str| {
+            let reference = self.style.as_ref()?.child(ns::A, reference)?;
+            let i = reference.attr("idx")?.parse::<usize>().ok()?.checked_sub(1)?;
+            let mut look = theme.format_scheme.as_ref()?.child(ns::A, list)?.elements().nth(i)?.clone();
+            if let Some(color) = reference.elements().next() {
+                recolor(&mut look, color);
+            }
+            Some(look)
+        };
+        if let Some(mut ln) = named("lnRef", "lnStyleLst") {
+            if let Some(own) = props.child(ns::A, "ln") {
+                own.attrs.iter().filter(|a| !a.is_ns_decl()).for_each(|a| ln.set_attr("", &a.local, &a.value));
+                own.elements().for_each(|e| ln.place(e.clone(), LN));
+            }
+            props.place(ln, SP_PR);
+        }
+        if !props.elements().any(|e| matches!(e.local.as_str(), "effectLst" | "effectDag")) {
+            if let Some(e) = named("effectRef", "effectStyleLst").and_then(|s| s.child(ns::A, "effectLst").cloned()) {
+                props.place(e, SP_PR);
+            }
+        }
+        ShapeLook { props, style: None, outline: self.outline }
     }
 
     /// Gives a shape this look. `outline`: it's a line or a picture. `order` is its children's.

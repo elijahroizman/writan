@@ -260,3 +260,44 @@ fn whole_columns_and_rows_take_their_size_along() {
     v.undo();
     assert_eq!((width(&v, 3), height(&v, 6), v.sheets()[0].merges.len()), (None, None, 1));
 }
+
+#[test]
+fn one_look_all_over_goes_as_far_as_its_asked_to() {
+    // An agent's range that happens to be as long as the grid is only those cells.
+    let mut v = book();
+    let rows = v.grid(0).rows;
+    let look = v.copy_format(0, range("A1"), true).unwrap();
+    assert!(v.paint_format(0, range(&format!("H1:H{rows}")), &look, true));
+    assert_eq!((format(&v, "H9"), format(&v, &format!("H{}", rows + 300))), (format(&v, "A1"), format(&v, "Z99")));
+    // A column picked in the grid is all of the sheet's.
+    let mut v = SheetsView::blank(Kind::Sheets);
+    v.set_conditional(0, None, &rule("cellIs", "9", "A1:A1048576")).unwrap();
+    paint(&mut v, &format!("A1:A{rows}"), &format!("D1:D{rows}"));
+    assert_eq!(rules(&v), ["cellIs 9 A1:A1048576 D1:D1048576"]);
+    // A block goes on whole and is selected, also when it's all alike.
+    paint(&mut v, "F1:G1", "D10");
+    assert_eq!(v.selection().range(), range("D10:E10"));
+}
+
+#[test]
+fn a_rule_goes_to_a_workbook_that_has_every_sheet_it_names() {
+    let mut v = book();
+    for name in ["Rates", "Old"] {
+        v.add_sheet();
+        let last = v.sheets().len() - 1;
+        v.rename_sheet(last, name);
+    }
+    let goes = |v: &mut SheetsView, formula: &str| {
+        v.set_conditional(0, None, &rule("expression", formula, "A1")).unwrap();
+        let look = v.copy_format(0, range("A1"), false).unwrap();
+        v.undo();
+        let mut other = SheetsView::blank(Kind::Sheets);
+        other.add_sheet();
+        other.rename_sheet(1, "Rates");
+        other.paint_format(0, range("B2"), &look, false);
+        !rules(&other).is_empty()
+    };
+    assert!(goes(&mut v, "=Rates!A1>1"));
+    assert!(!goes(&mut v, "=Rates!A1>Old!A1"));
+    assert!(goes(&mut v, "=A1=\"!\""));
+}

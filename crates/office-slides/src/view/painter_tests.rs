@@ -297,6 +297,13 @@ fn a_cell_takes_anothers_look_with_what_its_table_gives_it() {
     assert!(after[1][0].contains(r#"<a:solidFill><a:schemeClr val="accent1"/></a:solidFill>"#), "{}", after[1][0]);
     assert!(after[1][0].contains("<a:lnR") && after[1][1].contains("<a:lnL"), "{after:?}");
     assert!(!after[0][1].contains("solidFill"), "only that one");
+    // Without a line, it takes away what the next one says about the side they share.
+    in_cell(&mut v, 3, (0, 1), 0, 0);
+    let bare = v.copy_format().unwrap();
+    in_cell(&mut v, 3, (1, 0), 0, 0);
+    v.paint_format(&bare, false);
+    let side = cells(&saved(&mut v, 3))[1][1].clone();
+    assert!(!side.contains("srgbClr") && !side.contains("schemeClr"), "{side}");
     // Part of a cell's text is only text.
     in_cell(&mut v, 2, (1, 0), 0, 1);
     let look = v.copy_format().unwrap();

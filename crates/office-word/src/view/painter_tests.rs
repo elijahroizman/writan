@@ -344,6 +344,18 @@ fn a_cell_takes_anothers_look_with_what_its_table_gives_it() {
 }
 
 #[test]
+fn a_painted_cells_side_replaces_what_the_next_cell_says_about_it() {
+    let red = r#"<w:tcBorders><w:left w:val="single" w:sz="24" w:color="FF0000"/><w:right w:val="single" w:sz="24" w:color="FF0000"/></w:tcBorders>"#;
+    let mut v = doc(&table("", ["", red, "", ""]));
+    at_cell(&mut v, 0, (1, 0), 0, 5);
+    let plain = v.copy_format().unwrap();
+    at_cell(&mut v, 0, (0, 0), 0, 5);
+    v.paint_format(&plain, false);
+    let next = &cells(&mut v)[1];
+    assert!(next.contains(r#"<w:left w:val="nil"/>"#) && next.contains(r#"<w:right w:val="single" w:sz="24""#), "{next}");
+}
+
+#[test]
 fn painting_a_cell_is_tracked() {
     let mut v = doc(&table("", [r#"<w:shd w:val="clear" w:color="auto" w:fill="00FF00"/>"#, "", "", ""]));
     v.set_author("Me");

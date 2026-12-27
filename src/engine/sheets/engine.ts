@@ -653,6 +653,10 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     })
   }
 
+  get selectionKey() {
+    return JSON.stringify([this.state.sheet, this.range])
+  }
+
   get commandsHere() {
     return !!this.module.hasOnDemand()
   }

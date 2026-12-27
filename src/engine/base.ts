@@ -145,6 +145,11 @@ export abstract class OfficeEngineBase<TDoc extends WasmDocBase> implements Pain
     return Promise.resolve()
   }
 
+  /** What's selected, as something to compare. */
+  get selectionKey(): string {
+    return ''
+  }
+
   /** Null, and `paintFormat` false, while `commandsHere` is false. */
   abstract copyFormat(): string | null
   abstract paintFormat(look: string, elsewhere: boolean): boolean
