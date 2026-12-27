@@ -15,7 +15,7 @@ use office_engine::painter::{keep, read, settle, Kind};
 use office_engine::para;
 use office_engine::pos::{self, Path, Pos};
 use office_engine::text as run_text;
-use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 use super::commands::{frame_blocks, with_frame_blocks};
 use super::placeholder::merged;
@@ -90,33 +90,8 @@ fn plain_ink() -> Element {
     Element::new(ns::A, "solidFill").with_child(Color::scheme("tx1").to_drawingml())
 }
 
-/// A copied format, as the page keeps it.
-#[derive(Serialize, Deserialize)]
-struct Look {
-    /// How a shape looks. `None` when only its text was copied.
-    shape: Option<ShapeLook>,
-    text: Option<TextLook>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct ShapeLook {
-    /// Its `p:spPr`, without [`SHAPE_KEEPS`].
-    props: String,
-    style: Option<String>,
-    /// It's a line or a picture, which only an outline and effects are copied from.
-    outline: bool,
-}
-
-#[derive(Serialize, Deserialize)]
-struct TextLook {
-    /// The run's `a:rPr`, and one with everything it inherits.
-    run: String,
-    under: String,
-    /// The paragraph's `a:pPr`, and one with what it inherits, when its formatting goes along.
-    para: Option<(String, String)>,
-}
-
-/// [`TextLook`], read.
+/// How text looks: the run's `a:rPr`, one with everything it inherits, and when the paragraph's
+/// formatting goes along, its `a:pPr` and one with what that inherits.
 struct Ink {
     run: Element,
     under: Element,
@@ -237,7 +212,7 @@ impl SlidesView {
             let at = if from == to { from.offset } else { from.offset + 1 };
             let p = pos::para(&blocks, &from.path)?;
             let paras = caret || (from.offset == 0 && (from.path != to.path || to.offset == run_text::len(p)));
-            Look { shape: None, text: Some(self.text_look(slide, f, p, at, cell_of(&from.path), paras)) }
+            json!({ "text": self.text_look(slide, f, p, at, cell_of(&from.path), paras) })
         } else {
             let first = match &f.content {
                 FrameContent::Shape { text: Some(b), .. } => b.paragraphs.first().map(|p| (p, None)),
@@ -248,15 +223,16 @@ impl SlidesView {
                 _ => None,
             };
             let text = first.map(|(p, cell)| self.text_look(slide, f, p, 0, cell, true));
-            Look { shape: shape_look(f), text }
+            let shape = shape_look(f);
+            if shape.is_none() && text.is_none() {
+                return None;
+            }
+            json!({ "shape": shape, "text": text })
         };
-        if look.shape.is_none() && look.text.is_none() {
-            return None;
-        }
-        serde_json::to_string(&look).ok()
+        Some(look.to_string())
     }
 
-    fn text_look(&self, slide: &Slide, f: &Frame, p: &Paragraph, at: u32, cell: Option<(u32, u32)>, paras: bool) -> TextLook {
+    fn text_look(&self, slide: &Slide, f: &Frame, p: &Paragraph, at: u32, cell: Option<(u32, u32)>, paras: bool) -> Value {
         let mut run = match run_text::run_at(p, at) {
             Some(r) => run_markup(r),
             None => mark_markup(p),
@@ -271,37 +247,27 @@ impl SlidesView {
         let para = paras.then(|| {
             let mut ppr = para_markup(p);
             ppr.clear(ns::A, &["defRPr", "extLst"]);
-            (ppr.to_xml_string(), para_under.to_xml_string())
+            ppr.to_xml_string()
         });
-        TextLook { run: run.to_xml_string(), under: under.to_xml_string(), para }
+        json!({ "run": run.to_xml_string(), "under": under.to_xml_string(), "para": para, "paraUnder": para_under.to_xml_string() })
     }
 
     /// Makes the selected shapes, or the selected text or the word at the caret, look as copied, as
     /// one change. `elsewhere`: from another deck, whose pictures aren't in this one.
     pub fn paint_format(&mut self, look: &str, elsewhere: bool) -> bool {
-        let Ok(look) = serde_json::from_str::<Look>(look) else { return false };
-        let read = |xml: &str| {
-            let mut el = read(xml)?;
+        let Ok(look) = serde_json::from_str::<Value>(look) else { return false };
+        let read = |xml: &Value| {
+            let mut el = read(xml.as_str()?)?;
             if elsewhere {
                 el.elements_mut().filter(|e| e.is(ns::A, "ln")).for_each(drop_parts);
                 drop_parts(&mut el);
             }
             Some(el)
         };
-        let ink = look.text.as_ref().and_then(|t| {
-            let para = match &t.para {
-                Some((own, under)) => Some((read(own)?, read(under)?)),
-                None => None,
-            };
-            Some(Ink { run: read(&t.run)?, under: read(&t.under)?, para })
-        });
-        let shape = look.shape.as_ref().and_then(|s| {
-            let style = match &s.style {
-                Some(s) => Some(read(s)?),
-                None => None,
-            };
-            Some((read(&s.props)?, style, s.outline))
-        });
+        let (text, shape) = (&look["text"], &look["shape"]);
+        let para = read(&text["para"]).zip(read(&text["paraUnder"]));
+        let ink = read(&text["run"]).zip(read(&text["under"])).map(|(run, under)| Ink { run, under, para });
+        let shape = read(&shape["props"]).map(|props| (props, read(&shape["style"]), shape["outline"] == true));
         let active = self.sel.active;
         let Some(slide) = self.slides().get(active) else { return false };
         let mut after = slide.clone();
@@ -507,14 +473,16 @@ fn shape_markup(f: &Frame) -> Option<Element> {
     Some(el)
 }
 
-fn shape_look(f: &Frame) -> Option<ShapeLook> {
+/// Its `p:spPr`, without [`SHAPE_KEEPS`], and its style. `outline`: it's a line or a picture, which only
+/// an outline and effects are copied from.
+fn shape_look(f: &Frame) -> Option<Value> {
     let el = shape_markup(f)?;
     let mut props = el.child(ns::P, "spPr")?.clone();
     props.clear(ns::A, SHAPE_KEEPS);
     // How much of a color picture shows (`bwMode`) is about printing.
     props.attrs.clear();
     let style = el.child(ns::P, "style").map(Element::to_xml_string);
-    Some(ShapeLook { props: props.to_xml_string(), style, outline: outline_only(f) })
+    Some(json!({ "props": props.to_xml_string(), "style": style, "outline": outline_only(f) }))
 }
 
 fn paint_shape(f: &mut Frame, look: &Element, style: Option<&Element>, outline: bool) {
