@@ -7,7 +7,7 @@ use office_core::model::{CellRef, Kind, Range};
 use office_sheets::eval::DateOrder;
 use office_sheets::rules::{RuleSpec, ValidationSpec};
 use office_sheets::view::page_setup::PagePatch;
-use office_sheets::view::{on_demand, ChartPatch, Condition, FormatPatch, Found, PasteKind, SheetsView, SortKey};
+use office_sheets::view::{on_demand, ChartPatch, CommentOp, Condition, FormatPatch, Found, PasteKind, SheetsView, SortKey};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 
@@ -91,6 +91,7 @@ enum Cmd {
     ReapplyFilter { sheet: usize, row: u32, col: u32 },
     CreateTable { sheet: usize, range: R },
     RenameTable { name: String, to: String },
+    Comment { sheet: usize, op: CommentOp },
 }
 
 fn date_order(order: &str) -> DateOrder {
@@ -296,6 +297,30 @@ impl SheetsDoc {
     #[wasm_bindgen(js_name = conditionalRules)]
     pub fn conditional_rules(&self, sheet: usize) -> String {
         json(&self.view.conditional_rules(sheet))
+    }
+
+    /// A sheet's comments and notes, by row and column (see `CommentView`), or `undefined` when they're what
+    /// this gave last.
+    #[wasm_bindgen(js_name = newComments)]
+    pub fn new_comments(&mut self, sheet: usize) -> Option<String> {
+        self.view.new_comments(sheet).map(|c| json(&c))
+    }
+
+    /// A comment is being written for a cell, followed until [`Self::draft_ended`].
+    #[wasm_bindgen(js_name = draftStarted)]
+    pub fn draft_started(&mut self, sheet: usize, row: u32, col: u32) {
+        self.view.draft_comment(Some((sheet, CellRef::new(row, col))));
+    }
+
+    #[wasm_bindgen(js_name = draftEnded)]
+    pub fn draft_ended(&mut self) {
+        self.view.draft_comment(None);
+    }
+
+    /// Where that cell is: `[sheet, row, col]`, or empty when it was deleted.
+    #[wasm_bindgen(js_name = draftCell)]
+    pub fn draft_cell(&self) -> Vec<u32> {
+        self.view.draft_place().and_then(|(sheet, at)| at.map(|at| vec![sheet as u32, at.row, at.col])).unwrap_or_default()
     }
 
     /// A sheet's charts as the app draws them (see `ChartView`).
@@ -559,6 +584,7 @@ impl SheetsDoc {
                     Err(e) => serde_json::json!({ "error": e }),
                 }
             }
+            Cmd::Comment { sheet, op } => out = refused(v.comment(sheet, &op)),
             Cmd::RenameTable { name, to } => out = refused(v.rename_table(&name, &to)),
             Cmd::ReplaceAll { text } => {
                 let count = v.replace(&self.found.cells, &self.found.query, &text);

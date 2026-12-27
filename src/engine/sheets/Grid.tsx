@@ -45,6 +45,8 @@ interface Props {
   refBoxes?: { r0: number; c0: number; r1: number; c1: number; color: string }[]
   /** Hooks for the box typed into on the cell (suggestions, the caret). */
   editorHooks?: EditorHooks
+  /** The cell under the pointer (`null` when it's on none, or pressed), and where cells are in the window. */
+  onHoverCell?: (cell: [number, number] | null, box?: (r0: number, c0: number, r1: number, c1: number) => { left: number; top: number; bottom: number }) => void
   /** Opens the filter menu for a header cell, under its button. Without it no buttons show. */
   onFilter?: (row: number, col: number, button: DOMRect) => void
   charts?: ChartView[]
@@ -257,6 +259,7 @@ export const Grid = memo(function Grid({
   refBoxes = [],
   editorHooks,
   onFilter,
+  onHoverCell,
   charts = [],
   selectedChart = null,
   onSelectChart,
@@ -449,6 +452,17 @@ export const Grid = memo(function Grid({
   const cellAt = (e: { clientX: number; clientY: number }, from?: [number, number]): [number, number] => {
     const [x, y] = pointAt(e, from)
     return [g.rowAt(y), g.colAt(x)]
+  }
+  const hover = (e: React.MouseEvent) => {
+    const on = e.target as Element
+    if (e.buttons || !on.closest('.sg-body, .sg-pane') || on.closest('.sg-chart, .sg-dropdown')) return onHoverCell?.(null)
+    const [x, y] = pointAt(e)
+    onHoverCell?.([g.rowAt(y), g.colAt(x)], (r0, c0, r1, c1) => {
+      const width = (g.x(c1 + 1) - g.x(c0)) * z
+      const start = (x - g.x(c0)) * z
+      const top = e.clientY - (y - g.y(r0)) * z
+      return { left: e.clientX - (g.rtl ? width - start : start), top, bottom: top + (g.y(r1 + 1) - g.y(r0)) * z }
+    })
   }
   /** A right-click leaves the keyboard with the cells, so undo and typing work after its menu. */
   const keepKeys = (e: React.MouseEvent) => {
@@ -1150,7 +1164,7 @@ export const Grid = memo(function Grid({
   )
 
   return (
-    <div className={`sg-scroller ${usePainting(engine, !engine.readOnly)}`} dir={g.rtl ? 'rtl' : 'ltr'} ref={scroller} onContextMenu={(e) => {
+    <div className={`sg-scroller ${usePainting(engine, !engine.readOnly)}`} dir={g.rtl ? 'rtl' : 'ltr'} ref={scroller} onMouseMove={onHoverCell && engine.commentsOf(sheet).length ? hover : undefined} onMouseLeave={() => onHoverCell?.(null)} onScroll={() => onHoverCell?.(null)} onContextMenu={(e) => {
       // The cell being typed in keeps the web view's menu, with its spelling corrections.
       if ((e.target as Element).closest('.sg-editor')) return
       e.preventDefault()

@@ -8,6 +8,7 @@ mod autofill;
 mod charts;
 mod collab;
 pub(crate) mod commands;
+mod comments;
 mod controls;
 mod date_axis;
 mod encoding;
@@ -56,6 +57,7 @@ use crate::{format_of, CellFormat, Sheets};
 pub use charts::{ChartPatch, ChartView, PictureView, SeriesView};
 pub(crate) use commands::parse_typed_date;
 pub use commands::{ClipboardRange, FormatPatch, PasteKind};
+pub use comments::{CommentOp, CommentView, PostView};
 pub use date_axis::DatePlaces;
 use fills::CellFill;
 pub use filter::{Condition, FilterColumn, FilterItem, FilterView};
@@ -567,6 +569,8 @@ pub struct SheetsView {
     /// What NOW() and TODAY() give: a serial number.
     pub(crate) now: Option<f64>,
     pending_cut: Option<commands::PendingCut>,
+    /// The markup and merged cells whose comments the page has.
+    comments_sent: Option<(usize, office_core::model::Origin, Vec<Range>)>,
     /// The formulas in a circular reference, as of the last recalculation.
     pub(crate) circular: Vec<(usize, CellRef)>,
     /// Whether the workbook may currently contain any formulas. When false, editing plain values
@@ -593,6 +597,8 @@ pub struct SheetsView {
     pub(crate) undo_stays: office_engine::collab::Stays,
     /// The cell being typed in while its text isn't in the workbook yet.
     pub(crate) typing: Option<Typing>,
+    /// The cell a comment is being written for (`None` once it's deleted).
+    pub(crate) comment_at: Option<(usize, Option<CellRef>)>,
     /// How many steps of the change being taken still go with the rows or columns it inserted or
     /// deleted, and what they are here (`collab`).
     pub(crate) companions: Option<(usize, Vec<CStep>)>,
@@ -739,6 +745,7 @@ impl SheetsView {
             grid_revision: 1,
             cf_cache: HashMap::new(),
             pending_cut: None,
+            comments_sent: None,
             now: None,
             circular: Vec::new(),
             has_formulas: false,
@@ -751,6 +758,7 @@ impl SheetsView {
             trail: None,
             undo_stays: Default::default(),
             typing: None,
+            comment_at: None,
             companions: None,
             made: Default::default(),
             removed: Vec::new(),
@@ -1002,6 +1010,8 @@ impl SheetsView {
                     self.has_formulas = true;
                 }
             }
+            // Rules, links and comments aren't formulas in cells.
+            CStep::Follow { names, .. } if names.is_empty() => {}
             CStep::Sheet { .. } | CStep::Book { .. } | CStep::Follow { .. } | CStep::Names { .. } | CStep::Part { .. } => {
                 self.has_formulas = true;
             }
@@ -1341,7 +1351,9 @@ impl SheetsView {
     /// Draws a block of a sheet: rows `r0..r1`, columns `c0..c1` (ends excluded), in grid pixels.
     pub fn paint(&mut self, host: &mut dyn Measurer, sheet: usize, r0: u32, r1: u32, c0: u32, c1: u32) -> GridPaint {
         let gridlines = self.show_gridlines(sheet);
-        self.paint_inner(host, sheet, r0..r1, c0..c1, gridlines)
+        let mut paint = self.paint_inner(host, sheet, r0..r1, c0..c1, gridlines);
+        paint.items.extend(self.comment_marks(sheet, r0..r1, c0..c1));
+        paint
     }
 
     /// [`SheetsView::paint`] with the gridlines chosen by the caller: paper has them only when the
@@ -2004,7 +2016,8 @@ impl SheetsView {
             Cell(f64, f64, f64, f64, f64, f64, u32, &'a str),
             Html(String),
         }
-        let paint = self.paint_block(host, sheet, rows, cols, self.show_gridlines(sheet), true);
+        let mut paint = self.paint_block(host, sheet, rows.clone(), cols.clone(), self.show_gridlines(sheet), true);
+        paint.items.extend(self.comment_marks(sheet, rows, cols));
         let nodes: Vec<_> = paint
             .items
             .iter()

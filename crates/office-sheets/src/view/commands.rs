@@ -192,6 +192,7 @@ impl SheetsView {
         }
         let after = self.sel;
         self.shared_made(&steps);
+        self.draft_past(&steps);
         // A workbook known to have results Writan can't work out keeps every one a change replaces.
         // For any other this is only in case, so not after a change to a great many.
         let known = crate::excel(&self.doc).is_some_and(|x| x.iterate || x.recalc_on_open);
@@ -675,6 +676,7 @@ impl SheetsView {
             if let (true, Some((sheet, at))) = (mixed, done.iter().find_map(first_cell)) {
                 sel = SheetSel { sheet, anchor: at, focus: at };
             }
+            self.draft_past(&done);
             let nothing = done.is_empty();
             // The results that came of it stay with what's kept of it, for when it's undone or redone
             // alone. While shared, each copy works out its own.
@@ -712,6 +714,7 @@ impl SheetsView {
             }
             let shared: Vec<CStep> = shareable(&steps).cloned().collect();
             self.journal_made(shared.iter().cloned());
+            self.draft_past(&shared);
             collab::undoing(self, e.undoes, |v| collab::made_alone(v, &shared));
         }
         sel.sheet = sel.sheet.min(self.sheets().len().saturating_sub(1));
@@ -2649,7 +2652,7 @@ pub(super) fn shift_span(start: u32, end: u32, at: u32, n: i64, max: u32) -> Opt
 
 /// Moves the references in a sheet's conditional formatting and data validation to `target`, for
 /// rows or columns inserted there at `at` (`n > 0`) or deleted (`n < 0`), and, on `target` itself
-/// (`local`), the ranges the rules cover and the cells links are on. A rule whose ranges are all deleted goes with them.
+/// (`local`), the ranges the rules cover and the cells links and comments are on. A rule whose ranges are all deleted goes with them.
 fn shift_rules(s: &mut Sheet, target: &str, local: bool, axis: Axis, at: u32, n: i64) {
     use office_core::xml::{Element, Node};
     let Some(root) = s.origin.get() else { return };
@@ -2719,7 +2722,8 @@ fn shift_rules(s: &mut Sheet, target: &str, local: bool, axis: Axis, at: u32, n:
         });
     }
     let mut changed = false;
-    if let Some(links) = root.child_mut(ns::X, "hyperlinks").filter(|_| local) {
+    for list in ["hyperlinks", office_core::formats::xlsx::comments::LIST] {
+        let Some(links) = root.child_mut(ns::X, list).filter(|_| local) else { continue };
         links.children.retain_mut(|c| {
             let Node::Element(link) = c else { return true };
             let Some(on) = link.attr("ref").map(sqref) else { return true };
@@ -2727,7 +2731,7 @@ fn shift_rules(s: &mut Sheet, target: &str, local: bool, axis: Axis, at: u32, n:
             !on.is_empty()
         });
         if links.elements().next().is_none() {
-            root.remove_children(ns::X, "hyperlinks");
+            root.remove_children(ns::X, list);
         }
         changed = true;
     }
