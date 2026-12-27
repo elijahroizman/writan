@@ -35,6 +35,20 @@ export interface GridInfo {
   /** The rows and columns someone has start a new page. */
   rowBreaks?: number[]
   colBreaks?: number[]
+  /** Groups of rows and of columns, outer ones before those in them. */
+  rowGroups?: Group[]
+  colGroups?: Group[]
+  /** The rows and the columns that sum groups up are before them, not after. */
+  summaryAbove?: boolean
+  summaryLeft?: boolean
+}
+
+/** Rows or columns that fold away together (`outline::Group` in Rust). */
+export interface Group {
+  level: number
+  start: number
+  end: number
+  folded: boolean
 }
 
 /**

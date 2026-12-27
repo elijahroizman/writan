@@ -1455,6 +1455,21 @@ impl SheetsView {
         })
     }
 
+    /// A change to a sheet's markup, around what others changed in it since: other columns, or another part.
+    fn around_others(&self, step: &CStep) -> CStep {
+        let mut step = step.clone();
+        if let CStep::SheetMeta { sheet, before_origin, after_origin, before_size, .. } = &mut step {
+            if let Some(live) = self.sheets().get(*sheet).filter(|s| s.size == *before_size) {
+                let mut kept = 0;
+                let merged = super::agents::merge_markup(before_origin, &live.origin, after_origin, &mut kept);
+                if kept == 0 {
+                    (*before_origin, *after_origin) = (live.origin.clone(), merged);
+                }
+            }
+        }
+        step
+    }
+
     fn take_row_origin(&mut self, step: &Value, since: &[(bool, &CStep)]) -> Option<CStep> {
         let row = u32::try_from(step["row"].as_u64()?).ok()?;
         let made = CStep::RowOrigin { sheet: step["sheet"].as_u64()? as usize, row, before: None, after: None };
@@ -1480,13 +1495,14 @@ impl SheetsView {
             by.clone().past(&mut now, true);
         }
         if gone(&now) {
-            // Someone deleted it, which does as well where it's only hidden or shown, as a filter does.
+            // Someone deleted it, which does as well where it's only hidden, shown, grouped or folded, as a filter does.
             let was = self.was(&made, &moves, since, |s| is(self, s))?;
             let CStep::RowOrigin { before, after, .. } = to(self, was)? else { return None };
             let row = |o: &Option<Origin>| o.as_ref().and_then(Origin::get).cloned().unwrap_or_else(|| Element::new(ns::X, "row"));
             let (before, after) = (row(&before), row(&after));
+            let own = ["hidden", "outlineLevel", "collapsed", "r", "spans"];
             let rest = |e: &Element| {
-                let kept = e.attrs.iter().filter(|a| !matches!(a.local.as_str(), "hidden" | "r" | "spans") && !a.is_ns_decl());
+                let kept = e.attrs.iter().filter(|a| !own.contains(&a.local.as_str()) && !a.is_ns_decl());
                 kept.map(|a| (a.local.clone(), a.value.clone())).collect::<Vec<_>>()
             };
             let same = before.children == after.children && rest(&before) == rest(&after);
@@ -3326,7 +3342,7 @@ impl Shared for SheetsView {
             return self.sheets_back(step.clone()).map_or(Back::Stays, Back::Done);
         }
         let (CStep::Cells { sheet, cells }, false) = (step, whole) else {
-            let step = self.send_step(step);
+            let step = self.send_step(&self.around_others(step));
             return self.take_step(&step, None).map_or(Back::Stays, Back::Done);
         };
         let Some(live) = self.sheets().get(*sheet) else { return Back::Stays };
@@ -5971,6 +5987,76 @@ mod tests {
         for v in &room.views {
             assert!(!v.sheets()[0].rows.iter().any(crate::view::filter::is_hidden));
             assert_eq!(v.collab_lost(), json!([]));
+        }
+    }
+
+    #[test]
+    fn rows_group_or_fold_though_someone_deleted_one() {
+        type Edit = fn(&mut SheetsView);
+        type Groups = &'static [(u8, u32, u32, bool)];
+        let cases: [(Edit, Groups); 3] = [
+            (|v| v.set_column_width(0, 3, Some(200.0)), &[(1, 1, 3, false)]),
+            (|v| v.group_lines(0, true, 2..=3, true).unwrap(), &[(1, 1, 3, false), (2, 2, 2, false)]),
+            (|v| v.fold_group(0, true, 1, 1, true).unwrap(), &[(1, 1, 3, true)]),
+        ];
+        for (edit, want) in cases {
+            let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
+            (0..6).for_each(|r| v.set_input(0, CellRef::new(r, 0), &format!("item{}", r + 1)));
+            v.group_lines(0, true, 1..=4, true).unwrap();
+            let mut room = Room::new(&v.save().unwrap(), 2);
+            room.views[0].shift_rows(0, 2, -1);
+            edit(&mut room.views[1]);
+            room.send(0);
+            room.send(1);
+            room.sync();
+            room.agree();
+            for v in &mut room.views {
+                let groups: Vec<_> = v.grid(0).row_groups.iter().map(|g| (g.level, g.start, g.end, g.folded)).collect();
+                assert_eq!(groups, want);
+            }
+        }
+    }
+
+    #[test]
+    fn changed_columns_undo_past_what_someone_did_to_others() {
+        type Edit = fn(&mut SheetsView);
+        let cases: [Edit; 3] = [
+            |v| v.set_column_width(0, 1, Some(200.0)),
+            |v| v.hide_lines(0, false, 1..=2, true).unwrap(),
+            |v| v.group_lines(0, false, 1..=2, true).unwrap(),
+        ];
+        for (n, edit) in cases.into_iter().enumerate() {
+            let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
+            v.set_input(0, at("A1"), "item1");
+            let mut room = Room::new(&v.save().unwrap(), 2);
+            let look = |v: &mut SheetsView| (v.grid(0).width(1), v.grid(0).width(2), v.grid(0).col_groups.len());
+            let before = look(&mut room.views[0]);
+            edit(&mut room.views[0]);
+            let after = look(&mut room.views[0]);
+            room.send(0);
+            room.sync();
+            room.views[1].set_column_width(0, 4, Some(150.0));
+            room.send(1);
+            room.sync();
+            for (undo, want) in [(true, before), (false, after)] {
+                assert!(if undo { room.views[0].undo() } else { room.views[0].redo() }, "{n} {undo}");
+                room.send(0);
+                room.sync();
+                room.agree();
+                for v in &mut room.views {
+                    assert_eq!((look(v), v.grid(0).width(4)), (want, 150.0), "{n}");
+                }
+            }
+            // What someone changed since in the same column stays.
+            room.views[1].set_column_width(0, 1, Some(90.0));
+            let theirs = look(&mut room.views[1]);
+            room.send(1);
+            room.sync();
+            room.views[0].undo();
+            room.send(0);
+            room.sync();
+            room.agree();
+            assert_eq!(look(&mut room.views[0]), theirs, "{n}");
         }
     }
 
