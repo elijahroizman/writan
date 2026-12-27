@@ -299,7 +299,7 @@ impl SheetsView {
         let system = crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default();
         let mut formats: std::collections::HashMap<u32, CellFormat> = Default::default();
         // Each column's texts by style, longest first: only the longest few can be the widest.
-        let mut texts: std::collections::BTreeMap<(u32, u32), Vec<String>> = Default::default();
+        let mut texts: std::collections::BTreeMap<(u32, u32, bool, u32), Vec<String>> = Default::default();
         let mut rich: Vec<(u32, u32, std::sync::Arc<[office_core::model::Run]>)> = Vec::new();
         let merged = |at: CellRef| s.merges.iter().any(|m| m.contains(at) && m.start.col != m.end.col);
         for row in s.rows.iter().filter(|r| grid.height(r.index) > 0.0) {
@@ -315,12 +315,20 @@ impl SheetsView {
                     continue;
                 }
                 let text = numfmt::format(&c.value, &f.number_format, system).text;
-                texts.entry((c.col, style)).or_default().extend(text.split('\n').map(str::to_string));
+                let (mut bold, mut room) = (false, 0);
+                if !grid.pivots.is_empty() {
+                    let at = CellRef::new(row.index, c.col);
+                    bold = super::table_look::pivot_bold(&grid.pivots, at);
+                    let (start, end) = super::table_look::button_room(&grid.pivots, at);
+                    room = (start + end) as u32;
+                }
+                texts.entry((c.col, style, bold, room)).or_default().extend(text.split('\n').map(str::to_string));
             }
         }
         let mut widths: std::collections::BTreeMap<u32, f64> = Default::default();
-        for ((col, style), mut texts) in texts {
-            let f = formats[&style].clone();
+        for ((col, style, bold, room), mut texts) in texts {
+            let mut f = formats[&style].clone();
+            f.font.bold |= bold;
             let id = self.style_of(&f);
             texts.sort_by_key(|t| std::cmp::Reverse(t.chars().count()));
             texts.dedup();
@@ -328,7 +336,7 @@ impl SheetsView {
                 let w = Ctx { host, measure: &mut self.measure, styles: &mut self.styles }.text_width(id, t);
                 let w = turned_width(&f, w);
                 let widest = widths.entry(col).or_insert(0.0);
-                *widest = widest.max(w + 9.0 + f64::from(f.alignment.indent) * 9.0);
+                *widest = widest.max(w + 9.0 + f64::from(f.alignment.indent) * 9.0 + f64::from(room));
             }
         }
         // Each is measured, as a short heading can be wider than longer small text. Cells with the
@@ -359,7 +367,10 @@ impl SheetsView {
             crate::set_column_width(&mut self.doc, sheet, col, Some(unit.chars(w.ceil()).clamp(1.0, 255.0)));
         }
         let after_origin = self.sheets()[sheet].origin.clone();
-        if before_origin.get() != after_origin.get() {
+        // The same widths can be the same markup made another way. Someone else's copy won't take a change
+        // that changes nothing, nor what's done along with it.
+        let markup = |o: &Origin| o.get().map(|o| o.to_xml_string());
+        if before_origin.get() != after_origin.get() && markup(&before_origin) != markup(&after_origin) {
             self.changed(Some(sheet));
             self.record(vec![CStep::SheetMeta { sheet, before_origin, after_origin, before_size: size, after_size: size }], before);
         }

@@ -11,6 +11,7 @@ import { isPainting, paintSelection, usePainting } from '../painter'
 import { useEngineSelector } from '../selector'
 import { darkHtml, useDarkPage } from '../pageColors'
 import { ChartSvg } from './Chart'
+import type { PivotMark } from './pivot'
 import type { ChartView, Geometry, GridCell, GridNode, PictureView, SheetsEngine } from './engine'
 import { columnName, HEAD_H, HEAD_W } from './engine'
 import { Outline, outlineRoom } from './Outline'
@@ -55,6 +56,12 @@ interface Props {
   onHoverCell?: (cell: [number, number] | null, box?: (r0: number, c0: number, r1: number, c1: number) => { left: number; top: number; bottom: number }) => void
   /** Opens the filter menu for a header cell, under its button. Without it no buttons show. */
   onFilter?: (row: number, col: number, button: DOMRect) => void
+  /** Opens the menu of a PivotTable's fields, under its button. Without it no buttons show. */
+  onPivotMenu?: (mark: PivotMark, button: DOMRect) => void
+  /** Folds an item of a PivotTable, or shows what's in it again. */
+  onPivotFold?: (mark: PivotMark) => void
+  /** A double-click on a cell of a PivotTable. True when it did something, so that the cell isn't edited. */
+  onOpenPivot?: (row: number, col: number) => boolean
   charts?: ChartView[]
   selectedChart?: number | null
   onSelectChart?: (index: number | null) => void
@@ -265,6 +272,9 @@ export const Grid = memo(function Grid({
   refBoxes = [],
   editorHooks,
   onFilter,
+  onPivotMenu,
+  onPivotFold,
+  onOpenPivot,
   ends,
   onHoverCell,
   onOpenCell,
@@ -497,7 +507,7 @@ export const Grid = memo(function Grid({
     const at = cellAt(e)
     if (e.detail >= 2 && !isPainting(engine)) {
       select(at, at)
-      onEdit(engine.cell?.input ?? '')
+      if (!onOpenPivot?.(...at)) onEdit(engine.cell?.input ?? '')
       return
     }
     if ((isMac ? e.metaKey : e.ctrlKey) && !e.shiftKey && onOpenCell?.(...at)) return
@@ -790,6 +800,14 @@ export const Grid = memo(function Grid({
           if (button) onFilter(r, c, button.getBoundingClientRect())
           break
         }
+        if (e.altKey && !mod && onPivotMenu) {
+          const mark = pivotMarks.find((m) => !m.fold && m.row === r && m.col === c)
+          const button = mark && scroller.current?.querySelector(`[data-pivot-mark="${r},${c}"]:not(.fold)`)
+          if (button) {
+            onPivotMenu(mark, button.getBoundingClientRect())
+            break
+          }
+        }
         step(1, 0)
         break
       case 'ArrowLeft':
@@ -1029,9 +1047,41 @@ export const Grid = memo(function Grid({
         )
       })
     })
+  const pivotMarks = onPivotMenu ? engine.pivotMarks(sheet) : []
+  const pivotButtons = (view: CellRange) =>
+    pivotMarks.map((m) => {
+      if (m.row < view.r0 || m.row >= view.r1 || m.col < view.c0 || m.col >= view.c1 || g.x(m.col + 1) === g.x(m.col)) return null
+      const h = (g.y(m.row + 1) - g.y(m.row)) * z
+      const size = Math.min((m.fold ? 13 : 17) * z, h - 2)
+      if (size < 6) return null
+      const name = m.fold ? (m.fold[2] ? 'Expand' : 'Collapse') : `Sort and filter ${m.table}${m.active ? ', filtered' : ''}`
+      return (
+        <button
+          key={`pivot${m.fold ? 'fold' : ''}${m.row},${m.col}`}
+          type="button"
+          tabIndex={-1}
+          className={`sg-filter ${m.active ? 'on' : ''} ${m.fold ? 'fold' : ''}`}
+          data-pivot-mark={`${m.row},${m.col}`}
+          aria-label={name}
+          title={name}
+          style={{ insetInlineStart: m.fold ? (g.x(m.col) + 3) * z : g.x(m.col + 1) * z - size - 1, top: g.y(m.row) * z + (h - size) / 2, width: size, height: size }}
+          onMouseDown={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+          }}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onClick={(e) => (m.fold ? onPivotFold?.(m) : onPivotMenu?.(m, e.currentTarget.getBoundingClientRect()))}
+        >
+          <svg viewBox="0 0 12 12" aria-hidden="true">
+            {m.fold ? <path d={m.fold[2] ? 'M5.3 2.5h1.4v2.8h2.8v1.4H6.7v2.8H5.3V6.7H2.5V5.3h2.8Z' : 'M2.5 5.3h7v1.4h-7Z'} /> : m.active ? <path d="M1.5 2h9L7 6.3V10L5 8.8V6.3Z" /> : <path d="M2.5 4.5h7L6 8.5Z" />}
+          </svg>
+        </button>
+      )
+    })
   const marks = (part: Part, view: CellRange) => (
     <>
       {filters.length > 0 && filterButtons(view)}
+      {pivotMarks.length > 0 && pivotButtons(view)}
       {ends?.rows.map((r) => r >= view.r0 && r <= view.r1 && <div key={`page${r}`} className="sg-break own" style={{ insetInlineStart: 0, top: g.y(r) * z - 1, width: g.width * z, borderTopWidth: 1 }} />)}
       {ends?.cols.map((c) => c >= view.c0 && c <= view.c1 && <div key={`page-${c}`} className="sg-break own" style={{ insetInlineStart: g.x(c) * z - 1, top: 0, height: g.height * z, borderInlineStartWidth: 1 }} />)}
       {g.info.rowBreaks?.map((r) => r >= view.r0 && r <= view.r1 && <div key={`row${r}`} className="sg-break" style={{ insetInlineStart: 0, top: g.y(r) * z - 1, width: g.width * z, borderTopWidth: 1.5 }} />)}

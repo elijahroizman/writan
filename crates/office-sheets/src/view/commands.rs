@@ -1180,6 +1180,9 @@ impl SheetsView {
         if let [(a, b)] = runs[..] {
             return self.shift_rows(sheet, a, -(i64::from(b - a) + 1));
         }
+        if runs.iter().any(|(a, b)| self.splits_pivot(sheet, true, *a, -(i64::from(b - a) + 1))) {
+            return;
+        }
         self.cancel_cut_on_sheet(sheet);
         // From the bottom, so that those above stay where they are.
         let runs = runs.into_iter().rev().map(|(a, b)| super::Shift { sheet, rows: true, at: a, n: -(i64::from(b - a) + 1), with: 0 });
@@ -1201,6 +1204,9 @@ impl SheetsView {
 
     /// Inserts `n` rows above row `at` (or deletes `n` rows from it, for a negative `n`).
     pub fn shift_rows(&mut self, sheet: usize, at: u32, n: i64) {
+        if self.splits_pivot(sheet, true, at, n) {
+            return;
+        }
         if n > 0 {
             let Some(s) = self.sheets().get(sheet) else { return };
             let overflows_row = |idx: u32| idx >= at && i64::from(idx).saturating_add(n) >= i64::from(crate::MAX_ROWS);
@@ -1267,6 +1273,9 @@ impl SheetsView {
 
     /// Inserts `n` columns left of column `at` (or deletes `n` from it, for a negative `n`).
     pub fn shift_cols(&mut self, sheet: usize, at: u32, n: i64) {
+        if self.splits_pivot(sheet, false, at, n) {
+            return;
+        }
         if n > 0 {
             let Some(s) = self.sheets().get(sheet) else { return };
             let overflows_col = |idx: u32| idx >= at && i64::from(idx).saturating_add(n) >= i64::from(crate::MAX_COLS);
@@ -1287,6 +1296,34 @@ impl SheetsView {
 
     /// Empties what a sheet's dynamic arrays fill. It looks at every cell, so it's done once before
     /// any number of rows or columns move.
+    /// Whether inserting rows or columns at `at`, or deleting them for less than 0, would change part of a
+    /// pivot table, which only the table itself can.
+    pub fn splits_pivot(&self, sheet: usize, rows: bool, at: u32, n: i64) -> bool {
+        crate::pivots::on_sheet(&self.doc, sheet).iter().any(|areas| {
+            let line = |c: CellRef| if rows { c.row } else { c.col };
+            let first = areas.iter().map(|r| line(r.start)).min().unwrap_or(0);
+            let last = areas.iter().map(|r| line(r.end)).max().unwrap_or(0);
+            if n >= 0 {
+                return at > first && at <= last;
+            }
+            let end = i64::from(at) - n - 1;
+            let (touches, all) = (at <= last && end >= i64::from(first), at <= first && end >= i64::from(last));
+            touches && !all
+        })
+    }
+
+    /// Whether `range` has some of a pivot table's cells (1) or all of one's and part of none (2), or none (0).
+    pub fn pivot_in(&self, sheet: usize, range: Range) -> u8 {
+        let all = |r: &Range| range.contains(r.start) && range.contains(r.end);
+        let tables = crate::pivots::on_sheet(&self.doc, sheet);
+        let touched: Vec<&Vec<Range>> = tables.iter().filter(|areas| areas.iter().any(|r| overlaps(r, &range))).collect();
+        match touched.as_slice() {
+            [] => 0,
+            touched if touched.iter().all(|areas| areas.iter().all(all)) => 2,
+            _ => 1,
+        }
+    }
+
     pub(super) fn fold_arrays(&mut self, sheet: usize) {
         self.sheets_mut().get_mut(sheet).into_iter().for_each(crate::spill::fold);
     }
@@ -1994,6 +2031,9 @@ impl SheetsView {
             // Resolve shared followers before borrowing the sheet for edits.
             let mut reader = crate::SheetFormulas::new(s);
             cells.retain(|&at| s.cell(at).and_then(|c| reader.read_cow(at, c)).is_none());
+            // A pivot table's cells are only what it works out.
+            let pivots = crate::pivots::on_sheet(&self.doc, sheet);
+            cells.retain(|&at| !pivots.iter().flatten().any(|r| r.contains(at)));
             self.change_cells(sheet, &cells, |v, at| {
                 // An earlier match at this address may have written a formula.
                 if v.sheets()[sheet].cell(at).is_some_and(|c| c.formula.is_some()) {
@@ -2505,10 +2545,10 @@ pub(super) fn part_bytes_reference_sheet(bytes: &[u8], sheet_name: &str) -> bool
     if xml.root.is(ns::X, "table") {
         any_formula_node(&xml.root, &|f| formula_references_sheet(f, sheet_name), is_table_formula)
     } else if xml.root.is(ns::X, "pivotCacheDefinition") {
-        xml.root
-            .child(ns::X, "cacheSource")
-            .and_then(|s| s.child(ns::X, "worksheetSource"))
-            .is_some_and(|s| source_references_sheet(s, sheet_name))
+        let source = xml.root.child(ns::X, "cacheSource");
+        let sets = source.and_then(|s| s.child(ns::X, "consolidation")).and_then(|c| c.child(ns::X, "rangeSets"));
+        let all = source.and_then(|s| s.child(ns::X, "worksheetSource")).into_iter();
+        all.chain(sets.into_iter().flat_map(Element::elements)).any(|s| source_references_sheet(s, sheet_name))
     } else {
         false
     }
@@ -2562,22 +2602,17 @@ fn rename_source_sheet(source: &mut Element, rename: &SheetRename<'_>) -> bool {
 
 fn rename_package_references(doc: &mut office_core::model::Document, rename: &SheetRename<'_>) -> Vec<CStep> {
     const TABLE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml";
-    const PIVOT: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml";
     let Some(pkg) = &mut doc.package else { return Vec::new() };
+    let pivots = change_pivot_sources(pkg, |source| rename_source_sheet(source, rename));
     let changes: Vec<_> = pkg
         .part_names()
         .filter_map(|name| {
             let media_type = pkg.content_type(name)?;
-            if !matches!(media_type, TABLE | PIVOT) {
+            if media_type != TABLE {
                 return None;
             }
             let mut xml = pkg.xml(name).ok()?;
-            let changed = if media_type == TABLE {
-                rewrite_formula_nodes(&mut xml.root, &|f| rename.formula(f), is_table_formula)
-            } else {
-                let source = xml.root.child_mut(ns::X, "cacheSource")?.child_mut(ns::X, "worksheetSource")?;
-                rename_source_sheet(source, rename)
-            };
+            let changed = rewrite_formula_nodes(&mut xml.root, &|f| rename.formula(f), is_table_formula);
             changed.then(|| (name.to_string(), xml.to_bytes()))
         })
         .collect();
@@ -2588,6 +2623,7 @@ fn rename_package_references(doc: &mut office_core::model::Document, rename: &Sh
             pkg.replace(&name, after.clone()).ok()?;
             Some(CStep::Part { name, before, after })
         })
+        .chain(pivots)
         .collect()
 }
 
@@ -2598,8 +2634,83 @@ fn shift_tables(doc: &mut office_core::model::Document, sheet: usize, target: &s
     for (i, s) in sheets.iter_mut().enumerate() {
         let shift = FormulaShift { sheet_name: target, local: i == sheet, axis, at, n };
         steps.extend(shift_sheet_tables(s, pkg, &shift));
+        if i == sheet {
+            steps.extend(shift_pivots(s, pkg, &shift));
+        }
+    }
+    steps.extend(change_pivot_sources(pkg, |source| {
+        if !source.attr("sheet").is_some_and(|s| s.to_lowercase() == target.to_lowercase()) {
+            return false;
+        }
+        let Some(old) = crate::tables::range(source) else { return false };
+        // One that's gone altogether keeps saying where it was, as in Excel.
+        let new = shift_range(old, axis, at, n).filter(|new| *new != old);
+        new.inspect(|new| source.set_attr("", "ref", new.to_string())).is_some()
+    }));
+    steps
+}
+
+fn shift_range(mut r: Range, axis: Axis, at: u32, n: i64) -> Option<Range> {
+    match axis {
+        Axis::Row => (r.start.row, r.end.row) = shift_span(r.start.row, r.end.row, at, n, crate::MAX_ROWS)?,
+        Axis::Col => (r.start.col, r.end.col) = shift_span(r.start.col, r.end.col, at, n, crate::MAX_COLS)?,
+    }
+    Some(r)
+}
+
+/// Moves the pivot tables of the sheet the rows or columns are on. One that's all deleted goes.
+fn shift_pivots(s: &Sheet, pkg: &mut office_core::opc::Package, shift: &FormulaShift<'_>) -> Vec<CStep> {
+    let Some(sheet) = s.part.as_deref() else { return Vec::new() };
+    let mut steps = Vec::new();
+    for (rel, part) in pkg.related(sheet, "pivotTable").unwrap_or_default() {
+        let Ok(mut xml) = pkg.xml(&part) else { continue };
+        match shift_table(&mut xml.root, shift) {
+            Some(false) => {}
+            Some(true) => steps.extend(replace_part(pkg, part, xml.to_bytes())),
+            None => {
+                let name = office_core::opc::names::rels_part(sheet);
+                let Ok(before) = pkg.part(&name).map(<[u8]>::to_vec) else { continue };
+                let Ok(mut rels) = pkg.rels(sheet) else { continue };
+                rels.remove(&rel.id);
+                pkg.put_rels(sheet, &rels);
+                let after = pkg.part(&name).map(<[u8]>::to_vec).unwrap_or_default();
+                steps.push(CStep::Part { name, before, after });
+            }
+        }
     }
     steps
+}
+
+/// Changes where the workbook's pivot tables have their data from, for the ones `f` says it changed.
+fn change_pivot_sources(pkg: &mut office_core::opc::Package, f: impl Fn(&mut Element) -> bool) -> Vec<CStep> {
+    const PIVOT: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml";
+    let caches: Vec<String> = pkg.part_names().filter(|n| pkg.content_type(n) == Some(PIVOT)).map(str::to_string).collect();
+    let mut steps = Vec::new();
+    for name in caches {
+        // Most caches are for other sheets, so look before copying one.
+        let reads = |e: &Element| e.attr_ns(ns::R, "id").is_none();
+        let Some(mut source) = pkg.xml_shared(&name).ok().and_then(|x| x.root.child(ns::X, "cacheSource").cloned()) else { continue };
+        let mut changed = source.child_mut(ns::X, "worksheetSource").filter(|s| reads(s)).is_some_and(&f);
+        let sets = source.child_mut(ns::X, "consolidation").and_then(|c| c.child_mut(ns::X, "rangeSets"));
+        for set in sets.into_iter().flat_map(Element::elements_mut).filter(|s| reads(s)) {
+            changed |= f(set);
+        }
+        if !changed {
+            continue;
+        }
+        let Ok(mut xml) = pkg.xml(&name) else { continue };
+        if let Some(own) = xml.root.child_mut(ns::X, "cacheSource") {
+            *own = source;
+        }
+        steps.extend(replace_part(pkg, name, xml.to_bytes()));
+    }
+    steps
+}
+
+fn replace_part(pkg: &mut office_core::opc::Package, name: String, after: Vec<u8>) -> Option<CStep> {
+    let before = pkg.xml_bytes(&name).ok()?.to_vec();
+    pkg.replace(&name, after.clone()).ok()?;
+    Some(CStep::Part { name, before, after })
 }
 
 fn shift_sheet_tables(s: &mut Sheet, pkg: &mut office_core::opc::Package, shift: &FormulaShift<'_>) -> Vec<CStep> {
@@ -2648,6 +2759,13 @@ fn shift_sheet_tables(s: &mut Sheet, pkg: &mut office_core::opc::Package, shift:
 
 /// Moves a table, and what its formulas refer to. Whether that changed it: `None` when all of it is gone.
 fn shift_table(table: &mut Element, shift: &FormulaShift<'_>) -> Option<bool> {
+    if crate::pivots::is_pivot(table) {
+        let Some(location) = table.child_mut(ns::X, "location").filter(|_| shift.local) else { return Some(false) };
+        let Some(old) = crate::tables::range(location) else { return Some(false) };
+        let new = shift_range(old, shift.axis, shift.at, shift.n)?;
+        location.set_attr("", "ref", new.to_string());
+        return Some(new != old);
+    }
     let resized = match (shift.local, shift.axis) {
         (false, _) => false,
         (true, Axis::Row) => shift_table_rows(table, shift.at, shift.n)?,

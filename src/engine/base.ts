@@ -46,7 +46,7 @@ export abstract class OfficeEngineBase<TDoc extends WasmDocBase> implements Pain
   tick = 0
   protected listeners = new Set<() => void>()
   disposed = false
-  /** How much of its revision is new layouts for fonts that arrived, and what `editRevision` stays at during one. */
+  /** How much of its revision is new layouts, for fonts or drawing code that arrived, and what `editRevision` stays at during one. */
   private relaid = 0
   private relaying: number | null = null
   private stopFonts: () => void
@@ -72,17 +72,24 @@ export abstract class OfficeEngineBase<TDoc extends WasmDocBase> implements Pain
     }, late)
     this.stopFonts = onFontsChanged(() => {
       if (this.disposed) return
-      const before = (this.relaying = this.editRevision)
-      try {
+      this.relay(() => {
         this.onBeforeFontRefresh()
         this.styles.remeasure()
         this.doc.fontsChanged()
         opts.onFonts()
-      } finally {
-        this.relaid = this.drawRevision - before
-        this.relaying = null
-      }
+      })
     })
+  }
+
+  /** Lays the document out again through `f`, which changes nothing about it. */
+  protected relay(f: () => void) {
+    const before = (this.relaying = this.editRevision)
+    try {
+      f()
+    } finally {
+      this.relaid = this.drawRevision - before
+      this.relaying = null
+    }
   }
 
   /** Goes up whenever something may draw differently. */
