@@ -919,7 +919,7 @@ export const Grid = memo(function Grid({
 
   // ── Headers in view
   const cols: number[] = []
-  for (let c = c0; c < c1; c++) cols.push(c)
+  for (let c = c0; c < c1; c++) if (g.x(c + 1) > g.x(c)) cols.push(c)
   const rows = g.hiddenRows ? g.rowsShown(r0, r1) : Array.from({ length: Math.max(0, r1 - r0) }, (_, i) => r0 + i)
   const inSel = (k: number, lo: number, hi: number) => k >= lo && k <= hi
   // Right-click on a header: keep a selection it is already part of, else select what it
@@ -944,7 +944,7 @@ export const Grid = memo(function Grid({
   }
 
   const colHead = (c: number) => (
-    <div key={c} className={`sg-colhead ${inSel(c, range.c0, range.c1) ? 'on' : ''}`} style={{ insetInlineStart: g.x(c) * z, width: (g.x(c + 1) - g.x(c)) * z }} onMouseDown={(e) => onColHeadDown(e, c)} onContextMenu={(e) => onColHeadMenu(e, c)}>
+    <div key={c} className={`sg-colhead ${inSel(c, range.c0, range.c1) ? 'on' : ''} ${c > 0 && g.x(c) === g.x(c - 1) ? 'gap' : ''}`} style={{ insetInlineStart: g.x(c) * z, width: (g.x(c + 1) - g.x(c)) * z }} onMouseDown={(e) => onColHeadDown(e, c)} onContextMenu={(e) => onColHeadMenu(e, c)}>
       {columnName(c)}
       <span className="sg-edge" data-edge={c} />
     </div>
@@ -952,7 +952,7 @@ export const Grid = memo(function Grid({
   const filters = g.info.filters ?? []
   const filtered = (r: number) => filters.some((f) => f.active.length > 0 && r > f.row && r <= f.r1)
   const rowHead = (r: number) => (
-    <div key={r} className={`sg-rowhead ${inSel(r, range.r0, range.r1) ? 'on' : ''} ${filters.length && filtered(r) ? 'filtered' : ''}`} style={{ top: g.y(r) * z, height: (g.y(r + 1) - g.y(r)) * z }} onMouseDown={(e) => onRowHeadDown(e, r)} onContextMenu={(e) => onRowHeadMenu(e, r)}>
+    <div key={r} className={`sg-rowhead ${inSel(r, range.r0, range.r1) ? 'on' : ''} ${filters.length && filtered(r) ? 'filtered' : ''} ${g.hiddenRows && r > 0 && g.y(r) === g.y(r - 1) && !filtered(r - 1) ? 'gap' : ''}`} style={{ top: g.y(r) * z, height: (g.y(r + 1) - g.y(r)) * z }} onMouseDown={(e) => onRowHeadDown(e, r)} onContextMenu={(e) => onRowHeadMenu(e, r)}>
       {r + 1}
       <span className="sg-edge" data-edge={r} />
     </div>
@@ -1176,8 +1176,8 @@ export const Grid = memo(function Grid({
             {pinR > 0 && pane('top', g.width * z, pinH, { r0: 0, r1: pinR, c0, c1 })}
             {pinC > 0 && pane('left', pinW, g.height * z, { r0, r1, c0: 0, c1: pinC })}
             {pinR > 0 && pinC > 0 && pane('topleft', pinW, pinH, { r0: 0, r1: pinR, c0: 0, c1: pinC })}
-            {pinC > 0 && <div className="sg-colheads" style={{ width: pinW }}>{Array.from({ length: pinC }, (_, c) => colHead(c))}</div>}
-            {pinR > 0 && <div className="sg-rowheads" style={{ height: pinH }}>{Array.from({ length: pinR }, (_, r) => rowHead(r))}</div>}
+            {pinC > 0 && <div className="sg-colheads" style={{ width: pinW }}>{Array.from({ length: pinC }, (_, c) => g.x(c + 1) > g.x(c) && colHead(c))}</div>}
+            {pinR > 0 && <div className="sg-rowheads" style={{ height: pinH }}>{Array.from({ length: pinR }, (_, r) => g.y(r + 1) > g.y(r) && rowHead(r))}</div>}
           </div>
         )}
         <textarea
