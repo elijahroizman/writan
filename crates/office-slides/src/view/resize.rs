@@ -56,6 +56,13 @@ pub struct Deck {
 }
 
 impl Deck {
+    /// The deck, only with the layouts nobody changed from `made` to `now`.
+    pub(super) fn unchanged(&self, made: &Deck, now: &Deck) -> Deck {
+        let find = |d: &Deck, part: &str| d.templates.iter().find(|(p, _)| p == part).map(|(_, xml)| xml.clone());
+        let kept = |part: &str| find(made, part).zip(find(now, part)).is_some_and(|(a, b)| same_markup(&a, &b));
+        Deck { templates: self.templates.iter().filter(|(part, _)| kept(part)).cloned().collect(), ..self.clone() }
+    }
+
     pub(super) fn approx_bytes(&self) -> usize {
         self.slides.iter().map(super::approx_slide_bytes).sum::<usize>()
             + self.templates.iter().map(|(_, xml)| xml.root.approx_bytes()).sum::<usize>()
