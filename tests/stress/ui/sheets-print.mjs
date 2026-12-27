@@ -104,7 +104,7 @@ try {
     window.__printed = new Promise((r) => (window.print = r))
   })
   await page.locator('.view[data-active="true"] .sg-input').first().focus()
-  await page.keyboard.press('ControlOrMeta+p')
+  await page.keyboard.press((await page.evaluate(() => /Mac/.test(navigator.platform))) ? 'Meta+p' : 'Control+p')
   await page.evaluate(() => window.__printed)
   if (browser.browserType().name() === 'chromium') {
     const printed = await read(await page.pdf({ preferCSSPageSize: true, printBackground: true }))
