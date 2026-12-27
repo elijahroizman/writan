@@ -292,7 +292,7 @@ const SHARED_TOOLS: Tool[] = [
   },
   {
     name: 'read_document',
-    description: 'Reads a document, joining it on the first call.\nWord: paragraphs as [number #id], with style and author. `from` and `to` read part; `since` returns only what changed after a version.\nPowerPoint: each slide’s layout, its shapes back to front with id, position, size, look and text, its notes and its comments.\nExcel: a sheet’s cells with values and formulas, and its charts.',
+    description: 'Reads a document, joining it on the first call.\nWord: paragraphs as [number #id], with style and author. `from` and `to` read part; `since` returns only what changed after a version.\nPowerPoint: each slide’s layout, its shapes back to front with id, position, size, look and text, its notes, animations and comments.\nExcel: a sheet’s cells with values and formulas, and its charts.',
     inputSchema: {
       type: 'object',
       properties: {

@@ -2314,6 +2314,73 @@ try {
     if (stats.comments !== null && stats.comments !== stats.slides * 5) throw new Error(`${stats.comments} comments on ${stats.slides} slides`)
     const { phases, ...rest } = stats
     console.log(JSON.stringify({ type, appMs, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }))
+  } else if (type === 'pptx-animations') {
+    // Five animations on each slide of a deck, typing and saving with and without them, and a click of the slideshow.
+    await open(page, target ?? `${root}generated/normal-deck.pptx`)
+    await page.waitForFunction(() => window.__slides, null, { timeout: 60000 })
+    const stats = await page.evaluate(async () => {
+      const e = window.__slides
+      const probe = window.__perfProbe
+      const middle = (runs) => runs.map((r) => r.ms).sort((a, b) => a - b)[Math.floor(runs.length / 2)]
+      // Builds from before animations could be changed have no command for it.
+      const can = !!e.animate
+      const words = JSON.parse(e.doc.elements(0)).find((el) => (el.type === 'text' || el.type === 'shape') && el.text.length > 6)
+      const type = async () => {
+        e.run({ cmd: 'setActive', index: 0 })
+        e.run({ cmd: 'selectText', id: Number(words.id), anchor: [[0], 0], focus: [[0], 0] })
+        const keys = []
+        for (let i = 0; i < 60; i++) keys.push(await probe.measure(() => e.run({ cmd: 'insertText', text: 'a' })))
+        e.run({ cmd: 'endEdit' })
+        return keys
+      }
+      const plain = await type()
+      // With a change on every slide, as animations are, so that what they add to a save shows beside it.
+      e.slides.forEach((_, i) => {
+        e.run({ cmd: 'setActive', index: i })
+        e.run({ cmd: 'moveFrames', ids: [Number(e.elements[0].id)], dx: 5, dy: 2 })
+      })
+      const save = await probe.measure(() => e.save().length)
+      const target = '<p:tgtEl><p:spTgt/></p:tgtEl>'
+      const markup = `<p:cTn xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" presetID="10" presetClass="entr" presetSubtype="0" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:set><p:cBhvr><p:cTn dur="1" fill="hold"/>${target}<p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr><p:to><p:strVal val="visible"/></p:to></p:set><p:animEffect transition="in" filter="fade"><p:cBhvr><p:cTn dur="500"/>${target}</p:cBhvr></p:animEffect></p:childTnLst></p:cTn>`
+      const adds = []
+      for (let i = 0; can && i < e.slides.length; i++) {
+        const frames = JSON.parse(e.doc.elements(i))
+        for (let n = 0; n < 5; n++) {
+          adds.push(await probe.measure(() => {
+            const { error } = e.animate(i, { do: 'add', frame: Number(frames[n % frames.length].id), markup })
+            if (error) throw Error(error)
+          }))
+        }
+      }
+      const animated = can ? await type() : null
+      const written = can ? await probe.measure(() => e.save().length) : null
+      e.run({ cmd: 'setActive', index: 0 })
+      return { animations: can ? e.slides.reduce((n, _, i) => n + e.animations(i).reduce((m, s) => m + s.effects.length, 0), 0) : null, slides: e.slides.length, typeMs: middle(plain), saveMs: save.ms, addMs: can ? middle(adds) : null, animatedTypeMs: animated && middle(animated), animatedSaveMs: written?.ms ?? null, phases: { type: (animated ?? plain).at(-1).mainThread, save: save.mainThread } }
+    })
+    if (stats.animations !== null && stats.animations !== stats.slides * 5) throw new Error(`${stats.animations} animations on ${stats.slides} slides`)
+    // From a key in the slideshow to its animation running.
+    let playMs = null
+    if (stats.animations !== null) {
+      await page.evaluate(() => { const w = window.__workspace; w.getEditor(w.useWorkspace.getState().activeId).actions['pptx.present-start']() })
+      await page.locator('.present .slide-surface').first().waitFor()
+      await page.waitForTimeout(500)
+      const runs = []
+      for (let i = 0; i < 5; i++) {
+        runs.push(await page.evaluate(async () => {
+          const start = performance.now()
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+          while (!document.querySelector('.present')?.getAnimations({ subtree: true }).some((a) => a.playState === 'running')) {
+            if (performance.now() - start > 5000) throw Error('Nothing plays')
+            await new Promise((done) => setTimeout(done))
+          }
+          return performance.now() - start
+        }))
+        await page.waitForTimeout(700)
+      }
+      playMs = runs.sort((a, b) => a - b)[2]
+    }
+    const { phases, ...rest } = stats
+    console.log(JSON.stringify({ type, appMs, ...rest, playMs, mainThread: summarizeMainThread(phases), errors: logs, failures }))
   } else if (type === 'pptx-charts') {
     await open(page, `${root}generated/chart-slide.pptx`)
     await page.waitForSelector('.sc-stage [data-id=chart]')

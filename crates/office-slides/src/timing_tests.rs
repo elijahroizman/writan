@@ -83,7 +83,16 @@ fn powerpoints_own_comes_back_as_it_was() {
     assert!(read.write(&frames).unwrap().same_content(&from));
     // A change to one leaves the other's markup alone, and what comes after it later by as much.
     read.change(
-        &Op::Set { on: vec![(0, 0)], start: None, delay_ms: Some(250), duration_ms: Some(3000), repeat: None, path: None },
+        &Op::Set {
+            on: vec![(0, 0)],
+            start: None,
+            delay_ms: Some(250),
+            duration_ms: Some(3000),
+            repeat: None,
+            pieces: None,
+            gap: None,
+            path: None,
+        },
         &frames,
     )
     .unwrap();
@@ -111,7 +120,16 @@ fn effects_start_on_clicks_with_and_after_each_other() {
     add(&mut v, 3, Start::With);
     add(&mut v, 4, Start::After);
     add(&mut v, 2, Start::Click);
-    let set = |on: Place, delay_ms, duration_ms| Op::Set { on: vec![on], start: None, delay_ms, duration_ms, repeat: None, path: None };
+    let set = |on: Place, delay_ms, duration_ms| Op::Set {
+        on: vec![on],
+        start: None,
+        delay_ms,
+        duration_ms,
+        repeat: None,
+        pieces: None,
+        gap: None,
+        path: None,
+    };
     v.animate(0, &set((0, 1), Some(300), Some(1000))).unwrap();
     let all = ["2 entr Click 0+500", "3 entr With 300+1000", "4 entr After 0+500", "2 entr Click 0+500"];
     assert_eq!(told(&v), all);
@@ -142,8 +160,20 @@ fn an_exit_hides_at_its_end_however_long_it_is() {
     let mut v = open(&[&["One"]]);
     let op = Op::Add { frame: 2, paragraphs: false, markup: fade("exit", 500), start: Start::Click, trigger: None, at: None };
     v.animate(0, &op).unwrap();
-    v.animate(0, &Op::Set { on: vec![(0, 0)], start: None, delay_ms: None, duration_ms: Some(2000), repeat: Some(3.0), path: None })
-        .unwrap();
+    v.animate(
+        0,
+        &Op::Set {
+            on: vec![(0, 0)],
+            start: None,
+            delay_ms: None,
+            duration_ms: Some(2000),
+            repeat: Some(3.0),
+            pieces: None,
+            gap: None,
+            path: None,
+        },
+    )
+    .unwrap();
     let markup = timing(&v);
     assert!(
         markup.contains(r#"dur="2000""#) && markup.contains(r#"<p:cond delay="1999"/>"#) && markup.contains(r#"dur="1" fill="hold""#),
@@ -154,7 +184,16 @@ fn an_exit_hides_at_its_end_however_long_it_is() {
     // Another look keeps when and how often it plays.
     v.animate(
         0,
-        &Op::Set { on: vec![(0, 0)], start: Some(Start::After), delay_ms: Some(100), duration_ms: None, repeat: None, path: None },
+        &Op::Set {
+            on: vec![(0, 0)],
+            start: Some(Start::After),
+            delay_ms: Some(100),
+            duration_ms: None,
+            repeat: None,
+            pieces: None,
+            gap: None,
+            path: None,
+        },
     )
     .unwrap();
     v.animate(0, &Op::Replace { on: vec![(0, 0)], markup: fade("entr", 700) }).unwrap();
@@ -214,6 +253,33 @@ fn paragraphs_play_one_by_one_and_stay_with_their_text() {
 }
 
 #[test]
+fn text_plays_a_letter_at_a_time_and_by_paragraph() {
+    let mut v = open(&[&["One two\nThree", "Next"]]);
+    add(&mut v, 2, Start::Click);
+    add(&mut v, 3, Start::After);
+    let set =
+        |pieces, gap| Op::Set { on: vec![(0, 0)], start: None, delay_ms: None, duration_ms: None, repeat: None, pieces, gap, path: None };
+    v.animate(0, &set(Some(Pieces::Letters), None)).unwrap();
+    let markup = timing(&v);
+    assert!(markup.contains(r#"</p:stCondLst><p:iterate type="lt"><p:tmPct val="10000"/></p:iterate><p:childTnLst>"#), "{markup}");
+    // Eleven letters, each a tenth of 500 ms after the one before: the next starts when the last has played.
+    assert!(markup.contains(r#"<p:cond delay="1000"/>"#), "{markup}");
+    let view = v.animations(0)[0].effects[0].clone();
+    assert_eq!((view.pieces, view.gap, view.spread_ms), (Some(Pieces::Letters), Some(10.0), 500));
+    v.animate(0, &set(Some(Pieces::Words), Some(50.0))).unwrap();
+    assert_eq!(v.animations(0)[0].effects[0].spread_ms, 500);
+    // Another look, and one on each paragraph, keep it.
+    v.animate(0, &Op::Replace { on: vec![(0, 0)], markup: fade("entr", 700) }).unwrap();
+    assert_eq!(v.animate(0, &Op::Paragraphs { on: vec![(0, 0)], each: true }).unwrap(), [(0, 0), (0, 1)]);
+    assert_eq!(told(&reopen(&mut v)), ["2p0 entr Click 0+700", "2p1 entr Click 0+700", "3 entr After 0+500"]);
+    assert!(v.animations(0)[0].effects[1].pieces == Some(Pieces::Words) && v.animations(0)[0].effects[1].spread_ms == 0);
+    assert_eq!(v.animate(0, &Op::Paragraphs { on: vec![(0, 0), (0, 1)], each: false }).unwrap(), [(0, 0)]);
+    v.animate(0, &set(Some(Pieces::Whole), None)).unwrap();
+    assert_eq!(told(&v), ["2 entr Click 0+700", "3 entr After 0+500"]);
+    assert!(!timing(&v).contains("iterate"));
+}
+
+#[test]
 fn copies_are_animated_as_well() {
     let mut v = open(&[&["One", "Two"], &["Else"]]);
     add(&mut v, 2, Start::Click);
@@ -251,8 +317,16 @@ fn what_is_not_an_animation_is_refused() {
     assert!(v.animate(0, &Op::Remove { on: vec![(0, 0)] }).is_err());
     let line = r#"<p:cTn presetID="42" presetClass="path" fill="hold"><p:childTnLst><p:animMotion origin="layout" path="M 0 0 L 0 0.25" pathEditMode="relative" ptsTypes="AA"><p:cBhvr><p:cTn dur="2000" fill="hold"/><p:tgtEl><p:spTgt/></p:tgtEl></p:cBhvr><p:rCtr x="0" y="12500"/></p:animMotion></p:childTnLst></p:cTn>"#;
     v.animate(0, &add(2, line.replacen("<p:cTn ", &format!("<p:cTn {NS} "), 1))).unwrap();
-    let path =
-        |path: &str| Op::Set { on: vec![(0, 0)], start: None, delay_ms: None, duration_ms: None, repeat: None, path: Some(path.into()) };
+    let path = |path: &str| Op::Set {
+        on: vec![(0, 0)],
+        start: None,
+        delay_ms: None,
+        duration_ms: None,
+        repeat: None,
+        pieces: None,
+        gap: None,
+        path: Some(path.into()),
+    };
     assert!(v.animate(0, &path("M 0 0 <x/>")).is_err() && v.animate(0, &path("")).is_err());
     v.animate(0, &path("M 0 0 L 0.5 -1.5E-6 E")).unwrap();
     assert_eq!(v.animations(0)[0].effects[0].path.as_deref(), Some("M 0 0 L 0.5 -1.5E-6 E"));
@@ -280,7 +354,20 @@ fn two_people_animating_one_slide_both_count() {
     add(a, 3, Start::Click);
     a.set_background(&[0], Some(&crate::view::Background::Color { hex: "FF0000".into() }));
     add(b, 4, Start::With);
-    b.animate(0, &Op::Set { on: vec![(0, 0)], start: None, delay_ms: Some(900), duration_ms: None, repeat: None, path: None }).unwrap();
+    b.animate(
+        0,
+        &Op::Set {
+            on: vec![(0, 0)],
+            start: None,
+            delay_ms: Some(900),
+            duration_ms: None,
+            repeat: None,
+            pieces: None,
+            gap: None,
+            path: None,
+        },
+    )
+    .unwrap();
     assert_eq!(agree(&mut room), ["2 entr Click 900+500", "4 entr With 0+500", "3 entr Click 0+500"]);
     assert!(room.views.iter().all(|v| v.collab_lost() == serde_json::json!([])));
     // A shape one deletes takes along what the other had it do.
@@ -288,12 +375,34 @@ fn two_people_animating_one_slide_both_count() {
     a.set_active(0);
     a.select_frames(vec![3]);
     a.delete_frames();
-    b.animate(0, &Op::Set { on: vec![(0, 2)], start: None, delay_ms: Some(50), duration_ms: None, repeat: None, path: None }).unwrap();
+    b.animate(
+        0,
+        &Op::Set {
+            on: vec![(0, 2)],
+            start: None,
+            delay_ms: Some(50),
+            duration_ms: None,
+            repeat: None,
+            pieces: None,
+            gap: None,
+            path: None,
+        },
+    )
+    .unwrap();
     assert_eq!(agree(&mut room).len(), 2);
     assert_eq!(room.views[1].collab_lost(), serde_json::json!([]));
     // Two delays for one: the first counts, and the second can be put back.
     for (i, ms) in [(0, 10), (1, 20)] {
-        let op = Op::Set { on: vec![(0, 0)], start: None, delay_ms: Some(ms), duration_ms: None, repeat: None, path: None };
+        let op = Op::Set {
+            on: vec![(0, 0)],
+            start: None,
+            delay_ms: Some(ms),
+            duration_ms: None,
+            repeat: None,
+            pieces: None,
+            gap: None,
+            path: None,
+        };
         room.views[i].animate(0, &op).unwrap();
     }
     assert_eq!(agree(&mut room)[0], "2 entr Click 10+500");

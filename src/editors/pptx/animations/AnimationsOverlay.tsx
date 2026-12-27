@@ -217,8 +217,11 @@ function Drawing({ at: { left, top, px }, size: [W, H], from, onEnd }: { at: Can
         const s = stroke.current
         stroke.current = null
         if (!s) return
+        if (s.points.length) return setPoints((was) => [...was, ...simplified(s.points, 0.004)])
         // The second press of a double-click is where the first was.
-        if (e.detail < 2 || s.points.length) setPoints((was) => [...was, ...(s.points.length ? simplified(s.points, 0.004) : [point(e)])])
+        const [x, y] = point(e)
+        const last = points.at(-1)
+        if (!last || Math.hypot((x - last[0]) * W, (y - last[1]) * H) * px > 4) setPoints([...points, [x, y]])
       }}
       onDoubleClick={finish}
     >
