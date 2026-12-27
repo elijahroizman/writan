@@ -6,6 +6,7 @@ use crate::formats::{
 };
 use crate::model::{parse_ref, Body, CellRef, ChartEdit, ChartField, Frame, FrameContent, Value};
 use crate::opc::{
+    content_types::types,
     names,
     rels::{Relationship, Relationships},
     Package,
@@ -375,6 +376,13 @@ fn scale_text(root: &mut Element, ns: &str, k: f64) {
 
 const TEXT: &[&[&str]] = &[&["bodyPr"], &["lstStyle"], &["p"]];
 
+/// Whether a layout or master shows the chart `source`.
+fn on_layout(pkg: &Package, source: &str) -> bool {
+    let design = |p: &&str| pkg.content_type(p).is_some_and(|t| t == types::PPTX_LAYOUT || t == types::PPTX_MASTER);
+    let points = |p: &str| pkg.rels_shared(p).is_ok_and(|rels| rels.0.iter().any(|r| pkg.target(p, r).as_deref() == Some(source)));
+    pkg.part_names().filter(design).any(points)
+}
+
 fn uses(frames: &[Frame], pkg: &Package, slide: Option<&str>, target: &str) -> usize {
     frames
         .iter()
@@ -462,7 +470,7 @@ impl NewChart {
 pub(super) fn save(out: &mut Out, source: &str, edits: &[ChartEdit]) -> Result<String> {
     let pkg = out.doc.package.as_ref().ok_or_else(|| Error::MissingPart(source.into()))?;
     let Body::Slides { slides, .. } = &out.doc.body else { unreachable!() };
-    let shared = slides.iter().map(|s| uses(&s.frames, pkg, s.relationship_part(), source)).sum::<usize>() > 1;
+    let shared = slides.iter().map(|s| uses(&s.frames, pkg, s.relationship_part(), source)).sum::<usize>() > 1 || on_layout(pkg, source);
     let mut xml = pkg.xml(source)?;
     let cells = patch(&mut xml.root, edits).ok_or_else(|| Error::Invalid("invalid chart edit".into()))?;
     let mut rels = pkg.rels(source)?;
