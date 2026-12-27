@@ -3,7 +3,8 @@
 // delete them, and add, move, copy and hide slides. Each edit is the editor's own command, and
 // answers with the shape or slide as it is once everyone has the change.
 
-import type { Element, SlidesEngine } from '../../engine/slides/engine'
+import { dateField } from '../../engine/dates'
+import type { Element, Footers, SlidesEngine } from '../../engine/slides/engine'
 import { type Answer, type Args, bool, BOX, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, int, need, num, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
 import { boxesLike } from '../../check/titles'
 import { draw, type Mark, naturalSize } from './picture'
@@ -60,6 +61,37 @@ export const SLIDES_TOOLS: Tool[] = [
     name: 'delete_slide',
     description: 'PowerPoint: deletes a slide.',
     inputSchema: { type: 'object', properties: { document: doc, slide }, required: ['document', 'slide'] },
+  },
+  {
+    name: 'set_footers',
+    description: 'PowerPoint: shows, changes or takes away the slide number, date and footer text. Give only what changes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document: doc,
+        slide: { type: 'integer', description: 'Default: every slide.' },
+        number: { type: 'boolean', description: 'The slide’s number.' },
+        date: { type: 'string', description: '"today" to keep it up to date, other text as it is, or "" for none.' },
+        footer: { type: 'string', description: 'Or "" for none.' },
+        on_title_slides: { type: 'boolean', description: 'false keeps them all off title slides.' },
+        first_number: { type: 'integer', description: 'The first slide’s number.' },
+      },
+      required: ['document'],
+    },
+  },
+  {
+    name: 'set_slide_size',
+    description: 'PowerPoint: changes the size of every slide, and scales what’s on them.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document: doc,
+        width: { type: 'number', description: 'In inches, 1 to 56. Widescreen is 13.333 × 7.5, and 4:3 is 10 × 7.5.' },
+        height: { type: 'number', description: 'In inches.' },
+        scale: { type: 'string', enum: ['fit', 'fill'], description: 'fit (the default) keeps everything on the slide. fill keeps it larger, and some may run past the edges.' },
+      },
+      required: ['document', 'width', 'height'],
+    },
   },
   {
     name: 'add_shape',
@@ -764,6 +796,42 @@ function setTableText(e: SlidesEngine, args: Args): Answer {
   }
 }
 
+function setFooters(e: SlidesEngine, args: Args): Answer {
+  const one = int(args, 'slide')
+  const only = one === undefined ? null : slideIndex(e, one)
+  const [number, date, footer] = [bool(args, 'number'), str(args, 'date'), str(args, 'footer')]
+  const [titles, first] = [bool(args, 'on_title_slides'), int(args, 'first_number')]
+  if ([number, date, footer, titles, first].every((v) => v === undefined)) throw new ToolError('Give what to change: number, date, footer, on_title_slides or first_number.')
+  if (first !== undefined && (first < 0 || first > 9999)) throw new ToolError('first_number is from 0 to 9999.')
+  const lang = 'en-US'
+  const today = date?.trim().toLowerCase() === 'today'
+  const show: Partial<Footers> = {
+    ...(number !== undefined && { number }),
+    ...(date !== undefined && { date: !date ? null : today ? { format: 'datetime1', text: dateField('datetime1', lang) ?? '', lang } : { format: null, text: date } }),
+    ...(footer !== undefined && { footer: footer || null }),
+  }
+  grouped(e, () => {
+    if (titles !== undefined) e.run({ cmd: 'footersOnTitles', on: titles })
+    if (first !== undefined) e.run({ cmd: 'firstNumber', number: first })
+    const indexes = only !== null ? [only] : e.slides.flatMap((s, i) => (s.title && !e.footersOnTitles ? [] : [i]))
+    if (Object.keys(show).length) e.run({ cmd: 'footers', indexes, show })
+  })
+  return { text: 'Done.', after: () => (only !== null && only < e.slides.length ? `\n${slideLines(e, only).join('\n')}` : '') }
+}
+
+function setSlideSize(e: SlidesEngine, args: Args): Answer {
+  const side = (k: string) => {
+    const v = num(args, k)
+    if (v === undefined || v < 1 || v > 56) throw new ToolError(`Give ${k} in inches, from 1 to 56.`)
+    return Math.round(v * 914_400)
+  }
+  const [width, height] = [side('width'), side('height')]
+  const scale = str(args, 'scale') ?? 'fit'
+  if (scale !== 'fit' && scale !== 'fill') throw new ToolError('scale is "fit" or "fill".')
+  const changed = e.run<boolean>({ cmd: 'slideSize', width, height, fill: scale === 'fill' })
+  return { text: changed ? 'Done.' : 'They’re that size already.', after: () => `\nSlides are ${r(e.width)} × ${r(e.height)} pixels now. Look at them with view_document, since what’s on them moved.` }
+}
+
 /** Runs a PowerPoint tool; `local` says whether the agent is on this computer. */
 export async function slidesTool(e: SlidesEngine, name: string, args: Args, local: boolean): Promise<Answer> {
   switch (name) {
@@ -783,6 +851,10 @@ export async function slidesTool(e: SlidesEngine, name: string, args: Args, loca
       return cropPicture(e, args)
     case 'add_shape':
       return addShape(e, args)
+    case 'set_footers':
+      return setFooters(e, args)
+    case 'set_slide_size':
+      return setSlideSize(e, args)
     case 'add_picture':
       return addPicture(e, args, local)
     case 'set_table_text':
@@ -934,11 +1006,13 @@ export async function slidesTool(e: SlidesEngine, name: string, args: Args, loca
 // ── What changed, for wait_for_changes
 
 export interface SlidesSnapshot {
+  size: string
   slides: { id: string; revision: number; shapes: Map<string, string>; order: string[]; notes: string }[]
 }
 
 export function snapshotSlides(e: SlidesEngine): SlidesSnapshot {
   return {
+    size: `${r(e.width)} × ${r(e.height)}`,
     slides: e.slides.map((s, i) => {
       const shapes = new Map<string, string>()
       const walk = (els: Element[]) => {
@@ -960,6 +1034,7 @@ export function slidesChanges(a: SlidesSnapshot, b: SlidesSnapshot): string {
   const before = new Map(a.slides.map((s, i) => [s.id, { s, i }]))
   const after = new Set(b.slides.map((s) => s.id))
   for (const [id, { i }] of before) if (!after.has(id)) out.push(`Slide ${i + 1} (as it was numbered) was deleted.`)
+  if (a.size !== b.size) out.push(`The slides are ${b.size} pixels now, ${a.size} before, and what’s on them was scaled.`)
   if (a.slides.length !== b.slides.length) out.push(`There are ${plural(b.slides.length, 'slide')} now, ${a.slides.length} before.`)
   b.slides.forEach((s, i) => {
     const old = before.get(s.id)

@@ -378,7 +378,8 @@ impl SlidesView {
         self.release_caret_bullet();
         let before = self.replica.is_some().then(|| self.slides().to_vec());
         let sel = self.sel.clone();
-        let slide = Slide { frames: b.frames, part, layout, origin: Origin::new(origin), ..Default::default() };
+        let mut slide = Slide { frames: b.frames, part, layout, origin: Origin::new(origin), ..Default::default() };
+        self.add_footers(&mut slide, to);
         let recorded = before.is_none().then(|| slide.clone());
         self.slides_mut().insert(to, slide);
         let rev = self.next_revision;

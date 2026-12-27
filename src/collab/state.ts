@@ -42,7 +42,7 @@ export interface CollabDoc {
  */
 export interface Lost {
   id: number
-  what: 'paragraph' | 'header' | 'note' | 'slide' | 'notes' | 'slides' | 'cells' | 'sheet'
+  what: 'paragraph' | 'header' | 'note' | 'slide' | 'notes' | 'slides' | 'size' | 'cells' | 'sheet'
   /** Whether it can be put back (`collabRestore`). */
   restore: boolean
   text?: string
@@ -181,6 +181,8 @@ export function lostDetail(l: Lost): string {
       return l.slide ? `Someone changed the notes on slide ${l.slide} at the same moment.` : 'Someone changed those notes at the same moment.'
     case 'slides':
       return 'Someone added, moved or removed slides at the same moment.'
+    case 'size':
+      return 'Someone changed the slide size at the same moment.'
     case 'cells': {
       const where = l.cells && l.cells > 1 ? `${l.at} and ${l.cells - 1} more ${l.cells === 2 ? 'cell' : 'cells'}` : (l.at ?? 'those cells')
       if (l.gone) return `Someone deleted ${where}${l.sheet ? ` on ${l.sheet}` : ''} at the same moment.${short(l.text) ? ` You typed “${short(l.text)}”.` : ''}`

@@ -186,6 +186,15 @@ try {
   check('delete_slide deletes it', !gone.error, gone.text)
   await waitFor((k) => window.__slides.slides.length === k, before)
 
+  // The slide number, date and footer, and the slide size.
+  const feet = await codex.call('set_footers', { document: deck, slide: n, number: true, footer: 'Agent footer' })
+  check('set_footers shows them on a slide', !feet.error && feet.text.includes('Agent footer') && feet.text.includes('sldNum placeholder'), feet.text)
+  const sized = await codex.call('set_slide_size', { document: deck, width: 10, height: 7.5 })
+  await waitFor(() => window.__slides.width === 960)
+  check('set_slide_size resizes everyone’s slides', !sized.error && sized.text.includes('960 × 720'), sized.text)
+  await codex.call('undo', { document: deck })
+  await waitFor(() => window.__slides.width === 1280)
+
   // Waiting says which slide and shape someone else changed.
   const waiting = codex.call('wait_for_changes', { document: deck, seconds: 15 })
   await new Promise((r) => setTimeout(r, 1000))

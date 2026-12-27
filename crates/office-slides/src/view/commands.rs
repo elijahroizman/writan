@@ -169,7 +169,12 @@ impl TextPatch {
 impl SlidesView {
     // ---- recording changes ----
 
-    pub(crate) fn record(&mut self, steps: Vec<SStep>, before: Sel, kind: Option<&'static str>) {
+    pub(crate) fn record(&mut self, mut steps: Vec<SStep>, before: Sel, kind: Option<&'static str>) {
+        if !self.placed.is_empty() {
+            // After a new theme, which the places are on.
+            let at = steps.iter().take_while(|s| matches!(s, SStep::Design { .. })).count();
+            steps.splice(at..at, std::mem::take(&mut self.placed));
+        }
         let after = self.sel.clone();
         self.shared_made(&steps);
         self.note_retyped(&steps);
@@ -393,6 +398,11 @@ impl SlidesView {
                 self.slides_meta_ver += 1;
             }
             SStep::Design { before, after } => self.put_design(if undo { before } else { after }),
+            SStep::Resize { before, after, .. } => self.put_deck(if undo { before } else { after }),
+            SStep::Place { parts, .. } => {
+                self.put_templates(parts.iter().map(|(part, was, now)| (part, if undo { was } else { now })));
+            }
+            SStep::Setting { name, before, after } => self.put_setting(name, if undo { before } else { after }.as_deref()),
         }
     }
 
@@ -457,7 +467,8 @@ impl SlidesView {
         };
         let Some(i) = added else { return };
         let to = after.saturating_add(1).min(self.slides().len() - 1);
-        let s = self.slides_mut().remove(i);
+        let mut s = self.slides_mut().remove(i);
+        self.add_footers(&mut s, to);
         let inserted = before.is_none().then(|| s.clone());
         self.slides_mut().insert(to, s);
         let rev = self.next_revision;
@@ -603,13 +614,9 @@ impl SlidesView {
     /// Puts the active slide on another layout.
     pub fn apply_layout(&mut self, layout: &str) {
         let active = self.sel.active;
-        let l = layout.to_string();
-        self.change_slide(active, None, |s| {
-            if s.layout.as_deref() != Some(layout) {
-                super::templates::clear_starter(s);
-                s.layout = Some(l);
-            }
-        });
+        let Some(mut after) = self.slides().get(active).filter(|s| s.layout.as_deref() != Some(layout)).cloned() else { return };
+        self.put_on_layout(&mut after, active, layout);
+        self.change_slide(active, None, |s| *s = after);
     }
 
     pub fn set_notes(&mut self, index: usize, text_: &str) {
@@ -2978,7 +2985,7 @@ fn restore_origins(frames: &mut [Frame], origins: Vec<Option<String>>) {
 
 /// Removes the namespace declarations a standalone origin carries, which the slide it is
 /// pasted into already has; the writer adds back any it lacks.
-fn drop_ns_decls(el: &mut Element) {
+pub(super) fn drop_ns_decls(el: &mut Element) {
     el.attrs.retain(|a| !a.is_ns_decl());
     el.elements_mut().for_each(drop_ns_decls);
 }
@@ -3320,6 +3327,7 @@ pub(crate) fn slide_meta_changed(a: &Slide, b: &Slide) -> bool {
         || a.layout != b.layout
         || a.origin.id() != b.origin.id()
         || (a.origin.get().and_then(|o| o.child(ns::P, "timing")).is_some() && a.frames.len() != b.frames.len())
+        || super::footers::shown(a) != super::footers::shown(b)
 }
 
 /// Fill and line controls affect shapes inside selected groups as well.

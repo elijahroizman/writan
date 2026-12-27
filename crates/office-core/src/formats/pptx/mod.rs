@@ -7,7 +7,7 @@ mod read;
 mod write;
 
 pub use read::{diagram_frames, read, read_part_frames, read_single_slide, shape_frame};
-pub use write::write;
+pub use write::{write, PRESENTATION};
 
 use crate::drawing::Xfrm;
 use crate::opc::{rels::kind, Package};
