@@ -236,7 +236,11 @@ pub(super) fn gradient_of(doc: &Document, fill: &Fill) -> Option<CellGradient> {
     let stops = el.children_named(ns::X, "stop").take(256);
     let stop = |s: &Element| Some((r(number(s, "position") * 100.0), say(doc, &read_color(s.child(ns::X, "color")?)?)));
     let stops: Vec<_> = stops.filter_map(stop).collect();
-    (stops.len() > 1).then(|| CellGradient { stops, angle: number(&el, "degree").rem_euclid(360.0), from: start_of(&el).map(str::to_string) })
+    (stops.len() > 1).then(|| CellGradient {
+        stops,
+        angle: number(&el, "degree").rem_euclid(360.0),
+        from: start_of(&el).map(str::to_string),
+    })
 }
 
 pub(super) fn set_gradient(fill: &mut Fill, g: &CellGradient) {
