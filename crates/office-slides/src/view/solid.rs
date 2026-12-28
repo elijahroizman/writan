@@ -305,9 +305,9 @@ impl Solid {
         // The back's bevel goes on from the sides, away from the face.
         let under = self.bottom.filter(|_| turned || self.slant != [0.0; 2]).map(|bevel| Slopes::new(bevel, b, true, points(&rough)));
         let under = under.unwrap_or_default();
-        let beyond = self.beveled(b, &rough, &under, |light| Some(shaded(base, light).css()), Place::Back);
+        let mut beyond = self.beveled(b, &rough, &under, |light| Some(shaded(base, light).css()), Place::Back);
         if !behind {
-            out.extend(beyond.iter().cloned());
+            out.append(&mut beyond);
         }
         // Sides beside each other in one shade are one outline.
         let color = self.side.unwrap_or(base);
@@ -398,6 +398,9 @@ impl Solid {
 
     /// A bevel's slopes, each in the color `paint` gives for how light it is.
     fn beveled(&self, b: &Boxed, runs: &[Run], slopes: &Slopes, paint: impl Fn(f64) -> Option<String>, place: Place) -> Vec<Item> {
+        if slopes.steep.is_empty() {
+            return Vec::new();
+        }
         // Outlines of the same shade are one, in 64 shades.
         let mut shades: Vec<(i32, String)> = Vec::new();
         let mut edges = corners(runs);
@@ -412,8 +415,12 @@ impl Solid {
             let near = |p: Pt, q: Pt| self.seen(b, [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0], z(0)).1;
             edges.sort_by(|a, b| near(a.0, a.1).total_cmp(&near(b.0, b.1)));
         }
+        // Seen from the front, the back's steps go away from the viewer.
+        let steps = slopes.steep.len();
+        let away = back && self.turned[2][2] > 0.0;
         for (p, q, out, [from, to]) in edges {
-            for (step, &steep) in slopes.steep.iter().enumerate() {
+            for step in (0..steps).map(|i| if away { steps - 1 - i } else { i }) {
+                let steep = slopes.steep[step];
                 let long = steep.hypot(1.0);
                 let normal = [out[0] * steep / long, out[1] * steep / long, if back { -1.0 } else { 1.0 } / long];
                 if raised && !self.shows(normal, [(p[0] + q[0] - b.w) / 2.0, (p[1] + q[1] - b.h) / 2.0], z(step)) {
