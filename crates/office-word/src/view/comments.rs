@@ -1084,6 +1084,16 @@ impl WordView {
         self.comments = Some(Box::new(Comments::new(tag, self)));
     }
 
+    /// Finds the file's comments again, once the edits made after it was saved are back in it. An edit to a paragraph
+    /// that has a marker never is one of those ([`Self::comments_made`]), so the markers say where they are.
+    pub(super) fn comments_reread(&mut self) {
+        let Some((said, moved)) = self.comments_version() else { return };
+        self.comments_start();
+        if let Some(c) = &mut self.comments {
+            c.version = (said, moved + 1);
+        }
+    }
+
     /// Follows a change of the relay's (`settled`), or one of this copy's put on again after it.
     /// Returns whether it changed a paragraph that a comment has a marker in once it's saved.
     pub(super) fn comments_follow(&mut self, extra: &Value, back: &[WStep], steps: &[WStep], settled: bool) -> bool {

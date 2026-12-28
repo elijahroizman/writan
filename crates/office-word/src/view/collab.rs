@@ -250,6 +250,7 @@ impl WordView {
         if !collab::journal_apply(self, op) {
             return false;
         }
+        self.comments_reread();
         self.others_changed = true;
         self.stale = true;
         self.revision += 1;
