@@ -37,6 +37,7 @@ mod rich;
 mod rules;
 mod slicers;
 pub(crate) mod sort;
+pub mod spark_edit;
 mod sparks;
 pub mod subtotal;
 mod table_look;
@@ -703,6 +704,9 @@ pub struct CellInfo {
     /// The table the cell is in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub table: Option<TableView>,
+    /// It has a sparkline.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub spark: bool,
     /// Its formula wasn't worked out again: it shows the result stored in the file.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub kept: bool,
@@ -2184,6 +2188,15 @@ impl SheetsView {
     }
 
     /// A cell, as the formula bar and inspector see it.
+    fn has_spark(&self, sheet: usize, at: CellRef) -> bool {
+        match self.grids.get(&sheet) {
+            Some(grid) => grid.sparks.iter().flat_map(sparks::Sparks::cells).any(|c| c == at),
+            None => {
+                self.sheets().get(sheet).is_some_and(|s| sparks::read(&self.doc, s).iter().flat_map(sparks::Sparks::cells).any(|c| c == at))
+            }
+        }
+    }
+
     pub fn cell_info(&self, sheet: usize, at: CellRef) -> CellInfo {
         let f = format_of(&self.doc, sheet, at);
         let s = self.sheets().get(sheet);
@@ -2220,6 +2233,7 @@ impl SheetsView {
             validation: rule.as_ref().map(|v| v.info(&self.doc, sheet, at, self.now)),
             validation_rule: rule.map(|v| v.spec(crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default())),
             table: self.table_at(sheet, at),
+            spark: self.has_spark(sheet, at),
             kept: self.kept(sheet, at),
             link: self.link_at(sheet, at),
         }

@@ -1704,6 +1704,48 @@ try {
     })
     const { phases, ...rest } = stats
     console.log(JSON.stringify({ type, appMs, ...rest, mainThread: phases ? summarizeMainThread(phases) : null, errors: logs, failures }, null, 2))
+  } else if (type === 'xlsx-sparklines') {
+    // Making a sparkline for each of 1,000 rows, coloring them, and typing in the cells they show.
+    await open(page, target ?? `${root}generated/normal-sheet.xlsx`)
+    await page.waitForFunction(() => window.__sheets)
+    const stats = await page.evaluate(async () => {
+      const e = window.__sheets
+      const probe = window.__perfProbe
+      // A build from before they could be made.
+      if (!e.changeSparks) return { sparksMs: null, recolorMs: null, sparkEditMs: null }
+      await e.loadCommands()
+      const at = e.sheets.length
+      e.run({ cmd: 'addSheet' })
+      const rows = Array.from({ length: 1000 }, (_, r) => Array.from({ length: 12 }, (_, c) => ((r + 3) * (c * c + 1)) % 23 - 6).join('\t'))
+      e.run({ cmd: 'paste', sheet: at, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, text: rows.join('\n') })
+      e.run({ cmd: 'select', sheet: at, anchor: [0, 12], focus: [0, 12] })
+      const frame = () => new Promise((done) => requestAnimationFrame(() => setTimeout(done)))
+      const change = (op) => {
+        const out = e.changeSparks(op, at)
+        if (out && 'error' in out) throw Error(out.error)
+      }
+      const times = { sparks: [], recolor: [], edit: [] }
+      const phases = {}
+      const time = async (name, act) => {
+        const t = await probe.measure(async () => { act(); await frame() })
+        phases[`${name}${times[name].length}`] = t.mainThread
+        times[name].push(t.ms)
+      }
+      const range = { r0: 0, c0: 12, r1: 0, c1: 12 }
+      await frame()
+      for (let i = 0; i < 5; i++) {
+        await time('sparks', () => change({ spark: 'add', data: 'A1:L1000', to: 'M1:M1000', kind: 'column' }))
+        await time('recolor', () => change({ spark: 'set', range, patch: { marks: { high: true }, colors: { series: i % 2 ? '4472C4' : '00B050' } } }))
+        for (let k = 0; k < 3; k++) await time('edit', () => e.run({ cmd: 'input', sheet: at, row: k, col: 3, text: String(30 + i) }))
+        if (e.sparksOf(at)[0]?.count !== 1000) throw Error('Expected 1,000 sparklines')
+        change({ spark: 'clear', range, groups: true })
+        await frame()
+      }
+      const middle = (t) => t.sort((a, b) => a - b)[Math.floor(t.length / 2)]
+      return { sparksMs: middle(times.sparks), recolorMs: middle(times.recolor), sparkEditMs: middle(times.edit), phases }
+    })
+    const { phases, ...rest } = stats
+    console.log(JSON.stringify({ type, appMs, ...rest, mainThread: phases ? summarizeMainThread(phases) : null, errors: logs, failures }, null, 2))
   } else if (type === 'xlsx-slicers') {
     // Typing beside the slicers of a 5,000-row table, which are drawn again after each edit, and filtering it.
     await open(page, target ?? `${root}generated/slicers-sheet.xlsx`)

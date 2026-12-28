@@ -22,7 +22,7 @@ fn say(e: &mut Element, name: &str, text: String) {
 }
 
 /// A group with the sparklines `to` makes of each of its own, or `None` when that's none.
-fn with_sparks(group: &Element, to: &mut dyn FnMut(CellRef, &str) -> Vec<Spark>) -> Option<Element> {
+pub(super) fn with_sparks(group: &Element, to: &mut dyn FnMut(CellRef, &str) -> Vec<Spark>) -> Option<Element> {
     let mut group = group.clone();
     let mut any = false;
     for list in group.elements_mut().filter(|e| e.local == "sparklines") {
@@ -51,6 +51,10 @@ fn own(f: &str, sheet: &str) -> String {
 }
 
 impl SheetsView {
+    pub fn has_sparks(&self, sheet: usize) -> bool {
+        !self.sparks(sheet).is_empty()
+    }
+
     fn sparks(&self, sheet: usize) -> Vec<&Element> {
         self.sheets().get(sheet).and_then(|s| s.origin.get()).map_or(Vec::new(), |root| Place::Spark.all(root))
     }
@@ -115,6 +119,35 @@ impl SheetsView {
         (rules, all)
     }
 
+    /// Has the sparklines of filled cells go on, each about the cells beside it and in the group of the one it's made
+    /// of, in place of the ones there. `from` says which cell each is filled from.
+    pub(super) fn sparks_filled(&self, sheet: usize, from: &[(CellRef, CellRef)]) -> Vec<RuleMove> {
+        let mut rules = Vec::new();
+        let by = |a: CellRef, b: CellRef| (i64::from(a.row) - i64::from(b.row), i64::from(a.col) - i64::from(b.col));
+        for g in self.sparks(sheet) {
+            let mut changed = false;
+            let now = with_sparks(g, &mut |at, f| {
+                let gone = from.iter().any(|(to, _)| *to == at);
+                let own = if gone { None } else { Some((at, f.to_string())) };
+                let made = from.iter().filter(|(_, source)| *source == at).map(|(to, _)| (*to, shifted(f, by(*to, at))));
+                let all: Vec<Spark> = own.into_iter().chain(made).take(MAX).collect();
+                changed |= gone || all.len() > 1;
+                all
+            });
+            if changed {
+                rules.push(RuleMove {
+                    sheet,
+                    place: Place::Spark,
+                    at: None,
+                    from: vec![g.clone()],
+                    to: now.into_iter().collect(),
+                    set: false,
+                });
+            }
+        }
+        rules
+    }
+
     /// The sparklines on cut cells go along, the ones where those go are replaced, and what any shows of them is
     /// where they are now.
     pub(super) fn sparks_following(&self, m: &MovedRange, from: usize, to: usize) -> Vec<RuleMove> {
@@ -177,12 +210,52 @@ pub(super) fn sparks_now(was: &Element, now: &[Element], live: &[&Element]) -> O
     };
     let (before, after) = (all(was), now.iter().flat_map(all).collect::<Vec<_>>());
     let same = bare(was);
-    let there = live.iter().find(|g| bare(g) == same && all(g).iter().any(|s| before.contains(s)))?;
+    let shares = |g: &&&Element| all(g).iter().any(|s| before.contains(s));
+    // One that looks the same, or that someone has changed the look of since.
+    let there = live.iter().filter(shares).find(|g| bare(g) == same).or_else(|| live.iter().find(shares))?;
     let mut new: Vec<Spark> = after.iter().filter(|s| !before.contains(s)).cloned().collect();
     let kept: Vec<Spark> = all(there).into_iter().filter(|s| !before.contains(s) || after.contains(s)).collect();
     new.retain(|n| !kept.iter().any(|k| k.0 == n.0));
     // In the place of the first of them.
     let mut list = Some(kept.into_iter().chain(new).collect::<Vec<_>>());
-    let to = with_sparks(there, &mut |_, _| list.take().unwrap_or_default());
+    let look = match now {
+        [now] if bare(now) != same => restyled(was, now, there),
+        _ => (*there).clone(),
+    };
+    let to = with_sparks(&look, &mut |_, _| list.take().unwrap_or_default());
     Some((vec![(*there).clone()], to.into_iter().collect()))
+}
+
+/// The group `there`, with what differs in how `now` looks from `was`.
+fn restyled(was: &Element, now: &Element, there: &Element) -> Element {
+    let mut out = there.clone();
+    let own = |g: &Element| -> Vec<(String, String)> {
+        g.attrs.iter().filter(|a| !a.is_ns_decl() && a.local != "uid").map(|a| (a.local.to_string(), a.value.clone())).collect()
+    };
+    let (before, after) = (own(was), own(now));
+    for (name, _) in before.iter().filter(|(name, _)| !after.iter().any(|a| a.0 == *name)) {
+        out.attrs.retain(|a| a.is_ns_decl() || a.local != *name.as_str());
+    }
+    for (name, value) in after.iter().filter(|a| !before.contains(a)) {
+        out.set_attr("", name, value.clone());
+    }
+    // Its colors, and the cells with its dates.
+    let parts = |g: &Element| g.elements().filter(|e| e.local != "sparklines").map(|e| e.local.to_string()).collect::<Vec<_>>();
+    let part = |g: &Element, name: &str| g.elements().find(|e| e.local == *name).cloned();
+    for name in parts(now).iter().chain(parts(was).iter().filter(|n| !parts(now).contains(n))) {
+        let (old, new) = (part(was, name), part(now, name));
+        if old.as_ref().map(Element::to_xml_string) == new.as_ref().map(Element::to_xml_string) {
+            continue;
+        }
+        let at = out.children.iter().position(|n| matches!(n, Node::Element(e) if e.local == *name.as_str()));
+        out.children.retain(|n| !matches!(n, Node::Element(e) if e.local == *name.as_str()));
+        if let Some(new) = new {
+            // A part it hadn't goes after the ones that come before it in `now`.
+            let first: Vec<String> = parts(now).into_iter().take_while(|p| p != name).collect();
+            let after = |n: &Node| matches!(n, Node::Element(e) if first.contains(&e.local.to_string()));
+            let at = at.unwrap_or_else(|| out.children.iter().rposition(after).map_or(0, |i| i + 1));
+            out.children.insert(at, Node::Element(new));
+        }
+    }
+    out
 }

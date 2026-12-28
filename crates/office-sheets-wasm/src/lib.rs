@@ -744,6 +744,12 @@ impl SheetsDoc {
         self.view.pivot_in(sheet, cells(r0, c0, r1, c1))
     }
 
+    /// Whether any sheet has a sparkline.
+    #[wasm_bindgen(js_name = hasSparks)]
+    pub fn has_sparks(&self) -> bool {
+        (0..self.view.sheets().len()).any(|i| self.view.has_sparks(i))
+    }
+
     /// Whether the workbook has slicers or timelines.
     #[wasm_bindgen(js_name = hasSlicers)]
     pub fn has_slicers(&self) -> bool {

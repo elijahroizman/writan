@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use office_core::model::{CellRef, InlineFlag, Range, Sheet, Value};
 
 use super::commands::{move_formula_edits, rewrite_formula};
-use super::{SheetSel, SheetsView};
+use super::{CStep, SheetSel, SheetsView};
 use crate::dates::{from_serial, to_serial, DateSystem, DateTime};
 use crate::{format_of, numfmt, SheetFormulas, MAX_COLS, MAX_ROWS};
 
@@ -155,6 +155,9 @@ impl SheetsView {
         // Compute every destination cell's new value, formula, and style.
         let mut planned: HashMap<CellRef, FilledCell> = HashMap::new();
         let mut dest_cells: Vec<CellRef> = Vec::new();
+        // Which cell each is filled from, where a sparkline may be.
+        let sparks = self.has_sparks(sheet);
+        let mut filled_from: Vec<(CellRef, CellRef)> = Vec::new();
         match dir {
             FillDir::Down | FillDir::Up => {
                 let row_iter: Vec<u32> = (dest_range.start.row..=dest_range.end.row).collect();
@@ -169,6 +172,9 @@ impl SheetsView {
                         let cell = generate_cell(&series, lane, src_idx, pos, dest);
                         planned.insert(dest, cell);
                         dest_cells.push(dest);
+                        if sparks {
+                            filled_from.push((dest, CellRef::new(source.start.row + src_idx as u32, col)));
+                        }
                     }
                 }
             }
@@ -185,6 +191,9 @@ impl SheetsView {
                         let cell = generate_cell(&series, lane, src_idx, pos, dest);
                         planned.insert(dest, cell);
                         dest_cells.push(dest);
+                        if sparks {
+                            filled_from.push((dest, CellRef::new(row, source.start.col + src_idx as u32)));
+                        }
                     }
                 }
             }
@@ -193,6 +202,7 @@ impl SheetsView {
         // Filling down a filtered list fills the rows that show, as in Excel.
         let out = self.filtered_out(sheet, dest_range.start.row..=dest_range.end.row);
         dest_cells.retain(|c| !out.contains(&c.row));
+        filled_from.retain(|(to, _)| !out.contains(&to.row));
         let mut all_cells = dest_cells;
         all_cells.extend(outside.keys().copied());
         all_cells.sort_unstable();
@@ -233,9 +243,17 @@ impl SheetsView {
         };
         self.sel = new_sel;
 
-        if let Some(step) = step {
+        let mut steps: Vec<CStep> = step.into_iter().collect();
+        if !steps.is_empty() {
             self.cells_changed(sheet, &all_cells);
-            self.record(vec![step], before);
+        }
+        let rules = self.sparks_filled(sheet, &filled_from);
+        if !rules.is_empty() {
+            steps.push(self.followed(&[], &rules));
+            self.changed(Some(sheet));
+        }
+        if !steps.is_empty() {
+            self.record(steps, before);
             true
         } else {
             // Even when destination cells already held identical values, selection still updates.
