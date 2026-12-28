@@ -762,7 +762,7 @@ mod tests {
         let view = ask(&mut v, json!({ "spark": "at", "range": "G1:G1" }));
         assert_eq!((&view["axis"], &view["data"]), (&json!(true), &json!("A1:E2")));
         done(&mut v, json!({ "spark": "move", "range": "G1:G1", "data": "A1:E2", "to": "H1:H2" }));
-        assert_eq!(groups(&mut v), ["line: H1=$A$2:$E$2 H2=$A$1:$E$1"]);
+        assert_eq!(groups(&v), ["line: H1=$A$2:$E$2 H2=$A$1:$E$1"]);
         for (data, to) in [("A1:E1", "XFE1"), ("A1:E1", "G1048577"), ("A1048570:A1048577", "G1")] {
             let out = ask(&mut v, json!({ "spark": "add", "data": data, "to": to, "kind": "line" }));
             assert!(out["error"].is_string(), "{data} {to}");
