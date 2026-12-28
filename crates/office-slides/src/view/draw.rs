@@ -23,6 +23,7 @@ use super::heads::{self, Heads};
 use super::letters::{self, Ink, Lines, Looks};
 use super::math::Equations;
 use super::outline;
+use super::solid::Solid;
 use super::table_style::{self, CellFills, TableStyles};
 use super::text::{self, emu_px, Body, Cascade, Paint, TextFlow};
 
@@ -153,7 +154,25 @@ pub struct Look {
     /// The line's arrowheads.
     pub(super) heads: Heads,
     pub(super) effects: Effects,
+    pub(super) solid: Option<Solid>,
     pub text_color: Option<Color>,
+}
+
+impl Look {
+    /// About the color it's filled with, if that can be told.
+    fn color(&self) -> Option<Rgba> {
+        if let Some(rich) = &self.rich_fill {
+            return rich.average();
+        }
+        let css = self.fill.as_deref()?;
+        if let Some(rgb) = css.strip_prefix('#').and_then(Rgb::parse) {
+            return Some(Rgba { rgb, alpha: 1.0 });
+        }
+        let mut n = css.strip_prefix("rgba(")?.strip_suffix(')')?.split(',').filter_map(|v| v.trim().parse::<f64>().ok());
+        let mut next = || n.next();
+        let (red, green, blue, alpha) = (next()?, next()?, next()?, next()?);
+        Some(Rgba { rgb: Rgb(red as u8, green as u8, blue as u8), alpha })
+    }
 }
 
 /// Per-slide resolved context shared across every frame drawn on that slide.
@@ -319,7 +338,20 @@ impl Drawer<'_, '_, '_> {
                 })
                 .unwrap_or_default(),
         };
-        Look { fill, line, rich_fill, rich_line, heads, effects, text_color }
+        // As with effects, its own scene or 3-D look before the theme's.
+        let solid = {
+            let own = own_effects.into_iter().chain(inherited("effectRef").copied());
+            let own = |name: &str| own.clone().find_map(|s| s.child(ns::A, name));
+            let (mut scene, mut look, mut with) = (own("scene3d"), own("sp3d"), None);
+            if scene.is_none() && look.is_none() {
+                let reference = style.and_then(|s| s.child(ns::A, "effectRef"));
+                if let Some(e) = reference.and_then(|e| fills::theme_look(paint, "effectStyleLst", e.attr("idx")?.parse().ok()?)) {
+                    (scene, look, with) = (e.child(ns::A, "scene3d"), e.child(ns::A, "sp3d"), reference.and_then(Color::in_drawingml));
+                }
+            }
+            Solid::parse(paint, scene, look, with.as_ref())
+        };
+        Look { fill, line, rich_fill, rich_line, heads, effects, solid, text_color }
     }
 
     /// Draws a frame. `id` is the top-level frame it belongs to (for selecting it), if any.
@@ -382,7 +414,13 @@ impl Drawer<'_, '_, '_> {
                     }
                     let filled = !connector && (look.fill.is_some() || look.rich_fill.is_some());
                     let builds = sctx.animated_text.contains(&f.id);
-                    self.affected::<DIAGRAM>(&look.effects, Drawn { shape, text: words, filled, builds }, &b, &mut items);
+                    let mut drawn = Drawn { shape, text: words, filled, builds };
+                    // Flat while its text is edited, as in PowerPoint.
+                    if let Some(solid) = look.solid.as_ref().filter(|_| !connector && self.caret.is_none_or(|(id, _)| id != f.id)) {
+                        let size = |s| self.ctx.styles.get(StyleId(s)).font.size as f64 / 100.0;
+                        drawn = solid.draw(drawn, look.color(), &b, &size);
+                    }
+                    self.affected::<DIAGRAM>(&look.effects, drawn, &b, &mut items);
                 }
             }
             // Most pictures, which need none of what's below.
@@ -407,7 +445,11 @@ impl Drawer<'_, '_, '_> {
                 let size = if picture.tiles() { self.graphics.picture_size(self.doc, &image.media) } else { None };
                 look.rich_fill = Some(Rich::Picture(picture));
                 self.outline(f, &b, &look, false, Some(Found { media: image.media.clone(), size }), &mut shape);
-                self.affected::<DIAGRAM>(&look.effects, Drawn { shape, text: Vec::new(), filled: true, builds: false }, &b, &mut items);
+                let mut drawn = Drawn { shape, text: Vec::new(), filled: true, builds: false };
+                if let Some(solid) = &look.solid {
+                    drawn = solid.draw(drawn, None, &b, &|_| 0.0);
+                }
+                self.affected::<DIAGRAM>(&look.effects, drawn, &b, &mut items);
             }
             FrameContent::Table { .. } | FrameContent::Raw { .. } if DIAGRAM => return,
             FrameContent::Table { table } => self.table(sctx, part, table, &b, &mut items),
@@ -1039,17 +1081,22 @@ pub struct ShapeArt {
     pub line_width: f64,
     filled: bool,
     effects: Effects,
+    solid: Option<(Solid, Option<Rgba>)>,
     b: Boxed,
 }
 
 impl ShapeArt {
     /// All the shape draws, with `text` in it: its shadow, glow, soft edges and reflection too.
     pub fn with(self, ctx: &Ctx, text: Vec<Item>) -> Vec<Item> {
-        if self.effects.none() {
-            return self.items.into_iter().chain(text).collect();
-        }
         let size = |s| ctx.styles.get(StyleId(s)).font.size as f64 / 100.0;
-        self.effects.draw::<false>(Drawn { shape: self.items, text, filled: self.filled, builds: false }, &self.b, &size)
+        let mut drawn = Drawn { shape: self.items, text, filled: self.filled, builds: false };
+        if let Some((solid, fill)) = &self.solid {
+            drawn = solid.draw(drawn, *fill, &self.b, &size);
+        }
+        if self.effects.none() {
+            return drawn.shape.into_iter().chain(drawn.text).collect();
+        }
+        self.effects.draw::<false>(drawn, &self.b, &size)
     }
 }
 
@@ -1081,7 +1128,9 @@ pub fn paint_shape(
     };
     let mut items = Vec::new();
     let rect = d.outline(&frame, &b, &look, connector, found, &mut items);
+    let color = look.color();
     Some(ShapeArt {
+        solid: look.solid.filter(|_| !connector).map(|s| (s, color)),
         items,
         text_rect: rect.unwrap_or_else(|| d.text_rect(&frame, &b)),
         text_color: look.text_color.map(|c| sctx.paint.color(&c)),
@@ -1329,7 +1378,7 @@ fn plain_picture(f: &Frame) -> bool {
         let bare = |e: Option<&Element>, names: &[&str]| e.is_none_or(|e| names.iter().all(|n| e.child(ns::A, n).is_none()));
         let fill = o.child(ns::P, "blipFill");
         o.child(ns::P, "style").is_none()
-            && bare(o.child(ns::P, "spPr"), &["custGeom", "effectLst", "effectDag"])
+            && bare(o.child(ns::P, "spPr"), &["custGeom", "effectLst", "effectDag", "scene3d", "sp3d"])
             && bare(fill, &["tile"])
             && bare(fill.and_then(|e| e.child(ns::A, "blip")), &["alphaModFix", "grayscl", "biLevel", "duotone", "lum"])
             && fill.is_none_or(|e| e.attr("rotWithShape").is_none())
