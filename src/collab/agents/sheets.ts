@@ -32,7 +32,6 @@ const AMOUNTS = ['fixed', 'percent', 'deviation', 'standardError', 'custom']
 const SIDES = ['both', 'plus', 'minus']
 const chartKind = { type: 'string', enum: CHART_KINDS, description: 'combo: columns with the last series as a line, to change by series. bubble takes columns of x, y and size; stock takes high, low, close, with open or volume and open before them.' }
 const COMMENT_ACTIONS = ['add', 'add_note', 'reply', 'edit', 'resolve', 'reopen', 'delete', 'show', 'hide']
-const SUBTOTALS = { sum: 9, count: 3, average: 1, max: 4, min: 5, product: 6, count_numbers: 2, stdev: 7, stdevp: 8, var: 10, varp: 11 }
 const ERRORS: Record<string, ErrorsAs> = { shown: 'shown', blank: 'blank', dashes: 'dashes', na: 'notAvailable' }
 const COMMENTS: Record<string, CommentsAs> = { none: 'none', at_end: 'atEnd', on_sheet: 'onSheet' }
 const sheetName = { type: 'string', description: '1 to 31 characters, without \\ / ? * [ ] or :.' }
@@ -149,31 +148,11 @@ export const SHEETS_TOOLS: Tool[] = [
         columns: { type: 'string', description: 'Like "B:D".' },
         group: { type: 'boolean', description: 'true puts them in a new group, false takes them out of their innermost one.' },
         folded: { type: 'boolean', description: 'Folds the group they’re in, or opens it.' },
-        outline: { type: 'string', enum: ['auto', 'clear'], description: 'auto groups what the sheet’s formulas add up, in place of its groups. clear takes every group away.' },
+        outline: { type: 'string', enum: ['clear'], description: 'Takes every group away.' },
         total_rows: { type: 'string', enum: ['above', 'below'], description: 'Where the row that adds a group up is.' },
         total_columns: { type: 'string', enum: ['left', 'right'], description: 'The same for columns.' },
       },
       required: ['document'],
-    },
-  },
-  {
-    name: 'subtotals',
-    description: 'Excel: adds a row of subtotals to a list wherever the value in a column changes, and a grand total, in groups. Sort the list by that column first.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        document: doc,
-        sheet,
-        cell: { type: 'string', description: 'Any cell of the list, like "A1".' },
-        by: { type: 'string', description: 'The column whose values make the groups, like "A".' },
-        columns: { type: 'array', items: { type: 'string' }, description: 'The columns to add up, like ["C", "D"].' },
-        function: { type: 'string', enum: Object.keys(SUBTOTALS), description: 'Default sum.' },
-        keep: { type: 'boolean', description: 'Keeps the subtotals there and adds these inside them. Otherwise they’re replaced.' },
-        totals: { type: 'string', enum: ['above', 'below'], description: 'Default below.' },
-        page_breaks: { type: 'boolean', description: 'Starts each group on a new page.' },
-        remove: { type: 'boolean', description: 'Takes all the list’s subtotals out instead.' },
-      },
-      required: ['document', 'cell'],
     },
   },
   {
@@ -898,25 +877,9 @@ function runTool(e: SheetsEngine, name: string, args: Args, author: string): Ans
       })
       return { text: `${hidden === undefined ? 'Set' : hidden ? 'Hid' : 'Showed'} ${[cols && `columns ${cols}`, rows && `rows ${rows}`].filter(Boolean).join(' and ')}.` }
     }
-    case 'subtotals': {
-      const range = rangeOf(need(str(args, 'cell'), 'a cell of the list'))
-      const run = (cmd: Record<string, unknown> & { cmd: string }) => {
-        const out = e.run<{ error?: string } | null>({ ...cmd, sheet: s, range })
-        if (out?.error) throw new ToolError(out.error)
-      }
-      if (bool(args, 'remove')) run({ cmd: 'removeSubtotals' })
-      else {
-        const by = columnIndex(need(str(args, 'by'), 'by, the column whose values make the groups'))
-        const columns = Array.isArray(args.columns) ? args.columns.map((c) => columnIndex(String(c))) : []
-        const name = str(args, 'function') ?? 'sum'
-        if (!(name in SUBTOTALS)) throw new ToolError(`function is ${Object.keys(SUBTOTALS).join(', ')}.`)
-        run({ cmd: 'subtotal', how: { by, columns, function: SUBTOTALS[name as keyof typeof SUBTOTALS], replace: !bool(args, 'keep'), breaks: !!bool(args, 'page_breaks'), above: str(args, 'totals') === 'above' } })
-      }
-      const plan = e.subtotalPlan(range, s)
-      return { text: `${bool(args, 'remove') ? 'Took the subtotals out' : 'Added subtotals'}.${'error' in plan ? '' : ` The list is ${plan.range} now.`}` }
-    }
     case 'group_rows_columns': {
       const outline = str(args, 'outline')
+      if (outline !== undefined && outline !== 'clear') throw new ToolError('outline is clear.')
       const totals = [[true, str(args, 'total_rows'), 'above'], [false, str(args, 'total_columns'), 'left']] as const
       if (outline || totals.some((t) => t[1])) {
         const tell = (cmd: Record<string, unknown> & { cmd: string }) => {
@@ -926,7 +889,7 @@ function runTool(e: SheetsEngine, name: string, args: Args, author: string): Ans
         if (str(args, 'rows') || str(args, 'columns')) throw new ToolError('outline, total_rows and total_columns are for the whole sheet. Give them without rows or columns.')
         grouped(e, () => {
           for (const [rows, where, first] of totals) if (where) tell({ cmd: 'setSummary', rows, first: where === first })
-          if (outline) tell(outline === 'clear' ? { cmd: 'clearOutline' } : { cmd: 'autoOutline', range: null })
+          if (outline) tell({ cmd: 'clearOutline' })
         })
         const { rowGroups, colGroups } = e.geometryOf(s).info
         const now = [rowGroups && `rows: ${groupList(rowGroups, true)}`, colGroups && `columns: ${groupList(colGroups, false)}`].filter(Boolean)
