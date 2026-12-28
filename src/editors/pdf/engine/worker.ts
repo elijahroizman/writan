@@ -3,6 +3,7 @@
 // the visible pages always comes before thumbnails or search, and the editor can cancel work
 // for pages that scrolled away before it starts.
 
+import { BOLD_NAME, ITALIC_NAME, PLAIN_NAME } from './fontNames'
 import { rectangles } from './paths'
 import { PdfiumNative } from '@embedpdf/engines/pdfium'
 import type { PdfAnnotationObject, PdfDocumentObject, PdfPageObject, PdfBookmarkObject, PdfLinkTarget, PdfWidgetAnnoObject, Rect } from '@embedpdf/models'
@@ -1919,10 +1920,6 @@ function documentTextStats(checkLayout = false): PageTextStats[] {
 
 const RTL_CHAR = /[֐-ࣿיִ-﷿ﹰ-﻿]/
 const LTR_CHAR = /[A-Za-z0-9À-ɏͰ-ϿЀ-ӿ]/
-const BOLD_NAME = /bold|black|heavy|semibold|demibold|demi\b|extrabold|ultrabold|[-,](bd|de|dm|hv|blk)$|\.bi?$/i
-/** Names that settle it: PDFium reads a font's weight off how thick its stems are, and gets it wrong. */
-const PLAIN_NAME = /regular|roman|book|light|medium|normal|[-,](rg|me|lt|bk)$/i
-const ITALIC_NAME = /italic|oblique|kursiv|\.b?i$/i
 /** PDF's 14 standard fonts and common PostScript names, as the fonts Word documents use. */
 const KNOWN_FONTS: Record<string, string> = {
   helvetica: 'Arial',
