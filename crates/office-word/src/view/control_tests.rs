@@ -420,9 +420,11 @@ fn controls_in_a_text_box_hold_too() {
 #[test]
 fn nothing_in_a_control_changes_until_its_code_is_here() {
     let page = sdt(r#"<w:docPartObj><w:docPartGallery w:val="Page Numbers (Top of Page)"/></w:docPartObj>"#, &para("1"));
-    let mut v = open(&(page + &para("end")));
+    let mut v = open(&(para("before") + &page + &para("end")));
     assert!(!on_demand::needed(&v.doc));
     office_engine::on_demand::set_here(false);
+    // What's beside one isn't in it.
+    assert!(v.delete_blocks(&[], 0, 0).is_ok() && v.refused() == 0);
     caret(&mut v, &[0], "1");
     v.insert_text("X");
     assert!(v.refused() == 1 && on_demand::wanted());

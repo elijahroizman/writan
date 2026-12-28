@@ -121,22 +121,23 @@ pub(super) fn fillable(blocks: &[Block]) -> bool {
 
 /// Whether what's at `path` is in a control, or has one in it.
 fn near(blocks: &[Block], path: &Path) -> bool {
-    let at = |path: &Path| pos::blocks_at(blocks, path.container()).and_then(|b| b.get(path.block() as usize));
-    let in_line = |b: &Block| matches!(b, Block::Paragraph(p) if has_marks(p));
+    let block = pos::blocks_at(blocks, path.container()).and_then(|b| b.get(path.block() as usize));
+    block.is_some_and(|b| marks::held(b).next().is_some() || matches!(b, Block::Paragraph(p) if has_marks(p))) || in_cell(blocks, path)
+}
+
+/// Whether there's a control around a cell that `path` is in, or around that one's table.
+fn in_cell(blocks: &[Block], path: &Path) -> bool {
     let mut path = path.clone();
-    loop {
-        if at(&path).is_some_and(|b| marks::held(b).next().is_some() || in_line(b)) {
-            return true;
-        }
-        let Some((table, row, col)) = path.cell() else { return false };
-        if let Some(Block::Table(t)) = at(&table) {
+    while let Some((table, row, col)) = path.cell() {
+        if let Some(b @ Block::Table(t)) = pos::blocks_at(blocks, table.container()).and_then(|b| b.get(table.block() as usize)) {
             let cell = t.rows.get(row as usize).and_then(|r| r.cells.get(col as usize));
-            if cell.is_some_and(|c| marks::around(c).next().is_some()) {
+            if marks::held(b).next().is_some() || cell.is_some_and(|c| marks::around(c).next().is_some()) {
                 return true;
             }
         }
         path = table;
     }
+    false
 }
 
 impl WordView {
@@ -179,10 +180,10 @@ impl WordView {
             // What's put in between two blocks of a control goes in it too.
             let list = pos::blocks_at(blocks, &s.container).unwrap_or(&[]);
             let beside = [s.index.checked_sub(1), Some(s.index + s.inserted.len() as u32)];
-            let held = |i: Option<u32>| i.and_then(|i| list.get(i as usize)).is_some_and(|b| marks::held(b).next().is_some());
+            let [before, after] = beside.map(|i| marks::key(marks::held(list.get(i? as usize)?).next()?));
             s.removed.iter().chain(&s.inserted).any(marked)
-                || near(blocks, &Path([&s.container[..], &[s.index]].concat()))
-                || s.removed.is_empty() && beside.into_iter().all(held)
+                || in_cell(blocks, &Path([&s.container[..], &[s.index]].concat()))
+                || s.removed.is_empty() && before.is_some() && before == after
         });
         touched && on_demand::guard_controls(self, story, splices)
     }
