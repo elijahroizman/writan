@@ -574,11 +574,11 @@ pub fn answer(v: &mut SheetsView, host: &mut dyn Measurer, ask: Ask) -> Result<V
             v.grid(sheet);
             let mut slide = v.slide_of(sheet, &ids);
             slide.select_frames(ids);
-            json!(slide.copy_frames())
+            json!(slide.copy_shapes())
         }
         Ask::Paste { sheet, shapes, x, y } => {
             let ids = v.on_a_slide(sheet, &[], |s| {
-                if !x.is_finite() || !y.is_finite() || !s.paste_frames(&shapes) {
+                if !x.is_finite() || !y.is_finite() || !s.paste_shapes(&shapes) {
                     return false;
                 }
                 let boxes = s.selected_boxes(host);
