@@ -137,7 +137,7 @@ export function splitLeg(path: Path, leg: number): Path {
     const [d, e] = [half(a, b), half(b, c)]
     two = [{ to: half(d, e), curve: [a, d] }, { to, curve: [e, c] }]
   } else two = [{ to: half(from, to) }, { to }]
-  return { ...path, legs: path.legs.toSpliced(leg, 1, ...two) }
+  return { ...path, legs: [...path.legs.slice(0, leg), ...two, ...path.legs.slice(leg + 1)] }
 }
 
 /** Without point `i`, which isn't its first. */

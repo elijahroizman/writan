@@ -980,15 +980,18 @@ fn axes(
         (None, _) => names::SHARE * if bar { b.w } else { b.h },
     };
     let beside = (beside - cat_px * 0.5).max(cat_px * if bar { 3. } else { 1.2 });
+    let groups = office_core::formats::pptx::chart_table::groups(plot);
     let names = if scatter || !x_shown || val_of(x_axis, "tickLblPos") == Some("none") {
         None
     } else if bar {
         let skip = x_axis.and_then(|a| number(a, "tickLblSkip")).map_or(1, |v| v as usize);
         let height = inner.map_or(b.h - room[1] - room[3], |p| p.h);
-        Some(Names::beside(ctx, cat_style, n, name, skip, height.max(1.) / n as f64, beside))
+        let slot = height.max(1.) / n as f64;
+        Some(Names::beside(ctx, cat_style, n, name, skip, slot, beside).grouped(ctx, cat_style, &groups, n, slot))
     } else {
         let width = inner.map_or(b.w - room[0] - room[2], |p| p.w);
-        Some(Names::along(ctx, cat_style, x_axis, n, name, width.max(1.) / n as f64, beside))
+        let slot = width.max(1.) / n as f64;
+        Some(Names::along(ctx, cat_style, x_axis, n, name, slot, beside).grouped(ctx, cat_style, &groups, n, slot))
     };
     if let Some(names) = &names {
         room[cat_side] = room[cat_side].max(names.room);
@@ -1102,6 +1105,8 @@ fn axes(
             };
             let edge = [b.x, b.y, b.x + b.w, b.y + b.h][cat_side];
             names.draw(ctx, bar, edge, cat_side >= 2, at, &mut labels);
+            let rule = x_axis.and_then(|a| texts.rule(a)).unwrap_or_else(|| Rule::plain(&ink));
+            names.draw_groups(ctx, (bar, edge, cat_side >= 2), at, &rule, &mut labels);
         }
         let band = if !date && columns && xhi > xlo { 1. / (xhi - xlo) } else { 1. / n as f64 };
         if g.local == "stockChart" && stack.len() >= 3 {

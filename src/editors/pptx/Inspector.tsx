@@ -83,7 +83,7 @@ import { languages } from '../../lib/region'
 import { LinkedExcelSection } from '../../links/LinkedExcelSection'
 import type { ExcelLink, ExcelLinksController } from '../../links/excelLinks'
 import { MathInspectorSection } from '../../math/MathInspectorSection'
-import { CHART_KINDS, freshName, pasted, tableOf } from './chartKinds'
+import { CHART_KINDS, pasted, tableOf, withoutRow, withRow, withSeries, type DataCell } from './chartKinds'
 import type { AnimatingProps } from './animations/rows'
 import { CommentsSection } from './CommentsPanel'
 import { hasText } from './types'
@@ -1319,14 +1319,15 @@ function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: number;
   const edit = (field: string, value: string, point = 0) => engine.run({ cmd: 'editChart', id, edit: { series, field, value, point } })
   const setTable = (change: (table: ChartTable) => ChartTable) => engine.run({ cmd: 'editChart', id, edit: { field: 'table', value: JSON.stringify(change(tableOf(chart))) } })
   const hasLabels = current.categories.length > 0
+  const groups = chart.groups ?? []
   const bubbles = current.sizes.length > 0
   const kind = CHART_KINDS.findIndex((k) => k.kind === chart.kind && k.grouping === chart.grouping)
   /** Cells copied from a spreadsheet go in from the one they're pasted in on. */
-  const paste = (row: number, column: number) => (e: React.ClipboardEvent) => {
+  const paste = (row: number, what: DataCell['what'] = 'value') => (e: React.ClipboardEvent) => {
     const text = e.clipboardData.getData('text/plain')
     if (!chart.grows || !/[\t\n]/.test(text.trim())) return
     e.preventDefault()
-    const next = pasted(tableOf(chart), row, column, text)
+    const next = pasted(tableOf(chart), { row, what, series }, text, current.numeric, chart.growsSeries)
     if (next) setTable(() => next)
     else void showError('Some of what was copied isn’t a number.', 'Couldn’t paste')
   }
@@ -1357,16 +1358,16 @@ function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: number;
         />
       )}
       <div className="grid-2" key={series}>
-        <TextEntry label="Series name" value={current.name} commit={(value) => edit('name', value)} onPaste={paste(-1, series)} />
+        <TextEntry label="Series name" value={current.name} commit={(value) => edit('name', value)} onPaste={paste(-1)} />
         <ColorField label="Series color" value={current.color} onChange={(hex) => edit('color', hex)} />
       </div>
-      {chart.grows && (
+      {chart.growsSeries && (
         <ActGrid>
           <Act
             icon={<Plus size={15} />}
             label="Add series"
             onClick={() => {
-              setTable((t) => ({ ...t, series: [...t.series, { name: freshName('Series', t.series.map((s) => s.name)), values: t.categories.map(() => null) }] }))
+              setTable(withSeries)
               setSelected(chart.series.length)
             }}
           />
@@ -1386,6 +1387,7 @@ function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: number;
       )}
       <div className="pptx-chart-data" key={`data${series}-${start}`}>
         <div className="row faint">
+          {groups.map((_, g) => <span key={g}>Group</span>)}
           <span>{hasLabels ? (current.numeric ? 'X' : 'Category') : 'Point'}</span>
           <span>{current.numeric ? 'Y' : 'Value'}</span>
           {bubbles && <span>Size</span>}
@@ -1396,11 +1398,14 @@ function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: number;
           const i = start + index
           return (
             <div key={i} className="row">
+              {groups.map((group, g) => !chart.grows ? <span key={g}>{group[i] ?? ''}</span> : (
+                <TextEntry key={g} label={`Group ${i + 1}`} value={group[i] ?? ''} commit={(text) => setTable((t) => ({ ...t, groups: t.groups?.map((was, n) => (n === g ? was.map((old, r) => (r === i ? text : old)) : was)) }))} />
+              ))}
               {i < current.categories.length ? (
-                <TextEntry label={`Category ${i + 1}`} numeric={current.numeric} value={current.categories[i]} commit={(text) => edit('category', text, i)} onPaste={paste(i, -1)} />
+                <TextEntry label={`Category ${i + 1}`} numeric={current.numeric} value={current.categories[i]} commit={(text) => edit('category', text, i)} onPaste={paste(i, 'x')} />
               ) : <span>{i + 1}</span>}
-              <TextEntry label={`Value ${i + 1}`} numeric value={String(v ?? '')} commit={(text) => edit('value', text, i)} onPaste={paste(i, series)} />
-              {bubbles && <TextEntry label={`Size ${i + 1}`} numeric value={current.sizes[i] ?? ''} commit={(text) => edit('size', text, i)} />}
+              <TextEntry label={`Value ${i + 1}`} numeric value={String(v ?? '')} commit={(text) => edit('value', text, i)} onPaste={paste(i)} />
+              {bubbles && <TextEntry label={`Size ${i + 1}`} numeric value={current.sizes[i] ?? ''} commit={(text) => edit('size', text, i)} onPaste={paste(i, 'size')} />}
               {current.colors[i] && (
                 <input className="pptx-point-color" type="color" aria-label={`Point ${i + 1} color`} value={current.colors[i]} onChange={(e) => edit('pointColor', e.currentTarget.value, i)} />
               )}
@@ -1409,7 +1414,7 @@ function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: number;
                   label={`Delete row ${i + 1}`}
                   size="sm"
                   disabled={current.values.length < 2}
-                  onClick={() => setTable((t) => ({ ...t, categories: t.categories.filter((_, n) => n !== i), series: t.series.map((s) => ({ ...s, values: s.values.filter((_, n) => n !== i) })) }))}
+                  onClick={() => setTable((t) => withoutRow(t, i))}
                 >
                   <Trash2 size={13} />
                 </IconButton>
@@ -1424,7 +1429,7 @@ function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: number;
             icon={<Plus size={15} />}
             label="Add row"
             onClick={() => {
-              setTable((t) => ({ ...t, categories: [...t.categories, t.kind === 'scatter' ? '' : freshName('Category', t.categories)], series: t.series.map((s) => ({ ...s, values: [...s.values, null] })) }))
+              setTable((t) => withRow(t, current.numeric))
               setPage(Math.floor(current.values.length / size))
             }}
           />

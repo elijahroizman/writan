@@ -59,7 +59,7 @@ try {
   await openBytes(await newer(blank), 'Plans.pptx')
   const cards = () =>
     view.locator('.comment').evaluateAll((all) =>
-      all.map((c) => `${c.querySelector('.comment-quote')?.textContent ?? ''}${c.classList.contains('resolved') ? ' x' : ''}: ${[...c.querySelectorAll('.comment-text')].map((t) => t.textContent).join(' / ')}`),
+      all.map((c) => `${c.querySelector('.comment-quote:not(.task)')?.textContent ?? ''}${c.classList.contains('resolved') ? ' x' : ''}: ${[...c.querySelectorAll('.comment-text')].map((t) => t.textContent).join(' / ')}`),
     )
   const until = async (what, want) => {
     let got
@@ -144,6 +144,58 @@ try {
   await view.getByRole('button', { name: 'Comment', exact: true }).click()
   await until('the menu comments on the slide', ['spring: Or autumn?', ': For everyone'])
   if (shots) await shot(page, `${shots}/slides-more.png`)
+
+  // Reacting to one, and giving it to someone with a day.
+  const first = () => page.evaluate(() => { const { reactions, task } = window.__slides.slides[0].comments.find((c) => c.text === 'For everyone'); return JSON.stringify([reactions, task]) })
+  const now = async (what, want) => {
+    let got
+    for (let i = 0; i < 60 && got !== JSON.stringify(want); i++) {
+      if (i) await page.waitForTimeout(50)
+      got = await first()
+    }
+    check(what, got === JSON.stringify(want), got)
+  }
+  await active.getByRole('button', { name: 'React' }).click()
+  await page.getByRole('menuitem', { name: 'Thumbs up' }).click()
+  await now('a comment can be reacted to', [[{ emoji: '👍', by: ['Cy'] }], null])
+  await active.getByLabel('Assigned to').selectOption({ label: 'Someone else…' })
+  await active.getByLabel('Assigned to').fill('Dee')
+  await page.keyboard.press('Enter')
+  await active.getByLabel('Due').fill('2027-01-31')
+  await active.getByLabel('Done').check()
+  await now('and given to someone, by a day, and done', [[{ emoji: '👍', by: ['Cy'] }], { to: ['Dee'], due: '2027-01-31', done: true }])
+  if (shots) await shot(page, `${shots}/slides-task.png`)
+  await view.locator('.comment').first().click()
+  check('which the list says', /Assigned to Dee, due .*2027, done/.test(await view.locator('.comment-quote.task').textContent()))
+  const tasks = await (await zipped(await page.evaluate(() => [...window.__slides.save()]))).file('ppt/comments/modernComment_100_0.xml').async('string')
+  check('it’s saved where PowerPoint keeps it', /complete="100%"/.test(tasks) && /dueDate="2027-01-31T00:00:00.000"/.test(tasks) && /<p223:rxn type="👍"><p223:instance time="[\d-]+T[\d:.]+" authorId="\{/.test(tasks), tasks)
+  await view.locator('.comment-author').last().click()
+  await active.getByRole('button', { name: /^👍/ }).click()
+  await active.getByLabel('Assigned to').selectOption({ label: 'Nobody' })
+  await now('both can be taken back', [null, null])
+
+  // On a table's cell: its mark goes there.
+  await page.evaluate(() => {
+    const e = window.__slides
+    e.run({ cmd: 'setActive', index: 1 })
+    e.run({ cmd: 'insertTable', rows: 3, cols: 3 })
+    const t = e.elements.find((el) => el.type === 'table')
+    e.run({ cmd: 'beginEdit', id: Number(t.id), x: t.x + t.width / 2, y: t.y + t.height / 2 })
+    e.run({ cmd: 'insertText', text: 'Middle' })
+  })
+  await page.locator('[data-engine-input]').first().focus()
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Alt+a' : 'Control+Alt+m')
+  await view.getByPlaceholder('Add a comment').fill('Which one?')
+  await page.keyboard.press('Control+Enter')
+  await until('a comment can be on a table’s cell', ['Middle: Which one?'])
+  const inCell = await page.evaluate(() => {
+    const e = window.__slides
+    const t = e.elements.find((el) => el.type === 'table')
+    const [x, y] = e.slides[1].comments[0].at
+    return x > t.width / 3 && x < (t.width * 2) / 3 && y > t.height / 4 && y < (t.height * 2) / 3
+  })
+  check('with its mark there', inCell)
+  if (shots) await shot(page, `${shots}/slides-cell.png`)
 
   // The older kind stays the older kind until one is resolved.
   await openBytes(await older(blank), 'Old.pptx')
