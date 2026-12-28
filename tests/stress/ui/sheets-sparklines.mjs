@@ -50,6 +50,13 @@ try {
   await run({ cmd: 'autofill', sheet: 0, source: { r0: 3, c0: 7, r1: 3, c1: 7 }, target: { r0: 3, c0: 7, r1: 4, c1: 7 } })
   await becomes('filling down makes one for the next row', groups, ([g]) => g.count === 5 && g.data === 'A1:F5')
 
+  // The panel follows a selection that's stretched from the same cell.
+  await select(0, 7)
+  const together = view.getByRole('button', { name: 'Group', exact: true }).first()
+  const off = await settled(() => together.isDisabled(), (is) => is)
+  await select(0, 7, 2, 7)
+  check('Group can be used once several cells are selected', off && !(await settled(() => together.isDisabled(), (is) => !is)))
+
   const was = JSON.stringify(await groups())
   await crash(page)
   await page.waitForFunction(() => window.__sheets?.sheets.length)

@@ -33,7 +33,7 @@ export default function SparkPanel({ engine, onChange }: { engine: SheetsEngine;
   const [, setReady] = useState(false)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => void engine.loadCommands().then(() => setReady(true), () => setError('Check your connection and try again.')), [engine])
-  const at = useEngineSelector(engine, (e) => `${e.revision}:${e.cell?.address}`, '')
+  const at = useEngineSelector(engine, (e) => `${e.revision}:${e.state.sheet}:${Object.values(e.range)}`, '')
   useEffect(() => setError(null), [at])
   const view = engine.sparksAt()
   if (!view) return error ? <Section title="Sparklines"><p className="ed-empty">{error}</p></Section> : null
