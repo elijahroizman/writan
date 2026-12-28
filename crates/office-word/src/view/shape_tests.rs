@@ -66,6 +66,7 @@ fn a_picture_in_the_text_floats_and_goes_back() {
     let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
     let rels = pkg.rels("word/document.xml").unwrap();
     let id = xml.split("r:embed=\"").nth(1).unwrap().split('"').next().unwrap();
+    assert_eq!(rels.get(id).unwrap().rel_type, "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image");
     assert_eq!(pkg.part(&pkg.target("word/document.xml", rels.get(id).unwrap()).unwrap()).unwrap(), PNG);
 
     // Each way, from one to the next.
@@ -306,6 +307,120 @@ fn a_shape_in_a_group_is_picked_changed_and_deleted() {
     assert!(v.pick_inside(&mut host, 0, middle.0, middle.1 - 50.0));
     let one = frame(&mut v).unwrap();
     assert!((one.1 + 40.0 - middle.0).abs() < 0.01 && (one.2 + 40.0 - (middle.1 - 50.0)).abs() < 0.01 && one.5 == 90.0, "{one:?}");
+}
+
+/// The frame of what's picked, and that of the whole group.
+fn frames(v: &mut WordView) -> ([f64; 4], [f64; 4]) {
+    let of = |b: DrawingBox| [b.1, b.2, b.3, b.4];
+    let one = of(frame(v).unwrap());
+    let inside = std::mem::take(&mut v.picked_in);
+    let whole = of(frame(v).unwrap());
+    v.picked_in = inside;
+    (one, whole)
+}
+
+fn close(a: [f64; 4], b: [f64; 4]) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.2)
+}
+
+fn place([x, y, w, h]: [f64; 4]) -> Value {
+    json!({ "do": "place", "x": x, "y": y, "w": w, "h": h })
+}
+
+#[test]
+fn a_shape_in_a_group_moves_and_sizes_and_the_group_goes_on_fitting() {
+    let nested = |source: String| {
+        let inner = r#"<wpg:grpSp><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm rot="1800000"><a:off x="0" y="0"/><a:ext cx="2000" cy="1000"/><a:chOff x="0" y="0"/><a:chExt cx="2000" cy="1000"/></a:xfrm></wpg:grpSpPr>"#;
+        let (a, b) = source.split_once(r#"<wps:wsp><wps:cNvPr id="1100""#).unwrap();
+        let (b, c) = b.split_once("</wpg:wgp>").unwrap();
+        format!(r#"{a}{inner}<wps:wsp><wps:cNvPr id="1100"{b}</wpg:grpSp></wpg:wgp>{c}"#)
+    };
+    let flipped = |rot: i64| {
+        let rot = rot * 60_000;
+        group(rot / 60_000).replacen(&format!(r#"<a:xfrm rot="{rot}">"#), &format!(r#"<a:xfrm rot="{rot}" flipH="1">"#), 1)
+    };
+    for source in [group(0), group(90), group(30), flipped(0), flipped(40), nested(group(0)), nested(flipped(20))] {
+        for part in [0, 1] {
+            for by in [[25.0, 5.0, 0.0, 0.0], [-60.0, 40.0, 0.0, 0.0], [0.0, 0.0, 30.0, -20.0], [300.0, 0.0, 10.0, 10.0]] {
+                let (mut v, _) = open(&source);
+                v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+                v.pick_anchored(0);
+                assert!(act(&mut v, json!({ "do": "pick", "part": 1 - part })));
+                let other = frame(&mut v).unwrap();
+                assert!(act(&mut v, json!({ "do": "pick", "part": part })));
+                let before = body(&mut v);
+                let (was, _) = frames(&mut v);
+                let to: [f64; 4] = std::array::from_fn(|i| was[i] + by[i]);
+                assert!(act(&mut v, place(to)));
+                // It's where it was put, the other hasn't moved, and both are in the group's frame.
+                let (now, whole) = frames(&mut v);
+                assert!(close(now, to), "{now:?} isn't {to:?} in {source}");
+                assert!(act(&mut v, json!({ "do": "pick", "part": 1 - part })));
+                let there = frame(&mut v).unwrap();
+                assert!(close([other.1, other.2, other.3, other.4], [there.1, there.2, there.3, there.4]), "{other:?} went to {there:?}");
+                assert!((other.5 - there.5).abs() < 0.01);
+                // The file says the group's size in both places, and it's as big as what's in it.
+                let xml = body(&mut v);
+                let emu = |n: f64| (n * 9525.0).round() as i64;
+                assert_eq!(xml.matches(&format!(r#"cx="{}" cy="{}""#, emu(whole[2]), emu(whole[3]))).count(), 2, "{xml}");
+                v.undo();
+                assert_eq!(body(&mut v), before);
+            }
+        }
+    }
+    // In a group in the text, it only has a size of its own.
+    let (mut v, _) = open(&group(0));
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+    v.pick_anchored(0);
+    assert!(act(&mut v, wrap("inline")) && act(&mut v, json!({ "do": "pick", "part": 0 })));
+    let (was, _) = frames(&mut v);
+    assert!(act(&mut v, place([was[0], was[1], 160.0, 80.0])));
+    let (now, whole) = frames(&mut v);
+    assert_eq!(([now[2], now[3]], whole[2]), ([160.0, 80.0], 180.0));
+    // Nothing for one that's where it is, or for the whole group.
+    assert!(!act(&mut v, place(now)));
+    v.pick_anchored(0);
+    assert!(!act(&mut v, place([0.0, 0.0, 10.0, 10.0])));
+}
+
+#[test]
+fn a_picture_fills_a_shape() {
+    let bytes = doc(&group(0), "<w:p/>");
+    let mut room = TestRoom::from_views((0..2).map(|_| WordView::open(&bytes).unwrap()).collect());
+    let v = &mut room.views[0];
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+    v.pick_anchored(0);
+    assert!(act(v, json!({ "do": "pick", "part": 0 })));
+    let media = v.add_picture(PNG.to_vec(), "image/png").unwrap();
+    let fill = |media: &str, alpha: i64| {
+        let look = json!({ "kind": "picture", "media": media, "alpha": alpha, "offsets": [0, 0, 0, 0], "turns": true });
+        json!({ "do": "looks", "patch": { "fill": look } })
+    };
+    assert!(act(v, fill(&media, 100)));
+    // It's read back by its part, and goes on being that as it's changed.
+    let part = info(v)["looks"]["fill"]["media"].as_str().unwrap().to_string();
+    assert!(part.starts_with("word/media/picture"), "{part}");
+    assert!(act(v, fill(&part, 50)));
+    assert_eq!(info(v)["looks"]["fill"]["alpha"], 50.0);
+    // Another shape's fill, by its part.
+    assert!(act(v, json!({ "do": "pick", "part": 1 })) && act(v, fill(&part, 100)));
+    room.sync();
+    for v in &mut room.views {
+        let xml = body(v);
+        let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+        let rels = pkg.rels("word/document.xml").unwrap();
+        let ids: Vec<&str> = xml.split("r:embed=\"").skip(1).map(|s| s.split('"').next().unwrap()).collect();
+        assert_eq!(ids.len(), 2, "{xml}");
+        for id in ids {
+            let r = rels.get(id).unwrap();
+            assert_eq!(r.rel_type, "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image");
+            assert_eq!(pkg.part(&pkg.target("word/document.xml", r).unwrap()).unwrap(), PNG);
+        }
+        assert!(xml.contains(r#"<a:alphaModFix amt="50000"/>"#), "{xml}");
+    }
+    assert!(!act(&mut room.views[0], fill("nothing", 100)));
+    room.views[0].undo();
+    assert_eq!(body(&mut room.views[0]).matches("r:embed").count(), 1);
 }
 
 #[test]

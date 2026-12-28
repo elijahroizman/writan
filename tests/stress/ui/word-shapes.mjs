@@ -136,6 +136,49 @@ try {
   await shot('group')
   const changed = await xml()
   check('only that one changes', changed.includes('00B050') && changed.includes('FF0000'), changed.slice(-2500))
+  // It moves and sizes by mouse and by key, and the group goes on fitting what's in it.
+  const near = (a, b) => Math.abs(a - b) < 1.5
+  const drag = async (from, by) => {
+    const at = await page.evaluate((p) => window.__docxEditor.toClient(...p), from)
+    await page.mouse.move(at.x, at.y)
+    await page.mouse.down()
+    await page.mouse.move(at.x + by[0] / 2, at.y + by[1] / 2, { steps: 3 })
+    await page.mouse.move(at.x + by[0], at.y + by[1], { steps: 3 })
+    await page.mouse.up()
+    await page.waitForTimeout(200)
+  }
+  const zoom = await page.evaluate(() => window.__docxEditor.toClient(0, 100, 0).x - window.__docxEditor.toClient(0, 0, 0).x) / 100
+  const [p, x, y, w, h] = await drawn()
+  await drag([p, x + w / 2, y + h / 2], [60 * zoom, 130 * zoom])
+  const moved = await drawn()
+  check('a shape in a group is dragged', moved[6].inside && near(moved[1], x + 60) && near(moved[2], y + 130) && near(moved[3], w), { was: [x, y, w, h], moved })
+  await drag([p, moved[1] + w, moved[2] + h], [40 * zoom, 20 * zoom])
+  const sized = await drawn()
+  check('and sized by a corner', near(sized[1], moved[1]) && near(sized[3], w + 40) && near(sized[4], h + 20), { moved, sized })
+  await page.keyboard.press('Shift+ArrowRight')
+  await page.waitForTimeout(100)
+  check('and the arrow keys move it', near((await drawn())[1], sized[1] + 10), await drawn())
+  const wide = await xml()
+  const [, cy] = /<wp:extent cx="(\d+)" cy="(\d+)"/.exec(wide).slice(1).map(Number)
+  check('the group is as big as what’s in it', near(cy / 9525, 130 + h + 20) && near(Number(/<a:chOff x="(\d+)"/.exec(wide)[1]) / 9525, 70), { cy, xml: wide.slice(900, 2200) })
+
+  // Filled with a picture.
+  const png = join(TMP, 'fill.png')
+  writeFileSync(png, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAIAAAACUFjqAAAAEklEQVR4nGM4kWaMBzGMSuNAAJASY0nM7qO/AAAAAElFTkSuQmCC', 'base64'))
+  await page.evaluate((path) => void (window.__fake.picked = path), png)
+  await select_('Fill').selectOption({ label: 'Picture' })
+  await page.waitForFunction(() => JSON.parse(window.__docxEditor.doc.shapeInfo() ?? 'null')?.looks.fill?.kind === 'picture')
+  await page.waitForTimeout(300)
+  await shot('group-picture')
+  const saved = await JSZip.loadAsync(await bytes())
+  const filled = await saved.file('word/document.xml').async('string')
+  const id = /<a:blipFill[^>]*><a:blip r:embed="([^"]+)"/.exec(filled)?.[1]
+  const rel = (await saved.file('word/_rels/document.xml.rels').async('string')).match(/<Relationship [^>]*>/g).find((r) => r.includes(`Id="${id}"`))
+  check('a shape is filled with a picture', !!rel?.includes('/relationships/image"') && !!saved.file(`word/${/Target="([^"]+)"/.exec(rel)[1]}`), { rel, filled: filled.slice(-2000) })
+  check('and it’s on the page', (await page.locator('.docx-page image, .docx-page [style*="blob:"], .docx-page img').count()) > 0, '')
+  await page.keyboard.press('ControlOrMeta+z')
+  await page.waitForFunction(() => JSON.parse(window.__docxEditor.doc.shapeInfo() ?? 'null')?.looks.fill?.kind === 'color')
+
   await page.keyboard.press('Delete')
   const left = await xml()
   check('and only that one is deleted', !left.includes('00B050') && left.includes('FF0000'), left.slice(-2500))

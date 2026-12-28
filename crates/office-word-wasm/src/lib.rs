@@ -978,6 +978,12 @@ impl WordDoc {
         self.view.insert_image(shared_bytes(bytes), content_type, width, height);
     }
 
+    /// Adds a picture to fill a shape with, and gives its media id.
+    #[wasm_bindgen(js_name = addPicture)]
+    pub fn add_picture(&mut self, bytes: Vec<u8>, content_type: &str) -> Option<String> {
+        self.view.add_picture(bytes, content_type)
+    }
+
     /// Inserts a linked Excel table tagged with `tag`. `rows_json` is `RangeCellSnapshot[][]`.
     #[wasm_bindgen(js_name = insertLinkedTable)]
     pub fn insert_linked_table(&mut self, tag: &str, rows_json: &str) -> Result<(), JsError> {

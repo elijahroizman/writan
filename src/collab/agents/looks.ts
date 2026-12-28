@@ -8,11 +8,12 @@ import { type Args, num, pickedColor, str, ToolError } from './common'
 
 export const KIND = 'rectangle, rounded rectangle, oval, triangle, diamond, star, arrow, line, or any other of Office’s preset shapes by its name in the file, like "hexagon", "chevron", "wedgeRoundRectCallout", "flowChartDecision" or "bentConnector3".'
 
-const FILL =
-  'A color like "#1F4E79", or "#1F4E7980" to see through it, or "none". Or {"gradient": ["#1F4E79", "#FFFFFF"], "angle": 90}, with "type": "radial" for one from the center and "at": [0, 100] for where the colors are. Or {"pattern": "wdUpDiag", "color": "#1F4E79", "behind": "#FFFFFF"}. In a presentation a color can be the theme’s, like "accent1", "accent1+40" (40% lighter) or "bg1"'
-
 export const LOOK_ARGS = {
-  fill: { type: ['string', 'object'], description: `${FILL}. Or {"picture": {"path", "url" or "data"}}, with "tile": true to repeat it and "opacity" in percent.` },
+  fill: {
+    type: ['string', 'object'],
+    description:
+      'A color like "#1F4E79", or "#1F4E7980" to see through it, or "none". Or {"gradient": ["#1F4E79", "#FFFFFF"], "angle": 90}, with "type": "radial" for one from the center and "at": [0, 100] for where the colors are. Or {"pattern": "wdUpDiag", "color": "#1F4E79", "behind": "#FFFFFF"}. In a presentation a color can be the theme’s, like "accent1", "accent1+40" (40% lighter) or "bg1". Or {"picture": {"path", "url" or "data"}}, with "tile": true to repeat it and "opacity" in percent.',
+  },
   outline: { type: 'string', description: 'A color like "#1F4E79", or "none".' },
   outline_width: { type: 'number', description: 'In points.' },
   outline_dash: { type: 'string', enum: ['solid', 'sysDot', 'sysDash', 'dash', 'dashDot', 'lgDash', 'lgDashDot', 'lgDashDotDot'] },
@@ -24,9 +25,6 @@ export const LOOK_ARGS = {
     properties: { shadow: { type: ['string', 'object'] }, glow: { type: ['string', 'object'] }, soft_edges: { type: 'number' }, reflection: { type: 'string' } },
   },
 }
-
-/** The same for a Word document, where a shape can't be filled with a picture. */
-export const WORD_LOOK_ARGS = { ...LOOK_ARGS, fill: { ...LOOK_ARGS.fill, description: `${FILL}. Not for a picture or line.` } }
 
 const BACKGROUND = { ...LOOK_ARGS.fill, description: `${LOOK_ARGS.fill.description} "none" gives back what it would have.` }
 export { BACKGROUND as BACKGROUND_ARG }

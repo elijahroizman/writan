@@ -364,6 +364,11 @@ impl WordView {
         }
     }
 
+    /// Adds a picture to fill a shape with, and says what it goes by.
+    pub fn add_picture(&mut self, bytes: Vec<u8>, content_type: &str) -> Option<String> {
+        (!self.refused_here()).then(|| self.add_media(content_type, bytes))
+    }
+
     /// Adds a picture, under an id unique among the copies when shared.
     pub(crate) fn add_media(&mut self, content_type: &str, bytes: impl Into<std::sync::Arc<[u8]>>) -> String {
         collab::add_media(&mut self.doc, self.replica.as_ref(), content_type, bytes)
