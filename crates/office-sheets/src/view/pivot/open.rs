@@ -12,7 +12,7 @@ use super::arrange::{self, by_name, Layout, Words};
 use super::cache::{Cache, Item, Same};
 use super::def::{Def, Entry};
 use super::write::{self, Looks};
-use crate::view::charts::RefMove;
+use crate::view::charts::{plotted, replace_series, ChartPatch, RefMove};
 use crate::view::rules::put_part;
 use crate::view::{CStep, SheetsView};
 use crate::{MAX_COLS, MAX_ROWS};
@@ -341,10 +341,7 @@ impl SheetsView {
             if before.iter().any(|c| plots(c) && again(c)) {
                 let mut after = before.clone();
                 for c in after.iter_mut().filter(|c| plots(c)) {
-                    let colors: Vec<_> = c.series.iter().map(|s| s.color.clone()).collect();
-                    c.series = now.series(&new);
-                    // Colors stay with the series' places.
-                    c.series.iter_mut().zip(colors).for_each(|(s, color)| s.color = color);
+                    replace_series(c, now.series(&new));
                     c.pivot = Some(own_now.clone());
                 }
                 steps.push(CStep::Charts { sheet, before, after });
@@ -369,10 +366,10 @@ impl SheetsView {
     }
 
     /// Makes a chart of a pivot table, beside it: its place among the sheet's charts.
-    pub(super) fn chart_pivot(&mut self, sheet: usize, name: &str, kind: ChartKind) -> Result<usize, String> {
+    pub(super) fn chart_pivot(&mut self, sheet: usize, name: &str, kind: ChartKind, combine: bool) -> Result<usize, String> {
         self.editable_rules()?;
-        if kind == ChartKind::Scatter {
-            return Err("A scatter chart can’t plot a PivotTable. Pick another type.".into());
+        if matches!(kind, ChartKind::Scatter | ChartKind::Bubble | ChartKind::Stock) {
+            return Err("That kind of chart can’t plot a PivotTable. Pick another type.".into());
         }
         let open = self.open_pivot(sheet, name)?;
         let body = Body::of(open.def_at());
@@ -384,7 +381,6 @@ impl SheetsView {
         let right = CellRef::new(body.start.row, open.def_at().range.end.col + 1);
         let start = Range { start: body.start, end: body.start };
         let chart = Chart {
-            kind,
             title: if series.len() > 1 { None } else { open.def_at().values.first().map(|v| v.name.clone()) },
             // Also for one series, as in Excel, since the table can get more.
             legend: Some(office_core::model::LegendPosition::Right),
@@ -392,6 +388,8 @@ impl SheetsView {
             pivot: Some(make_ref(&own, start)),
             ..Default::default()
         };
+        let how = ChartPatch { kind: Some(kind).filter(|_| !combine), combine, ..Default::default() };
+        let chart = plotted(chart, &how).ok_or("That kind of chart needs two or more columns of values")?;
         Ok(self.put_chart_at(sheet, chart, right))
     }
 

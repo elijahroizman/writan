@@ -117,6 +117,8 @@ const noTextCopy = (main) => main.textCopy === null
 const noSlicers = (main) => main.slicers === 0
 // Or pick in them.
 const noPicking = (main) => main.picks === null
+// Or draw radar, stock, bubble and surface charts.
+const noChartKinds = (main) => main.kindsMs === null
 // Or change PivotTables.
 const noPivots = (main) => main.changeMs === null
 // Or open and save files protected with a password.
@@ -212,6 +214,7 @@ const ALL_SCENARIOS = [
   { name: 'hide and fold a 5,000-row list', type: 'xlsx-outline', seconds: [11, 11], metrics: [ms('hideMs', 10), ms('foldMs', 10), ...mt, ...mem] },
   { name: 'add subtotals to a 5,000-row list', type: 'xlsx-subtotals', seconds: [11, 11], metrics: [ms('subtotalMs', 15), ms('undoMs', 10), ...(mem.length ? [{ ...mem[1], key: 'subtotalsPeakMb' }] : []), ...mt].map((m) => ({ ...m, mainCannot: noSubtotals })) },
   { name: 'type beside charts of a 5,000-row list', type: 'xlsx-charts', seconds: [25, 21], metrics: [ms('editMs', 3), ms('filteredEditMs', 3), ...mt, ...mem] },
+  { name: 'type beside a combo chart with a trendline, a radar, a surface and bubbles', type: 'xlsx-chart-kinds', seconds: [9, 9], metrics: [ms('kindsMs', 6), ...mt].map((m) => ({ ...m, mainCannot: noChartKinds })) },
   { name: 'pivot a 5,000-row list', type: 'xlsx-pivot', seconds: [24, 22], metrics: [ms('editMs', 3), { ...ms('changeMs', 10), mainCannot: noPivots }, { ...ms('refreshMs', 15), mainCannot: noPivots }] },
   { name: 'type beside the slicers of a 5,000-row table', type: 'xlsx-slicers', seconds: [19, 18], metrics: [{ ...ms('editMs', 3), mainCannot: noSlicers }, { ...ms('filterMs', 6), mainCannot: noSlicers }, ...mt, ...mem] },
   { name: 'pick in a slicer of a 5,000-row table', type: 'xlsx-slicer-picks', seconds: [11, 11], metrics: [ms('pickMs', 6), ...(mem.length ? [{ ...mem[1], key: 'picksPeakMb' }] : []), ...mt].map((m) => ({ ...m, mainCannot: noPicking })) },

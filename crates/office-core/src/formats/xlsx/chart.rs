@@ -1,19 +1,22 @@
 //! Charts: reading a sheet's drawing and its chart parts into [`Chart`]s, and writing them back.
 //!
 //! A chart that's as it was read keeps its part, byte for byte, and its anchor in the drawing;
-//! one that only moved gets a new anchor. One with another title, axis title, legend or color has only
-//! those changed in its part. A new chart, or one with another kind or series, is written
-//! fresh, which keeps what the model holds and Excel's defaults for the rest. Pictures and shapes in the same drawing stay as they are.
+//! one that only moved gets a new anchor. One with another title, axis title, legend, color, trendline
+//! or error bars has only those changed in its part, and one with another kind or series has its plots
+//! made again and keeps what fits of the rest (`chart_plots.rs`). A new chart is written with Excel's
+//! defaults. Pictures and shapes in the same drawing stay as they are.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use super::chart_look::{read_look, strokes};
+use super::chart_plots::{self, grouping_code};
 use super::{drawings, frames};
 use crate::drawing::{alt, AltText, Fill, Xfrm};
 use crate::formats::common::{rel_attr, PartRels};
 use crate::model::{
     format_number, make_ref, parse_ref, ref_numbers, ref_texts, AnchorPoint, CellRef, Chart, ChartAnchor, ChartGrouping, ChartKind,
-    ChartSeries, ChartSource, Ink, LegendPosition, Range, SeriesLook, Sheet,
+    ChartLook, ChartSeries, ChartSource, ChartVariant, Ink, LegendPosition, Range, SeriesLook, SeriesPlot, Sheet,
 };
 use crate::opc::{rels::kind, Package};
 use crate::xml::{ns, Element, Node, XmlDoc};
@@ -40,6 +43,7 @@ pub(super) fn read_charts(pkg: &Package, sheet_part: &str) -> Result<Vec<Chart>>
             for (part, within, alt) in charts_in(anchor, &rels) {
                 let Ok(xml) = pkg.xml(&part) else { continue };
                 let Some(mut chart) = read_chart(&xml.root) else { continue };
+                chart_plots::read_plots(&xml.root, &mut chart);
                 chart.anchor = at;
                 chart.alt = alt;
                 chart.pivot = xml.root.child(ns::C, "pivotSource").and_then(|p| pivot_cell(pkg, &p.child(ns::C, "name")?.text()));
@@ -107,15 +111,16 @@ fn set_pivot_source(root: &mut Element, new: Option<Element>) {
 
 /// Gives a PivotChart's part the series it has now. Those that stay keep how they look, and new ones look like
 /// the last, in a color of their own.
-fn set_series(root: &mut Element, chart: &Chart, sheets: &[Sheet]) {
-    let made = chart_space(chart, sheets);
-    let new: Vec<Element> = made
+fn set_series(root: &mut Element, chart: &Chart, sheets: Option<&[Sheet]>) {
+    let made = new_space(chart, sheets);
+    let mut new: Vec<Element> = made
         .path(ns::C, &["chart", "plotArea"])
         .into_iter()
         .flat_map(Element::elements)
         .flat_map(|g| g.children_named(ns::C, "ser"))
         .cloned()
         .collect();
+    new.sort_by_key(|s| val(s, "order").and_then(|v| v.parse::<u32>().ok()));
     let Some(plot) = root.child_mut(ns::C, "chart").and_then(|c| c.child_mut(ns::C, "plotArea")) else { return };
     // Which group each is in, in the order they're read.
     let mut there: Vec<(u32, usize, Element)> = Vec::new();
@@ -334,6 +339,18 @@ pub fn group_kind(first: &Element) -> (ChartKind, ChartGrouping) {
     (kind, grouping)
 }
 
+/// [`group_kind`], with the kinds only a workbook's charts are read as.
+pub(super) fn plot_kind(group: &Element) -> (ChartKind, ChartGrouping) {
+    let kind = match group.local.as_str() {
+        "radarChart" => ChartKind::Radar,
+        "stockChart" => ChartKind::Stock,
+        "bubbleChart" => ChartKind::Bubble,
+        "surfaceChart" | "surface3DChart" => ChartKind::Surface,
+        _ => return group_kind(group),
+    };
+    (kind, ChartGrouping::Standard)
+}
+
 /// A chart part's `chartSpace`, as far as the model goes.
 pub fn read_chart(root: &Element) -> Option<Chart> {
     let chart = root.child(ns::C, "chart")?;
@@ -403,7 +420,7 @@ pub fn chart_title(chart: &Element, single_name: Option<&str>) -> Option<String>
     }
 }
 
-fn title_text(t: &Element) -> Option<String> {
+pub(super) fn title_text(t: &Element) -> Option<String> {
     let tx = t.child(ns::C, "tx")?;
     if let Some(rich) = tx.child(ns::C, "rich") {
         let paras: Vec<String> = rich
@@ -461,6 +478,10 @@ pub fn read_data(el: &Element) -> (Option<String>, Vec<String>) {
     (None, Vec::new())
 }
 
+fn numbers(cache: &[String]) -> Vec<Option<f64>> {
+    cache.iter().map(|v| v.trim().parse::<f64>().ok().filter(|n| n.is_finite())).collect()
+}
+
 /// A series' names and values. Its color is [`series_color`]'s, which goes by its group.
 pub fn read_series(s: &Element) -> ChartSeries {
     let mut out = ChartSeries::default();
@@ -480,19 +501,24 @@ pub fn read_series(s: &Element) -> ChartSeries {
     if let Some(v) = s.child(ns::C, "val").or_else(|| s.child(ns::C, "yVal")) {
         let (f, cache) = read_data(v);
         out.values = f.unwrap_or_default();
-        out.cache.values = cache.iter().map(|v| v.trim().parse::<f64>().ok().filter(|n| n.is_finite())).collect();
+        out.cache.values = numbers(&cache);
+    }
+    if let Some(v) = s.child(ns::C, "bubbleSize") {
+        let (f, cache) = read_data(v);
+        out.sizes = f;
+        out.cache.sizes = numbers(&cache);
     }
     out
 }
 
 /// Whether a group's series are lines and markers, not filled shapes.
-fn draws_lines(g: &Element) -> bool {
+pub(super) fn draws_lines(g: &Element) -> bool {
     matches!(g.local.as_str(), "lineChart" | "scatterChart" | "stockChart")
         || (g.local == "radarChart" && val(g, "radarStyle") != Some("filled"))
 }
 
 /// The one color a shape or line is painted with, as [`ChartSeries::color`] names it.
-fn solid_name(parent: &Element) -> Option<String> {
+pub(super) fn solid_name(parent: &Element) -> Option<String> {
     let c = parent.child(ns::A, "solidFill")?.elements().next()?;
     match c.local.as_str() {
         "srgbClr" => c.attr("val").map(|v| v.to_ascii_uppercase()),
@@ -518,6 +544,10 @@ pub(crate) fn series_color(s: &Element, g: &Element) -> Option<String> {
         _ => part(SHAPE).and_then(solid_name),
     }
 }
+
+/// What comes before an axis's title, and before a plot's series.
+pub(super) const AXIS_HEAD: &[&str] = &["axId", "scaling", "delete", "axPos", "majorGridlines", "minorGridlines"];
+pub(super) const SERIES_HEAD: &[&str] = &["barDir", "grouping", "scatterStyle", "radarStyle", "wireframe", "ofPieType", "varyColors"];
 
 /// Where a series or one of its points has its colors.
 const SHAPE: &[&str] = &["spPr"];
@@ -659,16 +689,9 @@ pub(super) fn write_charts(
             .and_then(|s| Some((s, old_anchors.iter_mut().find(|(p, _)| p.contains(&s.part))?)));
         match old {
             Some((source, (_, anchor))) => {
-                if !chart.keeps_part() {
-                    put_chart(pkg, &source.part, chart, sheets)?;
-                } else if !chart.content_untouched() {
+                if !chart.content_untouched() {
                     let mut xml = pkg.xml(&source.part)?;
-                    set_part_refs(&mut xml.root, &mut source.refs.iter().map(|(_, now)| now.as_str()));
-                    set_words(&mut xml.root, source, chart);
-                    set_colors(&mut xml.root, source, chart);
-                    if chart.plots_pivot() && source.read_as.series != chart.series {
-                        set_series(&mut xml.root, chart, sheets);
-                    }
+                    edit_part(&mut xml.root, source, chart, Some(sheets));
                     if chart.pivot != source.read_as.pivot {
                         set_pivot_source(&mut xml.root, pivot_source(pkg, sheets, chart));
                     }
@@ -758,39 +781,81 @@ fn set_part_refs<'a>(el: &mut Element, refs: &mut impl Iterator<Item = &'a str>)
     }
 }
 
+/// Changes a chart's part to what the chart is now. Without `sheets`, the values it notes aren't there.
+fn edit_part(root: &mut Element, source: &ChartSource, chart: &Chart, sheets: Option<&[Sheet]>) {
+    set_part_refs(root, &mut source.refs.iter().map(|(_, now)| now.as_str()));
+    set_words(root, source, chart);
+    if !chart.keeps_part() {
+        chart_plots::replot(root, source, chart, sheets);
+        return;
+    }
+    set_colors(root, source, chart);
+    chart_plots::set_trends(root, &source.read_as, chart, sheets);
+    if chart.plots_pivot() && source.read_as.series != chart.series {
+        set_series(root, chart, sheets);
+    }
+}
+
+/// An element without the values noted in it.
+fn without_values(el: &Element) -> Element {
+    let values = |n: &Node| matches!(n, Node::Element(e) if e.in_ns(ns::C) && (e.local.ends_with("Cache") || e.local.ends_with("Lit")));
+    let child = |n: &Node| match n {
+        Node::Element(e) => Node::Element(without_values(e)),
+        n => n.clone(),
+    };
+    let children = el.children.iter().filter(|n| !values(n)).map(child).collect();
+    Element { prefix: el.prefix.clone(), local: el.local.clone(), ns: el.ns.clone(), attrs: el.attrs.clone(), children }
+}
+
+/// How a chart is drawn, where that's more than the model says, and the series its legend lists: as its
+/// file has it, or as it would be saved now.
+pub fn drawn_as<'a>(chart: &'a Chart, pkg: Option<&Package>) -> (Option<Cow<'a, ChartLook>>, Option<Vec<usize>>) {
+    let same = |s: &ChartSource| {
+        let series = s.read_as.series.iter().zip(&chart.series);
+        chart.series.len() == s.read_as.series.len() && series.clone().all(|(a, b)| a.trends == b.trends && a.errors == b.errors)
+    };
+    if chart.source.as_ref().is_some_and(same) {
+        if let Some(look) = chart.look() {
+            return (Some(look), chart.listed());
+        }
+    }
+    if !chart.needs_look() {
+        return (None, None);
+    }
+    let part = chart.source.as_ref().and_then(|s| Some((s, pkg?.xml_shared(&s.part).ok()?)));
+    let look = match part {
+        Some((source, xml)) => {
+            let mut root = without_values(&xml.root);
+            edit_part(&mut root, source, chart, None);
+            read_look(&root)
+        }
+        None => read_look(&new_space(chart, None)),
+    };
+    let look = look.filter(|l| l.series.len() == chart.series.len());
+    let listed = look.as_ref().and_then(|l| l.legend.clone());
+    (look.map(Cow::Owned), listed)
+}
+
+/// Gives a chart a title of its own, or none.
+pub(super) fn put_title(space: &mut Element, title: Option<&str>) {
+    set_title(space, title, &[], "1400", false);
+    space.remove_children(ns::C, "autoTitleDeleted");
+    let after = insert_after(space, &["title"]);
+    space.children.insert(after, Node::Element(cv("autoTitleDeleted", if title.is_some() { "0" } else { "1" })));
+}
+
 /// Changes the titles and legend in a chart's part to the chart's, where they aren't as read.
 fn set_words(root: &mut Element, source: &ChartSource, chart: &Chart) {
     let read = &source.read_as;
     let Some(space) = root.child_mut(ns::C, "chart") else { return };
     if read.title != chart.title {
-        set_title(space, chart.title.as_deref(), &[], "1400", false);
-        space.remove_children(ns::C, "autoTitleDeleted");
-        let after = insert_after(space, &["title"]);
-        space.children.insert(after, Node::Element(cv("autoTitleDeleted", if chart.title.is_some() { "0" } else { "1" })));
+        put_title(space, chart.title.as_deref());
     }
     if read.legend != chart.legend {
         set_legend(space, source, chart);
     }
     let Some(plot) = space.child_mut(ns::C, "plotArea") else { return };
-    let Some(group) = plot.elements().find(|e| e.in_ns(ns::C) && e.local.ends_with("Chart")) else { return };
-    let ids: Vec<String> = group.children_named(ns::C, "axId").filter_map(|a| a.attr("val")).map(str::to_string).collect();
-    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-    for (values, was, now) in [(false, &read.cat_title, &chart.cat_title), (true, &read.val_title, &chart.val_title)] {
-        if was == now {
-            continue;
-        }
-        let ours = |e: &Element| {
-            matches!(e.local.as_str(), "catAx" | "valAx" | "dateAx") && e.in_ns(ns::C) && names_values(e, read.kind, &ids) == Some(values)
-        };
-        // The one whose title was read, or the first there is.
-        let titled = plot.elements().any(|e| ours(e) && e.child(ns::C, "title").and_then(title_text).is_some());
-        let axis = plot.elements_mut().find(|e| ours(e) && (!titled || e.child(ns::C, "title").and_then(title_text).is_some()));
-        if let Some(axis) = axis {
-            let upright = matches!(val(axis, "axPos"), Some("l" | "r"));
-            let before = ["axId", "scaling", "delete", "axPos", "majorGridlines", "minorGridlines"];
-            set_title(axis, now.as_deref(), &before, "1000", upright);
-        }
-    }
+    chart_plots::set_axis_titles(plot, read, chart);
 }
 
 /// Moves a chart's legend, adds one or takes it out.
@@ -820,8 +885,7 @@ pub(crate) fn put_axis_title(plot: &mut Element, values: bool, text: &str) -> Op
     };
     let axis = plot.elements_mut().find(|e| ours(e))?;
     let upright = matches!(val(axis, "axPos"), Some("l" | "r"));
-    let before = ["axId", "scaling", "delete", "axPos", "majorGridlines", "minorGridlines"];
-    set_title(axis, Some(text).filter(|t| !t.trim().is_empty()), &before, "1000", upright);
+    set_title(axis, Some(text).filter(|t| !t.trim().is_empty()), AXIS_HEAD, "1000", upright);
     Some(())
 }
 
@@ -846,7 +910,7 @@ fn set_colors(root: &mut Element, source: &ChartSource, chart: &Chart) {
     }
 }
 
-fn recolor(s: &mut Element, lines: bool, look: &SeriesLook, was: Option<&str>, now: Option<&str>) {
+pub(super) fn recolor(s: &mut Element, lines: bool, look: &SeriesLook, was: Option<&str>, now: Option<&str>) {
     let had = |p: Option<&Element>| was.is_some() && p.and_then(solid_name).as_deref() == was;
     let fill = |p: Option<&Element>| p.and_then(Fill::in_children);
     for path in [SHAPE, LINE, MARKER, MARKER_LINE] {
@@ -874,7 +938,7 @@ fn recolor(s: &mut Element, lines: bool, look: &SeriesLook, was: Option<&str>, n
 }
 
 /// Paints one of the [`place`]s of a series with a color, or as the theme does.
-fn paint(s: &mut Element, path: &[&str], color: Option<&str>) {
+pub(super) fn paint(s: &mut Element, path: &[&str], color: Option<&str>) {
     let mut el = s;
     for name in path {
         let ns = if *name == "ln" { ns::A } else { ns::C };
@@ -907,14 +971,14 @@ fn past_fill(el: &Element) -> usize {
 }
 
 /// The place among an element's children past the last of `before`.
-fn insert_after(el: &Element, before: &[&str]) -> usize {
+pub(super) fn insert_after(el: &Element, before: &[&str]) -> usize {
     let is = |n: &Node| matches!(n, Node::Element(e) if e.in_ns(ns::C) && before.contains(&e.local.as_str()));
     el.children.iter().rposition(is).map_or(0, |i| i + 1)
 }
 
 /// Gives a chart or axis a title in the font and place of the one it has, or takes it out. A new
 /// one goes past the children in `before`.
-fn set_title(parent: &mut Element, text: Option<&str>, before: &[&str], size: &str, upright: bool) {
+pub(super) fn set_title(parent: &mut Element, text: Option<&str>, before: &[&str], size: &str, upright: bool) {
     let Some(text) = text else {
         parent.remove_children(ns::C, "title");
         return;
@@ -1072,11 +1136,11 @@ fn new_anchor(chart: &Chart, rid: &str, id: u32) -> Element {
         .with_child(xdr("clientData"))
 }
 
-fn cv(local: &str, v: impl Into<String>) -> Element {
+pub(super) fn cv(local: &str, v: impl Into<String>) -> Element {
     Element::new(ns::C, local).with_attr("", "val", v)
 }
 
-fn c(local: &str) -> Element {
+pub(super) fn c(local: &str) -> Element {
     Element::new(ns::C, local)
 }
 
@@ -1088,7 +1152,7 @@ fn color_el(color: &str) -> Element {
     }
 }
 
-fn solid(color: &str) -> Element {
+pub(super) fn solid(color: &str) -> Element {
     Element::new(ns::A, "solidFill").with_child(color_el(color))
 }
 
@@ -1110,7 +1174,7 @@ fn num_cache(points: &[Option<f64>]) -> Element {
     cache
 }
 
-fn num_data(local: &str, f: Option<&str>, values: &[Option<f64>]) -> Element {
+pub(super) fn num_data(local: &str, f: Option<&str>, values: &[Option<f64>]) -> Element {
     match f {
         Some(f) => c(local).with_child(c("numRef").with_child(c("f").with_text(f)).with_child(num_cache(values))),
         None => {
@@ -1132,15 +1196,18 @@ fn str_data(local: &str, f: Option<&str>, texts: &[String]) -> Element {
     }
 }
 
-/// What a series shows now: its name, categories (text, or numbers for a scatter chart's x) and values.
+/// What a series shows now: its name, categories (text, or numbers for a scatter chart's x), values and bubble sizes.
+#[derive(Default)]
 pub struct SeriesData {
     pub name: Option<String>,
     pub cat_text: Vec<String>,
     pub cat_numbers: Option<Vec<Option<f64>>>,
     pub values: Vec<Option<f64>>,
+    pub sizes: Vec<Option<f64>>,
 }
 
-fn series_data(s: &ChartSeries, sheets: &[Sheet], scatter: bool) -> SeriesData {
+/// `x`: its points have x values. With names alone for those they're counted 1, 2, 3, as text says.
+fn series_data(s: &ChartSeries, sheets: &[Sheet], x: bool) -> SeriesData {
     let name = s
         .name_ref
         .as_deref()
@@ -1150,17 +1217,16 @@ fn series_data(s: &ChartSeries, sheets: &[Sheet], scatter: bool) -> SeriesData {
         .or_else(|| s.cache.name.clone());
     let cat_text = s.categories.as_deref().and_then(|f| ref_texts(sheets, f)).unwrap_or_else(|| s.cache.categories.clone());
     let numeric = s.categories.as_deref().and_then(|f| ref_numbers(sheets, f));
-    let cat_numbers = match numeric {
-        Some(n) if scatter || (!n.is_empty() && n.iter().all(Option::is_some)) => Some(n),
-        _ if scatter => Some(cat_text.iter().map(|t| t.trim().parse::<f64>().ok().filter(|n| n.is_finite())).collect()),
-        _ => None,
-    };
+    let numeric = if x { numeric.or_else(|| Some(numbers(&cat_text))) } else { numeric };
+    let cat_numbers = numeric.filter(|n| if x { n.iter().any(Option::is_some) } else { !n.is_empty() && n.iter().all(Option::is_some) });
     let values = ref_numbers(sheets, &s.values).unwrap_or_else(|| s.cache.values.clone());
-    SeriesData { name, cat_text, cat_numbers, values }
+    let sizes = s.sizes.as_deref().and_then(|f| ref_numbers(sheets, f)).unwrap_or_else(|| s.cache.sizes.clone());
+    SeriesData { name, cat_text, cat_numbers, values, sizes }
 }
 
-const AX_CAT: &str = "500000001";
-const AX_VAL: &str = "500000002";
+/// The numbers of the first pair of axes, the second, and a surface's depth.
+const AXES: [[&str; 2]; 2] = [["500000001", "500000002"], ["500000003", "500000004"]];
+const AX_DEPTH: &str = "500000005";
 
 /// A `c:title` of rich text at `sz` hundredths of a point, turned for a vertical axis.
 fn rich_title(text: &str, sz: &str, vertical: bool) -> Element {
@@ -1176,8 +1242,22 @@ fn rich_title(text: &str, sz: &str, vertical: bool) -> Element {
     c("title").with_child(c("tx").with_child(rich)).with_child(cv("overlay", "0"))
 }
 
+/// An outline `width` EMUs wide, or none.
+fn outline(width: &str, color: Option<&str>) -> Element {
+    let ln = Element::new(ns::A, "ln").with_attr("", "w", width);
+    match color {
+        Some(color) => ln.with_child(solid(color)),
+        None => ln.with_child(Element::new(ns::A, "noFill")),
+    }
+}
+
 /// A fresh `chartSpace` for a chart, with caches from the sheets' values.
 pub fn chart_space(chart: &Chart, sheets: &[Sheet]) -> Element {
+    new_space(chart, Some(sheets))
+}
+
+/// A fresh `chartSpace`. Without `sheets` it only says how the chart is drawn, not what its cells have.
+pub(super) fn new_space(chart: &Chart, sheets: Option<&[Sheet]>) -> Element {
     let mut root = c("chartSpace");
     root.declare(Some("c"), ns::C);
     root.declare(Some("a"), ns::A);
@@ -1190,8 +1270,45 @@ pub fn chart_space(chart: &Chart, sheets: &[Sheet]) -> Element {
     } else {
         ch.push(cv("autoTitleDeleted", "1"));
     }
-    let kind = if chart.kind == ChartKind::Other { ChartKind::Column } else { chart.kind };
-    let scatter = kind == ChartKind::Scatter;
+    if chart.kind == ChartKind::Surface {
+        // From above, or turned and tilted as Excel does.
+        let flat = matches!(chart.variant, ChartVariant::Contour | ChartVariant::WireContour);
+        let [tilt, turn, depth] = if flat { ["90", "0", "0"] } else { ["15", "20", "30"] };
+        ch.push(
+            c("view3D")
+                .with_child(cv("rotX", tilt))
+                .with_child(cv("rotY", turn))
+                .with_child(cv("rAngAx", "0"))
+                .with_child(cv("perspective", depth)),
+        );
+    }
+    let mut plot = c("plotArea").with_child(c("layout"));
+    let plots = chart.plots_in_order();
+    for (how, members) in &plots {
+        plot.push(new_plot(chart, *how, members, sheets));
+    }
+    for second in [false, true] {
+        let kinds: Vec<&SeriesPlot> = plots.iter().map(|(p, _)| p).filter(|p| p.second == second).collect();
+        if kinds.iter().any(|p| p.kind.has_axes()) {
+            plot.children.extend(new_axes(chart, &kinds, second).into_iter().map(Node::Element));
+        }
+    }
+    ch.push(plot);
+    if let Some(pos) = chart.legend {
+        ch.push(new_legend(pos));
+    }
+    ch.push(cv("plotVisOnly", "1"));
+    ch.push(cv("dispBlanksAs", "gap"));
+    root.push(ch);
+    root.push(c("spPr").with_child(solid("FFFFFF")).with_child(outline("9525", Some("D9D9D9"))));
+    root
+}
+
+/// One of a chart's plots, with the series that are its `members`.
+fn new_plot(chart: &Chart, how: SeriesPlot, members: &[usize], sheets: Option<&[Sheet]>) -> Element {
+    let kind = if how.kind == ChartKind::Other { ChartKind::Column } else { how.kind };
+    let variant = chart.variant.of(kind);
+    let flat = matches!(variant, ChartVariant::Contour | ChartVariant::WireContour);
     let mut group = c(match kind {
         ChartKind::Column | ChartKind::Bar | ChartKind::Other => "barChart",
         ChartKind::Line => "lineChart",
@@ -1199,96 +1316,61 @@ pub fn chart_space(chart: &Chart, sheets: &[Sheet]) -> Element {
         ChartKind::Pie => "pieChart",
         ChartKind::Doughnut => "doughnutChart",
         ChartKind::Scatter => "scatterChart",
+        ChartKind::Radar => "radarChart",
+        ChartKind::Stock => "stockChart",
+        ChartKind::Bubble => "bubbleChart",
+        ChartKind::Surface if flat => "surfaceChart",
+        ChartKind::Surface => "surface3DChart",
     });
-    let grouping = match chart.grouping {
-        ChartGrouping::Standard if matches!(kind, ChartKind::Column | ChartKind::Bar) => "clustered",
-        ChartGrouping::Standard => "standard",
-        ChartGrouping::Stacked => "stacked",
-        ChartGrouping::PercentStacked => "percentStacked",
-    };
     match kind {
         ChartKind::Column | ChartKind::Bar => {
             group.push(cv("barDir", if kind == ChartKind::Bar { "bar" } else { "col" }));
-            group.push(cv("grouping", grouping));
+            group.push(cv("grouping", grouping_code(kind, how.grouping)));
         }
         ChartKind::Line | ChartKind::Area => {
-            group.push(cv("grouping", grouping));
+            group.push(cv("grouping", grouping_code(kind, how.grouping)));
         }
         ChartKind::Scatter => {
             group.push(cv("scatterStyle", "lineMarker"));
         }
+        ChartKind::Radar => {
+            group.push(cv("radarStyle", if variant == ChartVariant::Filled { "filled" } else { "marker" }));
+        }
+        ChartKind::Surface => {
+            let lines = matches!(variant, ChartVariant::Wireframe | ChartVariant::WireContour);
+            group.push(cv("wireframe", if lines { "1" } else { "0" }));
+        }
         _ => {}
     }
-    group.push(cv("varyColors", if kind.has_axes() { "0" } else { "1" }));
-    for (i, s) in chart.series.iter().enumerate() {
-        let d = series_data(s, sheets, scatter);
-        let mut ser = c("ser").with_child(cv("idx", i.to_string())).with_child(cv("order", i.to_string()));
-        match (&s.name_ref, &d.name) {
-            (Some(f), name) => {
-                ser.push(c("tx").with_child(
-                    c("strRef").with_child(c("f").with_text(f.clone())).with_child(str_cache(&[name.clone().unwrap_or_default()])),
-                ));
-            }
-            (None, Some(name)) => {
-                ser.push(c("tx").with_child(c("v").with_text(name.clone())));
-            }
-            (None, None) => {}
-        }
-        let line_like = matches!(kind, ChartKind::Line | ChartKind::Scatter);
-        if let Some(color) = &s.color {
-            if line_like {
-                let ln = Element::new(ns::A, "ln")
-                    .with_attr("", "w", "28575")
-                    .with_attr("", "cap", "rnd")
-                    .with_child(solid(color))
-                    .with_child(Element::new(ns::A, "round"));
-                ser.push(c("spPr").with_child(if scatter {
-                    Element::new(ns::A, "ln").with_attr("", "w", "19050").with_child(Element::new(ns::A, "noFill"))
-                } else {
-                    ln
-                }));
-            } else {
-                ser.push(c("spPr").with_child(solid(color)));
-            }
-        } else if scatter {
-            ser.push(c("spPr").with_child(Element::new(ns::A, "ln").with_attr("", "w", "19050").with_child(Element::new(ns::A, "noFill"))));
-        }
-        if matches!(kind, ChartKind::Column | ChartKind::Bar) {
-            ser.push(cv("invertIfNegative", "0"));
-        }
-        if kind == ChartKind::Line {
-            ser.push(c("marker").with_child(cv("symbol", "none")));
-        }
-        if scatter {
-            let mut marker = c("marker").with_child(cv("symbol", "circle")).with_child(cv("size", "5"));
-            if let Some(color) = &s.color {
-                marker.push(c("spPr").with_child(solid(color)).with_child(Element::new(ns::A, "ln").with_child(solid(color))));
-            }
-            ser.push(marker);
-        }
-        let cat_local = if scatter { "xVal" } else { "cat" };
-        if s.categories.is_some() || !d.cat_text.is_empty() {
-            ser.push(match &d.cat_numbers {
-                Some(n) => num_data(cat_local, s.categories.as_deref(), n),
-                None => str_data(cat_local, s.categories.as_deref(), &d.cat_text),
-            });
-        }
-        let values_ref = (!s.values.trim().is_empty()).then_some(s.values.as_str());
-        ser.push(num_data(if scatter { "yVal" } else { "val" }, values_ref, &d.values));
-        if matches!(kind, ChartKind::Line | ChartKind::Scatter) {
-            ser.push(cv("smooth", "0"));
-        }
-        group.push(ser);
+    if !matches!(kind, ChartKind::Stock | ChartKind::Surface) {
+        group.push(cv("varyColors", if kind.has_axes() { "0" } else { "1" }));
+    }
+    for (place, &i) in members.iter().enumerate() {
+        group.push(new_series(&chart.series[i], i, (kind, variant), (place, members.len()), sheets));
     }
     match kind {
         ChartKind::Column | ChartKind::Bar => {
             group.push(cv("gapWidth", "150"));
-            if chart.grouping != ChartGrouping::Standard {
+            if how.grouping != ChartGrouping::Standard {
                 group.push(cv("overlap", "100"));
             }
         }
         ChartKind::Line => {
             group.push(cv("marker", "1"));
+        }
+        ChartKind::Stock => {
+            group.push(c("hiLowLines").with_child(c("spPr").with_child(outline("9525", Some("404040")))));
+            if members.len() == 4 {
+                let bar = |local: &str, color: &str| {
+                    c(local).with_child(c("spPr").with_child(solid(color)).with_child(outline("9525", Some("404040"))))
+                };
+                let bars = c("upDownBars").with_child(cv("gapWidth", "150"));
+                group.push(bars.with_child(bar("upBars", "FFFFFF")).with_child(bar("downBars", "404040")));
+            }
+        }
+        ChartKind::Bubble => {
+            group.push(cv("bubbleScale", "100"));
+            group.push(cv("showNegBubbles", "0"));
         }
         ChartKind::Pie => {
             group.push(cv("firstSliceAng", "0"));
@@ -1299,78 +1381,196 @@ pub fn chart_space(chart: &Chart, sheets: &[Sheet]) -> Element {
         }
         _ => {}
     }
-    let mut plot = c("plotArea").with_child(c("layout"));
     if kind.has_axes() {
-        group.push(cv("axId", AX_CAT));
-        group.push(cv("axId", AX_VAL));
-        plot.push(group);
-        let (cat_pos, val_pos) = if kind == ChartKind::Bar { ("l", "b") } else { ("b", "l") };
-        let gridlines = || {
-            c("majorGridlines")
-                .with_child(c("spPr").with_child(Element::new(ns::A, "ln").with_attr("", "w", "9525").with_child(solid("D9D9D9"))))
-        };
-        let axis_line = || c("spPr").with_child(Element::new(ns::A, "ln").with_attr("", "w", "9525").with_child(solid("BFBFBF")));
-        let num_fmt = |code: &str| {
-            c("numFmt").with_attr("", "formatCode", code).with_attr("", "sourceLinked", if code == "General" { "1" } else { "0" })
-        };
-        let ticks = |e: Element| {
-            e.with_child(cv("majorTickMark", "none")).with_child(cv("minorTickMark", "none")).with_child(cv("tickLblPos", "nextTo"))
-        };
-        let axis_head = |local: &str, id: &str, pos: &str| {
-            c(local)
-                .with_child(cv("axId", id))
-                .with_child(c("scaling").with_child(cv("orientation", "minMax")))
-                .with_child(cv("delete", "0"))
-                .with_child(cv("axPos", pos))
-        };
-        // An axis's title sits where the axis is: along the bottom, or turned beside it.
-        let axis_title =
-            |t: &Option<String>, pos: &str| t.as_deref().filter(|t| !t.trim().is_empty()).map(|t| rich_title(t, "1000", pos == "l"));
-        let mut first = axis_head(if scatter { "valAx" } else { "catAx" }, AX_CAT, cat_pos);
-        if let Some(t) = axis_title(&chart.cat_title, cat_pos) {
-            first.push(t);
-        }
-        let first = ticks(first.with_child(num_fmt("General")))
-            .with_child(axis_line())
-            .with_child(cv("crossAx", AX_VAL))
-            .with_child(cv("crosses", "autoZero"));
-        let first = if scatter {
-            first.with_child(cv("crossBetween", "midCat"))
-        } else {
-            first
-                .with_child(cv("auto", "1"))
-                .with_child(cv("lblAlgn", "ctr"))
-                .with_child(cv("lblOffset", "100"))
-                .with_child(cv("noMultiLvlLbl", "0"))
-        };
-        plot.push(first);
-        let percent = chart.grouping == ChartGrouping::PercentStacked;
-        let mut second = axis_head("valAx", AX_VAL, val_pos).with_child(gridlines());
-        if let Some(t) = axis_title(&chart.val_title, val_pos) {
-            second.push(t);
-        }
-        let second = ticks(second.with_child(num_fmt(if percent { "0%" } else { "General" })))
-            .with_child(c("spPr").with_child(Element::new(ns::A, "ln").with_child(Element::new(ns::A, "noFill"))))
-            .with_child(cv("crossAx", AX_CAT))
-            .with_child(cv("crosses", "autoZero"))
-            .with_child(cv("crossBetween", if scatter { "midCat" } else { "between" }));
-        plot.push(second);
-    } else {
-        plot.push(group);
+        let ids = AXES[usize::from(how.second)].into_iter().chain((kind == ChartKind::Surface).then_some(AX_DEPTH));
+        group.children.extend(ids.map(|id| Node::Element(cv("axId", id))));
     }
-    ch.push(plot);
-    if let Some(pos) = chart.legend {
-        ch.push(new_legend(pos));
-    }
-    ch.push(cv("plotVisOnly", "1"));
-    ch.push(cv("dispBlanksAs", "gap"));
-    root.push(ch);
-    let border = Element::new(ns::A, "ln").with_attr("", "w", "9525").with_child(solid("D9D9D9"));
-    root.push(c("spPr").with_child(solid("FFFFFF")).with_child(border));
-    root
+    group
 }
 
-/// The series a chart would show, worked out from the sheets' values now (or the file's caches).
-pub fn series_values(s: &ChartSeries, sheets: &[Sheet], scatter: bool) -> SeriesData {
-    series_data(s, sheets, scatter)
+/// The `i`-th series, `place` being its place in its plot and how many are there.
+fn new_series(
+    s: &ChartSeries,
+    i: usize,
+    (kind, variant): (ChartKind, ChartVariant),
+    place: (usize, usize),
+    sheets: Option<&[Sheet]>,
+) -> Element {
+    let x = kind.has_x();
+    let d = sheets.map_or_else(SeriesData::default, |sheets| series_data(s, sheets, x));
+    let mut ser = c("ser").with_child(cv("idx", i.to_string())).with_child(cv("order", i.to_string()));
+    match (&s.name_ref, &d.name) {
+        (Some(f), name) => {
+            ser.push(c("tx").with_child(
+                c("strRef").with_child(c("f").with_text(f.clone())).with_child(str_cache(&[name.clone().unwrap_or_default()])),
+            ));
+        }
+        (None, Some(name)) => {
+            ser.push(c("tx").with_child(c("v").with_text(name.clone())));
+        }
+        (None, None) => {}
+    }
+    let unmarked = || c("marker").with_child(cv("symbol", "none"));
+    let line = |width: &str, color: &str| {
+        c("spPr").with_child(outline(width, Some(color)).with_attr("", "cap", "rnd").with_child(Element::new(ns::A, "round")))
+    };
+    match (kind, &s.color) {
+        (ChartKind::Scatter, _) => {
+            ser.push(c("spPr").with_child(outline("19050", None)));
+        }
+        (ChartKind::Stock, _) => {
+            ser.push(c("spPr").with_child(outline("28575", None)));
+        }
+        (ChartKind::Bubble, color) => {
+            // See-through, since they can be over each other.
+            let mut fill = color_el(color.as_deref().unwrap_or(&format!("accent{}", i % 6 + 1)));
+            fill.push(Element::new(ns::A, "alpha").with_attr("", "val", "75000"));
+            ser.push(c("spPr").with_child(Element::new(ns::A, "solidFill").with_child(fill)));
+        }
+        (ChartKind::Line, Some(color)) => {
+            ser.push(line("28575", color));
+        }
+        (ChartKind::Radar, Some(color)) if variant != ChartVariant::Filled => {
+            ser.push(line("28575", color));
+        }
+        (ChartKind::Surface, _) | (_, None) => {}
+        (_, Some(color)) => {
+            ser.push(c("spPr").with_child(solid(color)));
+        }
+    }
+    let marked = |symbol: &str, size: &str| {
+        let mut marker = c("marker").with_child(cv("symbol", symbol)).with_child(cv("size", size));
+        if let Some(color) = &s.color {
+            marker.push(c("spPr").with_child(solid(color)).with_child(Element::new(ns::A, "ln").with_child(solid(color))));
+        }
+        marker
+    };
+    match kind {
+        ChartKind::Column | ChartKind::Bar | ChartKind::Bubble => {
+            ser.push(cv("invertIfNegative", "0"));
+        }
+        ChartKind::Line => {
+            ser.push(unmarked());
+        }
+        // Without an opening price, a tick shows where it closed.
+        ChartKind::Stock if place == (2, 3) => {
+            ser.push(marked("dot", "5"));
+        }
+        ChartKind::Stock => {
+            ser.push(unmarked());
+        }
+        ChartKind::Radar if variant == ChartVariant::Markers => {
+            ser.push(marked("circle", "5"));
+        }
+        ChartKind::Radar if variant == ChartVariant::Plain => {
+            ser.push(unmarked());
+        }
+        ChartKind::Scatter => {
+            ser.push(marked("circle", "5"));
+        }
+        _ => {}
+    }
+    chart_plots::new_trends(&mut ser, s, kind, sheets);
+    let cat_local = if x { "xVal" } else { "cat" };
+    if s.categories.is_some() || !d.cat_text.is_empty() {
+        ser.push(match &d.cat_numbers {
+            Some(n) => num_data(cat_local, s.categories.as_deref(), n),
+            None => str_data(cat_local, s.categories.as_deref(), &d.cat_text),
+        });
+    }
+    let values_ref = (!s.values.trim().is_empty()).then_some(s.values.as_str());
+    ser.push(num_data(if x { "yVal" } else { "val" }, values_ref, &d.values));
+    match kind {
+        ChartKind::Line | ChartKind::Scatter => {
+            ser.push(cv("smooth", "0"));
+        }
+        ChartKind::Bubble => {
+            if s.sizes.is_some() || !d.sizes.is_empty() {
+                ser.push(num_data("bubbleSize", s.sizes.as_deref(), &d.sizes));
+            }
+            ser.push(cv("bubble3D", if variant == ChartVariant::Shaded { "1" } else { "0" }));
+        }
+        _ => {}
+    }
+    ser
+}
+
+/// The axes of the plots on a chart's first pair, or its second, which only shows its values, on the other side.
+fn new_axes(chart: &Chart, plots: &[&SeriesPlot], second: bool) -> Vec<Element> {
+    let has = |kind: ChartKind| plots.iter().any(|p| p.kind == kind);
+    let [cat_id, val_id] = AXES[usize::from(second)];
+    let bar = has(ChartKind::Bar);
+    let across = plots.iter().all(|p| p.kind.has_x());
+    let round = has(ChartKind::Radar);
+    let (cat_pos, val_pos) = match (bar, second) {
+        (true, false) => ("l", "b"),
+        (true, true) => ("l", "t"),
+        (false, false) => ("b", "l"),
+        (false, true) => ("b", "r"),
+    };
+    let gridlines = || c("majorGridlines").with_child(c("spPr").with_child(outline("9525", Some("D9D9D9"))));
+    let axis_line = || c("spPr").with_child(outline("9525", Some("BFBFBF")));
+    let num_fmt =
+        |code: &str| c("numFmt").with_attr("", "formatCode", code).with_attr("", "sourceLinked", if code == "General" { "1" } else { "0" });
+    let ticks = |e: Element| {
+        e.with_child(cv("majorTickMark", "none")).with_child(cv("minorTickMark", "none")).with_child(cv("tickLblPos", "nextTo"))
+    };
+    let axis_head = |local: &str, id: &str, pos: &str, gone: bool| {
+        c(local)
+            .with_child(cv("axId", id))
+            .with_child(c("scaling").with_child(cv("orientation", "minMax")))
+            .with_child(cv("delete", if gone { "1" } else { "0" }))
+            .with_child(cv("axPos", pos))
+    };
+    // An axis's title sits where the axis is: along the bottom, or turned beside it.
+    let axis_title = |t: &Option<String>, pos: &str| {
+        t.as_deref().filter(|t| !t.trim().is_empty() && !round).map(|t| rich_title(t, "1000", matches!(pos, "l" | "r")))
+    };
+    let mut first = axis_head(if across { "valAx" } else { "catAx" }, cat_id, cat_pos, second);
+    if round {
+        first.push(gridlines());
+    }
+    if let Some(t) = axis_title(&chart.cat_title, cat_pos).filter(|_| !second) {
+        first.push(t);
+    }
+    let first = ticks(first.with_child(num_fmt("General")))
+        .with_child(axis_line())
+        .with_child(cv("crossAx", val_id))
+        .with_child(cv("crosses", "autoZero"));
+    let first = if across {
+        first.with_child(cv("crossBetween", "midCat"))
+    } else {
+        first
+            .with_child(cv("auto", "1"))
+            .with_child(cv("lblAlgn", "ctr"))
+            .with_child(cv("lblOffset", "100"))
+            .with_child(cv("noMultiLvlLbl", "0"))
+    };
+    let percent = plots.iter().all(|p| p.grouping == ChartGrouping::PercentStacked);
+    let mut values = axis_head("valAx", val_id, val_pos, false);
+    if !second {
+        values.push(gridlines());
+    }
+    if let Some(t) = axis_title(if second { &chart.second_title } else { &chart.val_title }, val_pos) {
+        values.push(t);
+    }
+    // Only a point's own x, or a surface's edge, is on the other axis's ends.
+    let edges = across || has(ChartKind::Surface);
+    let values = ticks(values.with_child(num_fmt(if percent { "0%" } else { "General" })))
+        .with_child(c("spPr").with_child(Element::new(ns::A, "ln").with_child(Element::new(ns::A, "noFill"))))
+        .with_child(cv("crossAx", cat_id))
+        .with_child(cv("crosses", if second { "max" } else { "autoZero" }))
+        .with_child(cv("crossBetween", if edges { "midCat" } else { "between" }));
+    let mut out = vec![first, values];
+    if has(ChartKind::Surface) {
+        let depth = ticks(axis_head("serAx", AX_DEPTH, "b", false)).with_child(axis_line());
+        out.push(depth.with_child(cv("crossAx", cat_id)).with_child(cv("crosses", "autoZero")));
+    }
+    out
+}
+
+/// The series a chart would show, worked out from the sheets' values now (or the file's caches). `x` says its
+/// points have x values.
+pub fn series_values(s: &ChartSeries, sheets: &[Sheet], x: bool) -> SeriesData {
+    series_data(s, sheets, x)
 }

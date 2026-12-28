@@ -21,13 +21,7 @@ import {
   ArrowRightToLine,
   ArrowUpToLine,
   Bold,
-  ChartArea,
-  ChartBar,
   ChartColumn,
-  ChartLine,
-  ChartPie,
-  ChartScatter,
-  Donut,
   ExternalLink,
   Italic,
   Link,
@@ -56,13 +50,13 @@ import {
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
 import { CanvasBar, FindBar, stepZoom, UndoRedoButtons, Workbench, ZoomControls, PageColorsButton } from '../../components/Workbench'
-import { AltTextSection, finishAltText } from '../AltText'
+import { finishAltText } from '../AltText'
 import { Act, ActGrid, ColorButton, FormatPainter, InspectorBlocks, painterActions, Tools } from '../blocks'
 import { CheckSection } from '../../check/CheckSection'
 import type { MenuEntry } from '../../components/ui'
-import { Button, CenterState, ColorField, IconButton, NumberField, PopoverMenu, Section, Segmented, SelectField, TextField } from '../../components/ui'
+import { Button, CenterState, IconButton, NumberField, PopoverMenu, Section, SelectField, TextField } from '../../components/ui'
 import { useEngineSelector } from '../../engine/selector'
-import type { ChartKind, ChartView, SelectionStats, SortPlan, SubtotalPlan } from '../../engine/sheets/engine'
+import type { SelectionStats, SortPlan, SubtotalPlan } from '../../engine/sheets/engine'
 import { forgetCopy, readClipboard } from '../../engine/sheets/clipboard'
 import { columnName, SheetsEngine } from '../../engine/sheets/engine'
 import { a1, callAt, canPointAt, nameAt, quoteSheet, REF_COLORS, refsIn } from '../../engine/sheets/formula'
@@ -101,7 +95,10 @@ import type { SliceOf, SliceOp } from '../../engine/sheets/slicer'
 import type { SlicerActions } from '../../engine/sheets/Slicers'
 import { IN_PIVOT, type PivotMark, type PivotOp, type PivotRefusal, type PivotView } from '../../engine/sheets/pivot'
 import { preloadable } from '../../lib/preloadable'
+import type { ChartType } from '../../engine/sheets/chartParts'
+import { kindsFor, needsOf } from './chartKinds'
 
+const ChartPanel = preloadable(() => import('./ChartPanel'))
 const PivotPanel = preloadable(() => import('./PivotPanel'))
 const PivotDialogs = preloadable(() => import('./PivotDialogs'))
 const PivotFilter = preloadable(() => import('./PivotFilter'))
@@ -126,24 +123,6 @@ const keepsAnEnd = (was: string, now: string) => now !== '' && ((now.length > 1 
 
 const NO_MATCHES = new Uint32Array(0)
 const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2]
-const CHART_KINDS: { kind: ChartKind; label: string; icon: React.ReactNode }[] = [
-  { kind: 'column', label: 'Column', icon: <ChartColumn size={15} /> },
-  { kind: 'bar', label: 'Bar', icon: <ChartBar size={15} /> },
-  { kind: 'line', label: 'Line', icon: <ChartLine size={15} /> },
-  { kind: 'area', label: 'Area', icon: <ChartArea size={15} /> },
-  { kind: 'pie', label: 'Pie', icon: <ChartPie size={15} /> },
-  { kind: 'doughnut', label: 'Doughnut', icon: <Donut size={15} /> },
-  { kind: 'scatter', label: 'Scatter', icon: <ChartScatter size={15} /> },
-]
-/** A PivotTable can't be plotted as a scatter chart, as in Excel. */
-const kindsFor = (pivot: boolean) => (pivot ? CHART_KINDS.filter((k) => k.kind !== 'scatter') : CHART_KINDS)
-const LEGENDS = [
-  { value: 'none', label: 'No legend' },
-  { value: 'right', label: 'Legend right' },
-  { value: 'bottom', label: 'Legend below' },
-  { value: 'top', label: 'Legend above' },
-  { value: 'left', label: 'Legend left' },
-]
 
 export default function SheetEditor({ tab, active }: EditorProps) {
   const [engine, setEngine] = useState<SheetsEngine | null>(null)
@@ -721,17 +700,18 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     if (chartSel !== null && chartSel >= charts.length) setChartSel(null)
   }, [chartSel, charts.length])
   const chart = chartSel !== null ? (charts[chartSel] ?? null) : null
-  const setChart = (patch: Record<string, unknown>) => chartSel !== null && run({ cmd: 'setChart', sheet, index: chartSel, patch })
-  const insertChart = (kind: ChartKind) => {
+  const setChart = (patch: Record<string, unknown>) => chartSel !== null && run<boolean>({ cmd: 'setChart', sheet, index: chartSel, patch })
+  const insertChart = (type: ChartType) => {
+    const [kind, combine] = type === 'combo' ? (['column', true] as const) : ([type, false] as const)
     // One of a PivotTable goes on plotting all of it.
     const pivot = engine.pivotAt()
     if (pivot && !pivot.locked) {
       setChartNote(null)
-      void askPivot('Can’t make a chart', () => engine.chartPivot(pivot.sheet, pivot.name, kind)).then((made) => made && setChartSel(made.chart))
+      void askPivot('Can’t make a chart', () => engine.chartPivot(pivot.sheet, pivot.name, kind, combine)).then((made) => made && setChartSel(made.chart))
       return
     }
-    const index = run<number | null>({ cmd: 'addChart', sheet, range: engine.range, kind })
-    if (index === null) setChartNote('Select cells with numbers to chart, with their labels if they have any.')
+    const index = run<number | null>({ cmd: 'addChart', sheet, range: engine.range, kind, combine })
+    if (index === null) setChartNote(needsOf(type))
     else {
       setChartNote(null)
       setChartSel(index)
@@ -2370,113 +2350,4 @@ const EncodingSection = memo(function EncodingSection({
 function circularName(engine: SheetsEngine, c: { sheet: number; row: number; col: number }) {
   const cell = `${columnName(c.col)}${c.row + 1}`
   return c.sheet === engine.state.sheet ? cell : `${quoteSheet(engine.sheets[c.sheet]?.name ?? '')}!${cell}`
-}
-
-/** The inspector for a selected chart: its kind, title, cells, colors and legend. */
-function ChartPanel({ chart, onChange, onDelete }: { chart: ChartView; onChange: (patch: Record<string, unknown>) => void; onDelete: () => void }) {
-  const stackable = ['column', 'bar', 'line', 'area'].includes(chart.kind)
-  const pie = chart.kind === 'pie' || chart.kind === 'doughnut'
-  const commitOnEnter = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter') e.currentTarget.blur()
-    e.stopPropagation()
-  }
-  // A bar chart's value axis runs along the bottom, so its X axis is the value one.
-  const bar = chart.kind === 'bar'
-  const axisField = (label: string, title: string | null, key: 'catTitle' | 'valTitle') => (
-    <TextField
-      key={`${key}-${title ?? ''}`}
-      label={label}
-      defaultValue={title ?? ''}
-      placeholder="No title"
-      aria-label={`${label} title`}
-      onKeyDown={commitOnEnter}
-      onBlur={(e) => {
-        if (e.currentTarget.value.trim() !== (title ?? '')) onChange({ [key]: e.currentTarget.value })
-      }}
-    />
-  )
-  return (
-    <InspectorBlocks
-      kind="xlsx"
-      blocks={{
-        chart: (
-          <>
-            <Section
-              title="Chart"
-              actions={
-                <IconButton label="Delete chart" size="sm" onClick={onDelete}>
-                  <Trash2 size={14} />
-                </IconButton>
-              }
-            >
-              <Tools label="Chart type">
-                {kindsFor(chart.pivot).map((k) => (
-                  <IconButton key={k.kind} label={k.label} active={chart.kind === k.kind} onClick={() => onChange({ kind: k.kind })}>
-                    {k.icon}
-                  </IconButton>
-                ))}
-              </Tools>
-              {chart.kind === 'other' && <p className="ed-empty">This kind of chart isn’t drawn here. Picking a type replaces it.</p>}
-              {stackable && (
-                <Segmented
-                  value={chart.grouping}
-                  onChange={(g) => onChange({ grouping: g })}
-                  options={[
-                    { value: 'standard', label: chart.kind === 'column' || chart.kind === 'bar' ? 'Side by side' : 'Overlapping' },
-                    { value: 'stacked', label: 'Stacked' },
-                    { value: 'percentStacked', label: '100%' },
-                  ]}
-                />
-              )}
-              <TextField
-                key={chart.title ?? ''}
-                label="Title"
-                defaultValue={chart.title ?? ''}
-                placeholder="No title"
-                aria-label="Chart title"
-                onKeyDown={commitOnEnter}
-                onBlur={(e) => {
-                  if (e.currentTarget.value.trim() !== (chart.title ?? '')) onChange({ title: e.currentTarget.value })
-                }}
-              />
-              <div className="ed-pair end-wide">
-                <TextField
-                  key={chart.range ?? ''}
-                  label="Data"
-                  defaultValue={chart.range ?? ''}
-                  placeholder="A1:C7"
-                  aria-label="Cells the chart plots"
-                  title="The cells it plots. A first row and column of labels name the series and categories."
-                  spellCheck={false}
-                  onKeyDown={commitOnEnter}
-                  onBlur={(e) => {
-                    const v = e.currentTarget.value.trim()
-                    if (v && v !== (chart.range ?? '')) onChange({ range: v })
-                  }}
-                />
-                <SelectField value={chart.legend ?? 'none'} options={LEGENDS} onChange={(v) => onChange({ legend: v })} />
-              </div>
-            </Section>
-            <AltTextSection alt={chart.alt} onChange={(alt) => onChange({ alt })} />
-          </>
-        ),
-        'chart-axes': !pie && chart.kind !== 'other' && (
-          <Section title="Axis titles">
-            {axisField('X axis', bar ? chart.valTitle : chart.catTitle, bar ? 'valTitle' : 'catTitle')}
-            {axisField('Y axis', bar ? chart.catTitle : chart.valTitle, bar ? 'catTitle' : 'valTitle')}
-          </Section>
-        ),
-        'chart-series': !pie && chart.series.length > 0 && (
-          <Section title="Series">
-            {chart.series.map((s, i) => (
-              <div key={i} className="chart-series-row">
-                <span title={s.name}>{s.name}</span>
-                <ColorField value={(s.color ?? chart.palette[(s.look?.index ?? i) % chart.palette.length] ?? '').replace('#', '')} onChange={(hex) => onChange({ color: [i, hex] })} />
-              </div>
-            ))}
-          </Section>
-        ),
-      }}
-    />
-  )
 }
