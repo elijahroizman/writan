@@ -2120,8 +2120,9 @@ function textStyle(obj: number, positionedTextPage?: number): FontStyle {
     bold: tex === 'cmbx' || (weight >= 600 && !PLAIN_NAME.test(base) && !(known && Object.values(KNOWN_FONTS).includes(known))) || BOLD_NAME.test(base) || BOLD_NAME.test(family) || (flags & (1 << 18)) !== 0 || (mode === 2 && thickOutline(obj)),
     italic: tex === 'cmti' || ITALIC_NAME.test(base) || ITALIC_NAME.test(family) || (flags & 64) !== 0 || angle !== 0,
     invisible,
-    serif: (flags & 2) !== 0,
-    mono: (flags & 1) !== 0,
+    // (Left out when it isn't, as every piece of text on the page carries them.)
+    serif: (flags & 2) !== 0 || undefined,
+    mono: (flags & 1) !== 0 || undefined,
   }
 }
 

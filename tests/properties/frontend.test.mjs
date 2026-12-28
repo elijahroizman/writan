@@ -320,6 +320,18 @@ test('PDF table hints keep the display coordinates and reading order of data row
   assert.deepEqual(tableHints({ ...page, fragments: fragments.map(f => ({ ...f, invisible: true })) }), [])
 })
 
+test('table hints are only looked for on pages that can have a table', async () => {
+  const { mayHaveTable } = await load('editors/pdf/engine/tableHintsClient.ts')
+  const at = (x, baseline, w) => ({ x, y: baseline - 8, w, h: 10, baseline, size: 10, spans: [{ text: 'x' }] })
+  const rows = (cells) => [100, 114, 128, 142].flatMap(y => cells.map(([x, w]) => at(x, y, w)))
+  const page = (fragments, rules = []) => ({ width: 612, height: 792, fragments, rules })
+  assert.equal(mayHaveTable(page(rows([[50, 500]]))), false, 'one column of prose')
+  assert.equal(mayHaveTable(page(rows([[50, 240], [320, 235]]))), false, 'two columns of prose')
+  assert.equal(mayHaveTable(page(rows([[50, 240], [320, 30]]))), true, 'a label beside a number')
+  const line = { x: 50, y: 90, w: 500, h: 1 }
+  assert.equal(mayHaveTable(page(rows([[50, 240], [320, 235]]), [line, line, line])), true, 'lines')
+})
+
 // ── editors/pdf/ocr.ts
 
 const tricky = oneOf(unicode(20), string(['İ', 'ß', 'ǅ', 'Σ', '‘', '’', '“', '”', '–', '—', ' ', 'A', 'a', '😀', 'ﬃ', '\ud800'], 12))
