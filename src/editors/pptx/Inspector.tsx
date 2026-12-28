@@ -15,10 +15,8 @@ import {
   BringToFront,
   ChevronDown,
   ChartColumn,
-  Circle,
   Copy,
   Crop,
-  Diamond,
   EyeOff,
   FileSpreadsheet,
   FlipHorizontal2,
@@ -34,20 +32,15 @@ import {
   Minus,
   MonitorPlay,
   MoveDown,
-  MoveRight,
   MoveUp,
   Play,
   Plus,
-  RectangleHorizontal,
   SendToBack,
   Shapes,
   Sigma,
-  Square,
-  Star,
   Strikethrough,
   Table,
   Trash2,
-  Triangle,
   Type,
   Underline,
   Ungroup,
@@ -84,6 +77,8 @@ import { LinkedExcelSection } from '../../links/LinkedExcelSection'
 import type { ExcelLink, ExcelLinksController } from '../../links/excelLinks'
 import { MathInspectorSection } from '../../math/MathInspectorSection'
 import { CHART_KINDS, pasted, tableOf, withoutRow, withRow, withSeries, type DataCell } from './chartKinds'
+import { ShapeMenu } from '../shapes/ShapeMenu'
+import { ACTION_BUTTONS, LINES, SHAPE_GROUPS } from '../shapes/shapes'
 import type { AnimatingProps } from './animations/rows'
 import { CommentsSection } from './CommentsPanel'
 import { hasText } from './types'
@@ -92,18 +87,8 @@ const AnimationsSection = lazy(() => import('./animations/AnimationsSection').th
 
 type TextStyle = Partial<TextLook>
 type ShapeStyle = Partial<ShapeLook>
-type ShapeKind = string
 
-const SHAPES: { kind: ShapeKind; label: string; icon: ReactNode }[] = [
-  { kind: 'rect', label: 'Rectangle', icon: <Square size={14} /> },
-  { kind: 'roundRect', label: 'Rounded rectangle', icon: <RectangleHorizontal size={14} /> },
-  { kind: 'ellipse', label: 'Oval', icon: <Circle size={14} /> },
-  { kind: 'triangle', label: 'Triangle', icon: <Triangle size={14} /> },
-  { kind: 'diamond', label: 'Diamond', icon: <Diamond size={14} /> },
-  { kind: 'star5', label: 'Star', icon: <Star size={14} /> },
-  { kind: 'rightArrow', label: 'Arrow', icon: <MoveRight size={14} /> },
-  { kind: 'line', label: 'Line', icon: <Minus size={14} /> },
-]
+const NEW_SHAPES = [LINES, ...SHAPE_GROUPS, ACTION_BUTTONS]
 
 const FONTS = ['Helvetica Neue', 'Arial', 'Avenir Next', 'Calibri', 'Futura', 'Georgia', 'Gill Sans', 'Inter', 'Menlo', 'Times New Roman', 'Verdana']
 const SWATCHES = ['FFFFFF', '000000', '6B6B70', '4F8CFF', 'FF8A3D', 'F2555A', '3ECF8E', 'A98BFF', 'F5A524']
@@ -419,21 +404,44 @@ const InsertSection = memo(function InsertSection({
         />
       )}
       {shapeMenu && (
-        <PopoverMenu
+        <ShapeMenu
           anchor={shapeMenu}
+          groups={NEW_SHAPES}
+          draw={(w, h) => engine.doc.shapeOutlines(w, h)}
+          onPick={({ preset, ends }, { square }) => engine.run({ cmd: 'insertShape', preset, square, ends })}
           onClose={() => setShapeMenu(null)}
-          items={SHAPES.map<MenuEntry>((s) => ({
-            label: s.label,
-            icon: s.icon,
-            onSelect: () => {
-              engine.run({ cmd: 'insertShape', preset: s.kind })
-            },
-          }))}
         />
       )}
     </>
   )
 })
+
+/** Makes shapes and pictures into another shape, or a line into another line. */
+function ChangeShape({ engine, line, picture }: { engine: SlidesEngine; line?: boolean; picture?: boolean }) {
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
+  return (
+    <>
+      <Act
+        icon={<Shapes size={15} />}
+        label={picture ? 'Crop to shape' : line ? 'Change line' : 'Change shape'}
+        aria-haspopup="menu"
+        onClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect()
+          setMenu({ x: r.left, y: r.bottom + 4 })
+        }}
+      />
+      {menu && (
+        <ShapeMenu
+          anchor={menu}
+          groups={line ? [{ ...LINES, shapes: LINES.shapes.filter((s) => !s.ends) }] : SHAPE_GROUPS}
+          draw={(w, h) => engine.doc.shapeOutlines(w, h)}
+          onPick={({ preset }) => engine.run({ cmd: 'changeShape', preset })}
+          onClose={() => setMenu(null)}
+        />
+      )}
+    </>
+  )
+}
 
 /** Whether the picked shapes can be grouped: a layout's placeholders have to stay its own. */
 export const canGroup = (engine: SlidesEngine) => !engine.onDesigns || !engine.elements.some((el) => el.placeholder && engine.state.frames.includes(el.id))
@@ -907,6 +915,7 @@ function ArrangeSection({
       <ActGrid>
         {el.type === 'image' && <Act icon={<Crop size={15} />} label="Crop" disabled={!onCrop} title={onCrop ? 'Crop' : 'A rotated or flipped picture can’t be cropped here'} onClick={() => onCrop?.()} />}
         {el.type === 'image' && el.media && !el.linkTag && !el.mathTag && <Act icon={<Pencil size={15} />} label="Edit" title="Edit in the Images editor" onClick={() => onEdit(el.id)} />}
+        {!el.mathTag && ['shape', 'text', 'connector', 'image'].includes(el.type) && <ChangeShape engine={engine} line={el.type === 'connector'} picture={el.type === 'image'} />}
         {el.type === 'group' && <Act icon={<Ungroup size={15} />} label="Ungroup" onClick={() => engine.run({ cmd: 'ungroup' })} title={withKeys('Ungroup', 'pptx.ungroup')} />}
         <Act icon={<Copy size={15} />} label="Duplicate" onClick={() => engine.run({ cmd: 'duplicate' })} title={withKeys('Duplicate', 'pptx.duplicate')} />
         <Act icon={<Trash2 size={15} />} label="Delete" onClick={() => engine.run({ cmd: 'delete' })} />
@@ -1017,6 +1026,11 @@ function MultiObjectsSection({ deck, count, onArrange, canArrange }: { deck: Dec
         </Button>
       </div>
       <LayerButtons onArrange={onArrange} canArrange={canArrange} />
+      {pickedShapes(deck.elements, new Set(deck.selectedIds)).some((el) => el.type !== 'connector') && (
+        <ActGrid>
+          <ChangeShape engine={engine} />
+        </ActGrid>
+      )}
     </Section>
   )
 }

@@ -18,7 +18,7 @@ import { useDarkPage } from '../pageColors'
 import { useCaretBlink } from '../caretBlink'
 import { cursorFor, handlePlace, HANDLES, resized, turnedTo, type HandleName } from '../frame'
 import { usePhotos } from './photos'
-import type { Box, Element, SlideComment, SlidesEngine } from './engine'
+import type { Adjusting, Box, Element, SlideComment, SlidesEngine } from './engine'
 import { CommentMarks, type CommentMarksProps } from './CommentMarks'
 import { DESIGNS } from './engine'
 import type { SlideSpelling } from './spelling'
@@ -58,6 +58,7 @@ type Drag =
   | { kind: 'move'; ids: string[]; x0: number; y0: number; dx: number; dy: number; moved: boolean }
   | { kind: 'resize'; box: Box; handle: HandleName; x0: number; y0: number; next: Box; keep: boolean }
   | { kind: 'rotate'; box: Box; rot: number }
+  | { kind: 'adjust'; id: string; handle: number; next: Adjusting | null }
   | { kind: 'marquee'; x0: number; y0: number; x1: number; y1: number; additive: boolean }
   | { kind: 'text'; x0: number; y0: number; moved: boolean }
 
@@ -94,6 +95,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
         frames: s.frames,
         editing: s.editing,
         boxes: s.boxes,
+        handles: s.handles,
         text: s.text,
         comments: (slide && 'comments' in slide && slide.comments) || NO_COMMENTS,
         // Only for where their marks go.
@@ -207,6 +209,11 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
     inputRef.current?.focus({ preventScroll: true })
     const p = toSlide(e.clientX, e.clientY)
     const target = e.target as HTMLElement
+    const adjust = target.closest<HTMLElement>('[data-adjust]')?.dataset.adjust
+    if (adjust && st.boxes.length === 1) {
+      setDrag({ kind: 'adjust', id: st.boxes[0].id, handle: Number(adjust), next: null })
+      return
+    }
     const handle = target.closest<HTMLElement>('[data-handle]')?.dataset.handle as HandleName | 'rot' | undefined
     if (handle && st.boxes.length === 1) {
       const box = st.boxes[0]
@@ -273,6 +280,9 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
           setDrag({ ...d, rot: turnedTo(d.box, p.x, p.y, ev.shiftKey) })
           break
         }
+        case 'adjust':
+          setDrag({ ...d, next: engine.adjusting(d.handle, p.x, p.y) })
+          break
         case 'marquee':
           setDrag({ ...d, x1: p.x, y1: p.y })
           break
@@ -301,6 +311,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
       if (d.kind === 'move' && d.moved) run({ cmd: 'moveFrames', ids: d.ids.map(Number), dx: d.dx, dy: d.dy })
       else if (d.kind === 'resize' && d.next !== d.box) run({ cmd: 'setBox', id: Number(d.box.id), x: d.next.x, y: d.next.y, w: d.next.w, h: d.next.h, rot: d.box.rot })
       else if (d.kind === 'rotate') run({ cmd: 'setBox', id: Number(d.box.id), x: d.box.x, y: d.box.y, w: d.box.w, h: d.box.h, rot: d.rot })
+      else if (d.kind === 'adjust' && d.next) run({ cmd: 'adjust', id: Number(d.id), values: d.next.values })
       else if (d.kind === 'marquee' && (Math.abs(d.x1 - d.x0) > 2 || Math.abs(d.y1 - d.y0) > 2)) run({ cmd: 'selectIn', x0: d.x0, y0: d.y0, x1: d.x1, y1: d.y1, additive: d.additive })
       else if (d.kind === 'text' && d.moved) {
         const p = toSlide(e.clientX, e.clientY)
@@ -530,6 +541,8 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
   // ── Overlay
   const boxes = drag?.kind === 'resize' ? st.boxes.map((b) => (b.id === drag.box.id ? drag.next : b)) : drag?.kind === 'rotate' ? st.boxes.map((b) => (b.id === drag.box.id ? { ...b, rot: drag.rot } : b)) : st.boxes
   const moveOffset = drag?.kind === 'move' && drag.moved ? { dx: drag.dx, dy: drag.dy } : { dx: 0, dy: 0 }
+  const adjusting = drag?.kind === 'adjust' ? drag.next : null
+  const flipped = boxes.length === 1 && st.handles.length > 0 ? engine.elements.find((x) => x.id === boxes[0].id) : null
   const text = st.text
   const caret = text?.caret
   const overFrame = frameOverlay && canvasState.overFrame
@@ -595,6 +608,18 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
                     <div key={h} className="sc-handle" data-handle={h} style={{ ...handlePlace(h, b.w, b.h), width: 9 / px, height: 9 / px, margin: `${-5 / px}px 0 0 ${-5 / px}px`, borderWidth: 1.5 / px, cursor: `${cursorFor(h, b.rot)}` }} />
                   ))}
                   <div className="sc-rotate" data-handle="rot" style={{ top: -26 / px, width: 11 / px, height: 11 / px, marginLeft: -6 / px, borderWidth: 1.5 / px }} />
+                  {drag?.kind !== 'resize' && (
+                    <div className="sc-adjusts" style={{ scale: `${flipped?.flipHorizontal ? -1 : 1} ${flipped?.flipVertical ? -1 : 1}` }}>
+                      {adjusting && (
+                        <svg>
+                          <path d={adjusting.path} strokeWidth={1.5 / px} />
+                        </svg>
+                      )}
+                      {(adjusting?.handles ?? st.handles).map(([x, y], i) => (
+                        <div key={i} className="sc-handle adjust" data-adjust={i} style={{ left: x, top: y, width: 9 / px, height: 9 / px, margin: `${-5 / px}px 0 0 ${-5 / px}px`, borderWidth: 1.5 / px }} />
+                      ))}
+                    </div>
+                  )}
                 </>
               )}
             </div>

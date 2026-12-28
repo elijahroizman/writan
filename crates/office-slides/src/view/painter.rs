@@ -648,7 +648,7 @@ fn outline_only(f: &Frame) -> bool {
 }
 
 /// A shape's, line's or picture's markup with what the model says in it.
-fn shape_markup(f: &Frame) -> Option<Element> {
+pub(super) fn shape_markup(f: &Frame) -> Option<Element> {
     let (name, nv, c_nv) = match &f.content {
         FrameContent::Shape { connector: false, .. } => ("sp", "nvSpPr", "cNvSpPr"),
         FrameContent::Shape { .. } => ("cxnSp", "nvCxnSpPr", "cNvCxnSpPr"),

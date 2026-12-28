@@ -169,7 +169,7 @@ proptest! {
                     }
                 }
                 3 => {
-                    let id = view.insert_shape(&text);
+                    let id = view.insert_shape(&text, false, [false; 2]);
                     view.select_frames(vec![id]);
                 }
                 4 => {

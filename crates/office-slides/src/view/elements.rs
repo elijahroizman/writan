@@ -68,6 +68,9 @@ pub struct Element {
     pub alt: Option<office_core::drawing::AltText>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<office_core::model::Link>,
+    /// Where a click goes in a slideshow: `nextslide`, `firstslide`, `endshow`…
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jump: Option<String>,
     pub x: f64,
     pub y: f64,
     pub width: f64,
@@ -79,6 +82,11 @@ pub struct Element {
     pub text_style: Option<TextLook>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shape_style: Option<ShapeLook>,
+    /// Which of DrawingML's shapes it is, unless its outline is its own, and the adjustments it sets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub adjust: Vec<(String, f64)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub table: Option<TableInfo>,
     /// All the frame's text, paragraphs on their own lines.
@@ -303,6 +311,7 @@ fn element(d: &mut Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map, part: Optio
         math_tag: super::commands::frame_math_tag(f).map(str::to_string),
         alt: super::commands::alt_text(f),
         link: f.link.clone(),
+        jump: super::shapes::jump_of(f),
         x: r2(b.x),
         y: r2(b.y),
         width: r2(b.w),
@@ -312,6 +321,8 @@ fn element(d: &mut Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map, part: Optio
         flip_vertical: b.flip_v,
         text_style,
         shape_style,
+        preset: super::shapes::preset_of(f),
+        adjust: super::shapes::set_adjustments(f),
         table,
         text: f.paragraphs().iter().map(|p| p.plain_text()).collect::<Vec<_>>().join("\n"),
         placeholder: f.placeholder.as_ref().map(|p| p.kind.clone().unwrap_or_else(|| "body".into())),

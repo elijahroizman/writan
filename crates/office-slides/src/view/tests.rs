@@ -613,7 +613,7 @@ fn clipboard_pictures_remap_conflicts_and_nested_groups() {
             source.select_frames(vec![duplicate, svg]);
             source.group(&mut host);
             let inner = source.selection().frames[0];
-            let shape = source.insert_shape("rect");
+            let shape = source.insert_shape("rect", false, [false; 2]);
             source.select_frames(vec![inner, shape]);
             source.group(&mut host);
             let outer = source.selection().frames[0];
@@ -781,7 +781,7 @@ fn slide_operations() {
 fn shapes_tables_and_styles() {
     let mut host = FixedMeasurer::default();
     let mut v = SlidesView::open(&deck(&[&["Title"]])).unwrap();
-    let shape = v.insert_shape("star5");
+    let shape = v.insert_shape("star5", false, [false; 2]);
     let p = v.paint(&mut host, 0);
     assert!(format!("{:?}", p.items).contains("Path"), "the star is drawn");
     v.set_fill(Some("FF0000"));
@@ -1018,7 +1018,7 @@ fn text_runs_in_columns_and_is_edited_there() {
 }
 
 /// `bytes` with `from` in slide 1 replaced by `to`.
-fn slide_with(bytes: &[u8], swaps: &[(&str, &str)]) -> Vec<u8> {
+pub(super) fn slide_with(bytes: &[u8], swaps: &[(&str, &str)]) -> Vec<u8> {
     use office_core::opc::Package;
     let mut pkg = Package::read(bytes).unwrap();
     let part = "ppt/slides/slide1.xml";
@@ -1330,7 +1330,7 @@ fn a_box_with_columns_is_as_high_as_its_text_needs() {
     assert_eq!(high(r#"numCol="2" wrap="none""#, 4), 4.0);
 }
 
-fn slide_xml(bytes: &[u8], index: usize) -> String {
+pub(super) fn slide_xml(bytes: &[u8], index: usize) -> String {
     let v = SlidesView::open(bytes).unwrap();
     let part = v.slides()[index].part.clone().unwrap();
     let pkg = office_core::opc::Package::read(bytes).unwrap();
@@ -1803,7 +1803,7 @@ fn replace_all_keeps_one_step_per_slide_even_for_interleaved_matches() {
 fn a_new_decks_shapes_are_written_in_schema_order() {
     let mut v = SlidesView::blank();
     v.insert_text_box();
-    v.insert_shape("rect");
+    v.insert_shape("rect", false, [false; 2]);
     let bytes = v.save().unwrap();
     let pkg = office_core::opc::Package::read(&bytes).unwrap();
     for slide in SlidesView::open(&bytes).unwrap().slides() {
@@ -2554,7 +2554,7 @@ fn alt_text_goes_on_every_kind_of_object() {
     let alt = |text: &str, decorative| AltText { text: text.into(), decorative };
     let part = "ppt/slides/slide1.xml";
     let mut v = SlidesView::open(&chart_deck("<c:barChart/>", false)).unwrap();
-    v.insert_shape("rect");
+    v.insert_shape("rect", false, [false; 2]);
     v.insert_table(2, 2);
     v.insert_image(vec![0u8; 4], "image/png", 10.0, 10.0, "p");
     let mut host = FixedMeasurer::default();
@@ -2598,7 +2598,7 @@ fn layouts_changed_before_the_snapshot_are_there_after_a_crash() {
     let mut v = themed();
     let at = design(&v, "Quote");
     v.set_active(at);
-    v.insert_shape("rect");
+    v.insert_shape("rect", false, [false; 2]);
     v.insert_placeholder("body");
     v.insert_image(vec![0x89, 0x50, 0x4E, 0x47, 1], "image/png", 10.0, 10.0, "One");
     let saved = v.save().unwrap();
@@ -2874,7 +2874,7 @@ fn masters_and_themes_are_there_after_a_crash() {
     v.new_master(&standard()).unwrap();
     let new = v.sel.active;
     v.set_theme_color(new, "accent2", "#00FF00");
-    v.insert_shape("rect");
+    v.insert_shape("rect", false, [false; 2]);
     let JournalTake::Delta(delta) = v.recovery_take() else { panic!("no delta") };
     let mut copy = SlidesView::open(&saved).unwrap();
     assert!(copy.recovery_apply(&serde_json::from_str(&delta.to_string()).unwrap()));
@@ -2937,7 +2937,7 @@ fn slides_with_a_new_picture_are_there_after_a_crash() {
     for step in 0..4 {
         match step {
             0 => v.move_frames(&mut FixedMeasurer::default(), &[id], 5.0, 5.0),
-            1 => _ = v.insert_shape("rect"),
+            1 => _ = v.insert_shape("rect", false, [false; 2]),
             2 => v.show_master_shapes(&[0], false),
             _ => assert!(v.undo() && v.undo() && v.undo()),
         }

@@ -5,7 +5,7 @@
 
 import { ChevronDown, FileText } from 'lucide-react'
 import type { ButtonHTMLAttributes, CSSProperties, HTMLAttributes, InputHTMLAttributes, TextareaHTMLAttributes, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { DocKind } from '../lib/kinds'
 import { KINDS } from '../lib/kinds'
@@ -438,8 +438,19 @@ export interface MenuEntry {
   separatorBefore?: boolean
   danger?: boolean
   disabled?: boolean
+  /** Starts a group under this title, in a menu with columns. */
+  heading?: string
   /** Optional warm-up triggered on pointerdown or after a brief hover/focus dwell. */
   onIntent?: () => void
+}
+
+/** The item under or over the one at `at`, in a menu with columns. */
+function nextRow(items: HTMLElement[], at: number, down: boolean) {
+  const from = items[at].getBoundingClientRect()
+  const order = items.map((_, i) => i)
+  if (!down) order.reverse()
+  const row = order.map((i) => ({ i, r: items[i].getBoundingClientRect() })).filter(({ r }) => (down ? r.top > from.top + 1 : r.top < from.top - 1))
+  return row.filter(({ r }) => Math.abs(r.top - row[0].r.top) < 1).sort((a, b) => Math.abs(a.r.left - from.left) - Math.abs(b.r.left - from.left))[0]?.i ?? at
 }
 
 /**
@@ -447,17 +458,20 @@ export interface MenuEntry {
  * Pass `opener`, the control that opened it, and the menu takes focus: the first item is focused,
  * Tab closes it, and closing hands focus back to `opener`. Without it focus stays where it was, as
  * the editors' context menus need. Arrow keys, Home and End move between items whenever focus is in the menu.
+ * With `columns` the items are a grid of their icons, named when pointed at.
  */
 export function PopoverMenu({
   anchor,
   items,
   onClose,
   opener,
+  columns,
 }: {
   anchor: { x: number; y: number; align?: 'start' | 'end' }
   items: MenuEntry[]
   onClose: () => void
   opener?: HTMLElement | null
+  columns?: number
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const intentTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -495,8 +509,11 @@ export function PopoverMenu({
     const enabled = [...(ref.current?.querySelectorAll<HTMLButtonElement>('.menu-item:not(:disabled)') ?? [])]
     if (!enabled.length) return
     const at = enabled.indexOf(document.activeElement as HTMLButtonElement)
+    const aside = columns && { ArrowRight: 1, ArrowLeft: -1 }[e.key]
     const to =
-      e.key === 'ArrowDown' ? (at + 1) % enabled.length
+      aside ? (at + aside + enabled.length) % enabled.length
+      : columns && /^Arrow(Up|Down)$/.test(e.key) ? nextRow(enabled, Math.max(0, at), e.key === 'ArrowDown')
+      : e.key === 'ArrowDown' ? (at + 1) % enabled.length
       : e.key === 'ArrowUp' ? (at <= 0 ? enabled.length - 1 : at - 1)
       : e.key === 'Home' ? 0
       : e.key === 'End' ? enabled.length - 1
@@ -531,20 +548,23 @@ export function PopoverMenu({
     <>
       <div className="menu-backdrop" onMouseDown={onClose} onContextMenu={(e) => (e.preventDefault(), onClose())} />
       <div
-        className="menu"
+        className={`menu ${columns ? 'grid' : ''}`}
         ref={ref}
-        style={{ left: pos.x, top: pos.y }}
+        style={{ left: pos.x, top: pos.y, gridTemplateColumns: columns && `repeat(${columns}, 1fr)` }}
         role="menu"
         onKeyDown={onMenuKey}
         // A context menu leaves focus where it was: a click on an item doesn't take it from the field.
         onMouseDown={managesFocus ? undefined : (e) => e.preventDefault()}
       >
         {items.map((item, i) => (
-          <div key={i}>
+          <Fragment key={i}>
             {item.separatorBefore && <div className="menu-sep" />}
+            {item.heading && <div className="menu-heading">{item.heading}</div>}
             <button
               type="button"
               role="menuitem"
+              title={columns ? item.label : undefined}
+              aria-label={columns ? item.label : undefined}
               className={`menu-item ${item.danger ? 'danger' : ''}`}
               disabled={item.disabled}
               onPointerEnter={item.onIntent ? () => scheduleIntent(item.onIntent) : undefined}
@@ -566,10 +586,10 @@ export function PopoverMenu({
               }}
             >
               {item.icon}
-              <span className="label">{item.label}</span>
+              {!columns && <span className="label">{item.label}</span>}
               <Kbd keys={item.shortcut} />
             </button>
-          </div>
+          </Fragment>
         ))}
       </div>
     </>,
