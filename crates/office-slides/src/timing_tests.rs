@@ -392,7 +392,7 @@ fn two_people_animating_one_slide_both_count() {
     let mut room = room(|v| _ = add(v, 2, Start::Click));
     let [a, b] = room.views.as_mut_slice() else { panic!() };
     add(a, 3, Start::Click);
-    a.set_background(&[0], Some(&crate::view::Background::Color { hex: "FF0000".into() }));
+    a.set_background(&[0], Some(&office_core::drawing::look::FillLook::Color { hex: "FF0000".into() }));
     add(b, 4, Start::With);
     b.animate(
         0,

@@ -4,6 +4,7 @@
 // answers with the shape or slide as it is once everyone has the change.
 
 import { dateField } from '../../engine/dates'
+import type { FillLook, LooksPatch } from '../../engine/looks'
 import { DESIGNS } from '../../engine/slides/designs'
 import type { ChartGrouping, ChartInfo, ChartKind, ChartTable, Element, Footers, SlideComment, SlideCommentOp, SlidesEngine } from '../../engine/slides/engine'
 import { ANIMATE_SLIDE, animateSlide, animationLines } from './animations'
@@ -12,15 +13,14 @@ import { boxesLike } from '../../check/titles'
 import { tableOf } from '../../editors/pptx/chartKinds'
 import { SHAPE_GROUPS } from '../../editors/shapes/shapes'
 import { draw, type Mark, naturalSize } from './picture'
+import { BACKGROUND_ARG, fillArg, LOOK_ARGS, looksArg } from './looks'
 import { pictureBytes, pictureType, scaledPicture } from './pictures'
 
 const slide = { type: ['integer', 'string'], description: 'From 1, or the name of a layout or master.' }
 const number = { type: 'integer', description: 'From 1.' }
 const shape = { type: 'string', description: 'Its id, like "4".' }
 const shapes = { type: 'array', items: { type: 'string' }, description: 'Ids, like ["4", "7"].' }
-const fill = { type: 'string', description: 'Like "#1F4E79", or "none".' }
 const KIND = 'rectangle, rounded rectangle, oval, triangle, diamond, star, arrow, line, or any other of Office’s preset shapes by its name in the file, like "hexagon", "chevron", "wedgeRoundRectCallout", "flowChartDecision" or "bentConnector3".'
-const outline = { type: 'string', description: 'Like "#1F4E79", or "none".' }
 const cropSides = {
   left: { type: 'number', description: 'The share to crop, 0 to under 1.' },
   top: { type: 'number', description: 'The share to crop.' },
@@ -54,14 +54,14 @@ export const SLIDES_TOOLS: Tool[] = [
   },
   {
     name: 'edit_slide',
-    description: 'PowerPoint: changes a slide’s layout, background color, whether the slideshow skips it, its notes, or its position. Give only what changes.',
+    description: 'PowerPoint: changes a slide’s layout, background, whether the slideshow skips it, its notes, or its position. Give only what changes.',
     inputSchema: {
       type: 'object',
       properties: {
         document: doc,
         slide: number,
         layout: { type: 'string', description: 'As read_document lists them.' },
-        background: { type: 'string', description: 'Like "#1F4E79", or "none" for its layout’s.' },
+        background: BACKGROUND_ARG,
         hidden: { type: 'boolean', description: 'Skipped in the slideshow.' },
         notes: { type: 'string', description: 'Replaces the speaker notes.' },
         to: { type: 'integer', description: 'Its new number.' },
@@ -154,7 +154,7 @@ export const SLIDES_TOOLS: Tool[] = [
         layout: { type: 'string', description: 'The name of a layout or master, as read_document lists them. A new layout goes after it.' },
         add: { type: 'string', enum: ['layout', 'master', 'copy'], description: 'Adds one first, which the rest is for.' },
         name: { type: 'string', description: 'Its new name.' },
-        background: { type: 'string', description: 'Like "#1F4E79", or "none" for its master’s.' },
+        background: BACKGROUND_ARG,
         placeholder: { type: 'string', enum: ['title', 'body', 'obj', 'pic', 'tbl', 'chart'], description: 'Adds a place for this on a layout. obj takes anything.' },
         to: { type: 'integer', description: 'Its new place, from 1: a layout’s among its master’s, a master’s among the masters.' },
         delete: { type: 'boolean', description: 'Only one no slide is on.' },
@@ -192,8 +192,7 @@ export const SLIDES_TOOLS: Tool[] = [
         columns: { type: 'integer', description: 'Table: 1 to 20. Default 2.' },
         ...box,
         ...TEXT_FORMAT,
-        fill,
-        outline,
+        ...LOOK_ARGS,
       },
       required: ['document', 'slide', 'kind'],
     },
@@ -250,7 +249,7 @@ export const SLIDES_TOOLS: Tool[] = [
   {
     name: 'edit_shape',
     description:
-      'PowerPoint: moves, resizes, rotates, flips or restacks a shape, makes it another shape, sets its fill and outline or copies another shape’s look, or sets its slideshow link or alt text. Give only what changes. Returns where it is and what it overlaps.',
+      'PowerPoint: moves, resizes, rotates, flips or restacks a shape, makes it another shape, sets its fill, outline and effects or copies another shape’s look, or sets its slideshow link or alt text. Give only what changes. Returns where it is and what it overlaps.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -266,9 +265,7 @@ export const SLIDES_TOOLS: Tool[] = [
         adjust: { type: 'object', description: 'What its yellow handles change, like {"adj1": 30000}: how round its corners are, how long an arrow’s head. A wrong name answers with the ones it has.', additionalProperties: { type: 'number' } },
         layer: { type: 'string', enum: ['front', 'forward', 'backward', 'back'], description: 'forward and backward move one step.' },
         like: { type: 'string', description: 'A shape on the slide to copy the look of (fill, outline, effects and text, or a table’s style and cells), before the rest.' },
-        fill,
-        outline,
-        outline_width: { type: 'number', description: 'In points.' },
+        ...LOOK_ARGS,
         link: { type: 'string', description: 'A web address, or "" for none.' },
         ...ALT,
       },
@@ -444,8 +441,10 @@ export function shapeLine(el: Element, depth = 1): string {
   if (el.preset && el.preset !== 'rect' && el.preset !== 'line') looks.push(`${el.preset}${el.adjust ? ` (${el.adjust.map(([name, v]) => `${name} ${v}`).join(', ')})` : ''}`)
   const s = el.shapeStyle
   if (s && el.type !== 'text') {
-    if (s.fillMode === 'solid' && s.fillColor) looks.push(`fill ${s.fillColor}`)
+    if (s.fillKind) looks.push(`${s.fillKind} fill`)
+    else if (s.fillMode === 'solid' && s.fillColor) looks.push(`fill ${s.fillColor}`)
     if (s.strokeWidth > 0 && s.strokeColor) looks.push(`outline ${s.strokeColor} ${s.strokeWidth}pt`)
+    if (s.effects) looks.push(`with ${s.effects.join(', ')}`)
   }
   const t = el.textStyle ?? el.table?.textStyle
   if (t && (el.text || el.table)) {
@@ -824,13 +823,6 @@ function checkSize(args: Args) {
   }
 }
 
-/** A color an agent gave, or "none" (null); checked before anything changes. */
-const colorArg = (args: Args, k: string, what: string) => {
-  const v = str(args, k)
-  if (v === undefined) return undefined
-  return v.trim().toLowerCase() === 'none' ? null : hexColor(v, what)
-}
-
 /** Where a new or moved shape goes: what's given, the rest from `from`, keeping proportions when one side is given. */
 function boxFrom(args: Args, from: { x: number; y: number; width: number; height: number }, keep = true) {
   const w0 = num(args, 'width')
@@ -1011,35 +1003,38 @@ function planShape(e: SlidesEngine, id: string, el: Element, args: Args): (() =>
   }
 }
 
-/** edit_shape's fill, outline and link, checked; null if there's none. */
-function planFormat(e: SlidesEngine, id: string, el: Element, args: Args): (() => void) | null {
-  const fill = str(args, 'fill')
-  const outline = str(args, 'outline')
-  const width = num(args, 'outline_width')
-  const link = str(args, 'link')
-  if (fill === undefined && outline === undefined && width === undefined && link === undefined) return null
-  if ((fill !== undefined || outline !== undefined || width !== undefined) && el.type === 'image') throw new ToolError('A picture has no fill or outline here. Its link can be set.')
-  const fillHex = colorArg(args, 'fill', 'The fill')
-  const lineHex = colorArg(args, 'outline', 'The outline')
-  return () => {
-    pick(e, [id])
-    if (fill !== undefined) e.run({ cmd: 'fill', hex: fillHex })
-    if (outline !== undefined || width !== undefined) {
-      const none = lineHex === null
-      e.run({ cmd: 'line', hex: lineHex ?? null, width: none ? 0 : (width ?? (outline ? Math.max(1, el.shapeStyle?.strokeWidth ?? 1) : null)) })
-    }
-    if (link !== undefined) e.run({ cmd: 'link', id: Number(id), url: link.trim() || null })
-  }
+/** Runs `patch` on a shape, or says it can't. */
+function dress(e: SlidesEngine, id: string, patch: LooksPatch) {
+  pick(e, [id])
+  if (!e.run<boolean>({ cmd: 'looks', patch })) throw new ToolError(`Shape "${id}" can’t look like that.`)
+}
+
+/** Adds a picture an agent gave to the presentation, to fill something with, and gives its media id. */
+const pictureFor = (e: SlidesEngine, local: boolean) => async (from: Args) => {
+  const { bytes } = await whileOpen(e, pictureBytes(from, local))
+  const type = pictureType(bytes)
+  if (!type) throw new ToolError('That isn’t a picture Writan can put on a slide.')
+  const pic = await whileOpen(e, scaledPicture(bytes, type, e.width * 2, e.height * 2))
+  return e.doc.addPicture(pic.bytes, pic.type)
+}
+
+/** The background an agent asked for: a fill, null for what it would have, or nothing. */
+async function backgroundArg(e: SlidesEngine, args: Args, local: boolean): Promise<FillLook | null | undefined> {
+  const fill = await fillArg(args, 'background', pictureFor(e, local))
+  return fill?.kind === 'none' ? null : fill
 }
 
 /** edit_shape: everything given, checked before anything changes, as one change. */
-function editShape(e: SlidesEngine, args: Args): Answer {
+async function editShape(e: SlidesEngine, args: Args, local: boolean): Promise<Answer> {
+  // A picture may take a while to load, and the slide could change meanwhile.
+  const looks = await looksArg(args, pictureFor(e, local))
   const i = placeIndex(e, args.slide)
   const id = need(str(args, 'shape'), 'the shape')
   e.run({ cmd: 'setActive', index: i })
   const el = topShape(e, i, id, 'change')
   const move = planMove(e, id, el, args)
-  const format = planFormat(e, id, el, args)
+  const link = str(args, 'link')
+  if (looks && !['shape', 'text', 'connector', 'image', 'group'].includes(el.type)) throw new ToolError(`Shape "${id}" has no fill, outline or effects of its own.`)
   const like = str(args, 'like')
   if (like) topShape(e, i, like, 'copy the look of')
   if (like) pick(e, [like])
@@ -1047,7 +1042,7 @@ function editShape(e: SlidesEngine, args: Args): Answer {
   if (like && !look) throw new ToolError(`Shape "${like}" has no look to copy.`)
   const alt = altArg(args, el.alt)
   const shapes = planShape(e, id, el, args)
-  if (!move && !format && !like && !alt && !shapes) throw new ToolError('Give what to change: kind, adjust, x, y, width, height, rotation, flip_horizontal, flip_vertical, layer, like, fill, outline, outline_width, link, alt_text or decorative.')
+  if (!move && !looks && link === undefined && !like && !alt && !shapes) throw new ToolError('Give what to change: kind, adjust, x, y, width, height, rotation, flip_horizontal, flip_vertical, layer, like, fill, outline, outline_width, outline_dash, arrowheads, effects, link, alt_text or decorative.')
   grouped(e, () => {
     move?.()
     if (look) {
@@ -1055,22 +1050,25 @@ function editShape(e: SlidesEngine, args: Args): Answer {
       e.paintFormat(look, false)
     }
     shapes?.()
-    format?.()
+    if (looks) dress(e, id, looks)
+    if (link !== undefined) e.run({ cmd: 'link', id: Number(id), url: link.trim() || null })
     if (alt) e.run({ cmd: 'altText', id: Number(id), alt })
   })
   return { text: move ? 'Moved.' : 'Formatted.', after: afterShape(e, i, id, true) }
 }
 
-function addShape(e: SlidesEngine, args: Args): Answer {
-  const i = placeIndex(e, args.slide)
+async function addShape(e: SlidesEngine, args: Args, local: boolean): Promise<Answer> {
+  placeIndex(e, args.slide)
   const kind = need(str(args, 'kind'), 'the kind').trim().toLowerCase()
   const made = ['text box', 'textbox', 'text', 'table'].includes(kind) ? null : presetOf(e, kind)
   const text = str(args, 'text')
-  e.run({ cmd: 'setActive', index: i })
   const patch = textPatch(args)
   checkSize(args)
-  const fillHex = colorArg(args, 'fill', 'The fill')
-  const lineHex = colorArg(args, 'outline', 'The outline')
+  const looks = await looksArg(args, pictureFor(e, local))
+  if (looks && kind === 'table') throw new ToolError('A table has no fill, outline or effects of its own.')
+  // The slide is found once a picture has loaded.
+  const i = placeIndex(e, args.slide)
+  e.run({ cmd: 'setActive', index: i })
   const id = grouped(e, () => {
     let id: string
     if (kind === 'text box' || kind === 'textbox' || kind === 'text') id = e.run<string>({ cmd: 'insertTextBox' })
@@ -1093,8 +1091,7 @@ function addShape(e: SlidesEngine, args: Args): Answer {
     if (text && el.type !== 'table' && el.type !== 'connector') typeInto(e, id, text)
     pick(e, [id])
     if (Object.keys(patch).length) e.run({ cmd: kind === 'table' ? 'tableTextStyle' : 'textStyle', patch })
-    if (fillHex !== undefined) e.run({ cmd: 'fill', hex: fillHex })
-    if (lineHex !== undefined) e.run({ cmd: 'line', hex: lineHex, width: lineHex === null ? 0 : null })
+    if (looks) dress(e, id, looks)
     return id
   })
   return { text: `Added shape "${id}" on ${placeName(e, i)}.`, after: afterShape(e, i, id, true) }
@@ -1228,12 +1225,12 @@ function setSlideSize(e: SlidesEngine, args: Args): Answer {
   return { text: changed ? 'Done.' : 'They’re that size already.', after: () => `\nSlides are ${r(e.width)} × ${r(e.height)} pixels now. Look at them with view_document, since what’s on them moved.` }
 }
 
-async function editLayout(e: SlidesEngine, args: Args): Promise<Answer> {
+async function editLayout(e: SlidesEngine, args: Args, local: boolean): Promise<Answer> {
+  const background = await backgroundArg(e, args, local)
   let i = placeIndex(e, need(str(args, 'layout'), 'the layout'))
   if (i < DESIGNS) throw new ToolError('Give a layout’s or master’s name, not a slide’s number.')
   const add = str(args, 'add')
   const name = str(args, 'name')
-  const background = colorArg(args, 'background', 'background')
   const placeholder = str(args, 'placeholder')
   const to = int(args, 'to')
   if (bool(args, 'delete')) {
@@ -1255,7 +1252,7 @@ async function editLayout(e: SlidesEngine, args: Args): Promise<Answer> {
     const { master } = e.designs[i - DESIGNS]
     if (master && placeholder !== undefined) throw new ToolError('Only a layout takes a placeholder.')
     if (name) e.run({ cmd: 'renameDesign', index: i, name })
-    if (background !== undefined) e.run({ cmd: 'background', indexes: [i], fill: background && { kind: 'color', hex: background } })
+    if (background !== undefined) e.run({ cmd: 'background', indexes: [i], fill: background })
     if (placeholder) {
       e.run({ cmd: 'setActive', index: i })
       if (e.run({ cmd: 'insertPlaceholder', kind: placeholder }) == null) throw new ToolError(placeholder === 'title' ? 'It has a title already.' : `There’s no placeholder “${placeholder}”.`)
@@ -1303,15 +1300,15 @@ export async function slidesTool(e: SlidesEngine, name: string, args: Args, loca
     case 'format_text':
       return formatText(e, args)
     case 'edit_shape':
-      return editShape(e, args)
+      return editShape(e, args, local)
     case 'crop_picture':
       return cropPicture(e, args)
     case 'add_shape':
-      return addShape(e, args)
+      return addShape(e, args, local)
     case 'edit_section':
       return editSection(e, args)
     case 'edit_layout':
-      return editLayout(e, args)
+      return editLayout(e, args, local)
     case 'edit_theme':
       return editTheme(e, args)
     case 'set_footers':
@@ -1447,9 +1444,9 @@ export async function slidesTool(e: SlidesEngine, name: string, args: Args, loca
       return { text: `Deleted slide ${i + 1}. The slides after it moved up one.`, after: () => `\n${plural(e.slides.length, 'slide')} now.` }
     }
     case 'edit_slide': {
+      const background = await backgroundArg(e, args, local)
       let i = slideIndex(e, int(args, 'slide'))
       const layoutName = str(args, 'layout')
-      const background = colorArg(args, 'background', 'background')
       const hidden = bool(args, 'hidden')
       const notes = str(args, 'notes')
       const to = int(args, 'to') === undefined ? undefined : slideIndex(e, int(args, 'to'))
@@ -1460,7 +1457,7 @@ export async function slidesTool(e: SlidesEngine, name: string, args: Args, loca
       grouped(e, () => {
         e.run({ cmd: 'setActive', index: i })
         if (layout) e.run({ cmd: 'applyLayout', layout: layout.path })
-        if (background !== undefined) e.run({ cmd: 'background', indexes: [i], fill: background && { kind: 'color', hex: background } })
+        if (background !== undefined) e.run({ cmd: 'background', indexes: [i], fill: background })
         if (hidden !== undefined && hidden !== e.slides[i].hidden) e.run({ cmd: 'toggleHidden', indexes: [i] })
         if (notes !== undefined) e.run({ cmd: 'notes', index: i, text: notes })
         if (to !== undefined && to !== i) {

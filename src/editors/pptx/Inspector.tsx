@@ -61,7 +61,7 @@ import { withKeys } from '../../state/shortcuts'
 import { Button, ColorField, IconButton, normalizeHex, NumberField, PopoverMenu, Section, Segmented, SelectField, Switch, TableSizePicker, TextField } from '../../components/ui'
 import { selectorEqual } from '../../engine/selector'
 import type { Restack } from './arrange'
-import { pickedShapes, pickedText } from './arrange'
+import { pickedLooks, pickedShapes, pickedText } from './arrange'
 import { SlideImage } from '../../engine/slides/SlideImage'
 import { SlideSwap } from './SlideSwap'
 import type { TableLook } from './table'
@@ -69,7 +69,8 @@ import { TABLE_LOOKS, isTable, themeLook } from './table'
 import { DIRECTIONS, TRANSITIONS, changeTransition } from './transitions'
 import { parseVideoLink } from './video'
 import type { Deck, Element, Transition } from './types'
-import type { Background, ChartInfo, ChartTable, DesignInfo, Footers, ShapeLook, SlidesEngine, TextLook } from '../../engine/slides/engine'
+import type { FillLook, Looks, LooksPatch } from '../../engine/looks'
+import type { ChartInfo, ChartTable, DesignInfo, Footers, SlidesEngine, TextLook } from '../../engine/slides/engine'
 import { DESIGNS } from '../../engine/slides/engine'
 import { DATE_FIELDS, dateField } from '../../engine/dates'
 import { languages } from '../../lib/region'
@@ -77,6 +78,7 @@ import { LinkedExcelSection } from '../../links/LinkedExcelSection'
 import type { ExcelLink, ExcelLinksController } from '../../links/excelLinks'
 import { MathInspectorSection } from '../../math/MathInspectorSection'
 import { CHART_KINDS, pasted, tableOf, withoutRow, withRow, withSeries, type DataCell } from './chartKinds'
+import { EffectFields, FillFields, LineFields } from '../shapes/LookFields'
 import { ShapeMenu } from '../shapes/ShapeMenu'
 import { ACTION_BUTTONS, LINES, SHAPE_GROUPS } from '../shapes/shapes'
 import type { AnimatingProps } from './animations/rows'
@@ -86,7 +88,6 @@ import { hasText } from './types'
 const AnimationsSection = lazy(() => import('./animations/AnimationsSection').then((m) => ({ default: m.AnimationsSection })))
 
 type TextStyle = Partial<TextLook>
-type ShapeStyle = Partial<ShapeLook>
 
 const NEW_SHAPES = [LINES, ...SHAPE_GROUPS, ACTION_BUTTONS]
 
@@ -148,6 +149,8 @@ export function Inspector({
   const design = engine.designs[activeIndex - DESIGNS]
   const chart = count === 1 && el?.type === 'chart' ? engine.chartInfo(activeIndex, Number(el.id)) : null
 
+  const dressed = pickedLooks(deck.elements, new Set(deck.selectedIds))
+
   const update = (patch: Partial<Element>) => el && engine.run({ cmd: 'setBox', id: Number(el.id), x: patch.x ?? el.x, y: patch.y ?? el.y, w: patch.width ?? el.width, h: patch.height ?? el.height, rot: patch.rotation ?? el.rotation })
 
   return (
@@ -180,12 +183,7 @@ export function Inspector({
                 <TextSection engine={engine} textStyle={el.textStyle} themeBody={engine.theme.body} themeHeading={engine.theme.heading} />
               ) : null
             ) : null,
-          fill:
-            count > 1 ? (
-              <GroupFillSection deck={deck} />
-            ) : el && !el.mathTag && (el.type === 'shape' || el.type === 'text' || el.type === 'connector') ? (
-              <FillSection engine={engine} shapeStyle={el.shapeStyle} />
-            ) : null,
+          fill: dressed.length > 0 ? <LooksSections key={`${activeIndex}:${deck.selectedIds.join()}`} engine={engine} elements={dressed} /> : null,
           object:
             count > 1 ? (
               <MultiObjectsSection deck={deck} count={count} onArrange={onArrange} canArrange={canArrange} />
@@ -492,91 +490,36 @@ const ThemeSection = memo(function ThemeSection({ engine, index }: { engine: Sli
   )
 })
 
-/** PowerPoint's patterns, in its order and by its names. */
-const PATTERNS = Object.entries({
-  pct5: '5%', pct10: '10%', pct20: '20%', pct25: '25%', pct30: '30%', pct40: '40%', pct50: '50%', pct60: '60%', pct70: '70%', pct75: '75%', pct80: '80%', pct90: '90%',
-  ltDnDiag: 'Light downward diagonal', ltUpDiag: 'Light upward diagonal', dkDnDiag: 'Dark downward diagonal', dkUpDiag: 'Dark upward diagonal', wdDnDiag: 'Wide downward diagonal', wdUpDiag: 'Wide upward diagonal',
-  ltVert: 'Light vertical', ltHorz: 'Light horizontal', narVert: 'Narrow vertical', narHorz: 'Narrow horizontal', dkVert: 'Dark vertical', dkHorz: 'Dark horizontal',
-  dashDnDiag: 'Dashed downward diagonal', dashUpDiag: 'Dashed upward diagonal', dashHorz: 'Dashed horizontal', dashVert: 'Dashed vertical',
-  smConfetti: 'Small confetti', lgConfetti: 'Large confetti', zigZag: 'Zigzag', wave: 'Wave', diagBrick: 'Diagonal brick', horzBrick: 'Horizontal brick', weave: 'Weave', plaid: 'Plaid', divot: 'Divot',
-  dotGrid: 'Dotted grid', dotDmnd: 'Dotted diamond', shingle: 'Shingle', trellis: 'Trellis', sphere: 'Sphere', smGrid: 'Small grid', lgGrid: 'Large grid', smCheck: 'Small checkerboard', lgCheck: 'Large checkerboard', openDmnd: 'Outlined diamond', solidDmnd: 'Solid diamond',
-}).map(([value, label]) => ({ value, label }))
-
-const BACKGROUNDS = [
-  { value: 'color', label: 'Color' },
-  { value: 'gradient', label: 'Gradient' },
-  { value: 'pattern', label: 'Pattern' },
-  { value: 'picture', label: 'Picture' },
-]
-
 /** What's behind everything, and a way back to what it would have. */
 function BackgroundFields({ engine, indexes, fixed }: { engine: SlidesEngine; indexes: number[]; fixed?: boolean }) {
-  const { own, color, fill: now, master } = engine.background(indexes[0])
-  // A picture was asked for, and isn't chosen yet: a web page may open its file chooser only on a click.
-  const [choosing, setChoosing] = useState(false)
-  const set = (fill: Background | null) => {
-    setChoosing(false)
-    engine.run({ cmd: 'background', indexes, fill })
-  }
-  const fill: Background | null = choosing ? { kind: 'picture', media: '' } : now
-  // The color to go on with as another kind.
-  const shown = (now?.kind === 'gradient' ? now.from : now?.kind === 'pattern' ? now.back : color) ?? '#FFFFFF'
-  const pick = async () => {
-    const [file] = await pickImages({ multiple: false })
-    if (!file) return
-    const { bytes, type } = await loadImage(file, engine)
-    setChoosing(false)
-    engine.backgroundPicture(indexes, bytes, type)
-  }
-  const change = (kind: string) => {
-    if (kind === 'color') set({ kind, hex: shown })
-    else if (kind === 'gradient') set({ kind, from: shown, to: engine.themeAt(indexes[0]).colors.accent1, angle: 90 })
-    else if (kind === 'pattern') set({ kind, preset: 'pct20', fore: engine.themeAt(indexes[0]).colors.accent1, back: shown })
-    else {
-      setChoosing(true)
-      void pick()
-    }
-  }
+  const { own, color, fill, master } = engine.background(indexes[0])
+  const set = (fill: FillLook | null) => engine.run({ cmd: 'background', indexes, fill })
   return (
     <>
-      <div className="docx-color-row">
-        <SelectField label="Background" value={fill?.kind ?? null} placeholder="Theme" options={BACKGROUNDS} onChange={change} />
-        {!fixed && (
-          <Button disabled={!own} title="Use the background it would have" onClick={() => set(null)}>
-            Reset
-          </Button>
-        )}
-      </div>
-      {(!fill || fill.kind === 'color') && <ColorField value={color} label="Background color" onChange={(hex) => set({ kind: 'color', hex: `#${hex}` })} />}
-      {fill?.kind === 'gradient' && (
-        <>
-          <div className="grid-2">
-            <ColorField value={fill.from} label="From" onChange={(hex) => set({ ...fill, from: `#${hex}` })} />
-            <ColorField value={fill.to} label="To" onChange={(hex) => set({ ...fill, to: `#${hex}` })} />
-          </div>
-          <NumberField label="∠" value={Math.round(fill.angle)} suffix="°" onCommit={(angle) => set({ ...fill, angle })} />
-        </>
-      )}
-      {fill?.kind === 'pattern' && (
-        <>
-          <SelectField value={fill.preset} options={PATTERNS} onChange={(preset) => set({ ...fill, preset })} />
-          <div className="grid-2">
-            <ColorField value={fill.fore} label="Lines" onChange={(hex) => set({ ...fill, fore: `#${hex}` })} />
-            <ColorField value={fill.back} label="Behind them" onChange={(hex) => set({ ...fill, back: `#${hex}` })} />
-          </div>
-        </>
-      )}
-      {fill?.kind === 'picture' && (
-        <ActGrid columns={1}>
-          <Act icon={<ImageIcon size={15} />} label="Choose picture" onClick={() => void pick()} />
-        </ActGrid>
-      )}
+      <FillFields
+        label="Background"
+        look={fill}
+        kinds={['color', 'gradient', 'pattern', 'picture']}
+        placeholder="Theme"
+        accent={engine.themeAt(indexes[0]).colors.accent1}
+        shown={color ?? '#FFFFFF'}
+        pickPicture={() => pickPicture(engine)}
+        onChange={set}
+        onReset={fixed ? undefined : own ? () => set(null) : null}
+      />
       {!fixed && <BlockRow end={<Switch label="Master’s shapes" checked={master} onChange={(show) => engine.run({ cmd: 'masterShapes', indexes, show })} />}>Master’s shapes</BlockRow>}
     </>
   )
 }
 
-/** The layout or master being edited. */
+/** Asks for a picture to fill something with, and gives its media id. */
+async function pickPicture(engine: SlidesEngine): Promise<string | null> {
+  const [file] = await pickImages({ multiple: false })
+  if (!file) return null
+  const { bytes, type } = await loadImage(file, engine)
+  return engine.disposed ? null : engine.doc.addPicture(bytes, type)
+}
+
 function LayoutSection({ engine, design }: { engine: SlidesEngine; design: DesignInfo }) {
   const { index, master, name, slides } = design
   const { at, count } = placeOfLayout(engine, index)
@@ -848,28 +791,38 @@ const TextSection = memo(
   (a, b) => a.engine === b.engine && a.themeBody === b.themeBody && a.themeHeading === b.themeHeading && selectorEqual(a.textStyle, b.textStyle),
 )
 
-const FillSection = memo(
-  function FillSection({ engine, shapeStyle }: { engine: SlidesEngine; shapeStyle?: ShapeStyle }) {
-    const s: ShapeStyle = shapeStyle ?? {}
-    const noFill = s.fillMode === 'none' || (!s.fillColor && s.fillMode !== 'solid')
-    return (
-      <Section title="Fill & line">
-        <div className="docx-color-row">
-          <ColorField value={noFill ? null : normalizeHex(s.fillColor)} label="No fill" onChange={(hex) => engine.run({ cmd: 'fill', hex })} />
-          <Button className={noFill ? 'active-chip' : ''} onClick={() => engine.run({ cmd: 'fill', hex: null })}>
-            None
-          </Button>
-        </div>
-        <Swatches value={noFill ? null : normalizeHex(s.fillColor)} onPick={(hex) => engine.run({ cmd: 'fill', hex })} />
-        <div className="grid-2">
-          <ColorField value={normalizeHex(s.strokeColor)} label="No line" onChange={(hex) => engine.run({ cmd: 'line', hex, width: s.strokeWidth || 1 })} />
-          <NumberField label="W" suffix="pt" value={s.strokeWidth ?? 0} min={0} max={50} step={0.5} precision={1} onCommit={(w) => engine.run({ cmd: 'line', hex: null, width: w })} />
-        </div>
+/** The fill, line and effects of everything selected. */
+const LooksSections = memo(function LooksSections({ engine, elements }: { engine: SlidesEngine; elements: Element[] }) {
+  const json = useEngineSelector(engine, (e) => e.looksJson(), '')
+  const looks = useMemo(() => (json ? (JSON.parse(json) as Looks) : null), [json])
+  if (!looks) return null
+  const accent = engine.themeAt(engine.state.active).colors.accent1
+  const run = (patch: LooksPatch) => engine.run({ cmd: 'looks', patch })
+  const lines = elements.every((el) => el.type === 'connector')
+  // What has ends for an arrowhead.
+  const ends = elements.some((el) => el.type === 'connector' || /^arc$|brac/i.test(el.preset ?? ''))
+  const { effects } = looks
+  return (
+    <>
+      <Section title={lines ? 'Line' : 'Fill & line'} actions={elements.length > 1 ? <Count n={elements.length} /> : undefined}>
+        {!lines && (
+          <FillFields
+            label="Fill"
+            look={looks.fill}
+            accent={accent}
+            pickPicture={() => pickPicture(engine)}
+            onChange={(fill) => run({ fill })}
+            swatches={(value, pick) => <Swatches value={normalizeHex(value)} onPick={pick} />}
+          />
+        )}
+        <LineFields look={looks.line} ends={ends} accent={accent} onChange={(line) => run({ line })} />
       </Section>
-    )
-  },
-  (a, b) => a.engine === b.engine && selectorEqual(a.shapeStyle, b.shapeStyle),
-)
+      <Section title="Effects" collapsible defaultOpen={!!effects && Object.values(effects).some(Boolean)}>
+        <EffectFields look={effects} accent={accent} onChange={(effects) => run({ effects })} />
+      </Section>
+    </>
+  )
+})
 
 function ArrangeSection({
   deck,
@@ -1088,27 +1041,6 @@ function GroupTextSection({ deck }: { deck: Deck }) {
   )
 }
 
-function GroupFillSection({ deck }: { deck: Deck }) {
-  const { engine, elements, selectedIds } = deck
-  const ids = new Set(selectedIds)
-  const shapes = pickedShapes(elements, ids)
-  if (!shapes.length) return null
-  const set = (patch: ShapeStyle) => engine.run({ cmd: 'fill', hex: patch.fillMode === 'none' ? null : patch.fillColor })
-  const fills = shapes.map((e) => e.shapeStyle)
-  const first = normalizeHex(fills[0]?.fillMode === 'none' ? undefined : fills[0]?.fillColor)
-  const value = fills.every((f) => normalizeHex(f?.fillMode === 'none' ? undefined : f?.fillColor) === first) ? first : null
-  return (
-    <Section title="Fill">
-      <div className="docx-color-row">
-        <ColorField value={value} label="Fill" onChange={(hex) => set({ fillMode: 'solid', fillColor: `#${hex}` })} />
-        <Button onClick={() => set({ fillMode: 'none' })}>None</Button>
-      </div>
-      <Swatches value={value} onPick={(hex) => set({ fillMode: 'solid', fillColor: `#${hex}` })} />
-    </Section>
-  )
-}
-
-/** The slide number, date and footer on the picked slides. */
 function FooterSection({ deck, indexes }: { deck: Deck; indexes: readonly number[] }) {
   const { engine, slides } = deck
   const picked = indexes.map((i) => slides[i]).filter(Boolean)

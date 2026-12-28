@@ -162,6 +162,14 @@ try {
   check('edit_shape makes it another shape, and adjusts it', !reshaped.error && /chevron \(adj 30000\)/.test(reshaped.text) && chevron.adjust?.[0]?.[1] === 30000, reshaped.text)
   const misfit = await codex.call('edit_shape', { document: deck, slide: n, shape: r1, kind: 'hexagon', adjust: { adj7: 1 } })
   check('a wrong adjustment changes nothing, and says which there are', misfit.error && /adj \(25000\), vf \(115470\)/.test(misfit.text) && (await hostShape(n, r1)).preset === 'chevron', misfit.text)
+  const lookedOver = await codex.call('edit_shape', { document: deck, slide: n, shape: r1, fill: { gradient: ['#1F4E79', '#FFFFFF80'], angle: 45 }, outline: '#C00000', outline_width: 3, outline_dash: 'dash', effects: { shadow: 'bottom right', soft_edges: 2 } })
+  const isDressed = (s) => s?.shapeStyle?.fillKind === 'gradient' && s.shapeStyle.strokeWidth === 3 && s.shapeStyle.effects?.join() === 'shadow,soft edges'
+  const hostLook = await settled(() => hostShape(n, r1), isDressed)
+  check('edit_shape sets a gradient, an outline and effects', !lookedOver.error && /gradient fill; outline #c00000 3pt; with shadow, soft edges/.test(lookedOver.text) && isDressed(hostLook), lookedOver.text)
+  const tiled = await codex.call('edit_shape', { document: deck, slide: n, shape: r1, fill: { picture: { data: await png(40, 40, '#2980b9', '') }, tile: true }, effects: { shadow: 'none' } })
+  check('and a picture', !tiled.error && /picture fill; outline #c00000 3pt; with soft edges/.test(tiled.text), tiled.text)
+  const noPattern = await codex.call('edit_shape', { document: deck, slide: n, shape: r1, fill: { pattern: 'tartan' } })
+  check('a pattern there isn’t says which there are', noPattern.error && /pct5/.test(noPattern.text), noPattern.text)
   const grouped = await codex.call('group_shapes', { document: deck, slide: n, shapes: [r1, tb] })
   const g = /Grouped as shape "(\d+)"/.exec(grouped.text)?.[1]
   const ungrouped = await codex.call('ungroup_shapes', { document: deck, slide: n, group: g })

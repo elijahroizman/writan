@@ -243,7 +243,7 @@ fn line_markup(ends: [bool; 2]) -> Element {
     Element::new(ns::P, "cxnSp").with_child(nonvisual("nvCxnSpPr", "cNvCxnSpPr")).with_child(props).with_child(line_style())
 }
 
-fn nonvisual(name: &str, own: &str) -> Element {
+pub(super) fn nonvisual(name: &str, own: &str) -> Element {
     ["cNvPr", own, "nvPr"].into_iter().fold(Element::new(ns::P, name), |nv, n| nv.with_child(Element::new(ns::P, n)))
 }
 

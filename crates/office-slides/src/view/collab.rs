@@ -17,9 +17,11 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use office_core::drawing::Xfrm;
-use office_core::model::{Document, Frame, FrameContent, Paragraph, Slide};
+use office_core::drawing::shape::SP_PR;
+use office_core::drawing::{ShapeProps, Xfrm};
+use office_core::model::{Document, Frame, FrameContent, Origin, Paragraph, Slide};
 use office_core::units::Emu;
+use office_core::xml::{ns, Element, Node};
 use office_engine::collab::{self, fingerprint, send_content, take_content, Back, Lost, Replica, Shared, Stays};
 use office_engine::merge;
 use office_engine::trail::Trail;
@@ -27,6 +29,7 @@ use serde_json::{json, Value};
 
 use super::comments;
 use super::footers::kind_of;
+use super::painter::{shape_markup, SHAPE};
 use super::{SStep, Sel, SlidesView, DESIGNS};
 
 impl SStep {
@@ -1086,6 +1089,7 @@ fn merge_frame(base: &Frame, ours: &Frame, theirs: &Frame, prefer: bool) -> Opti
     }
     let paras = |f: &Frame| match &f.content {
         FrameContent::Shape { text: Some(t), .. } => Some(t.paragraphs.clone()),
+        FrameContent::Shape { text: None, .. } | FrameContent::Picture { .. } => Some(Vec::new()),
         _ => None,
     };
     let bare = |f: &Frame| {
@@ -1108,6 +1112,13 @@ fn merge_frame(base: &Frame, ours: &Frame, theirs: &Frame, prefer: bool) -> Opti
                 (o0.shape.xfrm, t0.shape.xfrm) = (Some(x.clone()), Some(x));
             }
         }
+        // So do changes to different parts of how it looks.
+        if let Some(el) = markup_of_both(&b0, &o0, &t0) {
+            let props = el.child(ns::P, "spPr").map(ShapeProps::parse).unwrap_or_default();
+            for f in [&mut o0, &mut t0] {
+                (f.shape, f.origin) = (props.clone(), Origin::new(el.clone()));
+            }
+        }
         let mut merged = merge::pick(&b0, &o0, &t0, false)?;
         let text: Vec<Paragraph> = b.iter().zip(&o).zip(&t).map(|((b, o), t)| merge::paragraph(b, o, t)).collect::<Option<_>>()?;
         if let FrameContent::Shape { text: Some(body), .. } = &mut merged.content {
@@ -1116,6 +1127,44 @@ fn merge_frame(base: &Frame, ours: &Frame, theirs: &Frame, prefer: bool) -> Opti
         Some(merged)
     };
     text().or_else(|| prefer.then(|| theirs.clone()))
+}
+
+/// A shape's, line's or picture's markup with two changes to it: its place, geometry, fill, line, effects, style and
+/// the rest of it each as the one who changed that has it. `None` when both changed the same one, or only one changed any.
+fn markup_of_both(base: &Frame, ours: &Frame, theirs: &Frame) -> Option<Element> {
+    /// The side that changed a part of it, or `None` when both did.
+    fn pick(parts: [Vec<Element>; 3]) -> Option<Vec<Element>> {
+        let same = |a: &[Element], b: &[Element]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| merge::alike(a, b));
+        let [b, o, t] = parts;
+        if same(&b, &t) || same(&o, &t) {
+            Some(o)
+        } else {
+            same(&b, &o).then_some(t)
+        }
+    }
+    let all = [shape_markup(base)?, shape_markup(ours)?, shape_markup(theirs)?];
+    if merge::alike(&all[1], &all[0]) || merge::alike(&all[2], &all[0]) {
+        return None;
+    }
+    let find = |el: Option<&Element>, of: &[&str]| -> Vec<Element> {
+        el.into_iter().flat_map(|el| el.elements()).filter(|e| of.contains(&e.local.as_str())).cloned().collect()
+    };
+    let rest = all.each_ref().map(|el| {
+        let mut el = el.clone();
+        el.remove_children(ns::P, "style");
+        if let Some(props) = el.child_mut(ns::P, "spPr") {
+            props.children.clear();
+        }
+        vec![el]
+    });
+    let mut el = pick(rest)?.pop()?;
+    let props = el.child_mut(ns::P, "spPr")?;
+    for slot in SP_PR {
+        props.children.extend(pick(all.each_ref().map(|el| find(el.child(ns::P, "spPr"), slot)))?.into_iter().map(Node::Element));
+    }
+    let style = pick(all.each_ref().map(|el| find(Some(el), &["style"])))?;
+    style.into_iter().for_each(|e| el.place(e, SHAPE));
+    Some(el)
 }
 
 /// Where a frame is with two changes to its place and size, when both changed only those. `typed` is
@@ -1452,6 +1501,45 @@ mod tests {
         room.sync();
         assert_eq!(room.agree(), ["Hi!\n"]);
         assert!(room.views.iter().all(|v| v.frame(id).unwrap().shape.preset.as_deref() == Some("rect")));
+    }
+
+    #[test]
+    fn changes_to_different_parts_of_one_shapes_look_both_count() {
+        let looks = |v: &mut SlidesView, id: u32, patch: Value| {
+            v.select_frames(vec![id]);
+            assert!(v.set_looks(&serde_json::from_value(patch).unwrap()));
+        };
+        let mut room = Room::new(&[&["Hi"]], 2);
+        let id = room.views[0].insert_shape("rect", false, [false; 2]);
+        room.sync();
+        looks(&mut room.views[0], id, serde_json::json!({ "fill": { "kind": "color", "hex": "#FFFFFF" } }));
+        looks(&mut room.views[1], id, serde_json::json!({ "effects": { "soft": 5 }, "line": { "dash": "dash" } }));
+        room.views[1].move_frames(&mut office_engine::measure::FixedMeasurer::default(), &[id], 10.0, 0.0);
+        room.sync();
+        room.agree();
+        let files: Vec<_> = room.views.iter_mut().map(|v| crate::view::tests::slide_xml(&v.save().unwrap(), 0)).collect();
+        assert_eq!(files[0], files[1]);
+        for part in [
+            r#"<a:srgbClr val="FFFFFF"/>"#,
+            r#"<a:prstDash val="dash"/>"#,
+            r#"<a:softEdge rad="63500"/>"#,
+            r#"<a:schemeClr val="dk1"/></a:fontRef>"#,
+        ] {
+            assert!(files[0].contains(part), "{part} in {}", files[0]);
+        }
+        // A line's, which has no text, do too.
+        let line = room.views[0].insert_shape("line", false, [false; 2]);
+        room.sync();
+        looks(&mut room.views[0], line, serde_json::json!({ "line": { "width": 7 } }));
+        looks(&mut room.views[1], line, serde_json::json!({ "effects": { "glow": { "color": "#FF0000", "size": 5 } } }));
+        room.sync();
+        let xml = crate::view::tests::slide_xml(&room.views[1].save().unwrap(), 0);
+        assert!(xml.contains(r#"w="88900""#) && xml.contains("a:glow"), "{xml}");
+        // Each takes back only their own: the line stays, as the other changed it since.
+        assert!(room.views[0].undo() && room.views[0].undo());
+        room.sync();
+        let xml = crate::view::tests::slide_xml(&room.views[1].save().unwrap(), 0);
+        assert!(!xml.contains("FFFFFF") && xml.contains("softEdge"), "{xml}");
     }
 
     #[test]

@@ -346,7 +346,8 @@ impl Drawer<'_, '_, '_> {
                 // The children are placed in slide coordinates; the group item only rotates.
                 let mut kids = Vec::new();
                 for c in frames {
-                    self.frame::<DIAGRAM>(sctx, part, c, child, None, &mut kids);
+                    let filled = super::looks::group_fill(f, c);
+                    self.frame::<DIAGRAM>(sctx, part, filled.as_ref().unwrap_or(c), child, None, &mut kids);
                 }
                 for k in &mut kids {
                     shift(k, -b.x, -b.y);
