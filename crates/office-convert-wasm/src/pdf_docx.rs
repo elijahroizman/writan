@@ -3872,10 +3872,11 @@ fn vocabulary(pages: &[Page]) -> Vocabulary {
 
 /// Words that many hyphenated ones start with, and that broken words seldom do.
 const COMPOUND: &[&str] = &[
-    "above", "best", "cost", "cross", "double", "eight", "ever", "far", "fast", "first", "five", "four", "free", "full", "half", "hard",
-    "high", "higher", "large", "last", "left", "long", "low", "lower", "many", "mid", "near", "new", "nine", "old", "one", "open", "peer",
-    "real", "right", "second", "self", "semi", "seven", "short", "single", "six", "small", "state", "third", "three", "time", "top", "two",
-    "user", "well", "wide", "world", "year",
+    "above", "age", "best", "cost", "cross", "double", "dual", "early", "eight", "ever", "far", "fast", "fifty", "fine", "first", "five",
+    "fixed", "forty", "four", "free", "full", "half", "hard", "heavier", "heavy", "high", "higher", "large", "last", "left", "life",
+    "light", "lighter", "long", "longer", "low", "lower", "many", "medium", "mid", "near", "new", "nine", "non", "old", "one", "open",
+    "peer", "real", "right", "risk", "second", "self", "semi", "seven", "short", "shorter", "single", "six", "small", "state", "ten",
+    "third", "thirty", "three", "time", "top", "twenty", "two", "user", "well", "wide", "wild", "world", "year",
 ];
 
 /// Joins a paragraph's next line onto what came before: a space, or nothing where a word was
@@ -5328,5 +5329,16 @@ mod tests {
         let doc = convert_with(json!({ "pages": [input] }), png);
         assert_eq!(texts(&doc), ["What the page says."]);
         assert_eq!(boxed(&doc), ["Label"]);
+    }
+
+    #[test]
+    fn a_compound_broken_at_its_hyphen_keeps_it() {
+        let broken = |first: &str, then: &str| {
+            let lines =
+                vec![text(72.0, 100.0, 400.0, first), text(72.0, 114.0, 400.0, then), text(72.0, 128.0, 200.0, "and so on to the end.")];
+            texts(&convert(vec![page(lines)])).join(" ").replace('\u{AD}', "")
+        };
+        assert!(broken("These are the rules for every kind of heavy-", "duty truck that is sold in the country").contains("heavy-duty"));
+        assert!(broken("These are the rules for every kind of com-", "pactly built truck that is sold in there").contains("compactly"));
     }
 }
