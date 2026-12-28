@@ -412,14 +412,7 @@ fn find_marks(el: &Element, out: &mut Vec<Revision>, top: bool) {
 
 const HIDDEN: &str = SET_ASIDE;
 
-/// Resolve a story in its own part, so restored links and pictures use that part's relationships.
-///
-/// Word gives every revision a document-wide id. The selective resolver hides every other
-/// revision element under a temporary name, runs the whole-document resolver (so accepting a
-/// paragraph mark or table row keeps exactly the same structural rules), then restores the
-/// names it hid. Valid Word files have unique ids; a duplicate id resolves together, as one
-/// change split across several places.
-/// What came of it.
+/// What came of accepting or rejecting changes.
 #[derive(Default)]
 pub(crate) struct Resolved {
     pub count: usize,
@@ -428,7 +421,20 @@ pub(crate) struct Resolved {
     pub breaks: Vec<Element>,
 }
 
-pub(crate) fn resolve_in(doc: &mut Document, story: StoryId, blocks: &mut Vec<Block>, index: Option<usize>, accept: bool) -> Result<Resolved> {
+/// Resolve a story in its own part, so restored links and pictures use that part's relationships.
+///
+/// Word gives every revision a document-wide id. The selective resolver hides every other
+/// revision element under a temporary name, runs the whole-document resolver (so accepting a
+/// paragraph mark or table row keeps exactly the same structural rules), then restores the
+/// names it hid. Valid Word files have unique ids; a duplicate id resolves together, as one
+/// change split across several places.
+pub(crate) fn resolve_in(
+    doc: &mut Document,
+    story: StoryId,
+    blocks: &mut Vec<Block>,
+    index: Option<usize>,
+    accept: bool,
+) -> Result<Resolved> {
     let mut count = 0;
     let mut breaks = Vec::new();
     let mut saved = Saved::new();

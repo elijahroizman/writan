@@ -14,7 +14,7 @@ fn open(paras: &[&str]) -> WordView {
     let mut doc = office_core::model::Document::new(office_core::Kind::Word);
     doc.body = Body::Flow { blocks: paras.iter().map(|t| Block::Paragraph(Paragraph::text(*t))).collect() };
     let mut v = WordView::open(&Compiler::new().with_layer(Words).write(&doc, office_core::Kind::Word).unwrap()).unwrap();
-    v.set_page_setup(&crate::PagePatch { width_twips: Some(12240), height_twips: Some(15840), ..Default::default() });
+    change(&mut v, json!({ "change": "page", "to": "all", "page": { "widthTwips": 12240, "heightTwips": 15840 } }));
     reopen(&mut v)
 }
 
@@ -37,8 +37,8 @@ fn change(v: &mut WordView, draft: Value) -> bool {
     done
 }
 
-fn landscape() -> crate::PagePatch {
-    crate::PagePatch { landscape: Some(true), ..Default::default() }
+fn turn(v: &mut WordView) {
+    change(v, json!({ "change": "page", "to": "all", "page": { "landscape": true } }));
 }
 
 fn track(v: &mut WordView) {
@@ -211,7 +211,7 @@ fn a_header_made_later_stays_when_what_came_before_is_undone() {
     let mut v = open(&["One", "Two"]);
     caret(&mut v, 1, 0);
     change(&mut v, json!({ "change": "break", "start": "nextPage" }));
-    v.set_page_setup(&landscape());
+    turn(&mut v);
     caret(&mut v, 0, 0);
     v.insert_text("x");
     head(&mut v, 0, StoryKind::Header, "Head");
@@ -241,7 +241,12 @@ fn columns_for_a_section_the_document_or_the_selected_text() {
     v.set_selection(Selection { anchor: Pos::new(Path(vec![1]), 1), focus: Pos::new(Path(vec![2]), 2) });
     assert!(change(&mut v, json!({ "change": "columns", "to": "text", "count": 3 })));
     assert_eq!(sections(&v), ["One", "Two/Three (continuous) 3 columns", "Four (continuous)"]);
-    assert_eq!(v.pages.iter().filter(|p| !p.joins).count(), 1, "{:?}", v.pages.iter().map(|p| (p.section, p.number, p.joins, p.body_x)).collect::<Vec<_>>());
+    assert_eq!(
+        v.pages.iter().filter(|p| !p.joins).count(),
+        1,
+        "{:?}",
+        v.pages.iter().map(|p| (p.section, p.number, p.joins, p.body_x)).collect::<Vec<_>>()
+    );
     check(&mut v);
     v.undo();
     assert_eq!(sections(&v), ["One/Two/Three/Four"]);
@@ -469,7 +474,7 @@ fn breaks_and_settings_are_tracked_as_word_does() {
     assert_eq!(sections(&v), ["One/ ^Head", "Two/Three (continuous) ^Head"]);
     // Columns and margins are changes to the section's formatting.
     assert!(change(&mut v, json!({ "change": "columns", "to": "all", "count": 2 })));
-    v.set_page_setup(&landscape());
+    turn(&mut v);
     assert_eq!(v.revisions().len(), 2);
     let mut back = reopen(&mut v);
     assert_eq!(back.revisions().len(), 2);
@@ -569,7 +574,11 @@ fn any_change_goes_back_and_is_kept() {
             check(&mut v);
             did.push(format!("{:?}", sections(&v)));
         }
-        let bare = |all: Vec<String>| all.into_iter().map(|s| s.split(['^', '_']).next().unwrap().replace(" first", "").replace(" even", "").trim_end().to_string()).collect::<Vec<_>>();
+        let bare = |all: Vec<String>| {
+            all.into_iter()
+                .map(|s| s.split(['^', '_']).next().unwrap().replace(" first", "").replace(" even", "").trim_end().to_string())
+                .collect::<Vec<_>>()
+        };
         let last = sections(&v);
         while v.undo() {}
         assert_eq!(bare(sections(&v)), ["One/Two//Four"], "round {round}: {did:#?}");
@@ -599,9 +608,8 @@ fn any_tracked_change_can_be_rejected() {
         }
         v.resolve_revisions(false);
         assert_eq!(v.revisions().len(), 0, "round {round}: {did:#?}");
-        let plain = |all: Vec<crate::Section>| {
-            all.into_iter().map(|s| (s.start.clone(), s.columns, s.landscape, s.title_page)).collect::<Vec<_>>()
-        };
+        let plain =
+            |all: Vec<crate::Section>| all.into_iter().map(|s| (s.start.clone(), s.columns, s.landscape, s.title_page)).collect::<Vec<_>>();
         assert_eq!(plain(crate::sections(&v.doc)), plain(before), "round {round}: {did:#?} {:?}", sections(&v));
         check(&mut v);
     });

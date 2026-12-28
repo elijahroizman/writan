@@ -576,11 +576,14 @@ mod tests {
 
         // Columns as Word writes them: with a line between, and widths of their own.
         let twips = Emu::from_twips;
-        let own = Section { column_line: true, column_widths: vec![(twips(2_640), twips(720)), (twips(6_000), Emu(0))], ..landscape.clone() };
+        let own =
+            Section { column_line: true, column_widths: vec![(twips(2_640), twips(720)), (twips(6_000), Emu(0))], ..landscape.clone() };
         own.patch(&mut sect);
         assert_eq!(Section::parse(&sect), own);
         let cols = sect.child(ns::W, "cols").unwrap().to_xml_string();
-        for part in [r#" w:num="2""#, r#" w:sep="1""#, r#" w:equalWidth="0""#, r#"><w:col w:w="2640" w:space="720"/><w:col w:w="6000"/></w:cols>"#] {
+        for part in
+            [r#" w:num="2""#, r#" w:sep="1""#, r#" w:equalWidth="0""#, r#"><w:col w:w="2640" w:space="720"/><w:col w:w="6000"/></w:cols>"#]
+        {
             assert!(cols.contains(part), "{cols}");
         }
         let one = Section { columns: 1, column_line: false, column_widths: Vec::new(), ..own.clone() };

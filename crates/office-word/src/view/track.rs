@@ -790,19 +790,17 @@ impl WordView {
         }
         // It isn't a change of its own to undo: what undo and redo put back is signed too.
         let name = self.author.clone();
-        let mut sign = |step: &mut super::WStep| {
-            match step {
-                super::WStep::Text(_, s) => {
-                    restate_blocks(&mut s.removed, &signed(&ids, &name));
-                    restate_blocks(&mut s.inserted, &signed(&ids, &name));
-                }
-                super::WStep::Style(s) if s.id == crate::SECTION => {
-                    for sect in s.before.iter_mut().chain(&mut s.after) {
-                        restate_markup(sect, &signed(&ids, &name));
-                    }
-                }
-                _ => {}
+        let mut sign = |step: &mut super::WStep| match step {
+            super::WStep::Text(_, s) => {
+                restate_blocks(&mut s.removed, &signed(&ids, &name));
+                restate_blocks(&mut s.inserted, &signed(&ids, &name));
             }
+            super::WStep::Style(s) if s.id == crate::SECTION => {
+                for sect in s.before.iter_mut().chain(&mut s.after) {
+                    restate_markup(sect, &signed(&ids, &name));
+                }
+            }
+            _ => {}
         };
         self.history.each_step(&mut sign);
         // The agents' trail isn't changed: the signing goes on it below, after the changes it signs.

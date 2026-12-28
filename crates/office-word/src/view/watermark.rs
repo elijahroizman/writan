@@ -130,15 +130,15 @@ impl WordView {
 
     /// The document's watermark, if it has one.
     pub(super) fn watermark(&self) -> Option<WatermarkDraft> {
-        let mut found = None;
-        for i in self.headers_used() {
-            super::drawings::each_raw_in(self.blocks(StoryId::Story(i)), &mut |xml| {
-                if found.is_none() {
-                    found = watermark_in(xml).and_then(|shape| self.read_watermark(i, shape));
-                }
-            });
-        }
-        found
+        self.headers_used().into_iter().find_map(|i| {
+            let blocks = self.blocks(StoryId::Story(i));
+            // (Not by way of `drawings::each_raw_in`: what a closure passed to that calls can't load on demand.)
+            let raw = blocks.iter().filter_map(|b| if let Block::Raw { xml, .. } = b { Some(xml) } else { None });
+            let paras = super::history::body_paras(blocks);
+            let inline =
+                paras.iter().flat_map(|(_, p)| &p.content).filter_map(|i| if let Inline::Raw { xml } = i { Some(xml) } else { None });
+            raw.chain(inline).filter(|xml| !xml.is(ns::W, "del")).find_map(|xml| self.read_watermark(i, watermark_in(xml)?))
+        })
     }
 
     fn read_watermark(&self, story: usize, shape: &Element) -> Option<WatermarkDraft> {
@@ -305,7 +305,13 @@ impl WordView {
             };
             let mut all = Element::new("", "p").with_child(xml);
             take(&mut all, &|run| self.marked_deleted(run));
-            p.content.extend(all.children.into_iter().filter_map(|n| if let Node::Element(xml) = n { Some(Inline::Raw { xml }) } else { None }));
+            p.content.extend(all.children.into_iter().filter_map(|n| {
+                if let Node::Element(xml) = n {
+                    Some(Inline::Raw { xml })
+                } else {
+                    None
+                }
+            }));
         }
         if let Some(run) = run {
             text::insert_inline(p, 0, Inline::Raw { xml: run.clone() });
@@ -336,9 +342,11 @@ impl WordView {
             points(h),
             251_658_240 - 1024 * (n + 1)
         );
-        let mut shape = v("shape")
-            .with_attr("", "id", format!("{}{id}", NAMES[usize::from(mark.picture.is_some())]))
-            .with_attr(OFFICE, "spid", format!("_x0000_s{}", 2049 + n));
+        let mut shape = v("shape").with_attr("", "id", format!("{}{id}", NAMES[usize::from(mark.picture.is_some())])).with_attr(
+            OFFICE,
+            "spid",
+            format!("_x0000_s{}", 2049 + n),
+        );
         let kind = if let Some(picture) = &mark.picture {
             let mut r = rels::Relationship {
                 id: String::new(),

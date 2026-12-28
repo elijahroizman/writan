@@ -3,16 +3,16 @@
 
 use office_core::model::{Block, Paragraph};
 use office_core::units::Emu;
-use office_core::xml::{ns, Element};
+use office_core::xml::{ns, Element, Node};
 use office_engine::edit;
 use office_engine::pos::{self, Path, Pos, Selection};
 use office_engine::text;
 use serde::Deserialize;
 
-use super::section_edit::{ends_section, patch, set_section_end};
+use super::section_edit::{ends_section, set_section_end};
 use super::watermark::WatermarkDraft;
 use super::{StoryId, WStep, WordView};
-use crate::sections::{self, PagePatch};
+use crate::sections::{self, PagePatch, Section};
 use crate::{StoryKind, EVEN_HEADERS};
 
 /// A change to how pages are laid out, as the app asks for it. Lengths are in twips.
@@ -69,7 +69,47 @@ fn set_start(sect: &mut Element, start: &str) {
     sections::put(sect, ("type", ""), el);
 }
 
+/// Changes a section's settings by what they read as.
+fn patch(sect: &mut Element, f: impl FnOnce(&mut Section)) {
+    let mut s = Section::parse(sect);
+    f(&mut s);
+    s.patch(sect);
+}
+
 impl WordView {
+    /// Changes the settings of the sections `f` changes any of, as one change.
+    fn change_sections<F: FnMut(usize, &mut Element)>(&mut self, mut f: F) {
+        let mut steps = Vec::new();
+        for (i, place) in crate::section_places(&self.doc).into_iter().enumerate() {
+            let was = self.settings_at(place);
+            let mut to = was.clone();
+            f(i, &mut to);
+            if self.tracking() && !was.same_content(&to) {
+                self.mark_section(&was, &mut to);
+            }
+            steps.extend(self.section_step(place, to));
+        }
+        self.record_steps(steps);
+    }
+
+    /// Marks a section whose settings changed with how they were, as Word does. Its headers aren't among them.
+    fn mark_section(&self, was: &Element, to: &mut Element) {
+        let bare = |sect: &Element| {
+            let mut sect = sect.clone();
+            sect.children.retain(|n| !matches!(n, Node::Element(e) if e.local.ends_with("Reference") || e.local == "sectPrChange"));
+            sect
+        };
+        let old = bare(was);
+        // Only the first change to one says how it was.
+        if old.same_content(&bare(to)) || to.child(ns::W, "sectPrChange").is_some() {
+            return;
+        }
+        let mut ids = self.change_ids();
+        let change = super::track::change_element("sectPrChange", &ids.take()).with_child(old);
+        sections::put(to, ("sectPrChange", ""), Some(change));
+        self.ids_used(ids);
+    }
+
     /// Makes the change `draft` says. Says whether it could.
     pub(super) fn save_layout(&mut self, draft: &LayoutDraft) -> bool {
         self.history.seal();
@@ -211,7 +251,7 @@ impl WordView {
         let place = crate::section_places(&self.doc).into_iter().find(|p| p.is_none_or(|end| end >= at)).flatten();
         let whole = self.settings_at(place);
         let mut rest = whole.clone();
-        rest.children.retain(|n| !matches!(n, office_core::xml::Node::Element(e) if e.local.ends_with("Reference")));
+        rest.children.retain(|n| !matches!(n, Node::Element(e) if e.local.ends_with("Reference")));
         let starts = |sect: &mut Element| {
             set_start(sect, start);
             if let Some(mut numbers) = sect.child(ns::W, "pgNumType").cloned() {
