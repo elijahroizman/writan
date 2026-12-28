@@ -920,3 +920,134 @@ fn columns_and_watermarks_a_file_or_agent_gets_wrong() {
     assert!(v.header_of(0, StoryKind::Header, "default").is_some());
     check(&mut v);
 }
+
+/// A document of paragraphs and tables: `del:`, `ins:` and `end:` before a paragraph's text say its mark is deleted
+/// or put in by Ada, and that it ends a section. `T` is a table with `cell` in it.
+fn made_of(blocks: &[&str], cell: &str) -> WordView {
+    fn para(said: &str) -> String {
+        let (mut text, mut mark, mut end) = (said, "", "");
+        while let Some((what, rest)) = text.split_once(':') {
+            match what {
+                "del" => mark = r#"<w:rPr><w:del w:id="7" w:author="Bo" w:date="2026-12-01T10:00:00Z"/></w:rPr>"#,
+                "ins" => mark = r#"<w:rPr><w:ins w:id="8" w:author="Ada" w:date="2026-12-01T10:00:00Z"/></w:rPr>"#,
+                _ => end = r#"<w:sectPr><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/></w:sectPr>"#,
+            }
+            text = rest;
+        }
+        let run = if text.is_empty() { String::new() } else { format!("<w:r><w:t>{text}</w:t></w:r>") };
+        format!("<w:p><w:pPr>{mark}{end}</w:pPr>{run}</w:p>")
+    }
+    let inside: String = cell.split('/').map(|b| if b == "T" { TABLE.replace("CELL", "<w:p/>") } else { para(b) }).collect();
+    let body: String = blocks.iter().map(|b| if *b == "T" { TABLE.replace("CELL", &inside) } else { para(b) }).collect();
+    let mut pkg = Package::read(&open(&["x"]).save().unwrap()).unwrap();
+    let ty = pkg.content_type("word/document.xml").unwrap().to_string();
+    let xml = format!(r#"<w:document xmlns:w="{}"><w:body>{body}</w:body></w:document>"#, ns::W);
+    pkg.put_xml("word/document.xml", &office_core::xml::XmlDoc::new(parse_element(&xml).unwrap()), &ty);
+    let mut v = laid(WordView::open(&pkg.to_bytes().unwrap()).unwrap());
+    track(&mut v);
+    v
+}
+
+const TABLE: &str = r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>CELL</w:tc></w:tr></w:tbl>"#;
+
+#[test]
+fn accepting_and_rejecting_leaves_a_paragraph_where_word_needs_one() {
+    let shape = |v: &WordView| {
+        fn of(blocks: &[Block]) -> String {
+            let one = |b: &Block| match b {
+                Block::Paragraph(p) => format!("p{}", p.plain_text()),
+                Block::Table(t) => format!("[{}]", of(&t.rows[0].cells[0].blocks)),
+                Block::Raw { .. } => "raw".into(),
+            };
+            blocks.iter().map(one).collect::<Vec<_>>().join(" ")
+        }
+        of(v.blocks(StoryId::Body))
+    };
+    for (blocks, cell, accept, left) in [
+        // A deleted end can't join a table, so the paragraph stays, as the only one there or between two tables.
+        (&["del:", "T"][..], "x", true, "p [px]"),
+        (&["T", "del:", "T", "End"], "x", true, "[px] p [px] pEnd"),
+        (&["One", "T"], "del:/T", true, "pOne [p [p]]"),
+        // Its section break goes. One that was put in goes whole.
+        (&["del:end:One", "T", "End"], "x", true, "pOne [px] pEnd"),
+        (&["One", "ins:end:", "T", "End"], "x", false, "pOne [px] pEnd"),
+        (&["T", "ins:end:", "T", "End"], "x", false, "[px] [px] pEnd"),
+    ] {
+        let mut v = made_of(blocks, cell);
+        assert!(v.resolve_revisions(accept) > 0, "{blocks:?}");
+        assert_eq!((shape(&v).as_str(), sections(&v).len()), (left, 1), "{blocks:?}");
+        v.undo();
+        v.redo();
+        assert_eq!(shape(&v), left);
+        check(&mut v);
+    }
+}
+
+#[test]
+fn a_break_before_a_table_is_deleted_once() {
+    // Twice at the same place is still one change, and another's stays theirs.
+    let mut v = made_of(&["end:One", "T", "End"], "x");
+    caret(&mut v, 0, 3);
+    v.delete_forward(false);
+    v.delete_forward(false);
+    assert_eq!((v.revisions().len(), sections(&v).len()), (1, 2));
+    let mut v = made_of(&["del:end:One", "T", "End"], "x");
+    caret(&mut v, 1, 0);
+    v.set_selection(Selection::caret(Pos::new(Path(vec![1, 0, 0, 0]), 0)));
+    change(&mut v, json!({ "change": "removeBreak" }));
+    assert_eq!((v.revisions().len(), v.revisions()[0].author.clone()), (1, "Bo".to_string()));
+    // One's own goes, and the caret in it goes to text that's there.
+    for blocks in [&["One", "ins:end:", "T", "End"][..], &["ins:end:", "T"]] {
+        let mut v = made_of(blocks, "x");
+        caret(&mut v, blocks.len() as u32 - if blocks.len() > 2 { 3 } else { 2 }, 0);
+        v.delete_forward(false);
+        assert_eq!(sections(&v).len(), 1, "{blocks:?}");
+        assert!(pos::para(v.blocks(StoryId::Body), &v.sel.focus.path).is_some(), "{blocks:?} {:?}", v.sel);
+        if blocks.len() > 2 {
+            assert_eq!(v.sel.focus.path.0, [1, 0, 0, 0], "in the table that follows");
+        }
+        assert!(v.blocks(StoryId::Body).iter().any(|b| matches!(b, Block::Paragraph(_))), "{blocks:?}");
+        v.insert_text("typed");
+        check(&mut v);
+    }
+}
+
+#[test]
+fn a_sections_settings_and_its_last_paragraphs_look_are_two_things() {
+    let mut v = open(&["One", "Two"]);
+    caret(&mut v, 1, 0);
+    change(&mut v, json!({ "change": "break", "start": "nextPage" }));
+    let b = v.save().unwrap();
+    let room = || -> TestRoom<WordView> { TestRoom::from_views((0..2).map(|_| laid(WordView::open(&b).unwrap())).collect()) };
+    let columns = json!({ "change": "columns", "to": "section", "count": 2 });
+    let look = |v: &mut WordView| {
+        caret(v, 0, 0);
+        v.set_para_format(&serde_json::from_value(json!({ "keepNext": true })).unwrap());
+    };
+    let kept = |v: &WordView| match &v.blocks(StoryId::Body)[0] {
+        Block::Paragraph(p) => p.origin.get().unwrap().path(ns::W, &["pPr", "keepNext"]).is_some(),
+        _ => false,
+    };
+    // At once, both count.
+    let mut r = room();
+    caret(&mut r.views[1], 0, 0);
+    change(&mut r.views[1], columns.clone());
+    look(&mut r.views[0]);
+    r.sync();
+    for v in &r.views {
+        assert!(kept(v) && sections(v)[0].contains("2 columns"), "{:?}", sections(v));
+    }
+    // An agent's goes back without the other.
+    let mut r = room();
+    r.views[0].collab_watch("c1");
+    caret(&mut r.views[1], 0, 0);
+    change(&mut r.views[1], columns);
+    r.sync();
+    look(&mut r.views[0]);
+    r.sync();
+    r.views[0].collab_undo("c1", 0, false);
+    r.sync();
+    for v in &r.views {
+        assert!(kept(v) && sections(v)[0] == "One", "{:?}", sections(v));
+    }
+}

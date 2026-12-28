@@ -10,7 +10,7 @@
 use office_core::model::{Block, Origin, Paragraph};
 use office_core::xml::{ns, Element};
 use office_engine::edit::{self, Edit, Splice};
-use office_engine::pos::{Path, Pos, Selection};
+use office_engine::pos::{self, Path, Pos, Selection};
 
 use super::style_edit::StyleStep;
 use super::{StoryId, WStep, WordView};
@@ -45,8 +45,14 @@ pub(crate) fn set_section_end(p: &mut Paragraph, end: Option<Element>) {
 pub(super) fn merge_paragraph(base: &Paragraph, ours: &Paragraph, theirs: &Paragraph) -> Option<Paragraph> {
     let all = [base, ours, theirs];
     if let [Some(b), Some(o), Some(t)] = all.map(section_end) {
-        if !b.same_content(o) && !b.same_content(t) && !o.same_content(t) {
-            let end = sections::merge(o, b, t)?;
+        let (ours_is, theirs_is) = (b.same_content(o), b.same_content(t));
+        if !ours_is || !theirs_is {
+            let end = match (ours_is, theirs_is || o.same_content(t)) {
+                (_, true) => o.clone(),
+                (true, _) => t.clone(),
+                _ => sections::merge(o, b, t)?,
+            };
+            // What's left to merge is the rest of the paragraph.
             let [base, ours, theirs] = all.map(|p| {
                 let mut p = p.clone();
                 set_section_end(&mut p, Some(end.clone()));
@@ -226,6 +232,11 @@ impl WordView {
     fn remove_tracked_break(&mut self, at: usize) {
         let body = self.blocks(StoryId::Body);
         let (Some(Block::Paragraph(p)), Some(next)) = (body.get(at), body.get(at + 1)) else { return };
+        // It's deleted already.
+        if p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "rPr", "del"])).is_some() {
+            return;
+        }
+        let only = body.iter().filter(|b| matches!(b, Block::Paragraph(_))).count() == 1;
         let (blocks, len) = (body.len(), office_engine::text::len(p));
         let path = Path(vec![at as u32]);
         let mut caret = self.sel.clone();
@@ -238,7 +249,7 @@ impl WordView {
             let own = super::track::own_new_mark(p, &ids);
             let root = self.blocks_mut(StoryId::Body);
             let splice = match own {
-                true if len == 0 => Some(edit::replace(root, &[], at as u32, 1, Vec::new())),
+                true if len == 0 && !only => Some(edit::replace(root, &[], at as u32, 1, Vec::new())),
                 true => edit::change_para(root, &path, |p| set_section_end(p, None)),
                 false => edit::change_para(root, &path, |p| super::track::delete_mark(p, &ids.take())),
             };
@@ -253,10 +264,15 @@ impl WordView {
                 }
                 end.path.0[0] -= 1;
             }
+            // Or goes to the text after it, when that paragraph was where it is.
+            let body = self.blocks(StoryId::Body);
+            for end in [&mut caret.anchor, &mut caret.focus].into_iter().filter(|end| pos::para(body, &end.path).is_none()) {
+                *end = pos::first_para_from(body, &[], at as u32).map_or(Pos::start(), |path| Pos::new(path, 0));
+            }
         }
         self.history.seal();
         let here = (self.story, self.sel.clone());
-        self.sel = caret;
+        self.sel = self.clamp(caret);
         self.record_as(StoryId::Body, splices, here, None);
     }
 
