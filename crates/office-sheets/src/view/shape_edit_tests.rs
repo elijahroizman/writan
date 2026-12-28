@@ -258,6 +258,8 @@ fn shapes_are_there_after_a_crash() {
         let id = v.pictures(0).iter().map(|p| p.id).max().unwrap();
         v.change_shapes(0, |all| all.iter_mut().filter(|p| p.id == id).for_each(|p| p.id = 2));
         done(v, json!({ "shape": "set", "ids": [3], "patch": { "looks": { "line": { "width": 4.0 } } } }));
+        let media = v.add_sheet_picture("image/png", b"a fill");
+        done(v, json!({ "shape": "set", "ids": [3], "patch": { "looks": { "fill": { "kind": "picture", "media": media } } } }));
     };
     for (own, change) in [false, true].into_iter().flat_map(|own| changes.iter().map(move |c| (own, c.clone()))) {
         let mut v = open(&book());
@@ -276,6 +278,13 @@ fn shapes_are_there_after_a_crash() {
             assert_eq!(all(&mut back), all(&mut v), "{own} {change} {what}");
             let [is, was] = [&mut back, &mut v].map(|v| plain(&drawing(&v.save().unwrap())));
             assert_eq!(is, was, "{own} {change} {what}");
+            let media = |v: &mut SheetsView| {
+                let pkg = Package::read(&v.save().unwrap()).unwrap();
+                let mut names: Vec<String> = pkg.part_names().filter(|n| n.starts_with("xl/media/")).map(str::to_string).collect();
+                names.sort();
+                names
+            };
+            assert_eq!(media(&mut back), media(&mut v), "{own} {change} {what}");
             true
         };
         let logged = crash("made", &|v| {
@@ -307,8 +316,13 @@ fn shapes_go_with_their_cells_as_they_say() {
 /// Two people fill and outline one shape at once: it has one of the fills, and both see it.
 #[test]
 fn a_shape_filled_two_ways_at_once_has_one_fill() {
+    // Set out over lines, as some apps write it.
+    let mut pkg = Package::read(&book()).unwrap();
+    let xml = drawing(&book()).replace("<xdr:spPr>", "<xdr:spPr>\n  ").replace("<xdr:style>", "\n  <xdr:style>");
+    pkg.put("xl/drawings/drawing1.xml", xml.into_bytes(), DRAWING_TYPE);
+    let book = pkg.to_bytes().unwrap();
     for first in 0..2 {
-        let mut room = TestRoom::from_views(vec![open(&book()), open(&book())]);
+        let mut room = TestRoom::from_views(vec![open(&book), open(&book)]);
         let gradient = json!({ "kind": "gradient", "stops": [[0, "#FFFFFF"], [100, "#FFFF99"]] });
         for (i, looks) in [json!({ "fill": { "kind": "color", "hex": "#FF0000" }, "line": { "width": 4.0 } }), json!({ "fill": gradient })]
             .into_iter()
@@ -396,4 +410,62 @@ fn a_picture_beside_charts_is_cropped_turned_and_printed() {
     assert_eq!(last(&mut v, &mut host), 0);
     done(&mut v, json!({ "shape": "place", "places": [{ "id": id, "x": 12.0, "y": 0.0, "w": 40.0, "h": 200.0, "rot": 30.0 }] }));
     assert_eq!(last(&mut v, &mut host), 1);
+}
+
+/// Shapes restacked together land together for everyone, and undoing it leaves what someone else did to one of them.
+#[test]
+fn restacked_shapes_land_in_the_same_order_everywhere() {
+    let restack = |ids: &[u32], how: &str| json!({ "shape": "restack", "ids": ids, "how": how });
+    let ids = |v: &mut SheetsView| v.pictures(0).iter().map(|p| p.id).collect::<Vec<_>>();
+    let mut v = open(&book());
+    let round = v.pictures(0)[2].id;
+    let new =
+        json!({ "shape": "picture", "media": v.add_sheet_picture("image/png", PNG), "name": "", "x": 0.0, "y": 0.0, "w": 9.0, "h": 9.0 });
+    let last = done(&mut v, new)["id"].as_u64().unwrap() as u32;
+    done(&mut v, restack(&[2, 3], "front"));
+    let bytes = v.save().unwrap();
+    let mut room = TestRoom::from_views(vec![open(&bytes), open(&bytes)]);
+    assert_eq!(ids(&mut room.views[0]), [round, last, 2, 3]);
+    done(&mut room.views[0], restack(&[2, 3], "back"));
+    room.sync();
+    assert_eq!([0, 1].map(|i| ids(&mut room.views[i])), [[2, 3, round, last]; 2]);
+    assert!(room.views[0].undo());
+    room.sync();
+    assert_eq!([0, 1].map(|i| ids(&mut room.views[i])), [[round, last, 2, 3]; 2]);
+
+    // One brings the first over the rest. The other takes out the one that was under it, and sends it back again.
+    done(&mut room.views[0], restack(&[last], "front"));
+    room.sync();
+    done(&mut room.views[1], json!({ "shape": "delete", "ids": [round] }));
+    done(&mut room.views[1], restack(&[last], "backward"));
+    room.sync();
+    room.views[0].undo();
+    room.sync();
+    assert_eq!([0, 1].map(|i| ids(&mut room.views[i])), [[2, last, 3]; 2]);
+}
+
+/// A column that's made wider keeps a picture's size, but not in the place someone has moved it from meanwhile.
+#[test]
+fn a_moved_shape_stays_where_it_was_moved_when_columns_change() {
+    for first in 0..2 {
+        let mut room = TestRoom::from_views(vec![open(&book()), open(&book())]);
+        room.views[0].around_shapes(0, |v| v.set_column_width(0, 1, Some(100.0)));
+        done(&mut room.views[1], json!({ "shape": "place", "places": [{ "id": 2, "x": 0.0, "y": 300.0, "w": 60.0, "h": 40.0 }] }));
+        room.send(first);
+        room.send(1 - first);
+        room.sync();
+        for v in room.views.iter_mut() {
+            assert!(all(v).starts_with("2 A cat 0,300 60x40; "), "{first} first: {}", all(v));
+        }
+    }
+}
+
+/// A new chart is under what's over the charts there, in the file too.
+#[test]
+fn a_new_chart_goes_under_the_shapes_over_charts() {
+    let mut v = open(&book());
+    v.add_chart(0, Range { start: CellRef::new(0, 0), end: CellRef::new(3, 0) }, office_core::model::ChartKind::Line).unwrap();
+    let xml = drawing(&v.save().unwrap());
+    let at = |what: &str| xml.rfind(what).unwrap();
+    assert!(at("<c:chart ") < at("\"Round\"") && xml.matches("<c:chart ").count() == 2, "{xml}");
 }

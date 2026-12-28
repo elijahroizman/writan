@@ -823,11 +823,15 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   }, [active, engine])
   const [crop, setCrop] = useState<{ shape: ShapeView; src: string; frame: Rect; image: Rect } | null>(null)
   const startCrop = (shape = shapes?.shapes.length === 1 ? shapes.shapes[0] : null) => {
-    const cells = gridRef.current?.querySelector('.sg-cells')?.getBoundingClientRect()
+    // Where it's framed: in a frozen part, if it shows there.
+    const seen = (el: Element) => {
+      const [at, clip] = [el, el.closest('.sg-pane-clip')!].map((e) => e.getBoundingClientRect())
+      return at.right > clip.left && at.left < clip.right && at.bottom > clip.top && at.top < clip.bottom
+    }
+    const at = ([...(gridRef.current?.querySelectorAll('.sg-pane-clip .sg-frame') ?? [])].find(seen) ?? gridRef.current?.querySelector('.sg-body > .sg-frame'))?.getBoundingClientRect()
     const src = shape?.media && engine.media.url(shape.media)
-    if (!shape || !cells || !src) return
-    const g = engine.geometryOf(sheet)
-    const frame = { x: cells.left + g.left(shape.x, shape.w) * zoom, y: cells.top + shape.y * zoom, width: shape.w * zoom, height: shape.h * zoom }
+    if (!shape || !at || !src) return
+    const frame = { x: at.left, y: at.top, width: shape.w * zoom, height: shape.h * zoom }
     const [l, t, r, b] = shape.crop
     const width = frame.width / Math.max(0.01, 1 - l - r)
     const height = frame.height / Math.max(0.01, 1 - t - b)

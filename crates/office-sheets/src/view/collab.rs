@@ -687,7 +687,7 @@ impl SheetsView {
             CStep::InsertSheet { sheet, .. } => sheet.part.is_some(),
             // It says what the file has of its charts, which is otherwise in the copy.
             CStep::Charts { after, .. } => after.iter().any(|c| c.source.is_some()),
-            CStep::Shapes { shapes, .. } => !shapes.iter().all(ShapeChange::fits_written),
+            CStep::Shapes { shapes, .. } => !shapes.iter().all(|c| c.fits_written(self.doc.package.as_ref())),
             _ => false,
         };
         if let Some(j) = self.journal.as_mut().filter(|j| self.written && j.steps().iter().any(anew)) {

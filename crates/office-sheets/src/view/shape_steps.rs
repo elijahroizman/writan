@@ -30,11 +30,17 @@ pub struct ShapeChange {
     id: u32,
     from: Option<Placed>,
     to: Option<Placed>,
+    /// It has another place among the others, not just others around it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    lifted: bool,
+    /// Its place on the sheet only follows from what happened to the cells: where someone moved it wins.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    follows: bool,
 }
 
 impl ShapeChange {
     pub(super) fn inverse(&self) -> ShapeChange {
-        ShapeChange { id: self.id, from: self.to.clone(), to: self.from.clone() }
+        ShapeChange { id: self.id, from: self.to.clone(), to: self.from.clone(), lifted: self.lifted, follows: self.follows }
     }
 
     fn sides(&mut self) -> impl Iterator<Item = &mut SheetPicture> {
@@ -60,12 +66,14 @@ impl ShapeChange {
     }
 
     /// Whether it can go over a copy of the workbook that was written: what it needs is in it or in the change.
-    /// A picture's media or a link's part may be left out of the copy, and the markup the file had is gone.
-    pub(super) fn fits_written(&self) -> bool {
+    /// A picture nothing used was left out of the copy, and the markup the file had is gone.
+    pub(super) fn fits_written(&self, pkg: Option<&Package>) -> bool {
+        let needs = |p: &SheetPicture| shapes::markup(pkg, p).map(|xml| shapes::needs(&xml)).unwrap_or_default();
         let Some(to) = self.to.as_ref().map(|p| &p.picture) else { return true };
         match &self.from {
-            Some(from) => to.xml.get().is_some() || from.picture.xml.get().is_none(),
-            None => to.source.is_none() && to.xml.get().is_some_and(|xml| !shapes::relates(xml)),
+            Some(from) if to.xml.get().is_some() => needs(to).is_subset(&needs(&from.picture)),
+            Some(from) => from.picture.xml.get().is_none(),
+            None => to.source.is_none() && needs(to).is_empty(),
         }
     }
 
@@ -136,7 +144,11 @@ fn merged(base: &Element, ours: &Element, theirs: &Element, back: bool) -> Eleme
         // Paragraphs have no names to tell them apart.
         let apart = |e: &&Element| {
             let mut seen = HashSet::new();
-            e.children.iter().all(|n| matches!(n, Node::Element(c) if slot(c).is_some_and(|i| seen.insert(i))))
+            e.children.iter().all(|n| match n {
+                Node::Element(c) => slot(c).is_some_and(|i| seen.insert(i)),
+                Node::Text(t) => t.trim().is_empty(),
+                _ => false,
+            })
         };
         base.local == theirs.local && ours.local == theirs.local && [base, ours, theirs].iter().all(apart)
     });
@@ -200,7 +212,7 @@ pub(super) fn put(pkg: Option<&Package>, pictures: &mut Vec<SheetPicture>, chang
             (Some(from), Some(to), Some(i)) => {
                 let (was, is) = (&from.picture, &to.picture);
                 let p = &mut pictures[i];
-                if was.anchor != is.anchor && (!back || p.anchor == was.anchor) {
+                if was.anchor != is.anchor && (!back && !c.follows || p.anchor == was.anchor) {
                     p.anchor = is.anchor;
                 }
                 if was.moves != is.moves && (!back || p.moves == was.moves) {
@@ -221,10 +233,14 @@ pub(super) fn put(pkg: Option<&Package>, pictures: &mut Vec<SheetPicture>, chang
                     }
                 }
                 // Taken back, it goes back only from where the change put it.
-                let id = |p: &SheetPicture| p.id;
-                let over = before.iter().position(|p| p.id == c.id).and_then(|i| i.checked_sub(1)).map(|i| before[i].id);
-                let there = || over == from.over || from.over.is_some_and(|o| !before.iter().map(id).any(|p| p == o));
-                if (from.over != to.over || was.front != is.front) && (!back || pictures[i].front == was.front && there()) {
+                let there = || {
+                    let at = before.iter().position(|p| p.id == c.id).unwrap_or(0);
+                    let over = at.checked_sub(1).map(|i| before[i].id);
+                    // Or the one it was over is gone.
+                    let gone = |o: u32| !before.iter().any(|p| p.id == o) && at + 1 == from.at;
+                    before[at].front == was.front && (over == from.over || from.over.is_some_and(gone))
+                };
+                if c.lifted && (!back || there()) {
                     let mut p = pictures.remove(i);
                     p.front = is.front;
                     lifted.push((to.at, to.over, p));
@@ -274,14 +290,14 @@ pub(super) fn changes_between(before: &[SheetPicture], after: &[SheetPicture]) -
     let mut out: Vec<ShapeChange> = Vec::new();
     let is: HashSet<u32> = after.iter().map(|p| p.id).collect();
     for (i, p) in before.iter().enumerate().filter(|(_, p)| p.id != 0 && !is.contains(&p.id)) {
-        out.push(ShapeChange { id: p.id, from: Some(place(before, i)), to: None });
+        out.push(ShapeChange { id: p.id, from: Some(place(before, i)), to: None, lifted: false, follows: false });
     }
     let kept: Vec<(usize, usize)> = after.iter().enumerate().filter_map(|(i, p)| Some((i, *was.get(&p.id)?))).collect();
     let stays = in_order(&kept.iter().map(|k| k.1).collect::<Vec<_>>());
     let stays: HashSet<usize> = stays.into_iter().map(|k| kept[k].0).collect();
     for (i, p) in after.iter().enumerate().filter(|(_, p)| p.id != 0) {
         let Some(&k) = was.get(&p.id) else {
-            out.push(ShapeChange { id: p.id, from: None, to: Some(place(after, i)) });
+            out.push(ShapeChange { id: p.id, from: None, to: Some(place(after, i)), lifted: false, follows: false });
             continue;
         };
         let old = &before[k];
@@ -289,12 +305,8 @@ pub(super) fn changes_between(before: &[SheetPicture], after: &[SheetPicture]) -
         if same && stays.contains(&i) {
             continue;
         }
-        let (from, mut to) = (place(before, k), place(after, i));
-        // What's under it can have changed without its moving.
-        if stays.contains(&i) && old.front == p.front {
-            to.over = from.over;
-        }
-        out.push(ShapeChange { id: p.id, from: Some(from), to: Some(to) });
+        let lifted = !stays.contains(&i) || old.front != p.front;
+        out.push(ShapeChange { id: p.id, from: Some(place(before, k)), to: Some(place(after, i)), lifted, follows: false });
     }
     out
 }
@@ -302,12 +314,17 @@ pub(super) fn changes_between(before: &[SheetPicture], after: &[SheetPicture]) -
 impl SheetsView {
     /// Changes a sheet's pictures and shapes as one step. Whether any changed.
     pub(super) fn change_shapes(&mut self, sheet: usize, f: impl FnOnce(&mut Vec<SheetPicture>)) -> bool {
+        self.change_shapes_as(sheet, false, f)
+    }
+
+    fn change_shapes_as(&mut self, sheet: usize, follows: bool, f: impl FnOnce(&mut Vec<SheetPicture>)) -> bool {
         let sel = self.sel;
         let Some(s) = self.sheets_mut().get_mut(sheet) else { return false };
         let before = s.pictures.clone();
         f(&mut s.pictures);
         settle(&mut s.pictures);
-        let shapes = changes_between(&before, &s.pictures);
+        let mut shapes = changes_between(&before, &s.pictures);
+        shapes.iter_mut().for_each(|c| c.follows = follows);
         if shapes.is_empty() {
             return false;
         }
@@ -350,7 +367,7 @@ impl SheetsView {
                 }
             }
             if !now.is_empty() {
-                self.change_shapes(sheet, |all| {
+                self.change_shapes_as(sheet, true, |all| {
                     for (id, anchor) in now {
                         all.iter_mut().filter(|p| p.id == id).for_each(|p| p.anchor = anchor);
                     }
