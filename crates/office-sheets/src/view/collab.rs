@@ -723,11 +723,9 @@ impl SheetsView {
 
     /// `new` for sending, in place of `old`.
     fn content<O: Serialize + ?Sized, N: Serialize + ?Sized>(&self, old: &O, new: &N) -> Value {
-        if self.whole {
-            send_content(&(), new)
-        } else {
-            send_content(old, new)
-        }
+        use office_core::model::wire;
+        let (_, origins) = wire::collect(|| if self.whole { Ok(()) } else { serde_json::to_writer(std::io::sink(), old) });
+        wire::encode(&origins, || serde_json::to_value(new).unwrap_or(Value::Null))
     }
 
     /// Notes steps made here for sending, when shared, and for local crash recovery.
