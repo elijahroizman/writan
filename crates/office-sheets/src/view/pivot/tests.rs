@@ -749,3 +749,65 @@ fn a_calculated_item_and_typed_ends_of_groups_count_right() {
     let items = ask(&mut v, json!({ "ask": "items", "sheet": 0, "name": "PivotTable1", "field": 2 })).to_string();
     assert!(items.contains("<1/15/2026") && items.contains(">2/19/2026"), "{items}");
 }
+
+#[test]
+fn a_pivot_chart_has_a_series_for_each_of_its_tables_columns() {
+    let mut v = sales();
+    put(&mut v, "rows", 0);
+    put(&mut v, "columns", 1);
+    put(&mut v, "values", 3);
+    let made = ask(&mut v, json!({ "ask": "chart", "sheet": 0, "name": "PivotTable1", "kind": "line" }));
+    assert_eq!(made, json!({ "chart": 0 }));
+    let values = |v: &SheetsView| v.sheets()[0].charts[0].series.iter().map(|s| s.values.clone()).collect::<Vec<_>>();
+    let three = ["Sheet2!$B$5:$B$6", "Sheet2!$C$5:$C$6", "Sheet2!$D$5:$D$6"];
+    assert_eq!(values(&v), three);
+    let xml = |v: &mut SheetsView| part(v, "xl/charts/chart1.xml");
+    assert!(xml(&mut v).contains("<c:name>[Workbook.xlsx]Sheet2!PivotTable1</c:name>"), "{}", xml(&mut v));
+    // One that's read back, with a look of its own.
+    let look = r#"<c:spPr><a:ln w="50000"/></c:spPr><c:marker><c:symbol val="star"/></c:marker><c:cat>"#;
+    let mut p = Package::read(&v.save().unwrap()).unwrap();
+    let styled = xml(&mut v).replacen("<c:cat>", look, 1).replacen("<c:marker><c:symbol val=\"star\"/></c:marker><c:cat>", "<c:cat>", 0);
+    p.replace("xl/charts/chart1.xml", styled.into_bytes()).unwrap();
+    let mut back = SheetsView::open(&p.to_bytes().unwrap(), "book.xlsx").unwrap();
+    change(&mut back, json!({ "do": "pick", "field": 1, "hidden": [1] }));
+    assert_eq!(values(&back), three[..2]);
+    change(&mut back, json!({ "do": "setOptions", "patch": { "name": "Money" } }));
+    let now = xml(&mut back);
+    assert!(now.contains("!Money</c:name>") && now.contains("star") && now.matches("<c:ser>").count() == 2, "{now}");
+    let mut again = reopened(&mut back);
+    let named = |v: &mut SheetsView, op: Value| {
+        assert!(ask(v, json!({ "ask": "change", "sheet": 0, "name": "Money", "op": op })).is_null());
+    };
+    named(&mut again, json!({ "do": "clearFilters" }));
+    assert_eq!(values(&again), three);
+    let now = xml(&mut again);
+    let order: Vec<&str> = now.split("<c:order val=\"").skip(1).map(|s| &s[..1]).collect();
+    assert_eq!(order, ["0", "1", "2"], "{now}");
+    // A sheet's new name goes along, and undo goes back through it all.
+    again.rename_sheet(0, "Report");
+    assert!(xml(&mut again).contains("Report!Money"));
+    again.undo();
+    again.undo();
+    assert_eq!(values(&again), three[..2]);
+    named(&mut again, json!({ "do": "delete" }));
+    assert!(!xml(&mut again).contains("pivotSource"));
+}
+
+#[test]
+fn counting_groups_someone_picked_counts_those_they_are_in() {
+    let mut v = sales();
+    v.set_input(1, CellRef::new(1, 1), "");
+    change(&mut v, json!({ "do": "refresh" }));
+    put(&mut v, "rows", 1);
+    let items = ask(&mut v, json!({ "ask": "items", "sheet": 0, "name": "PivotTable1", "field": 1 }));
+    let two: Vec<u64> = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| ["Ink", "Paper"].contains(&i["label"].as_str().unwrap()))
+        .map(|i| i["item"].as_u64().unwrap())
+        .collect();
+    change(&mut v, json!({ "do": "group", "field": 1, "by": { "of": "items", "items": two } }));
+    change(&mut v, json!({ "do": "place", "field": 5, "area": "values", "function": "count" }));
+    assert_eq!(shown(&v, 0).last().unwrap(), "Grand Total|5");
+}

@@ -129,3 +129,207 @@ fn a_tables_slicer_shows_its_columns_values_and_follows_its_filter() {
         "{drawing}"
     );
 }
+
+fn ask(v: &mut SheetsView, ask: serde_json::Value) -> serde_json::Value {
+    serde_json::from_str(&v.pivot(&mut FixedMeasurer::default(), &ask.to_string())).unwrap()
+}
+
+fn slicers(v: &mut SheetsView, sheet: usize) -> serde_json::Value {
+    ask(v, serde_json::json!({ "ask": "slicers", "slicer": "list", "sheet": sheet }))
+}
+
+fn change(v: &mut SheetsView, name: &str, op: serde_json::Value) {
+    let done = ask(v, serde_json::json!({ "ask": "slicers", "slicer": "change", "sheet": 0, "name": name, "op": op }));
+    assert_eq!(done, serde_json::Value::Null, "{op}");
+}
+
+fn parts(v: &mut SheetsView) -> Vec<String> {
+    let mut names: Vec<String> = Package::read(&v.save().unwrap()).unwrap().part_names().map(str::to_string).collect();
+    names.sort();
+    names
+}
+
+fn part(v: &mut SheetsView, name: &str) -> String {
+    String::from_utf8(Package::read(&v.save().unwrap()).unwrap().part(name).unwrap().to_vec()).unwrap()
+}
+
+fn reopened(v: &mut SheetsView) -> SheetsView {
+    SheetsView::open(&v.save().unwrap(), "slicers.xlsx").unwrap()
+}
+
+/// The items a slicer picks, by what they show.
+fn picked(view: &serde_json::Value) -> Vec<&str> {
+    let items = view["slicer"]["items"].as_array().unwrap();
+    items.iter().filter(|i| i["on"] == true).map(|i| i["label"].as_str().unwrap()).collect()
+}
+
+fn orders() -> SheetsView {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    let rows = ["Region,Day,Sold", "West,2025-11-02,1", "East,2026-01-05,2", "North,2026-02-10,3", "East,2026-02-20,4"];
+    for (r, row) in rows.iter().enumerate() {
+        for (c, text) in row.split(',').enumerate() {
+            v.set_input(0, CellRef::new(r as u32, c as u32), text);
+        }
+    }
+    v
+}
+
+#[test]
+fn a_new_slicer_filters_its_table_and_goes_again() {
+    use serde_json::json;
+    let mut v = orders();
+    v.create_table(0, Range::parse("A1:C5").unwrap()).unwrap();
+    let before = parts(&mut v);
+    let add = json!({ "ask": "slicers", "slicer": "add", "sheet": 0, "of": { "table": "Table1" }, "fields": ["Region", "Sold"] });
+    assert_eq!(ask(&mut v, add), json!({ "names": ["Region", "Sold"] }));
+    let mut back = reopened(&mut v);
+    for v in [&mut v, &mut back] {
+        let list = slicers(v, 0);
+        assert_eq!((list[0]["table"].clone(), picked(&list[0])), (json!("Table1"), vec!["East", "North", "West"]));
+        assert_eq!(v.pictures(0).iter().filter(|p| p.slicer.is_some()).count(), 2);
+    }
+    let drawing = part(&mut v, "xl/drawings/drawing1.xml");
+    assert!(drawing.contains(r#"editAs="absolute""#) && drawing.contains(r#"Requires="sle15""#), "{drawing}");
+    let book = part(&mut v, "xl/workbook.xml");
+    assert!(book.contains(r#"<definedName name="Slicer_Region">#N/A</definedName>"#), "{book}");
+    // Picking is filtering, and undo takes it back.
+    change(&mut back, "Region", json!({ "do": "pick", "keys": ["East"] }));
+    let hidden = |v: &SheetsView| (1..5).filter(|r| v.grids.get(&0).is_some_and(|g| g.height(*r) == 0.0)).collect::<Vec<u32>>();
+    let list = slicers(&mut back, 0);
+    assert_eq!((picked(&list[0]), list[0]["filtered"].clone(), hidden(&back)), (vec!["East"], json!(true), vec![1, 3]));
+    back.undo();
+    assert!(slicers(&mut back, 0)[0]["filtered"] == false && hidden(&back).is_empty());
+    // It's moved, looks another way, and is there after saving.
+    change(&mut back, "Region", json!({ "do": "place", "x": 300.0, "y": 40.0, "w": 200.0, "h": 120.0 }));
+    change(
+        &mut back,
+        "Region",
+        json!({ "do": "set", "patch": { "caption": "Where", "columns": 2, "style": "SlicerStyleDark2", "descending": true, "hideEmpty": true } }),
+    );
+    let was = slicers(&mut back, 0);
+    assert_eq!((was[0]["caption"].clone(), was[0]["slicer"]["columns"].clone()), (json!("Where"), json!(2)));
+    assert_eq!(was[0]["slicer"]["items"][0]["label"], "West");
+    let mut again = reopened(&mut back);
+    assert_eq!(slicers(&mut again, 0), was);
+    let shape = again.pictures(0).iter().find(|p| p.slicer.as_deref() == Some("Region")).map(|p| (p.x, p.y, p.w, p.h)).unwrap();
+    assert_eq!(shape, (300.0, 40.0, 200.0, 120.0));
+    // Without them the workbook has just what it had.
+    change(&mut again, "Region", json!({ "do": "remove" }));
+    change(&mut again, "Sold", json!({ "do": "remove" }));
+    assert_eq!(parts(&mut again), before);
+    let book = part(&mut again, "xl/workbook.xml");
+    assert!(!book.contains("licer") && !part(&mut again, "xl/worksheets/sheet1.xml").contains("licer"), "{book}");
+    again.undo();
+    again.undo();
+    assert_eq!(slicers(&mut again, 0), was);
+}
+
+#[test]
+fn slicers_and_timelines_filter_pivot_tables() {
+    use serde_json::json;
+    let mut v = orders();
+    ask(&mut v, json!({ "ask": "create", "sheet": 0, "source": "A1" }));
+    let place = |v: &mut SheetsView, name: &str, field: usize, area: &str| {
+        let op = json!({ "do": "place", "field": field, "area": area });
+        assert!(ask(v, json!({ "ask": "change", "sheet": 0, "name": name, "op": op })).is_null());
+    };
+    place(&mut v, "PivotTable1", 0, "rows");
+    place(&mut v, "PivotTable1", 2, "values");
+    ask(&mut v, json!({ "ask": "create", "sheet": 0, "source": "Sheet1!A1:C5", "to": [0, 2, 6] }));
+    place(&mut v, "PivotTable2", 2, "values");
+    let of = json!({ "on": 0, "pivot": "PivotTable1" });
+    assert_eq!(
+        ask(&mut v, json!({ "ask": "slicers", "slicer": "fields", "of": of })),
+        json!([["Region", false], ["Day", true], ["Sold", false]])
+    );
+    let mut add = |fields: serde_json::Value, timeline: bool| {
+        ask(&mut v, json!({ "ask": "slicers", "slicer": "add", "sheet": 0, "of": of, "fields": fields, "timeline": timeline }))
+    };
+    assert_eq!(add(json!(["Region", "Sold"]), false), json!({ "names": ["Region", "Sold"] }));
+    assert_eq!(add(json!(["Day"]), true), json!({ "names": ["Day"] }));
+    let total = |v: &SheetsView, at: &str| crate::display(&v.doc, 0, CellRef::parse(at).unwrap());
+    let mut back = reopened(&mut v);
+    let east = slicers(&mut back, 0)[0]["slicer"]["items"][0].clone();
+    assert_eq!(east["label"], "East");
+    change(&mut back, "Region", json!({ "do": "pick", "keys": [east["key"]] }));
+    assert_eq!((total(&back, "A4"), total(&back, "B5"), total(&back, "G4")), ("East".into(), "6".into(), "10".into()));
+    // The dates aren't in the table, and count all the same.
+    change(&mut back, "Day", json!({ "do": "range", "from": "2026-02-01", "to": "2026-02-28" }));
+    assert_eq!(total(&back, "B5"), "4");
+    let line = slicers(&mut back, 0)[2]["line"].clone();
+    assert_eq!((line["from"].clone(), line["to"].clone()), (json!("2026-02-01"), json!("2026-02-28")));
+    let cache = part(&mut back, "xl/timelineCaches/timelineCache1.xml");
+    assert!(
+        cache.contains(r#"filterType="dateBetween""#)
+            && cache.contains(r#"<bounds startDate="2025-01-01T00:00:00" endDate="2027-01-01T00:00:00"/>"#),
+        "{cache}"
+    );
+    // Another table of the same data can go by it too.
+    change(&mut back, "Day", json!({ "do": "connect", "sheet": 0, "pivot": "PivotTable2", "on": true }));
+    assert_eq!(total(&back, "G4"), "7");
+    let mut again = reopened(&mut back);
+    assert_eq!(slicers(&mut again, 0), slicers(&mut back, 0));
+    // A new name goes along, and so does a table that leaves.
+    let named = json!({ "do": "setOptions", "patch": { "name": "Sales" } });
+    assert!(ask(&mut again, json!({ "ask": "change", "sheet": 0, "name": "PivotTable1", "op": named })).is_null());
+    assert_eq!(slicers(&mut again, 0)[0]["pivots"][0], json!({ "sheet": 0, "name": "Sales", "on": true }));
+    assert!(ask(&mut again, json!({ "ask": "change", "sheet": 0, "name": "Sales", "op": { "do": "delete" } })).is_null());
+    let left = slicers(&mut again, 0);
+    assert_eq!((left.as_array().unwrap().len(), left[0]["name"].clone()), (1, json!("Day")));
+    change(&mut again, "Day", json!({ "do": "range", "from": null, "to": null }));
+    assert_eq!(total(&again, "G4"), "10");
+    assert!(part(&mut again, "xl/timelineCaches/timelineCache1.xml").contains(r#"filterType="unknown""#));
+}
+
+#[test]
+fn everyone_editing_together_has_the_same_slicers() {
+    use office_engine::collab::TestRoom;
+    use serde_json::json;
+    let mut v = orders();
+    v.create_table(0, Range::parse("A1:C5").unwrap()).unwrap();
+    ask(&mut v, json!({ "ask": "slicers", "slicer": "add", "sheet": 0, "of": { "table": "Table1" }, "fields": ["Region"] }));
+    let bytes = v.save().unwrap();
+    let mut room = TestRoom::from_views((0..2).map(|_| SheetsView::open(&bytes, "book.xlsx").unwrap()).collect());
+    fn same(room: &mut TestRoom<SheetsView>) -> serde_json::Value {
+        room.sync();
+        let [a, b] = room.views.as_mut_slice() else { panic!("two copies") };
+        let (one, two) = (slicers(a, 0), slicers(b, 0));
+        assert_eq!((one.clone(), parts(a)), (two, parts(b)));
+        one
+    }
+    // One picks while the other moves it, adds another and puts rows in.
+    change(&mut room.views[0], "Region", json!({ "do": "pick", "keys": ["East"] }));
+    change(&mut room.views[1], "Region", json!({ "do": "place", "x": 400.0, "y": 10.0, "w": 150.0, "h": 150.0 }));
+    let list = same(&mut room);
+    assert_eq!(picked(&list[0]), ["East"]);
+    let add = json!({ "ask": "slicers", "slicer": "add", "sheet": 0, "of": { "table": "Table1" }, "fields": ["Day"] });
+    ask(&mut room.views[1], add);
+    room.views[0].shift_rows(0, 0, 2);
+    let list = same(&mut room);
+    assert_eq!((list[0]["name"].clone(), list[1]["name"].clone()), (json!("Region"), json!("Day")));
+    change(&mut room.views[0], "Day", json!({ "do": "remove" }));
+    change(&mut room.views[1], "Region", json!({ "do": "set", "patch": { "caption": "Where" } }));
+    // They're in one part, so the first change counts, and the other's author is told.
+    let list = same(&mut room);
+    assert_eq!((list.as_array().unwrap().len(), list[0]["caption"].clone()), (1, json!("Region")));
+    change(&mut room.views[1], "Region", json!({ "do": "set", "patch": { "caption": "Where" } }));
+    assert_eq!(same(&mut room)[0]["caption"], "Where");
+}
+
+#[test]
+fn slicers_go_with_what_they_pick_from() {
+    use serde_json::json;
+    let mut v = orders();
+    v.create_table(0, Range::parse("A1:C5").unwrap()).unwrap();
+    let before = parts(&mut v);
+    let add = json!({ "ask": "slicers", "slicer": "add", "sheet": 0, "of": { "table": "Table1" }, "fields": ["Region", "Sold"] });
+    ask(&mut v, add);
+    v.shift_cols(0, 0, -1);
+    ask(&mut v, json!({ "ask": "slicers", "slicer": "tidy" }));
+    let list = slicers(&mut v, 0);
+    assert_eq!((list.as_array().unwrap().len(), list[0]["name"].clone()), (1, json!("Sold")));
+    v.shift_rows(0, 0, -9);
+    ask(&mut v, json!({ "ask": "slicers", "slicer": "tidy" }));
+    assert_eq!(slicers(&mut v, 0), json!([]));
+    assert!(parts(&mut v).iter().all(|p| before.contains(p)), "{:?}", parts(&mut v));
+}

@@ -1663,7 +1663,7 @@ try {
     const { phases, ...rest } = stats
     console.log(JSON.stringify({ type, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }))
   } else if (type === 'xlsx-slicers') {
-    // Typing beside the slicers of a 5,000-row table, which are drawn again after each edit, and filtering it.
+    // Typing beside the slicers of a 5,000-row table, which are drawn again after each edit, filtering it, and picking in one.
     await open(page, target ?? `${root}generated/slicers-sheet.xlsx`)
     await page.waitForFunction(() => window.__sheets)
     // Builds before slicers were drawn have none.
@@ -1682,7 +1682,20 @@ try {
       const filters = []
       for (let i = 0; i < 6; i++) filters.push(await drawn(i % 2 ? { cmd: 'clearFilter', sheet: 0, row: 0, col: 1 } : { cmd: 'setFilter', sheet: 0, row: 0, col: 1, off: ['North'] }))
       const slicers = e.picturesOf(0).length
-      return { slicers, editMs: slicers ? middle(edits) : null, filterMs: slicers ? middle(filters) : null, phases: Object.fromEntries([...edits, ...filters].map((r, i) => [`step${i}`, r.mainThread])) }
+      // Picking in one. Builds before they could be used only draw them.
+      const picks = []
+      if (slicers && e.changeSlicer) {
+        await e.loadCommands()
+        const { name, slicer } = e.slicersOf(0).find((v) => v.slicer)
+        for (let i = 0; i < 12; i++) {
+          picks.push(await probe.measure(() => {
+            const out = e.changeSlicer(0, name, { do: 'pick', keys: i % 2 ? null : [slicer.items[0].key] })
+            if (out?.error) throw Error(out.error)
+            return e.picturesOf(0)
+          }))
+        }
+      }
+      return { slicers, picks: picks.length, pickMs: picks.length ? middle(picks) : null, editMs: slicers ? middle(edits) : null, filterMs: slicers ? middle(filters) : null, phases: Object.fromEntries([...edits, ...filters, ...picks].map((r, i) => [`step${i}`, r.mainThread])) }
     })
     const { phases, ...rest } = stats
     console.log(JSON.stringify({ type, appMs, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }))

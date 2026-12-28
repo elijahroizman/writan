@@ -1,7 +1,7 @@
 // The inspector's blocks for the PivotTable the selected cell is in: its fields and where they go, how
 // it looks, and what it does.
 
-import { Calculator, ChevronDown, GripVertical, MoreHorizontal, Move, RefreshCw, RefreshCwOff, Search, Trash2 } from 'lucide-react'
+import { Calculator, ChevronDown, Funnel, GripVertical, MoreHorizontal, Move, RefreshCw, RefreshCwOff, Search, Trash2 } from 'lucide-react'
 import { memo, useEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { Act, ActGrid } from '../blocks'
@@ -18,6 +18,8 @@ export interface PivotActions {
   /** Makes changes to one, as one step to undo. */
   change: (view: PivotView, ...ops: PivotOp[]) => void
   refreshAll: () => void
+  /** Asks what to add slicers or timelines for: the PivotTable or table that's selected. */
+  slicers: () => void
   /** Opens a dialog for a field, a value (by its place), grouping, a calculated field or moving it. */
   open: (dialog: PivotDialog) => void
 }
@@ -92,6 +94,7 @@ function Panel({ engine, view, actions }: { engine: SheetsEngine; view: PivotVie
           />
           <Act icon={<RefreshCw size={15} />} label="Refresh all" title="Refresh every PivotTable in the workbook" onClick={actions.refreshAll} />
           <Act icon={<Move size={15} />} label="Move…" onClick={() => actions.open({ kind: 'move' })} />
+          <Act icon={<Funnel size={15} />} label="Slicers…" title="Filter it with buttons, or a timeline of dates" onClick={actions.slicers} />
           <Act icon={<Trash2 size={15} />} label="Delete" title="Delete the PivotTable. Its data stays." onClick={() => change({ do: 'delete' })} />
         </ActGrid>
       </Section>

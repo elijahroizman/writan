@@ -469,3 +469,18 @@
   width: 420px;
   align-items: stretch;
 }
+
+/* A small picture of a slicer in a style. */
+.slicer-look {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 3px;
+  background: #fff;
+}
+
+.slicer-look > span {
+  height: 6px;
+  border: 1px solid transparent;
+}

@@ -540,6 +540,110 @@
 .sg-handle.sw { left: 0; top: 100%; cursor: nesw-resize; }
 .sg-handle.w { left: 0; top: 50%; cursor: ew-resize; }
 
+/* A slicer or timeline: what the engine draws, with buttons over it that can be clicked. */
+.sg-slicer {
+  position: absolute;
+  z-index: 2;
+  outline: none;
+  cursor: default;
+}
+
+.sg-slicer.on,
+.sg-slicer:focus-visible {
+  box-shadow: 0 0 0 2px var(--accent, #4f8cff);
+}
+
+.sg-slicer.on {
+  z-index: 3;
+  cursor: move;
+}
+
+.sg-slicer-in {
+  position: absolute;
+  left: 0;
+  top: 0;
+  direction: ltr;
+  transform-origin: 0 0;
+}
+
+[dir='rtl'] .sg-slicer-in {
+  left: auto;
+  right: 0;
+  transform-origin: 100% 0;
+}
+
+.sg-slice {
+  position: absolute;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.sg-slice:hover,
+.sg-slice.in {
+  background: color-mix(in srgb, var(--accent, #4f8cff) 14%, transparent);
+}
+
+.sg-slice:focus-visible {
+  outline: 2px solid var(--accent, #4f8cff);
+  outline-offset: -2px;
+}
+
+.sg-slice-end {
+  position: absolute;
+  width: 8px;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+/* On the sheet's own paper, whatever the app's colors are. */
+.sg-slicer-acts {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  display: flex;
+  gap: 2px;
+}
+
+.sg-slicer-acts button {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: #fff;
+  color: #444;
+  cursor: pointer;
+}
+
+.sg-slicer-acts button:hover:not(:disabled),
+.sg-slicer-acts button.on {
+  background: #e4ebf7;
+}
+
+.sg-slicer-acts button:disabled {
+  color: #bbb;
+  cursor: default;
+}
+
+[data-page-colors] .sg-slicer-acts button {
+  background: var(--page);
+  color: var(--page-ink);
+}
+
+[data-page-colors] .sg-slicer-acts button:hover:not(:disabled),
+[data-page-colors] .sg-slicer-acts button.on {
+  background: color-mix(in srgb, var(--page-ink) 16%, var(--page));
+}
+
+[data-page-colors] .sg-slicer-acts button:disabled {
+  opacity: 0.4;
+}
+
 .sg-chart-tip {
   position: absolute;
   z-index: 3;

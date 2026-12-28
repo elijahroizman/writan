@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use office_core::formats::common::rel_attr;
-use office_core::model::{make_ref, parse_ref, CellRef, Origin, Range, Value};
+use office_core::model::{make_ref, parse_ref, CellRef, Chart, ChartKind, ChartSeries, Origin, Range, Value};
 use office_core::opc::names::rels_part;
 use office_core::xml::{ns, Element, XmlDoc};
 
@@ -72,6 +72,8 @@ pub const OVER: &str = "There’s something in the cells the PivotTable needs.";
 struct Body {
     start: CellRef,
     values: Range,
+    /// Its columns of values, without subtotals.
+    columns: Vec<u32>,
 }
 
 impl Body {
@@ -89,7 +91,23 @@ impl Body {
             def.range.end.row.saturating_sub(grand("rowItems", &def.rows)),
             def.range.end.col.saturating_sub(grand("colItems", &def.cols)),
         );
-        Body { start, values: Range { start: first, end: CellRef::new(last.row.max(first.row), last.col.max(first.col)) } }
+        let side = write::read_side(def, "colItems", &def.cols);
+        let columns = side.lines.iter().zip(first.col..).filter(|(l, _)| l.kind == arrange::Kind::Item).map(|(_, col)| col).collect();
+        Body { start, values: Range { start: first, end: CellRef::new(last.row.max(first.row), last.col.max(first.col)) }, columns }
+    }
+
+    /// What a chart of the table plots: a series for each column of values, by the labels of its rows.
+    fn series(&self, sheet: &str) -> Vec<ChartSeries> {
+        let cells = |a: (u32, u32), b: (u32, u32)| make_ref(sheet, Range { start: CellRef::new(a.0, a.1), end: CellRef::new(b.0, b.1) });
+        let (first, last) = (self.values.start.row, self.values.end.row);
+        let head = first.checked_sub(1).filter(|r| *r >= self.start.row);
+        let one = |col: &u32| ChartSeries {
+            name_ref: head.map(|r| cells((r, *col), (r, *col))),
+            categories: (self.values.start.col > self.start.col).then(|| cells((first, self.start.col), (last, self.values.start.col - 1))),
+            values: cells((first, *col), (last, *col)),
+            ..Default::default()
+        };
+        self.columns.iter().map(one).collect()
     }
 
     /// Cells a chart plots, all of the table's rows of values or its labels, where those are in `now`.
@@ -117,7 +135,7 @@ impl Body {
 
 impl SheetsView {
     /// A sheet's pivot tables: the part each is in.
-    pub(super) fn pivot_parts(&self, sheet: usize) -> Vec<String> {
+    pub(in crate::view) fn pivot_parts(&self, sheet: usize) -> Vec<String> {
         let parts = || {
             let part = self.sheets().get(sheet)?.part.as_deref()?;
             self.doc.package.as_ref()?.related(part, "pivotTable").ok()
@@ -258,7 +276,7 @@ impl SheetsView {
             let was = Body::of(&t.def);
             write::write_layout(&mut t.def, l, *at);
             t.def.reread();
-            plotted.push((t.sheet, t.def.name.clone(), was, *sheet, Body::of(&t.def)));
+            plotted.push((t.sheet, was, *sheet, Body::of(&t.def)));
             let bytes = XmlDoc::new(t.def.root.clone()).to_bytes();
             steps.extend(part_step(self, &t.part, bytes));
             steps.extend(self.sync_slicers(t, &open.cache));
@@ -294,8 +312,8 @@ impl SheetsView {
                 steps.push(CStep::Merges { sheet, before, after });
             }
         }
-        for (from, name, was, to, now) in plotted.into_iter().filter(|(from, _, was, to, now)| (from, was) != (to, now)) {
-            steps.extend(self.charts_follow(from, &name, &was, to, &now));
+        for (from, was, to, now) in plotted.into_iter().filter(|(from, was, to, now)| (from, was) != (to, now)) {
+            steps.extend(self.charts_follow(from, &was, to, &now));
         }
         if steps.is_empty() {
             return Ok(());
@@ -305,30 +323,41 @@ impl SheetsView {
         Ok(())
     }
 
-    /// Has the charts of a table (PivotCharts) go on plotting its rows, however many there are now, and its
-    /// columns. One plots as many columns as it did.
-    fn charts_follow(&mut self, from: usize, name: &str, was: &Body, to: usize, now: &Body) -> Vec<CStep> {
-        let Some(pkg) = self.doc.package.as_ref() else { return Vec::new() };
+    /// Has the charts of a table (PivotCharts) go on plotting it: its rows, and a series for each of its columns.
+    fn charts_follow(&mut self, from: usize, was: &Body, to: usize, now: &Body) -> Vec<CStep> {
         let (old, new) = (self.sheets()[from].name.clone(), self.sheets()[to].name.clone());
-        // `[Book1.xlsx]Sheet1!PivotTable1`
-        let own = |part: &str| {
-            let xml = pkg.xml_shared(part).ok()?;
-            let of = xml.root.elements().find(|e| e.local == "pivotSource")?.elements().find(|e| e.local == "name")?.text();
-            let (sheet, table) = of.rsplit_once('!')?;
-            let sheet = sheet.trim_matches('\'').rsplit(']').next()?.replace("''", "'");
-            Some(sheet.eq_ignore_ascii_case(&old) && table.eq_ignore_ascii_case(name))
-        };
+        let cell = |sheet: &str, at: CellRef| make_ref(sheet, Range { start: at, end: at });
+        let (own, own_now) = (cell(&old, was.start), cell(&new, now.start));
         let moved = |f: &str| {
             let (sheet, r) = parse_ref(f)?;
             let r = was.moved(&r, now).filter(|_| sheet.eq_ignore_ascii_case(&old))?;
             Some(make_ref(&new, r)).filter(|to| to != f)
         };
+        let plots = |c: &Chart| c.pivot.as_deref().and_then(parse_ref) == parse_ref(&own);
         let mut steps = Vec::new();
-        for (sheet, s) in self.sheets().iter().enumerate() {
-            let charts = s.charts.iter().enumerate().filter(|(_, c)| c.source.as_ref().and_then(|s| own(&s.part)) == Some(true));
-            let refs = charts.flat_map(|(chart, c)| c.refs().enumerate().map(move |(place, f)| (chart, place, f)));
-            let moves: Vec<RefMove> =
-                refs.filter_map(|(chart, place, f)| Some(RefMove { chart, place, from: f.to_string(), to: moved(f)? })).collect();
+        for (sheet, s) in self.sheets().iter().enumerate().filter(|(_, s)| s.charts.iter().any(plots)) {
+            let before = s.charts.clone();
+            let again = |c: &Chart| c.series.len() != now.columns.len() || was.columns.len() != now.columns.len();
+            if before.iter().any(|c| plots(c) && again(c)) {
+                let mut after = before.clone();
+                for c in after.iter_mut().filter(|c| plots(c)) {
+                    let colors: Vec<_> = c.series.iter().map(|s| s.color.clone()).collect();
+                    c.series = now.series(&new);
+                    // Colors stay with the series' places.
+                    c.series.iter_mut().zip(colors).for_each(|(s, color)| s.color = color);
+                    c.pivot = Some(own_now.clone());
+                }
+                steps.push(CStep::Charts { sheet, before, after });
+                continue;
+            }
+            let refs = before.iter().enumerate().filter(|(_, c)| plots(c)).flat_map(|(chart, c)| {
+                let last = c.refs().count() - 1;
+                c.refs().enumerate().map(move |(place, f)| (chart, place, f, place == last)).collect::<Vec<_>>()
+            });
+            let to = |f: &str, pivot: bool| if pivot { (own != own_now).then(|| own_now.clone()) } else { moved(f) };
+            let moves: Vec<RefMove> = refs
+                .filter_map(|(chart, place, f, pivot)| Some(RefMove { chart, place, from: f.to_string(), to: to(f, pivot)? }))
+                .collect();
             if !moves.is_empty() {
                 steps.push(CStep::ChartRefs { sheet, moves });
             }
@@ -337,6 +366,47 @@ impl SheetsView {
             self.apply(step, false);
         }
         steps
+    }
+
+    /// Makes a chart of a pivot table, beside it: its place among the sheet's charts.
+    pub(super) fn chart_pivot(&mut self, sheet: usize, name: &str, kind: ChartKind) -> Result<usize, String> {
+        self.editable_rules()?;
+        let open = self.open_pivot(sheet, name)?;
+        let body = Body::of(open.def_at());
+        let own = self.sheets()[sheet].name.clone();
+        let series = body.series(&own);
+        if open.def_at().values.is_empty() || series.is_empty() {
+            return Err("Put a value in the PivotTable first, to plot".into());
+        }
+        let right = CellRef::new(body.start.row, open.def_at().range.end.col + 1);
+        let start = Range { start: body.start, end: body.start };
+        let chart = Chart {
+            kind,
+            title: if series.len() > 1 { None } else { open.def_at().values.first().map(|v| v.name.clone()) },
+            // Also for one series, as in Excel, since the table can get more.
+            legend: Some(office_core::model::LegendPosition::Right),
+            series,
+            pivot: Some(make_ref(&own, start)),
+            ..Default::default()
+        };
+        Ok(self.put_chart_at(sheet, chart, right))
+    }
+
+    /// Has the charts of a table call it by its new name, those that were read from a file.
+    pub(super) fn charts_renamed(&mut self, sheet: usize, at: CellRef, name: &str) {
+        let own = make_ref(&self.sheets()[sheet].name, Range { start: at, end: at });
+        let of = |c: &Chart| c.source.as_ref().filter(|_| c.pivot.as_ref() == Some(&own)).map(|s| s.part.clone());
+        let parts: Vec<String> = self.sheets().iter().flat_map(|s| s.charts.iter().filter_map(of)).collect();
+        for part in parts {
+            self.edit_part(&part, |root| {
+                let named = root.child_mut(ns::C, "pivotSource").and_then(|p| p.child_mut(ns::C, "name"));
+                if let Some(e) = named {
+                    let text = e.text();
+                    let book = text.rsplit_once('!').map_or("", |t| t.0);
+                    e.children = vec![office_core::xml::Node::Text(format!("{book}!{name}"))];
+                }
+            });
+        }
     }
 
     /// Whether a table can go where it's going.
@@ -448,7 +518,7 @@ impl SheetsView {
     }
 
     /// The part a sheet is in. One made in Writan has none until something needs to relate to it.
-    pub(super) fn sheet_part(&mut self, sheet: usize, steps: &mut Vec<CStep>) -> Result<String, String> {
+    pub(in crate::view) fn sheet_part(&mut self, sheet: usize, steps: &mut Vec<CStep>) -> Result<String, String> {
         let before = self.sheets().get(sheet).ok_or("That sheet is gone")?.clone();
         let pkg = self.doc.package.as_mut().ok_or("This workbook can’t hold PivotTables")?;
         if let Some(part) = before.part.clone().filter(|p| pkg.has(p)) {
@@ -473,8 +543,7 @@ impl SheetsView {
         for kind in ["slicerCache", "timelineCache"] {
             for (_, part) in pkg.related(&main, kind).unwrap_or_default() {
                 let Ok(xml) = pkg.xml_shared(&part) else { continue };
-                let on = xml.root.elements().filter(|e| e.local == "pivotTables").flat_map(Element::elements);
-                if !on.into_iter().any(|p| p.attr("name").map(office_core::formats::xlsx::unescape).as_deref() == Some(&t.def.name)) {
+                if !self.sliced_tables(&xml.root).iter().any(|(sheet, name)| *sheet == t.sheet && *name == t.def.name) {
                     continue;
                 }
                 let of = xml.root.attr("sourceName").map(office_core::formats::xlsx::unescape);
@@ -491,49 +560,47 @@ impl SheetsView {
     }
 
     /// Has the slicers of a table show what it's filtered to now.
-    fn sync_slicers(&mut self, t: &Table, cache: &Cache) -> Vec<CStep> {
+    pub(super) fn sync_slicers(&mut self, t: &Table, cache: &Cache) -> Vec<CStep> {
         let mut steps = Vec::new();
         for (part, field) in self.slicers_of(t, cache) {
             let Some(pkg) = &mut self.doc.package else { break };
             let Ok(mut xml) = pkg.xml(&part) else { continue };
             let was = xml.root.clone();
-            let shown = &t.def.fields[field];
-            let picks: HashMap<u32, (bool, bool)> = shown
-                .entries
-                .iter()
-                .filter_map(|e| match e {
-                    Entry::Value { at, hidden, missing, .. } => Some((*at, (!hidden, !missing))),
-                    Entry::Total => None,
-                })
-                .collect();
-            let Some(items) = find_mut(&mut xml.root, "tabular").and_then(|t| t.elements_mut().find(|e| e.local == "items")) else {
-                continue;
-            };
-            let made = items.elements().next().cloned();
-            let mut there = HashSet::new();
-            for i in items.elements_mut() {
-                let at = i.attr("x").and_then(|v| v.parse().ok()).unwrap_or(0);
-                there.insert(at);
-                let (picked, data) = picks.get(&at).copied().unwrap_or((false, false));
-                office_core::formats::dml::set_opt(i, "s", picked.then(|| "1".into()));
-                office_core::formats::dml::set_opt(i, "nd", (!data).then(|| "1".into()));
+            if let Some(state) = xml.root.elements_mut().find(|e| e.local == "state") {
+                sync_timeline(state, &t.def, field, cache);
             }
-            // New ones go at the end, as they do in the table.
-            if let Some(made) = made {
-                for e in &shown.entries {
-                    let Entry::Value { at, hidden, missing, .. } = e else { continue };
-                    if there.insert(*at) {
+            let picks: HashMap<u32, (bool, bool)> = t.def.picks(field).into_iter().map(|(at, on, data)| (at, (on, data))).collect();
+            let mut order: Vec<u32> = picks.keys().copied().collect();
+            order.sort_by(|a, b| by_name(cache, field, *a, *b));
+            if let Some(tabular) = find_mut(&mut xml.root, "tabular") {
+                if tabular.attr("sortOrder") == Some("descending") {
+                    order.reverse();
+                }
+                let items = tabular.elements().find(|e| e.local == "items").cloned().unwrap_or_else(|| {
+                    let mut e = Element::new("", "items");
+                    (e.ns, e.prefix) = (tabular.ns.clone(), tabular.prefix.clone());
+                    e
+                });
+                let same = |i: &Element| i.attr("x").and_then(|v| v.parse().ok()).unwrap_or(0u32);
+                let mut now = Element { children: Vec::new(), ..items.clone() };
+                for at in order {
+                    let (picked, data) = picks[&at];
+                    let mut i = items.elements().find(|i| same(i) == at).cloned().unwrap_or_else(|| {
                         let mut i = Element::new("", "i");
-                        (i.ns, i.prefix) = (made.ns.clone(), made.prefix.clone());
+                        (i.ns, i.prefix) = (items.ns.clone(), items.prefix.clone());
                         i.set_attr("", "x", at.to_string());
-                        office_core::formats::dml::set_opt(&mut i, "s", (!hidden).then(|| "1".into()));
-                        office_core::formats::dml::set_opt(&mut i, "nd", missing.then(|| "1".into()));
-                        items.push(i);
-                    }
+                        i
+                    });
+                    office_core::formats::dml::set_opt(&mut i, "s", picked.then(|| "1".into()));
+                    office_core::formats::dml::set_opt(&mut i, "nd", (!data).then(|| "1".into()));
+                    now.push(i);
+                }
+                now.set_attr("", "count", now.elements().count().to_string());
+                tabular.children.retain(|n| !matches!(n, office_core::xml::Node::Element(e) if e.local == "items"));
+                if now.elements().next().is_some() {
+                    tabular.children.insert(0, office_core::xml::Node::Element(now));
                 }
             }
-            let count = items.elements().count();
-            items.set_attr("", "count", count.to_string());
             if xml.root == was {
                 continue;
             }
@@ -675,4 +742,38 @@ pub fn put_entries(def: &mut Def, field: usize, new: Vec<Moved>) {
     }
     write::write_entries(def, field);
     def.reread();
+}
+
+/// Has a timeline say what its field is filtered to, and span the dates there are.
+fn sync_timeline(state: &mut Element, def: &Def, field: usize, cache: &Cache) {
+    use crate::view::slicers::iso;
+    let day = |n: f64| crate::dates::from_serial(n, cache.system);
+    let text = |d: crate::dates::DateTime| format!("{}T00:00:00", iso(d));
+    let filter = def.filters.iter().find(|f| f.field == field);
+    let picked = filter.filter(|f| f.kind == "dateBetween").and_then(|f| Some((day(f.first.parse().ok()?)?, day(f.second.parse().ok()?)?)));
+    let like = |local: &str, (a, b): (crate::dates::DateTime, crate::dates::DateTime)| {
+        let mut e = Element::new("", local);
+        e.set_attr("", "startDate", text(a));
+        e.set_attr("", "endDate", text(b));
+        e
+    };
+    let (ns, prefix) = (state.ns.clone(), state.prefix.clone());
+    let own = |mut e: Element| {
+        (e.ns, e.prefix) = (ns.clone(), prefix.clone());
+        office_core::xml::Node::Element(e)
+    };
+    let is = |n: &office_core::xml::Node, local: &str| matches!(n, office_core::xml::Node::Element(e) if e.local == local);
+    state.children.retain(|n| !is(n, "selection"));
+    if let Some(picked) = picked {
+        state.children.insert(0, own(like("selection", picked)));
+    }
+    state.set_attr("", "filterType", filter.map_or("unknown", |f| f.kind.as_str()));
+    let dates = (0..cache.records).filter_map(|r| cache.value(field, r).number());
+    let (min, max) = dates.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), n| (a.min(n), b.max(n)));
+    if let (Some(a), Some(b)) = (day(min).filter(|_| min.is_finite()), day(max).filter(|_| max.is_finite())) {
+        let bounds = like("bounds", (crate::dates::DateTime::date(a.year, 1, 1), crate::dates::DateTime::date(b.year + 1, 1, 1)));
+        let at = state.children.iter().position(|n| is(n, "bounds"));
+        state.children.retain(|n| !is(n, "bounds"));
+        state.children.insert(at.unwrap_or(state.children.len()).min(state.children.len()), own(bounds));
+    }
 }

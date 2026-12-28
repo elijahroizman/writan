@@ -239,7 +239,7 @@ pub enum PivotOp {
     Delete,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FilterSpec {
     /// As the file calls it, such as `captionContains`, `valueGreaterThan`, `count` or `dateBetween`.
@@ -264,7 +264,11 @@ impl SheetsView {
         self.editable_rules()?;
         let mut open = self.open_pivot(sheet, name)?;
         match op {
-            PivotOp::Delete => return self.delete_pivot(open),
+            PivotOp::Delete => {
+                self.delete_pivot(open)?;
+                self.tidy_slicers();
+                return Ok(());
+            }
             PivotOp::Refresh => self.refresh_open(&mut open)?,
             PivotOp::SetSource { source } => self.set_source(&mut open, sheet, source)?,
             PivotOp::Move { sheet, row, col } => {
@@ -282,7 +286,14 @@ impl SheetsView {
             }
         }
         open.table().touched = true;
-        self.commit_pivot(open, over)
+        let gone = open.table().to.map(|t| t.0).filter(|to| *to != sheet);
+        // What its slicers know its sheet by, before it goes.
+        let from = if gone.is_some() && !self.slicer_caches().is_empty() { Some(self.tab_id(sheet)?) } else { None };
+        self.commit_pivot(open, over)?;
+        match gone.zip(from) {
+            Some((to, from)) => self.slicers_follow(name, &from, to),
+            None => Ok(()),
+        }
     }
 
     /// Refreshes every pivot table in the workbook whose source is in it, or when `opening` it, those
@@ -342,7 +353,7 @@ impl SheetsView {
     }
 
     /// Reads the source of an open table again, for every table made from it.
-    fn refresh_open(&mut self, open: &mut Open) -> Done {
+    pub(super) fn refresh_open(&mut self, open: &mut Open) -> Done {
         let source = self.pivot_source(&open.cache.root);
         let mut columns = self.pivot_columns(&source)?;
         self.agree_formats(&mut columns);
@@ -437,6 +448,18 @@ impl SheetsView {
                 steps.push(crate::view::CStep::Merges { sheet, before, after });
             }
         }
+        // Its charts plot cells from now on, with nothing in them.
+        let start = Range { start: range.start, end: range.start };
+        let own = office_core::model::make_ref(&self.sheets()[sheet].name, start);
+        for i in 0..self.sheets().len() {
+            let before = self.sheets()[i].charts.clone();
+            let mut after = before.clone();
+            after.iter_mut().filter(|c| c.pivot.as_ref() == Some(&own)).for_each(|c| c.pivot = None);
+            if after != before {
+                self.sheets_mut()[i].charts = after.clone();
+                steps.push(crate::view::CStep::Charts { sheet: i, before, after });
+            }
+        }
         self.changed(None);
         self.record(steps, sel);
         Ok(())
@@ -453,7 +476,7 @@ impl SheetsView {
         Some(crate::view::CStep::Names { before: Box::new((names.clone(), before)), after: Box::new((names, after)) })
     }
 
-    fn apply_pivot(&mut self, open: &mut Open, op: &PivotOp) -> Done {
+    pub(super) fn apply_pivot(&mut self, open: &mut Open, op: &PivotOp) -> Done {
         let count = open.cache.fields.len();
         let known = |f: usize| if f < count { Ok(f) } else { Err("That field is gone".to_string()) };
         match op {
@@ -620,6 +643,8 @@ impl SheetsView {
                 return Err("Another PivotTable is called that".into());
             }
             open.steps.extend(self.rename_in_slicers(&own, name));
+            let (sheet, at) = (open.table().sheet, open.def().range.start);
+            self.charts_renamed(sheet, at, name);
             open.def().root.set_attr("", "name", office_core::formats::xlsx::escape(name));
         }
         if let Some(on) = p.refresh_on_open {
@@ -1095,7 +1120,8 @@ pub fn set_extension(e: &mut Element, uri: &str, what: Option<Element>) {
     list.children.retain(|n| !matches!(n, Node::Element(x) if x.attr("uri").is_some_and(|u| u.eq_ignore_ascii_case(uri))));
     if let Some(what) = what {
         let mut ext = Element::new(ns::X, "ext").with_attr("", "uri", uri);
-        ext.declare(Some("x14"), X14);
+        // The prefix it comes with.
+        ext.declare(Some(what.prefix.as_deref().unwrap_or("x14")), what.ns.as_deref().unwrap_or(X14));
         list.children.insert(0, Node::Element(ext.with_child(what)));
     }
     e.remove_children(ns::X, "extLst");
