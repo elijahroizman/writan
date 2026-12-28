@@ -69,7 +69,7 @@ fn raw(h: &mut Fnv, e: &Element, left: &mut usize) {
     }
     *left -= 1;
     for a in &e.attrs {
-        a.value.hash(h);
+        (&a.local, &a.value).hash(h);
     }
     for n in &e.children {
         match n {

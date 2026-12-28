@@ -575,6 +575,18 @@ fn bookmarks_go_on_text_move_and_go() {
 }
 
 #[test]
+fn a_caption_with_its_chapter_in_one_tracked_change_can_be_read() {
+    let field = |instr: &str| [begin(instr), run("1"), code("end")].concat();
+    let both = field(r" STYLEREF 1 \s ") + &run("-") + &field(r" SEQ Figure \* ARABIC \s 1 ");
+    let mut v = doc(&(heading(1, "One") + &para("Caption", &format!(r#"<w:ins w:id="1" w:author="Bo">{}{both}</w:ins>"#, run("Figure ")))));
+    v.set_selection(caret(1, 0));
+    let there = refs(&v);
+    assert_eq!((&there["labels"][0]["numbers"]["chapter"], &there["caption"]), (&json!(1), &Value::Null));
+    update(&mut v);
+    assert_eq!(says(&v)[1], "Figure 1-1");
+}
+
+#[test]
 fn two_people_put_references_in_at_once() {
     let bytes = all_kinds().save().unwrap();
     let mut room = collab::TestRoom::from_views((0..2).map(|_| WordView::open(&bytes).unwrap()).collect());

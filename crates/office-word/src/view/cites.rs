@@ -203,7 +203,11 @@ impl WordView {
     /// Every citation that can be changed, and where it counts as being in the text.
     fn citation_sites(&mut self) -> Vec<(StoryId, Path, usize, Citation)> {
         let mut out = Vec::new();
+        let was = self.story;
         for story in self.field_stories() {
+            if !self.go_to(story) {
+                continue;
+            }
             fields::each_para(self.blocks(story), &mut Vec::new(), &mut |path, p| {
                 if !p.content.iter().any(|i| matches!(i, Inline::Raw { .. })) {
                     return;
@@ -216,6 +220,7 @@ impl WordView {
                 }
             });
         }
+        self.go_to(was);
         // (One in a header comes after the text.)
         out.sort_by(|a, b| match (&a.0, &b.0) {
             (Some(a), Some(b)) => a.cmp(b),
@@ -253,6 +258,9 @@ impl WordView {
         let order: Vec<String> = sites.iter().flat_map(|s| &s.3.cited).map(|c| c.tag.clone()).collect();
         // The last first: changing one leaves those before it where they are.
         for (story, path, nth, citation) in sites.iter().rev() {
+            if !self.go_to(*story) {
+                continue;
+            }
             let Some(field) = pos::para(self.blocks(*story), path).and_then(|p| fields(p).into_iter().nth(*nth)) else { continue };
             if field.locked {
                 continue;
@@ -300,7 +308,7 @@ impl WordView {
     fn citation_here(&self) -> Option<(Field, Citation)> {
         let (from, to) = self.sel.ordered();
         let p = pos::para(self.blocks(self.story), &from.path).filter(|_| from.path == to.path)?;
-        let found = fields(p).into_iter().rev().filter(|f| f.begin <= from.offset && to.offset <= f.end);
+        let found = fields(p).into_iter().rev().filter(|f| f.begin <= from.offset && to.offset <= f.end && f.alone(p));
         found.filter_map(|f| Some((Citation::parse(&f.instr)?, f))).map(|(c, f)| (f, c)).next()
     }
 
@@ -311,17 +319,26 @@ impl WordView {
         host: &mut dyn Measurer,
         draft: &[CitedDraft],
         new: Option<&SourceDraft>,
+        style: Option<&Style>,
         change: bool,
     ) -> Option<()> {
+        // All of it is checked before anything changes.
         let old = if change { Some(self.citation_here()?) } else { None };
+        let style = style.or_else(|| sources::style(&self.doc))?;
+        let new = match new {
+            Some(new) => Some(self.source_of(new, None)?),
+            None => None,
+        };
+        let all = sources::sources(&self.doc);
+        let known = |c: &CitedDraft| if c.tag.is_empty() { new.is_some() } else { all.iter().any(|s| s.tag == c.tag) };
+        if draft.is_empty() || !draft.iter().all(known) {
+            return None;
+        }
+        self.cite_in(style);
         let mut draft = draft.to_vec();
         if let Some(new) = new {
-            let tag = self.put_source(new, None)?;
-            draft.iter_mut().filter(|c| c.tag.is_empty()).for_each(|c| c.tag.clone_from(&tag));
-        }
-        let all = sources::sources(&self.doc);
-        if draft.is_empty() || !draft.iter().all(|c| all.iter().any(|s| s.tag == c.tag)) || sources::style(&self.doc).is_none() {
-            return None;
+            draft.iter_mut().filter(|c| c.tag.is_empty()).for_each(|c| c.tag.clone_from(&new.tag));
+            self.put_source(&new);
         }
         let language = old.as_ref().map_or(Some("1033".into()), |(_, c)| c.language.clone());
         let citation = Citation { cited: draft, language };
@@ -364,8 +381,8 @@ impl WordView {
 
     // ---- sources ----
 
-    /// Adds a source, or changes the one with the tag `change`. Returns its tag.
-    fn put_source(&mut self, draft: &SourceDraft, change: Option<&str>) -> Option<String> {
+    /// A new source, or the one with the tag `change` as it's to be. `None` when it can't be one.
+    fn source_of(&self, draft: &SourceDraft, change: Option<&str>) -> Option<Source> {
         let all = sources::sources(&self.doc);
         if !KINDS.contains(&draft.kind.as_str()) || change.is_some_and(|tag| !all.iter().any(|s| s.tag == tag)) {
             return None;
@@ -388,23 +405,37 @@ impl WordView {
         if source.fields.values().all(|v| v.trim().is_empty()) && source.names.is_empty() {
             return None;
         }
-        let known = |name: &String| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric());
+        let known = |name: &String| {
+            let own = ["Tag", "SourceType", "Author"].contains(&name.as_str()) && source.fields.contains_key(name);
+            !own && name.starts_with(|c: char| c.is_ascii_alphabetic()) && name.chars().all(|c| c.is_ascii_alphanumeric())
+        };
         if !source.fields.keys().chain(source.names.keys()).all(known) {
             return None;
         }
         source.tag = change.map_or_else(|| new_tag(&source, &all), str::to_string);
+        Some(source)
+    }
+
+    fn put_source(&mut self, source: &Source) {
         let id = format!("{SOURCE}{}", source.tag);
         let old = sources::source_markup(&self.doc, &id).map(|(_, e)| e);
-        if all.is_empty() {
-            // The list says what style they're cited in.
-            self.change_style(SOURCE, Some(sources::styled(&self.doc, sources::style(&self.doc)?)));
+        self.change_style(&id, Some(sources::write_source(source, old.as_ref())));
+    }
+
+    /// Has the list of sources say what style they're cited in.
+    fn cite_in(&mut self, style: &Style) {
+        let styled = sources::styled(&self.doc, style);
+        if sources::source_markup(&self.doc, SOURCE).is_none_or(|(_, now)| !crate::styles::same(Some(&now), Some(&styled))) {
+            self.change_style(SOURCE, Some(styled));
         }
-        self.change_style(&id, Some(sources::write_source(&source, old.as_ref())));
-        Some(source.tag)
     }
 
     pub(super) fn save_source(&mut self, host: &mut dyn Measurer, draft: &SourceDraft, change: Option<&str>) -> Option<()> {
-        self.put_source(draft, change)?;
+        let source = self.source_of(draft, change)?;
+        if let Some(style) = sources::style(&self.doc) {
+            self.cite_in(style);
+        }
+        self.put_source(&source);
         self.follow_sources(host);
         Some(())
     }
@@ -423,8 +454,8 @@ impl WordView {
 
     /// Writes the citations and bibliography in another style.
     pub(super) fn set_cite_style(&mut self, host: &mut dyn Measurer, name: &str) -> Option<()> {
-        let style = STYLES.iter().find(|s| s.name == name)?;
-        self.change_style(SOURCE, Some(sources::styled(&self.doc, style)));
+        let style = named(name)?;
+        self.cite_in(style);
         self.follow_sources(host);
         Some(())
     }
@@ -518,9 +549,12 @@ impl WordView {
     }
 
     /// Puts a bibliography in at the caret, as Word's own are, under `title` if it has one.
-    pub(super) fn add_bibliography(&mut self, host: &mut dyn Measurer, title: &str) -> Option<()> {
-        if self.story != StoryId::Body || sources::style(&self.doc).is_none() {
+    pub(super) fn add_bibliography(&mut self, host: &mut dyn Measurer, title: &str, style: Option<&str>) -> Option<()> {
+        if self.story != StoryId::Body || (style.is_none() && sources::style(&self.doc).is_none()) {
             return None;
+        }
+        if let Some(style) = style {
+            self.set_cite_style(host, style)?;
         }
         let list = word_markup(concat!(
             r#"<w:sdt><w:sdtPr><w:bibliography/></w:sdtPr><w:sdtContent>"#,
@@ -581,6 +615,12 @@ impl WordView {
             "bibliography": self.bibliography_here().is_some(),
         })
     }
+}
+
+/// One of Word's citation styles.
+pub(super) fn named(style: &str) -> Option<&'static Style> {
+    let all: &'static [Style] = &STYLES;
+    all.iter().find(|s| s.name == style)
 }
 
 /// A tag for a new source, as Word makes them: the start of a name and the end of a year, like `Bak10`.

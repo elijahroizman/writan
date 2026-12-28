@@ -129,7 +129,8 @@ pub(crate) fn write(doc: &Document, pkg: &mut Package) -> Result<()> {
         pkg.put_xml(&part, &xml, &kind);
         return Ok(());
     }
-    let n = (1..).find(|n| !pkg.has(&format!("customXml/item{n}.xml"))).unwrap_or(1);
+    let free = |n: &u32| ["item", "itemProps"].iter().all(|name| !pkg.has(&format!("customXml/{name}{n}.xml")));
+    let n = (1..).find(free).unwrap_or(1);
     let (item, props) = (format!("customXml/item{n}.xml"), format!("customXml/itemProps{n}.xml"));
     pkg.put_xml(&item, &xml, "application/xml");
     let main = pkg.main_part()?;
@@ -184,13 +185,18 @@ pub(crate) fn write_source(s: &Source, old: Option<&Element>) -> Element {
     let mut out = old.cloned().unwrap_or_else(|| Element::new(B, "Source"));
     set(&mut out, "Tag", Some(text("Tag", &s.tag)));
     set(&mut out, "SourceType", Some(text("SourceType", &s.kind)));
-    for name in known.fields.keys().chain(s.fields.keys()) {
+    for name in known.fields.keys().chain(s.fields.keys()).filter(|n| known.fields.get(*n) != s.fields.get(*n)) {
         let to = s.fields.get(name).filter(|t| !t.trim().is_empty());
         set(&mut out, name, to.map(|t| text(name, t.trim())));
     }
     if known.names != s.names {
         let mut all = Element::new(B, "Author");
         for (role, names) in &s.names {
+            let same = old.and_then(|o| o.child(B, "Author")?.child(B, role)).filter(|_| known.names.get(role) == Some(names));
+            if let Some(same) = same {
+                all.push(same.clone());
+                continue;
+            }
             let inside = match names {
                 Names::Group(name) if name.trim().is_empty() => continue,
                 Names::Group(name) => text("Corporate", name.trim()),
