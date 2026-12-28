@@ -18,7 +18,7 @@ import { useDarkPage } from '../pageColors'
 import { useCaretBlink } from '../caretBlink'
 import { cursorFor, handlePlace, HANDLES, resized, turnedTo, type HandleName } from '../frame'
 import { usePhotos } from './photos'
-import type { Adjusting, Box, CellsLook, Element, LinePreview, LineSites, SlideComment, SlidesEngine } from './engine'
+import type { Adjusting, Box, Element, LinePreview, LineSites, SelectedText, SlideComment, SlidesEngine } from './engine'
 import { CommentMarks, type CommentMarksProps } from './CommentMarks'
 import { DESIGNS } from './engine'
 import type { SlideSpelling } from './spelling'
@@ -784,11 +784,9 @@ export function undoKey(engine: SlidesEngine, e: Pick<KeyboardEvent, 'key' | 'me
   return true
 }
 
-/** ⌘B, ⌘I and ⌘U: turn the style on unless the frame's text already has it. */
+/** ⌘B, ⌘I and ⌘U: turn the style on unless the selected text already has it. */
 export function toggleText(engine: SlidesEngine, key: 'b' | 'i' | 'u') {
-  const id = engine.state.editing ?? engine.state.frames[0]
-  const el = engine.elements.find((x) => x.id === id)
-  const s = el?.type === 'table' ? (JSON.parse(engine.doc.tableCells()) as CellsLook | null)?.text : el?.textStyle
+  const s = JSON.parse(engine.doc.selectedText()) as SelectedText | null
   const field = key === 'b' ? 'bold' : key === 'i' ? 'italic' : 'underline'
   engine.run({ cmd: 'textStyle', patch: { [field]: !s?.[field] } })
 }

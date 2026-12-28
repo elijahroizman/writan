@@ -770,6 +770,11 @@ interface TextPatch {
   strikethrough?: boolean
   color?: string
   align?: string
+  script?: string
+  highlight?: string
+  lineSpacing?: number
+  spaceBefore?: number
+  spaceAfter?: number
 }
 
 function textPatch(args: Args, theme: ThemeColors): TextPatch {
@@ -791,6 +796,18 @@ function textPatch(args: Args, theme: ThemeColors): TextPatch {
   if (align) {
     if (!['left', 'center', 'right', 'justify'].includes(align)) throw new ToolError('align is left, center, right or justify.')
     p.align = align
+  }
+  const script = str(args, 'script')
+  if (script) {
+    if (!['super', 'sub', 'none'].includes(script)) throw new ToolError('script is super, sub or none.')
+    p.script = script
+  }
+  const highlight = str(args, 'highlight')
+  if (highlight) p.highlight = highlight.trim().toLowerCase() === 'none' ? 'none' : pickedColor(highlight, 'The highlight', theme)
+  for (const [k, name, least, most] of [['lineSpacing', 'line_spacing', 0.1, 10], ['spaceBefore', 'space_before', 0, 1584], ['spaceAfter', 'space_after', 0, 1584]] as const) {
+    const v = num(args, name)
+    if (v !== undefined && (v < least || v > most)) throw new ToolError(`${name} is from ${least} to ${most}.`)
+    if (v !== undefined) p[k] = v
   }
   return p
 }
@@ -835,24 +852,33 @@ interface ParaText {
 
 const textsOf = (e: SlidesEngine, id: string) => (JSON.parse(e.doc.slideText()) as ParaText[]).filter((t) => t.frame === id)
 
+const TEXT_CHANGES = 'font, size, bold, italic, underline, strikethrough, color, align, script, highlight, line_spacing, space_before, space_after or columns'
+
 function formatText(e: SlidesEngine, args: Args): Answer {
-  const wordOnly = ['style', 'highlight', 'list', 'line_spacing'].filter((k) => args[k] !== undefined)
-  if (wordOnly.length) throw new ToolError(`${wordOnly.join(', ')} ${wordOnly.length === 1 ? 'is' : 'are'} for Word documents. In a presentation, format_text sets font, size, bold, italic, underline, strikethrough, color and align.`)
+  const wordOnly = ['style', 'list'].filter((k) => args[k] !== undefined)
+  if (wordOnly.length) throw new ToolError(`${wordOnly.join(', ')} ${wordOnly.length === 1 ? 'is' : 'are'} for Word documents. In a presentation, format_text sets ${TEXT_CHANGES}.`)
   const i = placeIndex(e, args.slide)
   const id = need(str(args, 'shape'), 'the shape')
   e.run({ cmd: 'setActive', index: i })
-  topShape(e, i, id, 'format')
+  const el = topShape(e, i, id, 'format')
   const patch = textPatch(args, themeOf(e, args.slide))
-  if (!Object.keys(patch).length) throw new ToolError('Give what to change: font, size, bold, italic, underline, strikethrough, color or align.')
+  const columns = int(args, 'columns')
+  if (columns !== undefined && (columns < 1 || columns > 16)) throw new ToolError('columns is from 1 to 16.')
+  if (columns !== undefined && !['text', 'shape', 'group'].includes(el.type)) throw new ToolError(`Shape "${id}" has no text that can be in columns.`)
+  if (!Object.keys(patch).length && columns === undefined) throw new ToolError(`Give what to change: ${TEXT_CHANGES}.`)
   const from = int(args, 'from')
   const to = int(args, 'to')
   const find = str(args, 'find')
   if (from === undefined && to === undefined && !find) {
     // All its text, as the inspector does with the shape picked.
     pick(e, [id])
-    e.run({ cmd: 'textStyle', patch })
+    grouped(e, () => {
+      if (Object.keys(patch).length) e.run({ cmd: 'textStyle', patch })
+      if (columns !== undefined) e.run({ cmd: 'textColumns', count: columns, gap: null })
+    })
     return { text: 'Formatted.', after: afterShape(e, i, id) }
   }
+  if (columns !== undefined) throw new ToolError('columns are for all of a shape’s text, without from, to or find.')
   const paras = textsOf(e, id)
   if (!paras.length) throw new ToolError(`Shape "${id}" doesn’t hold text.`)
   const a = from ?? 1
