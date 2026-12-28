@@ -499,7 +499,7 @@ impl SheetsView {
         let Some(s) = self.sheets().get(sheet) else { return };
         let charts = !s.charts.is_empty();
         let own: Vec<u32> = s.pictures.iter().filter(|p| changes(s, p)).map(|p| p.id).collect();
-        self.change_shapes(sheet, |all| {
+        self.change_shapes_as(sheet, false, ids, |all| {
             let picked = |p: &SheetPicture| ids.contains(&p.id) && own.contains(&p.id);
             match how {
                 "front" | "back" => {

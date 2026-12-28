@@ -208,7 +208,7 @@ fn new_anchor(p: &SheetPicture, shape: Element) -> Element {
 /// Whether the file has a sheet's pictures and shapes as they are: `was` is what it has.
 pub(super) fn same(was: &[SheetPicture], now: &[&SheetPicture]) -> bool {
     let same = |a: &SheetPicture, b: &SheetPicture| {
-        a.source == b.source && b.xml.get().is_none() && (a.id, a.anchor, a.moves) == (b.id, b.anchor, b.moves)
+        a.source == b.source && b.xml.get().is_none() && (a.id, a.anchor, a.moves, a.front) == (b.id, b.anchor, b.moves, b.front)
     };
     was.len() == now.len() && was.iter().zip(now).all(|(a, b)| same(a, b))
 }

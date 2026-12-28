@@ -823,12 +823,12 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   }, [active, engine])
   const [crop, setCrop] = useState<{ shape: ShapeView; src: string; frame: Rect; image: Rect } | null>(null)
   const startCrop = (shape = shapes?.shapes.length === 1 ? shapes.shapes[0] : null) => {
-    // Where it's framed: in a frozen part, if it shows there.
-    const seen = (el: Element) => {
-      const [at, clip] = [el, el.closest('.sg-pane-clip')!].map((e) => e.getBoundingClientRect())
-      return at.right > clip.left && at.left < clip.right && at.bottom > clip.top && at.top < clip.bottom
-    }
-    const at = ([...(gridRef.current?.querySelectorAll('.sg-pane-clip .sg-frame') ?? [])].find(seen) ?? gridRef.current?.querySelector('.sg-body > .sg-frame'))?.getBoundingClientRect()
+    // Its frame in the part its corner is in: a frozen one, or the cells that scroll.
+    const g = engine.geometryOf(sheet)
+    const [scroller, find] = [gridRef.current?.querySelector('.sg-scroller'), (at: string) => gridRef.current?.querySelector(`${at} .sg-frame`)]
+    const [rows, cols] = scroller ? g.pinned(scroller.clientWidth, scroller.clientHeight, zoom) : [0, 0]
+    const part = `${shape && shape.y < g.y(rows) ? 'top' : ''}${shape && shape.x < g.x(cols) ? 'left' : ''}`
+    const at = find(part ? `.sg-pane.${part}` : '.sg-body >')?.getBoundingClientRect()
     const src = shape?.media && engine.media.url(shape.media)
     if (!shape || !at || !src) return
     const frame = { x: at.left, y: at.top, width: shape.w * zoom, height: shape.h * zoom }

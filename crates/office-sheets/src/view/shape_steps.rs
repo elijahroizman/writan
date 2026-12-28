@@ -158,7 +158,8 @@ fn merged(base: &Element, ours: &Element, theirs: &Element, back: bool) -> Eleme
     let mut out = Element { children: Vec::new(), ..theirs.clone() };
     let of = |e: &Element, a: &office_core::xml::Attr| e.attrs.iter().find(|b| b.local == a.local && b.ns == a.ns).map(|b| b.value.clone());
     // What ours changed and theirs left.
-    out.attrs.retain(|a| of(ours, a).is_some() || of(base, a).as_ref() != Some(&a.value));
+    let gone = |a: &office_core::xml::Attr| of(ours, a).is_none() && of(base, a).is_some_and(|was| back || was == a.value);
+    out.attrs.retain(|a| !gone(a));
     for a in &ours.attrs {
         let (was, is) = (of(base, a), of(theirs, a));
         if was != is && !(back && was.as_ref() != Some(&a.value)) {
@@ -173,7 +174,7 @@ fn merged(base: &Element, ours: &Element, theirs: &Element, back: bool) -> Eleme
         let child = |e: &Element| e.elements().find(|c| slot.contains(&c.local.as_str())).cloned();
         let both = match (child(base), child(ours), child(theirs)) {
             (Some(b), Some(o), Some(t)) => Some(merged(&b, &o, &t, back)),
-            (Some(b), None, Some(t)) => Some(t).filter(|t| !b.same_content(t)),
+            (Some(b), None, Some(t)) => Some(t).filter(|t| !back && !b.same_content(t)),
             (Some(b), Some(o), None) => Some(o).filter(|o| !b.same_content(o)),
             (_, Some(o), Some(t)) => Some(if back { o } else { t }),
             (_, o, t) => t.or(o),
@@ -260,7 +261,8 @@ pub(super) fn put(pkg: Option<&Package>, pictures: &mut Vec<SheetPicture>, chang
         pictures.insert(at, p);
     }
     settle(pictures);
-    changes_between(&before, pictures)
+    let lifted: Vec<u32> = changes.iter().filter(|c| c.lifted).map(|c| c.id).collect();
+    changes_between(&before, pictures, &lifted)
 }
 
 /// Those under the charts come first, and controls, which are for clicking, last.
@@ -283,8 +285,9 @@ fn in_order(now: &[usize]) -> HashSet<usize> {
     std::iter::successors(ends.last().copied(), |&i| before[i]).collect()
 }
 
-/// What takes a sheet's shapes from `before` to `after`.
-pub(super) fn changes_between(before: &[SheetPicture], after: &[SheetPicture]) -> Vec<ShapeChange> {
+/// What takes a sheet's shapes from `before` to `after`. `lifted` are those that were given another place among the
+/// others, if that's known: from the order alone it can as well be the others that were.
+pub(super) fn changes_between(before: &[SheetPicture], after: &[SheetPicture], lifted: &[u32]) -> Vec<ShapeChange> {
     let place = |list: &[SheetPicture], i: usize| Placed { picture: list[i].clone(), over: i.checked_sub(1).map(|i| list[i].id), at: i };
     let was: HashMap<u32, usize> = before.iter().enumerate().filter(|(_, p)| p.id != 0).map(|(i, p)| (p.id, i)).collect();
     let mut out: Vec<ShapeChange> = Vec::new();
@@ -293,8 +296,14 @@ pub(super) fn changes_between(before: &[SheetPicture], after: &[SheetPicture]) -
         out.push(ShapeChange { id: p.id, from: Some(place(before, i)), to: None, lifted: false, follows: false });
     }
     let kept: Vec<(usize, usize)> = after.iter().enumerate().filter_map(|(i, p)| Some((i, *was.get(&p.id)?))).collect();
-    let stays = in_order(&kept.iter().map(|k| k.1).collect::<Vec<_>>());
-    let stays: HashSet<usize> = stays.into_iter().map(|k| kept[k].0).collect();
+    let others: Vec<(usize, usize)> = kept.iter().filter(|k| !lifted.contains(&after[k.0].id)).copied().collect();
+    let stays: HashSet<usize> = if kept.is_sorted_by_key(|k| k.1) {
+        kept.iter().map(|k| k.0).collect()
+    } else if others.is_sorted_by_key(|k| k.1) {
+        others.iter().map(|k| k.0).collect()
+    } else {
+        in_order(&kept.iter().map(|k| k.1).collect::<Vec<_>>()).into_iter().map(|k| kept[k].0).collect()
+    };
     for (i, p) in after.iter().enumerate().filter(|(_, p)| p.id != 0) {
         let Some(&k) = was.get(&p.id) else {
             out.push(ShapeChange { id: p.id, from: None, to: Some(place(after, i)), lifted: false, follows: false });
@@ -314,16 +323,17 @@ pub(super) fn changes_between(before: &[SheetPicture], after: &[SheetPicture]) -
 impl SheetsView {
     /// Changes a sheet's pictures and shapes as one step. Whether any changed.
     pub(super) fn change_shapes(&mut self, sheet: usize, f: impl FnOnce(&mut Vec<SheetPicture>)) -> bool {
-        self.change_shapes_as(sheet, false, f)
+        self.change_shapes_as(sheet, false, &[], f)
     }
 
-    fn change_shapes_as(&mut self, sheet: usize, follows: bool, f: impl FnOnce(&mut Vec<SheetPicture>)) -> bool {
+    /// `lifted` as for [`changes_between`].
+    pub(super) fn change_shapes_as(&mut self, sheet: usize, follows: bool, lifted: &[u32], f: impl FnOnce(&mut Vec<SheetPicture>)) -> bool {
         let sel = self.sel;
         let Some(s) = self.sheets_mut().get_mut(sheet) else { return false };
         let before = s.pictures.clone();
         f(&mut s.pictures);
         settle(&mut s.pictures);
-        let mut shapes = changes_between(&before, &s.pictures);
+        let mut shapes = changes_between(&before, &s.pictures, lifted);
         shapes.iter_mut().for_each(|c| c.follows = follows);
         if shapes.is_empty() {
             return false;
@@ -367,7 +377,7 @@ impl SheetsView {
                 }
             }
             if !now.is_empty() {
-                self.change_shapes_as(sheet, true, |all| {
+                self.change_shapes_as(sheet, true, &[], |all| {
                     for (id, anchor) in now {
                         all.iter_mut().filter(|p| p.id == id).for_each(|p| p.anchor = anchor);
                     }
