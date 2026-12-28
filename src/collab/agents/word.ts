@@ -4,7 +4,7 @@
 // they are once everyone has the change.
 
 import type { AltText } from '../../engine/alt'
-import type { LevelDraft, ListLook, ListStyle, TablePart, TablePartLook, TableStyleDraft, TableStyleInfo, Watermark, ParaFormat, ParaSide, StyleAnswer, StyleDraft, StyleLook, StyleOption, WordEngine } from '../../engine/word/engine'
+import type { LevelDraft, ListLook, ListStyle, TablePart, TablePartLook, TableStyleDraft, TableStyleInfo, Watermark, ParaFormat, ParaSide, StyleAnswer, StyleDraft, StyleLook, StyleOption, Restriction, WordEngine } from '../../engine/word/engine'
 import { LINES } from '../../editors/docx/borderLines'
 import { FORMATS as NUMBERS, PRESETS, sample } from '../../editors/docx/lists'
 import { ID, idsOf } from './ids'
@@ -1593,6 +1593,14 @@ function pageLayout(e: WordEngine, paras: Para[], at: At, args: Args): Answer {
   }
 }
 
+/** What a restricted document still takes, for agents. */
+const RESTRICTED: Record<Restriction, string> = {
+  readOnly: 'the document is only for reading, but for the parts it leaves open',
+  comments: 'the document only takes comments, but for the parts it leaves open',
+  trackedChanges: 'the document only takes tracked changes, which only a person can accept or reject once it’s lifted',
+  forms: 'only its form can be filled in, with edit_form_control',
+}
+
 export async function wordTool(e: WordEngine, name: string, args: Args, local: boolean, history?: History): Promise<Answer> {
   if (name === 'edit_style' || name === 'format_paragraphs' || name === 'edit_list' || name === 'edit_table' || name === 'edit_table_style' || name === 'edit_page_layout' || name === 'set_watermark' || name === 'edit_picture' || name === 'insert_shape' || name === 'edit_form_control' || REFERENCE_NAMES.has(name)) await whileOpen(e, e.loadCommands())
   // Undoing a change to a header or a box leaves it open, and the tools work in the text.
@@ -1607,7 +1615,10 @@ export async function wordTool(e: WordEngine, name: string, args: Args, local: b
   const drawing = name === 'edit_picture' || name === 'insert_shape' ? await drawingArgs(e, args) : { looks: null }
   const refused = e.state.refused
   const answer = await wordEdit(e, paras, at, name, args, local, pictures, drawing, history)
-  if (e.state.refused > refused) throw new ToolError('Not all of that was changed: some of it is in a form control that’s locked, or that edit_form_control fills in. Read the document again.')
+  if (e.state.refused > refused) {
+    const restricted = e.state.restriction && RESTRICTED[e.state.restriction.kind]
+    throw new ToolError(restricted ? `That wasn’t changed: ${restricted}. Your person can lift that in the inspector, under Comments.` : 'Not all of that was changed: some of it is in a form control that’s locked, or that edit_form_control fills in. Read the document again.')
+  }
   return notes.length ? { ...answer, text: `${[...new Set(notes)].join('\n')}\n${answer.text}` } : answer
 }
 

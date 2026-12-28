@@ -227,6 +227,7 @@ impl WordView {
         }
         let Some(f) = self.control_with(draft.key.as_deref()) else { return false };
         match &*draft.r#do {
+            "remove" | "change" if self.refused_here() => return false,
             "remove" => return self.remove_control(&f),
             "change" => return self.set_control(&f, &draft.set),
             _ => {}

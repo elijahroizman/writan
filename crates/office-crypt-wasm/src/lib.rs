@@ -7,10 +7,12 @@
 //! - [`agile`] is how Office 2010 and later protect a file, and the only way this writes one.
 //! - [`standard`] is Office 2007's way, which is only read.
 //! - [`container`] is the compound file around either.
+//! - [`restriction`] is the password that takes a restriction off a Word document, which is only compared.
 
 mod agile;
 mod container;
 mod crypto;
+mod restriction;
 mod standard;
 
 #[cfg(test)]
@@ -89,4 +91,11 @@ pub fn random_needed() -> usize {
 pub fn protect_document(document: &js_sys::Uint8Array, password: &str, random: &[u8]) -> Result<js_sys::Uint8Array, JsError> {
     let random = random.try_into().map_err(|_| JsError::new("the wrong amount of random bytes"))?;
     Ok(byte_array(&protect(&document.to_vec(), password, random)))
+}
+
+/// The hash of the password that takes a restriction off a Word document, or undefined when it's hashed in a way that
+/// isn't known here. `plain` hashes the password itself, not Word's older key made of it.
+#[wasm_bindgen(js_name = restrictionHash)]
+pub fn restriction_hash(password: &str, algorithm: &str, salt: &[u8], times: u32, plain: bool) -> Option<js_sys::Uint8Array> {
+    restriction::hash(password, algorithm, salt, times, plain).map(|h| byte_array(&h))
 }

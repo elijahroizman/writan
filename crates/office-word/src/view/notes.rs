@@ -203,7 +203,7 @@ impl WordView {
     /// Puts a footnote or endnote in after the selection and starts editing it. Only the body's
     /// text can have notes.
     pub fn insert_note(&mut self, host: &mut dyn Measurer, kind: NoteKind) -> bool {
-        if self.story != StoryId::Body {
+        if self.story != StoryId::Body || self.refused_here() {
             return false;
         }
         let at = self.sel.end().clone();

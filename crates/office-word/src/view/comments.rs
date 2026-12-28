@@ -1148,6 +1148,10 @@ impl WordView {
     /// `root`; or `resolve` (`on`), `delete` or `restore` an `id`. A `delete` that's an `undo`
     /// takes back a comment just made here: it stays if someone has answered it.
     pub fn comment(&mut self, mut op: Value) -> Option<String> {
+        if !self.may_comment() {
+            self.refused += 1;
+            return None;
+        }
         let c = self.comments.as_ref()?;
         let mut id = op["id"].as_str().unwrap_or("").to_string();
         let there = !c.now.is_deleted(&id);
