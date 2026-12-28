@@ -3834,9 +3834,8 @@ pub(super) fn apply_patch(f: &mut crate::CellFormat, patch: &FormatPatch, at: Ce
         f.font.color = picked(c);
     }
     if let Some(c) = &patch.fill {
-        f.fill.gradient = None;
-        f.fill.fg = picked(c);
-        f.fill.pattern = if f.fill.fg.is_some() { "solid" } else { "none" }.into();
+        let fg = picked(c);
+        f.fill = crate::Fill { pattern: if fg.is_some() { "solid" } else { "none" }.into(), fg, ..Default::default() };
     }
     if let Some(p) = &patch.pattern {
         super::fills::set_pattern(&mut f.fill, p);
@@ -3909,6 +3908,9 @@ pub(super) fn apply_patch(f: &mut crate::CellFormat, patch: &FormatPatch, at: Ce
             b.diagonal = Default::default();
         } else if b.diagonal.style.is_none() {
             b.diagonal = thin();
+        } else if color.is_some() {
+            // Both go in one color.
+            b.diagonal.color.clone_from(&color);
         }
     }
     if patch.border_color.is_some() && patch.borders.is_none() && patch.diagonal_up.or(patch.diagonal_down).is_none() {

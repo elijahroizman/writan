@@ -174,6 +174,8 @@ pub struct CellGradient {
 /// `None` for the automatic one.
 pub(super) fn picked(text: &str) -> Option<Color> {
     let mut color = look::said(text)?;
+    // A cell's colors are never clear.
+    color.transforms.retain(|t| !t.kind.starts_with("alpha"));
     if let ColorBase::Scheme { name } = &mut color.base {
         // As they're called when they're read.
         let own = match name.as_str() {
@@ -235,7 +237,8 @@ pub(super) fn gradient_of(doc: &Document, fill: &Fill) -> Option<CellGradient> {
     let el = parse_element(fill.gradient.as_ref()?).ok()?;
     let stops = el.children_named(ns::X, "stop").take(256);
     let stop = |s: &Element| Some((r(number(s, "position") * 100.0), say(doc, &read_color(s.child(ns::X, "color")?)?)));
-    let stops: Vec<_> = stops.filter_map(stop).collect();
+    let mut stops: Vec<_> = stops.filter_map(stop).collect();
+    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
     (stops.len() > 1).then(|| CellGradient {
         stops,
         angle: number(&el, "degree").rem_euclid(360.0),
@@ -259,7 +262,9 @@ pub(super) fn set_gradient(fill: &mut Fill, g: &CellGradient) {
     } else if g.angle != 0.0 {
         el.set_attr("", "degree", r(g.angle.rem_euclid(360.0)).to_string());
     }
-    for (at, color) in &g.stops {
+    let mut stops: Vec<_> = g.stops.iter().collect();
+    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (at, color) in stops {
         let Some(color) = picked(color) else { return };
         let position = office_core::model::format_number((at / 100.0).clamp(0.0, 1.0));
         el.push(Element::new(ns::X, "stop").with_attr("", "position", position).with_child(write_color(&color)));
@@ -361,6 +366,8 @@ mod tests {
         set(&mut v, FormatPatch { diagonal_up: Some(true), border_color: Some("FF0000".into()), ..Default::default() });
         let both = set(&mut v, FormatPatch { diagonal_down: Some(true), ..Default::default() });
         assert!(both.diagonal_up && both.diagonal_down && both.border_color.as_deref() == Some("#FF0000"));
+        let blue = set(&mut v, FormatPatch { diagonal_down: Some(true), border_color: Some("0000FF".into()), ..Default::default() });
+        assert_eq!(blue.border_color.as_deref(), Some("#0000FF"), "a color goes on both");
         assert!(styles(&mut v).contains(r#"<border diagonalUp="1" diagonalDown="1">"#));
         set(&mut v, FormatPatch { diagonal_up: Some(false), ..Default::default() });
         let none = set(&mut v, FormatPatch { diagonal_down: Some(false), ..Default::default() });

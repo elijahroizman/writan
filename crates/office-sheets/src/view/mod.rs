@@ -2241,7 +2241,7 @@ impl SheetsView {
         };
         let say = |c: &office_core::drawing::Color| fills::say(&self.doc, c);
         let b = &f.border;
-        let mut lines = [&b.top, &b.bottom, &b.left, &b.right, &b.diagonal].into_iter().filter(|l| l.style.is_some());
+        let mut lines = [&b.top, &b.bottom, &b.left, &b.right, &b.diagonal].into_iter().filter(|l| l.style.is_some() && b.shows());
         let rule = crate::validation::at(&self.doc, sheet, at);
         CellInfo {
             address: format!("{}{}", CellRef::column_name(at.col), at.row + 1),
