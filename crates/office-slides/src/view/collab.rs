@@ -1463,6 +1463,30 @@ mod tests {
     }
 
     #[test]
+    fn a_line_and_its_shape_deleted_at_once_are_both_gone() {
+        let mut host = office_engine::measure::FixedMeasurer::default();
+        let mut room = Room::new(&[&["Title"]], 2);
+        let v = &mut room.views[0];
+        let shapes = [100.0, 400.0].map(|x| {
+            let id = v.insert_shape("rect", true, [false; 2]);
+            v.set_box(&mut host, id, super::super::Boxed { x, y: 100.0, w: 100.0, h: 100.0, ..Default::default() });
+            id
+        });
+        let line = v.insert_shape("bentConnector3", false, [false; 2]);
+        // Its markup has an older place than it is in after each of these.
+        assert!(v.set_end(line, 0, [0.0; 2], Some((shapes[0], 3))) && v.set_end(line, 1, [0.0; 2], Some((shapes[1], 1))));
+        room.sync();
+        for (i, id) in [(0, line), (1, shapes[1])] {
+            room.views[i].select_frames(vec![id]);
+            room.views[i].delete_frames();
+        }
+        room.sync();
+        room.agree();
+        let left: Vec<u32> = room.views[1].slides()[0].frames[1..].iter().map(|f| f.id).collect();
+        assert_eq!(left, [shapes[0]]);
+    }
+
+    #[test]
     fn typing_at_once_in_a_placeholder_that_gets_a_size_keeps_both_texts() {
         // A placeholder's box is its layout's until typing resizes it.
         let sized = |text: &str, height: Option<f64>| {
