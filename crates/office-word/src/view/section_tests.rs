@@ -276,6 +276,19 @@ fn columns_for_a_section_the_document_or_the_selected_text() {
     assert_eq!(v.pages.iter().map(|p| p.width > p.height).collect::<Vec<_>>(), [false, true, false]);
     check(&mut v);
 
+    // To the start of a paragraph is without it, but one that's empty has no more to select.
+    for (text, last) in [("Three", "Three"), ("", "")] {
+        let mut v = open(&["One", "Two", text]);
+        v.set_selection(Selection { anchor: Pos::new(Path(vec![1]), 0), focus: Pos::new(Path(vec![2]), 0) });
+        assert!(change(&mut v, json!({ "change": "columns", "to": "text", "count": 2 })));
+        let want = if last.is_empty() {
+            vec!["One", "Two/ (continuous) 2 columns"]
+        } else {
+            vec!["One", "Two (continuous) 2 columns", "Three (continuous)"]
+        };
+        assert_eq!(sections(&v), want);
+    }
+
     // From the first paragraph to the last there's nothing to cut.
     let mut v = open(&["One", "Two"]);
     v.select_all();
