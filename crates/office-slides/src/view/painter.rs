@@ -592,14 +592,14 @@ fn first_look(f: &Frame) -> Option<&Frame> {
 }
 
 /// A run's `a:rPr` with what the model says in it.
-pub(super) fn run_markup(r: &Run) -> Element {
+fn run_markup(r: &Run) -> Element {
     let mut rpr = r.origin.get().and_then(|o| o.child(ns::A, "rPr")).cloned().unwrap_or_else(|| Element::new(ns::A, "rPr"));
     patch_run_props(&r.props, &mut rpr);
     rpr
 }
 
 /// A paragraph mark's `a:endParaRPr`, the same way.
-pub(super) fn mark_markup(p: &Paragraph) -> Element {
+fn mark_markup(p: &Paragraph) -> Element {
     let own = p.origin.get().and_then(|o| o.child(ns::A, "endParaRPr"));
     let mut rpr = own.cloned().unwrap_or_else(|| Element::new(ns::A, "endParaRPr"));
     if let Some(mark) = &p.mark {

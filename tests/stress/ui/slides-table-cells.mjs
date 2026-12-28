@@ -73,12 +73,13 @@ try {
   await page.getByRole('menuitem', { name: 'Accent 2, 80% lighter' }).click()
   await section('Text').getByRole('button', { name: 'Theme colors' }).click()
   await page.getByRole('menuitem', { name: 'Accent 6', exact: true }).click()
-  const bold = (await cells()).text.bold
+  // The first row is bold by its style, and the second isn't.
+  const mixed = (await cells()).text.bold === null
   await page.keyboard.press('Control+b')
   const one = await cells()
-  check('selected cells take a fill, a text color and Ctrl+B', one.fill.hex.endsWith('@accent2+80') && one.text.color.endsWith('@accent6') && one.text.bold === !bold, JSON.stringify(one))
+  check('selected cells take a fill, a text color and Ctrl+B', one.fill.hex.endsWith('@accent2+80') && one.text.color.endsWith('@accent6') && mixed && one.text.bold === true, JSON.stringify(one))
   await page.keyboard.press('Control+b')
-  check('Ctrl+B takes it back', (await cells()).text.bold === bold)
+  check('Ctrl+B takes it off again', (await cells()).text.bold === false)
   if (shots) await page.screenshot({ path: `${shots}/cell-look.png` })
   await drag([2, 2], [2, 2])
   check('and other cells keep theirs', !(await cells()).fill.hex?.includes('accent2') && !(await cells()).text.color.includes('accent6'), JSON.stringify(await cells()))

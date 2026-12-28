@@ -303,6 +303,7 @@ export interface CellsLook {
 /** How the selected words or cells look, or all the text in the shapes picked: null for what isn't alike. */
 export type SelectedText = { [K in keyof TextLook]: TextLook[K] | null } & {
   script: 'super' | 'sub' | 'none' | null
+  /** A color, or `none`. */
   highlight: string | null
   /** Times a single line's, or an exact height like `24 pt`. */
   lineSpacing: number | string | null

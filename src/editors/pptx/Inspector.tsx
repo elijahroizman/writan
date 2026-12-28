@@ -786,7 +786,7 @@ const TextSection = memo(function TextSection({ engine, count }: { engine: Slide
         <ColorField value={style.color} label="Text color" theme={theme} onChange={(hex) => set({ color: `#${hex}` })} />
         <Swatches value={style.color} onPick={(hex) => set({ color: `#${hex}` })}>
           <span className="grow" />
-          <IconButton label="Highlight" size="sm" active={highlighting || !!style.highlight} aria-expanded={highlighting} onMouseDown={(e) => e.preventDefault()} onClick={() => setHighlighting(!highlighting)}>
+          <IconButton label="Highlight" size="sm" active={highlighting || (!!style.highlight && style.highlight !== 'none')} aria-expanded={highlighting} onMouseDown={(e) => e.preventDefault()} onClick={() => setHighlighting(!highlighting)}>
             <Highlighter size={14} />
           </IconButton>
         </Swatches>

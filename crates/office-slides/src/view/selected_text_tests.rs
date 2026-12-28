@@ -98,3 +98,36 @@ fn text_goes_in_columns_and_its_box_fits_it() {
     assert!(v.undo() && v.undo());
     assert_eq!((height(&v), &v.selected_text().unwrap()["columns"]), (one, &json!(1)));
 }
+
+#[test]
+fn what_is_not_alike_in_the_selection_has_no_value() {
+    let one = r#"<a:p><a:r><a:rPr b="1"/><a:t>Bold</a:t></a:r><a:r><a:t> plain</a:t></a:r></a:p>"#;
+    let two = r#"<a:p><a:pPr><a:spcBef><a:spcPts val="600"/></a:spcBef></a:pPr><a:r><a:t>Next</a:t></a:r></a:p>"#;
+    let mut v = boxed(&format!("<a:bodyPr/><a:lstStyle/>{one}{two}"));
+    let look = |v: &SlidesView| v.selected_text().unwrap();
+    select(&mut v, 0, 4);
+    assert_eq!(look(&v)["bold"], true);
+    select(&mut v, 0, 8);
+    assert_eq!([&look(&v)["bold"], &look(&v)["italic"], &look(&v)["spaceBefore"]], [&json!(null), &json!(false), &json!(0.0)]);
+    v.end_edit();
+    assert_eq!([&look(&v)["bold"], &look(&v)["spaceBefore"], &look(&v)["columns"]], [&json!(null), &json!(null), &json!(1)]);
+    // Together with a table, which has none, there are still columns to set.
+    let table = v.insert_table(2, 2);
+    assert!(look(&v).get("columns").is_none());
+    v.select_frames(vec![table, 9]);
+    assert_eq!(look(&v)["columns"], 1);
+}
+
+#[test]
+fn the_space_before_a_later_paragraph_in_a_cell_shows() {
+    let mut host = FixedMeasurer::default();
+    let mut v = boxed(r#"<a:bodyPr/><a:lstStyle/><a:p/>"#);
+    let id = v.insert_table(1, 1);
+    v.begin_edit(&mut host, id, None);
+    v.insert_text("One");
+    v.enter();
+    v.insert_text("Two");
+    let before = format!("{:?}", v.paint(&mut host, 0).items);
+    set(&mut v, json!({ "spaceBefore": 30 }));
+    assert_ne!(format!("{:?}", v.paint(&mut host, 0).items), before);
+}

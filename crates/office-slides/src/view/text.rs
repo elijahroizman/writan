@@ -627,7 +627,7 @@ pub fn cell_spec(
         &mut Some(0),
         0,
         text_color,
-        true,
+        above.is_empty(),
         false,
         looks,
         at,
