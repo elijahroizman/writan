@@ -1122,15 +1122,17 @@ function runTool(e: SheetsEngine, name: string, args: Args, author: string): Ans
       if (!alt && !name && !restyled) throw new ToolError('Give what to change: name, style, header_row, total_row, banded_rows, banded_columns, first_column, last_column or alt_text.')
       const on = e.sheets.findIndex((_, i) => (JSON.parse(e.doc.tables(i)) as TableView[]).some((t) => t.name === table.name))
       grouped(e, () => {
+        const change = (called: string, trying = false) => {
+          const why = restyled && e.changeTable(on, called, patch, trying)
+          if (why) throw new ToolError(why.endsWith('.') ? why : `${why}.`)
+        }
+        // Before the rest, as nothing of what it's asked for stays when a part can't be done.
+        change(table.name, true)
         for (const cmd of [name && { cmd: 'renameTable', name: table.name, to: name }, alt && { cmd: 'tableAltText', name: name || table.name, alt }]) {
           const out = cmd && e.run<{ error?: string } | null>(cmd)
           if (out && out.error) throw new ToolError(`${out.error}.`)
         }
-        const why = restyled && e.changeTable(on, name || table.name, patch)
-        // Nothing of it stays, or its new name would.
-        if (why && alt) e.run({ cmd: 'tableAltText', name: name || table.name, alt: table.alt })
-        if (why && name) e.run({ cmd: 'renameTable', name, to: table.name })
-        if (why) throw new ToolError(why.endsWith('.') ? why : `${why}.`)
+        change(name || table.name)
       })
       return { text: `Changed the table: ${describeTable(named(name || table.name)!)}.` }
     }
