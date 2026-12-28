@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use super::box_text::BoxPlace;
 use super::drawing_edit::DrawingId;
 use super::fields::{self, chapter_field, fields, same_sequence, sequence, FieldsUpdated, Reference, Shows, Spot};
+use super::index::{EntryAt, EntryDraft, IndexLook};
 use super::para_make::ParaFormat;
 use super::section_edit::ends_section;
 use super::toc::{el, for_raw, next_free, shown_at, tables};
@@ -87,6 +88,26 @@ pub enum RefDraft {
         change: bool,
     },
     RemoveFigures,
+    /// An entry for an index, at what's selected, and with `all`, at the first of it in every paragraph.
+    IndexEntry {
+        #[serde(flatten)]
+        entry: EntryDraft,
+        #[serde(default)]
+        all: bool,
+        /// One that's there, to change.
+        change: Option<EntryAt>,
+    },
+    RemoveIndexEntry {
+        entry: EntryAt,
+    },
+    /// An index, or with `change`, how the caret's is.
+    Index {
+        #[serde(flatten)]
+        look: IndexLook,
+        #[serde(default)]
+        change: bool,
+    },
+    RemoveIndex,
 }
 
 /// How a label's captions are numbered.
@@ -195,6 +216,12 @@ struct References {
     caption: Option<serde_json::Value>,
     reference: Option<serde_json::Value>,
     figures: Option<serde_json::Value>,
+    /// What's marked for an index, and which of it the caret is at.
+    entries: Vec<EntryDraft>,
+    entry: Option<usize>,
+    index: Option<serde_json::Value>,
+    /// The text that's selected.
+    selected: String,
 }
 
 /// Where a caption's label, number and text are in its paragraph.
@@ -282,10 +309,12 @@ impl WordView {
             RefDraft::Bookmark { name } => self.add_bookmark(name),
             RefDraft::RemoveBookmark { name } => self.take_bookmark(name),
             RefDraft::Figures { label, look, change } => self.save_figures(host, label, look, *change),
-            RefDraft::RemoveFigures => self.figures_here().and_then(|nth| {
-                let block = tables(self.blocks(StoryId::Body))[nth].block();
-                self.remove_table(host, block).then_some(())
-            }),
+            RefDraft::RemoveFigures => self.figures_here().and_then(|nth| self.take_table(host, nth)),
+            RefDraft::IndexEntry { entry, change: Some(at), .. } => self.change_entry(at, Some(entry)),
+            RefDraft::IndexEntry { entry, all, change: None } => self.add_entry(entry, *all),
+            RefDraft::RemoveIndexEntry { entry } => self.change_entry(entry, None),
+            RefDraft::Index { look, change } => self.save_index(host, look, *change),
+            RefDraft::RemoveIndex => self.index_here().and_then(|nth| self.take_table(host, nth)),
         };
         // Where the caret ends up, for redo.
         self.history.group_goes_to((self.story, self.sel.clone()));
@@ -293,6 +322,11 @@ impl WordView {
         self.history.seal();
         self.stale = true;
         done.is_some()
+    }
+
+    fn take_table(&mut self, host: &mut dyn Measurer, nth: usize) -> Option<()> {
+        let block = tables(self.blocks(StoryId::Body))[nth].block();
+        self.remove_table(host, block).then_some(())
     }
 
     // ---- captions ----
@@ -416,7 +450,7 @@ impl WordView {
     }
 
     /// Puts `new` in place of a stretch of a paragraph of the open story. The bookmarks in it stay around what's new.
-    fn swap(&mut self, path: &Path, (from, to): (u32, u32), new: Vec<Inline>) -> Vec<edit::Splice> {
+    pub(super) fn swap(&mut self, path: &Path, (from, to): (u32, u32), new: Vec<Inline>) -> Vec<edit::Splice> {
         let mut content = new;
         // (Tracked, they stay where they are.)
         if !self.tracking() {
@@ -825,7 +859,7 @@ impl WordView {
         let holder = Element::new(ns::W, "body").with_child(first).with_child(el("p", &[]).with_child(mark("end")));
         let mut blocks = self.read_markup(&holder)?;
         let caret = blocks.len() as u32;
-        self.put_contents(host, &mut blocks, caret);
+        self.put_contents(host, &mut blocks, caret, |_, _| {});
         Some(())
     }
 
@@ -934,6 +968,10 @@ impl WordView {
                 FiguresLook { bare: lists.bare, links: lists.links, pages: lists.unnumbered.is_none(), right: lists.separator.is_none() };
             out.figures = Some(serde_json::json!({ "label": lists.captions, "look": look, "block": toc.block() }));
         }
+        out.entries = self.entries_said();
+        out.entry = self.entry_here();
+        out.selected = self.selected_words();
+        out.index = self.index_look().map(|(look, block)| serde_json::json!({ "look": look, "block": block }));
         serde_json::to_string(&out).ok()
     }
 

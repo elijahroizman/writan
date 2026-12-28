@@ -10,7 +10,9 @@ import {
   ArrowUpToLine,
   Asterisk,
   Bold,
+  BookA,
   Bookmark,
+  BookmarkPlus,
   Captions,
   CaseUpper,
   Crop,
@@ -415,6 +417,8 @@ function DocxWorkbench({
           'docx.cross-reference': () => openReferenceRef.current('reference'),
           'docx.bookmark': () => openReferenceRef.current('bookmark'),
           'docx.figures': () => openReferenceRef.current('figures'),
+          'docx.index-entry': () => openReferenceRef.current('entry'),
+          'docx.index': () => openReferenceRef.current('index'),
           'docx.math': () => openMathModalRef.current(),
           'docx.track-changes': () => {
             const ed = editorRef.current
@@ -735,18 +739,19 @@ function updateFields(editor: WordEngine | null) {
   void withCommands(editor, 'Writan couldn’t update the fields', (editor) => fieldsUpdated(editor, editor.runAndReveal({ cmd: 'updateFields' })))
 }
 
-function fieldsUpdated(editor: WordEngine, { found, updated, missing, skipped, captions, tables, tablesSkipped }: Record<'found' | 'updated' | 'missing' | 'skipped' | 'captions' | 'tables' | 'tablesSkipped', number>) {
+function fieldsUpdated(editor: WordEngine, { found, updated, missing, skipped, captions, tables, indexes, tablesSkipped }: Record<'found' | 'updated' | 'missing' | 'skipped' | 'captions' | 'tables' | 'indexes' | 'tablesSkipped', number>) {
   const count = (n: number, one: string, many: string) => (n === 1 ? `1 ${one}` : `${n} ${many}`)
   const some = (n: number) => count(n, 'cross-reference', 'cross-references')
   const did = [
     tables ? count(tables, 'table of contents or figures', 'tables of contents or figures') : '',
+    indexes ? count(indexes, 'index', 'indexes') : '',
     captions ? count(captions, 'caption number', 'caption numbers') : '',
     updated ? some(updated) : '',
   ].filter(Boolean)
   const nothing = !found && !tablesSkipped ? 'This document has no fields to update.' : !missing && !skipped && !tablesSkipped ? 'Every field is up to date.' : ''
   const said = [
     did.length ? `Updated ${new Intl.ListFormat('en', { type: 'conjunction' }).format(did)}.` : nothing,
-    tablesSkipped ? `${count(tablesSkipped, 'table of contents uses', 'tables of contents use')} options Writan can’t follow, and ${tablesSkipped === 1 ? 'was' : 'were'} left as ${tablesSkipped === 1 ? 'it is' : 'they are'}. Update ${tablesSkipped === 1 ? 'it' : 'them'} in Word.` : '',
+    tablesSkipped ? `${count(tablesSkipped, 'table or index uses', 'tables or indexes use')} options Writan can’t follow, and ${tablesSkipped === 1 ? 'was' : 'were'} left as ${tablesSkipped === 1 ? 'it is' : 'they are'}. Update ${tablesSkipped === 1 ? 'it' : 'them'} in Word.` : '',
     missing ? `${some(missing)} ${missing === 1 ? 'points' : 'point'} to something that isn’t in the document any more, and ${missing === 1 ? 'keeps its' : 'keep their'} old text. ${missing === 1 ? 'It’s' : 'The first is'} selected.` : '',
     skipped ? `${some(skipped)} couldn’t be updated here. Update ${skipped === 1 ? 'it' : 'them'} in Word.` : '',
   ]
@@ -1137,6 +1142,22 @@ function Inspector({
                 disabled={!pageBreak.isEnabled && !inBox}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => onReference('bookmark')}
+              />
+              <Act
+                icon={<BookmarkPlus size={15} />}
+                label="Index entry"
+                title={withKeys('Mark the selected text for an index', 'docx.index-entry')}
+                disabled={!editor}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => onReference('entry')}
+              />
+              <Act
+                icon={<BookA size={15} />}
+                label="Index"
+                title={withKeys('Index of what’s marked, at the caret', 'docx.index')}
+                disabled={!pageBreak.isEnabled}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => onReference('index')}
               />
               <Act
                 icon={<RefreshCw size={15} />}
