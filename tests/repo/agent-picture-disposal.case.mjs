@@ -26,6 +26,7 @@ function wordEngine() {
   const e = {
     disposed: false,
     inserted: 0,
+    state: {},
     doc: {
       paragraphs: () => JSON.stringify([{ path: [0], text: 'First paragraph.' }]),
       insertImage() {
