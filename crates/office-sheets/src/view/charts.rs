@@ -599,7 +599,7 @@ pub(super) fn plotted(mut chart: Chart, patch: &ChartPatch) -> Option<Chart> {
             let joins = plots.iter().enumerate().find(|(i, p)| *i != own.index && p.kind == kind && p.second == s.second);
             to.grouping = joins.map_or(ChartGrouping::Standard, |(_, p)| p.grouping);
         }
-        if let Some(second) = own.second.filter(|_| s.kind.stacks() || s.kind == ChartKind::Scatter) {
+        if let Some(second) = own.second.filter(|_| !stock && (s.kind.stacks() || s.kind == ChartKind::Scatter)) {
             to.second = second;
             let joins = plots.iter().enumerate().find(|(i, p)| *i != own.index && p.kind == to.kind && p.second == second);
             to.grouping = joins.map_or(to.grouping, |(_, p)| p.grouping);

@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use super::chart_look::{read_look, strokes};
-use super::chart_plots::{self, grouping_code};
+use super::chart_plots::{self, grouping_code, BEFORE_TRENDS};
 use super::{drawings, frames};
 use crate::drawing::{alt, AltText, Fill, Xfrm};
 use crate::formats::common::{rel_attr, PartRels};
@@ -139,8 +139,13 @@ fn set_series(root: &mut Element, chart: &Chart, sheets: Option<&[Sheet]>) {
             (Some((_, g, s)), _) => (*g, s.clone()),
             (None, Some((_, g, like))) => {
                 let mut s = like.clone();
-                for own in ["spPr", "dPt"] {
+                for own in ["spPr", "dPt", "trendline", "errBars"] {
                     s.remove_children(ns::C, own);
+                }
+                for (own, before) in [("spPr", &["idx", "order", "tx"][..]), ("trendline", BEFORE_TRENDS), ("errBars", BEFORE_TRENDS)] {
+                    let made: Vec<Node> = new.children_named(ns::C, own).cloned().map(Node::Element).collect();
+                    let at = insert_after(&s, before).max(insert_after(&s, &["trendline"]));
+                    s.children.splice(at..at, made);
                 }
                 let number = next + (i - there.len()) as u32;
                 for (k, v) in [("idx", number), ("order", i as u32)] {

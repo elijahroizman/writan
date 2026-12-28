@@ -405,6 +405,13 @@ fn every_kind_of_chart_is_the_same_after_saving() {
         }
         assert_eq!(v.charts(0)[0].series.iter().map(|s| s.trends.len() + s.errors.len()).sum::<usize>(), 0);
     }
+    // Saved with an opening price, and then with volume in its place: the bars go, and a tick shows the close.
+    let mut v = filled(&rows);
+    v.add_chart(0, range("A1:E5"), Stock).unwrap();
+    let mut v = SheetsView::open(&v.save().unwrap(), "book.xlsx").unwrap();
+    assert!(v.set_chart(0, 0, &ChartPatch { volume: Some(true), ..Default::default() }));
+    let xml = part(&v.save().unwrap(), "xl/charts/chart1.xml").unwrap();
+    assert!(!xml.contains("upDownBars") && xml.contains("<c:symbol val=\"dot\"/>"), "{xml}");
     // What a kind needs isn't there, so the chart stays as it was.
     let mut v = filled(&rows);
     assert_eq!(v.add_chart(0, range("A1:C5"), Stock), None);

@@ -197,12 +197,12 @@ export default function ChartPanel({ chart, onChange, onDelete }: { chart: Chart
                   <ColorField value={colorOf(i)} onChange={(hex) => onChange({ color: [i, hex] })} />
                 </div>
               ))}
-              {several && (type === 'combo' || fits || barred || combines(series.kind)) && (
+              {several && (fits || barred || combines(series.kind)) && (
                 <SelectField label="Series" value={String(index)} options={chart.series.map((s, i) => ({ value: String(i), label: s.name || `Series ${i + 1}` }))} onChange={(v) => setSelected(Number(v))} />
               )}
               {several && chart.series.every((s) => combines(s.kind)) && <SelectField label="Type" value={series.kind} options={SERIES_KINDS} onChange={(kind) => change({ kind })} />}
               {type === 'combo' && stacks(series.kind) && <Segmented value={series.grouping} onChange={(grouping) => change({ grouping })} options={stackings(series.kind)} />}
-              {several && (stacks(series.kind) || series.kind === 'scatter') && (
+              {several && type !== 'stock' && (stacks(series.kind) || series.kind === 'scatter') && (
                 <BlockRow end={<Switch label="Second axis" checked={series.second} onChange={(second) => change({ second })} />}>Second axis</BlockRow>
               )}
             </Section>

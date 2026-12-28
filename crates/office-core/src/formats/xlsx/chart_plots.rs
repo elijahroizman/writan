@@ -25,11 +25,14 @@ fn is_axis(e: &Element) -> bool {
     e.in_ns(ns::C) && matches!(e.local.as_str(), "catAx" | "valAx" | "dateAx" | "serAx")
 }
 
-/// Whether a plot is on the chart's second pair of axes. Excel lists the first pair's before those.
+/// Whether a plot's values are on the chart's second axis. Excel lists the first pair before the second, and other
+/// apps have both share their categories.
 fn is_second(plot: &Element, group: &Element) -> bool {
+    let id = |g: &Element| axis_of(plot, g, true).and_then(|a| val(a, "axId"));
+    let on = |g: &&Element, id: &str| g.children_named(ns::C, "axId").any(|a| a.attr("val") == Some(id));
     let first = plot.elements().find(|e| is_axis(e)).and_then(|a| val(a, "axId"));
-    let mut ids = group.children_named(ns::C, "axId").filter_map(|a| a.attr("val")).peekable();
-    first.is_some_and(|first| ids.peek().is_some() && ids.all(|id| id != first))
+    let first = first.and_then(|first| plots(plot).find(|g| on(g, first)));
+    first.and_then(id).zip(id(group)).is_some_and(|(first, own)| first != own)
 }
 
 /// The look of a plot of a kind that has several.
@@ -165,7 +168,8 @@ fn read_errors(e: &Element, kind: ChartKind) -> ErrorBars {
 // ---- writing ----
 
 /// What comes before a series' trendlines and error bars.
-const BEFORE_TRENDS: &[&str] = &["idx", "order", "tx", "spPr", "invertIfNegative", "pictureOptions", "marker", "explosion", "dPt", "dLbls"];
+pub(super) const BEFORE_TRENDS: &[&str] =
+    &["idx", "order", "tx", "spPr", "invertIfNegative", "pictureOptions", "marker", "explosion", "dPt", "dLbls"];
 
 /// A line `width` EMUs wide in a color, for something that isn't a series.
 fn line_props(width: &str, color: &str, dash: Option<&str>) -> Element {
@@ -462,11 +466,20 @@ pub(super) fn replot(root: &mut Element, source: &ChartSource, chart: &Chart, sh
                     }
                 }
             }
+            // A stock chart with an opening price has bars from it to the close, and one without has none.
+            if plot.kind == ChartKind::Stock && old.children_named(ns::C, "ser").count() != members.len() {
+                group.remove_children(ns::C, "upDownBars");
+                if let Some(bars) = new.child(ns::C, "upDownBars") {
+                    let at = insert_after(&group, &["dLbls", "dropLines", "hiLowLines"]);
+                    group.children.insert(at, Node::Element(bars.clone()));
+                }
+            }
         } else {
             group.children = new.children.iter().filter(|n| !matches!(n, Node::Element(e) if e.is(ns::C, "ser"))).cloned().collect();
             group.remove_children(ns::C, "axId");
         }
         let at = insert_after(&group, SERIES_HEAD);
+        let new_count = members.len();
         let mut series = Vec::new();
         for (new, i) in new.children_named(ns::C, "ser").zip(members) {
             let mut ser = new.clone();
@@ -481,7 +494,11 @@ pub(super) fn replot(root: &mut Element, source: &ChartSource, chart: &Chart, sh
                 e.set_attr("", "val", idx.to_string());
             }
             if let (Some((g, had)), Some(was)) = (old_series.get(i), read.series.get(i)) {
-                let marks = plot.kind != ChartKind::Radar || plot_kind(olds[*g]).0 == plot.kind && read.variant == chart.variant;
+                let marks = match plot.kind {
+                    ChartKind::Radar => plot_kind(olds[*g]).0 == plot.kind && read.variant == chart.variant,
+                    ChartKind::Stock => olds[*g].children_named(ns::C, "ser").count() == new_count,
+                    _ => true,
+                };
                 keep_look(&mut ser, had, olds[*g], (was, &chart.series[i]), (plot, marks), look.and_then(|l| l.series.get(i)));
                 put_trends(&mut ser, Some((was, had)), &chart.series[i], plot.kind, sheets);
             }
@@ -681,12 +698,10 @@ fn keep_look(
 
 /// The entries its author took out of the legend stay out, by where their series are listed now.
 fn settle_legend(root: &mut Element, source: &ChartSource) {
-    let beside = LegendPosition::beside(source.read_as.legend);
+    // They're numbered for where the legend is now already.
+    let beside = LegendPosition::beside(root.child(ns::C, "chart").and_then(super::chart::legend_position));
     let was = source.look.as_deref().map(|l| (l.legend_order(beside), l.series.len()));
-    let now = read_look(root).map(|l| {
-        let at = root.child(ns::C, "chart").and_then(super::chart::legend_position);
-        (l.legend_order(LegendPosition::beside(at)), l.series.len())
-    });
+    let now = read_look(root).map(|l| (l.legend_order(beside), l.series.len()));
     let Some(legend) = root.child_mut(ns::C, "chart").and_then(|c| c.child_mut(ns::C, "legend")) else { return };
     let (Some((was, count)), Some((now, still))) = (was, now) else { return };
     legend.children.retain_mut(|n| {
