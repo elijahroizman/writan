@@ -3,7 +3,7 @@
 //! made here it's where the sheet is now, after [`NEW_SHEET`], and every step that moves a sheet moves it too ([`follow`]).
 //! A new name is only in the list until [`write`] puts it in the file.
 
-use office_core::model::{Document, Origin, Range};
+use office_core::model::{CellRef, Document, Origin, Range};
 use office_core::xml::{ns, Element, Node};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -59,16 +59,20 @@ pub(super) fn follow(names: &mut Vec<DefinedName>, moved: &Moved) {
     });
 }
 
-/// Whether a formula has cells without the sheet they're on, which only a cell's formula can.
-fn has_bare(e: &Expr) -> bool {
+/// What a cell's formula can say but a name's can't: cells without the sheet they're on, and ones past the end of a sheet,
+/// which read as names.
+fn wrong_cells(e: &Expr) -> Option<&'static str> {
     match e {
-        Expr::Ref(r) => r.sheet.is_none(),
-        Expr::Neg(a) | Expr::Percent(a) => has_bare(a),
-        Expr::Binary(_, a, b) => has_bare(a) || has_bare(b),
-        Expr::Call(_, args) => args.iter().any(has_bare),
-        _ => false,
+        Expr::Ref(r) if r.sheet.is_none() => Some("Say which sheet the cells are on, like Sheet1!$A$1"),
+        Expr::Name(_, name) if CellRef::parse(name).is_some() => Some(PAST_END),
+        Expr::Neg(a) | Expr::Percent(a) => wrong_cells(a),
+        Expr::Binary(_, a, b) => wrong_cells(a).or_else(|| wrong_cells(b)),
+        Expr::Call(_, args) => args.iter().find_map(wrong_cells),
+        _ => None,
     }
 }
+
+const PAST_END: &str = "Those cells are past the end of the sheet";
 
 pub fn answer(v: &mut SheetsView, ask: Ask) -> Result<Value, String> {
     match ask {
@@ -155,16 +159,16 @@ impl SheetsView {
         }
         let range = Range::parse(&text.replace('$', ""));
         if range.is_some_and(|r| r.end.row >= crate::MAX_ROWS || r.end.col >= crate::MAX_COLS) {
-            return Err("Those cells are past the end of the sheet".into());
+            return Err(PAST_END.into());
         }
         if let (Some(r), Some(s)) = (range, self.sheets().get(on)) {
-            let cell = |c: office_core::model::CellRef| format!("${}${}", office_core::model::CellRef::column_name(c.col), c.row + 1);
+            let cell = |c: CellRef| format!("${}${}", CellRef::column_name(c.col), c.row + 1);
             let end = if r.end == r.start { String::new() } else { format!(":{}", cell(r.end)) };
             return Ok(format!("{}{}{end}", formula::write_sheet(&s.name), cell(r.start)));
         }
         let parsed = formula::parse(text).map_err(|_| "That isn’t a range or a formula".to_string())?;
-        if has_bare(&parsed) {
-            return Err("Say which sheet the cells are on, like Sheet1!$A$1".into());
+        if let Some(why) = wrong_cells(&parsed) {
+            return Err(why.into());
         }
         Ok(text.to_string())
     }
@@ -232,8 +236,13 @@ impl SheetsView {
                 let names = crate::names(&self.doc).iter();
                 let own: Vec<usize> = names.filter(|n| n.name.eq_ignore_ascii_case(&from)).filter_map(now).collect();
                 let titles: Vec<String> = self.sheets().iter().map(|s| s.name.clone()).collect();
+                // One can stand for a LAMBDA, but not if Excel has a function like it. A table can be called the same.
+                let function = crate::functions::find_ignoring_case(&from).is_some();
                 let rewrite = |home: Option<usize>, f: &str| {
-                    formula::rename_word(f, &from, &to, |sheet| {
+                    formula::rename_word(f, &from, &to, |sheet, after| {
+                        if after == Some(b'[') || function && after == Some(b'(') {
+                            return false;
+                        }
                         let on = match sheet {
                             Some(title) => match titles.iter().position(|t| t.eq_ignore_ascii_case(title)) {
                                 Some(i) => Some(i),
@@ -278,7 +287,7 @@ impl SheetsView {
 
 #[cfg(test)]
 mod tests {
-    use office_core::model::{CellRef, Kind};
+    use office_core::model::Kind;
 
     use super::*;
 
@@ -378,7 +387,7 @@ mod tests {
         for (called, refers) in [("A1", "A1"), ("two words", "A1"), ("Sales", "A1"), ("Ok", ""), ("Ok", "SUM("), ("Ok", "SUM(A1:A2)")] {
             assert!(v.set_name(None, Some(name(called, None, refers)), 0).is_err(), "{called} {refers}");
         }
-        for (called, refers) in [("true", "A1"), ("Writan.SheetSize", "A1"), ("Ok", "A1048577")] {
+        for (called, refers) in [("true", "A1"), ("Writan.SheetSize", "A1"), ("Ok", "A1048577"), ("Ok", "SUM(Sheet1!A1048577)")] {
             assert!(v.set_name(None, Some(name(called, None, refers)), 0).is_err(), "{called} {refers}");
         }
         v.set_name(None, Some(name("Ok", None, "=SUM(Sheet1!A1:A2)")), 0).unwrap();
