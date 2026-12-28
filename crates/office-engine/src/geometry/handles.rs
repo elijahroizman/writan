@@ -21,7 +21,7 @@ pub fn of(geometry: &Element, w: f64, h: f64) -> Option<Geometry> {
 }
 
 /// The adjustments a geometry sets, as [`preset`] takes them.
-fn adjustments(geometry: &Element) -> Vec<(String, String)> {
+pub(super) fn adjustments(geometry: &Element) -> Vec<(String, String)> {
     let set = |g: &Element| Some((g.attr("name")?.to_string(), g.attr("fmla")?.to_string()));
     geometry.child(ns::A, "avLst").map(|list| list.children_named(ns::A, "gd").filter_map(set).collect()).unwrap_or_default()
 }

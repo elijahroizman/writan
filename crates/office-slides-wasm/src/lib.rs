@@ -57,6 +57,7 @@ enum Cmd {
     Looks { patch: office_slides::view::LooksPatch },
     InsertTextBox,
     InsertShape { preset: String, square: Option<bool>, ends: Option<[bool; 2]> },
+    LineEnd { id: u32, side: usize, x: f64, y: f64, to: Option<(u32, usize)> },
     ChangeShape { preset: String },
     Adjust { id: u32, values: Vec<(String, f64)> },
     InsertTable { rows: u32, cols: u32 },
@@ -410,6 +411,24 @@ impl SlidesDoc {
         json(&self.view.adjustments(id, preset.as_deref()))
     }
 
+    /// What lines can be attached to on the slide shown: `[id, box, [[x, y], …]]` for each shape.
+    #[wasm_bindgen(js_name = lineSites)]
+    pub fn line_sites(&self) -> String {
+        json(&self.view.sites())
+    }
+
+    /// A line with an end (0 or 1) dragged to a point, or attached to a shape's site: its box, and its outline there.
+    #[wasm_bindgen(js_name = lineDragged)]
+    pub fn line_dragged(&self, id: u32, side: usize, x: f64, y: f64, shape: Option<u32>, site: Option<usize>) -> String {
+        json(&self.view.end_dragged(id, side, [x, y], shape.zip(site)))
+    }
+
+    /// The lines that go along when frames (a JSON list of ids) move by (`dx`, `dy`) pixels, as `lineDragged` has one.
+    #[wasm_bindgen(js_name = linesFollowing)]
+    pub fn lines_following(&self, ids: &str, dx: f64, dy: f64) -> String {
+        json(&self.view.following(&serde_json::from_str::<Vec<u32>>(ids).unwrap_or_default(), dx, dy))
+    }
+
     /// The selected table's cells, or the ones selected in it: `{ canMerge, one, borders }`, or `null`.
     #[wasm_bindgen(js_name = tableCells)]
     pub fn table_cells(&self) -> String {
@@ -564,6 +583,7 @@ impl SlidesDoc {
             Cmd::InsertShape { preset, square, ends } => {
                 out = serde_json::json!(v.insert_shape(&preset, square.unwrap_or(false), ends.unwrap_or_default()).to_string());
             }
+            Cmd::LineEnd { id, side, x, y, to } => out = serde_json::json!(v.set_end(id, side, [x, y], to)),
             Cmd::ChangeShape { preset } => v.change_shape(&preset),
             Cmd::Adjust { id, values } => out = serde_json::json!(v.adjust(id, &values)),
             Cmd::InsertTable { rows, cols } => out = serde_json::json!(v.insert_table(rows, cols).to_string()),

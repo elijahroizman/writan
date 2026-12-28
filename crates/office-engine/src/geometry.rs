@@ -2,7 +2,8 @@
 //!
 //! The 187 preset definitions are in `geometry/presets.dat`. Its header records
 //! the source URL and checksum. The table preserves formulas, paths, paint modes,
-//! extrusion flags and text rectangles. The handles are in `geometry/handles.dat`; connection sites are omitted.
+//! extrusion flags and text rectangles. The handles are in `geometry/handles.dat`, and the connection sites in
+//! `geometry/sites.dat`.
 //! `@` starts a preset, `a`/`g` define adjustment/ordinary guides, `r` defines the
 //! text rectangle, and `p` starts a path (w, h, fill, stroke, extrusionOk; `-` means
 //! an omitted size). Uppercase SVG command letters encode the DrawingML commands;
@@ -10,6 +11,7 @@
 //! Each preset is compiled into indexed operands the first time it's drawn, so rendering it again
 //! allocates only the returned paths and their strings. Custom XML uses the same compiler.
 
+pub mod connect;
 mod handles;
 mod warp;
 

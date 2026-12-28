@@ -1057,7 +1057,10 @@ pub(crate) fn merge_slide(base: &Slide, ours: &Slide, theirs: &Slide, prefer: bo
             *f = t.clone();
         }
     }
-    let frames = merge::keyed(&base.frames, &ours_frames, &theirs_frames, |f| f.id, |b, o, t| merge_frame(b, o, t, prefer), prefer)?;
+    // Each shape one of them moved took the lines attached to it along, which is no change to those.
+    let [ours_frames, theirs_frames] = [ours_frames, theirs_frames].map(|side| super::connect::before_following(&base.frames, side));
+    let mut frames = merge::keyed(&base.frames, &ours_frames, &theirs_frames, |f| f.id, |b, o, t| merge_frame(b, o, t, prefer), prefer)?;
+    super::connect::follow(&base.frames, &mut frames, [&|f| f.shape.xfrm.clone(), &|f| f.shape.xfrm.clone()]);
     let timing = crate::timing::merged(base, ours, theirs, &frames, prefer)?;
     let mut slide = Slide { frames, ..meta };
     if timing.is_some() {
@@ -1072,7 +1075,8 @@ fn apart(base: &Slide, ours: &Slide, theirs: &Slide) -> Vec<Frame> {
     let old: HashSet<u32> = base.frames.iter().map(|f| f.id).collect();
     let ours_new: HashMap<u32, &Frame> = ours.frames.iter().filter(|f| !old.contains(&f.id)).map(|f| (f.id, f)).collect();
     let mut next = [base, ours, theirs].iter().map(|s| super::free_id(&s.frames)).max().unwrap_or(2);
-    theirs
+    let mut given = Vec::new();
+    let mut frames: Vec<Frame> = theirs
         .frames
         .iter()
         .map(|f| {
@@ -1081,12 +1085,18 @@ fn apart(base: &Slide, ours: &Slide, theirs: &Slide) -> Vec<Frame> {
                 if f.name == format!("Shape {}", f.id) {
                     f.name = format!("Shape {next}");
                 }
+                given.push((f.id, next));
                 f.id = next;
                 next += 1;
             }
             f
         })
-        .collect()
+        .collect();
+    // Only their own changes attach a line to one of their new shapes.
+    if !given.is_empty() {
+        frames.iter_mut().for_each(|f| super::connect::moved_ids(f, &given));
+    }
+    frames
 }
 
 /// Merges two changes to one frame: whole, or the text in a shape by paragraph when that's all
@@ -1399,6 +1409,81 @@ mod tests {
         room.sync();
         assert_eq!(room.agree()[0].len(), 4 + 5 * 41);
         assert_eq!((height(&room.views[0]), height(&room.views[1])), (b, b));
+    }
+
+    #[test]
+    fn a_line_stays_attached_to_two_shapes_moved_at_once() {
+        let mut host = office_engine::measure::FixedMeasurer::default();
+        let mut room = Room::new(&[&["Title"]], 2);
+        let v = &mut room.views[0];
+        let shapes = [100.0, 400.0].map(|x| {
+            let id = v.insert_shape("rect", true, [false; 2]);
+            v.set_box(&mut host, id, super::super::Boxed { x, y: 100.0, w: 100.0, h: 100.0, ..Default::default() });
+            id
+        });
+        let line = v.insert_shape("line", false, [false; 2]);
+        assert!(v.set_end(line, 0, [0.0; 2], Some((shapes[0], 3))) && v.set_end(line, 1, [0.0; 2], Some((shapes[1], 1))));
+        room.sync();
+        room.views[0].move_frames(&mut host, &[shapes[0]], 0.0, 50.0);
+        room.views[1].move_frames(&mut host, &[shapes[1]], 30.0, 0.0);
+        room.sync();
+        room.agree();
+        let x = room.views[1].frame(line).unwrap().shape.xfrm.clone().unwrap();
+        assert_eq!([x.x, x.y, x.width, x.height].map(|v| v.0 / 9525), [200, 150, 230, 50]);
+        assert!(x.flip_v && !x.flip_h);
+        // One makes it an elbow while the other moves a shape.
+        room.views[0].select_frames(vec![line]);
+        room.views[0].change_shape("bentConnector3");
+        room.views[1].move_frames(&mut host, &[shapes[1]], 0.0, 100.0);
+        room.sync();
+        room.agree();
+        let f = room.views[1].frame(line).unwrap();
+        let x = f.shape.xfrm.clone().unwrap();
+        assert_eq!((f.shape.preset.as_deref(), x.width.0 / 9525, x.height.0 / 9525), (Some("bentConnector3"), 230, 50));
+        // One lets an end go while the other moves the shape at the other end.
+        assert!(room.views[0].set_end(line, 0, [50.0, 20.0], None));
+        room.views[1].move_frames(&mut host, &[shapes[1]], 10.0, 0.0);
+        room.sync();
+        room.agree();
+        let b = super::super::Boxed::of(room.views[1].frame(line).unwrap().shape.xfrm.as_ref().unwrap());
+        let ends = [b.place(0.0, 0.0), b.place(b.w, b.h)].map(|(x, y)| (x.round(), y.round()));
+        assert_eq!(ends, [(50.0, 20.0), (440.0, 250.0)]);
+        // One deletes the line while the other moves a shape.
+        room.views[0].select_frames(vec![line]);
+        room.views[0].delete_frames();
+        // Turned, the shape has the line go another way.
+        let preset = room.views[1].frame(line).unwrap().shape.preset.clone();
+        let at = super::super::Boxed { x: 450.0, y: 300.0, w: 100.0, h: 100.0, rot: 180.0, ..Default::default() };
+        room.views[1].set_box(&mut host, shapes[1], at);
+        assert_ne!(room.views[1].frame(line).unwrap().shape.preset, preset);
+        room.sync();
+        room.agree();
+        assert!(room.views[1].frame(line).is_none());
+        assert_eq!(room.views[0].frame(shapes[1]).unwrap().shape.xfrm.as_ref().unwrap().x.0 / 9525, 450);
+    }
+
+    #[test]
+    fn a_line_and_its_shape_deleted_at_once_are_both_gone() {
+        let mut host = office_engine::measure::FixedMeasurer::default();
+        let mut room = Room::new(&[&["Title"]], 2);
+        let v = &mut room.views[0];
+        let shapes = [100.0, 400.0].map(|x| {
+            let id = v.insert_shape("rect", true, [false; 2]);
+            v.set_box(&mut host, id, super::super::Boxed { x, y: 100.0, w: 100.0, h: 100.0, ..Default::default() });
+            id
+        });
+        let line = v.insert_shape("bentConnector3", false, [false; 2]);
+        // Its markup has an older place than it is in after each of these.
+        assert!(v.set_end(line, 0, [0.0; 2], Some((shapes[0], 3))) && v.set_end(line, 1, [0.0; 2], Some((shapes[1], 1))));
+        room.sync();
+        for (i, id) in [(0, line), (1, shapes[1])] {
+            room.views[i].select_frames(vec![id]);
+            room.views[i].delete_frames();
+        }
+        room.sync();
+        room.agree();
+        let left: Vec<u32> = room.views[1].slides()[0].frames[1..].iter().map(|f| f.id).collect();
+        assert_eq!(left, [shapes[0]]);
     }
 
     #[test]
