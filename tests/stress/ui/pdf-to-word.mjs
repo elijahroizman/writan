@@ -111,26 +111,43 @@ try {
   assert.deepEqual(Object.keys(mathZip.files).filter((name) => name.startsWith('word/media/')), [], 'It has no pictures')
   console.log('PASS formulas become equations')
 
-  // A picture behind the whole page, an icon drawn on it and a few words: the words stay words.
-  const drawing = 'q 612 0 0 792 0 0 cm /Im Do Q 1 0 0 rg 100 700 m 100 712 124 712 124 700 c 124 688 100 688 100 700 c f 0 g BT /F 12 Tf 72 600 Td (Words over a picture) Tj ET'
-  const background = [
-    '%PDF-1.4',
-    '1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj',
-    '2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj',
-    '3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>/XObject<</Im 6 0 R>>>>>>endobj',
-    `4 0 obj<</Length ${drawing.length}>>stream\n${drawing}\nendstream endobj`,
-    '5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj',
-    '6 0 obj<</Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/ASCIIHexDecode/Length 3>>stream\nEE>\nendstream endobj',
-    'trailer<</Root 1 0 R>>',
-    '%%EOF',
-  ].join('\n')
-  const over = await page.evaluate(async (pdf) => {
-    const { pdfToDocx } = await window.__loadPdfOcrTestApi()
-    return Array.from(await pdfToDocx.pdfToDocx({ pdfBytes: new TextEncoder().encode(pdf), title: 'Background' }))
-  }, background)
-  const overXml = await (await JSZip.loadAsync(Buffer.from(over))).file('word/document.xml').async('string')
-  assert.match(text(overXml), /Words over a picture/, 'Words over a picture are words')
-  console.log('PASS words over a picture of the whole page stay words')
+  // A page of `drawing`, with what else `annots` and `more` say, as Word has it.
+  const convertPage = async (drawing, annots = '', more = []) => {
+    const pdf = [
+      '%PDF-1.4',
+      `1 0 obj<</Type/Catalog/Pages 2 0 R${annots && '/AcroForm<</Fields[7 0 R]/DA(/F 12 Tf 0 g)/DR<</Font<</F 5 0 R>>>>>>'}>>endobj`,
+      '2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj',
+      `3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R${annots}/Resources<</Font<</F 5 0 R>>/XObject<</Im 6 0 R>>>>>>endobj`,
+      `4 0 obj<</Length ${drawing.length}>>stream\n${drawing}\nendstream endobj`,
+      '5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj',
+      '6 0 obj<</Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/ASCIIHexDecode/Length 3>>stream\nEE>\nendstream endobj',
+      ...more,
+      'trailer<</Root 1 0 R>>',
+      '%%EOF',
+    ].join('\n')
+    const bytes = await page.evaluate(async (pdf) => {
+      const { pdfToDocx } = await window.__loadPdfOcrTestApi()
+      return Array.from(await pdfToDocx.pdfToDocx({ pdfBytes: new TextEncoder().encode(pdf), title: 'Page' }))
+    }, pdf)
+    return text(await (await JSZip.loadAsync(Buffer.from(bytes))).file('word/document.xml').async('string'))
+  }
+  const words = (at, said) => ` 0 g BT /F 12 Tf 72 ${at} Td (${said}) Tj ET`
+  // A picture behind the whole page, an icon drawn on it and a few words.
+  const icon = '1 0 0 rg 100 700 m 100 712 124 712 124 700 c 124 688 100 688 100 700 c f'
+  assert.match(await convertPage(`q 612 0 0 792 0 0 cm /Im Do Q ${icon}${words(600, 'Words over a picture')}`), /Words over a picture/)
+  // Two big slanted shapes with a word between them.
+  const shapes = '0.8 0.9 1 rg 0 0 m 612 0 l 0 380 l h f 612 792 m 0 792 l 612 412 l h f'
+  assert.match(await convertPage(`${shapes}${words(396, 'Approved')}`), /Approved/)
+  console.log('PASS a page never becomes a picture of its words')
+
+  const field = (rest) => `7 0 obj<</Type/Annot/Subtype/Widget/T(Field)/Rect[80 660 400 690]/DA(/F 12 Tf 0 g)${rest}>>endobj`
+  const form = (rest) => convertPage(words(720, 'A form'), '/Annots[7 0 R]', [field(rest)])
+  assert.match(await form('/FT/Tx/F 4/V(Seen)'), /Seen/)
+  assert.doesNotMatch(await form('/FT/Tx/F 2/V(Secret)'), /Secret/, 'A hidden field stays hidden')
+  assert.doesNotMatch(await form('/FT/Tx/F 32/V(Secret)'), /Secret/)
+  assert.match(await form('/FT/Ch/Ff 131072/F 4/Opt[[(US)(United States)][(CA)(Canada)]]/V(CA)'), /Canada/, 'What a list shows, not its code')
+  assert.match(await form('/FT/Ch/Ff 2097152/F 4/Opt[(First)(Second)(Third)]/V[(First)(Third)]/I[0 2]'), /First, Third/, 'Everything picked')
+  console.log('PASS form fields say what the page shows')
 
   assert.ok(!logs.some((line) => line.startsWith('[pageerror]')), logs.join('\n'))
   console.log('PASS PDF opens as an editable Word document, and a note exports to PDF and Word')

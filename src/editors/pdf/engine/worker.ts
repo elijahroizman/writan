@@ -2148,9 +2148,13 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
   const p = page(key)
   const annots = await annotations(key).catch(() => [] as Annot[])
   const links = annots.flatMap((a) => (a.link?.url ? [{ box: a.box, url: a.link.url }] : []))
-  const fields: LayoutField[] = annots.flatMap(({ field: f, box }) =>
+  // (What a hidden field holds isn't on the page, and isn't to be read.)
+  const unseen = (a: Annot) => ['hidden', 'noView', 'invisible'].some((flag) => (a.raw.flags as readonly string[] | undefined)?.includes(flag))
+  // A list says what's picked in the file's own codes; the page shows the options' names.
+  const shown = (f: Field) => f.options.filter((o) => o.selected).map((o) => o.label).join(', ') || f.value
+  const fields: LayoutField[] = annots.filter((a) => !unseen(a)).flatMap(({ field: f, box }) =>
     f && ['text', 'checkbox', 'radio', 'combo', 'list'].includes(f.kind)
-      ? [{ ...box, kind: f.kind, name: f.name, value: f.password ? '' : f.value, checked: f.checked, multiline: f.multiline, size: f.fontSize, options: f.options.map((o) => o.label) }]
+      ? [{ ...box, kind: f.kind, name: f.name, value: f.password ? '' : shown(f), checked: f.checked, multiline: f.multiline, size: f.fontSize, options: f.options.map((o) => o.label) }]
       : [],
   )
   const pc = ctx().acquirePage(p.index)
@@ -2442,6 +2446,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     const images: { box: Box; scale: number }[] = []
     const shapes: { box: Box; curved: boolean; parts: number }[] = []
     const others: number[] = []
+    const texts: number[] = []
     const pageBox = { x: 0, y: 0, w: p.size.width, h: p.size.height }
     const pageArea = p.size.width * p.size.height
     const seg = scratch(8)
@@ -2519,6 +2524,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
         return
       }
       if (type !== 3) others.push(obj)
+      if (type === 1) texts.push(obj)
       if ((type !== 2 && type !== 3) || !mod.FPDFPageObj_GetBounds(obj, bounds, bounds + 4, bounds + 8, bounds + 12)) return
       const [l, bt, r, t] = [getF(bounds), getF(bounds + 4), getF(bounds + 8), getF(bounds + 12)]
       const [ma, mb, mc, md, me, mf] = toPage
@@ -2686,9 +2692,19 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       if (cells.length && cells.filter((s) => fragments.some((t) => centerIn(s.box, t))).length * 2 > cells.length) return false
       return !isGrid(inner.filter((t) => !t.angle))
     })
+    // A shape or two behind some words is no drawing with labels: it's drawn without the words, which
+    // stay text. (A chart can be as few shapes, with lines across it and numbers along it.)
+    const isBackdrop = (f: (typeof figures)[number]) => {
+      if (f.count + f.blocks > 3 || f.box.w * f.box.h < pageArea * 0.1) return false
+      const near = fragments.filter((t) => overlaps(f.box, t, Math.max(10, t.size * 2.5)))
+      const numbers = near.filter((t) => /^[\s\d.,%$€£+−-]+$/.test(t.spans.map((sp) => sp.text).join('')))
+      return near.length > 0 && numbers.length < 3 && rules.filter((r) => centerIn(f.box, r)).length < 3
+    }
+    const backdrops = figures.filter(isBackdrop)
+    figures = figures.filter((f) => !backdrops.includes(f))
     // Rounded callout boxes that were not taken as figures stay as editable shaded/bordered boxes.
     for (const rb of roundedBoxes) {
-      if (figures.some((f) => overlaps(f.box, rb))) continue
+      if ([...figures, ...backdrops].some((f) => overlaps(f.box, rb))) continue
       const innerChars = fragments.filter((t) => centerIn(rb, t)).reduce((sum, t) => sum + fragTextLen(t), 0)
       if (innerChars >= 10) boxes.push(rb)
     }
@@ -2696,13 +2712,15 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     // and legend swatches close by are part of it. Headings (larger than body text) aren't labels.
     const sizes = fragments.map((t) => t.size).sort((a, b) => a - b)
     const bodySize = sizes[Math.floor(sizes.length / 2)] ?? 12
+    // A figure is never most of a page that has text: that would be a picture of the page.
+    const fits = (box: Box) => box.w * box.h <= pageArea * 0.6 || !fragments.some((t) => centerIn(box, t))
     for (const f of figures) {
       if (f.box.w * f.box.h < 4000) continue
       for (let pass = 0; pass < 2; pass++) {
         const lines = f.box
         for (const t of fragments) {
           const text = t.spans.reduce((all, sp) => all + sp.text, '').trim()
-          if (text.length <= 28 && t.size <= bodySize * 1.15 && overlaps(lines, t, Math.max(10, t.size * 2.5))) {
+          if (text.length <= 28 && t.size <= bodySize * 1.15 && overlaps(lines, t, Math.max(10, t.size * 2.5)) && fits(unionBox(f.box, t))) {
             f.box = unionBox(f.box, t)
           }
         }
@@ -2720,15 +2738,16 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       if (figure === -1) return true
       // What's behind the page isn't part of a drawing on it, or the page's text would be too.
       const both = unionBox(figures[figure].box, pic.box)
-      if (both.w * both.h > pageArea * 0.6 || textIn(both) >= both.w * both.h * 0.15) return true
+      if (!fits(both) || textIn(both) >= both.w * both.h * 0.15) return true
       figures[figure] = { ...figures[figure], box: unionBox(figures[figure].box, pic.box) }
       return false
     })
-    figures = mergeBoxes(figures, 0, (a, b) => ({ box: unionBox(a.box, b.box), count: a.count + b.count, blocks: a.blocks + b.blocks }))
-    figures = mergeFigureRows(figures, fragments, pageArea)
-    // Never a picture of the page and its text: what grew to that is left out, and its text stays.
-    const wordsIn = (box: Box) => fragments.reduce((sum, t) => (centerIn(box, t) ? sum + fragTextLen(t) : sum), 0)
-    figures = figures.filter((f) => f.box.w * f.box.h <= pageArea * 0.6 || wordsIn(f.box) < 25)
+    // Those that would grow to that together stay apart, and the text between them stays text.
+    const together = mergeBoxes(figures, 0, (a, b) => ({ box: unionBox(a.box, b.box), count: a.count + b.count, blocks: a.blocks + b.blocks }))
+    if (together.every((f) => fits(f.box))) figures = together
+    const inRows = mergeFigureRows(figures, fragments, pageArea)
+    if (inRows.every((f) => fits(f.box))) figures = inRows
+    figures = figures.filter((f) => fits(f.box))
 
     const out: LayoutPicture[] = []
     if (withPictures) {
@@ -2742,6 +2761,18 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
         const box = clipToPage(f.box)
         if (box.w < 2 || box.h < 2) continue
         out.push({ box, figure: true, ...renderRegion(pc.pagePtr, box, scaleFor(box, 2)) })
+      }
+      if (backdrops.length) {
+        for (const obj of texts) mod.FPDFPageObj_SetIsActive(obj, false)
+        try {
+          for (const f of backdrops) {
+            const box = clipToPage(f.box)
+            if (box.w < 2 || box.h < 2) continue
+            out.push({ box, figure: false, ...renderRegion(pc.pagePtr, box, scaleFor(box, 2)) })
+          }
+        } finally {
+          for (const obj of texts) mod.FPDFPageObj_SetIsActive(obj, true)
+        }
       }
       if (pictures.length) {
         // Draw only the pictures: the text over them is converted as text.
