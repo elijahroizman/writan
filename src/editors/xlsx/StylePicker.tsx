@@ -1,12 +1,22 @@
-// Excel's styles for tables and PivotTables, as small pictures to pick from.
+// Excel's styles for tables, PivotTables, slicers and timelines, as small pictures to pick from.
 
 import { ChevronDown } from 'lucide-react'
 import { memo, useState } from 'react'
 import { Button } from '../../components/ui'
+import type { SlicerStyle } from '../../engine/sheets/slicer'
 import type { PivotStyle } from '../../engine/sheets/pivot'
 
-/** A small picture of a table in a style. */
-const StylePicture = memo(function StylePicture({ style }: { style: PivotStyle }) {
+type Style = PivotStyle | SlicerStyle
+const StylePicture = memo(function StylePicture({ style }: { style: Style }) {
+  if ('on' in style) {
+    return (
+      <span className="slicer-look" aria-hidden="true">
+        {[style.on, style.off, style.off].map(([fill, , edge], i) => (
+          <span key={i} style={{ background: fill ? `#${fill}` : undefined, borderColor: edge ? `#${edge}` : undefined }} />
+        ))}
+      </span>
+    )
+  }
   const look = ([fill, color]: [string | null, string | null]) => ({ background: fill ?? undefined, color: color ?? undefined })
   return (
     <table className="ed-table-picture" aria-hidden="true">
@@ -24,9 +34,9 @@ const StylePicture = memo(function StylePicture({ style }: { style: PivotStyle }
 })
 
 /** The style picked now, and under it all there are once it's opened. Picking the same one again takes it off. */
-export function StylePicker({ label, value, read, onPick }: { label: string; value: string; read: () => PivotStyle[] | Promise<PivotStyle[]>; onPick: (style: string) => void }) {
-  const [styles, setStyles] = useState<PivotStyle[] | null>(null)
-  const shown = value.replace(/^(Pivot|Table)Style(?=[A-Z][a-z]+\d+$)/, '').replace(/(\d+)$/, ' $1') || 'No style'
+export function StylePicker({ label, value, read, onPick, empty = 'No style' }: { label: string; value: string; empty?: string; read: () => Style[] | Promise<Style[]>; onPick: (style: string) => void }) {
+  const [styles, setStyles] = useState<Style[] | null>(null)
+  const shown = value.replace(/^(Pivot|Table|Slicer|TimeSlicer)Style(?=[A-Z][a-z]+\d+$)/, '').replace(/(\d+)$/, ' $1') || empty
   return (
     <>
       <Button block aria-expanded={!!styles} aria-label={`${label}: ${shown}`} onClick={() => (styles ? setStyles(null) : void Promise.resolve(read()).then(setStyles, () => {}))}>

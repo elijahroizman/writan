@@ -41,19 +41,20 @@ export const SortFilterSection = memo(function SortFilterSection({ engine, actio
   const [row, col] = at.split(',').map(Number)
   const quick = (desc: boolean) => actions.sort([{ col: engine.state.anchor[1], desc }])
   return (
-    <Section title="Sort and filter">
+    <Section title={csv ? 'Sort' : 'Sort and filter'}>
       <ActGrid fit>
-        <Act icon={<ArrowDownAZ size={15} />} label="Sort A to Z" title="Sort the rows by the selected column, smallest or first letter first" onClick={() => quick(false)} />
-        <Act icon={<ArrowDownZA size={15} />} label="Sort Z to A" title="Sort the rows by the selected column, largest or last letter first" onClick={() => quick(true)} />
+        <Act icon={<ArrowDownAZ size={15} />} label="Sort A to Z" title="Sort rows by this column, lowest first" onClick={() => quick(false)} />
+        <Act icon={<ArrowDownZA size={15} />} label="Sort Z to A" title="Sort rows by this column, highest first" onClick={() => quick(true)} />
         <Act icon={<ArrowUpDown size={15} />} label="Sort by…" title="Sort by more than one column" onClick={actions.openSort} />
-        <Act
-          icon={<Funnel size={15} />}
-          label="Filter"
-          active={on}
-          disabled={csv}
-          title={csv ? 'CSV files hold only cells. Save as an Excel workbook to filter.' : on ? 'Take the filter buttons away and show every row' : 'Put filter buttons on the first row of these cells'}
-          onClick={actions.toggleFilter}
-        />
+        {!csv && (
+          <Act
+            icon={<Funnel size={15} />}
+            label="Filter"
+            active={on}
+            title={on ? 'Remove filters and show all rows' : 'Add filter buttons to the first row'}
+            onClick={actions.toggleFilter}
+          />
+        )}
         {active && <Act icon={<FunnelX size={15} />} label="Show all" title="Clear every column’s filter" onClick={() => actions.clearFilter(row, col)} />}
         {active && <Act icon={<RotateCw size={15} />} label="Reapply" title="Filter again after changing cells" onClick={() => actions.reapplyFilter(row, col)} />}
       </ActGrid>
@@ -94,7 +95,7 @@ export function FilterMenu({ engine, row, col, anchor, actions, onClose }: { eng
       numeric={info.numeric}
       active={info.active}
       clear="Clear this column’s filter"
-      note={info.other ? 'This column has a kind of filter Writan can’t change, such as one by color. What you pick here replaces it.' : undefined}
+      note={info.other ? 'Writan can’t edit this filter. Choosing a new one replaces it.' : undefined}
       conditions={CONDITIONS}
       condition={info.condition}
       onSort={(desc) => actions.sort([{ col, desc }], { row })}

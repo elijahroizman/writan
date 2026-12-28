@@ -87,6 +87,11 @@
   height: 28px;
 }
 
+/* The theme picker only needs its negative margins beside a hex field. */
+.block-tools > .theme-colors {
+  margin: 0;
+}
+
 .block-count {
   color: var(--fg-faint);
   font-size: 12px;
@@ -281,6 +286,33 @@
 .act-grid.three .act {
   gap: 6px;
   padding: 0 5px;
+}
+
+/* Keep the Office inspectors' action labels readable as the pane narrows. */
+.sidebar-scroll:is([data-editor='docx'], [data-editor='xlsx'], [data-editor='pptx']) {
+  container: office / inline-size;
+}
+
+@container office (width < 264px) {
+  .act-grid:not(.one) .act {
+    gap: 4px;
+    padding-inline: 3px;
+  }
+}
+
+@container office (width < 240px) {
+  .act-grid:not(.one, .three) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .color-dots:not(.named) {
+    gap: 4px;
+    padding-inline: 3px;
+  }
+
+  .block-tools {
+    gap: 0;
+  }
 }
 
 /* A column of the sidebar that isn't a titled Section: PDF's Pages and Outline switch. */

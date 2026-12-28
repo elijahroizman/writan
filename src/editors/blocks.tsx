@@ -56,14 +56,14 @@ export function Tools({ children, label }: { children: ReactNode; label?: string
 }
 
 /** Copies the selection's formatting for the next one. A double-click keeps it on until it's clicked again or Escape. */
-export function FormatPainter({ engine, disabled }: { engine: Painted | null; disabled?: boolean }) {
+export function FormatPainter({ engine }: { engine: Painted | null }) {
   const on = usePainter((s) => !!engine && s.painting?.kind === engine.kind)
   return (
     <IconButton
       label="Format painter"
       title="Format painter (double-click to keep it on)"
       active={on}
-      disabled={!engine || disabled}
+      disabled={!engine}
       onMouseEnter={() => void engine?.loadCommands().catch(() => {})}
       onMouseDown={(e) => e.preventDefault() /* keep the selection */}
       onClick={(e) => {

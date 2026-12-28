@@ -14,6 +14,7 @@ try {
 
   await run({ cmd: 'setActive', index: 1 })
   const panel = section('Footers')
+  await panel.getByRole('button', { name: 'Footers' }).click()
   await panel.getByRole('switch', { name: 'Slide number' }).click()
   await panel.getByRole('switch', { name: 'Date' }).click()
   await panel.getByLabel('Footer text').fill('Draft')
