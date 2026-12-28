@@ -204,6 +204,7 @@ impl SlidesView {
         let mut after = before.clone();
         f(&mut after);
         follow_text(&before, &mut after);
+        self.follow_lines(&before, &mut after);
         super::comments::follow_cells(&before, &mut after);
         crate::timing::follow(&before, &mut after);
         // Origins never make two slides unequal, so a change only to a frame's XML (a crop that
@@ -1070,7 +1071,7 @@ impl SlidesView {
             let from: Vec<u32> = copies.iter().map(|f| f.id).collect();
             let animated = crate::timing::copied(s, &from, &mut |id| Some(id.to_string()));
             let mut ids_alloc = IdAlloc::from_frames(&s.frames, seed);
-            let copies: Vec<Frame> = copies
+            let mut copies: Vec<Frame> = copies
                 .into_iter()
                 .map(|mut f| {
                     renumber(&mut f, &mut ids_alloc);
@@ -1082,6 +1083,7 @@ impl SlidesView {
                     f
                 })
                 .collect();
+            copies.iter_mut().for_each(|f| super::connect::renamed(f, &ids_alloc.given));
             s.frames.extend(copies);
             crate::timing::paste(s, &animated, &new_ids, &mut |id| Some(id.to_string()));
         });
@@ -1308,6 +1310,8 @@ impl SlidesView {
                 new_ids.push(f.id);
                 s.frames.push(f);
             }
+            let pasted = s.frames.iter_mut().filter(|f| new_ids.contains(&f.id));
+            pasted.for_each(|f| super::connect::renamed(f, &ids_alloc.given));
             crate::timing::paste(s, &animations, &new_ids, &mut |id| Some(media_ref(remap.get(from_media_ref(id)?)?)));
         });
         self.end_group();
@@ -2966,6 +2970,8 @@ pub(super) fn xfrm_of(b: &Boxed) -> Xfrm {
 struct IdAlloc {
     used: BTreeSet<u32>,
     next: u32,
+    /// The ids copies had, and have now.
+    given: Vec<(u32, u32)>,
 }
 
 impl IdAlloc {
@@ -2981,7 +2987,7 @@ impl IdAlloc {
         let mut used = BTreeSet::new();
         collect(frames, &mut used);
         let next = new_frame_id(frames, seed);
-        Self { used, next }
+        Self { used, next, given: Vec::new() }
     }
 
     fn alloc(&mut self) -> u32 {
@@ -2996,7 +3002,9 @@ impl IdAlloc {
 
 /// Gives a frame (and a group's frames) new ids that don't collide with existing ones.
 fn renumber(f: &mut Frame, ids: &mut IdAlloc) {
-    f.id = ids.alloc();
+    let id = ids.alloc();
+    ids.given.push((f.id, id));
+    f.id = id;
     f.origin = strip_ids(&f.origin);
     if let FrameContent::Group { frames } = &mut f.content {
         for c in frames {

@@ -274,3 +274,22 @@
   height: calc(3px * var(--sc-px, 1));
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='3'%3E%3Cpath d='M0 2.5 1.5 .5 3 2.5 4.5 .5 6 2.5' fill='none' stroke='%23e5484d' stroke-width='1'/%3E%3C/svg%3E") repeat-x left bottom / calc(6px * var(--sc-px, 1)) calc(3px * var(--sc-px, 1));
 }
+
+/* Where a line's end attaches to a shape, and an end that is attached: green, as in Office. */
+.sc-handle.end {
+  cursor: crosshair;
+}
+
+.sc-handle.end.attached {
+  background: #37b24d;
+}
+
+.sc-site {
+  position: absolute;
+  border-radius: 50%;
+  background: #868e96;
+}
+
+.sc-site.on {
+  background: #37b24d;
+}

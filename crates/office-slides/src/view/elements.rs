@@ -93,6 +93,9 @@ pub struct Element {
     pub preset: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub adjust: Vec<(String, f64)>,
+    /// The shapes a line's ends are attached to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attached: Option<[Option<String>; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub table: Option<TableInfo>,
     /// All the frame's text, paragraphs on their own lines.
@@ -330,6 +333,7 @@ fn element(d: &mut Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map, part: Optio
         text_style,
         shape_style,
         preset: super::shapes::preset_of(f),
+        attached: Some(super::connect::attached(f).map(|a| a.map(|(id, _)| id.to_string()))).filter(|a| *a != [None, None]),
         adjust: super::shapes::set_adjustments(f),
         table,
         text: f.paragraphs().iter().map(|p| p.plain_text()).collect::<Vec<_>>().join("\n"),

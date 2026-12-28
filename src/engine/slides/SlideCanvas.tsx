@@ -18,7 +18,7 @@ import { useDarkPage } from '../pageColors'
 import { useCaretBlink } from '../caretBlink'
 import { cursorFor, handlePlace, HANDLES, resized, turnedTo, type HandleName } from '../frame'
 import { usePhotos } from './photos'
-import type { Adjusting, Box, Element, SlideComment, SlidesEngine } from './engine'
+import type { Adjusting, Box, Element, LinePreview, LineSites, SlideComment, SlidesEngine } from './engine'
 import { CommentMarks, type CommentMarksProps } from './CommentMarks'
 import { DESIGNS } from './engine'
 import type { SlideSpelling } from './spelling'
@@ -55,7 +55,8 @@ const NO_COMMENTS: SlideComment[] = []
 const NO_ELEMENTS: Element[] = []
 
 type Drag =
-  | { kind: 'move'; ids: string[]; x0: number; y0: number; dx: number; dy: number; moved: boolean }
+  | { kind: 'move'; ids: string[]; x0: number; y0: number; dx: number; dy: number; moved: boolean; lines: LinePreview[] }
+  | { kind: 'end'; id: string; side: 0 | 1; shapes: LineSites[]; over: LineSites | null; at: { x: number; y: number; to: [string, number] | null } | null; next: LinePreview | null }
   | { kind: 'resize'; box: Box; handle: HandleName; x0: number; y0: number; next: Box; keep: boolean }
   | { kind: 'rotate'; box: Box; rot: number }
   | { kind: 'adjust'; id: string; handle: number; next: Adjusting | null }
@@ -197,6 +198,8 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
     for (const el of els) {
       const moving = drag?.kind === 'move' && drag.moved && drag.ids.includes(el.dataset.id!)
       el.style.translate = moving ? `${drag.dx}px ${drag.dy}px` : ''
+      const redrawn = drag?.kind === 'move' ? drag.lines.some((l) => l.id === el.dataset.id) : drag?.kind === 'end' && !!drag.next && drag.id === el.dataset.id
+      el.style.visibility = redrawn ? 'hidden' : ''
     }
   }, [drag, html])
 
@@ -212,6 +215,11 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
     const adjust = target.closest<HTMLElement>('[data-adjust]')?.dataset.adjust
     if (adjust && st.boxes.length === 1) {
       setDrag({ kind: 'adjust', id: st.boxes[0].id, handle: Number(adjust), next: null })
+      return
+    }
+    const end = target.closest<HTMLElement>('[data-end]')?.dataset.end
+    if (end && st.boxes.length === 1) {
+      setDrag({ kind: 'end', id: st.boxes[0].id, side: end === '1' ? 1 : 0, shapes: engine.lineSites(), over: null, at: null, next: null })
       return
     }
     const handle = target.closest<HTMLElement>('[data-handle]')?.dataset.handle as HandleName | 'rot' | undefined
@@ -250,7 +258,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
       }
       if (!additive && onOpenFrame?.(hit)) return
     }
-    if (hit && !additive) setDrag({ kind: 'move', ids: engine.state.frames, x0: p.x, y0: p.y, dx: 0, dy: 0, moved: false })
+    if (hit && !additive) setDrag({ kind: 'move', ids: engine.state.frames, x0: p.x, y0: p.y, dx: 0, dy: 0, moved: false, lines: [] })
     else if (!hit) setDrag({ kind: 'marquee', x0: p.x, y0: p.y, x1: p.x, y1: p.y, additive })
   }
 
@@ -258,6 +266,11 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
     if (!drag) return
     let raf = 0
     let pending: { clientX: number; clientY: number; shiftKey: boolean } | null = null
+    // What letting go reads, which may be before the next render.
+    const set = (next: Drag) => {
+      dragRef.current = next
+      setDrag(next)
+    }
     const flush = () => {
       raf = 0
       const ev = pending
@@ -270,26 +283,34 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
         case 'move': {
           const dx = p.x - d.x0
           const dy = p.y - d.y0
-          setDrag({ ...d, dx, dy, moved: d.moved || Math.hypot(dx, dy) * px > 3 })
+          const moved = d.moved || Math.hypot(dx, dy) * px > 3
+          set({ ...d, dx, dy, moved, lines: moved ? engine.linesFollowing(d.ids, dx, dy) : [] })
           break
         }
         case 'resize':
-          setDrag({ ...d, next: resized(d.box, d.handle, p.x - d.x0, p.y - d.y0, ev.shiftKey || isPicture(engine, d.box.id)) })
+          set({ ...d, next: resized(d.box, d.handle, p.x - d.x0, p.y - d.y0, ev.shiftKey || isPicture(engine, d.box.id)) })
           break
         case 'rotate': {
-          setDrag({ ...d, rot: turnedTo(d.box, p.x, p.y, ev.shiftKey) })
+          set({ ...d, rot: turnedTo(d.box, p.x, p.y, ev.shiftKey) })
+          break
+        }
+        case 'end': {
+          const { over, site } = siteAt(d.shapes, p.x, p.y, 14 / px)
+          const [x, y] = over && site !== null ? over[2][site] : [p.x, p.y]
+          const to: [string, number] | null = over && site !== null ? [over[0], site] : null
+          set({ ...d, over, at: { x, y, to }, next: engine.lineDragged(d.id, d.side, x, y, to) })
           break
         }
         case 'adjust':
-          setDrag({ ...d, next: engine.adjusting(d.handle, p.x, p.y) })
+          set({ ...d, next: engine.adjusting(d.handle, p.x, p.y) })
           break
         case 'marquee':
-          setDrag({ ...d, x1: p.x, y1: p.y })
+          set({ ...d, x1: p.x, y1: p.y })
           break
         case 'text':
           // Until it moves, a double-click keeps the word it picked.
           if (!d.moved && Math.hypot(p.x - d.x0, p.y - d.y0) * px <= 3) break
-          if (!d.moved) setDrag({ ...d, moved: true })
+          if (!d.moved) set({ ...d, moved: true })
           run({ cmd: 'textDrag', x: p.x, y: p.y })
           break
       }
@@ -311,6 +332,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
       if (d.kind === 'move' && d.moved) run({ cmd: 'moveFrames', ids: d.ids.map(Number), dx: d.dx, dy: d.dy })
       else if (d.kind === 'resize' && d.next !== d.box) run({ cmd: 'setBox', id: Number(d.box.id), x: d.next.x, y: d.next.y, w: d.next.w, h: d.next.h, rot: d.box.rot })
       else if (d.kind === 'rotate') run({ cmd: 'setBox', id: Number(d.box.id), x: d.box.x, y: d.box.y, w: d.box.w, h: d.box.h, rot: d.rot })
+      else if (d.kind === 'end' && d.at) run({ cmd: 'lineEnd', id: Number(d.id), side: d.side, x: d.at.x, y: d.at.y, to: d.at.to && [Number(d.at.to[0]), d.at.to[1]] })
       else if (d.kind === 'adjust' && d.next) run({ cmd: 'adjust', id: Number(d.id), values: d.next.values })
       else if (d.kind === 'marquee' && (Math.abs(d.x1 - d.x0) > 2 || Math.abs(d.y1 - d.y0) > 2)) run({ cmd: 'selectIn', x0: d.x0, y0: d.y0, x1: d.x1, y1: d.y1, additive: d.additive })
       else if (d.kind === 'text' && d.moved) {
@@ -542,7 +564,10 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
   const boxes = drag?.kind === 'resize' ? st.boxes.map((b) => (b.id === drag.box.id ? drag.next : b)) : drag?.kind === 'rotate' ? st.boxes.map((b) => (b.id === drag.box.id ? { ...b, rot: drag.rot } : b)) : st.boxes
   const moveOffset = drag?.kind === 'move' && drag.moved ? { dx: drag.dx, dy: drag.dy } : { dx: 0, dy: 0 }
   const adjusting = drag?.kind === 'adjust' ? drag.next : null
-  const flipped = boxes.length === 1 && st.handles.length > 0 ? engine.elements.find((x) => x.id === boxes[0].id) : null
+  const only = boxes.length === 1 ? engine.elements.find((x) => x.id === boxes[0].id) : null
+  // A line has a handle at each end instead of a box's.
+  const line = only?.type === 'connector' && /^line$|Connector/.test(only.preset ?? '') ? only : null
+  const lines = drag?.kind === 'move' ? drag.lines : drag?.kind === 'end' && drag.next ? [drag.next] : []
   const text = st.text
   const caret = text?.caret
   const overFrame = frameOverlay && canvasState.overFrame
@@ -600,16 +625,25 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
             <div
               key={b.id}
               className={`sc-box ${st.editing === b.id ? 'editing' : ''}`}
-              style={{ left: b.x + moveOffset.dx, top: b.y + moveOffset.dy, width: b.w, height: b.h, rotate: `${b.rot}deg`, borderWidth: 1.5 / px }}
+              style={{ left: b.x + moveOffset.dx, top: b.y + moveOffset.dy, width: b.w, height: b.h, rotate: `${b.rot}deg`, borderWidth: 1.5 / px, ...(line && { borderColor: 'transparent' }) }}
             >
-              {boxes.length === 1 && !st.editing && (
+              {boxes.length === 1 && !st.editing && drag?.kind !== 'end' && (
                 <>
-                  {HANDLES.map((h) => (
+                  {line &&
+                    ([0, 1] as const).map((side) => (
+                      <div
+                        key={side}
+                        className={`sc-handle end ${line.attached?.[side] ? 'attached' : ''}`}
+                        data-end={side}
+                        style={{ left: (side === 1) !== line.flipHorizontal ? b.w : 0, top: (side === 1) !== line.flipVertical ? b.h : 0, width: 9 / px, height: 9 / px, margin: `${-5 / px}px 0 0 ${-5 / px}px`, borderWidth: 1.5 / px }}
+                      />
+                    ))}
+                  {!line && HANDLES.map((h) => (
                     <div key={h} className="sc-handle" data-handle={h} style={{ ...handlePlace(h, b.w, b.h), width: 9 / px, height: 9 / px, margin: `${-5 / px}px 0 0 ${-5 / px}px`, borderWidth: 1.5 / px, cursor: `${cursorFor(h, b.rot)}` }} />
                   ))}
-                  <div className="sc-rotate" data-handle="rot" style={{ top: -26 / px, width: 11 / px, height: 11 / px, marginLeft: -6 / px, borderWidth: 1.5 / px }} />
+                  {!line && <div className="sc-rotate" data-handle="rot" style={{ top: -26 / px, width: 11 / px, height: 11 / px, marginLeft: -6 / px, borderWidth: 1.5 / px }} />}
                   {drag?.kind !== 'resize' && (
-                    <div className="sc-adjusts" style={{ scale: `${flipped?.flipHorizontal ? -1 : 1} ${flipped?.flipVertical ? -1 : 1}` }}>
+                    <div className="sc-adjusts" style={{ scale: `${only?.flipHorizontal ? -1 : 1} ${only?.flipVertical ? -1 : 1}` }}>
                       {adjusting && (
                         <svg>
                           <path d={adjusting.path} strokeWidth={1.5 / px} />
@@ -624,6 +658,17 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
               )}
             </div>
           ))}
+          {lines.map((l) => (
+            <div key={l.id} className="sc-adjusts" data-line={l.id} style={{ inset: 'auto', left: l.x, top: l.y, width: l.w, height: l.h, rotate: `${l.rot}deg`, scale: `${l.flipH ? -1 : 1} ${l.flipV ? -1 : 1}` }}>
+              <svg>
+                <path d={l.path} strokeWidth={1.5 / px} />
+              </svg>
+            </div>
+          ))}
+          {drag?.kind === 'end' &&
+            drag.over?.[2].map(([x, y], i) => (
+              <div key={i} className={`sc-site ${drag.at?.to?.[1] === i ? 'on' : ''}`} style={{ left: x, top: y, width: 8 / px, height: 8 / px, margin: `${-4 / px}px 0 0 ${-4 / px}px` }} />
+            ))}
           {spelling?.slide === canvasState.slideId && (!drag || drag.kind === 'text' || drag.kind === 'marquee') && (
             <div className="sc-spelling" style={{ ['--sc-px' as string]: 1 / px }}>
               {spelling.boxes.map((b) => (
@@ -774,6 +819,20 @@ function slideKey(e: React.KeyboardEvent, active: number, count: number, picked:
       return count - 1
   }
   return null
+}
+
+/** The front shape at a point or not further than `near` from it, and which of its sites is that near. */
+function siteAt(shapes: LineSites[], x: number, y: number, near: number): { over: LineSites | null; site: number | null } {
+  const over = shapes.findLast(([, b, sites]) => {
+    const a = (-b.rot * Math.PI) / 180
+    const [dx, dy] = [x - b.x - b.w / 2, y - b.y - b.h / 2]
+    const inside = Math.abs(dx * Math.cos(a) - dy * Math.sin(a)) <= b.w / 2 + near && Math.abs(dx * Math.sin(a) + dy * Math.cos(a)) <= b.h / 2 + near
+    return inside || sites.some((s) => Math.hypot(s[0] - x, s[1] - y) <= near)
+  })
+  if (!over) return { over: null, site: null }
+  const far = over[2].map((s) => Math.hypot(s[0] - x, s[1] - y))
+  const least = Math.min(...far)
+  return { over, site: least <= near ? far.indexOf(least) : null }
 }
 
 function isPicture(engine: SlidesEngine, id: string) {
