@@ -1,5 +1,5 @@
 // What goes with an animation: its sound, what becomes of the shape afterwards, and charts and diagrams that come
-// in by their parts. Set in the inspector, then played in the slideshow. SHOTS=dir saves screenshots.
+// in by their parts, played in the slideshow. SHOTS=dir saves screenshots.
 // node tests/stress/ui/slides-animation-parts.mjs   (ENGINE=webkit for WebKit)
 import { resolve } from 'node:path'
 import JSZip from 'jszip'
@@ -85,17 +85,19 @@ try {
       return { visible: style.visibility !== 'hidden', fill: filled }
     }, [String(id), part])
 
-  // Afterwards.
-  await select(star)
-  await add('Entrance')
-  await choose('After', 'Recolor on next click')
-  check('a shape can change color afterwards', (await effects())[0].after?.color === 'A6A6A6', JSON.stringify((await effects())[0].after))
-  await section.getByPlaceholder('Color afterwards').fill('#FF0000')
-  await page.keyboard.press('Enter')
-  check('to any color', (await effects())[0].after?.color === 'FF0000', JSON.stringify((await effects())[0].after))
-  await select(box)
-  await add('Entrance')
-  await choose('After', 'Hide')
+  // Afterwards, as a file can have it: the first turns red with the next click, and the second hides once it has played.
+  await page.evaluate(([star, box]) => {
+    const e = window.__slides
+    const target = '<p:tgtEl><p:spTgt/></p:tgtEl>'
+    const named = (name) => `<p:attrNameLst><p:attrName>${name}</p:attrName></p:attrNameLst>`
+    const follow = (rel, starts = '') => `<p:cTn dur="1" fill="hold" display="0" masterRel="${rel}" afterEffect="1">${starts}</p:cTn>${target}`
+    const fade = (follows) =>
+      `<p:cTn xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" presetID="10" presetClass="entr" presetSubtype="0" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:set><p:cBhvr><p:cTn dur="1" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst></p:cTn>${target}${named('style.visibility')}</p:cBhvr><p:to><p:strVal val="visible"/></p:to></p:set><p:animEffect transition="in" filter="fade"><p:cBhvr><p:cTn dur="500"/>${target}</p:cBhvr></p:animEffect></p:childTnLst><p:subTnLst>${follows}</p:subTnLst></p:cTn>`
+    const dims = `<p:animClr clrSpc="rgb" dir="cw"><p:cBhvr override="childStyle">${follow('nextClick')}${named('ppt_c')}</p:cBhvr><p:to><a:srgbClr val="FF0000"/></p:to></p:animClr>`
+    const hides = `<p:set><p:cBhvr>${follow('sameClick', '<p:stCondLst><p:cond evt="end" delay="0"><p:tn val="effect"/></p:cond></p:stCondLst>')}${named('style.visibility')}</p:cBhvr><p:to><p:strVal val="hidden"/></p:to></p:set>`
+    e.animate(0, { do: 'add', frame: Number(star), markup: fade(dims) })
+    e.animate(0, { do: 'add', frame: Number(box), markup: fade(hides) })
+  }, [star, box])
 
   // Open a file that already plays a sound on the first effect and stops it on the second.
   await page.evaluate((bytes) => {
@@ -110,6 +112,7 @@ try {
   await select(star)
   await section.getByText('Plays Tada.wav').waitFor()
   check('the imported sound is shown without a sound picker', !(await field('Sound').count()))
+  check('and so is what follows it', (await effects())[0].after?.color === 'FF0000' && !(await field('After').count()) && !(await field('Text').count()), JSON.stringify((await effects())[0].after))
   if (shots) await shot(page, `${shots}/slides-animation-parts-fields.png`)
 
   await present()

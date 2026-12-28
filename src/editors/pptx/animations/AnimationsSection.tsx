@@ -1,13 +1,11 @@
-import { ArrowDown, ArrowLeftRight, ArrowUp, Clock, LogIn, LogOut, Play, Plus, Sparkles, Spline, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, Clock, LogIn, LogOut, Play, Plus, Sparkles, Spline, Trash2 } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ColorField, Hint, IconButton, LinkButton, NumberField, PopoverMenu, Section, SelectField, Switch } from '../../../components/ui'
 import { useEngineSelector } from '../../../engine/selector'
-import type { AfterAnimation, AnimationBuild, AnimationOp, AnimationSequence, EffectPlace, Element, SlideEffect, SlidesEngine } from '../../../engine/slides/engine'
+import type { AnimationBuild, AnimationOp, AnimationSequence, EffectPlace, Element, SlideEffect, SlidesEngine } from '../../../engine/slides/engine'
 import { showError } from '../../../lib/platform'
 import { Act, ActGrid, BlockRow, Tools } from '../../blocks'
 import { alongPath, amountOf, CLASSES, choiceOf, colorOf, effectLabel, kindOf, kindsOf, markupOf, type EffectClass, type EffectKind } from './catalog'
-import { themed } from './colors'
-import { readPath, reversedPath, writePath } from './motionPath'
 import { pickedRow, placesAfter, rowsOf, type AnimatingProps, type Row } from './rows'
 
 const ICONS: Record<EffectClass, typeof LogIn> = { entr: LogIn, emph: Sparkles, exit: LogOut, path: Spline }
@@ -26,12 +24,6 @@ const DIAGRAM_BUILDS: { value: AnimationBuild; label: string }[] = [
   { value: 'whole', label: 'All at once' },
   { value: 'each', label: 'One by one' },
   { value: 'level', label: 'By level' },
-]
-const AFTERWARDS: { value: AfterAnimation['do']; label: string }[] = [
-  { value: 'none', label: 'No change' },
-  { value: 'dim', label: 'Recolor on next click' },
-  { value: 'hide', label: 'Hide' },
-  { value: 'hideNext', label: 'Hide on next click' },
 ]
 const NO_LIST: AnimationSequence[] = []
 
@@ -222,7 +214,6 @@ function EffectFields({ engine, row, els, change, onDraw }: {
   // One that's done at once has no length to set.
   const instant = effect.durationMs <= 1 && (!kind || kind.ms === 0)
   const custom = cls === 'path' && effect.preset === 0
-  const after = effect.after ?? { do: 'none' }
   return (
     <>
       <SelectField
@@ -250,14 +241,6 @@ function EffectFields({ engine, row, els, change, onDraw }: {
       {(paragraphs > 1 || effect.paragraphs) && (
         <BlockRow end={<Switch label="By paragraph" checked={!!effect.paragraphs} onChange={(each) => change(places, [(on) => ({ do: 'paragraphs', on, each })], true)} />}>By paragraph</BlockRow>
       )}
-      {text && !instant && !effect.path && (
-        <SelectField
-          label="Text"
-          value={effect.pieces ?? 'whole'}
-          options={[{ value: 'whole', label: 'All at once' }, { value: 'words', label: 'By word' }, { value: 'letters', label: 'By letter' }]}
-          onChange={(pieces) => change(places, [(on) => ({ do: 'set', on, pieces: pieces as 'whole' | 'words' | 'letters' })], true)}
-        />
-      )}
       {(el?.type === 'chart' || el?.diagram) && (
         <SelectField
           label={el.diagram ? 'Diagram' : 'Chart'}
@@ -266,16 +249,8 @@ function EffectFields({ engine, row, els, change, onDraw }: {
           onChange={(by) => change(places, [(on) => ({ do: 'build', on, by: by as AnimationBuild })], true)}
         />
       )}
-      {effect.pieces && <NumberField label={effect.pieces === 'words' ? 'Between words' : 'Between letters'} suffix="%" step={5} min={0} max={1000} value={effect.gap ?? 0} onCommit={(gap) => set({ gap })} />}
-      <SelectField label="After" value={after.do} options={AFTERWARDS} onChange={(v) => set({ after: v === 'dim' ? { do: v, color: 'A6A6A6' } : ({ do: v } as AfterAnimation) })} />
-      {after.do === 'dim' && <ColorField value={themed(after.color, engine.theme)} label="Color afterwards" onChange={(color) => set({ after: { do: 'dim', color } })} />}
       {effect.sound?.do === 'play' && <Hint as="p">Plays {effect.sound.name || 'a sound'}</Hint>}
       {effect.sound?.do === 'stop' && <Hint as="p">Stops the previous sound</Hint>}
-      {effect.path && (
-        <ActGrid columns={1}>
-          <Act icon={<ArrowLeftRight size={15} />} label="Reverse path" onClick={() => change(places, [(on) => ({ do: 'set', on, path: writePath(reversedPath(readPath(effect.path!))) })], true)} />
-        </ActGrid>
-      )}
     </>
   )
 }

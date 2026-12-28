@@ -72,7 +72,7 @@ export const hiding = (target: string, at: number): PlayedEffect => {
 /** What becomes of what an effect was on, as an effect of its own that takes a moment. */
 function follows(e: SlideEffect, all: PlayedEffect[]): { now: PlayedEffect[]; next: PlayedEffect[] } {
   const after = e.after
-  if (!after || after.do === 'none') return { now: [], next: [] }
+  if (!after) return { now: [], next: [] }
   // One that repeats until the next click ends with that.
   if (after.do === 'hide' && e.repeat) return { now: all.map((p) => hiding(p.target, p.at + lastsPlayed(p))), next: [] }
   if (after.do !== 'dim') return { now: [], next: all.map((p) => hiding(p.target, 0)) }
