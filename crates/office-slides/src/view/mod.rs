@@ -63,7 +63,7 @@ pub use commands::{LinkedCell, RangeBoxes, TextOverlay, TextPatch, EXCEL_LINK_PR
 pub use comments::{CommentOp, CommentView};
 pub use connect::LinePreview;
 pub use designs::DESIGNS;
-pub use draw::{paint_chart, paint_diagram, paint_drawing, paint_shape, Boxed, ShapeArt};
+pub use draw::{paint_chart, paint_diagram, paint_drawing, paint_group, paint_shape, Boxed, ShapeArt};
 pub use elements::{Element, SlideInfo};
 pub use footers::{DateShown, Footers};
 pub use graphics::Graphics;

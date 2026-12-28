@@ -16,7 +16,7 @@ use office_engine::measure::Measurer;
 use office_engine::para::Ctx;
 use office_engine::pos::{self, Path, Pos, Selection};
 
-use super::drawing_edit::{at_mut, each_relation, places_in, relation_id, sum, DrawingId, Place};
+use super::drawing_edit::{at_mut, each_relation, member_name, places_in, relation_id, sum, DrawingId, Place};
 use super::drawings::{self, Shapes};
 use super::{hit_flow, DrawingBox, DrawingKind, Overlay, StoryId, WordView};
 
@@ -38,6 +38,8 @@ pub struct OpenBox {
     /// The id of the paragraph its anchor is in, and of its drawing there.
     para: Option<String>,
     name: Option<String>,
+    /// Which shape of a group it's in.
+    member: Option<String>,
     content: Element,
     /// Its text changed: a shape that fits its text is to be made to.
     fit: bool,
@@ -203,6 +205,35 @@ impl WordView {
         at_ref(xml, text_places(xml, place.id.nth, place.text).first()?)
     }
 
+    /// Where in a group the shape a box's text is in is, from the drawing's content.
+    pub(super) fn box_inside(&self, place: &BoxPlace) -> Option<Vec<usize>> {
+        let Inline::Raw { xml } = pos::para(self.blocks(place.story), &place.id.path)?.content.get(place.id.inline)? else { return None };
+        let text = text_places(xml, place.id.nth, place.text).into_iter().next()?;
+        let drawing = places_in(xml).into_iter().nth(place.id.nth)?.at;
+        // (Its graphic, that's data, and what's in it.)
+        let from = drawing.len() + 3;
+        let shape = (from..=text.len()).rev().find(|n| at_ref(xml, &text[..*n]).is_some_and(|e| e.local == "wsp"))?;
+        Some(text[from..shape].to_vec())
+    }
+
+    /// The name of the shape in a group that a box's text is in, if it has one.
+    fn member_with(&self, place: &BoxPlace) -> Option<String> {
+        let inside = self.box_inside(place).filter(|i| !i.is_empty())?;
+        let Inline::Raw { xml } = pos::para(self.blocks(place.story), &place.id.path)?.content.get(place.id.inline)? else { return None };
+        let drawing = at_ref(xml, &places_in(xml).get(place.id.nth)?.at)?;
+        let content = drawing.path(ns::A, &["graphic", "graphicData"])?.elements().next()?;
+        member_name(at_ref(content, &inside)?)
+    }
+
+    /// Where the text is that `member` of the group at `place` has now.
+    fn place_with(&self, place: &BoxPlace, member: &Option<String>) -> Option<BoxPlace> {
+        if self.member_with(place) == *member {
+            return Some(place.clone());
+        }
+        let texts = (0..).map(|text| BoxPlace { text, ..place.clone() }).take_while(|p| self.box_markup(p).is_some());
+        texts.into_iter().find(|p| self.member_with(p) == *member)
+    }
+
     /// What the file calls the drawing a box is in.
     fn drawing_id_of(&self, place: &BoxPlace) -> Option<String> {
         let Inline::Raw { xml } = pos::para(self.blocks(place.story), &place.id.path)?.content.get(place.id.inline)? else { return None };
@@ -214,7 +245,13 @@ impl WordView {
     /// Reads a box's text for editing. `false` when there's none at that place.
     fn read_box(&mut self, n: u32) -> bool {
         self.open = None;
-        let Some(place) = self.box_places.get(n as usize).cloned() else { return false };
+        let Some(mut place) = self.box_places.get(n as usize).cloned() else { return false };
+        let member = self.box_members[n as usize].clone();
+        if member.is_some() {
+            let Some(now) = self.place_with(&place, &member) else { return false };
+            self.box_places[n as usize] = now.clone();
+            place = now;
+        }
         let Some(content) = self.box_markup(&place).cloned() else { return false };
         let Some(part) = drawings::story_part(&self.doc, place.story) else { return false };
         let Ok(mut blocks) = read_blocks_in(&mut self.doc, &part, &content) else { return false };
@@ -223,15 +260,17 @@ impl WordView {
         }
         let para = pos::para(self.blocks(place.story), &place.id.path).and_then(super::history::para_id).map(str::to_string);
         let name = self.drawing_id_of(&place);
-        self.open = Some(OpenBox { n, place, blocks, para, name, content, fit: false });
+        self.open = Some(OpenBox { n, place, blocks, para, name, member, content, fit: false });
         true
     }
 
     /// Reads a box's text, and says which story that is now.
     pub(super) fn box_story(&mut self, place: &BoxPlace) -> Option<StoryId> {
-        let known = self.box_places.iter().position(|p| p == place);
+        let member = self.member_with(place);
+        let known = self.box_places.iter().zip(&self.box_members).position(|(p, m)| p == place && *m == member);
         let n = known.unwrap_or_else(|| {
             self.box_places.push(place.clone());
+            self.box_members.push(member);
             self.box_places.len() - 1
         }) as u32;
         self.read_box(n).then_some(StoryId::Box(n))
@@ -248,15 +287,29 @@ impl WordView {
 
     /// Starts editing the text of the selected drawing, if it has any.
     pub(super) fn open_selected(&mut self) -> bool {
+        if !self.picked_in.is_empty() {
+            return self.open_picked();
+        }
         let Some(id) = self.selected_drawing() else { return false };
         self.open_box(BoxPlace { story: self.story, id, text: 0 })
+    }
+
+    /// The same for the shape that's picked, in a group or on its own.
+    pub(super) fn open_picked(&mut self) -> bool {
+        let Some(id) = self.selected_drawing() else { return false };
+        let story = self.story;
+        let place = |text| BoxPlace { story, id: id.clone(), text };
+        let found = (0..).map_while(|n| self.box_inside(&place(n)).map(|at| (n, at))).find(|(_, at)| *at == self.picked_in);
+        found.is_some_and(|(n, _)| self.open_box(place(n)))
     }
 
     /// Goes back to the story a box is in, with its drawing selected or the caret at its anchor.
     pub fn leave_box(&mut self, pick: bool) {
         let Some(open) = self.open.take() else { return };
         self.story = open.place.story;
+        let inside = self.box_inside(&open.place).unwrap_or_default();
         self.pick(open.place.id);
+        self.picked_in = inside;
         if !pick {
             let at = self.sel.ordered().0;
             self.set_selection(Selection::caret(at));
@@ -301,6 +354,16 @@ impl WordView {
             let there = (0..count).map(|inline| BoxPlace { id: DrawingId { inline, ..place.id.clone() }, ..place.clone() });
             place = there.into_iter().find(|p| same(self, p)).unwrap_or(place);
         }
+        // And which shape of a group: one before it can be gone. When its own is, there's nothing to go on typing in.
+        let member = open.member.clone();
+        if member.is_some() {
+            let Some(now) = self.place_with(&place, &member) else {
+                self.leave_box(false);
+                return self.picked_in.clear();
+            };
+            place = now;
+        }
+        let Some(open) = &self.open else { return };
         if place == open.place && self.box_markup(&place) == Some(&open.content) {
             return;
         }
@@ -397,6 +460,7 @@ impl WordView {
     fn text_areas(&mut self, host: &mut dyn Measurer, story: StoryId, id: &DrawingId) -> Option<(usize, Vec<TextArea>, DrawingBox)> {
         self.layout(host);
         let (inside, sel, picked) = (self.story, self.sel.clone(), self.picked.clone());
+        let picked_in = std::mem::take(&mut self.picked_in);
         // (Found as if it were selected.)
         self.story = story;
         let shown = pos::para(self.blocks(story), &id.path).and_then(|p| office_engine::text::flat(p).spans.get(id.inline).copied());
@@ -405,7 +469,7 @@ impl WordView {
             self.picked = Some(id.clone());
             self.selected_drawing_box(host)
         });
-        (self.story, self.sel, self.picked) = (inside, sel, picked);
+        (self.story, self.sel, self.picked, self.picked_in) = (inside, sel, picked, picked_in);
         let shown = shown?;
         let DrawingBox(page, x, y, ..) = shown;
         let part = drawings::story_part(&self.doc, story)?;

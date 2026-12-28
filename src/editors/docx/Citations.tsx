@@ -1,6 +1,6 @@
 // The dialog for a citation, and for the sources citations are made from.
 
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { Button, Checkbox, SelectField, TextField } from '../../components/ui'
 import { personNamed } from '../../engine/word/names'
 import type { Cited, Source, WordEngine } from '../../engine/word/engine'
@@ -67,6 +67,9 @@ export function CitationDialog({ there, run, onClose, editor }: DialogProps & { 
       <SourceDialog
         source={source}
         save={source.tag ? 'Save' : 'Cite'}
+        // One in a style Writan doesn't have is only cited in another.
+        style={!source.tag && !cites.style && <StyleField there={there} value={style} onChange={setStyle} />}
+        ready={!!source.tag || !!style}
         onClose={() => (sources.length ? setSource(null) : onClose())}
         onSave={(source) => (source.tag ? change({ do: 'source', source, change: source.tag }, 'Writan couldn’t change the source') : save([...cited, cite('')], source))}
       />
@@ -108,7 +111,7 @@ export function CitationDialog({ there, run, onClose, editor }: DialogProps & { 
   )
 }
 
-function SourceDialog({ source, save, onClose, onSave }: { source: Source; save: string; onClose: () => void; onSave: (source: Source) => void }) {
+function SourceDialog({ source, save, style, ready, onClose, onSave }: { source: Source; save: string; style: ReactNode; ready: boolean; onClose: () => void; onSave: (source: Source) => void }) {
   const [kind, setKind] = useState(source.kind)
   const [fields, setFields] = useState(source.fields)
   const [typed, setTyped] = useState<Record<string, string>>(() => Object.fromEntries(Object.entries(source.names).map(([role, names]) => [role, written(names)])))
@@ -128,7 +131,8 @@ function SourceDialog({ source, save, onClose, onSave }: { source: Source; save:
   }
   const kinds = Object.entries(KINDS).map(([value, { label }]) => ({ value, label }))
   return (
-    <Dialog title={source.tag ? 'Edit source' : 'New source'} wide onClose={onClose} save={save} ready={Object.values(fields).some((v) => v.trim()) || Object.values(typed).some((v) => v.trim())} onSave={() => onSave({ tag: source.tag, kind, fields, names: names() })}>
+    <Dialog title={source.tag ? 'Edit source' : 'New source'} wide onClose={onClose} save={save} ready={ready && (Object.values(fields).some((v) => v.trim()) || Object.values(typed).some((v) => v.trim()))} onSave={() => onSave({ tag: source.tag, kind, fields, names: names() })}>
+      {style}
       <SelectField label="Kind" value={kind} options={KINDS[kind] ? kinds : [...kinds, { value: kind, label: labelOf(kind) }]} onChange={setKind} />
       {roles.map((role) => (
         <TextField key={role} label={role === 'ProducerName' ? 'Producer' : labelOf(role)} autoFocus={role === 'Author'} placeholder={role === 'Author' && group ? undefined : 'Last, First; Last, First'} maxLength={2000} value={typed[role] ?? ''} onChange={(e) => setTyped({ ...typed, [role]: e.currentTarget.value })} />

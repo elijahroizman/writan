@@ -675,24 +675,25 @@ impl WordView {
     /// Undoes the last change made here that can be. One that can't, since someone else changed
     /// the same thing after it, is let go for the one before it (see [`Self::undo_stays`]).
     pub fn undo(&mut self) -> bool {
-        self.undo_stays = Stays::Nothing;
-        loop {
-            match self.step_back(true) {
-                Some(false) => {}
-                done => return done.is_some(),
-            }
-        }
+        self.step_until_done(true)
     }
 
     /// Redoes the last change undone that can be, as [`Self::undo`] undoes.
     pub fn redo(&mut self) -> bool {
+        self.step_until_done(false)
+    }
+
+    fn step_until_done(&mut self, undo: bool) -> bool {
         self.undo_stays = Stays::Nothing;
-        loop {
-            match self.step_back(false) {
+        let member = self.member();
+        let done = loop {
+            match self.step_back(undo) {
                 Some(false) => {}
-                done => return done.is_some(),
+                done => break done.is_some(),
             }
-        }
+        };
+        self.follow_member(member);
+        done
     }
 
     /// What the last undo or redo left as it is, since someone else changed it after.
@@ -814,7 +815,7 @@ impl WordView {
 
     pub fn insert_text(&mut self, s: &str) {
         // (Nothing to type in, on a drawing.)
-        if s.is_empty() || self.selected_floating().is_some() && !self.open_selected() {
+        if s.is_empty() || self.held_drawing().is_some() && !self.open_selected() {
             return;
         }
         let pending = self.pending.take();
@@ -955,7 +956,7 @@ impl WordView {
     /// its end with `to_end` (typing over a selection, Delete), or its start.
     fn delete_sel_to(&mut self, sel: &Selection, to_end: bool) -> Edit {
         // What's put in while a drawing is selected goes next to its anchor.
-        if *sel == self.sel && self.selected_floating().is_some() {
+        if *sel == self.sel && self.held_drawing().is_some() {
             return Edit { splices: Vec::new(), selection: Some(Selection::caret(sel.ordered().1)) };
         }
         if self.tracking() {
@@ -1116,8 +1117,15 @@ impl WordView {
     }
 
     fn delete_dir(&mut self, forward: bool, word: bool) {
-        if let Some(id) = self.selected_floating() {
-            return self.delete_drawing(id);
+        if let Some(id) = self.held_drawing() {
+            if !self.picked_in.is_empty() && self.delete_inside(&id) {
+                return;
+            }
+            if self.selected_floating().is_some() {
+                return self.delete_drawing(id);
+            }
+            // (It was all there was in the group, which goes as text does.)
+            self.picked_in.clear();
         }
         let sel = self.sel.clone();
         if !sel.is_collapsed() {
@@ -1213,7 +1221,7 @@ impl WordView {
     /// Enter: a new paragraph. After a heading the new one is the heading's "next" style; in an
     /// empty list item, Enter ends the list instead.
     pub fn enter(&mut self) {
-        if self.selected_floating().is_some() {
+        if self.held_drawing().is_some() {
             self.open_selected();
             return;
         }
@@ -1280,7 +1288,7 @@ impl WordView {
 
     /// Shift-Enter: a line break in the paragraph.
     pub fn line_break(&mut self) {
-        if self.selected_floating().is_some() {
+        if self.held_drawing().is_some() {
             return;
         }
         let sel = self.sel.clone();
@@ -1905,6 +1913,10 @@ impl WordView {
     }
 
     pub fn cut(&mut self) -> (String, String) {
+        // (A copy is of the whole group, so what's picked in it stays.)
+        if self.held_drawing().is_some() && !self.picked_in.is_empty() {
+            return self.copy();
+        }
         if let Some(id) = self.selected_floating() {
             let out = self.copy();
             self.delete_drawing(id);
@@ -1939,6 +1951,10 @@ impl WordView {
 
     /// Pastes blocks copied from Writan (JSON), or plain text if they can't be read.
     pub fn paste(&mut self, text: &str, json: Option<&str>) {
+        // (In the text of a shape that's picked in a group, if it has any.)
+        if !self.picked_in.is_empty() {
+            self.open_selected();
+        }
         let blocks: Option<Vec<Block>> = json.and_then(|j| serde_json::from_str(j).ok());
         match blocks {
             Some(mut blocks) if !blocks.is_empty() => {

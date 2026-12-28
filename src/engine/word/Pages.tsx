@@ -393,10 +393,13 @@ export function Pages({ engine, zoom, scroller }: Props) {
     // A drawing is clicked before the text or the header under it. Dragging moves it.
     const over = engine.doc.overDrawing(at.page, at.x, at.y)
     if (over && (!e.shiftKey || engine.state.textBox)) {
+      const was = engine.doc.selectedDrawing()
       run({ cmd: 'click', page: at.page, x: at.x, y: at.y, extend: e.shiftKey && over === 2, count: e.detail }, false)
       const picked = engine.overlay.drawing
+      const again = was !== undefined && was === engine.doc.selectedDrawing()
       if (engine.state.textBox) drag.current = { page: at.page }
-      else if (picked?.[6].floating) setDrawing({ grip: null, from: picked, startX: e.clientX, startY: e.clientY, page: picked[0], box: boxOf(picked), moved: false })
+      else if (picked?.[6].floating) setDrawing({ grip: null, from: picked, startX: e.clientX, startY: e.clientY, page: picked[0], box: boxOf(picked), moved: false, again })
+      else if (picked && again) run({ cmd: 'pickInside', page: at.page, x: at.x, y: at.y }, false)
       return
     }
     const line = e.shiftKey ? null : edgeAt(at)
@@ -528,12 +531,16 @@ export function Pages({ engine, zoom, scroller }: Props) {
         return
       }
       if (drawingRef.current) {
-        const { grip, page, box, moved } = pointer.current.dragged(drawingRef.current, e)
+        const { grip, page, box, moved, again } = pointer.current.dragged(drawingRef.current, e)
         drawingRef.current = null
         setDrawing(null)
         if (moved && grip === 'rot') run({ cmd: 'turnDrawing', rot: box.rot }, false)
         else if (moved) run({ cmd: 'placeDrawing', page, x: box.x, y: box.y, w: box.w, h: box.h }, false)
-        else paintSelection(engine)
+        else if (again) {
+          // Another click on a group picks what's there in it.
+          const at = pointer.current.pagePoint(e.clientX, e.clientY)
+          run({ cmd: 'pickInside', page: at.page, x: at.x, y: at.y }, false)
+        } else paintSelection(engine)
         return
       }
       if (resize.current) {
@@ -884,7 +891,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
       )}
       {frame && sizes[frame.page] && (
         <div className="wp-drawing-frame" style={{ ...place(frame.page, frame.box.x, frame.box.y, frame.box.w, frame.box.h), rotate: `${frame.box.rot}deg` }}>
-          {HANDLES.map((h) => (
+          {!overlay.drawing?.[6].inside && HANDLES.map((h) => (
             <div
               key={h}
               className="wp-handle"
@@ -892,7 +899,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
               style={{ ...handlePlace(h, frame.box.w * zoom, frame.box.h * zoom), margin: '-6px 0 0 -6px', cursor: cursorFor(h, frame.box.rot) }}
             />
           ))}
-          <div className="wp-rotate" data-grip="rot" />
+          {!overlay.drawing?.[6].inside && <div className="wp-rotate" data-grip="rot" />}
         </div>
       )}
       <textarea
@@ -976,6 +983,8 @@ interface DrawingDrag {
   page: number
   box: FrameBox
   moved: boolean
+  /** It was selected already. */
+  again?: boolean
 }
 
 const boxOf = ([, x, y, w, h, rot]: DrawingBox): FrameBox => ({ x, y, w, h, rot })

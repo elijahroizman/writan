@@ -10,6 +10,7 @@ import { FORMATS as NUMBERS, PRESETS, sample } from '../../editors/docx/lists'
 import { ID, idsOf } from './ids'
 import { ALT, altArg, altNow, type Answer, type Args, bool, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, HIGHLIGHTS, int, MARK, need, num, paraRef, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen, wordsIn } from './common'
 import type { PageSetup } from '../../engine/word/react'
+import { changeDrawing, DRAWING_ARGS, drawingArgs, type Drawing, deleteDrawing, drawingAsked, drawingNow, INSERT_SHAPE, insertShape, writeInShape } from './drawings'
 import { draw } from './picture'
 import { pictureBytes, pictureType, scaledPicture } from './pictures'
 import { REFERENCE_TOOLS, referenceTool } from './references'
@@ -381,14 +382,14 @@ export const WORD_TOOLS: Tool[] = [
   {
     name: 'edit_picture',
     description:
-      'Word: resizes or crops a picture in paragraph `paragraph`, resets it to its own size, uncropped, copies another’s look to it, or sets its alt text.',
+      'Word: changes a picture, shape, text box or group in paragraph `paragraph`: its size and crop, how text goes around it, where it is, its fill, outline and effects, its text or its alt text. Give only what changes.',
     inputSchema: {
       type: 'object',
       properties: {
         document: doc,
         paragraph: paraRef('Its paragraph'),
-        picture: { type: 'integer', description: 'Which one in the paragraph. Default 1.' },
-        width: { type: 'number', description: 'In pixels, 96 to an inch. One alone keeps the proportions.' },
+        picture: { type: 'integer', description: 'Which picture or shape in the paragraph. Default 1.' },
+        width: { type: 'number', description: 'In pixels, 96 to an inch. One alone keeps a picture’s proportions.' },
         height: { type: 'number', description: 'In pixels.' },
         left: { type: 'number', description: 'The share to crop, 0 to under 1.' },
         top: { type: 'number', description: 'The share to crop.' },
@@ -397,11 +398,13 @@ export const WORD_TOOLS: Tool[] = [
         reset: { type: 'boolean', description: 'Its own size, uncropped.' },
         like: paraRef('Copies the fill, line and effects of the drawing or picture in this paragraph'),
         like_picture: { type: 'integer', description: 'Which one in that paragraph. Default 1.' },
+        ...DRAWING_ARGS,
         ...ALT,
       },
       required: ['document', 'paragraph'],
     },
   },
+  INSERT_SHAPE,
   ...REFERENCE_TOOLS,
 ]
 
@@ -1589,8 +1592,9 @@ function pageLayout(e: WordEngine, paras: Para[], at: At, args: Args): Answer {
 }
 
 export async function wordTool(e: WordEngine, name: string, args: Args, local: boolean, history?: History): Promise<Answer> {
-  if (name === 'edit_style' || name === 'format_paragraphs' || name === 'edit_list' || name === 'edit_table' || name === 'edit_table_style' || name === 'edit_page_layout' || name === 'set_watermark' || REFERENCE_NAMES.has(name)) await whileOpen(e, e.loadCommands())
-  // Undoing a change to a header leaves it open, and the tools work in the text.
+  if (name === 'edit_style' || name === 'format_paragraphs' || name === 'edit_list' || name === 'edit_table' || name === 'edit_table_style' || name === 'edit_page_layout' || name === 'set_watermark' || name === 'edit_picture' || name === 'insert_shape' || REFERENCE_NAMES.has(name)) await whileOpen(e, e.loadCommands())
+  // Undoing a change to a header or a box leaves it open, and the tools work in the text.
+  if (e.state.textBox) e.run({ cmd: 'leaveTextBox' })
   if (e.state.headerFooter) e.run({ cmd: 'exitHeaderFooter' })
   // Before the paragraphs are looked up: others may change the document while a picture comes.
   const pictures = name === 'edit_list' ? await bulletPictures(e, args, local) : name === 'set_watermark' ? await bulletPictures(e, { levels: [{ picture: args.path || args.url || args.data ? args : undefined }] }, local, 2400) : []
@@ -1598,11 +1602,12 @@ export async function wordTool(e: WordEngine, name: string, args: Args, local: b
   // What an id that changed since is now, for the answer.
   const notes: string[] = []
   const at: At = (k, strict = false, now = paras) => paraNumber(now, args, k, history, notes, strict)
-  const answer = await wordEdit(e, paras, at, name, args, local, pictures, history)
+  const drawing = name === 'edit_picture' || name === 'insert_shape' ? await drawingArgs(e, args) : { looks: null }
+  const answer = await wordEdit(e, paras, at, name, args, local, pictures, drawing, history)
   return notes.length ? { ...answer, text: `${[...new Set(notes)].join('\n')}\n${answer.text}` } : answer
 }
 
-async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args: Args, local: boolean, pictures: BulletPictures, history?: History): Promise<Answer> {
+async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args: Args, local: boolean, pictures: BulletPictures, drawing: Drawing, history?: History): Promise<Answer> {
   if (REFERENCE_NAMES.has(name)) {
     return referenceTool(e, name, args, { now: () => paragraphsOf(e), at: (k) => at(k), pick: (n) => void selectObject(e, n, 1), after: (from, to) => afterParas(e, from, to, history) })
   }
@@ -1847,18 +1852,39 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
       const n = need(at('paragraph'), 'paragraph')
       const which = int(args, 'picture') ?? 1
       const like = at('like')
+      if (like !== undefined && drawing.part !== undefined) throw new ToolError('like is for a whole group. Give part with fill, outline or effects instead.')
       if (like !== undefined) selectObject(e, like, int(args, 'like_picture') ?? 1)
       const look = like === undefined ? null : e.copyFormat()
       if (like !== undefined && !look) throw new ToolError(`What’s in paragraph ${like} has no look to copy.`)
-      const alt = altArg(args, selectObject(e, n, which))
+      const now = selectObject(e, n, which)
+      if (bool(args, 'delete')) {
+        if (!e.state.image && !e.state.drawing) throw new ToolError(`That’s no picture or shape in paragraph ${n}.`)
+        grouped(e, () => deleteDrawing(e, drawing.part))
+        return { text: 'Took it out.', after: afterParas(e, n, n, history) }
+      }
+      const alt = altArg(args, now)
       if (alt?.decorative && !e.state.decorates) throw new ToolError('That’s a shape from an older Word, which can’t be marked decorative. Give it alt_text.')
-      const shaped = ['width', 'height', 'left', 'top', 'right', 'bottom'].some((k) => args[k] !== undefined) || args.reset === true
+      const cropped = ['left', 'top', 'right', 'bottom'].some((k) => args[k] !== undefined) || args.reset === true
+      const resized = args.width !== undefined || args.height !== undefined
+      const inText = !!e.state.image
+      const more = drawingAsked(drawing)
       return grouped(e, () => {
         if (look && !e.paintFormat(look, false)) throw new ToolError(`What’s in paragraph ${n} can’t take that look.`)
-        const answer = (alt || look) && !shaped ? { text: 'Done.', after: () => pictureNow(e, n, which) } : shapePicture(e, args, n, which, selectPicture(e, n, which))
+        // A picture in the text has its size and crop from commands of its own.
+        const own = cropped || (resized && inText) || !(resized || more || alt || look)
+        const answer = own ? shapePicture(e, args, n, which, selectPicture(e, n, which)) : { text: 'Done.', after: () => pictureNow(e, n, which) }
         if (alt) e.run({ cmd: 'altText', alt })
+        if (more || (resized && !own)) changeDrawing(e, drawing, own)
+        if (drawing.text !== undefined) writeInShape(e, drawing.text)
         return answer
       })
+    }
+    case 'insert_shape': {
+      const n = need(at('paragraph'), 'paragraph')
+      checkLook(args)
+      select(e, [para(paras, n).path, 0])
+      grouped(e, () => insertShape(e, drawing, () => applyFormat(e, args)))
+      return { text: `Put it in, anchored to paragraph ${n}.`, after: () => pictureNow(e, n, 1) }
     }
     case 'add_picture': {
       const what = 'after (the paragraph to put it after, by number or id; 0 for the start)'
@@ -1961,7 +1987,7 @@ function pictureNow(e: WordEngine, n: number, which: number): string {
   try {
     const alt = selectObject(e, n, which)
     const img = e.state.image
-    if (!img) return `\nThe drawing in paragraph ${n}: ${altNow(alt) || 'no alt text'}.`
+    if (!img) return `\nThe drawing in paragraph ${n} is ${[drawingNow(e), altNow(alt) || 'no alt text'].filter(Boolean).join(', ')}.`
     const c = img.crop
     const cropped = [c.left && `${Math.round(c.left)}% left`, c.top && `${Math.round(c.top)}% top`, c.right && `${Math.round(c.right)}% right`, c.bottom && `${Math.round(c.bottom)}% bottom`].filter(Boolean)
     return `\nThe picture in paragraph ${n} is now ${Math.round(img.widthEmu / EMU)} × ${Math.round(img.heightEmu / EMU)} pixels${cropped.length ? `, cropped ${cropped.join(', ')}` : ''}${altNow(e.state.alt) && `, ${altNow(e.state.alt)}`}.`

@@ -1,0 +1,146 @@
+// How text goes around pictures and shapes in a Word document, their fill, line and effects, new shapes and text boxes,
+// and picking one shape in a group, from the inspector and by mouse, and in the saved file. SHOTS=dir saves screenshots.
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import JSZip from 'jszip'
+import { BASE, TMP, check as report, done, launch, open } from './harness.mjs'
+
+const check = (name, ok, detail) => report(name, ok, ok ? '' : JSON.stringify(detail))
+const shots = process.env.SHOTS
+const { browser, page, logs } = await launch({ timezoneId: 'America/New_York', locale: 'en-US' })
+page.setDefaultTimeout(8000)
+const run = (cmd) => page.evaluate((c) => window.__docxEditor.run(c), cmd)
+const shot = (name) => shots && page.screenshot({ path: join(shots, `${name}.png`) })
+const bytes = async () =>
+  Buffer.from(
+    await page.evaluate(async () => {
+      const s = window.__workspace.useWorkspace.getState()
+      return [...(await window.__workspace.getEditor(s.activeId).getBytes())]
+    }),
+  )
+const xml = async () => (await JSZip.loadAsync(await bytes())).file('word/document.xml').async('string')
+const section = (name) => page.locator('section.section:visible', { has: page.locator('.section-title', { hasText: new RegExp(`^${name}$`) }) })
+const select_ = (name) => page.locator('label.field:visible', { has: page.locator('.field-label', { hasText: new RegExp(`^${name}$`) }) }).locator('select')
+const info = () => page.evaluate(() => JSON.parse(window.__docxEditor.doc.shapeInfo() ?? 'null'))
+const drawn = () => page.evaluate(() => window.__docxEditor.overlay.drawing)
+const infoIs = (key, value) => page.waitForFunction(([k, v]) => JSON.parse(window.__docxEditor.doc.shapeInfo() ?? 'null')?.[k] === v, [key, value])
+/** Clicks a point of a page. */
+const clickAt = async (p, x, y) => {
+  const at = await page.evaluate(([p, x, y]) => window.__docxEditor.toClient(p, x, y), [p, x, y])
+  await page.mouse.click(at.x, at.y)
+}
+
+try {
+  await page.goto(BASE)
+  await page.waitForSelector('.home', { timeout: 30000 })
+  await page.getByRole('button', { name: 'New document', exact: true }).first().click()
+  await page.waitForFunction(() => window.__docxEditor?.sizes.length)
+  await page.locator('.docx-page').first().click({ position: { x: 300, y: 200 } })
+  await page.keyboard.type('Water comes and goes in the harbor, and with it the boats that wait for the tide. '.repeat(9).trim())
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('Every boat has a pilot, and every pilot has a tide of their own. '.repeat(9).trim())
+
+  // A picture in the text, that the text then goes around.
+  await run({ cmd: 'select', anchor: [[0], 40], focus: [[0], 40] })
+  await page.evaluate(async () => {
+    const c = Object.assign(document.createElement('canvas'), { width: 160, height: 100 })
+    const g = c.getContext('2d')
+    g.fillStyle = '#7aa7c7'
+    g.fillRect(0, 0, 160, 100)
+    g.fillStyle = '#31566e'
+    g.fillRect(0, 70, 160, 30)
+    const blob = await new Promise((r) => c.toBlob(r))
+    window.__docxEditor.doc.insertImage(new Uint8Array(await blob.arrayBuffer()), 'image/png', 160, 100)
+    window.__docxEditor.refresh()
+  })
+  await run({ cmd: 'select', anchor: [[0], 40], focus: [[0], 41] })
+  await select_('Text wrapping').waitFor()
+  check('a new picture is in the text', (await select_('Text wrapping').inputValue()) === 'inline', '')
+  await select_('Text wrapping').selectOption({ label: 'Square' })
+  await infoIs('wrap', 'square')
+  check('it’s still selected, and can be dragged', (await drawn())?.[6].floating, await drawn())
+  await select_('Text goes on').selectOption({ label: 'Left side' })
+  await infoIs('side', 'left')
+  await select_('Shadow').selectOption({ index: 1 }).catch(async () => {
+    await section('Effects').getByRole('button').first().click()
+    await select_('Shadow').selectOption({ index: 1 })
+  })
+  const xml1 = await xml()
+  check('the file has Word’s wrapping and shadow', xml1.includes('<wp:wrapSquare wrapText="left"/>') && xml1.includes('<a:outerShdw '), xml1.slice(0, 2500))
+  await select_('Text wrapping').selectOption({ label: 'In line with text' })
+  await page.waitForFunction(() => !!window.__docxEditor.state.image)
+  check('and it goes back in the text', !(await xml()).includes('wrapSquare'), '')
+  await page.keyboard.press('ControlOrMeta+z')
+  await infoIs('wrap', 'square')
+
+  // A text box, typed in right away.
+  await run({ cmd: 'select', anchor: [[1], 0], focus: [[1], 0] })
+  await page.getByRole('button', { name: 'Text box', exact: true }).click()
+  await page.waitForFunction(() => window.__docxEditor.state.textBox)
+  await page.keyboard.type('High tide is at noon')
+  await infoIs('kind', 'shape')
+  await select_('Fill').selectOption({ label: 'Gradient' })
+  await page.waitForFunction(() => JSON.parse(window.__docxEditor.doc.shapeInfo())?.looks.fill?.kind === 'gradient')
+  await page.keyboard.press('Escape')
+  const xml2 = await xml()
+  check('a text box has its text and its fill', xml2.includes('High tide is at noon') && xml2.includes('txBox="1"') && xml2.includes('<a:gradFill'), xml2.slice(-3000))
+
+  // A shape from the gallery, made another one.
+  await run({ cmd: 'select', anchor: [[1], 60], focus: [[1], 60] })
+  await page.getByRole('button', { name: 'Shape', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Oval', exact: true }).waitFor()
+  await shot('gallery')
+  await page.getByRole('menuitem', { name: 'Oval', exact: true }).click()
+  await infoIs('preset', 'ellipse')
+  await select_('Text wrapping').selectOption({ label: 'Tight' })
+  await infoIs('wrap', 'tight')
+  await page.getByRole('button', { name: 'Change shape', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Diamond', exact: true }).click()
+  await infoIs('preset', 'diamond')
+  const box = await drawn()
+  await clickAt(box[0], box[1] + box[3] / 2, box[2] + box[4] / 2)
+  await page.waitForFunction(() => window.__docxEditor.state.textBox)
+  await page.keyboard.type('Tide')
+  await page.keyboard.press('Escape')
+  await shot('shapes')
+  check('a shape can have text', (await xml()).includes('<w:t>Tide</w:t>'), '')
+
+  const file = join(TMP, 'shapes.docx')
+  writeFileSync(file, await bytes())
+  await open(page, file)
+  await page.waitForFunction(() => window.__docxEditor?.sizes.length && JSON.parse(window.__docxEditor.doc.paragraphs()).length > 1)
+  const again = await xml()
+  check('it’s all there once it’s opened again', ['prst="diamond"', 'High tide is at noon', '<wp:wrapTight', '<a:outerShdw '].every((p) => again.includes(p)), again.slice(0, 2000))
+
+  // A group from Word: a click picks it, and another the shape in it.
+  const one = (x, color) =>
+    `<wps:wsp><wps:cNvPr id="${x}" name="One"/><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="${x}" y="0"/><a:ext cx="900000" cy="900000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="${color}"/></a:solidFill></wps:spPr><wps:bodyPr/></wps:wsp>`
+  const group = `<w:p><w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="2" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="1900000" cy="900000"/><wp:wrapSquare wrapText="bothSides"/><wp:docPr id="1" name="Group"/><wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><wpg:wgp><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1900000" cy="900000"/><a:chOff x="0" y="0"/><a:chExt cx="1900000" cy="900000"/></a:xfrm></wpg:grpSpPr>${one(0, 'FF0000')}${one(1000000, 'FF0000')}</wpg:wgp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>`
+  const zip = await JSZip.loadAsync(await bytes())
+  const plain = (await zip.file('word/document.xml').async('string')).replace(/<w:body>[\s\S]*?(?=<w:sectPr[\s\S]*?<\/w:body>)/, `<w:body>${group}`)
+  const spaces = 'xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"'
+  zip.file('word/document.xml', plain.replace('<w:document ', `<w:document ${plain.includes('xmlns:wpg=') ? '' : spaces} `))
+  const grouped = join(TMP, 'group.docx')
+  writeFileSync(grouped, await zip.generateAsync({ type: 'nodebuffer' }))
+  await open(page, grouped)
+  await page.waitForFunction(() => window.__docxEditor?.sizes.length && window.__docxEditor.doc.paragraphs().length < 400)
+  await clickAt(0, 130, 130)
+  await infoIs('kind', 'group')
+  await page.waitForTimeout(600)
+  await clickAt(0, 130, 130)
+  await infoIs('kind', 'shape')
+  const inside = await drawn()
+  check('a second click picks the shape in a group', inside[6].inside && Math.round(inside[3]) === 94, inside)
+  await page.evaluate(() => window.__docxEditor.run({ cmd: 'shape', draft: { do: 'looks', patch: { fill: { kind: 'color', hex: '#00B050' } } } }))
+  await select_('Fill').scrollIntoViewIfNeeded()
+  await shot('group')
+  const changed = await xml()
+  check('only that one changes', changed.includes('00B050') && changed.includes('FF0000'), changed.slice(-2500))
+  await page.keyboard.press('Delete')
+  const left = await xml()
+  check('and only that one is deleted', !left.includes('00B050') && left.includes('FF0000'), left.slice(-2500))
+} catch (e) {
+  await shot('failed')
+  check('ran to the end', false, String(e.stack ?? e).slice(0, 800))
+}
+await done(browser, logs)

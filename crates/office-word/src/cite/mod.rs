@@ -258,11 +258,11 @@ fn among(source: &Source, all: &[Source], cited: &[String]) -> Among {
 pub fn number(source: &Source, all: &[Source], cited: &[String]) -> usize {
     let mut seen: Vec<&str> = Vec::new();
     for tag in cited.iter().map(String::as_str).chain(all.iter().map(|s| s.tag.as_str())) {
-        if !seen.contains(&tag) && all.iter().any(|s| s.tag == tag) {
+        if !seen.iter().any(|t| t.eq_ignore_ascii_case(tag)) && all.iter().any(|s| s.tag.eq_ignore_ascii_case(tag)) {
             seen.push(tag);
         }
     }
-    seen.iter().position(|t| *t == source.tag).unwrap_or(0) + 1
+    seen.iter().position(|t| t.eq_ignore_ascii_case(&source.tag)).unwrap_or(0) + 1
 }
 
 /// A style: Word's name for it, its file's, and its version's.

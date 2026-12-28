@@ -260,6 +260,16 @@ commands! {
     InsertNote {
         kind: NoteKind,
     },
+    /// The selected drawing's wrapping and look, or a new shape, as a `ShapeDraft` says.
+    Shape {
+        draft: serde_json::Value,
+    },
+    /// Picks the shape at a point of the selected group.
+    PickInside {
+        page: usize,
+        x: f64,
+        y: f64,
+    },
     /// Captions, cross-references, bookmarks and tables of figures, as a `RefDraft` says.
     References {
         draft: serde_json::Value,
@@ -751,6 +761,18 @@ impl WordDoc {
         self.view.note_at(page, x, y)
     }
 
+    /// The selected drawing's wrapping and look, as JSON, once its code is here.
+    #[wasm_bindgen(js_name = shapeInfo)]
+    pub fn shape_info(&self) -> Option<String> {
+        on_demand::shape_info(&self.view)
+    }
+
+    /// Every preset shape's outline in a box `w` by `h`, as JSON, for the gallery.
+    #[wasm_bindgen(js_name = shapeOutlines)]
+    pub fn shape_outlines(&self, w: f64, h: f64) -> Option<String> {
+        on_demand::shape_outlines(w, h)
+    }
+
     /// What there is to refer to, and what the caret is in (`References`), once the code for it is here.
     pub fn references(&self) -> Option<String> {
         on_demand::references(&self.view)
@@ -1182,6 +1204,8 @@ impl WordDoc {
             Cmd::AltText { alt } => v.set_alt_text(&alt),
             Cmd::ResetImageSize => v.reset_image_size(),
             Cmd::Layout { draft } => out = serde_json::json!(on_demand::change_layout(v, &draft)),
+            Cmd::Shape { draft } => out = serde_json::json!(on_demand::change_shape(v, &mut m, &draft)),
+            Cmd::PickInside { page, x, y } => out = serde_json::json!(v.pick_inside(&mut m, page, x, y)),
             Cmd::References { draft } => out = serde_json::json!(on_demand::change_references(v, &mut m, &draft)),
             Cmd::UpdateFields => out = serde_json::json!(on_demand::update_fields(v, &mut m)),
             Cmd::InsertNote { kind } => out = serde_json::json!(v.insert_note(&mut m, kind)),

@@ -45,6 +45,8 @@ pub struct DrawingKind {
     pub floating: bool,
     /// A corner keeps its proportions, as a picture's does.
     pub picture: bool,
+    /// It's one of a group's, which stays where it is in that.
+    pub inside: bool,
 }
 
 /// What's under a point: see [`WordView::under`].
@@ -268,6 +270,100 @@ fn raw_at(p: &Paragraph, offset: u32) -> Option<(usize, &Element)> {
     }
 }
 
+/// A point turned around another, by some degrees.
+fn turn((x, y): (f64, f64), (cx, cy): (f64, f64), degrees: f64) -> (f64, f64) {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let (dx, dy) = (x - cx, y - cy);
+    (cx + dx * cos - dy * sin, cy + dx * sin + dy * cos)
+}
+
+fn props_of(el: &Element) -> Option<&Element> {
+    el.elements().find(|e| matches!(e.local.as_str(), "spPr" | "grpSpPr" | "xfrm"))
+}
+
+/// Takes out what's there for older Words in place of the drawing at `to`, which wouldn't say the same any more.
+pub(super) fn drop_older(xml: &mut Element, to: &[usize]) {
+    let holds = |n: &usize| at(xml, &to[..*n]).is_some_and(|e| e.local == "AlternateContent");
+    if let Some(both) = (0..to.len()).rev().find(holds).and_then(|n| at_mut(xml, &to[..n])) {
+        both.children.retain(|n| !matches!(n, Node::Element(e) if e.local == "Fallback"));
+    }
+}
+
+/// What the file calls a shape or picture in a group.
+pub(super) fn member_name(el: &Element) -> Option<String> {
+    let named = el.elements().flat_map(|e| std::iter::once(e).chain(e.elements())).find(|e| e.local == "cNvPr")?;
+    Some(format!("{} {}", named.attr("id").unwrap_or_default(), named.attr("name").unwrap_or_default()))
+}
+
+/// That, or all of one without a name.
+fn member_of(el: &Element) -> String {
+    member_name(el).unwrap_or_else(|| el.to_xml_string())
+}
+
+/// Where in a group the one that's called `name` is.
+fn find_member(group: &Element, name: &str) -> Option<Vec<usize>> {
+    group.children.iter().enumerate().find_map(|(k, n)| {
+        let Node::Element(e) = n else { return None };
+        if matches!(e.local.as_str(), "wsp" | "pic" | "graphicFrame") && member_of(e) == name {
+            return Some(vec![k]);
+        }
+        (e.local == "grpSp").then(|| find_member(e, name)).flatten().map(|rest| [vec![k], rest].concat())
+    })
+}
+
+type Child<'a> = (usize, &'a Element, [f64; 5]);
+
+/// What's in a group `w` by `h` pixels, from the bottom one up: which child each is, and its box there before it's
+/// turned, with by how many degrees that is. `mirrored` is whether what the group is in shows it so, across and down,
+/// and comes back with the group's own flips.
+fn children(group: &Element, (w, h): (f64, f64), mirrored: (bool, bool)) -> (Vec<Child<'_>>, (bool, bool)) {
+    if !matches!(group.local.as_str(), "wgp" | "wpc" | "grpSp") {
+        return (Vec::new(), mirrored);
+    }
+    // What it's measured in: a canvas's own measures are the page's.
+    let frame = group.elements().find(|e| e.local == "grpSpPr").and_then(|p| p.child(ns::A, "xfrm"));
+    let pair = |local: &str, x: &str, y: &str| {
+        let e = frame?.child(ns::A, local)?;
+        Some((e.attr(x)?.parse::<f64>().ok()?, e.attr(y)?.parse::<f64>().ok()?))
+    };
+    let (ox, oy) = pair("chOff", "x", "y").unwrap_or_default();
+    let scale = |size: f64, units: Option<f64>| units.filter(|u| *u > 0.0).map_or(1.0 / 9525.0, |u| size / u);
+    let units = pair("chExt", "cx", "cy");
+    let (sx, sy) = (scale(w, units.map(|u| u.0)), scale(h, units.map(|u| u.1)));
+    // A group that's flipped shows what's in it mirrored.
+    let flips = |k: &str| frame.and_then(|f| f.attr(k)).is_some_and(|v| matches!(v, "1" | "true" | "on"));
+    let (across, down) = (flips("flipH") != mirrored.0, flips("flipV") != mirrored.1);
+    let mut out = Vec::new();
+    for (k, n) in group.children.iter().enumerate() {
+        let Node::Element(e) = n else { continue };
+        let own = props_of(e).filter(|_| e.local != "grpSpPr");
+        let Some(x) = own.and_then(|p| if p.local == "xfrm" { Some(p) } else { p.child(ns::A, "xfrm") }) else { continue };
+        let x = office_core::drawing::Xfrm::parse(x);
+        let at = [(x.x.0 as f64 - ox) * sx, (x.y.0 as f64 - oy) * sy, x.width.0 as f64 * sx, x.height.0 as f64 * sy];
+        let left = if across { w - at[0] - at[2] } else { at[0] };
+        let top = if down { h - at[1] - at[3] } else { at[1] };
+        let turned = x.rotation.degrees() * if across == down { 1.0 } else { -1.0 };
+        out.push((k, e, [left, top, at[2], at[3], turned]));
+    }
+    (out, (across, down))
+}
+
+/// Where in a group the top shape at a point is.
+fn child_at(group: &Element, size: (f64, f64), mirrored: (bool, bool), point: (f64, f64)) -> Option<Vec<usize>> {
+    let (all, mirrored) = children(group, size, mirrored);
+    all.into_iter().rev().find_map(|(k, e, [x, y, w, h, rot])| {
+        let (px, py) = turn(point, (x + w / 2.0, y + h / 2.0), -rot);
+        let near = 3.0;
+        if !(x - near..=x + w + near).contains(&px) || !(y - near..=y + h + near).contains(&py) {
+            return None;
+        }
+        if e.local == "grpSp" {
+            return child_at(e, (w, h), mirrored, (px - x, py - y)).map(|rest| [vec![k], rest].concat());
+        }
+        Some(vec![k])
+    })
+}
+
 impl WordView {
     /// The drawing that's selected, when that's what is.
     pub fn selected_drawing(&self) -> Option<DrawingId> {
@@ -294,11 +390,95 @@ impl WordView {
         let Some(&(from, to)) = text::flat(p).spans.get(id.inline) else { return };
         self.set_selection(Selection { anchor: Pos::new(id.path.clone(), from), focus: Pos::new(id.path.clone(), to) });
         self.picked = Some(id);
+        self.picked_in.clear();
+    }
+
+    /// What a drawing holds: a shape, a picture or a group.
+    pub(super) fn drawing_content(&self, id: &DrawingId) -> Option<&Element> {
+        let Inline::Raw { xml } = pos::para(self.blocks(self.story), &id.path)?.content.get(id.inline)? else { return None };
+        at(xml, &places_in(xml).into_iter().nth(id.nth)?.at)?.path(ns::A, &["graphic", "graphicData"])?.elements().next()
+    }
+
+    /// Picks the shape at a point of the selected group, for a second click on it. Says whether there's one.
+    pub fn pick_inside(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) -> bool {
+        let Some(id) = self.selected_drawing() else { return false };
+        self.picked_in.clear();
+        let Some(DrawingBox(on, bx, by, w, h, rot, _)) = self.selected_drawing_box(host).filter(|b| b.0 == page) else { return false };
+        let Some(content) = self.drawing_content(&id) else { return false };
+        let point = turn((x, y), (bx + w / 2.0, by + h / 2.0), -rot);
+        self.picked_in = child_at(content, (w, h), (false, false), (point.0 - bx, point.1 - by)).unwrap_or_default();
+        on == page && !self.picked_in.is_empty()
+    }
+
+    /// The selected drawing when keys are for it, and not for the text it's in: one that floats, or one in a group.
+    pub(super) fn held_drawing(&self) -> Option<DrawingId> {
+        self.selected_drawing().filter(|_| !self.picked_in.is_empty()).or_else(|| self.selected_floating())
+    }
+
+    /// What's picked in a group, by name, to find again once undo or someone else has changed the group.
+    pub(super) fn member(&self) -> Option<String> {
+        self.selected_drawing()
+            .filter(|_| !self.picked_in.is_empty())
+            .and_then(|id| Some(member_of(at(self.drawing_content(&id)?, &self.picked_in)?)))
+    }
+
+    /// Goes on with `was` picked wherever it is now. When it's gone, nothing is.
+    pub(super) fn follow_member(&mut self, was: Option<String>) {
+        let Some(was) = was.filter(|was| self.member().as_ref() != Some(was)) else { return };
+        let found = self.selected_drawing().and_then(|id| find_member(self.drawing_content(&id)?, &was));
+        if found.is_none() {
+            self.picked = None;
+            self.sel = Selection::caret(self.sel.start().clone());
+        }
+        self.picked_in = found.unwrap_or_default();
+    }
+
+    /// The box of what's picked in a drawing, from the drawing's own.
+    fn box_inside_of(&self, id: &DrawingId, whole: DrawingBox) -> DrawingBox {
+        let DrawingBox(page, mut x, mut y, mut w, mut h, mut rot, kind) = whole;
+        let Some(mut el) = self.drawing_content(id).filter(|_| !self.picked_in.is_empty()) else { return whole };
+        let mut mirrored = (false, false);
+        for k in &self.picked_in {
+            let all;
+            (all, mirrored) = children(el, (w, h), mirrored);
+            let Some((_, child, frame)) = all.into_iter().find(|c| c.0 == *k) else { return whole };
+            let [cx, cy, cw, ch, turned] = frame;
+            let middle = turn((x + cx + cw / 2.0, y + cy + ch / 2.0), (x + w / 2.0, y + h / 2.0), rot);
+            (x, y, w, h) = (middle.0 - cw / 2.0, middle.1 - ch / 2.0, cw, ch);
+            rot = (rot + turned).rem_euclid(360.0);
+            el = child;
+        }
+        DrawingBox(page, x, y, w, h, rot, DrawingKind { floating: false, inside: true, ..kind })
+    }
+
+    /// Takes what's picked in a group out of it. `false` when that's all of it.
+    pub(super) fn delete_inside(&mut self, id: &DrawingId) -> bool {
+        let Some(content) = self.drawing_content(id) else { return false };
+        let shapes = content.elements().filter(|e| props_of(e).is_some_and(|p| p.local != "grpSpPr") || e.local == "grpSp").count();
+        let Some((last, above)) = self.picked_in.split_last().filter(|_| shapes > 1 || self.picked_in.len() > 1) else { return false };
+        let (last, above) = (*last, above.to_vec());
+        let root = self.blocks_mut(self.story);
+        let splice = edit::change_para(root, &id.path, |p| {
+            let Some(Inline::Raw { xml }) = p.content.get_mut(id.inline) else { return };
+            let mut new = xml.clone();
+            let Some(place) = places_in(&new).into_iter().nth(id.nth) else { return };
+            let drawing = at_mut(&mut new, &place.at);
+            let content = drawing.and_then(|d| d.child_mut(ns::A, "graphic")?.child_mut(ns::A, "graphicData")?.elements_mut().next());
+            if let Some(group) = content.and_then(|c| at_mut(c, &above)).filter(|g| last < g.children.len()) {
+                group.children.remove(last);
+                drop_older(&mut new, &place.at);
+                *xml = new;
+            }
+        });
+        self.record(splice.into_iter().collect(), None, None);
+        self.pick(id.clone());
+        true
     }
 
     /// Selects the `nth` of the drawings whose anchor is all that's selected, for an agent.
     pub fn pick_anchored(&mut self, nth: usize) {
         self.pick_selected();
+        self.picked_in.clear();
         if let Some(id) = &mut self.picked {
             id.nth = nth;
         }
@@ -310,7 +490,11 @@ impl WordView {
         let p = pos::para(self.blocks(self.story), &from.path).filter(|_| from.path == to.path);
         let found = p.and_then(|p| raw_at(p, from.offset)).filter(|(_, xml)| drawings::count(xml) > 0).map(|(i, _)| i);
         if let Some(inline) = found.filter(|_| to.offset == from.offset + text::OBJECT.len_utf8() as u32) {
-            let nth = self.picked.as_ref().filter(|p| p.path == from.path && p.inline == inline).map_or(0, |p| p.nth);
+            let same = self.picked.as_ref().filter(|p| p.path == from.path && p.inline == inline);
+            let nth = same.map_or(0, |p| p.nth);
+            if same.is_none() {
+                self.picked_in.clear();
+            }
             self.picked = Some(DrawingId { path: from.path, inline, nth });
         }
     }
@@ -461,14 +645,15 @@ impl WordView {
         let id = self.selected_drawing()?;
         if self.selected_floating().is_some() {
             let (page, d) = self.drawn(host, &id)?;
-            let kind = DrawingKind { floating: true, picture: d.picture };
-            return Some(DrawingBox(page, d.x, d.y, d.w, d.h, d.rot, kind));
+            let kind = DrawingKind { floating: true, picture: d.picture, inside: false };
+            return Some(self.box_inside_of(&id, DrawingBox(page, d.x, d.y, d.w, d.h, d.rot, kind)));
         }
         let (page, x, y, w, h) = self.object_box(host, &id.path, id.inline)?;
         let p = pos::para(self.blocks(self.story), &id.path)?;
         let Inline::Raw { xml } = &p.content[id.inline] else { return None };
         let (rot, picture) = drawings::inline_look(xml);
-        Some(DrawingBox(page, x, y, w, h, rot, DrawingKind { floating: false, picture }))
+        let kind = DrawingKind { floating: false, picture, inside: false };
+        Some(self.box_inside_of(&id, DrawingBox(page, x, y, w, h, rot, kind)))
     }
 
     fn change_selected(&mut self, id: &DrawingId, change: Change, kind: Option<&'static str>) {
@@ -764,6 +949,13 @@ impl WordView {
         Some(vec![Block::Paragraph(Paragraph { content: vec![Inline::Raw { xml: own }], ..Default::default() })])
     }
 
+    /// The highest id a drawing has.
+    pub(super) fn last_drawing_id(&self) -> u32 {
+        let mut last = 0;
+        self.stories().for_each(|story| drawings::each_raw_in(self.blocks(story), &mut |xml| drawings::last_id(xml, &mut last)));
+        last
+    }
+
     /// Gets pasted drawings ready to go in: ids of their own, and out from under the ones they're copies
     /// of. Answers whether there's one drawing and nothing else.
     pub(super) fn settle_pasted(&mut self, blocks: &mut [Block]) -> bool {
@@ -772,10 +964,7 @@ impl WordView {
         if !any {
             return false;
         }
-        let mut last = 0;
-        for story in self.stories().collect::<Vec<_>>() {
-            drawings::each_raw_in(self.blocks(story), &mut |xml| drawings::last_id(xml, &mut last));
-        }
+        let mut last = self.last_drawing_id();
         drawings::each_raw(blocks, &mut |xml| drawings::new_ids(xml, &mut last));
         let [Block::Paragraph(p)] = blocks else { return false };
         let [Inline::Raw { xml }] = p.content.as_mut_slice() else { return false };
