@@ -769,6 +769,12 @@ impl WordDoc {
         self.view.table_at(page, x, y)
     }
 
+    /// Whether the table that starts at or holds a block of the body is an index.
+    #[wasm_bindgen(js_name = isIndex)]
+    pub fn is_index(&self, block: usize) -> bool {
+        self.view.is_index(block)
+    }
+
     /// The line at the side of a table's columns within `near` pixels of a point on a page (a `TableEdge`), as JSON.
     #[wasm_bindgen(js_name = tableEdgeAt)]
     pub fn table_edge_at(&self, page: usize, x: f64, y: f64, near: f64) -> Option<String> {

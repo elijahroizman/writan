@@ -154,6 +154,24 @@
   color: var(--fg-muted);
 }
 
+/* A trendline or error bars of the series being changed. */
+.chart-fit {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.chart-fit + .chart-fit {
+  margin-top: 8px;
+}
+
+.chart-fit-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+}
+
 /* Conditional formatting rules and the rule and validation forms. */
 .cf-rule {
   display: grid;

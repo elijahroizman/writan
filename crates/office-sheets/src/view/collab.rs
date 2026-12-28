@@ -5411,6 +5411,46 @@ mod tests {
         }
     }
 
+    /// A combination chart with a trendline and error bars from cells is the same for everyone, and undone alike.
+    #[test]
+    fn a_combination_chart_is_the_same_for_everyone() {
+        use crate::view::{ChartPatch, SeriesPatch};
+        use office_core::model::{ChartKind, ErrorAmount, ErrorBars, Trendline};
+        let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
+        for r in 0..4 {
+            for c in 0..3 {
+                v.set_input(0, CellRef::new(r, c), &format!("{}", (r + 2) * (c + 1)));
+            }
+        }
+        v.add_chart(0, Range::parse("A1:C4").unwrap(), ChartKind::Column).unwrap();
+        let mut room = Room::new(&v.save().unwrap(), 2);
+        let errors = vec![ErrorBars { amount: ErrorAmount::Custom, plus: Some("C1:C4".into()), ..Default::default() }];
+        let series = SeriesPatch {
+            index: 2,
+            kind: Some(ChartKind::Line),
+            second: Some(true),
+            trends: Some(vec![Trendline::default()]),
+            errors: Some(errors),
+            ..Default::default()
+        };
+        assert!(room.views[0].set_chart(0, 0, &ChartPatch { series: Some(series), ..Default::default() }));
+        // While someone else puts a row in above what it plots.
+        room.views[1].shift_rows(0, 0, 1);
+        room.send(0);
+        room.send(1);
+        room.sync();
+        room.agree();
+        for v in &room.views {
+            let s = &v.sheets()[0].charts[0].series[2];
+            assert!(s.plot.is_some_and(|p| p.kind == ChartKind::Line && p.second) && s.trends.len() == 1);
+            assert_eq!(s.errors[0].plus.as_deref(), Some("Sheet1!$C$2:$C$5"));
+        }
+        assert!(room.views[0].undo());
+        room.sync();
+        room.agree();
+        assert!(room.views.iter().all(|v| !v.sheets()[0].charts[0].combined()));
+    }
+
     /// Cuts cells of the first sheet and pastes them.
     fn cut_paste(v: &mut SheetsView, source: &str, sheet: usize, to: &str) {
         let source = Range::parse(source).unwrap();

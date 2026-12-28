@@ -93,8 +93,12 @@ fn field_change(xml: &Element, wrapper: Element) -> Element {
     }
     let code =
         Element::new(ns::W, "instrText").with_attr(ns::XML, "space", "preserve").with_text(xml.attr_ns(ns::W, "instr").unwrap_or(""));
-    let mut field = wrapper.with_child(begin).with_child(Element::new(ns::W, "r").with_child(code)).with_child(marker("separate"));
-    for child in xml.elements().filter(|e| !e.is(ns::W, "fldData")) {
+    let mut field = wrapper.with_child(begin).with_child(Element::new(ns::W, "r").with_child(code));
+    // (One that says nothing, such as an index entry, hasn't got a place for that.)
+    for (i, child) in xml.elements().filter(|e| !e.is(ns::W, "fldData")).enumerate() {
+        if i == 0 {
+            field.push(marker("separate"));
+        }
         field.push(child.clone());
     }
     field.with_child(marker("end"))

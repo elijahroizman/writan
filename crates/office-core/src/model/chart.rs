@@ -1,11 +1,9 @@
 //! Charts on a sheet: what they plot, from which cells, and where they sit.
 //!
-//! The model covers the common charts (column, bar, line, area, pie, doughnut, scatter). A chart
-//! read from a file remembers its parts ([`ChartSource`]); saving leaves the chart's part alone
-//! while the chart is as it was read, so its styling survives. A chart of another kind (radar,
-//! stock, bubble…) is read as [`ChartKind::Other`] and kept as it is unless it's changed.
-
-use std::borrow::Cow;
+//! A chart read from a file remembers its parts ([`ChartSource`]); saving leaves the chart's part
+//! alone while the chart is as it was read, and changes only what's different otherwise. A chart of
+//! a kind the model doesn't have (a pie with a second one for its small slices) is read as
+//! [`ChartKind::Other`] and kept as it is unless it's changed.
 
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +21,10 @@ pub enum ChartKind {
     Pie,
     Doughnut,
     Scatter,
+    Radar,
+    Stock,
+    Bubble,
+    Surface,
     /// A kind the model doesn't draw or write.
     Other,
 }
@@ -31,6 +33,64 @@ impl ChartKind {
     /// Whether the chart has axes (pies and doughnuts don't).
     pub fn has_axes(self) -> bool {
         !matches!(self, ChartKind::Pie | ChartKind::Doughnut)
+    }
+
+    /// Whether its points have an x value of their own, not a category.
+    pub fn has_x(self) -> bool {
+        matches!(self, ChartKind::Scatter | ChartKind::Bubble)
+    }
+
+    /// Whether its series can be side by side, stacked, or stacked to 100%.
+    pub fn stacks(self) -> bool {
+        matches!(self, ChartKind::Column | ChartKind::Bar | ChartKind::Line | ChartKind::Area)
+    }
+
+    /// Whether a chart can have series of this kind among others, as Excel allows.
+    pub fn combines(self) -> bool {
+        matches!(self, ChartKind::Column | ChartKind::Line | ChartKind::Area | ChartKind::Scatter)
+    }
+
+    /// Whether its series can have trendlines and error bars. In Excel, stacked ones can't have trendlines.
+    pub fn has_trends(self) -> bool {
+        self.stacks() || self.has_x()
+    }
+}
+
+/// The look of a kind of chart that has several.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChartVariant {
+    #[default]
+    Plain,
+    /// A radar chart with a dot at each point, or filled.
+    Markers,
+    Filled,
+    /// A surface as lines alone, seen from above, or both.
+    Wireframe,
+    Contour,
+    WireContour,
+    /// Bubbles shaded like balls.
+    Shaded,
+}
+
+impl ChartVariant {
+    /// This look, if `kind` has it.
+    pub fn of(self, kind: ChartKind) -> ChartVariant {
+        let has = match self {
+            ChartVariant::Plain => true,
+            ChartVariant::Markers | ChartVariant::Filled => kind == ChartKind::Radar,
+            ChartVariant::Wireframe | ChartVariant::Contour | ChartVariant::WireContour => kind == ChartKind::Surface,
+            ChartVariant::Shaded => kind == ChartKind::Bubble,
+        };
+        if has {
+            self
+        } else {
+            ChartVariant::Plain
+        }
+    }
+
+    pub fn is_plain(&self) -> bool {
+        *self == ChartVariant::Plain
     }
 }
 
@@ -133,6 +193,111 @@ pub struct SeriesCache {
     pub name: Option<String>,
     pub categories: Vec<String>,
     pub values: Vec<Option<f64>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sizes: Vec<Option<f64>>,
+}
+
+/// How a series is plotted when that isn't as its chart is, in a combination chart.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeriesPlot {
+    pub kind: ChartKind,
+    #[serde(default)]
+    pub grouping: ChartGrouping,
+    /// On the second pair of axes.
+    #[serde(default)]
+    pub second: bool,
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrendKind {
+    #[default]
+    Linear,
+    Exponential,
+    Logarithmic,
+    Polynomial,
+    Power,
+    MovingAverage,
+}
+
+/// A line fitted to a series.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Trendline {
+    pub kind: TrendKind,
+    /// A polynomial's highest power (2 to 6), or how many points a moving average is of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u32>,
+    /// Its own name; without one it's called by its kind and series.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// How far it goes on past the last point and before the first, in categories or x values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forward: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backward: Option<f64>,
+    /// Where it has to cross x = 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intercept: Option<f64>,
+    #[serde(default)]
+    pub equation: bool,
+    #[serde(default)]
+    pub r_squared: bool,
+    /// As [`ChartSeries::color`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ErrorAmount {
+    #[default]
+    Fixed,
+    Percent,
+    Deviation,
+    StandardError,
+    /// From cells: [`ErrorBars::plus`] and [`ErrorBars::minus`].
+    Custom,
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ErrorSides {
+    #[default]
+    Both,
+    Plus,
+    Minus,
+}
+
+/// The bars at each of a series' points that show how far off it may be.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ErrorBars {
+    /// Along the x axis, in a scatter or bubble chart.
+    #[serde(default)]
+    pub x: bool,
+    pub amount: ErrorAmount,
+    /// The fixed amount, the percentage, or how many standard deviations.
+    #[serde(default)]
+    pub value: f64,
+    #[serde(default)]
+    pub sides: ErrorSides,
+    /// Whether they end in a short line across.
+    #[serde(default)]
+    pub caps: bool,
+    /// The cells with the amounts, as a reference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plus: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minus: Option<String>,
+    /// The amounts the file had, for a reference the app can't follow, or without one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plus_cache: Vec<Option<f64>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub minus_cache: Vec<Option<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -150,6 +315,17 @@ pub struct ChartSeries {
     /// The values, as a reference.
     #[serde(default)]
     pub values: String,
+    /// How big a bubble chart's points are, as a reference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sizes: Option<String>,
+    /// Set when it's not of its chart's kind, or on the second axes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plot: Option<SeriesPlot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trends: Vec<Trendline>,
+    /// At most one along each axis.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<ErrorBars>,
     /// `RRGGBB`, or a theme slot (`accent2`); none for the theme's color in turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
@@ -163,6 +339,8 @@ pub struct Chart {
     pub kind: ChartKind,
     #[serde(default)]
     pub grouping: ChartGrouping,
+    #[serde(default, skip_serializing_if = "ChartVariant::is_plain")]
+    pub variant: ChartVariant,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// The category axis's title (a scatter chart's x axis).
@@ -171,6 +349,9 @@ pub struct Chart {
     /// The value axis's title (a scatter chart's y axis).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub val_title: Option<String>,
+    /// The second value axis's title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legend: Option<LegendPosition>,
     pub series: Vec<ChartSeries>,
@@ -194,9 +375,6 @@ pub struct ChartSource {
     pub drawing: String,
     pub part: String,
     pub read_as: Box<Chart>,
-    /// How the file draws it, which a chart keeps while its part is kept.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub look: Option<Box<ChartLook>>,
     /// Every reference in the part, in its order, as read and as they are now that rows moved or a
     /// sheet was renamed. They include ones the model doesn't hold, such as the title's cell.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -209,87 +387,138 @@ pub struct ChartSource {
 
 /// How a chart's part says to draw it, beyond what [`Chart`] holds. It's only drawn: a chart whose
 /// kind or series change is written without it, and drawn that way too.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChartLook {
     /// The kinds a combination chart holds, or a plain chart's one.
     pub groups: Vec<GroupLook>,
     /// One for each of the chart's series.
     pub series: Vec<SeriesLook>,
     /// What an empty cell is in a line: `gap`, `zero` or `span`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blanks: Option<String>,
     /// It plots cells in hidden rows and columns too.
-    #[serde(default)]
     pub plots_hidden: bool,
     /// The series the legend lists, in its order. A pie's legend lists its slices.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legend: Option<Vec<usize>>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupLook {
     pub kind: ChartKind,
     pub grouping: ChartGrouping,
+    #[serde(skip_serializing_if = "ChartVariant::is_plain")]
+    pub variant: ChartVariant,
     /// The category axis, or a scatter chart's x axis.
     pub x: AxisLook,
     /// The value axis. Groups with the same one share its scale.
     pub y: AxisLook,
     /// The space between columns, in percent of a column.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub gap: Option<f64>,
     /// How far a category's columns lie over each other, in percent of a column.
     pub overlap: f64,
     /// Whether values sit between the category axis's ticks, not on them.
     pub between: bool,
+    #[serde(skip)]
+    pub extra: Option<Box<GroupExtra>>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// What only some groups have.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GroupExtra {
+    /// A line at each category from its highest value to its lowest.
+    pub high_low: Option<Stroke>,
+    /// A line at each category from its highest value to the axis.
+    pub drop: Option<Stroke>,
+    /// Bars from the first series to the last, for where it went up and where it went down.
+    pub up_down: Option<UpDown>,
+    /// How big bubbles are, in percent of the usual.
+    pub scale: Option<f64>,
+    /// Their sizes are widths, not areas.
+    pub widths: bool,
+    /// Those with a size below 0 show.
+    pub negative: bool,
+    /// A surface's colors, band by band, where the file has its own.
+    pub bands: Vec<(usize, Ink)>,
+    /// How far a surface is turned and tilted, in degrees.
+    pub view: Option<(f64, f64)>,
+}
+
+/// A line of a chart that isn't a series.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stroke {
+    pub ink: Option<Ink>,
+    /// In pixels.
+    pub width: Option<f64>,
+    pub dash: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UpDown {
+    /// As [`GroupLook::gap`].
+    pub gap: f64,
+    pub up: Option<Ink>,
+    pub down: Option<Ink>,
+    /// Their outlines.
+    pub up_line: Stroke,
+    pub down_line: Stroke,
+}
+
+/// How a trendline is drawn.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrendLook {
+    pub line: Stroke,
+    /// The number format of its equation.
+    pub format: Option<String>,
+    /// The author took it out of the legend.
+    pub unlisted: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AxisLook {
     pub id: String,
     /// It names categories or dates, not numbers.
     pub categories: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub min: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max: Option<f64>,
     /// Between labels.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub unit: Option<f64>,
     /// The base of a logarithmic axis.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub log: Option<f64>,
     pub reversed: bool,
     /// Its labels don't show.
     pub hidden: bool,
     /// The author deleted it, so its groups go by the chart's other one.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub deleted: bool,
     /// On the right or at the top.
     pub far: bool,
     /// Its labels' number format, when that isn't General.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
     /// Set on a date axis, where a point's place is its date.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub dates: Option<DateSteps>,
 }
 
 /// What a date axis counts in. Without a base, that comes from the dates.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DateSteps {
     /// Points in the same one share a place.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub base: Option<TimeUnit>,
     /// What [`AxisLook::unit`] counts.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub major: Option<TimeUnit>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TimeUnit {
     Days,
@@ -298,21 +527,17 @@ pub enum TimeUnit {
 }
 
 /// What a point's label says and where it sits.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LabelLook {
     pub series: bool,
     pub category: bool,
     pub value: bool,
     pub percent: bool,
     /// The author's own words, in place of all of those.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     /// The number format; without one, the cells'.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
     /// `ctr`, `inEnd`, `inBase`, `outEnd`, `t`, `b`, `l`, `r` or `bestFit`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<String>,
 }
 
@@ -323,47 +548,45 @@ impl LabelLook {
 }
 
 /// What a series, point or line is drawn with, when the file says.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Ink {
     None,
     Color(Color),
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SeriesLook {
     /// Its place in [`ChartLook::groups`].
     pub group: usize,
     /// Which of the theme's colors it takes when it has none of its own.
     pub index: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill: Option<Ink>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<Ink>,
     /// The line's, in pixels.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<f64>,
     /// A preset dash: `dash`, `sysDot`…
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dash: Option<String>,
     pub marker: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The marker's shape, when it's not a dot, and its size in points.
+    pub symbol: Option<String>,
+    pub size: Option<f64>,
     pub marker_fill: Option<Ink>,
+    /// The line curves from point to point.
+    pub smooth: bool,
     /// The points with a fill of their own.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub points: Vec<(usize, Ink)>,
     /// Every point's label, and the points with one of their own, or none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<LabelLook>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub own_labels: Vec<(usize, Option<LabelLook>)>,
+    /// One for each of its trendlines and error bars.
+    pub trends: Vec<TrendLook>,
+    pub errors: Vec<Stroke>,
 }
 
 impl SeriesLook {
     /// Draws it in its new color, `was` being the one it was read with ([`ChartSeries::color`]). What
     /// was in that color changes, and saving changes the same in its part.
-    fn recolor(&mut self, kind: ChartKind, was: Option<&str>, now: Option<&str>) {
+    fn recolor(&mut self, lines: bool, was: Option<&str>, now: Option<&str>) {
         let ink = now.map(|c| Ink::Color(Rgb::parse(c).map_or_else(|| Color::scheme(c), Color::rgb)));
         let had = |own: &Option<Ink>| match own {
             Some(Ink::Color(c)) => match &c.base {
@@ -373,7 +596,6 @@ impl SeriesLook {
             },
             _ => false,
         };
-        let lines = matches!(kind, ChartKind::Line | ChartKind::Scatter);
         let line = lines && was.is_none() && (self.line != Some(Ink::None) || !self.marker);
         let marker = lines && was.is_none() && self.marker && self.marker_fill != Some(Ink::None);
         let fill = !lines && (was.is_none() || now.is_none());
@@ -396,6 +618,17 @@ impl SeriesLook {
     }
 }
 
+impl GroupLook {
+    /// Whether its series are lines and markers, not filled shapes.
+    pub fn lines(&self) -> bool {
+        match self.kind {
+            ChartKind::Line | ChartKind::Scatter | ChartKind::Stock => true,
+            ChartKind::Radar => self.variant != ChartVariant::Filled,
+            _ => false,
+        }
+    }
+}
+
 impl ChartLook {
     /// Every series in the order a legend lists them: kind by kind, and `beside` the chart a stack's
     /// from the top down.
@@ -403,7 +636,7 @@ impl ChartLook {
         let depth = |k: ChartKind| match k {
             ChartKind::Area => 0,
             ChartKind::Column | ChartKind::Bar => 1,
-            ChartKind::Line => 2,
+            ChartKind::Line | ChartKind::Stock => 2,
             _ => 3,
         };
         let mut groups: Vec<_> = self.groups.iter().enumerate().collect();
@@ -431,23 +664,76 @@ impl Chart {
         }
     }
 
-    /// How the file it came from draws it, while its part is kept, in the colors its series have now.
-    pub fn look(&self) -> Option<Cow<'_, ChartLook>> {
-        let source = self.source.as_ref().filter(|_| self.keeps_part())?;
-        let mut look = Cow::Borrowed(source.look.as_deref().filter(|l| l.series.len() == self.series.len())?);
+    /// How it's drawn while its part is kept: as the part says (`look`), in the colors its series have now.
+    pub fn look(&self, mut look: ChartLook) -> Option<ChartLook> {
+        let source = self.source.as_ref().filter(|_| self.keeps_part() && look.series.len() == self.series.len())?;
         for (i, (was, now)) in source.read_as.series.iter().zip(&self.series).enumerate() {
             if was.color != now.color {
-                let look = look.to_mut();
-                let kind = look.groups[look.series[i].group].kind;
-                look.series[i].recolor(kind, was.color.as_deref(), now.color.as_deref());
+                let lines = look.groups[look.series[i].group].lines();
+                look.series[i].recolor(lines, was.color.as_deref(), now.color.as_deref());
             }
         }
         Some(look)
     }
 
+    /// How a series is plotted.
+    pub fn plot_of(&self, series: usize) -> SeriesPlot {
+        let own = self.series.get(series).and_then(|s| s.plot);
+        own.unwrap_or(SeriesPlot { kind: self.kind, grouping: self.grouping, second: false })
+    }
+
+    /// Its series, by how they're plotted: each kind on each pair of axes, in the order of a file's plots.
+    pub fn plots(&self) -> Vec<(SeriesPlot, Vec<usize>)> {
+        let mut out: Vec<(SeriesPlot, Vec<usize>)> = Vec::new();
+        for i in 0..self.series.len() {
+            let plot = self.plot_of(i);
+            match out.iter_mut().find(|(p, _)| p.kind == plot.kind && p.second == plot.second) {
+                Some((_, series)) => series.push(i),
+                None => out.push((plot, vec![i])),
+            }
+        }
+        if out.is_empty() {
+            out.push((SeriesPlot { kind: self.kind, grouping: self.grouping, second: false }, Vec::new()));
+        }
+        out
+    }
+
+    /// Whether it has series of several kinds, or on two pairs of axes.
+    pub fn combined(&self) -> bool {
+        self.series.iter().any(|s| s.plot.is_some())
+    }
+
+    /// Plots its series this way: the first one's kind is the chart's, and series of one kind on one
+    /// pair of axes stack alike, as in a file. Something has to be on the first axes.
+    pub fn set_plots(&mut self, mut plots: Vec<SeriesPlot>) {
+        let all_second = plots.iter().all(|p| p.second);
+        for p in &mut plots {
+            p.second &= !all_second;
+            if !p.kind.stacks() {
+                p.grouping = ChartGrouping::Standard;
+            }
+        }
+        for i in 1..plots.len() {
+            let own = plots[i];
+            if let Some(like) = plots[..i].iter().find(|p| p.kind == own.kind && p.second == own.second) {
+                plots[i].grouping = like.grouping;
+            }
+        }
+        let Some(main) = plots.iter().find(|p| !p.second).copied() else { return };
+        (self.kind, self.grouping) = (main.kind, main.grouping);
+        for (s, p) in self.series.iter_mut().zip(plots) {
+            s.plot = (p != main).then_some(p);
+        }
+    }
+
+    /// Whether the series `i` can have trendlines: ones that stack can't.
+    pub fn takes_trends(&self, i: usize) -> bool {
+        let plot = self.plot_of(i);
+        plot.kind.has_trends() && plot.grouping == ChartGrouping::Standard
+    }
+
     /// The series its legend lists, in its order, where the file says and the legend is now.
-    pub fn listed(&self) -> Option<Vec<usize>> {
-        let look = self.look()?;
+    pub fn listed(&self, look: &ChartLook) -> Option<Vec<usize>> {
         let mut listed = look.legend.clone()?;
         let read = self.source.as_ref()?.read_as.legend;
         if LegendPosition::beside(read) != LegendPosition::beside(self.legend) {
@@ -471,11 +757,14 @@ impl Chart {
         }
         read.kind == self.kind
             && read.grouping == self.grouping
+            && read.variant == self.variant
             && read.series.len() == self.series.len()
             && read.series.iter().zip(&self.series).all(|(was, now)| {
                 followed(was.name_ref.as_deref(), now.name_ref.as_deref())
                     && followed(was.categories.as_deref(), now.categories.as_deref())
                     && followed(Some(&was.values), Some(&now.values))
+                    && followed(was.sizes.as_deref(), now.sizes.as_deref())
+                    && was.plot == now.plot
                     && (&was.name, &was.cache) == (&now.name, &now.cache)
             })
     }
@@ -483,7 +772,14 @@ impl Chart {
     /// Whether it's a PivotChart of the kind it was read as. Its part is kept whatever it plots, and gets the
     /// series it has now.
     pub fn plots_pivot(&self) -> bool {
-        self.pivot.is_some() && self.source.as_ref().is_some_and(|s| s.read_as.kind == self.kind && s.read_as.grouping == self.grouping)
+        self.pivot.is_some()
+            && self.source.as_ref().is_some_and(|s| {
+                let read = &s.read_as;
+                read.kind == self.kind
+                    && read.grouping == self.grouping
+                    && read.variant == self.variant
+                    && (0..self.series.len().min(read.series.len())).all(|i| read.series[i].plot == self.series[i].plot)
+            })
     }
 
     /// Whether what it plots and how is as read (where it sits may have changed), references the
@@ -494,6 +790,8 @@ impl Chart {
             s.refs.iter().all(|(was, now)| was == now)
                 && r.kind == self.kind
                 && r.grouping == self.grouping
+                && r.variant == self.variant
+                && r.second_title == self.second_title
                 && r.title == self.title
                 && r.cat_title == self.cat_title
                 && r.val_title == self.val_title
@@ -508,7 +806,10 @@ impl Chart {
         let part = self.source.iter().flat_map(|s| s.refs.iter().map(|(_, now)| now.as_str()));
         self.series
             .iter()
-            .flat_map(|s| [s.name_ref.as_deref(), s.categories.as_deref(), Some(s.values.as_str())])
+            .flat_map(|s| {
+                let errors = s.errors.iter().flat_map(|e| [e.plus.as_deref(), e.minus.as_deref()]);
+                [s.name_ref.as_deref(), s.categories.as_deref(), Some(s.values.as_str()), s.sizes.as_deref()].into_iter().chain(errors)
+            })
             .flatten()
             .chain(part)
             .chain(self.pivot.as_deref())
@@ -518,7 +819,10 @@ impl Chart {
         let part = self.source.iter_mut().flat_map(|s| s.refs.iter_mut().map(|(_, now)| now));
         self.series
             .iter_mut()
-            .flat_map(|s| [s.name_ref.as_mut(), s.categories.as_mut(), Some(&mut s.values)])
+            .flat_map(|s| {
+                let errors = s.errors.iter_mut().flat_map(|e| [e.plus.as_mut(), e.minus.as_mut()]);
+                [s.name_ref.as_mut(), s.categories.as_mut(), Some(&mut s.values), s.sizes.as_mut()].into_iter().chain(errors)
+            })
             .flatten()
             .chain(part)
             .chain(self.pivot.as_mut())
