@@ -113,6 +113,8 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
     for (const [i, found] of (await Promise.all(hints)).entries()) out[i].tableHints = found
     hinter.end()
     signal?.throwIfAborted()
+    // The document takes the most memory to write, and nothing needs the PDF by then.
+    engine.destroy()
 
     onProgress?.('Building Word document…')
     if (positioned) await fitLines(out)
@@ -124,7 +126,9 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
     }
     // The worker takes `blob`, which nothing here uses again.
     const model = opts.tableModel && !positioned ? await tableModel(signal) : undefined
-    return await pdfToDocxOffThread(JSON.stringify({ title: opts.title, pages: out, positioned }), blob, model, signal)
+    const json = JSON.stringify({ title: opts.title, pages: out, positioned })
+    out.length = media.length = 0
+    return await pdfToDocxOffThread(json, blob, model, signal)
   } finally {
     hinter.end()
     engine.destroy()
