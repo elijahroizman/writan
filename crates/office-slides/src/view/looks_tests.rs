@@ -41,6 +41,66 @@ fn set(v: &mut SlidesView, patch: serde_json::Value) -> bool {
     v.set_looks(&serde_json::from_value(patch).unwrap())
 }
 
+#[test]
+fn a_shape_is_raised_turned_and_flat_again() {
+    let mut host = FixedMeasurer::default();
+    let mut v = SlidesView::open(&deck(&[&["Title"]])).unwrap();
+    let id = v.insert_shape("star5", false, [false; 2]);
+    let before = saved(&mut v);
+    let mut drawn = vec![format!("{:?}", v.paint(&mut host, 0).items)];
+    for solid in [
+        json!({ "bevel": { "kind": "circle", "width": 10, "height": 6 } }),
+        json!({ "camera": "perspectiveRelaxed", "rotation": [309.6, 0, 0] }),
+        json!({ "depth": 30, "contour": 2, "contourColor": "#FF0000" }),
+        json!({ "camera": "obliqueTopRight", "rotation": [0, 0, 0], "bevel": null }),
+        json!({ "material": "clear", "light": "harsh" }),
+        json!({ "camera": "orthographicFront", "rotation": [200, 0, 0] }),
+    ] {
+        assert!(set(&mut v, json!({ "solid": solid })));
+        let looks = v.selected_looks().solid;
+        let mut back = SlidesView::open(&v.save().unwrap()).unwrap();
+        back.select_frames(vec![id]);
+        assert_eq!(back.selected_looks().solid, looks);
+        let items = format!("{:?}", back.paint(&mut host, 0).items);
+        assert!(!drawn.contains(&items) && !items.contains("NaN"), "{solid}");
+        drawn.push(items);
+    }
+    assert!(!set(&mut v, json!({ "solid": { "material": "\"" } })));
+    assert!(set(&mut v, json!({ "solid": { "depth": 0, "contour": 0, "rotation": [0, 0, 0], "material": "warmMatte" } })));
+    assert_eq!(saved(&mut v), before, "nothing of it is left");
+}
+
+#[test]
+fn a_plain_picture_can_be_solid_and_a_solid_shape_is_flat_while_its_edited() {
+    let mut host = FixedMeasurer::default();
+    let mut v = SlidesView::open(&deck(&[&["Title"]])).unwrap();
+    v.insert_image(PNG.to_vec(), "image/png", 100.0, 100.0, "Picture");
+    let flat = format!("{:?}", v.paint(&mut host, 0).items);
+    assert!(set(&mut v, json!({ "solid": { "bevel": { "kind": "circle", "width": 6, "height": 6 } } })));
+    assert_ne!(format!("{:?}", v.paint(&mut host, 0).items), flat);
+    v.delete_frames();
+
+    let id = v.insert_shape("rect", false, [false; 2]);
+    v.begin_edit(&mut host, id, None);
+    v.insert_text("Words");
+    v.end_edit();
+    assert!(set(&mut v, json!({ "solid": { "camera": "isometricLeftDown", "rotation": [35, 45, 0] } })));
+    v.sync_caret();
+    let (turned, before) = (format!("{:?}", v.paint(&mut host, 0).items), v.revisions()[0]);
+    v.begin_edit(&mut host, id, None);
+    v.sync_caret();
+    assert!(v.revisions()[0] > before, "it's drawn again");
+    assert_ne!(format!("{:?}", v.paint(&mut host, 0).items), turned);
+    v.end_edit();
+    v.sync_caret();
+    assert_eq!(format!("{:?}", v.paint(&mut host, 0).items), turned);
+    // See-through is a look too, and none is really none.
+    assert!(set(&mut v, json!({ "solid": { "camera": "orthographicFront", "rotation": [0, 0, 0], "material": "clear" } })));
+    assert!(saved(&mut v).contains(r#"prstMaterial="clear""#));
+    assert!(set(&mut v, json!({ "solid": { "material": "warmMatte" } })));
+    assert!(!saved(&mut v).contains("sp3d"));
+}
+
 fn saved(v: &mut SlidesView) -> String {
     slide_xml(&v.save().unwrap(), 0)
 }

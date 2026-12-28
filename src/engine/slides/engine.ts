@@ -221,7 +221,7 @@ export interface ShapeLook {
   strokeWidth: number
   /** What it's filled with, when that isn't one color. */
   fillKind?: 'gradient' | 'pattern' | 'picture'
-  /** Its shadow, glow, soft edges and reflection, by name, if it has any. */
+  /** Its shadow, glow, soft edges, reflection and 3-D look, by name, if it has any. */
   effects?: string[]
 }
 

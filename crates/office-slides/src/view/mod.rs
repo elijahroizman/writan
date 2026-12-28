@@ -32,6 +32,7 @@ mod placeholder;
 mod resize;
 mod sections;
 mod shapes;
+mod solid;
 mod table_style;
 mod templates;
 mod text;
@@ -600,9 +601,11 @@ impl SlidesView {
         e.sel.focus.path.container().is_empty().then(|| (e.frame, e.sel.focus.path.block()))
     }
 
-    /// Whether a frame's text is WordArt that shows bent: not the one being edited here.
+    /// Whether a frame's text isn't where it's laid out, as WordArt that's bent and text on a shape turned in 3-D
+    /// aren't: not the one being edited here.
     pub(crate) fn is_bent(&self, slide: usize, id: u32) -> bool {
-        self.sel.editing.as_ref().is_none_or(|e| e.frame != id || slide != self.sel.active) && self.is_word_art(slide, id)
+        self.sel.editing.as_ref().is_none_or(|e| e.frame != id || slide != self.sel.active)
+            && (self.is_word_art(slide, id) || self.solid_look(slide, id).is_some_and(|s| s.turned()))
     }
 
     fn is_word_art(&self, slide: usize, id: u32) -> bool {
@@ -641,10 +644,11 @@ impl SlidesView {
     }
 
     /// After a command: redraws the slide where an empty paragraph's bullet shows or goes as the
-    /// caret moves into or out of it, and WordArt as editing it starts or ends.
+    /// caret moves into or out of it, and WordArt and 3-D shapes as editing them starts or ends.
     pub fn sync_caret(&mut self) {
         let active = self.sel.active;
-        let flat = self.sel.editing.as_ref().map(|e| (active, e.frame)).filter(|&(slide, id)| self.is_word_art(slide, id));
+        let flat = self.sel.editing.as_ref().map(|e| (active, e.frame));
+        let flat = flat.filter(|&(slide, id)| self.is_word_art(slide, id) || self.solid_look(slide, id).is_some_and(|s| !s.flat()));
         if flat != self.flat_shown {
             for (slide, _) in [self.flat_shown, flat].into_iter().flatten() {
                 self.touch(slide);
