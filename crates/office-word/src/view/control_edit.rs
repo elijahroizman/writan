@@ -83,8 +83,8 @@ pub(super) fn lines(p: &Paragraph) -> Vec<(&Element, u32, u32)> {
     out.into_iter().map(|(control, from, to)| (control, from, to.unwrap_or(at))).collect()
 }
 
-/// Each control in some blocks with what it says there, tracked deletions left out.
-fn said<'a>(blocks: &'a [Block], open: &mut Vec<usize>, out: &mut Vec<(&'a Element, String)>) {
+/// Each control in some blocks with what it says there, with or without what a tracked change `deleted`.
+pub(super) fn said<'a>(blocks: &'a [Block], open: &mut Vec<usize>, out: &mut Vec<(&'a Element, String)>, deleted: bool) {
     fn enter<'a>(control: &'a Element, out: &mut Vec<(&'a Element, String)>) -> usize {
         let there = out.iter().position(|(c, _)| marks::key(c) == marks::key(control));
         there.unwrap_or_else(|| {
@@ -107,7 +107,7 @@ fn said<'a>(blocks: &'a [Block], open: &mut Vec<usize>, out: &mut Vec<(&'a Eleme
                         }
                     } else {
                         let says = match inline {
-                            Inline::Text(r) if r.tracked.deleted.is_some() => "",
+                            Inline::Text(r) if r.tracked.deleted.is_some() && !deleted => "",
                             Inline::Text(r) => &r.text,
                             _ if super::fields::is_mark(inline) => "",
                             _ => "\u{FFFC}",
@@ -122,7 +122,7 @@ fn said<'a>(blocks: &'a [Block], open: &mut Vec<usize>, out: &mut Vec<(&'a Eleme
                 for cell in t.rows.iter().flat_map(|r| &r.cells) {
                     let outside = open.len();
                     open.extend(marks::around(cell).map(|c| enter(c, out)).collect::<Vec<_>>());
-                    said(&cell.blocks, open, out);
+                    said(&cell.blocks, open, out, deleted);
                     open.truncate(outside);
                 }
             }
@@ -367,7 +367,7 @@ impl WordView {
     /// which begins a group of changes for the caller to end.
     pub(super) fn drop_prompt(&mut self) -> bool {
         let Some(f) = self.control_here().filter(|f| prompts(&f.control)) else { return false };
-        if no_edit(&f.control) || ControlKind::of(&f.control).picked() {
+        if self.shut(&f) || ControlKind::of(&f.control).picked() {
             return false;
         }
         let props = self.control_props(&f);
@@ -415,9 +415,41 @@ impl WordView {
         p
     }
 
-    /// A key for a control that's made here, which no other copy gives one of its own.
+    /// A key for a control that's made here, which no other copy gives one of its own. One that recovery put back can
+    /// have the next: it was made before the count began again.
     pub(super) fn new_control_key(&self) -> String {
-        format!("n{}", self.spare_id())
+        let mut there = Vec::new();
+        self.stories().for_each(|story| said(self.blocks(story), &mut Vec::new(), &mut there, false));
+        loop {
+            let key = format!("n{}", self.spare_id());
+            let taken = |c: &Element| marks::key(c).and_then(|k| k.split('.').next()) == Some(&key);
+            if !there.iter().any(|(c, _)| taken(c)) {
+                return key;
+            }
+        }
+    }
+
+    /// The controls a control is in, and first itself.
+    fn around(&self, f: &Found) -> Vec<Found> {
+        self.controls_at(&self.control_range(f).anchor).into_iter().skip_while(|o| o.key != f.key).collect()
+    }
+
+    /// Whether what a control is in keeps anything there from changing.
+    pub(super) fn locked_in(&self, f: &Found) -> bool {
+        self.around(f).iter().skip(1).any(|o| no_edit(&o.control))
+    }
+
+    /// Whether a lock keeps a control from being filled in: its own, that of one it's in, or that of one in it. That one
+    /// goes, but for one in a line when it's tracked, which stays with its text deleted.
+    pub(super) fn shut(&self, f: &Found) -> bool {
+        let (all, around) = (self.control_range(f), self.around(f));
+        let tracked = self.tracking() && !prompts(&f.control);
+        let inside = |o: &Found| {
+            let own = self.control_range(o);
+            own.anchor >= all.anchor && own.focus <= all.focus && !around.iter().any(|a| a.key == o.key)
+        };
+        let holds = |o: &Found| if tracked && matches!(o.site, Site::Line(..)) { no_edit(&o.control) } else { no_delete(&o.control) };
+        no_edit(&f.control) || self.locked_in(f) || self.all_controls().iter().any(|o| holds(o) && inside(o))
     }
 
     /// A number no other copy gives something of its own. It's one of those for tracked changes, but no change to sign.
@@ -477,7 +509,7 @@ impl WordView {
             }
             let of = |blocks| {
                 let mut out = Vec::new();
-                said(blocks, &mut Vec::new(), &mut out);
+                said(blocks, &mut Vec::new(), &mut out, false);
                 out
             };
             if locked && plain(&s.removed) != plain(&s.inserted) {
@@ -694,6 +726,38 @@ pub(super) fn rekey(p: &mut Paragraph, new: &mut dyn FnMut(&Element) -> String) 
         let to = was.and_then(|was| keys.iter().rev().find(|k| k.0 == was)).map(|k| k.1.clone());
         if let (Some(to), Inline::Raw { xml }) = (to, i) {
             marks::set_key(xml, &to);
+        }
+    }
+}
+
+/// Changes the controls in some blocks. `f` says whether it did. (Not a `dyn`, whose code every start would download.)
+pub(super) fn change_all<F: Fn(&mut Element) -> bool>(blocks: &mut [Block], f: &F) {
+    let change = |all: Vec<Element>| {
+        let mut all = all;
+        let changed = all.iter_mut().map(f).filter(|changed| *changed).count();
+        (changed > 0).then_some(all)
+    };
+    for b in blocks {
+        if let Some(held) = change(marks::held(b).cloned().collect()) {
+            marks::hold(b, held);
+        }
+        match b {
+            Block::Paragraph(p) => {
+                for i in p.content.iter_mut().filter(|i| marks::starts(i).is_some()) {
+                    if let Inline::Raw { xml } = i {
+                        f(xml);
+                    }
+                }
+            }
+            Block::Table(t) => {
+                for c in t.rows.iter_mut().flat_map(|r| &mut r.cells) {
+                    if let Some(around) = change(marks::around(c).cloned().collect()) {
+                        marks::put_around(c, around);
+                    }
+                    change_all(&mut c.blocks, f);
+                }
+            }
+            Block::Raw { .. } => {}
         }
     }
 }
