@@ -298,8 +298,20 @@ export interface CellsLook {
   one: boolean
   borders: Record<string, LineLook | null>
   fill: FillLook | null
-  /** How their text looks where the selection starts. */
-  text: TextLook | null
+}
+
+/** How the selected words or cells look, or all the text in the shapes picked: null for what isn't alike. */
+export type SelectedText = { [K in keyof TextLook]: TextLook[K] | null } & {
+  script: 'super' | 'sub' | 'none' | null
+  highlight: string | null
+  /** Times a single line's, or an exact height like `24 pt`. */
+  lineSpacing: number | string | null
+  /** Points. */
+  spaceBefore: number | null
+  spaceAfter: number | null
+  /** Not in a table. */
+  columns?: number | null
+  columnGap?: number | null
 }
 
 /** A frame on a slide, as the inspector reads it. Positions in slide pixels. */

@@ -691,6 +691,8 @@ function checkLook(args: Args) {
 }
 
 function checkFormat(args: Args) {
+  const slidesOnly = ['script', 'space_before', 'space_after', 'columns'].filter((k) => args[k] !== undefined)
+  if (slidesOnly.length) throw new ToolError(`${slidesOnly.join(', ')} ${slidesOnly.length === 1 ? 'is' : 'are'} for presentations.`)
   const keys = ['like', 'style', 'font', 'size', 'bold', 'italic', 'underline', 'strikethrough', 'small_caps', 'letter_spacing', 'color', 'highlight', 'align', 'list', 'line_spacing']
   if (!keys.some((k) => args[k] !== undefined)) throw new ToolError(`Give what to change: ${keys.join(', ')}.`)
   checkLook(args)

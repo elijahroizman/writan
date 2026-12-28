@@ -78,6 +78,47 @@ try {
   const kept = (await element('50')).text
   check('Backspace takes a whole emoji', kept === typed, kept)
 
+  // Formatting from the inspector: letters raised, highlighted, spacing and columns.
+  await page.evaluate(() => {
+    const e = window.__slides
+    e.run({ cmd: 'selectFrames', ids: [50] })
+    e.run({ cmd: 'beginEdit', id: 50, x: null, y: null })
+    e.run({ cmd: 'selectText', id: 50, anchor: [[0], 0], focus: [[0], 1] })
+  })
+  const look = () => page.evaluate(() => JSON.parse(window.__slides.doc.selectedText()))
+  const section = (name) => page.locator('.section').filter({ has: page.locator('.section-title', { hasText: new RegExp(`^${name}$`) }) }).first()
+  const button = (name) => section('Text').getByRole('button', { name, exact: true })
+  await button('Superscript').click()
+  check('selected letters are raised', (await look()).script === 'super', JSON.stringify(await look()))
+  await button('Superscript').click()
+  await button('Subscript').click()
+  await button('Highlight').click()
+  await button('Highlight: Yellow').click()
+  let now = await look()
+  check('or lowered, and highlighted', now.script === 'sub' && now.highlight === '#FFFF00', JSON.stringify(now))
+  await page.getByRole('button', { name: 'Spacing and columns' }).click()
+  const spacing = section('Spacing and columns')
+  await spacing.locator('select').selectOption('1.5')
+  const type = async (label, value) => {
+    await spacing.locator('.field').filter({ hasText: label }).locator('input').fill(String(value))
+    await page.keyboard.press('Enter')
+  }
+  await type('After', 6)
+  await type('Columns', 2)
+  await type('Gap', 12)
+  now = await look()
+  check('spacing and columns', now.lineSpacing === 1.5 && now.spaceAfter === 6 && now.columns === 2 && now.columnGap === 12, JSON.stringify(now))
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/text-format.png` })
+  const xml = await page.evaluate(async () => {
+    const back = await window.__slides.constructor.open(window.__slides.save())
+    back.run({ cmd: 'selectFrames', ids: [50] })
+    const look = JSON.parse(back.doc.selectedText())
+    back.dispose()
+    return look
+  })
+  check('and it’s there once saved and opened again', xml.columns === 2 && xml.lineSpacing === 1.5 && xml.script === 'sub', JSON.stringify(xml))
+  await page.evaluate(() => window.__slides.run({ cmd: 'endEdit' }))
+
   // A big picture, with more than one color so that it can be told from nothing.
   await page.evaluate(async () => {
     const canvas = new OffscreenCanvas(3000, 2000)

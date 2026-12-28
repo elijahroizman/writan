@@ -13,7 +13,6 @@ use super::text::{self, Paint};
 use super::SlidesView;
 use office_engine::measure::Measurer;
 use office_engine::para::Ctx;
-use office_engine::text as run_text;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,7 +31,7 @@ pub struct TextLook {
 
 impl TextLook {
     /// How text with these properties looks, in `color` unless that's the plain one.
-    fn of(paint: &Paint, run: &RunProps, color: Option<&Color>, align: Option<Align>) -> TextLook {
+    pub(super) fn of(paint: &Paint, run: &RunProps, color: Option<&Color>, align: Option<Align>) -> TextLook {
         TextLook {
             font_family: run.font.clone().or_else(|| Some(paint.body_font())),
             font_size: Some(run.size.map(|s| s.points()).unwrap_or(18.0)),
@@ -51,21 +50,12 @@ impl TextLook {
     }
 }
 
-/// How a table's text looks at a place in a cell, `(paragraph, offset)`, or where the cell starts. `next` is how
-/// what's typed there will look, when that's not the same.
-pub(super) fn cell_text(
-    paint: &Paint,
-    t: &Table,
-    style: &TableStyle,
-    (r, c): (usize, usize),
-    at: Option<(usize, u32)>,
-    next: Option<&RunProps>,
-) -> Option<TextLook> {
-    let (block, offset) = at.unwrap_or_default();
-    let Block::Paragraph(p) = t.rows.get(r)?.cells.get(c)?.blocks.get(block)? else { return None };
-    let part = table_style::text_for(t, style, r, c);
+/// How the text in a table's first cell looks.
+fn first_cell(paint: &Paint, t: &Table, style: &TableStyle) -> Option<TextLook> {
+    let Block::Paragraph(p) = t.rows.first()?.cells.first()?.blocks.first()? else { return None };
+    let part = table_style::text_for(t, style, 0, 0);
     let mut run = RunProps { bold: part.bold, ..Default::default() };
-    if let Some(own) = next.or_else(|| run_text::run_at(p, offset).map(|r| &r.props)).or(p.mark.as_deref()) {
+    if let Some(own) = p.runs().next().map(|r| &r.props).or(p.mark.as_deref()) {
         run.overlay(own);
     }
     let color = run.color.clone().or(part.color).unwrap_or_else(|| Color::scheme("tx1"));
@@ -299,7 +289,7 @@ fn element(d: &mut Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map, part: Optio
                 header: flag("firstRow"),
                 banded: flag("bandRow"),
                 style: table.style.clone(),
-                text_style: cell_text(&sctx.paint, table, table_style::style_for(d.tables, table), (0, 0), None, None),
+                text_style: first_cell(&sctx.paint, table, table_style::style_for(d.tables, table)),
             })
         }
         _ => None,

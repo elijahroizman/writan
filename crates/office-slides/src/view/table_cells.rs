@@ -13,8 +13,6 @@ use office_engine::pos::{self, Path, Pos, Selection};
 use office_engine::text;
 use serde::{Deserialize, Serialize};
 
-use super::elements::{cell_text, TextLook};
-use super::text::Paint;
 use super::{table_style, SlidesView};
 
 /// The borders of a cell in a file.
@@ -43,8 +41,6 @@ pub struct CellsLook {
     borders: BTreeMap<&'static str, Option<LineLook>>,
     /// What fills them, or `null` when that's not alike.
     fill: Option<FillLook>,
-    /// How their text looks where the selection starts.
-    text: Option<TextLook>,
 }
 
 /// What to change of borders. What's left out stays, and so do borders that aren't there, unless they're to be `drawn`.
@@ -378,21 +374,7 @@ impl SlidesView {
             });
             let first = fills.next().flatten();
             let fill = first.filter(|f| fills.all(|other| other.as_ref() == Some(f)));
-            // The words selected in one cell, or the cells' first.
-            let start = self.sel.editing.as_ref().filter(|_| one).and_then(|e| {
-                let from = e.sel.ordered().0;
-                Some((*from.path.0.last()? as usize, from.offset + u32::from(!e.sel.is_collapsed())))
-            });
-            let paint = Paint::new(&self.doc, self.shown()?);
-            let text = cell_text(
-                &paint,
-                t,
-                table_style::style_for(&self.tables, t),
-                owner(t, (cells.rows.0, cells.cols.0)),
-                start,
-                self.pending.as_ref().filter(|_| start.is_some()),
-            );
-            Some(CellsLook { can_merge: !one, one, borders, fill, text })
+            Some(CellsLook { can_merge: !one, one, borders, fill })
         })
     }
 

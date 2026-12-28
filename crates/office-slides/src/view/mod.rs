@@ -34,6 +34,7 @@ mod pattern;
 mod placeholder;
 mod resize;
 mod sections;
+mod selected_text;
 mod shapes;
 mod solid;
 mod table_cells;

@@ -1123,7 +1123,7 @@ fn take_style(p: &mut Paragraph) -> Option<Style> {
             }
         )*};
     }
-    shared!(font, font_east_asian, font_complex, size, bold, italic, underline, strike, caps, small_caps, color, baseline);
+    shared!(font, font_east_asian, font_complex, size, bold, italic, underline, strike, caps, small_caps, color, baseline, highlight);
     if let Some((mut def, mut origin)) = def.zip(p.origin.get().cloned()) {
         patch_run_props(&said, &mut def);
         origin.child_or_insert(ns::A, "pPr").place(def, PPR);

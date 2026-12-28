@@ -146,7 +146,7 @@ fn is_fill(e: &Element) -> bool {
 impl SlidesView {
     /// What text in a frame gets from what's around it: the `a:rPr` and `a:pPr` of its layout, its
     /// master, its shape's style, or its table's.
-    fn under(&self, slide: &Slide, f: &Frame, p: &Paragraph, cell: Option<(u32, u32)>) -> (Element, Element) {
+    pub(super) fn under(&self, slide: &Slide, f: &Frame, p: &Paragraph, cell: Option<(u32, u32)>) -> (Element, Element) {
         let name = LVL_NAMES[usize::from(p.props.level.unwrap_or(0)).min(8)];
         let c = text::cascade(&self.doc, &self.art, slide, f);
         let table = match &f.content {
@@ -592,14 +592,14 @@ fn first_look(f: &Frame) -> Option<&Frame> {
 }
 
 /// A run's `a:rPr` with what the model says in it.
-fn run_markup(r: &Run) -> Element {
+pub(super) fn run_markup(r: &Run) -> Element {
     let mut rpr = r.origin.get().and_then(|o| o.child(ns::A, "rPr")).cloned().unwrap_or_else(|| Element::new(ns::A, "rPr"));
     patch_run_props(&r.props, &mut rpr);
     rpr
 }
 
 /// A paragraph mark's `a:endParaRPr`, the same way.
-fn mark_markup(p: &Paragraph) -> Element {
+pub(super) fn mark_markup(p: &Paragraph) -> Element {
     let own = p.origin.get().and_then(|o| o.child(ns::A, "endParaRPr"));
     let mut rpr = own.cloned().unwrap_or_else(|| Element::new(ns::A, "endParaRPr"));
     if let Some(mark) = &p.mark {
@@ -609,7 +609,7 @@ fn mark_markup(p: &Paragraph) -> Element {
 }
 
 /// A paragraph's `a:pPr`, the same way.
-fn para_markup(p: &Paragraph) -> Element {
+pub(super) fn para_markup(p: &Paragraph) -> Element {
     let mut ppr = p.origin.get().and_then(|o| o.child(ns::A, "pPr")).cloned().unwrap_or_else(|| Element::new(ns::A, "pPr"));
     patch_para_props(&p.props, &mut ppr);
     ppr

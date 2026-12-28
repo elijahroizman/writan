@@ -158,6 +158,15 @@ try {
   // Shapes: fill and outline, copies, groups, deleting.
   const rect = await codex.call('add_shape', { document: deck, slide: n, kind: 'rounded rectangle', x: 60, y: 520, width: 300, height: 120, fill: '#FFE699', outline: 'none', text: 'Specials' })
   const r1 = idIn(rect.text)
+  const spaced = await codex.call('format_text', { document: deck, slide: n, shape: tb, highlight: 'accent4', line_spacing: 1.5, space_after: 6, columns: 2 })
+  const inColumns = await settled(() => a.page.evaluate(([n, id]) => {
+    const e = window.__slides
+    e.run({ cmd: 'setActive', index: n - 1 })
+    e.run({ cmd: 'selectFrames', ids: [Number(id)] })
+    return JSON.parse(e.doc.selectedText())
+  }, [n, tb]), (t) => t?.columns === 2)
+  check('format_text highlights, spaces and puts in columns', !spaced.error && inColumns?.highlight?.endsWith('@accent4') && inColumns.lineSpacing === 1.5 && inColumns.spaceAfter === 6, `${spaced.text} ${JSON.stringify(inColumns)}`)
+  await codex.call('undo', { document: deck })
   const reshaped = await codex.call('edit_shape', { document: deck, slide: n, shape: r1, kind: 'chevron', adjust: { adj: 30000 } })
   const chevron = await settled(() => hostShape(n, r1), (s) => s?.preset === 'chevron')
   check('edit_shape makes it another shape, and adjusts it', !reshaped.error && /chevron \(adj 30000\)/.test(reshaped.text) && chevron.adjust?.[0]?.[1] === 30000, reshaped.text)
