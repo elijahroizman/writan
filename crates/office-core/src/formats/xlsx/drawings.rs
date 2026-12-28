@@ -35,6 +35,10 @@ pub(super) fn read_pictures(pkg: &Package, sheet_part: &str) -> Result<Vec<Sheet
         let rels = PartRels::new(pkg, &drawing)?;
         let mut charts_before = false;
         for (index, el) in doc.root.elements().enumerate() {
+            // Those are kept apart, as they can be changed.
+            if super::frames::is_frame(el) {
+                continue;
+            }
             let Some(anchor) = anchor_of(el) else { continue };
             let Some(at) = read_anchor(anchor) else { continue };
             // A label grouped with a chart is over it when it comes after it, as it usually does.

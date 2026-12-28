@@ -1686,6 +1686,31 @@ try {
     })
     const { phases, ...rest } = stats
     console.log(JSON.stringify({ type, appMs, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }))
+  } else if (type === 'xlsx-slicer-picks') {
+    // Picking in a slicer of a 5,000-row table, and showing it all again.
+    await open(page, target ?? `${root}generated/slicers-sheet.xlsx`)
+    await page.waitForFunction(() => window.__sheets)
+    let picksPeakMb = 0
+    const sampler = process.platform === 'linux' ? setInterval(() => (picksPeakMb = Math.max(picksPeakMb, pageMemoryMb())), 50) : null
+    const stats = await page.evaluate(async () => {
+      const e = window.__sheets
+      // Builds before slicers could be used have nothing to time.
+      if (!e.changeSlicer) return { picks: null }
+      await e.loadCommands()
+      const { name, slicer } = e.slicersOf(0).find((v) => v.slicer)
+      const runs = []
+      for (let i = 0; i < 12; i++) {
+        runs.push(await window.__perfProbe.measure(() => {
+          const out = e.changeSlicer(0, name, { do: 'pick', keys: i % 2 ? null : [slicer.items[0].key] })
+          if (out?.error) throw Error(out.error)
+          e.picturesOf(0)
+        }))
+      }
+      const pickMs = runs.map((r) => r.ms).sort((a, b) => a - b)[6]
+      return { picks: runs.length, pickMs, phases: Object.fromEntries(runs.map((r, i) => [`pick${i}`, r.mainThread])) }
+    }).finally(() => clearInterval(sampler))
+    const { phases, ...rest } = stats
+    console.log(JSON.stringify({ type, appMs, ...rest, ...(phases && picksPeakMb ? { picksPeakMb } : {}), mainThread: phases ? summarizeMainThread(phases) : null, errors: logs, failures }))
   } else if (type === 'xlsx-pivot') {
     // Making a PivotTable of a 5,000-row list, changing and refreshing it, and typing in the list after.
     await open(page, target ?? `${root}generated/excel-sheet.xlsx`)

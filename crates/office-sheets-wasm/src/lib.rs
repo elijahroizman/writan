@@ -742,6 +742,12 @@ impl SheetsDoc {
         self.view.pivot_in(sheet, cells(r0, c0, r1, c1))
     }
 
+    /// Whether the workbook has slicers or timelines.
+    #[wasm_bindgen(js_name = hasSlicers)]
+    pub fn has_slicers(&self) -> bool {
+        self.view.has_slicers()
+    }
+
     /// Whether inserting `n` rows or columns at `at`, or deleting them for less than 0, would split a pivot table.
     #[wasm_bindgen(js_name = splitsPivot)]
     pub fn splits_pivot(&self, sheet: usize, rows: bool, at: u32, n: i32) -> bool {

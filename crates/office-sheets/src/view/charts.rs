@@ -34,6 +34,8 @@ pub struct ChartView {
     /// The value axis's title (a scatter chart's y axis).
     pub val_title: Option<String>,
     pub legend: Option<LegendPosition>,
+    /// Whether it plots a PivotTable, which a scatter chart can't.
+    pub pivot: bool,
     pub alt: AltText,
     /// Grid pixels.
     pub x: f64,
@@ -313,7 +315,7 @@ pub struct ChartPatch {
 
 impl Grid {
     /// The cell at a pixel position and how far into it, as an anchor point.
-    fn point_at(&self, x: f64, y: f64) -> AnchorPoint {
+    pub(super) fn point_at(&self, x: f64, y: f64) -> AnchorPoint {
         let x = if x.is_finite() { x.max(0.0) } else { 0.0 };
         let y = if y.is_finite() { y.max(0.0) } else { 0.0 };
         let (col, cx) = self.col_axis.locate(x);
@@ -377,6 +379,9 @@ pub struct PictureView {
     pub crop: Option<[f64; 4]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The name of a slicer or timeline, which can be used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slicer: Option<String>,
 }
 
 /// Where a picture or shape is: with the chart it's grouped with, which can be moved, or by itself.
@@ -395,6 +400,12 @@ impl SheetsView {
         self.grid(sheet);
         let grid = &self.grids[&sheet];
         let Some(s) = self.sheets().get(sheet) else { return Vec::new() };
+        let slicers = super::slicers::frames_of(s).into_iter().map(|f| {
+            let (x, y, w, h) = grid.chart_rect(&f.at);
+            // For clicking, so over the charts.
+            let (media, name) = (String::new(), Some(f.name.clone()));
+            PictureView { x, y, w, h, media, front: true, live: true, crop: None, name, slicer: Some(f.name) }
+        });
         s.pictures
             .iter()
             .map(|p| {
@@ -409,8 +420,10 @@ impl SheetsView {
                     live: p.live,
                     crop: p.crop,
                     name: p.description.clone().or_else(|| p.name.clone()),
+                    slicer: None,
                 }
             })
+            .chain(slicers)
             .collect()
     }
 
@@ -418,18 +431,24 @@ impl SheetsView {
     /// from its box's top left. None until the code that draws them is here (`on_demand`).
     pub fn paint_shapes(&mut self, host: &mut dyn Measurer, sheet: usize) -> Vec<(usize, Vec<Item>)> {
         self.grid(sheet);
-        let SheetsView { doc, measure, styles, grids, drawn, slicer_labels, .. } = self;
+        let SheetsView { doc, measure, styles, grids, drawn, slicer_labels, slicer_places, .. } = self;
         let grid = &grids[&sheet];
         let Body::Workbook { sheets } = &doc.body else { return Vec::new() };
         let Some(s) = sheets.get(sheet) else { return Vec::new() };
         let mut ctx = Ctx { host, measure, styles };
         let shapes = s.pictures.iter().enumerate().filter(|(_, p)| p.media.is_empty());
-        shapes
+        let mut out: Vec<(usize, Vec<Item>)> = shapes
             .map(|(i, p)| {
                 let (_, _, w, h) = grid.chart_rect(&picture_anchor(s, p));
                 (i, on_demand::shape(doc, &mut ctx, drawn, slicer_labels, sheet, p, (w, h)))
             })
-            .collect()
+            .collect();
+        for (i, f) in super::slicers::frames_of(s).iter().enumerate() {
+            let (_, _, w, h) = grid.chart_rect(&f.at);
+            let from = slicer_places.get(&f.name).copied();
+            out.push((s.pictures.len() + i, on_demand::slicer(doc, &mut ctx, drawn, slicer_labels, sheet, f, (from, (w, h)))));
+        }
+        out
     }
 
     /// [`Self::paint_shapes`] as escaped HTML. `media` gives a picture's URL.
@@ -669,6 +688,7 @@ impl SheetsView {
                     cat_title: c.cat_title.clone(),
                     val_title: c.val_title.clone(),
                     legend: c.legend,
+                    pivot: c.pivot.is_some(),
                     alt: c.alt.clone(),
                     x,
                     y,
@@ -731,14 +751,15 @@ impl SheetsView {
         found
     }
 
-    /// How far right of `x` a chart's box goes to have no filled cells under it and no chart but
-    /// `skip`, itself.
-    fn clear_x(&mut self, sheet: usize, (mut x, y, w, h): (f64, f64, f64, f64), skip: Option<usize>) -> f64 {
+    /// How far right of `x` a chart's or slicer's box goes to have no filled cells under it, and no
+    /// slicer or chart but `skip`, itself.
+    pub(super) fn clear_x(&mut self, sheet: usize, (mut x, y, w, h): (f64, f64, f64, f64), skip: Option<usize>) -> f64 {
         self.grid(sheet);
         let grid = &self.grids[&sheet];
         let Some(s) = self.sheets().get(sheet) else { return x };
         let gap = grid.default_width.min(64.0) / 2.0;
-        let others: Vec<_> = s.charts.iter().enumerate().filter(|(i, _)| Some(*i) != skip).map(|(_, c)| grid.chart_box(c)).collect();
+        let charts = s.charts.iter().enumerate().filter(|(i, _)| Some(*i) != skip).map(|(_, c)| grid.chart_box(c));
+        let others: Vec<_> = charts.chain(super::slicers::frames_of(s).iter().map(|f| grid.chart_rect(&f.at))).collect();
         let start = x;
         // Each step passes a column or a chart; a sheet this full keeps the chart where it was.
         for _ in 0..1000 {
@@ -778,19 +799,24 @@ impl SheetsView {
         let s = self.sheets().get(sheet)?;
         let range = if range.start == range.end { current_region(s, range.start) } else { range };
         let (series, title) = self.series_for(sheet, range, kind)?;
+        let legend = (series.len() > 1 || !kind.has_axes()).then_some(LegendPosition::Bottom);
+        let chart = Chart { kind, grouping: ChartGrouping::Standard, title, legend, series, ..Default::default() };
+        Some(self.put_chart_at(sheet, chart, CellRef::new(range.start.row, range.end.col.saturating_add(1))))
+    }
+
+    /// Puts a new chart on a sheet, just in from the corner of `at` or past what's there. Its index.
+    pub(super) fn put_chart_at(&mut self, sheet: usize, chart: Chart, at: CellRef) -> usize {
         self.grid(sheet);
         let grid = &self.grids[&sheet];
-        let x = grid.x(range.end.col.saturating_add(1)) + grid.default_width.min(64.0) / 2.0;
-        let y = grid.y(range.start.row) + grid.default_height.min(20.0) / 2.0;
+        let x = grid.x(at.col) + grid.default_width.min(64.0) / 2.0;
+        let y = grid.y(at.row) + grid.default_height.min(20.0) / 2.0;
         let (w, h) = (480.0, 288.0);
         let x = self.clear_x(sheet, (x, y, w, h), None);
         let grid = &self.grids[&sheet];
         let anchor = ChartAnchor { from: grid.point_at(x, y), to: Some(grid.point_at(x + w, y + h)), size: None };
-        let legend = (series.len() > 1 || !kind.has_axes()).then_some(LegendPosition::Bottom);
-        let chart = Chart { kind, grouping: ChartGrouping::Standard, title, legend, series, anchor, source: None, ..Default::default() };
         let index = self.sheets()[sheet].charts.len();
-        self.change_charts(sheet, |charts| charts.push(chart));
-        Some(index)
+        self.change_charts(sheet, |charts| charts.push(Chart { anchor, ..chart }));
+        index
     }
 
     /// Changes a chart's kind, title, legend, colors or cells.
@@ -798,7 +824,7 @@ impl SheetsView {
         let Some(old) = self.sheets().get(sheet).and_then(|s| s.charts.get(index)).cloned() else { return };
         let mut chart = old.clone();
         if let Some(k) = patch.kind {
-            if k != ChartKind::Other {
+            if k != ChartKind::Other && !(k == ChartKind::Scatter && chart.pivot.is_some()) {
                 // Scatter charts plot x against y; other kinds take x back as categories.
                 chart.kind = k;
                 if !k.has_axes() || k == ChartKind::Scatter {
@@ -856,6 +882,8 @@ impl SheetsView {
             if let Some((sheet_name, range)) = parsed {
                 if let Some(data_sheet) = self.sheets().iter().position(|s| s.name.eq_ignore_ascii_case(&sheet_name)) {
                     if let Some((series, _)) = self.series_for(data_sheet, range, chart.kind) {
+                        // It plots cells of someone's own choice now, not a PivotTable's.
+                        chart.pivot = None;
                         // Colors stay with the series' places.
                         let colors: Vec<_> = chart.series.iter().map(|s| s.color.clone()).collect();
                         chart.series = series;

@@ -11,6 +11,7 @@ import type { AltText } from '../alt'
 import type { PaintItem, PaintStyle } from '../paint'
 import { cutWent, type SheetClipboard } from './clipboard'
 import type { HeaderPart, PageFields, PageSetup } from './pages'
+import type { SliceOf, SliceOp, SlicerStyle, SlicerView } from './slicer'
 import { IN_PIVOT, type PivotItem, type PivotMark, type PivotOp, type PivotRefusal, type PivotStyle, type PivotView } from './pivot'
 import type { SheetsDoc } from '../wasm/office_sheets_wasm'
 
@@ -520,6 +521,8 @@ export interface Refusal {
 
 /** A picture, shape or control on a sheet: its box in grid pixels, and the part its image is in. */
 export interface PictureView {
+  /** The name of a slicer or timeline, which can be used. */
+  slicer?: string
   x: number
   y: number
   w: number
@@ -550,6 +553,8 @@ export interface ChartView {
   /** The value axis's title (a scatter chart's y axis). */
   valTitle: string | null
   legend: LegendPosition | null
+  /** Whether it plots a PivotTable, which a scatter chart can't. */
+  pivot: boolean
   alt: AltText
   x: number
   y: number
@@ -670,6 +675,10 @@ function serialNow() {
 
 /** The commands whose callers say why they didn't run. */
 const SAYS_WHY = new Set(['sort', 'toggleFilter', 'createTable', 'subtotal', 'autoOutline'])
+/** Those that change nothing themselves, or go back over what others changed. */
+const NO_CHANGE = new Set(['select', 'undo', 'redo', 'beginGroup', 'endGroup', 'copyFormat', 'cut'])
+/** Those that can take away what a slicer picks from. */
+const TAKES_AWAY = new Set(['shiftRows', 'shiftCols', 'deleteVisibleRows', 'deleteSheet'])
 const WHOLE = { r0: 0, c0: 0, r1: 1_048_575, c1: 16_383 }
 
 export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
@@ -779,7 +788,18 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
       this.refresh()
       return null as T
     }
+    // Slicers keep their size when the cells under them change theirs, and go with what they pick from.
+    const slicers = !NO_CHANGE.has(cmd.cmd) && this.module.hasOnDemand() && this.doc.hasSlicers()
+    if (slicers) {
+      this.doc.command('{"cmd":"beginGroup"}')
+      this.askSlicers({ slicer: 'hold' })
+    }
     const out = JSON.parse(this.doc.command(JSON.stringify(cmd))) as T
+    if (slicers) {
+      if (TAKES_AWAY.has(cmd.cmd)) this.askSlicers({ slicer: 'tidy' })
+      this.askSlicers({ slicer: 'settle' })
+      this.doc.command('{"cmd":"endGroup"}')
+    }
     this.refresh()
     this.ran(cmd.cmd, out)
     return out
@@ -918,6 +938,11 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     return this.doc.pivotIn(sheet, r0, c0, r1, c1)
   }
 
+  /** Whether what's in the workbook takes the on-demand code to read: PivotTables or slicers. */
+  usesOnDemand() {
+    return this.hasPivots() || this.doc.hasSlicers()
+  }
+
   hasPivots() {
     return this.sheets.some((_, i) => this.pivotIn(i, WHOLE) > 0)
   }
@@ -1005,6 +1030,55 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   /** Lists what a cell of a PivotTable sums up on a new sheet. */
   pivotDetails(sheet: number, row: number, col: number) {
     return this.pivotDo<{ sheet: number }>({ ask: 'details', sheet, row, col })
+  }
+
+  /** Makes a chart of a PivotTable, which goes on plotting all of it. Its place among the sheet's. */
+  chartPivot(sheet: number, name: string, kind: ChartKind) {
+    return this.pivotDo<{ chart: number }>({ ask: 'chart', sheet, name, kind })
+  }
+
+  // ── Slicers and timelines
+  private slicers = new Map<number, { revision: number; views: SlicerView[] }>()
+
+  private askSlicers<T>(ask: { slicer: string; [key: string]: unknown }): T | null {
+    return this.askPivots<T>({ ask: 'slicers', ...ask })
+  }
+
+  /** A sheet's slicers and timelines, worked out once per change. None while the code that answers hasn't loaded. */
+  slicersOf(sheet: number): SlicerView[] {
+    const hit = this.slicers.get(sheet)
+    if (hit && hit.revision === this.revision) return hit.views
+    const views = this.askSlicers<SlicerView[]>({ slicer: 'list', sheet })
+    if (views) this.slicers.set(sheet, { revision: this.revision, views })
+    return views ?? []
+  }
+
+  /** Uses or changes one, or says why it can't. */
+  changeSlicer(sheet: number, name: string, op: SliceOp, over = false) {
+    return this.pivotDo<never>({ ask: 'slicers', slicer: 'change', sheet, name, op, over })
+  }
+
+  /** The fields of a table or a PivotTable that can have a slicer, and whether each can have a timeline. */
+  sliceable(of: SliceOf) {
+    const out = this.askSlicers<[name: string, dates: boolean][] | PivotRefusal>({ slicer: 'fields', of })
+    return Array.isArray(out) ? out : []
+  }
+
+  /** Adds a slicer for each field, or a timeline. */
+  addSlicers(sheet: number, of: SliceOf, fields: string[], timeline = false) {
+    return this.pivotDo<{ names: string[] }>({ ask: 'slicers', slicer: 'add', sheet, of, fields, timeline })
+  }
+
+  /** Scrolls one to a row of its buttons or a period, which nobody else sees and isn't saved. */
+  scrollSlicer(name: string, to: number) {
+    this.relay(() => {
+      this.askSlicers({ slicer: 'scroll', name, to })
+      this.refresh()
+    })
+  }
+
+  slicerStyles(timeline: boolean) {
+    return this.askSlicers<SlicerStyle[]>({ slicer: 'styles', timeline }) ?? []
   }
 
   /** Clearing all of a PivotTable takes it away, as in Excel, with the cells around it cleared too. */

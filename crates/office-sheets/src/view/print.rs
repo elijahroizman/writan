@@ -133,11 +133,13 @@ impl SheetsView {
         for at in grid.sparks.iter().flat_map(super::sparks::Sparks::cells) {
             reach(s.merges.iter().find(|m| m.start == at).map_or(at, |m| m.end));
         }
+        let slicers = super::slicers::frames_of(s);
         let boxes = s
             .charts
             .iter()
             .map(|c| grid.chart_box(c))
             .chain(s.pictures.iter().map(|p| grid.chart_rect(&super::charts::picture_anchor(s, p))))
+            .chain(slicers.iter().map(|f| grid.chart_rect(&f.at)))
             .chain(self.printed_notes(sheet, grid));
         for (x, y, w, h) in boxes {
             reach(CellRef::new(grid.row_at(y + h - 1.0), grid.col_at(x + w - 1.0)));
@@ -231,7 +233,12 @@ impl SheetsView {
         let (first, end) = (rows.start, rows.end);
         {
             let s = self.sheets().get(sheet)?;
-            if self.kind != Kind::Sheets || !s.merges.is_empty() || !s.charts.is_empty() || !s.pictures.is_empty() {
+            if self.kind != Kind::Sheets
+                || !s.merges.is_empty()
+                || !s.charts.is_empty()
+                || !s.pictures.is_empty()
+                || !super::slicers::frames_of(s).is_empty()
+            {
                 return None;
             }
         }

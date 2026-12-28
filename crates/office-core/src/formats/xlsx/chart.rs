@@ -8,12 +8,12 @@
 use std::collections::HashSet;
 
 use super::chart_look::{read_look, strokes};
-use super::drawings;
+use super::{drawings, frames};
 use crate::drawing::{alt, AltText, Fill, Xfrm};
 use crate::formats::common::{rel_attr, PartRels};
 use crate::model::{
-    format_number, ref_numbers, ref_texts, AnchorPoint, Chart, ChartAnchor, ChartGrouping, ChartKind, ChartSeries, ChartSource, Ink,
-    LegendPosition, SeriesLook, Sheet,
+    format_number, make_ref, parse_ref, ref_numbers, ref_texts, AnchorPoint, CellRef, Chart, ChartAnchor, ChartGrouping, ChartKind,
+    ChartSeries, ChartSource, Ink, LegendPosition, Range, SeriesLook, Sheet,
 };
 use crate::opc::{rels::kind, Package};
 use crate::xml::{ns, Element, Node, XmlDoc};
@@ -42,6 +42,7 @@ pub(super) fn read_charts(pkg: &Package, sheet_part: &str) -> Result<Vec<Chart>>
                 let Some(mut chart) = read_chart(&xml.root) else { continue };
                 chart.anchor = at;
                 chart.alt = alt;
+                chart.pivot = xml.root.child(ns::C, "pivotSource").and_then(|p| pivot_cell(pkg, &p.child(ns::C, "name")?.text()));
                 chart.source = Some(ChartSource {
                     drawing: drawing.clone(),
                     part,
@@ -55,6 +56,151 @@ pub(super) fn read_charts(pkg: &Package, sheet_part: &str) -> Result<Vec<Chart>>
         }
     }
     Ok(out)
+}
+
+/// The first cell of the PivotTable a PivotChart names, `[Book1.xlsx]Sheet2!PivotTable1`.
+fn pivot_cell(pkg: &Package, named: &str) -> Option<String> {
+    let (sheet, table) = named.rsplit_once('!')?;
+    let sheet = sheet.trim_matches('\'').rsplit(']').next()?.replace("''", "'");
+    let main = pkg.main_part().ok()?;
+    let book = pkg.xml_shared(&main).ok()?;
+    let entry = book.root.child(ns::X, "sheets")?.elements().find(|s| s.attr("name").is_some_and(|n| n.eq_ignore_ascii_case(&sheet)))?;
+    let part = pkg.target(&main, pkg.rels(&main).ok()?.get(rel_attr(entry, "id")?)?)?;
+    let start = pivots_on(pkg, &part).into_iter().find(|(name, _)| name.eq_ignore_ascii_case(table))?.1;
+    Some(make_ref(&sheet, Range { start, end: start }))
+}
+
+/// The PivotTables of a sheet's part: the name of each and its first cell.
+fn pivots_on(pkg: &Package, sheet_part: &str) -> Vec<(String, CellRef)> {
+    let one = |part: String| {
+        let xml = pkg.xml_shared(&part).ok()?;
+        let at = Range::parse(xml.root.child(ns::X, "location")?.attr("ref")?)?;
+        Some((super::props::unescape(xml.root.attr("name")?), at.start))
+    };
+    pkg.related(sheet_part, "pivotTable").unwrap_or_default().into_iter().filter_map(|(_, p)| one(p)).collect()
+}
+
+/// What a PivotChart calls the PivotTable it plots now.
+fn pivot_source(pkg: &Package, sheets: &[Sheet], chart: &Chart) -> Option<Element> {
+    let (sheet, at) = parse_ref(chart.pivot.as_deref()?)?;
+    let part = sheets.iter().find(|s| s.name.eq_ignore_ascii_case(&sheet))?.part.as_deref()?;
+    let name = pivots_on(pkg, part).into_iter().find(|p| p.1 == at.start)?.0;
+    let named = c("name").with_text(format!("[Workbook.xlsx]{sheet}!{name}"));
+    Some(c("pivotSource").with_child(named).with_child(cv("fmtId", "0")))
+}
+
+/// Puts what a PivotChart plots in its part, or takes that out.
+fn set_pivot_source(root: &mut Element, new: Option<Element>) {
+    let was = root.child(ns::C, "pivotSource").cloned();
+    root.remove_children(ns::C, "pivotSource");
+    let Some(mut new) = new else { return };
+    if let Some(was) = was {
+        // The number of its formats is its own.
+        new.children =
+            new.elements().map(|e| Node::Element(was.child(ns::C, &e.local).filter(|_| e.local == "fmtId").unwrap_or(e).clone())).collect();
+    }
+    let at = insert_after(root, &["date1904", "lang", "roundedCorners", "AlternateContent", "style", "clrMapOvr"]);
+    let at =
+        at.max(root.children.iter().rposition(|n| matches!(n, Node::Element(e) if e.is(ns::MC, "AlternateContent"))).map_or(0, |i| i + 1));
+    root.children.insert(at, Node::Element(new));
+}
+
+/// Gives a PivotChart's part the series it has now. Those that stay keep how they look, and new ones look like
+/// the last, in a color of their own.
+fn set_series(root: &mut Element, chart: &Chart, sheets: &[Sheet]) {
+    let made = chart_space(chart, sheets);
+    let new: Vec<Element> = made
+        .path(ns::C, &["chart", "plotArea"])
+        .into_iter()
+        .flat_map(Element::elements)
+        .flat_map(|g| g.children_named(ns::C, "ser"))
+        .cloned()
+        .collect();
+    let Some(plot) = root.child_mut(ns::C, "chart").and_then(|c| c.child_mut(ns::C, "plotArea")) else { return };
+    // Which group each is in, in the order they're read.
+    let mut there: Vec<(u32, usize, Element)> = Vec::new();
+    let groups = |e: &Element| e.in_ns(ns::C) && e.local.ends_with("Chart");
+    for (g, group) in plot.elements().filter(|e| groups(e)).enumerate() {
+        for s in group.children_named(ns::C, "ser") {
+            there.push((val(s, "order").and_then(|v| v.parse().ok()).unwrap_or(there.len() as u32), g, s.clone()));
+        }
+    }
+    there.sort_by_key(|s| s.0);
+    let next = there.iter().filter_map(|s| val(&s.2, "idx")?.parse::<u32>().ok()).max().map_or(0, |n| n + 1);
+    let last = there.last().cloned();
+    let mut out: Vec<Vec<Node>> = vec![Vec::new(); plot.elements().filter(|e| groups(e)).count()];
+    for (i, new) in new.into_iter().enumerate() {
+        let (group, mut ser) = match (there.get(i), &last) {
+            (Some((_, g, s)), _) => (*g, s.clone()),
+            (None, Some((_, g, like))) => {
+                let mut s = like.clone();
+                for own in ["spPr", "dPt"] {
+                    s.remove_children(ns::C, own);
+                }
+                let number = next + (i - there.len()) as u32;
+                for (k, v) in [("idx", number), ("order", i as u32)] {
+                    if let Some(e) = s.child_mut(ns::C, k) {
+                        e.set_attr("", "val", v.to_string());
+                    }
+                }
+                (*g, s)
+            }
+            (None, None) => (0, new.clone()),
+        };
+        for (part, before) in [
+            ("tx", &["idx", "order"][..]),
+            (
+                "cat",
+                &[
+                    "idx",
+                    "order",
+                    "tx",
+                    "spPr",
+                    "invertIfNegative",
+                    "pictureOptions",
+                    "explosion",
+                    "marker",
+                    "dPt",
+                    "dLbls",
+                    "trendline",
+                    "errBars",
+                ],
+            ),
+            (
+                "val",
+                &[
+                    "idx",
+                    "order",
+                    "tx",
+                    "spPr",
+                    "invertIfNegative",
+                    "pictureOptions",
+                    "explosion",
+                    "marker",
+                    "dPt",
+                    "dLbls",
+                    "trendline",
+                    "errBars",
+                    "cat",
+                ],
+            ),
+        ] {
+            ser.remove_children(ns::C, part);
+            if let Some(e) = new.child(ns::C, part) {
+                let at = insert_after(&ser, before);
+                ser.children.insert(at, Node::Element(e.clone()));
+            }
+        }
+        if let Some(list) = out.get_mut(group) {
+            list.push(Node::Element(ser));
+        }
+    }
+    for (group, series) in plot.elements_mut().filter(|e| groups(e)).zip(out) {
+        let at = group.children.iter().position(|n| matches!(n, Node::Element(e) if e.is(ns::C, "ser")));
+        group.children.retain(|n| !matches!(n, Node::Element(e) if e.is(ns::C, "ser")));
+        let at = at.unwrap_or_else(|| insert_after(group, &["barDir", "grouping", "scatterStyle", "radarStyle", "varyColors"]));
+        group.children.splice(at..at, series);
+    }
 }
 
 /// A chart part, its place in a group, and its alt text.
@@ -408,9 +554,11 @@ pub(super) fn write_charts(
 ) -> Result<DrawingLink> {
     let existing =
         if same && pkg.has(sheet_part) { pkg.related(sheet_part, kind::DRAWING)?.into_iter().find(|(_, p)| pkg.has(p)) } else { None };
+    // Another workbook's package has no parts for these.
+    let frames = sheet.origin.get().filter(|_| same).map(frames::all).unwrap_or_default();
     let charts: Vec<&Chart> = sheet.charts.iter().filter(|c| c.kind != ChartKind::Other || (same && c.source.is_some())).collect();
     let Some((drawing_rel, drawing)) = existing else {
-        if charts.is_empty() {
+        if charts.is_empty() && frames.is_empty() {
             return Ok(DrawingLink::Same);
         }
         // A new drawing with only these charts.
@@ -427,6 +575,7 @@ pub(super) fn write_charts(
             ids += 1;
             root.push(new_anchor(chart, &rid, ids));
         }
+        root.children.extend(frames::new_anchors(None, &frames, &mut ids).into_iter().map(Node::Element));
         pkg.put_xml(&drawing, &XmlDoc::new(root), DRAWING_TYPE);
         let rid = pkg.relate(sheet_part, kind::DRAWING, &drawing)?;
         return Ok(DrawingLink::Linked(rid));
@@ -447,13 +596,15 @@ pub(super) fn write_charts(
     let unchanged = charts.iter().all(|c| c.untouched() && c.source.as_ref().is_some_and(|s| s.drawing == drawing))
         && in_drawing.len() == charts.len()
         && in_drawing.iter().all(|p| kept.contains(p))
-        && sheet.pictures.iter().all(|p| p.read_as.is_none_or(|r| r == p.anchor));
+        && sheet.pictures.iter().all(|p| p.read_as.is_none_or(|r| r == p.anchor))
+        && frames::same(&doc.root, &frames);
     if unchanged {
         return Ok(DrawingLink::Same);
     }
 
     // Every anchor stays where it is, over and under the same ones. New charts go on top.
     let mut ids = doc.root.descendants_max_id();
+    let new_frames = frames::new_anchors(Some(&doc.root), &frames, &mut ids);
     let mut old_anchors: Vec<(Vec<String>, Option<Element>)> = Vec::new();
     // Where each of those goes among the children, and which element of the drawing it is.
     let mut places = Vec::new();
@@ -466,6 +617,8 @@ pub(super) fn write_charts(
                     old_anchors.push((parts.clone(), Some(e)));
                     places.push((children.len(), index));
                     children.push(Node::Text(String::new()));
+                } else if frames::is_frame(&e) {
+                    children.extend(frames::follow(e, &frames).map(Node::Element));
                 } else {
                     // A picture or shape that moved with its cells gets its new anchor.
                     children.push(Node::Element(drawings::follow(e, index, &drawing, sheet, controls)));
@@ -513,6 +666,12 @@ pub(super) fn write_charts(
                     set_part_refs(&mut xml.root, &mut source.refs.iter().map(|(_, now)| now.as_str()));
                     set_words(&mut xml.root, source, chart);
                     set_colors(&mut xml.root, source, chart);
+                    if chart.plots_pivot() && source.read_as.series != chart.series {
+                        set_series(&mut xml.root, chart, sheets);
+                    }
+                    if chart.pivot != source.read_as.pivot {
+                        set_pivot_source(&mut xml.root, pivot_source(pkg, sheets, chart));
+                    }
                     pkg.put_xml(&source.part, &xml, CHART_TYPE);
                 }
                 // The charts of a group all have its place.
@@ -543,6 +702,7 @@ pub(super) fn write_charts(
             doc.root.children[place] = Node::Element(anchor);
         }
     }
+    doc.root.children.extend(new_frames.into_iter().map(Node::Element));
     let empty = !doc.root.elements().any(|e| e.local.ends_with("Anchor") || e.is(ns::MC, "AlternateContent"));
     if empty {
         pkg.remove(&drawing);
@@ -834,16 +994,19 @@ fn new_legend(at: LegendPosition) -> Element {
 }
 
 fn put_chart(pkg: &mut Package, part: &str, chart: &Chart, sheets: &[Sheet]) -> Result<()> {
-    let root = chart_space(chart, sheets);
+    let mut root = chart_space(chart, sheets);
+    if chart.pivot.is_some() {
+        set_pivot_source(&mut root, pivot_source(pkg, sheets, chart));
+    }
     pkg.put_xml(part, &XmlDoc::new(root), CHART_TYPE);
     Ok(())
 }
 
-fn xdr(local: &str) -> Element {
+pub(super) fn xdr(local: &str) -> Element {
     Element::new(ns::XDR, local)
 }
 
-fn point(local: &str, p: &AnchorPoint) -> Element {
+pub(super) fn point(local: &str, p: &AnchorPoint) -> Element {
     xdr(local)
         .with_child(xdr("col").with_text(p.col.to_string()))
         .with_child(xdr("colOff").with_text(p.col_off.to_string()))

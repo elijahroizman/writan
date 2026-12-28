@@ -260,6 +260,7 @@ fn read_sheet(
     origin.remove_children(ns::X, "mergeCells");
     super::comments::read(pkg, part, &mut origin);
     super::links::read(pkg, part, &mut origin);
+    super::frames::read(pkg, part, &mut origin);
     let media = super::header_pictures::read(pkg, part, &mut origin);
     let mut sheet = Sheet {
         name: String::new(),

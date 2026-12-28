@@ -46,6 +46,7 @@ import {
   History,
   RefreshCw,
   TableProperties,
+  FunnelX,
   Settings2,
   ListPlus,
   ListMinus,
@@ -96,12 +97,16 @@ import { PeerDots } from '../../collab/cursors'
 import { keyLabel } from '../../lib/keys'
 import { shortcutLabel } from '../../state/shortcuts'
 import { keepTyped, useCollab, usePlaces } from '../../collab/state'
+import type { SliceOf, SliceOp } from '../../engine/sheets/slicer'
+import type { SlicerActions } from '../../engine/sheets/Slicers'
 import { IN_PIVOT, type PivotMark, type PivotOp, type PivotRefusal, type PivotView } from '../../engine/sheets/pivot'
 import { preloadable } from '../../lib/preloadable'
 
 const PivotPanel = preloadable(() => import('./PivotPanel'))
 const PivotDialogs = preloadable(() => import('./PivotDialogs'))
 const PivotFilter = preloadable(() => import('./PivotFilter'))
+const SlicerPanel = preloadable(() => import('./SlicerPanel'))
+const SlicerDialog = preloadable(() => import('./SlicerDialog'))
 
 /** A cell being typed in: what's typed so far, and what the cell said before. */
 interface Draft {
@@ -130,6 +135,8 @@ const CHART_KINDS: { kind: ChartKind; label: string; icon: React.ReactNode }[] =
   { kind: 'doughnut', label: 'Doughnut', icon: <Donut size={15} /> },
   { kind: 'scatter', label: 'Scatter', icon: <ChartScatter size={15} /> },
 ]
+/** A PivotTable can't be plotted as a scatter chart, as in Excel. */
+const kindsFor = (pivot: boolean) => (pivot ? CHART_KINDS.filter((k) => k.kind !== 'scatter') : CHART_KINDS)
 const LEGENDS = [
   { value: 'none', label: 'No legend' },
   { value: 'right', label: 'Legend right' },
@@ -451,6 +458,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       void askPivot<{ left: [string, string][] }>('Can’t refresh', (over) => engine.refreshPivots(over)).then((done) => {
         if (done?.left.length) say('Some PivotTables weren’t refreshed', done.left.map(([name, why]) => `${name}: ${why}`).join('\n'))
       }),
+    slicers: () => actionsRef.current.openSlicers(),
     open: (dialog) => {
       flushDraft()
       const { r0, c0, r1, c1 } = engine.range
@@ -715,6 +723,13 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const chart = chartSel !== null ? (charts[chartSel] ?? null) : null
   const setChart = (patch: Record<string, unknown>) => chartSel !== null && run({ cmd: 'setChart', sheet, index: chartSel, patch })
   const insertChart = (kind: ChartKind) => {
+    // One of a PivotTable goes on plotting all of it.
+    const pivot = engine.pivotAt()
+    if (pivot && !pivot.locked) {
+      setChartNote(null)
+      void askPivot('Can’t make a chart', () => engine.chartPivot(pivot.sheet, pivot.name, kind)).then((made) => made && setChartSel(made.chart))
+      return
+    }
     const index = run<number | null>({ cmd: 'addChart', sheet, range: engine.range, kind })
     if (index === null) setChartNote('Select cells with numbers to chart, with their labels if they have any.')
     else {
@@ -723,13 +738,58 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     }
   }
   const chartTypeMenu = (x: number, y: number) =>
-    setMenu({ x, y, items: CHART_KINDS.map((k) => ({ label: `${k.label} chart`, icon: k.icon, onSelect: () => insertChart(k.kind) })) })
+    setMenu({ x, y, items: kindsFor(!!engine.pivotAt()).map((k) => ({ label: `${k.label} chart`, icon: k.icon, onSelect: () => insertChart(k.kind) })) })
   const chartMenu = (index: number, x: number, y: number) =>
     setMenu({
       x,
       y,
       items: [{ label: 'Delete chart', icon: <Trash2 size={14} />, danger: true, onSelect: () => (run({ cmd: 'deleteChart', sheet, index }), setChartSel(null), focusCells()) }],
     })
+
+  // ── Slicers and timelines
+  const [slicerSel, setSlicerSel] = useState<string | null>(null)
+  const [slicerDialog, setSlicerDialog] = useState<{ of: SliceOf; name: string; fields: [name: string, dates: boolean][] } | null>(null)
+  useEffect(() => setSlicerSel(null), [sheet])
+  const slicer = slicerSel === null ? null : (engine.slicersOf(sheet).find((v) => v.name === slicerSel) ?? null)
+  const changeSlicer = (name: string, op: SliceOp) => {
+    void askPivot('Can’t change it', (over) => engine.changeSlicer(engine.state.sheet, name, op, over))
+    if (op.do === 'remove') {
+      setSlicerSel(null)
+      focusCells()
+    }
+  }
+  const slicers: SlicerActions = {
+    select: (name) => {
+      flushDraft()
+      setSlicerSel(name)
+      if (name !== null) setChartSel(null)
+      else if (slicerSel !== null) focusCells()
+    },
+    change: changeSlicer,
+    menu: (name, x, y) => {
+      const view = engine.slicersOf(engine.state.sheet).find((v) => v.name === name)
+      if (!view) return
+      setMenu({
+        x,
+        y,
+        items: [
+          { label: 'Clear filter', icon: <FunnelX size={14} />, disabled: !view.filtered || !!view.locked, onSelect: () => changeSlicer(name, view.timeline ? { do: 'range', from: null, to: null } : { do: 'pick', keys: null }) },
+          { label: view.timeline ? 'Delete timeline' : 'Delete slicer', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, onSelect: () => changeSlicer(name, { do: 'remove' }) },
+        ],
+      })
+    },
+  }
+  const openSlicers = () => {
+    flushDraft()
+    const pivot = engine.pivotAt()
+    const table = engine.cell?.table?.name
+    const of: SliceOf | null = pivot ? { on: pivot.sheet, pivot: pivot.name } : table ? { table } : null
+    if (!of) return
+    void engine.loadCommands().then(
+      () => !engine.disposed && setSlicerDialog({ of, name: pivot?.name ?? table!, fields: engine.sliceable(of) }),
+      () => say('Can’t open that', 'Check your internet connection and try again.'),
+    )
+  }
 
   // A trackpad pinch (or ctrl-wheel) scales the grid while the fingers move, then zooms to it.
   const gridRef = useRef<HTMLDivElement>(null)
@@ -1228,6 +1288,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     openPivotMenu,
     foldPivot,
     openInPivot,
+    slicers,
+    openSlicers,
   })
   actionsRef.current = {
     edit,
@@ -1259,6 +1321,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     openPivotMenu,
     foldPivot,
     openInPivot,
+    slicers,
+    openSlicers,
   }
   const stableGrid = useMemo(
     () => ({
@@ -1274,6 +1338,10 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       } satisfies EditorHooks,
       onChartMenu: (index: number, x: number, y: number) => actionsRef.current.chartMenu(index, x, y),
       onFilter: (row: number, col: number, button: DOMRect) => actionsRef.current.openFilter(row, col, button),
+      onSelectChart: (index: number | null) => {
+        setChartSel(index)
+        if (index !== null) setSlicerSel(null)
+      },
       onPivotMenu: (mark: PivotMark, button: DOMRect) => actionsRef.current.openPivotMenu(mark, button),
       onPivotFold: (mark: PivotMark) => actionsRef.current.foldPivot(mark),
       onOpenPivot: (row: number, col: number) => actionsRef.current.openInPivot(row, col),
@@ -1335,11 +1403,20 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     }),
     [engine, format, run],
   )
+  const stableSlicers = useMemo(
+    (): SlicerActions => ({
+      select: (name) => actionsRef.current.slicers.select(name),
+      change: (name, op) => actionsRef.current.slicers.change(name, op),
+      menu: (name, x, y) => actionsRef.current.slicers.menu(name, x, y),
+    }),
+    [],
+  )
   const stablePivots = useMemo(
     (): PivotActions => ({
       change: (view, ...ops) => actionsRef.current.pivots.change(view, ...ops),
       refreshAll: () => actionsRef.current.pivots.refreshAll(),
       open: (dialog) => actionsRef.current.pivots.open(dialog),
+      slicers: () => actionsRef.current.openSlicers(),
     }),
     [],
   )
@@ -1397,6 +1474,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
               setChartSel(null)
             }}
           />
+        ) : slicer ? (
+          <SlicerPanel key={slicer.name} engine={engine} view={slicer} onChange={(op) => changeSlicer(slicer.name, op)} />
         ) : (
           // A button leaves the keyboard with the cells when they have it, so typing and undo go on there.
           <div className="sheet-blocks" onMouseDown={keepKeysInCells}>
@@ -1452,8 +1531,10 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             editorHooks={stableGrid.editorHooks}
             charts={charts}
             selectedChart={chartSel}
-            onSelectChart={setChartSel}
+            onSelectChart={stableGrid.onSelectChart}
             onChartMenu={stableGrid.onChartMenu}
+            selectedSlicer={slicerSel}
+            slicerActions={stableSlicers}
             onFilter={stableGrid.onFilter}
             onPivotMenu={stableGrid.onPivotMenu}
             onPivotFold={stableGrid.onPivotFold}
@@ -1509,6 +1590,15 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             setPivotMenu(null)
             focusCells()
           }}
+        />
+      )}
+      {slicerDialog && (
+        <SlicerDialog
+          {...slicerDialog}
+          onInsert={(fields, timeline) =>
+            void askPivot(timeline ? 'Can’t insert a timeline' : 'Can’t insert slicers', () => engine.addSlicers(engine.state.sheet, slicerDialog.of, fields, timeline)).then((made) => made && setSlicerSel(made.names.at(-1) ?? null))
+          }
+          onClose={() => setSlicerDialog(null)}
         />
       )}
       {pivotDialog && (
@@ -1929,7 +2019,7 @@ const SheetInspector = memo(function SheetInspector({
             {chartNote && !csv && <p className="ed-empty">{chartNote}</p>}
           </Section>
         ),
-        table: <TableSection engine={engine} onRun={onRun} onPivot={() => pivots.open({ kind: 'create' })} />,
+        table: <TableSection engine={engine} onRun={onRun} onPivot={() => pivots.open({ kind: 'create' })} onSlicers={pivots.slicers} />,
         conditional: <ConditionalSection engine={engine} onRun={onRun} />,
         validation: <ValidationSection engine={engine} onRun={onRun} />,
         'rows-columns': <SheetGridSizeSection engine={engine} onRun={onRun} onOpenFreezeMenu={onOpenFreezeMenu} onGroupMenu={onGroupMenu} />,
@@ -2320,7 +2410,7 @@ function ChartPanel({ chart, onChange, onDelete }: { chart: ChartView; onChange:
               }
             >
               <Tools label="Chart type">
-                {CHART_KINDS.map((k) => (
+                {kindsFor(chart.pivot).map((k) => (
                   <IconButton key={k.kind} label={k.label} active={chart.kind === k.kind} onClick={() => onChange({ kind: k.kind })}>
                     {k.icon}
                   </IconButton>

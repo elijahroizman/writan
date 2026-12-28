@@ -597,6 +597,10 @@ pub struct SheetsView {
     drawn: office_slides::view::Graphics,
     /// What the slicers of pivot tables list.
     slicer_labels: slicers::Labels,
+    /// How far each slicer and timeline is scrolled, when that's not where the file has it. Nobody else's.
+    slicer_places: std::collections::HashMap<String, u32>,
+    /// Where slicers were before a change that's under way (`hold_slicers`).
+    slicers_held: Vec<slicers::Held>,
     /// Goes up with every change, so the app knows to draw again.
     pub(crate) revision: u64,
     /// Goes up when column/row geometry or sheet structure changes.
@@ -788,6 +792,8 @@ impl SheetsView {
             grids: HashMap::new(),
             drawn: Default::default(),
             slicer_labels: Default::default(),
+            slicer_places: Default::default(),
+            slicers_held: Vec::new(),
             revision: 1,
             grid_revision: 1,
             cf_cache: HashMap::new(),
@@ -1223,6 +1229,7 @@ impl SheetsView {
             None => {
                 self.grids.clear();
                 self.cf_cache.clear();
+                self.slicer_labels = Default::default();
             }
         }
         self.revision += 1;
@@ -1310,6 +1317,7 @@ impl SheetsView {
             .iter()
             .map(|c| c.anchor)
             .chain(s.pictures.iter().map(|p| p.anchor))
+            .chain(slicers::frames_of(s).iter().map(|f| f.at))
             .map(|a| a.to.unwrap_or(a.from))
             .map(|p| (p.row, p.col))
             .chain(sparks.iter().flat_map(sparks::Sparks::cells).map(|c| (c.row, c.col)))
