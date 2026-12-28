@@ -658,6 +658,8 @@ impl Model {
         let math = is_math_font(font);
         let known = self.codes.get(&(family.clone(), code)).copied().or_else(|| numbered(&family, code));
         let (char, mut variant) = known.unwrap_or_else(|| plain(code));
+        // (Those stand for formulas and fields. A font's own say nothing.)
+        let char = if char as u32 >= FIRST { '\u{FFFD}' } else { char };
         if variant.is_none() && char.is_alphabetic() {
             // Capital Greek letters stand upright in them.
             let italic = italic || self.slanted.contains(&family) && !('Α'..='Ω').contains(&char);
@@ -1656,6 +1658,14 @@ mod tests {
             .filter(|t| !t.trim().is_empty())
             .collect();
         assert_eq!(lines, LINES);
+    }
+
+    #[test]
+    fn a_fonts_private_characters_stand_for_nothing() {
+        let model = Model::read(include_bytes!("../../../../src/lib/mathModel.bin")).unwrap();
+        for code in [0xF0000, 0x100000, 0x10FFFD] {
+            assert_eq!(model.glyph("CMMI10-Mono", code, [0.0; 4], [0.0; 2], 10.0, false, false).char, '\u{FFFD}');
+        }
     }
 
     #[test]

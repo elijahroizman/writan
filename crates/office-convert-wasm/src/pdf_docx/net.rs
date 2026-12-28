@@ -207,6 +207,10 @@ impl Net {
             return None;
         }
         let (width, heads, layers) = (head[4] as usize * 8, head[5] as usize, head[6] as usize);
+        // A damaged file says anything.
+        if width == 0 || heads == 0 || width % heads != 0 {
+            return None;
+        }
         let net = Net {
             heads,
             inp: r.linear(INPUTS, width)?,
@@ -793,6 +797,21 @@ mod tests {
     use super::*;
 
     /// A tiny network with random weights, a page, and the scores PyTorch gives it.
+    #[test]
+    fn a_damaged_file_is_turned_down() {
+        let whole = include_bytes!("../../../../src/lib/tableModel.bin");
+        assert!(Net::read(whole).is_some());
+        for at in 4..8 {
+            for damage in [0, 3, u8::MAX] {
+                let mut bytes = whole.to_vec();
+                bytes[at] = damage;
+                if let Some(net) = Net::read(&bytes) {
+                    net.run(&[[0.0; 4]; 3], &[[0.0; CHARS]; 3]);
+                }
+            }
+        }
+    }
+
     #[test]
     fn scores_match_the_network_as_trained() {
         let file = include_bytes!("net_test.bin");

@@ -105,10 +105,21 @@ fn control(field: &FieldIn, id: usize, run: &Run) -> Element {
             );
             if field.checked { "☒" } else { "☐" }.to_string()
         }
+        // (Several of a list's options at once are text: Word's lists hold one.)
+        "list" if !empty && !field.options.contains(&field.value) => {
+            pr.push(Element::new(ns::W, "text"));
+            value
+        }
         "combo" | "list" => {
-            let mut list = Element::new(ns::W, "dropDownList");
-            for option in &field.options {
-                let option = xml_text(option);
+            // One filled in with something else is a box to type in, too.
+            let typed = !empty && !field.options.contains(&field.value);
+            let mut list = Element::new(ns::W, if typed { "comboBox" } else { "dropDownList" });
+            // Word can't open a list that has the same option twice, or an empty one.
+            let mut seen = std::collections::HashSet::new();
+            for option in field.options.iter().map(|o| xml_text(o)).filter(|o| !o.trim().is_empty()) {
+                if !seen.insert(option.clone()) {
+                    continue;
+                }
                 list.push(Element::new(ns::W, "listItem").with_attr(ns::W, "displayText", option.clone()).with_attr(
                     ns::W,
                     "value",

@@ -595,7 +595,8 @@ fn write_document(
             // they cover much of it, and a photo with some words in it otherwise.
             let read: f64 = pieces.iter().filter(|p| p.ocr && within(p)).map(|p| p.b.w * p.b.h).sum();
             if read > 0.0 {
-                let page_sized = b.w * b.h >= area * 0.7;
+                // (As big as a background is, below: one of the two always stays.)
+                let page_sized = b.w * b.h >= area * 0.5;
                 if read >= b.w * b.h * if page_sized { 0.02 } else { 0.08 } {
                     continue;
                 }
@@ -2738,6 +2739,58 @@ fn fit_columns(columns: &[(f64, f64)], line: &[Piece], size: f64) -> Option<Vec<
 
 /// Groups standalone rotated fragments (margin stamps, vertical labels) by orientation and
 /// proximity so they stay readable instead of being dropped or scrambled into horizontal lines.
+/// Joins text set at a slant, whose letters come one by one, into lines along it.
+fn slanted_lines(pieces: Vec<Piece>) -> Vec<Piece> {
+    let quarter = |p: &Piece| (p.angle.rem_euclid(90.0)).min(90.0 - p.angle.rem_euclid(90.0)) <= 6.0;
+    let (mut out, slanted): (Vec<Piece>, Vec<Piece>) = pieces.into_iter().partition(quarter);
+    // How far along its line a piece's middle is, and how far down from the page's corner its line is.
+    let place = |p: &Piece, angle: f64| {
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let (x, y) = (p.b.x + p.b.w * 0.5, p.b.y + p.b.h * 0.5);
+        (x * cos + y * sin, y * cos - x * sin)
+    };
+    let mut lines: Vec<Vec<Piece>> = Vec::new();
+    for piece in slanted {
+        let line = lines.iter_mut().rev().take(200).find(|l| {
+            let first = &l[0];
+            let turn = (piece.angle - first.angle).abs();
+            let down = place(&piece, first.angle).1 - place(first, first.angle).1;
+            turn.min(360.0 - turn) <= 6.0 && down.abs() < first.size.max(piece.size) * 0.5
+        });
+        match line {
+            Some(line) => line.push(piece),
+            None => lines.push(vec![piece]),
+        }
+    }
+    for mut line in lines {
+        let angle = line[0].angle;
+        line.sort_by(|a, b| place(a, angle).0.total_cmp(&place(b, angle).0));
+        // A piece is as long along the line as its box is from corner to corner, or near enough.
+        let long = |p: &Piece| p.chars() as f64 * p.size * 0.5;
+        let mut parts = line.into_iter();
+        let Some(mut whole) = parts.next() else { continue };
+        let mut end = place(&whole, angle).0 + long(&whole) * 0.5;
+        for piece in parts {
+            let (at, half) = (place(&piece, angle).0, long(&piece) * 0.5);
+            let gap = at - half - end;
+            end = at + half;
+            if gap > piece.size * 4.0 {
+                out.push(std::mem::replace(&mut whole, piece));
+                continue;
+            }
+            if gap > piece.size * 0.3 && !whole.text().ends_with(char::is_whitespace) {
+                if let Some(last) = whole.spans.last_mut() {
+                    last.text.push(' ');
+                }
+            }
+            whole.b = union(whole.b, piece.b);
+            whole.spans.extend(piece.spans);
+        }
+        out.push(whole);
+    }
+    out
+}
+
 fn group_rotated_paragraphs(mut pieces: Vec<Piece>, area: (f64, f64)) -> Vec<Vec<Piece>> {
     if pieces.is_empty() {
         return Vec::new();
@@ -2745,6 +2798,7 @@ fn group_rotated_paragraphs(mut pieces: Vec<Piece>, area: (f64, f64)) -> Vec<Vec
     for p in &mut pieces {
         p.col = area;
     }
+    let mut pieces = slanted_lines(pieces);
     pieces.sort_by(|a, b| a.angle.total_cmp(&b.angle).then_with(|| rotated_order(a, b)));
     let mut groups: Vec<Vec<Piece>> = Vec::new();
     for piece in pieces {
@@ -5139,5 +5193,45 @@ mod tests {
                 assert!(at.split('<').next().unwrap().parse::<i32>().is_ok(), "{at}");
             }
         }
+    }
+
+    #[test]
+    fn sparse_words_read_off_a_scan_of_most_of_the_page_stay_when_the_scan_goes() {
+        let png = b"\x89PNG\r\n\x1a\nfake";
+        let mut fragments: Vec<Value> = (0..5)
+            .map(|i| text(72.0, 200.0 + i as f64 * 14.0, 468.0, "A line of text that is there to be seen, and long enough to count."))
+            .collect();
+        fragments.push(unseen(text(200.0, 500.0, 40.0, "Sparse")));
+        let scan = json!({ "x": 0, "y": 100, "w": 612, "h": 525, "offset": 0, "length": png.len(), "contentType": "image/png" });
+        let doc = convert_with(json!({ "pages": [{ "width": 612, "height": 792, "fragments": fragments, "pictures": [scan] }] }), png);
+        assert!(!doc.media.is_empty() || texts(&doc).join(" ").contains("Sparse"), "{:?}", texts(&doc));
+    }
+
+    #[test]
+    fn letters_set_at_a_slant_are_one_line_the_right_way_round() {
+        let letters = "Slanted".chars().enumerate().map(|(i, c)| {
+            let mut letter = frag(200.0 + i as f64 * 6.0, 300.0 + i as f64 * 6.0, 8.0, 12.0, vec![span(&c.to_string(), 12.0)]);
+            letter["angle"] = json!(45.0);
+            letter
+        });
+        let body = text(72.0, 100.0, 300.0, "What the page says.");
+        assert_eq!(boxed(&convert(vec![page(std::iter::once(body).chain(letters).collect())])), ["Slanted"]);
+    }
+
+    #[test]
+    fn a_list_field_says_all_thats_picked_and_has_each_option_once() {
+        let mut input = page(vec![text(72.0, 100.0, 300.0, "Pick some.")]);
+        let field = |y: f64, kind: &str, value: &str| json!({ "kind": kind, "name": kind, "value": value, "x": 72, "y": y, "w": 200, "h": 16, "size": 11, "options": ["One", "Two", "Two", ""] });
+        input["fields"] = json!([field(130.0, "list", "One, Two"), field(160.0, "combo", "Three"), field(190.0, "combo", "One")]);
+        let doc = convert(vec![input]);
+        let raws = office_word::paragraphs(&doc).into_iter().flat_map(|p| p.content.clone());
+        let xml: String = raws.filter_map(|i| if let Inline::Raw { xml } = i { Some(xml.to_xml_string()) } else { None }).collect();
+        assert!(texts(&doc).iter().any(|t| t.contains("One, Two")), "{:?}", texts(&doc));
+        assert_eq!(
+            (xml.matches("<w:text/>").count(), xml.matches("<w:comboBox>").count(), xml.matches("<w:dropDownList>").count()),
+            (1, 1, 1),
+            "{xml}"
+        );
+        assert_eq!(xml.matches("w:value=\"Two\"").count(), 2);
     }
 }
