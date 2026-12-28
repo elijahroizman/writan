@@ -99,10 +99,10 @@ fn check(v: &mut WordView) {
     let root = pkg.xml("word/document.xml").unwrap().root.clone();
     let rels = pkg.rels("word/document.xml").unwrap();
     let body = root.child(ns::W, "body").unwrap();
-    let own = body.children_named(ns::W, "p").filter_map(|p| p.path(ns::W, &["pPr", "sectPr"]));
-    let mut count = 0;
-    for sect in own.chain(body.child(ns::W, "sectPr")) {
-        count += 1;
+    let own: Vec<_> = body.children_named(ns::W, "p").filter_map(|p| p.path(ns::W, &["pPr", "sectPr"])).collect();
+    // (The last one needn't say anything.)
+    let count = own.len() + 1;
+    for sect in own.into_iter().chain(body.child(ns::W, "sectPr")) {
         assert!(sect.children_in_order(crate::sections::ORDER), "{}", sect.to_xml_string());
         let mut seen = Vec::new();
         for r in sect.elements().filter(|e| e.local.ends_with("Reference")) {
@@ -114,7 +114,7 @@ fn check(v: &mut WordView) {
         }
     }
     let now = sections(v);
-    assert_eq!(now.len(), count.max(1));
+    assert_eq!(now.len(), count);
     assert_eq!(sections(&laid(WordView::open(&bytes).unwrap())), now);
     // As laid out here, piece by piece, or all at once.
     v.layout(&mut FixedMeasurer::default());
@@ -680,4 +680,61 @@ fn a_crash_loses_none_of_it() {
         assert_eq!(sections(&kept), sections(&v), "round {round}");
         same(&document(&mut kept), &document(&mut v), &format!("round {round}"));
     });
+}
+
+/// Files other apps make: no settings for the last section, or nothing but a table.
+#[test]
+fn files_without_what_word_writes_take_every_change() {
+    let strip = |v: &mut WordView, body: &str| {
+        let mut pkg = Package::read(&v.save().unwrap()).unwrap();
+        let ty = pkg.content_type("word/document.xml").unwrap().to_string();
+        let xml = format!(r#"<w:document xmlns:w="{}"><w:body>{body}</w:body></w:document>"#, ns::W);
+        pkg.put_xml("word/document.xml", &office_core::xml::XmlDoc::new(parse_element(&xml).unwrap()), &ty);
+        laid(WordView::open(&pkg.to_bytes().unwrap()).unwrap())
+    };
+    let table = r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>In</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+    let para = |t: &str| format!("<w:p><w:r><w:t>{t}</w:t></w:r></w:p>");
+    let bodies = [
+        para("One"),
+        String::new(),
+        table.to_string(),
+        format!("{table}{}", para("After")),
+        format!("{}{table}{table}{}", para("One"), para("End")),
+    ];
+    for body in &bodies {
+        for tracked in [false, true] {
+            for (n, draft) in [
+                json!({ "change": "break", "start": "nextPage" }),
+                json!({ "change": "columns", "to": "text", "count": 2 }),
+                json!({ "change": "page", "to": "text", "page": { "landscape": true } }),
+                json!({ "change": "page", "to": "all", "page": { "landscape": true } }),
+                json!({ "change": "firstPage", "to": "section", "on": true }),
+                json!({ "change": "removeBreak" }),
+                json!({ "change": "watermark", "mark": { "text": "DRAFT", "font": "Arial", "color": "C0C0C0" } }),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut v = strip(&mut open(&["x"]), body);
+                let blocks = v.blocks(StoryId::Body).len();
+                if tracked {
+                    track(&mut v);
+                }
+                if n == 1 && blocks > 2 {
+                    // From the first table to the second.
+                    v.set_selection(Selection { anchor: Pos::new(Path(vec![1, 0, 0, 0]), 0), focus: Pos::new(Path(vec![2, 0, 0, 0]), 1) });
+                }
+                change(&mut v, draft.clone());
+                check(&mut v);
+                v.edit_header_footer(0, StoryKind::Header);
+                v.insert_text("h");
+                v.exit_header_footer();
+                check(&mut v);
+                while v.undo() {}
+                assert_eq!(v.blocks(StoryId::Body).len(), blocks, "{draft} on {body}");
+                while v.redo() {}
+                check(&mut v);
+            }
+        }
+    }
 }
