@@ -132,6 +132,7 @@ const all = [
   ['tests/stress/ui/slides-comments.mjs', 4],
   ['tests/stress/ui/slides-charts.mjs', 4],
   ['tests/stress/ui/slides-animating.mjs', 12],
+  ['tests/stress/ui/slides-animation-parts.mjs', 12],
   ['tests/stress/ui/pdf-damaged.mjs', 2],
   ['tests/stress/ui/csv-encoding.mjs', 2],
   ['tests/stress/ui/tracked-changes.mjs', 2],

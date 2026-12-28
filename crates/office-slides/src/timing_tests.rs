@@ -616,12 +616,107 @@ fn a_chart_comes_in_by_its_parts() {
             let mut v = SlidesView::blank();
             let id = v.insert_chart(kind, ChartGrouping::Standard);
             add(&mut v, id, Start::Click);
+            let whole = placed(&mut v, 0);
             let count = v.animate(0, &Op::Build { on: vec![(0, 0)], by }).unwrap().len();
             let there = drawn(&mut v, 0);
+            // Each where it was, whatever group it's in now.
+            // Lines and areas are cut up into points.
+            if by == Build::Series || !matches!(kind, ChartKind::Area | ChartKind::Line) {
+                assert_eq!(placed(&mut v, 0), whole, "{kind:?} {by:?}");
+            }
             // A line starts at its first point, which isn't drawn alone.
             let missing: Vec<String> = parts(&v).into_iter().filter(|p| !there.contains(p)).collect();
             let first = |p: &String| matches!(kind, ChartKind::Area | ChartKind::Line) && (p == "c0" || p.ends_with("c0"));
             assert!(count > 1 && missing.iter().all(first), "{kind:?} {by:?} {missing:?} {there:?}");
         }
     }
+}
+
+#[test]
+fn a_chart_built_by_its_parts_goes_with_its_data() {
+    use office_core::formats::pptx::chart_table::ChartTable;
+    use office_core::model::{ChartEdit, ChartField, ChartGrouping, ChartKind};
+    let mut v = SlidesView::blank();
+    let id = v.insert_chart(ChartKind::Column, ChartGrouping::Standard);
+    add(&mut v, id, Start::Click);
+    let places = v.animate(0, &Op::Build { on: vec![(0, 0)], by: Build::CategoryPoints }).unwrap();
+    let last = places[places.len() - 1];
+    let slow = Op::Set {
+        on: vec![last],
+        start: None,
+        delay_ms: Some(700),
+        duration_ms: None,
+        repeat: None,
+        pieces: None,
+        gap: None,
+        after: None,
+        sound: None,
+        path: None,
+    };
+    v.animate(0, &slow).unwrap();
+    let parts = |v: &SlidesView| v.animations(0)[0].effects.iter().map(|e| e.part.clone().unwrap_or_default()).collect::<Vec<_>>();
+    let mut t = ChartTable::sample(ChartKind::Column, ChartGrouping::Standard);
+    let set = |v: &mut SlidesView, t: &ChartTable| {
+        let value = serde_json::to_string(t).unwrap();
+        assert!(v.edit_chart(id, ChartEdit { field: ChartField::Table, series: 0, point: 0, value }));
+    };
+    t.series.pop();
+    t.categories.push("More".into());
+    t.series.iter_mut().for_each(|s| s.values.push(Some(1.0)));
+    set(&mut v, &t);
+    assert_eq!(parts(&v), ["bg", "s0c0", "s1c0", "s0c1", "s1c1", "s0c2", "s1c2", "s0c3", "s1c3", "s0c4", "s1c4"]);
+    assert_eq!(parts(&reopen(&mut v)).len(), 11);
+    // It's one step to undo, and what was set for a part is back too.
+    assert!(v.undo());
+    assert_eq!(parts(&v).len(), 13);
+    assert_eq!(v.animations(0)[0].effects[12].delay_ms, 700);
+}
+
+/// What's drawn of a slide, each with where it is on it.
+fn placed(v: &mut SlidesView, slide: usize) -> Vec<String> {
+    let mut host = FixedMeasurer::default();
+    let items = serde_json::to_value(v.paint(&mut host, slide).items).unwrap();
+    fn walk(v: &serde_json::Value, x: f64, y: f64, out: &mut Vec<String>) {
+        for item in v.as_array().unwrap() {
+            let n = |k: &str| item[k].as_f64().unwrap_or(0.0);
+            if let Some(items) = item.get("items") {
+                walk(items, x + n("x"), y + n("y"), out);
+                continue;
+            }
+            let mut item = item.clone();
+            for (k, by) in [("x", x), ("y", y), ("x1", x), ("x2", x), ("y1", y), ("y2", y)] {
+                if let Some(at) = item[k].as_f64() {
+                    item[k] = ((at + by).round() as i64).into();
+                }
+            }
+            out.push(item.to_string());
+        }
+    }
+    let mut out = Vec::new();
+    walk(&items, 0.0, 0.0, &mut out);
+    out.sort();
+    out
+}
+
+#[test]
+fn a_diagram_comes_in_by_its_shapes() {
+    let bytes: &[u8] = include_bytes!("../../office-core/src/formats/test_data/poi-SmartArt.pptx");
+    let mut v = SlidesView::open(bytes).unwrap();
+    let id = v.slides()[0].frames.iter().find(|f| matches!(f.content, office_core::model::FrameContent::Raw { .. })).unwrap().id;
+    let whole = placed(&mut v, 0);
+    add(&mut v, id, Start::Click);
+    let places = v.animate(0, &Op::Build { on: vec![(0, 0)], by: Build::Each }).unwrap();
+    assert!(places.len() > 2);
+    assert_eq!(placed(&mut v, 0), whole);
+    let ids: Vec<_> = v.animations(0)[0].effects.iter().map(|e| e.part.clone().unwrap()).collect();
+    let there = drawn(&mut v, 0);
+    assert!(ids.iter().all(|id| there.contains(id)), "{ids:?} {there:?}");
+    // By level, they come together, and still do when that starts otherwise.
+    let places = v.animate(0, &Op::Build { on: places, by: Build::Level }).unwrap();
+    let starts = |v: &SlidesView| v.animations(0)[0].effects.iter().map(|e| e.start).collect::<Vec<_>>();
+    assert_eq!(starts(&v)[..2], [Start::Click, Start::With]);
+    let op = serde_json::json!({ "do": "set", "on": places, "start": "after" });
+    v.animate(0, &serde_json::from_value(op).unwrap()).unwrap();
+    assert_eq!(starts(&v)[..2], [Start::After, Start::With]);
+    assert!(timing(&reopen(&mut v)).contains(r#"<a:bldDgm bld="one"#));
 }

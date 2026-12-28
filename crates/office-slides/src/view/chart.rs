@@ -200,7 +200,15 @@ pub(super) fn draw(
                 bounds.x += size;
                 bounds.w -= size;
             }
-            axes(ctx, &texts, &layers, plot, PlotOptions { blanks, dates, chart: b, place, parts: build.is_some() }, bounds, &mut items)?;
+            axes(
+                ctx,
+                &texts,
+                &layers,
+                plot,
+                PlotOptions { blanks, dates, chart: b, place, parts: build.is_some(), cut_up: build.is_some_and(|by| by != Build::Series) },
+                bounds,
+                &mut items,
+            )?;
         }
     }
     if let Some(build) = build {
@@ -249,7 +257,7 @@ fn by_part(ctx: &mut Ctx, items: Vec<Item>, build: Build, b: &Boxed) -> Vec<Item
     let mut parts: Vec<(String, Option<[f64; 4]>, Vec<Item>)> = Vec::new();
     let mut rest = Vec::new();
     let mut sort = |item: Item, plot: Option<(f64, f64, Option<[f64; 4]>)>, rest: &mut Vec<Item>| match item {
-        Item::Group { id: Some(id), items, .. } if id.starts_with(POINT) => {
+        Item::Group { id: Some(id), x, y, items, .. } if id.starts_with(POINT) => {
             let (s, c) = id[POINT.len_utf8()..].split_once(' ').unwrap_or(("0", "0"));
             let id = match build {
                 Build::Category => format!("c{c}"),
@@ -258,7 +266,7 @@ fn by_part(ctx: &mut Ctx, items: Vec<Item>, build: Build, b: &Boxed) -> Vec<Item
             };
             let (dx, dy, within) = plot.unwrap_or_default();
             let moved = items.into_iter().map(|mut i| {
-                super::draw::shift(&mut i, dx, dy);
+                super::draw::shift(&mut i, dx + x, dy + y);
                 i
             });
             match parts.iter_mut().find(|p| p.0 == id) {
@@ -880,6 +888,8 @@ struct PlotOptions<'a> {
     place: Option<Boxed>,
     /// Whether each point is a part of its own ([`mark`]).
     parts: bool,
+    /// And whether its lines and areas come in a piece to a point.
+    cut_up: bool,
 }
 
 fn formatted(value: f64, code: Option<&str>, dates: DateSystem) -> String {
@@ -1001,7 +1011,7 @@ fn axes(
     out: &mut Vec<Item>,
 ) -> Option<()> {
     let first = layers[0].group;
-    let PlotOptions { blanks, dates, chart, place: saved, parts } = options;
+    let PlotOptions { blanks, dates, chart, place: saved, parts, cut_up } = options;
     let bar = layers[0].chart.kind == ChartKind::Bar;
     let n = layers.iter().map(Layer::count).max()?.max(1);
     let stacks: Vec<_> = layers.iter().map(|l| l.stacked(blanks)).collect();
@@ -1267,7 +1277,7 @@ fn axes(
             let sw = stroke_width(stroke);
             let flush = |points: &mut Vec<Point>, bottom: &mut Vec<Point>, at: &mut Vec<usize>, marks: &mut Vec<Item>| {
                 let drawn = connect && !stroke.is_some_and(|l| l.child(ns::A, "noFill").is_some());
-                if parts && points.len() > 1 && (drawn || kind == ChartKind::Area) {
+                if cut_up && points.len() > 1 && (drawn || kind == ChartKind::Area) {
                     // From each point to the next, which it comes in with.
                     for k in 1..points.len() {
                         let from = marks.len();

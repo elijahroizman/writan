@@ -198,6 +198,9 @@ The list has the slide's animations in the order they play, with the number of t
 - **Start**: on a click, with the one before it, after the one before it, or on a click on some other object.
 - How long it **lasts**, its **delay**, and how often it **repeats**, such as until the next click.
 - **Text**: all at once, by word or by letter. **By paragraph** brings a list in one point at a time.
+- **Chart** or **Diagram**: a chart comes in all at once, by series, by category, or a point at a time, after its axes and legend. SmartArt comes in shape by shape, or level by level. A series or row you add to the chart's data later comes in the same way.
+- **Afterwards**: the object stays as it is, changes color on the next click, hides at once, or hides on the next click.
+- **Sound**: one that plays as it starts, from a WAV file or already in the presentation. A new sound stops the one before, and **Stop previous sound** stops it without another.
 
 A motion path shows on the slide while its object is selected. Drag its points, or their round handles to bend it, or the line to move all of it. Double-click the line to add a point, and a point to remove it. **Draw a path** in the **+** menu makes one of your own: click for each point, or drag to draw, and double-click to finish. **Reverse path** runs it the other way.
 

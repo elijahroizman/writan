@@ -5,7 +5,7 @@ import { fromHsl, resolved, toHsl, type Palette, type Rgb } from './colors'
 import type { Behavior, Timed } from './markup'
 import { along, readPath } from './motionPath'
 import { reveal, type Shown } from './reveal'
-import { hiddenFirst, lastsPlayed, type AnimationStep, type PlayedEffect } from './steps'
+import { hiddenFirst, hiding, lastsPlayed, type AnimationStep, type PlayedEffect } from './steps'
 
 /** The slide being played: its size in pixels, and its theme's colors. */
 export interface Stage {
@@ -201,6 +201,14 @@ interface Painted {
   drawn: string
 }
 
+/** What colors a part of a drawing. One that dims all of it (`ppt_c`) leaves the text on a filled shape readable. */
+function tintsOf(all: readonly Painted[], look: Look, p: Painted): Tint[] | undefined {
+  const own = look.tints[p.attribute]
+  const dims = look.tints.ppt_c
+  if (!dims || (p.attribute === 'style.color' && all.some((o) => o.attribute === 'fillcolor'))) return own
+  return [...(own ?? []), ...dims]
+}
+
 /** The spans of a drawing's text, itself when it's a word or letter of it. */
 const spansOf = (el: HTMLElement) => (el.localName === 'span' ? [el] : [...el.querySelectorAll<HTMLElement>('span')])
 
@@ -211,9 +219,10 @@ function paintedParts(root: HTMLElement): Painted[] {
     return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null
   }
   const view = root.ownerDocument.defaultView ?? window
-  // A chart, a picture and a table keep their own.
+  // A chart and a picture keep their own, except a part of one that's animated by itself.
+  const inside = !!root.parentElement?.closest('[data-id="chart"]')
   for (const el of [...spansOf(root), ...root.querySelectorAll<HTMLElement | SVGElement>('svg.pa path, .rc')]) {
-    if (el.closest('[data-id="chart"], .im')) continue
+    if (el.closest('.im') || (!inside && el.closest('[data-id="chart"]'))) continue
     const style = view.getComputedStyle(el)
     const add = (attribute: string, property: string, text: string) => {
       const base = rgb(text)
@@ -289,19 +298,13 @@ function dress(actor: Actor, stage: Stage) {
   if (!Object.keys(look.tints).length && !Object.keys(look.text).length && !actor.painted) return
   actor.painted ??= paintedParts(el)
   for (const p of actor.painted) {
-    const tints = look.tints[p.attribute]
+    const tints = tintsOf(actor.painted, look, p)
     ;(p.el.style as unknown as Record<string, string>)[p.property] = tints ? tinted(p.base, tints) : p.drawn
   }
   for (const [name, css] of Object.entries(TEXT)) {
     const put = look.text[name] === undefined ? null : css(look.text[name])
     if (put) spansOf(el).forEach((s) => ((s.style as unknown as Record<string, string>)[put[0]] = put[1]))
   }
-}
-
-/** Hides a shape at `at`. */
-const hiding = (target: string, at: number): PlayedEffect => {
-  const time = { delay: 0, duration: 1, accelerate: 0, decelerate: 0, reverses: false, repeat: 1, holds: true, warp: null }
-  return { target, class: 'exit', at, duration: 1, repeat: 1, motion: { ...time, behaviors: [{ ...time, does: 'set', attribute: 'style.visibility', to: 'hidden' }] } }
 }
 
 /** More of a text's letters than this play a word at a time. */
@@ -351,7 +354,8 @@ export function showSteps(root: HTMLElement, steps: readonly AnimationStep[], do
   }
   root.querySelectorAll<HTMLElement>('.slide-surface > [data-id]').forEach((el) => {
     cast(el.dataset.id!, el)
-    el.querySelectorAll<HTMLElement>('[data-id^="p"]').forEach((p) => cast(`${el.dataset.id}/${p.dataset.id}`, p))
+    // Its paragraphs, or a chart's or diagram's parts.
+    el.querySelectorAll<HTMLElement>('[data-id]').forEach((p) => cast(`${el.dataset.id}/${p.dataset.id}`, p))
   })
   // Everything these styles are changed on, as it was drawn: the same drawing is used for the next step.
   const styles = [...actors.values()].flatMap(({ el }) => [el, ...el.querySelectorAll<HTMLElement | SVGElement>('span, svg.pa path, .rc')].map((e) => [e, e.getAttribute('style')] as const))
@@ -403,7 +407,8 @@ export function showSteps(root: HTMLElement, steps: readonly AnimationStep[], do
       if (looks.some((l) => Object.keys(l.tints).length)) {
         actor.painted ??= paintedParts(el)
         for (const p of actor.painted) {
-          if (looks.some((l) => l.tints[p.attribute])) animate(p.el, looks.map((l, i) => ({ offset: offsets[i], [p.property]: tinted(p.base, l.tints[p.attribute] ?? []) })))
+          const tints = looks.map((l) => tintsOf(actor.painted!, l, p))
+          if (tints.some(Boolean)) animate(p.el, tints.map((t, i) => ({ offset: offsets[i], [p.property]: tinted(p.base, t ?? []) })))
         }
       }
       for (const name of Object.keys(TEXT)) {
