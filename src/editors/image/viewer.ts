@@ -321,7 +321,8 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     overlay.height = Math.max(1, Math.round(rawH * cap))
     // Pixels stay sharp when zoomed in past 100%.
     work.style.imageRendering = scale > 2 ? 'pixelated' : ''
-    drawOverlay()
+    // Resizing clears the overlay. Leave its pixels unallocated while just browsing pictures.
+    if (matches.length || selection || drag) drawOverlay()
     updateStatus()
   }
 
