@@ -96,9 +96,7 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
         offset += encoded.bytes.length
       }
       // A scan's text layer (an OCR'd PDF) is text read off the scan.
-      // With no picture there's no scan, and nobody can see it.
-      const scan = layout.pictures.length > 0
-      const fragments = layout.fragments.flatMap(({ invisible, ...f }) => (!invisible ? [f] : scan ? [{ ...f, ocr: true }] : []))
+      const fragments = layout.fragments.map(({ invisible, ...f }) => (invisible ? { ...f, ocr: true } : f))
       out.push({ width: layout.width, height: layout.height, fragments, rules: layout.rules, boxes: layout.boxes, paint: layout.paint, glyphs: layout.glyphs, fields: layout.fields, pictures })
     }
 

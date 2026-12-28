@@ -2148,8 +2148,12 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
   const p = page(key)
   const annots = await annotations(key).catch(() => [] as Annot[])
   const links = annots.flatMap((a) => (a.link?.url ? [{ box: a.box, url: a.link.url }] : []))
-  // (What a hidden field holds isn't on the page, and isn't to be read.)
-  const unseen = (a: Annot) => ['hidden', 'noView', 'invisible'].some((flag) => (a.raw.flags as readonly string[] | undefined)?.includes(flag))
+  // (What a field holds that's hidden, or outside the page as it's shown, isn't to be read.)
+  const unseen = ({ raw, box }: Annot) => {
+    const [cx, cy] = [box.x + box.w / 2, box.y + box.h / 2]
+    const off = !(cx >= 0 && cy >= 0 && cx <= p.size.width && cy <= p.size.height)
+    return off || ['hidden', 'noView', 'invisible'].some((flag) => (raw.flags as readonly string[] | undefined)?.includes(flag))
+  }
   // A list says what's picked in the file's own codes; the page shows the options' names.
   const shown = (f: Field) => f.options.filter((o) => o.selected).map((o) => o.label).join(', ') || f.value
   const fields: LayoutField[] = annots.filter((a) => !unseen(a)).flatMap(({ field: f, box }) =>
@@ -2640,6 +2644,10 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       const cy = b.y + b.h / 2
       return cx >= outer.x && cx <= outer.x + outer.w && cy >= outer.y && cy <= outer.y + outer.h
     }
+    // Words nobody can see are a scan's, read off it. Anywhere else they're hidden, and stay so.
+    for (let i = fragments.length - 1; i >= 0; i--) {
+      if (fragments[i].invisible && !images.some((image) => centerIn(image.box, fragments[i]))) fragments.splice(i, 1)
+    }
     const fragTextLen = (f: LayoutFragment) => f.spans.reduce((sum, s) => sum + s.text.trim().length, 0)
     const textIn = (box: Box) =>
       fragments.reduce((sum, f) => (centerIn(box, f) ? sum + fragTextLen(f) * f.size * f.size * 0.5 : sum), 0)
@@ -2692,14 +2700,14 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       if (cells.length && cells.filter((s) => fragments.some((t) => centerIn(s.box, t))).length * 2 > cells.length) return false
       return !isGrid(inner.filter((t) => !t.angle))
     })
-    // A shape or two behind some words is no drawing with labels: it's drawn without the words, which
-    // stay text. (A chart can be as few shapes, with lines across it and numbers along it.)
-    const isBackdrop = (f: (typeof figures)[number]) => {
-      if (f.count + f.blocks > 3 || f.box.w * f.box.h < pageArea * 0.1) return false
-      const near = fragments.filter((t) => overlaps(f.box, t, Math.max(10, t.size * 2.5)))
-      const numbers = near.filter((t) => /^[\s\d.,%$€£+−-]+$/.test(t.spans.map((sp) => sp.text).join('')))
-      return near.length > 0 && numbers.length < 3 && rules.filter((r) => centerIn(f.box, r)).length < 3
+    // A chart has lines across it or numbers along it, and its labels are part of it.
+    const isChart = (box: Box) => {
+      const near = fragments.filter((t) => overlaps(box, t, Math.max(10, t.size * 2.5)))
+      return near.filter((t) => /^[\s\d.,%$€£+−-]+$/.test(t.spans.map((sp) => sp.text).join(''))).length >= 3 || rules.filter((r) => centerIn(box, r)).length >= 3
     }
+    // A shape or two behind some words is no drawing with labels: it's drawn without the words, which stay text.
+    const isBackdrop = (f: (typeof figures)[number]) =>
+      f.count + f.blocks <= 3 && f.box.w * f.box.h > pageArea * 0.1 && fragments.some((t) => overlaps(f.box, t, Math.max(10, t.size * 2.5))) && !isChart(f.box)
     const backdrops = figures.filter(isBackdrop)
     figures = figures.filter((f) => !backdrops.includes(f))
     // Rounded callout boxes that were not taken as figures stay as editable shaded/bordered boxes.
@@ -2748,6 +2756,17 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     const inRows = mergeFigureRows(figures, fragments, pageArea)
     if (inRows.every((f) => fits(f.box))) figures = inRows
     figures = figures.filter((f) => fits(f.box))
+    // However many drawings share a page, most of its words aren't labels: then they're all text, and
+    // the drawings go behind them without theirs. (But for charts and what's on them.)
+    const charts = figures.filter((f) => isChart(f.box))
+    const drawings = figures.filter((f) => !charts.includes(f))
+    const loose = fragments.filter((t) => !t.invisible && !charts.some((f) => centerIn(f.box, t)))
+    const held = loose.filter((t) => drawings.some((f) => centerIn(f.box, t)))
+    const letters = (all: LayoutFragment[]) => all.reduce((sum, t) => sum + fragTextLen(t), 0)
+    if (letters(held) * 2 > letters(loose) && drawings.reduce((sum, f) => sum + f.box.w * f.box.h, 0) > pageArea * 0.25) {
+      backdrops.push(...drawings)
+      figures = charts
+    }
 
     const out: LayoutPicture[] = []
     if (withPictures) {
