@@ -77,10 +77,14 @@ export interface WordState {
   markup: boolean
   /** The content control the caret is in. */
   control?: { kind: ControlKind; key: string; locked: boolean }
+  /** What the document lets people do with it, if that's not everything. `open`: the text at the caret can be changed. */
+  restriction?: { kind: Restriction; password: boolean; open: boolean }
   /** Goes up when an edit isn't made because the document doesn't allow it there. */
   refused: number
   page: { current: number; total: number }
 }
+
+export type Restriction = 'readOnly' | 'comments' | 'trackedChanges' | 'forms'
 
 /** `other`: one whose text can be edited, and that isn't one of the kinds here. */
 export type ControlKind = 'text' | 'checkBox' | 'dropDown' | 'comboBox' | 'date' | 'picture' | 'other'

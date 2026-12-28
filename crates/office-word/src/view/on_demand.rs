@@ -14,7 +14,7 @@ use office_engine::measure::Measurer;
 use office_engine::on_demand;
 pub use office_engine::on_demand::{arrived, is_here, wanted};
 use office_engine::para::Ctx;
-use office_engine::pos::Selection;
+use office_engine::pos::{Pos, Selection};
 use office_slides::view::{Boxed, Graphics, ShapeArt};
 use serde_json::Value;
 
@@ -25,8 +25,8 @@ use super::resolve::resolved_latex_spec;
 use super::shape_make::ShapeDraft;
 use super::vml;
 use super::{
-    CellsDraft, ControlDraft, ControlState, FieldsUpdated, LayoutDraft, ListDraft, ParaFormat, RefDraft, StoryId, StyleDraft, TableOp,
-    TableStyleDraft, WordView,
+    CellsDraft, ControlDraft, ControlState, FieldsUpdated, LayoutDraft, ListDraft, ParaFormat, RefDraft, RestrictionDraft, StoryId,
+    StyleDraft, TableOp, TableStyleDraft, WordView,
 };
 
 on_demand! {
@@ -160,6 +160,33 @@ on_demand! {
     fn rekey_version(view: &WordView, p: &Paragraph, now: &Paragraph) -> Paragraph, else p.clone();
     {
         view.rekey_version(p, now)
+    }
+
+    /// Whether some changes leave alone what a restriction doesn't let anyone change (`restrict`).
+    fn restriction_allows(view: &WordView, story: StoryId, splices: &[Splice]) -> bool, else false;
+    {
+        view.restriction_allows(story, splices)
+    }
+
+    fn may_edit(view: &WordView, at: &Pos) -> bool, else false;
+    {
+        view.may_edit(at)
+    }
+
+    fn open_beside(view: &WordView) -> Option<Pos>, else None;
+    {
+        view.open_beside()
+    }
+
+    /// Restricts what can be done with the document, or stops that, as `draft` (a [`RestrictionDraft`]) says.
+    fn restrict_as(view: &mut WordView, draft: &Value) -> bool, else false;
+    {
+        serde_json::from_value(draft.clone()).is_ok_and(|draft: RestrictionDraft| view.restrict(&draft))
+    }
+
+    fn read_password_check(view: &WordView) -> Option<String>, else None;
+    {
+        Some(view.password_check()?.to_string())
     }
 
     /// Fills, makes, changes or takes away a content control as `draft` (a [`ControlDraft`]) says.
@@ -458,6 +485,15 @@ pub fn fill_picture(view: &mut WordView, key: Option<&str>, bytes: Vec<u8>, kind
     picture_control(view, key, bytes, kind, size)
 }
 
+/// The same for what the document restricts.
+pub fn restrict(view: &mut WordView, draft: &Value) -> bool {
+    restrict_as(view, draft)
+}
+
+pub fn password_check(view: &WordView) -> Option<String> {
+    read_password_check(view)
+}
+
 /// The same for table styles.
 pub fn table_styles(view: &WordView) -> Option<String> {
     read_table_styles(view)
@@ -546,6 +582,9 @@ pub(super) fn placeholder(w: f64, h: f64) -> Vec<Item> {
 /// Whether `doc` shows anything drawn from here, so the app can load it before the first layout.
 /// It may say yes to a document that turns out not to.
 pub fn needed(doc: &Document) -> bool {
+    if crate::restriction::restriction(doc).is_some() {
+        return true;
+    }
     let body = match &doc.body {
         Body::Flow { blocks } => {
             any(blocks)

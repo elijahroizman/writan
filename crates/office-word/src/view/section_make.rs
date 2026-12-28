@@ -358,6 +358,9 @@ impl WordView {
 
     /// Makes the header or footer being edited the one of the section before, or one of its own that says the same.
     fn link_header(&mut self, on: bool) -> Option<()> {
+        if self.refused_here() {
+            return None;
+        }
         let kind = self.editing_header_footer()?;
         let page = self.story_page;
         let si = self.pages.get(page)?.section;

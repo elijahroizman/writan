@@ -52,6 +52,8 @@ export interface CommentEditor {
   shared(): SharedComments | null
   /** Does something to a comment the engine keeps. Answers its id, or null when it isn't there any more. */
   comment(op: CommentOp): string | null
+  /** Whether the document lets people comment on it. */
+  mayComment(): boolean
   /** Puts the keyboard back in the document. */
   focus(): void
   /** The selection's first line on screen. */
@@ -144,6 +146,7 @@ export function commentEditor(engine: WordEngine): CommentEditor {
       return json === undefined ? null : sorted(JSON.parse(json) as EngineComment[])
     },
     comment: (op) => engine.comment(op),
+    mayComment: () => engine.doc.mayComment(),
     focus: () => engine.focus(),
     selectionRect: () => {
       const r = engine.overlay.rects[0]

@@ -5,6 +5,7 @@ import { BlockRow, Count } from '../blocks'
 import type { Revision } from '../../engine/word/engine'
 import { useDocxEditor, useWordSelector } from '../../engine/word/react'
 import { askName, personName, useName } from '../../state/name'
+import { Restriction } from './Restriction'
 import { useCommands } from './useCommands'
 
 const NONE: Revision[] = []
@@ -33,6 +34,7 @@ export function TrackedChanges() {
   const changes = useWordSelector((e) => e.revisions(), NONE)
   const tracking = useWordSelector((e) => e.state.tracking, false)
   const markup = useWordSelector((e) => e.state.markup, true)
+  const restricted = useWordSelector((e) => !!e.state.restriction, false)
   const name = useName((s) => s.name)
   const [shown, setShown] = useState(SHOWN)
   const [unpaired, setUnpaired] = useState<Revision>()
@@ -55,9 +57,10 @@ export function TrackedChanges() {
   }
   return (
     <>
-      <BlockRow end={<Switch label="Track changes" checked={tracking} onChange={(on) => editor.setTracking(on, personName())} />}>
+      <BlockRow end={<Switch label="Track changes" checked={tracking} disabled={restricted} onChange={(on) => editor.setTracking(on, personName())} />}>
         Track changes <Count n={changes.length} />
       </BlockRow>
+      <Restriction />
       {tracking && !name && (
         <Hint>
           Your changes are signed “Author”. <LinkButton onClick={() => void askName(TRACKING_NEEDS_NAME)}>Add your name</LinkButton>
@@ -68,10 +71,10 @@ export function TrackedChanges() {
         <div style={{ display: 'contents' }} onMouseEnter={() => void editor.loadCommands().catch(() => {})}>
           <BlockRow end={<Switch label="Show markup" checked={markup} onChange={(show) => editor.showMarkup(show)} />}>Show markup</BlockRow>
           <div className="row">
-            <Button style={{ flex: 1 }} onClick={() => resolve(true)} title="Keep every change and remove its mark">
+            <Button style={{ flex: 1 }} disabled={restricted} onClick={() => resolve(true)} title="Keep every change and remove its mark">
               <Check size={14} /> Accept all
             </Button>
-            <Button style={{ flex: 1 }} onClick={() => resolve(false)} title="Put the original text back">
+            <Button style={{ flex: 1 }} disabled={restricted} onClick={() => resolve(false)} title="Put the original text back">
               <X size={14} /> Reject all
             </Button>
           </div>
@@ -85,10 +88,10 @@ export function TrackedChanges() {
                   {r.text && <span className="revision-text" title={r.text}>{r.text}</span>}
                 </button>
                 <span className="revision-actions">
-                  <IconButton label={`Accept ${LABEL[r.kind].toLowerCase()} change`} size="sm" onClick={() => resolve(true, i)}>
+                  <IconButton label={`Accept ${LABEL[r.kind].toLowerCase()} change`} size="sm" disabled={restricted} onClick={() => resolve(true, i)}>
                     <Check size={12} />
                   </IconButton>
-                  <IconButton label={`Reject ${LABEL[r.kind].toLowerCase()} change`} size="sm" onClick={() => resolve(false, i)}>
+                  <IconButton label={`Reject ${LABEL[r.kind].toLowerCase()} change`} size="sm" disabled={restricted} onClick={() => resolve(false, i)}>
                     <X size={12} />
                   </IconButton>
                 </span>

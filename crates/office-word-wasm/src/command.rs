@@ -150,6 +150,7 @@ mod tests {
             json!({ "cmd": "insertNote", "kind": "footnote" }),
             json!({ "cmd": "references", "draft": { "do": "caption", "label": "Figure", "text": "A dog" } }),
             json!({ "cmd": "control", "draft": { "do": "check", "on": true } }),
+            json!({ "cmd": "restrict", "draft": { "kind": "comments" } }),
             json!({ "cmd": "updateFields" }),
             json!({ "cmd": "insertContents" }),
             json!({ "cmd": "updateContents", "block": 3, "pagesOnly": true }),

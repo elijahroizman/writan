@@ -231,6 +231,12 @@ try {
   check('a locked one stays as it is', still.includes('Size: M'), `${locked.text}\n${still}`)
   const relock = await edit({ number: 1, value: 'S' })
   check('…and says why', relock.error && relock.text.includes('can’t be edited'), relock.text)
+  await a.page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), form)
+  await a.page.evaluate(() => window.__docxEditor.run({ cmd: 'restrict', draft: { kind: 'forms' } }))
+  const closed = await codex.call('insert_paragraphs', { document: form, after: 1, text: 'Not here' })
+  check('in a form to fill in, the rest can’t be changed', closed.error && closed.text.includes('only its form can be filled in') && !(await codex.call('read_document', { document: form })).text.includes('Not here'), closed.text)
+  const day = await edit({ number: 2, value: '2027-01-02' })
+  check('…and its controls can', !day.error && day.text.includes('2 January 2027'), day.text)
   await codex.call('leave_document', { document: form })
 } catch (err) {
   check('the run finished', false, String(err?.stack ?? err))

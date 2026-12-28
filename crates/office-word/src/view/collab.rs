@@ -972,6 +972,9 @@ impl Shared for WordView {
             if let Some(on) = e["track"].as_bool() {
                 self.take_tracking(on);
             }
+            if e.get("protect").is_some() {
+                self.take_restriction(e["protect"].as_str().and_then(|x| parse_element(x).ok()).map(styles::plain));
+            }
             if let (Some(part), Some(id), Some(kind), Some(to)) =
                 (e["relate"].as_str(), e["id"].as_str(), e["type"].as_str(), e["to"].as_str())
             {
@@ -1003,6 +1006,9 @@ impl Shared for WordView {
         // change was just done again.
         if let Some(on) = self.collab_extra.iter().rev().find_map(|e| e["track"].as_bool()) {
             self.take_tracking(on);
+        }
+        if let Some(e) = self.collab_extra.iter().rev().find(|e| e.get("protect").is_some()).cloned() {
+            self.take_restriction(e["protect"].as_str().and_then(|x| parse_element(x).ok()).map(styles::plain));
         }
         if changed {
             // Only another copy's change does anything here: this copy's own was done already.

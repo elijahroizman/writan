@@ -33,6 +33,7 @@ mod para_make;
 pub mod parts;
 mod refs;
 mod resolve;
+mod restrict;
 mod section_edit;
 mod section_make;
 mod shape_make;
@@ -82,6 +83,7 @@ pub(crate) use office_engine::Fnv;
 pub use para_make::{ParaFormat, Side, TabStop};
 pub use refs::RefDraft;
 use resolve::{emu_px, PageFields, WordResolver};
+pub use restrict::{RestrictionDraft, RestrictionState};
 pub(crate) use section_edit::{section_end, set_section_end};
 pub use section_make::{LayoutDraft, Scope};
 pub use state::*;
@@ -409,6 +411,8 @@ pub struct WordView {
     filling: bool,
     /// How many edits weren't made because something in the document doesn't allow them.
     refused: u32,
+    /// A box's text was checked as it was edited, so the change to its markup isn't again.
+    checked: bool,
     /// Which list each paragraph is in, by its markup, style and level (see `body_labels`).
     pub(crate) list_memo: ListMemo,
     /// Each body paragraph's list and level at the last layout.
@@ -1008,6 +1012,7 @@ impl WordView {
             unrecorded: false,
             filling: false,
             refused: 0,
+            checked: false,
             list_memo: HashMap::new(),
             last_lists: Vec::new(),
             labels_ready: false,
@@ -3543,6 +3548,8 @@ mod painter_tests;
 mod para_tests;
 #[cfg(test)]
 mod refs_tests;
+#[cfg(test)]
+mod restrict_tests;
 #[cfg(test)]
 mod rows_tests;
 #[cfg(test)]
