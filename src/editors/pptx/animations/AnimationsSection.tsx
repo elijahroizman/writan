@@ -28,10 +28,10 @@ const DIAGRAM_BUILDS: { value: AnimationBuild; label: string }[] = [
   { value: 'level', label: 'By level' },
 ]
 const AFTERWARDS: { value: AfterAnimation['do']; label: string }[] = [
-  { value: 'none', label: 'Stays as it is' },
-  { value: 'dim', label: 'Changes color on next click' },
-  { value: 'hide', label: 'Hides' },
-  { value: 'hideNext', label: 'Hides on next click' },
+  { value: 'none', label: 'No change' },
+  { value: 'dim', label: 'Recolor on next click' },
+  { value: 'hide', label: 'Hide' },
+  { value: 'hideNext', label: 'Hide on next click' },
 ]
 const NO_LIST: AnimationSequence[] = []
 
@@ -267,7 +267,7 @@ function EffectFields({ engine, row, els, change, onDraw }: {
         />
       )}
       {effect.pieces && <NumberField label={effect.pieces === 'words' ? 'Between words' : 'Between letters'} suffix="%" step={5} min={0} max={1000} value={effect.gap ?? 0} onCommit={(gap) => set({ gap })} />}
-      <SelectField label="Afterwards" value={after.do} options={AFTERWARDS} onChange={(v) => set({ after: v === 'dim' ? { do: v, color: 'A6A6A6' } : ({ do: v } as AfterAnimation) })} />
+      <SelectField label="After" value={after.do} options={AFTERWARDS} onChange={(v) => set({ after: v === 'dim' ? { do: v, color: 'A6A6A6' } : ({ do: v } as AfterAnimation) })} />
       {after.do === 'dim' && <ColorField value={themed(after.color, engine.theme)} label="Color afterwards" onChange={(color) => set({ after: { do: 'dim', color } })} />}
       {effect.sound?.do === 'play' && <Hint as="p">Plays {effect.sound.name || 'a sound'}</Hint>}
       {effect.sound?.do === 'stop' && <Hint as="p">Stops the previous sound</Hint>}
