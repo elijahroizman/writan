@@ -508,6 +508,12 @@ try {
     }).then(async (b) => (await JSZip.loadAsync(Buffer.from(b))).file('word/document.xml').async('string')), (x) => x.includes('Open daily'))
     check('edit_picture changes a shape’s text, kind and effects', !told.error && /Open daily/.test(file) && !/Mondays/.test(file) && /roundRect/.test(file) && /outerShdw/.test(file) && /<w:b\/>/.test(file), told.text)
     check('…and says when something isn’t a group', refused.error && /isn’t a group/.test(refused.text), refused.text)
+    const inline = await codex.call('edit_picture', { document: docId, paragraph: 3, wrap: 'in_line', width: 120 })
+    check('…and puts a picture back in the text, resized', !inline.error && /120 × 120 pixels/.test(inline.text), inline.text)
+    const extra = await codex.call('insert_shape', { document: docId, paragraph: 2, kind: 'star' })
+    const taken = await codex.call('edit_picture', { document: docId, paragraph: 2, delete: true })
+    const left = await codex.call('edit_picture', { document: docId, paragraph: 2, delete: true })
+    check('…and takes a shape out', !extra.error && !taken.error && left.error, `${extra.text}\n${taken.text}\n${left.text}`)
   }
   const page = await codex.call('view_document', { document: docId, page: 1 })
   check('view_document gives a picture of a page', page.images.length === 1 && /Page 1 of 1/.test(page.text), page.text)

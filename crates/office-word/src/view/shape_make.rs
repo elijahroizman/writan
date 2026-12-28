@@ -18,7 +18,7 @@ use office_slides::view::{Looks, LooksPatch};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::drawing_edit::{at, at_mut, places_in, relation_id, sum, DrawingBox, DrawingId};
+use super::drawing_edit::{at, at_mut, drop_older, places_in, relation_id, sum, DrawingBox, DrawingId};
 use super::drawings;
 use super::{StoryId, WordView};
 
@@ -357,6 +357,12 @@ fn wrap_of(drawing: &Element) -> Wrap {
     }
 }
 
+/// Whether someone drew what text goes around.
+fn drawn_around(anchor: &Element) -> bool {
+    let around = anchor.elements().find(|e| wraps(e)).and_then(|w| w.child(ns::WP, "wrapPolygon"));
+    around.is_some_and(|p| matches!(p.attr("edited"), Some("1" | "true" | "on")))
+}
+
 /// Sets how text goes around an anchored drawing.
 fn set_wrapping(anchor: &mut Element, to: Wrap, side: &str) {
     let size = |k: &str| anchor.child(ns::WP, "extent").and_then(|e| e.attr(k)).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 9525.0;
@@ -372,9 +378,10 @@ fn set_wrapping(anchor: &mut Element, to: Wrap, side: &str) {
         wrap.set_attr("", "wrapText", side);
     }
     if matches!(to, Wrap::Tight | Wrap::Through) {
-        // One it has already, which can follow what's in a picture, is kept.
-        let had = anchor.elements().find(|e| wraps(e)).and_then(|w| w.child(ns::WP, "wrapPolygon")).cloned();
+        // One it has already, which can follow what's in a picture, is kept. A shape's is its outline as it is now.
         let content = content_at(anchor).and_then(|p| at(anchor, &p));
+        let keeps = drawn_around(anchor) || content.is_none_or(|c| c.local != "wsp");
+        let had = anchor.elements().find(|e| wraps(e)).and_then(|w| w.child(ns::WP, "wrapPolygon")).filter(|_| keeps).cloned();
         let made = || content.map(|c| polygon(c, (size("cx"), size("cy"))));
         wrap.children.extend(had.or_else(made).map(Node::Element));
     }
@@ -421,14 +428,6 @@ fn to_inline(anchor: &Element) -> Element {
     let kept = |n: &&Node| matches!(n, Node::Element(e) if !PLACING.contains(&e.local.as_str()) && !wraps(e) && !matches!(e.local.as_str(), "sizeRelH" | "sizeRelV" | "AlternateContent"));
     out.children = anchor.children.iter().filter(kept).cloned().collect();
     out
-}
-
-/// Takes out what's there for older Words in place of the drawing at `to`, which wouldn't say the same any more.
-fn drop_older(xml: &mut Element, to: &[usize]) {
-    let holds = |n: &usize| at(xml, &to[..*n]).is_some_and(|e| e.local == "AlternateContent");
-    if let Some(both) = (0..to.len()).rev().find(holds).and_then(|n| at_mut(xml, &to[..n])) {
-        both.children.retain(|n| !matches!(n, Node::Element(e) if e.local == "Fallback"));
-    }
 }
 
 // ---- new shapes ----
@@ -517,7 +516,7 @@ impl WordView {
             ShapeDraft::Wrap { to, side } => self.set_wrap(host, *to, side.as_deref()),
             ShapeDraft::Looks { patch } => self.set_shape_looks(patch),
             ShapeDraft::Insert { preset, square, ends } => self.insert_shape(host, preset.as_deref(), *square, ends.unwrap_or_default()),
-            ShapeDraft::Change { preset } => self.change_preset(preset),
+            ShapeDraft::Change { preset } => self.change_preset(host, preset),
             ShapeDraft::Text => self.go_to_text(),
             ShapeDraft::Pick { part } => self.pick_part(*part),
         };
@@ -599,16 +598,13 @@ impl WordView {
             let group = is_group(shape);
             let looks = self.reading_shapes(target.story, |reader, theme| {
                 let looks: Vec<Looks> = all.iter().map(|s| looks_of(s, theme, reader)).collect();
-                // A group's effects are the group's, and not of what's in it.
-                let own = || {
-                    props(shape)
-                        .and_then(|p| p.child(ns::A, "effectLst"))
-                        .map_or_else(EffectsLook::default, |l| EffectsLook::read(l, reader))
-                };
+                // A group's effects are its own, and not of what's in it. A canvas has none.
+                let list = |p: &Element| p.child(ns::A, "effectLst").map_or_else(EffectsLook::default, |l| EffectsLook::read(l, reader));
+                let own = child(shape, "grpSpPr").map(list);
                 Looks {
                     fill: alike(looks.iter().zip(&all).filter(|(_, s)| s.local == "wsp" && !is_line(s)).map(|(l, _)| l.fill.clone())),
                     line: alike(looks.iter().map(|l| l.line.clone())),
-                    effects: if group { Some(own()) } else { looks[0].effects.clone() },
+                    effects: own.or_else(|| alike(looks.iter().map(|l| l.effects.clone()))),
                 }
             });
             let line = !group && is_line(shape);
@@ -682,11 +678,11 @@ impl WordView {
         let story = self.shape_target()?.story;
         self.edit_shape(|view, shape| {
             view.reading_shapes(story, |reader, theme| {
-                let group = is_group(shape);
-                if let Some(effects) = patch.effects.as_ref().filter(|_| group) {
-                    let own = props(shape).cloned().unwrap_or_else(|| Element::new(ns::A, "grpSpPr"));
-                    let list = effects_after(&own, effects, reader)?;
-                    shape.elements_mut().find(|e| e.local == "grpSpPr")?.place(list, SP_PR);
+                let own = shape.elements_mut().find(|e| e.local == "grpSpPr");
+                let group = own.is_some();
+                if let Some((own, effects)) = own.zip(patch.effects.as_ref()) {
+                    let list = effects_after(own, effects, reader)?;
+                    own.place(list, SP_PR);
                 }
                 let mut done = Some(());
                 each_leaf(shape, &mut |s| done = done.and(dress(s, patch, !group, theme, reader)));
@@ -695,7 +691,7 @@ impl WordView {
         })
     }
 
-    fn change_preset(&mut self, to: &str) -> Option<()> {
+    fn change_preset(&mut self, host: &mut dyn Measurer, to: &str) -> Option<()> {
         geometry::preset(to, 100.0, 100.0, &[])?;
         self.edit_shape(|_, shape| {
             if shape.local != "wsp" || is_line(shape) {
@@ -706,7 +702,15 @@ impl WordView {
             let geometry = Element::new(ns::A, "prstGeom").with_attr("", "prst", to).with_child(Element::new(ns::A, "avLst"));
             props.place(geometry, SP_PR);
             Some(())
-        })
+        })?;
+        // Text that goes closely around it goes around the new outline, unless someone drew their own.
+        let target = self.shape_target()?;
+        let (drawing, _) = self.target_shape(&target)?;
+        let wrap = wrap_of(drawing);
+        if matches!(wrap, Wrap::Tight | Wrap::Through) && target.inside.is_empty() && !drawn_around(drawing) {
+            self.set_wrap(host, wrap, None)?;
+        }
+        Some(())
     }
 
     /// Goes to a shape's text, or makes room for some.
@@ -761,6 +765,7 @@ impl WordView {
         let of = Block::Paragraph(Paragraph { content: vec![Inline::Image(img.clone())], ..Default::default() });
         let written = write_blocks(&self.doc, &mut pkg, &part, &[of]).ok()?;
         let mut run = written.into_iter().next()?.elements().find(|e| !e.is(ns::W, "pPr"))?.clone();
+        drawings::new_ids(&mut run, &mut self.last_drawing_id());
         // A picture put in since the file was opened has no part there yet: it gets one that every copy names alike.
         let blip = super::commands::find_mut(&mut run, ns::A, "blip")?;
         let id = blip.attr_ns(ns::R, "embed")?.to_string();
@@ -784,6 +789,17 @@ impl WordView {
     }
 
     fn set_wrap(&mut self, host: &mut dyn Measurer, to: Wrap, side: Option<&str>) -> Option<()> {
+        // (While its text is edited, it's the box around that.)
+        if let Some(open) = self.open.as_ref().filter(|_| self.editing_box()).map(|o| o.place.clone()) {
+            let caret = self.sel.clone();
+            self.leave_box(true);
+            self.picked_in.clear();
+            let done = self.set_wrap(host, to, side);
+            if self.enter_box(open) {
+                self.set_selection(caret);
+            }
+            return done;
+        }
         let picture = self.selected_image().map(|(path, i, _)| (path, i));
         if picture.is_some() && to == Wrap::Inline {
             return Some(());
@@ -873,11 +889,7 @@ impl WordView {
             Some(_) => (3 * inch / 2, inch),
         };
         let at = self.sel.end().clone();
-        let mut last = 0;
-        for story in self.stories().collect::<Vec<_>>() {
-            drawings::each_raw_in(self.blocks(story), &mut |xml| drawings::last_id(xml, &mut last));
-        }
-        let run = new_shape(preset, ends, (w, h), (last + 1, self.top_order()), 0);
+        let run = new_shape(preset, ends, (w, h), (self.last_drawing_id() + 1, self.top_order()), 0);
         self.set_selection(Selection::caret(at));
         self.put_inline(Paragraph { content: vec![Inline::Raw { xml: run }], ..Default::default() }, true);
         self.pick_pasted();

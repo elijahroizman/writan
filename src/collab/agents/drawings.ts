@@ -22,6 +22,7 @@ export const DRAWING_ARGS = {
   part: { type: 'integer', description: 'One shape or picture in a group, from 1 at the back, for its look, kind and text.' },
   kind: { type: 'string', description: `Makes a shape another: ${KIND}` },
   text: { type: 'string', description: 'A shape’s or text box’s whole text, one paragraph per line.' },
+  delete: { type: 'boolean', description: 'Takes it out, or with part, only that shape.' },
   ...WORD_LOOK_ARGS,
 }
 
@@ -44,6 +45,8 @@ export const INSERT_SHAPE: Tool = {
     required: ['document', 'paragraph'],
   },
 }
+
+const EMU = 9525
 
 /** What `WordEngine.doc.shapeInfo` says of what's selected. */
 interface Drawn {
@@ -125,6 +128,14 @@ export function changeDrawing(e: WordEngine, d: Drawing, sized: boolean) {
   if (d.wrap || d.side) change({ do: 'wrap', to: wrap, side: d.side ?? null }, 'Text can’t go around that.')
   if (d.x !== undefined || d.y !== undefined || size !== undefined) {
     const box = e.overlay.drawing
+    const { image } = e.state
+    if (!box && image) {
+      // (A picture that's in the text now has its size from a command of its own.)
+      const [w, h] = [image.widthEmu, image.heightEmu]
+      const width = d.width === undefined ? (w * d.height! * EMU) / h : d.width * EMU
+      const height = d.height === undefined ? (h * d.width! * EMU) / w : d.height * EMU
+      return void e.run({ cmd: 'imageSize', widthEmu: Math.round(width), heightEmu: Math.round(height) })
+    }
     if (!box) throw new ToolError('That can’t be moved or resized here.')
     const [page, x, y, w, h, , { picture }] = box
     let [width, height] = sized ? [w, h] : [d.width ?? w, d.height ?? h]
@@ -132,6 +143,12 @@ export function changeDrawing(e: WordEngine, d: Drawing, sized: boolean) {
     if (!sized && picture && d.height === undefined) height = (h * width) / w
     e.run({ cmd: 'placeDrawing', page, x: d.x ?? x, y: d.y ?? y, w: width, h: height })
   }
+}
+
+/** Takes out the selected drawing, or one shape in a group. */
+export function deleteDrawing(e: WordEngine, part?: number) {
+  if (part !== undefined && !e.run<boolean>({ cmd: 'shape', draft: { do: 'pick', part: part - 1 } })) throw new ToolError(`There’s no part ${part} there.`)
+  e.run({ cmd: 'delete', word: false })
 }
 
 /** Puts text in the selected shape, in place of what it has, looking as `look` says. */

@@ -675,24 +675,25 @@ impl WordView {
     /// Undoes the last change made here that can be. One that can't, since someone else changed
     /// the same thing after it, is let go for the one before it (see [`Self::undo_stays`]).
     pub fn undo(&mut self) -> bool {
-        self.undo_stays = Stays::Nothing;
-        loop {
-            match self.step_back(true) {
-                Some(false) => {}
-                done => return done.is_some(),
-            }
-        }
+        self.step_until_done(true)
     }
 
     /// Redoes the last change undone that can be, as [`Self::undo`] undoes.
     pub fn redo(&mut self) -> bool {
+        self.step_until_done(false)
+    }
+
+    fn step_until_done(&mut self, undo: bool) -> bool {
         self.undo_stays = Stays::Nothing;
-        loop {
-            match self.step_back(false) {
+        let member = self.member();
+        let done = loop {
+            match self.step_back(undo) {
                 Some(false) => {}
-                done => return done.is_some(),
+                done => break done.is_some(),
             }
-        }
+        };
+        self.follow_member(member);
+        done
     }
 
     /// What the last undo or redo left as it is, since someone else changed it after.
@@ -814,7 +815,7 @@ impl WordView {
 
     pub fn insert_text(&mut self, s: &str) {
         // (Nothing to type in, on a drawing.)
-        if s.is_empty() || self.selected_floating().is_some() && !self.open_selected() {
+        if s.is_empty() || self.held_drawing().is_some() && !self.open_selected() {
             return;
         }
         let pending = self.pending.take();
@@ -1116,8 +1117,13 @@ impl WordView {
     }
 
     fn delete_dir(&mut self, forward: bool, word: bool) {
-        if let Some(id) = self.selected_floating() {
-            return self.delete_drawing(id);
+        if let Some(id) = self.held_drawing() {
+            if !self.picked_in.is_empty() && self.delete_inside(&id) {
+                return;
+            }
+            if self.selected_floating().is_some() {
+                return self.delete_drawing(id);
+            }
         }
         let sel = self.sel.clone();
         if !sel.is_collapsed() {
@@ -1213,7 +1219,7 @@ impl WordView {
     /// Enter: a new paragraph. After a heading the new one is the heading's "next" style; in an
     /// empty list item, Enter ends the list instead.
     pub fn enter(&mut self) {
-        if self.selected_floating().is_some() {
+        if self.held_drawing().is_some() {
             self.open_selected();
             return;
         }

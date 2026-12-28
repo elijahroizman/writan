@@ -10,7 +10,7 @@ import { FORMATS as NUMBERS, PRESETS, sample } from '../../editors/docx/lists'
 import { ID, idsOf } from './ids'
 import { ALT, altArg, altNow, type Answer, type Args, bool, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, HIGHLIGHTS, int, MARK, need, num, paraRef, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen, wordsIn } from './common'
 import type { PageSetup } from '../../engine/word/react'
-import { changeDrawing, DRAWING_ARGS, drawingArgs, type Drawing, drawingAsked, drawingNow, INSERT_SHAPE, insertShape, writeInShape } from './drawings'
+import { changeDrawing, DRAWING_ARGS, drawingArgs, type Drawing, deleteDrawing, drawingAsked, drawingNow, INSERT_SHAPE, insertShape, writeInShape } from './drawings'
 import { draw } from './picture'
 import { pictureBytes, pictureType, scaledPicture } from './pictures'
 import { REFERENCE_TOOLS, referenceTool } from './references'
@@ -1855,7 +1855,12 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
       if (like !== undefined) selectObject(e, like, int(args, 'like_picture') ?? 1)
       const look = like === undefined ? null : e.copyFormat()
       if (like !== undefined && !look) throw new ToolError(`What’s in paragraph ${like} has no look to copy.`)
-      const alt = altArg(args, selectObject(e, n, which))
+      const now = selectObject(e, n, which)
+      if (bool(args, 'delete')) {
+        grouped(e, () => deleteDrawing(e, drawing.part))
+        return { text: 'Took it out.', after: afterParas(e, n, n, history) }
+      }
+      const alt = altArg(args, now)
       if (alt?.decorative && !e.state.decorates) throw new ToolError('That’s a shape from an older Word, which can’t be marked decorative. Give it alt_text.')
       const cropped = ['left', 'top', 'right', 'bottom'].some((k) => args[k] !== undefined) || args.reset === true
       const resized = args.width !== undefined || args.height !== undefined

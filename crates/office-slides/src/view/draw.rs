@@ -1111,6 +1111,15 @@ impl ShapeArt {
     }
 }
 
+/// What's in a group of another kind of document, drawn already in the box `b`, with the group's effects (`list`, an
+/// `a:effectLst`).
+pub fn paint_group(doc: &Document, ctx: &Ctx, list: &Element, b: Boxed, items: Vec<Item>) -> Vec<Item> {
+    let (art, slide) = (ArtSet { parts: Default::default() }, Slide::default());
+    let effects = Effects::parse(&SlideCtx::new(doc, &art, &slide).paint, list, None);
+    let nothing = (0.0, 0.0, 0.0, 0.0);
+    ShapeArt { items, text_rect: nothing, text_color: None, line_width: 0.0, filled: false, effects, solid: None, b }.with(ctx, Vec::new())
+}
+
 /// Draws a shape of another kind of document (`shape` is a slide's, `p:sp`) in the box `b`, unturned and unflipped:
 /// whoever draws it does that. It's filled with `picture` (its media, and how it's cropped), if there's one,
 /// whatever it says.

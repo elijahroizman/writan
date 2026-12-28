@@ -259,11 +259,14 @@ impl WordView {
 
     /// Starts editing the text of the selected drawing, if it has any.
     pub(super) fn open_selected(&mut self) -> bool {
+        if !self.picked_in.is_empty() {
+            return self.open_picked();
+        }
         let Some(id) = self.selected_drawing() else { return false };
         self.open_box(BoxPlace { story: self.story, id, text: 0 })
     }
 
-    /// The same for the shape that's picked in a group.
+    /// The same for the shape that's picked, in a group or on its own.
     pub(super) fn open_picked(&mut self) -> bool {
         let Some(id) = self.selected_drawing() else { return false };
         let story = self.story;
@@ -419,6 +422,7 @@ impl WordView {
     fn text_areas(&mut self, host: &mut dyn Measurer, story: StoryId, id: &DrawingId) -> Option<(usize, Vec<TextArea>, DrawingBox)> {
         self.layout(host);
         let (inside, sel, picked) = (self.story, self.sel.clone(), self.picked.clone());
+        let picked_in = std::mem::take(&mut self.picked_in);
         // (Found as if it were selected.)
         self.story = story;
         let shown = pos::para(self.blocks(story), &id.path).and_then(|p| office_engine::text::flat(p).spans.get(id.inline).copied());
@@ -427,7 +431,7 @@ impl WordView {
             self.picked = Some(id.clone());
             self.selected_drawing_box(host)
         });
-        (self.story, self.sel, self.picked) = (inside, sel, picked);
+        (self.story, self.sel, self.picked, self.picked_in) = (inside, sel, picked, picked_in);
         let shown = shown?;
         let DrawingBox(page, x, y, ..) = shown;
         let part = drawings::story_part(&self.doc, story)?;

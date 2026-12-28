@@ -270,6 +270,8 @@ fn a_shape_in_a_group_is_picked_changed_and_deleted() {
     assert_eq!(info(&v)["parts"], 2);
     assert!(act(&mut v, json!({ "do": "pick", "part": 1 })) && !act(&mut v, json!({ "do": "pick", "part": 2 })));
     assert_eq!((info(&v)["empty"].clone(), frame(&mut v).unwrap().5), (json!(false), 90.0));
+    v.pick_anchored(0);
+    assert_eq!(info(&v)["parts"], 2, "another pick is of the whole");
     assert!(act(&mut v, json!({ "do": "pick", "part": 0 })) && act(&mut v, json!({ "do": "text" })));
     v.insert_text("Mine");
     let xml = body(&mut v);
@@ -399,4 +401,105 @@ fn a_crash_loses_no_drawings() {
         let document = |v: &mut WordView| office_core::xml::parse(body(v).as_bytes()).unwrap().root;
         cells_tests::same(&document(&mut kept), &document(&mut v), &format!("round {round}: {did:#?}"));
     });
+}
+
+#[test]
+fn a_shape_picked_in_a_group_is_the_one_keys_and_changes_go_to() {
+    let floats = group(0);
+    let inline = floats.replace("<wp:anchor simplePos=\"0\" behindDoc=\"0\">", "<wp:inline>").replace("</wp:anchor>", "</wp:inline>");
+    let inline = [("<wp:positionH", "</wp:positionH>"), ("<wp:positionV", "</wp:positionV>"), ("<wp:wrapNone", "/>")].iter().fold(
+        inline,
+        |s, (from, to)| {
+            let (a, rest) = s.split_once(from).unwrap();
+            a.to_string() + rest.split_once(to).unwrap().1
+        },
+    );
+    for source in [&floats, &inline] {
+        let (mut v, mut host) = open(source);
+        v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+        v.pick_anchored(0);
+        // The one with no text: typing goes nowhere, and not in the other.
+        assert!(act(&mut v, json!({ "do": "pick", "part": 0 })));
+        v.insert_text("x");
+        v.enter();
+        assert!(!v.state().text_box && !body(&mut v).contains(">x<"));
+        // The caret of the other's text is where the text is.
+        assert!(act(&mut v, json!({ "do": "pick", "part": 1 })));
+        v.insert_text("x");
+        let caret = v.overlay_core(&mut host).caret.unwrap();
+        v.leave_box(false);
+        let id = DrawingId { path: Path::top(0), inline: 0, nth: 0 };
+        assert!(v.enter_box(box_text::BoxPlace { story: StoryId::Body, id: id.clone(), text: 0 }));
+        assert_eq!(v.overlay_core(&mut host).caret.unwrap(), caret);
+        v.leave_box(true);
+        v.backspace(false);
+        let xml = body(&mut v);
+        assert!(xml.contains("name=\"Left\"") && !xml.contains("name=\"Right\""), "{xml}");
+        v.undo();
+        assert!(body(&mut v).contains("name=\"Right\""));
+    }
+}
+
+#[test]
+fn a_picked_shape_is_followed_when_someone_else_changes_the_group() {
+    let bytes = doc(&group(0), "<w:p/>");
+    let mut room = TestRoom::from_views((0..2).map(|_| WordView::open(&bytes).unwrap()).collect());
+    let pick = |v: &mut WordView, part: usize| {
+        v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+        v.pick_anchored(0);
+        assert!(act(v, json!({ "do": "pick", "part": part })));
+    };
+    pick(&mut room.views[0], 1);
+    pick(&mut room.views[1], 0);
+    room.views[1].delete_forward(false);
+    room.sync();
+    let red = json!({ "do": "looks", "patch": { "fill": { "kind": "color", "hex": "#123456" } } });
+    assert!(act(&mut room.views[0], red.clone()));
+    let xml = body(&mut room.views[0]);
+    assert!(xml.contains("name=\"Right\"") && xml.contains("123456"), "{xml}");
+    // Once it's gone it's not picked, and the next key doesn't take the rest.
+    let mut room = TestRoom::from_views((0..2).map(|_| WordView::open(&bytes).unwrap()).collect());
+    pick(&mut room.views[0], 0);
+    pick(&mut room.views[1], 0);
+    room.views[1].delete_forward(false);
+    room.sync();
+    assert!(!act(&mut room.views[0], red));
+    room.views[0].delete_forward(false);
+    assert!(body(&mut room.views[0]).contains("name=\"Right\""));
+}
+
+#[test]
+fn a_box_being_typed_in_can_be_wrapped() {
+    let (mut v, _) = open(&(para("Some text") + &para("next")));
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
+    assert!(act(&mut v, json!({ "do": "insert" })));
+    v.insert_text("Typed");
+    assert!(act(&mut v, wrap("topAndBottom")));
+    v.insert_text(" on");
+    let xml = body(&mut v);
+    assert!(xml.contains("<wp:wrapTopAndBottom/>") && xml.contains("Typed on"), "{xml}");
+    // A new shape's outline is what text goes closely around, and a picture that floats has an id of its own.
+    v.leave_box(true);
+    assert!(act(&mut v, wrap("tight")) && act(&mut v, json!({ "do": "change", "preset": "ellipse" })));
+    assert!(body(&mut v).matches("<wp:lineTo").count() > 12);
+    v.set_selection(Selection::caret(Pos::new(Path::top(1), 0)));
+    v.insert_image(PNG, "image/png", 80.0, 40.0);
+    v.set_selection(Selection { anchor: Pos::new(Path::top(1), 0), focus: Pos::new(Path::top(1), 3) });
+    assert!(act(&mut v, wrap("square")));
+    let xml = body(&mut v);
+    let ids: Vec<&str> = xml.split("<wp:docPr id=\"").skip(1).map(|s| s.split('"').next().unwrap()).collect();
+    assert!(ids.len() == 2 && ids[0] != ids[1], "{ids:?}");
+}
+
+#[test]
+fn a_group_shows_its_effects() {
+    let (mut v, mut host) = open(&group(0));
+    v.click(&mut host, 0, 120.0, 120.0, false, 1);
+    let shown = |v: &mut WordView, host: &mut FixedMeasurer| {
+        v.layout(host);
+        serde_json::to_string(&v.paint(host, 0).items).unwrap()
+    };
+    let before = shown(&mut v, &mut host);
+    assert!(act(&mut v, json!({ "do": "looks", "patch": { "effects": { "glow": { "color": "#FF0000", "size": 8.0 } } } })));
+    assert_ne!(shown(&mut v, &mut host), before);
 }
