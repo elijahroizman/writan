@@ -1,6 +1,6 @@
 // What Office offers for fills, lines and effects, by its own names for it.
 
-import type { FillLook, GradientLook, ReflectionLook, ShadowLook } from '../../engine/looks'
+import type { FillLook, GradientLook, ReflectionLook, ShadowLook, SolidLook } from '../../engine/looks'
 
 const list = (of: Record<string, string>) => Object.entries(of).map(([value, label]) => ({ value, label }))
 
@@ -61,6 +61,57 @@ export const REFLECTIONS: { label: string; look: ReflectionLook }[] = [
   ['Half', [50, 55, 0], [50, 55.5, 4], [50, 55.5, 8]] as const,
   ['Full', [50, 90, 0], [50, 90, 4], [50, 92, 8]] as const,
 ].flatMap(([name, ...sizes]) => sizes.map(([alpha, size, distance]) => ({ label: distance ? `${name}, ${distance} pt away` : `${name}, touching`, look: { alpha, size, blur: 0.5, distance } })))
+
+export const BEVELS = list({ circle: 'Round', relaxedInset: 'Relaxed inset', cross: 'Cross', coolSlant: 'Cool slant', angle: 'Angle', softRound: 'Soft round', convex: 'Convex', slope: 'Slope', divot: 'Divot', riblet: 'Riblet', hardEdge: 'Hard edge', artDeco: 'Art deco' })
+
+export const MATERIALS = list({ matte: 'Matte', warmMatte: 'Warm matte', plastic: 'Plastic', metal: 'Metal', dkEdge: 'Dark edge', softEdge: 'Soft edge', flat: 'Flat', softmetal: 'Soft metal', powder: 'Powder', translucentPowder: 'Translucent powder', clear: 'Clear' })
+
+export const LIGHTS = list({ threePt: 'Three point', balanced: 'Balanced', soft: 'Soft', harsh: 'Harsh', flood: 'Flood', contrasting: 'Contrasting', morning: 'Morning', sunrise: 'Sunrise', sunset: 'Sunset', chilly: 'Chilly', freezing: 'Freezing', flat: 'Flat', twoPt: 'Two point', glow: 'Glow', brightRoom: 'Bright room' })
+
+type Angles = [number, number, number]
+
+/** Office's ways to turn a shape: a camera, and its angles about x, y and z (`CAMERAS` in `drawing::look` has them too). */
+export const ROTATIONS: { camera: string; label: string; rotation: Angles }[] = (
+  [
+    ['isometricLeftDown', 'Isometric: left down', 35, 45, 0],
+    ['isometricRightUp', 'Isometric: right up', 35, 315, 0],
+    ['isometricLeftUp', 'Isometric: left up', 325, 45, 0],
+    ['isometricRightDown', 'Isometric: right down', 325, 315, 0],
+    ['isometricTopUp', 'Isometric: top up', 324.6, 314.7, 60.2],
+    ['isometricTopDown', 'Isometric: top down', 324.6, 45.3, 299.8],
+    ['isometricBottomUp', 'Isometric: bottom up', 35.4, 45.3, 60.2],
+    ['isometricBottomDown', 'Isometric: bottom down', 35.4, 314.7, 299.8],
+    ['isometricOffAxis1Left', 'Off axis 1: left', 18, 64, 0],
+    ['isometricOffAxis1Right', 'Off axis 1: right', 18, 334, 0],
+    ['isometricOffAxis1Top', 'Off axis 1: top', 301.3, 306.5, 57.6],
+    ['isometricOffAxis2Left', 'Off axis 2: left', 18, 26, 0],
+    ['isometricOffAxis2Right', 'Off axis 2: right', 18, 296, 0],
+    ['isometricOffAxis2Top', 'Off axis 2: top', 301.3, 53.5, 302.4],
+    ['perspectiveFront', 'Perspective: front', 0, 0, 0],
+    ['perspectiveLeft', 'Perspective: left', 0, 20, 0],
+    ['perspectiveRight', 'Perspective: right', 0, 340, 0],
+    ['perspectiveBelow', 'Perspective: below', 20, 0, 0],
+    ['perspectiveAbove', 'Perspective: above', 340, 0, 0],
+    ['perspectiveRelaxedModerately', 'Perspective: relaxed moderately', 324.8, 0, 0],
+    ['perspectiveRelaxed', 'Perspective: relaxed', 309.6, 0, 0],
+    ['perspectiveContrastingLeftFacing', 'Perspective: contrasting left', 10.4, 43.9, 356.4],
+    ['perspectiveContrastingRightFacing', 'Perspective: contrasting right', 10.4, 316.1, 3.6],
+    ['perspectiveHeroicLeftFacing', 'Perspective: heroic left', 349, 14.3, 2.6],
+    ['perspectiveHeroicRightFacing', 'Perspective: heroic right', 349, 345.7, 357.4],
+    ['perspectiveHeroicExtremeLeftFacing', 'Perspective: heroic extreme left', 8.1, 34.5, 357.1],
+    ['perspectiveHeroicExtremeRightFacing', 'Perspective: heroic extreme right', 8.1, 325.5, 2.9],
+    ['obliqueTopLeft', 'Oblique: top left', 0, 0, 0],
+    ['obliqueTopRight', 'Oblique: top right', 0, 0, 0],
+    ['obliqueBottomLeft', 'Oblique: bottom left', 0, 0, 0],
+    ['obliqueBottomRight', 'Oblique: bottom right', 0, 0, 0],
+  ] as const
+).map(([camera, label, ...rotation]) => ({ camera, label, rotation }))
+
+/** What makes a shape neither turned nor seen with perspective. */
+export const UNTURNED = { camera: 'orthographicFront', rotation: [0, 0, 0] as Angles, lens: 45 }
+
+/** Whether there's anything to a shape's three dimensions. */
+export const isSolid = (s: SolidLook) => !!s.bevel || !!s.bottom || s.depth > 0 || s.contour > 0 || s.camera !== UNTURNED.camera || s.rotation.some(Boolean)
 
 /** The preset that says the same as `look`, by its name. */
 export const presetOf = <T extends object>(presets: { label: string; look: T }[], look: T) =>

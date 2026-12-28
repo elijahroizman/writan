@@ -33,6 +33,7 @@ mod placeholder;
 mod resize;
 mod sections;
 mod shapes;
+mod solid;
 mod table_style;
 mod templates;
 mod text;

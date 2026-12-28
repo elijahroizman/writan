@@ -18,7 +18,7 @@ impl Seg {
         }
     }
 
-    fn at(&self, from: Pt, t: f64) -> Pt {
+    pub fn at(&self, from: Pt, t: f64) -> Pt {
         match *self {
             Seg::Line(p) => mix(from, p, t),
             Seg::Cubic(a, b, c) => {

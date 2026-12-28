@@ -1,7 +1,7 @@
 // Fills, lines and effects as agents give them, for the shapes of any document: a color, or an object for more.
 
-import { PATTERNS, REFLECTIONS, SHADOWS, withOpacity } from '../../editors/shapes/looks'
-import type { EffectsLook, FillLook, GradientLook, HeadLook, LooksPatch } from '../../engine/looks'
+import { BEVELS, LIGHTS, MATERIALS, PATTERNS, REFLECTIONS, ROTATIONS, SHADOWS, UNTURNED, withOpacity } from '../../editors/shapes/looks'
+import type { EffectsLook, FillLook, GradientLook, HeadLook, LooksPatch, SolidLook } from '../../engine/looks'
 import { type Args, hexColor, num, str, ToolError } from './common'
 
 const FILL =
@@ -18,6 +18,11 @@ export const LOOK_ARGS = {
     description:
       'Only what changes, and "none" takes one away. shadow: where it falls, like "bottom right", "inside: top", "perspective: below" or "all around", or {"color": "#00000066", "blur": 4, "distance": 3, "angle": 45}. glow: {"color", "size"}. soft_edges: points. reflection: "tight, touching", "half, 4 pt away", "full, touching"….',
     properties: { shadow: { type: ['string', 'object'] }, glow: { type: ['string', 'object'] }, soft_edges: { type: 'number' }, reflection: { type: 'string' } },
+  },
+  solid: {
+    type: ['string', 'object'],
+    description:
+      'Three dimensions, only what changes, or "none" for flat. bevel: like "round", "angle" or "soft round", or {"kind", "width", "height"} in points, or "none". rotation: like "isometric: left down", "perspective: relaxed" or "oblique: top right", or [x, y, z] in degrees, or "none". depth and contour: points, with depth_color and contour_color. material: like "metal" or "clear". light: like "soft" or "harsh".',
   },
 }
 
@@ -96,6 +101,39 @@ function effectsOf(v: unknown): Partial<EffectsLook> {
   return out
 }
 
+function solidOf(v: unknown): Partial<SolidLook> {
+  const flat = { ...UNTURNED, bevel: null, bottom: null, depth: 0, contour: 0 }
+  if (typeof v === 'string' && v.trim().toLowerCase() === 'none') return flat
+  if (!object(v)) throw new ToolError('solid is an object with bevel, rotation, depth, contour, material or light, or "none".')
+  const pick = (all: { value: string; label: string }[], x: unknown, what: string) => {
+    const found = all.find((o) => [o.value, o.label].some((n) => n.toLowerCase() === String(x).trim().toLowerCase()))
+    if (!found) throw new ToolError(`There’s no ${what} “${String(x)}”. They are ${all.map((o) => o.label.toLowerCase()).join('; ')}.`)
+    return found.value
+  }
+  const none = (x: unknown) => x === null || (typeof x === 'string' && x.trim().toLowerCase() === 'none')
+  const out: Partial<SolidLook> = {}
+  if (v.bevel !== undefined) {
+    const b: Record<string, unknown> = object(v.bevel) ? v.bevel : { kind: v.bevel }
+    out.bevel = none(v.bevel) ? null : { kind: pick(BEVELS, b.kind ?? 'circle', 'bevel'), width: number(b.width ?? 6, 'width', 0.1, 1584), height: number(b.height ?? 6, 'height', 0.1, 1584) }
+  }
+  if (none(v.rotation) && v.rotation !== undefined) Object.assign(out, UNTURNED)
+  else if (Array.isArray(v.rotation)) {
+    if (v.rotation.length !== 3) throw new ToolError('rotation is [x, y, z] in degrees.')
+    out.rotation = v.rotation.map((a) => (number(a, 'Each angle', -360, 360) + 360) % 360) as SolidLook['rotation']
+  } else if (v.rotation !== undefined) {
+    const camera = pick(ROTATIONS.map((r) => ({ value: r.camera, label: r.label })), v.rotation, 'rotation')
+    Object.assign(out, { camera, rotation: ROTATIONS.find((r) => r.camera === camera)!.rotation, lens: 45 })
+  }
+  if (v.depth !== undefined) out.depth = number(v.depth, 'depth', 0, 1584)
+  if (v.depth_color !== undefined) out.depthColor = none(v.depth_color) ? null : tint(v.depth_color, 'depth_color')
+  if (v.contour !== undefined) out.contour = number(v.contour, 'contour', 0, 1584)
+  if (v.contour_color !== undefined) out.contourColor = none(v.contour_color) ? null : tint(v.contour_color, 'contour_color')
+  if (v.material !== undefined) out.material = pick(MATERIALS, v.material, 'material')
+  if (v.light !== undefined) out.light = pick(LIGHTS, v.light, 'light')
+  if (!Object.keys(out).length) throw new ToolError('solid has bevel, rotation, depth, contour, material or light.')
+  return out
+}
+
 /** The look an agent asked for, all of it checked; null when it asked for none. */
 export async function looksArg(args: Args, picture: (from: Args) => Promise<string>): Promise<LooksPatch | null> {
   const outline = await fillArg(args, 'outline')
@@ -115,6 +153,7 @@ export async function looksArg(args: Args, picture: (from: Args) => Promise<stri
   const patch: LooksPatch = {
     ...(Object.keys(line).length > 0 && { line }),
     ...(args.effects !== undefined && { effects: effectsOf(args.effects) }),
+    ...(args.solid !== undefined && { solid: solidOf(args.solid) }),
   }
   // Last, as it puts its picture in the document.
   const fill = await fillArg(args, 'fill', picture)
