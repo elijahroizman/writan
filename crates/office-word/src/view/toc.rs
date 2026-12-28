@@ -13,7 +13,7 @@ use office_engine::edit;
 use office_engine::measure::Measurer;
 use office_engine::pos::{self, Path, Pos, Selection};
 
-use super::fields::{bookmark_name, counts_itself, fields, same_sequence, sequence, silent_fields, tokens, FieldsUpdated};
+use super::fields::{bookmark_name, counts_itself, fields, has_bookmark, same_sequence, sequence, silent_fields, tokens, FieldsUpdated};
 use super::resolve::{link_parts, raw_show, RawShow};
 use super::{StoryId, WordView};
 use crate::word;
@@ -1221,8 +1221,8 @@ impl WordView {
     /// Goes to a bookmark; `false` if there's none by that name.
     pub fn go_to_mark(&mut self, name: &str) -> bool {
         let (paras, between) = self.body_paras();
-        let is = |n: &str| n.eq_ignore_ascii_case(name) || n.to_lowercase() == name.to_lowercase();
-        let inside = |p: &Paragraph| p.content.iter().position(|i| matches!(i, Inline::Raw { xml } if bookmark_name(xml).is_some_and(is)));
+        let is = |n: &str| n.to_lowercase() == name.to_lowercase();
+        let inside = |p: &Paragraph| p.content.iter().position(|i| matches!(i, Inline::Raw { xml } if has_bookmark(xml, name)));
         let mark = paras.iter().find_map(|(path, p, _)| Some((path.clone(), office_engine::text::flat(p).spans[inside(p)?].0)));
         let between = || between.iter().find(|(_, n)| is(n)).and_then(|(i, _)| Some((paras.get(*i)?.0.clone(), 0)));
         let Some((path, offset)) = mark.or_else(between) else { return false };

@@ -221,28 +221,27 @@ fn fields_inside(xml: &Element) -> Vec<(String, Option<String>, bool)> {
 
 /// Puts `new` in place of the result of the `nth` of [`fields_inside`].
 fn set_inside(xml: &mut Element, nth: usize, new: &str) {
-    fn walk(el: &mut Element, depth: &mut (usize, bool), left: &mut usize, new: &mut Option<&str>) {
+    fn walk(el: &mut Element, open: &mut Vec<bool>, left: &mut usize, new: &mut Option<&str>) {
         for e in el.elements_mut().filter(|e| !e.is(ns::W, "del")) {
             if e.is(ns::W, "fldChar") {
                 match e.attr_ns(ns::W, "fldCharType") {
-                    Some("begin") => *depth = (depth.0 + 1, false),
-                    Some("separate") => depth.1 = true,
+                    Some("begin") => open.push(false),
+                    Some("separate") => open.last_mut().into_iter().for_each(|shows| *shows = true),
                     _ => {
-                        if depth.0 == 1 && depth.1 {
+                        if open.pop() == Some(true) && open.is_empty() {
                             *left = left.wrapping_sub(1);
                         }
-                        *depth = (depth.0.saturating_sub(1), depth.0 > 1);
                     }
                 }
-            } else if e.is(ns::W, "t") && *depth == (1, true) && *left == 0 {
+            } else if e.is(ns::W, "t") && open[..] == [true] && *left == 0 {
                 // All of it goes in the first run, and nothing in the rest.
                 *e = Element::new(ns::W, "t").with_attr(ns::XML, "space", "preserve").with_text(new.take().unwrap_or(""));
             } else {
-                walk(e, depth, left, new);
+                walk(e, open, left, new);
             }
         }
     }
-    walk(xml, &mut (0, false), &mut { nth }, &mut Some(new));
+    walk(xml, &mut Vec::new(), &mut { nth }, &mut Some(new));
 }
 
 /// Whether some markup holds whole fields, rather than being a part of one or something deleted.
@@ -454,6 +453,12 @@ impl Targets {
     fn add(&mut self, name: &str, mark: impl FnOnce() -> Bookmark) {
         self.marks.entry(name.to_lowercase()).or_insert_with(mark);
     }
+}
+
+/// Whether some markup has a bookmark called `name` in it, a drawing's text too.
+pub(super) fn has_bookmark(el: &Element, name: &str) -> bool {
+    let is = |n: &str| n.to_lowercase() == name.to_lowercase();
+    el.is(ns::W, "bookmarkStart") && el.attr_ns(ns::W, "name").is_some_and(is) || el.elements().any(|e| has_bookmark(e, name))
 }
 
 pub(super) fn bookmark_name(el: &Element) -> Option<&str> {
