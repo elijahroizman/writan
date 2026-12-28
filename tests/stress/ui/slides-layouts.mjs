@@ -108,7 +108,7 @@ try {
   await kind.selectOption('picture')
   await section('Slide').getByRole('button', { name: 'Choose picture' }).waitFor()
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
-  await page.evaluate((b64) => window.__slides.backgroundPicture([0], Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)), 'image/png'), png)
+  await page.evaluate((b64) => window.__slides.run({ cmd: 'background', indexes: [0], fill: { kind: 'picture', media: window.__slides.doc.addPicture(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)), 'image/png') } }), png)
   check('a picture', (await behind()).fill?.kind === 'picture')
   await section('Slide').getByRole('switch', { name: 'Master’s shapes' }).click()
   check('and without the master’s shapes', (await behind()).master === false)

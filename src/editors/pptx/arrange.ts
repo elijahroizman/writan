@@ -12,3 +12,5 @@ function picked(elements: readonly Element[], ids: ReadonlySet<string>, inside =
 }
 export const pickedText = (elements: readonly Element[], ids: ReadonlySet<string>) => picked(elements, ids).filter(hasText)
 export const pickedShapes = (elements: readonly Element[], ids: ReadonlySet<string>) => picked(elements, ids).filter((el) => el.type === 'text' || el.type === 'shape' || el.type === 'connector')
+/** What has a fill, a line or effects. */
+export const pickedLooks = (elements: readonly Element[], ids: ReadonlySet<string>) => picked(elements, ids).filter((el) => !el.mathTag && ['text', 'shape', 'connector', 'image'].includes(el.type))

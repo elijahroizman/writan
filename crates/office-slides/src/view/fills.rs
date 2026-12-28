@@ -90,6 +90,14 @@ impl Rich {
         }
     }
 
+    pub fn name(&self) -> &'static str {
+        match self {
+            Rich::Gradient(_) => "gradient",
+            Rich::Picture(_) => "picture",
+            Rich::Pattern(_) => "pattern",
+        }
+    }
+
     /// Lighter or darker, for a part of a shape that asks for it.
     pub fn shaded(&self, mode: PathFill) -> Rich {
         match self {

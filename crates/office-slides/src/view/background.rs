@@ -1,40 +1,15 @@
 //! What's behind everything on a slide, a layout or a master: a color, a gradient, a pattern or a picture
 //! of its own (`p:bg`), or what it inherits. And whether the master's shapes show on it.
 
-use std::sync::Arc;
-
-use office_core::drawing::{Color, Fill, Rgb};
-use office_core::formats::common::{from_media_ref, media_ref};
+use office_core::drawing::look::{fill_in, FillLook};
+use office_core::formats::common::{from_media_ref, media_ref, name_pictures};
 use office_core::model::Slide;
 use office_core::units::parse_bool;
 use office_core::xml::{ns, Element};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use super::designs::origin_mut;
-use super::{pattern, SlidesView, DESIGNS};
-
-/// A background, with its colors as `#rrggbb`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum Background {
-    Color {
-        hex: String,
-    },
-    /// From one color to another, `angle` degrees clockwise from left to right.
-    Gradient {
-        from: String,
-        to: String,
-        angle: f64,
-    },
-    Pattern {
-        preset: String,
-        fore: String,
-        back: String,
-    },
-    Picture {
-        media: String,
-    },
-}
+use super::{SlidesView, DESIGNS};
 
 /// What a slide, layout or master shows behind everything.
 #[derive(Clone, Debug, Serialize)]
@@ -43,80 +18,59 @@ pub struct Behind {
     own: bool,
     /// The color it shows, or about what it comes to.
     color: Option<String>,
-    fill: Option<Background>,
+    fill: Option<FillLook>,
     /// Whether the master's shapes show.
     master: bool,
 }
 
 const PLACES: &[&[&str]] = &[&["bg"], &["spTree"], &["custDataLst"], &["controls"], &["extLst"]];
 
-fn solid(hex: &str) -> Option<Element> {
-    Some(Color::rgb(Rgb::parse(hex.trim_start_matches('#'))?).to_drawingml())
-}
-
-impl Background {
-    fn to_xml(&self) -> Option<Element> {
-        let a = |name: &str| Element::new(ns::A, name);
-        Some(match self {
-            Background::Color { hex } => a("solidFill").with_child(solid(hex)?),
-            Background::Gradient { from, to, angle } => {
-                let stop = |at: &str, hex: &str| Some(a("gs").with_attr("", "pos", at).with_child(solid(hex)?));
-                let angle = (angle.rem_euclid(360.0) * 60_000.0).round() as i64;
-                a("gradFill")
-                    .with_attr("", "rotWithShape", "1")
-                    .with_child(a("gsLst").with_child(stop("0", from)?).with_child(stop("100000", to)?))
-                    .with_child(a("lin").with_attr("", "ang", angle.to_string()).with_attr("", "scaled", "0"))
-            }
-            Background::Pattern { preset, fore, back } => a("pattFill")
-                .with_attr("", "prst", pattern::names().find(|n| n == preset)?)
-                .with_child(a("fgClr").with_child(solid(fore)?))
-                .with_child(a("bgClr").with_child(solid(back)?)),
-            Background::Picture { media } => a("blipFill")
-                .with_attr("", "dpi", "0")
-                .with_attr("", "rotWithShape", "1")
-                .with_child(a("blip").with_attr(ns::R, "embed", media_ref(media)))
-                .with_child(a("srcRect"))
-                .with_child(a("stretch").with_child(a("fillRect"))),
-        })
-    }
-}
-
 impl SlidesView {
     /// Gives slides, layouts or masters a background, or for `None`, lets them have the one they're on.
-    pub fn set_background(&mut self, indexes: &[usize], to: Option<&Background>) {
-        let fill = to.map(|b| b.to_xml().filter(|_| !matches!(b, Background::Picture { media } if self.doc.media(media).is_none())));
-        // One that makes no sense.
-        if matches!(fill, Some(None)) {
+    pub fn set_background(&mut self, indexes: &[usize], to: Option<&FillLook>) {
+        if matches!(to, Some(FillLook::Picture(p)) if self.doc.media(&p.media).is_none() && !self.doc.package.as_ref().is_some_and(|k| k.has(&p.media)))
+        {
             return;
         }
-        let fill = fill.flatten().map(|fill| {
-            let pr = Element::new(ns::P, "bgPr").with_child(fill).with_child(Element::new(ns::A, "effectLst"));
-            Element::new(ns::P, "bg").with_child(pr)
-        });
-        let change = |s: &mut Slide| {
-            origin_mut(s, |root| {
-                let c = root.child_or_insert(ns::P, "cSld");
-                c.remove_children(ns::P, "bg");
-                if let Some(fill) = &fill {
-                    c.place(fill.clone(), PLACES);
-                }
-            });
-        };
         self.begin_group();
         for &i in indexes {
             // A master has to have one.
             if to.is_none() && self.slide(i).is_some_and(|s| i >= DESIGNS && s.part == s.layout) {
                 continue;
             }
-            self.change_slide(i, None, change);
+            let mut bg = None;
+            if let Some(to) = to {
+                // What it is now, whoever's it is: colors that stay the same stay the theme's.
+                let fill = self.slide(i).and_then(|s| {
+                    let was = self.behind(s);
+                    self.reading(s, was.as_ref().and_then(|w| w.1.as_deref()), |reader, _| {
+                        let mut fill = to.write(was.as_ref().map(|w| &w.0), reader)?;
+                        name_pictures(&mut fill, &mut |id| (reader.media)(id).map(|m| media_ref(&m)));
+                        Some(fill)
+                    })
+                });
+                let Some(fill) = fill else { continue };
+                let pr = Element::new(ns::P, "bgPr").with_child(fill).with_child(Element::new(ns::A, "effectLst"));
+                bg = Some(Element::new(ns::P, "bg").with_child(pr));
+            }
+            self.change_slide(i, None, |s| {
+                origin_mut(s, |root| {
+                    let c = root.child_or_insert(ns::P, "cSld");
+                    c.remove_children(ns::P, "bg");
+                    if let Some(bg) = &bg {
+                        c.place(bg.clone(), PLACES);
+                    }
+                });
+            });
         }
         self.end_group();
     }
 
-    /// [`Self::set_background`] with a picture.
-    pub fn set_background_picture(&mut self, indexes: &[usize], bytes: impl Into<Arc<[u8]>>, content_type: &str) {
-        let media = self.add_media(content_type, bytes);
-        self.set_background(indexes, Some(&Background::Picture { media }));
+    /// The fill a slide shows behind everything, and the part it's in.
+    fn behind(&self, slide: &Slide) -> Option<(Element, Option<String>)> {
+        let (layout, master) = self.art.chain(slide.layout.as_deref());
+        let (bg, part) = super::draw::background_of(slide, layout, master);
+        Some((fill_in(bg?.child(ns::P, "bgPr")?)?.clone(), part.map(str::to_string)))
     }
 
     /// Shows or hides the master's shapes on slides and layouts.
@@ -143,33 +97,9 @@ impl SlidesView {
         let root = slide.origin.get();
         let own = root.and_then(|o| o.path(ns::P, &["cSld", "bg"])).is_some();
         let (layout, master) = self.art.chain(slide.layout.as_deref());
-        let (bg, part) = super::draw::background_of(slide, layout, master);
+        let (bg, _) = super::draw::background_of(slide, layout, master);
         let paint = super::text::Paint::new(&self.doc, slide);
-        let css = |c: &Color| format!("#{}", crate::color(&self.doc, slide, c).rgb.hex());
-        let of = |el: &Element| Color::in_drawingml(el).map(|c| css(&c));
-        let fill = bg.and_then(|b| Fill::in_children(b.child(ns::P, "bgPr")?)).and_then(|fill| match fill {
-            Fill::Solid { color } => Some(Background::Color { hex: css(&color) }),
-            Fill::Other { xml } => match xml.local.as_str() {
-                "gradFill" => {
-                    let stops: Vec<_> = xml.child(ns::A, "gsLst")?.elements().filter_map(of).collect();
-                    let angle = xml.child(ns::A, "lin").and_then(|l| l.attr("ang")?.parse::<f64>().ok()).unwrap_or(0.0) / 60_000.0;
-                    Some(Background::Gradient { from: stops.first()?.clone(), to: stops.last()?.clone(), angle })
-                }
-                "pattFill" => Some(Background::Pattern {
-                    preset: xml.attr("prst").unwrap_or("pct5").to_string(),
-                    fore: xml.child(ns::A, "fgClr").and_then(of).unwrap_or_else(|| "#000000".into()),
-                    back: xml.child(ns::A, "bgClr").and_then(of).unwrap_or_else(|| "#ffffff".into()),
-                }),
-                "blipFill" => {
-                    let id = xml.child(ns::A, "blip")?.attr_ns(ns::R, "embed")?;
-                    let named = from_media_ref(id).map(str::to_string);
-                    let media = named.or_else(|| super::draw::related(self.doc.package.as_ref()?, part?, id))?;
-                    Some(Background::Picture { media })
-                }
-                _ => None,
-            },
-            Fill::None => None,
-        });
+        let fill = self.behind(slide).and_then(|(el, part)| self.reading(slide, part.as_deref(), |reader, _| FillLook::read(&el, reader)));
         let shows = root.and_then(|o| o.attr("showMasterSp")).and_then(parse_bool).unwrap_or(true);
         Some(Behind { own, color: super::draw::background(&paint, bg), fill, master: shows })
     }
