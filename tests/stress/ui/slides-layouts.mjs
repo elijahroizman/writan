@@ -29,7 +29,7 @@ try {
   await run({ cmd: 'selectFrames', ids: [Number(frame.id)] })
   await section('Text').getByPlaceholder('Text color').fill('#C00000')
   await section('Text').getByPlaceholder('Text color').press('Enter')
-  check('a color on a layout reaches its slides', (await title(1)).color === '#c00000', JSON.stringify(await title(1)))
+  check('a color on a layout reaches its slides', (await title(1)).color === '#C00000', JSON.stringify(await title(1)))
   check('and not other layouts’', (await title(0)).color !== '#c00000')
   await shot('layout-text')
 

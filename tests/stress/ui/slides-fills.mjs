@@ -86,6 +86,31 @@ try {
   check('a line takes dashes and an arrowhead', now.line.end.kind === 'stealth' && now.line.dash === 'dash' && now.fill === null, JSON.stringify(now))
   if (shots) await shot(page, `${shots}/line.png`, section('Line'))
 
+  // The theme's colors: one picked follows the theme, and shows as picked.
+  await run({ cmd: 'insertShape', preset: 'rect' })
+  const themeColors = (nth) => section(fill).getByRole('button', { name: 'Theme colors' }).nth(nth)
+  const colorOf = async (nth) => {
+    await themeColors(nth).click()
+    const on = await page.getByRole('menuitem').filter({ has: page.locator('.swatch.on') }).evaluateAll((all) => all.map((b) => b.title))
+    await page.keyboard.press('Escape')
+    return on.join()
+  }
+  await themeColors(0).click()
+  if (shots) await page.screenshot({ path: `${shots}/theme-colors.png` })
+  await page.getByRole('menuitem', { name: 'Accent 2, 40% lighter' }).click()
+  const picked = (await looks()).fill.hex
+  check('a theme color is picked by its shade', picked.endsWith('@accent2+40') && (await colorOf(0)) === 'Accent 2, 40% lighter', `${picked} ${await colorOf(0)}`)
+  await type(fill, 'Opacity', 50)
+  await run({ cmd: 'themeColor', index: 0, slot: 'accent2', hex: '#336699' })
+  check('and follows the theme, as clear as it was made', (await looks()).fill.hex === '#75A3D180@accent2+40', (await looks()).fill.hex)
+  await run({ cmd: 'undo' })
+  await run({ cmd: 'undo' })
+  await run({ cmd: 'undo' })
+  check('undo takes it all back', (await looks()).fill.hex.endsWith('@accent1'), (await looks()).fill.hex)
+  await section(fill).getByPlaceholder('Fill color').fill('#123456')
+  await page.keyboard.press('Enter')
+  check('a plain color isn’t the theme’s', (await looks()).fill.hex === '#123456' && (await colorOf(0)) === '', (await looks()).fill.hex)
+
   await run({ cmd: 'selectFrames', ids: [] })
   await choose('Slide', 'Background', 'Gradient')
   await section('Slide').locator('select').filter({ hasText: 'Radial' }).selectOption({ label: 'Radial' })

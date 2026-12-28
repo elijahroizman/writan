@@ -1089,6 +1089,24 @@ select optgroup {
   opacity: 0;
 }
 
+.theme-colors {
+  flex: none;
+  display: grid;
+  place-items: center;
+  height: 24px;
+  /* Narrow enough for a whole #RRGGBB beside it in half a row. */
+  margin: 0 -6px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-faint);
+}
+
+.theme-colors:not(:disabled):hover {
+  color: var(--fg);
+}
+
 .muted {
   color: var(--fg-muted);
 }

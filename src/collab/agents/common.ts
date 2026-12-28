@@ -2,6 +2,7 @@
 // arguments, and what a tool answers with.
 
 import type { AltText } from '../../engine/alt'
+import { themeColor, type ThemeColors } from '../../lib/themeColors'
 
 export class ToolError extends Error {}
 
@@ -70,7 +71,7 @@ export const TEXT_FORMAT = {
   italic: { type: 'boolean' },
   underline: { type: 'boolean' },
   strikethrough: { type: 'boolean' },
-  color: { type: 'string', description: 'Like "#1F4E79".' },
+  color: { type: 'string', description: 'Like "#1F4E79", or in a presentation the theme’s, like "accent1", "accent1+40" (40% lighter) or "tx1".' },
   align: { type: 'string', enum: ['left', 'center', 'right', 'justify'] },
 }
 
@@ -169,6 +170,12 @@ export function hexColor(v: string, what: string): string {
   const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/.exec(s)
   if (!m) throw new ToolError(`${what} “${v}” isn’t a color. Give one like "#1F4E79".`)
   return m[1].length === 3 ? [...m[1]].map((c) => c + c).join('') : m[1]
+}
+
+/** The same for where a `theme`'s color goes too: `accent1+40`, or what it's read as, `#8FAADC@accent1+40`. */
+export function pickedColor(v: string, what: string, theme: ThemeColors): string {
+  const [plain, name = plain] = v.trim().split('@')
+  return themeColor(theme, name) ?? `#${hexColor(plain, what).toUpperCase()}`
 }
 
 /** A short version of long text, for answers. */

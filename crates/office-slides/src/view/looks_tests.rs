@@ -136,6 +136,39 @@ fn a_shape_in_the_themes_look_shows_it_and_changes_from_there() {
 }
 
 #[test]
+fn a_color_picked_from_the_theme_follows_it() {
+    let mut host = FixedMeasurer::default();
+    let mut v = with_shape("", "");
+    v.begin_edit(&mut host, 9, None);
+    v.insert_text("Words");
+    v.end_edit();
+    // What comes with the name is only what it was when it was picked.
+    let look = json!({ "fill": { "kind": "color", "hex": "#00000080@accent1+40" }, "line": { "fill": { "kind": "color", "hex": "#000000@accent2-25" } } });
+    assert!(set(&mut v, look));
+    v.text_style(&TextPatch { color: Some("#000000@tx2".into()), ..Default::default() });
+    let xml = saved(&mut v);
+    for part in [
+        r#"<a:solidFill><a:schemeClr val="accent1"><a:lumMod val="60000"/><a:lumOff val="40000"/><a:alpha val="50000"/></a:schemeClr></a:solidFill>"#,
+        r#"<a:solidFill><a:schemeClr val="accent2"><a:lumMod val="75000"/></a:schemeClr></a:solidFill>"#,
+        r#"<a:solidFill><a:schemeClr val="tx2"/></a:solidFill>"#,
+    ] {
+        assert!(xml.contains(part), "{part} in {xml}");
+    }
+    let fill = |v: &SlidesView| match v.selected_looks().fill {
+        Some(FillLook::Color { hex }) => hex,
+        other => panic!("{other:?}"),
+    };
+    let was = fill(&v);
+    assert!(was.ends_with("80@accent1+40"), "{was}");
+    assert!(v.set_theme_color(0, "accent1", "#336699"));
+    assert_eq!(fill(&v), "#75A3D180@accent1+40");
+    // As clear as before, but no longer the theme's.
+    assert!(set(&mut v, json!({ "fill": { "kind": "color", "hex": "#75A3D180" } })));
+    assert!(saved(&mut v).contains(r#"<a:srgbClr val="75A3D1"><a:alpha val="50000"/></a:srgbClr>"#));
+    assert!(!set(&mut v, json!({ "fill": { "kind": "color", "hex": "#75A3D1@accent9" } })));
+}
+
+#[test]
 fn every_fill_and_effect_draws_saves_and_opens_again() {
     let mut host = FixedMeasurer::default();
     let mut v = SlidesView::open(&deck(&[&["Title"]])).unwrap();

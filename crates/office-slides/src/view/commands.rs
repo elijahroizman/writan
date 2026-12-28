@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use office_core::drawing::{Color, Fill, Rgb, Xfrm};
+use office_core::drawing::{Fill, Xfrm};
 use office_core::formats::common::{from_media_ref, from_slide_ref, media_ref, name_pictures};
 use office_core::formats::{
     common::names_parts,
@@ -100,7 +100,7 @@ pub struct TextPatch {
     pub italic: Option<bool>,
     pub underline: Option<bool>,
     pub strikethrough: Option<bool>,
-    /// `#rrggbb` or `rrggbb`.
+    /// As [`office_core::drawing::look::say`] says it.
     pub color: Option<String>,
     pub align: Option<String>,
 }
@@ -164,7 +164,7 @@ impl TextPatch {
             r.strike = Some(if s { Strike::Single } else { Strike::None });
         }
         if let Some(c) = &self.color {
-            r.color = Rgb::parse(c).map(Color::rgb);
+            r.color = office_core::drawing::look::said(c);
         }
     }
 

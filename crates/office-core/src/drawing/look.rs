@@ -1,5 +1,5 @@
-//! What shapes are filled with, their lines and their effects, as controls show and change them: colors as
-//! `#RRGGBB`, sizes in points and shares in percent. They're read from the markup all three formats have in a
+//! What shapes are filled with, their lines and their effects, as controls show and change them: colors as [`say`]
+//! says them, sizes in points and shares in percent. They're read from the markup all three formats have in a
 //! shape's `spPr` and written back into it, changing only what's different, so a theme's color stays the theme's
 //! and what isn't here stays as it was.
 
@@ -17,7 +17,7 @@ pub struct Reader<'a> {
     pub media: &'a dyn Fn(&str) -> Option<String>,
 }
 
-/// A fill. Colors are `#RRGGBB`, or `#RRGGBBAA` for one that's partly clear.
+/// A fill. Its colors are as [`say`] says them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum FillLook {
@@ -204,12 +204,34 @@ fn angle(degrees: f64) -> f64 {
     ((degrees * DEGREE).round() as i64).rem_euclid(360 * DEGREE as i64) as f64 / DEGREE
 }
 
-fn hex(c: Rgba) -> String {
-    let alpha = (c.alpha * 100.0).round();
-    if alpha >= 100.0 {
-        return format!("#{}", c.rgb.hex());
+/// How a color is said: `#RRGGBB`, or `#RRGGBBAA` for one that's partly clear. One of the theme's says which after
+/// that, and by how many percent it's lighter or darker: `#8FAADC@accent1+40`, `#2F5597@accent1-25`.
+pub fn say(color: &Color, shown: Rgba) -> String {
+    let alpha = (shown.alpha * 100.0).round();
+    let clear = if alpha < 100.0 { format!("{:02X}", (alpha * 255.0 / 100.0).round() as u8) } else { String::new() };
+    let of = color.shade().map_or_else(String::new, |(name, by)| if by == 0 { format!("@{name}") } else { format!("@{name}{by:+}") });
+    format!("#{}{clear}{of}", shown.rgb.hex())
+}
+
+/// The color [`say`] says, where the theme's name for one counts and not what it comes to.
+pub fn said(text: &str) -> Option<Color> {
+    let (plain, of) = text.split_once('@').map_or((text, None), |(plain, of)| (plain, Some(of)));
+    let digits = plain.strip_prefix('#').unwrap_or(plain);
+    let color = match of {
+        Some(of) => {
+            let (name, by) = of.split_at(of.find(['+', '-']).unwrap_or(of.len()));
+            Color::shaded(name, if by.is_empty() { 0 } else { by.parse().ok()? })?
+        }
+        None => Color::rgb(Rgb::parse(digits.get(..6)?)?),
+    };
+    match digits.get(6..) {
+        None | Some("") => Some(color),
+        Some(a) if a.len() == 2 => {
+            let percent = (u8::from_str_radix(a, 16).ok()? as f64 * 100.0 / 255.0).round() as i32;
+            Some(if percent < 100 { color.with("alpha", percent * PERCENT as i32) } else { color })
+        }
+        _ => None,
     }
-    format!("#{}{:02X}", c.rgb.hex(), (alpha * 255.0 / 100.0).round() as u8)
 }
 
 /// The colors in markup, and what each comes to.
@@ -219,7 +241,7 @@ impl Colors {
     fn of(el: Option<&Element>, reader: &Reader) -> Colors {
         fn walk(el: &Element, reader: &Reader, out: &mut Vec<(String, Element)>) {
             match Color::from_drawingml(el) {
-                Some(color) => out.push((hex((reader.color)(&color)), el.clone())),
+                Some(color) => out.push((say(&color, (reader.color)(&color)), el.clone())),
                 None => el.elements().for_each(|e| walk(e, reader, out)),
             }
         }
@@ -233,27 +255,21 @@ impl Colors {
         if let Some((_, el)) = self.0.iter().find(|(h, _)| h.eq_ignore_ascii_case(hex)) {
             return Some(el.clone());
         }
-        let digits = hex.strip_prefix('#').unwrap_or(hex);
-        let rgb = Rgb::parse(digits.get(..6)?)?;
-        let alpha = match digits.get(6..) {
-            Some("") => 255,
-            Some(a) if a.len() == 2 => u8::from_str_radix(a, 16).ok()?,
-            _ => return None,
-        };
-        let like = self.0.iter().find(|(h, _)| h.get(1..7).is_some_and(|h| h.eq_ignore_ascii_case(&digits[..6])));
-        let mut el = like.map_or_else(|| Color::rgb(rgb).to_drawingml(), |(_, el)| el.clone());
-        el.children.retain(|n| !matches!(n, Node::Element(e) if matches!(e.local.as_str(), "alpha" | "alphaMod" | "alphaOff")));
-        if alpha < 255 {
-            let percent = (alpha as f64 * 100.0 / 255.0).round() * PERCENT;
-            el.push(a("alpha").with_attr("", "val", (percent as i64).to_string()));
-        }
+        let now = said(hex)?.to_drawingml();
+        let is_alpha = |e: &Element| matches!(e.local.as_str(), "alpha" | "alphaMod" | "alphaOff");
+        // What says the same but for how clear it is.
+        let same = |text: &str| text.split_once('@').map_or_else(|| text.get(..7).unwrap_or(text).to_uppercase(), |(_, of)| of.to_string());
+        let Some((_, like)) = self.0.iter().find(|(h, _)| same(h) == same(hex)) else { return Some(now) };
+        let mut el = like.clone();
+        el.children.retain(|n| !matches!(n, Node::Element(e) if is_alpha(e)));
+        el.children.extend(now.elements().filter(|e| is_alpha(e)).cloned().map(Node::Element));
         Some(el)
     }
 }
 
 /// The color in an element, or black.
 fn color_in(el: &Element, reader: &Reader) -> String {
-    Color::in_drawingml(el).map_or_else(|| "#000000".into(), |c| hex((reader.color)(&c)))
+    Color::in_drawingml(el).map_or_else(|| "#000000".into(), |c| say(&c, (reader.color)(&c)))
 }
 
 /// A shape's fill among the children of its `spPr` or `ln`.
@@ -650,7 +666,7 @@ mod tests {
         // Half as solid, the theme's color is still the theme's.
         let xml = fill(GRADIENT, |f| {
             let FillLook::Gradient(g) = f else { panic!() };
-            g.stops[1].1 += "80";
+            g.stops[1].1.insert_str(7, "80");
         });
         assert!(xml.contains(r#"<a:schemeClr val="accent2"><a:alpha val="50000"/></a:schemeClr>"#), "{xml}");
     }

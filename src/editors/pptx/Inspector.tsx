@@ -81,6 +81,8 @@ import { CHART_KINDS, pasted, tableOf, withoutRow, withRow, withSeries, type Dat
 import { EffectFields, FillFields, LineFields } from '../shapes/LookFields'
 import { ShapeMenu } from '../shapes/ShapeMenu'
 import { TableCells } from './TableCells'
+import { useThemeColors } from './themeColors'
+import { themeName } from '../../lib/themeColors'
 import { ACTION_BUTTONS, LINES, SHAPE_GROUPS } from '../shapes/shapes'
 import type { AnimatingProps } from './animations/rows'
 import { CommentsSection } from './CommentsPanel'
@@ -494,6 +496,7 @@ const ThemeSection = memo(function ThemeSection({ engine, index }: { engine: Sli
 /** What's behind everything, and a way back to what it would have. */
 function BackgroundFields({ engine, indexes, fixed }: { engine: SlidesEngine; indexes: number[]; fixed?: boolean }) {
   const { own, color, fill, master } = engine.background(indexes[0])
+  const theme = useThemeColors(engine)
   const set = (fill: FillLook | null) => engine.run({ cmd: 'background', indexes, fill })
   return (
     <>
@@ -504,6 +507,7 @@ function BackgroundFields({ engine, indexes, fixed }: { engine: SlidesEngine; in
         placeholder="Theme"
         accent={engine.themeAt(indexes[0]).colors.accent1}
         shown={color ?? '#FFFFFF'}
+        theme={theme}
         pickPicture={() => pickPicture(engine)}
         onChange={set}
         onReset={fixed ? undefined : own ? () => set(null) : null}
@@ -745,6 +749,7 @@ function Stepper({ label, value, min, max, onChange }: { label: string; value: n
 const TextSection = memo(
   function TextSection({ engine, textStyle, themeBody, themeHeading }: { engine: SlidesEngine; textStyle?: TextStyle; themeBody?: string; themeHeading?: string }) {
     const style: TextStyle = textStyle ?? {}
+    const theme = useThemeColors(engine)
     const set = (patch: TextStyle) => engine.run({ cmd: 'textStyle', patch })
     const fonts = Array.from(new Set([themeBody, themeHeading, ...FONTS].filter(Boolean) as string[]))
     const align = style.align === 'center' || style.align === 'right' || style.align === 'justify' ? style.align : 'left'
@@ -785,8 +790,8 @@ const TextSection = memo(
             { value: 'justify', icon: <AlignJustify size={15} />, title: 'Justify' },
           ]}
         />
-        <ColorField value={normalizeHex(style.color)} label="Text color" onChange={(hex) => set({ color: `#${hex}` })} />
-        <Swatches value={normalizeHex(style.color)} onPick={(hex) => set({ color: `#${hex}` })} />
+        <ColorField value={style.color ?? null} label="Text color" theme={theme} onChange={(hex) => set({ color: `#${hex}` })} />
+        <Swatches value={style.color} onPick={(hex) => set({ color: `#${hex}` })} />
       </Section>
     )
   },
@@ -797,6 +802,7 @@ const TextSection = memo(
 const LooksSections = memo(function LooksSections({ engine, elements }: { engine: SlidesEngine; elements: Element[] }) {
   const json = useEngineSelector(engine, (e) => e.looksJson(), '')
   const looks = useMemo(() => (json ? (JSON.parse(json) as Looks) : null), [json])
+  const theme = useThemeColors(engine)
   if (!looks) return null
   const accent = engine.themeAt(engine.state.active).colors.accent1
   const run = (patch: LooksPatch) => engine.run({ cmd: 'looks', patch })
@@ -814,13 +820,14 @@ const LooksSections = memo(function LooksSections({ engine, elements }: { engine
             accent={accent}
             pickPicture={() => pickPicture(engine)}
             onChange={(fill) => run({ fill })}
-            swatches={(value, pick) => <Swatches value={normalizeHex(value)} onPick={pick} />}
+            theme={theme}
+            swatches={(value, pick) => <Swatches value={value} onPick={pick} />}
           />
         )}
-        <LineFields look={looks.line} ends={ends} accent={accent} onChange={(line) => run({ line })} />
+        <LineFields look={looks.line} ends={ends} accent={accent} theme={theme} onChange={(line) => run({ line })} />
       </Section>
       <Section title="Effects" collapsible defaultOpen={!!effects && Object.values(effects).some(Boolean)}>
-        <EffectFields look={effects} accent={accent} onChange={(effects) => run({ effects })} />
+        <EffectFields look={effects} accent={accent} theme={theme} onChange={(effects) => run({ effects })} />
       </Section>
     </>
   )
@@ -1027,6 +1034,7 @@ function GroupTextSection({ deck }: { deck: Deck }) {
   const { engine, elements, selectedIds } = deck
   const ids = new Set(selectedIds)
   const texts = pickedText(elements, ids)
+  const theme = useThemeColors(engine)
   if (!texts.length) return null
   // Show a value only when every box agrees on it.
   const shared = <K extends keyof TextStyle>(key: K) => {
@@ -1036,7 +1044,7 @@ function GroupTextSection({ deck }: { deck: Deck }) {
   const set = (patch: TextStyle) => engine.run({ cmd: 'textStyle', patch })
   const fonts = Array.from(new Set([engine.theme.body, engine.theme.heading, ...FONTS].filter(Boolean) as string[]))
   const all = (key: 'bold' | 'italic' | 'underline' | 'strikethrough') => texts.every((t) => !!t.textStyle?.[key])
-  const color = normalizeHex(shared('color') as string | undefined)
+  const color = shared('color') as string | undefined
   const align = shared('align')
   return (
     <Section title="Text" actions={texts.length > 1 ? <Count n={texts.length} /> : undefined}>
@@ -1069,7 +1077,7 @@ function GroupTextSection({ deck }: { deck: Deck }) {
           { value: 'justify', icon: <AlignJustify size={15} />, title: 'Justify' },
         ]}
       />
-      <ColorField value={color} label="Text color" onChange={(hex) => set({ color: `#${hex}` })} />
+      <ColorField value={color ?? null} label="Text color" theme={theme} onChange={(hex) => set({ color: `#${hex}` })} />
       <Swatches value={color} onPick={(hex) => set({ color: `#${hex}` })} />
     </Section>
   )
@@ -1262,7 +1270,8 @@ function TransitionSection({ deck, indexes }: { deck: Deck; indexes: readonly nu
   )
 }
 
-function Swatches({ value, onPick }: { value: string | null; onPick: (hex: string) => void }) {
+function Swatches({ value, onPick }: { value: string | null | undefined; onPick: (hex: string) => void }) {
+  const plain = themeName(value) ? null : normalizeHex(value)
   return (
     <div className="color-dots" role="group" aria-label="Colors">
       {SWATCHES.map((c) => (
@@ -1270,7 +1279,7 @@ function Swatches({ value, onPick }: { value: string | null; onPick: (hex: strin
           key={c}
           type="button"
           aria-label={`#${c}`}
-          className={`color-dot ${value === c ? 'on' : ''}`}
+          className={`color-dot ${plain === c ? 'on' : ''}`}
           style={{ background: `#${c}` }}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => onPick(c)}
