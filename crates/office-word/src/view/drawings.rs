@@ -658,6 +658,10 @@ impl<'a> Shapes<'a> {
         }
         let (rot, flips) = turned(props);
         self.areas.iter_mut().flat_map(|a| &mut a[all..]).for_each(|a| a.over = None);
+        if let Some(list) = props.and_then(|p| p.child(ns::A, "effectLst")).filter(|l| l.elements().next().is_some()) {
+            let b = Boxed { w, h, rot, flip_h: flips.0, flip_v: flips.1, ..Default::default() };
+            items = on_demand::group_effects(self.doc, ctx, list, b, items);
+        }
         if rot != 0.0 || flips != (false, false) {
             self.turn_areas(all, |t| t.turned(rot, (w / 2.0, h / 2.0)));
             items = vec![group(items, w, h, rot, flips)];
@@ -1248,6 +1252,14 @@ pub(super) fn each_raw_in(blocks: &[Block], f: &mut dyn FnMut(&Element)) {
             Block::Raw { xml, .. } => f(xml),
         }
     }
+}
+
+/// The highest place in the stack of drawings one in some markup has, if that's more than `top`.
+pub(super) fn top_order(el: &Element, top: &mut u64) {
+    if el.is(ns::WP, "anchor") {
+        *top = (*top).max(el.attr("relativeHeight").and_then(|v| v.parse().ok()).unwrap_or(0));
+    }
+    el.elements().for_each(|e| top_order(e, top));
 }
 
 /// The highest id a drawing in some markup has, if that's higher than `last`.

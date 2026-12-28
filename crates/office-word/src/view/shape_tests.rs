@@ -1,0 +1,579 @@
+//! Wrapping, looks, new shapes and shapes in a group: what changing them does to the file.
+
+use office_engine::collab::TestRoom;
+use office_engine::measure::FixedMeasurer;
+use office_engine::pos::{Path, Pos, Selection};
+use serde_json::{json, Value};
+
+use super::drawing_tests::{anchored, at, boxed, doc, para, shape, BOX, OVER};
+use super::*;
+
+fn open(body: &str) -> (WordView, FixedMeasurer) {
+    let mut v = WordView::open(&doc(body, "<w:p/>")).unwrap();
+    let mut host = FixedMeasurer::default();
+    v.layout(&mut host);
+    (v, host)
+}
+
+fn body(v: &mut WordView) -> String {
+    let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+    String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap()
+}
+
+fn act(v: &mut WordView, draft: Value) -> bool {
+    on_demand::change_shape(v, &mut FixedMeasurer::default(), &draft)
+}
+
+fn info(v: &WordView) -> Value {
+    on_demand::shape_info(v).map_or(Value::Null, |i| serde_json::from_str(&i).unwrap())
+}
+
+fn frame(v: &mut WordView) -> Option<DrawingBox> {
+    v.overlay_core(&mut FixedMeasurer::default()).drawing
+}
+
+fn wrap(to: &str) -> Value {
+    json!({ "do": "wrap", "to": to })
+}
+
+/// A 1 × 1 picture.
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89\0\0\0\rIDATx\x9cc\xf8\xcf\xc0\xf0\x1f\0\x05\0\x01\xff\x89\x99=\x1d\0\0\0\0IEND\xaeB`\x82";
+
+fn with_picture() -> WordView {
+    let (mut v, _) = open(&(para("Some text before") + &para("and after")));
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 5)));
+    v.insert_image(PNG, "image/png", 80.0, 40.0);
+    let at = v.selection().focus.offset;
+    let end = |o| Pos::new(Path::top(0), o);
+    v.set_selection(Selection { anchor: end(at - 3), focus: end(at) });
+    v
+}
+
+#[test]
+fn a_picture_in_the_text_floats_and_goes_back() {
+    let mut v = with_picture();
+    assert_eq!((&info(&v)["kind"], &info(&v)["wrap"]), (&json!("picture"), &json!("inline")));
+    let before = body(&mut v);
+    let there = v.object_box(&mut FixedMeasurer::default(), &Path::top(0), 1).unwrap();
+    assert!(act(&mut v, wrap("square")));
+    // It stays where it was on the page, and selected.
+    let DrawingBox(page, x, y, w, h, _, kind) = frame(&mut v).unwrap();
+    assert!((x - there.1).abs() < 1.0 && (y - there.2).abs() < 1.0, "{x} {y} {there:?}");
+    assert!((page, w, h) == (0, 80.0, 40.0) && kind.floating && kind.picture);
+    let xml = body(&mut v);
+    assert!(xml.contains(r#"<wp:wrapSquare wrapText="bothSides"/><wp:docPr "#), "{xml}");
+    assert!(xml.contains(r#"relativeFrom="column""#) && xml.contains(r#"behindDoc="0""#));
+    let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+    let rels = pkg.rels("word/document.xml").unwrap();
+    let id = xml.split("r:embed=\"").nth(1).unwrap().split('"').next().unwrap();
+    assert_eq!(pkg.part(&pkg.target("word/document.xml", rels.get(id).unwrap()).unwrap()).unwrap(), PNG);
+
+    // Each way, from one to the next.
+    for (to, has) in [
+        ("tight", r#"<wp:wrapTight wrapText="bothSides"><wp:wrapPolygon edited="0"><wp:start x="0" y="0"/><wp:lineTo x="0" y="21600"/>"#),
+        ("topAndBottom", "<wp:wrapTopAndBottom/>"),
+        ("behind", "<wp:wrapNone/>"),
+        ("inFront", "<wp:wrapNone/>"),
+        ("square", "<wp:wrapSquare "),
+    ] {
+        assert!(act(&mut v, wrap(to)));
+        let xml = body(&mut v);
+        assert!(xml.contains(has) && xml.matches("<wp:wrap").count() - xml.matches("<wp:wrapPolygon").count() == 1, "{to}: {xml}");
+        assert_eq!(xml.contains(r#"behindDoc="1""#), to == "behind");
+        assert_eq!(info(&v)["wrap"], to);
+    }
+    assert!(act(&mut v, json!({ "do": "wrap", "to": "square", "side": "largest" })));
+    assert_eq!(info(&v)["side"], "largest");
+
+    // Back in the text it's a picture as any other, and undo takes back each.
+    assert!(act(&mut v, wrap("inline")));
+    assert!(v.state().image.is_some());
+    let xml = body(&mut v);
+    assert!(xml.contains("<wp:inline ") && !xml.contains("<wp:wrap") && !xml.contains("positionH"), "{xml}");
+    for _ in 0..8 {
+        v.undo();
+    }
+    assert_eq!(body(&mut v), before);
+    let mut again = WordView::open(&{
+        (0..8).for_each(|_| _ = v.redo());
+        v.save().unwrap()
+    })
+    .unwrap();
+    assert_eq!(body(&mut again), xml);
+}
+
+#[test]
+fn a_shape_takes_a_look() {
+    let source =
+        anchored(OVER, &at(("column", 20), ("paragraph", 100)), (100, 50), &shape(BOX, &boxed(&para("Boxed")), "")) + &para("next");
+    // (With the copy for older Words that Word writes, which wouldn't look the same any more.)
+    let old = r#"<mc:Fallback><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="position:absolute;width:75pt;height:37pt" fillcolor="red"/></w:pict></mc:Fallback>"#;
+    let both = r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="wps"><w:drawing>"#;
+    let source =
+        source.replace("<w:drawing>", both).replace("</w:drawing>", &format!("</w:drawing></mc:Choice>{old}</mc:AlternateContent>"));
+    let (mut v, mut host) = open(&source);
+    assert!(body(&mut v).contains("fillcolor"));
+    v.click(&mut host, 0, 121.0, 225.0, false, 1);
+    assert_eq!(info(&v)["kind"], "shape");
+    let look =
+        json!({ "fill": { "kind": "color", "hex": "#FFEE00" }, "line": { "width": 3.0, "dash": "dash" }, "effects": { "soft": 5.0 } });
+    assert!(act(&mut v, json!({ "do": "looks", "patch": look })));
+    let looks = info(&v)["looks"].clone();
+    assert_eq!((&looks["fill"]["hex"], &looks["line"]["width"], &looks["effects"]["soft"]), (&json!("#FFEE00"), &json!(3.0), &json!(5.0)));
+    let xml = body(&mut v);
+    assert!(xml.contains(r#"<a:srgbClr val="FFEE00"/>"#) && xml.contains(r#"w="38100""#) && xml.contains("<a:softEdge "), "{xml}");
+    assert!(xml.contains("Boxed") && xml.contains("mc:Choice") && !xml.contains("fillcolor"), "{xml}");
+    // The same while its text is edited.
+    v.click(&mut host, 0, 170.0, 225.0, false, 1);
+    assert!(v.state().text_box);
+    v.insert_text("!");
+    assert!(act(&mut v, json!({ "do": "looks", "patch": { "fill": { "kind": "none" } } })));
+    v.insert_text("?");
+    let xml = body(&mut v);
+    assert!(xml.contains("Boxed!?") && xml.contains("<a:noFill/>") && !xml.contains("FFEE00"), "{xml}");
+    assert!(act(&mut v, json!({ "do": "change", "preset": "ellipse" })));
+    assert!(act(&mut v, wrap("tight")) || v.state().text_box);
+    assert!(!act(&mut v, json!({ "do": "change", "preset": "nothing" })));
+}
+
+#[test]
+fn new_shapes_and_text_boxes_are_as_word_makes_them() {
+    let (mut v, _) = open(&(para("Some text") + &para("next")));
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 4)));
+    let before = body(&mut v);
+    assert!(act(&mut v, json!({ "do": "insert" })));
+    assert!(v.state().text_box);
+    v.insert_text("Typed");
+    let xml = body(&mut v);
+    for part in [
+        r#"<mc:Choice Requires="wps""#,
+        r#"<wps:cNvSpPr txBox="1"/>"#,
+        r#"<wp:wrapSquare wrapText="bothSides"/>"#,
+        "<a:spAutoFit/>",
+        "Typed",
+    ] {
+        assert!(xml.contains(part), "{part}: {xml}");
+    }
+    assert!(xml.contains("xmlns:wps="));
+    v.undo();
+    v.undo();
+    assert_eq!(body(&mut v), before);
+
+    assert!(act(&mut v, json!({ "do": "insert", "preset": "ellipse", "square": true })));
+    let made = info(&v);
+    assert_eq!(
+        (&made["kind"], &made["preset"], &made["wrap"], &made["empty"]),
+        (&json!("shape"), &json!("ellipse"), &json!("inFront"), &json!(false))
+    );
+    let DrawingBox(_, _, _, w, h, ..) = frame(&mut v).unwrap();
+    assert_eq!((w, h), (96.0, 96.0));
+    // Text goes closely around an oval: its outline isn't a box.
+    assert!(act(&mut v, wrap("tight")));
+    let xml = body(&mut v);
+    let polygon = xml.split("<wp:wrapPolygon").nth(1).unwrap().split("</wp:wrapPolygon>").next().unwrap();
+    assert!(polygon.matches("<wp:lineTo").count() > 12 && polygon.contains(r#"y="10800""#), "{polygon}");
+    // A light fill gets dark text.
+    assert!(act(&mut v, json!({ "do": "looks", "patch": { "fill": { "kind": "color", "hex": "#FFFFFF" } } })));
+    assert!(body(&mut v).contains(r#"<a:fontRef idx="minor"><a:schemeClr val="dk1"/>"#));
+
+    assert!(act(&mut v, json!({ "do": "insert", "preset": "straightConnector1", "ends": [false, true] })));
+    let xml = body(&mut v);
+    assert!(xml.contains("<wps:cNvCnPr/>") && xml.contains(r#"<a:tailEnd type="triangle"/>"#), "{xml}");
+    assert_eq!((&info(&v)["kind"], &info(&v)["looks"]["fill"]), (&json!("line"), &Value::Null));
+    let ids: Vec<&str> = xml.split("<wp:docPr id=\"").skip(1).map(|s| s.split('"').next().unwrap()).collect();
+    assert!(ids.len() == 2 && ids[0] != ids[1], "{ids:?}");
+    let mut again = WordView::open(&v.save().unwrap()).unwrap();
+    assert_eq!(body(&mut again), xml);
+}
+
+#[test]
+fn text_is_back_where_it_was_once_a_box_is_gone() {
+    // The first in a content control, which starts the page, and what's below the box in a cell.
+    let spaced = para("Contents").replace("<w:p>", r#"<w:p><w:pPr><w:spacing w:before="240"/></w:pPr>"#);
+    let cell = format!(
+        r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>{}{}</w:tc></w:tr></w:tbl>"#,
+        para("cell"),
+        para("below")
+    );
+    let (mut v, mut host) = open(&format!("<w:sdt><w:sdtContent>{spaced}</w:sdtContent></w:sdt>{cell}{}", para("next")));
+    let tops = |v: &mut WordView, host: &mut FixedMeasurer| -> Vec<Value> {
+        v.layout(host);
+        let items = serde_json::to_value(v.paint(host, 0).items).unwrap();
+        items.as_array().unwrap().iter().filter(|i| i["t"] == "text").map(|i| json!([i["text"], i["y"]])).collect()
+    };
+    let before = tops(&mut v, &mut host);
+    v.set_selection(Selection::caret(Pos::new(Path([1, 0, 0, 0].into()), 0)));
+    assert!(act(&mut v, json!({ "do": "insert" })));
+    let with = tops(&mut v, &mut host);
+    assert!(with[0] == before[0] && with != before, "{with:?}");
+    v.undo();
+    assert_eq!(tops(&mut v, &mut host), before);
+}
+
+/// A group 200 by 100, turned by `rot` degrees, with a box at its left and one turned at its right.
+fn group(rot: i64) -> String {
+    let e = 9525;
+    let one = |x: i64, name: &str, rot: i64, text: &str| {
+        format!(
+            r#"<wps:wsp><wps:cNvPr id="{x}" name="{name}"/><wps:cNvSpPr/><wps:spPr><a:xfrm rot="{}"><a:off x="{x}" y="100"/><a:ext cx="800" cy="800"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></wps:spPr>{text}<wps:bodyPr/></wps:wsp>"#,
+            rot * 60_000
+        )
+    };
+    let text = r#"<wps:txbx><w:txbxContent><w:p><w:r><w:t>In</w:t></w:r></w:p></w:txbxContent></wps:txbx>"#;
+    let content = format!(
+        r#"<a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><wpg:wgp xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm rot="{}"><a:off x="0" y="0"/><a:ext cx="{}" cy="{}"/><a:chOff x="0" y="0"/><a:chExt cx="2000" cy="1000"/></a:xfrm></wpg:grpSpPr>{}{}</wpg:wgp></a:graphicData>"#,
+        rot * 60_000,
+        200 * e,
+        100 * e,
+        one(100, "Left", 0, ""),
+        one(1100, "Right", 90, text)
+    );
+    anchored(OVER, &at(("column", 0), ("paragraph", 0)), (200, 100), &content) + &para("next")
+}
+
+#[test]
+fn a_shape_in_a_group_is_picked_changed_and_deleted() {
+    let (mut v, mut host) = open(&group(0));
+    // The text's column starts at 96, 96: the left box is from 106, 106 to 186, 186.
+    v.click(&mut host, 0, 120.0, 120.0, false, 1);
+    let whole = frame(&mut v).unwrap();
+    assert_eq!((whole.3, whole.4, whole.6.inside), (200.0, 100.0, false));
+    assert_eq!((&info(&v)["kind"], &info(&v)["looks"]["fill"]["hex"]), (&json!("group"), &json!("#FF0000")));
+    assert!(v.pick_inside(&mut host, 0, 120.0, 120.0));
+    let one = frame(&mut v).unwrap();
+    assert_eq!((one.1 - whole.1, one.2 - whole.2, one.3, one.4), (10.0, 10.0, 80.0, 80.0));
+    assert!(one.6.inside && !one.6.floating);
+    assert_eq!((&info(&v)["kind"], &info(&v)["wrap"]), (&json!("shape"), &Value::Null));
+    assert!(act(&mut v, json!({ "do": "looks", "patch": { "fill": { "kind": "color", "hex": "#00FF00" } } })));
+    let xml = body(&mut v);
+    assert_eq!((xml.matches("00FF00").count(), xml.matches("FF0000").count()), (1, 1));
+    assert!(frame(&mut v).unwrap().6.inside, "it's still picked");
+    // All of them have no one fill now.
+    v.click(&mut host, 0, 120.0, 120.0, false, 1);
+    assert_eq!(info(&v)["looks"]["fill"], Value::Null);
+    assert!(v.pick_inside(&mut host, 0, 120.0, 120.0));
+    v.delete_forward(false);
+    let xml = body(&mut v);
+    assert!(!xml.contains("name=\"Left\"") && xml.contains("name=\"Right\""), "{xml}");
+    v.undo();
+    assert!(body(&mut v).contains("name=\"Left\""));
+    // The one with text, from its text.
+    let id = v.selected_drawing().unwrap();
+    assert!(v.enter_box(box_text::BoxPlace { story: StoryId::Body, id, text: 0 }));
+    v.leave_box(true);
+    let right = frame(&mut v).unwrap();
+    assert_eq!((right.1 - whole.1, right.5), (110.0, 90.0));
+
+    // By number, and text goes in the one that's picked.
+    assert_eq!(info(&v)["parts"], 0);
+    v.click(&mut host, 0, 120.0, 120.0, false, 1);
+    assert_eq!(info(&v)["parts"], 2);
+    assert!(act(&mut v, json!({ "do": "pick", "part": 1 })) && !act(&mut v, json!({ "do": "pick", "part": 2 })));
+    assert_eq!((info(&v)["empty"].clone(), frame(&mut v).unwrap().5), (json!(false), 90.0));
+    v.pick_anchored(0);
+    assert_eq!(info(&v)["parts"], 2, "another pick is of the whole");
+    assert!(act(&mut v, json!({ "do": "pick", "part": 0 })) && act(&mut v, json!({ "do": "text" })));
+    v.insert_text("Mine");
+    let xml = body(&mut v);
+    let (left, right) = xml.split_once("name=\"Right\"").unwrap();
+    assert!(left.contains("Mine") && right.contains(">In<") && !right.contains("Mine"), "{xml}");
+
+    // In one that's mirrored, what was at its right is at its left.
+    let (mut v, mut host) = open(&group(0).replacen(r#"<a:xfrm rot="0">"#, r#"<a:xfrm flipH="1">"#, 1));
+    v.click(&mut host, 0, 120.0, 120.0, false, 1);
+    assert!(v.pick_inside(&mut host, 0, 120.0, 120.0));
+    let one = frame(&mut v).unwrap();
+    assert_eq!((one.1 - whole.1, one.5), (10.0, 270.0));
+    v.delete_forward(false);
+    assert!(!body(&mut v).contains("name=\"Right\""));
+
+    // And in a group in that one.
+    let source = group(0).replacen(r#"<a:xfrm rot="0">"#, r#"<a:xfrm flipH="1">"#, 1);
+    let nested = r#"<wpg:grpSp><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2000" cy="1000"/><a:chOff x="0" y="0"/><a:chExt cx="2000" cy="1000"/></a:xfrm></wpg:grpSpPr>"#;
+    let source = source.replacen("</wpg:grpSpPr>", &format!("</wpg:grpSpPr>{nested}"), 1).replace("</wpg:wgp>", "</wpg:grpSp></wpg:wgp>");
+    let (mut v, mut host) = open(&source);
+    v.click(&mut host, 0, 120.0, 120.0, false, 1);
+    assert!(v.pick_inside(&mut host, 0, 120.0, 120.0));
+    let one = frame(&mut v).unwrap();
+    assert_eq!((one.1 - whole.1, one.5), (10.0, 270.0));
+
+    // In a group that's turned, a point is looked for where it's drawn.
+    let (mut v, mut host) = open(&group(90));
+    v.click(&mut host, 0, 196.0, 60.0, false, 1);
+    let whole = frame(&mut v).unwrap();
+    let middle = (whole.1 + 100.0, whole.2 + 50.0);
+    // What was at its left is at its top.
+    assert!(v.pick_inside(&mut host, 0, middle.0, middle.1 - 50.0));
+    let one = frame(&mut v).unwrap();
+    assert!((one.1 + 40.0 - middle.0).abs() < 0.01 && (one.2 + 40.0 - (middle.1 - 50.0)).abs() < 0.01 && one.5 == 90.0, "{one:?}");
+}
+
+#[test]
+fn people_put_shapes_in_at_once() {
+    let bytes = doc(&(para("One") + &para("Two")), "<w:p/>");
+    let mut room = TestRoom::from_views((0..2).map(|_| WordView::open(&bytes).unwrap()).collect());
+    room.views[0].set_selection(Selection::caret(Pos::new(Path::top(0), 1)));
+    assert!(act(&mut room.views[0], json!({ "do": "insert", "preset": "star5" })));
+    room.views[1].set_selection(Selection::caret(Pos::new(Path::top(1), 1)));
+    room.views[1].insert_image(PNG, "image/png", 80.0, 40.0);
+    let end = |o| Pos::new(Path::top(1), o);
+    room.views[1].set_selection(Selection { anchor: end(1), focus: end(4) });
+    assert!(act(&mut room.views[1], wrap("square")));
+    room.sync();
+    let all: Vec<String> = room.views.iter_mut().map(body).collect();
+    assert!(all[0] == all[1] && all[0].contains("star5") && all[0].contains("wrapSquare"), "{all:#?}");
+    // Both have the picture's bytes.
+    for v in &mut room.views {
+        let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+        assert!(pkg.part_names().any(|n| n.starts_with("word/media/picture")), "{:?}", pkg.part_names().collect::<Vec<_>>());
+    }
+}
+
+/// One change to a document's drawings, or its text, picked by `next`.
+fn any_act(v: &mut WordView, next: &mut dyn FnMut(u32) -> u32) -> String {
+    let mut host = FixedMeasurer::default();
+    if v.editing_box() {
+        v.leave_box(false);
+    }
+    let block = next(v.body().len() as u32);
+    let p = pos::para(v.body(), &Path::top(block)).unwrap();
+    let text = office_engine::text::flat(p).text;
+    let drawn: Vec<usize> = text.match_indices('\u{FFFC}').map(|(i, _)| i).collect();
+    let at = |o: usize| Pos::new(Path::top(block), o as u32);
+    let what = next(12);
+    if what > 5 && !drawn.is_empty() {
+        let o = drawn[next(drawn.len() as u32) as usize];
+        v.set_selection(Selection { anchor: at(o), focus: at(o + 3) });
+        v.pick_anchored(0);
+    } else {
+        v.set_selection(Selection::caret(at([0, text.len()][next(2) as usize])));
+    }
+    match what {
+        0 => v.insert_text("ab"),
+        1 => v.enter(),
+        2 => _ = v.undo(),
+        3 => v.insert_image(PNG, "image/png", 80.0, 40.0),
+        4 | 5 => {
+            let preset = [None, Some("ellipse"), Some("line")][next(3) as usize];
+            act(v, json!({ "do": "insert", "preset": preset }));
+        }
+        6 | 7 => {
+            let to = ["inline", "square", "tight", "topAndBottom", "behind", "inFront"][next(6) as usize];
+            act(v, json!({ "do": "wrap", "to": to, "side": (["left", "bothSides"][next(2) as usize]) }));
+        }
+        8 => {
+            let fill = json!({ "kind": "color", "hex": (["#FF0000", "#FFFFFF"][next(2) as usize]) });
+            act(v, json!({ "do": "looks", "patch": { "fill": fill } }));
+        }
+        9 => {
+            let patch = json!({ "line": { "width": f64::from(1 + next(3)) }, "effects": { "soft": f64::from(1 + next(3)) } });
+            act(v, json!({ "do": "looks", "patch": patch }));
+        }
+        10 => _ = act(v, json!({ "do": "change", "preset": (["star5", "rect"][next(2) as usize]) })),
+        _ if act(v, json!({ "do": "text" })) => v.insert_text("in"),
+        _ => v.nudge_drawing(&mut host, 5.0, 3.0),
+    }
+    format!("{what} at {block}")
+}
+
+#[test]
+fn people_changing_drawings_at_once_end_up_with_the_same() {
+    let b = doc(&(para("One") + &group(0) + &para("Two")), "<w:p/>");
+    office_engine::testing::each_case(office_engine::collab::TestNet::rounds(100), |round| {
+        let mut next = layout_tests::random(u64::from(round) + 1);
+        let mut room = TestRoom::from_views((0..3).map(|_| WordView::open(&b).unwrap()).collect());
+        room.views.iter_mut().for_each(|v| v.set_tracking(round % 3 == 0));
+        for _ in 0..20 {
+            let v = &mut room.views[next(3) as usize];
+            if next(4) == 0 {
+                room.sync();
+            } else {
+                any_act(v, &mut |n| next(n.max(1)));
+            }
+        }
+        room.sync();
+        room.sync();
+        let first = body(&mut room.views[0]);
+        for v in &mut room.views[1..] {
+            assert!(body(v) == first, "round {round}");
+        }
+        WordView::open(&room.views[0].save().unwrap()).unwrap();
+    });
+}
+
+#[test]
+fn a_crash_loses_no_drawings() {
+    let b = doc(&(para("One") + &group(0) + &para("Two")), "<w:p/>");
+    office_engine::testing::each_case(0..80u32, |round| {
+        let mut next = layout_tests::random(u64::from(round) + 7);
+        let (mut v, mut kept) = (WordView::open(&b).unwrap(), WordView::open(&b).unwrap());
+        v.recovery_start();
+        let mut did = Vec::new();
+        for _ in 0..8 {
+            did.push(any_act(&mut v, &mut |n| next(n.max(1))));
+            match v.recovery_take() {
+                office_engine::collab::JournalTake::Delta(op) => assert!(kept.recovery_apply(&op), "round {round}: {did:#?}"),
+                office_engine::collab::JournalTake::Invalidated => panic!("round {round}: it fits what came before: {did:#?}"),
+                _ => {}
+            }
+        }
+        let document = |v: &mut WordView| office_core::xml::parse(body(v).as_bytes()).unwrap().root;
+        cells_tests::same(&document(&mut kept), &document(&mut v), &format!("round {round}: {did:#?}"));
+    });
+}
+
+#[test]
+fn a_shape_picked_in_a_group_is_the_one_keys_and_changes_go_to() {
+    let floats = group(0);
+    let inline = floats.replace("<wp:anchor simplePos=\"0\" behindDoc=\"0\">", "<wp:inline>").replace("</wp:anchor>", "</wp:inline>");
+    let inline = [("<wp:positionH", "</wp:positionH>"), ("<wp:positionV", "</wp:positionV>"), ("<wp:wrapNone", "/>")].iter().fold(
+        inline,
+        |s, (from, to)| {
+            let (a, rest) = s.split_once(from).unwrap();
+            a.to_string() + rest.split_once(to).unwrap().1
+        },
+    );
+    for source in [&floats, &inline] {
+        let (mut v, mut host) = open(source);
+        v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+        v.pick_anchored(0);
+        // The one with no text: typing goes nowhere, and not in the other.
+        assert!(act(&mut v, json!({ "do": "pick", "part": 0 })));
+        v.insert_text("x");
+        v.enter();
+        assert!(!v.state().text_box && !body(&mut v).contains(">x<"));
+        let word = serde_json::to_string(&[Block::Paragraph(Default::default())]).unwrap();
+        v.paste("", Some(&word));
+        assert!(body(&mut v).contains("name=\"Right\""));
+        v.undo();
+        // Nor is the group what's pasted or put in goes in place of.
+        v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+        v.pick_anchored(0);
+        assert!(act(&mut v, json!({ "do": "pick", "part": 0 })));
+        v.insert_image(PNG, "image/png", 8.0, 8.0);
+        assert!(body(&mut v).contains("name=\"Right\"") && body(&mut v).contains("pic:pic"));
+        v.undo();
+        v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+        v.pick_anchored(0);
+        // The caret of the other's text is where the text is.
+        assert!(act(&mut v, json!({ "do": "pick", "part": 1 })));
+        v.insert_text("x");
+        let caret = v.overlay_core(&mut host).caret.unwrap();
+        v.leave_box(false);
+        let id = DrawingId { path: Path::top(0), inline: 0, nth: 0 };
+        assert!(v.enter_box(box_text::BoxPlace { story: StoryId::Body, id: id.clone(), text: 0 }));
+        assert_eq!(v.overlay_core(&mut host).caret.unwrap(), caret);
+        v.leave_box(true);
+        v.backspace(false);
+        let xml = body(&mut v);
+        assert!(xml.contains("name=\"Left\"") && !xml.contains("name=\"Right\""), "{xml}");
+        v.undo();
+        assert!(body(&mut v).contains("name=\"Right\""));
+    }
+}
+
+#[test]
+fn a_picked_shape_is_followed_when_someone_else_changes_the_group() {
+    let bytes = doc(&group(0), "<w:p/>");
+    let mut room = TestRoom::from_views((0..2).map(|_| WordView::open(&bytes).unwrap()).collect());
+    let pick = |v: &mut WordView, part: usize| {
+        v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+        v.pick_anchored(0);
+        assert!(act(v, json!({ "do": "pick", "part": part })));
+    };
+    pick(&mut room.views[0], 1);
+    pick(&mut room.views[1], 0);
+    room.views[1].delete_forward(false);
+    room.sync();
+    let red = json!({ "do": "looks", "patch": { "fill": { "kind": "color", "hex": "#123456" } } });
+    assert!(act(&mut room.views[0], red.clone()));
+    let xml = body(&mut room.views[0]);
+    assert!(xml.contains("name=\"Right\"") && xml.contains("123456"), "{xml}");
+    // Once it's gone it's not picked, and the next key doesn't take the rest.
+    let mut room = TestRoom::from_views((0..2).map(|_| WordView::open(&bytes).unwrap()).collect());
+    pick(&mut room.views[0], 0);
+    pick(&mut room.views[1], 0);
+    room.views[1].delete_forward(false);
+    room.sync();
+    assert!(!act(&mut room.views[0], red));
+    room.views[0].delete_forward(false);
+    assert!(body(&mut room.views[0]).contains("name=\"Right\""));
+}
+
+#[test]
+fn a_shape_without_a_name_can_be_typed_in() {
+    let (mut v, _) = open(&group(0).replace(r#"<wps:cNvPr id="1100" name="Right"/>"#, ""));
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+    v.pick_anchored(0);
+    assert!(act(&mut v, json!({ "do": "pick", "part": 1 })) && act(&mut v, json!({ "do": "text" })));
+    v.insert_text("a");
+    v.insert_text("b");
+    assert!(body(&mut v).contains(">Inab<"));
+}
+
+#[test]
+fn a_box_being_typed_in_can_be_wrapped() {
+    let (mut v, _) = open(&(para("Some text") + &para("next")));
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
+    assert!(act(&mut v, json!({ "do": "insert" })));
+    v.insert_text("Typed");
+    assert!(act(&mut v, wrap("topAndBottom")));
+    v.insert_text(" on");
+    let xml = body(&mut v);
+    assert!(xml.contains("<wp:wrapTopAndBottom/>") && xml.contains("Typed on"), "{xml}");
+    // A new shape's outline is what text goes closely around, and a picture that floats has an id of its own.
+    v.leave_box(true);
+    assert!(act(&mut v, wrap("tight")) && act(&mut v, json!({ "do": "change", "preset": "ellipse" })));
+    assert!(body(&mut v).matches("<wp:lineTo").count() > 12);
+    v.set_selection(Selection::caret(Pos::new(Path::top(1), 0)));
+    v.insert_image(PNG, "image/png", 80.0, 40.0);
+    v.set_selection(Selection { anchor: Pos::new(Path::top(1), 0), focus: Pos::new(Path::top(1), 3) });
+    assert!(act(&mut v, wrap("square")));
+    let xml = body(&mut v);
+    let ids: Vec<&str> = xml.split("<wp:docPr id=\"").skip(1).map(|s| s.split('"').next().unwrap()).collect();
+    assert!(ids.len() == 2 && ids[0] != ids[1], "{ids:?}");
+}
+
+#[test]
+fn a_group_shows_its_effects() {
+    let (mut v, mut host) = open(&group(0));
+    v.click(&mut host, 0, 120.0, 120.0, false, 1);
+    let shown = |v: &mut WordView, host: &mut FixedMeasurer| {
+        v.layout(host);
+        serde_json::to_string(&v.paint(host, 0).items).unwrap()
+    };
+    let before = shown(&mut v, &mut host);
+    assert!(act(&mut v, json!({ "do": "looks", "patch": { "effects": { "glow": { "color": "#FF0000", "size": 8.0 } } } })));
+    assert_ne!(shown(&mut v, &mut host), before);
+}
+
+#[test]
+fn typing_in_a_group_stops_when_someone_else_deletes_that_shape() {
+    let (a, b) = (
+        r#"<wps:cNvPr id="100" name="Left"/>"#,
+        r#"<wps:txbx><w:txbxContent><w:p><w:r><w:t>In</w:t></w:r></w:p></w:txbxContent></wps:txbx>"#,
+    );
+    let source = group(0);
+    let (head, rest) = source.split_once(a).unwrap();
+    let both = head.to_string() + a + &rest.replacen("<wps:bodyPr/>", &(b.replace("In", "Mine") + "<wps:bodyPr/>"), 1);
+    let bytes = doc(&both, "<w:p/>");
+    for (typed, taken) in [(0, 0), (1, 0)] {
+        let mut room = TestRoom::from_views((0..2).map(|_| WordView::open(&bytes).unwrap()).collect());
+        for v in &mut room.views {
+            v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+            v.pick_anchored(0);
+        }
+        assert!(act(&mut room.views[0], json!({ "do": "pick", "part": typed })) && act(&mut room.views[0], json!({ "do": "text" })));
+        assert!(act(&mut room.views[1], json!({ "do": "pick", "part": taken })));
+        room.views[1].delete_forward(false);
+        room.sync();
+        assert_eq!(room.views[0].editing_box(), typed != taken);
+        room.views[0].insert_text("x");
+        assert_eq!(body(&mut room.views[0]).contains(">Inx<"), typed != taken);
+        // Undo goes back to that shape's text too, and not to one that's where it was.
+        room.views[0].undo();
+        room.views[0].insert_text("y");
+        let xml = body(&mut room.views[0]);
+        assert!(xml.contains(if typed == taken { ">In<" } else { ">Iny<" }), "{xml}");
+    }
+}

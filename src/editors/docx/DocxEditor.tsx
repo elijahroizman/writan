@@ -119,6 +119,7 @@ import { ListMenu } from './ListMenu'
 import { BreakMenu, HeaderFooterSection, PageSection } from './PageLayout'
 import { ParagraphFormat } from './ParagraphFormat'
 import type { ReferenceDialog } from './References'
+import { NewShapes, ShapeSections } from './Shapes'
 import { sortStyles, StyleMenu } from './StyleMenu'
 import './docx.css'
 
@@ -1044,6 +1045,7 @@ function Inspector({
                 <span className="act-label">Image</span>
               </ImageInsertTrigger>
               <LinkButton />
+              <NewShapes editor={editor} />
               <Act
                 icon={<Sigma size={15} />}
                 label="Equation"
@@ -1197,6 +1199,7 @@ function Inspector({
         image: (
           <>
             <ImageSection onCrop={onCrop} onEdit={onEditImage} />
+            <ShapeSections />
             {!ofTable && altText}
           </>
         ),

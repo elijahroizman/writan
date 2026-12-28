@@ -167,6 +167,15 @@ fn sources_from_word_keep_what_isnt_shown() {
     assert!(xml.contains(r#"SelectedStyle="\APA.XSL" StyleName="APA""#) && !xml.contains("Version="), "{xml}");
     assert!(part(&mut v, "customXml/item1.xml").is_empty());
 
+    // A tag in other letters is the same source's.
+    let mut v = with_sources(r#"SelectedStyle="\APA.XSL" StyleName="APA""#, &citation("CITATION VER70", "(old)"));
+    v.set_selection(caret(0, 3));
+    let mut now = cites(&v)["citation"].clone();
+    assert_eq!(now[0]["tag"], "Ver70");
+    now[0]["pages"] = "9".into();
+    assert!(act(&mut v, json!({ "do": "cite", "cited": now, "change": true })));
+    assert_eq!(shown(&v), ["(Verne, 1870, p. 9)"]);
+
     // A style that isn't followed: nothing changes.
     let mut v = with_sources(r#"SelectedStyle="\GostName.XSL" StyleName="GOST - Name Sort""#, &body);
     assert_eq!((cites(&v)["style"].clone(), update(&mut v).skipped), (Value::Null, 2));
@@ -278,6 +287,20 @@ fn citations_in_boxes_and_beside_text_are_told_apart() {
     v.set_tracking(true);
     assert!(act(&mut v, json!({ "do": "removeCitation" })));
     assert!(!act(&mut v, json!({ "do": "removeSource", "tag": "Ver70" })));
+}
+
+#[test]
+fn a_bibliography_without_a_title_goes_whole() {
+    let mut v = text();
+    assert!(act(&mut v, json!({ "do": "source", "source": baker() })));
+    let before = v.body().len();
+    v.set_selection(caret(1, 3));
+    assert!(act(&mut v, json!({ "do": "cite", "cited": [{ "tag": "Bak10", "pages": "\"" }] })));
+    assert_eq!(cites(&v)["citation"][0]["tag"], "Bak10");
+    assert!(act(&mut v, json!({ "do": "bibliography", "title": "" })));
+    let block = v.body().iter().position(|b| matches!(b, Block::Raw { .. })).unwrap();
+    assert!(v.remove_table(&mut FixedMeasurer::default(), block));
+    assert!(v.body().iter().all(|b| matches!(b, Block::Paragraph(_))) && v.body().len() <= before + 1);
 }
 
 #[test]

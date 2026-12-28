@@ -39,7 +39,7 @@ export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]>
     { id: 'references', label: 'References' },
     { id: 'header-footer', label: 'Header & footer', when: 'In a header or footer' },
     { id: 'equation', label: 'Equation', when: 'With an equation selected' },
-    { id: 'image', label: 'Image', when: 'With an image selected' },
+    { id: 'image', label: 'Image and shape', when: 'With an image or shape selected' },
     { id: 'table', label: 'Table', when: 'In a table' },
     { id: 'comments', label: 'Comments' },
     { id: 'linked-excel', label: 'Linked Excel' },

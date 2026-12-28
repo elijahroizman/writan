@@ -7,6 +7,7 @@
 //   cd src-tauri && cargo build -p collab-relay
 // SHOTS=dir saves screenshots and the agent's view of a slide and a page.
 import { writeFileSync } from 'node:fs'
+import JSZip from 'jszip'
 import { BASE, launch, start, check, done, giveName, settled, startRelay, AGENTS } from './harness.mjs'
 
 const relay = await startRelay(AGENTS)
@@ -487,6 +488,33 @@ try {
   await codex.call('edit_picture', { document: docId, paragraph: 3, right: 0.5 })
   const described = await codex.call('edit_picture', { document: docId, paragraph: 3, alt_text: 'A sprig of basil' })
   check('edit_picture sets alt text', !described.error && /alt text “A sprig of basil”/.test(described.text), described.text)
+  // How text goes around it, and shapes.
+  {
+    const wrapped = await codex.call('edit_picture', { document: docId, paragraph: 3, wrap: 'square', wrap_side: 'left', x: 400, y: 300, outline: '#1F4E79', outline_width: 2 })
+    check('edit_picture has text go around a picture', !wrapped.error && /at x 400, y 300 on page 1/.test(wrapped.text), wrapped.text)
+    const smaller = await codex.call('edit_picture', { document: docId, paragraph: 3, width: 75 })
+    check('…which can still be resized', !smaller.error && /is 75 × 75 pixels/.test(smaller.text), smaller.text)
+    const textBox = await codex.call('insert_shape', { document: docId, paragraph: 1, text: 'Closed on\nMondays', bold: true, fill: '#FFF2CC', x: 480, y: 110, width: 160 })
+    check('insert_shape adds a text box', !textBox.error && /is 160 × \d+ pixels at x 480, y 110/.test(textBox.text), textBox.text)
+    await codex.call('undo', { document: docId })
+    const undone = await codex.call('edit_picture', { document: docId, paragraph: 1, text: 'Open' })
+    check('…as one change', undone.error && /has no picture/.test(undone.text), undone.text)
+    await codex.call('redo', { document: docId })
+    const told = await codex.call('edit_picture', { document: docId, paragraph: 1, text: 'Open daily', kind: 'rounded rectangle', effects: { shadow: 'bottom right' } })
+    const refused = await codex.call('edit_picture', { document: docId, paragraph: 1, part: 1, fill: '#FF0000' })
+    const file = await settled(() => a.page.evaluate(async () => {
+      const s = window.__workspace.useWorkspace.getState()
+      return [...(await window.__workspace.getEditor(s.activeId).getBytes())]
+    }).then(async (b) => (await JSZip.loadAsync(Buffer.from(b))).file('word/document.xml').async('string')), (x) => x.includes('Open daily'))
+    check('edit_picture changes a shape’s text, kind and effects', !told.error && /Open daily/.test(file) && !/Mondays/.test(file) && /roundRect/.test(file) && /outerShdw/.test(file) && /<w:b\/>/.test(file), told.text)
+    check('…and says when something isn’t a group', refused.error && /isn’t a group/.test(refused.text), refused.text)
+    const inline = await codex.call('edit_picture', { document: docId, paragraph: 3, wrap: 'in_line', width: 120 })
+    check('…and puts a picture back in the text, resized', !inline.error && /120 × 120 pixels/.test(inline.text), inline.text)
+    const extra = await codex.call('insert_shape', { document: docId, paragraph: 2, kind: 'star' })
+    const taken = await codex.call('edit_picture', { document: docId, paragraph: 2, delete: true })
+    const left = await codex.call('edit_picture', { document: docId, paragraph: 2, delete: true })
+    check('…and takes a shape out', !extra.error && !taken.error && left.error, `${extra.text}\n${taken.text}\n${left.text}`)
+  }
   const page = await codex.call('view_document', { document: docId, page: 1 })
   check('view_document gives a picture of a page', page.images.length === 1 && /Page 1 of 1/.test(page.text), page.text)
   if (shots) writeFileSync(`${shots}/agent-view-page.jpg`, Buffer.from(page.images[0].data, 'base64'))
@@ -497,7 +525,7 @@ try {
   await a.page.keyboard.press('Home')
   await a.page.keyboard.type('Our ')
   const heardW = await waitW
-  check('wait_for_changes says which Word paragraphs changed', heardW.text.includes('Ada changed it') && /Paragraph 1 is now:\n\[1\] Our Menu/.test(heardW.text), heardW.text)
+  check('wait_for_changes says which Word paragraphs changed', heardW.text.includes('Ada changed it') && /Paragraph 1 is now:\n\[1\] Our (\[picture\])?Menu/.test(heardW.text), heardW.text)
   if (shots) await a.page.screenshot({ path: `${shots}/agent-word-host.png` })
 
   // ── Excel

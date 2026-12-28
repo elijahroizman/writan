@@ -1182,7 +1182,9 @@ pub fn update_table_cell(
             let lo = b_from.saturating_sub(1).min(len - 1);
             let hi = b_end.min(len - 1);
             let mut same_inner = true;
-            same_lines = true;
+            // (What was clear of a drawing that's gone now moves back.)
+            let floated = floats::any(&cell.content.blocks);
+            same_lines = !floated;
             for k in lo..=hi {
                 let block = &cell_model.blocks[k as usize];
                 if (k < b_from || k >= b_end) && !matches!(block, Block::Paragraph(_)) {
@@ -1212,7 +1214,7 @@ pub fn update_table_cell(
                 }
                 *prev = new_box;
             }
-            if !same_inner || floats::any(&cell.content.blocks) {
+            if !same_inner || floated || floats::any(&cell.content.blocks) {
                 let larger = resolver.larger_spacing();
                 (cell.content.height, cell.content.floats) = settle(ctx, cache, &mut cell.content.blocks, inner_width, larger, None);
             }

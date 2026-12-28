@@ -60,7 +60,7 @@ pub fn paragraph(h: &mut Fnv, p: &Paragraph) {
 
 /// How many elements of a piece of raw markup are read: all of a field's or a tracked change's few runs, and not
 /// all of a drawing's many.
-const RAW: usize = 64;
+const RAW: usize = 256;
 
 fn raw(h: &mut Fnv, e: &Element, left: &mut usize) {
     (&e.local, e.children.as_ptr() as usize, e.children.len()).hash(h);

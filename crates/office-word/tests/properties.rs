@@ -299,6 +299,8 @@ enum Act {
     /// Puts in, changes or takes out a caption, cross-reference, bookmark, table of figures, index entry, index, citation,
     /// source or bibliography.
     Refer(u8, prop::sample::Index),
+    /// Puts in a shape, or changes one: how text goes around it, its look, its preset or its text.
+    Shape(u8, prop::sample::Index),
     /// Copies the selection and pastes it at its end.
     Double,
     Exit,
@@ -331,6 +333,7 @@ fn act() -> impl Strategy<Value = Act> {
         2 => any::<bool>().prop_map(Act::AddNote),
         3 => (0u8..5).prop_map(Act::Contents),
         7 => (0u8..21, index()).prop_map(|(k, i)| Act::Refer(k, i)),
+        4 => (0u8..8, index()).prop_map(|(k, i)| Act::Shape(k, i)),
         1 => Just(Act::Double),
         1 => Just(Act::Exit),
         1 => Just(Act::Marks),
@@ -449,6 +452,21 @@ fn apply(v: &mut WordView, a: &Act) {
             };
             on_demand::change_references(v, &mut host, &draft);
         }
+        Act::Shape(kind, which) => {
+            let pick = |all: &[&str]| Value::from(all[which.index(all.len())]);
+            let draft = match kind {
+                0 => json!({ "do": "insert" }),
+                1 => json!({ "do": "insert", "preset": pick(&["ellipse", "line", "star5"]) }),
+                2 | 3 => {
+                    json!({ "do": "wrap", "to": pick(&["inline", "square", "tight", "topAndBottom", "behind", "inFront"]), "side": "left" })
+                }
+                4 => json!({ "do": "looks", "patch": { "fill": { "kind": "color", "hex": "#FF0000" }, "line": { "width": 2.0 } } }),
+                5 => json!({ "do": "looks", "patch": { "effects": { "soft": 3.0 } } }),
+                6 => json!({ "do": "change", "preset": pick(&["rect", "diamond"]) }),
+                _ => json!({ "do": "text" }),
+            };
+            on_demand::change_shape(v, &mut host, &draft);
+        }
         Act::Double => {
             let (text, json) = v.copy();
             v.set_selection(Selection::caret(v.selection().end().clone()));
@@ -468,7 +486,10 @@ fn apply(v: &mut WordView, a: &Act) {
         Act::Note => {
             enter_note(v);
         }
-        Act::Exit => v.exit_header_footer(),
+        Act::Exit => {
+            v.leave_box(true);
+            v.exit_header_footer();
+        }
         Act::Marks => {
             // Find highlights, kept while the text under them changes.
             let blocks = v.body();
