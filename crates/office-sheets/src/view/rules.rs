@@ -450,22 +450,22 @@ impl SheetsView {
             return Err("That table is gone".into());
         }
         let (old, new) = (old.to_string(), new.to_string());
-        self.rename_in_formulas(&old, &new, None, |v| rename_table_parts(&mut v.doc, &old, &new));
+        let rewrite = |_: Option<usize>, f: &str| crate::formula::rename_table(f, &old, &new);
+        self.rename_in_formulas(rewrite, |_| None, |v| rename_table_parts(&mut v.doc, &old, &new));
         Ok(())
     }
 
-    /// Changes a table or name that's called something else in every formula, or in those on one sheet. `also` does the
-    /// rest, and gives the steps for it.
+    /// Changes formulas in which a table or name is called something else, given the sheet they're on. `home` is a name's
+    /// sheet. `also` does the rest, and gives the steps for it.
     pub(super) fn rename_in_formulas(
         &mut self,
-        old: &str,
-        new: &str,
-        only: Option<usize>,
+        rewrite: impl Fn(Option<usize>, &str) -> Option<String>,
+        home: impl Fn(&crate::DefinedName) -> Option<usize>,
         also: impl FnOnce(&mut SheetsView) -> Vec<CStep>,
     ) {
         self.change_book_with_steps(|v| {
-            let rewrite = |f: &str| crate::formula::rename_table(f, old, new);
-            for (_, s) in v.sheets_mut().iter_mut().enumerate().filter(|(i, _)| only.is_none_or(|on| on == *i)) {
+            for (i, s) in v.sheets_mut().iter_mut().enumerate() {
+                let rewrite = |f: &str| rewrite(Some(i), f);
                 for row in &mut s.rows {
                     for cell in &mut row.cells {
                         if let Some(next) = cell.formula.as_deref().and_then(|f| rewrite(f)) {
@@ -498,7 +498,7 @@ impl SheetsView {
                 }
             }
             let mut steps = also(v);
-            steps.extend(v.rewrite_names(|_, f| rewrite(f).unwrap_or_else(|| f.to_string())));
+            steps.extend(v.rewrite_names(|of, f| rewrite(home(of), f).unwrap_or_else(|| f.to_string())));
             steps
         });
     }

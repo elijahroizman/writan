@@ -211,7 +211,8 @@ impl SheetsView {
             Some((focus, focus))
         } else if sheet != now.sheet {
             let end = end();
-            let first = (0..=end.row).flat_map(|r| (0..=end.col).map(move |c| (r, c))).find(|&at| open(at)).unwrap_or((0, 0));
+            let first =
+                (0..=end.row).take_while(|_| any).flat_map(|r| (0..=end.col).map(move |c| (r, c))).find(|&at| open(at)).unwrap_or((0, 0));
             Some((first, first))
         } else {
             let step = (i64::from(focus.0) - i64::from(now.focus.0), i64::from(focus.1) - i64::from(now.focus.1));

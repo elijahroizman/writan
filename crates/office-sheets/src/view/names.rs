@@ -1,13 +1,14 @@
 //! The workbook's names for ranges and formulas, as people change them. The file says which sheet a name of a sheet's own is
-//! for by the sheet's place, and [`DefinedName::sheet`] is that place in the file as it was opened. A sheet that isn't in the
-//! file yet has none, so there it's where the sheet is now, after [`NEW_SHEET`], and moves with it
-//! ([`SheetsView::names_after`]). A new name is only in the list until [`write`] puts it in the file.
+//! for by the sheet's place, and [`DefinedName::sheet`] of such a name is that place in the file as it was opened. For one
+//! made here it's where the sheet is now, after [`NEW_SHEET`], and every step that moves a sheet moves it too ([`follow`]).
+//! A new name is only in the list until [`write`] puts it in the file.
 
 use office_core::model::{Document, Origin, Range};
 use office_core::xml::{ns, Element, Node};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::collab::Moved;
 use super::page_setup::place_when_opened;
 use super::{valid_table_name, CStep, SheetsView};
 use crate::formula::{self, Expr};
@@ -46,6 +47,16 @@ fn sheet_now(places: &[Option<usize>], place: usize) -> Option<usize> {
         Some(at) => (at < places.len()).then_some(at),
         None => places.iter().position(|p| *p == Some(place)),
     }
+}
+
+/// The names made here for one sheet, once the sheets have moved. Those of a sheet that's gone go.
+pub(super) fn follow(names: &mut Vec<DefinedName>, moved: &Moved) {
+    names.retain_mut(|n| {
+        let Some(at) = n.sheet.and_then(|i| i.checked_sub(NEW_SHEET)) else { return true };
+        let now = moved.sheet(at);
+        n.sheet = Some(NEW_SHEET + now.min(NEW_SHEET));
+        now != usize::MAX
+    });
 }
 
 /// Whether a formula has cells without the sheet they're on, which only a cell's formula can.
@@ -90,17 +101,18 @@ fn change_markup(origin: &mut Origin, of: &DefinedName, to: Option<&DefinedName>
     *origin = Origin::new(workbook);
 }
 
-/// Puts the names made here in the workbook as it's saved, where its sheets have the places they have now.
-pub(crate) fn write(doc: &Document, workbook: &mut Element) -> bool {
-    let places = places(doc);
+/// Puts the names made here in the workbook as it's saved. `places` is where each sheet is there, among chart sheets too.
+pub(crate) fn write(doc: &Document, workbook: &mut Element, places: &[usize]) -> bool {
     let mut changed = false;
     for n in crate::names(doc).iter().filter(|n| !is_built_in(&n.name)) {
-        let sheet = n.sheet.map(|place| sheet_now(&places, place));
-        // Its sheet is gone, and it with it.
-        if sheet == Some(None) {
-            continue;
-        }
-        let scope = sheet.flatten().map(|i| i.to_string());
+        let scope = match n.sheet {
+            None => None,
+            Some(i) => match i.checked_sub(NEW_SHEET).and_then(|i| places.get(i)) {
+                Some(place) => Some(place.to_string()),
+                // The file has it, or its sheet is gone.
+                None => continue,
+            },
+        };
         let is = |e: &Element| {
             e.attr("name").is_some_and(|name| name.eq_ignore_ascii_case(&n.name)) && e.attr("localSheetId") == scope.as_deref()
         };
@@ -141,7 +153,11 @@ impl SheetsView {
         if text.is_empty() {
             return Err("Say which cells or formula the name is for".into());
         }
-        if let (Some(r), Some(s)) = (Range::parse(&text.replace('$', "")), self.sheets().get(on)) {
+        let range = Range::parse(&text.replace('$', ""));
+        if range.is_some_and(|r| r.end.row >= crate::MAX_ROWS || r.end.col >= crate::MAX_COLS) {
+            return Err("Those cells are past the end of the sheet".into());
+        }
+        if let (Some(r), Some(s)) = (range, self.sheets().get(on)) {
             let cell = |c: office_core::model::CellRef| format!("${}${}", office_core::model::CellRef::column_name(c.col), c.row + 1);
             let end = if r.end == r.start { String::new() } else { format!(":{}", cell(r.end)) };
             return Ok(format!("{}{}{end}", formula::write_sheet(&s.name), cell(r.start)));
@@ -153,15 +169,15 @@ impl SheetsView {
         Ok(text.to_string())
     }
 
-    fn set_name(&mut self, was: Option<&Name>, to: Option<Name>, on: usize) -> Result<(), String> {
+    pub(super) fn set_name(&mut self, was: Option<&Name>, to: Option<Name>, on: usize) -> Result<(), String> {
         self.editable_rules()?;
         let places = places(&self.doc);
-        // As the list has a sheet: by its place in the file, if it has one.
-        let scope = |sheet: Option<usize>| sheet.map(|i| places.get(i).copied().flatten().unwrap_or(NEW_SHEET + i));
-        let same = |a: &DefinedName, name: &str, sheet: Option<usize>| a.name.eq_ignore_ascii_case(name) && a.sheet == sheet;
+        // By where its sheet is now, and never one whose sheet is gone.
+        let now = |n: &DefinedName| n.sheet.map(|place| sheet_now(&places, place).unwrap_or(usize::MAX));
+        let same = |a: &DefinedName, name: &str, sheet: Option<usize>| a.name.eq_ignore_ascii_case(name) && now(a) == sheet;
         let old = match was {
             Some(was) => {
-                let found = crate::names(&self.doc).iter().find(|n| same(n, &was.name, scope(was.sheet)));
+                let found = crate::names(&self.doc).iter().find(|n| same(n, &was.name, was.sheet));
                 Some(found.cloned().ok_or("That name is gone")?)
             }
             None => None,
@@ -169,13 +185,15 @@ impl SheetsView {
         let new = match to {
             Some(to) => {
                 let name = to.name.trim().to_string();
-                if !valid_table_name(&name) {
+                if !valid_table_name(&name) || is_built_in(&name) || ["TRUE", "FALSE"].iter().any(|w| name.eq_ignore_ascii_case(w)) {
                     return Err("A name starts with a letter, has only letters, digits, _ and periods, and isn’t a cell like A1".into());
                 }
                 // One keeps the sheet it was made for, as in Excel.
-                let sheet = old.as_ref().map_or(scope(to.sheet), |o| o.sheet);
+                let sheet = old.as_ref().map_or(to.sheet.map(|i| NEW_SHEET + i), |o| o.sheet);
                 let itself = old.as_ref().is_some_and(|o| o.name.eq_ignore_ascii_case(&name));
-                let taken = crate::names(&self.doc).iter().any(|n| same(n, &name, sheet));
+                // Formulas that follow a name to one another sheet has could come to mean that.
+                let there = |n: &DefinedName| if old.is_some() { n.name.eq_ignore_ascii_case(&name) } else { same(n, &name, to.sheet) };
+                let taken = crate::names(&self.doc).iter().any(there);
                 let table = sheet.is_none() && self.tables_called().contains(&name.to_lowercase());
                 if !itself && (taken || table) {
                     return Err("Another name or table is called that".into());
@@ -210,8 +228,24 @@ impl SheetsView {
         match renamed {
             // Formulas go on meaning the same.
             Some((from, to)) => {
-                let only = was.and_then(|w| w.sheet);
-                self.rename_in_formulas(&from, &to, only, |v| vec![change(v)]);
+                let target = was.and_then(|w| w.sheet);
+                let names = crate::names(&self.doc).iter();
+                let own: Vec<usize> = names.filter(|n| n.name.eq_ignore_ascii_case(&from)).filter_map(now).collect();
+                let titles: Vec<String> = self.sheets().iter().map(|s| s.name.clone()).collect();
+                let rewrite = |home: Option<usize>, f: &str| {
+                    formula::rename_word(f, &from, &to, |sheet| {
+                        let on = match sheet {
+                            Some(title) => match titles.iter().position(|t| t.eq_ignore_ascii_case(title)) {
+                                Some(i) => Some(i),
+                                None => return false,
+                            },
+                            None => home,
+                        };
+                        on.filter(|i| own.contains(i)) == target
+                    })
+                };
+                let home = |n: &DefinedName| now(n);
+                self.rename_in_formulas(rewrite, home, |v| vec![change(v)]);
             }
             None => {
                 let sel = self.sel;
@@ -223,25 +257,22 @@ impl SheetsView {
         Ok(())
     }
 
-    /// The names of sheets that aren't in the file, once a sheet that was at `from` is at `to`, or is gone.
-    pub(super) fn names_after(&mut self, from: usize, to: Option<usize>) -> Option<CStep> {
+    pub(super) fn names_follow(&mut self, moved: &Moved) {
+        if crate::names(&self.doc).iter().any(|n| n.sheet.is_some_and(|i| i >= NEW_SHEET)) {
+            follow(&mut crate::excel_mut(&mut self.doc).names, moved);
+        }
+    }
+
+    /// Takes out the names made here for a sheet that goes, so that undo has them.
+    pub(super) fn drop_names_of(&mut self, sheet: usize) -> Option<CStep> {
         let before = (crate::names(&self.doc).to_vec(), self.doc.origin.clone());
-        let mut names = before.0.clone();
-        names.retain_mut(|n| {
-            let Some(at) = n.sheet.and_then(|i| i.checked_sub(NEW_SHEET)) else { return true };
-            let now = match to {
-                None if at == from => return false,
-                None => at - usize::from(at > from),
-                Some(to) => crate::calc::remap_moved_sheet(at, from, to),
-            };
-            n.sheet = Some(NEW_SHEET + now);
-            true
-        });
-        if names == before.0 {
+        let after: Vec<DefinedName> = before.0.iter().filter(|n| n.sheet != Some(NEW_SHEET + sheet)).cloned().collect();
+        if after.len() == before.0.len() {
             return None;
         }
-        crate::excel_mut(&mut self.doc).names = names.clone();
-        Some(CStep::Names { before: Box::new(before.clone()), after: Box::new((names, before.1)) })
+        crate::excel_mut(&mut self.doc).names = after.clone();
+        let origin = before.1.clone();
+        Some(CStep::Names { before: Box::new(before), after: Box::new((after, origin)) })
     }
 }
 
@@ -321,9 +352,33 @@ mod tests {
     }
 
     #[test]
+    fn renaming_leaves_a_name_another_sheet_has_like_it() {
+        let mut v = sales();
+        v.add_sheet();
+        v.set_name(None, Some(name("Sales", Some(1), "7")), 1).unwrap();
+        v.set_name(None, Some(name("Twice", None, "=Sales*2")), 0).unwrap();
+        for (sheet, cell, text) in [(1, "A1", "=Sales"), (1, "A2", "=SUM(Sheet1!Sales)"), (0, "C1", "=Sheet2!Sales")] {
+            v.set_input(sheet, at(cell), text);
+        }
+        v.set_name(Some(&name("Sales", None, "")), Some(name("Sold", None, "Sheet1!$A$1:$A$2")), 0).unwrap();
+        let input = |v: &SheetsView, sheet: usize, cell: &str| v.cell_info(sheet, at(cell)).input;
+        assert_eq!(
+            [input(&v, 0, "B1"), input(&v, 1, "A1"), input(&v, 1, "A2"), input(&v, 0, "C1")],
+            ["=SUM(Sold)", "=Sales", "=SUM(Sheet1!Sold)", "=Sheet2!Sales"]
+        );
+        v.set_name(Some(&name("Sales", Some(1), "")), Some(name("Own", Some(1), "7")), 0).unwrap();
+        assert_eq!([input(&v, 1, "A1"), input(&v, 0, "C1")], ["=Own", "=Sheet2!Own"]);
+        assert_eq!(v.names_shown()[2], name("Twice", None, "Sold*2"));
+        assert!(v.set_name(Some(&name("Own", Some(1), "")), Some(name("Sold", Some(1), "7")), 0).is_err());
+    }
+
+    #[test]
     fn names_excel_wouldnt_take_are_refused() {
         let mut v = sales();
         for (called, refers) in [("A1", "A1"), ("two words", "A1"), ("Sales", "A1"), ("Ok", ""), ("Ok", "SUM("), ("Ok", "SUM(A1:A2)")] {
+            assert!(v.set_name(None, Some(name(called, None, refers)), 0).is_err(), "{called} {refers}");
+        }
+        for (called, refers) in [("true", "A1"), ("Writan.SheetSize", "A1"), ("Ok", "A1048577")] {
             assert!(v.set_name(None, Some(name(called, None, refers)), 0).is_err(), "{called} {refers}");
         }
         v.set_name(None, Some(name("Ok", None, "=SUM(Sheet1!A1:A2)")), 0).unwrap();

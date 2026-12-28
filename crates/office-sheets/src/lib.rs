@@ -410,7 +410,13 @@ fn write_names(doc: &Document, pkg: &mut Package) -> Result<()> {
     let main = pkg.main_part()?;
     let mut workbook = pkg.xml(&main)?;
     let prints = view::page_setup::write_print_names(doc, &mut workbook.root);
-    if view::names::write(doc, &mut workbook.root) || prints {
+    // A chart sheet has a place among the sheets too.
+    let rels = pkg.rels_shared(&main)?;
+    let entries = workbook.root.child(ns::X, "sheets").into_iter().flat_map(|l| l.children_named(ns::X, "sheet"));
+    let is_sheet =
+        |e: &Element| e.attr_ns(ns::R, "id").and_then(|id| rels.get(id)).is_some_and(|r| r.is(office_core::opc::rels::kind::WORKSHEET));
+    let places: Vec<usize> = entries.enumerate().filter(|(_, e)| is_sheet(e)).map(|(i, _)| i).collect();
+    if view::names::write(doc, &mut workbook.root, &places) || prints {
         let media =
             pkg.content_type(&main).unwrap_or("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml").to_string();
         pkg.put_xml(&main, &workbook, &media);
@@ -2280,7 +2286,7 @@ pub fn names(doc: &Document) -> &[DefinedName] {
     excel(doc).map(|x| x.names.as_slice()).unwrap_or(&[])
 }
 
-/// What [`DefinedName::sheet`] counts from for a sheet that isn't in the file: where that is now, after this.
+/// What [`DefinedName::sheet`] counts from for a name made here: where its sheet is now, after this.
 pub(crate) const NEW_SHEET: usize = 1 << 20;
 
 /// Which of `names` a formula means by `name` on the sheet `home`: the sheet's own before the workbook's.
