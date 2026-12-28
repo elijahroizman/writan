@@ -74,6 +74,16 @@ impl Split {
         })
     }
 
+    /// The same for only the points that show: those a file picked go by their places among all.
+    pub fn among(&self, shown: Option<&[bool]>) -> Split {
+        let mut out = self.clone();
+        if let (By::Picked(picked), Some(shown)) = (&mut out.by, shown) {
+            let left = shown.iter().enumerate().filter(|(_, shows)| **shows).map(|(i, _)| i);
+            *picked = left.enumerate().filter(|(_, i)| picked.contains(i)).map(|(at, _)| at).collect();
+        }
+        out
+    }
+
     /// A pie of these values. `None` when there's nothing to split.
     pub fn of(&self, values: &[Option<f64>]) -> Option<SplitPie> {
         let part = |i: usize| values[i].filter(|v| v.is_finite()).map_or(0.0, f64::abs);

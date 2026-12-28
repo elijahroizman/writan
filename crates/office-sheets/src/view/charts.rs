@@ -157,8 +157,7 @@ impl StrokeInk {
 }
 
 impl GroupView {
-    /// `values` are its first series'.
-    fn new(g: &GroupLook, theme: Option<&Theme>, values: &[Option<f64>]) -> GroupView {
+    fn new(g: &GroupLook, theme: Option<&Theme>, split: Option<SplitPie>) -> GroupView {
         let mut look = g.clone();
         let extra = look.extra.take().map(|e| *e).unwrap_or_default();
         let stroke = |s: &Stroke| StrokeInk::new(s, theme);
@@ -180,7 +179,7 @@ impl GroupView {
             negative: extra.negative,
             bands: extra.bands.iter().map(|(i, ink)| (*i, css_of(ink, theme))).collect(),
             view: extra.view,
-            split: extra.split.as_ref().and_then(|s| s.of(values)),
+            split,
             joins: extra.joins.as_ref().map(stroke),
         }
     }
@@ -286,6 +285,9 @@ pub struct SeriesInk {
     /// What the label of the slice that stands for a pie's second one says, and where it goes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub other: Option<(String, Option<String>)>,
+    /// How its pie is split in two, for its group.
+    #[serde(skip)]
+    split: Option<SplitPie>,
 }
 
 impl SeriesInk {
@@ -306,6 +308,7 @@ impl SeriesInk {
             points: s.points.iter().map(|(i, ink)| (*i, css(ink))).collect(),
             labels: Vec::new(),
             other: None,
+            split: None,
         }
     }
 
@@ -990,8 +993,11 @@ impl SheetsView {
                             let other = split.and_then(|split| {
                                 let mut left = values.clone();
                                 shown.iter().for_each(|shown| keep(&mut left, shown));
-                                let second = split.of(&left)?.second;
-                                Some(second.into_iter().filter_map(|i| left[i]).filter(|v| v.is_finite()).map(f64::abs).sum())
+                                let pie = split.among(shown.as_deref()).of(&left)?;
+                                let all = pie.second.iter().filter_map(|&i| left[i]).filter(|v| v.is_finite());
+                                let other = all.map(f64::abs).sum();
+                                ink.split = Some(pie);
+                                Some(other)
                             });
                             ink.labels = labels(s, &name, &set.names, &values, other, |i, v, format| match (format, &cells) {
                                 (Some(f), _) => numfmt::format(&Value::Number(v), f, dates).text,
@@ -1093,12 +1099,13 @@ impl SheetsView {
                     });
                     view.trends = drawn.collect();
                 }
-                let values_of = |group: usize| {
-                    let first = look.and_then(|l| l.series.iter().position(|s| s.group == group));
-                    first.map_or(&[][..], |i| series[i].values.as_slice())
+                // A pie is its first series that shows.
+                let split_of = |group: usize| {
+                    let mut inks = series.iter().filter(|s| !s.hidden).filter_map(|s| s.look.as_ref());
+                    inks.find(|ink| ink.group == group)?.split.clone()
                 };
                 let groups =
-                    look.map(|l| l.groups.iter().enumerate().map(|(i, g)| GroupView::new(g, theme.as_ref(), values_of(i))).collect());
+                    look.map(|l| l.groups.iter().enumerate().map(|(i, g)| GroupView::new(g, theme.as_ref(), split_of(i))).collect());
                 ChartView {
                     kind: c.kind,
                     grouping: c.grouping,

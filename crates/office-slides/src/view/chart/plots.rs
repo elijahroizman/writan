@@ -153,10 +153,11 @@ pub(super) fn split_pie(
     };
     let ends = out.len();
     if let Some(upper) = pie.line {
-        let ink = l.group.child(ns::C, "serLines").and_then(|s| texts.outline(Some(s))).map_or_else(|| "#595959".into(), |e| e.0);
-        for side in [1., -1.] {
-            let [from, to] = upper.map(|(x, y)| (cx + radius * x, cy + radius * y * side));
-            line(out, from, to, &ink);
+        if let Some(rule) = l.group.child(ns::C, "serLines").and_then(|lines| texts.rule(lines)) {
+            for side in [1., -1.] {
+                let [from, to] = upper.map(|(x, y)| (cx + radius * x, cy + radius * y * side));
+                rule.draw(out, from, to);
+            }
         }
         mark(out, ends, parts, 0, Some(n));
     }
