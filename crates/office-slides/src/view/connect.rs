@@ -3,7 +3,7 @@
 //! they are until then, wherever their ends are.
 
 use office_core::drawing::Xfrm;
-use office_core::model::{Frame, FrameContent, Origin};
+use office_core::model::{Frame, FrameContent, Origin, Slide};
 use office_core::xml::{ns, Element};
 use office_engine::geometry::{self, connect};
 use serde::Serialize;
@@ -12,9 +12,13 @@ use super::commands::{in_groups, px_emu};
 use super::draw::{Boxed, Map};
 use super::painter::shape_markup;
 use super::shapes::{change_props, geometry_of, set_adjustments};
-use super::{find_frame_mut, SlidesView};
+use super::{find_frame, find_frame_mut, SlidesView};
 
 const ENDS: [&str; 2] = ["stCxn", "endCxn"];
+
+/// How far from its site an end can be and still be there, in pixels: an elbow whose ends are in line is drawn in a box
+/// a little wider than that ([`connect::route`]). Moved by a pixel, a line lets go.
+const NEAR: f64 = 0.95;
 
 /// A frame's id and which of its sites.
 type Attached = (u32, usize);
@@ -58,21 +62,32 @@ pub(super) fn renamed(f: &mut Frame, ids: &[(u32, u32)]) {
     }
 }
 
-/// Calls `see` with every frame that isn't a group and its box on the slide, until it gives something.
+/// Has a line's ends name what they're attached to by its new id, where `ids` has one.
+pub(super) fn moved_ids(f: &mut Frame, ids: &[(u32, u32)]) {
+    for (side, to) in attached(f).into_iter().enumerate() {
+        if let Some((new, site)) = to.and_then(|(id, site)| Some((ids.iter().find(|(old, _)| *old == id)?.1, site))) {
+            attach(f, side, Some((new, site)));
+        }
+    }
+}
+
+/// Calls `see` with every frame that isn't a group and its box on the slide, until it gives something. `all`: those that
+/// are hidden too.
 fn on_slide<T>(
+    all: bool,
     frames: &[Frame],
     place: Place,
     map: Map,
     groups: &mut Vec<Boxed>,
     see: &mut dyn FnMut(&Frame, Boxed) -> Option<T>,
 ) -> Option<T> {
-    for f in frames {
+    for f in frames.iter().filter(|f| all || !f.hidden) {
         let Some(x) = place(f) else { continue };
         let b = map.apply(Boxed::of(&x));
         let found = match &f.content {
             FrameContent::Group { frames } => {
                 groups.push(b);
-                let found = on_slide(frames, place, map.child(&x), groups, see);
+                let found = on_slide(all, frames, place, map.child(&x), groups, see);
                 groups.pop();
                 found
             }
@@ -101,7 +116,7 @@ fn ends_at(f: &Frame, b: Boxed) -> Vec<connect::End> {
 
 fn find_end(frames: &[Frame], place: Place, (id, site): Attached) -> Option<connect::End> {
     let mut see = |f: &Frame, b: Boxed| (f.id == id && !is_line(f)).then(|| ends_at(f, b));
-    on_slide(frames, place, Map::IDENTITY, &mut Vec::new(), &mut see)?.get(site).copied()
+    on_slide(true, frames, place, Map::IDENTITY, &mut Vec::new(), &mut see)?.get(site).copied()
 }
 
 /// Where a line's ends are.
@@ -139,23 +154,55 @@ fn far(a: [f64; 2], b: [f64; 2]) -> bool {
     (a[0] - b[0]).hypot(a[1] - b[1]) > 0.5
 }
 
-/// The line `f` where the same line `like` is, if they're attached to the same.
-pub(super) fn laid_as(like: &Frame, f: &Frame) -> Option<Frame> {
-    if attached(f) == [None; 2] || attached(f) != attached(like) {
+/// What kind of line it is, however often it turns.
+fn kind(f: &Frame) -> String {
+    match preset(f).trim_end_matches(|c: char| c.is_ascii_digit()) {
+        "straightConnector" => "line".into(),
+        kind => kind.into(),
+    }
+}
+
+/// Two changes to a line that's attached to the same as it was, with one of them where the other one is: that comes from
+/// what it's attached to. One that made it another kind of line keeps that.
+pub(super) fn laid_alike(base: &Frame, ours: &Frame, theirs: &Frame) -> Option<(Frame, Frame)> {
+    let to = attached(ours);
+    if to == [None; 2] || to != attached(theirs) {
         return None;
     }
-    let mut out = f.clone();
-    let geometry = geometry_of(like).into_owned();
-    change_props(&mut out, &mut |props| props.place(geometry.clone(), office_core::drawing::shape::SP_PR));
-    out.shape.xfrm = like.shape.xfrm.clone();
-    Some(out)
+    let lay_as = |f: &Frame, like: &Frame| {
+        let mut out = f.clone();
+        let geometry = geometry_of(like).into_owned();
+        change_props(&mut out, &mut |props| props.place(geometry.clone(), office_core::drawing::shape::SP_PR));
+        out.shape.xfrm = like.shape.xfrm.clone();
+        out
+    };
+    Some(match kind(theirs) == kind(base) {
+        true => (ours.clone(), lay_as(theirs, ours)),
+        false => (lay_as(ours, theirs), theirs.clone()),
+    })
 }
 
 /// After a change from `before` to `after`: moves the ends of lines with what they're attached to, and lets go of what a
-/// line was moved away from or is gone.
-pub(super) fn follow(before: &[Frame], after: &mut [Frame], place: Place) {
-    let changed: Vec<Frame> = after.iter().filter_map(|f| followed(before, after, f, place)).collect();
-    for to in changed {
+/// line was moved away from or is gone. `places` says where frames were and are.
+pub(super) fn follow(before: &[Frame], after: &mut [Frame], places: [Place; 2]) {
+    if after.iter().all(|f| attached(f) == [None; 2]) {
+        return;
+    }
+    let was = |f: &Frame| before.iter().find(|b| b.id == f.id);
+    let same = |a: &Frame, b: &Frame| {
+        let groups = matches!(a.content, FrameContent::Group { .. }) || matches!(b.content, FrameContent::Group { .. });
+        places[0](a) == places[1](b) && a.origin.id() == b.origin.id() && (!groups || a.content == b.content)
+    };
+    let mut changed: Vec<&Frame> = after.iter().filter(|f| !was(f).is_some_and(|b| same(b, f))).collect();
+    changed.extend(before.iter().filter(|b| !after.iter().any(|f| f.id == b.id)));
+    let touched = |f: &Frame| {
+        let near = |id: u32| {
+            changed.iter().any(|c| c.id == id || matches!(&c.content, FrameContent::Group { frames } if find_frame(frames, id).is_some()))
+        };
+        near(f.id) || attached(f).into_iter().flatten().any(|(id, _)| near(id))
+    };
+    let lines: Vec<Frame> = after.iter().filter(|f| touched(f)).filter_map(|f| followed(before, after, f, places)).collect();
+    for to in lines {
         if let Some(f) = after.iter_mut().find(|f| f.id == to.id) {
             *f = to;
         }
@@ -163,7 +210,7 @@ pub(super) fn follow(before: &[Frame], after: &mut [Frame], place: Place) {
 }
 
 /// A line as it is after a change, when that's not as it was left.
-fn followed(before: &[Frame], after: &[Frame], line: &Frame, place: Place) -> Option<Frame> {
+fn followed(before: &[Frame], after: &[Frame], line: &Frame, places: [Place; 2]) -> Option<Frame> {
     let to = attached(line);
     if to == [None; 2] {
         return None;
@@ -176,9 +223,9 @@ fn followed(before: &[Frame], after: &[Frame], line: &Frame, place: Place) -> Op
     let mut changed = moved;
     for side in 0..2 {
         let Some(site) = to[side] else { continue };
-        let Some(now) = find_end(after, place, site) else {
+        let Some(now) = find_end(after, places[1], site) else {
             // It's gone, or has other sites now. One that wasn't there before either is as the file has it.
-            if find_end(before, place, site).is_some() {
+            if find_end(before, places[0], site).is_some() {
                 attach(&mut out, side, None);
                 changed = true;
             }
@@ -186,7 +233,7 @@ fn followed(before: &[Frame], after: &[Frame], line: &Frame, place: Place) -> Op
         };
         ends[side] = now;
         let Some(was) = was else { continue };
-        let then = find_end(before, place, site).filter(|_| attached(was)[side] == to[side]);
+        let then = find_end(before, places[0], site).filter(|_| attached(was)[side] == to[side]);
         let (Some(then), Some(from)) = (then, own_ends(was)) else {
             moved |= then.is_none();
             continue;
@@ -195,7 +242,7 @@ fn followed(before: &[Frame], after: &[Frame], line: &Frame, place: Place) -> Op
         let along = !far(apart(own[side], now.at), apart(from[side], then.at));
         if now.at != then.at && far(now.at, then.at) || now.shape.map(|s| s.0) != then.shape.map(|s| s.0) {
             moved |= !along || now.shape.map(|s| s.0) != then.shape.map(|s| s.0);
-        } else if !along {
+        } else if !along && (own[side][0] - now.at[0]).hypot(own[side][1] - now.at[1]) > NEAR {
             attach(&mut out, side, None);
             ends[side] = connect::End { at: own[side], shape: None };
             changed = true;
@@ -224,12 +271,13 @@ fn shown(f: &Frame) -> Option<LinePreview> {
 
 impl SlidesView {
     /// Moves the lines on a slide that's being changed with what they're attached to.
-    pub(super) fn follow_lines(&self, before: &office_core::model::Slide, after: &mut office_core::model::Slide) {
+    pub(super) fn follow_lines(&self, before: &Slide, after: &mut Slide) {
         if after.frames.iter().all(|f| attached(f) == [None; 2]) {
             return;
         }
-        let like = office_core::model::Slide { frames: Vec::new(), ..after.clone() };
-        follow(&before.frames, &mut after.frames, &|f| crate::resolve_xfrm(&self.doc, &like, f));
+        let like = Slide { frames: Vec::new(), ..after.clone() };
+        let places: [Place; 2] = [&|f| crate::resolve_xfrm(&self.doc, before, f), &|f| crate::resolve_xfrm(&self.doc, &like, f)];
+        follow(&before.frames, &mut after.frames, places);
     }
 
     /// What lines can be attached to on the slide shown: the id of each shape, its box, and where its sites are.
@@ -237,13 +285,13 @@ impl SlidesView {
         let Some(slide) = self.slide(self.sel.active) else { return Vec::new() };
         let mut out = Vec::new();
         let mut see = |f: &Frame, b: Boxed| -> Option<()> {
-            let sites: Vec<_> = if is_line(f) || f.hidden { Vec::new() } else { ends_at(f, b).into_iter().map(|e| e.at).collect() };
+            let sites: Vec<_> = if is_line(f) { Vec::new() } else { ends_at(f, b).into_iter().map(|e| e.at).collect() };
             if !sites.is_empty() {
                 out.push((f.id.to_string(), b, sites));
             }
             None
         };
-        on_slide(&slide.frames, &|f| crate::resolve_xfrm(&self.doc, slide, f), Map::IDENTITY, &mut Vec::new(), &mut see);
+        on_slide(false, &slide.frames, &|f| crate::resolve_xfrm(&self.doc, slide, f), Map::IDENTITY, &mut Vec::new(), &mut see);
         out
     }
 
@@ -252,7 +300,8 @@ impl SlidesView {
         let slide = self.slide(self.sel.active)?;
         let place = |f: &Frame| crate::resolve_xfrm(&self.doc, slide, f);
         let mut f = slide.frames.iter().find(|f| f.id == id && is_line(f))?.clone();
-        attach(&mut f, side, to);
+        // What it's dropped on may be gone by then.
+        attach(&mut f, side, to.filter(|to| find_end(&slide.frames, &place, *to).is_some()));
         let mut ends = own_ends(&f)?.map(|at| connect::End { at, shape: None });
         ends[side].at = at;
         for (end, to) in ends.iter_mut().zip(attached(&f)) {
@@ -281,17 +330,26 @@ impl SlidesView {
     /// The lines that go along when the frames `ids` move by (`dx`, `dy`) pixels, as they'd be then.
     pub fn following(&self, ids: &[u32], dx: f64, dy: f64) -> Vec<LinePreview> {
         let Some(slide) = self.slide(self.sel.active) else { return Vec::new() };
-        let mut after = slide.clone();
-        for f in after.frames.iter_mut().filter(|f| ids.contains(&f.id)) {
-            let Some(mut x) = crate::resolve_xfrm(&self.doc, slide, f) else { continue };
+        let goes = |id: u32| {
+            slide.frames.iter().any(|f| {
+                ids.contains(&f.id)
+                    && (f.id == id || matches!(&f.content, FrameContent::Group { frames } if find_frame(frames, id).is_some()))
+            })
+        };
+        if !slide.frames.iter().any(|f| attached(f).into_iter().flatten().any(|(id, _)| goes(id))) {
+            return Vec::new();
+        }
+        let place = |f: &Frame| crate::resolve_xfrm(&self.doc, slide, f);
+        let mut frames = slide.frames.clone();
+        for f in frames.iter_mut().filter(|f| ids.contains(&f.id)) {
+            let Some(mut x) = place(f) else { continue };
             let b = Boxed::of(&x);
             (x.x, x.y) = (px_emu(b.x + dx), px_emu(b.y + dy));
             f.shape.xfrm = Some(x);
         }
-        let moved = after.clone();
-        self.follow_lines(slide, &mut after);
-        let changed = |(a, b): &(&Frame, &Frame)| a.shape.xfrm != b.shape.xfrm;
-        after.frames.iter().zip(&moved.frames).filter(changed).filter_map(|(f, _)| shown(f)).collect()
+        let moved: Vec<_> = frames.iter().map(|f| f.shape.xfrm.clone()).collect();
+        follow(&slide.frames, &mut frames, [&place, &place]);
+        frames.iter().zip(&moved).filter(|(f, was)| f.shape.xfrm != **was).filter_map(|(f, _)| shown(f)).collect()
     }
 }
 
