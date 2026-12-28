@@ -3,14 +3,111 @@
 
 use std::sync::Arc;
 
-use office_core::model::{Baseline, Document, Run, RunProps, Strike};
+use office_core::model::{Baseline, Document, Run, RunProps, Strike, Value};
 use office_core::units::FontSize;
 use office_engine::measure::Measure;
 use office_engine::para::{self, Ctx, ItemKind, ParaSpec, Styles};
 
+use serde::{Deserialize, Serialize};
+
 use super::commands::FormatPatch;
+use super::fills;
 use crate::styles::Dxf;
 use crate::{CellFormat, Font};
+
+/// How text looks, as the page has it while a cell is edited (`runs.ts`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextLook {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    /// In points.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub bold: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub italic: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub strike: bool,
+    /// `single` or `double`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub underline: Option<String>,
+    /// `super` or `sub`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vert: Option<String>,
+    /// As [`fills::say`] says it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TextRun {
+    pub text: String,
+    /// Empty for one that looks as the cell does.
+    pub look: TextLook,
+}
+
+/// How a cell's text looks, and its parts if they look different.
+#[derive(Debug, Serialize)]
+pub struct CellText {
+    pub base: TextLook,
+    /// What it says, if that's text and not a formula's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runs: Option<Vec<TextRun>>,
+}
+
+fn look(doc: &Document, f: &Font) -> TextLook {
+    TextLook {
+        font: f.name.clone(),
+        size: f.size,
+        bold: f.bold,
+        italic: f.italic,
+        strike: f.strike,
+        underline: f
+            .underline
+            .as_deref()
+            .filter(|u| *u != "none")
+            .map(|u| if u.starts_with("double") { "double" } else { "single" }.into()),
+        vert: f.vert_align.as_deref().map(|v| v.trim_end_matches("script").into()),
+        color: f.color.as_ref().map(|c| fills::say(doc, c)),
+    }
+}
+
+pub(super) fn read(doc: &Document, cell: &Font, value: Option<&Value>) -> CellText {
+    let run = |r: &Run| TextRun {
+        text: r.text.clone(),
+        look: if r.props.is_empty() { TextLook::default() } else { look(doc, &font(cell, &r.props)) },
+    };
+    let text = value.filter(|v| matches!(v, Value::Text(_) | Value::Rich(_))).map(Value::display);
+    CellText {
+        base: look(doc, cell),
+        text,
+        runs: if let Some(Value::Rich(runs)) = value { Some(runs.iter().map(run).collect()) } else { None },
+    }
+}
+
+/// What the runs come to as a cell's value. `None` if no part looks different.
+pub(super) fn value(runs: &[TextRun]) -> Option<Value> {
+    let run = |r: &TextRun| {
+        let l = &r.look;
+        let props = RunProps {
+            font: l.font.clone(),
+            size: l.size.map(|s| FontSize::from_points(s.clamp(1.0, 409.0))),
+            bold: l.bold.then_some(true),
+            italic: l.italic.then_some(true),
+            underline: l.underline.clone(),
+            strike: l.strike.then_some(Strike::Single),
+            color: l.color.as_deref().and_then(fills::picked),
+            baseline: l.vert.as_ref().map(|v| if v == "super" { Baseline::Superscript } else { Baseline::Subscript }),
+            ..Default::default()
+        };
+        Run { text: r.text.clone(), props, ..Default::default() }
+    };
+    runs.iter().any(|r| r.look != TextLook::default()).then(|| Value::Rich(runs.iter().map(run).collect()))
+}
 
 /// The font a run is in. One that says nothing is in the cell's (as text before the first
 /// formatted part is). One that says anything says all of it: what it leaves out is off, or
@@ -149,9 +246,48 @@ pub(super) fn format(runs: &[Run], patch: &FormatPatch) -> Arc<[Run]> {
             p.size = Some(FontSize::from_points(size.clamp(1.0, 409.0)));
         }
         if let Some(c) = &patch.color {
-            p.color = super::fills::picked(c);
+            p.color = fills::picked(c);
         }
         run
     };
     runs.iter().map(change).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use office_core::model::{CellRef, Kind};
+
+    use super::super::SheetsView;
+    use super::*;
+
+    fn raised(text: &str, vert: Option<&str>) -> TextRun {
+        let look = vert.map(|v| TextLook {
+            font: Some("Calibri".into()),
+            size: Some(11.0),
+            vert: Some(v.into()),
+            color: Some("#ED7D31@accent2".into()),
+            ..Default::default()
+        });
+        TextRun { text: text.into(), look: look.unwrap_or_default() }
+    }
+
+    #[test]
+    fn parts_of_a_cells_text_go_in_and_come_back() {
+        let a1 = CellRef::new(0, 0);
+        let mut v = SheetsView::blank(Kind::Sheets);
+        v.set_input(0, a1, "=1+1");
+        let runs = vec![raised("1", None), raised("2", Some("super"))];
+        v.set_runs(0, a1, &runs);
+        assert_eq!((v.cell_info(0, a1).input.as_str(), v.cell_info(0, a1).align), ("12", None), "it's text, though it looks like a number");
+        let mut again = SheetsView::open(&v.save().unwrap(), "Book.xlsx").unwrap();
+        let read = again.cell_text(0, a1);
+        assert_eq!((read.text.as_deref(), read.runs.unwrap()), (Some("12"), runs.clone()));
+        // Without any that look different it's typed as ever, though those of the cell were.
+        again.set_runs(0, a1, &[raised("12", None)]);
+        assert_eq!(again.cell_text(0, a1).text, None);
+        again.undo();
+        assert_eq!(again.cell_text(0, a1).runs, Some(runs));
+        v.undo();
+        assert_eq!(v.cell_info(0, a1).input, "=1+1");
+    }
 }

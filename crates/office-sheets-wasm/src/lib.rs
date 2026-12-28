@@ -7,7 +7,7 @@ use office_core::model::{CellRef, Kind, Range};
 use office_sheets::eval::DateOrder;
 use office_sheets::rules::{RuleSpec, ValidationSpec};
 use office_sheets::view::page_setup::PagePatch;
-use office_sheets::view::{on_demand, ChartPatch, CommentOp, Condition, FormatPatch, Found, PasteKind, SheetsView, SortKey};
+use office_sheets::view::{on_demand, ChartPatch, CommentOp, Condition, FormatPatch, Found, PasteKind, SheetsView, SortKey, TextRun};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 
@@ -52,6 +52,12 @@ enum Cmd {
         col: u32,
         text: String,
         in_place: Option<bool>,
+    },
+    SetRuns {
+        sheet: usize,
+        row: u32,
+        col: u32,
+        runs: Vec<TextRun>,
     },
     Clear {
         sheet: usize,
@@ -551,6 +557,18 @@ impl SheetsDoc {
         Some(serde_json::json!({ "at": at, "text": text, "original": original }).to_string())
     }
 
+    /// A font as CSS, with what stands in for it where it isn't installed.
+    #[wasm_bindgen(js_name = cssFamily)]
+    pub fn css_family(&self, font: &str) -> String {
+        office_engine::style::css_family(font)
+    }
+
+    /// How a cell's text looks, and its parts if they look different.
+    #[wasm_bindgen(js_name = cellText)]
+    pub fn cell_text(&self, sheet: usize, row: u32, col: u32) -> String {
+        json(&self.view.cell_text(sheet, CellRef::new(row, col)))
+    }
+
     /// Updates the selection directly without JSON command round-tripping.
     #[wasm_bindgen(js_name = selectCell)]
     pub fn select_cell(&mut self, sheet: usize, ar: u32, ac: u32, fr: u32, fc: u32) {
@@ -704,8 +722,8 @@ impl SheetsDoc {
 
     /// Why typing `text` into a cell would be refused by its data validation, as
     /// `{ style, title, message }`, or `null` when it's taken.
-    pub fn validate(&self, sheet: usize, row: u32, col: u32, text: &str, in_place: bool) -> String {
-        json(&self.view.refusal(sheet, CellRef::new(row, col), text, in_place))
+    pub fn validate(&self, sheet: usize, row: u32, col: u32, text: &str, in_place: bool, parts: Option<bool>) -> String {
+        json(&self.view.refusal(sheet, CellRef::new(row, col), text, in_place, parts))
     }
 
     /// `{ sheet, anchor, focus, canUndo, canRedo, dirty, csv, encoding, encodings, circular }`:
@@ -862,6 +880,7 @@ impl SheetsDoc {
             Cmd::Select { sheet, anchor, focus } => v.select(sheet, anchor, focus),
             Cmd::Input { sheet, row, col, text, in_place: Some(true) } => v.edit_input(sheet, CellRef::new(row, col), &text),
             Cmd::Input { sheet, row, col, text, .. } => v.set_input(sheet, CellRef::new(row, col), &text),
+            Cmd::SetRuns { sheet, row, col, runs } => v.set_runs(sheet, CellRef::new(row, col), &runs),
             Cmd::Clear { sheet, range, visible: Some(true) } => v.clear_visible(sheet, range.range()),
             Cmd::Clear { sheet, range, .. } => v.clear(sheet, range.range()),
             Cmd::Cut { sheet, range, move_id } => v.cut(sheet, range.range(), move_id),

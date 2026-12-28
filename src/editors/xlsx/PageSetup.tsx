@@ -5,13 +5,15 @@ import { Act, ActGrid, BlockRow, ColorButton } from '../blocks'
 import { Button, Checkbox, IconButton, Modal, NumberField, Section, Segmented, SelectField, Switch, TextField } from '../../components/ui'
 import { useEngineSelector } from '../../engine/selector'
 import type { SheetsEngine } from '../../engine/sheets/engine'
-import { HEADER_FIELDS, joinSections, sectionsOf, sectionText, type HeaderLook, type Sections } from '../../engine/sheets/headerCodes'
+import { HEADER_FIELDS, joinSections, sectionsOf, sectionText, type Sections } from '../../engine/sheets/headerCodes'
+import type { TextLook } from '../../engine/sheets/runs'
 import { lineText, type CommentsAs, type ErrorsAs, type HeaderPicture, type PagePatch, type PageSetup } from '../../engine/sheets/pages'
 import { pageEnds, paperKnown, printedSetup } from '../../engine/sheets/setPage'
 import { toPngOrJpeg } from '../../lib/images/decode'
 import { shrinkPicture } from '../../lib/pictures'
 import { pickImages } from '../../lib/platform'
-import { HeaderText, type HeaderTextHandle } from './HeaderText'
+import { HeaderText } from './HeaderText'
+import type { RichTextHandle } from '../../engine/sheets/RichText'
 
 /** Changes the open sheet's page setup. Says why when it can't. */
 export type SetPage = (patch: PagePatch) => string | null
@@ -248,15 +250,15 @@ export function HeaderDialog({ engine, setup, name, setPage, onClose }: { engine
   const [edges, setEdges] = useState<[number, number]>([inches(setup.margins[4]), inches(setup.margins[5])])
   const [note, setNote] = useState<string | null>(null)
   const [normal] = useState(() => engine.normalFont())
-  const fields = useRef<Record<string, HeaderTextHandle | null>>({})
+  const fields = useRef<Record<string, RichTextHandle | null>>({})
   /** The part last typed in, which the buttons change, and how its text looks there. */
   const [at, setAt] = useState<[row: number, place: number]>([0, 1])
-  const [look, setLook] = useState<HeaderLook>({})
+  const [look, setLook] = useState<TextLook>({})
   const field = () => fields.current[at.join()]
 
   const put = (row: number, place: number, codes: string) =>
     setTexts((all) => ({ ...all, [page]: all[page].map((s, r) => (r === row ? (s.map((t, p) => (p === place ? codes : t)) as Sections) : s)) }))
-  const format = (patch: HeaderLook) => field()?.format((l) => ({ ...l, ...patch }))
+  const format = (patch: TextLook) => field()?.format((l) => ({ ...l, ...patch }))
   const placeOf = (of: string, row: number, place: number) => `${'LCR'[place]}${row ? 'F' : 'H'}${of === 'usual' ? '' : of.toUpperCase()}`
   const hasPicture = (codes: string) => sectionText(codes).includes('&[Picture]')
   const addPicture = async () => {
