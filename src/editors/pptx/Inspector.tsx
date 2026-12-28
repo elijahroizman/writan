@@ -958,7 +958,7 @@ const LinkSection = memo(function LinkSection({ engine, el, onPlayVideo }: { eng
           <Play size={14} /> Play video
         </Button>
       )}
-      {jumps && <SelectField label="On click" value={now} placeholder="Something else" options={[...CLICKS, ...slides.map((s, i) => ({ value: `slide:${s.id}`, label: `Slide ${i + 1}` }))]} onChange={go} />}
+      {jumps && <SelectField label="On click" value={now} placeholder="Something else" options={[...CLICKS, ...(engine.onDesigns ? [] : slides).map((s, i) => ({ value: `slide:${s.id}`, label: `Slide ${i + 1}` }))]} onChange={go} />}
       {(now === 'web' || !jumps) && (
         <UrlField
           key={el.id}
@@ -967,6 +967,7 @@ const LinkSection = memo(function LinkSection({ engine, el, onPlayVideo }: { eng
           submitLabel={url ? 'Update' : 'Add link'}
           onSubmit={(value) => {
             const href = /^[a-z]+:/i.test(value) ? value : `https://${value}`
+            setWeb(false)
             engine.run({ cmd: 'link', id, url: href })
           }}
           onClear={() => {
