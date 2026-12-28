@@ -661,6 +661,8 @@ impl WordView {
     fn save_reference(&mut self, host: &mut dyn Measurer, to: &Target, part: Part, mut want: Reference, change: bool) -> Option<()> {
         let (mark, new) = self.mark_for(to, part)?;
         want.mark = mark;
+        // (With both, a note's reference says only the place.)
+        want.place &= !matches!(want.shows, Shows::Note | Shows::RaisedNote);
         self.layout(host);
         let targets = self.targets();
         let story = self.story;
@@ -773,6 +775,10 @@ impl WordView {
             let between = |b: &office_core::model::Block| matches!(b, office_core::model::Block::Raw { xml, .. } if mark(xml));
             while let Some(i) = self.blocks(story).iter().position(between) {
                 splices.push(edit::replace(self.blocks_mut(story), &[], i as u32, 1, Vec::new()));
+            }
+            // It's in a drawing in this text: the box there comes next.
+            if splices.is_empty() {
+                continue;
             }
             for s in splices.iter().filter(|_| kept.0 == story) {
                 super::collab::map_pos(&mut kept.1.anchor, s);

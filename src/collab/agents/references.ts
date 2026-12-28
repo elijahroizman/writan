@@ -51,7 +51,7 @@ export const REFERENCE_TOOLS: Tool[] = [
         to_footnote: { type: 'string', description: 'Instead of `to`: a footnote’s number.' },
         to_endnote: { type: 'string', description: 'Instead of `to`: an endnote’s number.' },
         show: { type: 'string', enum: Object.keys(SHOWS), description: 'Default: a caption’s label and number, a note’s or numbered item’s number, or the text.' },
-        say_above_or_below: { type: 'boolean', description: 'After a number, or instead of a page number on the same page.' },
+        say_above_or_below: { type: 'boolean', description: 'After a numbered item’s number, or instead of a page number on the same page.' },
       },
       required: ['document'],
     },

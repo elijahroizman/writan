@@ -211,6 +211,8 @@ fn cross_references_say_what_word_has_them_say() {
         (item, "whole", "fullNumber", true, "1 above", r"REF _Ref200000001 \w \p \h"),
         (mark, "whole", "text", false, "x", r"REF Here \h"),
         (note, "whole", "note", false, "1", r"NOTEREF _Ref200000001 \h"),
+        // (Word's note references say a number or the place, not both.)
+        (note, "whole", "note", true, "1", r"NOTEREF _Ref200000001 \h"),
         (note, "whole", "raisedNote", false, "1", r"NOTEREF _Ref200000001 \f \h"),
         (figure, "whole", "text", false, "Figure 1: Dog", r"REF _Ref200000001 \h"),
         (figure, "label", "text", false, "Figure 1", r"REF _Ref200000001 \h"),
@@ -363,6 +365,19 @@ fn captions_in_text_boxes_count_and_can_be_referred_to() {
     let boxes: Vec<&str> = xml.split("<w:txbxContent>").skip(1).map(|s| s.split("</w:txbxContent>").next().unwrap()).collect();
     assert_eq!(boxes.len(), 2);
     assert!(boxes.iter().all(|b| b.contains("<w:t>2</w:t>") && b.contains("_Ref2000")), "{boxes:?}");
+    // A second bookmark in it can be gone to, moved out and taken out.
+    let place = v.boxes_of(StoryId::Body, &Path::top(1), pos::para(v.body(), &Path::top(1)).unwrap(), "p").remove(0).0;
+    v.story = v.box_story(&place).unwrap();
+    v.set_selection(caret(0, 0));
+    assert!(act(&mut v, json!({ "do": "bookmark", "name": "Boxed" })));
+    v.leave_box(false);
+    v.set_selection(caret(3, 0));
+    assert!(v.go_to_mark("Boxed") && v.sel.focus.path == Path::top(1));
+    v.set_selection(caret(3, 0));
+    assert!(act(&mut v, json!({ "do": "bookmark", "name": "Boxed" })));
+    let xml = saved(&mut v);
+    assert_eq!(xml.matches(r#"w:name="Boxed""#).count(), 1, "{xml}");
+    assert!(act(&mut v, json!({ "do": "removeBookmark", "name": "Boxed" })) && !saved(&mut v).contains("Boxed"));
 }
 
 #[test]
