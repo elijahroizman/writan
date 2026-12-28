@@ -49,6 +49,9 @@ export function ocrToDocxOffThread(json: string, signal?: AbortSignal): Promise<
   return bytesReply(rpc.call({ kind: 'ocrToDocx', json }, [], signal))
 }
 
+/** Starts the worker ahead of a conversion that's sure to come. */
+export const warmConvertWorker = () => rpc.start()
+
 /**
  * An editable Word document rebuilt from a PDF's page layout (`json`) and its pictures' bytes
  * (`media`) in a worker. `media` is handed over to the worker when it owns its whole buffer, so

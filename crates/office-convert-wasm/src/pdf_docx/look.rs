@@ -127,21 +127,53 @@ fn cell_lines(mut pieces: Vec<Piece>, gaps: &mut usize) -> Vec<Piece> {
         .collect()
 }
 
-/// The color most of a cell is painted, however many boxes it took: whichever box lies on top
-/// at points spread over it. White is the page's own.
-fn fill_of(shades: &[&PageBox], cell: BBox) -> Option<Rgb> {
-    const SIDE: usize = 5;
-    let mut found: Vec<(Rgb, usize)> = Vec::new();
-    for i in 0..SIDE * SIDE {
-        let x = cell.x + cell.w * ((i % SIDE) as f64 + 0.5) / SIDE as f64;
-        let y = cell.y + cell.h * ((i / SIDE) as f64 + 0.5) / SIDE as f64;
-        let Some(color) = shades.iter().rev().find(|s| s.b.w.min(s.b.h) > 2.5 && inside(s.b, x, y)).and_then(|s| s.fill) else { continue };
-        match found.iter_mut().find(|f| f.0 == color) {
-            Some(f) => f.1 += 1,
-            None => found.push((color, 1)),
+/// Painted areas in the order they were painted, found by height: a page can have thousands.
+struct Shades<'a> {
+    top: f64,
+    /// Those that reach into each `BAND` of height from `top` on.
+    bands: Vec<Vec<&'a PageBox>>,
+}
+
+impl<'a> Shades<'a> {
+    const BAND: f64 = 8.0;
+
+    fn new(shades: &[&'a PageBox]) -> Self {
+        let wide = || shades.iter().copied().filter(|s| s.b.w.min(s.b.h) > 2.5);
+        let (top, bottom) = wide().fold((f64::MAX, f64::MIN), |(t, b), s| (t.min(s.b.y), b.max(s.b.bottom())));
+        // (Nothing is drawn past the longest page a PDF can have.)
+        let count = if top <= bottom { ((bottom - top) / Self::BAND).min(4000.0) as usize + 1 } else { 0 };
+        let mut bands = vec![Vec::new(); count];
+        for s in wide() {
+            let at = |y: f64| (((y - top) / Self::BAND) as usize).min(count - 1);
+            for band in &mut bands[at(s.b.y)..=at(s.b.bottom())] {
+                band.push(s);
+            }
         }
+        Self { top, bands }
     }
-    found.into_iter().max_by_key(|f| f.1).filter(|f| f.1 * 2 > SIDE * SIDE).map(|f| f.0).filter(|c| c.hex() != "FFFFFF")
+
+    /// The color on top at a point.
+    fn at(&self, x: f64, y: f64) -> Option<Rgb> {
+        let band = ((y - self.top) / Self::BAND).max(0.0) as usize;
+        self.bands.get(band.min(self.bands.len().checked_sub(1)?))?.iter().rev().find(|s| inside(s.b, x, y))?.fill
+    }
+
+    /// The color most of a cell is painted, however many boxes it took: whichever box lies on top
+    /// at points spread over it. White is the page's own.
+    fn of(&self, cell: BBox) -> Option<Rgb> {
+        const SIDE: usize = 5;
+        let mut found: Vec<(Rgb, usize)> = Vec::new();
+        for i in 0..SIDE * SIDE {
+            let x = cell.x + cell.w * ((i % SIDE) as f64 + 0.5) / SIDE as f64;
+            let y = cell.y + cell.h * ((i / SIDE) as f64 + 0.5) / SIDE as f64;
+            let Some(color) = self.at(x, y) else { continue };
+            match found.iter_mut().find(|f| f.0 == color) {
+                Some(f) => f.1 += 1,
+                None => found.push((color, 1)),
+            }
+        }
+        found.into_iter().max_by_key(|f| f.1).filter(|f| f.1 * 2 > SIDE * SIDE).map(|f| f.0).filter(|c| c.hex() != "FFFFFF")
+    }
 }
 
 /// The value most of `values` share, to within a point, and how many do.
@@ -271,12 +303,13 @@ pub(super) fn dress(table: &mut TableBuild, ys: Option<Vec<f64>>, strokes: &[Rul
     };
     let pieces: Vec<&Piece> = cells.iter().flat_map(|c| c.4).collect();
     let shades: Vec<&PageBox> = boxes.iter().filter(|x| x.fill.is_some() && near(x.b)).collect();
+    let shaded = Shades::new(&shades);
     // A sliver of a cell's own shading isn't a line.
     let blends = |r: &Rule| {
         if r.color == Some(WHITE) {
             // It parts shaded cells, unless more white lies on top.
             // Look beside it: cells painted one by one can leave a gap under the line.
-            let shown = |x: f64, y: f64| matches!(shades.iter().rev().find(|s| s.b.w.min(s.b.h) > 2.5 && inside(s.b, x, y)), Some(s) if s.fill != r.color);
+            let shown = |x: f64, y: f64| shaded.at(x, y).is_some_and(|fill| Some(fill) != r.color);
             let (x, y, off) = (r.b.x, r.b.y, 2.0 + r.b.w.min(r.b.h));
             // White padding has shading on one side at most.
             return (1..8)
@@ -421,8 +454,8 @@ pub(super) fn dress(table: &mut TableBuild, ys: Option<Vec<f64>>, strokes: &[Rul
     for (r, c, rs, cs, from, to) in tall {
         let row = |k: usize| BBox { x: xs[c], y: ys[k], w: xs[c + cs] - xs[c], h: ys[k + 1] - ys[k] };
         let Some(at) = (r..r + rs).find(|&k| from >= ys[k] - 2.0 && to <= ys[k + 1] + 2.0) else { continue };
-        let own = fill_of(&shades, row(at));
-        if (r..r + rs).all(|k| fill_of(&shades, row(k)) == own) {
+        let own = shaded.of(row(at));
+        if (r..r + rs).all(|k| shaded.of(row(k)) == own) {
             continue;
         }
         let pieces = std::mem::take(&mut table.rows[r][c].pieces);
@@ -436,9 +469,7 @@ pub(super) fn dress(table: &mut TableBuild, ys: Option<Vec<f64>>, strokes: &[Rul
         table.rows[at][c].pieces = pieces;
     }
     let bounds = BBox { x: xs[0], y: ys[0], w: xs[nc] - xs[0], h: ys[nr] - ys[0] };
-    // Word counts the border over a row in its least height and LibreOffice adds it on. Asking for
-    // the height without the border, and filling the rest with the text's own spacing, comes out
-    // right in both.
+    // Word adds the border over a row to its least height, so ask for the height without it.
     let tops: Vec<f64> = (0..nr).map(|r| across[r].iter().flatten().map(|s| s.width_pt).fold(0.0, f64::max)).collect();
     // A border lies below its row's edge, where the PDF's line lies across it.
     for (y, top) in ys.iter_mut().zip(&tops) {
@@ -465,7 +496,7 @@ pub(super) fn dress(table: &mut TableBuild, ys: Option<Vec<f64>>, strokes: &[Rul
                 most((c..c1).map(|k| across[r1][k]).collect()),
                 most((r..r1).map(|k| down[c][k]).collect()),
             ]);
-            cell.fill = fill_of(&shades, b);
+            cell.fill = shaded.of(b);
             if cell.text_direction.is_some() {
                 continue;
             }

@@ -32,6 +32,9 @@ function ensureReady(): Promise<unknown> {
   return ready
 }
 
+// Every request needs it, and the worker can start before one comes.
+ensureReady().catch(() => {})
+
 function replyBytes(id: number, bytes: Uint8Array) {
   const reply: ConvertWorkerResponse = { id, kind: 'bytes', bytes }
   self.postMessage(reply, [bytes.buffer])

@@ -307,6 +307,7 @@ export interface LayoutPicture {
   figure: boolean
 }
 
+/** Tablextract's row boundaries for the Word writer, in display points (`tableHints.ts`). */
 export interface TableHint {
   bbox: number[]
   drawn: boolean
@@ -315,8 +316,6 @@ export interface TableHint {
 }
 
 export interface PageLayout {
-  /** Tablextract row boundaries for the Word writer, in display points. */
-  tableHints?: TableHint[]
   width: number
   height: number
   fragments: LayoutFragment[]

@@ -3014,19 +3014,41 @@ fn border_element(side: &str, spec: Option<&BorderSpec>) -> Element {
     }
 }
 
-fn cell_origin(
+/// Cell margins as Word counts them: top, right, bottom and left in twentieths of a point.
+fn margin_twips(margins: Option<[f64; 4]>) -> [i64; 4] {
+    margins.unwrap_or([0.0, CELL_MARGIN, 0.0, CELL_MARGIN]).map(|v| Emu::from_points(v.max(0.0)).twips())
+}
+
+/// `name` (`tcMar` or `tblCellMar`) with the sides of `margins` that aren't the ones in `usual`.
+fn margins_element(name: &str, margins: [i64; 4], usual: [i64; 4]) -> Option<Element> {
+    let mut m = Element::new(ns::W, name);
+    for (side, k) in [("top", 0), ("left", 3), ("bottom", 2), ("right", 1)] {
+        if margins[k] != usual[k] {
+            m.push(Element::new(ns::W, side).with_attr(ns::W, "w", margins[k].to_string()).with_attr(ns::W, "type", "dxa"));
+        }
+    }
+    (!m.children.is_empty()).then_some(m)
+}
+
+/// What a cell's properties are made from.
+#[derive(Clone, PartialEq)]
+struct CellProps {
     width_twips: i64,
-    borders: Option<&[Option<BorderSpec>; 4]>,
-    margins: Option<[f64; 4]>,
+    borders: Option<[Option<BorderSpec>; 4]>,
+    margins: [i64; 4],
     text_direction: Option<&'static str>,
     at_foot: bool,
-) -> Origin {
-    if borders.is_none() && margins.is_none() && text_direction.is_none() {
+}
+
+/// A cell's properties in a table whose cells have the margins `usual`.
+fn cell_origin(cell: &CellProps, usual: [i64; 4]) -> Origin {
+    let margins = margins_element("tcMar", cell.margins, usual);
+    if cell.borders.is_none() && margins.is_none() && cell.text_direction.is_none() && !cell.at_foot {
         return Origin::default();
     }
     let mut tcpr = Element::new(ns::W, "tcPr")
-        .with_child(Element::new(ns::W, "tcW").with_attr(ns::W, "w", width_twips.max(0).to_string()).with_attr(ns::W, "type", "dxa"));
-    if let Some([top, right, bottom, left]) = borders {
+        .with_child(Element::new(ns::W, "tcW").with_attr(ns::W, "w", cell.width_twips.max(0).to_string()).with_attr(ns::W, "type", "dxa"));
+    if let Some([top, right, bottom, left]) = &cell.borders {
         let mut b = Element::new(ns::W, "tcBorders");
         b.push(border_element("top", top.as_ref()));
         b.push(border_element("left", left.as_ref()));
@@ -3034,21 +3056,13 @@ fn cell_origin(
         b.push(border_element("right", right.as_ref()));
         tcpr.push(b);
     }
-    if let Some([top, right, bottom, left]) = margins {
-        let mut m = Element::new(ns::W, "tcMar");
-        for (side, val) in [("top", top), ("left", left), ("bottom", bottom), ("right", right)] {
-            m.push(Element::new(ns::W, side).with_attr(ns::W, "w", Emu::from_points(val.max(0.0)).twips().to_string()).with_attr(
-                ns::W,
-                "type",
-                "dxa",
-            ));
-        }
-        tcpr.push(m);
+    if let Some(margins) = margins {
+        tcpr.push(margins);
     }
-    if at_foot {
+    if cell.at_foot {
         tcpr.push(Element::new(ns::W, "vAlign").with_attr(ns::W, "val", "bottom"));
     }
-    if let Some(dir) = text_direction {
+    if let Some(dir) = cell.text_direction {
         tcpr.push(Element::new(ns::W, "textDirection").with_attr(ns::W, "val", dir));
     }
     Origin::new(Element::new(ns::W, "tc").with_child(tcpr))
@@ -3084,6 +3098,26 @@ fn build_table(table: &TableBuild, words: &Vocabulary, geometry: &Geometry) -> T
             }
         })
         .collect();
+    // The margins most cells have go on the table, and cells alike share their properties: a table
+    // can have thousands.
+    let mut margins = std::collections::BTreeMap::new();
+    for cell in table.rows.iter().flatten().filter(|c| !c.covered) {
+        *margins.entry(margin_twips(cell.margins)).or_insert(0) += 1;
+    }
+    let usual = margins.into_iter().max_by_key(|m| m.1).map_or(margin_twips(None), |m| m.0);
+    let mut made: std::collections::VecDeque<(CellProps, Origin)> = std::collections::VecDeque::new();
+    let mut origin = |props: CellProps| {
+        if let Some((_, origin)) = made.iter().find(|m| m.0 == props) {
+            return origin.clone();
+        }
+        let origin = cell_origin(&props, usual);
+        if made.len() == 32 {
+            made.pop_back();
+        }
+        made.push_front((props, origin.clone()));
+        origin
+    };
+    let kept = keep_next();
     let rows = table
         .rows
         .iter()
@@ -3102,7 +3136,13 @@ fn build_table(table: &TableBuild, words: &Vocabulary, geometry: &Geometry) -> T
                         return Cell {
                             covered: true,
                             fill: cell.fill.map(Color::rgb),
-                            origin: cell_origin(width, cell.borders.as_ref(), None, None, false),
+                            origin: origin(CellProps {
+                                width_twips: width,
+                                borders: cell.borders,
+                                margins: usual,
+                                text_direction: None,
+                                at_foot: false,
+                            }),
                             blocks: if cell.borders.is_some() { vec![Block::Paragraph(empty)] } else { Vec::new() },
                             ..Default::default()
                         };
@@ -3116,7 +3156,7 @@ fn build_table(table: &TableBuild, words: &Vocabulary, geometry: &Geometry) -> T
                     };
                     if r_idx + 1 < table.rows.len() && table.bbox.h < 700.0 {
                         for paragraph in &mut paragraphs {
-                            paragraph.origin = keep_next();
+                            paragraph.origin = kept.clone();
                         }
                     }
                     let blocks = paragraphs.into_iter().map(Block::Paragraph).collect();
@@ -3126,15 +3166,15 @@ fn build_table(table: &TableBuild, words: &Vocabulary, geometry: &Geometry) -> T
                         row_span: cell.row_span.max(1),
                         covered: false,
                         fill: cell.fill.map(Color::rgb),
-                        origin: cell_origin(
+                        origin: origin(CellProps {
                             width_twips,
-                            cell.borders.as_ref(),
-                            cell.margins,
-                            cell.text_direction,
+                            borders: cell.borders,
+                            margins: margin_twips(cell.margins),
+                            text_direction: cell.text_direction,
                             // The text fills its cell, spacing and all. Where the space above it is
                             // left out, at the top of a page, it still lands in the right place.
-                            cell.look.is_some() && cell.text_direction.is_none(),
-                        ),
+                            at_foot: cell.look.is_some() && cell.text_direction.is_none(),
+                        }),
                     }
                 })
                 .collect(),
@@ -3183,6 +3223,9 @@ fn build_table(table: &TableBuild, words: &Vocabulary, geometry: &Geometry) -> T
         }
     }
     pr.push(Element::new(ns::W, "tblLayout").with_attr(ns::W, "type", "fixed"));
+    if let Some(margins) = margins_element("tblCellMar", usual, margin_twips(None)) {
+        pr.push(margins);
+    }
     Table { columns, rows, style: None, origin: Origin::new(Element::new(ns::W, "tbl").with_child(pr)) }
 }
 
@@ -3231,7 +3274,16 @@ fn build_callout(
         row_span: 1,
         covered: false,
         fill: callout.fill.map(Color::rgb),
-        origin: cell_origin(col_emu.twips(), Some(&callout.borders), Some([pad_t, pad_r, pad_b, pad_l]), callout.text_direction, false),
+        origin: cell_origin(
+            &CellProps {
+                width_twips: col_emu.twips(),
+                borders: Some(callout.borders),
+                margins: margin_twips(Some([pad_t, pad_r, pad_b, pad_l])),
+                text_direction: callout.text_direction,
+                at_foot: false,
+            },
+            margin_twips(None),
+        ),
     };
     let mut pr =
         Element::new(ns::W, "tblPr").with_child(Element::new(ns::W, "tblW").with_attr(ns::W, "w", "0").with_attr(ns::W, "type", "auto"));
