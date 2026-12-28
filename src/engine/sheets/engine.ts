@@ -791,8 +791,9 @@ export const PROTECTED = 'This sheet is protected, and doesn’t allow that. You
 const GUARDED: Record<string, SheetPart | null> = {
   format: 'formatCells', paintFormat: 'formatCells', setConditional: 'formatCells', deleteConditional: 'formatCells',
   columnWidth: 'formatColumns', fitColumns: 'formatColumns', rowHeight: 'formatRows', deleteVisibleRows: 'deleteRows',
-  sort: 'sort', setFilter: 'autoFilter', clearFilter: 'autoFilter', reapplyFilter: 'autoFilter',
-  setLink: 'insertHyperlinks', linkTip: 'insertHyperlinks', linkTyped: 'insertHyperlinks',
+  sort: 'sort', // (The engine looks at which cells move.)
+  setFilter: 'autoFilter', clearFilter: 'autoFilter', reapplyFilter: 'autoFilter',
+  linkTyped: 'insertHyperlinks',
   comment: 'objects', addChart: 'objects', setChart: 'objects', moveChart: 'objects', deleteChart: 'objects',
   groupLines: null, foldGroup: null, showLevels: null, clearOutline: null, setSummary: null, merge: null,
   toggleFilter: null, createTable: null, setValidation: null, clearValidation: null,
@@ -801,7 +802,7 @@ const GUARDED: Record<string, SheetPart | null> = {
 /** The commands whose callers say why they didn't run, or needn't. */
 const SAYS_WHY = new Set(['sort', 'toggleFilter', 'createTable', 'linkTyped', 'comment', 'setLink', 'setConditional', 'deleteConditional', 'setValidation', 'clearValidation', 'setFilter', 'clearFilter', 'reapplyFilter', 'hideLines'])
 /** Those that change nothing themselves, or go back over what others changed. */
-const NO_CHANGE = new Set(['select', 'undo', 'redo', 'beginGroup', 'endGroup', 'copyFormat', 'cut'])
+const NO_CHANGE = new Set(['select', 'protect', 'undo', 'redo', 'beginGroup', 'endGroup', 'copyFormat', 'cut'])
 /** Those that can take away what a slicer picks from. */
 const TAKES_AWAY = new Set(['shiftRows', 'shiftCols', 'deleteVisibleRows', 'deleteSheet'])
 const WHOLE = { r0: 0, c0: 0, r1: 1_048_575, c1: 16_383 }
@@ -921,6 +922,11 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
       this.askSlicers({ slicer: 'hold' })
     }
     const out = JSON.parse(this.doc.command(JSON.stringify(cmd))) as T
+    // It works out itself which cells it fills.
+    if (out === false && (cmd.cmd === 'autofill' || cmd.cmd === 'autofillDoubleClick')) {
+      const { source, target } = cmd as unknown as { source: typeof WHOLE; target?: typeof WHOLE }
+      if (this.isLocked(cmd.sheet as number, target ?? { ...source, r0: source.r1 + 1, r1: source.r1 + 1 })) this.onRefused?.(PROTECTED)
+    }
     if (slicers) {
       if (TAKES_AWAY.has(cmd.cmd)) this.askSlicers({ slicer: 'tidy' })
       this.askSlicers({ slicer: 'settle' })
@@ -1293,8 +1299,10 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
       case 'clear':
       case 'cut':
         return locked(c.range)
-      case 'autofill':
-        return locked(c.target)
+      case 'setLink':
+        return needs('insertHyperlinks') ?? locked(c.range)
+      case 'linkTip':
+        return needs('insertHyperlinks') ?? locked({ r0: c.row, c0: c.col, r1: c.row, c1: c.col })
       case 'hideLines':
         return needs(c.rows ? 'formatRows' : 'formatColumns')
       case 'shiftRows':
@@ -1303,8 +1311,6 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
         return c.n > 0 ? needs('insertColumns') : (needs('deleteColumns') ?? lines(false, c.at, c.at - c.n - 1))
       case 'deleteVisibleRows':
         return needs('deleteRows') ?? lines(true, c.from, c.to)
-      case 'sort':
-        return needs('sort') ?? locked(c.range)
       default:
         return c.cmd in GUARDED ? needs(GUARDED[c.cmd]) : null
     }

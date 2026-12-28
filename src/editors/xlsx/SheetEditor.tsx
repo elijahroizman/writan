@@ -1485,7 +1485,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       const what = rows ? 'rows' : 'columns'
       return [
         { label: `Hide ${what}`, icon: <EyeOff size={14} />, disabled: rows ? allRows : allCols, onSelect: () => tell(`Can’t hide these ${what}`, { cmd: 'hideLines', sheet, rows, from, to, hide: true }) },
-        { label: `Show hidden ${what}`, icon: <Eye size={14} />, disabled: !g.hidesAny(rows, from, to), onSelect: () => run({ cmd: 'hideLines', sheet, rows, from, to, hide: false }) },
+        { label: `Show hidden ${what}`, icon: <Eye size={14} />, disabled: !g.hidesAny(rows, from, to), onSelect: () => tell(`Can’t show these ${what}`, { cmd: 'hideLines', sheet, rows, from, to, hide: false }) },
         ...groupItems(rows, from, to),
       ]
     }
@@ -1872,6 +1872,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         onNext={() => stepFind(1)}
         onPrev={() => stepFind(-1)}
         onReplace={(by) => {
+          const [on, r, c] = matches.current.subarray(matchIndex * 3)
+          if (matchIndex < matchCount && engine.isLocked(on, { r0: r, c0: c, r1: r, c1: c })) return engine.onRefused?.(PROTECTED)
           run({ cmd: 'replaceMatch', index: matchIndex, text: by })
           runFind(query.current, matchIndex)
         }}

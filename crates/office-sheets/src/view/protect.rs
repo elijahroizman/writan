@@ -2,7 +2,7 @@
 //! run a command (`protectionRefuses` in `src/engine/sheets/engine.ts`), as the engine itself moves formulas in locked cells
 //! when rows go in elsewhere, and works them out.
 
-use office_core::model::{CellRef, Range, Sheet};
+use office_core::model::{CellRef, Document, Range, Sheet};
 use office_core::units::parse_bool;
 use office_core::xml::{ns, Element};
 use serde::{Deserialize, Serialize};
@@ -70,6 +70,11 @@ fn allows(p: &Element, part: &str) -> bool {
     !p.attr(part).and_then(parse_bool).unwrap_or(closed)
 }
 
+pub(crate) fn hides_formula(doc: &Document, sheet: usize, at: CellRef) -> bool {
+    crate::sheet(doc, sheet)
+        .is_some_and(|s| markup(s).is_some() && crate::excel(doc).is_some_and(|x| x.styles.hides(super::lines::style_at(s, at))))
+}
+
 /// The ranges everyone can edit though their cells are locked: those that take no password and name no people.
 fn open_ranges(s: &Sheet) -> Vec<Range> {
     let list = s.origin.get().and_then(|o| o.child(ns::X, "protectedRanges"));
@@ -100,15 +105,26 @@ impl SheetsView {
     pub fn locked_in(&self, sheet: usize, range: Range) -> bool {
         let Some(s) = self.sheets().get(sheet).filter(|s| markup(s).is_some()) else { return false };
         let locked = self.locks(sheet);
-        // Past the cells in use, a column is locked all the way down or not at all, and so is a row across.
+        if range.start == range.end {
+            return locked(range.start);
+        }
+        // Past the cells in use, what's locked changes only where a formatted column or an open range starts or ends.
         let used = super::lines::end_of_use(s).unwrap_or(CellRef::new(0, 0));
-        let styled = super::lines::column_styles(s).map(|c| c.1 + 1).filter(|&c| c < crate::MAX_COLS).max().unwrap_or(0);
-        let rows = s.rows.last().map_or(0, |r| r.index).max(used.row) + 1;
-        let cols = used.col.max(styled) + 1;
-        let last = (range.end.row.min(rows.max(range.start.row)), range.end.col.min(cols.max(range.start.col)));
-        (range.start.row..=last.0).any(|r| (range.start.col..=last.1).any(|c| locked(CellRef::new(r, c))))
-            // An open range can end past them.
-            || !open_ranges(s).is_empty() && locked(range.end)
+        let last_row = s.rows.last().map_or(0, |r| r.index).max(used.row);
+        let (mut rows, mut cols) = (Vec::new(), Vec::new());
+        for r in open_ranges(s) {
+            rows.extend([r.start.row, r.end.row.saturating_add(1)]);
+            cols.extend([r.start.col, r.end.col.saturating_add(1)]);
+        }
+        cols.extend(super::lines::column_styles(s).flat_map(|c| [c.0, c.1 + 1]));
+        let lines = |from: u32, to: u32, used: u32, edges: Vec<u32>| -> Vec<u32> {
+            let mut out: Vec<u32> = (from..=to.min(used.saturating_add(1).max(from))).collect();
+            out.extend(edges.into_iter().filter(|e| (from..=to).contains(e)));
+            out
+        };
+        let rows = lines(range.start.row, range.end.row, last_row, rows);
+        let cols = lines(range.start.col, range.end.col, used.col, cols);
+        rows.iter().any(|&r| cols.iter().any(|&c| locked(CellRef::new(r, c))))
     }
 
     /// Leaves out the cells a protected sheet locks.
@@ -121,9 +137,12 @@ impl SheetsView {
 
     /// Whether a cell's formula is kept from people.
     pub(super) fn hides_formula(&self, sheet: usize, at: CellRef) -> bool {
-        self.sheets()
-            .get(sheet)
-            .is_some_and(|s| markup(s).is_some() && crate::excel(&self.doc).is_some_and(|x| x.styles.hides(super::lines::style_at(s, at))))
+        hides_formula(&self.doc, sheet, at)
+    }
+
+    /// Whether the sheet lets links go in.
+    pub(super) fn takes_links(&self, sheet: usize) -> bool {
+        self.sheets().get(sheet).and_then(markup).is_none_or(|p| allows(p, "insertHyperlinks"))
     }
 
     pub fn password_check(&self, sheet: usize) -> Option<PasswordCheck> {
@@ -164,6 +183,8 @@ impl SheetsView {
             Ok(())
         })?;
         self.history.forget();
+        // FORMULATEXT doesn't tell what's hidden.
+        self.recalculate();
         Ok(())
     }
 
@@ -177,7 +198,7 @@ impl SheetsView {
         let any = allows(p, "selectUnlockedCells");
         let locked = self.locks(sheet);
         let open = |(r, c): (u32, u32)| any && !locked(CellRef::new(r, c));
-        let end = super::lines::end_of_use(&self.sheets()[sheet]).unwrap_or(CellRef::new(0, 0));
+        let end = || super::lines::end_of_use(&self.sheets()[sheet]).unwrap_or(CellRef::new(0, 0));
         let to = if anchor != focus {
             let (a, b) =
                 (CellRef::new(anchor.0.min(focus.0), anchor.1.min(focus.1)), CellRef::new(anchor.0.max(focus.0), anchor.1.max(focus.1)));
@@ -185,9 +206,11 @@ impl SheetsView {
         } else if open(focus) {
             Some((focus, focus))
         } else if sheet != now.sheet {
+            let end = end();
             let first = (0..=end.row).flat_map(|r| (0..=end.col).map(move |c| (r, c))).find(|&at| open(at)).unwrap_or((0, 0));
             Some((first, first))
         } else {
+            let end = end();
             let step = (i64::from(focus.0) - i64::from(now.focus.0), i64::from(focus.1) - i64::from(now.focus.1));
             let on =
                 |n: i64| Some((u32::try_from(i64::from(focus.0) + step.0 * n).ok()?, u32::try_from(i64::from(focus.1) + step.1 * n).ok()?));
@@ -249,6 +272,46 @@ mod tests {
         assert_eq!(v.cell_info(1, at("A1")).input, "160");
         v.protect(0, &ProtectionDraft::default()).unwrap();
         assert!(v.protection(0).is_none() && v.cell_info(0, at("B2")).input == "=B1*20");
+    }
+
+    #[test]
+    fn what_a_formula_says_stays_hidden_from_others() {
+        let mut v = form();
+        v.add_sheet();
+        v.set_input(1, at("A1"), "=FORMULATEXT(Sheet1!B2)");
+        assert_eq!(v.cell_info(1, at("A1")).display, "=B1*20");
+        v.format(0, r("C2:C4"), &FormatPatch { locked: Some(false), ..Default::default() });
+        v.protect(0, &ProtectionDraft { on: true, ..Default::default() }).unwrap();
+        assert_eq!(v.cell_info(1, at("A1")).display, "#N/A");
+        // Filled on, it's what it came to, in the format that's there.
+        assert!(v.autofill(0, r("B2"), r("B2:C2")));
+        let filled = v.cell_info(0, at("C2"));
+        assert!(filled.input == "160" && !filled.locked, "{filled:?}");
+    }
+
+    #[test]
+    fn gaps_between_open_ranges_are_locked() {
+        let mut v = form();
+        v.change_rules(0, |root| {
+            let open = |a: &str| Element::new(ns::X, "protectedRange").with_attr("", "sqref", a).with_attr("", "name", "Open");
+            root.place(Element::new(ns::X, "protectedRanges").with_child(open("A100:A101")).with_child(open("A103")), WORKSHEET);
+            Ok(())
+        })
+        .unwrap();
+        v.protect(0, &ProtectionDraft { on: true, ..Default::default() }).unwrap();
+        assert!(!v.locked_in(0, r("A100:A101")) && !v.locked_in(0, r("A103")) && v.locked_in(0, r("A100:A103")));
+    }
+
+    #[test]
+    fn painted_formats_and_sorts_leave_what_is_locked() {
+        let mut v = form();
+        v.protect(0, &ProtectionDraft { on: true, allows: vec!["formatCells".into(), "sort".into()], ..Default::default() }).unwrap();
+        let look = v.read_look(0, r("B1"), true).unwrap();
+        assert!(v.give_look(0, r("B2"), &look, true));
+        let info = v.cell_info(0, at("B2"));
+        assert!(info.locked && info.hidden);
+        let key = super::super::SortKey { col: 1, desc: true };
+        assert!(v.sort(0, r("B1"), &[key], Some(false)).is_err(), "the cells beside it are locked");
     }
 
     #[test]
