@@ -445,6 +445,16 @@ fn a_shape_picked_in_a_group_is_the_one_keys_and_changes_go_to() {
         let word = serde_json::to_string(&[Block::Paragraph(Default::default())]).unwrap();
         v.paste("", Some(&word));
         assert!(body(&mut v).contains("name=\"Right\""));
+        v.undo();
+        // Nor is the group what's pasted or put in goes in place of.
+        v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+        v.pick_anchored(0);
+        assert!(act(&mut v, json!({ "do": "pick", "part": 0 })));
+        v.insert_image(PNG, "image/png", 8.0, 8.0);
+        assert!(body(&mut v).contains("name=\"Right\"") && body(&mut v).contains("pic:pic"));
+        v.undo();
+        v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+        v.pick_anchored(0);
         // The caret of the other's text is where the text is.
         assert!(act(&mut v, json!({ "do": "pick", "part": 1 })));
         v.insert_text("x");
@@ -488,6 +498,17 @@ fn a_picked_shape_is_followed_when_someone_else_changes_the_group() {
     assert!(!act(&mut room.views[0], red));
     room.views[0].delete_forward(false);
     assert!(body(&mut room.views[0]).contains("name=\"Right\""));
+}
+
+#[test]
+fn a_shape_without_a_name_can_be_typed_in() {
+    let (mut v, _) = open(&group(0).replace(r#"<wps:cNvPr id="1100" name="Right"/>"#, ""));
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+    v.pick_anchored(0);
+    assert!(act(&mut v, json!({ "do": "pick", "part": 1 })) && act(&mut v, json!({ "do": "text" })));
+    v.insert_text("a");
+    v.insert_text("b");
+    assert!(body(&mut v).contains(">Inab<"));
 }
 
 #[test]
