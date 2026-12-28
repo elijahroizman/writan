@@ -620,8 +620,14 @@ fn recovery_after_sharing_takes_a_new_copy_when_a_comments_paragraph_changes() {
             office_engine::collab::JournalTake::Invalidated => assert!(new_copy, "{what} needs no copy"),
             office_engine::collab::JournalTake::Delta(op) => {
                 assert!(!new_copy, "{what} needs a new copy");
+                // The page has it keep the file's comments before the edits come back.
                 let mut back = WordView::open(&copy).unwrap();
+                back.comments_start();
+                let version = back.comments_version();
                 assert!(back.recovery_apply(&op), "{what} is lost");
+                let (now, then) = (back.comments().unwrap(), v.comments().unwrap());
+                assert_eq!((&now[0]["at"][0][0], &now[0]["text"]), (&then[0]["at"][0][0], &then[0]["text"]), "{what}");
+                assert!(back.comments_version() > version, "{what}");
                 assert!(marks(&back)["0"].whole);
             }
             office_engine::collab::JournalTake::Empty => panic!("{what} isn't kept"),
