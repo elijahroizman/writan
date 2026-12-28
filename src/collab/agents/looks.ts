@@ -1,10 +1,10 @@
 // Fills, lines and effects as agents give them, for the shapes of any document: a color, or an object for more.
 
 import { CELL_PATTERNS, FROM, opacityOf, PATTERNS, REFLECTIONS, SHADOWS, withOpacity } from '../../editors/shapes/looks'
-import { SHAPE_GROUPS } from '../../editors/shapes/shapes'
+import { LINES, SHAPE_GROUPS } from '../../editors/shapes/shapes'
 import type { ThemeColors } from '../../lib/themeColors'
 import type { EffectsLook, FillLook, GradientLook, HeadLook, LooksPatch } from '../../engine/looks'
-import { type Args, num, pickedColor, str, ToolError } from './common'
+import { type Args, bool, num, pickedColor, str, ToolError } from './common'
 
 export const KIND = 'rectangle, rounded rectangle, oval, triangle, diamond, star, arrow, line, or any other of Office’s preset shapes by its name in the file, like "hexagon", "chevron", "wedgeRoundRectCallout", "flowChartDecision" or "bentConnector3".'
 
@@ -163,7 +163,59 @@ export function presetOf(e: { doc: { shapeOutlines(w: number, h: number): string
   const found =
     Object.entries(SHAPES).find(([word]) => same(word))?.[1] ??
     Object.keys(JSON.parse(e.doc.shapeOutlines(9, 9) ?? '{}')).find(same) ??
-    SHAPE_GROUPS.flatMap((g) => g.shapes).find((s) => same(s.label))?.preset
+    [...SHAPE_GROUPS, LINES].flatMap((g) => g.shapes).find((s) => same(s.label))?.preset
   if (!found) throw new ToolError(`Writan has no shape “${kind}”. Give ${KIND}`)
   return found
+}
+
+export interface TextPatch {
+  fontFamily?: string
+  fontSize?: number
+  bold?: boolean
+  italic?: boolean
+  underline?: boolean
+  strikethrough?: boolean
+  color?: string
+  align?: 'left' | 'center' | 'right' | 'justify'
+  script?: string
+  highlight?: string
+  lineSpacing?: number
+  spaceBefore?: number
+  spaceAfter?: number
+}
+
+/** What `TEXT_FORMAT`'s arguments ask for. */
+export function textPatch(args: Args, theme: ThemeColors = []): TextPatch {
+  const p: TextPatch = {}
+  const font = str(args, 'font')
+  if (font) p.fontFamily = font
+  const size = num(args, 'size')
+  if (size !== undefined) {
+    if (size < 1 || size > 400) throw new ToolError('Give a font size in points, from 1 to 400.')
+    p.fontSize = size
+  }
+  for (const k of ['bold', 'italic', 'underline', 'strikethrough'] as const) {
+    const v = bool(args, k)
+    if (v !== undefined) p[k] = v
+  }
+  const color = str(args, 'color')
+  if (color) p.color = pickedColor(color, 'The color', theme)
+  const align = str(args, 'align')
+  if (align) {
+    if (!['left', 'center', 'right', 'justify'].includes(align)) throw new ToolError('align is left, center, right or justify.')
+    p.align = align as TextPatch['align']
+  }
+  const script = str(args, 'script')
+  if (script) {
+    if (!['super', 'sub', 'none'].includes(script)) throw new ToolError('script is super, sub or none.')
+    p.script = script
+  }
+  const highlight = str(args, 'highlight')
+  if (highlight) p.highlight = highlight.trim().toLowerCase() === 'none' ? 'none' : pickedColor(highlight, 'The highlight', theme)
+  for (const [k, name, least, most] of [['lineSpacing', 'line_spacing', 0.1, 10], ['spaceBefore', 'space_before', 0, 1584], ['spaceAfter', 'space_after', 0, 1584]] as const) {
+    const v = num(args, name)
+    if (v !== undefined && (v < least || v > most)) throw new ToolError(`${name} is from ${least} to ${most}.`)
+    if (v !== undefined) p[k] = v
+  }
+  return p
 }

@@ -353,8 +353,9 @@ const sheetsSplit = {
   output: 'office_sheets_on_demand.wasm',
   source: join(crates, 'office-sheets/src/view/on_demand.rs'),
   entries: 'office_sheets::view::on_demand::split::',
-  // Not all of `draw`: what reads a color or a fill for text is called through a table, and stays.
-  moved: ['office_slides::view::draw::Drawer>::', 'office_slides::view::draw::paint', 'office_sheets::view::controls::', 'office_sheets::view::pivot::', 'office_sheets::view::slicers::', 'office_sheets::view::SheetsView>::read_look', 'office_sheets::view::SheetsView>::give_look', 'office_sheets::view::SheetsView>::paint_rest', 'office_sheets::view::SheetsView>::paint_rules', 'office_sheets::view::SheetsView>::copy_rules', 'office_engine::geometry::preset', 'office_engine::geometry::read_table', 'office_engine::geometry::Definition>::'],
+  // Not all of `draw` and `geometry`: what reads a color or a fill for text, and works out a shape's points, is called
+  // through a table, and stays.
+  moved: ['office_slides::view::draw::Drawer>::', 'office_slides::view::draw::paint', 'office_sheets::view::controls::', 'office_sheets::view::pivot::', 'office_sheets::view::slicers::', 'office_sheets::view::SheetsView>::read_look', 'office_sheets::view::SheetsView>::give_look', 'office_sheets::view::SheetsView>::paint_rest', 'office_sheets::view::SheetsView>::paint_rules', 'office_sheets::view::SheetsView>::copy_rules', 'office_engine::geometry::preset', 'office_engine::geometry::read_table', 'office_engine::geometry::Definition>::from_table'],
   data: [join(crates, 'office-engine/src/geometry/presets.dat'), join(crates, 'office-sheets/src/view/pivot/styles.dat')],
 }
 const wordJobs = [makeJob('office-word-wasm', 'src/engine/wasm', [...sharedCrates, ...word], reset, { split: wordSplit })]

@@ -751,6 +751,65 @@
   cursor: grab;
 }
 
+.sg-frame .sg-handle.adjust {
+  background: #ffd43b;
+  cursor: pointer;
+}
+
+.sg-adjusts,
+.sg-adjusts svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.sg-adjusts path {
+  fill: none;
+  stroke: var(--accent, #4f8cff);
+}
+
+/* The shape being written in: its text's selection and caret, as on a slide. */
+.sg-writing {
+  position: absolute;
+  z-index: 2;
+  outline: 1.5px dashed var(--accent, #4f8cff);
+  cursor: text;
+}
+
+.sg-writing-marks {
+  position: absolute;
+  inset: 0;
+}
+
+.sg-text-sel {
+  position: absolute;
+  background: color-mix(in srgb, var(--accent, #4f8cff) 30%, transparent);
+  pointer-events: none;
+}
+
+.sg-text-caret {
+  position: absolute;
+  width: 1.5px;
+  margin-left: -0.75px;
+  background: var(--accent, #4f8cff);
+  pointer-events: none;
+}
+
+.sg-text-input {
+  position: absolute;
+  width: 1px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  background: transparent;
+  color: transparent;
+  caret-color: transparent;
+}
+
 .sg-shape-keys {
   position: absolute;
   width: 1px;

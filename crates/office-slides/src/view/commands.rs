@@ -1046,8 +1046,10 @@ impl SlidesView {
             let mut xf = fr.shape.xfrm.clone().unwrap_or_else(|| xfrm_of(&b));
             xf.x = px_emu(x);
             xf.y = px_emu(y);
-            xf.width = px_emu(w.max(1.0));
-            xf.height = px_emu(h.max(1.0));
+            // A line can be level.
+            let least = if matches!(fr.content, FrameContent::Shape { connector: true, .. }) { 0.0 } else { 1.0 };
+            xf.width = px_emu(w.max(least));
+            xf.height = px_emu(h.max(least));
             xf.rotation = Angle::from_degrees(((rot % 360.0) + 360.0) % 360.0);
             if let FrameContent::Group { .. } = fr.content {
                 // The children's space stays; the group stretches it over the new box.

@@ -11,6 +11,7 @@ use office_core::formats::xlsx::shapes;
 use office_core::model::{ChartAnchor, Moves, Origin, SheetPicture};
 use office_core::opc::Package;
 use office_core::xml::{Element, Node};
+use office_engine::merge;
 use serde::{Deserialize, Serialize};
 
 use super::{CStep, SheetsView, Shift};
@@ -41,6 +42,26 @@ pub struct ShapeChange {
 impl ShapeChange {
     pub(super) fn inverse(&self) -> ShapeChange {
         ShapeChange { id: self.id, from: self.to.clone(), to: self.from.clone(), lifted: self.lifted, follows: self.follows }
+    }
+
+    /// Whether these make several shapes one, or take one apart.
+    pub(super) fn regroups(changes: &[ShapeChange]) -> bool {
+        changes.iter().any(|c| c.to.is_none()) && changes.iter().any(|c| c.from.is_none())
+    }
+
+    /// Goes on with `next`, a change to the same shape's text or look right after this one.
+    pub(super) fn absorb(&mut self, next: &ShapeChange) -> bool {
+        let (Some(was), Some(is), Some(to)) = (&self.to, &next.from, &next.to) else { return false };
+        let goes_on = self.id == next.id
+            && was.picture.anchor == is.picture.anchor
+            && was.picture.xml.id() == is.picture.xml.id()
+            && was.over == is.over;
+        if goes_on {
+            self.to = Some(to.clone());
+            self.lifted |= next.lifted;
+            self.follows &= next.follows;
+        }
+        goes_on
     }
 
     fn sides(&mut self) -> impl Iterator<Item = &mut SheetPicture> {
@@ -106,9 +127,22 @@ pub(super) fn shift(p: &mut SheetPicture, rows: bool, at: u32, n: i64) {
     }
 }
 
+/// Markup without where namespaces are declared, which differs with where it's from and means nothing.
+fn undeclared(mut el: Element) -> Element {
+    el.attrs.retain(|a| !a.is_ns_decl());
+    el.elements_mut().for_each(|e| *e = undeclared(std::mem::replace(e, Element::new("", ""))));
+    el
+}
+
+/// A shape's markup, for merging.
+fn alone(pkg: Option<&Package>, p: &SheetPicture) -> Option<Element> {
+    shapes::markup(pkg, p).map(undeclared)
+}
+
 /// Whether two of one shape look the same, as far as their own markup says.
 fn looks_same(a: &SheetPicture, b: &SheetPicture) -> bool {
-    a.xml.id() == b.xml.id() || matches!((a.xml.get(), b.xml.get()), (Some(a), Some(b)) if a.same_content(b))
+    a.xml.id() == b.xml.id()
+        || matches!((a.xml.get(), b.xml.get()), (Some(a), Some(b)) if a.same_content(b) || undeclared(a.clone()).same_content(&undeclared(b.clone())))
 }
 
 /// What each of these holds one of, in the order they go in. Elsewhere, two people's changes to one part don't mix.
@@ -138,6 +172,26 @@ fn merged(base: &Element, ours: &Element, theirs: &Element, back: bool) -> Eleme
     }
     if base.same_content(theirs) {
         return ours.clone();
+    }
+    // Text goes by letter, or by paragraph where both changed the same, unless one of them put in or took out some.
+    if theirs.local == "txBody" && [base, ours, theirs].iter().all(|e| e.elements().any(|e| e.local == "p")) {
+        let part = |e: &Element, text: bool| Element {
+            children: e.children.iter().filter(|n| matches!(n, Node::Element(c) if (c.local == "p") == text)).cloned().collect(),
+            ..e.clone()
+        };
+        let mut out = merged(&part(base, false), &part(ours, false), &part(theirs, false), back);
+        let [b, o, t] = [base, ours, theirs].map(|e| part(e, true));
+        let (first, second) = if back { (&o, &t) } else { (&t, &o) };
+        let text = merge::drawing_text(&b, first, second).unwrap_or_else(|| {
+            let mut text = first.clone();
+            if [&b, second].iter().all(|e| e.children.len() == text.children.len()) {
+                let each = b.elements().zip(o.elements()).zip(t.elements());
+                text.children = each.map(|((b, o), t)| Node::Element(merged(b, o, t, back))).collect();
+            }
+            text
+        });
+        out.children.extend(text.children);
+        return out;
     }
     let slots = slots(&theirs.local).filter(|slots| {
         let slot = |c: &Element| slots.iter().position(|s| s.contains(&c.local.as_str()));
@@ -184,6 +238,15 @@ fn merged(base: &Element, ours: &Element, theirs: &Element, back: bool) -> Eleme
     out
 }
 
+/// Calls `f` with the shape numbered `id` in a group's markup. Whether there's one.
+fn change_inside(el: &mut Element, id: u32, f: &mut dyn FnMut(&mut Element)) -> bool {
+    if shapes::properties(el).and_then(|p| p.attr("id")).and_then(|i| i.parse().ok()) == Some(id) {
+        f(el);
+        return true;
+    }
+    el.elements_mut().any(|e| change_inside(e, id, f))
+}
+
 /// What changes to shapes meet.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum With {
@@ -199,11 +262,39 @@ pub(super) enum With {
 pub(super) fn put(pkg: Option<&Package>, pictures: &mut Vec<SheetPicture>, changes: &[ShapeChange], with: With) -> Vec<ShapeChange> {
     let back = with == With::Later;
     let before = pictures.clone();
+    let find = |list: &[SheetPicture], id: u32| list.iter().position(|p| p.id == id);
+    let gone = || changes.iter().filter_map(|c| c.from.as_ref().filter(|_| c.to.is_none()));
+    // Shapes made one, or taken apart: half of that would leave some of them twice, or none.
+    if ShapeChange::regroups(changes) {
+        let as_was = |p: &SheetPicture, was: &SheetPicture| was.anchor == p.anchor && looks_same(was, p);
+        if !gone().all(|was| find(pictures, was.picture.id).is_some_and(|i| !back || as_was(&pictures[i], &was.picture))) {
+            return Vec::new();
+        }
+    }
+    // What someone else did to one since goes into the group with it.
+    let theirs: Vec<(Element, Element, u32)> = gone()
+        .filter(|_| with != With::Written)
+        .filter_map(|was| {
+            let live = &pictures[find(pictures, was.picture.id)?];
+            (!looks_same(&was.picture, live)).then(|| Some((alone(pkg, &was.picture)?, alone(pkg, live)?, live.id)))?
+        })
+        .collect();
     let mut lifted: Vec<(usize, Option<u32>, SheetPicture)> = Vec::new();
     for c in changes {
-        let at = pictures.iter().position(|p| p.id == c.id);
+        let at = find(pictures, c.id);
         match (&c.from, &c.to, at) {
-            (None, Some(to), None) => lifted.push((to.at, to.over, to.picture.clone())),
+            (None, Some(to), None) => {
+                let mut p = to.picture.clone();
+                if let Some(mut xml) = p.xml.get().filter(|_| !theirs.is_empty()).cloned() {
+                    xml = undeclared(xml);
+                    for (was, live, id) in &theirs {
+                        change_inside(&mut xml, *id, &mut |el| *el = merged(was, live, el, back));
+                    }
+                    shapes::describe(&mut p, &xml);
+                    p.xml = Origin::new(xml);
+                }
+                lifted.push((to.at, to.over, p));
+            }
             (Some(from), None, Some(i)) => {
                 let (was, live) = (&from.picture, &pictures[i]);
                 let same = || (was.anchor, was.moves, was.front) == (live.anchor, live.moves, live.front) && looks_same(was, live);
@@ -226,7 +317,7 @@ pub(super) fn put(pkg: Option<&Package>, pictures: &mut Vec<SheetPicture>, chang
                     *p = is.clone();
                     (p.anchor, p.moves, p.front, p.source) = kept;
                     if with != With::Written && !looks_same(was, &live) {
-                        let sides = [was, &live, is].map(|p| shapes::markup(pkg, p));
+                        let sides = [was, &live, is].map(|p| alone(pkg, p));
                         if let [Some(was), Some(live), Some(is)] = sides {
                             let both = merged(&was, &live, &is, back);
                             shapes::describe(p, &both);
@@ -246,6 +337,18 @@ pub(super) fn put(pkg: Option<&Package>, pictures: &mut Vec<SheetPicture>, chang
                     let mut p = pictures.remove(i);
                     p.front = is.front;
                     lifted.push((to.at, to.over, p));
+                }
+            }
+            // Someone grouped it since: how it looks changes in there.
+            (Some(from), Some(to), None) if !looks_same(&from.picture, &to.picture) => {
+                let sides = [&from.picture, &to.picture].map(|p| alone(pkg, p));
+                let [Some(was), Some(is)] = sides else { continue };
+                for p in pictures.iter_mut() {
+                    let Some(mut xml) = p.xml.get().filter(|xml| xml.local == "grpSp").cloned().map(undeclared) else { continue };
+                    if change_inside(&mut xml, c.id, &mut |el| *el = merged(&was, el, &is, back)) {
+                        shapes::describe(p, &xml);
+                        p.xml = Origin::new(xml);
+                    }
                 }
             }
             _ => {}
@@ -321,26 +424,36 @@ pub(super) fn changes_between(before: &[SheetPicture], after: &[SheetPicture], l
     out
 }
 
+/// More about a change to shapes.
+#[derive(Clone, Copy, Default)]
+pub(super) struct How<'a> {
+    /// It joins the last change if that was of the same kind, as typing does.
+    pub kind: Option<&'static str>,
+    /// As [`ShapeChange::follows`].
+    pub follows: bool,
+    /// As for [`changes_between`].
+    pub lifted: &'a [u32],
+}
+
 impl SheetsView {
     /// Changes a sheet's pictures and shapes as one step. Whether any changed.
     pub(super) fn change_shapes(&mut self, sheet: usize, f: impl FnOnce(&mut Vec<SheetPicture>)) -> bool {
-        self.change_shapes_as(sheet, false, &[], f)
+        self.change_shapes_as(sheet, How::default(), f)
     }
 
-    /// `lifted` as for [`changes_between`].
-    pub(super) fn change_shapes_as(&mut self, sheet: usize, follows: bool, lifted: &[u32], f: impl FnOnce(&mut Vec<SheetPicture>)) -> bool {
+    pub(super) fn change_shapes_as(&mut self, sheet: usize, how: How, f: impl FnOnce(&mut Vec<SheetPicture>)) -> bool {
         let sel = self.sel;
         let Some(s) = self.sheets_mut().get_mut(sheet) else { return false };
         let before = s.pictures.clone();
         f(&mut s.pictures);
         settle(&mut s.pictures);
-        let mut shapes = changes_between(&before, &s.pictures, lifted);
-        shapes.iter_mut().for_each(|c| c.follows = follows);
+        let mut shapes = changes_between(&before, &s.pictures, how.lifted);
+        shapes.iter_mut().for_each(|c| c.follows = how.follows);
         if shapes.is_empty() {
             return false;
         }
         self.changed(Some(sheet));
-        self.record_step(CStep::Shapes { sheet, shapes }, sel);
+        self.record_as(vec![CStep::Shapes { sheet, shapes }], sel, how.kind);
         true
     }
 
@@ -388,7 +501,7 @@ impl SheetsView {
                 }
             }
             if !now.is_empty() {
-                self.change_shapes_as(sheet, true, &[], |all| {
+                self.change_shapes_as(sheet, How { follows: true, ..How::default() }, |all| {
                     for (id, anchor) in now {
                         all.iter_mut().filter(|p| p.id == id).for_each(|p| p.anchor = anchor);
                     }

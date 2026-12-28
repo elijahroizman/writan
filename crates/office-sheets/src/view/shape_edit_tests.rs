@@ -249,6 +249,8 @@ fn shapes_are_there_after_a_crash() {
         json!({ "shape": "delete", "ids": [2] }),
         json!({ "shape": "delete", "ids": [3] }),
         json!({ "shape": "picture", "media": "new", "name": "", "x": 0.0, "y": 0.0, "w": 10.0, "h": 10.0 }),
+        json!({ "shape": "new", "preset": "ellipse", "x": 8.0, "y": 8.0, "w": 96.0, "h": 40.0, "text": "Hello" }),
+        json!({ "shape": "group", "ids": [2, 3] }),
     ];
     // The file's own shapes, some of them changed, and a new picture that was saved.
     let changed = |v: &mut SheetsView| {
@@ -294,7 +296,7 @@ fn shapes_are_there_after_a_crash() {
             }
             done(v, change);
         });
-        assert!(logged || change["shape"] == "picture", "{change}");
+        assert!(logged || change["shape"] == "picture" || change["shape"] == "group", "{change}");
         crash("undone", &|v| assert!(v.undo()));
         crash("again", &|v| assert!(v.redo()));
     }
@@ -475,6 +477,12 @@ fn a_new_chart_goes_under_the_shapes_over_charts() {
     let now = all(&mut v);
     assert!(!now.contains('|'), "{now}");
     assert_eq!(all(&mut open(&v.save().unwrap())), now);
+    // Several next to each other cross the charts together.
+    let ids: Vec<u32> = v.pictures(0).iter().map(|p| p.id).collect();
+    for how in ["forward", "backward"] {
+        done(&mut v, json!({ "shape": "restack", "ids": ids, "how": how }));
+        assert!(v.pictures(0).iter().all(|p| p.front == (how == "forward")), "{how}: {}", all(&mut v));
+    }
 }
 
 /// Undoing one step forward leaves a shape at the front that someone else brought there since, and the others with it.
@@ -532,4 +540,266 @@ fn a_new_picture_never_gets_the_number_of_a_deleted_one() {
     for v in room.views.iter_mut() {
         assert!(v.pictures(0).iter().any(|p| u64::from(p.id) == right), "{wrong} {right}: {}", all(v));
     }
+}
+
+/// New ones say what Excel's own do, and what PowerPoint has that Excel doesn't stays out.
+#[test]
+fn new_shapes_and_text_boxes_are_as_excel_makes_them() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    let new = |preset: Value, x: f64| json!({ "shape": "new", "preset": preset, "x": x, "y": 20.0, "w": 96.0, "h": 40.0, "text": "Hello" });
+    let ids: Vec<u64> = [new(json!(null), 64.0), new(json!("ellipse"), 192.0), new(json!("straightConnector1"), 320.0)]
+        .map(|n| done(&mut v, n)["id"].as_u64().unwrap())
+        .into();
+    let xml = drawing(&v.save().unwrap());
+    let white = r#"<a:solidFill><a:schemeClr val="lt1"/></a:solidFill><a:ln w="9525" cmpd="sng"><a:solidFill><a:schemeClr val="lt1"><a:shade val="50000"/></a:schemeClr></a:solidFill></a:ln>"#;
+    for has in [
+        r#"<xdr:cNvSpPr txBox="1"/>"#,
+        white,
+        r#"<a:bodyPr vertOverflow="clip" horzOverflow="clip" wrap="square" rtlCol="0" anchor="t"/>"#,
+        r#"<a:bodyPr vertOverflow="clip" horzOverflow="clip" rtlCol="0" anchor="t"/>"#,
+        r#"<a:prstGeom prst="ellipse">"#,
+        r#"macro="" textlink="""#,
+        r#"sz="1100""#,
+        "<xdr:cxnSp macro=\"\">",
+    ] {
+        assert!(xml.contains(has) || xml.contains(&has.replace(r#"macro="" textlink="""#, r#"textlink="" macro="""#)), "{has} in {xml}");
+    }
+    assert!(!xml.contains("nvPr>") && !xml.contains("<p:"), "{xml}");
+    done(&mut v, json!({ "shape": "group", "ids": ids }));
+    assert_eq!(v.pictures(0).len(), 1);
+    assert!(v.undo());
+    assert_eq!(v.pictures(0).len(), 3);
+    let copied = done(&mut v, json!({ "shape": "copy", "ids": ids }));
+    let pasted = done(&mut v, json!({ "shape": "paste", "shapes": copied, "x": 0.0, "y": 100.0 }));
+    assert_eq!(pasted["ids"].as_array().unwrap().len(), 3);
+    let numbers: std::collections::HashSet<u32> = v.pictures(0).iter().map(|p| p.id).collect();
+    assert_eq!(numbers.len(), 6);
+    let first = &v.pictures(0)[3];
+    assert_eq!((first.x.round(), first.y.round()), (0.0, 100.0));
+}
+
+/// Typing is one step to undo, and goes on from where the caret was.
+#[test]
+fn text_is_typed_where_the_caret_is() {
+    let mut v = open(&book());
+    let mut held = json!({ "id": 3, "anchor": [[0], 3], "focus": [[0], 3] });
+    for act in [
+        json!({ "cmd": "insertText", "text": "e" }),
+        json!({ "cmd": "insertText", "text": "s" }),
+        json!({ "cmd": "enter" }),
+        json!({ "cmd": "insertText", "text": "New" }),
+        json!({ "cmd": "moveCaret", "to": "lineStart", "extend": true }),
+        json!({ "cmd": "textStyle", "patch": { "bold": true } }),
+    ] {
+        let out = done(&mut v, json!({ "shape": "write", "held": held, "act": act }));
+        held = out["held"].clone();
+        assert!(out["overlay"]["caret"].is_array() || !out["overlay"]["rects"].as_array().unwrap().is_empty(), "{out}");
+    }
+    let says = |v: &mut SheetsView| done(v, json!({ "shape": "look", "ids": [3] }))["shapes"][0]["text"].clone();
+    assert_eq!(says(&mut v), "Boxes\nNew");
+    let xml = drawing(&v.save().unwrap());
+    assert!(xml.contains("<a:t>Boxes</a:t>") && xml.contains(r#"b="1""#), "{xml}");
+    for now in ["Boxes\nNew", "Boxes\n", "Boxes", "Box"] {
+        assert!(v.undo());
+        assert_eq!(says(&mut v).as_str().unwrap().trim_end(), now.trim_end());
+    }
+    assert!(done(
+        &mut v,
+        json!({ "shape": "write", "held": { "id": 99, "anchor": [[0], 0], "focus": [[0], 0] }, "act": { "cmd": "look" } })
+    )
+    .is_null());
+}
+
+/// Two people group the same shape at once, and one restyles what the other groups.
+#[test]
+fn a_shape_is_never_in_two_groups() {
+    for first in 0..2 {
+        let mut room = TestRoom::from_views(vec![open(&book()), open(&book())]);
+        let round = room.views[0].pictures(0)[2].id;
+        done(&mut room.views[0], json!({ "shape": "group", "ids": [2, 3] }));
+        done(&mut room.views[1], json!({ "shape": "group", "ids": [3, round] }));
+        room.send(first);
+        room.send(1 - first);
+        room.sync();
+        for v in room.views.iter_mut() {
+            assert_eq!(v.pictures(0).len(), 2, "{first} first: {}", all(v));
+        }
+
+        let mut room = TestRoom::from_views(vec![open(&book()), open(&book())]);
+        done(&mut room.views[0], json!({ "shape": "group", "ids": [2, 3] }));
+        let red = json!({ "looks": { "fill": { "kind": "color", "hex": "#FF0000" } } });
+        done(&mut room.views[1], json!({ "shape": "set", "ids": [3], "patch": red }));
+        room.send(first);
+        room.send(1 - first);
+        room.sync();
+        for v in room.views.iter_mut() {
+            assert_eq!(v.pictures(0).len(), 2);
+            let xml = drawing(&v.save().unwrap());
+            assert!(xml.contains("<xdr:grpSp>") && xml.contains("FF0000") && xml.matches("xmlns:a=").count() == 1, "{xml}");
+        }
+        // Once someone changes the group, taking it back would leave its shapes twice.
+        let group = room.views[0].pictures(0).iter().map(|p| p.id).find(|id| *id != round).unwrap();
+        done(&mut room.views[1], json!({ "shape": "set", "ids": [group], "patch": { "alt": { "text": "Both", "decorative": false } } }));
+        room.sync();
+        room.views[0].undo();
+        room.sync();
+        for v in room.views.iter_mut() {
+            assert_eq!(v.pictures(0).len(), 2);
+        }
+    }
+}
+
+/// A line between two shapes goes along when one of them moves, as on a slide.
+#[test]
+fn attached_lines_follow_their_shapes() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    let new = |preset: &str, x: f64, y: f64, w: f64, h: f64| json!({ "shape": "new", "preset": preset, "x": x, "y": y, "w": w, "h": h });
+    let [a, b, line] =
+        [new("rect", 64.0, 100.0, 64.0, 40.0), new("rect", 256.0, 100.0, 64.0, 40.0), new("straightConnector1", 128.0, 120.0, 128.0, 0.0)]
+            .map(|n| done(&mut v, n)["id"].as_u64().unwrap());
+    let ends = format!(r#"<a:stCxn id="{a}" idx="3" xmlns:a="{0}"/><a:endCxn id="{b}" idx="1" xmlns:a="{0}"/>"#, ns::A);
+    v.change_shapes(0, |all| {
+        let p = all.iter_mut().find(|p| u64::from(p.id) == line).unwrap();
+        let xml = p.xml.get().unwrap().to_xml_string().replace("<xdr:cNvCxnSpPr/>", &format!("<xdr:cNvCxnSpPr>{ends}</xdr:cNvCxnSpPr>"));
+        assert!(xml.contains("stCxn"), "{xml}");
+        p.xml = Origin::new(parse_element(&xml).unwrap());
+    });
+    done(&mut v, json!({ "shape": "place", "places": [{ "id": b, "x": 256.0, "y": 200.0, "w": 64.0, "h": 40.0 }] }));
+    let places = |v: &mut SheetsView| {
+        let all = v.pictures(0);
+        let of = |id: u64| all.iter().find(|p| u64::from(p.id) == id).map(|p| [p.x, p.y, p.w, p.h].map(f64::round)).unwrap();
+        [of(a), of(b), of(line)]
+    };
+    assert_eq!(places(&mut v), [[64.0, 100.0, 64.0, 40.0], [256.0, 200.0, 64.0, 40.0], [128.0, 120.0, 128.0, 100.0]]);
+    assert!(v.undo());
+    assert_eq!(places(&mut v)[1..], [[256.0, 100.0, 64.0, 40.0], [128.0, 120.0, 128.0, 0.0]]);
+}
+
+/// Two people write in one text box at once, in paragraphs of their own, and one undoes that.
+#[test]
+fn two_people_write_in_one_shape() {
+    for first in 0..2 {
+        let mut v = SheetsView::blank(Kind::Sheets);
+        let new = json!({ "shape": "new", "preset": null, "x": 0.0, "y": 0.0, "w": 90.0, "h": 90.0, "text": "One\nTwo\nThree" });
+        let id = done(&mut v, new)["id"].clone();
+        let bytes = v.save().unwrap();
+        let mut room = TestRoom::from_views(vec![open(&bytes), open(&bytes)]);
+        let write = |at: u32, text: &str| json!({ "shape": "write", "held": { "id": id, "anchor": [[at], 0], "focus": [[at], 0] }, "act": { "cmd": "insertText", "text": text } });
+        done(&mut room.views[0], write(0, "A"));
+        done(&mut room.views[1], write(2, "B"));
+        room.send(first);
+        room.send(1 - first);
+        room.sync();
+        let says = |v: &mut SheetsView| done(v, json!({ "shape": "look", "ids": [id] }))["shapes"][0]["text"].clone();
+        assert_eq!([0, 1].map(|i| says(&mut room.views[i])), ["AOne\nTwo\nBThree"; 2], "{first} first");
+        assert!(room.views[0].undo());
+        room.sync();
+        assert_eq!([0, 1].map(|i| says(&mut room.views[i])), ["One\nTwo\nBThree"; 2], "{first} first");
+    }
+}
+
+/// Of one paragraph, one types in the middle, and the other makes all of it bold and starts another. All of it counts,
+/// whoever's came first, and each takes back only their own.
+#[test]
+fn two_people_change_one_paragraph_of_a_shape() {
+    for first in 0..2 {
+        let mut v = SheetsView::blank(Kind::Sheets);
+        let new = json!({ "shape": "new", "preset": null, "x": 0.0, "y": 0.0, "w": 90.0, "h": 90.0, "text": "One two" });
+        let id = done(&mut v, new)["id"].clone();
+        let bytes = v.save().unwrap();
+        let mut room = TestRoom::from_views(vec![open(&bytes), open(&bytes)]);
+        let held = |at: u32| json!({ "id": id, "anchor": [[0], at], "focus": [[0], at] });
+        done(&mut room.views[0], json!({ "shape": "write", "held": held(3), "act": { "cmd": "insertText", "text": "!" } }));
+        done(&mut room.views[1], json!({ "shape": "text", "ids": [id], "patch": { "bold": true } }));
+        done(&mut room.views[1], json!({ "shape": "write", "held": held(4), "act": { "cmd": "enter" } }));
+        room.send(first);
+        room.send(1 - first);
+        room.sync();
+        let says = |v: &mut SheetsView| done(v, json!({ "shape": "look", "ids": [id] }))["shapes"][0]["text"].clone();
+        assert_eq!([0, 1].map(|i| says(&mut room.views[i])), ["One! \ntwo"; 2], "{first} first");
+        let xml = [0, 1].map(|i| drawing(&room.views[i].save().unwrap()));
+        assert_eq!(xml[0], xml[1]);
+        assert!(xml[0].contains("b=\"1\"") && !xml[0].contains("xml:space"), "{}", xml[0]);
+        assert!(room.views[0].undo());
+        room.sync();
+        assert_eq!([0, 1].map(|i| says(&mut room.views[i])), ["One \ntwo"; 2], "{first} first");
+        let xml = drawing(&room.views[0].save().unwrap());
+        assert!(xml.contains("b=\"1\""), "{xml}");
+    }
+}
+
+/// Every shape in a drawing has a number of its own, in groups too, and none is lost when someone takes a group apart
+/// while someone else makes one.
+#[test]
+fn groups_keep_every_shape_and_number_apart() {
+    let numbers = |v: &mut SheetsView| {
+        let xml = drawing(&v.save().unwrap());
+        let mut all: Vec<String> = xml.split("cNvPr id=\"").skip(1).map(|p| p.split('"').next().unwrap().to_string()).collect();
+        all.sort();
+        all
+    };
+    let mut v = open(&book());
+    let round = v.pictures(0)[2].id;
+    let new = json!({ "shape": "new", "preset": "ellipse", "x": 8.0, "y": 8.0, "w": 96.0, "h": 40.0 });
+    let fourth = done(&mut v, new)["id"].as_u64().unwrap();
+    let group = done(&mut v, json!({ "shape": "group", "ids": [3, round] }))["ids"][0].clone();
+    let bytes = v.save().unwrap();
+    for first in 0..2 {
+        let mut room = TestRoom::from_views(vec![open(&bytes), open(&bytes)]);
+        done(&mut room.views[0], json!({ "shape": "group", "ids": [2, fourth] }));
+        done(&mut room.views[1], json!({ "shape": "ungroup", "ids": [group] }));
+        room.send(first);
+        room.send(1 - first);
+        room.sync();
+        for v in room.views.iter_mut() {
+            assert_eq!(v.pictures(0).len(), 3, "{first} first: {}", all(v));
+            let mut all = numbers(v);
+            // The chart's, the four shapes' and the new group's.
+            assert_eq!(all.len(), 6, "{all:?}");
+            all.dedup();
+            assert_eq!(all.len(), 6, "{all:?}");
+        }
+    }
+}
+
+/// Moving and restacking a shape as one change does both for everyone.
+#[test]
+fn several_changes_to_one_shape_all_reach_others() {
+    let mut room = TestRoom::from_views(vec![open(&book()), open(&book())]);
+    let place = json!({ "shape": "place", "places": [{ "id": 2, "x": 200.0, "y": 100.0, "w": 60.0, "h": 30.0 }] });
+    let red = json!({ "shape": "set", "ids": [2], "patch": { "alt": { "text": "Cat", "decorative": false } } });
+    done(&mut room.views[0], json!({ "shape": "all", "ops": [place, red, { "shape": "restack", "ids": [2], "how": "front" }] }));
+    room.sync();
+    let [a, b] = [0, 1].map(|i| all(&mut room.views[i]));
+    assert!(a == b && a.ends_with("2 Cat 200,100 60x30"), "{a}\n{b}");
+}
+
+/// The caret stays in the text, between letters, when someone else changes it.
+#[test]
+fn the_caret_goes_to_what_is_left_of_the_text() {
+    let mut v = open(&book());
+    let write = |held: Value, act: Value| json!({ "shape": "write", "held": held, "act": act });
+    for (text, caret) in [("日本語", json!([[0], 0])), ("", json!([[0], 0])), ("Bo", json!([[0], 2]))] {
+        done(&mut v, json!({ "shape": "text", "ids": [3], "patch": {}, "says": text }));
+        let held = json!({ "id": 3, "anchor": [[0], 2], "focus": [[0], 2] });
+        assert_eq!(done(&mut v, write(held, json!({ "cmd": "look" })))["held"]["anchor"], caret, "{text}");
+    }
+    let held = json!({ "id": 3, "anchor": [[4], 9], "focus": [[4], 9] });
+    let out = done(&mut v, write(held, json!({ "cmd": "insertText", "text": "x" })));
+    assert_eq!(
+        (&out["held"]["anchor"], done(&mut v, json!({ "shape": "look", "ids": [3] }))["shapes"][0]["text"].clone()),
+        (&json!([[0], 3]), json!("Box"))
+    );
+}
+
+/// What a sheet can't have doesn't go on one, and a line's copy is attached to the copies.
+#[test]
+fn only_what_a_sheet_can_have_is_pasted() {
+    let mut deck = SlidesView::blank();
+    deck.insert_table(2, 2);
+    let table = deck.copy_frames();
+    let mut v = open(&book());
+    let was = all(&mut v);
+    assert!(ask(&mut v, json!({ "shape": "paste", "shapes": table, "x": 0.0, "y": 0.0 })).get("error").is_some());
+    assert_eq!(all(&mut v), was);
 }

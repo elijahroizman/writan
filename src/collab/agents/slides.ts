@@ -8,12 +8,12 @@ import type { FillLook, LooksPatch } from '../../engine/looks'
 import { DESIGNS } from '../../engine/slides/designs'
 import type { ClipPlaying, ChartGrouping, ChartInfo, ChartKind, ChartTable, Element, Footers, SlideComment, SlideCommentOp, SlidesEngine } from '../../engine/slides/engine'
 import { ANIMATE_SLIDE, animateSlide, animationLines } from './animations'
-import { ALT, altArg, altNow, type Answer, type Args, bool, BOX, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, int, need, num, pickedColor, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
+import { ALT, altArg, altNow, type Answer, type Args, bool, BOX, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, int, need, num, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
 import { boxesLike } from '../../check/titles'
 import { tableOf } from '../../editors/pptx/chartKinds'
 import { draw, type Mark, naturalSize } from './picture'
 import type { ThemeColors } from '../../lib/themeColors'
-import { BACKGROUND_ARG, fillArg, KIND, LOOK_ARGS, looksArg, presetOf } from './looks'
+import { BACKGROUND_ARG, fillArg, KIND, LOOK_ARGS, looksArg, presetOf, textPatch } from './looks'
 import { pictureBytes, pictureType, scaledPicture } from './pictures'
 
 const slide = { type: ['integer', 'string'], description: 'From 1, or the name of a layout or master.' }
@@ -765,57 +765,6 @@ function typeLines(e: SlidesEngine, text: string) {
       // An empty shape needs the selection gone before the first line.
       else if (i === 0) e.run({ cmd: 'deleteText', word: false })
     })
-}
-
-interface TextPatch {
-  fontFamily?: string
-  fontSize?: number
-  bold?: boolean
-  italic?: boolean
-  underline?: boolean
-  strikethrough?: boolean
-  color?: string
-  align?: string
-  script?: string
-  highlight?: string
-  lineSpacing?: number
-  spaceBefore?: number
-  spaceAfter?: number
-}
-
-function textPatch(args: Args, theme: ThemeColors): TextPatch {
-  const p: TextPatch = {}
-  const font = str(args, 'font')
-  if (font) p.fontFamily = font
-  const size = num(args, 'size')
-  if (size !== undefined) {
-    if (size < 1 || size > 400) throw new ToolError('Give a font size in points, from 1 to 400.')
-    p.fontSize = size
-  }
-  for (const k of ['bold', 'italic', 'underline', 'strikethrough'] as const) {
-    const v = bool(args, k)
-    if (v !== undefined) p[k] = v
-  }
-  const color = str(args, 'color')
-  if (color) p.color = pickedColor(color, 'The color', theme)
-  const align = str(args, 'align')
-  if (align) {
-    if (!['left', 'center', 'right', 'justify'].includes(align)) throw new ToolError('align is left, center, right or justify.')
-    p.align = align
-  }
-  const script = str(args, 'script')
-  if (script) {
-    if (!['super', 'sub', 'none'].includes(script)) throw new ToolError('script is super, sub or none.')
-    p.script = script
-  }
-  const highlight = str(args, 'highlight')
-  if (highlight) p.highlight = highlight.trim().toLowerCase() === 'none' ? 'none' : pickedColor(highlight, 'The highlight', theme)
-  for (const [k, name, least, most] of [['lineSpacing', 'line_spacing', 0.1, 10], ['spaceBefore', 'space_before', 0, 1584], ['spaceAfter', 'space_after', 0, 1584]] as const) {
-    const v = num(args, name)
-    if (v !== undefined && (v < least || v > most)) throw new ToolError(`${name} is from ${least} to ${most}.`)
-    if (v !== undefined) p[k] = v
-  }
-  return p
 }
 
 /** Width and height the agent gave, checked before anything changes. A line can be 0 one way. */
