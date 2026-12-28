@@ -59,10 +59,10 @@ pub(super) fn strokes(rules: &[Rule], boxes: &[PageBox], paint: &[PageBox]) -> V
     out
 }
 
-fn horizontal(r: &Rule) -> bool {
+pub(super) fn horizontal(r: &Rule) -> bool {
     r.b.w > r.b.h
 }
-fn mid_y(r: &Rule) -> f64 {
+pub(super) fn mid_y(r: &Rule) -> f64 {
     r.b.y + r.b.h * 0.5
 }
 fn mid_x(r: &Rule) -> f64 {
@@ -86,7 +86,7 @@ fn cell_lines(mut pieces: Vec<Piece>, gaps: &mut usize) -> Vec<Piece> {
             p.baseline = *baseline;
         }
     }
-    let mut rows = lines(pieces);
+    let mut rows = lines(pieces, &[]);
     for p in rows.iter_mut().flatten().filter(|p| p.text_at.is_some()) {
         // The line is its text's size, not the marker's.
         if let Some(s) = p.spans.last() {
@@ -142,9 +142,13 @@ impl<'a> Shades<'a> {
         let (top, bottom) = wide().fold((f64::MAX, f64::MIN), |(t, b), s| (t.min(s.b.y), b.max(s.b.bottom())));
         // (Nothing is drawn past the longest page a PDF can have.)
         let count = if top <= bottom { ((bottom - top) / Self::BAND).min(4000.0) as usize + 1 } else { 0 };
+        let at = |y: f64| (((y - top) / Self::BAND) as usize).min(count.saturating_sub(1));
+        // Many areas as high as a very long page would fill every band: look through them all instead.
+        let held: usize = wide().map(|s| at(s.b.bottom()) - at(s.b.y) + 1).sum();
+        let count = if held > 200_000 { 1 } else { count };
+        let at = |y: f64| at(y).min(count.saturating_sub(1));
         let mut bands = vec![Vec::new(); count];
         for s in wide() {
-            let at = |y: f64| (((y - top) / Self::BAND) as usize).min(count - 1);
             for band in &mut bands[at(s.b.y)..=at(s.b.bottom())] {
                 band.push(s);
             }

@@ -29,7 +29,7 @@ import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGly
 import liberationSansUrl from '../../../engine/fonts/pdf/LiberationSans-Regular.ttf?url'
 import { fontKey, isDict, scanFonts, unreadable, type FontScan } from './fontScan'
 import { byCode, glyphFonts, joinedSides, lastSection, otherFonts, withFonts, withoutFonts, type Placed, type Undo } from './otherScripts'
-import type { Annot, Api, AttachedFile, Band, Bitmap, Boot, Box, DocMeta, Field, FontAnswer, FontAsk, FontWant, FormFieldState, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Layer, Layers, MarkRef, Match, Method, NewReply, NoteText, OpenResult, OutlineItem, PageInfo, PageLayout, PageFont, PageTextStats, RemovedMarks, Request, Response, TextBox, TextDrawing, UndrawnText } from './protocol'
+import type { Annot, Api, AttachedFile, Band, Bitmap, Boot, Box, DocMeta, Field, FontAnswer, FontAsk, FontWant, FormFieldState, GrayBitmap, LayoutBox, LayoutField, LayoutNote, MathGlyphs, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Layer, Layers, MarkRef, Match, Method, NewReply, NoteText, OpenResult, OutlineItem, PageInfo, PageLayout, PageFont, PageTextStats, RemovedMarks, Request, Response, TextBox, TextDrawing, UndrawnText } from './protocol'
 
 type Module = Awaited<ReturnType<typeof init>>
 
@@ -1909,9 +1909,7 @@ function documentTextStats(checkLayout = false): PageTextStats[] {
   const count = doc?.pages.length ?? 0
   const stats: PageTextStats[] = []
   for (let i = 0; i < count; i++) {
-    const stat = statsForIndex(i, undefined, checkLayout)
-    stats.push(stat)
-    if (stat.ocrLayer) checkLayout = false
+    stats.push(statsForIndex(i, undefined, checkLayout))
   }
   return stats
 }
@@ -1974,52 +1972,32 @@ const KNOWN_FONTS: Record<string, string> = {
 // TeX symbol fonts can return plausible but unrelated letters for operators.
 // Check the PDF name before it is replaced with the font's family or a substitute.
 function mathFont(base: string): boolean {
-  return /^(?:MT2(?:MI|SY|EX)|CM(?:MI|SY|EX|BSY|BMI)\d|MS[AB]M\d|EU(?:FM|RM|SY|EX)\d|LM(?:Math|MI|SY|EX)\d)/i.test(base.replace(/^[A-Z]{6}\+/, ''))
+  return /^(?:MT2(?:MI|SY|EX)|CM(?:MI|SY|EX|BSY|BMI|MIB)\d|MS[AB]M\d|EU(?:FM|RM|SY|EX)\d|LMMath|HFBR(?:MI|SY)|rtxmi|rpxmi|[tp]x(?:mi|sy|ex)|New[TP]XMI|StandardSym|.*Math(?:-|$|Italic|Symbol|Extension))/i.test(base.replace(/^([A-Z]{6}\+)+/, ''))
 }
 
-function hasWidget(pagePtr: number): boolean {
-  const count = mod.FPDFPage_GetAnnotCount(pagePtr)
-  for (let i = 0; i < count; i++) {
-    const annot = mod.FPDFPage_GetAnnot(pagePtr, i)
-    if (!annot) continue
-    try {
-      if (mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.WIDGET) return true
-    } finally {
-      mod.FPDFPage_CloseAnnot(annot)
-    }
-  }
-  return false
-}
-
+/** Whether the page has text in a math font. */
 function checkWordLayout(pagePtr: number, stats: PageTextStats) {
-  if (hasForms && hasWidget(pagePtr)) stats.fixedLayout = true
   const seen = new Set<number>()
-  // A scan with an existing text layer can have enough words to skip OCR.
-  // Keep those words editable instead of drawing only the underlying image.
-  const checkTextLayer = (stats.nonWhitespaceCount >= 1500 ? pictureCoverage(pagePtr) : stats.imageCoverage) >= 0.3
   const visit = (obj: number, depth: number) => {
     const type = mod.FPDFPageObj_GetType(obj)
     if (type === 5 && depth < 4) {
       const n = mod.FPDFFormObj_CountObjects(obj)
-      for (let i = 0; i < n; i++) visit(mod.FPDFFormObj_GetObject(obj, i), depth + 1)
+      for (let i = 0; i < n && !stats.math; i++) visit(mod.FPDFFormObj_GetObject(obj, i), depth + 1)
     }
     if (type !== 1) return
-    if (checkTextLayer && mod.FPDFTextObj_GetTextRenderMode(obj) === 3) stats.ocrLayer = true
-    if (stats.fixedLayout) return
     const font = mod.FPDFTextObj_GetFont(obj)
     if (!font || seen.has(font)) return
     seen.add(font)
-    if (mathFont(fontName((buf, len) => mod.FPDFFont_GetBaseFontName(font, buf, len)))) stats.fixedLayout = true
+    if (mathFont(fontName((buf, len) => mod.FPDFFont_GetBaseFontName(font, buf, len)))) stats.math = true
   }
   const n = mod.FPDFPage_CountObjects(pagePtr)
-  for (let i = 0; i < n; i++) {
-    if (stats.ocrLayer || (stats.fixedLayout && !checkTextLayer)) break
-    visit(mod.FPDFPage_GetObject(pagePtr, i), 0)
-  }
+  for (let i = 0; i < n && !stats.math; i++) visit(mod.FPDFPage_GetObject(pagePtr, i), 0)
 }
 
 interface FontStyle {
   math?: boolean
+  /** The font's own name, without its subset's. */
+  name?: string
   font?: string
   bold: boolean
   italic: boolean
@@ -2068,21 +2046,6 @@ function fontName(read: (buf: number, len: number) => number): string {
   return ''
 }
 
-// TeX also sets isolated operators and their indices in the body font.
-// Keep these small objects with the equation, without swallowing prose in
-// the same font or a paragraph that happens to contain an equals sign.
-function isMathOperator(obj: number, tp: number): boolean {
-  const buf = scratch(64)
-  try {
-    const n = mod.FPDFTextObj_GetText(obj, tp, buf, 64)
-    if (n < 4 || n > 64) return false
-    const text = mod.pdfium.UTF16ToString(buf)
-    return /[=+−×÷¯]/.test(text) && !/\p{L}/u.test(text)
-  } finally {
-    free(buf)
-  }
-}
-
 /** Whether letters filled and outlined are outlined enough to look bold. Some PDFs outline all text by a hair. */
 function thickOutline(obj: number): boolean {
   const ptr = scratch(4)
@@ -2095,7 +2058,7 @@ function thickOutline(obj: number): boolean {
   }
 }
 
-function textStyle(obj: number, positionedTextPage?: number): FontStyle {
+function textStyle(obj: number): FontStyle {
   const mode = obj ? mod.FPDFTextObj_GetTextRenderMode(obj) : 0
   const invisible = mode === 3 || mode === 7
   const font = obj ? mod.FPDFTextObj_GetFont(obj) : 0
@@ -2111,7 +2074,8 @@ function textStyle(obj: number, positionedTextPage?: number): FontStyle {
   const tex = base.replace(/^[A-Z]{6}\+/, '').match(/^(cmr|cmbx|cmti|cmss|cmtt)\d+$/i)?.[1].toLowerCase()
   const known = (tex && KNOWN_FONTS[tex]) || cleanFontName(base)
   return {
-    math: mathFont(base) || (tex === 'cmr' && positionedTextPage !== undefined && isMathOperator(obj, positionedTextPage)),
+    name: base.replace(/^([A-Z]{6}\+)+/, ''),
+    math: mathFont(base),
     font: (known && Object.values(KNOWN_FONTS).includes(known) ? known : cleanFontName(family)) ?? known,
     // Fill-and-stroke thickens the letters: how PDFs fake bold.
     bold: tex === 'cmbx' || (weight >= 600 && !PLAIN_NAME.test(base) && !(known && Object.values(KNOWN_FONTS).includes(known))) || BOLD_NAME.test(base) || BOLD_NAME.test(family) || (flags & (1 << 18)) !== 0 || (mode === 2 && thickOutline(obj)),
@@ -2137,12 +2101,11 @@ function displayBox(p: PdfPageObject, l: number, b: number, r: number, t: number
 }
 
 /** A region of the page drawn on a transparent background, as RGBA pixels. */
-function renderRegion(pagePtr: number, r: Box, scale: number, wholePage = false): { width: number; height: number; data: ArrayBuffer } {
+function renderRegion(pagePtr: number, r: Box, scale: number): { width: number; height: number; data: ArrayBuffer } {
   const width = Math.max(1, Math.round(r.w * scale))
   const height = Math.max(1, Math.round(r.h * scale))
   const bitmap = mod.FPDFBitmap_Create(width, height, 1)
   if (!bitmap) throw new Error('Couldn’t render the PDF artwork.')
-  const form = wholePage && hasForms ? openForm(pagePtr) : null
   const matrix = scratch(24)
   const clip = scratch(16)
   try {
@@ -2150,8 +2113,7 @@ function renderRegion(pagePtr: number, r: Box, scale: number, wholePage = false)
     new Float32Array(heap().HEAPF32.buffer, matrix, 6).set([scale, 0, 0, scale, -scale * r.x, -scale * r.y])
     new Float32Array(heap().HEAPF32.buffer, clip, 4).set([0, 0, width, height])
     // FPDF_REVERSE_BYTE_ORDER (RGBA) | FPDF_RENDER_LIMITEDIMAGECACHE
-    mod.FPDF_RenderPageBitmapWithMatrix(bitmap, pagePtr, matrix, clip, 0x10 | 0x200 | (wholePage ? 0x01 : 0))
-    if (form) mod.FPDF_FFLDraw(form.handle, bitmap, pagePtr, 0, 0, width, height, 0, 0x01 | 0x10)
+    mod.FPDF_RenderPageBitmapWithMatrix(bitmap, pagePtr, matrix, clip, 0x10 | 0x200)
     const stride = mod.FPDFBitmap_GetStride(bitmap)
     const src = mod.FPDFBitmap_GetBuffer(bitmap)
     const out = new Uint8Array(width * height * 4)
@@ -2159,11 +2121,257 @@ function renderRegion(pagePtr: number, r: Box, scale: number, wholePage = false)
     for (let y = 0; y < height; y++) out.set(bytes.subarray(src + y * stride, src + y * stride + width * 4), y * width * 4)
     return { width, height, data: out.buffer }
   } finally {
-    form?.close()
     mod.FPDFBitmap_Destroy(bitmap)
     free(matrix)
     free(clip)
   }
+}
+
+/** Some annotations in a region of the page, and nothing else on it, on a transparent background, or null when none shows there. */
+function renderMarks(p: PdfPageObject, pagePtr: number, ids: string[], r: Box, scale: number): { width: number; height: number; data: ArrayBuffer } | null {
+  const [width, height] = [r.w, r.h].map((v) => Math.max(1, Math.round(v * scale)))
+  const out = drawn(width, height, false, (bitmap) => drawMarks(p, pagePtr, ids, r, scale, bitmap))
+  for (let i = 3; i < out.length; i += 4) if (out[i]) return { width, height, data: out.buffer as ArrayBuffer }
+  return null
+}
+
+/** What `draw` puts on a bitmap, as RGBA pixels. */
+function drawn(width: number, height: number, white: boolean, draw: (bitmap: number) => void): Uint8Array {
+  const bitmap = mod.FPDFBitmap_Create(width, height, 1)
+  if (!bitmap) throw new Error('Couldn’t render the PDF artwork.')
+  try {
+    mod.FPDFBitmap_FillRect(bitmap, 0, 0, width, height, white ? 0xffffffff : 0)
+    draw(bitmap)
+    const stride = mod.FPDFBitmap_GetStride(bitmap)
+    const src = mod.FPDFBitmap_GetBuffer(bitmap)
+    const out = new Uint8Array(width * height * 4)
+    const bytes = heap().HEAPU8
+    for (let y = 0; y < height; y++) out.set(bytes.subarray(src + y * stride, src + y * stride + width * 4), y * width * 4)
+    return out
+  } finally {
+    mod.FPDFBitmap_Destroy(bitmap)
+  }
+}
+
+/** A place drawn three ways: with its words, without them, and the words alone (on nothing). */
+interface Proof {
+  width: number
+  height: number
+  all: Uint8Array
+  none: Uint8Array
+  alone: Uint8Array
+}
+
+/**
+ * How much of the ink of the words in a box (in pixels) can be seen: where taking the words away changes the picture.
+ * That goes for whatever hides them. `ink` is how much there is, and `whole` whether what's seen is about as
+ * wide and high as the box, so nothing cuts it off. `most` is how solid it is at best, of 255.
+ */
+function seenIn(proof: Proof, x0: number, y0: number, x1: number, y1: number): { ink: number; share: number; whole: boolean; most: number } {
+  const { width, height, all, none, alone } = proof
+  const changeAt = (x: number, y: number) => {
+    if (x < 0 || y < 0 || x >= width || y >= height) return 0
+    const o = (y * width + x) * 4
+    let change = 0
+    for (let c = 0; c < 3; c++) {
+      const [p, q] = [(all[o + c] * all[o + 3]) / 255 + 255 - all[o + 3], (none[o + c] * none[o + 3]) / 255 + 255 - none[o + 3]]
+      change = Math.max(change, Math.abs(p - q))
+    }
+    return change
+  }
+  const [l, t, r, b] = [Math.max(0, Math.floor(x0)), Math.max(0, Math.floor(y0)), Math.min(width, Math.ceil(x1)), Math.min(height, Math.ceil(y1))]
+  let most = 0
+  for (let y = t; y < b; y++) for (let x = l; x < r; x++) most = Math.max(most, alone[(y * width + x) * 4 + 3])
+  let ink = 0
+  let seen = 0
+  const at = [Infinity, Infinity, -Infinity, -Infinity]
+  if (most > 0) {
+    for (let y = t; y < b; y++) {
+      for (let x = l; x < r; x++) {
+        const o = (y * width + x) * 4
+        const alpha = alone[o + 3]
+        if (alpha * 2 < most) continue
+        ink++
+        const least = Math.max(2, alpha * 0.025)
+        // (Under see-through shapes, letters can be drawn a pixel off.)
+        let isSeen = changeAt(x, y) >= least
+        for (let dy = -1; dy <= 1 && !isSeen; dy++) for (let dx = -1; dx <= 1 && !isSeen; dx++) isSeen = changeAt(x + dx, y + dy) >= least
+        if (!isSeen) continue
+        seen++
+        at[0] = Math.min(at[0], x); at[1] = Math.min(at[1], y); at[2] = Math.max(at[2], x + 1); at[3] = Math.max(at[3], y + 1)
+      }
+    }
+  }
+  const whole = seen > 0 && at[2] - at[0] >= (x1 - x0) * 0.6 - 1.5 && at[3] - at[1] >= (y1 - y0) * 0.6 - 1.5
+  return { ink, share: ink ? seen / ink : 0, whole, most }
+}
+
+/**
+ * Text objects in groups that don't lie over each other. Taken away together, words written over others would
+ * make those look as if they were seen.
+ */
+function apart(items: { obj: number; box: Box }[]): number[][] {
+  const CELL = 24
+  const placed = new Map<string, { box: Box; group: number }[]>()
+  const groups: number[][] = []
+  for (const { obj, box: b } of items) {
+    // (Lines and letters next to each other touch a little.)
+    const box = { x: b.x + 0.25, y: b.y + b.h * 0.15, w: Math.max(0.1, b.w - 0.5), h: b.h * 0.7 }
+    const lists: { box: Box; group: number }[][] = []
+    for (let y = Math.floor(box.y / CELL); y <= Math.floor((box.y + box.h) / CELL); y++) {
+      for (let x = Math.floor(box.x / CELL); x <= Math.floor((box.x + box.w) / CELL); x++) {
+        const key = `${x},${y}`
+        if (!placed.has(key)) placed.set(key, [])
+        lists.push(placed.get(key)!)
+      }
+    }
+    const taken = new Set(lists.flatMap((list) => list.filter((o) => overlaps(o.box, box)).map((o) => o.group)))
+    let group = 0
+    while (taken.has(group)) group++
+    ;(groups[group] ??= []).push(obj)
+    for (const list of lists) list.push({ box, group })
+  }
+  return groups
+}
+
+/** Most groups of `apart` that are drawn one by one. */
+const MOST_GROUPS = 12
+
+/** Draws annotations on a bitmap that shows the region `r` of the page. */
+function drawMarks(p: PdfPageObject, pagePtr: number, ids: string[], r: Box, scale: number, bitmap: number) {
+  const matrix = scratch(24)
+  try {
+    for (const id of ids) {
+      new Float32Array(heap().HEAPF32.buffer, matrix, 6).set([scale, 0, 0, scale, -scale * r.x, -scale * r.y])
+      withAnnot(p, id, (annot) => mod.EPDF_RenderAnnotBitmap(bitmap, pagePtr, annot, AppearanceMode.Normal, matrix, 0x10))
+    }
+  } finally {
+    free(matrix)
+  }
+}
+
+/** Whether annotations over one hide it, or a good part. */
+function isCovered(p: PdfPageObject, pagePtr: number, a: Annot, over: string[]): boolean {
+  if (!over.length || a.box.w < 1 || a.box.h < 1) return false
+  const scale = Math.min(2, Math.sqrt(500_000 / (a.box.w * a.box.h)))
+  const [width, height] = [a.box.w, a.box.h].map((v) => Math.max(1, Math.round(v * scale)))
+  const look = (ids: string[], white: boolean) => drawn(width, height, white, (bitmap) => drawMarks(p, pagePtr, ids, a.box, scale, bitmap))
+  const { ink, share } = seenIn({ width, height, all: look([a.id, ...over], true), none: look(over, true), alone: look([a.id], false) }, 0, 0, width, height)
+  return ink > 0 && share < 0.6
+}
+
+/**
+ * What an annotation or field writes on the page, read off its own drawing, whatever the file says is in it: `null` when
+ * it has no drawing. `plain` is whether it's words that can all be seen, and nothing but lines and boxes with them.
+ * `covered` is whether they could, but for the annotations `over` it, and `lines` whether there's more than words.
+ */
+function drawnText(p: PdfPageObject, pagePtr: number, a: Annot, over: string[]): { text: string; plain: boolean; covered?: boolean; lines?: boolean } | null {
+  return withAnnot(p, a.id, (annot) => {
+    if (!mod.EPDFAnnot_HasAppearanceStream(annot, AppearanceMode.Normal)) return null
+    const docPtr = mod.EPDFAnnot_ExportAppearanceAsDocument(annot)
+    if (!docPtr) return { text: '', plain: false }
+    const own = mod.FPDF_LoadPage(docPtr, 0)
+    const tp = own ? mod.FPDFText_LoadPage(own) : 0
+    const nums = scratch(32)
+    const matrix = scratch(24)
+    const clip = scratch(16)
+    try {
+      if (!tp) return { text: '', plain: false }
+      const texts: number[] = []
+      const rest: number[] = []
+      let art = false
+      const visit = (obj: number, depth: number) => {
+        const type = mod.FPDFPageObj_GetType(obj)
+        if (type === 5) {
+          if (depth >= MAX_NESTING) art = true
+          else for (let i = 0, n = mod.FPDFFormObj_CountObjects(obj); i < n; i++) visit(mod.FPDFFormObj_GetObject(obj, i), depth + 1)
+          return
+        }
+        ;(type === 1 ? texts : rest).push(obj)
+        // Pictures, and shapes with more to them than a box with round corners: letters can be drawn as those.
+        if (type === 3 || type === 4 || (type === 2 && mod.FPDFPath_CountSegments(obj) > 40)) art = true
+      }
+      for (let i = 0, n = mod.FPDFPage_CountObjects(own); i < n; i++) visit(mod.FPDFPage_GetObject(own, i), 0)
+      const chars: { at: number[]; obj: number }[] = []
+      let text = ''
+      for (let i = 0, count = mod.FPDFText_CountChars(tp); i < count; i++) {
+        const code = mod.FPDFText_GetUnicode(tp, i)
+        if (code >= 0x20 || code === 10) text += String.fromCodePoint(code)
+        if (code <= 0x20 || code === 0xa0 || mod.FPDFText_IsGenerated(tp, i) === 1) continue
+        if (mod.FPDFText_GetCharBox(tp, i, nums, nums + 8, nums + 16, nums + 24)) chars.push({ at: [0, 8, 16, 24].map((o) => getD(nums + o)), obj: mod.FPDFText_GetTextObject(tp, i) })
+      }
+      text = text.trim()
+      const [pw, ph] = [mod.FPDF_GetPageWidthF(own), mod.FPDF_GetPageHeightF(own)]
+      if (art || !(pw > 0) || !(ph > 0) || a.box.w < 1 || a.box.h < 1) return { text, plain: false }
+      if (!text) return { text, plain: true }
+
+      const scale = Math.min(3, Math.sqrt(500_000 / (a.box.w * a.box.h)))
+      const [width, height] = [a.box.w, a.box.h].map((v) => Math.max(1, Math.round(v * scale)))
+      // From its own points, down from its top left, to pixels of the page as it's turned.
+      const [u, v] = p.rotation % 2 ? [width / ph, height / pw] : [width / pw, height / ph]
+      const m = [[u, 0, 0, v, 0, 0], [0, v, -u, 0, width, 0], [-u, 0, 0, -v, width, height], [0, -v, u, 0, 0, height]][p.rotation % 4]
+      const draw = (bitmap: number) => {
+        new Float32Array(heap().HEAPF32.buffer, matrix, 6).set(m)
+        new Float32Array(heap().HEAPF32.buffer, clip, 4).set([0, 0, width, height])
+        mod.FPDF_RenderPageBitmapWithMatrix(bitmap, own, matrix, clip, 0x10 | 0x200)
+      }
+      const without = <T>(objs: number[], look: () => T): T => {
+        for (const obj of objs) mod.FPDFPageObj_SetIsActive(obj, false)
+        try {
+          return look()
+        } finally {
+          for (const obj of objs) mod.FPDFPageObj_SetIsActive(obj, true)
+        }
+      }
+      // Where each piece of text is, by its characters.
+      const boxes = new Map<number, Box>()
+      for (const { at: [left, right, bottom, top], obj } of chars) {
+        const box = { x: left, y: ph - top, w: right - left, h: top - bottom }
+        boxes.set(obj, boxes.has(obj) ? unionBox(boxes.get(obj)!, box) : box)
+      }
+      const groups = apart([...boxes].map(([obj, box]) => ({ obj, box })))
+      if (groups.length > MOST_GROUPS) return { text, plain: false }
+      const alone = without(rest, () => drawn(width, height, false, draw))
+      const isPlain = (marks: string[]) => {
+        const look = () => drawn(width, height, true, (bitmap) => {
+          draw(bitmap)
+          drawMarks(p, pagePtr, marks, a.box, scale, bitmap)
+        })
+        const none = without(texts, look)
+        return groups.every((group) => {
+          const own = new Set(group)
+          const all = without(texts.filter((obj) => !own.has(obj)), look)
+          const some = groups.length > 1 ? without([...rest, ...texts.filter((obj) => !own.has(obj))], () => drawn(width, height, false, draw)) : alone
+          const proof = { width, height, all, none, alone: some }
+          return chars.every(({ at: [left, right, bottom, top], obj }) => {
+            if (!own.has(obj)) return true
+            const at = [[left, ph - top], [right, ph - bottom]].map(([x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]])
+            const { share, whole } = seenIn(proof, Math.min(at[0][0], at[1][0]), Math.min(at[0][1], at[1][1]), Math.max(at[0][0], at[1][0]), Math.max(at[0][1], at[1][1]))
+            return whole && share >= 0.6
+          })
+        })
+      }
+      const copy = drawn(width, height, true, draw)
+      // The copy has to look as the page does, and nothing in it be see-through.
+      const real = drawn(width, height, true, (bitmap) => drawMarks(p, pagePtr, [a.id], a.box, scale, bitmap))
+      let [ink, most, off] = [0, 0, 0]
+      for (let o = 0; o < real.length; o += 4) {
+        if (alone[o + 3] > 100) ink++
+        most = Math.max(most, alone[o + 3])
+        if (Math.abs(real[o] - copy[o]) + Math.abs(real[o + 1] - copy[o + 1]) + Math.abs(real[o + 2] - copy[o + 2]) > 300) off++
+      }
+      if (most < 180 || off > ink * 0.25 + 8 || !isPlain([])) return { text, plain: false }
+      const covered = over.length > 0 && !isPlain(over)
+      return { text, plain: !covered, covered, lines: rest.length > 0 }
+    } finally {
+      free(nums)
+      free(matrix)
+      free(clip)
+      if (tp) mod.FPDFText_ClosePage(tp)
+      if (own) mod.FPDF_ClosePage(own)
+      mod.FPDF_CloseDocument(docPtr)
+    }
+  }) ?? null
 }
 
 /** Whether text lies in a grid: two rows or more of two cells or more, whose columns line up (left, right or centred). */
@@ -2183,265 +2391,99 @@ function isGrid(cells: LayoutFragment[]): boolean {
 /** Most pixels a picture is drawn with: about 24 MB of RGBA. */
 const MAX_PICTURE_PIXELS = 6_000_000
 
-async function layout(key: number, withPictures: boolean, positioned = false): Promise<PageLayout> {
+async function layout(key: number, withPictures: boolean, math = false): Promise<PageLayout> {
   const p = page(key)
-  const links = (await annotations(key).catch(() => [] as Annot[])).flatMap((a) => (a.link?.url ? [{ box: a.box, url: a.link.url }] : []))
+  const annots = await annotations(key).catch(() => [] as Annot[])
+  const links = annots.flatMap((a) => (a.link?.url ? [{ box: a.box, url: a.link.url }] : []))
+  // (What's hidden, or outside the page as it's shown, isn't to be read. Fields can be hidden one way more.)
+  const flagged = (a: Annot, flags: string[]) => flags.some((flag) => (a.raw.flags as readonly string[] | undefined)?.includes(flag))
+  const showing = annots.filter((a) => {
+    const b = a.box
+    return b.x < p.size.width && b.y < p.size.height && b.x + b.w > 0 && b.y + b.h > 0 && !flagged(a, ['hidden', 'noView', ...(a.field ? ['invisible'] : [])])
+  })
+  const whole = ({ box: b }: Annot) => b.x > -1 && b.y > -1 && b.x + b.w < p.size.width + 1 && b.y + b.h < p.size.height + 1
+  // The copy has the words the page shows, not others the file has for them. When those are the same,
+  // they're the file's, which has the breaks between lines right.
+  const letters = (t: string) => t.replace(/\s+/g, '')
+  const wordsOf = (drawn: string, said: string) => (letters(drawn) === letters(said) ? said : drawn).replace(/\r\n?/g, '\n')
   const pc = ctx().acquirePage(p.index)
+  // The page's text read without what's hidden, when some is.
+  const ownTexts: number[] = []
+  // What's drawn over it, and those of them that hide it: they go in one picture with it, so it stays hidden.
+  const overIt = (a: Annot) => showing.slice(showing.indexOf(a) + 1).filter((o) => o.type !== PdfAnnotationSubtype.LINK && o.type !== PdfAnnotationSubtype.POPUP && overlaps(a.box, o.box))
+  const covers = new Set<Annot>()
+  const textOf = (a: Annot) => {
+    const over = overIt(a)
+    const found = drawnText(p, pc.pagePtr, a, over.map((o) => o.id))
+    if (found?.covered) for (const o of over) covers.add(o)
+    return found
+  }
+  const fieldOf = (a: Annot): LayoutField | null => {
+    const f = a.field
+    if (!f || !['text', 'checkbox', 'radio', 'combo', 'list'].includes(f.kind) || !whole(a)) return null
+    // A list says what's picked in the file's own codes; the page shows the options' names.
+    const picked = f.options.filter((o) => o.selected).map((o) => o.label)
+    let value = picked.join(', ') || f.value
+    // A box is ticked when it's drawn so.
+    const state = f.kind === 'checkbox' || f.kind === 'radio' ? withAnnot(p, a.id, (annot) => annotString(annot, 'AS')) : ''
+    const checked = state ? state !== 'Off' : f.checked
+    // (A list scrolls, so it says what's picked in it, shown or not.)
+    if (f.kind === 'text' || f.kind === 'combo') {
+      const found = textOf(a)
+      if (found && !found.plain) return null
+      if (f.password) {
+        if (f.value || found?.text) return null
+      } else if (found) {
+        // A dropdown drawn with the code of what's picked still shows its name.
+        const code = f.kind === 'combo' && picked.length > 0 && letters(found.text) === letters(f.value)
+        if (!code) value = wordsOf(found.text, value)
+      }
+    } else {
+      const over = overIt(a)
+      if (isCovered(p, pc.pagePtr, a, over.map((o) => o.id))) {
+        for (const o of over) covers.add(o)
+        return null
+      }
+    }
+    return { ...a.box, kind: f.kind, name: f.name, value: f.password ? '' : value, checked, multiline: f.multiline, size: f.fontSize, options: f.options.map((o) => o.label) }
+  }
+  // Text typed on the page is text. (On a turned page, or turned itself, it's drawn with the rest.)
+  const noteOf = (a: Annot): LayoutNote | null => {
+    const raw = a.raw as PdfAnnotationObject & { fontSize?: number; fontColor?: string; fontFamily?: number; textAlign?: number; color?: string; opacity?: number; rotation?: number; calloutLine?: unknown }
+    if (a.type !== PdfAnnotationSubtype.FREETEXT || !whole(a) || p.rotation || raw.rotation || (raw.opacity ?? 1) < 1) return null
+    const found = textOf(a)
+    // (One with a line that points somewhere is drawn, line and all.)
+    if (!found?.plain || !found.text || (raw.calloutLine && found.lines)) return null
+    const style = (raw.fontFamily ?? 4) % 4
+    return {
+      ...a.box, text: wordsOf(found.text, raw.contents ?? ''), size: raw.fontSize || 12, font: ['Courier New', 'Arial', 'Times New Roman'][Math.floor((raw.fontFamily ?? 4) / 4)] ?? 'Arial',
+      bold: style === 1 || style === 2, italic: style >= 2, align: (['left', 'center', 'right'] as const)[raw.textAlign ?? 0] ?? 'left',
+      color: raw.fontColor, fill: raw.color,
+    }
+  }
+  const fields: LayoutField[] = []
+  const notes: LayoutNote[] = []
+  const written = new Set<Annot>()
+  try {
+    const read = showing.map((a) => [a, fieldOf(a), noteOf(a)] as const)
+    for (const [a, field, note] of read) {
+      if ((!field && !note) || covers.has(a)) continue
+      if (field) fields.push(field)
+      if (note) notes.push(note)
+      written.add(a)
+    }
+  } catch (e) {
+    pc.release()
+    throw e
+  }
+  // Everything else on top of the page is drawn as it is: stamps, signatures, highlights, fields the page's edge cuts.
+  const drawnAlone = showing.filter((a) => a.type !== PdfAnnotationSubtype.LINK && a.type !== PdfAnnotationSubtype.POPUP && !written.has(a))
+  const ink = scratch(32)
   const rect = scratch(16)
   const point = scratch(16)
   const rgba = scratch(16)
   const matrix = scratch(24)
   try {
-    const tp = pc.getTextPage()
-    const count = mod.FPDFText_CountChars(tp)
-    const styles = new Map<number, FontStyle>()
-    const editable = positioned ? new Set<number>() : null
-    const fragments: PageLayout['fragments'] = []
-    // Text reads upright on screen when it's turned back against the page's own turn (PDFium
-    // measures the character's angle the other way round from the page's /Rotate).
-    const upright = (-p.rotation * Math.PI) / 2
-    type Building = {
-      x0: number
-      y0: number
-      x1: number
-      y1: number
-      baseline: number
-      size: number
-      rtl: boolean
-      spans: LayoutSpan[]
-      lastLeft: number
-      lastRight: number
-      key: string
-      invisible: boolean
-      angle: number
-      rotBase: number
-      lastAdvEnd: number
-    }
-    let frag: Building | null = null
-    let pendingSpace = false
-    let realSpace = false
-    const flush = () => {
-      if (frag) {
-        const last = frag.spans[frag.spans.length - 1]
-        if (last) last.text = last.text.trimEnd()
-        const spans = frag.spans.filter((s) => s.text)
-        if (spans.some((s) => s.text.trim())) {
-          fragments.push({
-            x: frag.x0,
-            y: frag.y0,
-            w: frag.x1 - frag.x0,
-            h: frag.y1 - frag.y0,
-            baseline: frag.baseline,
-            size: frag.size,
-            rtl: frag.rtl,
-            spans,
-            ...(frag.invisible ? { invisible: true } : {}),
-            ...(frag.angle ? { angle: frag.angle } : {}),
-          })
-        }
-      }
-      frag = null
-    }
-    for (let i = 0; i < count; i++) {
-      const code = mod.FPDFText_GetUnicode(tp, i)
-      if (code === 13 || code === 10 || code === 32 || code === 0xa0 || code === 9 || code === 0x3000) {
-        pendingSpace = true
-        if ((code === 32 || code === 0xa0 || code === 9 || code === 0x3000) && !mod.FPDFText_IsGenerated(tp, i)) {
-          realSpace = true
-        }
-        continue
-      }
-      // PDFium reports a hyphen that ends a line as 2: a word broken across lines, or a hyphenated one.
-      if (code === 0xfffe || code === 0xfffd || code === 0xfeff || (code < 0x20 && code !== 2) || (code >= 0x7f && code < 0xa0)) continue
-      const ch = code === 2 ? '-' : String.fromCodePoint(code)
-      if (/\s/.test(ch)) {
-        pendingSpace = true
-        if (!mod.FPDFText_IsGenerated(tp, i)) realSpace = true
-        continue
-      }
-      if (!mod.FPDFText_GetLooseCharBox(tp, i, rect)) continue
-      const [l, t, r, b] = [getF(rect), getF(rect + 4), getF(rect + 8), getF(rect + 12)]
-      if (!(r > l && t > b)) continue
-      const box = displayBox(p, l, b, r, t)
-      if (box.x > p.size.width || box.y > p.size.height || box.x + box.w < 0 || box.y + box.h < 0) continue
-      let angle = mod.FPDFText_GetCharAngle(tp, i)
-      let slant = false
-      // PDFium goes by how the letters stand, so slanted ones on a level line look turned to it.
-      if (angle > 0.001 && mod.FPDFText_GetMatrix(tp, i, matrix)) {
-        const [a, b] = [getF(matrix), getF(matrix + 4)]
-        const line = (Math.atan2(-b, a) + 2 * Math.PI) % (2 * Math.PI)
-        const off = Math.abs(line - angle)
-        if (a || b) {
-          slant = Math.min(off, 2 * Math.PI - off) > 0.05
-          if (slant) angle = line
-        }
-      }
-      const turn = angle >= 0 ? (((angle - upright) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI) : 0
-      const isUpright = Math.min(turn, 2 * Math.PI - turn) <= 0.2
-      let angleDeg = 0
-      if (!isUpright) {
-        const deg = Math.round((turn * 180) / Math.PI) % 360
-        angleDeg = Math.abs(deg - 90) <= 5 ? 90 : Math.abs(deg - 180) <= 5 ? 180 : Math.abs(deg - 270) <= 5 ? 270 : deg
-      }
-      let ox = box.x
-      let oy = box.y + box.h * 0.8
-      if (mod.FPDFText_GetCharOrigin(tp, i, point, point + 8)) {
-        const pt = internals.convertPagePointToDevicePoint(doc!, p, { x: getD(point), y: getD(point + 8) })
-        ox = pt.x
-        oy = pt.y
-      }
-      const baseline = oy
-      // Project rotated characters onto their reading axis (cos, sin) and baseline normal (-sin, cos).
-      // PDFium's char angle is clockwise in display space: 270 deg (3pi/2) reads upward (-y), 90 deg reads downward (+y).
-      let rotBase = 0
-      let advStart = 0
-      let advEnd = 0
-      if (!isUpright) {
-        const cos = Math.cos(turn)
-        const sin = Math.sin(turn)
-        rotBase = -ox * sin + oy * cos
-        const c0 = box.x * cos + box.y * sin
-        const c1 = (box.x + box.w) * cos + box.y * sin
-        const c2 = box.x * cos + (box.y + box.h) * sin
-        const c3 = (box.x + box.w) * cos + (box.y + box.h) * sin
-        advStart = Math.min(c0, c1, c2, c3)
-        advEnd = Math.max(c0, c1, c2, c3)
-      }
-      // The font's size is set before the text's matrix scales it (Word writes size 1, scaled 12 times).
-      let size = mod.FPDFText_GetFontSize(tp, i)
-      if (mod.FPDFText_GetMatrix(tp, i, matrix)) {
-        const scale = Math.hypot(getF(matrix + 8), getF(matrix + 12))
-        if (scale > 0) size *= scale
-      }
-      const thick = isUpright ? box.h : Math.abs(Math.sin(turn)) > 0.5 ? box.w : box.h
-      if (!(size > 0) || size > thick * 3 || size < thick * 0.4) size = thick / 1.2
-      const obj = mod.FPDFText_GetTextObject(tp, i)
-      let style = styles.get(obj)
-      if (!style) styles.set(obj, (style = textStyle(obj, positioned ? tp : undefined)))
-      if (slant && !style.italic) style = { ...style, italic: true }
-      if (editable) {
-        // A formula can start in the middle of a line. Stop the editable
-        // fragment here so the next one gets its own position after the math.
-        if (!obj || style.math || style.invisible || !isUpright) {
-          flush()
-          continue
-        }
-        editable.add(obj)
-      }
-      let color: string | undefined
-      if (!style.invisible && mod.FPDFText_GetFillColor(tp, i, rgba, rgba + 4, rgba + 8, rgba + 12)) {
-        const [cr, cg, cb] = [0, 4, 8].map((o) => mod.pdfium.getValue(rgba + o, 'i32') & 0xff)
-        color = ((1 << 24) | (cr << 16) | (cg << 8) | cb).toString(16).slice(1).toUpperCase()
-      }
-      const cx = box.x + box.w / 2
-      const cy = box.y + box.h / 2
-      const link = links.find((k) => cx >= k.box.x && cx <= k.box.x + k.box.w && cy >= k.box.y && cy <= k.box.y + k.box.h)?.url
-      const spanKey = `${style.font}|${style.bold}|${style.italic}|${color}|${link}`
-      const isRtl = RTL_CHAR.test(ch)
-      let joined = false
-      if (frag) {
-        const f: Building = frag
-        const s = Math.max(f.size, size)
-        const angleDiff = Math.abs(f.angle - angleDeg)
-        const sameAngle = f.angle === angleDeg || (f.angle !== 0 && angleDeg !== 0 && Math.min(angleDiff, 360 - angleDiff) <= 6)
-        if (sameAngle && f.invisible === style.invisible) {
-          let canJoin = false
-          let gap = 0
-          let ligature = false
-          if (angleDeg === 0) {
-            const sameLine = Math.abs(baseline - f.baseline) < 0.35 * s || (cy > f.y0 && cy < f.y1)
-            ligature = Math.abs(box.x - f.lastLeft) < box.h * 0.05 && Math.abs(box.x + box.w - f.lastRight) < box.h * 0.05
-            const forward = box.x >= f.lastRight - 0.5 * s && box.x - f.lastRight < 0.8 * s
-            const backward = box.x + box.w <= f.lastLeft + 0.5 * s && f.lastLeft - (box.x + box.w) < 0.8 * s
-            const rtlFlow = f.rtl ? backward || (LTR_CHAR.test(ch) && forward) : forward || (isRtl && backward)
-            if (sameLine && (ligature || rtlFlow)) {
-              canJoin = true
-              gap = ligature ? 0 : backward && (f.rtl || isRtl) ? f.lastLeft - (box.x + box.w) : box.x - f.lastRight
-            }
-          } else {
-            const sameLine = Math.abs(rotBase - f.rotBase) < 0.4 * s
-            const forward = advStart >= f.lastAdvEnd - 0.5 * s && advStart - f.lastAdvEnd < 0.9 * s
-            if (sameLine && forward) {
-              canJoin = true
-              gap = advStart - f.lastAdvEnd
-            }
-          }
-          if (canJoin) {
-            joined = true
-            let span = f.spans[f.spans.length - 1]
-            const shifted = angleDeg === 0 && Math.abs(baseline - span.baseline) > 0.15 * s
-            if (span.text && (spanKey !== f.key || Math.abs(size - span.size) > 0.25 || shifted)) {
-              span = { text: '', x: box.x, w: 0, baseline, size, font: style.font, serif: style.serif, mono: style.mono, bold: style.bold, italic: style.italic, color, link }
-              f.spans.push(span)
-              f.key = spanKey
-            }
-            const prev = f.spans.length > 1 && !span.text ? f.spans[f.spans.length - 2] : span
-            // PDFium inserts synthetic line breaks between characters of rotated text; on rotated
-            // fragments, only insert a space for real stream spaces or a geometric word gap.
-            const wantSpace = angleDeg === 0 ? pendingSpace || gap > 0.25 * s : realSpace || gap > 0.22 * s
-            if (!ligature && wantSpace && !/\s$/.test(prev.text)) span.text = span.text ? `${span.text} ` : ' '
-            if (!ligature || !span.text.endsWith(ch)) span.text += ch
-            const right = Math.max(span.x + span.w, box.x + box.w)
-            span.x = Math.min(span.x, box.x)
-            span.w = right - span.x
-            f.x0 = Math.min(f.x0, box.x)
-            f.y0 = Math.min(f.y0, box.y)
-            f.x1 = Math.max(f.x1, box.x + box.w)
-            f.y1 = Math.max(f.y1, box.y + box.h)
-            if (size > f.size + 0.25) {
-              f.size = size
-              f.baseline = baseline
-            }
-            if (!f.rtl && isRtl && !f.spans.some((sp) => LTR_CHAR.test(sp.text))) f.rtl = true
-            f.lastLeft = box.x
-            f.lastRight = box.x + box.w
-            f.lastAdvEnd = advEnd
-          }
-        }
-      }
-      if (!joined) {
-        flush()
-        frag = {
-          x0: box.x,
-          y0: box.y,
-          x1: box.x + box.w,
-          y1: box.y + box.h,
-          baseline,
-          size,
-          rtl: isRtl,
-          spans: [{ text: ch, x: box.x, w: box.w, baseline, size, font: style.font, serif: style.serif, mono: style.mono, bold: style.bold, italic: style.italic, color, link }],
-          lastLeft: box.x,
-          lastRight: box.x + box.w,
-          key: spanKey,
-          invisible: style.invisible,
-          angle: angleDeg,
-          rotBase,
-          lastAdvEnd: advEnd,
-        }
-      }
-      pendingSpace = false
-      realSpace = false
-    }
-    flush()
-
-    if (editable) {
-      // Turn off only the text being written as Word runs. Render everything
-      // else together so fractions, rules, diagrams and labels stay aligned.
-      const box = { x: 0, y: 0, w: p.size.width, h: p.size.height }
-      const scale = Math.min(3, 8192 / Math.max(box.w, box.h), Math.sqrt(MAX_PICTURE_PIXELS / Math.max(1, box.w * box.h)))
-      const hidden: number[] = []
-      try {
-        for (const obj of editable) {
-          if (!mod.FPDFPageObj_SetIsActive(obj, false)) throw new Error('Couldn’t separate the PDF text from its artwork.')
-          hidden.push(obj)
-        }
-        const pictures = [{ box, figure: true, ...renderRegion(pc.pagePtr, box, scale, true) }]
-        return { width: box.w, height: box.h, fragments, pictures, rules: [], boxes: [] }
-      } finally {
-        for (const obj of hidden) mod.FPDFPageObj_SetIsActive(obj, true)
-      }
-    }
-
     // Lines, boxes, pictures and drawings.
     const rules: LayoutRule[] = []
     const boxes: LayoutBox[] = []
@@ -2450,6 +2492,31 @@ async function layout(key: number, withPictures: boolean, positioned = false): P
     const images: { box: Box; scale: number }[] = []
     const shapes: { box: Box; curved: boolean; parts: number }[] = []
     const others: number[] = []
+    const texts: number[] = []
+    const photos: number[] = []
+    // Words that something may hide: they're under what's drawn later, or something cuts them. (Whether it does is
+    // for `seenIn` to say.) The grid has what was last drawn over each part of the page.
+    const doubtful = new Set<number>()
+    const clipped = new Set<number>()
+    const CELL = 4
+    const [across, down] = [Math.ceil(p.size.width / CELL) + 1, Math.ceil(p.size.height / CELL) + 1]
+    const latest = new Int32Array(Math.min(4_000_000, across * down))
+    const cells = (b: Box, each: (from: number, to: number) => boolean | void) => {
+      // Those whose middle is in the box, and the one the box's own middle is in.
+      const [mx, my] = [Math.floor((b.x + b.w / 2) / CELL), Math.floor((b.y + b.h / 2) / CELL)]
+      const [x0, x1] = [Math.max(0, Math.min(mx, Math.ceil(b.x / CELL - 0.5))), Math.min(across - 1, Math.max(mx, Math.floor((b.x + b.w) / CELL - 0.5)))]
+      if (x1 < x0) return
+      for (let y = Math.max(0, Math.min(my, Math.ceil(b.y / CELL - 0.5))), end = Math.min(down - 1, Math.max(my, Math.floor((b.y + b.h) / CELL - 0.5))); y <= end; y++) {
+        if (each(y * across + x0, y * across + x1 + 1)) return
+      }
+    }
+    const drawnTexts: { obj: number; box: Box; at: number }[] = []
+    // What color each thing that was drawn over a part of the page is, and words of the color they're on.
+    const colorOf = new Map<number, string>()
+    const photoOrders = new Set<number>()
+    const blank: Box[] = []
+    let drawnSoFar = 0
+    let tooDeep = false
     const pageBox = { x: 0, y: 0, w: p.size.width, h: p.size.height }
     const pageArea = p.size.width * p.size.height
     const seg = scratch(8)
@@ -2459,7 +2526,9 @@ async function layout(key: number, withPictures: boolean, positioned = false): P
         ? mod.FPDFPageObj_GetFillColor(obj, rgba, rgba + 4, rgba + 8, rgba + 12)
         : mod.FPDFPageObj_GetStrokeColor(obj, rgba, rgba + 4, rgba + 8, rgba + 12)
       if (!ok) return null
-      const [cr, cg, cb, ca] = [0, 4, 8, 12].map((o) => mod.pdfium.getValue(rgba + o, 'i32') & 0xff)
+      const [r, g, b, ca] = [0, 4, 8, 12].map((o) => mod.pdfium.getValue(rgba + o, 'i32') & 0xff)
+      // (What's see-through is as light as it looks on paper.)
+      const [cr, cg, cb] = [r, g, b].map((v) => Math.round(255 - ((255 - v) * ca) / 255))
       return {
         hex: ((1 << 24) | (cr << 16) | (cg << 8) | cb).toString(16).slice(1).toUpperCase(),
         alpha: ca,
@@ -2515,24 +2584,90 @@ async function layout(key: number, withPictures: boolean, positioned = false): P
       // Rounded corners: near enough the box.
       else if (outlines.length === 1 && n <= 20) paint.push({ ...box, fill })
     }
-    const visit = (obj: number, toPage: Matrix, depth: number) => {
+    /** What an object is cut to, or `null` when it's cut to something else than a box. */
+    const cutTo = (obj: number, toPage: Matrix, outer: Box | null): Box | null => {
+      const clip = mod.FPDFPageObj_GetClipPath(obj)
+      const paths = clip ? mod.FPDFClipPath_CountPaths(clip) : 0
+      let cut = outer
+      for (let k = 0; k < paths && cut; k++) {
+        const segments = mod.FPDFClipPath_CountPathSegments(clip, k)
+        if (segments > 6) return null
+        const [xs, ys]: number[][] = [[], []]
+        for (let q = 0; q < segments; q++) {
+          const segment = mod.FPDFClipPath_GetPathSegment(clip, k, q)
+          if (!segment || !mod.FPDFPathSegment_GetPoint(segment, rect, rect + 4)) continue
+          const [x, y] = [getF(rect), getF(rect + 4)]
+          const at = displayBox(p, toPage[0] * x + toPage[2] * y + toPage[4], toPage[1] * x + toPage[3] * y + toPage[5], toPage[0] * x + toPage[2] * y + toPage[4], toPage[1] * x + toPage[3] * y + toPage[5])
+          xs.push(at.x)
+          ys.push(at.y)
+        }
+        if (!xs.length) continue
+        const box = [xs, ys].every((all) => all.every((v) => v - Math.min(...all) < 0.5 || Math.max(...all) - v < 0.5))
+        const corners = new Set(xs.map((x, i) => `${x - Math.min(...xs) < 0.5},${ys[i] - Math.min(...ys) < 0.5}`)).size
+        // (Cut to nothing is a box too.)
+        if (!box || (corners < 4 && Math.max(...xs) - Math.min(...xs) > 0.5 && Math.max(...ys) - Math.min(...ys) > 0.5)) return null
+        const [x, y] = [Math.max(cut.x, Math.min(...xs)), Math.max(cut.y, Math.min(...ys))]
+        cut = { x, y, w: Math.min(cut.x + cut.w, Math.max(...xs)) - x, h: Math.min(cut.y + cut.h, Math.max(...ys)) - y }
+      }
+      return cut
+    }
+    const visit = (obj: number, toPage: Matrix, depth: number, cut: Box | null, faint = false) => {
       const type = mod.FPDFPageObj_GetType(obj)
+      if ((type === 1 || type === 5) && !faint) faint = !!mod.FPDFPageObj_HasTransparency(obj)
       if (type === 5 /* form */) {
-        if (depth >= 4 || !mod.FPDFPageObj_GetMatrix(obj, bounds)) return
+        if (depth >= MAX_NESTING) tooDeep = true
+        if (depth >= MAX_NESTING || !mod.FPDFPageObj_GetMatrix(obj, bounds)) return
+        const within = cutTo(obj, toPage, cut)
         const inner = compose(toPage, [0, 4, 8, 12, 16, 20].map((o) => getF(bounds + o)) as Matrix)
         const n = mod.FPDFFormObj_CountObjects(obj)
-        for (let i = 0; i < n; i++) visit(mod.FPDFFormObj_GetObject(obj, i), inner, depth + 1)
+        for (let i = 0; i < n; i++) visit(mod.FPDFFormObj_GetObject(obj, i), inner, depth + 1, within, faint)
         return
       }
-      if (type !== 3) others.push(obj)
-      if ((type !== 2 && type !== 3) || !mod.FPDFPageObj_GetBounds(obj, bounds, bounds + 4, bounds + 8, bounds + 12)) return
+      ;(type === 3 ? photos : others).push(obj)
+      if (type === 1) texts.push(obj)
+      if (!mod.FPDFPageObj_GetBounds(obj, bounds, bounds + 4, bounds + 8, bounds + 12)) return
       const [l, bt, r, t] = [getF(bounds), getF(bounds + 4), getF(bounds + 8), getF(bounds + 12)]
       const [ma, mb, mc, md, me, mf] = toPage
       const xs = [l * ma + bt * mc + me, r * ma + bt * mc + me, l * ma + t * mc + me, r * ma + t * mc + me]
       const ys = [l * mb + bt * md + mf, r * mb + bt * md + mf, l * mb + t * md + mf, r * mb + t * md + mf]
       const box = displayBox(p, Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys))
       if (!overlaps(box, pageBox)) return
+      drawnSoFar++
+      if (type === 1) {
+        const own = cutTo(obj, toPage, cut)
+        const inside = own && box.x > own.x - 2 && box.y > own.y - 2 && box.x + box.w < own.x + own.w + 2 && box.y + box.h < own.y + own.h + 2
+        if (!inside || faint) doubtful.add(obj)
+        if (!inside) clipped.add(obj)
+        drawnTexts.push({ obj, box, at: drawnSoFar })
+        const under = latest[Math.min(down - 1, Math.max(0, Math.floor((box.y + box.h / 2) / CELL))) * across + Math.min(across - 1, Math.max(0, Math.floor((box.x + box.w / 2) / CELL)))]
+        const behind = under ? colorOf.get(under) : 'FFFFFF'
+        if (behind && readColor(true, obj)?.hex === behind) blank.push(box)
+        return
+      }
+      let rawFilled = false
+      let rawStroked = false
+      if (type === 2 && mod.FPDFPath_GetDrawMode(obj, seg, seg + 4)) {
+        rawFilled = mod.pdfium.getValue(seg, 'i32') !== 0
+        rawStroked = mod.pdfium.getValue(seg + 4, 'i32') !== 0
+      }
+      const fillCol = rawFilled ? readColor(true, obj) : null
+      // (A thin line hides nothing.)
+      let covers: Box | null = Math.min(box.w, box.h) > 2 || (type === 2 && !rawFilled) ? box : null
+      if (type === 2 && !rawFilled) {
+        const drawn = mod.FPDFPageObj_GetStrokeWidth(obj, bounds) ? getF(bounds) : 1
+        const own = drawn > 0 && mod.FPDFPageObj_GetMatrix(obj, bounds) ? compose(toPage, [0, 4, 8, 12, 16, 20].map((o) => getF(bounds + o)) as Matrix) : toPage
+        const width = drawn * Math.max(Math.hypot(own[0], own[1]), Math.hypot(own[2], own[3]))
+        covers = rawStroked && width >= 3 ? { x: box.x - width / 2, y: box.y - width / 2, w: box.w + width, h: box.h + width } : null
+      }
+      if (covers) {
+        cells(covers, (from, to) => void latest.fill(drawnSoFar, from, to))
+        if (fillCol?.alpha === 255) colorOf.set(drawnSoFar, fillCol.hex)
+        if (type === 3) photoOrders.add(drawnSoFar)
+      }
+      if (type === 4) return
       if (type === 3) {
+        // Some converters draw a fraction's line as a picture.
+        if (box.h <= 2.5 && box.w >= 3 && math) return pushRule(box)
         if (box.w < 4 || box.h < 4) return
         const px = scratch(8)
         const pixels = mod.FPDFImageObj_GetImagePixelSize(obj, px, px + 4) ? mod.pdfium.getValue(px, 'i32') : 0
@@ -2541,11 +2676,7 @@ async function layout(key: number, withPictures: boolean, positioned = false): P
         return
       }
       // A path: a rule, a filled/stroked box, or a drawn shape.
-      if (!mod.FPDFPath_GetDrawMode(obj, seg, seg + 4)) return
-      const rawFilled = mod.pdfium.getValue(seg, 'i32') !== 0
-      const rawStroked = mod.pdfium.getValue(seg + 4, 'i32') !== 0
       if (!rawFilled && !rawStroked) return
-      const fillCol = rawFilled ? readColor(true, obj) : null
       const strokeCol = rawStroked ? readColor(false, obj) : null
       const filled = rawFilled && (!fillCol || fillCol.alpha >= 8)
       const stroked = rawStroked && (!strokeCol || strokeCol.alpha >= 8)
@@ -2563,7 +2694,7 @@ async function layout(key: number, withPictures: boolean, positioned = false): P
         if (Number.isFinite(sw) && sw > 0) strokeWidth = Math.max(0.25, Math.min(24, sw))
       }
       const ruleColor = stroked && strokeCol && !strokeCol.white ? strokeCol.hex : filled && fillCol && !fillCol.white ? fillCol.hex : undefined
-      if ((box.h <= 2.5 && box.w >= 4) || (box.w <= 2.5 && box.h >= 4)) {
+      if ((box.h <= 2.5 && box.w >= (math ? 2 : 4)) || (box.w <= 2.5 && box.h >= 4)) {
         if (!stroked || !strokeCol?.white) pushRule(box, ruleColor)
         return
       }
@@ -2627,7 +2758,7 @@ async function layout(key: number, withPictures: boolean, positioned = false): P
       }
     }
     const n = mod.FPDFPage_CountObjects(pc.pagePtr)
-    for (let i = 0; i < n; i++) visit(mod.FPDFPage_GetObject(pc.pagePtr, i), [1, 0, 0, 1, 0, 0], 0)
+    for (let i = 0; i < n; i++) visit(mod.FPDFPage_GetObject(pc.pagePtr, i), [1, 0, 0, 1, 0, 0], 0, pageBox)
     free(seg)
     free(bounds)
 
@@ -2637,6 +2768,480 @@ async function layout(key: number, withPictures: boolean, positioned = false): P
       const cx = b.x + b.w / 2
       const cy = b.y + b.h / 2
       return cx >= outer.x && cx <= outer.x + outer.w && cy >= outer.y && cy <= outer.y + outer.h
+    }
+    const without = <T>(objs: number[], look: () => T): T => {
+      for (const obj of objs) mod.FPDFPageObj_SetIsActive(obj, false)
+      try {
+        return look()
+      } finally {
+        for (const obj of objs) mod.FPDFPageObj_SetIsActive(obj, true)
+      }
+    }
+    const areaOf = (b: Box): Box => {
+      const [x, y] = [Math.max(0, b.x), Math.max(0, b.y)]
+      return { x, y, w: Math.max(1, Math.min(p.size.width, b.x + b.w) - x), h: Math.max(1, Math.min(p.size.height, b.y + b.h) - y) }
+    }
+    // Words that are painted over or cut off aren't part of the page as it's seen. Text that's all hidden is switched off
+    // before the page's text is read, as PDFium tells of only one of two letters in about the same place: it would leave
+    // out what was written over it. (Under a picture it stays: it may be a scan of it.)
+    const cutOff = new Set(doubtful)
+    const muddled: Box[] = []
+    for (const { obj, box, at } of drawnTexts) {
+      cells(box, (from, to) => {
+        for (let c = from; c < to; c++) if (latest[c] > at) return !!doubtful.add(obj)
+      })
+    }
+    /** Whether a picture was drawn last, and after the `at`th thing, over the middle of a box. */
+    const isUnderPhoto = (b: Box, at: number) => {
+      const last = latest[Math.min(down - 1, Math.max(0, Math.floor((b.y + b.h / 2) / CELL))) * across + Math.min(across - 1, Math.max(0, Math.floor((b.x + b.w / 2) / CELL)))]
+      return last > at && photoOrders.has(last)
+    }
+    const partOf = (b: Box, part: number): Box => ({ ...b, x: b.x + b.w * (part - 0.5) })
+    const off = new Set<number>()
+    // Text that's hidden in part, whose letters are asked about as they're read.
+    const partly = new Map<number, (b: Box) => boolean>()
+    const lapped = new Set<number>()
+    const asked = drawnTexts.filter(({ obj }) => doubtful.has(obj) && !INVISIBLE.has(mod.FPDFTextObj_GetTextRenderMode(obj)))
+    if (asked.length && !tooDeep) {
+      const area = areaOf(asked.reduce((all: Box, t) => unionBox(all, t.box), asked[0].box))
+      const scale = Math.min(2, Math.sqrt(1_000_000 / (area.w * area.h)))
+      const look = () => {
+        const { width, height, data } = renderRegion(pc.pagePtr, area, scale)
+        return { width, height, pixels: new Uint8Array(data) }
+      }
+      // (Other words are left out of this: they hide none, and may be written over what does. So words that lie over
+      // each other are looked at apart.)
+      const { width, height, pixels: none } = without(texts, look)
+      const groups = apart(asked)
+      if (groups.length > MOST_GROUPS) groups.push(groups.splice(MOST_GROUPS).flat())
+      const placeOf = new Map(asked.map((t) => [t.obj, t]))
+      for (const group of groups) {
+        const own = new Set(group)
+        const all = without(texts.filter((obj) => !own.has(obj)), look).pixels
+        const alone = without([...others.filter((obj) => !own.has(obj)), ...photos], look).pixels
+        const seen = ({ x, y, w, h }: Box) => seenIn({ width, height, all, none, alone }, (x - area.x) * scale, (y - area.y) * scale, (x + w - area.x) * scale, (y + h - area.y) * scale)
+        for (const obj of group) {
+          const { box, at } = placeOf.get(obj)!
+          const { ink, share, most } = seen({ x: box.x, y: box.y + box.h * 0.15, w: box.w, h: box.h * 0.7 })
+          // (What's cut can be cut between its letters: those are asked about whatever shows of the rest.)
+          if (!clipped.has(obj) && (ink ? share > 0.995 && (most >= 13 || !cutOff.has(obj)) : !cutOff.has(obj))) continue
+          const photo = Array.from({ length: 21 }, (_, i) => i / 20).some((part) => isUnderPhoto(partOf(box, part), at))
+          if (photo) muddled.push(box)
+          // (However little shows, it can be a minus sign.)
+          if (!photo && (!ink || !share || (most < 13 && cutOff.has(obj)))) off.add(obj)
+          else {
+            partly.set(obj, (b) => {
+              if ([0.1, 0.5, 0.9].some((part) => isUnderPhoto(partOf(b, part), at))) return false
+              const { ink, share } = seen({ x: b.x + b.w * 0.1, y: b.y, w: b.w * 0.8, h: b.h })
+              return ink ? share < 0.3 : cutOff.has(obj)
+            })
+          }
+        }
+      }
+      // Those that other words lie over are read apart from them, for the same reason.
+      for (const { obj, box } of asked) {
+        if (!partly.has(obj)) continue
+        const over = ({ box: o }: { box: Box }) => Math.min(box.x + box.w, o.x + o.w) - Math.max(box.x, o.x) > 0.5 && Math.min(box.y + box.h, o.y + o.h) - Math.max(box.y, o.y) > Math.min(box.h, o.h) * 0.3
+        if (drawnTexts.some((o) => o.obj !== obj && !off.has(o.obj) && over(o))) lapped.add(obj)
+      }
+    }
+    /** The page's text without some of it. (Switched off, text still counts as what the same words written over it repeat, so it's moved away too.) */
+    const readWithout = (away: number[]): number => {
+      const moved = away.flatMap((obj) => {
+        const own = scratch(24)
+        if (!mod.FPDFPageObj_GetMatrix(obj, own)) {
+          free(own)
+          return []
+        }
+        const [e, f] = [getF(own + 16), getF(own + 20)]
+        return [{ obj, own, e, f }]
+      })
+      const put = (by: number) => {
+        for (const { obj, own, e, f } of moved) {
+          new Float32Array(heap().HEAPF32.buffer, own + 16, 2).set([e + by, f + by])
+          mod.FPDFPageObj_SetMatrix(obj, own)
+        }
+      }
+      try {
+        put(50_000)
+        const read = without(away, () => mod.FPDFText_LoadPage(pc.pagePtr))
+        ownTexts.push(read)
+        return read
+      } finally {
+        put(0)
+        for (const { own } of moved) free(own)
+      }
+    }
+    const textPages = off.size || lapped.size ? [readWithout([...off, ...lapped])] : [pc.getTextPage()]
+    if (lapped.size) {
+      const groups = apart(asked.filter(({ obj }) => lapped.has(obj)))
+      if (groups.length > MOST_GROUPS) groups.push(groups.splice(MOST_GROUPS).flat())
+      for (const group of groups) {
+        const own = new Set(group)
+        textPages.push(readWithout(texts.filter((obj) => !own.has(obj))))
+      }
+    }
+    // Two copies of some words can both show, in part or whole: a letter that was read in one isn't in another.
+    const TILE = 16
+    const lettersRead = new Map<string, { box: Box; ch: string; page: number }[]>()
+    // How far off the last such letter was: the rest of its word is as far, as that of a shadow.
+    let shift = { page: 0, x: 0, y: 0 }
+    const wasRead = (ch: string, b: Box, page: number): boolean => {
+      const [x, y, far] = [b.x + b.w / 2, b.y + b.h / 2, Math.min(TILE, b.h * 0.3)]
+      const near = Math.min(far, b.w * 0.7)
+      for (let ty = Math.floor((y - far) / TILE); ty <= Math.floor((y + far) / TILE); ty++) {
+        for (let tx = Math.floor((x - far) / TILE); tx <= Math.floor((x + far) / TILE); tx++) {
+          for (const o of lettersRead.get(`${tx},${ty}`) ?? []) {
+            if (o.page === page || o.ch !== ch) continue
+            const [dx, dy] = [o.box.x + o.box.w / 2 - x, o.box.y + o.box.h / 2 - y]
+            const alike = shift.page === page && Math.abs(dx - shift.x) < 0.5 && Math.abs(dy - shift.y) < 0.5
+            if (!alike && (Math.abs(dx) >= near || Math.abs(dy) >= far)) continue
+            shift = { page, x: dx, y: dy }
+            return true
+          }
+        }
+      }
+      const key = `${Math.floor(x / TILE)},${Math.floor(y / TILE)}`
+      if (!lettersRead.has(key)) lettersRead.set(key, [])
+      lettersRead.get(key)!.push({ box: b, ch, page })
+      return false
+    }
+    let tp = 0
+    let count = 0
+    const styles = new Map<number, FontStyle>()
+    const fragments: PageLayout['fragments'] = []
+    // Text reads upright on screen when it's turned back against the page's own turn (PDFium
+    // measures the character's angle the other way round from the page's /Rotate).
+    const upright = (-p.rotation * Math.PI) / 2
+    type Building = {
+      x0: number
+      y0: number
+      x1: number
+      y1: number
+      baseline: number
+      size: number
+      rtl: boolean
+      spans: LayoutSpan[]
+      lastLeft: number
+      lastRight: number
+      lastObj: number
+      key: string
+      invisible: boolean
+      angle: number
+      rotBase: number
+      lastAdvEnd: number
+    }
+    let frag: Building | null = null
+    let pendingSpace = false
+    let realSpace = false
+    const flush = () => {
+      if (frag) {
+        const last = frag.spans[frag.spans.length - 1]
+        if (last) last.text = last.text.trimEnd()
+        const spans = frag.spans.filter((s) => s.text)
+        if (spans.some((s) => s.text.trim())) {
+          fragments.push({
+            x: frag.x0,
+            y: frag.y0,
+            w: frag.x1 - frag.x0,
+            h: frag.y1 - frag.y0,
+            baseline: frag.baseline,
+            size: frag.size,
+            rtl: frag.rtl,
+            spans,
+            ...(frag.invisible ? { invisible: true } : {}),
+            ...(frag.angle ? { angle: frag.angle } : {}),
+          })
+        }
+      }
+      frag = null
+    }
+    // Fonts made of pictures (Type 3) can give any size: theirs is from how high their letters are.
+    let heights: Map<number, number> | undefined
+    // A text object is one color, and set in one size.
+    let lookOf = -1
+    let color: string | undefined
+    let sizeOf = -1
+    let setSize = 0
+    const drawnSize = (obj: number): number => {
+      if (!heights) {
+        heights = new Map()
+        for (let i = 0; i < count; i++) {
+          if (mod.FPDFText_IsGenerated(tp, i) || !mod.FPDFText_GetCharBox(tp, i, ink, ink + 8, ink + 16, ink + 24) || !mod.FPDFText_GetCharOrigin(tp, i, point, point + 8)) continue
+          const font = mod.FPDFTextObj_GetFont(mod.FPDFText_GetTextObject(tp, i))
+          heights.set(font, Math.max(heights.get(font) ?? 0, getD(ink + 24) - getD(point + 8)))
+        }
+      }
+      return (heights.get(mod.FPDFTextObj_GetFont(obj)) ?? 0) / 0.72
+    }
+    // Every upright character, for reading the formulas among them (`pdf_docx/math.rs`).
+    const glyphs: MathGlyphs | undefined = math ? { fonts: [], chars: [] } : undefined
+    for (const read of textPages) {
+      tp = read
+      count = mod.FPDFText_CountChars(tp)
+      heights = undefined
+      pendingSpace = realSpace = false
+      for (let i = 0; i < count; i++) {
+        let code = mod.FPDFText_GetUnicode(tp, i)
+        // Older math fonts have signs where text has spaces and line ends.
+        const sign = !!glyphs && code <= 32 && !mod.FPDFText_IsGenerated(tp, i) && mathFont(textStyle(mod.FPDFText_GetTextObject(tp, i)).name ?? '')
+        let low = ''
+        if (glyphs && code >= 0xfe00 && code <= 0xfe0f) continue
+        if (glyphs && code >= 0xd800 && code < 0xdc00 && i + 1 < count) {
+          const next = mod.FPDFText_GetUnicode(tp, i + 1)
+          if (next >= 0xdc00 && next < 0xe000) {
+            code = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00)
+            low = '*'
+          }
+        }
+        if (sign) {
+          // (Below.)
+        } else if (code === 13 || code === 10 || code === 32 || code === 0xa0 || code === 9 || code === 0x3000) {
+          pendingSpace = true
+          if ((code === 32 || code === 0xa0 || code === 9 || code === 0x3000) && !mod.FPDFText_IsGenerated(tp, i)) {
+            realSpace = true
+          }
+          continue
+        }
+        // PDFium reports a hyphen that ends a line as 2: a word broken across lines, or a hyphenated one.
+        if (!sign && (code === 0xfffe || code === 0xfffd || code === 0xfeff || (code < 0x20 && code !== 2) || (code >= 0x7f && code < 0xa0))) continue
+        const ch = sign ? '\ufffd' : code === 2 ? '-' : String.fromCodePoint(code)
+        if (low) i++
+        if (/\s/.test(ch)) {
+          pendingSpace = true
+          if (!mod.FPDFText_IsGenerated(tp, i)) realSpace = true
+          continue
+        }
+        if (!mod.FPDFText_GetLooseCharBox(tp, i, rect)) continue
+        const [l, t, r, b] = [getF(rect), getF(rect + 4), getF(rect + 8), getF(rect + 12)]
+        if (!(r > l && t > b)) continue
+        const box = displayBox(p, l, b, r, t)
+        if (box.x > p.size.width || box.y > p.size.height || box.x + box.w < 0 || box.y + box.h < 0) continue
+        let angle = mod.FPDFText_GetCharAngle(tp, i)
+        let slant = false
+        // PDFium goes by how the letters stand, so slanted ones on a level line look turned to it.
+        if (angle > 0.001 && mod.FPDFText_GetMatrix(tp, i, matrix)) {
+          const [a, b] = [getF(matrix), getF(matrix + 4)]
+          const line = (Math.atan2(-b, a) + 2 * Math.PI) % (2 * Math.PI)
+          const off = Math.abs(line - angle)
+          if (a || b) {
+            slant = Math.min(off, 2 * Math.PI - off) > 0.05
+            if (slant) angle = line
+          }
+        }
+        const turn = angle >= 0 ? (((angle - upright) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI) : 0
+        const isUpright = Math.min(turn, 2 * Math.PI - turn) <= 0.2
+        let angleDeg = 0
+        if (!isUpright) {
+          const deg = Math.round((turn * 180) / Math.PI) % 360
+          angleDeg = Math.abs(deg - 90) <= 5 ? 90 : Math.abs(deg - 180) <= 5 ? 180 : Math.abs(deg - 270) <= 5 ? 270 : deg
+        }
+        let ox = box.x
+        let oy = box.y + box.h * 0.8
+        if (mod.FPDFText_GetCharOrigin(tp, i, point, point + 8)) {
+          const pt = internals.convertPagePointToDevicePoint(doc!, p, { x: getD(point), y: getD(point + 8) })
+          ox = pt.x
+          oy = pt.y
+        }
+        const baseline = oy
+        // Project rotated characters onto their reading axis (cos, sin) and baseline normal (-sin, cos).
+        // PDFium's char angle is clockwise in display space: 270 deg (3pi/2) reads upward (-y), 90 deg reads downward (+y).
+        let rotBase = 0
+        let advStart = 0
+        let advEnd = 0
+        if (!isUpright) {
+          const cos = Math.cos(turn)
+          const sin = Math.sin(turn)
+          rotBase = -ox * sin + oy * cos
+          const c0 = box.x * cos + box.y * sin
+          const c1 = (box.x + box.w) * cos + box.y * sin
+          const c2 = box.x * cos + (box.y + box.h) * sin
+          const c3 = (box.x + box.w) * cos + (box.y + box.h) * sin
+          advStart = Math.min(c0, c1, c2, c3)
+          advEnd = Math.max(c0, c1, c2, c3)
+        }
+        // The font's size is set before the text's matrix scales it (Word writes size 1, scaled 12 times).
+        const obj = mod.FPDFText_GetTextObject(tp, i)
+        if (partly.size && partly.get(obj)?.(box)) continue
+        if (textPages.length > 1 && wasRead(ch, box, read)) continue
+        if (obj !== sizeOf || !obj) {
+          sizeOf = obj
+          setSize = mod.FPDFText_GetFontSize(tp, i)
+          if (mod.FPDFText_GetMatrix(tp, i, matrix)) {
+            const scale = Math.hypot(getF(matrix + 8), getF(matrix + 12))
+            if (scale > 0) setSize *= scale
+          }
+        }
+        let size = setSize
+        const thick = isUpright ? box.h : Math.abs(Math.sin(turn)) > 0.5 ? box.w : box.h
+        let style = styles.get(obj)
+        if (!style) styles.set(obj, (style = textStyle(obj)))
+        const drawn = size < 2 ? drawnSize(obj) : 0
+        if (drawn >= thick * 0.3) size = drawn
+        // (The boxes of a math font's signs are as high as its tallest ones.)
+        else if (!(size > 0) || (!(glyphs && style.math) && (size > thick * 3 || size < thick * 0.4))) size = thick / 1.2
+        if (slant && !style.italic) style = { ...style, italic: true }
+        if (obj !== lookOf || !obj) {
+          lookOf = obj
+          color = undefined
+          if (!style.invisible && mod.FPDFText_GetFillColor(tp, i, rgba, rgba + 4, rgba + 8, rgba + 12)) {
+            const [cr, cg, cb, alpha] = [0, 4, 8, 12].map((o) => mod.pdfium.getValue(rgba + o, 'i32') & 0xff)
+            // (See-through text is as light as it looks on paper.)
+            const [r, g, b] = [cr, cg, cb].map((v) => Math.round(255 - ((255 - v) * alpha) / 255))
+            color = ((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1).toUpperCase()
+          }
+        }
+        let glyph = -1
+        if (glyphs && isUpright && !style.invisible && mod.FPDFText_GetCharBox(tp, i, ink, ink + 8, ink + 16, ink + 24)) {
+          const [left, right, bottom, top] = [0, 8, 16, 24].map((o) => getD(ink + o))
+          const b = displayBox(p, left, bottom, right, top)
+          let font = glyphs.fonts.indexOf(style.name ?? '')
+          if (font < 0) font = glyphs.fonts.push(style.name ?? '') - 1
+          glyph = glyphs.chars.length / 9
+          for (const v of [b.x, b.y, b.x + b.w, b.y + b.h, ox, oy, size]) glyphs.chars.push(Math.round(v * 1000) / 1000)
+          glyphs.chars.push(code, font)
+        }
+        const cx = box.x + box.w / 2
+        const cy = box.y + box.h / 2
+        const link = links.find((k) => cx >= k.box.x && cx <= k.box.x + k.box.w && cy >= k.box.y && cy <= k.box.y + k.box.h)?.url
+        const spanKey = `${style.font}|${style.bold}|${style.italic}|${color}|${link}`
+        const isRtl = RTL_CHAR.test(ch)
+        let joined = false
+        if (frag) {
+          const f: Building = frag
+          const s = Math.max(f.size, size)
+          const angleDiff = Math.abs(f.angle - angleDeg)
+          const sameAngle = f.angle === angleDeg || (f.angle !== 0 && angleDeg !== 0 && Math.min(angleDiff, 360 - angleDiff) <= 6)
+          if (sameAngle && f.invisible === style.invisible) {
+            let canJoin = false
+            let gap = 0
+            let ligature = false
+            if (angleDeg === 0) {
+              const sameLine = Math.abs(baseline - f.baseline) < 0.35 * s || (cy > f.y0 && cy < f.y1)
+              ligature = Math.abs(box.x - f.lastLeft) < box.h * 0.05 && Math.abs(box.x + box.w - f.lastRight) < box.h * 0.05
+              const forward = box.x >= f.lastRight - 0.5 * s && box.x - f.lastRight < 0.8 * s
+              const backward = box.x + box.w <= f.lastLeft + 0.5 * s && f.lastLeft - (box.x + box.w) < 0.8 * s
+              const rtlFlow = f.rtl ? backward || (LTR_CHAR.test(ch) && forward) : forward || (isRtl && backward)
+              if (sameLine && (ligature || rtlFlow)) {
+                canJoin = true
+                gap = ligature ? 0 : backward && (f.rtl || isRtl) ? f.lastLeft - (box.x + box.w) : box.x - f.lastRight
+              }
+            } else {
+              const sameLine = Math.abs(rotBase - f.rotBase) < 0.4 * s
+              const forward = advStart >= f.lastAdvEnd - 0.5 * s && advStart - f.lastAdvEnd < 0.9 * s
+              if (sameLine && forward) {
+                canJoin = true
+                gap = advStart - f.lastAdvEnd
+              }
+            }
+            if (canJoin) {
+              joined = true
+              let span = f.spans[f.spans.length - 1]
+              const shifted = angleDeg === 0 && Math.abs(baseline - span.baseline) > 0.15 * s
+              if (span.text && (spanKey !== f.key || Math.abs(size - span.size) > 0.25 || shifted)) {
+                span = { text: '', x: box.x, w: 0, baseline, size, font: style.font, serif: style.serif, mono: style.mono, bold: style.bold, italic: style.italic, color, link, ...(glyphs ? { g: [] } : {}) }
+                f.spans.push(span)
+                f.key = spanKey
+              }
+              const prev = f.spans.length > 1 && !span.text ? f.spans[f.spans.length - 2] : span
+              // PDFium inserts synthetic line breaks between characters of rotated text; on rotated
+              // fragments, only insert a space for real stream spaces or a geometric word gap.
+              const wantSpace = angleDeg === 0 ? pendingSpace || gap > 0.25 * s : realSpace || gap > 0.22 * s
+              if (!ligature && wantSpace && !/\s$/.test(prev.text)) {
+                span.text = span.text ? `${span.text} ` : ' '
+                span.g?.push(-1)
+              }
+              // (Text drawn twice to look bold is said once. Two letters of one shape, as in `ff`, are both there.)
+              if (!ligature || obj === f.lastObj || !span.text.endsWith(ch)) {
+                span.text += ch
+                span.g?.push(glyph)
+              }
+              const right = Math.max(span.x + span.w, box.x + box.w)
+              span.x = Math.min(span.x, box.x)
+              span.w = right - span.x
+              f.x0 = Math.min(f.x0, box.x)
+              f.y0 = Math.min(f.y0, box.y)
+              f.x1 = Math.max(f.x1, box.x + box.w)
+              f.y1 = Math.max(f.y1, box.y + box.h)
+              if (size > f.size + 0.25) {
+                f.size = size
+                f.baseline = baseline
+              }
+              if (!f.rtl && isRtl && !f.spans.some((sp) => LTR_CHAR.test(sp.text))) f.rtl = true
+              f.lastLeft = box.x
+              f.lastRight = box.x + box.w
+              f.lastObj = obj
+              f.lastAdvEnd = advEnd
+            }
+          }
+        }
+        if (!joined) {
+          flush()
+          frag = {
+            x0: box.x,
+            y0: box.y,
+            x1: box.x + box.w,
+            y1: box.y + box.h,
+            baseline,
+            size,
+            rtl: isRtl,
+            spans: [{ text: ch, x: box.x, w: box.w, baseline, size, font: style.font, serif: style.serif, mono: style.mono, bold: style.bold, italic: style.italic, color, link, ...(glyphs ? { g: [glyph] } : {}) }],
+            lastLeft: box.x,
+            lastRight: box.x + box.w,
+            lastObj: obj,
+            key: spanKey,
+            invisible: style.invisible,
+            angle: angleDeg,
+            rotBase,
+            lastAdvEnd: advEnd,
+          }
+        }
+        pendingSpace = false
+        realSpace = false
+      }
+      flush()
+    }
+
+    // Words drawn unseen are a scan's, read off it, when they're over one: a picture (in strips, or not) of a
+    // good part of the page, or a smaller one, such as a receipt, that shows something where they are.
+    // Anywhere else they're hidden, and stay so.
+    let shown: { pixels: Uint8Array; width: number; height: number; scale: number } | undefined
+    const isRead = (box: Box) => {
+      const over = fragments.filter((t) => t.invisible && centerIn(box, t))
+      if (!over.length) return false
+      if (!shown) {
+        const scale = Math.min(2, Math.sqrt(1_500_000 / pageArea))
+        const { width, height, data } = without(others, () => renderRegion(pc.pagePtr, pageBox, scale))
+        shown = { pixels: new Uint8Array(data), width, height, scale }
+      }
+      const { pixels, width, height, scale } = shown
+      // Something dark and something light along most of the words.
+      // (Inside the picture: its own edge is no word.)
+      const shows = (t: Box) => {
+        const [l, r] = [Math.max(0, Math.ceil(Math.max(t.x, box.x + 1.5) * scale)), Math.min(width, Math.floor(Math.min(t.x + t.w, box.x + box.w - 1.5) * scale))]
+        const [top, bottom] = [Math.max(0, Math.ceil(Math.max(t.y, box.y + 1.5) * scale)), Math.min(height, Math.floor(Math.min(t.y + t.h, box.y + box.h - 1.5) * scale))]
+        const step = Math.max(1, Math.round((bottom - top) * 0.6))
+        let [parts, marked] = [0, 0]
+        for (let from = l; from < r; from += step) {
+          let [least, most] = [255, 0]
+          for (let y = top; y < bottom; y++) {
+            for (let x = from; x < Math.min(r, from + step); x++) {
+              const o = (y * width + x) * 4
+              const light = (pixels[o] * 0.3 + pixels[o + 1] * 0.6 + pixels[o + 2] * 0.1) * (pixels[o + 3] / 255) + 255 - pixels[o + 3]
+              least = Math.min(least, light)
+              most = Math.max(most, light)
+            }
+          }
+          parts++
+          if (most - least > 40) marked++
+        }
+        return marked > parts * 0.5
+      }
+      return over.filter(shows).length >= over.length * 0.6
+    }
+    const scans = mergeBoxes(images, 1, (a, b) => ({ box: unionBox(a.box, b.box), scale: a.scale })).filter(({ box }) => box.w * box.h > pageArea * 0.25 || isRead(box))
+    for (let i = fragments.length - 1; i >= 0; i--) {
+      if (fragments[i].invisible && !scans.some((scan) => centerIn(scan.box, fragments[i]))) fragments.splice(i, 1)
     }
     const fragTextLen = (f: LayoutFragment) => f.spans.reduce((sum, s) => sum + s.text.trim().length, 0)
     const textIn = (box: Box) =>
@@ -2690,9 +3295,37 @@ async function layout(key: number, withPictures: boolean, positioned = false): P
       if (cells.length && cells.filter((s) => fragments.some((t) => centerIn(s.box, t))).length * 2 > cells.length) return false
       return !isGrid(inner.filter((t) => !t.angle))
     })
+    // A chart has an axis: numbers in line, with nothing written beside them, that go up evenly as they
+    // go along, or bars. Its labels are part of it. (Prices, dates and numbered lines aren't that.)
+    const numberOf = (t: LayoutFragment) => {
+      const text = t.spans.map((sp) => sp.text).join('').trim()
+      return !t.angle && /^[$€£+−-]?\d[\d.,]*\s?%?$/.test(text) ? Number(text.replace('−', '-').replace(/[^\d.-]/g, '')) : NaN
+    }
+    const isEven = (points: [number, number][]) => {
+      points.sort((a, b) => a[0] - b[0])
+      const steps = points.slice(1).map(([at, v], i) => (v - points[i][1]) / Math.max(0.1, at - points[i][0]))
+      return steps.some((step, i) => i > 0 && step !== 0 && Math.abs(steps[i - 1] / step - 1) < 0.1)
+    }
+    const isChart = (box: Box) => {
+      if (looksLikeBarChart(box)) return true
+      const near = fragments.filter((t) => !t.angle && overlaps(box, t, Math.max(10, t.size * 2.5)))
+      const beside = (a: LayoutFragment, b: LayoutFragment) => Math.abs(a.baseline - b.baseline) < a.size * 0.5
+      const words = near.filter((t) => Number.isNaN(numberOf(t)))
+      const numbers = near.filter((t) => !Number.isNaN(numberOf(t)) && !words.some((w) => beside(t, w)))
+      return numbers.some((t) => {
+        const down = numbers.filter((o) => Math.abs(o.x + o.w - t.x - t.w) < 3 || Math.abs(o.x - t.x) < 3)
+        const across = numbers.filter((o) => beside(t, o))
+        return isEven(down.map((o) => [o.baseline, numberOf(o)])) || isEven(across.map((o) => [o.x + o.w / 2, numberOf(o)]))
+      })
+    }
+    // A shape or two behind some words is no drawing with labels: it's drawn without the words, which stay text.
+    const isBackdrop = (f: (typeof figures)[number]) =>
+      f.count + f.blocks <= 3 && f.box.w * f.box.h > pageArea * 0.1 && fragments.some((t) => overlaps(f.box, t, Math.max(10, t.size * 2.5))) && !isChart(f.box)
+    const backdrops = figures.filter(isBackdrop)
+    figures = figures.filter((f) => !backdrops.includes(f))
     // Rounded callout boxes that were not taken as figures stay as editable shaded/bordered boxes.
     for (const rb of roundedBoxes) {
-      if (figures.some((f) => overlaps(f.box, rb))) continue
+      if ([...figures, ...backdrops].some((f) => overlaps(f.box, rb))) continue
       const innerChars = fragments.filter((t) => centerIn(rb, t)).reduce((sum, t) => sum + fragTextLen(t), 0)
       if (innerChars >= 10) boxes.push(rb)
     }
@@ -2700,13 +3333,15 @@ async function layout(key: number, withPictures: boolean, positioned = false): P
     // and legend swatches close by are part of it. Headings (larger than body text) aren't labels.
     const sizes = fragments.map((t) => t.size).sort((a, b) => a - b)
     const bodySize = sizes[Math.floor(sizes.length / 2)] ?? 12
+    // A figure is never most of a page that has text: that would be a picture of the page.
+    const fits = (box: Box) => box.w * box.h <= pageArea * 0.6 || !fragments.some((t) => centerIn(box, t))
     for (const f of figures) {
       if (f.box.w * f.box.h < 4000) continue
       for (let pass = 0; pass < 2; pass++) {
         const lines = f.box
         for (const t of fragments) {
           const text = t.spans.reduce((all, sp) => all + sp.text, '').trim()
-          if (text.length <= 28 && t.size <= bodySize * 1.15 && overlaps(lines, t, Math.max(10, t.size * 2.5))) {
+          if (text.length <= 28 && t.size <= bodySize * 1.15 && overlaps(lines, t, Math.max(10, t.size * 2.5)) && fits(unionBox(f.box, t))) {
             f.box = unionBox(f.box, t)
           }
         }
@@ -2722,11 +3357,32 @@ async function layout(key: number, withPictures: boolean, positioned = false): P
     pictures = pictures.filter((pic) => {
       const figure = figures.findIndex((f) => overlaps(f.box, pic.box))
       if (figure === -1) return true
+      // What's behind the page isn't part of a drawing on it, or the page's text would be too.
+      const both = unionBox(figures[figure].box, pic.box)
+      if (!fits(both) || textIn(both) >= both.w * both.h * 0.15) return true
       figures[figure] = { ...figures[figure], box: unionBox(figures[figure].box, pic.box) }
       return false
     })
-    figures = mergeBoxes(figures, 0, (a, b) => ({ box: unionBox(a.box, b.box), count: a.count + b.count, blocks: a.blocks + b.blocks }))
-    figures = mergeFigureRows(figures, fragments, pageArea)
+    // Those that would grow to that together stay apart, and the text between them stays text.
+    const together = mergeBoxes(figures, 0, (a, b) => ({ box: unionBox(a.box, b.box), count: a.count + b.count, blocks: a.blocks + b.blocks }))
+    if (together.every((f) => fits(f.box))) figures = together
+    const inRows = mergeFigureRows(figures, fragments, pageArea)
+    if (inRows.every((f) => fits(f.box))) figures = inRows
+    figures = figures.filter((f) => fits(f.box))
+    // However many drawings share a page, most of its words aren't labels: then they're all text, and
+    // the drawings go behind them without theirs. (But for charts and what's on them.)
+    const charts = figures.filter((f) => isChart(f.box))
+    const drawings = figures.filter((f) => !charts.includes(f))
+    const loose = fragments.filter((t) => !t.invisible && !charts.some((f) => centerIn(f.box, t)))
+    const held = loose.filter((t) => drawings.some((f) => centerIn(f.box, t)))
+    const letters = (all: LayoutFragment[]) => all.reduce((sum, t) => sum + fragTextLen(t), 0)
+    if (letters(held) * 2 > letters(loose) && drawings.reduce((sum, f) => sum + f.box.w * f.box.h, 0) > pageArea * 0.25) {
+      backdrops.push(...drawings)
+      figures = charts
+      // Their lines and boxes are in the picture of them.
+      const drawnThere = (b: Box) => drawings.some((f) => centerIn(f.box, b))
+      for (const list of [rules, boxes]) for (let i = list.length - 1; i >= 0; i--) if (drawnThere(list[i])) list.splice(i, 1)
+    }
 
     const out: LayoutPicture[] = []
     if (withPictures) {
@@ -2736,10 +3392,27 @@ async function layout(key: number, withPictures: boolean, positioned = false): P
         return { x, y, w: Math.min(p.size.width, b.x + b.w) - x, h: Math.min(p.size.height, b.y + b.h) - y }
       }
       const scaleFor = (b: Box, want: number) => Math.max(0.25, Math.min(want, Math.sqrt(MAX_PICTURE_PIXELS / Math.max(1, b.w * b.h))))
-      for (const f of figures) {
-        const box = clipToPage(f.box)
-        if (box.w < 2 || box.h < 2) continue
-        out.push({ box, figure: true, ...renderRegion(pc.pagePtr, box, scaleFor(box, 2)) })
+      if (figures.length || backdrops.length) {
+        // No picture has words in it: a drawing's labels are text over it.
+        // (But for one that has words over hidden ones, and on a page with forms nested too deep to tell all of its
+        // words: there they stay in it.)
+        const isBare = (f: { box: Box }) => !tooDeep && ![...muddled, ...blank].some((b) => overlaps(f.box, b))
+        const drawFigure = (f: { box: Box }, bare: boolean) => {
+          const box = clipToPage(f.box)
+          if (box.w >= 2 && box.h >= 2) out.push({ box, figure: true, bare, ...renderRegion(pc.pagePtr, box, scaleFor(box, 2)) })
+        }
+        for (const f of figures) if (!isBare(f)) drawFigure(f, false)
+        for (const obj of texts) mod.FPDFPageObj_SetIsActive(obj, false)
+        try {
+          for (const f of figures) if (isBare(f)) drawFigure(f, true)
+          for (const f of backdrops) {
+            const box = clipToPage(f.box)
+            if (box.w < 2 || box.h < 2) continue
+            out.push({ box, figure: false, ...renderRegion(pc.pagePtr, box, scaleFor(box, 2)) })
+          }
+        } finally {
+          for (const obj of texts) mod.FPDFPageObj_SetIsActive(obj, true)
+        }
       }
       if (pictures.length) {
         // Draw only the pictures: the text over them is converted as text.
@@ -2755,8 +3428,40 @@ async function layout(key: number, withPictures: boolean, positioned = false): P
         }
       }
     }
-    return { width: p.size.width, height: p.size.height, fragments, pictures: out, rules, boxes, paint }
+    if (withPictures && drawnAlone.length) {
+      const scaleOf = (b: Box) => Math.max(0.25, Math.min(2, Math.sqrt(MAX_PICTURE_PIXELS / (b.w * b.h))))
+      const onPage = (b: Box): Box => {
+        const [x, y] = [Math.max(0, b.x), Math.max(0, b.y)]
+        return { x, y, w: Math.max(0.5, Math.min(p.size.width, b.x + b.w) - x), h: Math.max(0.5, Math.min(p.size.height, b.y + b.h) - y) }
+      }
+      // Those that touch are one drawing, so what one hides of another stays hidden.
+      const isUnder = (a: Annot) => a.type === PdfAnnotationSubtype.HIGHLIGHT && !covers.has(a)
+      let groups: { box: Box; under: boolean; ids: string[] }[] = []
+      for (const a of drawnAlone) {
+        const group = { box: onPage(a.box), under: isUnder(a), ids: [a.id] }
+        for (let again = true; again; ) {
+          const touching = groups.filter((g) => g.under === group.under && overlaps(g.box, group.box))
+          again = touching.length > 0
+          if (!again) break
+          groups = groups.filter((g) => !touching.includes(g))
+          group.box = touching.reduce((box, g) => unionBox(box, g.box), group.box)
+          group.ids = [...touching.flatMap((g) => g.ids), ...group.ids]
+        }
+        groups.push(group)
+      }
+      // A page with hundreds has the rest in one.
+      const rest = groups.splice(200)
+      if (rest.length) groups.push({ box: pageBox, under: false, ids: rest.flatMap((g) => g.ids) })
+      const order = new Map(drawnAlone.map((a, i) => [a.id, i]))
+      for (const { box, under, ids } of groups) {
+        const drawing = renderMarks(p, pc.pagePtr, ids.sort((a, b) => order.get(a)! - order.get(b)!), box, scaleOf(box))
+        if (drawing) out.push({ box, figure: false, mark: under ? 'under' : 'over', ...drawing })
+      }
+    }
+    return { width: p.size.width, height: p.size.height, fragments, pictures: out, rules, boxes, paint, glyphs, ...(fields.length ? { fields } : {}), ...(notes.length ? { notes } : {}) }
   } finally {
+    for (const read of ownTexts) mod.FPDFText_ClosePage(read)
+    free(ink)
     free(rect)
     free(point)
     free(rgba)

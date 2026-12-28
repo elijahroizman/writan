@@ -15,7 +15,7 @@ const NS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 // ---- characters ----
 
 /// Large operators: Word writes them as `m:nary`.
-pub(crate) fn is_large_op(c: char) -> bool {
+pub fn is_large_op(c: char) -> bool {
     matches!(
         c,
         '∑' | '∏'
@@ -45,7 +45,7 @@ pub(crate) fn is_integral(c: char) -> bool {
 }
 
 /// The TeX class an operator character takes.
-pub(crate) fn operator_class(c: char) -> Class {
+pub fn operator_class(c: char) -> Class {
     match c {
         '='
         | '<'

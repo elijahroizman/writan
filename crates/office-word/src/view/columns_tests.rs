@@ -105,6 +105,21 @@ fn reads_column_settings() {
 }
 
 #[test]
+fn a_soft_hyphen_shows_only_where_it_breaks_a_word() {
+    let word = "<w:r><w:t>abcdefghij</w:t><w:softHyphen/></w:r>".repeat(60);
+    let (mut v, mut host) = laid(&format!("<w:p>{word}<w:r><w:t>end</w:t></w:r></w:p>{}", sect("")));
+    let drawn = texts(&mut v, &mut host, 0);
+    assert!(drawn.iter().all(|t| !t.0.contains('\u{ad}')));
+    let mut lines: std::collections::BTreeMap<i64, String> = Default::default();
+    drawn.iter().for_each(|(t, _, y)| lines.entry((y * 10.0) as i64).or_default().push_str(t));
+    let lines: Vec<String> = lines.into_values().collect();
+    assert!(lines.len() > 2, "{lines:?}");
+    let (last, before) = lines.split_last().unwrap();
+    assert!(before.iter().all(|l| l.ends_with("j-") && l.matches('-').count() == 1), "{lines:?}");
+    assert!(last.ends_with("end") && !last.contains('-'));
+}
+
+#[test]
 fn text_runs_down_one_column_and_on_into_the_next() {
     let cols = r#"<w:cols w:num="2" w:space="720"/>"#;
     let (mut v, mut host) = laid(&format!("{}{}", lines("Line", 150), sect(cols)));

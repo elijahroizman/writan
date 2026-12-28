@@ -10,4 +10,6 @@ Raw content controls are preserved on save; rendering/editing their contents rem
 
 `dark-pages.pdf` (colored text, fills and a picture) comes from `make-dark-pages-samples.py`, which needs reportlab and Pillow.
 
+`formulas.pdf` (seven pages of prose with formulas in TeX's fonts) comes from `make-formulas.py` and pdfTeX.
+
 `protected-2007.docx` (password `writan`) is a one-line document LibreOffice saved with a password, which it does as Office 2007 did. The `S2-password.*` files have the password `user`.
