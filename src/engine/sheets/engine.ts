@@ -104,29 +104,6 @@ export interface SelectionStats {
   average: string | null
 }
 
-/** The list subtotals would go in (`subtotal::SubtotalPlan` in Rust). */
-export interface SubtotalPlan {
-  range: string
-  header: boolean
-  /** Each column, what its first cell shows, and whether it holds numbers. */
-  columns: [number, string, boolean][]
-  /** It has some already. */
-  there: boolean
-  above: boolean
-}
-
-/** What to add subtotals with (`subtotal::Subtotals` in Rust). */
-export interface Subtotals {
-  by: number
-  /** As SUBTOTAL numbers it. */
-  function: number
-  columns: number[]
-  header?: boolean
-  replace?: boolean
-  breaks?: boolean
-  above?: boolean
-}
-
 /** What sorting a selection would sort (`sort::SortPlan` in Rust). */
 export interface SortPlan {
   range: string
@@ -769,7 +746,7 @@ function serialNow() {
 }
 
 /** The commands whose callers say why they didn't run. */
-const SAYS_WHY = new Set(['sort', 'toggleFilter', 'createTable', 'subtotal', 'autoOutline'])
+const SAYS_WHY = new Set(['sort', 'toggleFilter', 'createTable'])
 /** Those that change nothing themselves, or go back over what others changed. */
 const NO_CHANGE = new Set(['select', 'undo', 'redo', 'beginGroup', 'endGroup', 'copyFormat', 'cut'])
 /** Those that can take away what a slicer picks from. */
@@ -1230,8 +1207,6 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
       case 'sort':
       case 'toggleFilter':
       case 'createTable':
-      case 'subtotal':
-      case 'autoOutline':
         return cmd.range && touches(cmd.range as R) ? IN_PIVOT : null
       case 'autofill':
         return touches(cmd.target as R) ? IN_PIVOT : null
@@ -1335,11 +1310,6 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   sortPlan(): SortPlan | { error: string } {
     const { r0, c0, r1, c1 } = this.range
     return JSON.parse(this.doc.sortPlan(this.state.sheet, r0, c0, r1, c1)) as SortPlan | { error: string }
-  }
-
-  /** The list around the selection, for the subtotals dialog, or why there's none. */
-  subtotalPlan({ r0, c0, r1, c1 } = this.range, sheet = this.state.sheet): SubtotalPlan | { error: string } {
-    return JSON.parse(this.doc.subtotalPlan(sheet, r0, c0, r1, c1)) as SubtotalPlan | { error: string }
   }
 
   /** A sheet's conditional formatting rules, highest priority first, read once per change. */

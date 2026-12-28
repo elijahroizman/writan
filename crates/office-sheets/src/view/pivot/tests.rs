@@ -707,7 +707,7 @@ fn it_stays_out_of_what_is_over_it_and_nothing_fills_into_it() {
     let filter = json!({ "do": "place", "field": 4, "area": "filters" });
     let why = ask(&mut v, json!({ "ask": "change", "sheet": 0, "name": "PivotTable1", "op": filter, "over": true }));
     assert!(why["error"].as_str().unwrap().contains("overlap another PivotTable"), "{why}");
-    // A fill from the cell over it, down beside a longer list, and subtotals of a list beside it.
+    // A fill from the cell over it, down beside a longer list.
     let mut v = sales();
     put(&mut v, "rows", 0);
     v.set_input(0, CellRef::new(1, 0), "1");
@@ -718,9 +718,6 @@ fn it_stays_out_of_what_is_over_it_and_nothing_fills_into_it() {
     let was = shown(&v, 0);
     let over = CellRef::new(1, 0);
     assert!(!v.autofill(0, Range { start: over, end: over }, Range { start: over, end: CellRef::new(8, 0) }));
-    let how = crate::view::subtotal::Subtotals { by: 5, columns: vec![6], function: 9, ..Default::default() };
-    let list = CellRef::new(2, 5);
-    assert!(v.subtotal(0, Range { start: list, end: list }, &how).unwrap_err().contains("PivotTable"));
     assert_eq!(shown(&v, 0), was);
 }
 

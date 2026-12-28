@@ -7,18 +7,17 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::RangeInclusive;
 
-use office_core::model::{CellRef, Origin, Range, Sheet};
+use office_core::model::{Origin, Sheet};
 use office_core::units::parse_bool;
 use office_core::xml::{ns, Element, Node};
 use serde::Serialize;
 
 use super::hide::{is_hidden, set_hidden, SIZE_OF_COLUMN, SIZE_OF_ROW};
 use super::{lines, CStep, SheetsView};
-use crate::formula::{Expr, Op, RefPart};
 use crate::widths::CharWidth;
 
 /// The deepest a line can be.
-pub(super) const MAX_LEVEL: u8 = 7;
+const MAX_LEVEL: u8 = 7;
 
 /// Lines that fold together.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -237,48 +236,9 @@ impl SheetsView {
     /// Takes every row and column of a sheet out of its groups.
     pub fn clear_outline(&mut self, sheet: usize) -> Result<(), String> {
         self.outline_both(sheet, |_, now, _| {
-            loosen(now, |_| true);
+            loosen(now);
             Ok(())
         })
-    }
-
-    /// Groups the rows and columns that formulas in `area`, or anywhere in the sheet, total, in place of the
-    /// groups there. A total is after what it adds up unless the sheet says before, or has them only there.
-    pub fn auto_outline(&mut self, sheet: usize, area: Option<Range>) -> Result<(), String> {
-        self.line_count(sheet, true)?;
-        let area = area.unwrap_or(Range { start: CellRef::new(0, 0), end: CellRef::new(crate::MAX_ROWS - 1, crate::MAX_COLS - 1) });
-        let formulas = self.totals_in(sheet, area);
-        let found = [true, false].map(|rows| {
-            let first = summary_first(self.sheets()[sheet].origin.get(), rows);
-            let spans = [first, !first].map(|first| (first, totalled(&self.sheets()[sheet], &formulas, area, rows, first)));
-            spans.into_iter().find(|(_, spans)| !spans.is_empty())
-        });
-        if found.iter().all(Option::is_none) {
-            return Err("No formulas here add up other rows or columns.".into());
-        }
-        let before = self.sel;
-        let mut steps = Vec::new();
-        for (rows, found) in [true, false].into_iter().zip(found) {
-            if let Some((first, _)) = &found {
-                steps.extend(self.summarize(sheet, rows, *first));
-            }
-            let (from, to) = if rows { (area.start.row, area.end.row) } else { (area.start.col, area.end.col) };
-            // And what they add up outside it.
-            let spans = found.iter().flat_map(|f| &f.1);
-            let (from, to) = spans.fold((from, to), |(from, to), &(a, b)| (from.min(a), to.max(b)));
-            steps.extend(self.outline_steps(sheet, rows, |now, _| {
-                loosen(now, |i| (from..=to).contains(&i));
-                for (a, b) in found.into_iter().flat_map(|f| f.1) {
-                    (a..=b).for_each(|i| {
-                        let l = now.entry(i).or_default();
-                        l.level = (l.level + 1).min(MAX_LEVEL);
-                    });
-                }
-                Ok(())
-            })?);
-        }
-        self.made_outline(sheet, steps, before);
-        Ok(())
     }
 
     /// Says whether the rows or columns that sum groups up are before them. One that says its group is folded
@@ -303,7 +263,7 @@ impl SheetsView {
     }
 
     /// [`Self::set_summary`] in the sheet's own markup, as a step already done. None when it says so already.
-    pub(super) fn summarize(&mut self, sheet: usize, rows: bool, first: bool) -> Option<CStep> {
+    fn summarize(&mut self, sheet: usize, rows: bool, first: bool) -> Option<CStep> {
         let s = self.sheets_mut().get_mut(sheet)?;
         if summary_first(s.origin.get(), rows) == first {
             return None;
@@ -350,25 +310,6 @@ impl SheetsView {
             self.changed(Some(sheet));
             self.record(steps, before);
         }
-    }
-
-    /// The formulas in `area` that may total something, with what they refer to on their own sheet.
-    fn totals_in(&self, sheet: usize, area: Range) -> Vec<(CellRef, Vec<Range>)> {
-        let Some(s) = self.sheets().get(sheet) else { return Vec::new() };
-        let rows = s.rows.iter().filter(|r| (area.start.row..=area.end.row).contains(&r.index));
-        let cells = rows.flat_map(|r| r.cells.iter().map(|c| (CellRef::new(r.index, c.col), c)));
-        let formulas = cells.filter(|(at, c)| (area.start.col..=area.end.col).contains(&at.col) && crate::cell_has_formula(c));
-        formulas
-            .filter_map(|(at, _)| {
-                let expr = crate::formula::parse(&crate::formula(&self.doc, sheet, at)?).ok()?;
-                let mut refs = Refs::default();
-                refs.collect(&expr, &s.name)?;
-                // Adding cells one by one counts too, and working something out from them doesn't.
-                let adds = refs.ranges.is_empty() && refs.adds && refs.cells.len() > 1;
-                let refs = if adds { refs.cells } else { refs.ranges };
-                (!refs.is_empty()).then_some((at, refs))
-            })
-            .collect()
     }
 
     /// Changes what a sheet's rows or columns say about their groups through `f`, as one step. It gets the
@@ -464,7 +405,7 @@ impl SheetsView {
 }
 
 /// Takes lines out of all their groups. What was folded away with one shows.
-fn loosen(now: &mut BTreeMap<u32, Line>, which: impl Fn(u32) -> bool) {
+fn loosen(now: &mut BTreeMap<u32, Line>) {
     // Without those in another that's folded too, so they're apart and in order.
     let mut folded: Vec<Group> = Vec::new();
     for g in groups(now).into_iter().filter(|g| g.folded) {
@@ -472,104 +413,10 @@ fn loosen(now: &mut BTreeMap<u32, Line>, which: impl Fn(u32) -> bool) {
             folded.push(g);
         }
     }
-    for (&i, l) in now.iter_mut().filter(|(i, _)| which(**i)) {
+    for (&i, l) in now.iter_mut() {
         l.hidden &= l.level == 0 || !folded_in(&folded, i);
         (l.level, l.collapsed) = (0, false);
     }
-}
-
-/// What a formula refers to on its own sheet, called `sheet`.
-#[derive(Default)]
-struct Refs {
-    ranges: Vec<Range>,
-    cells: Vec<Range>,
-    /// It does nothing but add.
-    adds: bool,
-}
-
-impl Refs {
-    /// None when it refers to whole rows or columns.
-    fn collect(&mut self, expr: &Expr, sheet: &str) -> Option<()> {
-        self.adds = true;
-        let mut left = vec![expr];
-        while let Some(expr) = left.pop() {
-            match expr {
-                Expr::Ref(r) if r.sheet.as_ref().is_none_or(|s| s.eq_ignore_ascii_case(sheet)) => {
-                    let cell = |p: &RefPart| Some(CellRef::new(p.row?, p.col?));
-                    let start = cell(&r.start)?;
-                    match &r.end {
-                        Some(end) => {
-                            let end = cell(end)?;
-                            let (rows, cols) =
-                                ((start.row.min(end.row), start.row.max(end.row)), (start.col.min(end.col), start.col.max(end.col)));
-                            self.ranges.push(Range { start: CellRef::new(rows.0, cols.0), end: CellRef::new(rows.1, cols.1) });
-                        }
-                        None => self.cells.push(Range { start, end: start }),
-                    }
-                }
-                Expr::Binary(op, a, b) => {
-                    self.adds &= *op == Op::Add;
-                    left.extend([&**a, &**b]);
-                }
-                Expr::Neg(a) | Expr::Percent(a) => {
-                    self.adds = false;
-                    left.push(a);
-                }
-                Expr::Call(_, args) => {
-                    self.adds = false;
-                    left.extend(args);
-                }
-                _ => {}
-            }
-        }
-        Some(())
-    }
-}
-
-/// The runs of rows or columns that `formulas` total, inner ones first, with the totals before them or after.
-fn totalled(s: &Sheet, formulas: &[(CellRef, Vec<Range>)], area: Range, rows: bool, first: bool) -> Vec<(u32, u32)> {
-    let line = |c: CellRef| if rows { c.row } else { c.col };
-    let across = |c: CellRef| if rows { c.col } else { c.row };
-    // Each total's line, and what it adds up: cells in line with it, none of them beside it.
-    let mut totals: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
-    for (at, refs) in formulas {
-        if refs
-            .iter()
-            .any(|r| (line(r.start)..=line(r.end)).contains(&line(*at)) || across(r.start) != across(*at) || across(r.end) != across(*at))
-        {
-            continue;
-        }
-        let from = refs.iter().map(|r| line(r.start)).min().unwrap_or(0);
-        let to = refs.iter().map(|r| line(r.end)).max().unwrap_or(0);
-        if if first { from > line(*at) } else { to < line(*at) } {
-            let all = totals.entry(line(*at)).or_insert((from, to));
-            *all = (all.0.min(from), all.1.max(to));
-        }
-    }
-    let filled: BTreeSet<u32> = {
-        let there = s.rows.iter().filter(|r| (area.start.row..=area.end.row).contains(&r.index));
-        let cells = there.flat_map(|r| r.cells.iter().filter(|c| !c.value.is_empty()).map(|c| CellRef::new(r.index, c.col)));
-        cells.filter(|c| (area.start.col..=area.end.col).contains(&c.col)).map(line).collect()
-    };
-    // As if they were all after what they add up.
-    let turn = |i: u32| if first { -i64::from(i) } else { i64::from(i) };
-    let mut order: Vec<(i64, i64, i64)> =
-        totals.iter().map(|(&at, &(from, to))| (turn(at), turn(from).min(turn(to)), turn(from).max(turn(to)))).collect();
-    order.sort_unstable();
-    let mut out: Vec<(i64, i64)> = Vec::new();
-    for (k, &(at, from, to)) in order.iter().enumerate() {
-        // Nothing but other totals comes between.
-        let between = |i: i64| !filled.contains(&(i.unsigned_abs() as u32)) || totals.contains_key(&(i.unsigned_abs() as u32));
-        if !(to + 1..at).all(between) {
-            continue;
-        }
-        // A total among them brings along what it adds up.
-        let inside = order[..k].iter().rev().take_while(|t| t.0 >= from).map(|t| t.1).min().unwrap_or(from);
-        let start = out.iter().rev().take_while(|g| g.1 >= inside.min(from)).map(|g| g.0).min().unwrap_or(from).min(from).min(inside);
-        out.push((start, at - 1));
-    }
-    let back = |i: i64| i.unsigned_abs() as u32;
-    out.into_iter().map(|(a, b)| (back(a).min(back(b)), back(a).max(back(b)))).collect()
 }
 
 #[cfg(test)]
@@ -649,61 +496,16 @@ mod tests {
     }
 
     #[test]
-    fn an_outline_follows_the_totals() {
-        let mut v = SheetsView::blank(Kind::Sheets);
-        let rows = [
-            ["Item", "Jan", "Feb", "Q1"],
-            ["a", "1", "2", "=SUM(B2:C2)"],
-            ["b", "3", "4", "=SUM(B3:C3)"],
-            ["East", "=SUM(B2:B3)", "=SUM(C2:C3)", "=SUM(D2:D3)"],
-            ["c", "5", "6", "=SUM(B5:C5)"],
-            ["d", "7", "8", "=SUM(B6:C6)"],
-            ["West", "=SUM(B5:B6)", "=SUM(C5:C6)", "=B7*2"],
-            ["All", "=B4+B7", "=C4+C7", "=D4+D7"],
-        ];
-        let put = |v: &mut SheetsView, rows: &[[&str; 4]]| {
-            for (r, row) in rows.iter().enumerate() {
-                row.iter().enumerate().for_each(|(c, text)| v.set_input(0, CellRef::new(r as u32, c as u32), text));
-            }
-        };
-        put(&mut v, &rows);
-        v.auto_outline(0, None).unwrap();
-        assert_eq!((shown(&mut v, true).as_str(), shown(&mut v, false).as_str()), ("1:1-6 2:1-2 2:4-5", "1:1-2"));
-        v.fold_group(0, true, 1, 1, true).unwrap();
-        // Again it's the same, with everything showing, and so is one part of it.
-        v.auto_outline(0, None).unwrap();
-        assert_eq!((shown(&mut v, true).as_str(), hidden(&mut v)), ("1:1-6 2:1-2 2:4-5", vec![]));
-        v.fold_group(0, true, 2, 1, true).unwrap();
+    fn clearing_the_groups_shows_what_was_folded() {
+        let mut v = book();
+        v.group_lines(0, true, 1..=6, true).unwrap();
+        v.group_lines(0, true, 2..=3, true).unwrap();
+        v.group_lines(0, false, 1..=2, true).unwrap();
+        v.fold_group(0, true, 2, 2, true).unwrap();
         v.clear_outline(0).unwrap();
         assert_eq!((shown(&mut v, true).as_str(), shown(&mut v, false).as_str(), hidden(&mut v)), ("", "", vec![]));
-        v.auto_outline(0, Some(Range::parse("A2:D4").unwrap())).unwrap();
-        assert_eq!(shown(&mut v, true), "1:1-2");
-        // Selecting only a total groups what it adds up, once.
-        for _ in 0..2 {
-            v.auto_outline(0, Some(Range::parse("A4:D4").unwrap())).unwrap();
-            assert_eq!(shown(&mut v, true), "1:1-2");
-        }
-        // With the totals over what they add up, it says so.
-        let mut v = SheetsView::blank(Kind::Sheets);
-        put(
-            &mut v,
-            &[
-                ["All", "=B2+B5", "", ""],
-                ["East", "=SUM(B3:B4)", "", ""],
-                ["a", "1", "", ""],
-                ["b", "2", "", ""],
-                ["West", "=SUM(B6:B7)", "", ""],
-                ["c", "3", "", ""],
-                ["d", "4", "", ""],
-            ],
-        );
-        v.auto_outline(0, None).unwrap();
-        assert_eq!((shown(&mut v, true).as_str(), v.grid(0).summary_above), ("1:1-6 2:2-3 2:5-6", true));
-        assert!(saved(&mut v).contains(r#"<outlinePr summaryBelow="0"/>"#));
-        // A running total, or a price times a count, totals nothing.
-        let mut v = SheetsView::blank(Kind::Sheets);
-        put(&mut v, &[["1", "2", "=A1*B1", "=C1"], ["3", "4", "=A2*B2", "=D1+C2"], ["5", "6", "=A3*B3", "=D2+C3"]]);
-        assert!(v.auto_outline(0, None).is_err());
+        v.undo();
+        assert_eq!(hidden(&mut v), [2, 3]);
     }
 
     #[test]
