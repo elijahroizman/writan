@@ -672,8 +672,11 @@ try {
   await waitFor(() => JSON.parse(window.__sheets.doc.tables(0)).length === 1)
   const named = await codex.call('edit_sheet_table', { document: book, table: 'Table1', name: 'Dishes', alt_text: 'What dishes cost' })
   const tables = await settled(() => a.page.evaluate(() => JSON.parse(window.__sheets.doc.tables(0))), ([t]) => t.name === 'Dishes')
-  check('edit_sheet_table renames a table and gives it alt text', !named.error && /Dishes, A41:B42, alt text “What dishes cost”/.test(named.text) && tables[0].alt.text === 'What dishes cost', named.text)
-  check('…and read_document lists it', (await codex.call('read_document', { document: book })).text.includes('Tables:\n- Dishes, A41:B42, alt text “What dishes cost”'))
+  check('edit_sheet_table renames a table and gives it alt text', !named.error && /Dishes, A41:B42, TableStyleMedium2, alt text “What dishes cost”/.test(named.text) && tables[0].alt.text === 'What dishes cost', named.text)
+  check('…and read_document lists it', (await codex.call('read_document', { document: book })).text.includes('Tables:\n- Dishes, A41:B42, TableStyleMedium2, alt text “What dishes cost”'))
+  const totaled = await codex.call('edit_sheet_table', { document: book, table: 'Dishes', style: 'tablestylelight9', total_row: true, banded_rows: false })
+  const noStyle = await codex.call('edit_sheet_table', { document: book, table: 'Dishes', style: 'Fancy' })
+  check('edit_sheet_table changes a table’s style and rows', /Dishes, A41:B43, TableStyleLight9, with a total row/.test(totaled.text) && noStyle.error, `${totaled.text}\n${noStyle.text}`)
   // A PivotTable, on a sheet of its own.
   const orders = [['Dish', 'Day', 'Sold'], ['Curry', 'Mon', 4], ['Curry', 'Tue', 6], ['Soup', 'Mon', 3], ['Soup', 'Tue', 1]]
   await codex.call('write_cells', { document: book, cells: Object.fromEntries(orders.flatMap((row, r) => row.map((v, c) => [`${'ABC'[c]}${60 + r}`, String(v)]))) })
