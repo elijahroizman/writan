@@ -474,24 +474,12 @@ impl Drawer<'_, '_, '_> {
         found: Option<Found>,
         out: &mut Vec<Item>,
     ) -> Option<(f64, f64, f64, f64)> {
-        let o = f.origin.get();
-        let sp_pr = o.and_then(|o| o.child(ns::P, "spPr"));
-        let geom = if let Some(cust) = sp_pr.and_then(|s| s.child(ns::A, "custGeom")) {
-            geometry::custom(cust, b.w, b.h)
-        } else {
-            let name = f.shape.preset.as_deref().unwrap_or(if connector { "line" } else { "rect" });
-            let adjust: Vec<(String, String)> = sp_pr
-                .and_then(|s| s.path(ns::A, &["prstGeom", "avLst"]))
-                .map(|av| {
-                    av.children_named(ns::A, "gd")
-                        .filter_map(|g| Some((g.attr("name")?.to_string(), g.attr("fmla")?.to_string())))
-                        .collect()
-                })
-                .unwrap_or_default();
-            geometry::preset(name, b.w, b.h, &adjust).or_else(|| geometry::preset("rect", b.w, b.h, &[]))
-        };
-        let g = geom?;
-        let has_adjust = sp_pr.and_then(|s| s.path(ns::A, &["prstGeom", "avLst"])).is_some();
+        let own = super::shapes::geometry_of(f);
+        let g = match geometry::of(&own, b.w, b.h) {
+            // One Writan doesn't know shows as a box.
+            None if own.is(ns::A, "prstGeom") => geometry::preset("rect", b.w, b.h, &[]),
+            g => g,
+        }?;
         let fill = if connector { None } else { look.fill.clone() };
         let rich = look.rich_fill.as_ref().filter(|_| !connector);
         let headed = look.heads.any() && look.line.is_some();
@@ -508,7 +496,7 @@ impl Drawer<'_, '_, '_> {
         });
         let area =
             |[x0, y0, x1, y1]: [f64; 4]| Area { x: x0, y: y0, w: x1 - x0, h: y1 - y0, rot: b.rot, flip_h: b.flip_h, flip_v: b.flip_v };
-        let kind = match f.shape.preset.as_deref().filter(|_| sp_pr.is_none_or(|s| s.child(ns::A, "custGeom").is_none())) {
+        let kind = match own.attr("prst") {
             Some("rect" | "roundRect") => Outline::Rect,
             Some("ellipse") => Outline::Ellipse,
             _ => Outline::Other,
@@ -564,18 +552,12 @@ impl Drawer<'_, '_, '_> {
                 _ => path(p.d.clone(), path_fill, stroke, false),
             }
         }
-        (!connector && !has_adjust).then_some(g.text_rect)
+        Some(g.text_rect)
     }
 
     /// The text rectangle inside a shape, in its own coordinates: its geometry's, or the box.
     pub fn text_rect(&self, f: &Frame, b: &Boxed) -> (f64, f64, f64, f64) {
-        let o = f.origin.get();
-        let sp_pr = o.and_then(|o| o.child(ns::P, "spPr"));
-        let g = if let Some(cust) = sp_pr.and_then(|s| s.child(ns::A, "custGeom")) {
-            geometry::custom(cust, b.w, b.h)
-        } else {
-            geometry::preset(f.shape.preset.as_deref().unwrap_or("rect"), b.w, b.h, &[])
-        };
+        let g = geometry::of(&super::shapes::geometry_of(f), b.w, b.h);
         g.map(|g| g.text_rect).unwrap_or((0.0, 0.0, b.w, b.h))
     }
 

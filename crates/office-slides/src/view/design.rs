@@ -612,7 +612,7 @@ mod tests {
         let mut view = SlidesView::blank();
         view.add_template(1, "twoContent");
         view.add_template(2, "comparison");
-        let id = view.insert_shape("ellipse");
+        let id = view.insert_shape("ellipse", false, [false; 2]);
         let shape = view.slides()[3].frames.iter().find(|f| f.id == id).unwrap().clone();
         let original = content(&view);
         for theme in ["Grove", "Graphite"] {

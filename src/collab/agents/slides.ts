@@ -10,6 +10,7 @@ import { ANIMATE_SLIDE, animateSlide, animationLines } from './animations'
 import { ALT, altArg, altNow, type Answer, type Args, bool, BOX, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, int, need, num, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
 import { boxesLike } from '../../check/titles'
 import { tableOf } from '../../editors/pptx/chartKinds'
+import { SHAPE_GROUPS } from '../../editors/shapes/shapes'
 import { draw, type Mark, naturalSize } from './picture'
 import { pictureBytes, pictureType, scaledPicture } from './pictures'
 
@@ -18,6 +19,7 @@ const number = { type: 'integer', description: 'From 1.' }
 const shape = { type: 'string', description: 'Its id, like "4".' }
 const shapes = { type: 'array', items: { type: 'string' }, description: 'Ids, like ["4", "7"].' }
 const fill = { type: 'string', description: 'Like "#1F4E79", or "none".' }
+const KIND = 'rectangle, rounded rectangle, oval, triangle, diamond, star, arrow, line, or any other of Office’s preset shapes by its name in the file, like "hexagon", "chevron", "wedgeRoundRectCallout", "flowChartDecision" or "bentConnector3".'
 const outline = { type: 'string', description: 'Like "#1F4E79", or "none".' }
 const cropSides = {
   left: { type: 'number', description: 'The share to crop, 0 to under 1.' },
@@ -184,7 +186,7 @@ export const SLIDES_TOOLS: Tool[] = [
       properties: {
         document: doc,
         slide,
-        kind: { type: 'string', enum: ['text box', 'rectangle', 'rounded rectangle', 'oval', 'triangle', 'diamond', 'star', 'arrow', 'line', 'table'] },
+        kind: { type: 'string', description: `text box, table, ${KIND}` },
         text: { type: 'string', description: 'Not for a line or table.' },
         rows: { type: 'integer', description: 'Table: 1 to 50. Default 2.' },
         columns: { type: 'integer', description: 'Table: 1 to 20. Default 2.' },
@@ -248,7 +250,7 @@ export const SLIDES_TOOLS: Tool[] = [
   {
     name: 'edit_shape',
     description:
-      'PowerPoint: moves, resizes, rotates, flips or restacks a shape, sets its fill and outline or copies another shape’s look, or sets its slideshow link or alt text. Give only what changes. Returns where it is and what it overlaps.',
+      'PowerPoint: moves, resizes, rotates, flips or restacks a shape, makes it another shape, sets its fill and outline or copies another shape’s look, or sets its slideshow link or alt text. Give only what changes. Returns where it is and what it overlaps.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -260,6 +262,8 @@ export const SLIDES_TOOLS: Tool[] = [
         rotation: { type: 'number', description: 'Degrees clockwise.' },
         flip_horizontal: { type: 'boolean', description: 'Mirrored left to right.' },
         flip_vertical: { type: 'boolean', description: 'Upside down.' },
+        kind: { type: 'string', description: `Makes it another shape: ${KIND}` },
+        adjust: { type: 'object', description: 'What its yellow handles change, like {"adj1": 30000}: how round its corners are, how long an arrow’s head. A wrong name answers with the ones it has.', additionalProperties: { type: 'number' } },
         layer: { type: 'string', enum: ['front', 'forward', 'backward', 'back'], description: 'forward and backward move one step.' },
         like: { type: 'string', description: 'A shape on the slide to copy the look of (fill, outline, effects and text, or a table’s style and cells), before the rest.' },
         fill,
@@ -437,6 +441,7 @@ export function shapeLine(el: Element, depth = 1): string {
     const [l, t, rr, b] = el.crop
     looks.push(`cropped ${[l && `${pct(l)} left`, t && `${pct(t)} top`, rr && `${pct(rr)} right`, b && `${pct(b)} bottom`].filter(Boolean).join(', ')}`)
   }
+  if (el.preset && el.preset !== 'rect' && el.preset !== 'line') looks.push(`${el.preset}${el.adjust ? ` (${el.adjust.map(([name, v]) => `${name} ${v}`).join(', ')})` : ''}`)
   const s = el.shapeStyle
   if (s && el.type !== 'text') {
     if (s.fillMode === 'solid' && s.fillColor) looks.push(`fill ${s.fillColor}`)
@@ -792,21 +797,23 @@ function textPatch(args: Args): TextPatch {
 
 const SHAPES: Record<string, string> = {
   rectangle: 'rect',
-  rect: 'rect',
   square: 'rect',
   'rounded rectangle': 'roundRect',
-  roundrect: 'roundRect',
   oval: 'ellipse',
-  ellipse: 'ellipse',
   circle: 'ellipse',
-  triangle: 'triangle',
-  diamond: 'diamond',
   star: 'star5',
-  star5: 'star5',
   arrow: 'rightArrow',
-  'right arrow': 'rightArrow',
-  rightarrow: 'rightArrow',
-  line: 'line',
+}
+
+/** The preset an agent means, by DrawingML's name for it, Office's, or a plain word. */
+function presetOf(e: SlidesEngine, kind: string): string {
+  const same = (name: string) => name.toLowerCase() === kind.trim().toLowerCase()
+  const found =
+    Object.entries(SHAPES).find(([word]) => same(word))?.[1] ??
+    Object.keys(JSON.parse(e.doc.shapeOutlines(9, 9))).find(same) ??
+    SHAPE_GROUPS.flatMap((g) => g.shapes).find((s) => same(s.label))?.preset
+  if (!found) throw new ToolError(`Writan has no shape “${kind}”. Give ${KIND}`)
+  return found
 }
 
 /** Width and height the agent gave, checked before anything changes. A line can be 0 one way. */
@@ -984,6 +991,26 @@ function planMove(e: SlidesEngine, id: string, el: Element, args: Args): (() => 
   }
 }
 
+/** edit_shape's other shape and adjustments, checked; null if there's none. */
+function planShape(e: SlidesEngine, id: string, el: Element, args: Args): (() => void) | null {
+  const kind = str(args, 'kind')
+  const adjust = Object.entries((args.adjust ?? {}) as Record<string, unknown>)
+  if (kind === undefined && !adjust.length) return null
+  if (!['shape', 'text', 'connector', 'image'].includes(el.type)) throw new ToolError(`Shape "${id}" can’t be another shape.`)
+  const preset = kind === undefined ? undefined : presetOf(e, kind)
+  const isLine = (name: string) => name === 'line' || /^(straight|bent|curved)Connector/.test(name)
+  if (preset && isLine(preset) !== (el.type === 'connector')) throw new ToolError(el.type === 'connector' ? 'A line can only become another line.' : 'Only a line can become a line.')
+  if (adjust.some(([, v]) => typeof v !== 'number')) throw new ToolError('adjust gives each adjustment a number, like {"adj1": 30000}.')
+  const has = JSON.parse(e.doc.adjustments(Number(id), preset)) as [string, number][]
+  const wrong = adjust.find(([name]) => !has.some(([n]) => n === name))
+  if (wrong) throw new ToolError(has.length ? `There’s no adjustment “${wrong[0]}”. This shape has ${has.map(([name, value]) => `${name} (${Math.round(value)})`).join(', ')}.` : 'This shape has nothing to adjust.')
+  return () => {
+    pick(e, [id])
+    if (preset) e.run({ cmd: 'changeShape', preset })
+    if (adjust.length) e.run({ cmd: 'adjust', id: Number(id), values: adjust })
+  }
+}
+
 /** edit_shape's fill, outline and link, checked; null if there's none. */
 function planFormat(e: SlidesEngine, id: string, el: Element, args: Args): (() => void) | null {
   const fill = str(args, 'fill')
@@ -1019,13 +1046,15 @@ function editShape(e: SlidesEngine, args: Args): Answer {
   const look = like && e.copyFormat()
   if (like && !look) throw new ToolError(`Shape "${like}" has no look to copy.`)
   const alt = altArg(args, el.alt)
-  if (!move && !format && !like && !alt) throw new ToolError('Give what to change: x, y, width, height, rotation, flip_horizontal, flip_vertical, layer, like, fill, outline, outline_width, link, alt_text or decorative.')
+  const shapes = planShape(e, id, el, args)
+  if (!move && !format && !like && !alt && !shapes) throw new ToolError('Give what to change: kind, adjust, x, y, width, height, rotation, flip_horizontal, flip_vertical, layer, like, fill, outline, outline_width, link, alt_text or decorative.')
   grouped(e, () => {
     move?.()
     if (look) {
       pick(e, [id])
       e.paintFormat(look, false)
     }
+    shapes?.()
     format?.()
     if (alt) e.run({ cmd: 'altText', id: Number(id), alt })
   })
@@ -1035,6 +1064,7 @@ function editShape(e: SlidesEngine, args: Args): Answer {
 function addShape(e: SlidesEngine, args: Args): Answer {
   const i = placeIndex(e, args.slide)
   const kind = need(str(args, 'kind'), 'the kind').trim().toLowerCase()
+  const made = ['text box', 'textbox', 'text', 'table'].includes(kind) ? null : presetOf(e, kind)
   const text = str(args, 'text')
   e.run({ cmd: 'setActive', index: i })
   const patch = textPatch(args)
@@ -1050,11 +1080,8 @@ function addShape(e: SlidesEngine, args: Args): Answer {
       if (rows < 1 || rows > 50 || cols < 1 || cols > 20) throw new ToolError('A table has 1 to 50 rows and 1 to 20 columns.')
       id = e.run<string>({ cmd: 'insertTable', rows, cols })
     } else {
-      const preset = Object.hasOwn(SHAPES, kind) ? SHAPES[kind] : undefined
-      if (!preset) throw new ToolError(`Writan has no shape “${kind}”. Kinds: text box, ${Object.keys(SHAPES).join(', ')}, table.`)
-      id = e.run<string>({ cmd: 'insertShape', preset })
+      id = e.run<string>({ cmd: 'insertShape', preset: made })
     }
-    if (!findHit(e, i, id)) throw new ToolError(`Writan has no shape “${kind}”.`)
     const el = findShape(e, i, id).el
     const b = boxFrom(args, el, false)
     if (num(args, 'x') !== undefined || num(args, 'y') !== undefined || num(args, 'width') !== undefined || num(args, 'height') !== undefined) {
@@ -1063,7 +1090,7 @@ function addShape(e: SlidesEngine, args: Args): Answer {
       const y = num(args, 'y') ?? (e.height - b.h) / 2
       e.run({ cmd: 'setBox', id: Number(id), x, y, w: b.w, h: b.h, rot: 0 })
     }
-    if (text && kind !== 'table' && kind !== 'line') typeInto(e, id, text)
+    if (text && el.type !== 'table' && el.type !== 'connector') typeInto(e, id, text)
     pick(e, [id])
     if (Object.keys(patch).length) e.run({ cmd: kind === 'table' ? 'tableTextStyle' : 'textStyle', patch })
     if (fillHex !== undefined) e.run({ cmd: 'fill', hex: fillHex })

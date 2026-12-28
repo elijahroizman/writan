@@ -51,7 +51,9 @@ enum Cmd {
     Fill { hex: Option<String> },
     Line { hex: Option<String>, width: Option<f64> },
     InsertTextBox,
-    InsertShape { preset: String },
+    InsertShape { preset: String, square: Option<bool>, ends: Option<[bool; 2]> },
+    ChangeShape { preset: String },
+    Adjust { id: u32, values: Vec<(String, f64)> },
     InsertTable { rows: u32, cols: u32 },
     InsertChart { kind: office_core::model::ChartKind, grouping: Option<office_core::model::ChartGrouping> },
     Table { op: String, value: Option<String> },
@@ -313,8 +315,8 @@ impl SlidesDoc {
         json(&self.view.chart_info(slide, id))
     }
 
-    /// `{ active, frames, editing, canUndo, canRedo, dirty, boxes, text }`: what's selected, the
-    /// selected frames' boxes, and the caret and selection while text is edited.
+    /// `{ active, frames, editing, canUndo, canRedo, dirty, boxes, handles, text }`: what's selected, the
+    /// selected frames' boxes, the handles that change the one shape selected, and the caret and selection while text is edited.
     pub fn state(&mut self) -> String {
         let mut m = JsMeasurer(&self.host);
         let boxes: Vec<_> = self
@@ -324,6 +326,7 @@ impl SlidesDoc {
             .map(|(id, b)| serde_json::json!({ "id": id.to_string(), "x": b.x, "y": b.y, "w": b.w, "h": b.h, "rot": b.rot }))
             .collect();
         let text = self.view.text_overlay(&mut m);
+        let handles = self.view.adjust_handles(&mut m);
         let sel = self.view.selection();
         let restack: Vec<&str> = ["front", "forward", "backward", "back"].into_iter().filter(|h| self.view.can_restack(h)).collect();
         json(&serde_json::json!({
@@ -334,6 +337,7 @@ impl SlidesDoc {
             "canRedo": self.view.can_redo(),
             "dirty": self.view.is_dirty(),
             "boxes": boxes,
+            "handles": handles,
             "text": text,
             "restack": restack,
         }))
@@ -375,6 +379,24 @@ impl SlidesDoc {
     pub fn frame_at(&mut self, x: f64, y: f64) -> Option<String> {
         let mut m = JsMeasurer(&self.host);
         self.view.frame_at(&mut m, x, y).map(|id| id.to_string())
+    }
+
+    /// The outline of each preset shape in a box `w` by `h` pixels, `{ name: [[path, filled, drawn]] }`, for
+    /// choosing one.
+    #[wasm_bindgen(js_name = shapeOutlines)]
+    pub fn shape_outlines(&self, w: f64, h: f64) -> String {
+        json(&office_engine::geometry::outlines(w, h))
+    }
+
+    /// The selected shape with one of its handles dragged to a point on the slide: `{ values, path, handles }`,
+    /// or `null`.
+    pub fn adjusting(&mut self, handle: usize, x: f64, y: f64) -> String {
+        json(&self.view.adjusting(&mut JsMeasurer(&self.host), handle, x, y))
+    }
+
+    /// A shape's adjustments, `[[name, value]]`, or what they'd be if it was the shape `preset`.
+    pub fn adjustments(&self, id: u32, preset: Option<String>) -> String {
+        json(&self.view.adjustments(id, preset.as_deref()))
     }
 
     /// The selected frames, for the clipboard.
@@ -517,7 +539,11 @@ impl SlidesDoc {
             Cmd::Fill { hex } => v.set_fill(hex.as_deref()),
             Cmd::Line { hex, width } => v.set_line(hex.as_deref(), width),
             Cmd::InsertTextBox => out = serde_json::json!(v.insert_text_box().to_string()),
-            Cmd::InsertShape { preset } => out = serde_json::json!(v.insert_shape(&preset).to_string()),
+            Cmd::InsertShape { preset, square, ends } => {
+                out = serde_json::json!(v.insert_shape(&preset, square.unwrap_or(false), ends.unwrap_or_default()).to_string());
+            }
+            Cmd::ChangeShape { preset } => v.change_shape(&preset),
+            Cmd::Adjust { id, values } => out = serde_json::json!(v.adjust(id, &values)),
             Cmd::InsertTable { rows, cols } => out = serde_json::json!(v.insert_table(rows, cols).to_string()),
             Cmd::InsertChart { kind, grouping } => {
                 out = serde_json::json!(v.insert_chart(kind, grouping.unwrap_or_default()).to_string());

@@ -105,7 +105,7 @@ fn a_shape_takes_anothers_look_and_keeps_its_place() {
 #[test]
 fn a_theme_style_goes_along() {
     let mut v = slide("");
-    let shape = v.insert_shape("rect");
+    let shape = v.insert_shape("rect", false, [false; 2]);
     let text = v.insert_text_box();
     let plain = v.insert_text_box();
     paint(&mut v, shape, &[text]);

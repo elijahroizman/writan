@@ -1719,7 +1719,7 @@ impl SlidesView {
 
     // ---- inserting ----
 
-    fn insert_frame(&mut self, mut frame: Frame) -> u32 {
+    pub(super) fn insert_frame(&mut self, mut frame: Frame) -> u32 {
         let active = self.sel.active;
         let mut id = 0;
         let seed = self.frame_seed();
@@ -1746,43 +1746,6 @@ impl SlidesView {
         let id = self.insert_frame(f);
         self.sel.editing = Some(Editing { frame: id, cell: None, sel: Selection::caret(Pos::start()) });
         id
-    }
-
-    /// A shape (a DrawingML preset: `rect`, `ellipse`, `star5`…) in the middle of the slide.
-    pub fn insert_shape(&mut self, preset: &str) -> u32 {
-        let (w, h) = self.size();
-        let line = preset == "line";
-        let (bw, bh) = if line { (w * 0.25, 0.0) } else { (w * 0.2, h * 0.2) };
-        let accent = Color::scheme("accent1");
-        let ink = self.ink_on(self.sel.active, &accent);
-        let f = Frame {
-            id: 0,
-            name: String::new(),
-            description: None,
-            decorative: false,
-            hidden: false,
-            shape: office_core::drawing::ShapeProps {
-                xfrm: Some(Xfrm {
-                    x: px_emu((w - bw) / 2.0),
-                    y: px_emu((h - bh) / 2.0),
-                    width: px_emu(bw),
-                    height: px_emu(bh),
-                    ..Default::default()
-                }),
-                preset: Some(preset.to_string()),
-                fill: (!line).then(|| Fill::Solid { color: accent.clone() }),
-                line: Some(Line {
-                    width: Some(Emu::from_points(if line { 2.0 } else { 1.0 })),
-                    fill: Some(Fill::Solid { color: if line { accent } else { Color::scheme("accent1").with("shade", 50000) } }),
-                    dash: None,
-                }),
-            },
-            placeholder: None,
-            link: None,
-            content: FrameContent::Shape { text: (!line).then(centered_text), connector: line },
-            origin: if line { Origin::default() } else { shape_style(ink) },
-        };
-        self.insert_frame(f)
     }
 
     /// A picture (its bytes and media type), `width` by `height` pixels, fitted inside most of
@@ -3390,7 +3353,7 @@ fn picture_content(media: String, xf: &Xfrm) -> FrameContent {
 /// (cells' paragraphs at `[0, row, col, i]`).
 /// A frame whose text can be edited: a shape with text, or a table.
 /// An empty text body in the middle of its shape, as PowerPoint starts a shape's.
-fn centered_text() -> TextBody {
+pub(super) fn centered_text() -> TextBody {
     let mut p = Paragraph::default();
     p.props.align = Some(office_core::model::Align::Center);
     let pr = Element::new(ns::A, "bodyPr").with_attr("", "rtlCol", "0").with_attr("", "anchor", "ctr");
@@ -3398,7 +3361,7 @@ fn centered_text() -> TextBody {
 }
 
 /// The markup of a new shape: PowerPoint's own style for one, with its text in the theme color `ink`.
-fn shape_style(ink: &str) -> Origin {
+pub(super) fn shape_style(ink: &str) -> Element {
     let scheme = |name: &str| Element::new(ns::A, "schemeClr").with_attr("", "val", name);
     let reference = |local: &str, idx: &str, color: &str| Element::new(ns::A, local).with_attr("", "idx", idx).with_child(scheme(color));
     let nv = Element::new(ns::P, "nvSpPr")
@@ -3410,7 +3373,7 @@ fn shape_style(ink: &str) -> Origin {
         .with_child(reference("fillRef", "1", "accent1"))
         .with_child(reference("effectRef", "0", "accent1"))
         .with_child(reference("fontRef", "minor", ink));
-    Origin::new(Element::new(ns::P, "sp").with_child(nv).with_child(Element::new(ns::P, "spPr")).with_child(style))
+    Element::new(ns::P, "sp").with_child(nv).with_child(Element::new(ns::P, "spPr")).with_child(style)
 }
 
 /// Gives a shape's text the theme color `ink`, when its style has it in the theme's plain light or
@@ -3600,7 +3563,7 @@ pub(crate) fn slide_meta_changed(a: &Slide, b: &Slide) -> bool {
 }
 
 /// Fill and line controls affect shapes inside selected groups as well.
-fn for_each_shape(frame: &mut Frame, cb: &mut dyn FnMut(&mut Frame)) {
+pub(super) fn for_each_shape(frame: &mut Frame, cb: &mut dyn FnMut(&mut Frame)) {
     match &mut frame.content {
         FrameContent::Group { frames } => {
             for frame in frames {

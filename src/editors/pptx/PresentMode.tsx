@@ -306,6 +306,21 @@ export function PresentMode({
     else go(1)
   }
 
+  // The slide shown before this one, for a button that goes back to it.
+  const visited = useRef<{ now?: string; before?: string }>({})
+  if (current && visited.current.now !== current.s.id) visited.current = { now: current.s.id, before: visited.current.now }
+
+  /** Goes where an action button does. */
+  const follow = (to: string) => {
+    if (to === 'endshow') return finish()
+    const before = order.findIndex(({ s }) => s.id === visited.current.before)
+    const next = { nextslide: pos + 1, previousslide: pos - 1, firstslide: 0, lastslide: order.length - 1, lastslideviewed: before < 0 ? pos : before }[to]
+    if (next === undefined || next === pos) return
+    setVideo(null)
+    if (next >= order.length) finish()
+    else jump(next)
+  }
+
   const onClick = (e: React.MouseEvent) => {
     if (!current) return
     // Hit-test linked objects, topmost first.
@@ -321,6 +336,7 @@ export function PresentMode({
     }
     const hidden = hiddenAfter(playbackSteps, playbackDone)
     const hit = linkedAt(elements, x, y, hidden)
+    if (hit?.jump) return follow(hit.jump)
     const url = hit?.link?.url
     if (hit && url) {
       const videoLink = parseVideoLink(url)
@@ -448,7 +464,7 @@ function hitAt(elements: readonly Element[], x: number, y: number, hidden: Reado
 
 /** Linked frames are hit in paint order, using their rotated bounds. */
 function linkedAt(elements: readonly Element[], x: number, y: number, hidden: ReadonlySet<string>): Element | undefined {
-  return hitAt(elements, x, y, hidden, (el) => !!el.link?.url)
+  return hitAt(elements, x, y, hidden, (el) => !!el.link?.url || !!el.jump)
 }
 
 /** Trigger frames are hit in paint order, using their rotated bounds. */
