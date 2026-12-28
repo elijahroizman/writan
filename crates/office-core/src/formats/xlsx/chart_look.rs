@@ -2,7 +2,7 @@
 //! kinds in a combination chart, axis limits, and fills and lines. Only drawn, never written:
 //! saving keeps the part this was read from, in its series' new colors, or writes a plain one.
 
-use super::chart::{legend_position, plot_kind, val};
+use super::chart::{legend_position, plot_kind, series_in, val};
 use super::chart_plots::variant_of;
 use crate::drawing::{Color, Fill, Line};
 use crate::model::{
@@ -19,7 +19,7 @@ pub(super) fn read_look(root: &Element) -> Option<ChartLook> {
         plots_hidden: chart.child(ns::C, "plotVisOnly").is_some() && !on(chart, "plotVisOnly"),
         ..Default::default()
     };
-    let mut series: Vec<(u32, SeriesLook)> = Vec::new();
+    let mut groups = Vec::new();
     for g in plot.elements().filter(|e| e.in_ns(ns::C) && e.local.ends_with("Chart")) {
         let (kind, grouping) = plot_kind(g);
         let mut ids = g.children_named(ns::C, "axId").filter_map(|a| a.attr("val"));
@@ -30,11 +30,7 @@ pub(super) fn read_look(root: &Element) -> Option<ChartLook> {
         let (x, y) = (axis(), axis());
         // Scatter charts list x first; in others the value axis is the one of that kind.
         let (x, y) = if !kind.has_x() && x.is_some_and(|a| a.local == "valAx") { (y, x) } else { (x, y) };
-        for s in g.children_named(ns::C, "ser") {
-            // As `read_chart` orders them.
-            let order = val(s, "order").and_then(|v| v.parse().ok()).unwrap_or(series.len() as u32);
-            series.push((order, read_series_look(s, g, look.groups.len())));
-        }
+        groups.push(g);
         let (across, mut up) = (x.map(read_axis).unwrap_or_default(), y.map(read_axis).unwrap_or_default());
         // Numbers can be at an end of the other axis, whichever way that runs, and not beside their own.
         match y.and_then(|a| val(a, "tickLblPos")) {
@@ -58,8 +54,7 @@ pub(super) fn read_look(root: &Element) -> Option<ChartLook> {
             between: !y.is_some_and(|a| val(a, "crossBetween") == Some("midCat")),
         });
     }
-    series.sort_by_key(|(o, _)| *o);
-    look.series = series.into_iter().map(|(_, s)| s).collect();
+    look.series = series_in(plot).into_iter().map(|(g, s)| read_series_look(s, groups[g], g)).collect();
     if !matches!(look.groups.first()?.kind, ChartKind::Pie | ChartKind::Doughnut) {
         look.legend = Some(legend(chart, &mut look));
     }

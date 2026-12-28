@@ -386,6 +386,7 @@ impl Element {
     }
 
     /// Removes every child named `local` in `ns`, returning how many went.
+    #[inline(never)]
     pub fn remove_children(&mut self, ns: &str, local: &str) -> usize {
         let before = self.children.len();
         self.children.retain(|n| !matches!(n, Node::Element(e) if e.is(ns, local)));

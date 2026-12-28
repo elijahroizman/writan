@@ -458,7 +458,7 @@ fn keep<T>(items: &mut Vec<T>, shown: &[bool]) {
 
 /// A change to a chart, from the inspector. Absent fields stay as they are.
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct ChartPatch {
     /// For all of its series.
     pub kind: Option<ChartKind>,
@@ -466,10 +466,10 @@ pub struct ChartPatch {
     pub grouping: Option<ChartGrouping>,
     pub variant: Option<ChartVariant>,
     /// Makes a combination chart of it: columns, with its last series as a line.
-    #[serde(default)]
     pub combine: bool,
     /// Whether a stock chart's first series is how much was traded, not a price.
     pub volume: Option<bool>,
+    #[serde(deserialize_with = "one_series")]
     pub series: Option<SeriesPatch>,
     /// Empty for no title.
     pub title: Option<String>,
@@ -488,6 +488,12 @@ pub struct ChartPatch {
     pub color: Option<(usize, String)>,
     /// `RRGGBB` per series, in order; empty for automatic, null to leave it.
     pub colors: Option<Vec<Option<String>>>,
+}
+
+/// By way of a JSON value, which is what the code that reads it from someone else's change takes too.
+fn one_series<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<SeriesPatch>, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    serde_json::from_value(value).map_err(serde::de::Error::custom)
 }
 
 /// A change to one series.
@@ -827,7 +833,7 @@ impl SheetsView {
             .map(|c| {
                 let (x, y, w, h) = grid.chart_box(c);
                 let (look, listed) = office_core::formats::xlsx::chart::drawn_as(c, doc.package.as_ref());
-                let look = look.as_deref();
+                let look = look.as_ref();
                 let mut shown_of = |f: &str, down: Option<bool>| {
                     let all = look.is_some_and(|l| l.plots_hidden);
                     (!all).then(|| cells_shown(sheets, &mut hidden, f, down)).flatten()

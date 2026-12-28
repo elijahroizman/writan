@@ -6,7 +6,6 @@
 //! made again and keeps what fits of the rest (`chart_plots.rs`). A new chart is written with Excel's
 //! defaults. Pictures and shapes in the same drawing stay as they are.
 
-use std::borrow::Cow;
 use std::collections::HashSet;
 
 use super::chart_look::{read_look, strokes};
@@ -51,7 +50,6 @@ pub(super) fn read_charts(pkg: &Package, sheet_part: &str) -> Result<Vec<Chart>>
                     drawing: drawing.clone(),
                     part,
                     read_as: Box::new(chart.clone()),
-                    look: read_look(&xml.root).map(Box::new),
                     refs: part_refs(&xml.root),
                     within,
                 });
@@ -113,31 +111,18 @@ fn set_pivot_source(root: &mut Element, new: Option<Element>) {
 /// the last, in a color of their own.
 fn set_series(root: &mut Element, chart: &Chart, sheets: Option<&[Sheet]>) {
     let made = new_space(chart, sheets);
-    let mut new: Vec<Element> = made
-        .path(ns::C, &["chart", "plotArea"])
-        .into_iter()
-        .flat_map(Element::elements)
-        .flat_map(|g| g.children_named(ns::C, "ser"))
-        .cloned()
-        .collect();
-    new.sort_by_key(|s| val(s, "order").and_then(|v| v.parse::<u32>().ok()));
+    let new = made.path(ns::C, &["chart", "plotArea"]).map(series_in).unwrap_or_default();
     let Some(plot) = root.child_mut(ns::C, "chart").and_then(|c| c.child_mut(ns::C, "plotArea")) else { return };
     // Which group each is in, in the order they're read.
-    let mut there: Vec<(u32, usize, Element)> = Vec::new();
     let groups = |e: &Element| e.in_ns(ns::C) && e.local.ends_with("Chart");
-    for (g, group) in plot.elements().filter(|e| groups(e)).enumerate() {
-        for s in group.children_named(ns::C, "ser") {
-            there.push((val(s, "order").and_then(|v| v.parse().ok()).unwrap_or(there.len() as u32), g, s.clone()));
-        }
-    }
-    there.sort_by_key(|s| s.0);
-    let next = there.iter().filter_map(|s| val(&s.2, "idx")?.parse::<u32>().ok()).max().map_or(0, |n| n + 1);
+    let there: Vec<(usize, Element)> = series_in(plot).into_iter().map(|(g, s)| (g, s.clone())).collect();
+    let next = there.iter().filter_map(|s| val(&s.1, "idx")?.parse::<u32>().ok()).max().map_or(0, |n| n + 1);
     let last = there.last().cloned();
     let mut out: Vec<Vec<Node>> = vec![Vec::new(); plot.elements().filter(|e| groups(e)).count()];
-    for (i, new) in new.into_iter().enumerate() {
+    for (i, (_, new)) in new.into_iter().enumerate() {
         let (group, mut ser) = match (there.get(i), &last) {
-            (Some((_, g, s)), _) => (*g, s.clone()),
-            (None, Some((_, g, like))) => {
+            (Some((g, s)), _) => (*g, s.clone()),
+            (None, Some((g, like))) => {
                 let mut s = like.clone();
                 for own in ["spPr", "dPt", "trendline", "errBars"] {
                     s.remove_children(ns::C, own);
@@ -315,6 +300,7 @@ pub(super) fn read_anchor(anchor: &Element) -> Option<ChartAnchor> {
     }
 }
 
+#[inline(never)]
 pub(super) fn val<'a>(el: &'a Element, local: &str) -> Option<&'a str> {
     el.child(ns::C, local)?.attr("val")
 }
@@ -356,6 +342,27 @@ pub(super) fn plot_kind(group: &Element) -> (ChartKind, ChartGrouping) {
     (kind, ChartGrouping::Standard)
 }
 
+/// Where each series of a plot area comes among them all, in the order the file has them in.
+pub(super) fn series_places(plot: &Element) -> Vec<usize> {
+    let groups = plot.elements().filter(|e| e.in_ns(ns::C) && e.local.ends_with("Chart"));
+    let orders = groups.flat_map(|g| g.children_named(ns::C, "ser")).enumerate();
+    let orders: Vec<usize> = orders.map(|(i, s)| val(s, "order").and_then(|v| v.parse().ok()).unwrap_or(i)).collect();
+    let mut by_order: Vec<usize> = (0..orders.len()).collect();
+    by_order.sort_by_key(|&i| orders[i]);
+    let mut places = vec![0; orders.len()];
+    by_order.into_iter().enumerate().for_each(|(place, i)| places[i] = place);
+    places
+}
+
+/// A plot area's series in their order, each with its plot's place among the plots.
+pub(super) fn series_in(plot: &Element) -> Vec<(usize, &Element)> {
+    let groups = plot.elements().filter(|e| e.in_ns(ns::C) && e.local.ends_with("Chart")).enumerate();
+    let all: Vec<(usize, &Element)> = groups.flat_map(|(g, group)| group.children_named(ns::C, "ser").map(move |s| (g, s))).collect();
+    let mut out = all.clone();
+    series_places(plot).into_iter().zip(all).for_each(|(place, s)| out[place] = s);
+    out
+}
+
 /// A chart part's `chartSpace`, as far as the model goes.
 pub fn read_chart(root: &Element) -> Option<Chart> {
     let chart = root.child(ns::C, "chart")?;
@@ -363,15 +370,8 @@ pub fn read_chart(root: &Element) -> Option<Chart> {
     let groups: Vec<&Element> = plot.elements().filter(|e| e.in_ns(ns::C) && e.local.ends_with("Chart")).collect();
     let first = groups.first()?;
     let (kind, grouping) = group_kind(first);
-    let mut series: Vec<(u32, ChartSeries)> = Vec::new();
-    for g in &groups {
-        for s in g.children_named(ns::C, "ser") {
-            let order = val(s, "order").and_then(|v| v.parse().ok()).unwrap_or(series.len() as u32);
-            series.push((order, ChartSeries { color: series_color(s, g), ..read_series(s) }));
-        }
-    }
-    series.sort_by_key(|(o, _)| *o);
-    let series: Vec<ChartSeries> = series.into_iter().map(|(_, s)| s).collect();
+    let series = series_in(plot).into_iter().map(|(g, s)| ChartSeries { color: series_color(s, groups[g]), ..read_series(s) });
+    let series: Vec<ChartSeries> = series.collect();
     let single_name = match series.as_slice() {
         [s] => s.cache.name.as_deref().or(s.name.as_deref()),
         _ => None,
@@ -788,13 +788,14 @@ fn set_part_refs<'a>(el: &mut Element, refs: &mut impl Iterator<Item = &'a str>)
 
 /// Changes a chart's part to what the chart is now. Without `sheets`, the values it notes aren't there.
 fn edit_part(root: &mut Element, source: &ChartSource, chart: &Chart, sheets: Option<&[Sheet]>) {
+    let look = read_look(root).unwrap_or_default();
     set_part_refs(root, &mut source.refs.iter().map(|(_, now)| now.as_str()));
-    set_words(root, source, chart);
+    set_words(root, source, &look, chart);
     if !chart.keeps_part() {
-        chart_plots::replot(root, source, chart, sheets);
+        chart_plots::replot(root, source, &look, chart, sheets);
         return;
     }
-    set_colors(root, source, chart);
+    set_colors(root, source, &look, chart);
     chart_plots::set_trends(root, &source.read_as, chart, sheets);
     if chart.plots_pivot() && source.read_as.series != chart.series {
         set_series(root, chart, sheets);
@@ -814,20 +815,21 @@ fn without_values(el: &Element) -> Element {
 
 /// How a chart is drawn, where that's more than the model says, and the series its legend lists: as its
 /// file has it, or as it would be saved now.
-pub fn drawn_as<'a>(chart: &'a Chart, pkg: Option<&Package>) -> (Option<Cow<'a, ChartLook>>, Option<Vec<usize>>) {
+pub fn drawn_as(chart: &Chart, pkg: Option<&Package>) -> (Option<ChartLook>, Option<Vec<usize>>) {
     let same = |s: &ChartSource| {
         let series = s.read_as.series.iter().zip(&chart.series);
         chart.series.len() == s.read_as.series.len() && series.clone().all(|(a, b)| a.trends == b.trends && a.errors == b.errors)
     };
-    if chart.source.as_ref().is_some_and(same) {
-        if let Some(look) = chart.look() {
-            return (Some(look), chart.listed());
+    let part = chart.source.as_ref().and_then(|s| Some((s, pkg?.xml_shared(&s.part).ok()?)));
+    if let Some((_, xml)) = part.as_ref().filter(|(s, _)| same(s)) {
+        if let Some(look) = read_look(&xml.root).and_then(|look| chart.look(look)) {
+            let listed = chart.listed(&look);
+            return (Some(look), listed);
         }
     }
     if !chart.needs_look() {
         return (None, None);
     }
-    let part = chart.source.as_ref().and_then(|s| Some((s, pkg?.xml_shared(&s.part).ok()?)));
     let look = match part {
         Some((source, xml)) => {
             let mut root = without_values(&xml.root);
@@ -838,7 +840,7 @@ pub fn drawn_as<'a>(chart: &'a Chart, pkg: Option<&Package>) -> (Option<Cow<'a, 
     };
     let look = look.filter(|l| l.series.len() == chart.series.len());
     let listed = look.as_ref().and_then(|l| l.legend.clone());
-    (look.map(Cow::Owned), listed)
+    (look, listed)
 }
 
 /// Gives a chart a title of its own, or none.
@@ -850,14 +852,14 @@ pub(super) fn put_title(space: &mut Element, title: Option<&str>) {
 }
 
 /// Changes the titles and legend in a chart's part to the chart's, where they aren't as read.
-fn set_words(root: &mut Element, source: &ChartSource, chart: &Chart) {
+fn set_words(root: &mut Element, source: &ChartSource, look: &ChartLook, chart: &Chart) {
     let read = &source.read_as;
     let Some(space) = root.child_mut(ns::C, "chart") else { return };
     if read.title != chart.title {
         put_title(space, chart.title.as_deref());
     }
     if read.legend != chart.legend {
-        set_legend(space, source, chart);
+        set_legend(space, source, look, chart);
     }
     let Some(plot) = space.child_mut(ns::C, "plotArea") else { return };
     chart_plots::set_axis_titles(plot, read, chart);
@@ -895,22 +897,18 @@ pub(crate) fn put_axis_title(plot: &mut Element, values: bool, text: &str) -> Op
 }
 
 /// Gives the series whose colors aren't as read their new ones: [`SeriesLook::recolor`] in the part.
-fn set_colors(root: &mut Element, source: &ChartSource, chart: &Chart) {
-    let plot = root.child_mut(ns::C, "chart").and_then(|c| c.child_mut(ns::C, "plotArea"));
-    let (Some(plot), Some(look)) = (plot, &source.look) else { return };
-    let mut series: Vec<(u32, bool, &mut Element)> = Vec::new();
+fn set_colors(root: &mut Element, source: &ChartSource, look: &ChartLook, chart: &Chart) {
+    let Some(plot) = root.child_mut(ns::C, "chart").and_then(|c| c.child_mut(ns::C, "plotArea")) else { return };
+    let mut places = series_places(plot).into_iter();
     for g in plot.elements_mut().filter(|e| e.in_ns(ns::C) && e.local.ends_with("Chart")) {
         let lines = draws_lines(g);
-        for s in g.elements_mut().filter(|e| e.is(ns::C, "ser")) {
-            // As `read_chart` orders them.
-            let order = val(s, "order").and_then(|v| v.parse().ok()).unwrap_or(series.len() as u32);
-            series.push((order, lines, s));
-        }
-    }
-    series.sort_by_key(|(o, ..)| *o);
-    for ((((_, lines, s), look), was), now) in series.into_iter().zip(&look.series).zip(&source.read_as.series).zip(&chart.series) {
-        if was.color != now.color {
-            recolor(s, lines, look, was.color.as_deref(), now.color.as_deref());
+        for (s, i) in g.elements_mut().filter(|e| e.is(ns::C, "ser")).zip(places.by_ref()) {
+            let (Some(look), Some(was), Some(now)) = (look.series.get(i), source.read_as.series.get(i), chart.series.get(i)) else {
+                continue;
+            };
+            if was.color != now.color {
+                recolor(s, lines, look, was.color.as_deref(), now.color.as_deref());
+            }
         }
     }
 }
@@ -976,6 +974,7 @@ fn past_fill(el: &Element) -> usize {
 }
 
 /// The place among an element's children past the last of `before`.
+#[inline(never)]
 pub(super) fn insert_after(el: &Element, before: &[&str]) -> usize {
     let is = |n: &Node| matches!(n, Node::Element(e) if e.in_ns(ns::C) && before.contains(&e.local.as_str()));
     el.children.iter().rposition(is).map_or(0, |i| i + 1)
@@ -1025,7 +1024,7 @@ fn restate(rich: &mut Element, text: &str) {
 }
 
 /// Moves, adds or takes out the legend. The entries its author deleted stay deleted.
-fn set_legend(space: &mut Element, source: &ChartSource, chart: &Chart) {
+fn set_legend(space: &mut Element, source: &ChartSource, look: &ChartLook, chart: &Chart) {
     let Some(at) = chart.legend else {
         space.remove_children(ns::C, "legend");
         return;
@@ -1038,7 +1037,6 @@ fn set_legend(space: &mut Element, source: &ChartSource, chart: &Chart) {
     legend.remove_children(ns::C, "layout");
     legend.remove_children(ns::C, "legendPos");
     legend.children.insert(0, Node::Element(cv("legendPos", legend_code(at))));
-    let Some(look) = &source.look else { return };
     let [was, now] = [source.read_as.legend, chart.legend].map(|l| look.legend_order(LegendPosition::beside(l)));
     for entry in legend.elements_mut().filter(|e| e.is(ns::C, "legendEntry")) {
         let series = val(entry, "idx").and_then(|i| was.get(i.parse::<usize>().ok()?));
@@ -1141,10 +1139,13 @@ fn new_anchor(chart: &Chart, rid: &str, id: u32) -> Element {
         .with_child(xdr("clientData"))
 }
 
+// Used hundreds of times to write a part: kept as functions, since copies of each add up.
+#[inline(never)]
 pub(super) fn cv(local: &str, v: impl Into<String>) -> Element {
     Element::new(ns::C, local).with_attr("", "val", v)
 }
 
+#[inline(never)]
 pub(super) fn c(local: &str) -> Element {
     Element::new(ns::C, local)
 }
@@ -1157,6 +1158,7 @@ fn color_el(color: &str) -> Element {
     }
 }
 
+#[inline(never)]
 pub(super) fn solid(color: &str) -> Element {
     Element::new(ns::A, "solidFill").with_child(color_el(color))
 }
@@ -1248,6 +1250,7 @@ fn rich_title(text: &str, sz: &str, vertical: bool) -> Element {
 }
 
 /// An outline `width` EMUs wide, or none.
+#[inline(never)]
 fn outline(width: &str, color: Option<&str>) -> Element {
     let ln = Element::new(ns::A, "ln").with_attr("", "w", width);
     match color {
