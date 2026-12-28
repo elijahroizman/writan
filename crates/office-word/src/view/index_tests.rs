@@ -231,6 +231,32 @@ fn an_index_has_columns_of_its_own() {
 }
 
 #[test]
+fn an_indexs_sections_arent_tracked_and_the_ones_around_it_stay() {
+    // All of it in the paragraph that ends a landscape section.
+    let section = r#"<w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/></w:sectPr>"#;
+    let index = format!("{}{}{}", begin(r#"INDEX \c "1""#), run("old"), code("end"));
+    let mut v = doc(&[
+        para("Normal", &format!("{}{}", run("pear"), entry("\"pear\""))),
+        format!("<w:p><w:pPr>{section}</w:pPr>{index}</w:p>"),
+        para("Normal", &run("End")),
+    ]
+    .concat());
+    update(&mut v);
+    assert_eq!(lines(&v), ["pear", "pear, 1", "", "End"]);
+    let places = |v: &WordView| -> Vec<usize> { crate::section_places(&v.doc).into_iter().flatten().collect() };
+    assert_eq!(places(&v), [2]);
+    v.set_tracking(true);
+    for (columns, ends) in [(3, vec![1, 3, 4]), (1, vec![2]), (2, vec![1, 3, 4])] {
+        let at = lines(&v).iter().position(|l| l == "pear, 1").unwrap() as u32;
+        v.set_selection(caret(at, 1));
+        assert!(act(&mut v, json!({ "do": "index", "columns": columns, "change": true })));
+        assert_eq!((columns, places(&v)), (columns, ends), "{:?}", lines(&v));
+        let xml = saved(&mut v);
+        assert!(!xml.contains("<w:del ") && xml.matches("landscape").count() == places(&v).len(), "{xml}");
+    }
+}
+
+#[test]
 fn a_new_index_waits_for_entries() {
     let mut v = doc(&para("Normal", &run("Word")));
     v.set_selection(caret(0, 4));

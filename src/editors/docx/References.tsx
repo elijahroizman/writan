@@ -363,13 +363,6 @@ function EntryDialog({ there, run, onClose }: DialogProps) {
   )
 }
 
-const LEADERS = [
-  { value: 'dot', label: 'Dots' },
-  { value: 'hyphen', label: 'Dashes' },
-  { value: 'underscore', label: 'Line' },
-  { value: 'none', label: 'None' },
-]
-
 function IndexDialog({ there, run, onClose }: DialogProps) {
   const now = there.index
   const [look, setLook] = useState<IndexLook>(now?.look ?? { columns: 2, runIn: false, right: false, leader: 'dot', headings: false })
@@ -386,7 +379,6 @@ function IndexDialog({ there, run, onClose }: DialogProps) {
       <Checkbox label="Letter above its entries" checked={look.headings} onChange={(headings) => set({ headings })} />
       <Checkbox label="Subentries on the same line" checked={look.runIn} onChange={(runIn) => set({ runIn })} />
       <Checkbox label="Page numbers at the right" checked={look.right} onChange={(right) => set({ right })} />
-      {look.right && <SelectField label="Before them" value={look.leader} options={LEADERS} onChange={(leader) => set({ leader: leader as IndexLook['leader'] })} />}
     </Dialog>
   )
 }
