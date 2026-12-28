@@ -1451,7 +1451,11 @@ mod tests {
         // One deletes the line while the other moves a shape.
         room.views[0].select_frames(vec![line]);
         room.views[0].delete_frames();
-        room.views[1].move_frames(&mut host, &[shapes[1]], 10.0, 0.0);
+        // Turned, the shape has the line go another way.
+        let preset = room.views[1].frame(line).unwrap().shape.preset.clone();
+        let at = super::super::Boxed { x: 450.0, y: 300.0, w: 100.0, h: 100.0, rot: 180.0, ..Default::default() };
+        room.views[1].set_box(&mut host, shapes[1], at);
+        assert_ne!(room.views[1].frame(line).unwrap().shape.preset, preset);
         room.sync();
         room.agree();
         assert!(room.views[1].frame(line).is_none());

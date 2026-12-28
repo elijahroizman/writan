@@ -141,6 +141,27 @@ fn a_line_in_a_group_follows_what_changes_there() {
 }
 
 #[test]
+fn a_line_in_a_group_follows_a_shape_thats_adjusted() {
+    let mut host = FixedMeasurer::default();
+    let (mut v, [a, b, line]) = joined();
+    v.select_frames(vec![a]);
+    v.change_shape("rightArrow");
+    // The top of its head.
+    assert!(v.set_end(line, 0, [0.0; 2], Some((a, 0))));
+    assert_eq!(ends(&v, line)[0], [150, 100]);
+    v.sel.frames = vec![a, b, line];
+    v.group(&mut host);
+    // Only its markup says how long that is.
+    v.change_slide(0, None, |s| {
+        let f = find_frame_mut(&mut s.frames, a).unwrap();
+        let long = [("adj1".to_string(), 50_000.0), ("adj2".to_string(), 90_000.0)];
+        change_props(f, &mut |props| geometry::adjust(props.child_mut(ns::A, "prstGeom").unwrap(), &long));
+    });
+    let [x, y] = own_ends(find_frame(&v.slides()[0].frames, line).unwrap()).unwrap()[0];
+    assert!((x - 110.0).hypot(y - 100.0) < 1.0, "{x} {y}");
+}
+
+#[test]
 fn a_line_follows_a_title_its_layout_moves() {
     let mut host = FixedMeasurer::default();
     let mut v = super::super::tests::themed();
