@@ -1089,6 +1089,7 @@ fn merge_frame(base: &Frame, ours: &Frame, theirs: &Frame, prefer: bool) -> Opti
     }
     let paras = |f: &Frame| match &f.content {
         FrameContent::Shape { text: Some(t), .. } => Some(t.paragraphs.clone()),
+        FrameContent::Shape { text: None, .. } | FrameContent::Picture { .. } => Some(Vec::new()),
         _ => None,
     };
     let bare = |f: &Frame| {
@@ -1128,15 +1129,13 @@ fn merge_frame(base: &Frame, ours: &Frame, theirs: &Frame, prefer: bool) -> Opti
     text().or_else(|| prefer.then(|| theirs.clone()))
 }
 
-/// A shape's, line's or picture's markup with two changes to it: its place, geometry, fill, line, effects and style
-/// each as the one who changed that has it. `None` when both changed the same one, or only one changed any.
+/// A shape's, line's or picture's markup with two changes to it: its place, geometry, fill, line, effects, style and
+/// the rest of it each as the one who changed that has it. `None` when both changed the same one, or only one changed any.
 fn markup_of_both(base: &Frame, ours: &Frame, theirs: &Frame) -> Option<Element> {
-    fn pick(of: &[&str], [b, o, t]: [Option<&Element>; 3]) -> Option<Vec<Element>> {
-        let find = |el: Option<&Element>| -> Vec<Element> {
-            el.into_iter().flat_map(|el| el.elements()).filter(|e| of.contains(&e.local.as_str())).cloned().collect()
-        };
+    /// The side that changed a part of it, or `None` when both did.
+    fn pick(parts: [Vec<Element>; 3]) -> Option<Vec<Element>> {
         let same = |a: &[Element], b: &[Element]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| merge::alike(a, b));
-        let (b, o, t) = (find(b), find(o), find(t));
+        let [b, o, t] = parts;
         if same(&b, &t) || same(&o, &t) {
             Some(o)
         } else {
@@ -1147,15 +1146,23 @@ fn markup_of_both(base: &Frame, ours: &Frame, theirs: &Frame) -> Option<Element>
     if merge::alike(&all[1], &all[0]) || merge::alike(&all[2], &all[0]) {
         return None;
     }
-    let props = [0, 1, 2].map(|i| all[i].child(ns::P, "spPr"));
-    let mut merged = Element { children: Vec::new(), ..props[1]?.clone() };
+    let find = |el: Option<&Element>, of: &[&str]| -> Vec<Element> {
+        el.into_iter().flat_map(|el| el.elements()).filter(|e| of.contains(&e.local.as_str())).cloned().collect()
+    };
+    let rest = all.each_ref().map(|el| {
+        let mut el = el.clone();
+        el.remove_children(ns::P, "style");
+        if let Some(props) = el.child_mut(ns::P, "spPr") {
+            props.children.clear();
+        }
+        vec![el]
+    });
+    let mut el = pick(rest)?.pop()?;
+    let props = el.child_mut(ns::P, "spPr")?;
     for slot in SP_PR {
-        merged.children.extend(pick(slot, props)?.into_iter().map(Node::Element));
+        props.children.extend(pick(all.each_ref().map(|el| find(el.child(ns::P, "spPr"), slot)))?.into_iter().map(Node::Element));
     }
-    let mut el = all[1].clone();
-    el.place(merged, SHAPE);
-    let style = pick(&["style"], [0, 1, 2].map(|i| all.get(i)))?;
-    el.remove_children(ns::P, "style");
+    let style = pick(all.each_ref().map(|el| find(Some(el), &["style"])))?;
     style.into_iter().for_each(|e| el.place(e, SHAPE));
     Some(el)
 }
@@ -1520,8 +1527,16 @@ mod tests {
         ] {
             assert!(files[0].contains(part), "{part} in {}", files[0]);
         }
-        // Each takes back only their own.
-        assert!(room.views[0].undo());
+        // A line's, which has no text, do too.
+        let line = room.views[0].insert_shape("line", false, [false; 2]);
+        room.sync();
+        looks(&mut room.views[0], line, serde_json::json!({ "line": { "width": 7 } }));
+        looks(&mut room.views[1], line, serde_json::json!({ "effects": { "glow": { "color": "#FF0000", "size": 5 } } }));
+        room.sync();
+        let xml = crate::view::tests::slide_xml(&room.views[1].save().unwrap(), 0);
+        assert!(xml.contains(r#"w="88900""#) && xml.contains("a:glow"), "{xml}");
+        // Each takes back only their own: the line stays, as the other changed it since.
+        assert!(room.views[0].undo() && room.views[0].undo());
         room.sync();
         let xml = crate::view::tests::slide_xml(&room.views[1].save().unwrap(), 0);
         assert!(!xml.contains("FFFFFF") && xml.contains("softEdge"), "{xml}");

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::commands::set_style_ink;
-use super::shapes::change_props;
+use super::shapes::{change_props, nonvisual};
 use super::text::{self, Paint};
 use super::{draw, SlidesView};
 
@@ -62,7 +62,7 @@ impl SlidesView {
         then(&Reader { color: &|c: &Color| paint.color(c), media: &named }, &paint)
     }
 
-    /// A frame's `spPr` with all it takes from its layout, its master and the theme.
+    /// A frame's `spPr` with all it takes from its layout, its master and `theme`.
     fn full_props(&self, slide: &Slide, f: &Frame, theme: Option<&Theme>) -> Element {
         let own = f.origin.get().and_then(|o| o.child(ns::P, "spPr").or_else(|| o.child(ns::P, "grpSpPr")));
         let mut props = own.cloned().unwrap_or_else(|| Element::new(ns::P, "spPr"));
@@ -159,10 +159,9 @@ impl SlidesView {
         let mut line = None;
         if let Some(patch) = patch.line.as_ref().filter(|_| lines) {
             let was = full.child(ns::A, "ln").cloned().unwrap_or_else(|| Element::new(ns::A, "ln"));
-            let own = f.origin.get().and_then(|o| o.child(ns::P, "spPr")?.child(ns::A, "ln"));
-            // What it says itself, which the model may have changed since.
-            let mut ln = own.cloned().unwrap_or_else(|| Element::new(ns::A, "ln"));
-            f.shape.line.clone().unwrap_or_default().patch(&own.map(office_core::drawing::Line::parse).unwrap_or_default(), &mut ln);
+            // A line of its own takes the place of all its layout says, but not of the theme's.
+            let own = self.full_props(slide, f, None).child(ns::A, "ln").cloned();
+            let mut ln = own.unwrap_or_else(|| Element::new(ns::A, "ln"));
             patched(&LineLook::read(&was, reader), patch)?.write(&was, &mut ln, reader)?;
             line = Some(ln);
         }
@@ -183,8 +182,10 @@ impl SlidesView {
                 self.dress(slide, f, patch, false, reader, paint)?;
             }
             if let Some(list) = list {
-                let new =
-                    || Element::new(ns::P, "grpSp").with_child(Element::new(ns::P, "nvGrpSpPr")).with_child(Element::new(ns::P, "grpSpPr"));
+                let new = || {
+                    let nv = nonvisual("nvGrpSpPr", "cNvGrpSpPr");
+                    Element::new(ns::P, "grpSp").with_child(nv).with_child(Element::new(ns::P, "grpSpPr"))
+                };
                 let mut el = f.origin.get().cloned().unwrap_or_else(new);
                 el.child_or_insert(ns::P, "grpSpPr").place(list, SP_PR);
                 f.origin = Origin::new(el);
