@@ -266,7 +266,7 @@ try {
   const seen = await settled(() => a.page.evaluate((i) => window.__slides.slides[i].comments ?? [], n - 1), (c) => c[0]?.resolved)
   const liked = await codex.call('comment_slide', { document: deck, slide: n, action: 'react', comment: 1, emoji: '👍' })
   const given = await codex.call('comment_slide', { document: deck, slide: n, action: 'assign', comment: 1, assign_to: 'Ada', due: '2027-01-31' })
-  check('it reacts but cannot assign tasks', !liked.error && /\(👍 Codex\)/.test(liked.text) && given.error, `${liked.text}\n${given.text}`)
+  check('comments have no reaction or task commands', liked.error && given.error, `${liked.text}\n${given.text}`)
   check('comment_slide comments on words, answers and resolves, and everyone sees it', !said.error && !answered.error && missing.error && /comment 1 on shape "\d+" “menu” \(resolved\) Codex: Which day\? → Codex: Friday/.test(closed.text) && seen[0].quote === 'menu' && seen[0].replies.length === 1, `${said.text}\n${missing.text}\n${closed.text}\n${JSON.stringify(seen)}`)
   const flown = await codex.call('animate_slide', { document: deck, slide: n, shape: title, effect: 'Fly in', option: 'from left', duration: 1.5 })
   const slower = await codex.call('animate_slide', { document: deck, slide: n, action: 'change', animation: 1, option: 'from top', delay: 0.5, repeat: 2 })

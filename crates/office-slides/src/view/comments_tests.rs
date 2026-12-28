@@ -328,8 +328,14 @@ fn comments_are_recovered_after_a_crash() {
 
 fn react(v: &mut SlidesView, post: Option<&str>, emoji: &str, author: &str, react: bool) {
     let date = format!("2026-12-01T12:00:{:02}.000Z", author.len() + usize::from(author == "Cy"));
-    let op = CommentOp::React { on: "{1}".into(), post: post.map(str::to_string), emoji: emoji.into(), react, author: author.into(), date };
-    v.comment(0, &op).unwrap();
+    // Imported reactions and changes from other clients still have to merge and round-trip.
+    let who = comments::Doer { name: author, id: &office_core::formats::xlsx::comments::id_of(author), at: &date };
+    v.change_slide(0, None, |s| {
+        let mut all: Vec<_> = comments::list(s).cloned().collect();
+        let post = comments::find_mut(&mut all[0], post.unwrap_or("{1}")).unwrap();
+        comments::react(post, emoji, &who, react, None);
+        origin_mut(s, |root| comments::put_list(root, all));
+    });
 }
 
 /// The first comment's reactions, and its first reply's.
@@ -346,7 +352,7 @@ fn slide_part(v: &mut SlidesView, name: &str) -> String {
 }
 
 #[test]
-fn people_react_to_comments_and_replies() {
+fn reactions_on_comments_and_replies_round_trip() {
     let mut v = open(&[&["One"]]);
     v.set_active(0);
     add(&mut v, 0, 1, "Good?");

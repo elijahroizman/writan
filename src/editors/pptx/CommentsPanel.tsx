@@ -81,7 +81,6 @@ export const CommentsSection = memo(function CommentsSection({ engine, draft, pi
           onEdit={(text, post) => actions.run({ do: 'edit', on: c.id, post, text })}
           // As in PowerPoint: only who wrote it.
           canEdit={(post) => post.author === name}
-          onReact={(emoji, react, author, post) => actions.run({ do: 'react', on: c.id, post, emoji, react, author })}
           note={c.task && <div className="comment-quote task">{taskSaid(c.task)}</div>}
         />
       ))}
