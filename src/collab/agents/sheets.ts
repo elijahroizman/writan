@@ -16,6 +16,7 @@ import { ALT, altArg, altNow, type Answer, type Args, bool, canvasPicture, doc, 
 import { draw, drawOver, mark } from './picture'
 import { describePivots, editPivot, PIVOT_TOOL } from './pivots'
 import { describeSlicers, editSlicer, SLICER_TOOL } from './slicers'
+import { describeSparks, editSparks, SPARK_TOOL } from './sparks'
 import { pictureBytes, pictureType, scaledPicture } from './pictures'
 import { toPngOrJpeg } from '../../lib/images/decode'
 
@@ -307,6 +308,7 @@ export const SHEETS_TOOLS: Tool[] = [
   },
   PIVOT_TOOL,
   SLICER_TOOL,
+  SPARK_TOOL,
   {
     name: 'add_sheet',
     description: 'Excel: adds a sheet at the end.',
@@ -592,6 +594,8 @@ export function readSheets(e: SheetsEngine, args: Args): string {
   if (pivots.length) out.push('', 'PivotTables:', ...pivots.map((p) => `- ${p}`))
   const slicers = describeSlicers(e, s)
   if (slicers.length) out.push('', 'Slicers and timelines:', ...slicers.map((p) => `- ${p}`))
+  const sparks = describeSparks(e, s)
+  if (sparks.length) out.push('', 'Sparklines:', ...sparks.map((p) => `- ${p}`))
   const charts = e.chartsOf(s)
   if (charts.length) out.push('', 'Charts:', ...charts.map((c, i) => `- ${describeChart(c, i + 1)}`))
   return out.join('\n')
@@ -761,6 +765,8 @@ function runTool(e: SheetsEngine, name: string, args: Args, author: string): Ans
   if (name === 'add_sheet' || name === 'edit_sheet' || name === 'delete_sheet') return editSheet(e, name, args)
   const s = sheetIndex(e, str(args, 'sheet'))
   switch (name) {
+    case 'edit_sparklines':
+      return editSparks(e, args, s, rangeOf(need(str(args, 'range'), 'the range')))
     case 'comment_cell':
       return commentCell(e, s, args, author)
     case 'write_cells': {

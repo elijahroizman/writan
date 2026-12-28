@@ -29,6 +29,11 @@ enum Ask {
         #[serde(flatten)]
         of: crate::view::slicers::Ask,
     },
+    /// Something of sparklines.
+    Sparks {
+        #[serde(flatten)]
+        of: crate::view::spark_edit::Ask,
+    },
     /// A sheet's tables, as `[name, range]`.
     List {
         sheet: usize,
@@ -108,6 +113,7 @@ fn reply(v: &mut SheetsView, host: &mut dyn Measurer, ask: Ask) -> Result<Value,
         }
         Ask::View { sheet, name } => to_json(&v.pivot_view(sheet, &name, None)),
         Ask::Slicers { of } => crate::view::slicers::answer(v, host, of)?,
+        Ask::Sparks { of } => crate::view::spark_edit::answer(v, of)?,
         Ask::List { sheet } => to_json(&v.pivot_list(sheet)),
         Ask::Chart { sheet, name, kind, combine } => json!({ "chart": v.chart_pivot(sheet, &name, kind, combine)? }),
         Ask::Marks { sheet } => to_json(&v.pivot_marks(sheet)),
