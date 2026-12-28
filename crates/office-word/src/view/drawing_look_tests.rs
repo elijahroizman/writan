@@ -243,3 +243,15 @@ fn shapes_have_patterns_soft_edges_inner_shadows_and_reflections() {
         assert_eq!(layers(&items).iter().filter(|l| l.soft > 0.0 || l.fade.is_some()).count(), count, "{e}: {items:?}");
     }
 }
+
+#[test]
+fn shapes_are_drawn_in_three_dimensions() {
+    let look = |props: &str| {
+        let (_, items) =
+            drawn(&shape(&format!(r#"<a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="4F81BD"/></a:solidFill>{props}"#), "", ""));
+        format!("{items:?}").matches("Path {").count()
+    };
+    let turned = r#"<a:scene3d><a:camera prst="isometricLeftDown"/><a:lightRig rig="threePt" dir="t"/></a:scene3d>"#;
+    let bevel = r#"<a:sp3d extrusionH="190500"><a:bevelT w="63500" h="63500"/></a:sp3d>"#;
+    assert!(look(&format!("{turned}{bevel}")) > look("") + 4);
+}

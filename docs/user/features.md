@@ -309,7 +309,7 @@ Select shapes, lines or pictures to change them under **Fill & line** and **Effe
 - **Line:** a color or a gradient, its width and its dashes, and arrowheads for lines, arcs, brackets and braces.
 - **Effects:** the shadows and reflections of PowerPoint's own gallery, which you can then adjust, a glow and soft edges.
 
-- **3-D:** the twelve bevels of PowerPoint, rotation with or without perspective, depth, a contour, and what the shape is made of and how it's lit. A shape shows flat while you type in it.
+- **3-D:** the twelve bevels of PowerPoint, on the front and the back, rotation with or without perspective, depth, a contour, and what the shape is made of and how it's lit. A shape shows flat while you type in it.
 
 Colors from the deck's theme stay the theme's until you pick another. A group has its own effects, and its fill and line go on what's in it.
 

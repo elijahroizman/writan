@@ -137,3 +137,19 @@ fn shapes_and_controls_show_and_move_with_their_cells() {
     let now = &back.pictures(0)[1];
     assert_eq!((now.x, now.y), (was.x + 40.0, was.y + 60.0));
 }
+
+#[test]
+fn shapes_are_drawn_in_three_dimensions() {
+    let look = |props: &str| {
+        let mut pkg = Package::read(&book()).unwrap();
+        let xml = String::from_utf8(pkg.part("xl/drawings/drawing1.xml").unwrap().to_vec()).unwrap();
+        pkg.put(
+            "xl/drawings/drawing1.xml",
+            xml.replace("</a:solidFill></xdr:spPr>", &format!("</a:solidFill>{props}</xdr:spPr>")).into_bytes(),
+            DRAWING_TYPE,
+        );
+        let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "shapes.xlsx").unwrap();
+        format!("{:?}", v.paint_shapes(&mut FixedMeasurer::default(), 0)).matches("Path {").count()
+    };
+    assert!(look(r#"<a:sp3d><a:bevelT w="63500" h="63500"/></a:sp3d>"#) > look("") + 4);
+}

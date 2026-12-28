@@ -3,7 +3,7 @@
 import { Image as ImageIcon, Trash2 } from 'lucide-react'
 import { useRef, useState, type ReactNode } from 'react'
 import { Button, ColorField, IconButton, NumberField, SelectField, Switch } from '../../components/ui'
-import type { EffectsLook, FillLook, GradientLook, HeadLook, LineLook, PictureLook, SolidLook, TileLook } from '../../engine/looks'
+import type { BevelLook, EffectsLook, FillLook, GradientLook, HeadLook, LineLook, PictureLook, SolidLook, TileLook } from '../../engine/looks'
 import { Act, ActGrid, BlockRow } from '../blocks'
 import { across, asSolidAs, BEVELS, DASHES, FROM, GRADIENTS, HEADS, HEAD_SIZES, isSolid, LIGHTS, mainColor, MATERIALS, newGradient, opacityOf, PATTERNS, presetOf, REFLECTIONS, ROTATIONS, SHADOWS, TILE_ALIGN, TILE_FLIP, UNTURNED, withOpacity } from './looks'
 import './looks.css'
@@ -340,27 +340,37 @@ export function EffectFields({ look, accent, onChange }: { look: EffectsLook | n
 /** A shape's bevel, how it's turned, its depth and contour, and what it's made of. */
 export function SolidFields({ look, accent, onChange }: { look: SolidLook | null; accent: string; onChange: (patch: Partial<SolidLook>) => void }) {
   const NONE = { value: 'none', label: 'None' }
-  const { bevel = null, camera, rotation = [0, 0, 0] } = look ?? {}
+  const { camera, rotation = [0, 0, 0] } = look ?? {}
   const turned = !!look && (camera !== UNTURNED.camera || rotation.some(Boolean))
   const same = (r: (typeof ROTATIONS)[number]) => r.camera === camera && r.rotation.every((a, i) => Math.abs(a - rotation[i]) < 0.05)
   const preset = !look ? null : turned ? (ROTATIONS.find(same)?.camera ?? null) : 'none'
   const points = (label: string, value: number | null, set: (v: number) => void, most = 1584) => <NumberField label={label} suffix="pt" min={0} max={most} precision={1} value={value} onCommit={set} />
+  const bevelOf = (side: 'bevel' | 'bottom', label: string) => {
+    const bevel = look?.[side] ?? null
+    const set = (to: BevelLook | null) => onChange({ [side]: to })
+    return (
+      <>
+        <SelectField
+          label={label}
+          value={!look ? null : (bevel?.kind ?? 'none')}
+          placeholder="Mixed"
+          options={[NONE, ...BEVELS]}
+          onChange={(kind) => set(kind === 'none' ? null : { width: 6, height: 6, ...bevel, kind })}
+        />
+        {bevel && (
+          <div className="ed-pair">
+            {points('W', bevel.width, (width) => set(width ? { ...bevel, width } : null))}
+            {points('H', bevel.height, (height) => set(height ? { ...bevel, height } : null))}
+          </div>
+        )}
+      </>
+    )
+  }
   const angle = (i: number, label: string) => <NumberField label={label} suffix="°" precision={1} value={rotation[i]} onCommit={(v) => onChange({ rotation: rotation.map((a, n) => (n === i ? ((v % 360) + 360) % 360 : a)) as SolidLook['rotation'] })} />
   return (
     <>
-      <SelectField
-        label="Bevel"
-        value={!look ? null : (bevel?.kind ?? 'none')}
-        placeholder="Mixed"
-        options={[NONE, ...BEVELS]}
-        onChange={(kind) => onChange({ bevel: kind === 'none' ? null : { width: 6, height: 6, ...bevel, kind } })}
-      />
-      {bevel && (
-        <div className="ed-pair">
-          {points('W', bevel.width, (width) => onChange({ bevel: width ? { ...bevel, width } : null }))}
-          {points('H', bevel.height, (height) => onChange({ bevel: height ? { ...bevel, height } : null }))}
-        </div>
-      )}
+      {bevelOf('bevel', 'Bevel')}
+      {bevelOf('bottom', 'Back bevel')}
       <SelectField
         label="Rotation"
         value={preset}

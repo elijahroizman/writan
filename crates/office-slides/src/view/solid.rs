@@ -59,6 +59,7 @@ const BEVELS: [(&str, [i8; 24]); 12] = [
 ];
 
 type V3 = [f64; 3];
+type Bevel = (&'static [i8; 24], f64, f64);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Solid {
@@ -73,8 +74,9 @@ pub struct Solid {
     ahead: f64,
     side: Option<Rgba>,
     contour: Option<(Rgba, f64)>,
-    /// Its profile, width and height.
-    bevel: Option<(&'static [i8; 24], f64, f64)>,
+    /// The profile, width and height of its edge's, and of its back's.
+    bevel: Option<Bevel>,
+    bottom: Option<Bevel>,
     /// How far the light is turned from the top, in radians, and how much it makes of slopes.
     light: (f64, f64),
     /// How bright highlights are, how dark the shades, and how solid the material is.
@@ -112,12 +114,13 @@ impl Solid {
         } else {
             [0.0; 2]
         };
-        let bevel = look.and_then(|l| l.child(ns::A, "bevelT")).and_then(|b| {
+        let bevel = |name: &str| {
+            let b = look?.child(ns::A, name)?;
             let kind = b.attr("prst").unwrap_or("circle");
             let size = |k: &str| number(b, k, 9525.0).unwrap_or(8.0).clamp(0.0, 1e4);
             let profile = &BEVELS.iter().find(|(name, _)| *name == kind)?.1;
             Some((profile, size("w"), size("h"))).filter(|b| b.1 > 0.0 && b.2 > 0.0)
-        });
+        };
         let color = |name: &str| {
             let color = look?.child(ns::A, name).and_then(Color::in_drawingml)?;
             Some(paint.color(&themed(color, with)))
@@ -164,7 +167,8 @@ impl Solid {
             ahead: px(look, "z"),
             side: color("extrusionClr"),
             contour: Some((contour, px(look, "contourW"))).filter(|c| c.1 > 0.0),
-            bevel,
+            bevel: bevel("bevelT"),
+            bottom: bevel("bevelB"),
             light: ((toward + more).to_radians(), strength),
             finish,
             flip: [1.0; 2],
@@ -172,7 +176,7 @@ impl Solid {
         let still = angles == [0.0; 3];
         let flat = still && solid.bevel.is_none() && solid.contour.is_none() && finish[2] == 1.0;
         // From straight ahead, depth shows only with perspective or at a slant.
-        let level = (solid.depth == 0.0 && solid.ahead == 0.0) || (solid.from.is_none() && slant == [0.0; 2]);
+        let level = (solid.depth == 0.0 && solid.ahead == 0.0 && solid.bottom.is_none()) || (solid.from.is_none() && slant == [0.0; 2]);
         (!(flat && level)).then_some(solid)
     }
 
@@ -298,6 +302,13 @@ impl Solid {
             let sides = sides.iter().flat_map(|(_, [near, right, far, back], _)| [(*back, *far), (*near, *back), (*far, *right)]);
             out.push(plain(thick(face.chain(sides), wide), color.css()));
         }
+        // The back's bevel goes on from the sides, away from the face.
+        let under = self.bottom.filter(|_| turned || self.slant != [0.0; 2]).map(|bevel| Slopes::new(bevel, b, true, points(&rough)));
+        let under = under.unwrap_or_default();
+        let beyond = self.beveled(b, &rough, &under, |light| Some(shaded(base, light).css()), Place::Back);
+        if !behind {
+            out.extend(beyond.iter().cloned());
+        }
         // Sides beside each other in one shade are one outline.
         let color = self.side.unwrap_or(base);
         let mut shades: Vec<(i32, String)> = Vec::new();
@@ -312,7 +323,12 @@ impl Solid {
         if behind {
             // Its back, with nothing on it.
             words.clear();
-            out.push(plain(self.outline(b, &runs, -self.depth), shaded(base, BACK).css()));
+            let back = match under.steep.len() {
+                0 => self.outline(b, &runs, -self.depth),
+                steps => self.top(b, &rough, under.across(), -self.depth - under.rise(steps)),
+            };
+            out.extend(beyond);
+            out.push(plain(back, shaded(base, BACK).css()));
         } else {
             // One color can be lit as PowerPoint does it. Light and shade go over anything else.
             let color = fill
@@ -343,10 +359,17 @@ impl Solid {
                         }
                         _ => None,
                     };
-                    let slopes = self.beveled(b, &rough, &slopes, |light| Some(shaded(color, light).css()), turned);
+                    let wide = slopes.across();
+                    let slopes = self.beveled(
+                        b,
+                        &rough,
+                        &slopes,
+                        |light| Some(shaded(color, light).css()),
+                        if turned { Place::Raised } else { Place::Flat },
+                    );
                     if turned && !slopes.is_empty() {
                         out.extend(slopes);
-                        out.push(plain(self.top(b, &rough, top), shaded(color, face).css()));
+                        out.push(plain(self.top(b, &rough, wide, top), shaded(color, face).css()));
                     } else {
                         let d = self.outline(b, &runs, 0.0);
                         out.push(plain(d.clone(), shaded(color, face).css()));
@@ -359,7 +382,7 @@ impl Solid {
                     if !runs.is_empty() {
                         let d = self.outline(b, &runs, 0.0);
                         out.extend(overlay(face).map(|c| plain(d.clone(), c)));
-                        let slopes = self.beveled(b, &rough, &slopes, |light| overlay(light / face.max(0.05)), false);
+                        let slopes = self.beveled(b, &rough, &slopes, |light| overlay(light / face.max(0.05)), Place::Flat);
                         out.extend((!slopes.is_empty()).then(|| through(d, b.w, b.h, slopes)));
                     }
                 }
@@ -373,21 +396,26 @@ impl Solid {
         Drawn { shape: out, text: words, filled, builds }
     }
 
-    /// A bevel's slopes, each in the color `paint` gives for how light it is. `raised` puts them as high as they are over
-    /// the shape's edge, and leaves out the ones that face away.
-    fn beveled(&self, b: &Boxed, runs: &[Run], slopes: &Slopes, paint: impl Fn(f64) -> Option<String>, raised: bool) -> Vec<Item> {
+    /// A bevel's slopes, each in the color `paint` gives for how light it is.
+    fn beveled(&self, b: &Boxed, runs: &[Run], slopes: &Slopes, paint: impl Fn(f64) -> Option<String>, place: Place) -> Vec<Item> {
         // Outlines of the same shade are one, in 64 shades.
         let mut shades: Vec<(i32, String)> = Vec::new();
         let mut edges = corners(runs);
+        let raised = place != Place::Flat;
+        let back = place == Place::Back;
+        let z = |i: usize| match place {
+            Place::Flat => 0.0,
+            Place::Raised => slopes.rise(i),
+            Place::Back => -self.depth - slopes.rise(i),
+        };
         if raised {
-            let near = |p: Pt, q: Pt| self.seen(b, [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0], 0.0).1;
+            let near = |p: Pt, q: Pt| self.seen(b, [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0], z(0)).1;
             edges.sort_by(|a, b| near(a.0, a.1).total_cmp(&near(b.0, b.1)));
         }
         for (p, q, out, [from, to]) in edges {
             for (step, &steep) in slopes.steep.iter().enumerate() {
                 let long = steep.hypot(1.0);
-                let normal = [out[0] * steep / long, out[1] * steep / long, 1.0 / long];
-                let z = |i: usize| if raised { slopes.rise(i) } else { 0.0 };
+                let normal = [out[0] * steep / long, out[1] * steep / long, if back { -1.0 } else { 1.0 } / long];
                 if raised && !self.shows(normal, [(p[0] + q[0] - b.w) / 2.0, (p[1] + q[1] - b.h) / 2.0], z(step)) {
                     continue;
                 }
@@ -396,7 +424,9 @@ impl Solid {
                     self.seen(b, [p[0] - way[0] * by, p[1] - way[1] * by], z(i)).0
                 };
                 let d = polygon(&[inset(p, from, step), inset(q, to, step), inset(q, to, step + 1), inset(p, from, step + 1)]);
-                let shade = (self.lit(normal).min(3.0) * 64.0).round() as i32;
+                // The back's go from as light as the sides to as light as the back.
+                let light = if back { self.lit(normal) * (1.0 + normal[2]) - BACK * normal[2] } else { self.lit(normal) };
+                let shade = (light.min(3.0) * 64.0).round() as i32;
                 // Raised, a nearer one is drawn over one further away.
                 let same = if raised { shades.last_mut().filter(|s| s.0 == shade) } else { shades.iter_mut().find(|s| s.0 == shade) };
                 match same {
@@ -410,9 +440,8 @@ impl Solid {
         shades.into_iter().filter_map(light).map(|(d, c)| if c.starts_with('#') { piece(d, c) } else { plain(d, c) }).collect()
     }
 
-    /// The flat top inside a bevel, `z` over the shape's edge.
-    fn top(&self, b: &Boxed, runs: &[Run], z: f64) -> String {
-        let wide = self.bevel.map_or(0.0, |bevel| Slopes::new(bevel, b, true, points(runs)).across());
+    /// The flat top inside a bevel this `wide`, `z` over the shape's edge.
+    fn top(&self, b: &Boxed, runs: &[Run], wide: f64, z: f64) -> String {
         let inside = |run: &Run| {
             let around = std::slice::from_ref(run);
             let same = (outline::area(around) < 0.0) == (outline::area(runs) < 0.0);
@@ -423,6 +452,15 @@ impl Solid {
         };
         runs.iter().filter(|run| flat(run, 1).len() > 2).map(inside).collect()
     }
+}
+
+/// Where a bevel's slopes are drawn: on a face seen from straight ahead, or as high as they are over the edge of the
+/// face or the back, without the ones that face away.
+#[derive(Copy, Clone, PartialEq)]
+enum Place {
+    Flat,
+    Raised,
+    Back,
 }
 
 /// A bevel's profile on a shape: how steep each step from the edge in is, and how wide a step is.
@@ -595,6 +633,7 @@ mod tests {
             side: None,
             contour: None,
             bevel: None,
+            bottom: None,
             light: (0.0, 1.0),
             finish: [1.0; 3],
             flip: [1.0; 2],
@@ -649,6 +688,33 @@ mod tests {
             format!("{:?}", out.shape).len()
         };
         assert!(size(20_000) < 2_500_000, "{}", size(20_000));
+    }
+
+    #[test]
+    fn a_backs_bevel_shows_from_behind_and_from_the_side() {
+        let square = || Drawn {
+            shape: vec![plain("M0,0L100,0L100,100L0,100Z".into(), "#4472c4".into())],
+            text: Vec::new(),
+            filled: true,
+            builds: false,
+        };
+        let b = Boxed { w: 100.0, h: 100.0, ..Default::default() };
+        let fill = Some(Rgba { rgb: Rgb(0x44, 0x72, 0xC4), alpha: 1.0 });
+        let paths = |s: &Solid| {
+            let of = |i: Item| if let Item::Path { d, .. } = i { d } else { panic!("{i:?}") };
+            s.draw(square(), fill, &b, &|_| 0.0).shape.into_iter().map(of).collect::<Vec<_>>()
+        };
+        let with = |angles: V3| Solid { depth: 10.0, bottom: Some((&BEVELS[0].1, 20.0, 20.0)), ..solid(angles) };
+        let plain = |angles: V3| Solid { bottom: None, ..with(angles) };
+        assert_eq!(paths(&with([0.0; 3])), paths(&plain([0.0; 3])), "it doesn't from straight ahead");
+        // From behind there's a slope on each side, and a smaller flat back.
+        let behind = paths(&with([0.0, 180.0, 0.0]));
+        let across = |d: &str| outline::bounds(&outline::parse(d)).map(|b| (b[2] - b[0]).round());
+        assert_eq!(across(behind.last().unwrap()), Some(60.0));
+        assert_eq!(across(paths(&plain([0.0, 180.0, 0.0])).last().unwrap()), Some(100.0));
+        // A slope of 45 degrees comes into sight once the shape is turned further than that.
+        assert_eq!(paths(&with([0.0, 40.0, 0.0])).len(), paths(&plain([0.0, 40.0, 0.0])).len());
+        assert!(paths(&with([0.0, 60.0, 0.0])).len() > paths(&plain([0.0, 60.0, 0.0])).len());
     }
 
     #[test]
