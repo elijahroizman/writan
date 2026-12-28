@@ -11,6 +11,7 @@ import type { AltText } from '../alt'
 import type { PaintItem, PaintStyle } from '../paint'
 import { cutWent, type SheetClipboard } from './clipboard'
 import type { HeaderPart, PageFields, PageSetup } from './pages'
+import type { ShapeOp, ShapesView } from './shapes'
 import type { SparkOp, SparkView } from './sparks'
 import type { SliceOf, SliceOp, SlicerStyle, SlicerView } from './slicer'
 import { IN_PIVOT, type PivotItem, type PivotMark, type PivotOp, type PivotRefusal, type PivotStyle, type PivotView } from './pivot'
@@ -501,6 +502,8 @@ export interface Refusal {
 
 /** A picture, shape or control on a sheet: its box in grid pixels, and the part its image is in. */
 export interface PictureView {
+  /** What tells it from the others, or 0 for one that can't be changed. */
+  id: number
   /** The name of a slicer or timeline, which can be used. */
   slicer?: string
   x: number
@@ -1010,9 +1013,9 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     return this.doc.pivotIn(sheet, r0, c0, r1, c1)
   }
 
-  /** Whether what's in the workbook takes the on-demand code to read: PivotTables, slicers or sparklines. */
+  /** Whether what's in the workbook takes the on-demand code to read: PivotTables, slicers, sparklines, pictures or shapes. */
   usesOnDemand() {
-    return this.hasPivots() || this.doc.hasSlicers() || this.doc.hasSparks()
+    return this.hasPivots() || this.doc.hasSlicers() || this.doc.hasSparks() || this.doc.hasShapes()
   }
 
   hasPivots() {
@@ -1127,6 +1130,22 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   /** Makes, changes or takes out sparklines, or says why it can't. */
   changeSparks(op: SparkOp, sheet = this.state.sheet) {
     return this.pivotDo<never>({ ask: 'sparks', sheet, ...op })
+  }
+
+  // ── Pictures and shapes
+  private shapesHit: { key: string; view: ShapesView | null } | null = null
+
+  /** The sheet's shapes with these numbers. Null while the code that answers hasn't loaded (`loadCommands`). */
+  shapesView(ids: readonly number[], sheet = this.state.sheet): ShapesView | null {
+    if (!ids.length || !this.module.hasOnDemand()) return null
+    const key = `${sheet}:${this.gridRevision}:${ids.join()}`
+    if (this.shapesHit?.key !== key) this.shapesHit = { key, view: this.askPivots<ShapesView>({ ask: 'shapes', shape: 'look', sheet, ids }) }
+    return this.shapesHit.view
+  }
+
+  /** Changes a sheet's shapes, or says why it can't. A new one's number is its `id`. */
+  changeShapes(op: ShapeOp, sheet = this.state.sheet) {
+    return this.pivotDo<{ id?: number }>({ ask: 'shapes', sheet, ...op })
   }
 
   // ── Slicers and timelines

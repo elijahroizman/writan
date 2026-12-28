@@ -1,7 +1,7 @@
 import type { Element } from './types'
 import { hasText } from './types'
 
-export type Restack = 'front' | 'forward' | 'backward' | 'back'
+export type { Restack } from '../shapes/LayerButtons'
 
 /** Selected frames, including the contents of selected groups. */
 function picked(elements: readonly Element[], ids: ReadonlySet<string>, inside = false): Element[] {

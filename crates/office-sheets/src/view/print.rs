@@ -138,7 +138,7 @@ impl SheetsView {
             .charts
             .iter()
             .map(|c| grid.chart_box(c))
-            .chain(s.pictures.iter().map(|p| grid.chart_rect(&super::charts::picture_anchor(s, p))))
+            .chain(s.pictures.iter().map(|p| super::shape_edit::reaches(self.doc.package.as_ref(), grid, s, p)))
             .chain(slicers.iter().map(|f| grid.chart_rect(&f.at)))
             .chain(self.printed_notes(sheet, grid));
         for (x, y, w, h) in boxes {

@@ -81,7 +81,7 @@ export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]>
     { id: 'comments', label: 'Comments' },
     { id: 'link', label: 'Link' },
     { id: 'sort-filter', label: 'Sort and filter' },
-    { id: 'chart', label: 'Chart' },
+    { id: 'chart', label: 'Insert' },
     { id: 'chart-axes', label: 'Axis titles', when: 'With a chart selected' },
     { id: 'chart-series', label: 'Series', when: 'With a chart selected' },
     { id: 'table', label: 'Table' },

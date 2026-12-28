@@ -157,12 +157,31 @@ impl DrawingSource {
     }
 }
 
+/// How something on a sheet goes with the cells under it (`editAs`).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Moves {
+    #[default]
+    WithCells,
+    ButKeepsSize,
+    Not,
+}
+
 /// A picture, text box, shape, control or embedded object on a worksheet, as its drawing places it.
-/// They're shown, not edited: the drawing that holds them is saved as it was read.
+/// What it looks like stays in the file's own markup until someone changes it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SheetPicture {
+    /// What tells it from the sheet's others (`cNvPr id`). 0 for a control, which can't be changed.
+    #[serde(default, skip_serializing_if = "crate::model::wire::off")]
+    pub id: u32,
     pub anchor: ChartAnchor,
+    #[serde(default, skip_serializing_if = "crate::model::wire::off")]
+    pub moves: Moves,
+    /// Its markup, if that's not what the file has at `source`. It names its pictures by their media
+    /// ([`crate::formats::common::media_ref`]).
+    #[serde(default, skip_serializing_if = "crate::model::wire::off", with = "crate::model::wire::origin")]
+    pub xml: super::Origin,
     /// The image part. Empty for what's drawn from its markup at `source`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub media: String,
