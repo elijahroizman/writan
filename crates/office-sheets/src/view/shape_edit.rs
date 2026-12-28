@@ -1034,7 +1034,8 @@ impl SheetsView {
                 "forward" => {
                     for i in (0..all.len()).rev().filter(|&i| picked(&all[i])).collect::<Vec<_>>() {
                         match all.get(i + 1) {
-                            Some(next) if picked(next) => {}
+                            // Those next to each other cross the charts together.
+                            Some(next) if picked(next) => all[i].front |= next.front,
                             Some(next) if own.contains(&next.id) && next.front == all[i].front => all.swap(i, i + 1),
                             next => all[i].front |= charts || next.is_some_and(|n| n.front && own.contains(&n.id)),
                         }
@@ -1043,7 +1044,7 @@ impl SheetsView {
                 _ => {
                     for i in (0..all.len()).filter(|&i| picked(&all[i])).collect::<Vec<_>>() {
                         match i.checked_sub(1).map(|k| &all[k]) {
-                            Some(next) if picked(next) => {}
+                            Some(next) if picked(next) => all[i].front &= next.front,
                             Some(next) if next.front == all[i].front => all.swap(i, i - 1),
                             _ => all[i].front = false,
                         }

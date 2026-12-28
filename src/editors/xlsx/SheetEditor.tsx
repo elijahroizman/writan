@@ -890,8 +890,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       setSlicerSel(null)
     }
   }
-  const changeShapes = (op: ShapeOp) => {
-    const out = engine.changeShapes(op)
+  const changeShapes = (op: ShapeOp, sheet = engine.state.sheet) => {
+    const out = engine.changeShapes(op, sheet)
     if (out && 'error' in out) say('Can’t change it', out.error)
     // The ones a paste, a group or taking one apart leaves are what's selected then.
     if (out && 'ids' in out && out.ids?.length) selectShapes(out.ids)
@@ -949,20 +949,22 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   /** Puts pictures at the selected cell, as big as they are unless that's bigger than what shows. */
   const insertPictures = async (files: readonly File[]) => {
     flushDraft()
+    // They go where they were put in, though someone goes elsewhere while they're read.
+    const { sheet } = engine.state
+    const { r0, c0 } = engine.range
     await engine.loadCommands()
     const ids: number[] = []
     for (const file of files) {
       const added = await addPicture(file)
       if (!added) return
-      const g = engine.geometryOf(engine.state.sheet)
-      const { r0, c0 } = engine.range
+      const g = engine.geometryOf(sheet)
       const view = gridRef.current
       const k = Math.min(1, ((view?.clientWidth ?? 800) * 0.8) / zoom / added.width, ((view?.clientHeight ?? 600) * 0.8) / zoom / added.height)
       const by = ids.length * 16
-      const id = changeShapes({ shape: 'picture', media: added.media, name: file.name.replace(/\.\w+$/, ''), x: g.x(c0) + by, y: g.y(r0) + by, w: added.width * k, h: added.height * k })
+      const id = changeShapes({ shape: 'picture', media: added.media, name: file.name.replace(/\.\w+$/, ''), x: g.x(c0) + by, y: g.y(r0) + by, w: added.width * k, h: added.height * k }, sheet)
       if (id !== null) ids.push(id)
     }
-    if (ids.length) selectShapes(ids)
+    if (ids.length && engine.state.sheet === sheet) selectShapes(ids)
   }
   const cantInsert = () => say('Can’t insert that picture', 'It couldn’t be read. Check your internet connection, or try another file.')
   const pickPictures = () => void pickImages({ multiple: true }).then((files) => (files.length ? insertPictures(files) : undefined)).catch(cantInsert)
