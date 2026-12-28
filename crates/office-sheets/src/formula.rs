@@ -1547,11 +1547,12 @@ impl MovedRange<'_> {
 /// so a formula the evaluator can't read (an external reference, say) still follows. Names
 /// compare without case, as tables are found.
 pub fn rename_table(src: &str, old: &str, new: &str) -> Option<String> {
-    rename_word(src, old, new, |sheet| sheet.is_none())
+    rename_word(src, old, new, |sheet, after| sheet.is_none() && after != Some(b'('))
 }
 
-/// The same for what `is_it` says yes to, given the sheet that's written before it (`Data!Sales`), if there is one.
-pub(crate) fn rename_word(src: &str, old: &str, new: &str, is_it: impl Fn(Option<&str>) -> bool) -> Option<String> {
+/// The same for what `is_it` says yes to, given the sheet that's written before it (`Data!Sales`), if there is one, and what
+/// comes after it.
+pub(crate) fn rename_word(src: &str, old: &str, new: &str, is_it: impl Fn(Option<&str>, Option<u8>) -> bool) -> Option<String> {
     let old = old.to_uppercase();
     let b = src.as_bytes();
     let ident = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '\\');
@@ -1616,15 +1617,14 @@ pub(crate) fn rename_word(src: &str, old: &str, new: &str, is_it: impl Fn(Option
                 while let Some(c) = src[i..].chars().next().filter(|&c| ident(c)) {
                     i += c.len_utf8();
                 }
-                // Not a sheet (`Sales!A1`), a function (`SALES(`), or a name in another workbook (`[1]Sales`, `$A` of `$A:$A`).
+                // Not a sheet (`Sales!A1`), or a name in another workbook (`[1]Sales`, `$A` of `$A:$A`).
                 let after = b.get(i).copied();
                 let before = start.checked_sub(1).map(|j| b[j]);
                 if after == Some(b'!') {
                     sheet = src[start..i].to_string();
                 } else if !matches!(before, Some(b']' | b'$'))
-                    && after != Some(b'(')
                     && src[start..i].to_uppercase() == old
-                    && is_it((before == Some(b'!')).then_some(sheet.as_str()))
+                    && is_it((before == Some(b'!')).then_some(sheet.as_str()), after)
                 {
                     hits.push(start..i);
                 }
