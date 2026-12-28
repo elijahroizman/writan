@@ -611,7 +611,7 @@ fn any_act(v: &mut WordView, next: &mut dyn FnMut(u32) -> u32) -> String {
     let block = next(n);
     let len = pos::para(v.body(), &Path::top(block)).map_or(0, office_engine::text::len);
     v.set_selection(caret(block, next(len + 1)));
-    let what = next(15);
+    let what = next(19);
     match what {
         0 | 1 => v.insert_text(["a", " b", "c "][next(3) as usize]),
         2 => v.enter(),
@@ -629,6 +629,21 @@ fn any_act(v: &mut WordView, next: &mut dyn FnMut(u32) -> u32) -> String {
         }
         13 => _ = act(v, json!({ "do": "index", "columns": 1 + next(2), "change": refs(v)["index"].is_object() })),
         14 => _ = act(v, json!({ "do": "removeIndex" })),
+        15 => {
+            let source = json!({ "kind": "Book", "fields": { "Title": (["One", "Two"][next(2) as usize]), "Year": "2001" } });
+            act(v, json!({ "do": "cite", "cited": [{}], "source": source }));
+        }
+        16 => {
+            let sources = refs(v)["cites"]["sources"].as_array().unwrap().clone();
+            if !sources.is_empty() {
+                let mut source = sources[next(sources.len() as u32) as usize].clone();
+                source["fields"][["Year", "City"][next(2) as usize]] = ["", "1999", "Rome"][next(3) as usize].into();
+                let tag = source["tag"].clone();
+                act(v, json!({ "do": "source", "source": source, "change": tag }));
+            }
+        }
+        17 => _ = act(v, json!({ "do": "citeStyle", "name": (["APA", "IEEE"][next(2) as usize]) })),
+        18 => _ = act(v, json!({ "do": "bibliography" })),
         8 => _ = act(v, json!({ "do": "bookmark", "name": (["One", "Two"][next(2) as usize]) })),
         _ => {
             let there = refs(v);

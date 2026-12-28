@@ -503,6 +503,9 @@ pub(crate) fn merge(base: &Element, ours: &Element, theirs: &Element, prefer: bo
     if base.local == "sectPr" {
         return crate::sections::merge(ours, base, theirs);
     }
+    if base.local == "Source" {
+        return crate::sources::merge(base, ours, theirs);
+    }
     let mut out = ours.clone();
     for a in base.attrs.iter().chain(&theirs.attrs) {
         let space = a.ns.as_deref().unwrap_or("");
@@ -693,6 +696,9 @@ pub fn builtin(id: &str) -> Option<Element> {
                 r#"<w:rPr><w:rFonts w:asciiTheme="majorHAnsi" w:eastAsiaTheme="majorEastAsia" w:hAnsiTheme="majorHAnsi" w:cstheme="majorBidi"/><w:b/><w:bCs/></w:rPr>"#,
             ),
         ),
+        "Bibliography" => {
+            ("paragraph", "Bibliography", "Normal", r#"<w:next w:val="Normal"/><w:uiPriority w:val="37"/><w:unhideWhenUsed/>"#)
+        }
         "TableofFigures" => (
             "paragraph",
             "table of figures",

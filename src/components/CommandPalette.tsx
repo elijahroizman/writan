@@ -89,6 +89,8 @@ import {
   ZoomIn,
   ZoomOut,
   TableOfContents,
+  Quote,
+  LibraryBig,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -209,6 +211,8 @@ const COMMAND_ICONS: Record<string, LucideIcon> = {
   'docx.cross-reference': Milestone,
   'docx.bookmark': Bookmark,
   'docx.figures': Images,
+  'docx.citation': Quote,
+  'docx.bibliography': LibraryBig,
   'docx.index-entry': BookmarkPlus,
   'docx.index': BookA,
   'docx.update-fields': RefreshCw,
@@ -253,6 +257,8 @@ const COMMAND_KEYWORDS: Record<string, string> = {
   'docx.cross-reference': 'ref heading figure page number footnote see link',
   'docx.bookmark': 'anchor place name go to',
   'docx.figures': 'list of figures tables captions tof',
+  'docx.citation': 'cite source reference apa mla chicago harvard ieee',
+  'docx.bibliography': 'works cited references sources list',
   'docx.index-entry': 'mark subentry see',
   'docx.index': 'alphabetical back of book',
   'docx.update-fields': 'refresh ref clause number page renumber',

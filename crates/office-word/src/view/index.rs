@@ -4,8 +4,6 @@
 //! numbers, so it's made again until they settle. How it's put together follows what Word 365 makes of docx4j's
 //! test file for it (`phase3-probe-r1-word365.docx`).
 
-use std::cmp::Ordering;
-
 use office_core::formats::docx::{patch_run_props, read_run_props, RPR};
 use office_core::model::{Block, Inline, Paragraph, RunProps};
 use office_core::xml::{ns, Element, Node};
@@ -18,6 +16,7 @@ use super::fields::{self, mark_end, same_sequence, Bookmark, FieldsUpdated, Spot
 use super::section_edit::ends_section;
 use super::toc::{el, shown_at, tables, words, Runs, Span, Toc};
 use super::{StoryId, WordView};
+use crate::collate::{base, order};
 use crate::sections::Section;
 
 /// What an index is made of and how it looks, from its field's switches.
@@ -420,53 +419,6 @@ impl Entry {
             italic: self.italic,
         }
     }
-}
-
-/// Letters with an accent, by the one they're sorted as, in Latin alphabets.
-const ACCENTS: [(char, &str); 22] = [
-    ('a', "àáâãäåāăąǎæ"),
-    ('c', "çćĉċč"),
-    ('d', "ďđð"),
-    ('e', "èéêëēĕėęě"),
-    ('g', "ĝğġģ"),
-    ('h', "ĥħ"),
-    ('i', "ìíîïĩīĭįı"),
-    ('j', "ĵ"),
-    ('k', "ķ"),
-    ('l', "ĺļľŀł"),
-    ('n', "ñńņňŉŋ"),
-    ('o', "òóôõöøōŏőœ"),
-    ('r', "ŕŗř"),
-    ('s', "śŝşšșß"),
-    ('t', "ţťŧțþ"),
-    ('u', "ùúûüũūŭůűų"),
-    ('w', "ŵ"),
-    ('y', "ýÿŷ"),
-    ('z', "źżž"),
-    ('ε', "έ"),
-    ('ο', "ό"),
-    ('и', "й"),
-];
-
-/// A letter without its accent, in lower case.
-fn base(c: char) -> char {
-    let c = c.to_lowercase().next().unwrap_or(c);
-    if c.is_ascii() {
-        return c;
-    }
-    ACCENTS.iter().find(|(_, all)| all.contains(c)).map_or(c, |(base, _)| *base)
-}
-
-/// The order of an index: signs, then numbers, then letters, whatever their accents and case. Those tell apart
-/// what's the same otherwise, as hyphens and apostrophes do, and small letters come first.
-fn order(a: &str, b: &str) -> Ordering {
-    let key = |s: &str| {
-        let kept = s.chars().filter(|c| !matches!(c, '-' | '\'' | '\u{2019}' | '\u{2011}' | '\u{ad}'));
-        kept.map(|c| (if c.is_alphabetic() { 2 } else { u8::from(c.is_numeric()) }, base(c))).collect::<Vec<_>>()
-    };
-    let lower = |s: &str| s.to_lowercase();
-    let case = |s: &str| s.chars().map(char::is_uppercase).collect::<Vec<_>>();
-    key(a).cmp(&key(b)).then_with(|| lower(a).cmp(&lower(b))).then_with(|| case(a).cmp(&case(b)))
 }
 
 /// Puts an entry in its place among some lines.

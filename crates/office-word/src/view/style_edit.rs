@@ -39,6 +39,11 @@ impl WordView {
     pub(super) fn put_step(&mut self, s: &StyleStep, undo: bool) {
         let to = if undo { &s.before } else { &s.after };
         put_style(&mut self.doc, &s.id, s.at, to.as_ref());
+        // (What cites a source is changed on its own.)
+        if s.id.starts_with(crate::sources::SOURCE) {
+            self.revision += 1;
+            return;
+        }
         if s.id == crate::SECTION {
             self.revisions_changed();
         }

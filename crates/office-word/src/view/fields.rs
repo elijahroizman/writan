@@ -41,6 +41,9 @@ pub struct FieldsUpdated {
     pub tables: usize,
     /// Indexes, too.
     pub indexes: usize,
+    /// Citations that changed, and bibliographies brought up to date.
+    pub citations: usize,
+    pub bibliographies: usize,
     /// Ones put together in a way Writan doesn't follow. They stay as they are.
     pub tables_skipped: usize,
 }
@@ -168,7 +171,7 @@ pub(super) struct Field {
     /// The inline it starts at.
     pub at: usize,
     /// It's kept from being updated (`w:fldLock`), by Word too.
-    locked: bool,
+    pub locked: bool,
 }
 
 /// Whether a field is locked against updating (`w:fldLock`).
@@ -821,7 +824,7 @@ impl WordView {
 
     /// The stories with cross-references to update: the text, headers, footers and notes, and the boxes in
     /// them that have any fields.
-    fn field_stories(&mut self) -> Vec<StoryId> {
+    pub(super) fn field_stories(&mut self) -> Vec<StoryId> {
         let mut out: Vec<StoryId> = self.stories().collect();
         let mut boxes = Vec::new();
         for &story in &out {
@@ -909,6 +912,7 @@ impl WordView {
         self.begin_group();
         self.layout(host);
         self.update_captions(&mut out, &mut kept);
+        self.update_citations(&mut out, &mut kept);
         // Page numbers after the rest, which can move text to other pages.
         for page_pass in [false, true] {
             if page_pass {
@@ -1048,7 +1052,7 @@ impl WordView {
     }
 
     /// Puts `new` in place of a field's result, tracked with tracking on.
-    fn set_result(&mut self, story: StoryId, path: &Path, field: &Field, new: &str) -> Vec<Splice> {
+    pub(super) fn set_result(&mut self, story: StoryId, path: &Path, field: &Field, new: &str) -> Vec<Splice> {
         self.story = story;
         let mut made = Vec::new();
         let (mut from, mut to) = (field.from, field.to);

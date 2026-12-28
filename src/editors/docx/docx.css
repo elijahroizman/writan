@@ -271,6 +271,11 @@
   align-content: start;
 }
 
+.source-actions {
+  display: flex;
+  gap: 8px;
+}
+
 .style-fields {
   display: grid;
   gap: 8px;

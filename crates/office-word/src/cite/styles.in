@@ -1,0 +1,13 @@
+/// The styles followed here, in Word's order. Word has two of Russia's (GOST) and one of Japan's (SIST02) too: what's
+/// written in those stays as it is.
+pub const STYLES: [Style; 9] = [
+    Style { name: "APA", file: "\\APASixthEditionOfficeOnline.xsl", version: "6", look: Look::Apa },
+    Style { name: "Chicago", file: "\\CHICAGO.XSL", version: "16", look: Look::Chicago },
+    Style { name: "GB7714", file: "\\GB.XSL", version: "2005", look: Look::Iso { numbered: false } },
+    Style { name: "Harvard - Anglia", file: "\\HarvardAnglia2008OfficeOnline.xsl", version: "2008", look: Look::Harvard },
+    Style { name: "IEEE", file: "\\IEEE2006OfficeOnline.xsl", version: "2006", look: Look::Ieee },
+    Style { name: "ISO 690 - First Element and Date", file: "\\ISO690.XSL", version: "", look: Look::Iso { numbered: false } },
+    Style { name: "ISO 690 - Numerical Reference", file: "\\ISO690Nmerical.XSL", version: "", look: Look::Iso { numbered: true } },
+    Style { name: "MLA", file: "\\MLASeventhEditionOfficeOnline.xsl", version: "7", look: Look::Mla },
+    Style { name: "Turabian", file: "\\TURABIAN.XSL", version: "6", look: Look::Turabian },
+];
