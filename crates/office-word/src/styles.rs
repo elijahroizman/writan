@@ -606,6 +606,13 @@ pub fn builtin(id: &str) -> Option<Element> {
         let look = format!(r#"<w:next w:val="Normal"/><w:uiPriority w:val="39"/><w:pPr><w:spacing w:after="100"/>{indent}</w:pPr>"#);
         return Some(style(id, "paragraph", &format!("toc {level}"), "Normal", &look));
     }
+    if let Some(level) = id.strip_prefix("Index").and_then(|l| l.parse::<u8>().ok()).filter(|l| (1..=9).contains(l)) {
+        let look = format!(
+            r#"<w:next w:val="Normal"/><w:autoRedefine/><w:uiPriority w:val="99"/><w:semiHidden/><w:unhideWhenUsed/><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/><w:ind w:left="{}" w:hanging="220"/></w:pPr>"#,
+            220 * u32::from(level)
+        );
+        return Some(style(id, "paragraph", &format!("index {level}"), "Normal", &look));
+    }
     let (kind, name, base, look) = match id {
         "Title" => (
             "paragraph",
@@ -675,6 +682,15 @@ pub fn builtin(id: &str) -> Option<Element> {
             concat!(
                 r#"<w:next w:val="Normal"/><w:uiPriority w:val="35"/><w:unhideWhenUsed/><w:qFormat/><w:pPr><w:spacing w:after="200" w:line="240" w:lineRule="auto"/></w:pPr>"#,
                 r#"<w:rPr><w:i/><w:iCs/><w:color w:val="44546A" w:themeColor="text2"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr>"#,
+            ),
+        ),
+        "IndexHeading" => (
+            "paragraph",
+            "index heading",
+            "Normal",
+            concat!(
+                r#"<w:next w:val="Index1"/><w:uiPriority w:val="99"/><w:semiHidden/><w:unhideWhenUsed/>"#,
+                r#"<w:rPr><w:rFonts w:asciiTheme="majorHAnsi" w:eastAsiaTheme="majorEastAsia" w:hAnsiTheme="majorHAnsi" w:cstheme="majorBidi"/><w:b/><w:bCs/></w:rPr>"#,
             ),
         ),
         "TableofFigures" => (

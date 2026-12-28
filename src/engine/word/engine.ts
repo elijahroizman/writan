@@ -282,6 +282,28 @@ export interface CaptionNumbers {
   between: string
 }
 
+/** What an index lists about something: its text level by level, and the pages it's on. */
+export interface IndexEntry {
+  levels: string[]
+  /** What it says instead of a page, like "See Cat". */
+  see: string | null
+  /** The bookmark with the pages it's on. Without one, it's on the page where it's marked. */
+  range: string | null
+  bold: boolean
+  italic: boolean
+}
+
+export interface IndexLook {
+  columns: number
+  /** Subentries on the line of their entry. */
+  runIn: boolean
+  /** Page numbers at the right, after the leader. */
+  right: boolean
+  leader: 'none' | 'dot' | 'hyphen' | 'underscore'
+  /** The letter over its entries. */
+  headings: boolean
+}
+
 /** What there is to refer to, and what the caret is in (`WordEngine.references`). */
 export interface References {
   /** Word's own labels and the document's, each with its captions. */
@@ -296,6 +318,12 @@ export interface References {
   caption: { label: string; bare: boolean; text: string } | null
   reference: { to: RefTarget | null; part: RefPart; show: RefShow; place: boolean; link: boolean; between: string | null } | null
   figures: { label: string; look: { bare: boolean; links: boolean; pages: boolean; right: boolean }; block: number } | null
+  /** What's marked for an index, and which of it the caret is at. */
+  entries: IndexEntry[]
+  entry: number | null
+  index: { look: IndexLook; block: number } | null
+  /** The text that's selected. */
+  selected: string
 }
 
 /** The selected paragraphs' borders, tab stops and the like (`paraFormat`); null where they differ. To change some, only those. */

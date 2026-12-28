@@ -312,7 +312,7 @@ impl WordView {
     }
 
     /// Ends a section with the paragraph `at`.
-    fn hold_break(&mut self, at: usize, start: &str) {
+    pub(super) fn hold_break(&mut self, at: usize, start: &str) {
         let end = self.section_from(at, start);
         let root = self.blocks_mut(StoryId::Body);
         let s = edit::change_para(root, &Path(vec![at as u32]), |p| set_section_end(p, Some(end)));

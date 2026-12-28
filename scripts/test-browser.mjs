@@ -150,6 +150,7 @@ const all = [
   ['tests/stress/ui/reload.mjs', 2],
   ['tests/stress/ui/word-styles.mjs', 2],
   ['tests/stress/ui/word-references.mjs', 3],
+  ['tests/stress/ui/word-index.mjs', 3],
   ['tests/stress/ui/word-paragraphs.mjs', 2],
   ['tests/stress/ui/word-lists.mjs', 2],
   ['tests/stress/ui/word-table-styles.mjs', 2],
