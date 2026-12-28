@@ -55,6 +55,8 @@ pub struct FormatPatch {
     pub diagonal_down: Option<bool>,
     /// As `color`: for the lines `borders` and the diagonals add, or without them, those there are.
     pub border_color: Option<String>,
+    /// The same for the lines' style: `thin`, `medium`, `thick`, `dashed`, `dotted`, `double`…
+    pub border_style: Option<String>,
     /// All of a format, from the format painter.
     #[serde(skip)]
     pub whole: Option<Box<crate::CellFormat>>,
@@ -1619,7 +1621,8 @@ impl SheetsView {
         let open = if sheet > 0 && !self.sheets()[sheet - 1].hidden { sheet - 1 } else { self.next_shown(sheet) };
         self.sel = SheetSel { sheet: open, ..Default::default() };
         self.changed(None);
-        self.record(vec![CStep::RemoveSheet { index: sheet, sheet: Arc::new(removed) }], before);
+        let names = self.names_after(sheet, None);
+        self.record([CStep::RemoveSheet { index: sheet, sheet: Arc::new(removed) }].into_iter().chain(names).collect(), before);
     }
 
     /// Hides a sheet, or shows a hidden one and opens it. One sheet always shows.
@@ -1651,7 +1654,8 @@ impl SheetsView {
         self.sheets_mut().insert(to, s);
         self.sel.sheet = to;
         self.changed(None);
-        self.record(vec![CStep::MoveSheet { from, to }], before);
+        let names = self.names_after(from, Some(to));
+        self.record([CStep::MoveSheet { from, to }].into_iter().chain(names).collect(), before);
     }
 
     // ---- clipboard ----
@@ -3917,7 +3921,7 @@ pub(super) fn apply_patch(f: &mut crate::CellFormat, patch: &FormatPatch, at: Ce
         f.number_format = code.clone();
     }
     let color = patch.border_color.as_deref().and_then(picked);
-    let thin = || crate::BorderSide { style: Some("thin".into()), color: color.clone() };
+    let thin = || crate::BorderSide { style: Some(patch.border_style.clone().unwrap_or_else(|| "thin".into())), color: color.clone() };
     if let Some(b) = &patch.borders {
         let none = crate::BorderSide::default;
         match b.as_str() {
@@ -3957,6 +3961,14 @@ pub(super) fn apply_patch(f: &mut crate::CellFormat, patch: &FormatPatch, at: Ce
         }
     }
     let b = &mut f.border;
+    let restyle = |l: &mut crate::BorderSide| {
+        if patch.border_color.is_some() {
+            l.color.clone_from(&color);
+        }
+        if patch.border_style.is_some() {
+            l.style.clone_from(&patch.border_style);
+        }
+    };
     if patch.diagonal_up.is_some() || patch.diagonal_down.is_some() {
         b.diagonal_up = patch.diagonal_up.unwrap_or(b.diagonal_up);
         b.diagonal_down = patch.diagonal_down.unwrap_or(b.diagonal_down);
@@ -3964,14 +3976,14 @@ pub(super) fn apply_patch(f: &mut crate::CellFormat, patch: &FormatPatch, at: Ce
             b.diagonal = Default::default();
         } else if b.diagonal.style.is_none() {
             b.diagonal = thin();
-        } else if color.is_some() {
-            // Both go in one color.
-            b.diagonal.color.clone_from(&color);
+        } else {
+            // Both go in one color and style.
+            restyle(&mut b.diagonal);
         }
     }
-    if patch.border_color.is_some() && patch.borders.is_none() && patch.diagonal_up.or(patch.diagonal_down).is_none() {
+    if patch.borders.is_none() && patch.diagonal_up.or(patch.diagonal_down).is_none() {
         let lines = [&mut b.left, &mut b.right, &mut b.top, &mut b.bottom, &mut b.diagonal];
-        lines.into_iter().filter(|l| l.style.is_some()).for_each(|l| l.color.clone_from(&color));
+        lines.into_iter().filter(|l| l.style.is_some()).for_each(restyle);
     }
 }
 

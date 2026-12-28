@@ -42,6 +42,7 @@ import {
   Strikethrough,
   Subscript,
   Superscript,
+  Tag,
   Trash2,
   Underline,
   Unlink,
@@ -62,10 +63,10 @@ import { CanvasBar, FindBar, stepZoom, UndoRedoButtons, Workbench, ZoomControls,
 import { CropOverlay, type Rect } from '../../components/CropOverlay'
 import { finishAltText } from '../AltText'
 import { loadImage } from '../pptx/loadImage'
-import { Act, ActGrid, ColorButton, FormatPainter, InspectorBlocks, painterActions, Tools } from '../blocks'
+import { Act, ActGrid, BlockRow, ColorButton, FormatPainter, InspectorBlocks, painterActions, Tools } from '../blocks'
 import { CheckSection } from '../../check/CheckSection'
 import type { MenuEntry } from '../../components/ui'
-import { Button, CenterState, Checkbox, ColorField, IconButton, NumberField, PopoverMenu, Section, SelectField, TextField, ThemeColorsButton } from '../../components/ui'
+import { Button, CenterState, Checkbox, ColorField, IconButton, NumberField, PopoverMenu, Section, SelectField, Switch, TextField, ThemeColorsButton } from '../../components/ui'
 import { useEngineSelector } from '../../engine/selector'
 import type { SelectionStats, SortPlan } from '../../engine/sheets/engine'
 import { forgetCopy, readClipboard } from '../../engine/sheets/clipboard'
@@ -128,6 +129,7 @@ const PivotPanel = preloadable(() => import('./PivotPanel'))
 const PivotDialogs = preloadable(() => import('./PivotDialogs'))
 const PivotFilter = preloadable(() => import('./PivotFilter'))
 const SlicerPanel = preloadable(() => import('./SlicerPanel'))
+const NamesDialog = preloadable(() => import('./NamesDialog'))
 const ProtectDialog = preloadable(() => import('./ProtectDialog'))
 const SlicerDialog = preloadable(() => import('./SlicerDialog'))
 
@@ -1753,9 +1755,9 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       onBreaksMenu: (x: number, y: number) => actionsRef.current.breaksMenu(x, y),
       onHeaders: () => setHeaders(engine.pageSetup(engine.state.sheet)),
       onOpenBordersMenu: (x: number, y: number) => {
-        const { diagonalUp, diagonalDown, borderColor } = engine.cell ?? {}
+        const { diagonalUp, diagonalDown, borderColor, borderStyle } = engine.cell ?? {}
         // New ones go with those the cell has. Black is what they are anyway.
-        const add = (patch: Record<string, unknown>) => format(borderColor && borderColor !== '#000000' ? { ...patch, borderColor } : patch)
+        const add = (patch: Record<string, unknown>) => format({ ...patch, borderStyle, borderColor: borderColor === '#000000' ? null : borderColor })
         setMenu({
           x,
           y,
@@ -2604,6 +2606,16 @@ const CellTextSection = memo(function CellTextSection({
   )
 })
 
+/** The lines people reach for, by Excel's names. It has seven more, which stay in a file that has them. */
+const BORDER_LINES = [
+  { value: 'thin', label: 'Thin' },
+  { value: 'medium', label: 'Medium' },
+  { value: 'thick', label: 'Thick' },
+  { value: 'dashed', label: 'Dashed' },
+  { value: 'dotted', label: 'Dotted' },
+  { value: 'double', label: 'Double' },
+]
+
 const CellAlignSection = memo(function CellAlignSection({
   engine,
   onFormat,
@@ -2615,7 +2627,7 @@ const CellAlignSection = memo(function CellAlignSection({
   onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown
   onOpenBordersMenu: (x: number, y: number) => void
 }) {
-  const { align, valign, wrap, shrink, merged, borderColor, csv } = useEngineSelector(
+  const { align, valign, wrap, shrink, merged, borderColor, borderStyle, csv } = useEngineSelector(
     engine,
     (e) => ({
       align: (e.cell?.align as 'left' | 'center' | 'right' | null) ?? null,
@@ -2624,9 +2636,10 @@ const CellAlignSection = memo(function CellAlignSection({
       shrink: !!e.cell?.shrink,
       merged: !!e.cell?.merged,
       borderColor: e.cell?.borderColor ?? null,
+      borderStyle: e.cell?.borderStyle ?? null,
       csv: e.state.csv,
     }),
-    { align: null as 'left' | 'center' | 'right' | null, valign: 'bottom' as 'top' | 'center' | 'bottom', wrap: false, shrink: false, merged: false, borderColor: null as string | null, csv: false },
+    { align: null as 'left' | 'center' | 'right' | null, valign: 'bottom' as 'top' | 'center' | 'bottom', wrap: false, shrink: false, merged: false, borderColor: null as string | null, borderStyle: null as string | null, csv: false },
   )
   return (
     <Section title="Alignment">
@@ -2668,7 +2681,12 @@ const CellAlignSection = memo(function CellAlignSection({
           }}
         />
       </ActGrid>
-      {borderColor && <ColorField value={borderColor} label="Border color" theme={csv ? undefined : engine.theme} onChange={(hex) => onFormat({ borderColor: hex })} />}
+      {borderColor && (
+        <div className="ed-pair">
+          <SelectField value={BORDER_LINES.some((l) => l.value === borderStyle) ? borderStyle : null} placeholder="Other" options={BORDER_LINES} onChange={(style) => onFormat({ borderStyle: style })} />
+          <ColorField value={borderColor} label="Border color" theme={csv ? undefined : engine.theme} onChange={(hex) => onFormat({ borderColor: hex })} />
+        </div>
+      )}
     </Section>
   )
 })
@@ -2789,13 +2807,14 @@ const SheetMetaSection = memo(function SheetMetaSection({
   onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown
 }) {
   const [protecting, setProtecting] = useState(false)
-  const { sheet, name, count, isProtected, password, locked, hidden } = useEngineSelector(
+  const [naming, setNaming] = useState(false)
+  const { sheet, name, count, isProtected, password, locked, hidden, rtl } = useEngineSelector(
     engine,
     (e) => {
       const p = e.protectionOf()
-      return { sheet: e.state.sheet, name: e.sheets[e.state.sheet]?.name ?? '', count: e.sheets.filter((s) => !s.hidden).length, isProtected: !!p, password: !!p?.password, locked: !!e.cell?.locked, hidden: !!e.cell?.hidden }
+      return { sheet: e.state.sheet, name: e.sheets[e.state.sheet]?.name ?? '', count: e.sheets.filter((s) => !s.hidden).length, isProtected: !!p, password: !!p?.password, locked: !!e.cell?.locked, hidden: !!e.cell?.hidden, rtl: !!e.geometryOf(e.state.sheet).info.rtl }
     },
-    { sheet: 0, name: '', count: 1, isProtected: false, password: false, locked: true, hidden: false },
+    { sheet: 0, name: '', count: 1, isProtected: false, password: false, locked: true, hidden: false, rtl: false },
   )
   return (
     <Section title="Sheet" collapsible defaultOpen={false}>
@@ -2808,6 +2827,7 @@ const SheetMetaSection = memo(function SheetMetaSection({
         }}
         onBlur={(e) => onRun({ cmd: 'renameSheet', sheet, name: e.currentTarget.value })}
       />
+      <BlockRow end={<Switch label="Right to left" checked={rtl} onChange={(on) => onRun({ cmd: 'rightToLeft', sheet, on })} />}>Right to left</BlockRow>
       {!isProtected && (
         <>
           <Checkbox label="Lock the selected cells" checked={locked} onChange={(to) => onRun({ cmd: 'format', sheet, range: engine.range, patch: { locked: to } })} />
@@ -2815,6 +2835,7 @@ const SheetMetaSection = memo(function SheetMetaSection({
         </>
       )}
       <ActGrid columns={1}>
+        <Act icon={<Tag size={15} />} label="Names…" title="Names for ranges and formulas, to use in formulas" onClick={() => void engine.loadCommands().then(() => setNaming(true), () => void showDialog({ kind: 'info', title: 'Can’t open the names', message: 'Check your internet connection and try again.', buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' }))} />
         <Act
           icon={isProtected ? <LockOpen size={15} /> : <Lock size={15} />}
           label={isProtected ? 'Unprotect sheet' : 'Protect sheet…'}
@@ -2822,6 +2843,7 @@ const SheetMetaSection = memo(function SheetMetaSection({
           onClick={() => (isProtected && !password ? onRun({ cmd: 'protect', sheet, draft: { on: false } }) : setProtecting(true))}
         />
       </ActGrid>
+      {naming && <NamesDialog engine={engine} onClose={() => setNaming(false)} />}
       {protecting && <ProtectDialog engine={engine} sheet={sheet} onClose={() => setProtecting(false)} />}
       <Button variant="danger" block disabled={count <= 1} onClick={() => onRun({ cmd: 'deleteSheet', sheet })}>
         <Trash2 size={14} /> Delete sheet

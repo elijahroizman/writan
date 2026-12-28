@@ -1,0 +1,74 @@
+// The workbook's names for ranges and formulas: what each stands for, and whether it's for all of the workbook or one sheet.
+
+import { Plus, Trash2 } from 'lucide-react'
+import { useState } from 'react'
+import { Button, Hint, IconButton, Modal, SelectField, TextField } from '../../components/ui'
+import type { DefinedName, SheetsEngine } from '../../engine/sheets/engine'
+import { a1 } from '../../engine/sheets/formula'
+
+export default function NamesDialog({ engine, onClose }: { engine: SheetsEngine; onClose: () => void }) {
+  const [names, setNames] = useState(() => engine.definedNames())
+  /** One that isn't made yet. */
+  const [fresh, setFresh] = useState<DefinedName | null>(null)
+  const [wrong, setWrong] = useState('')
+  const { r0, c0, r1, c1 } = engine.range
+  const change = (was: DefinedName | null, to: DefinedName | null) => {
+    const why = engine.changeName(was, to)
+    setWrong(why ?? '')
+    if (!why) setNames(engine.definedNames())
+    return !why
+  }
+  const make = () => fresh && change(null, fresh) && setFresh(null)
+  const done = () => (fresh?.name ? make() && onClose() : onClose())
+  const scopes = [{ value: '', label: 'Workbook' }, ...engine.sheets.map((s, i) => ({ value: String(i), label: s.name }))]
+  const row = (n: DefinedName, key: string, set: (to: DefinedName) => void, remove: () => void, isNew = false) => {
+    // One there is changes once its field is left, and a new one when it's added.
+    const field = (label: string, k: 'name' | 'refers', autoFocus = false) => (
+      <TextField
+        key={`${key} ${k} ${isNew ? '' : n[k]}`}
+        aria-label={label}
+        placeholder={label}
+        autoFocus={autoFocus}
+        defaultValue={n[k]}
+        onChange={isNew ? (e) => set({ ...n, [k]: e.currentTarget.value }) : undefined}
+        onBlur={isNew ? undefined : (e) => e.currentTarget.value !== n[k] && set({ ...n, [k]: e.currentTarget.value })}
+        onKeyDown={(e) => {
+          if (e.key !== 'Enter') return
+          if (isNew) make()
+          else e.currentTarget.blur()
+        }}
+      />
+    )
+    return (
+      <div className="sort-level name-row" key={key} role="group" aria-label={n.name || 'New name'}>
+        {field('Name', 'name', isNew)}
+        {field('Refers to', 'refers')}
+        <SelectField value={n.sheet === null ? '' : String(n.sheet)} options={scopes} disabled={!isNew} onChange={(v) => set({ ...n, sheet: v === '' ? null : Number(v) })} />
+        <IconButton label="Delete name" onClick={remove}>
+          <Trash2 size={15} />
+        </IconButton>
+      </div>
+    )
+  }
+  return (
+    <Modal onClose={onClose} closeOnEscape layer="dialog">
+      <div className="sort-dialog names-dialog" role="dialog" aria-modal="true" aria-label="Names" onKeyDown={(e) => e.key !== 'Escape' && e.key !== 'Tab' && e.stopPropagation()}>
+        <h2>Names</h2>
+        <div className="names-list">
+          {names.map((n) => row(n, `${n.sheet} ${n.name}`, (to) => change(n, to), () => change(n, null)))}
+          {fresh && row(fresh, 'new', setFresh, () => (setFresh(null), setWrong('')), true)}
+          {!names.length && !fresh && <Hint as="p">A name can stand for a range in formulas, like =SUM(Sales).</Hint>}
+        </div>
+        {wrong && <Hint as="p">{wrong}</Hint>}
+        <div className="filter-buttons">
+          <Button onClick={() => (fresh ? make() : setFresh({ name: '', sheet: null, refers: `=${a1([r0, c0], [r1, c1])}` }))}>
+            <Plus size={14} /> {fresh ? 'Add' : 'Add name'}
+          </Button>
+          <Button variant="primary" onClick={done}>
+            Done
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  )
+}
