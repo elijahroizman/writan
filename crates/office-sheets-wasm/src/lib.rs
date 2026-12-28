@@ -157,6 +157,10 @@ enum Cmd {
         rows: u32,
         cols: u32,
     },
+    RightToLeft {
+        sheet: usize,
+        on: bool,
+    },
     SheetSize {
         sheet: usize,
         rows: u32,
@@ -762,6 +766,12 @@ impl SheetsDoc {
         self.view.pivot(&mut JsMeasurer(&self.host), ask)
     }
 
+    /// The names someone gave ranges and formulas (see `names::Name`).
+    #[wasm_bindgen(js_name = definedNames)]
+    pub fn defined_names(&self) -> String {
+        json(&self.view.names_shown())
+    }
+
     /// What a sheet lets people do, if it's protected.
     pub fn protection(&self, sheet: usize) -> Option<String> {
         self.view.protection(sheet).map(|p| json(&p))
@@ -939,6 +949,7 @@ impl SheetsDoc {
             Cmd::ClearOutline { sheet } => out = refused(v.around_shapes(sheet, |v| v.clear_outline(sheet))),
             Cmd::SetSummary { sheet, rows, first } => out = refused(v.set_summary(sheet, rows, first)),
             Cmd::Freeze { sheet, rows, cols } => out = refused(v.freeze(sheet, rows, cols)),
+            Cmd::RightToLeft { sheet, on } => out = refused(v.set_rtl(sheet, on)),
             Cmd::SheetSize { sheet, rows, cols } => v.set_sheet_size(sheet, rows, cols),
             Cmd::PageSetup { sheet, patch } => out = refused(v.set_page_setup(sheet, &patch)),
             Cmd::Merge { sheet, range } => v.toggle_merge(sheet, range.range()),

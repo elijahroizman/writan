@@ -607,6 +607,14 @@ try {
   await a.page.evaluate(() => window.__sheets.run({ cmd: 'protect', sheet: 0, draft: { on: false } }))
   check('a protected sheet takes from agents only what it allows', locked.error && /protected/.test(locked.text) && !unlocked.error && unformatted.error, `${locked.text}\n${unlocked.text}\n${unformatted.text}`)
 
+  await codex.call('edit_name', { document: book, name: 'Prices', refers_to: 'B2:B3' })
+  const renamed = await codex.call('edit_name', { document: book, name: 'Prices', rename_to: 'Costs' })
+  const badName = await codex.call('edit_name', { document: book, name: 'B2', refers_to: 'B2' })
+  await codex.call('edit_sheet', { document: book, sheet: 'Sheet1', right_to_left: true })
+  const [ranges, turned] = await a.page.evaluate(() => [window.__sheets.definedNames(), window.__sheets.geometryOf(0).info.rtl])
+  await codex.call('edit_sheet', { document: book, sheet: 'Sheet1', right_to_left: false })
+  check('edit_name names a range, and edit_sheet turns a sheet', !renamed.error && badName.error && turned && ranges[0]?.name === 'Costs' && ranges[0].refers === 'Sheet1!$B$2:$B$3', `${renamed.text}\n${badName.text}\n${JSON.stringify([ranges, turned])}`)
+
   const linked = await codex.call('format_cells', { document: book, range: 'A1', link: 'example.com/plan' })
   const badLink = await codex.call('format_cells', { document: book, range: 'A1', link: 'javascript:alert(1)' })
   const withLink = (await codex.call('read_document', { document: book })).text

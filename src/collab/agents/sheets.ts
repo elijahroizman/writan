@@ -5,7 +5,7 @@
 
 import { createElement } from 'react'
 import { typeOf } from '../../engine/sheets/chartParts'
-import { type CellComment, type CellCommentOp, type CellLink, type ChartSeries, type ChartView, type ErrorView, fillPatch, type Group, PROTECTED, type SheetsEngine, type TableView, type TrendView } from '../../engine/sheets/engine'
+import { type CellComment, type CellCommentOp, type CellLink, type ChartSeries, type ChartView, type DefinedName, type ErrorView, fillPatch, type Group, PROTECTED, type SheetsEngine, type TableView, type TrendView } from '../../engine/sheets/engine'
 import { formatCode } from '../../engine/sheets/formatCode'
 import { codesOf, joinSections, sectionsOf, sectionText, withText } from '../../engine/sheets/headerCodes'
 import { type CommentsAs, type ErrorsAs, lineText, type PagePatch, type PageSetup } from '../../engine/sheets/pages'
@@ -39,6 +39,8 @@ const COMMENT_ACTIONS = ['add', 'add_note', 'reply', 'edit', 'resolve', 'reopen'
 const ERRORS: Record<string, ErrorsAs> = { shown: 'shown', blank: 'blank', dashes: 'dashes', na: 'notAvailable' }
 const COMMENTS: Record<string, CommentsAs> = { none: 'none', at_end: 'atEnd', on_sheet: 'onSheet' }
 const sheetName = { type: 'string', description: '1 to 31 characters, without \\ / ? * [ ] or :.' }
+
+const BORDER_STYLES = ['thin', 'medium', 'thick', 'dashed', 'dotted', 'double']
 
 export const SHEETS_TOOLS: Tool[] = [
   {
@@ -83,6 +85,7 @@ export const SHEETS_TOOLS: Tool[] = [
         number_format: { type: 'string', description: 'Any code Excel has, like "$#,##0.00", "0%", "yyyy-mm-dd" or "0.0 \\"kg\\"".' },
         borders: { type: 'string', enum: ['all', 'outside', 'bottom', 'diagonal_up', 'diagonal_down', 'none'], description: 'Adds these. "none" takes all away.' },
         border_color: { type: 'string', description: 'For the borders added, or for those there are.' },
+        border_style: { type: 'string', enum: BORDER_STYLES, description: 'The same.' },
         link: { type: 'string', description: 'A web or email address, or a place like "#Sheet2!A1". "" for none.' },
         merge: { type: 'boolean', description: 'true merges, keeping the top-left value; false unmerges.' },
       },
@@ -300,16 +303,32 @@ export const SHEETS_TOOLS: Tool[] = [
   NEW_SHAPE_TOOL,
   SHAPE_TOOL,
   {
+    name: 'edit_name',
+    description: 'Excel: names a range or a formula for formulas to use, changes one of the names read_document lists, or deletes it.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document: doc,
+        name: { type: 'string', description: 'Like "Sales".' },
+        sheet: { type: 'string', description: 'The sheet it’s only for. Without one it’s for the whole workbook.' },
+        refers_to: { type: 'string', description: 'Like "Sheet1!$A$1:$A$9" or "=0.2".' },
+        rename_to: { type: 'string', description: 'Formulas that use it follow.' },
+        delete: { type: 'boolean' },
+      },
+      required: ['document', 'name'],
+    },
+  },
+  {
     name: 'add_sheet',
     description: 'Excel: adds a sheet at the end.',
     inputSchema: { type: 'object', properties: { document: doc, name: sheetName }, required: ['document'] },
   },
   {
     name: 'edit_sheet',
-    description: 'Excel: renames or moves a sheet.',
+    description: 'Excel: renames or moves a sheet, or turns it right to left.',
     inputSchema: {
       type: 'object',
-      properties: { document: doc, sheet: { type: 'string', description: 'Its name now.' }, name: { ...sheetName, description: `New name, ${sheetName.description}` }, to: { type: 'integer', description: 'Its new position.' } },
+      properties: { document: doc, sheet: { type: 'string', description: 'Its name now.' }, name: { ...sheetName, description: `New name, ${sheetName.description}` }, to: { type: 'integer', description: 'Its new position.' }, right_to_left: { type: 'boolean', description: 'Column A at the right.' } },
       required: ['document', 'sheet'],
     },
   },
@@ -570,6 +589,8 @@ export function readSheets(e: SheetsEngine, args: Args): string {
     }
     return runs.slice(0, 20).map(([a, b]) => `${name(a)}:${name(b)}`).join(', ') + (runs.length > 20 ? ' and more' : '')
   }
+  if (e.protectionOf(s)) out.push('The sheet is protected: only its unlocked cells can be changed.')
+  if (g.rtl) out.push('It goes right to left.')
   const [rowsOff, colsOff] = [hidden(g.heights, (i) => String(i + 1)), hidden(g.widths, columnName)]
   if (rowsOff) out.push(`Hidden rows: ${rowsOff}.`)
   if (g.restHidden) out.push(`Rows without content are hidden too, and every row after ${1 + (g.heights.findLast((h) => h[1] > 0)?.[0] ?? -1)}.`)
@@ -578,6 +599,8 @@ export function readSheets(e: SheetsEngine, args: Args): string {
   if (g.colGroups) out.push(`Groups of columns: ${groupList(g.colGroups, false)}.${g.summaryLeft ? ' Their totals are on the left.' : ''}`)
   const comments = e.commentsOf(s).filter((c) => c.end[0] >= r0 && c.row <= r1 && c.end[1] >= c0 && c.col <= c1)
   if (comments.length) out.push('', 'Comments:', ...comments.map(describeComment))
+  const names = e.definedNames().filter((n) => n.sheet === null || n.sheet === s)
+  if (names.length) out.push('', 'Names:', ...names.map((n) => `- ${describeName(e, n)}`))
   const tables = JSON.parse(e.doc.tables(s)) as TableView[]
   if (tables.length) out.push('', 'Tables:', ...tables.map((t) => `- ${describeTable(t)}`))
   const pivots = describePivots(e, s)
@@ -756,6 +779,7 @@ function runTool(e: SheetsEngine, name: string, args: Args, author: string): Ans
   if (name === 'edit_pivot_table') return editPivot(e, args)
   if (name === 'edit_slicer') return editSlicer(e, args)
   if (name === 'add_sheet' || name === 'edit_sheet' || name === 'delete_sheet') return editSheet(e, name, args)
+  if (name === 'edit_name') return editName(e, args)
   const s = sheetIndex(e, str(args, 'sheet'))
   switch (name) {
     case 'edit_sparklines':
@@ -834,10 +858,15 @@ function runTool(e: SheetsEngine, name: string, args: Args, author: string): Ans
         else if (borders === 'diagonal_down') patch.diagonalDown = true
         else patch.borders = borders
       }
+      const line = str(args, 'border_style')
+      if (line !== undefined) {
+        if (!BORDER_STYLES.includes(line)) throw new ToolError(`border_style is ${BORDER_STYLES.join(', ')}.`)
+        patch.borderStyle = line
+      }
       const merge = bool(args, 'merge')
       const like = str(args, 'like')
       const link = str(args, 'link')?.trim()
-      if (!Object.keys(patch).length && merge === undefined && !like && link === undefined && args.superscript === undefined && args.subscript === undefined) throw new ToolError('Give what to change: like, bold, italic, underline, strikethrough, font, size, color, fill, align, vertical_align, wrap, shrink, number_format, borders, border_color, link or merge.')
+      if (!Object.keys(patch).length && merge === undefined && !like && link === undefined && args.superscript === undefined && args.subscript === undefined) throw new ToolError('Give what to change: like, bold, italic, underline, strikethrough, font, size, color, fill, align, vertical_align, wrap, shrink, number_format, borders, border_color, border_style, link or merge.')
       const address = link ? addressFor(link, e) : null
       if (link && !address) throw new ToolError('link is a web or email address, a file beside the workbook, or a place like #Sheet2!A1.')
       const part = str(args, 'part')
@@ -1083,6 +1112,22 @@ function runTool(e: SheetsEngine, name: string, args: Args, author: string): Ans
   throw new ToolError(`${name} isn’t for workbooks.`)
 }
 
+const describeName = (e: SheetsEngine, n: DefinedName) => `${n.name}${n.sheet === null ? '' : ` (only on ${e.sheets[n.sheet]?.name})`}: ${n.refers}`
+
+function editName(e: SheetsEngine, args: Args): Answer {
+  const name = need(str(args, 'name'), 'the name').trim()
+  const on = str(args, 'sheet')
+  const sheet = on === undefined ? null : sheetIndex(e, on)
+  const was = e.definedNames().find((n) => n.sheet === sheet && n.name.toLowerCase() === name.toLowerCase()) ?? null
+  const [refers, to] = [str(args, 'refers_to'), str(args, 'rename_to')]
+  const gone = bool(args, 'delete') === true
+  if (!was && (gone || to !== undefined || refers === undefined)) throw new ToolError(`There’s no name “${name}”. Give refers_to to make it.`)
+  if (was && !gone && refers === undefined && to === undefined) throw new ToolError('Give refers_to, rename_to or delete.')
+  const why = e.changeName(was, gone ? null : { name: to ?? was?.name ?? name, sheet, refers: refers ?? was!.refers })
+  if (why) throw new ToolError(`${why}.`)
+  return { text: 'Done.', after: () => `\nNames now: ${e.definedNames().map((n) => describeName(e, n)).join('; ') || 'none'}.` }
+}
+
 function editSheet(e: SheetsEngine, tool: string, args: Args): Answer {
   const name = str(args, 'name')?.trim()
   const list = () => `\nSheets now: ${e.sheets.map((x) => x.name).join(', ')}.`
@@ -1100,9 +1145,11 @@ function editSheet(e: SheetsEngine, tool: string, args: Args): Answer {
     return { text: 'Deleted.', after: list }
   }
   const to = int(args, 'to')
-  if (!name && to === undefined) throw new ToolError('Give name, to, or both.')
+  const rtl = bool(args, 'right_to_left')
+  if (!name && to === undefined && rtl === undefined) throw new ToolError('Give name, to or right_to_left.')
   if (to !== undefined && (to < 1 || to > e.sheets.length)) throw new ToolError(`to is from 1 to ${e.sheets.length}.`)
   if (name && e.sheets.some((x, i) => i !== s && x.name.toLowerCase() === name.toLowerCase())) throw new ToolError(`There’s a sheet “${name}” already.`)
+  if (rtl !== undefined) e.run({ cmd: 'rightToLeft', sheet: s, on: rtl })
   if (name) e.run({ cmd: 'renameSheet', sheet: s, name })
   if (to !== undefined) e.run({ cmd: 'moveSheet', from: s, to: to - 1 })
   return { text: 'Done.', after: list }

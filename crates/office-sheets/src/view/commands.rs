@@ -13,6 +13,7 @@ use office_engine::collab::{self, Stays};
 use serde::{Deserialize, Serialize};
 
 use super::charts::RefMove;
+use super::collab::Moved;
 use super::fills::picked;
 use super::follow::{within, Place, PLACES};
 use super::{CStep, SheetSel, SheetsView};
@@ -55,6 +56,8 @@ pub struct FormatPatch {
     pub diagonal_down: Option<bool>,
     /// As `color`: for the lines `borders` and the diagonals add, or without them, those there are.
     pub border_color: Option<String>,
+    /// The same for the lines' style: `thin`, `medium`, `thick`, `dashed`, `dotted`, `double`…
+    pub border_style: Option<String>,
     /// All of a format, from the format painter.
     #[serde(skip)]
     pub whole: Option<Box<crate::CellFormat>>,
@@ -638,8 +641,8 @@ impl SheetsView {
     /// Moves defined names' references to `target` for a row or column insert or delete, in the
     /// names the formulas use and in the workbook XML they're saved in.
     pub(super) fn shift_names(&mut self, target: &str, axis: Axis, at: u32, n: i64) -> Option<CStep> {
-        self.rewrite_names(|name, f| {
-            if name.eq_ignore_ascii_case(crate::SIZE_NAME) {
+        self.rewrite_names(|of, f| {
+            if of.name.eq_ignore_ascii_case(crate::SIZE_NAME) {
                 f.to_string()
             } else {
                 adjust_formula_on(f, target, false, axis, at, n)
@@ -647,9 +650,9 @@ impl SheetsView {
         })
     }
 
-    pub(super) fn rewrite_names(&mut self, adjust: impl Fn(&str, &str) -> String) -> Option<CStep> {
+    pub(super) fn rewrite_names(&mut self, adjust: impl Fn(&DefinedName, &str) -> String) -> Option<CStep> {
         let before = crate::names(&self.doc).to_vec();
-        let after: Vec<DefinedName> = before.iter().map(|d| DefinedName { formula: adjust(&d.name, &d.formula), ..d.clone() }).collect();
+        let after: Vec<DefinedName> = before.iter().map(|d| DefinedName { formula: adjust(d, &d.formula), ..d.clone() }).collect();
         if after == before {
             return None;
         }
@@ -659,7 +662,13 @@ impl SheetsView {
             if let Some(list) = workbook.child_mut(ns::X, "definedNames") {
                 for e in list.elements_mut().filter(|e| e.is(ns::X, "definedName")) {
                     let text = e.text();
-                    let next = adjust(e.attr("name").unwrap_or(""), &text);
+                    let of = DefinedName {
+                        name: e.attr("name").unwrap_or("").to_string(),
+                        sheet: e.attr("localSheetId").and_then(|i| i.parse().ok()),
+                        formula: String::new(),
+                        hidden: false,
+                    };
+                    let next = adjust(&of, &text);
                     if next != text {
                         e.children = vec![Node::Text(next)];
                     }
@@ -831,6 +840,7 @@ impl SheetsView {
                 } else {
                     sheets.insert((*index).min(sheets.len()), (**sheet).clone());
                 }
+                self.names_follow(&Moved::sheet_put(*index, !undo));
             }
             CStep::RemoveSheet { index, sheet } => {
                 let sheets = self.sheets_mut();
@@ -839,6 +849,7 @@ impl SheetsView {
                 } else if *index < sheets.len() {
                     sheets.remove(*index);
                 }
+                self.names_follow(&Moved::sheet_put(*index, undo));
             }
             CStep::MoveSheet { from, to } => {
                 let (f, t) = if undo { (*to, *from) } else { (*from, *to) };
@@ -846,6 +857,7 @@ impl SheetsView {
                 if f < sheets.len() && t < sheets.len() && f != t {
                     let s = sheets.remove(f);
                     sheets.insert(t, s);
+                    self.names_follow(&Moved::Sheet(f, t));
                 }
             }
             CStep::HideSheet { sheet, before, after } => {
@@ -1585,7 +1597,7 @@ impl SheetsView {
         let same = old.to_lowercase() == lower;
         steps.extend(self.rewrite_names(|n, f| {
             // What a deleted sheet of that name printed isn't what this one does.
-            if !same && super::page_setup::is_left(n, f, &name) {
+            if !same && super::page_setup::is_left(&n.name, f, &name) {
                 return "#REF!".into();
             }
             rename.formula(f).unwrap_or_else(|| f.to_string())
@@ -1615,11 +1627,14 @@ impl SheetsView {
         }
         self.cancel_cut_on_sheet(sheet);
         let before = self.sel;
+        let own = self.drop_names_of(sheet);
         let removed = self.sheets_mut().remove(sheet);
+        self.names_follow(&Moved::Removed(sheet));
         let open = if sheet > 0 && !self.sheets()[sheet - 1].hidden { sheet - 1 } else { self.next_shown(sheet) };
         self.sel = SheetSel { sheet: open, ..Default::default() };
         self.changed(None);
-        self.record(vec![CStep::RemoveSheet { index: sheet, sheet: Arc::new(removed) }], before);
+        let gone = CStep::RemoveSheet { index: sheet, sheet: Arc::new(removed) };
+        self.record(own.into_iter().chain([gone]).collect(), before);
     }
 
     /// Hides a sheet, or shows a hidden one and opens it. One sheet always shows.
@@ -1651,6 +1666,7 @@ impl SheetsView {
         self.sheets_mut().insert(to, s);
         self.sel.sheet = to;
         self.changed(None);
+        self.names_follow(&Moved::Sheet(from, to));
         self.record(vec![CStep::MoveSheet { from, to }], before);
     }
 
@@ -3917,7 +3933,7 @@ pub(super) fn apply_patch(f: &mut crate::CellFormat, patch: &FormatPatch, at: Ce
         f.number_format = code.clone();
     }
     let color = patch.border_color.as_deref().and_then(picked);
-    let thin = || crate::BorderSide { style: Some("thin".into()), color: color.clone() };
+    let thin = || crate::BorderSide { style: Some(patch.border_style.clone().unwrap_or_else(|| "thin".into())), color: color.clone() };
     if let Some(b) = &patch.borders {
         let none = crate::BorderSide::default;
         match b.as_str() {
@@ -3957,6 +3973,14 @@ pub(super) fn apply_patch(f: &mut crate::CellFormat, patch: &FormatPatch, at: Ce
         }
     }
     let b = &mut f.border;
+    let restyle = |l: &mut crate::BorderSide| {
+        if patch.border_color.is_some() {
+            l.color.clone_from(&color);
+        }
+        if patch.border_style.is_some() {
+            l.style.clone_from(&patch.border_style);
+        }
+    };
     if patch.diagonal_up.is_some() || patch.diagonal_down.is_some() {
         b.diagonal_up = patch.diagonal_up.unwrap_or(b.diagonal_up);
         b.diagonal_down = patch.diagonal_down.unwrap_or(b.diagonal_down);
@@ -3964,14 +3988,14 @@ pub(super) fn apply_patch(f: &mut crate::CellFormat, patch: &FormatPatch, at: Ce
             b.diagonal = Default::default();
         } else if b.diagonal.style.is_none() {
             b.diagonal = thin();
-        } else if color.is_some() {
-            // Both go in one color.
-            b.diagonal.color.clone_from(&color);
+        } else {
+            // Both go in one color and style.
+            restyle(&mut b.diagonal);
         }
     }
-    if patch.border_color.is_some() && patch.borders.is_none() && patch.diagonal_up.or(patch.diagonal_down).is_none() {
+    if patch.borders.is_none() && patch.diagonal_up.or(patch.diagonal_down).is_none() {
         let lines = [&mut b.left, &mut b.right, &mut b.top, &mut b.bottom, &mut b.diagonal];
-        lines.into_iter().filter(|l| l.style.is_some()).for_each(|l| l.color.clone_from(&color));
+        lines.into_iter().filter(|l| l.style.is_some()).for_each(restyle);
     }
 }
 

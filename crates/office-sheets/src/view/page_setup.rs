@@ -332,7 +332,7 @@ fn is_own_name(n: &DefinedName, name: &str) -> bool {
 }
 
 /// Which sheet of the file as it was opened a sheet is: a name's own sheet number is one of those.
-fn place_when_opened(doc: &Document, sheet: usize) -> Option<usize> {
+pub(super) fn place_when_opened(doc: &Document, sheet: usize) -> Option<usize> {
     let office_core::model::Body::Workbook { sheets } = &doc.body else { return None };
     let part = sheets.get(sheet)?.part.as_ref()?;
     let pkg = doc.package.as_ref()?;

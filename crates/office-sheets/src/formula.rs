@@ -1547,22 +1547,32 @@ impl MovedRange<'_> {
 /// so a formula the evaluator can't read (an external reference, say) still follows. Names
 /// compare without case, as tables are found.
 pub fn rename_table(src: &str, old: &str, new: &str) -> Option<String> {
+    rename_word(src, old, new, |sheet, after| sheet.is_none() && after != Some(b'('))
+}
+
+/// The same for what `is_it` says yes to, given the sheet that's written before it (`Data!Sales`), if there is one, and what
+/// comes after it.
+pub(crate) fn rename_word(src: &str, old: &str, new: &str, is_it: impl Fn(Option<&str>, Option<u8>) -> bool) -> Option<String> {
     let old = old.to_uppercase();
     let b = src.as_bytes();
     let ident = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '\\');
     let mut hits = Vec::new();
+    let mut sheet = String::new();
     let mut i = 0;
     while i < b.len() {
         match b[i] {
             b'"' | b'\'' => {
                 // A string, or a quoted sheet name: `""` and `''` are their own quotes.
-                let q = b[i];
+                let (q, start) = (b[i], i);
                 i += 1;
                 while i < b.len() {
                     if b[i] == q && b.get(i + 1) != Some(&q) {
                         break;
                     }
                     i += if b[i] == q { 2 } else { 1 };
+                }
+                if q == b'\'' && b.get(i + 1) == Some(&b'!') {
+                    sheet = src[start + 1..i].replace("''", "'");
                 }
                 i += 1;
             }
@@ -1607,11 +1617,14 @@ pub fn rename_table(src: &str, old: &str, new: &str) -> Option<String> {
                 while let Some(c) = src[i..].chars().next().filter(|&c| ident(c)) {
                     i += c.len_utf8();
                 }
-                // Not a sheet (`Sales!A1`), a function (`SALES(`) or a name on a sheet or in another
-                // workbook (`Sheet1!Sales`, `[1]Sales`, `$A` of `$A:$A`).
+                // Not a sheet (`Sales!A1`), or a name in another workbook (`[1]Sales`, `$A` of `$A:$A`).
                 let after = b.get(i).copied();
                 let before = start.checked_sub(1).map(|j| b[j]);
-                if !matches!(before, Some(b']' | b'!' | b'$')) && !matches!(after, Some(b'!' | b'(')) && src[start..i].to_uppercase() == old
+                if after == Some(b'!') {
+                    sheet = src[start..i].to_string();
+                } else if !matches!(before, Some(b']' | b'$'))
+                    && src[start..i].to_uppercase() == old
+                    && is_it((before == Some(b'!')).then_some(sheet.as_str()), src[i..].trim_start().bytes().next())
                 {
                     hits.push(start..i);
                 }

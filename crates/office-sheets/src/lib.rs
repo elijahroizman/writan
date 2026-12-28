@@ -144,7 +144,7 @@ fn date_order_of(styles: &StyleSheet) -> Option<eval::DateOrder> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DefinedName {
     pub name: String,
-    /// The sheet it belongs to (by position), or `None` for the whole workbook.
+    /// The sheet it belongs to, by its position in the file (or see [`NEW_SHEET`]), or `None` for the whole workbook.
     pub sheet: Option<usize>,
     /// What it refers to, as formula text.
     pub formula: String,
@@ -268,7 +268,7 @@ impl Layer for Sheets {
         }
         write_sizes(doc, package)?;
         write_filter_names(doc, package)?;
-        write_print_names(doc, package)?;
+        write_names(doc, package)?;
         spill::write_mark(doc, package)?;
         // Excel saves errors newer than its file format as #VALUE!, and so does Writan, so it has to
         // work those out to show them.
@@ -402,14 +402,21 @@ fn write_filter_names(doc: &Document, pkg: &mut Package) -> Result<()> {
     Ok(())
 }
 
-/// Names what each sheet prints and repeats in the workbook, for what was set here.
-fn write_print_names(doc: &Document, pkg: &mut Package) -> Result<()> {
-    if !names(doc).iter().any(|n| n.name.get(..12).is_some_and(|p| p.eq_ignore_ascii_case("_xlnm.Print_"))) {
+/// Names what each sheet prints and repeats in the workbook, for what was set here, and what someone named.
+fn write_names(doc: &Document, pkg: &mut Package) -> Result<()> {
+    if names(doc).iter().all(|n| n.name.eq_ignore_ascii_case(SIZE_NAME)) {
         return Ok(());
     }
     let main = pkg.main_part()?;
     let mut workbook = pkg.xml(&main)?;
-    if view::page_setup::write_print_names(doc, &mut workbook.root) {
+    let prints = view::page_setup::write_print_names(doc, &mut workbook.root);
+    // A chart sheet has a place among the sheets too.
+    let rels = pkg.rels_shared(&main)?;
+    let entries = workbook.root.child(ns::X, "sheets").into_iter().flat_map(|l| l.children_named(ns::X, "sheet"));
+    let is_sheet =
+        |e: &Element| e.attr_ns(ns::R, "id").and_then(|id| rels.get(id)).is_some_and(|r| r.is(office_core::opc::rels::kind::WORKSHEET));
+    let places: Vec<usize> = entries.enumerate().filter(|(_, e)| is_sheet(e)).map(|(i, _)| i).collect();
+    if view::names::write(doc, &mut workbook.root, &places) || prints {
         let media =
             pkg.content_type(&main).unwrap_or("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml").to_string();
         pkg.put_xml(&main, &workbook, &media);
@@ -2279,10 +2286,13 @@ pub fn names(doc: &Document) -> &[DefinedName] {
     excel(doc).map(|x| x.names.as_slice()).unwrap_or(&[])
 }
 
+/// What [`DefinedName::sheet`] counts from for a name made here: where its sheet is now, after this.
+pub(crate) const NEW_SHEET: usize = 1 << 20;
+
 /// Which of `names` a formula means by `name` on the sheet `home`: the sheet's own before the workbook's.
 pub(crate) fn find_name(names: &[DefinedName], home: Option<usize>, name: &str) -> Option<usize> {
     let on = |sheet: Option<usize>| names.iter().position(|n| n.sheet == sheet && n.name.eq_ignore_ascii_case(name));
-    home.and_then(|home| on(Some(home))).or_else(|| on(None))
+    home.and_then(|home| on(Some(NEW_SHEET + home)).or_else(|| on(Some(home)))).or_else(|| on(None))
 }
 
 /// A column's width in characters of the default font, if the sheet sets one.
