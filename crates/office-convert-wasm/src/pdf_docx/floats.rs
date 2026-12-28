@@ -370,51 +370,54 @@ pub(super) fn picture(b: BBox, media: String, n: usize, over: bool) -> Inline {
 pub(super) struct Placed;
 
 impl Placed {
-    fn place(el: &mut Element) {
-        if el.is(ns::W, "drawing") {
-            let Some(inline) = el.child_mut(ns::WP, "inline") else { return };
-            let Some(name) = inline.child(ns::WP, "docPr").and_then(|p| p.attr("name")).map(str::to_string) else { return };
-            let Some((at, name)) = name.strip_prefix(PLACE).and_then(|n| n.split_once(':')) else { return };
-            let mut at = at.split(',');
-            let (Some(x), Some(y), Some(over)) = (at.next(), at.next(), at.next()) else { return };
-            let offset = |axis: &str, at: &str| {
-                Element::new(ns::WP, axis).with_attr("", "relativeFrom", "page").with_child(Element::new(ns::WP, "posOffset").with_text(at))
-            };
-            let mut anchor = Element::new(ns::WP, "anchor");
-            for (k, v) in [
-                ("distT", "0"),
-                ("distB", "0"),
-                ("distL", "0"),
-                ("distR", "0"),
-                ("simplePos", "0"),
-                ("relativeHeight", "1"),
-                ("behindDoc", if over == "1" { "0" } else { "1" }),
-                ("locked", "0"),
-                ("layoutInCell", "1"),
-                ("allowOverlap", "1"),
-            ] {
-                anchor.set_attr("", k, v);
-            }
-            anchor.push(Element::new(ns::WP, "simplePos").with_attr("", "x", "0").with_attr("", "y", "0"));
-            anchor.push(offset("positionH", x));
-            anchor.push(offset("positionV", y));
-            for child in inline.elements() {
-                let mut child = child.clone();
-                if child.is(ns::WP, "docPr") {
-                    child.set_attr("", "name", name);
-                    if !anchor.elements().any(|e| e.is(ns::WP, "effectExtent")) {
-                        let mut none = Element::new(ns::WP, "effectExtent");
-                        ["l", "t", "r", "b"].into_iter().for_each(|k| none.set_attr("", k, "0"));
-                        anchor.push(none);
+    /// The document with its pictures in their places. It's the text that is changed: reading the document again for
+    /// a few pictures would take longer than writing it did.
+    fn place(xml: &str) -> Option<String> {
+        const OPEN: &str = "<wp:inline";
+        const CLOSE: &str = "</wp:inline>";
+        const NAME: &str = "<wp:docPr";
+        let mark = format!("name=\"{PLACE}");
+        xml.contains(&mark).then(|| {
+            let mut out = String::with_capacity(xml.len() + 1024);
+            let mut rest = xml;
+            while let Some(start) = rest.find(OPEN) {
+                let Some(end) = rest[start..].find(CLOSE).map(|n| start + n) else { break };
+                let (before, picture) = (&rest[..start], &rest[start..end]);
+                rest = &rest[end + CLOSE.len()..];
+                out.push_str(before);
+                let placed = || {
+                    let (tag, inner) = picture.split_once('>')?;
+                    // Only what it names its own parts by stays of the old tag.
+                    let names: String = tag.split_whitespace().filter(|a| a.starts_with("xmlns")).map(|a| format!(" {a}")).collect();
+                    let (size, about) = inner.split_at(inner.find(NAME)?);
+                    let (said, after) = about.split_once(&mark)?;
+                    let (at, after) = after.split_once(':')?;
+                    // (The picture inside has the name too.)
+                    let after = after.replace(&format!("{PLACE}{at}:"), "");
+                    let mut at = at.split(',');
+                    let (x, y, over) = (at.next()?, at.next()?, at.next()?);
+                    let behind = if over == "1" { "0" } else { "1" };
+                    let effect = if size.contains("<wp:effectExtent") { "" } else { r#"<wp:effectExtent l="0" t="0" r="0" b="0"/>"# };
+                    Some(format!(
+                        concat!(
+                            r#"<wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="{}" locked="0" "#,
+                            r#"layoutInCell="1" allowOverlap="1"{}><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>{}</wp:posOffset>"#,
+                            r#"</wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>{}</wp:posOffset></wp:positionV>{}{}<wp:wrapNone/>{}name="{}</wp:anchor>"#
+                        ),
+                        behind, names, x, y, size, effect, said, after
+                    ))
+                };
+                match placed() {
+                    Some(anchor) => out.push_str(&anchor),
+                    None => {
+                        out.push_str(picture);
+                        out.push_str(CLOSE);
                     }
-                    anchor.push(Element::new(ns::WP, "wrapNone"));
                 }
-                anchor.push(child);
             }
-            *inline = anchor;
-            return;
-        }
-        el.elements_mut().for_each(Self::place);
+            out.push_str(rest);
+            out
+        })
     }
 }
 
@@ -430,9 +433,10 @@ impl Layer for Placed {
     }
     fn write_parts(&self, _: &Document, pkg: &mut Package, _: Kind) -> office_core::Result<()> {
         let main = pkg.main_part()?;
-        let mut xml = pkg.xml(&main)?;
-        Self::place(&mut xml.root);
-        pkg.put_xml(&main, &xml, types::DOCX_MAIN);
+        let placed = std::str::from_utf8(pkg.part(&main)?).ok().and_then(Self::place);
+        if let Some(xml) = placed {
+            pkg.put(&main, xml.into_bytes(), types::DOCX_MAIN);
+        }
         Ok(())
     }
 }

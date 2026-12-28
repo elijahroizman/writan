@@ -969,7 +969,6 @@ fn write_document(
     office_word::set_section(&mut document, turns, &frames[last].section());
 
     let mut compiler = Compiler::new().with_layer(Words);
-    // (It goes through the whole document again, so only when it has something to place.)
     let floating = |i: &Item| i.floats.iter().any(|f| matches!(f.what, floats::What::Picture(_)));
     if items.iter().any(floating) {
         compiler = compiler.with_layer(floats::Placed);
@@ -5309,6 +5308,12 @@ mod tests {
         let main = package.main_part().unwrap();
         let xml = package.xml(&main).unwrap().root.to_xml_string();
         assert_eq!((xml.matches(r#"behindDoc="0""#).count(), xml.matches(r#"behindDoc="1""#).count()), (1, 1));
+        assert!(!xml.contains("writan-at") && !xml.contains("wp:inline") && xml.contains(r#"name="Picture 1""#));
+        let root = package.xml(&main).unwrap().root;
+        let anchor = root.descendant(office_core::xml::ns::WP, "anchor").unwrap();
+        let parts: Vec<&str> = anchor.elements().map(|e| e.local.as_ref()).collect();
+        assert_eq!(parts[..6], ["simplePos", "positionH", "positionV", "extent", "effectExtent", "wrapNone"]);
+        assert_eq!(parts[6], "docPr");
     }
 
     #[test]
