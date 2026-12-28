@@ -3135,7 +3135,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
           }
         }
         // (A dot is only a few pixels.)
-        return either > 0 && both > either * (either < 16 ? 0.35 : 0.6)
+        return either > 0 && both > either * (either < 40 ? 0.35 : 0.6)
       }
       // (Words that lie over others are looked at apart: they may be written over what hides those.)
       const wanted = new Set(asked.flatMap((t) => placesOf(t).map((c) => c?.obj)))
