@@ -2529,6 +2529,11 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     }
     // Fonts made of pictures (Type 3) can give any size: theirs is from how high their letters are.
     let heights: Map<number, number> | undefined
+    // A text object is one color, and set in one size.
+    let lookOf = -1
+    let color: string | undefined
+    let sizeOf = -1
+    let setSize = 0
     const drawnSize = (obj: number): number => {
       if (!heights) {
         heights = new Map()
@@ -2622,13 +2627,17 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
         advEnd = Math.max(c0, c1, c2, c3)
       }
       // The font's size is set before the text's matrix scales it (Word writes size 1, scaled 12 times).
-      let size = mod.FPDFText_GetFontSize(tp, i)
-      if (mod.FPDFText_GetMatrix(tp, i, matrix)) {
-        const scale = Math.hypot(getF(matrix + 8), getF(matrix + 12))
-        if (scale > 0) size *= scale
-      }
-      const thick = isUpright ? box.h : Math.abs(Math.sin(turn)) > 0.5 ? box.w : box.h
       const obj = mod.FPDFText_GetTextObject(tp, i)
+      if (obj !== sizeOf || !obj) {
+        sizeOf = obj
+        setSize = mod.FPDFText_GetFontSize(tp, i)
+        if (mod.FPDFText_GetMatrix(tp, i, matrix)) {
+          const scale = Math.hypot(getF(matrix + 8), getF(matrix + 12))
+          if (scale > 0) setSize *= scale
+        }
+      }
+      let size = setSize
+      const thick = isUpright ? box.h : Math.abs(Math.sin(turn)) > 0.5 ? box.w : box.h
       let style = styles.get(obj)
       if (!style) styles.set(obj, (style = textStyle(obj)))
       const drawn = size < 2 ? drawnSize(obj) : 0
@@ -2636,16 +2645,15 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       // (The boxes of a math font's signs are as high as its tallest ones.)
       else if (!(size > 0) || (!(glyphs && style.math) && (size > thick * 3 || size < thick * 0.4))) size = thick / 1.2
       if (slant && !style.italic) style = { ...style, italic: true }
-      let color: string | undefined
-      if (!style.invisible && mod.FPDFText_GetFillColor(tp, i, rgba, rgba + 4, rgba + 8, rgba + 12)) {
-        // (See-through text is as light as it looks on paper.)
-        const alpha = mod.pdfium.getValue(rgba + 12, 'i32') & 0xff
-        const shade = (o: number) => {
-          const v = mod.pdfium.getValue(rgba + o, 'i32') & 0xff
-          return alpha === 255 ? v : Math.round(255 - ((255 - v) * alpha) / 255)
+      if (obj !== lookOf || !obj) {
+        lookOf = obj
+        color = undefined
+        if (!style.invisible && mod.FPDFText_GetFillColor(tp, i, rgba, rgba + 4, rgba + 8, rgba + 12)) {
+          const [cr, cg, cb, alpha] = [0, 4, 8, 12].map((o) => mod.pdfium.getValue(rgba + o, 'i32') & 0xff)
+          // (See-through text is as light as it looks on paper.)
+          const [r, g, b] = [cr, cg, cb].map((v) => Math.round(255 - ((255 - v) * alpha) / 255))
+          color = ((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1).toUpperCase()
         }
-        const [cr, cg, cb] = [shade(0), shade(4), shade(8)]
-        color = ((1 << 24) | (cr << 16) | (cg << 8) | cb).toString(16).slice(1).toUpperCase()
       }
       let glyph = -1
       if (glyphs && isUpright && !style.invisible && mod.FPDFText_GetCharBox(tp, i, ink, ink + 8, ink + 16, ink + 24)) {
@@ -2919,17 +2927,24 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
         if (behind && readColor(true, obj)?.hex === behind) blank.push(box)
         return
       }
-      // (A thin line hides nothing.)
-      let covers = box
-      if (type === 2 && mod.FPDFPath_GetDrawMode(obj, bounds, bounds + 4) && mod.pdfium.getValue(bounds, 'i32') === 0) {
-        const own = mod.FPDFPageObj_GetMatrix(obj, bounds) ? compose(toPage, [0, 4, 8, 12, 16, 20].map((o) => getF(bounds + o)) as Matrix) : toPage
-        const width = (mod.FPDFPageObj_GetStrokeWidth(obj, bounds) ? getF(bounds) : 1) * Math.max(Math.hypot(own[0], own[1]), Math.hypot(own[2], own[3]))
-        covers = width < 3 ? { x: 0, y: 0, w: 0, h: 0 } : { x: box.x - width / 2, y: box.y - width / 2, w: box.w + width, h: box.h + width }
+      let rawFilled = false
+      let rawStroked = false
+      if (type === 2 && mod.FPDFPath_GetDrawMode(obj, seg, seg + 4)) {
+        rawFilled = mod.pdfium.getValue(seg, 'i32') !== 0
+        rawStroked = mod.pdfium.getValue(seg + 4, 'i32') !== 0
       }
-      if (Math.min(covers.w, covers.h) > 2) cells(covers, (from, to) => void latest.fill(drawnSoFar, from, to))
-      if (type === 2 && mod.FPDFPath_GetDrawMode(obj, bounds, bounds + 4) && mod.pdfium.getValue(bounds, 'i32') !== 0) {
-        const fill = readColor(true, obj)
-        if (fill && fill.alpha === 255) colorOf.set(drawnSoFar, fill.hex)
+      const fillCol = rawFilled ? readColor(true, obj) : null
+      // (A thin line hides nothing.)
+      let covers: Box | null = Math.min(box.w, box.h) > 2 || (type === 2 && !rawFilled) ? box : null
+      if (type === 2 && !rawFilled) {
+        const drawn = mod.FPDFPageObj_GetStrokeWidth(obj, bounds) ? getF(bounds) : 1
+        const own = drawn > 0 && mod.FPDFPageObj_GetMatrix(obj, bounds) ? compose(toPage, [0, 4, 8, 12, 16, 20].map((o) => getF(bounds + o)) as Matrix) : toPage
+        const width = drawn * Math.max(Math.hypot(own[0], own[1]), Math.hypot(own[2], own[3]))
+        covers = rawStroked && width >= 3 ? { x: box.x - width / 2, y: box.y - width / 2, w: box.w + width, h: box.h + width } : null
+      }
+      if (covers) {
+        cells(covers, (from, to) => void latest.fill(drawnSoFar, from, to))
+        if (fillCol?.alpha === 255) colorOf.set(drawnSoFar, fillCol.hex)
       }
       if (type === 4) return
       if (type === 3) {
@@ -2943,11 +2958,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
         return
       }
       // A path: a rule, a filled/stroked box, or a drawn shape.
-      if (!mod.FPDFPath_GetDrawMode(obj, seg, seg + 4)) return
-      const rawFilled = mod.pdfium.getValue(seg, 'i32') !== 0
-      const rawStroked = mod.pdfium.getValue(seg + 4, 'i32') !== 0
       if (!rawFilled && !rawStroked) return
-      const fillCol = rawFilled ? readColor(true, obj) : null
       const strokeCol = rawStroked ? readColor(false, obj) : null
       const filled = rawFilled && (!fillCol || fillCol.alpha >= 8)
       const stroked = rawStroked && (!strokeCol || strokeCol.alpha >= 8)
@@ -3124,7 +3135,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
           }
         }
         // (A dot is only a few pixels.)
-        return either > 0 && both > either * 0.35
+        return either > 0 && both > either * (either < 16 ? 0.35 : 0.6)
       }
       // (Words that lie over others are looked at apart: they may be written over what hides those.)
       const wanted = new Set(asked.flatMap((t) => placesOf(t).map((c) => c?.obj)))
