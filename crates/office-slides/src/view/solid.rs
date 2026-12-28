@@ -7,7 +7,6 @@
 //! say how they slope. The other lights and materials are only like Office's. The order the
 //! cameras' angles turn in is the one LibreOffice found Office to use (`oox/source/drawingml/scene3dhelper.cxx`).
 
-use office_core::drawing::look::camera;
 use office_core::drawing::{Color, Rgb, Rgba};
 use office_core::xml::{ns, Element};
 use office_engine::display::{Item, Layer};
@@ -57,6 +56,52 @@ const BEVELS: [(&str, [i8; 24]); 12] = [
     ("slope", [95, 95, 95, 95, 88, 60, 20, 12, 3, 0, 0, -1, -5, -20, -60, -88, -95, -95, -95, -95, -84, -63, -23, -8]),
     ("softRound", [95, 95, 90, 90, -78, -85, -85, -83, -80, -79, -76, -73, -61, -56, -54, -50, -34, -36, -30, -23, -16, -12, -6, 0]),
 ];
+
+/// A camera, and how far it's turned about the x, y and z axes in degrees, as LibreOffice found Office to show them
+/// (`oox/source/drawingml/scene3dhelper.cxx`). The others look straight ahead.
+const CAMERAS: [(&str, [f64; 3]); 36] = [
+    ("isometricBottomDown", [35.4, 314.7, 299.8]),
+    ("isometricBottomUp", [35.4, 45.3, 60.2]),
+    ("isometricLeftDown", [35.0, 45.0, 0.0]),
+    ("isometricLeftUp", [325.0, 45.0, 0.0]),
+    ("isometricOffAxis1Left", [18.0, 64.0, 0.0]),
+    ("isometricOffAxis1Right", [18.0, 334.0, 0.0]),
+    ("isometricOffAxis1Top", [301.3, 306.5, 57.6]),
+    ("isometricOffAxis2Left", [18.0, 26.0, 0.0]),
+    ("isometricOffAxis2Right", [18.0, 296.0, 0.0]),
+    ("isometricOffAxis2Top", [301.3, 53.5, 302.4]),
+    ("isometricOffAxis3Bottom", [58.7, 306.5, 302.4]),
+    ("isometricOffAxis3Left", [342.0, 64.0, 0.0]),
+    ("isometricOffAxis3Right", [342.0, 334.0, 0.0]),
+    ("isometricOffAxis4Bottom", [58.7, 53.5, 57.6]),
+    ("isometricOffAxis4Left", [342.0, 26.0, 0.0]),
+    ("isometricOffAxis4Right", [342.0, 296.0, 0.0]),
+    ("isometricRightDown", [325.0, 315.0, 0.0]),
+    ("isometricRightUp", [35.0, 315.0, 0.0]),
+    ("isometricTopDown", [324.6, 45.3, 299.8]),
+    ("isometricTopUp", [324.6, 314.7, 60.2]),
+    ("perspectiveAbove", [340.0, 0.0, 0.0]),
+    ("perspectiveAboveLeftFacing", [39.3, 14.3, 341.1]),
+    ("perspectiveAboveRightFacing", [39.3, 345.7, 18.9]),
+    ("perspectiveBelow", [20.0, 0.0, 0.0]),
+    ("perspectiveContrastingLeftFacing", [10.4, 43.9, 356.4]),
+    ("perspectiveContrastingRightFacing", [10.4, 316.1, 3.6]),
+    ("perspectiveFront", [0.0; 3]),
+    ("perspectiveHeroicExtremeLeftFacing", [8.1, 34.5, 357.1]),
+    ("perspectiveHeroicExtremeRightFacing", [8.1, 325.5, 2.9]),
+    ("perspectiveHeroicLeftFacing", [349.0, 14.3, 2.6]),
+    ("perspectiveHeroicRightFacing", [349.0, 345.7, 357.4]),
+    ("perspectiveLeft", [0.0, 20.0, 0.0]),
+    ("perspectiveRelaxed", [309.6, 0.0, 0.0]),
+    ("perspectiveRelaxedModerately", [324.8, 0.0, 0.0]),
+    ("perspectiveRight", [0.0, 340.0, 0.0]),
+    ("orthographicFront", [0.0; 3]),
+];
+
+/// How far a camera is turned about the x, y and z axes, in degrees.
+fn camera(name: &str) -> [f64; 3] {
+    CAMERAS.iter().find(|c| c.0 == name).map_or([0.0; 3], |c| c.1)
+}
 
 type V3 = [f64; 3];
 
@@ -174,6 +219,11 @@ impl Solid {
         // From straight ahead, depth shows only with perspective or at a slant.
         let level = (solid.depth == 0.0 && solid.ahead == 0.0) || (solid.from.is_none() && slant == [0.0; 2]);
         (!(flat && level)).then_some(solid)
+    }
+
+    /// Whether what's on it isn't where it would be on a flat shape.
+    pub fn moves_text(&self) -> bool {
+        self.turned != turning([0.0; 3]) || self.slant != [0.0; 2]
     }
 
     /// How light a surface of the shape is that faces this way, beside a flat one seen from straight ahead.
