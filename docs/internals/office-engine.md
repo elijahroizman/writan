@@ -35,6 +35,7 @@ Shared layout, drawing and editing engine (`crates/office-engine`) over the [off
 
 - **Word's fields (`office-word/src/view/fields.rs`, `refs.rs`, `toc.rs`, `index.rs`):** A field stays the markup it was read as: its marks and code are characters in the paragraph's flat text that nothing shows, and its result is text between them. `fields` finds them, and `Kept` says how each is written.
   - An index is found and updated as a table of contents is. Its page numbers aren't fields, so it's made again until they settle. One with columns keeps the two section breaks Word puts around it inside its field.
+  - Sources for citations (`sources.rs`) are in a custom XML part, and each is changed as a style is, by an id of its own. `cite/` says what each style makes of them. Its rules were worked out from Word's output and checked against it. They aren't taken from Word's style files, which are Microsoft's.
   - Someone's tracked insertion can hold a whole field, which stays one piece of markup. Only its result is replaced there. A tracked new field goes in that way too, so it's one change to accept or reject.
   - What deletes text goes through `with_whole_fields`, so a field never loses only its start or end. `past_marks` has Backspace and Delete skip the marks, and `find` reads over them.
   - Captions in text boxes count where the box is anchored. To change one, `go_in` opens the box as if someone were editing it, and `go_back` returns to where the caret was.

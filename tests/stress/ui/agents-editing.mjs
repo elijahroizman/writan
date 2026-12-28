@@ -453,7 +453,19 @@ try {
     const index = await refs('edit_index', { paragraph: 1, columns: 1, letters: true })
     const indexed = (await codex.call('read_document', { document: docId })).text
     check('edit_index puts the index in', !index.error && /Dishes\n.*costs, 1\n.*F\n.*Food\. See Dishes$/m.test(indexed), indexed)
-    for (let i = 0; i < 10; i++) await codex.call('undo', { document: docId })
+    const source = await refs('edit_source', { authors: ['Baker, Anna'], fields: { Title: 'The Art of Pizza', Year: '2010' } })
+    const tag = /Added the source (Bak10\w*):/.exec(source.text)?.[1]
+    const cited = await refs('edit_citation', { paragraph: 1, sources: [tag], pages: '5' })
+    check('edit_source and edit_citation cite a source', /: Baker, A\. \(2010\)/.test(source.text) && /\(Baker, 2010, p\. 5\)$/m.test(cited.text), `${source.text}\n${cited.text}`)
+    const restyled = await refs('edit_citation', { style: 'mla' })
+    const listedSources = await refs('edit_citation', {})
+    const sources = await refs('insert_contents', { after: 1, bibliography: 'Works Cited' })
+    check('…in another style, with a bibliography', !restyled.error && !sources.error && listedSources.text.includes(`- ${tag}: Baker, Anna. The Art of Pizza. 2010.\nStyle: MLA.`), `${restyled.text}\n${listedSources.text}\n${sources.text}`)
+    const astray = await refs('edit_citation', { paragraph: 1, after_text: 'Menu', remove: true })
+    check('…and doesn’t take out one that’s further on', astray.error && /no citation there/.test(astray.text), astray.text)
+    const dropped = await refs('edit_citation', { paragraph: 1, remove: true })
+    check('…and takes one out', !dropped.error && !dropped.text.includes('(Baker'), dropped.text)
+    for (let i = 0; i < 15; i++) await codex.call('undo', { document: docId })
     const back = (await codex.call('read_document', { document: docId })).text
     const words = (t) => t.split('\n').filter((l) => l.startsWith('[')).join('\n')
     check('undo takes each back', words(back) === words(asIs), back)

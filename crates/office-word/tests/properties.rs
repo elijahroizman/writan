@@ -296,7 +296,8 @@ enum Act {
     AddNote(bool),
     /// Puts a table of contents in, updates every field, or updates or removes the first table.
     Contents(u8),
-    /// Puts in, changes or takes out a caption, cross-reference, bookmark, table of figures, index entry or index.
+    /// Puts in, changes or takes out a caption, cross-reference, bookmark, table of figures, index entry, index, citation,
+    /// source or bibliography.
     Refer(u8, prop::sample::Index),
     /// Copies the selection and pastes it at its end.
     Double,
@@ -329,7 +330,7 @@ fn act() -> impl Strategy<Value = Act> {
         1 => Just(Act::Note),
         2 => any::<bool>().prop_map(Act::AddNote),
         3 => (0u8..5).prop_map(Act::Contents),
-        6 => (0u8..15, index()).prop_map(|(k, i)| Act::Refer(k, i)),
+        7 => (0u8..21, index()).prop_map(|(k, i)| Act::Refer(k, i)),
         1 => Just(Act::Double),
         1 => Just(Act::Exit),
         1 => Just(Act::Marks),
@@ -430,7 +431,21 @@ fn apply(v: &mut WordView, a: &Act) {
                 13 => {
                     json!({ "do": "index", "columns": 1 + which.index(3), "headings": which.index(2) == 0, "change": there["index"].is_object() })
                 }
-                _ => json!({ "do": "removeIndex" }),
+                14 => json!({ "do": "removeIndex" }),
+                15 | 16 => {
+                    let known = &there["cites"]["sources"];
+                    let source = json!({ "kind": "Book", "names": { "Author": [["Baker", "Anna", ""]] }, "fields": { "Title": "a", "Year": format!("{}", 2000 + which.index(3)) } });
+                    match known.as_array().filter(|k| !k.is_empty() && *kind == 16) {
+                        Some(k) => {
+                            json!({ "do": "cite", "cited": [{ "tag": k[which.index(k.len())]["tag"], "pages": "5" }], "change": !there["cites"]["citation"].is_null() })
+                        }
+                        None => json!({ "do": "cite", "cited": [{}], "source": source }),
+                    }
+                }
+                17 => json!({ "do": "removeCitation" }),
+                18 => json!({ "do": "citeStyle", "name": (["APA", "IEEE", "MLA"][which.index(3)]) }),
+                19 => json!({ "do": "bibliography", "title": (["", "References"][which.index(2)]) }),
+                _ => json!({ "do": "removeSource", "tag": there["cites"]["sources"][0]["tag"].as_str().unwrap_or_default() }),
             };
             on_demand::change_references(v, &mut host, &draft);
         }

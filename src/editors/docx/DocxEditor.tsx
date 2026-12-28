@@ -48,6 +48,8 @@ import {
   Table,
   Trash2,
   Underline,
+  Quote,
+  LibraryBig,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -417,6 +419,8 @@ function DocxWorkbench({
           'docx.cross-reference': () => openReferenceRef.current('reference'),
           'docx.bookmark': () => openReferenceRef.current('bookmark'),
           'docx.figures': () => openReferenceRef.current('figures'),
+          'docx.citation': () => openReferenceRef.current('citation'),
+          'docx.bibliography': () => openReferenceRef.current('bibliography'),
           'docx.index-entry': () => openReferenceRef.current('entry'),
           'docx.index': () => openReferenceRef.current('index'),
           'docx.math': () => openMathModalRef.current(),
@@ -739,12 +743,14 @@ function updateFields(editor: WordEngine | null) {
   void withCommands(editor, 'Writan couldn’t update the fields', (editor) => fieldsUpdated(editor, editor.runAndReveal({ cmd: 'updateFields' })))
 }
 
-function fieldsUpdated(editor: WordEngine, { found, updated, missing, skipped, captions, tables, indexes, tablesSkipped }: Record<'found' | 'updated' | 'missing' | 'skipped' | 'captions' | 'tables' | 'indexes' | 'tablesSkipped', number>) {
+function fieldsUpdated(editor: WordEngine, { found, updated, missing, skipped, captions, tables, indexes, citations, bibliographies, tablesSkipped }: Record<'found' | 'updated' | 'missing' | 'skipped' | 'captions' | 'tables' | 'indexes' | 'citations' | 'bibliographies' | 'tablesSkipped', number>) {
   const count = (n: number, one: string, many: string) => (n === 1 ? `1 ${one}` : `${n} ${many}`)
   const some = (n: number) => count(n, 'cross-reference', 'cross-references')
   const did = [
     tables ? count(tables, 'table of contents or figures', 'tables of contents or figures') : '',
     indexes ? count(indexes, 'index', 'indexes') : '',
+    citations ? count(citations, 'citation', 'citations') : '',
+    bibliographies ? count(bibliographies, 'bibliography', 'bibliographies') : '',
     captions ? count(captions, 'caption number', 'caption numbers') : '',
     updated ? some(updated) : '',
   ].filter(Boolean)
@@ -1134,6 +1140,22 @@ function Inspector({
                 disabled={!editor}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => onReference('reference')}
+              />
+              <Act
+                icon={<Quote size={15} />}
+                label="Citation"
+                title={withKeys('Cite a source at the caret', 'docx.citation')}
+                disabled={!editor}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => onReference('citation')}
+              />
+              <Act
+                icon={<LibraryBig size={15} />}
+                label="Bibliography"
+                title={withKeys('List of the sources, at the caret', 'docx.bibliography')}
+                disabled={!pageBreak.isEnabled}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => onReference('bibliography')}
               />
               <Act
                 icon={<Bookmark size={15} />}

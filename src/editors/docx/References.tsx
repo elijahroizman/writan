@@ -1,12 +1,13 @@
-// The dialogs for captions, cross-references, bookmarks, tables of figures and indexes.
+// The dialogs for captions, cross-references, bookmarks, tables of figures, indexes and bibliographies.
 
 import '../../components/share.css'
 import { useState } from 'react'
 import { Button, Checkbox, EmptyState, Modal, Segmented, SelectField, TextField } from '../../components/ui'
 import type { CaptionNumbers, IndexEntry, IndexLook, RefItem, RefPart, RefShow, RefTarget, References, WordEngine } from '../../engine/word/engine'
+import { CitationDialog } from './Citations'
 import { showError } from '../../lib/platform'
 
-export type ReferenceDialog = 'caption' | 'reference' | 'bookmark' | 'figures' | 'entry' | 'index'
+export type ReferenceDialog = 'caption' | 'reference' | 'bookmark' | 'figures' | 'entry' | 'index' | 'citation' | 'bibliography'
 
 const FORMATS = [
   { value: 'decimal', label: '1, 2, 3' },
@@ -37,18 +38,20 @@ export function ReferenceDialogs({ kind, editor, onClose }: { kind: ReferenceDia
   if (kind === 'figures') return <FiguresDialog {...props} />
   if (kind === 'entry') return <EntryDialog {...props} />
   if (kind === 'index') return <IndexDialog {...props} />
+  if (kind === 'citation') return <CitationDialog {...props} editor={editor} />
+  if (kind === 'bibliography') return <BibliographyDialog {...props} />
   if (kind === 'bookmark') return <BookmarkDialog {...props} editor={editor} />
   return <CrossReferenceDialog {...props} />
 }
 
-interface DialogProps {
+export interface DialogProps {
   there: References
   run: (draft: { do: string; [key: string]: unknown }, failed: string) => void
   onClose: () => void
 }
 
 /** The frame they share: a title, the fields, and what to do with them. */
-function Dialog({ title, children, onClose, onSave, onRemove, save, ready = true, wide }: { title: string; children: React.ReactNode; onClose: () => void; onSave: () => void; onRemove?: () => void; save: string; ready?: boolean; wide?: boolean }) {
+export function Dialog({ title, children, onClose, onSave, onRemove, save, ready = true, wide }: { title: string; children: React.ReactNode; onClose: () => void; onSave: () => void; onRemove?: () => void; save: string; ready?: boolean; wide?: boolean }) {
   return (
     <Modal dim="light" layer="dialog" closeOnEscape onClose={onClose}>
       <form
@@ -379,6 +382,29 @@ function IndexDialog({ there, run, onClose }: DialogProps) {
       <Checkbox label="Letter above its entries" checked={look.headings} onChange={(headings) => set({ headings })} />
       <Checkbox label="Subentries on the same line" checked={look.runIn} onChange={(runIn) => set({ runIn })} />
       <Checkbox label="Page numbers at the right" checked={look.right} onChange={(right) => set({ right })} />
+    </Dialog>
+  )
+}
+
+/** The style sources are cited in. One Writan doesn't have can be changed to one it has. */
+export function StyleField({ there, value, onChange }: { there: References; value: string; onChange: (style: string) => void }) {
+  const { style, styles } = there.cites
+  return <SelectField label="Style" value={value} options={[...(style ? [] : [{ value: '', label: 'As it is' }]), ...styles.map((s) => ({ value: s, label: s }))]} onChange={onChange} />
+}
+
+function BibliographyDialog({ there, run, onClose }: DialogProps) {
+  const [title, setTitle] = useState('Bibliography')
+  const [style, setStyle] = useState(there.cites.style ?? '')
+  return (
+    <Dialog title="Bibliography" onClose={onClose} save="Insert" ready={!!style && there.cites.sources.length > 0} onSave={() => run({ do: 'bibliography', title, style }, 'Writan couldn’t add the bibliography')}>
+      {there.cites.sources.length ? (
+        <>
+          <SelectField label="Title" value={title} options={[...['Bibliography', 'References', 'Works Cited'].map((t) => ({ value: t, label: t })), { value: '', label: 'None' }]} onChange={setTitle} />
+          <StyleField there={there} value={style} onChange={setStyle} />
+        </>
+      ) : (
+        <EmptyState>No sources yet. Add a citation first.</EmptyState>
+      )}
     </Dialog>
   )
 }
