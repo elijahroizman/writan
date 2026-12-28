@@ -90,7 +90,8 @@ try {
   }
 
   // A bubble chart with two series, and a chart with grouped categories, as other apps save them.
-  const other = async (name, plot, cells) => {
+  // `newer`: the plot is one of the kinds Office 2016 brought, whose part is another.
+  const other = async (name, plot, cells, newer = false) => {
     await page.evaluate(() => {
       window.__was = window.__slides
       window.__workspace.useWorkspace.getState().newDocument('pptx')
@@ -104,7 +105,14 @@ try {
     const zip = await JSZip.loadAsync(new Uint8Array(saved))
     const part = Object.keys(zip.files).find((n) => /^ppt\/charts\/chart[^/]*\.xml$/.test(n))
     const xml = await zip.file(part).async('string')
-    zip.file(part, xml.replace(/<c:plotArea>.*<\/c:plotArea>/s, () => `<c:plotArea>${plot}</c:plotArea>`))
+    if (newer) {
+      const cx = 'xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex"'
+      const swap = async (file, from, to) => zip.file(file, (await zip.file(file).async('string')).replace(from, () => to))
+      zip.file(part, `<cx:chartSpace ${cx} xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${plot.replace('<cx:chartData>', `<cx:chartData><cx:externalData r:id="${/<c:externalData r:id="(\w+)"/.exec(xml)[1]}" cx:autoUpdate="0"/>`)}</cx:chartSpace>`)
+      await swap('[Content_Types].xml', 'application/vnd.openxmlformats-officedocument.drawingml.chart+xml', 'application/vnd.ms-office.chartex+xml')
+      await swap('ppt/slides/_rels/slide1.xml.rels', 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart"', 'http://schemas.microsoft.com/office/2014/relationships/chartEx"')
+      await swap('ppt/slides/slide1.xml', '<c:chart ', `<cx:chart ${cx} `)
+    } else zip.file(part, xml.replace(/<c:plotArea>.*<\/c:plotArea>/s, () => `<c:plotArea>${plot}</c:plotArea>`))
     const book = Object.keys(zip.files).find((n) => /^ppt\/embeddings\/.*\.xlsx$/.test(n))
     const inner = await JSZip.loadAsync(await zip.file(book).async('uint8array'))
     const cell = (v, at) => (v === '' ? '' : typeof v === 'number' ? `<c r="${at}"><v>${v}</v></c>` : `<c r="${at}" t="inlineStr"><is><t>${v}</t></is></c>`)
@@ -147,6 +155,23 @@ try {
   await section.getByRole('button', { name: 'Delete row 1', exact: true }).click()
   await until('grouped categories take rows, with their groups', chart, (c) => JSON.stringify(c.groups) === '[["Q1","Q2","Q3"]]' && c.series[0].categories.join() === 'Feb,Apr,Jul')
   if (shots) await shot(page, `${shots}/groups.png`)
+
+  // The kinds Office 2016 brought.
+  const points = (all) => `<cx:lvl ptCount="${all.length}">${all.map((t, i) => `<cx:pt idx="${i}">${t}</cx:pt>`).join('')}</cx:lvl>`
+  const months = ['Start', 'Sales', 'Costs', 'End']
+  const amounts = [100, 60, -50, 110]
+  const fall = `<cx:chartData><cx:data id="0"><cx:strDim type="cat"><cx:f>Sheet1!$A$2:$A$5</cx:f>${points(months)}</cx:strDim><cx:numDim type="val"><cx:f>Sheet1!$B$2:$B$5</cx:f>${points(amounts)}</cx:numDim></cx:data></cx:chartData><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="waterfall"><cx:tx><cx:txData><cx:f>Sheet1!$B$1</cx:f><cx:v>Cash</cx:v></cx:txData></cx:tx><cx:dataId val="0"/><cx:layoutPr><cx:subtotals><cx:idx val="0"/><cx:idx val="3"/></cx:subtotals></cx:layoutPr></cx:series></cx:plotAreaRegion></cx:plotArea></cx:chart>`
+  await other('Waterfall.pptx', fall, [['', 'Cash'], ...months.map((m, i) => [m, amounts[i]])], true)
+  check('a waterfall stays one, with its one series', (await section.getByRole('button', { name: 'Add series' }).count()) === 0 && (await section.locator('label.field', { hasText: 'Type' }).count()) === 0)
+  await section.getByRole('button', { name: 'Delete row 2', exact: true }).click()
+  await section.getByRole('button', { name: 'Add row' }).click()
+  await type('Category 4', 'Later')
+  await type('Value 4', '25')
+  await until('and takes rows', chart, (c) => c.series[0].categories.join() === 'Start,Costs,End,Later' && c.series[0].values.join() === '100,-50,110,25')
+  if (shots) await shot(page, `${shots}/waterfall.png`)
+  const fallen = await JSZip.loadAsync(new Uint8Array(await page.evaluate(() => [...window.__slides.save()])))
+  const fallenPart = await fallen.file(Object.keys(fallen.files).find((n) => /^ppt\/charts\/chart[^/]*\.xml$/.test(n))).async('string')
+  check('its totals stay on their rows in the file', fallenPart.includes('<cx:subtotals><cx:idx val="0"/><cx:idx val="2"/></cx:subtotals>'), fallenPart.slice(0, 1500))
 } finally {
   await done(browser, logs)
 }

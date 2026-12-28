@@ -10,9 +10,11 @@ use crate::model::{
     format_number, parse_ref, quote_sheet, CellRef, Chart, ChartGrouping, ChartKind, ChartSeries, LegendPosition, Range, SeriesCache, Value,
 };
 use crate::xml::{
-    ns::{A, C},
+    ns::{A, C, CX},
     Element, Node,
 };
+
+pub mod extended;
 
 /// More than any chart shows, and few enough to go through at each change.
 const MOST_CELLS: usize = 100_000;
@@ -250,23 +252,24 @@ fn formula(el: &Element) -> Option<String> {
     read_data(el).0
 }
 
+/// A range's columns and lines, as they are when each series is in a column. None on another sheet.
+fn turn(sheet: &str, across: bool, on: &str, r: Range) -> Option<((u32, u32), (u32, u32))> {
+    let (rows, columns) = ((r.start.row, r.end.row), (r.start.col, r.end.col));
+    (on == sheet).then_some(if across { (rows, columns) } else { (columns, rows) })
+}
+
 /// Where a chart's data is, when its series are on the same rows of columns, or columns of rows, of one sheet.
 fn region(root: &Element) -> Option<Region> {
+    if root.in_ns(CX) {
+        return extended::region(root);
+    }
     let all: Vec<&Element> = series_of(plot(root)?).map(|(_, s)| s).collect();
     let read = |el: &Element| parse_ref(&formula(el)?);
     let values = |s: &Element| read(s.child(C, "val").or_else(|| s.child(C, "yVal"))?);
     let named = |s: &Element| parse_ref(read_series(s).name_ref.as_deref()?);
     let (sheet, first) = values(all.first()?)?;
     let across = if first.start == first.end { named(all[0])?.1.start.row == first.start.row } else { first.start.row == first.end.row };
-    // A range's columns and lines, as they are when each series is in a column.
-    let turned = |(on, r): (String, Range)| {
-        let (a, b) = if across {
-            ((r.start.row, r.end.row), (r.start.col, r.end.col))
-        } else {
-            ((r.start.col, r.end.col), (r.start.row, r.end.row))
-        };
-        (on == sheet).then_some((a, b))
-    };
+    let turned = |(on, r): (String, Range)| turn(&sheet, across, &on, r);
     let lines = turned((sheet.clone(), first))?.1;
     let one = |r: (String, Range)| turned(r).filter(|(c, l)| c.0 == c.1 && *l == lines).map(|(c, _)| c.0);
     let top = lines.0.checked_sub(1)?;
@@ -321,6 +324,9 @@ fn linked(sheet: &str) -> bool {
 
 /// Whether a chart's data can be put in order on a sheet of its own: it has a workbook here for it.
 fn movable(root: &Element) -> bool {
+    if root.in_ns(CX) {
+        return extended::movable(root);
+    }
     let Some(plot) = plot(root) else { return false };
     let mut refs = Vec::new();
     fn formulas(el: &Element, out: &mut Vec<String>) {
@@ -341,8 +347,11 @@ pub fn grows(root: &Element) -> bool {
     region(root).is_some() || movable(root)
 }
 
-/// Whether series can be, too: a stock chart's are always the same few.
+/// Whether series can be, too: a stock chart's are always the same few, and most newer kinds show one.
 pub fn grows_series(root: &Element) -> bool {
+    if root.in_ns(CX) {
+        return grows(root) && extended::many(root);
+    }
     grows(root) && !plot(root).is_some_and(|p| p.child(C, "stockChart").is_some())
 }
 
@@ -479,20 +488,24 @@ fn fill(ser: &mut Element, i: usize, table: &ChartTable, at: &Region) {
     }
 }
 
+/// The row that `was` a row of the chart.
+fn place(table: &ChartTable, was: usize) -> Option<usize> {
+    match &table.rows {
+        Some(rows) => rows.iter().position(|r| *r == Some(was)),
+        None => Some(was).filter(|w| *w < table.categories.len()),
+    }
+}
+
 /// Keeps the looks of points, and of their labels, on the rows they were for, and takes out those of rows that
 /// are gone.
 fn follow_points(el: &mut Element, table: &ChartTable) {
-    let place = |was: usize| match &table.rows {
-        Some(rows) => rows.iter().position(|r| *r == Some(was)),
-        None => Some(was).filter(|w| *w < table.categories.len()),
-    };
     el.children.retain_mut(|n| {
         let Node::Element(e) = n else { return true };
         if !e.is(C, "dPt") && !e.is(C, "dLbl") {
             return true;
         }
         let Some(idx) = e.child_mut(C, "idx") else { return true };
-        let Some(now) = idx.attr("val").and_then(|v| v.parse().ok()).and_then(place) else { return false };
+        let Some(now) = idx.attr("val").and_then(|v| v.parse().ok()).and_then(|was| place(table, was)) else { return false };
         idx.set_attr("", "val", now.to_string());
         true
     });
@@ -515,6 +528,9 @@ fn paint(el: &mut Element, accent: &str) {
 
 /// Makes a chart's data `table`. `None` when it can't be this one's.
 pub(super) fn apply(root: &mut Element, table: &ChartTable, changes: &mut Changes) -> Option<()> {
+    if root.in_ns(CX) {
+        return extended::apply(root, table, changes);
+    }
     let was = if plot(root).is_none() { None } else { region(root) };
     let mut at = match &was {
         Some(was) => was.fitted(table),

@@ -256,6 +256,8 @@ export interface ChartInfo {
   axes: [string, string] | null
   /** Whether rows can be added and taken out, and series too. */
   grows: boolean
+  /** A waterfall, treemap or another kind Office 2016 brought, which it stays. */
+  newer?: boolean
   growsSeries: boolean
   /** What its categories are grouped in, the widest groups first. */
   groups?: string[][]
