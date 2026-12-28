@@ -175,6 +175,24 @@ impl Look {
     }
 }
 
+/// How a frame looks in three dimensions, if it isn't flat: as with effects, its own scene or 3-D look goes before what
+/// it inherits, and that before the theme's.
+pub(super) fn solid_of(paint: &Paint, f: &Frame, c: &Cascade) -> Option<Solid> {
+    let part = |name: &str| f.origin.get().and_then(|o| o.child(ns::P, name));
+    let own_style = part("style").and_then(|s| s.child(ns::A, "effectRef"));
+    let styled = own_style.filter(|e| e.attr("idx") != Some("0")).and_then(Color::in_drawingml).is_some();
+    let own = part("spPr").into_iter().chain(c.sp_prs.iter().rev().copied().filter(|_| !styled));
+    let own = |name: &str| own.clone().find_map(|s| s.child(ns::A, name));
+    let (mut scene, mut look, mut with) = (own("scene3d"), own("sp3d"), None);
+    if scene.is_none() && look.is_none() {
+        let reference = part("style").or_else(|| c.styles.last().copied()).and_then(|s| s.child(ns::A, "effectRef"));
+        if let Some(e) = reference.and_then(|e| fills::theme_look(paint, "effectStyleLst", e.attr("idx")?.parse().ok()?)) {
+            (scene, look, with) = (e.child(ns::A, "scene3d"), e.child(ns::A, "sp3d"), reference.and_then(Color::in_drawingml));
+        }
+    }
+    Solid::parse(paint, scene, look, with.as_ref())
+}
+
 /// Per-slide resolved context shared across every frame drawn on that slide.
 pub(crate) struct SlideCtx<'a> {
     pub paint: Paint<'a>,
@@ -338,20 +356,7 @@ impl Drawer<'_, '_, '_> {
                 })
                 .unwrap_or_default(),
         };
-        // As with effects, its own scene or 3-D look before the theme's.
-        let solid = {
-            let own = own_effects.into_iter().chain(inherited("effectRef").copied());
-            let own = |name: &str| own.clone().find_map(|s| s.child(ns::A, name));
-            let (mut scene, mut look, mut with) = (own("scene3d"), own("sp3d"), None);
-            if scene.is_none() && look.is_none() {
-                let reference = style.and_then(|s| s.child(ns::A, "effectRef"));
-                if let Some(e) = reference.and_then(|e| fills::theme_look(paint, "effectStyleLst", e.attr("idx")?.parse().ok()?)) {
-                    (scene, look, with) = (e.child(ns::A, "scene3d"), e.child(ns::A, "sp3d"), reference.and_then(Color::in_drawingml));
-                }
-            }
-            Solid::parse(paint, scene, look, with.as_ref())
-        };
-        Look { fill, line, rich_fill, rich_line, heads, effects, solid, text_color }
+        Look { fill, line, rich_fill, rich_line, heads, effects, solid: solid_of(paint, f, c), text_color }
     }
 
     /// Draws a frame. `id` is the top-level frame it belongs to (for selecting it), if any.

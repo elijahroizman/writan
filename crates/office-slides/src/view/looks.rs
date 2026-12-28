@@ -1,7 +1,7 @@
 //! What shapes, lines, pictures and groups are filled with, their lines and their effects, for controls to show
 //! and change ([`office_core::drawing::look`]).
 
-use office_core::drawing::look::{fill_in, spelled_out, EffectsLook, FillLook, LineLook, Reader, SolidLook};
+use office_core::drawing::look::{fill_in, spelled_out, EffectsLook, FillLook, LineLook, Reader};
 use office_core::drawing::shape::SP_PR;
 use office_core::drawing::{Color, Rgb, ShapeProps, Theme};
 use office_core::formats::common::{media_ref, name_pictures};
@@ -21,10 +21,9 @@ pub struct Looks {
     pub fill: Option<FillLook>,
     pub line: Option<LineLook>,
     pub effects: Option<EffectsLook>,
-    pub solid: Option<SolidLook>,
 }
 
-/// A change to how what's selected looks: all of its fill, and what's different about the rest.
+/// A change to how what's selected looks: all of its fill, and what's different about its line and its effects.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct LooksPatch {
     #[serde(default)]
@@ -33,8 +32,6 @@ pub struct LooksPatch {
     pub line: Option<Value>,
     #[serde(default)]
     pub effects: Option<Value>,
-    #[serde(default)]
-    pub solid: Option<Value>,
 }
 
 /// `look` with the fields `patch` has.
@@ -46,13 +43,13 @@ fn patched<T: Serialize + serde::de::DeserializeOwned>(look: &T, patch: &Value) 
     serde_json::from_value(value).ok()
 }
 
-/// Whether a frame has a fill, a line, effects and three dimensions.
-fn has(f: &Frame) -> [bool; 4] {
+/// Whether a frame has a fill, a line and effects.
+fn has(f: &Frame) -> [bool; 3] {
     match f.content {
-        FrameContent::Shape { connector, .. } => [!connector, true, true, !connector],
-        FrameContent::Picture { .. } => [true; 4],
-        FrameContent::Group { .. } => [false, false, true, false],
-        _ => [false; 4],
+        FrameContent::Shape { connector, .. } => [!connector, true, true],
+        FrameContent::Picture { .. } => [true; 3],
+        FrameContent::Group { .. } => [false, false, true],
+        _ => [false; 3],
     }
 }
 
@@ -73,9 +70,7 @@ impl SlidesView {
         let c = text::cascade(&self.doc, &self.art, slide, f);
         let own_style = f.origin.get().and_then(|o| o.child(ns::P, "style"));
         for (from, part) in c.sp_prs.iter().zip(&c.sp_parts).rev() {
-            for (slot, reference) in
-                [(SP_PR[2], "fillRef"), (SP_PR[3], "lnRef"), (SP_PR[4], "effectRef"), (SP_PR[5], "effectRef"), (SP_PR[6], "effectRef")]
-            {
+            for (slot, reference) in [(SP_PR[2], "fillRef"), (SP_PR[3], "lnRef"), (SP_PR[4], "effectRef")] {
                 // The shape's own style is nearer.
                 let styled = own_style.and_then(|s| s.child(ns::A, reference)).is_some_and(|e| e.attr("idx") != Some("0"));
                 let is = |e: &&Element| e.in_ns(ns::A) && slot.contains(&e.local.as_str());
@@ -94,23 +89,15 @@ impl SlidesView {
         }
     }
 
-    /// How a frame looks in three dimensions.
-    pub(super) fn solid_look(&self, index: usize, id: u32) -> Option<SolidLook> {
-        let slide = self.slide(index)?;
-        let f = super::find_frame(&slide.frames, id).filter(|f| has(f)[3])?;
-        self.reading(slide, None, |reader, paint| Some(SolidLook::read(&self.full_props(slide, f, paint.theme()), reader)))
-    }
-
     fn looks_of(&self, slide: &Slide, f: &Frame) -> Looks {
         self.reading(slide, slide.relationship_part(), |reader, paint| {
             let props = self.full_props(slide, f, paint.theme());
-            let [fill, line, effects, solid] = has(f);
+            let [fill, line, effects] = has(f);
             let list = props.child(ns::A, "effectLst");
             Looks {
                 fill: fill.then(|| fill_in(&props).map_or(Some(FillLook::None), |el| FillLook::read(el, reader))).flatten(),
                 line: line.then(|| LineLook::read(props.child(ns::A, "ln").unwrap_or(&Element::new(ns::A, "ln")), reader)),
                 effects: effects.then(|| list.map_or_else(EffectsLook::default, |l| EffectsLook::read(l, reader))),
-                solid: solid.then(|| SolidLook::read(&props, reader)),
             }
         })
     }
@@ -137,7 +124,6 @@ impl SlidesView {
             line: alike(looks.iter().filter(|l| l.1[1]).map(|l| &l.0.line)),
             // A group's effects are the group's, and not of what's in it.
             effects: alike(looks.iter().filter(|l| l.1[2] && l.2).map(|l| &l.0.effects)),
-            solid: alike(looks.iter().filter(|l| l.1[3]).map(|l| &l.0.solid)),
         }
     }
 
@@ -164,7 +150,7 @@ impl SlidesView {
 
     /// Changes how a frame, and what's in it, looks. `None` when it can't be what `patch` says.
     fn dress(&self, slide: &Slide, f: &mut Frame, patch: &LooksPatch, top: bool, reader: &Reader, paint: &Paint) -> Option<()> {
-        let [fills, lines, effects, solids] = has(f);
+        let [fills, lines, effects] = has(f);
         let full = self.full_props(slide, f, paint.theme());
         let fill = match &patch.fill {
             Some(look) if fills => Some(look.write(fill_in(&full), reader)?),
@@ -185,26 +171,10 @@ impl SlidesView {
             let look = was.map_or_else(EffectsLook::default, |l| EffectsLook::read(l, reader));
             list = Some(patched(&look, patch)?.write(was, reader)?);
         }
-        let solid = match patch.solid.as_ref().filter(|_| solids) {
-            Some(patch) => {
-                let look = patched(&SolidLook::read(&full, reader), patch)?;
-                // What it would have without a look of its own.
-                let mut bare = f.clone();
-                change_props(&mut bare, &mut |props| props.clear(ns::A, &["scene3d", "sp3d"]));
-                let given = self.full_props(slide, &bare, paint.theme());
-                let inherits = given.elements().any(|e| matches!(e.local.as_str(), "scene3d" | "sp3d"));
-                look.write(&full, &mut full.clone(), inherits, reader)?;
-                Some((look, inherits))
-            }
-            None => None,
-        };
         let ink = patch.fill.as_ref().filter(|_| fills).and_then(|fill| self.ink_over(fill));
         let put = |props: &mut Element| {
             for el in [&fill, &line, &list].into_iter().flatten() {
                 props.place(el.clone(), SP_PR);
-            }
-            if let Some((look, inherits)) = &solid {
-                look.write(&full, props, *inherits, reader);
             }
         };
         if let FrameContent::Group { frames } = &mut f.content {
