@@ -1127,6 +1127,9 @@ function runTool(e: SheetsEngine, name: string, args: Args, author: string): Ans
           if (out && out.error) throw new ToolError(`${out.error}.`)
         }
         const why = restyled && e.changeTable(on, name || table.name, patch)
+        // Nothing of it stays, or its new name would.
+        if (why && alt) e.run({ cmd: 'tableAltText', name: name || table.name, alt: table.alt })
+        if (why && name) e.run({ cmd: 'renameTable', name, to: table.name })
         if (why) throw new ToolError(why.endsWith('.') ? why : `${why}.`)
       })
       return { text: `Changed the table: ${describeTable(named(name || table.name)!)}.` }

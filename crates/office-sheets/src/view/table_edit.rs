@@ -136,12 +136,19 @@ impl SheetsView {
             range.start.row = row;
             table.remove_attr("", "headerRowCount");
         } else {
-            let filtering = table.child(ns::X, "autoFilter").is_some_and(|f| f.elements().next().is_some());
+            // (Filter buttons that are off, and how it's sorted, are there too.)
+            let on = |c: &Element| c.is(ns::X, "filterColumn") && c.elements().next().is_some();
+            let filtering = table.child(ns::X, "autoFilter").is_some_and(|f| f.elements().any(on));
             if filtering {
                 return Err("Clear the table’s filter first".into());
             }
             if range.start.row == range.end.row {
                 return Err("The table has no other rows".into());
+            }
+            // Its columns' names are what comes back.
+            let said = |i: usize| crate::display(&self.doc, sheet, CellRef::new(row, range.start.col + i as u32));
+            if let Some(name) = names.iter().enumerate().find(|(i, n)| said(*i).trim() != n.trim()).map(|(_, n)| n) {
+                return Err(format!("The table still calls a column “{name}”. Type that over it first, as its header would come back so."));
             }
             range.start.row += 1;
             table.set_attr("", "headerRowCount", "0");
@@ -193,6 +200,9 @@ impl SheetsView {
                 column.set_attr("", "totalsRowFunction", if numbers { "sum" } else { "count" });
             }
             let at = CellRef::new(row, range.start.col + i as u32);
+            if !on {
+                self.keep_total(sheet, at, column, &called);
+            }
             let put = match (on, column.attr("totalsRowLabel"), column.attr("totalsRowFunction")) {
                 (true, Some(label), _) => Put::Text(label.to_string()),
                 (true, _, Some("custom")) => column.child(ns::X, "totalsRowFormula").map_or(Put::Nothing, |f| Put::Formula(f.text())),
@@ -204,6 +214,29 @@ impl SheetsView {
             out.push((at, put));
         }
         Ok(out)
+    }
+
+    /// Writes what a cell of a total row says now into its column, for the row to come back with.
+    fn keep_total(&self, sheet: usize, at: CellRef, column: &mut Element, table: &str) {
+        for k in ["totalsRowLabel", "totalsRowFunction"] {
+            column.remove_attr("", k);
+        }
+        column.remove_children(ns::X, "totalsRowFormula");
+        let name = column.attr("name").unwrap_or("").to_string();
+        if let Some(f) = crate::formula(&self.doc, sheet, at) {
+            let plain = |f: &str| f.replace(' ', "").to_uppercase();
+            let known = FUNCTIONS.iter().find(|(n, _)| subtotal(n, table, &name).is_some_and(|own| plain(&own) == plain(&f)));
+            column.set_attr("", "totalsRowFunction", known.map_or("custom", |k| k.0));
+            if known.is_none() {
+                let el = Element::new(ns::X, "totalsRowFormula").with_text(f);
+                column.place(el, &[&["calculatedColumnFormula"], &["totalsRowFormula"], &["xmlColumnPr"], &["extLst"]]);
+            }
+        } else {
+            let said = crate::display(&self.doc, sheet, at);
+            if !said.is_empty() {
+                column.set_attr("", "totalsRowLabel", said);
+            }
+        }
     }
 
     fn put_text(&mut self, sheet: usize, at: CellRef, value: Value) {
@@ -234,19 +267,13 @@ enum Put {
     Formula(String),
 }
 
+/// What a column's total can be, and the number SUBTOTAL has for it.
+const FUNCTIONS: [(&str, u32); 8] =
+    [("average", 101), ("countNums", 102), ("count", 103), ("max", 104), ("min", 105), ("stdDev", 107), ("sum", 109), ("var", 110)];
+
 /// The formula Excel has for a column's total (ISO 29500-1, 18.18.90): SUBTOTAL's, which leaves out rows a filter hides.
 fn subtotal(function: &str, table: &str, column: &str) -> Option<String> {
-    let number = match function {
-        "average" => 101,
-        "countNums" => 102,
-        "count" => 103,
-        "max" => 104,
-        "min" => 105,
-        "stdDev" => 107,
-        "sum" => 109,
-        "var" => 110,
-        _ => return None,
-    };
+    let number = FUNCTIONS.iter().find(|(name, _)| *name == function)?.1;
     let mut name = String::new();
     for c in column.chars() {
         // What a column's name has to have before it in a formula.
@@ -334,6 +361,53 @@ mod tests {
         assert!(table(&mut v).starts_with(r#"ref="B2:C4">"#));
         v.undo();
         assert_eq!(shows(&v, &["B5", "C5"]), ["Total", "13.0"]);
+    }
+
+    #[test]
+    fn a_total_row_comes_back_as_it_was() {
+        let mut v = sales();
+        set(&mut v, TablePatch { total: Some(true), ..Default::default() }).unwrap();
+        v.set_input(0, CellRef::parse("B5").unwrap(), "In all");
+        v.set_input(0, CellRef::parse("C5").unwrap(), "=SUM(C3:C4)*2");
+        set(&mut v, TablePatch { total: Some(false), ..Default::default() }).unwrap();
+        assert!(table(&mut v).contains(r#"totalsRowLabel="In all"/>"#));
+        assert!(table(&mut v).contains(r#"totalsRowFunction="custom"><totalsRowFormula>SUM(C3:C4)*2</totalsRowFormula>"#));
+        set(&mut v, TablePatch { total: Some(true), ..Default::default() }).unwrap();
+        assert_eq!(shows(&v, &["B5", "C5"]), ["In all", "10"]);
+        // A header someone typed over isn't what the table calls its column.
+        v.set_input(0, CellRef::parse("C2").unwrap(), "Sum");
+        assert!(set(&mut v, TablePatch { header: Some(false), ..Default::default() }).is_err());
+    }
+
+    #[test]
+    fn a_pivot_table_reads_a_table_without_headers() {
+        let mut v = sales();
+        let mut host = office_engine::measure::FixedMeasurer::default();
+        let mut ask = |v: &mut SheetsView, ask: &str| v.pivot(&mut host, ask);
+        let made = ask(&mut v, r#"{"ask":"create","sheet":0,"source":"Table1","to":null}"#);
+        assert!(made.contains("name"), "{made}");
+        set(&mut v, TablePatch { header: Some(false), ..Default::default() }).unwrap();
+        assert_eq!(ask(&mut v, r#"{"ask":"refreshAll"}"#), r#"{"left":[]}"#);
+        let name = serde_json::from_str::<Json>(&made).unwrap()["name"].as_str().unwrap().to_string();
+        let items = ask(
+            &mut v,
+            &format!(r#"{{"ask":"items","sheet":{},"name":"{name}","field":0}}"#, serde_json::from_str::<Json>(&made).unwrap()["sheet"]),
+        );
+        assert!(items.contains("Ada") && items.contains("Bo") && !items.contains("Who"), "{items}");
+    }
+
+    #[test]
+    fn icons_start_from_a_cell_that_moves() {
+        let mut v = sales();
+        let icons = r#"{"range":"C3:C4","kind":"iconSet","icons":{"set":"3Arrows","from":[{"kind":"num","value":"F1"},{"kind":"num","value":"9"}]}}"#;
+        let spec: Json = serde_json::from_str(icons).unwrap();
+        let mut rule = crate::rules::RuleSpec { range: "C3:C4".into(), kind: "iconSet".into(), ..Default::default() };
+        rule.icons = Some(serde_json::from_value(spec["icons"].clone()).unwrap());
+        v.set_conditional(0, None, &rule).unwrap();
+        v.shift_rows(0, 0, 1);
+        assert_eq!(v.conditional_rules(0)[0].spec.icons.as_ref().unwrap().from[0].value, "$F$2");
+        v.rename_sheet(0, "Data");
+        assert_eq!(v.conditional_rules(0)[0].spec.range, "C4:C5");
     }
 
     #[test]

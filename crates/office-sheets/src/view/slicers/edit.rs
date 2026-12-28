@@ -273,7 +273,8 @@ impl SheetsView {
                     values.into_iter().flatten().map(|v| v.label).filter(|label| keys.is_some_and(|keys| !keys.contains(label))).collect();
                 // Its filter buttons can be off, and the filter with them.
                 if xml.root.child(ns::X, "autoFilter").is_none() {
-                    let filter = Element::new(ns::X, "autoFilter").with_attr("", "ref", range.to_string());
+                    let rows = self.table_part_at(sheet, range.start).map_or(range, |(_, rows)| rows);
+                    let filter = Element::new(ns::X, "autoFilter").with_attr("", "ref", rows.to_string());
                     self.edit_part(&part, |root| root.children.insert(0, Node::Element(filter)));
                 }
                 let at = CellRef::new(range.start.row, range.start.col + column);

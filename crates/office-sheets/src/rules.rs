@@ -173,6 +173,29 @@ fn icons_of(el: &Element) -> Option<Icons> {
     Some(Icons { set, reverse: on("reverse", false), only: !on("showValue", true), from: from.collect() })
 }
 
+/// A formula whose cells don't move with the ones the rule is on, which is all Excel takes from where an icon shows.
+fn fixed(formula: &str) -> Result<String, &'static str> {
+    use crate::formula::Expr;
+    if let Some(at) = CellRef::parse(&formula.replace('$', "")) {
+        return Ok(format!("${}${}", CellRef::column_name(at.col), at.row + 1));
+    }
+    fn moves(e: &Expr) -> bool {
+        let part = |p: &crate::formula::RefPart| p.row.is_some() && !p.row_abs || p.col.is_some() && !p.col_abs;
+        match e {
+            Expr::Ref(r) => part(&r.start) || r.end.as_ref().is_some_and(part),
+            Expr::Neg(a) | Expr::Percent(a) => moves(a),
+            Expr::Binary(_, a, b) => moves(a) || moves(b),
+            Expr::Call(_, args) => args.iter().any(moves),
+            _ => false,
+        }
+    }
+    match crate::formula::parse(formula) {
+        Ok(e) if moves(&e) => Err("Write the formula’s cells with $, like $B$1"),
+        Ok(_) => Ok(formula.to_string()),
+        Err(_) => Err("That formula can't be read"),
+    }
+}
+
 /// The `iconSet` element for `icons`, in the extension's namespace for a rule that's there.
 fn icon_set(icons: &Icons, newer: bool) -> Result<Element, &'static str> {
     const XM: &str = "http://schemas.microsoft.com/office/excel/2006/main";
@@ -199,7 +222,7 @@ fn icon_set(icons: &Icons, newer: bool) -> Result<Element, &'static str> {
             ("percent" | "percentile", Some(n)) if (0.0..=100.0).contains(&n) => format_number(n),
             ("percent" | "percentile", _) => return Err("A percentage is a number from 0 to 100"),
             ("num", Some(n)) => format_number(n),
-            ("num" | "formula", _) if !value.is_empty() && crate::formula::parse(value).is_ok() => value.to_string(),
+            ("num" | "formula", _) if !value.is_empty() => fixed(value)?,
             _ => return Err("Type a number for each icon"),
         };
         let mut mark = el("cfvo").with_attr("", "type", &f.kind);
@@ -1070,7 +1093,7 @@ mod icon_tests {
     fn icons_are_written_as_excel_does() {
         let mut root = sheet("");
         set_rule(&mut root, None, &icons("3Arrows", &[("percent", "33"), ("num", "=B1")]), None).unwrap();
-        let rule = r#"<conditionalFormatting sqref="A1:A9"><cfRule type="iconSet" priority="1"><iconSet iconSet="3Arrows"><cfvo type="percent" val="0"/><cfvo type="percent" val="33"/><cfvo type="num" val="B1"/></iconSet></cfRule></conditionalFormatting>"#;
+        let rule = r#"<conditionalFormatting sqref="A1:A9"><cfRule type="iconSet" priority="1"><iconSet iconSet="3Arrows"><cfvo type="percent" val="0"/><cfvo type="percent" val="33"/><cfvo type="num" val="$B$1"/></iconSet></cfRule></conditionalFormatting>"#;
         assert!(root.to_xml_string().contains(rule), "{}", root.to_xml_string());
         for (set, from) in [
             ("3Arrows", &[("percent", "33")][..]),

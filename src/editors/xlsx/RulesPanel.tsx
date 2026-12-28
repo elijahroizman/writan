@@ -363,7 +363,7 @@ function RuleForm({ spec: initial, isNew, onSave, onCancel }: { spec: RuleSpec; 
             const put = (patch: Partial<typeof f>) => set({ icons: { ...icons, from: icons.from.map((x, j) => (j === i ? { ...x, ...patch } : x)) } })
             return (
               <div className="ed-pair" key={i}>
-                <TextField label={`Icon ${i + 2} from`} value={f.value} spellCheck={false} onChange={(e) => put({ value: e.currentTarget.value })} onKeyDown={(e) => keepKeys(e, () => onSave(spec))} />
+                <TextField label={`Icon ${i + 2} ${f.over ? 'over' : 'from'}`} value={f.value} spellCheck={false} onChange={(e) => put({ value: e.currentTarget.value })} onKeyDown={(e) => keepKeys(e, () => onSave(spec))} />
                 <SelectField value={f.kind} options={[{ value: 'percent', label: 'Percent' }, { value: 'num', label: 'Number' }, { value: 'percentile', label: 'Percentile' }, { value: 'formula', label: 'Formula' }]} onChange={(kind) => put({ kind })} />
               </div>
             )

@@ -2563,6 +2563,11 @@ pub(super) fn rename_sheet_references(sheet_index: usize, sheet: &mut Sheet, ren
     steps
 }
 
+/// The formula from where a color, bar or icon of conditional formatting starts, which is an attribute.
+fn threshold(el: &Element) -> Option<&str> {
+    el.attr("val").filter(|v| el.is(ns::X, "cfvo") && v.parse::<f64>().is_err())
+}
+
 pub(super) fn rewrite_formula_nodes(
     el: &mut Element,
     rewrite: &impl Fn(&str) -> Option<String>,
@@ -2576,6 +2581,10 @@ pub(super) fn rewrite_formula_nodes(
         return false;
     }
     let mut changed = false;
+    if let Some(next) = threshold(el).and_then(rewrite) {
+        el.set_attr("", "val", next);
+        changed = true;
+    }
     for child in el.elements_mut() {
         changed |= rewrite_formula_nodes(child, rewrite, is_formula);
     }
@@ -2586,7 +2595,7 @@ pub(super) fn any_formula_node(el: &Element, check: &impl Fn(&str) -> bool, is_f
     if is_formula(el) && el.elements().next().is_none() {
         return check(&el.text());
     }
-    el.elements().any(|child| any_formula_node(child, check, is_formula))
+    threshold(el).is_some_and(check) || el.elements().any(|child| any_formula_node(child, check, is_formula))
 }
 
 fn source_references_sheet(source: &Element, sheet_name: &str) -> bool {
@@ -3106,6 +3115,9 @@ fn shift_rules(s: &mut Sheet, target: &str, local: bool, axis: Axis, at: u32, n:
         let delta = own.as_deref().map_or(delta, rebase);
         if let Some(v) = el.attr("sqref").map(str::to_string) {
             el.set_attr("", "sqref", sqref(&v));
+        }
+        if let Some(f) = threshold(el).map(|f| formula(f, delta)) {
+            el.set_attr("", "val", f);
         }
         // `<x14:formula1>` holds its formula in an `<xm:f>`; only a leaf holds text to move.
         let leaf = el.elements().next().is_none();
