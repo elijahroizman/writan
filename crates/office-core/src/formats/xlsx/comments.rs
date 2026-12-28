@@ -430,19 +430,6 @@ pub fn merge_folded(was: &Element, now: Option<&Element>, live: &Element) -> Opt
 
 // ---- how a note looks ----
 
-/// A change to how some of a note's text looks. An empty color is the usual one.
-#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct NoteLook {
-    pub bold: Option<bool>,
-    pub italic: Option<bool>,
-    pub underline: Option<bool>,
-    pub strike: Option<bool>,
-    pub font: Option<String>,
-    pub size: Option<f64>,
-    pub color: Option<String>,
-}
-
 /// How a note's box is shown.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NoteBox {
@@ -531,19 +518,6 @@ pub fn set_anchor(note: &mut Element, anchor: [i64; 8]) {
     keep_shape(note, &shape);
 }
 
-/// Fills a note's box with a color, `RRGGBB`.
-pub fn set_fill(note: &mut Element, rgb: &str) {
-    let Some(mut shape) = shape_of(note) else { return };
-    let color = format!("#{}", rgb.trim_start_matches('#').to_lowercase());
-    shape.remove_attr("", "filled");
-    shape.set_attr("", "fillcolor", &color);
-    if let Some(fill) = shape.child_mut(VML, "fill") {
-        fill.attrs.retain(|a| a.is_ns_decl());
-        fill.set_attr("", "color2", color);
-    }
-    keep_shape(note, &shape);
-}
-
 /// A note's text in parts, each with how it looks, from the name Excel puts first on. The number is how
 /// many of its bytes that name takes.
 pub fn note_runs(note: &Element) -> (Vec<crate::model::Run>, usize) {
@@ -574,100 +548,6 @@ pub fn usual_text(note: &Element) -> Option<usize> {
         }
     }
     Some(before)
-}
-
-/// What a note's text looks like when nothing says.
-fn usual_look() -> Element {
-    let mut look = x("rPr");
-    for (name, attr, val) in [("sz", "val", "9"), ("color", "indexed", "81"), ("rFont", "val", "Tahoma"), ("family", "val", "2")] {
-        look.push(x(name).with_attr("", attr, val));
-    }
-    look
-}
-
-fn change_look(look: &mut Element, to: &NoteLook) {
-    for (name, on) in [("strike", to.strike), ("u", to.underline), ("i", to.italic), ("b", to.bold)] {
-        if let Some(on) = on {
-            look.remove_children(ns::X, name);
-            if on {
-                look.children.insert(0, Node::Element(x(name)));
-            }
-        }
-    }
-    let mut set = |name: &str, attr: &str, val: String| {
-        let new = Node::Element(x(name).with_attr("", attr, val));
-        match look.children.iter_mut().find(|n| matches!(n, Node::Element(e) if e.local == *name)) {
-            Some(was) => *was = new,
-            None => look.children.push(new),
-        }
-    };
-    if let Some(size) = to.size {
-        set("sz", "val", size.clamp(1.0, 409.0).to_string());
-    }
-    match to.color.as_deref().map(|c| c.trim_start_matches('#')) {
-        Some("") => set("color", "indexed", "81".into()),
-        Some(rgb) => set("color", "rgb", format!("FF{}", rgb.to_uppercase())),
-        None => {}
-    }
-    if let Some(font) = &to.font {
-        set("rFont", "val", font.clone());
-        // What kind of font and letters the one before had.
-        for name in ["family", "charset", "scheme"] {
-            look.remove_children(ns::X, name);
-        }
-    }
-}
-
-/// Changes how a note's text looks from byte `from` to `to`.
-pub fn format_note(note: &mut Element, from: usize, to: usize, look: &NoteLook) {
-    let mut rich = note.attr("rich").and_then(markup).filter(|r| r.elements().any(|e| e.local == "r")).unwrap_or_else(|| {
-        let run = x("r").with_child(usual_look()).with_child(text_el(&own_text(note)));
-        x("text").with_child(run)
-    });
-    let mut at = 0;
-    let mut out: Vec<Node> = Vec::new();
-    for node in std::mem::take(&mut rich.children) {
-        let run = match node {
-            Node::Element(run) if run.local == "r" => run,
-            // Phonetic text says where in the runs it goes.
-            other => {
-                out.push(other);
-                continue;
-            }
-        };
-        let text = super::props::unescape(&run.child(ns::X, "t").map(Element::text).unwrap_or_default());
-        let (start, end) = (at, at + text.len());
-        at = end;
-        let (a, b) = (from.clamp(start, end) - start, to.clamp(start, end) - start);
-        for (part, changes) in [(0..a, false), (a..b, true), (b..text.len(), false)] {
-            let Some(said) = text.get(part).filter(|t| !t.is_empty()) else { continue };
-            let mut run = run.clone();
-            if let Some(t) = run.child_mut(ns::X, "t") {
-                *t = text_el(said);
-            }
-            if changes {
-                if run.child(ns::X, "rPr").is_none() {
-                    run.children.insert(0, Node::Element(usual_look()));
-                }
-                if let Some(rpr) = run.child_mut(ns::X, "rPr") {
-                    change_look(rpr, look);
-                }
-            }
-            // One that looks like the one before goes on with it.
-            let before = out.last_mut().and_then(|n| if let Node::Element(e) = n { Some(e) } else { None });
-            let alike = |a: &Element, b: &Element| match (a.child(ns::X, "rPr"), b.child(ns::X, "rPr")) {
-                (Some(a), Some(b)) => a.same_content(b),
-                (a, b) => a.is_none() && b.is_none(),
-            };
-            match before.filter(|b| b.local == "r" && alike(b, &run)).and_then(|b| b.child_mut(ns::X, "t")) {
-                Some(t) => *t = text_el(&format!("{}{said}", super::props::unescape(&t.text()))),
-                None => out.push(Node::Element(run)),
-            }
-        }
-    }
-    rich.children = out;
-    note.set_attr("", "rich", rich.to_xml_string());
-    in_order(note);
 }
 
 /// A note as a comment, which people can answer.

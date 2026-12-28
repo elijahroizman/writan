@@ -97,12 +97,6 @@
   font-size: 12px;
 }
 
-.note-tools {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
 .comment-reply {
   display: flex;
   flex-direction: column;

@@ -97,7 +97,6 @@ export function CommentCard({
   onEdit,
   canEdit,
   text,
-  tools,
   note,
   editing: asked,
 }: {
@@ -115,9 +114,8 @@ export function CommentCard({
   onReply?: (text: string, author: string) => void
   onEdit?: (text: string, replyId?: string) => void
   canEdit?: (post: Post) => boolean
-  /** The comment's text when it's formatted, and what formats it. */
+  /** The comment's formatted text, when present. */
   text?: ReactNode
-  tools?: ReactNode
   /** More about the thread, under what it says. */
   note?: ReactNode
   /** Someone asked to change it. New each time. */
@@ -159,7 +157,6 @@ export function CommentCard({
           <span className="comment-reaction" key={emoji} title={by.join(', ')}>{emoji} {by.length}</span>
         ))}
         {!replyId && note}
-        {!replyId && active && tools}
       </>
     )
   return (
