@@ -32,6 +32,7 @@ mod refs;
 mod resolve;
 mod section_edit;
 mod section_make;
+mod shape_make;
 mod state;
 mod style_edit;
 mod style_make;
@@ -356,6 +357,8 @@ pub struct WordView {
     pub(crate) style_index: style_ref::StyleRefs,
     /// The drawing selected last (see [`drawing_edit`]).
     pub(crate) picked: Option<DrawingId>,
+    /// Which of what's in it is picked, for a group: the child to take at each level from its content.
+    pub(crate) picked_in: Vec<usize>,
     /// The box whose text is being edited, and every one that was, which undo goes back to.
     pub(crate) open: Option<box_text::OpenBox>,
     pub(crate) box_places: Vec<box_text::BoxPlace>,
@@ -951,6 +954,7 @@ impl WordView {
             styles_version: 0,
             change_styles: Vec::new(),
             picked: None,
+            picked_in: Vec::new(),
             open: None,
             box_places: Vec::new(),
             last_area: None,
@@ -3508,6 +3512,8 @@ mod refs_tests;
 mod rows_tests;
 #[cfg(test)]
 mod section_tests;
+#[cfg(test)]
+mod shape_tests;
 #[cfg(test)]
 mod style_tests;
 #[cfg(test)]

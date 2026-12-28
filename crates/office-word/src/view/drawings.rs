@@ -1250,6 +1250,14 @@ pub(super) fn each_raw_in(blocks: &[Block], f: &mut dyn FnMut(&Element)) {
     }
 }
 
+/// The highest place in the stack of drawings one in some markup has, if that's more than `top`.
+pub(super) fn top_order(el: &Element, top: &mut u64) {
+    if el.is(ns::WP, "anchor") {
+        *top = (*top).max(el.attr("relativeHeight").and_then(|v| v.parse().ok()).unwrap_or(0));
+    }
+    el.elements().for_each(|e| top_order(e, top));
+}
+
 /// The highest id a drawing in some markup has, if that's higher than `last`.
 pub(super) fn last_id(el: &Element, last: &mut u32) {
     if el.is(ns::WP, "docPr") {

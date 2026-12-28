@@ -11,16 +11,14 @@ import { ANIMATE_SLIDE, animateSlide, animationLines } from './animations'
 import { ALT, altArg, altNow, type Answer, type Args, bool, BOX, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, int, need, num, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
 import { boxesLike } from '../../check/titles'
 import { tableOf } from '../../editors/pptx/chartKinds'
-import { SHAPE_GROUPS } from '../../editors/shapes/shapes'
 import { draw, type Mark, naturalSize } from './picture'
-import { BACKGROUND_ARG, fillArg, LOOK_ARGS, looksArg } from './looks'
+import { BACKGROUND_ARG, fillArg, KIND, LOOK_ARGS, looksArg, presetOf } from './looks'
 import { pictureBytes, pictureType, scaledPicture } from './pictures'
 
 const slide = { type: ['integer', 'string'], description: 'From 1, or the name of a layout or master.' }
 const number = { type: 'integer', description: 'From 1.' }
 const shape = { type: 'string', description: 'Its id, like "4".' }
 const shapes = { type: 'array', items: { type: 'string' }, description: 'Ids, like ["4", "7"].' }
-const KIND = 'rectangle, rounded rectangle, oval, triangle, diamond, star, arrow, line, or any other of Office’s preset shapes by its name in the file, like "hexagon", "chevron", "wedgeRoundRectCallout", "flowChartDecision" or "bentConnector3".'
 const cropSides = {
   left: { type: 'number', description: 'The share to crop, 0 to under 1.' },
   top: { type: 'number', description: 'The share to crop.' },
@@ -793,27 +791,6 @@ function textPatch(args: Args): TextPatch {
     p.align = align
   }
   return p
-}
-
-const SHAPES: Record<string, string> = {
-  rectangle: 'rect',
-  square: 'rect',
-  'rounded rectangle': 'roundRect',
-  oval: 'ellipse',
-  circle: 'ellipse',
-  star: 'star5',
-  arrow: 'rightArrow',
-}
-
-/** The preset an agent means, by DrawingML's name for it, Office's, or a plain word. */
-function presetOf(e: SlidesEngine, kind: string): string {
-  const same = (name: string) => name.toLowerCase() === kind.trim().toLowerCase()
-  const found =
-    Object.entries(SHAPES).find(([word]) => same(word))?.[1] ??
-    Object.keys(JSON.parse(e.doc.shapeOutlines(9, 9))).find(same) ??
-    SHAPE_GROUPS.flatMap((g) => g.shapes).find((s) => same(s.label))?.preset
-  if (!found) throw new ToolError(`Writan has no shape “${kind}”. Give ${KIND}`)
-  return found
 }
 
 /** Width and height the agent gave, checked before anything changes. A line can be 0 one way. */

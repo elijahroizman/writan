@@ -19,6 +19,7 @@ use serde_json::Value;
 use super::border_art;
 use super::drawings::Shapes;
 use super::resolve::resolved_latex_spec;
+use super::shape_make::ShapeDraft;
 use super::vml;
 use super::{
     CellsDraft, FieldsUpdated, LayoutDraft, ListDraft, ParaFormat, RefDraft, StoryId, StyleDraft, TableOp, TableStyleDraft, WordView,
@@ -247,6 +248,25 @@ on_demand! {
         view.add_watermark_picture(bytes, kind)
     }
 
+    /// Changes the selected drawing, or puts a new one in, as `draft` (a [`ShapeDraft`]) says. Says whether it could.
+    fn edit_shape(view: &mut WordView, host: &mut dyn Measurer, draft: &Value) -> bool, else false;
+    {
+        let Ok(draft) = serde_json::from_value::<ShapeDraft>(draft.clone()) else { return false };
+        view.save_shape(host, &draft)
+    }
+
+    /// The selected drawing's wrapping and look, as JSON.
+    fn read_shape(view: &WordView) -> Option<String>, else None;
+    {
+        view.shape_info()
+    }
+
+    /// Every preset shape's outline in a box, as JSON.
+    fn outlines(w: f64, h: f64) -> Option<String>, else None;
+    {
+        serde_json::to_string(&office_engine::geometry::outlines(w, h)).ok()
+    }
+
     /// Captions, cross-references, bookmarks and tables of figures, as `draft` (a [`RefDraft`]) says. Says whether it could.
     fn edit_references(view: &mut WordView, host: &mut dyn Measurer, draft: &Value) -> bool, else false;
     {
@@ -382,6 +402,18 @@ pub fn add_watermark_picture(view: &mut WordView, bytes: Vec<u8>, kind: &str) ->
 }
 
 /// The same for captions, cross-references, bookmarks and fields.
+pub fn change_shape(view: &mut WordView, host: &mut dyn Measurer, draft: &Value) -> bool {
+    edit_shape(view, host, draft)
+}
+
+pub fn shape_info(view: &WordView) -> Option<String> {
+    read_shape(view)
+}
+
+pub fn shape_outlines(w: f64, h: f64) -> Option<String> {
+    outlines(w, h)
+}
+
 pub fn change_references(view: &mut WordView, host: &mut dyn Measurer, draft: &Value) -> bool {
     edit_references(view, host, draft)
 }
