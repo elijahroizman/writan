@@ -320,7 +320,11 @@ fn selected_cells_get_a_fill_and_text_of_their_own() {
         select(v, from, to);
         v.set_text_sel(v.sel.editing.as_ref().unwrap().sel.clone());
     };
-    let look = |v: &SlidesView| serde_json::to_value(v.cells_look().unwrap()).unwrap();
+    let look = |v: &SlidesView| {
+        let mut look = serde_json::to_value(v.cells_look().unwrap()).unwrap();
+        look["text"] = v.selected_text().unwrap();
+        look
+    };
     // The style's own first: white and bold on the header.
     select(&mut v, (0, 0), (0, 2));
     let header = look(&v);
@@ -364,7 +368,7 @@ fn selected_cells_get_a_fill_and_text_of_their_own() {
 fn a_caret_in_a_cell_changes_only_what_is_typed_next() {
     let mut v = table();
     v.set_text_sel(Selection::caret(Pos::new(Path(vec![0, 1, 1, 0]), 2)));
-    let bold = |v: &SlidesView| v.cells_look().unwrap().text.unwrap().bold;
+    let bold = |v: &SlidesView| v.selected_text().unwrap()["bold"] == true;
     let set = |v: &mut SlidesView, patch| v.text_style(&serde_json::from_value(patch).unwrap());
     set(&mut v, json!({ "bold": true, "color": "#FF0000" }));
     v.insert_text("b");

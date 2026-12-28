@@ -66,7 +66,7 @@ try {
   check('a cell can be split again', !/gridSpan|rowSpan/.test(await xml()), (await xml()).match(/<a:tc[^>]*>/g)?.join(''))
   await drag([0, 0], [1, 1])
   // Their fill and their text, from the controls shapes have.
-  const cells = () => page.evaluate(() => JSON.parse(window.__slides.doc.tableCells()))
+  const cells = () => page.evaluate(() => ({ ...JSON.parse(window.__slides.doc.tableCells()), text: JSON.parse(window.__slides.doc.selectedText()) }))
   const section = (name) => page.locator('.section').filter({ has: page.locator('.section-title', { hasText: new RegExp(`^${name}$`) }) }).first()
   await section('Table').locator('.field').filter({ hasText: 'Cell fill' }).locator('select').selectOption({ label: 'Color' })
   await section('Table').getByRole('button', { name: 'Theme colors' }).first().click()
