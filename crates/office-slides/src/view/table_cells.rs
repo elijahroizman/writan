@@ -195,6 +195,8 @@ fn merge(t: &mut Table, cells: &Cells, given: Given) {
     });
     let is_said = [0, 1, 2, 3].map(|side| cells.along(side).iter().any(|&at| said(t, at, side).or(said(t, owner(t, at), side)).is_some()));
     let mut all = Vec::new();
+    // With nothing in any of them, the first one still says how text there looks.
+    let empty = Some(t.rows[lead.0].cells[lead.1].blocks.clone()).filter(|b| !b.is_empty()).unwrap_or_else(blank);
     for at in cells.all() {
         let cell = &mut t.rows[at.0].cells[at.1];
         let own = std::mem::replace(&mut cell.blocks, blank());
@@ -205,9 +207,7 @@ fn merge(t: &mut Table, cells: &Cells, given: Given) {
     }
     let cell = &mut t.rows[lead.0].cells[lead.1];
     (cell.row_span, cell.col_span) = ((cells.rows.1 - lead.0 + 1) as u32, (cells.cols.1 - lead.1 + 1) as u32);
-    if !all.is_empty() {
-        cell.blocks = all;
-    }
+    cell.blocks = if all.is_empty() { empty } else { all };
     // The style draws a side that nothing is said of, if it still draws it the same.
     let now = given(t, lead);
     let around = std::array::from_fn(|side| {
@@ -326,7 +326,9 @@ impl SlidesView {
                 let place =
                     |p: &Pos| p.path.cell().map(|(_, r, c)| (r as usize, c as usize)).filter(|at| at.0 <= all.rows.1 && at.1 <= all.cols.1);
                 let (_, at) = (place(&e.sel.anchor)?, place(&e.sel.focus)?);
-                match pos::cells_between(&[Block::Table(table.clone())], &e.sel.anchor.path, &e.sel.focus.path) {
+                let apart = e.sel.anchor.path.cell() != e.sel.focus.path.cell();
+                let between = || pos::cells_between(&[Block::Table(table.clone())], &e.sel.anchor.path, &e.sel.focus.path);
+                match apart.then(between).flatten() {
                     Some([a, b]) => Cells { rows: (a.1, b.1), cols: (a.2, b.2) },
                     None => merged(table, owner(table, at)),
                 }
