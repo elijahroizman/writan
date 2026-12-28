@@ -660,15 +660,27 @@ impl WordView {
 
     /// Whether something cites the source that goes by `id`, a citation that's deleted with tracking too.
     fn source_used(&self, id: &str) -> bool {
-        fn cites(e: &Element, tag: &str) -> bool {
-            let code = matches!(e.local.as_str(), "instrText" | "delInstrText").then(|| e.text());
-            code.is_some_and(|c| c.split_whitespace().any(|w| w.eq_ignore_ascii_case(tag))) || e.elements().any(|e| cites(e, tag))
+        // The codes of a paragraph's fields, each a run or several, or an attribute.
+        fn codes(e: &Element, out: &mut String) {
+            match e.local.as_str() {
+                "instrText" | "delInstrText" => out.push_str(&e.text()),
+                "fldChar" => out.push(' '),
+                "fldSimple" => out.extend([" ", e.attr_ns(ns::W, "instr").unwrap_or_default(), " "]),
+                _ => {}
+            }
+            e.elements().for_each(|e| codes(e, out));
         }
         let Some(tag) = id.strip_prefix(crate::sources::SOURCE).filter(|t| !t.is_empty()) else { return false };
         let mut used = false;
         for story in self.stories() {
             super::fields::each_para(self.blocks(story), &mut Vec::new(), &mut |_, p| {
-                used |= p.content.iter().any(|i| matches!(i, Inline::Raw { xml } if cites(xml, tag)));
+                let mut all = String::new();
+                for i in &p.content {
+                    if let Inline::Raw { xml } = i {
+                        codes(xml, &mut all);
+                    }
+                }
+                used |= all.split_whitespace().any(|w| w.eq_ignore_ascii_case(tag));
             });
         }
         used
