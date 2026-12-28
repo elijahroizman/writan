@@ -9,6 +9,7 @@ import { Steps } from '../Steps'
 import { drawn } from './AnimationsSection'
 import { drawnPath, movedHandle, movedPath, movedPoint, readPath, simplified, splitLeg, withoutPoint, writePath, type Path, type Point } from './motionPath'
 import { pickedRow, rowsOf, type AnimatingProps, type Row } from './rows'
+import { quiet } from './sounds'
 import { slideSteps, stepDuration, type AnimationStep } from './steps'
 import './animations.css'
 
@@ -264,6 +265,7 @@ function Playing({ engine, index, revision, list, at: { left, top, px }, run, on
   const done = progress.run === run ? progress.done : 1
   const end = useRef(onEnd)
   end.current = onEnd
+  useEffect(() => quiet, [])
   const asked = useRef({ run, index, revision })
   useEffect(() => {
     if (asked.current.run !== run) asked.current = { run, index, revision }

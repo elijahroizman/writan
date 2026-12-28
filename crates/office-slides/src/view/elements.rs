@@ -88,6 +88,9 @@ pub struct Element {
     /// A placeholder still where its layout puts it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub from_layout: bool,
+    /// A SmartArt diagram with shapes that can be animated one by one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub diagram: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<Element>,
     /// The picture's media, for cropping.
@@ -198,6 +201,7 @@ fn element(d: &mut Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map, part: Optio
         FrameContent::Raw { .. } if d.graphics.is_chart(d.doc, part, &f.content) => "chart",
         FrameContent::Raw { .. } => "other",
     };
+    let diagram = matches!(&f.content, FrameContent::Raw { xml, .. } if xml.path(ns::A, &["graphic", "graphicData"]).is_some_and(office_core::formats::diagram::is_diagram));
     let shape_look = match &f.content {
         FrameContent::Shape { .. } => {
             let c = text::cascade_with(d.doc, sctx.art_layout, sctx.art_master, f);
@@ -312,6 +316,7 @@ fn element(d: &mut Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map, part: Optio
         text: f.paragraphs().iter().map(|p| p.plain_text()).collect::<Vec<_>>().join("\n"),
         placeholder: f.placeholder.as_ref().map(|p| p.kind.clone().unwrap_or_else(|| "body".into())),
         from_layout: f.placeholder.is_some() && f.shape.xfrm.is_none(),
+        diagram,
         children,
         media,
         crop,

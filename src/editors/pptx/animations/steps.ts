@@ -1,11 +1,11 @@
 // What each click of a slideshow plays: a slide's animations (engine.animations) put on a timeline.
 
-import type { AnimationSequence, SlideEffect } from '../../../engine/slides/engine'
+import type { AnimationSequence, AnimationSound, SlideEffect } from '../../../engine/slides/engine'
 import { readEffect, type Motion } from './markup'
 
 /** An effect in a step. */
 export interface PlayedEffect {
-  /** What it's on: a frame (`"7"`), or one paragraph of its text (`"7/p1"`). */
+  /** What it's on: a frame (`"7"`), one paragraph of its text (`"7/p1"`) or one part of a chart (`"7/s0"`). */
   target: string
   class: string
   /** When it starts, from when its step does, and how long it takes, in milliseconds. */
@@ -14,6 +14,7 @@ export interface PlayedEffect {
   /** How many times it plays, 0 for until the next click. */
   repeat: number
   motion: Motion
+  sound?: AnimationSound
   /** Its text's words or letters play one after another, from the first to the last in `spread` milliseconds more. */
   pieces?: { by: 'words' | 'letters'; spread: number; backwards: boolean }
 }
@@ -44,9 +45,31 @@ function played(e: SlideEffect, at: number): PlayedEffect[] {
   if (!e.frame || !['entr', 'exit', 'emph', 'path'].includes(e.class)) return []
   const motion = readEffect(e.markup)
   const one = { class: e.class, at: at + e.delayMs, duration: e.durationMs * (motion.reverses ? 2 : 1), repeat: e.repeat, motion, pieces: e.pieces && { by: e.pieces, spread: e.spreadMs ?? 0, backwards: /<p:iterate[^>]*backwards="(1|true)"/.test(e.markup) } }
-  if (!e.paragraphs) return [{ ...one, target: e.frame }]
+  const sound = e.sound
+  if (!e.paragraphs) return [{ ...one, sound, target: e.part ? `${e.frame}/${e.part}` : e.frame }]
   const [from, to] = e.paragraphs
-  return Array.from({ length: Math.min(1000, to - from + 1) }, (_, i) => ({ ...one, target: `${e.frame}/p${from + i}` }))
+  return Array.from({ length: Math.min(1000, to - from + 1) }, (_, i) => ({ ...one, sound: i ? undefined : sound, target: `${e.frame}/p${from + i}` }))
+}
+
+const NS = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+const at = (attribute: string) => `<p:cBhvr><p:cTn dur="1" fill="hold"/><p:attrNameLst><p:attrName>${attribute}</p:attrName></p:attrNameLst></p:cBhvr>`
+const dims = (color: string) => `<p:cTn ${NS} fill="hold"><p:childTnLst><p:animClr clrSpc="rgb" dir="cw">${at('ppt_c')}<p:to><a:${/^[0-9a-f]{6}$/i.test(color) ? 'srgbClr' : 'schemeClr'} val="${color}"/></p:to></p:animClr></p:childTnLst></p:cTn>`
+
+/** Hides a shape at `at`. */
+export const hiding = (target: string, at: number): PlayedEffect => {
+  const time = { delay: 0, duration: 1, accelerate: 0, decelerate: 0, reverses: false, repeat: 1, holds: true, warp: null }
+  return { target, class: 'exit', at, duration: 1, repeat: 1, motion: { ...time, behaviors: [{ ...time, does: 'set', attribute: 'style.visibility', to: 'hidden' }] } }
+}
+
+/** What becomes of what an effect was on, as an effect of its own that takes a moment. */
+function follows(e: SlideEffect, all: PlayedEffect[]): { now: PlayedEffect[]; next: PlayedEffect[] } {
+  const after = e.after
+  if (!after || after.do === 'none') return { now: [], next: [] }
+  // One that repeats until the next click ends with that.
+  if (after.do === 'hide' && e.repeat) return { now: all.map((p) => hiding(p.target, p.at + lastsPlayed(p))), next: [] }
+  if (after.do !== 'dim') return { now: [], next: all.map((p) => hiding(p.target, 0)) }
+  const motion = readEffect(dims(after.color))
+  return { now: [], next: all.map((p) => ({ target: p.target, class: 'emph', at: 0, duration: 1, repeat: 1, motion })) }
 }
 
 /** The steps of one sequence. */
@@ -55,12 +78,18 @@ function stepsOf({ trigger, effects }: AnimationSequence): AnimationStep[] {
   // When what starts together now does, and when all of it has finished.
   let start = 0
   let end = 0
+  // What the next click does to what came before.
+  let next: PlayedEffect[] = []
   effects.forEach((e, i) => {
     if (i === 0 || e.start === 'click') {
-      out.push({ auto: e.start !== 'click' && !trigger, effects: [], trigger })
+      out.push({ auto: e.start !== 'click' && !trigger, effects: next, trigger })
+      next = []
       start = end = 0
     } else if (e.start === 'after') start = end
-    out[out.length - 1].effects.push(...played(e, start))
+    const all = played(e, start)
+    const after = follows(e, all)
+    out[out.length - 1].effects.push(...all, ...after.now)
+    next.push(...after.next)
     end = Math.max(end, start + e.delayMs + lasts(e))
   })
   return out
