@@ -64,7 +64,7 @@ import { AltTextSection, finishAltText } from '../AltText'
 import { CheckSection } from '../../check/CheckSection'
 import type { CommentEditor } from '../../engine/word/comments'
 import { commentEditor } from '../../engine/word/comments'
-import type { ControlKind, WordEngine } from '../../engine/word/engine'
+import type { ControlKind, Restriction, WordEngine } from '../../engine/word/engine'
 import { wordPdfSnapshot } from '../../engine/word/pdf'
 import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
 import { LinkExcelModal } from '../../links/LinkExcelModal'
@@ -183,6 +183,14 @@ export default function DocxTab({ tab, active }: EditorProps) {
   )
 }
 
+/** What a restricted document still lets people do. */
+const RESTRICTED: Record<Restriction, string> = {
+  readOnly: 'This document is only for reading.',
+  comments: 'This document only takes comments.',
+  trackedChanges: 'This document only takes tracked changes.',
+  forms: 'Only the form in this document can be filled in.',
+}
+
 /** What to do instead of typing in what's picked. */
 const PICKED: Partial<Record<ControlKind, string>> = { checkBox: 'Click the box to check it.', dropDown: 'Pick one of its choices instead.', picture: 'Choose another picture in the inspector.' }
 
@@ -250,7 +258,7 @@ function DocxWorkbench({
   const refused = useWordSelector((e) => e.state.refused, 0)
   const refusals = useRef(refused)
   useEffect(() => {
-    if (refused > refusals.current) noteLeft(tab.id, 'That can’t be changed', (editor?.state.control && !editor.state.control.locked && PICKED[editor.state.control.kind]) || 'It’s locked in this document.')
+    if (refused > refusals.current) noteLeft(tab.id, 'That can’t be changed', (editor?.state.control && !editor.state.control.locked && PICKED[editor.state.control.kind]) || (editor?.state.restriction && RESTRICTED[editor.state.restriction.kind]) || 'It’s locked in this document.')
     refusals.current = refused
   }, [refused, tab.id, editor])
   const totalPages = useEditorState((s) => s.page?.total ?? 0)
@@ -927,6 +935,7 @@ function Inspector({
   const hasSelection = useHasSelectedText()
   const headerFooter = useHeaderFooterState()
   const inBox = useWordSelector((e) => e.state.textBox, false)
+  const canComment = useWordSelector((e) => !['readOnly', 'forms'].includes(e.state.restriction?.kind ?? ''), true)
   const inControl = useWordSelector((e) => !!e.state.control, false)
   const mathTag = useEditorState((s) => s.mathTag)
   const indents = useParaIndents()
@@ -1266,7 +1275,7 @@ function Inspector({
           </>
         ),
         comments: (
-          <CommentsSection store={comments} editor={host} canAdd={hasSelection}>
+          <CommentsSection store={comments} editor={host} canAdd={hasSelection} canComment={canComment}>
             <TrackedChanges />
           </CommentsSection>
         ),

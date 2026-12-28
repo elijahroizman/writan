@@ -16,6 +16,7 @@ pub mod cite;
 mod collate;
 mod glossary;
 pub mod numbering;
+pub mod restriction;
 pub mod revisions;
 pub mod sections;
 mod sources;
@@ -30,6 +31,7 @@ use office_core::xml::{ns, Element, Node, XmlDoc};
 use office_core::{Layer, Result};
 
 pub use numbering::{ListKind, Numbering};
+pub use restriction::Restriction;
 pub use revisions::{Revision, RevisionKind};
 pub use sections::Section;
 pub use stories::{Comment, Note, NoteKind, Story, StoryKind};
@@ -57,6 +59,10 @@ pub struct Word {
     track_revisions: bool,
     /// [`Word::track_revisions`] was changed, so the settings are written again.
     track_changed: bool,
+    /// What people may do with the document (`w:documentProtection`, see [`restriction`]).
+    protection: Option<Element>,
+    /// It was changed, so the settings are written again.
+    protection_changed: bool,
     /// Even pages have headers and footers of their own, once that's changed here.
     pub(crate) even_headers: Option<bool>,
     /// The sources citations are made from (`b:Sources`), once they're changed here.
@@ -184,7 +190,10 @@ impl Layer for Words {
             };
             word.numbering_xml = part(kind::NUMBERING)?.map(|n| (*n).clone());
             word.numbering = word.numbering_xml.as_ref().map(Numbering::parse).unwrap_or_default();
-            word.track_revisions = part(kind::SETTINGS)?.and_then(|s| s.root.child(ns::W, "trackRevisions").map(on_off)).unwrap_or(false);
+            if let Some(settings) = part(kind::SETTINGS)? {
+                word.track_revisions = settings.root.child(ns::W, "trackRevisions").is_some_and(on_off);
+                word.protection = settings.root.child(ns::W, "documentProtection").cloned();
+            }
         } else {
             word.styles = Styles::parse(&default_styles());
         }
@@ -233,6 +242,14 @@ impl Layer for Words {
                 settings.clear(ns::W, &["trackRevisions"]);
                 if word.track_revisions {
                     settings.place(Element::new(ns::W, "trackRevisions"), SETTINGS_ORDER);
+                }
+            })?;
+        }
+        if word.protection_changed {
+            edit_settings(pkg, &main, &mut |settings| {
+                settings.clear(ns::W, &["documentProtection"]);
+                if let Some(el) = &word.protection {
+                    place_setting(settings, el.clone());
                 }
             })?;
         }

@@ -85,6 +85,9 @@ pub struct WordState {
     /// The content control the caret is in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub control: Option<super::ControlState>,
+    /// What the document lets people do with it, if that's not everything.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restriction: Option<super::RestrictionState>,
     /// Goes up when an edit isn't made because what it's in doesn't allow it.
     pub refused: u32,
 }
@@ -273,6 +276,7 @@ impl WordView {
             unsigned: !self.unsigned.borrow().is_empty(),
             markup: self.markup_shown(),
             control: self.control_state(),
+            restriction: self.restriction_state(),
             refused: self.refused(),
             ..Default::default()
         };

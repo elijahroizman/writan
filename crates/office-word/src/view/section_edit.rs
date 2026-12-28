@@ -121,7 +121,7 @@ impl WordView {
 
     /// Records steps made already, as one change.
     pub(super) fn record_steps(&mut self, steps: Vec<WStep>) {
-        if !steps.is_empty() {
+        if !steps.is_empty() && !self.refuse_steps(&steps) {
             self.shared_made(&steps);
             let here = (self.story, self.sel.clone());
             self.history.record(steps, here.clone(), here, None);

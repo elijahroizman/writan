@@ -771,12 +771,16 @@ impl Ids {
 impl WordView {
     /// Whether edits are recorded as tracked changes: the document's own setting.
     pub fn tracking(&self) -> bool {
-        word(&self.doc).is_some_and(|w| w.track_revisions())
+        word(&self.doc).is_some_and(|w| w.track_revisions()) || self.restriction() == Some(crate::Restriction::TrackedChanges)
     }
 
     /// Turns recording tracked changes on or off. It's the document's setting: saved with it,
     /// and shared with the other copies.
     pub fn set_tracking(&mut self, on: bool) {
+        if self.restriction().is_some() {
+            self.refused += 1;
+            return;
+        }
         if self.take_tracking(on) {
             self.shared_extra(json!({ "track": on }));
         }
