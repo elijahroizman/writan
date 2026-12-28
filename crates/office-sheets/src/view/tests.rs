@@ -166,7 +166,7 @@ fn workbook_formats_columns_and_sheets() {
     v.format(0, a1, &FormatPatch { bold: Some(true), fill: Some("FFFF00".into()), ..Default::default() });
     let info = v.cell_info(0, CellRef::new(0, 0));
     assert!(info.bold);
-    assert_eq!(info.fill.as_deref(), Some("FFFF00"));
+    assert_eq!(info.fill.as_deref(), Some("#FFFF00"));
     v.set_column_width(0, 0, Some(120.0));
     assert_eq!(v.grid(0).width(0), 120.0);
     v.shift_rows(0, 0, 1);

@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 
-use office_core::drawing::{Color, Rgb};
 use office_core::model::{Baseline, Document, Run, RunProps, Strike};
 use office_core::units::FontSize;
 use office_engine::measure::Measure;
@@ -150,7 +149,7 @@ pub(super) fn format(runs: &[Run], patch: &FormatPatch) -> Arc<[Run]> {
             p.size = Some(FontSize::from_points(size.clamp(1.0, 409.0)));
         }
         if let Some(c) = &patch.color {
-            p.color = Rgb::parse(c).map(Color::rgb);
+            p.color = super::fills::picked(c);
         }
         run
     };

@@ -6,11 +6,12 @@ import { Button, ColorField, IconButton, NumberField, SelectField, Switch } from
 import type { ThemeColors } from '../../lib/themeColors'
 import type { EffectsLook, FillLook, GradientLook, HeadLook, LineLook, PictureLook, TileLook } from '../../engine/looks'
 import { Act, ActGrid, BlockRow } from '../blocks'
-import { across, asSolidAs, DASHES, FROM, GRADIENTS, HEADS, HEAD_SIZES, mainColor, newGradient, opacityOf, PATTERNS, presetOf, REFLECTIONS, SHADOWS, withOpacity } from './looks'
+import { across, asSolidAs, CELL_PATTERNS, DASHES, FROM, GRADIENTS, HEADS, HEAD_SIZES, mainColor, newGradient, opacityOf, PATTERNS, presetOf, REFLECTIONS, SHADOWS, withOpacity } from './looks'
 import './looks.css'
 
-/** A color and how solid it is. */
-function Tint({ hex, label, theme, onChange }: { hex: string; label: string; theme?: ThemeColors; onChange: (hex: string) => void }) {
+/** A color and how solid it is, which one in a cell of Excel always is. */
+function Tint({ hex, label, theme, cell, onChange }: { hex: string; label: string; theme?: ThemeColors; cell?: boolean; onChange: (hex: string) => void }) {
+  if (cell) return <ColorField value={hex} label={label} theme={theme} onChange={(to) => onChange(`#${to}`)} />
   return (
     <div className="ed-pair end-wide tint">
       <ColorField value={hex} label={label} theme={theme} onChange={(to) => onChange(asSolidAs(hex, to))} />
@@ -20,7 +21,7 @@ function Tint({ hex, label, theme, onChange }: { hex: string; label: string; the
 }
 
 /** A gradient's colors along it: click to add one, drag to move it, and Delete to take it away. */
-function GradientStops({ look, theme, onChange }: { look: GradientLook; theme?: ThemeColors; onChange: (look: GradientLook) => void }) {
+function GradientStops({ look, theme, cell, onChange }: { look: GradientLook; theme?: ThemeColors; cell?: boolean; onChange: (look: GradientLook) => void }) {
   const bar = useRef<HTMLDivElement>(null)
   const [picked, setPicked] = useState(0)
   const [moving, setMoving] = useState<number | null>(null)
@@ -82,7 +83,7 @@ function GradientStops({ look, theme, onChange }: { look: GradientLook; theme?: 
           />
         ))}
       </div>
-      <Tint hex={hex} label="Color" theme={theme} onChange={(to) => change([place, to])} />
+      <Tint hex={hex} label="Color" theme={theme} cell={cell} onChange={(to) => change([place, to])} />
       <div className="ed-pair with-button">
         <NumberField label="Position" suffix="%" value={moving ?? place} min={0} max={100} onCommit={(v) => change([v, hex])} />
         <IconButton label="Remove color" disabled={look.stops.length <= 2} onClick={remove}>
@@ -93,12 +94,12 @@ function GradientStops({ look, theme, onChange }: { look: GradientLook; theme?: 
   )
 }
 
-function GradientFields({ look, theme, onChange }: { look: GradientLook; theme?: ThemeColors; onChange: (look: GradientLook) => void }) {
+function GradientFields({ look, theme, cell, onChange }: { look: GradientLook; theme?: ThemeColors; cell?: boolean; onChange: (look: GradientLook) => void }) {
   return (
     <>
-      <GradientStops look={look} theme={theme} onChange={onChange} />
+      <GradientStops look={look} theme={theme} cell={cell} onChange={onChange} />
       <div className="ed-pair">
-        <SelectField value={look.path ?? 'linear'} options={GRADIENTS} onChange={(kind) => onChange({ ...look, path: kind === 'linear' ? undefined : (kind as GradientLook['path']), from: 'center' })} />
+        <SelectField value={look.path ?? 'linear'} options={cell ? GRADIENTS.filter((g) => g.value === 'linear' || g.value === 'rect') : GRADIENTS} onChange={(kind) => onChange({ ...look, path: kind === 'linear' ? undefined : (kind as GradientLook['path']), from: 'center' })} />
         {!look.path && <NumberField label="∠" suffix="°" value={look.angle} onCommit={(angle) => onChange({ ...look, angle: ((angle % 360) + 360) % 360 })} />}
         {(look.path === 'circle' || look.path === 'rect') && <SelectField value={look.from} options={FROM} onChange={(from) => onChange({ ...look, from: from as GradientLook['from'] })} />}
       </div>
@@ -141,8 +142,9 @@ const KINDS = [
 /**
  * A fill of any kind. `kinds` leaves out those there's no control for, whose name shows for one that has it, `accent` and `plain` are colors to start with, and `pickPicture`
  * asks for a picture and gives its media id. `theme` has the document's colors to offer, and `swatches` goes under a plain color.
+ * `cell` offers what Excel has for a cell: solid colors, patterns of its own, and gradients across or out from a corner or the center.
  */
-export function FillFields({ label, look, onChange, kinds, placeholder = 'Mixed', accent, plain = '#FFFFFF', shown, theme, pickPicture, onReset, swatches }: {
+export function FillFields({ label, look, onChange, kinds, placeholder = 'Mixed', accent, plain = '#FFFFFF', shown, theme, cell, pickPicture, onReset, swatches }: {
   label: string
   look: FillLook | null
   onChange: (look: FillLook) => void
@@ -153,6 +155,7 @@ export function FillFields({ label, look, onChange, kinds, placeholder = 'Mixed'
   /** The color it has though it isn't its own, such as a slide's from its layout. */
   shown?: string | null
   theme?: ThemeColors
+  cell?: boolean
   pickPicture?: () => Promise<string | null>
   /** Gives it back what it would have without a fill of its own, or null when it hasn't one. Without this there's no button for it. */
   onReset?: (() => void) | null
@@ -177,7 +180,7 @@ export function FillFields({ label, look, onChange, kinds, placeholder = 'Mixed'
     if (to === 'none') set({ kind: 'none' })
     else if (to === 'color') set({ kind: 'color', hex: main })
     else if (to === 'gradient') set(newGradient(main, main.slice(0, 7).toUpperCase() === accent.toUpperCase() ? plain : accent))
-    else if (to === 'pattern') set({ kind: 'pattern', preset: 'pct20', fore: accent, back: main.slice(0, 7).toUpperCase() === accent.toUpperCase() ? plain : main })
+    else if (to === 'pattern') set({ kind: 'pattern', preset: cell ? 'lightUp' : 'pct20', fore: accent, back: main.slice(0, 7).toUpperCase() === accent.toUpperCase() ? plain : main })
     else {
       setChoosing(true)
       void pick()
@@ -202,13 +205,13 @@ export function FillFields({ label, look, onChange, kinds, placeholder = 'Mixed'
           </Button>
         )}
       </div>
-      {!choosing && look?.kind === 'color' && <Tint hex={look.hex} label={`${label} color`} theme={theme} onChange={(hex) => set({ kind: 'color', hex })} />}
+      {!choosing && look?.kind === 'color' && <Tint hex={look.hex} label={`${label} color`} theme={theme} cell={cell} onChange={(hex) => set({ kind: 'color', hex })} />}
       {!choosing && !look && <ColorField value={color} label={`${label} color`} theme={theme} onChange={pickColor} />}
       {(kind === 'color' || kind === 'none' || !kind) && swatches?.(color, pickColor)}
-      {shows('gradient') && look?.kind === 'gradient' && <GradientFields look={look} theme={theme} onChange={set} />}
+      {shows('gradient') && look?.kind === 'gradient' && <GradientFields look={look} theme={theme} cell={cell} onChange={set} />}
       {!choosing && look?.kind === 'pattern' && (
         <>
-          <SelectField value={look.preset} options={PATTERNS} onChange={(preset) => set({ ...look, preset })} />
+          <SelectField value={look.preset} options={cell ? CELL_PATTERNS : PATTERNS} onChange={(preset) => set({ ...look, preset })} />
           <div className="ed-pair">
             <ColorField value={look.fore} label="Lines" theme={theme} onChange={(hex) => set({ ...look, fore: asSolidAs(look.fore, hex) })} />
             <ColorField value={look.back} label="Behind them" theme={theme} onChange={(hex) => set({ ...look, back: asSolidAs(look.back, hex) })} />
@@ -223,7 +226,7 @@ export function FillFields({ label, look, onChange, kinds, placeholder = 'Mixed'
             <Act icon={<ImageIcon size={15} />} label="Choose picture" onClick={() => void pick()} />
           </ActGrid>
         ))}
-      {(look?.kind === 'gradient' || look?.kind === 'picture') && !choosing && label === 'Fill' && (
+      {(look?.kind === 'gradient' || look?.kind === 'picture') && !choosing && label === 'Fill' && !cell && (
         <BlockRow end={<Switch label="Turn with shape" checked={look.turns} onChange={(turns) => set({ ...look, turns })} />}>Turn with shape</BlockRow>
       )}
     </>

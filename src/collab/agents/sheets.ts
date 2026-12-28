@@ -5,14 +5,16 @@
 
 import { createElement } from 'react'
 import { typeOf } from '../../engine/sheets/chartParts'
-import type { CellComment, CellCommentOp, CellLink, ChartSeries, ChartView, ErrorView, Group, SheetsEngine, TableView, TrendView } from '../../engine/sheets/engine'
+import { type CellComment, type CellCommentOp, type CellLink, type ChartSeries, type ChartView, type ErrorView, fillPatch, type Group, type SheetsEngine, type TableView, type TrendView } from '../../engine/sheets/engine'
+import { formatCode } from '../../engine/sheets/formatCode'
 import { codesOf, type HeaderRun, joinSections, sectionsOf, sectionText, withText } from '../../engine/sheets/headerCodes'
 import { type CommentsAs, type ErrorsAs, lineText, type PagePatch, type PageSetup } from '../../engine/sheets/pages'
 import { changePage, printedSetup } from '../../engine/sheets/setPage'
 import type { PaintItem, PaintStyle } from '../../engine/paint'
 import { columnName } from '../../lib/columnName'
 import { addressFor } from '../../lib/linkAddress'
-import { ALT, altArg, altNow, type Answer, type Args, bool, canvasPicture, doc, found, foundAnswer, grouped, hexColor, int, need, num, plural, str, type Tool, ToolError, whileOpen } from './common'
+import { ALT, altArg, altNow, type Answer, type Args, bool, canvasPicture, doc, found, foundAnswer, grouped, hexColor, int, need, num, pickedColor, plural, str, type Tool, ToolError, whileOpen } from './common'
+import { CELL_FILL_ARG, cellFillOf } from './looks'
 import { draw, drawOver, mark } from './picture'
 import { describePivots, editPivot, PIVOT_TOOL } from './pivots'
 import { describeSlicers, editSlicer, SLICER_TOOL } from './slicers'
@@ -68,13 +70,15 @@ export const SHEETS_TOOLS: Tool[] = [
         strikethrough: { type: 'boolean' },
         font: { type: 'string', description: 'Like "Arial".' },
         size: { type: 'number', description: 'In points.' },
-        color: { type: 'string', description: 'Like "#1F4E79", or "" for automatic.' },
-        fill: { type: 'string', description: 'Like "#DDEBF7", or "" for none.' },
+        color: { type: 'string', description: 'Like "#1F4E79", or "" for automatic. Here and in fill and border_color, also the theme’s, like "accent1", "accent1+40" (40% lighter) or "tx1".' },
+        fill: CELL_FILL_ARG,
         align: { type: 'string', enum: ['left', 'center', 'right', 'general'] },
         vertical_align: { type: 'string', enum: ['top', 'center', 'bottom'] },
         wrap: { type: 'boolean', description: 'Wrap text in the cell.' },
-        number_format: { type: 'string', description: 'Like "$#,##0.00", "0%" or "yyyy-mm-dd".' },
-        borders: { type: 'string', enum: ['all', 'outside', 'bottom', 'none'] },
+        shrink: { type: 'boolean', description: 'Shrink text to fit its cell.' },
+        number_format: { type: 'string', description: 'Any code Excel has, like "$#,##0.00", "0%", "yyyy-mm-dd" or "0.0 \\"kg\\"".' },
+        borders: { type: 'string', enum: ['all', 'outside', 'bottom', 'diagonal_up', 'diagonal_down', 'none'], description: 'Adds these. "none" takes all away.' },
+        border_color: { type: 'string', description: 'For the borders added, or for those there are.' },
         link: { type: 'string', description: 'A web or email address, or a place like "#Sheet2!A1". "" for none.' },
         merge: { type: 'boolean', description: 'true merges, keeping the top-left value; false unmerges.' },
       },
@@ -784,6 +788,7 @@ function runTool(e: SheetsEngine, name: string, args: Args, author: string): Ans
         ['underline', 'underline'],
         ['strikethrough', 'strike'],
         ['wrap', 'wrap'],
+        ['shrink', 'shrink'],
       ] as const) {
         const v = bool(args, k)
         if (v !== undefined) patch[to] = v
@@ -795,10 +800,11 @@ function runTool(e: SheetsEngine, name: string, args: Args, author: string): Ans
         if (size < 1 || size > 409) throw new ToolError('Give a font size in points, from 1 to 409.')
         patch.size = size
       }
-      for (const k of ['color', 'fill'] as const) {
+      for (const [k, to] of [['color', 'color'], ['border_color', 'borderColor']] as const) {
         const v = str(args, k)
-        if (v !== undefined) patch[k] = v.trim() === '' || v.trim().toLowerCase() === 'none' ? '' : hexColor(v, `The ${k}`).toUpperCase()
+        if (v !== undefined) patch[to] = ['', 'none'].includes(v.trim().toLowerCase()) ? '' : pickedColor(v, `The ${k}`, e.theme)
       }
+      if (args.fill !== undefined && args.fill !== null) Object.assign(patch, fillPatch(cellFillOf(args.fill, e.theme)))
       const align = str(args, 'align')
       if (align !== undefined) {
         if (!(align in ALIGN)) throw new ToolError('align is left, center, right or general.')
@@ -810,16 +816,22 @@ function runTool(e: SheetsEngine, name: string, args: Args, author: string): Ans
         patch.valign = valign
       }
       const nf = str(args, 'number_format')
-      if (nf !== undefined) patch.numberFormat = nf
+      if (nf !== undefined) {
+        const out = formatCode(nf)
+        if ('error' in out) throw new ToolError(out.error)
+        patch.numberFormat = out.code
+      }
       const borders = str(args, 'borders')
       if (borders !== undefined) {
-        if (!['all', 'outside', 'bottom', 'none'].includes(borders)) throw new ToolError('borders is all, outside, bottom or none.')
-        patch.borders = borders
+        if (!['all', 'outside', 'bottom', 'diagonal_up', 'diagonal_down', 'none'].includes(borders)) throw new ToolError('borders is all, outside, bottom, diagonal_up, diagonal_down or none.')
+        if (borders === 'diagonal_up') patch.diagonalUp = true
+        else if (borders === 'diagonal_down') patch.diagonalDown = true
+        else patch.borders = borders
       }
       const merge = bool(args, 'merge')
       const like = str(args, 'like')
       const link = str(args, 'link')?.trim()
-      if (!Object.keys(patch).length && merge === undefined && !like && link === undefined) throw new ToolError('Give what to change: like, bold, italic, underline, strikethrough, font, size, color, fill, align, vertical_align, wrap, number_format, borders, link or merge.')
+      if (!Object.keys(patch).length && merge === undefined && !like && link === undefined) throw new ToolError('Give what to change: like, bold, italic, underline, strikethrough, font, size, color, fill, align, vertical_align, wrap, shrink, number_format, borders, border_color, link or merge.')
       const address = link ? addressFor(link, e) : null
       if (link && !address) throw new ToolError('link is a web or email address, a file beside the workbook, or a place like #Sheet2!A1.')
       const from = like ? rangeOf(like) : null

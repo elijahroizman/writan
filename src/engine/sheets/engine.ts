@@ -8,6 +8,8 @@ import { expectKind, loadEngine, timer, type Engines } from '../load'
 import { loadOnDemand, sendOnDemandIfWanted, stopWaiting } from '../onDemand'
 import { BASE_FONTS } from '../preload'
 import type { AltText } from '../alt'
+import type { FillLook, GradientLook } from '../looks'
+import type { ThemeColors } from '../../lib/themeColors'
 import type { PaintItem, PaintStyle } from '../paint'
 import { cutWent, type SheetClipboard } from './clipboard'
 import type { HeaderPart, PageFields, PageSetup } from './pages'
@@ -348,11 +350,20 @@ export interface CellInfo {
   italic: boolean
   underline: boolean
   strike: boolean
+  /** `#RRGGBB`, with the theme's name for one of its colors (`#8FAADC@accent1+40`), as the rest are. */
   color: string | null
   fill: string | null
+  /** What it's filled with in place of a color: a pattern and its colors in front and behind, or a gradient. */
+  pattern?: [preset: string, fore: string, back: string]
+  gradient?: { stops: [at: number, hex: string][]; angle: number; from: GradientLook['from'] | null }
   align: string | null
   valign: string | null
   wrap: boolean
+  shrink: boolean
+  diagonalUp: boolean
+  diagonalDown: boolean
+  /** The color of its borders, if it has any. */
+  borderColor: string | null
   merged: boolean
   /** The last row and column of the merged cells it's the first of. */
   reaches?: [number, number]
@@ -368,6 +379,20 @@ export interface CellInfo {
   spark?: boolean
   /** Its formula wasn't worked out again: it shows the result stored in the file. */
   kept?: boolean
+}
+
+/** What a cell is filled with, for the controls that shapes' fills have too. */
+export function cellFill({ fill, pattern, gradient }: Pick<CellInfo, 'fill' | 'pattern' | 'gradient'>): FillLook {
+  if (pattern) return { kind: 'pattern', preset: pattern[0], fore: pattern[1], back: pattern[2] }
+  if (gradient) return { kind: 'gradient', stops: gradient.stops, angle: gradient.angle, path: gradient.from ? 'rect' : undefined, from: gradient.from ?? 'center', turns: true }
+  return fill ? { kind: 'color', hex: fill } : { kind: 'none' }
+}
+
+/** The change to a cell's format that fills it so. */
+export function fillPatch(look: FillLook): Record<string, unknown> {
+  if (look.kind === 'pattern') return { pattern: [look.preset, look.fore, look.back] }
+  if (look.kind === 'gradient') return { gradient: { stops: look.stops, angle: look.angle, from: look.path ? look.from : null } }
+  return { fill: look.kind === 'color' ? look.hex : '' }
 }
 
 /** A conditional formatting rule as the inspector edits it (`rules::RuleSpec` in Rust). */
@@ -919,6 +944,12 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     const out = JSON.parse(this.doc.headerItems(sheet, JSON.stringify(place), JSON.stringify(fields), width, measure)) as { height: number; items: HeaderPart['items'] }
     this.takeStyles()
     return out
+  }
+
+  private themed?: ThemeColors
+  /** The theme's colors to pick from. */
+  get theme(): ThemeColors {
+    return (this.themed ??= JSON.parse(this.doc.themeColors()) as ThemeColors)
   }
 
   /** The font of the workbook's normal text, and its size in points. */

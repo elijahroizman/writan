@@ -6,7 +6,6 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use office_core::drawing::{Color, Rgb};
 use office_core::formats::xlsx::frames;
 use office_core::model::{quote_sheet, AnchorPoint, Body, CellRef, Origin, Range, Sheet, SheetCell, SheetRow, Spilled, Value};
 use office_core::xml::{ns, Element, Node};
@@ -14,6 +13,7 @@ use office_engine::collab::{self, Stays};
 use serde::{Deserialize, Serialize};
 
 use super::charts::RefMove;
+use super::fills::picked;
 use super::follow::{within, Place, PLACES};
 use super::{CStep, SheetSel, SheetsView};
 use crate::formula::{MovedRange, RefPart, Reference};
@@ -30,18 +30,28 @@ pub struct FormatPatch {
     pub font: Option<String>,
     /// Points.
     pub size: Option<f64>,
-    /// `RRGGBB`, or empty for automatic.
+    /// `RRGGBB`, one of the theme's (`8FAADC@accent1+40`), or empty for automatic.
     pub color: Option<String>,
-    /// `RRGGBB`, or empty for none.
+    /// The same, or empty for none.
     pub fill: Option<String>,
+    /// One of Excel's patterns, and its colors in front and behind.
+    pub pattern: Option<(String, String, String)>,
+    pub gradient: Option<super::fills::CellGradient>,
     /// `left`, `center`, `right`, or empty for general.
     pub align: Option<String>,
     /// `top`, `center`, `bottom`.
     pub valign: Option<String>,
     pub wrap: Option<bool>,
+    /// Smaller text where it would be wider than its cell. It and `wrap` turn each other off.
+    pub shrink: Option<bool>,
     pub number_format: Option<String>,
     /// `all`, `outside`, `bottom`, `none`.
     pub borders: Option<String>,
+    /// From the bottom left to the top right.
+    pub diagonal_up: Option<bool>,
+    pub diagonal_down: Option<bool>,
+    /// As `color`: for the lines `borders` and the diagonals add, or without them, those there are.
+    pub border_color: Option<String>,
     /// All of a format, from the format painter.
     #[serde(skip)]
     pub whole: Option<Box<crate::CellFormat>>,
@@ -3821,20 +3831,17 @@ pub(super) fn apply_patch(f: &mut crate::CellFormat, patch: &FormatPatch, at: Ce
         f.font.size = Some(s.clamp(1.0, 409.0));
     }
     if let Some(c) = &patch.color {
-        f.font.color = Rgb::parse(c).map(Color::rgb);
+        f.font.color = picked(c);
     }
     if let Some(c) = &patch.fill {
-        f.fill.gradient = None;
-        match Rgb::parse(c) {
-            Some(rgb) => {
-                f.fill.pattern = "solid".into();
-                f.fill.fg = Some(Color::rgb(rgb));
-            }
-            None => {
-                f.fill.pattern = "none".into();
-                f.fill.fg = None;
-            }
-        }
+        let fg = picked(c);
+        f.fill = crate::Fill { pattern: if fg.is_some() { "solid" } else { "none" }.into(), fg, ..Default::default() };
+    }
+    if let Some(p) = &patch.pattern {
+        super::fills::set_pattern(&mut f.fill, p);
+    }
+    if let Some(g) = &patch.gradient {
+        super::fills::set_gradient(&mut f.fill, g);
     }
     if let Some(a) = &patch.align {
         f.alignment.horizontal = (!a.is_empty()).then(|| a.clone());
@@ -3844,12 +3851,18 @@ pub(super) fn apply_patch(f: &mut crate::CellFormat, patch: &FormatPatch, at: Ce
     }
     if let Some(w) = patch.wrap {
         f.alignment.wrap = w;
+        f.alignment.shrink &= !w;
+    }
+    if let Some(s) = patch.shrink {
+        f.alignment.shrink = s;
+        f.alignment.wrap &= !s;
     }
     if let Some(code) = &patch.number_format {
         f.number_format = code.clone();
     }
+    let color = patch.border_color.as_deref().and_then(picked);
+    let thin = || crate::BorderSide { style: Some("thin".into()), color: color.clone() };
     if let Some(b) = &patch.borders {
-        let thin = || crate::BorderSide { style: Some("thin".into()), color: None };
         let none = crate::BorderSide::default;
         match b.as_str() {
             "all" => {
@@ -3886,6 +3899,23 @@ pub(super) fn apply_patch(f: &mut crate::CellFormat, patch: &FormatPatch, at: Ce
                 (f.border.diagonal_up, f.border.diagonal_down) = (false, false);
             }
         }
+    }
+    let b = &mut f.border;
+    if patch.diagonal_up.is_some() || patch.diagonal_down.is_some() {
+        b.diagonal_up = patch.diagonal_up.unwrap_or(b.diagonal_up);
+        b.diagonal_down = patch.diagonal_down.unwrap_or(b.diagonal_down);
+        if !(b.diagonal_up || b.diagonal_down) {
+            b.diagonal = Default::default();
+        } else if b.diagonal.style.is_none() {
+            b.diagonal = thin();
+        } else if color.is_some() {
+            // Both go in one color.
+            b.diagonal.color.clone_from(&color);
+        }
+    }
+    if patch.border_color.is_some() && patch.borders.is_none() && patch.diagonal_up.or(patch.diagonal_down).is_none() {
+        let lines = [&mut b.left, &mut b.right, &mut b.top, &mut b.bottom, &mut b.diagonal];
+        lines.into_iter().filter(|l| l.style.is_some()).for_each(|l| l.color.clone_from(&color));
     }
 }
 
