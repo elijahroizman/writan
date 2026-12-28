@@ -2827,7 +2827,8 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
           if (!clipped.has(obj) && (ink ? share > 0.995 && (most >= 13 || !cutOff.has(obj)) : !cutOff.has(obj))) continue
           const photo = Array.from({ length: 21 }, (_, i) => i / 20).some((part) => isUnderPhoto(partOf(box, part), at))
           if (photo) muddled.push(box)
-          if (!photo && (!ink || share < 0.02 || (most < 13 && cutOff.has(obj)))) off.add(obj)
+          // (However little shows, it can be a minus sign.)
+          if (!photo && (!ink || !share || (most < 13 && cutOff.has(obj)))) off.add(obj)
           else {
             partly.set(obj, (b) => {
               if ([0.1, 0.5, 0.9].some((part) => isUnderPhoto(partOf(b, part), at))) return false
@@ -2883,11 +2884,21 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     // Two copies of some words can both show, in part or whole: a letter that was read in one isn't in another.
     const TILE = 16
     const lettersRead = new Map<string, { box: Box; ch: string; page: number }[]>()
+    // How far off the last such letter was: the rest of its word is as far, as that of a shadow.
+    let shift = { page: 0, x: 0, y: 0 }
     const wasRead = (ch: string, b: Box, page: number): boolean => {
-      const [x, y, far] = [b.x + b.w / 2, b.y + b.h / 2, Math.min(TILE, b.h * 0.22, b.w * 0.7)]
+      const [x, y, far] = [b.x + b.w / 2, b.y + b.h / 2, Math.min(TILE, b.h * 0.3)]
+      const near = Math.min(far, b.w * 0.7)
       for (let ty = Math.floor((y - far) / TILE); ty <= Math.floor((y + far) / TILE); ty++) {
         for (let tx = Math.floor((x - far) / TILE); tx <= Math.floor((x + far) / TILE); tx++) {
-          if (lettersRead.get(`${tx},${ty}`)?.some((o) => o.page !== page && o.ch === ch && Math.abs(o.box.x + o.box.w / 2 - x) < far && Math.abs(o.box.y + o.box.h / 2 - y) < far)) return true
+          for (const o of lettersRead.get(`${tx},${ty}`) ?? []) {
+            if (o.page === page || o.ch !== ch) continue
+            const [dx, dy] = [o.box.x + o.box.w / 2 - x, o.box.y + o.box.h / 2 - y]
+            const alike = shift.page === page && Math.abs(dx - shift.x) < 0.5 && Math.abs(dy - shift.y) < 0.5
+            if (!alike && (Math.abs(dx) >= near || Math.abs(dy) >= far)) continue
+            shift = { page, x: dx, y: dy }
+            return true
+          }
         }
       }
       const key = `${Math.floor(x / TILE)},${Math.floor(y / TILE)}`

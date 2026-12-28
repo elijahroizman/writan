@@ -1911,7 +1911,11 @@ fn join_pieces(line: Vec<Piece>, rtl: bool) -> Vec<Piece> {
                     first.text = "•".into();
                 }
             }
-            let marker = only && prev.text_at.is_none() && is_marker(&prev.text()) && gap < s * 8.0;
+            // A minus sign touches its amount, and is no bullet.
+            let amount =
+                piece.text().trim_start().starts_with(|c: char| c.is_ascii_digit() || matches!(c, '$' | '€' | '£' | '¥' | '.' | ','));
+            let sign = matches!(prev.text().trim(), "-" | "–" | "−") && amount && gap < s * 0.15;
+            let marker = only && prev.text_at.is_none() && is_marker(&prev.text()) && gap < s * 8.0 && !sign;
             // A heading's number, set a space apart from its title: `2.1   Methods`.
             let number = only && count == 2 && is_section_number(&prev.text()) && gap < s * 4.0 && piece.size >= prev.size * 0.9;
             // Wider gaps separate table cells and columns; `rejoin_prose` closes those that aren't.
@@ -5369,5 +5373,21 @@ mod tests {
         assert_eq!(lines.iter().map(Vec::len).collect::<Vec<_>>(), [1, 1, 1, 2, 3]);
         assert_eq!(lines[2][0].text(), "A.2\tInstalling them\t. . . . . . .\t24");
         assert_eq!(lines[2][0].tabs.last(), Some(&(540.0, true)), "The number ends where it did");
+    }
+
+    #[test]
+    fn a_minus_sign_of_its_own_stays_with_its_amount() {
+        let doc = convert(vec![page(vec![
+            text(72.0, 100.0, 4.0, "-"),
+            text(76.0, 100.0, 40.0, "1,234.50"),
+            text(72.0, 140.0, 300.0, "What there is to pay."),
+        ])]);
+        assert_eq!(texts(&doc), ["-1,234.50", "What there is to pay."]);
+        let list = convert(vec![page(vec![
+            text(72.0, 100.0, 4.0, "-"),
+            text(90.0, 100.0, 60.0, "12 apples"),
+            text(72.0, 140.0, 300.0, "What there is to eat."),
+        ])]);
+        assert_eq!(texts(&list)[0], "12 apples", "And a bullet is one");
     }
 }

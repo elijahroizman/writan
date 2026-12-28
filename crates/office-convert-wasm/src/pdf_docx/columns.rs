@@ -216,6 +216,8 @@ pub(super) fn contents(lines: &mut [Vec<Piece>]) {
     let mut found: Vec<(usize, usize, usize, f64)> = Vec::new();
     for (row, line) in lines.iter_mut().enumerate() {
         line.sort_by(|a, b| a.b.x.total_cmp(&b.b.x));
+        // Entries side by side are each their own.
+        let mut free = 0;
         for last in 1..line.len() {
             let number = &line[last];
             if !is_number(number) || line.get(last + 1).is_some_and(is_number) {
@@ -223,10 +225,13 @@ pub(super) fn contents(lines: &mut [Vec<Piece>]) {
             }
             let level = |p: &Piece| (p.baseline - number.baseline).abs() < number.size.min(p.size) * 0.3 && p.b.right() < number.b.x;
             let title = if last >= 2 && is_dots(&line[last - 1]) { last - 2 } else { last - 1 };
-            if !is_title(&line[title]) || !line[title..last].iter().all(level) {
+            if title < free || !is_title(&line[title]) || !line[title..last].iter().all(level) {
                 continue;
             }
-            let first = if title >= 1 && is_section(&line[title - 1]) && level(&line[title - 1]) { title - 1 } else { title };
+            // A section's number is close to its title: one further off belongs to what's before that.
+            let is_its = |p: &Piece| is_section(p) && level(p) && line[title].b.x - p.b.right() < p.size * 3.5;
+            let first = if title > free && is_its(&line[title - 1]) { title - 1 } else { title };
+            free = last + 1;
             found.push((row, first, last, number.b.right()));
         }
     }
