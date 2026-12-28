@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use office_core::drawing::Fill;
-use office_core::formats::common::{media_ref, names_parts};
+use office_core::formats::common::{media_ref, names_parts, slide_ref};
 use office_core::formats::pptx::read_single_slide;
 use office_core::model::{Frame, FrameContent, Origin, Slide};
 use office_core::opc::Package;
@@ -16,7 +16,7 @@ use office_core::xml::ns;
 use office_core::Document;
 use office_engine::Fnv;
 
-use super::commands::{for_each_origin, for_each_picture, name_fill_pictures, strip_raw_rel_attrs};
+use super::commands::{for_each_origin, for_each_picture, name_fill_pictures, names_parts_besides_media, strip_raw_rel_attrs};
 use super::SlidesView;
 
 /// Why a slide couldn't be restored.
@@ -66,6 +66,11 @@ fn hash_slide(mut slide: Cow<'_, Slide>, media: impl Fn(&str) -> Option<Arc<[u8]
         }
     }
     let mut h = Fnv::default();
+    // Only when there are any, as most slides have none.
+    let jumps = super::clicks::jumps(pkg, slide.relationship_part(), &slide.frames);
+    if jumps.iter().any(Option::is_some) {
+        h.write_bytes(format!("{jumps:?}").as_bytes());
+    }
     let value = (&slide.name, slide.hidden, &slide.layout, &slide.frames);
     if serde_json::to_writer(&mut h, &value).is_err() {
         return Fnv::default().0;
@@ -115,21 +120,35 @@ impl SlidesView {
         let (mut old, media) =
             read_single_slide(version, part).map_err(|_| RestoreError::NotInVersion)?.ok_or(RestoreError::NotInVersion)?;
         let index = self.slide_index(part).ok_or(RestoreError::NotInDocument)?;
+        let now = &self.slides()[index];
+        let jumps = |pkg: Option<&Package>, part: Option<&str>, f: &Frame| super::clicks::jumps(pkg, part, std::slice::from_ref(f));
+        let ours: Vec<_> = now.frames.iter().map(|f| jumps(self.doc.package.as_ref(), now.relationship_part(), f)).collect();
+        let mut clicked = false;
         for f in &mut old.frames {
             // A frame as it is now keeps its markup, if its pictures are the same pictures too.
-            if let Some(same) = self.slides()[index].frames.iter().find(|c| c.id == f.id && *c == f && self.same_pictures(c, &media)) {
-                *f = same.clone();
-                continue;
+            let theirs = jumps(media.package.as_ref(), Some(part), f);
+            let frames = &self.slides()[index].frames;
+            if let Some(i) = frames.iter().position(|c| c.id == f.id && c == f && self.same_pictures(c, &media)) {
+                if ours[i] == theirs {
+                    *f = frames[i].clone();
+                    continue;
+                }
+                clicked = true;
             }
             if names_other_parts(f) {
                 return Err(RestoreError::HasParts);
             }
+            // A click to a slide says which, if it's still there.
+            let slides: Vec<_> = self.slides().iter().filter_map(|s| s.part.as_deref()).map(slide_ref).collect();
+            super::clicks::name_jumps(f, &|id| {
+                super::clicks::named(media.package.as_ref(), Some(part), id).filter(|to| slides.contains(to))
+            });
             // Markup that points into the version's file can't come; the model is written anew.
             for_each_origin(f, &mut |o: &mut Origin| {
-                if let Some(mut el) = o.get().filter(|el| names_parts(el)).cloned() {
+                if let Some(mut el) = o.get().filter(|el| names_parts_besides_media(el)).cloned() {
                     // All that does so in a shape with an equation is the old picture of it.
                     el.remove_children(ns::MC, "AlternateContent");
-                    *o = if names_parts(&el) { Origin::default() } else { Origin::new(el) };
+                    *o = if names_parts_besides_media(&el) { Origin::default() } else { Origin::new(el) };
                 }
             });
             strip_raw_rel_attrs(f);
@@ -170,7 +189,7 @@ impl SlidesView {
             origin: now.origin.clone(),
             read_as: now.read_as,
         };
-        if &after == now {
+        if &after == now && !clicked {
             return Ok(false);
         }
         if self.sel.active == index {
