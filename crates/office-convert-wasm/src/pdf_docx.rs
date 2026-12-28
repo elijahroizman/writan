@@ -596,12 +596,17 @@ fn write_document(
         let mut pictures = Vec::new();
         for picture in page.pictures {
             let b = BBox { x: picture.x, y: picture.y, w: picture.w, h: picture.h };
-            if b.w < 2.0 || b.h < 2.0 || picture.offset.saturating_add(picture.length) > media_len || picture.length == 0 {
-                continue;
-            }
+            // (An annotation can be as thin as a line.)
             if picture.mark.is_some() {
+                let sound = [b.x, b.y, b.w, b.h].iter().all(|v| v.is_finite()) && b.w > 0.0 && b.h > 0.0;
+                if !sound || picture.length == 0 || picture.offset.saturating_add(picture.length) > media_len {
+                    continue;
+                }
                 marks.push(floats::Float { b, what: floats::What::Picture(pictures_in.len()) });
                 pictures_in.push(picture);
+                continue;
+            }
+            if b.w < 2.0 || b.h < 2.0 || picture.offset.saturating_add(picture.length) > media_len || picture.length == 0 {
                 continue;
             }
             let within = |p: &Piece| inside(b, p.b.x + p.b.w / 2.0, p.b.y + p.b.h / 2.0);
