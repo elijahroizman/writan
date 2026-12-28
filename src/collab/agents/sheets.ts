@@ -5,7 +5,7 @@
 
 import { createElement } from 'react'
 import { typeOf } from '../../engine/sheets/chartParts'
-import { type CellComment, type CellCommentOp, type CellLink, type ChartSeries, type ChartView, type DefinedName, type ErrorView, fillPatch, type Group, PROTECTED, type SheetsEngine, type TableView, type TrendView } from '../../engine/sheets/engine'
+import { type CellComment, type CellCommentOp, type CellLink, type ChartSeries, type ChartView, type DefinedName, type ErrorView, fillPatch, type Group, PROTECTED, type SheetsEngine, type TablePatch, type TableView, type TrendView } from '../../engine/sheets/engine'
 import { formatCode } from '../../engine/sheets/formatCode'
 import { codesOf, joinSections, sectionsOf, sectionText, withText } from '../../engine/sheets/headerCodes'
 import { type CommentsAs, type ErrorsAs, lineText, type PagePatch, type PageSetup } from '../../engine/sheets/pages'
@@ -290,10 +290,18 @@ export const SHEETS_TOOLS: Tool[] = [
   },
   {
     name: 'edit_sheet_table',
-    description: 'Excel: renames one of the tables read_document lists, along with every formula that names it, or sets its alt text.',
+    description: 'Excel: changes one of the tables read_document lists: its name, along with every formula that has it, its style, which rows and columns stand out, or its alt text.',
     inputSchema: {
       type: 'object',
-      properties: { document: doc, table: { type: 'string', description: 'Its name.' }, name: { type: 'string', description: 'Its new name.' }, alt_text: ALT.alt_text },
+      properties: { document: doc, table: { type: 'string', description: 'Its name.' }, name: { type: 'string', description: 'Its new name.' },
+        style: { type: 'string', description: 'Like "TableStyleMedium2" (Light1 to 21, Medium1 to 28, Dark1 to 11), or one of the workbook’s own. "" for none.' },
+        header_row: { type: 'boolean' },
+        total_row: { type: 'boolean', description: 'Needs an empty row under the table.' },
+        banded_rows: { type: 'boolean' },
+        banded_columns: { type: 'boolean' },
+        first_column: { type: 'boolean', description: 'Makes it stand out.' },
+        last_column: { type: 'boolean' },
+        alt_text: ALT.alt_text },
       required: ['document', 'table'],
     },
   },
@@ -509,7 +517,7 @@ const cannotBe = (kind: string | undefined) =>
   })[kind ?? '']
 
 /** A table as one line. */
-const describeTable = (t: TableView) => [t.name, t.range, altNow(t.alt)].filter(Boolean).join(', ')
+const describeTable = (t: TableView) => [t.name, t.range, t.style, !t.header && 'no header row', t.total && 'with a total row', altNow(t.alt)].filter(Boolean).join(', ')
 
 /** The chart numbered `n` on the sheet, or an error that says what's there. */
 export function chartAt(e: SheetsEngine, s: number, n: number | undefined): ChartView {
@@ -1099,12 +1107,32 @@ function runTool(e: SheetsEngine, name: string, args: Args, author: string): Ans
       if (!table) throw new ToolError(all().length ? `There’s no table called “${asked}”, only ${all().map((t) => t.name).join(', ')}.` : 'This workbook has no tables.')
       const alt = altArg({ alt_text: args.alt_text }, table.alt)
       const name = str(args, 'name')?.trim()
-      if (!alt && !name) throw new ToolError('Give name or alt_text.')
+      const patch: TablePatch = {}
+      const style = str(args, 'style')
+      if (style !== undefined) {
+        const known = style === '' ? '' : e.tableStylesNow().find((s) => s.name.toLowerCase() === style.toLowerCase())?.name
+        if (known === undefined) throw new ToolError(`There’s no table style “${style}”.`)
+        patch.style = known
+      }
+      for (const [k, to] of [['header_row', 'header'], ['total_row', 'total'], ['banded_rows', 'rowBands'], ['banded_columns', 'columnBands'], ['first_column', 'firstColumn'], ['last_column', 'lastColumn']] as const) {
+        const on = bool(args, k)
+        if (on !== undefined) patch[to] = on
+      }
+      const restyled = Object.keys(patch).length > 0
+      if (!alt && !name && !restyled) throw new ToolError('Give what to change: name, style, header_row, total_row, banded_rows, banded_columns, first_column, last_column or alt_text.')
+      const on = e.sheets.findIndex((_, i) => (JSON.parse(e.doc.tables(i)) as TableView[]).some((t) => t.name === table.name))
       grouped(e, () => {
+        const change = (called: string, trying = false) => {
+          const why = restyled && e.changeTable(on, called, patch, trying)
+          if (why) throw new ToolError(why.endsWith('.') ? why : `${why}.`)
+        }
+        // Before the rest, as nothing of what it's asked for stays when a part can't be done.
+        change(table.name, true)
         for (const cmd of [name && { cmd: 'renameTable', name: table.name, to: name }, alt && { cmd: 'tableAltText', name: name || table.name, alt }]) {
           const out = cmd && e.run<{ error?: string } | null>(cmd)
           if (out && out.error) throw new ToolError(`${out.error}.`)
         }
+        change(name || table.name)
       })
       return { text: `Changed the table: ${describeTable(named(name || table.name)!)}.` }
     }

@@ -14,6 +14,7 @@ pub mod look;
 mod make;
 pub mod open;
 mod show;
+pub(super) use show::StyleView;
 mod slice;
 mod source;
 pub mod tally;

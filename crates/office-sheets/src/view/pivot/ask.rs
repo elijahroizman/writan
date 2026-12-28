@@ -39,6 +39,11 @@ enum Ask {
         #[serde(flatten)]
         of: crate::view::shape_edit::Ask,
     },
+    /// How a table looks and which rows it has.
+    Tables {
+        #[serde(flatten)]
+        of: crate::view::table_edit::Ask,
+    },
     /// Something of the workbook's names.
     Names {
         #[serde(flatten)]
@@ -125,6 +130,7 @@ fn reply(v: &mut SheetsView, host: &mut dyn Measurer, ask: Ask) -> Result<Value,
         Ask::Slicers { of } => crate::view::slicers::answer(v, host, of)?,
         Ask::Sparks { of } => crate::view::spark_edit::answer(v, of)?,
         Ask::Shapes { of } => crate::view::shape_edit::answer(v, host, of)?,
+        Ask::Tables { of } => crate::view::table_edit::answer(v, of)?,
         Ask::Names { of } => crate::view::names::answer(v, of)?,
         Ask::List { sheet } => to_json(&v.pivot_list(sheet)),
         Ask::Chart { sheet, name, kind, combine } => json!({ "chart": v.chart_pivot(sheet, &name, kind, combine)? }),

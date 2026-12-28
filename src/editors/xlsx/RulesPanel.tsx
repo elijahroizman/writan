@@ -5,8 +5,9 @@ import { AltTextSection } from '../AltText'
 import { Act, ActGrid, ColorButton, Tools } from '../blocks'
 import { Button, Checkbox, ColorField, IconButton, Section, Segmented, SelectField, TextField } from '../../components/ui'
 import { useEngineSelector } from '../../engine/selector'
-import type { RuleSpec, RuleView, SheetsEngine, TableView, ValidationSpec } from '../../engine/sheets/engine'
+import type { Icons, RuleSpec, RuleView, SheetsEngine, TablePatch, TableView, ValidationSpec } from '../../engine/sheets/engine'
 import { columnName } from '../../engine/sheets/engine'
+import { StylePicker } from './StylePicker'
 
 type Run = (cmd: Record<string, unknown> & { cmd: string }) => unknown
 
@@ -45,6 +46,15 @@ function rangesOf(text: string) {
 
 /* ───────────── Tables ───────────── */
 
+const TABLE_PARTS = [
+  ['header', 'Header row'],
+  ['total', 'Total row'],
+  ['rowBands', 'Row bands'],
+  ['columnBands', 'Column bands'],
+  ['firstColumn', 'First column'],
+  ['lastColumn', 'Last column'],
+] as const
+
 export const TableSection = memo(function TableSection({ engine, onRun, onPivot, onSlicers }: { engine: SheetsEngine; onRun: Run; onPivot: () => void; onSlicers: () => void }) {
   const { table, csv, sheet } = useEngineSelector(
     engine,
@@ -52,6 +62,13 @@ export const TableSection = memo(function TableSection({ engine, onRun, onPivot,
     { table: null as TableView | null, csv: false, sheet: 0 },
   )
   const [note, setNote] = useState<string | null>(null)
+  const change = (patch: TablePatch) => {
+    if (!table) return
+    void engine.loadCommands().then(
+      () => setNote(engine.disposed ? null : engine.changeTable(sheet, table.name, patch)),
+      () => setNote('Check your internet connection and try again.'),
+    )
+  }
   const rename = (input: HTMLInputElement) => {
     const to = input.value.trim()
     if (!table || !to || to === table.name) {
@@ -76,6 +93,16 @@ export const TableSection = memo(function TableSection({ engine, onRun, onPivot,
             onBlur={(e) => rename(e.currentTarget)}
           />
         ) : null}
+        {table && (
+          <>
+            <StylePicker key={`${table.name} style`} label="Table style" value={table.style ?? ''} read={() => engine.tableStyles()} onPick={(style) => change({ style })} />
+            <div className="grid-2">
+              {TABLE_PARTS.map(([part, label]) => (
+                <Checkbox key={part} label={label} checked={table[part]} onChange={(on) => change({ [part]: on })} />
+              ))}
+            </div>
+          </>
+        )}
         <ActGrid columns={1}>
           {!table && (
             <Act
@@ -123,7 +150,39 @@ const CHOICES: { value: string; label: string; spec: Partial<RuleSpec> }[] = [
   { value: 'expression', label: 'Formula', spec: { kind: 'expression' } },
   { value: 'colorScale', label: 'Color scale', spec: { kind: 'colorScale' } },
   { value: 'dataBar', label: 'Data bar', spec: { kind: 'dataBar' } },
+  { value: 'iconSet', label: 'Icons', spec: { kind: 'iconSet' } },
 ]
+
+/** Excel's sets of icons, by its names. Those with `newer` are only in rules Excel 2010 and later wrote. */
+const ICON_SETS: { value: string; label: string; newer?: boolean }[] = [
+  { value: '3Arrows', label: '3 arrows' },
+  { value: '3ArrowsGray', label: '3 arrows, gray' },
+  { value: '3Triangles', label: '3 triangles', newer: true },
+  { value: '4Arrows', label: '4 arrows' },
+  { value: '4ArrowsGray', label: '4 arrows, gray' },
+  { value: '5Arrows', label: '5 arrows' },
+  { value: '5ArrowsGray', label: '5 arrows, gray' },
+  { value: '3TrafficLights1', label: '3 traffic lights' },
+  { value: '3TrafficLights2', label: '3 traffic lights, framed' },
+  { value: '3Signs', label: '3 signs' },
+  { value: '4TrafficLights', label: '4 traffic lights' },
+  { value: '4RedToBlack', label: '4 circles, red to black' },
+  { value: '3Symbols', label: '3 symbols, in circles' },
+  { value: '3Symbols2', label: '3 symbols' },
+  { value: '3Flags', label: '3 flags' },
+  { value: '3Stars', label: '3 stars', newer: true },
+  { value: '4Rating', label: '4 bars' },
+  { value: '5Rating', label: '5 bars' },
+  { value: '5Quarters', label: '5 quarters' },
+  { value: '5Boxes', label: '5 boxes', newer: true },
+]
+
+/** A set as Excel starts it: each icon for an equal share of the values. */
+const iconsIn = (set: string, was?: Icons | null): Icons => {
+  const n = Number(set[0])
+  const from = was?.from.length === n - 1 ? was.from : Array.from({ length: n - 1 }, (_, i) => ({ kind: 'percent', value: String(Math.round(((i + 1) * 100) / n)), over: false }))
+  return { reverse: false, only: false, ...was, set, from }
+}
 
 function choiceOf(r: RuleSpec) {
   if (r.kind === 'cellIs') return r.operator
@@ -140,13 +199,14 @@ function describe(r: RuleSpec) {
   if (['containsText', 'notContainsText', 'beginsWith', 'endsWith'].includes(r.kind)) return `${choice.label} “${r.text}”`
   if (r.kind === 'top10') return `${choice.label} ${r.rank}${r.percent ? '%' : ''}`
   if (r.kind === 'expression') return r.value1
+  if (r.icons) return ICON_SETS.find((s) => s.value === r.icons!.set)?.label ?? choice.label
   return choice.label
 }
 
 const LIGHT_RED: Pick<RuleSpec, 'fill' | 'color'> = { fill: 'FFC7CE', color: '9C0006' }
 
 function newRule(range: string): RuleSpec {
-  return { range, kind: 'cellIs', operator: 'greaterThan', value1: '', value2: '', text: '', rank: 10, percent: false, bottom: false, below: false, ...LIGHT_RED, bold: false, colors: [] }
+  return { range, kind: 'cellIs', operator: 'greaterThan', value1: '', value2: '', text: '', rank: 10, percent: false, bottom: false, below: false, ...LIGHT_RED, bold: false, colors: [], icons: null }
 }
 
 export const ConditionalSection = memo(function ConditionalSection({ engine, onRun }: { engine: SheetsEngine; onRun: Run }) {
@@ -241,8 +301,8 @@ function RuleForm({ spec: initial, isNew, onSave, onCancel }: { spec: RuleSpec; 
     if (!c) return
     const colors = c.spec.kind === 'colorScale' ? (spec.colors.length >= 2 ? spec.colors : ['F8696B', 'FFEB84', '63BE7B']) : c.spec.kind === 'dataBar' ? [spec.colors[0] ?? '638EC6'] : []
     // A format rule picked after a scale or bar starts with Excel's light red; Top starts at 10.
-    const format = !['colorScale', 'dataBar'].includes(c.spec.kind ?? '') && !spec.fill && !spec.color && !spec.bold ? LIGHT_RED : {}
-    set({ ...c.spec, colors, ...format, rank: spec.rank || 10 })
+    const format = !['colorScale', 'dataBar', 'iconSet'].includes(c.spec.kind ?? '') && !spec.fill && !spec.color && !spec.bold ? LIGHT_RED : {}
+    set({ ...c.spec, colors, ...format, rank: spec.rank || 10, icons: c.spec.kind === 'iconSet' ? (spec.icons ?? iconsIn('3TrafficLights1')) : null })
   }
   const text = (label: string, key: 'value1' | 'value2' | 'text' | 'range', placeholder?: string) => (
     <TextField
@@ -254,7 +314,9 @@ function RuleForm({ spec: initial, isNew, onSave, onCancel }: { spec: RuleSpec; 
       onKeyDown={(e) => keepKeys(e, () => onSave(spec))}
     />
   )
-  const scale = spec.kind === 'colorScale' || spec.kind === 'dataBar'
+  const scale = spec.kind === 'colorScale' || spec.kind === 'dataBar' || spec.kind === 'iconSet'
+  const { icons } = spec
+  const newer = ICON_SETS.some((s) => s.newer && s.value === initial.icons?.set)
   return (
     <div className="cf-form">
       <SelectField value={choice} options={CHOICES.map(({ value, label }) => ({ value, label }))} onChange={pick} />
@@ -294,6 +356,22 @@ function RuleForm({ spec: initial, isNew, onSave, onCancel }: { spec: RuleSpec; 
         </>
       )}
       {spec.kind === 'dataBar' && <ColorField label="Bar" value={spec.colors[0] ?? '638EC6'} onChange={(hex) => set({ colors: [hex] })} />}
+      {icons && (
+        <>
+          <SelectField value={icons.set} options={ICON_SETS.filter((s) => newer || !s.newer)} onChange={(to) => set({ icons: iconsIn(to, icons) })} />
+          {icons.from.map((f, i) => {
+            const put = (patch: Partial<typeof f>) => set({ icons: { ...icons, from: icons.from.map((x, j) => (j === i ? { ...x, ...patch } : x)) } })
+            return (
+              <div className="ed-pair" key={i}>
+                <TextField label={`Icon ${i + 2} ${f.over ? 'over' : 'from'}`} value={f.value} spellCheck={false} onChange={(e) => put({ value: e.currentTarget.value })} onKeyDown={(e) => keepKeys(e, () => onSave(spec))} />
+                <SelectField value={f.kind} options={[{ value: 'percent', label: 'Percent' }, { value: 'num', label: 'Number' }, { value: 'percentile', label: 'Percentile' }, { value: 'formula', label: 'Formula' }]} onChange={(kind) => put({ kind })} />
+              </div>
+            )
+          })}
+          <Checkbox label="Reverse the icons" checked={icons.reverse} onChange={(reverse) => set({ icons: { ...icons, reverse } })} />
+          <Checkbox label="Hide the values" checked={icons.only} onChange={(only) => set({ icons: { ...icons, only } })} />
+        </>
+      )}
       {!scale && (
         <Tools label="Format">
           <ColorButton value={spec.fill} label="Fill" icon={<PaintBucket size={15} />} onChange={(hex) => set({ fill: hex })} />
