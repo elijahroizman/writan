@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { DrawTool } from './freeform'
+import { typingElsewhere, type DrawTool } from './freeform'
 import { closedUp, drawnPath, fitted, pointAt, smoothed, type Leg, type Path, type Point } from './path'
 import './freeform.css'
 
@@ -38,7 +38,7 @@ export function DrawPath({ tool, at: { left, top, px }, size: [W, H], from, onEn
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       const act = latest.current[e.key as keyof typeof keys]
-      if (!act) return
+      if (!act || typingElsewhere(e)) return
       act()
       e.preventDefault()
       e.stopImmediatePropagation()
@@ -83,6 +83,7 @@ export function DrawPath({ tool, at: { left, top, px }, size: [W, H], from, onEn
         }
         setPointer(p)
       }}
+      onPointerCancel={() => (stroke.current = null)}
       onPointerUp={() => {
         const s = stroke.current
         stroke.current = null

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { PopoverMenu, type MenuEntry } from '../../components/ui'
 import type { PagePlace } from './DrawPath'
-import type { Freeform } from './freeform'
+import { typingElsewhere, type Freeform } from './freeform'
 import { closedUp, drawnPath, leversAt, movedLever, movedPoint, nearestShare, opened, pointAt, pointCount, pointKind, splitLeg, withLegCurved, withoutLeg, withoutPoint, withPointKind, type Path, type Point, type PointKind } from './path'
 import { useHeld } from './useHeld'
 import './freeform.css'
@@ -40,7 +40,11 @@ export function EditPoints({ shape, at: { left, top, px }, size: [W, H], place, 
   const [free, setFree] = useState(false)
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null)
   const shown = held ?? shape
-  const lineAt = (s: Spot, of = shape): Path | undefined => of[s.part]?.lines[s.line]
+  /** The line a point is on, unless it's gone meanwhile. */
+  const lineAt = (s: Spot, of = shape): Path | undefined => {
+    const line = of[s.part]?.lines[s.line]
+    return line && s.point < pointCount(line) ? line : undefined
+  }
   const pick = (s: Spot | null) => {
     if (s?.part !== picked?.part || s?.line !== picked?.line || s?.point !== picked?.point) setFree(false)
     setPicked(s)
@@ -87,7 +91,7 @@ export function EditPoints({ shape, at: { left, top, px }, size: [W, H], place, 
   latest.current = keys
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement).closest?.('input, select, textarea:not([data-engine-input]), [contenteditable]') || !latest.current(e)) return
+      if (typingElsewhere(e) || !latest.current(e)) return
       e.preventDefault()
       e.stopImmediatePropagation()
     }
@@ -142,7 +146,7 @@ export function EditPoints({ shape, at: { left, top, px }, size: [W, H], place, 
     })
   }
   const line = picked && lineAt(picked, shown)
-  const levers = line && picked.point < pointCount(line) ? leversAt(line, picked.point).map((h) => h && screen(h)) : []
+  const levers = line ? leversAt(line, picked.point).map((h) => h && screen(h)) : []
   const spots = shown.flatMap((f, part) => f.lines.flatMap((l, line) => Array.from({ length: pointCount(l) }, (_, point) => ({ part, line, point, path: l }))))
   const isPicked = (s: Spot) => s.part === picked?.part && s.line === picked.line && s.point === picked.point
   return (
