@@ -509,12 +509,8 @@ export interface NoteLook {
   runs?: NoteRun[]
 }
 
-export interface NoteRun extends NoteFormat {
+export interface NoteRun {
   text: string
-}
-
-/** How some of a note's text looks. An empty color is the usual one. */
-export interface NoteFormat {
   bold?: boolean
   italic?: boolean
   underline?: boolean
@@ -534,8 +530,6 @@ export type CellCommentOp =
   | { do: 'show'; on: string; shown: boolean }
   | { do: 'showAll'; shown: boolean }
   | { do: 'place'; on: string; anchor: number[] }
-  | { do: 'fill'; on: string; color: string }
-  | { do: 'format'; on: string; range?: [number, number]; look: NoteFormat }
   | { do: 'convert'; on: string }
 
 /** Data validation as the inspector edits it (`rules::ValidationSpec` in Rust). */

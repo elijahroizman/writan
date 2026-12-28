@@ -627,19 +627,29 @@ fn notes_always_show_or_not() {
     let look = note(&mut v, "B2", |on| CommentOp::Place { on, anchor: [2, 5, -3, 4, 4, 0, 5, 6] });
     // No higher than the sheet goes.
     assert_eq!(look.anchor, [2, 5, -1, 4, 4, 0, 7, 6]);
-    let look = note(&mut v, "B2", |on| CommentOp::Fill { on, color: "#DDEBF7".into() });
-    assert_eq!(look.fill, "#ddebf7");
     let back = open(&v.save().unwrap());
     assert_eq!(back.comments(0), v.comments(0));
 }
 
+/// A rich-text run from Excel, also used to simulate an edit arriving from an older client.
+fn bold_check(v: &mut SheetsView) {
+    let was = v.comment_els(0).next().unwrap().clone();
+    let mut now = was.clone();
+    let rich = was
+        .attr("rich")
+        .unwrap()
+        .replace("check", r#"</t></r><r><rPr><b/><color rgb="FFC00000"/></rPr><t>check</t></r><r><t xml:space="preserve">"#);
+    now.set_attr("", "rich", rich);
+    v.change_comments(&[RuleMove { sheet: 0, place: Place::Comment, at: None, from: vec![was], to: vec![now], set: false }]);
+}
+
 #[test]
-fn some_of_a_notes_text_is_formatted() {
+fn editing_text_preserves_an_imported_notes_formatting() {
     let mut v = SheetsView::blank(Kind::Sheets);
     new_note(&mut v, "B2", "Ünï 😀 check this");
-    let bold = NoteLook { bold: Some(true), color: Some("#C00000".into()), ..Default::default() };
-    // From after the emoji, which JavaScript counts as two.
-    let look = note(&mut v, "B2", |on| CommentOp::Format { on, range: Some((7, 12)), look: bold.clone() });
+    bold_check(&mut v);
+    let mut v = open(&v.save().unwrap());
+    let look = v.comments(0)[0].look.clone().unwrap();
     let said = |l: &NoteView| l.runs.iter().map(|r| format!("{}{}", if r.bold { "*" } else { "" }, r.text)).collect::<Vec<_>>();
     assert_eq!(said(&look), ["*Ana:", "\nÜnï 😀 ", "*check", " this"]);
     assert_eq!(look.runs[2].color.as_deref(), Some("#C00000"));
@@ -648,12 +658,6 @@ fn some_of_a_notes_text_is_formatted() {
     assert_eq!(said(&look), ["*Ana:", "\nÜnï 😀 ", "*check", " that"]);
     let back = open(&v.save().unwrap());
     assert_eq!(back.comments(0), v.comments(0));
-    // Back to the usual, in one part again.
-    let usual = NoteLook { bold: Some(false), color: Some(String::new()), ..Default::default() };
-    assert!(note(&mut v, "B2", |on| CommentOp::Format { on, range: Some((7, 12)), look: usual.clone() }).runs.is_empty());
-    let big = NoteLook { size: Some(14.0), font: Some("Arial".into()), ..Default::default() };
-    let look = note(&mut v, "B2", |on| CommentOp::Format { on, range: None, look: big.clone() });
-    assert!(look.runs.iter().all(|r| r.size == Some(14.0) && r.font.as_deref() == Some("Arial")) && look.runs.len() == 2);
     note_becomes_a_comment(v);
 }
 
@@ -674,8 +678,7 @@ fn a_look_and_a_text_changed_at_once_both_stay() {
     let bytes = v.save().unwrap();
     for first in [0, 1] {
         let mut room = office_engine::collab::TestRoom::from_views((0..2).map(|_| open(&bytes)).collect());
-        let bold = NoteLook { bold: Some(true), ..Default::default() };
-        note(&mut room.views[0], "B2", |on| CommentOp::Format { on, range: Some((0, 5)), look: bold.clone() });
+        bold_check(&mut room.views[0]);
         note(&mut room.views[1], "B2", |on| CommentOp::Edit { on, post: None, text: "check that too".into() });
         room.send(first);
         room.send(1 - first);
@@ -744,7 +747,7 @@ fn a_box_without_an_anchor_can_be_placed() {
     let mut v = SheetsView::blank(Kind::Sheets);
     new_note(&mut v, "B2", "check this");
     let mut e = Place::Comment.all(v.sheets()[0].origin.get().unwrap())[0].clone();
-    comments::set_fill(&mut e, "FF0000");
+    comments::set_shown(&mut e, true);
     let shape = e.attr("shape").unwrap().replace("<x:Anchor>1, 15, 0, 2, 3, 15, 4, 1</x:Anchor>", "");
     assert!(!shape.contains("Anchor"));
     e.set_attr("", "shape", shape);

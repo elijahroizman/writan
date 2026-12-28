@@ -10,7 +10,6 @@ import { useName } from '../../state/name'
 import { withKeys } from '../../state/shortcuts'
 import { Act, ActGrid, Count } from '../blocks'
 import { CommentCard, Composer, PeekCard, type PeekBox, type Post } from '../comments'
-import { NoteTools } from './NoteTools'
 
 /** More cards than this push the sections under them out of reach. The rest show once asked for. */
 const MOST = 20
@@ -124,7 +123,6 @@ const CellCard = memo(function CellCard({ engine, comment: c, active, name, edit
       // As in Excel: anyone changes a note, and only who wrote it a comment.
       canEdit={(post: Post) => c.note || post.author === name}
       text={c.look?.runs && <NoteText note={c} />}
-      tools={c.look && !engine.readOnly && <NoteTools note={c} run={actions.run} />}
       editing={editing}
     />
   )
