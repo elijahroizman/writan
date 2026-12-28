@@ -157,13 +157,17 @@ try {
   assert.doesNotMatch(labels, /Secret|Private|Struck|Corner/, 'What’s hidden in a drawing stays so')
   // Words written over others: those that show, in a drawing as they look, and on the page as text.
   const over = `${label(200, 450, 'John')} ${cover(195, 445)} ${label(200, 450, 'Jane')}`
-  assert.doesNotMatch(await convertPage(`${drawing} ${over}${words(720, 'A page with a drawing on it, and some words over that')}`), /John/)
+  const named = await convertPage(`${drawing} ${over}${words(720, 'A page with a drawing on it, and some words over that')}`)
+  assert.match(named, /Jane/)
+  assert.doesNotMatch(named, /John/)
   assert.equal(media, 1)
   const fixed = (await convertPage(`${words(720, 'A page of words')} ${label(72, 600, '45.26%')} 1 g 60 595 120 20 re f ${label(72, 600, '45.28%')}`)).replaceAll(' ', '')
   assert.match(fixed, /45\.28%/, 'What was put right is where it was wrong')
   assert.doesNotMatch(fixed, /6/)
   const twice = await convertPage(`${words(720, 'A page of words')} ${label(72, 600, 'Order #1001')} 1 g 60 595 120 20 re f ${label(72, 600, 'Order #1001')}`)
   assert.match(twice.replaceAll(' ', ''), /Order#1001/)
+  const shifted = await convertPage(`${words(720, 'A page of words')} ${label(72, 600, 'Order #1001')} 1 g 60 595 120 20 re f ${label(73.5, 600, 'Order #1001')}`)
+  assert.equal(shifted.replaceAll(' ', '').split('Order#1001').length, 2, 'Once, also when it’s not in quite the same place')
   // Words that can't be seen, over a shape and over a logo.
   const secret = `${words(700, 'Seen')} BT 3 Tr /F 12 Tf 72 300 Td (Secret) Tj ET`
   assert.doesNotMatch(await convertPage(`0.8 0.9 1 rg 0 0 m 612 0 l 0 700 l h f${secret}`), /Secret/)
