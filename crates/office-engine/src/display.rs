@@ -12,6 +12,7 @@ use serde::Serialize;
 use crate::borders::{self, Out};
 use crate::flow::{BlockBox, BorderLine, CellBox, FlowLayout, ParaBox, TableBox};
 use crate::para::{self, Ctx, FragKind, LineEnd, StyleId};
+use crate::text::SOFT_HYPHEN;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "t", rename_all = "camelCase")]
@@ -479,7 +480,10 @@ pub fn paint_line(ctx: &mut Ctx, p: &ParaBox, line: &crate::para::Line, x: f64, 
                     continue;
                 }
                 let style = ctx.styles.get(*s);
-                let shown = style.transform(text).into_owned();
+                let mut shown = style.transform(text).into_owned();
+                // A soft hyphen shows only where a word is broken at it.
+                let broken = line.ends == LineEnd::Wrap && f.end == line.end && text.ends_with(SOFT_HYPHEN);
+                shown.retain(|c| c != SOFT_HYPHEN);
                 let link = if style.link { links(&p.path, f.start) } else { None };
                 let over = style.stroked();
                 let drawn = |s: StyleId, text: String, link| {
@@ -490,6 +494,11 @@ pub fn paint_line(ctx: &mut Ctx, p: &ParaBox, line: &crate::para::Line, x: f64, 
                 out.push(drawn(*s, shown, link));
                 // The line around letters that have one in another color.
                 out.extend(line.map(|(s, text)| drawn(s, text, None)));
+                if broken {
+                    let w = ctx.width(*s, "-");
+                    let left = if f.rtl { x + f.x - w } else { x + f.x + f.width };
+                    out.push(Item::Text { x: r(left), y: r(baseline), w: r(w), s: s.0, text: "-".into(), ws: 0.0, link: None, rtl: false });
+                }
             }
             FragKind::Label { style, picture: Some(media), .. } => {
                 let h = ctx.styles.get(*style).font.px();

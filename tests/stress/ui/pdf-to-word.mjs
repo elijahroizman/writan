@@ -2,6 +2,7 @@
 // The PDF is made by Writan itself from Markdown, so the text it should get back is known.
 // Run against a VITE_TEST_HOOKS build with WRITAN_URL set to its preview URL.
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import JSZip from 'jszip'
 import { BASE, launch } from './harness.mjs'
 
@@ -26,7 +27,9 @@ The quarry samples were taken from the lower terrace only.
 
 const { browser, page, logs } = await launch({ tauri: false })
 const models = []
+const mathModels = []
 page.on('request', (request) => /tableModel/.test(request.url()) && models.push(request.url()))
+page.on('request', (request) => /mathModel/.test(request.url()) && mathModels.push(request.url()))
 try {
   await page.goto(BASE)
   await page.waitForFunction(() => !!window.__workspace && !!window.__loadPdfOcrTestApi)
@@ -92,6 +95,21 @@ try {
   const found = [...(second.match(/<w:tbl>[\s\S]*?<\/w:tbl>/)?.[0] ?? '').matchAll(/<w:tr[ >][\s\S]*?<\/w:tr>/g)].map((r) => [...r[0].matchAll(/<w:tc>[\s\S]*?<\/w:tc>/g)].map((c) => text(c[0])))
   assert.deepEqual(found, rows, 'It reads the same table')
   console.log(`PASS the table model converts it too (${Math.round(again.ms)} ms)`)
+
+  // A paper TeX made: its formulas are equations, and nothing of it is a picture.
+  assert.deepEqual(mathModels, [], 'The math model stays on the server until a page has a math font')
+  const paper = [...readFileSync(new URL('../samples/formulas.pdf', import.meta.url))]
+  const math = await page.evaluate(async (bytes) => {
+    const { pdfToDocx } = await window.__loadPdfOcrTestApi()
+    return Array.from(await pdfToDocx.pdfToDocx({ pdfBytes: new Uint8Array(bytes), title: 'Formulas' }))
+  }, paper)
+  assert.equal(mathModels.length, 1, 'The conversion loads the math model')
+  const mathZip = await JSZip.loadAsync(Buffer.from(math))
+  const mathXml = await mathZip.file('word/document.xml').async('string')
+  assert.ok(mathXml.match(/<m:oMath[ >]/g)?.length > 100, 'Its formulas are equations')
+  assert.ok(/<m:rad>/.test(mathXml) && /<m:nary>/.test(mathXml) && /<m:f>/.test(mathXml), 'With roots, sums and fractions')
+  assert.deepEqual(Object.keys(mathZip.files).filter((name) => name.startsWith('word/media/')), [], 'It has no pictures')
+  console.log('PASS formulas become equations')
 
   assert.ok(!logs.some((line) => line.startsWith('[pageerror]')), logs.join('\n'))
   console.log('PASS PDF opens as an editable Word document, and a note exports to PDF and Word')

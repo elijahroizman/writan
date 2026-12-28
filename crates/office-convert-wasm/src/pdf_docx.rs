@@ -6,11 +6,14 @@
 //! fragments: runs of characters on one baseline that touch, split where their formatting
 //! changes. Everything here is geometry on those fragments, in points from the page's top left.
 
+mod columns;
+mod fields;
+mod floats;
 mod fonts;
 mod grid;
 mod look;
+mod math;
 mod net;
-mod positioned;
 mod segmented;
 
 use std::collections::HashMap;
@@ -37,8 +40,6 @@ struct Input {
     #[serde(default)]
     title: Option<String>,
     pages: Vec<PageIn>,
-    #[serde(default)]
-    positioned: bool,
 }
 
 #[derive(Deserialize)]
@@ -61,6 +62,20 @@ struct PageIn {
     /// Every filled area in paint order, white ones too.
     #[serde(default)]
     paint: Vec<BoxIn>,
+    /// Every upright character, on pages with math.
+    #[serde(default)]
+    glyphs: Option<GlyphsIn>,
+    /// The form's fields.
+    #[serde(default)]
+    fields: Vec<fields::FieldIn>,
+}
+
+#[derive(Deserialize)]
+struct GlyphsIn {
+    fonts: Vec<String>,
+    /// Nine numbers for each: the box around its ink (left, top, right, bottom), where it stands, its
+    /// size, its code, and which of `fonts` it's in.
+    chars: Vec<f64>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -136,7 +151,7 @@ struct FragmentIn {
     spans: Vec<SpanIn>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SpanIn {
     text: String,
@@ -165,6 +180,9 @@ struct SpanIn {
     x: Option<f64>,
     #[serde(default)]
     w: Option<f64>,
+    /// Which of the page's `glyphs` each character is; -1 for spaces.
+    #[serde(default)]
+    g: Vec<i32>,
 }
 
 #[derive(Deserialize)]
@@ -216,6 +234,9 @@ struct Piece {
     ocr: bool,
     /// The left and right edges of the column the piece sits in.
     col: (f64, f64),
+    /// The drop cap this line starts beside, and how much of its width any drop cap takes.
+    cap: Option<Box<columns::DropCap>>,
+    cut: f64,
     /// Tab stops the text jumps to (page positions; `true` for one that aligns text on its right).
     tabs: Vec<(f64, bool)>,
     /// Counter-clockwise turn in degrees (0 when upright).
@@ -226,6 +247,20 @@ struct Piece {
 impl Piece {
     fn text(&self) -> String {
         self.spans.iter().map(|s| s.text.as_str()).collect()
+    }
+
+    /// Whether a formula in it reaches out of the line.
+    fn is_high(&self) -> bool {
+        (self.baseline - self.b.y > self.size * 1.25 || self.b.bottom() - self.baseline > self.size * 0.62)
+            && self.text().contains(|c| math::stands_for(c).is_some())
+    }
+
+    /// Whether it's a formula on a line of its own, with no more than a full stop and its number.
+    fn is_equation(&self) -> bool {
+        let text = self.text();
+        let rest =
+            text.trim().trim_start_matches(|c: char| math::stands_for(c).is_some() || c.is_whitespace() || matches!(c, '.' | ',' | ';'));
+        text.contains(|c| math::stands_for(c).is_some()) && (rest.is_empty() || is_equation_number(rest))
     }
 
     fn chars(&self) -> usize {
@@ -334,27 +369,47 @@ fn is_section_number(text: &str) -> bool {
         }) || t.chars().all(|c| matches!(c, 'I' | 'V' | 'X' | 'L')))
 }
 
+/// The number of a formula, at the end of its line: `(3)`, `(1.2)`, `(A.4b)`, `[7]`.
+fn is_equation_number(text: &str) -> bool {
+    let t = text.trim();
+    let inner = t.strip_prefix('(').and_then(|t| t.strip_suffix(')')).or_else(|| t.strip_prefix('[').and_then(|t| t.strip_suffix(']')));
+    inner.is_some_and(|t| {
+        !t.is_empty()
+            && t.len() <= 8
+            && t.contains(|c: char| c.is_ascii_digit())
+            && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '\'' | '′'))
+    })
+}
+
 fn is_cjk(c: char) -> bool {
     matches!(c, '\u{3040}'..='\u{30FF}' | '\u{3400}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{FF00}'..='\u{FFEF}')
 }
 
-pub fn pdf_document_to_docx(json: &str, media: &[u8]) -> Result<Vec<u8>, String> {
-    pdf_document_to_docx_with(json, media.len(), None, |offset, length| std::sync::Arc::from(&media[offset..offset + length]))
+/// The networks that help read a page. Without one, its work is done by rule or left out.
+#[derive(Clone, Copy, Default)]
+pub struct Models<'a> {
+    /// Finds tables (`src/lib/tableModel.bin`).
+    pub tables: Option<&'a [u8]>,
+    /// Reads formulas (`src/lib/mathModel.bin`).
+    pub math: Option<&'a [u8]>,
 }
 
-/// The same, finding tables with the network in `model` too.
-pub fn pdf_document_to_docx_by_model(json: &str, media: &[u8], model: &[u8]) -> Result<Vec<u8>, String> {
-    pdf_document_to_docx_with(json, media.len(), Some(model), |offset, length| std::sync::Arc::from(&media[offset..offset + length]))
+pub fn pdf_document_to_docx(json: &str, media: &[u8]) -> Result<Vec<u8>, String> {
+    pdf_document_to_docx_by_models(json, media, Models::default())
+}
+
+pub fn pdf_document_to_docx_by_models(json: &str, media: &[u8], models: Models) -> Result<Vec<u8>, String> {
+    pdf_document_to_docx_with(json, media.len(), models, |offset, length| std::sync::Arc::from(&media[offset..offset + length]))
 }
 
 pub(crate) fn pdf_document_to_docx_with(
     json: &str,
     media_len: usize,
-    model: Option<&[u8]>,
+    models: Models,
     read_media: impl FnMut(usize, usize) -> std::sync::Arc<[u8]>,
 ) -> Result<Vec<u8>, String> {
     let input: Input = serde_json::from_str(json).map_err(|e| format!("Invalid PDF layout JSON: {e}"))?;
-    write_document(input, media_len, model, read_media).map_err(|e| format!("Could not write the Word document: {e}"))
+    write_document(input, media_len, models, read_media).map_err(|e| format!("Could not write the Word document: {e}"))
 }
 
 /// A second reading of this region by Tablextract. Keep PDFium's original text and styles.
@@ -395,6 +450,11 @@ struct Page {
 }
 
 impl Page {
+    fn is_rtl(&self) -> bool {
+        let rtl: usize = self.pieces.iter().filter(|p| p.rtl).map(Piece::chars).sum();
+        rtl * 2 > self.pieces.iter().map(Piece::chars).sum::<usize>()
+    }
+
     fn painted(&self) -> &[PageBox] {
         if self.paint.is_empty() {
             &self.boxes
@@ -407,13 +467,18 @@ impl Page {
 fn write_document(
     input: Input,
     media_len: usize,
-    model: Option<&[u8]>,
+    models: Models,
     mut read_media: impl FnMut(usize, usize) -> std::sync::Arc<[u8]>,
 ) -> office_core::Result<Vec<u8>> {
-    if input.positioned {
-        return positioned::write(input, media_len, read_media);
-    }
     let mut input = input;
+    let mut equations = Vec::new();
+    if input.pages.iter().any(|p| p.glyphs.is_some()) {
+        if let Some(model) = models.math.and_then(math::Model::read) {
+            input.pages.iter_mut().for_each(|p| math::find(&model, p, &mut equations));
+        }
+    }
+    let mut fields = Vec::new();
+    input.pages.iter_mut().for_each(|p| fields::find(p, &mut fields));
     fonts::settle(&mut input.pages);
     let hidden = running_heads(&input.pages);
     let mut pictures_in = Vec::new();
@@ -497,7 +562,13 @@ fn write_document(
             }
         }
         let text_chars: usize = pieces.iter().map(Piece::chars).sum();
+        // Text of its own says it's no scan: what was read in its pictures is part of those.
+        let seen: usize = pieces.iter().filter(|p| !p.ocr).map(Piece::chars).sum();
+        if seen >= 200 && seen * 2 > text_chars {
+            pieces.retain(|p| !p.ocr);
+        }
         let mut pictures = Vec::new();
+        let scans: Vec<BBox> = page.pictures.iter().map(|p| BBox { x: p.x, y: p.y, w: p.w, h: p.h }).collect();
         for picture in page.pictures {
             let b = BBox { x: picture.x, y: picture.y, w: picture.w, h: picture.h };
             if b.w < 2.0 || b.h < 2.0 || picture.offset.saturating_add(picture.length) > media_len || picture.length == 0 {
@@ -525,6 +596,10 @@ fn write_document(
             }
             pictures.push(pictures_in.len());
             pictures_in.push(picture);
+        }
+        // Words that can't be seen are a scan's. With no picture under them they're not part of the page.
+        if pieces.iter().any(|p| !p.ocr) {
+            pieces.retain(|p| !p.ocr || scans.iter().any(|b| inside(*b, p.b.x + p.b.w / 2.0, p.b.y + p.b.h / 2.0)));
         }
         pages.push(Page {
             table_hints: page.table_hints,
@@ -557,19 +632,84 @@ fn write_document(
         geometries = vec![Geometry::of(&pages.iter().collect::<Vec<_>>(), &pictures_in)];
     }
     let mut items: Vec<Item> = Vec::new();
-    let net = model.and_then(net::Net::read);
-    for page in &pages {
+    let net = models.tables.and_then(net::Net::read);
+    // Pages with formulas are followed line by line: their lines aren't as high in every program.
+    // (Not those read off scans: their lines aren't in exact places.)
+    let read: usize = pages.iter().flat_map(|p| &p.pieces).filter(|p| p.ocr).map(Piece::chars).sum();
+    let exact = read * 2 <= pages.iter().flat_map(|p| &p.pieces).map(Piece::chars).sum::<usize>();
+    let mut frames: Vec<columns::Frame> = Vec::new();
+    if exact {
+        pages.iter_mut().for_each(|p| columns::drop_caps(&mut p.pieces, body_size));
+    }
+    for (floating_page, page) in pages.iter().enumerate() {
         let section = sizes.iter().position(|s| *s == size_of(page)).unwrap_or(0);
-        let mut page_items = page_items(page, &pictures_in, body_size, &geometries[section], net.as_ref());
-        page_items.iter_mut().for_each(|item| item.section = section);
-        fit_tables(&mut page_items, &geometries[section]);
+        let mut floating = Vec::new();
+        let place = exact.then_some(&mut floating);
+        let mut page_items = page_items(page, &pictures_in, body_size, &geometries[section], net.as_ref(), place);
+        if !floating.is_empty() {
+            // They go with a paragraph that starts on this page.
+            let text = |i: &Item| matches!(i.kind, ItemKind::Para(_));
+            let host =
+                page_items.iter().skip(1).position(text).map(|i| i + 1).or_else(|| page_items.first().is_some_and(text).then_some(0));
+            let host = host.unwrap_or_else(|| {
+                let b = BBox { x: geometries[section].left, y: geometries[section].top, w: 1.0, h: 1.0 };
+                let page = floating_page;
+                let line = Piece {
+                    b,
+                    baseline: b.y + 1.0,
+                    size: 1.0,
+                    rtl: false,
+                    spans: vec![],
+                    text_at: None,
+                    cap: None,
+                    cut: 0.0,
+                    ocr: false,
+                    col: (0.0, 0.0),
+                    tabs: vec![],
+                    angle: 0.0,
+                    page,
+                };
+                let column = (geometries[section].left, geometries[section].width - geometries[section].right);
+                page_items.insert(
+                    0,
+                    Item {
+                        b,
+                        kind: ItemKind::Para(vec![line]),
+                        space_before: 0.0,
+                        column,
+                        page_break: false,
+                        frame: 0,
+                        slot: 0,
+                        end_slot: None,
+                        set: None,
+                        floats: Vec::new(),
+                    },
+                );
+                0
+            });
+            page_items[host].floats = floating;
+        }
+        if exact {
+            let rtl = page.is_rtl();
+            page_items = columns::arrange(page_items, &geometries[section], body_size * 0.9, rtl, &mut frames);
+        } else {
+            fit_tables(&mut page_items, &geometries[section]);
+            if !page_items.is_empty()
+                && frames.last().is_none_or(|f| (f.page.width, f.page.height) != (geometries[section].width, geometries[section].height))
+            {
+                frames.push(columns::Frame::one(&geometries[section]));
+            }
+            page_items.iter_mut().for_each(|item| item.frame = frames.len() - 1);
+        }
         if page_items.is_empty() {
             continue;
         }
         let first = items.len();
         items.extend(page_items);
         if first > 0 {
-            let continued = items[first - 1].section == section && continues_across_pages(&items[first - 1], &items[first], body_size);
+            let continued = !exact
+                && items[first - 1].frame == items[first].frame
+                && continues_across_pages(&items[first - 1], &items[first], body_size);
             if continued {
                 let next = items.remove(first);
                 if let (ItemKind::Para(a), ItemKind::Para(b)) = (&mut items[first - 1].kind, next.kind) {
@@ -580,50 +720,127 @@ fn write_document(
             }
         }
     }
+    if frames.is_empty() {
+        frames.push(columns::Frame::one(&geometries[0]));
+    }
+
+    if exact {
+        set_lines(&mut items, &mut frames, body_size);
+    }
+    let slots: Vec<Vec<Geometry>> = frames.iter().map(|f| (0..f.columns.len()).map(|n| f.slot(n)).collect()).collect();
 
     let mut document = Document::new(Kind::Word);
     document.properties.title = input.title.map(|t| xml_text(&t)).filter(|t| !t.is_empty());
     let mut blocks = Vec::new();
     let mut lists: Vec<(usize, Option<usize>, ListMarker)> = Vec::new();
     let mut picture_count = 0;
+    let mut shape_count = 0;
     let mut headings: Vec<f64> = Vec::new();
     collect_heading_sizes(&items, body_size, &mut headings);
     headings.sort_by(|a, b| b.total_cmp(a));
     headings.dedup();
     let mut turns = 0;
     for (idx, item) in items.iter().enumerate() {
-        let geometry = &geometries[item.section];
-        let turned = idx > 0 && items[idx - 1].section != item.section;
+        let geometry = &slots[item.frame][item.slot];
+        let turned = idx > 0 && items[idx - 1].frame != item.frame;
         if turned {
             turns += 1;
-            blocks.push(Block::Paragraph(section_break(&geometries[items[idx - 1].section].section())));
+            // All its columns are used, or Word would share out what's in the first.
+            let before = &items[idx - 1];
+            blocks.extend((before.last_slot()..slots[before.frame].len() - 1).map(|_| Block::Paragraph(column_break())));
+            // (LibreOffice leaves out the paragraph that ends a section, so the gap isn't that one's.)
+            let gap = frames[item.frame].gap - 1.0;
+            if gap > 0.5 {
+                blocks.push(Block::Paragraph(space(gap)));
+            }
+            blocks.push(Block::Paragraph(section_break(&frames[before.frame].section())));
         }
+        // On to the next column, or the first one of the next page.
+        let from = if idx == 0 || turned || item.page_break { 0 } else { items[idx - 1].last_slot() };
+        let new_column = item.slot > from;
         // The new section starts the page.
         let page_break = item.page_break && !turned;
+        let starts = idx == 0 || turned || page_break || new_column;
+        if new_column {
+            if page_break {
+                blocks.push(Block::Paragraph(break_paragraph()));
+            }
+            blocks.extend((from..item.slot).map(|_| Block::Paragraph(column_break())));
+        }
+        let page_break = page_break && !new_column;
         // Word joins two tables with nothing between them into one.
-        if !item.page_break
-            && matches!(item.kind, ItemKind::Table(_) | ItemKind::Callout(_))
-            && matches!(blocks.last(), Some(Block::Table(_)))
-        {
+        if !starts && matches!(item.kind, ItemKind::Table(_) | ItemKind::Callout(_)) && matches!(blocks.last(), Some(Block::Table(_))) {
             let mut between = break_paragraph();
             between.origin = Origin::default();
-            between.props.space_before = Some(Emu::from_points((item.space_before - 1.0).clamp(0.0, 400.0)));
+            if let Some((gap, _)) = item.set {
+                between.props.line_spacing = Some(LineSpacing::Exactly(Emu::from_points(gap.max(1.0))));
+            } else {
+                between.props.space_before = Some(Emu::from_points((item.space_before - 1.0).clamp(0.0, 400.0)));
+            }
             blocks.push(Block::Paragraph(between));
         }
+        // Word leaves out the space before what starts a page. A line that high does instead.
+        let lowered = item.set.map(|s| s.0).filter(|gap| starts && *gap > 0.5);
+        if let Some(gap) = lowered {
+            let mut above = space(gap);
+            if page_break {
+                above.origin = page_break_origin();
+            }
+            blocks.push(Block::Paragraph(above));
+        }
+        let page_break = page_break && lowered.is_none();
         let gap_after_for_table = items
             .get(idx + 1)
-            .filter(|next| !next.page_break && matches!(next.kind, ItemKind::Table(_) | ItemKind::Callout(_)))
+            .filter(|next| {
+                !next.page_break
+                    && next.frame == item.frame
+                    && next.slot == item.last_slot()
+                    && matches!(next.kind, ItemKind::Table(_) | ItemKind::Callout(_))
+            })
             .map(|next| next.space_before);
         match &item.kind {
             ItemKind::Para(lines) => {
                 let (mut paragraph, marker) = build_paragraph(lines, item, page_break, body_size, &headings, &words, geometry);
-                if let Some(gap) = gap_after_for_table {
+                if lowered.is_some() {
+                    paragraph.props.space_before = Some(Emu(0));
+                }
+                if let (Some(cap), Some((before, pitch))) = (&lines[0].cap, item.set) {
+                    if before > 0.5 && lowered.is_none() {
+                        blocks.push(Block::Paragraph(space(before)));
+                        paragraph.props.space_before = Some(Emu(0));
+                    }
+                    blocks.push(Block::Paragraph(cap.paragraph(pitch)));
+                }
+                let next = items.get(idx + 1).filter(|n| {
+                    !n.page_break
+                        && n.frame == item.frame
+                        && n.slot == item.last_slot()
+                        && matches!(n.kind, ItemKind::Table(_) | ItemKind::Callout(_))
+                });
+                if let Some((gap, _)) = next.and_then(|n| n.set) {
+                    paragraph.props.space_after = Some(Emu::from_points(gap));
+                }
+                if let Some(gap) = gap_after_for_table.filter(|_| item.set.is_none()) {
                     if gap > 0.5 {
                         paragraph.props.space_after = Some(Emu::from_points(gap.clamp(0.0, 200.0).round()));
                     }
                 }
                 if let Some(marker) = marker {
                     lists.push((blocks.len(), None, marker));
+                }
+                for (n, float) in item.floats.iter().enumerate() {
+                    let inline = if let floats::What::Picture(index) = &float.what {
+                        let picture = &pictures_in[*index];
+                        let bytes = read_media(picture.offset, picture.length);
+                        picture_count += 1;
+                        Some(floats::picture(float.b, document.add_media(&picture.content_type, bytes), picture_count))
+                    } else {
+                        shape_count += 1;
+                        floats::shape(float, shape_count).map(|xml| Inline::Raw { xml })
+                    };
+                    if let Some(inline) = inline {
+                        paragraph.content.insert(n.min(paragraph.content.len()), inline);
+                    }
                 }
                 blocks.push(Block::Paragraph(paragraph));
             }
@@ -671,16 +888,33 @@ fn write_document(
     if blocks.is_empty() {
         blocks.push(Block::Paragraph(Paragraph::default()));
     }
+    if !equations.is_empty() || !fields.is_empty() {
+        blocks.iter_mut().for_each(|b| place(b, &equations, &fields));
+    }
     document.body = Body::Flow { blocks };
-    let last = items.last().map_or(0, |i| i.section);
-    office_word::set_section(&mut document, turns, &geometries[last].section());
+    let last = items.last().map_or(0, |i| i.frame);
+    office_word::set_section(&mut document, turns, &frames[last].section());
 
-    let compiler = Compiler::new().with_layer(Words);
+    let compiler = Compiler::new().with_layer(Words).with_layer(floats::Placed);
     if lists.is_empty() {
         return compiler.write(&document, Kind::Word);
     }
     let numbering = list_numbering(&mut document, lists);
     compiler.with_layer(OcrNumbering(numbering)).write(&document, Kind::Word)
+}
+
+/// Puts equations and fields where the characters that stand for them are.
+fn place(block: &mut Block, equations: &[math::Equation], fields: &[fields::FieldIn]) {
+    match block {
+        Block::Paragraph(p) => {
+            math::place(p, equations);
+            fields::place(&mut p.content, fields);
+        }
+        Block::Table(t) => {
+            t.rows.iter_mut().flat_map(|r| &mut r.cells).flat_map(|c| &mut c.blocks).for_each(|b| place(b, equations, fields))
+        }
+        _ => {}
+    }
 }
 
 fn collect_heading_sizes(items: &[Item], body: f64, out: &mut Vec<f64>) {
@@ -794,6 +1028,8 @@ fn piece_from(fragment: FragmentIn, page: usize, rules: &RulesByY) -> Option<Pie
         rtl,
         spans,
         text_at: None,
+        cap: None,
+        cut: 0.0,
         ocr,
         col: (0.0, 0.0),
         tabs: Vec::new(),
@@ -874,6 +1110,7 @@ fn body_size(pages: &[Page]) -> f64 {
 }
 
 /// The document's page: the most common page size, and margins from where the text sits.
+#[derive(Clone)]
 struct Geometry {
     width: f64,
     height: f64,
@@ -930,6 +1167,21 @@ impl Geometry {
         if width - left - right < 144.0f64.min(width * 0.6) {
             left = least_x;
             right = least_x;
+        }
+        // The margins are the text's own. A heading, table or running head can stick out of it.
+        let edge = |of: &dyn Fn(BBox) -> f64, outer: &dyn Fn(f64, f64) -> f64| {
+            let mut at: Vec<f64> =
+                pages.iter().flat_map(|p| &p.pieces).filter(|p| p.chars() >= 30).map(|p| of(p.b)).filter(|x| x.is_finite()).collect();
+            at.sort_by(f64::total_cmp);
+            let all = at.len();
+            at.chunk_by(|a, b| b - a < 0.8).filter(|g| g.len() >= 6 && g.len() * 6 >= all).map(|g| g[g.len() / 2]).reduce(outer)
+        };
+        let (start, end) = (edge(&|b| b.x, &f64::min), edge(&|b| b.right(), &f64::max));
+        if let (Some(start), Some(end)) = (start, end) {
+            if end - start > width * 0.4 {
+                left = left.max(start).min(width * 0.35);
+                right = right.max(width - end).min(width * 0.35);
+            }
         }
         let top = fit(top, least_y, height * 0.3);
         // Some room below the last line, in case the fonts on this computer set the text a little
@@ -1044,11 +1296,25 @@ struct Item {
     kind: ItemKind,
     /// Points between this and what's above it on the page.
     space_before: f64,
+    /// Where the page is followed line by line: the space before it, and its lines' pitch.
+    set: Option<(f64, f64)>,
+    /// What's placed on the page beside the text, and goes with this paragraph.
+    floats: Vec<floats::Float>,
     /// The column this sits in: its left and right edges.
     column: (f64, f64),
     page_break: bool,
-    /// Which of the document's page sizes it's on.
-    section: usize,
+    /// Which of the document's frames it's in, and which of that one's columns.
+    frame: usize,
+    slot: usize,
+    /// The column a paragraph that runs on over columns ends in.
+    end_slot: Option<usize>,
+}
+
+impl Item {
+    /// The column it ends in, which is where the next item goes on.
+    fn last_slot(&self) -> usize {
+        self.end_slot.unwrap_or(self.slot)
+    }
 }
 
 /// What's on a page once its tables are taken out.
@@ -1077,7 +1343,8 @@ fn read_tables(page: &Page, mut pieces: Vec<Piece>, strokes: &[Rule], text_width
         &mut used_boxes,
     ));
     let ruled = tables.len();
-    let mut lines = lines(pieces);
+    let gutters = columns::gutters(&pieces);
+    let mut lines = lines(pieces, &gutters);
     let free_rules: Vec<Rule> = page.rules.iter().enumerate().filter(|(i, _)| !used_rules[*i]).map(|(_, r)| *r).collect();
     let mut inferred = find_tables(&mut lines, &page.table_hints, &free_rules, &page.boxes, &mut used_boxes, text_width);
     tables.append(&mut inferred);
@@ -1135,15 +1402,86 @@ fn proposed(net: &net::Net, page: &Page, strokes: &[Rule]) -> Vec<(TableBuild, V
         if rows < 2 || cols < 2 || own.len() < 4 {
             continue;
         }
+        // Paragraphs beside their section's number, or their bullets, aren't a table. One with cells
+        // that long has lines.
+        let mut held: HashMap<(usize, usize), usize> = HashMap::new();
+        own.iter().for_each(|o| *held.entry((o.1.row, o.1.col)).or_default() += 1);
+        let long: usize = held.values().filter(|n| **n > 24).sum();
+        let around = own.iter().map(|o| words[o.0].b).reduce(union).unwrap();
+        let ruled = strokes
+            .iter()
+            .filter(|r| {
+                r.b.w > around.w * 0.5
+                    && overlap_y(r.b, BBox { y: around.y - 8.0, h: around.h + 16.0, ..around }) >= 0.0
+                    && overlap_x(r.b, around) > 0.0
+            })
+            .count();
+        if long * 2 > own.len() && ruled < 2 {
+            continue;
+        }
+        // Nor is a run of text cut where a formula is: columns stand apart, or have a line between them.
+        let mut in_row = own.clone();
+        in_row.sort_by(|a, b| a.1.row.cmp(&b.1.row).then(words[a.0].b.x.total_cmp(&words[b.0].b.x)));
+        let (mut apart, mut tight) = (0, 0);
+        for w in in_row.windows(2).filter(|w| w[0].1.row == w[1].1.row && w[0].1.col != w[1].1.col) {
+            let (a, b) = (&words[w[0].0], &words[w[1].0]);
+            if (a.baseline - b.baseline).abs() > a.size * 0.5 || b.b.x < a.b.x {
+                continue;
+            }
+            let (from, to) = (a.b.right(), b.b.x);
+            let y = a.baseline - a.size * 0.3;
+            let wall = strokes.iter().any(|r| r.b.h > r.b.w && r.b.x > from - 2.0 && r.b.x < to + 2.0 && r.b.y < y && r.b.bottom() > y);
+            if to - from < a.size.max(b.size) * 0.6 && !wall {
+                tight += 1;
+            } else {
+                apart += 1;
+            }
+        }
+        if tight * 3 > apart + tight {
+            continue;
+        }
+        // And a table takes in every formula inside it.
+        let mut mine = vec![false; words.len()];
+        own.iter().for_each(|o| mine[o.0] = true);
+        let within = |b: BBox| {
+            let x = b.x + b.w * 0.5;
+            x > around.x && x < around.right()
+        };
+        let (top, bottom) = own.iter().fold((f64::MAX, f64::MIN), |(t, b), o| (t.min(words[o.0].baseline), b.max(words[o.0].baseline)));
+        let formula = |w: &Piece| w.text().contains(|c| math::stands_for(c).is_some());
+        let left_out = words
+            .iter()
+            .zip(&mine)
+            .filter(|(w, m)| !**m && formula(w) && w.baseline >= top - 1.0 && w.baseline <= bottom + 1.0 && within(w.b))
+            .count();
+        if left_out * 8 > own.len() {
+            continue;
+        }
         let places: Vec<grid::Place> = own.iter().map(|o| o.1).collect();
         let Some(mut built) = grid::build(own.iter().map(|o| words[o.0].clone()).collect(), &places) else { continue };
         let mut table = built.remove(0);
+        // Nor are formulas one under the other, with their numbers.
+        if table.rows.iter().filter(|r| is_formula_row(r.iter().map(|c| &c.pieces[..]))).count() * 2 >= table.rows.len() {
+            continue;
+        }
         look::dress(&mut table, None, strokes, page.painted());
         let mut taken: Vec<(usize, usize)> = own.iter().map(|o| from[o.0]).collect();
         taken.extend(typed.iter().filter(|t| overlap_x(t.1.b, table.bbox) > 0.0 && overlap_y(t.1.b, table.bbox) >= 0.0).map(|t| t.0));
         out.push((table, taken));
     }
     out
+}
+
+/// Whether a row's cells have nothing but one formula, or one and its number.
+fn is_formula_row<'a>(cells: impl Iterator<Item = &'a [Piece]>) -> bool {
+    let filled: Vec<&[Piece]> = cells.filter(|c| c.iter().any(|p| p.chars() > 0)).collect();
+    let formula = |c: &[Piece]| c.iter().all(Piece::is_equation);
+    let number = |c: &[Piece]| matches!(c, [one] if is_equation_number(&one.text()));
+    match filled[..] {
+        [a] => formula(a),
+        [a, b] => formula(a) && number(b),
+        _ => false,
+    }
 }
 
 /// Reads a page's tables by rule and with the network, and keeps whichever reading of each
@@ -1197,14 +1535,21 @@ fn best_tables(net: Option<&net::Net>, page: &Page, strokes: &[Rule], text_width
 }
 
 /// One page's paragraphs, tables, callout boxes and pictures, in reading order.
-fn page_items(page: &Page, pictures: &[PictureIn], body: f64, geometry: &Geometry, net: Option<&net::Net>) -> Vec<Item> {
+fn page_items(
+    page: &Page,
+    pictures: &[PictureIn],
+    body: f64,
+    geometry: &Geometry,
+    net: Option<&net::Net>,
+    floating: Option<&mut Vec<floats::Float>>,
+) -> Vec<Item> {
     let area = (geometry.left, page.width - geometry.right);
     let text_width = (page.width - geometry.left - geometry.right).max(144.0);
     let strokes = look::strokes(&page.rules, &page.boxes, &page.paint);
     let Read { tables, mut lines, rotated, used_rules, used_boxes } = best_tables(net, page, &strokes, text_width);
     let picture_boxes: Vec<BBox> =
         page.pictures.iter().map(|&i| BBox { x: pictures[i].x, y: pictures[i].y, w: pictures[i].w, h: pictures[i].h }).collect();
-    rejoin_prose(&mut lines);
+    rejoin_prose(&mut lines, &columns::gutters(&page.pieces));
     // Tables take part as wholes: their cells side by side aren't columns of text.
     let table_boxes: Vec<BBox> = tables.iter().map(|t| t.bbox).collect();
     let mut boxes = picture_boxes.clone();
@@ -1239,11 +1584,7 @@ fn page_items(page: &Page, pictures: &[PictureIn], body: f64, geometry: &Geometr
     let remaining_boxes: Vec<PageBox> = page.boxes.iter().enumerate().filter(|(i, _)| !used_boxes[*i]).map(|(_, b)| *b).collect();
     wrap_callouts(&mut positioned, &remaining_boxes, &remaining_rules, area, page.width, page.height);
 
-    let rtl = {
-        let rtl: usize = page.pieces.iter().filter(|p| p.rtl).map(Piece::chars).sum();
-        rtl * 2 > page.pieces.iter().map(Piece::chars).sum::<usize>()
-    };
-    let ordered = reading_order(positioned, rtl, body * 0.9, 0);
+    let ordered = reading_order(positioned, page.is_rtl(), body * 0.9, 0);
     let mut items: Vec<Item> = Vec::new();
     for (b, (kind, mut column)) in ordered {
         // Text that fills most of the page's width sits between the margins.
@@ -1255,9 +1596,20 @@ fn page_items(page: &Page, pictures: &[PictureIn], body: f64, geometry: &Geometr
             Some(_) => 0.0,
             None => b.y - geometry.top,
         };
-        let item = Item { b, kind, space_before: space_before.max(0.0), column, page_break: false, section: 0 };
+        let item = Item {
+            b,
+            kind,
+            space_before: space_before.max(0.0),
+            column,
+            page_break: false,
+            frame: 0,
+            slot: 0,
+            end_slot: None,
+            set: None,
+            floats: Vec::new(),
+        };
         // A paragraph that runs on from the foot of one column to the top of the next.
-        if let Some(prev) = items.last_mut() {
+        if let Some(prev) = items.last_mut().filter(|_| floating.is_none()) {
             if b.y < prev.b.bottom() - 1.0 && column.0 >= prev.column.1 - 1.0 && continues_across_pages(prev, &item, body) {
                 if let (ItemKind::Para(a), ItemKind::Para(more)) = (&mut prev.kind, item.kind) {
                     a.extend(more);
@@ -1266,6 +1618,9 @@ fn page_items(page: &Page, pictures: &[PictureIn], body: f64, geometry: &Geometr
             }
         }
         items.push(item);
+    }
+    if let Some(out) = floating {
+        *out = floats::take(&mut items, &remaining_rules, &remaining_boxes, &picture_boxes);
     }
     items
 }
@@ -1323,8 +1678,37 @@ fn split_columns(boxes: &mut [(BBox, usize)], min_gap: f64, depth: u8, area: (f6
 }
 
 /// Pieces on the same baseline, left to right, with those that sit close together joined.
-fn lines(mut pieces: Vec<Piece>) -> Vec<Vec<Piece>> {
+fn lines(mut pieces: Vec<Piece>, gutters: &[columns::Gutter]) -> Vec<Vec<Piece>> {
     pieces.sort_by(|a, b| a.baseline.total_cmp(&b.baseline).then(a.b.x.total_cmp(&b.b.x)));
+    // Raised and lowered letters go with the text right beside them, wherever their own line is.
+    let hosts: Vec<Option<(f64, f64)>> = pieces
+        .iter()
+        .map(|small| {
+            let middle = small.b.y + small.b.h * 0.5;
+            let near = |p: &&Piece| {
+                small.size < p.size * 0.85
+                    && small.size > p.size * 0.4
+                    && middle > p.b.y - p.size * 0.15
+                    && middle < p.b.bottom() + p.size * 0.1
+                    && ((small.b.x - p.b.right()).abs() < p.size * 0.35 || (p.b.x - small.b.right()).abs() < p.size * 0.35)
+            };
+            if small.b.w > small.size * 6.0 {
+                return None;
+            }
+            pieces
+                .iter()
+                .filter(near)
+                .min_by(|a, b| (a.baseline - small.baseline).abs().total_cmp(&(b.baseline - small.baseline).abs()))
+                .map(|p| (p.baseline, p.b.x))
+        })
+        .collect();
+    let mut raised: Vec<(Piece, (f64, f64))> = Vec::new();
+    let mut hosts = hosts.into_iter();
+    pieces.retain(|p| {
+        let host = hosts.next().flatten();
+        raised.extend(host.map(|h| (p.clone(), h)));
+        host.is_none()
+    });
     let mut lines: Vec<Vec<Piece>> = Vec::new();
     for piece in pieces {
         if let Some(line) = lines.last_mut() {
@@ -1340,7 +1724,19 @@ fn lines(mut pieces: Vec<Piece>) -> Vec<Vec<Piece>> {
         }
         lines.push(vec![piece]);
     }
-    lines.into_iter().map(join_line).collect()
+    for (piece, (baseline, x)) in raised {
+        match lines.iter_mut().find(|l| l.iter().any(|p| p.baseline == baseline && p.b.x == x)) {
+            Some(line) => line.push(piece),
+            None => lines.push(vec![piece]),
+        }
+    }
+    // Each column's part of a line is joined on its own.
+    let join = |mut line: Vec<Piece>| {
+        line.sort_by(|a, b| a.b.x.total_cmp(&b.b.x));
+        let parts = line.chunk_by(|a, b| !gutters.iter().any(|g| g.between(a, b)));
+        parts.flat_map(|part| join_line(part.to_vec())).collect()
+    };
+    lines.into_iter().map(join).collect()
 }
 
 fn join_line(mut line: Vec<Piece>) -> Vec<Piece> {
@@ -1352,8 +1748,32 @@ fn join_line(mut line: Vec<Piece>) -> Vec<Piece> {
         line.sort_by(|a, b| b.b.right().total_cmp(&a.b.right()));
     } else {
         line.sort_by(|a, b| a.b.x.total_cmp(&b.b.x));
+        // A formula and its number, each where the page has it.
+        if line.len() >= 2
+            && is_equation_number(&line[line.len() - 1].text())
+            && line[line.len() - 1].b.x - line[line.len() - 2].b.right() > line[0].size
+        {
+            let number = line.pop().unwrap();
+            let mut joined = join_line(line);
+            if joined.len() == 1 && joined[0].is_equation() {
+                let eq = &mut joined[0];
+                eq.tabs = vec![(eq.b.x, false), (number.b.right(), true)];
+                if let Some(first) = eq.spans.first_mut() {
+                    first.text.insert(0, '\t');
+                }
+                if let Some(last) = eq.spans.last_mut() {
+                    last.text = last.text.trim_end().to_string() + "\t";
+                }
+                eq.b = union(eq.b, number.b);
+                eq.spans.extend(number.spans);
+                return joined;
+            }
+            joined.push(number);
+            line = joined;
+        }
     }
-    let count = line.len();
+    // (What follows it can be in several pieces, with a formula in it.)
+    let count = if line.windows(2).skip(1).all(|w| w[1].b.x - w[0].b.right() < w[0].size * 0.8) { line.len().min(2) } else { line.len() };
     let mut out: Vec<Piece> = Vec::new();
     for mut piece in line {
         if let Some(first) = piece.spans.first_mut() {
@@ -1382,6 +1802,9 @@ fn join_line(mut line: Vec<Piece>) -> Vec<Piece> {
             let number = only && count == 2 && is_section_number(&prev.text()) && gap < s * 4.0 && piece.size >= prev.size * 0.9;
             // Wider gaps separate table cells and columns; `rejoin_prose` closes those that aren't.
             if number {
+                if let Some(last) = prev.spans.last_mut().filter(|_| gap > s * 0.7) {
+                    last.text = last.text.trim_end().to_string() + "\u{2003}";
+                }
                 absorb(prev, piece, gap, false);
                 continue;
             }
@@ -1426,7 +1849,7 @@ fn absorb(prev: &mut Piece, piece: Piece, gap: f64, marker: bool) {
 
 /// Joins the parts of a line split at a wide gap, unless the lines around it leave the same gap
 /// (a gutter between columns, or a tab stop in a form).
-fn rejoin_prose(lines: &mut [Vec<Piece>]) {
+fn rejoin_prose(lines: &mut [Vec<Piece>], gutters: &[columns::Gutter]) {
     for i in 0..lines.len() {
         if lines[i].len() < 2 {
             continue;
@@ -1438,13 +1861,14 @@ fn rejoin_prose(lines: &mut [Vec<Piece>]) {
             .filter(|&j| j != i && (lines[j][0].baseline - baseline).abs() <= size * 5.0)
             .collect();
         let mut pieces = std::mem::take(&mut lines[i]);
-        let count = pieces.len();
+        let apart = |a: &Piece, b: &Piece| gutters.iter().any(|g| g.between(a, b));
+        let count = if pieces.windows(2).any(|w| apart(&w[0], &w[1])) { 0 } else { pieces.len() };
         if rtl {
             pieces.reverse();
         }
         let mut out: Vec<Piece> = Vec::new();
         for piece in pieces {
-            if let Some(prev) = out.last_mut() {
+            if let Some(prev) = out.last_mut().filter(|prev| !apart(prev, &piece)) {
                 let (left, right) = if rtl { (piece.b.right(), prev.b.x) } else { (prev.b.right(), piece.b.x) };
                 let gap = right - left;
                 // Text runs across the whole gap in the lines around: a wide space in justified text.
@@ -1715,7 +2139,7 @@ fn find_ruled_tables(
         if hints.iter().any(|h| h.rows.len() > nrows && h.contains(bbox.x + bbox.w / 2.0, bbox.y + bbox.h / 2.0))
             && inside_p.iter().all(|&(rot, _)| !rot)
         {
-            let text = lines(inside_p.iter().map(|&(_, idx)| pieces[idx].clone()).collect());
+            let text = lines(inside_p.iter().map(|&(_, idx)| pieces[idx].clone()).collect(), &[]);
             for pair in text.windows(2) {
                 let a = &pair[0][0];
                 let b = &pair[1][0];
@@ -1869,7 +2293,7 @@ fn find_ruled_tables(
                 cell.align = Some(Align::Center);
             } else {
                 // Separate upright lines, join fragments sitting on the same baseline inside the cell.
-                let cell_lines = lines(std::mem::take(&mut cell.pieces));
+                let cell_lines = lines(std::mem::take(&mut cell.pieces), &[]);
                 cell.pieces = cell_lines.into_iter().flatten().collect();
                 let min_l = cell.pieces.iter().map(|p| p.b.x - cb.x).fold(f64::MAX, f64::min);
                 let min_r = cell.pieces.iter().map(|p| cb.right() - p.b.right()).fold(f64::MAX, f64::min);
@@ -2111,7 +2535,9 @@ fn find_tables(
         // When horizontal rules explicitly structure the table (e.g. booktabs with wide text columns),
         // don't reject it as two-column prose.
         let prose = !ruled_h && (wide * 10 > pieces.len() * 6 || wide_columns >= 2) || large > small * 1.35;
-        let ok = columns.len() >= 2 && !prose && (row_count >= 3 || (row_count >= 2 && (columns.len() >= 3 || ruled_h || ruled_v)));
+        let formulas = rows.iter().filter(|r| is_formula_row(r.iter().map(|c| &c.pieces[..]))).count() * 2 >= rows.len();
+        let ok =
+            columns.len() >= 2 && !prose && !formulas && (row_count >= 3 || (row_count >= 2 && (columns.len() >= 3 || ruled_h || ruled_v)));
         if ok {
             let n = columns.len();
             let mut edges = vec![columns[0].0 - CELL_MARGIN];
@@ -2419,7 +2845,18 @@ fn wrap_callouts(
                 Some(prev) if prev.b.bottom() <= ib.y + 1.0 => ib.y - prev.b.bottom(),
                 _ => 0.0,
             };
-            child_items.push(Item { b: ib, kind, space_before: space_before.max(0.0), column: inner_col, page_break: false, section: 0 });
+            child_items.push(Item {
+                b: ib,
+                kind,
+                space_before: space_before.max(0.0),
+                column: inner_col,
+                page_break: false,
+                frame: 0,
+                slot: 0,
+                end_slot: None,
+                set: None,
+                floats: Vec::new(),
+            });
         }
         if mixed_dir {
             dir = None;
@@ -2483,7 +2920,7 @@ fn continues(paragraph: &[Piece], q: &Piece, left: f64, right: f64) -> bool {
     let first = &paragraph[0];
     let s = last.size.max(q.size);
     let gap = q.baseline - last.baseline;
-    if gap <= last.size * 0.5 || q.b.y < last.b.y {
+    if gap <= last.size * 0.5 || q.b.y < last.b.y || last.is_equation() || q.is_equation() {
         return false;
     }
     if paragraph.len() >= 2 {
@@ -2533,7 +2970,11 @@ fn continues(paragraph: &[Piece], q: &Piece, left: f64, right: f64) -> bool {
         let indent = if q.rtl { q.start() - first.start() } else { first.start() - q.start() };
         indent > s * 0.8 && indent <= s * 6.0
     };
-    let right_aligned = !q.rtl && (last.b.right() - q.b.right()).abs() <= s * 0.8 && (last.b.x - q.b.x).abs() > s;
+    // Lines that start in the same place aren't lined up on the right, however full they are: one that
+    // starts a little further in starts a paragraph.
+    let flush = paragraph.windows(2).any(|w| (w[0].b.x - w[1].b.x).abs() <= s * 0.3);
+    let indents = (s * 0.8..s * 2.6).contains(&(q.b.x - last.b.x));
+    let right_aligned = !q.rtl && !flush && !indents && (last.b.right() - q.b.right()).abs() <= s * 0.8 && (last.b.x - q.b.x).abs() > s;
     aligned || indented_first || hanging || centered || right_aligned
 }
 
@@ -2564,7 +3005,23 @@ fn break_paragraph() -> Paragraph {
     paragraph
 }
 
-/// Ends a section, whose page size and margins these are.
+/// An empty line so high.
+fn space(points: f64) -> Paragraph {
+    let mut paragraph = break_paragraph();
+    paragraph.origin = Origin::default();
+    paragraph.props.line_spacing = Some(LineSpacing::Exactly(Emu::from_points(points.max(1.0))));
+    paragraph
+}
+
+/// Goes on to the next column.
+fn column_break() -> Paragraph {
+    let mut paragraph = break_paragraph();
+    paragraph.origin = Origin::default();
+    paragraph.content.push(Inline::Break { kind: office_core::model::BreakKind::Column, origin: Origin::default() });
+    paragraph
+}
+
+/// Ends a section, whose page size and margins these are, in a line one point high.
 fn section_break(section: &Section) -> Paragraph {
     let twips = |e: Emu| e.twips().to_string();
     let mut size =
@@ -2584,8 +3041,10 @@ fn section_break(section: &Section) -> Paragraph {
     ] {
         margins.set_attr(ns::W, side, twips(v));
     }
+    let mut sect = Element::new(ns::W, "sectPr").with_child(size).with_child(margins);
+    section.patch(&mut sect);
     let mut paragraph = break_paragraph();
-    let pr = Element::new(ns::W, "pPr").with_child(Element::new(ns::W, "sectPr").with_child(size).with_child(margins));
+    let pr = Element::new(ns::W, "pPr").with_child(sect);
     paragraph.origin = Origin::new(Element::new(ns::W, "p").with_child(pr));
     paragraph
 }
@@ -2608,6 +3067,121 @@ fn fit_tables(items: &mut [Item], geometry: &Geometry) {
         }
     }
 }
+
+/// Works out how high each paragraph's lines are and the space before it, so that every line comes
+/// out where the page has it.
+fn set_lines(items: &mut Vec<Item>, frames: &mut [columns::Frame], body: f64) {
+    // Every page ends in a break, so there's no need to stop short of its foot. (Printers want some
+    // room there, but what a page has lower down has to fit.)
+    for (n, frame) in frames.iter_mut().enumerate() {
+        let lowest = items.iter().filter(|i| i.frame == n).map(|i| i.b.bottom()).fold(0.0, f64::max);
+        frame.page.bottom = (frame.page.height - lowest - 6.0).clamp(3.0, 18.0).min(frame.page.bottom);
+    }
+    let pitches = |lines: &[Piece]| -> Vec<f64> {
+        lines
+            .windows(2)
+            .filter(|w| w[0].page == w[1].page && w[1].baseline > w[0].baseline && !w[0].is_high() && !w[1].is_high())
+            .map(|w| (w[1].baseline - w[0].baseline) / w[0].size.max(1.0))
+            .collect()
+    };
+    let usual =
+        median(items.iter().flat_map(|i| if let ItemKind::Para(l) = &i.kind { pitches(l) } else { vec![] })).unwrap_or(1.2).clamp(0.9, 2.0);
+    let pitch_of = |lines: &[Piece]| median(pitches(lines)).map_or(lines[0].size * usual.min(1.35), |p| p * lines[0].size);
+    // Where the columns of a stretch that's under another start: as high as the first text in them.
+    let mut tops = vec![f64::MAX; frames.len()];
+    let mut before: Option<&Item> = None;
+    for item in items.iter() {
+        let first = before.is_none_or(|b| b.frame != item.frame || b.slot != item.slot);
+        if first && !(item.page_break && before.is_some_and(|b| b.frame == item.frame)) {
+            let top = match &item.kind {
+                ItemKind::Para(lines) if !lines[0].is_high() => lines[0].baseline - pitch_of(lines) * LINE_ASCENT,
+                _ => item.b.y,
+            };
+            tops[item.frame] = tops[item.frame].min(top);
+        }
+        before = Some(item);
+    }
+    let mut out: Vec<Item> = Vec::with_capacity(items.len());
+    // Where the last item ended, where this stretch's columns start and the lowest any of them got.
+    let (mut at, mut start, mut lowest) = (0.0f64, 0.0f64, 0.0f64);
+    for mut item in items.drain(..) {
+        let changed = out.last().is_none_or(|p| p.frame != item.frame);
+        if out.is_empty() || item.page_break {
+            (start, lowest) = (frames[item.frame].page.top, frames[item.frame].page.top);
+            at = start;
+        } else if changed {
+            // (The end of a section takes a line of its own, as high as the gap above the next.)
+            // It's at the foot of the last column, however far the others go.
+            let last = out.last().is_some_and(|p| p.last_slot() + 1 == frames[p.frame].columns.len());
+            let foot = if last { at } else { start + 1.0 };
+            start = tops[item.frame].clamp(lowest + 1.0, lowest + 700.0);
+            frames[item.frame].gap = (start - foot).max(1.0);
+            (at, lowest) = (start, start);
+        } else if out.last().is_some_and(|p| p.last_slot() != item.slot) {
+            at = start;
+        }
+        let new_column = !changed && out.last().is_some_and(|p| item.page_break || p.last_slot() != item.slot);
+        let ItemKind::Para(lines) = &item.kind else {
+            if new_column && item.slot > 0 {
+                at += 1.0;
+            }
+            let gap = (item.b.y - at).clamp(0.0, 700.0);
+            item.set = Some((gap, 0.0));
+            at += gap + item.b.h;
+            lowest = lowest.max(at);
+            out.push(item);
+            continue;
+        };
+        let (first, last) = (&lines[0], &lines[lines.len() - 1]);
+        let pitch = pitch_of(lines);
+        let end = last.baseline + pitch * (1.0 - LINE_ASCENT);
+        // Lines of one height end where they add up to, wherever the page had the last one. What's beside
+        // something else, not in columns, goes under it: what follows makes up for that.
+        let high = lines.iter().any(Piece::is_high);
+        let end = if last.is_high() { last.b.bottom().max(end) } else { end };
+        let down = |from: f64, pitch: f64| {
+            let sum = from + pitch * lines.len() as f64;
+            if high {
+                sum.max(end)
+            } else {
+                sum
+            }
+        };
+        // It goes on with a paragraph from the last column or page, when its lines start where they do.
+        if let Some(prev) = out.last_mut().filter(|_| new_column && item.floats.is_empty()) {
+            if let ItemKind::Para(before) = &prev.kind {
+                let own = pitch_of(before);
+                let next_slot = if item.page_break { item.slot == 0 } else { item.slot == prev.last_slot() + 1 };
+                let there =
+                    (first.baseline - own * LINE_ASCENT - start).abs() < own * 0.2 && (lines.len() == 1 || (own - pitch).abs() < 0.3);
+                if next_slot && there && !first.is_high() && continues_across_pages(prev, &item, body) {
+                    let slot = item.slot;
+                    let continued = down(start, own);
+                    if let (ItemKind::Para(a), ItemKind::Para(b)) = (&mut prev.kind, item.kind) {
+                        a.extend(b);
+                    }
+                    prev.end_slot = Some(slot);
+                    at = continued;
+                    lowest = lowest.max(at);
+                    continue;
+                }
+            }
+        }
+        if new_column && item.slot > 0 {
+            at += 1.0;
+        }
+        let top = if first.is_high() { first.b.y } else { first.baseline - pitch * LINE_ASCENT };
+        let gap = (top - at).clamp(0.0, 700.0);
+        at = down(at + gap, pitch);
+        item.set = Some((gap, pitch));
+        lowest = lowest.max(at);
+        out.push(item);
+    }
+    *items = out;
+}
+
+/// How much of a line set exactly so high is above its baseline.
+const LINE_ASCENT: f64 = 0.8;
 
 fn page_break_origin() -> Origin {
     paragraph_origin(true, &[])
@@ -2677,7 +3251,8 @@ fn run_props(span: &Span, line: &Piece, heading: bool) -> RunProps {
     props
 }
 
-fn push_spans(content: &mut Vec<Inline>, line: &Piece, heading: bool) {
+/// `from` is where the runs start that its own can join.
+fn push_spans(content: &mut Vec<Inline>, line: &Piece, heading: bool, from: usize) {
     for span in &line.spans {
         let run = Run {
             text: span.text.clone(),
@@ -2685,7 +3260,7 @@ fn push_spans(content: &mut Vec<Inline>, line: &Piece, heading: bool) {
             link: span.link.clone().map(|url| Box::new(Link { url: Some(url), ..Default::default() })),
             ..Default::default()
         };
-        if let Some(Inline::Text(prev)) = content.last_mut() {
+        if let Some(Inline::Text(prev)) = content.get_mut(from..).and_then(|c| c.last_mut()) {
             if prev.props == run.props && prev.link == run.link {
                 prev.text.push_str(&run.text);
                 continue;
@@ -2734,12 +3309,25 @@ fn build_paragraph(
     let heading = heading_level.is_some();
 
     let mut content: Vec<Inline> = Vec::new();
+    // Where each line's text ends in it.
+    let mut ends: Vec<usize> = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         if i > 0 {
-            join_lines(&mut content, line, words);
+            ends.push(content.len());
+            join_lines(&mut content, line, words, item.set.is_some());
+            use office_core::model::BreakKind;
+            let turn = if line.page != lines[i - 1].page {
+                Some(BreakKind::Page)
+            } else {
+                (line.col != lines[i - 1].col).then_some(BreakKind::Column)
+            };
+            if let Some(kind) = turn.filter(|_| item.set.is_some()) {
+                content.push(Inline::Break { kind, origin: Origin::default() });
+            }
         }
-        push_spans(&mut content, line, heading);
+        push_spans(&mut content, line, heading, if item.set.is_some() { ends.last().copied().unwrap_or(0) } else { 0 });
     }
+    ends.push(content.len());
     // A list marker of the kinds Word numbers becomes a real list; its text goes.
     let mut marker = None;
     let text: String = content.iter().map(|i| if let Inline::Text(r) = i { r.text.as_str() } else { "" }).collect();
@@ -2760,7 +3348,9 @@ fn build_paragraph(
         if let Some(Inline::Text(run)) = content.iter_mut().find(|i| matches!(i, Inline::Text(r) if !r.text.is_empty())) {
             run.text.insert_str(0, marks);
         }
-        content.retain(|i| !matches!(i, Inline::Text(r) if r.text.is_empty()));
+        let gone = |i: &Inline| matches!(i, Inline::Text(r) if r.text.is_empty());
+        ends.iter_mut().for_each(|end| *end -= content[..*end].iter().filter(|i| gone(i)).count());
+        content.retain(|i| !gone(i));
     }
     // A line to write on, drawn with underscores to the margin: another font's wider underscores
     // would wrap it onto a second line, so it's left a little short.
@@ -2778,7 +3368,8 @@ fn build_paragraph(
         }
     }
     let mut paragraph = Paragraph { content, ..Default::default() };
-    let tabs: Vec<(f64, bool)> = lines.iter().flat_map(|l| &l.tabs).map(|&(at, right)| (at - item.column.0, right)).collect();
+    let tabs: Vec<(f64, bool)> =
+        lines.iter().flat_map(|l| &l.tabs).map(|&(at, right)| (at - item.column.0.max(geometry.left), right)).collect();
     if page_break || !tabs.is_empty() {
         paragraph.origin = paragraph_origin(page_break, &tabs);
     }
@@ -2788,12 +3379,26 @@ fn build_paragraph(
     if let Some(level) = heading_level {
         paragraph.props.style = Some(format!("Heading{level}"));
     }
-    let (spacing, extra) = line_spacing(lines, size);
+    let (mut spacing, extra) = line_spacing(lines, size);
+    // Room for formulas higher than a line.
+    if let Some(LineSpacing::Exactly(pitch)) =
+        spacing.filter(|_| lines.iter().any(|l| l.text().contains(|c| math::stands_for(c).is_some())))
+    {
+        spacing = Some(LineSpacing::AtLeast(pitch));
+    }
     paragraph.props.line_spacing = spacing;
     paragraph.props.space_before = Some(Emu::from_points((item.space_before - extra).clamp(0.0, 400.0).round()));
+    if let Some((before, pitch)) = item.set {
+        let pitch = Emu::from_points(pitch);
+        paragraph.props.line_spacing =
+            Some(if lines.iter().any(Piece::is_high) { LineSpacing::AtLeast(pitch) } else { LineSpacing::Exactly(pitch) });
+        paragraph.props.space_before = Some(Emu::from_points(before));
+    }
     paragraph.props.space_after = Some(Emu(0));
 
-    let (left, right) = item.column;
+    // Indents go from the margins, which a heading or table beside the text can reach past.
+    let (left, right) = (item.column.0.max(geometry.left), item.column.1.min(geometry.width - geometry.right));
+    let (left, right) = if right - left > 36.0 { (left, right) } else { item.column };
     let s = size;
     let width = right - left;
     // Lines that ran on into the next column, moved back into the first one's place.
@@ -2837,11 +3442,13 @@ fn build_paragraph(
     };
     paragraph.props.align = align;
 
-    if matches!(align, None | Some(Align::Justify)) || (rtl && align == Some(Align::Right)) {
+    if first.is_equation() && !first.tabs.is_empty() {
+        paragraph.props.align = None;
+    } else if matches!(align, None | Some(Align::Justify)) || (rtl && align == Some(Align::Right)) {
         let edge = |p: &Piece| if rtl { right - p.b.right() } else { p.b.x - left };
         let body_start = if lines.len() >= 2 { lines[1..].iter().map(edge).fold(f64::MAX, f64::min) } else { edge(first) };
         let first_start = edge(first);
-        let pt = |v: f64| Emu::from_points(v.round());
+        let pt = |v: f64| Emu::from_points(if item.set.is_some() { v } else { v.round() });
         // A marker in the same run of text as the item: its next line shows where the text starts.
         let max_indent = (geometry.text_width() * 0.8).max(0.0);
         let text_at = first.text_at.or((marker.is_some() && lines.len() >= 2).then(|| lines[1].start()));
@@ -2862,7 +3469,216 @@ fn build_paragraph(
             }
         }
     }
+    // Text that sticks out of the margins still does.
+    if !rtl && matches!(paragraph.props.align, None | Some(Align::Justify)) {
+        let (from, to) = lines.iter().fold((f64::MAX, f64::MIN), |(l, r), p| (l.min(p.b.x), r.max(p.b.right())));
+        if left - from > s * 0.3 {
+            paragraph.props.indent_start = Some(Emu::from_points((from - left).round()));
+        }
+        let mut end = if to - right > s * 0.1 { right - to - s * 0.3 } else { 0.0 };
+        if item.set.is_some() {
+            // Formulas aren't as wide in every program, and a word that wraps early moves the rest of
+            // the page down. One line never needs to wrap, and more get a little room.
+            let formulas = lines.iter().any(|l| l.text().contains(|c| math::stands_for(c).is_some()));
+            let most = end;
+            end = (if lines.len() == 1 {
+                -(geometry.right - 6.0).clamp(0.0, 90.0)
+            } else {
+                let ragged = paragraph.props.align.is_none() && !formulas;
+                let (spacing, exact, edge) = fit_lines(lines, right - end, ragged);
+                space_letters(&mut paragraph.content, &ends, &spacing);
+                if ragged {
+                    end = right - edge;
+                }
+                match (exact, formulas) {
+                    (true, false) => end,
+                    (_, true) => -s * 0.25,
+                    _ => end - s * 0.05,
+                }
+            })
+            .min(if ends.len() > 1 && paragraph.props.align.is_none() { f64::MAX } else { most });
+        }
+        if end < 0.0 || (item.set.is_some() && end > 0.0) {
+            paragraph.props.indent_end = Some(Emu::from_points(end));
+        }
+    }
+    // Text in the middle or on the right wraps where it did too.
+    if item.set.is_some() && matches!(paragraph.props.align, Some(Align::Center)) {
+        if lines.len() == 1 {
+            let room = Some(Emu::from_points(-(s * 2.0)));
+            (paragraph.props.indent_start, paragraph.props.indent_end) = (room, room);
+        } else {
+            let widest = lines.iter().map(|l| l.b.w).fold(0.0, f64::max);
+            let side = ((width - widest) * 0.5 - s * 0.2).max(0.0);
+            if lines[..lines.len() - 1].iter().any(|l| width - l.b.w > s * 2.0) {
+                let room = Some(Emu::from_points(side));
+                (paragraph.props.indent_start, paragraph.props.indent_end) = (room, room);
+            }
+        }
+    } else if item.set.is_some()
+        && !rtl
+        && lines.len() == 1
+        && paragraph.props.align == Some(Align::Right)
+        && paragraph.props.indent_start.is_none()
+    {
+        paragraph.props.indent_start = Some(Emu::from_points(-(s * 2.0)));
+    }
+    // Text beside a picture stays beside it: its indents go from the page's margins.
+    if item.set.is_some() {
+        let add = |indent: &mut Option<Emu>, by: f64| {
+            if by > 0.5 {
+                *indent = Some(Emu(indent.map_or(0, |e| e.0) + Emu::from_points(by).0));
+            }
+        };
+        let (before, after) = (left - geometry.left, geometry.width - geometry.right - right);
+        let (start, end) = if rtl { (after, before) } else { (before, after) };
+        add(&mut paragraph.props.indent_start, start);
+        if lines.len() > 1 || matches!(paragraph.props.align, Some(Align::Center | Align::Right)) {
+            add(&mut paragraph.props.indent_end, end);
+        }
+    }
+    merge_runs(&mut paragraph.content);
     (paragraph, marker)
+}
+
+/// Adds some spacing to each line's letters. `ends` is where the lines end in the paragraph.
+fn space_letters(content: &mut [Inline], ends: &[usize], spacing: &[f64]) {
+    let mut at = 0;
+    for (end, spacing) in ends.iter().zip(spacing) {
+        let by = (spacing * 20.0).round() as i64;
+        for inline in &mut content[at..*end] {
+            if let Inline::Text(run) = inline {
+                let own = run.props.spacing.map_or(0, |s| s.twips());
+                run.props.spacing = Some(Emu::from_twips(own + by)).filter(|s| s.0 != 0);
+            }
+        }
+        at = *end;
+    }
+}
+
+/// Joins runs of text that look the same.
+fn merge_runs(content: &mut Vec<Inline>) {
+    let mut out: Vec<Inline> = Vec::with_capacity(content.len());
+    for inline in content.drain(..) {
+        if let (Some(Inline::Text(prev)), Inline::Text(run)) = (out.last_mut(), &inline) {
+            if prev.props == run.props && prev.link == run.link {
+                prev.text.push_str(&run.text);
+                continue;
+            }
+        }
+        out.push(inline);
+    }
+    *content = out;
+}
+
+/// How big super- and subscripts are drawn beside the text they're set in.
+const SCRIPT: f64 = 0.65;
+
+/// The room a line has, how wide its text is and its letters, and those with the next line's first word.
+type Fit = (f64, (f64, usize), Option<(f64, usize)>);
+
+/// Where a line can break first in some text: at a space, or after a hyphen in a word.
+fn first_break(text: &str) -> Option<usize> {
+    let mut before = ' ';
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if c.is_whitespace() {
+            return Some(i);
+        }
+        let next = chars.peek().map(|n| n.1);
+        if matches!(c, '-' | '–' | '—') && before.is_alphabetic() && next.is_some_and(char::is_alphabetic) {
+            return Some(i + c.len_utf8());
+        }
+        before = c;
+    }
+    None
+}
+
+/// The letter spacing that makes a paragraph's lines end where the page has them, in points, and
+/// whether it does for every line. `right` is where its lines can reach. It's the same for all of
+/// them when it can be, and each line's own otherwise. Lines that aren't justified can end anywhere
+/// (`ragged`): the edge that needs no spacing comes back too, or `right`.
+fn fit_lines(lines: &[Piece], mut right: f64, ragged: bool) -> (Vec<f64>, bool, f64) {
+    // How wide some of a line's text is and its letters, up to the first space or to the end.
+    let wide = |line: &Piece, word: bool| -> (f64, usize) {
+        let (mut width, mut count) = (0.0, 0);
+        let last = line.spans.len().saturating_sub(1);
+        // (Not a list's marker.)
+        let text_at = line.text_at.filter(|_| !word);
+        for (i, span) in line.spans.iter().enumerate() {
+            if let Some(at) = text_at {
+                if span.x + span.w <= at + 0.5 {
+                    continue;
+                }
+                if span.x < at - 0.5 {
+                    width += span.x + span.w - at;
+                    count += span.text.chars().count();
+                    continue;
+                }
+            }
+            let text = if i == 0 { span.text.trim_start() } else { &span.text[..] };
+            let text = if i == last && !word { text.trim_end() } else { text };
+            let end = if word { first_break(text) } else { None };
+            let text = &text[..end.unwrap_or(text.len())];
+            if text.contains(|c| math::stands_for(c).is_some()) {
+                width += span.w;
+            } else {
+                let n = text.chars().count();
+                // The size it's written in (see [`run_props`]).
+                let shifted = span.size < line.size * 0.85
+                    && (span.baseline < line.baseline - line.size * 0.2 || span.baseline > line.baseline + line.size * 0.1);
+                let size = if shifted { round_half(line.size) * SCRIPT } else { round_half(span.size) };
+                let part = Span { text: text.to_string(), size, ..span.clone() };
+                let share = span.w * n as f64 / span.text.chars().count().max(1) as f64;
+                width += fonts::natural(&part).map_or(share, |w| w + span.spacing * n as f64);
+                count += n;
+            }
+            if end.is_some() {
+                break;
+            }
+        }
+        (width, count)
+    };
+    let start = |line: &Piece| line.text_at.unwrap_or(line.b.x) + line.cut;
+    // For each line, its room, and how wide it is without and with the next line's first word.
+    let mut rows: Vec<Fit> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, line)| {
+            let own = wide(line, false);
+            let next = lines.get(i + 1).filter(|n| n.page == line.page && n.col == line.col).map(|n| {
+                let word = wide(n, true);
+                let gap = if line.text().trim_end().ends_with('-') { -0.33 * line.size } else { 0.25 * line.size };
+                (own.0 + gap + word.0, own.1 + word.1 + 1)
+            });
+            (right - start(line), own, next)
+        })
+        .collect();
+    // Programs don't draw text exactly as wide as one another.
+    let spare = |wide: f64| (wide * 0.008).max(0.5);
+    let wrong = |step: i32, rows: &[Fit]| -> usize {
+        let by = step as f64 * 0.05;
+        rows.iter()
+            .map(|(room, own, next)| {
+                let over = own.0 + by * own.1 as f64 > room - spare(*room) * 0.8;
+                let under = next.is_some_and(|n| n.0 + by * n.1 as f64 <= room + spare(*room) * 0.8);
+                over as usize * 2 + under as usize
+            })
+            .sum()
+    };
+    if ragged {
+        let longest = lines.iter().zip(&rows).map(|(l, r)| start(l) + r.1 .0).fold(f64::MIN, f64::max);
+        let shortest = lines.iter().zip(&rows).filter_map(|(l, r)| Some(start(l) + r.2?.0)).fold(f64::MAX, f64::min);
+        let spare = spare(longest - lines[0].b.x);
+        let edge = if shortest > longest + spare { ((longest + shortest) * 0.5).min(longest + lines[0].size) } else { longest + spare };
+        rows.iter_mut().zip(lines).for_each(|(r, l)| r.0 = edge - start(l));
+        right = edge;
+    }
+    let best = |rows: &[_], most: i32| (-most..=most).min_by_key(|s: &i32| (wrong(*s, rows), s.abs())).unwrap_or(0);
+    let all = best(&rows, 9);
+    let steps: Vec<i32> = if wrong(all, &rows) == 0 { vec![all; rows.len()] } else { rows.chunks(1).map(|row| best(row, 16)).collect() };
+    let exact = rows.chunks(1).zip(&steps).all(|(row, step)| wrong(*step, row) == 0);
+    (steps.into_iter().map(|s| s as f64 * 0.05).collect(), exact, right)
 }
 
 /// Every word in the document, lowercased: evidence for joining a word hyphenated across lines.
@@ -2876,14 +3692,22 @@ fn vocabulary(pages: &[Page]) -> Vocabulary {
     // Whole lines, so a word whose ending is in italics is still one word.
     let mut words = Vocabulary::new();
     for piece in pages.iter().flat_map(|p| &p.pieces) {
-        words.extend(piece.text().split_whitespace().map(word_key).filter(|w| !w.is_empty()));
+        words.extend(piece.text().split_whitespace().filter(|w| !w.ends_with('-')).map(word_key).filter(|w| !w.is_empty()));
     }
     words
 }
 
+/// Words that many hyphenated ones start with, and that broken words seldom do.
+const COMPOUND: &[&str] = &[
+    "above", "best", "cost", "cross", "double", "eight", "ever", "far", "fast", "first", "five", "four", "free", "full", "half", "hard",
+    "high", "higher", "large", "last", "left", "long", "low", "lower", "many", "mid", "near", "new", "nine", "old", "one", "open", "peer",
+    "real", "right", "second", "self", "semi", "seven", "short", "single", "six", "small", "state", "third", "three", "time", "top", "two",
+    "user", "well", "wide", "world", "year",
+];
+
 /// Joins a paragraph's next line onto what came before: a space, or nothing where a word was
 /// hyphenated across the break or the script doesn't use spaces.
-fn join_lines(content: &mut [Inline], next: &Piece, words: &Vocabulary) {
+fn join_lines(content: &mut [Inline], next: &Piece, words: &Vocabulary, soft: bool) {
     let next_text = next.text();
     let next_first = next_text.trim_start().chars().next();
     // Trailing spaces go, from the last runs back to the one the line's text ends in.
@@ -2912,14 +3736,21 @@ fn join_lines(content: &mut [Inline], next: &Piece, words: &Vocabulary) {
     let remove = if hyphen {
         let word: Vec<_> = chars.take_while(|c| !c.is_whitespace()).collect();
         let mut joined: String = word.into_iter().rev().collect();
-        joined.push_str(next_text.split_whitespace().next().unwrap_or(""));
-        words.contains(&word_key(&joined))
+        let (start, rest) = (word_key(&joined), next_text.split_whitespace().next().unwrap_or(""));
+        joined.push_str(rest);
+        // `well-known` keeps its hyphen, and `com-pactly` doesn't: it doesn't start with a word.
+        let whole = words.contains(&start) || start.contains('-') || COMPOUND.contains(&start.as_str());
+        words.contains(&word_key(&joined)) || !whole
     } else {
         last == '\u{AD}'
     };
     let Some(Inline::Text(run)) = content.iter_mut().rev().find(|i| matches!(i, Inline::Text(r) if !r.text.is_empty())) else { return };
     if remove {
         run.text.pop();
+        if soft {
+            // The word can still be broken here, and is where the page has it.
+            run.text.push('\u{AD}');
+        }
     } else if !hyphen && !(is_cjk(last) && next_first.is_some_and(is_cjk)) {
         run.text.push(' ');
     }
@@ -2929,9 +3760,9 @@ fn cell_paragraph(pieces: &[Piece], align: Option<Align>, words: &Vocabulary) ->
     let mut content = Vec::new();
     for (i, piece) in pieces.iter().enumerate() {
         if i > 0 {
-            join_lines(&mut content, piece, words);
+            join_lines(&mut content, piece, words, false);
         }
-        push_spans(&mut content, piece, false);
+        push_spans(&mut content, piece, false, 0);
     }
     let mut paragraph = Paragraph { content, ..Default::default() };
     let rtl = pieces.iter().any(|p| p.rtl);
@@ -2965,10 +3796,10 @@ fn placed_paragraphs(pieces: &[Piece], look: &look::CellLook, shaded: bool, word
                         run.text.push('\n');
                     }
                 }
-                Some(false) => join_lines(&mut content, piece, words),
+                Some(false) => join_lines(&mut content, piece, words, false),
                 None => {}
             }
-            push_spans(&mut content, piece, false);
+            push_spans(&mut content, piece, false, 0);
         }
         if let Some(Inline::Text(run)) = content.last_mut() {
             run.text.truncate(run.text.trim_end().len());
@@ -3425,7 +4256,19 @@ mod tests {
     }
 
     fn texts(doc: &Document) -> Vec<String> {
-        office_word::paragraphs(doc).into_iter().map(Paragraph::plain_text).collect()
+        office_word::paragraphs(doc).into_iter().map(Paragraph::plain_text).filter(|t| !t.is_empty()).collect()
+    }
+
+    /// The text in boxes placed on the page.
+    fn boxed(doc: &Document) -> Vec<String> {
+        let raws = office_word::paragraphs(doc).into_iter().flat_map(|p| &p.content);
+        raws.filter_map(|i| if let Inline::Raw { xml } = i { xml.descendant(ns::W, "txbxContent").map(Element::text) } else { None })
+            .collect()
+    }
+
+    fn first_table(doc: &Document) -> &Table {
+        let Body::Flow { blocks } = &doc.body else { panic!() };
+        blocks.iter().find_map(|b| if let Block::Table(t) = b { Some(t) } else { None }).expect("a table")
     }
 
     fn line_piece(x: f64, y: f64, t: &str) -> Piece {
@@ -3507,8 +4350,11 @@ mod tests {
         let doc = convert(vec![page(columns)]);
         let Body::Flow { blocks } = &doc.body else { panic!() };
         assert!(blocks.iter().all(|b| matches!(b, Block::Paragraph(_))));
-        let all = texts(&doc);
-        assert_eq!(all.len(), 2);
+        let sect = office_word::paragraphs(&doc).into_iter().find_map(|p| p.origin.get()?.path(ns::W, &["pPr", "sectPr", "cols"]).cloned());
+        let last = doc.origin.get().unwrap().path(ns::W, &["body", "sectPr", "cols"]).cloned();
+        assert_eq!(sect.or(last).unwrap().attr_ns(ns::W, "num"), Some("2"));
+        let all: Vec<String> = texts(&doc).into_iter().filter(|t| !t.trim_matches('\u{c}').is_empty()).collect();
+        assert_eq!(all.len(), 2, "{all:?}");
         assert!(all[0].starts_with("left column line 0") && all[0].ends_with("line 5 with words that fill."));
         assert!(all[1].starts_with("right column line 0"));
     }
@@ -3522,7 +4368,7 @@ mod tests {
             page(vec![head(2), text(72.0, 100.0, 200.0, "carries on here."), number(2)]),
             page(vec![head(3), text(72.0, 100.0, 200.0, "A new page."), number(3)]),
         ]);
-        assert_eq!(texts(&doc), ["This sentence runs to the end of the page and carries on here.", "A new page."]);
+        assert_eq!(texts(&doc), ["This sentence runs to the end of the page and \u{c}carries on here.", "A new page."]);
         let p = office_word::paragraphs(&doc)[1];
         assert!(p.origin.get().unwrap().path(ns::W, &["pPr", "pageBreakBefore"]).is_some());
     }
@@ -3576,11 +4422,16 @@ mod tests {
             text(72.0, 240.0, 300.0, "working of the plan."),
             text(72.0, 198.0, 300.0, "The reworking is done."),
         ])]);
-        let all = texts(&split);
-        assert!(all[0].starts_with("The design was re-sign of"), "{all:?}");
+        // (Where the page broke a word, it can still break.)
+        assert!(texts(&split).iter().any(|t| t == "A bold re\u{ad}working of it."));
+        let all: Vec<String> = texts(&split).iter().map(|t| t.replace('\u{ad}', "")).collect();
+        assert!(all[0].starts_with("The design was resign of"), "{all:?}");
         assert!(all.iter().any(|t| t == "A bold reworking of it."), "{all:?}");
         assert!(all.iter().any(|t| t == "Then a bold reworking of the plan."), "{all:?}");
-        assert_eq!(texts(&doc)[0], "This paragraph about the well-known state-of-the-art methods and their reconstruction goes on.");
+        assert_eq!(
+            texts(&doc)[0].replace('\u{ad}', ""),
+            "This paragraph about the well-known state-of-the-art methods and their reconstruction goes on."
+        );
     }
 
     fn grid(x: f64, y: f64, cols: usize, rows: usize, w: f64, h: f64) -> Vec<Value> {
@@ -3744,7 +4595,7 @@ mod tests {
         fragments.push(text(72.0, 210.0, 400.0, "Scores fell most in the group given both treatments at the same time."));
         let input = json!({ "pages": [page(fragments)] }).to_string();
         let model = include_bytes!("../../../src/lib/tableModel.bin");
-        let bytes = pdf_document_to_docx_by_model(&input, &[], model).unwrap();
+        let bytes = pdf_document_to_docx_by_models(&input, &[], Models { tables: Some(model), ..Default::default() }).unwrap();
         let doc = Compiler::new().with_layer(Words).read(&bytes, Some("out.docx")).unwrap();
         let found = tables(&doc);
         assert_eq!(found.len(), 1);
@@ -3752,7 +4603,7 @@ mod tests {
         assert_eq!(read, rows);
         // Weights that aren't the network's are as good as none.
         for bad in [&b""[..], b"WTN1", &model[..5000]] {
-            assert!(pdf_document_to_docx_by_model(&input, &[], bad).is_ok());
+            assert!(pdf_document_to_docx_by_models(&input, &[], Models { tables: Some(bad), math: Some(bad) }).is_ok());
         }
     }
 
@@ -3794,8 +4645,7 @@ mod tests {
             &["RegionQ1Q2", "NorthernDistrict123456", "SouthGroup1234", "East56", "West7890"],
         );
         let doc = convert(vec![input]);
-        let Body::Flow { blocks } = &doc.body else { panic!() };
-        let Block::Table(t) = &blocks[0] else { panic!() };
+        let t = first_table(&doc);
         assert_eq!(t.rows.len(), 7);
         assert_eq!(t.rows[0].cells[0].row_span, 2);
         assert_eq!(t.rows[0].cells[1].col_span, 2);
@@ -3998,8 +4848,8 @@ mod tests {
                 line["angle"] = json!(angle);
                 line
             };
-            let all = texts(&convert(vec![page(vec![line(first, "Total"), line(second, "revenue")])]));
-            assert!(all.contains(&"Total revenue".to_string()), "{angle}: {all:?}");
+            let all = boxed(&convert(vec![page(vec![line(first, "Total"), line(second, "revenue")])]));
+            assert_eq!(all, ["Totalrevenue"], "{angle}");
         }
     }
 
@@ -4010,7 +4860,7 @@ mod tests {
         let doc = convert(vec![page(vec![text(72.0, 100.0, 400.0, "Regular upright paragraph on the page."), stamp])]);
         let all = texts(&doc);
         assert!(all.contains(&"Regular upright paragraph on the page.".to_string()), "{all:?}");
-        assert!(all.contains(&"INTERNAL COPY".to_string()), "{all:?}");
+        assert_eq!(boxed(&doc), ["INTERNAL COPY"]);
 
         // A callout box mixing a rotated label with upright body text stays upright as a cell.
         let mut tag = text(64.0, 175.0, 12.0, "NOTE");
@@ -4028,5 +4878,102 @@ mod tests {
         let Body::Flow { blocks } = &mixed.body else { panic!() };
         let Block::Table(callout) = &blocks[0] else { panic!("expected callout table") };
         assert!(callout.rows[0].cells[0].origin.get().and_then(|el| el.path(ns::W, &["tcPr", "textDirection"])).is_none());
+    }
+
+    /// Each paragraph's text, with its column and page breaks, and what its section's columns are.
+    fn columns_of(doc: &Document) -> Vec<String> {
+        let paragraphs = office_word::paragraphs(doc);
+        let sections = paragraphs.iter().filter_map(|p| p.origin.get()?.path(ns::W, &["pPr", "sectPr"]).cloned());
+        let last = doc.origin.get().and_then(|o| o.path(ns::W, &["body", "sectPr"])).cloned();
+        sections.chain(last).map(|s| s.child(ns::W, "cols").and_then(|c| c.attr_ns(ns::W, "num")).unwrap_or("1").to_string()).collect()
+    }
+
+    #[test]
+    fn a_heading_over_two_columns_is_a_section_of_its_own_and_text_runs_on_between_them() {
+        let mut lines = vec![text(72.0, 80.0, 468.0, "A title that goes across both of the columns under it, all the way")];
+        for i in 0..10 {
+            let y = 120.0 + i as f64 * 14.0;
+            lines.push(text(72.0, y, 220.0, &format!("left column line {i} with words that fill")));
+            lines.push(text(320.0, y, 220.0, &format!("right column line {i} with words that fill")));
+        }
+        let doc = convert(vec![page(lines)]);
+        assert_eq!(columns_of(&doc), ["1", "2"]);
+        // The sentence has no end at the foot of the first column.
+        let text = texts(&doc).into_iter().find(|t| t.starts_with("left column")).unwrap();
+        assert!(text.contains("line 9 with words that fill \u{c}right column line 0"), "{text}");
+    }
+
+    #[test]
+    fn lines_side_by_side_at_a_pages_foot_are_one_line_with_tabs() {
+        let body =
+            (0..4).map(|i| text(72.0, 100.0 + i as f64 * 14.0, 468.0, "Some text of the page, from margin to margin, that goes on and on"));
+        let foot = [text(72.0, 700.0, 60.0, "Journal"), text(250.0, 700.0, 80.0, "January 2020"), text(530.0, 700.0, 10.0, "7")];
+        let all = texts(&convert(vec![page(body.chain(foot).collect())]));
+        assert!(all.contains(&"Journal\tJanuary 2020\t7".to_string()), "{all:?}");
+    }
+
+    #[test]
+    fn a_drop_cap_is_a_drop_cap() {
+        let mut lines = vec![frag(72.0, 128.0, 24.0, 40.0, vec![span("O", 40.0)])];
+        lines.push(text(100.0, 114.0, 440.0, "nce there was a page whose first letter was as high as two lines"));
+        lines.push(text(100.0, 128.0, 440.0, "of it, and whose other lines went on from margin to margin under"));
+        lines.push(text(72.0, 142.0, 468.0, "that letter, as they do in books and in papers and on this page now"));
+        lines.push(text(72.0, 156.0, 100.0, "and then."));
+        let doc = convert(vec![page(lines)]);
+        let paragraphs = office_word::paragraphs(&doc);
+        let cap = paragraphs.iter().position(|p| p.origin.get().is_some_and(|o| o.path(ns::W, &["pPr", "framePr"]).is_some())).unwrap();
+        assert_eq!(paragraphs[cap].plain_text(), "O");
+        let frame = paragraphs[cap].origin.get().unwrap().path(ns::W, &["pPr", "framePr"]).unwrap();
+        assert_eq!(frame.attr_ns(ns::W, "lines"), Some("2"));
+        assert!(paragraphs[cap + 1].plain_text().starts_with("nce there was"));
+    }
+
+    #[test]
+    fn words_nobody_can_see_are_left_out() {
+        let mut hidden = frag(300.0, 300.0, 200.0, 100.0, vec![span("zyxwvuts", 100.0)]);
+        hidden["ocr"] = json!(true);
+        let all = texts(&convert(vec![page(vec![text(72.0, 100.0, 300.0, "What the page says."), hidden])]));
+        assert_eq!(all, ["What the page says."]);
+    }
+
+    #[test]
+    fn form_fields_can_be_filled_in() {
+        let mut input = page(vec![text(72.0, 100.0, 30.0, "Name"), text(72.0, 130.0, 60.0, "I agree")]);
+        input["fields"] = json!([
+            { "kind": "text", "name": "name", "value": "Ada", "x": 110, "y": 88, "w": 200, "h": 16, "size": 11 },
+            { "kind": "checkbox", "name": "ok", "checked": true, "x": 140, "y": 120, "w": 12, "h": 12, "size": 0 },
+        ]);
+        let doc = convert(vec![input]);
+        let raws: Vec<String> = office_word::paragraphs(&doc)
+            .into_iter()
+            .flat_map(|p| &p.content)
+            .filter_map(|i| if let Inline::Raw { xml } = i { Some(xml.to_xml_string()) } else { None })
+            .collect();
+        let all = raws.join("");
+        assert_eq!(all.matches("<w:sdt>").count() + all.matches("<w:sdt ").count(), 2, "{all}");
+        assert!(
+            all.contains("<w:text/>") && all.contains("w14:checked w14:val=\"1\"") && texts(&doc).iter().any(|t| t.contains("Ada")),
+            "{all}"
+        );
+    }
+
+    #[test]
+    fn a_drawing_of_many_lines_is_one_shape() {
+        let rules: Vec<Value> = (0..80).map(|i| json!({ "x": 100, "y": 200 + i * 3, "w": 150, "h": 0.5 })).collect();
+        let mut input = page(vec![text(72.0, 100.0, 300.0, "A drawing is under this.")]);
+        input["rules"] = json!(rules);
+        let doc = convert(vec![input]);
+        let shapes = office_word::paragraphs(&doc).into_iter().flat_map(|p| &p.content).filter(|i| matches!(i, Inline::Raw { .. })).count();
+        assert_eq!(shapes, 1);
+    }
+
+    #[test]
+    fn lines_break_where_the_page_breaks_them() {
+        // The second line's first word would fit on the first one.
+        let words = ["A line that is not as long as", "it could be, and the next one is", "about as long as that."];
+        let lines: Vec<Piece> = words.iter().enumerate().map(|(i, t)| line_piece(72.0, 100.0 + i as f64 * 14.0, t)).collect();
+        let (spacing, exact, edge) = fit_lines(&lines, 540.0, true);
+        assert!(exact, "{spacing:?} {edge}");
+        assert!(edge < 540.0);
     }
 }

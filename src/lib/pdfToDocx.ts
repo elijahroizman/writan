@@ -3,14 +3,13 @@
 // scans have their text recognized. The layout comes from PDFium (`layout` in the PDF worker),
 // and the document from the conversion worker (`crates/office-convert-wasm/src/pdf_docx.rs`).
 
-import { missingFont, replacementFont } from '../check/fonts'
-import { host, loadFonts } from '../engine/host'
 import { PdfEngine, Priority } from '../editors/pdf/engine/client'
 import type { LayoutPicture, PageInfo, PageLayout, TableHint } from '../editors/pdf/engine/protocol'
 import { isScannedPage } from '../editors/pdf/ocr'
 import type { OcrPageResult } from './ocr/types'
 import { tableHinter } from '../editors/pdf/engine/tableHintsClient'
 import { pdfToDocxOffThread, warmConvertWorker } from './convertClient'
+import mathModelUrl from './mathModel.bin?url'
 import tableModelUrl from './tableModel.bin?url'
 
 export interface PdfToDocxOptions {
@@ -49,6 +48,8 @@ interface PageOut {
   rules: PageLayout['rules']
   boxes: PageLayout['boxes']
   paint?: PageLayout['paint']
+  glyphs?: PageLayout['glyphs']
+  fields?: PageLayout['fields']
   pictures: PictureOut[]
 }
 
@@ -74,8 +75,8 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
       return await ocrResultsToDocx(results, opts.title, { width: pages[0].width, height: pages[0].height }, signal)
     }
 
-    // Keep one layout throughout the document. Scanned pages need OCR.
-    const positioned = !scans.length && !stats.some((stat) => stat.ocrLayer) && stats.some((stat) => stat.fixedLayout)
+    // Pages with math in them send its symbols too, and a network reads the formulas.
+    const math = stats.some((stat) => stat.math)
     const out: PageOut[] = []
     const hints: Promise<TableHint[] | undefined>[] = []
     const media: Uint8Array[] = []
@@ -83,9 +84,8 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
     for (let i = 0; i < pages.length; i++) {
       signal?.throwIfAborted()
       onProgress?.(pages.length > 1 ? `Reading page ${i + 1} of ${pages.length}…` : 'Reading the page…')
-      const layout = await engine.call('layout', [pages[i].key, true, positioned], { signal, priority: Priority.action })
-      // (Text that keeps its positions isn't put in tables.)
-      if (!positioned) hints.push(hinter.find(layout))
+      const layout = await engine.call('layout', [pages[i].key, true, math && !!stats[i]?.math], { signal, priority: Priority.action })
+      hints.push(hinter.find(layout))
       if (i === pages.length - 1) warmConvertWorker()
       const pictures: PictureOut[] = []
       for (const picture of layout.pictures) {
@@ -97,7 +97,7 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
       }
       // A scan's text layer (an OCR'd PDF) is text read off the scan.
       const fragments = layout.fragments.map(({ invisible, ...f }) => (invisible ? { ...f, ocr: true } : f))
-      out.push({ width: layout.width, height: layout.height, fragments, rules: layout.rules, boxes: layout.boxes, paint: layout.paint, pictures })
+      out.push({ width: layout.width, height: layout.height, fragments, rules: layout.rules, boxes: layout.boxes, paint: layout.paint, glyphs: layout.glyphs, fields: layout.fields, pictures })
     }
 
     if (scans.length && opts.recognize) {
@@ -118,7 +118,6 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
     engine.destroy()
 
     onProgress?.('Building Word document…')
-    if (positioned) await fitLines(out)
     const blob = new Uint8Array(offset)
     let at = 0
     for (const bytes of media) {
@@ -126,86 +125,25 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
       at += bytes.length
     }
     // The worker takes `blob`, which nothing here uses again.
-    const model = opts.tableModel && !positioned ? await tableModel(signal) : undefined
-    const json = JSON.stringify({ title: opts.title, pages: out, positioned })
+    const model = opts.tableModel ? await fetchModel(tableModelUrl, signal) : undefined
+    const mathModel = math ? await fetchModel(mathModelUrl, signal) : undefined
+    const json = JSON.stringify({ title: opts.title, pages: out })
     out.length = media.length = 0
-    return await pdfToDocxOffThread(json, blob, model, signal)
+    return await pdfToDocxOffThread(json, blob, { tables: model, math: mathModel }, signal)
   } finally {
     hinter.end()
     engine.destroy()
   }
 }
 
-/** The network's weights. Without them (offline in the web app, say) tables are still found the other way. */
-async function tableModel(signal?: AbortSignal): Promise<Uint8Array | undefined> {
+/** A network's weights. Without them (offline in the web app, say) tables are still found the other way, and formulas are text. */
+async function fetchModel(url: string, signal?: AbortSignal): Promise<Uint8Array | undefined> {
   try {
-    const res = await fetch(tableModelUrl, { signal })
+    const res = await fetch(url, { signal })
     return res.ok ? new Uint8Array(await res.arrayBuffer()) : undefined
   } catch {
     signal?.throwIfAborted()
     return undefined
-  }
-}
-
-/** CSS font stack matching `crates/office-engine/src/style.rs` so width checks see the same fallback. */
-function cssFamily(name?: string): string {
-  const clean = (name ?? '').trim().replace(/"/g, '')
-  const lower = clean.toLowerCase()
-  if (lower === 'calibri' || lower === 'calibri light') return `"${clean}", "Carlito", sans-serif`
-  if (lower === 'cambria' || lower === 'cambria math') return `"${clean}", "Caladea", serif`
-  if (lower === 'arial' || lower === 'helvetica' || lower === 'helvetica neue' || lower === 'arial nova') return `"${clean}", "Liberation Sans", sans-serif`
-  if (lower === 'arial narrow' || lower === 'liberation sans narrow') return `"${clean}", "Writan Sans Narrow", sans-serif`
-  if (lower === 'times new roman' || lower === 'times') return `"${clean}", "Liberation Serif", serif`
-  if (lower === 'courier new' || lower === 'courier') return `"${clean}", "Liberation Mono", monospace`
-  if (/mono|courier|consolas|menlo|code|typewriter|lucida console/.test(lower)) {
-    return clean ? `"${clean}", "Liberation Mono", monospace` : '"Liberation Mono", monospace'
-  }
-  if (!lower.includes('sans') && /serif|times|georgia|garamond|cambria|book|palatino|baskerville|minion|caladea/.test(lower)) {
-    return clean ? `"${clean}", "Liberation Serif", serif` : '"Liberation Serif", serif'
-  }
-  return clean ? `"${clean}", "Carlito", "Liberation Sans", sans-serif` : '"Carlito", "Liberation Sans", sans-serif'
-}
-
-/** The CSS font of a span's letters, `px` in size. */
-function cssFont({ font, bold, italic }: { font?: string; bold: boolean; italic: boolean }, px: number): string {
-  return `${italic ? 'italic ' : ''}${bold ? 'bold ' : ''}${px}px ${cssFamily(font)}`
-}
-
-/** Leave the space occupied by the next formula clear even with a substitute font. */
-async function fitLines(pages: PageOut[]) {
-  const spans = pages.flatMap((page) => page.fragments).flatMap((frag) => frag.spans)
-  // Name the substitute we measure. Otherwise another reader can choose
-  // a wider font, run past a tab stop and shift the rest of the page.
-  for (const span of spans) if (!span.font || missingFont(span.font)) span.font = replacementFont(span.font ?? '')
-  await loadFonts(new Set(spans.map((span) => cssFont(span, 100))))
-  for (const page of pages) {
-    for (const frag of page.fragments) {
-      // Measure in the same units as the Word editor. Rounding a whole line down to
-      // the next half point can leave a conspicuous hole before an inline equation.
-      let width = 0
-      let spaces = 0
-      for (const span of frag.spans) {
-        const font = cssFont(span, 100)
-        span.size = Math.max(1, Math.round(span.size * 2) / 2)
-        width += host.width(font, span.text) * span.size / 100
-        spaces += (span.text.split(' ').length - 1) * host.width(font, ' ') * span.size / 100
-      }
-      if (!width || !frag.w) continue
-      const scale = frag.w / width
-      const spaceScale = spaces ? 1 + (frag.w - width) / spaces : 0
-      if (Math.abs(width - frag.w) < 0.6) continue
-      if (spaceScale >= 0.55 && spaceScale <= 1.45 && frag.spans.every((s) => !s.link)) {
-        // PDF justification varies the spaces. Keep the letters at the same size
-        // on adjacent lines, and make each adjusted space an ordinary Word run.
-        frag.spans = frag.spans.flatMap((span) =>
-          span.text.split(/( +)/).filter(Boolean).map((text) => ({
-            ...span, text, size: text.startsWith(' ') ? Math.round(span.size * spaceScale * 2) / 2 : span.size,
-          })),
-        )
-      } else {
-        for (const span of frag.spans) span.size = Math.max(1, Math.floor(span.size * Math.min(1.15, scale) * 2) / 2)
-      }
-    }
   }
 }
 
