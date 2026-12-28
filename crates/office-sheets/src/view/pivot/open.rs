@@ -371,6 +371,9 @@ impl SheetsView {
     /// Makes a chart of a pivot table, beside it: its place among the sheet's charts.
     pub(super) fn chart_pivot(&mut self, sheet: usize, name: &str, kind: ChartKind) -> Result<usize, String> {
         self.editable_rules()?;
+        if kind == ChartKind::Scatter {
+            return Err("A scatter chart can’t plot a PivotTable. Pick another type.".into());
+        }
         let open = self.open_pivot(sheet, name)?;
         let body = Body::of(open.def_at());
         let own = self.sheets()[sheet].name.clone();

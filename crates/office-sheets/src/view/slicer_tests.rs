@@ -249,6 +249,14 @@ fn slicers_and_timelines_filter_pivot_tables() {
     assert_eq!(add(json!(["Day"]), true), json!({ "names": ["Day"] }));
     let total = |v: &SheetsView, at: &str| crate::display(&v.doc, 0, CellRef::parse(at).unwrap());
     let mut back = reopened(&mut v);
+    // Excel calls a file damaged when it lists a part as plain XML.
+    let saved = Package::read(&v.save().unwrap()).unwrap();
+    let plain: Vec<String> = saved.part_names().filter(|p| saved.content_type(p) == Some("application/xml")).map(str::to_string).collect();
+    assert!(plain.is_empty(), "{plain:?}");
+    // Making one bigger isn't taken for its cells getting bigger, which would be put right.
+    let width = |v: &mut SheetsView| v.pictures(0).iter().find(|p| p.slicer.as_deref() == Some("Day")).unwrap().w.round();
+    change(&mut back, "Day", json!({ "do": "place", "x": 500, "y": 40, "w": 480, "h": 150 }));
+    assert_eq!(width(&mut back), 480.0);
     let east = slicers(&mut back, 0)[0]["slicer"]["items"][0].clone();
     assert_eq!(east["label"], "East");
     change(&mut back, "Region", json!({ "do": "pick", "keys": [east["key"]] }));

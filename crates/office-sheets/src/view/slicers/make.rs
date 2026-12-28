@@ -91,7 +91,12 @@ impl Listed {
             root.place(Element { prefix: None, ..Element::new(ns::X, "extLst") }, order);
         }
         let exts = root.child_mut(ns::X, "extLst").expect("just made");
-        if let Some(list) = exts.elements_mut().filter(|e| e.attr("uri") == Some(self.uri)).flat_map(Element::elements_mut).next() {
+        if let Some(list) = exts
+            .elements_mut()
+            .filter(|e| e.attr("uri").is_some_and(|u| u.eq_ignore_ascii_case(self.uri)))
+            .flat_map(Element::elements_mut)
+            .next()
+        {
             list.push(entry);
             return;
         }
@@ -247,7 +252,7 @@ impl SheetsView {
         let there = self.sheets()[sheet].origin.get().and_then(|r| {
             let exts = r.child(ns::X, "extLst")?;
             exts.elements()
-                .find(|e| e.attr("uri") == Some(listed.uri))?
+                .find(|e| e.attr("uri").is_some_and(|u| u.eq_ignore_ascii_case(listed.uri)))?
                 .elements()
                 .next()?
                 .elements()
