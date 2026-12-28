@@ -233,8 +233,6 @@ export const formFieldsOf = (annots: Annot[]): FormFieldState[] =>
 export interface PageTextStats {
   /** It has text in a math font. */
   math?: boolean
-  /** A scan that already has invisible, recognized words. */
-  ocrLayer?: boolean
   index: number
   charCount: number
   nonWhitespaceCount: number
@@ -286,7 +284,7 @@ export interface LayoutFragment {
   spans: LayoutSpan[]
   /** Drawn invisibly, as a scan's text layer is. */
   invisible?: boolean
-  /** Counter-clockwise turn in degrees (e.g. 90 = bottom-to-top, 270 = top-to-bottom); omitted when upright. */
+  /** Clockwise turn in degrees (270 reads bottom to top, 90 top to bottom); omitted when upright. */
   angle?: number
 }
 

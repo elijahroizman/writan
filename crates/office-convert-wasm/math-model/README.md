@@ -33,7 +33,7 @@ python tag.py --train work/pages.pkl --val work/pages-test.pkl --out runs/tagger
 python export.py runs/reader runs/tagger work/m1 ../../../src/lib/mathModel.bin
 ```
 
-The reader gets 98.9% of the formulas in im2latex-100k's test split exactly right, and the tagger 95% of the formulas on pages it hasn't seen. Real papers are harder: their formulas are longer, and sit in text.
+The reader writes 99.1% of the formulas in im2latex-100k's test split exactly right (6,441 of the 6,502 that pdfTeX sets and `label` can follow), as the converter runs it: on its own from start to finish, and held to the page by `Grammar`. (`train.py` scores the next word given the right ones before it, which comes out about the same.) The tagger finds 95% of the formulas on pages it hasn't seen. Real papers are harder: their formulas are longer, and sit in text.
 
 ## Data
 

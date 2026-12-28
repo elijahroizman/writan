@@ -145,7 +145,7 @@ struct FragmentIn {
     /// Read off a picture: recognized, or a scan's invisible text layer.
     #[serde(default)]
     ocr: bool,
-    /// Counter-clockwise turn in degrees (0 when upright).
+    /// Clockwise turn in degrees: 270 reads upward, 90 downward (0 when upright).
     #[serde(default)]
     angle: f64,
     spans: Vec<SpanIn>,
@@ -239,7 +239,7 @@ struct Piece {
     cut: f64,
     /// Tab stops the text jumps to (page positions; `true` for one that aligns text on its right).
     tabs: Vec<(f64, bool)>,
-    /// Counter-clockwise turn in degrees (0 when upright).
+    /// Clockwise turn in degrees: 270 reads upward, 90 downward (0 when upright).
     angle: f64,
     page: usize,
 }
@@ -249,18 +249,24 @@ impl Piece {
         self.spans.iter().map(|s| s.text.as_str()).collect()
     }
 
+    fn has_formula(&self) -> bool {
+        self.spans.iter().any(|s| s.text.contains(|c| math::stands_for(c).is_some()))
+    }
+
     /// Whether a formula in it reaches out of the line.
     fn is_high(&self) -> bool {
-        (self.baseline - self.b.y > self.size * 1.25 || self.b.bottom() - self.baseline > self.size * 0.62)
-            && self.text().contains(|c| math::stands_for(c).is_some())
+        (self.baseline - self.b.y > self.size * 1.25 || self.b.bottom() - self.baseline > self.size * 0.62) && self.has_formula()
     }
 
     /// Whether it's a formula on a line of its own, with no more than a full stop and its number.
     fn is_equation(&self) -> bool {
+        if !self.has_formula() {
+            return false;
+        }
         let text = self.text();
         let rest =
             text.trim().trim_start_matches(|c: char| math::stands_for(c).is_some() || c.is_whitespace() || matches!(c, '.' | ',' | ';'));
-        text.contains(|c| math::stands_for(c).is_some()) && (rest.is_empty() || is_equation_number(rest))
+        rest.is_empty() || is_equation_number(rest)
     }
 
     fn chars(&self) -> usize {
@@ -471,6 +477,11 @@ fn write_document(
     mut read_media: impl FnMut(usize, usize) -> std::sync::Arc<[u8]>,
 ) -> office_core::Result<Vec<u8>> {
     let mut input = input;
+    // What stands for formulas and fields in the text is Writan's own: a PDF's private characters aren't those.
+    let private = |c: char| c as u32 >= 0xF0000;
+    for span in input.pages.iter_mut().flat_map(|p| &mut p.fragments).flat_map(|f| &mut f.spans).filter(|s| s.text.contains(private)) {
+        span.text = span.text.replace(private, "\u{FFFD}");
+    }
     let mut equations = Vec::new();
     if input.pages.iter().any(|p| p.glyphs.is_some()) {
         if let Some(model) = models.math.and_then(math::Model::read) {
@@ -550,7 +561,9 @@ fn write_document(
                 continue;
             }
             let (cx, cy) = (fragment.x + fragment.w / 2.0, fragment.y + fragment.h / 2.0);
-            if figures.iter().any(|b| inside(*b, cx, cy)) {
+            // (A field in a drawing can still be filled in.)
+            let field = fragment.spans.iter().any(|s| s.text.contains(|c| fields::stands_for(c).is_some()));
+            if !field && figures.iter().any(|b| inside(*b, cx, cy)) {
                 continue;
             }
             if let Some(piece) = piece_from(fragment, index, &rules_by_y) {
@@ -564,11 +577,14 @@ fn write_document(
         let text_chars: usize = pieces.iter().map(Piece::chars).sum();
         // Text of its own says it's no scan: what was read in its pictures is part of those.
         let seen: usize = pieces.iter().filter(|p| !p.ocr).map(Piece::chars).sum();
+        let scans: Vec<BBox> = page.pictures.iter().map(|p| BBox { x: p.x, y: p.y, w: p.w, h: p.h }).collect();
         if seen >= 200 && seen * 2 > text_chars {
-            pieces.retain(|p| !p.ocr);
+            // (Not of one as big as the page, which goes when there's text on it.)
+            let small = |b: &&BBox| b.w * b.h < area * 0.5;
+            let held = |p: &Piece| scans.iter().filter(small).any(|b| inside(*b, p.b.x + p.b.w / 2.0, p.b.y + p.b.h / 2.0));
+            pieces.retain(|p| !p.ocr || !held(p));
         }
         let mut pictures = Vec::new();
-        let scans: Vec<BBox> = page.pictures.iter().map(|p| BBox { x: p.x, y: p.y, w: p.w, h: p.h }).collect();
         for picture in page.pictures {
             let b = BBox { x: picture.x, y: picture.y, w: picture.w, h: picture.h };
             if b.w < 2.0 || b.h < 2.0 || picture.offset.saturating_add(picture.length) > media_len || picture.length == 0 {
@@ -598,8 +614,10 @@ fn write_document(
             pictures_in.push(picture);
         }
         // Words that can't be seen are a scan's. With no picture under them they're not part of the page.
-        if pieces.iter().any(|p| !p.ocr) {
-            pieces.retain(|p| !p.ocr || scans.iter().any(|b| inside(*b, p.b.x + p.b.w / 2.0, p.b.y + p.b.h / 2.0)));
+        if pieces.iter().chain(&rotated).any(|p| !p.ocr) {
+            let read = |p: &Piece| !p.ocr || scans.iter().any(|b| inside(*b, p.b.x + p.b.w / 2.0, p.b.y + p.b.h / 2.0));
+            pieces.retain(read);
+            rotated.retain(read);
         }
         pages.push(Page {
             table_hints: page.table_hints,
@@ -895,7 +913,12 @@ fn write_document(
     let last = items.last().map_or(0, |i| i.frame);
     office_word::set_section(&mut document, turns, &frames[last].section());
 
-    let compiler = Compiler::new().with_layer(Words).with_layer(floats::Placed);
+    let mut compiler = Compiler::new().with_layer(Words);
+    // (It goes through the whole document again, so only when it has something to place.)
+    let floating = |i: &Item| i.floats.iter().any(|f| matches!(f.what, floats::What::Picture(_)));
+    if items.iter().any(floating) {
+        compiler = compiler.with_layer(floats::Placed);
+    }
     if lists.is_empty() {
         return compiler.write(&document, Kind::Word);
     }
@@ -1546,7 +1569,10 @@ fn page_items(
     let area = (geometry.left, page.width - geometry.right);
     let text_width = (page.width - geometry.left - geometry.right).max(144.0);
     let strokes = look::strokes(&page.rules, &page.boxes, &page.paint);
-    let Read { tables, mut lines, rotated, used_rules, used_boxes } = best_tables(net, page, &strokes, text_width);
+    let Read { mut tables, mut lines, rotated, used_rules, used_boxes } = best_tables(net, page, &strokes, text_width);
+    // A drop cap is one only in the page's own text.
+    let cells = tables.iter_mut().flat_map(|t| &mut t.rows).flatten().flat_map(|c| &mut c.pieces);
+    cells.for_each(columns::put_back);
     let picture_boxes: Vec<BBox> =
         page.pictures.iter().map(|&i| BBox { x: pictures[i].x, y: pictures[i].y, w: pictures[i].w, h: pictures[i].h }).collect();
     rejoin_prose(&mut lines, &columns::gutters(&page.pieces));
@@ -1583,6 +1609,17 @@ fn page_items(
     let remaining_rules: Vec<Rule> = page.rules.iter().enumerate().filter(|(i, _)| !used_rules[*i]).map(|(_, r)| *r).collect();
     let remaining_boxes: Vec<PageBox> = page.boxes.iter().enumerate().filter(|(i, _)| !used_boxes[*i]).map(|(_, b)| *b).collect();
     wrap_callouts(&mut positioned, &remaining_boxes, &remaining_rules, area, page.width, page.height);
+    for (_, (kind, _)) in &mut positioned {
+        if let ItemKind::Callout(callout) = kind {
+            for child in &mut callout.items {
+                match &mut child.kind {
+                    ItemKind::Para(lines) => lines.iter_mut().for_each(columns::put_back),
+                    ItemKind::Table(t) => t.rows.iter_mut().flatten().flat_map(|c| &mut c.pieces).for_each(columns::put_back),
+                    _ => {}
+                }
+            }
+        }
+    }
 
     let ordered = reading_order(positioned, page.is_rtl(), body * 0.9, 0);
     let mut items: Vec<Item> = Vec::new();
@@ -1678,30 +1715,42 @@ fn split_columns(boxes: &mut [(BBox, usize)], min_gap: f64, depth: u8, area: (f6
 }
 
 /// Pieces on the same baseline, left to right, with those that sit close together joined.
+/// For each piece that's raised or lowered beside a bigger one, that one's baseline and left edge.
+/// The pieces are in order of their baselines. (On its own so that a browser compiles only this
+/// again when it's busy, not all of what calls it, which takes a lot of memory.)
+#[inline(never)]
+fn hosts(pieces: &[Piece]) -> Vec<Option<(f64, f64)>> {
+    let tallest = pieces.iter().map(|p| p.size).filter(|s| s.is_finite()).fold(0.0, f64::max).min(200.0);
+    pieces
+        .iter()
+        .map(|small| if small.size < tallest * 0.85 && small.b.w <= small.size * 6.0 { host(pieces, small, tallest) } else { None })
+        .collect()
+}
+
+fn host(pieces: &[Piece], small: &Piece, tallest: f64) -> Option<(f64, f64)> {
+    // Those on lines about as high. (A page has far fewer; more is a drawing made of letters.)
+    const MOST: usize = 600;
+    let reach = (small.size * 2.5).min(tallest) * 1.5;
+    let from = pieces.partition_point(|p| p.baseline < small.baseline - reach);
+    let middle = small.b.y + small.b.h * 0.5;
+    let mut best: Option<(f64, &Piece)> = None;
+    for p in pieces[from..].iter().take(MOST).take_while(|p| p.baseline <= small.baseline + reach) {
+        let bigger = small.size < p.size * 0.85 && small.size > p.size * 0.4;
+        let beside = || (small.b.x - p.b.right()).abs() < p.size * 0.35 || (p.b.x - small.b.right()).abs() < p.size * 0.35;
+        if bigger && middle > p.b.y - p.size * 0.15 && middle < p.b.bottom() + p.size * 0.1 && beside() {
+            let apart = (p.baseline - small.baseline).abs();
+            if best.is_none_or(|b| apart < b.0) {
+                best = Some((apart, p));
+            }
+        }
+    }
+    best.map(|(_, p)| (p.baseline, p.b.x))
+}
+
 fn lines(mut pieces: Vec<Piece>, gutters: &[columns::Gutter]) -> Vec<Vec<Piece>> {
     pieces.sort_by(|a, b| a.baseline.total_cmp(&b.baseline).then(a.b.x.total_cmp(&b.b.x)));
     // Raised and lowered letters go with the text right beside them, wherever their own line is.
-    let hosts: Vec<Option<(f64, f64)>> = pieces
-        .iter()
-        .map(|small| {
-            let middle = small.b.y + small.b.h * 0.5;
-            let near = |p: &&Piece| {
-                small.size < p.size * 0.85
-                    && small.size > p.size * 0.4
-                    && middle > p.b.y - p.size * 0.15
-                    && middle < p.b.bottom() + p.size * 0.1
-                    && ((small.b.x - p.b.right()).abs() < p.size * 0.35 || (p.b.x - small.b.right()).abs() < p.size * 0.35)
-            };
-            if small.b.w > small.size * 6.0 {
-                return None;
-            }
-            pieces
-                .iter()
-                .filter(near)
-                .min_by(|a, b| (a.baseline - small.baseline).abs().total_cmp(&(b.baseline - small.baseline).abs()))
-                .map(|p| (p.baseline, p.b.x))
-        })
-        .collect();
+    let hosts = hosts(&pieces);
     let mut raised: Vec<(Piece, (f64, f64))> = Vec::new();
     let mut hosts = hosts.into_iter();
     pieces.retain(|p| {
@@ -1724,9 +1773,14 @@ fn lines(mut pieces: Vec<Piece>, gutters: &[columns::Gutter]) -> Vec<Vec<Piece>>
         }
         lines.push(vec![piece]);
     }
+    let key = |baseline: f64, x: f64| (baseline.to_bits(), x.to_bits());
+    let mut line_of: HashMap<(u64, u64), usize> = HashMap::new();
+    if !raised.is_empty() {
+        line_of.extend(lines.iter().enumerate().flat_map(|(i, l)| l.iter().map(move |p| (key(p.baseline, p.b.x), i))));
+    }
     for (piece, (baseline, x)) in raised {
-        match lines.iter_mut().find(|l| l.iter().any(|p| p.baseline == baseline && p.b.x == x)) {
-            Some(line) => line.push(piece),
+        match line_of.get(&key(baseline, x)) {
+            Some(&i) => lines[i].push(piece),
             None => lines.push(vec![piece]),
         }
     }
@@ -1746,32 +1800,35 @@ fn join_line(mut line: Vec<Piece>) -> Vec<Piece> {
     };
     if rtl {
         line.sort_by(|a, b| b.b.right().total_cmp(&a.b.right()));
-    } else {
-        line.sort_by(|a, b| a.b.x.total_cmp(&b.b.x));
-        // A formula and its number, each where the page has it.
-        if line.len() >= 2
-            && is_equation_number(&line[line.len() - 1].text())
-            && line[line.len() - 1].b.x - line[line.len() - 2].b.right() > line[0].size
-        {
-            let number = line.pop().unwrap();
-            let mut joined = join_line(line);
-            if joined.len() == 1 && joined[0].is_equation() {
-                let eq = &mut joined[0];
-                eq.tabs = vec![(eq.b.x, false), (number.b.right(), true)];
-                if let Some(first) = eq.spans.first_mut() {
-                    first.text.insert(0, '\t');
-                }
-                if let Some(last) = eq.spans.last_mut() {
-                    last.text = last.text.trim_end().to_string() + "\t";
-                }
-                eq.b = union(eq.b, number.b);
-                eq.spans.extend(number.spans);
-                return joined;
-            }
-            joined.push(number);
-            line = joined;
-        }
+        return join_pieces(line, true);
     }
+    line.sort_by(|a, b| a.b.x.total_cmp(&b.b.x));
+    // A formula and its number, each where the page has it.
+    let numbered = line.len() >= 2
+        && is_equation_number(&line[line.len() - 1].text())
+        && line[line.len() - 1].b.x - line[line.len() - 2].b.right() > line[0].size;
+    let number = if numbered { line.pop() } else { None };
+    let mut joined = join_pieces(line, false);
+    let Some(number) = number else { return joined };
+    if joined.len() == 1 && joined[0].is_equation() {
+        let eq = &mut joined[0];
+        eq.tabs = vec![(eq.b.x, false), (number.b.right(), true)];
+        if let Some(first) = eq.spans.first_mut() {
+            first.text.insert(0, '\t');
+        }
+        if let Some(last) = eq.spans.last_mut() {
+            last.text = last.text.trim_end().to_string() + "\t";
+        }
+        eq.b = union(eq.b, number.b);
+        eq.spans.extend(number.spans);
+        return joined;
+    }
+    joined.push(number);
+    join_pieces(joined, false)
+}
+
+/// Joins the pieces of a line, in the order they're read, that sit close together.
+fn join_pieces(line: Vec<Piece>, rtl: bool) -> Vec<Piece> {
     // (What follows it can be in several pieces, with a formula in it.)
     let count = if line.windows(2).skip(1).all(|w| w[1].b.x - w[0].b.right() < w[0].size * 0.8) { line.len().min(2) } else { line.len() };
     let mut out: Vec<Piece> = Vec::new();
@@ -2535,9 +2592,11 @@ fn find_tables(
         // When horizontal rules explicitly structure the table (e.g. booktabs with wide text columns),
         // don't reject it as two-column prose.
         let prose = !ruled_h && (wide * 10 > pieces.len() * 6 || wide_columns >= 2) || large > small * 1.35;
-        let formulas = rows.iter().filter(|r| is_formula_row(r.iter().map(|c| &c.pieces[..]))).count() * 2 >= rows.len();
-        let ok =
-            columns.len() >= 2 && !prose && !formulas && (row_count >= 3 || (row_count >= 2 && (columns.len() >= 3 || ruled_h || ruled_v)));
+        let formulas = || rows.iter().filter(|r| is_formula_row(r.iter().map(|c| &c.pieces[..]))).count() * 2 >= rows.len();
+        let ok = columns.len() >= 2
+            && !prose
+            && (row_count >= 3 || (row_count >= 2 && (columns.len() >= 3 || ruled_h || ruled_v)))
+            && !formulas();
         if ok {
             let n = columns.len();
             let mut edges = vec![columns[0].0 - CELL_MARGIN];
@@ -3325,6 +3384,13 @@ fn build_paragraph(
                 content.push(Inline::Break { kind, origin: Origin::default() });
             }
         }
+        let whole = line.cap.is_some().then(|| {
+            let mut whole = line.clone();
+            columns::put_back(&mut whole);
+            whole
+        });
+        // (The first line's has a paragraph of its own.)
+        let line = whole.as_ref().filter(|_| i > 0 || item.set.is_none()).unwrap_or(line);
         push_spans(&mut content, line, heading, if item.set.is_some() { ends.last().copied().unwrap_or(0) } else { 0 });
     }
     ends.push(content.len());
@@ -4975,5 +5041,103 @@ mod tests {
         let (spacing, exact, edge) = fit_lines(&lines, 540.0, true);
         assert!(exact, "{spacing:?} {edge}");
         assert!(edge < 540.0);
+    }
+
+    fn unseen(mut fragment: Value) -> Value {
+        fragment["ocr"] = json!(true);
+        fragment
+    }
+
+    #[test]
+    fn a_line_of_thousands_of_numbers_is_read() {
+        let numbers = (0..20_000).map(|i| text(i as f64 * 40.0, 100.0, 12.0, "[1]")).collect();
+        assert!(!texts(&convert(vec![page(numbers)])).is_empty());
+    }
+
+    #[test]
+    fn a_scan_with_some_text_of_its_own_keeps_the_words_read_off_it() {
+        let png = b"\x89PNG\r\n\x1a\nfake";
+        let mut fragments: Vec<Value> = (0..5)
+            .map(|i| text(72.0, 100.0 + i as f64 * 14.0, 468.0, "A line of text that is there to be seen, and long enough to count."))
+            .collect();
+        fragments.extend((0..3).map(|i| unseen(text(72.0, 300.0 + i as f64 * 14.0, 300.0, "Words read off the scan."))));
+        let scan = json!({ "x": 0, "y": 0, "w": 612, "h": 792, "offset": 0, "length": png.len(), "contentType": "image/png" });
+        let doc = convert_with(json!({ "pages": [{ "width": 612, "height": 792, "fragments": fragments, "pictures": [scan] }] }), png);
+        assert!(texts(&doc).join(" ").contains("Words read off the scan."), "{:?}", texts(&doc));
+    }
+
+    #[test]
+    fn columns_of_short_lines_side_by_side_are_read_down() {
+        let mut lines = Vec::new();
+        for i in 0..10 {
+            let y = 100.0 + i as f64 * 22.0;
+            lines.push(text(72.0, y, 220.0, &format!("Left {i}.")));
+            lines.push(text(320.0, y, 220.0, &format!("Right {i}.")));
+        }
+        let all = texts(&convert(vec![page(lines)])).join(" ");
+        let at = |t: &str| all.find(t).unwrap_or_else(|| panic!("{t}: {all}"));
+        assert!(at("Left 9.") < at("Right 0."), "{all}");
+    }
+
+    #[test]
+    fn a_pdfs_private_characters_dont_stand_for_its_fields() {
+        let mut input = page(vec![text(72.0, 100.0, 300.0, &"\u{100000}\u{F0000}".repeat(50)), text(72.0, 130.0, 60.0, "Name")]);
+        input["fields"] = json!([{ "kind": "text", "name": "name", "value": "Ada", "x": 140, "y": 120, "w": 200, "h": 16, "size": 11 }]);
+        let all = texts(&convert(vec![input])).join(" ");
+        assert_eq!(all.matches("Ada").count(), 1, "{all}");
+    }
+
+    #[test]
+    fn a_big_first_letter_in_a_box_stays_in_its_text() {
+        let mut lines = vec![frag(72.0, 128.0, 24.0, 40.0, vec![span("O", 40.0)])];
+        lines.push(text(100.0, 114.0, 400.0, "nce there was a page whose first letter was as high as two lines"));
+        lines.push(text(100.0, 128.0, 400.0, "of it, and whose other lines went on from margin to margin under"));
+        lines.push(text(72.0, 142.0, 100.0, "that letter."));
+        let mut input = page(lines);
+        input["boxes"] = json!([{ "x": 60, "y": 80, "w": 460, "h": 80, "fill": "EEEEEE" }]);
+        let doc = convert(vec![input]);
+        let Body::Flow { blocks } = &doc.body else { panic!() };
+        let all: String =
+            blocks.iter().map(|b| if let Block::Table(t) = b { t.rows[0].cells[0].plain_text() } else { String::new() }).collect();
+        assert!(all.contains("Once there was"), "{all}");
+    }
+
+    #[test]
+    fn hidden_turned_words_are_left_out_and_seen_ones_run_their_own_way() {
+        let turned = |angle: f64, t: &str| {
+            let mut line = text(300.0, 300.0, 12.0, t);
+            line["angle"] = json!(angle);
+            line
+        };
+        let body = || text(72.0, 100.0, 300.0, "What the page says.");
+        assert!(boxed(&convert(vec![page(vec![body(), unseen(turned(90.0, "HIDDEN"))])])).is_empty());
+        let xml = |angle: f64| {
+            let doc = convert(vec![page(vec![body(), turned(angle, "SEEN")])]);
+            let raws = office_word::paragraphs(&doc).into_iter().flat_map(|p| p.content.clone());
+            raws.filter_map(|i| if let Inline::Raw { xml } = i { Some(xml.to_xml_string()) } else { None }).collect::<String>()
+        };
+        assert!(xml(270.0).contains(r#"vert="vert270""#));
+        assert!(xml(90.0).contains(r#"vert="vert""#));
+        assert!(xml(180.0).contains(r#"rot="10800000""#) && xml(180.0).contains(r#"vert="horz""#));
+    }
+
+    #[test]
+    fn what_is_far_off_the_page_is_somewhere_word_can_open() {
+        let mut input = page(vec![text(72.0, 100.0, 300.0, "What the page says.")]);
+        input["rules"] = json!([{ "x": -200000, "y": 300, "w": 200300, "h": 1 }]);
+        let doc = convert(vec![input]);
+        let paragraphs = office_word::paragraphs(&doc);
+        let raws = paragraphs.iter().flat_map(|p| &p.content).filter_map(|i| {
+            if let Inline::Raw { xml } = i {
+                Some(xml.to_xml_string())
+            } else {
+                None
+            }
+        });
+        for xml in raws {
+            for at in xml.split("posOffset>").skip(1).step_by(2) {
+                assert!(at.split('<').next().unwrap().parse::<i32>().is_ok(), "{at}");
+            }
+        }
     }
 }

@@ -1909,9 +1909,7 @@ function documentTextStats(checkLayout = false): PageTextStats[] {
   const count = doc?.pages.length ?? 0
   const stats: PageTextStats[] = []
   for (let i = 0; i < count; i++) {
-    const stat = statsForIndex(i, undefined, checkLayout)
-    stats.push(stat)
-    if (stat.ocrLayer) checkLayout = false
+    stats.push(statsForIndex(i, undefined, checkLayout))
   }
   return stats
 }
@@ -1977,30 +1975,23 @@ function mathFont(base: string): boolean {
   return /^(?:MT2(?:MI|SY|EX)|CM(?:MI|SY|EX|BSY|BMI|MIB)\d|MS[AB]M\d|EU(?:FM|RM|SY|EX)\d|LMMath|HFBR(?:MI|SY)|rtxmi|rpxmi|[tp]x(?:mi|sy|ex)|New[TP]XMI|StandardSym|.*Math(?:-|$|Italic|Symbol|Extension))/i.test(base.replace(/^([A-Z]{6}\+)+/, ''))
 }
 
+/** Whether the page has text in a math font. */
 function checkWordLayout(pagePtr: number, stats: PageTextStats) {
   const seen = new Set<number>()
-  // A scan with an existing text layer can have enough words to skip OCR.
-  // Keep those words editable instead of drawing only the underlying image.
-  const checkTextLayer = (stats.nonWhitespaceCount >= 1500 ? pictureCoverage(pagePtr) : stats.imageCoverage) >= 0.3
   const visit = (obj: number, depth: number) => {
     const type = mod.FPDFPageObj_GetType(obj)
     if (type === 5 && depth < 4) {
       const n = mod.FPDFFormObj_CountObjects(obj)
-      for (let i = 0; i < n; i++) visit(mod.FPDFFormObj_GetObject(obj, i), depth + 1)
+      for (let i = 0; i < n && !stats.math; i++) visit(mod.FPDFFormObj_GetObject(obj, i), depth + 1)
     }
     if (type !== 1) return
-    if (checkTextLayer && mod.FPDFTextObj_GetTextRenderMode(obj) === 3) stats.ocrLayer = true
-    if (stats.math) return
     const font = mod.FPDFTextObj_GetFont(obj)
     if (!font || seen.has(font)) return
     seen.add(font)
     if (mathFont(fontName((buf, len) => mod.FPDFFont_GetBaseFontName(font, buf, len)))) stats.math = true
   }
   const n = mod.FPDFPage_CountObjects(pagePtr)
-  for (let i = 0; i < n; i++) {
-    if (stats.ocrLayer || (stats.math && !checkTextLayer)) break
-    visit(mod.FPDFPage_GetObject(pagePtr, i), 0)
-  }
+  for (let i = 0; i < n && !stats.math; i++) visit(mod.FPDFPage_GetObject(pagePtr, i), 0)
 }
 
 interface FontStyle {
@@ -2727,11 +2718,17 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     pictures = pictures.filter((pic) => {
       const figure = figures.findIndex((f) => overlaps(f.box, pic.box))
       if (figure === -1) return true
+      // What's behind the page isn't part of a drawing on it, or the page's text would be too.
+      const both = unionBox(figures[figure].box, pic.box)
+      if (both.w * both.h > pageArea * 0.6 || textIn(both) >= both.w * both.h * 0.15) return true
       figures[figure] = { ...figures[figure], box: unionBox(figures[figure].box, pic.box) }
       return false
     })
     figures = mergeBoxes(figures, 0, (a, b) => ({ box: unionBox(a.box, b.box), count: a.count + b.count, blocks: a.blocks + b.blocks }))
     figures = mergeFigureRows(figures, fragments, pageArea)
+    // Never a picture of the page and its text: what grew to that is left out, and its text stays.
+    const wordsIn = (box: Box) => fragments.reduce((sum, t) => (centerIn(box, t) ? sum + fragTextLen(t) : sum), 0)
+    figures = figures.filter((f) => f.box.w * f.box.h <= pageArea * 0.6 || wordsIn(f.box) < 25)
 
     const out: LayoutPicture[] = []
     if (withPictures) {
