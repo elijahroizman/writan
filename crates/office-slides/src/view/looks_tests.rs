@@ -76,7 +76,6 @@ fn what_has_no_control_stays_when_the_rest_changes() {
         assert!(xml.contains(part), "{part} in {xml}");
     }
     // The same goes for how a picture's tiles are laid.
-    v.delete_frames();
     let mut v = with_shape(r#"<a:solidFill><a:srgbClr val="00FF00"/></a:solidFill>"#, "");
     let media = v.add_picture(PNG.to_vec(), "image/png");
     let tile = json!({ "x": 3, "y": 4, "width": 50, "height": 25, "align": "ctr", "flip": "xy" });
