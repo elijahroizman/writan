@@ -1852,6 +1852,7 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
       const n = need(at('paragraph'), 'paragraph')
       const which = int(args, 'picture') ?? 1
       const like = at('like')
+      if (like !== undefined && drawing.part !== undefined) throw new ToolError('like is for a whole group. Give part with fill, outline or effects instead.')
       if (like !== undefined) selectObject(e, like, int(args, 'like_picture') ?? 1)
       const look = like === undefined ? null : e.copyFormat()
       if (like !== undefined && !look) throw new ToolError(`What’s in paragraph ${like} has no look to copy.`)

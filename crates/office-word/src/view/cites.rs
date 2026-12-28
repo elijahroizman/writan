@@ -617,11 +617,20 @@ impl WordView {
                 serde_json::json!({ "tag": s.tag, "kind": s.kind, "fields": s.fields, "names": names(s), "cited": cited, "text": said })
             })
             .collect();
+        // (With their tags as the sources have them: a field's can be written in other letters.)
+        let cited = self.citation_here().map(|(_, mut c)| {
+            for one in &mut c.cited {
+                if let Some(s) = all.iter().find(|s| s.tag.eq_ignore_ascii_case(&one.tag)) {
+                    one.tag.clone_from(&s.tag);
+                }
+            }
+            c.cited
+        });
         serde_json::json!({
             "sources": sources,
             "style": style.map(|s| s.name),
             "styles": STYLES.iter().map(|s| s.name).collect::<Vec<_>>(),
-            "citation": self.citation_here().map(|(_, c)| c.cited),
+            "citation": cited,
             "bibliography": self.bibliography_here().is_some(),
         })
     }
