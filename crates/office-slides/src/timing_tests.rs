@@ -720,3 +720,51 @@ fn a_diagram_comes_in_by_its_shapes() {
     assert_eq!(starts(&v)[..2], [Start::After, Start::With]);
     assert!(timing(&reopen(&mut v)).contains(r#"<a:bldDgm bld="one"#));
 }
+
+/// Each effect's node, and those that what follows it waits for.
+fn waits(markup: &str) -> Vec<(String, Vec<String>)> {
+    fn walk(el: &Element, out: &mut Vec<(String, Vec<String>)>) {
+        if el.is(P, "cTn") && el.attr("presetClass").is_some() {
+            out.push((el.attr("id").unwrap().into(), Vec::new()));
+        }
+        if el.is(P, "tn") {
+            out.last_mut().unwrap().1.push(el.attr("val").unwrap().into());
+        }
+        el.elements().for_each(|e| walk(e, out));
+    }
+    let mut out = Vec::new();
+    walk(&office_core::xml::parse_element(markup).unwrap(), &mut out);
+    out
+}
+
+#[test]
+fn what_follows_an_effect_stays_with_its_own_in_copies_and_merges() {
+    use office_core::model::{ChartGrouping, ChartKind};
+    let own = |markup: &str, count: usize| {
+        let all = waits(markup);
+        assert_eq!(all.len(), count);
+        assert!(all.iter().all(|(id, on)| on.iter().all(|o| o == id)), "{all:?}");
+        all.iter().map(|(_, on)| on.len()).collect::<Vec<_>>()
+    };
+    let mut v = SlidesView::blank();
+    let id = v.insert_chart(ChartKind::Column, ChartGrouping::Standard);
+    add(&mut v, id, Start::Click);
+    v.animate(0, &set(&[(0, 0)], Some(After::Hide), Some(Sound::Stop))).unwrap();
+    v.animate(0, &Op::Build { on: vec![(0, 0)], by: Build::Series }).unwrap();
+    assert_eq!(own(&timing(&v), 4), [2; 4]);
+    v.select_frames(vec![id]);
+    v.duplicate_frames();
+    assert_eq!(own(&timing(&v), 8), [2; 8]);
+    // One moves the other's along, who changed something else.
+    let mut room = room(|v| {
+        add(v, 2, Start::Click);
+        v.animate(0, &set(&[(0, 0)], Some(After::Hide), Some(Sound::Stop))).unwrap();
+    });
+    let [a, b] = room.views.as_mut_slice() else { panic!() };
+    a.animate(0, &Op::Add { frame: 3, paragraphs: false, markup: fade("entr", 500), start: Start::Click, trigger: None, at: Some(0) })
+        .unwrap();
+    add(b, 4, Start::With);
+    assert_eq!(agree(&mut room).len(), 3);
+    assert!(room.views.iter().all(|v| v.collab_lost() == serde_json::json!([])));
+    room.views.iter().for_each(|v| assert_eq!(own(&timing(v), 3).iter().sum::<usize>(), 2));
+}
