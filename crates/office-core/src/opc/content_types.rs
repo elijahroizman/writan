@@ -40,6 +40,7 @@ pub mod types {
                 "image/x-wmf" => "wmf",
                 "video/mp4" => "mp4",
                 "audio/mpeg" => "mp3",
+                "audio/wav" | "audio/x-wav" => "wav",
                 _ => return None,
             }
             .to_string(),

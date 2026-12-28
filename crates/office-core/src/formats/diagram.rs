@@ -43,6 +43,34 @@ pub fn shapes(pkg: &Package, part: &str, graphic_data: &Element, size: (Emu, Emu
     fallback(&data.root, kind.contains("process") || kind.contains("Process"), size)
 }
 
+/// The shapes of a diagram that can be animated one by one, in the order they're drawn: each's id, and how deep
+/// what it shows is among the diagram's points. None without Office's own drawing of it.
+pub fn parts(pkg: &Package, part: &str, graphic_data: &Element) -> Vec<(String, u32)> {
+    let read = || {
+        let rels = pkg.rels(part).ok()?;
+        let dm = rels.get(graphic_data.child(ns::DGM, "relIds")?.attr_ns(ns::R, "dm")?)?;
+        let data = pkg.xml_shared(&pkg.target(part, dm)?).ok()?;
+        let drawing = pkg.xml_shared(&drawing_part(pkg, part, graphic_data)?).ok()?;
+        let links: Vec<&Element> = data.root.child(ns::DGM, "cxnLst").into_iter().flat_map(Element::elements).collect();
+        let from = |to: &str, kind: &str| {
+            let of = links.iter().find(|c| c.attr("destId") == Some(to) && c.attr("type").unwrap_or("parOf") == kind);
+            of.and_then(|c| c.attr("srcId"))
+        };
+        let depth = |id: &str| {
+            let mut at = from(id, "presOf");
+            let mut n = 0;
+            while let Some(up) = at.and_then(|id| from(id, "parOf")).filter(|_| n < 50) {
+                at = Some(up);
+                n += 1;
+            }
+            n
+        };
+        let shapes = drawing.root.child(ns::DSP, "spTree")?.children_named(ns::DSP, "sp").filter_map(|s| s.attr("modelId"));
+        Some(shapes.map(|id| (id.to_string(), depth(id))).collect())
+    };
+    read().unwrap_or_default()
+}
+
 /// The cached drawing's shapes, renamed into PresentationML. A shape whose text has its own box
 /// (`dsp:txXfrm`) becomes the shape without its text and, above it, an unfilled shape with the
 /// text in that box.
@@ -83,6 +111,7 @@ fn split_text(sp: &Element) -> Vec<Element> {
         // The shape under it has the style's shadow. The text would have it too, with no fill.
         .with_child(Element::new(ns::A, "effectLst"));
     let mut text = Element::new(ns::DSP, "sp");
+    text.attrs.clone_from(&sp.attrs);
     for c in sp.elements() {
         if c.is(ns::DSP, "spPr") {
             text.push(sp_pr.clone());

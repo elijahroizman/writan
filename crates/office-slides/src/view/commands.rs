@@ -719,14 +719,82 @@ impl SlidesView {
 
     /// A slide's animations.
     pub fn animations(&self, index: usize) -> Vec<crate::timing::SequenceView> {
-        self.slides().get(index).map(|s| Timing::of(s).views(&s.frames)).unwrap_or_default()
+        let Some(slide) = self.slides().get(index) else { return Vec::new() };
+        let mut all = Timing::of(slide).views(&slide.frames);
+        for sound in all.iter_mut().flat_map(|s| &mut s.effects).filter_map(|e| e.sound.as_mut()) {
+            if let crate::timing::Sound::Play { media, .. } = sound {
+                let part = slide.relationship_part().unwrap_or_default();
+                if let Some(id) = self
+                    .doc
+                    .package
+                    .as_ref()
+                    .and_then(|p| super::draw::related(p, part, media))
+                    .or_else(|| from_media_ref(media).map(str::to_string))
+                {
+                    *media = id;
+                }
+            }
+        }
+        all
+    }
+
+    /// Adds a sound for an animation, and gives what it's called ([`crate::timing::Sound`]).
+    pub fn add_sound(&mut self, bytes: impl Into<std::sync::Arc<[u8]>>) -> String {
+        self.add_media("audio/wav", bytes)
+    }
+
+    /// The parts a chart or diagram can come in by.
+    fn parts_of(&self, slide: &Slide, id: u32, by: crate::timing::Build) -> Vec<crate::timing::Part> {
+        use crate::timing::{chart_part, Build, Part};
+        let read = || {
+            let FrameContent::Raw { xml, chart_part: own, edits } = &slide.frames.iter().find(|f| f.id == id)?.content else { return None };
+            let pkg = self.doc.package.as_ref()?;
+            let part = |el: Element, with: bool| Part { el, with };
+            if matches!(by, Build::Each | Build::Level) {
+                let data = xml.path(ns::A, &["graphic", "graphicData"]).filter(|d| office_core::formats::diagram::is_diagram(d))?;
+                let mut all = office_core::formats::diagram::parts(pkg, slide.relationship_part()?, data);
+                let level = by == Build::Level;
+                if level {
+                    all.sort_by_key(|(_, depth)| *depth);
+                }
+                let with = |i: usize| level && i > 0 && all[i].1 == all[i - 1].1;
+                let shape = |id: &str| Element::new(ns::A, "dgm").with_attr("", "id", id);
+                return Some(all.iter().enumerate().map(|(i, (id, _))| part(shape(id), with(i))).collect());
+            }
+            let source = pptx::chart_source(pkg, slide.relationship_part(), xml, own.as_deref())?;
+            let chart = office_core::formats::xlsx::chart::read_chart(&pptx::chart::edited(pkg, &source, edits)?.root)?;
+            let count = chart.series.len() as i64;
+            let points = chart.series.iter().map(|s| s.cache.values.len()).max()? as i64;
+            let one = |step: &str, s: i64, c: i64| part(chart_part(step, s, c), false);
+            let mut out = vec![one("gridLegend", -3, -3)];
+            match by {
+                Build::Series => out.extend((0..count).map(|s| one("series", s, -4))),
+                Build::Category => out.extend((0..points).map(|c| one("category", -4, c))),
+                Build::SeriesPoints => {
+                    out.extend((0..count).flat_map(|s| (0..points).map(move |c| (s, c))).map(|(s, c)| one("ptInSeries", s, c)))
+                }
+                Build::CategoryPoints => {
+                    out.extend((0..points).flat_map(|c| (0..count).map(move |s| (s, c))).map(|(s, c)| one("ptInCategory", s, c)));
+                }
+                _ => return None,
+            }
+            (out.len() <= 300).then_some(out)
+        };
+        read().unwrap_or_default()
     }
 
     /// Changes a slide's animations, and answers where those it was about are now.
     pub fn animate(&mut self, index: usize, op: &crate::timing::Op) -> Result<Vec<crate::timing::Place>, String> {
         let Some(slide) = self.slides().get(index) else { return Err("Animations go on slides, not on layouts".into()) };
         let mut timing = Timing::of(slide);
-        let places = timing.change(op, &slide.frames)?;
+        let mut op = op.clone();
+        if let crate::timing::Op::Set { sound: Some(crate::timing::Sound::Play { media, .. }), .. } = &mut op {
+            if self.media(media).is_none() {
+                return Err("That sound isn’t in the presentation".into());
+            }
+            *media = media_ref(media);
+        }
+        let places = timing.change(&op, &slide.frames, &|id, by| self.parts_of(slide, id, by))?;
         let timing = timing.write(&slide.frames);
         self.change_slide(index, None, |s| crate::timing::put(s, timing));
         Ok(places)
@@ -959,7 +1027,7 @@ impl SlidesView {
         let seed = self.frame_seed();
         self.change_slide(active, None, |s| {
             let from: Vec<u32> = copies.iter().map(|f| f.id).collect();
-            let animated = crate::timing::copied(s, &from);
+            let animated = crate::timing::copied(s, &from, &mut |id| Some(id.to_string()));
             let mut ids_alloc = IdAlloc::from_frames(&s.frames, seed);
             let copies: Vec<Frame> = copies
                 .into_iter()
@@ -974,7 +1042,7 @@ impl SlidesView {
                 })
                 .collect();
             s.frames.extend(copies);
-            crate::timing::paste(s, &animated, &new_ids);
+            crate::timing::paste(s, &animated, &new_ids, &mut |id| Some(id.to_string()));
         });
         if !new_ids.is_empty() {
             self.sel.frames = new_ids;
@@ -1065,6 +1133,15 @@ impl SlidesView {
                 ids.insert(image.media.clone());
             });
         }
+        // Sounds too.
+        let own: Vec<u32> = frames.iter().map(|f| f.id).collect();
+        let animations = crate::timing::copied(s, &own, &mut |id| {
+            let media = super::draw::related(self.doc.package.as_ref()?, s.relationship_part().unwrap_or_default(), id)?;
+            self.media(&media)?;
+            self.media_type(&media)?;
+            ids.insert(media.clone());
+            Some(media_ref(&media))
+        });
         let media: Option<BTreeMap<_, _>> = ids
             .into_iter()
             .map(|id| {
@@ -1084,7 +1161,6 @@ impl SlidesView {
         if origins.iter().all(Option::is_none) {
             origins.clear();
         }
-        let animations = crate::timing::copied(s, &frames.iter().map(|f| f.id).collect::<Vec<_>>());
         serde_json::to_string(&FrameClipboard { frames, media, origins, charts, animations }).unwrap_or_else(|_| "[]".into())
     }
 
@@ -1144,6 +1220,11 @@ impl SlidesView {
                 })
             });
         }
+        let mut heard = |id: &str| {
+            ids.extend(from_media_ref(id).map(str::to_string));
+            Some(id.to_string())
+        };
+        animations.iter().for_each(|(.., markup)| crate::timing::sounds_in(markup, &mut heard));
         // Validate the whole payload before adding media or changing the slide.
         if ids.iter().any(|id| !media.contains_key(id)) {
             return false;
@@ -1182,7 +1263,7 @@ impl SlidesView {
                 new_ids.push(f.id);
                 s.frames.push(f);
             }
-            crate::timing::paste(s, &animations, &new_ids);
+            crate::timing::paste(s, &animations, &new_ids, &mut |id| Some(media_ref(remap.get(from_media_ref(id)?)?)));
         });
         self.end_group();
         self.sel.frames = new_ids;

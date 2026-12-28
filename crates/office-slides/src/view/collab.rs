@@ -281,6 +281,7 @@ impl SlidesView {
         let mut named = Vec::new();
         slide.frames.iter().for_each(|f| super::commands::named_media(f, &mut named));
         named.extend(super::background::picture(slide));
+        named.extend(crate::timing::sounds_named(slide));
         named.iter().any(|id| self.snapshot_media.contains(id))
     }
 
@@ -297,6 +298,7 @@ impl SlidesView {
             lacks |= matches!(step, SStep::Template { .. }) && self.edits_a_chart(after);
             after.frames.iter().for_each(|f| super::commands::named_media(f, &mut named));
             named.extend(super::background::picture(after));
+            named.extend(crate::timing::sounds_named(after));
         }
         named.retain(|id| self.doc.media(id).is_some_and(|m| matches!(m.data, office_core::model::MediaData::Bytes(_))));
         if let Some(j) = &mut self.journal {

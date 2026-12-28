@@ -29,6 +29,7 @@ use office_engine::style::TextStyle;
 
 use super::draw::Boxed;
 use super::text::Paint;
+use crate::timing::Build;
 
 const MAX_POINTS: usize = 100_000;
 /// How far marks may reach past the plot.
@@ -40,10 +41,10 @@ pub(super) fn draw(
     ctx: &mut Ctx,
     doc: &Document,
     paint: &Paint<'_>,
-    target: &str,
-    edits: &[ChartEdit],
+    (target, edits): (&str, &[ChartEdit]),
     has_picture: bool,
     b: Boxed,
+    build: Option<Build>,
 ) -> Option<Item> {
     if b.w < 16.0 || b.h < 16.0 {
         return None;
@@ -150,11 +151,19 @@ pub(super) fn draw(
             let model = Chart { kind, grouping, series: xml.iter().map(|(_, s)| read_series(s)).collect(), ..Default::default() };
             let layer = Layer { group: g, xml: xml.into_iter().map(|(_, s)| s).collect(), chart: model, colors };
             match g.local.as_str() {
-                "radarChart" => plots::radar(ctx, &texts, &layer, plot, bounds, &mut items),
+                "radarChart" => plots::radar(ctx, &texts, &layer, plot, bounds, build.is_some(), &mut items),
                 "surfaceChart" | "surface3DChart" => plots::surface(&layer, plot, bounds, &mut items),
                 "ofPieChart" => plots::split_pie(&layer, bounds, &mut items),
                 _ if radial(g) => {
-                    rings(&layer.chart, g, &layer.colors, bounds, &mut items, Some((ctx, &texts, dates, b)), place.is_some());
+                    rings(
+                        &layer.chart,
+                        g,
+                        &layer.colors,
+                        bounds,
+                        &mut items,
+                        Some((ctx, &texts, dates, b)),
+                        (place.is_some(), build.is_some()),
+                    );
                 }
                 _ => layers.push(layer),
             }
@@ -191,11 +200,94 @@ pub(super) fn draw(
                 bounds.x += size;
                 bounds.w -= size;
             }
-            axes(ctx, &texts, &layers, plot, PlotOptions { blanks, dates, chart: b, place }, bounds, &mut items)?;
+            axes(ctx, &texts, &layers, plot, PlotOptions { blanks, dates, chart: b, place, parts: build.is_some() }, bounds, &mut items)?;
         }
     }
+    if let Some(build) = build {
+        items = by_part(ctx, items, build, &b);
+    }
     // Marked, so a dark page leaves the chart's colors as they are (src/engine/pageColors.ts).
-    Some(Item::Group { x: 0.0, y: 0.0, w: r(b.w), h: r(b.h), rot: 0.0, fh: false, fv: false, clip: true, id: Some("chart".into()), items })
+    Some(Item::Group {
+        x: 0.0,
+        y: 0.0,
+        w: r(b.w),
+        h: r(b.h),
+        rot: 0.0,
+        fh: false,
+        fv: false,
+        clip: build.is_none(),
+        id: Some("chart".into()),
+        items,
+    })
+}
+
+/// Begins the id of what draws a point, or all of a series, until [`by_part`].
+const POINT: char = '\u{1}';
+
+/// Marks what was drawn from `from` on as a point of a series, or as all of it.
+fn mark(out: &mut Vec<Item>, from: usize, on: bool, series: usize, point: Option<usize>) {
+    if !on || out.len() <= from {
+        return;
+    }
+    let items = out.split_off(from);
+    let id = Some(format!("{POINT}{series} {}", point.unwrap_or(0)));
+    out.push(Item::Group { x: 0., y: 0., w: 0., h: 0., rot: 0., fh: false, fv: false, clip: false, id, items });
+}
+
+/// `items` as one that's animated by itself, in the box they take, or cut off at `within`.
+pub(super) fn part(ctx: &mut Ctx, id: String, mut items: Vec<Item>, within: Option<[f64; 4]>) -> Option<Item> {
+    let size = |s: u32| ctx.styles.get(StyleId(s)).full_px;
+    let [x0, y0, x1, y1] = within.or_else(|| super::effects::extent(&items, &size))?;
+    let (x, y) = (r(x0), r(y0));
+    items.iter_mut().for_each(|i| super::draw::shift(i, -x, -y));
+    let clip = within.is_some();
+    Some(Item::Group { x, y, w: r(x1 - x), h: r(y1 - y), rot: 0., fh: false, fv: false, clip, id: Some(id), items })
+}
+
+/// A chart's drawing with each part it builds by in a group of its own, over one with all the rest.
+fn by_part(ctx: &mut Ctx, items: Vec<Item>, build: Build, b: &Boxed) -> Vec<Item> {
+    let mut parts: Vec<(String, Option<[f64; 4]>, Vec<Item>)> = Vec::new();
+    let mut rest = Vec::new();
+    let mut sort = |item: Item, plot: Option<(f64, f64, Option<[f64; 4]>)>, rest: &mut Vec<Item>| match item {
+        Item::Group { id: Some(id), items, .. } if id.starts_with(POINT) => {
+            let (s, c) = id[POINT.len_utf8()..].split_once(' ').unwrap_or(("0", "0"));
+            let id = match build {
+                Build::Category => format!("c{c}"),
+                Build::SeriesPoints | Build::CategoryPoints => format!("s{s}c{c}"),
+                _ => format!("s{s}"),
+            };
+            let (dx, dy, within) = plot.unwrap_or_default();
+            let moved = items.into_iter().map(|mut i| {
+                super::draw::shift(&mut i, dx, dy);
+                i
+            });
+            match parts.iter_mut().find(|p| p.0 == id) {
+                Some(p) => {
+                    p.1 = p.1.or(within);
+                    p.2.extend(moved);
+                }
+                None => parts.push((id, within, moved.collect())),
+            }
+        }
+        item => rest.push(item),
+    };
+    for item in items {
+        match item {
+            // The plot.
+            Item::Group { x, y, w, h, rot, fh, fv, clip, id: None, items } if rot == 0. => {
+                let mut left = Vec::new();
+                let within = clip.then_some([x, y, x + w, y + h]);
+                items.into_iter().for_each(|i| sort(i, Some((x, y, within)), &mut left));
+                if !left.is_empty() {
+                    rest.push(Item::Group { x, y, w, h, rot, fh, fv, clip, id: None, items: left });
+                }
+            }
+            item => sort(item, None, &mut rest),
+        }
+    }
+    let whole =
+        Item::Group { x: 0., y: 0., w: r(b.w), h: r(b.h), rot: 0., fh: false, fv: false, clip: false, id: Some("bg".into()), items: rest };
+    std::iter::once(whole).chain(parts.into_iter().filter_map(|(id, within, items)| part(ctx, id, items, within))).collect()
 }
 
 /// The space around a chart's parts.
@@ -477,7 +569,7 @@ fn rings(
     b: Boxed,
     out: &mut Vec<Item>,
     text: Option<(&mut Ctx, &Texts, DateSystem, Boxed)>,
-    placed: bool,
+    (placed, parts): (bool, bool),
 ) {
     // A legend or title can leave a small chart no room.
     if b.w <= 0. || b.h <= 0. {
@@ -537,6 +629,7 @@ fn rings(
         let mut a = start;
         for (j, share) in shares.enumerate().filter(|(_, v)| *v > 0.0) {
             let end = a + share / sum * TAU;
+            let (from, said) = (out.len(), labels.len());
             let mid = (a + end) * 0.5;
             let offset = offsets.get(&j).copied().unwrap_or(explosion);
             let cx = b.x + b.w / 2. + offset * mid.cos();
@@ -551,6 +644,7 @@ fn rings(
                     })
                 };
                 word.draw(ctx, (cx + dist * mid.cos(), cy + dist * mid.sin() * flat), &mut labels);
+                mark(&mut labels, said, parts, i, Some(j));
             }
             let mut d = String::new();
             if depth {
@@ -566,6 +660,7 @@ fn rings(
                 }
                 top.push((cx, cy));
                 polygon(out, &top, Some(fill), None, 0.);
+                mark(out, from, parts, i, Some(j));
                 a = end;
                 continue;
             }
@@ -588,6 +683,7 @@ fn rings(
                 dash: "solid",
                 ink: false,
             });
+            mark(out, from, parts, i, Some(j));
             a = end;
         }
     }
@@ -782,6 +878,8 @@ struct PlotOptions<'a> {
     chart: Boxed,
     /// Where the file puts the plot.
     place: Option<Boxed>,
+    /// Whether each point is a part of its own ([`mark`]).
+    parts: bool,
 }
 
 fn formatted(value: f64, code: Option<&str>, dates: DateSystem) -> String {
@@ -903,7 +1001,7 @@ fn axes(
     out: &mut Vec<Item>,
 ) -> Option<()> {
     let first = layers[0].group;
-    let PlotOptions { blanks, dates, chart, place: saved } = options;
+    let PlotOptions { blanks, dates, chart, place: saved, parts } = options;
     let bar = layers[0].chart.kind == ChartKind::Bar;
     let n = layers.iter().map(Layer::count).max()?.max(1);
     let stacks: Vec<_> = layers.iter().map(|l| l.stacked(blanks)).collect();
@@ -1010,9 +1108,13 @@ fn axes(
     let mut labels = Vec::new();
     let mut cut = false;
     let columns = layers.iter().any(|l| matches!(l.chart.kind, ChartKind::Bar | ChartKind::Column));
+    let mut before = 0;
     for (index, (layer, stack)) in layers.iter().zip(&stacks).enumerate() {
         let g = layer.group;
         let kind = layer.chart.kind;
+        // The number of its first series among all.
+        let nth = before;
+        before += stack.len();
         let scatter = kind == ChartKind::Scatter;
         let y_axis = axis(plot, g, false);
         let x_axis = axis(plot, g, true);
@@ -1115,6 +1217,7 @@ fn axes(
             for j in 0..n {
                 let value = |i: usize| stack[i].get(j).copied().flatten().map(|p| p.1);
                 let Some(t) = category(categories, j) else { continue };
+                let from = marks.len();
                 if let Some((high, low)) = value(last - 2).zip(value(last - 1)) {
                     line(&mut marks, xy(t, low), xy(t, high), &ink);
                 }
@@ -1130,6 +1233,7 @@ fn axes(
                         line(&mut marks, xy(t, close), xy(t + band * 0.25, close), &ink);
                     }
                 }
+                mark(&mut marks, from, parts, nth, Some(j));
             }
             continue;
         }
@@ -1155,11 +1259,35 @@ fn axes(
             let data_labels = Labels::new(ctx, texts, xml, g, s, dates, chart);
             let styled = data::styled(xml);
             let mut run = Vec::new();
+            // The categories of its points, when each is a part of its own.
+            let mut run_at: Vec<usize> = Vec::new();
             let mut bottom = Vec::new();
             let mut dots = Vec::new();
             let stroke = xml.path(ns::C, &["spPr"]).and_then(|p| p.child(ns::A, "ln"));
             let sw = stroke_width(stroke);
-            let flush = |points: &mut Vec<Point>, bottom: &mut Vec<Point>, marks: &mut Vec<Item>| {
+            let flush = |points: &mut Vec<Point>, bottom: &mut Vec<Point>, at: &mut Vec<usize>, marks: &mut Vec<Item>| {
+                let drawn = connect && !stroke.is_some_and(|l| l.child(ns::A, "noFill").is_some());
+                if parts && points.len() > 1 && (drawn || kind == ChartKind::Area) {
+                    // From each point to the next, which it comes in with.
+                    for k in 1..points.len() {
+                        let from = marks.len();
+                        let (a, z) = (points[k - 1], points[k]);
+                        if kind == ChartKind::Area {
+                            polygon(marks, &[a, z, bottom[k], bottom[k - 1]], Some(color.clone()), None, 0.);
+                        } else {
+                            polygon(marks, &[a, z], None, Some(color.clone()), sw);
+                            if let Some(Item::Path { dash: drawn, .. }) = marks.last_mut() {
+                                *drawn = dash(stroke);
+                            }
+                        }
+                        mark(marks, from, true, nth + i, Some(at[k]));
+                    }
+                    points.clear();
+                    bottom.clear();
+                    at.clear();
+                    return;
+                }
+                let from = marks.len();
                 if g.local == "area3DChart" || g.local == "line3DChart" {
                     let mut top = points.clone();
                     top.extend(points.iter().rev().map(|&(x, y)| (x + 7., y - 6.)));
@@ -1196,12 +1324,14 @@ fn axes(
                         *drawn = dash(stroke);
                     }
                 }
+                mark(marks, from, parts, nth + i, at.first().copied());
                 points.clear();
+                at.clear();
             };
             for (j, &p) in values.iter().enumerate() {
                 let Some((t, (base, v))) = category(s, j).zip(p).filter(|(_, p)| y_scale.log.is_none() || p.1 > 0.) else {
                     if blanks != Some("span") {
-                        flush(&mut run, &mut bottom, &mut marks);
+                        flush(&mut run, &mut bottom, &mut run_at, &mut marks);
                     }
                     continue;
                 };
@@ -1209,6 +1339,7 @@ fn axes(
                 let at = xy(t, v);
                 let mut ends = None;
                 let fill = layer.colors.at(i, Some(j));
+                let (from, dotted) = (marks.len(), dots.len());
                 if matches!(kind, ChartKind::Bar | ChartKind::Column) {
                     // On an axis turned over, the first series still comes first along it.
                     let turned = if x_scale.reverse { count - 1. - i as f64 } else { i as f64 };
@@ -1233,6 +1364,7 @@ fn axes(
                     }
                 } else {
                     run.push(at);
+                    run_at.push(j);
                     if kind == ChartKind::Area {
                         bottom.push(xy(t, base));
                     }
@@ -1241,6 +1373,8 @@ fn axes(
                         dot(&mut dots, at, radius, fill);
                     }
                 }
+                mark(&mut marks, from, parts, nth + i, Some(j));
+                mark(&mut dots, dotted, parts, nth + i, Some(j));
                 // A point past the axis's ends, or a bar with no part between them, has no label. Nor has a blank.
                 let value = s.cache.values.get(j).copied().flatten();
                 if let Some((l, value)) = data_labels
@@ -1260,11 +1394,13 @@ fn axes(
                             None if kind == ChartKind::Area => (at.0, (at.1 + xy(t, base).1) / 2.),
                             None => label.by_point(at),
                         };
+                        let from = labels.len();
                         label.draw(ctx, (x + b.x, y + b.y), &mut labels);
+                        mark(&mut labels, from, parts, nth + i, Some(j));
                     }
                 }
             }
-            flush(&mut run, &mut bottom, &mut marks);
+            flush(&mut run, &mut bottom, &mut run_at, &mut marks);
             marks.extend(dots);
         }
     }
@@ -1282,7 +1418,8 @@ fn axes(
         rot: 0.,
         fh: false,
         fv: false,
-        clip: true,
+        // Parts can come from anywhere.
+        clip: cut || !parts,
         id: None,
         items: marks,
     });

@@ -91,9 +91,12 @@ fn powerpoints_own_comes_back_as_it_was() {
             repeat: None,
             pieces: None,
             gap: None,
+            after: None,
+            sound: None,
             path: None,
         },
         &frames,
+        &|_, _| Vec::new(),
     )
     .unwrap();
     let now = read.write(&frames).unwrap().to_xml_string();
@@ -128,6 +131,8 @@ fn effects_start_on_clicks_with_and_after_each_other() {
         repeat: None,
         pieces: None,
         gap: None,
+        after: None,
+        sound: None,
         path: None,
     };
     v.animate(0, &set((0, 1), Some(300), Some(1000))).unwrap();
@@ -170,6 +175,8 @@ fn an_exit_hides_at_its_end_however_long_it_is() {
             repeat: Some(3.0),
             pieces: None,
             gap: None,
+            after: None,
+            sound: None,
             path: None,
         },
     )
@@ -192,6 +199,8 @@ fn an_exit_hides_at_its_end_however_long_it_is() {
             repeat: None,
             pieces: None,
             gap: None,
+            after: None,
+            sound: None,
             path: None,
         },
     )
@@ -252,8 +261,18 @@ fn paragraphs_play_one_by_one_and_stay_with_their_text() {
     assert_eq!(on(&v), ["2p0", "2p3"]);
     // The first one deleted takes its own along, not the next one's.
     let ms = v.animations(0)[0].effects[1].duration_ms + 200;
-    let set =
-        Op::Set { on: vec![(0, 1)], start: None, delay_ms: None, duration_ms: Some(ms), repeat: None, pieces: None, gap: None, path: None };
+    let set = Op::Set {
+        on: vec![(0, 1)],
+        start: None,
+        delay_ms: None,
+        duration_ms: Some(ms),
+        repeat: None,
+        pieces: None,
+        gap: None,
+        after: None,
+        sound: None,
+        path: None,
+    };
     v.animate(0, &set).unwrap();
     v.set_active(0);
     assert!(v.select_text(2, Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(1), 0) }));
@@ -266,8 +285,18 @@ fn text_plays_a_letter_at_a_time_and_by_paragraph() {
     let mut v = open(&[&["One two\nThree", "Next"]]);
     add(&mut v, 2, Start::Click);
     add(&mut v, 3, Start::After);
-    let set =
-        |pieces, gap| Op::Set { on: vec![(0, 0)], start: None, delay_ms: None, duration_ms: None, repeat: None, pieces, gap, path: None };
+    let set = |pieces, gap| Op::Set {
+        on: vec![(0, 0)],
+        start: None,
+        delay_ms: None,
+        duration_ms: None,
+        repeat: None,
+        pieces,
+        gap,
+        after: None,
+        sound: None,
+        path: None,
+    };
     v.animate(0, &set(Some(Pieces::Letters), None)).unwrap();
     let markup = timing(&v);
     assert!(markup.contains(r#"</p:stCondLst><p:iterate type="lt"><p:tmPct val="10000"/></p:iterate><p:childTnLst>"#), "{markup}");
@@ -334,6 +363,8 @@ fn what_is_not_an_animation_is_refused() {
         repeat: None,
         pieces: None,
         gap: None,
+        after: None,
+        sound: None,
         path: Some(path.into()),
     };
     assert!(v.animate(0, &path("M 0 0 <x/>")).is_err() && v.animate(0, &path("")).is_err());
@@ -373,6 +404,8 @@ fn two_people_animating_one_slide_both_count() {
             repeat: None,
             pieces: None,
             gap: None,
+            after: None,
+            sound: None,
             path: None,
         },
     )
@@ -394,6 +427,8 @@ fn two_people_animating_one_slide_both_count() {
             repeat: None,
             pieces: None,
             gap: None,
+            after: None,
+            sound: None,
             path: None,
         },
     )
@@ -410,6 +445,8 @@ fn two_people_animating_one_slide_both_count() {
             repeat: None,
             pieces: None,
             gap: None,
+            after: None,
+            sound: None,
             path: None,
         };
         room.views[i].animate(0, &op).unwrap();
@@ -439,4 +476,152 @@ fn animations_are_recovered_and_an_agents_undone() {
     room.sync();
     room.views[0].collab_undo("c1", 0, false);
     assert_eq!(agree(&mut room), ["3 entr Click 0+500"]);
+}
+
+fn set(on: &[Place], after: Option<After>, sound: Option<Sound>) -> Op {
+    Op::Set {
+        on: on.to_vec(),
+        start: None,
+        delay_ms: None,
+        duration_ms: None,
+        repeat: None,
+        pieces: None,
+        gap: None,
+        after,
+        sound,
+        path: None,
+    }
+}
+
+#[test]
+fn a_shape_dims_or_goes_after_its_animation() {
+    let mut v = open(&[&["One", "Two"]]);
+    add(&mut v, 2, Start::Click);
+    let after = |v: &SlidesView| v.animations(0)[0].effects[0].after.clone();
+    v.animate(0, &set(&[(0, 0)], Some(After::Dim { color: "FF0000".into() }), None)).unwrap();
+    let markup = timing(&v);
+    assert!(
+        markup.contains(r#"<p:subTnLst><p:animClr clrSpc="rgb" dir="cw"><p:cBhvr override="childStyle"><p:cTn id="8" dur="1" fill="hold" display="0" masterRel="nextClick" afterEffect="1"/><p:tgtEl><p:spTgt spid="2"/></p:tgtEl><p:attrNameLst><p:attrName>ppt_c</p:attrName></p:attrNameLst></p:cBhvr><p:to><a:srgbClr val="FF0000"/></p:to></p:animClr></p:subTnLst>"#),
+        "{markup}"
+    );
+    assert_eq!(after(&reopen(&mut v)), Some(After::Dim { color: "FF0000".into() }));
+    v.animate(0, &set(&[(0, 0)], Some(After::Hide), None)).unwrap();
+    let markup = timing(&v);
+    // Once its effect, node 5, has ended.
+    assert!(markup.contains(r#"<p:cond evt="end" delay="0"><p:tn val="5"/></p:cond>"#) && !markup.contains("ppt_c"), "{markup}");
+    // Something before it moves its number along.
+    v.animate(0, &Op::Add { frame: 3, paragraphs: false, markup: fade("entr", 500), start: Start::Click, trigger: None, at: Some(0) })
+        .unwrap();
+    assert!(!timing(&v).contains(r#"<p:cond evt="end" delay="0"><p:tn val="5"/>"#));
+    v.animate(0, &set(&[(0, 1)], Some(After::HideNext), None)).unwrap();
+    assert_eq!(v.animations(0)[0].effects[1].after, Some(After::HideNext));
+    v.animate(0, &set(&[(0, 1)], Some(After::None), None)).unwrap();
+    assert!(!timing(&v).contains("subTnLst"));
+    assert!(v.animate(0, &set(&[(0, 0)], Some(After::Dim { color: "\"/>".into() }), None)).is_err());
+}
+
+#[test]
+fn an_animation_has_a_sound_that_is_saved_and_copied() {
+    let mut v = open(&[&["One", "Two"], &["Three"]]);
+    add(&mut v, 2, Start::Click);
+    let wave: Vec<u8> = b"RIFF\x24\0\0\0WAVEfmt ".iter().copied().chain([7; 40]).collect();
+    let media = v.add_sound(wave.clone());
+    let sound = |v: &SlidesView, i: usize, e: usize| v.animations(i)[0].effects[e].sound.clone();
+    v.animate(0, &set(&[(0, 0)], Some(After::Hide), Some(Sound::Play { media, name: "chime.wav".into() }))).unwrap();
+    let heard = |v: &SlidesView, i: usize, e: usize| match sound(v, i, e) {
+        Some(Sound::Play { media, name }) => (v.media(&media).map(|b| b.to_vec()), name),
+        _ => (None, String::new()),
+    };
+    assert_eq!(heard(&v, 0, 0), (Some(wave.clone()), "chime.wav".into()));
+    let bytes = v.save().unwrap();
+    let pkg = office_core::opc::Package::read(&bytes).unwrap();
+    let (rel, part) = pkg.related("ppt/slides/slide1.xml", "audio").unwrap().remove(0);
+    assert_eq!((part.as_str(), pkg.part(&part).unwrap()), ("ppt/media/audio1.wav", wave.as_slice()));
+    let slide = String::from_utf8(pkg.part("ppt/slides/slide1.xml").unwrap().to_vec()).unwrap();
+    assert!(slide.contains(&format!(r#"<p:sndTgt r:embed="{}" name="chime.wav"/>"#, rel.id)) && !slide.contains("media:"), "{slide}");
+    // After a dim or hide that was there.
+    let mut v = SlidesView::open(&bytes).unwrap();
+    assert_eq!(heard(&v, 0, 0), (Some(wave.clone()), "chime.wav".into()));
+    assert_eq!(v.animations(0)[0].effects[0].after, Some(After::Hide));
+    // To another slide, where the relationship is another.
+    v.set_active(0);
+    v.select_frames(vec![2]);
+    let copied = v.copy_frames();
+    v.set_active(1);
+    assert!(v.paste_frames(&copied));
+    assert_eq!(heard(&v, 1, 0).0, Some(wave.clone()));
+    let again = reopen(&mut v);
+    assert_eq!(heard(&again, 1, 0), (Some(wave), "chime.wav".into()));
+    v.animate(0, &set(&[(0, 0)], None, Some(Sound::Stop))).unwrap();
+    assert!(timing(&v).contains(r#"<p:cmd type="evt" cmd="onstopaudio">"#));
+    assert_eq!(sound(&v, 0, 0), Some(Sound::Stop));
+    v.animate(0, &set(&[(0, 0)], None, Some(Sound::None))).unwrap();
+    assert_eq!(sound(&v, 0, 0), None);
+    assert!(v.animate(0, &set(&[(0, 0)], None, Some(Sound::Play { media: "no".into(), name: String::new() }))).is_err());
+}
+
+/// The groups a chart is drawn in, and how many items each has.
+fn drawn(v: &mut SlidesView, slide: usize) -> Vec<String> {
+    let mut host = FixedMeasurer::default();
+    let items = serde_json::to_value(v.paint(&mut host, slide).items).unwrap();
+    fn ids(v: &serde_json::Value, out: &mut Vec<String>) {
+        if let Some(id) = v.get("id").and_then(|i| i.as_str()) {
+            out.push(id.to_string());
+        }
+        match v {
+            serde_json::Value::Array(a) => a.iter().for_each(|v| ids(v, out)),
+            serde_json::Value::Object(o) => o.values().for_each(|v| ids(v, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    ids(&items, &mut out);
+    out
+}
+
+#[test]
+fn a_chart_comes_in_by_its_parts() {
+    use office_core::model::{ChartGrouping, ChartKind};
+    let mut v = SlidesView::blank();
+    let id = v.insert_chart(ChartKind::Column, ChartGrouping::Standard);
+    add(&mut v, id, Start::Click);
+    assert!(timing(&v).contains(&format!(r#"<p:bldGraphic spid="{id}" grpId="0"><p:bldAsOne/></p:bldGraphic>"#)), "{}", timing(&v));
+    let whole = drawn(&mut v, 0);
+    let places = v.animate(0, &Op::Build { on: vec![(0, 0)], by: Build::Series }).unwrap();
+    assert_eq!(places.len(), 4);
+    let markup = timing(&v);
+    assert!(
+        markup.contains(r#"<p:graphicEl><a:chart seriesIdx="-3" categoryIdx="-3" bldStep="gridLegend"/></p:graphicEl>"#)
+            && markup.contains(r#"<a:chart seriesIdx="2" categoryIdx="-4" bldStep="series"/>"#)
+            && markup.contains(r#"<p:bldSub><a:bldChart bld="series""#),
+        "{markup}"
+    );
+    let parts = |v: &SlidesView| v.animations(0)[0].effects.iter().map(|e| e.part.clone().unwrap_or_default()).collect::<Vec<_>>();
+    assert_eq!(parts(&reopen(&mut v)), ["bg", "s0", "s1", "s2"]);
+    assert_eq!(drawn(&mut v, 0).iter().filter(|i| !whole.contains(i)).collect::<Vec<_>>(), ["bg", "s0", "s1", "s2"]);
+    v.animate(0, &Op::Build { on: places, by: Build::Category }).unwrap();
+    assert_eq!(parts(&v), ["bg", "c0", "c1", "c2", "c3"]);
+    assert_eq!(drawn(&mut v, 0).iter().filter(|i| !whole.contains(i)).collect::<Vec<_>>(), ["bg", "c0", "c1", "c2", "c3"]);
+    assert!(timing(&v).contains(r#"<a:bldChart bld="category""#));
+    let all: Vec<Place> = (0..5).map(|i| (0, i)).collect();
+    assert_eq!(v.animate(0, &Op::Build { on: all, by: Build::CategoryPoints }).unwrap().len(), 13);
+    assert_eq!(parts(&v)[1..4], ["s0c0", "s1c0", "s2c0"]);
+    let all: Vec<Place> = (0..13).map(|i| (0, i)).collect();
+    assert_eq!(v.animate(0, &Op::Build { on: all, by: Build::Whole }).unwrap(), [(0, 0)]);
+    assert!(timing(&v).contains("bldAsOne") && !timing(&v).contains("graphicEl"));
+    assert_eq!(drawn(&mut v, 0), whole);
+    // Every kind that can be made has parts.
+    for kind in [ChartKind::Bar, ChartKind::Line, ChartKind::Area, ChartKind::Pie, ChartKind::Doughnut, ChartKind::Scatter] {
+        for by in [Build::Series, Build::Category, Build::SeriesPoints] {
+            let mut v = SlidesView::blank();
+            let id = v.insert_chart(kind, ChartGrouping::Standard);
+            add(&mut v, id, Start::Click);
+            let count = v.animate(0, &Op::Build { on: vec![(0, 0)], by }).unwrap().len();
+            let there = drawn(&mut v, 0);
+            // A line starts at its first point, which isn't drawn alone.
+            let missing: Vec<String> = parts(&v).into_iter().filter(|p| !there.contains(p)).collect();
+            let first = |p: &String| matches!(kind, ChartKind::Area | ChartKind::Line) && (p == "c0" || p.ends_with("c0"));
+            assert!(count > 1 && missing.iter().all(first), "{kind:?} {by:?} {missing:?} {there:?}");
+        }
+    }
 }

@@ -193,6 +193,12 @@ impl SlidesDoc {
         self.view.set_background_picture(&indexes, shared_bytes(bytes), content_type);
     }
 
+    /// Adds a sound (a WAV file) for an animation, and gives what it's called.
+    #[wasm_bindgen(js_name = addSound)]
+    pub fn add_sound(&mut self, bytes: &js_sys::Uint8Array) -> String {
+        self.view.add_sound(shared_bytes(bytes))
+    }
+
     /// Monotonic version counters: `[theme_ver, layouts_ver, slides_meta_ver, elements_ver, slides_rev_ver]`.
     pub fn versions(&self) -> String {
         json(&self.view.versions())

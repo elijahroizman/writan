@@ -172,7 +172,8 @@ impl<'a> Out<'a> {
             let part = if self.by_bytes {
                 name_by_bytes(self.media_folder, &[&bytes], &ext)
             } else {
-                self.pkg.unused_name(&format!("{}/image{{}}.{ext}", self.media_folder))
+                let name = if m.content_type.starts_with("audio/") { "audio" } else { "image" };
+                self.pkg.unused_name(&format!("{}/{name}{{}}.{ext}", self.media_folder))
             };
             if !(self.by_bytes && self.pkg.has(&part)) {
                 self.pkg.put(&part, bytes.to_vec(), &m.content_type);
@@ -263,6 +264,18 @@ impl PartCtx {
             }
         });
         failed.map_or(Ok(()), Err)
+    }
+
+    /// Relates the sounds `el` names by their media, as an animation does.
+    pub fn sounds(&mut self, out: &mut Out, el: &mut Element) -> crate::Result<()> {
+        if el.is(crate::xml::ns::P, "sndTgt") {
+            let media = el.attr_ns(crate::xml::ns::R, "embed").and_then(from_media_ref).map(str::to_string);
+            if let Some(media) = media {
+                let part = if out.doc.media(&media).is_some() { out.media_part(&media)? } else { media };
+                el.set_attr(crate::xml::ns::R, "embed", self.relate("audio", &part));
+            }
+        }
+        el.elements_mut().try_for_each(|e| self.sounds(out, e))
     }
 
     /// The id to use for picture `media`, from this part.
