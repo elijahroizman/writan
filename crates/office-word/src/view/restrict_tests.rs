@@ -147,6 +147,53 @@ fn a_section_can_be_left_out_of_a_form() {
     caret(&mut v, &[2], "shut");
     v.insert_text("X");
     assert_eq!((says(&v).as_str(), v.refused()), ("oneX|free|shut", 1));
+    // What's in the form isn't reached from the section that's left out, nor joined to it.
+    v.select_all();
+    v.backspace(false);
+    v.insert_text("X");
+    caret(&mut v, &[1], "free");
+    v.delete_forward(false);
+    assert_eq!((says(&v).as_str(), v.refused()), ("oneX|free|shut", 4));
+}
+
+#[test]
+fn a_restriction_isnt_undone_past() {
+    let mut v = WordView::open(&markup_bytes(&(para("some text") + &para("end")))).unwrap();
+    caret(&mut v, &[1], "end");
+    v.insert_text("X");
+    caret(&mut v, &[0], "some ");
+    let from = v.sel.focus.clone();
+    v.set_selection(Selection { focus: Pos::new(Path::top(0), from.offset + 4), anchor: from });
+    assert!(on_demand::restrict(&mut v, &json!({ "kind": "readOnly", "except": true })));
+    assert!(!v.undo() && v.is_dirty());
+    caret(&mut v, &[0], "te");
+    v.insert_text("X");
+    assert_eq!(says(&v), "some teXxt|endX");
+    assert!(v.undo() && !v.undo());
+    caret(&mut v, &[0], "te");
+    assert!(v.state().restriction.unwrap().open);
+    assert_eq!(says(&v), "some text|endX");
+}
+
+#[test]
+fn text_around_paragraphs_in_a_form_can_grow_and_shrink() {
+    let page = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#;
+    let field = format!("<w:p>{}{page}{}<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>{}</w:p>", r("on "), r("7"), r(" or so"));
+    let mut v = open(&(sdt("", &(para("one") + &field + &para("two"))) + &para("end")), "forms");
+    caret(&mut v, &[0], "one");
+    v.enter();
+    v.insert_text("more");
+    assert!(v.insert_paragraphs(&[], 1, &[0], &[("new".into(), None)]).is_ok());
+    caret(&mut v, &[3], "7");
+    v.insert_text("0");
+    caret(&mut v, &[3], " or");
+    v.insert_text("X");
+    assert_eq!((says(&v).as_str(), v.refused()), ("one|new|more|on 70 orX so|two|end", 0));
+    assert!(v.delete_blocks(&[], 3, 3).is_ok());
+    assert_eq!(says(&v), "one|new|more|two|end");
+    // But not away.
+    assert!(v.delete_blocks(&[], 0, 3).is_ok());
+    assert_eq!((says(&v).as_str(), v.refused()), ("one|new|more|two|end", 1));
 }
 
 #[test]

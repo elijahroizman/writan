@@ -313,6 +313,10 @@ impl WordView {
         let trail = collab::trail_since(self, clients, from);
         let (steps, kept) = self.without(&trail).unwrap_or_default();
         let changed = steps.len();
+        if changed > 0 && !dry && self.restriction().is_some() {
+            self.refused += 1;
+            return Undone { changed: 0, kept: kept + changed };
+        }
         if changed > 0 && !dry {
             let undoes = Undoes { clients: clients.to_string(), from };
             collab::undoing(self, Some(undoes.clone()), |v| v.take_back(steps));

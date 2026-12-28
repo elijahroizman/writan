@@ -538,8 +538,9 @@ impl WordView {
     /// Takes back an edit that what it's in doesn't allow. Answers whether it did. If not, the edit keeps the controls
     /// it's in right.
     fn refuse(&mut self, story: StoryId, splices: &mut Vec<Splice>) -> bool {
-        let allowed = self.checked || !self.closed() || super::on_demand::restriction_allows(self, story, splices);
-        if allowed && !self.locked_out(story, splices) {
+        // (A paragraph that's split off is in its control only after that.)
+        let locked = self.locked_out(story, splices);
+        if !locked && (self.checked || !self.closed() || super::on_demand::restriction_allows(self, story, splices)) {
             return false;
         }
         let root = self.blocks_mut(story);
@@ -632,7 +633,7 @@ impl WordView {
         }
         let mut styled = false;
         for id in paras.iter().filter_map(|(_, s)| s.as_deref()) {
-            if crate::ensure_style(&mut self.doc, id) {
+            if !self.closed() && crate::ensure_style(&mut self.doc, id) {
                 self.shared_extra(serde_json::json!({ "style": id }));
                 styled = true;
             }
@@ -1842,6 +1843,10 @@ impl WordView {
             .and_then(|_| pos::prev_para(blocks, &from.path))
             .and_then(|pp| pos::para(blocks, &pp))
             .and_then(|p| crate::list_of(&self.doc, p));
+        if self.closed() && !super::on_demand::may_edit(self, &from) {
+            self.refused += 1;
+            return;
+        }
         let num = kind.map(|k| match prev {
             Some((n, _)) if n != "0" && self.list_kind(&n) == Some(k) => n,
             _ => self.new_list(k),

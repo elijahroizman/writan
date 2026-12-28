@@ -51,7 +51,7 @@ function RestrictionDialog({ editor, to, onClose }: { editor: WordEngine; to: Ki
   const canExcept = (to === 'readOnly' || to === 'comments') && editor.state.hasSelection
 
   const save = async () => {
-    if (password !== again) return setWrong('The two passwords aren’t the same.')
+    if (password && password !== again) return setWrong('The two passwords aren’t the same.')
     setBusy(true)
     try {
       const { restrictionHash } = await import('../../engine/crypt/client')
