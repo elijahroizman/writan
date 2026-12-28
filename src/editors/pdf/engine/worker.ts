@@ -2499,9 +2499,10 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     }
     let frag: Building | null = null
     // Which of the page's characters each of a span's is (-1 for a space). Where they are is only asked of those
-    // that something may hide.
-    const which = new Map<LayoutSpan, number[]>()
-    let numbers: number[] = []
+    // that something may hide. (Spans fill up one after the other: a span's are those from where it starts.)
+    const numbers = new Int32Array(count * 2 + 2)
+    let numbered = 0
+    const starts: { span: LayoutSpan; from: number }[] = []
     let pendingSpace = false
     let realSpace = false
     const flush = () => {
@@ -2696,7 +2697,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
             if (span.text && (spanKey !== f.key || Math.abs(size - span.size) > 0.25 || shifted)) {
               span = { text: '', x: box.x, w: 0, baseline, size, font: style.font, serif: style.serif, mono: style.mono, bold: style.bold, italic: style.italic, color, link, ...(glyphs ? { g: [] } : {}) }
               f.spans.push(span)
-              which.set(span, (numbers = []))
+              starts.push({ span, from: numbered })
               f.key = spanKey
             }
             const prev = f.spans.length > 1 && !span.text ? f.spans[f.spans.length - 2] : span
@@ -2706,13 +2707,13 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
             if (!ligature && wantSpace && !/\s$/.test(prev.text)) {
               span.text = span.text ? `${span.text} ` : ' '
               span.g?.push(-1)
-              numbers.push(-1)
+              numbers[numbered++] = -1
             }
             // (Text drawn twice to look bold is said once. Two letters of one shape, as in `ff`, are both there.)
             if (!ligature || obj === f.lastObj || !span.text.endsWith(ch)) {
               span.text += ch
               span.g?.push(glyph)
-              numbers.push(i)
+              numbers[numbered++] = i
             }
             const right = Math.max(span.x + span.w, box.x + box.w)
             span.x = Math.min(span.x, box.x)
@@ -2753,7 +2754,8 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
           rotBase,
           lastAdvEnd: advEnd,
         }
-        which.set(frag.spans[0], (numbers = [i]))
+        starts.push({ span: frag.spans[0], from: numbered })
+        numbers[numbered++] = i
       }
       pendingSpace = false
       realSpace = false
@@ -2786,6 +2788,9 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       }
     }
     const drawnTexts: { obj: number; box: Box; at: number }[] = []
+    // What color each thing that was drawn over a part of the page is, and words of the color they're on.
+    const colorOf = new Map<number, string>()
+    const blank: Box[] = []
     let drawnSoFar = 0
     let tooDeep = false
     const pageBox = { x: 0, y: 0, w: p.size.width, h: p.size.height }
@@ -2909,6 +2914,9 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
         const inside = own && box.x > own.x - 2 && box.y > own.y - 2 && box.x + box.w < own.x + own.w + 2 && box.y + box.h < own.y + own.h + 2
         if (!inside || faint) doubtful.add(obj)
         drawnTexts.push({ obj, box, at: drawnSoFar })
+        const under = latest[Math.min(down - 1, Math.max(0, Math.floor((box.y + box.h / 2) / CELL))) * across + Math.min(across - 1, Math.max(0, Math.floor((box.x + box.w / 2) / CELL)))]
+        const behind = under ? colorOf.get(under) : 'FFFFFF'
+        if (behind && readColor(true, obj)?.hex === behind) blank.push(box)
         return
       }
       // (A thin line hides nothing.)
@@ -2919,6 +2927,10 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
         covers = width < 3 ? { x: 0, y: 0, w: 0, h: 0 } : { x: box.x - width / 2, y: box.y - width / 2, w: box.w + width, h: box.h + width }
       }
       if (Math.min(covers.w, covers.h) > 2) cells(covers, (from, to) => void latest.fill(drawnSoFar, from, to))
+      if (type === 2 && mod.FPDFPath_GetDrawMode(obj, bounds, bounds + 4) && mod.pdfium.getValue(bounds, 'i32') !== 0) {
+        const fill = readColor(true, obj)
+        if (fill && fill.alpha === 255) colorOf.set(drawnSoFar, fill.hex)
+      }
       if (type === 4) return
       if (type === 3) {
         // Some converters draw a fraction's line as a picture.
@@ -3044,11 +3056,14 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     // what was read off it, as unseen ones are.)
     const cutOff = new Set(doubtful)
     const under = new Set<LayoutFragment>()
+    const muddled: Box[] = []
     for (const { obj, box, at } of drawnTexts) {
       cells(box, (from, to) => {
         for (let c = from; c < to; c++) if (latest[c] > at) return !!doubtful.add(obj)
       })
     }
+    const which = new Map<LayoutSpan, number[]>()
+    if (doubtful.size) starts.forEach(({ span, from }, i) => which.set(span, [...numbers.subarray(from, starts[i + 1]?.from ?? numbered)]))
     const objOf = (i: number) => (i < 0 ? 0 : mod.FPDFText_GetTextObject(tp, i))
     const asked = doubtful.size ? fragments.filter((t) => !t.invisible && t.spans.some((sp) => which.get(sp)?.some((i) => doubtful.has(objOf(i))))) : []
     type Place = { box: Box; obj: number } | null
@@ -3069,36 +3084,54 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       }
       const { width, height, pixels: all } = look()
       let bare: Uint8Array | undefined
-      let plainOnes: { box: Box }[] | undefined
-      // The same words can be drawn twice, over what hides the first ones, and PDFium only tells of those: they
+      const TILE = 16
+      let told: Map<string, { box: Box; obj: number }[]> | undefined
+      // The same letters can be drawn twice, over what hides the first ones, and PDFium only tells of those: they
       // show when what all the page's words draw there is just what these would.
-      const isTwin = (word: Place[], alone: Uint8Array) => {
-        // (Unless PDFium does tell of them.)
-        plainOnes ??= fragments.flatMap((t) => (t.invisible ? [] : t.spans.flatMap((sp) => (which.get(sp) ?? []).filter((i) => i >= 0 && !doubtful.has(objOf(i))).map(placeOf)))).filter((c) => !!c)
-        if (word.some((c) => c && plainOnes!.some(({ box: b }) => Math.abs(b.x + b.w / 2 - c.box.x - c.box.w / 2) < c.box.h * 0.2 && Math.abs(b.y + b.h / 2 - c.box.y - c.box.h / 2) < c.box.h * 0.2))) return false
-        bare ??= without(texts, look).pixels
-        let [both, either] = [0, 0]
-        for (const c of word) {
-          if (!c) continue
-          const [l, t] = [Math.max(0, Math.floor((c.box.x - area.x) * scale)), Math.max(0, Math.floor((c.box.y - area.y) * scale))]
-          const [r, b] = [Math.min(width, Math.ceil((c.box.x + c.box.w - area.x) * scale)), Math.min(height, Math.ceil((c.box.y + c.box.h - area.y) * scale))]
-          for (let y = t; y < b; y++) {
-            for (let x = l; x < r; x++) {
-              const o = (y * width + x) * 4
-              const change = Math.max(...[0, 1, 2, 3].map((k) => Math.abs(all[o + k] - bare![o + k])))
-              const [one, other] = [alone[o + 3] > 80, change > 25]
-              if (one && other) both++
-              if (one || other) either++
+      const isTwin = (c: Place, alone: Uint8Array) => {
+        if (!c) return false
+        // (Unless PDFium does tell of others there.)
+        if (!told) {
+          told = new Map()
+          for (const t of fragments) {
+            if (t.invisible) continue
+            for (const i of t.spans.flatMap((sp) => which.get(sp) ?? [])) {
+              const o = placeOf(i)
+              if (!o) continue
+              const key = `${Math.floor((o.box.x + o.box.w / 2) / TILE)},${Math.floor((o.box.y + o.box.h / 2) / TILE)}`
+              if (!told.has(key)) told.set(key, [])
+              told.get(key)!.push(o)
             }
           }
         }
-        return either > 0 && both > either * 0.6
+        const [mx, my, far] = [c.box.x + c.box.w / 2, c.box.y + c.box.h / 2, Math.min(c.box.h * 0.3, TILE)]
+        for (let y = Math.floor((my - far) / TILE); y <= Math.floor((my + far) / TILE); y++) {
+          for (let x = Math.floor((mx - far) / TILE); x <= Math.floor((mx + far) / TILE); x++) {
+            if (told.get(`${x},${y}`)?.some(({ box: b, obj }) => obj !== c.obj && Math.abs(b.x + b.w / 2 - mx) < far && Math.abs(b.y + b.h / 2 - my) < far)) return false
+          }
+        }
+        bare ??= without(texts, look).pixels
+        let [both, either] = [0, 0]
+        const [l, t] = [Math.max(0, Math.floor((c.box.x - area.x) * scale)), Math.max(0, Math.floor((c.box.y - area.y) * scale))]
+        const [r, b] = [Math.min(width, Math.ceil((c.box.x + c.box.w - area.x) * scale)), Math.min(height, Math.ceil((c.box.y + c.box.h - area.y) * scale))]
+        for (let y = t; y < b; y++) {
+          for (let x = l; x < r; x++) {
+            const o = (y * width + x) * 4
+            const change = Math.max(...[0, 1, 2, 3].map((k) => Math.abs(all[o + k] - bare![o + k])))
+            const [one, other] = [alone[o + 3] > 80, change > 25]
+            if (one && other) both++
+            if (one || other) either++
+          }
+        }
+        // (A dot is only a few pixels.)
+        return either > 0 && both > either * 0.35
       }
       // (Words that lie over others are looked at apart: they may be written over what hides those.)
       const wanted = new Set(asked.flatMap((t) => placesOf(t).map((c) => c?.obj)))
       const groups = apart(drawnTexts.filter(({ obj }) => doubtful.has(obj) && wanted.has(obj)))
       if (groups.length > MOST_GROUPS) groups.push(groups.splice(MOST_GROUPS).flat())
       const unseen = new Set<Place>()
+      const hides = new Set<number>()
       for (const group of groups) {
         const own = new Set(group)
         const none = without(group, look).pixels
@@ -3110,17 +3143,19 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
           return ink ? share < 0.3 || (most < 13 && cutOff.has(c.obj)) : cutOff.has(c.obj)
         }
         for (const sp of asked.flatMap((t) => t.spans)) {
-          const chars = places.get(sp) ?? []
-          const off = chars.map(isHidden)
-          for (let from = 0; from < chars.length; from++) {
-            if (!off[from]) continue
-            let to = from
-            while (to < chars.length && off[to]) to++
-            const word = chars.slice(from, to)
-            if (!isTwin(word, alone)) word.forEach((c) => unseen.add(c))
-            from = to
+          for (const c of places.get(sp) ?? []) {
+            if (!isHidden(c)) continue
+            hides.add(c!.obj)
+            if (!isTwin(c, alone)) unseen.add(c)
           }
         }
+      }
+      // Where words lie over ones that may be hidden, telling which are which is a guess. A drawing with those keeps
+      // its labels in it, as they look.
+      for (const { obj, box } of drawnTexts) {
+        if (!hides.has(obj)) continue
+        const inner = (b: Box) => ({ x: b.x + b.w * 0.15, y: b.y + b.h * 0.25, w: b.w * 0.7, h: b.h * 0.5 })
+        if (drawnTexts.some((o) => o.obj !== obj && overlaps(inner(o.box), inner(box)))) muddled.push(box)
       }
       const hiddenIn = (chars: Place[]) => chars.map((c) => unseen.has(c))
       const gone = new Set<number>()
@@ -3167,8 +3202,9 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     let shown: { pixels: Uint8Array; width: number; height: number; scale: number } | undefined
     const isRead = (box: Box) => {
       const over = fragments.filter((t) => t.invisible && centerIn(box, t))
-      // (One line that a picture was put on is just that: a logo has words too.)
-      if (!over.length || (over.every((t) => under.has(t)) && new Set(over.map((t) => Math.round(t.baseline / 4))).size < 2)) return false
+      if (!over.length) return false
+      // (A word that a picture was put on is just that, when it's the only one: a logo has words too.)
+      if (under.size === 1 && over.every((t) => under.has(t)) && !/\S\s+\S/.test(over[0].spans.map((sp) => sp.text).join('').trim())) return false
       if (!shown) {
         const scale = Math.min(2, Math.sqrt(1_500_000 / pageArea))
         const { width, height, data } = without(others, () => renderRegion(pc.pagePtr, pageBox, scale))
@@ -3354,18 +3390,17 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       const scaleFor = (b: Box, want: number) => Math.max(0.25, Math.min(want, Math.sqrt(MAX_PICTURE_PIXELS / Math.max(1, b.w * b.h))))
       if (figures.length || backdrops.length) {
         // No picture has words in it: a drawing's labels are text over it.
-        // (But for a page with forms nested too deep to tell all of its words: there they stay in it.)
-        const drawFigures = () => {
-          for (const f of figures) {
-            const box = clipToPage(f.box)
-            if (box.w < 2 || box.h < 2) continue
-            out.push({ box, figure: true, bare: !tooDeep, ...renderRegion(pc.pagePtr, box, scaleFor(box, 2)) })
-          }
+        // (But for one that has words over hidden ones, and on a page with forms nested too deep to tell all of its
+        // words: there they stay in it.)
+        const isBare = (f: { box: Box }) => !tooDeep && ![...muddled, ...blank].some((b) => overlaps(f.box, b))
+        const drawFigure = (f: { box: Box }, bare: boolean) => {
+          const box = clipToPage(f.box)
+          if (box.w >= 2 && box.h >= 2) out.push({ box, figure: true, bare, ...renderRegion(pc.pagePtr, box, scaleFor(box, 2)) })
         }
-        if (tooDeep) drawFigures()
+        for (const f of figures) if (!isBare(f)) drawFigure(f, false)
         for (const obj of texts) mod.FPDFPageObj_SetIsActive(obj, false)
         try {
-          if (!tooDeep) drawFigures()
+          for (const f of figures) if (isBare(f)) drawFigure(f, true)
           for (const f of backdrops) {
             const box = clipToPage(f.box)
             if (box.w < 2 || box.h < 2) continue
