@@ -201,6 +201,7 @@ impl SlidesView {
         let mut after = before.clone();
         f(&mut after);
         follow_text(&before, &mut after);
+        super::comments::follow_cells(&before, &mut after);
         crate::timing::follow(&before, &mut after);
         // Origins never make two slides unequal, so a change only to a frame's XML (a crop that
         // keeps the picture's box) shows as a new origin.

@@ -451,6 +451,10 @@ fn changed_book(pkg: &Package, book: &str, changes: Changes) -> Result<Vec<u8>> 
     let mut doc = xlsx::read(Package::read_arc(pkg.part_arc(book)?)?)?;
     let Body::Workbook { sheets } = &mut doc.body else { return xlsx::write(&doc)?.to_bytes() };
     let mut changed = HashSet::new();
+    // Data that was all over the place goes on a sheet of its own.
+    if let Some(r) = changes.region.as_ref().filter(|r| !sheets.iter().any(|s| s.name.eq_ignore_ascii_case(&r.sheet))) {
+        sheets.push(Sheet { name: r.sheet.clone(), ..Default::default() });
+    }
     for change in changes.cells {
         if let Some((i, sheet)) = sheets.iter_mut().enumerate().find(|(_, s)| s.name.eq_ignore_ascii_case(&change.sheet)) {
             let c = sheet.cell_mut(change.at);
@@ -463,7 +467,7 @@ fn changed_book(pkg: &Package, book: &str, changes: Changes) -> Result<Vec<u8>> 
     let Body::Workbook { sheets } = &doc.body else { unreachable!() };
     for (i, sheet) in sheets.iter().enumerate().filter(|(i, _)| changed.contains(i)) {
         let region = changes.region.as_ref().filter(|r| r.sheet.eq_ignore_ascii_case(&sheets[i].name));
-        fit_tables(&mut out, sheet, region.map(|r| r.range))?;
+        fit_tables(&mut out, sheet, region.and_then(Region::range))?;
     }
     out.to_bytes()
 }

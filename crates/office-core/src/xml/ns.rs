@@ -24,6 +24,9 @@ pub const A14: &str = "http://schemas.microsoft.com/office/drawing/2010/main";
 /// PowerPoint's comments since 2021, and what they name slides, shapes and text with.
 pub const P188: &str = "http://schemas.microsoft.com/office/powerpoint/2018/8/main";
 pub const PC: &str = "http://schemas.microsoft.com/office/powerpoint/2013/main/command";
+/// Reactions to them, and what was done with those that are tasks.
+pub const P223: &str = "http://schemas.microsoft.com/office/powerpoint/2022/03/main";
+pub const P228: &str = "http://schemas.microsoft.com/office/powerpoint/2022/08/main";
 pub const AC: &str = "http://schemas.microsoft.com/office/drawing/2013/main/command";
 /// PowerPoint 2013's additions: which of the older comments one answers.
 pub const P15: &str = "http://schemas.microsoft.com/office/powerpoint/2012/main";
@@ -65,6 +68,8 @@ pub fn prefix_for(uri: &str) -> Option<&'static str> {
         HLINK_COLOR => "ahyp",
         P188 => "p188",
         PC => "pc",
+        P223 => "p223",
+        P228 => "p228",
         AC => "ac",
         P15 => "p15",
         W14 => "w14",

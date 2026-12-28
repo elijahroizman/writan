@@ -92,11 +92,21 @@ export interface SlidePost {
   /** Without a zone when the file doesn't say which it's in. */
   date: string
   text: string
+  /** Each an emoji, and who reacted with it. */
+  reactions?: { emoji: string; by: string[] }[]
+}
+
+/** Who a comment is for, by when (`2027-01-31`), and whether it's done. */
+export interface CommentTask {
+  to: string[]
+  due?: string
+  done: boolean
 }
 
 export interface SlideComment extends SlidePost {
   replies: SlidePost[]
   resolved: boolean
+  task?: CommentTask
   /** The shape it's on, and where in its text if it's on some of it. None for one on the slide. */
   frame?: string
   range?: [number, number]
@@ -108,8 +118,8 @@ export interface SlideComment extends SlidePost {
   at?: [number, number]
 }
 
-/** What a new comment is on: some words, a shape or the slide. */
-export type CommentTarget = Pick<SlideComment, 'frame' | 'range' | 'quote'>
+/** What a new comment is on: some words, a table's cell, a shape or the slide. */
+export type CommentTarget = Pick<SlideComment, 'frame' | 'range' | 'quote'> & { cell?: [row: number, column: number] }
 
 /** What to do with a comment (`comments::CommentOp` in Rust). `on` is a comment's id, and `post` a reply's. */
 export type SlideCommentOp =
@@ -118,6 +128,8 @@ export type SlideCommentOp =
   | { do: 'edit'; on: string; post?: string; text: string }
   | { do: 'resolve'; on: string; resolved: boolean }
   | { do: 'delete'; on: string; post?: string }
+  | { do: 'react'; on: string; post?: string; emoji: string; react: boolean; author: string }
+  | { do: 'assign'; on: string; task: CommentTask | null; author: string }
   | { do: 'place'; on: string; x: number; y: number }
 
 export interface SlideInfo {
@@ -206,9 +218,16 @@ export type ChartGrouping = 'standard' | 'stacked' | 'percentStacked'
 export interface ChartTable {
   kind?: ChartKind
   grouping: ChartGrouping
-  /** Or the x values of a scatter chart. */
+  /** Or the x values of a scatter or bubble chart, when its series share them. */
   categories: string[]
-  series: { name: string; values: (number | null)[] }[]
+  /** What the categories are grouped in, the widest groups first, each said on its first row. */
+  groups?: string[][]
+  /** `x` is there when each series has its own, and `sizes` for bubbles. `from`: which series of the chart it was. */
+  series: { name: string; values: (number | null)[]; x?: string[]; sizes?: (number | null)[]; from?: number }[]
+  /** Which row of the chart each was, when that changes. */
+  rows?: (number | null)[]
+  /** Whether the series say which ones they were. Otherwise they're the same ones, in order. */
+  tracked?: boolean
 }
 
 export interface ChartInfo {
@@ -219,8 +238,11 @@ export interface ChartInfo {
   legend: 'right' | 'bottom' | 'top' | 'left' | null
   /** The titles of its category and value axes, if it has those. */
   axes: [string, string] | null
-  /** Whether rows and series can be added and taken out. */
+  /** Whether rows can be added and taken out, and series too. */
   grows: boolean
+  growsSeries: boolean
+  /** What its categories are grouped in, the widest groups first. */
+  groups?: string[][]
   series: {
     name: string
     color: string
@@ -659,7 +681,8 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   /** Changes a slide's comments, or says why it can't. */
   comment(index: number, op: SlideCommentOp): string | null {
     // PowerPoint's ids and times.
-    const made = op.do === 'add' || op.do === 'reply' ? { id: `{${crypto.randomUUID().toUpperCase()}}`, date: new Date().toISOString() } : {}
+    const date = new Date().toISOString()
+    const made = op.do === 'add' || op.do === 'reply' ? { id: `{${crypto.randomUUID().toUpperCase()}}`, date } : op.do === 'react' || op.do === 'assign' ? { date } : {}
     return this.run<{ error?: string } | null>({ cmd: 'comment', index, op: { ...op, ...made } })?.error ?? null
   }
 

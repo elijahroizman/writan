@@ -6,8 +6,8 @@
 //!
 //! [`SStep::Slide`]: super::SStep::Slide
 
-use office_core::formats::pptx::comments::{self, Anchor};
-use office_core::model::{Frame, Inline, Origin, Slide};
+use office_core::formats::pptx::comments::{self, Anchor, Doer};
+use office_core::model::{Frame, FrameContent, Inline, Origin, Slide, Table};
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
 use office_engine::measure::Measurer;
@@ -24,6 +24,26 @@ pub struct PostView {
     /// Without a zone when the file doesn't say which it's in.
     pub date: String,
     pub text: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<ReactionView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ReactionView {
+    pub emoji: String,
+    pub by: Vec<String>,
+}
+
+/// Who a comment is for, by when, and whether it's done.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TaskView {
+    #[serde(default)]
+    pub to: Vec<String>,
+    /// A day, `2027-01-31`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<String>,
+    #[serde(default)]
+    pub done: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -32,6 +52,8 @@ pub struct CommentView {
     pub first: PostView,
     pub replies: Vec<PostView>,
     pub resolved: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<TaskView>,
     /// The shape it's on, and whether it's on some of its text. None for one on the slide.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frame: Option<String>,
@@ -53,6 +75,9 @@ pub struct Target {
     pub frame: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range: Option<(u32, u32)>,
+    /// The table's cell. PowerPoint has comments on a table only as a whole, so its mark goes on the cell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell: Option<(u32, u32)>,
     pub quote: String,
 }
 
@@ -88,6 +113,22 @@ pub enum CommentOp {
         on: String,
         post: Option<String>,
     },
+    /// Adds or takes back `author`'s reaction to it or a reply.
+    React {
+        on: String,
+        post: Option<String>,
+        emoji: String,
+        react: bool,
+        author: String,
+        date: String,
+    },
+    /// Makes it a task, changes the one it is, or without one has it be only a comment.
+    Assign {
+        on: String,
+        task: Option<TaskView>,
+        author: String,
+        date: String,
+    },
     /// Moves its mark, in pixels from the corner of what it's on.
     Place {
         on: String,
@@ -109,6 +150,69 @@ fn says(frame: &Frame) -> String {
     text.chars().take(200).collect()
 }
 
+fn table(frame: &Frame) -> Option<&Table> {
+    match &frame.content {
+        FrameContent::Table { table } => Some(table),
+        _ => None,
+    }
+}
+
+/// Where each row or column starts, and where the last one ends.
+fn edges(sizes: impl Iterator<Item = Emu>) -> Vec<i64> {
+    std::iter::once(0)
+        .chain(sizes.scan(0, |at, v| {
+            *at += v.0.max(0);
+            Some(*at)
+        }))
+        .collect()
+}
+
+fn grid(table: &Table) -> (Vec<i64>, Vec<i64>) {
+    (edges(table.rows.iter().map(|r| r.height.unwrap_or_default())), edges(table.columns.iter().copied()))
+}
+
+/// The cell a comment's mark is on, given how far from the table's corner that is, and how far it is into the cell.
+fn cell_under(table: &Table, (x, y): (Emu, Emu)) -> Option<((usize, usize), (i64, i64))> {
+    let (rows, columns) = grid(table);
+    let find = |edges: &[i64], v: i64| edges.windows(2).position(|e| (e[0]..e[1]).contains(&v));
+    let (r, c) = (find(&rows, y.0)?, find(&columns, x.0)?);
+    let (r, c) = table.owner(r, c)?;
+    Some(((r, c), (x.0 - columns[c], y.0 - rows[r])))
+}
+
+/// Has the marks on a table's cells go where the cells do in a change from `was`.
+pub(super) fn follow_cells(was: &Slide, now: &mut Slide) {
+    let marks = |s: &Slide| comments::list(s).any(|c| comments::place(c).is_some() && comments::anchor(c).frame.is_some());
+    if !marks(now) {
+        return;
+    }
+    let mut all: Vec<Element> = comments::list(now).cloned().collect();
+    let mut moved = false;
+    for c in &mut all {
+        let (Some(id), Some(at)) = (comments::anchor(c).frame, comments::place(c)) else { continue };
+        let of = |s: &Slide| find_frame(&s.frames, id).and_then(table).cloned();
+        let Some((a, b)) = of(was).zip(of(now)).filter(|(a, b)| a != b) else { continue };
+        let Some(((row, column), into)) = cell_under(&a, at) else { continue };
+        // Rows and columns come and go at the end.
+        if row >= b.rows.len() || column >= b.columns.len() {
+            continue;
+        }
+        let (rows, columns) = grid(&b);
+        let within = |v: i64, size: i64| v.min((size - 9525).max(0));
+        let to = (
+            Emu(columns[column] + within(into.0, columns[column + 1] - columns[column])),
+            Emu(rows[row] + within(into.1, rows[row + 1] - rows[row])),
+        );
+        if to != at {
+            comments::set_place(c, to);
+            moved = true;
+        }
+    }
+    if moved {
+        origin_mut(now, |root| comments::put_list(root, all));
+    }
+}
+
 /// A slide's comments, oldest first.
 pub(super) fn views(slide: &Slide) -> Vec<CommentView> {
     let post = |p: &Element| PostView {
@@ -116,16 +220,24 @@ pub(super) fn views(slide: &Slide) -> Vec<CommentView> {
         author: comments::author(p).into(),
         date: comments::date(p),
         text: comments::said(p),
+        reactions: comments::reactions(p).into_iter().map(|(emoji, by)| ReactionView { emoji, by }).collect(),
     };
     let view = |c: &Element| {
         let Anchor { frame: id, text } = comments::anchor(c);
         let frame = id.and_then(|id| find_frame(&slide.frames, id));
         let quote = text.zip(frame).and_then(|(at, f)| words(f, at)).filter(|q| !q.is_empty());
         let px = |v: Emu| v.0 as f64 / 9525.0;
+        // The cell its mark is on.
+        let cell = frame.and_then(table).zip(comments::place(c)).and_then(|(t, at)| {
+            let ((r, c), _) = cell_under(t, at)?;
+            Some(t.rows[r].cells[c].plain_text()).filter(|t| !t.trim().is_empty())
+        });
+        let quote = quote.or(cell);
         CommentView {
             first: post(c),
             replies: comments::replies(c).map(post).collect(),
             resolved: comments::resolved(c),
+            task: comments::task(c).map(|t| TaskView { to: t.to, due: t.due, done: t.done }),
             frame: id.map(|id| id.to_string()),
             range: text,
             lost: id.is_some() && (frame.is_none() || text.is_some() && quote.is_none()),
@@ -202,11 +314,17 @@ impl SlidesView {
     /// What a comment added now would be on: the words selected, or else the shape picked, or the slide.
     pub fn comment_target(&self) -> Target {
         let Some(slide) = self.shown() else { return Target::default() };
-        let on = |id: u32| find_frame(&slide.frames, id).map(|f| Target { frame: Some(id.to_string()), range: None, quote: says(f) });
+        let on =
+            |id: u32| find_frame(&slide.frames, id).map(|f| Target { frame: Some(id.to_string()), quote: says(f), ..Default::default() });
         if let Some(e) = &self.sel.editing {
             let Some(target) = on(e.frame) else { return Target::default() };
             let (from, to) = e.sel.ordered();
-            let frame = find_frame(&slide.frames, e.frame).filter(|_| e.cell.is_none() && from != to);
+            if let Some((at, t)) = e.cell.zip(find_frame(&slide.frames, e.frame).and_then(table)) {
+                let said = t.rows.get(at.0 as usize).and_then(|r| r.cells.get(at.1 as usize)).map(|c| c.plain_text());
+                let quote = said.filter(|t| !t.trim().is_empty()).unwrap_or(target.quote);
+                return Target { cell: Some(at), quote, ..target };
+            }
+            let frame = find_frame(&slide.frames, e.frame).filter(|_| from != to);
             let range = frame.map(|f| (unit_at(f, &from), unit_at(f, &to))).map(|(a, b)| (a, b.saturating_sub(a)));
             let quote = frame.zip(range).and_then(|(f, range)| words(f, range)).filter(|q| !q.trim().is_empty());
             return match quote {
@@ -265,7 +383,17 @@ impl SlidesView {
                     Some((at as u32, quote.len() as u32))
                 });
                 let on = frame.and_then(|f| comments::on_shape(&slide.frames, f.id, range)).unwrap_or_else(comments::on_slide);
-                all.push(comments::new(id, author, date, text, on));
+                let mut made = comments::new(id, author, date, text, on);
+                if let Some((t, (r, c))) = frame.and_then(table).zip(target.cell) {
+                    let (rows, columns) = grid(t);
+                    let (r, c) = (r as usize, c as usize);
+                    if let (Some([y, bottom]), Some([x, end])) = (rows.get(r..r + 2), columns.get(c..c + 2)) {
+                        // At the cell's right end, where there's most often room.
+                        let x = (end - 44 * 9525).max(*x);
+                        comments::set_place(&mut made, (Emu(x), Emu((y + 2 * 9525).min((bottom - 1).max(*y)))));
+                    }
+                }
+                all.push(made);
             }
             CommentOp::Reply { on, id, author, date, text } => {
                 said(text)?;
@@ -284,6 +412,32 @@ impl SlidesView {
                     all.retain(|c| comments::id(c) != on);
                 }
             },
+            CommentOp::React { on, post, emoji, react, author, date } => {
+                if emoji.is_empty() || emoji.chars().count() > 16 {
+                    return Err("That isn’t a reaction".into());
+                }
+                let uri = self.slides().iter().flat_map(comments::list).find_map(reactions_id).map(str::to_string);
+                let id = comments::person(self.slides(), author);
+                let own = comments::find_mut(find(&mut all, on)?, post.as_ref().unwrap_or(on)).ok_or("That reply is gone")?;
+                comments::react(own, emoji, &Doer { name: author, id: &id, at: date }, *react, uri.as_deref());
+            }
+            CommentOp::Assign { on, task, author, date } => {
+                let id = |name: &str| comments::person(self.slides(), name);
+                let task = task.as_ref().map(|t| {
+                    let mut to: Vec<String> = t.to.iter().map(|n| n.trim().replace('\n', " ")).filter(|n| !n.is_empty()).collect();
+                    to.dedup();
+                    comments::Task { to, due: t.due.clone(), done: t.done }
+                });
+                let day = |d: &String| {
+                    d.len() == 10 && d.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() })
+                };
+                if !task.as_ref().and_then(|t| t.due.as_ref()).is_none_or(day) {
+                    return Err("That isn’t a day".into());
+                }
+                let ids: Vec<String> = task.iter().flat_map(|t| &t.to).map(|n| id(n)).collect();
+                let own = id(author);
+                comments::set_task(find(&mut all, on)?, task.as_ref(), &ids, &Doer { name: author, id: &own, at: date });
+            }
             CommentOp::Place { on, x, y } => {
                 let emu = |v: f64| super::commands::px_emu(v.clamp(-10_000.0, 10_000.0));
                 comments::set_place(find(&mut all, on)?, (emu(*x), emu(*y)));
@@ -292,6 +446,11 @@ impl SlidesView {
         self.change_slide(index, None, |s| origin_mut(s, |root| comments::put_list(root, all)));
         Ok(())
     }
+}
+
+/// The extension a thread has reactions in.
+fn reactions_id(comment: &Element) -> Option<&str> {
+    std::iter::once(comment).chain(comments::replies(comment)).find_map(comments::reactions_id)
 }
 
 /// A place in a text box's text, as [`comments::text`] counts it.

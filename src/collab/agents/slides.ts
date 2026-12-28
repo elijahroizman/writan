@@ -30,7 +30,7 @@ const box = { x: BOX.x, y: BOX.y, width: BOX.width, height: BOX.height }
 const CHART_KINDS: ChartKind[] = ['column', 'bar', 'line', 'area', 'pie', 'doughnut', 'scatter']
 const CHART_GROUPINGS: Record<string, ChartGrouping> = { standard: 'standard', stacked: 'stacked', percent: 'percentStacked' }
 const LEGENDS = ['none', 'right', 'bottom', 'top', 'left']
-const COMMENT_ACTIONS = ['add', 'reply', 'edit', 'resolve', 'reopen', 'delete']
+const COMMENT_ACTIONS = ['add', 'reply', 'edit', 'resolve', 'reopen', 'react', 'assign', 'delete']
 
 export const SLIDES_TOOLS: Tool[] = [
   {
@@ -74,7 +74,7 @@ export const SLIDES_TOOLS: Tool[] = [
   },
   {
     name: 'comment_slide',
-    description: 'PowerPoint: adds a comment to a slide, a shape or some of its words, or answers, changes, resolves or deletes one. read_document lists them.',
+    description: 'PowerPoint: adds a comment to a slide, a shape or some of its words, or answers, changes, resolves, reacts to, assigns or deletes one. read_document lists them.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -85,6 +85,10 @@ export const SLIDES_TOOLS: Tool[] = [
         shape: { type: 'string', description: 'For add: the shape it’s on. Default: the slide.' },
         words: { type: 'string', description: 'For add: the words in the shape it’s on.' },
         text: { type: 'string', description: 'For add, reply and edit, which changes your own last one in the thread.' },
+        emoji: { type: 'string', description: 'For react: like "👍". Yours is taken back if it’s there already.' },
+        assign_to: { type: 'string', description: 'For assign: a name, or "" for nobody.' },
+        due: { type: 'string', description: 'For assign: a day like "2027-01-31", or "" for none.' },
+        done: { type: 'boolean', description: 'For assign: whether it’s done.' },
       },
       required: ['document', 'slide'],
     },
@@ -205,8 +209,9 @@ export const SLIDES_TOOLS: Tool[] = [
         data: {
           type: 'array',
           items: { type: 'array', items: { type: ['string', 'number', 'null'] } },
-          description: 'All of it, like [["", "North", "South"], ["Q1", 12, 9], ["Q2", 15, 11]]: the series’ names first, then a row for each category, or for a scatter chart each x.',
+          description: 'All of it, like [["", "North", "South"], ["Q1", 12, 9], ["Q2", 15, 11]]: the series’ names first, then a row for each category, or for a scatter or bubble chart each x.',
         },
+        sizes: { type: 'array', items: { type: 'array', items: { type: ['number', 'null'] } }, description: 'For a bubble chart, with data: a list of sizes for each series, a row each.' },
         kind: { type: 'string', enum: CHART_KINDS, description: 'Default column.' },
         grouping: { type: 'string', enum: Object.keys(CHART_GROUPINGS), description: 'percent stacks to 100%.' },
         title: { type: 'string', description: '"" removes it.' },
@@ -316,7 +321,11 @@ function chartLines(chart: ChartInfo, depth: number): string[] {
   const { kind, grouping, title, axes, legend, series } = chart
   const about = [kind ? `${grouping === 'stacked' ? 'stacked ' : grouping === 'percentStacked' ? '100% stacked ' : ''}${kind} chart` : 'chart', title && `titled “${title}”`, axes?.[0] && `x axis “${axes[0]}”`, axes?.[1] && `y axis “${axes[1]}”`, kind && `legend ${legend ?? 'none'}`]
   const { categories } = tableOf(chart)
-  const rows = categories.slice(0, 40).map((c, i) => [c, ...series.map((s) => s.values[i] ?? '')].join(' | '))
+  // The group a row is in, and a bubble's size, in brackets beside what they're about.
+  const own = new Set(series.map((s) => s.categories.join())).size > 1 && series.every((s) => s.numeric)
+  const group = (i: number) => (chart.groups ?? []).map((g) => `${g.slice(0, i + 1).findLast(Boolean) ?? ''} / `).join('')
+  const value = (s: ChartInfo['series'][number], i: number) => `${own ? `x ${s.categories[i] ?? ''}: ` : ''}${s.values[i] ?? ''}${s.sizes[i] ? ` (size ${s.sizes[i]})` : ''}`
+  const rows = categories.slice(0, 40).map((c, i) => [own ? i + 1 : group(i) + c, ...series.map((s) => value(s, i))].join(' | '))
   const pad = '  '.repeat(depth)
   return [`${pad}${about.filter(Boolean).join('; ')}`, `${pad}data: ${['', ...series.map((s) => s.name)].join(' | ')}`, ...rows.map((r) => `${pad}  ${r}`), ...(categories.length > 40 ? [`${pad}  and ${categories.length - 40} more rows`] : [])]
 }
@@ -336,6 +345,12 @@ function chartTable(given: unknown): Pick<ChartTable, 'categories' | 'series'> {
   return { categories: rows.map((row) => String(row[0] ?? '')), series }
 }
 
+function chartSizes(given: unknown, data: Pick<ChartTable, 'categories' | 'series'> | undefined): (number | null)[][] {
+  const fits = data && Array.isArray(given) && given.length === data.series.length && given.every((l) => Array.isArray(l) && l.length === data.categories.length && l.every((v) => v === null || (typeof v === 'number' && Number.isFinite(v))))
+  if (!fits) throw new ToolError('sizes goes with data, and is a list of numbers for each series, one for each row.')
+  return given as (number | null)[][]
+}
+
 function setChart(e: SlidesEngine, args: Args): Answer {
   const i = placeIndex(e, args.slide)
   const given = str(args, 'shape')
@@ -353,11 +368,15 @@ function setChart(e: SlidesEngine, args: Args): Answer {
   const was = given ? e.chartInfo(i, Number(findShape(e, i, given).el.id)) : null
   if (given && !was) throw new ToolError(`Shape "${given}" isn’t a chart.`)
   // All of it before anything changes, as what's done by then would stay.
+  if (was && !was.growsSeries && was.grows && (kind || grouping || (data && data.series.length !== was.series.length))) throw new ToolError(`A stock chart keeps its kind and its ${was.series.length} series. Its rows can change.`)
   if (was && !was.grows && (data || kind || grouping)) throw new ToolError('Writan can’t change this chart’s kind, or how much data it has.')
   if (was && !was.kind && !kind && legend) throw new ToolError('Writan can’t move this chart’s legend.')
   const to = kind ?? (was ? was.kind : 'column')
   const round = to === 'pie' || to === 'doughnut'
   if ((round || (was && !was.axes && !kind)) && (str(args, 'x_title') ?? str(args, 'y_title')) !== undefined) throw new ToolError('This kind of chart has no axes to title.')
+  const bubbles = was?.series.some((s) => s.sizes.length > 0)
+  const sizes = args.sizes === undefined ? undefined : chartSizes(args.sizes, data)
+  if (sizes && (!bubbles || kind)) throw new ToolError('Only a bubble chart has sizes.')
   const count = data?.series.length ?? was?.series.length ?? (round || to === 'scatter' ? 1 : 3)
   if (colors.length > count) throw new ToolError(`colors has ${colors.length}, and the chart has ${plural(count, 'series', 'series')}.`)
   for (const k of ['x', 'y']) num(args, k)
@@ -370,7 +389,15 @@ function setChart(e: SlidesEngine, args: Args): Answer {
     }
     const chart = e.chartInfo(i, Number(id))!
     if (data || (given && (kind || grouping))) {
-      edit('table', JSON.stringify({ ...tableOf(chart), ...data, ...(kind && { kind }), ...(grouping && { grouping: CHART_GROUPINGS[grouping] }) }))
+      const table = tableOf(chart)
+      // The first series and rows stay the ones they were, with their looks, sizes and groups.
+      const next = data && {
+        categories: data.categories,
+        groups: table.groups?.map((g) => data.categories.map((_, n) => g[n] ?? '')),
+        series: data.series.map((s, n) => ({ ...s, sizes: bubbles ? (sizes?.[n] ?? data.categories.map((_, m) => table.series[n]?.sizes?.[m] ?? 1)) : undefined })),
+        tracked: false,
+      }
+      edit('table', JSON.stringify({ ...table, ...next, ...(kind && { kind }), ...(grouping && { grouping: CHART_GROUPINGS[grouping] }) }))
     }
     // A new chart of one series is titled after it, as PowerPoint's are.
     const title = str(args, 'title') ?? (!given && data && chart.title ? data.series[0].name : undefined)
@@ -473,9 +500,11 @@ function slideLines(e: SlidesEngine, i: number): string[] {
 const commentLines = (comments: SlideComment[] = []) => comments.map((c, n) => `  - ${describeComment(c, n)}`)
 
 function describeComment(c: SlideComment, n: number): string {
-  const said = [c, ...c.replies].map((p) => `${p.author || 'Someone'}: ${p.text.replace(/\n/g, ' / ')}`)
+  const reacted = (p: SlideComment | SlideComment['replies'][number]) => (p.reactions?.length ? ` (${p.reactions.map((r) => `${r.emoji} ${r.by.join(', ')}`).join('; ')})` : '')
+  const said = [c, ...c.replies].map((p) => `${p.author || 'Someone'}: ${p.text.replace(/\n/g, ' / ')}${reacted(p)}`)
+  const task = c.task && ` (${[c.task.to.length && `assigned to ${c.task.to.join(', ')}`, c.task.due && `due ${c.task.due}`, c.task.done && 'done'].filter(Boolean).join(', ')})`
   const on = c.frame ? ` on shape "${c.frame}"${c.lost ? ' (what it was on is gone)' : c.range ? ` “${clip(c.quote.replace(/\n/g, ' / '), 100)}”` : ''}` : ''
-  return `comment ${n + 1}${on}${c.resolved ? ' (resolved)' : ''} ${said.join(' → ')}`
+  return `comment ${n + 1}${on}${c.resolved ? ' (resolved)' : ''}${task ?? ''} ${said.join(' → ')}`
 }
 
 function commentSlide(e: SlidesEngine, i: number, args: Args, author: string): Answer {
@@ -503,6 +532,15 @@ function commentSlide(e: SlidesEngine, i: number, args: Args, author: string): A
       const own = [on, ...on.replies].findLast((p) => p.author === author)
       if (!own) throw new ToolError('None of that thread is yours. Reply instead.')
       op = { do: 'edit', on: on.id, post: own.id === on.id ? undefined : own.id, text }
+    } else if (action === 'react') {
+      const emoji = need(str(args, 'emoji'), 'the emoji')
+      op = { do: 'react', on: on.id, emoji, react: !on.reactions?.some((r) => r.emoji === emoji && r.by.includes(author)), author }
+    } else if (action === 'assign') {
+      const [to, due, done] = [str(args, 'assign_to'), str(args, 'due'), bool(args, 'done')]
+      if (to === undefined && due === undefined && done === undefined) throw new ToolError('Give assign_to, due or done.')
+      if (due && !/^\d{4}-\d\d-\d\d$/.test(due)) throw new ToolError('due is a day like "2027-01-31".')
+      const task = { to: to === undefined ? (on.task?.to ?? []) : to ? [to] : [], due: due === undefined ? on.task?.due : due || undefined, done: done ?? on.task?.done ?? false }
+      op = { do: 'assign', on: on.id, task: task.to.length || task.due || task.done ? task : null, author }
     } else if (action === 'delete') op = { do: 'delete', on: on.id }
     else op = { do: 'resolve', on: on.id, resolved: action === 'resolve' }
   }
