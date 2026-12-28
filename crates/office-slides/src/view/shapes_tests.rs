@@ -85,12 +85,16 @@ fn changing_the_shape_keeps_everything_else() {
 
 #[test]
 fn a_new_action_button_goes_where_powerpoints_does() {
-    let mut host = FixedMeasurer::default();
     let mut v = opened();
     v.insert_shape("actionButtonForwardNext", true, [false; 2]);
     let (xml, mut back) = reopened(&mut v);
     assert!(xml.contains(r#"<a:hlinkClick r:id="" action="ppaction://hlinkshowjump?jump=nextslide"/></p:cNvPr>"#), "{xml}");
-    assert_eq!(back.elements(&mut host, 0)[1].jump.as_deref(), Some("nextslide"));
+    let button = |v: &mut SlidesView| v.elements(&mut FixedMeasurer::default(), 0).remove(1);
+    assert_eq!(button(&mut back).jump.as_deref(), Some("nextslide"));
+    // Given a link, it opens that.
+    let id = button(&mut back).id.parse().unwrap();
+    back.set_link(id, Some("https://example.com"));
+    assert_eq!(button(&mut back).jump, None);
 }
 
 #[test]
