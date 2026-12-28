@@ -281,6 +281,31 @@ fn props_of(el: &Element) -> Option<&Element> {
     el.elements().find(|e| matches!(e.local.as_str(), "spPr" | "grpSpPr" | "xfrm"))
 }
 
+/// Takes out what's there for older Words in place of the drawing at `to`, which wouldn't say the same any more.
+pub(super) fn drop_older(xml: &mut Element, to: &[usize]) {
+    let holds = |n: &usize| at(xml, &to[..*n]).is_some_and(|e| e.local == "AlternateContent");
+    if let Some(both) = (0..to.len()).rev().find(holds).and_then(|n| at_mut(xml, &to[..n])) {
+        both.children.retain(|n| !matches!(n, Node::Element(e) if e.local == "Fallback"));
+    }
+}
+
+/// What the file calls a shape or picture in a group.
+fn member_of(el: &Element) -> Option<String> {
+    let named = el.elements().flat_map(|e| std::iter::once(e).chain(e.elements())).find(|e| e.local == "cNvPr")?;
+    Some(format!("{} {}", named.attr("id").unwrap_or_default(), named.attr("name").unwrap_or_default()))
+}
+
+/// Where in a group the one that's called `name` is.
+fn find_member(group: &Element, name: &str) -> Option<Vec<usize>> {
+    group.children.iter().enumerate().find_map(|(k, n)| {
+        let Node::Element(e) = n else { return None };
+        if matches!(e.local.as_str(), "wsp" | "pic" | "graphicFrame") && member_of(e).as_deref() == Some(name) {
+            return Some(vec![k]);
+        }
+        (e.local == "grpSp").then(|| find_member(e, name)).flatten().map(|rest| [vec![k], rest].concat())
+    })
+}
+
 /// What's in a group `w` by `h` pixels, from the bottom one up: which child each is, and its box there before it's
 /// turned, with by how many degrees that is.
 fn children(group: &Element, (w, h): (f64, f64)) -> Vec<(usize, &Element, [f64; 5])> {
@@ -370,6 +395,29 @@ impl WordView {
         on == page && !self.picked_in.is_empty()
     }
 
+    /// The selected drawing when keys are for it, and not for the text it's in: one that floats, or one in a group.
+    pub(super) fn held_drawing(&self) -> Option<DrawingId> {
+        self.selected_drawing().filter(|_| !self.picked_in.is_empty()).or_else(|| self.selected_floating())
+    }
+
+    /// What's picked in a group, by name, to find again once undo or someone else has changed the group.
+    pub(super) fn member(&self) -> Option<String> {
+        self.selected_drawing()
+            .filter(|_| !self.picked_in.is_empty())
+            .and_then(|id| member_of(at(self.drawing_content(&id)?, &self.picked_in)?))
+    }
+
+    /// Goes on with `was` picked wherever it is now. When it's gone, nothing is.
+    pub(super) fn follow_member(&mut self, was: Option<String>) {
+        let Some(was) = was.filter(|was| self.member().as_ref() != Some(was)) else { return };
+        let found = self.selected_drawing().and_then(|id| find_member(self.drawing_content(&id)?, &was));
+        if found.is_none() {
+            self.picked = None;
+            self.sel = Selection::caret(self.sel.start().clone());
+        }
+        self.picked_in = found.unwrap_or_default();
+    }
+
     /// The box of what's picked in a drawing, from the drawing's own.
     fn box_inside_of(&self, id: &DrawingId, whole: DrawingBox) -> DrawingBox {
         let DrawingBox(page, mut x, mut y, mut w, mut h, mut rot, kind) = whole;
@@ -386,7 +434,7 @@ impl WordView {
     }
 
     /// Takes what's picked in a group out of it. `false` when that's all of it.
-    fn delete_inside(&mut self, id: &DrawingId) -> bool {
+    pub(super) fn delete_inside(&mut self, id: &DrawingId) -> bool {
         let Some(content) = self.drawing_content(id) else { return false };
         let shapes = content.elements().filter(|e| props_of(e).is_some_and(|p| p.local != "grpSpPr") || e.local == "grpSp").count();
         let Some((last, above)) = self.picked_in.split_last().filter(|_| shapes > 1 || self.picked_in.len() > 1) else { return false };
@@ -395,11 +443,12 @@ impl WordView {
         let splice = edit::change_para(root, &id.path, |p| {
             let Some(Inline::Raw { xml }) = p.content.get_mut(id.inline) else { return };
             let mut new = xml.clone();
-            let place = places_in(&new).into_iter().nth(id.nth);
-            let drawing = place.and_then(|place| at_mut(&mut new, &place.at));
+            let Some(place) = places_in(&new).into_iter().nth(id.nth) else { return };
+            let drawing = at_mut(&mut new, &place.at);
             let content = drawing.and_then(|d| d.child_mut(ns::A, "graphic")?.child_mut(ns::A, "graphicData")?.elements_mut().next());
             if let Some(group) = content.and_then(|c| at_mut(c, &above)).filter(|g| last < g.children.len()) {
                 group.children.remove(last);
+                drop_older(&mut new, &place.at);
                 *xml = new;
             }
         });
@@ -411,6 +460,7 @@ impl WordView {
     /// Selects the `nth` of the drawings whose anchor is all that's selected, for an agent.
     pub fn pick_anchored(&mut self, nth: usize) {
         self.pick_selected();
+        self.picked_in.clear();
         if let Some(id) = &mut self.picked {
             id.nth = nth;
         }
@@ -422,7 +472,11 @@ impl WordView {
         let p = pos::para(self.blocks(self.story), &from.path).filter(|_| from.path == to.path);
         let found = p.and_then(|p| raw_at(p, from.offset)).filter(|(_, xml)| drawings::count(xml) > 0).map(|(i, _)| i);
         if let Some(inline) = found.filter(|_| to.offset == from.offset + text::OBJECT.len_utf8() as u32) {
-            let nth = self.picked.as_ref().filter(|p| p.path == from.path && p.inline == inline).map_or(0, |p| p.nth);
+            let same = self.picked.as_ref().filter(|p| p.path == from.path && p.inline == inline);
+            let nth = same.map_or(0, |p| p.nth);
+            if same.is_none() {
+                self.picked_in.clear();
+            }
             self.picked = Some(DrawingId { path: from.path, inline, nth });
         }
     }
@@ -849,9 +903,6 @@ impl WordView {
 
     /// Deletes a drawing. With tracking on it stays, marked deleted, unless it was put in by the same author.
     pub(super) fn delete_drawing(&mut self, id: DrawingId) {
-        if !self.picked_in.is_empty() && self.delete_inside(&id) {
-            return;
-        }
         let split = match pos::para(self.blocks(self.story), &id.path).and_then(|p| p.content.get(id.inline)) {
             // (One that's deleted already stays so.)
             Some(Inline::Raw { xml }) if !xml.is(ns::W, "del") => split_off(xml, id.nth),
@@ -880,6 +931,13 @@ impl WordView {
         Some(vec![Block::Paragraph(Paragraph { content: vec![Inline::Raw { xml: own }], ..Default::default() })])
     }
 
+    /// The highest id a drawing has.
+    pub(super) fn last_drawing_id(&self) -> u32 {
+        let mut last = 0;
+        self.stories().for_each(|story| drawings::each_raw_in(self.blocks(story), &mut |xml| drawings::last_id(xml, &mut last)));
+        last
+    }
+
     /// Gets pasted drawings ready to go in: ids of their own, and out from under the ones they're copies
     /// of. Answers whether there's one drawing and nothing else.
     pub(super) fn settle_pasted(&mut self, blocks: &mut [Block]) -> bool {
@@ -888,10 +946,7 @@ impl WordView {
         if !any {
             return false;
         }
-        let mut last = 0;
-        for story in self.stories().collect::<Vec<_>>() {
-            drawings::each_raw_in(self.blocks(story), &mut |xml| drawings::last_id(xml, &mut last));
-        }
+        let mut last = self.last_drawing_id();
         drawings::each_raw(blocks, &mut |xml| drawings::new_ids(xml, &mut last));
         let [Block::Paragraph(p)] = blocks else { return false };
         let [Inline::Raw { xml }] = p.content.as_mut_slice() else { return false };

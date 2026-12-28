@@ -135,7 +135,9 @@ impl WordView {
 
     pub fn collab_receive(&mut self, op: &Value) -> bool {
         let comments = self.comments_now();
+        let member = self.member();
         let changed = collab::receive(self, op);
+        self.follow_member(member);
         self.settle_pending();
         // Someone else's comment is a change to save, like their typing.
         let own = self.replica.as_ref().is_some_and(|r| op["client"] == r.client());

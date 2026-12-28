@@ -75,6 +75,12 @@ on_demand! {
         art.map_or_else(|| vec![picture], |art| art.with(ctx, Vec::new()))
     }
 
+    /// What's in a group, with the group's effects (`a:effectLst`).
+    fn group_effects(doc: &Document, ctx: &mut Ctx, list: &Element, b: Boxed, items: Vec<Item>) -> Vec<Item>, else items;
+    {
+        office_slides::view::paint_group(doc, ctx, list, b, items)
+    }
+
     /// An equation laid out, from its LaTeX or its Office Math (`eq`). `None` without the math font too.
     fn equation(raw: &Element, eq: &Element, px: f64) -> Option<office_math::Layout>, else None;
     {
