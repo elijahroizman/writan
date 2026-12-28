@@ -14,6 +14,7 @@ use office_engine::text;
 use serde::{Deserialize, Serialize};
 
 use super::box_text::BoxPlace;
+use super::cites::{CitedDraft, SourceDraft};
 use super::drawing_edit::DrawingId;
 use super::fields::{self, chapter_field, fields, same_sequence, sequence, FieldsUpdated, Reference, Shows, Spot};
 use super::index::{EntryAt, EntryDraft, IndexLook};
@@ -108,6 +109,34 @@ pub enum RefDraft {
         change: bool,
     },
     RemoveIndex,
+    /// A citation at the caret, or with `change`, in place of the one there. `source` is one to add first, which the
+    /// cited one without a tag is.
+    Cite {
+        cited: Vec<CitedDraft>,
+        source: Option<SourceDraft>,
+        /// The style to write them all in from now on.
+        style: Option<String>,
+        #[serde(default)]
+        change: bool,
+    },
+    RemoveCitation,
+    /// A source, or with `change`, how the one with that tag is.
+    Source {
+        source: SourceDraft,
+        change: Option<String>,
+    },
+    RemoveSource {
+        tag: String,
+    },
+    CiteStyle {
+        name: String,
+    },
+    Bibliography {
+        #[serde(default)]
+        title: String,
+        style: Option<String>,
+    },
+    RemoveBibliography,
 }
 
 /// How a label's captions are numbered.
@@ -222,6 +251,8 @@ struct References {
     index: Option<serde_json::Value>,
     /// The text that's selected.
     selected: String,
+    /// The sources, and how they're cited.
+    cites: serde_json::Value,
 }
 
 /// Where a caption's label, number and text are in its paragraph.
@@ -235,6 +266,8 @@ struct CaptionParts {
     text: u32,
     bare: bool,
     numbers: Numbers,
+    /// It can be changed without what's around it.
+    alone: bool,
 }
 
 fn caption_in(p: &Paragraph) -> Option<CaptionParts> {
@@ -246,12 +279,16 @@ fn caption_in(p: &Paragraph) -> Option<CaptionParts> {
     let field = &found[at];
     let flat = text::flat(p).text;
     let before = at.checked_sub(1).map(|i| &found[i]).and_then(|f| Some((f, chapter_field(&f.instr)?)));
-    let says = |a: u32, b: u32| flat[a as usize..b as usize].replace(text::OBJECT, "");
     let numbers = Numbers {
         format: seq.format.unwrap_or("decimal").into(),
         chapter: before.as_ref().map(|(_, level)| *level as u8),
-        between: before.as_ref().map_or("-".into(), |(f, _)| says(f.end, field.begin).replace('\u{2011}', "-")),
+        // (Both are in one place in a tracked change that holds them.)
+        between: before
+            .as_ref()
+            .and_then(|(f, _)| flat.get(f.end as usize..field.begin as usize))
+            .map_or("-".into(), |s| s.replace(text::OBJECT, "").replace('\u{2011}', "-")),
     };
+    let alone = field.alone(p) && before.as_ref().is_none_or(|(f, _)| f.alone(p));
     let start = before.map_or(field.begin, |(f, _)| f.begin);
     // The label is what's right before the number, as the sequence is called.
     let label = seq.name.replace('_', " ");
@@ -269,6 +306,7 @@ fn caption_in(p: &Paragraph) -> Option<CaptionParts> {
         text,
         bare: from.is_none(),
         numbers,
+        alone,
     })
 }
 
@@ -314,6 +352,17 @@ impl WordView {
             RefDraft::IndexEntry { entry, all, change: None } => self.add_entry(entry, *all),
             RefDraft::RemoveIndexEntry { entry } => self.change_entry(entry, None),
             RefDraft::Index { look, change } => self.save_index(host, look, *change),
+            RefDraft::Cite { cited, source, style, change } => {
+                let named = style.as_ref().map(|s| super::cites::named(s));
+                let known = !matches!(named, Some(None));
+                known.then(|| self.save_citation(host, cited, source.as_ref(), named.flatten(), *change)).flatten()
+            }
+            RefDraft::RemoveCitation => self.remove_citation(host),
+            RefDraft::Source { source, change } => self.save_source(host, source, change.as_deref()),
+            RefDraft::RemoveSource { tag } => self.remove_source(host, tag),
+            RefDraft::CiteStyle { name } => self.set_cite_style(host, name),
+            RefDraft::Bibliography { title, style } => self.add_bibliography(host, title, style.as_deref()),
+            RefDraft::RemoveBibliography => self.bibliography_here().and_then(|nth| self.take_table(host, nth)),
             RefDraft::RemoveIndex => self.index_here().and_then(|nth| self.take_table(host, nth)),
         };
         // Where the caret ends up, for redo.
@@ -391,7 +440,7 @@ impl WordView {
         if !matches!(self.story, StoryId::Body | StoryId::Box(_)) {
             return None;
         }
-        caption_in(pos::para(self.blocks(self.story), &self.sel.focus.path)?)
+        caption_in(pos::para(self.blocks(self.story), &self.sel.focus.path)?).filter(|c| c.alone)
     }
 
     /// What a caption put in now would be for, and the block that is.
@@ -431,7 +480,7 @@ impl WordView {
         let mut kept = (self.story, self.sel.clone());
         if let Some((name, numbers)) = alike {
             for (spot, c, _) in self.captions().into_iter().rev() {
-                if !same_sequence(&c.name, name) || c.numbers == *numbers || !self.go_in(&spot) {
+                if !same_sequence(&c.name, name) || c.numbers == *numbers || !c.alone || !self.go_in(&spot) {
                     continue;
                 }
                 let new = self.number_inlines(&c.name, numbers);
@@ -971,6 +1020,7 @@ impl WordView {
         out.entries = self.entries_said();
         out.entry = self.entry_here();
         out.selected = self.selected_words();
+        out.cites = self.sources_said();
         out.index = self.index_look().map(|(look, block)| serde_json::json!({ "look": look, "block": block }));
         serde_json::to_string(&out).ok()
     }

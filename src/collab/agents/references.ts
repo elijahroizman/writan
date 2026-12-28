@@ -1,7 +1,8 @@
-// An agent's captions, cross-references, bookmarks, tables of contents and indexes in a Word document.
+// An agent's captions, cross-references, bookmarks, tables of contents, indexes and citations in a Word document.
 
 import type { CaptionNumbers, IndexEntry, RefItem, RefPart, References, RefShow, RefTarget, WordEngine } from '../../engine/word/engine'
-import { type Answer, type Args, bool, clip, doc, int, need, paraRef, plural, str, type Tool, ToolError, wordsIn } from './common'
+import { personNamed } from '../../engine/word/names'
+import { type Answer, type Args, bool, clip, doc, int, MARK, need, paraRef, plural, str, type Tool, ToolError, wordsIn } from './common'
 
 /** Kinds of caption numbers, by an agent's names for them. */
 const FORMATS: Record<string, string> = { '1': 'decimal', a: 'lowerLetter', A: 'upperLetter', i: 'lowerRoman', I: 'upperRoman' }
@@ -14,6 +15,9 @@ const SHOWS: Record<string, { show: RefShow; part?: RefPart }> = {
   page: { show: 'page' },
   above_or_below: { show: 'place' },
 }
+
+/** The everyday kinds of source, by Word's names. */
+const SOURCE_KINDS = ['Book', 'BookSection', 'JournalArticle', 'ArticleInAPeriodical', 'ConferenceProceedings', 'Report', 'InternetSite', 'DocumentFromInternetSite', 'Misc']
 
 export const REFERENCE_TOOLS: Tool[] = [
   {
@@ -73,15 +77,53 @@ export const REFERENCE_TOOLS: Tool[] = [
   },
   {
     name: 'insert_contents',
-    description: 'Word: puts a table of contents of the headings after paragraph `after`, or with `captions`, a table of figures.',
+    description: 'Word: puts a table of contents of the headings after paragraph `after`, or with `captions`, a table of figures, or with `bibliography`, the list of the sources.',
     inputSchema: {
       type: 'object',
       properties: {
         document: doc,
         after: paraRef('0 for the start'),
         captions: { type: 'string', description: 'The label of the captions to list, like "Figure".' },
+        bibliography: { type: 'string', description: 'Its title, like "References", or "" for none.' },
       },
       required: ['document', 'after'],
+    },
+  },
+  {
+    name: 'edit_citation',
+    description:
+      'Word: cites sources in paragraph `paragraph`, like “(Baker, 2010)”, in the document’s style. With only `document`, lists its sources and the styles. A new source goes in with edit_source first. Never type a citation or a bibliography yourself.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document: doc,
+        paragraph: paraRef('Where it goes'),
+        after_text: { type: 'string', description: 'The words it goes right after. Default: the end of the paragraph.' },
+        sources: { type: 'array', items: { type: 'string' }, description: 'The sources’ tags, like ["Bak10"].' },
+        pages: { type: 'string', description: 'Of the first source, like "50-55".' },
+        no_author: { type: 'boolean', description: 'When the text names the author already.' },
+        style: { type: 'string', description: 'For every citation and the bibliography, like APA. Works on its own too.' },
+        remove: { type: 'boolean', description: 'Takes out the citation right after `after_text`, or at the paragraph’s end.' },
+      },
+      required: ['document'],
+    },
+  },
+  {
+    name: 'edit_source',
+    description: 'Word: adds a source to cite with edit_citation, or with `tag`, changes that one: give only what changes. What cites it changes too.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document: doc,
+        tag: { type: 'string', description: 'One that’s there.' },
+        kind: { type: 'string', enum: SOURCE_KINDS, description: 'Default: Book.' },
+        authors: { type: 'array', items: { type: 'string' }, description: 'Each as "Baker, Anna Lee".' },
+        organization: { type: 'string', description: 'The author, instead of people.' },
+        editors: { type: 'array', items: { type: 'string' } },
+        fields: { type: 'object', additionalProperties: { type: 'string' }, description: 'By Word’s names: Title, Year, Month, Day, City, Publisher, Edition, Volume, Issue, Pages, BookTitle, JournalName, PeriodicalTitle, ConferenceName, Institution, InternetSiteTitle, URL, YearAccessed, MonthAccessed, DayAccessed.' },
+        delete: { type: 'boolean', description: 'Only for one that isn’t cited.' },
+      },
+      required: ['document'],
     },
   },
   {
@@ -237,11 +279,78 @@ export function referenceTool(e: WordEngine, name: string, args: Args, paras: Pa
       if (n === 0) select(para(1))
       else select(para(n), para(n).text.length)
       const label = str(args, 'captions')?.trim()
-      if (label) {
+      const title = str(args, 'bibliography')
+      if (title !== undefined) {
+        change({ do: 'bibliography', title }, 'A bibliography can’t go there.')
+      } else if (label) {
         const known = there().labels.find((l) => l.label.toLowerCase() === label.toLowerCase())
         change({ do: 'figures', label: known?.label ?? label }, 'A table of figures can’t go there.')
       } else if (!e.run({ cmd: 'insertContents' })) throw new ToolError('A table of contents can’t go there.')
-      return { text: `Put in a table of ${label ? 'figures' : 'contents'}.`, after: () => `\n${plural(paras.now().length, 'paragraph')} now. Read the document again for their numbers.` }
+      return { text: title !== undefined ? 'Put in the bibliography.' : `Put in a table of ${label ? 'figures' : 'contents'}.`, after: () => `\n${plural(paras.now().length, 'paragraph')} now. Read the document again for their numbers.` }
+    }
+    case 'edit_citation': {
+      const { cites } = there()
+      const style = str(args, 'style')
+      const named = style === undefined ? undefined : cites.styles.find((s) => s.toLowerCase().startsWith(style.trim().toLowerCase()))
+      if (style !== undefined && !named) throw new ToolError(`style is one of ${cites.styles.join(', ')}.`)
+      if (args.paragraph === undefined) {
+        if (named) {
+          change({ do: 'citeStyle', name: named }, 'The style can’t be changed.')
+          return { text: `The citations are in ${named} now.` }
+        }
+        const listed = cites.sources.map((s) => `- ${s.tag}${s.cited ? '' : ' (not cited)'}: ${clip(s.text)}`)
+        return { text: `${listed.length ? `Sources, by tag:\n${listed.join('\n')}` : 'No sources yet. edit_source adds one.'}\nStyle: ${cites.style ?? 'one of Word’s that Writan leaves as it is'}. Others: ${cites.styles.join(', ')}.` }
+      }
+      const n = need(paras.at('paragraph'), 'paragraph')
+      const p = para(n)
+      const words = str(args, 'after_text')
+      const at = words === undefined ? undefined : wordsIn(p.text, words, true)[0]
+      if (words !== undefined && !at) throw new ToolError(`“${words}” isn’t in paragraph ${n}.`)
+      const place = at ? at[1] : p.text.length
+      if (bool(args, 'remove')) {
+        // It comes after a space, usually, and before a full stop.
+        const mark = at ? place + /^\s*/.exec(p.text.slice(place))![0].length : p.text.replace(/[\s.,;:!?]+$/, '').length - 1
+        const starts = mark >= 0 && (!at || p.text[mark] === '￼' || p.text[mark] === MARK)
+        if (starts) select(p, mark, mark + 1)
+        if (!starts || !there().cites.citation) throw new ToolError(`There’s no citation there in paragraph ${n}.`)
+        change({ do: 'removeCitation' }, 'That citation can’t be taken out.')
+        return { text: 'Took the citation out.', after: paras.after(n, n) }
+      }
+      const tags = Array.isArray(args.sources) ? args.sources.map(String) : []
+      if (!tags.length) throw new ToolError('Give `sources`, the tags of the ones to cite.')
+      const cited = tags.map((tag, i) => {
+        const known = cites.sources.find((s) => s.tag.toLowerCase() === tag.toLowerCase())
+        if (!known) throw new ToolError(`There’s no source “${tag}”. edit_source adds one.`)
+        return { tag: known.tag, ...(i === 0 ? { pages: str(args, 'pages') ?? '', noAuthor: bool(args, 'no_author') ?? false } : {}) }
+      })
+      select(p, place)
+      change({ do: 'cite', cited, style: named }, cites.style || named ? 'A citation can’t go there.' : `Writan doesn’t have the document’s style. Give another \`style\`: ${cites.styles.join(', ')}.`)
+      return { text: 'Put in the citation.', after: paras.after(n, n) }
+    }
+    case 'edit_source': {
+      const { cites } = there()
+      const tag = str(args, 'tag')
+      const now = tag === undefined ? undefined : cites.sources.find((s) => s.tag.toLowerCase() === tag.toLowerCase())
+      if (tag !== undefined && !now) throw new ToolError(`There’s no source “${tag}”. Leave tag out to add one.`)
+      if (bool(args, 'delete')) {
+        if (!now) throw new ToolError('Give `tag`, the source to delete.')
+        change({ do: 'removeSource', tag: now.tag }, `“${now.tag}” is cited, so it can’t be deleted.`)
+        return { text: `Deleted the source “${now.tag}”.` }
+      }
+      const kind = str(args, 'kind') ?? now?.kind ?? 'Book'
+      if (kind !== now?.kind && !SOURCE_KINDS.includes(kind)) throw new ToolError(`kind is one of ${SOURCE_KINDS.join(', ')}.`)
+      const people = (k: string) => (Array.isArray(args[k]) ? args[k].map((name) => personNamed(String(name))) : undefined)
+      const names = { ...now?.names }
+      const author = str(args, 'organization') ?? people('authors')
+      const editors = people('editors')
+      if (author !== undefined) names.Author = author
+      if (editors !== undefined) names.Editor = editors
+      const given = args.fields && typeof args.fields === 'object' ? Object.entries(args.fields).map(([k, v]) => [k, String(v)]) : []
+      const source = { tag: now?.tag ?? '', kind, names, fields: { ...now?.fields, ...Object.fromEntries(given) } }
+      change({ do: 'source', source, change: now?.tag }, 'A source needs a title, an author or something else to go by.')
+      const after = there().cites.sources
+      const made = now ? after.find((s) => s.tag === now.tag) : after.find((s) => !cites.sources.some((o) => o.tag === s.tag))
+      return { text: `${now ? 'Changed' : 'Added'} the source ${made?.tag}: ${made?.text}` }
     }
     case 'edit_index_entry': {
       const found = there()
@@ -310,9 +419,9 @@ export function referenceTool(e: WordEngine, name: string, args: Args, paras: Pa
       return { text: now ? 'Changed the index.' : 'Put in the index.', after: () => `\n${plural(paras.now().length, 'paragraph')} now. Read the document again for their numbers.` }
     }
     case 'update_fields': {
-      const { found, updated, missing, skipped, captions, tables, indexes, tablesSkipped } = e.run<Record<'found' | 'updated' | 'missing' | 'skipped' | 'captions' | 'tables' | 'indexes' | 'tablesSkipped', number>>({ cmd: 'updateFields' })
+      const { found, updated, missing, skipped, captions, tables, indexes, citations, bibliographies, tablesSkipped } = e.run<Record<'found' | 'updated' | 'missing' | 'skipped' | 'captions' | 'tables' | 'indexes' | 'citations' | 'bibliographies' | 'tablesSkipped', number>>({ cmd: 'updateFields' })
       const left = [missing && `${plural(missing, 'cross-reference')} to something that’s gone`, skipped && `${plural(skipped, 'cross-reference')} Writan can’t work out`, tablesSkipped && `${plural(tablesSkipped, 'table or index', 'tables or indexes')} with options Writan doesn’t follow`].filter(Boolean)
-      return { text: `Updated ${plural(updated, 'cross-reference')} of ${found}, ${plural(captions, 'caption number')}, ${plural(tables, 'table of contents or figures', 'tables of contents or figures')} and ${plural(indexes, 'index', 'indexes')}.${left.length ? ` Left as they were: ${left.join(', ')}.` : ''}` }
+      return { text: `Updated ${plural(updated, 'cross-reference')} of ${found}, ${plural(captions, 'caption number')}, ${plural(tables, 'table of contents or figures', 'tables of contents or figures')}, ${plural(indexes, 'index', 'indexes')}, ${plural(citations, 'citation')} and ${plural(bibliographies, 'bibliography', 'bibliographies')}.${left.length ? ` Left as they were: ${left.join(', ')}.` : ''}` }
     }
   }
   throw new ToolError(`${name} isn’t for Word documents.`)

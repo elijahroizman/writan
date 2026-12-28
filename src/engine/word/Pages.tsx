@@ -999,10 +999,11 @@ function paragraphAtPoint(engine: WordEngine, x: number, y: number) {
 function contentsItems(engine: WordEngine, at: { page: number; x: number; y: number }): MenuEntry[] {
   const block = !engine.state.headerFooter && engine.state.note === null ? engine.doc.contentsAt(at.page, at.x, at.y) : undefined
   if (block === undefined) return []
-  if (engine.doc.isIndex(block))
+  const kind = engine.doc.contentsKind(block)
+  if (kind !== 'table')
     return [
-      { label: 'Update index', onSelect: () => withTables(engine, () => updateContents(engine, block, false)) },
-      { label: 'Remove index', onSelect: () => withTables(engine, () => removeContents(engine, block)) },
+      { label: `Update ${kind}`, onSelect: () => withTables(engine, () => updateContents(engine, block, false)) },
+      { label: `Remove ${kind}`, onSelect: () => withTables(engine, () => removeContents(engine, block)) },
     ]
   return [
     { label: 'Update table', onSelect: () => withTables(engine, () => updateContents(engine, block, false)) },
@@ -1023,8 +1024,8 @@ function removeContents(engine: WordEngine, block: number) {
 }
 
 function updateContents(engine: WordEngine, block: number, pagesOnly: boolean) {
-  const { tables, indexes } = engine.run<{ tables: number; indexes: number }>({ cmd: 'updateContents', block, pagesOnly })
-  if (!tables && !indexes) void showMessage('This table uses options Writan can’t follow, so it was left as it is. Update it in Word.', 'Update table').then(() => engine.focus())
+  const { tables, indexes, bibliographies } = engine.run<{ tables: number; indexes: number; bibliographies: number }>({ cmd: 'updateContents', block, pagesOnly })
+  if (!tables && !indexes && !bibliographies) void showMessage('This table uses options Writan can’t follow, so it was left as it is. Update it in Word.', 'Update table').then(() => engine.focus())
 }
 
 function historyItem(engine: WordEngine, x: number, y: number): MenuEntry | null {

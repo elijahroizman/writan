@@ -41,6 +41,9 @@ pub struct FieldsUpdated {
     pub tables: usize,
     /// Indexes, too.
     pub indexes: usize,
+    /// Citations that changed, and bibliographies brought up to date.
+    pub citations: usize,
+    pub bibliographies: usize,
     /// Ones put together in a way Writan doesn't follow. They stay as they are.
     pub tables_skipped: usize,
 }
@@ -168,7 +171,7 @@ pub(super) struct Field {
     /// The inline it starts at.
     pub at: usize,
     /// It's kept from being updated (`w:fldLock`), by Word too.
-    locked: bool,
+    pub locked: bool,
 }
 
 /// Whether a field is locked against updating (`w:fldLock`).
@@ -249,6 +252,29 @@ fn set_inside(xml: &mut Element, nth: usize, new: &str) {
 /// Whether some markup holds whole fields, rather than being a part of one or something deleted.
 fn holds_fields(xml: &Element) -> bool {
     !xml.is(ns::W, "r") && !xml.is(ns::W, "del") && !xml.is(ns::W, "moveFrom") && xml.descendant(ns::W, "instrText").is_some()
+}
+
+impl Field {
+    /// Whether it can be changed without what's around it. One in a longer insertion can't: that's one character here.
+    pub(super) fn alone(&self, p: &Paragraph) -> bool {
+        let Kept::Inside(i, _) = self.kept else { return true };
+        let Inline::Raw { xml } = &p.content[i] else { return true };
+        let mut said = String::new();
+        shown_text(xml, &mut said);
+        self.text.as_ref() == Some(&said)
+    }
+}
+
+/// What some markup shows, with a mark for what isn't text.
+fn shown_text(e: &Element, out: &mut String) {
+    for c in e.elements() {
+        match c.local.as_str() {
+            "t" if c.in_ns(ns::W) => out.push_str(&c.text()),
+            "rPr" | "sdtPr" | "fldChar" | "instrText" | "lastRenderedPageBreak" => {}
+            _ if e.is(ns::W, "r") || !c.in_ns(ns::W) => out.push(text::OBJECT),
+            _ => shown_text(c, out),
+        }
+    }
 }
 
 /// The fields in a paragraph that start and end in it, in order. Not those in its drawings' text.
@@ -788,6 +814,13 @@ impl WordView {
         true
     }
 
+    /// The same for one of [`Self::field_stories`]: only one box's text is open at a time.
+    pub(super) fn go_to(&mut self, story: StoryId) -> bool {
+        let place = if let StoryId::Box(n) = story { self.box_places.get(n as usize).cloned() } else { None };
+        self.story = story;
+        place.is_none_or(|b| self.box_story(&b).is_some())
+    }
+
     /// Back to where the caret was.
     pub(super) fn go_back(&mut self, kept: (StoryId, Selection)) {
         (self.story, self.sel) = kept;
@@ -821,7 +854,7 @@ impl WordView {
 
     /// The stories with cross-references to update: the text, headers, footers and notes, and the boxes in
     /// them that have any fields.
-    fn field_stories(&mut self) -> Vec<StoryId> {
+    pub(super) fn field_stories(&mut self) -> Vec<StoryId> {
         let mut out: Vec<StoryId> = self.stories().collect();
         let mut boxes = Vec::new();
         for &story in &out {
@@ -909,6 +942,7 @@ impl WordView {
         self.begin_group();
         self.layout(host);
         self.update_captions(&mut out, &mut kept);
+        self.update_citations(&mut out, &mut kept);
         // Page numbers after the rest, which can move text to other pages.
         for page_pass in [false, true] {
             if page_pass {
@@ -929,12 +963,9 @@ impl WordView {
             let tables = super::toc::tables(self.blocks(StoryId::Body));
             let targets = self.targets();
             for (nth, story) in self.field_stories().into_iter().enumerate() {
-                if let StoryId::Box(n) = story {
-                    if !self.box_places.get(n as usize).cloned().is_some_and(|b| self.box_story(&b).is_some()) {
-                        continue;
-                    }
+                if !self.go_to(story) {
+                    continue;
                 }
-                self.story = story;
                 let mut at = pos::story_start(self.blocks(story)).map(|p| p.path);
                 while let Some(path) = at {
                     if story == StoryId::Body && tables.iter().any(|t| t.has(&path)) {
@@ -1048,7 +1079,7 @@ impl WordView {
     }
 
     /// Puts `new` in place of a field's result, tracked with tracking on.
-    fn set_result(&mut self, story: StoryId, path: &Path, field: &Field, new: &str) -> Vec<Splice> {
+    pub(super) fn set_result(&mut self, story: StoryId, path: &Path, field: &Field, new: &str) -> Vec<Splice> {
         self.story = story;
         let mut made = Vec::new();
         let (mut from, mut to) = (field.from, field.to);

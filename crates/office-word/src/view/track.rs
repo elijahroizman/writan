@@ -311,6 +311,11 @@ pub(super) fn insert_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut Change
                 s.breaks();
                 *xml = change_element("ins", &ids.take()).with_child(xml.clone());
             }
+            // A citation is a control with a field in it, and goes in whole.
+            Inline::Raw { xml } if xml.is(ns::W, "sdt") && xml.path(ns::W, &["sdtPr", "citation"]).is_some() => {
+                s.breaks();
+                *xml = change_element("ins", &ids.take()).with_child(xml.clone());
+            }
             Inline::Image(office_core::model::Image { origin, .. }) | Inline::Break { origin, .. } => {
                 s.breaks();
                 mark_object(origin, "ins", ids);

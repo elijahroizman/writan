@@ -641,7 +641,7 @@ impl WordView {
         }
         // What it's based on may have been deleted at once, or based on this.
         let fits = match &after {
-            None => !self.style_used(id),
+            None => !self.style_used(id) && !self.source_used(id),
             Some(after) => {
                 let sheet = &word(&self.doc)?.styles;
                 let base = base_of(after);
@@ -656,6 +656,37 @@ impl WordView {
         self.put_step(&s, false);
         self.change_styles.push(made);
         Some(WStep::Style(Box::new(s)))
+    }
+
+    /// Whether something cites the source that goes by `id`, a citation that's deleted with tracking too.
+    fn source_used(&self, id: &str) -> bool {
+        // The codes of a paragraph's fields, each a run or several, or an attribute.
+        fn codes(e: &Element, out: &mut String) {
+            match e.local.as_str() {
+                "instrText" | "delInstrText" => out.push_str(&e.text()),
+                "fldChar" => out.push('\0'),
+                "fldSimple" => out.extend(["\0", e.attr_ns(ns::W, "instr").unwrap_or_default(), "\0"]),
+                _ => {}
+            }
+            e.elements().for_each(|e| codes(e, out));
+        }
+        let Some(tag) = id.strip_prefix(crate::sources::SOURCE).filter(|t| !t.is_empty()) else { return false };
+        let mut used = false;
+        for story in self.stories() {
+            super::fields::each_para(self.blocks(story), &mut Vec::new(), &mut |_, p| {
+                let mut all = String::new();
+                for i in &p.content {
+                    if let Inline::Raw { xml } = i {
+                        codes(xml, &mut all);
+                    }
+                }
+                used |= all.split('\0').any(|code| {
+                    let mut words = code.split_whitespace().map(|w| w.trim_matches('"'));
+                    words.next().is_some_and(|w| w.eq_ignore_ascii_case("CITATION")) && words.any(|w| w.eq_ignore_ascii_case(tag))
+                });
+            });
+        }
+        used
     }
 
     /// Page setup from a recovery journal made before it went as text and styles do: the whole markup of the paragraph

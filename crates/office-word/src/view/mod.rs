@@ -6,6 +6,7 @@
 mod agents;
 mod border_art;
 mod box_text;
+mod cites;
 mod collab;
 mod commands;
 mod comments;
@@ -3479,6 +3480,8 @@ fn bullet_pictures(
 
 #[cfg(test)]
 mod cells_tests;
+#[cfg(test)]
+mod cites_tests;
 #[cfg(test)]
 mod columns_tests;
 #[cfg(test)]

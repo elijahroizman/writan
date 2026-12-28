@@ -65,6 +65,8 @@ pub(super) struct Lists {
     keep_breaks: bool,
     /// It's an index instead, which is this.
     pub index: Option<Index>,
+    /// Or the list of the document's sources.
+    pub bibliography: bool,
 }
 
 impl Toc {
@@ -98,6 +100,11 @@ impl Lists {
         let name = words.next()?;
         if name.eq_ignore_ascii_case("INDEX") {
             return Some(Index::parse(words.collect()).map(|index| Lists { index: Some(index), ..Lists::default() }));
+        }
+        if name.eq_ignore_ascii_case("BIBLIOGRAPHY") {
+            // (One of only some of the sources isn't followed.)
+            let all = !words.any(|w| matches!(w.to_ascii_lowercase().as_str(), "\\f" | "\\m"));
+            return Some(all.then(|| Lists { bibliography: true, ..Lists::default() }));
         }
         if !name.eq_ignore_ascii_case("TOC") {
             return None;
@@ -255,6 +262,29 @@ fn field_marks<'a>(el: &'a Element, f: &mut dyn FnMut(Mark<'a>)) {
     }
 }
 
+/// Whether a field can have tables in its result, as a numbered bibliography has.
+fn spans_tables(instr: &str) -> bool {
+    instr.trim_start().get(..12).is_some_and(|name| name.eq_ignore_ascii_case("BIBLIOGRAPHY"))
+}
+
+/// What's in a content control with a table: its own paragraphs, or for a bibliography under a title, those of the
+/// one inside it.
+fn content(control: &Element) -> Option<&Element> {
+    let own = control.child(ns::W, "sdtContent")?;
+    let listed = |e: &&Element| e.is(ns::W, "sdt") && e.child(ns::W, "sdtPr").is_some_and(|p| p.child(ns::W, "bibliography").is_some());
+    own.elements().find(listed).and_then(content).or(Some(own))
+}
+
+fn content_mut(control: &mut Element) -> Option<&mut Element> {
+    let own = control.child_mut(ns::W, "sdtContent")?;
+    let listed = |e: &Element| e.is(ns::W, "sdt") && e.child(ns::W, "sdtPr").is_some_and(|p| p.child(ns::W, "bibliography").is_some());
+    let at = own.elements().position(listed);
+    match at {
+        Some(i) => own.elements_mut().nth(i).and_then(content_mut),
+        None => Some(own),
+    }
+}
+
 /// The outermost fields that start in some paragraphs: the first and last paragraph of each, and
 /// its code. A `None` in between ends what's open: a field can't be followed through a table.
 fn outer_fields<'a>(paras: impl Iterator<Item = Option<Vec<&'a Element>>>) -> Vec<(usize, usize, String)> {
@@ -262,7 +292,7 @@ fn outer_fields<'a>(paras: impl Iterator<Item = Option<Vec<&'a Element>>>) -> Ve
     let mut open: Vec<(usize, String, bool)> = Vec::new();
     for (i, para) in paras.enumerate() {
         let Some(para) = para else {
-            open.clear();
+            open.retain(|(_, instr, _)| spans_tables(instr));
             continue;
         };
         for el in para {
@@ -318,7 +348,7 @@ fn tables_in(blocks: &[Block], container: &mut Vec<u32>, found: &mut Vec<Toc>) {
     }
     for (i, b) in blocks.iter().enumerate() {
         let Block::Raw { xml, .. } = b else { continue };
-        let Some(content) = xml.child(ns::W, "sdtContent") else { continue };
+        let Some(content) = content(xml) else { continue };
         let paras = content.elements().map(|e| e.is(ns::W, "p").then(|| vec![e]));
         let mut found = outer_fields(paras).into_iter().filter_map(|(.., instr)| Lists::parse(&instr));
         if let Some(lists) = found.next() {
@@ -446,7 +476,7 @@ impl Span {
         let mut found = Vec::new();
         for (i, p) in markup.iter().enumerate() {
             if !p.is(ns::W, "p") {
-                open.clear();
+                open.retain(|(_, instr, _)| spans_tables(instr));
                 continue;
             }
             for (k, n) in p.children.iter().enumerate() {
@@ -786,7 +816,7 @@ impl WordView {
     fn raw_markup(&self, toc: &Toc) -> Option<Vec<Element>> {
         let blocks = self.list_of_blocks(toc);
         if let (true, Block::Raw { xml, .. }) = (toc.boxed, &blocks[toc.first]) {
-            return Some(xml.child(ns::W, "sdtContent")?.elements().cloned().collect());
+            return Some(content(xml)?.elements().cloned().collect());
         }
         let mut pkg = self.doc.package.clone()?;
         let main = pkg.main_part().ok()?;
@@ -806,7 +836,7 @@ impl WordView {
         let mut holder = Element::new(ns::W, "body");
         if let (true, Block::Raw { xml, .. }) = (toc.boxed, &self.list_of_blocks(toc)[toc.first]) {
             let mut control = xml.clone();
-            if let Some(content) = control.child_mut(ns::W, "sdtContent") {
+            if let Some(content) = content_mut(&mut control) {
                 content.children = markup.into_iter().map(Node::Element).collect();
             }
             holder.push(control);
@@ -836,6 +866,9 @@ impl WordView {
         let Some(lists) = &toc.lists else { return false };
         if lists.index.is_some() {
             return self.rebuild_index(host, nth).is_some();
+        }
+        if lists.bibliography {
+            return self.rebuild_bibliography(nth).is_some();
         }
         let Some(mut markup) = self.table_markup(toc) else { return false };
         let listed: Vec<String> = markup.iter().filter_map(|p| Some(read_entry(p, "")?.mark)).collect();
@@ -966,6 +999,9 @@ impl WordView {
         if toc.lists.as_ref().is_some_and(|l| l.index.is_some()) {
             return self.rebuild_index(host, nth) == Some(true);
         }
+        if toc.lists.as_ref().is_some_and(|l| l.bibliography) {
+            return false;
+        }
         let Some(mut markup) = self.table_markup(toc) else { return false };
         let mut pages: Vec<(String, String)> = Vec::new();
         for mark in page_marks(&mut markup).unwrap_or_default() {
@@ -999,9 +1035,16 @@ impl WordView {
         wanted.reverse();
         wanted.retain(|&i| {
             let index = all[i].lists.as_ref().is_some_and(|l| l.index.is_some());
-            let ok = if pages_only && !index { self.pages_followed(&all[i]) } else { self.rebuild_table(host, i) };
+            let sources = all[i].lists.as_ref().is_some_and(|l| l.bibliography);
+            let ok = if pages_only && !index && !sources { self.pages_followed(&all[i]) } else { self.rebuild_table(host, i) };
             if ok {
-                *(if index { &mut out.indexes } else { &mut out.tables }) += 1;
+                *(if index {
+                    &mut out.indexes
+                } else if sources {
+                    &mut out.bibliographies
+                } else {
+                    &mut out.tables
+                }) += 1;
             } else {
                 out.tables_skipped += 1;
             }
@@ -1194,7 +1237,7 @@ impl WordView {
         };
         // Word's own control goes whole. Another can hold more than the table.
         let gallery = control.as_ref().and_then(|c| c.child(ns::W, "sdtPr")?.descendant(ns::W, "docPartGallery"));
-        let whole = gallery.and_then(|g| g.attr_ns(ns::W, "val")) == Some("Table of Contents");
+        let whole = matches!(gallery.and_then(|g| g.attr_ns(ns::W, "val")), Some("Table of Contents" | "Bibliographies"));
         let Some(Span { first: from, last: to, begin, end, .. }) = Span::find(&left) else { return false };
         if whole {
             left.clear();
@@ -1269,10 +1312,14 @@ impl WordView {
         shown_at(&tables(self.blocks(StoryId::Body)), block).map(|_| block)
     }
 
-    /// Whether the table [`WordView::table_at`] found is an index.
-    pub fn is_index(&self, block: usize) -> bool {
+    /// What the table [`WordView::table_at`] found is: `index`, `bibliography` or `table`.
+    pub fn table_kind(&self, block: usize) -> &'static str {
         let all = tables(self.blocks(StoryId::Body));
-        shown_at(&all, block).and_then(|i| all[i].lists.as_ref()).is_some_and(|l| l.index.is_some())
+        match shown_at(&all, block).and_then(|i| all[i].lists.as_ref()) {
+            Some(l) if l.index.is_some() => "index",
+            Some(l) if l.bibliography => "bibliography",
+            _ => "table",
+        }
     }
 
     /// Goes to a bookmark; `false` if there's none by that name.
