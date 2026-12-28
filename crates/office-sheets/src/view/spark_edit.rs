@@ -796,6 +796,18 @@ mod tests {
                 assert_eq!(there, now, "{first} first");
             }
 
+            // Someone takes the last of the cells a group moves to, over itself. None of it is lost.
+            let mut room = shared();
+            done(&mut room.views[0], json!({ "spark": "add", "data": "A2:E2", "to": "G5", "kind": "column" }));
+            done(&mut room.views[1], json!({ "spark": "move", "range": "G1:G1", "to": "G2:G5" }));
+            room.send(first);
+            room.send(1 - first);
+            room.sync();
+            for v in room.views.iter_mut() {
+                assert_eq!(groups(v).join(" ").matches('=').count(), if first == 0 { 5 } else { 4 }, "{first} first: {:?}", groups(v));
+                assert!(groups(v)[0].contains("=A4:E4"), "{first} first: {:?}", groups(v));
+            }
+
             let mut room = shared();
             done(&mut room.views[0], json!({ "spark": "add", "data": "A1:E1", "to": "J1", "kind": "column" }));
             room.sync();
