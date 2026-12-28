@@ -167,6 +167,15 @@ fn sources_from_word_keep_what_isnt_shown() {
     assert!(xml.contains(r#"SelectedStyle="\APA.XSL" StyleName="APA""#) && !xml.contains("Version="), "{xml}");
     assert!(part(&mut v, "customXml/item1.xml").is_empty());
 
+    // A tag in other letters is the same source's.
+    let mut v = with_sources(r#"SelectedStyle="\APA.XSL" StyleName="APA""#, &citation("CITATION VER70", "(old)"));
+    v.set_selection(caret(0, 3));
+    let mut now = cites(&v)["citation"].clone();
+    assert_eq!(now[0]["tag"], "Ver70");
+    now[0]["pages"] = "9".into();
+    assert!(act(&mut v, json!({ "do": "cite", "cited": now, "change": true })));
+    assert_eq!(shown(&v), ["(Verne, 1870, p. 9)"]);
+
     // A style that isn't followed: nothing changes.
     let mut v = with_sources(r#"SelectedStyle="\GostName.XSL" StyleName="GOST - Name Sort""#, &body);
     assert_eq!((cites(&v)["style"].clone(), update(&mut v).skipped), (Value::Null, 2));
