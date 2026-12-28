@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::hash::Hash;
 use std::sync::Arc;
 
-use office_core::drawing::{Color, Rgb, Rgba, Theme};
-use office_core::formats::docx::{cell_mark, read_shading, val};
+use office_core::drawing::{said, say, Color, Rgb, Rgba, Theme};
+use office_core::formats::docx::{cell_mark, name_theme_color, read_shading, theme_color, val};
 use office_core::model::{Align, Block, Cell, Document, Inline, LineSpacing, ParaProps, Paragraph, RunProps, Table};
 use office_core::symbols;
 use office_core::units::Emu;
@@ -30,8 +30,10 @@ pub fn emu_px(e: Emu) -> f64 {
 
 /// Word's colors on screen: theme colors through the document's theme.
 pub fn paint_color(theme: Option<&Theme>, c: &Color) -> Rgba {
+    // A document without one has Office's.
+    static OFFICE: std::sync::OnceLock<Theme> = std::sync::OnceLock::new();
     let scheme = |name: &str| -> Option<Rgb> {
-        let theme = theme?;
+        let theme = theme.unwrap_or_else(|| OFFICE.get_or_init(Theme::office));
         // Word's text and background names are the theme's dark and light slots.
         let slot = match name {
             "tx1" | "text1" => "dk1",
@@ -45,6 +47,44 @@ pub fn paint_color(theme: Option<&Theme>, c: &Color) -> Rgba {
         theme.scheme_color(slot)
     };
     c.resolve(&scheme)
+}
+
+/// A color as the page says it: `RRGGBB`, with the theme's name for one of its (`8FAADC@accent1+40`).
+pub(super) fn say_color(theme: Option<&Theme>, c: &Color) -> String {
+    let shown = Rgba { alpha: 1.0, ..paint_color(theme, c) };
+    // Word has how much lighter or darker in 255ths, rounded or cut off.
+    let mut c = c.clone();
+    for t in &mut c.transforms {
+        let whole = (t.value + 500) / 1000 * 1000;
+        if (t.value - whole).abs() <= 400 {
+            t.value = whole;
+        }
+    }
+    say(&c, shown).split_off(1)
+}
+
+/// The attributes a color's name in the theme is in, for `w:color` or a border, and for `w:shd`.
+pub(super) const INK: [&str; 3] = ["themeColor", "themeTint", "themeShade"];
+pub(super) const FILL: [&str; 3] = ["themeFill", "themeFillTint", "themeFillShade"];
+
+/// What the page says a color that's `hex` in `el` is, with the theme's name if it has one there.
+pub(super) fn named_color(el: &Element, keys: [&str; 3], hex: String) -> String {
+    let name = theme_color(el, keys).map(|c| say_color(None, &c)).and_then(|c| c.split_once('@').map(|(_, name)| name.to_string()));
+    name.map_or_else(|| hex.clone(), |name| format!("{hex}@{name}"))
+}
+
+/// Puts a color the page said in `el`: `at` says it, and `keys` the theme's name for it.
+pub(super) fn put_color(el: &mut Element, at: &str, keys: [&str; 3], color: &str) {
+    el.set_attr(ns::W, at, color.split('@').next().unwrap_or_default());
+    match said(color) {
+        Some(c) => name_theme_color(el, keys, &c),
+        None => keys.iter().for_each(|k| drop(el.remove_attr(ns::W, k))),
+    }
+}
+
+/// A color the page said, written one way.
+pub(super) fn tidy_color(c: &str) -> String {
+    c.split_once('@').map_or_else(|| c.to_ascii_uppercase(), |(hex, name)| format!("{}@{name}", hex.to_ascii_uppercase()))
 }
 
 /// What a field shows while the view lays out a page: its page number and the page count.

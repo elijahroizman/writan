@@ -58,7 +58,7 @@ pub fn read_color(el: &Element) -> Option<Color> {
 }
 
 /// The theme color an element names, by its attributes for the color, its tint and its shade.
-fn theme_color(el: &Element, [color, tint, shade]: [&str; 3]) -> Option<Color> {
+pub fn theme_color(el: &Element, [color, tint, shade]: [&str; 3]) -> Option<Color> {
     let name = el.attr_ns(ns::W, color)?;
     let slot = THEME_COLORS.iter().find(|(w, _)| *w == name).map(|(_, s)| *s)?;
     let byte =
@@ -96,9 +96,9 @@ pub fn read_shading(shd: &Element) -> Option<Color> {
         let mix = |a: u8, b: u8| (f64::from(a) * ink + f64::from(b) * (1.0 - ink)).round() as u8;
         return Some(Color::rgb(Rgb(mix(dots.0, fill.0), mix(dots.1, fill.1), mix(dots.2, fill.2))));
     }
-    // Word writes the color a theme color came to beside its name.
-    let fill = shd.attr_ns(ns::W, "fill").and_then(Rgb::parse).map(Color::rgb);
-    fill.or_else(|| theme_color(shd, ["themeFill", "themeFillTint", "themeFillShade"]))
+    // Word writes what a theme color came to beside its name, and goes by the name.
+    let fill = || shd.attr_ns(ns::W, "fill").and_then(Rgb::parse).map(Color::rgb);
+    theme_color(shd, ["themeFill", "themeFillTint", "themeFillShade"]).or_else(fill)
 }
 
 /// Word's highlight colors, which are names, not values.
@@ -322,20 +322,31 @@ fn set_toggle(rpr: &mut Element, local: &str, v: Option<bool>) {
 /// `w:color` for a color: theme colors keep their slot (and Word's tint or shade when the
 /// transforms are ones Word can say), with the resolved value alongside, as Word writes it.
 pub fn write_color(c: &Color, theme: &crate::drawing::Theme) -> Element {
-    use crate::drawing::ColorBase;
     let rgb = c.resolve(&|n| theme.scheme_color(n)).rgb;
     let mut el = w_val("color", rgb.hex());
-    if let ColorBase::Scheme { name } = &c.base {
-        if let Some((word, _)) = THEME_COLORS.iter().find(|(_, slot)| slot == name) {
-            el.set_attr(ns::W, "themeColor", *word);
-            let byte = |v: i32| format!("{:02X}", ((v as f64 / Percent::WHOLE as f64) * 255.0).round().clamp(0.0, 255.0) as u8);
-            match c.transforms.as_slice() {
-                [m, o] if m.kind == "lumMod" && o.kind == "lumOff" => el.set_attr(ns::W, "themeTint", byte(m.value)),
-                [m] if m.kind == "lumMod" => el.set_attr(ns::W, "themeShade", byte(m.value)),
-                _ => {}
-            }
-        }
+    name_theme_color(&mut el, ["themeColor", "themeTint", "themeShade"], c);
+    el
+}
+
+/// Says in `el` which of the theme's colors `c` is, if it's one: what [`theme_color`] reads.
+pub fn name_theme_color(el: &mut Element, [color, tint, shade]: [&str; 3], c: &Color) {
+    [color, tint, shade].iter().for_each(|k| set_w(el, k, None));
+    let crate::drawing::ColorBase::Scheme { name } = &c.base else { return };
+    let Some((word, _)) = THEME_COLORS.iter().find(|(_, slot)| slot == name) else { return };
+    el.set_attr(ns::W, color, *word);
+    let byte = |v: i32| format!("{:02X}", ((v as f64 / Percent::WHOLE as f64) * 255.0).round().clamp(0.0, 255.0) as u8);
+    match c.transforms.as_slice() {
+        [m, o] if m.kind == "lumMod" && o.kind == "lumOff" => el.set_attr(ns::W, tint, byte(m.value)),
+        [m] if m.kind == "lumMod" => el.set_attr(ns::W, shade, byte(m.value)),
+        _ => {}
     }
+}
+
+/// The `w:shd` for a color behind a table's cell.
+pub fn write_shading(c: &Color, theme: &crate::drawing::Theme) -> Element {
+    let hex = c.resolve(&|n| theme.scheme_color(n)).rgb.hex();
+    let mut el = w_val("shd", "clear").with_attr(ns::W, "color", "auto").with_attr(ns::W, "fill", hex);
+    name_theme_color(&mut el, ["themeFill", "themeFillTint", "themeFillShade"], c);
     el
 }
 

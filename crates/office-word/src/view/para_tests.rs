@@ -179,3 +179,67 @@ fn a_style_takes_them_over() {
     assert_eq!(ppr(&mut v, 1), r#"<w:pPr><w:pStyle w:val="Framed"/></w:pPr>"#);
     assert_eq!(format(&v), look);
 }
+
+#[test]
+fn a_borders_color_stays_as_word_wrote_it() {
+    // (Word cuts 35% off to A5 at times, and rounds it to A6 at others.)
+    let borders = r#"<w:p><w:pPr><w:pBdr><w:top w:val="single" w:sz="4" w:space="1" w:color="5A5A5A" w:themeColor="text1" w:themeTint="A5"/></w:pBdr></w:pPr><w:r><w:t>One</w:t></w:r></w:p>"#;
+    let mut v = WordView::open(&bytes(borders)).unwrap();
+    select(&mut v, 0, 0);
+    let mut side = format(&v)["borders"][0].clone();
+    assert_eq!(side["color"], "5A5A5A@tx1+35");
+    side["size"] = json!(8);
+    set(&mut v, json!({ "borders": [side] }));
+    let xml = ppr(&mut v, 0);
+    assert!(xml.contains(r#"w:sz="8""#) && xml.contains(r#"w:themeTint="A5""#) && xml.contains(r#"w:color="5A5A5A""#), "{xml}");
+}
+
+#[test]
+fn colors_can_be_the_themes() {
+    // As Word writes them: a lighter one is a tint, a darker one a shade, and what it comes to is there too.
+    let table = r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>"#;
+    let mut v = WordView::open(&bytes(&(TWO.to_string() + table))).unwrap();
+    let (light, dark) = ("8FAADC@accent1+40", "2F5597@accent1-25");
+    select(&mut v, 0, 0);
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+    v.set_color(light);
+    assert_eq!(v.state().color.as_deref(), Some(light));
+    set(&mut v, json!({ "borders": [{ "side": "top", "line": "single", "size": 8, "color": dark }], "shading": "FFF2CC@accent4+80" }));
+    let now = format(&v);
+    assert_eq!((&now["borders"][0]["color"], &now["shading"]), (&json!(dark), &json!("FFF2CC@accent4+80")));
+    let xml = |v: &mut WordView| {
+        String::from_utf8(Package::read(&v.save().unwrap()).unwrap().part("word/document.xml").unwrap().to_vec()).unwrap()
+    };
+    let there = |v: &mut WordView, what: &str| {
+        let xml = xml(v);
+        assert!(xml.contains(what), "{what} isn't in {xml}");
+    };
+    there(&mut v, r#"w:themeColor="accent1" w:themeTint="99"/>"#);
+    there(&mut v, r#"w:color="2F5597" w:themeColor="accent1" w:themeShade="BF"/>"#);
+    there(&mut v, r#"w:fill="FFF2CC" w:themeFill="accent4" w:themeFillTint="33"/>"#);
+    // Read back, they say the same, though the file only has 255ths.
+    let mut back = WordView::open(&v.save().unwrap()).unwrap();
+    back.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+    assert!(back.state().color.unwrap().ends_with("@accent1+40"));
+    assert_eq!((format(&back)["borders"].clone(), format(&back)["shading"].clone()), (now["borders"].clone(), now["shading"].clone()));
+    // Another color leaves nothing of the theme's.
+    v.set_color("C00000");
+    set(&mut v, json!({ "borders": [{ "side": "top", "line": "single", "size": 8, "color": "C00000" }], "shading": "FFF2CC" }));
+    assert!(!ppr(&mut v, 0).contains("theme") && !xml(&mut v).contains("themeColor"));
+    // A cell's.
+    v.set_selection(Selection::caret(Pos::new(Path([2, 0, 0, 0].into()), 0)));
+    v.table_op(TableOp::Fill(Some("000000@tx1".into())));
+    there(&mut v, r#"w:fill="000000" w:themeFill="text1"/>"#);
+    // Read back it's still the theme's, until it's given the same color as one of its own.
+    let mut back = WordView::open(&v.save().unwrap()).unwrap();
+    back.set_selection(Selection::caret(Pos::new(Path([2, 0, 0, 0].into()), 0)));
+    back.table_op(TableOp::Fill(Some("000000".into())));
+    assert!(!xml(&mut back).contains("themeFill="));
+    // Black that's the theme's and black that isn't are one color where they're together.
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 1) });
+    v.set_color("000000");
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 1), focus: Pos::new(Path::top(0), 3) });
+    v.set_color("000000@tx1");
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+    assert_eq!(v.state().color.as_deref(), Some("000000"));
+}

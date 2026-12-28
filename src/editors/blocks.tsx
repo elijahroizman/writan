@@ -1,7 +1,8 @@
 import type { ButtonHTMLAttributes, ReactNode } from 'react'
 import { Fragment } from 'react'
 import { Paintbrush } from 'lucide-react'
-import { IconButton, normalizeHex } from '../components/ui'
+import { IconButton, normalizeHex, ThemeColorsButton } from '../components/ui'
+import type { ThemeColors } from '../lib/themeColors'
 import { copyFormat, pasteFormat, startPainting, stopPainting, usePainter, type Painted } from '../engine/painter'
 import type { SidebarKind } from '../state/settings'
 import { useSettings } from '../state/settings'
@@ -101,17 +102,19 @@ export function BlockRow({ children, end }: { children: ReactNode; end: ReactNod
   )
 }
 
-/** Color dots: a few presets, the current one ringed in blue, and a custom color. */
+/** Color dots: a few presets, the current one ringed in blue, and a custom color. With a document's `theme` it offers those colors too, as a `ColorField` does. */
 export function ColorDots({
   value,
   colors,
   onChange,
   label,
+  theme,
   disabled,
   children,
 }: {
   value: string | null | undefined
   colors: { hex: string; name: string }[]
+  theme?: ThemeColors
   onChange: (hex: string) => void
   label: string
   disabled?: boolean
@@ -136,6 +139,7 @@ export function ColorDots({
         />
       ))}
       <PickDot value={hex} shown={!!hex && !preset} title={hex && !preset ? `#${hex}` : 'Other color'} label={`${label}: other color`} disabled={disabled} onChange={onChange} />
+      {theme && <ThemeColorsButton theme={theme} value={value} disabled={disabled} onPick={onChange} />}
       <span className="grow" />
       {children}
     </div>

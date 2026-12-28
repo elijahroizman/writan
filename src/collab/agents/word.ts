@@ -8,9 +8,9 @@ import type { LevelDraft, ListLook, ListStyle, TablePart, TablePartLook, TableSt
 import { LINES } from '../../editors/docx/borderLines'
 import { FORMATS as NUMBERS, PRESETS, sample } from '../../editors/docx/lists'
 import { ID, idsOf } from './ids'
-import { ALT, altArg, altNow, type Answer, type Args, bool, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, HIGHLIGHTS, int, MARK, need, num, paraRef, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen, wordsIn } from './common'
+import { ALT, altArg, altNow, type Answer, type Args, bool, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, HIGHLIGHTS, int, MARK, need, num, paraRef, pickedColor, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen, wordsIn } from './common'
 import type { PageSetup } from '../../engine/word/react'
-import { changeDrawing, DRAWING_ARGS, drawingArgs, type Drawing, deleteDrawing, drawingAsked, drawingNow, INSERT_SHAPE, insertShape, writeInShape } from './drawings'
+import { changeDrawing, DRAWING_ARGS, drawingArgs, type Drawing, deleteDrawing, drawingAsked, drawingNow, INSERT_SHAPE, insertShape, themeOf, writeInShape } from './drawings'
 import { draw } from './picture'
 import { pictureBytes, pictureType, scaledPicture } from './pictures'
 import { CONTROL_TOOL, controlTool } from './controls'
@@ -618,6 +618,9 @@ const afterParas = (e: WordEngine, from: number, to: number, history?: History) 
   return now.length ? `\nNow:\n${now.join('\n')}` : ''
 }
 
+/** A color an agent gave, which can be the theme's, as the engine takes it. */
+const colorOf = (e: WordEngine, v: string, what: string) => pickedColor(v, what, themeOf(e)).slice(1)
+
 /** How the selected text looks, from the editor's state. */
 function looks(e: WordEngine): string {
   const s = e.state
@@ -668,7 +671,7 @@ function applyFormat(e: WordEngine, args: Args, toggles = true) {
     if (v !== undefined && toggles) toggleTo(e, what, v)
   }
   const color = str(args, 'color')
-  if (color) e.run({ cmd: 'color', hex: hexColor(color, 'The color') })
+  if (color) e.run({ cmd: 'color', hex: colorOf(e, color, 'The color') })
   const highlight = str(args, 'highlight')
   if (highlight) e.run({ cmd: 'highlight', name: HIGHLIGHTS.find((h) => h.toLowerCase() === highlight.toLowerCase()) ?? 'yellow' })
   const letters = num(args, 'letter_spacing')
@@ -831,7 +834,7 @@ function formatParagraphs(e: WordEngine, paras: Para[], args: Args, at: At, hist
   const look = {
     ...(line === undefined ? {} : { line: oneOf(line, LINES.map((l) => l.value), 'border_line') }),
     ...(width === undefined ? {} : { size: Math.round(width * 8) }),
-    ...(color === undefined ? {} : { color: hexColor(color, 'border_color').toUpperCase() }),
+    ...(color === undefined ? {} : { color: colorOf(e, color, 'border_color') }),
     ...(space === undefined ? {} : { space }),
   }
   if (sides || Object.keys(look).length) {
@@ -847,7 +850,7 @@ function formatParagraphs(e: WordEngine, paras: Para[], args: Args, at: At, hist
     set.borders = only && !sides ? [one(only as ParaSide['side'])] : SIDES.map((side) => ({ ...one(side), ...(on.includes(side) ? {} : { line: 'none' }) }))
   }
   const shading = str(args, 'shading')
-  if (shading !== undefined) set.shading = ['', 'none'].includes(shading.trim().toLowerCase()) ? '' : hexColor(shading, 'shading').toUpperCase()
+  if (shading !== undefined) set.shading = ['', 'none'].includes(shading.trim().toLowerCase()) ? '' : colorOf(e, shading, 'shading')
   const tabs = listOf(args, 'tab_stops')?.map((t) => {
     const stop = (t && typeof t === 'object' ? t : { inches: t }) as Args
     const inches = need(num(stop, 'inches'), 'each tab stop’s inches')
@@ -924,7 +927,7 @@ function editList(e: WordEngine, paras: Para[], args: Args, at: At, pictures: Bu
       size: size === undefined ? undefined : Math.round(size * 2),
       bold: bool(l, 'bold'),
       italic: bool(l, 'italic'),
-      color: color === undefined ? undefined : ['', 'none'].includes(color.toLowerCase()) ? '' : hexColor(color, 'color').toUpperCase(),
+      color: color === undefined ? undefined : ['', 'none'].includes(color.toLowerCase()) ? '' : colorOf(e, color, 'color'),
     }
   })
   if (levels && levels.length > 9) throw new ToolError('A list has 9 levels.')
@@ -993,16 +996,16 @@ function editTableStyle(e: WordEngine, paras: Para[], args: Args, at: At): Answe
   for (const v of listOf(args, 'parts') ?? []) {
     const l = (v && typeof v === 'object' ? v : {}) as Args
     const part = TABLE_PARTS[oneOf(l.part, Object.keys(TABLE_PARTS), 'part')]
-    const colorOf = (k: string) => {
+    const partColor = (k: string) => {
       const c = str(l, k)
-      return c === undefined ? undefined : ['', 'none'].includes(c.toLowerCase()) ? '' : hexColor(c, k).toUpperCase()
+      return c === undefined ? undefined : ['', 'none'].includes(c.toLowerCase()) ? '' : colorOf(e, c, k)
     }
     const [size, width, line] = [num(l, 'size'), num(l, 'border_width'), str(l, 'border_line')]
     if (size !== undefined && (size < 1 || size > 1638)) throw new ToolError('size is 1 to 1638 points.')
     if (width !== undefined && (width < 0.25 || width > 12)) throw new ToolError('border_width is 0.25 to 12 points.')
     const look: TablePartLook = {
-      fill: colorOf('fill'),
-      color: colorOf('color'),
+      fill: partColor('fill'),
+      color: partColor('color'),
       font: str(l, 'font'),
       size: size === undefined ? undefined : Math.round(size * 2),
       bold: bool(l, 'bold'),
@@ -1016,7 +1019,7 @@ function editTableStyle(e: WordEngine, paras: Para[], args: Args, at: At): Answe
       const as = (b?: { line: string; size: number; color: string }) => ({
         line: line ?? b?.line ?? 'single',
         size: width === undefined ? Math.max(b?.size ?? 4, LINES.find((x) => x.value === line)?.size ?? 0) : Math.round(width * 8),
-        color: colorOf('border_color') || b?.color || 'auto',
+        color: partColor('border_color') || b?.color || 'auto',
       })
       if (wanted) {
         const words: Record<string, string> = { between_rows: 'insideH', between_columns: 'insideV' }
@@ -1072,7 +1075,7 @@ function editStyle(e: WordEngine, args: Args, at: At): Answer {
       underline: bool(args, 'underline'),
       strike: bool(args, 'strikethrough'),
       smallCaps: bool(args, 'small_caps'),
-      color: color ? hexColor(color, 'The color') : undefined,
+      color: color ? colorOf(e, color, 'The color') : undefined,
       spacing: points('letter_spacing') ?? undefined,
       align: str(args, 'align') as StyleLook['align'],
       lineSpacing: num(args, 'line_spacing'),
@@ -1778,7 +1781,7 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
       if (wanted !== undefined && !style)
         throw new ToolError(`No table style “${wanted}”. The document has: ${tableStyles(e).filter((s) => s.used).map((s) => s.name).join(', ')}. Word’s own are Table Grid Light, Plain Table 1 to 5, and Grid Table and List Table 1 Light, 2, 3, 4, 5 Dark, 6 Colorful and 7 Colorful, each also with Accent 1 to 6 after it.`)
       const flags = Object.entries(TABLE_FLAGS).flatMap(([k, [part]]) => (bool(args, k) === undefined ? [] : [[part, bool(args, k)!] as const]))
-      const fill = op === 'fill' && color!.toLowerCase() !== 'none' ? hexColor(color!, 'The color') : null
+      const fill = op === 'fill' && color!.toLowerCase() !== 'none' ? colorOf(e, color!, 'The color') : null
       const changes = cellChanges(e, paras, p, args, at)
       select(e, [p.path, 0])
       grouped(e, () => {

@@ -342,7 +342,10 @@ impl WordView {
         st.text_style = same(&|r| r.style.clone())
             .filter(|id| id != super::controls::PROMPT_STYLE && word(&self.doc).is_some_and(|w| w.styles.get(id).is_some()));
         st.styles_version = self.styles_version;
-        st.color = same(&|r| r.color.as_ref().map(|c| super::resolve::paint_color(self.doc.theme.as_ref(), c).rgb.hex()));
+        let theme = self.doc.theme.as_ref();
+        st.color = same(&|r| r.color.as_ref().map(|c| super::resolve::say_color(theme, c)))
+            // The same color, though only some of it is the theme's.
+            .or_else(|| same(&|r| r.color.as_ref().map(|c| super::resolve::paint_color(theme, c).rgb.hex())));
         st.highlight = same(&|r| {
             r.highlight.as_ref().map(|c| match &c.base {
                 ColorBase::Preset { name } => name.clone(),
