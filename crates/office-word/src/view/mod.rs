@@ -362,6 +362,8 @@ pub struct WordView {
     /// The box whose text is being edited, and every one that was, which undo goes back to.
     pub(crate) open: Option<box_text::OpenBox>,
     pub(crate) box_places: Vec<box_text::BoxPlace>,
+    /// Which shape of a group each of those is in, as a group can lose one before it.
+    pub(crate) box_members: Vec<Option<String>>,
     /// Where the open box's text was last found: its page, and where the text starts there.
     last_area: Option<(usize, f64, f64)>,
     /// The click a drag carries on from.
@@ -957,6 +959,7 @@ impl WordView {
             picked_in: Vec::new(),
             open: None,
             box_places: Vec::new(),
+            box_members: Vec::new(),
             last_area: None,
             pressed: None,
             saved: 0,
