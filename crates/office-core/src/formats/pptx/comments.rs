@@ -21,7 +21,7 @@ use crate::opc::{
 };
 use crate::units::Emu;
 use crate::xml::{
-    ns::{self, A, AC, P, P15, P188, P223, P228, PC},
+    ns::{self, A, AC, P, P15, P188, P223, PC},
     Element, Node, XmlDoc,
 };
 use crate::Result;
@@ -271,10 +271,11 @@ pub fn react(post: &mut Element, emoji: &str, who: &Doer, on: bool, uri: Option<
 // ---- tasks ----
 
 /// A comment that's a task: who it's for, by when, and whether it's done.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Task {
     pub to: Vec<String>,
     /// A day, `2027-01-31`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub due: Option<String>,
     pub done: bool,
 }
@@ -289,55 +290,6 @@ pub fn task(comment: &Element) -> Option<Task> {
         None => part.parse::<f64>().unwrap_or(0.0) >= 100_000.0,
     };
     (!to.is_empty() || due.is_some() || done).then_some(Task { to, due, done })
-}
-
-/// Makes a comment a task, changes the one it is, or with None has it be only a comment. `ids` are what the
-/// presentation knows those it's for by. When PowerPoint keeps a history of the task, that says so too.
-pub fn set_task(comment: &mut Element, task: Option<&Task>, ids: &[String], who: &Doer) {
-    let was = self::task(comment).unwrap_or_default();
-    let now = task.cloned().unwrap_or_default();
-    for name in ["to", "assignedTo", "complete", "dueDate"] {
-        comment.remove_attr("", name);
-    }
-    if !now.to.is_empty() {
-        comment.set_attr("", "to", now.to.join("\n"));
-        comment.set_attr("", "assignedTo", ids.join(" "));
-    }
-    if let Some(due) = &now.due {
-        comment.set_attr("", "dueDate", format!("{due}T00:00:00.000"));
-    }
-    if now.done {
-        comment.set_attr("", "complete", "100%");
-    }
-    if task.is_none() {
-        comment.remove_attr("", "startDate");
-    }
-    tidy(comment);
-    let mut events = Vec::new();
-    let event = |local: &str| Element::new(P228, local);
-    if was.to != now.to {
-        if now.to.is_empty() || !was.to.is_empty() {
-            events.push(event("unasgnAll"));
-        }
-        events.extend(ids.iter().map(|id| event("asgn").with_attr("", "authorId", id)));
-    }
-    if was.due != now.due {
-        let day = now.due.as_ref().map(|d| format!("{d}T00:00:00.000"));
-        events.push(day.into_iter().fold(event("date"), |e, d| e.with_attr("", "stDt", &d).with_attr("", "endDt", d)));
-    }
-    if was.done != now.done {
-        events.push(event("pcntCmplt").with_attr("", "val", if now.done { "100%" } else { "0%" }));
-    }
-    let id = id(comment).to_string();
-    let details = comment.child_mut(P188, "extLst").and_then(|l| l.elements_mut().find_map(|e| e.child_mut(P228, "taskDetails")));
-    let Some(history) = details.and_then(|d| d.child_mut(P228, "history")) else { return };
-    for what in events {
-        let n = history.elements().count();
-        let el = event("event").with_attr("", "time", who.at.trim_end_matches('Z'));
-        let el = el.with_attr("", "id", id_of(&format!("{id} {} {n}", who.at)));
-        let el = el.with_child(event("atrbtn").with_attr("", "authorId", who.id));
-        history.push(el.with_child(event("anchr").with_child(event("comment").with_attr("", "id", &id))).with_child(what));
-    }
 }
 
 /// What a presentation knows someone by, from what's in `slides`: a comment, a reaction or a task of theirs.

@@ -20,7 +20,7 @@ async function newer(bytes) {
   const zip = await zipped(bytes)
   const pc = 'xmlns:pc="http://schemas.microsoft.com/office/powerpoint/2013/main/command"'
   zip.file('ppt/authors.xml', `<p188:authorLst xmlns:p188="${P188}"><p188:author id="${ANA}" name="Ana Lee" initials="AL" userId="S::ana@example.com::1" providerId="AD"/></p188:authorLst>`)
-  zip.file('ppt/comments/modernComment_100_0.xml', `<p188:cmLst xmlns:a="${A}" xmlns:p188="${P188}"><p188:cm id="{58E48DB1-C255-42C5-833E-26BE17624FE5}" authorId="${ANA}" created="2026-08-21T16:22:22.914"><ac:deMkLst xmlns:ac="http://schemas.microsoft.com/office/drawing/2013/main/command"><pc:docMk ${pc}/><pc:sldMk ${pc} cId="0" sldId="256"/><ac:spMk id="2" creationId="{00000000-0000-0000-0000-000000000000}"/></ac:deMkLst><p188:replyLst><p188:reply id="{A7499343-5459-44E1-B54D-4071EFDBBD66}" authorId="${ANA}" created="2026-08-21T16:22:39.274">${said('Or shorter')}</p188:reply></p188:replyLst>${said('Is this the title?')}</p188:cm></p188:cmLst>`)
+  zip.file('ppt/comments/modernComment_100_0.xml', `<p188:cmLst xmlns:a="${A}" xmlns:p188="${P188}"><p188:cm id="{58E48DB1-C255-42C5-833E-26BE17624FE5}" authorId="${ANA}" created="2026-08-21T16:22:22.914" assignedTo="${ANA}" dueDate="2027-01-31T00:00:00.000" complete="100%"><ac:deMkLst xmlns:ac="http://schemas.microsoft.com/office/drawing/2013/main/command"><pc:docMk ${pc}/><pc:sldMk ${pc} cId="0" sldId="256"/><ac:spMk id="2" creationId="{00000000-0000-0000-0000-000000000000}"/></ac:deMkLst><p188:replyLst><p188:reply id="{A7499343-5459-44E1-B54D-4071EFDBBD66}" authorId="${ANA}" created="2026-08-21T16:22:39.274">${said('Or shorter')}</p188:reply></p188:replyLst>${said('Is this the title?')}</p188:cm></p188:cmLst>`)
   await edit(zip, 'ppt/_rels/presentation.xml.rels', (s) => s.replace('</Relationships>', `<Relationship Id="rIdA" Type="${MS}/authors" Target="authors.xml"/></Relationships>`))
   await edit(zip, 'ppt/slides/_rels/slide1.xml.rels', (s) => s.replace('</Relationships>', `<Relationship Id="rIdC" Type="${MS}/comments" Target="../comments/modernComment_100_0.xml"/></Relationships>`))
   await edit(zip, '[Content_Types].xml', (s) => s.replace('</Types>', '<Override PartName="/ppt/authors.xml" ContentType="application/vnd.ms-powerpoint.authors+xml"/><Override PartName="/ppt/comments/modernComment_100_0.xml" ContentType="application/vnd.ms-powerpoint.comments+xml"/></Types>'))
@@ -83,6 +83,8 @@ try {
   // Answering and resolving.
   await mark.click()
   const active = view.locator('.comment.active')
+  check('the selected comment shows its PowerPoint task', /Assigned to Ana Lee, due .*2027, done/.test(await active.locator('.comment-quote.task').innerText()))
+  check('the inspector has no task editor', !(await active.getByLabel('Assigned to').count()))
   await active.getByPlaceholder('Reply').fill('Shorter, yes')
   await active.getByRole('button', { name: 'Reply', exact: true }).click()
   await giveName(page, 'Cy')
@@ -127,6 +129,7 @@ try {
   const zip = await zipped(saved)
   const part = await zip.file('ppt/comments/modernComment_100_0.xml').async('string')
   const authors = await zip.file('ppt/authors.xml').async('string')
+  check('replying preserves the assignment, date and completion', part.includes(`assignedTo="${ANA}"`) && part.includes('dueDate="2027-01-31T00:00:00.000"') && part.includes('complete="100%"'), part)
   check('it saves them as PowerPoint does', /status="resolved"/.test(part) && /<ac:txMk cp="18" len="6"\/>/.test(part) && /<p188:pos /.test(part) && /name="Cy"/.test(authors) && /userId="S::ana@example.com::1"/.test(authors), part)
 
   // Undo takes back one change at a time, and deleting takes the thread.
@@ -145,34 +148,16 @@ try {
   await until('the menu comments on the slide', ['spring: Or autumn?', ': For everyone'])
   if (shots) await shot(page, `${shots}/slides-more.png`)
 
-  // Reacting to one, and giving it to someone with a day.
-  const first = () => page.evaluate(() => { const { reactions, task } = window.__slides.slides[0].comments.find((c) => c.text === 'For everyone'); return JSON.stringify([reactions, task]) })
-  const now = async (what, want) => {
-    let got
-    for (let i = 0; i < 60 && got !== JSON.stringify(want); i++) {
-      if (i) await page.waitForTimeout(50)
-      got = await first()
-    }
-    check(what, got === JSON.stringify(want), got)
-  }
+  // Reactions stay editable.
   await active.getByRole('button', { name: 'React' }).click()
   await page.getByRole('menuitem', { name: 'Thumbs up' }).click()
-  await now('a comment can be reacted to', [[{ emoji: '👍', by: ['Cy'] }], null])
-  await active.getByLabel('Assigned to').selectOption({ label: 'Someone else…' })
-  await active.getByLabel('Assigned to').fill('Dee')
-  await page.keyboard.press('Enter')
-  await active.getByLabel('Due').fill('2027-01-31')
-  await active.getByLabel('Done').check()
-  await now('and given to someone, by a day, and done', [[{ emoji: '👍', by: ['Cy'] }], { to: ['Dee'], due: '2027-01-31', done: true }])
-  if (shots) await shot(page, `${shots}/slides-task.png`)
-  await view.locator('.comment').first().click()
-  check('which the list says', /Assigned to Dee, due .*2027, done/.test(await view.locator('.comment-quote.task').textContent()))
-  const tasks = await (await zipped(await page.evaluate(() => [...window.__slides.save()]))).file('ppt/comments/modernComment_100_0.xml').async('string')
-  check('it’s saved where PowerPoint keeps it', /complete="100%"/.test(tasks) && /dueDate="2027-01-31T00:00:00.000"/.test(tasks) && /<p223:rxn type="👍"><p223:instance time="[\d-]+T[\d:.]+" authorId="\{/.test(tasks), tasks)
-  await view.locator('.comment-author').last().click()
-  await active.getByRole('button', { name: /^👍/ }).click()
-  await active.getByLabel('Assigned to').selectOption({ label: 'Nobody' })
-  await now('both can be taken back', [null, null])
+  const like = active.getByRole('button', { name: /^👍/ })
+  await like.waitFor()
+  const reacted = await (await zipped(await page.evaluate(() => [...window.__slides.save()]))).file('ppt/comments/modernComment_100_0.xml').async('string')
+  check('it saves the reaction', /<p223:rxn type="👍"><p223:instance time="[\d-]+T[\d:.]+" authorId="\{/.test(reacted), reacted)
+  await like.click()
+  await like.waitFor({ state: 'detached' })
+  check('a reaction can be taken back', await page.evaluate(() => !window.__slides.slides[0].comments.find((c) => c.text === 'For everyone').reactions))
 
   // On a table's cell: its mark goes there.
   await page.evaluate(() => {
