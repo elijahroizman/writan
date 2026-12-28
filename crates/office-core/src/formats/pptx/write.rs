@@ -385,6 +385,9 @@ fn write_slide(slide: &Slide, part: &str, out: &mut Out, removed_jumps: &std::co
     if !removed_jumps.is_empty() {
         remove_jumps(&mut root, removed_jumps);
     }
+    if let Some(timing) = root.child_mut(ns::P, "timing") {
+        ctx.sounds(out, timing)?;
+    }
     if out.by_bytes {
         let said: Vec<_> = root.attrs.iter().filter(|a| a.is_ns_decl()).cloned().collect();
         root.elements_mut().for_each(|e| drop_repeated_namespaces(e, &said));

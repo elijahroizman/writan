@@ -12,7 +12,7 @@ pub(super) fn depth(out: &mut Vec<Item>, a: Point, z: Point, fill: String, bar: 
     }
 }
 
-pub(super) fn radar(ctx: &mut Ctx, texts: &Texts, l: &Layer, plot: &Element, b: Boxed, out: &mut Vec<Item>) {
+pub(super) fn radar(ctx: &mut Ctx, texts: &Texts, l: &Layer, plot: &Element, b: Boxed, parts: bool, out: &mut Vec<Item>) {
     let n = l.count();
     if n == 0 {
         return;
@@ -43,6 +43,7 @@ pub(super) fn radar(ctx: &mut Ctx, texts: &Texts, l: &Layer, plot: &Element, b: 
         let mut points: Vec<_> =
             s.cache.values.iter().enumerate().filter_map(|(j, v)| Some(xy(j, scale.position((*v)?, lo, hi).clamp(0., 1.)))).collect();
         let color = l.colors.at(i, None);
+        let from = out.len();
         if let Some(first) = points.first().copied() {
             if val(l.group, "radarStyle") == Some("marker") {
                 for &p in &points {
@@ -52,6 +53,7 @@ pub(super) fn radar(ctx: &mut Ctx, texts: &Texts, l: &Layer, plot: &Element, b: 
             points.push(first);
             polygon(out, &points, (val(l.group, "radarStyle") == Some("filled")).then(|| color.clone()), Some(color), 2.);
         }
+        mark(out, from, parts, i, None);
     }
 }
 
@@ -84,14 +86,14 @@ pub(super) fn split_pie(l: &Layer, b: Boxed, out: &mut Vec<Item>) {
     let cache = &mut chart.series[0].cache;
     let n = cache.values.len();
     if n < 2 {
-        rings(&chart, l.group, &l.colors, b, out, None, false);
+        rings(&chart, l.group, &l.colors, b, out, None, (false, false));
         return;
     }
     let k = number(l.group, "splitPos").unwrap_or((n as f64 / 3.).ceil()).clamp(1., (n - 1) as f64) as usize;
     let small = cache.values.split_off(n - k);
     let sum = small.iter().flatten().map(|v| v.abs()).sum::<f64>();
     cache.values.push(Some(sum));
-    rings(&chart, l.group, &l.colors, Boxed { w: b.w * 0.6, ..b }, out, None, false);
+    rings(&chart, l.group, &l.colors, Boxed { w: b.w * 0.6, ..b }, out, None, (false, false));
     if sum == 0. {
         return;
     }
@@ -106,6 +108,6 @@ pub(super) fn split_pie(l: &Layer, b: Boxed, out: &mut Vec<Item>) {
     } else {
         chart.series[0].cache.values = vec![None; n - k];
         chart.series[0].cache.values.extend(small);
-        rings(&chart, l.group, &l.colors, right, out, None, false);
+        rings(&chart, l.group, &l.colors, right, out, None, (false, false));
     }
 }
