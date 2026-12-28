@@ -230,7 +230,7 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
     const rare = ['View>::copy_format*', 'View>::paint_format*', 'View>::set_alt_text*'].map((name) => `*${name}`)
     // The steps of PDF to Word, which would all end up in one function of 176 KB. Optimizing that took
     // the browser up to 50 MB more, at the point where writing the document takes the most memory already.
-    const pdfToWord = ['page_items', 'read_tables', 'find_ruled_tables', 'proposed', 'hosts', 'wrap_callouts', 'set_lines', 'fit_lines', 'build_paragraph', 'build_table', 'fonts::settle', 'look::dress', 'net::*read', 'columns::', 'fields::', 'floats::', 'math::', 'segmented::'].map((name) => `*::pdf_docx::${name}*`)
+    const pdfToWord = ['*::pdf_docx::*']
     const noInline = {
       'office-word-wasm': [...rare, '*::view::chart::*', '*::WordView>::enter*', '*::WordView>::find*', '*::WordView>::toggle*'],
       'office-slides-wasm': [...rare, '*::pptx::chart::save*', '*::view::chart::draw*', '*::view::chart::by_part*', '*SlidesView>::parts_of*', '*SlidesView>::chart_parts*', '*::view::wordart::draw*', '*::view::draw::Drawer>::table*', '*::view::draw::Drawer>::raw*', '*SlidesView>::comment*', '*::comments::follow_cells*', '*SlidesView>::animat*', '*::timing::*', '*SlidesView>::insert_chart*', '*::pptx::chart_table::*', '*::pptx::comments::*'],

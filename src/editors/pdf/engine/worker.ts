@@ -2169,6 +2169,16 @@ interface Proof {
  */
 function seenIn(proof: Proof, x0: number, y0: number, x1: number, y1: number): { ink: number; share: number; whole: boolean; most: number } {
   const { width, height, all, none, alone } = proof
+  const changeAt = (x: number, y: number) => {
+    if (x < 0 || y < 0 || x >= width || y >= height) return 0
+    const o = (y * width + x) * 4
+    let change = 0
+    for (let c = 0; c < 3; c++) {
+      const [p, q] = [(all[o + c] * all[o + 3]) / 255 + 255 - all[o + 3], (none[o + c] * none[o + 3]) / 255 + 255 - none[o + 3]]
+      change = Math.max(change, Math.abs(p - q))
+    }
+    return change
+  }
   const [l, t, r, b] = [Math.max(0, Math.floor(x0)), Math.max(0, Math.floor(y0)), Math.min(width, Math.ceil(x1)), Math.min(height, Math.ceil(y1))]
   let most = 0
   for (let y = t; y < b; y++) for (let x = l; x < r; x++) most = Math.max(most, alone[(y * width + x) * 4 + 3])
@@ -2182,12 +2192,11 @@ function seenIn(proof: Proof, x0: number, y0: number, x1: number, y1: number): {
         const alpha = alone[o + 3]
         if (alpha * 2 < most) continue
         ink++
-        let change = 0
-        for (let c = 0; c < 3; c++) {
-          const [p, q] = [(all[o + c] * all[o + 3]) / 255 + 255 - all[o + 3], (none[o + c] * none[o + 3]) / 255 + 255 - none[o + 3]]
-          change = Math.max(change, Math.abs(p - q))
-        }
-        if (change < Math.max(2, alpha * 0.05)) continue
+        const least = Math.max(2, alpha * 0.025)
+        // (Under see-through shapes, letters can be drawn a pixel off.)
+        let isSeen = changeAt(x, y) >= least
+        for (let dy = -1; dy <= 1 && !isSeen; dy++) for (let dx = -1; dx <= 1 && !isSeen; dx++) isSeen = changeAt(x + dx, y + dy) >= least
+        if (!isSeen) continue
         seen++
         at[0] = Math.min(at[0], x); at[1] = Math.min(at[1], y); at[2] = Math.max(at[2], x + 1); at[3] = Math.max(at[3], y + 1)
       }
@@ -2328,11 +2337,12 @@ function drawnText(p: PdfPageObject, pagePtr: number, a: Annot, over: string[]):
           draw(bitmap)
           drawMarks(p, pagePtr, marks, a.box, scale, bitmap)
         })
-        const all = look()
+        const none = without(texts, look)
         return groups.every((group) => {
           const own = new Set(group)
+          const all = without(texts.filter((obj) => !own.has(obj)), look)
           const some = groups.length > 1 ? without([...rest, ...texts.filter((obj) => !own.has(obj))], () => drawn(width, height, false, draw)) : alone
-          const proof = { width, height, all, none: without(group, look), alone: some }
+          const proof = { width, height, all, none, alone: some }
           return chars.every(({ at: [left, right, bottom, top], obj }) => {
             if (!own.has(obj)) return true
             const at = [[left, ph - top], [right, ph - bottom]].map(([x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]])
@@ -2397,9 +2407,8 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
   const letters = (t: string) => t.replace(/\s+/g, '')
   const wordsOf = (drawn: string, said: string) => (letters(drawn) === letters(said) ? said : drawn).replace(/\r\n?/g, '\n')
   const pc = ctx().acquirePage(p.index)
-  // The page's text without what's hidden, when some is.
-  let ownText = 0
-  let switchedOff: Iterable<number> = []
+  // The page's text read without what's hidden, when some is.
+  const ownTexts: number[] = []
   // What's drawn over it, and those of them that hide it: they go in one picture with it, so it stays hidden.
   const overIt = (a: Annot) => showing.slice(showing.indexOf(a) + 1).filter((o) => o.type !== PdfAnnotationSubtype.LINK && o.type !== PdfAnnotationSubtype.POPUP && overlaps(a.box, o.box))
   const covers = new Set<Annot>()
@@ -2782,10 +2791,10 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     }
     const isUnderPhoto = (b: Box) =>
       photoOrders.has(latest[Math.min(down - 1, Math.max(0, Math.floor((b.y + b.h / 2) / CELL))) * across + Math.min(across - 1, Math.max(0, Math.floor((b.x + b.w / 2) / CELL)))])
-    const inner = (b: Box): Box => ({ x: b.x + b.w * 0.15, y: b.y + b.h * 0.25, w: b.w * 0.7, h: b.h * 0.5 })
     const off = new Set<number>()
     // Text that's hidden in part, whose letters are asked about as they're read.
     const partly = new Map<number, (b: Box) => boolean>()
+    const lapped = new Set<number>()
     const asked = drawnTexts.filter(({ obj }) => doubtful.has(obj) && !INVISIBLE.has(mod.FPDFTextObj_GetTextRenderMode(obj)))
     if (asked.length && !tooDeep) {
       const area = areaOf(asked.reduce((all: Box, t) => unionBox(all, t.box), asked[0].box))
@@ -2794,44 +2803,42 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
         const { width, height, data } = renderRegion(pc.pagePtr, area, scale)
         return { width, height, pixels: new Uint8Array(data) }
       }
-      const { width, height, pixels: all } = look()
-      // (Words that lie over others are looked at apart: they may be written over what hides those.)
+      // (Other words are left out of this: they hide none, and may be written over what does. So words that lie over
+      // each other are looked at apart.)
+      const { width, height, pixels: none } = without(texts, look)
       const groups = apart(asked)
       if (groups.length > MOST_GROUPS) groups.push(groups.splice(MOST_GROUPS).flat())
       const boxOf = new Map(asked.map(({ obj, box }) => [obj, box]))
       for (const group of groups) {
         const own = new Set(group)
-        const none = without(group, look).pixels
+        const all = without(texts.filter((obj) => !own.has(obj)), look).pixels
         const alone = without([...others.filter((obj) => !own.has(obj)), ...photos], look).pixels
         const seen = ({ x, y, w, h }: Box) => seenIn({ width, height, all, none, alone }, (x - area.x) * scale, (y - area.y) * scale, (x + w - area.x) * scale, (y + h - area.y) * scale)
         for (const obj of group) {
           const box = boxOf.get(obj)!
           const { ink, share, most } = seen({ x: box.x, y: box.y + box.h * 0.15, w: box.w, h: box.h * 0.7 })
-          if (ink ? share > 0.995 && (most >= 13 || !cutOff.has(obj)) : !cutOff.has(obj)) continue
+          if (!cutOff.has(obj) && (!ink || share > 0.995)) continue
           if (isUnderPhoto(box)) muddled.push(box)
           else if (!ink || share < 0.02 || (most < 13 && cutOff.has(obj))) off.add(obj)
           else {
             partly.set(obj, (b) => {
+              if (isUnderPhoto(b)) return false
               const { ink, share } = seen({ x: b.x + b.w * 0.1, y: b.y, w: b.w * 0.8, h: b.h })
               return ink ? share < 0.3 : cutOff.has(obj)
             })
           }
         }
       }
-      // Where words lie over ones that are hidden in part, telling which are which is a guess: on the page they all
-      // stay, and a drawing keeps its labels in it, as they look.
+      // Those that other words lie over are read apart from them, for the same reason.
       for (const { obj, box } of asked) {
         if (!partly.has(obj)) continue
-        muddled.push(box)
-        if (drawnTexts.some((o) => o.obj !== obj && !off.has(o.obj) && overlaps(inner(o.box), inner(box)))) partly.delete(obj)
+        const over = ({ box: o }: { box: Box }) => Math.min(box.x + box.w, o.x + o.w) - Math.max(box.x, o.x) > 0.5 && Math.min(box.y + box.h, o.y + o.h) - Math.max(box.y, o.y) > Math.min(box.h, o.h) * 0.3
+        if (drawnTexts.some((o) => o.obj !== obj && !off.has(o.obj) && over(o))) lapped.add(obj)
       }
-      for (const obj of off) mod.FPDFPageObj_SetIsActive(obj, false)
-      switchedOff = off
     }
-
-    if (off.size) {
-      // (Switched off, text still counts as what the same words written over it repeat: it has to be elsewhere too.)
-      const matrices = [...off].flatMap((obj) => {
+    /** The page's text without some of it. (Switched off, text still counts as what the same words written over it repeat, so it's moved away too.) */
+    const readWithout = (away: number[]): number => {
+      const moved = away.flatMap((obj) => {
         const own = scratch(24)
         if (!mod.FPDFPageObj_GetMatrix(obj, own)) {
           free(own)
@@ -2841,21 +2848,25 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
         return [{ obj, own, e, f }]
       })
       const put = (by: number) => {
-        for (const { obj, own, e, f } of matrices) {
+        for (const { obj, own, e, f } of moved) {
           new Float32Array(heap().HEAPF32.buffer, own + 16, 2).set([e + by, f + by])
           mod.FPDFPageObj_SetMatrix(obj, own)
         }
       }
       try {
         put(50_000)
-        ownText = mod.FPDFText_LoadPage(pc.pagePtr)
+        const read = without(away, () => mod.FPDFText_LoadPage(pc.pagePtr))
+        ownTexts.push(read)
+        return read
       } finally {
         put(0)
-        for (const { own } of matrices) free(own)
+        for (const { own } of moved) free(own)
       }
     }
-    const tp = ownText || pc.getTextPage()
-    const count = mod.FPDFText_CountChars(tp)
+    const textPages = off.size || lapped.size ? [readWithout([...off, ...lapped])] : [pc.getTextPage()]
+    if (lapped.size) textPages.push(readWithout(texts.filter((obj) => !lapped.has(obj))))
+    let tp = 0
+    let count = 0
     const styles = new Map<number, FontStyle>()
     const fragments: PageLayout['fragments'] = []
     // Text reads upright on screen when it's turned back against the page's own turn (PDFium
@@ -2924,224 +2935,230 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     }
     // Every upright character, for reading the formulas among them (`pdf_docx/math.rs`).
     const glyphs: MathGlyphs | undefined = math ? { fonts: [], chars: [] } : undefined
-    for (let i = 0; i < count; i++) {
-      let code = mod.FPDFText_GetUnicode(tp, i)
-      // Older math fonts have signs where text has spaces and line ends.
-      const sign = !!glyphs && code <= 32 && !mod.FPDFText_IsGenerated(tp, i) && mathFont(textStyle(mod.FPDFText_GetTextObject(tp, i)).name ?? '')
-      let low = ''
-      if (glyphs && code >= 0xfe00 && code <= 0xfe0f) continue
-      if (glyphs && code >= 0xd800 && code < 0xdc00 && i + 1 < count) {
-        const next = mod.FPDFText_GetUnicode(tp, i + 1)
-        if (next >= 0xdc00 && next < 0xe000) {
-          code = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00)
-          low = '*'
-        }
-      }
-      if (sign) {
-        // (Below.)
-      } else if (code === 13 || code === 10 || code === 32 || code === 0xa0 || code === 9 || code === 0x3000) {
-        pendingSpace = true
-        if ((code === 32 || code === 0xa0 || code === 9 || code === 0x3000) && !mod.FPDFText_IsGenerated(tp, i)) {
-          realSpace = true
-        }
-        continue
-      }
-      // PDFium reports a hyphen that ends a line as 2: a word broken across lines, or a hyphenated one.
-      if (!sign && (code === 0xfffe || code === 0xfffd || code === 0xfeff || (code < 0x20 && code !== 2) || (code >= 0x7f && code < 0xa0))) continue
-      const ch = sign ? '\ufffd' : code === 2 ? '-' : String.fromCodePoint(code)
-      if (low) i++
-      if (/\s/.test(ch)) {
-        pendingSpace = true
-        if (!mod.FPDFText_IsGenerated(tp, i)) realSpace = true
-        continue
-      }
-      if (!mod.FPDFText_GetLooseCharBox(tp, i, rect)) continue
-      const [l, t, r, b] = [getF(rect), getF(rect + 4), getF(rect + 8), getF(rect + 12)]
-      if (!(r > l && t > b)) continue
-      const box = displayBox(p, l, b, r, t)
-      if (box.x > p.size.width || box.y > p.size.height || box.x + box.w < 0 || box.y + box.h < 0) continue
-      let angle = mod.FPDFText_GetCharAngle(tp, i)
-      let slant = false
-      // PDFium goes by how the letters stand, so slanted ones on a level line look turned to it.
-      if (angle > 0.001 && mod.FPDFText_GetMatrix(tp, i, matrix)) {
-        const [a, b] = [getF(matrix), getF(matrix + 4)]
-        const line = (Math.atan2(-b, a) + 2 * Math.PI) % (2 * Math.PI)
-        const off = Math.abs(line - angle)
-        if (a || b) {
-          slant = Math.min(off, 2 * Math.PI - off) > 0.05
-          if (slant) angle = line
-        }
-      }
-      const turn = angle >= 0 ? (((angle - upright) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI) : 0
-      const isUpright = Math.min(turn, 2 * Math.PI - turn) <= 0.2
-      let angleDeg = 0
-      if (!isUpright) {
-        const deg = Math.round((turn * 180) / Math.PI) % 360
-        angleDeg = Math.abs(deg - 90) <= 5 ? 90 : Math.abs(deg - 180) <= 5 ? 180 : Math.abs(deg - 270) <= 5 ? 270 : deg
-      }
-      let ox = box.x
-      let oy = box.y + box.h * 0.8
-      if (mod.FPDFText_GetCharOrigin(tp, i, point, point + 8)) {
-        const pt = internals.convertPagePointToDevicePoint(doc!, p, { x: getD(point), y: getD(point + 8) })
-        ox = pt.x
-        oy = pt.y
-      }
-      const baseline = oy
-      // Project rotated characters onto their reading axis (cos, sin) and baseline normal (-sin, cos).
-      // PDFium's char angle is clockwise in display space: 270 deg (3pi/2) reads upward (-y), 90 deg reads downward (+y).
-      let rotBase = 0
-      let advStart = 0
-      let advEnd = 0
-      if (!isUpright) {
-        const cos = Math.cos(turn)
-        const sin = Math.sin(turn)
-        rotBase = -ox * sin + oy * cos
-        const c0 = box.x * cos + box.y * sin
-        const c1 = (box.x + box.w) * cos + box.y * sin
-        const c2 = box.x * cos + (box.y + box.h) * sin
-        const c3 = (box.x + box.w) * cos + (box.y + box.h) * sin
-        advStart = Math.min(c0, c1, c2, c3)
-        advEnd = Math.max(c0, c1, c2, c3)
-      }
-      // The font's size is set before the text's matrix scales it (Word writes size 1, scaled 12 times).
-      const obj = mod.FPDFText_GetTextObject(tp, i)
-      if (partly.size && partly.get(obj)?.(box)) continue
-      if (obj !== sizeOf || !obj) {
-        sizeOf = obj
-        setSize = mod.FPDFText_GetFontSize(tp, i)
-        if (mod.FPDFText_GetMatrix(tp, i, matrix)) {
-          const scale = Math.hypot(getF(matrix + 8), getF(matrix + 12))
-          if (scale > 0) setSize *= scale
-        }
-      }
-      let size = setSize
-      const thick = isUpright ? box.h : Math.abs(Math.sin(turn)) > 0.5 ? box.w : box.h
-      let style = styles.get(obj)
-      if (!style) styles.set(obj, (style = textStyle(obj)))
-      const drawn = size < 2 ? drawnSize(obj) : 0
-      if (drawn >= thick * 0.3) size = drawn
-      // (The boxes of a math font's signs are as high as its tallest ones.)
-      else if (!(size > 0) || (!(glyphs && style.math) && (size > thick * 3 || size < thick * 0.4))) size = thick / 1.2
-      if (slant && !style.italic) style = { ...style, italic: true }
-      if (obj !== lookOf || !obj) {
-        lookOf = obj
-        color = undefined
-        if (!style.invisible && mod.FPDFText_GetFillColor(tp, i, rgba, rgba + 4, rgba + 8, rgba + 12)) {
-          const [cr, cg, cb, alpha] = [0, 4, 8, 12].map((o) => mod.pdfium.getValue(rgba + o, 'i32') & 0xff)
-          // (See-through text is as light as it looks on paper.)
-          const [r, g, b] = [cr, cg, cb].map((v) => Math.round(255 - ((255 - v) * alpha) / 255))
-          color = ((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1).toUpperCase()
-        }
-      }
-      let glyph = -1
-      if (glyphs && isUpright && !style.invisible && mod.FPDFText_GetCharBox(tp, i, ink, ink + 8, ink + 16, ink + 24)) {
-        const [left, right, bottom, top] = [0, 8, 16, 24].map((o) => getD(ink + o))
-        const b = displayBox(p, left, bottom, right, top)
-        let font = glyphs.fonts.indexOf(style.name ?? '')
-        if (font < 0) font = glyphs.fonts.push(style.name ?? '') - 1
-        glyph = glyphs.chars.length / 9
-        for (const v of [b.x, b.y, b.x + b.w, b.y + b.h, ox, oy, size]) glyphs.chars.push(Math.round(v * 1000) / 1000)
-        glyphs.chars.push(code, font)
-      }
-      const cx = box.x + box.w / 2
-      const cy = box.y + box.h / 2
-      const link = links.find((k) => cx >= k.box.x && cx <= k.box.x + k.box.w && cy >= k.box.y && cy <= k.box.y + k.box.h)?.url
-      const spanKey = `${style.font}|${style.bold}|${style.italic}|${color}|${link}`
-      const isRtl = RTL_CHAR.test(ch)
-      let joined = false
-      if (frag) {
-        const f: Building = frag
-        const s = Math.max(f.size, size)
-        const angleDiff = Math.abs(f.angle - angleDeg)
-        const sameAngle = f.angle === angleDeg || (f.angle !== 0 && angleDeg !== 0 && Math.min(angleDiff, 360 - angleDiff) <= 6)
-        if (sameAngle && f.invisible === style.invisible) {
-          let canJoin = false
-          let gap = 0
-          let ligature = false
-          if (angleDeg === 0) {
-            const sameLine = Math.abs(baseline - f.baseline) < 0.35 * s || (cy > f.y0 && cy < f.y1)
-            ligature = Math.abs(box.x - f.lastLeft) < box.h * 0.05 && Math.abs(box.x + box.w - f.lastRight) < box.h * 0.05
-            const forward = box.x >= f.lastRight - 0.5 * s && box.x - f.lastRight < 0.8 * s
-            const backward = box.x + box.w <= f.lastLeft + 0.5 * s && f.lastLeft - (box.x + box.w) < 0.8 * s
-            const rtlFlow = f.rtl ? backward || (LTR_CHAR.test(ch) && forward) : forward || (isRtl && backward)
-            if (sameLine && (ligature || rtlFlow)) {
-              canJoin = true
-              gap = ligature ? 0 : backward && (f.rtl || isRtl) ? f.lastLeft - (box.x + box.w) : box.x - f.lastRight
-            }
-          } else {
-            const sameLine = Math.abs(rotBase - f.rotBase) < 0.4 * s
-            const forward = advStart >= f.lastAdvEnd - 0.5 * s && advStart - f.lastAdvEnd < 0.9 * s
-            if (sameLine && forward) {
-              canJoin = true
-              gap = advStart - f.lastAdvEnd
-            }
-          }
-          if (canJoin) {
-            joined = true
-            let span = f.spans[f.spans.length - 1]
-            const shifted = angleDeg === 0 && Math.abs(baseline - span.baseline) > 0.15 * s
-            if (span.text && (spanKey !== f.key || Math.abs(size - span.size) > 0.25 || shifted)) {
-              span = { text: '', x: box.x, w: 0, baseline, size, font: style.font, serif: style.serif, mono: style.mono, bold: style.bold, italic: style.italic, color, link, ...(glyphs ? { g: [] } : {}) }
-              f.spans.push(span)
-              f.key = spanKey
-            }
-            const prev = f.spans.length > 1 && !span.text ? f.spans[f.spans.length - 2] : span
-            // PDFium inserts synthetic line breaks between characters of rotated text; on rotated
-            // fragments, only insert a space for real stream spaces or a geometric word gap.
-            const wantSpace = angleDeg === 0 ? pendingSpace || gap > 0.25 * s : realSpace || gap > 0.22 * s
-            if (!ligature && wantSpace && !/\s$/.test(prev.text)) {
-              span.text = span.text ? `${span.text} ` : ' '
-              span.g?.push(-1)
-            }
-            // (Text drawn twice to look bold is said once. Two letters of one shape, as in `ff`, are both there.)
-            if (!ligature || obj === f.lastObj || !span.text.endsWith(ch)) {
-              span.text += ch
-              span.g?.push(glyph)
-            }
-            const right = Math.max(span.x + span.w, box.x + box.w)
-            span.x = Math.min(span.x, box.x)
-            span.w = right - span.x
-            f.x0 = Math.min(f.x0, box.x)
-            f.y0 = Math.min(f.y0, box.y)
-            f.x1 = Math.max(f.x1, box.x + box.w)
-            f.y1 = Math.max(f.y1, box.y + box.h)
-            if (size > f.size + 0.25) {
-              f.size = size
-              f.baseline = baseline
-            }
-            if (!f.rtl && isRtl && !f.spans.some((sp) => LTR_CHAR.test(sp.text))) f.rtl = true
-            f.lastLeft = box.x
-            f.lastRight = box.x + box.w
-            f.lastObj = obj
-            f.lastAdvEnd = advEnd
+    for (const read of textPages) {
+      tp = read
+      count = mod.FPDFText_CountChars(tp)
+      heights = undefined
+      pendingSpace = realSpace = false
+      for (let i = 0; i < count; i++) {
+        let code = mod.FPDFText_GetUnicode(tp, i)
+        // Older math fonts have signs where text has spaces and line ends.
+        const sign = !!glyphs && code <= 32 && !mod.FPDFText_IsGenerated(tp, i) && mathFont(textStyle(mod.FPDFText_GetTextObject(tp, i)).name ?? '')
+        let low = ''
+        if (glyphs && code >= 0xfe00 && code <= 0xfe0f) continue
+        if (glyphs && code >= 0xd800 && code < 0xdc00 && i + 1 < count) {
+          const next = mod.FPDFText_GetUnicode(tp, i + 1)
+          if (next >= 0xdc00 && next < 0xe000) {
+            code = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00)
+            low = '*'
           }
         }
-      }
-      if (!joined) {
-        flush()
-        frag = {
-          x0: box.x,
-          y0: box.y,
-          x1: box.x + box.w,
-          y1: box.y + box.h,
-          baseline,
-          size,
-          rtl: isRtl,
-          spans: [{ text: ch, x: box.x, w: box.w, baseline, size, font: style.font, serif: style.serif, mono: style.mono, bold: style.bold, italic: style.italic, color, link, ...(glyphs ? { g: [glyph] } : {}) }],
-          lastLeft: box.x,
-          lastRight: box.x + box.w,
-          lastObj: obj,
-          key: spanKey,
-          invisible: style.invisible,
-          angle: angleDeg,
-          rotBase,
-          lastAdvEnd: advEnd,
+        if (sign) {
+          // (Below.)
+        } else if (code === 13 || code === 10 || code === 32 || code === 0xa0 || code === 9 || code === 0x3000) {
+          pendingSpace = true
+          if ((code === 32 || code === 0xa0 || code === 9 || code === 0x3000) && !mod.FPDFText_IsGenerated(tp, i)) {
+            realSpace = true
+          }
+          continue
         }
+        // PDFium reports a hyphen that ends a line as 2: a word broken across lines, or a hyphenated one.
+        if (!sign && (code === 0xfffe || code === 0xfffd || code === 0xfeff || (code < 0x20 && code !== 2) || (code >= 0x7f && code < 0xa0))) continue
+        const ch = sign ? '\ufffd' : code === 2 ? '-' : String.fromCodePoint(code)
+        if (low) i++
+        if (/\s/.test(ch)) {
+          pendingSpace = true
+          if (!mod.FPDFText_IsGenerated(tp, i)) realSpace = true
+          continue
+        }
+        if (!mod.FPDFText_GetLooseCharBox(tp, i, rect)) continue
+        const [l, t, r, b] = [getF(rect), getF(rect + 4), getF(rect + 8), getF(rect + 12)]
+        if (!(r > l && t > b)) continue
+        const box = displayBox(p, l, b, r, t)
+        if (box.x > p.size.width || box.y > p.size.height || box.x + box.w < 0 || box.y + box.h < 0) continue
+        let angle = mod.FPDFText_GetCharAngle(tp, i)
+        let slant = false
+        // PDFium goes by how the letters stand, so slanted ones on a level line look turned to it.
+        if (angle > 0.001 && mod.FPDFText_GetMatrix(tp, i, matrix)) {
+          const [a, b] = [getF(matrix), getF(matrix + 4)]
+          const line = (Math.atan2(-b, a) + 2 * Math.PI) % (2 * Math.PI)
+          const off = Math.abs(line - angle)
+          if (a || b) {
+            slant = Math.min(off, 2 * Math.PI - off) > 0.05
+            if (slant) angle = line
+          }
+        }
+        const turn = angle >= 0 ? (((angle - upright) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI) : 0
+        const isUpright = Math.min(turn, 2 * Math.PI - turn) <= 0.2
+        let angleDeg = 0
+        if (!isUpright) {
+          const deg = Math.round((turn * 180) / Math.PI) % 360
+          angleDeg = Math.abs(deg - 90) <= 5 ? 90 : Math.abs(deg - 180) <= 5 ? 180 : Math.abs(deg - 270) <= 5 ? 270 : deg
+        }
+        let ox = box.x
+        let oy = box.y + box.h * 0.8
+        if (mod.FPDFText_GetCharOrigin(tp, i, point, point + 8)) {
+          const pt = internals.convertPagePointToDevicePoint(doc!, p, { x: getD(point), y: getD(point + 8) })
+          ox = pt.x
+          oy = pt.y
+        }
+        const baseline = oy
+        // Project rotated characters onto their reading axis (cos, sin) and baseline normal (-sin, cos).
+        // PDFium's char angle is clockwise in display space: 270 deg (3pi/2) reads upward (-y), 90 deg reads downward (+y).
+        let rotBase = 0
+        let advStart = 0
+        let advEnd = 0
+        if (!isUpright) {
+          const cos = Math.cos(turn)
+          const sin = Math.sin(turn)
+          rotBase = -ox * sin + oy * cos
+          const c0 = box.x * cos + box.y * sin
+          const c1 = (box.x + box.w) * cos + box.y * sin
+          const c2 = box.x * cos + (box.y + box.h) * sin
+          const c3 = (box.x + box.w) * cos + (box.y + box.h) * sin
+          advStart = Math.min(c0, c1, c2, c3)
+          advEnd = Math.max(c0, c1, c2, c3)
+        }
+        // The font's size is set before the text's matrix scales it (Word writes size 1, scaled 12 times).
+        const obj = mod.FPDFText_GetTextObject(tp, i)
+        if (partly.size && partly.get(obj)?.(box)) continue
+        if (obj !== sizeOf || !obj) {
+          sizeOf = obj
+          setSize = mod.FPDFText_GetFontSize(tp, i)
+          if (mod.FPDFText_GetMatrix(tp, i, matrix)) {
+            const scale = Math.hypot(getF(matrix + 8), getF(matrix + 12))
+            if (scale > 0) setSize *= scale
+          }
+        }
+        let size = setSize
+        const thick = isUpright ? box.h : Math.abs(Math.sin(turn)) > 0.5 ? box.w : box.h
+        let style = styles.get(obj)
+        if (!style) styles.set(obj, (style = textStyle(obj)))
+        const drawn = size < 2 ? drawnSize(obj) : 0
+        if (drawn >= thick * 0.3) size = drawn
+        // (The boxes of a math font's signs are as high as its tallest ones.)
+        else if (!(size > 0) || (!(glyphs && style.math) && (size > thick * 3 || size < thick * 0.4))) size = thick / 1.2
+        if (slant && !style.italic) style = { ...style, italic: true }
+        if (obj !== lookOf || !obj) {
+          lookOf = obj
+          color = undefined
+          if (!style.invisible && mod.FPDFText_GetFillColor(tp, i, rgba, rgba + 4, rgba + 8, rgba + 12)) {
+            const [cr, cg, cb, alpha] = [0, 4, 8, 12].map((o) => mod.pdfium.getValue(rgba + o, 'i32') & 0xff)
+            // (See-through text is as light as it looks on paper.)
+            const [r, g, b] = [cr, cg, cb].map((v) => Math.round(255 - ((255 - v) * alpha) / 255))
+            color = ((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1).toUpperCase()
+          }
+        }
+        let glyph = -1
+        if (glyphs && isUpright && !style.invisible && mod.FPDFText_GetCharBox(tp, i, ink, ink + 8, ink + 16, ink + 24)) {
+          const [left, right, bottom, top] = [0, 8, 16, 24].map((o) => getD(ink + o))
+          const b = displayBox(p, left, bottom, right, top)
+          let font = glyphs.fonts.indexOf(style.name ?? '')
+          if (font < 0) font = glyphs.fonts.push(style.name ?? '') - 1
+          glyph = glyphs.chars.length / 9
+          for (const v of [b.x, b.y, b.x + b.w, b.y + b.h, ox, oy, size]) glyphs.chars.push(Math.round(v * 1000) / 1000)
+          glyphs.chars.push(code, font)
+        }
+        const cx = box.x + box.w / 2
+        const cy = box.y + box.h / 2
+        const link = links.find((k) => cx >= k.box.x && cx <= k.box.x + k.box.w && cy >= k.box.y && cy <= k.box.y + k.box.h)?.url
+        const spanKey = `${style.font}|${style.bold}|${style.italic}|${color}|${link}`
+        const isRtl = RTL_CHAR.test(ch)
+        let joined = false
+        if (frag) {
+          const f: Building = frag
+          const s = Math.max(f.size, size)
+          const angleDiff = Math.abs(f.angle - angleDeg)
+          const sameAngle = f.angle === angleDeg || (f.angle !== 0 && angleDeg !== 0 && Math.min(angleDiff, 360 - angleDiff) <= 6)
+          if (sameAngle && f.invisible === style.invisible) {
+            let canJoin = false
+            let gap = 0
+            let ligature = false
+            if (angleDeg === 0) {
+              const sameLine = Math.abs(baseline - f.baseline) < 0.35 * s || (cy > f.y0 && cy < f.y1)
+              ligature = Math.abs(box.x - f.lastLeft) < box.h * 0.05 && Math.abs(box.x + box.w - f.lastRight) < box.h * 0.05
+              const forward = box.x >= f.lastRight - 0.5 * s && box.x - f.lastRight < 0.8 * s
+              const backward = box.x + box.w <= f.lastLeft + 0.5 * s && f.lastLeft - (box.x + box.w) < 0.8 * s
+              const rtlFlow = f.rtl ? backward || (LTR_CHAR.test(ch) && forward) : forward || (isRtl && backward)
+              if (sameLine && (ligature || rtlFlow)) {
+                canJoin = true
+                gap = ligature ? 0 : backward && (f.rtl || isRtl) ? f.lastLeft - (box.x + box.w) : box.x - f.lastRight
+              }
+            } else {
+              const sameLine = Math.abs(rotBase - f.rotBase) < 0.4 * s
+              const forward = advStart >= f.lastAdvEnd - 0.5 * s && advStart - f.lastAdvEnd < 0.9 * s
+              if (sameLine && forward) {
+                canJoin = true
+                gap = advStart - f.lastAdvEnd
+              }
+            }
+            if (canJoin) {
+              joined = true
+              let span = f.spans[f.spans.length - 1]
+              const shifted = angleDeg === 0 && Math.abs(baseline - span.baseline) > 0.15 * s
+              if (span.text && (spanKey !== f.key || Math.abs(size - span.size) > 0.25 || shifted)) {
+                span = { text: '', x: box.x, w: 0, baseline, size, font: style.font, serif: style.serif, mono: style.mono, bold: style.bold, italic: style.italic, color, link, ...(glyphs ? { g: [] } : {}) }
+                f.spans.push(span)
+                f.key = spanKey
+              }
+              const prev = f.spans.length > 1 && !span.text ? f.spans[f.spans.length - 2] : span
+              // PDFium inserts synthetic line breaks between characters of rotated text; on rotated
+              // fragments, only insert a space for real stream spaces or a geometric word gap.
+              const wantSpace = angleDeg === 0 ? pendingSpace || gap > 0.25 * s : realSpace || gap > 0.22 * s
+              if (!ligature && wantSpace && !/\s$/.test(prev.text)) {
+                span.text = span.text ? `${span.text} ` : ' '
+                span.g?.push(-1)
+              }
+              // (Text drawn twice to look bold is said once. Two letters of one shape, as in `ff`, are both there.)
+              if (!ligature || obj === f.lastObj || !span.text.endsWith(ch)) {
+                span.text += ch
+                span.g?.push(glyph)
+              }
+              const right = Math.max(span.x + span.w, box.x + box.w)
+              span.x = Math.min(span.x, box.x)
+              span.w = right - span.x
+              f.x0 = Math.min(f.x0, box.x)
+              f.y0 = Math.min(f.y0, box.y)
+              f.x1 = Math.max(f.x1, box.x + box.w)
+              f.y1 = Math.max(f.y1, box.y + box.h)
+              if (size > f.size + 0.25) {
+                f.size = size
+                f.baseline = baseline
+              }
+              if (!f.rtl && isRtl && !f.spans.some((sp) => LTR_CHAR.test(sp.text))) f.rtl = true
+              f.lastLeft = box.x
+              f.lastRight = box.x + box.w
+              f.lastObj = obj
+              f.lastAdvEnd = advEnd
+            }
+          }
+        }
+        if (!joined) {
+          flush()
+          frag = {
+            x0: box.x,
+            y0: box.y,
+            x1: box.x + box.w,
+            y1: box.y + box.h,
+            baseline,
+            size,
+            rtl: isRtl,
+            spans: [{ text: ch, x: box.x, w: box.w, baseline, size, font: style.font, serif: style.serif, mono: style.mono, bold: style.bold, italic: style.italic, color, link, ...(glyphs ? { g: [glyph] } : {}) }],
+            lastLeft: box.x,
+            lastRight: box.x + box.w,
+            lastObj: obj,
+            key: spanKey,
+            invisible: style.invisible,
+            angle: angleDeg,
+            rotBase,
+            lastAdvEnd: advEnd,
+          }
+        }
+        pendingSpace = false
+        realSpace = false
       }
-      pendingSpace = false
-      realSpace = false
+      flush()
     }
-    flush()
 
     // Words drawn unseen are a scan's, read off it, when they're over one: a picture (in strips, or not) of a
     // good part of the page, or a smaller one, such as a receipt, that shows something where they are.
@@ -3401,8 +3418,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     }
     return { width: p.size.width, height: p.size.height, fragments, pictures: out, rules, boxes, paint, glyphs, ...(fields.length ? { fields } : {}), ...(notes.length ? { notes } : {}) }
   } finally {
-    if (ownText) mod.FPDFText_ClosePage(ownText)
-    for (const obj of switchedOff) mod.FPDFPageObj_SetIsActive(obj, true)
+    for (const read of ownTexts) mod.FPDFText_ClosePage(read)
     free(ink)
     free(rect)
     free(point)
