@@ -1,0 +1,50 @@
+/* Motion paths over the slide being edited (AnimationsOverlay.tsx), in the colors of a selected shape's box. */
+.motion-paths {
+  position: absolute;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.motion-paths.drawing {
+  pointer-events: auto;
+  cursor: crosshair;
+}
+
+.motion-line {
+  fill: none;
+  stroke: var(--pptx-selection, var(--accent));
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
+  opacity: 0.6;
+}
+
+.motion-path.picked .motion-line {
+  opacity: 1;
+}
+
+.motion-grab {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 11;
+  pointer-events: stroke;
+  cursor: move;
+}
+
+.motion-lever {
+  stroke: var(--pptx-selection, var(--accent));
+  opacity: 0.5;
+}
+
+.motion-point,
+.motion-handle {
+  fill: #fff;
+  stroke: var(--pptx-selection, var(--accent));
+  stroke-width: 1.5;
+  pointer-events: auto;
+  cursor: move;
+}
+
+.motion-point.still {
+  fill: var(--pptx-selection, var(--accent));
+  pointer-events: none;
+}

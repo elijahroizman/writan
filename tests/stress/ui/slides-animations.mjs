@@ -19,10 +19,12 @@ const effect = (spid, cls, preset, subtype, nodeType, dur, para) =>
 const group = (delay, ...effects) => `<p:par>${ctn(++n, 'fill="hold"', `${at(delay)}<p:childTnLst>${effects.join('')}</p:childTnLst>`)}</p:par>`
 const click = (...groups) => `<p:par>${ctn(++n, 'fill="hold"', `${at('indefinite')}<p:childTnLst>${groups.join('')}</p:childTnLst>`)}</p:par>`
 // Click 1 fades in box 2, then box 3 flies up after it; click 2 fades box 4 out; clicks 3 and 4
-// build list 20 a paragraph at a time. Clicking box 6 fades box 7 in through its own trigger sequence.
+// build list 20 a paragraph at a time. Clicking box 30 fades box 31 in through its own trigger sequence, and a
+// second click fades it out.
 const trigger =
   `<p:seq concurrent="1" nextAc="seek">${ctn(++n, 'dur="indefinite" nodeType="interactiveSeq"', `<p:stCondLst><p:cond evt="onClick" delay="0"><p:tgtEl><p:spTgt spid="30"/></p:tgtEl></p:cond></p:stCondLst><p:childTnLst>` +
     click(group(0, effect(31, 'entr', 10, 0, 'clickEffect', 350))) +
+    click(group(0, effect(31, 'exit', 10, 0, 'clickEffect', 200))) +
     `</p:childTnLst>`)}</p:seq>`
 const timing =
   `<p:timing><p:tnLst><p:par>${ctn(1, 'dur="indefinite" restart="never" nodeType="tmRoot"', `<p:childTnLst><p:seq concurrent="1" nextAc="seek">${ctn(2, 'dur="indefinite" nodeType="mainSeq"', `<p:childTnLst>` +
@@ -99,6 +101,10 @@ try {
   await page.waitForTimeout(500)
   t = await triggerState()
   check('the triggered animation holds its final state', same(t.shown, [30, 31]) && !t.animating, JSON.stringify(t))
+  await page.mouse.click(triggerPoint.x, triggerPoint.y)
+  await page.waitForTimeout(500)
+  t = await triggerState()
+  check('another click on it plays the next one it starts', same(t.shown, [30]) && !t.animating, JSON.stringify(t))
   // Box 2 has a link, but while it's hidden a click on it plays the next step instead.
   const hiddenBox = await page.evaluate(() => {
     const r = [...document.querySelectorAll('.present .slide-surface')].at(-1).querySelector(':scope > [data-id="2"]').getBoundingClientRect()

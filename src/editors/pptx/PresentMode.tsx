@@ -9,13 +9,12 @@ import { SlideSwap } from './SlideSwap'
 import type { Element, SlideInfo, SlidesEngine } from '../../engine/slides/engine'
 import { parseVideoLink } from './video'
 import { VideoFrame } from './VideoFrame'
-import type { AnimationStep } from '../../engine/slides/engine'
 import { Steps } from './Steps'
 import type { Audience } from './audience'
 import { openAudience } from './audience'
 import { Presenter, type PresenterSlide, type TimerRun } from './Presenter'
 import { pressedShortcut } from '../../state/shortcuts'
-import { NO_STEPS, hiddenAfter, stepBack, stepDuration } from './animations'
+import { NOTHING, hiddenAfter, slideSteps, stepBack, stepDuration, type AnimationStep, type SlideSteps } from './animations/steps'
 
 const resolveDuration = (slide: SlideInfo | undefined) => resolveTransitionDurationMs(slide?.transition)
 
@@ -117,14 +116,8 @@ export function PresentMode({
     setBuild({ done: 0, play: false })
     setPlayedTriggers(liveId ? (triggerCacheRef.current.get(liveId) ?? []).filter(({ afterDone }) => afterDone <= 0) : [])
   }, [current?.s.id, target.id, target.fallbackPos, pos])
-  // Stabilize animation arrays across order-only slide list updates so Steps does not replay.
-  const stepsJson = current?.s.animations?.length ? JSON.stringify(current.s.animations) : ''
-  const steps = useMemo<readonly AnimationStep[]>(() => (stepsJson ? (JSON.parse(stepsJson) as AnimationStep[]) : NO_STEPS), [stepsJson])
-  const triggerStepsJson = current?.s.triggeredAnimations?.length ? JSON.stringify(current.s.triggeredAnimations) : ''
-  const triggerSteps = useMemo<readonly AnimationStep[]>(
-    () => (triggerStepsJson ? (JSON.parse(triggerStepsJson) as AnimationStep[]) : NO_STEPS),
-    [triggerStepsJson],
-  )
+  // The engine keeps a slide's animations the same objects while they are, so Steps doesn't replay.
+  const { main: steps, triggered: triggerSteps } = useSteps(engine, current?.i)
   const playedTriggerSteps = playedTriggers.map(({ at }) => triggerSteps[at]).filter((step): step is AnimationStep => !!step)
   // Played triggers stay where their click happened in the main build; pending ones still hide
   // their entrance targets without taking clicks of their own.
@@ -163,9 +156,9 @@ export function PresentMode({
       setSwap((s) => ({ fromId: delta > 0 ? (current?.s.id ?? null) : null, run: s.run + 1 }))
       setTarget({ id: order[next].s.id, fallbackPos: next })
       // Going back shows the slide before as it was left.
-      setBuild({ done: delta > 0 ? 0 : (order[next].s.animations?.length ?? 0), play: false })
+      setBuild({ done: delta > 0 ? 0 : slideSteps(engine.animations(order[next].i)).main.length, play: false })
     },
-    [order, pos, build.done, steps, current?.s, playedTriggers],
+    [engine, order, pos, build.done, steps, current?.s, playedTriggers],
   )
   const jump = useCallback(
     (next: number) => {
@@ -218,6 +211,7 @@ export function PresentMode({
   }, [])
 
   const outgoing = swap.fromId && swap.fromId !== current?.s.id ? order.find(({ s }) => s.id === swap.fromId) : undefined
+  const outgoingSteps = useSteps(engine, outgoing?.i).main
   // The time until what's playing has finished: the step that just played, or the transition.
   const settling = build.play ? stepDuration(playbackSteps[playbackDone - 1]) : build.done === 0 && outgoing ? resolveDuration(current?.s) : 0
 
@@ -335,11 +329,15 @@ export function PresentMode({
       }
       return
     }
-    const triggers = new Map(triggerSteps.flatMap((step, at) => (step.trigger == null ? [] : [[String(step.trigger), at]])))
+    // Each click on a shape plays the next thing it starts.
+    const triggers = new Map<string, number>()
+    triggerSteps.forEach((step, at) => {
+      if (step.trigger != null && !triggers.has(step.trigger) && !playedTriggers.some((played) => played.at === at)) triggers.set(step.trigger, at)
+    })
     const triggerHit = triggerAt(elements, x, y, hidden, new Set(triggers.keys()))
     if (triggerHit) {
       const at = triggers.get(triggerHit.id)
-      if (at == null || playedTriggers.some((played) => played.at === at)) return
+      if (at == null) return
       setPlayedTriggers([...playedTriggers, { at, afterDone: build.done }])
       setBuild({ done: build.done, play: true })
       return
@@ -374,7 +372,7 @@ export function PresentMode({
             transition={current.s.transition}
             outgoing={
               outgoing && (
-                <Steps engine={engine} steps={outgoing.s.animations ?? NO_STEPS} done={outgoing.s.animations?.length ?? 0} play={false}>
+                <Steps engine={engine} steps={outgoingSteps} done={outgoingSteps.length} play={false}>
                   <SlideImage engine={engine} index={outgoing.i} revision={outgoing.s.revision} width={width} lazy={false} real />
                 </Steps>
               )
@@ -412,6 +410,12 @@ export function PresentMode({
       {audience && createPortal(stage, audience.root)}
     </>
   )
+}
+
+/** A slide's steps, the same ones while its animations are. */
+function useSteps(engine: SlidesEngine, index: number | undefined): SlideSteps {
+  const animations = index === undefined ? null : engine.animations(index)
+  return useMemo(() => (animations ? slideSteps(animations) : NOTHING), [animations])
 }
 
 /** Whether a key press goes to a text field. The editor's own hidden input isn't one. */

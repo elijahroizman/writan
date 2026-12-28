@@ -47,6 +47,8 @@ interface Props {
   frameOverlay?: { id: string; node: ReactNode } | null
   /** What the marks of the slide's comments do. Without it there are none. */
   comments?: CommentMarksProps
+  /** More over the slide, given where it is and how many screen pixels a slide pixel takes. */
+  over?: (at: { left: number; top: number; px: number }) => ReactNode
 }
 
 const NO_COMMENTS: SlideComment[] = []
@@ -65,7 +67,7 @@ const paintsShapes = () => {
   return !!(shape || table)
 }
 
-export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 40, active, onContextMenu, viewportRef, wrapperRef, onPixelScale, onOpenFrame, frameOverlay, comments }: Props) {
+export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 40, active, onContextMenu, viewportRef, wrapperRef, onPixelScale, onOpenFrame, frameOverlay, comments, over }: Props) {
   const viewport = useRef<HTMLDivElement | null>(null)
   const slideRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -647,6 +649,7 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
         {comments && canvasState.slideId && canvasState.comments.length > 0 && (
           <CommentMarks {...comments} engine={engine} slide={canvasState.slideId} list={canvasState.comments} elements={canvasState.elements} px={px} left={left} top={top} revision={slideRev} />
         )}
+        {over?.({ left, top, px })}
         {frameOverlay && overFrame && (
           <div className="sc-frame-overlay" style={{ left: left + overFrame.x * px, top: top + overFrame.y * px, width: overFrame.width * px, height: overFrame.height * px, rotate: `${overFrame.rotation}deg` }}>
             {frameOverlay.node}

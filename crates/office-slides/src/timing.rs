@@ -1,0 +1,1086 @@
+//! A slide's animations as people think of them: one list of effects in the order they play, each starting on
+//! a click, with the one before it or after it, and a list like it for each shape whose click starts some.
+//!
+//! PowerPoint keeps them in `p:timing` as time nodes in time nodes: a sequence holds what each click starts,
+//! that holds what starts together, and that the effects. [`Timing::read`] takes it apart, keeping each effect
+//! as it is, and [`Timing::write`] puts it together again, with the delays and ids that follow from the list.
+//! What an effect does is its own markup, which whoever adds one gives ([`Op::Add`]), so there's no list of
+//! kinds here: that and the player are in `src/editors/pptx/animations`.
+
+use std::collections::{HashMap, HashSet};
+
+use office_core::model::{Frame, FrameContent, Slide};
+use office_core::xml::{ns, parse_element, Element, Node};
+use office_engine::merge;
+use serde::{Deserialize, Serialize};
+
+const P: &str = ns::P;
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Start {
+    #[default]
+    Click,
+    With,
+    After,
+}
+
+/// One effect: its `p:par`.
+#[derive(Clone, Debug)]
+pub struct Fx {
+    pub start: Start,
+    el: Element,
+}
+
+/// The effects one kind of click plays: anywhere on the slide, or on the shape `trigger`.
+#[derive(Clone, Debug)]
+pub struct Sequence {
+    pub trigger: Option<u32>,
+    pub effects: Vec<Fx>,
+    /// Its `p:seq`, without them. None for a new one.
+    shell: Option<Element>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Timing {
+    /// The slide's own first, when it has any.
+    pub sequences: Vec<Sequence>,
+    /// The rest of it: what plays media, the build list, extensions.
+    shell: Option<Element>,
+}
+
+fn p(local: &str) -> Element {
+    Element::new(P, local)
+}
+
+fn number(el: &Element, name: &str) -> Option<u32> {
+    el.attr(name)?.parse().ok()
+}
+
+/// The `p:cTn` of a time node: its own, or its behavior's.
+fn ctn(el: &Element) -> Option<&Element> {
+    el.child(P, "cTn").or_else(|| el.child(P, "cBhvr")?.child(P, "cTn")).or_else(|| el.child(P, "cMediaNode")?.child(P, "cTn"))
+}
+
+fn ctn_mut(el: &mut Element) -> Option<&mut Element> {
+    if el.child(P, "cTn").is_some() {
+        return el.child_mut(P, "cTn");
+    }
+    let inner = if el.child(P, "cBhvr").is_some() { "cBhvr" } else { "cMediaNode" };
+    el.child_mut(P, inner)?.child_mut(P, "cTn")
+}
+
+fn children(node: &Element) -> impl Iterator<Item = &Element> {
+    node.child(P, "childTnLst").into_iter().flat_map(Element::elements)
+}
+
+fn children_mut(node: &mut Element) -> impl Iterator<Item = &mut Element> {
+    node.child_mut(P, "childTnLst").into_iter().flat_map(Element::elements_mut)
+}
+
+fn delay(node: &Element) -> u32 {
+    let conds = node.child(P, "stCondLst").into_iter().flat_map(|l| l.children_named(P, "cond"));
+    conds.filter_map(|c| number(c, "delay")).next().unwrap_or(0)
+}
+
+fn set_delay(node: &mut Element, ms: u32) {
+    let list = p("stCondLst").with_child(p("cond").with_attr("", "delay", ms.to_string()));
+    node.place(list, NODE);
+}
+
+/// The order of what a `p:cTn` holds.
+const NODE: &[&[&str]] = &[&["stCondLst"], &["endCondLst"], &["endSync"], &["iterate"], &["childTnLst"], &["subTnLst"], &["tnLst"]];
+
+/// How long a node runs once, from when its parent starts, with its repeats.
+fn ends(node: &Element) -> u32 {
+    let own = number(node, "dur").unwrap_or_else(|| children(node).filter_map(ctn).map(ends).max().unwrap_or(0));
+    let twice = if node.attr("autoRev").is_some_and(|v| v == "1" || v == "true") { 2 } else { 1 };
+    // Until the next click, it's as long as once: what comes after it would never start.
+    let times = number(node, "repeatCount").map_or(1.0, |n| f64::from(n.max(1)) / 1000.0);
+    delay(node).saturating_add((f64::from(own.saturating_mul(twice)) * times).round() as u32)
+}
+
+fn target(el: &Element) -> Option<&Element> {
+    el.descendant(P, "spTgt")
+}
+
+impl Fx {
+    fn node(&self) -> &Element {
+        self.el.child(P, "cTn").expect("an effect is a node")
+    }
+
+    fn node_mut(&mut self) -> &mut Element {
+        self.el.child_mut(P, "cTn").expect("an effect is a node")
+    }
+
+    pub fn frame(&self) -> Option<u32> {
+        number(target(&self.el)?, "spid")
+    }
+
+    /// The first and last paragraph it's on, when it's on some of the shape's text.
+    pub fn paragraphs(&self) -> Option<(u32, u32)> {
+        let range = target(&self.el)?.path(P, &["txEl", "pRg"])?;
+        Some((number(range, "st")?, number(range, "end")?))
+    }
+
+    fn each_target(&mut self, f: &mut dyn FnMut(&mut Element)) {
+        fn walk(el: &mut Element, f: &mut dyn FnMut(&mut Element)) {
+            if el.is(P, "spTgt") {
+                return f(el);
+            }
+            el.elements_mut().for_each(|e| walk(e, f));
+        }
+        walk(&mut self.el, f);
+    }
+
+    /// Whether its text plays a word or a letter at a time, and the milliseconds from one to the next.
+    fn pieces(&self) -> Option<(Pieces, f64)> {
+        let iterate = self.node().child(P, "iterate")?;
+        let by = match iterate.attr("type") {
+            Some("lt") => Pieces::Letters,
+            Some("wd") => Pieces::Words,
+            _ => return None,
+        };
+        let val = |name: &str| iterate.child(P, name)?.attr("val")?.trim_end_matches('%').parse::<f64>().ok();
+        let gap = val("tmAbs").or_else(|| Some(val("tmPct")? / 100_000.0 * f64::from(self.length()))).unwrap_or(0.0);
+        Some((by, gap.clamp(0.0, 600_000.0)))
+    }
+
+    /// How much longer it takes than one word or letter of its text does.
+    fn spread(&self, frames: &[Frame]) -> u32 {
+        let Some((by, gap)) = self.pieces() else { return 0 };
+        let Some(frame) = self.frame().and_then(|id| frames.iter().find(|f| f.id == id)) else { return 0 };
+        let (from, to) = self.paragraphs().map_or((0, usize::MAX), |(a, b)| (a as usize, b as usize));
+        let texts = frame.paragraphs().into_iter().enumerate().filter(|(i, _)| (from..=to).contains(i)).map(|(_, p)| p.plain_text());
+        let count: usize = texts
+            .map(|t| match by {
+                Pieces::Words => t.split_whitespace().count(),
+                _ => t.chars().filter(|c| !c.is_whitespace()).count(),
+            })
+            .sum();
+        (gap * count.saturating_sub(1) as f64).round() as u32
+    }
+
+    fn put_on(&mut self, frame: u32, paragraph: Option<u32>) {
+        self.each_target(&mut |t| {
+            t.set_attr("", "spid", frame.to_string());
+            if let Some(n) = paragraph {
+                let range = p("pRg").with_attr("", "st", n.to_string()).with_attr("", "end", n.to_string());
+                t.children = vec![Node::Element(p("txEl").with_child(range))];
+            }
+        });
+    }
+
+    fn key(&self) -> (Option<u32>, Option<(u32, u32)>, String, u32) {
+        let class = self.node().attr("presetClass").unwrap_or_default().to_string();
+        (self.frame(), self.paragraphs(), class, number(self.node(), "presetID").unwrap_or(0))
+    }
+
+    fn length(&self) -> u32 {
+        children(self.node()).filter_map(ctn).map(ends).max().unwrap_or_else(|| number(self.node(), "dur").unwrap_or(0))
+    }
+
+    fn set_pieces(&mut self, by: Option<Pieces>, gap: Option<f64>) {
+        let was = self.pieces();
+        let length = f64::from(self.length().max(1));
+        let percent = gap.or_else(|| was.map(|(_, gap)| gap / length * 100.0)).unwrap_or(10.0);
+        let kind = match by.or(was.map(|(by, _)| by)) {
+            Some(Pieces::Letters) => "lt",
+            Some(Pieces::Words) => "wd",
+            _ => {
+                self.node_mut().remove_children(P, "iterate");
+                return;
+            }
+        };
+        let share = p("tmPct").with_attr("", "val", ((percent.clamp(0.0, 1000.0) * 1000.0).round() as u32).to_string());
+        self.node_mut().place(p("iterate").with_attr("", "type", kind).with_child(share), NODE);
+    }
+
+    /// Runs what it does in `ms`, all of it as much slower or faster.
+    fn set_length(&mut self, ms: u32) {
+        let was = self.length().max(1);
+        let ms = ms.clamp(1, 600_000);
+        let scaled = |v: u32| ((f64::from(v) * f64::from(ms) / f64::from(was)).round() as u32).max(1);
+        for node in children_mut(self.node_mut()).filter_map(ctn_mut) {
+            // What only shows or hides it takes a moment, and an exit does it at its very end.
+            let moment = number(node, "dur") == Some(1);
+            let at = delay(node);
+            if at > 0 {
+                set_delay(node, if moment { scaled(at + 1) - 1 } else { scaled(at) });
+            }
+            if let Some(dur) = number(node, "dur").filter(|_| !moment) {
+                node.set_attr("", "dur", scaled(dur).to_string());
+            }
+        }
+    }
+}
+
+/// How much of a text an effect plays on at a time.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Pieces {
+    Whole,
+    Words,
+    Letters,
+}
+
+/// What an effect is, for the page.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FxView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paragraphs: Option<(u32, u32)>,
+    pub class: String,
+    pub preset: u32,
+    pub subtype: u32,
+    pub start: Start,
+    pub delay_ms: u32,
+    pub duration_ms: u32,
+    /// How many times it plays, 0 for until the next click.
+    pub repeat: f64,
+    /// Set when its text plays a word or a letter at a time, with how much of one's time passes before the
+    /// next starts, in percent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pieces: Option<Pieces>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gap: Option<f64>,
+    /// How much longer all of them take than one.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub spread_ms: u32,
+    /// Where a motion path goes, as `p:animMotion` says it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Its `p:cTn`, for playing it.
+    pub markup: String,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SequenceView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<String>,
+    pub effects: Vec<FxView>,
+}
+
+impl Fx {
+    fn view(&self, frames: &[Frame]) -> FxView {
+        let node = self.node();
+        let pieces = self.pieces();
+        let motion = node.descendant(P, "animMotion");
+        FxView {
+            frame: self.frame().map(|f| f.to_string()),
+            paragraphs: self.paragraphs(),
+            class: node.attr("presetClass").unwrap_or_default().to_string(),
+            preset: number(node, "presetID").unwrap_or(0),
+            subtype: number(node, "presetSubtype").unwrap_or(0),
+            start: self.start,
+            delay_ms: delay(node),
+            duration_ms: self.length(),
+            repeat: match node.attr("repeatCount") {
+                Some("indefinite") => 0.0,
+                n => n.and_then(|n| n.parse::<f64>().ok()).map_or(1.0, |n| n / 1000.0),
+            },
+            pieces: pieces.map(|(by, _)| by),
+            gap: pieces.map(|(_, gap)| (gap / f64::from(self.length().max(1)) * 10_000.0).round() / 100.0),
+            spread_ms: self.spread(frames),
+            path: motion.and_then(|m| m.attr("path")).map(str::to_string),
+            markup: node.to_xml_string(),
+        }
+    }
+}
+
+/// A new effect, or what one becomes. `markup` is its `p:cTn`, whose behaviors each have an empty `p:spTgt`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "do", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Op {
+    /// Animates `frame`, or each of its paragraphs. After the others, or in place `at` of the sequence.
+    Add {
+        frame: u32,
+        #[serde(default)]
+        paragraphs: bool,
+        markup: String,
+        #[serde(default)]
+        start: Start,
+        #[serde(default)]
+        trigger: Option<u32>,
+        #[serde(default)]
+        at: Option<usize>,
+    },
+    /// Gives effects another look. They start when they did, and are on what they were on.
+    Replace {
+        on: Vec<Place>,
+        markup: String,
+    },
+    Set {
+        on: Vec<Place>,
+        #[serde(default)]
+        start: Option<Start>,
+        #[serde(default)]
+        delay_ms: Option<u32>,
+        #[serde(default)]
+        duration_ms: Option<u32>,
+        #[serde(default)]
+        repeat: Option<f64>,
+        /// How much of the text at a time, with the `gap` between them in percent of how long one takes.
+        #[serde(default)]
+        pieces: Option<Pieces>,
+        #[serde(default)]
+        gap: Option<f64>,
+        #[serde(default)]
+        path: Option<String>,
+    },
+    /// Has effects be on a shape as a whole, or one like the first on `each` of its paragraphs.
+    Paragraphs {
+        on: Vec<Place>,
+        each: bool,
+    },
+    /// Moves effects to place `to` among the others of the sequence.
+    Move {
+        on: Vec<Place>,
+        to: usize,
+    },
+    /// Has a click on a shape start effects, or the slide's own clicks again.
+    Trigger {
+        on: Vec<Place>,
+        trigger: Option<u32>,
+    },
+    Remove {
+        on: Vec<Place>,
+    },
+}
+
+/// An effect: its sequence, and its place there.
+pub type Place = (usize, usize);
+
+const GONE: &str = "That animation isn’t there any more";
+
+impl Timing {
+    pub fn of(slide: &Slide) -> Timing {
+        slide.origin.get().and_then(|o| o.child(P, "timing")).map(Timing::read).unwrap_or_default()
+    }
+
+    pub fn read(timing: &Element) -> Timing {
+        let mut out = Timing::default();
+        let mut shell = timing.clone();
+        let root = shell.child_mut(P, "tnLst").and_then(|l| l.child_mut(P, "par")).and_then(|p| p.child_mut(P, "cTn"));
+        if let Some(list) = root.and_then(|r| r.child_mut(P, "childTnLst")) {
+            let kept = std::mem::take(&mut list.children);
+            for n in kept {
+                let kind = |e: &Element| e.child(P, "cTn").and_then(|c| c.attr("nodeType")).map(str::to_string);
+                match n {
+                    Node::Element(e) if e.is(P, "seq") && kind(&e).is_some_and(|k| k == "mainSeq" || k == "interactiveSeq") => {
+                        out.sequences.push(Sequence::read(e));
+                    }
+                    n => list.children.push(n),
+                }
+            }
+        }
+        out.sequences.sort_by_key(|s| s.trigger.is_some());
+        out.shell = Some(shell);
+        out
+    }
+
+    pub fn views(&self, frames: &[Frame]) -> Vec<SequenceView> {
+        let view = |s: &Sequence| SequenceView {
+            trigger: s.trigger.map(|t| t.to_string()),
+            effects: s.effects.iter().map(|e| e.view(frames)).collect(),
+        };
+        self.sequences.iter().map(view).collect()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.sequences.iter().all(|s| s.effects.is_empty())
+    }
+
+    /// The timing for a slide with `frames`, or `None` when nothing's left of it.
+    pub fn write(&self, frames: &[Frame]) -> Option<Element> {
+        let media = self.shell.as_ref().and_then(|s| s.path(P, &["tnLst", "par", "cTn"])).is_some_and(|c| children(c).next().is_some());
+        if self.is_empty() && !media {
+            return None;
+        }
+        let mut timing = self.shell.clone().unwrap_or_else(|| p("timing"));
+        if timing.path(P, &["tnLst", "par", "cTn"]).is_none() {
+            let root = p("cTn").with_attr("", "id", "1").with_attr("", "dur", "indefinite").with_attr("", "restart", "never");
+            let root = root.with_attr("", "nodeType", "tmRoot");
+            timing.place(p("tnLst").with_child(p("par").with_child(root)), ORDER);
+        }
+        let mut sequences: Vec<Sequence> = self.sequences.iter().filter(|s| !s.effects.is_empty()).cloned().collect();
+        let builds = group_builds(&mut sequences, timing.child(P, "bldLst"), frames);
+        let made: Vec<Node> = sequences.into_iter().map(|s| Node::Element(s.write(frames))).collect();
+        let root = timing.child_mut(P, "tnLst")?.child_mut(P, "par")?.child_mut(P, "cTn")?;
+        if root.child(P, "childTnLst").is_none() {
+            root.place(p("childTnLst"), NODE);
+        }
+        root.child_mut(P, "childTnLst")?.children.splice(0..0, made);
+        renumber(&mut timing);
+        timing.remove_children(P, "bldLst");
+        if let Some(builds) = builds {
+            timing.place(builds, ORDER);
+        }
+        Some(timing)
+    }
+
+    fn at(&mut self, (s, i): Place) -> Result<&mut Fx, String> {
+        self.sequences.get_mut(s).and_then(|s| s.effects.get_mut(i)).ok_or_else(|| GONE.into())
+    }
+
+    /// Takes effects out, in the order they play.
+    fn take(&mut self, on: &[Place]) -> Result<Vec<Fx>, String> {
+        let mut places = on.to_vec();
+        places.sort_unstable();
+        places.dedup();
+        for &place in &places {
+            self.at(place)?;
+        }
+        let mut out: Vec<Fx> = places.iter().rev().map(|&(s, i)| self.sequences[s].effects.remove(i)).collect();
+        out.reverse();
+        Ok(out)
+    }
+
+    fn sequence(&mut self, trigger: Option<u32>) -> &mut Sequence {
+        let found = self.sequences.iter().position(|s| s.trigger == trigger);
+        let i = found.unwrap_or_else(|| {
+            let at = if trigger.is_none() { 0 } else { self.sequences.len() };
+            self.sequences.insert(at, Sequence { trigger, effects: Vec::new(), shell: None });
+            at
+        });
+        &mut self.sequences[i]
+    }
+
+    /// Changes it for a slide with `frames`. Answers the places of the effects the change was about.
+    pub fn change(&mut self, op: &Op, frames: &[Frame]) -> Result<Vec<Place>, String> {
+        let there = |id: u32| frames.iter().find(|f| f.id == id).ok_or("That shape can’t be animated on its own");
+        match op {
+            Op::Add { frame, paragraphs, markup, start, trigger, at } => {
+                let count = if *paragraphs { paragraph_count(there(*frame)?) } else { 0 };
+                if let Some(t) = trigger {
+                    there(*t)?;
+                }
+                there(*frame)?;
+                let new = |start: Start, paragraph: Option<u32>| -> Result<Fx, String> {
+                    let mut fx = Fx { start, el: p("par").with_child(checked(markup)?) };
+                    fx.put_on(*frame, paragraph);
+                    Ok(fx)
+                };
+                let made: Vec<Fx> = match count {
+                    0 => vec![new(*start, None)?],
+                    n => (0..n).map(|i| new(*start, Some(i))).collect::<Result<_, _>>()?,
+                };
+                let n = made.len();
+                let seq = self.sequence(*trigger);
+                let at = at.unwrap_or(seq.effects.len()).min(seq.effects.len());
+                seq.effects.splice(at..at, made);
+                let s = self.sequences.iter().position(|s| s.trigger == *trigger).unwrap_or(0);
+                Ok((at..at + n).map(|i| (s, i)).collect())
+            }
+            Op::Replace { on, markup } => {
+                let new = checked(markup)?;
+                for &place in on {
+                    let fx = self.at(place)?;
+                    let old = std::mem::replace(&mut fx.el, p("par").with_child(new.clone()));
+                    let was = target(&old).cloned();
+                    fx.each_target(&mut |t| {
+                        if let Some(was) = &was {
+                            *t = was.clone();
+                        }
+                    });
+                    let node = old.child(P, "cTn").expect("an effect is a node");
+                    set_delay(fx.node_mut(), delay(node));
+                    // How its text goes, and what follows it: a sound, or a color once it's over.
+                    for name in ["iterate", "subTnLst"] {
+                        if let Some(kept) = node.child(P, name) {
+                            fx.node_mut().place(kept.clone(), NODE);
+                        }
+                    }
+                    for name in ["repeatCount", "grpId"] {
+                        if let Some(v) = node.attr(name) {
+                            fx.node_mut().set_attr("", name, v);
+                        }
+                    }
+                }
+                Ok(on.clone())
+            }
+            Op::Set { on, start, delay_ms, duration_ms, repeat, pieces, gap, path } => {
+                for &place in on {
+                    let fx = self.at(place)?;
+                    if let Some(start) = start {
+                        fx.start = *start;
+                    }
+                    if let Some(ms) = delay_ms {
+                        set_delay(fx.node_mut(), (*ms).min(600_000));
+                    }
+                    if let Some(ms) = duration_ms {
+                        fx.set_length(*ms);
+                    }
+                    match repeat {
+                        Some(n) if *n <= 0.0 => fx.node_mut().set_attr("", "repeatCount", "indefinite"),
+                        Some(n) if *n == 1.0 => _ = fx.node_mut().remove_attr("", "repeatCount"),
+                        Some(n) => fx.node_mut().set_attr("", "repeatCount", ((n.min(1000.0) * 1000.0).round() as u32).to_string()),
+                        None => {}
+                    }
+                    if pieces.is_some() || gap.is_some() {
+                        fx.set_pieces(*pieces, *gap);
+                    }
+                    if let Some(path) = path {
+                        set_path(&mut fx.el, path)?;
+                    }
+                }
+                Ok(on.clone())
+            }
+            Op::Paragraphs { on, each } => {
+                let &(s, at) = on.iter().min().ok_or(GONE)?;
+                let first = self.at((s, at))?.clone();
+                let frame = first.frame().ok_or("That animation isn’t on a shape")?;
+                let count = if *each { paragraph_count(there(frame)?) } else { 0 };
+                self.take(on)?;
+                let put = |paragraph: Option<u32>| {
+                    let mut fx = first.clone();
+                    fx.each_target(&mut |t| t.children.clear());
+                    fx.put_on(frame, paragraph);
+                    fx
+                };
+                let made: Vec<Fx> = if count == 0 { vec![put(None)] } else { (0..count).map(|i| put(Some(i))).collect() };
+                let n = made.len();
+                self.sequences[s].effects.splice(at..at, made);
+                Ok((at..at + n).map(|i| (s, i)).collect())
+            }
+            Op::Move { on, to } => {
+                let s = on.first().ok_or(GONE)?.0;
+                if on.iter().any(|(o, _)| *o != s) {
+                    return Err("Move the animations of one list at a time".into());
+                }
+                let moved = self.take(on)?;
+                let list = &mut self.sequences[s].effects;
+                let (at, n) = ((*to).min(list.len()), moved.len());
+                list.splice(at..at, moved);
+                Ok((at..at + n).map(|i| (s, i)).collect())
+            }
+            Op::Trigger { on, trigger } => {
+                if let Some(t) = trigger {
+                    there(*t)?;
+                }
+                let moved = self.take(on)?;
+                let n = moved.len();
+                let seq = self.sequence(*trigger);
+                let at = seq.effects.len();
+                seq.effects.extend(moved);
+                self.sequences.retain(|s| !s.effects.is_empty());
+                let s = self.sequences.iter().position(|s| s.trigger == *trigger).unwrap_or(0);
+                Ok((at..at + n).map(|i| (s, i)).collect())
+            }
+            Op::Remove { on } => {
+                self.take(on)?;
+                self.sequences.retain(|s| !s.effects.is_empty());
+                Ok(Vec::new())
+            }
+        }
+    }
+
+    /// Leaves out the effects of shapes that aren't among `frames`, and what a click on one starts.
+    fn prune(&mut self, frames: &[Frame]) -> bool {
+        let there: HashSet<u32> = frames.iter().map(|f| f.id).collect();
+        let count = |t: &Timing| t.sequences.iter().map(|s| s.effects.len()).sum::<usize>();
+        let was = count(self);
+        self.sequences.retain(|s| s.trigger.is_none_or(|t| there.contains(&t)));
+        for s in &mut self.sequences {
+            s.effects.retain(|e| e.frame().is_none_or(|f| there.contains(&f)));
+        }
+        count(self) != was
+    }
+
+    /// Keeps effects on their paragraphs as those of `now` change from `was`. A new one plays as the one before
+    /// it does, when all of them did.
+    fn follow(&mut self, was: &Frame, now: &Frame) -> bool {
+        let text = |f: &Frame| f.paragraphs().iter().map(|p| p.plain_text()).collect::<Vec<_>>();
+        let (a, b) = (text(was), text(now));
+        let on = |e: &Fx| e.frame() == Some(was.id) && e.paragraphs().is_some();
+        if a.len() == b.len() || !self.sequences.iter().any(|s| s.effects.iter().any(on)) {
+            return false;
+        }
+        let rest = a.len().min(b.len());
+        let same = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+        let tail = a.iter().rev().zip(b.iter().rev()).take(rest - same).take_while(|(x, y)| x == y).count();
+        // The paragraph someone splits or joins is the one before those that come or go.
+        let head = if b.len() > a.len() { (a.len() - tail).max(same.min(a.len())) } else { b.len() - tail };
+        let new_place = |i: usize| -> Option<u32> {
+            if i < head.min(b.len()) {
+                Some(i as u32)
+            } else {
+                (i + b.len()).checked_sub(a.len()).filter(|n| *n >= head && *n < b.len()).map(|n| n as u32)
+            }
+        };
+        for s in &mut self.sequences {
+            let mut out: Vec<Fx> = Vec::with_capacity(s.effects.len());
+            for mut fx in std::mem::take(&mut s.effects) {
+                let Some((st, end)) = fx.paragraphs().filter(|_| on(&fx)) else {
+                    out.push(fx);
+                    continue;
+                };
+                let (from, to) = (new_place(st as usize), new_place(end as usize));
+                let Some(from) = from.or_else(|| (st + 1..=end).find_map(|i| new_place(i as usize))) else { continue };
+                let to = to.unwrap_or(from).max(from);
+                let range = |fx: &mut Fx, st: u32, end: u32| {
+                    fx.each_target(&mut |t| {
+                        if let Some(r) = t.child_mut(P, "txEl").and_then(|e| e.child_mut(P, "pRg")) {
+                            r.set_attr("", "st", st.to_string());
+                            r.set_attr("", "end", end.to_string());
+                        }
+                    });
+                };
+                range(&mut fx, from, to);
+                // New ones play as the one they were put after, or before when they're the first.
+                let (more, before) = (b.len().saturating_sub(a.len()), head == 0 && st == 0);
+                let beside = st == end && more > 0 && (before || st as usize + 1 == head);
+                let new = (0..more).filter(|_| beside).map(|i| {
+                    let mut new = fx.clone();
+                    range(&mut new, (head + i) as u32, (head + i) as u32);
+                    new
+                });
+                let new: Vec<Fx> = new.collect();
+                let at = if before { out.len() } else { out.len() + 1 };
+                out.push(fx);
+                out.splice(at..at, new);
+            }
+            s.effects = out;
+        }
+        true
+    }
+}
+
+const ORDER: &[&[&str]] = &[&["tnLst"], &["bldLst"], &["extLst"]];
+
+fn paragraph_count(frame: &Frame) -> u32 {
+    match &frame.content {
+        // Empty ones don't build.
+        FrameContent::Shape { text: Some(body), .. } => {
+            body.paragraphs.iter().rposition(|p| !p.content.is_empty()).map_or(0, |i| i as u32 + 1)
+        }
+        _ => 0,
+    }
+}
+
+/// An effect's markup from the page, if it's one.
+fn checked(markup: &str) -> Result<Element, String> {
+    let node = parse_element(markup).map_err(|_| "That isn’t an animation")?;
+    fn fine(el: &Element) -> bool {
+        (el.in_ns(P) || el.in_ns(ns::A)) && el.attrs.iter().all(|a| a.ns.is_none() || a.is_ns_decl()) && el.elements().all(fine)
+    }
+    let class = node.attr("presetClass").is_some_and(|c| matches!(c, "entr" | "exit" | "emph" | "path"));
+    let ok = node.is(P, "cTn") && class && fine(&node) && children(&node).next().is_some() && target(&node).is_some();
+    ok.then_some(node).ok_or_else(|| "That isn’t an animation".into())
+}
+
+fn set_path(el: &mut Element, path: &str) -> Result<(), String> {
+    let fine = |c: char| c.is_ascii_digit() || "MLCZEmlcze.-+, eE".contains(c);
+    if path.len() > 20_000 || !path.starts_with(['M', 'm']) || !path.chars().all(fine) {
+        return Err("That isn’t a motion path".into());
+    }
+    fn find(el: &mut Element) -> Option<&mut Element> {
+        if el.is(P, "animMotion") {
+            return Some(el);
+        }
+        el.elements_mut().find_map(find)
+    }
+    let motion = find(el).ok_or("That animation has no path")?;
+    motion.set_attr("", "path", path);
+    // What it was turned around, and the kinds of its points, are of the old one.
+    motion.remove_children(P, "rCtr");
+    motion.remove_attr("", "ptsTypes");
+    motion.remove_attr("", "rAng");
+    Ok(())
+}
+
+impl Sequence {
+    fn read(mut el: Element) -> Sequence {
+        let mut effects = Vec::new();
+        let node = el.child_mut(P, "cTn");
+        let trigger = node
+            .as_deref()
+            .filter(|n| n.attr("nodeType") == Some("interactiveSeq"))
+            .and_then(|n| n.child(P, "stCondLst").and_then(|l| number(l.descendant(P, "spTgt")?, "spid")));
+        if let Some(list) = node.and_then(|n| n.child_mut(P, "childTnLst")) {
+            for step in list.elements_mut() {
+                let mut first = true;
+                collect(step, &mut effects, &mut first);
+            }
+            list.children.clear();
+        }
+        Sequence { trigger, effects, shell: Some(el) }
+    }
+
+    /// Its `p:seq`: a node for what each click starts, in that one for what starts together, and in that the
+    /// effects.
+    fn write(self, frames: &[Frame]) -> Element {
+        let trigger = self.trigger;
+        let mut seq = self.shell.unwrap_or_else(|| new_sequence(trigger));
+        let mut steps: Vec<Element> = Vec::new();
+        // What starts together, each with when it does.
+        let mut groups: Vec<(u32, Vec<Element>)> = Vec::new();
+        let mut end = 0;
+        let mut clicked = true;
+        fn step(groups: &mut Vec<(u32, Vec<Element>)>, clicked: bool, steps: &mut Vec<Element>) {
+            if groups.is_empty() {
+                return;
+            }
+            let hold = |conds: Element, inner: Vec<Element>| {
+                let mut list = p("childTnLst");
+                list.children = inner.into_iter().map(Node::Element).collect();
+                p("par").with_child(p("cTn").with_attr("", "fill", "hold").with_child(conds).with_child(list))
+            };
+            let at = |d: &str| p("stCondLst").with_child(p("cond").with_attr("", "delay", d));
+            let inner = groups.drain(..).map(|(d, fx)| hold(at(&d.to_string()), fx)).collect();
+            let mut conds = at("indefinite");
+            if !clicked {
+                // It plays as the slide comes up: once its sequence has begun.
+                let begun = p("cond").with_attr("", "evt", "onBegin").with_attr("", "delay", "0");
+                conds.push(begun.with_child(p("tn").with_attr("", "val", SEQUENCE)));
+            }
+            steps.push(hold(conds, inner));
+        }
+        for (i, mut fx) in self.effects.into_iter().enumerate() {
+            let ends =
+                delay(fx.node()).saturating_add((f64::from(fx.length().saturating_add(fx.spread(frames))) * fx.times()).round() as u32);
+            // Only a click starts what a shape's click does.
+            let start = if i == 0 && trigger.is_some() { Start::Click } else { fx.start };
+            if start == Start::Click || i == 0 {
+                step(&mut groups, clicked, &mut steps);
+                clicked = start == Start::Click;
+                groups.push((0, Vec::new()));
+                end = 0;
+            } else if start == Start::After {
+                let at = groups.last().map_or(0, |(d, _)| d + end);
+                groups.push((at, Vec::new()));
+                end = 0;
+            }
+            end = end.max(ends);
+            let kind = match start {
+                Start::Click => "clickEffect",
+                Start::With => "withEffect",
+                Start::After => "afterEffect",
+            };
+            fx.node_mut().set_attr("", "nodeType", kind);
+            if let Some((_, group)) = groups.last_mut() {
+                group.push(fx.el);
+            }
+        }
+        step(&mut groups, clicked, &mut steps);
+        if let Some(node) = seq.child_mut(P, "cTn") {
+            if node.child(P, "childTnLst").is_none() {
+                node.place(p("childTnLst"), NODE);
+            }
+            let list = node.child_mut(P, "childTnLst").expect("placed above");
+            list.children = steps.into_iter().map(Node::Element).collect();
+        }
+        seq
+    }
+}
+
+impl Fx {
+    fn times(&self) -> f64 {
+        number(self.node(), "repeatCount").map_or(1.0, |n| f64::from(n.max(1)) / 1000.0)
+    }
+}
+
+/// The effects under a node, in the order they start. Some apps don't say how one starts: then a step's first
+/// is what the click starts, and the rest go with it.
+fn collect(el: &Element, out: &mut Vec<Fx>, first: &mut bool) {
+    let Some(node) = el.child(P, "cTn") else { return };
+    if node.attr("presetClass").is_none() && children(node).any(|c| c.is(P, "par")) {
+        return children(node).for_each(|c| collect(c, out, first));
+    }
+    let start = match node.attr("nodeType") {
+        Some("clickEffect" | "clickPar") => Start::Click,
+        Some("withEffect" | "withGroup") => Start::With,
+        Some("afterEffect" | "afterGroup") => Start::After,
+        _ if *first => Start::Click,
+        _ => Start::With,
+    };
+    *first = false;
+    out.push(Fx { start, el: el.clone() });
+}
+
+/// Stands for the id of the sequence a condition is in, until [`renumber`].
+const SEQUENCE: &str = "sequence";
+
+fn new_sequence(trigger: Option<u32>) -> Element {
+    let seq = p("seq").with_attr("", "concurrent", "1").with_attr("", "nextAc", "seek");
+    let cond = |evt: &str, target: Element| {
+        p("cond").with_attr("", "evt", evt).with_attr("", "delay", "0").with_child(p("tgtEl").with_child(target))
+    };
+    let Some(shape) = trigger else {
+        let node = p("cTn").with_attr("", "dur", "indefinite").with_attr("", "nodeType", "mainSeq");
+        let slide = |list: &str, evt: &str| p(list).with_child(cond(evt, p("sldTgt")));
+        return seq.with_child(node).with_child(slide("prevCondLst", "onPrev")).with_child(slide("nextCondLst", "onNext"));
+    };
+    let on = |evt: &str| cond(evt, p("spTgt").with_attr("", "spid", shape.to_string()));
+    let node = p("cTn").with_attr("", "restart", "whenNotActive").with_attr("", "fill", "hold");
+    let node = node.with_attr("", "evtFilter", "cancelBubble").with_attr("", "nodeType", "interactiveSeq");
+    let ends = p("endSync").with_attr("", "evt", "end").with_attr("", "delay", "0");
+    let ends = ends.with_child(p("rtn").with_attr("", "val", "all"));
+    let node = node.with_child(p("stCondLst").with_child(on("onClick"))).with_child(ends);
+    seq.with_child(node).with_child(p("nextCondLst").with_child(on("onClick")))
+}
+
+/// Gives every time node an id, in the order they're in, and has what names one name its new one.
+fn renumber(timing: &mut Element) {
+    fn ids(el: &mut Element, next: &mut u32, new: &mut HashMap<String, String>, sequence: &mut String) {
+        if el.is(P, "cTn") {
+            let id = next.to_string();
+            *next += 1;
+            if let Some(old) = el.attr("id") {
+                new.entry(old.to_string()).or_insert_with(|| id.clone());
+            }
+            // First, as PowerPoint has it.
+            el.remove_attr("", "id");
+            let at = el.attrs.iter().take_while(|a| a.is_ns_decl()).count();
+            el.set_attr("", "id", &id);
+            let last = el.attrs.pop().expect("just set");
+            el.attrs.insert(at, last);
+        }
+        if el.is(P, "seq") {
+            // Its own node is the next.
+            *sequence = next.to_string();
+        }
+        if el.is(P, "tn") && el.attr("val") == Some(SEQUENCE) {
+            el.set_attr("", "val", format!("={sequence}"));
+        }
+        el.elements_mut().for_each(|e| ids(e, next, new, sequence));
+    }
+    fn names(el: &mut Element, new: &HashMap<String, String>) {
+        if el.is(P, "tn") {
+            if let Some(val) = el.attr("val").map(str::to_string) {
+                let to = val.strip_prefix('=').map(str::to_string).or_else(|| new.get(&val).cloned());
+                el.set_attr("", "val", to.unwrap_or(val));
+            }
+        }
+        el.elements_mut().for_each(|e| names(e, new));
+    }
+    let mut new = HashMap::new();
+    ids(timing, &mut 1, &mut new, &mut String::new());
+    names(timing, &new);
+}
+
+/// Numbers the effects of each shape with text (`grpId`), and lists how that builds with each: all at once or
+/// by paragraph (`p:bldLst`). What the list says about anything else stays while that's animated.
+fn group_builds(sequences: &mut [Sequence], old: Option<&Element>, frames: &[Frame]) -> Option<Element> {
+    let with_text = |id: u32| frames.iter().find(|f| f.id == id && matches!(f.content, FrameContent::Shape { text: Some(_), .. }));
+    let mut used: HashMap<u32, HashSet<u32>> = HashMap::new();
+    for fx in sequences.iter().flat_map(|s| &s.effects) {
+        if let (Some(f), Some(g)) = (fx.frame(), number(fx.node(), "grpId")) {
+            used.entry(f).or_default().insert(g);
+        }
+    }
+    let mut wanted: Vec<(u32, u32, bool)> = Vec::new();
+    // The paragraphs of one build are together.
+    let mut last: Option<(u32, String, u32, u32)> = None;
+    for fx in sequences.iter_mut().flat_map(|s| &mut s.effects) {
+        let Some(frame) = fx.frame().filter(|f| with_text(*f).is_some()) else { continue };
+        let by = fx.paragraphs().is_some();
+        let (_, _, class, preset) = fx.key();
+        let group = number(fx.node(), "grpId").unwrap_or_else(|| {
+            let along = last.as_ref().filter(|(f, c, p, _)| by && *f == frame && *c == class && *p == preset).map(|l| l.3);
+            let used = used.entry(frame).or_default();
+            let group = along.unwrap_or_else(|| (0..).find(|g| !used.contains(g)).unwrap_or(0));
+            used.insert(group);
+            fx.node_mut().set_attr("", "grpId", group.to_string());
+            group
+        });
+        last = by.then_some((frame, class, preset, group));
+        match wanted.iter_mut().find(|(f, g, _)| (*f, *g) == (frame, group)) {
+            Some(w) => w.2 |= by,
+            None => wanted.push((frame, group, by)),
+        }
+    }
+    let animated: HashSet<u32> = sequences.iter().flat_map(|s| &s.effects).filter_map(Fx::frame).collect();
+    let mut list = p("bldLst");
+    for b in old.into_iter().flat_map(Element::elements) {
+        let Some(frame) = number(b, "spid") else { continue };
+        let key = number(b, "grpId").map(|g| (frame, g));
+        let i = wanted.iter().position(|(f, g, _)| Some((*f, *g)) == key);
+        if let (true, Some(i)) = (b.is(P, "bldP"), i) {
+            let (.., by) = wanted.remove(i);
+            let mut b = b.clone();
+            match (by, b.attr("build").is_some()) {
+                (true, false) => b.set_attr("", "build", "p"),
+                (false, true) => _ = b.remove_attr("", "build"),
+                _ => {}
+            }
+            list.push(b);
+        } else if !b.is(P, "bldP") && animated.contains(&frame) {
+            list.push(b.clone());
+        }
+    }
+    for (frame, group, by) in wanted {
+        let mut b = p("bldP").with_attr("", "spid", frame.to_string()).with_attr("", "grpId", group.to_string());
+        if by {
+            b.set_attr("", "build", "p");
+        } else if with_text(frame).is_some_and(|f| {
+            f.shape.fill.is_some() || f.shape.line.is_some() || f.origin.get().is_some_and(|o| o.child(P, "style").is_some())
+        }) {
+            // What's behind the text goes with it.
+            b.set_attr("", "animBg", "1");
+        }
+        list.push(b);
+    }
+    (!list.children.is_empty()).then_some(list)
+}
+
+// ---- on a slide ----
+
+const SLIDE: &[&[&str]] = &[&["cSld"], &["clrMapOvr"], &["transition", "AlternateContent"], &["timing"], &["extLst"]];
+
+pub fn put(slide: &mut Slide, timing: Option<Element>) {
+    let mut root = slide.origin.get().cloned().unwrap_or_else(|| p("sld"));
+    root.remove_children(P, "timing");
+    if let Some(timing) = timing {
+        root.place(timing, SLIDE);
+    }
+    slide.origin = office_core::model::Origin::new(root);
+}
+
+/// Whether a slide has any animations.
+pub(crate) fn animates(slide: &Slide) -> bool {
+    fn any(el: &Element) -> bool {
+        el.attr("presetClass").is_some() || el.elements().any(any)
+    }
+    slide.origin.get().and_then(|o| o.child(P, "timing")).is_some_and(any)
+}
+
+fn has(slide: &Slide) -> bool {
+    slide.origin.get().is_some_and(|o| o.child(P, "timing").is_some())
+}
+
+/// Has a slide's animations go with its shapes and paragraphs after a change to it.
+pub(crate) fn follow(was: &Slide, now: &mut Slide) {
+    if !has(now) {
+        return;
+    }
+    let shapes = |s: &Slide| s.frames.iter().map(|f| f.id).collect::<HashSet<u32>>();
+    let gone = shapes(was).iter().any(|id| !shapes(now).contains(id));
+    let retyped: Vec<(&Frame, &Frame)> = now
+        .frames
+        .iter()
+        .filter_map(|n| Some((was.frames.iter().find(|w| w.id == n.id)?, n)))
+        .filter(|(w, n)| w.paragraphs().len() != n.paragraphs().len())
+        .collect();
+    if !gone && retyped.is_empty() {
+        return;
+    }
+    let mut timing = Timing::of(now);
+    let mut changed = gone && timing.prune(&now.frames);
+    for (w, n) in retyped {
+        changed |= timing.follow(w, n);
+    }
+    if changed {
+        let timing = timing.write(&now.frames);
+        put(now, timing);
+    }
+}
+
+/// The effects of shapes, as text, for copies of those: which shape by its place in `ids`, and how it starts.
+pub(crate) fn copied(slide: &Slide, ids: &[u32]) -> Vec<(usize, Start, String)> {
+    let timing = Timing::of(slide);
+    let effects = timing.sequences.iter().filter(|s| s.trigger.is_none()).flat_map(|s| &s.effects);
+    effects.filter_map(|e| Some((ids.iter().position(|id| Some(*id) == e.frame())?, e.start, e.node().to_xml_string()))).collect()
+}
+
+/// Has copies move as what they're copies of does, after everything else.
+pub(crate) fn paste(slide: &mut Slide, effects: &[(usize, Start, String)], ids: &[u32]) {
+    let mut timing = Timing::of(slide);
+    let mut any = false;
+    for (i, start, markup) in effects {
+        let (Some(&id), Ok(mut node)) = (ids.get(*i), checked(markup)) else { continue };
+        node.remove_attr("", "grpId");
+        let mut fx = Fx { start: *start, el: p("par").with_child(node) };
+        fx.each_target(&mut |t| t.set_attr("", "spid", id.to_string()));
+        timing.sequence(None).effects.push(fx);
+        any = true;
+    }
+    if any {
+        let timing = timing.write(&slide.frames);
+        put(slide, timing);
+    }
+}
+
+/// One effect for merging: what tells it from the others, and all it says.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct Item {
+    key: String,
+    trigger: Option<u32>,
+    start: Start,
+    markup: String,
+}
+
+fn items(timing: &Timing) -> Vec<Item> {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut out = Vec::new();
+    for s in &timing.sequences {
+        for e in &s.effects {
+            let base = format!("{:?}", e.key());
+            let n = seen.entry(base.clone()).or_default();
+            *n += 1;
+            let mut el = e.el.clone();
+            fn bare(el: &mut Element) {
+                if el.is(P, "cTn") {
+                    el.remove_attr("", "id");
+                    el.remove_attr("", "nodeType");
+                }
+                el.elements_mut().for_each(bare);
+            }
+            bare(&mut el);
+            out.push(Item { key: format!("{base}{n}"), trigger: s.trigger, start: e.start, markup: el.to_xml_string() });
+        }
+    }
+    out
+}
+
+/// The animations of a slide two people changed at once, for its `frames` with both changes. Effects merge as
+/// shapes do, one by one: `None` when both changed the same one, or put them in another order.
+pub(crate) fn merged(base: &Slide, ours: &Slide, theirs: &Slide, frames: &[Frame], prefer: bool) -> Option<Option<Element>> {
+    let own = |s: &Slide| s.origin.get().and_then(|o| o.child(P, "timing")).cloned();
+    let (b, o, t) = (own(base), own(ours), own(theirs));
+    let same = |a: &Option<Element>, b: &Option<Element>| match (a, b) {
+        (Some(a), Some(b)) => a.same_content(b),
+        (a, b) => a.is_none() && b.is_none(),
+    };
+    let mut timing = if same(&b, &t) || same(&o, &t) {
+        o.as_ref().map(Timing::read)
+    } else if same(&b, &o) {
+        t.as_ref().map(Timing::read)
+    } else {
+        // What a shape did that one of them deleted isn't there to disagree on.
+        let [b, o, t] = [&b, &o, &t].map(|e| {
+            let mut timing = e.as_ref().map(Timing::read).unwrap_or_default();
+            timing.prune(frames);
+            timing
+        });
+        let list = merge::keyed(&items(&b), &items(&o), &items(&t), |i| i.key.clone(), |b, o, t| merge::pick(b, o, t, prefer), prefer)?;
+        let mut out = Timing { sequences: Vec::new(), shell: o.shell.clone().or(t.shell.clone()) };
+        for seq in o.sequences.iter().chain(&t.sequences) {
+            if !out.sequences.iter().any(|s| s.trigger == seq.trigger) {
+                out.sequences.push(Sequence { effects: Vec::new(), ..seq.clone() });
+            }
+        }
+        for item in list {
+            let el = parse_element(&item.markup).ok()?;
+            out.sequence(item.trigger).effects.push(Fx { start: item.start, el });
+        }
+        Some(out)
+    };
+    // One changed what's animated while the other deleted the shape.
+    let changed = timing.as_mut().is_some_and(|t| t.prune(frames));
+    Some(match timing {
+        Some(timing) if changed || !(same(&b, &t) || same(&o, &t) || same(&b, &o)) => timing.write(frames),
+        _ if same(&b, &t) || same(&o, &t) => o,
+        _ => t,
+    })
+}
+
+#[cfg(test)]
+#[path = "timing_tests.rs"]
+mod tests;

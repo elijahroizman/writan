@@ -1,4 +1,4 @@
-import { ChevronDown, MessageSquare, Sparkles } from 'lucide-react'
+import { ChevronDown, MessageSquare, Sparkles, Star } from 'lucide-react'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { PeerDots } from '../../collab/cursors'
 import { usePlaces } from '../../collab/state'
@@ -408,6 +408,11 @@ export const SlideStrip = memo(function SlideStrip({
           {transitionLabel(slide.transition) && (
             <span className="slide-transition-mark" title={`Transition: ${transitionLabel(slide.transition)}`}>
               <Sparkles size={10} />
+            </span>
+          )}
+          {slide.animated && (
+            <span className="slide-transition-mark" title="Animations">
+              <Star size={10} />
             </span>
           )}
           {!!openComments(slide) && (

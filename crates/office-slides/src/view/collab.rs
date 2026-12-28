@@ -1026,8 +1026,8 @@ fn moved(index: usize, since: &[&SStep]) -> Option<usize> {
     Some(i)
 }
 
-/// Merges two changes to one slide. Its own settings merge as a whole, its comments one by one, and its
-/// frames by id, each frame as a whole except the text in a shape, which merges paragraph by paragraph. Frames
+/// Merges two changes to one slide. Its own settings merge as a whole, its comments and animations one by
+/// one, and its frames by id, each frame as a whole except the text in a shape, which merges paragraph by paragraph. Frames
 /// both copies added under the same id stay apart: theirs gets a new id.
 pub(crate) fn merge_slide(base: &Slide, ours: &Slide, theirs: &Slide, prefer: bool) -> Option<Slide> {
     // Moved to another section, whatever else changed.
@@ -1045,7 +1045,11 @@ pub(crate) fn merge_slide(base: &Slide, ours: &Slide, theirs: &Slide, prefer: bo
         }
     }
     let frames = merge::keyed(&base.frames, &ours_frames, &theirs_frames, |f| f.id, |b, o, t| merge_frame(b, o, t, prefer), prefer)?;
+    let timing = crate::timing::merged(base, ours, theirs, &frames, prefer)?;
     let mut slide = Slide { frames, ..meta };
+    if timing.is_some() {
+        crate::timing::put(&mut slide, timing);
+    }
     comments::merged(base, ours, theirs, &mut slide);
     Some(slide)
 }

@@ -26,27 +26,50 @@ export interface Transition {
   afterMs?: number
 }
 
-/** One animation effect on a frame, as PowerPoint names it. */
-export interface Effect {
-  frame: number
+/** One animation effect (`timing::FxView` in Rust). */
+export interface SlideEffect {
+  /** The shape it's on, and the first and last paragraph when it's on some of its text. */
+  frame?: string
+  paragraphs?: [number, number]
   /** `entr`, `exit`, `emph` or `path`. */
   class: string
-  /** 1 Appear, 2 Fly, 10 Fade, 22 Wipe… */
+  /** PowerPoint's number for it: 1 Appear, 2 Fly In, 10 Fade… And its variant, such as where it comes from. */
   preset: number
   subtype: number
+  start: 'click' | 'with' | 'after'
   delayMs: number
   durationMs: number
-  /** The paragraph of the frame's text it animates, when the text builds a paragraph at a time. */
-  paragraph?: number
+  /** How many times it plays, 0 for until the next click. */
+  repeat: number
+  /** Set when its text plays a word or a letter at a time, each starting `gap` percent of its length after the one
+   *  before, so all of it takes `spreadMs` more. */
+  pieces?: 'words' | 'letters'
+  gap?: number
+  spreadMs?: number
+  /** Where a motion path goes. */
+  path?: string
+  /** What it does, as PowerPoint writes it: a `p:cTn`. */
+  markup: string
 }
 
-/** What one click plays; `auto` steps play by themselves after the one before. */
-export interface AnimationStep {
-  auto: boolean
-  effects: Effect[]
-  /** The frame whose click starts it, for an interactive sequence. */
-  trigger?: number
+/** Effects in the order they play: on the slide's own clicks, or on a click on the shape `trigger`. */
+export interface AnimationSequence {
+  trigger?: string
+  effects: SlideEffect[]
 }
+
+/** An effect: its sequence, and its place there. */
+export type EffectPlace = [sequence: number, at: number]
+
+/** A change to a slide's animations (`timing::Op` in Rust). */
+export type AnimationOp =
+  | { do: 'add'; frame: number; paragraphs?: boolean; markup: string; start?: SlideEffect['start']; trigger?: number; at?: number }
+  | { do: 'replace'; on: EffectPlace[]; markup: string }
+  | { do: 'set'; on: EffectPlace[]; start?: SlideEffect['start']; delayMs?: number; durationMs?: number; repeat?: number; pieces?: 'whole' | 'words' | 'letters'; gap?: number; path?: string }
+  | { do: 'paragraphs'; on: EffectPlace[]; each: boolean }
+  | { do: 'move'; on: EffectPlace[]; to: number }
+  | { do: 'trigger'; on: EffectPlace[]; trigger: number | null }
+  | { do: 'remove'; on: EffectPlace[] }
 
 /** The date on a slide: today's, as a field of type `format` shows it, or only `text`. */
 export interface SlideDate {
@@ -107,8 +130,8 @@ export interface SlideInfo {
   title?: boolean
   footers: Footers
   transition?: Transition
-  animations?: AnimationStep[]
-  triggeredAnimations?: AnimationStep[]
+  /** Whether anything on it is animated. */
+  animated?: boolean
   /** Oldest first. */
   comments?: SlideComment[]
   revision: number
@@ -278,6 +301,7 @@ interface Setup {
   footersOnTitles: boolean
 }
 
+const NO_ANIMATIONS: AnimationSequence[] = []
 const themeBytesCache = new Map<string, Uint8Array>()
 const themeLoads = new Map<string, Promise<Uint8Array>>()
 const MAX_DRAWN_SLIDES = 256
@@ -414,6 +438,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
 
   protected override beforeDispose() {
     this.inspectedChart = undefined
+    this.animated.clear()
     this.small.dispose()
     this.photos.dispose()
     this.mediaListeners.clear()
@@ -608,6 +633,27 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   backgroundPicture(indexes: number[], bytes: Uint8Array, contentType: string) {
     this.doc.backgroundPicture(Uint32Array.from(indexes), bytes, contentType)
     this.refresh()
+  }
+
+  private animated = new Map<string, { revision: number; list: AnimationSequence[] }>()
+
+  /** A slide's animations: the slide's own clicks' first, then each shape's. */
+  animations(index: number): AnimationSequence[] {
+    const slide = this.slides[index]
+    if (!slide?.animated || this.disposed) return NO_ANIMATIONS
+    const hit = this.animated.get(slide.id)
+    if (hit?.revision === slide.revision) return hit.list
+    const list = JSON.parse(this.doc.animations(index)) as AnimationSequence[]
+    // The same ones stay the same objects, so what's playing isn't started again.
+    const same = hit && JSON.stringify(hit.list) === JSON.stringify(list) ? hit.list : list
+    if (this.animated.size >= 32) this.animated.delete(this.animated.keys().next().value!)
+    this.animated.set(slide.id, { revision: slide.revision, list: same })
+    return same
+  }
+
+  /** Changes a slide's animations. Answers where those it was about are now, or why it can't. */
+  animate(index: number, op: AnimationOp): { places?: EffectPlace[]; error?: string } {
+    return this.run({ cmd: 'animate', index, op })
   }
 
   /** Changes a slide's comments, or says why it can't. */
