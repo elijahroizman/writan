@@ -509,7 +509,7 @@ export interface Overlay {
 }
 
 /** A drawing's page and box there before it's turned, and by how many degrees it is. `floating`: it can
- * be dragged. `picture`: a corner keeps its proportions. `inside`: it's one of a group's, which stays where it is there. */
+ * be dragged. `picture`: a corner keeps its proportions. `inside`: it's one of a group's. */
 export type DrawingBox = [page: number, x: number, y: number, w: number, h: number, rot: number, kind: { floating: boolean; picture: boolean; inside: boolean }]
 
 const EMPTY_STATE: WordState = {

@@ -1,10 +1,9 @@
-// A document's comments once it's shared. The engine keeps them then, so that everyone has the
-// same ones on the same text (crates/office-word/src/view/comments.rs); before that, and in a
-// document that isn't shared, the page does (Comments.tsx).
+// A document's comments. The engine keeps them, so that everyone who shares the document has the
+// same ones on the same text (crates/office-word/src/view/comments.rs).
 
 import type { Note, Thread } from './commentXml'
 
-/** A comment as the engine says it (`WordDoc.comments`), the file's or one made while shared, which has its `note`. */
+/** A comment as the engine says it (`WordDoc.comments`), the file's or one made since, which has its `note`. */
 export interface EngineComment {
   id: string
   deleted: boolean
@@ -16,9 +15,9 @@ export interface EngineComment {
   lost: boolean | null
 }
 
-/** What was made and done while shared, sorted out. */
+/** What was made and done since the document was opened, sorted out. */
 export interface SharedComments {
-  /** Those made while shared. `number` is the id each has in the saved file; `thread` the comment a reply answers. */
+  /** Those made since. `number` is the id each has in the saved file; `thread` the comment a reply answers. */
   notes: { id: string; number: string; thread: string | null; paraId: string; author: string; date: string; text: string }[]
   /** Ids of deleted comments, the file's and those made since. */
   deleted: string[]
@@ -46,9 +45,16 @@ export function sorted(comments: readonly EngineComment[]): SharedComments {
   return out
 }
 
-/** What to do to a comment (`comment` in the engine): a new one `at` a stretch of a paragraph, or an answer to `root`. */
+/** Some of a paragraph, in UTF-16 units. */
+interface Stretch {
+  path: number[]
+  start: number
+  end: number
+}
+
+/** What to do to a comment (`comment` in the engine): a new one `at` a stretch of a paragraph (and on to the `last` one it's in), or an answer to `root`. */
 export type CommentOp =
-  | { do: 'add'; at: { path: number[]; start: number; end: number }; author: string; date: string; text: string }
+  | { do: 'add'; at: Stretch & { last?: Stretch }; author: string; date: string; text: string }
   | { do: 'add'; root: string; author: string; date: string; text: string }
   | { do: 'resolve'; id: string; on: boolean }
   | { do: 'delete'; id: string; undo?: boolean }
@@ -74,7 +80,7 @@ export function sharedThreads(file: readonly Thread[], shared: SharedComments): 
       replies: [...replies, ...shared.notes.filter((n) => n.thread === note.id).map(noteOf)],
       resolved: shared.resolved[note.id] ?? resolved,
       // One in a text box or a footnote is at a point: what it's on is only in the file.
-      anchor: { paraId: '', index: 0, start: 0, text: place?.text || (was?.anchor.text ?? '') },
+      anchor: { index: 0, start: 0, text: place?.text || (was?.anchor.text ?? '') },
       at: (place?.at ?? []).map(([path, start, end]) => ({ blockId: path.join('.'), start, end })),
     }
   }
@@ -93,11 +99,11 @@ export function sharedThreads(file: readonly Thread[], shared: SharedComments): 
   return { threads, lost, deleted: new Set(deleted) }
 }
 
-const noteOf = ({ id, author, date, text, paraId }: SharedComments['notes'][number]): Note => ({ id, author, date, text, paraId, inFile: false })
+const noteOf = ({ id, author, date, text, paraId }: SharedComments['notes'][number]): Note => ({ id, author, date, text, paraId, })
 
 /** `threads` with the ids they have in the file, whose text the engine has marked already. */
 export function numbered(threads: readonly Thread[], shared: SharedComments): Thread[] {
   const numbers = new Map(shared.notes.map((n) => [n.id, n.number]))
-  const number = <T extends Note>(n: T): T => ({ ...n, id: numbers.get(n.id) ?? n.id, inFile: true })
+  const number = <T extends Note>(n: T): T => ({ ...n, id: numbers.get(n.id) ?? n.id })
   return threads.map((t) => ({ ...number(t), replies: t.replies.map(number) }))
 }

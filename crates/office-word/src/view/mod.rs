@@ -436,8 +436,6 @@ pub struct WordView {
     /// What the last undo or redo left as it is, since someone else changed it after.
     pub(crate) undo_stays: office_engine::collab::Stays,
     pub(crate) journal: Option<office_engine::collab::Journal<WStep>>,
-    /// See [`WordView::recovery_marked`].
-    pub(crate) recovery_marked: Option<Vec<String>>,
     /// Changes to the layer's tables to send with the next shared change.
     pub(crate) collab_extra: Vec<serde_json::Value>,
     /// The document's comments, from when it's first shared. Until then the page keeps them.
@@ -1023,7 +1021,6 @@ impl WordView {
             trail: None,
             undo_stays: Default::default(),
             journal: None,
-            recovery_marked: None,
             collab_extra: Vec::new(),
             comments: None,
             external_steps: Vec::new(),

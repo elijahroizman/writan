@@ -1,8 +1,6 @@
-//! Comments in a document that's shared with other copies.
+//! A document's comments: what each says, whether it's resolved or deleted, and where its text is.
 //!
-//! While a document isn't shared, the page keeps its comments (`src/editors/docx/Comments.tsx`).
-//! Once it is, the engine does, so that every copy has the same ones: what each says and whether
-//! it's resolved or deleted, and where its text is. A comment isn't in the document's text or its
+//! In a shared document every copy has the same ones. A comment isn't in the document's text or its
 //! undo steps, so commenting never conflicts with someone typing in the same paragraph. It goes
 //! as the change's extra (`{ "comment": … }`), in a change of its own.
 //!
@@ -30,27 +28,27 @@ use crate::{word, word_mut, Word};
 // This is in every copy of the engine, so it's written to compile small: one list of one type,
 // JSON read and built by hand, and no sorting or maps of its own.
 
-/// A comment, the file's or one made while shared, and what was done to it.
+/// A comment, the file's or one made since, and what was done to it.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Item {
     /// The file's, or one that names the copy that made it, so two copies can't pick the same.
     id: String,
-    /// The change that made it while shared, which says what it says: `author`, `date` and `text`,
+    /// The change that made it, which says what it says: `author`, `date` and `text`,
     /// the comment it answers (`root`), and `para`, the Word id of its paragraph, which a file ties
     /// replies and resolved comments together by. `None` for the file's, which the page reads.
     note: Option<Arc<Value>>,
     deleted: bool,
     resolved: Option<bool>,
-    /// Where its text is. Replies made while shared have none.
+    /// Where its text is. Replies made since have none.
     place: Option<Place>,
-    /// The file had no marker in the text for it when sharing started.
+    /// The file has no marker in the text for it.
     unmarked: bool,
 }
 
-/// The comments of a shared document.
+/// The comments of a document.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Table {
-    /// The file's, then those made while shared, in the order the relay put them.
+    /// The file's, then those made since, in the order the relay put them.
     items: Vec<Item>,
     /// The latest paragraphs split off another, by id, each with the one it was split off: where
     /// a comment made before the split arrives ([`place_of`]).
@@ -625,13 +623,13 @@ impl Table {
         &mut self.items[at]
     }
 
-    /// The comment `id` answers, if it's a reply made while shared.
+    /// The comment `id` answers, if it's a reply made since.
     fn root(&self, id: &str) -> Option<&str> {
         self.find(id)?.note.as_ref()?["root"].as_str()
     }
 
-    /// The replies to `id` made while shared that aren't deleted, each with how many of those
-    /// made while shared are before it.
+    /// The replies to `id` made since that aren't deleted, each with how many of those made since
+    /// are before it.
     fn replies(&self, id: &str) -> Vec<(&str, u32)> {
         let mut out = Vec::new();
         let mut n = 0;
@@ -653,7 +651,7 @@ impl Table {
             "add" => {
                 root = op["root"].as_str().map(str::to_string);
                 if !self.find(id).is_some_and(|i| i.note.is_some()) {
-                    let place = root.is_none().then(|| place_of(&op["at"], blocks, &self.splits));
+                    let place = root.is_none().then(|| places_of(&op["at"], blocks, &self.splits));
                     let mut note = op.clone();
                     note["at"] = Value::Null;
                     let item = self.item(id);
@@ -703,8 +701,11 @@ fn first_id(b: &Block) -> Option<&str> {
 
 /// Fills in where a new comment is, `path` and `start` to `end` in UTF-16 units, for sending: the
 /// paragraph with what it says, and which one comes after it, so what's between them elsewhere was
-/// split off it.
+/// split off it. One over several paragraphs has the same for the `last` of them.
 fn send_place(blocks: &[Block], at: &mut Value) -> Option<()> {
+    if at["last"].is_object() {
+        send_place(blocks, &mut at["last"])?;
+    }
     let path = path_from(&at["path"]);
     let p = pos::para(blocks, &path)?;
     let text = text::flat(p).text;
@@ -726,7 +727,22 @@ fn send_place(blocks: &[Block], at: &mut Value) -> Option<()> {
     Some(())
 }
 
-/// Where a new comment's text is here ([`send_place`]): its paragraph may have changed, moved or
+/// Where a new comment's text is here, from its first paragraph to its last ([`send_place`]).
+fn places_of(at: &Value, blocks: &[Block], splits: &[(String, String)]) -> Place {
+    let first = place_of(at, blocks, splits);
+    if !at["last"].is_object() {
+        return first;
+    }
+    let last = place_of(&at["last"], blocks, splits);
+    if first.lost || last.lost || last.to < first.from {
+        return if first.lost { last } else { first };
+    }
+    let mut place = Place { to: last.to, before: None, ..first };
+    place.settle(blocks, true);
+    place
+}
+
+/// Where a new comment's text in one paragraph is here: its paragraph may have changed, moved or
 /// gone since the copy that made it sent it.
 fn place_of(at: &Value, blocks: &[Block], splits: &[(String, String)]) -> Place {
     let said = at["text"].as_str().unwrap_or("");
@@ -750,10 +766,12 @@ fn place_of(at: &Value, blocks: &[Block], splits: &[(String, String)]) -> Place 
     let next = at["next"].as_str();
     let end = next.and_then(with_id);
     let part = |p: &&Path| (next.is_none() || end.is_some_and(|e| *p < e)) && para(p).is_some_and(is_own);
-    let there = at["para"].as_str().and_then(with_id).or_else(|| paras.iter().find(part));
+    // One with no id is in a document that isn't shared, so it's where it was said to be.
+    let same = at["para"].is_null().then_some(&path).filter(|p| para(p).is_some());
+    let there = same.or_else(|| at["para"].as_str().and_then(with_id)).or_else(|| paras.iter().find(part)).cloned();
     let mut place =
         Place { from: Pos::new(path.clone(), a as u32), to: Pos::new(path, b as u32), quote, before: None, lost: there.is_none() };
-    if let Some((path, list)) = there.and_then(|p| Some((p, pos::blocks_at(blocks, p.container())?))) {
+    if let Some((path, list)) = there.as_ref().and_then(|p| Some((p, pos::blocks_at(blocks, p.container())?))) {
         place.from.path = path.clone();
         place.to.path = path.clone();
         // Someone may have split it since: then it's all up to the last part.
@@ -1037,7 +1055,7 @@ impl Comments {
         for m in marked(blocks) {
             table.items.push(Item { id: m.id, place: Some(m.place), ..Default::default() });
         }
-        // One whose text went before sharing started, or that's in a footnote: at the start.
+        // One whose text is gone, or that's in a footnote: at the start.
         let start = pos::story_start(blocks).unwrap_or_else(Pos::start);
         for c in word(&view.doc).map(|w| w.comments.as_slice()).unwrap_or(&[]) {
             let item = table.item(&c.id);
@@ -1059,10 +1077,21 @@ impl Comments {
 }
 
 impl WordView {
-    /// Starts keeping the comments, from where the document's markers are.
-    pub(super) fn comments_start(&mut self) {
-        let tag = self.replica.as_ref().map(|r| r.tag()).unwrap_or_default();
+    /// Starts keeping the comments, from where the document's markers are. A document that isn't
+    /// shared and has none does without until the first.
+    pub fn comments_start(&mut self) {
+        let tag = self.replica.as_ref().map_or_else(|| "new".to_string(), |r| r.tag());
         self.comments = Some(Box::new(Comments::new(tag, self)));
+    }
+
+    /// Finds the file's comments again, once the edits made after it was saved are back in it. An edit to a paragraph
+    /// that has a marker never is one of those ([`Self::comments_made`]), so the markers say where they are.
+    pub(super) fn comments_reread(&mut self) {
+        let Some((said, moved)) = self.comments_version() else { return };
+        self.comments_start();
+        if let Some(c) = &mut self.comments {
+            c.version = (said, moved + 1);
+        }
     }
 
     /// Follows a change of the relay's (`settled`), or one of this copy's put on again after it.
@@ -1137,20 +1166,23 @@ impl WordView {
         said
     }
 
-    /// Goes up when a comment changes, and when one only moves. `None` while the page keeps them.
+    /// Goes up when a comment changes, and when one only moves. `None` until there's one.
     pub fn comments_version(&self) -> Option<(u64, u64)> {
         self.comments.as_ref().map(|c| c.version)
     }
 
     /// Does what the page asks to a comment, and returns the comment's id, or `None` when there's
     /// nothing to do it to. `op` is the change to send (`CommentOp` in `sharedComments.ts`), less
-    /// what only the engine knows: `add` a comment `at` a `path`, `start` to `end`, or an answer to
-    /// `root`; or `resolve` (`on`), `delete` or `restore` an `id`. A `delete` that's an `undo`
+    /// what only the engine knows: `add` a comment `at` a `path`, `start` to `end` (with a `last` like it when
+    /// it's on several paragraphs), or an answer to `root`; or `resolve` (`on`), `delete` or `restore` an `id`. A `delete` that's an `undo`
     /// takes back a comment just made here: it stays if someone has answered it.
     pub fn comment(&mut self, mut op: Value) -> Option<String> {
         if !self.may_comment() {
             self.refused += 1;
             return None;
+        }
+        if self.comments.is_none() {
+            self.comments_start();
         }
         let c = self.comments.as_ref()?;
         let mut id = op["id"].as_str().unwrap_or("").to_string();
@@ -1215,7 +1247,7 @@ impl WordView {
             || word(&self.doc).is_some_and(|w| w.comments.iter().any(|c| c.blocks.iter().any(|b| first_id(b) == Some(para))))
     }
 
-    /// The number the first comment made while shared has in the saved file, past every one
+    /// The number the first comment made since has in the saved file, past every one
     /// there. The rest follow.
     fn first_number(&self) -> u32 {
         let mut first = 0;
@@ -1225,7 +1257,7 @@ impl WordView {
         first
     }
 
-    /// The comments for the page, `None` while it keeps them. One made while shared has its `note`,
+    /// The comments for the page, `None` until there's one. One the file hasn't has its `note`,
     /// and the `number` that's its id in the saved file; the file's own have what was done to them
     /// (`deleted`, `resolved`). `at` is where each is: its paragraphs' `[path, start, end]` in
     /// UTF-16 units, with the `text` there, or what it said before it was `lost`.

@@ -4,10 +4,11 @@
 use office_core::drawing::look::{fill_in, spelled_out, EffectsLook, FillLook, LineLook, Reader};
 use office_core::drawing::shape::SP_PR;
 use office_core::drawing::{Color, Rgb};
+use office_core::formats::common::media_ref;
 use office_core::formats::docx::{read_inlines_in, write_blocks};
-use office_core::model::{Block, Inline, Origin, Paragraph};
+use office_core::model::{Block, Inline, MediaData, Origin, Paragraph};
 use office_core::opc::content_types::types;
-use office_core::opc::rels::Relationship;
+use office_core::opc::rels::{kind, Relationship};
 use office_core::xml::{ns, Element, Node};
 use office_engine::edit;
 use office_engine::geometry;
@@ -18,7 +19,10 @@ use office_slides::view::{Looks, LooksPatch};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::drawing_edit::{at, at_mut, drop_older, places_in, relation_id, sum, DrawingBox, DrawingId};
+use super::drawing_edit::{
+    at, at_mut, change_drawing, children, drop_older, each_relation, places_in, relation_id, sum, turn, units_of, Change, DrawingBox,
+    DrawingId,
+};
 use super::drawings;
 use super::{StoryId, WordView};
 
@@ -51,6 +55,13 @@ pub enum ShapeDraft {
     /// Picks one shape or picture in a group, by its number from the back.
     Pick {
         part: usize,
+    },
+    /// Puts what's picked in a group at a place on its page and gives it a size, both before it's turned.
+    Place {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
     },
 }
 
@@ -507,6 +518,84 @@ fn new_shape(kind: Option<&str>, ends: [bool; 2], (w, h): (i64, i64), (id, order
     ))
 }
 
+fn xfrm_mut(el: &mut Element) -> Option<&mut Element> {
+    let own = el.elements_mut().find(|e| matches!(e.local.as_str(), "spPr" | "grpSpPr" | "xfrm"))?;
+    if own.local == "xfrm" {
+        Some(own)
+    } else {
+        own.child_mut(ns::A, "xfrm")
+    }
+}
+
+/// Sets two of an `a:xfrm`'s measures, to the nearest whole one.
+fn measure(xfrm: &mut Element, local: &str, [x, y]: [&str; 2], to: (f64, f64)) {
+    let el = xfrm.child_or_insert(ns::A, local);
+    el.set_attr("", x, (to.0.round() as i64).to_string());
+    el.set_attr("", y, (to.1.round() as i64).to_string());
+}
+
+/// Puts the shape at `path` in a group, whose box is `size`, around `center` in that box, `new` in size. A group is
+/// as big as what's in it, so it's made to fit again: this says its new box, from the corner of the old one.
+fn put_inside(
+    group: &mut Element,
+    size: (f64, f64),
+    mirrored: (bool, bool),
+    path: &[usize],
+    mut center: (f64, f64),
+    mut new: (f64, f64),
+) -> Option<[f64; 4]> {
+    let (k, rest) = path.split_first()?;
+    let (all, flipped) = children(group, size, mirrored);
+    let [x, y, w, h, rot] = all.into_iter().find(|c| c.0 == *k)?.2;
+    let [ox, oy, sx, sy] = units_of(group, size);
+    let Some(Node::Element(child)) = group.children.get_mut(*k) else { return None };
+    if !rest.is_empty() {
+        let middle = (x + w / 2.0, y + h / 2.0);
+        let to = turn(center, middle, -rot);
+        let [l, t, nw, nh] = put_inside(child, (w, h), flipped, rest, (to.0 - x, to.1 - y), new)?;
+        center = turn((x + l + nw / 2.0, y + t + nh / 2.0), middle, rot);
+        new = (nw, nh);
+    }
+    // From the other side in a group that's flipped.
+    let along = |at: f64, long: f64, all: f64, flipped: bool| if flipped { all - at - long } else { at };
+    let left = along(center.0 - new.0 / 2.0, new.0, size.0, flipped.0);
+    let top = along(center.1 - new.1 / 2.0, new.1, size.1, flipped.1);
+    let xfrm = xfrm_mut(child)?;
+    measure(xfrm, "off", ["x", "y"], (left / sx + ox, top / sy + oy));
+    measure(xfrm, "ext", ["cx", "cy"], (new.0 / sx, new.1 / sy));
+
+    let mut fit = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    for (_, _, [x, y, w, h, rot]) in children(group, size, mirrored).0 {
+        let (sin, cos) = rot.to_radians().sin_cos();
+        let (across, down) = ((w * cos).abs() + (h * sin).abs(), (w * sin).abs() + (h * cos).abs());
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        fit[0] = fit[0].min(cx - across / 2.0);
+        fit[1] = fit[1].min(cy - down / 2.0);
+        fit[2] = fit[2].max(cx + across / 2.0);
+        fit[3] = fit[3].max(cy + down / 2.0);
+    }
+    let [l, t, r, b] = fit;
+    let (w, h) = ((r - l).max(1.0), (b - t).max(1.0));
+    let whole = [0.0, 0.0, size.0, size.1];
+    // A canvas keeps its size.
+    let own = xfrm_mut(group).filter(|x| x.child(ns::A, "chExt").is_some());
+    let Some(own) = own.filter(|_| [l, t, w, h].iter().zip(whole).any(|(a, b)| (a - b).abs() > 0.5)) else { return Some(whole) };
+    measure(own, "chOff", ["x", "y"], (along(l, w, size.0, flipped.0) / sx + ox, along(t, h, size.1, flipped.1) / sy + oy));
+    measure(own, "chExt", ["cx", "cy"], (w / sx, h / sy));
+    Some([l, t, w, h])
+}
+
+/// Text that goes closely around a drawing goes around the outline it has now, unless someone drew their own.
+fn follow_outline(drawing: &mut Element) -> Option<()> {
+    let around = content_at(drawing).and_then(|p| at(drawing, &p)).map(|c| polygon(c, size_of(drawing)))?;
+    let old = drawing.elements_mut().find(|e| wraps(e))?.child_mut(ns::WP, "wrapPolygon")?;
+    if matches!(old.attr("edited"), Some("1" | "true" | "on")) {
+        return None;
+    }
+    *old = around;
+    Some(())
+}
+
 impl WordView {
     /// Makes the change `draft` says, as one change. Says whether it could.
     pub(super) fn save_shape(&mut self, host: &mut dyn Measurer, draft: &ShapeDraft) -> bool {
@@ -519,6 +608,7 @@ impl WordView {
             ShapeDraft::Change { preset } => self.change_preset(preset),
             ShapeDraft::Text => self.go_to_text(),
             ShapeDraft::Pick { part } => self.pick_part(*part),
+            ShapeDraft::Place { x, y, w, h } => self.place_inside(host, (*x, *y), (*w, *h)),
         };
         self.end_group();
         self.history.seal();
@@ -656,9 +746,6 @@ impl WordView {
     }
 
     fn set_shape_looks(&mut self, patch: &LooksPatch) -> Option<()> {
-        if matches!(patch.fill, Some(FillLook::Picture(_))) {
-            return None;
-        }
         if let Some(mut pic) = self.picture_props() {
             self.reading_shapes(self.story, |reader, theme| dress(&mut pic, patch, true, theme, reader))?;
             let new = pic.child(ns::PIC, "spPr")?.clone();
@@ -676,6 +763,13 @@ impl WordView {
             return Some(());
         }
         let story = self.shape_target()?.story;
+        let picture = match &patch.fill {
+            Some(FillLook::Picture(p)) => {
+                let part = drawings::story_part(&self.doc, story)?;
+                Some((media_ref(&p.media), self.relate_picture(&part, &p.media)?))
+            }
+            _ => None,
+        };
         self.edit_shape(|view, shape| {
             view.reading_shapes(story, |reader, theme| {
                 let own = shape.elements_mut().find(|e| e.local == "grpSpPr");
@@ -686,6 +780,13 @@ impl WordView {
                 }
                 let mut done = Some(());
                 each_leaf(shape, &mut |s| done = done.and(dress(s, patch, !group, theme, reader)));
+                if let Some((new, id)) = &picture {
+                    each_relation(shape, &mut |r| {
+                        if r == new {
+                            r.clone_from(id);
+                        }
+                    });
+                }
                 done
             })
         })
@@ -703,18 +804,13 @@ impl WordView {
             props.place(geometry, SP_PR);
             Some(())
         })?;
-        // Text that goes closely around it goes around the new outline, unless someone drew their own.
         let target = self.shape_target()?;
         if !target.inside.is_empty() {
             return Some(());
         }
         let mut xml = self.drawing_xml(target.story, &target.id)?.clone();
         let place = places_in(&xml).into_iter().nth(target.id.nth)?.at;
-        let drawing = at_mut(&mut xml, &place)?;
-        let around = content_at(drawing).and_then(|p| at(drawing, &p)).map(|c| polygon(c, size_of(drawing)))?;
-        let old = drawing.elements_mut().find(|e| wraps(e)).and_then(|w| w.child_mut(ns::WP, "wrapPolygon"));
-        if let Some(old) = old.filter(|p| !matches!(p.attr("edited"), Some("1" | "true" | "on"))) {
-            *old = around;
+        if follow_outline(at_mut(&mut xml, &place)?).is_some() {
             self.change_shape(&target, xml);
         }
         Some(())
@@ -750,6 +846,71 @@ impl WordView {
         Some(())
     }
 
+    /// Moves and sizes what's picked in a group, which goes on fitting what's in it.
+    fn place_inside(&mut self, host: &mut dyn Measurer, (x, y): (f64, f64), (w, h): (f64, f64)) -> Option<()> {
+        let target = self.shape_target().filter(|t| !t.inside.is_empty() && self.open.is_none())?;
+        let DrawingBox(_, x0, y0, w0, h0, ..) = self.selected_drawing_box(host)?;
+        let same = |a: f64, b: f64| (a - b).abs() <= 0.5;
+        if [x, y, w, h].iter().any(|v| !v.is_finite()) || same(x, x0) && same(y, y0) && same(w, w0) && same(h, h0) {
+            return None;
+        }
+        // (A line can have no height.)
+        let new = (if same(w, w0) { w0 } else { w.max(1.0) }, if same(h, h0) { h0 } else { h.max(1.0) });
+        self.picked_in.clear();
+        let whole = self.selected_drawing_box(host);
+        let from = self.selected_floating().and_then(|id| self.drawn(host, &id)).map(|(_, d)| d.from);
+        self.picked_in.clone_from(&target.inside);
+        let DrawingBox(_, gx, gy, gw, gh, rot, _) = whole?;
+
+        let mut xml = self.drawing_xml(target.story, &target.id)?.clone();
+        let place = places_in(&xml).into_iter().nth(target.id.nth)?.at;
+        let drawing = at_mut(&mut xml, &place).filter(|d| d.in_ns(ns::WP))?;
+        let content = at_mut(drawing, &content_at(drawing)?)?;
+        let middle = (gx + gw / 2.0, gy + gh / 2.0);
+        let to = turn((x + new.0 / 2.0, y + new.1 / 2.0), middle, -rot);
+        let [l, t, w, h] = put_inside(content, (gw, gh), (false, false), &target.inside, (to.0 - gx, to.1 - gy), new)?;
+        let to = turn((gx + l + w / 2.0, gy + t + h / 2.0), middle, rot);
+        let (left, top) = (to.0 - w / 2.0, to.1 - h / 2.0);
+        let change = Change {
+            x: from.filter(|_| (left - gx).abs() > 0.01).map(|f| left - f.0),
+            y: from.filter(|_| (top - gy).abs() > 0.01).map(|f| top - f.1),
+            size: (w != gw || h != gh).then_some((w, h)),
+            ..Change::default()
+        };
+        change_drawing(drawing, change);
+        follow_outline(drawing);
+        drop_older(&mut xml, &place);
+        self.change_shape(&target, xml);
+        Some(())
+    }
+
+    /// The relationship from a story's part to a picture, made when there's none. A picture put in since the file was
+    /// opened has no part there yet: it gets one that every copy names alike.
+    fn relate_picture(&mut self, part: &str, media: &str) -> Option<String> {
+        let new = self.doc.media(media).filter(|m| !matches!(m.data, MediaData::InPackage)).map(|m| m.content_type.clone());
+        let name = match new {
+            Some(kind) => {
+                let bytes = self.doc.media_bytes(media).ok()?.to_vec();
+                let name = format!("word/media/picture{:x}.{}", sum(&bytes), types::extension_for(&kind)?);
+                self.put_part(&name, &bytes, &kind);
+                name
+            }
+            None => media.to_string(),
+        };
+        let pkg = self.doc.package.as_ref().filter(|p| p.has(&name))?;
+        let rels = pkg.rels_shared(part).ok()?;
+        if let Some(r) = rels.of_kind(kind::IMAGE).find(|r| pkg.target(part, r).as_deref() == Some(name.as_str())) {
+            return Some(r.id.clone());
+        }
+        let target = office_core::opc::names::relative(part, &name);
+        let mut r = Relationship { id: String::new(), rel_type: kind::uri(kind::IMAGE), target, external: false };
+        r.id = relation_id(&r);
+        let id = r.id.clone();
+        self.share_relation(part, &r);
+        self.relate(part, r);
+        Some(id)
+    }
+
     // ---- wrapping ----
 
     /// The highest place in the stack of drawings.
@@ -773,20 +934,10 @@ impl WordView {
         let written = write_blocks(&self.doc, &mut pkg, &part, &[of]).ok()?;
         let mut run = written.into_iter().next()?.elements().find(|e| !e.is(ns::W, "pPr"))?.clone();
         drawings::new_ids(&mut run, &mut self.last_drawing_id());
-        // A picture put in since the file was opened has no part there yet: it gets one that every copy names alike.
         let blip = super::commands::find_mut(&mut run, ns::A, "blip")?;
         let id = blip.attr_ns(ns::R, "embed")?.to_string();
         if before.get(&id).is_none() {
-            let bytes = self.doc.media_bytes(&img.media).ok()?.to_vec();
-            let kind = self.doc.media(&img.media)?.content_type.clone();
-            let name = format!("word/media/picture{:x}.{}", sum(&bytes), types::extension_for(&kind)?);
-            self.put_part(&name, &bytes, &kind);
-            let target = office_core::opc::names::relative(&part, &name);
-            let mut r = Relationship { id: String::new(), rel_type: office_core::opc::rels::kind::IMAGE.into(), target, external: false };
-            r.id = relation_id(&r);
-            blip.set_attr(ns::R, "embed", r.id.clone());
-            self.share_relation(&part, &r);
-            self.relate(&part, r);
+            blip.set_attr(ns::R, "embed", self.relate_picture(&part, &img.media)?);
         }
         let root = self.blocks_mut(self.story);
         let splice = edit::change_para(root, &path, |p| p.content[inline] = Inline::Raw { xml: run.clone() });
