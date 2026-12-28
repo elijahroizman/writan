@@ -19,6 +19,7 @@ import {
   Crop,
   EyeOff,
   FileSpreadsheet,
+  FileVideo,
   FlipHorizontal2,
   FlipVertical2,
   Group,
@@ -73,7 +74,7 @@ import { DIRECTIONS, TRANSITIONS, changeTransition } from './transitions'
 import { parseVideoLink } from './video'
 import type { Deck, Element, Transition } from './types'
 import type { FillLook, Looks, LooksPatch } from '../../engine/looks'
-import type { CellsLook, ChartInfo, ChartTable, DesignInfo, Footers, SelectedText, SlidesEngine } from '../../engine/slides/engine'
+import type { CellsLook, ChartInfo, ChartTable, ClipPlaying, SlideClip, DesignInfo, Footers, SelectedText, SlidesEngine } from '../../engine/slides/engine'
 import { DESIGNS } from '../../engine/slides/engine'
 import { DATE_FIELDS, dateField } from '../../engine/dates'
 import { languages } from '../../lib/region'
@@ -105,6 +106,7 @@ export function Inspector({
   onInsertImage,
   onInsertTable,
   onInsertVideo,
+  onInsertClip,
   onNewSlide,
   onPresent,
   onDeleteSlides,
@@ -127,6 +129,7 @@ export function Inspector({
   onInsertImage: () => void
   onInsertTable: (rows: number, cols: number) => void
   onInsertVideo: (url: string) => Promise<boolean>
+  onInsertClip: () => Promise<boolean>
   onNewSlide: (anchor: { x: number; y: number }) => void
   onPresent: (from: 'start' | 'slide' | 'presenter') => void
   onDeleteSlides: (indexes: readonly number[]) => void
@@ -170,6 +173,7 @@ export function Inspector({
               onInsertImage={onInsertImage}
               onInsertTable={onInsertTable}
               onInsertVideo={onInsertVideo}
+              onInsertClip={onInsertClip}
               onNewSlide={onNewSlide}
               onOpenExcelModal={onOpenExcelModal}
               onOpenMathModal={onOpenMathModal}
@@ -177,7 +181,12 @@ export function Inspector({
             />
           ),
           equation: count === 1 && el ? <MathInspectorSection mathTag={el.mathTag} onEdit={() => onEditMathModal(el.id)} /> : null,
-          chart: el && chart ? <ChartSection key={`${activeIndex}:${el.id}`} engine={engine} id={Number(el.id)} chart={chart} /> : null,
+          chart:
+            el && chart ? (
+              <ChartSection key={`${activeIndex}:${el.id}`} engine={engine} id={Number(el.id)} chart={chart} />
+            ) : count === 1 && el?.clip ? (
+              <ClipSection engine={engine} id={el.id} clip={el.clip} onPlay={onPlayVideo} />
+            ) : null,
           table: count === 1 && el && isTable(el) ? <TableSection deck={deck} el={el} cells={cells} /> : null,
           text: <TextSection engine={engine} count={pickedText(deck.elements, new Set(deck.selectedIds)).length} />,
           fill: dressed.length > 0 ? <LooksSections key={`${activeIndex}:${deck.selectedIds.join()}`} engine={engine} elements={dressed} /> : null,
@@ -190,7 +199,7 @@ export function Inspector({
                 {el.alt && <AltTextSection key={`${activeIndex}:${el.id}`} alt={el.alt} open={el.type === 'image'} onChange={(alt) => engine.run({ cmd: 'altText', id: Number(el.id), alt })} />}
               </>
             ) : null,
-          link: count === 1 && el ? <LinkSection key={`${activeIndex}:${el.id}`} engine={engine} el={el} onPlayVideo={onPlayVideo} /> : null,
+          link: count === 1 && el && !el.clip ? <LinkSection key={`${activeIndex}:${el.id}`} engine={engine} el={el} onPlayVideo={onPlayVideo} /> : null,
           comments: design ? null : <CommentsSection engine={engine} {...comments} />,
           animations:
             design || !(count || slide?.animated) ? null : (
@@ -284,6 +293,7 @@ const InsertSection = memo(function InsertSection({
   onInsertImage,
   onInsertTable,
   onInsertVideo,
+  onInsertClip,
   onNewSlide,
   onOpenExcelModal,
   onOpenMathModal,
@@ -295,6 +305,7 @@ const InsertSection = memo(function InsertSection({
   onInsertImage: () => void
   onInsertTable: (rows: number, cols: number) => void
   onInsertVideo: (url: string) => Promise<boolean>
+  onInsertClip: () => Promise<boolean>
   onNewSlide: (anchor: { x: number; y: number }) => void
   onOpenExcelModal: () => void
   onOpenMathModal: () => void
@@ -332,7 +343,7 @@ const InsertSection = memo(function InsertSection({
             }}
           />
           <Act icon={<FileSpreadsheet size={15} />} label="Excel" title="Link a live range or chart from an open Excel workbook" onMouseDown={(e) => e.preventDefault()} onClick={onOpenExcelModal} />
-          <Act icon={<Video size={15} />} label="Video" active={videoOpen} onMouseDown={(e) => e.preventDefault()} onClick={() => setVideoOpen(!videoOpen)} />
+          <Act icon={<Video size={15} />} label="Media" title="A video or sound, from a file or online" active={videoOpen} onMouseDown={(e) => e.preventDefault()} onClick={() => setVideoOpen(!videoOpen)} />
           <Act icon={<Sigma size={15} />} label="Equation" title={withKeys('Insert LaTeX math', 'pptx.math')} onMouseDown={(e) => e.preventDefault()} onClick={onOpenMathModal} />
           {!design && (
             <Act
@@ -370,14 +381,19 @@ const InsertSection = memo(function InsertSection({
           />
         )}
         {videoOpen && (
-          <UrlField
-            placeholder="Paste a YouTube or Vimeo link"
-            submitLabel="Add"
-            autoFocus
-            onSubmit={async (url) => {
-              if (await onInsertVideo(url)) setVideoOpen(false)
-            }}
-          />
+          <>
+            <ActGrid columns={1}>
+              <Act icon={<FileVideo size={15} />} label="Video or sound file" onClick={() => void onInsertClip().then((done) => done && setVideoOpen(false))} />
+            </ActGrid>
+            <UrlField
+              placeholder="Paste a YouTube or Vimeo link"
+              submitLabel="Add"
+              autoFocus
+              onSubmit={async (url) => {
+                if (await onInsertVideo(url)) setVideoOpen(false)
+              }}
+            />
+          </>
         )}
       </Section>
       {placeholderMenu && design && (
@@ -876,7 +892,7 @@ function ArrangeSection({
   const { engine } = deck
   // A picture keeps its proportions, as dragging its handles does.
   const picture = el.type === 'image' && el.width > 0 && el.height > 0
-  const kind = el.type === 'text' ? 'Text box' : el.type === 'image' ? 'Image' : el.type[0].toUpperCase() + el.type.slice(1)
+  const kind = el.clip ? 'Position and size' : el.type === 'text' ? 'Text box' : el.type === 'image' ? 'Image' : el.type[0].toUpperCase() + el.type.slice(1)
   return (
     <Section title={el.type === 'chart' ? 'Position and size' : kind}>
       <div className="grid-2">
@@ -899,7 +915,7 @@ function ArrangeSection({
       <LayerButtons onArrange={onArrange} canArrange={canArrange} />
       <ActGrid>
         {el.type === 'image' && <Act icon={<Crop size={15} />} label="Crop" disabled={!onCrop} title={onCrop ? 'Crop' : 'A rotated or flipped picture can’t be cropped here'} onClick={() => onCrop?.()} />}
-        {el.type === 'image' && el.media && !el.linkTag && !el.mathTag && <Act icon={<Pencil size={15} />} label="Edit" title="Edit in the Images editor" onClick={() => onEdit(el.id)} />}
+        {el.type === 'image' && el.media && !el.clip && !el.linkTag && !el.mathTag && <Act icon={<Pencil size={15} />} label="Edit" title="Edit in the Images editor" onClick={() => onEdit(el.id)} />}
         {!el.mathTag && ['shape', 'text', 'connector', 'image'].includes(el.type) && <ChangeShape engine={engine} line={el.type === 'connector'} picture={el.type === 'image'} />}
         {el.type === 'group' && <Act icon={<Ungroup size={15} />} label="Ungroup" onClick={() => engine.run({ cmd: 'ungroup' })} title={withKeys('Ungroup', 'pptx.ungroup')} />}
         <Act icon={<Copy size={15} />} label="Duplicate" onClick={() => engine.run({ cmd: 'duplicate' })} title={withKeys('Duplicate', 'pptx.duplicate')} />
@@ -967,6 +983,31 @@ const CLICKS = [
   { value: 'lastslideviewed', label: 'Last slide shown' },
   { value: 'endshow', label: 'End the show' },
 ]
+
+/** How a video or sound plays in the slideshow. */
+function ClipSection({ engine, id, clip, onPlay }: { engine: SlidesEngine; id: string; clip: SlideClip; onPlay: (id: string) => void }) {
+  const { auto, loops, muted, length } = clip
+  const set = (by: Partial<ClipPlaying>) => engine.run({ cmd: 'playClip', id: Number(id), how: { auto, loops, muted, length, ...by } })
+  const poster = async () => {
+    const media = await pickPicture(engine)
+    if (media) engine.run({ cmd: 'poster', id: Number(id), media })
+  }
+  return (
+    <Section title={clip.video ? 'Video' : 'Sound'}>
+      {!engine.onDesigns && (
+        <>
+          <SelectField label="Starts" value={auto ? 'auto' : 'click'} options={[{ value: 'click', label: 'On a click' }, { value: 'auto', label: 'By itself' }]} onChange={(v) => set({ auto: v === 'auto' })} />
+          <BlockRow end={<Switch label="Loop" checked={loops} onChange={(loops) => set({ loops })} />}>Loop</BlockRow>
+          <BlockRow end={<Switch label="Mute" checked={muted} onChange={(muted) => set({ muted })} />}>Mute</BlockRow>
+        </>
+      )}
+      <ActGrid>
+        <Act icon={<Play size={15} />} label="Play" disabled={!clip.media} title={clip.media ? undefined : 'It isn’t in the presentation, only a link to where it was'} onClick={() => onPlay(id)} />
+        {clip.video && <Act icon={<ImageIcon size={15} />} label="Poster" title="Choose the picture it shows before it plays" onClick={() => void poster()} />}
+      </ActGrid>
+    </Section>
+  )
+}
 
 const LinkSection = memo(function LinkSection({ engine, el, onPlayVideo }: { engine: SlidesEngine; el: Element; onPlayVideo: (id: string) => void }) {
   const url = el.link?.url

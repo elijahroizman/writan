@@ -17,7 +17,7 @@ import { convertedFrom } from '../lib/oldFormats'
 import { confirmDialog, isTauri, isWeb, showMessage } from '../lib/platform'
 import { personName, useName } from '../state/name'
 import { changingPassword, collabHooks, digest, diskDigest, getEditor, isLocked, useWorkspace, wakeTab } from '../state/workspace'
-import {
+import { MAX_CHANGE,
   colorFor,
   collabRuntime,
   engineTabs,
@@ -227,9 +227,6 @@ function hello(link: Link, token: string, extra: Record<string, unknown> = {}) {
   const color = link.agent ? (extra.color as string) : colorFor(link.name || link.client)
   link.transport?.send(JSON.stringify({ t: 'hello', v: 1, binary: true, token, client: link.client, clientKey: link.clientKey, name: link.name, ...extra, color, ...(link.agent ? { agent: link.agent, owner: link.owner } : {}) }))
 }
-
-/** The biggest change the relay takes (`MAX_FRAME` in relay.rs), less what it adds to it. */
-const MAX_CHANGE = (64 << 20) - (64 << 10)
 
 /** A string's units are at most three bytes each, so most changes needn't be measured. */
 const tooBig = (text: string) => text.length * 3 > MAX_CHANGE && toUtf8.encode(text).byteLength > MAX_CHANGE

@@ -7,6 +7,9 @@ import { create } from 'zustand'
 import { isTauri } from '../lib/platform'
 import { collabHooks } from '../state/workspace'
 
+/** The biggest change the relay takes (`MAX_FRAME` in relay.rs), less what it adds to it. */
+export const MAX_CHANGE = (64 << 20) - (64 << 10)
+
 export const SHAREABLE = new Set(['docx', 'pptx', 'xlsx'])
 
 /** What an engine's WebAssembly document offers for sharing. */

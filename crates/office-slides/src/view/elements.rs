@@ -147,6 +147,9 @@ pub struct Element {
     /// The picture's media, for cropping.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub media: Option<String>,
+    /// The video or sound it plays.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clip: Option<super::Clip>,
     /// Crop shares (left, top, right, bottom), 0 to 1.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub crop: Option<[f64; 4]>,
@@ -334,6 +337,7 @@ fn element(d: &mut Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map, part: Optio
         diagram,
         children,
         media,
+        clip: super::clips::clip_of(d.doc.package.as_ref(), part, sctx.paint.slide(), f),
         crop,
     }
 }

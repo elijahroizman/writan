@@ -6,7 +6,7 @@
 import { dateField } from '../../engine/dates'
 import type { FillLook, LooksPatch } from '../../engine/looks'
 import { DESIGNS } from '../../engine/slides/designs'
-import type { ChartGrouping, ChartInfo, ChartKind, ChartTable, Element, Footers, SlideComment, SlideCommentOp, SlidesEngine } from '../../engine/slides/engine'
+import type { ClipPlaying, ChartGrouping, ChartInfo, ChartKind, ChartTable, Element, Footers, SlideComment, SlideCommentOp, SlidesEngine } from '../../engine/slides/engine'
 import { ANIMATE_SLIDE, animateSlide, animationLines } from './animations'
 import { ALT, altArg, altNow, type Answer, type Args, bool, BOX, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, int, need, num, pickedColor, plural, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
 import { boxesLike } from '../../check/titles'
@@ -266,6 +266,11 @@ export const SLIDES_TOOLS: Tool[] = [
         layer: { type: 'string', enum: ['front', 'forward', 'backward', 'back'], description: 'forward and backward move one step.' },
         like: { type: 'string', description: 'A shape on the slide to copy the look of (fill, outline, effects and text, or a table’s style and cells), before the rest.' },
         ...LOOK_ARGS,
+        play: {
+          type: 'object',
+          description: 'How a video or sound plays in the slideshow.',
+          properties: { starts: { type: 'string', enum: ['click', 'by itself'] }, loop: { type: 'boolean' }, mute: { type: 'boolean' } },
+        },
         link: { type: 'string', description: 'What a click does in the slideshow: a web address, "slide 3", "next slide", "previous slide", "first slide", "last slide", "last slide shown", "end show", or "" for nothing.' },
         ...ALT,
       },
@@ -452,6 +457,7 @@ export function shapeLine(el: Element, depth = 1): string {
     looks.push(`text ${f.join(' ')}`)
   }
   if (el.table) looks.push(`${el.table.rows} rows × ${el.table.columns} columns`)
+  if (el.clip) looks.push(`plays ${el.clip.video ? 'a video' : 'a sound'} ${[el.clip.auto ? 'by itself' : 'with a click', el.clip.loops && 'in a loop', el.clip.muted && 'muted', el.clip.link && 'from a file that isn’t in the presentation'].filter(Boolean).join(', ')}`)
   if (el.link?.url) looks.push(`links to ${el.link.url}`)
   if (el.jump) looks.push(`a click goes to ${Object.entries(PLACES).find(([, place]) => place === el.jump)?.[0] ?? 'a slide'}`)
   if (altNow(el.alt)) looks.push(altNow(el.alt))
@@ -1049,6 +1055,16 @@ function setClick(e: SlidesEngine, id: string, link: string) {
   } else e.run({ cmd: 'link', id: Number(id), url: link.trim() || null })
 }
 
+/** How a video or sound is to play, or null when nothing's said of it. */
+function playArg(args: Args, el: Element): ClipPlaying | null {
+  if (args.play === undefined) return null
+  if (!el.clip) throw new ToolError(`Shape "${el.id}" isn’t a video or sound.`)
+  const { starts, loop, mute } = (args.play ?? {}) as { starts?: unknown; loop?: unknown; mute?: unknown }
+  if (starts !== undefined && starts !== 'click' && starts !== 'by itself') throw new ToolError('starts is "click" or "by itself".')
+  const { auto, loops, muted, length } = el.clip
+  return { auto: starts === undefined ? auto : starts === 'by itself', loops: typeof loop === 'boolean' ? loop : loops, muted: typeof mute === 'boolean' ? mute : muted, length }
+}
+
 /** edit_shape: everything given, checked before anything changes, as one change. */
 async function editShape(e: SlidesEngine, args: Args, local: boolean): Promise<Answer> {
   // A picture may take a while to load, and the slide could change meanwhile.
@@ -1068,7 +1084,9 @@ async function editShape(e: SlidesEngine, args: Args, local: boolean): Promise<A
   if (like && !look) throw new ToolError(`Shape "${like}" has no look to copy.`)
   const alt = altArg(args, el.alt)
   const shapes = planShape(e, id, el, args)
-  if (!move && !looks && link === undefined && !like && !alt && !shapes) throw new ToolError('Give what to change: kind, adjust, x, y, width, height, rotation, flip_horizontal, flip_vertical, layer, like, fill, outline, outline_width, outline_dash, arrowheads, effects, link, alt_text or decorative.')
+  const play = playArg(args, el)
+  if (el.clip && link !== undefined) throw new ToolError('A click on a video or sound plays it, so it can’t link anywhere.')
+  if (!move && !looks && link === undefined && !like && !alt && !shapes && !play) throw new ToolError('Give what to change: kind, adjust, x, y, width, height, rotation, flip_horizontal, flip_vertical, layer, like, fill, outline, outline_width, outline_dash, arrowheads, effects, play, link, alt_text or decorative.')
   grouped(e, () => {
     move?.()
     if (look) {
@@ -1077,6 +1095,7 @@ async function editShape(e: SlidesEngine, args: Args, local: boolean): Promise<A
     }
     shapes?.()
     if (looks) dress(e, id, looks)
+    if (play) e.run({ cmd: 'playClip', id: Number(id), how: play })
     if (link !== undefined) setClick(e, id, link)
     if (alt) e.run({ cmd: 'altText', id: Number(id), alt })
   })

@@ -9,6 +9,7 @@ import { SlideSwap } from './SlideSwap'
 import type { Element, SlideInfo, SlidesEngine } from '../../engine/slides/engine'
 import { parseVideoLink } from './video'
 import { VideoFrame } from './VideoFrame'
+import { clipsIn, SlideClips, type ClipsPlaying } from './SlideClips'
 import { Steps } from './Steps'
 import type { Audience } from './audience'
 import { openAudience } from './audience'
@@ -18,6 +19,8 @@ import { quiet } from './animations/sounds'
 import { NOTHING, hiddenAfter, slideSteps, stepBack, stepDuration, type AnimationStep, type SlideSteps } from './animations/steps'
 
 const resolveDuration = (slide: SlideInfo | undefined) => resolveTransitionDurationMs(slide?.transition)
+
+const NO_CLIPS: { slide?: string; clips: ClipsPlaying } = { clips: {} }
 
 /**
  * Full-screen slideshow. Arrow keys, space or a click advance; esc ends. Clicking an object
@@ -63,6 +66,8 @@ export function PresentMode({
   // The slide being left, while the next one's transition plays over it.
   const [swap, setSwap] = useState<{ fromId: string | null; run: number }>({ fromId: null, run: 0 })
   const [video, setVideo] = useState<{ embed: string; rect: { left: number; top: number; width: number; height: number } } | null>(null)
+  // What plays of the slide's videos and sounds. Another slide's have nothing to do with it, even with the same ids.
+  const [started, setStarted] = useState<{ slide?: string; clips: ClipsPlaying }>(NO_CLIPS)
   const [box, setBox] = useState({ width: window.innerWidth, height: window.innerHeight })
   // How many of the slide's animation steps have played, and whether the last one plays now.
   const [build, setBuild] = useState({ done: 0, play: false })
@@ -104,6 +109,17 @@ export function PresentMode({
   }, [engine, order, pos])
 
   const current = pos >= 0 ? order[pos] : undefined
+  const elements = useMemo(() => {
+    if (!current) return []
+    const key = `${current.s.id}:${current.s.revision}`
+    let found = elementsCacheRef.current.get(key)
+    if (!found) {
+      found = JSON.parse(engine.doc.elements(current.i)) as Element[]
+      if (elementsCacheRef.current.size > 32) elementsCacheRef.current.clear()
+      elementsCacheRef.current.set(key, found)
+    }
+    return found
+  }, [engine, current?.s.id, current?.s.revision, current?.i])
   // Keep fallbackPos current across reorders; if the shown slide disappeared, adopt the visible fallback cleanly.
   useEffect(() => {
     const liveId = current?.s.id ?? null
@@ -118,6 +134,9 @@ export function PresentMode({
     setBuild({ done: 0, play: false })
     setPlayedTriggers(liveId ? (triggerCacheRef.current.get(liveId) ?? []).filter(({ afterDone }) => afterDone <= 0) : [])
   }, [current?.s.id, target.id, target.fallbackPos, pos])
+  const shownId = current?.s.id
+  const clips = started.slide === shownId ? started.clips : NO_CLIPS.clips
+  const setClips = useCallback((change: (now: ClipsPlaying) => ClipsPlaying) => setStarted((was) => ({ slide: shownId, clips: change(was.slide === shownId ? was.clips : {}) })), [shownId])
   // The engine keeps a slide's animations the same objects while they are, so Steps doesn't replay.
   const { main: steps, triggered: triggerSteps } = useSteps(engine, current?.i)
   const playedTriggerSteps = playedTriggers.map(({ at }) => triggerSteps[at]).filter((step): step is AnimationStep => !!step)
@@ -148,11 +167,13 @@ export function PresentMode({
       if (delta > 0 && build.done < steps.length) return setBuild({ done: build.done + 1, play: true })
       const back = delta < 0 ? stepBack(steps, build.done) : null
       if (back != null) {
+        setStarted(NO_CLIPS)
         setPlayedTriggers(playedTriggers.filter(({ afterDone }) => afterDone <= back))
         return setBuild({ done: back, play: false })
       }
       const next = Math.min(order.length - 1, Math.max(0, pos + delta))
       if (next === pos) return
+      setStarted(NO_CLIPS)
       rememberTriggers(current?.s, playedTriggers)
       setPlayedTriggers(triggerCacheRef.current.get(order[next].s.id) ?? [])
       setSwap((s) => ({ fromId: delta > 0 ? (current?.s.id ?? null) : null, run: s.run + 1 }))
@@ -166,6 +187,7 @@ export function PresentMode({
     (next: number) => {
       if (!order.length) return
       const clamped = Math.min(order.length - 1, Math.max(0, next))
+      setStarted(NO_CLIPS)
       rememberTriggers(current?.s, playedTriggers)
       setPlayedTriggers((triggerCacheRef.current.get(order[clamped].s.id) ?? []).filter(({ afterDone }) => afterDone <= 0))
       setSwap((s) => ({ fromId: null, run: s.run + 1 }))
@@ -178,6 +200,7 @@ export function PresentMode({
   // S switches presenter view on and off. The slide moves to another place, so nothing on it replays.
   const togglePresenter = useCallback(() => {
     setVideo(null)
+    setStarted(NO_CLIPS)
     setSwap((s) => ({ fromId: null, run: s.run }))
     setBuild((b) => ({ ...b, play: false }))
     audience?.close()
@@ -193,6 +216,7 @@ export function PresentMode({
       if (!audience.window.closed) return
       audience.close()
       setVideo(null)
+      setStarted(NO_CLIPS)
       setSwap((s) => ({ fromId: null, run: s.run }))
       setBuild((b) => ({ ...b, play: false }))
       setAudience(null)
@@ -224,13 +248,23 @@ export function PresentMode({
     return () => window.clearTimeout(timer)
   }, [steps, build.done, settling])
 
+  // The videos and sounds the step that just played starts, pauses or stops.
+  const commands = build.play ? playbackSteps[playbackDone - 1]?.clips : undefined
+  useEffect(() => {
+    const timers = (commands ?? []).map(({ frame, does, at }) => window.setTimeout(() => setClips((now) => ({ ...now, [frame]: does === 'play' || (does === 'toggle' && !now[frame]) })), at))
+    return () => timers.forEach((t) => window.clearTimeout(t))
+  }, [commands, setClips])
+
     // Advance on its own after the slide's timing, as PowerPoint does.
   const advanceAfter = current?.s.transition?.afterMs
+  // Not before what plays has ended, unless it never does.
+  const due = (id: string) => !(id in clips) && !!commands?.some((c) => c.frame === id && c.does !== 'stop')
+  const waiting = advanceAfter != null && clipsIn(elements).some((el) => (clips[el.id] || due(el.id)) && !el.clip!.loops)
   useEffect(() => {
-    if (advanceAfter == null || video || pos < 0 || pos >= order.length - 1 || build.done < steps.length) return
+    if (advanceAfter == null || video || waiting || pos < 0 || pos >= order.length - 1 || build.done < steps.length) return
     const timer = window.setTimeout(() => go(1), advanceAfter + settling)
     return () => window.clearTimeout(timer)
-  }, [advanceAfter, video, pos, order.length, go, build.done, steps.length, settling])
+  }, [advanceAfter, video, waiting, pos, order.length, go, build.done, steps.length, settling])
 
   // With the slides on another screen, Writan's window stays the size it is.
   const fills = !audience
@@ -327,13 +361,6 @@ export function PresentMode({
     const stage = stageRef.current!.getBoundingClientRect()
     const x = (e.clientX - stage.left - left) / scale
     const y = (e.clientY - stage.top - top) / scale
-    const cacheKey = `${current.s.id}:${current.s.revision}`
-    let elements = elementsCacheRef.current.get(cacheKey)
-    if (!elements) {
-      elements = JSON.parse(engine.doc.elements(current.i)) as Element[]
-      if (elementsCacheRef.current.size > 32) elementsCacheRef.current.clear()
-      elementsCacheRef.current.set(cacheKey, elements)
-    }
     const hidden = hiddenAfter(playbackSteps, playbackDone)
     const hit = linkedAt(elements, x, y, hidden)
     if (hit?.jump) return follow(hit.jump)
@@ -347,6 +374,8 @@ export function PresentMode({
       }
       return
     }
+    const clip = hitAt(elements, x, y, hidden, (el) => !!el.clip?.media)
+    if (clip) return setClips((now) => ({ ...now, [clip.id]: !now[clip.id] }))
     // Each click on a shape plays the next thing it starts.
     const triggers = new Map<string, number>()
     triggerSteps.forEach((step, at) => {
@@ -401,6 +430,7 @@ export function PresentMode({
               </Steps>
             }
           />
+          <SlideClips key={current.s.id} engine={engine} elements={elements} playing={clips} scale={scale} onPlaying={(id, now) => setClips((all) => (all[id] === now ? all : { ...all, [id]: now }))} />
         </div>
       )}
       {video && <VideoFrame embed={video.embed} style={video.rect} onClose={() => setVideo(null)} />}

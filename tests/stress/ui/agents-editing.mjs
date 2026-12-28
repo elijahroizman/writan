@@ -167,6 +167,15 @@ try {
   }, [n, tb]), (t) => t?.columns === 2)
   check('format_text highlights, spaces and puts in columns', !spaced.error && inColumns?.highlight?.endsWith('@accent4') && inColumns.lineSpacing === 1.5 && inColumns.spaceAfter === 6, `${spaced.text} ${JSON.stringify(inColumns)}`)
   await codex.call('undo', { document: deck })
+  const clip = await a.page.evaluate((n) => {
+    const e = window.__slides
+    e.run({ cmd: 'setActive', index: n - 1 })
+    const [media, poster] = ['video/mp4', 'image/png'].map((type) => e.doc.addPicture(new Uint8Array(60), type))
+    return e.run({ cmd: 'insertClip', clip: { video: true, media, poster, width: 160, height: 90, length: 1000, name: 'Clip' } })
+  }, n)
+  const played = await settled(() => codex.call('edit_shape', { document: deck, slide: n, shape: clip, play: { starts: 'by itself', loop: true } }), (r) => !r.error)
+  check('edit_shape sets how a video plays', !played.error && /plays a video by itself, in a loop/.test(played.text), played.text)
+  await codex.call('delete_shapes', { document: deck, slide: n, shapes: [clip] })
   const reshaped = await codex.call('edit_shape', { document: deck, slide: n, shape: r1, kind: 'chevron', adjust: { adj: 30000 } })
   const chevron = await settled(() => hostShape(n, r1), (s) => s?.preset === 'chevron')
   check('edit_shape makes it another shape, and adjusts it', !reshaped.error && /chevron \(adj 30000\)/.test(reshaped.text) && chevron.adjust?.[0]?.[1] === 30000, reshaped.text)
