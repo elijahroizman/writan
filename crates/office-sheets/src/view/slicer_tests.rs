@@ -192,6 +192,11 @@ fn a_new_slicer_filters_its_table_and_goes_again() {
     assert!(drawing.contains(r#"editAs="absolute""#) && drawing.contains(r#"Requires="sle15""#), "{drawing}");
     let book = part(&mut v, "xl/workbook.xml");
     assert!(book.contains(r#"<definedName name="Slicer_Region">#N/A</definedName>"#), "{book}");
+    // Excel knows them by Microsoft's own relationships.
+    for (from, kind) in [("xl/_rels/workbook.xml.rels", "slicerCache"), ("xl/worksheets/_rels/sheet1.xml.rels", "slicer")] {
+        let rels = part(&mut v, from);
+        assert!(rels.contains(&format!(r#"Type="http://schemas.microsoft.com/office/2007/relationships/{kind}""#)), "{rels}");
+    }
     // Picking is filtering, and undo takes it back.
     change(&mut back, "Region", json!({ "do": "pick", "keys": ["East"] }));
     let hidden = |v: &SheetsView| (1..5).filter(|r| v.grids.get(&0).is_some_and(|g| g.height(*r) == 0.0)).collect::<Vec<u32>>();
@@ -340,4 +345,161 @@ fn slicers_go_with_what_they_pick_from() {
     ask(&mut v, json!({ "ask": "slicers", "slicer": "tidy" }));
     assert_eq!(slicers(&mut v, 0), json!([]));
     assert!(parts(&mut v).iter().all(|p| before.contains(p)), "{:?}", parts(&mut v));
+}
+
+/// What's changed after a copy was written comes back over that copy, or is kept whole: writing relates the
+/// workbook's parts otherwise than they are here.
+#[test]
+fn a_crash_after_saving_loses_nothing() {
+    use office_engine::collab::JournalTake;
+    use serde_json::json;
+    type Change = fn(&mut SheetsView);
+    let all: [(&str, Change); 22] = [
+        ("slicer", |v| {
+            let of = json!({ "table": "Table1" });
+            ask(v, json!({ "ask": "slicers", "slicer": "add", "sheet": 0, "of": of, "fields": ["Region"] }));
+        }),
+        ("table", |v| _ = v.create_table(0, Range::parse("H1:I3").unwrap()).unwrap()),
+        ("pivot", |v| _ = ask(v, json!({ "ask": "create", "sheet": 0, "source": "Sheet1!A1:B5" }))),
+        ("chart", |v| _ = v.add_chart(0, Range::parse("A1:B5").unwrap(), office_core::model::ChartKind::Bar).unwrap()),
+        ("note", |v| {
+            v.comment(0, &serde_json::from_value(json!({ "do": "add", "row": 1, "col": 0, "note": true, "id": "{6F1C1B53-0F5B-4C3B-9B0C-0D6B1B0C3A11}", "author": "Ann", "date": "2026-01-01T00:00:00", "text": "Seen" })).unwrap()).unwrap()
+        }),
+        ("link", |v| v.set_link(0, Range::parse("A3").unwrap(), Some("https://example.com")).unwrap()),
+        ("typing", |v| v.set_input(0, CellRef::new(1, 1), "text")),
+        ("filter", |v| v.set_filter(0, CellRef::new(0, 0), &["North".into()], None).unwrap()),
+        ("row", |v| v.shift_rows(0, 1, 1)),
+        ("new sheet", |v| v.add_sheet()),
+        ("sheet renamed", |v| v.rename_sheet(1, "Other")),
+        ("sheet deleted", |v| v.delete_sheet(1)),
+        ("sheet moved", |v| v.move_sheet(0, 1)),
+        ("chart retitled", |v| assert!(v.set_chart(0, 0, &serde_json::from_value(json!({ "title": "Sold" })).unwrap()))),
+        ("chart deleted", |v| v.delete_chart(0, 0)),
+        ("link changed", |v| v.set_link(0, Range::parse("A4").unwrap(), Some("https://example.com/two")).unwrap()),
+        ("wider", |v| v.set_column_width(0, 0, Some(200.0))),
+        ("merged", |v| v.toggle_merge(0, Range::parse("K1:L2").unwrap())),
+        ("frozen", |v| v.freeze(0, 1, 0).unwrap()),
+        ("sparklines", |v| {
+            _ = ask(v, json!({ "ask": "sparks", "spark": "add", "sheet": 0, "data": "B2:B5", "to": "E2", "kind": "line", "patch": {} }))
+        }),
+        ("sparklines restyled", |v| {
+            ask(
+                v,
+                json!({ "ask": "sparks", "spark": "set", "sheet": 0, "range": { "r0": 0, "c0": 6, "r1": 0, "c1": 6 }, "patch": { "colors": { "series": "#FF0000" } } }),
+            );
+        }),
+        ("undone", |v| assert!(v.undo())),
+    ];
+    // Whether `change` is in the log, which then has to bring it back. Otherwise the workbook is kept whole.
+    fn crash(v: &mut SheetsView, name: &str, change: impl FnOnce(&mut SheetsView)) -> bool {
+        v.recovery_start();
+        let mut crashed = SheetsView::open(&v.save().unwrap(), "book.xlsx").unwrap();
+        change(v);
+        match v.recovery_take() {
+            JournalTake::Delta(log) => {
+                assert!(crashed.recovery_apply(&log), "{name}");
+                assert_eq!(seen(&mut crashed), seen(v), "{name}");
+                true
+            }
+            JournalTake::Invalidated => false,
+            JournalTake::Empty => panic!("{name} changed nothing"),
+        }
+    }
+    for (base, (name, change)) in (0..4).flat_map(|base| all.map(|c| (base, c))) {
+        // A sheet with nothing but cells and a chart, and what can be done with it.
+        let bare = base == 3;
+        if bare && !["chart", "typing", "link", "row", "wider", "chart retitled", "undone"].contains(&name) {
+            continue;
+        }
+        let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
+        for (row, (region, n)) in
+            [("Region", "Sales"), ("North", "1"), ("South", "2"), ("East", "3"), ("West", "4")].into_iter().enumerate()
+        {
+            v.set_input(0, CellRef::new(row as u32, 0), region);
+            v.set_input(0, CellRef::new(row as u32, 1), n);
+        }
+        if !bare {
+            v.create_table(0, Range::parse("A1:B5").unwrap()).unwrap();
+            // One that's there already.
+            ask(&mut v, json!({ "ask": "sparks", "spark": "add", "sheet": 0, "data": "B2:B5", "to": "G1", "kind": "line", "patch": {} }));
+        }
+        v.add_sheet();
+        if name == "undone" {
+            v.add_sheet();
+        }
+        let made = |name: &str| all.iter().find(|c| c.0 == name).unwrap().1;
+        if base == 1 || base == 2 {
+            let media = v.add_header_picture("image/png", b"a picture");
+            v.set_page_setup(
+                0,
+                &serde_json::from_value(json!({ "pictures": { "LH": { "media": media, "width": 72.0, "height": 36.0 } } })).unwrap(),
+            )
+            .unwrap();
+            ["chart", "slicer", "link changed"].iter().for_each(|n| made(n)(&mut v));
+            v.comment(0, &serde_json::from_value(json!({ "do": "add", "row": 2, "col": 0, "note": true, "id": "{6F1C1B53-0F5B-4C3B-9B0C-0D6B1B0C3A12}", "author": "Ann", "date": "2026-01-01T00:00:00", "text": "Old" })).unwrap()).unwrap();
+        } else if bare || name.starts_with("chart ") {
+            made("chart")(&mut v);
+        }
+        if base == 2 {
+            v = reopened(&mut v);
+            v.set_input(0, CellRef::new(8, 0), "after");
+        }
+        let name = &format!("{base} {name}");
+        let undone = name.ends_with("undone");
+        let logged = [
+            crash(&mut v, name, change),
+            crash(&mut v, &format!("{name}, then undone"), |v| assert!(if undone { v.redo() } else { v.undo() })),
+            crash(&mut v, &format!("{name}, again"), |v| assert!(if undone { v.undo() } else { v.redo() })),
+        ];
+        // What's done often doesn't need a whole copy each time.
+        let rare = ["slicer", "table", "pivot", "row", "deleted", "undone"].iter().any(|n| name.ends_with(n));
+        let imported = base == 2 && name.contains("chart");
+        assert!(rare || imported || logged == [true; 3], "{name}: {logged:?}");
+    }
+}
+
+/// What a workbook says once it's saved and opened: its sheets' cells, links, notes and tables, and what's over them.
+fn seen(v: &mut SheetsView) -> serde_json::Value {
+    let pkg = Package::read(&v.save().unwrap()).unwrap();
+    fn texts(el: &office_core::xml::Element, out: &mut Vec<String>) {
+        if matches!(el.local.as_str(), "t" | "f") {
+            out.push(el.text());
+        }
+        el.elements().for_each(|e| texts(e, out));
+    }
+    // What each sheet's drawing has, and what the charts are called and show.
+    let mut drawn: Vec<(usize, Vec<String>)> = Vec::new();
+    for name in pkg.part_names().filter(|n| n.ends_with(".xml") && (n.starts_with("xl/drawings/") || n.starts_with("xl/charts/"))) {
+        let xml = pkg.xml_shared(name).unwrap();
+        let mut said = Vec::new();
+        texts(&xml.root, &mut said);
+        drawn.push((if name.contains("drawing") { xml.root.elements().count() } else { 0 }, said));
+    }
+    drawn.sort();
+    let sheets: Vec<Vec<String>> = (1..=v.sheets().len())
+        .filter_map(|n| {
+            Some(pkg.xml_shared(&format!("xl/worksheets/sheet{n}.xml")).ok()?.root.elements().map(|e| e.local.to_string()).collect())
+        })
+        .collect();
+    serde_json::json!([drawn, sheets, said(v)])
+}
+
+fn said(v: &mut SheetsView) -> serde_json::Value {
+    let mut v = reopened(v);
+    let sheets = 0..v.sheets().len();
+    let cells = |v: &SheetsView, i: usize| {
+        let all = (0..12).flat_map(|r| (0..12).map(move |c| CellRef::new(r, c)));
+        all.map(|at| crate::display(&v.doc, i, at)).collect::<Vec<_>>()
+    };
+    let all = sheets.map(|i| {
+        let hidden: Vec<bool> = (0..12).map(|r| v.grid(i).height(r) == 0.0).collect();
+        let over = (
+            slicers(&mut v, i),
+            ask(&mut v, serde_json::json!({ "ask": "sparks", "spark": "list", "sheet": i })),
+            v.sheets()[i].charts.len(),
+            v.comments(i).len(),
+        );
+        serde_json::json!([v.sheets()[i].name, cells(&v, i), hidden, over, v.tables(i).len(), v.sheets()[i].pictures.len()])
+    });
+    all.collect()
 }
