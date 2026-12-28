@@ -229,6 +229,7 @@ impl SlidesView {
                     f.shape.xfrm = Some(x);
                 }
             }
+            self.follow_lines(&before, &mut after);
             let (before, after) = (Box::new(before), Box::new(after));
             let step = match index < super::DESIGNS {
                 true => SStep::Slide { index, before, after },

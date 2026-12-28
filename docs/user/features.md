@@ -308,7 +308,9 @@ Slides, layouts and masters each have a **Background** in the inspector: a color
 
 **Insert › Shape** has the shapes of PowerPoint's own gallery: lines, rectangles, basic shapes, block arrows, equation shapes, flowchart shapes, stars and banners, callouts and action buttons. A new one goes in the middle of the slide.
 
-Drag a shape's yellow handles to change how it looks, such as how round its corners are, how long an arrow's head is or where a speech bubble points. **Change shape** in the inspector makes it another shape and keeps its text, colors and place, and **Crop to shape** gives a picture a shape's outline.
+Drag a shape's yellow handles to change how it looks, such as how round its corners are, how long an arrow's head is or where a speech bubble points. A line has a handle at each end. Drag one onto a shape, and the shape shows where a line can attach. Attached, its end is green and follows when the shape is moved, resized or turned. Drag the end or the line away to let go.
+
+**Change shape** in the inspector makes it another shape and keeps its text, colors and place, and **Crop to shape** gives a picture a shape's outline.
 
 **Link** in the inspector says what a click on a shape or picture does in a slideshow: open a web address, go to the next or previous slide, the first or last one, the one shown before or any other, or end the show. Action buttons start with one of these. A link to a slide follows it when it moves.
 

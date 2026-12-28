@@ -1,0 +1,102 @@
+# The connection sites of ECMA-376 presetShapeDefinitions.xml, from the same file as presets.dat.
+# Each line is the shapes that have the same ones, then for each site the way out of the shape there, and where it is across and down.
+accentBorderCallout1 accentBorderCallout2 accentBorderCallout3 accentCallout1 accentCallout2 accentCallout3 actionButtonBackPrevious actionButtonBeginning actionButtonBlank actionButtonDocument actionButtonEnd actionButtonForwardNext actionButtonHelp actionButtonHome actionButtonInformation actionButtonMovie actionButtonReturn actionButtonSound borderCallout1 borderCallout2 borderCallout3 callout1 callout2 callout3 pie round2DiagRect round2SameRect snip1Rect snip2DiagRect snip2SameRect snipRoundRect : 0 r vc cd4 hc b cd2 l vc 3cd4 hc t
+arc : cang1 x1 y1 cang3 hc vc cang2 x2 y2
+bentArrow : 3cd4 x4 t cd4 x4 y4 cd4 th2 b 0 r aw2
+bentUpArrow : 3cd4 x3 t cd2 x1 y1 cd2 l y3 cd4 x0 b 0 x4 y15 0 r y1
+bevel : 0 r vc 0 x2 vc cd4 hc b cd4 hc y2 cd2 l vc cd2 x1 vc 3cd4 hc t 3cd4 hc x1
+blockArc : cang1 x5 y5 cang2 x6 y6 cang3 hc vc
+bracePair bracketPair diamond flowChartAlternateProcess flowChartDecision flowChartDelay flowChartDisplay flowChartInternalStorage flowChartMagneticTape flowChartOffpageConnector flowChartPredefinedProcess flowChartPreparation flowChartProcess flowChartPunchedCard flowChartSort flowChartTerminator foldedCorner frame leftRightArrowCallout plaque plus quadArrow quadArrowCallout rect round1Rect roundRect star24 star32 star4 sun upDownArrowCallout : 3cd4 hc t cd2 l vc cd4 hc b 0 r vc
+can : 3cd4 hc y2 3cd4 hc t cd2 l vc cd4 hc b 0 r vc
+chevron : 3cd4 x3 t cd2 x1 vc cd4 x3 b 0 r vc
+chord : stAng x1 y1 enAng x2 y2 midAng x3 y3
+circularArrow leftCircularArrow : aI xI yI ptAng xGp yGp aA xA yA aB xBp yBp
+cloud : 0 g29 vc cd4 hc g28 cd2 g27 vc 3cd4 hc g30
+cloudCallout : cd2 g27 vc cd4 hc g28 0 g29 vc 3cd4 hc g30 pang xPos yPos
+corner : 0 r cy1 cd4 hc b cd2 l vc 3cd4 cx1 t
+cornerTabs plaqueTabs : cd2 l t cd2 l dx cd2 l y1 cd2 l b 3cd4 dx t 3cd4 x1 t cd4 dx b cd4 x1 b 0 r t 0 r dx 0 r y1 0 r b
+cube : 3cd4 x3 t 3cd4 x2 y1 cd2 l y3 cd4 x2 b 0 x4 y3 0 r y2
+curvedDownArrow : 3cd4 ix t cd4 q12 b cd4 x4 y1 cd4 x6 b 0 x8 y1
+curvedLeftArrow : cd2 l q12 cd2 x1 y4 cd3 l y6 cd4 x1 y8 0 r iy
+curvedRightArrow : cd2 l iy cd4 x1 y8 0 r y6 0 x1 y4 0 r q12
+curvedUpArrow : 3cd4 x6 t 3cd4 x4 y1 3cd4 q12 t cd4 ix b 0 x8 y1
+decagon : 0 x4 y2 0 r vc 0 x4 y3 cd4 x3 y4 cd4 x2 y4 cd2 x1 y3 cd2 l vc cd2 x1 y2 3cd4 x2 y1 3cd4 x3 y1
+diagStripe : 0 hc vc cd2 l y3 cd2 x1 y1 3cd4 x3 t
+dodecagon : 0 x4 y1 0 r y2 0 r y3 0 x4 y4 cd4 x3 b cd4 x2 b cd2 x1 y4 cd2 l y3 cd2 l y2 cd2 x1 y1 3cd4 x2 t 3cd4 x3 t
+donut ellipse flowChartConnector flowChartOr flowChartSummingJunction noSmoking smileyFace : 3cd4 hc t 3cd4 il it cd2 l vc cd4 il ib cd4 hc b cd4 ir ib 0 r vc 3cd4 ir it
+doubleWave : cd4 x12 y1 cd2 x1 vc 3cd4 x5 y4 0 x16 vc
+downArrow downArrowCallout : 3cd4 hc t cd2 l y1 cd4 hc b 0 r y1
+ellipseRibbon : 3cd4 hc q1 cd2 wd8 y2 cd4 hc b 0 x6 y2
+ellipseRibbon2 : 3cd4 hc t cd2 wd8 y2 cd4 hc rh 0 x6 y2
+flowChartCollate : 3cd4 hc t 3cd4 hc vc cd4 hc b
+flowChartDocument : 3cd4 hc t cd2 l vc cd4 hc y2 0 r vc
+flowChartExtract flowChartMerge : 3cd4 hc t cd2 wd4 vc cd4 hc b 0 x2 vc
+flowChartInputOutput : 3cd4 x4 t 3cd4 hc t cd2 wd10 vc cd4 x3 b cd4 hc b 0 x6 vc
+flowChartMagneticDisk : 3cd4 hc hd3 3cd4 hc t cd2 l vc cd4 hc b 0 r vc
+flowChartMagneticDrum : 3cd4 hc t cd2 l vc cd4 hc b 0 x2 vc 0 r vc
+flowChartManualInput : 3cd4 hc hd10 cd2 l vc cd4 hc b 0 r vc
+flowChartManualOperation : 3cd4 hc t cd2 wd10 vc cd4 hc b 0 x4 vc
+flowChartMultidocument : 3cd4 x4 t cd2 l vc cd4 x3 y8 0 r vc
+flowChartOfflineStorage : 0 x4 vc cd4 hc b cd2 wd4 vc 3cd4 hc t
+flowChartOnlineStorage : 3cd4 hc t cd2 l vc cd4 hc b 0 x2 vc
+flowChartPunchedTape : 3cd4 hc hd10 cd2 l vc cd4 hc y2 0 r vc
+gear6 : 19800000 xCxn1 yCxn1 1800000 xCxn1 yCxn2 cd4 hc yB3 9000000 xCxn4 yCxn2 12600000 xCxn4 yCxn1 3cd4 hc yC6
+gear9 : 18600000 xCxn1 yCxn1 21000000 xCxn2 yCxn2 1800000 xCxn3 yCxn3 4200000 xCxn4 yCxn4 6600000 xCxn5 yCxn4 9000000 xCxn6 yCxn3 11400000 xCxn7 yCxn2 13800000 xCxn8 yCxn1 3cd4 hc yC9
+halfFrame : 0 cx2 cy2 cd4 cx1 cy1 cd2 l vc 3cd4 hc t
+heart : 3cd4 hc hd4 cd4 hc b
+heptagon star7 : 0 x5 y1 0 x6 y2 cd4 x4 y3 cd4 x3 y3 cd2 x1 y2 cd2 x2 y1 3cd4 hc t
+hexagon : 0 r vc cd4 x2 y2 cd4 x1 y2 cd2 l vc 3cd4 x1 y1 3cd4 x2 y1
+homePlate : 3cd4 x2 t cd2 l vc cd4 x1 b 0 r vc
+horizontalScroll : cd4 hc ch cd2 l vc 3cd4 hc y6 0 r vc
+irregularSeal1 : 3cd4 x24 t cd2 l y6 cd4 x12 b 0 r y18
+irregularSeal2 : 3cd4 x2 y2 cd2 l y8 cd4 x16 y16 0 r y24
+leftArrow : 3cd4 x2 t cd2 l vc cd4 x2 b 0 r vc
+leftArrowCallout : 3cd4 x3 t cd2 l vc cd4 x3 b 0 r vc
+leftBrace : cd4 r t cd2 l y3 3cd4 r b
+leftBracket : cd4 r t cd2 l vc 3cd4 r b
+leftRightArrow : 0 r vc cd4 x3 b cd4 x2 b cd2 l vc 3cd4 x2 t 3cd4 x3 t
+leftRightCircularArrow : aL xL yL lptAng xKp yKp ptAng xGp yGp aA xA yA aB xBp yBp aJ xJp yJp
+leftRightRibbon : 0 r ry3 cd4 x4 b cd4 x1 ly4 cd2 l ly2 3cd4 x1 t 3cd4 x4 ry1
+leftRightUpArrow : 3cd4 hc t cd2 l y4 cd4 hc y5 0 r y4
+leftUpArrow : 3cd4 x4 t cd2 x2 x1 3cd4 x1 y2 cd2 l y4 cd4 x1 b cd4 cx1 y5 0 x5 cy1 0 r x1
+lightningBolt : 3cd4 x3 t 3cd4 l y1 cd2 x1 y6 cd2 x5 y11 cd4 r b 0 x11 y7 0 x8 y2
+line : cd4 l t 3cd4 r b
+lineInv : cd4 l b 3cd4 r t
+mathDivide : 0 x3 vc cd4 hc y5 cd2 x1 vc 3cd4 hc y1
+mathEqual : 0 x2 yC1 0 x2 yC2 cd4 hc y4 cd2 x1 yC1 cd2 x1 yC2 3cd4 hc y1
+mathMinus : 0 x2 vc cd4 hc y2 cd2 x1 vc 3cd4 hc y1
+mathMultiply : cd2 xM yM 3cd4 xC2 yM 0 xC2 yC3 cd4 xM yC3
+mathNotEqual : 0 x8 yC2 0 x8 yC3 cd4 xC2 yC4 cd2 x1 yC2 cd2 x1 yC3 3cd4 xC1 yC1
+mathPlus : 0 x4 vc cd4 hc y4 cd2 x1 vc 3cd4 hc y1
+moon : 3cd4 r t cd2 l vc cd4 r b 0 g0w vc
+nonIsoscelesTrapezoid : 0 x4 vc cd4 hc b cd2 x1 vc 3cd4 hc t
+notchedRightArrow : 3cd4 x2 t cd2 x1 vc cd4 x2 b 0 r vc
+octagon : 0 r x1 0 r y2 cd4 x2 b cd4 x1 b cd2 l y2 cd2 l x1 3cd4 x1 t 3cd4 x2 t
+parallelogram : 3cd4 hc y2 3cd4 x4 t 0 x6 vc cd4 x3 b cd4 hc y1 cd2 x1 vc
+pentagon : 3cd4 hc t cd2 x1 y1 cd4 x2 y2 cd4 hc b cd4 x3 y2 0 x4 y1
+pieWedge : 0 r vc cd4 hc b
+ribbon : 3cd4 hc y2 cd2 wd8 y3 cd4 hc b 0 x10 y3
+ribbon2 : 3cd4 hc t cd2 wd8 y3 cd4 hc y2 0 x10 y3
+rightArrow rightArrowCallout : 3cd4 x1 t cd2 l vc cd4 x1 b 0 r vc
+rightBrace : cd4 l t cd2 r y3 3cd4 l b
+rightBracket : cd4 l t 3cd4 l b cd2 r vc
+rtTriangle : 3cd4 l t cd2 l vc cd4 l b cd4 hc b cd4 r b 0 hc vc
+squareTabs : cd2 l t cd2 l dx cd2 l y1 cd2 l b cd2 dx dx cd2 dx x1 3cd4 dx t 3cd4 x1 t cd4 dx b cd4 x1 b 0 r t 0 r dx 0 r y1 0 r b 0 x1 dx 0 x1 y1
+star10 : 0 x4 y2 0 x4 y3 cd4 x3 y4 cd4 hc b cd4 x2 y4 cd2 x1 y3 cd2 x1 y2 3cd4 x2 y1 3cd4 hc t 3cd4 x3 y1
+star12 : 0 x4 hd4 0 r vc 0 x4 y3 cd4 x3 y4 cd4 hc b cd4 wd4 y4 cd2 x1 y3 cd2 l vc cd2 x1 hd4 3cd4 wd4 y1 3cd4 hc t 3cd4 x3 y1
+star16 : 0 x5 y2 0 x6 y3 0 r vc 0 x6 y4 0 x5 y5 cd4 x4 y6 cd4 hc b cd4 x3 y6 cd2 x2 y5 cd2 x1 y4 cd2 l vc cd2 x1 y3 cd2 x2 y2 3cd4 x3 y1 3cd4 hc t 3cd4 x4 y1
+star5 : 3cd4 hc t cd2 x1 y1 cd4 x2 y2 cd4 x3 y2 0 x4 y1
+star6 : 0 x2 hd4 0 x2 y2 cd4 hc b cd2 x1 y2 cd2 x1 hd4 3cd4 hc t
+star8 : 0 r vc cd4 x2 y2 cd4 hc b cd4 x1 y2 cd2 l vc 3cd4 x1 y1 3cd4 hc t 3cd4 x2 y1
+stripedRightArrow : 3cd4 x5 t cd2 l vc cd4 x5 b 0 r vc
+swooshArrow : cd4 l b 3cd4 xC t 0 r yD cd4 xE yE
+teardrop : 0 r vc cd4 ir ib cd4 hc b cd4 il ib cd2 l vc 3cd4 il it 3cd4 hc t 3cd4 x1 y1
+trapezoid : 3cd4 hc t cd2 x1 vc cd4 hc b 0 x4 vc
+triangle : 3cd4 x2 t cd2 x1 vc cd4 l b cd4 x2 b cd4 r b 0 x3 vc
+upArrow upArrowCallout : 3cd4 hc t cd2 l y2 cd4 hc b 0 r y2
+upDownArrow : 3cd4 hc t cd2 l y2 cd2 x1 vc cd2 l y3 cd4 hc b 0 r y3 0 x2 vc 0 r y2
+uturnArrow : cd4 x6 y4 cd4 x8 y5 0 r y4 3cd4 cx t cd4 th2 b
+verticalScroll : 3cd4 hc t 0 ch vc cd4 hc b cd2 x6 vc
+wave : cd4 xAdj2 y1 cd2 x1 vc 3cd4 xAdj y4 0 x9 vc
+wedgeEllipseCallout : 3cd4 hc t 3cd4 il it cd4 il ib cd4 hc b cd4 ir ib 0 r vc 3cd4 ir it pang xPos yPos
+wedgeRectCallout wedgeRoundRectCallout : 3cd4 hc t cd2 l vc cd4 hc b 0 r vc cd4 xPos yPos
