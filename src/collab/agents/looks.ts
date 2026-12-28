@@ -1,6 +1,6 @@
 // Fills, lines and effects as agents give them, for the shapes of any document: a color, or an object for more.
 
-import { opacityOf, PATTERNS, REFLECTIONS, SHADOWS, withOpacity } from '../../editors/shapes/looks'
+import { CELL_PATTERNS, FROM, opacityOf, PATTERNS, REFLECTIONS, SHADOWS, withOpacity } from '../../editors/shapes/looks'
 import { SHAPE_GROUPS } from '../../editors/shapes/shapes'
 import type { ThemeColors } from '../../lib/themeColors'
 import type { EffectsLook, FillLook, GradientLook, HeadLook, LooksPatch } from '../../engine/looks'
@@ -57,15 +57,34 @@ function gradient(v: Record<string, unknown>, what: string, theme: ThemeColors):
   return { kind: 'gradient', stops, path: types[type], angle: number(v.angle ?? 0, 'angle', -360, 360), from: 'center', turns: true }
 }
 
+const patternOf = (patterns: typeof PATTERNS, v: Record<string, unknown>, what: string, theme: ThemeColors): FillLook => {
+  const preset = patterns.find((p) => p.value === v.pattern || p.label.toLowerCase() === String(v.pattern).toLowerCase())?.value
+  if (!preset) throw new ToolError(`There’s no pattern “${String(v.pattern)}”. They are ${patterns.map((p) => p.value).join(', ')}.`)
+  return { kind: 'pattern', preset, fore: tint(v.color ?? '#000000', what, theme), back: tint(v.behind ?? '#FFFFFF', what, theme) }
+}
+
+export const CELL_FILL_ARG = {
+  type: ['string', 'object'],
+  description: 'Like "#DDEBF7", or "" for none. Or {"gradient": ["#1F4E79", "#FFFFFF"], "angle": 90}, or with "from": "center", "tl", "tr", "bl" or "br" in place of the angle. Or {"pattern": "lightUp", "color": "#1F4E79", "behind": "#FFFFFF"}.',
+}
+
+/** A fill an agent gave for cells of Excel, which has patterns of its own for them. */
+export function cellFillOf(v: unknown, theme: ThemeColors): FillLook {
+  if (typeof v === 'string') return ['', 'none'].includes(v.trim().toLowerCase()) ? { kind: 'none' } : { kind: 'color', hex: pickedColor(v, 'The fill', theme) }
+  if (object(v) && v.pattern !== undefined) return patternOf(CELL_PATTERNS, v, 'The fill', theme)
+  if (!object(v) || v.gradient === undefined) throw new ToolError(`That isn’t a fill. Give ${CELL_FILL_ARG.description}`)
+  const look = gradient({ ...v, type: undefined }, 'The fill', theme)
+  if (v.from === undefined) return look
+  const from = FROM.find((f) => f.value === v.from)?.value
+  if (!from) throw new ToolError(`from is ${FROM.map((f) => f.value).join(', ')}.`)
+  return { ...look, path: 'rect', from: from as GradientLook['from'] }
+}
+
 /** A fill an agent gave. `picture` adds its picture to the document, and gives its media id. */
 async function fillOf(v: unknown, what: string, theme: ThemeColors, picture?: (from: Args) => Promise<string>): Promise<FillLook> {
   if (typeof v === 'string') return v.trim().toLowerCase() === 'none' ? { kind: 'none' } : { kind: 'color', hex: tint(v, what, theme) }
   if (object(v) && v.gradient !== undefined && picture) return gradient(v, what, theme)
-  if (object(v) && v.pattern !== undefined && picture) {
-    const preset = PATTERNS.find((p) => p.value === v.pattern || p.label.toLowerCase() === String(v.pattern).toLowerCase())?.value
-    if (!preset) throw new ToolError(`There’s no pattern “${String(v.pattern)}”. They are ${PATTERNS.map((p) => p.value).join(', ')}.`)
-    return { kind: 'pattern', preset, fore: tint(v.color ?? '#000000', what, theme), back: tint(v.behind ?? '#FFFFFF', what, theme) }
-  }
+  if (object(v) && v.pattern !== undefined && picture) return patternOf(PATTERNS, v, what, theme)
   if (object(v) && object(v.picture) && picture) {
     const alpha = number(v.opacity ?? 100, 'opacity', 0, 100)
     const tile = v.tile ? { x: 0, y: 0, width: 100, height: 100, align: 'tl', flip: 'none' as const } : undefined

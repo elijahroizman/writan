@@ -695,11 +695,22 @@ pub struct CellInfo {
     pub italic: bool,
     pub underline: bool,
     pub strike: bool,
+    /// `#RRGGBB`, with the theme's name for one of its colors (`#8FAADC@accent1+40`), as the rest are.
     pub color: Option<String>,
     pub fill: Option<String>,
+    /// What it's filled with in place of a color: a pattern and its colors in front and behind, or a gradient.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<(String, String, String)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gradient: Option<fills::CellGradient>,
     pub align: Option<String>,
     pub valign: Option<String>,
     pub wrap: bool,
+    pub shrink: bool,
+    pub diagonal_up: bool,
+    pub diagonal_down: bool,
+    /// The color of its borders, if it has any.
+    pub border_color: Option<String>,
     /// Whether the cell is part of a merged range.
     pub merged: bool,
     /// The last row and column of the merged cells it's the first of.
@@ -2228,8 +2239,9 @@ impl SheetsView {
                 v => v.display(),
             },
         };
-        let theme = self.doc.theme.clone();
-        let css = |c: &office_core::drawing::Color| c.resolve(&|n| theme.as_ref()?.scheme_color(n)).rgb.hex();
+        let say = |c: &office_core::drawing::Color| fills::say(&self.doc, c);
+        let b = &f.border;
+        let mut lines = [&b.top, &b.bottom, &b.left, &b.right, &b.diagonal].into_iter().filter(|l| l.style.is_some());
         let rule = crate::validation::at(&self.doc, sheet, at);
         CellInfo {
             address: format!("{}{}", CellRef::column_name(at.col), at.row + 1),
@@ -2242,11 +2254,17 @@ impl SheetsView {
             italic: f.font.italic,
             underline: f.font.underline.as_deref().is_some_and(|u| u != "none"),
             strike: f.font.strike,
-            color: f.font.color.as_ref().map(css),
-            fill: if f.fill.pattern == "solid" { f.fill.fg.as_ref().map(css) } else { None },
+            color: f.font.color.as_ref().map(say),
+            fill: f.fill.fg.as_ref().filter(|_| f.fill.pattern == "solid").map(say),
+            pattern: fills::pattern_of(&self.doc, &f.fill),
+            gradient: fills::gradient_of(&self.doc, &f.fill),
             align: f.alignment.horizontal.clone(),
             valign: f.alignment.vertical.clone(),
             wrap: f.alignment.wrap,
+            shrink: f.alignment.shrink,
+            diagonal_up: b.diagonal_up && b.diagonal.style.is_some(),
+            diagonal_down: b.diagonal_down && b.diagonal.style.is_some(),
+            border_color: lines.next().map(|l| l.color.as_ref().map_or_else(|| "#000000".into(), say)),
             merged: s.is_some_and(|s| s.merges.iter().any(|m| m.contains(at))),
             reaches: s.and_then(|s| s.merges.iter().find(|m| m.start == at)).map(|m| (m.end.row, m.end.col)),
             validation: rule.as_ref().map(|v| v.info(&self.doc, sheet, at, self.now)),
@@ -2256,6 +2274,27 @@ impl SheetsView {
             kept: self.kept(sheet, at),
             link: self.link_at(sheet, at),
         }
+    }
+
+    /// The theme's colors to pick from, in the order Office has them. None in a CSV file, which keeps no colors.
+    pub fn theme_colors(&self) -> Vec<(&'static str, String)> {
+        const NAMES: [&str; 10] = ["bg1", "tx1", "bg2", "tx2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6"];
+        let Some(theme) = self.doc.theme.as_ref().filter(|_| self.kind != Kind::Csv) else { return Vec::new() };
+        let slots = office_core::formats::xlsx::THEME_INDEX;
+        NAMES.into_iter().zip(slots).filter_map(|(name, slot)| Some((name, format!("#{}", theme.scheme_color(slot)?.hex())))).collect()
+    }
+
+    /// The number formats the workbook has of its own.
+    pub fn own_number_formats(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = crate::excel(&self.doc).map(|x| x.styles.custom_number_formats().collect()).unwrap_or_default();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// How many of those there are, with any it lists twice.
+    pub fn number_format_count(&self) -> usize {
+        crate::excel(&self.doc).map_or(0, |x| x.styles.custom_number_formats().count())
     }
 
     /// What a defined name or table is, for [`crate::formula::arrays`].

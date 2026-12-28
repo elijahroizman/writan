@@ -115,6 +115,7 @@ const all = [
   ['tests/stress/ui/css-fonts.mjs', 3],
   ['tests/stress/ui/slides-theme-content.mjs', 3],
   ['tests/stress/ui/sheets-rtl.mjs', 3],
+  ['tests/stress/ui/sheets-cell-looks.mjs', 3],
   ['tests/stress/ui/pdf-jpx-small.mjs', 3],
   ['tests/stress/ui/themes.mjs', 2],
   ['tests/stress/ui/slides-presenter.mjs', 2],
