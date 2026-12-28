@@ -594,6 +594,14 @@ try {
   const parts = await a.page.evaluate(() => window.__sheets.cellText(0, 1, 6).runs?.map((r) => r.text + (r.look.vert ?? '')).join('|'))
   check('format_cells formats part of a cell’s text', !lowered.error && number.error && parts === 'CO|2sub| and H|2sub|O', `${lowered.text}\n${number.text}\n${parts}`)
 
+  await a.page.evaluate(() => window.__sheets.run({ cmd: 'format', sheet: 0, range: { r0: 1, c0: 7, r1: 1, c1: 7 }, patch: { locked: false } }))
+  await a.page.evaluate(() => window.__sheets.run({ cmd: 'protect', sheet: 0, draft: { on: true, allows: ['selectLockedCells', 'selectUnlockedCells'] } }))
+  const locked = await codex.call('write_cells', { document: book, cells: { A1: 'x' } })
+  const unlocked = await codex.call('write_cells', { document: book, cells: { H2: 'y' } })
+  const unformatted = await codex.call('format_cells', { document: book, range: 'H2', bold: true })
+  await a.page.evaluate(() => window.__sheets.run({ cmd: 'protect', sheet: 0, draft: { on: false } }))
+  check('a protected sheet takes from agents only what it allows', locked.error && /protected/.test(locked.text) && !unlocked.error && unformatted.error, `${locked.text}\n${unlocked.text}\n${unformatted.text}`)
+
   const linked = await codex.call('format_cells', { document: book, range: 'A1', link: 'example.com/plan' })
   const badLink = await codex.call('format_cells', { document: book, range: 'A1', link: 'javascript:alert(1)' })
   const withLink = (await codex.call('read_document', { document: book })).text

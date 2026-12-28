@@ -110,7 +110,7 @@ impl SheetsView {
         };
         let system = crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default();
         let dest_range = destination_range(source, target, dir);
-        if self.pivot_in(sheet, dest_range) > 0 {
+        if self.pivot_in(sheet, dest_range) > 0 || self.locked_in(sheet, dest_range) {
             return false;
         }
 

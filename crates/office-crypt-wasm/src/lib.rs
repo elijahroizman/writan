@@ -94,7 +94,8 @@ pub fn protect_document(document: &js_sys::Uint8Array, password: &str, random: &
 }
 
 /// The hash of the password that takes a restriction off a Word document, or undefined when it's hashed in a way that
-/// isn't known here. `plain` hashes the password itself, not Word's older key made of it.
+/// isn't known here. `plain` hashes the password itself, not Word's older key made of it. Without an algorithm it's the
+/// two bytes Excel had for a sheet before 2013.
 #[wasm_bindgen(js_name = restrictionHash)]
 pub fn restriction_hash(password: &str, algorithm: &str, salt: &[u8], times: u32, plain: bool) -> Option<js_sys::Uint8Array> {
     restriction::hash(password, algorithm, salt, times, plain).map(|h| byte_array(&h))
