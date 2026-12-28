@@ -42,6 +42,7 @@ enum Cmd {
     Group,
     Ungroup,
     TextStyle { patch: TextPatch },
+    TextColumns { count: Option<usize>, gap: Option<f64> },
     MergeCells,
     SplitCell { rows: usize, cols: usize },
     CellFill { fill: office_core::drawing::look::FillLook },
@@ -435,10 +436,17 @@ impl SlidesDoc {
         json(&self.view.following(&serde_json::from_str::<Vec<u32>>(ids).unwrap_or_default(), dx, dy))
     }
 
-    /// The selected table's cells, or the ones selected in it: `{ canMerge, one, borders, fill, text }`, or `null`.
+    /// The selected table's cells, or the ones selected in it: `{ canMerge, one, borders, fill }`, or `null`.
     #[wasm_bindgen(js_name = tableCells)]
     pub fn table_cells(&self) -> String {
         json(&self.view.cells_look())
+    }
+
+    /// How the selected text looks, or all of it in the shapes picked: `null` where that's not alike, and as a
+    /// whole when there's none.
+    #[wasm_bindgen(js_name = selectedText)]
+    pub fn selected_text(&self) -> String {
+        json(&self.view.selected_text())
     }
 
     /// The selected frames, for the clipboard.
@@ -572,6 +580,7 @@ impl SlidesDoc {
             Cmd::Group => v.group(&mut m),
             Cmd::Ungroup => v.ungroup(),
             Cmd::TextStyle { patch } => v.text_style(&patch),
+            Cmd::TextColumns { count, gap } => v.set_columns(count, gap),
             Cmd::MergeCells => out = serde_json::json!(v.merge_cells()),
             Cmd::SplitCell { rows, cols } => out = serde_json::json!(v.split_cell(rows, cols)),
             Cmd::CellFill { fill } => out = serde_json::json!(v.fill_cells(&fill)),

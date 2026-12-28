@@ -21,6 +21,7 @@ import {
   FlipHorizontal2,
   FlipVertical2,
   Group,
+  Highlighter,
   Image as ImageIcon,
   Italic,
   LayoutTemplate,
@@ -34,7 +35,10 @@ import {
   Plus,
   Shapes,
   Sigma,
+  SquareDashed,
   Strikethrough,
+  Subscript,
+  Superscript,
   Table,
   Trash2,
   Type,
@@ -49,14 +53,13 @@ import { useEngineSelector } from '../../engine/selector'
 import { LayerButtons } from '../shapes/LayerButtons'
 import { loadImage } from './loadImage'
 import { pickImages, showError } from '../../lib/platform'
-import { Act, ActGrid, BlockRow, Count, FormatPainter, InspectorBlocks, NamedColors, Tools } from '../blocks'
+import { Act, ActGrid, BlockRow, ColorDots, Count, FormatPainter, InspectorBlocks, NamedColors, Tools } from '../blocks'
 import { UrlField } from '../UrlField'
 import { AltTextSection } from '../AltText'
 import { CheckSection } from '../../check/CheckSection'
 import type { MenuEntry } from '../../components/ui'
 import { withKeys } from '../../state/shortcuts'
 import { Button, ColorField, IconButton, normalizeHex, NumberField, PopoverMenu, Section, Segmented, SelectField, Switch, TableSizePicker, TextField } from '../../components/ui'
-import { selectorEqual } from '../../engine/selector'
 import type { Restack } from './arrange'
 import { pickedLooks, pickedShapes, pickedText } from './arrange'
 import { SlideImage } from '../../engine/slides/SlideImage'
@@ -67,7 +70,7 @@ import { DIRECTIONS, TRANSITIONS, changeTransition } from './transitions'
 import { parseVideoLink } from './video'
 import type { Deck, Element, Transition } from './types'
 import type { FillLook, Looks, LooksPatch } from '../../engine/looks'
-import type { CellsLook, ChartInfo, ChartTable, DesignInfo, Footers, SlidesEngine, TextLook } from '../../engine/slides/engine'
+import type { CellsLook, ChartInfo, ChartTable, DesignInfo, Footers, SelectedText, SlidesEngine } from '../../engine/slides/engine'
 import { DESIGNS } from '../../engine/slides/engine'
 import { DATE_FIELDS, dateField } from '../../engine/dates'
 import { languages } from '../../lib/region'
@@ -83,11 +86,10 @@ import { themeName } from '../../lib/themeColors'
 import { ACTION_BUTTONS, LINES, SHAPE_GROUPS } from '../shapes/shapes'
 import type { AnimatingProps } from './animations/rows'
 import { CommentsSection } from './CommentsPanel'
-import { hasText } from './types'
 
 const AnimationsSection = lazy(() => import('./animations/AnimationsSection').then((m) => ({ default: m.AnimationsSection })))
 
-type TextStyle = Partial<TextLook>
+type TextPatch = { [K in keyof SelectedText]?: NonNullable<SelectedText[K]> }
 
 const NEW_SHAPES = [LINES, ...SHAPE_GROUPS, ACTION_BUTTONS]
 
@@ -174,16 +176,7 @@ export function Inspector({
           equation: count === 1 && el ? <MathInspectorSection mathTag={el.mathTag} onEdit={() => onEditMathModal(el.id)} /> : null,
           chart: el && chart ? <ChartSection key={`${activeIndex}:${el.id}`} engine={engine} id={Number(el.id)} chart={chart} /> : null,
           table: count === 1 && el && isTable(el) ? <TableSection deck={deck} el={el} cells={cells} /> : null,
-          text:
-            count > 1 ? (
-              <GroupTextSection deck={deck} />
-            ) : el ? (
-              el.type === 'group' ? (
-                <GroupTextSection deck={deck} />
-              ) : !el.mathTag && (hasText(el) || cells) ? (
-                <TextSection engine={engine} textStyle={cells?.text ?? el.textStyle} themeBody={engine.theme.body} themeHeading={engine.theme.heading} />
-              ) : null
-            ) : null,
+          text: <TextSection engine={engine} count={pickedText(deck.elements, new Set(deck.selectedIds)).length} />,
           fill: dressed.length > 0 ? <LooksSections key={`${activeIndex}:${deck.selectedIds.join()}`} engine={engine} elements={dressed} /> : null,
           object:
             count > 1 ? (
@@ -728,42 +721,57 @@ function Stepper({ label, value, min, max, onChange }: { label: string; value: n
   )
 }
 
-const TextSection = memo(
-  function TextSection({ engine, textStyle, themeBody, themeHeading }: { engine: SlidesEngine; textStyle?: TextStyle; themeBody?: string; themeHeading?: string }) {
-    const style: TextStyle = textStyle ?? {}
-    const theme = useThemeColors(engine)
-    const set = (patch: TextStyle) => engine.run({ cmd: 'textStyle', patch })
-    const fonts = Array.from(new Set([themeBody, themeHeading, ...FONTS].filter(Boolean) as string[]))
-    const align = style.align === 'center' || style.align === 'right' || style.align === 'justify' ? style.align : 'left'
-    return (
-      <Section title="Text">
+/** Highlighter pens' colors. */
+const HIGHLIGHTS = [
+  { hex: 'FFFF00', name: 'Yellow' },
+  { hex: '00FF00', name: 'Green' },
+  { hex: '00FFFF', name: 'Turquoise' },
+  { hex: 'FF00FF', name: 'Pink' },
+  { hex: 'FF0000', name: 'Red' },
+]
+const LINE_SPACINGS = [1, 1.15, 1.5, 2]
+
+/** Text styling for the words or cells being edited, or everything selected that holds text (one undo step). */
+const TextSection = memo(function TextSection({ engine, count }: { engine: SlidesEngine; count: number }) {
+  const json = useEngineSelector(engine, (e) => e.doc.selectedText(), 'null')
+  const style = useMemo(() => JSON.parse(json) as SelectedText | null, [json])
+  const theme = useThemeColors(engine)
+  const [highlighting, setHighlighting] = useState(false)
+  if (!style) return null
+  const set = (patch: TextPatch) => engine.run({ cmd: 'textStyle', patch })
+  const fonts = Array.from(new Set([engine.theme.body, engine.theme.heading, ...FONTS].filter(Boolean)))
+  const toggle = (label: string, icon: ReactNode, active: boolean, patch: TextPatch) => (
+    <IconButton label={label} active={active} onMouseDown={(e) => e.preventDefault()} onClick={() => set(patch)}>
+      {icon}
+    </IconButton>
+  )
+  const script = (to: 'super' | 'sub', label: string, icon: ReactNode) => toggle(label, icon, style.script === to, { script: style.script === to ? 'none' : to })
+  const spacing = style.lineSpacing === null ? null : String(style.lineSpacing)
+  const points = (label: string, key: 'spaceBefore' | 'spaceAfter') => <NumberField label={label} suffix="pt" value={style[key]} min={0} max={1584} precision={1} onCommit={(v) => set({ [key]: v })} />
+  return (
+    <>
+      <Section title="Text" actions={count > 1 ? <Count n={count} /> : undefined}>
         <div className="ed-font-row">
-          <SelectField value={style.fontFamily ?? null} placeholder="Theme font" options={fonts.map((f) => ({ value: f, label: f }))} onChange={(f) => set({ fontFamily: f })} />
-          <NumberField label={<span className="sr-label">Font size</span>} value={style.fontSize ?? null} precision={1} min={1} max={400} onCommit={(v) => set({ fontSize: v })} />
+          <SelectField value={style.fontFamily} placeholder="Mixed fonts" options={fonts.map((f) => ({ value: f, label: f }))} onChange={(f) => set({ fontFamily: f })} />
+          <NumberField label={<span className="sr-label">Font size</span>} value={style.fontSize} precision={1} min={1} max={400} onCommit={(v) => set({ fontSize: v })} />
         </div>
-        <div className="block-tools">
+        <Tools>
           <FormatPainter engine={engine} />
-          <IconButton label={withKeys('Bold', 'text.bold')} active={!!style.bold} onMouseDown={(e) => e.preventDefault()} onClick={() => set({ bold: !style.bold })}>
-            <Bold size={15} />
-          </IconButton>
-          <IconButton label={withKeys('Italic', 'text.italic')} active={!!style.italic} onMouseDown={(e) => e.preventDefault()} onClick={() => set({ italic: !style.italic })}>
-            <Italic size={15} />
-          </IconButton>
-          <IconButton label={withKeys('Underline', 'text.underline')} active={!!style.underline} onMouseDown={(e) => e.preventDefault()} onClick={() => set({ underline: !style.underline })}>
-            <Underline size={15} />
-          </IconButton>
-          <IconButton label="Strikethrough" active={!!style.strikethrough} onMouseDown={(e) => e.preventDefault()} onClick={() => set({ strikethrough: !style.strikethrough })}>
-            <Strikethrough size={15} />
-          </IconButton>
+          {toggle(withKeys('Bold', 'text.bold'), <Bold size={15} />, !!style.bold, { bold: !style.bold })}
+          {toggle(withKeys('Italic', 'text.italic'), <Italic size={15} />, !!style.italic, { italic: !style.italic })}
+          {toggle(withKeys('Underline', 'text.underline'), <Underline size={15} />, !!style.underline, { underline: !style.underline })}
+          {toggle('Strikethrough', <Strikethrough size={15} />, !!style.strikethrough, { strikethrough: !style.strikethrough })}
+          {script('super', 'Superscript', <Superscript size={15} />)}
+          {script('sub', 'Subscript', <Subscript size={15} />)}
           <IconButton label="Bulleted list" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'bullets', kind: 'bullet' })}>
             <List size={15} />
           </IconButton>
           <IconButton label="Numbered list" onMouseDown={(e) => e.preventDefault()} onClick={() => engine.run({ cmd: 'bullets', kind: 'numbered' })}>
             <ListOrdered size={15} />
           </IconButton>
-        </div>
+        </Tools>
         <Segmented
-          value={align}
+          value={style.align}
           onChange={(a) => set({ align: a })}
           options={[
             { value: 'left', icon: <AlignLeft size={15} />, title: 'Align left' },
@@ -772,13 +780,43 @@ const TextSection = memo(
             { value: 'justify', icon: <AlignJustify size={15} />, title: 'Justify' },
           ]}
         />
-        <ColorField value={style.color ?? null} label="Text color" theme={theme} onChange={(hex) => set({ color: `#${hex}` })} />
-        <Swatches value={style.color} onPick={(hex) => set({ color: `#${hex}` })} />
+        <ColorField value={style.color} label="Text color" theme={theme} onChange={(hex) => set({ color: `#${hex}` })} />
+        <Swatches value={style.color} onPick={(hex) => set({ color: `#${hex}` })}>
+          <span className="grow" />
+          <IconButton label="Highlight" size="sm" active={highlighting || (!!style.highlight && style.highlight !== 'none')} aria-expanded={highlighting} onMouseDown={(e) => e.preventDefault()} onClick={() => setHighlighting(!highlighting)}>
+            <Highlighter size={14} />
+          </IconButton>
+        </Swatches>
+        {highlighting && (
+          <ColorDots label="Highlight" value={style.highlight} colors={HIGHLIGHTS} onChange={(hex) => set({ highlight: `#${hex}` })}>
+            <IconButton label="No highlight" size="sm" onMouseDown={(e) => e.preventDefault()} onClick={() => set({ highlight: 'none' })}>
+              <SquareDashed size={14} />
+            </IconButton>
+          </ColorDots>
+        )}
       </Section>
-    )
-  },
-  (a, b) => a.engine === b.engine && a.themeBody === b.themeBody && a.themeHeading === b.themeHeading && selectorEqual(a.textStyle, b.textStyle),
-)
+      <Section title={style.columns === undefined ? 'Spacing' : 'Spacing and columns'} collapsible defaultOpen={false}>
+        <SelectField
+          label="Line spacing"
+          value={spacing}
+          placeholder="Mixed"
+          options={[...new Set([...LINE_SPACINGS.map(String), ...(spacing ? [spacing] : [])])].sort((a, b) => parseFloat(a) - parseFloat(b)).map((v) => ({ value: v, label: v }))}
+          onChange={(v) => set({ lineSpacing: Number(v) })}
+        />
+        <div className="ed-pair">
+          {points('Before', 'spaceBefore')}
+          {points('After', 'spaceAfter')}
+        </div>
+        {style.columns !== undefined && (
+          <div className="ed-pair">
+            <NumberField label="Columns" value={style.columns} min={1} max={16} onCommit={(count) => engine.run({ cmd: 'textColumns', count: Math.round(count), gap: null })} />
+            {style.columns !== 1 && <NumberField label="Gap" suffix="pt" value={style.columnGap ?? null} min={0} max={1584} precision={1} onCommit={(gap) => engine.run({ cmd: 'textColumns', count: null, gap })} />}
+          </div>
+        )}
+      </Section>
+    </>
+  )
+})
 
 /** The fill, line and effects of everything selected. */
 const LooksSections = memo(function LooksSections({ engine, elements }: { engine: SlidesEngine; elements: Element[] }) {
@@ -997,60 +1035,6 @@ function MultiObjectsSection({ deck, count, onArrange, canArrange }: { deck: Dec
   )
 }
 
-/** Text styling for every selected object that holds text, all at once (one undo step). */
-function GroupTextSection({ deck }: { deck: Deck }) {
-  const { engine, elements, selectedIds } = deck
-  const ids = new Set(selectedIds)
-  const texts = pickedText(elements, ids)
-  const theme = useThemeColors(engine)
-  if (!texts.length) return null
-  // Show a value only when every box agrees on it.
-  const shared = <K extends keyof TextStyle>(key: K) => {
-    const first = texts[0].textStyle?.[key]
-    return texts.every((t) => t.textStyle?.[key] === first) ? first : undefined
-  }
-  const set = (patch: TextStyle) => engine.run({ cmd: 'textStyle', patch })
-  const fonts = Array.from(new Set([engine.theme.body, engine.theme.heading, ...FONTS].filter(Boolean) as string[]))
-  const all = (key: 'bold' | 'italic' | 'underline' | 'strikethrough') => texts.every((t) => !!t.textStyle?.[key])
-  const color = shared('color') as string | undefined
-  const align = shared('align')
-  return (
-    <Section title="Text" actions={texts.length > 1 ? <Count n={texts.length} /> : undefined}>
-      <div className="ed-font-row">
-        <SelectField value={(shared('fontFamily') as string | undefined) ?? null} placeholder="Mixed fonts" options={fonts.map((f) => ({ value: f, label: f }))} onChange={(f) => set({ fontFamily: f })} />
-        <NumberField label={<span className="sr-label">Font size</span>} value={(shared('fontSize') as number | undefined) ?? null} precision={1} min={1} max={400} onCommit={(v) => set({ fontSize: v })} />
-      </div>
-      <div className="block-tools">
-        <FormatPainter engine={engine} />
-        <IconButton label={withKeys('Bold', 'text.bold')} active={all('bold')} onClick={() => set({ bold: !all('bold') })}>
-          <Bold size={15} />
-        </IconButton>
-        <IconButton label={withKeys('Italic', 'text.italic')} active={all('italic')} onClick={() => set({ italic: !all('italic') })}>
-          <Italic size={15} />
-        </IconButton>
-        <IconButton label={withKeys('Underline', 'text.underline')} active={all('underline')} onClick={() => set({ underline: !all('underline') })}>
-          <Underline size={15} />
-        </IconButton>
-        <IconButton label="Strikethrough" active={all('strikethrough')} onClick={() => set({ strikethrough: !all('strikethrough') })}>
-          <Strikethrough size={15} />
-        </IconButton>
-      </div>
-      <Segmented
-        value={align === 'center' || align === 'right' || align === 'justify' || align === 'left' ? align : null}
-        onChange={(a) => set({ align: a })}
-        options={[
-          { value: 'left', icon: <AlignLeft size={15} />, title: 'Align left' },
-          { value: 'center', icon: <AlignCenter size={15} />, title: 'Center' },
-          { value: 'right', icon: <AlignRight size={15} />, title: 'Align right' },
-          { value: 'justify', icon: <AlignJustify size={15} />, title: 'Justify' },
-        ]}
-      />
-      <ColorField value={color ?? null} label="Text color" theme={theme} onChange={(hex) => set({ color: `#${hex}` })} />
-      <Swatches value={color} onPick={(hex) => set({ color: `#${hex}` })} />
-    </Section>
-  )
-}
-
 function FooterSection({ deck, indexes }: { deck: Deck; indexes: readonly number[] }) {
   const { engine, slides } = deck
   const picked = indexes.map((i) => slides[i]).filter(Boolean)
@@ -1238,7 +1222,7 @@ function TransitionSection({ deck, indexes }: { deck: Deck; indexes: readonly nu
   )
 }
 
-function Swatches({ value, onPick }: { value: string | null | undefined; onPick: (hex: string) => void }) {
+function Swatches({ value, onPick, children }: { value: string | null; onPick: (hex: string) => void; children?: ReactNode }) {
   const plain = themeName(value) ? null : normalizeHex(value)
   return (
     <div className="color-dots" role="group" aria-label="Colors">
@@ -1253,6 +1237,7 @@ function Swatches({ value, onPick }: { value: string | null | undefined; onPick:
           onClick={() => onPick(c)}
         />
       ))}
+      {children}
     </div>
   )
 }

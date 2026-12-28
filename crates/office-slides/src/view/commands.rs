@@ -16,10 +16,10 @@ use office_core::formats::{
     xlsx::chart::CHART_TYPE,
 };
 use office_core::model::{
-    Align, Block, Cell, ChartEdit, ChartField, ChartGrouping, ChartKind, Frame, FrameContent, Image, Inline, Origin, Paragraph, Row,
-    RunProps, Slide, Strike, Table, TextBody,
+    Align, Baseline, Block, Cell, ChartEdit, ChartField, ChartGrouping, ChartKind, Frame, FrameContent, Image, Inline, LineSpacing, Origin,
+    ParaProps, Paragraph, Row, RunProps, Slide, Strike, Table, TextBody,
 };
-use office_core::units::{Angle, Emu, FontSize};
+use office_core::units::{Angle, Emu, FontSize, Percent};
 use office_core::xml::{ns, Element};
 use office_engine::collab::{self, Stays};
 use office_engine::display::{self, r, Rect};
@@ -103,6 +103,15 @@ pub struct TextPatch {
     /// As [`office_core::drawing::look::say`] says it.
     pub color: Option<String>,
     pub align: Option<String>,
+    /// `super`, `sub` or `none`.
+    pub script: Option<String>,
+    /// A color as `color` is, or `none`.
+    pub highlight: Option<String>,
+    /// Times a single line's.
+    pub line_spacing: Option<f64>,
+    /// Points.
+    pub space_before: Option<f64>,
+    pub space_after: Option<f64>,
 }
 
 /// Frame media ids belong to the source deck. Carry the referenced bytes so paste can
@@ -166,15 +175,43 @@ impl TextPatch {
         if let Some(c) = &self.color {
             r.color = office_core::drawing::look::said(c);
         }
+        if let Some(s) = &self.script {
+            r.baseline = match s.as_str() {
+                "super" => Some(Baseline::Superscript),
+                "sub" => Some(Baseline::Subscript),
+                _ => None,
+            };
+        }
+        if let Some(c) = &self.highlight {
+            r.highlight = office_core::drawing::look::said(c);
+        }
     }
 
-    fn align(&self) -> Option<office_core::model::Align> {
-        Some(match self.align.as_deref()? {
-            "center" => office_core::model::Align::Center,
-            "right" => office_core::model::Align::Right,
-            "justify" => office_core::model::Align::Justify,
-            _ => office_core::model::Align::Left,
-        })
+    /// Whether any of it is for letters.
+    fn has_letters(&self) -> bool {
+        let TextPatch { font_family, font_size, bold, italic, underline, strikethrough, color, script, highlight, .. } = self;
+        let flags = [bold, italic, underline, strikethrough].iter().any(|f| f.is_some());
+        flags || font_size.is_some() || [font_family, color, script, highlight].iter().any(|s| s.is_some())
+    }
+
+    /// What of it is for whole paragraphs, if any is.
+    fn paragraph(&self) -> Option<ParaProps> {
+        let points = |v: Option<f64>| v.map(|v| Emu::from_points(v.clamp(0.0, 1584.0)));
+        let props = ParaProps {
+            align: self.align.as_deref().map(|align| match align {
+                "center" => Align::Center,
+                "right" => Align::Right,
+                "justify" => Align::Justify,
+                _ => Align::Left,
+            }),
+            line_spacing: self
+                .line_spacing
+                .map(|v| LineSpacing::Multiple(Percent((v.clamp(0.1, 10.0) * Percent::WHOLE as f64).round() as i32))),
+            space_before: points(self.space_before),
+            space_after: points(self.space_after),
+            ..Default::default()
+        };
+        (!props.is_empty()).then_some(props)
     }
 }
 
@@ -1552,9 +1589,9 @@ impl SlidesView {
     /// Restyles all the text in the selected frames (or, while editing, the selected text).
     pub fn text_style(&mut self, patch: &TextPatch) {
         if self.sel.editing.is_some() {
-            let align = patch.align();
+            let paragraph = patch.paragraph();
             let sel = self.sel.editing.as_ref().map(|e| e.sel.clone()).unwrap();
-            if sel.is_collapsed() && align.is_none() {
+            if sel.is_collapsed() && paragraph.is_none() {
                 // What's typed next looks as the text there does, but for this.
                 let there = || pos::para(&self.editing_blocks(), &sel.focus.path).map(|p| text::typing_props(p, sel.focus.offset));
                 let mut props = self.pending.clone().or_else(there).unwrap_or_default();
@@ -1562,13 +1599,14 @@ impl SlidesView {
                 self.pending = Some(props);
                 return;
             }
+            let letters = patch.has_letters();
             self.edit_text(None, |blocks, sel| {
-                let mut splices = edit::format_runs(blocks, sel, &|r| patch.apply(r));
+                let mut splices = if letters { edit::format_runs(blocks, sel, &|r| patch.apply(r)) } else { Vec::new() };
                 if patch.color.is_some() {
                     splices.extend(edit::change_runs(blocks, sel, &keep_link_color));
                 }
-                if let Some(a) = align {
-                    splices.extend(edit::format_paras(blocks, sel, &|q| q.props.align = Some(a)));
+                if let Some(props) = &paragraph {
+                    splices.extend(edit::format_paras(blocks, sel, &|q| q.props.overlay(props)));
                 }
                 Edit { splices, selection: None }
             });
@@ -1576,7 +1614,7 @@ impl SlidesView {
         }
         let ids = self.sel.frames.clone();
         let active = self.sel.active;
-        let align = patch.align();
+        let (paragraph, letters) = (patch.paragraph(), patch.has_letters());
         self.change_slide(active, None, |s| {
             for f in s.frames.iter_mut().filter(|f| ids.contains(&f.id)) {
                 for_each_paragraph(f, &mut |q| {
@@ -1586,11 +1624,13 @@ impl SlidesView {
                             keep_link_color(r);
                         }
                     }
-                    let mut mark = q.mark.clone().unwrap_or_default();
-                    patch.apply(&mut mark);
-                    q.mark = Some(mark);
-                    if let Some(a) = align {
-                        q.props.align = Some(a);
+                    if letters {
+                        let mut mark = q.mark.clone().unwrap_or_default();
+                        patch.apply(&mut mark);
+                        q.mark = Some(mark);
+                    }
+                    if let Some(props) = &paragraph {
+                        q.props.overlay(props);
                     }
                 });
             }
