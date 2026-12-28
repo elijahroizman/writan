@@ -1,6 +1,6 @@
 //! Sparklines, the small charts Excel draws in cells. They're only in the 2010 extension list
 //! (`x14:sparklineGroups`), where [`super::commands`] moves and renames their references with the
-//! rules'. Writan draws them and keeps them, but doesn't make them.
+//! rules'. This draws them, and `spark_edit.rs` makes and changes them.
 
 use std::cell::Cell;
 use std::fmt::Write;

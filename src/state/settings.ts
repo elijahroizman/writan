@@ -69,6 +69,7 @@ export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]>
   ],
   xlsx: [
     { id: 'pivot', label: 'PivotTable', when: 'With a PivotTable selected' },
+    { id: 'sparklines', label: 'Sparklines', when: 'With a sparkline selected' },
     { id: 'cells', label: 'Cells' },
     { id: 'alignment', label: 'Alignment' },
     { id: 'comments', label: 'Comments' },

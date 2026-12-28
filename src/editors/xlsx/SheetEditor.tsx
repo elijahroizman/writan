@@ -20,6 +20,7 @@ import {
   ArrowLeftToLine,
   ArrowRightToLine,
   ArrowUpToLine,
+  Activity,
   Bold,
   ChartColumn,
   ExternalLink,
@@ -92,6 +93,7 @@ import { keyLabel } from '../../lib/keys'
 import { shortcutLabel } from '../../state/shortcuts'
 import { keepTyped, useCollab, usePlaces } from '../../collab/state'
 import type { SliceOf, SliceOp } from '../../engine/sheets/slicer'
+import type { SparkOp } from '../../engine/sheets/sparks'
 import type { SlicerActions } from '../../engine/sheets/Slicers'
 import { IN_PIVOT, type PivotMark, type PivotOp, type PivotRefusal, type PivotView } from '../../engine/sheets/pivot'
 import { preloadable } from '../../lib/preloadable'
@@ -99,6 +101,8 @@ import type { ChartType } from '../../engine/sheets/chartParts'
 import { kindsFor, needsOf } from './chartKinds'
 
 const ChartPanel = preloadable(() => import('./ChartPanel'))
+const SparkPanel = preloadable(() => import('./SparkPanel'))
+const SparkDialog = preloadable(() => import('./SparkDialog'))
 const PivotPanel = preloadable(() => import('./PivotPanel'))
 const PivotDialogs = preloadable(() => import('./PivotDialogs'))
 const PivotFilter = preloadable(() => import('./PivotFilter'))
@@ -726,6 +730,27 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       items: [{ label: 'Delete chart', icon: <Trash2 size={14} />, danger: true, onSelect: () => (run({ cmd: 'deleteChart', sheet, index }), setChartSel(null), focusCells()) }],
     })
 
+  // ── Sparklines
+  const [sparkDialog, setSparkDialog] = useState<{ data: string; to: string } | null>(null)
+  /** Changes sparklines, or gives why it can't. */
+  const changeSparks = (op: SparkOp) => {
+    flushDraft()
+    const out = engine.changeSparks(op)
+    return out && 'error' in out ? out.error : null
+  }
+  /** Asks what new ones show: the selected cells, a row each, in the cells beside them. */
+  const openSparks = () => {
+    flushDraft()
+    const { r0, c0, r1, c1 } = engine.range
+    const name = (r: number, c: number) => `${columnName(c)}${r + 1}`
+    const one = r0 === r1 && c0 === c1
+    const [data, to] = one ? ['', name(r0, c0)] : [`${name(r0, c0)}:${name(r1, c1)}`, r0 === r1 ? name(r0, c1 + 1) : `${name(r0, c1 + 1)}:${name(r1, c1 + 1)}`]
+    void engine.loadCommands().then(
+      () => !engine.disposed && setSparkDialog({ data, to }),
+      () => say('Can’t open that', 'Check your internet connection and try again.'),
+    )
+  }
+
   // ── Slicers and timelines
   const [slicerSel, setSlicerSel] = useState<string | null>(null)
   const [slicerDialog, setSlicerDialog] = useState<{ of: SliceOf; name: string; fields: [name: string, dates: boolean][] } | null>(null)
@@ -1260,6 +1285,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     assistKey,
     zoomStep,
     setChart,
+    openSparks,
+    changeSparks,
     comments,
     openLink,
     askLink,
@@ -1293,6 +1320,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     assistKey,
     zoomStep,
     setChart,
+    openSparks,
+    changeSparks,
     comments,
     openLink,
     askLink,
@@ -1371,6 +1400,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           ],
         }),
       onChartChange: (patch: Record<string, unknown>) => actionsRef.current.setChart(patch),
+      onOpenSparks: () => actionsRef.current.openSparks(),
+      onSparks: (op: SparkOp) => actionsRef.current.changeSparks(op),
       sortFilter: {
         sort: (keys, how) => actionsRef.current.sortFilter.sort(keys, how),
         openSort: () => actionsRef.current.sortFilter.openSort(),
@@ -1463,6 +1494,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
               engine={engine}
               path={tab.path}
               chartNote={chartNote}
+              onOpenSparks={stableInspector.onOpenSparks}
+              onSparks={stableInspector.onSparks}
               onFormat={stableInspector.onFormat}
               onRun={stableInspector.onRun}
               onOpenChartTypeMenu={stableInspector.onOpenChartTypeMenu}
@@ -1596,6 +1629,16 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           }}
           onClose={() => {
             setPivotDialog(null)
+            focusCells()
+          }}
+        />
+      )}
+      {sparkDialog && (
+        <SparkDialog
+          {...sparkDialog}
+          onInsert={(data, to, kind) => changeSparks({ spark: 'add', data, to, kind })}
+          onClose={() => {
+            setSparkDialog(null)
             focusCells()
           }}
         />
@@ -1929,6 +1972,8 @@ const SheetInspector = memo(function SheetInspector({
   engine,
   path,
   chartNote,
+  onOpenSparks,
+  onSparks,
   onFormat,
   onRun,
   onOpenChartTypeMenu,
@@ -1949,6 +1994,8 @@ const SheetInspector = memo(function SheetInspector({
   engine: SheetsEngine
   path: string | null
   chartNote: string | null
+  onOpenSparks: () => void
+  onSparks: (op: SparkOp) => string | null
   onFormat: (patch: Record<string, unknown>) => void
   onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown
   onOpenChartTypeMenu: (x: number, y: number) => void
@@ -1968,11 +2015,13 @@ const SheetInspector = memo(function SheetInspector({
 }) {
   const csv = useEngineSelector(engine, (e) => e.state.csv, false)
   const inPivot = useEngineSelector(engine, (e) => !!e.pivotAt(), false)
+  const sparked = useEngineSelector(engine, (e) => !!e.cell?.spark, false)
   return (
     <InspectorBlocks
       kind="xlsx"
       blocks={{
         pivot: inPivot && <PivotPanel engine={engine} actions={pivots} />,
+        sparklines: sparked && <SparkPanel engine={engine} onChange={onSparks} />,
         cells: (
           <CellNumberFormatSection engine={engine} onFormat={onFormat}>
             <CellTextSection engine={engine} onFormat={onFormat} />
@@ -1995,6 +2044,7 @@ const SheetInspector = memo(function SheetInspector({
                   onOpenChartTypeMenu(r.left, r.bottom + 4)
                 }}
               />
+              <Act icon={<Activity size={15} />} label="Insert sparklines…" disabled={csv} title={csv ? 'CSV files hold only cells. Save as an Excel workbook to add sparklines.' : 'Small charts in cells'} onClick={onOpenSparks} />
             </ActGrid>
             {chartNote && !csv && <p className="ed-empty">{chartNote}</p>}
           </Section>

@@ -11,6 +11,7 @@ import type { AltText } from '../alt'
 import type { PaintItem, PaintStyle } from '../paint'
 import { cutWent, type SheetClipboard } from './clipboard'
 import type { HeaderPart, PageFields, PageSetup } from './pages'
+import type { SparkOp, SparkView } from './sparks'
 import type { SliceOf, SliceOp, SlicerStyle, SlicerView } from './slicer'
 import { IN_PIVOT, type PivotItem, type PivotMark, type PivotOp, type PivotRefusal, type PivotStyle, type PivotView } from './pivot'
 import type { SheetsDoc } from '../wasm/office_sheets_wasm'
@@ -385,6 +386,8 @@ export interface CellInfo {
   link?: CellLink
   /** The table the cell is in. */
   table?: TableView
+  /** It has a sparkline. */
+  spark?: boolean
   /** Its formula wasn't worked out again: it shows the result stored in the file. */
   kept?: boolean
 }
@@ -1030,9 +1033,9 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     return this.doc.pivotIn(sheet, r0, c0, r1, c1)
   }
 
-  /** Whether what's in the workbook takes the on-demand code to read: PivotTables or slicers. */
+  /** Whether what's in the workbook takes the on-demand code to read: PivotTables, slicers or sparklines. */
   usesOnDemand() {
-    return this.hasPivots() || this.doc.hasSlicers()
+    return this.hasPivots() || this.doc.hasSlicers() || this.doc.hasSparks()
   }
 
   hasPivots() {
@@ -1127,6 +1130,26 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   /** Makes a chart of a PivotTable, which goes on plotting all of it. Its place among the sheet's. */
   chartPivot(sheet: number, name: string, kind: ChartKind, combine = false) {
     return this.pivotDo<{ chart: number }>({ ask: 'chart', sheet, name, kind, combine })
+  }
+
+  // ── Sparklines
+  private askSparks<T>(ask: { spark: string; [key: string]: unknown }): T | null {
+    return this.askPivots<T>({ ask: 'sparks', ...ask })
+  }
+
+  /** The group with a sparkline in the selected cells. Null while the code that answers hasn't loaded (`loadCommands`). */
+  sparksAt() {
+    return this.askSparks<SparkView>({ spark: 'at', sheet: this.state.sheet, range: this.range })
+  }
+
+  /** All of a sheet's groups of sparklines. */
+  sparksOf(sheet: number) {
+    return this.askSparks<SparkView[]>({ spark: 'list', sheet }) ?? []
+  }
+
+  /** Makes, changes or takes out sparklines, or says why it can't. */
+  changeSparks(op: SparkOp, sheet = this.state.sheet) {
+    return this.pivotDo<never>({ ask: 'sparks', sheet, ...op })
   }
 
   // ── Slicers and timelines
