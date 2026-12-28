@@ -1009,7 +1009,15 @@ fn to_styles(before: &Slide, after: &mut Slide, master: bool) {
     let mut frames = std::mem::take(&mut after.frames);
     for f in &mut frames {
         let Some(ph) = &f.placeholder else { continue };
-        if before.frames.iter().any(|b| b.id == f.id && !super::commands::content_changed(b, f)) {
+        // How the box itself holds its text, such as its columns, isn't formatting.
+        let as_was = |b: &Frame| {
+            let mut b = b.clone();
+            if let (FrameContent::Shape { text: Some(b), .. }, FrameContent::Shape { text: Some(f), .. }) = (&mut b.content, &f.content) {
+                b.origin = f.origin.clone();
+            }
+            !super::commands::content_changed(&b, f)
+        };
+        if before.frames.iter().any(|b| b.id == f.id && as_was(b)) {
             continue;
         }
         let shared = match crate::templates::family(ph.kind.as_deref().unwrap_or("obj")) {
@@ -1123,7 +1131,7 @@ fn take_style(p: &mut Paragraph) -> Option<Style> {
             }
         )*};
     }
-    shared!(font, font_east_asian, font_complex, size, bold, italic, underline, strike, caps, small_caps, color, baseline, highlight);
+    shared!(font, font_east_asian, font_complex, size, bold, italic, underline, strike, caps, small_caps, color, baseline);
     if let Some((mut def, mut origin)) = def.zip(p.origin.get().cloned()) {
         patch_run_props(&said, &mut def);
         origin.child_or_insert(ns::A, "pPr").place(def, PPR);

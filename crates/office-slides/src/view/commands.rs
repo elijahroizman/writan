@@ -187,6 +187,13 @@ impl TextPatch {
         }
     }
 
+    /// Whether any of it is for letters.
+    fn has_letters(&self) -> bool {
+        let TextPatch { font_family, font_size, bold, italic, underline, strikethrough, color, script, highlight, .. } = self;
+        let flags = [bold, italic, underline, strikethrough].iter().any(|f| f.is_some());
+        flags || font_size.is_some() || [font_family, color, script, highlight].iter().any(|s| s.is_some())
+    }
+
     /// What of it is for whole paragraphs, if any is.
     fn paragraph(&self) -> Option<ParaProps> {
         let points = |v: Option<f64>| v.map(|v| Emu::from_points(v.clamp(0.0, 1584.0)));
@@ -1592,8 +1599,9 @@ impl SlidesView {
                 self.pending = Some(props);
                 return;
             }
+            let letters = patch.has_letters();
             self.edit_text(None, |blocks, sel| {
-                let mut splices = edit::format_runs(blocks, sel, &|r| patch.apply(r));
+                let mut splices = if letters { edit::format_runs(blocks, sel, &|r| patch.apply(r)) } else { Vec::new() };
                 if patch.color.is_some() {
                     splices.extend(edit::change_runs(blocks, sel, &keep_link_color));
                 }
@@ -1606,7 +1614,7 @@ impl SlidesView {
         }
         let ids = self.sel.frames.clone();
         let active = self.sel.active;
-        let paragraph = patch.paragraph();
+        let (paragraph, letters) = (patch.paragraph(), patch.has_letters());
         self.change_slide(active, None, |s| {
             for f in s.frames.iter_mut().filter(|f| ids.contains(&f.id)) {
                 for_each_paragraph(f, &mut |q| {
@@ -1616,9 +1624,11 @@ impl SlidesView {
                             keep_link_color(r);
                         }
                     }
-                    let mut mark = q.mark.clone().unwrap_or_default();
-                    patch.apply(&mut mark);
-                    q.mark = Some(mark);
+                    if letters {
+                        let mut mark = q.mark.clone().unwrap_or_default();
+                        patch.apply(&mut mark);
+                        q.mark = Some(mark);
+                    }
                     if let Some(props) = &paragraph {
                         q.props.overlay(props);
                     }

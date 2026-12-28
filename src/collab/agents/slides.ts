@@ -864,7 +864,7 @@ function formatText(e: SlidesEngine, args: Args): Answer {
   const patch = textPatch(args, themeOf(e, args.slide))
   const columns = int(args, 'columns')
   if (columns !== undefined && (columns < 1 || columns > 16)) throw new ToolError('columns is from 1 to 16.')
-  if (columns !== undefined && el.type === 'table') throw new ToolError('A table’s text can’t be in columns.')
+  if (columns !== undefined && !['text', 'shape', 'group'].includes(el.type)) throw new ToolError(`Shape "${id}" has no text that can be in columns.`)
   if (!Object.keys(patch).length && columns === undefined) throw new ToolError(`Give what to change: ${TEXT_CHANGES}.`)
   const from = int(args, 'from')
   const to = int(args, 'to')
@@ -873,7 +873,7 @@ function formatText(e: SlidesEngine, args: Args): Answer {
     // All its text, as the inspector does with the shape picked.
     pick(e, [id])
     grouped(e, () => {
-      e.run({ cmd: 'textStyle', patch })
+      if (Object.keys(patch).length) e.run({ cmd: 'textStyle', patch })
       if (columns !== undefined) e.run({ cmd: 'textColumns', count: columns, gap: null })
     })
     return { text: 'Formatted.', after: afterShape(e, i, id) }

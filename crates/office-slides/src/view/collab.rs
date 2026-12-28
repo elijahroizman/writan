@@ -1122,13 +1122,20 @@ fn merge_frame(base: &Frame, ours: &Frame, theirs: &Frame, prefer: bool) -> Opti
         if b.len() != o.len() || b.len() != t.len() {
             return None;
         }
-        let (b0, mut o0, mut t0) = (bare(base), bare(ours), bare(theirs));
+        let (mut b0, mut o0, mut t0) = (bare(base), bare(ours), bare(theirs));
         // Typing can resize a box (`autofit`), and that's no reason to lose it: both changes to its
         // place and size count.
-        if b != o || b != t {
-            if let Some(x) = place_of_both(&b0, &o0, &t0, (b != o, b != t)) {
+        let held = (!same_holder(&b0, &o0), !same_holder(&b0, &t0));
+        let typed = (b != o || held.0, b != t || held.1);
+        if typed.0 || typed.1 {
+            if let Some(x) = place_of_both(&b0, &o0, &t0, typed) {
                 (o0.shape.xfrm, t0.shape.xfrm) = (Some(x.clone()), Some(x));
             }
+        }
+        // So does how the box holds its text, such as in columns.
+        if held.0 != held.1 {
+            let from = if held.0 { o0.clone() } else { t0.clone() };
+            [&mut b0, &mut o0, &mut t0].into_iter().for_each(|f| set_holder(f, &from));
         }
         // So do changes to different parts of how it looks.
         if let Some(el) = markup_of_both(&b0, &o0, &t0) {
@@ -1145,6 +1152,27 @@ fn merge_frame(base: &Frame, ours: &Frame, theirs: &Frame, prefer: bool) -> Opti
         Some(merged)
     };
     text().or_else(|| prefer.then(|| theirs.clone()))
+}
+
+/// What a shape's text says besides its paragraphs: its `a:bodyPr` and list styles.
+fn holder(f: &Frame) -> Option<&Origin> {
+    match &f.content {
+        FrameContent::Shape { text: Some(t), .. } => Some(&t.origin),
+        _ => None,
+    }
+}
+
+fn same_holder(a: &Frame, b: &Frame) -> bool {
+    match (holder(a).and_then(Origin::get), holder(b).and_then(Origin::get)) {
+        (Some(a), Some(b)) => merge::alike(a, b),
+        (a, b) => a.is_none() && b.is_none(),
+    }
+}
+
+fn set_holder(f: &mut Frame, from: &Frame) {
+    if let (FrameContent::Shape { text: Some(t), .. }, Some(origin)) = (&mut f.content, holder(from)) {
+        t.origin = origin.clone();
+    }
 }
 
 /// A shape's, line's or picture's markup with two changes to it: its place, geometry, fill, line, effects, style and
@@ -3394,5 +3422,29 @@ mod tests {
         room.sync();
         room.agree();
         assert!(super::super::footers::shown(&room.views[0].slides()[2]).number);
+    }
+
+    #[test]
+    fn a_box_moved_while_its_text_goes_in_columns_does_both() {
+        let mut room = Room::new(&[&["One"]], 2);
+        let id = room.views[0].slides()[0].frames[0].id;
+        room.views[0].select_frames(vec![id]);
+        room.views[0].set_columns(Some(2), None);
+        room.views[1].move_frames(&mut office_engine::measure::FixedMeasurer::default(), &[id], 50.0, 20.0);
+        room.sync();
+        room.agree();
+        let f = room.views[1].slides()[0].frames[0].clone();
+        let pr = f.content.clone();
+        let FrameContent::Shape { text: Some(body), .. } = pr else { panic!() };
+        assert_eq!(body.origin.get().unwrap().child(ns::A, "bodyPr").unwrap().attr("numCol"), Some("2"));
+        assert_eq!(f.shape.xfrm.unwrap().x, Emu::from_inches(1.0) + super::super::commands::px_emu(50.0));
+        // And going back takes only the columns.
+        assert!(room.views[0].undo());
+        room.sync();
+        room.agree();
+        assert_eq!(
+            room.views[1].slides()[0].frames[0].shape.xfrm.clone().unwrap().x,
+            Emu::from_inches(1.0) + super::super::commands::px_emu(50.0)
+        );
     }
 }
