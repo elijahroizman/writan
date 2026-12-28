@@ -1,9 +1,10 @@
-//! Merging and splitting a table's cells, and changing single borders. They're for the selected cells, the caret's, or
+//! Merging and splitting a table's cells, and changing what fills them and single borders. They're for the selected cells, the caret's, or
 //! all of a table that's selected as a whole.
 
 use std::collections::BTreeMap;
 
-use office_core::drawing::look::{FillLook, LineLook, Reader};
+use office_core::drawing::look::{fill_in, FillLook, LineLook, Reader};
+use office_core::drawing::Color;
 use office_core::formats::pptx::TC_PR;
 use office_core::model::{Block, Cell, FrameContent, Origin, Paragraph, Row, Table};
 use office_core::units::Emu;
@@ -12,6 +13,8 @@ use office_engine::pos::{self, Path, Pos, Selection};
 use office_engine::text;
 use serde::{Deserialize, Serialize};
 
+use super::elements::{cell_text, TextLook};
+use super::text::Paint;
 use super::{table_style, SlidesView};
 
 /// The borders of a cell in a file.
@@ -30,7 +33,7 @@ struct Cells {
 }
 
 /// What the inspector shows of the cells.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CellsLook {
     can_merge: bool,
@@ -38,6 +41,10 @@ pub struct CellsLook {
     one: bool,
     /// The lines on each side of them and between them that there are: `null` when they aren't alike.
     borders: BTreeMap<&'static str, Option<LineLook>>,
+    /// What fills them, or `null` when that's not alike.
+    fill: Option<FillLook>,
+    /// How their text looks where the selection starts.
+    text: Option<TextLook>,
 }
 
 /// What to change of borders. What's left out stays, and so do borders that aren't there, unless they're to be `drawn`.
@@ -121,19 +128,28 @@ fn said(t: &Table, (r, c): At, side: usize) -> Option<&Element> {
 /// Gives a place in the grid a line at a side, or has it say nothing of one.
 fn put(t: &mut Table, (r, c): At, side: usize, ln: Option<Element>) {
     let Some(cell) = t.rows.get_mut(r).and_then(|row| row.cells.get_mut(c)) else { return };
-    let mut tc = cell.origin.get().cloned().unwrap_or_else(|| Element::new(ns::A, "tc"));
-    if tc.child(ns::A, "tcPr").is_none() {
-        if ln.is_none() {
-            return;
-        }
-        tc.place(Element::new(ns::A, "tcPr"), &[&["txBody"], &["tcPr"], &["extLst"]]);
+    if ln.is_none() && cell.origin.get().is_none_or(|tc| tc.child(ns::A, "tcPr").is_none()) {
+        return;
     }
-    let pr = tc.child_or_insert(ns::A, "tcPr");
-    match ln {
+    change_pr(cell, |pr| match ln {
         Some(ln) => pr.place(Element { local: SIDES[side].into(), ..ln }, TC_PR),
         None => pr.clear(ns::A, &[SIDES[side]]),
+    });
+}
+
+/// Changes a cell's `a:tcPr`.
+fn change_pr(cell: &mut Cell, change: impl FnOnce(&mut Element)) {
+    let mut tc = cell.origin.get().cloned().unwrap_or_else(|| Element::new(ns::A, "tc"));
+    if tc.child(ns::A, "tcPr").is_none() {
+        tc.place(Element::new(ns::A, "tcPr"), &[&["txBody"], &["tcPr"], &["extLst"]]);
     }
+    change(tc.child_or_insert(ns::A, "tcPr"));
     cell.origin = Origin::new(tc);
+}
+
+/// What a cell is filled with, by itself or else by its table's style.
+fn fill_of(t: &Table, at: At, given: Given) -> Option<Element> {
+    fill_in(&table_style::cell_markup(&t.rows[at.0].cells[at.1])).cloned().or_else(|| fill_in(&given(t, at)).cloned())
 }
 
 /// The line at a side of a place in the grid: what's said there, or else by the cell it's merged into, or else what
@@ -356,8 +372,43 @@ impl SlidesView {
                 }
             }
             let one = cells.one(t);
-            Some(CellsLook { can_merge: !one, one, borders })
+            let mut fills = cells.all().filter(|&at| owner(t, at) == at).map(|at| match fill_of(t, at, given) {
+                Some(el) => FillLook::read(&el, reader),
+                None => Some(FillLook::None),
+            });
+            let first = fills.next().flatten();
+            let fill = first.filter(|f| fills.all(|other| other.as_ref() == Some(f)));
+            // The words selected in one cell, or the cells' first.
+            let start = self.sel.editing.as_ref().filter(|_| one).and_then(|e| {
+                let from = e.sel.ordered().0;
+                Some((*from.path.0.last()? as usize, from.offset + u32::from(!e.sel.is_collapsed())))
+            });
+            let paint = Paint::new(&self.doc, self.shown()?);
+            let text = cell_text(
+                &paint,
+                t,
+                table_style::style_for(&self.tables, t),
+                owner(t, (cells.rows.0, cells.cols.0)),
+                start,
+                self.pending.as_ref().filter(|_| start.is_some()),
+            );
+            Some(CellsLook { can_merge: !one, one, borders, fill, text })
         })
+    }
+
+    /// Fills the selected cells.
+    pub fn fill_cells(&mut self, fill: &FillLook) -> bool {
+        let made = self.with_cells(|t, cells, reader, given| {
+            let mut to = t.clone();
+            for at in cells.all().filter(|&at| owner(t, at) == at) {
+                let el = fill.write(fill_of(t, at, given).as_ref(), reader)?;
+                let cell = &mut to.rows[at.0].cells[at.1];
+                cell.fill = Some(&el).filter(|el| el.is(ns::A, "solidFill")).and_then(Color::in_drawingml);
+                change_pr(cell, |pr| pr.place(el, TC_PR));
+            }
+            Some(to)
+        });
+        made.map(|t| self.put_table(t, None)).is_some()
     }
 
     /// Puts a changed table in place of the one that's selected. The caret goes to `caret`, a cell, if there's one.

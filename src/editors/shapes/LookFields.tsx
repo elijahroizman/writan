@@ -215,7 +215,7 @@ export function FillFields({ label, look, onChange, kinds, placeholder = 'Mixed'
           </div>
         </>
       )}
-      {kind === 'picture' &&
+      {(choosing || shows('picture')) &&
         (look?.kind === 'picture' ? (
           <PictureFields look={look} onChange={set} onPick={() => void pick()} />
         ) : (

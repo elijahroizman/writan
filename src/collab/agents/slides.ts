@@ -241,6 +241,7 @@ export const SLIDES_TOOLS: Tool[] = [
         row: { type: 'integer', description: 'Default 1.' },
         column: { type: 'integer', description: 'Default 1.' },
         cells: { type: 'array', items: { type: 'array', items: { type: 'string' } }, description: 'Rows of cell text, like [["Dish", "Price"]].' },
+        fill: { type: 'string', description: 'Colors those cells: like "#1F4E79", the theme’s "accent1+40" (40% lighter), or "none".' },
       },
       required: ['document', 'slide', 'shape', 'cells'],
     },
@@ -840,17 +841,16 @@ function formatText(e: SlidesEngine, args: Args): Answer {
   const i = placeIndex(e, args.slide)
   const id = need(str(args, 'shape'), 'the shape')
   e.run({ cmd: 'setActive', index: i })
-  const el = topShape(e, i, id, 'format')
+  topShape(e, i, id, 'format')
   const patch = textPatch(args, themeOf(e, args.slide))
   if (!Object.keys(patch).length) throw new ToolError('Give what to change: font, size, bold, italic, underline, strikethrough, color or align.')
   const from = int(args, 'from')
   const to = int(args, 'to')
   const find = str(args, 'find')
-  const isTable = el.type === 'table'
   if (from === undefined && to === undefined && !find) {
     // All its text, as the inspector does with the shape picked.
     pick(e, [id])
-    e.run({ cmd: isTable ? 'tableTextStyle' : 'textStyle', patch })
+    e.run({ cmd: 'textStyle', patch })
     return { text: 'Formatted.', after: afterShape(e, i, id) }
   }
   const paras = textsOf(e, id)
@@ -1091,7 +1091,7 @@ async function addShape(e: SlidesEngine, args: Args, local: boolean): Promise<An
     }
     if (text && el.type !== 'table' && el.type !== 'connector') typeInto(e, id, text)
     pick(e, [id])
-    if (Object.keys(patch).length) e.run({ cmd: kind === 'table' ? 'tableTextStyle' : 'textStyle', patch })
+    if (Object.keys(patch).length) e.run({ cmd: 'textStyle', patch })
     if (looks) dress(e, id, looks)
     return id
   })
@@ -1126,7 +1126,8 @@ async function addPicture(e: SlidesEngine, args: Args, local: boolean): Promise<
   return { text: `Added picture "${id}" on ${placeName(e, i)}.`, after: afterShape(e, i, id, true) }
 }
 
-function setTableText(e: SlidesEngine, args: Args): Answer {
+async function setTableText(e: SlidesEngine, args: Args): Promise<Answer> {
+  const fill = args.fill === undefined ? undefined : await fillArg(args, 'fill', themeOf(e, args.slide))
   const i = placeIndex(e, args.slide)
   const id = need(str(args, 'shape'), 'the shape')
   e.run({ cmd: 'setActive', index: i })
@@ -1155,6 +1156,7 @@ function setTableText(e: SlidesEngine, args: Args): Answer {
         const text = String(v ?? '')
         if (paras.length > 1 || paras[0].text) e.run({ cmd: 'deleteText', word: false })
         typeLines(e, text || '')
+        if (fill) e.run({ cmd: 'cellFill', fill })
       }),
     )
     pick(e, [id])
