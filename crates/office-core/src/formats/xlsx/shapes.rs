@@ -59,10 +59,17 @@ fn on_its_own(mut el: Element, pkg: &Package, drawing: &str) -> Option<Element> 
     Some(el)
 }
 
-/// Whether a shape's markup names any other part, or an address.
-pub fn relates(el: &Element) -> bool {
-    let own = el.attrs.iter().any(|a| a.ns.as_deref().is_some_and(|n| ns::same(n, ns::R)) && !a.value.is_empty());
-    own || el.elements().any(relates)
+/// The pictures and parts of the workbook that a shape's own markup names.
+pub fn needs(el: &Element) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    each_relationship(&mut el.clone(), &mut |id| {
+        // An address needs nothing.
+        if !id.strip_prefix(REL).is_some_and(|rel| rel.starts_with("x|")) {
+            out.insert(id.to_string());
+        }
+        None
+    });
+    out
 }
 
 /// A picture's or shape's markup as it is now, on its own (`xdr:pic`, `xdr:sp`…). `pkg` is the workbook's.
