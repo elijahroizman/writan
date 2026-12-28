@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use office_core::model::{Block, Origin, Paragraph, Table};
 use office_core::sort::sort_by;
-use office_core::xml::{ns, Element};
+use office_core::xml::ns;
 use office_engine::collab;
 use office_engine::edit::Splice;
 use office_engine::merge::{self, same};
