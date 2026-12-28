@@ -260,6 +260,10 @@ commands! {
     InsertNote {
         kind: NoteKind,
     },
+    /// Captions, cross-references, bookmarks and tables of figures, as a `RefDraft` says.
+    References {
+        draft: serde_json::Value,
+    },
     UpdateFields,
     InsertContents,
     /// The table of contents in this block of the body: all of it, or only its page numbers.
@@ -747,6 +751,18 @@ impl WordDoc {
         self.view.note_at(page, x, y)
     }
 
+    /// What there is to refer to, and what the caret is in (`References`), once the code for it is here.
+    pub fn references(&self) -> Option<String> {
+        on_demand::references(&self.view)
+    }
+
+    /// The bookmark the cross-reference at a point of a page goes to, if it's a link.
+    #[wasm_bindgen(js_name = referenceAt)]
+    pub fn reference_at(&mut self, page: usize, x: f64, y: f64) -> Option<String> {
+        let mut m = JsMeasurer(&self.host);
+        self.view.reference_at(&mut m, page, x, y)
+    }
+
     /// The table of contents or of figures at a point on a page, by the block of the body it's in.
     #[wasm_bindgen(js_name = contentsAt)]
     pub fn contents_at(&self, page: usize, x: f64, y: f64) -> Option<usize> {
@@ -767,7 +783,7 @@ impl WordDoc {
 
     /// The body's paragraphs in reading order (table cells included): `[{ path, text, paraId,
     /// style, next }]` (style and next as `para_style` gives them), with
-    /// U+FFFC for each picture or other object.
+    /// U+FFFC for each picture or other object. `marks` has the ones that show nothing, such as a field's.
     pub fn paragraphs(&self) -> String {
         let blocks = self.view.body();
         let mut out = Vec::new();
@@ -778,7 +794,12 @@ impl WordDoc {
                 let para_id = p.origin.get().and_then(|o| o.attrs.iter().find(|a| a.local == "paraId").map(|a| a.value.clone()));
                 // Its style's name (none for Normal), and what Enter after it gives, for agents.
                 let (style, next) = self.view.para_style(p);
-                out.push(serde_json::json!({ "path": path.0, "text": office_engine::text::flat(p).text, "paraId": para_id, "style": style, "next": next, "startsPage": self.view.starts_page(p) }));
+                let mut found = serde_json::json!({ "path": path.0, "text": office_engine::text::flat(p).text, "paraId": para_id, "style": style, "next": next, "startsPage": self.view.starts_page(p) });
+                let marks = WordView::hidden_marks(p);
+                if !marks.is_empty() {
+                    found["marks"] = marks.into();
+                }
+                out.push(found);
             }
             at = office_engine::pos::next_para(blocks, &path);
         }
@@ -786,7 +807,7 @@ impl WordDoc {
     }
 
     /// The alt text of what's in each U+FFFC of a paragraph's text, a list for each: null for one that
-    /// can't have any.
+    /// can't have any, and what it says for text.
     #[wasm_bindgen(js_name = altTexts)]
     pub fn alt_texts(&self, path: Vec<u32>) -> String {
         json(&self.view.alt_texts(&office_engine::pos::Path(path)))
@@ -1155,11 +1176,12 @@ impl WordDoc {
             Cmd::AltText { alt } => v.set_alt_text(&alt),
             Cmd::ResetImageSize => v.reset_image_size(),
             Cmd::Layout { draft } => out = serde_json::json!(on_demand::change_layout(v, &draft)),
-            Cmd::UpdateFields => out = serde_json::json!(v.update_fields(&mut m)),
+            Cmd::References { draft } => out = serde_json::json!(on_demand::change_references(v, &mut m, &draft)),
+            Cmd::UpdateFields => out = serde_json::json!(on_demand::update_fields(v, &mut m)),
             Cmd::InsertNote { kind } => out = serde_json::json!(v.insert_note(&mut m, kind)),
-            Cmd::InsertContents => out = serde_json::json!(v.insert_table_of_contents(&mut m)),
-            Cmd::UpdateContents { block, pages_only } => out = serde_json::json!(v.update_table(&mut m, block, pages_only)),
-            Cmd::RemoveContents { block } => out = serde_json::json!(v.remove_table(&mut m, block)),
+            Cmd::InsertContents => out = serde_json::json!(on_demand::change_contents(v, &mut m, None)),
+            Cmd::UpdateContents { block, pages_only } => out = serde_json::json!(on_demand::update_contents(v, &mut m, block, pages_only)),
+            Cmd::RemoveContents { block } => out = serde_json::json!(on_demand::change_contents(v, &mut m, Some(block))),
             Cmd::GoToBookmark { name } => out = serde_json::json!(v.go_to_mark(&name)),
             Cmd::EditNote { page, x, y } => out = serde_json::json!(v.edit_note(&mut m, page, x, y)),
             Cmd::EditHeaderFooter { page, which } => {

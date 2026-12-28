@@ -14,6 +14,6 @@ try {
   const dialog = page.getByRole('alertdialog')
   await dialog.waitFor()
   check('a refused value explains why', (await dialog.textContent())?.includes('Pick Open, Late or Done'))
-  await dialog.getByRole('button', { name: 'OK' }).click()
+  await dialog.getByRole('button', { name: 'OK', exact: true }).click()
   check('a refused value is not put in', await page.evaluate(() => !window.__sheets.doc.cell(0, 6, 0).includes('Lost')))
 } finally { await done(browser, logs) }

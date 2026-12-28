@@ -2009,7 +2009,7 @@ fn cross_references_follow_renumbered_clauses() {
 #[test]
 fn updating_cross_references_with_tracking_on_is_tracked() {
     let mut host = FixedMeasurer::default();
-    let mut v = contract(&CLAUSES, &[r"Clause {REF Term \r|7}, {REF Term \p|above}."]);
+    let mut v = contract(&CLAUSES, &[r"Clause {REF Term \r|7}, {REF Term \f|above}."]);
     v.set_tracking(true);
     assert_eq!(v.update_fields(&mut host), FieldsUpdated { found: 2, updated: 1, missing: 0, skipped: 1, ..Default::default() });
     assert_eq!(v.revisions().len(), 2);
@@ -2043,10 +2043,9 @@ fn cross_references_that_cant_be_worked_out_are_left_and_counted() {
     let mut host = FixedMeasurer::default();
     let begin = r#"<w:fldChar w:fldCharType="begin"/>"#;
     for (part, from, to) in [
-        // Locked against updating, by whoever wrote it.
+        // Locked against updating, by whoever wrote it, which Word goes by too.
         ("word/document.xml", begin, r#"<w:fldChar w:fldCharType="begin" w:fldLock="1"/>"#),
-        // Page numbers with the chapter's in front, and clause numbers in a custom format, aren't drawn yet.
-        ("word/document.xml", "<w:pgSz ", r#"<w:pgNumType w:chapStyle="1"/><w:pgSz "#),
+        // Clause numbers in a custom format aren't drawn yet.
         ("word/numbering.xml", r#"<w:numFmt w:val="decimal"/>"#, r#"<w:numFmt w:val="custom"/>"#),
         // Past the last letter its format has.
         (
@@ -2057,14 +2056,17 @@ fn cross_references_that_cant_be_worked_out_are_left_and_counted() {
         // A comment on the number would go with it.
         ("word/document.xml", "<w:t>9</w:t></w:r>", r#"<w:t>9</w:t></w:r><w:commentRangeEnd w:id="1"/>"#),
     ] {
-        let instr = if from == "<w:pgSz " { "PAGEREF Term" } else { r"REF Renewal \r" };
-        let mut v = contract(&CLAUSES, &[&format!("See {{{instr}|9}}.")]);
+        let mut v = contract(&CLAUSES, &[r"See {REF Renewal \r|9}."]);
         let mut pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
         let xml = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
         assert!(xml.contains(from), "{xml}");
         pkg.replace(part, xml.replacen(from, to, 1).into_bytes()).unwrap();
         let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
-        assert_eq!(v.update_fields(&mut host), FieldsUpdated { found: 1, skipped: 1, ..Default::default() }, "{to}");
+        assert_eq!(
+            v.update_fields(&mut host),
+            FieldsUpdated { found: 1, skipped: usize::from(from != begin), ..Default::default() },
+            "{to}"
+        );
         assert_eq!(last_text(&v), "See 9.");
     }
 }
