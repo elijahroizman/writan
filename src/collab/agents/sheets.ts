@@ -25,7 +25,7 @@ const sheet = { type: 'string', description: 'Default: the first sheet.' }
 const range = { type: 'string', description: 'Cells like B3, or a range like A1:F40.' }
 const chart = { type: 'integer', description: 'As read_document numbers them.' }
 const CHART_KINDS = ['column', 'bar', 'line', 'area', 'combo', 'pie', 'doughnut', 'scatter', 'bubble', 'stock', 'radar', 'surface']
-const CHART_LOOKS = ['plain', 'markers', 'filled', 'wireframe', 'contour', 'wireContour', 'shaded']
+const CHART_LOOKS = ['plain', 'markers', 'filled', 'wireframe', 'contour', 'wireContour', 'shaded', 'pieOfPie', 'barOfPie']
 const SERIES_KINDS = ['column', 'line', 'area', 'scatter']
 const GROUPINGS = ['standard', 'stacked', 'percent']
 const TRENDS = ['linear', 'exponential', 'logarithmic', 'polynomial', 'power', 'movingAverage']
@@ -209,7 +209,7 @@ export const SHEETS_TOOLS: Tool[] = [
         y_title: { type: 'string', description: '"" removes it.' },
         second_title: { type: 'string', description: 'The second value axis’s. "" removes it.' },
         kind: chartKind,
-        look: { type: 'string', enum: CHART_LOOKS, description: 'Radar: plain, markers or filled. Surface: plain, wireframe, contour or wireContour. Bubble: plain or shaded.' },
+        look: { type: 'string', enum: CHART_LOOKS, description: 'Radar: plain, markers or filled. Surface: plain, wireframe, contour or wireContour. Bubble: plain or shaded. Pie: plain, or pieOfPie or barOfPie for a second plot with the last few slices.' },
         volume: { type: 'boolean', description: 'Whether the first of a stock chart’s four series is volume, not the opening price.' },
         grouping: { type: 'string', enum: GROUPINGS, description: 'percent stacks to 100%.' },
         legend: { type: 'string', enum: ['none', 'right', 'bottom', 'top', 'left'], description: 'Where it goes.' },

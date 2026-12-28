@@ -5,6 +5,7 @@ pub mod alt;
 pub mod color;
 pub mod look;
 pub mod shape;
+pub mod split_pie;
 pub mod theme;
 
 pub use alt::AltText;
