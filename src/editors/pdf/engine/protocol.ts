@@ -231,10 +231,8 @@ export const formFieldsOf = (annots: Annot[]): FormFieldState[] =>
   annots.flatMap((a) => (fillable(a.field) ? [{ group: a.field.name || a.id, filled: fieldFilled(a.field), box: a.box }] : []))
 
 export interface PageTextStats {
-  /** The Word converter found a form field or TeX math font in the document. */
-  fixedLayout?: boolean
-  /** A scan that already has invisible, recognized words. */
-  ocrLayer?: boolean
+  /** It has text in a math font. */
+  math?: boolean
   index: number
   charCount: number
   nonWhitespaceCount: number
@@ -263,6 +261,15 @@ export interface LayoutSpan {
   /** `RRGGBB`. */
   color?: string
   link?: string
+  /** Which of the page's `glyphs` each character is, -1 for a space. */
+  g?: number[]
+}
+
+/** The upright characters of a page with math, in the order they're drawn. */
+export interface MathGlyphs {
+  fonts: string[]
+  /** Nine numbers for each: the box around its ink (left, top, right, bottom), where it stands, its size, its code, and which of `fonts` it's in. */
+  chars: number[]
 }
 
 /** Characters that sit together on one baseline: a word, a line, or a line's part between two wide gaps. */
@@ -277,7 +284,7 @@ export interface LayoutFragment {
   spans: LayoutSpan[]
   /** Drawn invisibly, as a scan's text layer is. */
   invisible?: boolean
-  /** Counter-clockwise turn in degrees (e.g. 90 = bottom-to-top, 270 = top-to-bottom); omitted when upright. */
+  /** Clockwise turn in degrees (270 reads bottom to top, 90 top to bottom); omitted when upright. */
   angle?: number
 }
 
@@ -297,6 +304,17 @@ export interface LayoutBox extends Box {
   strokeWidth?: number
 }
 
+/** A form field for the Word writer to make a content control of. */
+export interface LayoutField extends Box {
+  kind: FieldKind
+  name: string
+  value: string
+  checked: boolean
+  multiline: boolean
+  size: number
+  options: string[]
+}
+
 /** A picture on the page, drawn on its own, or a drawing (chart, diagram) taken with its labels. */
 export interface LayoutPicture {
   box: Box
@@ -305,6 +323,22 @@ export interface LayoutPicture {
   /** RGBA pixels. */
   data: ArrayBuffer
   figure: boolean
+  /** A drawing without its labels, which are text over it. */
+  bare?: boolean
+  /** An annotation, or a field Word has nothing for, drawn on its own: over the page, or a highlight under its text. */
+  mark?: 'over' | 'under'
+}
+
+/** Text typed on the page (a free text annotation), in its box. */
+export interface LayoutNote extends Box {
+  text: string
+  size: number
+  font: string
+  bold: boolean
+  italic: boolean
+  align: 'left' | 'center' | 'right'
+  color?: string
+  fill?: string
 }
 
 /** Tablextract's row boundaries for the Word writer, in display points (`tableHints.ts`). */
@@ -326,6 +360,10 @@ export interface PageLayout {
   boxes: LayoutBox[]
   /** Every area filled with a color, white included, in the order they're painted. */
   paint?: (Box & { fill: string })[]
+  glyphs?: MathGlyphs
+  /** The form's fields, but for buttons and signatures. */
+  fields?: LayoutField[]
+  notes?: LayoutNote[]
 }
 
 /** A form field's or text box's text and how it's set (office-pdf's `TextBoxInput` says what each means). */
@@ -391,11 +429,9 @@ export interface Api {
   /**
    * The page's text with its formatting, pictures and lines, for converting it to Word. With
    * `pictures`, it draws each picture, which changes what the page shows until it's opened
-   * again: only call it on a document opened for the conversion. With
-   * `positioned`, one transparent page drawing holds everything except the
-   * returned editable fragments.
+   * again: only call it on a document opened for the conversion.
    */
-  layout(key: number, pictures: boolean, positioned?: boolean): PageLayout
+  layout(key: number, pictures: boolean, math?: boolean): PageLayout
   annotations(key: number): Annot[]
   /**
    * The fillable form fields on the first of `keys` and on as many after it as fit in a short

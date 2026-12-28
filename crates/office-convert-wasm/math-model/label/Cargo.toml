@@ -1,0 +1,10 @@
+[package]
+name = "label"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+office-math = { path = "../../../office-math", default-features = false }
+
+[workspace]

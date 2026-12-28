@@ -772,6 +772,7 @@ dependencies = [
  "js-sys",
  "office-core",
  "office-engine",
+ "office-math",
  "office-sheets",
  "office-slides",
  "office-wasm",

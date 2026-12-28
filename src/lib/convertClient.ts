@@ -55,10 +55,12 @@ export const warmConvertWorker = () => rpc.start()
 /**
  * An editable Word document rebuilt from a PDF's page layout (`json`) and its pictures' bytes
  * (`media`) in a worker. `media` is handed over to the worker when it owns its whole buffer, so
- * it's empty afterwards: pass a copy to keep using it. So is `model`, the network that finds tables.
+ * it's empty afterwards: pass a copy to keep using it. So are `models`, the networks that find tables and read formulas.
  */
-export function pdfToDocxOffThread(json: string, media: Uint8Array, model?: Uint8Array, signal?: AbortSignal): Promise<Uint8Array> {
+export function pdfToDocxOffThread(json: string, media: Uint8Array, models: { tables?: Uint8Array; math?: Uint8Array } = {}, signal?: AbortSignal): Promise<Uint8Array> {
   const owned = toTransferOwned(media)
-  const weights = model && toTransferOwned(model)
-  return bytesReply(rpc.call({ kind: 'pdfToDocx', json, media: owned, model: weights }, weights ? [owned.buffer, weights.buffer] : [owned.buffer], signal))
+  const model = models.tables && toTransferOwned(models.tables)
+  const math = models.math && toTransferOwned(models.math)
+  const buffers = [owned, model, math].flatMap((b) => (b ? [b.buffer] : []))
+  return bytesReply(rpc.call({ kind: 'pdfToDocx', json, media: owned, model, math }, buffers, signal))
 }

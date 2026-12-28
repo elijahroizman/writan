@@ -1934,6 +1934,8 @@ impl Builder<'_, '_, '_> {
                 let spaces = text.len() - text.trim_end_matches(' ').len();
                 if spaces > 0 {
                     content_end = last.x + last.width - self.ctx.width(s, " ") * spaces as f64;
+                } else if ends == LineEnd::Wrap && last.end == to && text.ends_with(crate::text::SOFT_HYPHEN) {
+                    content_end += self.ctx.width(s, "-");
                 }
             }
         }

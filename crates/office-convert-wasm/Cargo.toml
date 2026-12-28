@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 js-sys.workspace = true
 office-core.workspace = true
 office-engine.workspace = true
+office-math.workspace = true
 office-sheets.workspace = true
 office-slides.workspace = true
 office-wasm.workspace = true
