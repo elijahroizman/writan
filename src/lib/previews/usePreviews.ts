@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { HOME_TAB_ID, useWorkspace, type RecentFile } from '../../state/workspace'
 
-const PREVIEW_KINDS: ReadonlySet<string> = new Set(['docx', 'pptx', 'xlsx', 'csv', 'pdf', 'md', 'txt', 'latex'])
-
 export type Shot = { url: string; width: number; height: number; at: number }
 
 /**
@@ -15,7 +13,7 @@ export function usePreviews(shown: RecentFile[]): Map<string, Shot> {
   const [shots, setShots] = useState<Map<string, Shot>>(() => new Map())
   const [stale, setStale] = useState(0)
   const key = shown
-    .filter((r) => PREVIEW_KINDS.has(r.kind))
+    .filter((r) => r.kind !== 'folder')
     .map((r) => r.path)
     .join('\n')
   const current = useRef(shots)

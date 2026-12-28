@@ -7,6 +7,7 @@ import { launch, start, open, check, done } from './harness.mjs'
 const SAMPLES = resolve(import.meta.dirname, '../samples')
 const md = resolve(SAMPLES, 'S1-markdown-latin1.md')
 const docx = resolve(SAMPLES, 'S2-docx-css-font-names.docx')
+const image = resolve(SAMPLES, '../../fixtures/ocr/letter-page.png')
 const encrypted = resolve(SAMPLES, '../corpus/files/irs-fw9-password.pdf')
 
 const { browser, page, logs } = await launch({ init: () => {
@@ -49,6 +50,14 @@ try {
 
   const first = await until((s) => s[md] && s[docx], 'both previews')
   check('a preview is drawn for each open file', !!first[md] && !!first[docx])
+
+  await open(page, image)
+  await page.locator('.img-picture').waitFor()
+  await page.evaluate(() => window.__workspace.useWorkspace.getState().activate('home'))
+  check('Home shows the whole portrait image', await page.locator('.rt-shot-image img').evaluate(async (img) => {
+    await img.decode()
+    return img.naturalHeight > img.naturalWidth && img.height <= img.closest('.recent-thumb').clientHeight
+  }))
 
   // Cleared with the rest of the history (Settings › General and the command palette).
   await open(page, docx)

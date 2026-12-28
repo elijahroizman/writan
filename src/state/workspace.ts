@@ -1012,8 +1012,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
 
     closeGroup: async (group) => {
       // Unsaved pictures first: Cancel on the first one's question leaves the whole group open.
-      const members = groupMembers(get().tabs, group)
-      for (const tab of [...members.filter((t) => t.dirty), ...members.filter((t) => !t.dirty)]) {
+      // Among saved pictures, close the active one last so we don't open viewers and
+      // start previews for pictures we're about to close.
+      const { tabs, activeId } = get()
+      const order = (t: DocTab) => t.dirty ? 0 : t.id === activeId ? 2 : 1
+      for (const tab of groupMembers(tabs, group).sort((a, b) => order(a) - order(b))) {
         if (!(await get().closeTab(tab.id))) return false
       }
       lastInGroup.delete(group)
