@@ -180,7 +180,12 @@ impl Effects {
         let mut out = Vec::new();
         if BUILDS && builds && !filled {
             let around = Effects { shadow: self.shadow.clone(), glow: self.glow, ..Default::default() };
-            for build in &mut text {
+            // On a shape turned in 3-D they're in a layer.
+            let groups = match &mut text[..] {
+                [Item::Layer(l)] => &mut l.items[..],
+                groups => groups,
+            };
+            for build in groups {
                 let Item::Group { x, y, items, .. } = build else { continue };
                 let (x, y) = (*x, *y);
                 let mut lines = std::mem::take(items);

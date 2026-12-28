@@ -79,6 +79,8 @@ pub struct Solid {
     light: (f64, f64),
     /// How bright highlights are, how dark the shades, and how solid the material is.
     finish: [f64; 3],
+    /// -1 across or down for a shape that's flipped. What it draws is flipped after, and the camera and the light aren't.
+    flip: Pt,
 }
 
 impl Solid {
@@ -165,6 +167,7 @@ impl Solid {
             bevel,
             light: ((toward + more).to_radians(), strength),
             finish,
+            flip: [1.0; 2],
         };
         let still = angles == [0.0; 3];
         let flat = still && solid.bevel.is_none() && solid.contour.is_none() && finish[2] == 1.0;
@@ -175,6 +178,7 @@ impl Solid {
 
     /// How light a surface of the shape is that faces this way, beside a flat one seen from straight ahead.
     fn lit(&self, normal: V3) -> f64 {
+        let normal = self.flipped(normal);
         let lean = normal[0].hypot(normal[1]);
         let at = if normal[2] <= 0.0 { 19.0 } else { (lean * 20.0).min(19.0) };
         let (i, part) = (at.floor() as usize, at.fract());
@@ -196,6 +200,10 @@ impl Solid {
         (1.0 + (shade + shine) * self.light.1).max(0.0)
     }
 
+    fn flipped(&self, [x, y, z]: V3) -> V3 {
+        [x * self.flip[0], y * self.flip[1], z]
+    }
+
     fn turn(&self, v: V3) -> V3 {
         self.turned.map(|row| row[0] * v[0] + row[1] * v[1] + row[2] * v[2])
     }
@@ -203,17 +211,18 @@ impl Solid {
     /// Where a point of the shape, `z` in front of its face, shows in its box, and how near it is.
     fn seen(&self, b: &Boxed, p: Pt, z: f64) -> (Pt, f64) {
         let (cx, cy) = (b.w / 2.0, b.h / 2.0);
-        let [x, y, near] = self.turn([p[0] - cx, p[1] - cy, z + self.ahead]);
+        let [x, y, near] = self.turn(self.flipped([p[0] - cx, p[1] - cy, z + self.ahead]));
         let k = self.from.map_or(1.0, |from| from / (from - near).max(from * 0.05));
-        ([cx + x * k - near * self.slant[0], cy + y * k - near * self.slant[1]], near)
+        let [x, y] = [x * k - near * self.slant[0], y * k - near * self.slant[1]];
+        ([cx + x * self.flip[0], cy + y * self.flip[1]], near)
     }
 
     /// Whether a surface that faces this way shows, from a point on it, `at` across and down from the middle and `z` in front.
     fn shows(&self, normal: V3, at: Pt, z: f64) -> bool {
-        let n = self.turn(normal);
+        let n = self.turn(self.flipped(normal));
         match self.from {
             Some(from) => {
-                let p = self.turn([at[0], at[1], z + self.ahead]);
+                let p = self.turn(self.flipped([at[0], at[1], z + self.ahead]));
                 n[2] * (from - p[2]) - n[0] * p[0] - n[1] * p[1] > 1e-6
             }
             None => n[2] + n[0] * self.slant[0] + n[1] * self.slant[1] > 1e-6,
@@ -237,7 +246,7 @@ impl Solid {
         let at = |p: Pt| self.seen(b, p, z).0;
         let segs = |run: &Run| match self.from {
             // A curve isn't one of the same kind in perspective, but its points are where they should be.
-            Some(_) => flat(run).into_iter().skip(1).map(|p| Seg::Line(at(p))).collect(),
+            Some(_) => flat(run, 12).into_iter().skip(1).map(|p| Seg::Line(at(p))).collect(),
             None => run
                 .segs
                 .iter()
@@ -253,35 +262,52 @@ impl Solid {
 
     /// What a frame draws, in three dimensions. `fill` is about the color it's filled with.
     pub fn draw(&self, drawn: Drawn, fill: Option<Rgba>, b: &Boxed, size: &dyn Fn(u32) -> f64) -> Drawn {
+        let flip = [b.flip_h, b.flip_v].map(|f| if f { -1.0 } else { 1.0 });
+        Solid { flip, ..self.clone() }.drawn(drawn, fill, b, size)
+    }
+
+    fn drawn(&self, drawn: Drawn, fill: Option<Rgba>, b: &Boxed, size: &dyn Fn(u32) -> f64) -> Drawn {
         let Drawn { shape, text, filled, builds } = drawn;
         let covered = if filled { covering(&shape) } else { String::new() };
         let runs = outline::parse(&covered);
+        let rough = simpler(&runs);
         let facing = self.turn([0.0, 0.0, 1.0]);
         let behind = facing[2] <= 0.0;
         let turned = self.turned != turning([0.0; 3]) || self.from.is_some();
         let base = fill.unwrap_or(Rgba { rgb: Rgb(128, 128, 128), alpha: 1.0 });
         let mut out = Vec::new();
-        let mut sides: Vec<(f64, Item)> = Vec::new();
-        if self.depth > 0.0 && !runs.is_empty() {
-            let color = self.side.unwrap_or(base);
-            for (p, q, out) in edges(&runs) {
+        // How near each side is, its corners and how light it is.
+        let mut sides: Vec<(f64, [Pt; 4], i32)> = Vec::new();
+        if self.depth > 0.0 {
+            for (p, q, out, _) in corners(&rough) {
                 let light = self.lit([out[0], out[1], 0.0]);
-                let corners = [(p, 0.0), (q, 0.0), (q, -self.depth), (p, -self.depth)].map(|(p, z)| self.seen(b, p, z));
-                let near = corners.iter().map(|c| c.1).sum::<f64>() / 4.0;
+                let seen = [(p, 0.0), (q, 0.0), (q, -self.depth), (p, -self.depth)].map(|(p, z)| self.seen(b, p, z));
                 let middle = [(p[0] + q[0] - b.w) / 2.0, (p[1] + q[1] - b.h) / 2.0];
                 if self.shows([out[0], out[1], 0.0], middle, -self.depth / 2.0) {
-                    let d = polygon(&corners.map(|c| c.0));
-                    sides.push((near, piece(d, shaded(color, light).css())));
+                    sides.push((seen.iter().map(|c| c.1).sum(), seen.map(|c| c.0), (light * 64.0).round() as i32));
                 }
             }
             sides.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
         if let Some((color, wide)) = self.contour.filter(|_| !runs.is_empty()) {
-            let outlines = sides.iter().filter_map(|(_, i)| if let Item::Path { d, .. } = i { Some(d.as_str()) } else { None });
-            let d: String = outlines.chain([self.outline(b, &runs, 0.0).as_str()]).map(|d| thicker(d, wide)).collect();
-            out.push(plain(d, color.css()));
+            // Around the face, along the far edge of each side, and down where two sides meet.
+            let face = rough.iter().flat_map(|run| {
+                let points: Vec<Pt> = flat(run, 1).into_iter().map(|p| self.seen(b, p, 0.0).0).collect();
+                (0..points.len()).map(|i| (points[i], points[(i + 1) % points.len()])).collect::<Vec<_>>()
+            });
+            let sides = sides.iter().flat_map(|(_, [near, right, far, back], _)| [(*back, *far), (*near, *back), (*far, *right)]);
+            out.push(plain(thick(face.chain(sides), wide), color.css()));
         }
-        out.extend(sides.into_iter().map(|s| s.1));
+        // Sides beside each other in one shade are one outline.
+        let color = self.side.unwrap_or(base);
+        let mut shades: Vec<(i32, String)> = Vec::new();
+        for (_, corners, shade) in sides {
+            match shades.last_mut().filter(|s| s.0 == shade) {
+                Some(s) => s.1 += &polygon(&corners),
+                None => shades.push((shade, polygon(&corners))),
+            }
+        }
+        out.extend(shades.into_iter().map(|(shade, d)| piece(d, shaded(color, shade as f64 / 64.0).css())));
         let mut words = text;
         if behind {
             // Its back, with nothing on it.
@@ -292,7 +318,7 @@ impl Solid {
             let color = fill
                 .filter(|c| c.alpha >= 1.0 && !runs.is_empty())
                 .filter(|c| shape.iter().all(|i| matches!(i, Item::Path { fill, .. } if fill.as_ref().is_none_or(|f| *f == c.css()))));
-            let slopes = self.bevel.map(|bevel| Slopes::new(bevel, b, turned)).unwrap_or_default();
+            let slopes = self.bevel.map(|bevel| Slopes::new(bevel, b, turned, points(&rough))).unwrap_or_default();
             let top = if color.is_some() && turned { slopes.rise(slopes.steep.len()) } else { 0.0 };
             let level = |items: Vec<Item>| match turned || self.slant != [0.0; 2] || self.ahead != 0.0 {
                 true => layer(items, size, Layer { m: Some(self.matrix(b, top)), ..Default::default() }).into_iter().collect(),
@@ -317,10 +343,10 @@ impl Solid {
                         }
                         _ => None,
                     };
-                    let slopes = self.beveled(b, &runs, &slopes, |light| Some(shaded(color, light).css()), turned);
+                    let slopes = self.beveled(b, &rough, &slopes, |light| Some(shaded(color, light).css()), turned);
                     if turned && !slopes.is_empty() {
                         out.extend(slopes);
-                        out.push(plain(self.top(b, &runs, top), shaded(color, face).css()));
+                        out.push(plain(self.top(b, &rough, top), shaded(color, face).css()));
                     } else {
                         let d = self.outline(b, &runs, 0.0);
                         out.push(plain(d.clone(), shaded(color, face).css()));
@@ -333,7 +359,7 @@ impl Solid {
                     if !runs.is_empty() {
                         let d = self.outline(b, &runs, 0.0);
                         out.extend(overlay(face).map(|c| plain(d.clone(), c)));
-                        let slopes = self.beveled(b, &runs, &slopes, |light| overlay(light / face.max(0.05)), false);
+                        let slopes = self.beveled(b, &rough, &slopes, |light| overlay(light / face.max(0.05)), false);
                         out.extend((!slopes.is_empty()).then(|| through(d, b.w, b.h, slopes)));
                     }
                 }
@@ -386,7 +412,7 @@ impl Solid {
 
     /// The flat top inside a bevel, `z` over the shape's edge.
     fn top(&self, b: &Boxed, runs: &[Run], z: f64) -> String {
-        let wide = self.bevel.map_or(0.0, |bevel| Slopes::new(bevel, b, true).across());
+        let wide = self.bevel.map_or(0.0, |bevel| Slopes::new(bevel, b, true, points(runs)).across());
         let inside = |run: &Run| {
             let around = std::slice::from_ref(run);
             let same = (outline::area(around) < 0.0) == (outline::area(runs) < 0.0);
@@ -395,7 +421,7 @@ impl Solid {
             let points: Vec<Pt> = corners(around).into_iter().map(|(p, _, _, [way, _])| [p[0] - way[0] * by, p[1] - way[1] * by]).collect();
             polygon(&points.iter().map(|p| self.seen(b, *p, z).0).collect::<Vec<_>>())
         };
-        runs.iter().filter(|run| flat(run).len() > 2).map(inside).collect()
+        runs.iter().filter(|run| flat(run, 1).len() > 2).map(inside).collect()
     }
 }
 
@@ -407,11 +433,11 @@ struct Slopes {
 }
 
 impl Slopes {
-    /// `raised` has fewer steps, as each is an outline of its own then.
-    fn new((profile, wide, high): (&[i8; 24], f64, f64), b: &Boxed, raised: bool) -> Slopes {
+    /// `raised` has fewer steps, as each is an outline of its own then, and so does a shape with many `points`.
+    fn new((profile, wide, high): (&[i8; 24], f64, f64), b: &Boxed, raised: bool, points: usize) -> Slopes {
         // Not past the middle of the shape, and two steps for each pixel at most.
         let wide = wide.min(b.w.min(b.h) / 2.0).max(0.01);
-        let steps = ((wide * 2.0).ceil() as usize).clamp(1, if raised { 12 } else { 48 });
+        let steps = ((wide * 2.0).ceil() as usize).clamp(1, if raised { 12 } else { 48 }.min(8000 / points.max(1)).max(2));
         let steep = |step: usize| {
             // Between the places that were measured, for the ones there are more steps than.
             let at = ((step as f64 + 0.5) * 24.0 / steps as f64 - 0.5).clamp(0.0, 23.0);
@@ -466,21 +492,17 @@ fn piece(d: String, fill: String) -> Item {
     Item::Path { x: 0.0, y: 0.0, d, stroke: Some(fill.clone()), fill: Some(fill), sw: 0.75, dash: "solid", ink: false }
 }
 
-/// An outline `wide` pixels thicker all around, with round corners.
-fn thicker(d: &str, wide: f64) -> String {
+/// Lines `wide` pixels thick on each side, with round corners.
+fn thick(lines: impl Iterator<Item = (Pt, Pt)>, wide: f64) -> String {
     let mut out = String::new();
-    for run in outline::parse(d) {
-        let points = flat(&run);
-        for (i, &p) in points.iter().enumerate() {
-            let around = (0..12).map(|i| (i as f64 * 30.0).to_radians().sin_cos()).map(|(s, c)| [p[0] + c * wide, p[1] + s * wide]);
-            out += &polygon(&around.collect::<Vec<_>>());
-            let q = points[(i + 1) % points.len()];
-            let long = outline::dist(p, q);
-            if long > 1e-6 {
-                let [x, y] = [-(q[1] - p[1]) / long * wide, (q[0] - p[0]) / long * wide];
-                // The same way around as the corners, so where they meet isn't taken for a hole.
-                out += &polygon(&[[p[0] - x, p[1] - y], [q[0] - x, q[1] - y], [q[0] + x, q[1] + y], [p[0] + x, p[1] + y]]);
-            }
+    for (p, q) in lines {
+        let around = (0..12).map(|i| (i as f64 * 30.0).to_radians().sin_cos()).map(|(s, c)| [p[0] + c * wide, p[1] + s * wide]);
+        out += &polygon(&around.collect::<Vec<_>>());
+        let long = outline::dist(p, q);
+        if long > 1e-6 {
+            let [x, y] = [-(q[1] - p[1]) / long * wide, (q[0] - p[0]) / long * wide];
+            // The same way around as the corners, so where they meet isn't taken for a hole.
+            out += &polygon(&[[p[0] - x, p[1] - y], [q[0] - x, q[1] - y], [q[0] + x, q[1] + y], [p[0] + x, p[1] + y]]);
         }
     }
     out
@@ -495,15 +517,14 @@ fn polygon(points: &[Pt]) -> String {
     outline::write(&[Run { start: points[0], segs, closed: true }], 0.0, 0.0)
 }
 
-/// A run's points, with its curves as short lines.
-fn flat(run: &Run) -> Vec<Pt> {
-    const PIECES: usize = 12;
+/// A run's points, with each of its curves as this many short lines.
+fn flat(run: &Run, pieces: usize) -> Vec<Pt> {
     let mut out = vec![run.start];
     for seg in &run.segs {
         let from = out[out.len() - 1];
         match seg {
             Seg::Line(p) => out.push(*p),
-            curve => out.extend((1..=PIECES).map(|i| curve.at(from, i as f64 / PIECES as f64))),
+            curve => out.extend((1..=pieces).map(|i| curve.at(from, i as f64 / pieces as f64))),
         }
     }
     out.dedup_by(|a, b| outline::dist(*a, *b) < 0.01);
@@ -513,18 +534,32 @@ fn flat(run: &Run) -> Vec<Pt> {
     out
 }
 
-/// The straight edges of filled outlines, each with the way out of the shape, by the way the outlines go around as a
-/// whole: a hole goes around the other way.
-fn edges(runs: &[Run]) -> Vec<(Pt, Pt, Pt)> {
-    corners(runs).into_iter().map(|(p, q, out, _)| (p, q, out)).collect()
+/// The most points a shape's sides and bevels are worked out for: more than any preset has.
+const MOST: usize = 1000;
+
+fn points(runs: &[Run]) -> usize {
+    runs.iter().map(|r| r.segs.len() + 1).sum()
 }
 
-/// [`edges`], and how a corner at each end moves for each pixel the edges go in.
+/// Outlines as straight lines, with no more than about [`MOST`] points: a file's own can have any number.
+fn simpler(runs: &[Run]) -> Vec<Run> {
+    let pieces = (MOST / points(runs).max(1)).clamp(1, 12);
+    let flat: Vec<_> = runs.iter().map(|run| flat(run, pieces)).collect();
+    let every = flat.iter().map(Vec::len).sum::<usize>().div_ceil(MOST).max(1);
+    let line = |p: Vec<Pt>| {
+        let mut p = p.into_iter().step_by(every);
+        Some(Run { start: p.next()?, segs: p.map(Seg::Line).collect(), closed: true }).filter(|run| run.segs.len() > 1)
+    };
+    flat.into_iter().filter_map(line).collect()
+}
+
+/// The straight edges of filled outlines, each with the way out of the shape, by the way the outlines go around as a
+/// whole: a hole goes around the other way. And how a corner at each end moves for each pixel the edges go in.
 fn corners(runs: &[Run]) -> Vec<(Pt, Pt, Pt, [Pt; 2])> {
     let around = if outline::area(runs) < 0.0 { -1.0 } else { 1.0 };
     let mut found = Vec::new();
     for run in runs {
-        let points = flat(run);
+        let points = flat(run, 1);
         let n = points.len();
         if n < 3 {
             continue;
@@ -562,6 +597,7 @@ mod tests {
             bevel: None,
             light: (0.0, 1.0),
             finish: [1.0; 3],
+            flip: [1.0; 2],
         }
     }
 
@@ -580,10 +616,46 @@ mod tests {
     }
 
     #[test]
+    fn a_flipped_shape_is_lit_from_above_and_leans_the_same_way() {
+        let b = Boxed { w: 100.0, h: 100.0, ..Default::default() };
+        let (plain, over) = (solid([309.6, 20.0, 0.0]), Solid { flip: [1.0, -1.0], ..solid([309.6, 20.0, 0.0]) });
+        // The bottom of the one turned over is on top once it's drawn.
+        assert_eq!(over.lit([0.0, 0.4, 0.917]), plain.lit([0.0, -0.4, 0.917]));
+        let ([x, y], near) = plain.seen(&b, [30.0, 10.0], 5.0);
+        let ([u, v], close) = over.seen(&b, [30.0, 90.0], 5.0);
+        assert!((x - u).abs() < 1e-9 && (y - (100.0 - v)).abs() < 1e-9 && (near - close).abs() < 1e-9);
+    }
+
+    #[test]
+    fn an_outline_with_very_many_points_is_drawn_with_few() {
+        let circle = |n: usize| {
+            let at = |i: usize| (i as f64 / n as f64 * std::f64::consts::TAU).sin_cos();
+            (0..n)
+                .map(|i| format!("{}{},{}", if i == 0 { "M" } else { "L" }, at(i).1 * 50.0 + 50.0, at(i).0 * 50.0 + 50.0))
+                .collect::<String>()
+                + "Z"
+        };
+        let s = Solid {
+            depth: 20.0,
+            bevel: Some((&BEVELS[2].1, 10.0, 10.0)),
+            contour: Some((Rgba { rgb: Rgb::BLACK, alpha: 1.0 }, 2.0)),
+            ..solid([35.0, 45.0, 0.0])
+        };
+        let size = |n: usize| {
+            let shape = vec![plain(circle(n), "#4472c4".into())];
+            let drawn = Drawn { shape, text: Vec::new(), filled: true, builds: false };
+            let fill = Some(Rgba { rgb: Rgb(0x44, 0x72, 0xC4), alpha: 1.0 });
+            let out = s.draw(drawn, fill, &Boxed { w: 100.0, h: 100.0, ..Default::default() }, &|_| 0.0);
+            format!("{:?}", out.shape).len()
+        };
+        assert!(size(20_000) < 2_500_000, "{}", size(20_000));
+    }
+
+    #[test]
     fn edges_know_which_side_is_out() {
         // A square with a square hole.
         let runs = outline::parse("M0,0L10,0L10,10L0,10ZM3,3L3,7L7,7L7,3Z");
-        let out = |p: Pt| edges(&runs).into_iter().find(|e| e.0 == p).unwrap().2;
+        let out = |p: Pt| corners(&runs).into_iter().find(|e| e.0 == p).unwrap().2;
         assert_eq!(out([0.0, 0.0]), [0.0, -1.0]);
         assert_eq!(out([10.0, 0.0]), [1.0, 0.0]);
         assert_eq!(out([3.0, 3.0]), [1.0, 0.0], "a hole's sides face into it");

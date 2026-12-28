@@ -5,7 +5,7 @@ import { useRef, useState, type ReactNode } from 'react'
 import { Button, ColorField, IconButton, NumberField, SelectField, Switch } from '../../components/ui'
 import type { EffectsLook, FillLook, GradientLook, HeadLook, LineLook, PictureLook, SolidLook, TileLook } from '../../engine/looks'
 import { Act, ActGrid, BlockRow } from '../blocks'
-import { across, asSolidAs, BEVELS, DASHES, FROM, GRADIENTS, HEADS, HEAD_SIZES, LIGHTS, mainColor, MATERIALS, newGradient, opacityOf, PATTERNS, presetOf, REFLECTIONS, ROTATIONS, SHADOWS, TILE_ALIGN, TILE_FLIP, UNTURNED, withOpacity } from './looks'
+import { across, asSolidAs, BEVELS, DASHES, FROM, GRADIENTS, HEADS, HEAD_SIZES, isSolid, LIGHTS, mainColor, MATERIALS, newGradient, opacityOf, PATTERNS, presetOf, REFLECTIONS, ROTATIONS, SHADOWS, TILE_ALIGN, TILE_FLIP, UNTURNED, withOpacity } from './looks'
 import './looks.css'
 
 /** A color and how solid it is. */
@@ -346,7 +346,6 @@ export function SolidFields({ look, accent, onChange }: { look: SolidLook | null
   const preset = !look ? null : turned ? (ROTATIONS.find(same)?.camera ?? null) : 'none'
   const points = (label: string, value: number | null, set: (v: number) => void, most = 1584) => <NumberField label={label} suffix="pt" min={0} max={most} precision={1} value={value} onCommit={set} />
   const angle = (i: number, label: string) => <NumberField label={label} suffix="°" precision={1} value={rotation[i]} onCommit={(v) => onChange({ rotation: rotation.map((a, n) => (n === i ? ((v % 360) + 360) % 360 : a)) as SolidLook['rotation'] })} />
-  const lit = !!look && (turned || !!bevel || look.depth > 0 || look.contour > 0)
   return (
     <>
       <SelectField
@@ -388,7 +387,7 @@ export function SolidFields({ look, accent, onChange }: { look: SolidLook | null
         {points('Contour', look && look.contour, (contour) => onChange(contour && !look?.contourColor ? { contour, contourColor: accent } : { contour }))}
         {look && look.contour > 0 ? <ColorField value={look.contourColor?.slice(0, 7) ?? null} label="Black" onChange={(hex) => onChange({ contourColor: `#${hex}` })} /> : <span />}
       </div>
-      {lit && (
+      {look && isSolid(look) && (
         <>
           <SelectField label="Material" value={look.material} options={MATERIALS} onChange={(material) => onChange({ material })} />
           <div className="ed-pair end-wide">

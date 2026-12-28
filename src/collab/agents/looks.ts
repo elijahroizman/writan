@@ -102,7 +102,7 @@ function effectsOf(v: unknown): Partial<EffectsLook> {
 }
 
 function solidOf(v: unknown): Partial<SolidLook> {
-  const flat = { ...UNTURNED, bevel: null, bottom: null, depth: 0, contour: 0 }
+  const flat: Partial<SolidLook> = { ...UNTURNED, bevel: null, bottom: null, depth: 0, depthColor: null, contour: 0, contourColor: null, material: 'warmMatte', light: 'threePt', lightAngle: 0 }
   if (typeof v === 'string' && v.trim().toLowerCase() === 'none') return flat
   if (!object(v)) throw new ToolError('solid is an object with bevel, rotation, depth, contour, material or light, or "none".')
   const pick = (all: { value: string; label: string }[], x: unknown, what: string) => {
