@@ -91,7 +91,7 @@ fn single_borders_change_and_the_cells_beside_agree() {
     let mut host = FixedMeasurer::default();
     let mut v = table();
     let line = |v: serde_json::Value| serde_json::from_value::<Border>(v).unwrap();
-    let red = line(json!({ "color": "#FF0000", "width": 3, "dash": "sysDash" }));
+    let red = line(json!({ "drawn": true, "color": "#FF0000", "width": 3, "dash": "sysDash" }));
     let plain = format!("{:?}", v.paint(&mut host, 0).items);
     select(&mut v, (1, 1), (1, 1));
     assert!(v.set_borders(&["bottom".into()], Some(&red)));
@@ -119,7 +119,7 @@ fn single_borders_change_and_the_cells_beside_agree() {
         (2, 2, 4),
         "{xml}"
     );
-    assert!(!v.set_borders(&["top".into()], Some(&line(json!({ "color": "red\"" })))));
+    assert!(!v.set_borders(&["top".into()], Some(&line(json!({ "drawn": true, "color": "red\"" })))));
     // All of a table that's selected, not edited.
     v.end_edit();
     assert!(v.set_borders(&["top".into()], Some(&red)));
@@ -143,7 +143,7 @@ fn typing_and_deleting_keep_to_the_selected_cells() {
 
 fn color(v: &mut SlidesView, at: (u32, u32), side: &str, hex: Option<&str>) {
     select(v, at, at);
-    let line = hex.map(|c| Border { color: Some(c.into()), width: Some(2.0), dash: None });
+    let line = hex.map(|c| Border { drawn: true, color: Some(c.into()), width: Some(2.0), dash: None });
     assert!(v.set_borders(&[side.into()], line.as_ref()), "{at:?} {side}");
 }
 
@@ -196,9 +196,44 @@ fn changing_a_borders_width_leaves_its_color() {
     color(&mut v, (1, 1), "left", None);
     let all: Vec<String> = ["top", "bottom", "left"].map(String::from).into();
     select(&mut v, (1, 1), (1, 1));
-    assert!(v.set_borders(&all, Some(&Border { color: None, width: Some(6.0), dash: None })));
+    assert!(v.set_borders(&all, Some(&Border { drawn: false, color: None, width: Some(6.0), dash: None })));
     assert_eq!(["top", "bottom", "left"].map(|s| has(&mut v, (1, 1), s)), ["#FF0000", "#0000FF", "none"]);
     assert_eq!(v.cells_look().unwrap().borders["top"].as_ref().unwrap().width, 6.0);
+    // Neither does a color bring back the one that was taken away.
+    assert!(v.set_borders(&all, Some(&Border { drawn: false, color: Some("#00FF00".into()), width: None, dash: None })));
+    assert_eq!(["top", "bottom", "left"].map(|s| has(&mut v, (1, 1), s)), ["#00FF00", "#00FF00", "none"]);
+}
+
+#[test]
+fn merging_keeps_the_styles_lines_where_they_were() {
+    let mut v = table();
+    // The header's own rule is thicker than the ones between rows.
+    let line = |v: &mut SlidesView, at, side: &str| {
+        select(v, at, at);
+        v.cells_look().unwrap().borders[side].clone()
+    };
+    let (rule, bottom, top) = (line(&mut v, (0, 0), "bottom"), line(&mut v, (1, 0), "bottom"), line(&mut v, (0, 0), "top"));
+    assert_ne!(rule, bottom);
+    select(&mut v, (0, 0), (1, 0));
+    assert!(v.merge_cells());
+    assert_eq!((line(&mut v, (0, 0), "bottom"), line(&mut v, (0, 0), "top")), (bottom, top));
+    // Beside each other, nothing about them changes, and nothing is said.
+    let mut v = table();
+    select(&mut v, (1, 0), (1, 1));
+    assert!(v.merge_cells());
+    assert!(!saved(&mut v).0.contains("<a:ln"));
+}
+
+#[test]
+fn a_caret_that_someones_merge_covers_goes_to_the_merged_cell() {
+    let mut v = table();
+    select(&mut v, (1, 1), (1, 1));
+    let id = v.sel.frames[0];
+    let FrameContent::Table { table } = &mut v.slides_mut()[0].frames.iter_mut().find(|f| f.id == id).unwrap().content else { panic!() };
+    merge(table, &Cells { rows: (0, 1), cols: (0, 1) }, &|_, _| Element::new(ns::A, "tcPr"));
+    v.clamp_sel();
+    v.insert_text("x");
+    assert_eq!(grid(&v)[0], "x00+01+10+11(2x2) - 02");
 }
 
 #[test]

@@ -40,10 +40,12 @@ pub struct CellsLook {
     borders: BTreeMap<&'static str, Option<LineLook>>,
 }
 
-/// What to change of borders. What's left out stays.
+/// What to change of borders. What's left out stays, and so do borders that aren't there, unless they're to be `drawn`.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Border {
-    /// `#RRGGBB`. Without one, borders that aren't there stay away.
+    #[serde(default)]
+    pub drawn: bool,
+    /// `#RRGGBB`.
     pub color: Option<String>,
     pub width: Option<f64>,
     pub dash: Option<String>,
@@ -187,14 +189,11 @@ pub(super) fn fit_spans(t: &mut Table) {
 /// Makes some cells one, with all their text and the lines around them.
 fn merge(t: &mut Table, cells: &Cells, given: Given) {
     let lead = (cells.rows.0, cells.cols.0);
-    let around = [0, 1, 2, 3].map(|side| {
-        let along = cells.along(side);
-        // The style draws a side that nothing is said of.
-        if !along.iter().any(|&at| said(t, at, side).or(said(t, owner(t, at), side)).is_some()) {
-            return Vec::new();
-        }
-        along.into_iter().map(|at| (at, Some(line_at(t, at, side, given).unwrap_or_else(no_line)))).collect()
+    let were = [0, 1, 2, 3].map(|side| {
+        let line = |at| (at, line_at(t, at, side, given).unwrap_or_else(no_line));
+        cells.along(side).into_iter().map(line).collect::<Vec<_>>()
     });
+    let is_said = [0, 1, 2, 3].map(|side| cells.along(side).iter().any(|&at| said(t, at, side).or(said(t, owner(t, at), side)).is_some()));
     let mut all = Vec::new();
     for at in cells.all() {
         let cell = &mut t.rows[at.0].cells[at.1];
@@ -209,6 +208,16 @@ fn merge(t: &mut Table, cells: &Cells, given: Given) {
     if !all.is_empty() {
         cell.blocks = all;
     }
+    // The style draws a side that nothing is said of, if it still draws it the same.
+    let now = given(t, lead);
+    let around = std::array::from_fn(|side| {
+        let style = now.child(ns::A, SIDES[side]).cloned().map_or_else(no_line, |ln| Element { local: "ln".into(), ..ln });
+        let same = |ln: &Element| Element { local: "ln".into(), ..ln.clone() }.same_content(&style);
+        match !is_said[side] && were[side].iter().all(|(_, ln)| same(ln)) {
+            true => Vec::new(),
+            false => were[side].iter().map(|(at, ln)| (*at, Some(ln.clone()))).collect(),
+        }
+    });
     say_around(t, cells, around);
 }
 
@@ -405,13 +414,11 @@ impl SlidesView {
                     let mut look = LineLook::read(&was, reader);
                     match line {
                         None => look.fill = FillLook::None,
+                        Some(l) if look.fill == FillLook::None && !l.drawn => continue,
                         Some(l) => {
                             look.fill = l.color.clone().map_or(look.fill, |hex| FillLook::Color { hex });
                             look.width = l.width.unwrap_or(look.width);
                             look.dash = l.dash.clone().unwrap_or(look.dash);
-                            if look.fill == FillLook::None {
-                                continue;
-                            }
                         }
                     }
                     look.write(&was, &mut ln, reader)?;
