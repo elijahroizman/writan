@@ -6,7 +6,9 @@ import { useEffect, useMemo, useState } from 'react'
 import { Section, SelectField } from '../../components/ui'
 import type { Looks, LooksPatch } from '../../engine/looks'
 import type { WordEngine } from '../../engine/word/engine'
+import { loadImage } from '../../engine/word/Pages'
 import { useDocxEditor, useWordSelector } from '../../engine/word/react'
+import { pickImages } from '../../lib/platform'
 import { Act, ActGrid } from '../blocks'
 import { EffectFields, FillFields, LineFields } from '../shapes/LookFields'
 import { ShapeMenu } from '../shapes/ShapeMenu'
@@ -93,7 +95,7 @@ function Sections() {
       {kind !== 'other' && (
         <>
           <Section title={kind === 'shape' || kind === 'group' ? 'Fill & line' : 'Outline'}>
-            {(kind === 'shape' || kind === 'group') && <FillFields label="Fill" look={looks.fill} kinds={['none', 'color', 'gradient', 'pattern']} accent={accent} onChange={(fill) => look({ fill })} />}
+            {(kind === 'shape' || kind === 'group') && <FillFields label="Fill" look={looks.fill} accent={accent} pickPicture={() => pickPicture(editor)} onChange={(fill) => look({ fill })} />}
             <LineFields look={looks.line} ends={kind === 'line'} accent={accent} onChange={(line) => look({ line })} />
           </Section>
           <Section title="Effects" collapsible defaultOpen={!!effects && Object.values(effects).some(Boolean)}>
@@ -103,6 +105,14 @@ function Sections() {
       )}
     </>
   )
+}
+
+/** Asks for a picture to fill something with, and gives its media id. */
+async function pickPicture(editor: WordEngine): Promise<string | null> {
+  const [file] = await pickImages({ multiple: false })
+  if (!file) return null
+  const { bytes, type } = await loadImage(editor, file)
+  return editor.disposed ? null : (editor.doc.addPicture(bytes, type) ?? null)
 }
 
 const below = (e: React.MouseEvent) => {

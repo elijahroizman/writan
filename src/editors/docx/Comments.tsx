@@ -1,4 +1,4 @@
-import type { CommentEditor as Editor, HighlightRange } from '../../engine/word/comments'
+import type { CommentEditor as Editor, HighlightRange, TextPart } from '../../engine/word/comments'
 import { MessageSquarePlus } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useSyncExternalStore } from 'react'
@@ -6,209 +6,56 @@ import { IconButton, Section } from '../../components/ui'
 import { Count } from '../blocks'
 import { CommentCard, Composer, PeekCard, type PeekBox } from '../comments'
 import { withKeys } from '../../state/shortcuts'
-import type { Anchor, Note, Thread } from './commentXml'
-import { nearest, newParaId, readComments, writeComments } from './commentXml'
+import type { Thread } from './commentXml'
+import { nearest, readComments, writeComments } from './commentXml'
 import type { CommentOp } from './sharedComments'
 import { numbered, sharedThreads } from './sharedComments'
 
-type Paragraphs = readonly { paraId?: string; blockId?: string; text: string }[]
-
-const MAX_CACHED_PARAGRAPHS = 50_000
-
-function buildIndexOf(paragraphs: Paragraphs) {
-  const indexOf = new Map<string | undefined, number>()
-  let uniqueParaIds = true
-  for (let i = 0; i < paragraphs.length; i++) {
-    const id = paragraphs[i].paraId
-    if (!id || indexOf.has(id)) uniqueParaIds = false
-    indexOf.set(id, i)
-  }
-  return { indexOf, uniqueParaIds }
-}
-
-/** Search `[from, to)` for exact `text` in outward distance order from `originIndex`, skipping `skipIndex`. */
-function searchRangeOutward(
-  text: string,
-  paragraphs: Paragraphs,
-  originIndex: number,
-  skipIndex: number | undefined,
-  from: number,
-  to: number,
-): (Anchor & { found: boolean }) | null {
-  if (text.length < 3 || from >= to) return null
-  if (originIndex < from) {
-    for (let j = from; j < to; j++) {
-      if (j === skipIndex) continue
-      const p = paragraphs[j]
-      const start = p.text.indexOf(text)
-      if (start !== -1) return { paraId: p.paraId ?? '', index: j, start, text, found: true }
-    }
-    return null
-  }
-  if (originIndex >= to) {
-    for (let j = to - 1; j >= from; j--) {
-      if (j === skipIndex) continue
-      const p = paragraphs[j]
-      const start = p.text.indexOf(text)
-      if (start !== -1) return { paraId: p.paraId ?? '', index: j, start, text, found: true }
-    }
-    return null
-  }
-  if (originIndex !== skipIndex) {
-    const p = paragraphs[originIndex]
-    const start = p.text.indexOf(text)
-    if (start !== -1) return { paraId: p.paraId ?? '', index: originIndex, start, text, found: true }
-  }
-  const maxD = Math.max(originIndex - from, to - 1 - originIndex)
-  for (let d = 1; d <= maxD; d++) {
-    const left = originIndex - d
-    if (left >= from && left !== skipIndex) {
-      const p = paragraphs[left]
-      const start = p.text.indexOf(text)
-      if (start !== -1) return { paraId: p.paraId ?? '', index: left, start, text, found: true }
-    }
-    const right = originIndex + d
-    if (right < to && right !== skipIndex) {
-      const p = paragraphs[right]
-      const start = p.text.indexOf(text)
-      if (start !== -1) return { paraId: p.paraId ?? '', index: right, start, text, found: true }
-    }
-  }
-  return null
-}
-
-/** Find an anchor's text again after edits: where it was, or nearby when the paragraph changed. */
-function locate(a: Anchor, paragraphs: Paragraphs, indexOf: Map<string | undefined, number>): (Anchor & { found: boolean }) | null {
-  // A paragraph that had no Word id when the comment was made has one once the document is saved
-  // (or its history looked at): it's still where it was.
-  const i = indexOf.get(a.paraId) ?? (a.paraId.startsWith('#') && a.index < paragraphs.length ? a.index : undefined)
-  if (i !== undefined) {
-    const at = match(paragraphs[i].text, a)
-    if (at) return { ...a, ...at, index: i, found: true }
-    if (!a.text) return { ...a, index: i, found: true }
-  }
-  // Enter split the paragraph, or the text was cut and pasted: look outward from where it was.
-  const nearby = searchRangeOutward(a.text, paragraphs, a.index, i, 0, paragraphs.length)
-  if (nearby) return nearby
-  return i === undefined ? null : { ...a, index: i, start: Math.min(a.start, paragraphs[i].text.length), found: false }
-}
-
-/** The anchor's text in a paragraph: exact, or between its first and last few characters when words inside it changed. */
-function match(text: string, a: Anchor): { start: number; text: string } | null {
-  if (a.text && a.start >= 0 && text.startsWith(a.text, a.start)) return { start: a.start, text: a.text }
-  const exact = nearest(text, a.text, a.start)
-  if (exact !== -1) return { start: exact, text: a.text }
-  if (a.text.length < 6) return null
-  const k = Math.min(8, Math.floor(a.text.length / 2))
-  const head = nearest(text, a.text.slice(0, k), a.start)
+/** Where some text is in its paragraph after an edit: the same words, or between its first and last few characters when words inside it changed. */
+function match(text: string, was: TextPart): { start: number; text: string } | null {
+  if (text.startsWith(was.text, was.start)) return { start: was.start, text: was.text }
+  const exact = nearest(text, was.text, was.start)
+  if (exact !== -1) return { start: exact, text: was.text }
+  if (was.text.length < 6) return null
+  const k = Math.min(8, Math.floor(was.text.length / 2))
+  const head = nearest(text, was.text.slice(0, k), was.start)
   if (head === -1) return null
-  const tail = text.indexOf(a.text.slice(-k), head + 1)
-  if (tail === -1 || tail + k - head > a.text.length * 2 + 40) return null
+  const tail = text.indexOf(was.text.slice(-k), head + 1)
+  if (tail === -1 || tail + k - head > was.text.length * 2 + 40) return null
   return { start: head, text: text.slice(head, tail + k) }
 }
 
-interface PaintedRange {
-  id: string
-  blockId: string
-  start: number
-  length: number
-}
-
-interface PaintedState {
-  editor: Editor
-  activeIndex: number
-  ranges: PaintedRange[]
-}
-
-interface RelocateSnapshot {
-  editor: Editor
-  paragraphs: Paragraphs
-  uniqueParaIds: boolean
-  indexOf: Map<string | undefined, number> | null
-}
-
-type UndoOp =
-  | { kind: 'post'; thread: Thread; index: number }
-  | { kind: 'reply'; threadId: string; reply: Note; index: number }
-  | { kind: 'removeThread'; thread: Thread; index: number; deleted: string[] }
-  | { kind: 'removeReply'; threadId: string; reply: Note; index: number; deleted: string[] }
-  | { kind: 'resolve'; id: string; resolved: boolean }
-  /** Made while shared: what to have the engine do. */
-  | { kind: 'shared'; undo: CommentOp; redo: CommentOp }
-
 const now = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z')
 
-const keyOf = (threads: readonly Thread[], deleted: ReadonlySet<string>) => JSON.stringify({ threads, deleted: [...deleted].sort() })
-
 /**
- * The document's comment threads, kept beside the engine (whose comment commands need its paid
- * review module). Threads follow their text as it moves, paint as highlights, and are written
- * into the file on save. Once the document is shared the engine keeps them instead, so that
- * everyone has the same ones, and this shows what it says (sharedComments.ts).
+ * The document's comment threads, as its engine has them: it keeps them on their text, and
+ * everyone who shares the document has the same ones (sharedComments.ts). What the file's own say
+ * is read here, and all of it is written into the file on save.
  */
 export class CommentStore {
   threads: Thread[] = []
-  /** Ids of comments from the file that were deleted. */
-  deleted = new Set<string>()
-  /** Text picked for a new comment, waiting for its words. */
-  draft: Anchor | null = null
+  /** Text picked for a new comment, waiting for its words: its part of each paragraph it's in. */
+  draft: TextPart[] | null = null
   active: string | null = null
-  /** Threads whose text can no longer be found; they keep their place but don't paint. */
+  /** Threads whose text is gone; they keep their place but don't paint. */
   lost = new Set<string>()
-  /** Whether a comment mutation requires package serialization on every later save. */
-  private touched = false
   /** Records one undoable operation in the editor's history; set while a document editor is open. */
   recorder?: (payload: string) => void
-  /** Serialized comments as they were when opened or last saved. */
-  private saved = keyOf([], new Set())
   private version = 0
   private editVersion = 0
   private listeners = new Set<() => void>()
   private loading: Promise<void> | null = null
-  private loaded = true
-  private snapshot: RelocateSnapshot | null = null
-  private lastPainted: PaintedState | null = null
-  private highlightsActive = false
-  private anchorsDirty = true
+  private painted: { editor: Editor; key: string } | null = null
   /** The file's threads as they were read, which the engine's say what changed in. */
   private file: Thread[] = []
-  /** The engine's version of the comments that's shown, once it keeps them. */
+  /** The engine's version of the comments that's shown. */
   private shown: { editor: Editor; said: number; moved: number } | null = null
 
-  constructor(private onEdit: (dirty: boolean) => void) {}
-
-  /** Release cached paragraph snapshots and highlight state when the document closes. */
+  /** Release highlight state when the document closes. */
   dispose() {
-    this.snapshot = null
-    this.lastPainted = null
-    this.highlightsActive = false
-    this.anchorsDirty = true
+    this.painted = null
     this.ids = []
     this.listeners.clear()
-  }
-
-  /** Whether edits need to schedule comment anchor relocation. */
-  hasWork() {
-    return this.threads.length > 0 || this.draft !== null || this.highlightsActive
-  }
-
-  private saveSnapshot(editor: Editor, paragraphs: Paragraphs, uniqueParaIds: boolean, indexOf: Map<string | undefined, number> | null) {
-    if (paragraphs.length > MAX_CACHED_PARAGRAPHS) {
-      this.snapshot = null
-      return
-    }
-    this.snapshot = { editor, paragraphs, uniqueParaIds, indexOf }
-  }
-
-  private samePainted(editor: Editor, activeIndex: number, ranges: readonly PaintedRange[]) {
-    const prev = this.lastPainted
-    if (!prev || prev.editor !== editor || prev.activeIndex !== activeIndex || prev.ranges.length !== ranges.length) return false
-    for (let i = 0; i < ranges.length; i++) {
-      const a = prev.ranges[i]
-      const b = ranges[i]
-      if (a.id !== b.id || a.blockId !== b.blockId || a.start !== b.start || a.length !== b.length) return false
-    }
-    return true
   }
 
   subscribe = (fn: () => void) => {
@@ -216,435 +63,117 @@ export class CommentStore {
     return () => void this.listeners.delete(fn)
   }
   getVersion = () => this.version
-  /** Content edits only. Highlight relocation and selection do not change the saved comments. */
+  /** Content edits only. Text that moves and the selection don't change the saved comments. */
   getEditVersion = () => this.editVersion
   private emit() {
     this.version++
     this.listeners.forEach((fn) => fn())
   }
-  isDirty() {
-    return keyOf(this.threads, this.deleted) !== this.saved
+
+  /** Whether edits can move something shown here. */
+  hasWork() {
+    return this.threads.length > 0 || this.draft !== null
   }
 
-  markSaved() {
-    this.saved = keyOf(this.threads, this.deleted)
-  }
-
-  /** Whether the engine keeps the comments and one has changed since they were last shown. */
-  sharedChanged(editor: Editor) {
-    const version = editor.sharedVersion()
+  /** Whether a comment has changed since they were last shown. */
+  changed(editor: Editor) {
+    const version = editor.commentsVersion()
     return !!version && (this.shown?.editor !== editor || version[0] !== this.shown.said)
   }
 
-  /** Shows the comments as the engine has them. Answers false while this keeps them. */
-  private showShared(editor: Editor) {
-    const version = editor.sharedVersion()
-    const shared = version && (this.shown?.editor !== editor || this.shown.moved !== version[1]) ? editor.shared() : null
-    if (!version || !shared) return !!version
-    if (this.shown && this.shown.said !== version[0]) this.editVersion++
+  /** Shows the comments as the engine has them. */
+  private show(editor: Editor) {
+    const version = editor.commentsVersion()
+    if (!version || (this.shown?.editor === editor && this.shown.moved === version[1])) return
+    const shared = editor.comments()
+    if (!shared) return
+    const said = this.shown?.said !== version[0]
+    if (this.shown && said) this.editVersion++
     this.shown = { editor, said: version[0], moved: version[1] }
-    const { threads, lost, deleted } = sharedThreads(this.file, shared)
+    const { threads, lost } = sharedThreads(this.file, shared)
+    // Where they are is on the page. The panel only has what they're on.
+    const same = !said && threads.every((t, i) => t.id === this.threads[i].id && t.anchor.text === this.threads[i].anchor.text && lost.has(t.id) === this.lost.has(t.id))
     this.threads = threads
     this.lost = lost
-    this.deleted = deleted
     if (this.active && !threads.some((t) => t.id === this.active)) this.active = null
     this.paint(editor)
-    this.emit()
-    return true
+    if (!same) this.emit()
   }
 
-  /** Does something to a comment the engine keeps, and records how to undo it. */
-  private share(editor: Editor, op: CommentOp, undo: (id: string) => CommentOp, redo: (id: string) => CommentOp) {
-    const id = editor.comment(op)
-    if (id === null) return
+  /** Does something to a comment, and records how to undo it. */
+  private run(editor: Editor | null, op: CommentOp, undo: (id: string) => CommentOp, redo: (id: string) => CommentOp) {
+    const id = editor?.comment(op) ?? null
+    if (!editor || id === null) return
     if (op.do === 'add' && 'at' in op) this.active = id
-    this.record({ kind: 'shared', undo: undo(id), redo: redo(id) })
-    this.showShared(editor)
-  }
-
-  private record(op: UndoOp) {
-    this.recorder?.(JSON.stringify(op))
-  }
-
-  private edited(editor: Editor | null) {
-    this.touched = true
-    this.editVersion++
-    this.onEdit(this.isDirty())
-    if (editor) this.paint(editor)
+    this.recorder?.(JSON.stringify({ undo: undo(id), redo: redo(id) }))
+    this.show(editor)
+    this.paint(editor)
     this.emit()
   }
 
   /** Read the threads of a document that was just opened. */
   load(editor: Editor, original: Uint8Array | null) {
     this.threads = []
-    this.deleted.clear()
     this.draft = null
     this.lost.clear()
-    this.saved = keyOf([], new Set())
-    this.touched = false
-    this.snapshot = null
-    this.lastPainted = null
-    this.highlightsActive = false
-    this.anchorsDirty = true
-    this.loaded = false
+    this.painted = null
     this.file = []
     this.shown = null
-    this.loading = (async () => {
-      if (!original || !editor.hasComments()) return
-      // Read from original when paragraph ids already exist; fall back to the engine's save so
-      // older files without w14:paraId get matching synthetic ids.
-      const paragraphs = editor.query({ type: 'paragraphs' })
-      const missingIds = paragraphs.some((p) => !p.paraId || p.paraId.startsWith('#'))
-      const bytes = missingIds ? new Uint8Array(await editor.save()) : original
-      const loaded = await readComments(bytes)
-      this.file = structuredClone(loaded)
-      if (editor.sharedVersion()) {
-        this.shown = null
-        this.showShared(editor)
-        return
+    this.loading = null
+    if (editor.hasComments()) {
+      editor.keepComments()
+      if (original) {
+        this.loading = readComments(original)
+          .then((file) => {
+            this.file = file
+            this.shown = null
+            this.show(editor)
+          })
+          .catch((error) => console.error('Could not read comments', error))
       }
-      this.saved = keyOf(loaded, new Set())
-      // Keep anything posted while the file's comments were still being read.
-      this.threads = [...loaded, ...this.threads].sort((a, b) => a.anchor.index - b.anchor.index || a.anchor.start - b.anchor.start)
-      this.anchorsDirty = true
-      this.relocate(editor)
-    })()
-      .catch((error) => console.error('Could not read comments', error))
-      .finally(() => (this.loaded = true))
+    }
     this.emit()
   }
 
-  /** Follow every thread's text after an edit, and repaint when any highlight moved. */
+  /** Follow the text after an edit, and repaint when any highlight moved. */
   relocate(editor: Editor) {
-    if (this.showShared(editor)) {
-      if (!this.draft) return
-      const paragraphs = editor.query({ type: 'paragraphs' })
-      const next = locate(this.draft, paragraphs, buildIndexOf(paragraphs).indexOf)
-      this.draft = next?.found ? { paraId: next.paraId, index: next.index, start: next.start, text: next.text } : null
-      this.paint(editor, paragraphs)
-      this.emit()
-      return
-    }
-    if (!this.threads.length && !this.draft) {
-      this.ids = []
-      this.snapshot = null
-      this.anchorsDirty = false
-      if (this.highlightsActive) {
-        this.highlightsActive = false
-        this.lastPainted = null
-        try {
-          editor.clearHighlights('comments')
-        } catch {
-          // Ignore errors if the editor was disposed before cleanup ran.
-        }
-      }
-      return
-    }
-    let paragraphs: Paragraphs
-    try {
-      paragraphs = editor.query({ type: 'paragraphs' })
-    } catch {
-      return
-    }
-    if (!this.anchorsDirty && this.snapshot && this.snapshot.editor === editor && this.snapshot.paragraphs === paragraphs) {
-      if (this.lastPainted?.editor !== editor) this.paint(editor, paragraphs)
-      return
-    }
-
-    const prev = !this.anchorsDirty && this.snapshot && this.snapshot.editor === editor ? this.snapshot : null
-    if (prev) {
-      const prevParas = prev.paragraphs
-      const n = prevParas.length
-      const m = paragraphs.length
-      const delta = m - n
-      const minLen = Math.min(n, m)
-
-      let pre = 0
-      while (
-        pre < minLen &&
-        paragraphs[pre].paraId === prevParas[pre].paraId &&
-        paragraphs[pre].blockId === prevParas[pre].blockId &&
-        paragraphs[pre].text === prevParas[pre].text
-      ) {
-        pre++
-      }
-      if (pre === n && pre === m) {
-        this.saveSnapshot(editor, paragraphs, prev.uniqueParaIds, prev.indexOf)
-        if (this.lastPainted?.editor !== editor) this.paint(editor, paragraphs)
-        return
-      }
-
-      let suf = 0
-      const maxSuf = minLen - pre
-      while (
-        suf < maxSuf &&
-        paragraphs[m - 1 - suf].paraId === prevParas[n - 1 - suf].paraId &&
-        paragraphs[m - 1 - suf].text === prevParas[n - 1 - suf].text
-      ) {
-        suf++
-      }
-      const midEnd = m - suf
-      const oldMidEnd = n - suf
-
-      let sameParaIds = delta === 0
-      if (sameParaIds) {
-        for (let j = pre; j < midEnd; j++) {
-          if (paragraphs[j].paraId !== prevParas[j].paraId) {
-            sameParaIds = false
-            break
-          }
-        }
-      }
-
-      let uniqueParaIds = false
-      let lazyIndexOf: Map<string | undefined, number> | null = null
-      if (sameParaIds) {
-        uniqueParaIds = prev.uniqueParaIds
-        lazyIndexOf = prev.indexOf
-      } else if (prev.uniqueParaIds && prev.indexOf) {
-        uniqueParaIds = true
-        const seenMid = midEnd - pre > 1 ? new Set<string>() : null
-        for (let j = pre; j < midEnd; j++) {
-          const id = paragraphs[j].paraId
-          if (!id) {
-            uniqueParaIds = false
-            break
-          }
-          const oldPos = prev.indexOf.get(id)
-          if (oldPos !== undefined && (oldPos < pre || oldPos >= oldMidEnd)) {
-            uniqueParaIds = false
-            break
-          }
-          if (seenMid) {
-            if (seenMid.has(id)) {
-              uniqueParaIds = false
-              break
-            }
-            seenMid.add(id)
-          }
-        }
-      } else {
-        const built = buildIndexOf(paragraphs)
-        uniqueParaIds = built.uniqueParaIds
-        lazyIndexOf = built.indexOf
-      }
-
-      if (uniqueParaIds) {
-        const getIndexOf = () => {
-          if (!lazyIndexOf) lazyIndexOf = buildIndexOf(paragraphs).indexOf
-          return lazyIndexOf
-        }
-        let midParaIdSet: Set<string> | null = null
-        const midHasParaId = (id: string) => {
-          if (pre >= midEnd) return false
-          if (midEnd - pre <= 4) {
-            for (let j = pre; j < midEnd; j++) if (paragraphs[j].paraId === id) return true
-            return false
-          }
-          if (!midParaIdSet) {
-            midParaIdSet = new Set()
-            for (let j = pre; j < midEnd; j++) {
-              const pid = paragraphs[j].paraId
-              if (pid) midParaIdSet.add(pid)
-            }
-          }
-          return midParaIdSet.has(id)
-        }
-
-        let paintChanged = false
-        let uiChanged = false
-
-        for (const t of this.threads) {
-          const a = t.anchor
-          const wasLost = this.lost.has(t.id)
-          if (!wasLost) {
-            if (a.paraId && a.index < pre && paragraphs[a.index]?.paraId === a.paraId) continue
-            if (a.paraId && a.index >= oldMidEnd && paragraphs[a.index + delta]?.paraId === a.paraId) {
-              const newIndex = a.index + delta
-              if (delta !== 0) t.anchor = { paraId: a.paraId, index: newIndex, start: a.start, text: a.text }
-              if (!t.resolved && (delta !== 0 || paragraphs[newIndex].blockId !== prevParas[a.index].blockId)) paintChanged = true
-              continue
-            }
-            const next = locate(a, paragraphs, getIndexOf())
-            const nowLost = !next?.found
-            if (nowLost) this.lost.add(t.id)
-            else this.lost.delete(t.id)
-            if (next) {
-              if (next.text !== a.text || nowLost !== wasLost) uiChanged = true
-              if (
-                !t.resolved &&
-                (nowLost !== wasLost ||
-                  next.start !== a.start ||
-                  next.text.length !== a.text.length ||
-                  next.index !== a.index ||
-                  paragraphs[next.index]?.blockId !== prevParas[a.index]?.blockId)
-              ) {
-                paintChanged = true
-              }
-              t.anchor = { paraId: next.paraId, index: next.index, start: next.start, text: next.text }
-            } else {
-              uiChanged = true
-              if (!t.resolved) paintChanged = true
-            }
-          } else if (a.paraId && a.index < pre && paragraphs[a.index]?.paraId === a.paraId) {
-            const recovered = searchRangeOutward(a.text, paragraphs, a.index, a.index, pre, midEnd)
-            if (recovered) {
-              this.lost.delete(t.id)
-              t.anchor = { paraId: recovered.paraId, index: recovered.index, start: recovered.start, text: recovered.text }
-              uiChanged = true
-              if (!t.resolved) paintChanged = true
-            }
-          } else if (a.paraId && a.index >= oldMidEnd && paragraphs[a.index + delta]?.paraId === a.paraId) {
-            const newIndex = a.index + delta
-            const recovered = searchRangeOutward(a.text, paragraphs, a.index, newIndex, pre, midEnd)
-            if (recovered) {
-              this.lost.delete(t.id)
-              t.anchor = { paraId: recovered.paraId, index: recovered.index, start: recovered.start, text: recovered.text }
-              uiChanged = true
-              if (!t.resolved) paintChanged = true
-            } else if (delta !== 0) {
-              t.anchor = { paraId: a.paraId, index: newIndex, start: a.start, text: a.text }
-            }
-          } else if (!a.paraId || (!a.paraId.startsWith('#') && !midHasParaId(a.paraId))) {
-            const recovered = searchRangeOutward(a.text, paragraphs, a.index, undefined, pre, midEnd)
-            if (recovered) {
-              this.lost.delete(t.id)
-              t.anchor = { paraId: recovered.paraId, index: recovered.index, start: recovered.start, text: recovered.text }
-              uiChanged = true
-              if (!t.resolved) paintChanged = true
-            }
-          } else {
-            const next = locate(a, paragraphs, getIndexOf())
-            const nowLost = !next?.found
-            if (nowLost) this.lost.add(t.id)
-            else this.lost.delete(t.id)
-            if (next) {
-              if (next.text !== a.text || nowLost !== wasLost) uiChanged = true
-              if (!t.resolved && nowLost !== wasLost) paintChanged = true
-              t.anchor = { paraId: next.paraId, index: next.index, start: next.start, text: next.text }
-            }
-          }
-        }
-
-        if (this.draft) {
-          const d = this.draft
-          if (d.paraId && d.index < pre && paragraphs[d.index]?.paraId === d.paraId) {
-            // Draft is in the unchanged prefix.
-          } else if (d.paraId && d.index >= oldMidEnd && paragraphs[d.index + delta]?.paraId === d.paraId) {
-            const newIndex = d.index + delta
-            if (delta !== 0) {
-              this.draft = { paraId: d.paraId, index: newIndex, start: d.start, text: d.text }
-              paintChanged = true
-            } else if (paragraphs[newIndex].blockId !== prevParas[d.index].blockId) {
-              paintChanged = true
-            }
-          } else {
-            const next = locate(d, paragraphs, getIndexOf())
-            const nextDraft = next?.found ? { paraId: next.paraId, index: next.index, start: next.start, text: next.text } : null
-            if (!nextDraft) {
-              this.draft = null
-              paintChanged = true
-              uiChanged = true
-            } else {
-              if (nextDraft.text !== d.text) uiChanged = true
-              if (
-                nextDraft.index !== d.index ||
-                nextDraft.start !== d.start ||
-                nextDraft.text.length !== d.text.length ||
-                paragraphs[nextDraft.index]?.blockId !== prevParas[d.index]?.blockId
-              ) {
-                paintChanged = true
-              }
-              this.draft = nextDraft
-            }
-          }
-        }
-
-        this.saveSnapshot(editor, paragraphs, true, lazyIndexOf)
-        if (paintChanged || this.lastPainted?.editor !== editor) this.paint(editor, paragraphs)
-        if (uiChanged) this.emit()
-        return
-      }
-    }
-
-    const { indexOf, uniqueParaIds } = buildIndexOf(paragraphs)
-    this.lost.clear()
-    for (const t of this.threads) {
-      const next = locate(t.anchor, paragraphs, indexOf)
-      if (!next?.found) this.lost.add(t.id)
-      if (next) t.anchor = { paraId: next.paraId, index: next.index, start: next.start, text: next.text }
-    }
-    if (this.draft) {
-      const next = locate(this.draft, paragraphs, indexOf)
-      this.draft = next?.found ? { paraId: next.paraId, index: next.index, start: next.start, text: next.text } : null
-    }
-    this.anchorsDirty = false
-    this.saveSnapshot(editor, paragraphs, uniqueParaIds, indexOf)
-    this.paint(editor, paragraphs)
-    this.emit()
+    this.show(editor)
+    if (!this.draft) return
+    const paragraphs = new Map(editor.paragraphs().map((p) => [p.paraId, p]))
+    const draft = this.draft.flatMap((part) => {
+      const p = paragraphs.get(part.paraId)
+      const at = p && match(p.text, part)
+      return at ? [{ ...part, ...at, blockId: p.blockId }] : []
+    })
+    const same = draft.length === this.draft.length && draft.every((part, i) => part.text === this.draft![i].text)
+    this.draft = draft.length ? draft : null
+    this.paint(editor)
+    if (!same) this.emit()
   }
 
-  /** The engine's address for an anchor's text, for highlighting and selecting it. */
-  private matchFor(editor: Editor, a: Anchor) {
-    if (!a.text.trim()) return null
-    try {
-      return editor.findMatches(a.text.slice(0, 200), { matchCase: true }).find((m) => m.paragraphIndex === a.index && m.start === a.start) ?? null
-    } catch {
-      return null
-    }
-  }
-
-  paint(editor: Editor, cachedParagraphs?: Paragraphs) {
+  paint(editor: Editor) {
     const ranges: HighlightRange[] = []
-    const nextIds: string[] = []
-    const nextPainted: PaintedRange[] = []
-    let paragraphs = cachedParagraphs
-    const add = (id: string, a: Anchor) => {
-      if (!a.text.trim()) return
-      if (!paragraphs) {
-        try {
-          paragraphs = editor.query({ type: 'paragraphs' })
-        } catch {
-          paragraphs = []
-        }
-      }
-      const p = paragraphs[a.index]
-      const blockId = p?.blockId ?? this.matchFor(editor, a)?.blockId
-      if (!blockId) return
-      nextIds.push(id)
-      ranges.push({ blockId, start: a.start, length: a.text.length, expectedText: a.text })
-      nextPainted.push({ id, blockId, start: a.start, length: a.text.length })
+    const ids: string[] = []
+    const add = (id: string, parts: readonly { blockId: string; start: number; end: number }[]) => {
+      const shown = parts.filter((p) => p.end > p.start)
+      if (shown.length) for (const p of shown) ranges.push({ index: ids.length, ...p })
+      if (shown.length) ids.push(id)
     }
-    for (const t of this.threads) {
-      if (t.resolved || this.lost.has(t.id)) continue
-      if (!t.at) add(t.id, t.anchor)
-      for (const { blockId, start, end } of t.at ?? []) {
-        if (start === end) continue
-        nextIds.push(t.id)
-        ranges.push({ blockId, start, length: end - start })
-        nextPainted.push({ id: t.id, blockId, start, length: end - start })
-      }
-    }
-    if (this.draft) add('draft', this.draft)
-    this.ids = nextIds
-    const activeIndex = this.ids.indexOf(this.draft ? 'draft' : (this.active ?? ''))
-    if (this.samePainted(editor, activeIndex, nextPainted)) return
+    for (const t of this.threads) if (!t.resolved && !this.lost.has(t.id)) add(t.id, t.at ?? [])
+    if (this.draft) add('draft', this.draft.map(({ blockId, start, text }) => ({ blockId, start, end: start + text.length })))
+    this.ids = ids
+    const activeIndex = ids.indexOf(this.draft ? 'draft' : (this.active ?? ''))
+    const key = JSON.stringify([activeIndex, ranges])
+    if (this.painted?.editor === editor ? this.painted.key === key : !ranges.length) return
     try {
-      editor.setHighlights('comments', ranges, {
-        color: 'rgba(255, 196, 0, 0.3)',
-        activeColor: 'rgba(255, 166, 0, 0.55)',
-        activeIndex,
-        className: 'ws-comment-mark',
-        priority: -10,
-      })
-      this.highlightsActive = ranges.length > 0
-      this.lastPainted = nextPainted.length <= MAX_CACHED_PARAGRAPHS ? { editor, activeIndex, ranges: nextPainted } : null
+      editor.setHighlights('comments', ranges, { color: 'rgba(255, 196, 0, 0.3)', activeColor: 'rgba(255, 166, 0, 0.55)', activeIndex })
+      this.painted = { editor, key }
     } catch (error) {
-      this.lastPainted = null
+      this.painted = null
       console.error('Could not highlight comments', error)
     }
   }
-  /** Thread ids in the order of the painted ranges ('draft' for a comment being written). */
+  /** The painted threads' ids, by their ranges' `index` ('draft' for a comment being written). */
   private ids: string[] = []
 
   /** The thread whose highlighted text is under a point in the document. */
@@ -662,232 +191,60 @@ export class CommentStore {
   /** Start a comment on the selected text. Answers false when nothing is selected. */
   begin(editor: Editor) {
     if (!editor.mayComment()) return false
-    const selection = editor.query({ type: 'selection' })
-    const selected = editor.query({ type: 'selectedText' })
-    if (!selection || !selected.trim() || !('paraId' in selection.from)) return false
-    const paragraphs = editor.query({ type: 'paragraphs' })
-    const index = paragraphs.findIndex((p) => p.paraId === (selection.from as { paraId: string }).paraId)
-    if (index === -1) return false
-    const paragraph = paragraphs[index].text
-    // Across paragraphs, the comment covers the part of the first one.
-    const multi = 'paraId' in selection.to && selection.to.paraId !== selection.from.paraId
-    const text = multi ? selected.split(/\r?\n/)[0] : selected
-    let starts: number[] = []
-    for (let i = paragraph.indexOf(text); i !== -1; i = paragraph.indexOf(text, i + 1)) starts.push(i)
-    if (multi) starts = starts.filter((s) => s + text.length === paragraph.length)
-    if (!starts.length) return false
-    const start = starts.length === 1 ? starts[0] : this.pickOccurrence(editor, { paraId: '', index, start: 0, text }, starts)
-    this.draft = { paraId: paragraphs[index].paraId ?? '', index, start, text }
+    const draft = editor.selected()
+    if (!draft.some((part) => part.text.trim())) return false
+    this.draft = draft
     this.active = null
-    this.anchorsDirty = true
     this.paint(editor)
     this.emit()
     return true
   }
 
-  /** Which of several copies of the selected words is the selected one: the one under the selection's first line. */
-  private pickOccurrence(editor: Editor, base: Anchor, starts: number[]) {
-    const rect = editor.selectionRect()
-    const ranges = starts.flatMap((start) => {
-      const m = this.matchFor(editor, { ...base, start })
-      return m ? [{ blockId: m.blockId, start, length: base.text.length }] : []
-    })
-    if (!rect || ranges.length !== starts.length) return starts[0]
-    try {
-      editor.setHighlights('comment-probe', ranges, { color: 'transparent' })
-      const hit = editor.getHighlightsAt(rect.left + Math.min(4, rect.width / 2), rect.top + rect.height / 2).find((h) => h.name === 'comment-probe')
-      return hit ? starts[hit.index] : starts[0]
-    } finally {
-      editor.clearHighlights('comment-probe')
-    }
-  }
-
   cancel(editor: Editor | null) {
     this.draft = null
-    this.anchorsDirty = true
     if (editor) this.paint(editor)
     this.emit()
   }
 
-  private nextId() {
-    let max = -1
-    for (const t of this.threads) for (const n of [t, ...t.replies]) max = Math.max(max, Number(n.id) || 0)
-    for (const id of this.deleted) max = Math.max(max, Number(id) || 0)
-    return String(max + 1)
-  }
-
-  private note(text: string, author: string): Note {
-    const taken = new Set(this.threads.flatMap((t) => [t.paraId, ...t.replies.map((r) => r.paraId)]))
-    return { id: this.nextId(), author, date: now(), text, paraId: newParaId(taken), inFile: false }
-  }
-
   post(editor: Editor | null, text: string, author: string) {
-    if (editor?.sharedVersion()) this.relocate(editor)
-    if (!this.draft || !text.trim()) return
-    if (editor?.sharedVersion()) {
-      const { index, start, text: on } = this.draft
-      const path = editor.query({ type: 'paragraphs' })[index].blockId.split('.').map(Number)
-      this.draft = null
-      this.share(
-        editor,
-        { do: 'add', at: { path, start, end: start + on.length }, author, date: now(), text: text.trim() },
-        (id) => ({ do: 'delete', id, undo: true }),
-        (id) => ({ do: 'restore', id }),
-      )
-      return
-    }
-    const thread: Thread = { ...this.note(text.trim(), author), replies: [], resolved: false, anchor: this.draft }
-    this.threads = [...this.threads, thread].sort((a, b) => a.anchor.index - b.anchor.index || a.anchor.start - b.anchor.start)
-    const index = this.threads.indexOf(thread)
+    if (!editor || !text.trim()) return
+    this.relocate(editor)
+    if (!this.draft) return
+    const parts = this.draft.map(({ blockId, start, text }) => ({ path: blockId.split('.').map(Number), start, end: start + text.length }))
+    const last = parts.length > 1 ? parts[parts.length - 1] : undefined
     this.draft = null
-    this.active = thread.id
-    this.anchorsDirty = true
-    this.edited(editor)
-    this.record({ kind: 'post', thread, index })
+    this.add(editor, { at: { ...parts[0], last } }, text, author)
   }
 
   reply(editor: Editor | null, id: string, text: string, author: string) {
-    if (editor && !editor.mayComment()) return
-    const t = this.threads.find((x) => x.id === id)
-    if (!t || !text.trim()) return
-    if (editor?.sharedVersion()) {
-      this.share(
-        editor,
-        { do: 'add', root: id, author, date: now(), text: text.trim() },
-        (id) => ({ do: 'delete', id, undo: true }),
-        (id) => ({ do: 'restore', id }),
-      )
-      return
-    }
-    const reply = this.note(text.trim(), author)
-    t.replies = [...t.replies, reply]
-    this.threads = [...this.threads]
-    this.edited(editor)
-    this.record({ kind: 'reply', threadId: id, reply, index: t.replies.length - 1 })
+    if (text.trim()) this.add(editor, { root: id }, text, author)
+  }
+
+  private add(editor: Editor | null, on: Pick<Extract<CommentOp, { at: unknown }>, 'at'> | { root: string }, text: string, author: string) {
+    this.run(
+      editor,
+      { do: 'add', ...on, author, date: now(), text: text.trim() },
+      (id) => ({ do: 'delete', id, undo: true }),
+      (id) => ({ do: 'restore', id }),
+    )
   }
 
   resolve(editor: Editor | null, id: string, resolved: boolean) {
-    if (editor && !editor.mayComment()) return
     if (!this.threads.some((t) => t.id === id && t.resolved !== resolved)) return
-    if (editor?.sharedVersion()) {
-      const op = (on: boolean): CommentOp => ({ do: 'resolve', id, on })
-      this.share(editor, op(resolved), () => op(!resolved), () => op(resolved))
-      return
-    }
-    this.threads = this.threads.map((t) => (t.id === id ? { ...t, resolved } : t))
-    this.edited(editor)
-    this.record({ kind: 'resolve', id, resolved })
+    const op = (on: boolean): CommentOp => ({ do: 'resolve', id, on })
+    this.run(editor, op(resolved), () => op(!resolved), () => op(resolved))
   }
 
   remove(editor: Editor | null, id: string, replyId?: string) {
-    if (editor && !editor.mayComment()) return
-    const t = this.threads.find((x) => x.id === id)
-    if (!t) return
-    if (editor?.sharedVersion()) {
-      const op: CommentOp = { do: 'delete', id: replyId ?? id }
-      this.share(editor, op, (id) => ({ do: 'restore', id }), () => op)
-      return
-    }
-    if (replyId) {
-      const index = t.replies.findIndex((r) => r.id === replyId)
-      const reply = t.replies[index]
-      if (!reply) return
-      const deleted = reply.inFile ? [reply.id] : []
-      for (const d of deleted) this.deleted.add(d)
-      this.threads = this.threads.map((x) => (x === t ? { ...t, replies: t.replies.filter((r) => r.id !== replyId) } : x))
-      this.edited(editor)
-      this.record({ kind: 'removeReply', threadId: id, reply, index, deleted })
-      return
-    }
-    const index = this.threads.indexOf(t)
-    const thread = structuredClone(t)
-    const deleted = [t, ...t.replies].filter((n) => n.inFile).map((n) => n.id)
-    for (const d of deleted) this.deleted.add(d)
-    this.threads = this.threads.filter((x) => x !== t)
-    this.lost.delete(id)
-    this.anchorsDirty = true
-    if (this.active === id) this.active = null
-    this.edited(editor)
-    this.record({ kind: 'removeThread', thread, index, deleted })
-  }
-
-  private insertThread(thread: Thread, index: number) {
-    const copy = structuredClone(thread)
-    this.threads = this.threads.filter((t) => t.id !== copy.id)
-    this.threads.splice(Math.min(index, this.threads.length), 0, copy)
-  }
-
-  private dropThread(id: string) {
-    this.threads = this.threads.filter((t) => t.id !== id)
-    if (this.active === id) this.active = null
-  }
-
-  private insertReply(threadId: string, reply: Note, index: number) {
-    const t = this.threads.find((x) => x.id === threadId)
-    if (!t) return
-    const copy = structuredClone(reply)
-    t.replies = [...t.replies.filter((r) => r.id !== copy.id)]
-    t.replies.splice(Math.min(index, t.replies.length), 0, copy)
-    this.threads = [...this.threads]
-  }
-
-  private dropReply(threadId: string, replyId: string) {
-    const t = this.threads.find((x) => x.id === threadId)
-    if (!t) return
-    t.replies = t.replies.filter((r) => r.id !== replyId)
-    this.threads = [...this.threads]
+    const op: CommentOp = { do: 'delete', id: replyId ?? id }
+    this.run(editor, op, (id) => ({ do: 'restore', id }), () => op)
   }
 
   /** Applies undo/redo payloads the engine handed back. */
   applyExternal(payloads: readonly string[], direction: 'undo' | 'redo', editor: Editor | null) {
-    let changed = false
-    for (const raw of payloads) {
-      try {
-        const op = JSON.parse(raw) as UndoOp
-        const undoing = direction === 'undo'
-        if (op.kind === 'shared') {
-          editor?.comment(undoing ? op.undo : op.redo)
-          continue
-        }
-        if (op.kind === 'post') {
-          if (undoing) this.dropThread(op.thread.id)
-          else this.insertThread(op.thread, op.index)
-        } else if (op.kind === 'reply') {
-          if (undoing) this.dropReply(op.threadId, op.reply.id)
-          else this.insertReply(op.threadId, op.reply, op.index)
-        } else if (op.kind === 'removeThread') {
-          if (undoing) {
-            this.insertThread(op.thread, op.index)
-            for (const id of op.deleted) this.deleted.delete(id)
-          } else {
-            this.dropThread(op.thread.id)
-            for (const id of op.deleted) this.deleted.add(id)
-          }
-        } else if (op.kind === 'removeReply') {
-          if (undoing) {
-            this.insertReply(op.threadId, op.reply, op.index)
-            for (const id of op.deleted) this.deleted.delete(id)
-          } else {
-            this.dropReply(op.threadId, op.reply.id)
-            for (const id of op.deleted) this.deleted.add(id)
-          }
-        } else if (op.kind === 'resolve') {
-          const resolved = undoing ? !op.resolved : op.resolved
-          this.threads = this.threads.map((t) => (t.id === op.id ? { ...t, resolved } : t))
-        }
-        changed = true
-      } catch (error) {
-        console.error('Could not undo a comment change', error)
-      }
-    }
-    if (editor && this.showShared(editor)) return
-    if (!changed) return
-    this.touched = true
-    this.editVersion++
-    this.anchorsDirty = true
-    this.onEdit(this.isDirty())
-    if (editor) this.relocate(editor)
-    this.emit()
+    if (!editor) return
+    for (const raw of payloads) editor.comment((JSON.parse(raw) as { undo: CommentOp; redo: CommentOp })[direction])
+    this.show(editor)
   }
 
   /** Make a thread the current one, and show and select its text. */
@@ -897,56 +254,21 @@ export class CommentStore {
       this.paint(editor)
       const t = this.threads.find((x) => x.id === id)
       if (reveal && t?.at?.length) {
-        const { blockId, start, end } = t.at[0]
-        editor.selectMatch({ blockId, start, end: t.resolved ? start : end })
-      } else if (reveal && t) {
-        const m = this.matchFor(editor, t.anchor)
-        if (m && !t.resolved) editor.selectMatch(m)
-        else if (t.anchor.paraId) editor.scrollToAnchor({ paraId: t.anchor.paraId })
+        const from = { blockId: t.at[0].blockId, offset: t.at[0].start }
+        const last = t.at[t.at.length - 1]
+        editor.select(from, t.resolved ? from : { blockId: last.blockId, offset: last.end })
       }
     }
     this.emit()
   }
 
-  /**
-   * The comments as `write` puts them in, or null before any has changed. A new thread's anchor
-   * names a paragraph that's there: the nearest, when its own is gone.
-   */
-  private capture(editor: Editor) {
-    if (!this.touched) return null
-    this.relocate(editor)
-    const paragraphs = editor.query({ type: 'paragraphs' })
-    const there = new Set(paragraphs.map((p) => p.paraId))
-    const threads = structuredClone(this.threads)
-    for (const t of threads) {
-      if (t.inFile || there.has(t.anchor.paraId)) continue
-      t.anchor.paraId = paragraphs[Math.min(t.anchor.index, paragraphs.length - 1)]?.paraId ?? t.anchor.paraId
-    }
-    return { threads, deleted: new Set(this.deleted) }
-  }
-
-  /** The paragraphs a copy saved now has new threads' markers in, by id, for crash recovery. */
-  markedParagraphs(editor: Editor): string[] | undefined {
-    return this.capture(editor)?.threads.filter((t) => !t.inFile).map((t) => t.anchor.paraId)
-  }
-
   /** The saved document with the threads written in: as they were with `bytes`, whatever is edited while it's written. */
   async write(editor: Editor, bytes: Uint8Array) {
-    const shared = editor.shared()
-    if (shared) {
-      await this.loading
-      if (!shared.notes.length && !shared.deleted.length && !Object.keys(shared.resolved).length) return bytes
-      const { threads, deleted } = sharedThreads(this.file, shared)
-      return writeComments(bytes, numbered(threads, shared), deleted)
-    }
-    const now = this.capture(editor)
-    if (!now) return bytes
-    if (!this.loaded) {
-      await this.loading
-      const known = new Set(now.threads.map((t) => t.id))
-      now.threads.push(...this.threads.filter((t) => t.inFile && !known.has(t.id)))
-    }
-    return writeComments(bytes, now.threads, now.deleted)
+    const shared = editor.comments()
+    if (!shared || (!shared.notes.length && !shared.deleted.length && !Object.keys(shared.resolved).length)) return bytes
+    await this.loading
+    const { threads, deleted } = sharedThreads(this.file, shared)
+    return writeComments(bytes, numbered(threads, shared), deleted)
   }
 }
 
@@ -1005,7 +327,7 @@ export function CommentsSection({ store, editor, canAdd, canComment, children }:
     >
       {store.draft && (
         <div className="comment active">
-          <div className="comment-quote">{store.draft.text}</div>
+          <div className="comment-quote">{store.draft.map((part) => part.text.replaceAll('\uFFFC', '')).join('\n')}</div>
           <Composer
             autoFocus
             placeholder="Add a comment"

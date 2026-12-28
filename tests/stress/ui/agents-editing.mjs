@@ -533,7 +533,12 @@ try {
     check('…and says when something isn’t a group', refused.error && /isn’t a group/.test(refused.text), refused.text)
     const inline = await codex.call('edit_picture', { document: docId, paragraph: 3, wrap: 'in_line', width: 120 })
     check('…and puts a picture back in the text, resized', !inline.error && /120 × 120 pixels/.test(inline.text), inline.text)
-    const extra = await codex.call('insert_shape', { document: docId, paragraph: 2, kind: 'star' })
+    const starred = async () => {
+      const b = await a.page.evaluate(async () => [...(await window.__workspace.getEditor(window.__workspace.useWorkspace.getState().activeId).getBytes())])
+      return (await JSZip.loadAsync(Buffer.from(b))).file('word/document.xml').async('string')
+    }
+    const extra = await codex.call('insert_shape', { document: docId, paragraph: 2, kind: 'star', fill: { picture: { data: 'iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAIAAAACUFjqAAAAEklEQVR4nGM4kWaMBzGMSuNAAJASY0nM7qO/AAAAAElFTkSuQmCC' } } })
+    check('insert_shape fills one with a picture', !extra.error && (await settled(starred, (x) => x.includes('star5'))).includes('<a:blipFill'), extra.text)
     const taken = await codex.call('edit_picture', { document: docId, paragraph: 2, delete: true })
     const left = await codex.call('edit_picture', { document: docId, paragraph: 2, delete: true })
     check('…and takes a shape out', !extra.error && !taken.error && left.error, `${extra.text}\n${taken.text}\n${left.text}`)

@@ -235,27 +235,11 @@ impl WordView {
     }
 
     pub fn recovery_start(&mut self) {
-        self.recovery_marked = None;
         if self.replica.is_some() {
             self.journal = None;
             return;
         }
         self.journal = Some(collab::Journal::new(&self.doc));
-    }
-
-    /// The page has changed the comments, and writes their markers only into the copies it saves:
-    /// in the paragraphs `ids`, and beside or in place of those the document has. An edit to such
-    /// a paragraph doesn't fit the copy recovery starts from, so it takes a new one.
-    pub fn recovery_marked(&mut self, ids: Vec<String>) {
-        self.recovery_marked = Some(ids);
-    }
-
-    fn changes_marked(&self, steps: &[WStep]) -> bool {
-        let Some(ids) = &self.recovery_marked else { return false };
-        let known = |p: &Paragraph| para_id(p).is_some_and(|id| ids.iter().any(|x| x == id));
-        let marked = |b: &Block| super::comments::any_in(b, &known, &super::comments::has_a_marker);
-        // In a note, a header or a footer too: deleting a comment there takes its markers out.
-        steps.iter().any(|s| matches!(s, WStep::Text(_, s) if s.removed.iter().any(marked)))
     }
 
     pub fn recovery_take(&mut self) -> collab::JournalTake {
@@ -266,6 +250,7 @@ impl WordView {
         if !collab::journal_apply(self, op) {
             return false;
         }
+        self.comments_reread();
         self.others_changed = true;
         self.stale = true;
         self.revision += 1;
@@ -345,10 +330,9 @@ impl WordView {
             r.made_with(steps.iter().filter(|s| !matches!(s, WStep::External(_))).map(|s| (s.clone(), did(s, caret))));
         }
         collab::made_alone(self, steps);
-        let marked = self.changes_marked(steps);
         self.comments_made(steps);
         if let Some(j) = &mut self.journal {
-            if marked || steps.iter().any(|s| matches!(s, WStep::External(_))) {
+            if steps.iter().any(|s| matches!(s, WStep::External(_))) {
                 j.invalidate();
             } else {
                 j.made(steps.iter().cloned());
@@ -359,9 +343,6 @@ impl WordView {
     /// Notes steps undone or redone while not shared.
     pub(crate) fn replayed_alone(&mut self, steps: &[WStep]) {
         collab::made_alone(self, steps);
-        if self.changes_marked(steps) {
-            self.journal_invalidate();
-        }
         self.comments_made(steps);
         if let Some(j) = &mut self.journal {
             j.made(steps.iter().cloned());
@@ -382,6 +363,11 @@ impl WordView {
         if self.replica.is_some() {
             self.collab_extra.push(extra);
         }
+    }
+
+    /// Adds a picture to fill a shape with, and says what it goes by.
+    pub fn add_picture(&mut self, bytes: Vec<u8>, content_type: &str) -> Option<String> {
+        (!self.refused_here()).then(|| self.add_media(content_type, bytes))
     }
 
     /// Adds a picture, under an id unique among the copies when shared.
@@ -2178,37 +2164,6 @@ mod tests {
                 .map(|s| office_core::model::blocks_text(&word(&v.doc).unwrap().notes[s.note].blocks).replace('\u{fffc}', ""))
                 .collect();
             assert_eq!(notes, [" first note", " second note"]);
-        }
-    }
-
-    #[test]
-    fn recovery_starts_over_when_a_paragraph_the_page_marked_changes() {
-        // The second is marked in the saved copy only, and the third has the file's own comment.
-        let mut doc = Document::new(Kind::Word);
-        doc.body = Body::Flow { blocks: ["One", "Two", "Three"].iter().map(|t| Block::Paragraph(Paragraph::text(*t))).collect() };
-        crate::add_comment(&mut doc, 2, "Wes", None, None, "Hm").unwrap();
-        let b = Compiler::new().with_layer(Words).write_as::<office_core::Docx>(&doc).unwrap();
-        let taken = |block: u32, marked: bool, undo: bool| {
-            let mut v = WordView::open(&b).unwrap();
-            caret(&mut v, block, 0);
-            if undo {
-                v.insert_text("x");
-            }
-            let id = v.paragraph_states()[1].0.clone();
-            v.recovery_start();
-            if marked {
-                v.recovery_marked(vec![id]);
-            }
-            if undo {
-                assert!(v.undo());
-            } else {
-                v.insert_text("x");
-            }
-            matches!(v.recovery_take(), collab::JournalTake::Delta(_))
-        };
-        for undo in [false, true] {
-            assert_eq!([0, 1, 2].map(|i| taken(i, true, undo)), [true, false, false], "undo: {undo}");
-            assert_eq!([0, 1, 2].map(|i| taken(i, false, undo)), [true; 3], "undo: {undo}");
         }
     }
 

@@ -3,8 +3,9 @@
 
 import type { LooksPatch } from '../../engine/looks'
 import type { DrawingBox, WordEngine } from '../../engine/word/engine'
-import { type Args, doc, int, num, paraRef, str, TEXT_FORMAT, type Tool, ToolError } from './common'
-import { KIND, looksArg, presetOf, WORD_LOOK_ARGS } from './looks'
+import { type Args, doc, int, num, paraRef, str, TEXT_FORMAT, type Tool, ToolError, whileOpen } from './common'
+import { KIND, LOOK_ARGS, looksArg, presetOf } from './looks'
+import { pictureBytes, pictureType, scaledPicture } from './pictures'
 
 const WRAPS: Record<string, string> = { in_line: 'inline', square: 'square', tight: 'tight', above_and_below: 'topAndBottom', behind_text: 'behind', in_front_of_text: 'inFront' }
 const SIDES: Record<string, string> = { both: 'bothSides', left: 'left', right: 'right', wider: 'largest' }
@@ -19,11 +20,11 @@ const PLACE = {
 /** What edit_picture takes besides a picture's size and crop. */
 export const DRAWING_ARGS = {
   ...PLACE,
-  part: { type: 'integer', description: 'One shape or picture in a group, from 1 at the back, for its look, kind and text.' },
+  part: { type: 'integer', description: 'One shape or picture in a group, from 1 at the back, for its place, size, look, kind and text.' },
   kind: { type: 'string', description: `Makes a shape another: ${KIND}` },
   text: { type: 'string', description: 'A shape’s or text box’s whole text, one paragraph per line.' },
   delete: { type: 'boolean', description: 'Takes it out, or with part, only that shape.' },
-  ...WORD_LOOK_ARGS,
+  ...LOOK_ARGS,
 }
 
 export const INSERT_SHAPE: Tool = {
@@ -40,7 +41,7 @@ export const INSERT_SHAPE: Tool = {
       height: { type: 'number', description: 'In pixels. A text box grows with its text.' },
       ...PLACE,
       ...TEXT_FORMAT,
-      ...WORD_LOOK_ARGS,
+      ...LOOK_ARGS,
     },
     required: ['document', 'paragraph'],
   },
@@ -77,9 +78,17 @@ const named = (args: Args, k: string, all: Record<string, string>) => {
 }
 
 /** What the arguments ask of a drawing, checked as far as they can be on their own. */
-export async function drawingArgs(e: WordEngine, args: Args): Promise<Drawing> {
+export async function drawingArgs(e: WordEngine, args: Args, local: boolean): Promise<Drawing> {
   const kind = str(args, 'kind')?.trim()
-  const looks = await looksArg(args, () => Promise.reject(new ToolError('In a Word document a shape can’t be filled with a picture. Give a color, a gradient or a pattern.')))
+  const looks = await looksArg(args, async (from) => {
+    const { bytes } = await whileOpen(e, pictureBytes(from, local))
+    const type = pictureType(bytes)
+    if (!type) throw new ToolError('That isn’t a picture Writan can put in a document.')
+    const pic = await whileOpen(e, scaledPicture(bytes, type, 1500, 1500))
+    const media = e.doc.addPicture(pic.bytes, pic.type)
+    if (!media) throw new ToolError('The document doesn’t let that be changed.')
+    return media
+  })
   const out: Drawing = {
     looks,
     wrap: named(args, 'wrap', WRAPS),
@@ -108,10 +117,9 @@ export function changeDrawing(e: WordEngine, d: Drawing, sized: boolean) {
   const whole = drawn(e)
   if (!whole) throw new ToolError('That can’t be changed here.')
   const size = sized ? undefined : (d.width ?? d.height)
-  const moves = d.wrap ?? d.side ?? d.x ?? d.y ?? size
   // Checked before anything changes.
   if (d.part !== undefined) {
-    if (moves !== undefined) throw new ToolError('What’s in a group goes where the group goes. Change its place and size without part.')
+    if (d.wrap ?? d.side) throw new ToolError('Text goes around the whole group. Give wrap without part.')
     if (!whole.parts) throw new ToolError('That isn’t a group.')
     change({ do: 'pick', part: d.part - 1 }, `The group has ${whole.parts} shapes and pictures. part is from 1 to ${whole.parts}.`)
   }
@@ -141,7 +149,9 @@ export function changeDrawing(e: WordEngine, d: Drawing, sized: boolean) {
     let [width, height] = sized ? [w, h] : [d.width ?? w, d.height ?? h]
     if (!sized && picture && d.width === undefined) width = (w * height) / h
     if (!sized && picture && d.height === undefined) height = (h * width) / w
-    e.run({ cmd: 'placeDrawing', page, x: d.x ?? x, y: d.y ?? y, w: width, h: height })
+    const to = { x: d.x ?? x, y: d.y ?? y, w: width, h: height }
+    if (d.part === undefined) e.run({ cmd: 'placeDrawing', page, ...to })
+    else e.run({ cmd: 'shape', draft: { do: 'place', ...to } })
   }
 }
 
