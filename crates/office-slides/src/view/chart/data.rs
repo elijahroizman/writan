@@ -265,7 +265,9 @@ pub(super) fn extended(root: &Element) -> Option<(Chart, &Element)> {
         let raw = read(false);
         budget = budget.checked_sub(categories.len() + raw.len())?;
         let values = raw.iter().map(|v| v.parse::<f64>().ok().filter(|v| v.is_finite())).collect();
-        chart.series.push(ChartSeries { cache: SeriesCache { name: text(s), categories, values }, ..Default::default() });
+        chart
+            .series
+            .push(ChartSeries { cache: SeriesCache { name: text(s), categories, values, ..Default::default() }, ..Default::default() });
     }
     Some((chart, region))
 }

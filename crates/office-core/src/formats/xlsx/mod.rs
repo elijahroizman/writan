@@ -4,6 +4,7 @@
 
 pub mod chart;
 mod chart_look;
+mod chart_plots;
 pub mod comments;
 pub mod dates;
 pub mod drawings;

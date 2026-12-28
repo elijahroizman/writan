@@ -42,6 +42,9 @@ enum Cmd {
     Group,
     Ungroup,
     TextStyle { patch: TextPatch },
+    MergeCells,
+    SplitCell { rows: usize, cols: usize },
+    CellBorders { sides: Vec<String>, line: Option<office_slides::view::Border> },
     TableTextStyle { patch: TextPatch },
     CopyFormat,
     PaintFormat { look: String, elsewhere: bool },
@@ -426,6 +429,12 @@ impl SlidesDoc {
         json(&self.view.following(&serde_json::from_str::<Vec<u32>>(ids).unwrap_or_default(), dx, dy))
     }
 
+    /// The selected table's cells, or the ones selected in it: `{ canMerge, one, borders }`, or `null`.
+    #[wasm_bindgen(js_name = tableCells)]
+    pub fn table_cells(&self) -> String {
+        json(&self.view.cells_look())
+    }
+
     /// The selected frames, for the clipboard.
     #[wasm_bindgen(js_name = copyFrames)]
     pub fn copy_frames(&self) -> String {
@@ -557,6 +566,9 @@ impl SlidesDoc {
             Cmd::Group => v.group(&mut m),
             Cmd::Ungroup => v.ungroup(),
             Cmd::TextStyle { patch } => v.text_style(&patch),
+            Cmd::MergeCells => out = serde_json::json!(v.merge_cells()),
+            Cmd::SplitCell { rows, cols } => out = serde_json::json!(v.split_cell(rows, cols)),
+            Cmd::CellBorders { sides, line } => out = serde_json::json!(v.set_borders(&sides, line.as_ref())),
             Cmd::TableTextStyle { patch } => v.table_text_style(&patch),
             Cmd::CopyFormat => out = serde_json::json!(v.copy_format()),
             Cmd::PaintFormat { look, elsewhere } => out = serde_json::json!(v.paint_format(&look, elsewhere)),

@@ -2,10 +2,12 @@
 //! kinds in a combination chart, axis limits, and fills and lines. Only drawn, never written:
 //! saving keeps the part this was read from, in its series' new colors, or writes a plain one.
 
-use super::chart::{group_kind, legend_position, val};
+use super::chart::{legend_position, plot_kind, series_in, val};
+use super::chart_plots::variant_of;
 use crate::drawing::{Color, Fill, Line};
 use crate::model::{
-    AxisLook, ChartGrouping, ChartKind, ChartLook, DateSteps, GroupLook, Ink, LabelLook, LegendPosition, SeriesLook, TimeUnit,
+    AxisLook, ChartGrouping, ChartKind, ChartLook, DateSteps, GroupExtra, GroupLook, Ink, LabelLook, LegendPosition, SeriesLook, Stroke,
+    TimeUnit, TrendLook, UpDown,
 };
 use crate::xml::{ns, Element};
 
@@ -17,23 +19,18 @@ pub(super) fn read_look(root: &Element) -> Option<ChartLook> {
         plots_hidden: chart.child(ns::C, "plotVisOnly").is_some() && !on(chart, "plotVisOnly"),
         ..Default::default()
     };
-    let mut series: Vec<(u32, SeriesLook)> = Vec::new();
+    let mut groups = Vec::new();
     for g in plot.elements().filter(|e| e.in_ns(ns::C) && e.local.ends_with("Chart")) {
-        let (kind, grouping) = group_kind(g);
+        let (kind, grouping) = plot_kind(g);
         let mut ids = g.children_named(ns::C, "axId").filter_map(|a| a.attr("val"));
         let mut axis = || {
             let id = ids.next()?;
             plot.elements().find(|e| e.in_ns(ns::C) && e.local.ends_with("Ax") && val(e, "axId") == Some(id))
         };
         let (x, y) = (axis(), axis());
-        let scatter = kind == ChartKind::Scatter;
         // Scatter charts list x first; in others the value axis is the one of that kind.
-        let (x, y) = if !scatter && x.is_some_and(|a| a.local == "valAx") { (y, x) } else { (x, y) };
-        for s in g.children_named(ns::C, "ser") {
-            // As `read_chart` orders them.
-            let order = val(s, "order").and_then(|v| v.parse().ok()).unwrap_or(series.len() as u32);
-            series.push((order, read_series_look(s, g, look.groups.len())));
-        }
+        let (x, y) = if !kind.has_x() && x.is_some_and(|a| a.local == "valAx") { (y, x) } else { (x, y) };
+        groups.push(g);
         let (across, mut up) = (x.map(read_axis).unwrap_or_default(), y.map(read_axis).unwrap_or_default());
         // Numbers can be at an end of the other axis, whichever way that runs, and not beside their own.
         match y.and_then(|a| val(a, "tickLblPos")) {
@@ -44,6 +41,8 @@ pub(super) fn read_look(root: &Element) -> Option<ChartLook> {
         look.groups.push(GroupLook {
             kind,
             grouping,
+            variant: variant_of(g),
+            extra: Some(read_extra(chart, g)).filter(|e| *e != GroupExtra::default()).map(Box::new),
             x: across,
             y: up,
             gap: number(g, "gapWidth").map(|v| v.clamp(0.0, 500.0)),
@@ -55,16 +54,56 @@ pub(super) fn read_look(root: &Element) -> Option<ChartLook> {
             between: !y.is_some_and(|a| val(a, "crossBetween") == Some("midCat")),
         });
     }
-    series.sort_by_key(|(o, _)| *o);
-    look.series = series.into_iter().map(|(_, s)| s).collect();
+    look.series = series_in(plot).into_iter().map(|(g, s)| read_series_look(s, groups[g], g)).collect();
     if !matches!(look.groups.first()?.kind, ChartKind::Pie | ChartKind::Doughnut) {
-        look.legend = Some(legend(chart, &look));
+        look.legend = Some(legend(chart, &mut look));
     }
     Some(look)
 }
 
-/// The series the legend lists, in its order. Entries the author deleted count places in that order.
-fn legend(chart: &Element, look: &ChartLook) -> Vec<usize> {
+/// What a group has that only some kinds do.
+fn read_extra(chart: &Element, g: &Element) -> GroupExtra {
+    let lines = |local: &str| g.child(ns::C, local).map(read_stroke);
+    let up_down = g.child(ns::C, "upDownBars").map(|b| {
+        let bar = |local: &str| {
+            let bar = b.child(ns::C, local);
+            let props = bar.and_then(|b| b.child(ns::C, "spPr"));
+            (ink(props.and_then(Fill::in_children)), bar.map(read_stroke).unwrap_or_default())
+        };
+        let ((up, up_line), (down, down_line)) = (bar("upBars"), bar("downBars"));
+        UpDown { gap: number(b, "gapWidth").map_or(150.0, |v| v.clamp(0.0, 500.0)), up, down, up_line, down_line }
+    });
+    let surface = matches!(g.local.as_str(), "surfaceChart" | "surface3DChart");
+    let bands = g.child(ns::C, "bandFmts").into_iter().flat_map(|b| b.children_named(ns::C, "bandFmt"));
+    let view = chart.child(ns::C, "view3D").filter(|_| surface);
+    GroupExtra {
+        high_low: lines("hiLowLines"),
+        drop: lines("dropLines"),
+        up_down,
+        scale: number(g, "bubbleScale").filter(|v| *v != 100.0).map(|v| v.clamp(0.0, 300.0)),
+        widths: val(g, "sizeRepresents") == Some("w"),
+        negative: on(g, "showNegBubbles"),
+        bands: bands
+            .filter_map(|b| Some((val(b, "idx")?.parse().ok()?, ink(b.child(ns::C, "spPr").and_then(Fill::in_children))?)))
+            .collect(),
+        view: view.map(|v| (number(v, "rotY").unwrap_or(20.0), number(v, "rotX").unwrap_or(15.0))),
+    }
+}
+
+/// The line something's `spPr` gives it.
+fn read_stroke(el: &Element) -> Stroke {
+    let ln = el.child(ns::C, "spPr").and_then(|p| p.child(ns::A, "ln"));
+    let line = ln.map(Line::parse).unwrap_or_default();
+    Stroke {
+        ink: ink(ln.and_then(Fill::in_children)),
+        width: line.width.map(|w| w.0 as f64 / 9525.0).filter(|w| *w > 0.0),
+        dash: line.dash.filter(|d| d != "solid"),
+    }
+}
+
+/// The series the legend lists, in its order. Entries the author deleted count places in that order,
+/// and trendlines come after all the series.
+fn legend(chart: &Element, look: &mut ChartLook) -> Vec<usize> {
     let gone: Vec<usize> = chart
         .child(ns::C, "legend")
         .into_iter()
@@ -73,15 +112,17 @@ fn legend(chart: &Element, look: &ChartLook) -> Vec<usize> {
         .filter_map(|e| val(e, "idx")?.parse().ok())
         .collect();
     let order = look.legend_order(LegendPosition::beside(legend_position(chart)));
+    let trends = look.series.iter_mut().flat_map(|s| &mut s.trends);
+    trends.enumerate().filter(|(i, _)| gone.contains(&(order.len() + i))).for_each(|(_, t)| t.unlisted = true);
     order.into_iter().enumerate().filter(|(i, _)| !gone.contains(i)).map(|(_, s)| s).collect()
 }
 
-fn number(el: &Element, local: &str) -> Option<f64> {
+pub(super) fn number(el: &Element, local: &str) -> Option<f64> {
     val(el, local)?.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
 /// A yes-or-no element, which says yes when it has no `val`.
-fn on(el: &Element, local: &str) -> bool {
+pub(super) fn on(el: &Element, local: &str) -> bool {
     el.child(ns::C, local).is_some_and(|e| e.attr("val").and_then(crate::units::parse_bool).unwrap_or(true))
 }
 
@@ -154,6 +195,7 @@ pub(super) fn strokes(s: &Element, g: &Element) -> (Option<Ink>, bool) {
     let marker = match symbol {
         Some(m) => m != "none",
         None if scatter => styled(&["marker", "lineMarker", "smoothMarker"]),
+        None if g.local == "radarChart" => val(g, "radarStyle") == Some("marker"),
         None => on(g, "marker"),
     };
     (line, marker)
@@ -174,6 +216,17 @@ fn read_series_look(s: &Element, g: &Element, group: usize) -> SeriesLook {
         width: line.width.map(|w| w.0 as f64 / 9525.0).filter(|w| *w > 0.0),
         dash: line.dash.filter(|d| d != "solid"),
         marker: marked,
+        symbol: symbol.filter(|s| marked && !matches!(*s, "none" | "circle" | "auto")).map(str::to_string),
+        size: marker.and_then(|m| number(m, "size")).filter(|_| marked).map(|v| v.clamp(2.0, 72.0)),
+        smooth: on(s, "smooth"),
+        trends: s
+            .children_named(ns::C, "trendline")
+            .map(|t| {
+                let format = t.child(ns::C, "trendlineLbl").and_then(format_code);
+                TrendLook { line: read_stroke(t), format, unlisted: false }
+            })
+            .collect(),
+        errors: s.children_named(ns::C, "errBars").map(read_stroke).collect(),
         marker_fill: marker.and_then(|m| m.child(ns::C, "spPr")).and_then(|p| {
             // A dash or a cross is all line.
             let line = matches!(symbol, Some("dash" | "x" | "plus" | "star"));

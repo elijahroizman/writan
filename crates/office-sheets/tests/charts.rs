@@ -1,10 +1,10 @@
 //! Charts: made from cells, saved as Excel chart parts, read back, moved, changed and deleted.
 
-use office_core::model::{CellRef, ChartKind, LegendPosition, Range, Value};
+use office_core::model::{CellRef, ChartKind, ChartVariant, ErrorAmount, ErrorBars, LegendPosition, Range, TrendKind, Trendline, Value};
 use office_core::opc::Package;
 use office_core::xml::ns;
 use office_core::Kind;
-use office_sheets::view::{ChartPatch, SheetsView};
+use office_sheets::view::{ChartPatch, SeriesPatch, SheetsView};
 
 fn range(s: &str) -> Range {
     Range::parse(s).unwrap()
@@ -303,9 +303,199 @@ fn a_combination_chart_from_a_file_keeps_each_kind_and_its_look() {
     assert!(xml.contains(">Euros<") && xml.contains("<c:lineChart>") && xml.contains("prstDash"), "{xml}");
     assert!(!xml.contains("Dollars") && !xml.contains("Month<") && !xml.contains("<c:legend>"), "{xml}");
 
-    // One of another kind is saved plain, so it's drawn plain.
+    // One of a single kind keeps what each series had that still fits, and its axes.
     v.set_chart(0, 0, &ChartPatch { kind: Some(ChartKind::Line), ..Default::default() });
-    assert!(v.charts(0)[0].groups.is_none());
+    let c = &v.charts(0)[0];
+    let groups = c.groups.as_ref().unwrap();
+    assert_eq!((groups.len(), groups[0].kind, groups[0].y.max), (1, ChartKind::Line, Some(8.0)));
+    assert_eq!(c.series[1].look.as_ref().unwrap().dash.as_deref(), Some("dash"));
+}
+
+/// What a chart is drawn from, without colors its file only says once it's saved.
+fn drawn(v: &mut SheetsView) -> serde_json::Value {
+    let mut c = serde_json::to_value(&v.charts(0)[0]).unwrap();
+    for s in c["series"].as_array_mut().unwrap() {
+        s.as_object_mut().unwrap().remove("color");
+        for part in ["trends", "errors"] {
+            for one in s.get_mut(part).and_then(|p| p.as_array_mut()).into_iter().flatten() {
+                one.as_object_mut().unwrap().remove("color");
+            }
+        }
+    }
+    c
+}
+
+fn filled(rows: &[&str]) -> SheetsView {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    for (r, row) in rows.iter().enumerate() {
+        for (c, text) in row.split(' ').enumerate() {
+            v.set_input(0, CellRef::new(r as u32, c as u32), text);
+        }
+    }
+    v
+}
+
+fn one_series(index: usize, patch: SeriesPatch) -> ChartPatch {
+    ChartPatch { series: Some(SeriesPatch { index, ..patch }), ..Default::default() }
+}
+
+/// Every kind and look, and what can be added to a series, is drawn the same once it's saved and opened again.
+#[test]
+fn every_kind_of_chart_is_the_same_after_saving() {
+    let rows =
+        ["Day Volume Open High Low Close", "Mon 900 20 25 18 24", "Tue 1500 24 26 21 22", "Wed 700 22 29 22 28", "Thu 800 28 30 25 26"];
+    let look = |variant| ChartPatch { variant: Some(variant), ..Default::default() };
+    let plot = |index, kind, second| one_series(index, SeriesPatch { kind, second, ..Default::default() });
+    let line = |kind, order| Trendline { kind, order, equation: true, r_squared: true, ..Default::default() };
+    let bars = |x, amount| ErrorBars { x, amount, value: 2.0, caps: true, ..Default::default() };
+    let fit = |trends: Vec<Trendline>, errors: Vec<ErrorBars>| {
+        one_series(0, SeriesPatch { trends: Some(trends), errors: Some(errors), ..Default::default() })
+    };
+    let forward = Trendline { forward: Some(2.0), backward: Some(0.5), name: Some("Ahead".into()), ..line(TrendKind::Linear, None) };
+    let cells = ErrorBars { plus: Some("C2:C5".into()), minus: Some("Sheet1!$C$2".into()), ..bars(false, ErrorAmount::Custom) };
+    use ChartKind::*;
+    let cases: Vec<(&str, ChartKind, Vec<ChartPatch>, &str)> = vec![
+        ("A1:C5", Radar, vec![], "<c:radarStyle val=\"marker\"/>"),
+        ("A1:C5", Radar, vec![look(ChartVariant::Markers)], "<c:symbol val=\"circle\"/>"),
+        ("A1:C5", Radar, vec![look(ChartVariant::Filled)], "<c:radarStyle val=\"filled\"/>"),
+        ("A1:E5", Surface, vec![], "<c:serAx>"),
+        ("A1:E5", Surface, vec![look(ChartVariant::Wireframe)], "<c:wireframe val=\"1\"/>"),
+        ("A1:E5", Surface, vec![look(ChartVariant::Contour)], "<c:surfaceChart>"),
+        ("A1:E5", Surface, vec![look(ChartVariant::WireContour)], "<c:rotX val=\"90\"/>"),
+        ("B1:D5", Bubble, vec![], "<c:bubbleSize>"),
+        ("B1:D5", Bubble, vec![look(ChartVariant::Shaded)], "<c:bubble3D val=\"1\"/>"),
+        ("A1:F5", Stock, vec![], "</c:barChart><c:stockChart>"),
+        ("A1:E5", Stock, vec![], "<c:upDownBars>"),
+        ("A1:E5", Stock, vec![ChartPatch { volume: Some(true), ..Default::default() }], "</c:barChart><c:stockChart>"),
+        ("A1:D5", Stock, vec![], "<c:hiLowLines>"),
+        ("A1:D5", Column, vec![plot(2, Some(Line), Some(true)), plot(0, Some(Area), None)], "<c:crosses val=\"max\"/>"),
+        ("A1:D5", Column, vec![plot(1, Some(Scatter), Some(true))], "<c:scatterChart>"),
+        ("A1:D5", Bar, vec![plot(2, None, Some(true))], "<c:axPos val=\"t\"/>"),
+        (
+            "A1:C5",
+            Column,
+            vec![fit(vec![forward, line(TrendKind::MovingAverage, Some(3))], vec![bars(false, ErrorAmount::Percent)])],
+            "<c:period val=\"3\"/>",
+        ),
+        ("A1:B5", Line, vec![fit(vec![line(TrendKind::Polynomial, Some(3))], vec![cells.clone()])], "<c:f>Sheet1!$C$2:$C$5</c:f>"),
+        (
+            "B1:C5",
+            Scatter,
+            vec![fit(
+                vec![line(TrendKind::Power, None)],
+                vec![bars(true, ErrorAmount::Deviation), bars(false, ErrorAmount::StandardError)],
+            )],
+            "<c:errDir val=\"x\"/>",
+        ),
+    ];
+    for (cells, kind, patches, written) in cases {
+        let mut v = filled(&rows);
+        v.add_chart(0, range(cells), kind).unwrap();
+        for p in &patches {
+            assert!(v.set_chart(0, 0, p), "{kind:?} {p:?}");
+        }
+        let shown = drawn(&mut v);
+        let bytes = v.save().unwrap();
+        let xml = part(&bytes, "xl/charts/chart1.xml").unwrap();
+        assert!(xml.contains(written), "{written} in {xml}");
+        let mut back = SheetsView::open(&bytes, "book.xlsx").unwrap();
+        assert_eq!(drawn(&mut back), shown, "{kind:?} {cells}\n{xml}");
+        for _ in &patches {
+            v.undo();
+        }
+        assert_eq!(v.charts(0)[0].series.iter().map(|s| s.trends.len() + s.errors.len()).sum::<usize>(), 0);
+    }
+    // Saved with an opening price, and then with volume in its place: the bars go, and a tick shows the close.
+    let mut v = filled(&rows);
+    v.add_chart(0, range("A1:E5"), Stock).unwrap();
+    let mut v = SheetsView::open(&v.save().unwrap(), "book.xlsx").unwrap();
+    assert!(v.set_chart(0, 0, &ChartPatch { volume: Some(true), ..Default::default() }));
+    let xml = part(&v.save().unwrap(), "xl/charts/chart1.xml").unwrap();
+    assert!(!xml.contains("upDownBars") && xml.contains("<c:symbol val=\"dot\"/>"), "{xml}");
+    // What a kind needs isn't there, so the chart stays as it was.
+    let mut v = filled(&rows);
+    assert_eq!(v.add_chart(0, range("A1:C5"), Stock), None);
+    v.add_chart(0, range("A1:B5"), Column).unwrap();
+    for kind in [Stock, Bubble, Surface] {
+        assert!(!v.set_chart(0, 0, &ChartPatch { kind: Some(kind), ..Default::default() }), "{kind:?}");
+    }
+    assert!(!v.set_chart(0, 0, &ChartPatch { combine: true, ..Default::default() }));
+    assert_eq!(v.sheets()[0].charts[0].kind, Column);
+}
+
+/// A chart from Excel keeps the look of what isn't changed: here with another kind, axis, trendlines or error bars.
+#[test]
+fn changing_a_series_keeps_the_rest_of_the_file() {
+    let mut v = book();
+    v.add_chart(0, range("A1:C4"), ChartKind::Column).unwrap();
+    let name = "xl/charts/chart1.xml";
+    let bytes = v.save().unwrap();
+    let axis = "<c:catAx><c:axId val=\"3\"/><c:scaling/><c:delete val=\"1\"/><c:axPos val=\"b\"/><c:crossAx val=\"4\"/></c:catAx>";
+    let dashes = |dash: &str| {
+        format!(
+            "<c:spPr><a:ln w=\"12700\"><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill><a:prstDash val=\"{dash}\"/></a:ln></c:spPr>"
+        )
+    };
+    let trend = |dash: &str, kind: &str| {
+        format!("<c:trendline>{}<c:trendlineType val=\"{kind}\"/><c:dispRSqr val=\"0\"/><c:dispEq val=\"0\"/></c:trendline>", dashes(dash))
+    };
+    let errors = "<c:errBars><c:errBarType val=\"both\"/><c:errValType val=\"cust\"/><c:noEndCap val=\"1\"/><c:plus><c:numRef><c:f>Sheet1!$C$2:$C$4</c:f></c:numRef></c:plus></c:errBars>";
+    let columns = format!(
+        "<c:spPr><a:solidFill><a:srgbClr val=\"00AA00\"/></a:solidFill></c:spPr>{}{}{errors}<c:cat>",
+        trend("lgDash", "linear"),
+        trend("sysDash", "log")
+    );
+    let xml = with_a_line(&part(&bytes, name).unwrap(), axis).replacen("<c:cat>", &columns, 1).replacen(
+        "<c:gapWidth val=\"150\"/>",
+        "<c:gapWidth val=\"40\"/>",
+        1,
+    );
+    let mut pkg = Package::read(&bytes).unwrap();
+    pkg.replace(name, xml.clone().into_bytes()).unwrap();
+    let file = pkg.to_bytes().unwrap();
+    let open = || SheetsView::open(&file, "book.xlsx").unwrap();
+
+    let mut v = open();
+    let c = &v.charts(0)[0];
+    assert_eq!((c.series[0].plot.second, c.series[1].plot.kind, c.series[1].plot.second), (false, ChartKind::Line, true));
+    assert_eq!(c.series[0].trends.iter().map(|t| t.look.dash.as_deref().unwrap()).collect::<Vec<_>>(), ["lgDash", "sysDash"]);
+    assert_eq!(c.series[0].errors[0].ends[2], Some((0.0, 7.0)), "from the cells, up alone");
+    assert_eq!(part(&v.save().unwrap(), name).as_ref(), Some(&xml), "opening it changes nothing");
+
+    // Without its first trendline, the second keeps its own look, and nothing else is written anew.
+    let kept: Vec<Trendline> = v.sheets()[0].charts[0].series[0].trends[1..].to_vec();
+    assert!(v.set_chart(0, 0, &one_series(0, SeriesPatch { trends: Some(kept), ..Default::default() })));
+    let saved = part(&v.save().unwrap(), name).unwrap();
+    assert!(!saved.contains("lgDash") && saved.contains("sysDash"), "{saved}");
+    let bare = |xml: &str| {
+        let (from, to) = (xml.find("<c:trendline>").unwrap(), xml.rfind("</c:errBars>").unwrap());
+        format!("{}{}", &xml[..from], &xml[to..])
+    };
+    assert_eq!(bare(&saved), bare(&xml));
+
+    // On the first axes and as an area, a line leaves the columns' part as it was. Its old axes go.
+    let mut v = open();
+    let to_area = SeriesPatch { kind: Some(ChartKind::Area), second: Some(false), ..Default::default() };
+    assert!(v.set_chart(0, 0, &one_series(1, to_area)));
+    let shown = drawn(&mut v);
+    let bytes = v.save().unwrap();
+    let saved = part(&bytes, name).unwrap();
+    let group = |xml: &str| {
+        xml[xml.find("<c:barChart>").unwrap()..xml.find("</c:barChart>").unwrap()].split("<c:errBars>").next().unwrap().to_string()
+    };
+    assert_eq!(group(&saved), group(&xml));
+    assert!(
+        saved.contains("<c:gapWidth val=\"40\"/>") && saved.contains("<c:areaChart>") && saved.matches("<c:valAx>").count() == 1,
+        "{saved}"
+    );
+    assert_eq!(drawn(&mut SheetsView::open(&bytes, "book.xlsx").unwrap()), shown);
+    v.undo();
+    assert_eq!(part(&v.save().unwrap(), name).as_ref(), Some(&xml));
+
+    // The amounts of error bars follow their cells.
+    v.shift_rows(0, 0, 2);
+    assert_eq!(v.sheets()[0].charts[0].series[0].errors[0].plus.as_deref(), Some("Sheet1!$C$4:$C$6"));
+    assert!(part(&v.save().unwrap(), name).unwrap().contains("<c:plus><c:numRef><c:f>Sheet1!$C$4:$C$6</c:f>"));
 }
 
 /// A chart leaves out what's in hidden rows and columns, unless its file says to plot it.

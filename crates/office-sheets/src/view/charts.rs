@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use office_core::drawing::{AltText, Theme};
 use office_core::model::{
     make_ref, parse_ref, ref_cells, ref_numbers, AnchorPoint, AxisLook, Chart, ChartAnchor, ChartGrouping, ChartKind, ChartSeries,
-    GroupLook, Ink, LegendPosition, Range, SeriesLook, Sheet, Value,
+    ChartVariant, ErrorAmount, ErrorBars, GroupLook, Ink, LegendPosition, Range, SeriesLook, SeriesPlot, Sheet, Stroke, TrendKind,
+    TrendLook, Trendline, UpDown, Value,
 };
 use office_core::model::{Body, CellRef, SheetCell, SheetPicture};
 use office_core::xml::{ns, Element};
@@ -16,7 +17,7 @@ use office_engine::para::Ctx;
 use serde::{Deserialize, Serialize};
 
 use super::date_axis::{self, DatePlaces};
-use super::{on_demand, CStep, Grid, SheetsView};
+use super::{on_demand, trends, CStep, Grid, SheetsView};
 use office_core::formats::xlsx::{dates::DateSystem, numfmt};
 
 /// EMUs in a pixel at 96 dpi.
@@ -28,11 +29,14 @@ const EMU_PX: f64 = 9525.0;
 pub struct ChartView {
     pub kind: ChartKind,
     pub grouping: ChartGrouping,
+    pub variant: ChartVariant,
     pub title: Option<String>,
     /// The category axis's title (a scatter chart's x axis).
     pub cat_title: Option<String>,
     /// The value axis's title (a scatter chart's y axis).
     pub val_title: Option<String>,
+    /// The second value axis's title.
+    pub second_title: Option<String>,
     pub legend: Option<LegendPosition>,
     /// Whether it plots a PivotTable, which a scatter chart can't.
     pub pivot: bool,
@@ -49,9 +53,9 @@ pub struct ChartView {
     pub palette: Vec<String>,
     /// The cells it plots, `A1:C7` (with the sheet if it's another), when they're one block.
     pub range: Option<String>,
-    /// The kinds a chart from a file holds, with their axes.
+    /// The kinds the chart holds, with their axes, when there's more to say than its one kind.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub groups: Option<Vec<GroupLook>>,
+    pub groups: Option<Vec<GroupView>>,
     /// The level over the categories, when they have two: a name, and the first and last place it covers.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub above: Vec<(String, usize, usize)>,
@@ -80,12 +84,159 @@ pub struct OwnCategories {
     pub dates: Option<DatePlaces>,
 }
 
+/// A [`GroupLook`] with what only some kinds have in CSS colors.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupView {
+    #[serde(flatten)]
+    pub look: GroupLook,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high_low: Option<StrokeInk>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drop: Option<StrokeInk>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub up_down: Option<UpDownInk>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub widths: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub negative: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bands: Vec<(usize, String)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view: Option<(f64, f64)>,
+}
+
+impl std::ops::Deref for GroupView {
+    type Target = GroupLook;
+    fn deref(&self) -> &GroupLook {
+        &self.look
+    }
+}
+
+/// A [`Stroke`] in a CSS color, where `none` draws nothing.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct StrokeInk {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ink: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dash: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpDownInk {
+    pub gap: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub up: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub down: Option<String>,
+    pub up_line: StrokeInk,
+    pub down_line: StrokeInk,
+}
+
+fn css_of(ink: &Ink, theme: Option<&Theme>) -> String {
+    match ink {
+        Ink::None => "none".to_string(),
+        Ink::Color(c) => c.resolve(&|name| theme.and_then(|t| t.scheme_color(name))).css(),
+    }
+}
+
+impl StrokeInk {
+    fn new(s: &Stroke, theme: Option<&Theme>) -> StrokeInk {
+        StrokeInk { ink: s.ink.as_ref().map(|i| css_of(i, theme)), width: s.width, dash: s.dash.clone() }
+    }
+}
+
+impl GroupView {
+    fn new(g: &GroupLook, theme: Option<&Theme>) -> GroupView {
+        let mut look = g.clone();
+        let extra = look.extra.take().map(|e| *e).unwrap_or_default();
+        let stroke = |s: &Stroke| StrokeInk::new(s, theme);
+        let fill = |i: &Option<Ink>| i.as_ref().map(|i| css_of(i, theme));
+        let up_down = |u: &UpDown| UpDownInk {
+            gap: u.gap,
+            up: fill(&u.up),
+            down: fill(&u.down),
+            up_line: stroke(&u.up_line),
+            down_line: stroke(&u.down_line),
+        };
+        GroupView {
+            look,
+            high_low: extra.high_low.as_ref().map(stroke),
+            drop: extra.drop.as_ref().map(stroke),
+            up_down: extra.up_down.as_ref().map(up_down),
+            scale: extra.scale,
+            widths: extra.widths,
+            negative: extra.negative,
+            bands: extra.bands.iter().map(|(i, ink)| (*i, css_of(ink, theme))).collect(),
+            view: extra.view,
+        }
+    }
+}
+
+/// A trendline as drawn.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrendView {
+    #[serde(flatten)]
+    pub line: Trendline,
+    /// What the legend calls it.
+    pub called: String,
+    /// Where it goes: across, in places along the categories or x values, and up. Empty when the series can't have it.
+    pub points: Vec<(f64, f64)>,
+    /// Its equation and how well it fits.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub label: Vec<String>,
+    pub look: StrokeInk,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unlisted: bool,
+}
+
+/// Error bars as drawn.
+#[derive(Clone, Debug, Serialize)]
+pub struct ErrorView {
+    #[serde(flatten)]
+    pub bars: ErrorBars,
+    /// How far from each value they start and end.
+    pub ends: Vec<Option<(f64, f64)>>,
+    pub look: StrokeInk,
+}
+
+/// What Excel calls a trendline without a name of its own.
+fn trend_name(t: &Trendline, series: &str) -> String {
+    if let Some(name) = &t.name {
+        return name.clone();
+    }
+    match t.kind {
+        TrendKind::Linear => format!("Linear ({series})"),
+        TrendKind::Exponential => format!("Expon. ({series})"),
+        TrendKind::Logarithmic => format!("Log. ({series})"),
+        TrendKind::Polynomial => format!("Poly. ({series})"),
+        TrendKind::Power => format!("Power ({series})"),
+        TrendKind::MovingAverage => format!("{} per. Mov. Avg. ({series})", t.order.unwrap_or(2)),
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SeriesView {
     pub name: String,
     pub color: Option<String>,
+    /// Its kind, how it stacks and whether it's on the second axes.
+    #[serde(flatten)]
+    pub plot: SeriesPlot,
     pub values: Vec<Option<f64>>,
+    /// A bubble chart's sizes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sizes: Vec<Option<f64>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub trends: Vec<TrendView>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<ErrorView>,
     /// A scatter chart's x values.
     pub x: Option<Vec<Option<f64>>>,
     /// All its cells are in hidden rows or columns, so it isn't drawn.
@@ -112,6 +263,12 @@ pub struct SeriesInk {
     pub dash: Option<String>,
     pub marker: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub smooth: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub marker_fill: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub points: Vec<(usize, String)>,
@@ -122,10 +279,7 @@ pub struct SeriesInk {
 
 impl SeriesInk {
     fn new(s: &SeriesLook, theme: Option<&Theme>) -> SeriesInk {
-        let css = |ink: &Ink| match ink {
-            Ink::None => "none".to_string(),
-            Ink::Color(c) => c.resolve(&|name| theme.and_then(|t| t.scheme_color(name))).css(),
-        };
+        let css = |ink: &Ink| css_of(ink, theme);
         SeriesInk {
             group: s.group,
             index: s.index,
@@ -134,6 +288,9 @@ impl SeriesInk {
             width: s.width,
             dash: s.dash.clone(),
             marker: s.marker,
+            symbol: s.symbol.clone(),
+            size: s.size,
+            smooth: s.smooth,
             marker_fill: s.marker_fill.as_ref().map(css),
             points: s.points.iter().map(|(i, ink)| (*i, css(ink))).collect(),
             labels: Vec::new(),
@@ -274,6 +431,15 @@ fn cells_shown(sheets: &[Sheet], hidden: &mut HashMap<usize, HiddenLines>, f: &s
     shown.contains(&false).then_some(shown)
 }
 
+/// The amounts of error bars from cells: up, and down.
+fn error_cells(sheets: &[Sheet], e: &ErrorBars) -> [Vec<Option<f64>>; 2] {
+    if e.amount != ErrorAmount::Custom {
+        return Default::default();
+    }
+    [(&e.plus, &e.plus_cache), (&e.minus, &e.minus_cache)]
+        .map(|(f, cache)| f.as_deref().and_then(|f| ref_numbers(sheets, f)).unwrap_or_else(|| cache.clone()))
+}
+
 /// The points in both, when either leaves some out.
 fn both(a: Option<Vec<bool>>, b: Option<&[bool]>) -> Option<Vec<bool>> {
     match (a, b) {
@@ -292,16 +458,27 @@ fn keep<T>(items: &mut Vec<T>, shown: &[bool]) {
 
 /// A change to a chart, from the inspector. Absent fields stay as they are.
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct ChartPatch {
+    /// For all of its series.
     pub kind: Option<ChartKind>,
+    /// Of the series of its main kind.
     pub grouping: Option<ChartGrouping>,
+    pub variant: Option<ChartVariant>,
+    /// Makes a combination chart of it: columns, with its last series as a line.
+    pub combine: bool,
+    /// Whether a stock chart's first series is how much was traded, not a price.
+    pub volume: Option<bool>,
+    #[serde(deserialize_with = "one_series")]
+    pub series: Option<SeriesPatch>,
     /// Empty for no title.
     pub title: Option<String>,
     /// The category (x) axis's title; empty for none.
     pub cat_title: Option<String>,
     /// The value (y) axis's title; empty for none.
     pub val_title: Option<String>,
+    /// The second value axis's.
+    pub second_title: Option<String>,
     /// `none`, `right`, `bottom`, `top`, `left`.
     pub legend: Option<String>,
     pub alt: Option<AltText>,
@@ -311,6 +488,150 @@ pub struct ChartPatch {
     pub color: Option<(usize, String)>,
     /// `RRGGBB` per series, in order; empty for automatic, null to leave it.
     pub colors: Option<Vec<Option<String>>>,
+}
+
+/// By way of a JSON value, which is what the code that reads it from someone else's change takes too.
+fn one_series<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<SeriesPatch>, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    serde_json::from_value(value).map_err(serde::de::Error::custom)
+}
+
+/// A change to one series.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeriesPatch {
+    pub index: usize,
+    pub kind: Option<ChartKind>,
+    /// Also of the others of its kind on its axes, which stack with it.
+    pub grouping: Option<ChartGrouping>,
+    /// Whether it's on the second axes.
+    pub second: Option<bool>,
+    /// All of its trendlines, or error bars, as they should be.
+    pub trends: Option<Vec<Trendline>>,
+    pub errors: Option<Vec<ErrorBars>>,
+}
+
+/// The kinds a stock chart's series are plotted as: what was traded as columns, and prices on axes of their own.
+/// None when there aren't as many series as it takes.
+fn stock_plots(count: usize, volume: bool) -> Option<Vec<SeriesPlot>> {
+    let plot = |kind, second| SeriesPlot { kind, grouping: ChartGrouping::Standard, second };
+    match (count, volume) {
+        (3 | 4, false) => Some(vec![plot(ChartKind::Stock, false); count]),
+        (4, true) | (5, _) => {
+            let mut plots = vec![plot(ChartKind::Stock, true); count];
+            plots[0] = plot(ChartKind::Column, false);
+            Some(plots)
+        }
+        _ => None,
+    }
+}
+
+/// Which way a kind of chart reads its cells: points of x and y, of x, y and size, or values by category.
+fn reads_as(kind: ChartKind) -> u8 {
+    match kind {
+        ChartKind::Scatter => 1,
+        ChartKind::Bubble => 2,
+        _ => 0,
+    }
+}
+
+fn is_stock(c: &Chart) -> bool {
+    (0..c.series.len()).any(|i| c.plot_of(i).kind == ChartKind::Stock)
+}
+
+/// Gives a chart other series. What someone chose for one stays with its place, and one past the last goes by that.
+pub(super) fn replace_series(chart: &mut Chart, series: Vec<ChartSeries>) {
+    let was = std::mem::replace(&mut chart.series, series);
+    let last = was.last().and_then(|s| s.plot);
+    for (i, s) in chart.series.iter_mut().enumerate() {
+        match was.get(i) {
+            Some(w) => (s.color, s.plot, s.trends, s.errors) = (w.color.clone(), w.plot, w.trends.clone(), w.errors.clone()),
+            None => s.plot = last,
+        }
+    }
+}
+
+/// A chart with a change made to it, or `None` when its series can't be plotted that way.
+pub(super) fn plotted(mut chart: Chart, patch: &ChartPatch) -> Option<Chart> {
+    let count = chart.series.len();
+    let stock = is_stock(&chart);
+    let volume = stock && chart.plot_of(0).kind != ChartKind::Stock;
+    if patch.combine && count > 1 && !(chart.combined() && !stock) {
+        let line = |i: usize| i + 1 == count;
+        let kind = |i| if line(i) { ChartKind::Line } else { ChartKind::Column };
+        chart.set_plots((0..count).map(|i| SeriesPlot { kind: kind(i), ..Default::default() }).collect());
+    } else if patch.combine {
+        return (count > 1).then_some(chart);
+    }
+    match patch.kind {
+        Some(ChartKind::Stock) => chart.set_plots(stock_plots(count, patch.volume.unwrap_or(volume))?),
+        Some(kind) => {
+            // A surface needs two edges.
+            if kind == ChartKind::Surface && count < 2 {
+                return None;
+            }
+            let grouping = if kind.stacks() { chart.grouping } else { ChartGrouping::Standard };
+            for s in &mut chart.series {
+                s.plot = None;
+            }
+            (chart.kind, chart.grouping) = (kind, grouping);
+            if !kind.has_axes() && chart.legend.is_none() {
+                chart.legend = Some(LegendPosition::Bottom);
+            }
+        }
+        // Other cells can leave a stock chart with too many prices, or too few.
+        None if stock && (patch.range.is_some() || patch.volume.is_some()) => {
+            chart.set_plots(stock_plots(count, patch.volume.unwrap_or(volume))?)
+        }
+        None => {}
+    }
+    let mut plots: Vec<SeriesPlot> = (0..count).map(|i| chart.plot_of(i)).collect();
+    if let Some(grouping) = patch.grouping {
+        let main = SeriesPlot { kind: chart.kind, grouping: chart.grouping, second: false };
+        plots.iter_mut().filter(|p| **p == main).for_each(|p| p.grouping = grouping);
+        if chart.kind.stacks() {
+            chart.grouping = grouping;
+        }
+    }
+    if let Some((own, s)) = patch.series.as_ref().and_then(|p| Some((p, *plots.get(p.index)?))) {
+        let mut to = s;
+        if let Some(kind) = own.kind.filter(|k| *k != s.kind) {
+            // Its neighbors have to be of kinds that go with others too.
+            if !kind.combines() || !plots.iter().all(|p| p.kind.combines()) {
+                return None;
+            }
+            to.kind = kind;
+            // It stacks as the ones it joins do.
+            let joins = plots.iter().enumerate().find(|(i, p)| *i != own.index && p.kind == kind && p.second == s.second);
+            to.grouping = joins.map_or(ChartGrouping::Standard, |(_, p)| p.grouping);
+        }
+        if let Some(second) = own.second.filter(|_| !stock && (s.kind.stacks() || s.kind == ChartKind::Scatter)) {
+            to.second = second;
+            let joins = plots.iter().enumerate().find(|(i, p)| *i != own.index && p.kind == to.kind && p.second == second);
+            to.grouping = joins.map_or(to.grouping, |(_, p)| p.grouping);
+        }
+        if let Some(grouping) = own.grouping {
+            to.grouping = grouping;
+            plots.iter_mut().filter(|p| p.kind == to.kind && p.second == to.second).for_each(|p| p.grouping = grouping);
+        }
+        plots[own.index] = to;
+    }
+    if !plots.is_empty() && (0..count).any(|i| plots[i] != chart.plot_of(i)) {
+        chart.set_plots(plots);
+    }
+    chart.variant = patch.variant.unwrap_or(chart.variant).of(chart.kind);
+    if !(0..count).any(|i| chart.plot_of(i).second) {
+        chart.second_title = None;
+    }
+    for i in 0..count {
+        let (takes_trends, kind) = (chart.takes_trends(i), chart.plot_of(i).kind);
+        let s = &mut chart.series[i];
+        if !takes_trends {
+            s.trends.clear();
+        }
+        s.errors.retain(|e| (kind.has_trends() || kind == ChartKind::Stock) && (!e.x || kind.has_x()));
+    }
+    Some(chart)
 }
 
 impl Grid {
@@ -511,14 +832,15 @@ impl SheetsView {
             .iter()
             .map(|c| {
                 let (x, y, w, h) = grid.chart_box(c);
-                let look = c.look();
-                let look = look.as_deref();
+                let (look, listed) = office_core::formats::xlsx::chart::drawn_as(c, doc.package.as_ref());
+                let look = look.as_ref();
                 let mut shown_of = |f: &str, down: Option<bool>| {
                     let all = look.is_some_and(|l| l.plots_hidden);
                     (!all).then(|| cells_shown(sheets, &mut hidden, f, down)).flatten()
                 };
                 let group_of = |i: usize| look.map(|l| &l.groups[l.series[i].group]);
-                let is_scatter = |i: usize| group_of(i).map_or(c.kind, |g| g.kind) == ChartKind::Scatter;
+                // Whether it has x values, and none of the categories.
+                let is_scatter = |i: usize| c.plot_of(i).kind.has_x();
                 let data: Vec<_> = c
                     .series
                     .iter()
@@ -559,8 +881,8 @@ impl SheetsView {
                     out
                 };
                 // The first group's are the chart's. One on a second axis may have its own.
-                let main = look.and_then(|l| l.groups.iter().find(|g| g.kind != ChartKind::Scatter)).map(|g| &g.x);
-                let named = |i: &usize| (!is_scatter(*i) || c.kind == ChartKind::Scatter) && !data[*i].cat_text.is_empty();
+                let main = look.and_then(|l| l.groups.iter().find(|g| !g.kind.has_x())).map(|g| &g.x);
+                let named = |i: &usize| (!is_scatter(*i) || c.kind.has_x()) && !data[*i].cat_text.is_empty();
                 let on = |i: usize, x: Option<&AxisLook>| group_of(i).zip(x).is_none_or(|(g, x)| g.x.id == x.id);
                 let count = c.series.len();
                 let first = (0..count).filter(named).find(|&i| on(i, main)).or_else(|| (0..count).find(named));
@@ -609,7 +931,7 @@ impl SheetsView {
                         sets[at].inside = Some(std::mem::replace(&mut inside, rest));
                     }
                 }
-                let series = c
+                let mut series = c
                     .series
                     .iter()
                     .zip(data)
@@ -618,7 +940,7 @@ impl SheetsView {
                         let ink = look.map(|l| &l.series[i]);
                         let scatter = is_scatter(i);
                         let set = &sets[set_of(&sets, i)];
-                        let (mut xs, mut values) = (data.cat_numbers.filter(|_| scatter), data.values);
+                        let (mut xs, mut values, mut sizes) = (data.cat_numbers.filter(|_| scatter), data.values, data.sizes);
                         let shown_values = shown_of(&ser.values, None);
                         let hidden = shown_values.as_ref().is_some_and(|s| !s.contains(&true));
                         // Labels' percents are of what shows.
@@ -636,8 +958,12 @@ impl SheetsView {
                             });
                             ink
                         });
+                        let mut bars: Vec<[Vec<Option<f64>>; 2]> = ser.errors.iter().map(|e| error_cells(sheets, e)).collect();
                         if let Some(shown) = both(shown_values, set.inside.as_deref().filter(|_| !scatter)) {
                             keep(&mut values, &shown);
+                            keep(&mut sizes, &shown);
+                            // One amount for every point stays one.
+                            bars.iter_mut().flatten().filter(|side| side.len() > 1).for_each(|side| keep(side, &shown));
                             if let Some(xs) = &mut xs {
                                 keep(xs, &shown);
                             }
@@ -646,7 +972,17 @@ impl SheetsView {
                             }
                         }
                         let color = ser.color.as_deref().and_then(css);
-                        SeriesView { name, color, values, x: xs, hidden, look }
+                        let errors = ser.errors.iter().zip(&bars).enumerate().map(|(k, (e, cells))| {
+                            let from = if e.x { xs.as_deref().unwrap_or(&[]) } else { values.as_slice() };
+                            let ends = trends::reach(e, from, [cells[0].as_slice(), cells[1].as_slice()]);
+                            let look = ink.and_then(|s| s.errors.get(k)).map(|s| StrokeInk::new(s, theme.as_ref())).unwrap_or_default();
+                            // Only its cells matter to whoever changes it, not what the file noted of them.
+                            let bars = ErrorBars { plus_cache: Vec::new(), minus_cache: Vec::new(), ..e.clone() };
+                            ErrorView { bars, ends, look }
+                        });
+                        let errors = errors.collect();
+                        let plot = c.plot_of(i);
+                        SeriesView { name, color, plot, values, sizes, trends: Vec::new(), errors, x: xs, hidden, look }
                     })
                     .collect::<Vec<SeriesView>>();
                 for set in &mut sets {
@@ -681,9 +1017,42 @@ impl SheetsView {
                         from = to;
                     }
                 }
+                // Trendlines go by where the points are, so they come last.
+                for (i, view) in series.iter_mut().enumerate().filter(|(i, _)| !c.series[*i].trends.is_empty() && c.takes_trends(*i)) {
+                    let group = group_of(i);
+                    let even = group.is_none_or(|g| g.x.log.is_none() && g.y.log.is_none());
+                    let dated = places[set_of(&sets, i)].as_ref().filter(|_| !is_scatter(i));
+                    let start = dated.map_or(1.0, |d| d.start);
+                    let across = |k: usize| match (dated, &view.x) {
+                        (Some(d), _) => Some(d.at.get(k).copied().flatten()? + start),
+                        (None, Some(x)) => x.get(k).copied().flatten(),
+                        (None, None) => Some(k as f64 + 1.0),
+                    };
+                    let points: Vec<_> = view.values.iter().enumerate().filter_map(|(k, v)| Some((across(k)?, (*v)?))).collect();
+                    // Points with x values are at those, others at their place along the categories.
+                    let off = if is_scatter(i) { 0.0 } else { start };
+                    let looks = look.map_or(&[][..], |l| l.series[i].trends.as_slice());
+                    let plain = TrendLook::default();
+                    let drawn = c.series[i].trends.iter().enumerate().map(|(k, t)| {
+                        let look = looks.get(k).unwrap_or(&plain);
+                        let drawn = trends::draw(t, &points, even, look.format.as_deref(), dates);
+                        let (points, label) = drawn.map(|d| (d.points, d.label)).unwrap_or_default();
+                        TrendView {
+                            line: t.clone(),
+                            called: trend_name(t, &view.name),
+                            points: points.into_iter().map(|(x, y)| (x - off, y)).collect(),
+                            label,
+                            look: StrokeInk::new(&look.line, theme.as_ref()),
+                            unlisted: look.unlisted,
+                        }
+                    });
+                    view.trends = drawn.collect();
+                }
                 ChartView {
                     kind: c.kind,
                     grouping: c.grouping,
+                    variant: c.variant,
+                    second_title: c.second_title.clone(),
                     title: c.title.clone(),
                     cat_title: c.cat_title.clone(),
                     val_title: c.val_title.clone(),
@@ -698,7 +1067,7 @@ impl SheetsView {
                     series,
                     palette: palette.clone(),
                     range: data_range(c, &s.name),
-                    groups: look.map(|l| l.groups.clone()),
+                    groups: look.map(|l| l.groups.iter().map(|g| GroupView::new(g, theme.as_ref())).collect()),
                     blanks: look.and_then(|l| l.blanks.clone()),
                     above: std::mem::take(&mut sets[0].above),
                     dates: places[0].take(),
@@ -710,7 +1079,7 @@ impl SheetsView {
                         .filter_map(|(s, dates)| Some((s.axis.filter(|x| dates.is_some() || !x.deleted)?, s.names, dates)))
                         .map(|(x, categories, dates)| OwnCategories { axis: x.id.clone(), categories, dates })
                         .collect(),
-                    listed: c.listed(),
+                    listed,
                 }
             })
             .collect()
@@ -794,13 +1163,19 @@ impl SheetsView {
     }
 
     /// Makes a chart of the cells in `range` (or, for one cell, the block of filled cells around
-    /// it), beside them. Returns its index, or none if there's nothing to plot.
+    /// it), beside them. Returns its index, or none if there's nothing to plot, or not what it takes.
     pub fn add_chart(&mut self, sheet: usize, range: Range, kind: ChartKind) -> Option<usize> {
+        self.add_chart_as(sheet, range, kind, false)
+    }
+
+    /// [`SheetsView::add_chart`], or with `combine` a combination chart, with the last series as a line.
+    pub fn add_chart_as(&mut self, sheet: usize, range: Range, kind: ChartKind, combine: bool) -> Option<usize> {
         let s = self.sheets().get(sheet)?;
         let range = if range.start == range.end { current_region(s, range.start) } else { range };
         let (series, title) = self.series_for(sheet, range, kind)?;
         let legend = (series.len() > 1 || !kind.has_axes()).then_some(LegendPosition::Bottom);
-        let chart = Chart { kind, grouping: ChartGrouping::Standard, title, legend, series, ..Default::default() };
+        let chart = Chart { title, legend, series, ..Default::default() };
+        let chart = plotted(chart, &ChartPatch { kind: (!combine).then_some(kind), combine, ..Default::default() })?;
         Some(self.put_chart_at(sheet, chart, CellRef::new(range.start.row, range.end.col.saturating_add(1))))
     }
 
@@ -819,24 +1194,18 @@ impl SheetsView {
         index
     }
 
-    /// Changes a chart's kind, title, legend, colors or cells.
-    pub fn set_chart(&mut self, sheet: usize, index: usize, patch: &ChartPatch) {
-        let Some(old) = self.sheets().get(sheet).and_then(|s| s.charts.get(index)).cloned() else { return };
+    /// Changes a chart's kind, title, legend, colors, cells, or how one of its series is plotted. False when
+    /// what it plots can't be that kind of chart, which leaves it as it was.
+    pub fn set_chart(&mut self, sheet: usize, index: usize, patch: &ChartPatch) -> bool {
+        let Some(old) = self.sheets().get(sheet).and_then(|s| s.charts.get(index)).cloned() else { return false };
         let mut chart = old.clone();
-        if let Some(k) = patch.kind {
-            if k != ChartKind::Other && !(k == ChartKind::Scatter && chart.pivot.is_some()) {
-                // Scatter charts plot x against y; other kinds take x back as categories.
-                chart.kind = k;
-                if !k.has_axes() || k == ChartKind::Scatter {
-                    chart.grouping = ChartGrouping::Standard;
-                }
-                if !k.has_axes() && chart.legend.is_none() {
-                    chart.legend = Some(LegendPosition::Bottom);
-                }
-            }
+        let kind = patch.kind.filter(|k| *k != ChartKind::Other);
+        // As in Excel, one of a PivotTable has rows and columns, not points or prices.
+        if chart.pivot.is_some() && matches!(kind, Some(ChartKind::Scatter | ChartKind::Bubble | ChartKind::Stock)) {
+            return false;
         }
-        if let Some(g) = patch.grouping {
-            chart.grouping = g;
+        if let Some(t) = &patch.second_title {
+            chart.second_title = (!t.trim().is_empty()).then(|| t.trim().to_string());
         }
         if let Some(t) = &patch.title {
             chart.title = (!t.trim().is_empty()).then(|| t.trim().to_string());
@@ -875,42 +1244,50 @@ impl SheetsView {
                 }
             }
         }
+        if let Some(p) = &patch.series {
+            let Some(was) = old.series.get(p.index) else { return false };
+            let name = self.sheets()[sheet].name.clone();
+            if let Some(trends) = &p.trends {
+                chart.series[p.index].trends = trends.iter().map(settled_trend).collect();
+            }
+            if let Some(errors) = &p.errors {
+                chart.series[p.index].errors = settled_errors(errors, &was.errors, &name);
+            }
+        }
+        // The kind that decides how cells are read: x values go with points alone.
+        let (reads, read) = (reads_as(if patch.combine { ChartKind::Column } else { kind.unwrap_or(old.kind) }), reads_as(old.kind));
+        let layout =
+            if patch.combine { ChartKind::Column } else { kind.unwrap_or(if is_stock(&old) { ChartKind::Stock } else { old.kind }) };
         if let Some(r) = &patch.range {
             let name = self.sheets()[sheet].name.clone();
             let text = r.trim().trim_start_matches('=');
             let parsed = if text.contains('!') { parse_ref(text) } else { Range::parse(&text.replace('$', "")).map(|r| (name.clone(), r)) };
             if let Some((sheet_name, range)) = parsed {
                 if let Some(data_sheet) = self.sheets().iter().position(|s| s.name.eq_ignore_ascii_case(&sheet_name)) {
-                    if let Some((series, _)) = self.series_for(data_sheet, range, chart.kind) {
+                    if let Some((series, _)) = self.series_for(data_sheet, range, layout) {
                         // It plots cells of someone's own choice now, not a PivotTable's.
                         chart.pivot = None;
-                        // Colors stay with the series' places.
-                        let colors: Vec<_> = chart.series.iter().map(|s| s.color.clone()).collect();
-                        chart.series = series;
-                        for (s, c) in chart.series.iter_mut().zip(colors) {
-                            s.color = c;
-                        }
+                        replace_series(&mut chart, series);
                     }
                 }
             }
-        } else if patch.kind.is_some_and(|k| (k == ChartKind::Scatter) != (old.kind == ChartKind::Scatter)) {
-            // Between scatter and the rest, x values and categories trade places: plot the same cells again.
-            if let Some((data_sheet, range)) =
-                data_block(&old).and_then(|(n, r)| Some((self.sheets().iter().position(|s| s.name.eq_ignore_ascii_case(&n))?, r)))
-            {
-                if let Some((series, _)) = self.series_for(data_sheet, range, chart.kind) {
-                    let colors: Vec<_> = chart.series.iter().map(|s| s.color.clone()).collect();
-                    chart.series = series;
-                    for (s, c) in chart.series.iter_mut().zip(colors) {
-                        s.color = c;
-                    }
-                }
+        } else if reads != read {
+            // Between points and the rest, x values and categories trade places: plot the same cells again.
+            let block = data_block(&old).and_then(|(n, r)| Some((self.sheets().iter().position(|s| s.name.eq_ignore_ascii_case(&n))?, r)));
+            let series = block.and_then(|(data_sheet, range)| self.series_for(data_sheet, range, layout));
+            match series {
+                Some((series, _)) => replace_series(&mut chart, series),
+                // Without sizes there are no bubbles.
+                None if reads == reads_as(ChartKind::Bubble) => return false,
+                None => {}
             }
         }
-        if chart == old {
-            return;
+        let patch = &ChartPatch { kind, ..patch.clone() };
+        let Some(chart) = plotted(chart, patch) else { return false };
+        if chart != old {
+            self.change_charts(sheet, |charts| charts[index] = chart);
         }
-        self.change_charts(sheet, |charts| charts[index] = chart);
+        true
     }
 
     /// Moves or resizes a chart to a box in grid pixels.
@@ -970,14 +1347,17 @@ impl SheetsView {
         let header = r1 > r0 && (c0..=c1).all(|c| !number(r0, c) || date(r0, c)) && (c0..=c1).any(|c| text(r0, c) || date(r0, c));
         let dr0 = if header { r0 + 1 } else { r0 };
         let labels = c1 > c0 && (dr0..=r1).all(|r| !number(r, c0) || date(r, c0)) && (dr0..=r1).any(|r| text(r, c0) || date(r, c0))
-            || (c1 > c0 && header && s.value(CellRef::new(r0, c0)).is_empty() && kind != ChartKind::Scatter);
+            || (c1 > c0 && header && s.value(CellRef::new(r0, c0)).is_empty() && !kind.has_x());
         let dc0 = if labels { c0 + 1 } else { c0 };
         if dr0 > r1 || dc0 > c1 {
             return None;
         }
         let name = &s.name;
         let block = |a: (u32, u32), b: (u32, u32)| make_ref(name, Range { start: CellRef::new(a.0, a.1), end: CellRef::new(b.0, b.1) });
-        let by_cols = (r1 - dr0 + 1) >= (c1 - dc0 + 1) || kind == ChartKind::Scatter;
+        let (rows, cols) = (r1 - dr0 + 1, c1 - dc0 + 1);
+        // A stock chart's prices are in columns when there are as many as it takes, however few the days.
+        let prices = kind == ChartKind::Stock && (3..=5).contains(&cols);
+        let by_cols = kind.has_x() || prices || rows >= cols;
         let mut series = Vec::new();
         if by_cols {
             for c in dc0..=c1 {
@@ -1000,11 +1380,26 @@ impl SheetsView {
                 });
             }
         }
-        // A scatter chart's first column of numbers is x.
-        if kind == ChartKind::Scatter && series.len() > 1 && series[0].categories.is_none() {
+        // A scatter chart's first column of numbers is x. So is a bubble chart's, whose others are y and size in turn.
+        let own_x = match kind {
+            ChartKind::Scatter => series.len() > 1,
+            ChartKind::Bubble => series.len() % 2 == 1,
+            _ => false,
+        };
+        // Names beside a bubble's three numbers aren't any of them.
+        if own_x && (kind == ChartKind::Bubble || series[0].categories.is_none()) {
             let x = series.remove(0);
             for s in &mut series {
                 s.categories = Some(x.values.clone());
+            }
+        }
+        if kind == ChartKind::Bubble {
+            let mut columns = std::mem::take(&mut series).into_iter();
+            while let (Some(y), Some(size)) = (columns.next(), columns.next()) {
+                series.push(ChartSeries { sizes: Some(size.values), ..y });
+            }
+            if series.is_empty() {
+                return None;
             }
         }
         let title = match series.as_slice() {
@@ -1048,11 +1443,77 @@ fn current_region(s: &Sheet, at: CellRef) -> Range {
     Range { start: CellRef::new(r0, c0), end: CellRef::new(r1, c1) }
 }
 
+/// A trendline as it can be: a color as one, and numbers in range.
+fn settled_trend(t: &Trendline) -> Trendline {
+    // A moving average only goes over the points, and has no equation.
+    let fitted = t.kind != TrendKind::MovingAverage;
+    let past = |v: Option<f64>| v.filter(|v| fitted && v.is_finite() && *v > 0.0);
+    Trendline {
+        order: match t.kind {
+            TrendKind::Polynomial => Some(t.order.unwrap_or(2).clamp(2, 6)),
+            TrendKind::MovingAverage => Some(t.order.unwrap_or(2).clamp(2, 255)),
+            _ => None,
+        },
+        name: t.name.as_ref().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()),
+        forward: past(t.forward),
+        backward: past(t.backward),
+        intercept: t
+            .intercept
+            .filter(|v| v.is_finite() && matches!(t.kind, TrendKind::Linear | TrendKind::Exponential | TrendKind::Polynomial)),
+        equation: t.equation && fitted,
+        r_squared: t.r_squared && fitted,
+        color: own_color(t.color.as_deref()),
+        ..t.clone()
+    }
+}
+
+/// `RRGGBB`, or the theme's name for one.
+fn own_color(color: Option<&str>) -> Option<String> {
+    let color = color?.trim().trim_start_matches('#');
+    let hex = color.len() == 6 && color.chars().all(|c| c.is_ascii_hexdigit());
+    let named = !hex && (4..=8).contains(&color.len()) && color.chars().all(|c| c.is_ascii_alphanumeric());
+    (hex || named).then(|| if hex { color.to_ascii_uppercase() } else { color.to_string() })
+}
+
+/// Error bars as they can be, one for each axis, with cells of `sheet` where they name no other. `was` are the ones
+/// they take the place of, whose amounts can be in the file alone.
+fn settled_errors(errors: &[ErrorBars], was: &[ErrorBars], sheet: &str) -> Vec<ErrorBars> {
+    let mut out: Vec<ErrorBars> = Vec::new();
+    for e in errors {
+        if out.iter().any(|o| o.x == e.x) {
+            continue;
+        }
+        let old = was.iter().find(|w| w.x == e.x && w.amount == ErrorAmount::Custom);
+        // Cells someone typed, and what the file noted for them if they're the ones it had.
+        let cells = |f: &Option<String>, had: Option<(&Option<String>, &Vec<Option<f64>>)>| {
+            if e.amount != ErrorAmount::Custom {
+                return Default::default();
+            }
+            let text = f.as_deref().unwrap_or("").trim().trim_start_matches('=');
+            let named =
+                if text.contains('!') { parse_ref(text) } else { Range::parse(&text.replace('$', "")).map(|r| (sheet.to_string(), r)) };
+            let f = named.map(|(name, r)| make_ref(&name, r));
+            let noted = had.filter(|(o, _)| **o == f).map(|(_, noted)| noted.clone()).unwrap_or_default();
+            (f, noted)
+        };
+        let (plus, plus_cache) = cells(&e.plus, old.map(|o| (&o.plus, &o.plus_cache)));
+        let (minus, minus_cache) = cells(&e.minus, old.map(|o| (&o.minus, &o.minus_cache)));
+        let set = matches!(e.amount, ErrorAmount::Fixed | ErrorAmount::Percent | ErrorAmount::Deviation) && e.value.is_finite();
+        let value = if set { e.value.abs() } else { 0.0 };
+        out.push(ErrorBars { value, plus, plus_cache, minus, minus_cache, color: own_color(e.color.as_deref()), ..e.clone() });
+    }
+    out
+}
+
 /// The one block a chart's references cover, with its sheet's name.
 fn data_block(c: &Chart) -> Option<(String, Range)> {
     let mut sheet: Option<String> = None;
     let mut out: Option<Range> = None;
-    let refs = c.series.iter().flat_map(|s| [s.name_ref.as_deref(), s.categories.as_deref(), Some(s.values.as_str())]).flatten();
+    let refs = c
+        .series
+        .iter()
+        .flat_map(|s| [s.name_ref.as_deref(), s.categories.as_deref(), Some(s.values.as_str()), s.sizes.as_deref()])
+        .flatten();
     for f in refs {
         let (name, r) = parse_ref(f)?;
         match &sheet {
