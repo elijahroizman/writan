@@ -69,6 +69,15 @@ try {
   check('a picture, in tiles and partly clear', now.fill.tile?.width === 100 && now.fill.alpha === 60, JSON.stringify(now.fill))
   if (shots) await shot(page, `${shots}/fill-picture.png`, section(fill))
 
+  await page.locator('.section-title', { hasText: '3-D' }).click()
+  await choose('3-D', 'Bevel', 'Angle')
+  await choose('3-D', 'Rotation', 'Isometric: left down')
+  await type('3-D', 'Depth', 24)
+  await choose('3-D', 'Material', 'Metal')
+  now = await looks()
+  check('a shape in three dimensions', now.solid.bevel.kind === 'angle' && now.solid.rotation.join() === '35,45,0' && now.solid.depth === 24 && now.solid.material === 'metal', JSON.stringify(now.solid))
+  if (shots) await shot(page, `${shots}/solid.png`, section('3-D'))
+
   await run({ cmd: 'insertShape', preset: 'line' })
   await choose('Line', 'End', 'Stealth arrow')
   await section('Line').locator('select').filter({ hasText: 'Round dots' }).selectOption({ label: 'Dashes' })

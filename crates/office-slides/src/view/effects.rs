@@ -180,7 +180,12 @@ impl Effects {
         let mut out = Vec::new();
         if BUILDS && builds && !filled {
             let around = Effects { shadow: self.shadow.clone(), glow: self.glow, ..Default::default() };
-            for build in &mut text {
+            // On a shape turned in 3-D they're in a layer.
+            let groups = match &mut text[..] {
+                [Item::Layer(l)] => &mut l.items[..],
+                groups => groups,
+            };
+            for build in groups {
                 let Item::Group { x, y, items, .. } = build else { continue };
                 let (x, y) = (*x, *y);
                 let mut lines = std::mem::take(items);
@@ -290,7 +295,7 @@ fn plain(m: [f64; 6]) -> Option<[f64; 6]> {
 }
 
 /// Items in a layer just big enough for them.
-fn layer(items: Vec<Item>, size: &dyn Fn(u32) -> f64, look: Layer) -> Option<Item> {
+pub(super) fn layer(items: Vec<Item>, size: &dyn Fn(u32) -> f64, look: Layer) -> Option<Item> {
     Some(layer_in(extent(&items, size)?, items, look))
 }
 
@@ -527,7 +532,7 @@ fn solidity(items: &[Item]) -> f64 {
 }
 
 /// The outlines of everything filled.
-fn covering(items: &[Item]) -> String {
+pub(super) fn covering(items: &[Item]) -> String {
     items
         .iter()
         .filter_map(|i| match i {

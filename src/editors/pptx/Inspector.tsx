@@ -78,7 +78,8 @@ import { LinkedExcelSection } from '../../links/LinkedExcelSection'
 import type { ExcelLink, ExcelLinksController } from '../../links/excelLinks'
 import { MathInspectorSection } from '../../math/MathInspectorSection'
 import { CHART_KINDS, pasted, tableOf, withoutRow, withRow, withSeries, type DataCell } from './chartKinds'
-import { EffectFields, FillFields, LineFields } from '../shapes/LookFields'
+import { EffectFields, FillFields, LineFields, SolidFields } from '../shapes/LookFields'
+import { isSolid } from '../shapes/looks'
 import { ShapeMenu } from '../shapes/ShapeMenu'
 import { ACTION_BUTTONS, LINES, SHAPE_GROUPS } from '../shapes/shapes'
 import type { AnimatingProps } from './animations/rows'
@@ -801,7 +802,7 @@ const LooksSections = memo(function LooksSections({ engine, elements }: { engine
   const lines = elements.every((el) => el.type === 'connector')
   // What has ends for an arrowhead.
   const ends = elements.some((el) => el.type === 'connector' || /^arc$|brac/i.test(el.preset ?? ''))
-  const { effects } = looks
+  const { effects, solid } = looks
   return (
     <>
       <Section title={lines ? 'Line' : 'Fill & line'} actions={elements.length > 1 ? <Count n={elements.length} /> : undefined}>
@@ -820,6 +821,11 @@ const LooksSections = memo(function LooksSections({ engine, elements }: { engine
       <Section title="Effects" collapsible defaultOpen={!!effects && Object.values(effects).some(Boolean)}>
         <EffectFields look={effects} accent={accent} onChange={(effects) => run({ effects })} />
       </Section>
+      {!lines && (
+        <Section title="3-D" collapsible defaultOpen={!!solid && isSolid(solid)}>
+          <SolidFields look={solid} accent={accent} onChange={(solid) => run({ solid })} />
+        </Section>
+      )}
     </>
   )
 })
