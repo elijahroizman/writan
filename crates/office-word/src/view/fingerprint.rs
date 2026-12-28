@@ -4,6 +4,7 @@
 use std::hash::Hash;
 
 use office_core::model::{Inline, LineSpacing, ParaProps, Paragraph, RunProps};
+use office_core::xml::{Element, Node};
 pub use office_engine::Fnv;
 
 pub fn run_props(h: &mut Fnv, r: &RunProps) {
@@ -27,7 +28,8 @@ pub fn para_props(h: &mut Fnv, p: &ParaProps) {
 }
 
 /// What a paragraph says: its properties, its content (text, formatting, links, objects) and the
-/// markup it came from. Raw markup counts by its identity: it's replaced, never changed in place.
+/// markup it came from. That counts by its identity, as it's replaced and never changed in place. Raw markup
+/// counts by what it says as far as [`RAW`] goes: what replaces it can end up where it was in memory.
 pub fn paragraph(h: &mut Fnv, p: &Paragraph) {
     para_props(h, &p.props);
     match &p.mark {
@@ -48,7 +50,32 @@ pub fn paragraph(h: &mut Fnv, p: &Paragraph) {
             }
             Inline::Break { kind, origin } => (1u8, *kind as u8, origin.id()).hash(h),
             Inline::Image(img) => (2u8, &img.media, img.width.0, img.height.0, img.origin.id()).hash(h),
-            Inline::Raw { xml } => (3u8, &xml.local, xml.children.as_ptr() as usize, xml.children.len(), xml.attrs.len()).hash(h),
+            Inline::Raw { xml } => {
+                3u8.hash(h);
+                raw(h, xml, &mut { RAW });
+            }
+        }
+    }
+}
+
+/// How many elements of a piece of raw markup are read: all of a field's or a tracked change's few runs, and not
+/// all of a drawing's many.
+const RAW: usize = 64;
+
+fn raw(h: &mut Fnv, e: &Element, left: &mut usize) {
+    (&e.local, e.children.as_ptr() as usize, e.children.len()).hash(h);
+    if *left == 0 {
+        return e.attrs.len().hash(h);
+    }
+    *left -= 1;
+    for a in &e.attrs {
+        a.value.hash(h);
+    }
+    for n in &e.children {
+        match n {
+            Node::Element(e) => raw(h, e, left),
+            Node::Text(t) => t.hash(h),
+            _ => {}
         }
     }
 }

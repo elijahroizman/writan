@@ -927,7 +927,28 @@ impl WordView {
     /// Deletes `sel` in the current story. In a note its own mark can't be deleted, so the
     /// range is cut around each covered mark and the caret lands after any kept at the cut.
     pub(super) fn delete_sel(&mut self, sel: &Selection) -> Edit {
-        self.delete_sel_to(sel, true)
+        self.delete_sel_to(&self.with_whole_fields(sel), true)
+    }
+
+    /// `sel` with the fields at its ends that it would leave in pieces.
+    fn with_whole_fields(&self, sel: &Selection) -> Selection {
+        let (mut from, mut to) = sel.ordered();
+        let blocks = self.blocks(self.story);
+        let one = from.path == to.path;
+        if let Some(p) = pos::para(blocks, &from.path).filter(|_| from != to) {
+            let (a, b) = super::fields::whole_fields(p, from.offset, if one { to.offset } else { text::len(p) });
+            from.offset = a;
+            if one {
+                to.offset = b;
+            }
+        }
+        if let Some(p) = pos::para(blocks, &to.path).filter(|_| !one) {
+            to.offset = super::fields::whole_fields(p, 0, to.offset).1;
+        }
+        if (&from, &to) == (&sel.anchor, &sel.focus) || (&from, &to) == (&sel.focus, &sel.anchor) {
+            return sel.clone();
+        }
+        Selection { anchor: from, focus: to }
     }
 
     /// [`Self::delete_sel`]; with tracking on, the text is marked deleted and the caret goes to
@@ -1050,7 +1071,12 @@ impl WordView {
     /// Deletes `sel` with [`Self::delete_sel`], then runs `op` on the story's blocks at the
     /// resulting caret and folds its edit in.
     pub(super) fn replace_sel(&mut self, sel: &Selection, op: impl FnOnce(&mut Vec<Block>, &Selection) -> Edit) -> Edit {
-        let mut e = self.delete_sel(sel);
+        self.replace_exactly(&self.with_whole_fields(sel), op)
+    }
+
+    /// [`Self::replace_sel`] for `sel` as it is, though it's all that a field says.
+    pub(super) fn replace_exactly(&mut self, sel: &Selection, op: impl FnOnce(&mut Vec<Block>, &Selection) -> Edit) -> Edit {
+        let mut e = self.delete_sel_to(sel, true);
         let at = e.selection.as_ref().map(|s| s.focus.clone()).unwrap_or_else(|| sel.focus.clone());
         let mut e2 = op(self.blocks_mut(self.story), &Selection::caret(at.clone()));
         e.splices.append(&mut e2.splices);
@@ -1102,7 +1128,7 @@ impl WordView {
                     return self.table_op(TableOp::Delete);
                 }
             }
-            let e = self.delete_sel_to(&sel, forward);
+            let e = self.delete_sel_to(&self.with_whole_fields(&sel), forward);
             self.apply_nonempty(e, None);
             return;
         }
@@ -1110,6 +1136,11 @@ impl WordView {
         // A floating drawing's anchor doesn't show in the text: like Word, delete past it.
         if let Some(p) = pos::para(self.blocks(self.story), &at.path) {
             at.offset = super::drawings::past_anchors(p, at.offset, forward);
+            // Neither do a field's marks and bookmarks. (A form field goes whole, from outside it.)
+            let past = Pos::new(at.path.clone(), super::fields::past_marks(p, at.offset, forward));
+            if self.off_field(past.clone(), forward) == past {
+                at = past;
+            }
         }
         // What to delete, worked out from the story before changing it.
         enum Plan {
@@ -1172,7 +1203,7 @@ impl WordView {
             Plan::Range(other) if other != at => {
                 let other = self.off_field(other, forward);
                 let range = Selection { anchor: at, focus: other };
-                let e = self.delete_sel_to(&range, forward);
+                let e = self.delete_sel_to(&self.with_whole_fields(&range), forward);
                 self.apply_nonempty(e, if word { None } else { Some("deleting") });
             }
             _ => {}
@@ -2054,26 +2085,43 @@ impl WordView {
                     .map(|(_, &span)| span)
                     .collect();
                 let live = |a: usize, b: usize| !deleted.iter().any(|&(da, db)| (da as usize) < b && a < db as usize);
+                // "Figure 1" has a field's marks in it, which don't show.
+                let mut cuts: Vec<(usize, u32)> = Vec::new();
+                let mut shown = std::borrow::Cow::Borrowed(flat.text.as_str());
+                if p.content.iter().any(super::fields::is_mark) {
+                    let mut text = String::new();
+                    for (inline, &(a, b)) in p.content.iter().zip(&flat.spans) {
+                        if super::fields::is_mark(inline) {
+                            cuts.push((text.len(), b - a));
+                        } else {
+                            text.push_str(&flat.text[a as usize..b as usize]);
+                        }
+                    }
+                    shown = text.into();
+                }
+                let whole = |at: usize, end: bool| {
+                    at + cuts.iter().take_while(|c| if end { c.0 < at } else { c.0 <= at }).map(|c| c.1 as usize).sum::<usize>()
+                };
                 let word = |a: usize, b: usize| {
-                    let before = flat.text[..a].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
-                    let after = flat.text[b..].chars().next().is_none_or(|c| !c.is_alphanumeric());
+                    let before = shown[..a].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+                    let after = shown[b..].chars().next().is_none_or(|c| !c.is_alphanumeric());
                     before && after
                 };
                 let mut done = 0;
                 let mut check = |a: usize, b: usize| {
-                    if a >= done && live(a, b) && (!whole_word || word(a, b)) {
-                        out.push((path.clone(), a as u32, b as u32));
+                    if a >= done && (!whole_word || word(a, b)) && live(whole(a, false), whole(b, true)) {
+                        out.push((path.clone(), whole(a, false) as u32, whole(b, true) as u32));
                         done = b;
                     }
                 };
-                if match_case || query.is_ascii() && flat.text.is_ascii() {
-                    for (a, t) in flat.text.as_bytes().windows(q.len()).enumerate() {
+                if match_case || query.is_ascii() && shown.is_ascii() {
+                    for (a, t) in shown.as_bytes().windows(q.len()).enumerate() {
                         if if match_case { t == q } else { t.eq_ignore_ascii_case(q) } {
                             check(a, a + q.len());
                         }
                     }
                 } else {
-                    for (a, b) in text::find_ci(&flat.text, query) {
+                    for (a, b) in text::find_ci(&shown, query) {
                         check(a, b);
                     }
                 }

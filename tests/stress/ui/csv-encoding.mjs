@@ -38,7 +38,7 @@ try {
   await picker.selectOption('windows-1252')
   const dialog = page.locator('[role="dialog"], [role="alertdialog"]')
   await dialog.getByText('can’t hold some of what you typed').waitFor()
-  await dialog.getByRole('button', { name: 'OK' }).click()
+  await dialog.getByRole('button', { name: 'OK', exact: true }).click()
   check('what the encoding can’t hold keeps it from being read again', (await cell(2, 0)) === '😀' && (await picker.inputValue()) === 'shift_jis')
 
 } finally { await done(browser, logs) }

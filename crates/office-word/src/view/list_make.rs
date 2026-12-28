@@ -345,7 +345,7 @@ impl WordView {
         let levels = levels.collect();
         let caret = pos::para(self.blocks(StoryId::Body), &self.sel.ordered().0.path)?;
         let all = crate::paragraphs(&self.doc);
-        let places = w.numbering.places(all.iter().map(|p| crate::list_of(&self.doc, p)));
+        let places = w.numbering.places(all.iter().map(|p| crate::counted(p, crate::list_of(&self.doc, p))));
         let here = all.iter().position(|p| std::ptr::eq(*p, caret)).and_then(|i| places.into_iter().nth(i)?);
         let number = here.map_or(1, |p| p.counts[level as usize]);
         Some(ListLook { level, number, levels, style: self.list_style_of(&abs), pictures: self.bullet_pictures() })

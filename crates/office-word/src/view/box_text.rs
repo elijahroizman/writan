@@ -149,6 +149,19 @@ fn text_places(xml: &Element, nth: usize, text: usize) -> Vec<Vec<usize>> {
     out
 }
 
+/// The texts of the boxes in an inline's markup, in the version Word goes by: which of its drawings each is in,
+/// and which of that one's texts it is.
+pub(super) fn boxes_in(xml: &Element) -> Vec<(usize, usize, &Element)> {
+    let mut out = Vec::new();
+    for (nth, place) in places_in(xml).into_iter().enumerate() {
+        let Some(drawing) = at_ref(xml, &place.at) else { continue };
+        let mut found = Vec::new();
+        texts(drawing, &mut Vec::new(), &mut found);
+        out.extend(found.into_iter().enumerate().filter_map(|(text, at)| Some((nth, text, at_ref(drawing, &at)?))));
+    }
+    out
+}
+
 /// The text of all the paragraphs in some blocks, one to a line, and where each starts in it.
 fn all_text(blocks: &[Block]) -> (String, Vec<(Path, usize)>) {
     let mut out = (String::new(), Vec::new());
@@ -214,17 +227,20 @@ impl WordView {
         true
     }
 
-    /// Starts editing a box's text, with the caret at its end.
-    fn open_box(&mut self, place: BoxPlace) -> bool {
-        let known = self.box_places.iter().position(|p| *p == place);
+    /// Reads a box's text, and says which story that is now.
+    pub(super) fn box_story(&mut self, place: &BoxPlace) -> Option<StoryId> {
+        let known = self.box_places.iter().position(|p| p == place);
         let n = known.unwrap_or_else(|| {
             self.box_places.push(place.clone());
             self.box_places.len() - 1
         }) as u32;
-        if !self.read_box(n) {
-            return false;
-        }
-        self.story = StoryId::Box(n);
+        self.read_box(n).then_some(StoryId::Box(n))
+    }
+
+    /// Starts editing a box's text, with the caret at its end.
+    fn open_box(&mut self, place: BoxPlace) -> bool {
+        let Some(story) = self.box_story(&place) else { return false };
+        self.story = story;
         let end = pos::story_end(self.blocks(self.story)).unwrap_or(Pos::start());
         self.set_selection(Selection::caret(end));
         true

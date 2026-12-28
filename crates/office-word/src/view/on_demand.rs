@@ -20,7 +20,9 @@ use super::border_art;
 use super::drawings::Shapes;
 use super::resolve::resolved_latex_spec;
 use super::vml;
-use super::{CellsDraft, LayoutDraft, ListDraft, ParaFormat, StoryId, StyleDraft, TableOp, TableStyleDraft, WordView};
+use super::{
+    CellsDraft, FieldsUpdated, LayoutDraft, ListDraft, ParaFormat, RefDraft, StoryId, StyleDraft, TableOp, TableStyleDraft, WordView,
+};
 
 on_demand! {
     /// The shapes of the SmartArt diagram `data`, which sits in `part`.
@@ -245,6 +247,40 @@ on_demand! {
         view.add_watermark_picture(bytes, kind)
     }
 
+    /// Captions, cross-references, bookmarks and tables of figures, as `draft` (a [`RefDraft`]) says. Says whether it could.
+    fn edit_references(view: &mut WordView, host: &mut dyn Measurer, draft: &Value) -> bool, else false;
+    {
+        let Ok(draft) = serde_json::from_value::<RefDraft>(draft.clone()) else { return false };
+        view.change_references(host, &draft)
+    }
+
+    /// What there is to refer to, and what the caret is in, as JSON.
+    fn read_references(view: &WordView) -> Option<String>, else None;
+    {
+        view.references()
+    }
+
+    /// Brings every field up to date.
+    fn renew_fields(view: &mut WordView, host: &mut dyn Measurer) -> FieldsUpdated, else FieldsUpdated::default();
+    {
+        view.update_fields(host)
+    }
+
+    /// Updates the table of contents in a block of the body, or only its page numbers.
+    fn renew_table(view: &mut WordView, host: &mut dyn Measurer, block: usize, pages: bool) -> FieldsUpdated, else FieldsUpdated::default();
+    {
+        view.update_table(host, block, pages)
+    }
+
+    /// Puts a table of contents in at the caret, or takes the one in a block out. Says whether it could.
+    fn edit_table(view: &mut WordView, host: &mut dyn Measurer, out: Option<usize>) -> bool, else false;
+    {
+        match out {
+            Some(block) => view.remove_table(host, block),
+            None => view.insert_table_of_contents(host),
+        }
+    }
+
     /// Takes the math font. The app sends it once this code is here.
     fn math_font(bytes: Vec<u8>) -> bool, else false;
     {
@@ -343,6 +379,28 @@ pub fn watermark(view: &WordView) -> Option<String> {
 
 pub fn add_watermark_picture(view: &mut WordView, bytes: Vec<u8>, kind: &str) -> Option<String> {
     add_mark(view, bytes, kind)
+}
+
+/// The same for captions, cross-references, bookmarks and fields.
+pub fn change_references(view: &mut WordView, host: &mut dyn Measurer, draft: &Value) -> bool {
+    edit_references(view, host, draft)
+}
+
+pub fn references(view: &WordView) -> Option<String> {
+    read_references(view)
+}
+
+pub fn update_fields(view: &mut WordView, host: &mut dyn Measurer) -> FieldsUpdated {
+    renew_fields(view, host)
+}
+
+pub fn update_contents(view: &mut WordView, host: &mut dyn Measurer, block: usize, pages_only: bool) -> FieldsUpdated {
+    renew_table(view, host, block, pages_only)
+}
+
+/// Puts a table of contents in at the caret, or takes out the one in block `out`.
+pub fn change_contents(view: &mut WordView, host: &mut dyn Measurer, out: Option<usize>) -> bool {
+    edit_table(view, host, out)
 }
 
 /// A quiet box where something is that isn't drawn, or not yet.

@@ -12,7 +12,7 @@ use office_engine::measure::FixedMeasurer;
 use office_engine::pos::{self, Path, Pos, Selection};
 use office_engine::text;
 use office_word::numbering::Numbering;
-use office_word::view::{StoryId, TableOp, Toggle, WordView};
+use office_word::view::{on_demand, StoryId, TableOp, Toggle, WordView};
 use office_word::{ListKind, NoteKind, StoryKind, Words};
 use proptest::prelude::*;
 use serde_json::{json, Value};
@@ -296,6 +296,8 @@ enum Act {
     AddNote(bool),
     /// Puts a table of contents in, updates every field, or updates or removes the first table.
     Contents(u8),
+    /// Puts in, changes or takes out a caption, cross-reference, bookmark or table of figures.
+    Refer(u8, prop::sample::Index),
     /// Copies the selection and pastes it at its end.
     Double,
     Exit,
@@ -327,6 +329,7 @@ fn act() -> impl Strategy<Value = Act> {
         1 => Just(Act::Note),
         2 => any::<bool>().prop_map(Act::AddNote),
         3 => (0u8..5).prop_map(Act::Contents),
+        5 => (0u8..10, index()).prop_map(|(k, i)| Act::Refer(k, i)),
         1 => Just(Act::Double),
         1 => Just(Act::Exit),
         1 => Just(Act::Marks),
@@ -390,6 +393,29 @@ fn apply(v: &mut WordView, a: &Act) {
                     let _ = blocks.into_iter().any(|b| v.remove_table(&mut host, b));
                 }
             }
+        }
+        Act::Refer(kind, which) => {
+            let there: Value = on_demand::references(v).map_or(Value::Null, |r| serde_json::from_str(&r).unwrap());
+            let all: Vec<&Value> = there.as_object().unwrap().values().filter_map(Value::as_array).flatten().collect();
+            let captions = all.iter().filter_map(|l| l["captions"].as_array()).flatten();
+            let to: Vec<&Value> = all.iter().filter(|i| i["to"].is_object()).copied().chain(captions).collect();
+            let to = if to.is_empty() { &Value::Null } else { &to[which.index(to.len())]["to"] };
+            let draft = match kind {
+                0 => json!({ "do": "caption", "label": "Figure", "text": "one" }),
+                1 => {
+                    json!({ "do": "caption", "label": "Table", "above": true, "numbers": { "format": "upperRoman", "chapter": 1, "between": "-" } })
+                }
+                2 => json!({ "do": "caption", "label": "Figure", "text": "two", "bare": true, "change": true }),
+                3 => json!({ "do": "removeCaption" }),
+                4 | 5 => {
+                    json!({ "do": "reference", "to": to, "part": "label", "show": if *kind == 4 { "text" } else { "page" }, "link": true })
+                }
+                6 => json!({ "do": "reference", "to": to, "show": "place", "change": true }),
+                7 => json!({ "do": "bookmark", "name": "Here" }),
+                8 => json!({ "do": "removeBookmark", "name": "Here" }),
+                _ => json!({ "do": "figures", "label": "Figure" }),
+            };
+            on_demand::change_references(v, &mut host, &draft);
         }
         Act::Double => {
             let (text, json) = v.copy();

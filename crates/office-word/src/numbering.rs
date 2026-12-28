@@ -12,6 +12,9 @@ use office_core::symbols;
 use office_core::xml::{ns, Element, Node, XmlDoc};
 use serde::{Deserialize, Serialize};
 
+/// On a paragraph's level: it's deleted, with tracking on, so the ones after it are counted without it.
+pub(crate) const GONE: u8 = 0x80;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Level {
@@ -93,7 +96,7 @@ impl Numbering {
     pub fn labels(&self, paragraphs: impl IntoIterator<Item = Option<(String, u8)>>) -> Vec<Option<String>> {
         let mut out = Vec::new();
         self.count(&mut paragraphs.into_iter(), &mut |place| {
-            out.push(place.map(|(_, _, levels, level, counts)| label(levels, level, counts)));
+            out.push(place.map(|(_, _, levels, level, counts, _)| label(levels, level, counts)));
         });
         out
     }
@@ -102,13 +105,21 @@ impl Numbering {
     pub fn places(&self, paragraphs: impl IntoIterator<Item = Option<(String, u8)>>) -> Vec<Option<Place>> {
         let mut out = Vec::new();
         self.count(&mut paragraphs.into_iter(), &mut |place| {
-            out.push(place.map(|(num, list, _, level, counts)| Place { num: num.into(), list: list.into(), level, counts: *counts }));
+            let own = |(num, list, _, level, counts, under): Counted| Place {
+                num: num.into(),
+                list: list.into(),
+                level,
+                counts: *counts,
+                under: *under,
+            };
+            out.push(place.map(own));
         });
         out
     }
 
     /// A paragraph's number in its parts, each with its level: its own label, after the labels of
-    /// the levels it's in that its own doesn't name. Clause (a) of 6.1 has "6.1" and "(a)".
+    /// the levels it's in that its own doesn't name. Clause (a) of 6.1 has "6.1" and "(a)". A level nothing
+    /// is at between them is left out.
     /// `None` when one of them has a kind of number that isn't worked out here.
     pub fn parts(&self, place: &Place) -> Option<Vec<(usize, String)>> {
         let levels = self.levels(&place.num)?;
@@ -119,13 +130,14 @@ impl Numbering {
         let mut out = Vec::new();
         let mut level = place.level;
         loop {
-            if !known(level) {
+            let used = place.under[level].is_some();
+            if used && !known(level) {
                 return None;
             }
-            if levels[level].format != "bullet" {
+            if used && levels[level].format != "bullet" {
                 out.insert(0, (level, label(levels, level, &place.counts)));
             }
-            let named = (0..level).find(|l| levels[level].text.contains(&format!("%{}", l + 1))).unwrap_or(level);
+            let named = (0..level).find(|l| used && levels[level].text.contains(&format!("%{}", l + 1))).unwrap_or(level);
             if named == 0 {
                 return Some(out);
             }
@@ -139,7 +151,9 @@ impl Numbering {
         // Counters by abstract definition, since lists sharing one count together.
         let mut counters: HashMap<String, [Option<u32>; 9]> = HashMap::new();
         let mut started: HashMap<String, bool> = HashMap::new();
-        for p in paragraphs {
+        // The last paragraph at each level of each.
+        let mut last: HashMap<String, [Option<usize>; 9]> = HashMap::new();
+        for (nth, p) in paragraphs.enumerate() {
             let Some((num, level)) = p.filter(|(n, _)| n != "0") else {
                 f(None);
                 continue;
@@ -152,7 +166,9 @@ impl Numbering {
                 f(None);
                 continue;
             };
-            let level = (level as usize).min(8);
+            let gone = level & GONE != 0;
+            let level = ((level & !GONE) as usize).min(8);
+            let before = gone.then(|| (counters.get(abs).copied(), last.get(abs).copied(), started.contains_key(&num)));
             let first_use = !started.insert(num.clone(), true).unwrap_or(false);
             let c = counters.entry(abs.clone()).or_insert([None; 9]);
             // A num with start overrides starts those levels again the first time it's used. The
@@ -166,6 +182,13 @@ impl Numbering {
             }
             let start = |l: usize| overrides.get(&(l as u8)).copied().unwrap_or(levels[l].start);
             c[level] = Some(c[level].map(|n| n.saturating_add(1)).unwrap_or(start(level)));
+            // A level above that nothing is at has had its first number all the same: the next there is 1.02.
+            for (l, counter) in c.iter_mut().enumerate().take(level) {
+                counter.get_or_insert(start(l));
+            }
+            let under = last.entry(abs.clone()).or_default();
+            under[level] = Some(nth);
+            under[level + 1..].fill(None);
             for (l, counter) in c.iter_mut().enumerate().skip(level + 1) {
                 if levels[l].restart.is_some_and(|restart| level as u8 <= restart) {
                     *counter = None;
@@ -175,7 +198,14 @@ impl Numbering {
             for l in 0..=level {
                 counts[l] = c[l].unwrap_or(start(l));
             }
-            f(Some((&num, abs, levels, level, &counts)));
+            f(Some((&num, abs, levels, level, &counts, under)));
+            if let Some((counts, under, used)) = before {
+                counters.insert(abs.clone(), counts.unwrap_or_default());
+                last.insert(abs.clone(), under.unwrap_or_default());
+                if !used {
+                    started.remove(&num);
+                }
+            }
         }
     }
 }
@@ -188,7 +218,7 @@ pub(crate) fn definition<'a>(root: &'a Element, list: &'a Element) -> &'a Elemen
     root.children_named(ns::W, "abstractNum").find(defines).unwrap_or(list)
 }
 
-type Counted<'a> = (&'a str, &'a str, &'a [Level], usize, &'a [u32; 9]);
+type Counted<'a> = (&'a str, &'a str, &'a [Level], usize, &'a [u32; 9], &'a [Option<usize>; 9]);
 
 /// The number formats [`format_number`] writes as Word does. It gives `custom` ones as decimals.
 pub(crate) const FORMATS: [&str; 62] = [
@@ -265,6 +295,9 @@ pub struct Place {
     pub level: usize,
     /// Its number at each level down to its own.
     pub counts: [u32; 9],
+    /// The paragraph it's under at each level down to its own, which is itself, by which one of them all it is.
+    /// `None` for a level nothing is at.
+    pub under: [Option<usize>; 9],
 }
 
 fn label(levels: &[Level], level: usize, counts: &[u32; 9]) -> String {

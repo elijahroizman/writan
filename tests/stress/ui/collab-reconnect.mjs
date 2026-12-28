@@ -73,7 +73,7 @@ try {
   await dropped(b.page, 'reconnect')
   const told = b.page.getByText(/too big to share/)
   check('the guest is told the big one is too big', await told.waitFor({ timeout: 30_000 }).then(() => true, () => false))
-  await b.page.getByRole('button', { name: 'OK' }).click()
+  await b.page.getByRole('button', { name: 'OK', exact: true }).click()
   const small = (sizes) => sizes.length === 1 && sizes[0] === 5000
   const [pa, pb] = [await settled(() => pictures(a.page), small), await settled(() => pictures(b.page), small)]
   check('the small one reaches the host, whole', small(pa), JSON.stringify(pa))
