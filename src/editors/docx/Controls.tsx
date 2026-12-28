@@ -75,7 +75,7 @@ function Fields({ editor, info }: { editor: WordEngine; info: ControlInfo }) {
       {kind === 'date' && <SelectField label="Format" value={info.format || formats[0]} options={formats.map((f) => ({ value: f, label: formatDay(info.date || today(), f, lang) }))} onChange={reformat} />}
       <Checkbox label="Can’t be deleted" checked={info.noDelete} onChange={(noDelete) => set({ noDelete })} />
       <Checkbox label="Contents can’t be edited" checked={info.noEdit} onChange={(noEdit) => set({ noEdit })} />
-      <Button variant="danger" onMouseDown={(e) => e.preventDefault()} onClick={() => (run({ do: 'remove' }), editor.focus())}>
+      <Button variant="danger" disabled={info.noDelete} onMouseDown={(e) => e.preventDefault()} onClick={() => (run({ do: 'remove' }), editor.focus())}>
         <Trash2 size={14} /> Remove control
       </Button>
     </Section>

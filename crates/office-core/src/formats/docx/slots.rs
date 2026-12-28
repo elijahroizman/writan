@@ -361,9 +361,8 @@ struct Came {
 /// Lets go of what a control's content is copied from. Word would put that back over the edit when
 /// it opens the file, or take the edit for the control's prompt.
 pub(super) fn unbind(control: &mut Element) {
+    super::controls::unbind(control);
     if let Some(pr) = control.child_mut(ns::W, "sdtPr") {
-        pr.remove_children(ns::W, "dataBinding");
-        pr.remove_children(W15, "dataBinding");
         pr.remove_children(ns::W, "showingPlcHdr");
     }
 }

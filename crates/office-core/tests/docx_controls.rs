@@ -113,3 +113,17 @@ fn a_mark_that_was_sent_reads_the_same() {
     let sent = el.to_xml_string();
     assert_eq!(office_core::xml::parse_element(&sent).unwrap().to_xml_string(), sent);
 }
+
+#[test]
+fn a_check_box_says_what_its_markup_is_wherever_it_is() {
+    let check = r#"<w14:checkbox><w14:checked w14:val="0"/></w14:checkbox>"#;
+    for case in
+        [p(&sdt(check, &r("x"))), format!("<w:tbl><w:tblPr/><w:tr>{}</w:tr></w:tbl>", sdt(check, &format!("<w:tc>{}</w:tc>", p(&r("x")))))]
+    {
+        let xml =
+            office_core::xml::parse_element(&format!(r#"<w:hdr xmlns:w="{}" xmlns:w14="{}">{case}</w:hdr>"#, ns::W, ns::W14)).unwrap();
+        let mut root = Element { attrs: Vec::new(), ..xml };
+        office_core::formats::docx::declare_para_ids(&mut root);
+        assert_eq!(root.attr_ns(ns::MC, "Ignorable"), Some("w14"), "{case}");
+    }
+}

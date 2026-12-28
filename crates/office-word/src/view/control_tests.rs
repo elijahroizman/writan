@@ -214,6 +214,8 @@ fn every_kind_is_made_filled_changed_and_taken_away() {
     caret(&mut again, &[0], "Pick");
     assert!(run(&mut again, serde_json::json!({ "do": "choose", "text": "S" })) && run(&mut again, serde_json::json!({ "do": "clear" })));
     assert_eq!(shown(&mut again), "a[Pick a size]b|");
+    assert!(!run(&mut v, serde_json::json!({ "do": "remove" })), "it can't be deleted");
+    assert!(run(&mut v, serde_json::json!({ "do": "change", "set": { "noDelete": false } })));
     assert!(run(&mut v, serde_json::json!({ "do": "remove" })));
     assert_eq!(shown(&mut v), "ab|");
 
@@ -255,6 +257,48 @@ fn filling_one_in_is_tracked() {
     assert_eq!(shown(&mut v), "[-A-B][Bo]|");
     v.resolve_revisions(false);
     assert_eq!(shown(&mut v), "[A][Enter text]|");
+
+    // One around a paragraph or a cell too, and a date that isn't there any more.
+    let day = r#"<w:showingPlcHdr/><w:date><w:dateFormat w:val="d/M/yyyy"/></w:date>"#;
+    let row = format!("<w:tr>{}</w:tr>", sdt("<w:showingPlcHdr/>", &format!("<w:tc><w:tcPr/>{}</w:tc>", para("ask"))));
+    let table = format!("<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"99\"/></w:tblGrid>{row}</w:tbl>");
+    let mut v = open(&(sdt(day, &para("when")) + &table + &para("end")));
+    v.set_author("Ann");
+    v.set_tracking(true);
+    caret(&mut v, &[0], "when");
+    assert!(run(&mut v, serde_json::json!({ "do": "date", "date": "2026-12-28", "text": "28/12/2026" })));
+    caret(&mut v, &[1, 0, 0, 0], "ask");
+    v.insert_text("Bo");
+    assert_eq!(shown(&mut v), "[28/12/2026|][(Bo|)]end|");
+    v.resolve_revisions(false);
+    assert_eq!(shown(&mut v), "[Enter a date|][(Enter text|)]end|");
+    let xml = saved(&mut v).to_xml_string();
+    assert!(xml.matches("<w:showingPlcHdr/>").count() == 2 && !xml.contains("fullDate"), "{xml}");
+}
+
+#[test]
+fn a_control_that_is_filled_in_lets_go_of_its_data() {
+    let bound = r#"<w:showingPlcHdr/><w:dataBinding w:xpath="/a" w:storeItemID="{1}"/>"#;
+    let list = format!(r#"{bound}<w:dropDownList><w:listItem w:value="A"/></w:dropDownList>"#);
+    let mut v = open(&p(&(sdt(&list, &r("Pick")) + &sdt(bound, &r("Type")) + &sdt(bound, &r("Leave")))));
+    caret(&mut v, &[0], "Pick");
+    assert!(run(&mut v, serde_json::json!({ "do": "choose", "text": "A" })));
+    caret(&mut v, &[0], "Type");
+    v.insert_text("B");
+    // Word would put the data back over what was filled in.
+    assert_eq!(shown(&mut v), "[A][B][Leave]|");
+    assert_eq!(saved(&mut v).to_xml_string().matches("<w:dataBinding").count(), 1);
+}
+
+#[test]
+fn nothing_is_put_in_a_locked_control() {
+    let mut v = open(&(sdt(r#"<w:lock w:val="contentLocked"/>"#, &(para("one") + &para("two"))) + &para("end")));
+    let was = shown(&mut v);
+    caret(&mut v, &[0], "one");
+    v.enter();
+    assert!(v.insert_paragraphs(&[], 1, &[0], &[("new".into(), None)]).is_ok());
+    assert!(!run(&mut v, serde_json::json!({ "do": "insert", "kind": "checkBox" })));
+    assert_eq!((shown(&mut v), v.refused()), (was, 3));
 }
 
 #[test]

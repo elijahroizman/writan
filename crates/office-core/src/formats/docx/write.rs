@@ -77,9 +77,13 @@ fn uses_w14(el: &Element) -> bool {
         return el.child(ns::W, "sdtPr").is_some_and(|pr| pr.elements().any(|e| e.in_ns(ns::W14))) || content.elements().any(uses_w14);
     }
     if el.is(ns::W, "p") {
-        return el.attrs.iter().any(|a| !a.is_ns_decl() && a.ns.as_deref().is_some_and(|n| n == ns::W14));
+        let own = el.attrs.iter().any(|a| !a.is_ns_decl() && a.ns.as_deref().is_some_and(|n| n == ns::W14));
+        return own || el.children_named(ns::W, "sdt").any(uses_w14);
     }
-    el.is(ns::W, "tbl") && slots::find(el, "tr").into_iter().flat_map(|tr| slots::find(tr, "tc")).flat_map(|tc| tc.elements()).any(uses_w14)
+    if el.is(ns::W, "tc") {
+        return el.elements().any(uses_w14);
+    }
+    el.is(ns::W, "tbl") && slots::find(el, "tr").into_iter().flat_map(Element::elements).any(uses_w14)
 }
 
 /// Declares `prefix` for `uri` on a part's root if nothing there does, and lists it in
