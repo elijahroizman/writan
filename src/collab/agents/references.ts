@@ -1,6 +1,6 @@
-// An agent's captions, cross-references, bookmarks and tables of contents in a Word document.
+// An agent's captions, cross-references, bookmarks, tables of contents and indexes in a Word document.
 
-import type { CaptionNumbers, RefItem, RefPart, References, RefShow, RefTarget, WordEngine } from '../../engine/word/engine'
+import type { CaptionNumbers, IndexEntry, RefItem, RefPart, References, RefShow, RefTarget, WordEngine } from '../../engine/word/engine'
 import { type Answer, type Args, bool, clip, doc, int, need, paraRef, plural, str, type Tool, ToolError, wordsIn } from './common'
 
 /** Kinds of caption numbers, by an agent's names for them. */
@@ -85,8 +85,48 @@ export const REFERENCE_TOOLS: Tool[] = [
     },
   },
   {
+    name: 'edit_index_entry',
+    description:
+      'Word: marks something in paragraph `paragraph` for the index, which lists the page it’s on after update_fields. With only `document`, lists the entries there are. With `number`, changes that one: give only what changes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document: doc,
+        paragraph: paraRef('The one it’s in'),
+        text: { type: 'string', description: 'The words the mark goes after. Default: the end of the paragraph.' },
+        everywhere: { type: 'boolean', description: 'Marks the first `text` in every paragraph that has it.' },
+        entry: { type: 'string', description: 'What the index says. Default: `text`.' },
+        subentry: { type: 'string', description: 'What it says below that, with a colon before a deeper level.' },
+        see: { type: 'string', description: 'Instead of a page, like "See Harbor".' },
+        bookmark: { type: 'string', description: 'The bookmark with the pages it’s about, instead of the page it’s on.' },
+        bold: { type: 'boolean', description: 'The page number’s.' },
+        italic: { type: 'boolean', description: 'The page number’s.' },
+        number: { type: 'integer', description: 'An entry that’s there, by its number in the list.' },
+        remove: { type: 'boolean', description: 'Takes entry `number` out.' },
+      },
+      required: ['document'],
+    },
+  },
+  {
+    name: 'edit_index',
+    description: 'Word: puts an index of the marked entries after paragraph `paragraph`, or on a paragraph in an index, changes that one.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document: doc,
+        paragraph: paraRef('The one it goes after, or one in it'),
+        columns: { type: 'integer', description: '1 to 4. Default: 2.' },
+        letters: { type: 'boolean', description: 'Puts each letter above its entries.' },
+        subentries_in_line: { type: 'boolean', description: 'On the line of their entry.' },
+        page_numbers_right: { type: 'boolean', description: 'After a line of dots.' },
+        remove: { type: 'boolean', description: 'Takes the index out.' },
+      },
+      required: ['document', 'paragraph'],
+    },
+  },
+  {
     name: 'update_fields',
-    description: 'Word: brings caption numbers, cross-references and tables of contents up to date. Do it after changing headings, captions or numbered items.',
+    description: 'Word: brings caption numbers, cross-references, tables of contents and indexes up to date. Do it after changing headings, captions, numbered items or index entries.',
     inputSchema: { type: 'object', properties: { document: doc }, required: ['document'] },
   },
 ]
@@ -203,10 +243,76 @@ export function referenceTool(e: WordEngine, name: string, args: Args, paras: Pa
       } else if (!e.run({ cmd: 'insertContents' })) throw new ToolError('A table of contents can’t go there.')
       return { text: `Put in a table of ${label ? 'figures' : 'contents'}.`, after: () => `\n${plural(paras.now().length, 'paragraph')} now. Read the document again for their numbers.` }
     }
+    case 'edit_index_entry': {
+      const found = there()
+      const nth = int(args, 'number')
+      const said = (e: IndexEntry) => [e.levels.join(' > '), e.see, e.range && `(pages of ${e.range})`].filter(Boolean).join('. ')
+      if (nth === undefined && args.paragraph === undefined && !bool(args, 'everywhere')) {
+        return { text: found.entries.map((e, i) => `${i + 1}. ${clip(said(e))}`).join('\n') || 'Nothing is marked for an index yet.' }
+      }
+      const now = nth === undefined ? undefined : found.entries[nth - 1]
+      if (nth !== undefined && !now) throw new ToolError(`There’s no entry ${nth}; the document has ${found.entries.length}.`)
+      const spot = now && { nth: nth! - 1, levels: now.levels }
+      if (bool(args, 'remove')) {
+        if (!now) throw new ToolError('Give `number`, the entry to take out.')
+        change({ do: 'removeIndexEntry', entry: spot }, 'That entry can’t be taken out.')
+        return { text: `Took out the entry “${said(now)}”.` }
+      }
+      const words = str(args, 'text')
+      const first = str(args, 'entry')?.trim() || now?.levels[0] || words
+      const under = str(args, 'subentry')
+      const levels = [need(first, 'entry, or text'), ...(under === undefined ? (now?.levels.slice(1) ?? []) : under.split(':').map((l) => l.trim()).filter(Boolean))]
+      // It says one or the other: what's asked for takes the place of what it said.
+      const see = str(args, 'see') ?? (str(args, 'bookmark') ? null : (now?.see ?? null))
+      const range = str(args, 'bookmark') ?? (see ? null : (now?.range ?? null))
+      if (range && !found.bookmarks.some((b) => 'mark' in b.to && b.to.mark.toLowerCase() === range.toLowerCase())) throw new ToolError(`There’s no bookmark “${range}”. edit_bookmark makes one.`)
+      const draft = { do: 'indexEntry', levels, see, range, bold: bool(args, 'bold') ?? now?.bold ?? false, italic: bool(args, 'italic') ?? now?.italic ?? false }
+      if (now) {
+        change({ ...draft, change: spot }, 'That entry can’t be changed.')
+        return { text: 'Changed the entry.' }
+      }
+      if (bool(args, 'everywhere')) {
+        const everywhere = need(words, 'text')
+        const where = paras.now().find((p) => wordsIn(p.text, everywhere, true)[0])
+        if (!where) throw new ToolError(`“${everywhere}” isn’t in the document.`)
+        select(where, ...wordsIn(where.text, everywhere, true)[0])
+        change({ ...draft, all: true }, `“${everywhere}” isn’t in the text as whole words, or is marked already.`)
+        return { text: `Marked “${everywhere}” ${plural(there().entries.length - found.entries.length, 'time')}.` }
+      }
+      const n = need(paras.at('paragraph'), 'paragraph')
+      const p = para(n)
+      const at = words === undefined ? undefined : wordsIn(p.text, words, true)[0]
+      if (words !== undefined && !at) throw new ToolError(`“${words}” isn’t in paragraph ${n}.`)
+      select(p, at ? at[1] : p.text.length)
+      change(draft, 'An index entry can’t go there.')
+      return { text: `Marked “${levels.join(' > ')}” in paragraph ${n}.` }
+    }
+    case 'edit_index': {
+      const n = need(paras.at('paragraph'), 'paragraph')
+      const p = para(n)
+      select(p, p.text.length)
+      const now = there().index
+      if (bool(args, 'remove')) {
+        if (!now) throw new ToolError(`Paragraph ${n} isn’t in an index.`)
+        change({ do: 'removeIndex' }, 'That index can’t be taken out.')
+        return { text: 'Took the index out. The entries are still marked.' }
+      }
+      const columns = int(args, 'columns') ?? now?.look.columns ?? 2
+      if (columns < 1 || columns > 4) throw new ToolError('columns is 1 to 4.')
+      const look = {
+        columns,
+        headings: bool(args, 'letters') ?? now?.look.headings ?? false,
+        runIn: bool(args, 'subentries_in_line') ?? now?.look.runIn ?? false,
+        right: bool(args, 'page_numbers_right') ?? now?.look.right ?? false,
+        leader: now?.look.leader ?? 'dot',
+      }
+      change({ do: 'index', ...look, change: !!now }, 'An index can’t go there.')
+      return { text: now ? 'Changed the index.' : 'Put in the index.', after: () => `\n${plural(paras.now().length, 'paragraph')} now. Read the document again for their numbers.` }
+    }
     case 'update_fields': {
-      const { found, updated, missing, skipped, captions, tables, tablesSkipped } = e.run<Record<'found' | 'updated' | 'missing' | 'skipped' | 'captions' | 'tables' | 'tablesSkipped', number>>({ cmd: 'updateFields' })
-      const left = [missing && `${plural(missing, 'cross-reference')} to something that’s gone`, skipped && `${plural(skipped, 'cross-reference')} Writan can’t work out`, tablesSkipped && `${plural(tablesSkipped, 'table of contents', 'tables of contents')} with options Writan doesn’t follow`].filter(Boolean)
-      return { text: `Updated ${plural(updated, 'cross-reference')} of ${found}, ${plural(captions, 'caption number')} and ${plural(tables, 'table of contents or figures', 'tables of contents or figures')}.${left.length ? ` Left as they were: ${left.join(', ')}.` : ''}` }
+      const { found, updated, missing, skipped, captions, tables, indexes, tablesSkipped } = e.run<Record<'found' | 'updated' | 'missing' | 'skipped' | 'captions' | 'tables' | 'indexes' | 'tablesSkipped', number>>({ cmd: 'updateFields' })
+      const left = [missing && `${plural(missing, 'cross-reference')} to something that’s gone`, skipped && `${plural(skipped, 'cross-reference')} Writan can’t work out`, tablesSkipped && `${plural(tablesSkipped, 'table or index', 'tables or indexes')} with options Writan doesn’t follow`].filter(Boolean)
+      return { text: `Updated ${plural(updated, 'cross-reference')} of ${found}, ${plural(captions, 'caption number')}, ${plural(tables, 'table of contents or figures', 'tables of contents or figures')} and ${plural(indexes, 'index', 'indexes')}.${left.length ? ` Left as they were: ${left.join(', ')}.` : ''}` }
     }
   }
   throw new ToolError(`${name} isn’t for Word documents.`)

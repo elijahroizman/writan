@@ -33,7 +33,8 @@ Shared layout, drawing and editing engine (`crates/office-engine`) over the [off
   - Headers go by their part's name in what's sent (`story_name`): copies make them in different orders.
   - A watermark is a drawing in every header, named as Word names its own, which is how Word and Writan find it.
 
-- **Word's fields (`office-word/src/view/fields.rs`, `refs.rs`, `toc.rs`):** A field stays the markup it was read as: its marks and code are characters in the paragraph's flat text that nothing shows, and its result is text between them. `fields` finds them, and `Kept` says how each is written.
+- **Word's fields (`office-word/src/view/fields.rs`, `refs.rs`, `toc.rs`, `index.rs`):** A field stays the markup it was read as: its marks and code are characters in the paragraph's flat text that nothing shows, and its result is text between them. `fields` finds them, and `Kept` says how each is written.
+  - An index is found and updated as a table of contents is. Its page numbers aren't fields, so it's made again until they settle. One with columns keeps the two section breaks Word puts around it inside its field.
   - Someone's tracked insertion can hold a whole field, which stays one piece of markup. Only its result is replaced there. A tracked new field goes in that way too, so it's one change to accept or reject.
   - What deletes text goes through `with_whole_fields`, so a field never loses only its start or end. `past_marks` has Backspace and Delete skip the marks, and `find` reads over them.
   - Captions in text boxes count where the box is anchored. To change one, `go_in` opens the box as if someone were editing it, and `go_back` returns to where the caret was.
