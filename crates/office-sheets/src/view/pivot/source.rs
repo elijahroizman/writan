@@ -133,7 +133,9 @@ fn columns(doc: &Document, sheet: usize, range: Range) -> Result<Columns, String
     let names = doc.package.as_ref().and_then(|pkg| {
         tables::parts(pkg, s).into_iter().find_map(|(_, part)| {
             let table = pkg.xml_shared(&part).ok()?;
-            let there = tables::range(&table.root).is_some_and(|r| r.start == range.start && r.end.col == range.end.col);
+            let totals = table.root.attr("totalsRowCount").and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
+            let there = tables::range(&table.root)
+                .is_some_and(|r| r.start == range.start && r.end.col == range.end.col && r.end.row.saturating_sub(totals) == range.end.row);
             let columns = table.root.child(ns::X, "tableColumns").filter(|_| there && table.root.attr("headerRowCount") == Some("0"))?;
             Some(columns.children_named(ns::X, "tableColumn").map(|c| c.attr("name").unwrap_or("").to_string()).collect::<Vec<_>>())
         })

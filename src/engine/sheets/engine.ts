@@ -1217,9 +1217,9 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     return this.askPivots<PivotStyle[]>({ ask: 'tables', table: 'styles' }) ?? []
   }
 
-  /** Changes a table's style or which rows it has, once the code that does has loaded (`loadCommands`). Says why it can't. */
-  changeTable(sheet: number, name: string, patch: TablePatch): string | null {
-    return this.pivotDo<never>({ ask: 'tables', table: 'set', sheet, name, patch })?.error ?? null
+  /** Changes a table's style or which rows it has, once the code that does has loaded (`loadCommands`). Says why it can't, which is all it does when `trying`. */
+  changeTable(sheet: number, name: string, patch: TablePatch, trying = false): string | null {
+    return this.pivotDo<never>({ ask: 'tables', table: 'set', sheet, name, patch, trying })?.error ?? null
   }
 
   // ── Names

@@ -36,13 +36,16 @@ pub enum Ask {
     Set {
         name: String,
         patch: TablePatch,
+        /// Only says whether it can.
+        #[serde(default)]
+        trying: bool,
     },
 }
 
 pub fn answer(v: &mut SheetsView, ask: Ask) -> Result<Json, String> {
     match ask {
         Ask::Styles => Ok(serde_json::to_value(v.table_styles()).unwrap_or_default()),
-        Ask::Set { name, patch } => v.set_table(&name, &patch).map(|()| Json::Null),
+        Ask::Set { name, patch, trying } => v.set_table(&name, &patch, trying).map(|()| Json::Null),
     }
 }
 
@@ -64,7 +67,7 @@ impl SheetsView {
         names.filter_map(one).collect()
     }
 
-    fn set_table(&mut self, name: &str, patch: &TablePatch) -> Result<(), String> {
+    fn set_table(&mut self, name: &str, patch: &TablePatch, trying: bool) -> Result<(), String> {
         self.editable_rules()?;
         let gone = "That table is gone";
         let pkg = self.doc.package.as_ref().ok_or(gone)?;
@@ -83,7 +86,7 @@ impl SheetsView {
         if let Some(on) = patch.total.filter(|&on| on != has_total) {
             cells.extend(self.total_row(sheet, &mut xml.root, on)?);
         }
-        if xml.root == was {
+        if trying || xml.root == was {
             return Ok(());
         }
         let sel = self.sel;
@@ -137,8 +140,7 @@ impl SheetsView {
             table.remove_attr("", "headerRowCount");
         } else {
             // (Filter buttons that are off, and how it's sorted, are there too.)
-            let on = |c: &Element| c.is(ns::X, "filterColumn") && c.elements().next().is_some();
-            let filtering = table.child(ns::X, "autoFilter").is_some_and(|f| f.elements().any(on));
+            let filtering = table.child(ns::X, "autoFilter").is_some_and(super::filter::filters);
             if filtering {
                 return Err("Clear the table’s filter first".into());
             }
@@ -222,19 +224,27 @@ impl SheetsView {
             column.remove_attr("", k);
         }
         column.remove_children(ns::X, "totalsRowFormula");
+        let custom = |column: &mut Element, f: String| {
+            column.set_attr("", "totalsRowFunction", "custom");
+            let el = Element::new(ns::X, "totalsRowFormula").with_text(f);
+            column.place(el, &[&["calculatedColumnFormula"], &["totalsRowFormula"], &["xmlColumnPr"], &["extLst"]]);
+        };
         let name = column.attr("name").unwrap_or("").to_string();
         if let Some(f) = crate::formula(&self.doc, sheet, at) {
             let plain = |f: &str| f.replace(' ', "").to_uppercase();
             let known = FUNCTIONS.iter().find(|(n, _)| subtotal(n, table, &name).is_some_and(|own| plain(&own) == plain(&f)));
-            column.set_attr("", "totalsRowFunction", known.map_or("custom", |k| k.0));
-            if known.is_none() {
-                let el = Element::new(ns::X, "totalsRowFormula").with_text(f);
-                column.place(el, &[&["calculatedColumnFormula"], &["totalsRowFormula"], &["xmlColumnPr"], &["extLst"]]);
+            match known {
+                Some((function, _)) => column.set_attr("", "totalsRowFunction", *function),
+                None => custom(column, f),
             }
         } else {
-            let said = crate::display(&self.doc, sheet, at);
-            if !said.is_empty() {
-                column.set_attr("", "totalsRowLabel", said);
+            match self.sheets()[sheet].value(at) {
+                // One without a total says so, or the row would come back as a new one does.
+                Value::Empty => column.set_attr("", "totalsRowFunction", "none"),
+                // A label is always text.
+                Value::Number(n) => custom(column, n.to_string()),
+                Value::Bool(b) => custom(column, if *b { "TRUE" } else { "FALSE" }.into()),
+                _ => column.set_attr("", "totalsRowLabel", crate::display(&self.doc, sheet, at)),
             }
         }
     }
@@ -324,7 +334,7 @@ mod tests {
     }
 
     fn set(v: &mut SheetsView, patch: TablePatch) -> Result<(), String> {
-        v.set_table("Table1", &patch)
+        v.set_table("Table1", &patch, false)
     }
 
     fn table(v: &mut SheetsView) -> String {
@@ -374,6 +384,16 @@ mod tests {
         assert!(table(&mut v).contains(r#"totalsRowFunction="custom"><totalsRowFormula>SUM(C3:C4)*2</totalsRowFormula>"#));
         set(&mut v, TablePatch { total: Some(true), ..Default::default() }).unwrap();
         assert_eq!(shows(&v, &["B5", "C5"]), ["In all", "10"]);
+        for (typed, value) in [("123.456", Value::Number(123.456)), ("", Value::Empty)] {
+            v.set_input(0, CellRef::parse("B5").unwrap(), "");
+            v.set_input(0, CellRef::parse("C5").unwrap(), typed);
+            v.set_table("Table1", &TablePatch { total: Some(false), ..Default::default() }, true).unwrap();
+            assert!(v.cell_info(0, CellRef::parse("B5").unwrap()).table.unwrap().total, "only asked");
+            for on in [false, true] {
+                set(&mut v, TablePatch { total: Some(on), ..Default::default() }).unwrap();
+            }
+            assert_eq!((v.sheets()[0].value(CellRef::parse("C5").unwrap()), shows(&v, &["B5"])), (&value, vec![String::new()]));
+        }
         // A header someone typed over isn't what the table calls its column.
         v.set_input(0, CellRef::parse("C2").unwrap(), "Sum");
         assert!(set(&mut v, TablePatch { header: Some(false), ..Default::default() }).is_err());
@@ -393,6 +413,11 @@ mod tests {
             &mut v,
             &format!(r#"{{"ask":"items","sheet":{},"name":"{name}","field":0}}"#, serde_json::from_str::<Json>(&made).unwrap()["sheet"]),
         );
+        // Cells that only start where the table does have their headers in them.
+        let more = ask(&mut v, r#"{"ask":"create","sheet":0,"source":"Sheet1!B3:C5","to":null}"#);
+        let more: Json = serde_json::from_str(&more).unwrap();
+        let view = ask(&mut v, &format!(r#"{{"ask":"view","sheet":{},"name":{}}}"#, more["sheet"], more["name"]));
+        assert!(view.contains(r#""name":"Ada""#) && !view.contains(r#""name":"Who""#), "{view}");
         assert!(items.contains("Ada") && items.contains("Bo") && !items.contains("Who"), "{items}");
     }
 
