@@ -217,6 +217,7 @@ impl SlidesView {
             return;
         }
         let sel = self.sel.clone();
+        let given = self.given_places();
         // What only had its place from a placeholder that's going keeps it.
         let mut steps = self.keep_places(&before, &after, master);
         for step in &steps {
@@ -225,6 +226,7 @@ impl SlidesView {
         if self.put_design_slide(&after) {
             steps.push(SStep::Template { before: Box::new(before), after: Box::new(after) });
         }
+        steps.extend(self.follow_given(given));
         self.record(steps, sel, kind);
     }
 
