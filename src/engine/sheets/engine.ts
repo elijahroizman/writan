@@ -370,6 +370,8 @@ export interface CellInfo {
   diagonalDown: boolean
   /** The color of its borders, if it has any. */
   borderColor: string | null
+  /** Their style, by Excel's name for it (`thin`, `double`…). */
+  borderStyle: string | null
   merged: boolean
   /** The last row and column of the merged cells it's the first of. */
   reaches?: [number, number]
@@ -429,6 +431,14 @@ export interface TableView {
   name: string
   range: string
   alt: AltText
+}
+
+/** A name for a range or a formula (`names::Name` in Rust). */
+export interface DefinedName {
+  name: string
+  /** The one sheet it's for, or null for the whole workbook. */
+  sheet: number | null
+  refers: string
 }
 
 /** A rule on a sheet: `id` finds it again; `editable` is false for kinds Writan can only delete. */
@@ -1188,6 +1198,17 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     return this.pivotDo<{ chart: number }>({ ask: 'chart', sheet, name, kind, combine })
   }
 
+  // ── Names
+  /** The names someone gave ranges and formulas. */
+  definedNames() {
+    return JSON.parse(this.doc.definedNames()) as DefinedName[]
+  }
+
+  /** Makes a name, changes `was` to `to`, or deletes it, once the code that does has loaded (`loadCommands`). Says why it can't. */
+  changeName(was: DefinedName | null, to: DefinedName | null): string | null {
+    return this.pivotDo<never>({ ask: 'names', names: 'set', was, to, on: this.state.sheet })?.error ?? null
+  }
+
   // ── Sparklines
   private askSparks<T>(ask: { spark: string; [key: string]: unknown }): T | null {
     return this.askPivots<T>({ ask: 'sparks', ...ask })
@@ -1358,6 +1379,7 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     const sheet = ask.sheet as number
     if (ask.ask === 'refreshAll') return !this.sheets.every((_, i) => allows(i, 'pivotTables') || !this.pivotIn(i, WHOLE))
     if (ask.ask === 'create') return !!ask.to && !allows((ask.to as number[])[0], 'pivotTables')
+    if (ask.ask === 'names') return false
     if (ask.ask === 'sparks') return !allows(sheet)
     if (ask.ask === 'shapes') return !allows(sheet, 'objects')
     if (ask.ask === 'slicers') return !allows(sheet, ...(['pick', 'range'].includes((ask.op as SliceOp | undefined)?.do ?? '') ? (['pivotTables', 'autoFilter'] as const) : (['objects'] as const)))

@@ -641,7 +641,7 @@ impl SheetsView {
             let (from, to) = if undo { (&n.to, &n.from) } else { (&n.from, &n.to) };
             let is = |name: &str, f: &str| name == n.name && f == from;
             if crate::names(&self.doc).iter().any(|d| is(&d.name, &d.formula)) {
-                self.rewrite_names(|name, f| if is(name, f) { to.clone() } else { f.to_string() });
+                self.rewrite_names(|of, f| if is(&of.name, f) { to.clone() } else { f.to_string() });
                 self.calc = None;
                 done.0.push(n.clone());
             }

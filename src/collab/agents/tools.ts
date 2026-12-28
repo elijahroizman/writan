@@ -599,7 +599,7 @@ async function runOn(session: AgentSession, copy: Copy, engine: Engine, name: st
       const kind = KIND_OF.get(name)
       if (kind && !(kind === 'Word documents' ? copy.kind === 'docx' : kind === 'presentations' ? copy.kind === 'pptx' : copy.kind === 'xlsx')) throw new ToolError(`${name} is for ${kind}, and this is ${KIND_NAME[copy.kind]}.`)
       // Copying a look is the format painter's, whose code may not be here yet, nor may what changes PivotTables.
-      if (args.like !== undefined || name === 'edit_pivot_table' || name === 'edit_slicer' || name === 'edit_sparklines' || name === 'edit_sheet_shape' || name === 'add_sheet_shape' || (name === 'add_picture' && copy.kind === 'xlsx') || (copy.kind === 'xlsx' && (engine as SheetsEngine).usesOnDemand())) await whileOpen(engine, engine.loadCommands())
+      if (args.like !== undefined || name === 'edit_pivot_table' || name === 'edit_slicer' || name === 'edit_sparklines' || name === 'edit_name' || name === 'edit_sheet_shape' || name === 'add_sheet_shape' || (name === 'add_picture' && copy.kind === 'xlsx') || (copy.kind === 'xlsx' && (engine as SheetsEngine).usesOnDemand())) await whileOpen(engine, engine.loadCommands())
       answer =
         copy.kind === 'docx'
           ? await wordTool(engine as WordEngine, name, args, local, copy.history)

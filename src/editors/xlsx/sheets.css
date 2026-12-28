@@ -309,8 +309,21 @@
   max-height: 190px;
 }
 
-.header-dialog {
+.header-dialog,
+.names-dialog {
   width: 640px;
+}
+
+.names-list {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  max-height: 50vh;
+  overflow: auto;
+}
+
+.name-row {
+  grid-template-columns: 1fr 1.6fr 1fr auto;
 }
 
 .header-dialog > .segmented,

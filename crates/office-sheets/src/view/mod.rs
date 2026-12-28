@@ -25,6 +25,7 @@ pub mod history;
 mod icons;
 pub(crate) mod lines;
 mod links;
+pub mod names;
 pub mod on_demand;
 pub mod outline;
 pub mod page_setup;
@@ -729,6 +730,7 @@ pub struct CellInfo {
     pub diagonal_down: bool,
     /// The color of its borders, if it has any.
     pub border_color: Option<String>,
+    pub border_style: Option<String>,
     /// Whether the cell is part of a merged range.
     pub merged: bool,
     /// The last row and column of the merged cells it's the first of.
@@ -2262,7 +2264,7 @@ impl SheetsView {
         };
         let say = |c: &office_core::drawing::Color| fills::say(&self.doc, c);
         let b = &f.border;
-        let mut lines = [&b.top, &b.bottom, &b.left, &b.right, &b.diagonal].into_iter().filter(|l| l.style.is_some() && b.shows());
+        let line = [&b.top, &b.bottom, &b.left, &b.right, &b.diagonal].into_iter().find(|l| l.style.is_some() && b.shows());
         let rule = crate::validation::at(&self.doc, sheet, at);
         CellInfo {
             address: format!("{}{}", CellRef::column_name(at.col), at.row + 1),
@@ -2288,7 +2290,8 @@ impl SheetsView {
             formula_hidden,
             diagonal_up: b.diagonal_up && b.diagonal.style.is_some(),
             diagonal_down: b.diagonal_down && b.diagonal.style.is_some(),
-            border_color: lines.next().map(|l| l.color.as_ref().map_or_else(|| "#000000".into(), say)),
+            border_color: line.map(|l| l.color.as_ref().map_or_else(|| "#000000".into(), say)),
+            border_style: line.and_then(|l| l.style.clone()),
             merged: s.is_some_and(|s| s.merges.iter().any(|m| m.contains(at))),
             reaches: s.and_then(|s| s.merges.iter().find(|m| m.start == at)).map(|m| (m.end.row, m.end.col)),
             validation: rule.as_ref().map(|v| v.info(&self.doc, sheet, at, self.now)),

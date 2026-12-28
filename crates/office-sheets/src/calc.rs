@@ -202,7 +202,8 @@ impl CalcEngine {
             .map(|x| {
                 x.names
                     .iter()
-                    .map(|n| GraphName { name: n.name.to_ascii_lowercase(), sheet: n.sheet, expr: crate::parse_formula(&n.formula) })
+                    .map(|n| (n, n.sheet.map(|s| s.checked_sub(crate::NEW_SHEET).unwrap_or(s))))
+                    .map(|(n, sheet)| GraphName { name: n.name.to_ascii_lowercase(), sheet, expr: crate::parse_formula(&n.formula) })
                     .collect()
             })
             .unwrap_or_default();

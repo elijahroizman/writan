@@ -18,7 +18,7 @@ use office_engine::merge::same;
 use office_engine::trail::{Undoes, Undone};
 
 use super::charts::RefMove;
-use super::collab::{cell_past, lines_back, pushes_off};
+use super::collab::{cell_past, lines_back, pushes_off, Moved};
 use super::commands::{
     adjust_formula_on, apply_row_origin, clear_attr, formula_references_sheet, overlaps, put_cell, rename_sheet_references,
     sheet_origin_references_sheet, sheet_references_sheet, shift_span, Axis, SheetRename,
@@ -934,6 +934,7 @@ impl Walk {
                         let at = self.place(*index);
                         self.ids.insert(at, new);
                         self.without.sheets_mut().insert(at, (**sheet).clone());
+                        self.without.names_follow(&Moved::Inserted(at));
                     }
                     self.now.insert(*index, new);
                 }
@@ -944,6 +945,7 @@ impl Walk {
                     if let Some(at) = self.at(id).filter(|_| !agent) {
                         self.ids.remove(at);
                         self.without.sheets_mut().remove(at);
+                        self.without.names_follow(&Moved::Removed(at));
                     }
                 }
                 CStep::MoveSheet { from, to } => {
@@ -956,6 +958,7 @@ impl Walk {
                         let to = self.place(*to);
                         self.ids.insert(to, id);
                         self.without.sheets_mut().insert(to, s);
+                        self.without.names_follow(&Moved::Sheet(at, to));
                     }
                 }
                 CStep::RenameSheet { sheet, after, .. } => {
