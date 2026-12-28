@@ -1,4 +1,5 @@
-//! Tables of contents and of figures: `TOC` fields, read, rebuilt, put in and taken out.
+//! Tables of contents and of figures: `TOC` fields, read, rebuilt, put in and taken out. An index is found and
+//! updated along with them; index.rs makes it.
 //!
 //! Word writes one either as paragraphs of the text or whole in a content control. Both are
 //! worked on as markup here, the way Word writes it: each entry links to a `_Toc` bookmark on its
@@ -14,11 +15,12 @@ use office_engine::measure::Measurer;
 use office_engine::pos::{self, Path, Pos, Selection};
 
 use super::fields::{bookmark_name, counts_itself, fields, has_bookmark, same_sequence, sequence, silent_fields, tokens, FieldsUpdated};
+use super::index::Index;
 use super::resolve::{link_parts, raw_show, RawShow};
 use super::{StoryId, WordView};
 use crate::word;
 
-/// A `TOC` field in the body: the blocks it's in, the first and the last.
+/// A `TOC` or `INDEX` field in the body: the blocks it's in, the first and the last.
 #[derive(Default)]
 pub(super) struct Toc {
     /// The list of blocks those are in: the body's own, or a table's cell.
@@ -61,6 +63,8 @@ pub(super) struct Lists {
     /// Between the entry and its page, instead of a tab (`\p`).
     pub separator: Option<String>,
     keep_breaks: bool,
+    /// It's an index instead, which is this.
+    pub index: Option<Index>,
 }
 
 impl Toc {
@@ -68,6 +72,11 @@ impl Toc {
     pub fn has(&self, path: &Path) -> bool {
         let at = path.0.strip_prefix(&self.container[..]).and_then(|rest| rest.first());
         at.is_some_and(|b| (self.first..=self.within).contains(&(*b as usize)))
+    }
+
+    /// Whether it's inside a content control.
+    pub fn boxed(&self) -> bool {
+        self.boxed
     }
 
     /// The top-level block it's in, or starts in.
@@ -82,11 +91,15 @@ impl Toc {
 }
 
 impl Lists {
-    /// `None` for a field that isn't a table of contents; `Some(None)` for one with a switch
+    /// `None` for a field that isn't a table of contents or an index; `Some(None)` for one with a switch
     /// that isn't followed here.
     fn parse(instr: &str) -> Option<Option<Lists>> {
         let mut words = tokens(instr).into_iter().peekable();
-        if !words.next()?.eq_ignore_ascii_case("TOC") {
+        let name = words.next()?;
+        if name.eq_ignore_ascii_case("INDEX") {
+            return Some(Index::parse(words.collect()).map(|index| Lists { index: Some(index), ..Lists::default() }));
+        }
+        if !name.eq_ignore_ascii_case("TOC") {
             return None;
         }
         let mut out = Lists::default();
@@ -187,7 +200,7 @@ struct Entry {
 }
 
 /// Text with its formatting, run by run.
-type Runs = Vec<(RunProps, String)>;
+pub(super) type Runs = Vec<(RunProps, String)>;
 
 /// An entry a table has now.
 struct OldEntry {
@@ -220,6 +233,8 @@ impl Entry {
 enum Mark<'a> {
     Begin,
     Code(&'a Element),
+    /// A tab in the code, which the text of it doesn't have.
+    Tab,
     Separate,
     End,
 }
@@ -233,6 +248,8 @@ fn field_marks<'a>(el: &'a Element, f: &mut dyn FnMut(Mark<'a>)) {
         });
     } else if el.is(ns::W, "instrText") {
         f(Mark::Code(el));
+    } else if el.is(ns::W, "tab") && el.attrs.is_empty() {
+        f(Mark::Tab);
     } else {
         el.elements().for_each(|c| field_marks(c, f));
     }
@@ -254,6 +271,11 @@ fn outer_fields<'a>(paras: impl Iterator<Item = Option<Vec<&'a Element>>>) -> Ve
                 Mark::Code(code) => {
                     if let Some((_, instr, false)) = open.last_mut() {
                         instr.push_str(&code.text());
+                    }
+                }
+                Mark::Tab => {
+                    if let Some((_, instr, false)) = open.last_mut() {
+                        instr.push('\t');
                     }
                 }
                 Mark::Separate => {
@@ -334,7 +356,9 @@ fn ends_first(p: &Paragraph) -> bool {
             Inline::Raw { xml } => {
                 let mut first = None;
                 field_marks(xml, &mut |mark| {
-                    first.get_or_insert(matches!(mark, Mark::End));
+                    if !matches!(mark, Mark::Tab) {
+                        first.get_or_insert(matches!(mark, Mark::End));
+                    }
                 });
                 if let Some(ends) = first {
                     return ends;
@@ -364,7 +388,7 @@ fn run(props: &Element, web: bool, child: Element) -> Element {
 }
 
 /// Adds runs with `props` that say `text`, its tabs, line breaks and hyphens as Word marks them.
-fn says(props: &Element, text: &str, runs: &mut Vec<Element>) {
+pub(super) fn says(props: &Element, text: &str, runs: &mut Vec<Element>) {
     for part in text.split_inclusive(['\n', '\t', '\u{2011}']) {
         let (part, mark) = match part.char_indices().next_back() {
             Some((i, '\n')) => (&part[..i], "br"),
@@ -381,7 +405,7 @@ fn says(props: &Element, text: &str, runs: &mut Vec<Element>) {
     }
 }
 
-fn words(local: &str, text: &str) -> Element {
+pub(super) fn words(local: &str, text: &str) -> Element {
     Element::new(ns::W, local).with_attr(ns::XML, "space", "preserve").with_text(text)
 }
 
@@ -403,18 +427,18 @@ fn split_marks(p: &mut Element) {
 
 /// Where a table's field is in its markup: the paragraphs it opens and ends in, and the children
 /// of those that hold its start, the first of its result, and its end.
-struct Span {
-    first: usize,
-    last: usize,
-    begin: usize,
-    start: usize,
-    end: usize,
+pub(super) struct Span {
+    pub first: usize,
+    pub last: usize,
+    pub begin: usize,
+    pub start: usize,
+    pub end: usize,
 }
 
 impl Span {
     /// `None` when there isn't just one table, or one of its marks can't be parted from what's
     /// beside it: then it's left alone.
-    fn find(markup: &[Element]) -> Option<Span> {
+    pub fn find(markup: &[Element]) -> Option<Span> {
         // The fields open: where each begins, its code, and where its result starts. A place is a
         // paragraph and a child of it, `None` for one that isn't a plain run.
         type Place = Option<(usize, usize)>;
@@ -433,6 +457,11 @@ impl Span {
                     Mark::Code(code) => {
                         if let Some((_, instr, None)) = open.last_mut() {
                             instr.push_str(&code.text());
+                        }
+                    }
+                    Mark::Tab => {
+                        if let Some((_, instr, None)) = open.last_mut() {
+                            instr.push('\t');
                         }
                     }
                     Mark::Separate => {
@@ -805,6 +834,9 @@ impl WordView {
         let all = tables(self.blocks(StoryId::Body));
         let Some(toc) = all.get(nth) else { return false };
         let Some(lists) = &toc.lists else { return false };
+        if lists.index.is_some() {
+            return self.rebuild_index(host, nth).is_some();
+        }
         let Some(mut markup) = self.table_markup(toc) else { return false };
         let listed: Vec<String> = markup.iter().filter_map(|p| Some(read_entry(p, "")?.mark)).collect();
         let listed = listed.iter().map(String::as_str).collect();
@@ -931,6 +963,9 @@ impl WordView {
         let targets = self.targets();
         let all = tables(self.blocks(StoryId::Body));
         let Some(toc) = all.get(nth) else { return false };
+        if toc.lists.as_ref().is_some_and(|l| l.index.is_some()) {
+            return self.rebuild_index(host, nth) == Some(true);
+        }
         let Some(mut markup) = self.table_markup(toc) else { return false };
         let mut pages: Vec<(String, String)> = Vec::new();
         for mark in page_marks(&mut markup).unwrap_or_default() {
@@ -963,9 +998,10 @@ impl WordView {
         // The last first: one table ending in the paragraph the next starts in stays in step.
         wanted.reverse();
         wanted.retain(|&i| {
-            let ok = if pages_only { self.pages_followed(&all[i]) } else { self.rebuild_table(host, i) };
+            let index = all[i].lists.as_ref().is_some_and(|l| l.index.is_some());
+            let ok = if pages_only && !index { self.pages_followed(&all[i]) } else { self.rebuild_table(host, i) };
             if ok {
-                out.tables += 1;
+                *(if index { &mut out.indexes } else { &mut out.tables }) += 1;
             } else {
                 out.tables_skipped += 1;
             }
@@ -981,20 +1017,27 @@ impl WordView {
         }
     }
 
+    /// How wide the text is where a table is, in twips.
+    pub(super) fn table_width(&self, toc: &Toc) -> i64 {
+        let section = self.sections.iter().find(|s| (s.first..=s.last).contains(&(toc.block() as u32)));
+        let width = section.map_or(9026, |s| s.section.text_width().twips());
+        let Some((table, _, col)) = toc.path(toc.first).cell() else { return width };
+        let list = pos::blocks_at(self.blocks(StoryId::Body), table.container());
+        let Some(Block::Table(t)) = list.and_then(|b| b.get(table.block() as usize)) else { return width };
+        let across = t.rows.iter().find_map(|r| r.cells.get(col as usize)).map_or(1, |c| c.col_span.max(1) as usize);
+        let cell: i64 = t.columns.iter().skip(col as usize).take(across).map(|w| w.twips()).sum();
+        // Less what Word leaves beside a cell's text.
+        if cell > 0 {
+            (cell - 216).max(720)
+        } else {
+            width
+        }
+    }
+
     /// For each of `levels`, its style's id and the tab stops an entry needs that the style hasn't: the
     /// one for the page number, and the size and indent the heading's number is spaced by.
     fn entry_look(&mut self, lists: &Lists, toc: &Toc, levels: &[u8]) -> Vec<(String, Option<i64>, i64, i64)> {
-        let width = self.sections.iter().find(|s| (s.first..=s.last).contains(&(toc.block() as u32)));
-        let mut width = width.map_or(9026, |s| s.section.text_width().twips());
-        if let Some((table, _, col)) = toc.path(toc.first).cell() {
-            let list = pos::blocks_at(self.blocks(StoryId::Body), table.container());
-            if let Some(Block::Table(t)) = list.and_then(|b| b.get(table.block() as usize)) {
-                let across = t.rows.iter().find_map(|r| r.cells.get(col as usize)).map_or(1, |c| c.col_span.max(1) as usize);
-                let cell: i64 = t.columns.iter().skip(col as usize).take(across).map(|w| w.twips()).sum();
-                // Less what Word leaves beside a cell's text.
-                width = if cell > 0 { (cell - 216).max(720) } else { width };
-            }
-        }
+        let width = self.table_width(toc);
         if lists.links {
             self.style_named("hyperlink", "Hyperlink");
         }
@@ -1107,12 +1150,19 @@ impl WordView {
             heading
         ));
         let Some(mut blocks) = self.read_markup(&Element::new(ns::W, "body").with_child(control)) else { return false };
-        self.put_contents(host, &mut blocks, 1);
+        self.put_contents(host, &mut blocks, 1, |_, _| {});
         true
     }
 
     /// Puts a new table's blocks in at the caret and lists what it lists. `caret` is which of them that goes to.
-    pub(super) fn put_contents(&mut self, host: &mut dyn Measurer, blocks: &mut Vec<Block>, caret: u32) {
+    /// `set` hears of the first one's place before it's listed.
+    pub(super) fn put_contents<F: FnOnce(&mut Self, usize)>(
+        &mut self,
+        host: &mut dyn Measurer,
+        blocks: &mut Vec<Block>,
+        caret: u32,
+        set: F,
+    ) {
         let at = self.sel.start().clone();
         // In front of the paragraph the caret starts, or after the one it's in.
         let mut index = at.path.0[0] as usize + usize::from(at.offset > 0 || at.path.0.len() > 1);
@@ -1127,6 +1177,7 @@ impl WordView {
         self.record(vec![s], None, None);
         self.sel = Selection::caret(Pos::new(Path::top(index as u32 + caret), 0));
         self.sel = self.clamp(self.sel.clone());
+        set(self, index);
         self.layout(host);
         self.update_tables(host, Some(index), false, &mut FieldsUpdated::default());
         self.tables_done();
@@ -1216,6 +1267,12 @@ impl WordView {
         let nth = section.flow.blocks.iter().take_while(|b| b.top_y() <= y).count().checked_sub(1)?;
         let block = section.first as usize + nth;
         shown_at(&tables(self.blocks(StoryId::Body)), block).map(|_| block)
+    }
+
+    /// Whether the table [`WordView::table_at`] found is an index.
+    pub fn is_index(&self, block: usize) -> bool {
+        let all = tables(self.blocks(StoryId::Body));
+        shown_at(&all, block).and_then(|i| all[i].lists.as_ref()).is_some_and(|l| l.index.is_some())
     }
 
     /// Goes to a bookmark; `false` if there's none by that name.

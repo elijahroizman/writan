@@ -539,19 +539,94 @@ export interface PictureView {
   html?: string
 }
 
-export type ChartKind = 'column' | 'bar' | 'line' | 'area' | 'pie' | 'doughnut' | 'scatter' | 'other'
+export type ChartKind = 'column' | 'bar' | 'line' | 'area' | 'pie' | 'doughnut' | 'scatter' | 'radar' | 'stock' | 'bubble' | 'surface' | 'other'
 export type ChartGrouping = 'standard' | 'stacked' | 'percentStacked'
+/** The look of a kind that has several: a radar chart's, a surface's or bubbles'. */
+export type ChartVariant = 'plain' | 'markers' | 'filled' | 'wireframe' | 'contour' | 'wireContour' | 'shaded'
 export type LegendPosition = 'right' | 'bottom' | 'top' | 'left'
+
+export interface Trendline {
+  kind: 'linear' | 'exponential' | 'logarithmic' | 'polynomial' | 'power' | 'movingAverage'
+  /** A polynomial's highest power, or how many points a moving average is of. */
+  order?: number
+  name?: string
+  /** How far it goes on past the points, in categories or x values. */
+  forward?: number
+  backward?: number
+  /** Where it has to cross x = 0. */
+  intercept?: number
+  equation: boolean
+  rSquared: boolean
+  color?: string
+}
+
+export interface ErrorBars {
+  /** Along the x axis, in a scatter or bubble chart. */
+  x: boolean
+  amount: 'fixed' | 'percent' | 'deviation' | 'standardError' | 'custom'
+  value: number
+  sides: 'both' | 'plus' | 'minus'
+  caps: boolean
+  /** The cells with a custom amount. */
+  plus?: string
+  minus?: string
+  color?: string
+}
+
+/** A line in a CSS color, where `none` draws nothing. */
+export interface StrokeInk {
+  ink?: string
+  width?: number
+  dash?: string
+}
+
+export interface TrendView extends Trendline {
+  /** What the legend calls it. */
+  called: string
+  /** Across, in places along the categories or x values, and up. Empty when the values can't have such a line. */
+  points: [number, number][]
+  label?: string[]
+  look: StrokeInk
+  unlisted?: boolean
+}
+
+export interface ErrorView extends ErrorBars {
+  /** How far from each value they start and end. */
+  ends: ([number, number] | null)[]
+  look: StrokeInk
+}
+
+export interface ChartSeries {
+  name: string
+  color: string | null
+  /** How it's plotted, which in a combination chart isn't always as the chart is. */
+  kind: ChartKind
+  grouping: ChartGrouping
+  /** On the second axes. */
+  second: boolean
+  values: (number | null)[]
+  x: (number | null)[] | null
+  /** How big its bubbles are. */
+  sizes?: (number | null)[]
+  trends?: TrendView[]
+  errors?: ErrorView[]
+  look?: SeriesInk
+  /** Its cells are all hidden, so it isn't drawn. */
+  hidden?: boolean
+}
 
 /** A chart as drawn: what it plots, worked out from the cells, and its box in grid pixels. */
 export interface ChartView {
   kind: ChartKind
   grouping: ChartGrouping
+  variant: ChartVariant
   title: string | null
   /** The category axis's title (a scatter chart's x axis). */
   catTitle: string | null
   /** The value axis's title (a scatter chart's y axis). */
   valTitle: string | null
+  /** The second value axis's title. */
+  secondTitle: string | null
   legend: LegendPosition | null
   /** Whether it plots a PivotTable, which a scatter chart can't. */
   pivot: boolean
@@ -561,10 +636,10 @@ export interface ChartView {
   w: number
   h: number
   categories: string[]
-  series: { name: string; color: string | null; values: (number | null)[]; x: (number | null)[] | null; look?: SeriesInk; /** Its cells are all hidden, so it isn't drawn. */ hidden?: boolean }[]
+  series: ChartSeries[]
   palette: string[]
   range: string | null
-  /** The kinds a chart from a file holds, with their axes. Without them, it's all of `kind`. */
+  /** The kinds it holds, with their axes. Without them, it's all of `kind`. */
   groups?: ChartGroup[]
   /** What an empty cell is in a line. */
   blanks?: 'gap' | 'zero' | 'span'
@@ -594,6 +669,19 @@ export interface ChartGroup {
   overlap: number
   /** Whether values sit between the category axis's ticks, not on them. */
   between: boolean
+  variant?: ChartVariant
+  /** A line at each category between its highest and lowest values, or from the highest to the axis. */
+  highLow?: StrokeInk
+  drop?: StrokeInk
+  /** Bars from its first series to its last. */
+  upDown?: { gap: number; up?: string; down?: string; upLine: StrokeInk; downLine: StrokeInk }
+  /** How big bubbles are, in percent, and whether their sizes are widths and those below 0 show. */
+  scale?: number
+  widths?: boolean
+  negative?: boolean
+  /** A surface's own colors, band by band, and how far it's turned and tilted, in degrees. */
+  bands?: [number, string][]
+  view?: [number, number]
 }
 
 export interface ChartAxis {
@@ -623,7 +711,11 @@ export interface SeriesInk {
   width?: number
   dash?: string
   marker: boolean
+  /** Its shape when it isn't a dot, and its size in points. */
+  symbol?: string
+  size?: number
   markerFill?: string
+  smooth?: boolean
   /** The points with a fill of their own. */
   points?: [number, string][]
   /** The points with a label: what it says, and where the file puts it (`ctr`, `outEnd`…). */
@@ -1033,8 +1125,8 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   }
 
   /** Makes a chart of a PivotTable, which goes on plotting all of it. Its place among the sheet's. */
-  chartPivot(sheet: number, name: string, kind: ChartKind) {
-    return this.pivotDo<{ chart: number }>({ ask: 'chart', sheet, name, kind })
+  chartPivot(sheet: number, name: string, kind: ChartKind, combine = false) {
+    return this.pivotDo<{ chart: number }>({ ask: 'chart', sheet, name, kind, combine })
   }
 
   // ── Slicers and timelines

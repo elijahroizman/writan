@@ -228,6 +228,8 @@ enum Cmd {
         sheet: usize,
         range: R,
         kind: ChartKind,
+        #[serde(default)]
+        combine: bool,
     },
     SetChart {
         sheet: usize,
@@ -910,8 +912,8 @@ impl SheetsDoc {
                     v.replace(&[m], &self.found.query, &text);
                 }
             }
-            Cmd::AddChart { sheet, range, kind } => out = serde_json::json!(v.add_chart(sheet, range.range(), kind)),
-            Cmd::SetChart { sheet, index, patch } => v.set_chart(sheet, index, &patch),
+            Cmd::AddChart { sheet, range, kind, combine } => out = serde_json::json!(v.add_chart_as(sheet, range.range(), kind, combine)),
+            Cmd::SetChart { sheet, index, patch } => out = serde_json::json!(v.set_chart(sheet, index, &patch)),
             Cmd::MoveChart { sheet, index, x, y, w, h } => v.move_chart(sheet, index, x, y, w, h),
             Cmd::DeleteChart { sheet, index } => v.delete_chart(sheet, index),
             // These answer `{"error": "…"}` when they refuse, or the new table's name.

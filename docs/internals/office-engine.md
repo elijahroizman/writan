@@ -33,7 +33,8 @@ Shared layout, drawing and editing engine (`crates/office-engine`) over the [off
   - Headers go by their part's name in what's sent (`story_name`): copies make them in different orders.
   - A watermark is a drawing in every header, named as Word names its own, which is how Word and Writan find it.
 
-- **Word's fields (`office-word/src/view/fields.rs`, `refs.rs`, `toc.rs`):** A field stays the markup it was read as: its marks and code are characters in the paragraph's flat text that nothing shows, and its result is text between them. `fields` finds them, and `Kept` says how each is written.
+- **Word's fields (`office-word/src/view/fields.rs`, `refs.rs`, `toc.rs`, `index.rs`):** A field stays the markup it was read as: its marks and code are characters in the paragraph's flat text that nothing shows, and its result is text between them. `fields` finds them, and `Kept` says how each is written.
+  - An index is found and updated as a table of contents is. Its page numbers aren't fields, so it's made again until they settle. One with columns keeps the two section breaks Word puts around it inside its field.
   - Someone's tracked insertion can hold a whole field, which stays one piece of markup. Only its result is replaced there. A tracked new field goes in that way too, so it's one change to accept or reject.
   - What deletes text goes through `with_whole_fields`, so a field never loses only its start or end. `past_marks` has Backspace and Delete skip the marks, and `find` reads over them.
   - Captions in text boxes count where the box is anchored. To change one, `go_in` opens the box as if someone were editing it, and `go_back` returns to where the caret was.
@@ -106,6 +107,11 @@ Shared layout, drawing and editing engine (`crates/office-engine`) over the [off
   - `mod.rs` draws one as shapes and says where its buttons are. `Slicers.tsx` puts real buttons on those, only while the pointer or the keyboard is there.
   - A table's slicer has nothing of its own: what's picked is the table's filter. A PivotTable's is worked out with the table (`pivot/slice.rs`), so filtering either changes both.
   - Slicers beside the rows a filter hides must not shrink with them. `SheetsEngine.run` has the engine note their sizes before a command (`hold`) and put them back after (`settle`), only in a workbook that has one.
+- **Charts on a sheet:** `Chart` (`crates/office-core/src/model/chart.rs`) says what one plots and how, as someone can change it: each series' kind and axis (`SeriesPlot`), trendlines and error bars. How it looks beyond that is only in its part.
+  - A changed chart is written over the part it was read from (`edit_part` in `formats/xlsx/chart.rs`). With other kinds, axes or series, `replot` (`chart_plots.rs`) makes the plots anew and puts back what fits of the old ones. So anything new in the model has to be put in both `new_space` and `replot`.
+  - What's drawn comes from the same markup: `drawn_as` makes the part as it would be saved, without its values, and reads its look (`chart_look.rs`). That's why a chart shows the same before and after saving. A plain new chart skips this.
+  - Excel lists the first pair of axes first, and that's how `is_second` tells them apart.
+  - `trends.rs` fits trendlines and works out error bars in Rust. `Chart.tsx` draws what's along two axes, and `chartPlots.tsx` radar charts and surfaces.
 - **PivotCharts:** `Chart.pivot` names the first cell of its PivotTable, and moves with it as the chart's other references do. After each change to the table, `charts_follow` (`pivot/open.rs`) gives the chart its rows and columns.
 - **Right-to-left sheets:** Every position in the engine and the page counts from column A, whichever side that's at. Only what's drawn is mirrored: `Grid::across` in Rust, `Geometry.left` in TypeScript, and `inset-inline-start` in `Grid.tsx`, whose scroller has `dir="rtl"`.
 

@@ -715,8 +715,9 @@ fn remake(root: &mut Element, table: &ChartTable, (kind, grouping): (ChartKind, 
             name: Some(s.name.clone()),
             categories: s.x.clone().unwrap_or_else(|| table.categories.clone()),
             values: s.values.clone(),
+            ..Default::default()
         },
-        name: None,
+        ..Default::default()
     });
     let old = old.unwrap_or_else(|| Chart {
         title: one.then(|| table.series[0].name.clone()),

@@ -39,6 +39,8 @@ pub struct FieldsUpdated {
     pub captions: usize,
     /// Tables of contents and of figures brought up to date.
     pub tables: usize,
+    /// Indexes, too.
+    pub indexes: usize,
     /// Ones put together in a way Writan doesn't follow. They stay as they are.
     pub tables_skipped: usize,
 }
@@ -686,7 +688,7 @@ impl WordView {
     }
 
     /// The page a place in the body is on, from 0.
-    fn page_at(&mut self, host: &mut dyn Measurer, path: &Path, offset: u32) -> Option<usize> {
+    pub(super) fn page_at(&mut self, host: &mut dyn Measurer, path: &Path, offset: u32) -> Option<usize> {
         let WordView { sections, pages, measure, styles, .. } = self;
         let top = *path.0.first()?;
         let si = sections.iter().position(|s| top >= s.first && top <= s.last)?;
@@ -832,7 +834,7 @@ impl WordView {
     }
 
     /// Where in the body a place in a story counts as, for saying what's above and below it. `None` in a header.
-    fn body_place(&self, story: StoryId, path: &Path, offset: u32) -> Option<Pos> {
+    pub(super) fn body_place(&self, story: StoryId, path: &Path, offset: u32) -> Option<Pos> {
         match story {
             StoryId::Body => Some(Pos::new(path.clone(), offset)),
             StoryId::Note(i) => self.after_note_ref(i),

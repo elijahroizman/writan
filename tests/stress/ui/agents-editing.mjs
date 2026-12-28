@@ -445,7 +445,15 @@ try {
     const listed = await refs('insert_contents', { after: 1, captions: 'menu' })
     const contents = (await codex.call('read_document', { document: docId })).text
     check('insert_contents lists the captions', !listed.error && /Menu A: What dishes cost.*1$/m.test(contents), contents)
-    for (let i = 0; i < 6; i++) await codex.call('undo', { document: docId })
+    const entry = await refs('edit_index_entry', { paragraph: 1, entry: 'Dishes', subentry: 'prices' })
+    const see = await refs('edit_index_entry', { paragraph: 1, entry: 'Food', see: 'See Dishes' })
+    const changed = await refs('edit_index_entry', { number: 1, subentry: 'costs', bold: true })
+    const marks = (await refs('edit_index_entry', {})).text
+    check('edit_index_entry marks and changes entries, and lists them', !entry.error && !see.error && !changed.error && marks === '1. Dishes > costs\n2. Food. See Dishes', `${entry.text}\n${see.text}\n${changed.text}\n${marks}`)
+    const index = await refs('edit_index', { paragraph: 1, columns: 1, letters: true })
+    const indexed = (await codex.call('read_document', { document: docId })).text
+    check('edit_index puts the index in', !index.error && /Dishes\n.*costs, 1\n.*F\n.*Food\. See Dishes$/m.test(indexed), indexed)
+    for (let i = 0; i < 10; i++) await codex.call('undo', { document: docId })
     const back = (await codex.call('read_document', { document: docId })).text
     const words = (t) => t.split('\n').filter((l) => l.startsWith('[')).join('\n')
     check('undo takes each back', words(back) === words(asIs), back)
@@ -524,6 +532,11 @@ try {
   check('edit_chart sets the title, axis titles and legend', !titled.error && /“Prices”/.test(titled.text), titled.text)
   const colored = await codex.call('edit_chart', { document: book, chart: 1, colors: ['#E5007E'] })
   check('edit_chart sets a series color', !colored.error && /#E5007E/i.test(colored.text), colored.text)
+  const fitted = await codex.call('edit_chart', { document: book, chart: 1, series: { number: 1, trendlines: [{ kind: 'linear', equation: true }], error_bars: [{ amount: 'percent', value: 10 }] } })
+  check('edit_chart fits a trendline and adds error bars', !fitted.error && /linear trendline, y = .*; error bars of 10%/.test(fitted.text), fitted.text)
+  const priceless = await codex.call('edit_chart', { document: book, chart: 1, kind: 'stock' })
+  check('and says what a stock chart takes', priceless.error && /three to five series/.test(priceless.text), priceless.text)
+  await codex.call('edit_chart', { document: book, chart: 1, series: { number: 1, trendlines: [], error_bars: [] } })
   await a.page.evaluate(() => window.__sheets.run({ cmd: 'createTable', sheet: 0, range: { r0: 40, c0: 0, r1: 41, c1: 1 } }))
   await waitFor(() => JSON.parse(window.__sheets.doc.tables(0)).length === 1)
   const named = await codex.call('edit_sheet_table', { document: book, table: 'Table1', name: 'Dishes', alt_text: 'What dishes cost' })

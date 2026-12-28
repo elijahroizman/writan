@@ -1663,6 +1663,47 @@ try {
     })
     const { phases, ...rest } = stats
     console.log(JSON.stringify({ type, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }))
+  } else if (type === 'xlsx-chart-kinds') {
+    // Typing beside a combo chart with a trendline and error bars, a radar, a surface and a bubble chart, drawn after each edit.
+    await open(page, target ?? `${root}generated/normal-sheet.xlsx`)
+    await page.waitForFunction(() => window.__sheets)
+    const stats = await page.evaluate(async () => {
+      const e = window.__sheets
+      const probe = window.__perfProbe
+      const at = e.sheets.length
+      e.run({ cmd: 'addSheet' })
+      const rows = Array.from({ length: 500 }, (_, r) => [`Day ${r + 1}`, ...[3, 5, 7].map((k) => 20 + ((r * k) % 17) + r / k)].join('\t'))
+      e.run({ cmd: 'paste', sheet: at, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, text: ['Day\tA\tB\tC', ...rows].join('\n') })
+      const add = (kind, r1, patches = []) => {
+        const index = e.run({ cmd: 'addChart', sheet: at, range: { r0: 0, c0: 0, r1, c1: 3 }, kind })
+        for (const patch of patches) e.run({ cmd: 'setChart', sheet: at, index, patch })
+        return index
+      }
+      // A build from before these kinds refuses the first.
+      try {
+        add('radar', 12)
+      } catch {
+        return { kindsMs: null }
+      }
+      const trends = [{ kind: 'polynomial', order: 3, equation: true, rSquared: true }]
+      add('column', 500, [{ combine: true }, { series: { index: 2, second: true, trends, errors: [{ x: false, amount: 'percent', value: 5, sides: 'both', caps: true }] } }])
+      add('surface', 60)
+      add('bubble', 200)
+      const frame = () => new Promise((done) => requestAnimationFrame(() => setTimeout(done)))
+      e.run({ cmd: 'select', sheet: at, anchor: [0, 0], focus: [0, 0] })
+      await frame()
+      const times = []
+      for (let i = 0; i < 15; i++) {
+        times.push(await probe.measure(async () => {
+          e.run({ cmd: 'input', sheet: at, row: 1 + (i % 10), col: 3, text: String(30 + i) })
+          await frame()
+        }))
+      }
+      if (e.chartsOf(at).length !== 4 || !e.chartsOf(at)[1].series[2].trends[0].label) throw Error('Expected four charts and a trendline')
+      return { kindsMs: times.map((t) => t.ms).sort((a, b) => a - b)[7], phases: Object.fromEntries(times.map((t, i) => [`edit${i}`, t.mainThread])) }
+    })
+    const { phases, ...rest } = stats
+    console.log(JSON.stringify({ type, appMs, ...rest, mainThread: phases ? summarizeMainThread(phases) : null, errors: logs, failures }, null, 2))
   } else if (type === 'xlsx-slicers') {
     // Typing beside the slicers of a 5,000-row table, which are drawn again after each edit, and filtering it.
     await open(page, target ?? `${root}generated/slicers-sheet.xlsx`)
