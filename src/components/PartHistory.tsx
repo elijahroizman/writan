@@ -178,6 +178,11 @@ export default function PartHistory({ tab }: { tab: DocTab }) {
     try {
       const bytes = await readVersion(path, change.version.id)
       let result: string
+      if (part.kind === 'range') {
+        const sheets = engine as SheetsEngine
+        const on = sheets.sheets.findIndex((s) => s.name === part.sheet)
+        if (on >= 0 && sheets.isLocked(on, part)) return setMessage('These cells are locked. Unprotect the sheet first.')
+      }
       if (part.kind === 'paragraph') result = (engine as WordEngine).doc.restoreParagraph(bytes, part.id)
       else if (part.kind === 'slide') result = (engine as SlidesEngine).doc.restoreSlide(bytes, part.id)
       else result = (engine as SheetsEngine).doc.restoreRange(bytes, name, part.sheet, part.r0, part.c0, part.r1, part.c1)

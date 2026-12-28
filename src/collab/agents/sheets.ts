@@ -5,7 +5,7 @@
 
 import { createElement } from 'react'
 import { typeOf } from '../../engine/sheets/chartParts'
-import { type CellComment, type CellCommentOp, type CellLink, type ChartSeries, type ChartView, type ErrorView, fillPatch, type Group, type SheetsEngine, type TableView, type TrendView } from '../../engine/sheets/engine'
+import { type CellComment, type CellCommentOp, type CellLink, type ChartSeries, type ChartView, type ErrorView, fillPatch, type Group, PROTECTED, type SheetsEngine, type TableView, type TrendView } from '../../engine/sheets/engine'
 import { formatCode } from '../../engine/sheets/formatCode'
 import { codesOf, joinSections, sectionsOf, sectionText, withText } from '../../engine/sheets/headerCodes'
 import { type CommentsAs, type ErrorsAs, lineText, type PagePatch, type PageSetup } from '../../engine/sheets/pages'
@@ -370,11 +370,11 @@ export function sheetIndex(e: SheetsEngine, name: string | undefined): number {
   return i
 }
 
-const cellOf = (e: SheetsEngine, s: number, r: number, c: number) => JSON.parse(e.doc.cell(s, r, c)) as { input: string; display: string; merged?: boolean; link?: CellLink }
+const cellOf = (e: SheetsEngine, s: number, r: number, c: number) => JSON.parse(e.doc.cell(s, r, c)) as { input: string; display: string; formulaHidden?: boolean; merged?: boolean; link?: CellLink }
 
 function cellText(e: SheetsEngine, s: number, r: number, c: number): string | null {
   const cell = cellOf(e, s, r, c)
-  if (!cell.input) return null
+  if (!cell.input && !cell.formulaHidden) return null
   const link = cell.link && !cell.link.formula && cell.link.address !== cell.display ? ` (links to ${cell.link.address})` : ''
   return cell.input.startsWith('=') ? `${refName(r, c)}: ${cell.input} → ${cell.display}${link}` : `${refName(r, c)}: ${cell.display}${link}`
 }
@@ -602,7 +602,7 @@ export function findInSheets(e: SheetsEngine, find: string, matchCase: boolean):
     for (let r = 0; r < rows && looked < 400_000; r++) {
       for (let c = 0; c < cols && looked < 400_000; c++, looked++) {
         const cell = cellOf(e, s, r, c)
-        if (!cell.input) continue
+        if (!cell.input && !cell.formulaHidden) continue
         const hit = found(cell.display, find, matchCase) ?? (cell.input.startsWith('=') ? found(cell.input, find, matchCase) : null)
         if (!hit) continue
         total++
@@ -738,9 +738,10 @@ function describePage(name: string, p: PageSetup): string {
 const ALIGN: Record<string, string> = { left: 'left', center: 'center', right: 'right', general: '' }
 
 export function sheetsTool(e: SheetsEngine, name: string, args: Args, author: string): Answer {
-  // What the engine won't do in a PivotTable is an answer for the agent, not a dialog for whoever is at the screen.
+  // What the engine won't do in a PivotTable or on a protected sheet is an answer for the agent, not a dialog for whoever is at the screen.
   const told = e.onRefused
-  e.onRefused = () => {
+  e.onRefused = (why) => {
+    if (why === PROTECTED) throw new ToolError(`That wasn’t changed. ${why}`)
     throw new ToolError('Those cells are part of a PivotTable, which works them out. Change it with edit_pivot_table.')
   }
   try {

@@ -32,6 +32,7 @@ mod painter;
 pub mod pivot;
 mod print;
 mod print_comments;
+pub mod protect;
 mod repeat;
 mod rich;
 mod rules;
@@ -708,6 +709,12 @@ pub struct CellInfo {
     pub valign: Option<String>,
     pub wrap: bool,
     pub shrink: bool,
+    /// Whether it can't be changed on a protected sheet, and whether its formula doesn't show there.
+    pub locked: bool,
+    pub hidden: bool,
+    /// Its formula is one of those, so `input` is empty.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub formula_hidden: bool,
     pub diagonal_up: bool,
     pub diagonal_down: bool,
     /// The color of its borders, if it has any.
@@ -2232,7 +2239,10 @@ impl SheetsView {
         let f = format_of(&self.doc, sheet, at);
         let s = self.sheets().get(sheet);
         let value = s.map(|s| s.value(at).clone()).unwrap_or_default();
-        let input = match crate::formula(&self.doc, sheet, at) {
+        let formula = crate::formula(&self.doc, sheet, at);
+        let formula_hidden = f.hidden && formula.is_some() && self.hides_formula(sheet, at);
+        let input = match formula {
+            Some(_) if formula_hidden => String::new(),
             Some(fm) => format!("={}", crate::formula::display_text(&self.typed_formula(sheet, at, fm))),
             None => match &value {
                 Value::Number(n) if crate::numfmt::is_date_format(&f.number_format) => crate::display(&self.doc, sheet, at),
@@ -2263,6 +2273,9 @@ impl SheetsView {
             valign: f.alignment.vertical.clone(),
             wrap: f.alignment.wrap,
             shrink: f.alignment.shrink,
+            locked: f.locked,
+            hidden: f.hidden,
+            formula_hidden,
             diagonal_up: b.diagonal_up && b.diagonal.style.is_some(),
             diagonal_down: b.diagonal_down && b.diagonal.style.is_some(),
             border_color: lines.next().map(|l| l.color.as_ref().map_or_else(|| "#000000".into(), say)),

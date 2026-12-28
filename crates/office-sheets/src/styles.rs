@@ -934,6 +934,16 @@ impl StyleSheet {
         self.xfs.get(index as usize).is_some_and(|xf| xf.alignment.horizontal.as_deref() == Some("centerContinuous"))
     }
 
+    /// Whether a protected sheet keeps the cells of a style from changing.
+    pub(crate) fn locks(&self, index: u32) -> bool {
+        self.xfs.get(index as usize).is_none_or(|xf| xf.locked)
+    }
+
+    /// Whether it keeps their formulas from showing.
+    pub(crate) fn hides(&self, index: u32) -> bool {
+        self.xfs.get(index as usize).is_some_and(|xf| xf.hidden)
+    }
+
     /// What style index `index` says. An index past the end (a broken file) is the default.
     pub fn format(&self, index: u32) -> CellFormat {
         let Some(xf) = self.xfs.get(index as usize) else { return CellFormat::default() };
