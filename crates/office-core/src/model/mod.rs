@@ -22,8 +22,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 pub use chart::{
     make_ref, parse_ref, quote_sheet, ref_cells, ref_numbers, ref_texts, AnchorPoint, AxisLook, Chart, ChartAnchor, ChartGrouping,
-    ChartKind, ChartLook, ChartSeries, ChartSource, DateSteps, DrawingSource, GroupLook, Ink, LabelLook, LegendPosition, SeriesCache,
-    SeriesLook, SheetPicture, TimeUnit,
+    ChartKind, ChartLook, ChartSeries, ChartSource, ChartVariant, DateSteps, DrawingSource, ErrorAmount, ErrorBars, ErrorSides, GroupExtra,
+    GroupLook, Ink, LabelLook, LegendPosition, SeriesCache, SeriesLook, SeriesPlot, SheetPicture, Stroke, TimeUnit, TrendKind, TrendLook,
+    Trendline, UpDown,
 };
 pub(crate) use sheet::write_number;
 pub use sheet::{format_number, CellRef, InlineFlag, Range, Sheet, SheetCell, SheetRow, Spilled, Value};

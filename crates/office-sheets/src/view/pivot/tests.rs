@@ -774,6 +774,10 @@ fn a_pivot_chart_has_a_series_for_each_of_its_tables_columns() {
     change(&mut back, json!({ "do": "setOptions", "patch": { "name": "Money" } }));
     let now = xml(&mut back);
     assert!(now.contains("!Money</c:name>") && now.contains("star") && now.matches("<c:ser>").count() == 2, "{now}");
+    // A trendline of its last series isn't its next one's.
+    let trends = Some(vec![office_core::model::Trendline::default()]);
+    let last = crate::view::SeriesPatch { index: 1, trends, ..Default::default() };
+    assert!(back.set_chart(0, 0, &crate::view::ChartPatch { series: Some(last), ..Default::default() }));
     let mut again = reopened(&mut back);
     let named = |v: &mut SheetsView, op: Value| {
         assert!(ask(v, json!({ "ask": "change", "sheet": 0, "name": "Money", "op": op })).is_null());
@@ -782,7 +786,7 @@ fn a_pivot_chart_has_a_series_for_each_of_its_tables_columns() {
     assert_eq!(values(&again), three);
     let now = xml(&mut again);
     let order: Vec<&str> = now.split("<c:order val=\"").skip(1).map(|s| &s[..1]).collect();
-    assert_eq!(order, ["0", "1", "2"], "{now}");
+    assert_eq!((order.as_slice(), now.matches("<c:trendline>").count()), (["0", "1", "2"].as_slice(), 1), "{now}");
     // A sheet's new name goes along, and undo goes back through it all.
     again.rename_sheet(0, "Report");
     assert!(xml(&mut again).contains("Report!Money"));

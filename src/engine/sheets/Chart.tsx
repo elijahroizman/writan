@@ -1,5 +1,5 @@
-// A chart on a sheet, drawn as SVG from what the engine says it shows (ChartView): columns,
-// bars, lines, areas, pies, doughnuts and scatter plots, with axes, a legend and a tooltip.
+// A chart on a sheet, drawn as SVG from what the engine says it shows (ChartView), with axes, a legend
+// and a tooltip. Radar charts and surfaces are in chartPlots.tsx.
 // Charts sit on the sheet's paper, in the workbook theme's colors, as in Excel. On a dark page the
 // paper, text and lines turn with it, and bars and lines keep their colors where they show.
 
@@ -8,16 +8,10 @@ import type { DarkPage } from '../pageColorMap'
 import { mapCss } from '../pageColorMap'
 import { dashes } from '../dashes'
 import { contrast, parseColor } from '../../lib/themeRuntime'
-import type { ChartAxis, ChartDates, ChartGroup, ChartKind, ChartView, SeriesInk } from './engine'
+import { clip, compact, FONT, formatter, full, inside, isLines, scaleOf, seriesColor, shownOn, strokeOf, textWidth, TITLE, turned, type Inks, type PlotProps, type Point, type Said, type Scale } from './chartParts'
+import { bandsOf, curve, Marker, RadarPlot, SurfacePlot } from './chartPlots'
+import type { ChartAxis, ChartDates, ChartGroup, ChartKind, ChartSeries, ChartView, SeriesInk, StrokeInk } from './engine'
 
-interface Inks {
-  paper: string
-  edge: string
-  ink: string
-  muted: string
-  grid: string
-  axis: string
-}
 const PAPER: Inks = { paper: '#ffffff', edge: '#d9d9d9', ink: '#404040', muted: '#6b6b6b', grid: '#e3e3e3', axis: '#bfbfbf' }
 const inksOn = (dark: DarkPage): Inks => ({
   paper: mapCss(PAPER.paper, 'fill', dark),
@@ -36,78 +30,39 @@ const inkOn = (ink: SeriesInk, dark: DarkPage, lines: boolean): SeriesInk => ({
   markerFill: ink.markerFill && markOn(ink.markerFill, dark),
   points: ink.points?.map(([i, c]) => [i, markOn(c, dark)]),
 })
-const FONT = 11
-const TITLE = 14
-
-/** About how wide text is, for laying out labels without measuring. */
-const textWidth = (s: string, size = FONT) => s.length * size * 0.56
-
-/** 1,234 · 12.9K · 4.2M, or a percent. */
-function compact(v: number, percent = false) {
-  if (percent) return `${Math.round(v * 100)}%`
-  const a = Math.abs(v)
-  const fmt = (n: number, unit: string) => `${Number(n.toFixed(n < 10 ? 1 : 0))}${unit}`
-  if (a >= 1e9) return fmt(v / 1e9, 'B')
-  if (a >= 1e6) return fmt(v / 1e6, 'M')
-  if (a >= 1e4) return fmt(v / 1e3, 'K')
-  if (a >= 1000) return v.toLocaleString(undefined, { maximumFractionDigits: 0 })
-  return String(Number(v.toPrecision(6)))
-}
-
-/**
- * Shows an axis's numbers by its format code, or null for one more involved than digits and signs, or
- * with more digits than a browser formats.
- */
-function formatter(code: string | undefined): ((v: number) => string) | null {
-  // Quoted text and escaped characters stand for themselves, out of the way of the digits.
-  const said: string[] = []
-  const keep = (text: string) => String.fromCharCode(0xe000 + said.push(text) - 1)
-  const plain = (code ?? '')
-    .replace(/"([^"]*)"|\\(.)/g, (_, quoted, one) => keep(quoted ?? one))
-    .replace(/\[\$([^\]-]*)[^\]]*\]/g, (_, sign) => keep(sign))
-    .replace(/_.|\*.|\[(black|blue|cyan|green|magenta|red|white|yellow)\]/gi, '')
-  const sections = plain.split(';').map((s) => /^([^#0?.]*)([#0?,]*)(\.[0#?]+)?(,*)([^#0?]*)$/.exec(s))
-  if (!sections[0]?.[2] || sections.some((s) => !s) || /[a-df-z@/\[\]]|e[+-]/i.test(plain) || sections.some((s) => s![2].length > 20 || (s![3] ?? '').length > 20)) return null
-  return (v) => {
-    const own = v < 0 && sections.length > 1 ? 1 : v === 0 && sections.length > 2 ? 2 : 0
-    const [, before, whole, decimals = '', scale, after] = sections[own]!
-    const text = whole ? Math.abs((v * (after.includes('%') ? 100 : 1)) / 1000 ** (scale.length + (/,+$/.exec(whole)?.[0].length ?? 0))).toLocaleString('en-US', {
-      useGrouping: /,[#0?]/.test(whole), minimumIntegerDigits: Math.max(1, whole.replace(/[^0]/g, '').length),
-      minimumFractionDigits: decimals.replace(/[^0]/g, '').length, maximumFractionDigits: Math.max(0, decimals.length - 1),
-    }) : ''
-    return (v < 0 && own === 0 && /[1-9]/.test(text) ? '-' : '') + (before + text + after).replace(/[\ue000-\uf8ff]/g, (c) => said[c.charCodeAt(0) - 0xe000])
+const strokeOn = (look: StrokeInk, dark: DarkPage, as: 'mark' | 'ink'): StrokeInk => ({ ...look, ink: look.ink && mapCss(look.ink, as, dark) })
+/** A chart in the colors of a dark page. */
+function darkened(c: ChartView, dark: DarkPage): ChartView {
+  const bar = (fill: string | undefined) => fill && markOn(fill, dark)
+  return {
+    ...c,
+    palette: c.palette.map((p) => markOn(p, dark)),
+    series: c.series.map((s) => ({
+      ...s,
+      color: s.color && markOn(s.color, dark),
+      look: s.look && inkOn(s.look, dark, isLines(c, s.look)),
+      trends: s.trends?.map((t) => ({ ...t, look: strokeOn(t.look, dark, 'mark') })),
+      errors: s.errors?.map((e) => ({ ...e, look: strokeOn(e.look, dark, 'ink') })),
+    })),
+    groups: c.groups?.map((g) => ({
+      ...g,
+      highLow: g.highLow && strokeOn(g.highLow, dark, 'ink'),
+      drop: g.drop && strokeOn(g.drop, dark, 'ink'),
+      upDown: g.upDown && { ...g.upDown, up: bar(g.upDown.up), down: bar(g.upDown.down), upLine: strokeOn(g.upDown.upLine, dark, 'ink'), downLine: strokeOn(g.upDown.downLine, dark, 'ink') },
+      bands: g.bands?.map(([i, b]) => [i, markOn(b, dark)]),
+    })),
   }
 }
-
-/** How an axis shows its numbers: by its format, or shortened. */
-const shownOn = (axis: ChartAxis | undefined, percent = false) => formatter(axis?.format) ?? ((v: number) => compact(v, percent))
-
-const full = (v: number) => v.toLocaleString(undefined, { maximumFractionDigits: 6 })
-
-function clip(s: string, room: number, size = FONT) {
-  if (textWidth(s, size) <= room) return s
-  const n = Math.max(1, Math.floor(room / (size * 0.56)) - 1)
-  return s.length > n ? `${s.slice(0, n)}…` : s
+/** An entry of the legend: a square in a color, or a line. */
+interface LegendItem {
+  label: string
+  color: string
+  line?: StrokeInk
 }
 
-interface Tip {
+interface Tip extends Said {
   x: number
   y: number
-  title: string
-  lines: { color: string; label: string; value: string }[]
-}
-
-/** Whether a series is drawn as a line or dots, not filled. */
-const isLines = (c: ChartView, look: SeriesInk) => ['line', 'scatter'].includes(c.groups?.[look.group]?.kind ?? '')
-
-/** Each series' color: its own, or the theme's next accent. */
-function seriesColor(c: ChartView, i: number) {
-  const s = c.series[i]
-  const look = s?.look
-  // Columns are seen by their outline only without a fill: with none in the file, theirs is the theme's.
-  const plain = look && !look.fill && c.groups?.[look.group]?.kind !== 'other'
-  const own = (look && isLines(c, look) ? [look.line, look.markerFill, look.fill] : plain ? [] : [look?.fill, look?.line]).find((ink) => ink && ink !== 'none')
-  return own ?? (look ? undefined : s?.color) ?? c.palette[(look?.index ?? i) % c.palette.length] ?? '#4472C4'
 }
 
 const listedOf = (c: ChartView) => (c.listed ?? c.series.map((_, i) => i)).filter((i) => !c.series[i].hidden)
@@ -120,20 +75,18 @@ const sliceColor = (c: ChartView, i: number) => pieSeries(c)?.look?.points?.find
 
 export const ChartSvg = memo(function ChartSvg({ chart: real, width, height, dark = null }: { chart: ChartView; width: number; height: number; dark?: DarkPage | null }) {
   const inks = useMemo(() => (dark ? inksOn(dark) : PAPER), [dark])
-  const chart = useMemo(
-    () => (dark ? { ...real, palette: real.palette.map((c) => markOn(c, dark)), series: real.series.map((s) => ({ ...s, color: s.color && markOn(s.color, dark), look: s.look && inkOn(s.look, dark, isLines(real, s.look)) })) } : real),
-    [real, dark],
-  )
+  const chart = useMemo(() => (dark ? darkened(real, dark) : real), [real, dark])
   const [tip, setTip] = useState<Tip | null>(null)
   const pie = chart.kind === 'pie' || chart.kind === 'doughnut'
-  // What the legend lists: series, or a pie's categories.
-  const legendItems = useMemo(
-    () =>
-      pie
-        ? chart.categories.map((c, i) => ({ label: c || `${i + 1}`, color: sliceColor(chart, i) }))
-        : listedOf(chart).map((i) => ({ label: chart.series[i].name, color: seriesColor(chart, i) })),
-    [chart, pie],
-  )
+  const surface = chart.kind === 'surface'
+  const beside = chart.legend === 'right' || chart.legend === 'left'
+  // What the legend lists: series and then their trendlines, a pie's categories, or a surface's bands.
+  const legendItems = useMemo((): LegendItem[] => {
+    if (pie) return chart.categories.map((c, i) => ({ label: c || `${i + 1}`, color: sliceColor(chart, i) }))
+    if (surface) return beside ? bandsOf(chart).reverse() : bandsOf(chart)
+    const lines = chart.series.flatMap((s, i) => (s.hidden ? [] : (s.trends ?? []).filter((t) => t.points.length && !t.unlisted).map((t) => ({ label: t.called, color: t.look.ink ?? seriesColor(chart, i), line: t.look }))))
+    return [...listedOf(chart).map((i) => ({ label: chart.series[i].name, color: seriesColor(chart, i) })), ...lines]
+  }, [chart, pie, surface, beside])
   const pad = 12
   let top = pad
   let left = pad
@@ -142,7 +95,7 @@ export const ChartSvg = memo(function ChartSvg({ chart: real, width, height, dar
   const title = chart.title?.trim()
   if (title) top += TITLE + 10
   const legend = chart.legend && legendItems.length > 0 ? chart.legend : null
-  const legendRows: { label: string; color: string; x: number; y: number }[] = []
+  const legendRows: (LegendItem & { x: number; y: number })[] = []
   if (legend === 'bottom' || legend === 'top') {
     // Rows of swatches, centered.
     const items = legendItems.map((it) => ({ ...it, w: 14 + Math.min(textWidth(it.label), 140) + 14 }))
@@ -163,7 +116,7 @@ export const ChartSvg = memo(function ChartSvg({ chart: real, width, height, dar
       const total = row.reduce((s, it) => s + it.w, 0)
       let x = (width - total) / 2
       for (const it of row) {
-        legendRows.push({ label: it.label, color: it.color, x, y: y0 + ri * 16 })
+        legendRows.push({ ...it, x, y: y0 + ri * 16 })
         x += it.w
       }
     })
@@ -178,7 +131,7 @@ export const ChartSvg = memo(function ChartSvg({ chart: real, width, height, dar
     else left += w + 6
   }
 
-  const show = (e: React.MouseEvent, t: Omit<Tip, 'x' | 'y'>) => {
+  const show = (e: React.MouseEvent, t: Said) => {
     const box = (e.currentTarget as SVGElement).ownerSVGElement!.getBoundingClientRect()
     setTip({ x: e.clientX - box.left, y: e.clientY - box.top, ...t })
   }
@@ -186,6 +139,8 @@ export const ChartSvg = memo(function ChartSvg({ chart: real, width, height, dar
 
   let plot: React.ReactNode
   if (pie) plot = <PiePlot inks={inks} chart={chart} box={{ left, top, right, bottom }} show={show} hide={hide} />
+  else if (surface) plot = <SurfacePlot inks={inks} chart={chart} box={{ left, top, right, bottom }} show={show} hide={hide} />
+  else if (chart.kind === 'radar') plot = <RadarPlot inks={inks} chart={chart} box={{ left, top, right, bottom }} show={show} hide={hide} />
   else if (chart.kind === 'other' && !chart.groups?.some((g) => DEPTH[g.kind] !== undefined)) plot = <text x={width / 2} y={(top + bottom) / 2} textAnchor="middle" fill={inks.muted} fontSize={12}>This kind of chart isn’t shown here</text>
   else plot = <AxisPlot inks={inks} chart={chart} box={{ left, top, right, bottom }} show={show} hide={hide} />
 
@@ -201,7 +156,7 @@ export const ChartSvg = memo(function ChartSvg({ chart: real, width, height, dar
         {plot}
         {legendRows.map((it, i) => (
           <g key={i} transform={`translate(${it.x} ${it.y})`}>
-            <rect x={0} y={-8} width={9} height={9} rx={2} fill={it.color} />
+            {it.line ? <line x1={-1} x2={11} y1={-3.5} y2={-3.5} {...strokeOf(it.line, it.color, 2)} /> : <rect x={0} y={-8} width={9} height={9} rx={2} fill={it.color} />}
             <text x={14} y={0} fill={inks.ink}>
               {clip(it.label, 140)}
             </text>
@@ -223,14 +178,6 @@ export const ChartSvg = memo(function ChartSvg({ chart: real, width, height, dar
     </div>
   )
 })
-
-interface PlotProps {
-  inks: Inks
-  chart: ChartView
-  box: { left: number; top: number; right: number; bottom: number }
-  show: (e: React.MouseEvent, t: Omit<Tip, 'x' | 'y'>) => void
-  hide: () => void
-}
 
 function PiePlot({ inks, chart, box, show, hide }: PlotProps) {
   const s = pieSeries(chart)
@@ -290,81 +237,13 @@ function PiePlot({ inks, chart, box, show, hide }: PlotProps) {
   )
 }
 
-type Point = [number, number]
-
-interface Scale {
-  ticks: number[]
-  /** How far along the axis a value is, 0 to 1. */
-  at: (v: number) => number
-  /** Where the other axis crosses: 0, or the end nearest it. */
-  base: number
-}
-
-/**
- * An axis over `data`, by the file's limits or, without them, Excel's: from 0, unless the values
- * differ by less than a sixth of the largest. A scatter chart's x axis (`fit`) needn't have 0.
- */
-function scaleOf(data: number[], axis: ChartAxis | undefined, count: number, { fit = false, zero = false, percent = false } = {}): Scale {
-  let lo = Infinity
-  let hi = -Infinity
-  const log = axis?.log
-  for (const v of data) if (!log || v > 0) [lo, hi] = [Math.min(lo, v), Math.max(hi, v)]
-  if (lo > hi) [lo, hi] = log ? [1, log] : [0, 1]
-  if (log) {
-    const power = (v: number, round: (n: number) => number) => log ** round(Number((Math.log(v) / Math.log(log)).toPrecision(12)))
-    lo = axis.min ?? power(lo, Math.floor)
-    hi = axis.max ?? power(hi, Math.ceil)
-    if (hi <= lo) hi = lo * log
-    const ticks: number[] = []
-    for (let v = lo; v <= hi * 1.0001 && ticks.length < 50; v *= log) ticks.push(v)
-    return { ticks, at: turned(axis, (v) => Math.log(Math.max(v, lo * 1e-6) / lo) / Math.log(hi / lo)), base: lo }
-  }
-  const span = hi - lo
-  if (percent) [lo, hi] = [lo < 0 ? -1 : 0, hi > 0 ? 1 : 0]
-  else if (fit) [lo, hi] = span ? [lo - span / 20, hi + span / 20] : [lo - 1, hi + 1]
-  else {
-    const near = !zero && span > 0 && span <= Math.max(Math.abs(lo), Math.abs(hi)) / 6
-    const [low, high] = [lo, hi]
-    lo = low >= 0 ? (near ? low - span / 20 : 0) : low - (Math.max(high, 0) - low) / 20
-    hi = high <= 0 ? (near ? high + span / 20 : 0) : high + (high - Math.min(low, 0)) / 20
-  }
-  lo = axis?.min ?? (axis?.max !== undefined && lo >= axis.max ? axis.max - 1 : lo)
-  hi = axis?.max ?? (hi <= lo ? lo + 1 : hi)
-  const raw = (hi - lo) / Math.max(1, count)
-  const mag = 10 ** Math.floor(Math.log10(raw))
-  const steps = [0.5, 1, 2, 5, 10].map((m) => m * mag)
-  // Between limits the file sets, labels that land on both come before their number.
-  const lands = (s: number) => [axis?.min, axis?.max].every((v) => v === undefined || Math.abs(v / s - Math.round(v / s)) < 1e-6)
-  const set = axis?.min !== undefined || axis?.max !== undefined
-  let step = (set && steps.find((s) => s >= raw / 2 && s <= raw * 2 && lands(s))) || steps.find((s) => s >= raw) || 10 * mag
-  if (axis?.unit && (hi - lo) / axis.unit <= 60) step = axis.unit
-  if (axis?.min === undefined) lo = Math.floor(lo / step + 1e-9) * step
-  if (axis?.max === undefined) hi = lo + Math.ceil((hi - lo) / step - 1e-9) * step
-  const ticks: number[] = []
-  for (let i = 0; lo + i * step <= hi + step * 1e-6 && i < 62; i++) ticks.push(Number((lo + i * step).toPrecision(12)))
-  return { ticks, at: turned(axis, (v) => (v - lo) / (hi - lo)), base: Math.min(hi, Math.max(lo, 0)) }
-}
-
-/** The part of a line from `a` to `b` inside a box, if any of it is. */
-function inside([x0, y0]: Point, [x1, y1]: Point, [left, top, right, bottom]: number[]): [Point, Point] | null {
-  let from = 0
-  let to = 1
-  const [dx, dy] = [x1 - x0, y1 - y0]
-  for (const [d, room] of [[-dx, x0 - left], [dx, right - x0], [-dy, y0 - top], [dy, bottom - y0]]) {
-    if (d === 0 && room < 0) return null
-    if (d < 0) from = Math.max(from, room / d)
-    if (d > 0) to = Math.min(to, room / d)
-  }
-  return from > to ? null : [[x0 + from * dx, y0 + from * dy], [x0 + to * dx, y0 + to * dy]]
-}
-
-const turned = (axis: ChartAxis | undefined, at: (v: number) => number) => (axis?.reversed ? (v: number) => 1 - at(v) : at)
-
 /** `items` that fit in `room`, one in so many. */
 const everyFit = (count: number, each: number, room: number) => Math.max(1, Math.ceil((count * each) / Math.max(1, room)))
 
 /** Areas are drawn first, then columns, lines and dots, as Excel stacks them. */
-const DEPTH: Partial<Record<ChartKind, number>> = { area: 0, column: 1, bar: 1, line: 2, scatter: 3 }
+const DEPTH: Partial<Record<ChartKind, number>> = { area: 0, column: 1, bar: 1, line: 2, stock: 2, scatter: 3, bubble: 3 }
+/** Whether a kind's points have an x value, not a category. */
+const hasX = (kind: ChartKind) => kind === 'scatter' || kind === 'bubble'
 
 /** The categories some groups share, and where they are. */
 interface Along {
@@ -373,6 +252,8 @@ interface Along {
   dates?: ChartDates
   /** How many places there are, and the points in the order of theirs. */
   places: number
+  /** How many of them come before the first point, for a trendline that starts there. */
+  before: number
   placed: number[]
   named: [number, string][]
 }
@@ -380,7 +261,30 @@ interface Along {
 function alongOf(look: ChartAxis, labels: string[], dates: ChartDates | undefined, n: number): Along {
   // On a date axis points are at their dates, in that order, and its labels are at theirs.
   const placed = dates ? dates.at.flatMap((p, i) => (p === null ? [] : [i])).sort((a, b) => dates.at[a]! - dates.at[b]!) : Array.from({ length: n }, (_, i) => i)
-  return { look, labels, dates, places: dates?.places ?? n, placed, named: dates?.labels ?? labels.map((c, i) => [i, c]) }
+  return { look, labels, dates, places: dates?.places ?? n, before: 0, placed, named: dates?.labels ?? labels.map((c, i) => [i, c]) }
+}
+
+/** A series as it's plotted: where each value starts and ends. */
+type Plotted = ChartSeries & { index: number; base: number[]; tops: (number | null)[] }
+
+/** The ends of error bars around a value, in shares when it's one of a whole. */
+const endsOf = (wholes: number[], value: number, end: [number, number], i: number) => end.map((d) => value + d / (wholes[i] || 1))
+
+/** The values an axis takes in for a series: its own, its error bars' and its trendlines'. */
+function reachOf(g: ChartGroup & { wholes: number[] }, s: Plotted) {
+  const values = padded(g, s.tops.filter((v): v is number => v !== null && Number.isFinite(v)))
+  // Most have neither, and can have thousands of points.
+  if (!s.errors && !s.trends) return values
+  const bars = (s.errors ?? []).filter((e) => !e.x).flatMap((e) => e.ends.flatMap((end, i) => (end && s.tops[i] != null ? endsOf(g.wholes, s.tops[i]!, end, i) : [])))
+  return [...values, ...bars, ...(s.trends ?? []).flatMap((t) => t.points.map((p) => p[1]))]
+}
+
+/** Values, and room around them for most of each bubble. */
+function padded(g: ChartGroup, values: number[]) {
+  if (g.kind !== 'bubble' || !values.length) return values
+  const [lo, hi] = [Math.min(...values), Math.max(...values)]
+  const room = ((hi - lo || Math.abs(hi) || 1) * 0.15 * (g.scale ?? 100)) / 100
+  return [...values, lo - room, hi + room]
 }
 
 const PLAIN_AXIS: ChartAxis = { id: '', categories: false, reversed: false, hidden: false, far: false }
@@ -389,11 +293,13 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
   const groups: ChartGroup[] = chart.groups ?? [{ kind: chart.kind, grouping: chart.grouping, x: PLAIN_AXIS, y: PLAIN_AXIS, overlap: chart.grouping === 'standard' ? 0 : 100, between: true }]
   const blanks = chart.blanks ?? 'gap'
   const layers = groups
-    .map((g) => ({ ...g, stacked: g.grouping !== 'standard' && g.kind !== 'scatter', percent: g.grouping === 'percentStacked' && g.kind !== 'scatter' }))
-    .map((g, i) => ({ ...g, series: chart.series.map((s, index) => ({ ...s, index, base: [] as number[], tops: [] as (number | null)[] })).filter((s) => !s.hidden && (s.look?.group ?? 0) === i) }))
+    .map((g) => ({ ...g, stacked: g.grouping !== 'standard' && !hasX(g.kind), percent: g.grouping === 'percentStacked' && !hasX(g.kind) }))
+    .map((g, i) => ({ ...g, series: chart.series.map((s, index) => ({ ...s, index, base: [] as number[], tops: [] as (number | null)[] })).filter((s) => !s.hidden && (s.look?.group ?? 0) === i), wholes: [] as number[] }))
     .filter((g) => g.series.length && DEPTH[g.kind] !== undefined)
+    // What's on the second axes comes after the rest.
+    .sort((a, b) => Number(a.series[0].second) - Number(b.series[0].second))
   if (!layers.length) return null
-  const flat = layers.filter((g) => g.kind !== 'scatter')
+  const flat = layers.filter((g) => !hasX(g.kind))
   // A second group can have categories of its own.
   const ownOf = (g: ChartGroup) => chart.ownCategories?.find((o) => o.axis === g.x.id)
   const longest = (labels: string[], on: typeof flat) => Math.max(labels.length, ...on.flatMap((g) => g.series.map((s) => s.values.length)))
@@ -410,8 +316,9 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
     const up = new Array(count).fill(0)
     const down = new Array(count).fill(0)
     const totals = Array.from({ length: count }, (_, i) => g.series.reduce((sum, s) => sum + Math.abs(s.values[i] ?? 0), 0))
+    if (g.percent) g.wholes = totals
     for (const s of g.series) {
-      if (g.kind === 'scatter') {
+      if (hasX(g.kind)) {
         s.tops = blanks === 'zero' ? s.values.map((v) => v ?? 0) : s.values
         continue
       }
@@ -427,7 +334,7 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
   }
 
   const first = layers[0]
-  const horizontal = first.kind === 'bar'
+  const horizontal = flat.some((g) => g.kind === 'bar')
   // Each value axis's scale, over every group on it.
   const down = Math.max(2, Math.floor((box.bottom - box.top) / 40))
   const across = Math.max(2, Math.floor((box.right - box.left) / 70))
@@ -437,17 +344,17 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
     if (scales.has(g.y.id)) continue
     const on = layers.filter((o) => o.y.id === g.y.id)
     const percent = on.every((o) => o.percent)
-    const data = on.flatMap((o) => o.series.flatMap((s) => s.tops.filter(present)))
-    scales.set(g.y.id, { ...scaleOf(data, g.y, g.kind === 'bar' ? across : down, { percent, zero: on.some((o) => o.kind === 'area') }), percent, look: g.y })
+    const data = on.flatMap((o) => o.series.flatMap((s) => reachOf(o, s)))
+    scales.set(g.y.id, { ...scaleOf(data, g.y, horizontal ? across : down, { percent, zero: on.some((o) => o.kind === 'area') }), percent, look: g.y })
   }
   const xOf = (s: { x: (number | null)[] | null; values: (number | null)[] }) => s.x ?? s.values.map((_, i) => i + 1)
-  const dots = layers.filter((g) => g.kind === 'scatter')
+  const dots = layers.filter((g) => hasX(g.kind))
   const xScales = new Map<string, Scale>()
   for (const g of dots) {
     // Dots on a chart's categories count them from 1.
-    if (g.x.categories && n) xScales.set(g.x.id, { ticks: [], at: turned(g.x, (v) => (v - 0.5) / n), base: 0 })
+    if ((g.x.categories || g.x.deleted) && n) xScales.set(g.x.id, { ticks: [], at: turned(g.x, (v) => (v - 0.5) / n), base: 0 })
     else if (!xScales.has(g.x.id)) {
-      const data = dots.filter((o) => o.x.id === g.x.id).flatMap((o) => o.series.flatMap((s) => xOf(s).filter(present)))
+      const data = dots.filter((o) => o.x.id === g.x.id).flatMap((o) => o.series.flatMap((s) => { const at = xOf(s); if (!s.errors && !s.trends) return padded(o, at.filter(present)); return [...padded(o, at.filter(present)), ...(s.trends ?? []).flatMap((t) => t.points.map((p) => p[0])), ...(s.errors ?? []).filter((e) => e.x).flatMap((e) => e.ends.flatMap((end, i) => (end && present(at[i]) ? [at[i]! + end[0], at[i]! + end[1]] : [])))] }))
       xScales.set(g.x.id, scaleOf(data, g.x, across, { fit: true }))
     }
   }
@@ -467,6 +374,17 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
     if (own && !owned.has(own.axis)) owned.set(own.axis, alongOf(g.x, own.categories, own.dates, countOf(g)))
   }
   const alongFor = (g: ChartGroup) => owned.get(g.x.id) ?? base
+  // A trendline that goes on past the points gets places for that.
+  for (const g of flat) {
+    const line = g.series.flatMap((s) => (s.trends ?? []).flatMap((t) => t.points.map((p) => p[0])))
+    if (!line.length) continue
+    const axis = alongFor(g)
+    const [first, last] = [-axis.before, axis.places - axis.before - 1]
+    const half = g.kind === 'area' && !g.between ? 0 : 0.5
+    const more = Math.max(0, Math.ceil(first - half - Math.min(...line) - 1e-6))
+    axis.places += more + Math.max(0, Math.ceil(Math.max(...line) - last - half - 1e-6))
+    axis.before += more
+  }
   const main = flat.length ? alongFor(flat[0]) : base
   const { named } = main
   // Another one's labels go across from it, unless the file hides them.
@@ -480,8 +398,10 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
   // plot still fits with them. A tight chart keeps its plot and drops the titles.
   const xTitle = (horizontal ? chart.valTitle : chart.catTitle)?.trim()
   const yTitle = (horizontal ? chart.catTitle : chart.valTitle)?.trim()
-  const right = box.right - 4 - (horizontal ? overW : widest(far))
-  const top = box.top + 4 + ((horizontal ? far : over) ? FONT + 8 : 0)
+  // The second value axis's goes on the other side.
+  const farTitle = far && chart.secondTitle?.trim()
+  const right = box.right - 4 - (horizontal ? overW : widest(far) + (farTitle ? FONT + 4 : 0))
+  const top = box.top + 4 + ((horizontal ? far : over) ? FONT + 8 : 0) + (horizontal && farTitle ? FONT + 4 : 0)
   const showX = !!xTitle && box.bottom - under - (FONT + 8) - top >= 10
   const showY = !!yTitle && right - box.left - sideW - (FONT + 6) >= 10
   const left = box.left + sideW + (showY ? FONT + 6 : 0)
@@ -517,11 +437,12 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
   // A deleted axis leaves its groups on the first one's scale.
   const scaleFor = (a: Along) => (a.look.deleted ? base : a)
   const laid = (a: Along) => {
-    const { dates, places } = a
+    const { dates, places, before } = a
     const { look } = scaleFor(a)
     const on = flat.filter((g) => scaleFor(alongFor(g)) === scaleFor(a))
     const between = !on.length || places < 2 || on.some((g) => g.kind === 'column' || g.kind === 'bar' || g.between)
-    const along = (place: number) => {
+    const along = (from: number) => {
+      const place = from + before
       const t = between ? (place + 0.5) / places : place / (places - 1)
       return horizontal ? (look.reversed ? top + t * h : bottom - t * h) : look.reversed ? right - t * w : left + t * w
     }
@@ -604,7 +525,14 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
       </text>,
     )
 
-  const listed = listedOf(chart).map((index) => ({ s: chart.series[index], index })).filter(({ s }) => groups[s.look?.group ?? 0]?.kind !== 'scatter')
+  if (farTitle)
+    els.push(
+      <text key="ft" transform={horizontal ? `translate(${(left + right) / 2} ${box.top + FONT})` : `translate(${box.right - 2} ${(top + bottom) / 2}) rotate(-90)`} textAnchor="middle" fill={inks.muted}>
+        {clip(farTitle, horizontal ? w : h)}
+      </text>,
+    )
+
+  const listed = listedOf(chart).map((index) => ({ s: chart.series[index], index })).filter(({ s }) => !hasX(groups[s.look?.group ?? 0]?.kind))
   // The points at one place, of every axis with some there.
   type Stop = { at: number; points: [Along, number][] }
   const stops: Stop[] = []
@@ -623,6 +551,8 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
   })
   const tipFor = (axis: Along, i: number) => tipOf(stops.find((s) => s.points.some(([a, p]) => a === axis && p === i)) ?? { at: 0, points: [[axis, i]] })
   const marks: React.ReactNode[] = []
+  // Trendlines and error bars, over what they're of.
+  const fitted: React.ReactNode[] = []
   const labels: React.ReactNode[] = []
   // A point's label: over a line or dot, past a column's end, or where the file puts it.
   const label = (s: SeriesInk | undefined, key: string, i: number, [x, y]: Point, column?: { size: number; along: 1 | -1; bar: boolean; stacked: boolean; fill: string }) => {
@@ -648,24 +578,77 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
       </text>,
     )
   }
+  const within = [left - 0.5, top - 0.5, right + 0.5, bottom + 0.5]
+  /** A series' error bars at one of its points, `flip` when its values go across. */
+  const errorBars = (g: (typeof layers)[number], s: Plotted, i: number, [px, py]: Point, valuePos: (v: number) => number, flip: boolean) => {
+    for (const [k, e] of (s.errors ?? []).entries()) {
+      const end = e.ends[i]
+      const from = e.x ? xOf(s)[i] : s.tops[i]
+      if (!end || from == null || e.look.ink === 'none') continue
+      const x = xScales.get(g.x.id)
+      const ends = e.x ? end.map((d) => left + x!.at(from + d) * w) : endsOf(g.wholes, from, end, i).map(valuePos)
+      const wide = e.x || flip
+      const at = (v: number, off: number): Point => (wide ? [v, py + off] : [px + off, v])
+      const parts = [inside(at(ends[0], 0), at(ends[1], 0), within)]
+      // A cap at each end that goes somewhere.
+      if (e.caps) for (const v of ends.filter((_, side) => end[side] !== 0)) if (inside(at(v, 0), at(v, 0), within)) parts.push([at(v, -4), at(v, 4)])
+      const d = parts.flatMap((p) => (p ? [`M ${p[0].join(' ')} L ${p[1].join(' ')}`] : [])).join(' ')
+      if (d) fitted.push(<path key={`e${s.index}-${k}-${i}`} d={d} fill="none" {...strokeOf(e.look, inks.ink)} pointerEvents="none" />)
+    }
+  }
+  /** Where trendlines' labels are: their bottom right corner, width and height. */
+  const said: number[][] = []
+  /** A series' trendlines, through `to` for where their points are, with what they say at their ends. */
+  const trendlines = (s: Plotted, to: (p: Point) => Point) => {
+    for (const [k, t] of (s.trends ?? []).entries()) {
+      if (!t.points.length || t.look.ink === 'none') continue
+      const points = t.points.map(to)
+      let d = ''
+      let last: Point | null = null
+      let end: Point | null = null
+      for (let i = 1; i < points.length; i++) {
+        const piece = inside(points[i - 1], points[i], within)
+        if (!piece) continue
+        d += `${end && last && end[0] === piece[0][0] && end[1] === piece[0][1] ? '' : `M ${piece[0].join(' ')} `}L ${piece[1].join(' ')} `
+        end = last = piece[1]
+      }
+      if (d) fitted.push(<path key={`t${s.index}-${k}`} d={d} fill="none" {...strokeOf(t.look, seriesColor(chart, s.index), 2)} strokeLinecap="round" pointerEvents="none" />)
+      if (!end || !t.label) continue
+      const wide = Math.max(...t.label.map((l) => textWidth(l)))
+      const tall = t.label.length * (FONT + 2)
+      const x = Math.max(left + wide + 4, Math.min(right - 2, end[0]))
+      let y = Math.max(top + FONT * t.label.length + 2, end[1] - 6)
+      // Clear of the ones that are there.
+      for (const [bx, by, bw, bh] of said) if (x - wide < bx && bx - bw < x && y - tall < by && by - bh < y) y = by - bh > top + tall ? by - bh : by + tall
+      said.push([x, y, wide, tall])
+      t.label.forEach((l, line) => labels.push(<text key={`q${s.index}-${k}-${line}`} x={x} y={y - (t.label!.length - 1 - line) * (FONT + 2)} textAnchor="end" fill={inks.ink} pointerEvents="none">{l}</text>))
+    }
+  }
   const inOrder = [...layers].sort((a, b) => Number(a.y.id !== first.y.id) - Number(b.y.id !== first.y.id) || DEPTH[a.kind]! - DEPTH[b.kind]!)
   for (const g of inOrder) {
     const y = scales.get(g.y.id)!
     const zero = y.base
     const axis = alongFor(g)
-    const { look: catAxis, placed, band, catPos } = axisFor(g)
-    const valuePos = (v: number) => (g.kind === 'bar' ? left + y.at(v) * w : bottom - y.at(v) * h)
+    const { look: catAxis, placed, band, along, catPos } = axisFor(g)
+    const valuePos = (v: number) => (horizontal ? left + y.at(v) * w : bottom - y.at(v) * h)
     // The file's limits can leave part of a column or line out.
-    const inPlot = (p: number) => (g.kind === 'bar' ? Math.min(right, Math.max(left, p)) : Math.min(bottom, Math.max(top, p)))
+    const inPlot = (p: number) => (horizontal ? Math.min(right, Math.max(left, p)) : Math.min(bottom, Math.max(top, p)))
     if (g.kind === 'column' || g.kind === 'bar') {
       const count = g.stacked ? 1 : g.series.length
       const apart = 1 - g.overlap / 100
       const thick = Math.max(1, band / (1 + (count - 1) * apart + (g.gap ?? 150) / 100))
       const all = thick * (1 + (count - 1) * apart)
+      const columnAt = (i: number, si: number) => {
+        const offset = g.stacked ? 0 : si * thick * apart
+        // From the bottom up in a bar chart, as its categories are.
+        return g.kind === 'bar' && !catAxis.reversed ? catPos(i) + all / 2 - offset - thick : catPos(i) - all / 2 + offset
+      }
       g.series.forEach((s, si) => {
         for (const i of placed) {
           const v = s.tops[i]
           if (v == null) continue
+          const middle = columnAt(i, si) + thick / 2
+          if (s.errors) errorBars(g, s, i, horizontal ? [valuePos(v), middle] : [middle, valuePos(v)], valuePos, horizontal)
           const a = inPlot(valuePos(g.stacked ? s.base[i] : zero))
           const b = inPlot(valuePos(v))
           const size = Math.abs(b - a)
@@ -673,22 +656,35 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
           const fill = own ?? s.look?.fill ?? seriesColor(chart, s.index)
           const edge = s.look?.line
           if (size < 0.5 || (fill === 'none' && (!edge || edge === 'none'))) continue
-          const offset = g.stacked ? 0 : si * thick * apart
-          // From the bottom up in a bar chart, as its categories are.
-          const c = g.kind === 'bar' && !catAxis.reversed ? catPos(i) + all / 2 - offset - thick : catPos(i) - all / 2 + offset
+          const c = columnAt(i, si)
           // Stacked columns are a pixel apart, unless the file outlines them.
           const inset = g.stacked && !edge && size > 3 && g.gap !== 0 ? 0.5 : 0
           const gap = !g.stacked && !s.look && count > 1 && thick > 6 ? 1 : 0
           const from = Math.min(a, b) + inset
           const rect = g.kind === 'bar' ? { x: from, y: c + gap, width: size - 2 * inset, height: thick - 2 * gap } : { x: c + gap, y: from, width: thick - 2 * gap, height: size - 2 * inset }
-          const middle = c + thick / 2
           label(s.look, `b${s.index}-${i}`, i, g.kind === 'bar' ? [b, middle] : [middle, b], { size, along: (g.kind === 'bar') === b > a ? 1 : -1, bar: g.kind === 'bar', stacked: g.stacked, fill })
           marks.push(
             <rect key={`b${s.index}-${i}`} {...rect} fill={fill} shapeRendering={g.gap === 0 ? 'crispEdges' : undefined} stroke={edge} strokeWidth={edge && edge !== 'none' ? (s.look?.width ?? 1) : undefined} onMouseMove={(e) => show(e, tipFor(axis, i))} onMouseLeave={hide} />,
           )
         }
+        const off = columnAt(0, si) + thick / 2 - catPos(0)
+        trendlines(s, ([x, v]) => (horizontal ? [valuePos(v), along(x) + off] : [along(x) + off, valuePos(v)]))
       })
       continue
+    }
+    for (const i of g.highLow || g.drop || g.upDown ? placed : []) {
+      const values = g.series.flatMap((s) => (s.tops[i] == null ? [] : [s.tops[i]!]))
+      if (!values.length) continue
+      const x = catPos(i)
+      const [low, high] = [inPlot(valuePos(Math.min(...values))), inPlot(valuePos(Math.max(...values)))]
+      if (g.drop) marks.push(<line key={`d${g.y.id}-${i}`} x1={x} x2={x} y1={high} y2={inPlot(valuePos(zero))} {...strokeOf(g.drop, inks.muted)} />)
+      if (g.highLow) marks.push(<line key={`hl${g.y.id}-${i}`} x1={x} x2={x} y1={high} y2={low} {...strokeOf(g.highLow, inks.muted)} />)
+      const [open, close] = [g.series[0].tops[i], g.series[g.series.length - 1].tops[i]]
+      if (!g.upDown || open == null || close == null) continue
+      const up = close >= open
+      const [a, b] = [inPlot(valuePos(open)), inPlot(valuePos(close))]
+      const wide = Math.max(1, band / (1 + g.upDown.gap / 100))
+      marks.push(<rect key={`ud${g.y.id}-${i}`} x={x - wide / 2} y={Math.min(a, b)} width={wide} height={Math.max(1, Math.abs(a - b))} fill={(up ? g.upDown.up : g.upDown.down) ?? (up ? inks.paper : inks.ink)} {...strokeOf(up ? g.upDown.upLine : g.upDown.downLine, inks.muted)} />)
     }
     const x = xScales.get(g.x.id)
     for (const s of g.kind === 'area' && g.stacked ? [...g.series].reverse() : g.series) {
@@ -697,11 +693,12 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
       const xs = xOf(s)
       const at = (i: number): Point | null => {
         const v = s.tops[i]
-        const across = g.kind === 'scatter' ? xs[i] : i
+        const across = hasX(g.kind) ? xs[i] : i
         if (!present(v) || !present(across)) return null
-        return [g.kind === 'scatter' ? left + x!.at(across) * w : catPos(i), valuePos(v)]
+        const at = hasX(g.kind) ? left + x!.at(across) * w : catPos(i)
+        return horizontal && !hasX(g.kind) ? [valuePos(v), at] : [at, valuePos(v)]
       }
-      const order = g.kind === 'scatter' ? s.values.keys() : placed
+      const order = hasX(g.kind) ? s.values.keys() : placed
       const stroke = { stroke: line ?? color, strokeWidth: s.look?.width ?? 2, strokeDasharray: dashes(s.look?.dash, s.look?.width ?? 2).join(' ') || undefined, strokeLinejoin: 'round' as const }
       // Lines break where there's no value, unless the file joins over them.
       const points: { p: Point; i: number }[] = []
@@ -719,6 +716,8 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
         if (p) points.push({ p, i })
         if (p || blanks !== 'span') last = p
       }
+      if (s.errors) for (const { p, i } of points) errorBars(g, s, i, p, valuePos, horizontal && !hasX(g.kind))
+      trendlines(s, ([across, v]) => (hasX(g.kind) ? [left + x!.at(across) * w, valuePos(v)] : [along(across), valuePos(v)]))
       if (g.kind !== 'area' && s.look?.labels) for (const { p, i } of points) label(s.look, `l${s.index}-${i}`, i, p)
       const out = ([x, y]: Point) => x < left - 1 || x > right + 1 || y < top - 1 || y > bottom + 1
       if (g.kind === 'area') {
@@ -728,42 +727,78 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
         continue
       }
       // Without the file's word on it, a scatter chart is dots alone.
-      const joined = g.kind === 'line' || !!s.look
-      if (joined && line !== 'none' && d) marks.push(<path key={`l${s.index}`} d={d} fill="none" {...stroke} strokeLinecap={s.look?.dash ? undefined : 'round'} pointerEvents="none" />)
-      if (g.kind === 'line' && (s.look ? s.look.marker : points.length <= 40))
-        for (const { p, i } of points) if (!out(p)) marks.push(<circle key={`p${s.index}-${i}`} cx={p[0]} cy={p[1]} r={3} fill={s.look?.markerFill ?? color} stroke={inks.paper} strokeWidth={s.look?.markerFill ? 0 : 1.5} />)
+      const joined = g.kind !== 'bubble' && (g.kind !== 'scatter' || !!s.look)
+      const round = s.look?.smooth && points.length > 2 && points.length === s.values.length && !points.some(({ p }) => out(p))
+      if (joined && line !== 'none' && d) marks.push(<path key={`l${s.index}`} d={round ? curve(points.map(({ p }) => p)) : d} fill="none" {...stroke} strokeLinecap={s.look?.dash ? undefined : 'round'} pointerEvents="none" />)
+      if ((g.kind === 'line' || g.kind === 'stock') && (s.look ? s.look.marker : points.length <= 40))
+        for (const { p, i } of points) if (!out(p)) marks.push(<Marker key={`p${s.index}-${i}`} look={s.look} at={p} color={color} paper={inks.paper} />)
     }
   }
   // The baseline, over the columns' ends.
   const zero = values.at(values.base)
   marks.push(horizontal ? <line key="axis" x1={left + zero * w} x2={left + zero * w} y1={top} y2={bottom} stroke={inks.axis} /> : <line key="axis" x1={left} x2={right} y1={bottom - zero * h} y2={bottom - zero * h} stroke={inks.axis} />)
   // Hover bands, one per category.
-  if (flat.some((g) => g.kind === 'line' || g.kind === 'area'))
+  if (flat.some((g) => g.kind === 'line' || g.kind === 'area' || g.kind === 'stock'))
     stops.forEach((stop, k) => {
       // Between dates, the nearest one's.
       const edge = (next: Stop | undefined, side: number) => (next ? (stop.at + next.at) / 2 : stop.at + (side * axes.get(stop.points[0][0])!.band) / 2)
       const [a, b] = [edge(stops[k - 1], -1), edge(stops[k + 1], 1)]
-      marks.push(<rect key={`h${k}`} x={a} y={top} width={b - a} height={h} fill="transparent" onMouseMove={(e) => show(e, tipOf(stop))} onMouseLeave={hide} />)
+      marks.push(<rect key={`h${k}`} x={Math.min(a, b)} y={top} width={Math.abs(b - a)} height={h} fill="transparent" onMouseMove={(e) => show(e, tipOf(stop))} onMouseLeave={hide} />)
     })
+  /** Bubbles, the largest first so the small ones show. The widest takes a quarter of the plot, as in Excel. */
+  const bubbles = (g: (typeof layers)[number]) => {
+    const [x, y] = [xScales.get(g.x.id)!, scales.get(g.y.id)!]
+    const size = (s: Plotted, i: number) => (s.sizes?.length ? (s.sizes[i] ?? 0) : 1)
+    const most = Math.max(0, ...g.series.flatMap((s) => s.values.map((_, i) => Math.abs(size(s, i)))))
+    const all = g.series.flatMap((s) =>
+      xOf(s).flatMap((v, i) => {
+        const [value, big] = [s.tops[i], size(s, i)]
+        if (!present(v) || value == null || !big || !most || (big < 0 && !g.negative)) return []
+        const [tx, ty] = [x.at(v), y.at(value)]
+        if (tx < 0 || tx > 1 || ty < 0 || ty > 1) return []
+        const share = Math.abs(big) / most
+        return [{ s, i, v, value, big, at: [left + tx * w, bottom - ty * h] as Point, r: ((Math.min(w, h) / 8) * (g.scale ?? 100) * (g.widths ? share : Math.sqrt(share))) / 100 }]
+      }),
+    )
+    return all.sort((a, b) => b.r - a.r).map(({ s, i, v, value, big, at: [cx, cy], r }) => {
+      const color = seriesColor(chart, s.index)
+      const fill = big < 0 ? inks.paper : (s.look?.points?.find(([p]) => p === i)?.[1] ?? s.look?.fill ?? color)
+      label(s.look, `u${s.index}-${i}`, i, [cx, cy])
+      return (
+        <g key={`u${s.index}-${i}`} onMouseMove={(e) => show(e, { title: s.name, lines: [{ color, label: '', value: `${full(v)}, ${full(value)} (${full(big)})` }] })} onMouseLeave={hide}>
+          <circle cx={cx} cy={cy} r={r} fill={fill} stroke={s.look?.line ?? (big < 0 ? color : 'none')} strokeWidth={s.look?.width ?? 1} />
+          {/* The light on a ball. */}
+          {g.variant === 'shaded' && [0.62, 0.42, 0.22].map((part) => <circle key={part} cx={cx - r * 0.28 * (1 - part)} cy={cy - r * 0.34 * (1 - part)} r={r * part} fill="#ffffff" fillOpacity={0.16} pointerEvents="none" />)}
+        </g>
+      )
+    })
+  }
   for (const g of dots) {
     const x = xScales.get(g.x.id)!
     const y = scales.get(g.y.id)!
+    if (g.kind === 'bubble') {
+      marks.push(...bubbles(g))
+      continue
+    }
     for (const s of g.series) {
       const color = s.look?.markerFill ?? seriesColor(chart, s.index)
+      const shape = s.look?.marker && (s.look.symbol || s.look.size) ? s.look : null
       const marked = s.look ? s.look.marker : true
       xOf(s).forEach((v, i) => {
         const value = s.tops[i] ?? null
         if (!present(v) || !present(value)) return
         const [tx, ty] = [x.at(v), y.at(value)]
         if (tx < 0 || tx > 1 || ty < 0 || ty > 1) return
+        // A shape of its own goes on top, and the pointer finds the dot under it.
+        if (shape) fitted.push(<Marker key={`m${s.index}-${i}`} look={shape} at={[left + tx * w, bottom - ty * h]} color={color} paper={inks.paper} />)
         marks.push(
           <circle
             key={`s${s.index}-${i}`}
             cx={left + tx * w}
             cy={bottom - ty * h}
             r={4}
-            fill={marked && color !== 'none' ? color : 'transparent'}
-            stroke={!marked ? 'none' : color === 'none' ? seriesColor(chart, s.index) : inks.paper}
+            fill={marked && !shape && color !== 'none' ? color : 'transparent'}
+            stroke={!marked || shape ? 'none' : color === 'none' ? seriesColor(chart, s.index) : inks.paper}
             strokeWidth={color === 'none' ? 1 : 2}
             onMouseMove={(e) => show(e, { title: s.name, lines: [{ color, label: '', value: `${full(v)}, ${full(value)}` }] })}
             onMouseLeave={hide}
@@ -776,6 +811,7 @@ function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
     <g>
       {els}
       {marks}
+      {fitted}
       {labels}
     </g>
   )
