@@ -637,9 +637,7 @@ impl Timing {
         }
         let mut timing = self.shell.clone().unwrap_or_else(|| p("timing"));
         if timing.path(P, &["tnLst", "par", "cTn"]).is_none() {
-            let root = p("cTn").with_attr("", "id", "1").with_attr("", "dur", "indefinite").with_attr("", "restart", "never");
-            let root = root.with_attr("", "nodeType", "tmRoot");
-            timing.place(p("tnLst").with_child(p("par").with_child(root)), ORDER);
+            timing.place(p("tnLst").with_child(p("par").with_child(root_node())), ORDER);
         }
         let mut sequences: Vec<Sequence> = self.sequences.iter().filter(|s| !s.effects.is_empty()).cloned().collect();
         let builds = group_builds(&mut sequences, timing.child(P, "bldLst"), frames);
@@ -851,14 +849,30 @@ impl Timing {
         }
     }
 
-    /// Leaves out the effects of shapes that aren't among `frames`, and what a click on one starts.
+    /// Leaves out the effects of shapes that aren't among `frames`, and what a click on one starts. And what plays
+    /// a video or sound that isn't on the slide any more.
     fn prune(&mut self, frames: &[Frame]) -> bool {
+        fn ids(frames: &[Frame], out: &mut HashSet<u32>) {
+            for f in frames {
+                out.insert(f.id);
+                if let FrameContent::Group { frames } = &f.content {
+                    ids(frames, out);
+                }
+            }
+        }
         let there: HashSet<u32> = frames.iter().map(|f| f.id).collect();
-        let count = |t: &Timing| t.sequences.iter().map(|s| s.effects.len()).sum::<usize>();
+        let mut all = HashSet::new();
+        ids(frames, &mut all);
+        let count = |t: &Timing| t.sequences.iter().map(|s| s.effects.len()).sum::<usize>() + t.media().count();
         let was = count(self);
-        self.sequences.retain(|s| s.trigger.is_none_or(|t| there.contains(&t)));
+        if self.media().filter_map(plays).any(|f| !all.contains(&f)) {
+            self.root().children.retain(|n| !matches!(n, Node::Element(e) if plays(e).is_some_and(|f| !all.contains(&f))));
+        }
+        // A video in a group plays too, which nothing else in one does.
+        let plays = |e: &Fx, f: u32| there.contains(&f) || command(e).is_some() && all.contains(&f);
+        self.sequences.retain(|s| s.trigger.is_none_or(|t| s.effects.iter().any(|e| plays(e, t))));
         for s in &mut self.sequences {
-            s.effects.retain(|e| e.frame().is_none_or(|f| there.contains(&f)));
+            s.effects.retain(|e| e.frame().is_none_or(|f| plays(e, f)));
         }
         count(self) != was
     }
@@ -1090,6 +1104,160 @@ fn each_wait(el: &mut Element, f: &mut dyn FnMut(&mut Element)) {
         f(el);
     }
     el.elements_mut().for_each(|e| each_wait(e, f));
+}
+
+/// How a video or sound on a slide plays: on a click, or by itself when it's `auto`.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Playing {
+    pub auto: bool,
+    pub loops: bool,
+    pub muted: bool,
+    /// How long it is, in milliseconds.
+    pub length: u32,
+}
+
+/// The shape a slide's media node (`p:video`, `p:audio`) plays.
+fn plays(el: &Element) -> Option<u32> {
+    (el.is(P, "video") || el.is(P, "audio")).then(|| number(target(el)?, "spid"))?
+}
+
+/// The command an effect gives a video or sound: `playFrom(0.0)`, `togglePause`.
+fn command(fx: &Fx) -> Option<&str> {
+    children(fx.node()).find(|e| e.is(P, "cmd") && e.attr("type") == Some("call"))?.attr("cmd")
+}
+
+fn starts(fx: &Fx, frame: u32) -> bool {
+    fx.frame() == Some(frame) && command(fx).is_some_and(|c| c.starts_with("play"))
+}
+
+/// An effect that gives a video or sound a command, as PowerPoint writes it.
+fn commands(frame: u32, preset: &str, cmd: &str, ms: u32) -> Fx {
+    let on = p("tgtEl").with_child(p("spTgt").with_attr("", "spid", frame.to_string()));
+    let does = p("cBhvr").with_child(p("cTn").with_attr("", "dur", ms.to_string()).with_attr("", "fill", "hold")).with_child(on);
+    let node = p("cTn").with_attr("", "presetID", preset).with_attr("", "presetClass", "mediacall").with_attr("", "presetSubtype", "0");
+    let node = node.with_attr("", "fill", "hold").with_child(p("stCondLst").with_child(p("cond").with_attr("", "delay", "0")));
+    let call = p("cmd").with_attr("", "type", "call").with_attr("", "cmd", cmd).with_child(does);
+    Fx { start: Start::Click, el: p("par").with_child(node.with_child(p("childTnLst").with_child(call))) }
+}
+
+impl Timing {
+    /// The list its media nodes are in, made if there's none.
+    fn root(&mut self) -> &mut Element {
+        let timing = self.shell.get_or_insert_with(|| p("timing"));
+        if timing.path(P, &["tnLst", "par", "cTn"]).is_none() {
+            timing.place(p("tnLst").with_child(p("par").with_child(root_node())), ORDER);
+        }
+        let mut el = timing;
+        for name in ["tnLst", "par", "cTn"] {
+            el = el.child_mut(P, name).expect("there, or placed above");
+        }
+        if el.child(P, "childTnLst").is_none() {
+            el.place(p("childTnLst"), NODE);
+        }
+        el.child_mut(P, "childTnLst").expect("placed above")
+    }
+
+    fn media(&self) -> impl Iterator<Item = &Element> {
+        let root = self.shell.as_ref().and_then(|s| s.path(P, &["tnLst", "par", "cTn"]));
+        root.into_iter().flat_map(children).filter(|e| plays(e).is_some())
+    }
+
+    fn playing(&self, frame: u32) -> Playing {
+        let node = self.media().find(|e| plays(e) == Some(frame)).and_then(|e| e.child(P, "cMediaNode"));
+        let first = self.sequences.iter().filter(|s| s.trigger.is_none()).flat_map(|s| &s.effects).find(|e| starts(e, frame));
+        let repeats = |n: &Element| n.child(P, "cTn").and_then(|c| c.attr("repeatCount")).is_some_and(|r| r != "1000");
+        Playing {
+            auto: first.is_some_and(|e| e.start != Start::Click),
+            loops: node.is_some_and(repeats),
+            muted: node.and_then(|n| n.attr("mute")).and_then(office_core::units::parse_bool).unwrap_or(false),
+            length: first.map_or(0, Fx::length),
+        }
+    }
+
+    fn play(&mut self, frame: u32, video: bool, how: Playing) {
+        let was = self.playing(frame);
+        if !self.media().any(|e| plays(e) == Some(frame)) {
+            let slide = p("tgtEl").with_child(p("sldTgt"));
+            let ends = p("cond").with_attr("", "evt", "onStopAudio").with_attr("", "delay", "0").with_child(slide);
+            let mut node = p("cTn").with_attr("", "fill", "hold").with_attr("", "display", "0");
+            node.push(p("stCondLst").with_child(p("cond").with_attr("", "delay", "indefinite")));
+            if !video {
+                node.push(p("endCondLst").with_child(ends));
+            }
+            let on = p("tgtEl").with_child(p("spTgt").with_attr("", "spid", frame.to_string()));
+            let media = p("cMediaNode").with_attr("", "vol", "80000").with_child(node).with_child(on);
+            self.root().push(p(if video { "video" } else { "audio" }).with_child(media));
+        }
+        let media = self.root().elements_mut().find(|e| plays(e) == Some(frame)).and_then(|e| e.child_mut(P, "cMediaNode"));
+        if let Some(media) = media {
+            if how.muted != was.muted {
+                crate::timing::set(media, "mute", how.muted.then_some("1"));
+            }
+            if let Some(node) = media.child_mut(P, "cTn").filter(|_| how.loops != was.loops) {
+                crate::timing::set(node, "repeatCount", how.loops.then_some("indefinite"));
+            }
+        }
+        if how.auto != was.auto {
+            let slide = self.sequence(None);
+            let at = slide.effects.iter().position(|e| starts(e, frame));
+            let mut fx = at.map(|i| slide.effects.remove(i)).unwrap_or_else(|| commands(frame, "1", "playFrom(0.0)", how.length.max(1)));
+            fx.start = if how.auto { Start::After } else { Start::Click };
+            // By itself is as the slide comes up, before what waits for a click.
+            // With a click, it doesn't hold up the others that play by themselves.
+            let leading = slide.effects.iter().take_while(|e| e.start != Start::Click).count();
+            let to = if how.auto { 0 } else { at.unwrap_or(0).max(leading) };
+            slide.effects.insert(to, fx);
+        }
+    }
+
+    /// What tells media nodes apart when two people changed them.
+    fn media_items(&self) -> Vec<(u32, String)> {
+        self.media()
+            .filter_map(|e| {
+                let mut e = e.clone();
+                ctn_mut(&mut e)?.remove_attr("", "id");
+                Some((plays(&e)?, e.to_xml_string()))
+            })
+            .collect()
+    }
+}
+
+fn set(el: &mut Element, name: &str, value: Option<&str>) {
+    match value {
+        Some(v) => el.set_attr("", name, v),
+        None => _ = el.remove_attr("", name),
+    }
+}
+
+fn root_node() -> Element {
+    let root = p("cTn").with_attr("", "id", "1").with_attr("", "dur", "indefinite").with_attr("", "restart", "never");
+    root.with_attr("", "nodeType", "tmRoot")
+}
+
+/// How a video or sound on a slide plays.
+pub(crate) fn playing(slide: &Slide, frame: u32) -> Playing {
+    slide.origin.get().and_then(|o| o.child(P, "timing")).map(|t| Timing::read(t).playing(frame)).unwrap_or_default()
+}
+
+/// Has a video or sound play that way.
+pub(crate) fn play(slide: &mut Slide, frame: u32, video: bool, how: Playing) {
+    let mut timing = Timing::of(slide);
+    timing.play(frame, video, how);
+    let timing = timing.write(&slide.frames);
+    put(slide, timing);
+}
+
+/// Has a new one play as PowerPoint's do: with the next click, and for a video, a click on it pauses it and goes on.
+pub(crate) fn add_clip(slide: &mut Slide, frame: u32, video: bool, how: Playing) {
+    let mut timing = Timing::of(slide);
+    timing.sequence(None).effects.push(commands(frame, "1", "playFrom(0.0)", how.length.max(1)));
+    if video {
+        timing.sequence(Some(frame)).effects.push(commands(frame, "2", "togglePause", 1));
+    }
+    timing.play(frame, video, how);
+    let timing = timing.write(&slide.frames);
+    put(slide, timing);
 }
 
 /// Whether something that follows an effect dims or hides its shape.
@@ -1490,6 +1658,15 @@ pub(crate) fn merged(base: &Slide, ours: &Slide, theirs: &Slide, frames: &[Frame
         for item in list {
             let el = parse_element(&item.markup).ok()?;
             out.sequence(item.trigger).effects.push(Fx { start: item.start, el });
+        }
+        let pick = |b: &(u32, String), o: &(u32, String), t: &(u32, String)| merge::pick(b, o, t, prefer);
+        let media = merge::keyed(&b.media_items(), &o.media_items(), &t.media_items(), |m| m.0, pick, prefer)?;
+        if !media.is_empty() || out.media().next().is_some() {
+            let list = out.root();
+            list.children.retain(|n| !matches!(n, Node::Element(e) if plays(e).is_some()));
+            for (_, markup) in media {
+                list.push(parse_element(&markup).ok()?);
+            }
         }
         Some(out)
     };

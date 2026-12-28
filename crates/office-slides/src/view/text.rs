@@ -502,6 +502,10 @@ impl<'a> Paint<'a> {
         self.colors.resolve(c)
     }
 
+    pub(super) fn slide(&self) -> &'a Slide {
+        self.slide
+    }
+
     pub(crate) fn color_with_override(&self, c: &Color, override_map: Option<&Element>) -> Rgba {
         self.colors.resolve_with_override(c, override_map)
     }

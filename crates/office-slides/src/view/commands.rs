@@ -131,10 +131,16 @@ struct FrameClipboard {
     /// How they're animated ([`crate::timing::copied`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     animations: Vec<(usize, crate::timing::Start, String)>,
-    /// The deck whose slides its clicks go to.
+    /// How its videos and sounds play, by the ids they had.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    clips: Vec<(u32, crate::timing::Playing)>,
+    /// The deck whose slides its clicks go to, and which has the media that's too big to come along ([`MOST_COPIED`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     deck: Option<[u8; 16]>,
 }
+
+/// The biggest video or sound, in bytes, that's copied as it is: the clipboard is text.
+const MOST_COPIED: usize = 16 << 20;
 
 #[derive(Serialize, Deserialize)]
 struct ClipboardCharts {
@@ -1121,7 +1127,9 @@ impl SlidesView {
                 })
                 .collect();
             copies.iter_mut().for_each(|f| super::connect::renamed(f, &ids_alloc.given));
+            let clips = super::clips::playing_in(s, &copies, &ids_alloc.given);
             s.frames.extend(copies);
+            super::clips::add_to(s, &clips);
             crate::timing::paste(s, &animated, &new_ids, &mut |id| Some(id.to_string()));
         });
         if !new_ids.is_empty() {
@@ -1147,7 +1155,9 @@ impl SlidesView {
     pub(super) fn name_pictures_by_media(&self, slide: &Slide, f: &mut Frame) -> Vec<String> {
         let mut found = Vec::new();
         name_frame_pictures(f, &mut |id| {
-            let media = super::draw::related(self.doc.package.as_ref()?, slide.relationship_part()?, id)?;
+            // A new slide has no part yet, and names what's on it itself.
+            let related = || super::draw::related(self.doc.package.as_ref()?, slide.relationship_part()?, id);
+            let media = from_media_ref(id).map(str::to_string).or_else(related)?;
             self.media(&media)?;
             self.media_type(&media)?;
             found.push(media.clone());
@@ -1211,6 +1221,7 @@ impl SlidesView {
                 ids.insert(image.media.clone());
             });
         }
+        let clips = super::clips::playing_in(s, &frames, &[]);
         // Sounds too.
         let own: Vec<u32> = frames.iter().map(|f| f.id).collect();
         let animations = crate::timing::copied(s, &own, &mut |id| {
@@ -1220,8 +1231,15 @@ impl SlidesView {
             ids.insert(media.clone());
             Some(media_ref(&media))
         });
+        let mut left = false;
+        let videos: BTreeSet<String> = frames.iter().flat_map(super::clips::media_in).collect();
         let media: Option<BTreeMap<_, _>> = ids
             .into_iter()
+            .filter(|id| {
+                let stays = videos.contains(id) && self.media(id).is_some_and(|b| b.len() > MOST_COPIED);
+                left |= stays;
+                !stays
+            })
             .map(|id| {
                 let bytes = self.media(&id)?;
                 let content_type = self.media_type(&id)?;
@@ -1241,8 +1259,8 @@ impl SlidesView {
         if origins.iter().all(Option::is_none) {
             origins.clear();
         }
-        let deck = jumps.then(|| self.clipboard_scope()).flatten();
-        serde_json::to_string(&FrameClipboard { frames, media, origins, charts, animations, deck }).unwrap_or_else(|_| "[]".into())
+        let deck = (jumps || left).then(|| self.clipboard_scope()).flatten();
+        serde_json::to_string(&FrameClipboard { frames, media, origins, charts, animations, clips, deck }).unwrap_or_else(|_| "[]".into())
     }
 
     /// Frames from the clipboard, put on the active slide and picked.
@@ -1250,7 +1268,7 @@ impl SlidesView {
         let Ok(clipboard) = serde_json::from_str::<FrameClipboard>(json) else {
             return false;
         };
-        let FrameClipboard { mut frames, mut media, origins, charts, animations, deck } = clipboard;
+        let FrameClipboard { mut frames, mut media, origins, charts, animations, clips, deck } = clipboard;
         restore_origins(&mut frames, origins);
         // A layout's or master's click can't go to a slide, which could be deleted.
         let ours = deck.is_some() && self.chart_clipboard_scope.get() == Some(&deck) && self.sel.active < super::DESIGNS;
@@ -1292,16 +1310,21 @@ impl SlidesView {
             return false;
         }
         let mut ids = BTreeSet::new();
+        // A big video is there already in the deck it's from, and pasted in another only its poster is.
+        let same_deck = deck.is_some() && self.chart_clipboard_scope.get() == Some(&deck);
+        let videos: BTreeSet<String> = frames.iter().flat_map(super::clips::media_in).filter(|id| !media.contains_key(id)).collect();
         for f in &mut frames {
             for_each_picture(f, &mut |image| {
                 ids.insert(image.media.clone());
             });
             // A relationship's id is another slide's here.
             name_frame_pictures(f, &mut |id| {
-                from_media_ref(id).map(|media| {
-                    ids.insert(media.to_string());
-                    id.to_string()
-                })
+                let media = from_media_ref(id)?;
+                if videos.contains(media) {
+                    return (same_deck && self.media(media).is_some()).then(|| id.to_string());
+                }
+                ids.insert(media.to_string());
+                Some(id.to_string())
             });
         }
         let mut heard = |id: &str| {
@@ -1323,7 +1346,10 @@ impl SlidesView {
             .collect();
         for f in &mut frames {
             for_each_picture(f, &mut |image| image.media = remap[&image.media].clone());
-            name_frame_pictures(f, &mut |id| Some(media_ref(remap.get(from_media_ref(id)?)?)));
+            name_frame_pictures(f, &mut |id| {
+                let media = from_media_ref(id)?;
+                Some(remap.get(media).map_or_else(|| id.to_string(), |new| media_ref(new)))
+            });
         }
         if let Some(slide) = self.slide(active) {
             for f in &mut frames {
@@ -1350,6 +1376,8 @@ impl SlidesView {
             let pasted = s.frames.iter_mut().filter(|f| new_ids.contains(&f.id));
             pasted.for_each(|f| super::connect::renamed(f, &ids_alloc.given));
             crate::timing::paste(s, &animations, &new_ids, &mut |id| Some(media_ref(remap.get(from_media_ref(id)?)?)));
+            let given = |old: u32| ids_alloc.given.iter().find(|g| g.0 == old).map(|g| g.1);
+            super::clips::add_to(s, &clips.iter().filter_map(|(old, how)| Some((given(*old)?, *how))).collect::<Vec<_>>());
         });
         self.end_group();
         self.sel.frames = new_ids;
@@ -3380,7 +3408,12 @@ pub(super) fn in_groups(mut b: Boxed, groups: &[Boxed]) -> Boxed {
 }
 
 /// A frame not yet in the deck, which takes its id when it's inserted.
-fn new_frame(name: String, description: Option<String>, shape: office_core::drawing::ShapeProps, content: FrameContent) -> Frame {
+pub(super) fn new_frame(
+    name: String,
+    description: Option<String>,
+    shape: office_core::drawing::ShapeProps,
+    content: FrameContent,
+) -> Frame {
     Frame {
         id: 0,
         name,
@@ -3396,7 +3429,7 @@ fn new_frame(name: String, description: Option<String>, shape: office_core::draw
 }
 
 /// A picture of the media `media`, sized and placed by `xf`.
-fn picture_content(media: String, xf: &Xfrm) -> FrameContent {
+pub(super) fn picture_content(media: String, xf: &Xfrm) -> FrameContent {
     FrameContent::Picture {
         image: Image {
             media,

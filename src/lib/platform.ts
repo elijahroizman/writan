@@ -397,21 +397,24 @@ export async function pickImages({ multiple = false } = {}): Promise<File[]> {
 }
 
 /** Ask for a sound, a WAV file. Resolves to null when cancelled. */
-export async function pickSound(): Promise<File | null> {
+export const pickSound = () => pickFile('Sounds', ['wav'], () => 'audio/wav')
+
+/** Ask for one file with one of these extensions. Resolves to null when cancelled. */
+export async function pickFile(what: string, extensions: string[], type: (name: string) => string = () => ''): Promise<File | null> {
   if (!isTauri) {
     return new Promise((resolve) => {
       const input = document.createElement('input')
       input.type = 'file'
-      input.accept = '.wav,audio/wav'
+      input.accept = extensions.map((ext) => `.${ext}`).join(',')
       input.onchange = () => resolve(input.files?.[0] ?? null)
       input.oncancel = () => resolve(null)
       input.click()
     })
   }
   const { open } = await dialog()
-  const path = await open({ multiple: false, directory: false, filters: [{ name: 'Sounds', extensions: ['wav'] }] })
+  const path = await open({ multiple: false, directory: false, filters: [{ name: what, extensions }] })
   if (typeof path !== 'string') return null
-  return new File([(await readFile(path)) as Uint8Array<ArrayBuffer>], basename(path), { type: 'audio/wav' })
+  return new File([(await readFile(path)) as Uint8Array<ArrayBuffer>], basename(path), { type: type(path) })
 }
 
 export async function fileToOpened(file: File): Promise<OpenedFile> {

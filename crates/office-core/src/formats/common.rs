@@ -123,8 +123,34 @@ pub fn from_slide_ref(id: &str) -> Option<&str> {
     id.strip_prefix(SLIDE_REF)
 }
 
-/// Gives each picture in `el` the id `name` gives for the one it has (`r:embed`), or none.
+/// The kind of relationship an element names a video or a sound by, and the attribute it's in: a picture's
+/// `a:videoFile` or `a:audioFile`, which all of PowerPoint reads, and `p14:media`, where 2010 and later keep it.
+pub fn clip_attr(el: &Element) -> Option<(&'static str, &'static str)> {
+    match el.local.as_str() {
+        "videoFile" | "quickTimeFile" => Some(("video", "link")),
+        "audioFile" => Some(("audio", "link")),
+        "wavAudioFile" => Some(("audio", "embed")),
+        "media" if el.ns.as_deref() == Some(P14) => Some((MEDIA_2007, "embed")),
+        _ => None,
+    }
+}
+
+pub const P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
+const MEDIA_2007: &str = "http://schemas.microsoft.com/office/2007/relationships/media";
+
+/// Gives each picture, video and sound in `el` the id `name` gives for the one it has (`r:embed`), or none. A
+/// picture whose video gets none is only a picture. A video that's only linked names nothing here, and stays.
 pub fn name_pictures(el: &mut Element, name: &mut dyn FnMut(&str) -> Option<String>) {
+    el.children.retain_mut(|n| {
+        let Node::Element(e) = n else { return true };
+        let Some((_, attr)) = clip_attr(e) else { return true };
+        let Some(now) = rel_attr(e, attr) else { return true };
+        let id = name(now);
+        if let Some(id) = &id {
+            e.set_attr(crate::xml::ns::R, attr, id);
+        }
+        id.is_some()
+    });
     if matches!(el.local.as_str(), "blip" | "svgBlip") {
         el.attrs.retain_mut(|a| {
             if a.local.as_str() != "embed" || !a.ns.as_deref().is_some_and(|n| crate::xml::ns::same(n, crate::xml::ns::R)) {
@@ -204,7 +230,11 @@ impl<'a> Out<'a> {
             } else if self.by_bytes {
                 name_by_bytes(self.media_folder, &[&bytes], &ext)
             } else {
-                let name = if m.content_type.starts_with("audio/") { "audio" } else { "image" };
+                let name = match m.content_type.split('/').next() {
+                    Some("audio") => "audio",
+                    Some("video") => "media",
+                    _ => "image",
+                };
                 self.pkg.unused_name(&format!("{}/{name}{{}}.{ext}", self.media_folder))
             };
             if !(self.by_bytes && self.pkg.has(&part)) {
@@ -269,7 +299,8 @@ impl PartCtx {
     /// The id of a relationship of type `kind_` to `part`, made if there isn't one.
     pub fn relate(&mut self, kind_: &str, part: &str) -> String {
         self.sync_targets();
-        let key = (kind_.to_string(), part.to_string());
+        // By its last word, as the ones there are.
+        let key = (kind_.rsplit('/').next().unwrap_or(kind_).to_string(), part.to_string());
         if let Some(id) = self.targets.get(&key) {
             if self.rels.get(id).is_some_and(|r| !r.external && r.is(kind_) && crate::opc::names::resolve(&self.part, &r.target) == part) {
                 return id.clone();
@@ -291,6 +322,7 @@ impl PartCtx {
 
     /// Relates the pictures `el` names by their media (see [`media_ref`]).
     pub fn pictures(&mut self, out: &mut Out, el: &mut Element) -> crate::Result<()> {
+        self.clips(out, el)?;
         let mut failed = None;
         name_pictures(el, &mut |id| {
             let media = from_media_ref(id).filter(|m| out.doc.media(m).is_some() || out.pkg.has(m));
@@ -309,6 +341,17 @@ impl PartCtx {
             }
         });
         failed.map_or(Ok(()), Err)
+    }
+
+    /// Relates the videos and sounds `el` names by their media.
+    fn clips(&mut self, out: &mut Out, el: &mut Element) -> crate::Result<()> {
+        if let Some((kind, attr)) = clip_attr(el) {
+            if let Some(media) = rel_attr(el, attr).and_then(from_media_ref).map(str::to_string) {
+                let part = if out.doc.media(&media).is_some() { out.media_part(&media)? } else { media };
+                el.set_attr(crate::xml::ns::R, attr, self.relate(kind, &part));
+            }
+        }
+        el.elements_mut().try_for_each(|e| self.clips(out, e))
     }
 
     /// Relates the slides clicks in `el` go to, and takes away the clicks that go to one that isn't there any more.
