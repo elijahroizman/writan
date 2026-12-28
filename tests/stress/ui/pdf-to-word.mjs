@@ -147,6 +147,14 @@ try {
   assert.match(await convertPage(`${shapes}${squares}${borders}${words(396, 'Approved')}`), /Approved/, 'And with lines round them')
   const prices = [['Tea', 3], ['Coffee', 5], ['Cake', 4], ['Juice', 6]].map(([what, price], i) => `${words(300 - i * 30, what)} BT /F 12 Tf 500 ${300 - i * 30} Td (${price}.00) Tj ET`).join('')
   assert.match(await convertPage(`0.8 0.9 1 rg 20 100 m 592 100 l 592 340 l 300 370 l 20 340 l h f${squares}${prices}`), /Coffee/, 'A price list is no chart')
+  // Labels of a drawing that are painted over or cut off, and one drawn again on top.
+  const label = (x, y, said) => `BT 0 g /F 12 Tf ${x} ${y} Td (${said}) Tj ET`
+  const cover = (x, y) => `0.8 0.9 1 rg ${x} ${y} 120 20 re f`
+  const drawing = `0.8 0.9 1 rg 60 300 m 300 560 l 500 300 l h f${squares} ${label(200, 330, 'Shown')} ${label(200, 360, 'Secret')} ${cover(195, 355)} q 0 0 5 5 re W n ${label(200, 390, 'Private')} Q ${label(200, 420, 'Twice')} ${cover(195, 415)} ${label(200, 420, 'Twice')}`
+  const labels = await convertPage(`${drawing}${words(720, 'A page with a drawing on it, and some words over that')}`)
+  assert.match(labels, /Shown/)
+  assert.match(labels, /Twice/)
+  assert.doesNotMatch(labels, /Secret|Private/, 'What’s hidden in a drawing stays so')
   // Words that can't be seen, over a shape and over a logo.
   const secret = `${words(700, 'Seen')} BT 3 Tr /F 12 Tf 72 300 Td (Secret) Tj ET`
   assert.doesNotMatch(await convertPage(`0.8 0.9 1 rg 0 0 m 612 0 l 0 700 l h f${secret}`), /Secret/)
@@ -164,6 +172,11 @@ try {
   assert.doesNotMatch(await convertPage(words(720, 'A form'), '/Annots[7 0 R]', [outside]), /Secret/, 'So does one off the page')
   assert.match(await form('/FT/Ch/Ff 131072/F 4/Opt[[(US)(United States)][(CA)(Canada)]]/V(CA)'), /Canada/, 'What a list shows, not its code')
   assert.match(await form('/FT/Ch/Ff 2097152/F 4/Opt[(First)(Second)(Third)]/V[(First)(Third)]/I[0 2]'), /First, Third/, 'Everything picked')
+  // A box is ticked when it's drawn ticked, whatever else the file says.
+  const looks = ['8 0 obj<</Type/XObject/Subtype/Form/BBox[0 0 320 30]/Length 25>>stream\n0 0 m 30 30 l 0 30 l h f  \nendstream endobj', '9 0 obj<</Type/XObject/Subtype/Form/BBox[0 0 320 30]/Length 1>>stream\n \nendstream endobj']
+  const box = (state, value) => convertPage(words(720, 'A form'), '/Annots[7 0 R]', [field(`/FT/Btn/F 4/V/${value}/AS/${state}/AP<</N<</Yes 8 0 R/Off 9 0 R>>>>`), ...looks])
+  assert.match(await box('Yes', 'Off'), /☒/)
+  assert.doesNotMatch(await box('Off', 'Yes'), /☒/)
   // One the page's edge cuts is what can be seen of it.
   const cut = field('/FT/Tx/F 4/V(Secret)').replace('80 660 400 690', '500 660 1000 690')
   assert.doesNotMatch(await convertPage(words(720, 'A form'), '/Annots[7 0 R]', [cut]), /Secret/)
@@ -191,6 +204,12 @@ try {
   const moved = (cover) => convertPage(words(720, 'A page'), '/Annots[7 0 R]', [`7 0 obj<</Type/Annot/Rect[80 600 300 660]${note('Private')}/AP<</N 8 0 R>>>>endobj`, look(`BT 0 g /F 12 Tf 304 540 Td (Private) Tj ET ${cover}`).replace('/BBox[0 0 220 60]', '/BBox[300 500 520 560]')])
   assert.match(await moved(''), /Private/)
   assert.doesNotMatch(await moved('300 500 220 60 re f'), /Private/)
+  assert.doesNotMatch(await moved('0 G 24 w 300 544 m 520 544 l S'), /Private/, 'Nor what covers it')
+  // Another mark over it, and a tick box drawn unlike what the file says.
+  const under = [`7 0 obj<</Type/Annot/Rect[80 600 300 660]${note('Private')}/AP<</N 8 0 R>>>>endobj`, look(typed('Private')), '9 0 obj<</Type/Annot/Subtype/Square/F 4/Rect[70 590 310 670]/AP<</N 10 0 R>>>>endobj', '10 0 obj<</Type/XObject/Subtype/Form/BBox[0 0 240 80]/Length 21>>stream\n0 g 0 0 240 80 re f  \nendstream endobj']
+  assert.match(await convertPage(words(720, 'A page'), '/Annots[7 0 R]', under.slice(0, 2)), /Private/)
+  assert.doesNotMatch(await convertPage(words(720, 'A page'), '/Annots[7 0 R 9 0 R]', under), /Private/)
+  assert.equal(media, 1, 'Both are in one picture')
   const square = '1 0 0 rg 10 10 200 40 re f'
   await mark('/Subtype/Stamp/F 1', square)
   assert.equal(media, 1, 'A stamp is there')
