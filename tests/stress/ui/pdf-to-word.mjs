@@ -160,9 +160,10 @@ try {
   assert.doesNotMatch(await convertPage(`${drawing} ${over}${words(720, 'A page with a drawing on it, and some words over that')}`), /John/)
   assert.equal(media, 1)
   const fixed = (await convertPage(`${words(720, 'A page of words')} ${label(72, 600, '45.26%')} 1 g 60 595 120 20 re f ${label(72, 600, '45.28%')}`)).replaceAll(' ', '')
-  assert.match(fixed, /45\.2/)
-  assert.match(fixed, /8/)
+  assert.match(fixed, /45\.28%/, 'What was put right is where it was wrong')
   assert.doesNotMatch(fixed, /6/)
+  const twice = await convertPage(`${words(720, 'A page of words')} ${label(72, 600, 'Order #1001')} 1 g 60 595 120 20 re f ${label(72, 600, 'Order #1001')}`)
+  assert.match(twice.replaceAll(' ', ''), /Order#1001/)
   // Words that can't be seen, over a shape and over a logo.
   const secret = `${words(700, 'Seen')} BT 3 Tr /F 12 Tf 72 300 Td (Secret) Tj ET`
   assert.doesNotMatch(await convertPage(`0.8 0.9 1 rg 0 0 m 612 0 l 0 700 l h f${secret}`), /Secret/)

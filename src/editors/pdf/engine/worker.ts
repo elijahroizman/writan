@@ -2641,7 +2641,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       let style = styles.get(obj)
       if (!style) styles.set(obj, (style = textStyle(obj)))
       const drawn = size < 2 ? drawnSize(obj) : 0
-      if (drawn) size = drawn
+      if (drawn >= thick * 0.3) size = drawn
       // (The boxes of a math font's signs are as high as its tallest ones.)
       else if (!(size > 0) || (!(glyphs && style.math) && (size > thick * 3 || size < thick * 0.4))) size = thick / 1.2
       if (slant && !style.italic) style = { ...style, italic: true }
@@ -2798,6 +2798,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     const drawnTexts: { obj: number; box: Box; at: number }[] = []
     // What color each thing that was drawn over a part of the page is, and words of the color they're on.
     const colorOf = new Map<number, string>()
+    const photoOrders = new Set<number>()
     const blank: Box[] = []
     let drawnSoFar = 0
     let tooDeep = false
@@ -2945,6 +2946,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       if (covers) {
         cells(covers, (from, to) => void latest.fill(drawnSoFar, from, to))
         if (fillCol?.alpha === 255) colorOf.set(drawnSoFar, fillCol.hex)
+        if (type === 3) photoOrders.add(drawnSoFar)
       }
       if (type === 4) return
       if (type === 3) {
@@ -3063,10 +3065,9 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       const [x, y] = [Math.max(0, b.x), Math.max(0, b.y)]
       return { x, y, w: Math.max(1, Math.min(p.size.width, b.x + b.w) - x), h: Math.max(1, Math.min(p.size.height, b.y + b.h) - y) }
     }
-    // Words that are painted over or cut off aren't part of the page as it's seen. (Under a picture they're
-    // what was read off it, as unseen ones are.)
+    // Words that are painted over or cut off aren't part of the page as it's seen. (Under a picture they stay: it may
+    // be a scan of them.)
     const cutOff = new Set(doubtful)
-    const under = new Set<LayoutFragment>()
     const muddled: Box[] = []
     for (const { obj, box, at } of drawnTexts) {
       cells(box, (from, to) => {
@@ -3096,47 +3097,57 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       const { width, height, pixels: all } = look()
       let bare: Uint8Array | undefined
       const TILE = 16
-      let told: Map<string, { box: Box; obj: number }[]> | undefined
-      // The same letters can be drawn twice, over what hides the first ones, and PDFium only tells of those: they
-      // show when what all the page's words draw there is just what these would.
-      const isTwin = (c: Place, alone: Uint8Array) => {
-        if (!c) return false
-        // (Unless PDFium does tell of others there.)
+      type Told = { box: Box; obj: number; i: number; span: LayoutSpan; at: number }
+      let told: Map<string, Told[]> | undefined
+      const isNear = (a: Box, b: Box) =>
+        Math.abs(a.y + a.h / 2 - b.y - b.h / 2) < Math.min(a.h, b.h) * 0.3 && Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > Math.min(a.w, b.w) * 0.4
+      /** Another object's letter in the place of one, the one that covers most of it. */
+      const letterOver = (c: { box: Box; obj: number }, but: (o: Told) => boolean): Told | undefined => {
         if (!told) {
           told = new Map()
           for (const t of fragments) {
             if (t.invisible) continue
-            for (const i of t.spans.flatMap((sp) => which.get(sp) ?? [])) {
-              const o = placeOf(i)
-              if (!o) continue
-              const key = `${Math.floor((o.box.x + o.box.w / 2) / TILE)},${Math.floor((o.box.y + o.box.h / 2) / TILE)}`
-              if (!told.has(key)) told.set(key, [])
-              told.get(key)!.push(o)
+            for (const span of t.spans) {
+              which.get(span)?.forEach((i, at) => {
+                const o = placeOf(i)
+                if (!o) return
+                const key = `${Math.floor((o.box.x + o.box.w / 2) / TILE)},${Math.floor((o.box.y + o.box.h / 2) / TILE)}`
+                if (!told!.has(key)) told!.set(key, [])
+                told!.get(key)!.push({ ...o, i, span, at })
+              })
             }
           }
         }
-        const [mx, my, far] = [c.box.x + c.box.w / 2, c.box.y + c.box.h / 2, Math.min(c.box.h * 0.3, TILE)]
-        for (let y = Math.floor((my - far) / TILE); y <= Math.floor((my + far) / TILE); y++) {
-          for (let x = Math.floor((mx - far) / TILE); x <= Math.floor((mx + far) / TILE); x++) {
-            if (told.get(`${x},${y}`)?.some(({ box: b, obj }) => obj !== c.obj && Math.abs(b.x + b.w / 2 - mx) < far && Math.abs(b.y + b.h / 2 - my) < far)) return false
+        const { x, y, w, h } = c.box
+        const shared = (o: Told) => Math.min(x + w, o.box.x + o.box.w) - Math.max(x, o.box.x)
+        let best: Told | undefined
+        for (let ty = Math.floor((y + h * 0.2) / TILE); ty <= Math.floor((y + h * 0.8) / TILE); ty++) {
+          for (let tx = Math.floor((x - w) / TILE); tx <= Math.floor((x + w * 2) / TILE); tx++) {
+            for (const o of told.get(`${tx},${ty}`) ?? []) if (o.obj !== c.obj && isNear(o.box, c.box) && !but(o) && (!best || shared(o) > shared(best))) best = o
           }
         }
+        return best
+      }
+      // The same letters can be drawn twice, over what hides the first ones, and PDFium only tells of those. They show
+      // when words are drawn in their place, and PDFium tells of no others there.
+      const isTwin = (c: Place, alone: Uint8Array) => {
+        if (!c || letterOver(c, () => false)) return false
         bare ??= without(texts, look).pixels
-        let [both, either] = [0, 0]
+        let [both, own] = [0, 0]
         const [l, t] = [Math.max(0, Math.floor((c.box.x - area.x) * scale)), Math.max(0, Math.floor((c.box.y - area.y) * scale))]
         const [r, b] = [Math.min(width, Math.ceil((c.box.x + c.box.w - area.x) * scale)), Math.min(height, Math.ceil((c.box.y + c.box.h - area.y) * scale))]
         for (let y = t; y < b; y++) {
           for (let x = l; x < r; x++) {
             const o = (y * width + x) * 4
-            const change = Math.max(...[0, 1, 2, 3].map((k) => Math.abs(all[o + k] - bare![o + k])))
-            const [one, other] = [alone[o + 3] > 80, change > 25]
-            if (one && other) both++
-            if (one || other) either++
+            if (alone[o + 3] <= 80) continue
+            own++
+            if (Math.max(...[0, 1, 2, 3].map((k) => Math.abs(all[o + k] - bare![o + k]))) > 25) both++
           }
         }
-        // (A dot is only a few pixels.)
-        return either > 0 && both > either * (either < 40 ? 0.35 : 0.6)
+        return own > 0 && both > own * 0.7
       }
+      const isUnderPhoto = ({ box: b }: { box: Box }) =>
+        photoOrders.has(latest[Math.min(down - 1, Math.max(0, Math.floor((b.y + b.h / 2) / CELL))) * across + Math.min(across - 1, Math.max(0, Math.floor((b.x + b.w / 2) / CELL)))])
       // (Words that lie over others are looked at apart: they may be written over what hides those.)
       const wanted = new Set(asked.flatMap((t) => placesOf(t).map((c) => c?.obj)))
       const groups = apart(drawnTexts.filter(({ obj }) => doubtful.has(obj) && wanted.has(obj)))
@@ -3156,8 +3167,11 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
         for (const sp of asked.flatMap((t) => t.spans)) {
           for (const c of places.get(sp) ?? []) {
             if (!isHidden(c)) continue
-            hides.add(c!.obj)
-            if (!isTwin(c, alone)) unseen.add(c)
+            if (isUnderPhoto(c!)) muddled.push(c!.box)
+            else {
+              hides.add(c!.obj)
+              if (!isTwin(c, alone)) unseen.add(c)
+            }
           }
         }
       }
@@ -3168,31 +3182,56 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
         const inner = (b: Box) => ({ x: b.x + b.w * 0.15, y: b.y + b.h * 0.25, w: b.w * 0.7, h: b.h * 0.5 })
         if (drawnTexts.some((o) => o.obj !== obj && overlaps(inner(o.box), inner(box)))) muddled.push(box)
       }
-      const hiddenIn = (chars: Place[]) => chars.map((c) => unseen.has(c))
       const gone = new Set<number>()
+      const off = new Map<LayoutSpan, boolean[]>()
+      const offIn = (sp: LayoutSpan) => {
+        if (!off.has(sp)) off.set(sp, (which.get(sp) ?? []).map((_, i) => !!places.get(sp)?.[i] && unseen.has(places.get(sp)![i])))
+        return off.get(sp)!
+      }
+      const edited = new Set<LayoutSpan>()
+      // Text of which some letters show: it was changed, not taken away.
+      const changed = new Set(asked.flatMap(placesOf).flatMap((c) => (c && !unseen.has(c) ? [c.obj] : [])))
       for (const t of asked) {
-        const hidden = new Map(t.spans.map((sp) => [sp, hiddenIn(places.get(sp) ?? [])]))
-        const marks = [...hidden.values()].flat()
-        if (!marks.includes(true)) continue
-        for (const sp of t.spans) hidden.get(sp)!.forEach((off, i) => off && sp.g && sp.g[i] >= 0 && gone.add(sp.g[i]))
-        const kept = placesOf(t).filter((c, i) => c && !marks[i]) as { box: Box }[]
-        if (!kept.length && images.some((image) => centerIn(image.box, t))) {
-          t.invisible = true
-          under.add(t)
-          continue
-        }
         for (const sp of t.spans) {
-          const off = hidden.get(sp)!
-          const left = (places.get(sp) ?? []).filter((c, i) => c && !off[i]) as { box: Box }[]
-          sp.text = Array.from(sp.text).filter((_, i) => !off[i]).join('')
-          sp.g = sp.g?.filter((_, i) => !off[i])
-          if (left.length && off.includes(true)) {
-            sp.x = Math.min(...left.map((c) => c.box.x))
-            sp.w = Math.max(...left.map((c) => c.box.x + c.box.w)) - sp.x
-          }
+          const mine = places.get(sp) ?? []
+          if (!mine.some((c) => unseen.has(c))) continue
+          edited.add(sp)
+          const chars = Array.from(sp.text)
+          mine.forEach((c, i) => {
+            if (!c || !unseen.has(c)) return
+            if (sp.g && sp.g[i] >= 0) gone.add(sp.g[i])
+            // A letter that was put right, in text that otherwise shows, goes where the wrong one was. (Those start in
+            // the very same place, unlike words that only lie near.)
+            const o = changed.has(c.obj) ? letterOver(c, (o) => offIn(o.span)[o.at] || Math.abs(o.box.x - c.box.x) > c.box.h * 0.1 || Math.abs(o.box.y + o.box.h - c.box.y - c.box.h) > c.box.h * 0.04) : undefined
+            const letter = o && Array.from(o.span.text)[o.at]
+            if (!o || !letter) return
+            chars[i] = letter
+            if (sp.g) sp.g[i] = o.span.g?.[o.at] ?? -1
+            offIn(o.span)[o.at] = true
+            offIn(sp)[i] = false
+            edited.add(o.span)
+          })
+          sp.text = chars.join('')
         }
-        t.spans = kept.length ? t.spans.filter((sp) => sp.text && !(hidden.get(sp)!.includes(true) && !sp.text.trim())) : []
-        if (kept.length) Object.assign(t, kept.map((c) => c.box).reduce(unionBox))
+      }
+      for (const t of fragments) {
+        if (!t.spans.some((sp) => edited.has(sp))) continue
+        const left: Box[] = []
+        for (const sp of t.spans) {
+          const at = (which.get(sp) ?? []).map(placeOf)
+          const hidden = offIn(sp)
+          const kept = at.filter((c, i) => c && !hidden[i]).map((c) => c!.box)
+          left.push(...kept)
+          if (!hidden.includes(true)) continue
+          sp.text = Array.from(sp.text).filter((_, i) => !hidden[i]).join('')
+          sp.g = sp.g?.filter((_, i) => !hidden[i])
+          if (!sp.text.trim()) sp.text = ''
+          if (!kept.length) continue
+          sp.x = Math.min(...kept.map((b) => b.x))
+          sp.w = Math.max(...kept.map((b) => b.x + b.w)) - sp.x
+        }
+        t.spans = left.length ? t.spans.filter((sp) => sp.text) : []
+        if (left.length) Object.assign(t, left.reduce(unionBox))
       }
       for (let i = fragments.length - 1; i >= 0; i--) if (!fragments[i].spans.length) fragments.splice(i, 1)
       if (glyphs && gone.size) {
@@ -3214,8 +3253,6 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
     const isRead = (box: Box) => {
       const over = fragments.filter((t) => t.invisible && centerIn(box, t))
       if (!over.length) return false
-      // (A word that a picture was put on is just that, when it's the only one: a logo has words too.)
-      if (under.size === 1 && over.every((t) => under.has(t)) && !/\S\s+\S/.test(over[0].spans.map((sp) => sp.text).join('').trim())) return false
       if (!shown) {
         const scale = Math.min(2, Math.sqrt(1_500_000 / pageArea))
         const { width, height, data } = without(others, () => renderRegion(pc.pagePtr, pageBox, scale))
