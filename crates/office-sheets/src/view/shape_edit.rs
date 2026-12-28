@@ -531,13 +531,13 @@ impl SheetsView {
     }
 
     /// A number no other shape on the sheet has, or one that someone sharing the workbook gives.
-    fn new_shape_id(&self, sheet: usize) -> u32 {
+    fn new_shape_id(&mut self, sheet: usize) -> u32 {
         const BAND: u32 = 0x1000;
         fn highest(el: &Element, out: &mut Vec<u32>) {
             out.extend(el.attr("id").filter(|_| el.local == "cNvPr").and_then(|id| id.parse::<u32>().ok()));
             el.elements().for_each(|e| highest(e, out));
         }
-        let mut used = Vec::new();
+        let mut used = vec![self.last_shape];
         if let Some(s) = self.sheets().get(sheet) {
             for p in &s.pictures {
                 used.push(p.id);
@@ -554,7 +554,8 @@ impl SheetsView {
             0x1_0000 + hash % 0x7fff * BAND
         });
         let end = if start == 2 { 0x1_0000 } else { start + BAND };
-        used.iter().filter(|id| (start..end).contains(id)).max().map_or(start, |id| id + 1)
+        self.last_shape = used.iter().filter(|id| (start..end).contains(id)).max().map_or(start, |id| id + 1);
+        self.last_shape
     }
 
     /// Adds a picture for a sheet, and gives the id that says which it is: the name of its part once it's saved.

@@ -647,6 +647,9 @@ pub struct SheetsView {
     whole: bool,
     /// A crash log for a copy that was written is being put back: what each step replaces is there, maybe written otherwise.
     rewritten: bool,
+    /// The last number a new picture or shape got here. Another one never gets it again: someone else may still change
+    /// the first.
+    last_shape: u32,
     pub(crate) replica: Option<office_engine::collab::Replica<CStep>>,
     /// The changes made since an agent's first, to undo the agent's (see `agents`).
     pub(crate) trail: Option<office_engine::trail::Trail<CStep>>,
@@ -825,6 +828,7 @@ impl SheetsView {
             others_changed: false,
             encoding_chosen: false,
             written: false,
+            last_shape: 0,
             whole: false,
             rewritten: false,
             replica: None,

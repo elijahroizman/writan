@@ -513,3 +513,23 @@ fn undo_leaves_what_someone_did_to_the_same_shape() {
         assert_eq!(done(v, json!({ "shape": "look", "ids": [2] }))["shapes"][0]["alt"]["text"], "");
     }
 }
+
+/// What someone does to a picture that's gone doesn't happen to the one put in for it.
+#[test]
+fn a_new_picture_never_gets_the_number_of_a_deleted_one() {
+    let mut room = TestRoom::from_views(vec![open(&book()), open(&book())]);
+    let add = |v: &mut SheetsView, bytes: &[u8]| {
+        let media = v.add_sheet_picture("image/png", bytes);
+        let new = json!({ "shape": "picture", "media": media, "name": "", "x": 0.0, "y": 300.0, "w": 60.0, "h": 40.0 });
+        done(v, new)["id"].as_u64().unwrap()
+    };
+    let wrong = add(&mut room.views[0], b"the wrong one");
+    room.sync();
+    done(&mut room.views[0], json!({ "shape": "delete", "ids": [wrong] }));
+    let right = add(&mut room.views[0], b"the right one");
+    done(&mut room.views[1], json!({ "shape": "delete", "ids": [wrong] }));
+    room.sync();
+    for v in room.views.iter_mut() {
+        assert!(v.pictures(0).iter().any(|p| u64::from(p.id) == right), "{wrong} {right}: {}", all(v));
+    }
+}
