@@ -1194,15 +1194,24 @@ pub(super) fn rich(paint: &Paint, fill: &Fill, owner: Owner) -> Option<Rich> {
     }
 }
 
+/// The color of one of the theme's plain fills, used with `color`.
+fn solid_in_theme(look: &Element, color: &Color) -> Color {
+    Color::in_drawingml(look).map_or_else(|| color.clone(), |c| fills::themed(c, Some(color)))
+}
+
+/// The color of a background that's one of the theme's plain fills (`p:bgRef`).
+pub(super) fn theme_background(paint: &Paint, bg: &Element) -> Option<Color> {
+    let reference = bg.child(ns::P, "bgRef")?;
+    let look = fills::theme_fill(paint, reference).filter(|look| look.is(ns::A, "solidFill"))?;
+    Some(solid_in_theme(look, &Color::in_drawingml(reference)?))
+}
+
 /// The theme's fill that `reference` (a `fillRef` or `bgRef`) names, in the color given with it:
 /// as one color, and as it's drawn when that isn't one.
 fn theme_paint(paint: &Paint, reference: Option<&Element>, color: Color) -> (Option<String>, Option<Rich>) {
     match reference.and_then(|e| fills::theme_fill(paint, e)) {
         Some(look) if look.is(ns::A, "noFill") => (None, None),
-        Some(look) if look.is(ns::A, "solidFill") => {
-            let own = Color::in_drawingml(look).map_or(color.clone(), |c| fills::themed(c, Some(&color)));
-            (Some(paint.color(&own).css()), None)
-        }
+        Some(look) if look.is(ns::A, "solidFill") => (Some(paint.color(&solid_in_theme(look, &color)).css()), None),
         look => (Some(paint.color(&color).css()), look.and_then(|xml| Rich::parse(paint, xml, Some(&color), Owner::Theme))),
     }
 }
