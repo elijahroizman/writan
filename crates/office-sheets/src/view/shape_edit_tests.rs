@@ -1,0 +1,399 @@
+use office_core::formats::xlsx::chart::DRAWING_TYPE;
+use office_core::model::{CellRef, Kind, Range};
+use office_core::opc::Package;
+use office_engine::collab::TestRoom;
+use office_engine::measure::FixedMeasurer;
+use serde_json::{json, Value};
+
+use super::*;
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nnot a real one";
+
+fn ask(v: &mut SheetsView, mut ask: Value) -> Value {
+    ask["ask"] = json!("shapes");
+    ask["sheet"] = json!(0);
+    serde_json::from_str(&crate::view::pivot::ask::answer(v, &mut FixedMeasurer::default(), &ask.to_string())).unwrap()
+}
+
+fn done(v: &mut SheetsView, what: Value) -> Value {
+    let out = ask(v, what.clone());
+    assert!(out.get("error").is_none(), "{what}: {out}");
+    out
+}
+
+/// A sheet as Excel writes one: a picture, a rectangle and an ellipse of one number, a line, and a chart.
+fn book() -> Vec<u8> {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    for row in 0..4 {
+        v.set_input(0, CellRef::new(row, 0), &format!("{}", row + 1));
+    }
+    v.add_chart(0, Range { start: CellRef::new(0, 0), end: CellRef::new(3, 0) }, office_core::model::ChartKind::Column).unwrap();
+    let mut pkg = Package::read(&v.save().unwrap()).unwrap();
+    let chart = String::from_utf8(pkg.part("xl/drawings/drawing1.xml").unwrap().to_vec()).unwrap();
+    let chart = &chart[chart.find("<xdr:twoCellAnchor").unwrap()..chart.find("</xdr:wsDr>").unwrap()];
+    pkg.put("xl/media/image1.png", PNG.to_vec(), "image/png");
+    let rid = pkg.relate("xl/drawings/drawing1.xml", "image", "xl/media/image1.png").unwrap();
+    let link = pkg.relate_external("xl/drawings/drawing1.xml", "hyperlink", "https://example.com/").unwrap();
+    let anchor = |row: u32, says: &str, inside: &str| {
+        let at = |tag: &str, col: u32, row: u32| {
+            format!(
+                "<xdr:{tag}><xdr:col>{col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:{tag}>"
+            )
+        };
+        format!("<xdr:twoCellAnchor{says}>{}{}{inside}<xdr:clientData/></xdr:twoCellAnchor>", at("from", 1, row), at("to", 3, row + 2))
+    };
+    let sp = |id: u32, name: &str, preset: &str| {
+        format!(
+            r#"<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="{id}" name="{name}"><a:hlinkClick r:id="{link}"/></xdr:cNvPr><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></a:xfrm><a:prstGeom prst="{preset}"><a:avLst/></a:prstGeom></xdr:spPr><xdr:style><a:lnRef idx="2"><a:schemeClr val="accent1"/></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef><a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></xdr:style><xdr:txBody><a:bodyPr vertOverflow="clip"/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="1100"/><a:t>{name}</a:t></a:r></a:p></xdr:txBody></xdr:sp>"#
+        )
+    };
+    let pic = format!(
+        r#"<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="2" name="Picture 1" descr="A cat"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>"#
+    );
+    let xml = format!(
+        r#"<xdr:wsDr xmlns:xdr="{}" xmlns:a="{}" xmlns:r="{}">{}{}{chart}{}</xdr:wsDr>"#,
+        ns::XDR,
+        ns::A,
+        ns::R,
+        anchor(1, r#" editAs="oneCell""#, &pic),
+        anchor(4, "", &sp(3, "Box", "rect")),
+        anchor(7, r#" editAs="absolute""#, &sp(3, "Round", "ellipse")),
+    );
+    pkg.put("xl/drawings/drawing1.xml", xml.into_bytes(), DRAWING_TYPE);
+    pkg.to_bytes().unwrap()
+}
+
+fn open(bytes: &[u8]) -> SheetsView {
+    SheetsView::open(bytes, "shapes.xlsx").unwrap()
+}
+
+fn drawing(bytes: &[u8]) -> String {
+    String::from_utf8(Package::read(bytes).unwrap().part("xl/drawings/drawing1.xml").unwrap().to_vec()).unwrap()
+}
+
+/// Each one's number, name and place, back to front, and `|` where the charts are.
+fn all(v: &mut SheetsView) -> String {
+    let mut front = false;
+    let places = v.pictures(0);
+    let of = |p: &crate::view::PictureView| {
+        let bar = if p.front && !std::mem::replace(&mut front, p.front) { "| " } else { "" };
+        format!("{bar}{} {} {},{} {}x{}", p.id, p.name.clone().unwrap_or_default(), p.x.round(), p.y.round(), p.w.round(), p.h.round())
+    };
+    places.iter().map(of).collect::<Vec<_>>().join("; ")
+}
+
+const AS_READ: &str = "2 A cat 64,20 128x40; 3 Box 64,80 128x40; | 6 Round 64,140 128x40";
+
+fn read_as(v: &mut SheetsView) -> String {
+    // The second one of a number gets the next.
+    let id = v.pictures(0)[2].id;
+    AS_READ.replace("| 6 ", &format!("| {id} "))
+}
+
+#[test]
+fn changed_shapes_are_the_same_after_saving_and_undo_leaves_the_file_as_it_was() {
+    let bytes = book();
+    let mut v = open(&bytes);
+    let was = read_as(&mut v);
+    assert_eq!(all(&mut v), was);
+    let round = v.pictures(0)[2].id;
+
+    done(&mut v, json!({ "shape": "place", "places": [{ "id": 2, "x": 200.0, "y": 100.0, "w": 60.0, "h": 30.0 }] }));
+    done(&mut v, json!({ "shape": "place", "places": [{ "id": 3, "x": 10.0, "y": 80.0, "w": 100.0, "h": 40.0, "rot": 90.0 }] }));
+    let red = json!({ "looks": { "fill": { "kind": "color", "hex": "#FF0000" }, "line": { "width": 3.0 } }, "alt": { "text": "A box", "decorative": false } });
+    done(&mut v, json!({ "shape": "set", "ids": [3], "patch": red }));
+    done(&mut v, json!({ "shape": "restack", "ids": [2], "how": "front" }));
+    done(&mut v, json!({ "shape": "set", "ids": [round], "patch": { "moves": "withCells" } }));
+    let look = |v: &mut SheetsView| done(v, json!({ "shape": "look", "ids": [3] }));
+    let is = look(&mut v);
+    assert_eq!((&is["looks"]["fill"]["hex"], &is["looks"]["line"]["width"]), (&json!("#FF0000"), &json!(3.0)));
+    let one = &is["shapes"][0];
+    assert_eq!((&one["x"], &one["w"], &one["h"], &one["rot"]), (&json!(10.0), &json!(100.0), &json!(40.0), &json!(90.0)));
+    assert_eq!((&one["alt"]["text"], &is["restack"]), (&json!("A box"), &json!(["front", "forward"])));
+    // Turned on its side, it's anchored to the cells it covers.
+    let now = format!("3 A box 40,50 40x100; | {round} Round 64,140 128x40; 2 A cat 200,100 60x30");
+    assert_eq!(all(&mut v), now);
+
+    let saved = v.save().unwrap();
+    let mut back = open(&saved);
+    assert_eq!(all(&mut back), now);
+    assert_eq!(look(&mut back), is);
+    let xml = drawing(&saved);
+    let of = |name: &str| {
+        let at = xml.find(name).unwrap();
+        &xml[xml[..at].rfind("<xdr:twoCellAnchor").unwrap()..at + xml[at..].find("</xdr:twoCellAnchor>").unwrap()]
+    };
+    assert!(of("\"Box\"").contains(r#"<a:srgbClr val="FF0000"/>"#) && of("\"Box\"").contains("hlinkClick"), "{}", of("\"Box\""));
+    assert!(!xml.contains("nvPr/") && !xml.contains("media:") && !xml.contains("rel:"), "{xml}");
+    assert_eq!(xml.matches("<xdr:twoCellAnchor").count(), 4);
+    assert!(of("\"Round\"").contains(r#"editAs="twoCell""#));
+    let pkg = Package::read(&saved).unwrap();
+    assert_eq!(pkg.rels("xl/drawings/drawing1.xml").unwrap().0.len(), 3, "each picture, link and chart is related once");
+
+    while v.undo() {}
+    assert_eq!(all(&mut v), was);
+    assert_eq!(drawing(&v.save().unwrap()), drawing(&bytes));
+    while v.redo() {}
+    assert_eq!(all(&mut v), now);
+}
+
+#[test]
+fn a_new_picture_is_in_the_file_and_a_deleted_one_isnt() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    let media = v.add_sheet_picture("image/png", PNG);
+    let add = json!({ "shape": "picture", "media": media, "name": "", "x": 70.0, "y": 25.0, "w": 100.0, "h": 50.0 });
+    let id = done(&mut v, add)["id"].as_u64().unwrap();
+    assert_eq!(all(&mut v), format!("{id} Picture 1 70,25 100x50"));
+    let at = json!({ "id": id, "x": 80.0, "y": 25.0, "w": 90.0, "h": 50.0 });
+    done(&mut v, json!({ "shape": "crop", "crop": [0.1, 0.0, 0.0, 0.0], "to": at }));
+    let saved = v.save().unwrap();
+    let mut back = open(&saved);
+    assert_eq!(all(&mut back), format!("{id} Picture 1 80,25 90x50"));
+    assert_eq!(back.pictures(0)[0].crop, Some([0.1, 0.0, 0.0, 0.0]));
+    let media = back.pictures(0)[0].media.clone();
+    assert_eq!(&*back.media(&media).unwrap().0, PNG);
+    assert_eq!(back.sheets()[0].pictures[0].moves, office_core::model::Moves::ButKeepsSize);
+
+    done(&mut back, json!({ "shape": "delete", "ids": [id] }));
+    let pkg = Package::read(&back.save().unwrap()).unwrap();
+    assert!(!pkg.part_names().any(|p| p.contains("media") || p.contains("drawing")), "{:?}", pkg.part_names().collect::<Vec<_>>());
+
+    // The one that's left still has its picture, as the chart does its place.
+    let mut v = open(&book());
+    done(&mut v, json!({ "shape": "delete", "ids": [2] }));
+    let mut back = open(&v.save().unwrap());
+    assert!(all(&mut back).starts_with("3 Box 64,80 128x40; | "));
+    assert_eq!(back.charts(0).len(), 1);
+}
+
+/// Two people change one shape, stack another, delete one and put in rows, all at once.
+#[test]
+fn shapes_changed_by_two_people_at_once_keep_both_changes() {
+    for first in 0..2 {
+        let mut room = TestRoom::from_views(vec![open(&book()), open(&book())]);
+        let red = json!({ "looks": { "fill": { "kind": "color", "hex": "#FF0000" } } });
+        done(&mut room.views[0], json!({ "shape": "set", "ids": [3], "patch": red }));
+        done(&mut room.views[0], json!({ "shape": "place", "places": [{ "id": 2, "x": 0.0, "y": 40.0, "w": 64.0, "h": 40.0 }] }));
+        let named = json!({ "looks": { "line": { "width": 4.0 } }, "alt": { "text": "Mine", "decorative": false } });
+        done(&mut room.views[1], json!({ "shape": "set", "ids": [3], "patch": named }));
+        done(&mut room.views[1], json!({ "shape": "place", "places": [{ "id": 3, "x": 128.0, "y": 80.0, "w": 128.0, "h": 40.0 }] }));
+        room.views[1].shift_rows(0, 0, 1);
+        room.send(first);
+        room.send(1 - first);
+        room.sync();
+        for v in room.views.iter_mut() {
+            let now = all(v);
+            assert!(now.starts_with("2 A cat 0,60 64x40; 3 Mine 128,100 128x40; | "), "{first} first: {now}");
+            let is = done(v, json!({ "shape": "look", "ids": [3] }));
+            assert_eq!((&is["looks"]["fill"]["hex"], &is["looks"]["line"]["width"]), (&json!("#FF0000"), &json!(4.0)), "{first} first");
+        }
+        // One's undo leaves the other's.
+        assert!(room.views[0].undo() && room.views[0].undo());
+        room.sync();
+        for v in room.views.iter_mut() {
+            assert!(all(v).starts_with("2 A cat 64,40 128x40; 3 Mine 128,100 128x40; | "), "{first} first: {}", all(v));
+            let is = done(v, json!({ "shape": "look", "ids": [3] }));
+            assert_eq!(is["looks"]["line"]["width"], 4.0, "{first} first");
+            assert_ne!(is["looks"]["fill"]["hex"], "#FF0000", "{first} first");
+        }
+    }
+}
+
+/// Undo takes back one's own change, not what someone made of it since.
+#[test]
+fn undo_leaves_what_someone_changed_since() {
+    let mut room = TestRoom::from_views(vec![open(&book()), open(&book())]);
+    let paint = |hex: &str| json!({ "shape": "set", "ids": [3], "patch": { "looks": { "fill": { "kind": "color", "hex": hex } } } });
+    let to = |x: f64| json!({ "shape": "place", "places": [{ "id": 3, "x": x, "y": 80.0, "w": 128.0, "h": 40.0 }] });
+    done(&mut room.views[0], to(10.0));
+    done(&mut room.views[0], paint("#FF0000"));
+    room.sync();
+    done(&mut room.views[1], paint("#00FF00"));
+    done(&mut room.views[1], to(20.0));
+    room.sync();
+    room.views[0].undo();
+    room.views[0].undo();
+    room.sync();
+    for v in room.views.iter_mut() {
+        let is = done(v, json!({ "shape": "look", "ids": [3] }));
+        assert_eq!((&is["looks"]["fill"]["hex"], &is["shapes"][0]["x"]), (&json!("#00FF00"), &json!(20.0)));
+    }
+}
+
+/// A drawing's markup without what can be said otherwise: where namespaces are declared, and numbers.
+fn plain(xml: &str) -> String {
+    let mut parts = xml.split(" xmlns:");
+    let mut out = parts.next().unwrap_or_default().to_string();
+    // Each is a prefix and an address in quotes.
+    out.extend(parts.filter_map(|p| p.splitn(3, '"').nth(2)));
+    for number in ["\"rId", "cNvPr id=\""] {
+        let mut parts = out.split(number);
+        let first = parts.next().unwrap_or_default().to_string();
+        out = first + &parts.map(|p| p.trim_start_matches(|c: char| c.is_ascii_digit())).collect::<String>();
+    }
+    out
+}
+
+/// What's done after a save comes back after a crash, or the workbook is kept whole. And so does taking it back.
+#[test]
+fn shapes_are_there_after_a_crash() {
+    use office_engine::collab::JournalTake;
+    let place = |id: u32| json!({ "shape": "place", "places": [{ "id": id, "x": 320.0, "y": 25.0, "w": 100.0, "h": 50.0, "rot": 30.0 }] });
+    let red = json!({ "looks": { "fill": { "kind": "color", "hex": "#FF0000" } }, "alt": { "text": "Red", "decorative": false } });
+    let changes = [
+        place(2),
+        place(3),
+        json!({ "shape": "set", "ids": [3], "patch": red }),
+        json!({ "shape": "set", "ids": [2], "patch": { "moves": "not" } }),
+        json!({ "shape": "restack", "ids": [3], "how": "front" }),
+        json!({ "shape": "delete", "ids": [2] }),
+        json!({ "shape": "delete", "ids": [3] }),
+        json!({ "shape": "picture", "media": "new", "name": "", "x": 0.0, "y": 0.0, "w": 10.0, "h": 10.0 }),
+    ];
+    // The file's own shapes, some of them changed, and a new picture that was saved.
+    let changed = |v: &mut SheetsView| {
+        let media = v.add_sheet_picture("image/png", b"another");
+        done(v, json!({ "shape": "delete", "ids": [2] }));
+        done(v, json!({ "shape": "picture", "media": media, "name": "", "x": 300.0, "y": 25.0, "w": 100.0, "h": 50.0 }));
+        let id = v.pictures(0).iter().map(|p| p.id).max().unwrap();
+        v.change_shapes(0, |all| all.iter_mut().filter(|p| p.id == id).for_each(|p| p.id = 2));
+        done(v, json!({ "shape": "set", "ids": [3], "patch": { "looks": { "line": { "width": 4.0 } } } }));
+    };
+    for (own, change) in [false, true].into_iter().flat_map(|own| changes.iter().map(move |c| (own, c.clone()))) {
+        let mut v = open(&book());
+        if own {
+            changed(&mut v);
+        }
+        let mut crash = |what: &str, act: &dyn Fn(&mut SheetsView)| {
+            v.recovery_start();
+            let mut back = open(&v.save().unwrap());
+            act(&mut v);
+            match v.recovery_take() {
+                JournalTake::Delta(log) => assert!(back.recovery_apply(&log), "{own} {change} {what}"),
+                JournalTake::Invalidated => return false,
+                JournalTake::Empty => panic!("{change} changed nothing"),
+            }
+            assert_eq!(all(&mut back), all(&mut v), "{own} {change} {what}");
+            let [is, was] = [&mut back, &mut v].map(|v| plain(&drawing(&v.save().unwrap())));
+            assert_eq!(is, was, "{own} {change} {what}");
+            true
+        };
+        let logged = crash("made", &|v| {
+            let mut change = change.clone();
+            if change["media"] == "new" {
+                change["media"] = json!(v.add_sheet_picture("image/png", b"a third"));
+            }
+            done(v, change);
+        });
+        assert!(logged || change["shape"] == "picture", "{change}");
+        crash("undone", &|v| assert!(v.undo()));
+        crash("again", &|v| assert!(v.redo()));
+    }
+}
+
+/// One that keeps its size does when a column gets wider, and one that doesn't move stays, in one undo step.
+#[test]
+fn shapes_go_with_their_cells_as_they_say() {
+    let mut v = open(&book());
+    let was = all(&mut v);
+    v.around_shapes(0, |v| v.set_column_width(0, 0, Some(100.0)));
+    v.around_shapes(0, |v| v.set_column_width(0, 2, Some(200.0)));
+    let wide = all(&mut v);
+    assert!(wide.starts_with("2 A cat 100,20 128x40; 3 Box 100,80 264x40; | ") && wide.ends_with("64,140 128x40"), "{wide}");
+    assert!(v.undo() && v.undo());
+    assert_eq!(all(&mut v), was);
+}
+
+/// Two people fill and outline one shape at once: it has one of the fills, and both see it.
+#[test]
+fn a_shape_filled_two_ways_at_once_has_one_fill() {
+    for first in 0..2 {
+        let mut room = TestRoom::from_views(vec![open(&book()), open(&book())]);
+        let gradient = json!({ "kind": "gradient", "stops": [[0, "#FFFFFF"], [100, "#FFFF99"]] });
+        for (i, looks) in [json!({ "fill": { "kind": "color", "hex": "#FF0000" }, "line": { "width": 4.0 } }), json!({ "fill": gradient })]
+            .into_iter()
+            .enumerate()
+        {
+            done(&mut room.views[i], json!({ "shape": "set", "ids": [3], "patch": { "looks": looks } }));
+        }
+        room.send(first);
+        room.send(1 - first);
+        room.sync();
+        let [a, b] = [0, 1].map(|i| drawing(&room.views[i].save().unwrap()));
+        let props = &a[a.find("<xdr:spPr").unwrap()..];
+        let props = props.split("</xdr:spPr>").find(|p| p.contains("<a:ln ")).unwrap();
+        let shape = &props[props.rfind("<a:prstGeom").unwrap()..props.rfind("<a:ln ").unwrap()];
+        assert_eq!(shape.matches("Fill").count() / 2, 1, "{first} first: {shape}");
+        assert_eq!(a, b, "{first} first");
+    }
+}
+
+/// Someone's undo of a restack leaves where someone else has put the shape since.
+#[test]
+fn undo_leaves_a_shape_someone_restacked_since() {
+    let mut room = TestRoom::from_views(vec![open(&book()), open(&book())]);
+    done(&mut room.views[0], json!({ "shape": "restack", "ids": [3], "how": "front" }));
+    room.sync();
+    done(&mut room.views[1], json!({ "shape": "restack", "ids": [3], "how": "back" }));
+    room.sync();
+    room.views[0].undo();
+    room.sync();
+    for v in room.views.iter_mut() {
+        assert!(all(v).starts_with("3 Box 64,80 128x40; 2 A cat"), "{}", all(v));
+    }
+}
+
+/// Those in the file that are anchored to one cell or none can be told how to go with the cells, and one that keeps its
+/// size does when a tall row under it is deleted.
+#[test]
+fn how_shapes_go_with_cells_is_in_the_file() {
+    let mut pkg = Package::read(&book()).unwrap();
+    let xml = drawing(&book());
+    let to = &xml[xml.find("<xdr:to>").unwrap()..xml.find("</xdr:to>").unwrap() + "</xdr:to>".len()];
+    let one = xml
+        .replacen(r#"<xdr:twoCellAnchor editAs="oneCell">"#, "<xdr:oneCellAnchor>", 1)
+        .replacen(to, r#"<xdr:ext cx="1219200" cy="381000"/>"#, 1)
+        .replacen("</xdr:twoCellAnchor>", "</xdr:oneCellAnchor>", 1);
+    pkg.put("xl/drawings/drawing1.xml", one.into_bytes(), DRAWING_TYPE);
+    let mut v = open(&pkg.to_bytes().unwrap());
+    assert_eq!(all(&mut v), read_as(&mut v));
+    done(&mut v, json!({ "shape": "set", "ids": [2], "patch": { "moves": "withCells" } }));
+    done(&mut v, json!({ "shape": "set", "ids": [3], "patch": { "moves": "butKeepsSize" } }));
+    let mut back = open(&v.save().unwrap());
+    assert_eq!(all(&mut back), read_as(&mut v));
+    back.around_shapes(0, |v| v.set_column_width(0, 1, Some(164.0)));
+    assert!(all(&mut back).starts_with("2 A cat 64,20 228x40; 3 Box 64,80 128x40; "), "{}", all(&mut back));
+    back.around_shapes(0, |v| v.set_row_height(0, 4, Some(30.0)));
+    back.around_shapes(0, |v| v.shift_rows(0, 4, -1));
+    assert!(all(&mut back).contains("3 Box 64,80 128x40"), "{}", all(&mut back));
+}
+
+/// A new picture's number is none of the charts', a crop is undone at once, and a turned picture is all printed.
+#[test]
+fn a_picture_beside_charts_is_cropped_turned_and_printed() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    v.set_input(0, CellRef::new(0, 0), "1");
+    for _ in 0..2 {
+        v.add_chart(0, Range { start: CellRef::new(0, 0), end: CellRef::new(0, 0) }, office_core::model::ChartKind::Column).unwrap();
+    }
+    let mut v = open(&v.save().unwrap());
+    let media = v.add_sheet_picture("image/png", PNG);
+    let add = json!({ "shape": "picture", "media": media, "name": "", "x": 0.0, "y": 0.0, "w": 40.0, "h": 200.0 });
+    let id = done(&mut v, add)["id"].as_u64().unwrap();
+    let xml = drawing(&v.save().unwrap());
+    assert_eq!(xml.matches(&format!(r#"cNvPr id="{id}""#)).count(), 1, "{xml}");
+
+    let was = all(&mut v);
+    done(&mut v, json!({ "shape": "crop", "crop": [0.0, 0.5, 0.0, 0.0], "to": { "id": id, "x": 0.0, "y": 100.0, "w": 40.0, "h": 100.0 } }));
+    assert!(v.undo());
+    assert_eq!((all(&mut v), v.pictures(0)[0].crop), (was, None));
+
+    while !v.sheets()[0].charts.is_empty() {
+        v.delete_chart(0, 0);
+    }
+    let mut host = FixedMeasurer::default();
+    let last = |v: &mut SheetsView, host: &mut FixedMeasurer| v.print_ranges(host, 0)[0].range.end.col;
+    assert_eq!(last(&mut v, &mut host), 0);
+    done(&mut v, json!({ "shape": "place", "places": [{ "id": id, "x": 12.0, "y": 0.0, "w": 40.0, "h": 200.0, "rot": 30.0 }] }));
+    assert_eq!(last(&mut v, &mut host), 1);
+}

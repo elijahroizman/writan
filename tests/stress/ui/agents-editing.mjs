@@ -580,6 +580,18 @@ try {
   check('edit_sparklines adds sparklines', !sparks.error && /column in H1:H3 of A1:B3, color #E5007E, marks high #00B050, from 0 to group/.test(sparks.text), sparks.text)
   const noSparks = await codex.call('edit_sparklines', { document: book, range: 'H1:H3', delete: true })
   check('and deletes them', !noSparks.error && (await a.page.evaluate(() => window.__sheets.sparksOf(0).length)) === 0, noSparks.text)
+  {
+    const png = await a.page.evaluate(() => { const c = Object.assign(document.createElement('canvas'), { width: 80, height: 40 }); c.getContext('2d').fillRect(0, 0, 80, 40); return c.toDataURL('image/png').split(',')[1] })
+    const placed = await codex.call('add_picture', { document: book, cell: 'J2', data: png, width: 120, alt_text: 'Our logo' })
+    const logoId = Number(/picture (\d+)/.exec(placed.text)?.[1])
+    check('add_picture puts one on the sheet', !placed.error && /at J2 .*120 × 60 pixels, alt text “Our logo”/.test(placed.text), placed.text)
+    const framed = await codex.call('edit_sheet_shape', { document: book, shape: logoId, outline: '#C00000', outline_width: 2, width: 60, crop: { left: 0.5 }, with_cells: 'stay' })
+    const noSuch = await codex.call('edit_sheet_shape', { document: book, shape: 999, rotation: 20 })
+    check('edit_sheet_shape restyles and crops it', !framed.error && /cropped 50% 0% 0% 0%/.test(framed.text) && noSuch.error, `${framed.text}\n${noSuch.text}`)
+    const sheetText = await codex.call('read_document', { document: book })
+    const unframed = await codex.call('edit_sheet_shape', { document: book, shape: logoId, delete: true })
+    check('read_document lists it, and it can be deleted', sheetText.text.includes(`picture ${logoId}`) && !unframed.error && !(await a.page.evaluate(() => window.__sheets.picturesOf(0).length)), unframed.text)
+  }
   await codex.call('edit_chart', { document: book, chart: 1, series: { number: 1, trendlines: [], error_bars: [] } })
   await a.page.evaluate(() => window.__sheets.run({ cmd: 'createTable', sheet: 0, range: { r0: 40, c0: 0, r1: 41, c1: 1 } }))
   await waitFor(() => JSON.parse(window.__sheets.doc.tables(0)).length === 1)

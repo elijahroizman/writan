@@ -16,6 +16,7 @@ import { ALT, altArg, altNow, type Answer, type Args, bool, canvasPicture, doc, 
 import { draw, drawOver, mark } from './picture'
 import { describePivots, editPivot, PIVOT_TOOL } from './pivots'
 import { describeSlicers, editSlicer, SLICER_TOOL } from './slicers'
+import { addSheetPicture, describeShapes, editSheetShape, SHAPE_TOOL } from './sheetShapes'
 import { describeSparks, editSparks, SPARK_TOOL } from './sparks'
 import { pictureBytes, pictureType, scaledPicture } from './pictures'
 import { toPngOrJpeg } from '../../lib/images/decode'
@@ -288,6 +289,7 @@ export const SHEETS_TOOLS: Tool[] = [
   PIVOT_TOOL,
   SLICER_TOOL,
   SPARK_TOOL,
+  SHAPE_TOOL,
   {
     name: 'add_sheet',
     description: 'Excel: adds a sheet at the end.',
@@ -575,6 +577,8 @@ export function readSheets(e: SheetsEngine, args: Args): string {
   if (slicers.length) out.push('', 'Slicers and timelines:', ...slicers.map((p) => `- ${p}`))
   const sparks = describeSparks(e, s)
   if (sparks.length) out.push('', 'Sparklines:', ...sparks.map((p) => `- ${p}`))
+  const shapes = describeShapes(e, s)
+  if (shapes.length) out.push('', 'Pictures and shapes, back to front:', ...shapes.map((p) => `- ${p}`))
   const charts = e.chartsOf(s)
   if (charts.length) out.push('', 'Charts:', ...charts.map((c, i) => `- ${describeChart(c, i + 1)}`))
   return out.join('\n')
@@ -1238,17 +1242,35 @@ export function describeSheetsPlace(at: Record<string, unknown>): string {
 
 export const HEADER_PLACES = ['header_left', 'header_center', 'header_right', 'footer_left', 'footer_center', 'footer_right']
 
-/** add_picture in a workbook: in the header or footer of a sheet's usual pages. */
-export async function addHeaderPicture(e: SheetsEngine, args: Args, local: boolean): Promise<Answer> {
-  const place = need(str(args, 'place'), 'place, the part of the header or footer it goes in. Workbooks take pictures only there')
-  const at = HEADER_PLACES.indexOf(place)
-  if (at < 0) throw new ToolError(`place is ${HEADER_PLACES.join(', ')}.`)
+/** A picture an agent gives, in a kind Excel opens. */
+async function pictureFor(e: SheetsEngine, args: Args, local: boolean) {
   const got = await whileOpen(e, pictureBytes(args, local))
   const type = pictureType(got.bytes)
   if (!type) throw new ToolError('That isn’t a picture Writan can put in a workbook.')
-  let pic = await whileOpen(e, scaledPicture(got.bytes, type, 1500, 1500))
+  const pic = await whileOpen(e, scaledPicture(got.bytes, type, 1500, 1500))
   // Excel doesn't open the web's own kinds.
-  if (!/png|jpeg|gif|bmp|tiff|emf|wmf/.test(pic.type)) pic = await whileOpen(e, toPngOrJpeg(pic.bytes, pic.type))
+  return /png|jpeg|gif|bmp|tiff|emf|wmf/.test(pic.type) ? pic : whileOpen(e, toPngOrJpeg(pic.bytes, pic.type))
+}
+
+const cellIn = (text: string) => rangeOf(text)
+
+export const editShape = (e: SheetsEngine, args: Args, local: boolean) =>
+  editSheetShape(e, args, sheetIndex(e, str(args, 'sheet')), cellIn, async (from) => {
+    const pic = await pictureFor(e, from, local)
+    return e.doc.addSheetPicture(pic.type, pic.bytes)
+  })
+
+/** add_picture in a workbook: on a sheet, or with `place` in the header or footer of its usual pages. */
+export async function addPictureTo(e: SheetsEngine, args: Args, local: boolean): Promise<Answer> {
+  const place = str(args, 'place')
+  if (place === undefined) {
+    const s = sheetIndex(e, str(args, 'sheet'))
+    const pic = await pictureFor(e, args, local)
+    return addSheetPicture(e, args, s, { media: e.doc.addSheetPicture(pic.type, pic.bytes), width: pic.width, height: pic.height }, cellIn)
+  }
+  const at = HEADER_PLACES.indexOf(place)
+  if (at < 0) throw new ToolError(`place is ${HEADER_PLACES.join(', ')}.`)
+  const pic = await pictureFor(e, args, local)
   const s = sheetIndex(e, str(args, 'sheet'))
   const [w, h] = [num(args, 'width'), num(args, 'height')]
   const scale = w === undefined && h === undefined ? Math.min(1, 240 / pic.width, 80 / pic.height) : undefined

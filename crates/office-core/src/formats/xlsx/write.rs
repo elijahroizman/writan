@@ -363,7 +363,7 @@ pub fn write(doc: &Document) -> Result<Package> {
         // Charts first: a sheet that gains or loses its drawing must say so itself.
         let own = same && copy_of.is_none();
         let controls = if own { super::drawings::move_controls(sheet, &mut out.pkg)? } else { Vec::new() };
-        let link = super::chart::write_charts(sheet, &part, sheets, own, &controls, &mut out.pkg)?;
+        let link = super::chart::write_charts(sheet, &part, sheets, own, &controls, &mut out)?;
         let shown = origin_as(&sheet.origin, ns::X, "worksheet")
             .filter(|_| same && copy_of.is_none())
             .and_then(|o| o.child(ns::X, "drawing").and_then(|d| rel_attr(d, "id")).map(str::to_string));

@@ -1,6 +1,6 @@
 // Sparklines: made in a dialog, changed and deleted in the inspector, filled down, undone, and there after a
 // crash and after saving. SHOTS=dir saves screenshots.
-import { launch, start, open, check, done, settled, shot } from './harness.mjs'
+import { launch, start, open, check, done, settled, shot, crash } from './harness.mjs'
 
 const shots = process.env.SHOTS
 const { browser, page, logs } = await launch()
@@ -51,8 +51,7 @@ try {
   await becomes('filling down makes one for the next row', groups, ([g]) => g.count === 5 && g.data === 'A1:F5')
 
   const was = JSON.stringify(await groups())
-  await page.waitForTimeout(2500)
-  await page.reload()
+  await crash(page)
   await page.waitForFunction(() => window.__sheets?.sheets.length)
   await page.evaluate(() => window.__sheets.loadCommands())
   await becomes('they’re there after a crash', async () => JSON.stringify(await groups()) === was, (same) => same)

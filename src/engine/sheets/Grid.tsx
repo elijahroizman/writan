@@ -1,7 +1,7 @@
 // The spreadsheet grid: cells drawn by the engine a block at a time as the view scrolls, column
 // letters and row numbers that stay in view, the selection, and typing into cells.
 
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { PeerBox, together } from '../../collab/cursors'
 import { usePlaces } from '../../collab/state'
 import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
@@ -12,6 +12,8 @@ import { useEngineSelector } from '../selector'
 import { darkHtml, useDarkPage } from '../pageColors'
 import { ChartSvg } from './Chart'
 import type { PivotMark } from './pivot'
+import { ShapeFrames, useShapeDrags, type ShapeDrags } from './Shapes'
+import type { ShapePlace } from './shapes'
 import { SlicerBox, type SlicerActions } from './Slicers'
 import type { ChartView, Geometry, GridCell, GridNode, PictureView, SheetsEngine } from './engine'
 import { columnName, HEAD_H, HEAD_W } from './engine'
@@ -25,7 +27,7 @@ import './grid.css'
 // reuse overlapping rows. Keep the horizontal margin for spilling text.
 const MARGIN_ROWS = 8
 const MARGIN_COLS = 6
-const SHEETS_CLIPBOARD = 'application/x-writan-sheets'
+export const SHEETS_CLIPBOARD = 'application/x-writan-sheets'
 
 interface Props {
   engine: SheetsEngine
@@ -70,6 +72,11 @@ interface Props {
   selectedChart?: number | null
   onSelectChart?: (index: number | null) => void
   onChartMenu?: (index: number, x: number, y: number) => void
+  /** The selected pictures and shapes, by their numbers. Without `onSelectShapes` they can't be picked. */
+  selectedShapes?: readonly number[]
+  onSelectShapes?: (ids: number[]) => void
+  onShapeMenu?: (x: number, y: number, ids: readonly number[]) => void
+  onDeleteShapes?: () => void
   workbookSource?: { tabId: string; name: string; path: string | null }
 }
 
@@ -216,6 +223,17 @@ function PinnedCells({ engine, sheet, g, z, dark, end, view }: { engine: SheetsE
 
 const MemoChartSvg = memo(ChartSvg)
 
+/** A shape's drawing where it's dragged to: moved, and stretched and turned from how it was drawn. */
+function draggedTo(p: PictureView, to: ShapePlace, z: number, engine: SheetsEngine) {
+  const was = engine.shapesView([p.id])?.shapes[0] ?? { ...p, rot: 0 }
+  const [cx, cy] = [p.w / 2, p.h / 2]
+  const rtl = engine.geometryOf(engine.state.sheet).rtl ? -1 : 1
+  const dx = (to.x + to.w / 2 - was.x - was.w / 2) * rtl
+  const dy = to.y + to.h / 2 - was.y - was.h / 2
+  const [sx, sy] = [was.w ? to.w / was.w : 1, was.h ? to.h / was.h : 1]
+  return `scale(${z}) translate(${cx + dx}px, ${cy + dy}px) rotate(${to.rot}deg) scale(${sx}, ${sy}) rotate(${-was.rot}deg) translate(${-cx}px, ${-cy}px)`
+}
+
 /** The pictures, shapes and controls over the charts, or the ones under them. */
 const GridPictures = memo(function GridPictures({
   pictures,
@@ -223,26 +241,36 @@ const GridPictures = memo(function GridPictures({
   engine,
   z,
   dark,
+  moving,
+  onDown,
+  onMenu,
 }: {
   pictures: readonly PictureView[]
   front: boolean
   engine: SheetsEngine
   z: number
   dark: Dark
+  /** Where the ones being dragged are. */
+  moving: ShapeDrags['moving']
+  onDown?: ShapeDrags['down']
+  onMenu?: (e: React.MouseEvent, id: number) => void
 }) {
   return (
     <>
       {pictures.map((p, i) => {
         if (p.front !== front || p.slicer) return null
+        const on = p.id && onDown ? { onMouseDown: (e: React.MouseEvent) => onDown(e, p.id), onContextMenu: (e: React.MouseEvent) => onMenu?.(e, p.id) } : undefined
+        const drag = moving?.find((m) => m.id === p.id)
         if (!p.media) {
           if (!p.html) return null
           return (
             <div
               key={`pic${i}`}
-              className={`sg-shape ${front ? 'sg-front' : ''}`}
+              className={`sg-shape ${front ? 'sg-front' : ''} ${on ? 'can' : ''}`}
+              {...on}
               role="img"
               aria-label={p.name ?? 'Shape'}
-              style={{ insetInlineStart: p.x * z, top: p.y * z, width: p.w, height: p.h, transform: `scale(${z})` }}
+              style={{ insetInlineStart: p.x * z, top: p.y * z, width: p.w, height: p.h, transform: drag ? draggedTo(p, drag, z, engine) : `scale(${z})` }}
               // The engine's escaped markup, as the cells are.
               dangerouslySetInnerHTML={{ __html: darkHtml(p.html, dark, 'ink') }}
             />
@@ -250,10 +278,11 @@ const GridPictures = memo(function GridPictures({
         }
         const src = engine.media.url(p.media)
         const [l, t, r, b] = p.crop ?? [0, 0, 0, 0]
-        const iw = p.w / Math.max(0.01, 1 - l - r)
-        const ih = p.h / Math.max(0.01, 1 - t - b)
+        const at = drag ?? { ...p, rot: 0 }
+        const iw = at.w / Math.max(0.01, 1 - l - r)
+        const ih = at.h / Math.max(0.01, 1 - t - b)
         return (
-          <div key={`pic${i}`} className={`sg-picture ${front ? 'sg-front' : ''}`} role="img" aria-label={p.name ?? 'Picture'} style={{ insetInlineStart: p.x * z, top: p.y * z, width: p.w * z, height: p.h * z }}>
+          <div key={`pic${i}`} className={`sg-picture ${front ? 'sg-front' : ''} ${on ? 'can' : ''}`} {...on} role="img" aria-label={p.name ?? 'Picture'} style={{ insetInlineStart: at.x * z, top: at.y * z, width: at.w * z, height: at.h * z, rotate: at.rot ? `${at.rot}deg` : undefined }}>
             {src && <img src={src} alt="" draggable={false} style={{ left: -l * iw * z, top: -t * ih * z, width: iw * z, height: ih * z }} />}
           </div>
         )
@@ -261,6 +290,8 @@ const GridPictures = memo(function GridPictures({
     </>
   )
 })
+
+const NONE: readonly number[] = []
 
 export const Grid = memo(function Grid({
   engine,
@@ -288,6 +319,10 @@ export const Grid = memo(function Grid({
   selectedChart = null,
   onSelectChart,
   onChartMenu,
+  selectedShapes = NONE,
+  onSelectShapes,
+  onShapeMenu,
+  onDeleteShapes,
   workbookSource,
 }: Props) {
   const scroller = useRef<HTMLDivElement>(null)
@@ -482,7 +517,7 @@ export const Grid = memo(function Grid({
   }
   const hover = (e: React.MouseEvent) => {
     const on = e.target as Element
-    if (e.buttons || !on.closest('.sg-body, .sg-pane') || on.closest('.sg-chart, .sg-note, .sg-dropdown')) return onHoverCell?.(null)
+    if (e.buttons || !on.closest('.sg-body, .sg-pane') || on.closest('.sg-chart, .sg-note, .sg-dropdown, .sg-shape.can, .sg-picture.can, .sg-frame')) return onHoverCell?.(null)
     const [x, y] = pointAt(e)
     onHoverCell?.([g.rowAt(y), g.colAt(x)], (r0, c0, r1, c1) => {
       const width = (g.x(c1 + 1) - g.x(c0)) * z
@@ -497,6 +532,10 @@ export const Grid = memo(function Grid({
     e.preventDefault()
     inputRef.current?.focus({ preventScroll: true })
   }
+  const deselect = () => {
+    onSelectChart?.(null)
+    if (selectedShapes.length) onSelectShapes?.([])
+  }
   const onCellsDown = (e: React.MouseEvent) => {
     if (e.button !== 0) return keepKeys(e)
     e.preventDefault()
@@ -508,7 +547,7 @@ export const Grid = memo(function Grid({
       drag.current = { kind: 'point', from }
       return
     }
-    onSelectChart?.(null)
+    deselect()
     slicerActions?.select(null)
     inputRef.current?.focus({ preventScroll: true })
     const at = cellAt(e)
@@ -561,7 +600,7 @@ export const Grid = memo(function Grid({
     if (e.button !== 0 || engine.readOnly) return
     e.preventDefault()
     e.stopPropagation()
-    onSelectChart?.(null)
+    deselect()
     slicerActions?.select(null)
     inputRef.current?.focus({ preventScroll: true })
     const source = { ...engine.range }
@@ -965,6 +1004,31 @@ export const Grid = memo(function Grid({
     e.preventDefault()
     e.stopPropagation()
   }
+  // ── Pictures and shapes
+  const shapeKeys = useRef<HTMLDivElement>(null)
+  const onShapeKey = (e: React.KeyboardEvent) => {
+    const nudge = e.shiftKey ? 10 : 1
+    const move = (dx: number, dy: number) => {
+      const shapes = engine.shapesView(selectedShapes)?.shapes
+      if (shapes) engine.changeShapes({ shape: 'place', places: shapes.map((s) => ({ id: s.id, x: s.x + dx, y: s.y + dy, w: s.w, h: s.h })) })
+    }
+    const mod = isMac ? e.metaKey : e.ctrlKey
+    if (e.key === 'Delete' || e.key === 'Backspace') onDeleteShapes?.()
+    else if (e.key === 'Escape') {
+      onSelectShapes?.([])
+      inputRef.current?.focus({ preventScroll: true })
+    } else if (e.key === 'ArrowLeft') move(g.rtl ? nudge : -nudge, 0)
+    else if (e.key === 'ArrowRight') move(g.rtl ? -nudge : nudge, 0)
+    else if (e.key === 'ArrowUp') move(0, -nudge)
+    else if (e.key === 'ArrowDown') move(0, nudge)
+    else if (mod && !e.altKey && e.key.toLowerCase() === 'z') engine.run({ cmd: e.shiftKey ? 'redo' : 'undo' })
+    else return
+    e.preventDefault()
+    e.stopPropagation()
+  }
+  useEffect(() => {
+    if (selectedShapes.length && active && canAutoFocusEditor()) shapeKeys.current?.focus({ preventScroll: true })
+  }, [selectedShapes, active])
   // Keep focus on the selected chart (after undo, or when picked from elsewhere).
   useEffect(() => {
     if (selectedChart !== null && active && canAutoFocusEditor()) chartRefs.current[selectedChart]?.focus({ preventScroll: true })
@@ -1018,11 +1082,29 @@ export const Grid = memo(function Grid({
   const partOf = (r: number, c: number): Part => `${r < pinR ? 'top' : ''}${c < pinC ? 'left' : ''}`
   const reaches = (b: { x: number; y: number }, part: Part) => (!part.includes('top') || b.y * z < pinH) && (!part.includes('left') || b.x * z < pinW)
   const pictures = engine.picturesOf(sheet)
+  const drags = useShapeDrags({ engine, pictures, selected: selectedShapes, rtl: !!g.rtl, zoom: z, pointAt, onSelect: (ids) => {
+    if (editing !== null) onCommit(editing, 'none')
+    onSelectShapes?.(ids)
+    shapeKeys.current?.focus({ preventScroll: true })
+  } })
+  const shapeActs = useRef({ down: drags.down, menu: (_e: React.MouseEvent, _id: number) => {} })
+  shapeActs.current = {
+    down: drags.down,
+    menu: (e, id) => {
+      e.preventDefault()
+      e.stopPropagation()
+      const ids = selectedShapes.includes(id) ? selectedShapes : [id]
+      if (ids !== selectedShapes) onSelectShapes?.([id])
+      onShapeMenu?.(e.clientX, e.clientY, ids)
+    },
+  }
+  const onShapeDown = useCallback<ShapeDrags['down']>((e, id, handle) => shapeActs.current.down(e, id, handle), [])
+  const onShapeContext = useCallback((e: React.MouseEvent, id: number) => shapeActs.current.menu(e, id), [])
   const comments = engine.commentsOf(sheet)
   const notes = useMemo(() => comments.filter((c) => c.look?.shown), [comments])
   const noteOn = notes.find((c) => range.r0 >= c.row && range.r1 <= c.end[0] && range.c0 >= c.col && range.c1 <= c.end[1])?.id ?? null
   const picturesIn = (part: Part, front: boolean) =>
-    pictures.some((p) => p.front === front && (!part || reaches(p, part))) && <GridPictures pictures={pictures} front={front} engine={engine} z={z} dark={dark} />
+    pictures.some((p) => p.front === front && (!part || reaches(p, part))) && <GridPictures pictures={pictures} front={front} engine={engine} z={z} dark={dark} moving={drags.moving} onDown={onSelectShapes && onShapeDown} onMenu={onShapeContext} />
   const filterButtons = (view: CellRange) =>
     onFilter &&
     filters.map((f) => {
@@ -1168,6 +1250,7 @@ export const Grid = memo(function Grid({
         )
       })}
       {picturesIn(part, true)}
+      {selectedShapes.length > 0 && <ShapeFrames drags={drags} z={z} />}
       {slicerActions &&
         pictures.map(
           (p) =>
@@ -1202,7 +1285,7 @@ export const Grid = memo(function Grid({
   )
   const cellTools = (part: Part) => (
     <>
-      {partOf(range.r1, range.c1) === part && editing === null && !engine.readOnly && selectedChart === null && (
+      {partOf(range.r1, range.c1) === part && editing === null && !engine.readOnly && selectedChart === null && !selectedShapes.length && (
         <div
           className="sg-fill-handle"
           data-fill-handle=""
@@ -1296,6 +1379,8 @@ export const Grid = memo(function Grid({
             {pinR > 0 && <div className="sg-rowheads" style={{ height: pinH }}>{Array.from({ length: pinR }, (_, r) => g.y(r + 1) > g.y(r) && rowHead(r))}</div>}
           </div>
         )}
+        {/* Has the keyboard while a picture or shape is selected. */}
+        <div ref={shapeKeys} className="sg-shape-keys" tabIndex={-1} role="group" aria-label={selectedShapes.length ? pictures.filter((p) => selectedShapes.includes(p.id)).map((p) => p.name ?? 'Shape').join(', ') : undefined} aria-hidden={!selectedShapes.length} onKeyDown={onShapeKey} />
         <textarea
           ref={inputRef}
           className="sg-input"

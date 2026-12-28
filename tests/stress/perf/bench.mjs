@@ -1679,6 +1679,40 @@ try {
     })
     const { phases, ...rest } = stats
     console.log(JSON.stringify({ type, appMs, ...rest, mainThread: phases ? summarizeMainThread(phases) : null, errors: logs, failures }, null, 2))
+  } else if (type === 'xlsx-shape-edits') {
+    // Moving a text box among many, and coloring ten at once, with one selected as someone would have it.
+    await open(page, target ?? `${root}generated/shapes-sheet.xlsx`)
+    await page.waitForFunction(() => window.__sheets)
+    const stats = await page.evaluate(async () => {
+      const e = window.__sheets
+      const probe = window.__perfProbe
+      // A build from before they could be changed.
+      if (!e.changeShapes) return { moveMs: null, colorMs: null }
+      await e.loadCommands()
+      const frame = () => new Promise((done) => requestAnimationFrame(() => setTimeout(done)))
+      const ids = e.picturesOf(0).flatMap((p) => p.id || []).slice(0, 10)
+      const change = (op) => {
+        const out = e.changeShapes(op, 0)
+        if (out && 'error' in out) throw Error(out.error)
+      }
+      const times = { move: [], color: [] }
+      const phases = {}
+      const time = async (name, act) => {
+        const t = await probe.measure(async () => { act(); await frame() })
+        phases[`${name}${times[name].length}`] = t.mainThread
+        times[name].push(t.ms)
+      }
+      await frame()
+      const [was] = e.shapesView([ids[0]]).shapes
+      for (let i = 1; i <= 15; i++) await time('move', () => change({ shape: 'place', places: [{ ...was, x: was.x + i * 3, y: was.y + i * 2 }] }))
+      for (let i = 0; i < 7; i++) await time('color', () => change({ shape: 'set', ids, patch: { looks: { fill: { kind: 'color', hex: i % 2 ? '#FFF2CC' : '#DDEBF7' } } } }))
+      const now = e.shapesView(ids)
+      if (now.shapes.length !== 10 || now.looks.fill?.hex !== '#DDEBF7' || Math.abs(now.shapes[0].x - was.x - 45) > 1) throw Error('Expected ten text boxes in a new color, one of them moved')
+      const middle = (t) => t.sort((a, b) => a - b)[Math.floor(t.length / 2)]
+      return { moveMs: middle(times.move), colorMs: middle(times.color), phases }
+    })
+    const { phases, ...rest } = stats
+    console.log(JSON.stringify({ type, appMs, ...rest, mainThread: phases ? summarizeMainThread(phases) : null, errors: logs, failures }, null, 2))
   } else if (type === 'xlsx-sparklines') {
     // Making a sparkline for each of 1,000 rows, coloring them, and typing in the cells they show.
     await open(page, target ?? `${root}generated/normal-sheet.xlsx`)

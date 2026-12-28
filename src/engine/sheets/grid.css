@@ -713,6 +713,52 @@
   position: absolute;
   max-width: none;
 }
+/* One that can be selected: a picture anywhere in its box, a shape where something is drawn, so the cells
+   behind an outline can still be clicked. */
+.sg-picture.can {
+  pointer-events: auto;
+  cursor: move;
+}
+
+.sg-shape.can :is(.rc, .im, .ln-h, .ln-v, path, line, span) {
+  pointer-events: auto;
+  cursor: move;
+}
+
+.sg-shape.can :is(path, line) {
+  pointer-events: visiblePainted;
+}
+
+.sg-frame {
+  position: absolute;
+  z-index: 2;
+  outline: 1.5px solid var(--accent, #4f8cff);
+  pointer-events: none;
+}
+
+.sg-frame-handles {
+  position: absolute;
+  inset: 0;
+}
+
+.sg-frame .sg-handle {
+  pointer-events: auto;
+}
+
+.sg-frame .sg-handle.rot {
+  left: 50%;
+  top: -22px;
+  cursor: grab;
+}
+
+.sg-shape-keys {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  outline: none;
+  pointer-events: none;
+}
+
 .sg-prompt {
   position: absolute;
   z-index: 6;

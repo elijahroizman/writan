@@ -119,6 +119,8 @@ const noSlicers = (main) => main.slicers === 0
 const noPicking = (main) => main.picks === null
 // Or draw radar, stock, bubble and surface charts.
 const noChartKinds = (main) => main.kindsMs === null
+// Or change shapes on a sheet.
+const noShapeEdits = (main) => main.moveMs === null
 // Or make sparklines.
 const noSparklines = (main) => main.sparksMs === null
 // Or change PivotTables.
@@ -215,6 +217,7 @@ const ALL_SCENARIOS = [
   { name: 'type beside charts of a 5,000-row list', type: 'xlsx-charts', seconds: [25, 21], metrics: [ms('editMs', 3), ms('filteredEditMs', 3), ...mt, ...mem] },
   { name: 'type beside a combo chart with a trendline, a radar, a surface and bubbles', type: 'xlsx-chart-kinds', seconds: [9, 9], metrics: [ms('kindsMs', 6), ...mt].map((m) => ({ ...m, mainCannot: noChartKinds })) },
   { name: 'make sparklines for 1,000 rows and type beside them', type: 'xlsx-sparklines', seconds: [9, 9], metrics: [ms('sparksMs', 15), ms('recolorMs', 10), ms('sparkEditMs', 3), ...mt].map((m) => ({ ...m, mainCannot: noSparklines })) },
+  { name: 'move and color text boxes on a sheet', type: 'xlsx-shape-edits', file: 'shapes-sheet.xlsx', seconds: [10, 10], metrics: [ms('moveMs', 6), ms('colorMs', 10), ...mt].map((m) => ({ ...m, mainCannot: noShapeEdits })) },
   { name: 'pivot a 5,000-row list', type: 'xlsx-pivot', seconds: [24, 22], metrics: [ms('editMs', 3), { ...ms('changeMs', 10), mainCannot: noPivots }, { ...ms('refreshMs', 15), mainCannot: noPivots }] },
   { name: 'type beside the slicers of a 5,000-row table', type: 'xlsx-slicers', seconds: [19, 18], metrics: [{ ...ms('editMs', 3), mainCannot: noSlicers }, { ...ms('filterMs', 6), mainCannot: noSlicers }, ...mt, ...mem] },
   { name: 'pick in a slicer of a 5,000-row table', type: 'xlsx-slicer-picks', seconds: [11, 11], metrics: [ms('pickMs', 6), ...(mem.length ? [{ ...mem[1], key: 'picksPeakMb' }] : []), ...mt].map((m) => ({ ...m, mainCannot: noPicking })) },

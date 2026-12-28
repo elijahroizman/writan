@@ -116,6 +116,11 @@ fn paint(
     picture: &SheetPicture,
     (w, h): (f64, f64),
 ) -> Option<Vec<Item>> {
+    if let Some(own) = picture.xml.get().filter(|own| own.local != "graphicFrame") {
+        let mut el = as_slide_shape(own.clone(), ns::XDR);
+        slicers::draw_in(doc, ctx, labels, sheet, &mut el);
+        return placed(doc, ctx, drawn, "", el, (w, h));
+    }
     let source = picture.source.as_ref()?;
     let xml = doc.package.as_ref()?.xml_shared(&source.part).ok()?;
     let el = if source.is_legacy() {

@@ -47,7 +47,11 @@ impl<'a> PartRels<'a> {
     }
 
     /// Registers the picture a relationship points at as the document's media, and returns its id.
+    /// One named itself ([`media_ref`]) needs no relationship.
     pub fn media(&self, doc: &mut Document, id: &str) -> Option<String> {
+        if let Some(media) = from_media_ref(id) {
+            return Some(media.to_string());
+        }
         let rel = self.rels.get(id)?;
         if !rel.is(kind::IMAGE) && !rel.rel_type.ends_with("/media") && !rel.rel_type.ends_with("/video") {
             return None;
@@ -148,6 +152,8 @@ pub struct Out<'a> {
     media_folder: &'static str,
     /// Names new pictures and edited charts by their bytes, for a part that's written over and over: it finds them there.
     pub by_bytes: bool,
+    /// See [`Out::naming`].
+    naming: bool,
 }
 
 /// A new part's name when it's named by its bytes ([`Out::by_bytes`]).
@@ -169,7 +175,12 @@ const BY_BYTES: &str = "design-";
 
 impl<'a> Out<'a> {
     pub fn new(doc: &'a Document, pkg: Package, same: bool, media_folder: &'static str) -> Out<'a> {
-        Out { doc, pkg, same, media: Default::default(), media_folder, by_bytes: false }
+        Out { doc, pkg, same, media: Default::default(), media_folder, by_bytes: false, naming: false }
+    }
+
+    /// For markup that names its pictures itself: each is related by its own name.
+    pub fn naming(doc: &'a Document) -> Out<'a> {
+        Out { naming: true, ..Out::new(doc, Package::default(), false, "") }
     }
 
     /// The part holding media `id` in the package being written, copying or adding it if needed.
@@ -177,14 +188,20 @@ impl<'a> Out<'a> {
         if let Some(part) = self.media.get(id) {
             return Ok(part.clone());
         }
+        if self.naming {
+            return Ok(id.to_string());
+        }
         let m = self.doc.media(id).ok_or_else(|| crate::Error::MissingPart(id.to_string()))?;
-        let part = if self.same && matches!(m.data, MediaData::InPackage) && self.pkg.has(id) {
+        let there = self.pkg.has(id) && (named_by_bytes(id) || self.same && matches!(m.data, MediaData::InPackage));
+        let part = if there {
             id.to_string()
         } else {
             let ext = crate::opc::content_types::types::extension_for(&m.content_type).unwrap_or_else(|| crate::opc::names::extension(id));
             let ext = if ext.is_empty() { "bin".to_string() } else { ext };
             let bytes = self.doc.media_bytes(id)?;
-            let part = if self.by_bytes {
+            let part = if named_by_bytes(id) {
+                id.to_string()
+            } else if self.by_bytes {
                 name_by_bytes(self.media_folder, &[&bytes], &ext)
             } else {
                 let name = if m.content_type.starts_with("audio/") { "audio" } else { "image" };
@@ -211,6 +228,11 @@ pub struct PartCtx {
 }
 
 impl PartCtx {
+    /// For a part that isn't there yet.
+    pub fn new(part: &str) -> PartCtx {
+        PartCtx { part: part.to_string(), rels: Default::default(), targets: Default::default(), targets_len: usize::MAX }
+    }
+
     pub fn load(pkg: &Package, part: &str) -> crate::Result<PartCtx> {
         Ok(PartCtx { part: part.to_string(), rels: pkg.rels(part)?, targets: Default::default(), targets_len: usize::MAX })
     }
@@ -257,6 +279,14 @@ impl PartCtx {
         self.targets.insert(key, id.clone());
         self.targets_len = self.rels.0.len();
         id
+    }
+
+    /// Has `el`, written with [`Out::naming`], name its pictures itself.
+    pub fn name(&self, el: &mut Element) {
+        name_pictures(el, &mut |id| match self.rels.get(id) {
+            Some(rel) => Some(media_ref(&rel.target)),
+            None => Some(id.to_string()),
+        });
     }
 
     /// Relates the pictures `el` names by their media (see [`media_ref`]).
