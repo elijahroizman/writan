@@ -24,7 +24,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use office_core::formats::xlsx::{comments, header_pictures};
+use office_core::formats::xlsx::{comments, frames, header_pictures};
 use office_core::model::{CellRef, Chart, Document, Origin, Range, Sheet, SheetCell, SheetPicture, SheetRow};
 use office_core::xml::{ns, Element, Node, XmlDoc};
 use office_engine::collab::Lost;
@@ -1025,9 +1025,13 @@ impl SheetsView {
             let mut e = e.clone();
             e.children.retain(|n| !matches!(n, Node::Element(c) if by_saving(c)));
             // What Writan keeps there comes in the order it was made, or read.
-            let own = |n: &Node| matches!(n, Node::Element(c) if [comments::LIST, header_pictures::LIST].contains(&c.local.as_str()));
+            let own = |n: &Node| matches!(n, Node::Element(c) if [comments::LIST, header_pictures::LIST, frames::LIST].contains(&c.local.as_str()));
             let (mut lists, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut e.children).into_iter().partition(own);
-            lists.sort_by_key(|n| matches!(n, Node::Element(c) if c.local == *header_pictures::LIST));
+            lists.sort_by_key(|n| match n {
+                Node::Element(c) if c.local == *header_pictures::LIST => 1,
+                Node::Element(c) if c.local == *frames::LIST => 2,
+                _ => 0,
+            });
             e.children = rest.into_iter().chain(lists).collect();
             e.to_xml_string()
         });

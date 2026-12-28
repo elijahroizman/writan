@@ -309,7 +309,7 @@ pub fn arrange(cache: &Cache, def: &Def, sliced: &[usize], words: &Words) -> Res
         w.leave_out_hidden(f, &items);
         w.places.insert(f, items);
     }
-    w.filter(&row_fields, &col_fields);
+    w.filter(&row_fields, &col_fields, sliced);
 
     let mut row_tree = w.tree(&row_fields)?;
     let mut col_tree = w.tree(&col_fields)?;
@@ -349,11 +349,21 @@ impl Work<'_> {
         }
     }
 
-    /// Leaves out what the filters on names, dates and totals do.
-    fn filter(&mut self, rows: &[usize], cols: &[usize]) {
+    /// Leaves out what the filters on names, dates and totals do. Those on fields that aren't in the table count
+    /// only for a timeline.
+    fn filter(&mut self, rows: &[usize], cols: &[usize], sliced: &[usize]) {
         for by_total in [false, true] {
             for f in self.def.filters.iter().filter(|f| filter::is_by_total(&f.kind) == by_total) {
-                let Some(axis) = [rows, cols].into_iter().find(|a| a.contains(&f.field)) else { continue };
+                let axis = [rows, cols].into_iter().find(|a| a.contains(&f.field));
+                // A timeline picks from the dates themselves, also where they're in groups.
+                let grouped = self.cache.fields.get(f.field).is_some_and(|c| c.group.as_ref().is_some_and(|g| !g.items.is_empty()));
+                if f.kind.starts_with("date") && sliced.contains(&f.field) && (axis.is_none() || grouped) {
+                    for (r, kept) in self.kept.iter_mut().enumerate().filter(|(_, k)| **k) {
+                        *kept = filter::passes(f, self.cache.value(f.field, r), "", self.cache.system);
+                    }
+                    continue;
+                }
+                let Some(axis) = axis else { continue };
                 let shown = &self.def.fields[f.field];
                 let items = &self.places[&f.field];
                 if !by_total {

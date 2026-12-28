@@ -465,6 +465,20 @@ try {
   const noPivot = await codex.call('edit_pivot_table', { document: book, name: 'Sold', delete: true })
   check('…and deletes it', !noPivot.error && !/PivotTables:/.test(await pivotText()), noPivot.text)
   await codex.call('delete_sheet', { document: book, sheet: pivotOn })
+  // Slicers, for a table.
+  {
+    const buttons = await codex.call('edit_slicer', { document: book, of: 'Dishes', fields: ['Column1'] })
+    const added = /“([^”]+)”/.exec(buttons.text)?.[1]
+    const sliced = async () => (await codex.call('read_document', { document: book })).text
+    check('edit_slicer adds one, which read_document lists', !buttons.error && (await sliced()).includes(`slicer “${added}” for Column1 of Dishes`), buttons.text)
+    const styled = await codex.call('edit_slicer', { document: book, name: added, caption: 'Pick', columns: 2, x: 500, y: 20 })
+    const host = await settled(() => a.page.evaluate(() => window.__sheets.slicersOf(0)[0]?.caption), (c) => c === 'Pick')
+    check('…changes it, for the host too', !styled.error && host === 'Pick', styled.text)
+    const noItem = await codex.call('edit_slicer', { document: book, name: added, show_items: ['Nothing like it'] })
+    check('…says which items there are', noItem.error && /It has/.test(noItem.text), noItem.text)
+    const off = await codex.call('edit_slicer', { document: book, name: added, delete: true })
+    check('…and deletes it', !off.error && !/Slicers and timelines/.test(await sliced()), off.text)
+  }
   const plainChart = await codex.call('edit_chart', { document: book, chart: 1, decorative: true })
   check('edit_chart marks a chart decorative', !plainChart.error && /, decorative/.test(plainChart.text), plainChart.text)
   const isChanged = (c) => c.title === 'Prices' && c.cat === 'Dish' && c.val === 'Price' && c.legend === 'bottom' && c.color === '#E5007E'

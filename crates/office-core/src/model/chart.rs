@@ -178,6 +178,10 @@ pub struct Chart {
     #[serde(default, skip_serializing_if = "AltText::is_none")]
     pub alt: AltText,
     pub anchor: ChartAnchor,
+    /// For a PivotChart, the first cell of the PivotTable it plots (`Sheet2!$A$3`), so that it goes wherever
+    /// that does. A file has the table's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pivot: Option<String>,
     /// Where it was read from, if it was.
     #[serde(default, skip_serializing_if = "crate::model::wire::off")]
     pub source: Option<ChartSource>,
@@ -462,6 +466,9 @@ impl Chart {
             (Some(was), Some(now)) => was == now || source.refs.iter().find(|(r, _)| r == was).is_some_and(|(_, n)| n == now),
             (was, now) => was == now,
         };
+        if self.plots_pivot() {
+            return true;
+        }
         read.kind == self.kind
             && read.grouping == self.grouping
             && read.series.len() == self.series.len()
@@ -471,6 +478,12 @@ impl Chart {
                     && followed(Some(&was.values), Some(&now.values))
                     && (&was.name, &was.cache) == (&now.name, &now.cache)
             })
+    }
+
+    /// Whether it's a PivotChart of the kind it was read as. Its part is kept whatever it plots, and gets the
+    /// series it has now.
+    pub fn plots_pivot(&self) -> bool {
+        self.pivot.is_some() && self.source.as_ref().is_some_and(|s| s.read_as.kind == self.kind && s.read_as.grouping == self.grouping)
     }
 
     /// Whether what it plots and how is as read (where it sits may have changed), references the
@@ -486,18 +499,29 @@ impl Chart {
                 && r.val_title == self.val_title
                 && r.legend == self.legend
                 && r.series == self.series
+                && r.pivot == self.pivot
         })
     }
 
     /// Its series' references, and its part's.
     pub fn refs(&self) -> impl Iterator<Item = &str> {
         let part = self.source.iter().flat_map(|s| s.refs.iter().map(|(_, now)| now.as_str()));
-        self.series.iter().flat_map(|s| [s.name_ref.as_deref(), s.categories.as_deref(), Some(s.values.as_str())]).flatten().chain(part)
+        self.series
+            .iter()
+            .flat_map(|s| [s.name_ref.as_deref(), s.categories.as_deref(), Some(s.values.as_str())])
+            .flatten()
+            .chain(part)
+            .chain(self.pivot.as_deref())
     }
 
     pub fn refs_mut(&mut self) -> impl Iterator<Item = &mut String> {
         let part = self.source.iter_mut().flat_map(|s| s.refs.iter_mut().map(|(_, now)| now));
-        self.series.iter_mut().flat_map(|s| [s.name_ref.as_mut(), s.categories.as_mut(), Some(&mut s.values)]).flatten().chain(part)
+        self.series
+            .iter_mut()
+            .flat_map(|s| [s.name_ref.as_mut(), s.categories.as_mut(), Some(&mut s.values)])
+            .flatten()
+            .chain(part)
+            .chain(self.pivot.as_mut())
     }
 
     /// Whether it's exactly as read.

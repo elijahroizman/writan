@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use office_core::formats::xlsx::header_pictures;
+use office_core::formats::xlsx::{frames, header_pictures};
 use office_core::model::{CellRef, Chart, Document, Origin, Range, Sheet, SheetCell};
 use office_core::xml::{ns, Attr, Element, Node};
 use office_engine::collab;
@@ -399,7 +399,7 @@ fn merge_columns(base: Option<&Element>, ours: Option<&Element>, theirs: Option<
 }
 
 /// Parts of a sheet's markup that say several things, each of them someone's own to change.
-const SEVERAL: [&str; 6] = ["sheetPr", "printOptions", "pageMargins", "pageSetup", "headerFooter", header_pictures::LIST];
+const SEVERAL: [&str; 7] = ["sheetPr", "printOptions", "pageMargins", "pageSetup", "headerFooter", header_pictures::LIST, frames::LIST];
 /// The order of what's in those.
 const INSIDE: &[&[&str]] = &[
     &["tabColor"],

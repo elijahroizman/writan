@@ -1,6 +1,6 @@
 // What an agent can do in a workbook: read cells with their formulas, and do what people do in
 // the editor: write and clear cells, format them, size columns and rows, insert and delete rows
-// and columns, merge cells, comment on them, set up pages for printing, make and change PivotTables, add, edit, move and delete charts, and add, rename, move and delete sheets. It can
+// and columns, merge cells, comment on them, set up pages for printing, make and change PivotTables, slicers and timelines, add, edit, move and delete charts, and add, rename, move and delete sheets. It can
 // also see a sheet the way people do — cells, pictures and charts — to check how things look.
 
 import { createElement } from 'react'
@@ -14,6 +14,7 @@ import { addressFor } from '../../lib/linkAddress'
 import { ALT, altArg, altNow, type Answer, type Args, bool, canvasPicture, doc, found, foundAnswer, grouped, hexColor, int, need, num, plural, str, type Tool, ToolError, whileOpen } from './common'
 import { draw, drawOver, mark } from './picture'
 import { describePivots, editPivot, PIVOT_TOOL } from './pivots'
+import { describeSlicers, editSlicer, SLICER_TOOL } from './slicers'
 import { pictureBytes, pictureType, scaledPicture } from './pictures'
 import { toPngOrJpeg } from '../../lib/images/decode'
 
@@ -246,6 +247,7 @@ export const SHEETS_TOOLS: Tool[] = [
     },
   },
   PIVOT_TOOL,
+  SLICER_TOOL,
   {
     name: 'add_sheet',
     description: 'Excel: adds a sheet at the end.',
@@ -438,6 +440,8 @@ export function readSheets(e: SheetsEngine, args: Args): string {
   if (tables.length) out.push('', 'Tables:', ...tables.map((t) => `- ${describeTable(t)}`))
   const pivots = describePivots(e, s)
   if (pivots.length) out.push('', 'PivotTables:', ...pivots.map((p) => `- ${p}`))
+  const slicers = describeSlicers(e, s)
+  if (slicers.length) out.push('', 'Slicers and timelines:', ...slicers.map((p) => `- ${p}`))
   const charts = e.chartsOf(s)
   if (charts.length) out.push('', 'Charts:', ...charts.map((c, i) => `- ${describeChart(c, i + 1)}`))
   return out.join('\n')
@@ -603,6 +607,7 @@ export function sheetsTool(e: SheetsEngine, name: string, args: Args, author: st
 
 function runTool(e: SheetsEngine, name: string, args: Args, author: string): Answer {
   if (name === 'edit_pivot_table') return editPivot(e, args)
+  if (name === 'edit_slicer') return editSlicer(e, args)
   if (name === 'add_sheet' || name === 'edit_sheet' || name === 'delete_sheet') return editSheet(e, name, args)
   const s = sheetIndex(e, str(args, 'sheet'))
   switch (name) {
