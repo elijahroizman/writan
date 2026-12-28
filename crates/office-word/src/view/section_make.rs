@@ -203,8 +203,9 @@ impl WordView {
                 }
                 let (from, to) = self.sel.ordered();
                 let (first, mut end) = (from.path.0[0] as usize, to.path.0[0] as usize + 1);
-                // The start of a paragraph isn't any of it.
-                if to.offset == 0 && to.path.0.len() == 1 && end - 1 > first {
+                // The start of a paragraph isn't any of it, unless it's empty and that's all there is.
+                let empty = pos::para(self.blocks(StoryId::Body), &to.path).is_some_and(|p| text::len(p) == 0);
+                if to.offset == 0 && !empty && to.path.0.len() == 1 && end - 1 > first {
                     end -= 1;
                 }
                 if end < self.blocks(StoryId::Body).len() {
