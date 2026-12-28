@@ -722,8 +722,8 @@ impl SheetsDoc {
 
     /// Why typing `text` into a cell would be refused by its data validation, as
     /// `{ style, title, message }`, or `null` when it's taken.
-    pub fn validate(&self, sheet: usize, row: u32, col: u32, text: &str, in_place: bool) -> String {
-        json(&self.view.refusal(sheet, CellRef::new(row, col), text, in_place))
+    pub fn validate(&self, sheet: usize, row: u32, col: u32, text: &str, in_place: bool, parts: Option<bool>) -> String {
+        json(&self.view.refusal(sheet, CellRef::new(row, col), text, in_place, parts))
     }
 
     /// `{ sheet, anchor, focus, canUndo, canRedo, dirty, csv, encoding, encodings, circular }`:

@@ -965,8 +965,15 @@ impl SheetsView {
 
     /// Why typing `input` into the cell at `at`, or changing its text to that `in_place`, would be
     /// refused by its data validation. Formulas aren't checked: their results are only known once
-    /// they're in.
-    pub fn refusal(&self, sheet: usize, at: CellRef, input: &str, in_place: bool) -> Option<crate::validation::Refusal> {
+    /// they're in. `parts` says whether parts of it look different, which makes it text, when that's known.
+    pub fn refusal(
+        &self,
+        sheet: usize,
+        at: CellRef,
+        input: &str,
+        in_place: bool,
+        parts: Option<bool>,
+    ) -> Option<crate::validation::Refusal> {
         let trimmed = input.trim();
         let system = crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default();
         if trimmed.starts_with('=') || trimmed.is_empty() {
@@ -977,7 +984,7 @@ impl SheetsView {
         if rule.kind == "list" && rule.items(&self.doc, sheet, at, self.now).iter().any(|i| i.to_lowercase() == trimmed.to_lowercase()) {
             return None;
         }
-        let value = if self.edited_runs(sheet, at, input, in_place).is_some() {
+        let value = if parts.unwrap_or_else(|| self.edited_runs(sheet, at, input, in_place).is_some()) {
             Value::Text(input.into())
         } else if trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("false") {
             Value::Bool(trimmed.eq_ignore_ascii_case("true"))

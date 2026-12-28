@@ -1447,6 +1447,8 @@ export const LOOK_KEYS: Record<string, 'bold' | 'italic' | 'underline' | undefin
 
 /** Enter and Tab commit and move, and Escape cancels. True for Enter with a key that makes it a new line. */
 function editorKey(e: React.KeyboardEvent, { hooks, onCommit, onCancel }: Pick<CellEditorProps, 'hooks' | 'onCommit' | 'onCancel'>): boolean {
+  // Enter and Escape are the input method's while it's open.
+  if (e.nativeEvent.isComposing || e.keyCode === 229) return false
   if (e.key === 'Enter' && (e.altKey || (isMac ? false : e.ctrlKey))) return true
   if (e.key === 'Enter' || e.key === 'Tab') onCommit(e.key === 'Tab' ? (e.shiftKey ? 'left' : 'right') : e.shiftKey ? 'up' : 'down')
   else if (e.key === 'Escape') onCancel()
