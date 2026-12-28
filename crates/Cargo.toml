@@ -187,6 +187,10 @@ opt-level = 3
 [profile.release.package.office-pdf]
 opt-level = 3
 
+# The table network runs in the converter.
+[profile.release.package.office-convert-wasm]
+opt-level = 3
+
 [profile.release.package.rustybuzz]
 opt-level = 3
 

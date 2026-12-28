@@ -15,6 +15,7 @@ import { convertDocumentOffThread, markdownOffThread, notesToDocxOffThread } fro
 import { pickPdfPath, writeAndOpenPdf } from './savePdf'
 import { track } from '../state/analytics'
 import { kindOf } from './analytics/events'
+import { useSettings } from '../state/settings'
 
 export { canExportMarkdown, canIncludeInPdfBundle, targetsForKind, usesOcr, type ConvertFormat, type ConvertTarget, type PictureFormat }
 
@@ -175,6 +176,7 @@ export async function convertTab(tab: DocTab, target: ConvertFormat, options: Co
       password: getEditor(tab.id)?.getPassword?.() ?? '',
       layers: getEditor(tab.id)?.getLayers?.(),
       title: tab.title,
+      tableModel: useSettings.getState().labs.pdfTables,
       signal,
       onProgress,
       recognize: async (engine, pages, indices) => {

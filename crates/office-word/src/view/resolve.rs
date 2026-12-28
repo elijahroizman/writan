@@ -488,6 +488,22 @@ fn settle_borders(t: &Table, cells: &mut [Vec<CellLook>], own: &[[bool; 4]]) {
     }
 }
 
+/// Puts a row's text below its top line, and gives how much height the line takes. As in Word, that's
+/// the thickest line above any of its cells, and it's added to a row's least height. The line below
+/// a row is the next one's.
+fn make_room_for_top_line(row: &office_core::model::Row, looks: &mut [CellLook]) -> f64 {
+    let above = |look: &CellLook| {
+        let split = look.splits.iter().filter(|(side, _)| *side == 0).flat_map(|(_, along)| along);
+        look.borders[0].iter().chain(split.flatten()).map(|b| b.width).fold(0.0, f64::max)
+    };
+    let shown = |(cell, _): &(&office_core::model::Cell, &mut CellLook)| !cell.covered;
+    let line = row.cells.iter().zip(&mut *looks).filter(shown).map(|(_, look)| above(look)).fold(0.0, f64::max);
+    for look in looks {
+        look.margins[0] += line;
+    }
+    line
+}
+
 /// How wide a paragraph's longest line is, without wrapping.
 fn content_width(ctx: &mut Ctx, spec: &ParaSpec) -> f64 {
     let layout = para::layout(ctx, &ParaSpec { beside: None, ..spec.copy() }, 1e5);
@@ -1774,11 +1790,12 @@ impl WordResolver<'_> {
         let heights = t
             .rows
             .iter()
-            .map(|row| {
-                let h = row.height.map(emu_px)?;
+            .zip(&mut cells)
+            .map(|(row, looks)| {
                 let exact = row.origin.get().and_then(|o| o.path(ns::W, &["trPr", "trHeight"])).and_then(|e| e.attr_ns(ns::W, "hRule"))
                     == Some("exact");
-                Some((h, exact))
+                let line = if exact { 0.0 } else { make_room_for_top_line(row, looks) };
+                row.height.map(|h| (emu_px(h) + line, exact))
             })
             .collect();
         let cant_split = |row: &office_core::model::Row| {
