@@ -250,7 +250,7 @@ function DocxWorkbench({
   const refused = useWordSelector((e) => e.state.refused, 0)
   const refusals = useRef(refused)
   useEffect(() => {
-    if (refused > refusals.current) noteLeft(tab.id, 'That can’t be changed', (editor?.state.control && PICKED[editor.state.control.kind]) || 'It’s locked in this document.')
+    if (refused > refusals.current) noteLeft(tab.id, 'That can’t be changed', (editor?.state.control && !editor.state.control.locked && PICKED[editor.state.control.kind]) || 'It’s locked in this document.')
     refusals.current = refused
   }, [refused, tab.id, editor])
   const totalPages = useEditorState((s) => s.page?.total ?? 0)

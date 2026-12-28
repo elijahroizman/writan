@@ -310,6 +310,9 @@ impl WordView {
         } else if let Site::Blocks(_) | Site::Cell(_) = f.site {
             shown = Element::new(ns::W, "sdtContent").with_child(Element::new(ns::W, "p").with_child(shown));
         }
+        if !(prompts(&f.control) && prompts(&to)) {
+            marks::unbind(&mut to);
+        }
         marks::says(&mut to, &shown);
         for s in self.put_control(f, Some(&to)) {
             edit::push(&mut e.splices, s);
@@ -460,6 +463,12 @@ impl WordView {
                 path = table;
             }
             let locked = around.into_iter().any(fixed);
+            // (A paragraph that's put in or split off will be in what's around it.)
+            if s.removed.len() != s.inserted.len()
+                && taking_in(pos::blocks_at(blocks, &s.container).unwrap_or(&[]), s).into_iter().any(fixed)
+            {
+                return false;
+            }
             if !locked && !s.removed.iter().any(marked) && !s.inserted.iter().any(marked) {
                 return true;
             }
@@ -498,14 +507,7 @@ impl WordView {
             let list = pos::blocks_at(blocks, &container).unwrap_or(&[]);
             let last = (index as usize + len).min(list.len());
             let there = &list[(index as usize).min(last)..last];
-            let around: Vec<Element> = if s.removed.len() == len {
-                Vec::new()
-            } else if s.removed.is_empty() {
-                let beside = [(index as usize).checked_sub(1), Some(index as usize + len)].map(|i| i.and_then(|i| list.get(i)));
-                if let [Some(a), Some(b)] = beside { shared([a, b].into_iter()) } else { Vec::new() }.into_iter().cloned().collect()
-            } else {
-                shared(s.removed.iter()).into_iter().cloned().collect()
-            };
+            let around: Vec<Element> = taking_in(list, s).into_iter().cloned().collect();
             let mut changes: Vec<(u32, Block)> = Vec::new();
             for (k, b) in there.iter().enumerate() {
                 let outside = !around.is_empty() && keys(b).is_empty();
@@ -584,6 +586,22 @@ impl WordView {
             edit::push(&mut e.splices, s);
         }
         e
+    }
+}
+
+/// The controls that blocks a change put in a list go in: those around all it took out, or around both its neighbors.
+/// None for one that put as many in as it took out, which says for each.
+fn taking_in<'a>(list: &'a [Block], s: &'a Splice) -> Vec<&'a Element> {
+    let at = s.index as usize;
+    if s.removed.len() == s.inserted.len() {
+        return Vec::new();
+    }
+    if !s.removed.is_empty() {
+        return shared(s.removed.iter());
+    }
+    match [at.checked_sub(1), Some(at + s.inserted.len())].map(|i| i.and_then(|i| list.get(i))) {
+        [Some(a), Some(b)] => shared([a, b].into_iter()),
+        _ => Vec::new(),
     }
 }
 

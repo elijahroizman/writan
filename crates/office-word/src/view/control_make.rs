@@ -2,7 +2,7 @@
 //! (`on_demand`).
 
 use office_core::formats::docx::{controls as marks, val};
-use office_core::model::{Block, Image, Inline, Origin, Run, RunProps};
+use office_core::model::{Block, Image, Inline, Origin, Paragraph, Run, RunProps};
 use office_core::units::Emu;
 use office_core::xml::{ns, Element, Node};
 use office_engine::edit;
@@ -10,7 +10,7 @@ use office_engine::pos::{self, Path, Pos, Selection};
 use office_engine::text;
 use serde::{Deserialize, Serialize};
 
-use super::control_edit::{no_delete, no_edit, prompts, set_own_prompt, set_prompts, Found, Site, SDT_PR};
+use super::control_edit::{blank, no_delete, no_edit, prompts, set_own_prompt, set_prompts, Found, Site, SDT_PR};
 use super::controls::{ControlKind, PROMPT_STYLE};
 use super::WordView;
 use crate::glossary;
@@ -102,6 +102,14 @@ fn set_checked(control: &mut Element, on: bool) {
     checkbox.remove_children(ns::W14, "checked");
     let checked = Element::new(ns::W14, "checked").with_attr(ns::W14, "val", if on { "1" } else { "0" });
     checkbox.children.insert(0, Node::Element(checked));
+}
+
+/// Says a control has nothing in it but its placeholder.
+fn empty_out(control: &mut Element) {
+    if let Some(d) = own_mut(control, &["date"]) {
+        d.remove_attr(ns::W, "fullDate");
+    }
+    set_prompts(control, true);
 }
 
 /// The character of a check box, and its font.
@@ -235,10 +243,7 @@ impl WordView {
                 return self.change_control(&ControlDraft { r#do: "check".into(), on: false, ..draft.clone() })
             }
             "clear" if kind != ControlKind::Picture => {
-                if let Some(d) = own_mut(&mut to, &["date"]) {
-                    d.remove_attr(ns::W, "fullDate");
-                }
-                set_prompts(&mut to, true);
+                empty_out(&mut to);
                 self.know_prompts();
                 self.prompt_run(&to)
             }
@@ -278,20 +283,29 @@ impl WordView {
     }
 
     /// Puts the controls right that accepting or rejecting changes left with nothing in them, among the blocks `after`
-    /// that were `before`: what was deleted goes with its control, and one that's as it was before it was filled in
-    /// asks for something again. A box is checked if it looks so.
+    /// that were `before`. One in a line whose text's deletion was accepted goes with it. Any other asks for something
+    /// again. A box is checked if it looks so.
     pub(super) fn settle_reviewed(&self, before: &[Block], after: &mut [Block], accept: bool) {
         fn empty(blocks: &[Block], out: &mut Vec<String>) {
+            let mut add = |c: &Element| out.extend(marks::key(c).map(str::to_string));
             for b in blocks {
-                match b {
-                    Block::Paragraph(p) => {
-                        let all =
-                            super::control_edit::lines(p).into_iter().filter(|&(_, from, to)| super::control_edit::blank(p, from, to));
-                        out.extend(all.filter_map(|(c, ..)| marks::key(c).map(str::to_string)));
+                if let Block::Paragraph(p) = b {
+                    super::control_edit::lines(p).into_iter().filter(|&(_, from, to)| blank(p, from, to)).for_each(|(c, ..)| add(c));
+                    if blank(p, 0, text::len(p)) {
+                        marks::held(b).for_each(&mut add);
                     }
-                    Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).for_each(|c| empty(&c.blocks, out)),
-                    Block::Raw { .. } => {}
                 }
+            }
+            for c in blocks
+                .iter()
+                .filter_map(|b| if let Block::Table(t) = b { Some(t) } else { None })
+                .flat_map(|t| &t.rows)
+                .flat_map(|r| &r.cells)
+            {
+                if matches!(&c.blocks[..], [Block::Paragraph(p)] if blank(p, 0, text::len(p))) {
+                    out.extend(marks::around(c).filter_map(marks::key).map(str::to_string));
+                }
+                empty(&c.blocks, out);
             }
         }
         let mut was = Vec::new();
@@ -300,48 +314,73 @@ impl WordView {
     }
 
     fn settle_empty(&self, was: &[String], after: &mut [Block], accept: bool) {
-        for b in after {
-            let p = match b {
-                Block::Paragraph(p) => p,
+        let known = |c: &Element| marks::key(c).is_some_and(|k| was.iter().any(|w| w == k));
+        for i in 0..after.len() {
+            let beside = [i.checked_sub(1), Some(i + 1)].map(|i| i.and_then(|i| after.get(i)));
+            // Around this paragraph alone.
+            let held = marks::held(&after[i]).last().filter(|c| !known(c));
+            let alone = held.filter(|c| !beside.iter().flatten().any(|b| marks::held(b).any(|o| marks::key(o) == marks::key(c)))).cloned();
+            match &mut after[i] {
+                Block::Paragraph(p) => {
+                    // From the last, so that the places of those before still hold.
+                    for n in (0..super::control_edit::lines(p).len()).rev() {
+                        let Some(&(control, from, to)) = super::control_edit::lines(p).get(n) else { continue };
+                        let (control, key) = (control.clone(), marks::key(control).unwrap_or("").to_string());
+                        let own = |i: &Inline| marks::starts(i).and_then(marks::key).or(marks::ends(i)) == Some(&key);
+                        if known(&control) {
+                            continue;
+                        }
+                        if accept && blank(p, from, to) && !no_delete(&control) {
+                            p.content.retain(|i| !own(i));
+                        } else if let Some(now) = self.as_it_looks(&control, p, from, to) {
+                            p.content
+                                .iter_mut()
+                                .filter(|i| marks::starts(i).is_some() && own(i))
+                                .for_each(|i| *i = Inline::Raw { xml: now.clone() });
+                        }
+                    }
+                    let Some(now) = alone.and_then(|c| self.as_it_looks(&c, p, 0, text::len(p))) else { continue };
+                    let held =
+                        marks::held(&after[i]).map(|c| if marks::key(c) == marks::key(&now) { now.clone() } else { c.clone() }).collect();
+                    marks::hold(&mut after[i], held);
+                }
                 Block::Table(t) => {
-                    t.rows.iter_mut().flat_map(|r| &mut r.cells).for_each(|c| self.settle_empty(was, &mut c.blocks, accept));
-                    continue;
-                }
-                Block::Raw { .. } => continue,
-            };
-            // From the last, so that the places of those before still hold.
-            for n in (0..super::control_edit::lines(p).len()).rev() {
-                let Some(&(control, from, to)) = super::control_edit::lines(p).get(n) else { continue };
-                let (kind, mut control) = (ControlKind::of(control), control.clone());
-                let key = marks::key(&control).unwrap_or("").to_string();
-                let own = |i: &Inline| marks::starts(i).and_then(marks::key).or(marks::ends(i)) == Some(&key);
-                if kind == ControlKind::CheckBox && !super::control_edit::blank(p, from, to) {
-                    let text: String = text::slice(p, from, to)
-                        .iter()
-                        .filter_map(|i| if let Inline::Text(r) = i { Some(&*r.text) } else { None })
-                        .collect();
-                    let on = text == box_of(&control, true).0;
-                    if on != is_checked(&control) && (on || text == box_of(&control, false).0) {
-                        set_checked(&mut control, on);
-                        p.content
-                            .iter_mut()
-                            .filter(|i| marks::starts(i).is_some() && own(i))
-                            .for_each(|i| *i = Inline::Raw { xml: control.clone() });
+                    for c in t.rows.iter_mut().flat_map(|r| &mut r.cells) {
+                        self.settle_empty(was, &mut c.blocks, accept);
+                        let around = marks::around(c).last().filter(|a| !known(a)).cloned();
+                        let (Some(around), [Block::Paragraph(p)]) = (around, &mut c.blocks[..]) else { continue };
+                        let Some(now) = self.as_it_looks(&around, p, 0, text::len(p)) else { continue };
+                        let all =
+                            marks::around(c).map(|a| if marks::key(a) == marks::key(&now) { now.clone() } else { a.clone() }).collect();
+                        marks::put_around(c, all);
                     }
-                } else if super::control_edit::blank(p, from, to) && !was.contains(&key) {
-                    if accept || kind.picked() || kind == ControlKind::Other {
-                        p.content.retain(|i| !own(i));
-                        continue;
-                    }
-                    set_prompts(&mut control, true);
-                    text::insert_inline(p, from, self.prompt_run(&control));
-                    p.content
-                        .iter_mut()
-                        .filter(|i| marks::starts(i).is_some() && own(i))
-                        .for_each(|i| *i = Inline::Raw { xml: control.clone() });
                 }
+                Block::Raw { .. } => {}
             }
         }
+    }
+
+    /// The control around some of a paragraph, as what's in it looks now, if that's not what it says. One that's
+    /// empty gets its placeholder.
+    fn as_it_looks(&self, control: &Element, p: &mut Paragraph, from: u32, to: u32) -> Option<Element> {
+        let kind = ControlKind::of(control);
+        let mut now = control.clone();
+        if kind == ControlKind::CheckBox {
+            let text: String =
+                text::slice(p, from, to).iter().filter_map(|i| if let Inline::Text(r) = i { Some(&*r.text) } else { None }).collect();
+            let on = text == box_of(control, true).0;
+            if on == is_checked(control) || !on && text != box_of(control, false).0 {
+                return None;
+            }
+            set_checked(&mut now, on);
+            return Some(now);
+        }
+        if !blank(p, from, to) || matches!(kind, ControlKind::Picture | ControlKind::Other) {
+            return None;
+        }
+        empty_out(&mut now);
+        text::insert_inline(p, from, self.prompt_run(&now));
+        Some(now)
     }
 
     /// Puts a picture in a picture control, as wide as the one there.
@@ -380,6 +419,10 @@ impl WordView {
     }
 
     fn remove_control(&mut self, f: &Found) -> bool {
+        if no_delete(&f.control) {
+            self.refused += 1;
+            return false;
+        }
         self.filling = true;
         let mut splices = Vec::new();
         let mut caret = None;
@@ -472,6 +515,11 @@ impl WordView {
                 end.offset += text::OBJECT.len_utf8() as u32;
             }
             self.set_selection(Selection::caret(end));
+        }
+        let (from, to) = self.sel.ordered();
+        if self.controls_at(&from).iter().chain(&self.controls_at(&to)).any(|f| no_edit(&f.control)) {
+            self.refused += 1;
+            return false;
         }
         self.know_prompts();
         let key = self.new_control_key();

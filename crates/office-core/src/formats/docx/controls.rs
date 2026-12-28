@@ -236,6 +236,14 @@ pub fn bare(el: &mut Element) {
     el.remove_children(OWN, "in");
 }
 
+/// Lets go of what a control's content is copied from, which Word would put back over what's in it now.
+pub fn unbind(control: &mut Element) {
+    if let Some(pr) = control.child_mut(ns::W, "sdtPr") {
+        pr.remove_children(ns::W, "dataBinding");
+        pr.remove_children(W15, "dataBinding");
+    }
+}
+
 /// Notes what a control says now, once that was changed along with it.
 pub fn says(shell: &mut Element, content: &Element) {
     shell.remove_attr(OWN, "says");
