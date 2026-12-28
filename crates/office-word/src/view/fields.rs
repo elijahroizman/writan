@@ -669,13 +669,11 @@ impl WordView {
             }
         }
         if let Some(w) = word(&self.doc) {
-            let lists: Vec<_> = paras.iter().map(|(_, p, _)| crate::counted(p, crate::list_of(&self.doc, p))).collect();
-            let places = w.numbering.places(lists.iter().cloned());
+            let places = w.numbering.places(paras.iter().map(|(_, p, _)| crate::counted(p, crate::list_of(&self.doc, p))));
             // What's left of a paragraph with its mark deleted is the next one's.
             let mut next = None;
-            for (((path, p, _), place), list) in paras.into_iter().zip(places).zip(lists).rev() {
-                let gone = list.is_some_and(|(_, level)| level & crate::numbering::GONE != 0);
-                let place = if gone { next.clone() } else { place };
+            for ((path, p, _), place) in paras.into_iter().zip(places).rev() {
+                let place = if crate::mark_gone(p) { next.clone() } else { place };
                 next.clone_from(&place);
                 if counts_itself(&p.content) {
                     out.counted.push(path);
