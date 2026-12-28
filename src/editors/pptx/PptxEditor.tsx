@@ -58,7 +58,7 @@ const LatexMathModal = lazy(() => import('../../math/LatexMathModal').then((m) =
 import type { LatexMathSpec } from '../../math/latexTag'
 import { encodeLatexTag, parseLatexTag } from '../../math/latexTag'
 import { painterActions } from '../blocks'
-import { keepTyped } from '../../collab/state'
+import { keepTyped, MAX_CHANGE, useCollab } from '../../collab/state'
 import type { Restack } from './arrange'
 import { NOT_ANIMATING, type Animating } from './animations/rows'
 import type { CommentActions, DraftComment } from './CommentsPanel'
@@ -75,6 +75,8 @@ import { NEW_SLIDE_TEMPLATES, templateLabel } from './templates'
 import type { Deck } from './types'
 import { parseVideoLink, videoPoster } from './video'
 import { VideoFrame } from './VideoFrame'
+import { ClipPlayer } from './ClipPlayer'
+import { CLIP_TYPES, MOST, readClip } from './clips'
 import './pptx.css'
 import { showPartHistory } from '../../state/partHistory'
 import { useShared } from '../../collab/useShared'
@@ -277,9 +279,16 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   }
 
   // ── A video link playing over its poster while editing. It plays while its frame, with that link, is the one picked.
-  const [playing, setPlaying] = useState<{ slide: string; id: string; url: string; embed: string } | null>(null)
+  const [playing, setPlaying] = useState<{ slide: string; id: string; url: string; embed?: string } | null>(null)
   const playVideo = (id: string) => {
-    const url = engine.elements.find((x) => x.id === id)?.link?.url
+    const el = engine.elements.find((x) => x.id === id)
+    const media = el?.clip?.media
+    const at = engine.slideAt(engine.state.active)?.id
+    if (media && at && engine.state.frames.join() === id) {
+      setPlaying({ slide: at, id, url: media })
+      return true
+    }
+    const url = el?.link?.url
     const video = url ? parseVideoLink(url) : null
     const slide = engine.slideAt(engine.state.active)?.id
     if (!url || !video || video.provider === 'other' || !slide || engine.state.frames.join() !== id) return false
@@ -296,7 +305,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       const slideId = engine.slideAt(engine.state.active)?.id
       const ids = engine.state.frames
       const sel = ids.length === 1 ? (engine.elements.find((e) => e.id === ids[0]) ?? null) : null
-      if (slideId !== playing.slide || sel?.id !== playing.id || sel.link?.url !== playing.url) {
+      if (slideId !== playing.slide || sel?.id !== playing.id || (sel.clip?.media ?? sel.link?.url) !== playing.url) {
         setPlaying(null)
       }
     }
@@ -430,6 +439,30 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     const id = engine.doc.insertImage(bytes, blob.type || 'image/png', 1280, 720, `Video: ${link.url}`)
     engine.refresh()
     engine.run({ cmd: 'link', id: Number(id), url: link.url })
+    return true
+  }
+
+  const insertClip = async () => {
+    const file = await platform.pickFile('Videos and sounds', CLIP_TYPES)
+    if (!file) return false
+    if (file.size > MOST) {
+      await platform.showError(`A video or sound in a presentation can be at most ${MOST / 1e6} MB. This one is ${Math.round(file.size / 1e6)} MB. A smaller copy, or a link to it online, works.`, 'That file is too big')
+      return false
+    }
+    // As text, it's a third bigger, and a change to a shared document has a limit.
+    if (useCollab.getState()[tab.id] && (file.size * 4) / 3 > MAX_CHANGE * 0.95) {
+      await platform.showError(`While a document is shared, a video or sound added to it can be at most ${Math.floor((MAX_CHANGE * 0.95 * 0.75) / 1e6)} MB. Add this one before you share.`, 'That’s too big to share')
+      return false
+    }
+    const read = await readClip(file).catch(() => null)
+    if (engine.disposed) return false
+    if (!read) {
+      await platform.showError(`Pick an ${CLIP_TYPES.slice(0, -1).join(', ')} or ${CLIP_TYPES.at(-1)} file.`, 'Writan can’t add that file')
+      return false
+    }
+    const { video, type, poster, width, height, length } = read
+    const media = engine.doc.addPicture(new Uint8Array(await file.arrayBuffer()), type)
+    engine.run({ cmd: 'insertClip', clip: { video, media, poster: engine.doc.addPicture(poster.bytes, poster.type), width, height, length, name: file.name } })
     return true
   }
 
@@ -884,9 +917,14 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     }),
     [],
   )
+  const shownClip = useEngineSelector(engine, (e) => (shownVideo && !shownVideo.embed ? e.elements.find((x) => x.id === shownVideo.id)?.clip : undefined), undefined)
   const frameOverlay = useMemo(
-    () => (shownVideo ? { id: shownVideo.id, node: <VideoFrame embed={shownVideo.embed} style={{}} onClose={() => setPlaying(null)} /> } : null),
-    [shownVideo],
+    () => {
+      if (!shownVideo) return null
+      const player = shownClip && <ClipPlayer engine={engine} clip={shownClip} playing controls />
+      return { id: shownVideo.id, node: <VideoFrame embed={shownVideo.embed} style={{}} onClose={() => setPlaying(null)}>{player}</VideoFrame> }
+    },
+    [shownVideo, shownClip, engine],
   )
 
   const inspectorComments = useMemo(() => ({ draft: draftComment, picked: pickedComment, actions: commentActions }), [draftComment, pickedComment, commentActions])
@@ -895,6 +933,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     onInsertImage: () => void insertImage(),
     onInsertTable: insertTable,
     onInsertVideo: insertVideo,
+    onInsertClip: insertClip,
     onNewSlide: newSlideMenu,
     onPresent: (from: 'start' | 'slide' | 'presenter') => present(from === 'start' ? 0 : engine.state.active, from === 'presenter'),
     onDeleteSlides: deleteSlides,
@@ -915,6 +954,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       onInsertImage: () => inspectorCbRef.current.onInsertImage(),
       onInsertTable: (r, c) => inspectorCbRef.current.onInsertTable(r, c),
       onInsertVideo: (url) => inspectorCbRef.current.onInsertVideo(url),
+      onInsertClip: () => inspectorCbRef.current.onInsertClip(),
       onNewSlide: (anchor) => inspectorCbRef.current.onNewSlide(anchor),
       onPresent: (from) => inspectorCbRef.current.onPresent(from),
       onDeleteSlides: (indexes) => inspectorCbRef.current.onDeleteSlides(indexes),
@@ -1160,6 +1200,7 @@ interface DeckInspectorCallbacks {
   onInsertImage: () => void
   onInsertTable: (rows: number, cols: number) => void
   onInsertVideo: (url: string) => Promise<boolean>
+  onInsertClip: () => Promise<boolean>
   onNewSlide: (anchor: { x: number; y: number }) => void
   onPresent: (from: 'start' | 'slide' | 'presenter') => void
   onDeleteSlides: (indexes: readonly number[]) => void
@@ -1235,6 +1276,7 @@ const DeckInspector = memo(function DeckInspector({
       onInsertImage={callbacks.onInsertImage}
       onInsertTable={callbacks.onInsertTable}
       onInsertVideo={callbacks.onInsertVideo}
+      onInsertClip={callbacks.onInsertClip}
       onNewSlide={callbacks.onNewSlide}
       onPresent={callbacks.onPresent}
       onDeleteSlides={callbacks.onDeleteSlides}

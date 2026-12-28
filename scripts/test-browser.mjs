@@ -126,6 +126,7 @@ const all = [
   ['tests/stress/ui/pdf-form-save.mjs', 2],
   ['tests/stress/ui/excel-visuals.mjs', 2],
   ['tests/stress/ui/slides-video.mjs', 2],
+  ['tests/stress/ui/slides-media.mjs', 8],
   ['tests/stress/ui/sheets-autofill.mjs', 2],
   ['tests/stress/ui/slides-objects.mjs', 2],
   ['tests/stress/ui/slides-shapes.mjs', 3],

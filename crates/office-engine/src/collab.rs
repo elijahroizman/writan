@@ -619,7 +619,7 @@ pub fn take<V: Shared>(v: &mut V) -> Option<Value> {
         let Some(p) = r.pending.front_mut() else { break };
         let steps = p.applied.as_deref().unwrap_or_default();
         let steps: Vec<Value> = steps.iter().map(|s| v.send_step(s)).collect();
-        let media = send_media(v.doc(), &mut r.media);
+        let media = send_media(v.doc(), &mut r.media, None);
         r.count += 1;
         p.id = format!("{}:{}", r.client, r.count);
         p.base = r.seq;
@@ -1124,8 +1124,9 @@ impl<S: Step> Journal<S> {
     /// Has the next delta bring picture `id`, once: the snapshot names one added since the file was opened
     /// after its part.
     pub fn resend(&mut self, id: &str) {
-        if self.resent.insert(id.to_string()) {
-            self.media.remove(id);
+        // A new one goes along anyway.
+        if !self.resent.contains(id) && self.media.remove(id) {
+            self.resent.insert(id.to_string());
         }
     }
 
@@ -1156,6 +1157,9 @@ impl<S: Step> Journal<S> {
     }
 }
 
+/// The most bytes of new pictures, videos and sounds that go in a recovery delta.
+pub const MOST_LOGGED: usize = 16 << 20;
+
 /// Drains pending local recovery steps as a self-contained delta, or reports `Invalidated` if
 /// any step cannot be represented in the op log so the caller falls back to a full snapshot.
 pub fn journal_take<V: Shared>(v: &mut V) -> JournalTake {
@@ -1170,6 +1174,14 @@ pub fn journal_take<V: Shared>(v: &mut V) -> JournalTake {
         *v.journal() = Some(j);
         return JournalTake::Empty;
     }
+    // A video's bytes would be text here, a third longer: storing the whole document is less work.
+    let new = |m: &&office_core::model::Media| !j.media.contains(&m.id) && !j.resent.contains(&m.id);
+    let size = |m: &office_core::model::Media| if let office_core::model::MediaData::Bytes(b) = &m.data { b.len() } else { 0 };
+    if v.doc().media.iter().filter(new).map(size).sum::<usize>() > MOST_LOGGED {
+        j.invalidate();
+        *v.journal() = Some(j);
+        return JournalTake::Invalidated;
+    }
     let raw_steps = std::mem::take(&mut j.outbox);
     let mut steps = Vec::with_capacity(raw_steps.len());
     for s in &raw_steps {
@@ -1181,7 +1193,7 @@ pub fn journal_take<V: Shared>(v: &mut V) -> JournalTake {
         }
         steps.push(sent);
     }
-    let media = send_media(v.doc(), &mut j.media);
+    let media = send_media(v.doc(), &mut j.media, Some(&j.resent));
     let extra = if j.extra.is_empty() { Value::Null } else { Value::Array(std::mem::take(&mut j.extra)) };
     *v.journal() = Some(j);
     JournalTake::Delta(json!({ "steps": steps, "media": media, "extra": extra }))
@@ -1360,7 +1372,15 @@ impl TestNet {
     }
 }
 
-fn send_media(doc: &Document, known: &mut HashSet<String>) -> Value {
+/// Tells a part from the others with the same size.
+fn digest(bytes: &[u8]) -> String {
+    let mut hash = std::hash::DefaultHasher::new();
+    std::hash::Hasher::write(&mut hash, bytes);
+    format!("{:016x}", std::hash::Hasher::finish(&hash))
+}
+
+/// `there` are the ones the document this is for has, under another name: a big one only says which it is.
+fn send_media(doc: &Document, known: &mut HashSet<String>, there: Option<&HashSet<String>>) -> Value {
     let mut out = Vec::new();
     for m in &doc.media {
         if known.contains(&m.id) {
@@ -1370,6 +1390,11 @@ fn send_media(doc: &Document, known: &mut HashSet<String>) -> Value {
         if matches!(m.data, MediaData::InPackage) {
             out.push(json!({ "id": m.id, "type": m.content_type }));
         } else if let Ok(bytes) = doc.media_bytes(&m.id) {
+            if bytes.len() > MOST_LOGGED && there.is_some_and(|t| t.contains(&m.id)) {
+                out.push(json!({ "id": m.id, "type": m.content_type, "size": bytes.len(), "digest": digest(&bytes) }));
+                known.insert(m.id.clone());
+                continue;
+            }
             out.push(json!({ "id": m.id, "type": m.content_type, "bytes": base64(&bytes) }));
         }
         known.insert(m.id.clone());
@@ -1384,7 +1409,16 @@ fn take_media(doc: &mut Document, sent: &Value, known: &mut HashSet<String>) {
             known.insert(id.to_string());
             continue;
         }
+        let named = m["digest"].as_str().zip(m["size"].as_u64());
         let data = match m["bytes"].as_str() {
+            _ if named.is_some() => {
+                let is = |b: &std::sync::Arc<[u8]>| named.is_some_and(|(d, size)| b.len() as u64 == size && digest(b) == d);
+                let pkg = doc.package.as_ref();
+                let alike = pkg
+                    .into_iter()
+                    .flat_map(|p| p.part_names().filter(|n| p.content_type(n) == Some(kind)).filter_map(|n| p.part_arc(n).ok()));
+                alike.into_iter().find(is).map(MediaData::Bytes)
+            }
             Some(bytes) => unbase64(bytes).map(|b| MediaData::Bytes(b.into())),
             // Its part can still be on its way, in this change or one after it.
             None => Some(MediaData::InPackage),
