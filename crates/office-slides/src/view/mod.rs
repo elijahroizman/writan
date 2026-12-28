@@ -31,6 +31,7 @@ mod pattern;
 mod placeholder;
 mod resize;
 mod sections;
+mod shapes;
 mod table_style;
 mod templates;
 mod text;
@@ -62,6 +63,7 @@ pub use elements::{Element, SlideInfo};
 pub use footers::{DateShown, Footers};
 pub use graphics::Graphics;
 pub use math::paint_equation;
+pub use shapes::Adjusting;
 pub use text::Body as ShapeText;
 pub use wordart::{Answer as OutlineAnswer, Request as OutlineRequest};
 
@@ -859,5 +861,7 @@ mod chart_tests;
 mod look_tests;
 #[cfg(test)]
 mod painter_tests;
+#[cfg(test)]
+mod shapes_tests;
 #[cfg(test)]
 mod tests;

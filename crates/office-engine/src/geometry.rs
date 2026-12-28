@@ -2,7 +2,7 @@
 //!
 //! The 187 preset definitions are in `geometry/presets.dat`. Its header records
 //! the source URL and checksum. The table preserves formulas, paths, paint modes,
-//! extrusion flags and text rectangles; handles and connection sites are omitted.
+//! extrusion flags and text rectangles. The handles are in `geometry/handles.dat`; connection sites are omitted.
 //! `@` starts a preset, `a`/`g` define adjustment/ordinary guides, `r` defines the
 //! text rectangle, and `p` starts a path (w, h, fill, stroke, extrusionOk; `-` means
 //! an omitted size). Uppercase SVG command letters encode the DrawingML commands;
@@ -10,12 +10,14 @@
 //! Each preset is compiled into indexed operands the first time it's drawn, so rendering it again
 //! allocates only the returned paths and their strings. Custom XML uses the same compiler.
 
+mod handles;
 mod warp;
 
 use std::{fmt::Write, sync::OnceLock};
 
 use office_core::xml::{ns, Element};
 
+pub use handles::{adjust, adjusted, drag, handles, of};
 pub use warp::{warp, Curve};
 
 const EMU_PER_PX: f64 = 9525.0;
@@ -71,6 +73,13 @@ pub fn custom(cust_geom: &Element, w: f64, h: f64) -> Option<Geometry> {
 /// Every supported ECMA-376 preset name, in lexical order.
 pub fn preset_names() -> impl Iterator<Item = &'static str> {
     presets().iter().map(|p| p.name)
+}
+
+/// The outline of every preset in a box `w` by `h` pixels: each of its paths, whether that's filled, and
+/// whether it's drawn along.
+pub fn outlines(w: f64, h: f64) -> std::collections::BTreeMap<&'static str, Vec<(String, bool, bool)>> {
+    let paths = |g: Geometry| g.paths.into_iter().map(|p| (p.d, p.fill != PathFill::None, p.stroke)).collect();
+    presets().iter().filter_map(|p| Some((p.name, paths(p.definition().evaluate(w, h, &[])?)))).collect()
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -1433,6 +1433,28 @@ mod tests {
     }
 
     #[test]
+    fn another_shape_and_its_adjustments_reach_every_copy_and_undo() {
+        let mut room = Room::new(&[&["Hi"]], 2);
+        let id = room.views[0].insert_shape("rect", false, [false; 2]);
+        room.sync();
+        room.views[0].select_frames(vec![id]);
+        room.views[0].change_shape("chevron");
+        assert!(room.views[0].adjust(id, &[("adj".into(), 20_000.0)]));
+        // At once, someone types elsewhere on the slide.
+        type_in(&mut room.views[1], 0, 2, 2, "!");
+        room.sync();
+        assert_eq!(room.agree(), ["Hi!\n"]);
+        for v in &room.views {
+            assert_eq!(v.adjustments(id, None), [("adj".to_string(), 20_000.0)]);
+        }
+        room.views[0].undo();
+        room.views[0].undo();
+        room.sync();
+        assert_eq!(room.agree(), ["Hi!\n"]);
+        assert!(room.views.iter().all(|v| v.frame(id).unwrap().shape.preset.as_deref() == Some("rect")));
+    }
+
+    #[test]
     fn two_people_adding_shapes_to_one_slide_both_keep_them() {
         let mut room = Room::new(&[&["Title"]], 2);
         room.views[0].set_active(0);
@@ -1715,7 +1737,7 @@ mod tests {
                 match next(11) {
                     0 | 1 => {
                         v.set_active(at);
-                        agents.push((v.slide(at).unwrap().part.clone().unwrap(), v.insert_shape("rect")));
+                        agents.push((v.slide(at).unwrap().part.clone().unwrap(), v.insert_shape("rect", false, [false; 2])));
                     }
                     2 => {
                         v.set_active(at);
@@ -1755,7 +1777,7 @@ mod tests {
                             let part = v.slide(at).unwrap().part.clone().unwrap();
                             masters.extend(v.layout_part(at).map(|l| (part.clone(), l.master)));
                             v.set_active(at);
-                            theirs.push((part, v.insert_shape("star5")));
+                            theirs.push((part, v.insert_shape("star5", false, [false; 2])));
                         }
                         1 => _ = v.set_theme_color(at, "accent1", "#0000FF"),
                         2 => _ = v.add_layout(at, true),
@@ -1852,7 +1874,7 @@ mod tests {
                             Some(id) if next(2) == 0 => v.move_frames(&mut host, &[id], 10.0, next(9) as f64),
                             Some(id) if next(3) == 0 => v.set_link(id, Some(&format!("https://{}.example/", next(3)))),
                             Some(_) if next(3) == 0 => _ = v.insert_placeholder("body"),
-                            _ => _ = v.insert_shape("rect"),
+                            _ => _ = v.insert_shape("rect", false, [false; 2]),
                         }
                         v.set_active(slide);
                     }
@@ -2157,7 +2179,7 @@ mod tests {
         type_in(&mut room.views[0], 0, 2, 4, "!");
         room.views[0].end_edit();
         room.views[0].move_frames(&mut host, &[2], 40.0, 0.0);
-        room.views[0].insert_shape("rect");
+        room.views[0].insert_shape("rect", false, [false; 2]);
         room.sync();
         narrower(&mut room.views[1]);
         room.sync();
@@ -2348,7 +2370,7 @@ mod tests {
         for first in [0, 1] {
             let mut room = with_layouts();
             for (v, url) in room.views.iter_mut().zip(["https://a.example/", "https://b.example/"]) {
-                let id = v.insert_shape("rect");
+                let id = v.insert_shape("rect", false, [false; 2]);
                 v.set_link(id, Some(url));
             }
             at_once(&mut room, first);
@@ -2408,7 +2430,7 @@ mod tests {
         // The agent's: a shape on a layout, two more layouts, a master, and colors.
         let v = &mut room.views[1];
         v.set_active(DESIGNS + 1);
-        v.insert_shape("rect");
+        v.insert_shape("rect", false, [false; 2]);
         assert!(v.add_layout(DESIGNS + 1, true) && v.add_layout(DESIGNS + 1, true) && v.copy_master(DESIGNS));
         assert!(v.set_theme_color(0, "accent1", "#FF0000") && v.set_theme_color(0, "accent2", "#00FF00"));
         room.sync();
@@ -2453,12 +2475,12 @@ mod tests {
             let first = room.views[0].slide(DESIGNS + 1).unwrap().part.clone().unwrap();
             let v = &mut room.views[1];
             v.set_active(DESIGNS + 1);
-            v.insert_shape("rect");
+            v.insert_shape("rect", false, [false; 2]);
             if resize {
                 assert!(v.set_size(6_096_000, 3_429_000, false));
             }
             v.set_active(DESIGNS + 1);
-            v.insert_shape("ellipse");
+            v.insert_shape("ellipse", false, [false; 2]);
             assert!(v.add_layout(DESIGNS + 1, true));
             let draft = v.sel.active;
             assert!(v.delete_layout(draft) && v.copy_master(DESIGNS));
@@ -2539,7 +2561,7 @@ mod tests {
         assert!(room.views[1].add_layout(DESIGNS + 1, true));
         room.sync();
         room.views[0].set_active(DESIGNS + 2);
-        let star = room.views[0].insert_shape("star5");
+        let star = room.views[0].insert_shape("star5", false, [false; 2]);
         room.sync();
         assert!(room.views[1].delete_layout(DESIGNS + 2));
         room.sync();
@@ -2590,10 +2612,10 @@ mod tests {
         room.views[0].rename_master(master, "Mine");
         room.views[0].set_theme_color(master, "accent1", "#FF0000");
         room.views[0].set_active(master + 1);
-        let star = room.views[0].insert_shape("star5");
+        let star = room.views[0].insert_shape("star5", false, [false; 2]);
         room.sync();
         room.views[1].set_active(master + 1);
-        let rect = room.views[1].insert_shape("rect");
+        let rect = room.views[1].insert_shape("rect", false, [false; 2]);
         room.sync();
         assert!(undo_agent(&mut room).1 > 0);
         for v in &room.views {
@@ -2654,7 +2676,7 @@ mod tests {
             let master = room.views[0].sel.active;
             match theme {
                 true => assert!(room.views[0].set_theme_color(master, "accent1", "#FF0000")),
-                false => _ = room.views[0].insert_shape("rect"),
+                false => _ = room.views[0].insert_shape("rect", false, [false; 2]),
             }
             assert!(room.views[1].delete_master(master));
             at_once(&mut room, 0);
@@ -2667,7 +2689,7 @@ mod tests {
     fn a_change_to_a_layout_that_lost_is_put_back() {
         let mut room = with_layouts();
         let mut host = office_engine::measure::FixedMeasurer::default();
-        let shape = room.views[0].insert_shape("ellipse");
+        let shape = room.views[0].insert_shape("ellipse", false, [false; 2]);
         room.sync();
         room.views[0].move_frames(&mut host, &[shape], 10.0, 0.0);
         room.views[1].move_frames(&mut host, &[shape], 90.0, 0.0);
@@ -2686,7 +2708,7 @@ mod tests {
     fn a_layout_someone_is_changing_isnt_deleted() {
         for first in [0, 1] {
             let mut room = with_layouts();
-            room.views[0].insert_shape("rect");
+            room.views[0].insert_shape("rect", false, [false; 2]);
             assert!(room.views[1].delete_layout(DESIGNS + 2));
             at_once(&mut room, first);
             // Whoever comes second hears of it.
@@ -2709,7 +2731,7 @@ mod tests {
             // Made before it, and undone after it.
             let mut room = with_layouts();
             let was = designs(&room.views[0]);
-            let id = room.views[0].insert_shape("rect");
+            let id = room.views[0].insert_shape("rect", false, [false; 2]);
             room.views[0].move_frames(&mut office_engine::measure::FixedMeasurer::default(), &[id], 30.0, 30.0);
             assert!(room.views[0].add_layout(DESIGNS + 2, true));
             room.sync();
@@ -2722,7 +2744,7 @@ mod tests {
             assert_eq!(designs(&room.views[0]), was);
             // At the same time.
             room.views[0].set_active(DESIGNS + 2);
-            room.views[0].insert_shape("ellipse");
+            room.views[0].insert_shape("ellipse", false, [false; 2]);
             assert!(room.views[0].add_layout(DESIGNS + 1, true));
             assert!(room.views[1].set_size(6_096_000, 3_429_000, false));
             at_once(&mut room, first);
@@ -2739,20 +2761,20 @@ mod tests {
     fn new_and_deleted_layouts_go_with_someone_elses_change_of_size() {
         // The size is changed first, as a copy of a layout is on its way and a change to it waits.
         let mut room = with_layouts();
-        room.views[0].insert_shape("rect");
+        room.views[0].insert_shape("rect", false, [false; 2]);
         room.sync();
         assert!(room.views[1].set_size(6_096_000, 3_429_000, false));
         room.send(1);
         assert!(room.views[0].add_layout(DESIGNS + 2, true));
         room.send(0);
-        room.views[0].insert_shape("ellipse");
+        room.views[0].insert_shape("ellipse", false, [false; 2]);
         at_once(&mut room, 0);
         assert_eq!(room.views[0].collab_lost(), json!([]));
         assert_eq!(room.views[1].slide(DESIGNS + 3).unwrap().frames.len(), room.views[1].slide(DESIGNS + 2).unwrap().frames.len() + 1);
         // One changed and then deleted before it, and both undone after.
         let mut room = with_layouts();
         let was = designs(&room.views[0]);
-        room.views[0].insert_shape("rect");
+        room.views[0].insert_shape("rect", false, [false; 2]);
         assert!(room.views[0].delete_layout(DESIGNS + 2));
         room.sync();
         assert!(room.views[1].set_size(6_096_000, 3_429_000, false));
@@ -2778,7 +2800,7 @@ mod tests {
         room.views[1].move_layout(DESIGNS + 2, 0);
         room.sync();
         assert_eq!((room.views[0].sel.active, shown(&room.views[0])), (DESIGNS + 1, part.clone()));
-        room.views[0].insert_shape("rect");
+        room.views[0].insert_shape("rect", false, [false; 2]);
         room.sync();
         room.views[1].move_layout(DESIGNS + 1, 2);
         room.sync();
@@ -2819,7 +2841,7 @@ mod tests {
         room.views[0].delete_slides(&[2]);
         room.sync();
         room.views[1].set_active(0);
-        room.views[1].insert_shape("rect");
+        room.views[1].insert_shape("rect", false, [false; 2]);
         assert!(room.views[1].delete_layout(DESIGNS + 2));
         room.sync();
         assert!(room.views[0].undo());
@@ -2834,7 +2856,7 @@ mod tests {
     fn layouts_changed_at_once_are_the_same_on_every_copy() {
         let shape = |v: &mut SlidesView, at: usize| {
             v.set_active(super::super::DESIGNS + at);
-            v.insert_shape("rect");
+            v.insert_shape("rect", false, [false; 2]);
         };
         for first in [0, 1] {
             let mut room = Room::new(&[&["One"], &["Two"]], 2);
@@ -3098,7 +3120,7 @@ mod tests {
             narrower(&mut room.views[0]);
             type_in(&mut room.views[1], 0, 2, 4, "!");
             room.views[2].set_active(1);
-            room.views[2].insert_shape("rect");
+            room.views[2].insert_shape("rect", false, [false; 2]);
             room.views[2].collab_stage();
             room.views[2].add_slide(1, None);
             for i in if resize_first { [0, 1, 2] } else { [2, 1, 0] } {

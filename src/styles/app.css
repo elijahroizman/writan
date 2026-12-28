@@ -1842,6 +1842,30 @@ button.section-title:hover {
   overscroll-behavior: contain;
 }
 
+/* Icons to pick from, such as shapes. */
+.menu.grid {
+  display: grid;
+  min-width: 0;
+  max-height: min(560px, calc(100vh - 16px));
+}
+
+.menu.grid .menu-item {
+  justify-content: center;
+  width: 30px;
+  padding: 0;
+}
+
+.menu.grid .menu-item svg {
+  color: var(--fg-muted);
+}
+
+.menu-heading {
+  grid-column: 1 / -1;
+  padding: 7px 6px 3px;
+  color: var(--fg-faint);
+  font-size: 12px;
+}
+
 .menu-item {
   display: flex;
   align-items: center;
