@@ -288,6 +288,7 @@ fn caption_in(p: &Paragraph) -> Option<CaptionParts> {
             .and_then(|(f, _)| flat.get(f.end as usize..field.begin as usize))
             .map_or("-".into(), |s| s.replace(text::OBJECT, "").replace('\u{2011}', "-")),
     };
+    let alone = field.alone(p) && before.as_ref().is_none_or(|(f, _)| f.alone(p));
     let start = before.map_or(field.begin, |(f, _)| f.begin);
     // The label is what's right before the number, as the sequence is called.
     let label = seq.name.replace('_', " ");
@@ -305,7 +306,7 @@ fn caption_in(p: &Paragraph) -> Option<CaptionParts> {
         text,
         bare: from.is_none(),
         numbers,
-        alone: field.alone(p),
+        alone,
     })
 }
 
