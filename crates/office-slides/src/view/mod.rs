@@ -9,6 +9,7 @@ mod autofit;
 mod background;
 mod blip;
 mod chart;
+mod clicks;
 mod collab;
 mod commands;
 mod comments;

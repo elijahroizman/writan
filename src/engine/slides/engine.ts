@@ -298,7 +298,7 @@ export interface Element {
   flipHorizontal: boolean
   flipVertical: boolean
   link?: { url?: string; anchor?: string; tooltip?: string }
-  /** Where a click goes in a slideshow: `nextslide`, `previousslide`, `firstslide`, `lastslide`, `lastslideviewed` or `endshow`. */
+  /** Where a click goes in a slideshow: `nextslide`, `previousslide`, `firstslide`, `lastslide`, `lastslideviewed`, `endshow`, or `slide:` and a slide's id. */
   jump?: string
   textStyle?: TextLook
   shapeStyle?: ShapeLook

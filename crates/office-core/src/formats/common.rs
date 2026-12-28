@@ -104,6 +104,21 @@ pub fn from_media_ref(embed: &str) -> Option<&str> {
     embed.strip_prefix(MEDIA_REF)
 }
 
+/// The action of a click that goes to a certain slide, which its `r:id` names.
+pub const SLIDE_JUMP: &str = "ppaction://hlinksldjump";
+
+/// What such a click says in place of a relationship's id: the slide's part. It gets a relationship when it's saved.
+const SLIDE_REF: &str = "slide:";
+
+pub fn slide_ref(part: &str) -> String {
+    format!("{SLIDE_REF}{part}")
+}
+
+/// The slide a click's `r:id` names itself, if it does.
+pub fn from_slide_ref(id: &str) -> Option<&str> {
+    id.strip_prefix(SLIDE_REF)
+}
+
 /// Gives each picture in `el` the id `name` gives for the one it has (`r:embed`), or none.
 pub fn name_pictures(el: &mut Element, name: &mut dyn FnMut(&str) -> Option<String>) {
     if matches!(el.local.as_str(), "blip" | "svgBlip") {
@@ -264,6 +279,21 @@ impl PartCtx {
             }
         });
         failed.map_or(Ok(()), Err)
+    }
+
+    /// Relates the slides clicks in `el` go to, and takes away the clicks that go to one that isn't there any more.
+    pub fn slides(&mut self, el: &mut Element, there: &dyn Fn(&str) -> bool) {
+        el.children.retain_mut(|n| {
+            let Node::Element(e) = n else { return true };
+            let Some(part) = rel_attr(e, "id").and_then(from_slide_ref).map(str::to_string) else {
+                self.slides(e, there);
+                return true;
+            };
+            if there(&part) {
+                e.set_attr(crate::xml::ns::R, "id", self.relate(kind::SLIDE, &part));
+            }
+            there(&part)
+        });
     }
 
     /// Relates the sounds `el` names by their media, as an animation does.

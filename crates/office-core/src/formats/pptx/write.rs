@@ -116,6 +116,15 @@ pub fn write(doc: &Document) -> Result<Package> {
                         out.pkg.put_rels(p, &rels);
                     }
                 }
+                // Clicks to a slide that's deleted go with it.
+                let jumps =
+                    |r: &crate::opc::rels::Relationship| r.is(kind::SLIDE) && out.pkg.target(p, r).is_some_and(|t| gone.contains(&t));
+                removed_jumps.extend(out.pkg.rels_shared(p)?.0.iter().filter(|r| jumps(r)).map(|r| r.id.clone()));
+                if !removed_jumps.is_empty() {
+                    let mut rels = out.pkg.rels(p)?;
+                    rels.0.retain(|r| !removed_jumps.contains(&r.id));
+                    out.pkg.put_rels(p, &rels);
+                }
                 // New slides go on the layout of the slide before them.
                 layout = wanted.or(current.map(|(_, l)| l)).or(layout);
                 p.to_string()
@@ -372,6 +381,8 @@ fn write_slide(slide: &Slide, part: &str, out: &mut Out, removed_jumps: &std::co
     for frame in &slide.frames {
         if let Some(mut el) = write_frame(frame, &mut ctx, out, &mut ids)? {
             ctx.pictures(out, &mut el)?;
+            let Body::Slides { slides, .. } = &out.doc.body else { continue };
+            ctx.slides(&mut el, &|part| slides.iter().any(|s| s.part.as_deref() == Some(part)));
             shapes.push(el);
         }
     }

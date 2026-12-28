@@ -160,6 +160,8 @@ try {
   const reshaped = await codex.call('edit_shape', { document: deck, slide: n, shape: r1, kind: 'chevron', adjust: { adj: 30000 } })
   const chevron = await settled(() => hostShape(n, r1), (s) => s?.preset === 'chevron')
   check('edit_shape makes it another shape, and adjusts it', !reshaped.error && /chevron \(adj 30000\)/.test(reshaped.text) && chevron.adjust?.[0]?.[1] === 30000, reshaped.text)
+  const jumping = await codex.call('edit_shape', { document: deck, slide: n, shape: r1, link: 'slide 1' })
+  check('edit_shape links to a slide', !jumping.error && /a click goes to a slide/.test(jumping.text), jumping.text)
   const misfit = await codex.call('edit_shape', { document: deck, slide: n, shape: r1, kind: 'hexagon', adjust: { adj7: 1 } })
   check('a wrong adjustment changes nothing, and says which there are', misfit.error && /adj \(25000\), vf \(115470\)/.test(misfit.text) && (await hostShape(n, r1)).preset === 'chevron', misfit.text)
   const lookedOver = await codex.call('edit_shape', { document: deck, slide: n, shape: r1, fill: { gradient: ['#1F4E79', '#FFFFFF80'], angle: 45 }, outline: '#C00000', outline_width: 3, outline_dash: 'dash', effects: { shadow: 'bottom right', soft_edges: 2 } })

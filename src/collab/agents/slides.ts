@@ -266,7 +266,7 @@ export const SLIDES_TOOLS: Tool[] = [
         layer: { type: 'string', enum: ['front', 'forward', 'backward', 'back'], description: 'forward and backward move one step.' },
         like: { type: 'string', description: 'A shape on the slide to copy the look of (fill, outline, effects and text, or a table’s style and cells), before the rest.' },
         ...LOOK_ARGS,
-        link: { type: 'string', description: 'A web address, or "" for none.' },
+        link: { type: 'string', description: 'What a click does in the slideshow: a web address, "slide 3", "next slide", "previous slide", "first slide", "last slide", "last slide shown", "end show", or "" for nothing.' },
         ...ALT,
       },
       required: ['document', 'slide', 'shape'],
@@ -453,6 +453,7 @@ export function shapeLine(el: Element, depth = 1): string {
   }
   if (el.table) looks.push(`${el.table.rows} rows × ${el.table.columns} columns`)
   if (el.link?.url) looks.push(`links to ${el.link.url}`)
+  if (el.jump) looks.push(`a click goes to ${Object.entries(PLACES).find(([, place]) => place === el.jump)?.[0] ?? 'a slide'}`)
   if (altNow(el.alt)) looks.push(altNow(el.alt))
   bits.push(`: ${looks.join('; ')}`)
   if (el.text) bits.push(` — “${el.text.replace(/\n/g, ' / ')}”`)
@@ -1024,6 +1025,22 @@ async function backgroundArg(e: SlidesEngine, args: Args, local: boolean): Promi
   return fill?.kind === 'none' ? null : fill
 }
 
+const PLACES: Record<string, string> = { 'next slide': 'nextslide', 'previous slide': 'previousslide', 'first slide': 'firstslide', 'last slide': 'lastslide', 'last slide shown': 'lastslideviewed', 'end show': 'endshow' }
+
+/** What `link` means besides a web address: a place in the show, or a slide's index. */
+function placeOf(e: SlidesEngine, link: string): { place?: string; slide?: number } | null {
+  const to = link.trim().toLowerCase()
+  if (Object.hasOwn(PLACES, to)) return { place: PLACES[to] }
+  const n = /^slide (\d+)$/.exec(to)
+  return n && { slide: slideIndex(e, Number(n[1])) }
+}
+
+function setClick(e: SlidesEngine, id: string, link: string) {
+  const to = placeOf(e, link)
+  if (to) e.run({ cmd: 'jump', id: Number(id), place: to.place ?? null, slide: to.slide ?? null })
+  else e.run({ cmd: 'link', id: Number(id), url: link.trim() || null })
+}
+
 /** edit_shape: everything given, checked before anything changes, as one change. */
 async function editShape(e: SlidesEngine, args: Args, local: boolean): Promise<Answer> {
   // A picture may take a while to load, and the slide could change meanwhile.
@@ -1035,6 +1052,7 @@ async function editShape(e: SlidesEngine, args: Args, local: boolean): Promise<A
   const move = planMove(e, id, el, args)
   const link = str(args, 'link')
   if (looks && !['shape', 'text', 'connector', 'image', 'group'].includes(el.type)) throw new ToolError(`Shape "${id}" has no fill, outline or effects of its own.`)
+  if (link !== undefined && placeOf(e, link) && !['shape', 'text', 'connector', 'image'].includes(el.type)) throw new ToolError(`Shape "${id}" can only link to a web address.`)
   const like = str(args, 'like')
   if (like) topShape(e, i, like, 'copy the look of')
   if (like) pick(e, [like])
@@ -1051,7 +1069,7 @@ async function editShape(e: SlidesEngine, args: Args, local: boolean): Promise<A
     }
     shapes?.()
     if (looks) dress(e, id, looks)
-    if (link !== undefined) e.run({ cmd: 'link', id: Number(id), url: link.trim() || null })
+    if (link !== undefined) setClick(e, id, link)
     if (alt) e.run({ cmd: 'altText', id: Number(id), alt })
   })
   return { text: move ? 'Moved.' : 'Formatted.', after: afterShape(e, i, id, true) }

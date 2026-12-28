@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use office_core::drawing::{Color, Fill, Rgb, Xfrm};
-use office_core::formats::common::{from_media_ref, media_ref, name_pictures};
+use office_core::formats::common::{from_media_ref, from_slide_ref, media_ref, name_pictures, SLIDE_JUMP};
 use office_core::formats::{
     common::names_parts,
     dml::{keep_link_color, PPR},
@@ -122,6 +122,9 @@ struct FrameClipboard {
     /// How they're animated ([`crate::timing::copied`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     animations: Vec<(usize, crate::timing::Start, String)>,
+    /// The deck whose slides its clicks go to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deck: Option<[u8; 16]>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1126,10 +1129,7 @@ impl SlidesView {
             if parts.is_empty() {
                 return Some(None);
             }
-            let scope = (*self.chart_clipboard_scope.get_or_init(|| {
-                let mut token = [0; 16];
-                getrandom::fill(&mut token).ok().map(|()| token)
-            }))?;
+            let scope = self.clipboard_scope()?;
             let carried = super::design::carry_parts(self.doc.package.as_ref()?, &parts)?;
             Some(Some(ClipboardCharts { scope, parts, carried }))
         })();
@@ -1141,6 +1141,7 @@ impl SlidesView {
         // Pictures in markup, as a shape's fill, are named by the slide's own relationships.
         for f in &mut frames {
             ids.extend(self.name_pictures_by_media(s, f));
+            self.name_jumps_by_slide(s, f);
         }
         for f in &mut frames {
             for_each_picture(f, &mut |image| {
@@ -1175,7 +1176,8 @@ impl SlidesView {
         if origins.iter().all(Option::is_none) {
             origins.clear();
         }
-        serde_json::to_string(&FrameClipboard { frames, media, origins, charts, animations }).unwrap_or_else(|_| "[]".into())
+        let deck = origins.iter().flatten().any(|xml| xml.contains(SLIDE_JUMP)).then(|| self.clipboard_scope()).flatten();
+        serde_json::to_string(&FrameClipboard { frames, media, origins, charts, animations, deck }).unwrap_or_else(|_| "[]".into())
     }
 
     /// Frames from the clipboard, put on the active slide and picked.
@@ -1183,8 +1185,10 @@ impl SlidesView {
         let Ok(clipboard) = serde_json::from_str::<FrameClipboard>(json) else {
             return false;
         };
-        let FrameClipboard { mut frames, mut media, origins, charts, animations } = clipboard;
+        let FrameClipboard { mut frames, mut media, origins, charts, animations, deck } = clipboard;
         restore_origins(&mut frames, origins);
+        let ours = deck.is_some() && self.chart_clipboard_scope.get() == Some(&deck);
+        frames.iter_mut().for_each(|f| super::clicks::name_jumps(f, &|id| ours.then(|| id.to_string())));
         let active = self.sel.active;
         if frames.is_empty() || self.slide(active).is_none() {
             return false;
@@ -1588,6 +1592,12 @@ impl SlidesView {
         self.change_slide(self.sel.active, None, |s| {
             if let Some(f) = find_frame_mut(&mut s.frames, id) {
                 f.link = link;
+                if let Some(mut el) =
+                    f.origin.get().filter(|_| super::clicks::jump_of(None, None, f).is_some() || f.link.is_none()).cloned()
+                {
+                    super::clicks::put_click(&mut el, None);
+                    f.origin = Origin::new(el);
+                }
             }
         });
     }
@@ -3172,10 +3182,14 @@ fn drop_layers(el: &mut Element) {
     el.elements_mut().for_each(drop_layers);
 }
 
-/// Whether markup names other parts, not counting pictures that it names by their media.
+/// Whether markup names other parts, not counting pictures that it names by their media, slides it names by their
+/// parts, and the empty id of a click that goes elsewhere in the show.
 fn names_parts_besides_media(el: &Element) -> bool {
     let named = |a: &office_core::xml::Attr| {
-        a.ns.as_deref().is_some_and(|n| ns::same(n, ns::R)) && !a.is_ns_decl() && from_media_ref(&a.value).is_none()
+        a.ns.as_deref().is_some_and(|n| ns::same(n, ns::R))
+            && !a.is_ns_decl()
+            && !a.value.is_empty()
+            && from_media_ref(&a.value).or_else(|| from_slide_ref(&a.value)).is_none()
     };
     el.attrs.iter().any(named) || el.elements().any(names_parts_besides_media)
 }
