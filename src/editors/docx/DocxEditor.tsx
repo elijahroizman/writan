@@ -11,9 +11,7 @@ import {
   Asterisk,
   type LucideIcon,
   Bold,
-  BookA,
   Bookmark,
-  BookmarkPlus,
   Captions,
   CaseUpper,
   Crop,
@@ -439,8 +437,6 @@ function DocxWorkbench({
           'docx.figures': () => openReferenceRef.current('figures'),
           'docx.citation': () => openReferenceRef.current('citation'),
           'docx.bibliography': () => openReferenceRef.current('bibliography'),
-          'docx.index-entry': () => openReferenceRef.current('entry'),
-          'docx.index': () => openReferenceRef.current('index'),
           'docx.math': () => openMathModalRef.current(),
           'docx.track-changes': () => {
             const ed = editorRef.current
@@ -889,8 +885,6 @@ function ReferenceActions({ canInsert, onReference }: { canInsert: boolean; onRe
       {action(Quote, 'Citation', 'docx.citation', 'Cite a source', () => onReference('citation'), !editor)}
       {action(LibraryBig, 'Bibliography', 'docx.bibliography', 'List cited sources', () => onReference('bibliography'))}
       {action(Bookmark, 'Bookmark', 'docx.bookmark', 'Bookmark the selection', () => onReference('bookmark'), !canInsert && !inBox)}
-      {action(BookmarkPlus, 'Index entry', 'docx.index-entry', 'Mark the selection for the index', () => onReference('entry'), !editor)}
-      {action(BookA, 'Index', 'docx.index', 'Create an index from marked entries', () => onReference('index'))}
       {action(RefreshCw, 'Update fields', 'docx.update-fields', 'Refresh numbers, references and tables of contents', () => updateFields(editor), !editor)}
     </ActGrid>
   )

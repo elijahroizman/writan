@@ -89,7 +89,7 @@ pub use section_make::{LayoutDraft, Scope};
 pub use state::*;
 pub use style_make::{StyleDraft, StyleInfo, StyleLook, Take};
 pub use table_cells::CellsDraft;
-pub use table_make::{PartDraft, TableStyleDraft, TableStyleInfo};
+pub use table_make::{PartDraft, TableStyleInfo};
 pub use watermark::WatermarkDraft;
 
 /// Which story the caret is in.

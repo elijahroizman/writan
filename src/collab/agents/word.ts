@@ -4,7 +4,7 @@
 // they are once everyone has the change.
 
 import type { AltText } from '../../engine/alt'
-import type { LevelDraft, ListLook, ListStyle, TablePart, TablePartLook, TableStyleDraft, TableStyleInfo, Watermark, ParaFormat, ParaSide, StyleAnswer, StyleDraft, StyleLook, StyleOption, Restriction, WordEngine } from '../../engine/word/engine'
+import type { LevelDraft, ListLook, ListStyle, TablePart, TableStyleInfo, Watermark, ParaFormat, ParaSide, StyleAnswer, StyleDraft, StyleLook, StyleOption, Restriction, WordEngine } from '../../engine/word/engine'
 import { LINES } from '../../editors/docx/borderLines'
 import { FORMATS as NUMBERS, PRESETS, sample } from '../../editors/docx/lists'
 import { ID, idsOf } from './ids'
@@ -57,23 +57,6 @@ export const WORD_FORMAT = {
 }
 
 const SIDES = ['top', 'bottom', 'left', 'right', 'between'] as const
-/** A table's borders and parts, by an agent's names for them. */
-const TABLE_SIDES = ['top', 'bottom', 'left', 'right', 'between_rows', 'between_columns']
-const TABLE_PARTS: Record<string, string> = {
-  whole_table: 'wholeTable',
-  header_row: 'firstRow',
-  total_row: 'lastRow',
-  first_column: 'firstCol',
-  last_column: 'lastCol',
-  odd_rows: 'band1Horz',
-  even_rows: 'band2Horz',
-  odd_columns: 'band1Vert',
-  even_columns: 'band2Vert',
-  top_left_cell: 'nwCell',
-  top_right_cell: 'neCell',
-  bottom_left_cell: 'swCell',
-  bottom_right_cell: 'seCell',
-}
 /** Which parts of a table have the look its style gives them. */
 const TABLE_FLAGS: Record<string, [TablePart, string]> = {
   header_row: ['firstRow', 'Whether the first row looks like a header.'],
@@ -175,43 +158,6 @@ export const WORD_TOOLS: Tool[] = [
         ...Object.fromEntries(Object.entries(TABLE_FLAGS).map(([k, [, description]]) => [k, { type: 'boolean', description }])),
       },
       required: ['document', 'paragraph'],
-    },
-  },
-  {
-    name: 'edit_table_style',
-    description:
-      'Word: changes the table style `name`, and with it every table in it, or makes one from the table that `paragraph` is in and puts the table in it. Give only what changes. edit_table puts other tables in it.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        document: doc,
-        name: { type: 'string', description: 'Like "Price list" or "Grid Table 4 Accent 1".' },
-        paragraph: paraRef('For a new one: a paragraph in the table it’s for'),
-        parts: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              part: { type: 'string', enum: Object.keys(TABLE_PARTS) },
-              fill: { type: 'string', description: 'Like "#1F3864", or "none".' },
-              color: { type: 'string', description: 'Of the text, or "none" for its own.' },
-              font: { type: 'string' },
-              size: { type: 'number', description: 'In points.' },
-              bold: { type: 'boolean' },
-              italic: { type: 'boolean' },
-              align: { type: 'string', enum: ['left', 'center', 'right', 'justify'] },
-              borders: { type: 'array', items: { type: 'string', enum: TABLE_SIDES }, description: 'The sides with a line; [] for none.' },
-              border_line: { type: 'string', enum: LINES.map((l) => l.value) },
-              border_width: { type: 'number', description: 'In points, 0.25 to 12.' },
-              border_color: { type: 'string' },
-            },
-            required: ['part'],
-          },
-        },
-        new_name: { type: 'string', description: 'Not for Word’s own styles.' },
-        delete: { type: 'boolean', description: 'Its tables go in the one it’s based on. Not for Word’s own styles.' },
-      },
-      required: ['document', 'name'],
     },
   },
   {
@@ -980,67 +926,6 @@ const tableStyleNamed = (e: WordEngine, name: string) => {
   return tableStyles(e).find((s) => s.name.toLowerCase() === want || s.id.toLowerCase() === want.replace(/ /g, ''))
 }
 
-/** Makes a table style, or changes or deletes one. */
-function editTableStyle(e: WordEngine, paras: Para[], args: Args, at: At): Answer {
-  const name = need(str(args, 'name')?.trim() || undefined, 'the style’s name')
-  const known = tableStyleNamed(e, name)
-  if (bool(args, 'delete')) {
-    if (!known) throw new ToolError(`No table style “${name}”.`)
-    if (!known.custom) throw new ToolError(`“${known.name}” is one of Word’s own styles, which stay.`)
-    e.run({ cmd: 'saveTableStyle', draft: { id: known.id, delete: true } })
-    return { text: `Deleted the table style “${known.name}”.` }
-  }
-  const newName = str(args, 'new_name')?.trim()
-  if (newName && known && !known.custom) throw new ToolError(`“${known.name}” is one of Word’s own styles, which keep their names.`)
-  const parts: NonNullable<TableStyleDraft['parts']> = {}
-  for (const v of listOf(args, 'parts') ?? []) {
-    const l = (v && typeof v === 'object' ? v : {}) as Args
-    const part = TABLE_PARTS[oneOf(l.part, Object.keys(TABLE_PARTS), 'part')]
-    const partColor = (k: string) => {
-      const c = str(l, k)
-      return c === undefined ? undefined : ['', 'none'].includes(c.toLowerCase()) ? '' : colorOf(e, c, k)
-    }
-    const [size, width, line] = [num(l, 'size'), num(l, 'border_width'), str(l, 'border_line')]
-    if (size !== undefined && (size < 1 || size > 1638)) throw new ToolError('size is 1 to 1638 points.')
-    if (width !== undefined && (width < 0.25 || width > 12)) throw new ToolError('border_width is 0.25 to 12 points.')
-    const look: TablePartLook = {
-      fill: partColor('fill'),
-      color: partColor('color'),
-      font: str(l, 'font'),
-      size: size === undefined ? undefined : Math.round(size * 2),
-      bold: bool(l, 'bold'),
-      italic: bool(l, 'italic'),
-      align: str(l, 'align') === undefined ? undefined : (oneOf(l.align, ['left', 'center', 'right', 'justify'], 'align') as TablePartLook['align']),
-    }
-    const wanted = listOf(l, 'borders')?.map((b) => oneOf(b, TABLE_SIDES, 'A border'))
-    const there = (known?.parts[part]?.borders ?? []).filter((b) => b.line !== 'none')
-    if (wanted || line !== undefined || width !== undefined || str(l, 'border_color') !== undefined) {
-      if (line !== undefined) oneOf(line, LINES.map((x) => x.value), 'border_line')
-      const as = (b?: { line: string; size: number; color: string }) => ({
-        line: line ?? b?.line ?? 'single',
-        size: width === undefined ? Math.max(b?.size ?? 4, LINES.find((x) => x.value === line)?.size ?? 0) : Math.round(width * 8),
-        color: partColor('border_color') || b?.color || 'auto',
-      })
-      if (wanted) {
-        const words: Record<string, string> = { between_rows: 'insideH', between_columns: 'insideV' }
-        const on = wanted.map((b) => words[b] ?? b)
-        look.borders = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((side) => ({ ...as(there[0]), side, ...(on.includes(side) ? {} : { line: 'none' }) }))
-      } else if (there.length) look.borders = there.map((b) => ({ side: b.side, ...as(b) }))
-      else throw new ToolError('Give borders too: the sides to put the line on.')
-    }
-    parts[part] = { ...parts[part], ...look }
-  }
-  const draft: TableStyleDraft = { ...(known ? { id: known.id, ...(newName ? { name: newName } : {}) } : { name: newName ?? name }), parts }
-  if (!known) {
-    const p = para(paras, need(at('paragraph'), 'paragraph, one in the table the new style is for'))
-    if (p.path.length < 4) throw new ToolError('That paragraph isn’t in a table.')
-    select(e, [p.path, 0])
-  }
-  const done = e.run<StyleAnswer>({ cmd: 'saveTableStyle', draft })
-  if (done.error !== undefined) throw new ToolError(`A table style can’t be called “${draft.name ?? name}”: another style has that name, or it has a comma, semicolon, brace or backslash in it.`)
-  return { text: known ? `Changed the table style “${newName ?? known.name}”. Every table in it follows.` : `Made the table style “${draft.name}”, and the table is in it.` }
-}
-
 /** Makes a style, or changes or deletes one. */
 function editStyle(e: WordEngine, args: Args, at: At): Answer {
   checkLook(args)
@@ -1607,7 +1492,7 @@ const RESTRICTED: Record<Restriction, string> = {
 }
 
 export async function wordTool(e: WordEngine, name: string, args: Args, local: boolean, history?: History): Promise<Answer> {
-  if (name === 'edit_style' || name === 'format_paragraphs' || name === 'edit_list' || name === 'edit_table' || name === 'edit_table_style' || name === 'edit_page_layout' || name === 'set_watermark' || name === 'edit_picture' || name === 'insert_shape' || name === 'edit_form_control' || REFERENCE_NAMES.has(name)) await whileOpen(e, e.loadCommands())
+  if (name === 'edit_style' || name === 'format_paragraphs' || name === 'edit_list' || name === 'edit_table' || name === 'edit_page_layout' || name === 'set_watermark' || name === 'edit_picture' || name === 'insert_shape' || name === 'edit_form_control' || REFERENCE_NAMES.has(name)) await whileOpen(e, e.loadCommands())
   // Undoing a change to a header or a box leaves it open, and the tools work in the text.
   if (e.state.textBox) e.run({ cmd: 'leaveTextBox' })
   if (e.state.headerFooter) e.run({ cmd: 'exitHeaderFooter' })
@@ -1740,8 +1625,6 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
       return formatParagraphs(e, paras, args, at, history)
     case 'edit_list':
       return editList(e, paras, args, at, pictures, history)
-    case 'edit_table_style':
-      return editTableStyle(e, paras, args, at)
     case 'edit_style':
       return editStyle(e, args, at)
     case 'insert_table': {

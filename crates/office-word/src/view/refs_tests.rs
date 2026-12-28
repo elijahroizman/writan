@@ -623,7 +623,7 @@ fn any_act(v: &mut WordView, next: &mut dyn FnMut(u32) -> u32) -> String {
     let block = next(n);
     let len = pos::para(v.body(), &Path::top(block)).map_or(0, office_engine::text::len);
     v.set_selection(caret(block, next(len + 1)));
-    let what = next(19);
+    let what = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 16, 17, 18][next(15) as usize];
     match what {
         0 | 1 => v.insert_text(["a", " b", "c "][next(3) as usize]),
         2 => v.enter(),
@@ -632,15 +632,6 @@ fn any_act(v: &mut WordView, next: &mut dyn FnMut(u32) -> u32) -> String {
         5 => _ = update(v),
         6 => _ = act(v, json!({ "do": "caption", "label": (["Figure", "Table"][next(2) as usize]), "text": "x", "above": next(2) == 0 })),
         7 => _ = act(v, json!({ "do": "removeCaption" })),
-        11 => _ = act(v, json!({ "do": "indexEntry", "levels": [(["o", "one"][next(2) as usize])], "all": next(2) == 0 })),
-        12 => {
-            let there = refs(v)["entries"][0]["levels"].clone();
-            if there.is_array() {
-                act(v, json!({ "do": "indexEntry", "levels": ["two", "three"], "change": { "nth": 0, "levels": there } }));
-            }
-        }
-        13 => _ = act(v, json!({ "do": "index", "columns": 1 + next(2), "change": refs(v)["index"].is_object() })),
-        14 => _ = act(v, json!({ "do": "removeIndex" })),
         15 => {
             let source = json!({ "kind": "Book", "fields": { "Title": (["One", "Two"][next(2) as usize]), "Year": "2001" } });
             act(v, json!({ "do": "cite", "cited": [{}], "source": source }));

@@ -278,10 +278,11 @@ try {
   check('and deletes them', !lessAnimated.error && !/Circle/.test(lessAnimated.text) && /animation 1: entrance Fly in/.test((await codex.call('read_document', { document: deck, slide: n })).text), lessAnimated.text)
   const sales = await codex.call('set_slide_chart', { document: deck, slide: n, kind: 'line', title: 'Dishes', legend: 'right', data: [['', 'Lunch', 'Dinner'], ['Mon', 12, 30], ['Tue', 15, null]], x: 700, y: 60, width: 400, height: 300 })
   const salesId = /Added chart "(\d+)"/.exec(sales.text)?.[1]
-  const built = await codex.call('animate_slide', { document: deck, slide: n, shape: salesId, effect: 'Wipe', build: 'series', afterwards: 'dim', dim_color: '#C0C0C0' })
-  const hiddenAfter = await codex.call('animate_slide', { document: deck, slide: n, action: 'change', animation: 2, afterwards: 'hide on next click' })
+  const built = await codex.call('animate_slide', { document: deck, slide: n, shape: salesId, effect: 'Wipe', build: 'series' })
+  const readOnly = await Promise.all([{ afterwards: 'dim' }, { text: 'letters' }].map((more) => codex.call('animate_slide', { document: deck, slide: n, action: 'change', animation: 2, ...more })))
   const [readOnlySound, unknown] = [await codex.call('animate_slide', { document: deck, slide: n, action: 'change', animation: 2, sound_data: 'AAAA' }), await codex.call('animate_slide', { document: deck, slide: n, action: 'change', animation: 1, build: 'series' })]
-  check('animate_slide builds a chart by series, dims or hides it', !built.error && /Wipe .*by series, on click 2, takes .*dims to #C0C0C0 on the next click/.test(built.text) && /by series.*hides on the next click/.test(hiddenAfter.text), `${built.text}\n${hiddenAfter.text}`)
+  check('animate_slide builds a chart by series', !built.error && /Wipe .*by series, on click 2, takes /.test(built.text), built.text)
+  check('and leaves what follows an animation alone', readOnly.every((r) => r.error && /read-only/.test(r.text)), readOnly.map((r) => r.text).join('\n'))
   check('and says what can’t be', /read-only/.test(readOnlySound.text) && readOnlySound.error && unknown.error, `${readOnlySound.text}\n${unknown.text}`)
   const unbuilt = await codex.call('animate_slide', { document: deck, slide: n, action: 'delete', animation: 2 })
   check('and it’s one animation to delete', !unbuilt.error && !/animation 2/.test(unbuilt.text), unbuilt.text)
@@ -395,12 +396,9 @@ try {
   const cellPara = Number(/\[(\d+)\] \(in a table, row 2, column 1\)/.exec(tbl.text)?.[1])
   const dressed = await codex.call('edit_table', { document: docId, paragraph: cellPara, style: 'Grid Table 4 Accent 1', first_column: false })
   check('edit_table puts a table in one of Word’s styles', !dressed.error && /in the style “Grid Table 4 Accent 1”, with a look for its header row, banded rows\./.test(dressed.text), dressed.text)
-  const priced = await codex.call('edit_table_style', { document: docId, name: 'Prices', paragraph: cellPara, parts: [{ part: 'header_row', fill: '#1F3864', align: 'center' }, { part: 'whole_table', borders: ['top', 'bottom', 'between_rows'], border_color: '#C00000' }] })
-  const nowIn = await codex.call('edit_table', { document: docId, paragraph: cellPara })
-  check('edit_table_style makes one from a table, which goes in it', !priced.error && /Made the table style “Prices”/.test(priced.text) && /in the style “Prices”/.test(nowIn.text), `${priced.text}\n${nowIn.text}`)
   const wrong = await codex.call('edit_table', { document: docId, paragraph: cellPara, style: 'Fancy' })
-  check('…and an unknown style is refused with the ones there are', wrong.error && /The document has: .*Prices/.test(wrong.text), wrong.text)
-  for (let i = 0; i < 2; i++) await codex.call('undo', { document: docId })
+  check('…and an unknown style is refused with the ones there are', wrong.error && /The document has: .*Grid Table 4 Accent 1/.test(wrong.text), wrong.text)
+  await codex.call('undo', { document: docId })
   const brk = await codex.call('insert_page_break', { document: docId, before: 2 })
   check('insert_page_break starts a paragraph on a new page', !brk.error && /starts page 2, and is paragraph 3 now/.test(brk.text) && /\[2\] \[page break\]\n\[3[^\]]*\] \S/.test(brk.text), brk.text)
   await codex.call('set_header_footer', { document: docId, which: 'footer', text: 'Menu\nPage {page} of {pages}', align: 'center' })
@@ -472,14 +470,8 @@ try {
     const listed = await refs('insert_contents', { after: 1, captions: 'menu' })
     const contents = (await codex.call('read_document', { document: docId })).text
     check('insert_contents lists the captions', !listed.error && /Menu A: What dishes cost.*1$/m.test(contents), contents)
-    const entry = await refs('edit_index_entry', { paragraph: 1, entry: 'Dishes', subentry: 'prices' })
-    const see = await refs('edit_index_entry', { paragraph: 1, entry: 'Food', see: 'See Dishes' })
-    const changed = await refs('edit_index_entry', { number: 1, subentry: 'costs', bold: true })
-    const marks = (await refs('edit_index_entry', {})).text
-    check('edit_index_entry marks and changes entries, and lists them', !entry.error && !see.error && !changed.error && marks === '1. Dishes > costs\n2. Food. See Dishes', `${entry.text}\n${see.text}\n${changed.text}\n${marks}`)
-    const index = await refs('edit_index', { paragraph: 1, columns: 1, letters: true })
-    const indexed = (await codex.call('read_document', { document: docId })).text
-    check('edit_index puts the index in', !index.error && /Dishes\n.*costs, 1\n.*F\n.*Food\. See Dishes$/m.test(indexed), indexed)
+    const noIndex = await refs('edit_index', { paragraph: 1 })
+    check('there’s no tool to build an index', noIndex.error, noIndex.text)
     const source = await refs('edit_source', { authors: ['Baker, Anna'], fields: { Title: 'The Art of Pizza', Year: '2010' } })
     const tag = /Added the source (Bak10\w*):/.exec(source.text)?.[1]
     const cited = await refs('edit_citation', { paragraph: 1, sources: [tag], pages: '5' })

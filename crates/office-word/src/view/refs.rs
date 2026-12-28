@@ -17,7 +17,6 @@ use super::box_text::BoxPlace;
 use super::cites::{CitedDraft, SourceDraft};
 use super::drawing_edit::DrawingId;
 use super::fields::{self, chapter_field, fields, same_sequence, sequence, FieldsUpdated, Reference, Shows, Spot};
-use super::index::{EntryAt, EntryDraft, IndexLook};
 use super::para_make::ParaFormat;
 use super::section_edit::ends_section;
 use super::toc::{el, for_raw, next_free, shown_at, tables};
@@ -89,26 +88,6 @@ pub enum RefDraft {
         change: bool,
     },
     RemoveFigures,
-    /// An entry for an index, at what's selected, and with `all`, at the first of it in every paragraph.
-    IndexEntry {
-        #[serde(flatten)]
-        entry: EntryDraft,
-        #[serde(default)]
-        all: bool,
-        /// One that's there, to change.
-        change: Option<EntryAt>,
-    },
-    RemoveIndexEntry {
-        entry: EntryAt,
-    },
-    /// An index, or with `change`, how the caret's is.
-    Index {
-        #[serde(flatten)]
-        look: IndexLook,
-        #[serde(default)]
-        change: bool,
-    },
-    RemoveIndex,
     /// A citation at the caret, or with `change`, in place of the one there. `source` is one to add first, which the
     /// cited one without a tag is.
     Cite {
@@ -245,12 +224,6 @@ struct References {
     caption: Option<serde_json::Value>,
     reference: Option<serde_json::Value>,
     figures: Option<serde_json::Value>,
-    /// What's marked for an index, and which of it the caret is at.
-    entries: Vec<EntryDraft>,
-    entry: Option<usize>,
-    index: Option<serde_json::Value>,
-    /// The text that's selected.
-    selected: String,
     /// The sources, and how they're cited.
     cites: serde_json::Value,
 }
@@ -348,10 +321,6 @@ impl WordView {
             RefDraft::RemoveBookmark { name } => self.take_bookmark(name),
             RefDraft::Figures { label, look, change } => self.save_figures(host, label, look, *change),
             RefDraft::RemoveFigures => self.figures_here().and_then(|nth| self.take_table(host, nth)),
-            RefDraft::IndexEntry { entry, change: Some(at), .. } => self.change_entry(at, Some(entry)),
-            RefDraft::IndexEntry { entry, all, change: None } => self.add_entry(entry, *all),
-            RefDraft::RemoveIndexEntry { entry } => self.change_entry(entry, None),
-            RefDraft::Index { look, change } => self.save_index(host, look, *change),
             RefDraft::Cite { cited, source, style, change } => {
                 let named = style.as_ref().map(|s| super::cites::named(s));
                 let known = !matches!(named, Some(None));
@@ -363,7 +332,6 @@ impl WordView {
             RefDraft::CiteStyle { name } => self.set_cite_style(host, name),
             RefDraft::Bibliography { title, style } => self.add_bibliography(host, title, style.as_deref()),
             RefDraft::RemoveBibliography => self.bibliography_here().and_then(|nth| self.take_table(host, nth)),
-            RefDraft::RemoveIndex => self.index_here().and_then(|nth| self.take_table(host, nth)),
         };
         // Where the caret ends up, for redo.
         self.history.group_goes_to((self.story, self.sel.clone()));
@@ -1017,11 +985,7 @@ impl WordView {
                 FiguresLook { bare: lists.bare, links: lists.links, pages: lists.unnumbered.is_none(), right: lists.separator.is_none() };
             out.figures = Some(serde_json::json!({ "label": lists.captions, "look": look, "block": toc.block() }));
         }
-        out.entries = self.entries_said();
-        out.entry = self.entry_here();
-        out.selected = self.selected_words();
         out.cites = self.sources_said();
-        out.index = self.index_look().map(|(look, block)| serde_json::json!({ "look": look, "block": block }));
         serde_json::to_string(&out).ok()
     }
 

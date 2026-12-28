@@ -201,23 +201,13 @@ export interface TablePartLook {
   valign?: number | null
 }
 
-/** A table style (`tableStyles`, `tableStyleInfo`). Its parts go by Word's names: `wholeTable`, `firstRow`, `band1Horz`… */
+/** A table style (`tableStyles`). Its parts go by Word's names: `wholeTable`, `firstRow`, `band1Horz`… */
 export interface TableStyleInfo {
   id: string
   name: string
-  /** Made by someone, so it can be renamed and deleted. */
-  custom: boolean
   /** Whether the document has it, or it's one of Word's own that isn't in it yet. */
   used: boolean
   parts: Record<string, TablePartLook>
-}
-
-/** What to make of a table style (`saveTableStyle`, `tableStyleInfo`): a new one, from the caret's table, without an `id`. */
-export interface TableStyleDraft {
-  id?: string
-  name?: string
-  parts?: Record<string, TablePartLook>
-  delete?: boolean
 }
 
 /** The list the caret is in (`listLook`). */
@@ -316,28 +306,6 @@ export interface CaptionNumbers {
   between: string
 }
 
-/** What an index lists about something: its text level by level, and the pages it's on. */
-export interface IndexEntry {
-  levels: string[]
-  /** What it says instead of a page, like "See Cat". */
-  see: string | null
-  /** The bookmark with the pages it's on. Without one, it's on the page where it's marked. */
-  range: string | null
-  bold: boolean
-  italic: boolean
-}
-
-export interface IndexLook {
-  columns: number
-  /** Subentries on the line of their entry. */
-  runIn: boolean
-  /** Page numbers at the right, after the leader. */
-  right: boolean
-  leader: 'none' | 'dot' | 'hyphen' | 'underscore'
-  /** The letter over its entries. */
-  headings: boolean
-}
-
 /** A source citations are made from. */
 export interface Source {
   tag: string
@@ -385,12 +353,6 @@ export interface References {
   caption: { label: string; bare: boolean; text: string } | null
   reference: { to: RefTarget | null; part: RefPart; show: RefShow; place: boolean; link: boolean; between: string | null } | null
   figures: { label: string; look: { bare: boolean; links: boolean; pages: boolean; right: boolean }; block: number } | null
-  /** What's marked for an index, and which of it the caret is at. */
-  entries: IndexEntry[]
-  entry: number | null
-  index: { look: IndexLook; block: number } | null
-  /** The text that's selected. */
-  selected: string
   cites: Cites
 }
 
