@@ -11,6 +11,7 @@ use office_engine::geometry::freeform::{self, Freeform};
 use office_engine::measure::Measurer;
 use serde::Serialize;
 
+use super::clicks::{put_click, show_jump};
 use super::commands::{centered_text, for_each_shape, px_emu, shape_style, xfrm_of};
 use super::draw::Boxed;
 use super::painter::shape_markup;
@@ -53,17 +54,6 @@ pub(super) fn preset_of(f: &Frame) -> Option<String> {
     has_geometry(f).then(|| geometry_of(f).attr("prst").map(str::to_string)).flatten()
 }
 
-const JUMP: &str = "ppaction://hlinkshowjump?jump=";
-
-/// Where a click on a frame goes in a slideshow, if it goes somewhere in it. A link it was given since is in its place.
-pub(super) fn jump_of(f: &Frame) -> Option<String> {
-    if f.link.is_some() {
-        return None;
-    }
-    let nv = f.origin.get()?.elements().find(|e| e.local.starts_with("nv"))?;
-    nv.path(ns::P, &["cNvPr"])?.child(ns::A, "hlinkClick")?.attr("action")?.strip_prefix(JUMP).map(str::to_string)
-}
-
 /// Has a new action button do what PowerPoint has it do at first.
 fn act(preset: &str, origin: &mut Element) {
     let to = match preset {
@@ -74,10 +64,7 @@ fn act(preset: &str, origin: &mut Element) {
         "actionButtonReturn" => "lastslideviewed",
         _ => return,
     };
-    let click = Element::new(ns::A, "hlinkClick").with_attr(ns::R, "id", "").with_attr("", "action", format!("{JUMP}{to}"));
-    if let Some(nv) = origin.child_mut(ns::P, "nvSpPr").and_then(|nv| nv.child_mut(ns::P, "cNvPr")) {
-        nv.push(click);
-    }
+    put_click(origin, Some(show_jump(to)));
 }
 
 /// The adjustments a frame's markup sets.

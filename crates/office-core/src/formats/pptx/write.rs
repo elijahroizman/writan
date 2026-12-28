@@ -116,6 +116,15 @@ pub fn write(doc: &Document) -> Result<Package> {
                         out.pkg.put_rels(p, &rels);
                     }
                 }
+                // Clicks to a slide that's deleted go with it.
+                let jumps =
+                    |r: &crate::opc::rels::Relationship| r.is(kind::SLIDE) && out.pkg.target(p, r).is_some_and(|t| gone.contains(&t));
+                removed_jumps.extend(out.pkg.rels_shared(p)?.0.iter().filter(|r| jumps(r)).map(|r| r.id.clone()));
+                if !removed_jumps.is_empty() {
+                    let mut rels = out.pkg.rels(p)?;
+                    rels.0.retain(|r| !removed_jumps.contains(&r.id));
+                    out.pkg.put_rels(p, &rels);
+                }
                 // New slides go on the layout of the slide before them.
                 layout = wanted.or(current.map(|(_, l)| l)).or(layout);
                 p.to_string()
@@ -201,6 +210,9 @@ pub fn write(doc: &Document) -> Result<Package> {
         };
         saved.push(Saved { part, id: entry.attr("id").unwrap_or_default().to_string(), slide });
         list.push(entry);
+    }
+    if !gone.is_empty() {
+        drop_jumps_in_designs(&mut out.pkg, &gone)?;
     }
     if slides.is_empty() {
         pres.root.remove_children(ns::P, "sldIdLst");
@@ -372,6 +384,8 @@ fn write_slide(slide: &Slide, part: &str, out: &mut Out, removed_jumps: &std::co
     for frame in &slide.frames {
         if let Some(mut el) = write_frame(frame, &mut ctx, out, &mut ids)? {
             ctx.pictures(out, &mut el)?;
+            let Body::Slides { slides, .. } = &out.doc.body else { continue };
+            ctx.slides(&mut el, &|part| slides.iter().any(|s| s.part.as_deref() == Some(part)));
             shapes.push(el);
         }
     }
@@ -411,10 +425,31 @@ fn drop_repeated_namespaces(el: &mut Element, said: &[crate::xml::Attr]) {
     el.elements_mut().for_each(|e| drop_repeated_namespaces(e, &said));
 }
 
+/// Takes the clicks to slides that are `gone` off layouts and masters.
+fn drop_jumps_in_designs(pkg: &mut Package, gone: &HashSet<String>) -> Result<()> {
+    let designs = |p: &&str| (p.contains("/slideLayouts/") || p.contains("/slideMasters/")) && p.ends_with(".xml");
+    let designs: Vec<String> = pkg.part_names().filter(designs).map(str::to_string).collect();
+    for part in designs {
+        let mut rels = pkg.rels(&part)?;
+        let jumps = |r: &&crate::opc::rels::Relationship| r.is(kind::SLIDE) && pkg.target(&part, r).is_some_and(|t| gone.contains(&t));
+        let ids: HashSet<String> = rels.0.iter().filter(jumps).map(|r| r.id.clone()).collect();
+        if ids.is_empty() {
+            continue;
+        }
+        let mut xml = pkg.xml(&part)?;
+        remove_jumps(&mut xml.root, &ids);
+        rels.0.retain(|r| !ids.contains(&r.id));
+        let kind = pkg.content_type(&part).unwrap_or(types::PPTX_LAYOUT).to_string();
+        pkg.put_xml(&part, &xml, &kind);
+        pkg.put_rels(&part, &rels);
+    }
+    Ok(())
+}
+
 fn remove_jumps(el: &mut Element, ids: &std::collections::HashSet<String>) {
     el.children.retain(|child| {
         !matches!(child, crate::xml::Node::Element(e)
-        if (e.is(ns::A, "hlinkClick") || e.is(ns::A, "hlinkMouseOver"))
+        if ["hlinkClick", "hlinkMouseOver", "hlinkHover"].iter().any(|n| e.is(ns::A, n))
             && e.attr("action").is_some_and(|action| action.eq_ignore_ascii_case("ppaction://hlinksldjump"))
             && rel_attr(e, "id").is_some_and(|id| ids.contains(id)))
     });
@@ -749,7 +784,7 @@ fn write_picture(frame: &Frame, image: &Image, id: u32, ctx: &mut PartCtx, out: 
             .with_child(Element::new(ns::P, "spPr"))
     };
     let mut el = match origin_as(&frame.origin, ns::P, "pic") {
-        Some(o) if o.child(ns::P, "nvPicPr").is_some() => o,
+        Some(o) if o.child(ns::P, "nvPicPr").is_some() && o.child(ns::P, "blipFill").is_some_and(|f| f.child(ns::A, "blip").is_some()) => o,
         // A picture put in this session has no XML of its own until it's saved: an edit such as a
         // crop waits in a bare `p:pic`, and goes into the full picture here, with anything else
         // the bare one has.

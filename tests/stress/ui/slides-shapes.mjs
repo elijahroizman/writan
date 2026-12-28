@@ -65,6 +65,21 @@ try {
   await page.mouse.click(stage.x + stage.width / 2, stage.y + stage.height / 2)
   await place.filter({ hasText: '1 / 2' }).waitFor()
   check('an action button goes where it says', true)
+  await page.keyboard.press('Escape')
+
+  // Another one, to a certain slide.
+  await run({ cmd: 'setActive', index: 0 })
+  await run({ cmd: 'addSlide', after: 1 })
+  await run({ cmd: 'setActive', index: 0 })
+  await insert('Blank')
+  await page.getByRole('button', { name: 'Link', exact: true }).click()
+  await page.locator('.field').filter({ hasText: 'On click' }).locator('select').selectOption({ label: 'Slide 3' })
+  check('a click can go to a certain slide', /^slide:/.test((await last()).jump ?? ''), JSON.stringify((await last()).jump))
+  await page.getByRole('button', { name: 'Play from this slide' }).click()
+  await place.filter({ hasText: '1 / 3' }).waitFor()
+  await page.mouse.click(stage.x + stage.width / 2, stage.y + stage.height / 2)
+  await place.filter({ hasText: '3 / 3' }).waitFor()
+  check('and does in the slideshow', true)
 } finally {
   await done(browser, logs)
 }
