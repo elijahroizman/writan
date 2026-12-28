@@ -439,16 +439,17 @@ impl WordView {
         self.around(f).iter().skip(1).any(|o| no_edit(&o.control))
     }
 
-    /// Whether a lock keeps a control from being filled in: its own, that of one it's in, or that of one in it, which
-    /// would go. (Tracked, one in a line stays.)
+    /// Whether a lock keeps a control from being filled in: its own, that of one it's in, or that of one in it. That one
+    /// goes, but for one in a line when it's tracked, which stays with its text deleted.
     pub(super) fn shut(&self, f: &Found) -> bool {
         let (all, around) = (self.control_range(f), self.around(f));
-        let goes = |o: &Found| {
+        let tracked = self.tracking() && !prompts(&f.control);
+        let inside = |o: &Found| {
             let own = self.control_range(o);
-            let stays = self.tracking() && matches!(o.site, Site::Line(..));
-            !stays && own.anchor >= all.anchor && own.focus <= all.focus && !around.iter().any(|a| a.key == o.key)
+            own.anchor >= all.anchor && own.focus <= all.focus && !around.iter().any(|a| a.key == o.key)
         };
-        no_edit(&f.control) || self.locked_in(f) || self.all_controls().iter().any(|o| no_delete(&o.control) && goes(o))
+        let holds = |o: &Found| if tracked && matches!(o.site, Site::Line(..)) { no_edit(&o.control) } else { no_delete(&o.control) };
+        no_edit(&f.control) || self.locked_in(f) || self.all_controls().iter().any(|o| holds(o) && inside(o))
     }
 
     /// A number no other copy gives something of its own. It's one of those for tracked changes, but no change to sign.
@@ -729,8 +730,8 @@ pub(super) fn rekey(p: &mut Paragraph, new: &mut dyn FnMut(&Element) -> String) 
     }
 }
 
-/// Changes the controls in some blocks. `f` says whether it did.
-pub(super) fn change_all(blocks: &mut [Block], f: &dyn Fn(&mut Element) -> bool) {
+/// Changes the controls in some blocks. `f` says whether it did. (Not a `dyn`, whose code every start would download.)
+pub(super) fn change_all<F: Fn(&mut Element) -> bool>(blocks: &mut [Block], f: &F) {
     let change = |all: Vec<Element>| {
         let mut all = all;
         let changed = all.iter_mut().map(f).filter(|changed| *changed).count();

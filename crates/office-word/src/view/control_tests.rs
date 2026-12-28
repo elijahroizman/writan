@@ -472,6 +472,12 @@ fn a_lock_holds_the_controls_in_it() {
     assert!(run(&mut v, serde_json::json!({ "do": "text", "text": "new" })));
     v.resolve_revisions(true);
     assert!(saved(&mut v).to_xml_string().contains(r#"<w:lock w:val="sdtLocked"/>"#));
+    // Its text would be deleted, which its own lock doesn't allow.
+    let mut v = open(&p(&sdt("", &(r("a ") + &sdt(r#"<w:lock w:val="sdtContentLocked"/>"#, &r("kept"))))));
+    v.set_author("Ann");
+    v.set_tracking(true);
+    caret(&mut v, &[0], "a ");
+    assert!(!run(&mut v, serde_json::json!({ "do": "text", "text": "new" })));
 }
 
 #[test]
@@ -515,6 +521,12 @@ fn a_date_that_is_rejected_is_not_the_controls_any_more() {
     v.resolve_revisions(false);
     assert_eq!(shown(&mut v), "[2/1/2026]|");
     assert!(!saved(&mut v).to_xml_string().contains("2026-12-28"));
+    // Nor when only taking out the old one is rejected.
+    caret(&mut v, &[0], "2/1");
+    assert!(run(&mut v, serde_json::json!({ "do": "date", "date": "2026-12-28", "text": "28/12/2026" })));
+    let old = v.revisions().iter().position(|r| r.kind == crate::RevisionKind::Deletion).unwrap();
+    v.resolve_revision(old, false);
+    assert!(!saved(&mut v).to_xml_string().contains("2026-12-28T"));
     // Nor one that looks the same.
     let month = r#"<w:date w:fullDate="2026-12-02T00:00:00Z"><w:dateFormat w:val="MMMM yyyy"/></w:date>"#;
     let mut v = open(&(p(&sdt(month, &r("December 2026"))) + &p(&sdt(month, &r("December 2026")))));

@@ -310,16 +310,17 @@ impl WordView {
             }
         }
         if !accept {
-            // The day in a date that was rejected isn't the one it says now. (Which that is, it doesn't say.) What was
-            // deleted counts as said before, as another day can look the same.
+            // The day in a date that was rejected isn't the one it says now. (Which that is, it doesn't say.) What's
+            // deleted counts too, as another day can look the same.
             let says = |blocks: &[Block], deleted: bool| {
                 let mut out = Vec::new();
                 super::control_edit::said(blocks, &mut Vec::new(), &mut out, deleted);
                 out.into_iter().filter_map(|(c, says)| Some((marks::key(c)?.to_string(), says))).collect::<Vec<_>>()
             };
-            let (was, now) = (says(before, true), says(after, true));
+            let [was, now] = [before, after].map(|blocks| [says(blocks, false), says(blocks, true)]);
             super::control_edit::change_all(after, &|c| {
-                let of = |all: &[(String, String)]| all.iter().find(|(k, _)| marks::key(c) == Some(k)).map(|(_, says)| says.clone());
+                let one = |all: &Vec<(String, String)>| all.iter().find(|(k, _)| marks::key(c) == Some(k)).map(|(_, says)| says.clone());
+                let of = |both: &[Vec<(String, String)>; 2]| [one(&both[0]), one(&both[1])];
                 let changed = ControlKind::of(c) == ControlKind::Date && of(&was) != of(&now);
                 changed && own_mut(c, &["date"]).and_then(|d| d.remove_attr(ns::W, "fullDate")).is_some()
             });
@@ -501,15 +502,15 @@ impl WordView {
         if let Some(prompt) = set.placeholder.as_deref().map(str::trim).filter(|p| !p.is_empty() && *p != self.prompt_of(&f.control)) {
             say_prompt(&mut to, prompt);
             if prompts(&f.control) && ControlKind::of(&f.control) != ControlKind::Picture {
+                if self.locked_in(f) {
+                    self.refused += 1;
+                    return false;
+                }
                 self.know_prompts();
                 content = Some(self.prompt_run(&to));
             }
         }
         if to.same_content(&f.control) {
-            return false;
-        }
-        if content.is_some() && self.locked_in(f) {
-            self.refused += 1;
             return false;
         }
         match content {
