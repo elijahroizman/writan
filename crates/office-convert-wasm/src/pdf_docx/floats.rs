@@ -15,7 +15,7 @@ pub(super) enum What {
     },
     /// A drawing of many lines of one color and thickness: where each goes from and to.
     Lines(Vec<[f64; 4]>, Rgb, f64),
-    /// Text turned so many degrees counterclockwise.
+    /// Text turned so many degrees clockwise.
     Turned(Vec<Piece>, f64),
 }
 
@@ -138,8 +138,11 @@ const NAMES: &str = concat!(
     r#"xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape""#,
 );
 
+/// In the unit drawings use. Places go up to twice Word's largest page, and it can't open a file
+/// where one is over 32 bits.
 fn emu(points: f64) -> i64 {
-    Emu::from_points(points).0
+    const MOST: f64 = 3168.0;
+    Emu::from_points(if points.is_finite() { points.clamp(-MOST, MOST) } else { 0.0 }).0
 }
 
 /// A line, box or text box in its place on the page, as Word writes one.
@@ -180,11 +183,25 @@ pub(super) fn shape(float: &Float, id: usize) -> Option<Element> {
             (float.b, shape, "1")
         }
         What::Turned(lines, angle) => {
-            let up = (45.0..135.0).contains(&angle.rem_euclid(360.0));
-            let vert = if up { "vert270" } else { "vert" };
+            // Text turned a quarter runs up (270) or down (90) its box. Turned otherwise, the box is.
+            let angle = angle.rem_euclid(360.0);
+            let (vert, rot) = match angle {
+                264.0..=276.0 => ("vert270", 0.0),
+                84.0..=96.0 => ("vert", 0.0),
+                _ => ("horz", angle),
+            };
             let size = lines.iter().map(|l| l.size).fold(1.0, f64::max);
             // A little longer than the text, so other fonts fit on its line.
-            let b = BBox { x: float.b.x - size * 0.1, y: float.b.y - size, w: float.b.w + size * 0.3, h: float.b.h + size * 2.0 };
+            let b = if rot == 0.0 {
+                BBox { x: float.b.x - size * 0.1, y: float.b.y - size, w: float.b.w + size * 0.3, h: float.b.h + size * 2.0 }
+            } else {
+                // As long as its longest line, from corner to corner of the box around that.
+                let long = lines.iter().map(|l| l.b.w.hypot(l.b.h)).fold(size, f64::max) + size * 2.0;
+                let high = size * 1.3 * lines.len() as f64;
+                let (x, y) = (float.b.x + float.b.w * 0.5, float.b.y + float.b.h * 0.5);
+                BBox { x: x - long * 0.5, y: y - high * 0.5, w: long, h: high }
+            };
+            let turn = if rot == 0.0 { String::new() } else { format!(r#" rot="{}""#, (rot * 60_000.0).round() as i64) };
             let mut text = String::new();
             for l in lines {
                 text.push_str(
@@ -207,10 +224,11 @@ pub(super) fn shape(float: &Float, id: usize) -> Option<Element> {
             }
             let shape = format!(
                 concat!(
-                    r#"<wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{}" cy="{}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#,
+                    r#"<wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm{}><a:off x="0" y="0"/><a:ext cx="{}" cy="{}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#,
                     r#"<a:noFill/><a:ln><a:noFill/></a:ln></wps:spPr><wps:txbx><w:txbxContent>{}</w:txbxContent></wps:txbx>"#,
                     r#"<wps:bodyPr rot="0" vert="{}" wrap="square" lIns="0" tIns="0" rIns="0" bIns="0" anchor="ctr" anchorCtr="0"/>"#
                 ),
+                turn,
                 emu(b.w),
                 emu(b.h),
                 text,

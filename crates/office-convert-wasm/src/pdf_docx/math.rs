@@ -570,11 +570,16 @@ impl Model {
         }
         let head: Vec<usize> = r.take(16)?.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b) as usize).collect();
         let [vocab, width, heads, enc, dec, tag_width, layers, _] = head[..] else { return None };
+        // A damaged file says anything.
+        let sound = (1..=512).contains(&width) && (1..=512).contains(&tag_width) && (1..=16).contains(&heads) && width % heads == 0;
+        if !sound || vocab < 3 || enc > 16 || dec == 0 || dec > 16 || layers > STEPS.len() {
+            return None;
+        }
         let mut text = || -> Option<String> {
             let n = u32::from_le_bytes(r.take(4)?.try_into().ok()?) as usize;
             String::from_utf8(r.take(n)?.to_vec()).ok()
         };
-        let chars = text()?.split('\n').enumerate().filter_map(|(i, c)| Some((c.chars().next()?, i + 2))).collect();
+        let chars = text()?.split('\n').enumerate().filter_map(|(i, c)| Some((c.chars().next()?, i + 2))).filter(|c| c.1 < vocab).collect();
         let codes = text()?;
         let slanted = codes.lines().filter_map(|l| l.strip_suffix("\ti\tx")).map(str::to_string).collect();
         let codes = codes
@@ -586,8 +591,11 @@ impl Model {
                 Some(((font.to_string(), code), (c, variant_of(&says[c.len_utf8()..]))))
             })
             .collect();
-        let joins =
-            text()?.lines().filter_map(|l| l.split_once('\t').and_then(|(a, b)| Some((a.chars().collect(), b.chars().next()?)))).collect();
+        let joins = text()?
+            .lines()
+            .filter_map(|l| l.split_once('\t').and_then(|(a, b)| Some((a.chars().collect::<Vec<char>>(), b.chars().next()?))))
+            .filter(|(a, _)| a.len() > 1)
+            .collect();
         let w = width;
         let model = Model {
             chars,
@@ -1212,17 +1220,21 @@ pub(super) struct Equation {
 /// Unicode's private characters that no font has.
 const FIRST: u32 = 0xF0000;
 
+/// How many formulas a document's text can hold. After that, they stay text.
+const MOST_EQUATIONS: usize = 0xFFFE;
+
 pub(super) fn stand_in(i: usize) -> char {
     char::from_u32(FIRST + i as u32).unwrap_or('\u{FFFD}')
 }
 
 pub(super) fn stands_for(c: char) -> Option<usize> {
-    (0xF0000..0xFFFFE).contains(&(c as u32)).then(|| (c as u32 - FIRST) as usize)
+    (FIRST..FIRST + MOST_EQUATIONS as u32).contains(&(c as u32)).then(|| (c as u32 - FIRST) as usize)
 }
 
 /// Finds the formulas of a page and puts a stand-in for each where its symbols were.
 pub(super) fn find(model: &Model, page: &mut PageIn, out: &mut Vec<Equation>) {
-    let Some(input) = page.glyphs.take() else { return };
+    // (No page of text has as much as this: it would take minutes to read.)
+    let Some(input) = page.glyphs.take().filter(|g| g.chars.len() <= 9 * 20_000 && page.rules.len() <= 10_000) else { return };
     let fonts: Vec<&str> = input.fonts.iter().map(String::as_str).collect();
     let looks: Vec<(bool, bool)> = fonts
         .iter()
@@ -1395,7 +1407,7 @@ pub(super) fn find(model: &Model, page: &mut PageIn, out: &mut Vec<Equation>) {
         let simple = own.iter().all(|g| g.plain && (g.char.is_ascii_digit() || matches!(g.char, '.' | ',' | '%' | '-')));
         let letter = own.len() == 1 && own[0].char.is_ascii_alphabetic() && matches!(own[0].variant, Some(Variant::Italic) | None);
         let word = own.len() >= 2 && own.iter().all(|g| g.plain && g.char.is_ascii_alphabetic());
-        if simple || word || letter && own[0].plain {
+        if simple || word || letter && own[0].plain || out.len() >= MOST_EQUATIONS {
             made.push(None);
             continue;
         }
@@ -1652,6 +1664,16 @@ mod tests {
         assert!(Model::read(&[0; 64]).is_none());
         let whole = include_bytes!("../../../../src/lib/mathModel.bin");
         assert!(Model::read(&whole[..whole.len() / 2]).is_none());
+        // Every size in it made nothing, or as much as it can be.
+        for at in (4..20).step_by(2) {
+            for damage in [0, u16::MAX] {
+                let mut bytes = whole.to_vec();
+                bytes[at..at + 2].copy_from_slice(&damage.to_le_bytes());
+                if let Some(model) = Model::read(&bytes) {
+                    model.tag(&[Glyph::default(); 3], &["CMR10"; 3]);
+                }
+            }
+        }
     }
 
     const LINES: &[&str] = &[

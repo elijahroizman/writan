@@ -4678,7 +4678,7 @@ try {
       const bytes = phase.result
       if (bytes.length < 1000 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) throw new Error('Expected a DOCX zip')
       // Whether this build has the network at all: main may not.
-      const has = performance.getEntriesByType('resource').some((r) => r.name.includes(model) && r.responseStatus === 200)
+      const has = performance.getEntriesByType('resource').some((r) => r.name.includes(model) && (r.responseStatus ?? 200) === 200)
       return { convertMs: phase.ms, outputBytes: bytes.length, mainThread: phase.mainThread, hasModel: has }
     }, { file: target ?? `${root}generated/${{ tableModel: 'normal-paper', mathModel: 'formulas' }[model] ?? 'dense-layout'}.pdf`, model })
     clearInterval(sampler)

@@ -111,6 +111,27 @@ try {
   assert.deepEqual(Object.keys(mathZip.files).filter((name) => name.startsWith('word/media/')), [], 'It has no pictures')
   console.log('PASS formulas become equations')
 
+  // A picture behind the whole page, an icon drawn on it and a few words: the words stay words.
+  const drawing = 'q 612 0 0 792 0 0 cm /Im Do Q 1 0 0 rg 100 700 m 100 712 124 712 124 700 c 124 688 100 688 100 700 c f 0 g BT /F 12 Tf 72 600 Td (Words over a picture) Tj ET'
+  const background = [
+    '%PDF-1.4',
+    '1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj',
+    '2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj',
+    '3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>/XObject<</Im 6 0 R>>>>>>endobj',
+    `4 0 obj<</Length ${drawing.length}>>stream\n${drawing}\nendstream endobj`,
+    '5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj',
+    '6 0 obj<</Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/ASCIIHexDecode/Length 3>>stream\nEE>\nendstream endobj',
+    'trailer<</Root 1 0 R>>',
+    '%%EOF',
+  ].join('\n')
+  const over = await page.evaluate(async (pdf) => {
+    const { pdfToDocx } = await window.__loadPdfOcrTestApi()
+    return Array.from(await pdfToDocx.pdfToDocx({ pdfBytes: new TextEncoder().encode(pdf), title: 'Background' }))
+  }, background)
+  const overXml = await (await JSZip.loadAsync(Buffer.from(over))).file('word/document.xml').async('string')
+  assert.match(text(overXml), /Words over a picture/, 'Words over a picture are words')
+  console.log('PASS words over a picture of the whole page stay words')
+
   assert.ok(!logs.some((line) => line.startsWith('[pageerror]')), logs.join('\n'))
   console.log('PASS PDF opens as an editable Word document, and a note exports to PDF and Word')
 } finally {

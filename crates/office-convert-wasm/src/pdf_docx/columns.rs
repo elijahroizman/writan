@@ -189,6 +189,9 @@ fn level(items: Vec<Item>, right: f64) -> Vec<Item> {
         }
         _ => None,
     };
+    if items.len() > 4000 {
+        return items;
+    }
     let mut taken = vec![false; items.len()];
     let mut rows: Vec<Vec<usize>> = Vec::new();
     for (i, item) in items.iter().enumerate() {
@@ -207,6 +210,11 @@ fn level(items: Vec<Item>, right: f64) -> Vec<Item> {
             rows.push(row);
         }
     }
+    // Lines that start at the same places in row after row are columns, each read down.
+    let second = |row: &Vec<usize>| items[row[1]].b.x;
+    let alike: Vec<usize> = rows.iter().map(|r| rows.iter().filter(|o| (second(o) - second(r)).abs() < 3.0).count()).collect();
+    let mut alike = alike.into_iter();
+    rows.retain(|_| alike.next().is_some_and(|n| n < 3));
     if rows.is_empty() {
         return items;
     }
@@ -281,6 +289,10 @@ impl Gutter {
 /// across it: however close together the columns are, their lines aren't one.
 pub(super) fn gutters(pieces: &[Piece]) -> Vec<Gutter> {
     const LEAST: usize = 8;
+    // Not in a drawing made of letters, of which there are more than a page has words.
+    if pieces.len() > 20_000 {
+        return Vec::new();
+    }
     let mut starts: Vec<&Piece> = pieces.iter().filter(|p| p.chars() >= 3).collect();
     starts.sort_by(|a, b| a.b.x.total_cmp(&b.b.x));
     let mut out = Vec::new();
@@ -371,6 +383,15 @@ pub(super) fn drop_caps(pieces: &mut Vec<Piece>, body: f64) {
         } else {
             i += 1;
         }
+    }
+}
+
+/// Makes a drop cap a letter of the line's text again.
+pub(super) fn put_back(line: &mut Piece) {
+    let Some(cap) = line.cap.take() else { return };
+    line.cut = 0.0;
+    if let Some(first) = line.spans.first_mut() {
+        first.text.insert_str(0, &cap.letter.text);
     }
 }
 

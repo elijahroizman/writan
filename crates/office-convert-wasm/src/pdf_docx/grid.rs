@@ -50,7 +50,8 @@ pub(super) fn words(piece: &Piece) -> Vec<Piece> {
                 continue;
             }
             if !open {
-                out.push(Piece { b: BBox { x: x0, w: 0.0, ..piece.b }, spans: Vec::new(), ..piece.clone() });
+                let cap = if out.is_empty() { piece.cap.clone() } else { None };
+                out.push(Piece { b: BBox { x: x0, w: 0.0, ..piece.b }, spans: Vec::new(), cap, ..piece.clone() });
                 open = true;
             }
             let word = out.last_mut().unwrap();
