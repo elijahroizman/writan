@@ -186,11 +186,14 @@ impl Color {
         let mut changes = self.transforms.iter().filter(|t| !t.kind.starts_with("alpha"));
         let by = match (changes.next(), changes.next()) {
             (None, _) => 0,
-            (Some(t), None) => t.value / 1000 - 100,
-            (Some(_), Some(t)) => t.value / 1000,
+            (Some(t), None) => (t.value + 500) / 1000 - 100,
+            (Some(_), Some(t)) => (t.value + 500) / 1000,
         };
-        let same = Color::shaded(name, by)?.transforms.iter().eq(self.transforms.iter().filter(|t| !t.kind.starts_with("alpha")));
-        same.then_some((name, by))
+        // (Word says how much in 255ths.)
+        let near = |a: &Transform, b: &Transform| a.kind == b.kind && (a.value - b.value).abs() <= 200;
+        let like = Color::shaded(name, by)?.transforms;
+        let mut own = self.transforms.iter().filter(|t| !t.kind.starts_with("alpha"));
+        (like.iter().all(|t| own.next().is_some_and(|o| near(t, o))) && own.next().is_none()).then_some((name, by))
     }
 
     /// Reads a DrawingML color element (`a:srgbClr`, `a:schemeClr`…), or `None` if `el` isn't one.
@@ -522,6 +525,36 @@ seagreen 2e8b57 seashell fff5ee sienna a0522d silver c0c0c0 skyblue 87ceeb slate
 slategrey 708090 snow fffafa springgreen 00ff7f steelblue 4682b4 tan d2b48c teal 008080 thistle d8bfd8 \
 tomato ff6347 turquoise 40e0d0 violet ee82ee wheat f5deb3 white ffffff whitesmoke f5f5f5 yellow ffff00 \
 yellowgreen 9acd32";
+
+/// How a color is said: `#RRGGBB`, or `#RRGGBBAA` for one that's partly clear. One of the theme's says which after
+/// that, and by how many percent it's lighter or darker: `#8FAADC@accent1+40`, `#2F5597@accent1-25`.
+pub fn say(color: &Color, shown: Rgba) -> String {
+    let alpha = (shown.alpha * 100.0).round();
+    let clear = if alpha < 100.0 { format!("{:02X}", (alpha * 255.0 / 100.0).round() as u8) } else { String::new() };
+    let of = color.shade().map_or_else(String::new, |(name, by)| if by == 0 { format!("@{name}") } else { format!("@{name}{by:+}") });
+    format!("#{}{clear}{of}", shown.rgb.hex())
+}
+
+/// The color [`say`] says, where the theme's name for one counts and not what it comes to.
+pub fn said(text: &str) -> Option<Color> {
+    let (plain, of) = text.split_once('@').map_or((text, None), |(plain, of)| (plain, Some(of)));
+    let digits = plain.strip_prefix('#').unwrap_or(plain);
+    let color = match of {
+        Some(of) => {
+            let (name, by) = of.split_at(of.find(['+', '-']).unwrap_or(of.len()));
+            Color::shaded(name, if by.is_empty() { 0 } else { by.parse().ok()? })?
+        }
+        None => Color::rgb(Rgb::parse(digits.get(..6)?)?),
+    };
+    match digits.get(6..) {
+        None | Some("") => Some(color),
+        Some(a) if a.len() == 2 => {
+            let percent = (u8::from_str_radix(a, 16).ok()? as f64 * 100.0 / 255.0).round() as i32;
+            Some(if percent < 100 { color.with("alpha", percent * 1000) } else { color })
+        }
+        _ => None,
+    }
+}
 
 #[cfg(test)]
 mod tests {

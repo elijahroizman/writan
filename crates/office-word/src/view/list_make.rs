@@ -14,7 +14,7 @@ use office_core::xml::{ns, Element, Node};
 use office_engine::pos::{self, Path};
 use serde::{Deserialize, Serialize};
 
-use super::resolve::paint_color;
+use super::resolve::{put_color, say_color, INK};
 use super::{StoryId, WordView};
 use crate::numbering::{definition, read_level, FORMATS};
 use crate::styles::{DEFINITION, LEVEL, OVERRIDE};
@@ -244,7 +244,9 @@ fn dress(lvl: &mut Element, set: &LevelDraft) {
     if let Some(color) = &set.color {
         rpr.clear(ns::W, &["color"]);
         if !color.is_empty() {
-            rpr.place(w("color", color), RPR);
+            let mut el = Element::new(ns::W, "color");
+            put_color(&mut el, "val", INK, color);
+            rpr.place(el, RPR);
         }
     }
     if rpr.elements().next().is_some() {
@@ -277,7 +279,7 @@ fn worn(lvl: Option<&Element>, bullet: bool, theme: &Theme) -> LevelDraft {
         size: Some(run.size.map_or(0, |s| s.half_points())),
         bold: run.bold,
         italic: run.italic,
-        color: Some(run.color.map_or_else(String::new, |c| paint_color(Some(theme), &c).rgb.hex())),
+        color: Some(run.color.map_or_else(String::new, |c| say_color(Some(theme), &c))),
         ..Default::default()
     }
 }

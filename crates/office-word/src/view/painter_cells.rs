@@ -1,7 +1,7 @@
 //! What the format painter does with table cells: a cell's shading, borders, margins and alignment, with
 //! what its table's style gives it, on other cells.
 
-use office_core::formats::docx::read_shading;
+use office_core::formats::docx::{read_shading, write_shading};
 use office_core::model::{Block, Cell, Origin, Table};
 use office_core::xml::{ns, Element, Node, XmlDoc};
 use office_engine::painter::{settle, Kind};
@@ -90,9 +90,7 @@ fn markup(cell: &Cell, theme: &office_core::drawing::Theme) -> Element {
     if pr.child(ns::W, "shd").and_then(read_shading) != cell.fill {
         pr.clear(ns::W, &["shd"]);
         if let Some(c) = &cell.fill {
-            let hex = c.resolve(&|n| theme.scheme_color(n)).rgb.hex();
-            let shd = Element::new(ns::W, "shd").with_attr(ns::W, "val", "clear").with_attr(ns::W, "color", "auto");
-            pr.place(shd.with_attr(ns::W, "fill", hex), TC_PR);
+            pr.place(write_shading(c, theme), TC_PR);
         }
     }
     pr

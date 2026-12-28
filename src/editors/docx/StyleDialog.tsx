@@ -5,7 +5,7 @@ import { AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, CaseUpper, Ital
 import { useMemo, useState } from 'react'
 import { Button, IconButton, Modal, NumberField, Segmented, SelectField, TextField } from '../../components/ui'
 import type { ParaIndents, StyleAnswer, StyleDraft, StyleLook, StyleOption, WordEngine } from '../../engine/word/engine'
-import { LINE_SPACINGS, useFontFamily } from '../../engine/word/react'
+import { LINE_SPACINGS, useFontFamily, useThemeColors } from '../../engine/word/react'
 import { ColorDots, TEXT_COLORS, Tools } from '../blocks'
 import { IndentFields, LetterSpacing } from './fields'
 import { sortStyles } from './StyleMenu'
@@ -27,6 +27,7 @@ const ALIGNMENTS = [
 
 export function StyleDialog({ editor, id, options, onClose }: { editor: WordEngine; id: string | null; options: StyleOption[]; onClose: () => void }) {
   const fonts = useFontFamily().options
+  const theme = useThemeColors()
   const [draft, setDraft] = useState<StyleDraft>(() => (id ? { id } : { name: freeName(options) }))
   const [taken, setTaken] = useState(false)
   // The engine says what the style would be like, with what it's based on filled in.
@@ -105,7 +106,7 @@ export function StyleDialog({ editor, id, options, onClose }: { editor: WordEngi
               </IconButton>
             ))}
           </Tools>
-          <ColorDots label="Text color" value={look.color} colors={TEXT_COLORS} onChange={(color) => set({ color })} />
+          <ColorDots label="Text color" value={look.color} colors={TEXT_COLORS} theme={theme} onChange={(color) => set({ color })} />
           <LetterSpacing value={look.spacing} onCommit={(spacing) => set({ spacing })} />
           {!character && (
             <>

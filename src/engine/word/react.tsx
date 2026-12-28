@@ -6,6 +6,7 @@ import type { ReactNode } from 'react'
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { CenterState } from '../../components/ui'
 import { pickImages } from '../../lib/platform'
+import type { ThemeColors } from '../../lib/themeColors'
 import { useEngineSelector } from '../selector'
 import type { ParaIndents, StyleOption, WordEngine, WordState } from './engine'
 import { WordEngine as Engine } from './engine'
@@ -427,6 +428,12 @@ const FIRST_PAGE = () => 1
 export function useWordSelector<T>(pick: (engine: WordEngine) => T, fallback: T): T {
   const { engine } = useCtx()
   return useEngineSelector(engine, pick, fallback)
+}
+
+/** The document's theme's colors to pick from. */
+export function useThemeColors(): ThemeColors {
+  const { engine } = useCtx()
+  return useMemo(() => (engine ? (JSON.parse(engine.doc.themeColors()) as ThemeColors) : []), [engine])
 }
 
 export function useEditorState<T>(pick: (s: { page: WordState['page'] | null; selection: number; image: WordState['image']; table: WordState['table']; mathTag: WordState['mathTag']; alt: WordState['alt']; decorates: boolean; drawing: boolean }) => T): T {

@@ -5,7 +5,7 @@ import { AlignCenter, AlignLeft, AlignRight, Bold, Italic, Square, SquareDashed 
 import { useMemo, useState } from 'react'
 import { Button, IconButton, Modal, NumberField, SelectField, TextField } from '../../components/ui'
 import type { StyleAnswer, TablePartLook, TableState, TableStyleDraft, TableStyleInfo, WordEngine } from '../../engine/word/engine'
-import { useFontFamily } from '../../engine/word/react'
+import { useFontFamily, useThemeColors } from '../../engine/word/react'
 import { ColorDots, TEXT_COLORS, Tools } from '../blocks'
 import { SIDES } from '../tableBorders'
 import { LINES } from './borderLines'
@@ -28,6 +28,7 @@ const ALIGNMENTS = [
 
 export function TableStyleDialog({ editor, id, names, on, onClose }: { editor: WordEngine; id: string | null; names: string[]; on: TableState['look']; onClose: () => void }) {
   const fonts = useFontFamily().options
+  const theme = useThemeColors()
   const [draft, setDraft] = useState<TableStyleDraft>(() => (id ? { id } : { name: freeName(names) }))
   const [part, setPart] = useState('wholeTable')
   const [taken, setTaken] = useState(false)
@@ -117,13 +118,13 @@ export function TableStyleDialog({ editor, id, names, on, onClose }: { editor: W
               ]}
               onChange={(v) => set({ valign: Number(v) })}
             />
-            <ColorDots label="Text color" value={look.color} colors={[...TEXT_COLORS.slice(0, 5), { hex: 'FFFFFF', name: 'White' }]} onChange={(color) => set({ color })}>
+            <ColorDots label="Text color" value={look.color} colors={[...TEXT_COLORS.slice(0, 5), { hex: 'FFFFFF', name: 'White' }]} theme={theme} onChange={(color) => set({ color })}>
               <IconButton label="Text’s own color" size="sm" disabled={!look.color} onClick={() => set({ color: '' })}>
                 <SquareDashed size={14} />
               </IconButton>
             </ColorDots>
             <span className="field-caption">Shading</span>
-            <ColorDots label="Shading" value={look.fill} colors={FILLS} onChange={(fill) => set({ fill })}>
+            <ColorDots label="Shading" value={look.fill} colors={FILLS} theme={theme} onChange={(fill) => set({ fill })}>
               <IconButton label="No shading" size="sm" disabled={look.fill === ''} onClick={() => set({ fill: '' })}>
                 <SquareDashed size={14} />
               </IconButton>
@@ -142,7 +143,7 @@ export function TableStyleDialog({ editor, id, names, on, onClose }: { editor: W
               <SelectField label="Line" value={line.line} options={LINES} onChange={(v) => draw({ line: v, size: Math.max(line.size, LINES.find((l) => l.value === v)?.size ?? 0) })} />
               <NumberField label={<span className="sr-label">Width in points</span>} value={line.size / 8} precision={2} step={0.25} min={0.25} max={12} onCommit={(v) => draw({ size: Math.round(v * 8) })} />
             </div>
-            <ColorDots label="Border color" value={line.color === 'auto' ? '000000' : line.color} colors={TEXT_COLORS} onChange={(color) => draw({ color })} />
+            <ColorDots label="Border color" value={line.color === 'auto' ? '000000' : line.color} colors={TEXT_COLORS} theme={theme} onChange={(color) => draw({ color })} />
           </div>
         </div>
         <div className="dialog-actions">

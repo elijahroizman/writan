@@ -2,7 +2,7 @@
 //! app this code loads on demand, once the page is about to need it (`on_demand`). Each command turns into
 //! steps ([`StyleStep`]) that need none of it to be undone, sent, merged and recovered.
 
-use office_core::drawing::{Color, Rgb};
+use office_core::drawing::said;
 use office_core::formats::docx::{patch_para_props, patch_run_props, read_para_props, read_run_props, val, PPR, RPR};
 use office_core::model::{Align, Inline, LineSpacing, Origin, ParaProps, Paragraph, Run, RunProps, Strike};
 use office_core::sort::sort_by;
@@ -180,7 +180,7 @@ impl WordView {
             underline: on(run.underline.as_ref().map(|u| u != "none")),
             strike: on(run.strike.map(|s| s != Strike::None)),
             small_caps: on(run.small_caps),
-            color: run.color.as_ref().map(|c| super::resolve::paint_color(self.doc.theme.as_ref(), c).rgb.hex()),
+            color: run.color.as_ref().map(|c| super::resolve::say_color(self.doc.theme.as_ref(), c)),
             spacing: run.spacing.map(Emu::twips).or((!character).then_some(0)),
             ..Default::default()
         };
@@ -249,7 +249,7 @@ impl WordView {
             (run.size, run.size_complex) = (set, set);
         }
         if let Some(color) = want.color.as_ref().filter(|c| Some(*c) != now.color.as_ref()) {
-            run.color = if Some(color) == inherited.color.as_ref() { None } else { Rgb::parse(color).map(Color::rgb) };
+            run.color = if Some(color) == inherited.color.as_ref() { None } else { said(color) };
         }
         if let Some(spacing) = want.spacing.filter(|s| Some(*s) != now.spacing) {
             run.spacing = (Some(spacing) != inherited.spacing).then(|| Emu::from_twips(spacing.clamp(-MOST_SPACING, MOST_SPACING)));
