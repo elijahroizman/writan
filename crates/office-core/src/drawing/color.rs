@@ -166,6 +166,33 @@ impl Color {
         self
     }
 
+    /// The theme's color `name`, lighter or darker (less than 0) by some percent, as Office's gallery of them writes it.
+    pub fn shaded(name: &str, by: i32) -> Option<Color> {
+        const NAMES: [&str; 4] = ["bg1", "tx1", "bg2", "tx2"];
+        if !(NAMES.contains(&name) || super::theme::SLOTS.contains(&name)) || !(-99..100).contains(&by) {
+            return None;
+        }
+        let color = Color::scheme(name);
+        Some(match by {
+            0 => color,
+            _ if by < 0 => color.with("lumMod", (100 + by) * 1000),
+            _ => color.with("lumMod", (100 - by) * 1000).with("lumOff", by * 1000),
+        })
+    }
+
+    /// What [`Color::shaded`] makes this one, but for how clear it is. `None` if it's not such a color.
+    pub fn shade(&self) -> Option<(&str, i32)> {
+        let ColorBase::Scheme { name } = &self.base else { return None };
+        let mut changes = self.transforms.iter().filter(|t| !t.kind.starts_with("alpha"));
+        let by = match (changes.next(), changes.next()) {
+            (None, _) => 0,
+            (Some(t), None) => t.value / 1000 - 100,
+            (Some(_), Some(t)) => t.value / 1000,
+        };
+        let same = Color::shaded(name, by)?.transforms.iter().eq(self.transforms.iter().filter(|t| !t.kind.starts_with("alpha")));
+        same.then_some((name, by))
+    }
+
     /// Reads a DrawingML color element (`a:srgbClr`, `a:schemeClr`…), or `None` if `el` isn't one.
     pub fn from_drawingml(el: &Element) -> Option<Color> {
         if !el.in_ns(ns::A) {
@@ -523,6 +550,9 @@ mod tests {
         .unwrap();
         let c = Color::from_drawingml(&el).unwrap();
         assert_eq!(c, Color::scheme("accent1").with("lumMod", 75_000).with("alpha", 50_000));
+        assert_eq!(c.shade(), Some(("accent1", -25)));
+        assert_eq!(Color::scheme("accent1").with("shade", 75_000).shade(), None);
+        assert_eq!(Color::scheme("phClr").shade(), None);
         let back = Color::from_drawingml(&c.to_drawingml()).unwrap();
         assert_eq!(back, c);
         let sys = parse_element(&format!(r#"<a:sysClr xmlns:a="{}" val="windowText" lastClr="111111"/>"#, ns::A)).unwrap();

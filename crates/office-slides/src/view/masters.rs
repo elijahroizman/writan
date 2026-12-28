@@ -90,6 +90,14 @@ impl SlidesView {
         own.or(self.doc.theme.as_ref())
     }
 
+    /// The theme's colors to pick from as the slide, layout or master at `index` shows them, in the order Office has them.
+    pub fn theme_colors(&self, index: usize) -> Vec<(&'static str, String)> {
+        let Some(slide) = self.slide(index) else { return Vec::new() };
+        let map = crate::SlideColorMap::new(&self.doc, slide);
+        const NAMES: [&str; 10] = ["bg1", "tx1", "bg2", "tx2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6"];
+        NAMES.map(|name| (name, map.resolve(&office_core::drawing::Color::scheme(name)).css())).into()
+    }
+
     fn change_theme(&mut self, index: usize, key: &str, value: &str) -> bool {
         let part = self.master_of(index).map(str::to_string).and_then(|m| theme_part(self.doc.package.as_ref()?, &m));
         let Some(part) = part else { return false };

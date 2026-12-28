@@ -1,7 +1,7 @@
 //! What's behind everything on a slide, a layout or a master: a color, a gradient, a pattern or a picture
 //! of its own (`p:bg`), or what it inherits. And whether the master's shapes show on it.
 
-use office_core::drawing::look::{fill_in, FillLook};
+use office_core::drawing::look::{fill_in, say, FillLook};
 use office_core::formats::common::{from_media_ref, media_ref, name_pictures};
 use office_core::model::Slide;
 use office_core::units::parse_bool;
@@ -99,9 +99,11 @@ impl SlidesView {
         let (layout, master) = self.art.chain(slide.layout.as_deref());
         let (bg, _) = super::draw::background_of(slide, layout, master);
         let paint = super::text::Paint::new(&self.doc, slide);
+        let themes = bg.and_then(|b| super::draw::theme_background(&paint, b));
+        let color = themes.map(|c| say(&c, paint.color(&c))).or_else(|| super::draw::background(&paint, bg));
         let fill = self.behind(slide).and_then(|(el, part)| self.reading(slide, part.as_deref(), |reader, _| FillLook::read(&el, reader)));
         let shows = root.and_then(|o| o.attr("showMasterSp")).and_then(parse_bool).unwrap_or(true);
-        Some(Behind { own, color: super::draw::background(&paint, bg), fill, master: shows })
+        Some(Behind { own, color, fill, master: shows })
     }
 }
 
