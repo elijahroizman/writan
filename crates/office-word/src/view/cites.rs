@@ -121,8 +121,9 @@ impl Citation {
         for (i, c) in self.cited.iter().enumerate() {
             out.push_str(&format!("{}{} ", if i > 0 { "\\m " } else { "" }, c.tag));
             for (switch, value) in [("p", &c.pages), ("v", &c.volume), ("f", &c.prefix), ("s", &c.suffix)] {
-                if !value.is_empty() {
-                    out.push_str(&format!("\\{switch} {} ", quoted(value)));
+                let value = quoted(value);
+                if !value.trim_matches(['"', ' ']).is_empty() {
+                    out.push_str(&format!("\\{switch} {value} "));
                 }
             }
             for (switch, on) in [("n", c.no_author), ("y", c.no_year), ("t", c.no_title)] {

@@ -281,6 +281,20 @@ fn citations_in_boxes_and_beside_text_are_told_apart() {
 }
 
 #[test]
+fn a_bibliography_without_a_title_goes_whole() {
+    let mut v = text();
+    assert!(act(&mut v, json!({ "do": "source", "source": baker() })));
+    let before = v.body().len();
+    v.set_selection(caret(1, 3));
+    assert!(act(&mut v, json!({ "do": "cite", "cited": [{ "tag": "Bak10", "pages": "\"" }] })));
+    assert_eq!(cites(&v)["citation"][0]["tag"], "Bak10");
+    assert!(act(&mut v, json!({ "do": "bibliography", "title": "" })));
+    let block = v.body().iter().position(|b| matches!(b, Block::Raw { .. })).unwrap();
+    assert!(v.remove_table(&mut FixedMeasurer::default(), block));
+    assert!(v.body().iter().all(|b| matches!(b, Block::Paragraph(_))) && v.body().len() <= before + 1);
+}
+
+#[test]
 fn what_cant_be_cited_changes_nothing() {
     let mut v = text();
     let before = saved(&mut v);
