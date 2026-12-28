@@ -1555,7 +1555,9 @@ impl SlidesView {
             let align = patch.align();
             let sel = self.sel.editing.as_ref().map(|e| e.sel.clone()).unwrap();
             if sel.is_collapsed() && align.is_none() {
-                let mut props = self.pending.clone().unwrap_or_default();
+                // What's typed next looks as the text there does, but for this.
+                let there = || pos::para(&self.editing_blocks(), &sel.focus.path).map(|p| text::typing_props(p, sel.focus.offset));
+                let mut props = self.pending.clone().or_else(there).unwrap_or_default();
                 patch.apply(&mut props);
                 self.pending = Some(props);
                 return;
@@ -1595,28 +1597,6 @@ impl SlidesView {
         });
     }
 
-    /// Applies text formatting to every cell, even while a cell is being edited.
-    pub fn table_text_style(&mut self, patch: &TextPatch) {
-        let ids = self.sel.frames.clone();
-        self.change_slide(self.sel.active, None, |s| {
-            for f in s.frames.iter_mut().filter(|f| ids.contains(&f.id) && matches!(f.content, FrameContent::Table { .. })) {
-                for_each_paragraph(f, &mut |q| {
-                    for r in q.runs_mut() {
-                        patch.apply(&mut r.props);
-                        if patch.color.is_some() {
-                            keep_link_color(r);
-                        }
-                    }
-                    let mark = q.mark.get_or_insert_with(Default::default);
-                    patch.apply(mark);
-                    if let Some(a) = patch.align() {
-                        q.props.align = Some(a);
-                    }
-                });
-            }
-        });
-    }
-
     /// The URL opened when a frame is clicked during a slideshow.
     pub fn set_link(&mut self, id: u32, url: Option<&str>) {
         let link = url.filter(|u| !u.is_empty()).map(|u| office_core::model::Link { url: Some(u.into()), ..Default::default() });
@@ -1641,8 +1621,8 @@ impl SlidesView {
         });
     }
 
-    /// Bullets (`bullet`) or numbers (`numbered`) on the selected frames' paragraphs, or off when
-    /// they already have them.
+    /// Bullets (`bullet`) or numbers (`numbered`) on the selected frames' paragraphs, or the ones selected in a
+    /// table, or off when they already have them.
     pub fn toggle_bullets(&mut self, kind: &str) {
         let ids = self.sel.frames.clone();
         let editing = self.sel.editing.clone();
@@ -1659,7 +1639,16 @@ impl SlidesView {
             let styles: Vec<Vec<Element>> = s.frames.iter().map(styles).collect();
             for (f, styles) in s.frames.iter_mut().zip(&styles).filter(|(f, _)| targets.contains(&f.id)) {
                 let mut all_on = true;
-                for_each_paragraph(f, &mut |q| {
+                let each = |f: &mut Frame, cb: &mut dyn FnMut(&mut Paragraph)| match (&f.content, &editing) {
+                    (FrameContent::Table { .. }, Some(e)) => with_frame_blocks(f, |blocks| {
+                        let (from, to) = e.sel.ordered();
+                        for path in pos::paras_between(blocks, &from.path, &to.path) {
+                            pos::para_mut(blocks, &path).into_iter().for_each(&mut *cb);
+                        }
+                    }),
+                    _ => for_each_paragraph(f, cb),
+                };
+                each(f, &mut |q| {
                     let level = LVL_NAMES[q.props.level.unwrap_or(0).min(8) as usize];
                     let own = q.origin.get().and_then(|o| o.child(ns::A, "pPr"));
                     let said = own.into_iter().chain(styles.iter().filter_map(|l| l.child(ns::A, level)));
@@ -1667,7 +1656,7 @@ impl SlidesView {
                     let mark = said.flat_map(|p| p.elements()).find(|e| marks.contains(&e.local.as_str()));
                     all_on &= mark.is_some_and(|m| m.local.as_str() == if numbered { "buAutoNum" } else { "buChar" });
                 });
-                for_each_paragraph(f, &mut |q| set_bullet(q, if all_on { None } else { Some(numbered) }));
+                each(f, &mut |q| set_bullet(q, if all_on { None } else { Some(numbered) }));
             }
         });
     }
@@ -3567,6 +3556,7 @@ impl flow::Resolver for TableText<'_> {
                 None,
                 (path, width),
                 &mut self.equations,
+                super::table_style::above(self.table, path),
             )),
             flow::Keep::default(),
         )
