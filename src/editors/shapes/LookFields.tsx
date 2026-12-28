@@ -3,23 +3,24 @@
 import { Image as ImageIcon, Trash2 } from 'lucide-react'
 import { useRef, useState, type ReactNode } from 'react'
 import { Button, ColorField, IconButton, NumberField, SelectField, Switch } from '../../components/ui'
+import type { ThemeColors } from '../../lib/themeColors'
 import type { EffectsLook, FillLook, GradientLook, HeadLook, LineLook, PictureLook, TileLook } from '../../engine/looks'
 import { Act, ActGrid, BlockRow } from '../blocks'
 import { across, asSolidAs, DASHES, FROM, GRADIENTS, HEADS, HEAD_SIZES, mainColor, newGradient, opacityOf, PATTERNS, presetOf, REFLECTIONS, SHADOWS, withOpacity } from './looks'
 import './looks.css'
 
 /** A color and how solid it is. */
-function Tint({ hex, label, onChange }: { hex: string; label: string; onChange: (hex: string) => void }) {
+function Tint({ hex, label, theme, onChange }: { hex: string; label: string; theme?: ThemeColors; onChange: (hex: string) => void }) {
   return (
     <div className="ed-pair end-wide tint">
-      <ColorField value={hex.slice(0, 7)} label={label} onChange={(to) => onChange(asSolidAs(hex, to))} />
+      <ColorField value={hex} label={label} theme={theme} onChange={(to) => onChange(asSolidAs(hex, to))} />
       <NumberField label="Opacity" suffix="%" value={opacityOf(hex)} min={0} max={100} onCommit={(v) => onChange(withOpacity(hex, v))} />
     </div>
   )
 }
 
 /** A gradient's colors along it: click to add one, drag to move it, and Delete to take it away. */
-function GradientStops({ look, onChange }: { look: GradientLook; onChange: (look: GradientLook) => void }) {
+function GradientStops({ look, theme, onChange }: { look: GradientLook; theme?: ThemeColors; onChange: (look: GradientLook) => void }) {
   const bar = useRef<HTMLDivElement>(null)
   const [picked, setPicked] = useState(0)
   const [moving, setMoving] = useState<number | null>(null)
@@ -58,7 +59,7 @@ function GradientStops({ look, onChange }: { look: GradientLook; onChange: (look
             key={i}
             type="button"
             className={`stop ${i === at ? 'on' : ''}`}
-            aria-label={`Color ${i + 1}, ${color} at ${pos}%`}
+            aria-label={`Color ${i + 1}, ${color.slice(0, 7)} at ${pos}%`}
             aria-pressed={i === at}
             style={{ left: `${i === at && moving !== null ? moving : pos}%`, background: color.slice(0, 7) }}
             onPointerDown={(e) => {
@@ -81,7 +82,7 @@ function GradientStops({ look, onChange }: { look: GradientLook; onChange: (look
           />
         ))}
       </div>
-      <Tint hex={hex} label="Color" onChange={(to) => change([place, to])} />
+      <Tint hex={hex} label="Color" theme={theme} onChange={(to) => change([place, to])} />
       <div className="ed-pair with-button">
         <NumberField label="Position" suffix="%" value={moving ?? place} min={0} max={100} onCommit={(v) => change([v, hex])} />
         <IconButton label="Remove color" disabled={look.stops.length <= 2} onClick={remove}>
@@ -92,10 +93,10 @@ function GradientStops({ look, onChange }: { look: GradientLook; onChange: (look
   )
 }
 
-function GradientFields({ look, onChange }: { look: GradientLook; onChange: (look: GradientLook) => void }) {
+function GradientFields({ look, theme, onChange }: { look: GradientLook; theme?: ThemeColors; onChange: (look: GradientLook) => void }) {
   return (
     <>
-      <GradientStops look={look} onChange={onChange} />
+      <GradientStops look={look} theme={theme} onChange={onChange} />
       <div className="ed-pair">
         <SelectField value={look.path ?? 'linear'} options={GRADIENTS} onChange={(kind) => onChange({ ...look, path: kind === 'linear' ? undefined : (kind as GradientLook['path']), from: 'center' })} />
         {!look.path && <NumberField label="∠" suffix="°" value={look.angle} onCommit={(angle) => onChange({ ...look, angle: ((angle % 360) + 360) % 360 })} />}
@@ -139,9 +140,9 @@ const KINDS = [
 
 /**
  * A fill of any kind. `kinds` leaves out those there's no control for, whose name shows for one that has it, `accent` and `plain` are colors to start with, and `pickPicture`
- * asks for a picture and gives its media id. `swatches` goes under a plain color.
+ * asks for a picture and gives its media id. `theme` has the document's colors to offer, and `swatches` goes under a plain color.
  */
-export function FillFields({ label, look, onChange, kinds, placeholder = 'Mixed', accent, plain = '#FFFFFF', shown, pickPicture, onReset, swatches }: {
+export function FillFields({ label, look, onChange, kinds, placeholder = 'Mixed', accent, plain = '#FFFFFF', shown, theme, pickPicture, onReset, swatches }: {
   label: string
   look: FillLook | null
   onChange: (look: FillLook) => void
@@ -151,6 +152,7 @@ export function FillFields({ label, look, onChange, kinds, placeholder = 'Mixed'
   plain?: string
   /** The color it has though it isn't its own, such as a slide's from its layout. */
   shown?: string | null
+  theme?: ThemeColors
   pickPicture?: () => Promise<string | null>
   /** Gives it back what it would have without a fill of its own, or null when it hasn't one. Without this there's no button for it. */
   onReset?: (() => void) | null
@@ -200,16 +202,16 @@ export function FillFields({ label, look, onChange, kinds, placeholder = 'Mixed'
           </Button>
         )}
       </div>
-      {!choosing && look?.kind === 'color' && <Tint hex={look.hex} label={`${label} color`} onChange={(hex) => set({ kind: 'color', hex })} />}
-      {!choosing && !look && <ColorField value={color} label={`${label} color`} onChange={pickColor} />}
-      {(kind === 'color' || kind === 'none' || !kind) && swatches?.(color?.slice(0, 7) ?? null, pickColor)}
-      {shows('gradient') && look?.kind === 'gradient' && <GradientFields look={look} onChange={set} />}
+      {!choosing && look?.kind === 'color' && <Tint hex={look.hex} label={`${label} color`} theme={theme} onChange={(hex) => set({ kind: 'color', hex })} />}
+      {!choosing && !look && <ColorField value={color} label={`${label} color`} theme={theme} onChange={pickColor} />}
+      {(kind === 'color' || kind === 'none' || !kind) && swatches?.(color, pickColor)}
+      {shows('gradient') && look?.kind === 'gradient' && <GradientFields look={look} theme={theme} onChange={set} />}
       {!choosing && look?.kind === 'pattern' && (
         <>
           <SelectField value={look.preset} options={PATTERNS} onChange={(preset) => set({ ...look, preset })} />
           <div className="ed-pair">
-            <ColorField value={look.fore.slice(0, 7)} label="Lines" onChange={(hex) => set({ ...look, fore: asSolidAs(look.fore, hex) })} />
-            <ColorField value={look.back.slice(0, 7)} label="Behind them" onChange={(hex) => set({ ...look, back: asSolidAs(look.back, hex) })} />
+            <ColorField value={look.fore} label="Lines" theme={theme} onChange={(hex) => set({ ...look, fore: asSolidAs(look.fore, hex) })} />
+            <ColorField value={look.back} label="Behind them" theme={theme} onChange={(hex) => set({ ...look, back: asSolidAs(look.back, hex) })} />
           </div>
         </>
       )}
@@ -229,7 +231,7 @@ export function FillFields({ label, look, onChange, kinds, placeholder = 'Mixed'
 }
 
 /** A line: its color, width and dashes, and with `ends`, its arrowheads. */
-export function LineFields({ look, ends, accent, onChange }: { look: LineLook | null; ends: boolean; accent: string; onChange: (patch: Partial<LineLook>) => void }) {
+export function LineFields({ look, ends, accent, theme, onChange }: { look: LineLook | null; ends: boolean; accent: string; theme?: ThemeColors; onChange: (patch: Partial<LineLook>) => void }) {
   const head = (which: 'start' | 'end', label: string) => {
     const now = look?.[which]
     const set = (patch: Partial<HeadLook>) => onChange({ [which]: { kind: 'none', width: 'med', length: 'med', ...now, ...patch } })
@@ -251,7 +253,7 @@ export function LineFields({ look, ends, accent, onChange }: { look: LineLook | 
   }
   return (
     <>
-      <FillFields label="Line" look={look?.fill ?? null} kinds={['none', 'color']} accent={accent} onChange={(fill) => onChange({ fill })} />
+      <FillFields label="Line" look={look?.fill ?? null} kinds={['none', 'color']} accent={accent} theme={theme} onChange={(fill) => onChange({ fill })} />
       {look?.fill.kind !== 'none' && (
         <>
           <div className="ed-pair">
@@ -267,7 +269,7 @@ export function LineFields({ look, ends, accent, onChange }: { look: LineLook | 
 }
 
 /** A shape's shadow, reflection, glow and soft edges. */
-export function EffectFields({ look, accent, onChange }: { look: EffectsLook | null; accent: string; onChange: (patch: Partial<EffectsLook>) => void }) {
+export function EffectFields({ look, accent, theme, onChange }: { look: EffectsLook | null; accent: string; theme?: ThemeColors; onChange: (patch: Partial<EffectsLook>) => void }) {
   const { shadow, reflection, glow, soft } = look ?? { shadow: null, reflection: null, glow: null, soft: null }
   const NONE = { value: 'none', label: 'None' }
   const named = (presets: { label: string }[]) => [NONE, ...presets.map(({ label }) => ({ value: label, label }))]
@@ -284,7 +286,7 @@ export function EffectFields({ look, accent, onChange }: { look: EffectsLook | n
       />
       {shadow && (
         <>
-          <Tint hex={shadow.color} label="Shadow color" onChange={(color) => onChange({ shadow: { ...shadow, color } })} />
+          <Tint hex={shadow.color} label="Shadow color" theme={theme} onChange={(color) => onChange({ shadow: { ...shadow, color } })} />
           <div className="ed-pair">
             {points('Blur', shadow.blur, (blur) => onChange({ shadow: { ...shadow, blur } }))}
             {points('Distance', shadow.distance, (distance) => onChange({ shadow: { ...shadow, distance } }))}
@@ -311,7 +313,7 @@ export function EffectFields({ look, accent, onChange }: { look: EffectsLook | n
         {points('Glow', look && (glow?.size ?? 0), (size) => onChange({ glow: size ? { color: glow?.color ?? withOpacity(accent, 40), size } : null }))}
         {points('Soft edges', look && (soft ?? 0), (size) => onChange({ soft: size || null }))}
       </div>
-      {glow && <Tint hex={glow.color} label="Glow color" onChange={(color) => onChange({ glow: { ...glow, color } })} />}
+      {glow && <Tint hex={glow.color} label="Glow color" theme={theme} onChange={(color) => onChange({ glow: { ...glow, color } })} />}
     </>
   )
 }

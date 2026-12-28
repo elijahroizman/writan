@@ -1,5 +1,6 @@
 // What a shape is filled with, its line and its effects, as the engines give and take them (`drawing::look` in
-// Rust). Colors are `#RRGGBB`, or `#RRGGBBAA` when they're partly clear, sizes points and shares percent.
+// Rust). Colors are `#RRGGBB`, or `#RRGGBBAA` when they're partly clear, with the theme's name for them after that
+// (`lib/themeColors.ts`). Sizes are points and shares percent.
 
 export interface GradientLook {
   kind: 'gradient'
