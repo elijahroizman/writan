@@ -933,6 +933,36 @@ impl SheetsView {
         self.change_cells(sheet, &[at], |v, at| v.put_typed(sheet, at, &input, true));
     }
 
+    /// Puts in text whose parts can look different, which stays text even if it looks like a number.
+    pub fn set_runs(&mut self, sheet: usize, at: CellRef, runs: &[super::rich::TextRun]) {
+        let input: String = runs.iter().map(|r| r.text.as_str()).collect();
+        let csv = self.kind == office_core::model::Kind::Csv;
+        let value = super::rich::value(runs).filter(|_| !csv && !input.starts_with('=') && !input.trim().is_empty());
+        self.change_cells(sheet, &[at], |v, at| {
+            let Some(s) = v.sheets_mut().get_mut(sheet) else { return };
+            let cell = new_cell(s, at);
+            match &value {
+                Some(value) => {
+                    cell.value = value.clone();
+                    cell.formula = None;
+                    cell.origin = Default::default();
+                    cell.spilled = Default::default();
+                }
+                None => {
+                    // The parts it had aren't to be found in the new text.
+                    cell.value = Value::Empty;
+                    v.put_input(sheet, at, &input);
+                }
+            }
+        });
+    }
+
+    /// How a cell's text looks, for changing it.
+    pub fn cell_text(&self, sheet: usize, at: CellRef) -> super::rich::CellText {
+        let cell = self.sheets().get(sheet).and_then(|s| s.cell(at)).filter(|c| !crate::cell_has_formula(c) && !c.spilled.yes());
+        super::rich::read(&self.doc, &format_of(&self.doc, sheet, at).font, cell.map(|c| &c.value))
+    }
+
     /// Why typing `input` into the cell at `at`, or changing its text to that `in_place`, would be
     /// refused by its data validation. Formulas aren't checked: their results are only known once
     /// they're in.
