@@ -1286,7 +1286,7 @@ impl WordView {
 
     /// Shift-Enter: a line break in the paragraph.
     pub fn line_break(&mut self) {
-        if self.selected_floating().is_some() {
+        if self.held_drawing().is_some() {
             return;
         }
         let sel = self.sel.clone();
@@ -1911,6 +1911,10 @@ impl WordView {
     }
 
     pub fn cut(&mut self) -> (String, String) {
+        // (A copy is of the whole group, so what's picked in it stays.)
+        if self.held_drawing().is_some() && !self.picked_in.is_empty() {
+            return self.copy();
+        }
         if let Some(id) = self.selected_floating() {
             let out = self.copy();
             self.delete_drawing(id);

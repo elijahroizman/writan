@@ -16,7 +16,7 @@ use office_engine::measure::Measurer;
 use office_engine::para::Ctx;
 use office_engine::pos::{self, Path, Pos, Selection};
 
-use super::drawing_edit::{at_mut, each_relation, places_in, relation_id, sum, DrawingId, Place};
+use super::drawing_edit::{at_mut, each_relation, member_of, places_in, relation_id, sum, DrawingId, Place};
 use super::drawings::{self, Shapes};
 use super::{hit_flow, DrawingBox, DrawingKind, Overlay, StoryId, WordView};
 
@@ -38,6 +38,8 @@ pub struct OpenBox {
     /// The id of the paragraph its anchor is in, and of its drawing there.
     para: Option<String>,
     name: Option<String>,
+    /// Which shape of a group it's in.
+    member: Option<String>,
     content: Element,
     /// Its text changed: a shape that fits its text is to be made to.
     fit: bool,
@@ -214,6 +216,15 @@ impl WordView {
         Some(text[from..shape].to_vec())
     }
 
+    /// The name of the shape in a group that a box's text is in.
+    fn member_with(&self, place: &BoxPlace) -> Option<String> {
+        let inside = self.box_inside(place).filter(|i| !i.is_empty())?;
+        let Inline::Raw { xml } = pos::para(self.blocks(place.story), &place.id.path)?.content.get(place.id.inline)? else { return None };
+        let drawing = at_ref(xml, &places_in(xml).get(place.id.nth)?.at)?;
+        let content = drawing.path(ns::A, &["graphic", "graphicData"])?.elements().next()?;
+        Some(member_of(at_ref(content, &inside)?))
+    }
+
     /// What the file calls the drawing a box is in.
     fn drawing_id_of(&self, place: &BoxPlace) -> Option<String> {
         let Inline::Raw { xml } = pos::para(self.blocks(place.story), &place.id.path)?.content.get(place.id.inline)? else { return None };
@@ -234,7 +245,8 @@ impl WordView {
         }
         let para = pos::para(self.blocks(place.story), &place.id.path).and_then(super::history::para_id).map(str::to_string);
         let name = self.drawing_id_of(&place);
-        self.open = Some(OpenBox { n, place, blocks, para, name, content, fit: false });
+        let member = self.member_with(&place);
+        self.open = Some(OpenBox { n, place, blocks, para, name, member, content, fit: false });
         true
     }
 
@@ -326,6 +338,19 @@ impl WordView {
             let there = (0..count).map(|inline| BoxPlace { id: DrawingId { inline, ..place.id.clone() }, ..place.clone() });
             place = there.into_iter().find(|p| same(self, p)).unwrap_or(place);
         }
+        // And which shape of a group: one before it can be gone. When its own is, there's nothing to go on typing in.
+        let member = open.member.clone();
+        if member.is_some() && self.member_with(&place) != member {
+            let texts = (0..).map(|text| BoxPlace { text, ..place.clone() }).take_while(|p| self.box_markup(p).is_some());
+            match texts.into_iter().find(|p| self.member_with(p) == member) {
+                Some(p) => place = p,
+                None => {
+                    self.leave_box(false);
+                    return self.picked_in.clear();
+                }
+            }
+        }
+        let Some(open) = &self.open else { return };
         if place == open.place && self.box_markup(&place) == Some(&open.content) {
             return;
         }

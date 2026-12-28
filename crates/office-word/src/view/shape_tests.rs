@@ -278,6 +278,15 @@ fn a_shape_in_a_group_is_picked_changed_and_deleted() {
     let (left, right) = xml.split_once("name=\"Right\"").unwrap();
     assert!(left.contains("Mine") && right.contains(">In<") && !right.contains("Mine"), "{xml}");
 
+    // In one that's mirrored, what was at its right is at its left.
+    let (mut v, mut host) = open(&group(0).replacen(r#"<a:xfrm rot="0">"#, r#"<a:xfrm flipH="1">"#, 1));
+    v.click(&mut host, 0, 120.0, 120.0, false, 1);
+    assert!(v.pick_inside(&mut host, 0, 120.0, 120.0));
+    let one = frame(&mut v).unwrap();
+    assert_eq!((one.1 - whole.1, one.5), (10.0, 270.0));
+    v.delete_forward(false);
+    assert!(!body(&mut v).contains("name=\"Right\""));
+
     // In a group that's turned, a point is looked for where it's drawn.
     let (mut v, mut host) = open(&group(90));
     v.click(&mut host, 0, 196.0, 60.0, false, 1);
@@ -502,4 +511,30 @@ fn a_group_shows_its_effects() {
     let before = shown(&mut v, &mut host);
     assert!(act(&mut v, json!({ "do": "looks", "patch": { "effects": { "glow": { "color": "#FF0000", "size": 8.0 } } } })));
     assert_ne!(shown(&mut v, &mut host), before);
+}
+
+#[test]
+fn typing_in_a_group_stops_when_someone_else_deletes_that_shape() {
+    let (a, b) = (
+        r#"<wps:cNvPr id="100" name="Left"/>"#,
+        r#"<wps:txbx><w:txbxContent><w:p><w:r><w:t>In</w:t></w:r></w:p></w:txbxContent></wps:txbx>"#,
+    );
+    let source = group(0);
+    let (head, rest) = source.split_once(a).unwrap();
+    let both = head.to_string() + a + &rest.replacen("<wps:bodyPr/>", &(b.replace("In", "Mine") + "<wps:bodyPr/>"), 1);
+    let bytes = doc(&both, "<w:p/>");
+    for (typed, taken) in [(0, 0), (1, 0)] {
+        let mut room = TestRoom::from_views((0..2).map(|_| WordView::open(&bytes).unwrap()).collect());
+        for v in &mut room.views {
+            v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 3) });
+            v.pick_anchored(0);
+        }
+        assert!(act(&mut room.views[0], json!({ "do": "pick", "part": typed })) && act(&mut room.views[0], json!({ "do": "text" })));
+        assert!(act(&mut room.views[1], json!({ "do": "pick", "part": taken })));
+        room.views[1].delete_forward(false);
+        room.sync();
+        assert_eq!(room.views[0].editing_box(), typed != taken);
+        room.views[0].insert_text("x");
+        assert_eq!(body(&mut room.views[0]).contains(">Inx<"), typed != taken);
+    }
 }

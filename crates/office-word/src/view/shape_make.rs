@@ -248,7 +248,8 @@ fn effects_after(props: &Element, patch: &Value, reader: &Reader) -> Option<Elem
 /// The outline text goes around closely, in shares of the drawing (21600 across and down): the shape's own, or
 /// the box a picture is in.
 fn polygon(content: &Element, (w, h): (f64, f64)) -> Element {
-    let own = preset(content).filter(|p| *p != "rect").and_then(|p| geometry::preset(p, w, h, &[]));
+    let own = props(content).and_then(|p| p.child(ns::A, "prstGeom").or(p.child(ns::A, "custGeom")));
+    let own = own.filter(|_| preset(content) != Some("rect")).and_then(|g| geometry::of(g, w, h));
     let path = own.and_then(|g| Some(points(&g.paths.first()?.d))).filter(|p| p.len() > 2);
     let points: Vec<(f64, f64)> = path.map_or_else(
         || vec![(0.0, 0.0), (0.0, 21600.0), (21600.0, 21600.0), (21600.0, 0.0)],
@@ -357,15 +358,15 @@ fn wrap_of(drawing: &Element) -> Wrap {
     }
 }
 
-/// Whether someone drew what text goes around.
-fn drawn_around(anchor: &Element) -> bool {
-    let around = anchor.elements().find(|e| wraps(e)).and_then(|w| w.child(ns::WP, "wrapPolygon"));
-    around.is_some_and(|p| matches!(p.attr("edited"), Some("1" | "true" | "on")))
+/// How big a drawing is, in pixels.
+fn size_of(drawing: &Element) -> (f64, f64) {
+    let extent = drawing.child(ns::WP, "extent");
+    let size = |k: &str| extent.and_then(|e| e.attr(k)).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 9525.0;
+    (size("cx"), size("cy"))
 }
 
 /// Sets how text goes around an anchored drawing.
 fn set_wrapping(anchor: &mut Element, to: Wrap, side: &str) {
-    let size = |k: &str| anchor.child(ns::WP, "extent").and_then(|e| e.attr(k)).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 9525.0;
     let name = match to {
         Wrap::Square => "wrapSquare",
         Wrap::Tight => "wrapTight",
@@ -378,11 +379,10 @@ fn set_wrapping(anchor: &mut Element, to: Wrap, side: &str) {
         wrap.set_attr("", "wrapText", side);
     }
     if matches!(to, Wrap::Tight | Wrap::Through) {
-        // One it has already, which can follow what's in a picture, is kept. A shape's is its outline as it is now.
+        // One it has already, which can follow what's in a picture, is kept.
         let content = content_at(anchor).and_then(|p| at(anchor, &p));
-        let keeps = drawn_around(anchor) || content.is_none_or(|c| c.local != "wsp");
-        let had = anchor.elements().find(|e| wraps(e)).and_then(|w| w.child(ns::WP, "wrapPolygon")).filter(|_| keeps).cloned();
-        let made = || content.map(|c| polygon(c, (size("cx"), size("cy"))));
+        let had = anchor.elements().find(|e| wraps(e)).and_then(|w| w.child(ns::WP, "wrapPolygon")).cloned();
+        let made = || content.map(|c| polygon(c, size_of(anchor)));
         wrap.children.extend(had.or_else(made).map(Node::Element));
     }
     anchor.set_attr("", "behindDoc", if to == Wrap::Behind { "1" } else { "0" });
@@ -516,7 +516,7 @@ impl WordView {
             ShapeDraft::Wrap { to, side } => self.set_wrap(host, *to, side.as_deref()),
             ShapeDraft::Looks { patch } => self.set_shape_looks(patch),
             ShapeDraft::Insert { preset, square, ends } => self.insert_shape(host, preset.as_deref(), *square, ends.unwrap_or_default()),
-            ShapeDraft::Change { preset } => self.change_preset(host, preset),
+            ShapeDraft::Change { preset } => self.change_preset(preset),
             ShapeDraft::Text => self.go_to_text(),
             ShapeDraft::Pick { part } => self.pick_part(*part),
         };
@@ -691,7 +691,7 @@ impl WordView {
         })
     }
 
-    fn change_preset(&mut self, host: &mut dyn Measurer, to: &str) -> Option<()> {
+    fn change_preset(&mut self, to: &str) -> Option<()> {
         geometry::preset(to, 100.0, 100.0, &[])?;
         self.edit_shape(|_, shape| {
             if shape.local != "wsp" || is_line(shape) {
@@ -705,10 +705,17 @@ impl WordView {
         })?;
         // Text that goes closely around it goes around the new outline, unless someone drew their own.
         let target = self.shape_target()?;
-        let (drawing, _) = self.target_shape(&target)?;
-        let wrap = wrap_of(drawing);
-        if matches!(wrap, Wrap::Tight | Wrap::Through) && target.inside.is_empty() && !drawn_around(drawing) {
-            self.set_wrap(host, wrap, None)?;
+        if !target.inside.is_empty() {
+            return Some(());
+        }
+        let mut xml = self.drawing_xml(target.story, &target.id)?.clone();
+        let place = places_in(&xml).into_iter().nth(target.id.nth)?.at;
+        let drawing = at_mut(&mut xml, &place)?;
+        let around = content_at(drawing).and_then(|p| at(drawing, &p)).map(|c| polygon(c, size_of(drawing)))?;
+        let old = drawing.elements_mut().find(|e| wraps(e)).and_then(|w| w.child_mut(ns::WP, "wrapPolygon"));
+        if let Some(old) = old.filter(|p| !matches!(p.attr("edited"), Some("1" | "true" | "on"))) {
+            *old = around;
+            self.change_shape(&target, xml);
         }
         Some(())
     }
