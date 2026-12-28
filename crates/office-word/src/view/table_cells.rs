@@ -591,6 +591,7 @@ impl WordView {
                         let mut cell =
                             Cell { blocks: blank(), fill: p.cell.fill.clone(), origin: p.cell.origin.clone(), ..Default::default() };
                         // (Of a column that's being put in or taken out, the new cell is part too.)
+                        office_core::formats::docx::controls::put_around(&mut cell, Vec::new());
                         change_props(&mut cell, |pr| {
                             pr.clear(ns::W, &["cellMerge", "tcPrChange", "vMerge"]);
                             if pr.child(ns::W, "tcW").is_none() {
@@ -618,6 +619,7 @@ impl WordView {
             let own_row = t.rows[at].origin.get().and_then(|o| o.path(ns::W, &["trPr", "ins"])).is_some();
             let (leads, there) = (starts.contains(&at), at < r + tall && !own_row);
             let mut plain = row[i].cell.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "tc"));
+            office_core::formats::docx::controls::bare(&mut plain);
             plain.child_or_insert(ns::W, "tcPr").clear(ns::W, &["cellIns", "cellDel", "cellMerge", "tcPrChange", "vMerge", "gridSpan"]);
             let fill = row[i].cell.fill.clone();
             let mut cut: Vec<Part> = Vec::with_capacity(cols);

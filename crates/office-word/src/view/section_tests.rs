@@ -993,8 +993,8 @@ fn accepting_and_rejecting_leaves_a_paragraph_where_word_needs_one() {
         (&["One", "ins:end:", "T", "End"], "x", false, "pOne [px] pEnd"),
         (&["T", "ins:end:", "T", "End"], "x", false, "[px] [px] pEnd"),
         // The same before a content control, whose text can't be joined to either.
-        (&["del:end:One", "C", "End"], "x", true, "pOne raw pEnd"),
-        (&["ins:end:One", "C", "End"], "x", false, "pOne raw pEnd"),
+        (&["del:end:One", "C", "End"], "x", true, "pOne pin pEnd"),
+        (&["ins:end:One", "C", "End"], "x", false, "pOne pin pEnd"),
         // Not when it's the only paragraph a cell has.
         (&["One", "T", "End"], "ins:/T", false, "pOne [p [p]] pEnd"),
     ] {

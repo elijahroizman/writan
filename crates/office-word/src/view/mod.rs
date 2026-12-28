@@ -10,6 +10,9 @@ mod cites;
 mod collab;
 mod commands;
 mod comments;
+mod control_edit;
+mod control_make;
+mod controls;
 mod drawing_edit;
 mod drawings;
 pub mod extras;
@@ -68,10 +71,14 @@ use crate::sections::Section;
 use crate::{word, StoryKind, Words};
 pub(crate) use commands::same_block;
 pub use commands::{image_size, BorderScope, LinkedCell, Move, TableEdge, TableOp, Toggle, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
+pub use control_make::{ControlDraft, ControlInfo, ControlSettings};
+pub(crate) use controls::{own_prompt, same_controls};
+pub use controls::{ControlKind, ControlState};
 pub use drawing_edit::{DrawingBox, DrawingId, DrawingKind};
 use extras::Extras;
 pub use fields::FieldsUpdated;
 pub use list_make::{LevelDraft, ListDraft, ListLook};
+pub(crate) use office_engine::Fnv;
 pub use para_make::{ParaFormat, Side, TabStop};
 pub use refs::RefDraft;
 use resolve::{emu_px, PageFields, WordResolver};
@@ -398,6 +405,10 @@ pub struct WordView {
     pub(crate) blocks_put_in: u64,
     /// The body was handed out for changing and no change was recorded: lay it all out again.
     pub(crate) unrecorded: bool,
+    /// A control is being filled or changed by a command for that, which its locks don't stop.
+    filling: bool,
+    /// How many edits weren't made because something in the document doesn't allow them.
+    refused: u32,
     /// Which list each paragraph is in, by its markup, style and level (see `body_labels`).
     pub(crate) list_memo: ListMemo,
     /// Each body paragraph's list and level at the last layout.
@@ -879,6 +890,9 @@ pub struct Overlay {
     /// selection are as if it weren't.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turned: Option<(f64, f64, f64, f64, f64)>,
+    /// The content control the caret is in: a box for each of its lines, or one a page for one around paragraphs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub control: Vec<(usize, f64, f64, f64, f64)>,
     /// Marked text: (page, x, y, width, height, set, id).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<(usize, f64, f64, f64, f64, String, String)>,
@@ -886,6 +900,22 @@ pub struct Overlay {
     /// For focus mode, which dims the others.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub paragraph: Vec<(usize, f64, f64, f64, f64)>,
+}
+
+/// The box around all of some boxes, for each page they're on.
+fn one_a_page(boxes: Vec<(usize, f64, f64, f64, f64)>) -> Vec<(usize, f64, f64, f64, f64)> {
+    let mut out: Vec<(usize, f64, f64, f64, f64)> = Vec::new();
+    for (page, x, y, w, h) in boxes {
+        match out.iter_mut().find(|b| b.0 == page) {
+            Some(b) => {
+                let (x1, y1) = ((b.1 + b.3).max(x + w), (b.2 + b.4).max(y + h));
+                (b.1, b.2) = (b.1.min(x), b.2.min(y));
+                (b.3, b.4) = (x1 - b.1, y1 - b.2);
+            }
+            None => out.push((page, x, y, w, h)),
+        }
+    }
+    out
 }
 
 fn no_width(w: &f64) -> bool {
@@ -976,6 +1006,8 @@ impl WordView {
             cut_at_caret: false,
             blocks_put_in: 0,
             unrecorded: false,
+            filling: false,
+            refused: 0,
             list_memo: HashMap::new(),
             last_lists: Vec::new(),
             labels_ready: false,
@@ -2374,6 +2406,7 @@ impl WordView {
         if let Some(img) = self.selected_image_box(host) {
             out.image = Some(img);
         }
+        let control = self.control_shown();
         let WordView { doc, sections, pages, measure, styles, sel, .. } = self;
         let blocks: &[Block] = match &doc.body {
             Body::Flow { blocks } => blocks,
@@ -2443,14 +2476,11 @@ impl WordView {
         let len = pos::para(blocks, &sel.focus.path).map(text::len).unwrap_or(0);
         let mut lines = Vec::new();
         rects_for(&mut ctx, &Pos::new(sel.focus.path.clone(), 0), &Pos::new(sel.focus.path.clone(), len), true, &mut lines);
-        for (page, x, y, w, h) in lines {
-            match out.paragraph.iter_mut().find(|b| b.0 == page) {
-                Some(b) => {
-                    let (x1, y1) = ((b.1 + b.3).max(x + w), (b.2 + b.4).max(y + h));
-                    (b.1, b.2) = (b.1.min(x), b.2.min(y));
-                    (b.3, b.4) = (x1 - b.1, y1 - b.2);
-                }
-                None => out.paragraph.push((page, x, y, w, h)),
+        out.paragraph = one_a_page(lines);
+        if let Some((range, whole)) = control {
+            rects_for(&mut ctx, &range.anchor, &range.focus, true, &mut out.control);
+            if whole {
+                out.control = one_a_page(std::mem::take(&mut out.control));
             }
         }
         if out.image.is_none() {
@@ -3491,6 +3521,8 @@ mod cells_tests;
 mod cites_tests;
 #[cfg(test)]
 mod columns_tests;
+#[cfg(test)]
+mod control_tests;
 #[cfg(test)]
 mod drawing_edit_tests;
 #[cfg(test)]

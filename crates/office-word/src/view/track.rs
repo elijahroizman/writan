@@ -24,6 +24,9 @@ const ANONYMOUS: &str = "Author";
 
 /// Markup that marks a place rather than holding content: kept where text is marked deleted.
 fn is_marker(xml: &Element) -> bool {
+    if office_core::formats::docx::controls::is_mark(xml) {
+        return true;
+    }
     if xml.is(ns::W, "r") && (xml.child(ns::W, "footnoteRef").is_some() || xml.child(ns::W, "endnoteRef").is_some()) {
         return true;
     }

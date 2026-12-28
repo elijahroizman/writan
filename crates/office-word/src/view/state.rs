@@ -82,6 +82,11 @@ pub struct WordState {
     pub unsigned: bool,
     /// Tracked changes show with their marks (not as the text would be with them accepted).
     pub markup: bool,
+    /// The content control the caret is in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub control: Option<super::ControlState>,
+    /// Goes up when an edit isn't made because what it's in doesn't allow it.
+    pub refused: u32,
 }
 
 /// A paragraph's indents and spacing in twentieths of a point, as Word's Paragraph dialog has them.
@@ -267,6 +272,8 @@ impl WordView {
             tracking: self.tracking(),
             unsigned: !self.unsigned.borrow().is_empty(),
             markup: self.markup_shown(),
+            control: self.control_state(),
+            refused: self.refused(),
             ..Default::default()
         };
         let Some(p) = pos::para(blocks, &from.path) else { return st };
@@ -328,7 +335,8 @@ impl WordView {
             .and_then(|s| s.parse().ok())
             .or_else(|| runs[0].size.is_none().then_some(20));
         st.spacing = same(&|r| Some(r.spacing.map_or(0, Emu::twips).to_string())).and_then(|s| s.parse().ok());
-        st.text_style = same(&|r| r.style.clone()).filter(|id| word(&self.doc).is_some_and(|w| w.styles.get(id).is_some()));
+        st.text_style = same(&|r| r.style.clone())
+            .filter(|id| id != super::controls::PROMPT_STYLE && word(&self.doc).is_some_and(|w| w.styles.get(id).is_some()));
         st.styles_version = self.styles_version;
         st.color = same(&|r| r.color.as_ref().map(|c| super::resolve::paint_color(self.doc.theme.as_ref(), c).rgb.hex()));
         st.highlight = same(&|r| {

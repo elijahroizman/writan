@@ -155,11 +155,11 @@ fn an_edited_control_lets_go_of_its_data() {
     assert_eq!((left(0), left(1)), (2, 0));
 }
 
-/// What the model doesn't read about a tracked change stays while nobody touches the cell.
+/// What the model doesn't read about a tracked change stays while nobody touches a cell in a control with others.
 #[test]
 fn an_untouched_control_is_saved_as_it_was() {
     let ins = r#"<w:tc><w:p w:rsidR="1"><w:ins w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z" w15:x="keep"><w:r><w:t>one</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>two</w:t></w:r></w:ins></w:p></w:tc>"#;
-    let row = format!("<w:tr>{}{}</w:tr>", tc("plain"), sdt(ins));
+    let row = format!("<w:tr>{}{}</w:tr>", tc("plain"), sdt(&(ins.to_string() + &tc("beside"))));
     let control = |t: &Element| t.descendant(ns::W, "sdt").unwrap().to_xml_string();
     let same = control(&edited(&row, |t| t.rows[0].cells[0].blocks = vec![Block::Paragraph(Paragraph::text("typed"))]));
     assert!(same.contains("keep") && same.matches("<w:ins ").count() == 1, "{same}");

@@ -4,7 +4,7 @@
 
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { MenuEntry } from '../../components/ui'
-import { PopoverMenu } from '../../components/ui'
+import { IconButton, PopoverMenu } from '../../components/ui'
 import { shrinkPicture } from '../../lib/pictures'
 import { missingPicture, pasteFailed } from '../../lib/pastePicture'
 import { isMac, openExternal, showError, showMessage } from '../../lib/platform'
@@ -13,7 +13,7 @@ import { spellingMenu } from '../../lib/spelling'
 import { dimming, useFocus } from '../../state/focus'
 import { PeerCaret, PeerSelection, together } from '../../collab/cursors'
 import { tabEngines, usePlaces } from '../../collab/state'
-import { History } from 'lucide-react'
+import { ChevronDown, History } from 'lucide-react'
 import { describeChange, lastChange } from '../../lib/partHistory'
 import { showPartHistory } from '../../state/partHistory'
 import { useSettings } from '../../state/settings'
@@ -425,6 +425,8 @@ export function Pages({ engine, zoom, scroller }: Props) {
       return
     }
     run({ cmd: 'click', page: at.page, x: at.x, y: at.y, extend: e.shiftKey, count: e.detail }, false)
+    const box = engine.state.control?.kind === 'checkBox' && !e.shiftKey && engine.overlay.control?.find((r) => r[0] === at.page && at.x >= r[1] && at.x <= r[1] + r[3] && at.y >= r[2] && at.y <= r[2] + r[4])
+    if (box) return void engine.toggleCheckBox().catch(() => {})
     drag.current = { page: at.page }
   }
   // A line between a table's columns being dragged, to change how wide they are.
@@ -799,6 +801,9 @@ export function Pages({ engine, zoom, scroller }: Props) {
   // A caret is as wide as its CSS says; in turned text it lies across, that thick.
   const caretStyle = ([page, x, y, h]: readonly [number, number, number, number], w?: number) =>
     w ? { ...place(page, x, y, w, 0), height: 2, marginLeft: 0, marginTop: -1 } : { ...place(page, x, y, 0, h), width: undefined }
+  // The button that opens a list's choices, or the day of a date, at the end of its last line.
+  const last = overlay.control?.at(-1)
+  const picks = !!engine.state.control && !engine.state.control.locked && ['dropDown', 'comboBox', 'date'].includes(engine.state.control.kind)
   const frame = drawing ? drawing : overlay.drawing ? { page: overlay.drawing[0], box: boxOf(overlay.drawing) } : null
   // Focus mode's dimming: every page veiled but for a band across the caret's paragraph (an empty
   // paragraph has no text boxes, so the caret's line). Shown by CSS only while dimming is on.
@@ -855,6 +860,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
           const active = style.activeId !== undefined && style.activeId === m[6]
           return <div key={`m${k}`} className="wp-mark" style={{ ...place(m[0], m[1], m[2], m[3], m[4]), background: active ? (style.activeColor ?? style.color) : style.color }} />
         })}
+        {overlay.control?.map((r, k) => <div key={`c${k}`} className="wp-control" style={place(r[0], r[1], r[2], r[3], r[4])} />)}
         {/* A selected picture shows only its frame and handles, as in a presentation. Its line's
             selection band would reach above the picture by the line's spacing. */}
         {!overlay.image &&
@@ -878,6 +884,20 @@ export function Pages({ engine, zoom, scroller }: Props) {
           <div ref={caretRef} className="wp-caret" style={caretStyle(overlay.caret, overlay.caretW)} />
         )}
       </div>
+      {picks && last && sizes[last[0]] && (
+        <div className="wp-control-open" style={{ ...place(last[0], last[1] + last[3], last[2], 0, last[4]), width: undefined, height: undefined }} onMouseDown={(e) => (e.preventDefault(), e.stopPropagation())}>
+          <IconButton
+            size="sm"
+            label={engine.state.control!.kind === 'date' ? 'Pick a date' : 'Choices'}
+            onClick={(e) => {
+              const { left, bottom } = e.currentTarget.getBoundingClientRect()
+              engine.openControl?.({ x: left, y: bottom + 4 })
+            }}
+          >
+            <ChevronDown size={14} />
+          </IconButton>
+        </div>
+      )}
       {edge && sizes[edge.page] && <div className="wp-table-edge" style={place(edge.page, edge.x + (edge.rtl ? -edge.by : edge.by), edge.top, 0, edge.bottom - edge.top)} />}
       {overlay.image && sizes[overlay.image[0]] && (
         <div className="wp-image-frame" style={place(overlay.image[0], overlay.image[1], overlay.image[2], overlay.image[3], overlay.image[4])}>
