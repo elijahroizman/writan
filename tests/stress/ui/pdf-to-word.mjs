@@ -150,11 +150,12 @@ try {
   // Labels of a drawing that are painted over or cut off, and one drawn again on top.
   const label = (x, y, said) => `BT 0 g /F 12 Tf ${x} ${y} Td (${said}) Tj ET`
   const cover = (x, y) => `0.8 0.9 1 rg ${x} ${y} 120 20 re f`
-  const drawing = `0.8 0.9 1 rg 60 300 m 300 560 l 500 300 l h f${squares} ${label(200, 330, 'Shown')} ${label(200, 360, 'Secret')} ${cover(195, 355)} q 0 0 5 5 re W n ${label(200, 390, 'Private')} Q ${label(200, 420, 'Twice')} ${cover(195, 415)} ${label(200, 420, 'Twice')}`
+  const drawing = `0.8 0.9 1 rg 60 300 m 300 560 l 500 300 l h f${squares} ${label(200, 330, 'Shown')} ${label(200, 360, 'Secret')} ${cover(195, 355)} q 0 0 5 5 re W n ${label(200, 390, 'Private')} Q ${label(200, 420, 'Twice')} ${cover(195, 415)} ${label(200, 420, 'Twice')} ${label(200, 450, 'Old')} ${cover(195, 445)} ${label(200, 450, 'New')} ${label(200, 480, 'Struck')} q 10 0 0 10 0 0 cm 0 G 2 w 19 48.4 m 26 48.4 l S Q q 190 505 m 340 505 l 340 508 l 195 508 l 195 530 l 190 530 l h W n ${label(200, 512, 'Corner')} Q`
   const labels = await convertPage(`${drawing}${words(720, 'A page with a drawing on it, and some words over that')}`)
   assert.match(labels, /Shown/)
   assert.match(labels, /Twice/)
-  assert.doesNotMatch(labels, /Secret|Private/, 'What’s hidden in a drawing stays so')
+  assert.match(labels, /New/)
+  assert.doesNotMatch(labels, /Secret|Private|Old|Struck|Corner/, 'What’s hidden in a drawing stays so')
   // Words that can't be seen, over a shape and over a logo.
   const secret = `${words(700, 'Seen')} BT 3 Tr /F 12 Tf 72 300 Td (Secret) Tj ET`
   assert.doesNotMatch(await convertPage(`0.8 0.9 1 rg 0 0 m 612 0 l 0 700 l h f${secret}`), /Secret/)
@@ -185,6 +186,8 @@ try {
   const answer = await stale('/FT/Tx/Ff 1/F 4/V(Secret)', 'Visible answer')
   assert.match(answer, /Visible answer/, 'And what it’s drawn with, over what the file says is in it')
   assert.doesNotMatch(answer, /Secret/)
+  const written = await stale('/FT/Tx/F 4/V(Jane)', 'John) Tj ET 1 g 0 0 200 30 re f 0 g BT /F 12 Tf 4 10 Td (Jane')
+  assert.doesNotMatch(written, /John/, 'An answer written over isn’t there')
   console.log('PASS form fields say what the page shows')
 
   const look = (drawing) => `8 0 obj<</Type/XObject/Subtype/Form/BBox[0 0 220 60]/Resources<</Font<</F 5 0 R>>/ExtGState<</Clear<</ca 0>>>>>>/Length ${drawing.length}>>stream\n${drawing}\nendstream endobj`
