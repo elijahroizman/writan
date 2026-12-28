@@ -29,9 +29,10 @@ pub mod kind {
     pub const PERSON: &str = "person";
     pub const AUTHORS: &str = "authors";
 
-    /// The full transitional URI for a type.
+    /// The full transitional URI for a type. Microsoft's own, which are given in full, stay as they are.
     pub fn uri(kind: &str) -> String {
         match kind {
+            _ if kind.contains(':') => kind.into(),
             CORE_PROPERTIES => "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties".into(),
             THUMBNAIL => "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail".into(),
             THREADED_COMMENT | PERSON => format!("http://schemas.microsoft.com/office/2017/10/relationships/{kind}"),
@@ -52,9 +53,9 @@ pub struct Relationship {
 }
 
 impl Relationship {
-    /// Whether this relationship has type `kind` (one of [`kind`]'s constants).
+    /// Whether this relationship has type `kind` (one of [`kind`]'s constants, or one in full).
     pub fn is(&self, kind: &str) -> bool {
-        self.rel_type.rsplit('/').next() == Some(kind)
+        self.rel_type == kind || self.rel_type.rsplit('/').next() == Some(kind)
     }
 }
 

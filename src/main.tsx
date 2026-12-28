@@ -55,6 +55,7 @@ if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) {
     __ai: { useAi, useAgentsStatus },
     __analytics: { useAnalytics, setAnalytics, flushAnalytics, track, defaultAnalyticsOn },
     __updates: { useUpdate, setUpdateChannel },
+    __writeRecovery: async () => (await import('./lib/recovery')).flushRecovery(),
     __loadFrontendAgentTestApi: () => import('./collab/agents/frontend'),
     __loadAgentCheckTestApi: () => import('./collab/agents/check'),
     __loadPdfOcrTestApi: async () => {

@@ -675,11 +675,34 @@ impl SheetsView {
     }
 
     pub fn recovery_take(&mut self) -> collab::JournalTake {
-        collab::journal_take(self)
+        // Writing relates the workbook's parts anew, and leaves out those nothing needed: a change to those, or
+        // that brings them back, doesn't fit a copy that was written.
+        let anew = |s: &CStep| match s {
+            CStep::Part { name, .. } => name.ends_with(".rels") || name.starts_with("xl/worksheets/"),
+            CStep::InsertSheet { sheet, .. } => sheet.part.is_some(),
+            CStep::Charts { before, after, .. } => brings_back(before, after),
+            CStep::Sheet { before, after, .. } => brings_back(&before.charts, &after.charts),
+            CStep::Book { before, after, .. } => {
+                after.len() > before.len() || before.iter().zip(after).any(|(was, is)| brings_back(&was.charts, &is.charts))
+            }
+            _ => false,
+        };
+        if let Some(j) = self.journal.as_mut().filter(|j| self.written && j.steps().iter().any(anew)) {
+            j.invalidate();
+        }
+        self.whole = self.written;
+        let mut taken = collab::journal_take(self);
+        if let (true, collab::JournalTake::Delta(op)) = (std::mem::take(&mut self.whole), &mut taken) {
+            op["whole"] = json!(true);
+        }
+        taken
     }
 
     pub fn recovery_apply(&mut self, op: &Value) -> bool {
-        if !collab::journal_apply(self, op) {
+        self.rewritten = op["whole"] == true;
+        let done = collab::journal_apply(self, op);
+        self.rewritten = false;
+        if !done {
             return false;
         }
         self.others_changed = true;
@@ -688,6 +711,20 @@ impl SheetsView {
         self.recalculate();
         self.changed(None);
         true
+    }
+
+    /// Whether what a step replaces is `now`'s, which `check` tells.
+    fn is_as(&self, check: &str, now: impl FnOnce() -> String) -> bool {
+        self.rewritten || now() == check
+    }
+
+    /// `new` for sending, in place of `old`.
+    fn content<O: Serialize + ?Sized, N: Serialize + ?Sized>(&self, old: &O, new: &N) -> Value {
+        if self.whole {
+            send_content(&(), new)
+        } else {
+            send_content(old, new)
+        }
     }
 
     /// Notes steps made here for sending, when shared, and for local crash recovery.
@@ -1447,7 +1484,7 @@ impl SheetsView {
         }
         // Every cell must still be what the step replaced before any of them changes.
         let checks: Vec<&str> = sent.iter().map(|e| e[1].as_str()).collect::<Option<_>>()?;
-        let is = |i: usize, c: Option<&SheetCell>| fingerprint(&self.checked(c)) == checks[i];
+        let is = |i: usize, c: Option<&SheetCell>| self.is_as(checks[i], || fingerprint(&self.checked(c)));
         let live = self.sheets().get(sheet)?;
         let mut was: Vec<Option<Option<SheetCell>>> =
             now.iter().enumerate().map(|(i, c)| Some(live.cell(c.0)).filter(|l| is(i, *l)).map(crate::spill::own)).collect();
@@ -1523,7 +1560,7 @@ impl SheetsView {
             after_size: None,
         };
         let check = step["before"].as_str()?;
-        let is = |v: &SheetsView, s: &CStep| matches!(s, CStep::SheetMeta { before_origin, before_size, .. } if v.sheet_meta_fingerprint(before_origin, *before_size) == check || v.old_sheet_meta_fingerprint(before_origin, *before_size) == check);
+        let is = |v: &SheetsView, s: &CStep| matches!(s, CStep::SheetMeta { before_origin, before_size, .. } if v.is_as(check, || v.sheet_meta_fingerprint(before_origin, *before_size)) || v.old_sheet_meta_fingerprint(before_origin, *before_size) == check);
         self.take_markup(made, since, after, is, |v, mut was| {
             let CStep::SheetMeta { before_origin, after_origin, before_size, after_size, .. } = &mut was else { return None };
             let old = SentSheetMeta { size: *before_size, origin: v.sent_origin(before_origin) };
@@ -1607,7 +1644,7 @@ impl SheetsView {
                 let live = row_markup(&self.sheets()[to], row);
                 let id = live.as_ref().map(Origin::id);
                 if last.as_ref().is_none_or(|l| l.0 != id) {
-                    let fits = self.row_origin_fingerprint(live.as_ref()) == check;
+                    let fits = self.is_as(check, || self.row_origin_fingerprint(live.as_ref()));
                     last = Some((id, if fits { Some(self.real_row_after(&live, &run[3])?) } else { None }));
                 }
                 let after = match last.as_ref().and_then(|l| l.1.clone()) {
@@ -1704,7 +1741,7 @@ impl SheetsView {
             return None;
         }
         let current = self.sheets().get(index)?;
-        if fingerprint(&self.checked_sheet_struct(current)) != step["before"].as_str()? {
+        if !self.is_as(step["before"].as_str()?, || fingerprint(&self.checked_sheet_struct(current))) {
             return None;
         }
         let removed = self.sheets_mut().remove(index);
@@ -1815,7 +1852,7 @@ impl SheetsView {
         }
         // It holds the whole sheet, as it was before others changed it.
         let was = self.before_others(since, index)?;
-        if fingerprint(&self.checked_sheet(&was)) != step["before"].as_str()? {
+        if !self.is_as(step["before"].as_str()?, || fingerprint(&self.checked_sheet(&was))) {
             return None;
         }
         let sent: SentSheet = take_content(&self.sent_sheet(&was), &step["after"])?;
@@ -1888,7 +1925,7 @@ impl SheetsView {
 
     /// Whether `live` is what a step sent without its content was made on, when it says.
     fn checks(&self, live: &[Sheet], step: &Value) -> bool {
-        step["check"].as_str().is_none_or(|c| c == self.sheets_fingerprint(live))
+        step["check"].as_str().is_none_or(|c| self.is_as(c, || self.sheets_fingerprint(live)))
     }
 
     /// Whether `s` moves a table that's on the sheet `after` a step but not `before` it. Deleting all of a table
@@ -2073,7 +2110,7 @@ impl SheetsView {
             return self.checks(self.sheets(), step).then(|| self.take_shift(sent_shifts(step)?, step, true, since))?;
         }
         let before = self.sheets().to_vec();
-        if fingerprint(&self.checked_sheets(&before)) != step["before"].as_str()? {
+        if !self.is_as(step["before"].as_str()?, || fingerprint(&self.checked_sheets(&before))) {
             return None;
         }
         let sent: Vec<SentSheet> = take_content(&self.sent_sheets(&before), &step["after"])?;
@@ -2090,7 +2127,7 @@ impl SheetsView {
     fn take_charts(&mut self, step: &Value, since: &[(bool, &CStep)], after: Option<&[Moved]>) -> Option<CStep> {
         let made = CStep::Charts { sheet: step["sheet"].as_u64()? as usize, before: Vec::new(), after: Vec::new() };
         let check = step["before"].as_str()?;
-        let is = |_: &SheetsView, s: &CStep| matches!(s, CStep::Charts { before, .. } if fingerprint(before) == check);
+        let is = |v: &SheetsView, s: &CStep| matches!(s, CStep::Charts { before, .. } if v.is_as(check, || fingerprint(before)));
         self.take_markup(made, since, after, is, |_, mut was| {
             let CStep::Charts { before, after, .. } = &mut was else { return None };
             *after = take_content(before, &step["after"])?;
@@ -2139,7 +2176,8 @@ impl SheetsView {
 
     fn take_names(&mut self, step: &Value, since: &[(bool, &CStep)], after: Option<&[Moved]>) -> Option<CStep> {
         let check = step["before"].as_str()?;
-        let is = |_: &SheetsView, s: &CStep| matches!(s, CStep::Names { before, .. } if fingerprint(&sent_names(before)) == check);
+        let is =
+            |v: &SheetsView, s: &CStep| matches!(s, CStep::Names { before, .. } if v.is_as(check, || fingerprint(&sent_names(before))));
         self.take_markup(self.names_step(), since, after, is, |_, mut was| {
             let CStep::Names { before, after } = &mut was else { return None };
             let sent: SentNames = take_content(&sent_names(before), &step["after"])?;
@@ -2161,7 +2199,8 @@ impl SheetsView {
         let pkg = self.doc.package.as_ref()?;
         let before = if pkg.has(&name) { pkg.part(&name).ok()?.to_vec() } else { Vec::new() };
         let check = step["before"].as_str()?;
-        let is = |part: &[u8]| fingerprint(&collab::base64(part)) == check;
+        let rewritten = self.rewritten;
+        let is = |part: &[u8]| rewritten || fingerprint(&collab::base64(part)) == check;
         let mut after = collab::unbase64(step["after"].as_str()?)?;
         if name.starts_with(comments::NOTE_PICTURES) && (after.is_empty() || before == after) {
             // Named by what's in it, so someone else's note brought the same one.
@@ -2246,6 +2285,12 @@ impl SheetsView {
         let fits = was.to_bytes() == live && filtered(&after) == filtered(&table(made)?);
         Some(after.to_bytes()).filter(|after| fits && *after != live)
     }
+}
+
+/// Whether `after` has a chart of the file's that `before` doesn't.
+fn brings_back(before: &[Chart], after: &[Chart]) -> bool {
+    let part = |c: &Chart| c.source.as_ref().map(|s| s.part.clone());
+    after.iter().filter_map(part).any(|p| !before.iter().any(|c| part(c).as_ref() == Some(&p)))
 }
 
 fn is_table(part: &[u8]) -> bool {
@@ -3453,7 +3498,7 @@ impl Shared for SheetsView {
                 "cells": cells.iter().map(|(at, old, new)| {
                     let check = fingerprint(&self.checked(old.as_ref()));
                     let old = old.as_ref().map(|c| self.sent_cell(c));
-                    json!([at, check, send_content(&old, &new.as_ref().map(|c| self.sent_cell(c)))])
+                    json!([at, check, self.content(&old, &new.as_ref().map(|c| self.sent_cell(c)))])
                 }).collect::<Vec<_>>(),
             }),
             CStep::SheetMeta { sheet, before_origin, after_origin, before_size, after_size } => {
@@ -3465,7 +3510,7 @@ impl Shared for SheetsView {
                     "k": "sheetMeta",
                     "sheet": sheet,
                     "before": self.sheet_meta_fingerprint(before_origin, *before_size),
-                    "after": send_content(&old, &new),
+                    "after": self.content(&old, &new),
                 })
             }
             CStep::Rows { sheet, rows } => {
@@ -3479,7 +3524,7 @@ impl Shared for SheetsView {
                         None => {
                             let old = before.as_ref().map(|o| SentRowOrigin { origin: self.sent_row(o) });
                             let new = after.as_ref().map(|o| SentRowOrigin { origin: self.sent_row(o) });
-                            (self.row_origin_fingerprint(before.as_ref()), send_content(&old, &new))
+                            (self.row_origin_fingerprint(before.as_ref()), self.content(&old, &new))
                         }
                     };
                     last = Some(ids);
@@ -3538,20 +3583,20 @@ impl Shared for SheetsView {
                 "moved": moved.as_ref().filter(|_| shift.is_none()),
                 "sheet": sheet,
                 "before": fingerprint(&self.checked_sheet(before)),
-                "after": send_content(&self.sent_sheet(before), &self.sent_sheet(after)),
+                "after": self.content(&self.sent_sheet(before), &self.sent_sheet(after)),
             }),
             CStep::Book { before, after, shift, moved, .. } => json!({
                 "k": "book",
                 "shift": shift,
                 "moved": moved.as_ref().filter(|_| shift.is_none()),
                 "before": fingerprint(&self.checked_sheets(before)),
-                "after": send_content(&self.sent_sheets(before), &self.sent_sheets(after)),
+                "after": self.content(&self.sent_sheets(before), &self.sent_sheets(after)),
             }),
             CStep::Charts { sheet, before, after } => json!({
                 "k": "charts",
                 "sheet": sheet,
                 "before": fingerprint(before),
-                "after": send_content(before, after),
+                "after": self.content(before, after),
             }),
             CStep::ChartRefs { sheet, moves } => json!({ "k": "chartRefs", "sheet": sheet, "moves": moves }),
             CStep::Follow { names, rules, .. } => {
@@ -3569,7 +3614,7 @@ impl Shared for SheetsView {
             CStep::Names { before, after } => json!({
                 "k": "names",
                 "before": fingerprint(&SentNames { names: before.0.iter().map(sent_name).collect(), origin: before.1.clone() }),
-                "after": send_content(
+                "after": self.content(
                     &SentNames { names: before.0.iter().map(sent_name).collect(), origin: before.1.clone() },
                     &SentNames { names: after.0.iter().map(sent_name).collect(), origin: after.1.clone() },
                 ),
@@ -3644,7 +3689,7 @@ impl Shared for SheetsView {
             "book" => self.take_book(step, all),
             "charts" => self.take_charts(step, all, after),
             "chartRefs" => self.take_chart_refs(step, all),
-            "follow" => self.take_follow(step, all, alone),
+            "follow" => self.take_follow(step, all, alone && !self.rewritten),
             "names" => self.take_names(step, all, after),
             "part" => self.take_part(step, all, after),
             _ => None,

@@ -357,6 +357,12 @@ export async function settled(read, ok) {
   }
 }
 
+/** Reloads the page as after a crash, once the edits so far are in the crash log. */
+export async function crash(page) {
+  await page.evaluate(() => window.__writeRecovery())
+  await page.reload()
+}
+
 let failures = 0
 export function check(name, ok, detail = '') {
   if (!ok) failures++

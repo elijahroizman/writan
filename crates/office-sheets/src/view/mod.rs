@@ -637,6 +637,12 @@ pub struct SheetsView {
     /// Someone chose the CSV file's encoding, and opening its bytes again would find another. They
     /// can't be kept with the changes since for crash recovery, only whole.
     pub(crate) encoding_chosen: bool,
+    /// It was written since it was opened, and what's kept for crash recovery may be that copy (see `recovery_take`).
+    written: bool,
+    /// What's sent holds its markup itself, and doesn't point into what it replaces.
+    whole: bool,
+    /// A crash log for a copy that was written is being put back: what each step replaces is there, maybe written otherwise.
+    rewritten: bool,
     pub(crate) replica: Option<office_engine::collab::Replica<CStep>>,
     /// The changes made since an agent's first, to undo the agent's (see `agents`).
     pub(crate) trail: Option<office_engine::trail::Trail<CStep>>,
@@ -814,6 +820,9 @@ impl SheetsView {
             shared_dxfs: 0,
             others_changed: false,
             encoding_chosen: false,
+            written: false,
+            whole: false,
+            rewritten: false,
             replica: None,
             trail: None,
             undo_stays: Default::default(),
@@ -920,6 +929,7 @@ impl SheetsView {
     }
 
     pub fn save(&mut self) -> office_core::Result<Vec<u8>> {
+        self.written = true;
         let compiler = Compiler::new().with_layer(Sheets);
         if self.kind == Kind::Csv {
             crate::write_csv(&self.doc)
