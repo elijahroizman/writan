@@ -4,18 +4,19 @@
 //! one that only moved gets a new anchor. One with another title, axis title, legend, color, trendline
 //! or error bars has only those changed in its part, and one with another kind or series has its plots
 //! made again and keeps what fits of the rest (`chart_plots.rs`). A new chart is written with Excel's
-//! defaults. Pictures and shapes in the same drawing stay as they are.
+//! defaults. Pictures and shapes are in the same drawing, which is put together here (`shapes.rs`).
 
 use std::collections::HashSet;
 
 use super::chart_look::{read_look, strokes};
 use super::chart_plots::{self, grouping_code, BEFORE_TRENDS};
+use super::shapes::{self, Child};
 use super::{drawings, frames};
 use crate::drawing::{alt, AltText, Fill, Xfrm};
-use crate::formats::common::{rel_attr, PartRels};
+use crate::formats::common::{rel_attr, Out, PartCtx, PartRels};
 use crate::model::{
     format_number, make_ref, parse_ref, ref_numbers, ref_texts, AnchorPoint, CellRef, Chart, ChartAnchor, ChartGrouping, ChartKind,
-    ChartLook, ChartSeries, ChartSource, ChartVariant, Ink, LegendPosition, Range, SeriesLook, SeriesPlot, Sheet,
+    ChartLook, ChartSeries, ChartSource, ChartVariant, Ink, LegendPosition, Range, SeriesLook, SeriesPlot, Sheet, SheetPicture,
 };
 use crate::opc::{rels::kind, Package};
 use crate::xml::{ns, Element, Node, XmlDoc};
@@ -576,7 +577,7 @@ pub(super) enum DrawingLink {
     Gone,
 }
 
-/// Writes a sheet's charts into its drawing (made if it hasn't one), when they've changed.
+/// Writes a sheet's charts, pictures and shapes into its drawing (made if it hasn't one), when they've changed.
 /// `same` says the package being written is the one the sheet was read from. `controls` are the ones
 /// that moved ([`drawings::move_controls`]).
 pub(super) fn write_charts(
@@ -585,36 +586,28 @@ pub(super) fn write_charts(
     sheets: &[Sheet],
     same: bool,
     controls: &[(String, ChartAnchor)],
-    pkg: &mut Package,
+    out: &mut Out,
 ) -> Result<DrawingLink> {
+    let pkg = &mut out.pkg;
     let existing =
         if same && pkg.has(sheet_part) { pkg.related(sheet_part, kind::DRAWING)?.into_iter().find(|(_, p)| pkg.has(p)) } else { None };
     // Another workbook's package has no parts for these.
     let frames = sheet.origin.get().filter(|_| same).map(frames::all).unwrap_or_default();
     let charts: Vec<&Chart> = sheet.charts.iter().filter(|c| c.kind != ChartKind::Other || (same && c.source.is_some())).collect();
-    let Some((drawing_rel, drawing)) = existing else {
-        if charts.is_empty() && frames.is_empty() {
-            return Ok(DrawingLink::Same);
+    let pictures: Vec<&SheetPicture> = sheet.pictures.iter().filter(|p| p.id != 0).collect();
+    let (rid, drawing) = match &existing {
+        Some((rel, drawing)) => (rel.id.clone(), drawing.clone()),
+        None if charts.is_empty() && frames.is_empty() && pictures.is_empty() => return Ok(DrawingLink::Same),
+        None => {
+            let drawing = pkg.unused_name("xl/drawings/drawing{}.xml");
+            let mut root = Element::new(ns::XDR, "wsDr");
+            root.declare(Some("xdr"), ns::XDR);
+            root.declare(Some("a"), ns::A);
+            pkg.put_xml(&drawing, &XmlDoc::new(root), DRAWING_TYPE);
+            (pkg.relate(sheet_part, kind::DRAWING, &drawing)?, drawing)
         }
-        // A new drawing with only these charts.
-        let drawing = pkg.unused_name("xl/drawings/drawing{}.xml");
-        let mut root = Element::new(ns::XDR, "wsDr");
-        root.declare(Some("xdr"), ns::XDR);
-        root.declare(Some("a"), ns::A);
-        pkg.put(&drawing, Vec::new(), DRAWING_TYPE);
-        let mut ids = 1u32;
-        for chart in &charts {
-            let part = new_chart_part(pkg);
-            put_chart(pkg, &part, chart, sheets)?;
-            let rid = pkg.relate(&drawing, CHART_REL, &part)?;
-            ids += 1;
-            root.push(new_anchor(chart, &rid, ids));
-        }
-        root.children.extend(frames::new_anchors(None, &frames, &mut ids).into_iter().map(Node::Element));
-        pkg.put_xml(&drawing, &XmlDoc::new(root), DRAWING_TYPE);
-        let rid = pkg.relate(sheet_part, kind::DRAWING, &drawing)?;
-        return Ok(DrawingLink::Linked(rid));
     };
+    let was = if existing.is_some() { drawings::read_part(pkg, &drawing)? } else { Vec::new() };
 
     let mut doc = pkg.xml(&drawing)?;
     let rels = PartRels::new(pkg, &drawing)?;
@@ -628,42 +621,57 @@ pub(super) fn write_charts(
     let kept: HashSet<&str> =
         charts.iter().filter_map(|c| c.source.as_ref().filter(|s| s.drawing == drawing).map(|s| s.part.as_str())).collect();
     let in_drawing: Vec<&str> = shown.iter().flatten().map(String::as_str).collect();
+    let pictures_same = shapes::same(&was, &pictures);
     let unchanged = charts.iter().all(|c| c.untouched() && c.source.as_ref().is_some_and(|s| s.drawing == drawing))
         && in_drawing.len() == charts.len()
         && in_drawing.iter().all(|p| kept.contains(p))
-        && sheet.pictures.iter().all(|p| p.read_as.is_none_or(|r| r == p.anchor))
+        && pictures_same
+        && controls.is_empty()
         && frames::same(&doc.root, &frames);
-    if unchanged {
+    if unchanged && existing.is_some() {
         return Ok(DrawingLink::Same);
     }
 
-    // Every anchor stays where it is, over and under the same ones. New charts go on top.
-    let mut ids = doc.root.descendants_max_id();
+    // Every anchor stays where it is, over and under the same ones, unless someone moved it. New ones go on top.
+    let before = (!pictures_same).then(|| doc.root.clone());
+    let mut ids = pictures.iter().map(|p| p.id).fold(doc.root.descendants_max_id(), u32::max);
     let new_frames = frames::new_anchors(Some(&doc.root), &frames, &mut ids);
     let mut old_anchors: Vec<(Vec<String>, Option<Element>)> = Vec::new();
-    // Where each of those goes among the children, and which element of the drawing it is.
-    let mut places = Vec::new();
-    let mut children = Vec::new();
+    // The shapes grouped with a chart, which go where it does.
+    let mut grouped: Vec<u32> = Vec::new();
+    let mut children: Vec<(Child, Node)> = Vec::new();
     let mut index = 0;
+    let mut ctx = PartCtx::load(&out.pkg, &drawing)?;
     for n in std::mem::take(&mut doc.root.children) {
-        match n {
-            Node::Element(e) => {
-                if let Some(parts) = shown.get(index).filter(|p| !p.is_empty()) {
-                    old_anchors.push((parts.clone(), Some(e)));
-                    places.push((children.len(), index));
-                    children.push(Node::Text(String::new()));
-                } else if frames::is_frame(&e) {
-                    children.extend(frames::follow(e, &frames).map(Node::Element));
-                } else {
-                    // A picture or shape that moved with its cells gets its new anchor.
-                    children.push(Node::Element(drawings::follow(e, index, &drawing, sheet, controls)));
-                }
-                index += 1;
+        let Node::Element(mut e) = n else {
+            children.push((Child::Other, n));
+            continue;
+        };
+        let (at, own) = (index, shapes::picture_at(&was, index));
+        index += 1;
+        let parts = shown.get(at).filter(|p| !p.is_empty());
+        let with_chart = parts.is_some_and(|p| p.iter().any(|p| kept.contains(p.as_str())));
+        if let Some(own) = own.filter(|_| !with_chart) {
+            match shapes::follow(e, own, &pictures, &mut ctx, out)? {
+                Some(now) => e = now,
+                None => continue,
             }
-            n => children.push(n),
+        }
+        if let Some(parts) = parts {
+            grouped.extend(own.filter(|_| with_chart).map(|p| p.id));
+            old_anchors.push((parts.clone(), Some(e)));
+            let last = old_anchors.len() - 1;
+            children.push((Child::Chart { at: last, left: own.filter(|_| !with_chart).map(|p| p.id) }, Node::Text(String::new())));
+        } else if let Some(own) = own {
+            children.push((Child::Picture(own.id), Node::Element(e)));
+        } else if frames::is_frame(&e) {
+            children.extend(frames::follow(e, &frames).map(|e| (Child::Other, Node::Element(e))));
+        } else {
+            children.push((Child::Other, Node::Element(drawings::follow(e, controls))));
         }
     }
-    doc.root.children = children;
+    ctx.finish(&mut out.pkg);
+    let pkg = &mut out.pkg;
     let mut drawing_rels = pkg.rels(&drawing)?;
     // Charts that are gone take their parts with them. What else is in their group stays.
     for (parts, anchor) in &mut old_anchors {
@@ -718,29 +726,39 @@ pub(super) fn write_charts(
                 put_chart(pkg, &part, chart, sheets)?;
                 let rid = pkg.relate(&drawing, CHART_REL, &part)?;
                 ids = ids.saturating_add(1);
-                doc.root.push(new_anchor(chart, &rid, ids));
+                old_anchors.push((Vec::new(), Some(new_anchor(chart, &rid, ids))));
+                children.push((Child::Chart { at: old_anchors.len() - 1, left: None }, Node::Text(String::new())));
             }
         }
     }
-    for ((place, index), (parts, anchor)) in places.into_iter().zip(old_anchors) {
-        if let Some(mut anchor) = anchor {
-            if !parts.iter().any(|p| kept.contains(p.as_str())) {
-                anchor = drawings::follow(anchor, index, &drawing, sheet, controls);
-            }
-            doc.root.children[place] = Node::Element(anchor);
-        }
-    }
-    doc.root.children.extend(new_frames.into_iter().map(Node::Element));
+    children.retain_mut(|(child, node)| {
+        let Child::Chart { at, left } = *child else { return true };
+        let Some(anchor) = old_anchors[at].1.take() else { return false };
+        *node = Node::Element(anchor);
+        // What was grouped with charts that are gone is a shape by itself.
+        *child = left.map_or(*child, Child::Picture);
+        true
+    });
+    let pictures: Vec<&SheetPicture> = pictures.into_iter().filter(|p| !grouped.contains(&p.id)).collect();
+    let mut ctx = PartCtx::load(&out.pkg, &drawing)?;
+    let source = out.doc.package.as_ref();
+    let children = shapes::arrange(children, &was, &pictures, source, &mut ctx, out)?;
+    doc.root.children = children.into_iter().map(|(_, n)| n).chain(new_frames.into_iter().map(Node::Element)).collect();
+    // What only deleted or changed pictures used goes with them.
+    let unused = before.map(|before| shapes::drop_unused(&mut ctx.rels, &before, &doc.root, &drawing, &out.pkg)).unwrap_or_default();
+    ctx.finish(&mut out.pkg);
+    let pkg = &mut out.pkg;
+    super::header_pictures::remove_unused(unused, pkg)?;
     let empty = !doc.root.elements().any(|e| e.local.ends_with("Anchor") || e.is(ns::MC, "AlternateContent"));
     if empty {
         pkg.remove(&drawing);
         let mut sheet_rels = pkg.rels(sheet_part)?;
-        sheet_rels.remove(&drawing_rel.id);
+        sheet_rels.remove(&rid);
         pkg.put_rels(sheet_part, &sheet_rels);
         return Ok(DrawingLink::Gone);
     }
     pkg.put_xml(&drawing, &doc, DRAWING_TYPE);
-    Ok(DrawingLink::Linked(drawing_rel.id))
+    Ok(DrawingLink::Linked(rid))
 }
 
 trait MaxId {

@@ -1,0 +1,363 @@
+//! Changes to a sheet's pictures and shapes, as steps for undo, other copies and the crash log.
+//!
+//! A step says of each what it was and what it is, and which one it's over. Making it, or taking it back, changes
+//! only what the step changed: someone else may have moved the same shape, or changed another part of how it looks,
+//! meanwhile. So these never stand in each other's way, as [`super::follow`]'s don't.
+
+use std::collections::{HashMap, HashSet};
+
+use office_core::drawing::shape::{LN, SP_PR};
+use office_core::formats::xlsx::shapes;
+use office_core::model::{ChartAnchor, Moves, Origin, SheetPicture};
+use office_core::opc::Package;
+use office_core::xml::{Element, Node};
+use serde::{Deserialize, Serialize};
+
+use super::{CStep, SheetsView, Shift};
+
+/// A picture or shape, and where it is among the others.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Placed {
+    picture: SheetPicture,
+    /// The one right under it, and how many are.
+    over: Option<u32>,
+    at: usize,
+}
+
+/// One that changed. Without `from` it's new, and without `to` it's gone.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ShapeChange {
+    id: u32,
+    from: Option<Placed>,
+    to: Option<Placed>,
+}
+
+impl ShapeChange {
+    pub(super) fn inverse(&self) -> ShapeChange {
+        ShapeChange { id: self.id, from: self.to.clone(), to: self.from.clone() }
+    }
+
+    fn sides(&mut self) -> impl Iterator<Item = &mut SheetPicture> {
+        [&mut self.from, &mut self.to].into_iter().flatten().map(|p| &mut p.picture)
+    }
+
+    pub(super) fn approx_bytes(&self) -> usize {
+        // The markup is most of it, and both sides often have the same.
+        let ids: HashMap<usize, &Origin> =
+            [&self.from, &self.to].into_iter().flatten().map(|p| (p.picture.xml.id(), &p.picture.xml)).collect();
+        256 + ids.values().map(|xml| super::approx_origin_bytes(xml)).sum::<usize>()
+    }
+
+    /// It as others get it: markup that's the same on both sides stays here.
+    pub(super) fn to_send(&self) -> ShapeChange {
+        let mut out = self.clone();
+        if let (Some(from), Some(to)) = (&mut out.from, &mut out.to) {
+            if looks_same(&from.picture, &to.picture) {
+                (from.picture.xml, to.picture.xml) = Default::default();
+            }
+        }
+        out
+    }
+
+    /// Whether it can go over a copy of the workbook that was written: what it needs is in it or in the change.
+    /// A picture's media or a link's part may be left out of the copy, and the markup the file had is gone.
+    pub(super) fn fits_written(&self) -> bool {
+        let Some(to) = self.to.as_ref().map(|p| &p.picture) else { return true };
+        match &self.from {
+            Some(from) => to.xml.get().is_some() || from.picture.xml.get().is_none(),
+            None => to.source.is_none() && to.xml.get().is_some_and(|xml| !shapes::relates(xml)),
+        }
+    }
+
+    /// Whether both are about the same shape, where it was the same.
+    pub(super) fn starts_as(&self, other: &ShapeChange) -> bool {
+        let was = |c: &ShapeChange| c.from.as_ref().map(|p| (p.picture.anchor, p.picture.moves));
+        self.id == other.id && was(self) == was(other)
+    }
+
+    /// Moves both sides past rows or columns that came or went.
+    pub(super) fn past(&mut self, by: &Shift) {
+        self.sides().for_each(|p| shift(p, by.rows, by.at, by.n));
+    }
+}
+
+/// Moves a picture for `n` rows (`rows`) or columns that were inserted at `at`, or deleted for a negative `n`.
+pub(super) fn shift(p: &mut SheetPicture, rows: bool, at: u32, n: i64) {
+    if p.moves == Moves::Not && p.id != 0 {
+        return;
+    }
+    let to = |i: u32| if i < at { i } else { (i64::from(i) + n).max(i64::from(at)) as u32 };
+    let ChartAnchor { from, to: end, .. } = &mut p.anchor;
+    let first = if rows { &mut from.row } else { &mut from.col };
+    let was = i64::from(*first);
+    *first = to(*first);
+    let by = i64::from(*first) - was;
+    if let Some(end) = end {
+        let last = if rows { &mut end.row } else { &mut end.col };
+        *last = if p.moves == Moves::ButKeepsSize { (i64::from(*last) + by).max(0) as u32 } else { to(*last) };
+    }
+}
+
+/// Whether two of one shape look the same, as far as their own markup says.
+fn looks_same(a: &SheetPicture, b: &SheetPicture) -> bool {
+    a.xml.id() == b.xml.id() || matches!((a.xml.get(), b.xml.get()), (Some(a), Some(b)) if a.same_content(b))
+}
+
+/// What each of these holds one of, in the order they go in. Elsewhere, two people's changes to one part don't mix.
+fn slots(of: &str) -> Option<&'static [&'static [&'static str]]> {
+    Some(match of {
+        "sp" => &[&["nvSpPr"], &["spPr"], &["style"], &["txBody"]],
+        "pic" => &[&["nvPicPr"], &["blipFill"], &["spPr"], &["style"]],
+        "cxnSp" => &[&["nvCxnSpPr"], &["spPr"], &["style"]],
+        "nvSpPr" | "nvPicPr" | "nvCxnSpPr" | "nvGrpSpPr" => &[&["cNvPr"], &["cNvSpPr", "cNvPicPr", "cNvCxnSpPr", "cNvGrpSpPr"]],
+        "cNvPr" => &[&["hlinkClick"], &["hlinkHover"], &["extLst"]],
+        "spPr" | "grpSpPr" => SP_PR,
+        "xfrm" => &[&["off"], &["ext"], &["chOff"], &["chExt"]],
+        "ln" => LN,
+        "blipFill" => &[&["blip"], &["srcRect"], &["tile", "stretch"]],
+        "txBody" => &[&["bodyPr"], &["lstStyle"], &["p"]],
+        "bodyPr" => &[&["prstTxWarp"], &["noAutofit", "normAutofit", "spAutoFit"], &["scene3d"], &["sp3d", "flatTx"], &["extLst"]],
+        "off" | "ext" | "chOff" | "chExt" | "srcRect" => &[],
+        _ => return None,
+    })
+}
+
+/// What `theirs` made of `base`, made to `ours`: each attribute and part one of them changed. Where both did it's
+/// theirs, or with `back` ours.
+fn merged(base: &Element, ours: &Element, theirs: &Element, back: bool) -> Element {
+    if base.same_content(ours) || ours.same_content(theirs) {
+        return theirs.clone();
+    }
+    if base.same_content(theirs) {
+        return ours.clone();
+    }
+    let slots = slots(&theirs.local).filter(|slots| {
+        let slot = |c: &Element| slots.iter().position(|s| s.contains(&c.local.as_str()));
+        // Paragraphs have no names to tell them apart.
+        let apart = |e: &&Element| {
+            let mut seen = HashSet::new();
+            e.children.iter().all(|n| matches!(n, Node::Element(c) if slot(c).is_some_and(|i| seen.insert(i))))
+        };
+        base.local == theirs.local && ours.local == theirs.local && [base, ours, theirs].iter().all(apart)
+    });
+    let Some(slots) = slots else {
+        return if back { ours.clone() } else { theirs.clone() };
+    };
+    let mut out = Element { children: Vec::new(), ..theirs.clone() };
+    let of = |e: &Element, a: &office_core::xml::Attr| e.attrs.iter().find(|b| b.local == a.local && b.ns == a.ns).map(|b| b.value.clone());
+    // What ours changed and theirs left.
+    out.attrs.retain(|a| of(ours, a).is_some() || of(base, a).as_ref() != Some(&a.value));
+    for a in &ours.attrs {
+        let (was, is) = (of(base, a), of(theirs, a));
+        if was != is && !(back && was.as_ref() != Some(&a.value)) {
+            continue;
+        }
+        match out.attrs.iter_mut().find(|b| b.local == a.local && b.ns == a.ns) {
+            Some(b) => b.value.clone_from(&a.value),
+            None => out.attrs.push(a.clone()),
+        }
+    }
+    for slot in slots {
+        let child = |e: &Element| e.elements().find(|c| slot.contains(&c.local.as_str())).cloned();
+        let both = match (child(base), child(ours), child(theirs)) {
+            (Some(b), Some(o), Some(t)) => Some(merged(&b, &o, &t, back)),
+            (Some(b), None, Some(t)) => Some(t).filter(|t| !b.same_content(t)),
+            (Some(b), Some(o), None) => Some(o).filter(|o| !b.same_content(o)),
+            (_, Some(o), Some(t)) => Some(if back { o } else { t }),
+            (_, o, t) => t.or(o),
+        };
+        out.children.extend(both.map(Node::Element));
+    }
+    out
+}
+
+/// What changes to shapes meet.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum With {
+    /// What others changed meanwhile.
+    Others,
+    /// The same, for taking changes back, or making them again: what someone else changed since stays.
+    Later,
+    /// Just what they were made to, after a crash, though it can be written otherwise.
+    Written,
+}
+
+/// Makes `changes` to `pictures`, and gives what they came to. `pkg` has the markup of those nobody changed.
+pub(super) fn put(pkg: Option<&Package>, pictures: &mut Vec<SheetPicture>, changes: &[ShapeChange], with: With) -> Vec<ShapeChange> {
+    let back = with == With::Later;
+    let before = pictures.clone();
+    let mut lifted: Vec<(usize, Option<u32>, SheetPicture)> = Vec::new();
+    for c in changes {
+        let at = pictures.iter().position(|p| p.id == c.id);
+        match (&c.from, &c.to, at) {
+            (None, Some(to), None) => lifted.push((to.at, to.over, to.picture.clone())),
+            (Some(from), None, Some(i)) => {
+                let (was, live) = (&from.picture, &pictures[i]);
+                if !back || was.anchor == live.anchor && looks_same(was, live) {
+                    pictures.remove(i);
+                }
+            }
+            (Some(from), Some(to), Some(i)) => {
+                let (was, is) = (&from.picture, &to.picture);
+                let p = &mut pictures[i];
+                if was.anchor != is.anchor && (!back || p.anchor == was.anchor) {
+                    p.anchor = is.anchor;
+                }
+                if was.moves != is.moves && (!back || p.moves == was.moves) {
+                    p.moves = is.moves;
+                }
+                if !looks_same(was, is) {
+                    let live = p.clone();
+                    let kept = (p.anchor, p.moves, p.front, p.source.take());
+                    *p = is.clone();
+                    (p.anchor, p.moves, p.front, p.source) = kept;
+                    if with != With::Written && !looks_same(was, &live) {
+                        let sides = [was, &live, is].map(|p| shapes::markup(pkg, p));
+                        if let [Some(was), Some(live), Some(is)] = sides {
+                            let both = merged(&was, &live, &is, back);
+                            shapes::describe(p, &both);
+                            p.xml = Origin::new(both);
+                        }
+                    }
+                }
+                // Taken back, it goes back only from where the change put it.
+                let id = |p: &SheetPicture| p.id;
+                let over = before.iter().position(|p| p.id == c.id).and_then(|i| i.checked_sub(1)).map(|i| before[i].id);
+                let there = || over == from.over || from.over.is_some_and(|o| !before.iter().map(id).any(|p| p == o));
+                if (from.over != to.over || was.front != is.front) && (!back || pictures[i].front == was.front && there()) {
+                    let mut p = pictures.remove(i);
+                    p.front = is.front;
+                    lifted.push((to.at, to.over, p));
+                }
+            }
+            _ => {}
+        }
+    }
+    lifted.sort_by_key(|(at, ..)| *at);
+    for (at, over, p) in lifted {
+        let under = over.and_then(|id| pictures.iter().position(|p| p.id == id));
+        let at = match (over, under) {
+            (None, _) => 0,
+            (_, Some(i)) => i + 1,
+            _ => at.min(pictures.len()),
+        };
+        pictures.insert(at, p);
+    }
+    settle(pictures);
+    changes_between(&before, pictures)
+}
+
+/// Those under the charts come first, and controls, which are for clicking, last.
+fn settle(pictures: &mut [SheetPicture]) {
+    pictures.sort_by_key(|p| (p.id == 0, p.front));
+}
+
+/// The places in `now`, a list of places all different, of a longest run that goes up.
+fn in_order(now: &[usize]) -> HashSet<usize> {
+    let (mut ends, mut before) = (Vec::<usize>::new(), vec![None; now.len()]);
+    for (i, at) in now.iter().enumerate() {
+        let k = ends.partition_point(|&e| now[e] < *at);
+        before[i] = k.checked_sub(1).map(|k| ends[k]);
+        if k == ends.len() {
+            ends.push(i);
+        } else {
+            ends[k] = i;
+        }
+    }
+    std::iter::successors(ends.last().copied(), |&i| before[i]).collect()
+}
+
+/// What takes a sheet's shapes from `before` to `after`.
+pub(super) fn changes_between(before: &[SheetPicture], after: &[SheetPicture]) -> Vec<ShapeChange> {
+    let place = |list: &[SheetPicture], i: usize| Placed { picture: list[i].clone(), over: i.checked_sub(1).map(|i| list[i].id), at: i };
+    let was: HashMap<u32, usize> = before.iter().enumerate().filter(|(_, p)| p.id != 0).map(|(i, p)| (p.id, i)).collect();
+    let mut out: Vec<ShapeChange> = Vec::new();
+    let is: HashSet<u32> = after.iter().map(|p| p.id).collect();
+    for (i, p) in before.iter().enumerate().filter(|(_, p)| p.id != 0 && !is.contains(&p.id)) {
+        out.push(ShapeChange { id: p.id, from: Some(place(before, i)), to: None });
+    }
+    let kept: Vec<(usize, usize)> = after.iter().enumerate().filter_map(|(i, p)| Some((i, *was.get(&p.id)?))).collect();
+    let stays = in_order(&kept.iter().map(|k| k.1).collect::<Vec<_>>());
+    let stays: HashSet<usize> = stays.into_iter().map(|k| kept[k].0).collect();
+    for (i, p) in after.iter().enumerate().filter(|(_, p)| p.id != 0) {
+        let Some(&k) = was.get(&p.id) else {
+            out.push(ShapeChange { id: p.id, from: None, to: Some(place(after, i)) });
+            continue;
+        };
+        let old = &before[k];
+        let same = old.anchor == p.anchor && old.moves == p.moves && old.front == p.front && looks_same(old, p);
+        if same && stays.contains(&i) {
+            continue;
+        }
+        let (from, mut to) = (place(before, k), place(after, i));
+        // What's under it can have changed without its moving.
+        if stays.contains(&i) && old.front == p.front {
+            to.over = from.over;
+        }
+        out.push(ShapeChange { id: p.id, from: Some(from), to: Some(to) });
+    }
+    out
+}
+
+impl SheetsView {
+    /// Changes a sheet's pictures and shapes as one step. Whether any changed.
+    pub(super) fn change_shapes(&mut self, sheet: usize, f: impl FnOnce(&mut Vec<SheetPicture>)) -> bool {
+        let sel = self.sel;
+        let Some(s) = self.sheets_mut().get_mut(sheet) else { return false };
+        let before = s.pictures.clone();
+        f(&mut s.pictures);
+        settle(&mut s.pictures);
+        let shapes = changes_between(&before, &s.pictures);
+        if shapes.is_empty() {
+            return false;
+        }
+        self.changed(Some(sheet));
+        self.record_step(CStep::Shapes { sheet, shapes }, sel);
+        true
+    }
+
+    /// Makes changes to a sheet's shapes where they are now, and gives what they came to.
+    pub(super) fn put_shapes(&mut self, sheet: usize, changes: &[ShapeChange], with: With) -> Vec<ShapeChange> {
+        let Some(mut pictures) = self.sheets_mut().get_mut(sheet).map(|s| std::mem::take(&mut s.pictures)) else { return Vec::new() };
+        let done = put(self.doc.package.as_ref(), &mut pictures, changes, with);
+        self.sheets_mut()[sheet].pictures = pictures;
+        done
+    }
+
+    /// Does what changes the sizes of a sheet's rows or columns, and has the pictures that don't go with those keep
+    /// their own, in one undo step.
+    pub fn around_shapes<T>(&mut self, sheet: usize, f: impl FnOnce(&mut SheetsView) -> T) -> T {
+        let free = |p: &&SheetPicture| p.id != 0 && p.moves != Moves::WithCells && p.anchor.to.is_some();
+        if !self.sheets().get(sheet).is_some_and(|s| s.pictures.iter().any(|p| free(&p))) {
+            return f(self);
+        }
+        self.grid(sheet);
+        let grid = &self.grids[&sheet];
+        let held: HashMap<u32, (f64, f64, f64, f64)> =
+            self.sheets()[sheet].pictures.iter().filter(free).map(|p| (p.id, grid.picture_rect(&p.anchor))).collect();
+        self.begin_group();
+        let out = f(self);
+        self.grid(sheet);
+        if let (Some(grid), Some(s)) = (self.grids.get(&sheet), self.sheets().get(sheet)) {
+            let mut now: Vec<(u32, ChartAnchor)> = Vec::new();
+            for p in s.pictures.iter().filter(free) {
+                let Some(&(x0, y0, w0, h0)) = held.get(&p.id) else { continue };
+                let (x, y, w, h) = grid.picture_rect(&p.anchor);
+                let (x0, y0) = if p.moves == Moves::Not { (x0, y0) } else { (x, y) };
+                let near = |a: f64, b: f64| (a - b).abs() < 0.51;
+                if !(near(x, x0) && near(y, y0) && near(w, w0) && near(h, h0)) {
+                    now.push((p.id, grid.anchor_of(x0, y0, w0, h0)));
+                }
+            }
+            if !now.is_empty() {
+                self.change_shapes(sheet, |all| {
+                    for (id, anchor) in now {
+                        all.iter_mut().filter(|p| p.id == id).for_each(|p| p.anchor = anchor);
+                    }
+                });
+            }
+        }
+        self.end_group();
+        out
+    }
+}

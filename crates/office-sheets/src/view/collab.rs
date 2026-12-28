@@ -36,6 +36,7 @@ use serde_json::{json, Value};
 use super::charts::RefMove;
 use super::commands::{adjust_formula_on, put_cell, CellChange, SheetRename};
 use super::follow::{self, NameMove, Place, RuleMove};
+use super::shape_steps::{ShapeChange, With};
 use super::{CStep, Lines, SheetSel, SheetsView, Shift};
 use crate::CellFormat;
 
@@ -78,6 +79,7 @@ impl CStep {
                 stale: *stale,
             },
             CStep::Charts { sheet, before, after } => CStep::Charts { sheet: *sheet, before: after.clone(), after: before.clone() },
+            CStep::Shapes { sheet, shapes } => CStep::Shapes { sheet: *sheet, shapes: shapes.iter().map(ShapeChange::inverse).collect() },
             CStep::ChartRefs { sheet, moves } => {
                 let back = |m: &RefMove| RefMove { from: m.to.clone(), to: m.from.clone(), ..*m };
                 CStep::ChartRefs { sheet: *sheet, moves: moves.iter().map(back).collect() }
@@ -231,6 +233,7 @@ fn step_references_sheet(step: &CStep, sheet_name: &str) -> bool {
         CStep::Part { after, .. } => super::commands::part_bytes_reference_sheet(after, sheet_name),
         CStep::Rows { .. }
         | CStep::Merges { .. }
+        | CStep::Shapes { .. }
         | CStep::ChartRefs { .. }
         | CStep::Follow { .. }
         | CStep::RemoveSheet { .. }
@@ -268,6 +271,7 @@ fn step_sheet(step: &CStep) -> Option<usize> {
         | CStep::Rows { sheet, .. }
         | CStep::Merges { sheet, .. }
         | CStep::Charts { sheet, .. }
+        | CStep::Shapes { sheet, .. }
         | CStep::ChartRefs { sheet, .. }
         | CStep::Sheet { sheet, .. } => Some(*sheet),
         _ => None,
@@ -480,7 +484,8 @@ impl SheetsView {
                 | CStep::Merges { sheet: i, .. }
                 | CStep::RenameSheet { sheet: i, .. }
                 | CStep::HideSheet { sheet: i, .. }
-                | CStep::Charts { sheet: i, .. }, ..] => {
+                | CStep::Charts { sheet: i, .. }
+                | CStep::Shapes { sheet: i, .. }, ..] => {
                     json!({ "id": l.id, "what": "sheet", "sheet": sheet(*i), "restore": false })
                 }
                 [CStep::Follow { rules, .. }] if matches!(rules.as_slice(), [r] if r.is_comment_change()) => {
@@ -682,6 +687,7 @@ impl SheetsView {
             CStep::InsertSheet { sheet, .. } => sheet.part.is_some(),
             // It says what the file has of its charts, which is otherwise in the copy.
             CStep::Charts { after, .. } => after.iter().any(|c| c.source.is_some()),
+            CStep::Shapes { shapes, .. } => !shapes.iter().all(ShapeChange::fits_written),
             _ => false,
         };
         if let Some(j) = self.journal.as_mut().filter(|j| self.written && j.steps().iter().any(anew)) {
@@ -1820,6 +1826,10 @@ impl SheetsView {
                 CStep::Cells { cells, .. } => super::commands::put_cells_batch(&mut out, &cells, true),
                 CStep::Merges { before, .. } => out.merges = before,
                 CStep::Charts { before, .. } => out.charts = before,
+                CStep::Shapes { shapes, .. } => {
+                    let back: Vec<_> = shapes.iter().map(ShapeChange::inverse).collect();
+                    super::shape_steps::put(self.doc.package.as_ref(), &mut out.pictures, &back, With::Later);
+                }
                 CStep::ChartRefs { moves, .. } => {
                     for m in &moves {
                         m.apply(&mut out.charts, true);
@@ -2134,6 +2144,22 @@ impl SheetsView {
             *after = take_content(before, &step["after"])?;
             Some(was)
         })
+    }
+
+    /// Each shape that's still there changes as it was meant to, beside what others did to it. One someone
+    /// deleted stays that.
+    fn take_shapes(&mut self, step: &Value, since: &[(bool, &CStep)], alone: bool) -> Option<CStep> {
+        let shapes = office_core::model::wire::decode(Vec::new(), || Vec::<ShapeChange>::deserialize(&step["shapes"])).ok()?;
+        let made = CStep::Shapes { sheet: step["sheet"].as_u64()? as usize, shapes };
+        let CStep::Shapes { sheet, shapes } = past_all(&self.moves(since), made) else { return None };
+        self.sheets().get(sheet)?;
+        let with = match alone {
+            _ if self.rewritten => With::Written,
+            true => With::Later,
+            false => With::Others,
+        };
+        let shapes = self.put_shapes(sheet, &shapes, with);
+        (with != With::Later || !shapes.is_empty()).then_some(CStep::Shapes { sheet, shapes })
     }
 
     /// The references still there follow the cells. The others don't stop what was pasted.
@@ -3005,6 +3031,9 @@ fn same_before(a: &CStep, b: &CStep) -> bool {
         }
         (CStep::Merges { before: a, .. }, CStep::Merges { before: b, .. }) => a == b,
         (CStep::Charts { before: a, .. }, CStep::Charts { before: b, .. }) => same_charts(a, b),
+        (CStep::Shapes { shapes: a, .. }, CStep::Shapes { shapes: b, .. }) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.starts_as(b))
+        }
         (CStep::Names { before: a, .. }, CStep::Names { before: b, .. }) => a.0 == b.0 && same_origin(&a.1, &b.1),
         _ => false,
     }
@@ -3252,6 +3281,14 @@ impl Moved {
                     for charts in [before, after] {
                         let was = Sheet { charts: std::mem::take(charts), ..Default::default() };
                         *charts = moved_sheet(was, *s, name, s.sheet == *sheet).charts;
+                    }
+                }
+                *sheet = self.sheet(*sheet);
+            }
+            CStep::Shapes { sheet, shapes } => {
+                if let Moved::Cells(s, _) = &self {
+                    if s.sheet == *sheet {
+                        shapes.iter_mut().for_each(|c| c.past(s));
                     }
                 }
                 *sheet = self.sheet(*sheet);
@@ -3594,6 +3631,11 @@ impl Shared for SheetsView {
                 "before": fingerprint(before),
                 "after": self.content(before, after),
             }),
+            CStep::Shapes { sheet, shapes } => {
+                let shapes: Vec<ShapeChange> = shapes.iter().map(ShapeChange::to_send).collect();
+                let sent = office_core::model::wire::encode(&[], || serde_json::to_value(shapes));
+                json!({ "k": "shapes", "sheet": sheet, "shapes": sent.unwrap_or(Value::Null) })
+            }
             CStep::ChartRefs { sheet, moves } => json!({ "k": "chartRefs", "sheet": sheet, "moves": moves }),
             CStep::Follow { names, rules, .. } => {
                 let text = |r: &RuleMove, these: &[Element]| self.sent_origin(&r.place.alone(these)).get().map(Element::to_xml_string);
@@ -3684,6 +3726,7 @@ impl Shared for SheetsView {
             "sheet" => self.take_sheet(step, all),
             "book" => self.take_book(step, all),
             "charts" => self.take_charts(step, all, after),
+            "shapes" => self.take_shapes(step, all, alone),
             "chartRefs" => self.take_chart_refs(step, all),
             "follow" => self.take_follow(step, all, alone && !self.rewritten),
             "names" => self.take_names(step, all, after),

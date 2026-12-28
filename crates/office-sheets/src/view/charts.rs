@@ -648,15 +648,27 @@ impl Grid {
         (self.x(p.col) + p.col_off as f64 / EMU_PX, self.y(p.row) + p.row_off as f64 / EMU_PX)
     }
 
+    /// The anchor of a box in pixels.
+    pub(super) fn anchor_of(&self, x: f64, y: f64, w: f64, h: f64) -> ChartAnchor {
+        let (x, y) = (x.max(0.0), y.max(0.0));
+        ChartAnchor { from: self.point_at(x, y), to: Some(self.point_at(x + w.max(0.0), y + h.max(0.0))), size: None }
+    }
+
     /// A chart's box in pixels.
     pub fn chart_rect(&self, a: &ChartAnchor) -> (f64, f64, f64, f64) {
+        let (x, y, w, h) = self.picture_rect(a);
+        (x, y, w.max(8.0), h.max(8.0))
+    }
+
+    /// A picture's or shape's box in pixels, which has no height for a level line.
+    pub(super) fn picture_rect(&self, a: &ChartAnchor) -> (f64, f64, f64, f64) {
         let (x0, y0) = self.anchor_px(&a.from);
         let (x1, y1) = match (a.to, a.size) {
             (Some(to), _) => self.anchor_px(&to),
             (None, Some((cx, cy))) => (x0 + cx as f64 / EMU_PX, y0 + cy as f64 / EMU_PX),
             (None, None) => (x0 + 480.0, y0 + 288.0),
         };
-        (x0, y0, (x1 - x0).max(8.0), (y1 - y0).max(8.0))
+        (x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
     }
 
     /// Where a chart is, in pixels: its anchor's box, or its part of its group's.
@@ -685,6 +697,8 @@ pub struct CoveringChart {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PictureView {
+    /// What tells it from the others, or 0 for one that can't be changed.
+    pub id: u32,
     pub x: f64,
     pub y: f64,
     pub w: f64,
@@ -707,12 +721,15 @@ pub struct PictureView {
 
 /// Where a picture or shape is: with the chart it's grouped with, which can be moved, or by itself.
 pub(super) fn picture_anchor(s: &Sheet, p: &SheetPicture) -> ChartAnchor {
-    let Some(source) = p.source.as_ref().filter(|_| p.media.is_empty() && !s.charts.is_empty()) else { return p.anchor };
-    let with = s
-        .charts
+    with_chart(s, p).map_or(p.anchor, |c| c.anchor)
+}
+
+/// The chart a shape is grouped with, if it is.
+pub(super) fn with_chart<'a>(s: &'a Sheet, p: &SheetPicture) -> Option<&'a Chart> {
+    let source = p.source.as_ref().filter(|_| p.media.is_empty())?;
+    s.charts
         .iter()
-        .find(|c| c.source.as_ref().is_some_and(|c| c.within.is_some() && c.drawing == source.part && Some(c.read_as.anchor) == p.read_as));
-    with.map_or(p.anchor, |c| c.anchor)
+        .find(|c| c.source.as_ref().is_some_and(|c| c.within.is_some() && c.drawing == source.part && Some(c.read_as.anchor) == p.read_as))
 }
 
 impl SheetsView {
@@ -725,13 +742,14 @@ impl SheetsView {
             let (x, y, w, h) = grid.chart_rect(&f.at);
             // For clicking, so over the charts.
             let (media, name) = (String::new(), Some(f.name.clone()));
-            PictureView { x, y, w, h, media, front: true, live: true, crop: None, name, slicer: Some(f.name) }
+            PictureView { id: 0, x, y, w, h, media, front: true, live: true, crop: None, name, slicer: Some(f.name) }
         });
         s.pictures
             .iter()
             .map(|p| {
-                let (x, y, w, h) = grid.chart_rect(&picture_anchor(s, p));
+                let (x, y, w, h) = grid.picture_rect(&picture_anchor(s, p));
                 PictureView {
+                    id: if p.id != 0 && with_chart(s, p).is_none() { p.id } else { 0 },
                     x,
                     y,
                     w,
@@ -760,7 +778,7 @@ impl SheetsView {
         let shapes = s.pictures.iter().enumerate().filter(|(_, p)| p.media.is_empty());
         let mut out: Vec<(usize, Vec<Item>)> = shapes
             .map(|(i, p)| {
-                let (_, _, w, h) = grid.chart_rect(&picture_anchor(s, p));
+                let (_, _, w, h) = grid.picture_rect(&picture_anchor(s, p));
                 (i, on_demand::shape(doc, &mut ctx, drawn, slicer_labels, sheet, p, (w, h)))
             })
             .collect();
@@ -1592,7 +1610,7 @@ pub(super) fn shift_charts(s: &mut Sheet, rows: bool, at: u32, n: i64, adjust: i
         }
     };
     for p in &mut s.pictures {
-        move_anchor(&mut p.anchor);
+        super::shape_steps::shift(p, rows, at, n);
     }
     for c in &mut s.charts {
         move_anchor(&mut c.anchor);

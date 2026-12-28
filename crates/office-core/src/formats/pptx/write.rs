@@ -494,6 +494,15 @@ impl FrameIds {
     }
 }
 
+/// A frame's markup by itself, for a shape that isn't in a presentation. It names its pictures itself
+/// ([`crate::formats::common::media_ref`]).
+pub fn frame_markup(doc: &Document, frame: &Frame) -> Result<Option<Element>> {
+    let (mut ctx, mut out) = (PartCtx::new(""), Out::naming(doc));
+    let mut el = write_frame(frame, &mut ctx, &mut out, &mut FrameIds::new(std::slice::from_ref(frame), 0))?;
+    el.iter_mut().for_each(|el| ctx.name(el));
+    Ok(el)
+}
+
 fn write_frame(frame: &Frame, ctx: &mut PartCtx, out: &mut Out, ids: &mut FrameIds) -> Result<Option<Element>> {
     let id = ids.id(frame)?;
     let mut el = match &frame.content {

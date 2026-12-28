@@ -404,6 +404,12 @@ impl SheetsDoc {
         json(&serde_json::json!({ "name": name, "size": size }))
     }
 
+    /// Adds a picture for a sheet , and gives the id that puts it in.
+    #[wasm_bindgen(js_name = addSheetPicture)]
+    pub fn add_sheet_picture(&mut self, content_type: &str, bytes: &[u8]) -> String {
+        self.view.add_sheet_picture(content_type, bytes)
+    }
+
     /// Adds a picture for a header or footer, and gives the id a page setup names it by.
     #[wasm_bindgen(js_name = addHeaderPicture)]
     pub fn add_header_picture(&mut self, content_type: &str, bytes: &[u8]) -> String {
@@ -721,6 +727,12 @@ impl SheetsDoc {
         self.view.pivot_in(sheet, cells(r0, c0, r1, c1))
     }
 
+    /// Whether any sheet has a picture or shape that can be changed.
+    #[wasm_bindgen(js_name = hasShapes)]
+    pub fn has_shapes(&self) -> bool {
+        self.view.has_shapes()
+    }
+
     /// Whether any sheet has a sparkline.
     #[wasm_bindgen(js_name = hasSparks)]
     pub fn has_sparks(&self) -> bool {
@@ -843,16 +855,20 @@ impl SheetsDoc {
             Cmd::PaintFormat { sheet, range, look, exact } => {
                 out = serde_json::json!(v.paint_format(sheet, range.range(), &look, exact == Some(true)))
             }
-            Cmd::ColumnWidth { sheet, col, px } => v.set_column_width(sheet, col, px),
-            Cmd::RowHeight { sheet, row, px } => v.set_row_height(sheet, row, px),
-            Cmd::ShiftRows { sheet, at, n } => v.shift_rows(sheet, at, n),
-            Cmd::DeleteVisibleRows { sheet, from, to } => v.delete_visible_rows(sheet, from..=to),
-            Cmd::ShiftCols { sheet, at, n } => v.shift_cols(sheet, at, n),
-            Cmd::HideLines { sheet, rows, from, to, hide } => out = refused(v.hide_lines(sheet, rows, from..=to, hide)),
+            Cmd::ColumnWidth { sheet, col, px } => v.around_shapes(sheet, |v| v.set_column_width(sheet, col, px)),
+            Cmd::RowHeight { sheet, row, px } => v.around_shapes(sheet, |v| v.set_row_height(sheet, row, px)),
+            Cmd::ShiftRows { sheet, at, n } => v.around_shapes(sheet, |v| v.shift_rows(sheet, at, n)),
+            Cmd::DeleteVisibleRows { sheet, from, to } => v.around_shapes(sheet, |v| v.delete_visible_rows(sheet, from..=to)),
+            Cmd::ShiftCols { sheet, at, n } => v.around_shapes(sheet, |v| v.shift_cols(sheet, at, n)),
+            Cmd::HideLines { sheet, rows, from, to, hide } => {
+                out = refused(v.around_shapes(sheet, |v| v.hide_lines(sheet, rows, from..=to, hide)))
+            }
             Cmd::GroupLines { sheet, rows, from, to, group } => out = refused(v.group_lines(sheet, rows, from..=to, group)),
-            Cmd::FoldGroup { sheet, rows, level, start, fold } => out = refused(v.fold_group(sheet, rows, level, start, fold)),
-            Cmd::ShowLevels { sheet, rows, level } => out = refused(v.show_levels(sheet, rows, level)),
-            Cmd::ClearOutline { sheet } => out = refused(v.clear_outline(sheet)),
+            Cmd::FoldGroup { sheet, rows, level, start, fold } => {
+                out = refused(v.around_shapes(sheet, |v| v.fold_group(sheet, rows, level, start, fold)))
+            }
+            Cmd::ShowLevels { sheet, rows, level } => out = refused(v.around_shapes(sheet, |v| v.show_levels(sheet, rows, level))),
+            Cmd::ClearOutline { sheet } => out = refused(v.around_shapes(sheet, |v| v.clear_outline(sheet))),
             Cmd::SetSummary { sheet, rows, first } => out = refused(v.set_summary(sheet, rows, first)),
             Cmd::Freeze { sheet, rows, cols } => out = refused(v.freeze(sheet, rows, cols)),
             Cmd::SheetSize { sheet, rows, cols } => v.set_sheet_size(sheet, rows, cols),
@@ -863,7 +879,10 @@ impl SheetsDoc {
             Cmd::DeleteSheet { sheet } => v.delete_sheet(sheet),
             Cmd::MoveSheet { from, to } => v.move_sheet(from, to),
             Cmd::HideSheet { sheet, hide } => v.hide_sheet(sheet, hide),
-            Cmd::FitColumns { sheet, from, to } => v.fit_width(&mut JsMeasurer(&self.host), sheet, from, to),
+            Cmd::FitColumns { sheet, from, to } => {
+                let host = &mut JsMeasurer(&self.host);
+                v.around_shapes(sheet, |v| v.fit_width(host, sheet, from, to));
+            }
             Cmd::Paste { sheet, range, text } if !text.is_empty() => v.paste(sheet, range.range(), &text, None),
             Cmd::Paste { .. } => {}
             Cmd::Autofill { sheet, source, target } => out = serde_json::json!(v.autofill(sheet, source.range(), target.range())),
@@ -902,12 +921,19 @@ impl SheetsDoc {
             Cmd::SetValidation { sheet, range, rule } => out = refused(v.set_validation(sheet, range.range(), &rule)),
             Cmd::ClearValidation { sheet, range } => out = refused(v.clear_validation(sheet, range.range())),
             Cmd::Sort { sheet, range, keys, header } => out = refused(v.sort(sheet, range.range(), &keys, header)),
-            Cmd::ToggleFilter { sheet, range } => out = refused(v.toggle_filter(sheet, range.range())),
+            Cmd::ToggleFilter { sheet, range } => out = refused(v.around_shapes(sheet, |v| v.toggle_filter(sheet, range.range()))),
             Cmd::SetFilter { sheet, row, col, off, condition } => {
-                out = refused(v.set_filter(sheet, CellRef::new(row, col), &off.unwrap_or_default(), condition.as_ref()))
+                out =
+                    refused(v.around_shapes(sheet, |v| {
+                        v.set_filter(sheet, CellRef::new(row, col), &off.unwrap_or_default(), condition.as_ref())
+                    }))
             }
-            Cmd::ClearFilter { sheet, row, col } => out = refused(v.clear_filter(sheet, CellRef::new(row, col))),
-            Cmd::ReapplyFilter { sheet, row, col } => out = refused(v.reapply_filter(sheet, CellRef::new(row, col))),
+            Cmd::ClearFilter { sheet, row, col } => {
+                out = refused(v.around_shapes(sheet, |v| v.clear_filter(sheet, CellRef::new(row, col))))
+            }
+            Cmd::ReapplyFilter { sheet, row, col } => {
+                out = refused(v.around_shapes(sheet, |v| v.reapply_filter(sheet, CellRef::new(row, col))))
+            }
             Cmd::CreateTable { sheet, range } => {
                 out = match v.create_table(sheet, range.range()) {
                     Ok(name) => serde_json::json!({ "name": name }),
