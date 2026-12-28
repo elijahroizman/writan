@@ -314,7 +314,7 @@ export function PresentMode({
   const follow = (to: string) => {
     if (to === 'endshow') return finish()
     const before = order.findIndex(({ s }) => s.id === visited.current.before)
-    const next = { nextslide: pos + 1, previousslide: pos - 1, firstslide: 0, lastslide: order.length - 1, lastslideviewed: before < 0 ? pos : before }[to]
+    const next = { nextslide: pos + 1, previousslide: pos - 1, firstslide: 0, lastslide: order.length - 1, lastslideviewed: before < 0 ? pos : before }[to] ?? order.findIndex(({ s }) => to === `slide:${s.id}`)
     if (next === undefined || next < 0 || next === pos) return
     setVideo(null)
     if (next >= order.length) finish()
