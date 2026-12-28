@@ -1,5 +1,6 @@
 // New shapes and text boxes on a sheet: added, written in, restyled, reshaped, grouped, copied and pasted, with undo,
 // after a crash and after saving. SHOTS=dir saves screenshots.
+import JSZip from 'jszip'
 import { launch, start, open, check, done, settled, shot } from './harness.mjs'
 
 const shots = process.env.SHOTS
@@ -64,6 +65,23 @@ try {
   await page.keyboard.press('Enter')
   await view.getByRole('radio', { name: 'Center' }).click()
   await becomes('its text is restyled', (all) => all[1].textLook.fontSize === 20 && all[1].textLook.align === 'center')
+  // Colors of the theme, for each part of it that has one.
+  const section = (title) => view.locator('.section').filter({ has: page.locator('.section-title', { hasText: title }) })
+  const theme = async (within, nth, name) => {
+    await within.getByRole('button', { name: 'Theme colors' }).nth(nth).click()
+    await page.getByRole('menuitem', { name, exact: true }).click()
+  }
+  await theme(section('Text'), 0, 'Accent 4')
+  await theme(section('Fill & line'), 0, 'Accent 2, 40% lighter')
+  await theme(section('Fill & line'), 1, 'Accent 6')
+  await section('Effects').getByRole('button', { name: 'Effects' }).click()
+  await section('Effects').locator('label.field', { hasText: 'Glow' }).locator('input').fill('5')
+  await page.keyboard.press('Enter')
+  await theme(section('Effects'), 0, 'Accent 5')
+  const looks = () => page.evaluate(() => { const v = window.__sheets.shapesView([window.__sheets.picturesOf(0).at(-1).id]); return { ...v.looks, text: v.shapes[0].textLook.color } })
+  await becomes('its text, fill, line and glow take colors of the theme', (now) => now.text.endsWith('@accent4') && now.fill.hex.endsWith('@accent2+40') && now.line.fill.hex.endsWith('@accent6') && now.effects.glow.color.endsWith('@accent5'), looks)
+  const drawing = await (await JSZip.loadAsync(new Uint8Array(await page.evaluate(() => [...window.__sheets.save()])))).file('xl/drawings/drawing1.xml').async('string')
+  check('which are saved as Excel does', ['<a:schemeClr val="accent2"><a:lumMod val="60000"/><a:lumOff val="40000"/></a:schemeClr>', '<a:schemeClr val="accent4"/>', '<a:schemeClr val="accent6"/>'].every((c) => drawing.includes(c)) && /<a:glow [^>]*><a:schemeClr val="accent5">/.test(drawing), drawing)
   if (shots) await shot(page, `${shots}/shape.png`)
   // Shortcuts for text are for the shape's, not for the cell under it.
   await view.locator('.sg-shape.can').last().click()
