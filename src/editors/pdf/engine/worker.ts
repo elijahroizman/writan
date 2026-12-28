@@ -2216,7 +2216,7 @@ function apart(items: { obj: number; box: Box }[]): number[][] {
   const groups: number[][] = []
   for (const { obj, box: b } of items) {
     // (Lines and letters next to each other touch a little.)
-    const box = { x: b.x + b.w * 0.15, y: b.y + b.h * 0.25, w: b.w * 0.7, h: b.h * 0.5 }
+    const box = { x: b.x + 0.25, y: b.y + b.h * 0.15, w: Math.max(0.1, b.w - 0.5), h: b.h * 0.7 }
     const lists: { box: Box; group: number }[][] = []
     for (let y = Math.floor(box.y / CELL); y <= Math.floor((box.y + box.h) / CELL); y++) {
       for (let x = Math.floor(box.x / CELL); x <= Math.floor((box.x + box.w) / CELL); x++) {
@@ -2822,7 +2822,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
           else if (!ink || share < 0.02 || (most < 13 && cutOff.has(obj))) off.add(obj)
           else {
             partly.set(obj, (b) => {
-              if (isUnderPhoto(b)) return false
+              if ([0.1, 0.5, 0.9].some((part) => isUnderPhoto({ ...b, x: b.x + b.w * (part - 0.5) }))) return false
               const { ink, share } = seen({ x: b.x + b.w * 0.1, y: b.y, w: b.w * 0.8, h: b.h })
               return ink ? share < 0.3 : cutOff.has(obj)
             })
@@ -2864,7 +2864,29 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
       }
     }
     const textPages = off.size || lapped.size ? [readWithout([...off, ...lapped])] : [pc.getTextPage()]
-    if (lapped.size) textPages.push(readWithout(texts.filter((obj) => !lapped.has(obj))))
+    if (lapped.size) {
+      const groups = apart(asked.filter(({ obj }) => lapped.has(obj)))
+      if (groups.length > MOST_GROUPS) groups.push(groups.splice(MOST_GROUPS).flat())
+      for (const group of groups) {
+        const own = new Set(group)
+        textPages.push(readWithout(texts.filter((obj) => !own.has(obj))))
+      }
+    }
+    // Two copies of some words can both show, in part or whole: a letter that was read in one isn't in another.
+    const TILE = 16
+    const lettersRead = new Map<string, { box: Box; ch: string; page: number }[]>()
+    const wasRead = (ch: string, b: Box, page: number): boolean => {
+      const [x, y, far] = [b.x + b.w / 2, b.y + b.h / 2, Math.min(TILE, b.h * 0.15)]
+      for (let ty = Math.floor((y - far) / TILE); ty <= Math.floor((y + far) / TILE); ty++) {
+        for (let tx = Math.floor((x - far) / TILE); tx <= Math.floor((x + far) / TILE); tx++) {
+          if (lettersRead.get(`${tx},${ty}`)?.some((o) => o.page !== page && o.ch === ch && Math.abs(o.box.x + o.box.w / 2 - x) < far && Math.abs(o.box.y + o.box.h / 2 - y) < far)) return true
+        }
+      }
+      const key = `${Math.floor(x / TILE)},${Math.floor(y / TILE)}`
+      if (!lettersRead.has(key)) lettersRead.set(key, [])
+      lettersRead.get(key)!.push({ box: b, ch, page })
+      return false
+    }
     let tp = 0
     let count = 0
     const styles = new Map<number, FontStyle>()
@@ -3022,6 +3044,7 @@ async function layout(key: number, withPictures: boolean, math = false): Promise
         // The font's size is set before the text's matrix scales it (Word writes size 1, scaled 12 times).
         const obj = mod.FPDFText_GetTextObject(tp, i)
         if (partly.size && partly.get(obj)?.(box)) continue
+        if (textPages.length > 1 && wasRead(ch, box, read)) continue
         if (obj !== sizeOf || !obj) {
           sizeOf = obj
           setSize = mod.FPDFText_GetFontSize(tp, i)

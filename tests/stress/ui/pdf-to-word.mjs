@@ -118,7 +118,7 @@ try {
       '%PDF-1.4',
       `1 0 obj<</Type/Catalog/Pages 2 0 R${annots && '/AcroForm<</Fields[7 0 R]/DA(/F 12 Tf 0 g)/DR<</Font<</F 5 0 R>>>>>>'}>>endobj`,
       '2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj',
-      `3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R${annots}/Resources<</Font<</F 5 0 R>>/XObject<</Im 6 0 R>>>>>>endobj`,
+      `3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R${annots}/Resources<</Font<</F 5 0 R>>/XObject<</Im 6 0 R>>/ExtGState<</Faint<</ca .35>>>>>>>>endobj`,
       `4 0 obj<</Length ${drawing.length}>>stream\n${drawing}\nendstream endobj`,
       '5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj',
       '6 0 obj<</Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/ASCIIHexDecode/Length 3>>stream\nEE>\nendstream endobj',
@@ -171,6 +171,12 @@ try {
   const year = await convertPage(`${words(720, 'A page of words')} ${label(72, 600, 'Due December 31, 2025')} 1 g 175 595 40 20 re f ${label(176.04, 600, '2026')}`)
   assert.match(year.replaceAll(' ', ''), /DueDecember31,2026/, 'Part of a line that was put right')
   assert.doesNotMatch(year, /2025/)
+  const marked = await convertPage(`${words(720, 'A page of words')} ${label(72, 600, 'Due December 31, 2025')} 1 g 175 595 40 20 re f ${label(176.04, 600, '2026')} /Faint gs 1 1 0 rg 60 595 200 20 re f`)
+  assert.match(marked.replaceAll(' ', ''), /DueDecember31,2026/)
+  assert.doesNotMatch(marked, /2025/, 'Also when it’s highlighted')
+  const halves = await convertPage(`${words(720, 'A page of words')} q 60 590 61 30 re W n ${label(72, 600, 'Number: 12345')} Q q 121 590 90 30 re W n ${label(72, 600, 'Number: 12345')} Q`)
+  assert.equal(halves.replaceAll(' ', '').split('12345').length, 2, 'Copies that each show in part')
+  assert.equal(halves.split('Number').length, 2)
   const clipped = await convertPage(`${words(720, 'A page of words')} q 60 590 65 30 re W n ${label(72, 600, 'Number: 12345')} Q`)
   assert.match(clipped, /Number/)
   assert.doesNotMatch(clipped, /345/, 'And part of one that’s cut off')
