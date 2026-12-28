@@ -1,5 +1,5 @@
 import './settings.css'
-import { Bot, ChevronRight, Monitor, Copy, Download, FolderOpen, GripVertical, History, Info, Keyboard, MoreHorizontal, Palette, PanelRight, Pencil, Plus, RotateCcw, Save, ScanText, Search, Settings2, Share, SlidersHorizontal, Trash2, X } from 'lucide-react'
+import { Bot, ChevronRight, Monitor, Copy, Download, FlaskConical, FolderOpen, GripVertical, History, Info, Keyboard, MoreHorizontal, Palette, PanelRight, Pencil, Plus, RotateCcw, Save, ScanText, Search, Settings2, Share, SlidersHorizontal, Trash2, X } from 'lucide-react'
 import type { PointerEvent as ReactPointerEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { runCommand } from '../App'
@@ -72,6 +72,7 @@ const PAGES: PageDef[] = [
   { id: 'ai', group: 'Collaboration', label: 'AI agents', icon: <Bot {...ic} />, keywords: 'ai agents mcp claude code codex address background login' },
   // Files on the person's other computers need the app, which reaches them.
   ...(isTauri ? [{ id: 'computers' as const, group: 'Collaboration', label: 'Other computers', icon: <Monitor {...ic} />, keywords: 'other computers machines remote server pair pairing code tailscale tailnet folders files serve' }] : []),
+  { id: 'labs', group: 'App', label: 'Labs', icon: <FlaskConical {...ic} />, keywords: 'labs beta experimental experiments pdf word tables ai model' },
   { id: 'updates', group: 'App', label: 'Updates', icon: <Download {...ic} />, keywords: 'updates stable nightly channel' },
   { id: 'about', group: 'App', label: 'About', icon: <Info {...ic} />, keywords: 'about version licenses open source privacy' },
 ]
@@ -117,6 +118,8 @@ function useRestore(page: SettingsPage): { changed: boolean; restore: () => void
       return { changed: s.history !== d.history, restore: () => s.setHistory(d.history) }
     case 'sidebars':
       return { changed: JSON.stringify(s.sidebars) !== JSON.stringify(d.sidebars), restore: () => s.resetSidebars() }
+    case 'labs':
+      return { changed: JSON.stringify(s.labs) !== JSON.stringify(d.labs), restore: () => s.setLabs(d.labs) }
     default:
       return null
   }
@@ -250,6 +253,7 @@ export default function SettingsPanel() {
                   <ComputersPage />
                 </Suspense>
               )}
+              {page === 'labs' && <LabsPage />}
               {page === 'updates' && <UpdatesPage />}
               {page === 'about' && <AboutPage />}
               {page === 'licenses' && (
@@ -781,6 +785,18 @@ function LatexSection() {
           <Segmented value={String(previewDelay)} options={PREVIEW_DELAYS.map((d) => ({ value: String(d), label: `${d} sec` }))} onChange={(v) => setPreviewDelay(Number(v))} />
         </SettingsRow>
       )}
+    </SettingsSection>
+  )
+}
+
+function LabsPage() {
+  const labs = useSettings((s) => s.labs)
+  const setLabs = useSettings((s) => s.setLabs)
+  return (
+    <SettingsSection title="Beta" hint="These features are experimental. They can change, break or go away at any time.">
+      <SettingsRow label="AI tables in PDF to Word" hint="When you convert a PDF to Word, a small AI model works out each table’s rows and columns. It runs on this computer, and nothing is sent anywhere.">
+        <Switch label="AI tables in PDF to Word" checked={labs.pdfTables} onChange={(pdfTables) => setLabs({ pdfTables })} />
+      </SettingsRow>
     </SettingsSection>
   )
 }

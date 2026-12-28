@@ -10,6 +10,7 @@ import type { LayoutPicture, PageInfo, PageLayout } from '../editors/pdf/engine/
 import { isScannedPage } from '../editors/pdf/ocr'
 import type { OcrPageResult } from './ocr/types'
 import { pdfToDocxOffThread } from './convertClient'
+import tableModelUrl from './tableModel.bin?url'
 
 export interface PdfToDocxOptions {
   pdfBytes: Uint8Array
@@ -17,6 +18,8 @@ export interface PdfToDocxOptions {
   /** The layers switched on screen. What hidden layers hold is left out. */
   layers?: Record<number, boolean>
   title?: string
+  /** Finds tables with the network as well as by their borders and alignment. */
+  tableModel?: boolean
   signal?: AbortSignal
   onProgress?: (message: string) => void
   /** Recognizes the text of the given pages (scans) with the conversion's own PDF engine. */
@@ -41,8 +44,10 @@ interface PageOut {
   width: number
   height: number
   fragments: FragmentOut[]
+  tableHints?: PageLayout['tableHints']
   rules: PageLayout['rules']
   boxes: PageLayout['boxes']
+  paint?: PageLayout['paint']
   pictures: PictureOut[]
 }
 
@@ -86,7 +91,7 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
       }
       // A scan's text layer (an OCR'd PDF) is text read off the scan.
       const fragments = layout.fragments.map(({ invisible, ...f }) => (invisible ? { ...f, ocr: true } : f))
-      out.push({ width: layout.width, height: layout.height, fragments, rules: layout.rules, boxes: layout.boxes, pictures })
+      out.push({ width: layout.width, height: layout.height, fragments, tableHints: layout.tableHints, rules: layout.rules, boxes: layout.boxes, paint: layout.paint, pictures })
     }
 
     if (scans.length && opts.recognize) {
@@ -104,7 +109,6 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
 
     onProgress?.('Building Word document…')
     if (positioned) await fitLines(out)
-    else await calibrateFontWidths(out)
     const blob = new Uint8Array(offset)
     let at = 0
     for (const bytes of media) {
@@ -112,9 +116,21 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
       at += bytes.length
     }
     // The worker takes `blob`, which nothing here uses again.
-    return await pdfToDocxOffThread(JSON.stringify({ title: opts.title, pages: out, positioned }), blob, signal)
+    const model = opts.tableModel && !positioned ? await tableModel(signal) : undefined
+    return await pdfToDocxOffThread(JSON.stringify({ title: opts.title, pages: out, positioned }), blob, model, signal)
   } finally {
     engine.destroy()
+  }
+}
+
+/** The network's weights. Without them (offline in the web app, say) tables are still found the other way. */
+async function tableModel(signal?: AbortSignal): Promise<Uint8Array | undefined> {
+  try {
+    const res = await fetch(tableModelUrl, { signal })
+    return res.ok ? new Uint8Array(await res.arrayBuffer()) : undefined
+  } catch {
+    signal?.throwIfAborted()
+    return undefined
   }
 }
 
@@ -175,83 +191,6 @@ async function fitLines(pages: PageOut[]) {
         )
       } else {
         for (const span of frag.spans) span.size = Math.max(1, Math.floor(span.size * Math.min(1.15, scale) * 2) / 2)
-      }
-    }
-  }
-}
-
-/**
- * When the PDF uses a font this computer lacks (or a condensed font) and the local fallback renders
- * noticeably wider than the PDF's glyph boxes, scales those spans down so wrapped lines and page
- * breaks stay close to the PDF instead of spilling onto extra pages.
- */
-async function calibrateFontWidths(pages: PageOut[]) {
-  const canvas = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(1, 1) : typeof document !== 'undefined' ? document.createElement('canvas') : null
-  const ctx = canvas?.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null
-  if (!ctx) return
-
-  type Sample = { text: string; size: number; w: number }
-  const samples = new Map<string, { font?: string; bold: boolean; italic: boolean; list: Sample[] }>()
-  for (const page of pages) {
-    for (const frag of page.fragments) {
-      if (frag.ocr || frag.angle) continue
-      for (const span of frag.spans) {
-        const text = span.text.trim()
-        if (text.length < 8 || !(span.w > 10) || !(span.size >= 5)) continue
-        const key = `${span.font ?? ''}|${span.bold ? 1 : 0}|${span.italic ? 1 : 0}`
-        let entry = samples.get(key)
-        if (!entry) {
-          entry = { font: span.font, bold: span.bold, italic: span.italic, list: [] }
-          samples.set(key, entry)
-        }
-        if (entry.list.length < 24) entry.list.push({ text, size: span.size, w: span.w })
-      }
-    }
-  }
-  // Writan's own fonts load on first use. These are the ones WordEngine will draw with.
-  await loadFonts([...samples.values()].map((sample) => cssFont(sample, 100)))
-
-  const scales = new Map<string, number>()
-  for (const [key, sample] of samples) {
-    const { font, list } = sample
-    if (list.length < 3) continue
-    const isMissing = !font || missingFont(font)
-    const ratios: number[] = []
-    for (const s of list) {
-      ctx.font = cssFont(sample, (s.size * 96) / 72)
-      const localPt = (ctx.measureText(s.text).width * 72) / 96
-      if (localPt > 0 && s.w > 0) ratios.push(localPt / s.w)
-    }
-    if (ratios.length < 3) continue
-    ratios.sort((a, b) => a - b)
-    const median = ratios[Math.floor(ratios.length / 2)]
-    // Missing fonts adjust once 2% wider (with 2% headroom for half-point rounding); installed
-    // fonts adjust only when the PDF condensed them (>12%).
-    const threshold = isMissing ? 1.02 : 1.12
-    if (median > threshold) {
-      scales.set(key, Math.max(0.72, (isMissing ? 0.98 : 1) / median))
-    }
-  }
-  if (!scales.size) return
-
-  for (const page of pages) {
-    for (const frag of page.fragments) {
-      if (frag.ocr || frag.angle) continue
-      let maxScaled = 0
-      let allScaled = frag.spans.length > 0
-      for (const span of frag.spans) {
-        const key = `${span.font ?? ''}|${span.bold ? 1 : 0}|${span.italic ? 1 : 0}`
-        const scale = scales.get(key)
-        if (scale !== undefined) {
-          // Floor to half-points so Word's half-point size never rounds back above the PDF's width.
-          span.size = Math.max(4, Math.floor(span.size * scale * 2) / 2)
-          maxScaled = Math.max(maxScaled, span.size)
-        } else {
-          allScaled = false
-        }
-      }
-      if (allScaled && maxScaled > 0) {
-        frag.size = maxScaled
       }
     }
   }
