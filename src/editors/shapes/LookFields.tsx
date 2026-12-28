@@ -2,7 +2,7 @@
 
 import { Image as ImageIcon, Trash2 } from 'lucide-react'
 import { useRef, useState, type ReactNode } from 'react'
-import { ColorField, IconButton, NumberField, SelectField, Switch } from '../../components/ui'
+import { Button, ColorField, IconButton, NumberField, SelectField, Switch } from '../../components/ui'
 import type { EffectsLook, FillLook, GradientLook, HeadLook, LineLook, PictureLook, TileLook } from '../../engine/looks'
 import { Act, ActGrid, BlockRow } from '../blocks'
 import { across, asSolidAs, DASHES, FROM, GRADIENTS, HEADS, HEAD_SIZES, mainColor, newGradient, opacityOf, PATTERNS, presetOf, REFLECTIONS, SHADOWS, TILE_ALIGN, TILE_FLIP, withOpacity } from './looks'
@@ -151,9 +151,9 @@ const KINDS = [
 
 /**
  * A fill of any kind. `kinds` leaves out those that can't be, `accent` and `plain` are colors to start with, and `pickPicture`
- * asks for a picture and gives its media id. `end` goes beside the kind, and `swatches` under a plain color.
+ * asks for a picture and gives its media id. `swatches` goes under a plain color.
  */
-export function FillFields({ label, look, onChange, kinds, placeholder = 'Mixed', accent, plain = '#FFFFFF', shown, pickPicture, end, swatches }: {
+export function FillFields({ label, look, onChange, kinds, placeholder = 'Mixed', accent, plain = '#FFFFFF', shown, pickPicture, onReset, swatches }: {
   label: string
   look: FillLook | null
   onChange: (look: FillLook) => void
@@ -164,7 +164,8 @@ export function FillFields({ label, look, onChange, kinds, placeholder = 'Mixed'
   /** The color it has though it isn't its own, such as a slide's from its layout. */
   shown?: string | null
   pickPicture?: () => Promise<string | null>
-  end?: ReactNode
+  /** Gives it back what it would have without a fill of its own, or null when it hasn't one. Without this there's no button for it. */
+  onReset?: (() => void) | null
   swatches?: (value: string | null, pick: (hex: string) => void) => ReactNode
 }) {
   // A web page may open its file chooser only on a click, so there's a button until a picture is chosen.
@@ -194,9 +195,20 @@ export function FillFields({ label, look, onChange, kinds, placeholder = 'Mixed'
   const pickColor = (hex: string) => set({ kind: 'color', hex: color ? asSolidAs(color, hex) : `#${hex}` })
   return (
     <>
-      <div className={end ? 'docx-color-row' : undefined}>
+      <div className={onReset !== undefined ? 'docx-color-row' : undefined}>
         <SelectField label={label} value={kind} placeholder={placeholder} options={kinds ? KINDS.filter((k) => kinds.includes(k.value as FillLook['kind'])) : KINDS} onChange={change} />
-        {end}
+        {onReset !== undefined && (
+          <Button
+            disabled={!onReset}
+            title={`Use the ${label.toLowerCase()} it would have`}
+            onClick={() => {
+              setChoosing(false)
+              onReset?.()
+            }}
+          >
+            Reset
+          </Button>
+        )}
       </div>
       {!choosing && look?.kind === 'color' && <Tint hex={look.hex} label={`${label} color`} onChange={(hex) => set({ kind: 'color', hex })} />}
       {!choosing && !look && <ColorField value={color} label={`${label} color`} onChange={pickColor} />}
@@ -270,7 +282,7 @@ export function EffectFields({ look, accent, onChange }: { look: EffectsLook | n
   const NONE = { value: 'none', label: 'None' }
   const named = (presets: { label: string }[]) => [NONE, ...presets.map(({ label }) => ({ value: label, label }))]
   const value = <T extends object>(presets: { label: string; look: T }[], of: T | null) => (!look ? null : of ? presetOf(presets, of) : 'none')
-  const points = (label: string, now: number, set: (v: number) => void) => <NumberField label={label} suffix="pt" min={0} max={200} precision={1} value={now} onCommit={set} />
+  const points = (label: string, now: number | null, set: (v: number) => void) => <NumberField label={label} suffix="pt" min={0} max={200} precision={1} value={now} onCommit={set} />
   return (
     <>
       <SelectField
@@ -317,8 +329,8 @@ export function EffectFields({ look, accent, onChange }: { look: EffectsLook | n
         </div>
       )}
       <div className="ed-pair">
-        {points('Glow', glow?.size ?? 0, (size) => onChange({ glow: size ? { color: glow?.color ?? withOpacity(accent, 40), size } : null }))}
-        {points('Soft edges', soft ?? 0, (size) => onChange({ soft: size || null }))}
+        {points('Glow', look && (glow?.size ?? 0), (size) => onChange({ glow: size ? { color: glow?.color ?? withOpacity(accent, 40), size } : null }))}
+        {points('Soft edges', look && (soft ?? 0), (size) => onChange({ soft: size || null }))}
       </div>
       {glow && <Tint hex={glow.color} label="Glow color" onChange={(color) => onChange({ glow: { ...glow, color } })} />}
     </>

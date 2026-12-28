@@ -199,6 +199,11 @@ fn write(el: &mut Element, name: &str, unit: f64, value: f64, none: f64) {
     }
 }
 
+/// An angle from 0 to less than 360, also once it's in 60,000ths of a degree.
+fn angle(degrees: f64) -> f64 {
+    ((degrees * DEGREE).round() as i64).rem_euclid(360 * DEGREE as i64) as f64 / DEGREE
+}
+
 fn hex(c: Rgba) -> String {
     let alpha = (c.alpha * 100.0).round();
     if alpha >= 100.0 {
@@ -267,6 +272,9 @@ impl FillLook {
             "gradFill" => {
                 let stops = el.child(ns::A, "gsLst")?.children_named(ns::A, "gs");
                 let mut stops: Vec<_> = stops.map(|g| (read(g, "pos", PERCENT, 0.0), color_in(g, reader))).collect();
+                if stops.len() < 2 {
+                    return None;
+                }
                 stops.sort_by(|a, b| a.0.total_cmp(&b.0));
                 let path = el.child(ns::A, "path");
                 let to = path.and_then(|p| p.child(ns::A, "fillToRect"));
@@ -350,10 +358,13 @@ impl FillLook {
                 match &g.path {
                     None => {
                         let mut lin = el.child(ns::A, "lin").cloned().unwrap_or_else(|| a("lin").with_attr("", "scaled", "0"));
-                        lin.set_attr("", "ang", ((g.angle.rem_euclid(360.0) * DEGREE).round() as i64).to_string());
+                        lin.set_attr("", "ang", (angle(g.angle) * DEGREE).to_string());
                         el.place(lin, ORDER);
                     }
                     Some(path) if !same => {
+                        if !matches!(path.as_str(), "circle" | "rect" | "shape") {
+                            return None;
+                        }
                         let sides = |name: &str, sides: [(&str, i32); 4]| {
                             sides.into_iter().filter(|s| s.1 != 0).fold(a(name), |e, (k, v)| e.with_attr("", k, (v * 1000).to_string()))
                         };
@@ -366,7 +377,7 @@ impl FillLook {
                             _ => ([50, 50, 50, 50], [0; 4]),
                         };
                         let named = |v: [i32; 4]| [("l", v[0]), ("t", v[1]), ("r", v[2]), ("b", v[3])];
-                        el.place(a("path").with_attr("", "path", token(path)?).with_child(sides("fillToRect", named(to))), ORDER);
+                        el.place(a("path").with_attr("", "path", path).with_child(sides("fillToRect", named(to))), ORDER);
                         el.place(sides("tileRect", named(tile)), ORDER);
                     }
                     Some(_) => {}
@@ -441,6 +452,10 @@ impl LineLook {
             ln.set_attr("", "w", ((self.width.clamp(0.0, 1584.0) * EMU).round() as i64).to_string());
         }
         if self.fill != old.fill {
+            // The one fill a line can't have.
+            if matches!(self.fill, FillLook::Picture(_)) {
+                return None;
+            }
             ln.place(self.fill.write(fill_in(was), reader)?, LN);
         }
         if self.dash != old.dash {
@@ -494,7 +509,7 @@ impl EffectsLook {
                 let mut el = a(if s.inner { "innerShdw" } else { "outerShdw" });
                 write(&mut el, "blurRad", EMU, s.blur.max(0.0), 0.0);
                 write(&mut el, "dist", EMU, s.distance.max(0.0), 0.0);
-                write(&mut el, "dir", DEGREE, s.angle.rem_euclid(360.0), 0.0);
+                write(&mut el, "dir", DEGREE, angle(s.angle), 0.0);
                 if !s.inner {
                     write(&mut el, "sx", PERCENT, s.scale[0], 100.0);
                     write(&mut el, "sy", PERCENT, s.scale[1], 100.0);
@@ -713,9 +728,10 @@ mod tests {
             };
             assert_eq!(attrs(now.elements().nth(3).unwrap()), attrs(&tight));
             look.shadow.as_mut().unwrap().inner = true;
+            look.shadow.as_mut().unwrap().angle = 359.999_999;
             let inner = look.write(Some(&now), r).unwrap();
             let shadow = inner.child(ns::A, "innerShdw").unwrap();
-            assert!(shadow.attr("algn").is_none() && shadow.child(ns::A, "prstClr").is_some());
+            assert!(shadow.attr("algn").is_none() && shadow.attr("dir").is_none() && shadow.child(ns::A, "prstClr").is_some());
         });
     }
 }

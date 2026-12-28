@@ -2300,7 +2300,7 @@ pub(super) fn standard() -> Vec<u8> {
 }
 
 /// A themed deck, with its layouts read as slides.
-fn themed() -> SlidesView {
+pub(super) fn themed() -> SlidesView {
     let mut v = SlidesView::blank();
     v.apply_theme("Harbor").unwrap();
     let mut v = SlidesView::open(&v.save().unwrap()).unwrap();
@@ -2308,7 +2308,7 @@ fn themed() -> SlidesView {
     v
 }
 
-fn design(v: &SlidesView, name: &str) -> usize {
+pub(super) fn design(v: &SlidesView, name: &str) -> usize {
     v.design_infos().into_iter().find(|d| d.name == name && !d.master || name == "master" && d.master).unwrap().index
 }
 

@@ -505,13 +505,7 @@ function BackgroundFields({ engine, indexes, fixed }: { engine: SlidesEngine; in
         shown={color ?? '#FFFFFF'}
         pickPicture={() => pickPicture(engine)}
         onChange={set}
-        end={
-          !fixed && (
-            <Button disabled={!own} title="Use the background it would have" onClick={() => set(null)}>
-              Reset
-            </Button>
-          )
-        }
+        onReset={fixed ? undefined : own ? () => set(null) : null}
       />
       {!fixed && <BlockRow end={<Switch label="Master’s shapes" checked={master} onChange={(show) => engine.run({ cmd: 'masterShapes', indexes, show })} />}>Master’s shapes</BlockRow>}
     </>

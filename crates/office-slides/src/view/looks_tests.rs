@@ -3,7 +3,7 @@ use office_core::opc::Package;
 use office_engine::measure::FixedMeasurer;
 use serde_json::json;
 
-use super::tests::{deck, picture_look, slide_with, slide_xml};
+use super::tests::{deck, design, picture_look, slide_with, slide_xml, themed};
 use super::*;
 
 const PNG: &[u8] = &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1];
@@ -133,6 +133,8 @@ fn a_groups_effects_are_its_own_and_its_fill_its_shapes() {
         "{xml}"
     );
     assert_eq!(xml.matches("<a:glow").count(), 1);
+    // PowerPoint doesn't open a group without this.
+    assert!(xml.contains("<p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm>"), "{xml}");
 }
 
 #[test]
@@ -155,4 +157,24 @@ fn a_shape_with_its_groups_fill_is_drawn_with_it() {
     let group = r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="8" name="G"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="952500" cy="952500"/><a:chOff x="0" y="0"/><a:chExt cx="952500" cy="952500"/></a:xfrm><a:solidFill><a:srgbClr val="AB12CD"/></a:solidFill></p:grpSpPr><p:sp><p:nvSpPr><p:cNvPr id="9" name="S"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="952500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:grpFill/></p:spPr></p:sp></p:grpSp></p:spTree>"#;
     let mut v = SlidesView::open(&slide_with(&deck(&[&["Title"]]), &[("</p:spTree>", group)])).unwrap();
     assert!(format!("{:?}", v.paint(&mut FixedMeasurer::default(), 0).items).contains("ab12cd"));
+}
+
+#[test]
+fn a_placeholder_keeps_its_layouts_line_when_only_its_dashes_change() {
+    let mut v = themed();
+    let at = design(&v, "Two Content");
+    v.set_active(at);
+    let on_layout: Vec<u32> = v.shown().unwrap().frames.iter().map(|f| f.id).collect();
+    v.select_frames(on_layout);
+    v.set_line(Some("FF0000"), Some(4.0));
+    let layout = v.slide(at).unwrap().part.clone().unwrap();
+    v.set_active(1);
+    v.add_slide(1, Some(&layout));
+    let (slide, title) = (v.sel.active, v.shown().unwrap().frames[0].id);
+    v.select_frames(vec![title]);
+    let line = v.selected_looks().line.unwrap();
+    assert_eq!((line.width, &line.fill), (4.0, &FillLook::Color { hex: "#FF0000".into() }));
+    assert!(set(&mut v, json!({ "line": { "dash": "dash" } })));
+    assert!(slide_xml(&v.save().unwrap(), slide)
+        .contains(r#"<a:ln w="50800"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:prstDash val="dash"/></a:ln>"#));
 }
