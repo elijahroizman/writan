@@ -530,6 +530,11 @@ pub(super) fn apply(root: &mut Element, table: &ChartTable, changes: &mut Change
     if to.is_some_and(|to| now != Some(to)) {
         // Only bubbles have sizes, and points have one x each. What's in those cells stays there.
         at.series.iter_mut().for_each(|c| c.sizes = None);
+        if to?.0 != ChartKind::Scatter {
+            // Other kinds share the first one's.
+            at.categories.extend(at.series[0].x.filter(|_| at.categories.is_empty()));
+            at.series.iter_mut().for_each(|c| c.x = None);
+        }
         if to?.0 == ChartKind::Scatter && at.categories.len() > 1 {
             at.categories.drain(..at.categories.len() - 1);
         }
@@ -664,6 +669,14 @@ fn resize(root: &mut Element, table: &ChartTable) -> Option<Vec<TableSeries>> {
     }
     // A combination left without one of its kinds.
     plot.children.retain(|n| !matches!(n, Node::Element(g) if g.in_ns(C) && g.local.ends_with("Chart") && g.child(C, "ser").is_none()));
+    // And the axes only that one had.
+    let id = |a: &Element| a.attr("val").map(str::to_string);
+    let kinds = plot.elements().filter(|g| g.in_ns(C) && g.local.ends_with("Chart"));
+    let used: Vec<String> = kinds.flat_map(|g| g.children_named(C, "axId")).filter_map(id).collect();
+    plot.children.retain(|n| match n {
+        Node::Element(a) if a.in_ns(C) && a.local.ends_with("Ax") => a.child(C, "axId").and_then(id).is_none_or(|i| used.contains(&i)),
+        _ => true,
+    });
     Some(order)
 }
 
