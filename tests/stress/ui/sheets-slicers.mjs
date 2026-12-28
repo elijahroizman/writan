@@ -65,7 +65,7 @@ try {
   await page.keyboard.press('Enter')
   await slicer('Where').waitFor()
   await view.getByRole('checkbox', { name: 'Header' }).uncheck()
-  await view.getByRole('button', { name: 'Style: Automatic' }).click()
+  await view.getByRole('button', { name: 'Slicer style: Automatic' }).click()
   await view.getByRole('button', { name: 'SlicerStyleDark2', exact: true }).click()
   await becomes('its settings take', () => page.evaluate(() => { const v = window.__sheets.slicersOf(0)[0]; return [v.caption, v.header, v.style] }), (v) => v.join() === 'Where,false,SlicerStyleDark2')
 

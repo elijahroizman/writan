@@ -68,7 +68,7 @@ export default function ProtectDialog({ engine, sheet, onClose }: { engine: Shee
       const salt = crypto.getRandomValues(new Uint8Array(16))
       const hash = on && password ? await (await import('../../engine/crypt/client')).restrictionHash(password, salt, ALGORITHM, TIMES, true) : null
       if (engine.disposed) return
-      if (state() !== was) return setWrong('Someone changed the sheet meanwhile. Close this and look again.')
+      if (state() !== was) return setWrong('The sheet changed. Reopen this dialog and try again.')
       engine.run({ cmd: 'protect', sheet, draft: { on, allows, ...(hash ? { hash: bytesToBase64(hash), salt: bytesToBase64(salt), spins: TIMES } : {}) } })
       onClose()
     } catch {
@@ -83,13 +83,13 @@ export default function ProtectDialog({ engine, sheet, onClose }: { engine: Shee
       {on && password && <TextField type="password" label="Type it again" autoComplete="new-password" maxLength={255} value={again} onChange={typing(setAgain)} />}
       {on && (
         <>
-          <span className="field-caption">People can still</span>
+          <span className="field-caption">Allowed actions</span>
           <div className="grid-2">
             {PARTS.map(([part, label]) => (
               <Checkbox key={part} label={label} checked={allows.includes(part)} onChange={(to) => pick(part, to)} />
             ))}
           </div>
-          <Hint as="p">Excel and Writan hold people to this. The file isn’t encrypted, so other apps may not.</Hint>
+          <Hint as="p">Protecting a sheet doesn’t encrypt the file. Other apps may ignore these limits.</Hint>
         </>
       )}
       {wrong && <Hint as="p">{wrong}</Hint>}

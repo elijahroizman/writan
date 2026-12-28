@@ -7,10 +7,10 @@ import { UrlField } from '../UrlField'
 
 /** The inspector's Link section: where the picked cell goes. `asked` goes up when someone asks to add or change it. */
 export const LinkSection = memo(function LinkSection({ engine, asked, onOpen, onSet }: { engine: SheetsEngine; asked: number; onOpen: (link: CellLink) => void; onSet: (address: string | null) => void }) {
-  const { link, at, csv } = useEngineSelector(
+  const { link, at } = useEngineSelector(
     engine,
-    (e) => ({ link: e.cell?.link ?? null, at: `${e.state.sheet}:${e.state.focus.join()}`, csv: e.state.csv }),
-    { link: null as CellLink | null, at: '', csv: false },
+    (e) => ({ link: e.cell?.link ?? null, at: `${e.state.sheet}:${e.state.focus.join()}` }),
+    { link: null as CellLink | null, at: '' },
   )
   const box = useRef<HTMLDivElement>(null)
   // The cell one was last asked for on.
@@ -19,7 +19,6 @@ export const LinkSection = memo(function LinkSection({ engine, asked, onOpen, on
   useEffect(() => {
     if (asked) box.current?.querySelector('input')?.focus()
   }, [asked])
-  if (csv) return null
   return (
     <div ref={box}>
     {/* Open for a cell with a link, and when one is asked for. */}

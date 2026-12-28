@@ -53,6 +53,7 @@ try {
 
   // The selected word is the entry, and every paragraph with it can be marked at once.
   await select('A harbor', 'harbor')
+  await page.getByRole('button', { name: 'References', exact: true }).click()
   await act('Index entry')
   await dialog.waitFor()
   check('the entry starts as what’s selected', (await field('Entry').inputValue()) === 'harbor', await dialog.innerHTML())

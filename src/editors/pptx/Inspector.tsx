@@ -53,7 +53,7 @@ import { AltTextSection } from '../AltText'
 import { CheckSection } from '../../check/CheckSection'
 import type { MenuEntry } from '../../components/ui'
 import { withKeys } from '../../state/shortcuts'
-import { Button, ColorField, IconButton, normalizeHex, NumberField, PopoverMenu, Section, Segmented, SelectField, Switch, TableSizePicker, TextField } from '../../components/ui'
+import { Button, ColorField, IconButton, NumberField, PopoverMenu, Section, Segmented, SelectField, Switch, TableSizePicker, TextField } from '../../components/ui'
 import type { Restack } from './arrange'
 import { pickedLooks, pickedShapes, pickedText } from './arrange'
 import { SlideImage } from '../../engine/slides/SlideImage'
@@ -76,7 +76,6 @@ import { EffectFields, FillFields, LineFields } from '../shapes/LookFields'
 import { ShapeMenu } from '../shapes/ShapeMenu'
 import { TableCells, useCells } from './TableCells'
 import { useThemeColors } from './themeColors'
-import { themeName } from '../../lib/themeColors'
 import { ACTION_BUTTONS, LINES, SHAPE_GROUPS } from '../shapes/shapes'
 import type { AnimatingProps } from './animations/rows'
 import { CommentsSection } from './CommentsPanel'
@@ -88,7 +87,6 @@ type TextPatch = { [K in keyof SelectedText]?: NonNullable<SelectedText[K]> }
 const NEW_SHAPES = [LINES, ...SHAPE_GROUPS, ACTION_BUTTONS]
 
 const FONTS = ['Helvetica Neue', 'Arial', 'Avenir Next', 'Calibri', 'Futura', 'Georgia', 'Gill Sans', 'Inter', 'Menlo', 'Times New Roman', 'Verdana']
-const SWATCHES = ['FFFFFF', '000000', '6B6B70', '4F8CFF', 'FF8A3D', 'F2555A', '3ECF8E', 'A98BFF', 'F5A524']
 
 export function Inspector({
   deck,
@@ -254,7 +252,11 @@ export function Inspector({
                 <TransitionSection deck={deck} indexes={[activeIndex]} />
               ) : null
             ) : null,
-          footers: count === 0 && !el && slide ? <FooterSection deck={deck} indexes={selectedSlides} /> : null,
+          footers: count === 0 && !el && slide && (
+            <Section title="Footers" collapsible defaultOpen={false}>
+              <FooterFields deck={deck} />
+            </Section>
+          ),
           design: (
             <>
               <DesignSection engine={engine} tabId={tabId} onEditLayouts={design ? null : onEditLayouts} />
@@ -759,7 +761,17 @@ const TextSection = memo(function TextSection({ engine, count }: { engine: Slide
   const points = (label: string, key: 'spaceBefore' | 'spaceAfter') => <NumberField label={label} suffix="pt" value={style[key]} min={0} max={1584} precision={1} onCommit={(v) => set({ [key]: v })} />
   return (
     <>
-      <Section title="Text" actions={count > 1 ? <Count n={count} /> : undefined}>
+      <Section
+        title="Text"
+        actions={
+          <span className="block-head-end">
+            {count > 1 && <Count n={count} />}
+            <IconButton label="Highlight" size="sm" active={highlighting || (!!style.highlight && style.highlight !== 'none')} aria-expanded={highlighting} onMouseDown={(e) => e.preventDefault()} onClick={() => setHighlighting(!highlighting)}>
+              <Highlighter size={14} />
+            </IconButton>
+          </span>
+        }
+      >
         <TextFields
           look={style}
           theme={theme}
@@ -779,12 +791,6 @@ const TextSection = memo(function TextSection({ engine, count }: { engine: Slide
             </>
           }
         />
-        <Swatches value={style.color} onPick={(hex) => set({ color: `#${hex}` })}>
-          <span className="grow" />
-          <IconButton label="Highlight" size="sm" active={highlighting || (!!style.highlight && style.highlight !== 'none')} aria-expanded={highlighting} onMouseDown={(e) => e.preventDefault()} onClick={() => setHighlighting(!highlighting)}>
-            <Highlighter size={14} />
-          </IconButton>
-        </Swatches>
         {highlighting && (
           <ColorDots label="Highlight" value={style.highlight} colors={HIGHLIGHTS} onChange={(hex) => set({ highlight: `#${hex}` })}>
             <IconButton label="No highlight" size="sm" onMouseDown={(e) => e.preventDefault()} onClick={() => set({ highlight: 'none' })}>
@@ -839,7 +845,6 @@ const LooksSections = memo(function LooksSections({ engine, elements }: { engine
             pickPicture={() => pickPicture(engine)}
             onChange={(fill) => run({ fill })}
             theme={theme}
-            swatches={(value, pick) => <Swatches value={value} onPick={pick} />}
           />
         )}
         <LineFields look={looks.line} ends={ends} accent={accent} theme={theme} onChange={(line) => run({ line })} />
@@ -1058,8 +1063,8 @@ function MultiObjectsSection({ deck, count, onArrange, canArrange }: { deck: Dec
   )
 }
 
-function FooterSection({ deck, indexes }: { deck: Deck; indexes: readonly number[] }) {
-  const { engine, slides } = deck
+function FooterFields({ deck }: { deck: Deck }) {
+  const { engine, slides, selectedSlides: indexes } = deck
   const picked = indexes.map((i) => slides[i]).filter(Boolean)
   const first = picked[0]
   if (!first) return null
@@ -1071,7 +1076,7 @@ function FooterSection({ deck, indexes }: { deck: Deck; indexes: readonly number
   const numbered = picked.every((s) => s.footers.number)
   const dated = picked.every((s) => s.footers.date)
   return (
-    <Section title="Footers">
+    <>
       <BlockRow end={<Switch label="Slide number" checked={numbered} onChange={(number) => show({ number })} />}>Slide number</BlockRow>
       {numbered && <NumberField label="First slide" value={engine.firstNumber} min={0} max={9999} onCommit={(number) => engine.run({ cmd: 'firstNumber', number: Math.round(number) })} />}
       <BlockRow end={<Switch label="Date" checked={dated} onChange={(on) => show({ date: on ? today('datetime1') : null })} />}>Date</BlockRow>
@@ -1093,7 +1098,7 @@ function FooterSection({ deck, indexes }: { deck: Deck; indexes: readonly number
           onClick={() => show(first.footers, slides.flatMap((s, i) => (s.title && !engine.footersOnTitles ? [] : [i])))}
         />
       </ActGrid>
-    </Section>
+    </>
   )
 }
 
@@ -1242,26 +1247,6 @@ function TransitionSection({ deck, indexes }: { deck: Deck; indexes: readonly nu
         <Act icon={<Copy size={15} />} label="Use on every slide" disabled={slides.length < 2} onClick={() => set(() => current, slides.map((_, i) => i))} />
       </ActGrid>
     </Section>
-  )
-}
-
-function Swatches({ value, onPick, children }: { value: string | null; onPick: (hex: string) => void; children?: ReactNode }) {
-  const plain = themeName(value) ? null : normalizeHex(value)
-  return (
-    <div className="color-dots" role="group" aria-label="Colors">
-      {SWATCHES.map((c) => (
-        <button
-          key={c}
-          type="button"
-          aria-label={`#${c}`}
-          className={`color-dot ${plain === c ? 'on' : ''}`}
-          style={{ background: `#${c}` }}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => onPick(c)}
-        />
-      ))}
-      {children}
-    </div>
   )
 }
 

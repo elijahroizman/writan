@@ -9,6 +9,7 @@ import {
   ArrowRightToLine,
   ArrowUpToLine,
   Asterisk,
+  type LucideIcon,
   Bold,
   BookA,
   Bookmark,
@@ -871,6 +872,30 @@ const HIGHLIGHTS: { value: string; name: string; color: string }[] = [
   { value: 'red', name: 'Red', color: '#ff4d4d' },
 ]
 
+function ReferenceActions({ canInsert, onReference }: { canInsert: boolean; onReference: (kind: ReferenceDialog) => void }) {
+  const editor = useDocxEditor()
+  const inBox = useWordSelector((e) => e.state.textBox, false)
+  const action = (Icon: LucideIcon, label: string, shortcut: string, hint: string, onClick: () => void, disabled = !canInsert) => (
+    <Act icon={<Icon size={15} />} label={label} title={withKeys(hint, shortcut)} disabled={disabled} onMouseDown={(e) => e.preventDefault()} onClick={onClick} />
+  )
+  return (
+    <ActGrid fit>
+      {action(Asterisk, 'Footnote', 'docx.footnote', 'Insert a footnote (Esc to return)', () => insertNote(editor, 'footnote'))}
+      {action(ListEnd, 'Endnote', 'docx.endnote', 'Insert an endnote (Esc to return)', () => insertNote(editor, 'endnote'))}
+      {action(TableOfContents, 'Contents', 'docx.contents', 'Create a table of contents from headings', () => insertContents(editor))}
+      {action(Images, 'Table of figures', 'docx.figures', 'List captions by label', () => onReference('figures'))}
+      {action(Captions, 'Caption', 'docx.caption', 'Caption the selected picture, table or equation', () => onReference('caption'), !canInsert && !inBox)}
+      {action(Milestone, 'Cross-reference', 'docx.cross-reference', 'Insert a cross-reference', () => onReference('reference'), !editor)}
+      {action(Quote, 'Citation', 'docx.citation', 'Cite a source', () => onReference('citation'), !editor)}
+      {action(LibraryBig, 'Bibliography', 'docx.bibliography', 'List cited sources', () => onReference('bibliography'))}
+      {action(Bookmark, 'Bookmark', 'docx.bookmark', 'Bookmark the selection', () => onReference('bookmark'), !canInsert && !inBox)}
+      {action(BookmarkPlus, 'Index entry', 'docx.index-entry', 'Mark the selection for the index', () => onReference('entry'), !editor)}
+      {action(BookA, 'Index', 'docx.index', 'Create an index from marked entries', () => onReference('index'))}
+      {action(RefreshCw, 'Update fields', 'docx.update-fields', 'Refresh numbers, references and tables of contents', () => updateFields(editor), !editor)}
+    </ActGrid>
+  )
+}
+
 function Inspector({
   tab,
   comments,
@@ -918,7 +943,6 @@ function Inspector({
   const [highlightOpen, setHighlightOpen] = useState(false)
   const hasSelection = useHasSelectedText()
   const headerFooter = useHeaderFooterState()
-  const inBox = useWordSelector((e) => e.state.textBox, false)
   const canComment = useWordSelector((e) => !['readOnly', 'forms'].includes(e.state.restriction?.kind ?? ''), true)
   const inControl = useWordSelector((e) => !!e.state.control, false)
   const mathTag = useEditorState((s) => s.mathTag)
@@ -1142,105 +1166,8 @@ function Inspector({
           </Section>
         ),
         references: (
-          <Section title="References">
-            <ActGrid fit>
-              <Act
-                icon={<Asterisk size={15} />}
-                label="Footnote"
-                title={withKeys('Footnote at the caret (Esc goes back to the text)', 'docx.footnote')}
-                disabled={!pageBreak.isEnabled}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => insertNote(editor, 'footnote')}
-              />
-              <Act
-                icon={<ListEnd size={15} />}
-                label="Endnote"
-                title={withKeys('Endnote at the caret (Esc goes back to the text)', 'docx.endnote')}
-                disabled={!pageBreak.isEnabled}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => insertNote(editor, 'endnote')}
-              />
-              <Act
-                icon={<TableOfContents size={15} />}
-                label="Contents"
-                title={withKeys('Table of contents at the caret, from the document’s headings', 'docx.contents')}
-                disabled={!pageBreak.isEnabled}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => insertContents(editor)}
-              />
-              <Act
-                icon={<Images size={15} />}
-                label="Table of figures"
-                title={withKeys('Table of the captions with a label, at the caret', 'docx.figures')}
-                disabled={!pageBreak.isEnabled}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => onReference('figures')}
-              />
-              <Act
-                icon={<Captions size={15} />}
-                label="Caption"
-                title={withKeys('Caption for the selected picture, table or equation', 'docx.caption')}
-                disabled={!pageBreak.isEnabled && !inBox}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => onReference('caption')}
-              />
-              <Act
-                icon={<Milestone size={15} />}
-                label="Cross-reference"
-                title={withKeys('Cross-reference at the caret', 'docx.cross-reference')}
-                disabled={!editor}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => onReference('reference')}
-              />
-              <Act
-                icon={<Quote size={15} />}
-                label="Citation"
-                title={withKeys('Cite a source at the caret', 'docx.citation')}
-                disabled={!editor}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => onReference('citation')}
-              />
-              <Act
-                icon={<LibraryBig size={15} />}
-                label="Bibliography"
-                title={withKeys('List of the sources, at the caret', 'docx.bibliography')}
-                disabled={!pageBreak.isEnabled}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => onReference('bibliography')}
-              />
-              <Act
-                icon={<Bookmark size={15} />}
-                label="Bookmark"
-                title={withKeys('Bookmark on the selected text', 'docx.bookmark')}
-                disabled={!pageBreak.isEnabled && !inBox}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => onReference('bookmark')}
-              />
-              <Act
-                icon={<BookmarkPlus size={15} />}
-                label="Index entry"
-                title={withKeys('Mark the selected text for an index', 'docx.index-entry')}
-                disabled={!editor}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => onReference('entry')}
-              />
-              <Act
-                icon={<BookA size={15} />}
-                label="Index"
-                title={withKeys('Index of what’s marked, at the caret', 'docx.index')}
-                disabled={!pageBreak.isEnabled}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => onReference('index')}
-              />
-              <Act
-                icon={<RefreshCw size={15} />}
-                label="Update fields"
-                title={withKeys('Bring numbers, references and tables of contents up to date', 'docx.update-fields')}
-                disabled={!editor}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => updateFields(editor)}
-              />
-            </ActGrid>
+          <Section title="References" collapsible defaultOpen={false}>
+            <ReferenceActions canInsert={pageBreak.isEnabled} onReference={onReference} />
           </Section>
         ),
         'header-footer': headerFooter?.editing && <HeaderFooterSection position={headerFooter.editing} />,

@@ -23,6 +23,7 @@ try {
 
   check('a sheet with no groups has no strip', (await view.locator('.sg-strip').count()) === 0)
   await pick(1, 7)
+  await button('Rows and columns').click()
   await group('Group rows 2 to 8')
   await pick(2, 3)
   await group('Group rows 3 to 4')
