@@ -294,3 +294,20 @@ fn a_damaged_or_full_table_isnt_split_wrongly() {
     assert!(!v.split_cell(1, 3));
     assert_eq!(grid(&v), before);
 }
+
+#[test]
+fn empty_cells_that_become_one_keep_how_text_there_looks() {
+    let mut v = table();
+    let id = v.sel.frames[0];
+    let FrameContent::Table { table } = &mut v.slides_mut()[0].frames.iter_mut().find(|f| f.id == id).unwrap().content else { panic!() };
+    for cell in &mut table.rows[1].cells {
+        let mut p = Paragraph::default();
+        p.props.align = Some(office_core::model::Align::Center);
+        cell.blocks = vec![Block::Paragraph(p)];
+    }
+    select(&mut v, (1, 0), (1, 1));
+    assert!(v.merge_cells());
+    let FrameContent::Table { table } = &v.frame(id).unwrap().content else { panic!() };
+    let Block::Paragraph(p) = &table.rows[1].cells[0].blocks[0] else { panic!() };
+    assert_eq!(p.props.align, Some(office_core::model::Align::Center));
+}
