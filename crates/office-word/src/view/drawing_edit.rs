@@ -289,17 +289,17 @@ pub(super) fn drop_older(xml: &mut Element, to: &[usize]) {
     }
 }
 
-/// What the file calls a shape or picture in a group.
-fn member_of(el: &Element) -> Option<String> {
-    let named = el.elements().flat_map(|e| std::iter::once(e).chain(e.elements())).find(|e| e.local == "cNvPr")?;
-    Some(format!("{} {}", named.attr("id").unwrap_or_default(), named.attr("name").unwrap_or_default()))
+/// What the file calls a shape or picture in a group, or all of one without a name.
+pub(super) fn member_of(el: &Element) -> String {
+    let named = el.elements().flat_map(|e| std::iter::once(e).chain(e.elements())).find(|e| e.local == "cNvPr");
+    named.map_or_else(|| el.to_xml_string(), |n| format!("{} {}", n.attr("id").unwrap_or_default(), n.attr("name").unwrap_or_default()))
 }
 
 /// Where in a group the one that's called `name` is.
 fn find_member(group: &Element, name: &str) -> Option<Vec<usize>> {
     group.children.iter().enumerate().find_map(|(k, n)| {
         let Node::Element(e) = n else { return None };
-        if matches!(e.local.as_str(), "wsp" | "pic" | "graphicFrame") && member_of(e).as_deref() == Some(name) {
+        if matches!(e.local.as_str(), "wsp" | "pic" | "graphicFrame") && member_of(e) == name {
             return Some(vec![k]);
         }
         (e.local == "grpSp").then(|| find_member(e, name)).flatten().map(|rest| [vec![k], rest].concat())
@@ -322,6 +322,9 @@ fn children(group: &Element, (w, h): (f64, f64)) -> Vec<(usize, &Element, [f64; 
     let scale = |size: f64, units: Option<f64>| units.filter(|u| *u > 0.0).map_or(1.0 / 9525.0, |u| size / u);
     let units = pair("chExt", "cx", "cy");
     let (sx, sy) = (scale(w, units.map(|u| u.0)), scale(h, units.map(|u| u.1)));
+    // A group that's flipped shows what's in it mirrored.
+    let flips = |k: &str| frame.and_then(|f| f.attr(k)).is_some_and(|v| matches!(v, "1" | "true" | "on"));
+    let (across, down) = (flips("flipH"), flips("flipV"));
     let mut out = Vec::new();
     for (k, n) in group.children.iter().enumerate() {
         let Node::Element(e) = n else { continue };
@@ -329,7 +332,10 @@ fn children(group: &Element, (w, h): (f64, f64)) -> Vec<(usize, &Element, [f64; 
         let Some(x) = own.and_then(|p| if p.local == "xfrm" { Some(p) } else { p.child(ns::A, "xfrm") }) else { continue };
         let x = office_core::drawing::Xfrm::parse(x);
         let at = [(x.x.0 as f64 - ox) * sx, (x.y.0 as f64 - oy) * sy, x.width.0 as f64 * sx, x.height.0 as f64 * sy];
-        out.push((k, e, [at[0], at[1], at[2], at[3], x.rotation.degrees()]));
+        let left = if across { w - at[0] - at[2] } else { at[0] };
+        let top = if down { h - at[1] - at[3] } else { at[1] };
+        let turned = x.rotation.degrees() * if across == down { 1.0 } else { -1.0 };
+        out.push((k, e, [left, top, at[2], at[3], turned]));
     }
     out
 }
@@ -404,7 +410,7 @@ impl WordView {
     pub(super) fn member(&self) -> Option<String> {
         self.selected_drawing()
             .filter(|_| !self.picked_in.is_empty())
-            .and_then(|id| member_of(at(self.drawing_content(&id)?, &self.picked_in)?))
+            .and_then(|id| Some(member_of(at(self.drawing_content(&id)?, &self.picked_in)?)))
     }
 
     /// Goes on with `was` picked wherever it is now. When it's gone, nothing is.
