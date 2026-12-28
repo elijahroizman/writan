@@ -545,11 +545,23 @@ pub fn list_of(doc: &Document, p: &Paragraph) -> Option<(String, u8)> {
     Some((num, level))
 }
 
+/// Whether a paragraph has a tracked deletion on its mark, so it's joined to the next one once accepted.
+pub(crate) fn mark_gone(p: &Paragraph) -> bool {
+    let mark = p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "rPr"]));
+    mark.is_some_and(|m| m.child(ns::W, "del").is_some() || m.child(ns::W, "moveFrom").is_some())
+}
+
+/// [`list_of`]'s answer as [`Numbering::labels`] and [`Numbering::places`] take it: a paragraph with a tracked
+/// deletion on its mark has a number, but the ones after it are counted without it, as in Word.
+pub(crate) fn counted(p: &Paragraph, list: Option<(String, u8)>) -> Option<(String, u8)> {
+    list.map(|(num, level)| (num, if mark_gone(p) { level | numbering::GONE } else { level }))
+}
+
 /// Each body paragraph's list label ("1.", "a)", "•"), in [`paragraphs`] order; `None` for
 /// paragraphs not in a list.
 pub fn list_labels(doc: &Document) -> Vec<Option<String>> {
     let Some(w) = word(doc) else { return paragraphs(doc).iter().map(|_| None).collect() };
-    w.numbering.labels(paragraphs(doc).into_iter().map(|p| list_of(doc, p)).collect::<Vec<_>>())
+    w.numbering.labels(paragraphs(doc).into_iter().map(|p| counted(p, list_of(doc, p))).collect::<Vec<_>>())
 }
 
 /// Makes a new list and returns its id, for [`set_list`].

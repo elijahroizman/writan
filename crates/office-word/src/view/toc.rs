@@ -11,15 +11,18 @@ use office_core::model::{Block, Inline, Paragraph, RunProps};
 use office_core::xml::{ns, word_markup, Element, Node};
 use office_engine::edit;
 use office_engine::measure::Measurer;
-use office_engine::pos::{Path, Pos, Selection};
+use office_engine::pos::{self, Path, Pos, Selection};
 
-use super::fields::{bookmark_name, counts_itself, tokens, FieldsUpdated};
+use super::fields::{bookmark_name, counts_itself, fields, has_bookmark, same_sequence, sequence, silent_fields, tokens, FieldsUpdated};
 use super::resolve::{link_parts, raw_show, RawShow};
 use super::{StoryId, WordView};
 use crate::word;
 
-/// A `TOC` field in the body: the top-level blocks it's in, the first and the last.
+/// A `TOC` field in the body: the blocks it's in, the first and the last.
+#[derive(Default)]
 pub(super) struct Toc {
+    /// The list of blocks those are in: the body's own, or a table's cell.
+    pub container: Vec<u32>,
     pub first: usize,
     pub last: usize,
     /// The last block with any of it in: it can end at the start of the next heading.
@@ -27,12 +30,12 @@ pub(super) struct Toc {
     /// It's inside a content control, which is one block.
     boxed: bool,
     /// What it lists, or `None` when it's put together in a way not followed here.
-    lists: Option<Lists>,
+    pub lists: Option<Lists>,
 }
 
 /// What a table lists and how, from its field's switches.
-#[derive(Default)]
-struct Lists {
+#[derive(Clone, Default)]
+pub(super) struct Lists {
     /// Built-in headings of these levels (`\o`).
     headings: Option<(u8, u8)>,
     /// Other styles, in lower case, and the level of each (`\t`).
@@ -40,22 +43,41 @@ struct Lists {
     /// Paragraphs with an outline level too (`\u`).
     outline: bool,
     /// Captions numbered in this sequence instead of headings (`\c`).
-    captions: Option<String>,
+    pub captions: Option<String>,
+    /// Without their labels and numbers (`\a`).
+    pub bare: bool,
+    /// Entries marked with `TC` fields of this type (`\f`), at these levels (`\l`).
+    marked: Option<String>,
+    marked_levels: Option<(u8, u8)>,
+    /// The number of this sequence goes before the page's, with something between them (`\s`, `\d`).
+    prefix: Option<String>,
+    between: Option<String>,
     /// Only what's in this bookmark (`\b`).
     within: Option<String>,
-    links: bool,
+    pub links: bool,
     web_hidden: bool,
     /// Levels without page numbers (`\n`).
-    unnumbered: Option<(u8, u8)>,
+    pub unnumbered: Option<(u8, u8)>,
     /// Between the entry and its page, instead of a tab (`\p`).
-    separator: Option<String>,
+    pub separator: Option<String>,
     keep_breaks: bool,
 }
 
 impl Toc {
     /// Whether the paragraph at `path` is in it.
     pub fn has(&self, path: &Path) -> bool {
-        (self.first..=self.within).contains(&(path.0[0] as usize))
+        let at = path.0.strip_prefix(&self.container[..]).and_then(|rest| rest.first());
+        at.is_some_and(|b| (self.first..=self.within).contains(&(*b as usize)))
+    }
+
+    /// The top-level block it's in, or starts in.
+    pub fn block(&self) -> usize {
+        self.container.first().map_or(self.first, |b| *b as usize)
+    }
+
+    /// The path to one of its blocks.
+    pub fn path(&self, block: usize) -> Path {
+        Path([&self.container[..], &[block as u32]].concat())
     }
 }
 
@@ -102,15 +124,46 @@ impl Lists {
                 "\\x" => out.keep_breaks = true,
                 "\\b" => out.within = arg(),
                 "\\c" => out.captions = arg(),
+                "\\a" => (out.captions, out.bare) = (arg(), true),
+                // (Word's own type, for entries that don't say.)
+                "\\f" => out.marked = Some(arg().unwrap_or_else(|| "C".into())),
+                "\\l" => match range(arg()) {
+                    Some(r) => out.marked_levels = Some(r),
+                    None => return Some(None),
+                },
+                "\\s" => out.prefix = arg(),
+                "\\d" => out.between = arg(),
                 // How Word formats the result of any field.
                 "\\*" => drop(arg()),
                 _ => return Some(None),
             }
         }
-        if out.headings.is_none() && out.styles.is_empty() && !out.outline && out.captions.is_none() {
+        let marked = out.marked.is_some() || out.marked_levels.is_some();
+        if out.headings.is_none() && out.styles.is_empty() && !out.outline && out.captions.is_none() && !marked {
             out.headings = Some((1, 9));
         }
         Some(Some(out))
+    }
+
+    /// The level a `TC` field's entry has in this table, what it says and whether it has a page number. `None`
+    /// for one that isn't listed, or another field.
+    fn entry(&self, instr: &str) -> Option<(u8, String, bool)> {
+        let mut words = tokens(instr).into_iter();
+        if !words.next()?.eq_ignore_ascii_case("TC") {
+            return None;
+        }
+        let (says, mut kind, mut level, mut page) = (words.next()?, "C".to_string(), 1, true);
+        while let Some(switch) = words.next() {
+            match switch.to_ascii_lowercase().as_str() {
+                "\\f" => kind = words.next()?,
+                "\\l" => level = words.next()?.parse().ok()?,
+                "\\n" => page = false,
+                _ => {}
+            }
+        }
+        let typed = self.marked.as_ref().map_or(self.marked_levels.is_some(), |k| k.eq_ignore_ascii_case(&kind));
+        let (a, b) = self.marked_levels.unwrap_or((1, 9));
+        (typed && (a..=b).contains(&level) && !says.trim().is_empty()).then(|| (level, says.trim().to_string(), page))
     }
 }
 
@@ -128,6 +181,9 @@ struct Entry {
     label: Option<(String, Option<char>)>,
     /// Its text, with the formatting only part of the heading has.
     runs: Runs,
+    page: bool,
+    /// What goes before its page's number.
+    prefix: Option<String>,
 }
 
 /// Text with its formatting, run by run.
@@ -141,8 +197,8 @@ struct OldEntry {
     runs: Runs,
 }
 
-/// Bookmarks to put on headings, by name.
-type NewMarks = Vec<(Path, String)>;
+/// Bookmarks to put on headings, or on a stretch of a paragraph, by name.
+type NewMarks = Vec<(Path, Option<(u32, u32)>, String)>;
 
 impl Entry {
     fn text(&self) -> String {
@@ -218,17 +274,24 @@ fn outer_fields<'a>(paras: impl Iterator<Item = Option<Vec<&'a Element>>>) -> Ve
     out
 }
 
-/// The tables of contents among the body's blocks, in order.
+/// The tables of contents in the body, in order.
 pub(super) fn tables(blocks: &[Block]) -> Vec<Toc> {
     let mut out = Vec::new();
+    tables_in(blocks, &mut Vec::new(), &mut out);
+    out
+}
+
+fn tables_in(blocks: &[Block], container: &mut Vec<u32>, found: &mut Vec<Toc>) {
+    let mut out: Vec<Toc> = Vec::new();
     let paras = blocks.iter().map(|b| match b {
         Block::Paragraph(p) => Some(p.content.iter().filter_map(|i| if let Inline::Raw { xml } = i { Some(xml) } else { None }).collect()),
         _ => None,
     });
+    let of = |first, last, within, boxed, lists| Toc { container: container.clone(), first, last, within, boxed, lists };
     for (first, last, instr) in outer_fields(paras) {
         if let Some(lists) = Lists::parse(&instr) {
             let outside = last > first && matches!(&blocks[last], Block::Paragraph(p) if ends_first(p));
-            out.push(Toc { first, last, within: last - usize::from(outside), boxed: false, lists });
+            out.push(of(first, last, last - usize::from(outside), false, lists));
         }
     }
     for (i, b) in blocks.iter().enumerate() {
@@ -240,15 +303,28 @@ pub(super) fn tables(blocks: &[Block]) -> Vec<Toc> {
             // One control with several tables in it is left alone.
             let lists = if found.next().is_some() { None } else { lists };
             let at = out.partition_point(|t: &Toc| t.first < i);
-            out.insert(at, Toc { first: i, last: i, within: i, boxed: true, lists });
+            out.insert(at, of(i, i, i, true, lists));
         }
     }
-    out
+    let mut out = out.into_iter().peekable();
+    for (i, b) in blocks.iter().enumerate() {
+        while let Some(t) = out.next_if(|t| t.first <= i) {
+            found.push(t);
+        }
+        let Block::Table(t) = b else { continue };
+        for (r, row) in t.rows.iter().enumerate() {
+            for (c, cell) in row.cells.iter().enumerate().filter(|(_, c)| !c.covered) {
+                container.extend([i as u32, r as u32, c as u32]);
+                tables_in(&cell.blocks, container, found);
+                container.truncate(container.len() - 3);
+            }
+        }
+    }
 }
 
-/// Which of `tables` a block shows: the one starting there, where another ends in the same block.
-fn shown_at(tables: &[Toc], block: usize) -> Option<usize> {
-    tables.iter().rposition(|t| (t.first..=t.within).contains(&block))
+/// Which of `tables` a top-level block shows: the one starting there, where another ends in the same block.
+pub(super) fn shown_at(tables: &[Toc], block: usize) -> Option<usize> {
+    tables.iter().rposition(|t| if t.container.is_empty() { (t.first..=t.within).contains(&block) } else { t.block() == block })
 }
 
 /// Whether a field from an earlier paragraph ends in this one before anything it says.
@@ -274,7 +350,7 @@ fn ends_first(p: &Paragraph) -> bool {
     false
 }
 
-fn el(local: &str, attrs: &[(&str, &str)]) -> Element {
+pub(super) fn el(local: &str, attrs: &[(&str, &str)]) -> Element {
     attrs.iter().fold(Element::new(ns::W, local), |el, (k, v)| el.with_attr(ns::W, k, *v))
 }
 
@@ -498,10 +574,49 @@ impl WordView {
         let mut names: HashSet<&str> = HashSet::new();
         let taken: Vec<u32> = paras.iter().flat_map(|(_, p, _)| &p.content).filter_map(|i| toc_mark(i)?[4..].parse().ok()).collect();
         let mut last_id = self.numbers_from(&taken, 200_000_000);
+        // What the sequence in front of the page numbers has come to, by where it does.
+        let mut chapters: Vec<(Path, u32)> = Vec::new();
+        if let Some(name) = &lists.prefix {
+            self.caption_numbers(&mut |path, seq, n| {
+                if same_sequence(seq, name) {
+                    chapters.push((path.clone(), n));
+                }
+            });
+            // Nothing counts in it.
+            if chapters.is_empty() {
+                return None;
+            }
+        }
+        let prefix = |path: &Path| {
+            let n = chapters.iter().take_while(|(at, _)| at <= path).last().map_or(0, |(_, n)| *n);
+            lists.prefix.as_ref().map(|_| format!("{n}{}", lists.between.as_deref().unwrap_or("-")))
+        };
         let (mut out, mut new) = (Vec::new(), Vec::new());
         for (nth, (path, p, raw)) in paras.iter().enumerate() {
             if tables.iter().any(|t| t.has(path)) || within.is_some_and(|(a, b)| nth < a || nth > b) {
                 continue;
+            }
+            for (from, to, instr) in silent_fields(p) {
+                let Some((level, says, page)) = lists.entry(&instr) else { continue };
+                // (One of its own right before it.)
+                let spans = office_engine::text::flat(p).spans;
+                let before =
+                    p.content.iter().zip(&spans).rev().skip_while(|(_, s)| s.1 > from).take_while(|(i, _)| super::fields::is_mark(i));
+                let there = before.filter_map(|(i, _)| toc_mark(i)).find(|n| !names.contains(n));
+                let mark = match there {
+                    Some(name) => {
+                        names.insert(name);
+                        name.to_string()
+                    }
+                    None if *raw => return None,
+                    None => {
+                        last_id = next_free(&taken, last_id);
+                        new.push((path.clone(), Some((from, to)), format!("_Toc{last_id}")));
+                        format!("_Toc{last_id}")
+                    }
+                };
+                let runs = vec![(RunProps::default(), says)];
+                out.push(Entry { block: path.0[0], level, mark, label: None, runs, page, prefix: prefix(path) });
             }
             let level = if let Some(sequence) = &lists.captions {
                 super::fields::has_sequence(p, sequence).then_some(1)
@@ -528,7 +643,10 @@ impl WordView {
             if counts_itself(&p.content) {
                 return None;
             }
-            let runs = heading_runs(p, lists);
+            let runs = match &lists.captions {
+                Some(name) if lists.bare => heading_runs(&unlabeled(p, name), lists),
+                _ => heading_runs(p, lists),
+            };
             if runs.is_empty() {
                 continue;
             }
@@ -549,18 +667,18 @@ impl WordView {
                 None => {
                     last_id = next_free(&taken, last_id);
                     let name = format!("_Toc{last_id}");
-                    new.push((path.clone(), name.clone()));
+                    new.push((path.clone(), None, name.clone()));
                     name
                 }
             };
-            out.push(Entry { block: path.0[0], level, mark, label, runs });
+            out.push(Entry { block: path.0[0], level, mark, label, runs, page: true, prefix: prefix(path) });
         }
         Some((out, new))
     }
 
     /// The number new bookmarks count on from: the highest in use, or `least`. While shared, a
     /// stretch only this copy is likely to use, so two copies don't give out the same ones.
-    fn numbers_from(&self, taken: &[u32], least: u32) -> u32 {
+    pub(super) fn numbers_from(&self, taken: &[u32], least: u32) -> u32 {
         match self.replica {
             Some(_) => (self.apart(taken.len()) + 1) * 1024,
             None => taken.iter().copied().filter(|n| *n < 2_000_000_000).max().unwrap_or(0).max(least),
@@ -569,9 +687,17 @@ impl WordView {
 
     /// Marks headings with bookmarks for a table's entries to go to.
     fn mark_headings(&mut self, marks: NewMarks) {
-        if marks.is_empty() {
-            return;
+        let blocks = self.blocks(StoryId::Body);
+        let whole = |path: &Path| (0, pos::para(blocks, path).map_or(0, office_engine::text::len));
+        let marks = marks.into_iter().map(|(path, at, name)| (at.unwrap_or_else(|| whole(&path)), path, name)).collect();
+        self.story = StoryId::Body;
+        for s in &self.put_marks(marks) {
+            super::collab::map_pos(&mut self.sel.anchor, s);
+            super::collab::map_pos(&mut self.sel.focus, s);
         }
+    }
+
+    fn mark_ids(&self) -> Vec<u32> {
         let mut taken = Vec::new();
         for story in self.stories() {
             for_raw(self.blocks(story), &mut |e| {
@@ -580,22 +706,45 @@ impl WordView {
                 }
             });
         }
+        taken
+    }
+
+    /// An id no bookmark has.
+    pub(super) fn new_mark_id(&self) -> u32 {
+        let taken = self.mark_ids();
+        next_free(&taken, self.numbers_from(&taken, 0))
+    }
+
+    /// Gives the body's `nth` table another instruction.
+    pub(super) fn recode_table(&mut self, nth: usize, instr: &str) -> Option<()> {
+        let toc = tables(self.blocks(StoryId::Body)).into_iter().nth(nth)?;
+        let mut markup = self.table_markup(&toc)?;
+        let Span { first, begin, start, .. } = Span::find(&markup)?;
+        let code = run(&el("rPr", &[]), false, words("instrText", instr));
+        // What's between the field's start and its result is its code.
+        markup[first].children.splice(begin + 1..start - 1, [Node::Element(code)]);
+        self.put_table(&toc, markup);
+        Some(())
+    }
+
+    /// Puts bookmarks around stretches of paragraphs of the story that's open, in the order they come.
+    pub(super) fn put_marks(&mut self, marks: Vec<((u32, u32), Path, String)>) -> Vec<edit::Splice> {
+        let taken = self.mark_ids();
         let mut id = self.numbers_from(&taken, 0);
         let mut splices = Vec::new();
-        for (path, name) in marks {
+        let story = self.story;
+        // The last first: one leaves those before it where they are.
+        for ((from, to), path, name) in marks.into_iter().rev() {
             id = next_free(&taken, id);
             let id = id.to_string();
             let start = el("bookmarkStart", &[("id", &id), ("name", &name)]);
-            splices.extend(edit::change_para(self.blocks_mut(StoryId::Body), &path, |p| {
-                p.content.insert(0, Inline::Raw { xml: start });
-                p.content.push(Inline::Raw { xml: el("bookmarkEnd", &[("id", &id)]) });
+            splices.extend(edit::change_para(self.blocks_mut(story), &path, |p| {
+                office_engine::text::insert_inline(p, to, Inline::Raw { xml: el("bookmarkEnd", &[("id", &id)]) });
+                office_engine::text::insert_inline(p, from, Inline::Raw { xml: start });
             }));
         }
-        for s in &splices {
-            super::collab::map_pos(&mut self.sel.anchor, s);
-            super::collab::map_pos(&mut self.sel.focus, s);
-        }
-        self.record(splices, None, None);
+        self.record(splices.clone(), None, None);
+        splices
     }
 
     /// A table's blocks as markup: its paragraphs, or its control's.
@@ -606,7 +755,7 @@ impl WordView {
     }
 
     fn raw_markup(&self, toc: &Toc) -> Option<Vec<Element>> {
-        let blocks = self.blocks(StoryId::Body);
+        let blocks = self.list_of_blocks(toc);
         if let (true, Block::Raw { xml, .. }) = (toc.boxed, &blocks[toc.first]) {
             return Some(xml.child(ns::W, "sdtContent")?.elements().cloned().collect());
         }
@@ -618,10 +767,15 @@ impl WordView {
         (pkg.rels(&main).ok()? == links).then_some(out)
     }
 
+    /// The blocks a table is among.
+    fn list_of_blocks(&self, toc: &Toc) -> &[Block] {
+        pos::blocks_at(self.blocks(StoryId::Body), &toc.container).unwrap_or(&[])
+    }
+
     /// Puts changed markup back in place of a table.
-    fn put_table(&mut self, toc: &Toc, markup: Vec<Element>) {
+    pub(super) fn put_table(&mut self, toc: &Toc, markup: Vec<Element>) {
         let mut holder = Element::new(ns::W, "body");
-        if let (true, Block::Raw { xml, .. }) = (toc.boxed, &self.blocks(StoryId::Body)[toc.first]) {
+        if let (true, Block::Raw { xml, .. }) = (toc.boxed, &self.list_of_blocks(toc)[toc.first]) {
             let mut control = xml.clone();
             if let Some(content) = control.child_mut(ns::W, "sdtContent") {
                 content.children = markup.into_iter().map(Node::Element).collect();
@@ -632,14 +786,14 @@ impl WordView {
         }
         let Some(blocks) = self.read_markup(&holder) else { return };
         let n = toc.last - toc.first + 1;
-        let s = edit::replace(self.blocks_mut(StoryId::Body), &[], toc.first as u32, n, blocks);
+        let s = edit::replace(self.blocks_mut(StoryId::Body), &toc.container, toc.first as u32, n, blocks);
         super::collab::map_pos(&mut self.sel.anchor, &s);
         super::collab::map_pos(&mut self.sel.focus, &s);
         self.record(vec![s], None, None);
         self.sel = self.clamp(self.sel.clone());
     }
 
-    fn read_markup(&mut self, holder: &Element) -> Option<Vec<Block>> {
+    pub(super) fn read_markup(&mut self, holder: &Element) -> Option<Vec<Block>> {
         let main = self.doc.package.as_ref()?.main_part().ok()?;
         read_blocks_in(&mut self.doc, &main, holder).ok()
     }
@@ -651,12 +805,11 @@ impl WordView {
         let all = tables(self.blocks(StoryId::Body));
         let Some(toc) = all.get(nth) else { return false };
         let Some(lists) = &toc.lists else { return false };
-        let first_block = toc.first;
         let Some(mut markup) = self.table_markup(toc) else { return false };
         let listed: Vec<String> = markup.iter().filter_map(|p| Some(read_entry(p, "")?.mark)).collect();
         let listed = listed.iter().map(String::as_str).collect();
         let Some((entries, marks)) = self.entries(lists, &all, &listed) else { return false };
-        let numbered = |e: &Entry| !lists.unnumbered.is_some_and(|(a, b)| (a..=b).contains(&e.level));
+        let numbered = |e: &Entry| e.page && !lists.unnumbered.is_some_and(|(a, b)| (a..=b).contains(&e.level));
         if entries.iter().any(|e| numbered(e) && !self.page_followed(e.block)) {
             return false;
         }
@@ -713,7 +866,8 @@ impl WordView {
             self.mark_headings(marks);
             return self.rebuild_table(host, nth);
         }
-        let look = self.entry_look(lists, first_block, &levels);
+        let (toc, lists) = (Toc { container: toc.container.clone(), lists: None, ..*toc }, &lists.clone());
+        let look = self.entry_look(lists, &toc, &levels);
         let mut new: Vec<Element> = Vec::with_capacity(entries.len() + 1);
         for e in &entries {
             let look = &look[levels.partition_point(|l| *l < e.level)];
@@ -721,7 +875,7 @@ impl WordView {
             // They're nearly always in the same order.
             let kept = old.iter().position(|(o, _)| o.mark == e.mark).map(|i| old.remove(i)).filter(|(old, p)| {
                 let in_style = p.path(ns::W, &["pPr", "pStyle"]).and_then(|s| s.attr_ns(ns::W, "val")) == Some(style);
-                in_style && old.text == e.text() && carries(&old.runs, &e.runs)
+                in_style && e.prefix.is_none() && old.text == e.text() && carries(&old.runs, &e.runs)
             });
             new.push(kept.map_or_else(|| self.entry_markup(e, lists, look), |(_, p)| p));
         }
@@ -753,7 +907,6 @@ impl WordView {
         }
         let changed = new != markup[first..=last];
         markup.splice(first..=last, new);
-        let toc = Toc { lists: None, ..*toc };
         if changed {
             self.put_table(&toc, markup);
         }
@@ -788,7 +941,7 @@ impl WordView {
         let page = |mark: &str| pages.iter().find(|(m, _)| m == mark).map(|(_, page)| page.clone());
         let changed = set_table_pages(&mut markup, &page) == Some(true);
         if changed {
-            let toc = Toc { lists: None, ..*toc };
+            let toc = Toc { container: toc.container.clone(), lists: None, ..*toc };
             self.put_table(&toc, markup);
         }
         changed
@@ -802,7 +955,7 @@ impl WordView {
             Some(block) => shown_at(&all, block).into_iter().collect(),
             None => (0..all.len()).collect(),
         };
-        // One in a table's cell, or running through a table, isn't followed.
+        // One running through a table isn't followed.
         if only.is_none() {
             let nested = |(path, p, _): &super::fields::Placed| path.0.len() > 1 && !all.iter().any(|t| t.has(path)) && starts_table(p);
             out.tables_skipped += self.body_paras().0.iter().filter(|p| nested(p)).count();
@@ -830,9 +983,18 @@ impl WordView {
 
     /// For each of `levels`, its style's id and the tab stops an entry needs that the style hasn't: the
     /// one for the page number, and the size and indent the heading's number is spaced by.
-    fn entry_look(&mut self, lists: &Lists, block: usize, levels: &[u8]) -> Vec<(String, Option<i64>, i64, i64)> {
-        let width = self.sections.iter().find(|s| (s.first..=s.last).contains(&(block as u32)));
-        let width = width.map_or(9026, |s| s.section.text_width().twips());
+    fn entry_look(&mut self, lists: &Lists, toc: &Toc, levels: &[u8]) -> Vec<(String, Option<i64>, i64, i64)> {
+        let width = self.sections.iter().find(|s| (s.first..=s.last).contains(&(toc.block() as u32)));
+        let mut width = width.map_or(9026, |s| s.section.text_width().twips());
+        if let Some((table, _, col)) = toc.path(toc.first).cell() {
+            let list = pos::blocks_at(self.blocks(StoryId::Body), table.container());
+            if let Some(Block::Table(t)) = list.and_then(|b| b.get(table.block() as usize)) {
+                let across = t.rows.iter().find_map(|r| r.cells.get(col as usize)).map_or(1, |c| c.col_span.max(1) as usize);
+                let cell: i64 = t.columns.iter().skip(col as usize).take(across).map(|w| w.twips()).sum();
+                // Less what Word leaves beside a cell's text.
+                width = if cell > 0 { (cell - 216).max(720) } else { width };
+            }
+        }
         if lists.links {
             self.style_named("hyperlink", "Hyperlink");
         }
@@ -894,11 +1056,14 @@ impl WordView {
         for (props, text) in &e.runs {
             says(&look(props), text, &mut runs);
         }
-        if !lists.unnumbered.is_some_and(|(a, b)| (a..=b).contains(&e.level)) {
+        if e.page && !lists.unnumbered.is_some_and(|(a, b)| (a..=b).contains(&e.level)) {
             let web = lists.web_hidden;
             match &lists.separator {
                 Some(s) => says(&plain, s, &mut runs),
                 None => runs.push(run(&plain, web, el("tab", &[]))),
+            }
+            if let Some(prefix) = &e.prefix {
+                runs.push(run(&plain, web, words("t", prefix)));
             }
             let props = if web { "<w:rPr><w:noProof/><w:webHidden/></w:rPr>" } else { "<w:rPr><w:noProof/></w:rPr>" };
             let field = word_markup(&format!(
@@ -919,7 +1084,9 @@ impl WordView {
     /// Updates the table of contents in top-level block `block`, or only its page numbers.
     pub fn update_table(&mut self, host: &mut dyn Measurer, block: usize, pages_only: bool) -> FieldsUpdated {
         let mut out = FieldsUpdated::default();
-        self.on_tables(host, &mut |v, host| v.update_tables(host, Some(block), pages_only, &mut out));
+        self.start_tables(host);
+        self.update_tables(host, Some(block), pages_only, &mut out);
+        self.tables_done();
         out
     }
 
@@ -940,24 +1107,29 @@ impl WordView {
             heading
         ));
         let Some(mut blocks) = self.read_markup(&Element::new(ns::W, "body").with_child(control)) else { return false };
+        self.put_contents(host, &mut blocks, 1);
+        true
+    }
+
+    /// Puts a new table's blocks in at the caret and lists what it lists. `caret` is which of them that goes to.
+    pub(super) fn put_contents(&mut self, host: &mut dyn Measurer, blocks: &mut Vec<Block>, caret: u32) {
         let at = self.sel.start().clone();
         // In front of the paragraph the caret starts, or after the one it's in.
         let mut index = at.path.0[0] as usize + usize::from(at.offset > 0 || at.path.0.len() > 1);
-        if let Some(t) = tables(self.blocks(StoryId::Body)).iter().find(|t| t.first < index && index <= t.last) {
+        if let Some(t) = tables(self.blocks(StoryId::Body)).iter().find(|t| t.container.is_empty() && t.first < index && index <= t.last) {
             index = t.last + 1;
         }
         if index >= self.blocks(StoryId::Body).len() {
             blocks.push(Block::Paragraph(Paragraph::default()));
         }
-        self.on_tables(host, &mut |v, host| {
-            let s = edit::replace(v.blocks_mut(StoryId::Body), &[], index as u32, 0, std::mem::take(&mut blocks));
-            v.record(vec![s], None, None);
-            v.sel = Selection::caret(Pos::new(Path::top(index as u32 + 1), 0));
-            v.sel = v.clamp(v.sel.clone());
-            v.layout(host);
-            v.update_tables(host, Some(index), false, &mut FieldsUpdated::default());
-        });
-        true
+        self.start_tables(host);
+        let s = edit::replace(self.blocks_mut(StoryId::Body), &[], index as u32, 0, std::mem::take(blocks));
+        self.record(vec![s], None, None);
+        self.sel = Selection::caret(Pos::new(Path::top(index as u32 + caret), 0));
+        self.sel = self.clamp(self.sel.clone());
+        self.layout(host);
+        self.update_tables(host, Some(index), false, &mut FieldsUpdated::default());
+        self.tables_done();
     }
 
     /// Takes a table of contents out, with its control if that's Word's own. `false` when it can't be.
@@ -965,7 +1137,7 @@ impl WordView {
         let all = tables(self.blocks(StoryId::Body));
         let Some(toc) = shown_at(&all, block).map(|i| &all[i]) else { return false };
         let Some(mut left) = self.table_markup(toc) else { return false };
-        let control = match &self.blocks(StoryId::Body)[toc.first] {
+        let control = match &self.list_of_blocks(toc)[toc.first] {
             Block::Raw { xml, .. } => Some(xml.clone()),
             _ => None,
         };
@@ -1001,28 +1173,34 @@ impl WordView {
         }
         let holder = left.into_iter().fold(Element::new(ns::W, "body"), Element::with_child);
         let (first, n) = (toc.first, toc.last - toc.first + 1);
+        let (container, caret) = (toc.container.clone(), toc.path(toc.first));
+        let list = self.list_of_blocks(toc);
+        // The text ends with a paragraph, and so does a cell.
+        let ends = first + n == list.len() && (first == 0 || matches!(list[first - 1], Block::Table(_)));
         let Some(mut blocks) = self.read_markup(&holder) else { return false };
-        if n == self.blocks(StoryId::Body).len() && blocks.is_empty() {
+        if ends && blocks.is_empty() {
             blocks.push(Block::Paragraph(Paragraph::default()));
         }
-        self.on_tables(host, &mut |v, _| {
-            let s = edit::replace(v.blocks_mut(StoryId::Body), &[], first as u32, n, std::mem::take(&mut blocks));
-            v.record(vec![s], None, None);
-            v.sel = Selection::caret(Pos::new(Path::top(first as u32), 0));
-            v.sel = v.clamp(v.sel.clone());
-        });
+        self.start_tables(host);
+        let s = edit::replace(self.blocks_mut(StoryId::Body), &container, first as u32, n, blocks);
+        self.record(vec![s], None, None);
+        self.sel = Selection::caret(Pos::new(caret, 0));
+        self.sel = self.clamp(self.sel.clone());
+        self.tables_done();
         true
     }
 
-    /// Runs `f` as one change to the body, with tracking off: a table is worked out from the
-    /// text, so its lines aren't anyone's edits.
-    fn on_tables(&mut self, host: &mut dyn Measurer, f: &mut dyn FnMut(&mut WordView, &mut dyn Measurer)) {
+    /// Starts a change to the body's tables, which [`WordView::tables_done`] ends. It isn't tracked: a table is
+    /// worked out from the text, so its lines aren't anyone's edits.
+    pub(super) fn start_tables(&mut self, host: &mut dyn Measurer) {
         self.exit_header_footer();
         self.layout(host);
         self.pending = None;
         self.history.seal();
         self.begin_group();
-        f(self, host);
+    }
+
+    pub(super) fn tables_done(&mut self) {
         self.end_group();
         self.stale = true;
     }
@@ -1042,16 +1220,20 @@ impl WordView {
 
     /// Goes to a bookmark; `false` if there's none by that name.
     pub fn go_to_mark(&mut self, name: &str) -> bool {
-        let targets = self.targets();
-        let Some(mark) = targets.mark(name) else { return false };
+        let (paras, between) = self.body_paras();
+        let is = |n: &str| n.to_lowercase() == name.to_lowercase();
+        let inside = |p: &Paragraph| p.content.iter().position(|i| matches!(i, Inline::Raw { xml } if has_bookmark(xml, name)));
+        let mark = paras.iter().find_map(|(path, p, _)| Some((path.clone(), office_engine::text::flat(p).spans[inside(p)?].0)));
+        let between = || between.iter().find(|(_, n)| is(n)).and_then(|(i, _)| Some((paras.get(*i)?.0.clone(), 0)));
+        let Some((path, offset)) = mark.or_else(between) else { return false };
         self.exit_header_footer();
-        self.set_selection(Selection::caret(Pos::new(mark.path.clone(), mark.offset)));
+        self.set_selection(Selection::caret(Pos::new(path, offset)));
         true
     }
 }
 
 /// Runs `f` on every element of the markup some blocks keep.
-fn for_raw(blocks: &[Block], f: &mut dyn FnMut(&Element)) {
+pub(super) fn for_raw(blocks: &[Block], f: &mut dyn FnMut(&Element)) {
     fn below(el: &Element, f: &mut dyn FnMut(&Element)) {
         f(el);
         el.elements().for_each(|c| below(c, f));
@@ -1094,7 +1276,7 @@ fn carries(old: &[(RunProps, String)], new: &[(RunProps, String)]) -> bool {
     old.len() >= new.len() && old.iter().rev().zip(new.iter().rev()).all(has)
 }
 
-fn next_free(taken: &[u32], last: u32) -> u32 {
+pub(super) fn next_free(taken: &[u32], last: u32) -> u32 {
     (last + 1..).find(|n| !taken.contains(n)).unwrap_or(last)
 }
 
@@ -1107,6 +1289,21 @@ fn toc_mark(i: &Inline) -> Option<&str> {
 /// Whether a run's text is hidden (`w:vanish`).
 fn hidden(run: Option<&Element>) -> bool {
     run.and_then(|r| r.path(ns::W, &["rPr", "vanish"])).is_some_and(crate::on_off)
+}
+
+/// A caption without its label and number.
+fn unlabeled(p: &Paragraph, name: &str) -> Paragraph {
+    let end = fields(p).iter().find(|f| sequence(&f.instr).is_some_and(|s| same_sequence(&s.name, name))).map_or(0, |f| f.end);
+    let mut content = office_engine::text::slice(p, end, office_engine::text::len(p));
+    // What's between them goes too.
+    while let Some(Inline::Text(r)) = content.first_mut() {
+        r.text = r.text.trim_start_matches(super::refs::BETWEEN).to_string();
+        if !r.text.is_empty() {
+            break;
+        }
+        content.remove(0);
+    }
+    Paragraph { content, ..Default::default() }
 }
 
 /// A heading's or caption's text as its entry has it.

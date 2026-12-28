@@ -26,6 +26,7 @@ mod painter_cells;
 mod painter_shapes;
 mod para_make;
 pub mod parts;
+mod refs;
 mod resolve;
 mod section_edit;
 mod section_make;
@@ -69,6 +70,7 @@ use extras::Extras;
 pub use fields::FieldsUpdated;
 pub use list_make::{LevelDraft, ListDraft, ListLook};
 pub use para_make::{ParaFormat, Side, TabStop};
+pub use refs::RefDraft;
 use resolve::{emu_px, PageFields, WordResolver};
 pub(crate) use section_edit::{section_end, set_section_end};
 pub use section_make::{LayoutDraft, Scope};
@@ -465,7 +467,7 @@ pub(crate) enum Dirty {
         end: u32,
         delta: i64,
         /// True when every recorded splice since the last layout preserved all paragraph paths and
-        /// list properties `(numId, style, level)`.
+        /// list properties `(numId, style, level, deleted mark)`.
         labels_unchanged: bool,
         /// True when any splice added/removed blocks (at top level or inside a cell) or replaced
         /// a non-paragraph block so paragraph paths or counts may have shifted.
@@ -481,7 +483,7 @@ fn same_list_props(a: &Paragraph, b: &Paragraph) -> bool {
     fn num_id(p: &Paragraph) -> Option<&str> {
         p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "numPr", "numId"])).and_then(office_core::formats::docx::val)
     }
-    a.props.level == b.props.level && a.props.style == b.props.style && num_id(a) == num_id(b)
+    a.props.level == b.props.level && a.props.style == b.props.style && num_id(a) == num_id(b) && crate::mark_gone(a) == crate::mark_gone(b)
 }
 
 impl Dirty {
@@ -3368,7 +3370,7 @@ fn body_labels(doc: &Document, memo: &mut ListMemo, last: &mut Vec<Option<(Strin
     let mut lists = Vec::with_capacity(last.len());
     walk(blocks, &mut |p| {
         let key = list_key(p);
-        lists.push(memo.entry(key).or_insert_with(|| crate::list_of(doc, p)).clone());
+        lists.push(crate::counted(p, memo.entry(key).or_insert_with(|| crate::list_of(doc, p)).clone()));
     });
     if !moved && lists == *last {
         return None;
@@ -3494,6 +3496,8 @@ mod list_tests;
 mod painter_tests;
 #[cfg(test)]
 mod para_tests;
+#[cfg(test)]
+mod refs_tests;
 #[cfg(test)]
 mod rows_tests;
 #[cfg(test)]

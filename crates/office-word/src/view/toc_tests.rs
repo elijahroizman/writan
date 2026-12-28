@@ -9,7 +9,7 @@ use super::toc::tables;
 use super::*;
 
 /// What a table says, a line for each paragraph.
-fn lines(v: &WordView, nth: usize) -> Vec<String> {
+pub(super) fn lines(v: &WordView, nth: usize) -> Vec<String> {
     let all = tables(v.body());
     let Some(t) = all.get(nth) else { return Vec::new() };
     let says = |p: &office_core::xml::Element| {
@@ -27,7 +27,7 @@ fn lines(v: &WordView, nth: usize) -> Vec<String> {
 }
 
 /// A document with `body` as its text, in markup.
-fn doc(body: &str) -> WordView {
+pub(super) fn doc(body: &str) -> WordView {
     with_text(&mut WordView::blank(false), body)
 }
 
@@ -41,28 +41,28 @@ fn with_text(v: &mut WordView, body: &str) -> WordView {
     WordView::open(&v.save().unwrap()).unwrap()
 }
 
-fn para(style: &str, inside: &str) -> String {
+pub(super) fn para(style: &str, inside: &str) -> String {
     format!(r#"<w:p><w:pPr><w:pStyle w:val="{style}"/></w:pPr>{inside}</w:p>"#)
 }
 
-fn run(text: &str) -> String {
+pub(super) fn run(text: &str) -> String {
     format!(r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#)
 }
 
-fn heading(level: u8, text: &str) -> String {
+pub(super) fn heading(level: u8, text: &str) -> String {
     para(&format!("Heading{level}"), &run(text))
 }
 
 /// A heading at the top of a page.
-fn on_new_page(level: u8, text: &str) -> String {
+pub(super) fn on_new_page(level: u8, text: &str) -> String {
     format!(r#"<w:p><w:pPr><w:pStyle w:val="Heading{level}"/><w:pageBreakBefore/></w:pPr>{}</w:p>"#, run(text))
 }
 
-fn code(kind: &str) -> String {
+pub(super) fn code(kind: &str) -> String {
     format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#)
 }
 
-fn begin(instr: &str) -> String {
+pub(super) fn begin(instr: &str) -> String {
     format!(r#"{}<w:r><w:instrText xml:space="preserve"> {instr} </w:instrText></w:r>{}"#, code("begin"), code("separate"))
 }
 
@@ -72,23 +72,23 @@ fn table(instr: &str) -> String {
 }
 
 /// Changes the markup of the saved document.
-fn edited(v: &mut WordView, f: impl Fn(String) -> String) -> WordView {
+pub(super) fn edited(v: &mut WordView, f: impl Fn(String) -> String) -> WordView {
     let mut pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
     let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
     pkg.replace("word/document.xml", f(xml).into_bytes()).unwrap();
     WordView::open(&pkg.to_bytes().unwrap()).unwrap()
 }
 
-fn saved(v: &mut WordView) -> String {
+pub(super) fn saved(v: &mut WordView) -> String {
     let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
     String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap()
 }
 
-fn update(v: &mut WordView) -> FieldsUpdated {
+pub(super) fn update(v: &mut WordView) -> FieldsUpdated {
     v.update_fields(&mut FixedMeasurer::default())
 }
 
-fn caret(block: u32, offset: u32) -> Selection {
+pub(super) fn caret(block: u32, offset: u32) -> Selection {
     Selection::caret(Pos::new(Path::top(block), offset))
 }
 
@@ -163,7 +163,7 @@ fn what_someone_made_of_an_entry_stays_while_its_heading_does() {
 #[test]
 fn a_table_with_options_not_followed_stays_as_it_is() {
     let entry = |instr: &str| format!("<w:p>{}{}</w:p><w:p>{}</w:p>", begin(instr), run("Old\u{2003}7"), code("end"));
-    for instr in [r#"TOC \o "1-3" \f A"#, r#"TOC \l "1-2""#, r"TOC \s chapter", r"TOC \o nonsense", r#"TOC \o "1-3" \b nowhere"#] {
+    for instr in [r#"TOC \o "1-3" \q A"#, r#"TOC \l "1-2""#, r"TOC \s chapter", r"TOC \o nonsense", r#"TOC \o "1-3" \b nowhere"#] {
         let mut v = doc(&[entry(instr), heading(1, "One")].concat());
         let before = saved(&mut v);
         let done = update(&mut v);
@@ -171,15 +171,12 @@ fn a_table_with_options_not_followed_stays_as_it_is() {
         assert_eq!(saved(&mut v), before);
         assert!(!v.can_undo());
     }
-    // In a table's cell, or with a heading numbered by a field.
-    let cell = format!("<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>", entry("TOC"));
+    // With a heading numbered by a field.
     let listnum = format!("{}{}{}", code("begin"), r"<w:r><w:instrText> LISTNUM </w:instrText></w:r>", code("end"));
-    for body in [cell + &heading(1, "One"), entry("TOC") + &para("Heading1", &(listnum + &run("One")))] {
-        let mut v = doc(&body);
-        let before = saved(&mut v);
-        assert_eq!(update(&mut v).tables_skipped, 1, "{body}");
-        assert_eq!(saved(&mut v), before);
-    }
+    let mut v = doc(&(entry("TOC") + &para("Heading1", &(listnum + &run("One")))));
+    let before = saved(&mut v);
+    assert_eq!(update(&mut v).tables_skipped, 1);
+    assert_eq!(saved(&mut v), before);
 }
 
 #[test]

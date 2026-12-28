@@ -257,6 +257,47 @@ export interface Watermark {
   washout: boolean
 }
 
+/** What a cross-reference is to: a paragraph, a bookmark, a note, or a paragraph in a text box. Only the engine reads it. */
+export type RefTarget = { para: string } | { path: number[] } | { mark: string } | { note: [kind: 'footnote' | 'endnote', id: string] } | { boxed: unknown[] }
+/** What it shows of that. */
+export type RefShow = 'text' | 'page' | 'number' | 'fullNumber' | 'relativeNumber' | 'note' | 'raisedNote' | 'place'
+/** The part of a caption it's to: all of it, its label and number, or its text. */
+export type RefPart = 'whole' | 'label' | 'text'
+
+export interface RefItem {
+  to: RefTarget
+  text: string
+  number?: string
+  /** Its paragraph in the body, for one that's one. */
+  path?: number[]
+}
+
+/** How the captions with a label are numbered. */
+export interface CaptionNumbers {
+  /** Word's name for the numbers, like `decimal`. */
+  format: string
+  /** The level of heading whose number goes in front. */
+  chapter: number | null
+  /** What's between the two. */
+  between: string
+}
+
+/** What there is to refer to, and what the caret is in (`WordEngine.references`). */
+export interface References {
+  /** Word's own labels and the document's, each with its captions. */
+  labels: { label: string; numbers: CaptionNumbers; captions: RefItem[] }[]
+  headings: RefItem[]
+  numbered: RefItem[]
+  bookmarks: RefItem[]
+  footnotes: RefItem[]
+  endnotes: RefItem[]
+  /** What a caption put in now is for; null for the text. Left out where none can go. */
+  item?: 'picture' | 'table' | 'equation' | null
+  caption: { label: string; bare: boolean; text: string } | null
+  reference: { to: RefTarget | null; part: RefPart; show: RefShow; place: boolean; link: boolean; between: string | null } | null
+  figures: { label: string; look: { bare: boolean; links: boolean; pages: boolean; right: boolean }; block: number } | null
+}
+
 /** The selected paragraphs' borders, tab stops and the like (`paraFormat`); null where they differ. To change some, only those. */
 export interface ParaFormat {
   keepNext: boolean | null
@@ -541,6 +582,12 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   styleInfo(draft: StyleDraft): StyleInfo | null {
     const info = this.doc.styleInfo(JSON.stringify(draft))
     return info ? (JSON.parse(info) as StyleInfo) : null
+  }
+
+  /** What there is to refer to and what the caret is in, or null until `loadCommands` is done. */
+  references(): References | null {
+    const found = this.doc.references()
+    return found ? (JSON.parse(found) as References) : null
   }
 
   subscribeVisiblePage = (f: () => void) => {
